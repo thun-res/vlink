@@ -1,11 +1,11 @@
 From 0356ab7716759bb04fda8eca6bd36b472a6a58c8 Mon Sep 17 00:00:00 2001
 From: juntuanlu <juntuanlu@geometricalpal.com>
 Date: Mon, 28 Jul 2025 14:01:23 +0800
-Subject: [PATCH] feat: update cmake required
+Subject: [PATCH] feat: update cmake required and fix strerror_r detection
 
 ---
- CMakeLists.txt | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ CMakeLists.txt | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 00e810a..894c074 100644
@@ -17,6 +17,33 @@ index 00e810a..894c074 100644
  
  set(SQLITE3_VERSION "3.45.3")
  set(SQLITE3_DOWNLOAD_URL "https://sqlite.org/2024/sqlite-amalgamation-3450300.zip")
+@@ -43,7 +43,7 @@ add_library(SQLite3)
+ add_library(SQLite::SQLite3 ALIAS SQLite3)
+ 
+ include(CMakePackageConfigHelpers)
+-include(CheckCSourceRuns)
++include(CheckCSourceCompiles)
+ include(CheckFunctionExists)
+ include(CheckIncludeFiles)
+ include(CheckLibraryExists)
+@@ -92,11 +92,15 @@ check_and_define(FUNCS check_function_exists)
+ 
+ if(STRERROR_R)
+     target_compile_definitions(SQLite3 PRIVATE HAVE_STRERROR_R=1 HAVE_DECL_STRERROR_R=1)
+-    check_c_source_runs("
++    check_c_source_compiles("
++    #if defined(__GNUC__) && !defined(_GNU_SOURCE)
++    #define _GNU_SOURCE
++    #endif
+     #include <string.h>
+-    int main() {
+-        return (strerror_r(0, (char*)0, 0) == (char*)0);
++    int main(void) {
++        char buf[16];
++        return (int)*strerror_r(0, buf, sizeof(buf));
+     }" HAVE_GNU_STRERROR_R)
+     if(HAVE_GNU_STRERROR_R)
+         target_compile_definitions(SQLite3 PRIVATE STRERROR_R_CHAR_P=1)
+     endif()
 -- 
 2.50.1
-
