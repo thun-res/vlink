@@ -12,12 +12,14 @@ vlink_progress_init "Notify release result" \
 vlink_progress_start "Resolve release status"
 status=success
 event="${GITHUB_EVENT_NAME:-}"
+prerelease="${GITHUB_RELEASE_PRERELEASE:-false}"
 for result in \
     "${DOCKER_IMAGES_RESULT:-}" \
     "${PORTABLE_LINUX_RESULT:-}" \
     "${PORTABLE_MACOS_RESULT:-}" \
     "${PORTABLE_WINDOWS_RESULT:-}" \
     "${LINUX_PACKAGES_RESULT:-}" \
+    "${PYTHON_WHEELS_RESULT:-}" \
     "${PUBLISH_GITHUB_RELEASE_RESULT:-}" \
     "${COVERAGE_RESULT:-}" \
     "${PUBLISH_DOCS_RESULT:-}"; do
@@ -32,6 +34,16 @@ for result in \
             ;;
     esac
 done
+case "${PUBLISH_PYPI_RESULT:-}" in
+    failure | cancelled)
+        status=failure
+        ;;
+    skipped)
+        if [ "$event" = release ] && [ "$prerelease" != true ]; then
+            status=failure
+        fi
+        ;;
+esac
 vlink_progress_complete "Resolve release status"
 
 vlink_progress_start "Compose email body"
@@ -48,6 +60,8 @@ if body="$(mktemp)" &&
         echo "portable-macos: ${PORTABLE_MACOS_RESULT:-}"
         echo "portable-windows: ${PORTABLE_WINDOWS_RESULT:-}"
         echo "linux-packages: ${LINUX_PACKAGES_RESULT:-}"
+        echo "python-wheels: ${PYTHON_WHEELS_RESULT:-}"
+        echo "publish-pypi: ${PUBLISH_PYPI_RESULT:-}"
         echo "publish-github-release: ${PUBLISH_GITHUB_RELEASE_RESULT:-}"
         echo "coverage: ${COVERAGE_RESULT:-}"
         echo "publish-docs: ${PUBLISH_DOCS_RESULT:-}"

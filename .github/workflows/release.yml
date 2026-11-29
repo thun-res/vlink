@@ -18,6 +18,11 @@ on:
         required: true
         type: boolean
         default: true
+      build_python_wheels:
+        description: Build Python sdist and wheels for PyPI
+        required: true
+        type: boolean
+        default: false
   release:
     types:
       - published
@@ -56,6 +61,55 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_linux_packages
     needs: docker-images
     uses: ./.github/workflows/release-linux-packages.yml
+  python-wheels:
+    name: python-wheels
+    if: github.event_name != 'workflow_dispatch' || inputs.build_python_wheels
+    uses: ./.github/workflows/release-python-wheels.yml
+    with:
+      verify_release_tag: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+  publish-pypi:
+    name: publish-pypi
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    permissions:
+      id-token: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/vlink
+    needs:
+      - python-wheels
+    steps:
+      - name: Download Python distribution artifacts
+        id: download_python_artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          path: pypi-dist
+          pattern: python-dist-*
+          merge-multiple: true
+
+      - name: Clean partial download before retry
+        if: steps.download_python_artifacts.outcome == 'failure'
+        run: rm -rf pypi-dist
+
+      - name: Download Python distribution artifacts (retry)
+        if: steps.download_python_artifacts.outcome == 'failure'
+        uses: actions/download-artifact@v7
+        with:
+          path: pypi-dist
+          pattern: python-dist-*
+          merge-multiple: true
+
+      - name: Verify Python distribution completeness
+        run: |
+          test "$(find pypi-dist -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+          test "$(find pypi-dist -maxdepth 1 -name '*.whl' | wc -l)" -eq 24
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: pypi-dist
   publish-github-release:
     name: publish-github-release
     if: github.event_name == 'release'
@@ -353,6 +407,8 @@ jobs:
       - portable-macos
       - portable-windows
       - linux-packages
+      - python-wheels
+      - publish-pypi
       - publish-github-release
       - coverage
       - publish-docs
@@ -368,7 +424,10 @@ jobs:
           PORTABLE_MACOS_RESULT: ${{ needs.portable-macos.result }}
           PORTABLE_WINDOWS_RESULT: ${{ needs.portable-windows.result }}
           LINUX_PACKAGES_RESULT: ${{ needs.linux-packages.result }}
+          PYTHON_WHEELS_RESULT: ${{ needs.python-wheels.result }}
+          PUBLISH_PYPI_RESULT: ${{ needs.publish-pypi.result }}
           PUBLISH_GITHUB_RELEASE_RESULT: ${{ needs.publish-github-release.result }}
+          GITHUB_RELEASE_PRERELEASE: ${{ github.event.release.prerelease || false }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           PUBLISH_DOCS_RESULT: ${{ needs.publish-docs.result }}
           VLINK_NOTIFY_SMTP_HOST: ${{ secrets.VLINK_NOTIFY_SMTP_HOST }}
