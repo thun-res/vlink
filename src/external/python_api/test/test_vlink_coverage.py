@@ -499,8 +499,9 @@ def test_process_buffer_and_pid():
     state_changes = []
     p.register_state_changed_callback(lambda s: state_changes.append(s))
     p.set_process_mode(_vlink.Process.Mode.Merged)
-    p.start("/bin/true")
-    p.wait_for_finished(5000)
+    p.start(sys.executable, ["-c", "pass"])
+    assert p.wait_for_finished(5000)
+    assert p.get_exit_code() == 0
     # After wait_for_finished, get_process_id may be reset to -1; only assert it's an int.
     assert isinstance(p.get_process_id(), int)
     time.sleep(0.1)

@@ -2,6 +2,7 @@
 """Comprehensive test for ALL VLink Python bindings including newly added APIs."""
 
 import concurrent.futures
+import gc
 import os
 import signal
 import subprocess
@@ -1035,16 +1036,19 @@ def test_fixed_utf8_fields():
 
 
 def test_process():
+    py = sys.executable
+    tmp_dir = tempfile.gettempdir()
+
     # Static execute
-    ret = _vlink.Process.execute("/bin/echo", ["hello"])
+    ret = _vlink.Process.execute(py, ["-c", "print('hello')"])
     assert ret == 0
 
     # Instance-based
     p = _vlink.Process()
     assert p.get_state() == _vlink.Process.State.NotRunning
 
-    p.set_working_directory("/tmp")
-    assert p.get_working_directory() == "/tmp"
+    p.set_working_directory(tmp_dir)
+    assert p.get_working_directory() == tmp_dir
 
     p.set_inherit_environment(True)
     assert p.get_inherit_environment()
@@ -1055,7 +1059,7 @@ def test_process():
     # Run a command and read output
     p2 = _vlink.Process()
     p2.set_process_mode(_vlink.Process.Mode.Merged)
-    p2.start("/bin/echo", ["hello_vlink"])
+    p2.start(py, ["-c", "print('hello_vlink')"])
     p2.wait_for_finished(5000)
     output = p2.read_all()
     assert b"hello_vlink" in output
@@ -1065,19 +1069,20 @@ def test_process():
     # start_command
     p3 = _vlink.Process()
     p3.set_process_mode(_vlink.Process.Mode.Merged)
-    p3.start_command("/bin/echo test_cmd")
+    escaped_py = py.replace("\\", "\\\\").replace('"', '\\"')
+    p3.start_command(f'"{escaped_py}" -c print(12345)')
     p3.wait_for_finished(5000)
     out3 = p3.read_all()
-    assert b"test_cmd" in out3
+    assert b"12345" in out3
 
     # start_detached
-    assert _vlink.Process.start_detached("/bin/true")
+    assert _vlink.Process.start_detached(py, ["-c", "pass"])
 
     # Callbacks
     finished_info = [None]
     p4 = _vlink.Process()
     p4.register_finished_callback(lambda code, status: finished_info.__setitem__(0, (code, status)))
-    p4.start("/bin/true")
+    p4.start(py, ["-c", "pass"])
     p4.wait_for_finished(5000)
     time.sleep(0.1)
     assert finished_info[0] is not None
@@ -1089,13 +1094,13 @@ def test_process():
 
     def reject_restart_from_callback(code, status):
         try:
-            p4_restart.start("/bin/true")
+            p4_restart.start(py, ["-c", "pass"])
         except RuntimeError as exc:
             restart_error.append(str(exc))
         restart_checked.set()
 
     p4_restart.register_finished_callback(reject_restart_from_callback)
-    p4_restart.start("/bin/true")
+    p4_restart.start(py, ["-c", "pass"])
     assert restart_checked.wait(2.0)
     assert restart_error and "active callback" in restart_error[0]
     p4_restart.close()
@@ -1103,7 +1108,7 @@ def test_process():
 
     p5 = _vlink.Process()
     p5.set_process_mode(_vlink.Process.Mode.Merged)
-    p5.start("/bin/echo", ["line_one"])
+    p5.start(py, ["-c", "print('line_one')"])
     p5.wait_for_finished(5000)
     assert isinstance(p5.can_read_line_stdout(), bool)
     line = p5.read_line_stdout()
@@ -1111,14 +1116,14 @@ def test_process():
 
     p6 = _vlink.Process()
     p6.set_process_mode(_vlink.Process.Mode.Merged)
-    p6.start("/bin/echo", ["chunk"])
+    p6.start(py, ["-c", "print('chunk')"])
     p6.wait_for_finished(5000)
     chunk_out = p6.read_stdout(0)
     assert isinstance(chunk_out, bytes)
 
     p7 = _vlink.Process()
     p7.set_process_mode(_vlink.Process.Mode.Merged)
-    p7.start("/bin/cat")
+    p7.start(py, ["-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"])
     assert p7.wait_for_started(5000)
     assert p7.write(bytearray(b"bytes_write_line\n"))
     p7.close_write_channel()
@@ -1302,7 +1307,7 @@ def test_utils_extended():
     # set_thread_name without thread arg
     assert isinstance(_vlink.utils.set_thread_name("py_audit_thread"), bool)
 
-    assert _vlink.utils.wait_for_device("/tmp", 10, 1)
+    assert _vlink.utils.wait_for_device(tempfile.gettempdir(), 10, 1)
 
     print("[PASS] Utils extended")
 
@@ -1772,6 +1777,8 @@ def test_bag_extended():
 
     r.quit()
     r.wait_for_quit(5000)
+    del info, metas, r
+    gc.collect()
 
     os.remove(bag_path)
     print("[PASS] Bag extended")
@@ -1812,6 +1819,8 @@ def test_bag_writer_explicit_zero_timestamp():
 
     r.quit()
     r.wait_for_quit(5000)
+    del r
+    gc.collect()
     os.remove(bag_path)
     print("[PASS] BagWriter explicit timestamp=0")
 
@@ -2068,14 +2077,14 @@ def fail_callback(sig):
     raise RuntimeError("expected callback failure")
 
 vlink.utils.register_terminate_signal(fail_callback, False, True)
-os.kill(os.getpid(), signal.SIGTERM)
+signal.raise_signal(signal.SIGTERM)
 print("still alive")
 """
     passthrough_result = subprocess.run(
         [sys.executable, "-c", passthrough_check],
         capture_output=True,
         text=True,
-        timeout=3.0,
+        timeout=10.0,
     )
     if os.name == "nt":
         assert passthrough_result.returncode != 0
@@ -2091,7 +2100,7 @@ print("still alive")
             pass
 
         _vlink.utils.register_terminate_signal(signal_received.append)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
         assert signal_received == [signal.SIGTERM]
     finally:
         for sig, handler in previous.items():
