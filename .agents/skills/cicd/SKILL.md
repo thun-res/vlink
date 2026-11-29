@@ -25,7 +25,7 @@ description: >-
 | `release-portable-macos.yml` | — | — | — | — | — | ✔ |
 | `release-portable-windows.yml` | — | — | — | — | — | ✔ |
 | `release-linux-packages.yml` | — | — | — | — | — | ✔ |
-| `release-python-wheels.yml` | — | — | — | — | ✔ | — |
+| `release-python-wheels.yml` | — | — | — | — | ✔ | ✔ |
 | `release.yml` | — | — | published | — | ✔ | — |
 
 ¹ `ci-agent-skills.yml`、`ci-lint.yml` 与 `ci-test.yml` 的 push 分支为
@@ -38,7 +38,7 @@ Copilot code review 是 GitHub 托管服务,不是仓库 Actions workflow,
 不支持通过本 skill dispatch、查看 job 日志或重跑。其自动审查设置在
 GitHub 账户/仓库中管理,不得把服务可用性配置为 CI 必需检查。
 
-`release.yml` 复用 docker、coverage 与四个 `release-*` 子工作流(`release-portable-*` 与 `release-linux-packages.yml`,仅由 `workflow_call` 调用);`release-python-wheels.yml` 独立为纯手动 `workflow_dispatch` 工作流,不随 `release` 事件自动触发,可通过 `publish_pypi=true` 手动发布 PyPI。
+`release.yml` 复用 docker、coverage 与四个 `release-*` 子工作流(`release-portable-*` 与 `release-linux-packages.yml`,仅由 `workflow_call` 调用);`release-python-wheels.yml` 不随 `release` 事件自动触发,支持独立手动 `workflow_dispatch`(含 `publish_pypi=true` 发布 PyPI)以及在 `release.yml` 手动 `workflow_dispatch` 时通过 `build_python_wheels=true` 仅构建验证。
 coverage 的定时任务为每周日 18:30 UTC,并带最近提交门禁;手动 dispatch
 或 release 传入 `force_run` 时不受该门禁。
 
@@ -63,7 +63,7 @@ gh workflow run docker-images.yml --repo thun-res/vlink --ref master
 gh workflow run release-python-wheels.yml --repo thun-res/vlink --ref master \
   -f publish_pypi=false -f verify_release_tag=false
 gh workflow run release.yml --repo thun-res/vlink --ref master \
-  -f publish_pages=true -f build_portable=true -f build_linux_packages=true
+  -f publish_pages=true -f build_portable=true -f build_linux_packages=true -f build_python_wheels=false
 ```
 
 前四条的 `vlink_ref` 应设为待验证的功能分支。`docker-images.yml` 与
