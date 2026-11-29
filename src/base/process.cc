@@ -913,6 +913,9 @@ bool Process::wait_for_finished(int msecs) {
     if (::GetExitCodeProcess(impl_->process, &exit_code)) {
       read_from_pipes_with_lock();
       handle_process_exit(static_cast<int>(exit_code), kNormalExitStatus);
+
+      std::unique_lock lock(impl_->state_mtx);
+      impl_->state_cv.wait(lock, [this]() { return impl_->state.load(std::memory_order_acquire) == kNotRunningState; });
     }
 
     return true;
@@ -1584,6 +1587,7 @@ void Process::close_write_channel() {
 
 int Process::execute(const std::string& program, const std::vector<std::string>& arguments, int timeout_ms) {
   Process process;
+  process.set_inherit_environment(true);
   process.start(program, arguments);
 
   if VUNLIKELY (!process.wait_for_started(5000)) {
