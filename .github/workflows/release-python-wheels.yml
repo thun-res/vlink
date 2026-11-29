@@ -254,6 +254,7 @@ jobs:
           package-dir: ${{ runner.temp }}/sdist-src
         env:
           CIBW_ARCHS_WINDOWS: AMD64
+          CMAKE_GENERATOR: Ninja
           CMAKE_ARGS: "-DENABLE_CCACHE_BUILD=ON"
 
       - name: Upload Windows wheels
