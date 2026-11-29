@@ -2,8 +2,8 @@
 VLink nanobind wrapper.
 """
 
-from _vlink_nanobind import *  # noqa: F401,F403
-from _vlink_nanobind import (
+from ._vlink_nanobind import *  # noqa: F401,F403
+from ._vlink_nanobind import (
     ImplType, TransportType, InitType, SecurityType, ActionType, SchemaType, LogLevel, StatusType,
     TimerMethod, TimerAccuracy, MessageLoopType, MessageLoopStrategy, TaskPriority,
     ThreadPoolType, ThreadPoolStrategy,
@@ -24,13 +24,13 @@ from _vlink_nanobind import (
 )
 
 try:
-    from _vlink_nanobind import MemoryResource  # noqa: F401
+    from ._vlink_nanobind import MemoryResource  # noqa: F401
     _HAS_MEMORY_RESOURCE = True
 except ImportError:
     _HAS_MEMORY_RESOURCE = False
 
 try:
-    from _vlink_nanobind import ProxyAPI, ProxyServer  # noqa: F401
+    from ._vlink_nanobind import ProxyAPI, ProxyServer  # noqa: F401
     _HAS_PROXY = True
 except ImportError:
     _HAS_PROXY = False

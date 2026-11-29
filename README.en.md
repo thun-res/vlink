@@ -119,6 +119,12 @@ find_package(vlink REQUIRED COMPONENTS shm dds)
 target_link_libraries(my_app PRIVATE vlink::vlink vlink::shm vlink::dds)
 ```
 
+Python users can install via pip (bundles `intra`, `shm`, `dds`, `ddsc` transports, Proxy, and all 11 `vlink-*` CLI tools):
+
+```bash
+pip install vlink
+```
+
 Full build, cross-compilation, and integration details are in [Build and Integration](doc/01-started.md).
 
 ---

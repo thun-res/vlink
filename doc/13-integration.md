@@ -316,7 +316,7 @@ vlink_create_publisher_with_ssl_options("mqtt://sensor/data", &schema, &pub, &op
 
 vlink 为 Python 提供两条路径，**首选原生绑定**：
 
-- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink.py` 负责导出），编译产出名为 `_vlink_nanobind` 的扩展模块，由 `vlink.py` 再导出（`from _vlink_nanobind import *`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。需在配置时开启构建开关 `ENABLE_PYTHON_API`（`CMakeLists.txt` 中默认 `OFF`），即 `cmake -DENABLE_PYTHON_API=ON ...`；该开关依赖系统已安装 `nanobind`。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink.py` 的 `__all__` 为准：
+- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer` 及全部 11 个 `vlink-*` 命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`）；从仓库根执行 `pip install .` 源码构建需 CMake ≥ 3.18、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
   - 收发端点：`Publisher`、`Subscriber`、`Server`、`Client`、`Setter`、`Getter`、`FireForgetServer`、`FireForgetClient`；
   - 安全版端点：`Security`、`SecurityConfig`、`SecurityConfigAdvanced`、`SecurityPublisher`、`SecuritySubscriber`、`SecurityServer`、`SecurityClient`、`SecuritySetter`、`SecurityGetter`、`SecurityFireForgetServer`、`SecurityFireForgetClient`、`SslOptions`；
   - 录制/回放与发现：`BagWriter`、`BagReader`、`TriggerRecorder`、`DiscoveryViewer`；
@@ -341,7 +341,7 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
   | `callbacks.h/.cc`、`ownership.h/.cc` | 共用 GIL、回调生命周期与 Python 对象所有权管理 |
   | `bindings.h`、`buffer.h`、`strings.h` | 注册声明、buffer 转换与 UTF-8 辅助 |
 
-  所有功能文件共同编译为同一个 `_vlink_nanobind` 扩展，Python 导入方式和安装布局不变。
+  所有功能文件共同编译为同一个 `_vlink_nanobind` 扩展，与 `__init__.py` 共同构成 `vlink` 包（CMake 常规安装到 `<libdir>/python/vlink/`，wheel 安装到 `site-packages/vlink/`），公开导入方式保持 `import vlink`。
 
   Python 生命周期与可修改数据的约定：
 

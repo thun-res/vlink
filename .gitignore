@@ -1,7 +1,9 @@
 /build*
+/dist
 /external
 /install
 /vcpkg_installed
+/wheelhouse
 /package.json
 /package-lock.json
 

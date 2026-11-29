@@ -36,8 +36,10 @@ files).
 | `protobuf` | BSD-3-Clause | <https://github.com/protocolbuffers/protobuf> | static, linked into CLI/viewer/webviz (CPM) |
 | `flatbuffers` | Apache-2.0 | <https://github.com/google/flatbuffers> | static, linked into CLI/viewer/webviz (CPM) |
 | `sqlite3` | Public Domain | <https://www.sqlite.org> | static, linked into libvlink (CPM) |
-| `openssl` | Apache-2.0 | <https://www.openssl.org> | static, linked into libvlink for security (CPM) |
+| `openssl` | Apache-2.0 / OpenSSL | <https://www.openssl.org> | static (CPM) or dynamic, bundled into Python wheels by auditwheel/delocate/delvewheel |
 | `zstd` | BSD-3-Clause | <https://github.com/facebook/zstd> | static (library only, BSD-3); the upstream `COPYING` file (GPL-2.0, for the CLI we do not ship) is intentionally not bundled |
+| `nanobind` | BSD-3-Clause | <https://github.com/wjakob/nanobind> | static, linked into Python extension `_vlink_nanobind` |
+| `libacl` | LGPL-2.1-or-later | <https://savannah.nongnu.org/projects/acl> | dynamic, bundled into Linux Python wheels by auditwheel (Iceoryx dep) |
 | `ffmpeg` | LGPL-2.1-or-later | <https://ffmpeg.org> | dynamic, bundled by build-conan.sh (viewer) |
 | `qt` | LGPL-3.0 | <https://www.qt.io> | dynamic, bundled by build-conan.sh (viewer) |
 | `osg` | OSGPL-0.0 | <https://www.openscenegraph.com> | dynamic, bundled by build-conan.sh (viewer) |

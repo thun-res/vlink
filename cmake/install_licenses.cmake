@@ -15,11 +15,13 @@ set(_vlink_license_candidates
     NOTICE.md
     COPYING
     COPYING.txt
+    COPYING.LGPL
     COPYING.MPL2
     COPYING.BSD
     COPYING.APACHE
     COPYING.README
     COPYRIGHT
+    copyright
     license.txt
 )
 
@@ -28,8 +30,11 @@ function(vlink_install_license_dir name src_dir)
     return()
   endif()
   set(_files)
+  set(_seen_lower)
   foreach(_f IN LISTS _vlink_license_candidates)
-    if(EXISTS ${src_dir}/${_f})
+    string(TOLOWER "${_f}" _f_lower)
+    if(EXISTS ${src_dir}/${_f} AND NOT "${_f_lower}" IN_LIST _seen_lower)
+      list(APPEND _seen_lower "${_f_lower}")
       list(APPEND _files ${src_dir}/${_f})
     endif()
   endforeach()
@@ -152,7 +157,42 @@ if(ENABLE_CPM OR ENABLE_CPM_ALL)
   endforeach()
 endif()
 
-if(IS_ABSOLUTE "${VLINK_LICENSES_DIR}")
+if(SKBUILD)
+  function(_vlink_install_first_license name)
+    foreach(_dir IN LISTS ARGN)
+      if(IS_DIRECTORY "${_dir}")
+        foreach(_f IN LISTS _vlink_license_candidates)
+          if(EXISTS "${_dir}/${_f}")
+            vlink_install_license_dir(${name} "${_dir}")
+            return()
+          endif()
+        endforeach()
+      endif()
+    endforeach()
+  endfunction()
+
+  if(ENABLE_SECURITY AND NOT DEFINED openssl_SOURCE_DIR)
+    set(_vlink_sys_openssl_dirs)
+    if(DEFINED OPENSSL_INCLUDE_DIR AND EXISTS "${OPENSSL_INCLUDE_DIR}/..")
+      list(APPEND _vlink_sys_openssl_dirs "${OPENSSL_INCLUDE_DIR}/..")
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      file(GLOB _vlink_linux_openssl_lic_dirs "/usr/share/licenses/openssl*" "/usr/share/doc/libssl*")
+      list(APPEND _vlink_sys_openssl_dirs ${_vlink_linux_openssl_lic_dirs})
+    endif()
+    _vlink_install_first_license(openssl ${_vlink_sys_openssl_dirs})
+  endif()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET vlink-shm)
+    file(GLOB _vlink_linux_acl_lic_dirs "/usr/share/licenses/libacl*" "/usr/share/licenses/acl*"
+         "/usr/share/doc/libacl*" "/usr/share/doc/acl*"
+    )
+    _vlink_install_first_license(libacl ${_vlink_linux_acl_lic_dirs})
+  endif()
+endif()
+
+if(SKBUILD)
+  set(VLINK_LICENSES_DISPLAY_PATH "${VLINK_LICENSES_DIR}")
+elseif(IS_ABSOLUTE "${VLINK_LICENSES_DIR}")
   set(VLINK_LICENSES_DISPLAY_PATH "${VLINK_LICENSES_DIR}")
 else()
   set(VLINK_LICENSES_DISPLAY_PATH "${CMAKE_INSTALL_PREFIX}/${VLINK_LICENSES_DIR}")
@@ -160,7 +200,7 @@ endif()
 configure_file(${CMAKE_SOURCE_DIR}/cmake/LICENSE_NOTICES.md.in ${CMAKE_BINARY_DIR}/LICENSE_NOTICES.md @ONLY)
 install(FILES ${CMAKE_BINARY_DIR}/LICENSE_NOTICES.md DESTINATION ${VLINK_LICENSES_DIR})
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SKBUILD)
   if(IS_ABSOLUTE "${VLINK_LICENSES_DIR}")
     set(_vlink_lic_link_target "${VLINK_LICENSES_DIR}")
   else()

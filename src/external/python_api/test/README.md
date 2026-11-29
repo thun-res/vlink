@@ -26,7 +26,7 @@
 
 ## 运行
 
-先开启 `ENABLE_PYTHON_API=ON`，构建 `_vlink_nanobind`，并将其输出目录加入 `PYTHONPATH`。
+先开启 `ENABLE_PYTHON_API=ON`，构建 `_vlink_nanobind`（生成 `output/lib/vlink/` 包），并将 `vlink` 包的父目录（如 `output/lib` 或安装后的 `lib/python`）加入 `PYTHONPATH`；通过 `pip install` 安装的 wheel 可直接导入，无需设置 `PYTHONPATH`。
 
 ```bash
 # 烟雾测试（最常用）
