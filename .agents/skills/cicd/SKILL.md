@@ -25,7 +25,7 @@ description: >-
 | `release-portable-macos.yml` | — | — | — | — | — | ✔ |
 | `release-portable-windows.yml` | — | — | — | — | — | ✔ |
 | `release-linux-packages.yml` | — | — | — | — | — | ✔ |
-| `release-python-wheels.yml` | — | — | — | — | ✔ | ✔ |
+| `release-python-wheels.yml` | — | — | — | — | ✔ | — |
 | `release.yml` | — | — | published | — | ✔ | — |
 
 ¹ `ci-agent-skills.yml`、`ci-lint.yml` 与 `ci-test.yml` 的 push 分支为
@@ -38,8 +38,7 @@ Copilot code review 是 GitHub 托管服务,不是仓库 Actions workflow,
 不支持通过本 skill dispatch、查看 job 日志或重跑。其自动审查设置在
 GitHub 账户/仓库中管理,不得把服务可用性配置为 CI 必需检查。
 
-`release.yml` 复用 docker、coverage 与五个 `release-*` 子工作流;
-除 `release-python-wheels.yml` 同时支持直接 dispatch(仅构建 sdist/wheels 产物,不推 PyPI)外,其余四个 `release-*` 子工作流只能由 `workflow_call` 调用。
+`release.yml` 复用 docker、coverage 与四个 `release-*` 子工作流(`release-portable-*` 与 `release-linux-packages.yml`,仅由 `workflow_call` 调用);`release-python-wheels.yml` 独立为纯手动 `workflow_dispatch` 工作流,不随 `release` 事件自动触发,可通过 `publish_pypi=true` 手动发布 PyPI。
 coverage 的定时任务为每周日 18:30 UTC,并带最近提交门禁;手动 dispatch
 或 release 传入 `force_run` 时不受该门禁。
 
@@ -61,18 +60,27 @@ gh workflow run ci-test.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run ci-agent-skills.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run ci-coverage.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run docker-images.yml --repo thun-res/vlink --ref master
-gh workflow run release-python-wheels.yml --repo thun-res/vlink --ref master
+gh workflow run release-python-wheels.yml --repo thun-res/vlink --ref master \
+  -f publish_pypi=false -f verify_release_tag=false
 gh workflow run release.yml --repo thun-res/vlink --ref master \
-  -f publish_pages=true -f build_portable=true -f build_linux_packages=true -f build_python_wheels=false
+  -f publish_pages=true -f build_portable=true -f build_linux_packages=true
 ```
 
-前四条的 `vlink_ref` 应设为待验证的功能分支。发布类工作流固定从
-`master` 触发。
+前四条的 `vlink_ref` 应设为待验证的功能分支。`docker-images.yml` 与
+`release.yml` 固定从 `master` 触发;`release-python-wheels.yml` 仅构建
+(`publish_pypi=false`、`verify_release_tag=false`)可从 `master` 或功能
+分支触发,开启 `publish_pypi=true` 或 `verify_release_tag=true` 时必须
+从版本 tag(`--ref v<version.txt>`)触发(工作流强制校验完整引用
+`refs/tags/v<version.txt>`),且首次发布 PyPI 前需确认 PyPI Trusted
+Publisher 已绑定新工作流文件名 `release-python-wheels.yml` 与 `pypi`
+环境。
 
 `docker-images.yml` 会向 GHCR 推送镜像并移动
 `vlink-ubuntu20:latest` / `vlink-ubuntu22:latest`;
-`release.yml` 会构建发布产物并可部署 Pages。两者都属于发布写操作,
-**执行前必须向用户复述 workflow、ref、参数和外部影响并确认**。
+`release.yml` 会构建发布产物并可部署 Pages;
+`release-python-wheels.yml` 在 `publish_pypi=true` 时会向生产 PyPI
+上传不可逆的发布版本。上述均属于发布写操作,**执行前必须向用户复述
+workflow、ref、参数和外部影响并确认**。
 
 ## 4. 查看状态与日志
 
