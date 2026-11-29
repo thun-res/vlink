@@ -498,6 +498,7 @@ def test_process_buffer_and_pid():
 
     state_changes = []
     p.register_state_changed_callback(lambda s: state_changes.append(s))
+    p.set_inherit_environment(True)
     p.set_process_mode(_vlink.Process.Mode.Merged)
     p.start(sys.executable, ["-c", "pass"])
     assert p.wait_for_finished(5000)

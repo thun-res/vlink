@@ -681,6 +681,7 @@ assert loop.async_run()
 done = threading.Event()
 timer = None
 process = vlink.Process()
+process.set_inherit_environment(True)
 
 def nested_state_callback(state):
     global timer
@@ -1058,6 +1059,7 @@ def test_process():
 
     # Run a command and read output
     p2 = _vlink.Process()
+    p2.set_inherit_environment(True)
     p2.set_process_mode(_vlink.Process.Mode.Merged)
     p2.start(py, ["-c", "print('hello_vlink')"])
     p2.wait_for_finished(5000)
@@ -1068,6 +1070,7 @@ def test_process():
 
     # start_command
     p3 = _vlink.Process()
+    p3.set_inherit_environment(True)
     p3.set_process_mode(_vlink.Process.Mode.Merged)
     escaped_py = py.replace("\\", "\\\\").replace('"', '\\"')
     p3.start_command(f'"{escaped_py}" -c print(12345)')
@@ -1081,6 +1084,7 @@ def test_process():
     # Callbacks
     finished_info = [None]
     p4 = _vlink.Process()
+    p4.set_inherit_environment(True)
     p4.register_finished_callback(lambda code, status: finished_info.__setitem__(0, (code, status)))
     p4.start(py, ["-c", "pass"])
     p4.wait_for_finished(5000)
@@ -1091,6 +1095,7 @@ def test_process():
     restart_error = []
     restart_checked = threading.Event()
     p4_restart = _vlink.Process()
+    p4_restart.set_inherit_environment(True)
 
     def reject_restart_from_callback(code, status):
         try:
@@ -1107,6 +1112,7 @@ def test_process():
     p4_restart.register_finished_callback(lambda code, status: None)
 
     p5 = _vlink.Process()
+    p5.set_inherit_environment(True)
     p5.set_process_mode(_vlink.Process.Mode.Merged)
     p5.start(py, ["-c", "print('line_one')"])
     p5.wait_for_finished(5000)
@@ -1115,6 +1121,7 @@ def test_process():
     assert line is None or b"line_one" in line
 
     p6 = _vlink.Process()
+    p6.set_inherit_environment(True)
     p6.set_process_mode(_vlink.Process.Mode.Merged)
     p6.start(py, ["-c", "print('chunk')"])
     p6.wait_for_finished(5000)
@@ -1122,6 +1129,7 @@ def test_process():
     assert isinstance(chunk_out, bytes)
 
     p7 = _vlink.Process()
+    p7.set_inherit_environment(True)
     p7.set_process_mode(_vlink.Process.Mode.Merged)
     p7.start(py, ["-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"])
     assert p7.wait_for_started(5000)
@@ -1155,6 +1163,7 @@ def callback():
 
 child_code = "import time\nprint('ready', flush=True)\ntime.sleep(60)"
 process = vlink.Process()
+process.set_inherit_environment(True)
 process.register_ready_read_stdout_callback(callback)
 process.start(sys.executable, ["-u", "-c", child_code])
 assert process.wait_for_started(3000)
@@ -1194,6 +1203,7 @@ class Callback:
 
 child_code = "import time\nprint('ready', flush=True)\ntime.sleep(60)"
 process = vlink.Process()
+process.set_inherit_environment(True)
 process.register_ready_read_stdout_callback(Callback())
 process.start(sys.executable, ["-u", "-c", child_code])
 allow_delete.set()
@@ -1223,6 +1233,7 @@ def finished(code, status):
     returned.set()
 
 process = vlink.Process()
+process.set_inherit_environment(True)
 process.register_finished_callback(finished)
 process.start(sys.executable, ["-c", "pass"])
 assert entered.wait(5.0)
