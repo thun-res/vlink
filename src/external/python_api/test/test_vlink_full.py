@@ -2566,10 +2566,19 @@ assert not viewer.is_running()
 viewer = None
 publisher = None
 '''
-    env = dict(os.environ, VLINK_DISCOVERY_DISABLE="0")
-    subprocess.run(
-        [sys.executable, "-c", code], env=env, check=True, capture_output=True, text=True, timeout=15.0,
+    env = dict(
+        os.environ,
+        VLINK_DISCOVERY_DISABLE="0",
+        VLINK_DISCOVERY_IP=os.environ.get("VLINK_DISCOVERY_IP", "127.0.0.1"),
     )
+    try:
+        subprocess.run(
+            [sys.executable, "-c", code], env=env, check=True, capture_output=True, text=True, timeout=15.0,
+        )
+    except subprocess.CalledProcessError as error:
+        raise AssertionError(
+            f"DiscoveryViewer lifecycle failed: stdout={error.stdout!r} stderr={error.stderr!r}"
+        ) from error
     print("[PASS] DiscoveryViewer lifecycle")
 
 
