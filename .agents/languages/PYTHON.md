@@ -10,7 +10,7 @@ Python 文件。没有仓库配置支持的外部风格规则不得自行引入;
 - 使用 4 空格缩进、UTF-8、`snake_case` 函数/变量、`PascalCase`
   类型、`UPPER_SNAKE_CASE` 常量。
 - 导入顺序为标准库、第三方、本项目,分组间空一行。通配导入只允许
-  `src/external/python_api/vlink.py` 这种明确的绑定转发层,并保留 lint 说明。
+  `src/external/python_api/vlink/__init__.py` 这种明确的绑定转发层,并保留 lint 说明。
 - 公共入口提供简短 docstring;注释解释约束和原因,不逐行翻译代码。
 - 类型标注跟随相邻公开 API;不得为了补 typing 引入运行时依赖或改变
   Python 兼容版本。
@@ -25,7 +25,7 @@ Python 文件。没有仓库配置支持的外部风格规则不得自行引入;
 
 ## 2. VLink 绑定约束
 
-- nanobind 新增/删除/改名后,同批同步 `vlink.py` 的显式导入、现有
+- nanobind 新增/删除/改名后,同批同步 `vlink/__init__.py` 的显式导入、现有
   `__all__`(含可选符号的动态插入)、Python examples、测试与用户文档。
 - 可选符号只捕获预期异常,例如缺少可选绑定使用 `ImportError`;不得用
   宽泛 `except Exception` 隐藏 ABI 或初始化错误。

@@ -25,6 +25,7 @@ description: >-
 | `release-portable-macos.yml` | — | — | — | — | — | ✔ |
 | `release-portable-windows.yml` | — | — | — | — | — | ✔ |
 | `release-linux-packages.yml` | — | — | — | — | — | ✔ |
+| `release-python-wheels.yml` | — | — | — | — | ✔ | ✔ |
 | `release.yml` | — | — | published | — | ✔ | — |
 
 ¹ `ci-agent-skills.yml`、`ci-lint.yml` 与 `ci-test.yml` 的 push 分支为
@@ -37,8 +38,8 @@ Copilot code review 是 GitHub 托管服务,不是仓库 Actions workflow,
 不支持通过本 skill dispatch、查看 job 日志或重跑。其自动审查设置在
 GitHub 账户/仓库中管理,不得把服务可用性配置为 CI 必需检查。
 
-`release.yml` 复用 docker、coverage 与四个 `release-*` 子工作流;
-四个子工作流只能由 `workflow_call` 调用,不能直接 dispatch。
+`release.yml` 复用 docker、coverage 与五个 `release-*` 子工作流;
+除 `release-python-wheels.yml` 同时支持直接 dispatch(仅构建 sdist/wheels 产物,不推 PyPI)外,其余四个 `release-*` 子工作流只能由 `workflow_call` 调用。
 coverage 的定时任务为每周日 18:30 UTC,并带最近提交门禁;手动 dispatch
 或 release 传入 `force_run` 时不受该门禁。
 
@@ -60,8 +61,9 @@ gh workflow run ci-test.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run ci-agent-skills.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run ci-coverage.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run docker-images.yml --repo thun-res/vlink --ref master
+gh workflow run release-python-wheels.yml --repo thun-res/vlink --ref master
 gh workflow run release.yml --repo thun-res/vlink --ref master \
-  -f publish_pages=true -f build_portable=true -f build_linux_packages=true
+  -f publish_pages=true -f build_portable=true -f build_linux_packages=true -f build_python_wheels=false
 ```
 
 前四条的 `vlink_ref` 应设为待验证的功能分支。发布类工作流固定从

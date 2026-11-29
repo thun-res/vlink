@@ -131,7 +131,8 @@ CHANGELOG 当前版本段为空、含占位内容或与实际 diff 明显不符�
    发布成功,也不得因代码性失败自动重跑.
 3. workflow 成功后核对 Release 仍为 published;再查询未指定 tag 的
    latest Release,确认其 tag 为本次版本.检查发布资产和 `SHA256SUMS`
-   已上传,资产缺失即报告为未完成.
+   已上传,资产缺失即报告为未完成.同时核对 `publish-pypi` job(仅正式非
+   prerelease 触发)与 PyPI 项目页已上架本次版本.
 
 发布页面建立与发布产物完成是两个阶段;只有 tag、GitHub Release、
 workflow 和资产全部核对通过后才能宣称发版完成.
