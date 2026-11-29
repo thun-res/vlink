@@ -1,17 +1,25 @@
 name: Release Python Wheels
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      verify_release_tag:
-        description: Verify that GITHUB_REF_NAME matches v<version.txt>
-        required: false
+      publish_pypi:
+        description: Publish built sdist and wheels to PyPI
+        required: true
         type: boolean
         default: false
-  workflow_dispatch:
+      verify_release_tag:
+        description: Verify that GITHUB_REF matches refs/tags/v<version.txt> (always enforced when publish_pypi=true)
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: python-wheels-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: 1
@@ -28,12 +36,12 @@ jobs:
           persist-credentials: false
 
       - name: Verify release tag matches version.txt
-        if: inputs.verify_release_tag
+        if: inputs.verify_release_tag || inputs.publish_pypi
         run: |
-          expected="v$(tr -d '[:space:]' < version.txt)"
-          actual="${GITHUB_REF_NAME}"
+          expected="refs/tags/v$(tr -d '[:space:]' < version.txt)"
+          actual="${GITHUB_REF}"
           if [ "${actual}" != "${expected}" ]; then
-            echo "Release tag '${actual}' does not match version.txt '${expected}'" >&2
+            echo "Release ref '${actual}' does not match '${expected}'" >&2
             exit 1
           fi
 
@@ -264,3 +272,50 @@ jobs:
           overwrite: true
           if-no-files-found: error
           path: wheelhouse/*.whl
+
+  publish-pypi:
+    name: publish-pypi
+    if: inputs.publish_pypi
+    permissions:
+      id-token: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/vlink
+    needs:
+      - python-sdist
+      - python-wheels-linux
+      - python-wheels-macos
+      - python-wheels-windows
+    steps:
+      - name: Download Python distribution artifacts
+        id: download_python_artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          path: pypi-dist
+          pattern: python-dist-*
+          merge-multiple: true
+
+      - name: Clean partial download before retry
+        if: steps.download_python_artifacts.outcome == 'failure'
+        run: rm -rf pypi-dist
+
+      - name: Download Python distribution artifacts (retry)
+        if: steps.download_python_artifacts.outcome == 'failure'
+        uses: actions/download-artifact@v7
+        with:
+          path: pypi-dist
+          pattern: python-dist-*
+          merge-multiple: true
+
+      - name: Verify Python distribution completeness
+        run: |
+          test "$(find pypi-dist -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+          test "$(find pypi-dist -maxdepth 1 -name '*.whl' | wc -l)" -eq 24
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: pypi-dist
