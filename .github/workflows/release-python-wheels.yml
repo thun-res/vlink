@@ -1,6 +1,18 @@
 name: Release Python Wheels
 
 on:
+  workflow_call:
+    inputs:
+      publish_pypi:
+        description: Publish built sdist and wheels to PyPI
+        required: false
+        type: boolean
+        default: false
+      verify_release_tag:
+        description: Verify that GITHUB_REF matches refs/tags/v<version.txt> (always enforced when publish_pypi=true)
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       publish_pypi:
