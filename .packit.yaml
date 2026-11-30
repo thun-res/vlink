@@ -1,0 +1,24 @@
+upstream_project_url: https://github.com/thun-res/vlink
+upstream_tag_template: v{version}
+downstream_package_name: vlink
+specfile_path: packup/distro/fedora/vlink.spec
+files_to_sync:
+  - src: packup/distro/fedora/vlink.spec
+    dest: vlink.spec
+  - .packit.yaml
+
+jobs:
+  - job: copr_build
+    trigger: release
+    targets: [fedora-stable-x86_64, fedora-stable-aarch64]
+    preserve_project: true
+  - job: propose_downstream
+    trigger: release
+    upstream_tag_include: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+    dist_git_branches: [fedora-all]
+  - job: koji_build
+    trigger: commit
+    dist_git_branches: [fedora-all]
+  - job: bodhi_update
+    trigger: commit
+    dist_git_branches: [fedora-branched]

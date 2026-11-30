@@ -26,6 +26,7 @@ description: >-
 | `release-portable-windows.yml` | — | — | — | — | — | ✔ |
 | `release-linux-packages.yml` | — | — | — | — | — | ✔ |
 | `release-python-wheels.yml` | — | — | — | — | ✔ | ✔ |
+| `release-distro.yml` | — | — | 正式版 published | — | ✔（`ubuntu_only` 可仅投递 PPA） | — |
 | `release.yml` | — | — | published | — | ✔ | — |
 
 ¹ `ci-agent-skills.yml`、`ci-lint.yml` 与 `ci-test.yml` 的 push 分支为
@@ -60,6 +61,7 @@ gh workflow run ci-test.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run ci-agent-skills.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run ci-coverage.yml --repo thun-res/vlink --ref "${vlink_ref}"
 gh workflow run docker-images.yml --repo thun-res/vlink --ref master
+gh workflow run release-distro.yml --repo thun-res/vlink --ref master -f ubuntu_only=true
 gh workflow run release-python-wheels.yml --repo thun-res/vlink --ref master \
   -f publish_pypi=false -f verify_release_tag=false
 gh workflow run release.yml --repo thun-res/vlink --ref master \
@@ -78,6 +80,7 @@ Publisher 已绑定新工作流文件名 `release-python-wheels.yml` 与 `pypi`
 `docker-images.yml` 会向 GHCR 推送镜像并移动
 `vlink-ubuntu20:latest` / `vlink-ubuntu22:latest`;
 `release.yml` 会构建发布产物并可部署 Pages;
+`release-distro.yml` 会向已配置的发行版渠道投递，`ubuntu_only=true` 只上传至 PPA;
 `release-python-wheels.yml` 在 `publish_pypi=true` 时会向生产 PyPI
 上传不可逆的发布版本。上述均属于发布写操作,**执行前必须向用户复述
 workflow、ref、参数和外部影响并确认**。

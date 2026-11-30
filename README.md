@@ -119,10 +119,18 @@ find_package(vlink REQUIRED COMPONENTS shm dds)
 target_link_libraries(my_app PRIVATE vlink::vlink vlink::shm vlink::dds)
 ```
 
-Python 用户可直接通过 pip 安装（内置 `intra`、`shm`、`dds`、`ddsc` 后端、Proxy 及全部 11 个 `vlink-*` 命令行工具）：
+**Python（pip）**
 
 ```bash
 pip install vlink
+```
+
+**Ubuntu（[PPA](https://launchpad.net/~thunlu/+archive/ubuntu/vlink)）**
+
+```bash
+sudo add-apt-repository ppa:thunlu/vlink
+sudo apt update
+sudo apt install libvlink-dev vlink
 ```
 
 完整构建、交叉编译与集成方式见 [构建与集成](doc/01-started.md)。

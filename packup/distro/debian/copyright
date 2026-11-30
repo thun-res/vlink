@@ -1,0 +1,51 @@
+Upstream: VLink <https://github.com/thun-res/vlink>
+Copyright: 2026 Thun Lu and contributors
+
+VLink and the Debian packaging are distributed under the Apache License,
+Version 2.0. On Debian systems its full text is available in
+/usr/share/common-licenses/Apache-2.0.
+
+The following libraries are included in the runtime and command-line tools
+under the MIT license:
+
+  argparse    Pranav Srinivas Kumar and contributors, 2018–2022
+  json        Niels Lohmann and contributors, 2013–2025;
+              Evan Nemerson, 2016–2021 (Hedley); The Abseil Authors, 2018;
+              Björn Hoehrmann, 2008–2009; Florian Loitsch, 2009
+  lzav        Aleksey Vaneev, 2023–2026
+  mcap        Foxglove Technologies Inc.
+  robin-map   Thibaut Goetghebuer-Planchon, 2017
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+The upstream source archive also includes these separately licensed works:
+
+  thirdparty/asio          Christopher M. Kohlhoff, Boost Software License 1.0
+  thirdparty/bitsery       Mindaugas Vinkelis, MIT
+  thirdparty/doctest       Viktor Kirilov, MIT
+  thirdparty/exprtk        Arash Partow, MIT
+  thirdparty/eigen3        Eigen authors, primarily MPL-2.0. See COPYING.README
+                           and COPYING.* in that directory for file exceptions.
+  thirdparty/websocketpp   Peter Thorson and contributors, BSD-3-Clause.
+                           Its COPYING also covers the bundled base64, SHA1,
+                           MD5 and UTF-8 implementations.
+  viz/viewer/thirdparty/qcustomplot
+                           Emanuel Eichhammer, GPL-3.0-or-later
+  doc/doxygen-awesome-css  jothepro, MIT
+  cmake/cpm.cmake          Lars Melchior and contributors, MIT

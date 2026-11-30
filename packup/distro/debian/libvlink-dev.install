@@ -1,0 +1,3 @@
+usr/include/vlink
+usr/lib/*/libvlink*.so
+usr/lib/*/cmake

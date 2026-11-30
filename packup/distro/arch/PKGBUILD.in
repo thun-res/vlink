@@ -1,0 +1,34 @@
+# Maintainer: Thun Lu <thun.lu at zohomail dot cn>
+pkgname=vlink-dev
+pkgver=2.4.0
+pkgrel=1
+pkgdesc='C++ communication middleware with intra-process and MQTT transports, CLI tools and SDK'
+arch=('x86_64' 'aarch64')
+url='https://github.com/thun-res/vlink'
+license=('Apache-2.0' 'MIT')
+depends=('gcc-libs' 'glibc' 'openssl' 'paho-mqtt-c' 'sqlite' 'zstd')
+makedepends=('cmake')
+conflicts=('vlink-runtime')
+source=("vlink-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+    cmake -S "vlink-$pkgver" -B build -G 'Unix Makefiles' \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
+        -DINSTALL_CONFIG_DIR=share/vlink -DENABLE_SYMLINKS=OFF \
+        -DENABLE_EXAMPLES=OFF -DENABLE_PROXY=OFF \
+        -DENABLE_CLI_EPROTO=OFF -DENABLE_CLI_EFBS=OFF -DENABLE_CLI_PARSE=OFF \
+        -DSKIP_SHM=ON -DSKIP_SHM2=ON -DSKIP_DDS=ON -DSKIP_DDSC=ON \
+        -DSKIP_ZENOH=ON -DSKIP_SOMEIP=ON -DSKIP_FDBUS=ON
+    cmake --build build
+}
+
+check() {
+    test -f build/output/lib/libvlink-mqtt.so || return 1
+    build/output/bin/vlink-info --help
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+    mv "$pkgdir/usr/share/licenses/vlink" "$pkgdir/usr/share/licenses/$pkgname"
+}

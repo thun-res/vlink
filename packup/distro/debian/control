@@ -1,0 +1,33 @@
+Source: vlink
+Section: libs
+Priority: optional
+Maintainer: Thun Lu <thun.lu@zohomail.cn>
+Build-Depends: debhelper-compat (= 13), cmake, libpaho-mqtt-dev, libsqlite3-dev, libssl-dev, libzstd-dev
+Standards-Version: 4.7.4
+Homepage: https://github.com/thun-res/vlink
+Rules-Requires-Root: no
+
+Package: libvlink2.4
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: C++ communication middleware runtime
+ Shared libraries for the C and C++ APIs, intra-process messaging and MQTT.
+
+Package: libvlink-dev
+Section: libdevel
+Architecture: any
+Depends: libvlink2.4 (= ${binary:Version}), ${misc:Depends}
+Breaks: vlink (<= ${source:Upstream-Version}), vlink-dev
+Replaces: vlink (<= ${source:Upstream-Version}), vlink-dev
+Description: development files for the VLink communication middleware
+ Headers, linker symlinks and CMake package files for C and C++ applications.
+
+Package: vlink
+Section: utils
+Architecture: any
+Depends: libvlink2.4 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Breaks: vlink-runtime
+Replaces: vlink-runtime
+Description: command-line tools for the VLink communication middleware
+ Inspect communication endpoints, record and replay messages, and measure
+ throughput and latency.
