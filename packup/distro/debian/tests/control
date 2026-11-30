@@ -1,0 +1,6 @@
+Test-Command: cmake -S examples/quickstart/hello_pubsub -B "$AUTOPKGTEST_TMP/build" &&
+ cmake --build "$AUTOPKGTEST_TMP/build" &&
+ timeout 20 "$AUTOPKGTEST_TMP/build/output/bin/example_hello_pubsub" > "$AUTOPKGTEST_TMP/output" 2>&1 &&
+ grep -F 'published=5 received=5' "$AUTOPKGTEST_TMP/output"
+Depends: @, cmake, g++, make
+Restrictions: allow-stderr

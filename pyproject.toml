@@ -71,6 +71,7 @@ wheel.packages = []
 sdist.exclude = [
   "/.agents",
   "/.github",
+  "/.packit.yaml",
   "/.qtcreator",
   "/.clang-format",
   "/.clang-tidy",
@@ -89,6 +90,7 @@ sdist.exclude = [
   "/packup/PKGINFO.in",
   "/packup/conan_profile",
   "/packup/darwin",
+  "/packup/distro",
   "/packup/ico",
   "/packup/installer",
   "/packup/licenses",

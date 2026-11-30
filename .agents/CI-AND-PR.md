@@ -45,7 +45,7 @@
   不改变普通功能分支的贡献模型。
 - 发版前以 `version.txt` 为版本源,用 `tools/update_version.sh` 同步
   `include/vlink/version.h`、`conanfile.py`、可选 vcpkg 清单、README
-  徽章与 `CHANGELOG.md`;发布经 GitHub Release 或 dispatch
+  徽章、`packup/distro/` 三套配方与 `CHANGELOG.md`;发布经 GitHub Release 或 dispatch
   `release.yml`(正式发版见 `/release`,只调度工作流见 `/cicd`)。
 
 ## 3. CI

@@ -35,7 +35,9 @@ description: >-
    固定为 `vX.Y.Z`.
 5. 逐项核对 `include/vlink/version.h`、`conanfile.py`、可选
    `tools/vcpkg/vcpkg.json`、README/README.en.md 版本徽章与
-   `CHANGELOG.md` 顶部正式版本段均等于该版本.发现不一致时停止,要求
+   `CHANGELOG.md` 顶部正式版本段均等于该版本。核对 `packup/distro/`
+   的 Arch `pkgver`、Fedora `Version` 与 Debian changelog 首条上游版本，
+   以及 Debian 运行库的包名和依赖与 `MAJOR.MINOR` 一致。发现不一致时停止,要求
    回 release 分支运行 `tools/update_version.sh` 并经 PR 合入.
 6. 新版本必须高于除当前 tag 外的最高正式 SemVer tag.分别识别本地 tag、
    远端 tag 和 GitHub Release 状态:

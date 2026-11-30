@@ -52,7 +52,7 @@
 - CMake 导出 target 变化时同步 `doc/01-started.md` 的目标列表。
 - `version.txt` 是否与 `include/vlink/version.h`、`conanfile.py`、
   可选的 `tools/vcpkg/vcpkg.json`、README 徽章和 `CHANGELOG.md`
-  一致。
+  以及 `packup/distro/` 各配方的上游版本一致。
 - 安装、包名、目标名或 workflow 入口变化时,检查文档、示例和发布说明
   中的对应名称。
 
