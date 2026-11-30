@@ -14,6 +14,7 @@
 - **基础库调度与日志**：`MessageLoop` 与 `ThreadPool` 热路径采用短暂自旋与精确睡眠追踪降低唤醒开销，`MpmcQueue` 消除非二次幂容量的热路径除法，`LoggerBackend` 通过前缀栈拼接与线程 ID 缓存提升日志吞吐，`Timer::has_callback()` 无锁化。
 - **Bag 录放与 MCAP**：`BagWriter::push(Frame&&)` 和 `operator<<(Frame&&)` 支持移交自有载荷，写入新增无插件快路径与 VCAP 256 KiB 输出缓冲；64 位只读回放启用 VCAP `mmap` 与 VDB 256 MiB `mmap`，全速回放跳过逐帧计时锁，并升级内嵌 MCAP 至 `v2.2.0`（硬件 CRC32、消息头合并写入及解析修复）。VDB 和 MCAP 的自动时间戳跨循环启动保持连续，Python writer 在启动前释放时也会处理已入队的帧。
 - **Python 发布**：无订阅者时，`publish()` 和 `publish_fbb()` 跳过大缓冲区的快照复制，包括安全发布时传入的借用缓冲区。
+- **Linux 打包**：新增 Arch、Debian 和 Fedora 源码配方，支持从 GitHub Release 向 Ubuntu PPA 等渠道投递。
 - **Python 打包**：新增基于 `scikit-build-core` 的跨平台 wheel 和 PyPI 发布流程，Python 绑定移入 `vlink/` 包。已发布的 wheel 包含 11 个 CLI；源码打包配置另含 Foxglove 实时桥接 `vlink-foxglove` 和离线转换工具 `vlink-bag2mcap`。
 - **订阅接收复用**：Subscriber 默认复用支持类型的解码对象，可用 `Serializer::is_reuse_supported<T>()` 查询能力，用 `set_reuse_enabled(false)` 关闭。
 - **Cyclone DDS**：0.10 在非 SHM 场景使用定制原生 raw `sertype` 减少编解码拷贝，0.10/11 均支持批量 `take` 并在异常退出读取作用域时归还借用样本。

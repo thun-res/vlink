@@ -1,0 +1,210 @@
+name: Publish Linux distributions
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      ubuntu_only:
+        description: Publish only to the Ubuntu PPA
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distro-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: version
+        name: Verify published version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(cat version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          [[ "${RELEASE_TAG:-$tag}" == "$tag" ]]
+          test "$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  aur:
+    if: ${{ !inputs.ubuntu_only }}
+    needs: release
+    runs-on: ubuntu-24.04
+    environment: aur
+    env:
+      CONFIGURED: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' || vars.AUR_KNOWN_HOSTS != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.CONFIGURED == 'true'
+        with:
+          persist-credentials: false
+      - name: Generate AUR recipe
+        if: env.CONFIGURED == 'true'
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          grep -Fxq "pkgver=$VERSION" packup/distro/arch/PKGBUILD.in
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends makepkg pacman-package-manager
+          bash packup/distro/arch/prepare.sh "$RUNNER_TEMP/recipe"
+      - name: Publish vlink-dev to AUR
+        if: env.CONFIGURED == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_KNOWN_HOSTS: ${{ vars.AUR_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY:?}" > "$ssh_dir/key"
+          printf '%s\n' "${AUR_KNOWN_HOSTS:?}" > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -i $ssh_dir/key"
+          git -c init.defaultBranch=master clone ssh://aur@aur.archlinux.org/vlink-dev.git "$RUNNER_TEMP/aur"
+          cd "$RUNNER_TEMP/aur"
+          recipe_version() { awk '$1 == "pkgver" {v=$3} $1 == "pkgrel" {print v "-" $3; exit}' "$1"; }
+          version=$(recipe_version "$RUNNER_TEMP/recipe/.SRCINFO")
+          previous=
+          if [[ -f .SRCINFO ]]; then previous=$(recipe_version .SRCINFO); fi
+          cp "$RUNNER_TEMP/recipe/"{PKGBUILD,.SRCINFO} .
+          git add PKGBUILD .SRCINFO
+          if ! git diff --cached --quiet; then
+            if [[ -n "$previous" ]]; then test "$(vercmp "$version" "$previous")" -gt 0; fi
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update vlink-dev to $version"
+            git push origin HEAD:master
+          fi
+
+  debian:
+    if: ${{ !inputs.ubuntu_only }}
+    needs: release
+    runs-on: ubuntu-24.04
+    container: debian:unstable
+    environment: debian
+    defaults:
+      run:
+        shell: bash
+    env:
+      CONFIGURED: ${{ secrets.DEBIAN_SIGNING_KEY != '' || vars.DEBIAN_UPLOAD_TARGET != '' }}
+      VERSION: ${{ needs.release.outputs.version }}
+      UPLOAD_TO: ${{ vars.DEBIAN_UPLOAD_TARGET || 'mentors' }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.CONFIGURED == 'true'
+        with:
+          persist-credentials: false
+      - name: Prepare Debian upload
+        if: env.CONFIGURED == 'true'
+        run: &prepare_deb |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl dpkg-dev devscripts dput gnupg
+          mkdir -p /tmp/debian-upload
+          cd /tmp/debian-upload
+          archive="vlink_${VERSION}.orig.tar.gz"
+          curl -fsSL "https://github.com/thun-res/vlink/archive/refs/tags/v$VERSION.tar.gz" -o "$archive"
+          tar -xf "$archive"
+          cd "vlink-$VERSION"
+          cp -a "$GITHUB_WORKSPACE/packup/distro/debian" debian
+          deb_version=$(dpkg-parsechangelog -SVersion)
+          test "${deb_version%-*}" = "$VERSION"
+          case "$UPLOAD_TO" in
+            ppa:*)
+              [[ "$UPLOAD_TO" =~ ^ppa:[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$ ]] || {
+                echo 'Set UBUNTU_PPA to owner/ppa-name in the ubuntu environment.' >&2
+                exit 1
+              }
+              . /etc/os-release
+              test "$ID" = ubuntu
+              ppa_version="$deb_version~ppa1~ubuntu$VERSION_ID.1"
+              ppa=${UPLOAD_TO#ppa:}
+              accepted=$(curl -fsSG "https://api.launchpad.net/1.0/~${ppa%/*}/+archive/ubuntu/${ppa#*/}" \
+                -d ws.op=getPublishedSources -d source_name=vlink -d exact_match=true \
+                --data-urlencode "version=$ppa_version" -d "distro_series=https://api.launchpad.net/1.0/ubuntu/$VERSION_CODENAME" |
+                python3 -c 'import json, sys; print(any(p["status"] in ("Pending", "Published", "Superseded") for p in json.load(sys.stdin)["entries"]))')
+              if [[ "$accepted" == True ]]; then
+                echo "Launchpad already accepted vlink $ppa_version for $VERSION_CODENAME."
+                echo 'accepted=true' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              sed -i "1c\\vlink ($ppa_version) $VERSION_CODENAME; urgency=medium" debian/changelog
+              ;;
+            mentors)
+              printf '%s\n' '[mentors]' 'fqdn = mentors.debian.net' 'method = https' \
+                'incoming = /upload' 'allow_unsigned_uploads = 0' > ~/.dput.cf
+              ;;
+            ftp-master)
+              # Debian NEW requires binaries when the source introduces a new binary package.
+              while read -r package; do
+                if ! apt-cache show "$package" >/dev/null 2>&1; then
+                  apt-get install -y --no-install-recommends build-essential
+                  apt-get build-dep -y --no-install-recommends .
+                  dpkg-buildpackage -F -sa -us -uc
+                  exit 0
+                fi
+              done < <(awk '/^Package:/ {print $2}' debian/control)
+              ;;
+            *) echo "Invalid DEBIAN_UPLOAD_TARGET: $UPLOAD_TO" >&2; exit 1 ;;
+          esac
+          dpkg-buildpackage -S -sa -d -nc -us -uc
+      - name: Sign and upload to Debian
+        if: env.CONFIGURED == 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.DEBIAN_SIGNING_KEY }}
+        run: &sign_deb |
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "${SIGNING_KEY:?}" | gpg --batch --quiet --import
+          fingerprint=$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" && !seen++ {print $10}')
+          cd /tmp/debian-upload
+          debsign -k"${fingerprint:?}" ./*.changes
+          dput "$UPLOAD_TO" ./*.changes
+
+  ubuntu:
+    needs: release
+    runs-on: ubuntu-24.04
+    environment: ubuntu
+    strategy:
+      fail-fast: false
+      matrix:
+        series: [jammy, noble, resolute]
+    container: ubuntu:${{ matrix.series }}
+    concurrency:
+      group: ppa-${{ needs.release.outputs.version }}-${{ matrix.series }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      CONFIGURED: ${{ inputs.ubuntu_only || secrets.PPA_SIGNING_KEY != '' || vars.UBUNTU_PPA != '' }}
+      VERSION: ${{ needs.release.outputs.version }}
+      UPLOAD_TO: ppa:${{ vars.UBUNTU_PPA }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v7
+        if: env.CONFIGURED == 'true'
+        with:
+          persist-credentials: false
+      - name: Prepare Ubuntu source package
+        id: source
+        if: env.CONFIGURED == 'true'
+        run: *prepare_deb
+      - name: Sign and upload to Launchpad
+        if: env.CONFIGURED == 'true' && steps.source.outputs.accepted != 'true'
+        env:
+          SIGNING_KEY: ${{ secrets.PPA_SIGNING_KEY }}
+        run: *sign_deb

@@ -16,6 +16,22 @@ VLink 生态由三个协同仓库构成，集成路径取决于使用其中哪�
 
 VMsgs 以 Protobuf 与 FlatBuffers schema 提供上述领域的标准消息定义，可直接复用为 VLink 各通信原语的消息类型，避免跨工程重复定义。
 
+**Python 绑定（[PyPI](https://pypi.org/project/vlink/)）**
+
+```bash
+pip install vlink
+```
+
+**Ubuntu SDK 与 CLI（[PPA](https://launchpad.net/~thunlu/+archive/ubuntu/vlink)）**
+
+```bash
+sudo add-apt-repository ppa:thunlu/vlink
+sudo apt update
+sudo apt install libvlink-dev vlink
+```
+
+`libvlink-dev` 提供 C++ SDK，`vlink` 提供命令行工具。
+
 ---
 
 ## 🚀 1.1 用 VKit 构建（推荐）
@@ -585,7 +601,7 @@ cmake --build build_cross -j$(nproc)
 
 ## 📤 1.10 打包与发布
 
-VLink 在 `packup/` 下提供发行包脚本，面向打包者；终端用户用 [§1.2](#-12-standalone-cmake-构建) 的 `cmake --install` 或 VKit runtime 包即可。
+VLink 在 `packup/` 下提供面向打包者的发行包脚本。
 
 | 脚本 | 产物 | 适用 |
 | --- | --- | --- |
@@ -595,6 +611,17 @@ VLink 在 `packup/` 下提供发行包脚本，面向打包者；终端用户用
 | `packup/build-conan.sh` / `.bat` | 便携 tgz/zip + 安装器 | 含 Viewer/Qt 的桌面发行（全 Conan 依赖） |
 
 在项目根目录执行对应脚本（如 `./packup/build-deb.sh .`），产物落于 `build-<type>/packup/`。运行时依赖（OpenSSL / SQLite / zstd）写入包元数据，由系统包管理器自动拉取。
+
+正式 GitHub Release 触发已配置的 Arch、Debian 和 Ubuntu 渠道。发行包提供核心 SDK、基础 CLI 和 intra、MQTT 后端。
+
+| 发行版 | 首次配置 |
+| --- | --- |
+| [Ubuntu PPA](https://ubuntu.com/docs/launchpad/user/Packaging/PPA/Uploading/) | 在 Launchpad 创建 PPA 并登记签名公钥。在 GitHub 的 `ubuntu` Environment 设置变量 `UBUNTU_PPA`（`账号或团队/PPA名`）和 Secret `PPA_SIGNING_KEY`（可非交互签名的 ASCII-armored 私钥）。Launchpad 分别为 22.04、24.04、26.04 LTS 构建。 |
+| [Arch AUR](../packup/distro/arch/PKGBUILD.in) | 在 AUR 账号登记 SSH 公钥。在 GitHub 的 `aur` Environment 设置 Secret `AUR_SSH_PRIVATE_KEY` 和变量 `AUR_KNOWN_HOSTS`（核对过指纹的 AUR 主机公钥行）。 |
+| [Debian](../packup/distro/debian/control) | 在 `debian` Environment 设置 Secret `DEBIAN_SIGNING_KEY`（可非交互签名的 ASCII-armored 私钥）。默认投递 Mentors，先在该站登记公钥并申请 sponsor。取得 Debian 上传权限后，将环境变量 `DEBIAN_UPLOAD_TARGET` 设为 `ftp-master`。 |
+| [Fedora](../.packit.yaml) | 安装 [Packit GitHub App](https://github.com/apps/packit)。已发布的 Release（含预发布）触发 Copr 构建。通过 Fedora 首包审核并授权后，`vX.Y.Z` 标签可触发下游更新 PR，合并后由 Koji 构建、Bodhi 提交更新。 |
+
+默认分支可手动运行 `Publish Linux distributions` 补发已发布版本，勾选 `ubuntu_only` 仅投递 PPA。
 
 > 需支持更老的发行版时，在更老的系统上构建。CPack 配置集中于 `cmake/package.cmake`。
 
