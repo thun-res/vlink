@@ -13,7 +13,7 @@
 - 组织方式:
   - 每个传输后端一个根级文件:`intra_test.cc`、`shm_test.cc`、
     `dds_test.cc`、`zenoh_test.cc` 等——新增后端必须配套同名测试;
-  - 子系统放子目录:`base/`、`extension/`、`impl/`、`modules/`、
+  - 子系统放子目录:`base/`、`extension/`、`impl/`、`transports/`、
     `zerocopy/`;
   - IDL/消息定义在 `test/idl/`。
 
@@ -35,7 +35,7 @@
   非精确值,禁止依赖 sleep 的确切时长。
 - 跨进程/网络后端用例注意资源清理(topic 名加随机后缀思路参考现有
   用例),避免用例间串扰。
-- 改 C++ 公开 API 时同步检查 `languages/python_api/test/` 是否需要跟进。
+- 改 C++ 公开 API 时同步检查 `src/external/python_api/test/` 是否需要跟进。
 
 ## 4. 运行
 

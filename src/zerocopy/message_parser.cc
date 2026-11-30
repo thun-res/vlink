@@ -80,7 +80,7 @@ static bool parse_index(std::string_view path, std::string_view prefix, size_t& 
     return true;
   }
 
-  if VUNLIKELY (!Helpers::has_startwith(remainder, ".")) {
+  if VUNLIKELY (!Helpers::has_startwith(remainder, ".") || remainder.size() == 1U) {
     return false;
   }
 
@@ -176,21 +176,156 @@ static bool header_value(const Header& header, std::string_view path, MessagePar
   return false;
 }
 
+static bool object_value(const ObjectArray::Object& object, std::string_view field, MessageParser::Value& out) {
+  if (field == "label") {
+    out = std::string(object.label, strnlen(object.label, sizeof(object.label)));
+    return true;
+  }
+
+  if (read_number(field, "yaw", object.yaw, out)) {
+    return true;
+  }
+
+  if (read_number(field, "yaw_rate", object.yaw_rate, out)) {
+    return true;
+  }
+
+  if (read_number(field, "score", object.score, out)) {
+    return true;
+  }
+
+  if (read_number(field, "existence_probability", object.existence_probability, out)) {
+    return true;
+  }
+
+  if (read_number(field, "class_id", object.class_id, out)) {
+    return true;
+  }
+
+  if (read_number(field, "track_id", object.track_id, out)) {
+    return true;
+  }
+
+  if (read_number(field, "age", object.age, out)) {
+    return true;
+  }
+
+  if (read_number(field, "num_observations", object.num_observations, out)) {
+    return true;
+  }
+
+  if (read_number(field, "motion_state", object.motion_state, out)) {
+    return true;
+  }
+
+  if (read_number(field, "source_type", object.source_type, out)) {
+    return true;
+  }
+
+  if (read_number(field, "subtype_id", object.subtype_id, out)) {
+    return true;
+  }
+
+  if (read_number(field, "reserved_buf", object.reserved_buf, out)) {
+    return true;
+  }
+
+  if (field == "reserved") {
+    return store_number(object.reserved_buf, out);
+  }
+
+  static constexpr std::pair<std::string_view, uint8_t> kVectorFields[] = {
+      {"position", 3}, {"size", 3}, {"velocity", 3}, {"acceleration", 3}, {"position_covariance", 6}};
+
+  for (const auto& [name, count] : kVectorFields) {
+    size_t component = 0;
+    std::string_view tail;
+
+    if (!parse_index(field, name, component, tail) || !tail.empty() || component >= count) {
+      continue;
+    }
+
+    if (name == "position") {
+      return store_number(object.position[component], out);
+    }
+
+    if (name == "size") {
+      return store_number(object.size[component], out);
+    }
+
+    if (name == "velocity") {
+      return store_number(object.velocity[component], out);
+    }
+
+    if (name == "acceleration") {
+      return store_number(object.acceleration[component], out);
+    }
+
+    return store_number(object.position_covariance[component], out);
+  }
+
+  static constexpr std::pair<std::string_view, std::pair<std::string_view, size_t>> kAliases[] = {
+      {"position_x", {"position", 0}},
+      {"position_y", {"position", 1}},
+      {"position_z", {"position", 2}},
+      {"size_x", {"size", 0}},
+      {"size_y", {"size", 1}},
+      {"size_z", {"size", 2}},
+      {"velocity_x", {"velocity", 0}},
+      {"velocity_y", {"velocity", 1}},
+      {"velocity_z", {"velocity", 2}},
+      {"acceleration_x", {"acceleration", 0}},
+      {"acceleration_y", {"acceleration", 1}},
+      {"acceleration_z", {"acceleration", 2}}};
+
+  for (const auto& [alias, target] : kAliases) {
+    if (field != alias) {
+      continue;
+    }
+
+    if (target.first == "position") {
+      return store_number(object.position[target.second], out);
+    }
+
+    if (target.first == "size") {
+      return store_number(object.size[target.second], out);
+    }
+
+    if (target.first == "velocity") {
+      return store_number(object.velocity[target.second], out);
+    }
+
+    return store_number(object.acceleration[target.second], out);
+  }
+
+  return false;
+}
+
 static bool convert_numeric(const MessageParser::Value& value, double& out, bool* precision_loss) noexcept {
   bool loss = false;
 
-  if (const auto* signed_number = std::get_if<int64_t>(&value)) {
+  const auto* signed_number = std::get_if<int64_t>(&value);
+
+  if (signed_number != nullptr) {
     constexpr int64_t kMaxExactInteger = INT64_C(1) << std::numeric_limits<double>::digits;
     loss = *signed_number > kMaxExactInteger || *signed_number < -kMaxExactInteger;
     out = static_cast<double>(*signed_number);
-  } else if (const auto* unsigned_number = std::get_if<uint64_t>(&value)) {
-    constexpr uint64_t kMaxExactInteger = UINT64_C(1) << std::numeric_limits<double>::digits;
-    loss = *unsigned_number > kMaxExactInteger;
-    out = static_cast<double>(*unsigned_number);
-  } else if (const auto* double_number = std::get_if<double>(&value)) {
-    out = *double_number;
   } else {
-    return false;
+    const auto* unsigned_number = std::get_if<uint64_t>(&value);
+
+    if (unsigned_number != nullptr) {
+      constexpr uint64_t kMaxExactInteger = UINT64_C(1) << std::numeric_limits<double>::digits;
+      loss = *unsigned_number > kMaxExactInteger;
+      out = static_cast<double>(*unsigned_number);
+    } else {
+      const auto* double_number = std::get_if<double>(&value);
+
+      if (double_number != nullptr) {
+        out = *double_number;
+      } else {
+        return false;
+      }
+    }
   }
 
   if (precision_loss != nullptr) {
@@ -266,8 +401,13 @@ static MessageParser::ValueType tensor_value_type(uint8_t type) noexcept {
     case Tensor::kUint32:
     case Tensor::kUint64:
       return MessageParser::ValueType::kUInt64;
-    default:
+    case Tensor::kFloat16:
+    case Tensor::kBfloat16:
+    case Tensor::kFloat32:
+    case Tensor::kFloat64:
       return MessageParser::ValueType::kDouble;
+    default:
+      return MessageParser::ValueType::kValueUnknown;
   }
 }
 
@@ -422,6 +562,52 @@ bool MessageParser::parse(Type type, const Bytes& bytes) {
   return true;
 }
 
+static MessageParser::ValueType value_type_of(const MessageParser::Value& value) noexcept {
+  if (std::holds_alternative<int64_t>(value)) {
+    return MessageParser::ValueType::kInt64;
+  }
+
+  if (std::holds_alternative<uint64_t>(value)) {
+    return MessageParser::ValueType::kUInt64;
+  }
+
+  if (std::holds_alternative<double>(value)) {
+    return MessageParser::ValueType::kDouble;
+  }
+
+  if (std::holds_alternative<std::string>(value)) {
+    return MessageParser::ValueType::kString;
+  }
+
+  return MessageParser::ValueType::kBytes;
+}
+
+MessageParser::MessageParser(MessageParser&& target) noexcept
+    : type_(target.type_),
+      message_(std::move(target.message_)),
+      reserved_(target.reserved_),
+      point_fields_(std::move(target.point_fields_)),
+      point_field_buckets_(std::move(target.point_field_buckets_)),
+      point_field_next_(std::move(target.point_field_next_)) {
+  target.clear();
+}
+
+MessageParser& MessageParser::operator=(MessageParser&& target) noexcept {
+  if VUNLIKELY (this == &target) {
+    return *this;
+  }
+
+  type_ = target.type_;
+  message_ = std::move(target.message_);
+  reserved_ = target.reserved_;
+  point_fields_ = std::move(target.point_fields_);
+  point_field_buckets_ = std::move(target.point_field_buckets_);
+  point_field_next_ = std::move(target.point_field_next_);
+  target.clear();
+
+  return *this;
+}
+
 void MessageParser::clear() noexcept {
   type_ = Type::kUnknown;
   message_.emplace<std::monostate>();
@@ -454,18 +640,132 @@ bool MessageParser::value(std::string_view collection, size_t index, std::string
 bool MessageParser::value(std::string_view collection, size_t index, const Field& field, Value& out) const {
   collection = normalize_collection(collection);
 
-  if (type_ != Type::kPointCloud || collection != "data" || index >= collection_size(collection) ||
-      field.element_index >= point_fields_.size()) {
+  if VUNLIKELY (index >= collection_size(collection)) {
     return false;
   }
 
-  const auto& cached = point_fields_[field.element_index];
-  if (cached.name != field.name || cached.type != field.type || cached.native_type != field.native_type ||
-      cached.storage_size != field.storage_size || cached.byte_offset != field.byte_offset) {
+  if (type_ == Type::kPointCloud) {
+    if VUNLIKELY (collection != "data" || field.element_index >= point_fields_.size()) {
+      return false;
+    }
+
+    const auto& cached = point_fields_[field.element_index];
+
+    if VUNLIKELY (cached.name != field.name || cached.type != field.type || cached.native_type != field.native_type ||
+                  cached.storage_size != field.storage_size || cached.byte_offset != field.byte_offset) {
+      return false;
+    }
+
+    return point_value(index, cached, out);
+  }
+
+  if (type_ == Type::kTensor) {
+    const auto& message = *get<Tensor>();
+
+    if (collection == "data") {
+      const ValueType expected_type = tensor_value_type(message.dtype());
+
+      if VUNLIKELY (expected_type == ValueType::kValueUnknown || field.name != "value" || field.type != expected_type ||
+                    field.native_type != message.dtype() || field.storage_size != message.element_size()) {
+        return false;
+      }
+
+      return element_value(collection, index, field.name, out);
+    }
+
+    if (collection == "shape" || collection == "strides") {
+      if VUNLIKELY (field.name != "value" || field.type != ValueType::kUInt64 || field.native_type != 0 ||
+                    field.storage_size != 0) {
+        return false;
+      }
+
+      return element_value(collection, index, field.name, out);
+    }
+
     return false;
   }
 
-  return point_value(index, cached, out);
+  if (type_ == Type::kOccupancyGrid && collection == "data") {
+    const auto& message = *get<OccupancyGrid>();
+    ValueType expected_type = ValueType::kUInt64;
+
+    switch (message.cell_type()) {
+      case OccupancyGrid::kCellInt8:
+        expected_type = ValueType::kInt64;
+        break;
+      case OccupancyGrid::kCellUint8:
+      case OccupancyGrid::kCellUint16:
+        expected_type = ValueType::kUInt64;
+        break;
+      case OccupancyGrid::kCellFloat32:
+        expected_type = ValueType::kDouble;
+        break;
+      default:
+        return false;
+    }
+
+    if VUNLIKELY (field.name != "value" || field.type != expected_type || field.native_type != message.cell_type() ||
+                  field.storage_size != message.cell_size()) {
+      return false;
+    }
+
+    return element_value(collection, index, field.name, out);
+  }
+
+  if (type_ == Type::kAudioFrame && collection == "data") {
+    const auto& message = *get<AudioFrame>();
+    ValueType expected_type = ValueType::kUInt64;
+    uint16_t expected_size = 0;
+
+    switch (message.format()) {
+      case AudioFrame::kFormatPcmU8:
+        expected_type = ValueType::kUInt64;
+        expected_size = static_cast<uint16_t>(sizeof(uint8_t));
+        break;
+      case AudioFrame::kFormatPcmS16:
+        expected_type = ValueType::kInt64;
+        expected_size = static_cast<uint16_t>(sizeof(int16_t));
+        break;
+      case AudioFrame::kFormatPcmS24:
+        expected_type = ValueType::kInt64;
+        expected_size = 3;
+        break;
+      case AudioFrame::kFormatPcmS32:
+        expected_type = ValueType::kInt64;
+        expected_size = static_cast<uint16_t>(sizeof(int32_t));
+        break;
+      case AudioFrame::kFormatPcmF32:
+        expected_type = ValueType::kDouble;
+        expected_size = static_cast<uint16_t>(sizeof(float));
+        break;
+      default:
+        return false;
+    }
+
+    if VUNLIKELY (field.name != "value" || field.type != expected_type || field.native_type != message.format() ||
+                  field.storage_size != expected_size) {
+      return false;
+    }
+
+    return element_value(collection, index, field.name, out);
+  }
+
+  if (type_ == Type::kObjectArray && collection == "data") {
+    if VUNLIKELY (field.native_type != 0 || field.storage_size != 0) {
+      return false;
+    }
+
+    Value parsed;
+
+    if VUNLIKELY (!element_value(collection, index, field.name, parsed) || value_type_of(parsed) != field.type) {
+      return false;
+    }
+
+    out = std::move(parsed);
+    return true;
+  }
+
+  return false;
 }
 
 bool MessageParser::numeric(std::string_view path, double& out, bool* precision_loss) const {
@@ -539,9 +839,9 @@ size_t MessageParser::collection_size(std::string_view collection) const noexcep
       return 0;
     }
 
-    const size_t payload_count = message.size() / message.cell_size();
-    const size_t declared_count = static_cast<size_t>(message.width()) * message.height();
-    return std::min(payload_count, declared_count);
+    const uint64_t payload_count = message.size() / message.cell_size();
+    const uint64_t declared_count = static_cast<uint64_t>(message.width()) * message.height();
+    return static_cast<size_t>(std::min(payload_count, declared_count));
   }
 
   if (type_ == Type::kTensor) {
@@ -552,7 +852,8 @@ size_t MessageParser::collection_size(std::string_view collection) const noexcep
     }
 
     if (collection == "data" && message.element_size() != 0) {
-      return std::min<size_t>(message.num_elements(), message.size() / message.element_size());
+      const uint64_t payload_count = message.size() / message.element_size();
+      return static_cast<size_t>(std::min(message.num_elements(), payload_count));
     }
   }
 
@@ -579,8 +880,10 @@ std::vector<MessageParser::Field> MessageParser::fields() const {
 
   const auto add_text = [&result](std::string_view name) { result.push_back({std::string(name), ValueType::kString}); };
 
-  const auto add_number = [&result](std::string_view name, ValueType type) {
-    result.push_back({std::string(name), type});
+  const auto add_number = [&result](std::string_view name, ValueType type, uint16_t storage_size = 0) {
+    Field field{std::string(name), type};
+    field.storage_size = storage_size;
+    result.push_back(std::move(field));
   };
 
   const auto add_bytes = [&result](std::string_view name) { result.push_back({std::string(name), ValueType::kBytes}); };
@@ -682,7 +985,7 @@ std::vector<MessageParser::Field> MessageParser::fields() const {
       add_number("channel", ValueType::kUInt64);
       add_number("freq", ValueType::kUInt64);
       add_number("valid_cell_count", ValueType::kUInt64);
-      add_number("default_value", ValueType::kInt64);
+      add_number("default_value", ValueType::kInt64, static_cast<uint16_t>(sizeof(int32_t)));
       add_number("resolution", ValueType::kDouble);
       add_number("origin_x", ValueType::kDouble);
       add_number("origin_y", ValueType::kDouble);
@@ -714,7 +1017,7 @@ std::vector<MessageParser::Field> MessageParser::fields() const {
       add_number("batch_size", ValueType::kUInt64);
       add_number("channel", ValueType::kUInt64);
       add_number("freq", ValueType::kUInt64);
-      add_number("quant_zero_point", ValueType::kInt64);
+      add_number("quant_zero_point", ValueType::kInt64, static_cast<uint16_t>(sizeof(int32_t)));
       add_number("quant_scale", ValueType::kDouble);
       add_time("update_time_ns");
       add_number("size", ValueType::kUInt64);
@@ -775,7 +1078,15 @@ std::vector<MessageParser::Field> MessageParser::element_fields(std::string_view
 
   if (type_ == Type::kTensor && collection == "data") {
     const auto& message = *get<Tensor>();
-    return {{"value", tensor_value_type(message.dtype()), message.dtype(), message.element_size()}};
+    const ValueType value_type = tensor_value_type(message.dtype());
+
+    if VUNLIKELY (value_type == ValueType::kValueUnknown) {
+      return {};
+    }
+
+    Field field{"value", value_type, message.dtype(), message.element_size()};
+    field.is_bool = message.dtype() == Tensor::kBool;
+    return {std::move(field)};
   }
 
   if (type_ == Type::kTensor && (collection == "shape" || collection == "strides")) {
@@ -855,12 +1166,14 @@ std::vector<MessageParser::Field> MessageParser::element_fields(std::string_view
 }
 
 static std::string format_integer(const MessageParser::Value& value, bool hex, uint16_t storage_size) {
-  if (const auto* number = std::get_if<int64_t>(&value)) {
+  const auto* signed_value = std::get_if<int64_t>(&value);
+
+  if (signed_value != nullptr) {
     if (!hex) {
-      return std::to_string(*number);
+      return std::to_string(*signed_value);
     }
 
-    auto bits = static_cast<uint64_t>(*number);
+    auto bits = static_cast<uint64_t>(*signed_value);
 
     if (storage_size > 0U && storage_size < sizeof(uint64_t)) {
       bits &= (uint64_t{1} << (storage_size * 8U)) - 1U;
@@ -869,12 +1182,16 @@ static std::string format_integer(const MessageParser::Value& value, bool hex, u
     return Helpers::format_hex_number(bits);
   }
 
-  if (const auto* number = std::get_if<uint64_t>(&value)) {
-    return hex ? Helpers::format_hex_number(*number) : std::to_string(*number);
+  const auto* unsigned_value = std::get_if<uint64_t>(&value);
+
+  if (unsigned_value != nullptr) {
+    return hex ? Helpers::format_hex_number(*unsigned_value) : std::to_string(*unsigned_value);
   }
 
-  if (const auto* number = std::get_if<double>(&value)) {
-    return std::to_string(*number);
+  const auto* double_value = std::get_if<double>(&value);
+
+  if (double_value != nullptr) {
+    return std::to_string(*double_value);
   }
 
   return {};
@@ -913,7 +1230,9 @@ static std::string format_scalar(const MessageParser& parser, const MessageParse
     return {};
   }
 
-  if (const auto* text = std::get_if<std::string>(&value)) {
+  const auto* text = std::get_if<std::string>(&value);
+
+  if (text != nullptr) {
     return *text;
   }
 
@@ -925,7 +1244,16 @@ static std::string format_scalar(const MessageParser& parser, const MessageParse
   if (field.enum_kind != MessageParser::EnumKind::kEnumNone) {
     const auto* number = std::get_if<uint64_t>(&value);
     const uint64_t raw = number != nullptr ? *number : 0;
-    return options.enum_name ? std::string(enum_label(field.enum_kind, raw)) : std::to_string(raw);
+
+    if (options.enum_name) {
+      const std::string_view label = enum_label(field.enum_kind, raw);
+
+      if VLIKELY (!label.empty()) {
+        return std::string(label);
+      }
+    }
+
+    return format_integer(value, options.hex, field.storage_size);
   }
 
   if (field.is_time) {
@@ -952,7 +1280,9 @@ static std::string format_pointcloud_protocol(const MessageParser& parser) {
   MessageParser::Value extent_value;
 
   if (parser.value("extent", extent_value)) {
-    if (const auto* number = std::get_if<uint64_t>(&extent_value)) {
+    const auto* number = std::get_if<uint64_t>(&extent_value);
+
+    if (number != nullptr) {
       extent = *number;
     }
   }
@@ -963,9 +1293,9 @@ static std::string format_pointcloud_protocol(const MessageParser& parser) {
 
   for (size_t i = 0; i < fields.size(); ++i) {
     if (i != 0) {
-      size_list += ",";
-      name_list += ",";
-      type_list += ",";
+      size_list += ',';
+      name_list += ',';
+      type_list += ',';
     }
 
     const auto& field = fields[i];
@@ -1001,13 +1331,15 @@ static std::string format_tensor_shape(const MessageParser& parser) {
     MessageParser::Value value;
 
     if (parser.value("shape", d, std::string_view{}, value)) {
-      if (const auto* number = std::get_if<uint64_t>(&value)) {
+      const auto* number = std::get_if<uint64_t>(&value);
+
+      if (number != nullptr) {
         shape += std::to_string(*number);
       }
     }
   }
 
-  shape += "]";
+  shape += ']';
 
   return "shape: " + shape + "\n";
 }
@@ -1803,164 +2135,75 @@ bool MessageParser::element_value(std::string_view collection, size_t index, std
 
   const auto* object = get<ObjectArray>()->objects(static_cast<uint32_t>(index));
 
-  if VUNLIKELY (object == nullptr) {
+  if VLIKELY (object != nullptr) {
+    return object_value(*object, field, out);
+  }
+
+  ObjectArray::Object aligned_copy{};
+
+  if VUNLIKELY (!get<ObjectArray>()->get_value(static_cast<uint32_t>(index), aligned_copy)) {
     return false;
   }
 
-  if (field == "label") {
-    out = std::string(object->label, strnlen(object->label, sizeof(object->label)));
-    return true;
-  }
-
-  if (read_number(field, "yaw", object->yaw, out)) {
-    return true;
-  }
-
-  if (read_number(field, "yaw_rate", object->yaw_rate, out)) {
-    return true;
-  }
-
-  if (read_number(field, "score", object->score, out)) {
-    return true;
-  }
-
-  if (read_number(field, "existence_probability", object->existence_probability, out)) {
-    return true;
-  }
-
-  if (read_number(field, "class_id", object->class_id, out)) {
-    return true;
-  }
-
-  if (read_number(field, "track_id", object->track_id, out)) {
-    return true;
-  }
-
-  if (read_number(field, "age", object->age, out)) {
-    return true;
-  }
-
-  if (read_number(field, "num_observations", object->num_observations, out)) {
-    return true;
-  }
-
-  if (read_number(field, "motion_state", object->motion_state, out)) {
-    return true;
-  }
-
-  if (read_number(field, "source_type", object->source_type, out)) {
-    return true;
-  }
-
-  if (read_number(field, "subtype_id", object->subtype_id, out)) {
-    return true;
-  }
-
-  if (read_number(field, "reserved_buf", object->reserved_buf, out)) {
-    return true;
-  }
-
-  if (field == "reserved") {
-    return store_number(object->reserved_buf, out);
-  }
-
-  static constexpr std::pair<std::string_view, uint8_t> kVectorFields[] = {
-      {"position", 3}, {"size", 3}, {"velocity", 3}, {"acceleration", 3}, {"position_covariance", 6}};
-
-  for (const auto& [name, count] : kVectorFields) {
-    size_t component = 0;
-    std::string_view tail;
-
-    if (!parse_index(field, name, component, tail) || !tail.empty() || component >= count) {
-      continue;
-    }
-
-    if (name == "position") {
-      return store_number(object->position[component], out);
-    }
-
-    if (name == "size") {
-      return store_number(object->size[component], out);
-    }
-
-    if (name == "velocity") {
-      return store_number(object->velocity[component], out);
-    }
-
-    if (name == "acceleration") {
-      return store_number(object->acceleration[component], out);
-    }
-
-    return store_number(object->position_covariance[component], out);
-  }
-
-  static constexpr std::pair<std::string_view, std::pair<std::string_view, size_t>> kAliases[] = {
-      {"position_x", {"position", 0}},
-      {"position_y", {"position", 1}},
-      {"position_z", {"position", 2}},
-      {"size_x", {"size", 0}},
-      {"size_y", {"size", 1}},
-      {"size_z", {"size", 2}},
-      {"velocity_x", {"velocity", 0}},
-      {"velocity_y", {"velocity", 1}},
-      {"velocity_z", {"velocity", 2}},
-      {"acceleration_x", {"acceleration", 0}},
-      {"acceleration_y", {"acceleration", 1}},
-      {"acceleration_z", {"acceleration", 2}}};
-
-  for (const auto& [alias, target] : kAliases) {
-    if (field != alias) {
-      continue;
-    }
-
-    if (target.first == "position") {
-      return store_number(object->position[target.second], out);
-    }
-
-    if (target.first == "size") {
-      return store_number(object->size[target.second], out);
-    }
-
-    if (target.first == "velocity") {
-      return store_number(object->velocity[target.second], out);
-    }
-
-    return store_number(object->acceleration[target.second], out);
-  }
-
-  return false;
+  return object_value(aligned_copy, field, out);
 }
 
 bool MessageParser::point_value(size_t index, const Field& field, Value& out) const {
   const auto& message = *get<PointCloud>();
 
   if (message.get_extent() != 0 && field.element_index < 3) {
-    return store_number(message.get_value<double>(index, field.byte_offset), out);
+    if VUNLIKELY (field.storage_size != sizeof(int16_t) || field.byte_offset >= sizeof(int16_t) * 3) {
+      return false;
+    }
+
+    double parsed = 0;
+
+    if VUNLIKELY (!message.get_value(parsed, index, field.byte_offset)) {
+      return false;
+    }
+
+    return store_number(parsed, out);
   }
+
+  const auto read_typed = [&](auto type_tag) -> bool {
+    using TargetT = decltype(type_tag);
+
+    if VUNLIKELY (field.storage_size != sizeof(TargetT)) {
+      return false;
+    }
+
+    TargetT parsed{};
+
+    if VUNLIKELY (!message.get_value(parsed, index, field.byte_offset)) {
+      return false;
+    }
+
+    return store_number(parsed, out);
+  };
 
   switch (field.native_type) {
     case PointCloud::kBoolType:
-      return store_number(message.get_value<bool>(index, field.byte_offset), out);
+      return read_typed(bool{});
     case PointCloud::kInt8Type:
-      return store_number(message.get_value<int8_t>(index, field.byte_offset), out);
+      return read_typed(int8_t{});
     case PointCloud::kUint8Type:
-      return store_number(message.get_value<uint8_t>(index, field.byte_offset), out);
+      return read_typed(uint8_t{});
     case PointCloud::kInt16Type:
-      return store_number(message.get_value<int16_t>(index, field.byte_offset), out);
+      return read_typed(int16_t{});
     case PointCloud::kUint16Type:
-      return store_number(message.get_value<uint16_t>(index, field.byte_offset), out);
+      return read_typed(uint16_t{});
     case PointCloud::kInt32Type:
-      return store_number(message.get_value<int32_t>(index, field.byte_offset), out);
+      return read_typed(int32_t{});
     case PointCloud::kUint32Type:
-      return store_number(message.get_value<uint32_t>(index, field.byte_offset), out);
+      return read_typed(uint32_t{});
     case PointCloud::kInt64Type:
-      return store_number(message.get_value<int64_t>(index, field.byte_offset), out);
+      return read_typed(int64_t{});
     case PointCloud::kUint64Type:
-      return store_number(message.get_value<uint64_t>(index, field.byte_offset), out);
+      return read_typed(uint64_t{});
     case PointCloud::kFloatType:
-      return store_number(message.get_value<float>(index, field.byte_offset), out);
+      return read_typed(float{});
     case PointCloud::kDoubleType:
-      return store_number(message.get_value<double>(index, field.byte_offset), out);
+      return read_typed(double{});
     case PointCloud::kUnknownType:
       break;
     default:
@@ -1969,13 +2212,13 @@ bool MessageParser::point_value(size_t index, const Field& field, Value& out) co
 
   switch (field.storage_size) {
     case sizeof(uint8_t):
-      return store_number(message.get_value<uint8_t>(index, field.byte_offset), out);
+      return read_typed(uint8_t{});
     case sizeof(int16_t):
-      return store_number(message.get_value<int16_t>(index, field.byte_offset), out);
+      return read_typed(int16_t{});
     case sizeof(float):
-      return store_number(message.get_value<float>(index, field.byte_offset), out);
+      return read_typed(float{});
     case sizeof(double):
-      return store_number(message.get_value<double>(index, field.byte_offset), out);
+      return read_typed(double{});
     default:
       return false;
   }

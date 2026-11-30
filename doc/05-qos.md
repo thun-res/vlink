@@ -62,7 +62,7 @@ auto pub = vlink::Publisher<MyMsg>::create_unique("dds://lidar/points?qos=sensor
 
 各 profile 的逐项策略（含 Liveliness 租约、Deadline、Lifespan 与优先级，部分以 `is_express` 直发）以源码 `include/vlink/extension/qos_profile.h` 中各 profile 的完整 Doxygen 注释为权威；QoS 速查另见 [参考](14-reference.md#-146-qos-配置)。
 
-所有内置 profile 均默认构造 Deadline 与 Lifespan，因此 `deadline.period` 和 `lifespan.duration` 都为 `-1`，分别表示不施加发布周期约束和样本永久有效。业务需要监测周期数据断流时，应复制 profile 后显式配置 Deadline；需要有限 Lifespan 时，还须确保通信主机之间具有满足业务误差要求的时钟同步。
+所有内置 profile 均默认构造 Liveliness、Deadline 与 Lifespan，因此 `liveliness.duration`、`deadline.period` 和 `lifespan.duration` 都为 `-1`，分别表示无限活性租约、不施加发布周期约束和样本永久有效。业务需要检测写端掉线或周期数据断流时，应复制 profile 后显式配置 Liveliness 或 Deadline；需要有限 Lifespan 时，还须确保通信主机之间具有满足业务误差要求的时钟同步。
 
 ---
 
@@ -90,7 +90,7 @@ auto pub = vlink::Publisher<MyMsg>::create_unique("dds://lidar/points?qos=sensor
 
 ```cpp
 #include <vlink/extension/qos.h>
-#include <vlink/modules/dds_conf.h>
+#include <vlink/transports/dds_transport.h>
 
 vlink::Qos qos;
 qos.valid             = true;
@@ -99,7 +99,7 @@ qos.history.kind      = vlink::Qos::History::kKeepLast;
 qos.history.depth     = 20;
 qos.publish_mode.kind = vlink::Qos::PublishMode::kASync;
 
-vlink::DdsConf::register_qos("my_sensor", qos);
+vlink::DdsTransport::register_qos("my_sensor", qos);
 
 auto pub = vlink::Publisher<MyMsg>::create_unique("dds://lidar/points?qos=my_sensor");
 ```
@@ -109,7 +109,7 @@ auto pub = vlink::Publisher<MyMsg>::create_unique("dds://lidar/points?qos=my_sen
 ```cpp
 vlink::Qos qos = vlink::QosProfile::kField;
 qos.history.depth = 5;
-vlink::DdsConf::register_qos("my_field", qos);
+vlink::DdsTransport::register_qos("my_field", qos);
 
 auto setter = vlink::Setter<int>::create_unique("dds://system/mode?qos=my_field");
 ```
@@ -122,21 +122,21 @@ auto setter = vlink::Setter<int>::create_unique("dds://system/mode?qos=my_field"
 
 ## 🎛️ 5.6 设置入口
 
-`?qos=<name>` 是最常用的入口；也可直接构造后端 `Conf`。命名 profile 须先注册到对应后端，两种写法最终都写入 `Conf::qos`：
+`?qos=<name>` 是最常用的入口；也可直接构造具体后端对象。命名 profile 须先注册到对应后端，下例的两种写法最终都写入 `DdsTransport::qos`：
 
 | 入口 | 写法 | 适用 |
 | --- | --- | --- |
 | URL 查询参数 | `"dds://topic?qos=sensor"` | 最常用；可叠加 `&depth=` 覆盖深度 |
-| Conf 构造填名字 | `vlink::DdsConf("topic", 0, 20, "sensor")` | 需在构造时一并指定 domain/depth |
+| 后端构造参数 | `vlink::DdsTransport("topic", 0, 20, "sensor")` | 需在构造时一并指定 domain/depth |
 
-`set_property()` 不是 DDS endpoint QoS 的通用逐字段入口。DDS 的 `dds.*` 属性用于 participant/transport 配置；Zenoh 另行支持 `qos`、`depth` 属性。DDS endpoint QoS 应通过 URL、`DdsConf` 或 `qos_ext` 配置，例如：
+`set_property()` 不是 DDS endpoint QoS 的通用逐字段入口。DDS 的 `dds.*` 属性用于 participant/transport 配置；Zenoh 另行支持 `qos`、`depth` 属性。DDS endpoint QoS 应通过 URL、`DdsTransport` 或 `qos_ext` 配置，例如：
 
 ```cpp
-vlink::DdsConf conf("vehicle/speed", /*domain=*/0, /*depth=*/20, /*qos=*/"sensor");
-vlink::Publisher<MyMsg> pub(conf);
+vlink::DdsTransport transport("vehicle/speed", /*domain=*/0, /*depth=*/20, /*qos=*/"sensor");
+vlink::Publisher<MyMsg> pub(transport);
 ```
 
-`register_qos` 之外的进阶配置仅限 DDS 家族：在运行期组装每个 endpoint 各自 QoS 的 per-entity 属性映射 `qos_ext`（与命名 profile 的 `qos` 字段互斥，二者同时非空会令 `is_valid()` 为 `false`），以及加载 Fast-DDS XML profile 的 `load_global_qos_file`。这些由对应的 `*Conf` 提供，详见 [传输后端与 URL](04-transport.md) 所述 DDS 系列的扩展 QoS 形式。
+`register_qos` 之外的进阶配置仅限 DDS 家族：在运行期组装每个 endpoint 各自 QoS 的 per-entity 属性映射 `qos_ext`（与命名 profile 的 `qos` 字段互斥，二者同时非空会令 `is_valid()` 为 `false`），以及加载 Fast-DDS XML profile 的 `load_global_qos_file`。这些由对应的 `*Transport` 提供，详见 [传输后端与 URL](04-transport.md) 所述 DDS 系列的扩展 QoS 形式。
 
 ---
 
@@ -183,7 +183,8 @@ setter->set(42);
 
 auto getter = vlink::Getter<int>::create_unique("dds://system/mode?qos=field");
 
-if (auto val = getter->get()) {
+auto val = getter->get();
+if (val) {
     VLOG_I("mode: ", *val);
 }
 ```
@@ -192,12 +193,13 @@ if (auto val = getter->get()) {
 
 ## ✅ 5.8 DDS 兼容性约束
 
-在 DDS 后端下，Publisher 与 Subscriber 的 QoS 必须满足兼容性条件，否则双方不匹配、不通信。两条核心规则：
+在 DDS 后端下，Publisher 与 Subscriber 的 QoS 必须满足兼容性条件，否则双方不匹配、不通信。三条核心规则：
 
 - **可靠性**：订阅端要求 `kReliable` 时，发布端必须同为 `kReliable`；发布端 `kReliable` 可被 `kBestEffort` 订阅端接收，反之不成立。
 - **持久化**：发布端 `kTransientLocal` 可被 `kVolatile` 订阅端接收；`kVolatile` 发、`kTransientLocal` 订的组合不兼容。
+- **活性租约（Liveliness）**：发布端提供的 `liveliness.duration` 须小于等于订阅端请求值；旧版本内置 profile 若请求有限租约，与当前无限租约（`-1`）的新发布端混部时不匹配，滚动升级期间需保持两端同版本或显式配置一致的有限 `liveliness.duration`。
 
-以同一 profile 配置两端是规避不匹配的最稳妥做法。此外，不同 Domain ID 的节点相互隔离，可用 `?domain=N` 或 `DdsConf::domain` 分组。
+以同一 profile 配置两端是规避不匹配的最稳妥做法。此外，不同 Domain ID 的节点相互隔离，可用 `?domain=N` 或 `DdsTransport::domain` 分组。
 
 ---
 

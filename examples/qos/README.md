@@ -6,7 +6,7 @@
 
 | 示例 | 主题 | 关键 API |
 |------|------|---------|
-| `qos_basics/` | Qos 结构、`DdsConf::register_qos`、URL `?qos=name` 引用 | `vlink::Qos`、`DdsConf::register_qos` |
+| `qos_basics/` | Qos 结构、`DdsTransport::register_qos`、URL `?qos=name` 引用 | `vlink::Qos`、`DdsTransport::register_qos` |
 
 > `History` / `depth` 对内存占用与晚加入语义的影响（含 `Qos::resource_limits`、URL `?depth=`），以及内置 `QosProfile::*` 预设，均整合进顶层 `doc/05-qos.md`，本目录不再单列子示例。
 
@@ -24,7 +24,7 @@
 
 默认构造的 `Qos` 为 `valid=false`，注册时被忽略；须先置 `valid=true` 方才生效。
 
-所有内置 `QosProfile::*` 均默认构造 Deadline 与 Lifespan，使两者的时长字段都为 `-1`。自定义有限 Lifespan 依赖通信主机之间可靠的时钟同步，否则接收端可能提前丢弃样本。
+所有内置 `QosProfile::*` 均默认构造 Liveliness、Deadline 与 Lifespan，使三者的时长字段都为 `-1`。自定义有限 Lifespan 依赖通信主机之间可靠的时钟同步，否则接收端可能提前丢弃样本。
 
 ## 🧭 常见组合
 
@@ -51,4 +51,4 @@
 - 顶层 `doc/13-integration.md` —— `VLINK_QOS_CONFIG` 等环境变量
 - `include/vlink/extension/qos.h` —— `Qos` 结构定义
 - `include/vlink/extension/qos_profile.h` —— 内置预设
-- `include/vlink/modules/dds_conf.h` / `ddsc_conf.h` / `zenoh_conf.h` —— 各后端注册接口
+- `include/vlink/transports/dds_transport.h` / `ddsc_transport.h` / `zenoh_transport.h` —— 各后端注册接口

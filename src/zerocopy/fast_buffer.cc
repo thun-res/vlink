@@ -101,7 +101,7 @@ bool FastBuffer::operator<<(const Bytes& bytes) noexcept {
 
   std::unique_ptr<MetadataBuffer> copied_metadata(copy_metadata(metadata.buffer));
 
-  if VUNLIKELY (!metadata.buffer.empty() && !copied_metadata) {
+  if VUNLIKELY (metadata.buffer.size() != 0 && !copied_metadata) {
     return false;
   }
 
@@ -118,14 +118,17 @@ bool FastBuffer::operator<<(const Bytes& bytes) noexcept {
       return false;
     }
 
-    if VUNLIKELY (!plugin->copy_from_host(payload, manager.native_buffer(buffer))) {
+    if VUNLIKELY (!plugin->copy_from_host(payload, FastBufferManager::native_buffer(buffer))) {
       manager.release(buffer);
       return false;
     }
   }
 
   if VUNLIKELY (!buffer.handle || buffer.size != metadata.size) {
-    manager.release(buffer);
+    if (buffer.handle) {
+      manager.release(buffer);
+    }
+
     return false;
   }
 
@@ -170,7 +173,7 @@ bool FastBuffer::operator>>(Bytes& bytes) const noexcept {
   }
 
   auto payload = Bytes::shallow_copy(bytes.data() + kFastBufferPrefixSize + metadata_bytes.size(), payload_size);
-  const bool copied = storage == kStorageHost ? plugin->copy_to_host(manager.native_buffer(buffer_), payload)
+  const bool copied = storage == kStorageHost ? plugin->copy_to_host(FastBufferManager::native_buffer(buffer_), payload)
                                               : manager.export_handle(buffer_, payload);
 
   if VUNLIKELY (!copied) {
@@ -191,7 +194,7 @@ bool FastBuffer::operator>>(Bytes& bytes) const noexcept {
   std::memcpy(bytes.data() + sizeof(kMagicNumberBegin), &kWireVersion, sizeof(kWireVersion));
   std::memcpy(bytes.data() + sizeof(uint32_t) * 2, &metadata, sizeof(metadata));
 
-  if (!metadata_bytes.empty()) {
+  if (metadata_bytes.size() != 0) {
     std::memcpy(bytes.data() + kFastBufferPrefixSize, metadata_bytes.data(), metadata_bytes.size());
   }
 
@@ -228,7 +231,8 @@ bool FastBuffer::read_metadata(const Bytes& bytes, Metadata& metadata) noexcept 
   FastBufferWireMetadata decoded;
   std::memcpy(&decoded, bytes.data() + sizeof(uint32_t) * 2, sizeof(decoded));
 
-  if VUNLIKELY (decoded.size == 0 || decoded.metadata_size >= bytes.size() - kFastBufferEnvelopeSize) {
+  if VUNLIKELY (decoded.size == 0 || decoded.memory_type > kMemoryVirtual ||
+                decoded.metadata_size >= bytes.size() - kFastBufferEnvelopeSize) {
     return false;
   }
 
@@ -305,7 +309,7 @@ bool FastBuffer::shallow_copy(const FastBuffer& target) noexcept {
   FastBuffer::Buffer buffer;
 
   if (target.is_valid()) {
-    FastBufferManager::get().retain(target.buffer_, buffer);
+    FastBufferManager::retain(target.buffer_, buffer);
   }
 
   clear();
@@ -331,7 +335,7 @@ bool FastBuffer::deep_copy(const FastBuffer& target) noexcept {
   FastBuffer::Buffer buffer;
   std::unique_ptr<MetadataBuffer> copied_metadata(copy_metadata(target.get_metadata()));
 
-  if VUNLIKELY (!target.get_metadata().empty() && !copied_metadata) {
+  if VUNLIKELY (target.get_metadata().size() != 0 && !copied_metadata) {
     return false;
   }
 
@@ -346,7 +350,8 @@ bool FastBuffer::deep_copy(const FastBuffer& target) noexcept {
       return false;
     }
 
-    if VUNLIKELY (!plugin->copy(manager.native_buffer(target.buffer_), manager.native_buffer(buffer))) {
+    if VUNLIKELY (!plugin->copy(FastBufferManager::native_buffer(target.buffer_),
+                                FastBufferManager::native_buffer(buffer))) {
       manager.release(buffer);
       return false;
     }
@@ -395,11 +400,11 @@ void FastBuffer::clear() noexcept {
 
 bool FastBuffer::synchronize() const noexcept {
   auto& manager = FastBufferManager::get();
-  return is_valid() && manager.get_interface()->synchronize(manager.native_buffer(buffer_));
+  return is_valid() && manager.get_interface()->synchronize(FastBufferManager::native_buffer(buffer_));
 }
 
 FastBuffer::MetadataBuffer* FastBuffer::copy_metadata(const Bytes& bytes) noexcept {
-  if (bytes.empty()) {
+  if (bytes.size() == 0) {
     return nullptr;
   }
 
@@ -424,7 +429,7 @@ void FastBuffer::clear_metadata() noexcept {
 bool FastBuffer::set_metadata(const Bytes& bytes) noexcept {
   MetadataBuffer* metadata = copy_metadata(bytes);
 
-  if VUNLIKELY (!bytes.empty() && !metadata) {
+  if VUNLIKELY (bytes.size() != 0 && !metadata) {
     return false;
   }
 
@@ -434,7 +439,7 @@ bool FastBuffer::set_metadata(const Bytes& bytes) noexcept {
 }
 
 bool FastBuffer::set_metadata(Bytes&& bytes) noexcept {
-  if (bytes.empty() || !bytes.is_owner()) {
+  if (bytes.size() == 0 || !bytes.is_owner()) {
     return set_metadata(static_cast<const Bytes&>(bytes));
   }
 
@@ -457,6 +462,7 @@ const Bytes& FastBuffer::get_metadata() const noexcept {
 
 bool FastBuffer::copy_to_host(Bytes& bytes) const noexcept {
   auto& manager = FastBufferManager::get();
+
   if VUNLIKELY (!is_valid()) {
     return false;
   }
@@ -473,16 +479,17 @@ bool FastBuffer::copy_to_host(Bytes& bytes) const noexcept {
     }
   }
 
-  return manager.get_interface()->copy_to_host(manager.native_buffer(buffer_), bytes);
+  return manager.get_interface()->copy_to_host(FastBufferManager::native_buffer(buffer_), bytes);
 }
 
 bool FastBuffer::copy_from_host(const Bytes& bytes) noexcept {
   auto& manager = FastBufferManager::get();
+
   if VUNLIKELY (!is_valid() || bytes.size() != buffer_.size) {
     return false;
   }
 
-  return manager.get_interface()->copy_from_host(bytes, manager.native_buffer(buffer_));
+  return manager.get_interface()->copy_from_host(bytes, FastBufferManager::native_buffer(buffer_));
 }
 
 uintptr_t FastBuffer::address() const noexcept { return reinterpret_cast<uintptr_t>(buffer_.data); }
@@ -497,17 +504,17 @@ bool FastBuffer::is_owner() const noexcept { return buffer_.handle != nullptr; }
 
 uint8_t* FastBuffer::map(FastBuffer::Access access) const noexcept {
   auto& manager = FastBufferManager::get();
-  return is_valid() ? manager.get_interface()->map(manager.native_buffer(buffer_), access) : nullptr;
+  return is_valid() ? manager.get_interface()->map(FastBufferManager::native_buffer(buffer_), access) : nullptr;
 }
 
 bool FastBuffer::unmap(FastBuffer::Access access) const noexcept {
   auto& manager = FastBufferManager::get();
-  return is_valid() && manager.get_interface()->unmap(manager.native_buffer(buffer_), access);
+  return is_valid() && manager.get_interface()->unmap(FastBufferManager::native_buffer(buffer_), access);
 }
 
 const void* FastBuffer::native_handle() const noexcept {
   auto& manager = FastBufferManager::get();
-  return is_valid() ? manager.get_interface()->native_handle(manager.native_buffer(buffer_)) : nullptr;
+  return is_valid() ? manager.get_interface()->native_handle(FastBufferManager::native_buffer(buffer_)) : nullptr;
 }
 
 bool FastBuffer::import_native(const void* handle) noexcept {

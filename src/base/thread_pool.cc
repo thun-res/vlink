@@ -44,6 +44,12 @@ namespace vlink {
 
 static constexpr size_t kMaxTaskSize = 10000U;
 static constexpr int kMaxLockfreePushRetry = 32;
+static constexpr uint32_t kLockfreeIdleSpinCount = 256U;
+static constexpr uint32_t kLockfreeBusySpinCount = 64U;
+static constexpr uint64_t kWaitFieldMask = 0xFFFFFFFFULL;
+static constexpr unsigned int kNotifiedShift = 32U;
+static constexpr uint64_t kSleepingOne = 1ULL;
+static constexpr uint64_t kNotifiedOne = 1ULL << kNotifiedShift;
 
 // ThreadPoolGlobal
 struct ThreadPoolGlobal final {
@@ -78,7 +84,7 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::atomic_bool quit_flag{false};
   alignas(64) std::atomic_size_t lockfree_task_count{0U};
   alignas(64) std::atomic_size_t lockfree_producer_count{0U};
-  alignas(64) std::atomic_size_t lockfree_waiter_count{0U};
+  alignas(64) std::atomic<uint64_t> lockfree_wait_state{0U};
 
   std::string name;
   size_t thread_count{0};
@@ -89,6 +95,8 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::optional<NormalQueue> normal_queue;
   std::optional<LockfreeQueue> lockfree_queue;
 
+  std::atomic_size_t capacity_waiter_count{0U};
+  ConditionVariable capacity_cv;
   ConditionVariable cv;
   std::mutex mtx;
 };
@@ -96,15 +104,7 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 thread_local const ThreadPool::Impl* ThreadPool::Impl::current_thread_pool_impl_ = nullptr;
 
 // ThreadPool
-ThreadPool::ThreadPool(size_t thread_count) : impl_(MemoryResource::make_shared<Impl>()) {
-  impl_->name =
-      "ThreadPool_" + std::to_string(ThreadPoolGlobal::get().instance_index.fetch_add(1, std::memory_order_relaxed));
-  impl_->thread_count = thread_count;
-
-  MemoryPool::global_instance();
-
-  init();
-}
+ThreadPool::ThreadPool(size_t thread_count) : ThreadPool(thread_count, kNormalType) {}
 
 ThreadPool::ThreadPool(size_t thread_count, Type type) : impl_(MemoryResource::make_shared<Impl>()) {
   impl_->name =
@@ -114,7 +114,12 @@ ThreadPool::ThreadPool(size_t thread_count, Type type) : impl_(MemoryResource::m
 
   MemoryPool::global_instance();
 
-  init();
+  try {
+    init();
+  } catch (...) {
+    shutdown();
+    throw;
+  }
 }
 
 ThreadPool::~ThreadPool() {
@@ -143,7 +148,14 @@ ThreadPool::Type ThreadPool::get_type() const { return impl_->type; }
 
 ThreadPool::Strategy ThreadPool::get_strategy() const { return impl_->strategy.load(std::memory_order_acquire); }
 
-void ThreadPool::set_strategy(Strategy strategy) { impl_->strategy.store(strategy, std::memory_order_release); }
+void ThreadPool::set_strategy(Strategy strategy) {
+  {
+    std::lock_guard lock(impl_->mtx);
+    impl_->strategy.store(strategy, std::memory_order_release);
+  }
+
+  impl_->capacity_cv.notify_all();
+}
 
 bool ThreadPool::shutdown() {
   {
@@ -153,12 +165,14 @@ bool ThreadPool::shutdown() {
       return false;
     }
 
-    impl_->quit_flag.store(true, std::memory_order_release);
+    impl_->quit_flag.store(true, std::memory_order_seq_cst);
   }
+
+  impl_->capacity_cv.notify_all();
 
   if (impl_->type == kLockfreeType) {
     std::unique_lock lock(impl_->mtx);
-    impl_->cv.wait(lock, [this] { return impl_->lockfree_producer_count.load(std::memory_order_acquire) == 0U; });
+    impl_->cv.wait(lock, [this] { return impl_->lockfree_producer_count.load(std::memory_order_seq_cst) == 0U; });
   }
 
   impl_->cv.notify_all();
@@ -222,7 +236,11 @@ size_t ThreadPool::get_max_task_count() const { return kMaxTaskSize; }
 
 void ThreadPool::init() {
   if (impl_->type == kNormalType) {
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+    impl_->normal_queue.emplace(&MemoryResource::global_instance());
+#else
     impl_->normal_queue.emplace();
+#endif
   } else if (impl_->type == kLockfreeType) {
     const auto max_task_count = get_max_task_count();  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
     impl_->lockfree_queue.emplace(max_task_count);
@@ -239,8 +257,7 @@ void ThreadPool::init() {
 
   for (size_t i = 0; i < impl_->thread_count; ++i) {
     if (impl_->type == kNormalType) {
-      auto impl = impl_;
-      std::thread thread([impl] {
+      std::thread thread([impl = impl_] {
         Impl::current_thread_pool_impl_ = impl.get();
 
         for (;;) {
@@ -248,7 +265,7 @@ void ThreadPool::init() {
 
           {
             std::unique_lock lock(impl->mtx);
-            impl->cv.wait(lock, [impl] {
+            impl->cv.wait(lock, [&impl] {
               return !impl->normal_queue->empty() || impl->quit_flag.load(std::memory_order_acquire);
             });
 
@@ -259,6 +276,10 @@ void ThreadPool::init() {
             task = std::move(std::get<1>(impl->normal_queue->front()));
 
             impl->normal_queue->pop_front();
+
+            if VUNLIKELY (impl->capacity_waiter_count.load(std::memory_order_relaxed) != 0U) {
+              impl->capacity_cv.notify_all();
+            }
           }
 
           if VLIKELY (task) {
@@ -271,9 +292,10 @@ void ThreadPool::init() {
 
       impl_->threads.emplace_back(std::move(thread));
     } else if (impl_->type == kLockfreeType) {
-      auto impl = impl_;
-      std::thread thread([impl] {
+      std::thread thread([impl = impl_] {
         Impl::current_thread_pool_impl_ = impl.get();
+
+        uint32_t busy_spins = 0U;
 
         for (;;) {
           Impl::LockfreeTaskTuple task_tuple;
@@ -281,10 +303,9 @@ void ThreadPool::init() {
           const bool has_task = impl->lockfree_queue->try_pop(task_tuple);
 
           if (!has_task) {
-            if VUNLIKELY (impl->quit_flag.load(std::memory_order_acquire) &&
-                          impl->lockfree_task_count.load(std::memory_order_acquire) == 0U) {
-              if (impl->lockfree_producer_count.load(std::memory_order_acquire) ==
-                  0U) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            if VUNLIKELY (impl->quit_flag.load(std::memory_order_seq_cst)) {
+              if (impl->lockfree_producer_count.load(std::memory_order_seq_cst) == 0U &&
+                  impl->lockfree_task_count.load(std::memory_order_seq_cst) == 0U) {
                 break;
               }
 
@@ -292,24 +313,81 @@ void ThreadPool::init() {
               continue;
             }
 
-            if (impl->lockfree_task_count.load(std::memory_order_acquire) != 0U) {
-              std::this_thread::yield();
+            if (impl->lockfree_task_count.load(std::memory_order_seq_cst) != 0U) {
+              if (++busy_spins <= kLockfreeBusySpinCount) {
+                Utils::yield_cpu();
+              } else {
+                std::this_thread::yield();
+              }
+
+              continue;
+            }
+
+            busy_spins = 0U;
+            bool woke_by_spin = false;
+
+            for (uint32_t spin = 0U; spin < kLockfreeIdleSpinCount; ++spin) {
+              Utils::yield_cpu();
+
+              if (impl->lockfree_task_count.load(std::memory_order_acquire) != 0U ||
+                  impl->quit_flag.load(std::memory_order_acquire)) {
+                woke_by_spin = true;
+                break;
+              }
+            }
+
+            if (woke_by_spin) {
               continue;
             }
 
             std::unique_lock lock(impl->mtx);
-            impl->lockfree_waiter_count.fetch_add(1U, std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_seq_cst);
-            impl->cv.wait(lock, [impl] {
-              return impl->lockfree_task_count.load(std::memory_order_acquire) != 0U ||
-                     impl->quit_flag.load(std::memory_order_acquire);
-            });
-            impl->lockfree_waiter_count.fetch_sub(1U, std::memory_order_relaxed);
+
+            impl->lockfree_wait_state.fetch_add(kSleepingOne, std::memory_order_seq_cst);
+
+            while (impl->lockfree_task_count.load(std::memory_order_seq_cst) == 0U &&
+                   !impl->quit_flag.load(std::memory_order_seq_cst)) {
+              impl->cv.wait(lock);
+
+              uint64_t wait_state = impl->lockfree_wait_state.load(std::memory_order_relaxed);
+
+              for (;;) {
+                const uint64_t notified = (wait_state >> kNotifiedShift) & kWaitFieldMask;
+
+                if (notified == 0ULL) {
+                  break;
+                }
+
+                if VLIKELY (impl->lockfree_wait_state.compare_exchange_weak(wait_state, wait_state - kNotifiedOne,
+                                                                            std::memory_order_seq_cst,
+                                                                            std::memory_order_relaxed)) {
+                  break;
+                }
+              }
+            }
+
+            uint64_t wait_state = impl->lockfree_wait_state.load(std::memory_order_relaxed);
+
+            for (;;) {
+              const uint64_t sleeping = (wait_state & kWaitFieldMask) - 1ULL;
+              const uint64_t notified = (wait_state >> kNotifiedShift) & kWaitFieldMask;
+              const uint64_t next_notified = notified > sleeping ? sleeping : notified;
+              const uint64_t next_state = (next_notified << kNotifiedShift) | sleeping;
+
+              if VLIKELY (impl->lockfree_wait_state.compare_exchange_weak(
+                              wait_state, next_state, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+                break;
+              }
+            }
 
             continue;
           }
 
-          impl->lockfree_task_count.fetch_sub(1U, std::memory_order_acq_rel);
+          busy_spins = 0U;
+          impl->lockfree_task_count.fetch_sub(1U, std::memory_order_seq_cst);
+
+          if VUNLIKELY (impl->capacity_waiter_count.load(std::memory_order_seq_cst) != 0U) {
+            impl->capacity_cv.notify_one();
+          }
 
           auto& task = std::get<0>(task_tuple);
 
@@ -341,6 +419,22 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
     }
 
     return false;
+  };
+
+  auto wait_for_capacity = [this, &is_cancelled, overflow_policy](auto&& has_capacity) {
+    std::unique_lock lock(impl_->mtx);
+    const auto strategy = impl_->strategy.load(std::memory_order_acquire);
+
+    auto capacity_available = [&] {
+      return impl_->quit_flag.load(std::memory_order_acquire) || is_cancelled() || has_capacity() ||
+             (overflow_policy != TaskOverflowPolicy::kBlock &&
+              (strategy == kPopStrategy || impl_->strategy.load(std::memory_order_acquire) != strategy));
+    };
+
+    impl_->capacity_waiter_count.fetch_add(1U, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    (void)impl_->capacity_cv.wait_for(lock, std::chrono::milliseconds(1), capacity_available);
+    impl_->capacity_waiter_count.fetch_sub(1U, std::memory_order_relaxed);
   };
 
   if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
@@ -383,72 +477,91 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
       }
 
       if VUNLIKELY (is_full) {
+        // LCOV_EXCL_START GCOVR_EXCL_START
         if (impl_->strategy.load(std::memory_order_acquire) == kOptimizationStrategy &&
-            overflow_policy != TaskOverflowPolicy::kBlock) {
-          // LCOV_EXCL_START GCOVR_EXCL_START
-          if (++retry_cnt > 10) {
-            {
-              std::lock_guard lock(impl_->mtx);
+            overflow_policy != TaskOverflowPolicy::kBlock && ++retry_cnt > 10) {
+          {
+            std::lock_guard lock(impl_->mtx);
 
-              if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
-                return reject();
-              }
-
-              if VUNLIKELY (is_cancelled()) {
-                return false;
-              }
-
-              if (!drop_one_normal_task(dropped_task)) {
-                return reject();
-              }
-
-              impl_->normal_queue->emplace_back(droppable, std::move(callback));
-              is_full = false;
+            if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
+              return reject();
             }
 
-            CLOG_W("ThreadPool: Task is full, removed top data (%s).", impl_->name.c_str());
-            break;
+            if VUNLIKELY (is_cancelled()) {
+              return false;
+            }
+
+            if VUNLIKELY (impl_->normal_queue->size() < get_max_task_count() ||
+                          impl_->strategy.load(std::memory_order_acquire) != kOptimizationStrategy) {
+              continue;
+            }
+
+            if (!drop_one_normal_task(dropped_task)) {
+              return reject();
+            }
+
+            impl_->normal_queue->emplace_back(droppable, std::move(callback));
+            is_full = false;
           }
-          // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+
+          CLOG_W("ThreadPool: Task is full, removed top data (%s).", impl_->name.c_str());
+          break;
         }
+        // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
         if VUNLIKELY (is_cancelled()) {
           return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        wait_for_capacity([this] { return impl_->normal_queue->size() < get_max_task_count(); });
       }
     } while (is_full);
   } else if (impl_->type == kLockfreeType) {
     struct ProducerGuard final {
       explicit ProducerGuard(Impl& impl) noexcept : impl_ref(impl) {
-        impl_ref.lockfree_producer_count.fetch_add(1U, std::memory_order_acq_rel);
+        impl_ref.lockfree_producer_count.fetch_add(1U, std::memory_order_seq_cst);
       }
 
       ~ProducerGuard() {
-        if (impl_ref.lockfree_producer_count.fetch_sub(1U, std::memory_order_acq_rel) == 1U) {
+        const auto prev = impl_ref.lockfree_producer_count.fetch_sub(1U, std::memory_order_seq_cst);
+
+        if VUNLIKELY (prev == 1U && impl_ref.quit_flag.load(std::memory_order_seq_cst)) {
           std::lock_guard lock(impl_ref.mtx);
           impl_ref.cv.notify_all();
 
           return;
         }
 
-        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if VLIKELY (pushed) {
+          uint64_t wait_state = impl_ref.lockfree_wait_state.load(std::memory_order_seq_cst);
 
-        if (impl_ref.lockfree_waiter_count.load(std::memory_order_relaxed) != 0U) {
-          {
-            std::lock_guard lock(impl_ref.mtx);
+          for (;;) {
+            const uint64_t sleeping = wait_state & kWaitFieldMask;
+            const uint64_t notified = (wait_state >> kNotifiedShift) & kWaitFieldMask;
+
+            if (sleeping <= notified) {
+              break;
+            }
+
+            if (impl_ref.lockfree_wait_state.compare_exchange_weak(
+                    wait_state, wait_state + kNotifiedOne, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+              {
+                std::lock_guard lock(impl_ref.mtx);
+              }
+
+              impl_ref.cv.notify_one();
+              break;
+            }
           }
-
-          impl_ref.cv.notify_one();
         }
       }
 
       Impl& impl_ref;
+      bool pushed{false};
     } producer_guard(*impl_);
 
-    auto push_reserved_lockfree_task = [this, &reject, &is_cancelled, &callback]() -> bool {
-      if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
+    auto push_reserved_lockfree_task = [this, &reject, &is_cancelled, &callback, &producer_guard]() -> bool {
+      if VUNLIKELY (impl_->quit_flag.load(std::memory_order_seq_cst)) {
         release_lockfree_task();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return reject();          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
@@ -463,11 +576,12 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
         return reject();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
+      producer_guard.pushed = true;
       return true;
     };
 
     do {
-      if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
+      if VUNLIKELY (impl_->quit_flag.load(std::memory_order_seq_cst)) {
         return reject();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
@@ -504,38 +618,37 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
       }
 
       if VUNLIKELY (is_full) {
+        // LCOV_EXCL_START GCOVR_EXCL_START
         if (impl_->strategy.load(std::memory_order_acquire) == kOptimizationStrategy &&
-            overflow_policy != TaskOverflowPolicy::kBlock) {
-          // LCOV_EXCL_START GCOVR_EXCL_START
-          if (++retry_cnt > 10) {
-            if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
-              return reject();
-            }
-
-            if VUNLIKELY (is_cancelled()) {
-              return false;
-            }
-
-            if (!drop_one_lockfree_task(dropped_task, true)) {
-              return reject();
-            }
-
-            if VUNLIKELY (!push_reserved_lockfree_task()) {
-              return false;
-            }
-
-            is_full = false;
-            CLOG_W("ThreadPool: Task is full, removed top data (%s).", impl_->name.c_str());
-            break;
+            overflow_policy != TaskOverflowPolicy::kBlock && ++retry_cnt > 10) {
+          if VUNLIKELY (impl_->quit_flag.load(std::memory_order_seq_cst)) {
+            return reject();
           }
-          // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+
+          if VUNLIKELY (is_cancelled()) {
+            return false;
+          }
+
+          if (!drop_one_lockfree_task(dropped_task, true)) {
+            return reject();
+          }
+
+          if VUNLIKELY (!push_reserved_lockfree_task()) {
+            return false;
+          }
+
+          is_full = false;
+          CLOG_W("ThreadPool: Task is full, removed top data (%s).", impl_->name.c_str());
+          break;
         }
+        // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
         if VUNLIKELY (is_cancelled()) {
           return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        wait_for_capacity(
+            [this] { return impl_->lockfree_task_count.load(std::memory_order_acquire) < get_max_task_count(); });
       }
     } while (is_full);
   }
@@ -581,7 +694,7 @@ bool ThreadPool::reserve_lockfree_task() {
   const auto max_count = get_max_task_count();
 
   while (count < max_count) {
-    if (impl_->lockfree_task_count.compare_exchange_weak(count, count + 1U, std::memory_order_acq_rel,
+    if (impl_->lockfree_task_count.compare_exchange_weak(count, count + 1U, std::memory_order_seq_cst,
                                                          std::memory_order_acquire)) {
       return true;
     }
@@ -591,7 +704,11 @@ bool ThreadPool::reserve_lockfree_task() {
 }
 
 void ThreadPool::release_lockfree_task() {
-  impl_->lockfree_task_count.fetch_sub(1U, std::memory_order_acq_rel);
+  impl_->lockfree_task_count.fetch_sub(1U, std::memory_order_seq_cst);
+
+  if VUNLIKELY (impl_->capacity_waiter_count.load(std::memory_order_seq_cst) != 0U) {
+    impl_->capacity_cv.notify_one();
+  }
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
 bool ThreadPool::push_lockfree_task(Callback&& callback) {

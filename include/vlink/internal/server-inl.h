@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <utility>
@@ -48,23 +49,23 @@ inline typename Server<ReqT, RespT, SecT>::SharedPtr Server<ReqT, RespT, SecT>::
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
-template <typename ConfT, typename>
-inline Server<ReqT, RespT, SecT>::Server(const ConfT& conf, InitType type) {
-  static_assert(ConfT::get_allow_impl_type() & kImplType, "Conf does not support server mode.");
+template <typename TransportT, typename>
+inline Server<ReqT, RespT, SecT>::Server(const TransportT& transport, InitType type) {
+  static_assert(TransportT::get_allow_impl_type() & kImplType, "Transport does not support server mode.");
 
-  if VUNLIKELY (!conf.parse(kImplType) || !conf.is_valid()) {
-    VLOG_F(conf, " server configuration is invalid or could not be parsed.");
+  if VUNLIKELY (!transport.parse(kImplType) || !transport.is_valid()) {
+    VLOG_F(transport, " server configuration is invalid or could not be parsed.");
     return;
   }
 
-  this->impl_ = conf.create_server();
+  this->impl_ = transport.create_server();
 
   if VUNLIKELY (!this->impl_) {
-    VLOG_F(conf, " server implementation not available for this transport.");
+    VLOG_F(transport, " server implementation not available for this transport.");
     return;
   }
 
-  this->impl_->transport_type = conf.get_transport_type();
+  this->impl_->transport_type = transport.get_transport_type();
   this->impl_->ser_type = Serializer::get_serialized_type<kReqType, ReqT>();
 
   if constexpr (kHasResp) {
@@ -88,12 +89,13 @@ inline Server<ReqT, RespT, SecT>::Server(const ConfT& conf, InitType type) {
 
   this->impl_->is_cdr_type = Serializer::is_cdr_type<ReqT>();
   this->impl_->is_resp_type = kHasResp;
+
   if constexpr (kHasResp) {
     this->impl_->is_resp_cdr_type = Serializer::is_cdr_type<RespT>();
   }
 
-  if constexpr (std::is_same_v<ConfT, Url>) {
-    this->impl_->url = conf.get_str();
+  if constexpr (std::is_same_v<TransportT, Url>) {
+    this->impl_->url = transport.get_str();
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -113,9 +115,7 @@ template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Server<ReqT, RespT, SecT>::listen(ReqCallback&& callback) {
   static_assert(!kHasResp, "Reply not supported; use listen(ReqRespCallback&&) instead.");
 
-  this->impl_->is_sync_type = true;
-
-  return listen_bytes([this, callback = std::move(callback)](uint64_t, const Bytes& req_data, Bytes*) {
+  return listen_bytes(true, [this, callback = std::move(callback)](uint64_t, const Bytes& req_data, Bytes*) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -141,70 +141,58 @@ template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Server<ReqT, RespT, SecT>::listen(ReqRespCallback&& callback) {
   static_assert(kHasResp, "Must have reply.");
 
-  this->impl_->is_sync_type = true;
-
-  return listen_bytes([this, callback = std::move(callback)](uint64_t req_id, const Bytes& req_data, Bytes* resp_data) {
+  return listen_bytes(
+      true, [this, callback = std::move(callback)](uint64_t req_id, const Bytes& req_data, Bytes* resp_data) {
 #ifndef VLINK_DISABLE_PROFILER
-    CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
+        CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
 
-    if VUNLIKELY (!resp_data) {
-      VLOG_E("Server resp_data pointer is null.");
-      return;
-    }
+        if VUNLIKELY (!resp_data) {
+          VLOG_E("Server resp_data pointer is null.");
+          return;
+        }
 
-    if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
-      (void)this;
+        if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
+          (void)this;
 
-      callback(req_data, *resp_data);
+          callback(req_data, *resp_data);
 
-      reply_bytes<true>(req_id, *resp_data, true, resp_data);
-    } else {
-      auto req = this->template get_default_value<ReqT>();
-      auto resp = this->template get_default_value<RespT>();
-
-      if constexpr (std::is_same_v<ReqT, Bytes>) {
-        req.shallow_copy(req_data);
-      } else if VUNLIKELY (!Serializer::deserialize<kReqType>(req_data, req, this->impl_->transport_type)) {
-        VLOG_T("Server deserialize failed, url: ", this->impl_->url, ".");
-        return;
-      }
-
-      callback(req, resp);
-      const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
-
-      if constexpr (std::is_same_v<RespT, Bytes>) {
-        if (resp.is_owner() || resp.is_loaned()) {
-          *resp_data = std::move(resp);
+          reply_bytes<true>(req_id, *resp_data, true, resp_data);
         } else {
-          *resp_data = resp;
-        }
-      } else if VUNLIKELY (!Serializer::serialize_to_transport<kRespType>(
-                               resp, *resp_data, this->impl_->transport_type, use_loan,
-                               [this](size_t size) { return this->impl_->loan(size); })) {
-        VLOG_T("Server serialize failed, url: ", this->impl_->url, ".");
+          auto req = this->template get_default_value<ReqT>();
+          auto resp = this->template get_default_value<RespT>();
 
-        if constexpr (SecT != SecurityType::kWithSecurity) {
-          if (this->is_support_loan_) {
-            this->impl_->return_loan(*resp_data);
+          if constexpr (std::is_same_v<ReqT, Bytes>) {
+            req.shallow_copy(req_data);
+          } else if VUNLIKELY (!Serializer::deserialize<kReqType>(req_data, req, this->impl_->transport_type)) {
+            VLOG_T("Server deserialize failed, url: ", this->impl_->url, ".");
+            return;
           }
+
+          callback(req, resp);
+
+          if constexpr (std::is_same_v<RespT, Bytes>) {
+            if (resp.is_owner() || resp.is_loaned()) {
+              *resp_data = std::move(resp);
+            } else {
+              resp_data->deep_copy(resp);
+            }
+          } else if VUNLIKELY (!this->template serialize_to_transport<kRespType>(resp, *resp_data)) {
+            VLOG_T("Server serialize failed, url: ", this->impl_->url, ".");
+
+            return;
+          }
+
+          reply_bytes<true>(req_id, *resp_data, true, resp_data);
         }
-
-        return;
-      }
-
-      reply_bytes<true>(req_id, *resp_data, true, resp_data);
-    }
-  });
+      });
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Server<ReqT, RespT, SecT>::listen_for_reply(ReqAsyncRespCallback&& callback) {
   static_assert(kHasResp, "Must have reply.");
 
-  this->impl_->is_sync_type = false;
-
-  return listen_bytes([this, callback = std::move(callback)](uint64_t req_id, const Bytes& req_data, Bytes*) {
+  return listen_bytes(false, [this, callback = std::move(callback)](uint64_t req_id, const Bytes& req_data, Bytes*) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -230,12 +218,12 @@ template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Server<ReqT, RespT, SecT>::reply(uint64_t req_id, const RespT& resp) {
   static_assert(kHasResp, "Reply requires a response type.");
 
-  if VUNLIKELY (!this->impl_->is_listened) {
+  if VUNLIKELY (!this->impl_->is_listened.load(std::memory_order_acquire)) {
     VLOG_F("Server::reply() requires listen() to be called first.");
     return false;
   }
 
-  if VUNLIKELY (this->impl_->is_sync_type) {
+  if VUNLIKELY (this->impl_->is_sync_type.load(std::memory_order_acquire)) {
     VLOG_F("Server::reply() is not available in synchronous listen mode.");
     return false;
   }
@@ -244,25 +232,14 @@ inline bool Server<ReqT, RespT, SecT>::reply(uint64_t req_id, const RespT& resp)
     return reply_bytes<false>(req_id, resp, false);
   } else {
     Bytes resp_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
 
-    if VUNLIKELY (!Serializer::serialize_to_transport<kRespType>(
-                      resp, resp_data, this->impl_->transport_type, use_loan,
-                      [this](size_t size) { return this->impl_->loan(size); })) {
+    if VUNLIKELY (!this->template serialize_to_transport<kRespType>(resp, resp_data)) {
       VLOG_T("Server serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(resp_data);
-        }
-      }
 
       return false;
     }
 
-    bool ret = reply_bytes<false>(req_id, resp_data, false);
-
-    return ret;
+    return reply_bytes<true>(req_id, resp_data, false, &resp_data);
   }
 }
 
@@ -272,36 +249,62 @@ inline bool Server<ReqT, RespT, SecT>::has_clients() const {
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
-inline bool Server<ReqT, RespT, SecT>::listen_bytes(NodeImpl::ReqRespCallback&& callback) {
+inline bool Server<ReqT, RespT, SecT>::listen_bytes(bool is_sync, NodeImpl::ReqRespCallback&& callback) {
   if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
     VLOG_F("Server::listen_bytes() called before init().");
     return false;
   }
 
-  if VUNLIKELY (this->impl_->is_listened) {
+  bool starting = false;
+
+  if VUNLIKELY (!listen_starting_.compare_exchange_strong(starting, true, std::memory_order_acq_rel,
+                                                          std::memory_order_acquire)) {
     VLOG_F("Server has already been listened, url: ", this->impl_->url, ".");
     return false;
   }
 
-  bool ret = this->impl_->listen(
-      [this, callback = std::move(callback)](uint64_t req_id, const Bytes& req_data, Bytes* resp_data) {
-        if constexpr (SecT == SecurityType::kWithSecurity) {
-          Bytes sec_req_data;
+  struct ListenGuard final {
+    std::atomic_bool& flag;
 
-          if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(req_data, sec_req_data)) {
-            VLOG_T("Server decrypt failed, url: ", this->impl_->url, ".");
-            return;
+    ~ListenGuard() { flag.store(false, std::memory_order_release); }
+  } listen_guard{listen_starting_};
+
+  if VUNLIKELY (this->impl_->is_listened.load(std::memory_order_acquire)) {
+    VLOG_F("Server has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
+  this->impl_->is_sync_type.store(is_sync, std::memory_order_release);
+  this->impl_->is_listened.store(true, std::memory_order_release);
+
+  bool ret = false;
+
+  try {
+    ret = this->impl_->listen(
+        [this, callback = std::move(callback)](uint64_t req_id, const Bytes& req_data, Bytes* resp_data) {
+          if constexpr (SecT == SecurityType::kWithSecurity) {
+            Bytes sec_req_data;
+
+            if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(req_data, sec_req_data)) {
+              VLOG_T("Server decrypt failed, url: ", this->impl_->url, ".");
+              return;
+            }
+
+            this->invoke_callback(callback, req_id, sec_req_data, resp_data);
+          } else {
+            this->impl_->try_record(ActionType::kServerRequest, req_data);
+
+            this->invoke_callback(callback, req_id, req_data, resp_data);
           }
+        });
+  } catch (...) {
+    this->impl_->is_listened.store(false, std::memory_order_release);
+    throw;
+  }
 
-          this->invoke_callback(callback, req_id, sec_req_data, resp_data);
-        } else {
-          this->impl_->try_record(ActionType::kServerRequest, req_data);
-
-          this->invoke_callback(callback, req_id, req_data, resp_data);
-        }
-      });
-
-  this->impl_->is_listened = ret;
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened.store(false, std::memory_order_release);
+  }
 
   return ret;
 }
@@ -311,7 +314,18 @@ template <bool HasPtrT>
 inline bool Server<ReqT, RespT, SecT>::reply_bytes(uint64_t req_id, const Bytes& resp_data, bool is_sync,
                                                    [[maybe_unused]] Bytes* resp_data_ptr) {
   if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
-    VLOG_F("Server::reply_bytes() called before init().");
+    if constexpr (HasPtrT) {
+      if constexpr (SecT == SecurityType::kWithoutSecurity) {
+        if (resp_data_ptr->is_loaned()) {
+          this->impl_->return_loan(*resp_data_ptr);
+        }
+      }
+
+      resp_data_ptr->clear();
+    }
+
+    VLOG_W("Server::reply_bytes() skipped because server is not initialized.");
+    return false;
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -333,11 +347,7 @@ inline bool Server<ReqT, RespT, SecT>::reply_bytes(uint64_t req_id, const Bytes&
 
     return this->impl_->reply(req_id, sec_resp_data, is_sync);
   } else {
-    if constexpr (HasPtrT) {
-      *resp_data_ptr = resp_data;
-    }
-
-    this->impl_->try_record(ActionType::kServerResponse, resp_data);
+    this->impl_->record_before_send(ActionType::kServerResponse, resp_data);
 
     return this->impl_->reply(req_id, resp_data, is_sync);
   }
@@ -364,9 +374,10 @@ inline typename SecurityServer<ReqT, RespT>::SharedPtr SecurityServer<ReqT, Resp
 }
 
 template <typename ReqT, typename RespT>
-template <typename ConfT, typename SecurityConfigT, typename>
-inline SecurityServer<ReqT, RespT>::SecurityServer(const ConfT& conf, SecurityConfigT&& sec_cfg, InitType type)
-    : Server<ReqT, RespT, SecurityType::kWithSecurity>(conf, InitType::kWithoutInit) {
+template <typename TransportT, typename SecurityConfigT, typename>
+inline SecurityServer<ReqT, RespT>::SecurityServer(const TransportT& transport, SecurityConfigT&& sec_cfg,
+                                                   InitType type)
+    : Server<ReqT, RespT, SecurityType::kWithSecurity>(transport, InitType::kWithoutInit) {
   static_assert(std::is_same_v<std::decay_t<SecurityConfigT>, Security::Config>,
                 "SecurityConfigT must be Security::Config.");
 

@@ -99,7 +99,7 @@
 #include "../base/functional.h"
 #include "../extension/security.h"
 #include "../extension/status.h"
-#include "../impl/conf.h"
+#include "../impl/transport.h"
 #include "../impl/types.h"
 #include "./intra_data.h"
 #include "./ssl_options.h"
@@ -303,15 +303,15 @@ class VLINK_EXPORT NodeImpl {
   virtual bool return_loan(const Bytes& bytes);
 
   /**
-   * @brief Returns the associated transport @c Conf, or @c nullptr in the base.
+   * @brief Returns the associated @c Transport, or @c nullptr in the base.
    *
    * @details
-   * Concrete backends override the method to expose their typed @c Conf so the
+   * Concrete backends override the method to expose their typed @c Transport so the
    * public node templates can resolve transport-specific options.
    *
-   * @return Pointer to the owning @c Conf.
+   * @return Pointer to the owning @c Transport.
    */
-  [[nodiscard]] virtual const struct Conf* get_conf() const;
+  [[nodiscard]] virtual const struct Transport* get_transport() const;
 
   /**
    * @brief Returns the companion @c AbstractNode, when the impl is split.
@@ -376,14 +376,66 @@ class VLINK_EXPORT NodeImpl {
    */
   [[nodiscard]] class MessageLoop* get_message_loop() const;
 
+  [[nodiscard]] static bool has_any_attached_loop() noexcept;
+
+  struct LoopGate;
+
+  using LoopGatePtr = std::shared_ptr<LoopGate>;
+
   /**
-   * @brief Convenience downcast wrapper around @c get_conf().
+   * @brief Posts @p task onto the currently attached @c MessageLoop while synchronised with @c detach().
    *
-   * @tparam T  Expected concrete @c Conf subclass.
-   * @return Typed pointer; @c nullptr when @c get_conf() returns @c nullptr.
+   * @param task  Task to post onto the attached loop.
+   * @return @c true when a loop was attached and accepted the task; @c false otherwise.
+   */
+  bool post_to_message_loop(MoveFunction<void()>&& task);
+
+  /**
+   * @brief Returns a shared handle that can post onto this node's attached @c MessageLoop safely outside locks.
+   *
+   * @return Shared loop gate synchronized with @c detach().
+   */
+  [[nodiscard]] LoopGatePtr get_loop_gate() const;
+
+  /**
+   * @brief Posts @p task onto @p expected_loop through @p gate if still attached, synchronised with @c detach().
+   *
+   * @param gate           Shared loop gate obtained from @c get_loop_gate().
+   * @param expected_loop  Loop expected to remain attached when posting.
+   * @param task           Task to post onto the attached loop.
+   * @return @c true when @p expected_loop was still attached and accepted the task; @c false otherwise.
+   */
+  static bool post_to_loop_gate(const LoopGatePtr& gate, class MessageLoop* expected_loop, MoveFunction<void()>&& task);
+
+  /**
+   * @brief Posts @p task onto @p expected_loop through @p gate and distinguishes detach from loop rejection.
+   *
+   * @param gate           Shared loop gate obtained from @c get_loop_gate().
+   * @param expected_loop  Loop expected to remain attached when posting.
+   * @param task           Task to post onto the attached loop.
+   * @return @c 1 when posted, @c 0 when @p gate is detached or bound elsewhere, @c -1 when @p expected_loop rejected
+   * it.
+   */
+  static int post_to_loop_gate_status(const LoopGatePtr& gate, class MessageLoop* expected_loop,
+                                      MoveFunction<void()>&& task);
+
+  /**
+   * @brief Checks whether @p expected_loop is still attached to @p gate and matches the current thread.
+   *
+   * @param gate           Shared loop gate obtained from @c get_loop_gate().
+   * @param expected_loop  Loop expected to remain attached.
+   * @return @c true when @p expected_loop is still attached and executes on the calling thread.
+   */
+  [[nodiscard]] static bool is_loop_gate_in_same_thread(const LoopGatePtr& gate, class MessageLoop* expected_loop);
+
+  /**
+   * @brief Convenience downcast wrapper around @c get_transport().
+   *
+   * @tparam T  Expected concrete @c Transport subclass.
+   * @return Typed pointer; @c nullptr when @c get_transport() returns @c nullptr.
    */
   template <typename T>
-  [[nodiscard]] const T* get_target_conf() const;
+  [[nodiscard]] const T* get_target_transport() const;
 
   /**
    * @brief Installs a DDS-family status handler.
@@ -439,7 +491,21 @@ class VLINK_EXPORT NodeImpl {
    *
    * @return Snapshot of the internal @c PropertiesMap.
    */
-  [[nodiscard]] Conf::PropertiesMap get_all_properties() const;
+  [[nodiscard]] Transport::PropertiesMap get_all_properties() const;
+
+  /**
+   * @brief Configures receive storage reuse for supported message types.
+   *
+   * @param enable  Set to true to reuse storage, or false to use fresh storage.
+   */
+  void set_reuse_enabled(bool enable);
+
+  /**
+   * @brief Reports whether receive storage reuse is enabled.
+   *
+   * @return True when enabled (the default).
+   */
+  [[nodiscard]] bool is_reuse_enabled() const;
 
   /**
    * @brief Toggles whether this node is reported to the discovery layer.
@@ -459,6 +525,11 @@ class VLINK_EXPORT NodeImpl {
    * @return @c true when the node will be visible to discovery.
    */
   [[nodiscard]] bool get_discovery_enabled() const;
+
+  /**
+   * @brief Updates the type name and schema family together for recording.
+   */
+  void set_ser_type(const std::string& type, SchemaType schema);
 
   /**
    * @brief Configures per-node message recording.
@@ -513,6 +584,13 @@ class VLINK_EXPORT NodeImpl {
   void set_ssl_options(const SslOptions& options);
 
   /**
+   * @brief Reports whether any global or per-node bag recorder is currently active.
+   *
+   * @return @c true when @c try_record() / @c record_before_send() may capture frames.
+   */
+  [[nodiscard]] bool is_record_enabled() const noexcept { return is_record_enabled_.load(std::memory_order_acquire); }
+
+  /**
    * @brief Records a message to the global and / or per-node bag writers.
    *
    * @details
@@ -524,6 +602,14 @@ class VLINK_EXPORT NodeImpl {
    * @param data         Raw serialised payload bytes.
    */
   void try_record(ActionType action_type, const Bytes& data);
+
+  /**
+   * @brief Records outgoing data and returns an unsent transport loan if recording throws.
+   *
+   * @param action_type  Sending role to record.
+   * @param data         Serialised payload awaiting transmission.
+   */
+  void record_before_send(ActionType action_type, const Bytes& data);
 
   /**
    * @brief Clears the interrupted flag set by @c interrupt().
@@ -542,13 +628,19 @@ class VLINK_EXPORT NodeImpl {
   [[nodiscard]] bool is_interrupted() const;
 
   /**
+   * @brief Returns the number of interrupts, independent of @c reset_interrupted().
+   *
+   * @return Current interrupt generation.
+   */
+  [[nodiscard]] uint64_t get_interrupt_generation() const;
+
+  /**
    * @brief Registers the node with the runtime-owned discovery reporter.
    *
    * @details
-   * Invoked at the end of @c init() by every public Node<> template.  Also
-   * starts the per-node @c CpuProfiler when global profiling is enabled.
-   * Skips registration for security and (by default) intra nodes. DDS CDR
-   * nodes are reported with their serialisation metadata.
+   * Invoked at the end of @c init() by every public Node<> template.
+   * Skips registration when discovery is disabled or the node uses security.
+   * DDS CDR nodes are reported with their serialisation metadata.
    */
   void init_ext();
 
@@ -560,6 +652,13 @@ class VLINK_EXPORT NodeImpl {
    * entry and restart the global profiler if it had been paused.
    */
   void deinit_ext();
+
+  /**
+   * @brief Reloads interfaces of the existing runtime-owned discovery reporter.
+   *
+   * @note Does not create a reporter when none exists.
+   */
+  static void reload_discovery();
 
   /**
    * @brief Initialises process-wide VLink singletons.
@@ -582,7 +681,7 @@ class VLINK_EXPORT NodeImpl {
   bool is_discovery_enabled{true};                        ///< Whether the node is reported to the discovery layer.
   std::atomic_bool has_suspend{false};        ///< Atomic suspend flag (currently unused by the default impls).
   ImplType init_impl_type{kUnknownImplType};  ///< Role captured at init, independent of later discovery relabelling.
-  std::unique_ptr<CpuProfiler> profiler;      ///< Optional per-node CPU profiler activated under global profiling.
+  std::unique_ptr<CpuProfiler> profiler;      ///< Per-node CPU profiler, created when global profiling is enabled.
   std::unique_ptr<Security> security;         ///< Installed per-node message-security context, or @c nullptr.
 
  protected:
@@ -591,6 +690,7 @@ class VLINK_EXPORT NodeImpl {
   virtual ~NodeImpl();
 
  private:
+  std::atomic_bool is_record_enabled_{false};
   std::unique_ptr<struct NodeImplHelper> helper_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(NodeImpl)
@@ -601,8 +701,8 @@ class VLINK_EXPORT NodeImpl {
 ////////////////////////////////////////////////////////////////
 
 template <typename T>
-inline const T* NodeImpl::get_target_conf() const {
-  return static_cast<const T*>(get_conf());
+inline const T* NodeImpl::get_target_transport() const {
+  return static_cast<const T*>(get_transport());
 }
 
 }  // namespace vlink

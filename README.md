@@ -2,7 +2,7 @@
 
 ![](doc/images/vlink.svg)
 
-![](https://img.shields.io/badge/version-v2.3.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
+![](https://img.shields.io/badge/version-v2.4.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
 
 [![CI Lint](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-lint.yml?branch=master&label=CI%20Lint)](https://github.com/thun-res/vlink/actions/workflows/ci-lint.yml) [![CI Test](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-test.yml?branch=master&label=CI%20Test)](https://github.com/thun-res/vlink/actions/workflows/ci-test.yml) [![coverage](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/coverage/badge.json)](https://thun-res.github.io/vlink/coverage/) [![benchmark](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/bench/badge.json)](https://thun-res.github.io/vlink/bench/)
 
@@ -59,7 +59,8 @@ vlink::Server<Req, Resp> server("dds://calc/add");
 server.listen([](const Req& req, Resp& resp) { resp.set_sum(req.left() + req.right()); });
 
 vlink::Client<Req, Resp> client("dds://calc/add");
-if (auto resp = client.invoke(req, std::chrono::seconds(3))) { use(*resp); }
+auto resp = client.invoke(req, std::chrono::seconds(3));
+if (resp) { use(*resp); }
 ```
 
 **字段 Field —— 状态同步**
@@ -93,7 +94,7 @@ getter.listen([](const Status& s) { use(s); });
 | `zenoh://` | Zenoh | 跨机 / 云边 | 条件 | Beta |
 | `someip://` | vsomeip | 车载以太网 | 否 | Beta |
 | `mqtt://` | Paho MQTT | 云端 | 否 | Beta |
-| `fdbus://` | FDBus | 同机 | 否 | Beta |
+| `fdbus://` | FDBus | 同机 | 否 | QNX 稳定，整体 Beta |
 
 URL 语法、查询参数与各后端要点见 [传输后端与 URL](doc/04-transport.md)。
 
@@ -116,6 +117,12 @@ make                  # 编译、部署并生成 runtime 包
 ```cmake
 find_package(vlink REQUIRED COMPONENTS shm dds)
 target_link_libraries(my_app PRIVATE vlink::vlink vlink::shm vlink::dds)
+```
+
+Python 用户可直接通过 pip 安装（内置 `intra`、`shm`、`dds`、`ddsc` 后端、Proxy 及全部 11 个 `vlink-*` 命令行工具）：
+
+```bash
+pip install vlink
 ```
 
 完整构建、交叉编译与集成方式见 [构建与集成](doc/01-started.md)。
@@ -190,6 +197,7 @@ VLink 在每次版本发布时自动运行基准测试与覆盖率统计，并�
 | 报告 | 在线报告 | Wiki 摘要 |
 | --- | --- | --- |
 | 🚀 性能基准（vlink-bench） | [在线查看](https://thun-res.github.io/vlink/bench/) | [Benchmarks](https://github.com/thun-res/vlink/wiki/Benchmarks) |
+| VLink 2.4.0 与 ROS 2 Humble 基准评测 | [在线查看](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
 | 🧪 代码覆盖率 | [在线查看](https://thun-res.github.io/vlink/coverage/) | [Coverage](https://github.com/thun-res/vlink/wiki/Coverage) |
 
 ---
@@ -210,20 +218,27 @@ VLink 在每次版本发布时自动运行基准测试与覆盖率统计，并�
 
 ```
 vlink/
-├── include/vlink/   公共头文件（6 原语 + 基础库 + 扩展 + 零拷贝）
-├── src/             核心库实现
-├── modules/         10 种传输后端实现
-├── cli/             10 个命令行工具
-├── proxy/           ProxyServer / ProxyAPI
-├── viewer/          Qt 桌面可视化工具
-├── webviz/          Foxglove / Rerun 桥接
-├── languages/       多语言绑定
-│   ├── c_api/       C API（供 Python / Rust 等 FFI 调用）
-│   └── python_api/  nanobind Python 绑定
-├── examples/        使用示例（14 个分类，29 个工程）
+├── include/         公共头文件
+├── src/             核心库与传输后端实现
+├── cli/             命令行工具
+├── viz/             可视化工具
+├── examples/        使用示例
 ├── test/            测试套件
 ├── doc/             文档
-└── CMakeLists.txt   顶层 CMake 入口
+├── cmake/           CMake 模块与模板
+├── thirdparty/      第三方依赖
+├── tools/           开发工具与工具链
+├── packup/          打包脚本与安装资源
+├── CMakeLists.txt   顶层 CMake 入口
+├── Android.bp       Android Soong 构建配置
+├── conanfile.py     Conan 包配方
+├── version.txt      项目版本号
+├── README.md        中文项目说明
+├── README.en.md     英文项目说明
+├── CHANGELOG.md     更新日志
+├── LICENSE          项目许可证
+├── AGENTS.md        Agent 工作规则
+└── AI-POLICY.md     AI 辅助贡献规范
 ```
 
 ---

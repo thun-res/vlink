@@ -118,6 +118,7 @@
 #include <utility>
 
 #include "./macros.h"
+#include "./traits.h"
 
 namespace vlink {
 
@@ -129,8 +130,7 @@ namespace format {
 
 namespace detail {
 
-template <typename TypeT>
-using RemoveCvref = typename std::remove_cv_t<std::remove_reference_t<TypeT>>;
+using Traits::detail::RemoveCvref;
 
 template <typename TypeT, typename = void>
 struct IsOutputIteratorImpl final : std::false_type {};
@@ -490,7 +490,7 @@ struct FormatArgStore final {
 template <typename CharT>
 class BasicFormatArgs {
  public:
-  constexpr BasicFormatArgs() : args_(nullptr), size_(0) {}
+  constexpr BasicFormatArgs() = default;
 
   template <typename... ArgsT>
   constexpr explicit BasicFormatArgs(const FormatArgStore<CharT, ArgsT...>& store)
@@ -503,8 +503,8 @@ class BasicFormatArgs {
   constexpr size_t size() const { return size_; }
 
  private:
-  const FormatArg<CharT>* args_;
-  size_t size_;
+  const FormatArg<CharT>* args_{nullptr};
+  size_t size_{0};
 };
 
 using FormatArgs = BasicFormatArgs<char>;
@@ -570,9 +570,20 @@ class FormatWriter {
       if (*p >= '0' && *p <= '9') {
         index = 0;
         has_explicit_index = true;
+        bool index_overflow = false;
 
         while (p != end && *p >= '0' && *p <= '9') {
-          index = index * 10 + static_cast<size_t>(*p++ - '0');
+          const auto digit = static_cast<size_t>(*p++ - '0');
+
+          if VUNLIKELY (index > (SIZE_MAX - digit) / 10U) {
+            index_overflow = true;
+          } else {
+            index = index * 10U + digit;
+          }
+        }
+
+        if VUNLIKELY (index_overflow) {
+          index = SIZE_MAX;
         }
       }
 

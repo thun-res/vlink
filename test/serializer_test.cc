@@ -23,15 +23,26 @@
 
 // NOLINTBEGIN
 
+#include <vlink/zerocopy/audio_frame.h>
+#include <vlink/zerocopy/camera_frame.h>
+#include <vlink/zerocopy/fast_buffer.h>
+#include <vlink/zerocopy/object_array.h>
+#include <vlink/zerocopy/occupancy_grid.h>
+#include <vlink/zerocopy/point_cloud.h>
+#include <vlink/zerocopy/proxy_data.h>
 #include <vlink/zerocopy/raw_data.h>
+#include <vlink/zerocopy/tensor.h>
 
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -41,6 +52,14 @@
 #include "./common_test.h"
 #include "./extension/someip_serializer.h"
 #include "./impl/intra_data.h"
+
+#if defined(VLINK_HAS_ROS2) && __has_include(<geometry_msgs/msg/polygon_stamped.hpp>)
+#include <geometry_msgs/msg/polygon_stamped.hpp>
+#include <geometry_msgs/msg/pose.hpp>
+
+static_assert(vlink::Serializer::is_reuse_supported<geometry_msgs::msg::Pose>());
+static_assert(!vlink::Serializer::is_reuse_supported<geometry_msgs::msg::PolygonStamped>());
+#endif
 
 struct PodMsg {
   int x;
@@ -67,11 +86,93 @@ struct CustomMsg {
 };
 
 struct StreamMsg {
+  static constexpr bool kEnableReceiveReuse{true};
   int number{0};
+  bool fail_write{false};
+};
+
+struct BorrowedTestMsg : CustomMsg {
+  VLINK_ZEROCOPY_TYPE(BorrowedTestMsg, false, false)
+};
+
+struct ReusableBorrowedTestMsg : CustomMsg {
+  static inline int clear_count{0};
+  bool operator<<(const Bytes& wire) { return !wire.empty(); }
+  void clear() noexcept { clear_count = -1; }
+  void clear(bool force) noexcept {
+    if (force) {
+      ++clear_count;
+    }
+  }
+
+  VLINK_ZEROCOPY_TYPE(ReusableBorrowedTestMsg, true, false)
+};
+
+template <typename BaseT>
+struct InheritedClear : BaseT {
+  VLINK_ZEROCOPY_TYPE(InheritedClear, true, false)
+};
+
+struct NoArgClear : CustomMsg {
+  static inline int clear_count{0};
+  void clear() noexcept { ++clear_count; }
+  void clear(int) noexcept {}
+  VLINK_ZEROCOPY_TYPE(NoArgClear, true, false)
+};
+
+struct NoReusePod : PodMsg {
+  static constexpr bool kEnableReceiveReuse{false};
+};
+
+struct BorrowingDynamicMsg {
+  const uint8_t* borrowed;
+  uint8_t value;
+  bool reject_copy;
+
+  BorrowingDynamicMsg& operator=(BorrowingDynamicMsg&&) = delete;
+  static constexpr bool is_vlink_dynamic_data() noexcept { return true; }
+  bool is_owner() const { return borrowed == nullptr; }
+
+  bool operator<<(const Bytes& data) {
+    if (!data.empty()) {
+      borrowed = data.data();
+    }
+
+    return true;
+  }
+
+  void operator>>(Bytes& data) const { data = Bytes{is_owner() ? value : *borrowed}; }
+
+  bool deep_copy(const BorrowingDynamicMsg& other) {
+    if (reject_copy) {
+      return false;
+    }
+
+    value = other.is_owner() ? other.value : *other.borrowed;
+    borrowed = nullptr;
+    return true;
+  }
+
+  bool deep_copy(const Bytes&) = delete;
+
+  VLINK_ZEROCOPY_TYPE(BorrowingDynamicMsg, false, true)
+};
+
+struct RuntimeSchemaMsg : CustomMsg {
+  static SchemaType get_schema_type() { return SchemaType::kRaw; }
+};
+
+struct ReusableRuntimeSchemaMsg : RuntimeSchemaMsg {
+  static constexpr bool kEnableReceiveReuse{true};
 };
 
 inline std::stringstream& operator<<(std::stringstream& ss, const StreamMsg& m) {
   ss << m.number;
+
+  if (m.fail_write) {
+    ss.setstate(std::ios::failbit);
+  }
+
   return ss;
 }
 
@@ -151,6 +252,7 @@ struct SomeipChild {
 };
 
 struct SomeipMessage {
+  static constexpr bool kEnableReceiveReuse{true};
   uint8_t state{0};
   std::string name;
   std::vector<uint16_t> samples;
@@ -473,6 +575,258 @@ struct SomeipCdrHybrid {
 VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::RawData, WrappedRawData)
 
 TEST_SUITE("ser-types") {
+  TEST_CASE("retains borrowing dynamic messages with deleted assignment") {
+    using Msg = BorrowingDynamicMsg;
+    constexpr auto kType = Serializer::get_type_of<Msg>();
+    static_assert(kType == Serializer::kDynamicType);
+    static_assert(!std::is_move_assignable_v<Msg>);
+
+    Msg msg{};
+    Bytes wire{42};
+    REQUIRE(Serializer::deserialize_owned<kType>(wire, msg));
+    wire[0] = 7;
+    CHECK(msg.is_owner());
+    CHECK_EQ(msg.value, 42U);
+
+    REQUIRE(Serializer::deserialize_owned<kType>(Bytes{}, msg));
+    CHECK(msg.is_owner());
+    CHECK_EQ(msg.value, 0U);
+
+    auto shared = std::make_shared<Msg>();
+    auto* const original = shared.get();
+    REQUIRE(Serializer::deserialize_owned<kType>(Bytes{19}, shared));
+    CHECK(shared.get() == original);
+    CHECK(shared->is_owner());
+    CHECK_EQ(shared->value, 19U);
+    shared->reject_copy = true;
+    CHECK_FALSE(Serializer::deserialize_owned<kType>(Bytes{23}, shared));
+    CHECK_EQ(shared->value, 19U);
+  }
+
+  TEST_CASE_TEMPLATE("retained empty frames keep their header and release the wire view", T, zerocopy::AudioFrame,
+                     zerocopy::CameraFrame, zerocopy::OccupancyGrid, zerocopy::Tensor) {
+    constexpr auto kType = Serializer::get_type_of<T>();
+    T source;
+    T retained;
+    source.header.seq = 7;
+
+    Bytes wire;
+    REQUIRE((source >> wire));
+    REQUIRE(Serializer::deserialize_owned<kType>(wire, retained));
+    wire.clear();
+
+    CHECK_EQ(retained.header.seq, 7U);
+    CHECK_EQ(retained.size(), 0U);
+    CHECK(retained.data() == nullptr);
+
+    Bytes payload{1, 2, 3};
+    REQUIRE(source.deep_copy(payload.data(), payload.size()));
+    source.header.seq = 8;
+
+    REQUIRE((source >> wire));
+    REQUIRE(Serializer::deserialize_owned<kType>(wire, retained));
+    wire.clear();
+
+    CHECK_EQ(retained.header.seq, 8U);
+    REQUIRE(retained.is_owner());
+    REQUIRE_EQ(retained.size(), payload.size());
+    CHECK_EQ(std::memcmp(retained.data(), payload.data(), payload.size()), 0);
+  }
+
+  TEST_CASE("retained empty proxy envelopes keep control metadata before the next payload") {
+    constexpr auto kType = Serializer::get_type_of<zerocopy::ProxyData>();
+    zerocopy::ProxyData source;
+    zerocopy::ProxyData retained;
+    source.set_control_id(7);
+
+    Bytes wire;
+    REQUIRE((source >> wire));
+    REQUIRE(Serializer::deserialize_owned<kType>(wire, retained));
+    wire.clear();
+
+    CHECK_EQ(retained.control_id(), 7U);
+    CHECK_EQ(retained.size(), 0U);
+    CHECK(retained.raw().empty());
+
+    const Bytes payload{1, 2, 3};
+    source.create(payload, "topic", "codec", 1, "host");
+    source.set_control_id(8);
+
+    REQUIRE((source >> wire));
+    REQUIRE(Serializer::deserialize_owned<kType>(wire, retained));
+    wire.clear();
+
+    REQUIRE(retained.is_owner());
+    CHECK_EQ(retained.control_id(), 8U);
+    CHECK(retained.raw() == payload);
+    CHECK(retained.url() == "topic");
+  }
+
+  TEST_CASE("subscriber reuse follows the selected value codec and ownership") {
+    struct Derived : ReusableBorrowedTestMsg {};
+    struct IntClear {
+      void clear(int) noexcept {}
+    };
+    struct PrivateClear {
+     private:
+      void clear(bool) noexcept {}
+    };
+    struct ProtectedClear {
+     protected:
+      void clear() noexcept {}
+    };
+
+    static_assert(!Serializer::is_reuse_supported<Derived>());
+    static_assert(Serializer::is_reuse_supported<InheritedClear<ReusableBorrowedTestMsg>>());
+    static_assert(Serializer::is_reuse_supported<NoArgClear>());
+    static_assert(!zerocopy::kHasReceiveClear<NoArgClear, bool>);
+    static_assert(!zerocopy::kHasReceiveClear<IntClear, bool>);
+    static_assert(!zerocopy::kHasReceiveClear<PrivateClear, bool>);
+    static_assert(!zerocopy::kHasReceiveClear<ProtectedClear>);
+    static_assert(Serializer::is_reuse_supported<PodMsg>());
+    static_assert(Serializer::get_type_of<NoReusePod>() == Serializer::kStandardType);
+    static_assert(!Serializer::is_reuse_supported<NoReusePod>());
+    static_assert(Serializer::is_reuse_supported<DynamicData>());
+    static_assert(Serializer::is_reuse_supported<SomeipMessage>());
+    static_assert(Serializer::is_reuse_supported<autosar::VehicleState>());
+    static_assert(!Serializer::is_reuse_supported<SomeipChild>());
+    static_assert(Serializer::get_type_of<StreamMsg>() == Serializer::kStreamType);
+    static_assert(Serializer::is_reuse_supported<StreamMsg>());
+    static_assert(!Serializer::is_reuse_supported<CustomMsg>());
+    static_assert(!Serializer::is_reuse_supported<PodMsg*>());
+    static_assert(!Serializer::is_reuse_supported<const char*>());
+    static_assert(!Serializer::is_reuse_supported<std::shared_ptr<SomeipMessage>>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::RawData>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::ProxyData>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::CameraFrame>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::AudioFrame>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::PointCloud>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::ObjectArray>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::OccupancyGrid>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::Tensor>());
+    static_assert(Serializer::is_reuse_supported<zerocopy::FastBuffer>());
+    static_assert(zerocopy::RawData::kMayBorrowWireData);
+    static_assert(!zerocopy::FastBuffer::kMayBorrowWireData);
+    static_assert(!Serializer::is_reuse_supported<BorrowedTestMsg>());
+    static_assert(Serializer::is_reuse_supported<ReusableBorrowedTestMsg>());
+    static_assert(Serializer::get_schema_type<BorrowedTestMsg>() == SchemaType::kZeroCopy);
+    static_assert(Serializer::get_schema_type<ReusableBorrowedTestMsg>() == SchemaType::kZeroCopy);
+#ifdef VLINK_TEST_SUPPORT_FLATBUFFERS
+    struct WrongTarget : flatbuffers::NativeTable {
+      using TableType = fbs::Message;
+    };
+
+    static_assert(!Serializer::is_reuse_supported<flatbuffers::NativeTable>());
+    static_assert(!Serializer::is_reuse_supported<WrongTarget>());
+#endif
+  }
+
+#ifdef VLINK_SUPPORT_INTRA
+  TEST_CASE_TEMPLATE("subscriber registers codecs with runtime schema metadata", T, RuntimeSchemaMsg,
+                     ReusableRuntimeSchemaMsg) {
+    static_assert(Serializer::is_reuse_supported<T>() == std::is_same_v<T, ReusableRuntimeSchemaMsg>);
+
+    Publisher<CustomMsg> pub("intra://runtime_schema_reuse#direct");
+    Subscriber<T> sub("intra://runtime_schema_reuse#direct");
+
+    SUBCASE("default reuse setting") {}
+    SUBCASE("explicitly disabled reuse") { sub.set_reuse_enabled(false); }
+
+    CHECK(sub.get_schema_type() == SchemaType::kRaw);
+
+    int value = 0;
+    REQUIRE(sub.listen([&](const T& msg) { value = msg.value; }));
+    REQUIRE(pub.publish(CustomMsg{43}));
+    CHECK_EQ(value, 43);
+  }
+
+  TEST_CASE("subscriber reuses a distinct zero-copy slot on each delivery thread") {
+    Publisher<Bytes> pub("intra://reuse_two_threads#direct");
+    Subscriber<ReusableBorrowedTestMsg> sub("intra://reuse_two_threads#direct");
+    std::vector<uintptr_t> addresses;
+    REQUIRE(sub.listen(
+        [&addresses](const ReusableBorrowedTestMsg& msg) { addresses.push_back(reinterpret_cast<uintptr_t>(&msg)); }));
+
+    ReusableBorrowedTestMsg::clear_count = 0;
+    REQUIRE(pub.publish(Bytes{1}));
+
+    bool worker_delivered = false;
+    std::thread worker(
+        [&pub, &worker_delivered] { worker_delivered = pub.publish(Bytes{2}) && pub.publish(Bytes{3}); });
+    worker.join();
+    REQUIRE(worker_delivered);
+
+    REQUIRE(pub.publish(Bytes{4}));
+    REQUIRE_EQ(addresses.size(), 4);
+    CHECK_EQ(addresses[0], addresses[3]);
+    CHECK_EQ(addresses[1], addresses[2]);
+    CHECK_NE(addresses[0], addresses[1]);
+    CHECK_EQ(ReusableBorrowedTestMsg::clear_count, 4);
+  }
+
+  TEST_CASE("subscriber releases its zero-copy slot when the callback throws") {
+    Publisher<Bytes> pub("intra://reuse_after_exception#direct");
+    Subscriber<ReusableBorrowedTestMsg> sub("intra://reuse_after_exception#direct");
+    const ReusableBorrowedTestMsg* first = nullptr;
+    REQUIRE(sub.listen([&first](const ReusableBorrowedTestMsg& msg) {
+      if (!first) {
+        first = &msg;
+        throw std::runtime_error("reject delivery");
+      }
+
+      CHECK(first == &msg);
+    }));
+
+    ReusableBorrowedTestMsg::clear_count = 0;
+    CHECK_THROWS_AS(pub.publish(Bytes{1}), std::runtime_error);
+    CHECK_EQ(ReusableBorrowedTestMsg::clear_count, 1);
+
+    REQUIRE(pub.publish(Bytes{2}));
+    CHECK_EQ(ReusableBorrowedTestMsg::clear_count, 2);
+  }
+
+  TEST_CASE("subscriber reuse clears a zero-copy slot after delivery and decode failure") {
+    Publisher<Bytes> pub("intra://reuse_borrowed_value#direct");
+    Subscriber<ReusableBorrowedTestMsg> sub("intra://reuse_borrowed_value#direct");
+    ReusableBorrowedTestMsg::clear_count = 0;
+    int deliveries = 0;
+    REQUIRE(sub.listen([&deliveries](const ReusableBorrowedTestMsg&) { ++deliveries; }));
+
+    Subscriber<NoArgClear> no_arg_sub("intra://reuse_borrowed_value#direct");
+    NoArgClear::clear_count = 0;
+    REQUIRE(no_arg_sub.listen([](const NoArgClear&) {}));
+
+    REQUIRE(pub.publish(Bytes{1}));
+    CHECK_EQ(ReusableBorrowedTestMsg::clear_count, 1);
+    REQUIRE(pub.publish(Bytes{}));
+    CHECK_EQ(ReusableBorrowedTestMsg::clear_count, 2);
+    CHECK_EQ(NoArgClear::clear_count, 2);
+    CHECK_EQ(deliveries, 1);
+  }
+
+  TEST_CASE("subscriber reuse keeps SOME/IP vector storage while replacing all elements") {
+    Publisher<SomeipMessage> pub("intra://reuse_someip_fields#direct");
+    Subscriber<SomeipMessage> sub("intra://reuse_someip_fields#direct");
+    SomeipMessage msg;
+    msg.samples.assign(64, 7);
+    const size_t size = msg.samples.size();
+    int deliveries = 0;
+
+    REQUIRE(sub.listen([&deliveries, size](const SomeipMessage& value) {
+      if (++deliveries == 2) {
+        REQUIRE_EQ(value.samples.size(), 1);
+        CHECK_EQ(value.samples.front(), 11);
+        CHECK_GE(value.samples.capacity(), size);
+      }
+    }));
+
+    REQUIRE(pub.publish(msg));
+    msg.samples.assign(1, 11);
+    REQUIRE(pub.publish(msg));
+    CHECK_EQ(deliveries, 2);
+  }
+#endif
+
   TEST_CASE("shared arrays remain unsupported") {
     struct DerivedArray : std::shared_ptr<int[]> {};
 
@@ -484,40 +838,40 @@ TEST_SUITE("ser-types") {
   }
 
   TEST_CASE("bytes maps to kBytesType") {
-    static constexpr auto t = Serializer::get_type_of<Bytes>();
-    CHECK(t == Serializer::kBytesType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<Bytes>();
+    CHECK(kType == Serializer::kBytesType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("std string maps to kStringType") {
-    static constexpr auto t = Serializer::get_type_of<std::string>();
-    CHECK(t == Serializer::kStringType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<std::string>();
+    CHECK(kType == Serializer::kStringType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("pod struct maps to kStandardType") {
-    static constexpr auto t = Serializer::get_type_of<PodMsg>();
-    CHECK(t == Serializer::kStandardType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<PodMsg>();
+    CHECK(kType == Serializer::kStandardType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("custom serializable type maps to kCustomType") {
-    static constexpr auto t = Serializer::get_type_of<CustomMsg>();
-    CHECK(t == Serializer::kCustomType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<CustomMsg>();
+    CHECK(kType == Serializer::kCustomType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("someip fields map to kSomeipType") {
-    static constexpr auto t = Serializer::get_type_of<SomeipMessage>();
-    CHECK(t == Serializer::kSomeipType);
+    static constexpr auto kType = Serializer::get_type_of<SomeipMessage>();
+    CHECK(kType == Serializer::kSomeipType);
     CHECK(Serializer::is_someip_type<SomeipMessage>());
     CHECK(Serializer::is_custom_type<SomeipMessage>());
-    CHECK(Serializer::is_supported(t));
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("someip shared ptr maps to kSomeipType") {
-    static constexpr auto t = Serializer::get_type_of<std::shared_ptr<SomeipMessage>>();
-    CHECK(t == Serializer::kSomeipType);
+    static constexpr auto kType = Serializer::get_type_of<std::shared_ptr<SomeipMessage>>();
+    CHECK(kType == Serializer::kSomeipType);
   }
 
 #ifdef VLINK_HAS_CDR
@@ -529,9 +883,9 @@ TEST_SUITE("ser-types") {
 #endif
 
   TEST_CASE("another custom type also maps to kCustomType") {
-    static constexpr auto t = Serializer::get_type_of<AnotherCustom>();
-    CHECK(t == Serializer::kCustomType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<AnotherCustom>();
+    CHECK(kType == Serializer::kCustomType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("kUnknownType is the only unsupported type") {
@@ -557,43 +911,43 @@ TEST_SUITE("ser-types") {
   }
 
   TEST_CASE("std string infers raw schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<std::string>();
-    CHECK(schema_type == vlink::SchemaType::kRaw);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<std::string>();
+    CHECK(kSchemaType == vlink::SchemaType::kRaw);
   }
 
   TEST_CASE("bytes infers raw schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<Bytes>();
-    CHECK(schema_type == vlink::SchemaType::kRaw);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<Bytes>();
+    CHECK(kSchemaType == vlink::SchemaType::kRaw);
   }
 
   TEST_CASE("pod struct infers raw schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<PodMsg>();
-    CHECK(schema_type == vlink::SchemaType::kRaw);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<PodMsg>();
+    CHECK(kSchemaType == vlink::SchemaType::kRaw);
   }
 
   TEST_CASE("custom codec infers raw schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<CustomMsg>();
-    CHECK(schema_type == vlink::SchemaType::kRaw);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<CustomMsg>();
+    CHECK(kSchemaType == vlink::SchemaType::kRaw);
   }
 
   TEST_CASE("someip codec infers raw schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<SomeipMessage>();
-    CHECK(schema_type == vlink::SchemaType::kRaw);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<SomeipMessage>();
+    CHECK(kSchemaType == vlink::SchemaType::kRaw);
   }
 
   TEST_CASE("stream codec infers raw schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<StreamMsg>();
-    CHECK(schema_type == vlink::SchemaType::kRaw);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<StreamMsg>();
+    CHECK(kSchemaType == vlink::SchemaType::kRaw);
   }
 
   TEST_CASE("zerocopy payload infers zerocopy schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<vlink::zerocopy::RawData>();
-    CHECK(schema_type == vlink::SchemaType::kZeroCopy);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<vlink::zerocopy::RawData>();
+    CHECK(kSchemaType == vlink::SchemaType::kZeroCopy);
   }
 
   TEST_CASE("intra wrapper preserves inner zerocopy schema family") {
-    static constexpr auto schema_type = Serializer::get_schema_type<WrappedRawData>();
-    CHECK(schema_type == vlink::SchemaType::kZeroCopy);
+    static constexpr auto kSchemaType = Serializer::get_schema_type<WrappedRawData>();
+    CHECK(kSchemaType == vlink::SchemaType::kZeroCopy);
   }
 
   TEST_CASE("serializer type ordinal values follow the public order") {
@@ -1474,6 +1828,55 @@ TEST_SUITE("ser-someip") {
     CHECK_FALSE((source >> data));
   }
 
+  TEST_CASE("bounded byte arrays consume the full field and reuse destination capacity") {
+    const std::array<uint8_t, 6> wire{0, 1, 2, 3, 4, 5};
+    std::vector<uint8_t> value(6, 0xFF);
+    const auto* storage = value.data();
+    SomeipSerializer::Reader reader(wire.data(), wire.size());
+    REQUIRE(reader.skip(1U, reader.size()));
+
+    REQUIRE(SomeipSerializer::read_value_body<3U>(reader, value, reader.size()));
+    CHECK_EQ(reader.position(), 6U);
+    CHECK((value == std::vector<uint8_t>{1, 2, 3}));
+    CHECK(value.data() == storage);
+
+    SomeipSerializer::Reader empty(nullptr, 0U);
+    REQUIRE(SomeipSerializer::read_value_body(empty, value, 0U));
+    CHECK(value.empty());
+  }
+
+  TEST_CASE("fixed byte arrays respect length prefixes and leave the next field readable") {
+    const std::array<uint8_t, 2> expected{0x11, 0x22};
+    const std::array<uint8_t, 0> empty{};
+    std::array<uint8_t, 2> value{};
+    const Bytes wire{3, 0x11, 0x22, 0x33, 0x44};
+    SomeipSerializer::Reader reader(wire.data(), wire.size());
+    REQUIRE(SomeipSerializer::read_value(reader, value, wire.size(), 1U));
+    CHECK(value == expected);
+    CHECK_EQ(reader.position(), 4U);
+
+    const Bytes short_wire{1, 0x11, 0x44};
+    SomeipSerializer::Reader short_reader(short_wire.data(), short_wire.size());
+    CHECK_FALSE(SomeipSerializer::read_value(short_reader, value, short_wire.size(), 1U));
+
+    std::array<uint8_t, 3> buffer{};
+    SomeipSerializer::Writer writer(buffer.data(), buffer.size());
+    REQUIRE(SomeipSerializer::write_value(writer, empty, 0U));
+    REQUIRE(SomeipSerializer::write_value(writer, expected, 0U));
+    REQUIRE(SomeipSerializer::write_value(writer, uint8_t{0x44}));
+    CHECK((buffer == std::array<uint8_t, 3>{0x11, 0x22, 0x44}));
+
+    SomeipSerializer::Reader raw_reader(buffer.data(), buffer.size());
+    std::array<uint8_t, 0> empty_value{};
+    REQUIRE(SomeipSerializer::read_value(raw_reader, empty_value, buffer.size(), 0U));
+    REQUIRE(SomeipSerializer::read_value(raw_reader, value, buffer.size(), 0U));
+    CHECK(value == expected);
+
+    uint8_t tail = 0;
+    REQUIRE(SomeipSerializer::read_value(raw_reader, tail, buffer.size()));
+    CHECK_EQ(tail, 0x44U);
+  }
+
   TEST_CASE("reuses storage inside existing dynamic array elements") {
     SomeipBytesItems source;
     source.values.resize(1U);
@@ -2139,8 +2542,8 @@ TEST_SUITE("ser-predicates") {
   TEST_CASE("is_stream_type is false for bytes") { CHECK_FALSE(Serializer::is_stream_type<Bytes>()); }
 
   TEST_CASE("stream type is detected as a supported type") {
-    static constexpr auto t = Serializer::get_type_of<StreamMsg>();
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<StreamMsg>();
+    CHECK(Serializer::is_supported(kType));
   }
 }
 
@@ -2358,6 +2761,12 @@ TEST_SUITE("ser-chars") {
 }
 
 TEST_SUITE("ser-stream") {
+  TEST_CASE("rejects partial output when stream insertion fails") {
+    Bytes data;
+    CHECK_FALSE(Serializer::serialize(StreamMsg{42, true}, data));
+    CHECK(data.empty());
+  }
+
   TEST_CASE("consecutive stream conversions use independent local state") {
     const StreamMsg first{12};
     const StreamMsg second{345};
@@ -2462,8 +2871,8 @@ TEST_SUITE("ser-pod") {
   }
 
   TEST_CASE("int type maps to kStandardType") {
-    static constexpr auto t = Serializer::get_type_of<int>();
-    CHECK(t == Serializer::kStandardType);
+    static constexpr auto kType = Serializer::get_type_of<int>();
+    CHECK(kType == Serializer::kStandardType);
   }
 
   TEST_CASE("int round trips through serialize and deserialize") {
@@ -2712,6 +3121,46 @@ TEST_SUITE("ser-deref") {
 }
 
 TEST_SUITE("ser-zerocopy") {
+  TEST_CASE_TEMPLATE("decoding an owned payload as a wire view preserves its owner", T, zerocopy::AudioFrame,
+                     zerocopy::CameraFrame, zerocopy::ObjectArray, zerocopy::OccupancyGrid, zerocopy::PointCloud,
+                     zerocopy::ProxyData, zerocopy::RawData, zerocopy::Tensor) {
+    T source;
+    Bytes wire;
+    REQUIRE((source >> wire));
+
+    T owner;
+
+    if constexpr (std::is_same_v<T, zerocopy::ProxyData>) {
+      owner.create(wire, {}, {});
+    } else if constexpr (std::is_same_v<T, zerocopy::ObjectArray>) {
+      constexpr size_t kObjectSize = sizeof(typename T::Object);
+      REQUIRE(owner.create((wire.size() + kObjectSize - 1) / kObjectSize));
+    } else if constexpr (std::is_same_v<T, zerocopy::PointCloud>) {
+      REQUIRE(owner.create_v3f((wire.size() + 3 * sizeof(float) - 1) / (3 * sizeof(float))));
+    } else {
+      REQUIRE(owner.create(wire.size()));
+    }
+
+    REQUIRE(owner.is_owner());
+
+    const auto data = [&]() -> const uint8_t* {
+      if constexpr (std::is_same_v<T, zerocopy::ProxyData>) {
+        return owner.raw().data();
+      } else if constexpr (std::is_same_v<T, zerocopy::PointCloud>) {
+        return owner.get_internal_data();
+      } else {
+        return owner.data();
+      }
+    };
+
+    auto view = Bytes::shallow_copy(data(), wire.size());
+    REQUIRE((source >> view));
+    REQUIRE(view.data() == data());
+    CHECK_FALSE((owner << view));
+    REQUIRE(owner.is_owner());
+    CHECK(data() == view.data());
+  }
+
   TEST_CASE("zerocopy pointer type name normalizes to pointee type name") {
     auto value_name = Serializer::get_serialized_type<vlink::zerocopy::RawData>();
     auto pointer_name = Serializer::get_serialized_type<vlink::zerocopy::RawData*>();
@@ -2719,13 +3168,182 @@ TEST_SUITE("ser-zerocopy") {
   }
 }
 
+#ifdef VLINK_HAS_CDR
+TEST_SUITE("ser-cdr") {
+  TEST_CASE("honors the requested offset when the payload size is unchanged") {
+    struct Message {
+      uint8_t value{0};
+
+      static size_t getCdrSerializedSize(const Message&) { return 1U; }
+      void serialize(eprosima::fastcdr::Cdr& cdr) const { cdr << value; }
+      void deserialize(eprosima::fastcdr::Cdr& cdr) { cdr >> value; }
+    };
+
+    const Message msg{42};
+    Bytes data;
+    REQUIRE_EQ(Serializer::get_serialized_size<Serializer::kCdrType>(msg), 5U);
+    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, data));
+    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, data, TransportType::kUnknown, 4U));
+    CHECK_EQ(data.offset(), 4U);
+    REQUIRE_EQ(data.size(), 5U);
+    CHECK_EQ(data[4], 42U);
+
+    Message decoded;
+    REQUIRE(Serializer::deserialize<Serializer::kCdrType>(data, decoded));
+    CHECK_EQ(decoded.value, msg.value);
+
+    std::array<uint8_t, 5> storage{};
+    data = Bytes::loan_internal(storage.data(), storage.size());
+    CHECK_FALSE(Serializer::serialize<Serializer::kCdrType>(msg, data, TransportType::kUnknown, 4U));
+    CHECK(data.is_loaned());
+    CHECK(data.data() == storage.data());
+    CHECK_EQ(storage.back(), 0U);
+  }
+
+  TEST_CASE("transport loan path calculates cdr serialized size once") {
+    struct CountingMessage {
+      uint8_t value{0};
+      bool fail_size{false};
+      bool fail_encode{false};
+      mutable size_t size_calls{0};
+
+      static size_t getCdrSerializedSize(const CountingMessage& msg) {
+        ++msg.size_calls;
+
+        if (msg.fail_size) {
+          throw std::runtime_error("size failed");
+        }
+
+        return 1U;
+      }
+
+      void serialize(eprosima::fastcdr::Cdr& cdr) const {
+        if (fail_encode) {
+          throw std::runtime_error("encode failed");
+        }
+
+        cdr << value;
+      }
+
+      void deserialize(eprosima::fastcdr::Cdr& cdr) { cdr >> value; }
+    };
+
+    const CountingMessage msg{77};
+    Bytes expected;
+    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, expected));
+    REQUIRE_EQ(msg.size_calls, 1U);
+
+    msg.size_calls = 0U;
+    std::array<uint8_t, 5> storage{};
+    Bytes loaned;
+    size_t loan_calls = 0U;
+    REQUIRE(Serializer::serialize_to_transport<Serializer::kCdrType>(
+        msg, loaned, TransportType::kShm2, true, [&storage, &loan_calls](size_t size) {
+          ++loan_calls;
+          CHECK_EQ(size, storage.size());
+          return Bytes::loan_internal(storage.data(), size);
+        }));
+    CHECK_EQ(msg.size_calls, 1U);
+    CHECK_EQ(loan_calls, 1U);
+    CHECK(loaned.is_loaned());
+    CHECK(loaned.data() == storage.data());
+    REQUIRE_EQ(loaned.size(), expected.size());
+    CHECK_EQ(std::memcmp(loaned.data(), expected.data(), expected.size()), 0);
+
+    msg.size_calls = 0U;
+    size_t disabled_loan_calls = 0U;
+    Bytes no_loan_out;
+    REQUIRE(Serializer::serialize_to_transport<Serializer::kCdrType>(msg, no_loan_out, TransportType::kDds, false,
+                                                                     [&disabled_loan_calls](size_t) {
+                                                                       ++disabled_loan_calls;
+                                                                       return Bytes{};
+                                                                     }));
+    CHECK_EQ(msg.size_calls, 1U);
+    CHECK_EQ(disabled_loan_calls, 0U);
+    CHECK_FALSE(no_loan_out.is_loaned());
+    REQUIRE_EQ(no_loan_out.size(), expected.size());
+    CHECK_EQ(std::memcmp(no_loan_out.data(), expected.data(), expected.size()), 0);
+
+    msg.size_calls = 0U;
+    Bytes owning_out;
+    REQUIRE(Serializer::serialize_to_transport<Serializer::kCdrType>(
+        msg, owning_out, TransportType::kShm2, true, [](size_t size) { return Bytes::create(size, 4U); }));
+    CHECK_EQ(msg.size_calls, 1U);
+    CHECK_FALSE(owning_out.is_loaned());
+    CHECK_EQ(owning_out.offset(), 0U);
+    REQUIRE_EQ(owning_out.size(), expected.size());
+    CHECK_EQ(std::memcmp(owning_out.data(), expected.data(), expected.size()), 0);
+
+    msg.size_calls = 0U;
+    std::array<uint8_t, 8> oversized{};
+    Bytes wrong_size_loan;
+    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCdrType>(
+        msg, wrong_size_loan, TransportType::kShm2, true,
+        [&oversized](size_t) { return Bytes::loan_internal(oversized.data(), oversized.size()); }));
+    CHECK_EQ(msg.size_calls, 1U);
+    CHECK(wrong_size_loan.is_loaned());
+    CHECK(wrong_size_loan.data() == oversized.data());
+    CHECK_EQ(wrong_size_loan.size(), oversized.size());
+
+    msg.size_calls = 0U;
+    Bytes empty_loan;
+    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCdrType>(msg, empty_loan, TransportType::kShm2, true,
+                                                                         [](size_t) { return Bytes{}; }));
+    CHECK_EQ(msg.size_calls, 1U);
+
+    const CountingMessage bad_size_msg{66, true, false};
+    size_t bad_size_loan_calls = 0U;
+    Bytes bad_size_out;
+    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCdrType>(
+        bad_size_msg, bad_size_out, TransportType::kShm2, true, [&bad_size_loan_calls](size_t) {
+          ++bad_size_loan_calls;
+          return Bytes{};
+        }));
+    CHECK_EQ(bad_size_msg.size_calls, 1U);
+    CHECK_EQ(bad_size_loan_calls, 0U);
+
+    const CountingMessage failing_msg{88, false, true};
+    std::array<uint8_t, 5> failed_storage{};
+    Bytes failed_loan;
+    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCdrType>(
+        failing_msg, failed_loan, TransportType::kShm2, true,
+        [&failed_storage](size_t size) { return Bytes::loan_internal(failed_storage.data(), size); }));
+    CHECK_EQ(failing_msg.size_calls, 1U);
+    CHECK(failed_loan.is_loaned());
+    CHECK(failed_loan.data() == failed_storage.data());
+    CHECK_EQ(failed_loan.size(), failed_storage.size());
+
+    auto shared_msg = std::make_shared<CountingMessage>(CountingMessage{77});
+    std::array<uint8_t, 5> shared_storage{};
+    Bytes shared_loan;
+    REQUIRE(Serializer::serialize_to_transport<Serializer::kCdrType>(
+        shared_msg, shared_loan, TransportType::kShm2, true,
+        [&shared_storage](size_t size) { return Bytes::loan_internal(shared_storage.data(), size); }));
+    CHECK_EQ(shared_msg->size_calls, 1U);
+    CHECK(shared_loan.is_loaned());
+    REQUIRE_EQ(shared_loan.size(), expected.size());
+    CHECK_EQ(std::memcmp(shared_loan.data(), expected.data(), expected.size()), 0);
+
+    const std::shared_ptr<CountingMessage> null_msg;
+    size_t null_loan_calls = 0U;
+    Bytes null_out;
+    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCdrType>(null_msg, null_out, TransportType::kShm2, true,
+                                                                         [&null_loan_calls](size_t) {
+                                                                           ++null_loan_calls;
+                                                                           return Bytes{};
+                                                                         }));
+    CHECK_EQ(null_loan_calls, 0U);
+  }
+}
+#endif
+
 #ifdef VLINK_TEST_SUPPORT_PROTOBUF
 
 TEST_SUITE("ser-proto") {
   TEST_CASE("protobuf message maps to kProtoType") {
-    static constexpr auto t = Serializer::get_type_of<pb::Message>();
-    CHECK(t == Serializer::kProtoType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<pb::Message>();
+    CHECK(kType == Serializer::kProtoType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("protobuf message round trips through serialize and deserialize") {
@@ -2743,6 +3361,14 @@ TEST_SUITE("ser-proto") {
     CHECK(dok);
     CHECK(result.value() == "test_proto");
     CHECK(result.type() == 42u);
+  }
+
+  TEST_CASE("null protobuf pointers have no size and fail encoding and decoding") {
+    pb::Message* message = nullptr;
+    Bytes wire;
+    CHECK_EQ(Serializer::get_serialized_size(message), 0U);
+    CHECK_FALSE(Serializer::serialize(message, wire));
+    CHECK_FALSE(Serializer::deserialize(wire, message));
   }
 
   TEST_CASE("empty protobuf message round trips correctly") {
@@ -2775,9 +3401,9 @@ Bytes finish_flat_message(const char* value) {
 
 TEST_SUITE("ser-flatbuffers") {
   TEST_CASE("flatbuffers message maps to kFlatTableType") {
-    static constexpr auto t = Serializer::get_type_of<fbs::MessageT>();
-    CHECK(t == Serializer::kFlatTableType);
-    CHECK(Serializer::is_supported(t));
+    static constexpr auto kType = Serializer::get_type_of<fbs::MessageT>();
+    CHECK(kType == Serializer::kFlatTableType);
+    CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("flatbuffers message round trips through serialize and deserialize") {

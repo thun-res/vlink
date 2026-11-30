@@ -1158,6 +1158,11 @@ template <uint16_t DataIdT, size_t LenT, bool DynamicT, size_t SizeT, Endian Enc
   return true;
 }
 
+template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t... InnerLenT>
+[[nodiscard]] constexpr bool is_variable_size(const TlvArrayField<DataIdT, LenT, DynamicT, T, InnerLenT...>*) noexcept {
+  return true;
+}
+
 template <typename T>
 [[nodiscard]] constexpr bool is_variable_size(const T*) noexcept {
   if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, std::u16string> || std::is_same_v<T, Bytes>) {
@@ -1173,7 +1178,7 @@ template <typename T>
 
 template <typename T>
 [[nodiscard]] constexpr bool is_variable_size() noexcept {
-  using ValueType = std::remove_cv_t<std::remove_reference_t<T>>;
+  using ValueType = Traits::detail::RemoveCvref<T>;
 
   return is_variable_size(static_cast<const ValueType*>(nullptr));
 }
@@ -1198,6 +1203,7 @@ inline bool write_value(Writer& writer, const T& value) noexcept {
 
     if constexpr (VLINK_HAS_MEMBER(ValueType, check_available())) {
       static_assert(noexcept(value.check_available()), "SOME/IP check_available() must be noexcept.");
+
       if VUNLIKELY (!value.check_available()) {
         detail::report_check_available_failure();
 
@@ -1543,6 +1549,24 @@ inline bool read_fields(Reader& reader, TupleT& fields, size_t end, std::index_s
 template <size_t MaxT = std::numeric_limits<size_t>::max(), typename T, typename AllocatorT, size_t... InnerLenT>
 inline bool read_value_body(Reader& reader, std::vector<T, AllocatorT>& value, size_t end,
                             std::index_sequence<InnerLenT...> = {}) noexcept {
+  if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
+    const size_t length = end - reader.position();
+    const size_t kept = length < MaxT ? length : MaxT;
+    const auto* data = reader.current_data();
+
+    if VUNLIKELY (!reader.skip(length, end)) {
+      return false;
+    }
+
+    if (kept == 0U) {
+      value.clear();
+    } else {
+      value.assign(data, data + kept);
+    }
+
+    return true;
+  }
+
   if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
     static constexpr size_t kElementSize = sizeof(T);
 
@@ -1610,6 +1634,10 @@ inline bool read_value_body(Reader& reader, std::vector<T, AllocatorT>& value, s
 template <typename T, size_t SizeT, size_t... InnerLenT>
 inline bool read_value_body(Reader& reader, std::array<T, SizeT>& value, size_t end,
                             std::index_sequence<InnerLenT...> = {}) noexcept {
+  if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
+    return reader.read(value.data(), SizeT, end);
+  }
+
   for (size_t index = 0U; index < SizeT; ++index) {
     if constexpr (sizeof...(InnerLenT) > 0U) {
       ArrayLengthField<T, InnerLenT...> field{value[index]};
@@ -1744,7 +1772,7 @@ inline bool read_tlv_value(Reader& reader, T& value, uint8_t wire_type, size_t e
 template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t MaxT>
 inline bool read_tlv_field(Reader& reader, TlvField<DataIdT, LenT, DynamicT, T, MaxT>& field, uint8_t wire_type,
                            size_t end) noexcept {
-  using ValueType = std::remove_cv_t<std::remove_reference_t<T>>;
+  using ValueType = Traits::detail::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     if (!field.value.has_value()) {
@@ -1802,7 +1830,7 @@ inline bool read_tlv_field(Reader& reader, TlvArrayField<DataIdT, LenT, DynamicT
 
 template <typename T>
 inline bool finish_missing_tlv_value(T& value) noexcept {
-  using ValueType = std::remove_cv_t<std::remove_reference_t<T>>;
+  using ValueType = Traits::detail::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     value.reset();
@@ -1829,12 +1857,13 @@ inline bool read_tlv_fields(Reader& reader, TupleT& fields, size_t end, std::ind
 
     bool field_ok = true;
 
-    const bool matched = ([&]() {
+    const bool matched = ([data_id, &seen, &field_ok, &reader, &fields, wire_type, end]() {
       using FieldType = std::remove_reference_t<std::tuple_element_t<IndexT, TupleT>>;
 
       if (FieldType::kDataId != data_id) {
         return false;
       }
+
       if VUNLIKELY (seen[IndexT]) {
         field_ok = false;
 
@@ -1858,7 +1887,7 @@ inline bool read_tlv_fields(Reader& reader, TupleT& fields, size_t end, std::ind
 
   bool required_ok = true;
 
-  ((seen[IndexT] || (required_ok = finish_missing_tlv_value(std::get<IndexT>(fields).value) && required_ok)), ...);
+  ((required_ok = (seen[IndexT] || finish_missing_tlv_value(std::get<IndexT>(fields).value)) && required_ok), ...);
 
   return required_ok;
 }
@@ -1967,6 +1996,10 @@ inline bool write_fields(Writer& writer, const TupleT& fields, std::index_sequen
 template <typename T, typename AllocatorT, size_t... InnerLenT>
 inline bool write_value_body(Writer& writer, const std::vector<T, AllocatorT>& value,
                              std::index_sequence<InnerLenT...> = {}) noexcept {
+  if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
+    return writer.append(value.data(), value.size());
+  }
+
   for (size_t index = 0U; index < value.size(); ++index) {
     const size_t element_position = writer.position();
 
@@ -2001,6 +2034,10 @@ inline bool write_value_body(Writer& writer, const std::vector<T, AllocatorT>& v
 template <typename T, size_t SizeT, size_t... InnerLenT>
 inline bool write_value_body(Writer& writer, const std::array<T, SizeT>& value,
                              std::index_sequence<InnerLenT...> = {}) noexcept {
+  if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
+    return writer.append(value.data(), SizeT);
+  }
+
   for (size_t index = 0U; index < SizeT; ++index) {
     if constexpr (sizeof...(InnerLenT) > 0U) {
       const ArrayLengthField<const T, InnerLenT...> field{value[index]};
@@ -2192,7 +2229,7 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
 
 template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t MaxT>
 inline bool write_tlv_field(Writer& writer, const TlvField<DataIdT, LenT, DynamicT, T, MaxT>& field) noexcept {
-  using ValueType = std::remove_cv_t<std::remove_reference_t<T>>;
+  using ValueType = Traits::detail::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     if (!field.value.has_value()) {
@@ -2212,6 +2249,7 @@ inline bool write_tlv_field(
 
   const auto write_fixed = [&writer](const auto& value) noexcept {
     size_t length_width = LenT;
+
     if constexpr (DynamicT) {
       if constexpr (SizeT <= std::numeric_limits<uint8_t>::max()) {
         length_width = 1U;
@@ -2426,7 +2464,7 @@ inline bool write_tlv_fields(Writer& writer, const TupleT& fields, std::index_se
  * @def VLINK_SOMEIP_TLV_LENGTH
  * @brief Declares one dynamically sized TLV member and configures the 1, 2,
  *        or 4-byte structure width used when receiving an unknown wire type 4;
- *        fixed-width members still declare this shared width but emit wire types 0–3.
+ *        fixed-width members still declare this shared width but emit wire types 0-3.
  */
 #define VLINK_SOMEIP_TLV_LENGTH(data_id, field, width) vlink::SomeipSerializer::tlv_field<data_id, width>(field)
 
@@ -2463,7 +2501,7 @@ inline bool write_tlv_fields(Writer& writer, const TupleT& fields, std::index_se
  * @def VLINK_SOMEIP_TLV_STATIC_LENGTH
  * @brief Declares one complex TLV member that emits wire type 4 with the
  *        configured 1, 2, or 4-byte static structure width; fixed-width members
- *        still declare this shared width but emit wire types 0–3.
+ *        still declare this shared width but emit wire types 0-3.
  */
 #define VLINK_SOMEIP_TLV_STATIC_LENGTH(data_id, field, width) \
   vlink::SomeipSerializer::tlv_field<data_id, width, false>(field)

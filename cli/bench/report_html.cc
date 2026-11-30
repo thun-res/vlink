@@ -76,10 +76,12 @@ std::string summarize_config_html(const AggregatedCase& item) {
   std::ostringstream stream;
   stream << "<div><strong data-i18n=\"insight_url_label\">url</strong>: <code>" << escape_html(item.scenario.url)
          << "</code></div>";
+
   if (item.transport == "shm2" && item.wire_size != 0) {
     stream << "<div><strong>slice</strong>: <code>" << escape_html(format_size_label(item.wire_size))
            << "</code></div>";
   }
+
   stream << "<div><strong data-i18n=\"insight_topology_label\">topology</strong>: <code>"
          << escape_html(make_topology_label(item.scenario)) << "</code></div>";
   stream << "<div><strong data-i18n=\"insight_pattern_label\">pattern</strong>: <code>"
@@ -299,11 +301,6 @@ inline std::string json_number(double value) {
   return std::string(buf);
 }
 
-inline int next_chart_id() {
-  static int counter = 0;
-  return ++counter;
-}
-
 struct ChartI18n final {
   const char* title_key = nullptr;
   const char* x_label_key = nullptr;
@@ -311,8 +308,8 @@ struct ChartI18n final {
 };
 
 template <typename FilterFnT, typename XFnT, typename YFnT>
-std::string build_line_chart(const std::vector<AggregatedCase>& items, std::string title, std::string x_label,
-                             std::string y_label, FilterFnT&& filter_fn, XFnT&& x_fn, YFnT&& y_fn,
+std::string build_line_chart(const std::vector<AggregatedCase>& items, int& chart_counter, std::string title,
+                             std::string x_label, std::string y_label, FilterFnT&& filter_fn, XFnT&& x_fn, YFnT&& y_fn,
                              SeriesRateLabelMode rate_label_mode, bool include_payload_size = false,
                              ChartI18n i18n_keys = {}, bool include_topology_counts = true) {
   std::map<std::string, ChartSeries> series_map;
@@ -334,7 +331,7 @@ std::string build_line_chart(const std::vector<AggregatedCase>& items, std::stri
     double x = x_fn(item);
     double y = y_fn(item);
 
-    if (y < 0.0) {
+    if (!std::isfinite(x) || !std::isfinite(y) || y < 0.0) {
       continue;
     }
 
@@ -438,7 +435,7 @@ std::string build_line_chart(const std::vector<AggregatedCase>& items, std::stri
     return std::clamp(mapped, kTop, kTop + plot_height);
   };
 
-  const int chart_id = next_chart_id();
+  const int chart_id = ++chart_counter;
   std::ostringstream svg;
   svg << R"(<svg id="chart-)" << chart_id
       << R"(" class="bench-chart" viewBox="0 0 960 420" preserveAspectRatio="xMidYMid meet")"
@@ -957,7 +954,7 @@ double compute_scale_efficiency_mb_per_sec(const AggregatedCase& item) {
       divisor = static_cast<double>(std::max(item.scenario.publishers, 1));
       break;
     case Bench::kManyToManyTopology:
-      divisor = static_cast<double>(std::max(item.scenario.publishers * item.scenario.subscribers, 1));
+      divisor = std::max(static_cast<double>(item.scenario.publishers) * item.scenario.subscribers, 1.0);
       break;
     default:
       divisor = 1.0;
@@ -1648,75 +1645,83 @@ std::string build_insight_panel(const std::vector<AggregatedCase>& items) {
     }
   }
 
-  if (const auto* best = find_max_case(
-          items,
-          [](const AggregatedCase& item) {
-            return item.scenario.suite == Bench::kThroughputSuite && item.scenario.topology == Bench::kOneToOneTopology;
-          },
-          [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); });
-      best != nullptr) {
-    lines.emplace_back(build_case_insight_html(
-        *best, "insight_highest_1to1_throughput", "Highest 1:1 throughput",
-        "<span data-i18n=\"insight_recv_label\">received</span> " + format_metric_cell(best->recv_mb_per_sec) +
-            " MB/s | <span data-i18n=\"insight_first_msg_label\">first msg</span> " +
-            format_metric_cell(best->first_message_ms) + " ms" + format_loss_insight_suffix(*best)));
-  }
+  const auto* best_throughput = find_max_case(
+      items,
+      [](const AggregatedCase& item) {
+        return item.scenario.suite == Bench::kThroughputSuite && item.scenario.topology == Bench::kOneToOneTopology;
+      },
+      [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); });
 
-  if (const auto* best = find_min_case(
-          items,
-          [](const AggregatedCase& item) {
-            return item.scenario.suite == Bench::kLatencySuite && item.scenario.topology == Bench::kOneToOneTopology &&
-                   item.p95_latency_us.count != 0;
-          },
-          [](const AggregatedCase& item) { return item.p95_latency_us.average(); });
-      best != nullptr) {
-    lines.emplace_back(build_case_insight_html(*best, "insight_lowest_1to1_latency", "Lowest 1:1 latency",
-                                               "p95 " + format_metric_cell(best->p95_latency_us) + " us | p99 " +
-                                                   format_metric_cell(best->p99_latency_us) +
-                                                   " us | <span data-i18n=\"insight_recv_label\">received</span> " +
-                                                   format_metric_cell(best->recv_mb_per_sec) + " MB/s"));
-  }
-
-  if (const auto* best = find_max_case(
-          items,
-          [](const AggregatedCase& item) {
-            return item.scenario.suite == Bench::kTopologySuite && item.scenario.topology == Bench::kOneToManyTopology;
-          },
-          [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); });
-      best != nullptr) {
-    lines.emplace_back(build_case_insight_html(
-        *best, "insight_highest_1n_throughput", "Highest 1:n total throughput",
-        "<span data-i18n=\"insight_recv_label\">received</span> " + format_metric_cell(best->recv_mb_per_sec) +
-            " MB/s | <span data-i18n=\"insight_subscribers_label\">subscribers</span> " +
-            std::to_string(best->scenario.subscribers) + format_loss_insight_suffix(*best)));
-  }
-
-  if (const auto* best = find_max_case(
-          items,
-          [](const AggregatedCase& item) {
-            return item.scenario.suite == Bench::kTopologySuite && item.scenario.topology == Bench::kManyToManyTopology;
-          },
-          [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); });
-      best != nullptr) {
-    lines.emplace_back(build_case_insight_html(
-        *best, "insight_highest_nn_throughput", "Highest n:n total throughput",
-        "<span data-i18n=\"insight_recv_label\">received</span> " + format_metric_cell(best->recv_mb_per_sec) +
-            " MB/s | <span data-i18n=\"insight_publishers_label\">publishers</span> " +
-            std::to_string(best->scenario.publishers) +
-            " | <span data-i18n=\"insight_subscribers_label\">subscribers</span> " +
-            std::to_string(best->scenario.subscribers)));
-  }
-
-  if (const auto* best = find_max_case(
-          items, [](const AggregatedCase& item) { return item.scenario.suite == Bench::kSerializationSuite; },
-          [](const AggregatedCase& item) { return item.serialize_mb_per_sec.average(); });
-      best != nullptr) {
+  if (best_throughput != nullptr) {
     lines.emplace_back(
-        build_case_insight_html(*best, "insight_fastest_encode", "Fastest encode",
+        build_case_insight_html(*best_throughput, "insight_highest_1to1_throughput", "Highest 1:1 throughput",
+                                "<span data-i18n=\"insight_recv_label\">received</span> " +
+                                    format_metric_cell(best_throughput->recv_mb_per_sec) +
+                                    " MB/s | <span data-i18n=\"insight_first_msg_label\">first msg</span> " +
+                                    format_metric_cell(best_throughput->first_message_ms) + " ms" +
+                                    format_loss_insight_suffix(*best_throughput)));
+  }
+
+  const auto* best_latency = find_min_case(
+      items,
+      [](const AggregatedCase& item) {
+        return item.scenario.suite == Bench::kLatencySuite && item.scenario.topology == Bench::kOneToOneTopology &&
+               item.p95_latency_us.count != 0;
+      },
+      [](const AggregatedCase& item) { return item.p95_latency_us.average(); });
+
+  if (best_latency != nullptr) {
+    lines.emplace_back(build_case_insight_html(*best_latency, "insight_lowest_1to1_latency", "Lowest 1:1 latency",
+                                               "p95 " + format_metric_cell(best_latency->p95_latency_us) +
+                                                   " us | p99 " + format_metric_cell(best_latency->p99_latency_us) +
+                                                   " us | <span data-i18n=\"insight_recv_label\">received</span> " +
+                                                   format_metric_cell(best_latency->recv_mb_per_sec) + " MB/s"));
+  }
+
+  const auto* best_fanout = find_max_case(
+      items,
+      [](const AggregatedCase& item) {
+        return item.scenario.suite == Bench::kTopologySuite && item.scenario.topology == Bench::kOneToManyTopology;
+      },
+      [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); });
+
+  if (best_fanout != nullptr) {
+    lines.emplace_back(build_case_insight_html(
+        *best_fanout, "insight_highest_1n_throughput", "Highest 1:n total throughput",
+        "<span data-i18n=\"insight_recv_label\">received</span> " + format_metric_cell(best_fanout->recv_mb_per_sec) +
+            " MB/s | <span data-i18n=\"insight_subscribers_label\">subscribers</span> " +
+            std::to_string(best_fanout->scenario.subscribers) + format_loss_insight_suffix(*best_fanout)));
+  }
+
+  const auto* best_many_to_many = find_max_case(
+      items,
+      [](const AggregatedCase& item) {
+        return item.scenario.suite == Bench::kTopologySuite && item.scenario.topology == Bench::kManyToManyTopology;
+      },
+      [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); });
+
+  if (best_many_to_many != nullptr) {
+    lines.emplace_back(
+        build_case_insight_html(*best_many_to_many, "insight_highest_nn_throughput", "Highest n:n total throughput",
+                                "<span data-i18n=\"insight_recv_label\">received</span> " +
+                                    format_metric_cell(best_many_to_many->recv_mb_per_sec) +
+                                    " MB/s | <span data-i18n=\"insight_publishers_label\">publishers</span> " +
+                                    std::to_string(best_many_to_many->scenario.publishers) +
+                                    " | <span data-i18n=\"insight_subscribers_label\">subscribers</span> " +
+                                    std::to_string(best_many_to_many->scenario.subscribers)));
+  }
+
+  const auto* best_encoding = find_max_case(
+      items, [](const AggregatedCase& item) { return item.scenario.suite == Bench::kSerializationSuite; },
+      [](const AggregatedCase& item) { return item.serialize_mb_per_sec.average(); });
+
+  if (best_encoding != nullptr) {
+    lines.emplace_back(
+        build_case_insight_html(*best_encoding, "insight_fastest_encode", "Fastest encode",
                                 "<span data-i18n=\"insight_serialize_label\">serialize</span> " +
-                                    format_metric_cell(best->serialize_mb_per_sec) +
+                                    format_metric_cell(best_encoding->serialize_mb_per_sec) +
                                     " MB/s | <span data-i18n=\"insight_deserialize_label\">deserialize</span> " +
-                                    format_metric_cell(best->deserialize_mb_per_sec) + " MB/s"));
+                                    format_metric_cell(best_encoding->deserialize_mb_per_sec) + " MB/s"));
   }
 
   if (lines.empty()) {
@@ -1814,6 +1819,7 @@ std::string build_url_summary_table(const std::vector<AggregatedCase>& items) {
 
       if (item.recv_mb_per_sec.count != 0) {
         const double recv_mb_per_sec = item.recv_mb_per_sec.average();
+
         if (!entry.has_best_recv || recv_mb_per_sec > entry.best_recv_mb_per_sec) {
           entry.best_recv_mb_per_sec = recv_mb_per_sec;
           entry.has_best_recv = true;
@@ -1822,6 +1828,7 @@ std::string build_url_summary_table(const std::vector<AggregatedCase>& items) {
 
       if (item.p95_latency_us.count != 0) {
         const double p95_latency_us = item.p95_latency_us.average();
+
         if (!entry.has_best_p95 || p95_latency_us < entry.best_p95_latency_us) {
           entry.best_p95_latency_us = p95_latency_us;
           entry.has_best_p95 = true;
@@ -1968,7 +1975,7 @@ std::string build_unstable_case_table(const std::vector<AggregatedCase>& items) 
       html << R"( | <span data-i18n="status_drop_label">drop</span> )" << item.latency_samples_dropped;
     }
 
-    html << R"(</td><td data-i18n-label="th_errors" data-label="Errors">)"
+    html << R"(</td><td data-i18n-label="th_errors" data-label="Errors" class="errors-cell">)"
          << escape_html(join_strings(item.errors, " | ")) << "</td></tr>";
   }
 
@@ -2212,6 +2219,7 @@ std::string build_serialization_overview_panel(const std::vector<AggregatedCase>
 
 std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& items) {
   std::vector<ChartPanel> panels;
+  int chart_counter = 0;
   auto maybe_add = [&panels](std::string title, std::string body) {
     if (!body.empty()) {
       panels.push_back(ChartPanel{std::move(title), std::move(body)});
@@ -2239,7 +2247,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_throughput\">Throughput</span>") + mode_suffix,
               build_line_chart(
-                  items, "Throughput: Received MB/s vs Payload Size", "Payload Size", "Received MB/s",
+                  items, chart_counter, "Throughput: Received MB/s vs Payload Size", "Payload Size", "Received MB/s",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kThroughputSuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToOneTopology &&
@@ -2252,7 +2260,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_rate_sweep\">Rate Sweep</span>") + mode_suffix,
               build_line_chart(
-                  items, "Rate Sweep: Received MB/s vs Offered Msg/s", "Offered Msg/s", "Received MB/s",
+                  items, chart_counter, "Rate Sweep: Received MB/s vs Offered Msg/s", "Offered Msg/s", "Received MB/s",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kThroughputSuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToOneTopology &&
@@ -2266,7 +2274,8 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
     maybe_add(
         std::string("<span data-i18n=\"chart_latency\">Latency</span>") + mode_suffix,
         build_line_chart(
-            items, "Latency: Mean Run P95 us vs Payload Size", "Payload Size", "Mean Run P95 Latency (us)",
+            items, chart_counter, "Latency: Mean Run P95 us vs Payload Size", "Payload Size",
+            "Mean Run P95 Latency (us)",
             [mode](const AggregatedCase& item) {
               return item.scenario.suite == Bench::kLatencySuite && item.scenario.mode == mode &&
                      item.scenario.topology == Bench::kOneToOneTopology && item.p95_latency_us.count != 0;
@@ -2277,7 +2286,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_loss\">Loss</span>") + mode_suffix,
               build_line_chart(
-                  items, "Loss: Loss Ratio vs Payload Size", "Payload Size", "Loss (%)",
+                  items, chart_counter, "Loss: Loss Ratio vs Payload Size", "Payload Size", "Loss (%)",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kLatencySuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToOneTopology;
@@ -2289,7 +2298,8 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_send_block\">Send-block</span>") + mode_suffix,
               build_line_chart(
-                  items, "Send-block: P99 publish() blocking vs Payload Size", "Payload Size", "Send-block P99 (us)",
+                  items, chart_counter, "Send-block: P99 publish() blocking vs Payload Size", "Payload Size",
+                  "Send-block P99 (us)",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kLatencySuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToOneTopology && item.send_block_samples.count != 0;
@@ -2302,7 +2312,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
     maybe_add(
         std::string("<span data-i18n=\"chart_first_message\">First Message</span>") + mode_suffix,
         build_line_chart(
-            items, "First Message ms vs Payload Size", "Payload Size", "First Message (ms)",
+            items, chart_counter, "First Message ms vs Payload Size", "Payload Size", "First Message (ms)",
             [mode](const AggregatedCase& item) {
               return item.scenario.suite == Bench::kThroughputSuite && item.scenario.mode == mode &&
                      item.scenario.topology == Bench::kOneToOneTopology &&
@@ -2314,7 +2324,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_resource_cpu\">Resource CPU</span>") + mode_suffix,
               build_line_chart(
-                  items, "Resource: CPU% vs Payload Size", "Payload Size", "CPU (%)",
+                  items, chart_counter, "Resource: CPU% vs Payload Size", "Payload Size", "CPU (%)",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kThroughputSuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToOneTopology &&
@@ -2326,7 +2336,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_resource_rss\">Resource RSS</span>") + mode_suffix,
               build_line_chart(
-                  items, "Resource: Peak RSS MB vs Payload Size", "Payload Size", "Peak RSS MB",
+                  items, chart_counter, "Resource: Peak RSS MB vs Payload Size", "Payload Size", "Peak RSS MB",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kThroughputSuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToOneTopology &&
@@ -2338,7 +2348,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_topology_1n\">Topology 1:n</span>") + mode_suffix,
               build_line_chart(
-                  items, "Topology 1:n: Received MB/s vs Subscribers", "Subscribers", "Received MB/s",
+                  items, chart_counter, "Topology 1:n: Received MB/s vs Subscribers", "Subscribers", "Received MB/s",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kTopologySuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kOneToManyTopology;
@@ -2350,7 +2360,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
 
     maybe_add(std::string("<span data-i18n=\"chart_topology_n1\">Topology n:1</span>") + mode_suffix,
               build_line_chart(
-                  items, "Topology n:1: Received MB/s vs Publishers", "Publishers", "Received MB/s",
+                  items, chart_counter, "Topology n:1: Received MB/s vs Publishers", "Publishers", "Received MB/s",
                   [mode](const AggregatedCase& item) {
                     return item.scenario.suite == Bench::kTopologySuite && item.scenario.mode == mode &&
                            item.scenario.topology == Bench::kManyToOneTopology;
@@ -2363,13 +2373,14 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
     maybe_add(
         std::string("<span data-i18n=\"chart_topology_nn\">Topology n:n</span>") + mode_suffix,
         build_line_chart(
-            items, "Topology n:n: Received MB/s vs Connection Pairs", "Connection Pairs", "Received MB/s",
+            items, chart_counter, "Topology n:n: Received MB/s vs Connection Pairs", "Connection Pairs",
+            "Received MB/s",
             [mode](const AggregatedCase& item) {
               return item.scenario.suite == Bench::kTopologySuite && item.scenario.mode == mode &&
                      item.scenario.topology == Bench::kManyToManyTopology;
             },
             [](const AggregatedCase& item) {
-              return static_cast<double>(item.scenario.publishers * item.scenario.subscribers);
+              return static_cast<double>(item.scenario.publishers) * item.scenario.subscribers;
             },
             [](const AggregatedCase& item) { return item.recv_mb_per_sec.average(); },
             SeriesRateLabelMode::kIncludeRate, true,
@@ -2379,7 +2390,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
   maybe_add(
       "<span data-i18n=\"chart_serialize\">Serialize</span>",
       build_line_chart(
-          items, "Serialize: Encode MB/s vs Payload Size", "Payload Size", "Encode MB/s",
+          items, chart_counter, "Serialize: Encode MB/s vs Payload Size", "Payload Size", "Encode MB/s",
           [](const AggregatedCase& item) { return item.scenario.suite == Bench::kSerializationSuite; },
           [](const AggregatedCase& item) { return static_cast<double>(item.scenario.payload_size); },
           [](const AggregatedCase& item) { return item.serialize_mb_per_sec.average(); }, SeriesRateLabelMode::kOmit,
@@ -2388,7 +2399,7 @@ std::vector<ChartPanel> build_chart_panels(const std::vector<AggregatedCase>& it
   maybe_add(
       "<span data-i18n=\"chart_deserialize\">Deserialize</span>",
       build_line_chart(
-          items, "Deserialize: Decode MB/s vs Payload Size", "Payload Size", "Decode MB/s",
+          items, chart_counter, "Deserialize: Decode MB/s vs Payload Size", "Payload Size", "Decode MB/s",
           [](const AggregatedCase& item) { return item.scenario.suite == Bench::kSerializationSuite; },
           [](const AggregatedCase& item) { return static_cast<double>(item.scenario.payload_size); },
           [](const AggregatedCase& item) { return item.deserialize_mb_per_sec.average(); }, SeriesRateLabelMode::kOmit,
@@ -2488,6 +2499,7 @@ inline std::vector<TransportSummary> summarize_by_endpoint(const std::vector<Agg
     if (item.scenario.suite == Bench::kLatencySuite && item.speed_score >= 0.0) {
       s.latency_score_sum += std::log1p(item.speed_score);
       ++s.latency_score_count;
+
       if (item.speed_score < s.min_speed_score) {
         s.min_speed_score = item.speed_score;
       }
@@ -2566,6 +2578,7 @@ inline std::vector<TransportSummary> summarize_by_endpoint(const std::vector<Agg
 
       return std::clamp(std::expm1(log_sum / static_cast<double>(count)), 0.0, 100.0);
     };
+
     if (s.latency_score_count > 0) {
       s.avg_speed = geometric_score(s.latency_score_sum, s.latency_score_count);
     } else if (s.latency_fallback_count > 0) {
@@ -2810,10 +2823,13 @@ inline std::string build_metric_heatmap_block(const std::vector<AggregatedCase>&
 
       if (value > 0.0 && std::isfinite(value)) {
         const auto col_max_iter = column_max_value.find(item.scenario.payload_size);
+
         if (col_max_iter == column_max_value.end() || value > col_max_iter->second) {
           column_max_value[item.scenario.payload_size] = value;
         }
+
         const auto col_min_iter = column_min_value.find(item.scenario.payload_size);
+
         if (col_min_iter == column_min_value.end() || value < col_min_iter->second) {
           column_min_value[item.scenario.payload_size] = value;
         }
@@ -3267,6 +3283,7 @@ inline std::string build_transport_profile_cards(const std::vector<AggregatedCas
 
     if (item.scenario.suite == Bench::kLatencySuite) {
       const double p95 = item.p95_latency_us.average();
+
       if (!has_delivery_loss(item) && item.latency_samples_dropped == 0 && p95 > 0.0 &&
           (t.best_p95_us < 0.0 || p95 < t.best_p95_us)) {
         t.best_p95_us = p95;
@@ -3285,6 +3302,7 @@ inline std::string build_transport_profile_cards(const std::vector<AggregatedCas
 
     if (item.scenario.suite == Bench::kThroughputSuite) {
       const double mb = item.recv_mb_per_sec.average();
+
       if (mb > t.peak_mb_s) {
         t.peak_mb_s = mb;
         t.peak_size = item.scenario.payload_size;
@@ -3293,6 +3311,7 @@ inline std::string build_transport_profile_cards(const std::vector<AggregatedCas
 
     if (item.send_block_samples.count != 0) {
       const double sb_p99 = item.p99_send_block_us.average();
+
       if (sb_p99 > 0.0 && (t.best_send_block_p99_us < 0.0 || sb_p99 < t.best_send_block_p99_us)) {
         t.best_send_block_p99_us = sb_p99;
         t.best_send_block_size = item.scenario.payload_size;
@@ -3976,8 +3995,10 @@ bool save_html(const Bench::Result& result, const std::string& file_path, std::s
       "var spanY=axisMaxY-axisMinY;"
       "function toAxisX(v){return isLogX?Math.log2(Math.max(v,1)):v;}"
       "function toAxisY(v){return isLogY?Math.log10(Math.max(v,1e-9)):v;}"
-      "function mapY(v){if(isLogY){return spanY>0?p.top+(1-(toAxisY(v)-axisMinY)/spanY)*p.height:p.top+p.height/2;}"
-      "return p.maxY>0?p.top+(1-v/p.maxY)*p.height:p.top+p.height/2;}"
+      "function mapY(v){var raw;if(isLogY){raw=spanY>0?p.top+(1-(toAxisY(v)-axisMinY)/spanY)*p.height:"
+      "p.top+p.height/2;}"
+      "else{raw=p.maxY>0?p.top+(1-v/p.maxY)*p.height:p.top+p.height/2;}"
+      "return Math.max(p.top,Math.min(p.top+p.height,raw));}"
       "var best=null;var bestDist=Infinity;var all=[];var i,j;"
       "for(i=0;i<data.series.length;i++){var s=data.series[i];if(state.hidden[s.id])continue;"
       "for(j=0;j<s.points.length;j++){var pt=s.points[j];"
@@ -4036,7 +4057,7 @@ bool save_html(const Bench::Result& result, const std::string& file_path, std::s
       "state.pointers.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});}\n"
       "if(state.pointers.size===2&&state.pinchStart){var pts=Array.from(state.pointers.values());"
       "var d=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);"
-      "if(state.pinchStart.dist>0){var f=state.pinchStart.dist/d;var midX=(pts[0].x+pts[1].x)/2;"
+      "if(state.pinchStart.dist>0&&d>0){var f=state.pinchStart.dist/d;var midX=(pts[0].x+pts[1].x)/2;"
       "var midY=(pts[0].y+pts[1].y)/2;state.view={x:state.pinchStart.view.x,y:state.pinchStart.view.y,"
       "w:state.pinchStart.view.w,h:state.pinchStart.view.h};setViewBox(state);"
       "zoomAt(state,midX,midY,f);}return;}\n"

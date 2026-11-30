@@ -31,26 +31,32 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "../common_test.h"
-#include "./base/process.h"
+#include "./base/helpers.h"
 #include "./base/utils.h"
 #include "./extension/bag_plugin_interface.h"
 #include "./extension/bag_processor.h"
 #include "./extension/bag_writer.h"
+
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+#include <sqlite3.h>
+#endif
 
 #if defined(__SANITIZE_ADDRESS__)
 #define VLINK_TEST_ADDRESS_SANITIZER 1
@@ -288,18 +294,37 @@ class CoverageReaderPlugin final : public BagPluginInterface {
   bool convert_url_meta(std::string& url, std::string& ser_type, SchemaType& schema_type) override {
     (void)ser_type;
     (void)schema_type;
+    ++conversion_count;
 
     if (url == "dds://coverage/event") {
       url = "dds://coverage/event_remapped";
     }
 
-    return true;
+    return url != "dds://coverage/field";
   }
 
   void on_read(const Frame& frame) override { do_callback(frame); }
 
   void on_write(const Frame& frame) override { do_callback(frame); }
+
+  void flush() override {
+    if (on_flush) {
+      on_flush();
+    }
+  }
+
+  MoveFunction<void()> on_flush;
+  size_t conversion_count{0};
 };
+
+template <typename F>
+void verify_callback_completes(F&& run) {
+  std::packaged_task<bool()> task(std::forward<F>(run));
+  auto result = task.get_future();
+  std::thread(std::move(task)).detach();
+  REQUIRE(result.wait_for(std::chrono::seconds(6)) == std::future_status::ready);
+  CHECK(result.get());
+}
 
 class DropCursorUrlPlugin final : public BagPluginInterface {
  public:
@@ -355,57 +380,19 @@ std::string lowercase_extension(std::filesystem::path path) {
   return suffix;
 }
 
-std::filesystem::path find_sqlite3_cli() {
-  const char* path_env = std::getenv("PATH");
-  if (path_env == nullptr) {
-    return {};
-  }
-
-#ifdef _WIN32
-  constexpr char kPathSep = ';';
-  const std::vector<std::string> candidates{"sqlite3.exe", "sqlite3"};
-#else
-  constexpr char kPathSep = ':';
-  const std::vector<std::string> candidates{"sqlite3"};
-#endif
-
-  std::string paths(path_env);
-  size_t start = 0;
-
-  while (start <= paths.size()) {
-    size_t end = paths.find(kPathSep, start);
-    if (end == std::string::npos) {
-      end = paths.size();
-    }
-
-    const std::string dir = paths.substr(start, end - start);
-    if (!dir.empty()) {
-      for (const auto& name : candidates) {
-        std::error_code ec;
-        std::filesystem::path candidate = std::filesystem::path(dir) / name;
-        if (std::filesystem::exists(candidate, ec) && !ec) {
-          return candidate;
-        }
-      }
-    }
-
-    if (end == paths.size()) {
-      break;
-    }
-    start = end + 1;
-  }
-
-  return {};
-}
-
 bool run_sqlite3_sql(const std::filesystem::path& db_path, const std::string& sql) {
-  const auto sqlite3 = find_sqlite3_cli();
-  if (sqlite3.empty()) {
-    MESSAGE("sqlite3 CLI not found in PATH; skipping optional VDB corruption branch coverage case");
-    return false;
-  }
-
-  return Process::execute(sqlite3.string(), {db_path.string(), sql}, 10000) == 0;
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+  sqlite3* db = nullptr;
+  const int ret = sqlite3_open_v2(Helpers::path_to_string(db_path).c_str(), &db, SQLITE_OPEN_READWRITE, nullptr);
+  const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection(db, sqlite3_close);
+  REQUIRE_EQ(ret, SQLITE_OK);
+  REQUIRE_EQ(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+  return true;
+#else
+  (void)db_path;
+  (void)sql;
+  return false;
+#endif
 }
 
 void remove_bag_family(const std::filesystem::path& path) {
@@ -413,11 +400,13 @@ void remove_bag_family(const std::filesystem::path& path) {
   std::filesystem::remove(path, ec);
 
   const std::string suffix = lowercase_extension(path);
+
   if (suffix != ".vdbx" && suffix != ".vcapx") {
     return;
   }
 
   const auto parent = path.parent_path();
+
   if (parent.empty()) {
     return;
   }
@@ -432,6 +421,7 @@ void remove_bag_family(const std::filesystem::path& path) {
 
     const auto candidate = entry.path();
     const std::string filename = candidate.filename().string();
+
     if (filename.rfind(split_prefix, 0) == 0 && lowercase_extension(candidate) == split_suffix) {
       std::filesystem::remove(candidate, ec);
     }
@@ -535,9 +525,11 @@ void verify_reader_window_with_unordered_timestamps(const char* suffix) {
   std::atomic<size_t> output_count{0};
   auto reader = BagReader::create(bag.path.string());
   REQUIRE(reader != nullptr);
+
   if (std::string_view(suffix).back() == 'x') {
     REQUIRE_GE(reader->get_info().split_count, 4);
   }
+
   REQUIRE(reader->open_cursor());
   CHECK_EQ(read_all_frames(*reader).size(), 4u);
   reader->register_output_callback([&](const Frame& frame) {
@@ -643,7 +635,7 @@ void write_roundtrip_bag(const std::filesystem::path& path) {
   config.tag_name = "coverage";
   config.start_timestamp = 1'700'000'000'000LL;
 
-  auto writer = BagWriter::create(path.string(), config);
+  auto writer = BagWriter::create(Helpers::path_to_string(path), config);
   REQUIRE(writer != nullptr);
   CHECK_FALSE(writer->is_dumping());
   CHECK_FALSE(writer->is_split_mode());
@@ -754,7 +746,7 @@ void write_split_bag(const std::filesystem::path& path, bool split_before) {
   config.split_by_size = 256;
   config.start_timestamp = 1'700'000'200'000LL;
 
-  auto writer = BagWriter::create(path.string(), config);
+  auto writer = BagWriter::create(Helpers::path_to_string(path), config);
   REQUIRE(writer != nullptr);
   CHECK(writer->is_split_mode());
   CHECK_EQ(writer->get_split_index(), 0);
@@ -1248,6 +1240,7 @@ void verify_split_manifest_incomplete_header_is_reported(const char* suffix, boo
   REQUIRE(reader->async_run());
 
   CHECK_FALSE(reader->get_info().has_completed);
+  CHECK_FALSE(reader->check().get());
 
   reader->quit();
   REQUIRE(reader->wait_for_quit(3000));
@@ -1294,9 +1287,42 @@ void verify_real_reader_plugin_rebind_updates_metadata(const char* suffix) {
   CHECK_EQ(frames.front().url, "dds://coverage/event_remapped");
   CHECK_EQ(frames.front().payload, "event-payload");
 
+  std::string emitted;
+  reader->register_output_callback([&](const Frame& frame) { emitted = frame.url; });
+  plugin->on_flush = [] { throw std::runtime_error("flush failed"); };
+  CHECK_THROWS_WITH_AS(reader->clear_bag_interface(), "flush failed", std::runtime_error);
+  plugin->on_flush = nullptr;
+
+  const auto event = read_frame(1, "dds://coverage/event", ActionType::kPublish, {});
+  plugin->do_callback(event);
+  CHECK_EQ(emitted, "dds://coverage/event_remapped");
+  CHECK_EQ(reader->get_ser_type(emitted), "demo.Message");
+
+  plugin->do_callback(read_frame(2, "dds://coverage/field", ActionType::kSet, {}));
+  CHECK_EQ(emitted, "dds://coverage/event_remapped");
+  CHECK_EQ(reader->get_ser_type("dds://coverage/field"), "");
+  CHECK_EQ(reader->get_info().url_metas.size(), 2u);
+
+  auto nested = std::make_shared<CoverageReaderPlugin>();
+  plugin->on_flush = [&] { reader->bind_bag_interface(nested); };
+  reader->clear_bag_interface();
+  plugin->on_flush = nullptr;
+  CHECK_EQ(nested->conversion_count, 3u);
+  CHECK_EQ(reader->get_ser_type("dds://coverage/event_remapped"), "demo.Message");
+
   reader->bind_bag_interface(nullptr);
   CHECK_EQ(reader->get_ser_type("dds://coverage/event"), "demo.Message");
   CHECK_EQ(reader->get_ser_type("dds://coverage/event_remapped"), "");
+  CHECK_EQ(reader->get_ser_type("dds://coverage/field"), "raw");
+  CHECK_EQ(reader->get_info().url_metas.size(), 3u);
+
+  verify_callback_completes([reader = std::move(reader), plugin, event]() mutable {
+    reader->bind_bag_interface(plugin);
+    reader->register_output_callback([&](const Frame&) { reader.reset(); });
+    plugin->on_flush = [ptr = plugin.get(), event] { ptr->do_callback(event); };
+    reader->clear_bag_interface();
+    return !reader;
+  });
 }
 
 void verify_vcap_cursor_plugin_excludes_and_remaps_urls() {
@@ -1566,6 +1592,7 @@ void verify_reorder_plugin_resets_after_interruption(const char* suffix, bool ju
   reader->register_ready_callback([&] { ready_count.fetch_add(1, std::memory_order_relaxed); });
   reader->register_finish_callback([&](bool interrupted) {
     finish_count.fetch_add(1, std::memory_order_release);
+
     if (interrupted) {
       interrupted_count.fetch_add(1, std::memory_order_release);
     }
@@ -1640,6 +1667,7 @@ void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* s
 
   reader->register_finish_callback([&](bool interrupted) {
     finish_count.fetch_add(1, std::memory_order_release);
+
     if (interrupted) {
       interrupted_count.fetch_add(1, std::memory_order_release);
     }
@@ -1707,9 +1735,19 @@ void verify_split_manifest_tag_update_and_parse_failure(const char* suffix, bool
   REQUIRE(reader->wait_for_idle(3000));
   CHECK_EQ(read_manifest_tag(bag.path), "manifest-retag");
 
+  {
+    auto verify_reader = BagReader::create(bag.path.string(), true);
+    REQUIRE(verify_reader != nullptr);
+    CHECK_EQ(verify_reader->get_info().tag_name, "manifest-retag");
+  }
+
   overwrite_file(bag.path, "{ malformed manifest");
   reader->tag("manifest-retag-after-corruption");
   REQUIRE(reader->wait_for_idle(3000));
+
+  if (std::strcmp(suffix, ".vdbx") == 0) {
+    CHECK_EQ(reader->get_info().tag_name, "manifest-retag");
+  }
 
   reader->quit();
   REQUIRE(reader->wait_for_quit(3000));
@@ -1886,6 +1924,7 @@ void verify_vdb_limit_policy(bool enable_limit) {
 
   const auto second_result =
       writer->push(bag_frame(2'000, "dds://coverage/limit", "raw", SchemaType::kRaw, ActionType::kPublish, "second"));
+
   if (enable_limit) {
     CHECK_EQ(second_result, 2'000);
   } else {
@@ -1913,6 +1952,7 @@ void verify_vdb_fix_repairs_header_and_url_counters() {
 
   const std::string sql =
       "UPDATE VLinkHeader SET count=0, duration=0, complete=0; UPDATE VLinkUrls SET count=0, freq=0;";
+
   if (!run_sqlite3_sql(bag.path, sql)) {
     return;
   }
@@ -1997,6 +2037,7 @@ void verify_vdb_fix_skips_split_bag_metadata() {
 
 void verify_vdb_reader_rebuild_maintenance(const char* suffix) {
   ScopedBagPath bag(suffix);
+
   if (std::string(suffix) == ".vdbx") {
     write_split_bag(bag.path, false);
   } else {
@@ -2050,6 +2091,7 @@ void exercise_reader_busy_maintenance(const char* suffix, bool expect_reindex) {
   reader->tag("busy-retag");
 
   CHECK(check_result.get());
+
   if (expect_reindex) {
     CHECK(reindex_result.get());
     CHECK(fix_result.get());
@@ -2079,6 +2121,7 @@ void exercise_reader_interrupted_playback(const char* suffix) {
 
   reader->register_finish_callback([&](bool interrupted) {
     finish_count.fetch_add(1, std::memory_order_relaxed);
+
     if (interrupted) {
       interrupted_count.fetch_add(1, std::memory_order_relaxed);
     }
@@ -2135,6 +2178,7 @@ void verify_compressed_bag(const char* suffix, BagWriter::CompressType compress)
   REQUIRE(reader->async_run());
 
   CHECK(reader->check().get());
+
   if (lowercase_extension(bag.path) == ".vcap") {
     CHECK_FALSE(reader->reindex().get());
     CHECK_FALSE(reader->fix(false).get());
@@ -2196,10 +2240,12 @@ void verify_compressed_bag_playback_paths(const char* suffix, BagWriter::Compres
 }
 
 void verify_split_bag(const char* suffix, bool split_before) {
-  ScopedBagPath bag(suffix);
-  write_split_bag(bag.path, split_before);
+  ScopedTempDir dir("split");
+  auto path = dir.path / u"\u5F55\u5236";
+  path.replace_extension(suffix);
+  write_split_bag(path, split_before);
 
-  auto reader = BagReader::create(bag.path.string(), false);
+  auto reader = BagReader::create(Helpers::path_to_string(path), false);
   REQUIRE(reader != nullptr);
   REQUIRE(reader->async_run());
 
@@ -2216,6 +2262,7 @@ void verify_split_bag(const char* suffix, bool split_before) {
 
   reader->tag("split-retag");
   REQUIRE(reader->wait_for_idle(3000));
+  CHECK_EQ(read_manifest_tag(path), "split-retag");
   reader->quit();
   REQUIRE(reader->wait_for_quit(3000));
 }
@@ -2295,6 +2342,7 @@ void exercise_reader_playback_controls(const char* suffix, bool expect_reindex) 
   CHECK_FALSE(reader->is_jumping());
 
   CHECK(reader->check().get());
+
   if (expect_reindex) {
     CHECK(reader->reindex().get());
     CHECK(reader->fix(false).get());
@@ -2308,10 +2356,12 @@ void exercise_reader_playback_controls(const char* suffix, bool expect_reindex) 
 }
 
 void verify_roundtrip_bag(const char* suffix) {
-  ScopedBagPath bag(suffix);
-  write_roundtrip_bag(bag.path);
+  ScopedTempDir dir("roundtrip");
+  auto path = dir.path / u"\u5F55\u5236";
+  path.replace_extension(suffix);
+  write_roundtrip_bag(path);
 
-  auto reader = BagReader::create(bag.path.string(), false);
+  auto reader = BagReader::create(Helpers::path_to_string(path), false);
   REQUIRE(reader != nullptr);
   REQUIRE(reader->async_run());
 
@@ -2729,6 +2779,7 @@ void verify_vdb_sqlite_cursor_handles_missing_url_and_null_action() {
       "UPDATE VLinkDatas SET url=999 WHERE rowid=1;"
       "UPDATE VLinkDatas SET action=NULL WHERE rowid=2;"
       "DROP INDEX IF EXISTS idx_elapsed_url;";
+
   if (!run_sqlite3_sql(bag.path, sql)) {
     return;
   }
@@ -2757,6 +2808,7 @@ void verify_vdb_sqlite_missing_tables_are_rejected_cleanly() {
     write_roundtrip_bag(bag.path);
 
     const std::string sql = std::string("DROP TABLE ") + table + ";";
+
     if (!run_sqlite3_sql(bag.path, sql)) {
       return;
     }
@@ -2770,6 +2822,7 @@ void verify_vdb_sqlite_nullable_header_fields_are_defaulted() {
   write_roundtrip_bag(bag.path);
 
   const std::string sql = "UPDATE VLinkHeader SET tag=NULL, start_timestamp=-1, complete=0 WHERE rowid=1;";
+
   if (!run_sqlite3_sql(bag.path, sql)) {
     return;
   }
@@ -2795,6 +2848,7 @@ void verify_vdb_sqlite_cursor_handles_null_payload_and_index_variants() {
     const std::string sql =
         "UPDATE VLinkDatas SET data=NULL, action=NULL WHERE rowid=1;"
         "DROP INDEX IF EXISTS idx_elapsed;";
+
     if (!run_sqlite3_sql(bag.path, sql)) {
       return;
     }
@@ -2822,6 +2876,7 @@ void verify_vdb_sqlite_cursor_handles_null_payload_and_index_variants() {
     const std::string sql =
         "DROP INDEX IF EXISTS idx_elapsed;"
         "DROP INDEX IF EXISTS idx_elapsed_url;";
+
     if (!run_sqlite3_sql(bag.path, sql)) {
       return;
     }
@@ -3584,6 +3639,119 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(call_count, 1);
   }
 
+  TEST_CASE("reader output can rebind and clear while another output awaits it") {
+    verify_callback_completes([] {
+      StubBagReader reader;
+      auto plugin = std::make_shared<RemapPlugin>();
+      std::promise<void> entered;
+      std::promise<void> cleared;
+      auto clear_finished = cleared.get_future();
+      std::future<void> other;
+      bool overlapped = false;
+      bool resumed = false;
+      int calls_after_clear = 0;
+
+      reader.register_output_callback([&](const Frame& frame) {
+        if (frame.timestamp == 1) {
+          reader.bind_bag_interface(plugin);
+          other = std::async(std::launch::async,
+                             [&] { plugin->on_read(read_frame(2, "intra://old", ActionType::kPublish, {})); });
+          overlapped = entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+          reader.clear_bag_interface();
+          cleared.set_value();
+        } else if (frame.timestamp == 2) {
+          entered.set_value();
+          resumed = clear_finished.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        } else {
+          ++calls_after_clear;
+        }
+      });
+      reader.bind_bag_interface(plugin);
+      plugin->on_read(read_frame(1, "intra://old", ActionType::kPublish, {}));
+
+      if (!other.valid()) {
+        return false;
+      }
+
+      other.get();
+      plugin->on_read(read_frame(3, "intra://old", ActionType::kPublish, {}));
+      return overlapped && resumed && calls_after_clear == 0;
+    });
+  }
+
+  TEST_CASE("clearing the read plugin waits for an output already in progress") {
+    verify_callback_completes([] {
+      StubBagReader reader;
+      auto plugin = std::make_shared<CoverageReaderPlugin>();
+      std::promise<void> entered;
+      std::promise<void> flushing;
+      std::promise<void> resume_flush;
+      std::promise<void> release;
+      auto flush_resumed = resume_flush.get_future();
+      auto released = release.get_future();
+
+      reader.register_output_callback([&](const Frame&) {
+        entered.set_value();
+        released.wait_for(std::chrono::seconds(3));
+      });
+      plugin->on_flush = [&] {
+        flushing.set_value();
+        flush_resumed.wait_for(std::chrono::seconds(2));
+      };
+      reader.bind_bag_interface(plugin);
+
+      auto emit = std::async(std::launch::async,
+                             [&] { plugin->do_callback(read_frame(1, "intra://event", ActionType::kPublish, {})); });
+
+      if (entered.get_future().wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        return false;
+      }
+
+      auto clear = std::async(std::launch::async, [&] { reader.clear_bag_interface(); });
+      const bool started = flushing.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+      bool rejected = false;
+
+      if (started) {
+        try {
+          reader.clear_bag_interface();
+        } catch (const std::runtime_error&) {
+          rejected = true;
+        }
+      }
+
+      resume_flush.set_value();
+      const auto status = clear.wait_for(std::chrono::milliseconds(50));
+      release.set_value();
+      emit.get();
+      clear.get();
+      return rejected && status == std::future_status::timeout;
+    });
+  }
+
+  TEST_CASE("plugin output can release the last reader owner on its own thread") {
+    std::packaged_task<int()> emit([] {
+      auto reader = std::make_shared<StubBagReader>();
+      auto plugin = std::make_shared<RemapPlugin>();
+      int count = 0;
+      reader->register_output_callback([&](const Frame&) {
+        ++count;
+        reader.reset();
+      });
+      reader->bind_bag_interface(plugin);
+
+      Bytes data = Bytes::create(1U);
+      const auto frame = read_frame(1, "intra://old", ActionType::kPublish, data);
+      plugin->on_read(frame);
+      plugin->on_read(frame);
+      return count;
+    });
+
+    auto result = emit.get_future();
+    std::thread(std::move(emit)).detach();
+    REQUIRE(result.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK_EQ(result.get(), 1);
+  }
+
   TEST_CASE("convert_action maps known tokens to action types") {
     CHECK_EQ(StubBagReader::convert_action("Pub"), ActionType::kPublish);
     CHECK_EQ(StubBagReader::convert_action("Sub"), ActionType::kSubscribe);
@@ -3835,6 +4003,54 @@ TEST_SUITE("extension-BagReader") {
     verify_vdb_cursor_plugin_excludes_and_remaps_urls();
   }
 
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+  TEST_CASE("VDB playback uses each split's indexes for filtering and time windows") {
+    ScopedBagPath bag(".vdbx");
+    write_split_bag(bag.path, true);
+    std::ifstream input(bag.path);
+    nlohmann::ordered_json manifest;
+    input >> manifest;
+    const auto& files = manifest.at("VLinkFiles");
+    REQUIRE_GE(files.size(), 2u);
+    const auto second = bag.path.parent_path() / files.at(1).get<std::string>();
+
+    std::string sql =
+        "DROP INDEX idx_elapsed_url;"
+        "UPDATE VLinkUrls SET id=id+100;"
+        "UPDATE VLinkDatas SET url=url+100;"
+        "INSERT INTO VLinkDatas SELECT 9000, url, action, data FROM VLinkDatas WHERE rowid=1;"
+        "INSERT INTO VLinkDatas SELECT 6000, url, action, data FROM VLinkDatas WHERE rowid=1;"
+        "INSERT INTO VLinkDatas SELECT 5000, url, action, data FROM VLinkDatas WHERE rowid=1;";
+    BagReader::Config config;
+    std::vector<int64_t> expected;
+
+    SUBCASE("unindexed split with different URL IDs") {
+      config.filter_urls.emplace("dds://coverage/split");
+      expected = {1'000, 2'000, 6'000, 5'000};
+    }
+
+    SUBCASE("split with only an elapsed index") {
+      sql.append("CREATE INDEX idx_elapsed ON VLinkDatas(elapsed);");
+      expected = {1'000, 2'000, 5'000, 6'000};
+    }
+
+    REQUIRE(run_sqlite3_sql(second, sql));
+    auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+    REQUIRE(reader != nullptr);
+    std::vector<int64_t> timestamps;
+    reader->register_output_callback([&](const Frame& frame) { timestamps.push_back(frame.timestamp); });
+    REQUIRE(reader->async_run());
+
+    config.end_time = 7;
+    config.force_delay = 0;
+    config.auto_quit = true;
+    reader->play(config);
+
+    REQUIRE(reader->wait_for_quit(3000));
+    CHECK(timestamps == expected);
+  }
+#endif
+
   TEST_CASE("split cursor filtering walks every split file") {
     verify_split_cursor_filters_each_file(".vdbx", true);
     verify_split_cursor_filters_each_file(".vcapx", false);
@@ -3843,6 +4059,143 @@ TEST_SUITE("extension-BagReader") {
   TEST_CASE("method request and response schema branches remain readable") {
     verify_method_schema_split_bag(".vdb");
     verify_method_schema_split_bag(".vcap");
+  }
+
+  TEST_CASE("paused readers can resume and replace their active status callback") {
+    for (bool auto_pause : {false, true}) {
+      for (const char* suffix : {".vdb", ".vcap"}) {
+        ScopedBagPath bag(suffix);
+        write_roundtrip_bag(bag.path);
+
+        auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+        REQUIRE(reader != nullptr);
+
+        std::atomic<int> resumed{0};
+        reader->register_status_callback([&, lifetime = std::make_shared<int>(0)](BagReader::Status status) {
+          if (status == BagReader::kPlaying) {
+            reader->pause();
+          } else if (status == BagReader::kPaused) {
+            std::weak_ptr<int> active = lifetime;
+            reader->resume();
+            reader->register_status_callback([&](BagReader::Status next) {
+              if (next == BagReader::kPlaying && resumed.fetch_add(1, std::memory_order_relaxed) == 0) {
+                reader->pause();
+              } else if (next == BagReader::kPaused) {
+                reader->resume();
+              }
+            });
+            CHECK_FALSE(active.expired());
+          }
+        });
+
+        reader->register_output_callback([&](const Frame&) { CHECK_EQ(reader->get_status(), BagReader::kPlaying); });
+        REQUIRE(reader->async_run());
+        BagReader::Config config;
+        config.auto_pause = auto_pause;
+        config.force_delay = 0;
+        config.auto_quit = true;
+        config.times = 1;
+        reader->play(config);
+
+        REQUIRE(reader->wait_for_quit(3000));
+        CHECK_EQ(resumed.load(std::memory_order_relaxed), 2);
+      }
+    }
+  }
+
+  TEST_CASE("quitting in the ready callback keeps the reader stopped") {
+    for (const char* suffix : {".vdb", ".vcap"}) {
+      ScopedBagPath bag(suffix);
+      write_roundtrip_bag(bag.path);
+
+      for (bool auto_pause : {false, true}) {
+        bool interrupted = false;
+        int frames = 0;
+        auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+        REQUIRE(reader != nullptr);
+
+        reader->register_ready_callback([&] { reader->quit(); });
+        reader->register_status_callback([](BagReader::Status status) { CHECK_EQ(status, BagReader::kStopped); });
+        reader->register_finish_callback([&](bool value) { interrupted = value; });
+        reader->register_output_callback([&](const Frame&) { ++frames; });
+        REQUIRE(reader->async_run());
+
+        BagReader::Config config;
+        config.auto_pause = auto_pause;
+        reader->play(config);
+
+        REQUIRE(reader->wait_for_quit(3000));
+        CHECK_EQ(reader->get_status(), BagReader::kStopped);
+        CHECK_EQ(frames, 0);
+        CHECK(interrupted);
+      }
+    }
+  }
+
+  TEST_CASE("interrupting paused playback does not resume the reader") {
+    enum class Action { kQuitInCallback, kQuit, kStop, kJump };
+
+    for (const char* suffix : {".vdb", ".vcap"}) {
+      ScopedBagPath bag(suffix);
+      write_roundtrip_bag(bag.path);
+
+      for (auto action : {Action::kQuitInCallback, Action::kQuit, Action::kStop, Action::kJump}) {
+        std::atomic<int> ready{0};
+        int64_t ready_timestamp = 0;
+        int playing = 0;
+        int frames = 0;
+        bool interrupted = false;
+        auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+        REQUIRE(reader != nullptr);
+
+        reader->register_ready_callback([&] {
+          ready_timestamp = reader->get_timestamp();
+          ready.fetch_add(1, std::memory_order_release);
+        });
+        reader->register_status_callback([&](BagReader::Status status) {
+          if (status == BagReader::kPlaying) {
+            ++playing;
+          } else if (status == BagReader::kPaused && action == Action::kQuitInCallback) {
+            reader->quit();
+          }
+        });
+        reader->register_output_callback([&](const Frame&) { ++frames; });
+        reader->register_finish_callback([&](bool value) { interrupted = value; });
+        REQUIRE(reader->async_run());
+
+        BagReader::Config config;
+        config.auto_pause = true;
+        config.auto_quit = true;
+        reader->play(config);
+
+        if (action != Action::kQuitInCallback) {
+          REQUIRE(common_test::wait_until([&] { return reader->get_status() == BagReader::kPaused; }, 3s));
+
+          if (action == Action::kJump) {
+            reader->jump(2, 1.0, 1);
+            REQUIRE(common_test::wait_until([&] { return ready.load(std::memory_order_acquire) == 2; }, 3s));
+            CHECK_EQ(ready_timestamp, 2);
+
+            reader->jump(1, 1.0, 1);
+            REQUIRE(common_test::wait_until([&] { return ready.load(std::memory_order_acquire) == 3; }, 3s));
+            CHECK_EQ(ready_timestamp, 1);
+          }
+
+          if (action == Action::kQuit) {
+            MessageLoop& loop = *reader;
+            CHECK(loop.quit());
+          } else {
+            reader->stop();
+          }
+        }
+
+        REQUIRE(reader->wait_for_quit(3000));
+        CHECK_EQ(reader->get_status(), BagReader::kStopped);
+        CHECK_EQ(playing, 0);
+        CHECK_EQ(frames, 0);
+        CHECK(interrupted);
+      }
+    }
   }
 
   TEST_CASE("real readers exercise playback controls and maintenance APIs") {
@@ -3877,6 +4230,34 @@ TEST_SUITE("extension-BagReader") {
     verify_reorder_plugin_resets_between_playback_loops(".vcap");
   }
 
+  TEST_CASE("quitting during the final plugin flush reports interrupted playback") {
+    for (const char* suffix : {".vdb", ".vcap"}) {
+      ScopedBagPath bag(suffix);
+      write_roundtrip_bag(bag.path);
+
+      bool interrupted = false;
+      auto plugin = std::make_shared<ReorderReadPlugin>(60'000);
+      auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+      REQUIRE(reader != nullptr);
+      reader->bind_bag_interface(plugin);
+      reader->register_output_callback([&](const Frame&) {
+        CHECK_EQ(plugin->flush_count(), 1);
+        CHECK(reader->quit());
+      });
+      reader->register_finish_callback([&](bool value) { interrupted = value; });
+      REQUIRE(reader->async_run());
+
+      BagReader::Config config;
+      config.filter_urls.emplace("dds://coverage/event");
+      config.force_delay = 0;
+      config.auto_quit = true;
+      reader->play(config);
+
+      REQUIRE(reader->wait_for_quit(3000));
+      CHECK(interrupted);
+    }
+  }
+
   TEST_CASE("buffered read plugins discard interrupted playback state before restart") {
     verify_reorder_plugin_resets_after_interruption(".vdb", false);
     verify_reorder_plugin_resets_after_interruption(".vcap", false);
@@ -3905,6 +4286,125 @@ TEST_SUITE("extension-BagReader") {
     auto reader = BagReader::create((std::filesystem::path(Utils::get_tmp_dir()) / "unsupported.xyz").string());
 
     CHECK(reader == nullptr);
+  }
+
+  TEST_CASE("clearing BagProcessor-backed plugin from output callback does not self-deadlock") {
+    class AsyncProcessorReadPlugin final : public BagPluginInterface {
+     public:
+      AsyncProcessorReadPlugin() : processor_(make_config()) {
+        processor_.register_output_callback([this](const Frame& frame) { do_callback(frame); });
+      }
+
+      void on_read(const Frame& frame) override { processor_.push(frame.timestamp, frame); }
+
+      void on_write(const Frame& frame) override { do_callback(frame); }
+
+      void flush() override { processor_.flush(); }
+
+      void on_reset() override { processor_.reset(); }
+
+     private:
+      static BagProcessor::Config make_config() {
+        BagProcessor::Config cfg;
+        cfg.min_cache_time = 0;
+        return cfg;
+      }
+
+      BagProcessor processor_;
+    };
+
+    ScopedBagPath bag(".vdb");
+    write_roundtrip_bag(bag.path);
+
+    auto plugin = std::make_shared<AsyncProcessorReadPlugin>();
+    auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+    REQUIRE(reader != nullptr);
+    reader->bind_bag_interface(plugin);
+    plugin.reset();
+
+    std::atomic_int outputs{0};
+    reader->register_output_callback([&](const Frame&) {
+      if (outputs.fetch_add(1, std::memory_order_acq_rel) == 0) {
+        reader->clear_bag_interface();
+      }
+    });
+
+    REQUIRE(reader->async_run());
+
+    BagReader::Config config;
+    config.filter_urls.emplace("dds://coverage/event");
+    config.force_delay = 0;
+    config.auto_quit = true;
+    reader->play(config);
+
+    REQUIRE(reader->wait_for_quit(3000));
+    CHECK(outputs.load(std::memory_order_acquire) >= 1);
+  }
+
+  TEST_CASE("check rejects incomplete VDB header and shard complete=0 flags") {
+    {
+      ScopedBagPath bag(".vdb");
+      write_roundtrip_bag(bag.path);
+
+      if (run_sqlite3_sql(bag.path, "UPDATE VLinkHeader SET complete=0;")) {
+        {
+          auto reader = BagReader::create(bag.path.string(), true);
+          REQUIRE(reader != nullptr);
+          REQUIRE(reader->async_run());
+
+          CHECK_FALSE(reader->get_info().has_completed);
+          CHECK_FALSE(reader->check().get());
+
+          reader->quit();
+          REQUIRE(reader->wait_for_quit(3000));
+        }
+
+        {
+          auto writable_reader = BagReader::create(bag.path.string(), false);
+          REQUIRE(writable_reader != nullptr);
+          REQUIRE(writable_reader->async_run());
+
+          CHECK_FALSE(writable_reader->get_info().has_completed);
+          CHECK_FALSE(writable_reader->check().get());
+          CHECK(writable_reader->fix(false).get());
+          CHECK(writable_reader->check().get());
+
+          writable_reader->quit();
+          REQUIRE(writable_reader->wait_for_quit(3000));
+        }
+      }
+    }
+
+    {
+      ScopedBagPath bag(".vdbx");
+      write_split_bag(bag.path, false);
+
+      nlohmann::ordered_json root;
+
+      {
+        std::ifstream in(bag.path);
+        REQUIRE(in.is_open());
+        in >> root;
+      }
+
+      REQUIRE(root.contains("VLinkFiles"));
+      REQUIRE(root["VLinkFiles"].is_array());
+      REQUIRE_FALSE(root["VLinkFiles"].empty());
+
+      const auto shard_path = bag.path.parent_path() / root["VLinkFiles"][0].get<std::string>();
+
+      if (run_sqlite3_sql(shard_path, "UPDATE VLinkHeader SET complete=0;")) {
+        auto reader = BagReader::create(bag.path.string(), true);
+        REQUIRE(reader != nullptr);
+        REQUIRE(reader->async_run());
+
+        CHECK_FALSE(reader->get_info().has_completed);
+        CHECK_FALSE(reader->check().get());
+
+        reader->quit();
+        REQUIRE(reader->wait_for_quit(3000));
+      }
+    }
   }
 }
 #endif

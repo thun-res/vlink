@@ -49,7 +49,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
                   const std::string& proto_dir, const std::string& fbs_dir) {
   using RawSub = vlink::Subscriber<vlink::Bytes>;
 
-  const std::string native_ip = native_mode ? vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1") : std::string();
+  const std::string native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   std::shared_ptr<CustomDiscoveryViewer> discovery_viewer;
 
@@ -153,20 +153,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       VLINK_TERM_OUT << title << "\n";
 
       for (const auto& line : print_lines) {
-        std::string plain_line = line;
-        size_t pos = 0;
-
-        while ((pos = plain_line.find("\033[", pos)) != std::string::npos) {
-          size_t end = plain_line.find('m', pos);
-
-          if (end != std::string::npos) {
-            plain_line.erase(pos, end - pos + 1);
-          } else {
-            break;
-          }
-        }
-
-        VLINK_TERM_OUT << plain_line << "\n";
+        VLINK_TERM_OUT << sanitize_terminal_text(line) << "\n";
       }
 
       VLINK_TERM_OUT << "Total Count: " << print_lines.size();
@@ -246,8 +233,8 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
       target_row = terminal_height - 3;
 
-      if (target_row < 3) {
-        target_row = 3;
+      if (target_row < 1) {
+        target_row = 1;
       }
     } else {
       terminal_height = target_row;
@@ -271,12 +258,19 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
     VLINK_TERM_OUT << "\033[H\033[K";
 
+    const auto fit_banner = [width = terminal_width](std::string_view banner) -> std::string_view {
+      if (width <= 0) {
+        return banner;
+      }
+
+      return banner.substr(0, std::min(banner.size(), static_cast<size_t>(width)));
+    };
+
     if (is_paused) {
-      VLINK_TERM_OUT << "\033[33m"
-                     << "Information Collected by vlink-monitor (Paused):"
-                     << "\033[0m" << std::endl;
+      VLINK_TERM_OUT << "\033[33m" << fit_banner("Information Collected by vlink-monitor (Paused):") << "\033[0m"
+                     << std::endl;
     } else {
-      VLINK_TERM_OUT << "Information Collected by vlink-monitor:" << std::endl;
+      VLINK_TERM_OUT << fit_banner("Information Collected by vlink-monitor:") << std::endl;
     }
 
     std::string title = std::string("\033[44;37;1m") + std::string("[TYPE]");
@@ -372,8 +366,13 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
     if (show_chart_panel) {
       if (selected_line_snapshot >= 0 && static_cast<size_t>(selected_line_snapshot) < current_info_list.size()) {
         const auto& selected_url = current_info_list[selected_line_snapshot].url;
-        const auto& history = sparkline_history_map[selected_url];
-        chart_panel_lines = SparklineRenderer::render_right_panel(history, target_row);
+        const auto history_iter = sparkline_history_map.find(selected_url);
+
+        if (history_iter != sparkline_history_map.end()) {
+          chart_panel_lines = SparklineRenderer::render_right_panel(history_iter->second, target_row);
+        } else {
+          chart_panel_lines = SparklineRenderer::render_right_panel(SparklineHistory(), target_row);
+        }
       } else {
         chart_panel_lines = SparklineRenderer::render_right_panel(SparklineHistory(), target_row);
       }
@@ -560,10 +559,14 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       }
     }
 
-    if VLIKELY (last_line_str.size() <= static_cast<size_t>(terminal_width) + 84) {
+    const int max_status_width = std::max(terminal_width - 1, 0);
+
+    if VLIKELY (filter_box_display_width(last_line_str) <= max_status_width) {
       current_str += last_line_str;
     } else {
-      current_str += last_line_str.substr(0, static_cast<size_t>(terminal_width) + 84);
+      const size_t cut = filter_box_col_to_byte(last_line_str, max_status_width);
+      current_str += last_line_str.substr(0, cut);
+      current_str += "\033[0m";
     }
 
     current_str += std::string(1, ' ');
@@ -728,7 +731,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
           current_str += doc_lines[k];
 
           if (k < doc_lines.size() - 1) {
-            current_str += "\n";
+            current_str += '\n';
           }
         }
       }
@@ -745,6 +748,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
         if (i > 0 && i % kFlushMinLine == 0) {
           VLINK_TERM_OUT.flush();
+
           if constexpr (kFlushMinSleep > 0) {
             std::this_thread::sleep_for(std::chrono::microseconds(kFlushMinSleep));
           }
@@ -769,7 +773,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
     if (terminal_size != size) {
       terminal_size = size;
 
-      if (to_update && !chart_mode && !process_mode) {
+      if (to_update && !plain_mode) {
         print_function(false);
       }
     }
@@ -806,7 +810,6 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         current_url.clear();
         current_ser.clear();
       }
-
     } else {
       std::lock_guard lock(current_mtx);
       current_type = 0;
@@ -863,48 +866,22 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
     current_info_list.reserve(info_list.size());
     print_lines.reserve(info_list.size());
 
-    {
-      std::unordered_set<std::string> current_urls;
-
-      current_urls.reserve(info_list.size());
-
-      for (const auto& info : info_list) {
-        current_urls.emplace(info.url);
-      }
-
-      for (auto iter = sub_seq_map.begin(); iter != sub_seq_map.end();) {
-        if VUNLIKELY (current_urls.count(iter->first) == 0) {
-          const std::string url = iter->first;
-          sub_ptr_map.erase(url);
-          sub_size_map.erase(url);
-          sub_lost_map.erase(url);
-          sub_lat_map.erase(url);
-          sub_elapsed_map.erase(url);
-          sub_seq_buffer_map.erase(url);
-          sub_size_buffer_map.erase(url);
-          sub_lost_buffer_map.erase(url);
-          sub_lat_buffer_map.erase(url);
-          sub_last_sample_map.erase(url);
-          sub_retry_after_map.erase(url);
-          sparkline_history_map.erase(url);
-
-          iter = sub_seq_map.erase(iter);
-        } else {
-          ++iter;
-        }
-      }
-    }
-
     max_url_size = 16;
     max_ser_size = 16;
 
     for (const auto& info : info_list) {
-      max_url_size = std::max(info.url.size(), max_url_size.load());
-      max_ser_size = std::max(info.ser_type.size(), max_ser_size.load());
+      max_url_size = std::max(sanitize_terminal_text(info.url).size(), max_url_size.load());
+      max_ser_size = std::max(sanitize_terminal_text(info.ser_type).size(), max_ser_size.load());
     }
 
     if (!detail_mode) {
       clear_function();
+    }
+
+    std::unordered_set<std::string> keep_urls;
+
+    if (detail_mode) {
+      keep_urls.reserve(info_list.size());
     }
 
     int space_cnt = 0;
@@ -975,6 +952,10 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         }
       }
 
+      if (detail_mode) {
+        keep_urls.emplace(info.url);
+      }
+
       thread_local std::ostringstream line;
       line.clear();
       line.str("");
@@ -986,6 +967,10 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         double right_value = 0;
 
         for (const auto& process : info.process_list) {
+          if (process.profiler < 0) {
+            continue;
+          }
+
           if ((process.type & vlink::kPublisher) || (process.type & vlink::kSetter) ||
               (process.type & vlink::kClient)) {
             has_left_value = true;
@@ -1052,6 +1037,9 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         line << profiler_str;
       };
 
+      const std::string display_url = sanitize_terminal_text(info.url);
+      const std::string display_ser = sanitize_terminal_text(info.ser_type);
+
       if (!detail_mode) {
         line << "\033[37m";
 
@@ -1064,12 +1052,12 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         line << std::string(3, ' ');
 
         if (!filter_list.empty()) {
-          line << filter_highlight_url(info.url, filter_list);
+          line << filter_highlight_url(display_url, filter_list);
         } else {
-          line << info.url;
+          line << display_url;
         }
 
-        space_cnt = max_url_size - info.url.size() + 3;
+        space_cnt = static_cast<int>(max_url_size.load()) - static_cast<int>(display_url.size()) + 3;
 
         if VUNLIKELY (space_cnt < 3) {
           space_cnt = 3;
@@ -1078,9 +1066,9 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         line << std::string(space_cnt, ' ');
 
         if (ser_mode) {
-          line << info.ser_type;
+          line << display_ser;
 
-          space_cnt = max_ser_size - info.ser_type.size() + 3;
+          space_cnt = static_cast<int>(max_ser_size.load()) - static_cast<int>(display_ser.size()) + 3;
 
           if VUNLIKELY (space_cnt < 3) {
             space_cnt = 3;
@@ -1104,19 +1092,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         continue;
       }
 
-      std::atomic<int64_t>& seq = sub_seq_map[info.url];
-      std::atomic<size_t>& size = sub_size_map[info.url];
-      std::atomic<double>& lost = sub_lost_map[info.url];
-      std::atomic<int64_t>& lat = sub_lat_map[info.url];
-      vlink::ElapsedTimer& elapsed = sub_elapsed_map[info.url];
-      std::deque<int64_t>& seq_buffer = sub_seq_buffer_map[info.url];
-      std::deque<size_t>& size_buffer = sub_size_buffer_map[info.url];
-      std::deque<double>& lost_buffer = sub_lost_buffer_map[info.url];
-      std::deque<int64_t>& lat_buffer = sub_lat_buffer_map[info.url];
-
-      SparklineHistory& spark_history = sparkline_history_map[info.url];
-
-      space_cnt = max_url_size - info.url.size() + 3;
+      space_cnt = static_cast<int>(max_url_size.load()) - static_cast<int>(display_url.size()) + 3;
 
       if VUNLIKELY (space_cnt < 3) {
         space_cnt = 3;
@@ -1154,16 +1130,16 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         line << std::string(3, ' ');
 
         if (!filter_list.empty()) {
-          line << filter_highlight_url(info.url, filter_list);
+          line << filter_highlight_url(display_url, filter_list);
         } else {
-          line << info.url;
+          line << display_url;
         }
 
         if (ser_mode) {
           line << std::string(space_cnt, ' ');
-          line << info.ser_type;
+          line << display_ser;
 
-          space_cnt = max_ser_size - info.ser_type.size() + 3;
+          space_cnt = static_cast<int>(max_ser_size.load()) - static_cast<int>(display_ser.size()) + 3;
 
           if VUNLIKELY (space_cnt < 3) {
             space_cnt = 3;
@@ -1197,11 +1173,25 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         continue;
       }
 
+      std::atomic<int64_t>& seq = sub_seq_map[info.url];
+      std::atomic<size_t>& size = sub_size_map[info.url];
+      std::atomic<double>& lost = sub_lost_map[info.url];
+      std::atomic<int64_t>& lat = sub_lat_map[info.url];
+      vlink::ElapsedTimer& elapsed = sub_elapsed_map[info.url];
+      std::deque<int64_t>& seq_buffer = sub_seq_buffer_map[info.url];
+      std::deque<size_t>& size_buffer = sub_size_buffer_map[info.url];
+      std::deque<double>& lost_buffer = sub_lost_buffer_map[info.url];
+      std::deque<int64_t>& lat_buffer = sub_lat_buffer_map[info.url];
+
+      SparklineHistory& spark_history = sparkline_history_map[info.url];
+
       if VUNLIKELY (!elapsed.is_active()) {
         elapsed.start();
       }
 
-      if (auto retry_iter = sub_retry_after_map.find(info.url); retry_iter != sub_retry_after_map.end()) {
+      auto retry_iter = sub_retry_after_map.find(info.url);
+
+      if (retry_iter != sub_retry_after_map.end()) {
         if (vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kNano) < retry_iter->second) {
           continue;
         }
@@ -1342,16 +1332,16 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       line << std::string(3, ' ');
 
       if (!filter_list.empty()) {
-        line << filter_highlight_url(info.url, filter_list);
+        line << filter_highlight_url(display_url, filter_list);
       } else {
-        line << info.url;
+        line << display_url;
       }
 
       if (ser_mode) {
         line << std::string(space_cnt, ' ');
-        line << info.ser_type;
+        line << display_ser;
 
-        space_cnt = max_ser_size - info.ser_type.size() + 3;
+        space_cnt = static_cast<int>(max_ser_size.load()) - static_cast<int>(display_ser.size()) + 3;
 
         if VUNLIKELY (space_cnt < 3) {
           space_cnt = 3;
@@ -1514,6 +1504,28 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       }
     }
 
+    for (auto iter = sub_seq_map.begin(); iter != sub_seq_map.end();) {
+      if VUNLIKELY (keep_urls.count(iter->first) == 0) {
+        const std::string url = iter->first;
+        sub_ptr_map.erase(url);
+        sub_size_map.erase(url);
+        sub_lost_map.erase(url);
+        sub_lat_map.erase(url);
+        sub_elapsed_map.erase(url);
+        sub_seq_buffer_map.erase(url);
+        sub_size_buffer_map.erase(url);
+        sub_lost_buffer_map.erase(url);
+        sub_lat_buffer_map.erase(url);
+        sub_last_sample_map.erase(url);
+        sub_retry_after_map.erase(url);
+        sparkline_history_map.erase(url);
+
+        iter = sub_seq_map.erase(iter);
+      } else {
+        ++iter;
+      }
+    }
+
     if (update_display && !selected_url.empty()) {
       auto selected_info = std::find_if(current_info_list.begin(), current_info_list.end(),
                                         [&selected_url](const auto& info) { return info.url == selected_url; });
@@ -1667,8 +1679,53 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       command_args.emplace_back(schema_label);
     }
 
-    command_args.emplace_back("-e");
-    command_args.emplace_back("-y");
+    std::vector<std::string> extra_args;
+
+    if (!proto_args.empty() && !append_command_arguments(proto_args, extra_args)) {
+      std::cerr << "Unable to parse proto_args: unmatched quote." << std::endl;
+      return false;
+    }
+
+    bool has_print_enum = false;
+    bool has_print_time = false;
+
+    for (size_t idx = 0; idx < extra_args.size(); ++idx) {
+      const auto& arg = extra_args[idx];
+
+      if (arg == "--") {
+        break;
+      }
+
+      if (arg == "--print_enum_string") {
+        has_print_enum = true;
+      } else if (arg == "--print_time_string") {
+        has_print_time = true;
+      } else if (arg == "--proto_dir" || arg == "--fbs_dir" || arg == "--schema_plugin" || arg == "--ser_type" ||
+                 arg == "--encoding" || arg == "--filter" || arg == "--max_str_count" || arg == "--rows" ||
+                 arg == "--columns") {
+        ++idx;
+      } else if (arg.size() > 1 && arg[0] == '-' && arg[1] != '-') {
+        for (size_t pos = 1; pos < arg.size(); ++pos) {
+          const char flag = arg[pos];
+
+          if (flag == 'd' || flag == 's' || flag == 'x' || flag == 'i' || flag == 'm') {
+            ++idx;
+          } else if (flag == 'e') {
+            has_print_enum = true;
+          } else if (flag == 'y') {
+            has_print_time = true;
+          }
+        }
+      }
+    }
+
+    if (!has_print_enum) {
+      command_args.emplace_back("-e");
+    }
+
+    if (!has_print_time) {
+      command_args.emplace_back("-y");
+    }
 
     if (native_mode) {
       command_args.emplace_back("-n");
@@ -1684,9 +1741,8 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       command_args.emplace_back(std::to_string(max_rows));
     }
 
-    if (!proto_args.empty() && !append_command_arguments(proto_args, command_args)) {
-      std::cerr << "Unable to parse proto_args: unmatched quote." << std::endl;
-      return false;
+    for (auto& arg : extra_args) {
+      command_args.emplace_back(std::move(arg));
     }
 
     return true;
@@ -1697,25 +1753,45 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       return;
     }
 
-    if (auto viewer = weak_viewer.lock()) {
+    auto viewer = weak_viewer.lock();
+
+    if (viewer) {
       viewer->quit(true);
     }
   };
 
-  auto apply_filter_input_function = [&filter_list, &update_function, &print_function, &clear_function]() {
+  auto filter_input_pending = std::make_shared<std::atomic_bool>(false);
+
+  auto apply_filter_input_function = [&filter_list, &update_function, &print_function, &update_meta_function]() {
     filter_list = vlink::Helpers::split_any(filter_input_text);
     selected_line = -1;
     current_page = 0;
 
-    clear_function();
     update_function();
     print_function(false);
+    update_meta_function();
+  };
+
+  auto schedule_filter_apply = [&discovery_viewer, &apply_filter_input_function, filter_input_pending]() {
+    if (filter_input_pending->exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+
+    const bool posted = discovery_viewer->post_keyboard_task([&apply_filter_input_function, filter_input_pending]() {
+      if (filter_input_pending->exchange(false, std::memory_order_acq_rel)) {
+        apply_filter_input_function();
+      }
+    });
+
+    if VUNLIKELY (!posted) {
+      filter_input_pending->store(false, std::memory_order_release);
+    }
   };
 
   auto detect_keyboard_function = [&discovery_viewer, &update_meta_function, &quit_function, &print_function,
                                    &update_timer, &terminal_timer, &update_function, &clear_function,
-                                   &key_elapsed_timer, &sub_command_function,
-                                   &apply_filter_input_function](const std::string& key) {
+                                   &key_elapsed_timer, &sub_command_function, &apply_filter_input_function,
+                                   &schedule_filter_apply, filter_input_pending](const std::string& key) {
     if (plain_mode) {
       if (key == "esc" || key == "q") {
         quit_function(0);
@@ -1736,9 +1812,15 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       if (key == "enter" || key == "esc") {
         filter_input_mode = false;
 
-        discovery_viewer->post_keyboard_task([&print_function]() { print_function(false); });
+        discovery_viewer->post_keyboard_task([&apply_filter_input_function, &print_function, filter_input_pending]() {
+          if (filter_input_pending->exchange(false, std::memory_order_acq_rel)) {
+            apply_filter_input_function();
+          } else {
+            print_function(false);
+          }
+        });
       } else if (key == "backspace") {
-        discovery_viewer->post_keyboard_task([&apply_filter_input_function]() {
+        discovery_viewer->post_keyboard_task([&schedule_filter_apply]() {
           while (!filter_input_text.empty() && (static_cast<unsigned char>(filter_input_text.back()) & 0xC0) == 0x80) {
             filter_input_text.pop_back();
           }
@@ -1747,13 +1829,13 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
             filter_input_text.pop_back();
           }
 
-          apply_filter_input_function();
+          schedule_filter_apply();
         });
-      } else if (key.size() == 1) {
-        discovery_viewer->post_keyboard_task([key, &apply_filter_input_function]() {
-          filter_input_text += key;
+      } else if (key.size() == 1 || (!key.empty() && static_cast<unsigned char>(key[0]) >= 0x80)) {
+        discovery_viewer->post_keyboard_task([text = key, &schedule_filter_apply]() {
+          filter_input_text.append(text);
 
-          apply_filter_input_function();
+          schedule_filter_apply();
         });
       }
 
@@ -1793,21 +1875,27 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       });
     } else if (key == "up") {
       discovery_viewer->post_keyboard_task([&update_meta_function, &print_function]() {
+        const int total_items = static_cast<int>(print_lines_count.load(std::memory_order_acquire));
+
+        if (total_items <= 0) {
+          selected_line = -1;
+          return;
+        }
+
         if (selected_line < 0) {
           selected_line = ((current_page + 1) * target_row) - 1;
 
           if (selected_line < 0) {
             selected_line = 0;
-          } else if (selected_line > row_count - 1) {
-            selected_line = row_count - 1;
+          } else if (selected_line > total_items - 1) {
+            selected_line = total_items - 1;
           }
 
           print_function(false);
         } else if (selected_line == current_page * target_row && current_page > 0) {
           --current_page;
           int start_index = current_page * target_row;
-          int end_index =
-              std::min(start_index + target_row, static_cast<int>(print_lines_count.load(std::memory_order_acquire)));
+          int end_index = std::min(start_index + target_row, total_items);
           selected_line = end_index - 1;
 
           print_function(false);
@@ -1819,12 +1907,18 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       });
     } else if (key == "down") {
       discovery_viewer->post_keyboard_task([&update_meta_function, &print_function]() {
+        const int total_items = static_cast<int>(print_lines_count.load(std::memory_order_acquire));
+
+        if (total_items <= 0) {
+          selected_line = -1;
+          return;
+        }
+
         int start_index = current_page * target_row;
-        int end_index =
-            std::min(start_index + target_row, static_cast<int>(print_lines_count.load(std::memory_order_acquire)));
+        int end_index = std::min(start_index + target_row, total_items);
 
         if (selected_line < 0) {
-          selected_line = current_page * target_row;
+          selected_line = start_index;
 
           print_function(false);
         } else if (selected_line == end_index - 1 && current_page < total_pages - 1) {
@@ -1834,8 +1928,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
           print_function(false);
         } else {
-          selected_line =
-              std::min(selected_line + 1, static_cast<int>(print_lines_count.load(std::memory_order_acquire)) - 1);
+          selected_line = std::min(selected_line + 1, total_items - 1);
           print_function(false);
           update_meta_function();
         }

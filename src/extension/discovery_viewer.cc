@@ -81,7 +81,7 @@ static constexpr SocketHandle kInvalidSocket = -1;
 [[maybe_unused]] static constexpr int kReportTimeout = kReportInterval * 4;
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 50000U;
 [[maybe_unused]] static constexpr uint32_t kMaxElapsedTime = 1000;
-[[maybe_unused]] static constexpr int kBroadcastBasePort = 51600;
+[[maybe_unused]] static constexpr int kBroadcastBasePort = 29600;
 [[maybe_unused]] static constexpr size_t kBufferSize = 1024 * 1024U;
 [[maybe_unused]] static constexpr size_t kMaxBatchSize = 64U;
 [[maybe_unused]] static constexpr uint32_t kMaxDiscoveryDomain = 255U;
@@ -194,6 +194,24 @@ struct DiscoveryViewer::Impl final {
 #ifdef _WIN32
   bool winsock_initialized{false};
 #endif
+
+  ~Impl() {
+    if (sock != kInvalidSocket) {
+#ifdef _WIN32
+      ::closesocket(sock);
+#else
+      ::close(sock);
+#endif
+      sock = kInvalidSocket;
+    }
+
+#ifdef _WIN32
+    if (winsock_initialized) {
+      ::WSACleanup();
+      winsock_initialized = false;
+    }
+#endif
+  }
 };
 
 // DiscoveryViewer::Process
@@ -215,7 +233,9 @@ bool DiscoveryViewer::Process::operator<(const DiscoveryViewer::Process& target)
   } else if (pid > target.pid) {
     return false;
   } else if (bridge != target.bridge) {
-    return bridge < target.bridge;
+    return !bridge;
+  } else if (native != target.native) {
+    return !native;
   } else {
     return std::lexicographical_compare(ip_list.begin(), ip_list.end(), target.ip_list.begin(), target.ip_list.end(),
                                         Utils::ip_less);
@@ -493,7 +513,7 @@ std::string DiscoveryViewer::convert_type_to_view(uint32_t type, const std::vect
 
 uint32_t DiscoveryViewer::get_listen_domain() {
   static uint32_t domain = []() -> uint32_t {
-    const std::string domain_str = Utils::get_env("VLINK_DISCOVER_DOMAIN");
+    const std::string domain_str = Utils::get_env("VLINK_DISCOVERY_DOMAIN");
 
     if (domain_str.empty()) {
       return 0U;
@@ -521,7 +541,7 @@ uint16_t DiscoveryViewer::get_listen_port() { return static_cast<uint16_t>(kBroa
 DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>()) {
   set_name("DiscoveryViewer");
 
-  const std::string native_discovery = Utils::get_env("VLINK_DISCOVER_NATIVE");
+  const std::string native_discovery = Utils::get_env("VLINK_DISCOVERY_NATIVE");
 
   if (native_discovery == "1") {
     impl_->enable_native_discovery = true;
@@ -543,13 +563,6 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 
   impl_->winsock_initialized = true;
 #endif
-
-  // timer
-  impl_->timer.set_interval(kCollectInterval);
-  impl_->timer.set_loop_count(Timer::kInfinite);
-  impl_->timer.attach(this);
-
-  impl_->timer.start([this]() { process_timeout(); });
 
   // socket init
   impl_->sock = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -611,12 +624,35 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   }
 
 #if VLINK_DISCOVERY_MULTICAST
+#ifdef IP_MULTICAST_ALL
+  const int multicast_all = 0;
+
+  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_MULTICAST_ALL, reinterpret_cast<const char*>(&multicast_all),
+                             sizeof(multicast_all)) < 0) {
+    VLOG_W("DiscoveryViewer: Failed to restrict discovery multicast memberships.");
+  }
+#endif
+
+  ip_mreq local_mreq{};
+  local_mreq.imr_multiaddr.s_addr = inet_addr(kBroadcastAddress);
+  local_mreq.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
+
+  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&local_mreq),
+                             sizeof(local_mreq)) < 0) {
+    if (impl_->enable_native_discovery) {
+      VLOG_F("DiscoveryViewer: Failed to join loopback discovery multicast group.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return;                                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    VLOG_W("DiscoveryViewer: Failed to join loopback discovery multicast group.");
+  }
+
   std::vector<std::string> ip_list;
 
   if (impl_->enable_native_discovery) {
     ip_list.emplace_back("127.0.0.1");
   } else {
-    ip_list = Helpers::split_any(Utils::get_env("VLINK_DISCOVER_IP"));
+    ip_list = Helpers::split_any(Utils::get_env("VLINK_DISCOVERY_IP"));
   }
 
   if (ip_list.empty()) {
@@ -627,14 +663,15 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 
     if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
                                sizeof(mreq)) < 0) {
-      VLOG_F("DiscoveryViewer: Failed to join multicast group [", kBroadcastAddress,
+      VLOG_W("DiscoveryViewer: Failed to join multicast group [", kBroadcastAddress,
              "], please add the route entry to the target device.");
-      return;
     }
   } else {
-    size_t joined_count = 0;
-
     for (const auto& ip : ip_list) {
+      if (inet_addr(ip.c_str()) == htonl(INADDR_LOOPBACK)) {
+        continue;
+      }
+
       ip_mreq mreq;
       std::memset(&mreq, 0, sizeof(mreq));
 
@@ -646,13 +683,6 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
         VLOG_W("DiscoveryViewer: Failed to join multicast group on [", ip, "].");
         continue;
       }
-
-      ++joined_count;
-    }
-
-    if VUNLIKELY (joined_count == 0) {
-      VLOG_F("DiscoveryViewer: Failed to join multicast group [", kBroadcastAddress, "] on any interface.");
-      return;
     }
   }
 
@@ -665,6 +695,12 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
     return;
   }
 #endif
+
+  impl_->timer.set_interval(kCollectInterval);
+  impl_->timer.set_loop_count(Timer::kInfinite);
+  impl_->timer.attach(this);
+
+  impl_->timer.start([this]() { process_timeout(); });
 
   impl_->buffer.resize(kBufferSize);
   std::memset(impl_->buffer.data(), 0, impl_->buffer.size());
@@ -707,7 +743,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
           break;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        if (impl_->filter_type == kFilterNative && global_ip_set.count(target_ip) == 0) {
+        if ((impl_->enable_native_discovery && (ntohl(target_address.sin_addr.s_addr) >> 24) != 127) ||
+            (impl_->filter_type == kFilterNative && global_ip_set.count(target_ip) == 0)) {
           if (++recv_count < kMaxRecvPerBatch && has_pending_data(impl_->sock)) {
             continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
@@ -836,10 +873,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
                   continue;
                 }
               }
-            } else if (impl_->filter_type == kFilterNative) {
-              if (hostname != impl_->native_hostname) {
-                continue;
-              }
+            } else if (impl_->filter_type == kFilterNative && hostname != impl_->native_hostname) {
+              continue;
             }
 
             auto process_pid_view = process_list_view.at(1);
@@ -880,11 +915,14 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
             }
 
             const bool bridge = std::find(list.begin() + 5, list.end(), "bridge=1") != list.end();
+            const bool native = std::find(list.begin() + 5, list.end(), "native=1") != list.end();
 
-            Info info{
-                sort_index,  type,
-                url,         ser_type,
-                schema_type, {Process{type, hostname, process_pid, process_name, {target_ip_str}, profiler, bridge}}};
+            Info info{sort_index,
+                      type,
+                      url,
+                      ser_type,
+                      schema_type,
+                      {Process{type, hostname, process_pid, process_name, {target_ip_str}, profiler, bridge, native}}};
 
             auto [iter, inserted] = impl_->info_map.try_emplace(std::move(info), ElapsedTimer{});
             iter->second.restart();
@@ -1042,7 +1080,7 @@ void DiscoveryViewer::warn_listen_domain() {
     const std::string& invalid_domain = get_invalid_listen_domain();
 
     if VUNLIKELY (!invalid_domain.empty()) {
-      VLOG_W("DiscoveryViewer: Invalid VLINK_DISCOVER_DOMAIN [", invalid_domain, "], fallback to 0.");
+      VLOG_W("DiscoveryViewer: Invalid VLINK_DISCOVERY_DOMAIN [", invalid_domain, "], fallback to 0.");
     }
 
     return true;
@@ -1185,7 +1223,7 @@ void DiscoveryViewer::sort_url(std::vector<std::string>& warnings) const {
           auto& previous = info.process_list[process_count - 1];
 
           if (previous.type == process.type && previous.host == process.host && previous.pid == process.pid &&
-              previous.name == process.name && previous.bridge == process.bridge) {
+              previous.name == process.name && previous.bridge == process.bridge && previous.native == process.native) {
             previous.ip_list.insert(previous.ip_list.end(), std::make_move_iterator(process.ip_list.begin()),
                                     std::make_move_iterator(process.ip_list.end()));
             continue;

@@ -39,12 +39,12 @@
  * | @c kPriorityType  | Two pmr priority queues              |   10000  | Droppable / protected split |
  *
  * Back-pressure on a full queue is selected by @c Strategy: @c kOptimizationStrategy retries
- * up to ten times with 1 ms sleeps before dropping an eligible task, @c kPopStrategy drops
+ * up to ten times, waiting up to 1 ms for capacity each time, before dropping an eligible task, @c kPopStrategy drops
  * immediately, and @c kBlockStrategy waits for capacity on lock-based queues or retries indefinitely
- * on the lock-free queue.  Idle dispatch is always condition-variable driven and independent of
- * @c Strategy.  A blocking post issued from the @c run() / @c async_run() thread into its own full
- * queue is rejected instead of waiting on itself; a thread driving @c spin_once() is not
- * recognised, so it must not issue such a post.
+ * on the lock-free queue.  Idle dispatch may briefly spin before sleeping on a condition
+ * variable and is independent of @c Strategy.  A blocking post issued from the
+ * @c run() / @c async_run() thread into its own full queue is rejected instead of waiting on
+ * itself; a thread driving @c spin_once() is not recognised, so it must not issue such a post.
  *
  * @par Lifecycle diagram
  *
@@ -110,6 +110,7 @@
 #include <utility>
 #include <vector>
 
+#include "./condition_variable.h"
 #include "./functional.h"
 #include "./memory_resource.h"
 #include "./schedule.h"
@@ -152,7 +153,8 @@ class VLINK_EXPORT MessageLoop {
    * @brief Back-pressure strategy applied when the bounded queue is at capacity.
    *
    * @details
-   * Idle dispatch is unconditionally cv-driven; this enum only affects the push side.
+   * Idle dispatch is independent of this enum and may briefly spin before sleeping on a
+   * condition variable; this enum only affects the push side.
    */
   enum Strategy : uint8_t {
     kOptimizationStrategy = 0,  ///< Retry up to ten times, then drop one eligible task and push.
@@ -285,14 +287,15 @@ class VLINK_EXPORT MessageLoop {
   /**
    * @brief Runs the loop on the calling thread until @c quit is requested.
    *
-   * @return @c true after a normal exit; @c false when the loop is already running.
+   * @return @c true after a normal exit; @c false when the loop is already running or a manual @c spin_once is active.
    */
   bool run();
 
   /**
    * @brief Starts the loop on a new background thread.
    *
-   * @return @c true when the thread was started; @c false when the loop is already running.
+   * @return @c true when the thread was started; @c false when the loop is already running or a manual @c spin_once is
+   *         active.
    */
   bool async_run();
 
@@ -566,6 +569,17 @@ class VLINK_EXPORT MessageLoop {
 
  protected:
   /**
+   * @brief Registers a subclass wait condition to wake when @c quit() is requested.
+   *
+   * @details Call during construction.  Both objects must remain valid until the last @c quit() call returns,
+   *          including forced quit after the loop stops.  The thread calling @c quit() must not hold @p mtx.
+   *
+   * @param mtx Mutex used by the subclass wait.
+   * @param cv  Condition to notify on quit.
+   */
+  void register_quit_condition(std::mutex& mtx, ConditionVariable& cv);
+
+  /**
    * @brief Posts an untracked task with explicit overflow and drop policies.
    *
    * @details
@@ -623,6 +637,8 @@ class VLINK_EXPORT MessageLoop {
  private:
   static uint64_t get_current_nano_time();
 
+  bool do_quit(bool force, ConditionVariable* quit_cv);
+
   bool is_current_task_droppable() const;
 
   Schedule::Callback make_launcher(const Schedule::Config& config, Schedule::Callback&& wrapper,
@@ -658,7 +674,7 @@ class VLINK_EXPORT MessageLoop {
 
   bool process_lockfree_task(bool block);
 
-  bool process_priority_task(bool block);
+  bool process_priority_task(bool block, bool reuse_queue);
 
   bool process_timer_task(int64_t& next_sleep_time, std::vector<Callback>& dropped_tasks);
 
@@ -704,6 +720,7 @@ Schedule::RetStatus MessageLoop::exec_task(const Schedule::Config& config, Callb
 
 template <class FunctionT, class... ArgsT>
 inline auto MessageLoop::invoke_task(FunctionT&& function, ArgsT&&... args) {
+  // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
   auto bound = [function = std::forward<FunctionT>(function),
                 args = std::make_tuple(std::forward<ArgsT>(args)...)]() mutable -> decltype(auto) {
     return std::apply(
@@ -737,6 +754,7 @@ inline auto MessageLoop::invoke_task(FunctionT&& function, ArgsT&&... args) {
 
 template <class FunctionT, class... ArgsT>
 inline auto MessageLoop::invoke_task_with_priority(FunctionT&& function, uint16_t priority, ArgsT&&... args) {
+  // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
   auto bound = [function = std::forward<FunctionT>(function),
                 args = std::make_tuple(std::forward<ArgsT>(args)...)]() mutable -> decltype(auto) {
     return std::apply(

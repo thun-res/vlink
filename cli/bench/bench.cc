@@ -29,6 +29,7 @@
 #include <vlink/base/terminal_stream.h>
 #include <vlink/base/utils.h>
 #include <vlink/extension/qos_profile.h>
+#include <vlink/extension/url_remap.h>
 #include <vlink/serializer.h>
 #include <vlink/version.h>
 #include <vlink/vlink.h>
@@ -52,6 +53,7 @@
 #include <new>
 #include <nlohmann/json.hpp>
 #include <numeric>
+#include <random>
 #include <sstream>
 #include <thread>
 #include <type_traits>
@@ -78,9 +80,10 @@
 
 namespace vlink::bench {
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 constexpr size_t kMaxLatencySamples{1000000};
+constexpr size_t kMaxSendBlockSamples{200000};
 constexpr int kDefaultProcessReadyTimeoutMs{30000};
 constexpr int kDefaultProcessStartTimeoutMs{15000};
 constexpr int kDefaultProcessMeasureBufferMs{10000};
@@ -167,15 +170,23 @@ inline int run_codepoint_width(uint32_t cp) {
     return 0;
   }
 
-  if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x200B && cp <= 0x200D) || cp == 0xFEFF) {
+  if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x200B && cp <= 0x200D) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+      cp == 0xFEFF) {
     return 0;
   }
 
-  if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0x303E) || (cp >= 0x3041 && cp <= 0x33FF) ||
-      (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xA000 && cp <= 0xA4CF) ||
-      (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) ||
-      (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x2FFFD) ||
-      (cp >= 0x30000 && cp <= 0x3FFFD)) {
+  if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x231A && cp <= 0x231B) || (cp >= 0x23E9 && cp <= 0x23F3) ||
+      (cp >= 0x23F8 && cp <= 0x23FA) || (cp >= 0x25FD && cp <= 0x25FE) || (cp >= 0x2614 && cp <= 0x2615) ||
+      (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267F || cp == 0x2693 || cp == 0x26A1 ||
+      (cp >= 0x26AA && cp <= 0x26AB) || (cp >= 0x26BD && cp <= 0x26BE) || (cp >= 0x26C4 && cp <= 0x26C5) ||
+      cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA || (cp >= 0x26F2 && cp <= 0x26F3) || cp == 0x26F5 || cp == 0x26FA ||
+      cp == 0x26FD || cp == 0x2705 || (cp >= 0x270A && cp <= 0x270B) || cp == 0x2728 || cp == 0x274C || cp == 0x274E ||
+      (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 ||
+      cp == 0x27BF || cp == 0x2B50 || cp == 0x2B55 || (cp >= 0x2E80 && cp <= 0x303E) ||
+      (cp >= 0x3041 && cp <= 0x33FF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) ||
+      (cp >= 0xA000 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+      (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x2FFFD) || (cp >= 0x30000 && cp <= 0x3FFFD)) {
     return 2;
   }
 
@@ -207,6 +218,10 @@ int get_run_output_width() {
 }
 
 bool use_run_output_color() {
+  if (!VLINK_TERM_OUT.is_tty()) {
+    return false;
+  }
+
   const auto terminal_size = Utils::get_terminal_size();
   return terminal_size.first > 0 && terminal_size.second > 0;
 }
@@ -525,10 +540,18 @@ std::string make_run_progress_line(int64_t elapsed_ms, int warmup_ms, int durati
   const int gap_w = 2;
   const int elapsed_col_w = 14;
   const int overhead = indent_w + icon_w + phase_col_w + gap_w + gap_w + elapsed_col_w;
+
+  if (width <= overhead + 2) {
+    char short_buf[64];
+    std::snprintf(short_buf, sizeof(short_buf), " %.*s %.1f/%.1fs", static_cast<int>(phase_label.size()),
+                  phase_label.data(), static_cast<double>(elapsed_ms) / 1000.0, static_cast<double>(total_ms) / 1000.0);
+    return run_truncate_to_width(short_buf, std::max(width - 1, 1));
+  }
+
   int bar_w = std::max(8, std::min(36, width - overhead - 2));
 
   if (width - overhead - 2 < 8) {
-    bar_w = std::max(4, width - overhead - 2);
+    bar_w = std::max(1, width - overhead - 2);
   }
 
   const int filled = static_cast<int>(std::lround(ratio * bar_w));
@@ -549,7 +572,10 @@ std::string make_run_progress_line(int64_t elapsed_ms, int warmup_ms, int durati
 
     if (hi > lo) {
       seg.reserve(static_cast<size_t>(hi - lo) * 3);
-      for (int i = lo; i < hi; ++i) seg.append("\xE2\x96\x88");
+
+      for (int i = lo; i < hi; ++i) {
+        seg.append("\xE2\x96\x88");
+      }
     }
 
     return seg;
@@ -557,7 +583,10 @@ std::string make_run_progress_line(int64_t elapsed_ms, int warmup_ms, int durati
 
   std::string empty_bar;
   empty_bar.reserve(static_cast<size_t>(remain) * 3);
-  for (int i = 0; i < remain; ++i) empty_bar.append("\xE2\x96\x91");
+
+  for (int i = 0; i < remain; ++i) {
+    empty_bar.append("\xE2\x96\x91");
+  }
 
   char elapsed_buf[32];
   std::snprintf(elapsed_buf, sizeof(elapsed_buf), "%.1f / %.1f s", static_cast<double>(elapsed_ms) / 1000.0,
@@ -598,7 +627,11 @@ std::string make_run_progress_line(int64_t elapsed_ms, int warmup_ms, int durati
   } else {
     std::string filled_bar;
     filled_bar.reserve(static_cast<size_t>(filled) * 3);
-    for (int i = 0; i < filled; ++i) filled_bar.append("\xE2\x96\x88");
+
+    for (int i = 0; i < filled; ++i) {
+      filled_bar.append("\xE2\x96\x88");
+    }
+
     line.append(kRunIconPending);
     line.append(fit_cell_left(phase_label, phase_col_w));
     line.append("  ");
@@ -857,7 +890,7 @@ std::string format_process_failure(Process& process, const std::string& fallback
       error += ", state ";
       error += process_state_to_string(process.get_state());
       error += ", exit code unavailable";
-      error += ")";
+      error += ')';
     } else if (process.get_exit_status() == Process::kCrashExitStatus) {
       error += " (worker crashed, exit code " + std::to_string(code) + ")";
     } else if (code != 0) {
@@ -913,10 +946,15 @@ bool sleep_until_or_stop(uint64_t deadline_ns, std::string& error) {
     }
 
     const uint64_t remaining_ns = deadline_ns - now_ns;
-    const uint64_t sleep_ms = std::min<uint64_t>(remaining_ns / 1000000ULL, 50ULL);
 
-    if (sleep_ms > 0) {
+    if (remaining_ns >= 1000000ULL) {
+      const uint64_t sleep_ms = std::min<uint64_t>(remaining_ns / 1000000ULL, 50ULL);
       std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+    } else if (remaining_ns >= 100000ULL) {
+      const uint64_t sleep_us = (remaining_ns - 50000ULL) / 1000ULL;
+      std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+    } else {
+      std::this_thread::yield();
     }
   }
 
@@ -932,13 +970,16 @@ void sleep_until_or_stop_unchecked(uint64_t deadline_ns) {
     }
 
     const uint64_t remaining_ns = deadline_ns - now_ns;
-    const uint64_t sleep_ms = std::min<uint64_t>(remaining_ns / 1000000ULL, 50ULL);
 
-    if (sleep_ms == 0) {
-      break;
+    if (remaining_ns >= 1000000ULL) {
+      const uint64_t sleep_ms = std::min<uint64_t>(remaining_ns / 1000000ULL, 50ULL);
+      std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+    } else if (remaining_ns >= 100000ULL) {
+      const uint64_t sleep_us = (remaining_ns - 50000ULL) / 1000ULL;
+      std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+    } else {
+      std::this_thread::yield();
     }
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
   }
 }
 
@@ -1002,7 +1043,7 @@ std::string get_now_string() {
   return stream.str();
 }
 
-std::string get_platform_name() {
+std::string_view get_platform_name() {
 #ifdef _WIN32
   return "windows";
 #elif defined(__APPLE__)
@@ -1020,22 +1061,186 @@ std::string to_lower_copy(std::string value) {
   return value;
 }
 
-std::string get_transport_from_url(const std::string& url) {
-  auto pos = url.find("://");
+const std::string& resolve_remapped_url(const std::string& url) {
+  static vlink::UrlRemap url_remap;
+  static std::once_flag url_remap_once;
+  std::call_once(url_remap_once, []() {
+    const auto remap_env = vlink::Utils::get_env("VLINK_URL_REMAP", "");
 
-  if (pos == std::string::npos) {
+    if (!remap_env.empty()) {
+      url_remap.load(remap_env);
+    }
+  });
+
+  return url_remap.convert(url);
+}
+
+std::string get_transport_from_resolved_url(std::string_view mapped_url) {
+  auto pos = mapped_url.find("://");
+
+  if (pos == std::string_view::npos) {
     return "unknown";
   }
 
-  return url.substr(0, pos);
+  std::string scheme(mapped_url.substr(0, pos));
+
+  if (scheme == "dds" || scheme == "ddsf" || scheme == "ddsc" || scheme == "ddsr") {
+    const auto dds_bind = vlink::Utils::get_env("VLINK_DDS_BIND");
+
+    if (dds_bind == "dds" || dds_bind == "ddsf") {
+      scheme = "dds";
+    } else if (dds_bind == "ddsc") {
+      scheme = "ddsc";
+    } else if (dds_bind == "ddsr") {
+      scheme = "ddsr";
+    } else if (scheme == "ddsf") {
+      scheme = "dds";
+    }
+  } else if (scheme == "intra") {
+    const auto intra_bind = vlink::Utils::get_env("VLINK_INTRA_BIND");
+
+    if (intra_bind == "dds" || intra_bind == "ddsf") {
+      scheme = "dds";
+    } else if (intra_bind == "ddsc" || intra_bind == "ddsr" || intra_bind == "zenoh" || intra_bind == "someip" ||
+               intra_bind == "mqtt" || intra_bind == "fdbus") {
+      scheme = intra_bind;
+    }
+#if !defined(__ANDROID__)
+    else if (intra_bind == "shm" || intra_bind == "shm2") {
+      scheme = intra_bind;
+    }
+#endif
+  }
+
+  return scheme;
+}
+
+std::string get_transport_from_url(const std::string& url) {
+  return get_transport_from_resolved_url(resolve_remapped_url(url));
+}
+
+std::string extract_qos_profile_from_url(const std::string& url) {
+  const std::string& target_url = resolve_remapped_url(url);
+  const std::string transport = get_transport_from_resolved_url(target_url);
+
+  if (transport != "dds" && transport != "ddsc" && transport != "ddsr" && transport != "zenoh") {
+    return {};
+  }
+
+  const size_t hash_pos = target_url.find('#');
+  const std::string_view base =
+      hash_pos == std::string::npos ? std::string_view(target_url) : std::string_view(target_url.data(), hash_pos);
+  const size_t query_pos = base.find('?');
+
+  if (query_pos == std::string_view::npos) {
+    return {};
+  }
+
+  const std::string_view query = base.substr(query_pos + 1);
+  std::string_view last_qos;
+  size_t start = 0;
+
+  while (start < query.size()) {
+    const size_t amp = query.find('&', start);
+    const std::string_view token =
+        amp == std::string_view::npos ? query.substr(start) : query.substr(start, amp - start);
+
+    if (token == "qos") {
+      last_qos = std::string_view();
+    } else if (Helpers::has_startwith(token, "qos=")) {
+      last_qos = token.substr(4U);
+    }
+
+    if (amp == std::string_view::npos) {
+      break;
+    }
+
+    start = amp + 1;
+  }
+
+  return std::string(last_qos);
+}
+
+std::string apply_qos_profile_to_url(const std::string& url, const std::string& qos_profile) {
+  const std::string& target_url = resolve_remapped_url(url);
+
+  if (qos_profile.empty()) {
+    return target_url;
+  }
+
+  const std::string transport = get_transport_from_resolved_url(target_url);
+
+  if (transport != "dds" && transport != "ddsc" && transport != "ddsr" && transport != "zenoh") {
+    return target_url;
+  }
+
+  const bool is_default_profile = qos_profile == "default";
+  const size_t hash_pos = target_url.find('#');
+  const std::string_view base =
+      hash_pos == std::string::npos ? std::string_view(target_url) : std::string_view(target_url.data(), hash_pos);
+  const std::string_view fragment = hash_pos == std::string::npos
+                                        ? std::string_view()
+                                        : std::string_view(target_url.data() + hash_pos, target_url.size() - hash_pos);
+  const size_t query_pos = base.find('?');
+
+  if (query_pos == std::string_view::npos) {
+    if (is_default_profile) {
+      return target_url;
+    }
+
+    std::string result;
+    result.reserve(target_url.size() + qos_profile.size() + 6);
+    result.append(base);
+    result.append("?qos=");
+    result.append(qos_profile);
+    result.append(fragment);
+    return result;
+  }
+
+  std::string result;
+  result.reserve(target_url.size() + qos_profile.size() + 6);
+  result.append(base.substr(0, query_pos));
+
+  const std::string_view query = base.substr(query_pos + 1);
+  bool has_param = false;
+  size_t start = 0;
+
+  while (start < query.size()) {
+    const size_t amp = query.find('&', start);
+    const std::string_view token =
+        amp == std::string_view::npos ? query.substr(start) : query.substr(start, amp - start);
+
+    if (!token.empty() && token != "qos" && !Helpers::has_startwith(token, "qos=")) {
+      result.push_back(has_param ? '&' : '?');
+      result.append(token);
+      has_param = true;
+    }
+
+    if (amp == std::string_view::npos) {
+      break;
+    }
+
+    start = amp + 1;
+  }
+
+  if (!is_default_profile) {
+    result.push_back(has_param ? '&' : '?');
+    result.append("qos=");
+    result.append(qos_profile);
+  }
+
+  result.append(fragment);
+  return result;
 }
 
 std::string make_runtime_url(const Bench::Scenario& scenario, size_t wire_size) {
-  if (get_transport_from_url(scenario.url) != "shm2" || wire_size == 0 || scenario.url.find('#') != std::string::npos) {
-    return scenario.url;
+  std::string url = apply_qos_profile_to_url(scenario.url, scenario.qos_profile);
+
+  if (get_transport_from_resolved_url(url) != "shm2" || wire_size == 0 || url.find('#') != std::string::npos) {
+    return url;
   }
 
-  return scenario.url + "#" + std::to_string(wire_size);
+  return url + "#" + std::to_string(wire_size);
 }
 
 bool parse_property_entry(const std::string& entry, std::string& key, std::string& value) {
@@ -1050,60 +1255,29 @@ bool parse_property_entry(const std::string& entry, std::string& key, std::strin
   return !key.empty();
 }
 
-std::vector<std::string> qos_to_property_entries(const Qos& qos) {
-  std::vector<std::string> properties;
-  properties.reserve(18);
-  properties.emplace_back("qos.reliability.kind=" + std::to_string(qos.reliability.kind));
-  properties.emplace_back("qos.reliability.block_time=" + std::to_string(qos.reliability.block_time));
-  properties.emplace_back("qos.reliability.heartbeat_time=" + std::to_string(qos.reliability.heartbeat_time));
-  properties.emplace_back("qos.history.kind=" + std::to_string(qos.history.kind));
-  properties.emplace_back("qos.history.depth=" + std::to_string(qos.history.depth));
-  properties.emplace_back("qos.durability.kind=" + std::to_string(qos.durability.kind));
-  properties.emplace_back("qos.publish_mode.kind=" + std::to_string(qos.publish_mode.kind));
-  properties.emplace_back("qos.liveliness.kind=" + std::to_string(qos.liveliness.kind));
-  properties.emplace_back("qos.liveliness.duration=" + std::to_string(qos.liveliness.duration));
-  properties.emplace_back("qos.destination_order.kind=" + std::to_string(qos.destination_order.kind));
-  properties.emplace_back("qos.ownership.kind=" + std::to_string(qos.ownership.kind));
-  properties.emplace_back("qos.deadline.period=" + std::to_string(qos.deadline.period));
-  properties.emplace_back("qos.lifespan.duration=" + std::to_string(qos.lifespan.duration));
-  properties.emplace_back("qos.latency_budget.duration=" + std::to_string(qos.latency_budget.duration));
-  properties.emplace_back("qos.resource_limits.max_samples=" + std::to_string(qos.resource_limits.max_samples));
-  properties.emplace_back("qos.resource_limits.max_instances=" + std::to_string(qos.resource_limits.max_instances));
-  properties.emplace_back("qos.resource_limits.max_samples_per_instance=" +
-                          std::to_string(qos.resource_limits.max_samples_per_instance));
-  properties.emplace_back("qos.additions.priority=" + std::to_string(qos.additions.priority));
-  properties.emplace_back(std::string("qos.additions.is_express=") + (qos.additions.is_express ? "true" : "false"));
-  return properties;
-}
-
-bool append_profile_properties(const std::string& qos_profile, std::vector<std::string>& properties,
-                               std::string& error) {
+bool validate_qos_profile(const std::string& qos_profile, std::string& error) {
   if (qos_profile.empty() || qos_profile == "default") {
     return true;
   }
 
   const auto& qos_map = QosProfile::get_available_qos_map();
-  auto iter = qos_map.find(qos_profile);
 
-  if (iter == qos_map.end()) {
+  if (qos_map.find(qos_profile) == qos_map.end()) {
     error = "unknown qos profile: " + qos_profile;
     return false;
   }
 
-  auto profile_properties = qos_to_property_entries(iter->second);
-  properties.insert(properties.end(), profile_properties.begin(), profile_properties.end());
   return true;
 }
 
 template <typename NodeT>
 bool init_node_with_properties(NodeT& node, const std::string& qos_profile, const std::vector<std::string>& properties,
                                const std::vector<std::string>& side_properties, std::string& error) {
-  std::vector<std::string> merged_properties = properties;
-
-  if (!append_profile_properties(qos_profile, merged_properties, error)) {
+  if (!validate_qos_profile(qos_profile, error)) {
     return false;
   }
 
+  std::vector<std::string> merged_properties = properties;
   merged_properties.insert(merged_properties.end(), side_properties.begin(), side_properties.end());
 
   for (const auto& entry : merged_properties) {
@@ -1169,6 +1343,30 @@ struct LatencyStats final {
   double stddev{0.0};
 };
 
+struct SendBlockStats final {
+  void add(double value) {
+    ++count;
+    total_us += value;
+    max_us = std::max(max_us, value);
+
+    if (samples.size() < kMaxSendBlockSamples) {
+      samples.emplace_back(value);
+    } else {
+      const auto index = std::uniform_int_distribution<uint64_t>(0, count - 1)(random);
+
+      if (index < samples.size()) {
+        samples[static_cast<size_t>(index)] = value;
+      }
+    }
+  }
+
+  uint64_t count{0};
+  double total_us{0.0};
+  double max_us{0.0};
+  std::vector<double> samples;
+  std::mt19937_64 random{steady_time_ns()};
+};
+
 double get_percentile(const std::vector<double>& values, double percentile) {
   if (values.empty()) {
     return 0.0;
@@ -1184,6 +1382,13 @@ double get_percentile(const std::vector<double>& values, double percentile) {
 
   double ratio = pos - static_cast<double>(lower);
   return values.at(lower) + (values.at(upper) - values.at(lower)) * ratio;
+}
+
+void set_send_block_percentiles(Bench::ScenarioResult& result, std::vector<double>& samples) {
+  std::sort(samples.begin(), samples.end());
+  result.p50_send_block_us = get_percentile(samples, 50.0);
+  result.p95_send_block_us = get_percentile(samples, 95.0);
+  result.p99_send_block_us = get_percentile(samples, 99.0);
 }
 
 LatencyStats calculate_latency_stats(std::vector<double> values) {
@@ -1257,7 +1462,7 @@ struct BenchCodec<Bytes> final {
     return true;
   }
 
-  static size_t wire_size(size_t payload_size) { return make(payload_size, 1, 0, steady_time_ns()).size(); }
+  static size_t wire_size(size_t payload_size) { return normalized_payload_size(payload_size); }
 };
 
 template <>
@@ -1295,7 +1500,7 @@ struct BenchCodec<std::string> final {
     return true;
   }
 
-  static size_t wire_size(size_t payload_size) { return make(payload_size, 1, 0, steady_time_ns()).size(); }
+  static size_t wire_size(size_t payload_size) { return normalized_payload_size(payload_size); }
 };
 
 template <>
@@ -1303,6 +1508,7 @@ struct BenchCodec<zerocopy::RawData> final {
   static zerocopy::RawData create_template(size_t payload_size) {
     zerocopy::RawData message;
     size_t total_size = normalized_payload_size(payload_size);
+
     if VUNLIKELY (!message.create(total_size)) {
       throw std::bad_alloc();
     }
@@ -1548,24 +1754,6 @@ class ResourceSampler final {
   uint64_t start_wall_ns_{0};
   uint64_t start_cpu_us_{0};
 };
-
-bool ensure_parent_dir(const std::string& file_path, std::string& error) {
-  auto parent = std::filesystem::path(file_path).parent_path();
-
-  if (parent.empty()) {
-    return true;
-  }
-
-  std::error_code ec;
-  std::filesystem::create_directories(parent, ec);
-
-  if (ec) {
-    error = ec.message();
-    return false;
-  }
-
-  return true;
-}
 
 void scenario_to_json(json& obj, const Bench::Scenario& scenario) {
   obj["suite"] = Bench::suite_to_string(scenario.suite);
@@ -1918,7 +2106,7 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
   std::atomic<uint64_t> measured_bytes{0};
   std::atomic_bool start_flag{false};
   std::atomic_bool publisher_thread_failed{false};
-  std::vector<std::vector<double>> publisher_send_block_us(static_cast<size_t>(scenario.publishers));
+  std::vector<SendBlockStats> publisher_send_block(static_cast<size_t>(scenario.publishers));
   std::vector<std::thread> publisher_threads;
   publisher_threads.reserve(static_cast<size_t>(scenario.publishers));
   uint64_t publish_begin_ns = 0;
@@ -1957,6 +2145,7 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
         }
 
         uint64_t next_time_ns = publish_begin_ns;
+        auto& send_block = publisher_send_block.at(static_cast<size_t>(index));
 
         while (!Bench::stop_requested() && ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano) < publish_end_ns) {
           const uint64_t now_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
@@ -1975,23 +2164,25 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
               break;
             }
 
-            MsgT message = message_template;
-            BenchCodec<MsgT>::stamp(message, scenario.payload_size, seq++, static_cast<uint32_t>(index), send_ns);
+            BenchCodec<MsgT>::stamp(message_template, scenario.payload_size, seq++, static_cast<uint32_t>(index),
+                                    send_ns);
 
-            const uint64_t before_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-            const bool published = publishers.at(static_cast<size_t>(index))->publish(message);
-            const uint64_t after_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
             const bool in_measure_window = send_ns >= publish_measure_begin_ns.load(std::memory_order_relaxed) &&
                                            send_ns <= publish_measure_end_ns.load(std::memory_order_relaxed);
+            bool published = false;
+
+            if (in_measure_window) {
+              const uint64_t before_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+              published = publishers.at(static_cast<size_t>(index))->publish(message_template);
+              const uint64_t after_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+              send_block.add(static_cast<double>(after_publish_ns - before_publish_ns) / 1000.0);
+            } else {
+              published = publishers.at(static_cast<size_t>(index))->publish(message_template);
+            }
 
             if (published && in_measure_window) {
               measured_sent.fetch_add(1, std::memory_order_relaxed);
               measured_bytes.fetch_add(static_cast<uint64_t>(collector.wire_size), std::memory_order_relaxed);
-            }
-
-            if (in_measure_window) {
-              publisher_send_block_us.at(static_cast<size_t>(index))
-                  .push_back(static_cast<double>(after_publish_ns - before_publish_ns) / 1000.0);
             }
           }
 
@@ -2012,9 +2203,9 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
 
   publish_begin_ns = steady_time_ns();
   baseline_time_ns = publish_begin_ns + static_cast<uint64_t>(scenario.warmup_ms) * 1000000ULL;
-  publish_end_ns = baseline_time_ns + static_cast<uint64_t>(scenario.duration_ms) * 1000000ULL;
   const uint64_t measure_end_ns =
       baseline_time_ns + static_cast<uint64_t>(std::max(scenario.duration_ms, 1)) * 1000000ULL;
+  publish_end_ns = measure_end_ns;
   collector.measure_begin_ns.store(baseline_time_ns, std::memory_order_relaxed);
   collector.measure_end_ns.store(measure_end_ns, std::memory_order_relaxed);
   publish_measure_begin_ns.store(baseline_time_ns, std::memory_order_relaxed);
@@ -2071,8 +2262,11 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
     return false;
   }
 
-  if (auto first_ns = collector.first_receive_ns.load(std::memory_order_relaxed); first_ns != 0) {
-    result.first_message_ms = static_cast<double>(first_ns - collector.start_ns) / 1000000.0;
+  auto first_ns = collector.first_receive_ns.load(std::memory_order_relaxed);
+
+  if (first_ns != 0) {
+    result.first_message_ms =
+        first_ns >= collector.start_ns ? static_cast<double>(first_ns - collector.start_ns) / 1000000.0 : 0.0;
   }
 
   double duration_sec = static_cast<double>(std::max(scenario.duration_ms, 1)) / 1000.0;
@@ -2100,23 +2294,23 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
 
   {
     std::vector<double> all_send_block_us;
-    size_t total_count = 0;
-    for (const auto& v : publisher_send_block_us) {
-      total_count += v.size();
+    size_t retained_count = 0;
+    double total_us = 0.0;
+    for (const auto& worker : publisher_send_block) {
+      retained_count += worker.samples.size();
+      result.send_block_samples += worker.count;
+      total_us += worker.total_us;
+      result.max_send_block_us = std::max(result.max_send_block_us, worker.max_us);
     }
 
-    all_send_block_us.reserve(total_count);
-    for (auto& v : publisher_send_block_us) {
-      all_send_block_us.insert(all_send_block_us.end(), v.begin(), v.end());
+    all_send_block_us.reserve(retained_count);
+    for (const auto& worker : publisher_send_block) {
+      all_send_block_us.insert(all_send_block_us.end(), worker.samples.begin(), worker.samples.end());
     }
 
-    auto sb_stats = calculate_latency_stats(all_send_block_us);
-    result.avg_send_block_us = sb_stats.avg;
-    result.p50_send_block_us = sb_stats.p50;
-    result.p95_send_block_us = sb_stats.p95;
-    result.p99_send_block_us = sb_stats.p99;
-    result.max_send_block_us = sb_stats.max;
-    result.send_block_samples = static_cast<uint64_t>(all_send_block_us.size());
+    set_send_block_percentiles(result, all_send_block_us);
+    result.avg_send_block_us =
+        result.send_block_samples ? total_us / static_cast<double>(result.send_block_samples) : 0.0;
   }
 
   result.success = true;
@@ -2127,7 +2321,7 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
 template <typename MsgT>
 bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioResult& result,
                          std::vector<double>& send_block_samples_out, std::string& error) {
-  Publisher<MsgT> publisher(options.url, InitType::kWithoutInit);
+  Publisher<MsgT> publisher(apply_qos_profile_to_url(options.url, options.qos_profile), InitType::kWithoutInit);
 
   if (!init_node_with_properties(publisher, options.qos_profile, options.properties, options.pub_properties, error)) {
     return false;
@@ -2168,11 +2362,10 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
 
   const uint64_t publish_begin_ns =
       options.wait_start ? shared_start_ns : ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-  const uint64_t publish_end_ns =
-      publish_begin_ns + (static_cast<uint64_t>(options.warmup_ms) + options.duration_ms) * 1000000ULL;
   const uint64_t measure_begin_ns = publish_begin_ns + static_cast<uint64_t>(options.warmup_ms) * 1000000ULL;
   const uint64_t measure_end_ns =
       measure_begin_ns + static_cast<uint64_t>(std::max(options.duration_ms, 1)) * 1000000ULL;
+  const uint64_t publish_end_ns = measure_end_ns;
   const bool idle_worker = (options.rate_pattern == Bench::kFixedRatePattern && options.rate_hz <= 0) ||
                            (options.rate_pattern == Bench::kBurstRatePattern && options.burst_messages <= 0);
 
@@ -2187,7 +2380,7 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
 
   uint64_t next_time_ns = publish_begin_ns;
   uint64_t seq = 1;
-  std::vector<double> send_block_us;
+  SendBlockStats send_block;
 
   if (idle_worker && !sampler_started) {
     if (!sleep_until_or_stop(measure_begin_ns, error)) {
@@ -2224,22 +2417,24 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
         break;
       }
 
-      MsgT message = message_template;
-      BenchCodec<MsgT>::stamp(message, options.payload_size, seq, static_cast<uint32_t>(options.publisher_index),
-                              send_ns);
+      BenchCodec<MsgT>::stamp(message_template, options.payload_size, seq,
+                              static_cast<uint32_t>(options.publisher_index), send_ns);
 
-      const uint64_t before_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-      const bool published = publisher.publish(message);
-      const uint64_t after_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
       const bool in_measure_window = send_ns >= measure_begin_ns && send_ns <= measure_end_ns;
+      bool published = false;
+
+      if (in_measure_window) {
+        const uint64_t before_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+        published = publisher.publish(message_template);
+        const uint64_t after_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+        send_block.add(static_cast<double>(after_publish_ns - before_publish_ns) / 1000.0);
+      } else {
+        published = publisher.publish(message_template);
+      }
 
       if (published && in_measure_window) {
         ++measured_sent;
         measured_bytes += result.wire_size;
-      }
-
-      if (in_measure_window) {
-        send_block_us.push_back(static_cast<double>(after_publish_ns - before_publish_ns) / 1000.0);
       }
 
       ++seq;
@@ -2269,14 +2464,11 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   result.send_mb_per_sec = static_cast<double>(measured_bytes) / (1024.0 * 1024.0) / duration_sec;
 
   {
-    auto sb_stats = calculate_latency_stats(send_block_us);
-    result.avg_send_block_us = sb_stats.avg;
-    result.p50_send_block_us = sb_stats.p50;
-    result.p95_send_block_us = sb_stats.p95;
-    result.p99_send_block_us = sb_stats.p99;
-    result.max_send_block_us = sb_stats.max;
-    result.send_block_samples = static_cast<uint64_t>(send_block_us.size());
-    send_block_samples_out = std::move(send_block_us);
+    set_send_block_percentiles(result, send_block.samples);
+    result.avg_send_block_us = send_block.count ? send_block.total_us / static_cast<double>(send_block.count) : 0.0;
+    result.max_send_block_us = send_block.max_us;
+    result.send_block_samples = send_block.count;
+    send_block_samples_out = std::move(send_block.samples);
   }
 
   result.success = true;
@@ -2293,7 +2485,7 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   collector.wire_size = BenchCodec<MsgT>::wire_size(options.payload_size);
   collector.enable_latency = options.enable_latency;
 
-  Subscriber<MsgT> subscriber(options.url, InitType::kWithoutInit);
+  Subscriber<MsgT> subscriber(apply_qos_profile_to_url(options.url, options.qos_profile), InitType::kWithoutInit);
 
   if (!init_node_with_properties(subscriber, options.qos_profile, options.properties, options.sub_properties, error)) {
     return false;
@@ -2340,10 +2532,8 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   ElapsedTimer sub_cpu(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kMicro);
   sub_cpu.start();
 
-  if (options.wait_start) {
-    if (!sleep_until_or_stop(subscribe_begin_ns, error)) {
-      return false;
-    }
+  if (options.wait_start && !sleep_until_or_stop(subscribe_begin_ns, error)) {
+    return false;
   }
 
   if (options.warmup_ms <= 0) {
@@ -2377,8 +2567,11 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   result.received = collector.measured_received.load(std::memory_order_relaxed);
   result.sub_cpu_ms = static_cast<double>(sub_cpu.get()) / 1000.0;
 
-  if (auto first_ns = collector.first_receive_ns.load(std::memory_order_relaxed); first_ns != 0) {
-    result.first_message_ms = static_cast<double>(first_ns - collector.start_ns) / 1000000.0;
+  auto first_ns = collector.first_receive_ns.load(std::memory_order_relaxed);
+
+  if (first_ns != 0) {
+    result.first_message_ms =
+        first_ns >= collector.start_ns ? static_cast<double>(first_ns - collector.start_ns) / 1000000.0 : 0.0;
   }
 
   double duration_sec = static_cast<double>(std::max(options.duration_ms, 1)) / 1000.0;
@@ -2409,7 +2602,7 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
 bool save_worker_result(const Bench::ScenarioResult& result, const std::vector<double>& latency_samples,
                         const std::vector<double>& send_block_samples, const std::string& file_path,
                         std::string& error) {
-  if (!ensure_parent_dir(file_path, error)) {
+  if (!report::ensure_parent_dir(file_path, error)) {
     return false;
   }
 
@@ -2431,7 +2624,7 @@ bool save_worker_result(const Bench::ScenarioResult& result, const std::vector<d
     obj["send_block_samples_us"] = send_block_samples;
   }
 
-  stream << obj.dump(2);
+  stream << obj.dump(-1, ' ', false, json::error_handler_t::replace);
   stream.close();
 
   if (!stream.good()) {
@@ -3072,6 +3265,7 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
     result.error += worker_error;
   };
 
+  double total_send_block_us = 0.0;
   for (const auto& worker : pub_results) {
     result.wire_size = result.wire_size == 0 ? worker.wire_size : result.wire_size;
     result.sent += worker.sent;
@@ -3079,6 +3273,9 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
     result.send_msgs_per_sec += worker.send_msgs_per_sec;
     result.send_mb_per_sec += worker.send_mb_per_sec;
     result.pub_cpu_ms += worker.pub_cpu_ms;
+    result.send_block_samples += worker.send_block_samples;
+    total_send_block_us += worker.avg_send_block_us * static_cast<double>(worker.send_block_samples);
+    result.max_send_block_us = std::max(result.max_send_block_us, worker.max_send_block_us);
     result.cpu_usage += worker.cpu_usage;
     result.memory_usage += worker.memory_usage;
     result.success = result.success && worker.success;
@@ -3140,14 +3337,9 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
   }
 
   if (!all_send_block_samples.empty()) {
-    const size_t sample_count = all_send_block_samples.size();
-    auto stats = calculate_latency_stats(std::move(all_send_block_samples));
-    result.avg_send_block_us = stats.avg;
-    result.p50_send_block_us = stats.p50;
-    result.p95_send_block_us = stats.p95;
-    result.p99_send_block_us = stats.p99;
-    result.max_send_block_us = stats.max;
-    result.send_block_samples = static_cast<uint64_t>(sample_count);
+    set_send_block_percentiles(result, all_send_block_samples);
+    result.avg_send_block_us =
+        result.send_block_samples ? total_send_block_us / static_cast<double>(result.send_block_samples) : 0.0;
   }
 
   cleanup();
@@ -3313,7 +3505,7 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
     scenario.mode = mode;
     scenario.payload = payload;
     scenario.url = url;
-    scenario.qos_profile = qos_profile;
+    scenario.qos_profile = qos_profile.empty() ? extract_qos_profile_from_url(url) : qos_profile;
     scenario.properties = options.properties;
     scenario.pub_properties = options.pub_properties;
     scenario.sub_properties = options.sub_properties;
@@ -3560,7 +3752,7 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
   }
 
   for (auto& scenario : scenarios) {
-    if (scenario.payload_size == 0) {
+    if (scenario.suite == Bench::kSerializationSuite || scenario.payload_size == 0 || options.drain_explicit) {
       continue;
     }
 
@@ -3856,7 +4048,10 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
     std::string rule;
     rule.reserve(static_cast<size_t>(rule_width) * 3);
 
-    for (int i = 0; i < rule_width; ++i) rule.append("\xE2\x94\x80");
+    for (int i = 0; i < rule_width; ++i) {
+      rule.append("\xE2\x94\x80");
+    }
+
     print_run_line(rule, color ? kRunStyleRule : nullptr);
   }
 
@@ -3921,11 +4116,10 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
 
     if (index < runnable_scenarios.size()) {
       std::string cooldown_error;
-      if (!sleep_for_or_stop(std::chrono::milliseconds(200), cooldown_error)) {
-        if (!cooldown_error.empty()) {
-          error = std::move(cooldown_error);
-          return false;
-        }
+
+      if (!sleep_for_or_stop(std::chrono::milliseconds(200), cooldown_error) && !cooldown_error.empty()) {
+        error = std::move(cooldown_error);
+        return false;
       }
     }
   }
@@ -3934,7 +4128,7 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
 }
 
 bool Bench::save_json(const Result& result, const std::string& file_path, std::string& error) {
-  if (!ensure_parent_dir(file_path, error)) {
+  if (!report::ensure_parent_dir(file_path, error)) {
     return false;
   }
 
@@ -3956,40 +4150,7 @@ bool Bench::save_json(const Result& result, const std::string& file_path, std::s
     root["scenarios"].push_back(std::move(item));
   }
 
-  const std::filesystem::path target_path(file_path);
-  std::filesystem::path tmp_path = target_path;
-  tmp_path += ".tmp";
-
-  {
-    std::ofstream stream(tmp_path, std::ios::out | std::ios::trunc | std::ios::binary);
-
-    if (!stream.is_open()) {
-      error = "open json file failed: " + tmp_path.string();
-      return false;
-    }
-
-    stream << root.dump(2);
-    stream.flush();
-
-    if (!stream.good()) {
-      std::error_code ec;
-      std::filesystem::remove(tmp_path, ec);
-      error = "write json file failed";
-      return false;
-    }
-  }
-
-  std::error_code ec;
-  std::filesystem::rename(tmp_path, target_path, ec);
-
-  if (ec) {
-    std::error_code remove_ec;
-    std::filesystem::remove(tmp_path, remove_ec);
-    error = "rename json file failed: " + ec.message();
-    return false;
-  }
-
-  return true;
+  return report::write_text_file_atomic(file_path, root.dump(2, ' ', false, json::error_handler_t::replace), error);
 }
 
 bool Bench::load_json(const std::string& file_path, Result& result, std::string& error) {

@@ -477,10 +477,8 @@ std::wstring string_to_wstring(const std::string& input) noexcept {
 
   return dest;
 #else
-  std::wstring dest;
-
-  dest.reserve(input.size());
-
+  std::wstring dest(input.size(), L'\0');
+  size_t written = 0;
   size_t index = 0;
 
   while (index < input.size()) {
@@ -491,10 +489,11 @@ std::wstring string_to_wstring(const std::string& input) noexcept {
       return std::wstring();
     }
 
-    dest.push_back(static_cast<wchar_t>(code_point));
+    dest[written++] = static_cast<wchar_t>(code_point);
     index += consumed;
   }
 
+  dest.erase(written);
   return dest;
 #endif
 }
@@ -825,7 +824,6 @@ std::string format_milliseconds(int64_t milliseconds, bool show_millis) noexcept
 
     std::snprintf(buffer, sizeof(buffer), "%02lld:%02lld:%02lld:%03lld", static_cast<long long>(hours),
                   static_cast<long long>(minutes), static_cast<long long>(seconds), static_cast<long long>(millis));
-
   } else {
     std::snprintf(buffer, sizeof(buffer), "%02lld:%02lld:%02lld", static_cast<long long>(hours),
                   static_cast<long long>(minutes), static_cast<long long>(seconds));

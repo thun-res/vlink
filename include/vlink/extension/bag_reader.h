@@ -244,7 +244,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   /**
    * @brief Callback fired when the current play session ends.
    *
-   * @param is_interrupted True if termination was caused by @c stop(); false on natural end.
+   * @param is_interrupted True if playback was interrupted by @c stop() or @c quit(); false on natural end.
    */
   using FinishCallback = MoveFunction<void(bool is_interrupted)>;
 
@@ -298,7 +298,8 @@ class VLINK_EXPORT BagReader : public MessageLoop {
    * @details
    * Convenience wrapper equivalent to @c bind_bag_interface(nullptr): flushes the bound plugin,
    * clears its callback together with the plugin-derived URL remap / exclusion state, and drops the
-   * binding.  Safe to call when no plugin is bound (in which case it is a no-op).
+   * binding.  If the plugin's flush throws, its binding and URL rules are retained unless another
+   * bind superseded it.  Safe to call when no plugin is bound (in which case it is a no-op).
    */
   virtual void clear_bag_interface();
 
@@ -335,7 +336,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
    *
    * @details
    * The cursor is an alternative to the timed @c play() / @c register_output_callback() path: it
-   * walks every stored frame in recorded order and hands them back one at a time through
+   * walks every stored frame in backend read order and hands them back one at a time through
    * @c read_next() / @c operator>>, with no inter-frame delay, no loop thread and independent of any
    * @c async_run() / @c play() session (a dedicated backend statement / iterator is used).  Only
    * @c Config::filter_urls and the @c Config::begin_time / @c Config::end_time window are honoured;
@@ -360,20 +361,20 @@ class VLINK_EXPORT BagReader : public MessageLoop {
    *
    * @details
    * Convenience overload equivalent to @c open_cursor() with a default @c Config: every stored
-   * frame is visited in recorded order.
+   * frame is visited in the backend read order described by @c open_cursor(const Config&).
    *
    * @return @c true when the cursor is positioned and ready, @c false on open failure (sets @c fail()).
    */
   bool open_cursor();
 
   /**
-   * @brief Reads the next frame in recorded order into @p out.
+   * @brief Reads the next frame in backend read order into @p out.
    *
    * @details
    * Lazily calls @c open_cursor() with a default @c Config on first use.  On success @p out is fully
    * populated (the same URL remap and @c ser_type / @c schema_type fill applied to playback frames);
-   * @c out.data is a shallow view that stays valid only until the next @c read_next() / @c operator>>
-   * call -- copy it if it must outlive that.
+   * @c out.data is a read-only shallow view that stays valid only until the next @c read_next() /
+   * @c operator>> call -- call @c deep_copy_self() before mutating or retaining it.
    *
    * @param out Receives the next frame.
    * @return @c true when a frame was read; @c false at end of bag (sets @c eof()) or on error (sets
@@ -395,7 +396,11 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   [[nodiscard]] bool eof() const noexcept;
 
   /**
-   * @brief Returns whether the last cursor operation failed (open or backend read error).
+   * @brief Returns whether the last cursor or playback operation failed (open or backend read error).
+   *
+   * @details
+   * Playback failure is reset at the beginning of the next @c play() session; cursor failure is
+   * reset at the beginning of the next @c open_cursor() call (which also clears playback failure).
    */
   [[nodiscard]] bool fail() const noexcept;
 
@@ -571,6 +576,9 @@ class VLINK_EXPORT BagReader : public MessageLoop {
 
   void flush_plugin();
 
+  void bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface, const std::vector<Info::UrlMeta>& raw_url_metas,
+                   std::vector<Info::UrlMeta>* url_metas);
+
   void process_url_metas(std::vector<Info::UrlMeta>& url_metas);
 
   void rebuild_url_meta_lookup(const std::vector<Info::UrlMeta>& url_metas);
@@ -588,6 +596,10 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   static ActionType convert_action(std::string_view str);
 
   void detach_plugin();
+
+  void set_read_fail(bool failed) noexcept;
+
+  [[nodiscard]] bool read_failed() const noexcept;
 
  private:
   struct Impl;

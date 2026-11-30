@@ -378,6 +378,15 @@ class AbstractObject : public AbstractNode {
   bool invoke_callback(NodeImpl* owner, const Function<void()>& callback);
 
  protected:
+  struct LoopRoute final {
+    MessageLoop* loop{nullptr};
+    NodeImpl::LoopGatePtr gate;
+
+    bool operator==(const MessageLoop* target) const noexcept { return loop == target; }
+  };
+
+  bool post_to_subscriber_loop(const LoopRoute& route, MoveFunction<void()>&& task);
+
   AbstractObject();
 
   ~AbstractObject() override;
@@ -415,11 +424,16 @@ class AbstractObject : public AbstractNode {
 
   void erase_impl_callbacks(NodeImpl* impl);
 
+ protected:
+  [[nodiscard]] std::recursive_mutex& object_mutex() const noexcept { return mtx_; }
+
+ private:
   void apply_deferred_removals();
 
   bool has_called_{false};
   bool ignore_called_{false};
   size_t traverse_depth_{0};
+  size_t callback_traverse_depth_{0};
   ImplList impl_list_;
   std::vector<NodeImpl*> deferred_remove_list_;
   mutable std::recursive_mutex mtx_;
@@ -728,6 +742,44 @@ inline bool AbstractObject<FilterT>::invoke_callback(NodeImpl* owner, const Func
 }
 
 template <typename FilterT>
+inline bool AbstractObject<FilterT>::post_to_subscriber_loop(const LoopRoute& route, MoveFunction<void()>&& task) {
+  const int post_status = NodeImpl::post_to_loop_gate_status(route.gate, route.loop, std::move(task));
+
+  if VLIKELY (post_status > 0) {
+    return true;
+  }
+
+  if (post_status < 0) {
+    return false;
+  }
+
+  std::vector<NodeImpl::LoopGatePtr> gates;
+  traverse_msg_callback([&](NodeImpl* impl, const auto&) {
+    if (impl->get_message_loop() == route.loop) {
+      auto gate = impl->get_loop_gate();
+
+      if (gate != route.gate) {
+        gates.emplace_back(std::move(gate));
+      }
+    }
+  });
+
+  for (const auto& gate : gates) {
+    const int fallback_status = NodeImpl::post_to_loop_gate_status(gate, route.loop, std::move(task));
+
+    if (fallback_status > 0) {
+      return true;
+    }
+
+    if (fallback_status < 0) {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+template <typename FilterT>
 inline AbstractObject<FilterT>::AbstractObject() = default;
 
 template <typename FilterT>
@@ -776,6 +828,24 @@ template <typename FilterT>
 template <typename CallbackMapT, typename CallbackT>
 inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMapT& map, const CallbackT& callback) {
   std::lock_guard lock(mtx_);
+
+  struct CallStateGuard final {
+    AbstractObject& object;
+    bool prev_has_called;
+    bool prev_ignore_called;
+    bool restore;
+
+    ~CallStateGuard() {
+      --object.callback_traverse_depth_;
+
+      if VUNLIKELY (restore) {
+        object.has_called_ = prev_has_called;
+        object.ignore_called_ = prev_ignore_called;
+      }
+    }
+  } state_guard{*this, this->has_called_, this->ignore_called_, this->callback_traverse_depth_ != 0};
+
+  ++this->callback_traverse_depth_;
 
   this->ignore_called_ = false;
   this->has_called_ = false;
@@ -848,64 +918,51 @@ template <typename FilterT>
 template <typename ObjectT>
 inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const FilterT& filter) {
   static_assert(std::is_base_of_v<Object, ObjectT>, "ObjectT must be derived from AbstractObject");
-  std::shared_ptr<ObjectT> obj;
+
   {
-    std::unique_lock lock(mtx_);
-
-    const auto& deleter = [this, filter](ObjectT* obj) {
-      {
-        std::lock_guard lock(mtx_);
-
-        set_.erase(obj);
-
-        auto iter = map_.find(filter);
-
-        if VUNLIKELY (iter != map_.end() && iter->second.expired()) {
-          map_.erase(iter);
-        }
-      }
-
-      delete obj;
-    };
-
+    std::lock_guard lock(mtx_);
     auto iter = map_.find(filter);
 
     if (iter != map_.end()) {
-      obj = std::static_pointer_cast<ObjectT>(iter->second.lock());
+      auto obj = std::static_pointer_cast<ObjectT>(iter->second.lock());
 
       if VLIKELY (obj) {
         return obj;
       }
-
-      map_.erase(iter);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
-
-    {
-      lock.unlock();
-      auto* obj_ptr = new ObjectT(filter);
-      lock.lock();
-
-      auto [it, inserted] = map_.try_emplace(filter, std::weak_ptr<Object>());
-
-      if (!inserted) {
-        obj = std::static_pointer_cast<ObjectT>(it->second.lock());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
-      if (inserted || !obj) {
-        if (!inserted) {
-          map_.erase(it);                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          it = map_.try_emplace(filter, std::weak_ptr<Object>()).first;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        obj = std::shared_ptr<ObjectT>(obj_ptr, deleter);
-        it->second = obj;
-        set_.emplace(obj_ptr);
-      } else {
-        delete obj_ptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-    }
-    return obj;
   }
+
+  auto deleter = [this, filter = filter](ObjectT* obj) {
+    {
+      std::lock_guard lock(mtx_);
+      set_.erase(obj);
+
+      auto iter = map_.find(filter);
+
+      if VUNLIKELY (iter != map_.end() && iter->second.expired()) {
+        map_.erase(iter);
+      }
+    }
+
+    delete obj;
+  };
+
+  Function<void(ObjectT*), sizeof(deleter)> cleanup(std::move(deleter));
+  auto obj = std::shared_ptr<ObjectT>(new ObjectT(filter), std::move(cleanup));
+  std::lock_guard lock(mtx_);
+  auto [iter, inserted] = map_.try_emplace(filter);
+
+  if (!inserted) {
+    auto existing = std::static_pointer_cast<ObjectT>(iter->second.lock());
+
+    if (existing) {
+      return existing;
+    }
+  }
+
+  set_.emplace(obj.get());
+  iter->second = obj;
+  return obj;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
 template <typename FilterT>

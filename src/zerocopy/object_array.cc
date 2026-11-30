@@ -89,19 +89,39 @@ bool ObjectArray::operator<<(const Bytes& bytes) noexcept {
   static constexpr size_t kSerializedOverhead =
       kMagicNumberBeginSize + kVersionSize + sizeof(ObjectArray) + kMagicNumberEndSize;
 
-  if VUNLIKELY (bytes.empty()) {
-    return false;
-  }
-
   if VUNLIKELY (!check_valid(bytes)) {
     return false;
   }
 
-  uint32_t wire_version = 0;
-  std::memcpy(&wire_version, bytes.data() + kMagicNumberBeginSize, kVersionSize);
+  if (is_owner_ && data_ && capacity_ != 0) {
+    const auto current = reinterpret_cast<uintptr_t>(data_);
+    const auto source = reinterpret_cast<uintptr_t>(bytes.data());
 
-  if VUNLIKELY (version_major(wire_version) != version_major(kWireVersion)) {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if VUNLIKELY (source >= current && source - current < capacity_) {
+      return false;
+    }
+  }
+
+  const auto count_offset = reinterpret_cast<const uint8_t*>(&count_) - reinterpret_cast<const uint8_t*>(this);
+  const auto pack_size_offset = reinterpret_cast<const uint8_t*>(&pack_size_) - reinterpret_cast<const uint8_t*>(this);
+  uint32_t wire_count = 0;
+  uint32_t wire_pack_size = 0;
+  std::memcpy(&wire_count, bytes.data() + kMagicNumberBeginSize + kVersionSize + count_offset, sizeof(wire_count));
+  std::memcpy(&wire_pack_size, bytes.data() + kMagicNumberBeginSize + kVersionSize + pack_size_offset,
+              sizeof(wire_pack_size));
+
+  const size_t payload_size = bytes.size() - kSerializedOverhead;
+
+  if VUNLIKELY ((wire_count == 0 && wire_pack_size != 0 && wire_pack_size != sizeof(Object)) ||
+                (wire_count != 0 && (wire_pack_size != sizeof(Object) ||
+                                     static_cast<size_t>(wire_count) > payload_size / sizeof(Object)))) {
+    clear();
+    return false;
+  }
+
+  if VUNLIKELY (static_cast<size_t>(wire_count) * wire_pack_size != payload_size) {
+    clear();
+    return false;
   }
 
   if (is_owner_ && data_ && capacity_ != 0) {
@@ -130,19 +150,6 @@ bool ObjectArray::operator<<(const Bytes& bytes) noexcept {
 
   is_owner_ = false;
 
-  const auto payload_size = bytes.size() - kSerializedOverhead;
-
-  if VUNLIKELY (count_ != 0 &&
-                (pack_size_ != sizeof(Object) || static_cast<size_t>(count_) > payload_size / sizeof(Object))) {
-    clear();
-    return false;
-  }
-
-  if VUNLIKELY (bytes.size() != get_serialized_size()) {
-    clear();
-    return false;
-  }
-
   return true;
 }
 
@@ -150,13 +157,34 @@ bool ObjectArray::operator>>(Bytes& bytes) const noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
   static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kPayloadOffset = kMagicNumberBeginSize + kVersionSize + sizeof(ObjectArray);
 
-  if (bytes.empty() || bytes.size() != get_serialized_size()) {
-    bytes = Bytes::create(get_serialized_size());
+  const size_t payload_size = static_cast<size_t>(count_) * pack_size_;
+  const size_t serialized_size = get_serialized_size();
+
+  if (bytes.size() != serialized_size) {
+    if VUNLIKELY (bytes.is_loaned()) {
+      return false;
+    }
+
+    if (bytes.is_owner() && data_ && payload_size != 0) {
+      const auto current = reinterpret_cast<uintptr_t>(bytes.real_data());
+      const auto source = reinterpret_cast<uintptr_t>(data_);
+
+      if VUNLIKELY (source >= current && source - current < bytes.capacity() + bytes.offset()) {
+        return false;
+      }
+    }
+
+    bytes = Bytes::create(serialized_size);
 
     if VUNLIKELY (bytes.empty()) {
       return false;
     }
+  }
+
+  if (data_ && payload_size != 0 && data_ != bytes.data() + kPayloadOffset) {
+    std::memmove(bytes.data() + kPayloadOffset, data_, payload_size);
   }
 
   std::memcpy(bytes.data(), &kMagicNumberBegin, kMagicNumberBeginSize);
@@ -170,14 +198,7 @@ bool ObjectArray::operator>>(Bytes& bytes) const noexcept {
   const size_t data_pointer_size = sizeof(data_);
   std::memset(bytes.data() + kMagicNumberBeginSize + kVersionSize + data_offset, 0, data_pointer_size);
 
-  if VLIKELY (data_ != nullptr && count_ != 0 && pack_size_ != 0) {
-    std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(ObjectArray), data_,
-                static_cast<size_t>(count_) * pack_size_);
-  }
-
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(ObjectArray) +
-                  (static_cast<size_t>(count_) * pack_size_),
-              &kMagicNumberEnd, kMagicNumberEndSize);
+  std::memcpy(bytes.data() + kPayloadOffset + payload_size, &kMagicNumberEnd, kMagicNumberEndSize);
 
   return true;
 }
@@ -265,7 +286,7 @@ bool ObjectArray::shallow_copy(const ObjectArray& target) noexcept {
 bool ObjectArray::deep_copy(const ObjectArray& target) noexcept {
   const size_t target_size = static_cast<size_t>(target.count_) * target.pack_size_;
 
-  if VLIKELY (data_ && is_owner_ && target.data_ && capacity_ != 0 && capacity_ == target_size) {
+  if (data_ && is_owner_ && target.data_ && capacity_ != 0 && capacity_ >= target_size) {
     const auto current = reinterpret_cast<uintptr_t>(data_);
     const auto source = reinterpret_cast<uintptr_t>(target.data_);
 
@@ -287,7 +308,9 @@ bool ObjectArray::deep_copy(const ObjectArray& target) noexcept {
     reserved_buf4_ = target.reserved_buf4_;
     reserved_buf5_ = target.reserved_buf5_;
 
-    std::memcpy(data_, target.data_, target_size);
+    if (target_size != 0) {
+      std::memcpy(data_, target.data_, target_size);
+    }
 
     return true;
   }
@@ -361,7 +384,12 @@ bool ObjectArray::create(size_t count) noexcept {
     return false;
   }
 
-  if VUNLIKELY (count > std::numeric_limits<size_t>::max() / sizeof(Object)) {
+  static constexpr size_t kMaxCount =
+      (std::numeric_limits<size_t>::max() / sizeof(Object) < std::numeric_limits<uint32_t>::max())
+          ? (std::numeric_limits<size_t>::max() / sizeof(Object))
+          : static_cast<size_t>(std::numeric_limits<uint32_t>::max());
+
+  if VUNLIKELY (count > kMaxCount) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
@@ -511,7 +539,8 @@ uint32_t ObjectArray::count() const noexcept { return count_; }
 uint32_t ObjectArray::pack_size() const noexcept { return pack_size_; }
 
 const ObjectArray::Object* ObjectArray::objects(uint32_t index) const noexcept {
-  if VUNLIKELY (!data_ || pack_size_ != sizeof(Object) || index >= count_) {
+  if VUNLIKELY (!data_ || pack_size_ != sizeof(Object) || index >= count_ ||
+                (reinterpret_cast<uintptr_t>(data_) % alignof(Object)) != 0U) {
     return nullptr;
   }
 

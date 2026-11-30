@@ -30,7 +30,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
                      bool use_blob_encoding, bool native_mode, int times, int interval, bool use_json_format) {
   GOOGLE_PROTOBUF_VERIFY_VERSION;
 
-  const std::string native_ip = native_mode ? vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1") : std::string();
+  const std::string native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   if VUNLIKELY (!has_intra_bind && vlink::Url::is_intra_type(url)) {
     std::cerr << "Cannot pub intra url." << std::endl;
@@ -87,7 +87,9 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
       return;
     }
 
-    if (auto viewer = weak_viewer.lock()) {
+    auto viewer = weak_viewer.lock();
+
+    if (viewer) {
       viewer->quit(true);
     }
   };
@@ -104,6 +106,18 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
 
     VLINK_TERM_OUT << "\033[2K\r";
     VLINK_TERM_OUT.flush();
+
+    if VUNLIKELY (discovery_viewer->is_ready_to_quit() || has_quit.load(std::memory_order_relaxed)) {
+      has_quit = true;
+
+      raw_pub.reset();
+      factory.reset();
+      importer.reset();
+      source_tree.reset();
+      discovery_viewer.reset();
+
+      return 0;
+    }
 
     target_ser = discovery_viewer->get_ser_type(url);
 
@@ -155,9 +169,8 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
 
   const bool is_blob_type = target_schema_type == vlink::SchemaType::kRaw && use_blob_encoding;
   bool is_text_type = !is_blob_type && (target_schema_type == vlink::SchemaType::kRaw || is_text_ser_type(target_ser));
-  const bool is_zerocopy_type = target_schema_type == vlink::SchemaType::kZeroCopy;
 
-  if VUNLIKELY (is_zerocopy_type) {
+  if VUNLIKELY (target_schema_type != vlink::SchemaType::kProtobuf && target_schema_type != vlink::SchemaType::kRaw) {
     std::cerr << "eproto pub only supports protobuf or raw text/json payloads." << std::endl;
     has_quit = true;
     return -1;
@@ -325,9 +338,11 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
       if (prototxt_file.empty()) {
         if VUNLIKELY (!load_proto_for_json_string(prototxt_content, root_msg.get(), &json_error)) {
           std::cerr << "load_proto_for_json_string failed.";
+
           if (!json_error.empty()) {
             std::cerr << " " << json_error;
           }
+
           std::cerr << std::endl;
           has_quit = true;
           return -1;
@@ -335,9 +350,11 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
       } else {
         if VUNLIKELY (!load_proto_for_json_file(prototxt_file, root_msg.get(), &json_error)) {
           std::cerr << "load_proto_for_json_file failed.";
+
           if (!json_error.empty()) {
             std::cerr << " " << json_error;
           }
+
           std::cerr << std::endl;
           has_quit = true;
           return -1;
@@ -360,12 +377,22 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
       }
     }
 
-    raw_data = vlink::Bytes::create(root_msg->ByteSizeLong());
+    const size_t msg_size = root_msg->ByteSizeLong();
 
-    bool ret = root_msg->SerializePartialToArray(raw_data.data(), raw_data.size());
+    if VUNLIKELY (msg_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+      std::cerr << "Protobuf message size exceeds serialization limit." << std::endl;
+      has_quit = true;
+      return -1;
+    }
+
+    raw_data = vlink::Bytes::create(msg_size);
+
+    bool ret = root_msg->SerializePartialToArray(raw_data.data(), static_cast<int>(raw_data.size()));
 
     if VUNLIKELY (!ret) {
-      raw_data.clear();
+      std::cerr << "SerializePartialToArray failed." << std::endl;
+      has_quit = true;
+      return -1;
     }
   }
 

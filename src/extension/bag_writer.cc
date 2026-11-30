@@ -29,7 +29,9 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "./base/helpers.h"
@@ -82,6 +84,8 @@ struct GlobalWriter final {
 
 // BagWriter::Impl
 struct BagWriter::Impl final {
+  void detach_plugin(bool flush);
+
   std::unordered_map<int, std::string> index_to_url_map;
   std::unordered_map<int, std::string> index_to_ser_map;
   std::unordered_map<std::string, int> url_to_index_map;
@@ -90,7 +94,12 @@ struct BagWriter::Impl final {
   int current_ser_index{0};
   mutable std::shared_mutex shared_mtx;
 
+  MoveFunction<int64_t(Frame&&, int64_t)> record_owned;
+  std::atomic_bool has_plugin{false};
   std::shared_ptr<BagPluginInterface> plugin_interface;
+  BagPluginInterface::BindingPtr binding;
+  std::shared_ptr<BagPluginInterface::Gate> gate;
+  bool detaching{false};
   std::unordered_map<std::string, std::string> recorded_url_remap;
   std::unordered_map<std::string, std::vector<std::string>> recorded_urls_by_origin;
   std::unordered_map<std::string, std::string> recorded_url_origin;
@@ -107,6 +116,55 @@ struct BagWriter::Impl final {
 
   std::atomic_bool stream_fail{false};
 };
+
+// BagWriter::BagWriteData
+BagWriter::BagWriteData::BagWriteData() = default;
+
+BagWriter::BagWriteData::BagWriteData(BagWriteData&& other) noexcept
+    : data(std::move(other.data)), counter_(std::exchange(other.counter_, nullptr)), size_(other.size_) {}
+
+BagWriter::BagWriteData::~BagWriteData() {
+  if (counter_) {
+    data.clear();
+    counter_->fetch_sub(size_, std::memory_order_relaxed);
+  }
+}
+
+template <typename BytesT>
+bool BagWriter::BagWriteData::assign(std::atomic<int64_t>& memory_size, int64_t limit, BytesT&& source) {
+  const auto payload_size = source.size();
+  const auto storage_size =
+      std::is_rvalue_reference_v<BytesT&&> ? source.capacity() + source.offset() : source.real_size();
+  auto used = memory_size.load(std::memory_order_relaxed);
+
+  while (used <= limit) {
+    const auto available = static_cast<uint64_t>(limit - used);
+
+    if VUNLIKELY (payload_size > available) {
+      break;
+    }
+
+    const bool compact = storage_size > available;
+    size_ = static_cast<int64_t>(compact ? payload_size : storage_size);
+
+    if (memory_size.compare_exchange_weak(used, used + size_, std::memory_order_relaxed)) {
+      counter_ = &memory_size;
+
+      if (compact) {
+        data = Bytes::deep_copy(source.data(), payload_size);
+      } else {
+        data = std::forward<BytesT>(source);
+      }
+
+      return data.size() == payload_size;
+    }
+  }
+
+  return false;
+}
+
+template bool BagWriter::BagWriteData::assign(std::atomic<int64_t>&, int64_t, const Bytes&);
+template bool BagWriter::BagWriteData::assign(std::atomic<int64_t>&, int64_t, Bytes&&);
 
 // BagWriter
 std::shared_ptr<BagWriter> BagWriter::create(const std::string& path, const Config& config) {
@@ -140,59 +198,52 @@ std::shared_ptr<BagWriter> BagWriter::filter_get(const std::string& path) {
     return nullptr;
   }
 
-  std::lock_guard lock(instance.mtx);
+  std::shared_ptr<BagWriter> target;
+  std::unique_lock lock(instance.mtx);
 
   auto iter = instance.writer_map.find(path);
 
   if (iter != instance.writer_map.end()) {
-    if (auto target = iter->second.lock()) {
-      return target;
+    auto existing = iter->second.lock();
+
+    if (existing) {
+      return existing;
     }
 
     instance.writer_map.erase(iter);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  {
-    std::shared_ptr<BagWriter> target;
+  auto deleter = [path = path](BagWriter* ptr) {
+    {
+      std::lock_guard lock(instance.mtx);
+      auto iter = instance.writer_map.find(path);
 
-    if (is_mcap) {
-      auto* ptr = new VCAPWriter(path);
-
-      target = std::shared_ptr<VCAPWriter>(ptr, [path](VCAPWriter* ptr) {
-        {
-          std::lock_guard lock(instance.mtx);
-          auto iter = instance.writer_map.find(path);
-
-          if (iter != instance.writer_map.end() && iter->second.expired()) {
-            instance.writer_map.erase(iter);
-          }
-        }
-
-        delete ptr;
-      });
-    } else {
-      auto* ptr = new VDBWriter(path);
-
-      target = std::shared_ptr<VDBWriter>(ptr, [path](VDBWriter* ptr) {
-        {
-          std::lock_guard lock(instance.mtx);
-          auto iter = instance.writer_map.find(path);
-
-          if (iter != instance.writer_map.end() && iter->second.expired()) {
-            instance.writer_map.erase(iter);
-          }
-        }
-
-        delete ptr;
-      });
+      if (iter != instance.writer_map.end() && iter->second.expired()) {
+        instance.writer_map.erase(iter);
+      }
     }
 
-    target->async_run();
+    delete ptr;
+  };
 
-    instance.writer_map.emplace(path, target);
+  std::unique_ptr<BagWriter, decltype(deleter)> writer(nullptr, std::move(deleter));
 
-    return target;
+  if (is_mcap) {
+    writer.reset(new VCAPWriter(path));
+  } else {
+    writer.reset(new VDBWriter(path));
   }
+
+  try {
+    target = std::move(writer);
+  } catch (...) {
+    lock.unlock();
+    throw;
+  }
+
+  target->async_run();
+  instance.writer_map.emplace(path, target);
+  return target;
 }
 
 BagWriter* BagWriter::global_get() { return GlobalWriter::get().instance.get(); }
@@ -210,6 +261,12 @@ BagWriter::BagWriter(const std::string& path, const Config& config) : impl_(std:
   Bytes::init_memory_pool();
 }
 
+BagWriter::BagWriter(const std::string& path, const Config& config,
+                     MoveFunction<int64_t(Frame&&, int64_t)>&& record_owned)
+    : BagWriter(path, config) {
+  impl_->record_owned = std::move(record_owned);
+}
+
 BagWriter::~BagWriter() {
 #ifdef _WIN32
   if (Utils::is_terminating()) {
@@ -218,69 +275,124 @@ BagWriter::~BagWriter() {
   }
 #endif
 
-  std::shared_ptr<BagPluginInterface> plugin_interface;
-
-  {
-    std::shared_lock state_lock(impl_->record_state_mtx);
-    plugin_interface = impl_->plugin_interface;
-  }
-
-  if (plugin_interface) {
-    plugin_interface->register_callback({});
-  }
+  impl_->detach_plugin(false);
 }
 
 void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& bag_interface) {
-  std::shared_ptr<BagPluginInterface> old_plugin_interface;
+  std::shared_ptr<BagPluginInterface::Gate> gate;
+  std::unique_lock<std::recursive_mutex> binding_lock;
+  std::shared_ptr<BagPluginInterface> old_plugin;
+  BagPluginInterface::BindingPtr old_binding;
+  uint64_t generation;
 
   {
-    std::shared_lock state_lock(impl_->record_state_mtx);
-    old_plugin_interface = impl_->plugin_interface;
+    std::unique_lock state_lock(impl_->record_state_mtx);
+
+    if (impl_->detaching) {
+      return;
+    }
+
+    if (!impl_->gate) {
+      impl_->gate = std::make_shared<BagPluginInterface::Gate>();
+    }
+
+    gate = impl_->gate;
+    binding_lock = gate->lock_binding();
+    generation = ++gate->generation;
+    old_plugin = impl_->plugin_interface;
+    old_binding = impl_->binding;
   }
 
-  if (old_plugin_interface && old_plugin_interface != bag_interface) {
-    old_plugin_interface->flush();
-    old_plugin_interface->register_callback({});
-  }
+  if (old_plugin && old_plugin != bag_interface) {
+    try {
+      old_plugin->flush_binding(old_binding);
+    } catch (...) {
+      old_plugin->retire_callback(old_binding);
+      std::lock_guard gate_lock(gate->mtx);
 
-  if VLIKELY (bag_interface) {
-    bag_interface->bind_direction(BagPluginInterface::Direction::kWrite);
+      if (!gate->closed && generation == gate->generation) {
+        std::unique_lock state_lock(impl_->record_state_mtx);
 
-    bag_interface->register_callback([this](const Frame& frame) {
-      const bool active = impl_->active_thread_id.load(std::memory_order_acquire) == Utils::get_native_thread_id();
-
-      if VUNLIKELY (frame.url.empty()) {
-        if (active) {
-          impl_->active_record_result = -1;
-        } else {
-          set_fail();
+        if (impl_->gate == gate) {
+          impl_->plugin_interface.reset();
+          impl_->binding.reset();
+          impl_->has_plugin.store(false, std::memory_order_release);
         }
-
-        return;
       }
 
-      if (active && impl_->active_origin_url != frame.url) {
-        learn_recorded_url(impl_->active_origin_url, frame.url);
-      }
+      throw;
+    }
 
-      const int64_t record_result = record(frame, frame.timestamp);
-
-      if VUNLIKELY (active && record_result < 0) {
-        impl_->active_record_result = record_result;
-      } else if VUNLIKELY (record_result < 0) {
-        set_fail();
-      }
-    });
+    old_plugin->retire_callback(old_binding);
   }
 
-  std::unique_lock state_lock(impl_->record_state_mtx);
+  BagPluginInterface::BindingPtr previous;
 
-  impl_->plugin_interface = bag_interface;
+  {
+    std::lock_guard gate_lock(gate->mtx);
+
+    if (gate->closed || generation != gate->generation) {
+      return;
+    }
+
+    std::unique_lock state_lock(impl_->record_state_mtx);
+
+    if (impl_->gate != gate) {
+      return;
+    }
+
+    if (!bag_interface) {
+      impl_->binding.reset();
+      impl_->plugin_interface.reset();
+      impl_->has_plugin.store(false, std::memory_order_release);
+      return;
+    }
+
+    bag_interface->bind_direction(BagPluginInterface::Direction::kWrite);
+    impl_->binding = bag_interface->replace_callback(
+        [this](const Frame& frame) {
+          const bool active = impl_->active_thread_id.load(std::memory_order_acquire) == Utils::get_native_thread_id();
+
+          if VUNLIKELY (frame.url.empty()) {
+            if (active) {
+              impl_->active_record_result = -1;
+            } else {
+              set_fail();
+            }
+
+            return;
+          }
+
+          if (active && impl_->active_origin_url != frame.url) {
+            learn_recorded_url(impl_->active_origin_url, frame.url);
+          }
+
+          const int64_t record_result = record(frame, frame.timestamp);
+
+          if VUNLIKELY (active && record_result < 0) {
+            impl_->active_record_result = record_result;
+          } else if VUNLIKELY (record_result < 0) {
+            set_fail();
+          }
+        },
+        previous, impl_->gate);
+    impl_->plugin_interface = bag_interface;
+    impl_->has_plugin.store(true, std::memory_order_release);
+  }
+
+  if (old_plugin == bag_interface) {
+    old_plugin->retire_callback(old_binding);
+  }
 }
 
 void BagWriter::clear_bag_interface() { bind_bag_interface(nullptr); }
 
-int64_t BagWriter::push(const Frame& frame) {
+int64_t BagWriter::push(const Frame& frame) { return push_impl(frame); }
+
+int64_t BagWriter::push(Frame&& frame) { return push_impl(std::move(frame)); }
+
+template <typename FrameT>
+int64_t BagWriter::push_impl(FrameT&& frame) {
   if VUNLIKELY (frame.url.empty()) {
     return -1;
   }
@@ -289,12 +401,18 @@ int64_t BagWriter::push(const Frame& frame) {
 
   std::shared_ptr<BagPluginInterface> plugin_interface;
 
-  {
+  if VUNLIKELY (impl_->has_plugin.load(std::memory_order_acquire)) {
     std::shared_lock state_lock(impl_->record_state_mtx);
     plugin_interface = impl_->plugin_interface;
   }
 
   if VLIKELY (!plugin_interface) {
+    if constexpr (std::is_rvalue_reference_v<FrameT&&>) {
+      if (frame.data.is_owner() && impl_->record_owned) {
+        return impl_->record_owned(std::forward<FrameT>(frame), target_timestamp);
+      }
+    }
+
     return record(frame, target_timestamp);
   }
 
@@ -328,6 +446,14 @@ int64_t BagWriter::push(const Frame& frame) {
 
 BagWriter& BagWriter::operator<<(const Frame& frame) {
   if VUNLIKELY (push(frame) < 0) {
+    set_fail();
+  }
+
+  return *this;
+}
+
+BagWriter& BagWriter::operator<<(Frame&& frame) {
+  if VUNLIKELY (push(std::move(frame)) < 0) {
     set_fail();
   }
 
@@ -370,16 +496,31 @@ std::string BagWriter::get_format_date(SystemClock* current, bool file_format) {
     time_point = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
   }
 
-  auto milliseconds = time_point.time_since_epoch().count() % 1000U;
+  const int64_t total_ms = time_point.time_since_epoch().count();
+  int64_t seconds = total_ms / 1000;
+  int64_t milliseconds = total_ms % 1000;
 
-  std::time_t now_time_t = std::chrono::system_clock::to_time_t(time_point);
+  if (milliseconds < 0) {
+    milliseconds += 1000;
+    --seconds;
+  }
+
+  auto now_time_t = static_cast<std::time_t>(seconds);
 
   std::tm now_tm{};
 
 #ifdef _WIN32
-  localtime_s(&now_tm, &now_time_t);
+  if VUNLIKELY (localtime_s(&now_tm, &now_time_t) != 0) {
+    now_time_t = 0;
+    milliseconds = 0;
+    localtime_s(&now_tm, &now_time_t);
+  }
 #else
-  localtime_r(&now_time_t, &now_tm);
+  if VUNLIKELY (localtime_r(&now_time_t, &now_tm) == nullptr) {
+    now_time_t = 0;
+    milliseconds = 0;
+    localtime_r(&now_time_t, &now_tm);
+  }
 #endif
 
   char buffer[32];
@@ -527,28 +668,50 @@ std::string_view BagWriter::convert_action(ActionType type) {
 
 void BagWriter::flush_plugin() {
   std::shared_ptr<BagPluginInterface> plugin_interface;
+  BagPluginInterface::BindingPtr binding;
 
   {
     std::shared_lock state_lock(impl_->record_state_mtx);
     plugin_interface = impl_->plugin_interface;
+    binding = impl_->binding;
   }
 
-  if (plugin_interface) {
-    plugin_interface->flush();
+  if (plugin_interface && binding) {
+    plugin_interface->flush_binding(binding);
   }
 }
 
-void BagWriter::detach_plugin() {
-  std::shared_ptr<BagPluginInterface> plugin_interface;
+void BagWriter::detach_plugin() { impl_->detach_plugin(true); }
+
+void BagWriter::Impl::detach_plugin(bool flush) {
+  std::shared_ptr<BagPluginInterface> plugin;
+  BagPluginInterface::BindingPtr old_binding;
+  std::shared_ptr<BagPluginInterface::Gate> old_gate;
 
   {
-    std::unique_lock state_lock(impl_->record_state_mtx);
-    plugin_interface = std::move(impl_->plugin_interface);
+    std::unique_lock state_lock(record_state_mtx);
+    detaching = true;
+    has_plugin.store(false, std::memory_order_release);
+    plugin = std::move(plugin_interface);
+    old_binding = std::move(binding);
+    old_gate = std::move(gate);
   }
 
-  if (plugin_interface) {
-    plugin_interface->flush();
-    plugin_interface->register_callback({});
+  if (plugin) {
+    if (flush) {
+      plugin->flush_before_destroy(old_binding);
+    }
+
+    plugin->retire_callback(old_binding);
+  }
+
+  if (old_gate) {
+    old_gate->close();
+  }
+
+  if (flush) {
+    std::unique_lock state_lock(record_state_mtx);
+    detaching = false;
   }
 }
 

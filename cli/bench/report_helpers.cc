@@ -24,18 +24,29 @@
 #include "./report_helpers.h"
 
 #include <vlink/base/helpers.h>
+#include <vlink/base/uuid.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "./bench.h"
 #include "./report_score.h"
@@ -68,17 +79,16 @@ void decode_utf8(std::string_view text, size_t index, uint32_t& code_point, size
       bytes = 3;
       return;
     }
-  } else if ((lead & 0xF8) == 0xF0) {
-    if (index + 3 < text.size() && (static_cast<unsigned char>(text[index + 1]) & 0xC0) == 0x80 &&
-        (static_cast<unsigned char>(text[index + 2]) & 0xC0) == 0x80 &&
-        (static_cast<unsigned char>(text[index + 3]) & 0xC0) == 0x80) {
-      code_point = (static_cast<uint32_t>(lead & 0x07) << 18) |
-                   (static_cast<uint32_t>(static_cast<unsigned char>(text[index + 1]) & 0x3F) << 12) |
-                   (static_cast<uint32_t>(static_cast<unsigned char>(text[index + 2]) & 0x3F) << 6) |
-                   (static_cast<unsigned char>(text[index + 3]) & 0x3F);
-      bytes = 4;
-      return;
-    }
+  } else if ((lead & 0xF8) == 0xF0 && index + 3 < text.size() &&
+             (static_cast<unsigned char>(text[index + 1]) & 0xC0) == 0x80 &&
+             (static_cast<unsigned char>(text[index + 2]) & 0xC0) == 0x80 &&
+             (static_cast<unsigned char>(text[index + 3]) & 0xC0) == 0x80) {
+    code_point = (static_cast<uint32_t>(lead & 0x07) << 18) |
+                 (static_cast<uint32_t>(static_cast<unsigned char>(text[index + 1]) & 0x3F) << 12) |
+                 (static_cast<uint32_t>(static_cast<unsigned char>(text[index + 2]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(text[index + 3]) & 0x3F);
+    bytes = 4;
+    return;
   }
 
   code_point = lead;
@@ -90,15 +100,23 @@ int codepoint_width(uint32_t cp) {
     return 0;
   }
 
-  if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x200B && cp <= 0x200D) || cp == 0xFEFF) {
+  if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x200B && cp <= 0x200D) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+      cp == 0xFEFF) {
     return 0;
   }
 
-  if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0x303E) || (cp >= 0x3041 && cp <= 0x33FF) ||
-      (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xA000 && cp <= 0xA4CF) ||
-      (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) ||
-      (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x2FFFD) ||
-      (cp >= 0x30000 && cp <= 0x3FFFD)) {
+  if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x231A && cp <= 0x231B) || (cp >= 0x23E9 && cp <= 0x23F3) ||
+      (cp >= 0x23F8 && cp <= 0x23FA) || (cp >= 0x25FD && cp <= 0x25FE) || (cp >= 0x2614 && cp <= 0x2615) ||
+      (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267F || cp == 0x2693 || cp == 0x26A1 ||
+      (cp >= 0x26AA && cp <= 0x26AB) || (cp >= 0x26BD && cp <= 0x26BE) || (cp >= 0x26C4 && cp <= 0x26C5) ||
+      cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA || (cp >= 0x26F2 && cp <= 0x26F3) || cp == 0x26F5 || cp == 0x26FA ||
+      cp == 0x26FD || cp == 0x2705 || (cp >= 0x270A && cp <= 0x270B) || cp == 0x2728 || cp == 0x274C || cp == 0x274E ||
+      (cp >= 0x2753 && cp <= 0x2755) || cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 ||
+      cp == 0x27BF || cp == 0x2B50 || cp == 0x2B55 || (cp >= 0x2E80 && cp <= 0x303E) ||
+      (cp >= 0x3041 && cp <= 0x33FF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) ||
+      (cp >= 0xA000 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+      (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+      (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x2FFFD) || (cp >= 0x30000 && cp <= 0x3FFFD)) {
     return 2;
   }
 
@@ -125,30 +143,43 @@ bool ensure_parent_dir(const std::string& file_path, std::string& error) {
 
 bool write_text_file_atomic(const std::string& file_path, std::string_view content, std::string& error) {
   const std::filesystem::path target_path(file_path);
-  std::filesystem::path tmp_path = target_path;
-  tmp_path += ".tmp";
+  const auto tmp_path = target_path.parent_path() / (Uuid::random_hex() + ".tmp");
 
-  {
-    std::ofstream stream(tmp_path, std::ios::out | std::ios::trunc | std::ios::binary);
+#ifdef _WIN32
+  const int fd =
+      ::_wopen(tmp_path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+  auto* file = fd < 0 ? nullptr : ::_fdopen(fd, "wb");
 
-    if (!stream.is_open()) {
-      error.assign("open output file failed: ").append(tmp_path.string());
-      return false;
-    }
+  if (!file && fd >= 0) {
+    ::_close(fd);
+    ::_wunlink(tmp_path.c_str());
+  }
+#else
+  auto* file = std::fopen(tmp_path.c_str(), "wbx");
+#endif
 
-    stream.write(content.data(), static_cast<std::streamsize>(content.size()));
-    stream.flush();
-
-    if (!stream.good()) {
-      std::error_code ec;
-      std::filesystem::remove(tmp_path, ec);
-      error.assign("write output file failed: ").append(tmp_path.string());
-      return false;
-    }
+  if (!file) {
+    error.assign("open output file failed: ").append(file_path);
+    return false;
   }
 
+  const bool written = content.empty() || std::fwrite(content.data(), 1, content.size(), file) == content.size();
+  const bool closed = std::fclose(file) == 0;
   std::error_code ec;
+
+  if (!written || !closed) {
+    std::filesystem::remove(tmp_path, ec);
+    error.assign("write output file failed: ").append(file_path);
+    return false;
+  }
+
+#ifdef _WIN32
+  if (!::MoveFileExW(tmp_path.c_str(), target_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    ec = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+  }
+#else
   std::filesystem::rename(tmp_path, target_path, ec);
+#endif
 
   if (ec) {
     std::error_code remove_ec;
@@ -216,16 +247,20 @@ std::string format_memory_cell(const MetricSummary& metric) {
   return format_decimal(memory_mb, memory_mb >= 100.0 ? 0 : 1);
 }
 
-double compute_loss_ratio_percent(const AggregatedCase& item) {
-  if (item.worst_run_loss_pct >= 0.0) {
-    return item.worst_run_loss_pct;
-  }
-
+double compute_avg_loss_ratio_percent(const AggregatedCase& item) {
   if (item.expected.sum <= 0.0) {
     return 0.0;
   }
 
   return item.lost.sum * 100.0 / item.expected.sum;
+}
+
+double compute_loss_ratio_percent(const AggregatedCase& item) {
+  if (item.worst_run_loss_pct >= 0.0) {
+    return item.worst_run_loss_pct;
+  }
+
+  return compute_avg_loss_ratio_percent(item);
 }
 
 bool should_report_delivery_loss(double loss_percent) {
@@ -265,13 +300,21 @@ std::string format_loss_ratio_cell(const AggregatedCase& item, int precision) {
   return format_decimal(compute_loss_ratio_percent(item), precision);
 }
 
+std::string format_avg_loss_ratio_cell(const AggregatedCase& item, int precision) {
+  if (item.expected.sum <= 0.0) {
+    return "-";
+  }
+
+  return format_decimal(compute_avg_loss_ratio_percent(item), precision);
+}
+
 std::string format_loss_detail(const AggregatedCase& item) {
   if (item.lost.count == 0 || item.expected.sum <= 0.0) {
     return format_metric_cell(item.lost, 0);
   }
 
   return format_metric_cell(item.lost, 0) + " / " + format_metric_cell(item.expected, 0) + " (" +
-         format_loss_ratio_cell(item) + "%)";
+         format_avg_loss_ratio_cell(item) + "%)";
 }
 
 std::string join_strings(const std::vector<std::string>& values, std::string_view separator) {
@@ -295,6 +338,7 @@ std::string join_strings(const std::vector<std::string>& values, std::string_vie
 std::string_view redact_property(std::string_view value) {
   static constexpr std::string_view kPasswordKey = "ssl.key_password=";
 
+  // NOLINTNEXTLINE(modernize-use-starts-ends-with)
   if (value.substr(0, kPasswordKey.size()) == kPasswordKey) {
     return "ssl.key_password=<redacted>";
   }

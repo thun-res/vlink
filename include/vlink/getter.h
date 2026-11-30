@@ -73,7 +73,8 @@
  * @code
  * vlink::Getter<int> g("shm://vehicle/gear");
  *
- * if (auto v = g.get()) { use(*v); }
+ * auto v = g.get();
+ * if (v) { use(*v); }
  *
  * if (g.wait_for_value(std::chrono::milliseconds(500))) {
  *   use(*g.get());
@@ -93,6 +94,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -151,13 +153,13 @@ class Getter : public Node<GetterImpl, SecT> {
   /**
    * @brief Constructs a getter from a typed transport configuration object.
    *
-   * @tparam ConfT  Concrete configuration type derived from @c Conf.
-   * @param conf    Populated configuration aggregate.
-   * @param type    Whether to call @c init() inline; default is @c InitType::kWithInit.
+   * @tparam TransportT  Concrete configuration type derived from @c Transport.
+   * @param transport    Populated configuration aggregate.
+   * @param type         Whether to call @c init() inline; default is @c InitType::kWithInit.
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
-  template <typename ConfT, typename = std::enable_if_t<std::is_base_of_v<Conf, ConfT>>>
-  explicit Getter(const ConfT& conf, InitType type = InitType::kWithInit);
+  template <typename TransportT, typename = std::enable_if_t<std::is_base_of_v<Transport, TransportT>>>
+  explicit Getter(const TransportT& transport, InitType type = InitType::kWithInit);
 
   /**
    * @brief Constructs a getter from a URL string.
@@ -182,7 +184,8 @@ class Getter : public Node<GetterImpl, SecT> {
    *
    * @details
    * Thread-safe.  Returns @c std::nullopt before the first matching @c Setter
-   * write reaches this getter.
+   * write reaches this getter.  Built-in CPU zero-copy messages retain their payload
+   * independently of the transport buffer.
    *
    * @return @c std::optional\<ValueT\> -- the latest value, or empty.
    */
@@ -208,9 +211,11 @@ class Getter : public Node<GetterImpl, SecT> {
    * @details
    * The callback receives a deserialised @c ValueT reference.  It runs for
    * every setter write unless @c set_change_reporting(true) is active, in
-   * which case duplicate consecutive payloads are filtered out.  Internally
-   * the getter first fires the callback, then updates @c value_ and wakes
-   * @c wait_for_value().
+   * which case duplicate consecutive payloads are filtered out.  The getter
+   * updates its cache and wakes @c wait_for_value() after the callback returns.
+   * Overlapping deliveries update the cache in the order they successfully commit.
+   * If the callback unwinds, the previous value and change filter remain usable.
+   * Transport threads require the callback to handle its own exceptions.
    *
    * @note Calling @c listen() more than once is fatal.
    *
@@ -284,6 +289,17 @@ class Getter : public Node<GetterImpl, SecT> {
   bool init() override;
 
   /**
+   * @brief Deinitialises the getter, drains in-flight callbacks, and clears the installed callback.
+   *
+   * @details
+   * Delegates to the base @c Node teardown path and then releases any callback
+   * registered via @c listen() so a subsequent @c init() starts cleanly.
+   *
+   * @return @c true on first successful deinitialisation; @c false if not initialised.
+   */
+  bool deinit() override;
+
+  /**
    * @brief Aborts any blocking @c wait_for_value() call.
    *
    * @details
@@ -302,13 +318,32 @@ class Getter : public Node<GetterImpl, SecT> {
   void mark_as_subscriber();
 
  private:
+  friend struct CGetterAccess;
+
   bool listen_bytes(NodeImpl::MsgCallback&& callback);
 
-  std::optional<ValueT> value_;
+  struct PendingDelivery final {
+    PendingDelivery(PendingDelivery*& head, std::unique_lock<std::mutex>& lock, const Bytes& data);
+
+    ~PendingDelivery();
+
+    PendingDelivery*& head;
+    std::unique_lock<std::mutex>& lock;
+    const Bytes& data;
+    PendingDelivery* previous;
+    bool committed{false};
+  };
+
+  static constexpr bool kInlineValue = std::is_nothrow_move_constructible_v<ValueT>;
+
+  std::conditional_t<kInlineValue, std::optional<ValueT>, std::unique_ptr<std::optional<ValueT>>> value_;
   mutable std::mutex mtx_;
   ConditionVariable cv_;
-  MsgCallback callback_;
+  std::shared_ptr<MsgCallback> callback_;
   std::optional<Bytes> last_cache_;
+  PendingDelivery* pending_delivery_{nullptr};
+  uint64_t change_generation_{0};
+  bool value_is_basis_{false};  // A byte getter compares value_ until an older generation replaces it.
   bool has_value_notification_{false};
   bool change_reporting_{false};
 };
@@ -360,16 +395,17 @@ class SecurityGetter : public Getter<ValueT, SecurityType::kWithSecurity> {
   /**
    * @brief Constructs a @c SecurityGetter from a typed configuration object.
    *
-   * @tparam ConfT           Configuration type derived from @c Conf.
-   * @tparam SecurityConfigT Forwardable @c Security::Config compatible type.
-   * @param conf     Populated configuration aggregate.
-   * @param sec_cfg  Security configuration; empty uses the default symmetric slot.
-   * @param type     Whether to call @c init() inline; default is @c InitType::kWithInit.
+   * @tparam TransportT       Configuration type derived from @c Transport.
+   * @tparam SecurityConfigT  Forwardable @c Security::Config compatible type.
+   * @param transport         Populated configuration aggregate.
+   * @param sec_cfg           Security configuration; empty uses the default symmetric slot.
+   * @param type              Whether to call @c init() inline; default is @c InitType::kWithInit.
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
-  template <typename ConfT, typename SecurityConfigT = Security::Config,
-            typename = std::enable_if_t<std::is_base_of_v<Conf, ConfT>>>
-  explicit SecurityGetter(const ConfT& conf, SecurityConfigT&& sec_cfg = {}, InitType type = InitType::kWithInit);
+  template <typename TransportT, typename SecurityConfigT = Security::Config,
+            typename = std::enable_if_t<std::is_base_of_v<Transport, TransportT>>>
+  explicit SecurityGetter(const TransportT& transport, SecurityConfigT&& sec_cfg = {},
+                          InitType type = InitType::kWithInit);
 
   /**
    * @brief Constructs a @c SecurityGetter from a URL string and installs the security configuration.

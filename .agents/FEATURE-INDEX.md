@@ -26,7 +26,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | SOME/IP 宏结构与 AUTOSAR 部署边界（含 TLV/union/map/UTF-16） | `include/vlink/extension/someip_serializer.h` | `doc/03` §3.5.1 |
 | AUTOSAR ARXML → SOME/IP C++ 生成器 | `tools/autosar/arxml_to_vlink_someip.py` | `tools/autosar/README.md` |
 | 自定义序列化器 | `include/vlink/serializer.h` | `doc/03` §3.5.2 |
-| DDS CDR 与 DynamicData | 同上 + `modules/dds*` | `doc/03` §3.6 |
+| DDS CDR 与 DynamicData | 同上 + `src/transports/dds*` | `doc/03` §3.6 |
 | 边界条件与常见错误 | — | `doc/03` §3.7 |
 | IDL 代码生成 `vlink_generate_cpp()` | `cmake/` | `doc/01` §1.6 |
 
@@ -36,8 +36,8 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | ---- | ---- | ---- |
 | URL 契约(`<scheme>://<topic>[?参数]`) | — | `doc/04` §4.1;`doc/00-overview.md` §0.2 |
 | 后端选型与能力矩阵 | — | `doc/04` §4.3/§4.4 |
-| 高频查询参数(通用配置) | `include/vlink/modules/*_conf.h` | `doc/04` §4.5 |
-| 各后端接入要点:intra / shm / shm2(Iceoryx 系)/ dds(Fast-DDS) / ddsc / ddsr / zenoh / someip(vsomeip) / fdbus / mqtt | `modules/<名>/` + `include/vlink/modules/` | `doc/04` §4.6 |
+| 高频查询参数(通用配置) | `include/vlink/transports/*_transport.h` | `doc/04` §4.5 |
+| 各后端接入要点:intra / shm / shm2(Iceoryx 系)/ dds(Fast-DDS) / ddsc / ddsr / zenoh / someip(vsomeip) / fdbus / mqtt | `src/transports/<名>/` + `include/vlink/transports/` | `doc/04` §4.6 |
 | 后端混合、桥接与 URL 重映射 | `src/extension/url_remap.cc` | `doc/04` §4.7 |
 | 高频环境变量 | — | `doc/14` §14.12;`doc/13` 环境变量节 |
 
@@ -112,28 +112,28 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 
 | 功能 | 代码入口 | 文档小节 |
 | ---- | ---- | ---- |
-| 服务发现:机制、核心 API、FilterType、快照结构、传输状态事件 | `include/vlink/extension/discovery_viewer.h`、`proxy/` | `doc/12` §12.1–§12.6 |
+| 服务发现:机制、核心 API、FilterType、快照结构、传输状态事件 | `include/vlink/extension/discovery_viewer.h`、`src/external/proxy_api/` | `doc/12` §12.1–§12.6 |
 | 服务发现 CLI 入口 | `cli/list/`、`cli/info/` | `doc/12` §12.7 |
 | 代理监控:组件模型与 ProxyAPI(继承式扩展) | `include/vlink/external/proxy_api.h`(注释范本) | `doc/12` §12.8–§12.11 |
-| vlink-proxy 命令行、JSON 配置、跨域话题桥接 / ProxyServer 嵌入式 | `proxy/` | `doc/12` §12.12/§12.13 |
+| vlink-proxy 命令行、JSON 配置、跨域话题桥接 / ProxyServer 嵌入式 | `src/external/proxy_api/` | `doc/12` §12.12/§12.13 |
 | 安全与版本兼容、话题过滤、跨网段部署、录制回放、CMake 集成、排错 | 同上 | `doc/12` §12.14–§12.19 |
 
 ## 10. 语言绑定与集成
 
 | 功能 | 代码入口 | 文档小节 |
 | ---- | ---- | ---- |
-| 纯 C API(多语言集成,`ENABLE_C_API`) | `languages/c_api/` + `include/vlink/external/c_api.h` | `doc/13` §13.1–§13.8 |
-| Python API(`ENABLE_PYTHON_API`) | `languages/python_api/vlink_python.cc` → 同目录功能 `.cc`；`vlink.py` 导出 | `doc/13` §13.7.1/§13.8.3 |
+| 纯 C API(多语言集成,`ENABLE_C_API`) | `src/external/c_api/` + `include/vlink/external/c_api.h` | `doc/13` §13.1–§13.8 |
+| Python API(`ENABLE_PYTHON_API` / `pyproject.toml`) | `src/external/python_api/vlink_python.cc` → 同目录功能 `.cc`；`vlink/__init__.py` 导出 | `doc/13` §13.7.1/§13.8.3 |
 | UrlRemap 与 DynamicData | `include/vlink/extension/url_remap.h`、`include/vlink/extension/dynamic_data.h` | `doc/13` §13.10/§13.11 |
 | 动态库 Plugin 加载器 | `include/vlink/base/plugin.h` | `doc/13` §13.12/§13.13 |
 | Logger 插件接口 | `include/vlink/base/logger_plugin_interface.h` | `doc/13` §13.14 |
 | Runable/Convert/Schema 插件接口 | `include/vlink/extension/*_plugin_interface.h` | `doc/13` §13.15–§13.17 |
 | Bag/Trigger 插件与 DiscoveryReporter | `include/vlink/extension/` 对应接口头 | `doc/13` §13.9 |
-| ConfPluginInterface(已有 scheme 的外部 Conf 工厂) | `include/vlink/impl/conf_plugin_interface.h` | `doc/13` §13.17 后说明 |
-| 自定义传输后端 | `modules/`(参照既有后端) | `doc/04` §4.6;`doc/15` §15.18.4 |
+| TransportPluginInterface(已有 scheme 的外部 Transport 工厂) | `include/vlink/impl/transport_plugin_interface.h` | `doc/13` §13.17 后说明 |
+| 自定义传输后端 | `src/transports/`(参照既有后端) | `doc/04` §4.6;`doc/15` §15.18.4 |
 | 运行时环境变量 | — | `doc/13` §13.18–§13.27 |
 | CMake 集成(`find_package(vlink)` + `vlink::vlink`) | 根 `CMakeLists.txt` | `doc/01` §1.5;速查 `doc/14` §14.13 |
-| 表达式引擎(`vlink::exprtk_api`,PIMPL 共享库) | `include/vlink/external/exprtk_api.h` + `exprtk/` | `doc/01` §1.4.3;`doc/10` §10.2.9(API 暂无专节) |
+| 表达式引擎(`vlink::exprtk_api`,PIMPL 共享库) | `include/vlink/external/exprtk_api.h` + `src/external/exprtk_api/` | `doc/01` §1.4.3;`doc/10` §10.2.9(API 暂无专节) |
 
 ## 11. 构建与发布
 
@@ -155,8 +155,8 @@ parse、trigger(触发录制)。
 
 | 功能 | 代码入口 | 文档小节 |
 | ---- | ---- | ---- |
-| 桌面 Viewer 套件(Qt,含 `viewer/perception/` 感知可视化) | `viewer/` | `doc/11` §11.1 |
-| WebViz(Foxglove / Rerun) | `webviz/foxglove/`、`webviz/rerun/` | `doc/11` §11.2 |
+| 桌面 Viewer 套件(Qt,含感知可视化) | `viz/viewer/`、`viz/viewer/perception/` | `doc/11` §11.1 |
+| WebViz(Foxglove / Rerun) | `viz/webviz/foxglove/`、`viz/webviz/rerun/` | `doc/11` §11.2 |
 
 ## 14. 排障与速查（`doc/14`）
 

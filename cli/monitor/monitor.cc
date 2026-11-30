@@ -67,7 +67,10 @@ int main(int argc, char* argv[]) {
       .implicit_value(true);
   program.add_argument("-k", "--black").help("Blacklist mode").default_value(false).implicit_value(true);
   program.add_argument("-n", "--native").help("Native mode").default_value(false).implicit_value(true);
-  program.add_argument("-t", "--node_count").help("Node count mode").default_value(false).implicit_value(true);
+  program.add_argument("-t", "--node_count")
+      .help("Node count mode (Hot key)")
+      .default_value(false)
+      .implicit_value(true);
   program.add_argument("-l", "--detail").help("Detail mode (Hot key)").default_value(false).implicit_value(true);
   program.add_argument("-o", "--observe_all")
       .help("Observe all mode (Hot key)")
@@ -87,7 +90,11 @@ int main(int argc, char* argv[]) {
       .default_value(false)
       .implicit_value(true);
 
-  program.add_argument("-g", "--proto_args").help("Append eproto/efbs args").default_value(std::string());
+  program.add_argument("-g", "--proto_args")
+      .help("Append eproto/efbs args")
+      .remaining()
+      .nargs(1)
+      .default_value(std::string());
 
   program.add_argument("-d", "--proto_dir").help("Proto dir").default_value(std::string());
 
@@ -226,13 +233,17 @@ int main(int argc, char* argv[]) {
     return -1;
   }
 
-  VLINK_TERM_OUT << "\033[?25l";
-  VLINK_TERM_OUT.flush();
+  if (!plain_mode) {
+    VLINK_TERM_OUT << "\033[?25l";
+    VLINK_TERM_OUT.flush();
+  }
 
   int ret = start_monitor(urls, filter, hostname_filter, proto_dir, fbs_dir);
 
-  VLINK_TERM_OUT << "\033[?25h";
-  VLINK_TERM_OUT.flush();
+  if (!plain_mode) {
+    VLINK_TERM_OUT << "\033[?25h";
+    VLINK_TERM_OUT.flush();
+  }
 
   return ret;
 }

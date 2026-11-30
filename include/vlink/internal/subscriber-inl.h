@@ -48,29 +48,29 @@ inline typename Subscriber<MsgT, SecT>::SharedPtr Subscriber<MsgT, SecT>::create
 }
 
 template <typename MsgT, SecurityType SecT>
-template <typename ConfT, typename>
-inline Subscriber<MsgT, SecT>::Subscriber(const ConfT& conf, InitType type) {
-  static_assert(ConfT::get_allow_impl_type() & kImplType, "Conf does not support subscriber mode.");
+template <typename TransportT, typename>
+inline Subscriber<MsgT, SecT>::Subscriber(const TransportT& transport, InitType type) {
+  static_assert(TransportT::get_allow_impl_type() & kImplType, "Transport does not support subscriber mode.");
 
-  if VUNLIKELY (!conf.parse(kImplType) || !conf.is_valid()) {
-    VLOG_F(conf, " subscriber configuration is invalid or could not be parsed.");
+  if VUNLIKELY (!transport.parse(kImplType) || !transport.is_valid()) {
+    VLOG_F(transport, " subscriber configuration is invalid or could not be parsed.");
     return;
   }
 
-  this->impl_ = conf.create_subscriber();
+  this->impl_ = transport.create_subscriber();
 
   if VUNLIKELY (!this->impl_) {
-    VLOG_F(conf, " subscriber implementation not available for this transport.");
+    VLOG_F(transport, " subscriber implementation not available for this transport.");
     return;
   }
 
-  this->impl_->transport_type = conf.get_transport_type();
+  this->impl_->transport_type = transport.get_transport_type();
   this->impl_->ser_type = Serializer::get_serialized_type<kMsgType, MsgT>();
   this->impl_->schema_type = Serializer::get_schema_type<kMsgType, MsgT>();
   this->impl_->is_cdr_type = Serializer::is_cdr_type<MsgT>();
 
-  if constexpr (std::is_same_v<ConfT, Url>) {
-    this->impl_->url = conf.get_str();
+  if constexpr (std::is_same_v<TransportT, Url>) {
+    this->impl_->url = transport.get_str();
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -98,26 +98,110 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
     }
   }
 
-  return listen_bytes([this, callback = std::move(callback)](const Bytes& data) {
+  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+    VLOG_F("Subscriber::listen() called before init().");
+    return false;
+  }
+
+  if VUNLIKELY (this->impl_->is_listened) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
+  const bool reuse = this->impl_->is_reuse_enabled();
+
+  bool ret = this->impl_->listen([this, callback = std::move(callback), reuse](const Bytes& raw_data) {
+    auto dispatch = [this, &callback, reuse](const Bytes& data) {
 #ifndef VLINK_DISABLE_PROFILER
-    CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
+      CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
 
-    if constexpr (std::is_same_v<MsgT, Bytes>) {
-      (void)this;
+      if constexpr (std::is_same_v<MsgT, Bytes>) {
+        (void)this;
+        (void)reuse;
 
-      callback(data);
-    } else {
-      auto msg = this->template get_default_value<MsgT>();
+        callback(data);
+      } else {
+        with_receive_value(reuse, [this, &data, &callback](MsgT& msg) {
+          if VUNLIKELY (!Serializer::deserialize<kMsgType>(data, msg, this->impl_->transport_type)) {
+            VLOG_T("Subscriber deserialize failed, url: ", this->impl_->url, ".");
+            return;
+          }
 
-      if VUNLIKELY (!Serializer::deserialize<kMsgType>(data, msg, this->impl_->transport_type)) {
-        VLOG_T("Subscriber deserialize failed, url: ", this->impl_->url, ".");
+          callback(msg);
+        });
+      }
+    };
+
+    if constexpr (SecT == SecurityType::kWithSecurity) {
+      Bytes sec_data;
+
+      if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(raw_data, sec_data)) {
+        VLOG_T("Subscriber decrypt failed, url: ", this->impl_->url, ".");
         return;
       }
 
-      callback(msg);
+      this->invoke_callback(dispatch, sec_data);
+    } else {
+      if VUNLIKELY (this->impl_->is_record_enabled()) {
+        this->impl_->try_record(ActionType::kSubscribe, raw_data);
+      }
+
+      this->invoke_callback(dispatch, raw_data);
     }
   });
+
+  this->impl_->is_listened = ret;
+
+  return ret;
+}
+
+template <typename MsgT, SecurityType SecT>
+template <typename CallbackT>
+inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const CallbackT& callback) {
+  if constexpr (Serializer::is_reuse_supported<MsgT>()) {
+    if (reuse) {
+      thread_local bool unavailable = false;
+
+      if VLIKELY (!unavailable) {
+        struct ReceiveGuard final {
+          ReceiveGuard() { unavailable = true; }
+          ~ReceiveGuard() { unavailable = false; }
+        } guard;
+
+        struct ReceiveSlot final {
+          MsgT value{};
+          ~ReceiveSlot() { unavailable = true; }
+        };
+
+        thread_local ReceiveSlot slot;
+
+        if constexpr (kMsgType == Serializer::kCustomType &&
+                      Traits::has_member<MsgT>(
+                          // NOLINTNEXTLINE(modernize-use-constraints)
+                          [](auto&& msg) -> std::enable_if_t<std::decay_t<decltype(msg)>::kZerocopyTypes> {})) {
+          struct ClearGuard final {
+            MsgT& msg;
+            ~ClearGuard() { MsgT::clear_received_value(msg); }
+          } clear_guard{slot.value};
+
+          callback(slot.value);
+        } else {
+          callback(slot.value);
+        }
+
+        return;
+      }
+    }
+  }
+
+  auto value = this->template get_default_value<MsgT>();
+  callback(value);
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::set_reuse_enabled(bool enable) {
+  this->impl_->set_reuse_enabled(enable);
 }
 
 template <typename MsgT, SecurityType SecT>
@@ -174,7 +258,9 @@ inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callbac
 
       this->invoke_callback(callback, sec_data);
     } else {
-      this->impl_->try_record(ActionType::kSubscribe, data);
+      if VUNLIKELY (this->impl_->is_record_enabled()) {
+        this->impl_->try_record(ActionType::kSubscribe, data);
+      }
 
       this->invoke_callback(callback, data);
     }
@@ -246,9 +332,10 @@ inline typename SecuritySubscriber<MsgT>::SharedPtr SecuritySubscriber<MsgT>::cr
 }
 
 template <typename MsgT>
-template <typename ConfT, typename SecurityConfigT, typename>
-inline SecuritySubscriber<MsgT>::SecuritySubscriber(const ConfT& conf, SecurityConfigT&& sec_cfg, InitType type)
-    : Subscriber<MsgT, SecurityType::kWithSecurity>(conf, InitType::kWithoutInit) {
+template <typename TransportT, typename SecurityConfigT, typename>
+inline SecuritySubscriber<MsgT>::SecuritySubscriber(const TransportT& transport, SecurityConfigT&& sec_cfg,
+                                                    InitType type)
+    : Subscriber<MsgT, SecurityType::kWithSecurity>(transport, InitType::kWithoutInit) {
   static_assert(std::is_same_v<std::decay_t<SecurityConfigT>, Security::Config>,
                 "SecurityConfigT must be Security::Config.");
 

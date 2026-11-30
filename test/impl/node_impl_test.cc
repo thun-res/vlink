@@ -186,7 +186,7 @@ TEST_SUITE("impl-NodeImpl") {
     CHECK(node.is_cdr_type == false);
     CHECK(node.is_security_type == false);
     CHECK(node.is_discovery_enabled == true);
-    CHECK(node.profiler == nullptr);
+    CHECK_EQ(node.profiler != nullptr, CpuProfiler::is_global_enabled());
     CHECK(node.security == nullptr);
     CHECK(node.has_suspend == false);
   }
@@ -389,9 +389,9 @@ TEST_SUITE("impl-NodeImpl") {
     loop.quit();
   }
 
-  TEST_CASE("get_conf returns nullptr by default") {
+  TEST_CASE("get_transport returns nullptr by default") {
     TestNodeImpl node;
-    CHECK(node.get_conf() == nullptr);
+    CHECK(node.get_transport() == nullptr);
   }
 
   TEST_CASE("get_abstract_node returns nullptr by default") {
@@ -406,9 +406,9 @@ TEST_SUITE("impl-NodeImpl") {
     CHECK_EQ(status->get_type(), Status::kUnknown);
   }
 
-  TEST_CASE("get_target_conf returns nullptr when get_conf returns nullptr") {
+  TEST_CASE("get_target_transport returns nullptr when get_transport returns nullptr") {
     TestNodeImpl node;
-    CHECK(node.get_target_conf<Conf>() == nullptr);
+    CHECK(node.get_target_transport<Transport>() == nullptr);
   }
 
   TEST_CASE("discovery reporting is enabled by default") {
@@ -633,6 +633,29 @@ TEST_SUITE("impl-NodeImpl") {
       node.call_status(std::make_shared<Status::LivelinessLost>());
       CHECK_EQ(received_type.load(), static_cast<int>(Status::kLivelinessLost));
     }
+  }
+
+  TEST_CASE("post_to_loop_gate_status distinguishes posted detached and stopped loop") {
+    TestNodeImpl node;
+    MessageLoop loop(MessageLoop::kNormalType);
+    loop.async_run();
+
+    REQUIRE(node.attach(&loop));
+    auto gate = node.get_loop_gate();
+    std::atomic_int ran{0};
+
+    CHECK_EQ(NodeImpl::post_to_loop_gate_status(gate, &loop, [&ran]() { ran.fetch_add(1, std::memory_order_acq_rel); }),
+             1);
+    REQUIRE(loop.wait_for_idle(2000));
+    CHECK_EQ(ran.load(std::memory_order_acquire), 1);
+
+    loop.quit();
+    loop.wait_for_quit();
+
+    CHECK_EQ(NodeImpl::post_to_loop_gate_status(gate, &loop, []() {}), -1);
+
+    REQUIRE(node.detach());
+    CHECK_EQ(NodeImpl::post_to_loop_gate_status(gate, &loop, []() {}), 0);
   }
 }
 

@@ -2,7 +2,7 @@
 
 ![](doc/images/vlink.svg)
 
-![](https://img.shields.io/badge/version-v2.3.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
+![](https://img.shields.io/badge/version-v2.4.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
 
 [![CI Lint](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-lint.yml?branch=master&label=CI%20Lint)](https://github.com/thun-res/vlink/actions/workflows/ci-lint.yml) [![CI Test](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-test.yml?branch=master&label=CI%20Test)](https://github.com/thun-res/vlink/actions/workflows/ci-test.yml) [![coverage](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/coverage/badge.json)](https://thun-res.github.io/vlink/coverage/) [![benchmark](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/bench/badge.json)](https://thun-res.github.io/vlink/bench/)
 
@@ -59,7 +59,8 @@ vlink::Server<Req, Resp> server("dds://calc/add");
 server.listen([](const Req& req, Resp& resp) { resp.set_sum(req.left() + req.right()); });
 
 vlink::Client<Req, Resp> client("dds://calc/add");
-if (auto resp = client.invoke(req, std::chrono::seconds(3))) { use(*resp); }
+auto resp = client.invoke(req, std::chrono::seconds(3));
+if (resp) { use(*resp); }
 ```
 
 **Field — state synchronization**
@@ -93,7 +94,7 @@ getter.listen([](const Status& s) { use(s); });
 | `zenoh://` | Zenoh | cross-machine / edge | conditional | beta |
 | `someip://` | vsomeip | automotive Ethernet | no | beta |
 | `mqtt://` | Paho MQTT | cloud | no | beta |
-| `fdbus://` | FDBus | same-host | no | beta |
+| `fdbus://` | FDBus | same-host | no | stable on QNX, beta overall |
 
 URL syntax, query parameters, and per-backend notes are in [Transport Backends and URL](doc/04-transport.md).
 
@@ -116,6 +117,12 @@ VLink can also be integrated into an existing CMake project:
 ```cmake
 find_package(vlink REQUIRED COMPONENTS shm dds)
 target_link_libraries(my_app PRIVATE vlink::vlink vlink::shm vlink::dds)
+```
+
+Python users can install via pip (bundles `intra`, `shm`, `dds`, `ddsc` transports, Proxy, and all 11 `vlink-*` CLI tools):
+
+```bash
+pip install vlink
 ```
 
 Full build, cross-compilation, and integration details are in [Build and Integration](doc/01-started.md).
@@ -190,6 +197,7 @@ VLink automatically runs benchmarks and coverage analysis on every release and p
 | Report | Online report | Wiki summary |
 | --- | --- | --- |
 | 🚀 Benchmarks (vlink-bench) | [View online](https://thun-res.github.io/vlink/bench/) | [Benchmarks](https://github.com/thun-res/vlink/wiki/Benchmarks) |
+| VLink 2.4.0 vs ROS 2 Humble benchmarks | [View online](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
 | 🧪 Code coverage | [View online](https://thun-res.github.io/vlink/coverage/) | [Coverage](https://github.com/thun-res/vlink/wiki/Coverage) |
 
 ---
@@ -210,20 +218,27 @@ VLink automatically runs benchmarks and coverage analysis on every release and p
 
 ```
 vlink/
-├── include/vlink/   public headers (6 primitives + base library + extensions + zero-copy)
-├── src/             core library implementation
-├── modules/         10 transport backend implementations
-├── cli/             10 command-line tools
-├── proxy/           ProxyServer / ProxyAPI
-├── viewer/          Qt desktop visualization tools
-├── webviz/          Foxglove / Rerun bridges
-├── languages/       multi-language bindings
-│   ├── c_api/       C API (for Python / Rust FFI)
-│   └── python_api/  nanobind Python bindings
-├── examples/        usage examples (14 categories, 29 projects)
+├── include/         public headers
+├── src/             core library and transport backends
+├── cli/             command-line tools
+├── viz/             visualization tools
+├── examples/        usage examples
 ├── test/            test suite
 ├── doc/             documentation
-└── CMakeLists.txt   top-level CMake entry
+├── cmake/           CMake modules and templates
+├── thirdparty/      vendored dependencies
+├── tools/           development tools and toolchains
+├── packup/          packaging scripts and installer assets
+├── CMakeLists.txt   top-level CMake entry
+├── Android.bp       Android Soong build configuration
+├── conanfile.py     Conan package recipe
+├── version.txt      project version
+├── README.md        Chinese project overview
+├── README.en.md     English project overview
+├── CHANGELOG.md     changelog
+├── LICENSE          project license
+├── AGENTS.md        agent instructions
+└── AI-POLICY.md     policy for AI-assisted contributions
 ```
 
 ---

@@ -1,5 +1,57 @@
 # 🗒️ 更新日志
 
+## v2.4.0 (2026/11/30)
+
+### 改进
+
+- **QoS 预设**：内置 `QosProfile` 默认 `Liveliness` 改为无限租约（`-1`），旧版有限租约 DDS 读端须同步升级或显式设置。
+- **安全初始化**：新增 `Security::init_openssl_crypto()`。
+- **传输后端**：实现由 `modules/` 迁至 `src/transports/`，公共头文件由 `vlink/modules/*_conf.h` 改为 `vlink/transports/*_transport.h`。`Conf`、`DdsConf` 等类型改为 `Transport`、`DdsTransport`（不兼容更改）。
+- **传输插件**：`ConfPluginInterface` 改为 `TransportPluginInterface`，外部插件须重新编译。优先读取 `VLINK_TRANSPORT_PLUGINS`，未设置或为空时沿用 `VLINK_URL_PLUGINS`。
+- **进程内发布**：异步发布可移交自有 `Bytes`，借用载荷在入队前取得快照。Python 发布可直接移交已有快照。新增 `PublisherImpl::write(Bytes&&)` 虚函数，C++ 传输插件须重新编译。
+- **内存池**按大小直接定位二次幂档位，回收时减少空闲链表扫描。
+- **CPU 采样**支持关闭服务发现的节点。
+- **基础库调度与日志**：`MessageLoop` 与 `ThreadPool` 热路径采用短暂自旋与精确睡眠追踪降低唤醒开销，`MpmcQueue` 消除非二次幂容量的热路径除法，`LoggerBackend` 通过前缀栈拼接与线程 ID 缓存提升日志吞吐，`Timer::has_callback()` 无锁化。
+- **Bag 录放与 MCAP**：`BagWriter::push(Frame&&)` 和 `operator<<(Frame&&)` 支持移交自有载荷，写入新增无插件快路径与 VCAP 256 KiB 输出缓冲；64 位只读回放启用 VCAP `mmap` 与 VDB 256 MiB `mmap`，全速回放跳过逐帧计时锁，并升级内嵌 MCAP 至 `v2.2.0`（硬件 CRC32、消息头合并写入及解析修复）。VDB 和 MCAP 的自动时间戳跨循环启动保持连续，Python writer 在启动前释放时也会处理已入队的帧。
+- **Python 发布**：无订阅者时，`publish()` 和 `publish_fbb()` 跳过大缓冲区的快照复制，包括安全发布时传入的借用缓冲区。
+- **Python 打包**：新增基于 `scikit-build-core` 的 pip 打包配置（`pyproject.toml`）与跨平台 wheel / PyPI 发布流程，随包分发全部 11 个 `vlink-*` 命令行工具（含 `vlink-proxy`），Python 绑定入口调整为 `vlink/` 包结构。
+- **订阅接收复用**：Subscriber 默认复用支持类型的解码对象，可用 `Serializer::is_reuse_supported<T>()` 查询能力，用 `set_reuse_enabled(false)` 关闭。
+- **Cyclone DDS**：0.10 在非 SHM 场景使用定制原生 raw `sertype` 减少编解码拷贝，0.10/11 均支持批量 `take` 并在异常退出读取作用域时归还借用样本。
+- **Zenoh 与共享内存**：Zenoh 大载荷支持自有 `Bytes` 零拷贝发送并去除订阅回调全局工厂锁；SHM / SHM2 跳过无循环预扫描并批量排空事件。
+- **零拷贝类型**：`VLINK_ZEROCOPY_TYPE(T, reuse, borrow)` 分别声明接收复用和载荷借用。使用开发版单参数宏的类型须补上这两个标记。
+- **ProxyServer**：新增进程内回调模式及 Python 绑定，默认仍使用内部 DDS；使用方须重新编译。
+- **Native 地址**：新增 `VLINK_DISCOVERY_NATIVE_IP` 回退。
+- **发现配置**：环境变量由 `VLINK_DISCOVER_*` 统一更名为 `VLINK_DISCOVERY_*`，启动配置须同步更新，不保留旧名称别名。发现基准端口由 `51600` 调整为 `29600`，同一发现域的进程须同步升级。
+- **LZAV 压缩**：升级至 LZAV 7.2，默认压缩输出切换为 Format 4（显式启用压缩的 `.vdb`/`.vdbx` 记录及 `Bytes::compress_data()` 载荷无法由 `v2.3.0` 及更早版本解压），默认仍兼容解压 Format 3，已移除 Format 2 解码支持。
+- **可视化源码**：Qt 桌面套件和 WebViz 桥接分别迁至 `viz/viewer/` 和 `viz/webviz/`。
+
+### 修复
+
+- **Android Fast DDS**：修复注册主题类型时的崩溃。
+- **异步 RPC** 优先交付已收到的应答。Python Future 取消后可唤醒等待方，交付结果时发生的 Python 异常由 `result()` 原样抛出。
+- **任务队列**在关闭时等待并发投递结束。同步消息循环因异常退出时，剩余批次的任务标记为已丢弃，可再次启动循环。
+- **并发通信**修复 SHM 并发发送时的序号错配，保持 SHM2 的通知间隔。Fast DDS 可并发回复不同的 CDR 请求。
+- **零拷贝载荷**：Getter 和 Client 通过 `Serializer::deserialize_owned<TypeT>()` 保留接收载荷，借用的数据通过消息的 `deep_copy` 取得所有权。
+- **Getter**：回调返回且新值构造成功后才更新缓存。跨库传递 `Getter`、`Setter`、`Server` 或其安全变体实例的 C++ 组件须统一重新编译。
+- **Python 通信**在查询订阅者、回复 RPC 和读写字段时释放 GIL，避免与正在分发的 Python 回调互相等待。
+- **Rerun 时间轴**：映射的发送时间写入独立 `send_time` 轴，保留录制时间轴。
+- **Viewer 点云**：对话框完成初始化后再接收数据，UI 刷新与后台接收共享只读帧快照。
+- **Native 发现**：Player / bag play 使用节点级回环公告，取消播放时修改全局发现配置；接收端始终监听回环，修复先启动 Proxy 后播放时偶发缺失 URL。WebViz / Proxy 创建的 Native 节点同步限制公告范围。新增 `Process.native` 及 Python 绑定，使用方须重新编译。
+- **SHM/Player**：关闭运行时前等待发现任务结束，修复停止 SHM 播放后关闭 Proxy 的资源释放竞争。
+- **Proxy 控制与重连**：异步控制按序发布，同步发布成功后清除待发旧控制。重连补发未生效的控制，旧会话清理与新会话隔离；信息订阅缺失保留 5 秒宽限期。
+- **iceoryx**：放宽资源名字符限制，禁止运行时名称包含 IPC 分隔符逗号；修复 2.0.8 运行时重启后共享内存地址登记残留。
+- **Proxy/WebViz DDS**：修复代理通讯参数覆盖业务端点配置，恢复仅 native 模式覆盖业务绑定 IP。
+- **Fast-DDS Topic**：修复创建与销毁竞争，统一复用时的类型与 QoS 校验，兼容 2.x/3.x 查找接口。
+- **RTI DDS Topic**：修复创建与销毁竞争，复用时校验类型与 QoS。
+- **DDS/ddsc 初始化**：六种通信角色创建失败时抛出异常。
+- **核心通信**：`NodeImpl` 新增 `LoopGate` 同步 `MessageLoop` 投递与 `detach()`；修复 `Server`/`Setter`/序列化/URL 解析及回调重入问题，外部 C++ 组件与后端插件须重新编译。
+- **传输后端**：Fast DDS 启用 TLS 时关闭明文 UDP/SHM 且纯 TCP `dds.peer` 改用 TCPv4；修复 CDR 序号、SHM 外部 RouDi 重启地址残留、SHM2 锁与投递及其他后端生命周期问题，移除控制 SHM2 普通 `Bytes` 发布时借用缓冲区的阈值 `VLINK_SHM2_LOAN_MIN`。
+- **消息安全**：配置 `verify_key_pem` 或 `private_key_pem` 时拒绝对称消息。
+- **基础库与零拷贝**：修复 `MultiLoop`、`Process`、协程、图任务、定时器及日志的并发与边界问题；校验点云字段读取边界和对象数组指针对齐，构造 `FastBufferPool` 时同步初始化 `FastBufferManager`。
+- **录制与发现**：修复 Bag 插件并发注销回调、`VDB`/`VCAP` 分包轮转失败处理及 `TriggerRecorder`、服务发现的边界问题。Bag 插件须重新编译。
+- **C/Python 绑定**：修复 C API 边界校验及 Python 退出期回调处理。Python 零拷贝解析器固定输入，支持按 `Field` 取值。
+- **CLI 工具**：统一终止信号清理，修复 `bag`、`bench`、`check`、`efbs`/`eproto`、`monitor`、`parse` 与 `trigger` 的边界、统计、兼容及补全问题。
+
 ## v2.3.0 (2026/09/30)
 
 ### 新增功能

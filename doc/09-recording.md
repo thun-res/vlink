@@ -35,7 +35,7 @@
 | 驱动 | `push(frame)` | `play(cfg)` |
 | 退出 | `wait_for_idle()` + `quit()` + `wait_for_quit()` + `close()` | `auto_quit` 自停 或 `stop()` / `quit()`，再 `wait_for_quit()` |
 
-> **约束**：默认异步 writer 必须在任何 `push()` 前调用 `async_run()`；`sync_mode=true` 的 writer 不启动循环，直接 `push()` 后 `close()`。reader 必须在 `play()` 前调用 `async_run()`。
+> 默认异步 writer 可以先提交帧，再调用 `async_run()` 处理队列。VDB 和 MCAP 的自动时间戳从 writer 创建时起算，启动或重启循环沿用同一起点。`sync_mode=true` 时可直接 `push()` 后 `close()`。reader 必须在 `play()` 前调用 `async_run()`。
 > `BagWriter::close()` 在队列退出后写入最终 metadata、footer 或 split manifest；如需在对象析构前确认这些写入成功，应显式调用并检查 `fail()`。
 > 若 writer 绑定了写侧 `BagPluginInterface`，停止生产后须先调用 `clear_bag_interface()`，让插件在循环仍可接收任务时 `flush()` 尾部帧；随后再按表中顺序等待队列、退出并 `close()`。未绑定插件时无需此步。
 
@@ -59,10 +59,16 @@
 最小录制流程为：创建 writer、启动后台线程、填充 `Frame` 推入。
 
 ```cpp
+#include <vlink/base/logger.h>
 #include <vlink/extension/bag_writer.h>
 
+#include <utility>
+
 auto writer = vlink::BagWriter::create("/data/recording.vdb");
-writer->async_run();
+if (!writer || !writer->async_run()) {
+    VLOG_E("failed to start recording");
+    return;
+}
 
 vlink::Frame frame;
 frame.timestamp   = -1;
@@ -70,15 +76,17 @@ frame.url         = "dds://sensors/lidar";
 frame.ser_type    = "demo.proto.PointCloud";
 frame.schema_type = vlink::SchemaType::kProtobuf;
 frame.action_type = vlink::ActionType::kPublish;
-frame.data        = payload;
-writer->push(frame);
+frame.data        = std::move(payload);
+if (writer->push(std::move(frame)) < 0) {
+    VLOG_E("lidar frame was rejected");
+}
 
 writer->wait_for_idle();
 writer->quit();
 writer->wait_for_quit();
 writer->close();
 if (writer->fail()) {
-    // 处理异步写入或最终化失败
+    VLOG_E("recording write or finalization failed");
 }
 ```
 
@@ -86,11 +94,15 @@ if (writer->fail()) {
 
 | 配置 / 方法 | 语义 |
 | --- | --- |
-| `sync_mode=false`（默认） | `push()` / `push_schema()` 异步入队，须先启动 writer 后台循环 |
+| `sync_mode=false`（默认） | `push()` / `push_schema()` 异步入队，后台循环启动后处理 |
 | `sync_mode=true` | 所有帧、schema 及插件输出都在产生它们的线程同步写入，无需后台循环 |
 | `*writer << frame` | 与 `push(frame)` 使用相同的 writer 级策略；写失败时置位 `fail()` |
 
 `push()` 线程安全，可直接在通信回调内调用。未绑定 bag 插件的异步模式下，返回非负值表示该帧已被队列接受；队列或内存上限触发拒绝时返回负值，已接受的写入不会为新帧让位。绑定插件时，返回值遵循插件转发语义，见 [§9.12](#-912-多文件合并回放)。同步模式会阻塞到落盘，可能违反实时截止期，应在创建 writer 时明确选择，不能与异步写入混用。
+
+VDB 和 MCAP 直接异步录制时，`BagWriter::Config::max_memory_size` 设置队列内存预算，单位为字节，默认 2 GiB。`push(std::move(frame))` 和 `*writer << std::move(frame)` 都可移交自有 `Bytes`，按容量（含前缀）计费。若剩余预算仅容得下有效数据，则复制有效数据入队。借用或 loan 的缓冲仍在入队前复制。右值提交即使返回失败也可能已移走载荷，重试前应重新准备数据。
+
+Python 的 `writer.push(frame)` 与 `writer << frame` 都先保存调用时的帧快照。直接异步录制尚未启动时，释放最后一个 writer 引用会处理已入队的帧和 schema，再关闭文件。销毁期间会跳过 Python schema 和分片回调；依赖这些回调时，应在释放前启动并排空队列。解释器执行完 VLink 的退出清理后，在 `atexit` 回调中创建 writer 会抛出 `RuntimeError`。
 
 ### 9.3.1 Schema 嵌入
 
@@ -137,7 +149,7 @@ auto writer = vlink::BagWriter::create("/data/recording.vdbx", config);
 `cache_size` 始终只表示 VDB 的事务提交字节阈值或 VCAP 的 chunk 大小，不承担模式开关语义。
 
 `max_split_count` 仅对 `.vdbx` / `.vcapx` 分包容器生效。轮转时优先保留新分包；达到上限后从 manifest
-移除并删除最旧分包。若上限清理所需的 manifest 更新或文件删除失败，本次轮转失败；删除失败时会恢复原清单，不会继续写入新分包。
+移除并删除最旧分包。若新分包打开失败，本次写入失败，清单保留原分包。清理旧分包时，manifest 更新或文件删除失败也会使轮转失败；删除失败时恢复原清单。
 
 分割产生新文件时可注册回调获知文件名。第二参数 `before` 决定回调在新文件打开前还是后触发：
 
@@ -177,7 +189,7 @@ reader->play(cfg);
 reader->wait_for_quit();
 ```
 
-> **约束**：`wait_for_quit()` 仅在循环线程退出后返回。一次性回放须置 `cfg.auto_quit = true`，否则播完后线程继续运行、`wait_for_quit()` 永不返回；常驻回放器则不设此标志，改由 `stop()` / `quit()` 收尾。
+> **约束**：`wait_for_quit()` 仅在循环线程退出后返回。一次性回放须置 `cfg.auto_quit = true`，否则播完后线程继续运行、`wait_for_quit()` 永不返回；常驻回放器则不设此标志，改由 `stop()` / `quit()` 收尾。64 位平台上以 `read_only = true` 打开 `.vcap`/`.vdb` 时默认启用只读 `mmap`（不支持或 32 位平台自动回退文件 I/O），映射贯穿该 `BagReader` 打开周期（含回放、暂停及游标读取），关闭前请勿截断或就地覆写同一文件。
 
 输出回调在 reader 的后台线程触发；reader 自动从文件元数据回填 `frame.ser_type` / `schema_type`，应用层据此选择反序列化方式（`frame.data` 的浅视图语义见 [§9.1](#-91-概念与数据模型) `Frame` 表）。
 
@@ -232,7 +244,7 @@ reader->play(cfg);
 
 ## ⏩ 9.7 游标顺序读取
 
-除 `play()` 的定时回放外，`BagReader` 另提供一条**同步顺序读取**通道：游标。它按录制顺序逐帧把数据交还调用线程，**无后台线程、无帧间延时**，也不依赖 `async_run()` / `play()`，适合离线批处理、转码、抽帧统计等不需要按真实时序节流的场景。
+除 `play()` 的定时回放外，`BagReader` 另提供一条**同步顺序读取**通道：游标。它按存储后端的读取顺序逐帧把数据交还调用线程，**无后台线程、无帧间延时**，也不依赖 `async_run()` / `play()`，适合离线批处理、转码、抽帧统计等不需要按真实时序节流的场景。
 
 ```cpp
 auto reader = vlink::BagReader::create("/data/recording.vdb");
@@ -253,7 +265,7 @@ while (*reader >> frame) {           // 等价于 while (reader->read_next(frame
 | 方法 | 语义 |
 | --- | --- |
 | `open_cursor(config)` | 按 `config` 打开（或重置）游标；成功返回 `true`，打开失败置位 `fail()` 并返回 `false` |
-| `open_cursor()` | 等价于以默认 `Config` 打开，全量、不过滤、按录制顺序遍历 |
+| `open_cursor()` | 等价于以默认 `Config` 打开，全量、不过滤、按存储后端的读取顺序遍历 |
 | `read_next(out)` | 读下一帧填入 `out`；到末尾置位 `eof()`、出错置位 `fail()`，二者均返回 `false` |
 | `*reader >> frame` | `read_next()` 的流式别名，返回 `*this`，可 `while (reader >> frame)` |
 | `eof()` / `fail()` | 是否已到文件末尾 / 上次游标操作是否失败 |
@@ -261,7 +273,7 @@ while (*reader >> frame) {           // 等价于 while (reader->read_next(frame
 
 `read_next()` / `operator>>` 在首次调用时会自动以默认 `Config` 懒打开游标，因此仅在需要过滤或设置时间窗时才必须显式 `open_cursor()`；再次调用 `open_cursor()` 会重绕游标、重新套用 `config` 并清除 `eof()` / `fail()` 状态。
 
-> **行为约束**：游标仅 `Config::filter_urls` 与 `begin_time` / `end_time` 时间窗生效，`rate` / `times` / `auto_*` / `skip_blank` 等定时回放参数一律被忽略；已绑定的 `BagPluginInterface` 的 URL 重映射与排除仍然生效，但其 `on_read()` 拦截（仅回放路径触发）不会运行。游标为单线程，不要与同一 reader 上正在进行的 `play()` 会话并发驱动。`frame.data` 是浅视图，仅在下一次 `read_next()` / `operator>>` 前有效，需外带先复制。
+> **行为约束**：游标仅 `Config::filter_urls` 与 `begin_time` / `end_time` 时间窗生效，`rate` / `times` / `auto_*` / `skip_blank` 等定时回放参数一律被忽略；已绑定的 `BagPluginInterface` 的 URL 重映射与排除仍然生效，但其 `on_read()` 拦截（仅回放路径触发）不会运行。游标为单线程，不要与同一 reader 上正在进行的 `play()` 会话并发驱动。C++ 的 `frame.data` 是浅视图，仅在下一次 `read_next()` / `operator>>` 前有效，需外带先复制。Python 的 `read_next()` 和迭代器返回拥有独立载荷的 `Frame`，可保留供后续使用。
 
 ---
 
@@ -477,7 +489,8 @@ vlink::TriggerRecorder recorder(   // 构造即校验配置并获取全部资源
 
 // 可选：插件库名与搜索路径属于宿主配置；由宿主加载后显式绑定
 vlink::Plugin bag_plugin_loader;
-if (auto bag_plugin = bag_plugin_loader.load<vlink::BagPluginInterface>("edr_reorder", 2, 0)) {
+auto bag_plugin = bag_plugin_loader.load<vlink::BagPluginInterface>("edr_reorder", 2, 0);
+if (bag_plugin) {
   recorder.bind_bag_interface(bag_plugin);
 }
 
@@ -500,7 +513,7 @@ recorder.quit();
 recorder.wait_for_quit();
 ```
 
-`RawSubFactory` 按引擎传入的 URL 和 `InitType` 创建订阅器，并可在返回前设置 `dds.ip` 等必须早于 `init()` 生效的宿主侧 transport 属性，但不应自行初始化或监听；getter 语义、丢帧统计、schema、发现开关、`init()` 与 `listen()` 仍由引擎统一处理。factory 写在宿主编译单元中，使 URL 的头文件内联分派能看到宿主所链接 transport target 传播的 `VLINK_SUPPORT_*`。若宿主没有直接链接对应共享后端，可在进程首次初始化 URL 前设置 `VLINK_URL_PLUGINS=auto` 允许已知 transport 按需加载，或把该变量设为模块列表进行显式预加载；为空或设为 `none` 时关闭插件加载，详见 [传输后端与 URL](04-transport.md)。
+`RawSubFactory` 按引擎传入的 URL 和 `InitType` 创建订阅器，并可在返回前设置 `dds.ip` 等必须早于 `init()` 生效的宿主侧 transport 属性，但不应自行初始化或监听；getter 语义、丢帧统计、schema、发现开关、`init()` 与 `listen()` 仍由引擎统一处理。factory 写在宿主编译单元中，使 URL 的头文件内联分派能看到宿主所链接 transport target 传播的 `VLINK_SUPPORT_*`。若宿主没有直接链接对应共享后端，可在进程首次初始化 URL 前设置 `VLINK_TRANSPORT_PLUGINS=auto` 允许已知 transport 按需加载，或把该变量设为后端列表进行显式预加载；设为 `none` 时关闭插件加载，详见 [传输后端与 URL](04-transport.md)。
 
 `TriggerRecorder` 继承 `MessageLoop`，与其他 VLink 循环类一样直接使用基类的 `async_run()`、`quit()` 和 `wait_for_quit()`；等待 post 窗口与写盘都在它自身的循环线程上执行。`dump()` 为非阻塞：它记下触发时刻后异步完成"等待本次参与 URL 的最大有效 `post` 窗口 → 重排 → 写盘"，其间若再次触发则被拒绝（落盘串行化）。两参数重载在任务成功入队时同步返回已经确定的输出路径，包括自动命名的防覆盖后缀。若已接受的 dump 尚在等待 post 窗口，`quit()` 遵循 `MessageLoop` 语义终止该延时任务；需要保留该文件时，应先等待 `is_dumping()` 变为 `false` 再退出。`TriggerParams` 可临时缩小本次的 `pre` / `post`（只能相对配置缩小，因环形缓冲仅按配置时长保留历史）、指定输出路径 / 文件名，并用可同时设置的 URL 精确 `whitelist` / `blacklist` 及不区分大小写的子串做两层过滤；精确名单先保留白名单再剔除黑名单，`black_mode` 仅切换子串过滤的白名单 / 黑名单模式。落盘产物即标准 bag 文件，可由 `BagReader`、游标读取或图形化 `vlink-player` 进一步处理。
 

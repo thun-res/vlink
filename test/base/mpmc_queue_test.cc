@@ -349,12 +349,15 @@ TEST_SUITE("base-MpmcQueue") {
     CHECK_FALSE(q.try_push(1));
   }
 
-  TEST_CASE("notify_to_quit makes try_pop return false") {
+  TEST_CASE("pop and try_pop leave queued values untouched after notify_to_quit") {
     MpmcQueue<int> q(4);
     q.push(42);
     q.notify_to_quit();
     int val = -1;
     CHECK_FALSE(q.try_pop(val));
+    q.pop(val);
+    CHECK_EQ(val, -1);
+    CHECK_EQ(q.size(), 1);
   }
 
   TEST_CASE("emplace with kConditionBehavior after notify_to_quit is a no-op") {
@@ -373,6 +376,7 @@ TEST_SUITE("base-MpmcQueue") {
     for (int i = 0; i < kWaiters; ++i) {
       waiters.emplace_back([&]() {
         bool result = q.wait_not_empty();
+
         if (!result) {
           unblocked.fetch_add(1, std::memory_order_acq_rel);
         }
@@ -407,10 +411,13 @@ TEST_SUITE("base-MpmcQueue") {
       consumers.emplace_back([&]() {
         while (true) {
           int already = consumed.load(std::memory_order_acquire);
+
           if (already >= kTotal) {
             break;
           }
+
           int val = 0;
+
           if (q.try_pop(val)) {
             sum_consumed.fetch_add(val, std::memory_order_relaxed);
             consumed.fetch_add(1, std::memory_order_acq_rel);
@@ -464,6 +471,7 @@ TEST_SUITE("base-MpmcQueue") {
       int received = 0;
       while (received < kN) {
         Point p;
+
         if (q.try_pop(p)) {
           sum_x.fetch_add(p.x, std::memory_order_relaxed);
           ++received;

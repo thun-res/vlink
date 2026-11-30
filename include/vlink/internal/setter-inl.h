@@ -48,29 +48,29 @@ inline typename Setter<ValueT, SecT>::SharedPtr Setter<ValueT, SecT>::create_sha
 }
 
 template <typename ValueT, SecurityType SecT>
-template <typename ConfT, typename>
-inline Setter<ValueT, SecT>::Setter(const ConfT& conf, InitType type) {
-  static_assert(ConfT::get_allow_impl_type() & kImplType, "Conf does not support setter mode.");
+template <typename TransportT, typename>
+inline Setter<ValueT, SecT>::Setter(const TransportT& transport, InitType type) {
+  static_assert(TransportT::get_allow_impl_type() & kImplType, "Transport does not support setter mode.");
 
-  if VUNLIKELY (!conf.parse(kImplType) || !conf.is_valid()) {
-    VLOG_F(conf, " setter configuration is invalid or could not be parsed.");
+  if VUNLIKELY (!transport.parse(kImplType) || !transport.is_valid()) {
+    VLOG_F(transport, " setter configuration is invalid or could not be parsed.");
     return;
   }
 
-  this->impl_ = conf.create_setter();
+  this->impl_ = transport.create_setter();
 
   if VUNLIKELY (!this->impl_) {
-    VLOG_F(conf, " setter implementation not available for this transport.");
+    VLOG_F(transport, " setter implementation not available for this transport.");
     return;
   }
 
-  this->impl_->transport_type = conf.get_transport_type();
+  this->impl_->transport_type = transport.get_transport_type();
   this->impl_->ser_type = Serializer::get_serialized_type<kValueType, ValueT>();
   this->impl_->schema_type = Serializer::get_schema_type<kValueType, ValueT>();
   this->impl_->is_cdr_type = Serializer::is_cdr_type<ValueT>();
 
-  if constexpr (std::is_same_v<ConfT, Url>) {
-    this->impl_->url = conf.get_str();
+  if constexpr (std::is_same_v<TransportT, Url>) {
+    this->impl_->url = transport.get_str();
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -100,14 +100,32 @@ inline bool Setter<ValueT, SecT>::init() {
 
   this->impl_->sync([this]() {
     std::optional<ValueT> snapshot;
+    uint64_t snapshot_version = 0;
+
     {
       std::lock_guard lock(mtx_);
+
+      if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire) || !value_.has_value()) {
+        return;
+      }
+
+      snapshot = value_;
+      snapshot_version = version_;
+    }
+
+    write(*snapshot);
+
+    {
+      std::lock_guard lock(mtx_);
+
+      if VLIKELY (version_ == snapshot_version || !this->has_inited_.load(std::memory_order_acquire) || !value_) {
+        return;
+      }
+
       snapshot = value_;
     }
 
-    if VLIKELY (snapshot.has_value()) {
-      write(snapshot.value());
-    }
+    write(*snapshot);
   });
 
   return true;
@@ -126,7 +144,18 @@ inline void Setter<ValueT, SecT>::set(const ValueT& value) {
 
   {
     std::lock_guard lock(mtx_);
-    value_.emplace(value);
+
+    if constexpr (std::is_same_v<ValueT, Bytes>) {
+      if (value_.has_value() && (value.offset() != 0U || value_->real_size() != value.size())) {
+        value_.reset();
+      }
+
+      value_ = value;
+    } else {
+      value_.emplace(value);
+    }
+
+    ++version_;
   }
 
   if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
@@ -153,18 +182,9 @@ inline void Setter<ValueT, SecT>::write(const ValueT& value) {
     write_bytes(value);
   } else {
     Bytes msg_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
 
-    if VUNLIKELY (!Serializer::serialize_to_transport<kValueType>(
-                      value, msg_data, this->impl_->transport_type, use_loan,
-                      [this](size_t size) { return this->impl_->loan(size); })) {
+    if VUNLIKELY (!this->template serialize_to_transport<kValueType>(value, msg_data)) {
       VLOG_T("Setter serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(msg_data);
-        }
-      }
 
       return;
     }
@@ -185,7 +205,7 @@ inline void Setter<ValueT, SecT>::write_bytes(const Bytes& data) {
 
     this->impl_->write(sec_data);
   } else {
-    this->impl_->try_record(ActionType::kSet, data);
+    this->impl_->record_before_send(ActionType::kSet, data);
 
     this->impl_->write(data);
   }
@@ -214,9 +234,9 @@ inline typename SecuritySetter<ValueT>::SharedPtr SecuritySetter<ValueT>::create
 }
 
 template <typename ValueT>
-template <typename ConfT, typename SecurityConfigT, typename>
-inline SecuritySetter<ValueT>::SecuritySetter(const ConfT& conf, SecurityConfigT&& sec_cfg, InitType type)
-    : Setter<ValueT, SecurityType::kWithSecurity>(conf, InitType::kWithoutInit) {
+template <typename TransportT, typename SecurityConfigT, typename>
+inline SecuritySetter<ValueT>::SecuritySetter(const TransportT& transport, SecurityConfigT&& sec_cfg, InitType type)
+    : Setter<ValueT, SecurityType::kWithSecurity>(transport, InitType::kWithoutInit) {
   static_assert(std::is_same_v<std::decay_t<SecurityConfigT>, Security::Config>,
                 "SecurityConfigT must be Security::Config.");
 

@@ -63,7 +63,7 @@ struct TriggerRecorder::UrlBuffer final {
 
   std::mutex mtx;
   std::deque<Entry> ring;
-  int64_t bytes{0};
+  std::atomic<int64_t> bytes{0};
   int64_t pre_us{0};
   int64_t post_us{0};
   std::atomic<int64_t> retention_us{0};
@@ -95,7 +95,6 @@ struct TriggerRecorder::Impl final {  // NOLINT(clang-analyzer-optin.performance
   Config config;
   RawSubFactory raw_sub_factory;
   ElapsedTimer capture_timer{ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro};
-  int64_t anchor_wall_us{0};
 
   std::atomic<int64_t> max_post_all_us{0};
   std::atomic<int64_t> global_bytes{0};
@@ -231,6 +230,10 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
   int64_t max_post = 0;
   std::vector<std::string> filter_list = Helpers::split_any(request.filter_str);
 
+  for (auto& filter : filter_list) {
+    std::transform(filter.begin(), filter.end(), filter.begin(), [](unsigned char c) { return std::tolower(c); });
+  }
+
   {
     std::shared_lock map_lock(impl_->url_buffer_mtx);
     job->frozen_buffers.reserve(impl_->url_buffer_map.size());
@@ -251,16 +254,13 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
         std::string left_str = entry.second->url;
         std::transform(left_str.begin(), left_str.end(), left_str.begin(),
                        [](unsigned char c) { return std::tolower(c); });
+
         for (const auto& filter : filter_list) {
           if (filter.empty()) {
             continue;
           }
 
-          std::string right_str = filter;
-          std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                         [](unsigned char c) { return std::tolower(c); });
-
-          if (left_str.find(right_str) != std::string::npos) {
+          if (left_str.find(filter) != std::string::npos) {
             skip = request.black_mode ? true : false;
             break;
           }
@@ -285,9 +285,10 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
 
   const int64_t delay_ms = max_post > 0 ? max_post / 1000 + impl_->config.retention_guard_ms : 0;
 
-  std::weak_ptr<DumpJob> weak_job = job;
-  auto task = [this, weak_job]() {
-    if (auto locked_job = weak_job.lock()) {
+  auto task = [this, weak_job = std::weak_ptr<DumpJob>(job)]() {
+    auto locked_job = weak_job.lock();
+
+    if (locked_job) {
       do_dump(*locked_job);
     }
   };
@@ -316,7 +317,7 @@ bool TriggerRecorder::is_dumping() const noexcept { return impl_->dumping.load(s
 void TriggerRecorder::bind_trigger_interface(const std::shared_ptr<TriggerPluginInterface>& trigger_interface) {
   std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
 
-  if VUNLIKELY (impl_->running.load(std::memory_order_acquire)) {
+  if VUNLIKELY (impl_->running.load(std::memory_order_acquire) || is_running()) {
     VLOG_E("TriggerRecorder: trigger plugin must be bound while the recorder is stopped");
     return;
   }
@@ -329,7 +330,7 @@ void TriggerRecorder::clear_trigger_interface() { bind_trigger_interface(nullptr
 void TriggerRecorder::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& bag_interface) {
   std::lock_guard lock(impl_->lifecycle_mtx);
 
-  if VUNLIKELY (impl_->running.load(std::memory_order_acquire)) {
+  if VUNLIKELY (impl_->running.load(std::memory_order_acquire) || is_running()) {
     VLOG_E("TriggerRecorder: bag plugin must be bound while the recorder is stopped");
     return;
   }
@@ -342,60 +343,74 @@ void TriggerRecorder::clear_bag_interface() { bind_bag_interface(nullptr); }
 void TriggerRecorder::on_begin() {
   MessageLoop::on_begin();
 
-  std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
+  std::shared_ptr<TriggerPluginInterface> trigger_plugin;
 
-  if (!impl_->viewer) {
-    try {
-      impl_->viewer = std::make_unique<DiscoveryViewer>(impl_->config.discovery_filter);
-      impl_->viewer->register_callback(
-          [this](const std::vector<DiscoveryViewer::Info>& list) { handle_discovery(list); });
-    } catch (const std::exception& e) {
-      VLOG_E("TriggerRecorder: discovery viewer setup failed: ", e.what());
-      return;
+  {
+    std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
+
+    if (!impl_->viewer) {
+      try {
+        impl_->viewer = std::make_unique<DiscoveryViewer>(impl_->config.discovery_filter);
+        impl_->viewer->register_callback(
+            [this](const std::vector<DiscoveryViewer::Info>& list) { handle_discovery(list); });
+      } catch (const std::exception& e) {
+        VLOG_E("TriggerRecorder: discovery viewer setup failed: ", e.what());
+        return;
+      }
     }
+
+    impl_->capture_timer.start();
+    impl_->cache_overflow_warned.store(false, std::memory_order_relaxed);
+
+    if VUNLIKELY (!impl_->sweep_timer.attach(this)) {
+      VLOG_E("TriggerRecorder: sweep timer failed to attach");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return;                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    if VUNLIKELY (!impl_->viewer->async_run()) {
+      VLOG_E("TriggerRecorder: discovery viewer failed to start");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return;                                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    impl_->sweep_timer.start([this]() { sweep_evict(); });
+
+    impl_->running.store(true, std::memory_order_release);
+    trigger_plugin = impl_->trigger_plugin;
   }
 
-  impl_->capture_timer.start();
-  impl_->cache_overflow_warned.store(false, std::memory_order_relaxed);
-  impl_->anchor_wall_us =
-      static_cast<int64_t>(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro)) - impl_->capture_timer.get();
-
-  if VUNLIKELY (!impl_->viewer->async_run()) {
-    VLOG_E("TriggerRecorder: discovery viewer failed to start");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if VUNLIKELY (!impl_->sweep_timer.attach(this)) {
-    return;
-  }
-
-  impl_->sweep_timer.start([this]() { sweep_evict(); });
-
-  impl_->running.store(true, std::memory_order_release);
-
-  if (impl_->trigger_plugin) {
-    impl_->trigger_plugin->on_start();
+  if (trigger_plugin) {
+    trigger_plugin->on_start();
   }
 }
 
 void TriggerRecorder::on_end() {
-  std::unique_lock lifecycle_lock(impl_->lifecycle_mtx);
-
-  const bool recorder_started = impl_->running.exchange(false, std::memory_order_acq_rel);
-  impl_->sweep_timer.stop();
-
-  if (impl_->viewer) {
-    impl_->viewer->quit(true);
-    impl_->viewer->wait_for_quit();
-    impl_->viewer.reset();
-  }
-
-  impl_->dumping.store(false, std::memory_order_release);
-  auto abandoned_job = std::move(impl_->active_dump_job);
-
+  bool recorder_started = false;
+  std::unique_ptr<DiscoveryViewer> viewer;
+  std::shared_ptr<DumpJob> abandoned_job;
   std::vector<std::shared_ptr<RawSub>> retired_subscribers;
+  std::shared_ptr<TriggerPluginInterface> trigger_plugin;
 
   {
+    std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
+
+    recorder_started = impl_->running.exchange(false, std::memory_order_acq_rel);
+    impl_->sweep_timer.stop();
+    viewer = std::move(impl_->viewer);
+    trigger_plugin = impl_->trigger_plugin;
+  }
+
+  if (viewer) {
+    viewer->quit(true);
+    viewer->wait_for_quit();
+    viewer.reset();
+  }
+
+  {
+    std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
+
+    impl_->dumping.store(false, std::memory_order_release);
+    abandoned_job = std::move(impl_->active_dump_job);
+
     std::unique_lock lock(impl_->url_buffer_mtx);
     retired_subscribers.reserve(impl_->url_buffer_map.size());
 
@@ -412,16 +427,22 @@ void TriggerRecorder::on_end() {
 
   if (recorder_started) {
     if VUNLIKELY (abandoned_job) {
-      notify_dump_failed(*abandoned_job, "dump abandoned at shutdown");
+      VLOG_E("TriggerRecorder: dump failed -> ", abandoned_job->path, " error=dump abandoned at shutdown");
+
+      if (trigger_plugin) {
+        TriggerPluginInterface::DumpResult result;
+        result.reason = abandoned_job->params.reason;
+        result.path = abandoned_job->path;
+        result.error = "dump abandoned at shutdown";
+        trigger_plugin->on_dump_failed(result);
+      }
     }
 
-    if (impl_->trigger_plugin) {
-      impl_->trigger_plugin->flush();
-      impl_->trigger_plugin->on_stop();
+    if (trigger_plugin) {
+      trigger_plugin->flush();
+      trigger_plugin->on_stop();
     }
   }
-
-  lifecycle_lock.unlock();
 
   MessageLoop::on_end();
 }
@@ -461,99 +482,192 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
     return;
   }
 
+  const int64_t max_size = url_buffer.max_size;
+  const int64_t max_cache_size = impl_->config.max_cache_size;
+  const bool drop_newest = impl_->config.overflow == kDropNewest;
+
+  auto evict_expired = [&](int64_t capture_ts) -> int64_t {
+    const int64_t horizon = capture_ts - url_buffer.retention_us.load(std::memory_order_relaxed);
+    int64_t url_bytes = url_buffer.bytes.load(std::memory_order_relaxed);
+    int64_t expired_bytes = 0;
+
+    while (!url_buffer.ring.empty() && url_buffer.ring.front().capture_ts_us < horizon) {
+      const auto size = static_cast<int64_t>(url_buffer.ring.front().payload->size());
+      url_bytes -= size;
+      expired_bytes += size;
+      url_buffer.ring.pop_front();
+    }
+
+    if (expired_bytes > 0) {
+      url_buffer.bytes.store(url_bytes, std::memory_order_relaxed);
+      impl_->global_bytes.fetch_sub(expired_bytes, std::memory_order_relaxed);
+    }
+
+    return url_bytes;
+  };
+
+  bool maybe_full = false;
+
+  if (drop_newest) {
+    if (max_size > 0 && url_buffer.bytes.load(std::memory_order_relaxed) > max_size - incoming) {
+      maybe_full = true;
+    } else if (max_cache_size > 0 && impl_->global_bytes.load(std::memory_order_relaxed) > max_cache_size - incoming) {
+      maybe_full = true;
+    }
+  } else if (max_cache_size > 0) {
+    const int64_t global_hint = impl_->global_bytes.load(std::memory_order_relaxed);
+    const int64_t global_limit = max_cache_size - incoming;
+
+    if (global_hint > global_limit && global_hint - url_buffer.bytes.load(std::memory_order_relaxed) > global_limit) {
+      maybe_full = true;
+    }
+  }
+
+  if VUNLIKELY (maybe_full) {
+    bool drop = false;
+    bool warn_overflow = false;
+    int64_t warn_global = 0;
+
+    {
+      std::lock_guard lock(url_buffer.mtx);
+
+      if VUNLIKELY (!url_buffer.sub) {
+        return;
+      }
+
+      const int64_t url_bytes = evict_expired(impl_->capture_timer.get());
+
+      if (drop_newest && max_size > 0 && url_bytes > max_size - incoming) {
+        return;
+      }
+
+      if (max_cache_size > 0) {
+        const int64_t global = impl_->global_bytes.load(std::memory_order_relaxed);
+        const int64_t global_limit = max_cache_size - incoming;
+
+        if ((drop_newest && global > global_limit) || (!drop_newest && global - url_bytes > global_limit)) {
+          drop = true;
+
+          if (!impl_->cache_overflow_warned.exchange(true, std::memory_order_relaxed)) {
+            warn_overflow = true;
+            warn_global = global;
+          }
+        }
+      }
+    }
+
+    if (warn_overflow) {
+      VLOG_W("TriggerRecorder: max_cache_size exceeded, current=", warn_global, " incoming=", incoming,
+             " limit=", max_cache_size, " policy=", drop_newest ? "drop" : "cover");
+    }
+
+    if (drop) {
+      return;
+    }
+  }
+
   auto payload = std::make_shared<const Bytes>(Bytes::deep_copy(data.data(), data_size));
 
   if VUNLIKELY (payload->size() != data_size) {
     return;
   }
 
-  std::lock_guard lock(url_buffer.mtx);
+  bool warn_overflow = false;
+  int64_t warn_global = 0;
 
-  if VUNLIKELY (!url_buffer.sub) {
-    return;
-  }
+  {
+    std::lock_guard lock(url_buffer.mtx);
 
-  const int64_t capture_ts = impl_->capture_timer.get();
-  const int64_t horizon = capture_ts - url_buffer.retention_us.load(std::memory_order_relaxed);
+    if VUNLIKELY (!url_buffer.sub) {
+      return;
+    }
 
-  while (!url_buffer.ring.empty() && url_buffer.ring.front().capture_ts_us < horizon) {
-    const auto size = static_cast<int64_t>(url_buffer.ring.front().payload->size());
-    url_buffer.bytes -= size;
-    impl_->global_bytes.fetch_sub(size, std::memory_order_relaxed);
-    url_buffer.ring.pop_front();
-  }
+    const int64_t capture_ts = impl_->capture_timer.get();
+    const int64_t url_bytes = evict_expired(capture_ts);
 
-  const size_t evictable_count = url_buffer.ring.size();
-  size_t evict_count = 0;
-  int64_t evict_bytes = 0;
-  int64_t local_need = 0;
+    const size_t evictable_count = url_buffer.ring.size();
+    size_t evict_count = 0;
+    int64_t evict_bytes = 0;
+    int64_t local_need = 0;
 
-  if (url_buffer.max_size > 0 && url_buffer.bytes > url_buffer.max_size - incoming) {
-    local_need = url_buffer.bytes - (url_buffer.max_size - incoming);
-  }
+    if (max_size > 0 && url_bytes > max_size - incoming) {
+      local_need = url_bytes - (max_size - incoming);
+    }
 
-  if (local_need > 0 && impl_->config.overflow == kDropNewest) {
-    return;
-  }
+    if (local_need > 0 && drop_newest) {
+      return;
+    }
 
-  url_buffer.ring.push_back(UrlBuffer::Entry{capture_ts, std::move(payload)});
+    url_buffer.ring.push_back(UrlBuffer::Entry{capture_ts, std::move(payload)});
 
-  int64_t global = impl_->global_bytes.load(std::memory_order_relaxed);
+    int64_t global = impl_->global_bytes.load(std::memory_order_relaxed);
+    bool committed = false;
 
-  while (true) {
-    int64_t global_need = 0;
+    while (true) {
+      int64_t global_need = 0;
 
-    if (impl_->config.max_cache_size > 0 && global > impl_->config.max_cache_size - incoming) {
-      global_need = global - (impl_->config.max_cache_size - incoming);
+      if (max_cache_size > 0 && global > max_cache_size - incoming) {
+        global_need = global - (max_cache_size - incoming);
 
-      if (!impl_->cache_overflow_warned.exchange(true, std::memory_order_relaxed)) {
-        VLOG_W("TriggerRecorder: max_cache_size exceeded, current=", global, " incoming=", incoming,
-               " limit=", impl_->config.max_cache_size,
-               " policy=", impl_->config.overflow == kDropNewest ? "drop" : "cover");
+        if (!impl_->cache_overflow_warned.exchange(true, std::memory_order_relaxed)) {
+          warn_overflow = true;
+          warn_global = global;
+        }
+
+        if (drop_newest) {
+          payload = std::move(url_buffer.ring.back().payload);
+          url_buffer.ring.pop_back();
+          break;
+        }
       }
 
-      if (impl_->config.overflow == kDropNewest) {
+      const int64_t need = std::max(local_need, global_need);
+
+      while (evict_count < evictable_count && evict_bytes < need) {
+        evict_bytes += static_cast<int64_t>(url_buffer.ring[evict_count].payload->size());
+        ++evict_count;
+      }
+
+      while (evict_count > 0 &&
+             evict_bytes - static_cast<int64_t>(url_buffer.ring[evict_count - 1].payload->size()) >= need) {
+        evict_bytes -= static_cast<int64_t>(url_buffer.ring[evict_count - 1].payload->size());
+        --evict_count;
+      }
+
+      if (evict_bytes < need || evict_bytes > global) {
+        payload = std::move(url_buffer.ring.back().payload);
         url_buffer.ring.pop_back();
-        return;
+        break;
+      }
+
+      if VUNLIKELY (global - evict_bytes > std::numeric_limits<int64_t>::max() - incoming) {
+        payload = std::move(url_buffer.ring.back().payload);
+        url_buffer.ring.pop_back();
+        break;
+      }
+
+      const int64_t desired = global - evict_bytes + incoming;
+
+      if (impl_->global_bytes.compare_exchange_weak(global, desired, std::memory_order_relaxed,
+                                                    std::memory_order_relaxed)) {
+        committed = true;
+        break;
       }
     }
 
-    const int64_t need = std::max(local_need, global_need);
+    if (committed) {
+      for (size_t index = 0; index < evict_count; ++index) {
+        url_buffer.ring.pop_front();
+      }
 
-    while (evict_count < evictable_count && evict_bytes < need) {
-      evict_bytes += static_cast<int64_t>(url_buffer.ring[evict_count].payload->size());
-      ++evict_count;
-    }
-
-    while (evict_count > 0 &&
-           evict_bytes - static_cast<int64_t>(url_buffer.ring[evict_count - 1].payload->size()) >= need) {
-      evict_bytes -= static_cast<int64_t>(url_buffer.ring[evict_count - 1].payload->size());
-      --evict_count;
-    }
-
-    if (evict_bytes < need || evict_bytes > global) {
-      url_buffer.ring.pop_back();
-      return;
-    }
-
-    if VUNLIKELY (global - evict_bytes > std::numeric_limits<int64_t>::max() - incoming) {
-      url_buffer.ring.pop_back();
-      return;
-    }
-
-    const int64_t desired = global - evict_bytes + incoming;
-
-    if (impl_->global_bytes.compare_exchange_weak(global, desired, std::memory_order_relaxed,
-                                                  std::memory_order_relaxed)) {
-      break;
+      url_buffer.bytes.store(url_bytes - evict_bytes + incoming, std::memory_order_relaxed);
     }
   }
 
-  for (size_t index = 0; index < evict_count; ++index) {
-    url_buffer.ring.pop_front();
+  if (warn_overflow) {
+    VLOG_W("TriggerRecorder: max_cache_size exceeded, current=", warn_global, " incoming=", incoming,
+           " limit=", max_cache_size, " policy=", drop_newest ? "drop" : "cover");
   }
-
-  url_buffer.bytes = url_buffer.bytes - evict_bytes + incoming;
 }
 
 std::shared_ptr<TriggerRecorder::UrlBuffer> TriggerRecorder::build_url_buffer(const DiscoveryViewer::Info& info) {
@@ -613,13 +727,15 @@ std::shared_ptr<TriggerRecorder::UrlBuffer> TriggerRecorder::build_url_buffer(co
     }
 
     url_buffer->sub = std::move(sub);
-    std::weak_ptr<UrlBuffer> weak_buffer = url_buffer;
 
-    if VUNLIKELY (!url_buffer->sub->listen([this, weak_buffer](const Bytes& data) {
-                    if (auto locked = weak_buffer.lock()) {
-                      handle_data(*locked, data);
-                    }
-                  })) {
+    if VUNLIKELY (!url_buffer->sub->listen(
+                      [this, weak_buffer = std::weak_ptr<UrlBuffer>(url_buffer)](const Bytes& data) {
+                        auto locked = weak_buffer.lock();
+
+                        if (locked) {
+                          handle_data(*locked, data);
+                        }
+                      })) {
       deactivate_url_buffer(*url_buffer);
       VLOG_W("TriggerRecorder: subscriber listen failed, URL skipped: ", info.url);
       return nullptr;
@@ -638,11 +754,12 @@ std::shared_ptr<TriggerRecorder::UrlBuffer> TriggerRecorder::build_url_buffer(co
 
 std::shared_ptr<TriggerRecorder::RawSub> TriggerRecorder::deactivate_url_buffer(UrlBuffer& url_buffer) {
   std::lock_guard ring_lock(url_buffer.mtx);
+  const int64_t url_bytes = url_buffer.bytes.load(std::memory_order_relaxed);
 
   if (url_buffer.frozen) {
     url_buffer.final_lost = url_buffer.sub->get_lost();
-  } else if (url_buffer.bytes > 0) {
-    impl_->global_bytes.fetch_sub(url_buffer.bytes, std::memory_order_relaxed);
+  } else if (url_bytes > 0) {
+    impl_->global_bytes.fetch_sub(url_bytes, std::memory_order_relaxed);
   }
 
   return std::move(url_buffer.sub);
@@ -684,12 +801,12 @@ void TriggerRecorder::handle_discovery(const std::vector<DiscoveryViewer::Info>&
   }
 
   for (const auto& info : list) {
-    if (impl_->config.destroy_on_offline) {
-      current.insert(info.url);
-    }
-
     if ((info.type & (kPublisher | kSetter)) == 0) {
       continue;
+    }
+
+    if (impl_->config.destroy_on_offline) {
+      current.insert(info.url);
     }
 
     if ((std::find(impl_->config.blacklist.begin(), impl_->config.blacklist.end(), info.url) !=
@@ -768,12 +885,19 @@ void TriggerRecorder::sweep_evict() {
     std::lock_guard ring_lock(url_buffer->mtx);
 
     const int64_t horizon = now - url_buffer->retention_us.load(std::memory_order_relaxed);
+    int64_t url_bytes = url_buffer->bytes.load(std::memory_order_relaxed);
+    int64_t expired_bytes = 0;
 
     while (!url_buffer->ring.empty() && url_buffer->ring.front().capture_ts_us < horizon) {
       const auto size = static_cast<int64_t>(url_buffer->ring.front().payload->size());
-      url_buffer->bytes -= size;
-      impl_->global_bytes.fetch_sub(size, std::memory_order_relaxed);
+      url_bytes -= size;
+      expired_bytes += size;
       url_buffer->ring.pop_front();
+    }
+
+    if (expired_bytes > 0) {
+      url_buffer->bytes.store(url_bytes, std::memory_order_relaxed);
+      impl_->global_bytes.fetch_sub(expired_bytes, std::memory_order_relaxed);
     }
   }
 }
@@ -795,8 +919,10 @@ void TriggerRecorder::finish_dump_locked(DumpJob& job) {
     std::lock_guard ring_lock(url_buffer->mtx);
     url_buffer->frozen = false;
 
-    if (!url_buffer->sub && url_buffer->bytes > 0) {
-      impl_->global_bytes.fetch_sub(url_buffer->bytes, std::memory_order_relaxed);
+    const int64_t url_bytes = url_buffer->bytes.load(std::memory_order_relaxed);
+
+    if (!url_buffer->sub && url_bytes > 0) {
+      impl_->global_bytes.fetch_sub(url_bytes, std::memory_order_relaxed);
     }
   }
 
@@ -810,7 +936,14 @@ void TriggerRecorder::finish_dump_locked(DumpJob& job) {
 void TriggerRecorder::notify_dump_failed(const DumpJob& job, std::string_view error) {
   VLOG_E("TriggerRecorder: dump failed -> ", job.path, " error=", error);
 
-  if (!impl_->trigger_plugin) {
+  std::shared_ptr<TriggerPluginInterface> trigger_plugin;
+
+  {
+    std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
+    trigger_plugin = impl_->trigger_plugin;
+  }
+
+  if (!trigger_plugin) {
     return;
   }
 
@@ -818,7 +951,7 @@ void TriggerRecorder::notify_dump_failed(const DumpJob& job, std::string_view er
   result.reason = job.params.reason;
   result.path = job.path;
   result.error = error;
-  impl_->trigger_plugin->on_dump_failed(result);
+  trigger_plugin->on_dump_failed(result);
 }
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
@@ -848,6 +981,8 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   auto* trigger_plugin = impl_->trigger_plugin.get();
   const int64_t trigger_ts = job.trigger_ts;
   const int64_t dump_start = impl_->capture_timer.get();
+  const int64_t wall_offset_us =
+      static_cast<int64_t>(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro)) - dump_start;
 
   const int64_t trigger_pre_us = params.pre_ms >= 0 ? params.pre_ms * 1000 : -1;
   const int64_t trigger_post_us = params.post_ms >= 0 ? params.post_ms * 1000 : -1;
@@ -890,7 +1025,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     context.out_file = params.out_file;
     context.pre_ms = params.pre_ms;
     context.post_ms = params.post_ms;
-    context.trigger_timestamp = impl_->anchor_wall_us + trigger_ts;
+    context.trigger_timestamp = wall_offset_us + trigger_ts;
 
     trigger_plugin->on_trigger(context);
   }
@@ -950,7 +1085,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   writer_config.tag_name = params.reason;
   writer_config.sync_mode = true;
   writer_config.optimize_on_exit = true;
-  writer_config.start_timestamp = (impl_->anchor_wall_us + min_capture) / 1000;
+  writer_config.start_timestamp = (wall_offset_us + min_capture) / 1000;
 
   std::shared_ptr<BagWriter> writer;
 
@@ -1002,8 +1137,16 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     const auto item_size = static_cast<int64_t>(item.payload->size());
     frame.timestamp = item.capture_ts_us - min_capture;
     frame.url = item.source->url;
-    frame.ser_type = item.source->ser_type;
-    frame.schema_type = item.source->schema_type;
+
+    if VUNLIKELY (item.source->ser_type.empty() &&
+                  (item.source->schema_type == SchemaType::kUnknown || item.source->schema_type == SchemaType::kRaw)) {
+      frame.ser_type = "raw";
+      frame.schema_type = SchemaType::kRaw;
+    } else {
+      frame.ser_type = item.source->ser_type;
+      frame.schema_type = item.source->schema_type;
+    }
+
     frame.action_type = item.source->getter_semantics ? ActionType::kGet : ActionType::kSubscribe;
     frame.data = Bytes::shallow_copy(item.payload->data(), item.payload->size());
 

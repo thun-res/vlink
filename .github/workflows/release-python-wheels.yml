@@ -1,0 +1,333 @@
+name: Release Python Wheels
+
+on:
+  workflow_call:
+    inputs:
+      publish_pypi:
+        description: Publish built sdist and wheels to PyPI
+        required: false
+        type: boolean
+        default: false
+      verify_release_tag:
+        description: Verify that GITHUB_REF matches refs/tags/v<version.txt> (always enforced when publish_pypi=true)
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      publish_pypi:
+        description: Publish built sdist and wheels to PyPI
+        required: true
+        type: boolean
+        default: false
+      verify_release_tag:
+        description: Verify that GITHUB_REF matches refs/tags/v<version.txt> (always enforced when publish_pypi=true)
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-wheels-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: 1
+
+jobs:
+  python-sdist:
+    name: python-sdist
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify release tag matches version.txt
+        if: inputs.verify_release_tag || inputs.publish_pypi
+        run: |
+          expected="refs/tags/v$(tr -d '[:space:]' < version.txt)"
+          actual="${GITHUB_REF}"
+          if [ "${actual}" != "${expected}" ]; then
+            echo "Release ref '${actual}' does not match '${expected}'" >&2
+            exit 1
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist
+        run: |
+          python -m pip install -q build
+          python -m build --sdist --outdir dist
+
+      - name: Upload sdist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-dist-sdist
+          overwrite: true
+          if-no-files-found: error
+          path: dist/*.tar.gz
+
+  python-wheels-linux:
+    name: python-wheels-linux-${{ matrix.arch }}
+    needs:
+      - python-sdist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs_on: ubuntu-22.04
+          - arch: aarch64
+            runs_on: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 180
+    steps:
+      - name: Download sdist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: python-dist-sdist
+          path: sdist-dist
+
+      - name: Extract sdist
+        run: |
+          mkdir -p sdist-src
+          tar -xzf sdist-dist/*.tar.gz --strip-components=1 -C sdist-src
+
+      - name: Prepare cache directories
+        run: mkdir -p "${{ runner.temp }}/vlink-cpm-cache" "${{ runner.temp }}/vlink-ccache"
+
+      - name: Restore CPM cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/vlink-cpm-cache
+          key: cpm-wheel-linux-${{ matrix.arch }}-${{ hashFiles('sdist-src/cmake/cpm.cmake', 'sdist-src/cmake/cpm_thirdparty.cmake', 'sdist-src/packup/patch/*.patch') }}
+          restore-keys: cpm-wheel-linux-${{ matrix.arch }}-
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/vlink-ccache
+          key: ccache-wheel-linux-${{ matrix.arch }}-v1-${{ hashFiles('sdist-src/CMakeLists.txt', 'sdist-src/cmake/**/*.cmake', 'sdist-src/pyproject.toml', 'sdist-src/packup/patch/*.patch') }}
+          restore-keys: ccache-wheel-linux-${{ matrix.arch }}-v1-
+
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v3.4.1
+        with:
+          package-dir: sdist-src
+        env:
+          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
+          CIBW_CONTAINER_ENGINE: "docker; create_args: -v ${{ runner.temp }}/vlink-cpm-cache:/vlink-cpm-cache -v ${{ runner.temp }}/vlink-ccache:/vlink-ccache"
+          CPM_SOURCE_CACHE: /vlink-cpm-cache
+          CCACHE_DIR: /vlink-ccache
+          CCACHE_COMPRESS: "true"
+          CCACHE_MAXSIZE: "2G"
+          CCACHE_NOHASHDIR: "true"
+          CMAKE_ARGS: "-DENABLE_CCACHE_BUILD=ON"
+
+      - name: Upload Linux wheels
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-dist-wheels-linux-${{ matrix.arch }}
+          overwrite: true
+          if-no-files-found: error
+          path: wheelhouse/*.whl
+
+  python-wheels-macos:
+    name: python-wheels-macos-arm64
+    needs:
+      - python-sdist
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - name: Download sdist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: python-dist-sdist
+          path: sdist-dist
+
+      - name: Extract sdist
+        run: |
+          mkdir -p sdist-src
+          tar -xzf sdist-dist/*.tar.gz --strip-components=1 -C sdist-src
+
+      - name: Install OpenSSL and ccache
+        run: |
+          brew install --quiet openssl@3 ccache
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "${GITHUB_ENV}"
+          echo "CCACHE_DIR=${HOME}/.ccache" >> "${GITHUB_ENV}"
+
+      - name: Restore CPM cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.vlink-cpm-cache
+          key: cpm-wheel-macos-arm64-${{ hashFiles('sdist-src/cmake/cpm.cmake', 'sdist-src/cmake/cpm_thirdparty.cmake', 'sdist-src/packup/patch/*.patch') }}
+          restore-keys: cpm-wheel-macos-arm64-
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ccache-wheel-macos-arm64-v1-${{ hashFiles('sdist-src/CMakeLists.txt', 'sdist-src/cmake/**/*.cmake', 'sdist-src/pyproject.toml', 'sdist-src/packup/patch/*.patch') }}
+          restore-keys: ccache-wheel-macos-arm64-v1-
+
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v3.4.1
+        with:
+          package-dir: sdist-src
+        env:
+          CIBW_ARCHS_MACOS: arm64
+          CCACHE_COMPRESS: "true"
+          CCACHE_MAXSIZE: "2G"
+          CCACHE_NOHASHDIR: "true"
+          CMAKE_ARGS: "-DENABLE_CCACHE_BUILD=ON"
+
+      - name: Upload macOS wheels
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-dist-wheels-macos-arm64
+          overwrite: true
+          if-no-files-found: error
+          path: wheelhouse/*.whl
+
+  python-wheels-windows:
+    name: python-wheels-windows-x64
+    needs:
+      - python-sdist
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download sdist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: python-dist-sdist
+          path: sdist-dist
+
+      - name: Extract sdist
+        shell: pwsh
+        run: |
+          $SdistDir = Join-Path $env:RUNNER_TEMP "sdist-src"
+          New-Item -ItemType Directory -Force -Path $SdistDir | Out-Null
+          $Archive = Get-ChildItem -Path sdist-dist -Filter *.tar.gz | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $Archive) {
+            throw "No sdist archive found under sdist-dist"
+          }
+          tar -xzf $Archive --strip-components=1 -C $SdistDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "tar failed extracting sdist with exit code $LASTEXITCODE"
+          }
+
+      - name: Restore OpenSSL cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            C:\Program Files\OpenSSL
+            C:\Program Files\OpenSSL-Win64
+          key: openssl-windows-x64-v1
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+        with:
+          version: "v0.15.0"
+
+      - name: Setup Windows build environment
+        shell: pwsh
+        env:
+          SCCACHE_GHA_VERSION: sccache-wheel-windows-x64-v1
+        run: ./.github/scripts/setup-windows-build-env.ps1 -UseSccache
+
+      - name: Configure delvewheel OpenSSL path
+        shell: pwsh
+        run: |
+          if (-not $env:OPENSSL_ROOT_DIR) {
+            throw "OPENSSL_ROOT_DIR was not exported by setup-windows-build-env.ps1"
+          }
+          $OpenSslBin = (Join-Path ($env:OPENSSL_ROOT_DIR.Replace("/", "\")) "bin")
+          if (!(Test-Path $OpenSslBin)) {
+            throw "OpenSSL bin directory not found: $OpenSslBin"
+          }
+          "CIBW_REPAIR_WHEEL_COMMAND_WINDOWS=delvewheel repair --ignore-existing --analyze-existing --analyze-existing-exes --add-path `"$OpenSslBin`" -w {dest_dir} {wheel}" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore CPM cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.vlink-cpm-cache
+          key: cpm-wheel-windows-x64-${{ hashFiles('cmake/cpm.cmake', 'cmake/cpm_thirdparty.cmake', 'packup/patch/*.patch') }}
+          restore-keys: cpm-wheel-windows-x64-
+
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v3.4.1
+        with:
+          package-dir: ${{ runner.temp }}/sdist-src
+        env:
+          CIBW_ARCHS_WINDOWS: AMD64
+          CMAKE_GENERATOR: Ninja
+          CMAKE_ARGS: "-DENABLE_CCACHE_BUILD=ON"
+
+      - name: Upload Windows wheels
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-dist-wheels-windows-x64
+          overwrite: true
+          if-no-files-found: error
+          path: wheelhouse/*.whl
+
+  publish-pypi:
+    name: publish-pypi
+    if: inputs.publish_pypi
+    permissions:
+      id-token: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/vlink
+    needs:
+      - python-sdist
+      - python-wheels-linux
+      - python-wheels-macos
+      - python-wheels-windows
+    steps:
+      - name: Download Python distribution artifacts
+        id: download_python_artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          path: pypi-dist
+          pattern: python-dist-*
+          merge-multiple: true
+
+      - name: Clean partial download before retry
+        if: steps.download_python_artifacts.outcome == 'failure'
+        run: rm -rf pypi-dist
+
+      - name: Download Python distribution artifacts (retry)
+        if: steps.download_python_artifacts.outcome == 'failure'
+        uses: actions/download-artifact@v7
+        with:
+          path: pypi-dist
+          pattern: python-dist-*
+          merge-multiple: true
+
+      - name: Verify Python distribution completeness
+        run: |
+          test "$(find pypi-dist -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+          test "$(find pypi-dist -maxdepth 1 -name '*.whl' | wc -l)" -eq 24
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: pypi-dist

@@ -34,7 +34,7 @@
 #include <thread>
 #include <vector>
 
-#include "./modules/zenoh_conf.h"
+#include "./transports/zenoh_transport.h"
 
 namespace {
 class BlockingZenohLoop final : public MessageLoop {
@@ -46,6 +46,7 @@ class BlockingZenohLoop final : public MessageLoop {
     if (observe_post.exchange(false, std::memory_order_acq_rel)) {
       post_started.set_value();
     }
+
     return 1;
   }
 };
@@ -53,37 +54,37 @@ class BlockingZenohLoop final : public MessageLoop {
 }  // namespace
 
 TEST_SUITE("zenoh-init") {
-  TEST_CASE("conf defaults are set correctly") {
-    MESSAGE("[zenoh-init] conf defaults are set correctly");
+  TEST_CASE("transport defaults are set correctly") {
+    MESSAGE("[zenoh-init] transport defaults are set correctly");
 
-    ZenohConf conf("vehicle/speed");
+    ZenohTransport transport("vehicle/speed");
 
-    CHECK(conf.address == "vehicle/speed");
-    CHECK(conf.event.empty());
-    CHECK(conf.domain == 0);
-    CHECK(conf.qos.empty());
-    CHECK(conf.fragment.empty());
-    CHECK(conf.get_transport_type() == TransportType::kZenoh);
+    CHECK(transport.address == "vehicle/speed");
+    CHECK(transport.event.empty());
+    CHECK(transport.domain == 0);
+    CHECK(transport.qos.empty());
+    CHECK(transport.fragment.empty());
+    CHECK(transport.get_transport_type() == TransportType::kZenoh);
   }
 
-  TEST_CASE("conf accepts all fields") {
-    MESSAGE("[zenoh-init] conf accepts all fields");
+  TEST_CASE("transport accepts all fields") {
+    MESSAGE("[zenoh-init] transport accepts all fields");
 
-    ZenohConf conf("my/topic", "my_event", 2, "reliable", "tcp");
+    ZenohTransport transport("my/topic", "my_event", 2, "reliable", "tcp");
 
-    CHECK(conf.address == "my/topic");
-    CHECK(conf.event == "my_event");
-    CHECK(conf.domain == 2);
-    CHECK(conf.qos == "reliable");
-    CHECK(conf.fragment == "tcp");
+    CHECK(transport.address == "my/topic");
+    CHECK(transport.event == "my_event");
+    CHECK(transport.domain == 2);
+    CHECK(transport.qos == "reliable");
+    CHECK(transport.fragment == "tcp");
   }
 
-  TEST_CASE("conf equality compares all fields") {
-    MESSAGE("[zenoh-init] conf equality compares all fields");
+  TEST_CASE("transport equality compares all fields") {
+    MESSAGE("[zenoh-init] transport equality compares all fields");
 
-    ZenohConf a("addr1", "ev1", 0, "", "");
-    ZenohConf b("addr1", "ev1", 0, "", "");
-    ZenohConf c("addr2", "ev1", 0, "", "");
+    ZenohTransport a("addr1", "ev1", 0, "", "");
+    ZenohTransport b("addr1", "ev1", 0, "", "");
+    ZenohTransport c("addr2", "ev1", 0, "", "");
 
     CHECK(a == b);
     CHECK(a != c);
@@ -112,20 +113,20 @@ TEST_SUITE("zenoh-init") {
 
   TEST_CASE("invalid transport scheme throws on construction") { CHECK_THROWS(Publisher<int>("zenoh1://bad/url")); }
 
-  TEST_CASE("registered qos profile is accessible via conf") {
-    MESSAGE("[zenoh-init] registered qos profile is accessible via conf");
+  TEST_CASE("registered qos profile is accessible via transport") {
+    MESSAGE("[zenoh-init] registered qos profile is accessible via transport");
 
     Qos qos;
     qos.valid = true;
     qos.reliability.kind = Qos::Reliability::kReliable;
 
     try {
-      ZenohConf::register_qos("zenoh_reliable", qos);
+      ZenohTransport::register_qos("zenoh_reliable", qos);
     } catch (...) {
     }
 
-    ZenohConf conf("zenoh/qos/test1", "", 0, "zenoh_reliable");
-    CHECK(conf.qos == "zenoh_reliable");
+    ZenohTransport transport("zenoh/qos/test1", "", 0, "zenoh_reliable");
+    CHECK(transport.qos == "zenoh_reliable");
   }
 
   TEST_CASE("suspend state is exposed for receiving and server nodes") {
@@ -202,7 +203,7 @@ TEST_SUITE("zenoh-pubsub") {
     REQUIRE(publisher.attach(&loop));
     auto started = std::make_shared<std::promise<void>>();
     auto entered = started->get_future();
-    auto waiting = loop.invoke_task([&publisher, started]() {
+    auto waiting = loop.invoke_task([&publisher, started = std::move(started)]() {
       started->set_value();
       return publisher.wait_for_subscribers(3s);
     });
@@ -240,12 +241,14 @@ TEST_SUITE("zenoh-pubsub") {
     }));
     const bool running = active_future.wait_for(3s) == std::future_status::ready;
     CHECK(running);
+
     if (!running) {
       release.set_value();
       loop.set_strategy(MessageLoop::kPopStrategy);
       loop.wait_for_idle();
       return;
     }
+
     CHECK(loop.post_task([]() {}));
     auto post_started = loop.post_started.get_future();
     loop.observe_post.store(true, std::memory_order_release);
@@ -281,17 +284,21 @@ TEST_SUITE("zenoh-pubsub") {
 
   TEST_CASE("lazy shared memory keeps automatic serialization available during provider startup") {
     Publisher<std::string> publisher("zenoh://zenoh/shm/lazy_startup?shm=1&shm_mode=lazy&shm_size=1m");
+
     if (!publisher.is_support_loan()) {
       return;
     }
+
     const std::string message(128 * 1024, 's');
     REQUIRE(publisher.publish(message, true));
     CHECK(common_test::wait_until(
         [&]() {
           auto loan = publisher.loan(message.size());
+
           if (!loan.is_loaned()) {
             return false;
           }
+
           return publisher.return_loan(loan);
         },
         3s));
@@ -332,7 +339,7 @@ TEST_SUITE("zenoh-pubsub") {
   TEST_CASE("matching and delivery are isolated by event and domain") {
     MESSAGE("[zenoh-pubsub] matching and delivery are isolated by event and domain");
 
-    Publisher<int> event_a(ZenohConf("zenoh/isolation/event", "a"));
+    Publisher<int> event_a(ZenohTransport("zenoh/isolation/event", "a"));
     Subscriber<int> event_b("zenoh://zenoh/isolation/event?event=b");
     event_b.listen([](const int&) {});
 
@@ -345,7 +352,7 @@ TEST_SUITE("zenoh-pubsub") {
     CHECK(event_a.publish(7));
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 1; }, 1s));
 
-    Publisher<int> domain_one(ZenohConf("zenoh/isolation/domain", "data", 1));
+    Publisher<int> domain_one(ZenohTransport("zenoh/isolation/domain", "data", 1));
     Subscriber<int> colliding_name("zenoh://zenoh/isolation/domain_1?event=data&domain=0");
     colliding_name.listen([](const int&) {});
     CHECK_FALSE(domain_one.wait_for_subscribers(200ms));
@@ -357,7 +364,7 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<bool> received{false};
     Bytes captured;
 
-    Publisher<Bytes> pub(ZenohConf("zenoh/evt/pubsub1", "data"));
+    Publisher<Bytes> pub(ZenohTransport("zenoh/evt/pubsub1", "data"));
     Subscriber<Bytes> sub("zenoh://zenoh/evt/pubsub1?event=data");
 
     sub.listen([&](const Bytes& data) {
@@ -383,7 +390,7 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<bool> received{false};
     std::string captured;
 
-    Publisher<std::string> pub(ZenohConf("zenoh/evt/str1", "data"));
+    Publisher<std::string> pub(ZenohTransport("zenoh/evt/str1", "data"));
     Subscriber<std::string> sub("zenoh://zenoh/evt/str1?event=data");
 
     sub.listen([&](const std::string& val) {
@@ -404,7 +411,7 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<int> captured{0};
     std::atomic<bool> received{false};
 
-    Publisher<int> pub(ZenohConf("zenoh/evt/int1", "data"));
+    Publisher<int> pub(ZenohTransport("zenoh/evt/int1", "data"));
     Subscriber<int> sub("zenoh://zenoh/evt/int1?event=data");
 
     sub.listen([&](const int& v) {
@@ -424,10 +431,14 @@ TEST_SUITE("zenoh-pubsub") {
 
     std::atomic<int> count{0};
 
-    Publisher<int> pub(ZenohConf("zenoh/evt/multi1", "data"));
+    Publisher<int> pub(ZenohTransport("zenoh/evt/multi1", "data"));
     Subscriber<int> sub("zenoh://zenoh/evt/multi1?event=data");
 
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -447,12 +458,20 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<int> count1{0};
     std::atomic<int> count2{0};
 
-    Publisher<Bytes> pub(ZenohConf("zenoh/evt/multisub1", "data"));
+    Publisher<Bytes> pub(ZenohTransport("zenoh/evt/multisub1", "data"));
     Subscriber<Bytes> sub1("zenoh://zenoh/evt/multisub1?event=data");
     Subscriber<Bytes> sub2("zenoh://zenoh/evt/multisub1?event=data");
 
-    sub1.listen([&](const Bytes& /*d*/) { count1.fetch_add(1, std::memory_order_relaxed); });
-    sub2.listen([&](const Bytes& /*d*/) { count2.fetch_add(1, std::memory_order_relaxed); });
+    sub1.listen([&](const Bytes& d) {
+      (void)d;
+
+      count1.fetch_add(1, std::memory_order_relaxed);
+    });
+    sub2.listen([&](const Bytes& d) {
+      (void)d;
+
+      count2.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -470,7 +489,7 @@ TEST_SUITE("zenoh-pubsub") {
   TEST_CASE("force publish succeeds without subscribers") {
     MESSAGE("[zenoh-pubsub] force publish succeeds without subscribers");
 
-    Publisher<Bytes> pub(ZenohConf("zenoh/evt/force1", "data"));
+    Publisher<Bytes> pub(ZenohTransport("zenoh/evt/force1", "data"));
 
     CHECK(!pub.has_subscribers());
 
@@ -484,7 +503,7 @@ TEST_SUITE("zenoh-pubsub") {
 
     std::atomic<int> connected_count{0};
 
-    Publisher<Bytes> pub(ZenohConf("zenoh/evt/detect1", "data"));
+    Publisher<Bytes> pub(ZenohTransport("zenoh/evt/detect1", "data"));
 
     pub.detect_subscribers([&](bool connected) {
       if (connected) {
@@ -494,7 +513,7 @@ TEST_SUITE("zenoh-pubsub") {
 
     {
       Subscriber<Bytes> sub("zenoh://zenoh/evt/detect1?event=data");
-      sub.listen([](const Bytes& /*d*/) {});
+      sub.listen([](const Bytes& d) { (void)d; });
 
       std::this_thread::sleep_for(30ms);
       CHECK(pub.has_subscribers());
@@ -510,7 +529,7 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<bool> received{false};
     DynamicData captured;
 
-    Publisher<DynamicData> pub(ZenohConf("zenoh/dyn/int1", "data"));
+    Publisher<DynamicData> pub(ZenohTransport("zenoh/dyn/int1", "data"));
     Subscriber<DynamicData> sub("zenoh://zenoh/dyn/int1?event=data");
 
     sub.listen([&](const DynamicData& d) {
@@ -533,12 +552,12 @@ TEST_SUITE("zenoh-method") {
   TEST_CASE("attached client invocation observes a server that joins later") {
     MessageLoop loop;
     REQUIRE(loop.async_run());
-    const auto topic = "zenoh://zenoh/attach/wait_for_server";
+    const auto topic = "zenoh://zenoh/attach/invoke_wait_for_server";
     Client<int, int> client(topic);
     REQUIRE(client.attach(&loop));
     auto started = std::make_shared<std::promise<void>>();
     auto entered = started->get_future();
-    auto response = loop.invoke_task([&client, started]() {
+    auto response = loop.invoke_task([&client, started = std::move(started)]() {
       started->set_value();
       return client.invoke(41, 3s);
     });
@@ -547,6 +566,31 @@ TEST_SUITE("zenoh-method") {
 
     Server<int, int> server(topic);
     REQUIRE(server.listen([](const int& request, int& result) { result = request + 1; }));
+    REQUIRE(response.wait_for(4s) == std::future_status::ready);
+    CHECK(response.get() == 42);
+  }
+
+  TEST_CASE("attached client waits for a later server and invokes it on the same loop") {
+    MessageLoop loop;
+    REQUIRE(loop.async_run());
+    const auto topic = "zenoh://zenoh/attach/wait_for_server";
+    Client<int, int> client(topic);
+    REQUIRE(client.attach(&loop));
+    auto started = std::make_shared<std::promise<void>>();
+    auto entered = started->get_future();
+    auto connected = loop.invoke_task([&client, started = std::move(started)]() {
+      started->set_value();
+      return client.wait_for_connected(3s);
+    });
+    REQUIRE(entered.wait_for(3s) == std::future_status::ready);
+    CHECK(connected.wait_for(20ms) == std::future_status::timeout);
+
+    Server<int, int> server(topic);
+    REQUIRE(server.listen([](const int& request, int& result) { result = request + 1; }));
+    REQUIRE(connected.wait_for(4s) == std::future_status::ready);
+    REQUIRE(connected.get());
+
+    auto response = loop.invoke_task([&client]() { return client.invoke(41, 3s); });
     REQUIRE(response.wait_for(4s) == std::future_status::ready);
     CHECK(response.get() == 42);
   }
@@ -576,14 +620,17 @@ TEST_SUITE("zenoh-method") {
 
   TEST_CASE("unconnected client returns every automatic loan to the pool") {
     Client<std::string, std::string> client("zenoh://zenoh/method/unconnected_loans?shm=1&shm_mode=init&shm_size=1m");
+
     if (!client.is_support_loan()) {
       return;
     }
+
     const std::string request(128 * 1024, 'q');
     for (int i = 0; i < 16; ++i) {
       CHECK_FALSE(client.invoke(request, 1ms).has_value());
       auto loan = client.loan(request.size());
       REQUIRE(loan.size() == request.size());
+
       if (loan.is_loaned()) {
         CHECK(client.return_loan(loan));
       }
@@ -663,17 +710,44 @@ TEST_SUITE("zenoh-method") {
     CHECK(second_response.get() == 22);
   }
 
+  TEST_CASE("a deferred reply to a timed out client leaves its replacement request pending") {
+    const auto topic = "zenoh://zenoh/method/recreated_client";
+    std::promise<uint64_t> first_request;
+    std::promise<uint64_t> second_request;
+    auto first_id = first_request.get_future();
+    auto second_id = second_request.get_future();
+    Server<int, int> server(topic);
+    REQUIRE(server.listen_for_reply(
+        [&](uint64_t id, const int& request) { (request == 1 ? first_request : second_request).set_value(id); }));
+
+    {
+      Client<int, int> first(topic);
+      REQUIRE(first.wait_for_connected(3s));
+      CHECK_FALSE(first.invoke(1, 250ms).has_value());
+      REQUIRE(first_id.wait_for(3s) == std::future_status::ready);
+    }
+
+    Client<int, int> second(topic);
+    REQUIRE(second.wait_for_connected(3s));
+    auto response = second.async_invoke(2);
+    REQUIRE(second_id.wait_for(3s) == std::future_status::ready);
+    server.reply(first_id.get(), 11);
+    REQUIRE(server.reply(second_id.get(), 22));
+    REQUIRE(response.wait_for(3s) == std::future_status::ready);
+    CHECK(response.get() == 22);
+  }
+
   TEST_CASE("client and server presence is isolated by event") {
     MESSAGE("[zenoh-method] client and server presence is isolated by event");
 
-    Server<std::string, std::string> server_b(ZenohConf("zenoh/isolation/service", "b"));
+    Server<std::string, std::string> server_b(ZenohTransport("zenoh/isolation/service", "b"));
     server_b.listen([](const std::string& req, std::string& resp) { resp = req; });
 
     Client<std::string, std::string> client_a("zenoh://zenoh/isolation/service?event=a");
     std::this_thread::sleep_for(100ms);
     CHECK_FALSE(client_a.is_connected());
 
-    Server<std::string, std::string> server_a(ZenohConf("zenoh/isolation/service", "a"));
+    Server<std::string, std::string> server_a(ZenohTransport("zenoh/isolation/service", "a"));
     server_a.listen([](const std::string& req, std::string& resp) { resp = req; });
 
     CHECK(client_a.wait_for_connected(1s));
@@ -684,8 +758,12 @@ TEST_SUITE("zenoh-method") {
 
     std::atomic<int> counter{0};
 
-    Server<std::string> server(ZenohConf("zenoh/mth/send1", "req"));
-    server.listen([&](const std::string& /*req*/) { counter.fetch_add(1, std::memory_order_relaxed); });
+    Server<std::string> server(ZenohTransport("zenoh/mth/send1", "req"));
+    server.listen([&](const std::string& req) {
+      (void)req;
+
+      counter.fetch_add(1, std::memory_order_relaxed);
+    });
 
     Client<std::string> client("zenoh://zenoh/mth/send1?event=req");
     CHECK(client.wait_for_connected(1s));
@@ -703,7 +781,7 @@ TEST_SUITE("zenoh-method") {
   TEST_CASE("invoke returns correct response for all overloads") {
     MESSAGE("[zenoh-method] invoke returns correct response for all overloads");
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/mth/invoke1", "req"));
+    Server<std::string, std::string> server(ZenohTransport("zenoh/mth/invoke1", "req"));
     server.listen([](const std::string& req, std::string& resp) { resp = "zenoh:" + req; });
 
     Client<std::string, std::string> client("zenoh://zenoh/mth/invoke1?event=req");
@@ -742,8 +820,10 @@ TEST_SUITE("zenoh-method") {
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/mth/async_reply1", "req"));
-    server.listen_for_reply([&](uint64_t req_id, const std::string& /*req*/) {
+    Server<std::string, std::string> server(ZenohTransport("zenoh/mth/async_reply1", "req"));
+    server.listen_for_reply([&](uint64_t req_id, const std::string& req) {
+      (void)req;
+
       saved_id.store(req_id, std::memory_order_release);
       req_received.store(true, std::memory_order_release);
     });
@@ -764,7 +844,8 @@ TEST_SUITE("zenoh-method") {
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/mth/infinite_deferred", "req"), InitType::kWithoutInit);
+    Server<std::string, std::string> server(ZenohTransport("zenoh/mth/infinite_deferred", "req"),
+                                            InitType::kWithoutInit);
     server.set_property("zenoh.deferred_timeout_ms", "100");
     REQUIRE(server.init());
     server.listen_for_reply([&](uint64_t req_id, const std::string&) {
@@ -784,10 +865,12 @@ TEST_SUITE("zenoh-method") {
     const bool request_result =
         common_test::wait_until([&req_received] { return req_received.load(std::memory_order_acquire); }, 1s);
     bool reply_result = false;
+
     if (request_result) {
       std::this_thread::sleep_for(350ms);
       reply_result = server.reply(saved_id.load(std::memory_order_acquire), std::string("late_response"));
     }
+
     if (!request_result || !reply_result) {
       client.interrupt();
     }
@@ -795,10 +878,12 @@ TEST_SUITE("zenoh-method") {
     CHECK(request_result);
     CHECK(reply_result);
     auto invoke_status = invoke_future.wait_for(1s);
+
     if (invoke_status != std::future_status::ready) {
       client.interrupt();
       invoke_status = invoke_future.wait_for(1s);
     }
+
     REQUIRE(invoke_status == std::future_status::ready);
     const auto [invoke_result, response] = invoke_future.get();
     CHECK(invoke_result);
@@ -808,8 +893,12 @@ TEST_SUITE("zenoh-method") {
   TEST_CASE("async callback receives the response") {
     MESSAGE("[zenoh-method] async callback receives the response");
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/mth/cb1", "req"));
-    server.listen([](const std::string& /*req*/, std::string& resp) { resp = "zenoh_cb"; });
+    Server<std::string, std::string> server(ZenohTransport("zenoh/mth/cb1", "req"));
+    server.listen([](const std::string& req, std::string& resp) {
+      (void)req;
+
+      resp = "zenoh_cb";
+    });
 
     Client<std::string, std::string> client("zenoh://zenoh/mth/cb1?event=req");
     CHECK(client.wait_for_connected(1s));
@@ -833,8 +922,12 @@ TEST_SUITE("zenoh-method") {
 
     std::atomic<bool> connected_event{false};
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/mth/detect_conn1", "req"));
-    server.listen([](const std::string& /*req*/, std::string& resp) { resp = "ok"; });
+    Server<std::string, std::string> server(ZenohTransport("zenoh/mth/detect_conn1", "req"));
+    server.listen([](const std::string& req, std::string& resp) {
+      (void)req;
+
+      resp = "ok";
+    });
 
     Client<std::string, std::string> client("zenoh://zenoh/mth/detect_conn1?event=req");
     client.detect_connected([&](bool connected) {
@@ -849,7 +942,7 @@ TEST_SUITE("zenoh-method") {
   TEST_CASE("concurrent client invocations return correct responses") {
     MESSAGE("[zenoh-method] concurrent client invocations return correct responses");
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/audit/cc1", "req"));
+    Server<std::string, std::string> server(ZenohTransport("zenoh/audit/cc1", "req"));
     server.listen([](const std::string& req, std::string& resp) { resp = "ack:" + req; });
 
     Client<std::string, std::string> client("zenoh://zenoh/audit/cc1?event=req");
@@ -890,8 +983,12 @@ TEST_SUITE("zenoh-method") {
   TEST_CASE("server replying with empty body is handled correctly") {
     MESSAGE("[zenoh-method] server replying with empty body is handled correctly");
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/audit/re1", "req"));
-    server.listen([](const std::string& /*req*/, std::string& resp) { resp.clear(); });
+    Server<std::string, std::string> server(ZenohTransport("zenoh/audit/re1", "req"));
+    server.listen([](const std::string& req, std::string& resp) {
+      (void)req;
+
+      resp.clear();
+    });
 
     Client<std::string, std::string> client("zenoh://zenoh/audit/re1?event=req");
     REQUIRE(client.wait_for_connected(1s));
@@ -907,7 +1004,7 @@ TEST_SUITE("zenoh-method") {
   TEST_CASE("server replying with large string is received intact") {
     MESSAGE("[zenoh-method] server replying with large string is received intact");
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/audit/rbin1", "req"));
+    Server<std::string, std::string> server(ZenohTransport("zenoh/audit/rbin1", "req"));
     server.listen([](const std::string& req, std::string& resp) { resp = req + std::string(4096, 'X'); });
 
     Client<std::string, std::string> client("zenoh://zenoh/audit/rbin1?event=req");
@@ -932,15 +1029,15 @@ TEST_SUITE("zenoh-method") {
 
 TEST_SUITE("zenoh-field") {
   TEST_CASE("setter teardown tolerates pending getter join notifications") {
-    const ZenohConf conf("zenoh/field/join_teardown", "value");
-    Getter<int> getter(conf);
+    const ZenohTransport transport("zenoh/field/join_teardown", "value");
+    Getter<int> getter(transport);
 
     for (int value = 0; value < 32; ++value) {
-      Setter<int> setter(conf);
+      Setter<int> setter(transport);
       setter.set(value);
     }
 
-    Setter<int> setter(conf);
+    Setter<int> setter(transport);
     setter.set(42);
     REQUIRE(common_test::wait_until([&] { return getter.get() == std::optional<int>(42); }, 3s));
   }
@@ -1051,7 +1148,7 @@ TEST_SUITE("zenoh-field") {
   TEST_CASE("late getter sync is isolated from other events") {
     MESSAGE("[zenoh-field] late getter sync is isolated from other events");
 
-    Setter<int> setter_a(ZenohConf("zenoh/isolation/field", "a"));
+    Setter<int> setter_a(ZenohTransport("zenoh/isolation/field", "a"));
     Getter<int> getter_b("zenoh://zenoh/isolation/field?event=b");
 
     setter_a.set(42);
@@ -1068,7 +1165,7 @@ TEST_SUITE("zenoh-field") {
     MESSAGE("[zenoh-field] setter and getter exchange values");
 
     SUBCASE("polling get") {
-      Setter<Bytes> setter(ZenohConf("zenoh/fld/poll1", "val"));
+      Setter<Bytes> setter(ZenohTransport("zenoh/fld/poll1", "val"));
       Getter<Bytes> getter("zenoh://zenoh/fld/poll1?event=val");
 
       setter.set(Bytes{0xAA, 0xBB, 0xCC});
@@ -1082,7 +1179,7 @@ TEST_SUITE("zenoh-field") {
     }
 
     SUBCASE("wait for value") {
-      Setter<Bytes> setter(ZenohConf("zenoh/fld/wait1", "val"));
+      Setter<Bytes> setter(ZenohTransport("zenoh/fld/wait1", "val"));
       Getter<Bytes> getter("zenoh://zenoh/fld/wait1?event=val");
 
       std::thread writer([&] {
@@ -1101,10 +1198,14 @@ TEST_SUITE("zenoh-field") {
     SUBCASE("listen callback is invoked on set") {
       std::atomic<bool> notified{false};
 
-      Setter<Bytes> setter(ZenohConf("zenoh/fld/cb1", "val"));
+      Setter<Bytes> setter(ZenohTransport("zenoh/fld/cb1", "val"));
       Getter<Bytes> getter("zenoh://zenoh/fld/cb1?event=val");
 
-      getter.listen([&](const Bytes& /*val*/) { notified.store(true, std::memory_order_release); });
+      getter.listen([&](const Bytes& val) {
+        (void)val;
+
+        notified.store(true, std::memory_order_release);
+      });
 
       std::this_thread::sleep_for(30ms);
       setter.set(Bytes{0x5A});
@@ -1115,11 +1216,15 @@ TEST_SUITE("zenoh-field") {
     SUBCASE("change reporting suppresses duplicate values") {
       std::atomic<int> cb_count{0};
 
-      Setter<Bytes> setter(ZenohConf("zenoh/fld/cr1", "val"));
+      Setter<Bytes> setter(ZenohTransport("zenoh/fld/cr1", "val"));
       Getter<Bytes> getter("zenoh://zenoh/fld/cr1?event=val");
 
       getter.set_change_reporting(true);
-      getter.listen([&](const Bytes& /*v*/) { cb_count.fetch_add(1, std::memory_order_relaxed); });
+      getter.listen([&](const Bytes& v) {
+        (void)v;
+
+        cb_count.fetch_add(1, std::memory_order_relaxed);
+      });
 
       std::this_thread::sleep_for(30ms);
 
@@ -1132,7 +1237,7 @@ TEST_SUITE("zenoh-field") {
     }
 
     SUBCASE("late getter receives cached value") {
-      Setter<Bytes> setter(ZenohConf("zenoh/fld/late1", "val"));
+      Setter<Bytes> setter(ZenohTransport("zenoh/fld/late1", "val"));
       setter.set(Bytes{0xFE, 0xED});
       std::this_thread::sleep_for(30ms);
 
@@ -1149,14 +1254,18 @@ TEST_SUITE("zenoh-qos") {
   TEST_CASE("latency and loss tracking can be enabled and disabled") {
     MESSAGE("[zenoh-qos] latency and loss tracking can be enabled and disabled");
 
-    Publisher<int> pub(ZenohConf("zenoh/lat/sub1", "data"));
+    Publisher<int> pub(ZenohTransport("zenoh/lat/sub1", "data"));
     Subscriber<int> sub("zenoh://zenoh/lat/sub1?event=data");
 
     sub.set_latency_and_lost_enabled(true);
     CHECK(sub.is_latency_and_lost_enabled());
 
     std::atomic<int> count{0};
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -1181,8 +1290,8 @@ TEST_SUITE("zenoh-init") {
   TEST_CASE("each node has a distinct abstract node pointer") {
     MESSAGE("[zenoh-init] each node has a distinct abstract node pointer");
 
-    Publisher<int> pub1(ZenohConf("zenoh/id/p1", "data"));
-    Publisher<int> pub2(ZenohConf("zenoh/id/p2", "data"));
+    Publisher<int> pub1(ZenohTransport("zenoh/id/p1", "data"));
+    Publisher<int> pub2(ZenohTransport("zenoh/id/p2", "data"));
     Subscriber<int> sub("zenoh://zenoh/id/p1?event=data");
 
     CHECK(pub1.get_abstract_node() != nullptr);
@@ -1196,8 +1305,8 @@ TEST_SUITE("zenoh-init") {
   TEST_CASE("publisher and server can coexist in same session") {
     MESSAGE("[zenoh-init] publisher and server can coexist in same session");
 
-    Publisher<int> pub(ZenohConf("zenoh/audit/coexist1", "d"));
-    Server<std::string, std::string> server(ZenohConf("zenoh/audit/coexist2", "r"));
+    Publisher<int> pub(ZenohTransport("zenoh/audit/coexist1", "d"));
+    Server<std::string, std::string> server(ZenohTransport("zenoh/audit/coexist2", "r"));
 
     Subscriber<int> sub("zenoh://zenoh/audit/coexist1?event=d");
     Client<std::string, std::string> client("zenoh://zenoh/audit/coexist2?event=r");
@@ -1221,12 +1330,12 @@ TEST_SUITE("zenoh-init") {
   TEST_CASE("session is reusable after benign fragment value") {
     MESSAGE("[zenoh-init] session is reusable after benign fragment value");
 
-    Publisher<int> first(ZenohConf("zenoh/audit/ses-good", "", 0, "", "tcp"), InitType::kWithoutInit);
+    Publisher<int> first(ZenohTransport("zenoh/audit/ses-good", "", 0, "", "tcp"), InitType::kWithoutInit);
 #ifdef VLINK_ENABLE_ZENOH_PICO
     first.set_property("zenoh.listen", "tcp/127.0.0.1:27447");
 #endif
     REQUIRE(first.init());
-    Publisher<int> second(ZenohConf("zenoh/audit/ses-good2", "", 0, "", "tcp"), InitType::kWithoutInit);
+    Publisher<int> second(ZenohTransport("zenoh/audit/ses-good2", "", 0, "", "tcp"), InitType::kWithoutInit);
 #ifdef VLINK_ENABLE_ZENOH_PICO
     second.set_property("zenoh.listen", "tcp/127.0.0.1:27447");
 #endif
@@ -1282,7 +1391,8 @@ TEST_SUITE("zenoh-pubsub") {
     pubs.reserve(kPubs);
 
     for (int p = 0; p < kPubs; ++p) {
-      pubs.emplace_back(std::make_unique<Publisher<int>>(ZenohConf("zenoh/cc/4x4/pub" + std::to_string(p), "data")));
+      pubs.emplace_back(
+          std::make_unique<Publisher<int>>(ZenohTransport("zenoh/cc/4x4/pub" + std::to_string(p), "data")));
     }
 
     std::vector<std::unique_ptr<Subscriber<int>>> subs;
@@ -1292,7 +1402,11 @@ TEST_SUITE("zenoh-pubsub") {
       for (int s = 0; s < kSubs; ++s) {
         subs.emplace_back(
             std::make_unique<Subscriber<int>>("zenoh://zenoh/cc/4x4/pub" + std::to_string(p) + "?event=data"));
-        subs.back()->listen([&counts, s](const int& /*v*/) { counts[s].fetch_add(1, std::memory_order_relaxed); });
+        subs.back()->listen([&counts, s](const int& v) {
+          (void)v;
+
+          counts[s].fetch_add(1, std::memory_order_relaxed);
+        });
       }
     }
 
@@ -1335,7 +1449,8 @@ TEST_SUITE("zenoh-pubsub") {
     pubs.reserve(kPubs);
 
     for (int p = 0; p < kPubs; ++p) {
-      pubs.emplace_back(std::make_unique<Publisher<int>>(ZenohConf("zenoh/cc/16x1/pub" + std::to_string(p), "data")));
+      pubs.emplace_back(
+          std::make_unique<Publisher<int>>(ZenohTransport("zenoh/cc/16x1/pub" + std::to_string(p), "data")));
     }
 
     std::vector<std::unique_ptr<Subscriber<int>>> subs;
@@ -1344,7 +1459,11 @@ TEST_SUITE("zenoh-pubsub") {
     for (int p = 0; p < kPubs; ++p) {
       subs.emplace_back(
           std::make_unique<Subscriber<int>>("zenoh://zenoh/cc/16x1/pub" + std::to_string(p) + "?event=data"));
-      subs.back()->listen([&count](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+      subs.back()->listen([&count](const int& v) {
+        (void)v;
+
+        count.fetch_add(1, std::memory_order_relaxed);
+      });
     }
 
     for (auto& pub : pubs) {
@@ -1377,11 +1496,15 @@ TEST_SUITE("zenoh-pubsub") {
 
     std::atomic<int> count{0};
     Subscriber<int> sub("zenoh://zenoh/lc/sub_before_pub1?event=data");
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     std::this_thread::sleep_for(50ms);
 
-    Publisher<int> pub(ZenohConf("zenoh/lc/sub_before_pub1", "data"));
+    Publisher<int> pub(ZenohTransport("zenoh/lc/sub_before_pub1", "data"));
     CHECK(pub.wait_for_subscribers(1s));
 
     for (int i = 0; i < 5; ++i) {
@@ -1399,10 +1522,14 @@ TEST_SUITE("zenoh-pubsub") {
 
     std::atomic<int> count{0};
     Subscriber<int> sub("zenoh://zenoh/lc/pub_destroy1?event=data");
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     {
-      Publisher<int> pub(ZenohConf("zenoh/lc/pub_destroy1", "data"));
+      Publisher<int> pub(ZenohTransport("zenoh/lc/pub_destroy1", "data"));
       CHECK(pub.wait_for_subscribers(1s));
 
       for (int i = 0; i < 3; ++i) {
@@ -1432,7 +1559,7 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<bool> received{false};
     Bytes captured;
 
-    Publisher<Bytes> pub(ZenohConf("zenoh/large/rtt1", "data"));
+    Publisher<Bytes> pub(ZenohTransport("zenoh/large/rtt1", "data"));
     Subscriber<Bytes> sub("zenoh://zenoh/large/rtt1?event=data");
 
     sub.listen([&](const Bytes& data) {
@@ -1458,7 +1585,7 @@ TEST_SUITE("zenoh-pubsub") {
     std::atomic<bool> received{false};
     size_t captured_size = 99;
 
-    Publisher<Bytes> pub(ZenohConf("zenoh/empty/bytes1", "data"));
+    Publisher<Bytes> pub(ZenohTransport("zenoh/empty/bytes1", "data"));
     Subscriber<Bytes> sub("zenoh://zenoh/empty/bytes1?event=data");
 
     sub.listen([&](const Bytes& data) {
@@ -1477,11 +1604,15 @@ TEST_SUITE("zenoh-pubsub") {
     MESSAGE("[zenoh-pubsub] re-subscription after unlisten receives fresh messages");
 
     std::atomic<int> count{0};
-    Publisher<int> pub(ZenohConf("zenoh/resub/round1", "data"));
+    Publisher<int> pub(ZenohTransport("zenoh/resub/round1", "data"));
 
     {
       Subscriber<int> sub1("zenoh://zenoh/resub/round1?event=data");
-      sub1.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+      sub1.listen([&](const int& v) {
+        (void)v;
+
+        count.fetch_add(1, std::memory_order_relaxed);
+      });
       CHECK(pub.wait_for_subscribers(1s));
       pub.publish(1);
       std::this_thread::sleep_for(100ms);
@@ -1491,7 +1622,11 @@ TEST_SUITE("zenoh-pubsub") {
     CHECK(after_first >= 1);
 
     Subscriber<int> sub2("zenoh://zenoh/resub/round1?event=data");
-    sub2.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub2.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
     CHECK(pub.wait_for_subscribers(1s));
     pub.publish(2);
     std::this_thread::sleep_for(100ms);
@@ -1505,15 +1640,19 @@ TEST_SUITE("zenoh-pubsub") {
     Qos reliable_qos;
     reliable_qos.reliability.kind = Qos::Reliability::kReliable;
     try {
-      ZenohConf::register_qos("zenoh_reliable_pubsub", reliable_qos);
+      ZenohTransport::register_qos("zenoh_reliable_pubsub", reliable_qos);
     } catch (...) {
     }
 
-    Publisher<int> pub(ZenohConf("zenoh/qos/reliable1", "data", 0, "zenoh_reliable_pubsub"));
+    Publisher<int> pub(ZenohTransport("zenoh/qos/reliable1", "data", 0, "zenoh_reliable_pubsub"));
     Subscriber<int> sub("zenoh://zenoh/qos/reliable1?event=data");
 
     std::atomic<int> count{0};
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -1535,13 +1674,15 @@ TEST_SUITE("zenoh-method") {
     Client<std::string, std::string> client("zenoh://zenoh/timeout/noserver2?event=req");
 
     std::string out;
+    const auto start = std::chrono::steady_clock::now();
     CHECK_FALSE(client.invoke("never", out, 200ms));
+    CHECK(std::chrono::steady_clock::now() - start >= 190ms);
   }
 
   TEST_CASE("server replying with large string preserves content") {
     MESSAGE("[zenoh-method] server replying with large string preserves content");
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/large/reply1", "req"));
+    Server<std::string, std::string> server(ZenohTransport("zenoh/large/reply1", "req"));
     server.listen([](const std::string& req, std::string& resp) { resp = req + std::string(65536, 'Y'); });
 
     Client<std::string, std::string> client("zenoh://zenoh/large/reply1?event=req");
@@ -1560,8 +1701,10 @@ TEST_SUITE("zenoh-method") {
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
 
-    Server<std::string, std::string> server(ZenohConf("zenoh/mth/deferred_thread1", "req"));
-    server.listen_for_reply([&](uint64_t req_id, const std::string& /*req*/) {
+    Server<std::string, std::string> server(ZenohTransport("zenoh/mth/deferred_thread1", "req"));
+    server.listen_for_reply([&](uint64_t req_id, const std::string& req) {
+      (void)req;
+
       saved_id.store(req_id, std::memory_order_release);
       req_received.store(true, std::memory_order_release);
     });
@@ -1588,7 +1731,7 @@ TEST_SUITE("zenoh-field") {
   TEST_CASE("concurrent setter and getter race does not corrupt data") {
     MESSAGE("[zenoh-field] concurrent setter and getter race does not corrupt data");
 
-    Setter<int> setter(ZenohConf("zenoh/fld/race1", "val"));
+    Setter<int> setter(ZenohTransport("zenoh/fld/race1", "val"));
     Getter<int> getter("zenoh://zenoh/fld/race1?event=val");
 
     std::atomic<bool> stop{false};
@@ -1605,6 +1748,7 @@ TEST_SUITE("zenoh-field") {
     writer.join();
 
     auto v = getter.get();
+
     if (v.has_value()) {
       CHECK(v.value() >= 0);
       CHECK(v.value() < 1000);
@@ -1627,7 +1771,7 @@ TEST_SUITE("zenoh-field") {
 
     static constexpr size_t kSize = 64 * 1024;
 
-    Setter<Bytes> setter(ZenohConf("zenoh/fld/large1", "val"));
+    Setter<Bytes> setter(ZenohTransport("zenoh/fld/large1", "val"));
     Getter<Bytes> getter("zenoh://zenoh/fld/large1?event=val");
 
     std::atomic<bool> notified{false};
@@ -1658,15 +1802,19 @@ TEST_SUITE("zenoh-qos") {
     Qos be_qos;
     be_qos.reliability.kind = Qos::Reliability::kBestEffort;
     try {
-      ZenohConf::register_qos("zenoh_best_effort_test", be_qos);
+      ZenohTransport::register_qos("zenoh_best_effort_test", be_qos);
     } catch (...) {
     }
 
-    Publisher<int> pub(ZenohConf("zenoh/qos/be1", "data", 0, "zenoh_best_effort_test"));
+    Publisher<int> pub(ZenohTransport("zenoh/qos/be1", "data", 0, "zenoh_best_effort_test"));
     Subscriber<int> sub("zenoh://zenoh/qos/be1?event=data");
 
     std::atomic<int> count{0};
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -1692,7 +1840,7 @@ TEST_SUITE("zenoh-security") {
       std::atomic<bool> received{false};
       Bytes captured;
 
-      SecurityPublisher<Bytes> pub(ZenohConf("zenoh/sec/enc1", "data"));
+      SecurityPublisher<Bytes> pub(ZenohTransport("zenoh/sec/enc1", "data"));
       SecuritySubscriber<Bytes> sub("zenoh://zenoh/sec/enc1?event=data");
 
       sub.listen([&](const Bytes& data) {
@@ -1738,7 +1886,7 @@ TEST_SUITE("zenoh-security") {
       Security::Config sub_cfg;
       sub_cfg.private_key_pem = kp.private_pem;
 
-      SecurityPublisher<Bytes> pub(ZenohConf("zenoh/sec/rsa1", "data"), std::move(pub_cfg));
+      SecurityPublisher<Bytes> pub(ZenohTransport("zenoh/sec/rsa1", "data"), std::move(pub_cfg));
       SecuritySubscriber<Bytes> sub("zenoh://zenoh/sec/rsa1?event=data", std::move(sub_cfg));
 
       sub.listen([&](const Bytes& data) {
@@ -1783,10 +1931,14 @@ TEST_SUITE("zenoh-security") {
       Security::Config sub_cfg;
       sub_cfg.private_key_pem = kp2.private_pem;
 
-      SecurityPublisher<Bytes> pub(ZenohConf("zenoh/sec/rsa_mm1", "data"), std::move(pub_cfg));
+      SecurityPublisher<Bytes> pub(ZenohTransport("zenoh/sec/rsa_mm1", "data"), std::move(pub_cfg));
       SecuritySubscriber<Bytes> sub("zenoh://zenoh/sec/rsa_mm1?event=data", std::move(sub_cfg));
 
-      sub.listen([&](const Bytes& /*data*/) { received.store(true, std::memory_order_release); });
+      sub.listen([&](const Bytes& data) {
+        (void)data;
+
+        received.store(true, std::memory_order_release);
+      });
 
       if (pub.wait_for_subscribers(1s)) {
         pub.publish(Bytes{0x01, 0x02, 0x03});
@@ -1833,7 +1985,7 @@ TEST_SUITE("zenoh-custom") {
       std::atomic<bool> received{false};
       ZenohCustomMsg captured{};
 
-      Publisher<ZenohCustomMsg> pub(ZenohConf("zenoh/cust/basic", "data"));
+      Publisher<ZenohCustomMsg> pub(ZenohTransport("zenoh/cust/basic", "data"));
       Subscriber<ZenohCustomMsg> sub("zenoh://zenoh/cust/basic?event=data");
 
       sub.listen([&](const ZenohCustomMsg& m) {
@@ -1869,10 +2021,14 @@ TEST_SUITE("zenoh-custom") {
     try {
       std::atomic<int> count{0};
 
-      Publisher<ZenohCustomMsg> pub(ZenohConf("zenoh/cust/order", "data"));
+      Publisher<ZenohCustomMsg> pub(ZenohTransport("zenoh/cust/order", "data"));
       Subscriber<ZenohCustomMsg> sub("zenoh://zenoh/cust/order?event=data");
 
-      sub.listen([&](const ZenohCustomMsg& /*m*/) { count.fetch_add(1, std::memory_order_relaxed); });
+      sub.listen([&](const ZenohCustomMsg& m) {
+        (void)m;
+
+        count.fetch_add(1, std::memory_order_relaxed);
+      });
 
       CHECK(pub.wait_for_subscribers(1s));
 
@@ -1903,7 +2059,7 @@ TEST_SUITE("zenoh-flatbuffers") {
       uint32_t captured_type = 0;
       std::string captured_value;
 
-      Publisher<fbs::MessageT> pub(ZenohConf("zenoh/fbs/rt", "data"));
+      Publisher<fbs::MessageT> pub(ZenohTransport("zenoh/fbs/rt", "data"));
       Subscriber<fbs::MessageT> sub("zenoh://zenoh/fbs/rt?event=data");
 
       sub.listen([&](const fbs::MessageT& m) {
@@ -1933,12 +2089,16 @@ TEST_SUITE("zenoh-flatbuffers") {
     try {
       std::atomic<bool> received{false};
 
-      Publisher<fbs::MessageT> pub(ZenohConf("zenoh/fbs/late", "data"));
+      Publisher<fbs::MessageT> pub(ZenohTransport("zenoh/fbs/late", "data"));
 
       std::this_thread::sleep_for(50ms);
 
       Subscriber<fbs::MessageT> sub("zenoh://zenoh/fbs/late?event=data");
-      sub.listen([&](const fbs::MessageT& /*m*/) { received.store(true, std::memory_order_release); });
+      sub.listen([&](const fbs::MessageT& m) {
+        (void)m;
+
+        received.store(true, std::memory_order_release);
+      });
 
       CHECK(pub.wait_for_subscribers(1s));
 
@@ -1960,13 +2120,21 @@ TEST_SUITE("zenoh-flatbuffers") {
       std::atomic<bool> got_msg{false};
       std::atomic<bool> got_req{false};
 
-      Publisher<fbs::MessageT> pub_m(ZenohConf("zenoh/fbs/multi_m", "data"));
-      Publisher<fbs::RequestT> pub_r(ZenohConf("zenoh/fbs/multi_r", "data"));
+      Publisher<fbs::MessageT> pub_m(ZenohTransport("zenoh/fbs/multi_m", "data"));
+      Publisher<fbs::RequestT> pub_r(ZenohTransport("zenoh/fbs/multi_r", "data"));
       Subscriber<fbs::MessageT> sub_m("zenoh://zenoh/fbs/multi_m?event=data");
       Subscriber<fbs::RequestT> sub_r("zenoh://zenoh/fbs/multi_r?event=data");
 
-      sub_m.listen([&](const fbs::MessageT& /*m*/) { got_msg.store(true, std::memory_order_release); });
-      sub_r.listen([&](const fbs::RequestT& /*r*/) { got_req.store(true, std::memory_order_release); });
+      sub_m.listen([&](const fbs::MessageT& m) {
+        (void)m;
+
+        got_msg.store(true, std::memory_order_release);
+      });
+      sub_r.listen([&](const fbs::RequestT& r) {
+        (void)r;
+
+        got_req.store(true, std::memory_order_release);
+      });
 
       CHECK(pub_m.wait_for_subscribers(1s));
       CHECK(pub_r.wait_for_subscribers(1s));
@@ -2002,16 +2170,20 @@ TEST_SUITE("zenoh-qos") {
       qos.history.kind = Qos::History::kKeepLast;
       qos.history.depth = 1;
       try {
-        ZenohConf::register_qos("zenoh_kl_depth1", qos);
+        ZenohTransport::register_qos("zenoh_kl_depth1", qos);
       } catch (...) {
       }
 
       std::atomic<int> count{0};
 
-      Publisher<int> pub(ZenohConf("zenoh/qos/kl_d1", "data", 0, "zenoh_kl_depth1"));
+      Publisher<int> pub(ZenohTransport("zenoh/qos/kl_d1", "data", 0, "zenoh_kl_depth1"));
       Subscriber<int> sub("zenoh://zenoh/qos/kl_d1?event=data");
 
-      sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+      sub.listen([&](const int& v) {
+        (void)v;
+
+        count.fetch_add(1, std::memory_order_relaxed);
+      });
       CHECK(pub.wait_for_subscribers(1s));
 
       pub.publish(1);
@@ -2025,16 +2197,20 @@ TEST_SUITE("zenoh-qos") {
       qos.history.kind = Qos::History::kKeepLast;
       qos.history.depth = 5;
       try {
-        ZenohConf::register_qos("zenoh_kl_depth5", qos);
+        ZenohTransport::register_qos("zenoh_kl_depth5", qos);
       } catch (...) {
       }
 
       std::atomic<int> count{0};
 
-      Publisher<int> pub(ZenohConf("zenoh/qos/kl_d5", "data", 0, "zenoh_kl_depth5"));
+      Publisher<int> pub(ZenohTransport("zenoh/qos/kl_d5", "data", 0, "zenoh_kl_depth5"));
       Subscriber<int> sub("zenoh://zenoh/qos/kl_d5?event=data");
 
-      sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+      sub.listen([&](const int& v) {
+        (void)v;
+
+        count.fetch_add(1, std::memory_order_relaxed);
+      });
       CHECK(pub.wait_for_subscribers(1s));
 
       for (int i = 0; i < 5; ++i) {
@@ -2055,16 +2231,20 @@ TEST_SUITE("zenoh-qos") {
     qos.history.kind = Qos::History::kKeepAll;
     qos.reliability.kind = Qos::Reliability::kReliable;
     try {
-      ZenohConf::register_qos("zenoh_keepall_test", qos);
+      ZenohTransport::register_qos("zenoh_keepall_test", qos);
     } catch (...) {
     }
 
     std::atomic<int> count{0};
 
-    Publisher<int> pub(ZenohConf("zenoh/qos/keepall1", "data", 0, "zenoh_keepall_test"));
+    Publisher<int> pub(ZenohTransport("zenoh/qos/keepall1", "data", 0, "zenoh_keepall_test"));
     Subscriber<int> sub("zenoh://zenoh/qos/keepall1?event=data");
 
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
     CHECK(pub.wait_for_subscribers(1s));
 
     for (int i = 0; i < 5; ++i) {
@@ -2083,12 +2263,12 @@ TEST_SUITE("zenoh-qos") {
     qos.valid = true;
     qos.durability.kind = Qos::Durability::kVolatile;
     try {
-      ZenohConf::register_qos("zenoh_dur_volatile", qos);
+      ZenohTransport::register_qos("zenoh_dur_volatile", qos);
     } catch (...) {
     }
 
-    ZenohConf conf("zenoh/qos/dur_vol1", "data", 0, "zenoh_dur_volatile");
-    CHECK_EQ(conf.qos, "zenoh_dur_volatile");
+    ZenohTransport transport("zenoh/qos/dur_vol1", "data", 0, "zenoh_dur_volatile");
+    CHECK_EQ(transport.qos, "zenoh_dur_volatile");
   }
 
   TEST_CASE("unsupported latency budget selection does not break live delivery") {
@@ -2098,16 +2278,20 @@ TEST_SUITE("zenoh-qos") {
     qos.valid = true;
     qos.latency_budget.duration = 5;
     try {
-      ZenohConf::register_qos("zenoh_latbud_5ms", qos);
+      ZenohTransport::register_qos("zenoh_latbud_5ms", qos);
     } catch (...) {
     }
 
     std::atomic<int> count{0};
 
-    Publisher<int> pub(ZenohConf("zenoh/qos/latbud1", "data", 0, "zenoh_latbud_5ms"));
+    Publisher<int> pub(ZenohTransport("zenoh/qos/latbud1", "data", 0, "zenoh_latbud_5ms"));
     Subscriber<int> sub("zenoh://zenoh/qos/latbud1?event=data");
 
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
     CHECK(pub.wait_for_subscribers(1s));
 
     pub.publish(1);
@@ -2127,7 +2311,7 @@ TEST_SUITE("zenoh-dynamicdata") {
       std::atomic<bool> received{false};
       DynamicData captured;
 
-      Publisher<DynamicData> pub(ZenohConf("zenoh/dyn2/dbl", "data"));
+      Publisher<DynamicData> pub(ZenohTransport("zenoh/dyn2/dbl", "data"));
       Subscriber<DynamicData> sub("zenoh://zenoh/dyn2/dbl?event=data");
 
       sub.listen([&](const DynamicData& d) {
@@ -2158,7 +2342,7 @@ TEST_SUITE("zenoh-dynamicdata") {
       std::atomic<bool> received{false};
       DynamicData captured;
 
-      Publisher<DynamicData> pub(ZenohConf("zenoh/dyn2/late", "data"));
+      Publisher<DynamicData> pub(ZenohTransport("zenoh/dyn2/late", "data"));
 
       Subscriber<DynamicData> sub("zenoh://zenoh/dyn2/late?event=data");
       sub.listen([&](const DynamicData& d) {
@@ -2186,7 +2370,7 @@ TEST_SUITE("zenoh-dynamicdata") {
       std::atomic<bool> received{false};
       DynamicData captured;
 
-      Publisher<DynamicData> pub(ZenohConf("zenoh/dyn2/large", "data"));
+      Publisher<DynamicData> pub(ZenohTransport("zenoh/dyn2/large", "data"));
       Subscriber<DynamicData> sub("zenoh://zenoh/dyn2/large?event=data");
 
       sub.listen([&](const DynamicData& d) {
@@ -2219,7 +2403,7 @@ TEST_SUITE("zenoh-zerocopy") {
       std::atomic<bool> received{false};
       zerocopy::RawData captured;
 
-      Publisher<zerocopy::RawData> pub(ZenohConf("zenoh/zc/raw1", "data"));
+      Publisher<zerocopy::RawData> pub(ZenohTransport("zenoh/zc/raw1", "data"));
       Subscriber<zerocopy::RawData> sub("zenoh://zenoh/zc/raw1?event=data");
 
       sub.listen([&](const zerocopy::RawData& d) {
@@ -2254,7 +2438,7 @@ TEST_SUITE("zenoh-zerocopy") {
       std::atomic<bool> received{false};
       zerocopy::CameraFrame captured;
 
-      Publisher<zerocopy::CameraFrame> pub(ZenohConf("zenoh/zc/cam1", "data"));
+      Publisher<zerocopy::CameraFrame> pub(ZenohTransport("zenoh/zc/cam1", "data"));
       Subscriber<zerocopy::CameraFrame> sub("zenoh://zenoh/zc/cam1?event=data");
 
       sub.listen([&](const zerocopy::CameraFrame& f) {

@@ -37,7 +37,7 @@ int main(int argc, char* argv[]) {
 
   // env
   vlink::Utils::unset_env("VLINK_BAG_PATH");
-  // vlink::Utils::set_env("VLINK_DISCOVER_DISABLE", "1");
+  // vlink::Utils::set_env("VLINK_DISCOVERY_DISABLE", "1");
 
   // intra_bind
   std::string intra_bind = vlink::Utils::get_env("VLINK_INTRA_BIND");
@@ -58,9 +58,7 @@ int main(int argc, char* argv[]) {
   pub_command.add_argument("-d", "--proto_dir").help("Proto dir").default_value(std::string());
   pub_command.add_argument("--schema_plugin").help("Path to schema plugin shared library").default_value(std::string());
   pub_command.add_argument("-s", "--ser_type").help("Serialization type").default_value(std::string());
-  pub_command.add_argument("-x", "--encoding")
-      .help("Encoding (protobuf/flatbuffers/raw/blob/zerocopy)")
-      .default_value(std::string());
+  pub_command.add_argument("-x", "--encoding").help("Encoding (protobuf/raw/blob)").default_value(std::string());
   pub_command.add_argument("-n", "--native").help("Native mode").default_value(false).implicit_value(true);
   pub_command.add_argument("-j", "--json")
       .help("Use JSON for protobuf input")
@@ -97,7 +95,7 @@ int main(int argc, char* argv[]) {
   sub_command.add_argument("--schema_plugin").help("Path to schema plugin shared library").default_value(std::string());
   sub_command.add_argument("-s", "--ser_type").help("Serialization type").default_value(std::string());
   sub_command.add_argument("-x", "--encoding")
-      .help("Encoding (protobuf/flatbuffers/raw/blob/zerocopy, blob prints binary bytes as hex)")
+      .help("Encoding (protobuf/raw/blob/zerocopy, blob prints binary bytes as hex)")
       .default_value(std::string());
   sub_command.add_argument("-i", "--filter")
       .help("Property filter list, comma-separated or quoted space-separated")
@@ -119,7 +117,7 @@ int main(int argc, char* argv[]) {
       .default_value(static_cast<uint64_t>(1000'00000UL));
 
   sub_command.add_argument("-e", "--print_enum_string")
-      .help("Print enum number (Hot key)")
+      .help("Print enum string (Hot key)")
       .default_value(false)
       .implicit_value(true);
   sub_command.add_argument("-r", "--ignore_array")
@@ -228,6 +226,16 @@ int main(int argc, char* argv[]) {
 
     auto prototxt_file = pub_command.get<std::string>("-f");
     auto prototxt_content = pub_command.get<std::string>("-c");
+
+#ifdef _WIN32
+    if (pub_command.is_used("-f")) {
+      try {
+        prototxt_file = vlink::Helpers::path_to_string(std::filesystem::path(prototxt_file));
+      } catch (std::filesystem::filesystem_error&) {
+      }
+    }
+#endif
+
     const auto& ser = pub_command.get<std::string>("-s");
     auto encoding = pub_command.get<std::string>("-x");
     std::transform(encoding.begin(), encoding.end(), encoding.begin(),
@@ -270,7 +278,6 @@ int main(int argc, char* argv[]) {
                            native_mode, times, interval, use_json_format);
 
     return ret;
-
   } else if (program.is_subcommand_used("sub")) {
     const auto& url = sub_command.get<std::string>("url");
     const auto& ser = sub_command.get<std::string>("-s");

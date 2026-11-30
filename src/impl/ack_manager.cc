@@ -34,17 +34,15 @@ AckManager::AckManager() noexcept = default;
 AckManager::~AckManager() noexcept = default;
 
 AckManager::RequestPtr AckManager::create_request() noexcept {
-  std::unique_lock manager_lock(mtx_);
-
   auto request = std::make_shared<Request>();
 
-  request->seq = request_seq_++;
-  request->generation = generation_;
+  request->seq = request_seq_.fetch_add(1, std::memory_order_relaxed);
+  request->generation = generation_.load(std::memory_order_acquire);
 
   return request;
 }
 
-bool AckManager::process(RequestPtr request, int ms, ProcessCallback&& process_callback) noexcept {
+bool AckManager::process(RequestPtr request, int ms, ProcessCallback&& process_callback) {
   auto deadline = std::chrono::steady_clock::time_point::max();
 
   if VLIKELY (ms >= 0) {
@@ -55,7 +53,8 @@ bool AckManager::process(RequestPtr request, int ms, ProcessCallback&& process_c
     std::lock_guard lock(request->mtx);
     std::lock_guard manager_lock(mtx_);
 
-    if VUNLIKELY (is_interrupted_ || request->generation != generation_) {
+    if VUNLIKELY (is_interrupted_.load(std::memory_order_relaxed) ||
+                  request->generation != generation_.load(std::memory_order_relaxed)) {
       return false;
     }
 
@@ -68,7 +67,24 @@ bool AckManager::process(RequestPtr request, int ms, ProcessCallback&& process_c
     request_set_.emplace(request);
   }
 
-  const bool sent = process_callback && process_callback();
+  bool sent = false;
+
+  try {
+    sent = process_callback && process_callback();
+  } catch (...) {
+    std::lock_guard lock(request->mtx);
+
+    {
+      std::lock_guard manager_lock(mtx_);
+      request_set_.erase(request);
+    }
+
+    if (request->status == Request::Status::kPending) {
+      request->status = Request::Status::kCancelled;
+    }
+
+    throw;
+  }
 
   std::unique_lock lock(request->mtx);
 
@@ -123,6 +139,23 @@ bool AckManager::notify(RequestPtr request, NotifyCallback&& notify_callback) no
   return true;
 }
 
+bool AckManager::cancel(const RequestPtr& request) noexcept {
+  if VUNLIKELY (!request) {
+    return false;
+  }
+
+  std::lock_guard lock(request->mtx);
+
+  if VUNLIKELY (request->status != Request::Status::kPending) {
+    return false;
+  }
+
+  request->status = Request::Status::kCancelled;
+  request->cv.notify_one();
+
+  return true;
+}
+
 bool AckManager::remove(RequestPtr request) noexcept {
   if VUNLIKELY (!request) {
     return false;
@@ -154,14 +187,15 @@ void AckManager::clear() noexcept {
   {
     std::lock_guard manager_lock(mtx_);
 
-    is_interrupted_ = true;
-    ++generation_;
+    is_interrupted_.store(true, std::memory_order_release);
+    generation_.fetch_add(1, std::memory_order_release);
 
     temp_set.swap(request_set_);
   }
 
   for (const auto& request : temp_set) {
     std::lock_guard lock(request->mtx);
+
     if (request->status == Request::Status::kPending) {
       request->status = Request::Status::kCancelled;
       request->cv.notify_all();
@@ -170,9 +204,13 @@ void AckManager::clear() noexcept {
 }
 
 void AckManager::reset_interrupted() noexcept {
+  if VLIKELY (!is_interrupted_.load(std::memory_order_acquire)) {
+    return;
+  }
+
   std::lock_guard manager_lock(mtx_);
 
-  is_interrupted_ = false;
+  is_interrupted_.store(false, std::memory_order_release);
 }
 
 }  // namespace vlink

@@ -238,6 +238,14 @@ VLINK_EXPORT bool unset_env(const std::string& key) noexcept;
 [[nodiscard]] VLINK_EXPORT std::string get_interface_name_by_ipv6(const std::string& ipv6) noexcept;
 
 /**
+ * @brief Returns the address for native mode.
+ *
+ * @return First nonempty value of @c VLINK_DDS_NATIVE_IP and @c VLINK_DISCOVERY_NATIVE_IP,
+ *         or @c 127.0.0.1 when both are unset or empty.
+ */
+[[nodiscard]] VLINK_EXPORT std::string get_native_ip() noexcept;
+
+/**
  * @brief Selects IPv4 addresses suitable as DDS participant unicast locators.
  *
  * @details
@@ -338,9 +346,9 @@ VLINK_EXPORT bool set_thread_stick(uint32_t core_mask, std::thread* thread = nul
  *
  * @details
  * Maps to:
- *  - Linux / Android / QNX: @c syscall(SYS_gettid) — kernel TID matching @c top / @c perf.
- *  - macOS / iOS: @c pthread_threadid_np() — 64-bit Mach thread id.
- *  - Windows: @c GetCurrentThreadId() — Win32 thread id.
+ *  - Linux / Android / QNX: @c syscall(SYS_gettid) -- kernel TID matching @c top / @c perf.
+ *  - macOS / iOS: @c pthread_threadid_np() -- 64-bit Mach thread id.
+ *  - Windows: @c GetCurrentThreadId() -- Win32 thread id.
  *
  * @return Native thread identifier.
  */

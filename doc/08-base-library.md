@@ -228,7 +228,7 @@ vlink::Bytes::init_memory_pool();       // 启动时调用一次
 vlink::Bytes::release_memory_pool();    // 运行期可选回收完全空闲的块
 ```
 
-- 池的容量分级由环境变量 `VLINK_MEMORY_LEVEL`（`0..9`，默认 `3`）选择；`VLINK_MEMORY_PREALLOC=1` 在启动时预分配。检测到重复并发争用后 free list 会自动分片，偶发单次锁冲突仍保留 primary 快路径。空分片每次跨分片转移的节点数由 `MemoryPool::Config::batch_size` 控制（默认 `16`）；全局默认配置可用 `VLINK_MEMORY_BATCH_SIZE` 覆盖；`VLINK_MEMORY_LAZY_SCALE=1` 让懒增长单次安装的 chunk 随档位配额放大（默认关闭）。含义见 [环境变量](13-integration.md)。
+- 池的容量分级由环境变量 `VLINK_MEMORY_LEVEL`（`0..9`，默认 `3`）选择；`VLINK_MEMORY_PREALLOC=1` 在启动时预分配。检测到重复并发争用后 free list 会自动分片，偶发单次锁冲突仍保留 primary 快路径。跨分片窃取先尝试可立即加锁的分片，未取得节点且跳过了忙锁时再阻塞检查。空分片每次跨分片转移的节点数由 `MemoryPool::Config::batch_size` 控制（默认 `16`）；全局默认配置可用 `VLINK_MEMORY_BATCH_SIZE` 覆盖；`VLINK_MEMORY_LAZY_SCALE=1` 让懒增长单次安装的 chunk 随档位配额放大（默认关闭）。含义见 [环境变量](13-integration.md)。
 - 经 `vlink::MemoryResource` 让 `std::pmr` 容器复用同一池：
 
 ```cpp
@@ -289,6 +289,8 @@ vlink::LargeFunction<void()> jumbo = [arr = std::array<int, 50>{}]() { use(arr);
 | `invoke_task(fn, args...) -> future` | 投递并经 future 取返回值 |
 | `quit(force=false)` / `wait_for_quit()` | 请求退出 / 等待退出完成 |
 | `is_in_same_thread()` | 判断当前是否在 loop 线程，防止 `invoke_task` 死锁 |
+
+`quit()` 会丢弃尚未取出的任务。普通和优先级循环会执行完当前批次，`quit(true)` 还会丢弃批次中尚未开始的任务，包括 `kProtected` 任务。同步 `run()` 中，若 `post_task` 的回调或空闲回调抛出未捕获的异常，循环丢弃当前批次的剩余任务并向调用方传播异常，随后可再次启动。
 
 ```cpp
 #include <vlink/base/message_loop.h>
@@ -365,14 +367,16 @@ sub.listen([&](const MyMsg& msg) {
 
 | 入队策略（队列满时） | 行为 |
 | --- | --- |
-| `kOptimizationStrategy` | 默认，重试至多 10 次（每次间隔 1ms）后丢弃一个可丢弃任务再入队 |
+| `kOptimizationStrategy` | 默认，重试至多 10 次（每次等候空位最多 1 ms，收到通知可提前重试）后丢弃一个可丢弃任务再入队 |
 | `kPopStrategy` | 立即丢弃一个可丢弃任务并入队新任务 |
 | `kBlockStrategy` | 普通/优先级队列等待容量、策略切换或退出通知；无锁队列持续重试 |
 
-优先级循环用 `post_task_with_priority(cb, priority)`，priority 为必填参数（无默认值），取值自 `kLowestPriority` 至 `kHighestPriority`，常规任务约定使用优先级常量 `kNormalPriority`；其他队列类型忽略优先级。QoS 扩展中的 `Qos::Additions::Priority` 是独立于 MessageLoop 优先级的另一套配置，见 [QoS 配置](05-qos.md)。
+优先级循环用 `post_task_with_priority(cb, priority)`，priority 为必填参数（无默认值），取值自 `kLowestPriority` 至 `kHighestPriority`，常规任务约定使用优先级常量 `kNormalPriority`；普通和无锁循环调用此方法返回 `false`。QoS 扩展中的 `Qos::Additions::Priority` 是独立于 MessageLoop 优先级的另一套配置，见 [QoS 配置](05-qos.md)。
 
 单次提交显式指定 `TaskOverflowPolicy::kBlock` 时不响应 dispatcher 策略切换，仅在容量
 释放、任务取消或 loop 退出时结束等待。
+普通和优先级 MessageLoop 的阻塞提交可以一直等待通知。派生类单独调高
+`get_max_task_count()` 的返回值不会唤醒已阻塞的生产者。
 
 ### 8.6.5 链式调度 exec_task
 
@@ -593,7 +597,7 @@ if (!h2.wait(/*timeout_ms=*/500)) {
 }
 ```
 
-`TaskExecutionState` 转移：`kQueued` → `kRunning` → 终态之一（`kCompleted` 正常返回 / `kCancelled` 被取消 / `kDropped` 溢出丢弃 / `kRejected` 拒收 / `kFailed` 抛异常）。
+任务从 `kQueued` 进入 `kRunning`，正常返回时为 `kCompleted`，抛出异常时为 `kFailed`。任务也可被取消（`kCancelled`）、在执行前被丢弃（`kDropped`），或在提交时被拒绝（`kRejected`）。
 
 `PostTaskOptions` 字段：
 
@@ -1192,6 +1196,8 @@ auto ipv4_list = vlink::Utils::get_all_ipv4_address(/*filter_available=*/true);
 ```
 
 `Utils::ip_less(lhs, rhs)` 按地址数值比较有效 IPv4/IPv6 字面量，混合时 IPv4 排在 IPv6 前；不接受作用域 ID 或前缀长度。Python 对应 `vlink.utils.ip_less`。
+
+`Utils::get_native_ip()` 返回本地模式地址，Python 对应 `vlink.utils.get_native_ip()`；优先级见 [DDS 运行时配置](13-integration.md#-1323-dds-传输)。
 
 ---
 

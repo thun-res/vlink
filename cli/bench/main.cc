@@ -26,12 +26,14 @@
 #include <vlink/base/terminal_stream.h>
 #include <vlink/base/utils.h>
 #include <vlink/extension/qos_profile.h>
+#include <vlink/extension/url_remap.h>
+#include <vlink/impl/url.h>
 #include <vlink/version.h>
 #ifdef VLINK_SUPPORT_FDBUS
-#include <vlink/modules/fdbus_conf.h>
+#include <vlink/transports/fdbus_transport.h>
 #endif
 #ifdef VLINK_SUPPORT_SHM
-#include <vlink/modules/shm_conf.h>
+#include <vlink/transports/shm_transport.h>
 #endif
 
 #include <algorithm>
@@ -43,10 +45,18 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "./bench.h"
 #include "./report.h"
@@ -63,7 +73,7 @@ struct OutputOptions final {
 void print_output_summary(const vlink::bench::report::Summary& summary, const vlink::bench::Bench::Result& result,
                           const OutputOptions& output_options, const std::string& output_prefix) {
   const auto terminal_size = vlink::Utils::get_terminal_size();
-  const bool colorize = terminal_size.first > 0 && terminal_size.second > 0;
+  const bool colorize = VLINK_TERM_OUT.is_tty() && terminal_size.first > 0 && terminal_size.second > 0;
   const size_t planned_case_count = result.planned_case_count == 0 ? summary.case_count : result.planned_case_count;
 
   auto print_line = [colorize](const std::string& line, const char* color = nullptr) {
@@ -197,105 +207,158 @@ std::string scheme_of(const std::string& url) {
   return url.substr(0, pos);
 }
 
-std::string transport_unavailable_reason(const std::string& url) {
-  const auto scheme = scheme_of(url);
+[[maybe_unused]] bool has_plugin_transport(vlink::TransportType type) {
+  vlink::Url::init_plugins(vlink::Url::get_transport_enable_flags());
+  return vlink::Url::load_for_plugin(type) != nullptr;
+}
+
+std::string_view transport_unavailable_reason(const std::string& url, bool check_runtime = true) {
+  static vlink::UrlRemap url_remap;
+  static std::once_flag url_remap_once;
+  std::call_once(url_remap_once, []() {
+    const auto remap_env = vlink::Utils::get_env("VLINK_URL_REMAP", "");
+
+    if (!remap_env.empty()) {
+      url_remap.load(remap_env);
+    }
+  });
+
+  auto scheme = scheme_of(url_remap.convert(url));
+
+  if (scheme == "dds" || scheme == "ddsf" || scheme == "ddsc" || scheme == "ddsr") {
+    const auto dds_bind = vlink::Utils::get_env("VLINK_DDS_BIND");
+
+    if (dds_bind == "dds" || dds_bind == "ddsf") {
+      scheme = "dds";
+    } else if (dds_bind == "ddsc") {
+      scheme = "ddsc";
+    } else if (dds_bind == "ddsr") {
+      scheme = "ddsr";
+    } else if (scheme == "ddsf") {
+      scheme = "dds";
+    }
+  } else if (scheme == "intra") {
+    const auto intra_bind = vlink::Utils::get_env("VLINK_INTRA_BIND");
+
+    if (intra_bind == "dds" || intra_bind == "ddsf") {
+      scheme = "dds";
+    } else if (intra_bind == "ddsc" || intra_bind == "ddsr" || intra_bind == "zenoh" || intra_bind == "someip" ||
+               intra_bind == "mqtt" || intra_bind == "fdbus") {
+      scheme = intra_bind;
+    }
+#if !defined(__ANDROID__)
+    else if (intra_bind == "shm" || intra_bind == "shm2") {
+      scheme = intra_bind;
+    }
+#endif
+  }
 
   if (scheme == "intra") {
 #ifndef VLINK_SUPPORT_INTRA
-    return "intra:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kIntra)) {
+      return "intra:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "shm") {
 #ifndef VLINK_SUPPORT_SHM
-    return "shm:// is not compiled in this build";
+    if (!has_plugin_transport(vlink::TransportType::kShm)) {
+      return "shm:// is not compiled in this build";
+    }
 #else
 
-    if (!vlink::ShmConf::auto_init_roudi(true, 2)) {
+    if (check_runtime && !vlink::ShmTransport::auto_init_roudi(true, 2)) {
       return "iox-roudi not running";
     }
-
-    return {};
 #endif
+    return {};
   }
 
   if (scheme == "shm2") {
 #ifndef VLINK_SUPPORT_SHM2
-    return "shm2:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kShm2)) {
+      return "shm2:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "dds") {
 #ifndef VLINK_SUPPORT_DDS
-    return "dds:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kDds)) {
+      return "dds:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "ddsc") {
 #ifndef VLINK_SUPPORT_DDSC
-    return "ddsc:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kDdsc)) {
+      return "ddsc:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "ddsr") {
 #ifndef VLINK_SUPPORT_DDSR
-    return "ddsr:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kDdsr)) {
+      return "ddsr:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "zenoh") {
 #ifndef VLINK_SUPPORT_ZENOH
-    return "zenoh:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kZenoh)) {
+      return "zenoh:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "someip") {
 #ifndef VLINK_SUPPORT_SOMEIP
-    return "someip:// is not compiled in this build";
-#else
-    return {};
+    if (!has_plugin_transport(vlink::TransportType::kSomeip)) {
+      return "someip:// is not compiled in this build";
+    }
 #endif
+    return {};
   }
 
   if (scheme == "mqtt") {
 #ifndef VLINK_SUPPORT_MQTT
-    return "mqtt:// is not compiled in this build";
-#else
+    if (!has_plugin_transport(vlink::TransportType::kMqtt)) {
+      return "mqtt:// is not compiled in this build";
+    }
+#endif
 
-    if (vlink::Utils::get_env("VLINK_MQTT_BROKER").empty()) {
+    if (check_runtime && vlink::Utils::get_env("VLINK_MQTT_BROKER").empty()) {
       return "VLINK_MQTT_BROKER not set";
     }
 
     return {};
-#endif
   }
 
   if (scheme == "fdbus") {
 #ifndef VLINK_SUPPORT_FDBUS
-    return "fdbus:// is not compiled in this build";
+    if (!has_plugin_transport(vlink::TransportType::kFdbus)) {
+      return "fdbus:// is not compiled in this build";
+    }
 #else
 
-    if (!vlink::FdbusConf::has_name_server()) {
+    if (check_runtime && !vlink::FdbusTransport::has_name_server()) {
       return "name_server not running";
     }
-
-    return {};
 #endif
+    return {};
   }
 
-  return {};
+  return "unsupported url scheme";
 }
 
 void append_if_runnable(std::vector<std::string>& values, const std::string& value) {
@@ -351,28 +414,24 @@ std::vector<std::string> get_showcase_urls() { return get_builtin_urls(false); }
 std::vector<std::string> get_default_urls() { return get_builtin_urls(true); }
 
 bool filter_unavailable_urls(std::vector<std::string>& urls, std::string& error) {
-  std::vector<std::string> kept;
-  const bool has_dds_binding = !vlink::Utils::get_env("VLINK_DDS_BIND").empty();
-
   for (const auto& url : urls) {
-    const auto scheme = scheme_of(url);
-
-    if (has_dds_binding && (scheme == "dds" || scheme == "ddsc" || scheme == "ddsr")) {
-      kept.emplace_back(url);
-      continue;
-    }
-
-    const auto reason = transport_unavailable_reason(url);
+    const auto reason = transport_unavailable_reason(url, false);
 
     if (!reason.empty()) {
-      if (reason.find("not compiled in") != std::string::npos) {
-        error = "url '";
-        error += url;
-        error += "' rejected: ";
-        error += reason;
-        return false;
-      }
+      error = "url '";
+      error += url;
+      error += "' rejected: ";
+      error += reason;
+      return false;
+    }
+  }
 
+  std::vector<std::string> kept;
+
+  for (const auto& url : urls) {
+    const auto reason = transport_unavailable_reason(url, true);
+
+    if (!reason.empty()) {
       std::cerr << "vlink-bench: skipping " << url << " (" << reason << ")" << std::endl;
       continue;
     }
@@ -628,7 +687,7 @@ void apply_preset(const std::string& preset, vlink::bench::Bench::RunOptions& op
   }
 }
 
-bool apply_report_token(const std::string& token, bool allow_json, OutputOptions& options, std::string& error) {
+bool apply_report_token(const std::string& token, OutputOptions& options, std::string& error) {
   std::string lower = token;
   std::transform(lower.begin(), lower.end(), lower.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -655,11 +714,6 @@ bool apply_report_token(const std::string& token, bool allow_json, OutputOptions
   }
 
   if (lower == "json") {
-    if (!allow_json) {
-      error = "json emit is not supported by plot";
-      return false;
-    }
-
     options.json = true;
     return true;
   }
@@ -694,6 +748,7 @@ bool build_run_options(const argparse::ArgumentParser& command, vlink::bench::Be
   const bool duration_used = command.is_used("--duration");
   const bool drain_used = command.is_used("--drain");
   const bool serialization_duration_used = command.is_used("--serialization-duration");
+  options.drain_explicit = drain_used;
 
   if (!parse_list(
           "--suite", command.get<std::vector<std::string>>("--suite"), options.suites,
@@ -783,6 +838,38 @@ bool build_run_options(const argparse::ArgumentParser& command, vlink::bench::Be
     }
   }
 
+  if (options.repeat_count <= 0) {
+    error = "repeat must be > 0";
+    return false;
+  }
+
+  if (options.warmup_ms < 0 || options.duration_ms < 0 || options.drain_ms < 0 ||
+      options.serialization_duration_ms < 0) {
+    error = "duration arguments must be >= 0";
+    return false;
+  }
+
+  if (!validate_non_negative_list(options.latency_rates, "rate", error) ||
+      !validate_positive_list(options.fanout_subscribers, "fanout", error) ||
+      !validate_positive_list(options.publisher_counts, "publishers", error) ||
+      !validate_positive_list(options.burst_messages, "burst", error) ||
+      !validate_positive_list(options.backpressure_sleep_us, "backpressure-sleep", error)) {
+    return false;
+  }
+
+  const bool has_latency_suite =
+      options.suites.empty() || std::find(options.suites.begin(), options.suites.end(),
+                                          vlink::bench::Bench::kLatencySuite) != options.suites.end();
+  const bool has_paced_pattern = (options.rate_patterns.empty() && preset == "full") ||
+                                 std::find_if(options.rate_patterns.begin(), options.rate_patterns.end(),
+                                              [](vlink::bench::Bench::RatePattern pattern) {
+                                                return pattern != vlink::bench::Bench::kMaxRatePattern;
+                                              }) != options.rate_patterns.end();
+
+  if ((has_latency_suite || has_paced_pattern) && !validate_positive_list(options.latency_rates, "rate", error)) {
+    return false;
+  }
+
   apply_preset(preset, options, warmup_used, duration_used, drain_used, serialization_duration_used);
 
   deduplicate_values(options.suites);
@@ -806,35 +893,6 @@ bool build_run_options(const argparse::ArgumentParser& command, vlink::bench::Be
   deduplicate_values(options.burst_messages);
   deduplicate_values(options.backpressure_sleep_us);
 
-  if (options.repeat_count <= 0) {
-    error = "repeat must be > 0";
-    return false;
-  }
-
-  if (options.warmup_ms < 0 || options.duration_ms < 0 || options.drain_ms < 0 ||
-      options.serialization_duration_ms < 0) {
-    error = "duration arguments must be >= 0";
-    return false;
-  }
-
-  if (!validate_non_negative_list(options.latency_rates, "rate", error) ||
-      !validate_positive_list(options.fanout_subscribers, "fanout", error) ||
-      !validate_positive_list(options.publisher_counts, "publishers", error) ||
-      !validate_positive_list(options.burst_messages, "burst", error) ||
-      !validate_positive_list(options.backpressure_sleep_us, "backpressure-sleep", error)) {
-    return false;
-  }
-
-  if ((std::find(options.suites.begin(), options.suites.end(), vlink::bench::Bench::kLatencySuite) !=
-           options.suites.end() ||
-       std::find_if(options.rate_patterns.begin(), options.rate_patterns.end(),
-                    [](vlink::bench::Bench::RatePattern pattern) {
-                      return pattern != vlink::bench::Bench::kMaxRatePattern;
-                    }) != options.rate_patterns.end()) &&
-      !validate_positive_list(options.latency_rates, "rate", error)) {
-    return false;
-  }
-
   output_prefix = command.get<std::string>("--output");
 
   if (output_prefix.empty()) {
@@ -842,6 +900,7 @@ bool build_run_options(const argparse::ArgumentParser& command, vlink::bench::Be
   } else {
     std::error_code ec;
     std::filesystem::path abs = std::filesystem::absolute(output_prefix, ec);
+
     if (!ec) {
       output_prefix = abs.string();
     }
@@ -850,8 +909,7 @@ bool build_run_options(const argparse::ArgumentParser& command, vlink::bench::Be
   return true;
 }
 
-bool build_output_options(const argparse::ArgumentParser& command, bool allow_json, OutputOptions& options,
-                          std::string& error) {
+bool build_output_options(const argparse::ArgumentParser& command, OutputOptions& options, std::string& error) {
   options = OutputOptions{};
 
   const bool report_used = command.is_used("--report");
@@ -863,7 +921,7 @@ bool build_output_options(const argparse::ArgumentParser& command, bool allow_js
     options.json = false;
 
     for (const auto& token : expand_tokens(command.get<std::vector<std::string>>("--report"))) {
-      if (!apply_report_token(token, allow_json, options, error)) {
+      if (!apply_report_token(token, options, error)) {
         error += ": " + token;
         return false;
       }
@@ -974,7 +1032,30 @@ bool build_worker_options(const argparse::ArgumentParser& command, bool allow_la
     }
   }
 
+  const auto url_reason = transport_unavailable_reason(options.url, false);
+
+  if (!url_reason.empty()) {
+    error = "url '";
+    error += options.url;
+    error += "' rejected: ";
+    error += url_reason;
+    return false;
+  }
+
   return true;
+}
+
+bool is_interactive_stdin() noexcept {
+#ifdef _WIN32
+  return ::_isatty(::_fileno(stdin)) != 0;
+#else
+  if (::isatty(STDIN_FILENO) == 0) {
+    return false;
+  }
+
+  const pid_t fg_pgrp = ::tcgetpgrp(STDIN_FILENO);
+  return fg_pgrp == -1 || fg_pgrp == ::getpgrp();
+#endif
 }
 
 bool save_outputs(const vlink::bench::Bench::Result& result, const std::string& output_prefix,
@@ -993,7 +1074,8 @@ bool save_outputs(const vlink::bench::Bench::Result& result, const std::string& 
 
   if (output_options.terminal && !output_options.silent) {
     vlink::bench::report::TerminalOptions terminal_options;
-    terminal_options.interactive = output_options.pager && (vlink::Utils::get_terminal_size().first > 0);
+    terminal_options.interactive = output_options.pager && is_interactive_stdin() && VLINK_TERM_OUT.is_tty() &&
+                                   (vlink::Utils::get_terminal_size().first > 0);
 
     if (!vlink::bench::report::print_terminal(result, terminal_options, error)) {
       return false;
@@ -1025,7 +1107,7 @@ int main(int argc, char** argv) {
   argparse::ArgumentParser program("vlink-bench", VLINK_VERSION, argparse::default_arguments::all);
   program.add_description("Benchmark VLink pub/sub transport, serialization, latency, throughput and fanout.");
 
-  argparse::ArgumentParser run_command("run");
+  argparse::ArgumentParser run_command("run", VLINK_VERSION, argparse::default_arguments::help);
   run_command.add_description("Run benchmark scenarios and emit selected html/json/csv/terminal outputs.");
   run_command.add_argument("-p", "--preset")
       .help("Scenario preset: showcase (default) / quick / full")
@@ -1033,81 +1115,99 @@ int main(int argc, char** argv) {
   run_command.add_argument("-u", "--url")
       .help("Benchmark URL list, comma or space separated, or repeated")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-s", "--suite")
       .help("Suite list: throughput latency topology fanout serialization backpressure")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-m", "--mode")
       .help("Execution mode list: local-direct local-loop process")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-t", "--topology")
       .help(
           "Topology list: 1:1 1:n n:1 n:n; topology suite focuses on 1:n n:1 n:n, while 1:1 is covered by "
           "throughput/latency")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--pattern")
       .help("Rate pattern list: max fixed burst")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-k", "--payload")
       .help(
           "Payload list: bytes string rawdata; default preset routes string mainly to serialization while quick "
           "transport cases focus on bytes")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-q", "--qos")
       .help("QoS profile list, for example: default sensor event best")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--property")
       .help("Node property list in key=value format")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--pub-property")
       .help("Publisher-side property list in key=value format")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--sub-property")
       .help("Subscriber-side property list in key=value format")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--size")
       .help("Payload size list in bytes")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--latency-size")
       .help("Latency suite payload size list in bytes")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--topology-size")
       .help("Topology suite payload size list in bytes")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-r", "--rate")
       .help(
           "Total scenario cadence list in Hz for fixed-rate pressure cases and burst schedules; multi-publisher "
           "scenarios split it")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("-f", "--fanout")
       .help("Fanout subscriber count list")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--publishers")
       .help("Publisher count list for multi-publisher scenarios")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--burst")
       .help("Total scenario burst message count list; multi-publisher scenarios split it")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--backpressure-sleep")
       .help("Backpressure subscriber sleep list in microseconds; default 100,1000,10000")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--warmup")
       .help("Warmup duration in milliseconds; when omitted the preset supplies a default, and explicit 0 is allowed")
       .scan<'i', int>()
@@ -1131,7 +1231,8 @@ int main(int argc, char** argv) {
   run_command.add_argument("--report")
       .help("Output targets: html terminal csv json both, comma or space separated, or repeated, default html,terminal")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   run_command.add_argument("--no-pager")
       .help("Disable terminal pager when terminal emit is enabled")
       .default_value(false)
@@ -1142,7 +1243,7 @@ int main(int argc, char** argv) {
       .implicit_value(true);
   run_command.add_argument("--verbose").help("Verbose progress output").default_value(false).implicit_value(true);
 
-  argparse::ArgumentParser plot_command("plot");
+  argparse::ArgumentParser plot_command("plot", VLINK_VERSION, argparse::default_arguments::help);
   plot_command.add_description("Render selected html/json/csv/terminal outputs from an existing bench json.");
   plot_command.add_argument("input").help("Input bench json file path");
   plot_command.add_argument("-o", "--output")
@@ -1151,7 +1252,8 @@ int main(int argc, char** argv) {
   plot_command.add_argument("--report")
       .help("Output targets: html terminal csv json both, comma or space separated, or repeated, default html,terminal")
       .default_value(std::vector<std::string>())
-      .nargs(argparse::nargs_pattern::any);
+      .nargs(argparse::nargs_pattern::any)
+      .append();
   plot_command.add_argument("--no-pager")
       .help("Disable terminal pager when terminal emit is enabled")
       .default_value(false)
@@ -1161,7 +1263,7 @@ int main(int argc, char** argv) {
       .default_value(false)
       .implicit_value(true);
 
-  argparse::ArgumentParser pub_command("pub");
+  argparse::ArgumentParser pub_command("pub", VLINK_VERSION, argparse::default_arguments::help);
   pub_command.add_description("Internal worker: publisher side for process benchmark.");
   pub_command.add_argument("url").help("Benchmark URL");
   pub_command.add_argument("-k", "--payload")
@@ -1169,7 +1271,7 @@ int main(int argc, char** argv) {
       .default_value(std::string("bytes"));
   pub_command.add_argument("-q", "--qos")
       .help("QoS profile name, for example: default sensor event best")
-      .default_value(std::string("default"));
+      .default_value(std::string());
   pub_command.add_argument("--pattern").help("Rate pattern: max fixed burst").default_value(std::string("max"));
   pub_command.add_argument("--property")
       .help("Node property list in key=value format")
@@ -1205,7 +1307,7 @@ int main(int argc, char** argv) {
       .default_value(std::string("vlink-bench-pub.json"));
   pub_command.add_argument("--verbose").help("Verbose worker output").default_value(false).implicit_value(true);
 
-  argparse::ArgumentParser sub_command("sub");
+  argparse::ArgumentParser sub_command("sub", VLINK_VERSION, argparse::default_arguments::help);
   sub_command.add_description("Internal worker: subscriber side for process benchmark.");
   sub_command.add_argument("url").help("Benchmark URL");
   sub_command.add_argument("-k", "--payload")
@@ -1213,7 +1315,7 @@ int main(int argc, char** argv) {
       .default_value(std::string("bytes"));
   sub_command.add_argument("-q", "--qos")
       .help("QoS profile name, for example: default sensor event best")
-      .default_value(std::string("default"));
+      .default_value(std::string());
   sub_command.add_argument("--pattern").help("Rate pattern: max fixed burst").default_value(std::string("max"));
   sub_command.add_argument("--property")
       .help("Node property list in key=value format")
@@ -1296,7 +1398,7 @@ int main(int argc, char** argv) {
     std::string output_prefix;
     std::string error;
     const auto terminal_size = vlink::Utils::get_terminal_size();
-    const bool has_terminal = terminal_size.first > 0 && terminal_size.second > 0;
+    const bool has_terminal = VLINK_TERM_OUT.is_tty() && terminal_size.first > 0 && terminal_size.second > 0;
     bool keyboard_started = false;
 
     if (has_terminal) {
@@ -1310,8 +1412,8 @@ int main(int argc, char** argv) {
       keyboard_started = true;
     }
 
-    if VUNLIKELY (!build_run_options(run_command, options, output_prefix, error) ||
-                  !build_output_options(run_command, true, output_options, error) ||
+    if VUNLIKELY (!build_output_options(run_command, output_options, error) ||
+                  !build_run_options(run_command, options, output_prefix, error) ||
                   !vlink::bench::Bench::run(options, result, error)) {
       if (keyboard_started) {
         vlink::Utils::stop_detect_keyboard();
@@ -1346,23 +1448,47 @@ int main(int argc, char** argv) {
     OutputOptions output_options;
     std::string error;
     auto output_prefix = plot_command.get<std::string>("--output");
+    const auto& input_path = plot_command.get<std::string>("input");
 
     if (output_prefix.empty()) {
-      const auto& input_path = plot_command.get<std::string>("input");
       std::error_code ec;
       std::filesystem::path abs = std::filesystem::absolute(input_path, ec);
       output_prefix = (ec ? std::filesystem::path(input_path) : abs).replace_extension("").string();
     } else {
       std::error_code ec;
       std::filesystem::path abs = std::filesystem::absolute(output_prefix, ec);
+
       if (!ec) {
         output_prefix = abs.string();
       }
     }
 
-    if (!build_output_options(plot_command, true, output_options, error) ||
-        !vlink::bench::Bench::load_json(plot_command.get<std::string>("input"), result, error) ||
-        !save_outputs(result, output_prefix, output_options, error)) {
+    if (!build_output_options(plot_command, output_options, error) ||
+        !vlink::bench::Bench::load_json(input_path, result, error)) {
+      std::cerr << error << std::endl;
+      return 1;
+    }
+
+    for (const auto* suffix : {output_options.json ? ".json" : nullptr, output_options.csv ? ".csv" : nullptr,
+                               output_options.html ? ".html" : nullptr}) {
+      if (!suffix) {
+        continue;
+      }
+
+      std::error_code ec;
+
+      if (std::filesystem::equivalent(input_path, output_prefix + suffix, ec)) {
+        std::cerr << "Report output would overwrite the input. Use a different --output prefix." << std::endl;
+        return 1;
+      }
+
+      if (ec && ec != std::errc::no_such_file_or_directory) {
+        std::cerr << "Cannot check report output path: " << ec.message() << std::endl;
+        return 1;
+      }
+    }
+
+    if (!save_outputs(result, output_prefix, output_options, error)) {
       std::cerr << error << std::endl;
       return 1;
     }

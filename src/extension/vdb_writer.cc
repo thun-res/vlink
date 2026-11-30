@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -136,23 +137,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
     }
   };
 
-  struct MemoryCharge final {
-    MemoryCharge(std::atomic<int64_t>& counter, int64_t bytes) : value(&counter), size(bytes) {}
-
-    MemoryCharge(MemoryCharge&& other) noexcept : value(std::exchange(other.value, nullptr)), size(other.size) {}
-
-    ~MemoryCharge() {
-      if (value) {
-        value->fetch_sub(size, std::memory_order_relaxed);
-      }
-    }
-
-    std::atomic<int64_t>* value;
-    int64_t size;
-
-    VLINK_DISALLOW_COPY_AND_ASSIGN(MemoryCharge)
-  };
-
   std::atomic_bool is_dumping{false};
   std::atomic_bool is_split_mode{false};
   std::atomic<int> split_index{0};
@@ -234,7 +218,9 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 
 // VDBWriter
 VDBWriter::VDBWriter(const std::string& path, const Config& config)
-    : BagWriter(path, config), impl_(std::make_unique<Impl>()) {
+    : BagWriter(path, config,
+                [this](Frame&& frame, int64_t timestamp) { return record_impl(std::move(frame), timestamp); }),
+      impl_(std::make_unique<Impl>()) {
   set_name("VDBWriter");
 
   impl_->url_map.reserve(128);
@@ -278,7 +264,10 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
 
       if (impl_->cache_timer.get() > 3000) {
         std::lock_guard lock(impl_->write_mtx);
-        sync_cache();
+
+        if VUNLIKELY (!sync_cache()) {
+          set_fail();
+        }
       }
       // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     });
@@ -310,9 +299,7 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
             filex.close();
           }
 
-          nlohmann::json files_json = root_json["VLinkFiles"];
-
-          for (const auto& file_info : files_json) {
+          for (const auto& file_info : root_json["VLinkFiles"]) {
             if (!file_info.is_string()) {
               continue;
             }
@@ -389,43 +376,61 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
       }
 #endif
 
-      impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-      impl_->time_current = impl_->time_start;
-
       if (impl_->config.start_timestamp > 0) {
         impl_->start_timestamp = impl_->config.start_timestamp;
+        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
       } else {
+        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
         impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
       }
+
+      impl_->time_current = impl_->time_start;
 
       write_filex(false);
 
       if (impl_->config.split_name_by_time) {
-        if (impl_->base_dir.empty()) {
-          impl_->split_filename = get_format_date(&impl_->time_current, true) + ".vdb";
-        } else {
-          impl_->split_filename = impl_->base_dir + "/" + get_format_date(&impl_->time_current, true) + ".vdb";
-        }
+        const std::string base = get_format_date(&impl_->time_current, true);
+        std::string filename = base + ".vdb";
+        size_t collision_index = 2;
+
+        auto split_exists = [&](const std::string& name) {
+          std::error_code exists_ec;
+#ifdef _WIN32
+          return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
+#else
+          return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
+#endif
+        };
+
+        while
+          VUNLIKELY(split_exists(filename)) { filename = base + "." + std::to_string(collision_index++) + ".vdb"; }
+
+        impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
       } else {
         impl_->split_filename =
             impl_->base_name + "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1) + ".vdb";
       }
 
-      open_split(impl_->split_filename);
+      if VUNLIKELY (!open_split(impl_->split_filename, true)) {
+        set_fail();
+      }
     } else {
-      impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-      impl_->time_current = impl_->time_start;
-
       if (impl_->config.start_timestamp > 0) {
         impl_->start_timestamp = impl_->config.start_timestamp;
+        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
       } else {
+        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
         impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
       }
+
+      impl_->time_current = impl_->time_start;
 
       impl_->is_split_mode.store(false, std::memory_order_release);
       impl_->split_index.store(0, std::memory_order_relaxed);
 
-      open(path);
+      if VUNLIKELY (!open(path, true)) {
+        set_fail();
+      }
     }
   } catch (std::filesystem::filesystem_error& e) {
     VLOG_F("VDBWriter: Filesystem error during init, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -473,6 +478,10 @@ VDBWriter::~VDBWriter() {
 }
 
 void VDBWriter::close() {
+  impl_->check_timer.stop();
+
+  std::lock_guard lock(impl_->write_mtx);
+
   close_segment();
 
   if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_acquire) && !write_filex(true)) {
@@ -517,7 +526,10 @@ bool VDBWriter::is_split_mode() const { return impl_->is_split_mode.load(std::me
 
 int VDBWriter::get_split_index() const { return impl_->split_index.load(std::memory_order_relaxed); }
 
-int64_t VDBWriter::record(const Frame& frame, int64_t timestamp) {
+int64_t VDBWriter::record(const Frame& frame, int64_t timestamp) { return record_impl(frame, timestamp); }
+
+template <typename FrameT>
+int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
 #ifdef VLINK_ENABLE_SQLITE
 
   const std::string& url = frame.url;
@@ -534,11 +546,11 @@ int64_t VDBWriter::record(const Frame& frame, int64_t timestamp) {
       return -1;
     }
   } else {
-    if VUNLIKELY (impl_->memory_size.load(std::memory_order_relaxed) + static_cast<int64_t>(data.size()) >
-                  impl_->config.max_memory_size) {
-      CLOG_E("The memory data in the queue exceeds %.1fGB and the task is automatically discarded.",
-             impl_->config.max_memory_size / 1024.0 / 1024.0 / 1024.0);
+    BagWriteData queued;
 
+    if VUNLIKELY (!queued.assign(impl_->memory_size, impl_->config.max_memory_size, std::forward<FrameT>(frame).data)) {
+      CLOG_E("Failed to queue bag frame within the memory limit of %.1fGB.",
+             impl_->config.max_memory_size / 1024.0 / 1024.0 / 1024.0);
       return -1;
     }
 
@@ -547,26 +559,19 @@ int64_t VDBWriter::record(const Frame& frame, int64_t timestamp) {
 
     get_url_meta(url, ser_type, url_index, ser_index);
 
-    const auto queued_size = static_cast<int64_t>(data.size());
+    bool posted =
+        post_persistent_task([this, url_index, ser_index, schema_type, action_type, queued = std::move(queued),
+                              microseconds_timestamp]() {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          std::string url;
+          std::string ser_type;
 
-    impl_->memory_size.fetch_add(queued_size, std::memory_order_relaxed);
-    Impl::MemoryCharge memory_charge(impl_->memory_size, queued_size);
+          std::lock_guard lock(impl_->write_mtx);
+          get_url_meta(url_index, ser_index, url, ser_type);
 
-    bool posted = post_persistent_task([this, url_index, ser_index, schema_type, action_type, data,
-                                        memory_charge = std::move(memory_charge),
-                                        microseconds_timestamp]() {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      (void)memory_charge;
-
-      std::string url;
-      std::string ser_type;
-
-      std::lock_guard lock(impl_->write_mtx);
-      get_url_meta(url_index, ser_index, url, ser_type);
-
-      if VUNLIKELY (!write(url, ser_type, schema_type, action_type, data, microseconds_timestamp)) {
-        set_fail();
-      }
-    });
+          if VUNLIKELY (!write(url, ser_type, schema_type, action_type, queued.data, microseconds_timestamp)) {
+            set_fail();
+          }
+        });
 
     if VUNLIKELY (!posted) {
       return -1;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -588,22 +593,23 @@ size_t VDBWriter::get_max_task_count() const { return impl_->config.max_task_dep
 void VDBWriter::on_begin() {
   MessageLoop::on_begin();
 
-  impl_->elapsed_timer.restart();
   impl_->sync_timer.restart();
 }
 
 void VDBWriter::on_end() { MessageLoop::on_end(); }
 
-void VDBWriter::open(const std::string& path) {
+bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
 #ifdef VLINK_ENABLE_SQLITE
+  const auto split_file_count = impl_->split_file_list.size();
+
   try {
 #ifdef _WIN32
-    impl_->split_file_list.emplace_back(Helpers::path_to_string(std::filesystem::path(path).filename()));
     std::filesystem::path file_path(Helpers::string_to_wstring(path));
 #else
-    impl_->split_file_list.emplace_back(std::filesystem::path(path).filename().string());
     std::filesystem::path file_path(path);
 #endif
+
+    impl_->split_file_list.emplace_back(Helpers::path_to_string(file_path.filename()));
 
     if (std::filesystem::exists(file_path)) {
       std::filesystem::remove(file_path);
@@ -615,8 +621,15 @@ void VDBWriter::open(const std::string& path) {
       }
     }
   } catch (std::filesystem::filesystem_error& e) {
-    VLOG_F("VDBWriter: Filesystem error during file preparation, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                                                                          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->split_file_list.resize(split_file_count);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    if (fatal_on_error) {
+      VLOG_F("VDBWriter: Filesystem error during file preparation, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    } else {
+      VLOG_E("VDBWriter: Filesystem error during file preparation, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
   int ret = 0;
@@ -628,6 +641,8 @@ void VDBWriter::open(const std::string& path) {
       err_msg = nullptr;        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   };
+
+  auto err_text = [](const char* msg) noexcept -> const char* { return msg ? msg : "unknown"; };
 
   auto finalize_stmt = [](sqlite3_stmt*& stmt) noexcept {
     if (stmt) {
@@ -648,6 +663,8 @@ void VDBWriter::open(const std::string& path) {
       impl_->cached_size.store(0, std::memory_order_relaxed);
       impl_->cache_timer.stop();
     }
+
+    impl_->cache_snapshot.reset();
 
     finalize_stmt(impl_->schemas_stmt);
     finalize_stmt(impl_->datas_stmt);
@@ -670,13 +687,27 @@ void VDBWriter::open(const std::string& path) {
   };
   // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
+  auto fail_open = [&](const std::string& msg) -> bool {
+    // LCOV_EXCL_START GCOVR_EXCL_START
+    free_err_msg();
+    close_db();
+    impl_->split_file_list.resize(split_file_count);
+
+    if (fatal_on_error) {
+      VLOG_F(msg);
+    } else {
+      VLOG_E(msg);
+    }
+
+    return false;
+    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+  };
+
   // open db
   ret = ::sqlite3_open_v2(path.c_str(), &impl_->db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
 
   if VUNLIKELY (ret != SQLITE_OK) {
-    CLOG_F("Failed to open database [%s].", path.c_str());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    close_db();                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                                                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return fail_open("Failed to open database [" + path + "].");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   // opt busy_timeout
@@ -687,12 +718,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to set temp_store: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to set temp_store: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -701,26 +727,16 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to set page_size: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to set page_size: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
   // opt sqlite cache_size
-  ret = ::sqlite3_exec(impl_->db, "PRAGMA cache_size = 8192;", nullptr, nullptr, &err_msg);
+  ret = ::sqlite3_exec(impl_->db, "PRAGMA cache_size = -2048;", nullptr, nullptr, &err_msg);
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to set cache_size: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to set cache_size: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -729,12 +745,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to set synchronous: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to set synchronous: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -742,26 +753,18 @@ void VDBWriter::open(const std::string& path) {
 
   if (impl_->config.wal_mode) {
     ret = ::sqlite3_exec(impl_->db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, &err_msg);
+
     if VUNLIKELY (ret != SQLITE_OK) {
       // LCOV_EXCL_START GCOVR_EXCL_START
-      CLOG_F("Failed to set journal_mode: %s.", err_msg);
-
-      free_err_msg();
-      close_db();
-
-      return;
+      return fail_open(std::string("Failed to set journal_mode: ") + err_text(err_msg) + ".");
       // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
   } else {
     ret = ::sqlite3_exec(impl_->db, "PRAGMA journal_mode = OFF;", nullptr, nullptr, &err_msg);
+
     if VUNLIKELY (ret != SQLITE_OK) {
       // LCOV_EXCL_START GCOVR_EXCL_START
-      CLOG_F("Failed to set journal_mode: %s.", err_msg);
-
-      free_err_msg();
-      close_db();
-
-      return;
+      return fail_open(std::string("Failed to set journal_mode: ") + err_text(err_msg) + ".");
       // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
   }
@@ -771,12 +774,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to set automatic_index: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to set automatic_index: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -785,19 +783,18 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to set locking_mode: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to set locking_mode: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
   // set busy_timeout
   ::sqlite3_busy_timeout(impl_->db, 500);
 
-  begin_cache();
+  if VUNLIKELY (!begin_cache()) {
+    // LCOV_EXCL_START GCOVR_EXCL_START
+    return fail_open(std::string("Failed to begin open transaction: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
+    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+  }
 
   // create header table
   ret = ::sqlite3_exec(impl_->db,
@@ -808,12 +805,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to create header table: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to create header table: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -827,13 +819,9 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare header table: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
+    std::string msg = std::string("Failed to prepare header table: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".";
     finalize_stmt(header_stmt);
-    close_db();
-
-    return;
+    return fail_open(msg);
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -859,13 +847,9 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_DONE) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to insert header table: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
+    std::string msg = std::string("Failed to insert header table: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".";
     finalize_stmt(header_stmt);
-    close_db();
-
-    return;
+    return fail_open(msg);
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -877,12 +861,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to create schema table: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to create schema table: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -892,12 +871,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare schema table: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare schema table: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -909,12 +883,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to create urls table: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to create urls table: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -926,12 +895,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare urls table: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare urls table: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -942,12 +906,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to create datas table: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to create datas table: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -957,12 +916,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare datas table: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare datas table: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -972,12 +926,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare update_header: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare update_header: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -987,12 +936,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare update_urls: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare update_urls: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -1002,12 +946,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to create datas idx_elapsed_url: %s.", err_msg);
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to create datas idx_elapsed_url: ") + err_text(err_msg) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -1016,12 +955,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare update_url_meta: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare update_url_meta: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -1030,12 +964,7 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare update_url_loss: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare update_url_loss: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
@@ -1044,42 +973,51 @@ void VDBWriter::open(const std::string& path) {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     // LCOV_EXCL_START GCOVR_EXCL_START
-    CLOG_F("Failed to prepare update_complete: %s.", ::sqlite3_errmsg(impl_->db));
-
-    free_err_msg();
-    close_db();
-
-    return;
+    return fail_open(std::string("Failed to prepare update_complete: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
   free_err_msg();
 
-  sync_cache();
-
-#else
-  (void)path;
-  VLOG_F("VDBWriter: The compile macro VLINK_ENABLE_SQLITE is not turned on.");
-#endif
+  if VUNLIKELY (!sync_cache()) {
+    // LCOV_EXCL_START GCOVR_EXCL_START
+    return fail_open(std::string("Failed to commit open transaction: ") + err_text(::sqlite3_errmsg(impl_->db)) + ".");
+    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+  }
 
   impl_->last_timestamp = 0;
+
+  return true;
+#else
+  (void)path;
+
+  if (fatal_on_error) {
+    VLOG_F("VDBWriter: The compile macro VLINK_ENABLE_SQLITE is not turned on.");
+  } else {
+    VLOG_E("VDBWriter: The compile macro VLINK_ENABLE_SQLITE is not turned on.");
+  }
+
+  return false;
+#endif
 }
 
-bool VDBWriter::open_split(const std::string& path) {
+bool VDBWriter::open_split(const std::string& path, bool fatal_on_error) {
   const auto split_file_count = impl_->split_file_list.size();
 #ifdef _WIN32
   const auto file_name = std::filesystem::path(Helpers::string_to_wstring(path)).filename();
   const auto split_path = impl_->split_output_dir / file_name;
-  open(Helpers::path_to_string(split_path));
+  const bool opened = open(Helpers::path_to_string(split_path), fatal_on_error);
 #else
   const auto split_path = impl_->split_output_dir / std::filesystem::path(path).filename();
-  open(split_path.string());
+  const bool opened = open(split_path.string(), fatal_on_error);
 #endif
 
 #ifdef VLINK_ENABLE_SQLITE
-  if VLIKELY (impl_->db) {
+  if VLIKELY (opened && impl_->db) {
     return true;
   }
+#else
+  (void)opened;
 #endif
 
   impl_->split_file_list.resize(split_file_count);
@@ -1281,8 +1219,13 @@ void VDBWriter::close_segment() {
   } else {
     impl_->url_map.clear();
   }
+
   impl_->ser_map.clear();
-  url_loss_map_ref().clear();
+
+  {
+    std::lock_guard lock(sample_mutex());
+    url_loss_map_ref().clear();
+  }
 
   impl_->current_row = 0;
   impl_->current_size = 0;
@@ -1370,6 +1313,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
           if (erase_blob) {
             const auto close_ret = ::sqlite3_blob_close(erase_blob);
+
             if (ret == SQLITE_OK) {
               ret = close_ret;
             }
@@ -1456,9 +1400,11 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
               if VUNLIKELY (ret != SQLITE_ROW) {
                 CLOG_W("VDBWriter: Failed to refresh URL metadata after eviction: %s.", ::sqlite3_errmsg(impl_->db));
+
                 if (timestamp_stmt) {
                   ::sqlite3_finalize(timestamp_stmt);
                 }
+
                 ::sqlite3_finalize(delete_row_stmt);
                 rollback_cache();
                 return false;
@@ -1493,14 +1439,17 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
         } else {
           // LCOV_EXCL_START GCOVR_EXCL_START
           CLOG_W("Failed to erase datas table: %s.", ::sqlite3_errmsg(impl_->db));
+
           if VLIKELY (delete_row_stmt) {
             ::sqlite3_finalize(delete_row_stmt);
             delete_row_stmt = nullptr;
           }
+
           if VLIKELY (select_stmt) {
             ::sqlite3_finalize(select_stmt);
             select_stmt = nullptr;
           }
+
           rollback_cache();
           return false;
           // LCOV_EXCL_STOP GCOVR_EXCL_STOP
@@ -1512,6 +1461,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
           CLOG_W("VDBWriter: Failed to select data while enforcing the configured limit: %s.",
                  ::sqlite3_errmsg(impl_->db));
         }
+
         ::sqlite3_finalize(select_stmt);
         rollback_cache();
         return false;
@@ -1557,12 +1507,30 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       impl_->time_current = time_current;
 
       if (impl_->config.split_name_by_time) {
-        std::string filename = get_format_date(&impl_->time_current, true) + ".vdb";
+        const std::string base = get_format_date(&impl_->time_current, true);
+        std::string filename = base + ".vdb";
 
-        if VUNLIKELY (same_millisecond || std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(),
-                                                    filename) != impl_->split_file_list.end()) {
-          filename.insert(filename.find_last_of('.'),
-                          "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1));
+        auto split_exists = [&](const std::string& name) {
+          if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
+              impl_->split_file_list.end()) {
+            return true;
+          }
+
+          std::error_code exists_ec;
+#ifdef _WIN32
+          return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
+#else
+          return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
+#endif
+        };
+
+        if VUNLIKELY (same_millisecond || split_exists(filename)) {
+          size_t collision_index =
+              std::max<size_t>(2, static_cast<size_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
+
+          do {
+            filename = base + "." + std::to_string(collision_index++) + ".vdb";
+          } while (split_exists(filename));
         }
 
         impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
@@ -1596,6 +1564,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       auto discard_new_split = [this]() {
         close_segment();
         impl_->split_file_list.pop_back();
+
         if (impl_->config.max_split_count > 0) {
           impl_->split_info_list.pop_back();
         }
@@ -1680,8 +1649,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
   }
 
-  auto total_url_iter_ret = impl_->total_url_map.try_emplace(url, Impl::UrlMsgInfo());
-  auto url_iter_ret = impl_->url_map.try_emplace(url, Impl::UrlMsgInfo());
+  auto total_url_iter_ret = impl_->total_url_map.try_emplace(url);
+  auto url_iter_ret = impl_->url_map.try_emplace(url);
 
   auto discard_new_url_entries = [this, &url_iter_ret, &total_url_iter_ret]() {
     if (url_iter_ret.second) {
@@ -1776,21 +1745,18 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       }
     }
 
-    std::string schema_key = schema_ser_type;
-    schema_key.push_back('\x1F');
-    schema_key.append(SchemaData::convert_type(schema_storage_type));
+    if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
+      std::string schema_key = schema_ser_type;
+      schema_key.push_back('\x1F');
+      schema_key.append(SchemaData::convert_type(schema_storage_type));
 
-    if (impl_->ser_map.find(schema_key) == impl_->ser_map.end()) {
-      const bool has_schema_blob =
-          !schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty();
-
-      if (has_schema_blob) {
+      if (impl_->ser_map.find(schema_key) == impl_->ser_map.end()) {
         if VUNLIKELY (!insert_schema(schema_data)) {
           rollback_cache();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           return false;      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        impl_->ser_map.emplace(schema_key);
+        impl_->ser_map.emplace(std::move(schema_key));
       }
     }
   }
@@ -1836,6 +1802,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
     if VUNLIKELY (ret != SQLITE_DONE) {
       CLOG_W("Failed to insert urls table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      ::sqlite3_reset(impl_->urls_stmt);                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      ::sqlite3_clear_bindings(impl_->urls_stmt);                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       rollback_cache();                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return false;                                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -1875,6 +1843,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       if VUNLIKELY (ret != SQLITE_DONE) {
         // LCOV_EXCL_START GCOVR_EXCL_START
         CLOG_W("Failed to update urls metadata table: %s.", ::sqlite3_errmsg(impl_->db));
+        ::sqlite3_reset(impl_->update_url_meta_stmt);
+        ::sqlite3_clear_bindings(impl_->update_url_meta_stmt);
         rollback_cache();
         return false;
         // LCOV_EXCL_STOP GCOVR_EXCL_STOP
@@ -1970,11 +1940,25 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
   }
 
-  if (do_compress) {
-    ::sqlite3_bind_blob(impl_->datas_stmt, get_column(3), compressed_data.data(), compressed_data.size(),
-                        SQLITE_STATIC);
+  const uint8_t* bind_data = do_compress ? compressed_data.data() : data.data();
+  const size_t bind_size = do_compress ? compressed_data.size() : data.size();
+
+#if SQLITE_VERSION_NUMBER >= 3008007
+  ret = ::sqlite3_bind_blob64(impl_->datas_stmt, get_column(3), bind_data, bind_size, SQLITE_STATIC);
+#else
+  if VUNLIKELY (bind_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    ret = SQLITE_TOOBIG;
   } else {
-    ::sqlite3_bind_blob(impl_->datas_stmt, get_column(3), data.data(), data.size(), SQLITE_STATIC);
+    ret = ::sqlite3_bind_blob(impl_->datas_stmt, get_column(3), bind_data, static_cast<int>(bind_size), SQLITE_STATIC);
+  }
+#endif
+
+  if VUNLIKELY (ret != SQLITE_OK) {
+    CLOG_W("Failed to bind datas blob: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_reset(impl_->datas_stmt);                                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_clear_bindings(impl_->datas_stmt);                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    rollback_cache();                                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;                                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   auto accounted_size = data.size();
@@ -1993,6 +1977,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
   if VUNLIKELY (ret != SQLITE_DONE) {
     CLOG_W("Failed to insert datas table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_reset(impl_->datas_stmt);                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_clear_bindings(impl_->datas_stmt);                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     rollback_cache();                                                          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -2018,6 +2004,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
     if VUNLIKELY (ret != SQLITE_DONE) {
       CLOG_W("Failed to update urls table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      ::sqlite3_reset(impl_->update_urls_stmt);                                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      ::sqlite3_clear_bindings(impl_->update_urls_stmt);                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       rollback_cache();                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return false;                                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -2036,6 +2024,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
     if VUNLIKELY (ret != SQLITE_DONE) {
       CLOG_W("Failed to update header table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      ::sqlite3_reset(impl_->update_header_stmt);                                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      ::sqlite3_clear_bindings(impl_->update_header_stmt);                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       rollback_cache();                                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return false;                                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -2078,6 +2068,7 @@ bool VDBWriter::write_filex(bool complete) {
     nlohmann::ordered_json json;
 
     auto message_count = impl_->total_current_row;
+
     if (impl_->config.max_split_count > 0) {
       message_count = impl_->current_row;
 
@@ -2254,7 +2245,19 @@ bool VDBWriter::sync_cache() {
 
   if VUNLIKELY (ret != SQLITE_OK) {
     CLOG_W("Failed to commit transaction: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return false;                                                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    if (::sqlite3_get_autocommit(impl_->db) != 0) {
+      if (impl_->cache_snapshot) {
+        impl_->cache_snapshot->restore(*impl_);
+        impl_->cache_snapshot.reset();
+      }
+
+      impl_->in_cached.store(false, std::memory_order_relaxed);
+      impl_->cached_size.store(0, std::memory_order_relaxed);
+      impl_->cache_timer.stop();
+    }
+
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   impl_->in_cached.store(false, std::memory_order_relaxed);
@@ -2390,35 +2393,33 @@ bool VDBWriter::load_schema(const std::string& ser_type, SchemaType& schema_type
     return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  std::string schema_key = ser_type;
-  schema_key.push_back('\x1F');
-  schema_key.append(SchemaData::convert_type(schema_type));
-
-  std::string unknown_schema_key;
   auto schema_iter = impl_->total_schema_map.end();
 
-  if (schema_type != SchemaType::kUnknown) {
-    schema_iter = impl_->total_schema_map.find(schema_key);
+  if (!impl_->total_schema_map.empty()) {
+    std::string schema_key = ser_type;
+    schema_key.push_back('\x1F');
 
-    if (schema_iter == impl_->total_schema_map.end()) {
-      unknown_schema_key = ser_type;
-      unknown_schema_key.push_back('\x1F');
-      schema_iter = impl_->total_schema_map.find(unknown_schema_key);
-    }
-  } else {
-    const auto prefix = ser_type + std::string("\x1F");
+    if (schema_type != SchemaType::kUnknown) {
+      schema_key.append(SchemaData::convert_type(schema_type));
+      schema_iter = impl_->total_schema_map.find(schema_key);
 
-    for (auto iter = impl_->total_schema_map.begin(); iter != impl_->total_schema_map.end(); ++iter) {
-      if (!Helpers::has_startwith(iter->first, prefix)) {
-        continue;
+      if (schema_iter == impl_->total_schema_map.end()) {
+        schema_key.resize(ser_type.size() + 1);
+        schema_iter = impl_->total_schema_map.find(schema_key);
       }
+    } else {
+      for (auto iter = impl_->total_schema_map.begin(); iter != impl_->total_schema_map.end(); ++iter) {
+        if (!Helpers::has_startwith(iter->first, schema_key)) {
+          continue;
+        }
 
-      if (schema_iter != impl_->total_schema_map.end()) {
-        schema_iter = impl_->total_schema_map.end();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        break;                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        if (schema_iter != impl_->total_schema_map.end()) {
+          schema_iter = impl_->total_schema_map.end();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          break;                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+
+        schema_iter = iter;
       }
-
-      schema_iter = iter;
     }
   }
 
@@ -2512,13 +2513,32 @@ bool VDBWriter::insert_schema(const SchemaData& schema_data) {
 
   ::sqlite3_bind_text(impl_->schemas_stmt, get_column(1), encoding.c_str(), encoding.size(), SQLITE_STATIC);
 
-  ::sqlite3_bind_blob(impl_->schemas_stmt, get_column(2), schema_data.data.data(), schema_data.data.size(),
-                      SQLITE_STATIC);
+#if SQLITE_VERSION_NUMBER >= 3008007
+  ret = ::sqlite3_bind_blob64(impl_->schemas_stmt, get_column(2), schema_data.data.data(), schema_data.data.size(),
+                              SQLITE_STATIC);
+#else
+  if VUNLIKELY (schema_data.data.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    ret = SQLITE_TOOBIG;
+  } else {
+    ret = ::sqlite3_bind_blob(impl_->schemas_stmt, get_column(2), schema_data.data.data(),
+                              static_cast<int>(schema_data.data.size()), SQLITE_STATIC);
+  }
+#endif
+
+  if VUNLIKELY (ret != SQLITE_OK) {
+    CLOG_W("Failed to bind schema blob: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_reset(impl_->schemas_stmt);                                    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_clear_bindings(impl_->schemas_stmt);                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    rollback_cache();                                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;                                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
 
   ret = ::sqlite3_step(impl_->schemas_stmt);
 
   if VUNLIKELY (ret != SQLITE_DONE) {
     CLOG_W("Failed to insert schema table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_reset(impl_->schemas_stmt);                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    ::sqlite3_clear_bindings(impl_->schemas_stmt);                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     rollback_cache();                                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }

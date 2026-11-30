@@ -48,29 +48,29 @@ inline typename Publisher<MsgT, SecT>::SharedPtr Publisher<MsgT, SecT>::create_s
 }
 
 template <typename MsgT, SecurityType SecT>
-template <typename ConfT, typename>
-inline Publisher<MsgT, SecT>::Publisher(const ConfT& conf, InitType type) {
-  static_assert(ConfT::get_allow_impl_type() & kImplType, "Conf does not support publisher mode.");
+template <typename TransportT, typename>
+inline Publisher<MsgT, SecT>::Publisher(const TransportT& transport, InitType type) {
+  static_assert(TransportT::get_allow_impl_type() & kImplType, "Transport does not support publisher mode.");
 
-  if VUNLIKELY (!conf.parse(kImplType) || !conf.is_valid()) {
-    VLOG_F(conf, " publisher configuration is invalid or could not be parsed.");
+  if VUNLIKELY (!transport.parse(kImplType) || !transport.is_valid()) {
+    VLOG_F(transport, " publisher configuration is invalid or could not be parsed.");
     return;
   }
 
-  this->impl_ = conf.create_publisher();
+  this->impl_ = transport.create_publisher();
 
   if VUNLIKELY (!this->impl_) {
-    VLOG_F(conf, " publisher implementation not available for this transport.");
+    VLOG_F(transport, " publisher implementation not available for this transport.");
     return;
   }
 
-  this->impl_->transport_type = conf.get_transport_type();
+  this->impl_->transport_type = transport.get_transport_type();
   this->impl_->ser_type = Serializer::get_serialized_type<kMsgType, MsgT>();
   this->impl_->schema_type = Serializer::get_schema_type<kMsgType, MsgT>();
   this->impl_->is_cdr_type = Serializer::is_cdr_type<MsgT>();
 
-  if constexpr (std::is_same_v<ConfT, Url>) {
-    this->impl_->url = conf.get_str();
+  if constexpr (std::is_same_v<TransportT, Url>) {
+    this->impl_->url = transport.get_str();
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -108,12 +108,24 @@ inline bool Publisher<MsgT, SecT>::has_subscribers() const {
 
 template <typename MsgT, SecurityType SecT>
 inline bool Publisher<MsgT, SecT>::publish(const MsgT& msg, bool force) {
+  return publish_impl(msg, force);
+}
+
+template <typename MsgT, SecurityType SecT>
+template <typename T, typename>
+inline bool Publisher<MsgT, SecT>::publish(T&& msg, bool force) {
+  return publish_impl(std::forward<T>(msg), force);
+}
+
+template <typename MsgT, SecurityType SecT>
+template <typename T>
+inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
 #ifndef VLINK_DISABLE_PROFILER
   CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
 
   if (!force) {
-    if (!this->impl_->has_subscribers()) {
+    if VUNLIKELY (!this->impl_->has_subscribers()) {
       return false;
     }
   }
@@ -129,28 +141,17 @@ inline bool Publisher<MsgT, SecT>::publish(const MsgT& msg, bool force) {
   }
 
   if constexpr (std::is_same_v<MsgT, Bytes>) {
-    return write_bytes(msg);
+    return write_bytes(std::forward<T>(msg));
   } else {
     Bytes msg_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
 
-    if VUNLIKELY (!Serializer::serialize_to_transport<kMsgType>(
-                      msg, msg_data, this->impl_->transport_type, use_loan,
-                      [this](size_t size) { return this->impl_->loan(size); })) {
+    if VUNLIKELY (!this->template serialize_to_transport<kMsgType>(msg, msg_data)) {
       VLOG_T("Publisher serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(msg_data);
-        }
-      }
 
       return false;
     }
 
-    bool ret = write_bytes(msg_data);
-
-    return ret;
+    return write_bytes(std::move(msg_data));
   }
 }
 
@@ -164,7 +165,7 @@ bool Publisher<MsgT, SecT>::publish_fbb(const void* fbb, bool force) {
 #endif
 
   if (!force) {
-    if (!this->impl_->has_subscribers()) {
+    if VUNLIKELY (!this->impl_->has_subscribers()) {
       return false;
     }
   }
@@ -189,7 +190,8 @@ inline void Publisher<MsgT, SecT>::mark_as_setter() {
 }
 
 template <typename MsgT, SecurityType SecT>
-inline bool Publisher<MsgT, SecT>::write_bytes(const Bytes& data) {
+template <typename T>
+inline bool Publisher<MsgT, SecT>::write_bytes(T&& data) {
   if constexpr (SecT == SecurityType::kWithSecurity) {
     Bytes sec_data;
 
@@ -198,11 +200,13 @@ inline bool Publisher<MsgT, SecT>::write_bytes(const Bytes& data) {
       return false;
     }
 
-    return this->impl_->write(sec_data);
+    return this->impl_->write(std::move(sec_data));
   } else {
-    this->impl_->try_record(ActionType::kPublish, data);
+    if VUNLIKELY (this->impl_->is_record_enabled()) {
+      this->impl_->record_before_send(ActionType::kPublish, data);
+    }
 
-    return this->impl_->write(data);
+    return this->impl_->write(std::forward<T>(data));
   }
 }
 
@@ -234,9 +238,9 @@ inline typename SecurityPublisher<MsgT>::SharedPtr SecurityPublisher<MsgT>::crea
 }
 
 template <typename MsgT>
-template <typename ConfT, typename SecurityConfigT, typename>
-inline SecurityPublisher<MsgT>::SecurityPublisher(const ConfT& conf, SecurityConfigT&& sec_cfg, InitType type)
-    : Publisher<MsgT, SecurityType::kWithSecurity>(conf, InitType::kWithoutInit) {
+template <typename TransportT, typename SecurityConfigT, typename>
+inline SecurityPublisher<MsgT>::SecurityPublisher(const TransportT& transport, SecurityConfigT&& sec_cfg, InitType type)
+    : Publisher<MsgT, SecurityType::kWithSecurity>(transport, InitType::kWithoutInit) {
   static_assert(std::is_same_v<std::decay_t<SecurityConfigT>, Security::Config>,
                 "SecurityConfigT must be Security::Config.");
 

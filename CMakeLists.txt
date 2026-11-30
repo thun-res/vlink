@@ -40,6 +40,17 @@ vlink_check()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME runtime)
+if(SKBUILD)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CMAKE_INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib")
+    string(APPEND CMAKE_SHARED_LINKER_FLAGS " -Wl,--exclude-libs,ALL")
+    string(APPEND CMAKE_MODULE_LINKER_FLAGS " -Wl,--exclude-libs,ALL")
+  elseif(APPLE)
+    set(CMAKE_MACOSX_RPATH ON)
+    set(CMAKE_INSTALL_NAME_DIR "@rpath")
+    set(CMAKE_INSTALL_RPATH "@loader_path;@loader_path/../lib")
+  endif()
+endif()
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output/bin)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output/lib)
@@ -221,11 +232,11 @@ if(ENABLE_CLI_EPROTO
     set(ENABLE_WEBVIZ OFF)
   endif()
 endif()
+if((ENABLE_PROXY OR ENABLE_TEST) AND NOT SKIP_DDS)
+  find_package(fastdds CONFIG QUIET)
+  find_package(fastrtps CONFIG QUIET)
+endif()
 if(ENABLE_PROXY)
-  if(NOT SKIP_DDS)
-    find_package(fastdds CONFIG QUIET)
-    find_package(fastrtps CONFIG QUIET)
-  endif()
   if(NOT SKIP_DDSC)
     find_package(CycloneDDS CONFIG QUIET)
   endif()
@@ -305,12 +316,23 @@ add_subdirectory(thirdparty/websocketpp)
 
 # src
 file(GLOB_RECURSE PROJECT_HDRS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/*.h)
-file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/src/*.cc)
+file(
+  GLOB
+  PROJECT_SRCS
+  CONFIGURE_DEPENDS
+  src/base/*.cc
+  src/extension/*.cc
+  src/impl/*.cc
+  src/private/*.cc
+  src/zerocopy/*.cc
+)
 add_library(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 add_library(${PROJECT_NAMESPACE}${PROJECT_NAME} ALIAS ${PROJECT_NAME})
-set_target_properties(
-  ${PROJECT_NAME} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
-)
+if(NOT SKBUILD)
+  set_target_properties(
+    ${PROJECT_NAME} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+  )
+endif()
 if(ENABLE_CXX_STD_20)
   target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
   target_compile_options(
@@ -441,17 +463,17 @@ if(NOT TARGET uninstall)
   )
 endif()
 
-# modules
-add_subdirectory(modules/intra)
-add_subdirectory(modules/shm)
-add_subdirectory(modules/shm2)
-add_subdirectory(modules/zenoh)
-add_subdirectory(modules/dds)
-add_subdirectory(modules/ddsc)
-add_subdirectory(modules/ddsr)
-add_subdirectory(modules/someip)
-add_subdirectory(modules/fdbus)
-add_subdirectory(modules/mqtt)
+# transports
+add_subdirectory(src/transports/intra)
+add_subdirectory(src/transports/shm)
+add_subdirectory(src/transports/shm2)
+add_subdirectory(src/transports/zenoh)
+add_subdirectory(src/transports/dds)
+add_subdirectory(src/transports/ddsc)
+add_subdirectory(src/transports/ddsr)
+add_subdirectory(src/transports/someip)
+add_subdirectory(src/transports/fdbus)
+add_subdirectory(src/transports/mqtt)
 set(VLINK_DEFAULT_LIBRARIES ${VLINK_LIBRARIES})
 if(VLINK_LIBRARIES)
   set(VLINK_NO_INTRA_LIBRARIES ${VLINK_LIBRARIES})
@@ -468,12 +490,12 @@ endif()
 
 # c-interface
 if(ENABLE_C_API)
-  add_subdirectory(languages/c_api)
+  add_subdirectory(src/external/c_api)
 endif()
 
 # python-interface
 if(ENABLE_PYTHON_API)
-  add_subdirectory(languages/python_api)
+  add_subdirectory(src/external/python_api)
 endif()
 
 # exprtk
@@ -482,7 +504,7 @@ if(ENABLE_EXPRTK
         OR ENABLE_VIEWER
         OR ENABLE_WEBVIZ)
 )
-  add_subdirectory(exprtk)
+  add_subdirectory(src/external/exprtk_api)
 endif()
 
 # cli
@@ -519,17 +541,17 @@ endif()
 
 # proxy
 if(ENABLE_PROXY)
-  add_subdirectory(proxy)
+  add_subdirectory(src/external/proxy_api)
 endif()
 
 # viewer
 if(ENABLE_VIEWER)
-  add_subdirectory(viewer)
+  add_subdirectory(viz/viewer)
 endif()
 
 # webviz
 if(ENABLE_WEBVIZ)
-  add_subdirectory(webviz)
+  add_subdirectory(viz/webviz)
 endif()
 
 # examples
@@ -549,16 +571,17 @@ if(ENABLE_TEST)
   if(ENABLE_TEST_COVERAGE)
     set(VLINK_TEST_COVERAGE_EXCLUDES
         */build-*/*
-        */languages/c_api/*
+        */src/external/c_api/*
         */cli/*
-        */exprtk/*
-        */proxy/*
+        */src/external/exprtk_api/*
+        */src/external/proxy_api/*
+        */examples/proxy/*
         */test/*
         */thirdparty/*
         */.vlink-cpm-cache/*
-        */modules/dds/builtin/*
-        */modules/ddsc/builtin/*
-        */modules/ddsr/builtin/*
+        */src/transports/dds/builtin/*
+        */src/transports/ddsc/builtin/*
+        */src/transports/ddsr/builtin/*
         */include/private/*
         */src/private/*
     )
@@ -595,23 +618,27 @@ if(ENABLE_WEBVIZ)
 else()
   set(VLINK_WEBVIZ_COMPLETION_TARGET "")
 endif()
-if(WIN32)
-  configure_file(
-    "${CMAKE_SOURCE_DIR}/packup/scripts/vlink-setup.bat.in" "${CMAKE_BINARY_DIR}/output/bin/vlink-setup.bat" @ONLY
-  )
-  install(FILES ${CMAKE_BINARY_DIR}/output/bin/vlink-setup.bat DESTINATION ${CMAKE_INSTALL_BINDIR})
-else()
-  if(ENABLE_COMPLETIONS)
+if(NOT SKBUILD)
+  if(WIN32)
     configure_file(
-      "${CMAKE_SOURCE_DIR}/packup/scripts/vlink-completions.sh.in"
-      "${CMAKE_BINARY_DIR}/output/${BUILD_CONFIG_DIR}/vlink-completions.sh" @ONLY
+      "${CMAKE_SOURCE_DIR}/packup/scripts/vlink-setup.bat.in" "${CMAKE_BINARY_DIR}/output/bin/vlink-setup.bat" @ONLY
     )
-    install(FILES ${CMAKE_BINARY_DIR}/output/${BUILD_CONFIG_DIR}/vlink-completions.sh DESTINATION ${INSTALL_CONFIG_DIR})
+    install(FILES ${CMAKE_BINARY_DIR}/output/bin/vlink-setup.bat DESTINATION ${CMAKE_INSTALL_BINDIR})
+  else()
+    if(ENABLE_COMPLETIONS)
+      configure_file(
+        "${CMAKE_SOURCE_DIR}/packup/scripts/vlink-completions.sh.in"
+        "${CMAKE_BINARY_DIR}/output/${BUILD_CONFIG_DIR}/vlink-completions.sh" @ONLY
+      )
+      install(FILES ${CMAKE_BINARY_DIR}/output/${BUILD_CONFIG_DIR}/vlink-completions.sh
+              DESTINATION ${INSTALL_CONFIG_DIR}
+      )
+    endif()
+    configure_file(
+      "${CMAKE_SOURCE_DIR}/packup/scripts/vlink-setup.sh.in" "${CMAKE_BINARY_DIR}/output/vlink-setup.sh" @ONLY
+    )
+    install(FILES ${CMAKE_BINARY_DIR}/output/vlink-setup.sh DESTINATION ${INSTALL_CONFIG_DIR})
   endif()
-  configure_file(
-    "${CMAKE_SOURCE_DIR}/packup/scripts/vlink-setup.sh.in" "${CMAKE_BINARY_DIR}/output/vlink-setup.sh" @ONLY
-  )
-  install(FILES ${CMAKE_BINARY_DIR}/output/vlink-setup.sh DESTINATION ${INSTALL_CONFIG_DIR})
 endif()
 
 # message
@@ -626,7 +653,7 @@ vlink_log("│ Git tag:                     ${VLINK_VERSION_TAG}")
 vlink_log("│ Git commit-id:               ${VLINK_VERSION_COMMIT_ID}")
 vlink_log("│ Install prefix:              ${CMAKE_INSTALL_PREFIX}")
 vlink_log("│ Compiler:                    ${CMAKE_CXX_COMPILER}")
-vlink_log("│ Modules:                     ${VLINK_LIBRARIES_INFO}")
+vlink_log("│ Transports:                  ${VLINK_LIBRARIES_INFO}")
 vlink_log("│ CMAKE_BUILD_TYPE:            ${CMAKE_BUILD_TYPE}")
 vlink_log("│ BUILD_SHARED_LIBS:           ${BUILD_SHARED_LIBS}")
 vlink_log("│ INSTALL_CONFIG_DIR:          ${INSTALL_CONFIG_DIR}")

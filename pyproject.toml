@@ -1,0 +1,195 @@
+[build-system]
+requires = ["scikit-build-core>=0.10,<2", "nanobind>=2.13,<4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "vlink"
+dynamic = ["version"]
+description = "High-performance communication middleware for autonomous driving and embodied AI"
+readme = "README.en.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+authors = [{ name = "Thun Lu", email = "thun.lu@zohomail.cn" }]
+keywords = [
+  "vlink",
+  "middleware",
+  "communication",
+  "ipc",
+  "dds",
+  "shm",
+  "zerocopy",
+  "robotics",
+  "autonomous-driving",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Libraries",
+  "Topic :: System :: Networking",
+]
+
+[project.urls]
+Homepage = "https://vlink.work"
+Repository = "https://github.com/thun-res/vlink"
+Documentation = "https://thun-res.github.io/vlink/"
+Issues = "https://github.com/thun-res/vlink/issues"
+Changelog = "https://github.com/thun-res/vlink/blob/master/CHANGELOG.md"
+
+[project.scripts]
+vlink-info = "_vlink_cli:main_info"
+vlink-bag = "_vlink_cli:main_bag"
+vlink-eproto = "_vlink_cli:main_eproto"
+vlink-efbs = "_vlink_cli:main_efbs"
+vlink-list = "_vlink_cli:main_list"
+vlink-monitor = "_vlink_cli:main_monitor"
+vlink-parse = "_vlink_cli:main_parse"
+vlink-check = "_vlink_cli:main_check"
+vlink-bench = "_vlink_cli:main_bench"
+vlink-trigger = "_vlink_cli:main_trigger"
+vlink-proxy = "_vlink_cli:main_proxy"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.18"
+cmake.build-type = "Release"
+install.components = ["runtime"]
+wheel.packages = []
+sdist.exclude = [
+  "/.agents",
+  "/.github",
+  "/.qtcreator",
+  "/.clang-format",
+  "/.clang-tidy",
+  "/.cmake-format",
+  "/Android.bp",
+  "/AGENTS.md",
+  "/AI-POLICY.md",
+  "/build",
+  "/build-*",
+  "/conanfile.py",
+  "/dist",
+  "/doc",
+  "/examples",
+  "/packup/*.bat",
+  "/packup/*.sh",
+  "/packup/PKGINFO.in",
+  "/packup/conan_profile",
+  "/packup/darwin",
+  "/packup/ico",
+  "/packup/installer",
+  "/packup/licenses",
+  "/packup/linux",
+  "/packup/win32",
+  "/test",
+  "/tools",
+  "/viz",
+  "/wheelhouse",
+]
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "version.txt"
+regex = "^(?P<value>\\d+\\.\\d+\\.\\d+)$"
+
+[tool.scikit-build.cmake.define]
+BUILD_SHARED_LIBS = "ON"
+CMAKE_POSITION_INDEPENDENT_CODE = "ON"
+CMAKE_INTERPROCEDURAL_OPTIMIZATION = "OFF"
+CMAKE_INSTALL_BINDIR = "vlink/bin"
+CMAKE_INSTALL_LIBDIR = "vlink/lib"
+INSTALL_CONFIG_DIR = "vlink/etc/vlink"
+ENABLE_CPM = "ON"
+ENABLE_CPM_SQLITE3 = "ON"
+ENABLE_CPM_ZSTD = "ON"
+ENABLE_CPM_PROTOBUF = "ON"
+ENABLE_CPM_FLATBUFFERS = "ON"
+protobuf_WITH_ZLIB = "OFF"
+sqlite3_ENABLE_THREADSAFE = "ON"
+ENABLE_SHM = "OFF"
+ENABLE_CXX_STD_20 = "OFF"
+ENABLE_C_API = "OFF"
+ENABLE_PYTHON_API = "ON"
+ENABLE_SECURITY = "ON"
+ENABLE_SQLITE = "ON"
+ENABLE_ZSTD = "ON"
+ENABLE_PROXY = "ON"
+ENABLE_IOX_ROUDI = "OFF"
+SKIP_SHM2 = "ON"
+SKIP_ZENOH = "ON"
+SKIP_DDSR = "ON"
+SKIP_SOMEIP = "ON"
+SKIP_MQTT = "ON"
+SKIP_FDBUS = "ON"
+ENABLE_CLI_INFO = "ON"
+ENABLE_CLI_BAG = "ON"
+ENABLE_CLI_EPROTO = "ON"
+ENABLE_CLI_EFBS = "ON"
+ENABLE_CLI_LIST = "ON"
+ENABLE_CLI_MONITOR = "ON"
+ENABLE_CLI_PARSE = "ON"
+ENABLE_CLI_CHECK = "ON"
+ENABLE_CLI_BENCH = "ON"
+ENABLE_CLI_TRIGGER = "ON"
+ENABLE_EXPRTK = "ON"
+ENABLE_VIEWER = "OFF"
+ENABLE_WEBVIZ = "OFF"
+ENABLE_SYMLINKS = "OFF"
+ENABLE_COMPLETIONS = "OFF"
+ENABLE_EXAMPLES = "OFF"
+ENABLE_EXAMPLES_ALL = "OFF"
+ENABLE_TEST = "OFF"
+ENABLE_DOC = "OFF"
+
+[[tool.scikit-build.overrides]]
+if.platform-system = "^win32$"
+inherit.cmake.define = "append"
+cmake.define.CMAKE_INSTALL_BINDIR = "vlink"
+cmake.define.INSTALL_CONFIG_DIR = "vlink"
+
+[tool.cibuildwheel]
+build = ["cp39-*", "cp310-*", "cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-win32", "*-manylinux_i686", "*-musllinux_*"]
+environment-pass = [
+  "CPM_SOURCE_CACHE",
+  "CMAKE_BUILD_PARALLEL_LEVEL",
+  "CMAKE_GENERATOR",
+  "CMAKE_ARGS",
+  "OPENSSL_ROOT_DIR",
+  "CCACHE_DIR",
+  "CCACHE_BASEDIR",
+  "CCACHE_COMPRESS",
+  "CCACHE_MAXSIZE",
+  "CCACHE_NOHASHDIR",
+  "SCCACHE_DIR",
+  "SCCACHE_GHA_ENABLED",
+  "SCCACHE_CACHE_SIZE",
+  "SCCACHE_IDLE_TIMEOUT",
+  "SCCACHE_GHA_VERSION",
+]
+test-command = "vlink-info -v && vlink-info -l && vlink-bag -h && vlink-bench -h && vlink-check -h && vlink-efbs -h && vlink-eproto -h && vlink-list -h && vlink-monitor -h && vlink-parse -h && vlink-proxy -h && vlink-trigger -h && python \"{package}/src/external/python_api/test/test_vlink.py\" && python \"{package}/src/external/python_api/test/test_vlink_coverage.py\" && python \"{package}/src/external/python_api/test/test_vlink_full.py\""
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+before-all = "dnf install -y epel-release && dnf install -y patch libacl-devel openssl-devel ccache && pipx upgrade patchelf"
+environment = { VLINK_DDS_IP = "127.0.0.1", VLINK_DISCOVERY_IP = "127.0.0.1" }
+
+[tool.cibuildwheel.macos]
+environment = { MACOSX_DEPLOYMENT_TARGET = "15.0", VLINK_DDS_IP = "127.0.0.1", VLINK_DISCOVERY_IP = "127.0.0.1" }
+
+[tool.cibuildwheel.windows]
+before-build = "pip install delvewheel"
+repair-wheel-command = "delvewheel repair --ignore-existing --analyze-existing --analyze-existing-exes -w {dest_dir} {wheel}"
+environment = { VLINK_DDS_IP = "127.0.0.1", VLINK_DISCOVERY_IP = "127.0.0.1" }

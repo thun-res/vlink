@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -52,6 +53,12 @@ class TwoSlotQueueLoop final : public MessageLoop {
  public:
   using MessageLoop::MessageLoop;
   [[nodiscard]] size_t get_max_task_count() const override { return 2U; }
+};
+
+class AdaptiveQueueLoop final : public MessageLoop {
+ public:
+  using MessageLoop::MessageLoop;
+  [[nodiscard]] size_t get_max_task_count() const override { return get_task_count() == 0U ? 1U : 2U; }
 };
 
 class ObservedSmallQueueLoop final : public MessageLoop {
@@ -1012,6 +1019,19 @@ TEST_SUITE("base-MessageLoop") {
     }
   }
 
+  TEST_CASE("lockfree retry can query the queued task count from the capacity override") {
+    AdaptiveQueueLoop loop(MessageLoop::kLockfreeType);
+    std::vector<int> executed;
+
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(loop.post_task([&executed, i] { executed.push_back(i); }));
+    }
+
+    CHECK_EQ(loop.get_task_count(), 2U);
+    REQUIRE(loop.spin_once(false));
+    CHECK(executed == std::vector<int>{1, 2});
+  }
+
   TEST_CASE("kBlockStrategy producer unblocks when loop drains") {
     ObservedSmallQueueLoop loop;
     loop.set_strategy(MessageLoop::kBlockStrategy);
@@ -1316,6 +1336,26 @@ TEST_SUITE("base-MessageLoop") {
     CHECK(second.get_message_loop() == nullptr);
   }
 
+  TEST_CASE("due timer reuses a full queue's droppable slot") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType}) {
+      SmallQueueLoop loop(type);
+      int timer_calls = 0;
+      int task_calls = 0;
+      Timer timer(&loop, 0, 1, [&] { ++timer_calls; });
+
+      REQUIRE(loop.post_task([&] {
+        CHECK(loop.post_task([&] { ++task_calls; }));
+        timer.start();
+      }));
+
+      CHECK(loop.spin_once(false));
+      CHECK_EQ(loop.get_task_count(), 1U);
+      CHECK(loop.spin_once(false));
+      CHECK_EQ(timer_calls, 1);
+      CHECK_EQ(task_calls, 0);
+    }
+  }
+
   TEST_CASE("timer dispatch is capacity-blocked by protected normal queue tasks") {
     SmallQueueLoop loop(MessageLoop::kNormalType);
     loop.set_strategy(MessageLoop::kPopStrategy);
@@ -1326,9 +1366,10 @@ TEST_SUITE("base-MessageLoop") {
     PostTaskOptions protected_options;
     protected_options.drop_policy = TaskDropPolicy::kProtected;
 
-    REQUIRE(loop.post_task([&loop, &protected_options] {
+    REQUIRE(loop.post_task([&loop, &protected_options, &timer] {
       auto handle = loop.post_task_handle([] {}, protected_options);
       CHECK_EQ(handle.state(), TaskExecutionState::kQueued);
+      timer.start();
     }));
 
     CHECK(loop.spin_once(false));
@@ -1336,6 +1377,9 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(loop.get_task_count(), 1U);
 
     CHECK(loop.spin_once(false));
+    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 0);
+    CHECK(loop.spin_once(false));
+    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 1);
   }
 
   TEST_CASE("timer dispatch is capacity-blocked by protected priority queue tasks") {
@@ -1349,9 +1393,10 @@ TEST_SUITE("base-MessageLoop") {
     protected_options.drop_policy = TaskDropPolicy::kProtected;
 
     REQUIRE(loop.post_task_with_priority(
-        [&loop, &protected_options] {
+        [&loop, &protected_options, &timer] {
           auto handle = loop.post_task_with_priority_handle([] {}, MessageLoop::kNormalPriority, protected_options);
           CHECK_EQ(handle.state(), TaskExecutionState::kQueued);
+          timer.start();
         },
         MessageLoop::kNormalPriority));
 
@@ -1360,6 +1405,9 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(loop.get_task_count(), 1U);
 
     CHECK(loop.spin_once(false));
+    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 0);
+    CHECK(loop.spin_once(false));
+    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 1);
   }
 
   TEST_CASE("wait_for_idle sees queued tasks before start for every queue backend") {
@@ -1416,8 +1464,41 @@ TEST_SUITE("base-MessageLoop") {
     CHECK(done.load());
   }
 
+  TEST_CASE("synchronous run drops the remaining batch and can restart after an exception") {
+    auto type = MessageLoop::kNormalType;
+    SUBCASE("normal queue") {}
+    SUBCASE("priority queue") { type = MessageLoop::kPriorityType; }
+
+    MessageLoop loop(type);
+    REQUIRE(loop.post_task([] { throw std::runtime_error("task failed"); }));
+    auto droppable = loop.post_task_handle([] {});
+    PostTaskOptions options;
+    options.drop_policy = TaskDropPolicy::kProtected;
+    auto protected_task = loop.post_task_handle([] {}, options);
+
+    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+    REQUIRE_FALSE(loop.is_running());
+    CHECK_FALSE(loop.is_busy());
+    CHECK_FALSE(loop.is_in_same_thread());
+    CHECK_EQ(droppable.state(), TaskExecutionState::kDropped);
+    CHECK_EQ(protected_task.state(), TaskExecutionState::kDropped);
+
+    loop.register_idle_handler([] { throw std::runtime_error("idle failed"); });
+    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+    REQUIRE_FALSE(loop.is_running());
+    CHECK_FALSE(loop.is_busy());
+
+    loop.register_idle_handler(nullptr);
+    REQUIRE(loop.post_task([&loop] { loop.quit(); }));
+    CHECK(loop.run());
+  }
+
   TEST_CASE("quit force=true drops remaining queued tasks") {
-    MessageLoop loop;
+    auto type = MessageLoop::kNormalType;
+    SUBCASE("normal queue") {}
+    SUBCASE("priority queue") { type = MessageLoop::kPriorityType; }
+
+    MessageLoop loop(type);
     std::atomic<bool> gate{false};
     std::atomic<bool> first_started{false};
     std::atomic<int> exec_count{0};
@@ -1432,7 +1513,9 @@ TEST_SUITE("base-MessageLoop") {
     std::vector<TaskHandle> handles;
 
     for (int i = 0; i < 5; ++i) {
-      handles.emplace_back(loop.post_task_handle([&exec_count] { exec_count.fetch_add(1); }));
+      PostTaskOptions options;
+      options.drop_policy = i == 0 ? TaskDropPolicy::kProtected : TaskDropPolicy::kDroppable;
+      handles.emplace_back(loop.post_task_handle([&exec_count] { exec_count.fetch_add(1); }, options));
     }
 
     REQUIRE(loop.async_run());
@@ -1722,6 +1805,64 @@ TEST_SUITE("base-MessageLoop") {
 
     CHECK_EQ(ran.load(std::memory_order_acquire), kTaskCount);
     CHECK(loop.dispatch_count.load(std::memory_order_acquire) >= kTaskCount);
+
+    loop.quit();
+    loop.wait_for_quit();
+  }
+
+  TEST_CASE("lockfree rollback of reserved task wakes sleeping wait_for_idle") {
+    class CancelOnCapacityCheckLoop final : public MessageLoop {
+     public:
+      using MessageLoop::MessageLoop;
+
+      [[nodiscard]] size_t get_max_task_count() const override {
+        if (arm_cancel.exchange(false, std::memory_order_acq_rel)) {
+          cancel_source->request_cancel();
+        }
+
+        return 1024U;
+      }
+
+      mutable std::atomic_bool arm_cancel{false};
+      const CancellationSource* cancel_source{nullptr};
+    };
+
+    CancelOnCapacityCheckLoop loop(MessageLoop::kLockfreeType);
+    loop.async_run();
+    REQUIRE(loop.wait_for_idle(2000));
+
+    for (int round = 0; round < 64; ++round) {
+      std::promise<void> running;
+      std::promise<void> release;
+      auto release_future = release.get_future().share();
+
+      REQUIRE(loop.post_task([&running, release_future]() {
+        running.set_value();
+        release_future.wait();
+      }));
+      running.get_future().wait();
+
+      std::atomic_bool idle_done{false};
+      std::thread waiter([&loop, &idle_done]() {
+        const bool ok = loop.wait_for_idle(2000);
+        idle_done.store(ok, std::memory_order_release);
+      });
+
+      CancellationSource cancel_source;
+      loop.cancel_source = &cancel_source;
+      loop.arm_cancel.store(true, std::memory_order_release);
+
+      PostTaskOptions opts;
+      opts.cancellation_token = cancel_source.token();
+
+      std::thread releaser([&release]() { release.set_value(); });
+      auto handle = loop.post_task_handle([]() {}, opts);
+      releaser.join();
+      waiter.join();
+
+      CHECK_EQ(handle.state(), TaskExecutionState::kCancelled);
+      CHECK(idle_done.load(std::memory_order_acquire));
+    }
 
     loop.quit();
     loop.wait_for_quit();

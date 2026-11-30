@@ -44,7 +44,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
                      bool use_getter, bool use_json_format) {
   GOOGLE_PROTOBUF_VERIFY_VERSION;
 
-  const std::string native_ip = native_mode ? vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1") : std::string();
+  const std::string native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   if VUNLIKELY (!has_intra_bind && vlink::Url::is_intra_type(url)) {
     std::cerr << "Cannot sub intra url." << std::endl;
@@ -96,11 +96,17 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       return;
     }
 
-    if (auto viewer = weak_viewer.lock()) {
-      viewer->quit(true);
+    {
+      auto viewer = weak_viewer.lock();
+
+      if (viewer) {
+        viewer->quit(true);
+      }
     }
 
-    if (auto loop = weak_loop.lock()) {
+    auto loop = weak_loop.lock();
+
+    if (loop) {
       loop->quit(true);
     }
   };
@@ -117,6 +123,20 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
     VLINK_TERM_OUT << "\033[2K\r";
     VLINK_TERM_OUT.flush();
+
+    if VUNLIKELY (discovery_viewer->is_ready_to_quit() || has_quit.load(std::memory_order_relaxed)) {
+      has_quit = true;
+
+      raw_sub.reset();
+      raw_getter.reset();
+      factory.reset();
+      importer.reset();
+      source_tree.reset();
+      discovery_viewer.reset();
+      parser_loop.reset();
+
+      return 0;
+    }
 
     target_ser = discovery_viewer->get_ser_type(url);
 
@@ -295,7 +315,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
   std::atomic<int> parse_ret = 0;
 
-  vlink::Bytes current_bytes;
+  std::shared_ptr<vlink::Bytes> current_bytes;
   std::mutex bytes_mtx;
   std::atomic_bool has_new_data{false};
   std::atomic<int64_t> frame_seq{0};
@@ -329,6 +349,10 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
         break;
     }
 
+    if VUNLIKELY (terminal_size.second < 2) {
+      return;
+    }
+
     if (restore_cursor) {
       VLINK_TERM_OUT << "\033[s";
     }
@@ -336,17 +360,25 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     VLINK_TERM_OUT << "\033[2;1H";
     VLINK_TERM_OUT << "\033[K";
 
-    VLINK_TERM_OUT << "\033[34;1;4m" << url << "\033[0m ";
+    const std::string rate_str = vlink::Helpers::double_to_string(current_frame_rate) + "Hz";
+    const int badge_width = static_cast<int>(rate_str.size()) + 3;
+    const int cols = terminal_size.first;
 
-    if (show_data_dot) {
-      VLINK_TERM_OUT << rate_color << "\u25CF " << vlink::Helpers::double_to_string(current_frame_rate) << "Hz\033[0m";
+    if (cols > badge_width) {
+      VLINK_TERM_OUT << "\033[34;1;4m" << truncate_terminal_text(url, cols - badge_width) << "\033[0m ";
+
+      if (show_data_dot) {
+        VLINK_TERM_OUT << rate_color << "\u25CF " << rate_str << "\033[0m";
+      } else {
+        VLINK_TERM_OUT << rate_color << "  " << rate_str << "\033[0m";
+      }
     } else {
-      VLINK_TERM_OUT << rate_color << "  " << vlink::Helpers::double_to_string(current_frame_rate) << "Hz\033[0m";
+      VLINK_TERM_OUT << "\033[34;1;4m" << truncate_terminal_text(url, cols) << "\033[0m";
     }
 
     if (restore_cursor) {
       VLINK_TERM_OUT << "\033[u";
-    } else {
+    } else if (terminal_size.second > 2) {
       VLINK_TERM_OUT << std::endl;
     }
   };
@@ -365,11 +397,11 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
            rendered_rate_color != current_rate_color || rendered_frame_rate != current_frame_rate;
   };
 
-  auto update_terminal_function = [&url, &target_ser, &current_bytes, &bytes_mtx, &print_str, &print_list, &line_list,
-                                   &current_str, &current_line, &has_new_data, &is_url_title_with_dot,
-                                   &redraw_url_title, &mark_url_title_rendered, &should_redraw_url_title,
-                                   &discovery_viewer, &parser_loop, &quit_function, &parse_ret, is_text_type,
-                                   is_blob_type, use_json_format, root_msg = root_msg.get()]() {
+  auto render_terminal = [&url, &target_ser, &current_bytes, &bytes_mtx, &print_str, &print_list, &line_list,
+                          &current_str, &current_line, &has_new_data, &is_url_title_with_dot, &redraw_url_title,
+                          &mark_url_title_rendered, &should_redraw_url_title, &discovery_viewer, &parser_loop,
+                          &quit_function, &parse_ret, is_text_type, is_blob_type, use_json_format,
+                          root_msg = root_msg.get()]() {
     auto target_terminal_size = get_terminal_size();
     bool show_data_dot = has_new_data.exchange(false);
     const bool terminal_size_changed = terminal_size != target_terminal_size;
@@ -384,7 +416,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     }
 
     if VUNLIKELY (!has_printed) {
-      if VLIKELY (!force_update) {
+      if VLIKELY (!force_update && !terminal_size_changed) {
         return;
       }
 
@@ -392,13 +424,18 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
       if (is_paused) {
         VLINK_TERM_OUT << "\033[33m"
-                       << "Message Parsed by vlink-eproto (Wait For Message, Paused):"
-                       << "\033[0m" << std::endl;
+                       << truncate_terminal_text("Message Parsed by vlink-eproto (Wait For Message, Paused):",
+                                                 terminal_size.first)
+                       << "\033[0m";
       } else {
-        VLINK_TERM_OUT << "Message Parsed by vlink-eproto (Wait For Message)... " << std::endl;
+        VLINK_TERM_OUT << truncate_terminal_text("Message Parsed by vlink-eproto (Wait For Message)... ",
+                                                 terminal_size.first);
       }
 
-      VLINK_TERM_OUT << "\033[34;1;4m" << url << "\033[0m" << std::endl;
+      if (terminal_size.second >= 2) {
+        VLINK_TERM_OUT << std::endl << "\033[34;1;4m" << truncate_terminal_text(url, terminal_size.first) << "\033[0m";
+      }
+
       VLINK_TERM_OUT.flush();
 
       force_update = false;
@@ -417,20 +454,29 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       return;
     }
 
+    std::shared_ptr<vlink::Bytes> render_bytes;
+
+    {
+      std::lock_guard lock(bytes_mtx);
+      render_bytes = current_bytes;
+    }
+
     if (is_proto_type) {
       {
         if VUNLIKELY (!root_msg) {
           return;
         }
 
-        std::scoped_lock lock(bytes_mtx);
+        const uint8_t* raw_ptr = render_bytes ? render_bytes->data() : nullptr;
+        const size_t raw_size = render_bytes ? render_bytes->size() : 0;
 
-        // if (current_bytes.empty()) {
-        //   force_update = false;
-        //   return;
-        // }
-
-        if VUNLIKELY (!root_msg->ParseFromArray(current_bytes.data(), current_bytes.size())) {
+        const bool parsed = raw_size <= static_cast<size_t>(std::numeric_limits<int>::max()) &&
+                            root_msg->ParsePartialFromArray(raw_ptr, static_cast<int>(raw_size));
+        if VUNLIKELY (!parsed || !root_msg->IsInitialized()) {
+          VLINK_TERM_OUT << std::endl;
+          if (parsed) {
+            std::cerr << "Missing required fields: " << root_msg->InitializationErrorString() << std::endl;
+          }
           std::cerr << "Failed to parse Protobuf message." << std::endl;
           quit_function(0);
 
@@ -507,15 +553,16 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       }
     } else {
       {
-        std::unique_lock lock(bytes_mtx);
+        static const vlink::Bytes kEmptyBytes;
+        const vlink::Bytes& local_bytes = render_bytes ? *render_bytes : kEmptyBytes;
 
         const auto target_zerocopy_type = vlink::zerocopy::MessageParser::detect_type(target_ser);
         vlink::zerocopy::MessageParser message_parser;
         bool zerocopy_parse_succeeded = false;
 
-        if (!is_blob_type && !is_text_type && !current_bytes.empty() &&
+        if (!is_blob_type && !is_text_type && !local_bytes.empty() &&
             target_zerocopy_type != vlink::zerocopy::MessageParser::Type::kUnknown) {
-          zerocopy_parse_succeeded = message_parser.parse(target_zerocopy_type, current_bytes);
+          zerocopy_parse_succeeded = message_parser.parse(target_zerocopy_type, local_bytes);
         }
 
         if (is_blob_type) {
@@ -541,25 +588,25 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
             per_line = 10;
           }
 
-          const size_t per_rows = current_bytes.empty() ? 0
-                                                        : (current_bytes.size() + static_cast<size_t>(per_line) - 1) /
-                                                              static_cast<size_t>(per_line);
+          const size_t per_rows = local_bytes.empty() ? 0
+                                                      : (local_bytes.size() + static_cast<size_t>(per_line) - 1) /
+                                                            static_cast<size_t>(per_line);
 
           print_str += std::string("per_line: ") + std::to_string(per_line) + "\n";
           print_str += std::string("per_rows: ") + std::to_string(per_rows) + "\n";
-          print_str += std::string("data_size: ") + std::to_string(current_bytes.size()) + "\n";
+          print_str += std::string("data_size: ") + std::to_string(local_bytes.size()) + "\n";
           print_str += std::string("data_blob:\n");
 
-          const auto hex_str = vlink::Bytes::convert_to_hex_str(current_bytes.data(), current_bytes.size());
+          const auto hex_str = vlink::Bytes::convert_to_hex_str(local_bytes.data(), local_bytes.size());
           size_t pos = 0;
 
           for (size_t i = 0; i < per_rows; ++i) {
-            const size_t remain_bytes = current_bytes.size() - i * static_cast<size_t>(per_line);
+            const size_t remain_bytes = local_bytes.size() - i * static_cast<size_t>(per_line);
             const size_t line_bytes = std::min<size_t>(static_cast<size_t>(per_line), remain_bytes);
             const size_t line_chars = line_bytes == 0 ? 0 : line_bytes * 3 - 1;
 
             print_str.append(hex_str, pos, line_chars);
-            print_str += "\n";
+            print_str += '\n';
 
             pos += line_chars;
 
@@ -568,16 +615,17 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
             }
           }
         } else if (is_text_type) {
-          std::string text_payload = current_bytes.to_string();
+          std::string text_payload = local_bytes.to_string();
 
           if (!format_json_text(text_payload, print_str)) {
             print_str = std::move(text_payload);
           }
-        } else if VUNLIKELY (current_bytes.empty()) {
+        } else if VUNLIKELY (local_bytes.empty()) {
           force_update = false;
           return;
         } else if (target_zerocopy_type != vlink::zerocopy::MessageParser::Type::kUnknown) {
           if VUNLIKELY (!zerocopy_parse_succeeded) {
+            VLINK_TERM_OUT << std::endl;
             std::cerr << "Failed to parse " << vlink::zerocopy::MessageParser::type_name(target_zerocopy_type)
                       << " message." << std::endl;
             quit_function(0);
@@ -600,8 +648,8 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
           if (format_truncated) {
             is_out_of_range = true;
           }
-
         } else {
+          VLINK_TERM_OUT << std::endl;
           std::cerr << "Unsupported type." << std::endl;
           quit_function(0);
 
@@ -618,14 +666,17 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       return;
     }
 
+    int rendered_page = 0;
+
     if (is_paused && !force_update && !terminal_size_changed) {
       VLINK_TERM_OUT << "\033[H";
       VLINK_TERM_OUT.flush();
 
-      total_page = print_list.size();
+      total_page = std::min(print_list.size(), static_cast<size_t>(5000));
 
       int requested_page = current_page.load(std::memory_order_relaxed);
       const int page = std::clamp(requested_page, 0, std::max(total_page.load(std::memory_order_relaxed) - 1, 0));
+      rendered_page = page;
 
       if (page != requested_page) {
         current_page.compare_exchange_strong(requested_page, page, std::memory_order_relaxed);
@@ -642,14 +693,17 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       VLINK_TERM_OUT << "\033[K";
 
       VLINK_TERM_OUT << "\033[33m"
-                     << "Message Parsed by vlink-eproto (Paused):"
-                     << "\033[0m" << std::endl;
+                     << truncate_terminal_text("Message Parsed by vlink-eproto (Paused):", terminal_size.first)
+                     << "\033[0m";
 
-      redraw_url_title(show_data_dot, false);
-      is_url_title_with_dot = show_data_dot;
-      mark_url_title_rendered(show_data_dot);
+      if (terminal_size.second >= 2) {
+        VLINK_TERM_OUT << std::endl;
+        redraw_url_title(show_data_dot, false);
+        is_url_title_with_dot = show_data_dot;
+        mark_url_title_rendered(show_data_dot);
+      }
 
-      if (!current_str.empty()) {
+      if (terminal_size.second > 3 && !current_str.empty()) {
         VLINK_TERM_OUT << "\033[32m";
 
         auto print_split_view_list = vlink::Helpers::split_view(current_str, '\n');
@@ -663,6 +717,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
             if (i > 0 && i % kFlushMinLine == 0) {
               VLINK_TERM_OUT.flush();
+
               if constexpr (kFlushMinSleep > 0) {
                 std::this_thread::sleep_for(std::chrono::microseconds(kFlushMinSleep));
               }
@@ -676,7 +731,6 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       }
 
       VLINK_TERM_OUT.flush();
-
     } else {
       if (is_proto_type) {
         if (use_json_format) {
@@ -684,10 +738,13 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
           std::string json_error;
 
           if VUNLIKELY (!convert_proto_to_json(print_str, root_msg, &json_error)) {
+            VLINK_TERM_OUT << std::endl;
             std::cerr << "Failed to convert Protobuf message to JSON.";
+
             if (!json_error.empty()) {
               std::cerr << " " << json_error;
             }
+
             std::cerr << std::endl;
             quit_function(0);
             parse_ret = 1;
@@ -696,6 +753,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
           }
 #endif
         } else if VUNLIKELY (!convert_proto_to_txt(print_str, root_msg)) {
+          VLINK_TERM_OUT << std::endl;
           std::cerr << "Failed to convert Protobuf message to text." << std::endl;
           quit_function(0);
           parse_ret = 1;
@@ -742,10 +800,10 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
         size_t display_width = 0;
 
         auto complete_line = [&page_str, &line_count, &print_list, &line_list]() {
-          page_str += "\n";
+          page_str += '\n';
           ++line_count;
 
-          if (line_count >= terminal_size.second - 3) {
+          if (line_count >= std::max(terminal_size.second - 3, 1)) {
             page_str.pop_back();
             print_list.emplace_back(page_str);
             line_list.emplace_back(line_count);
@@ -806,6 +864,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
       int requested_page = current_page.load(std::memory_order_relaxed);
       const int page = std::clamp(requested_page, 0, std::max(total_page.load(std::memory_order_relaxed) - 1, 0));
+      rendered_page = page;
 
       if (page != requested_page) {
         current_page.compare_exchange_strong(requested_page, page, std::memory_order_relaxed);
@@ -823,44 +882,53 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
       if (is_paused) {
         VLINK_TERM_OUT << "\033[33m"
-                       << "Message Parsed by vlink-eproto (Paused):"
-                       << "\033[0m" << std::endl;
+                       << truncate_terminal_text("Message Parsed by vlink-eproto (Paused):", terminal_size.first)
+                       << "\033[0m";
       } else {
-        VLINK_TERM_OUT << "Message Parsed by vlink-eproto:" << std::endl;
+        VLINK_TERM_OUT << truncate_terminal_text("Message Parsed by vlink-eproto:", terminal_size.first);
       }
 
-      redraw_url_title(show_data_dot, false);
-      is_url_title_with_dot = show_data_dot;
-      mark_url_title_rendered(show_data_dot);
+      if (terminal_size.second >= 2) {
+        VLINK_TERM_OUT << std::endl;
+        redraw_url_title(show_data_dot, false);
+        is_url_title_with_dot = show_data_dot;
+        mark_url_title_rendered(show_data_dot);
+      }
+
       VLINK_TERM_OUT.flush();
 
-      if (!current_str.empty()) {
-        if (!current_str.empty()) {
-          VLINK_TERM_OUT << "\033[32m";
+      if (terminal_size.second > 3 && !current_str.empty()) {
+        VLINK_TERM_OUT << "\033[32m";
 
-          auto print_split_view_list = vlink::Helpers::split_view(current_str, '\n');
+        auto print_split_view_list = vlink::Helpers::split_view(current_str, '\n');
 
-          for (size_t i = 0; i < print_split_view_list.size(); ++i) {
-            VLINK_TERM_OUT << "\033[K";
-            VLINK_TERM_OUT << print_split_view_list[i];
+        for (size_t i = 0; i < print_split_view_list.size(); ++i) {
+          VLINK_TERM_OUT << "\033[K";
+          VLINK_TERM_OUT << print_split_view_list[i];
 
-            if (i < print_split_view_list.size() - 1) {
-              VLINK_TERM_OUT << "\n";
+          if (i < print_split_view_list.size() - 1) {
+            VLINK_TERM_OUT << "\n";
 
-              if (i > 0 && i % kFlushMinLine == 0) {
-                VLINK_TERM_OUT.flush();
-                if constexpr (kFlushMinSleep > 0) {
-                  std::this_thread::sleep_for(std::chrono::microseconds(kFlushMinSleep));
-                }
+            if (i > 0 && i % kFlushMinLine == 0) {
+              VLINK_TERM_OUT.flush();
+
+              if constexpr (kFlushMinSleep > 0) {
+                std::this_thread::sleep_for(std::chrono::microseconds(kFlushMinSleep));
               }
             }
           }
-
-          VLINK_TERM_OUT << "\033[0m";
-          VLINK_TERM_OUT << "\033[K";
-          VLINK_TERM_OUT << std::endl;
         }
+
+        VLINK_TERM_OUT << "\033[0m";
+        VLINK_TERM_OUT << "\033[K";
+        VLINK_TERM_OUT << std::endl;
       }
+    }
+
+    if (terminal_size.second <= 2) {
+      VLINK_TERM_OUT.flush();
+      force_update = false;
+      return;
     }
 
     if (current_line < terminal_size.second - 3) {
@@ -873,7 +941,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     std::string last_line_str;
 
     last_line_str = std::string("\033[44;37;1m") + std::string("<") +
-                    (total_page == 0 ? std::string("0") : std::to_string(current_page + 1)) + std::string("/") +
+                    (total_page == 0 ? std::string("0") : std::to_string(rendered_page + 1)) + std::string("/") +
                     ((total_page >= 5000 || is_out_of_range) ? std::string("5000+") : std::to_string(total_page)) +
                     std::string(">") + std::string("\033[0m [ ");
 
@@ -923,10 +991,37 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
     VLINK_TERM_OUT << "\033[K";
 
-    if VLIKELY (last_line_str.size() <= static_cast<size_t>(terminal_size.first) + 69) {
-      VLINK_TERM_OUT << last_line_str;
-    } else {
-      VLINK_TERM_OUT << last_line_str.substr(0, static_cast<size_t>(terminal_size.first) + 69);
+    {
+      const int max_cols = std::max(terminal_size.first, 0);
+      int visible_cols = 0;
+      size_t cut_pos = 0;
+      bool truncated = false;
+
+      while (cut_pos < last_line_str.size()) {
+        if (last_line_str[cut_pos] == '\033' && cut_pos + 1 < last_line_str.size() &&
+            last_line_str[cut_pos + 1] == '[') {
+          size_t end_esc = last_line_str.find('m', cut_pos + 2);
+
+          if (end_esc != std::string::npos) {
+            cut_pos = end_esc + 1;
+            continue;
+          }
+        }
+
+        if (visible_cols >= max_cols) {
+          truncated = true;
+          break;
+        }
+
+        ++visible_cols;
+        ++cut_pos;
+      }
+
+      if (truncated) {
+        VLINK_TERM_OUT << last_line_str.substr(0, cut_pos) << "\033[0m";
+      } else {
+        VLINK_TERM_OUT << last_line_str;
+      }
     }
 
     VLINK_TERM_OUT.flush();
@@ -935,23 +1030,35 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     force_update = false;
   };
 
+  // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
+  auto update_terminal_function = [render = std::make_shared<decltype(render_terminal)>(std::move(render_terminal))]() {
+    (*render)();
+  };
+
   auto listen_bytes_function = [&parser_loop, &update_terminal_function, &current_bytes, &bytes_mtx, &has_new_data,
                                 &frame_seq, &last_frame_timestamp_ms](const vlink::Bytes& bytes) {
     if VUNLIKELY (has_quit) {
       return;
     }
 
-    std::lock_guard lock(bytes_mtx);
-
     if VLIKELY (!is_paused) {
-      current_bytes = bytes;
-      has_new_data = true;
-      ++frame_seq;
-      last_frame_timestamp_ms.store(vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMilli));
-      is_changed = true;
-      if (!has_printed) {
-        has_printed = true;
-        parser_loop->post_task(update_terminal_function);
+      auto next_bytes = std::make_shared<vlink::Bytes>(bytes);
+
+      {
+        std::lock_guard lock(bytes_mtx);
+
+        if VLIKELY (!is_paused) {
+          current_bytes = std::move(next_bytes);
+          has_new_data = true;
+          ++frame_seq;
+          last_frame_timestamp_ms.store(vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMilli));
+          is_changed = true;
+
+          if (!has_printed) {
+            has_printed = true;
+            parser_loop->post_task(update_terminal_function);
+          }
+        }
       }
     }
   };
@@ -1079,8 +1186,10 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
             parser_loop->post_task(update_terminal_function);
           }
         } else if (key == "end") {
-          if (current_page != total_page - 1) {
-            current_page = total_page - 1;
+          const int pages = total_page.load(std::memory_order_relaxed);
+
+          if (pages > 0 && current_page != pages - 1) {
+            current_page = pages - 1;
             is_changed = true;
             parser_loop->post_task(update_terminal_function);
           }
@@ -1144,8 +1253,8 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
         }
 
         frame_seq_buffer.emplace_back(frame_seq.exchange(0));
-        uint64_t now_ms = vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMilli);
         uint64_t last_frame_ms = last_frame_timestamp_ms.load();
+        uint64_t now_ms = vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMilli);
 
         while (frame_seq_buffer.size() > kCounterCache) {
           frame_seq_buffer.pop_front();
@@ -1165,7 +1274,8 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
         if (frame_seq_buffer.back() > 0 && frame_seq_buffer.size() >= kCounterCache) {
           current_rate_color = 32;
-        } else if (last_frame_ms > 0 && (now_ms - last_frame_ms) > kCollectInterval * kCounterCache) {
+        } else if (last_frame_ms > 0 && now_ms > last_frame_ms &&
+                   (now_ms - last_frame_ms) > kCollectInterval * kCounterCache) {
           current_frame_rate = 0.0;
           frame_seq_buffer.clear();
           current_rate_color = 31;

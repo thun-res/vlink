@@ -40,7 +40,7 @@
 
 #include "../common_test.h"
 #include "./base/utils.h"
-#include "./impl/conf_plugin_interface.h"
+#include "./impl/transport_plugin_interface.h"
 
 namespace {
 
@@ -123,6 +123,7 @@ class ScopedPluginEnv {
  public:
   ScopedPluginEnv(std::string key, std::string value) : key_(std::move(key)) {
     const char* old_value = std::getenv(key_.c_str());
+
     if (old_value != nullptr) {
       had_old_value_ = true;
       old_value_ = old_value;
@@ -214,9 +215,11 @@ TEST_SUITE("base-Plugin") {
     auto* handle = test_offset_plugin_create("offset", OffsetInterface::get_plugin_id().data(), 1, 0, Logger::kError);
     REQUIRE(handle != nullptr);
     CHECK_EQ(handle, expected_interface);
+
     if (handle == expected_interface) {
       CHECK_EQ(static_cast<OffsetInterface*>(handle)->compute(), 42);
     }
+
     CHECK(test_offset_plugin_destroy(handle));
     CHECK_EQ(interface_destroyed, 1);
     CHECK_EQ(other_destroyed, 1);
@@ -350,6 +353,7 @@ TEST_SUITE("base-Plugin") {
   TEST_CASE("load returns nullptr when a real library lacks the requested create symbol") {
     const auto lib_dir = std::filesystem::path(Utils::get_app_dir()) / ".." / "lib";
     const auto vlink_lib = lib_dir / plugin_library_filename("vlink");
+
     if (!std::filesystem::exists(vlink_lib)) {
       return;
     }
@@ -360,8 +364,9 @@ TEST_SUITE("base-Plugin") {
   }
 
 #ifdef VLINK_SUPPORT_INTRA
-  TEST_CASE("load unload and destroy succeed for an installed conf plugin") {
+  TEST_CASE("load unload and destroy succeed for an installed transport plugin") {
     const auto search_paths = plugin_runtime_search_paths();
+
     if (!has_runtime_plugin("vlink-intra", search_paths)) {
       return;
     }
@@ -369,26 +374,27 @@ TEST_SUITE("base-Plugin") {
     Plugin plugin;
     plugin.set_log_level(Logger::Level::kWarn);
 
-    auto first = plugin.load<ConfPluginInterface>("vlink-intra", 1, 0, "", search_paths);
+    auto first = plugin.load<TransportPluginInterface>("vlink-intra", 1, 0, "", search_paths);
     REQUIRE(first != nullptr);
-    CHECK(plugin.has_loaded<ConfPluginInterface>("vlink-intra"));
+    CHECK(plugin.has_loaded<TransportPluginInterface>("vlink-intra"));
     CHECK_EQ(first->get_transport_type(), TransportType::kIntra);
 
-    auto duplicate = plugin.load<ConfPluginInterface>("vlink-intra", 1, 0, "", search_paths);
+    auto duplicate = plugin.load<TransportPluginInterface>("vlink-intra", 1, 0, "", search_paths);
     CHECK_EQ(duplicate, nullptr);
 
-    auto conf = first->create();
-    REQUIRE(conf != nullptr);
-    CHECK_EQ(conf->get_transport_type(), TransportType::kIntra);
+    auto transport = first->create();
+    REQUIRE(transport != nullptr);
+    CHECK_EQ(transport->get_transport_type(), TransportType::kIntra);
 
-    CHECK(plugin.unload<ConfPluginInterface>("vlink-intra"));
-    CHECK_FALSE(plugin.has_loaded<ConfPluginInterface>("vlink-intra"));
+    CHECK(plugin.unload<TransportPluginInterface>("vlink-intra"));
+    CHECK_FALSE(plugin.has_loaded<TransportPluginInterface>("vlink-intra"));
 
     first.reset();
   }
 
   TEST_CASE("load returns nullptr when the plugin factory rejects the requested interface") {
     const auto search_paths = plugin_runtime_search_paths();
+
     if (!has_runtime_plugin("vlink-intra", search_paths)) {
       return;
     }
@@ -401,6 +407,7 @@ TEST_SUITE("base-Plugin") {
 
   TEST_CASE("concurrent unload reports exactly one removal") {
     const auto search_paths = plugin_runtime_search_paths();
+
     if (!has_runtime_plugin("vlink-intra", search_paths)) {
       return;
     }
@@ -408,12 +415,12 @@ TEST_SUITE("base-Plugin") {
     Plugin plugin;
     plugin.set_log_level(Logger::Level::kOff);
 
-    auto loaded = plugin.load<ConfPluginInterface>("vlink-intra", 1, 0, "", search_paths);
+    auto loaded = plugin.load<TransportPluginInterface>("vlink-intra", 1, 0, "", search_paths);
     REQUIRE(loaded != nullptr);
 
     std::atomic<int> success_count{0};
     auto unload = [&]() {
-      if (plugin.unload<ConfPluginInterface>("vlink-intra")) {
+      if (plugin.unload<TransportPluginInterface>("vlink-intra")) {
         success_count.fetch_add(1, std::memory_order_relaxed);
       }
     };
@@ -482,19 +489,19 @@ TEST_SUITE("base-Plugin") {
   }
 
   TEST_CASE("VLINK_PLUGIN_REGISTER_BY_ID macro sets expected plugin id") {
-    static constexpr std::string_view id = MyTestInterface::get_plugin_id();
-    CHECK_EQ(id, "test.my_interface");
+    static constexpr std::string_view kId = MyTestInterface::get_plugin_id();
+    CHECK_EQ(kId, "test.my_interface");
   }
 
   TEST_CASE("get_plugin_id is non-empty") {
-    static constexpr std::string_view id = MyTestInterface::get_plugin_id();
-    CHECK_FALSE(id.empty());
+    static constexpr std::string_view kId = MyTestInterface::get_plugin_id();
+    CHECK_FALSE(kId.empty());
   }
 
   TEST_CASE("two interfaces registered by id have distinct plugin ids") {
-    static constexpr std::string_view id1 = MyTestInterface::get_plugin_id();
-    static constexpr std::string_view id2 = AnotherInterface::get_plugin_id();
-    CHECK_NE(id1, id2);
+    static constexpr std::string_view kId1 = MyTestInterface::get_plugin_id();
+    static constexpr std::string_view kId2 = AnotherInterface::get_plugin_id();
+    CHECK_NE(kId1, kId2);
   }
 }
 

@@ -52,6 +52,7 @@ struct Timer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<uint16_t> priority{MessageLoop::kTimerPriority};
   std::atomic<MessageLoop*> message_loop{nullptr};
   std::atomic_bool is_strict{false};
+  std::atomic_bool has_callback{false};
 
   bool is_once_type{false};
   bool has_pending_callback{false};
@@ -80,6 +81,7 @@ Timer::Timer(MessageLoop* message_loop, uint32_t interval_ms, int32_t loop_count
   impl_->loop_count.store(loop_count, std::memory_order_relaxed);
   impl_->remain_loop_count.store(loop_count, std::memory_order_relaxed);
   impl_->callback = std::move(callback);
+  impl_->has_callback.store(impl_->callback != nullptr, std::memory_order_release);
 
   MemoryPool::global_instance();
 
@@ -91,6 +93,7 @@ Timer::Timer(uint32_t interval_ms, int32_t loop_count, Callback&& callback) : im
   impl_->loop_count.store(loop_count, std::memory_order_relaxed);
   impl_->remain_loop_count.store(loop_count, std::memory_order_relaxed);
   impl_->callback = std::move(callback);
+  impl_->has_callback.store(impl_->callback != nullptr, std::memory_order_release);
 
   MemoryPool::global_instance();
 }
@@ -217,32 +220,68 @@ void Timer::start(Callback&& callback) {
 
 void Timer::restart() { force_to_start(true); }
 
-void Timer::stop() { stop(true); }
+void Timer::stop() {
+  MessageLoop* message_loop = impl_->message_loop.load(std::memory_order_acquire);
+  std::unique_lock<std::mutex> lock;
+
+  if VLIKELY (message_loop) {
+    lock = message_loop->lock_timers();
+  }
+
+  stop(true);
+}
 
 void Timer::set_strict(bool strict) { impl_->is_strict.store(strict, std::memory_order_relaxed); }
 
 void Timer::set_interval(uint32_t interval_ms) {
+  MessageLoop* message_loop = impl_->message_loop.load(std::memory_order_acquire);
+
+  if (message_loop) {
+    bool should_wakeup = false;
+
+    {
+      auto timer_lock = message_loop->lock_timers();
+      uint32_t old_interval = impl_->interval.exchange(interval_ms, std::memory_order_acq_rel);
+
+      if (old_interval == interval_ms) {
+        return;
+      }
+
+      uint64_t start_snapshot = impl_->start_time.load(std::memory_order_acquire);
+
+      if (start_snapshot != 0) {
+        uint64_t interval_nano = interval_ms == 0 ? kMinInterval : static_cast<uint64_t>(interval_ms) * 1000'000U;
+        uint64_t now_ns = MessageLoop::get_current_nano_time();
+
+        if VLIKELY (now_ns >= start_snapshot) {
+          impl_->invoke_count.store((now_ns - start_snapshot) / interval_nano, std::memory_order_relaxed);
+        }
+
+        should_wakeup = true;
+      }
+    }
+
+    if (should_wakeup) {
+      message_loop->wakeup();
+    }
+
+    return;
+  }
+
   uint32_t old_interval = impl_->interval.exchange(interval_ms, std::memory_order_acq_rel);
 
   if (old_interval == interval_ms) {
     return;
   }
 
-  uint64_t interval_nano = interval_ms == 0 ? kMinInterval : static_cast<uint64_t>(interval_ms) * 1000'000U;
-
   uint64_t start_snapshot = impl_->start_time.load(std::memory_order_acquire);
 
   if (start_snapshot != 0) {
+    uint64_t interval_nano = interval_ms == 0 ? kMinInterval : static_cast<uint64_t>(interval_ms) * 1000'000U;
     uint64_t now_ns = MessageLoop::get_current_nano_time();
 
     if VLIKELY (now_ns >= start_snapshot) {
       impl_->invoke_count.store((now_ns - start_snapshot) / interval_nano, std::memory_order_relaxed);
-    }
-
-    MessageLoop* message_loop = impl_->message_loop.load(std::memory_order_acquire);
-
-    if (message_loop) {
-      message_loop->wakeup();
     }
   }
 }
@@ -278,39 +317,41 @@ void Timer::set_callback(Callback&& callback) {
 
   previous = std::move(impl_->callback);
   impl_->callback = std::move(callback);
+  impl_->has_callback.store(impl_->callback != nullptr, std::memory_order_release);
 }
 
 void Timer::set_priority(uint16_t priority) { impl_->priority.store(priority, std::memory_order_relaxed); }
 
 void Timer::run_callback() {
   Callback previous;
+  std::lock_guard lock(impl_->mtx);
 
   {
-    std::lock_guard lock(impl_->mtx);
-
-    {
-      std::lock_guard callback_lock(impl_->recursive_mtx);
-      impl_->is_busy.store(true, std::memory_order_release);
-    }
-
-    if VLIKELY (impl_->callback) {
-      impl_->callback();
-    }
-
-    {
-      std::lock_guard callback_lock(impl_->recursive_mtx);
-
-      if VUNLIKELY (impl_->has_pending_callback) {
-        previous = std::move(impl_->callback);
-        impl_->callback = std::move(impl_->pending_callback);
-        impl_->has_pending_callback = false;
-      }
-
-      impl_->is_busy.store(false, std::memory_order_release);
-    }
+    std::lock_guard callback_lock(impl_->recursive_mtx);
+    impl_->is_busy.store(true, std::memory_order_release);
   }
 
-  impl_->cv.notify_all();
+  struct CallbackGuard final {
+    Impl& impl;
+    Callback& previous;
+
+    ~CallbackGuard() {
+      std::lock_guard callback_lock(impl.recursive_mtx);
+
+      if VUNLIKELY (impl.has_pending_callback) {
+        previous = std::move(impl.callback);
+        impl.callback = std::move(impl.pending_callback);
+        impl.has_pending_callback = false;
+        impl.has_callback.store(impl.callback != nullptr, std::memory_order_release);
+      }
+
+      impl.is_busy.store(false, std::memory_order_release);
+    }
+  } guard{*impl_, previous};
+
+  if VLIKELY (impl_->callback) {
+    impl_->callback();
+  }
 }
 
 void Timer::begin_in_flight() { impl_->in_flight_count.fetch_add(1, std::memory_order_acq_rel); }
@@ -382,11 +423,14 @@ void Timer::set_remain_loop_count(int32_t loop_count) const {
 }
 
 void Timer::sub_remain_loop_count() const {
-  if (impl_->remain_loop_count.load(std::memory_order_relaxed) <= 0) {
-    return;
-  }
+  int32_t current = impl_->remain_loop_count.load(std::memory_order_relaxed);
 
-  impl_->remain_loop_count.fetch_sub(1, std::memory_order_relaxed);
+  while (current > 0) {
+    if (impl_->remain_loop_count.compare_exchange_weak(current, current - 1, std::memory_order_acq_rel,
+                                                       std::memory_order_relaxed)) {
+      return;
+    }
+  }
 }
 
 void Timer::set_invoke_count(uint64_t invoke_count) const {
@@ -399,13 +443,11 @@ uint64_t Timer::get_generation() const { return impl_->generation.load(std::memo
 
 bool Timer::is_once_type() const { return impl_->is_once_type; }
 
-bool Timer::has_callback() const {
-  std::lock_guard lock(impl_->recursive_mtx);
-  return impl_->callback != nullptr;
-}
+bool Timer::has_callback() const { return impl_->has_callback.load(std::memory_order_acquire); }
 
 Timer::Callback Timer::take_callback() {
   std::lock_guard lock(impl_->recursive_mtx);
+  impl_->has_callback.store(false, std::memory_order_release);
   return std::exchange(impl_->callback, nullptr);
 }
 

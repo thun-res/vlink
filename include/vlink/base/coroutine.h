@@ -1351,7 +1351,7 @@ VLINK_EXPORT Task<void> when_all(MessageLoop& loop, std::vector<Task<void>> task
  * The winner (first successful completion) is selected by an atomic
  * compare-exchange; losing tasks continue running until completion and their
  * results are dropped.  @c when_any does not return until every sub-task has
- * finished — this is required to avoid leaking orphaned sub-task frames, since
+ * finished -- this is required to avoid leaking orphaned sub-task frames, since
  * this layer offers no cross-coroutine cancellation.  If "abandon losers"
  * semantics with bounded latency are required, each sub-task itself must
  * respect a deadline.  If every sub-task throws, the first exception observed
@@ -1374,7 +1374,7 @@ Task<std::pair<size_t, TypeT>> when_any(MessageLoop& loop, std::vector<Task<Type
  * @details
  * The winner (first successful completion) is selected by an atomic
  * compare-exchange; losing tasks continue running until completion.  @c when_any
- * does not return until every sub-task has finished — this is required to
+ * does not return until every sub-task has finished -- this is required to
  * avoid leaking orphaned sub-task frames (no cross-coroutine cancellation is
  * provided).  If every sub-task throws, the first exception observed is
  * rethrown from the awaiting @c co_await; an invalid task counts as one
@@ -1495,6 +1495,7 @@ inline Task<TypeT>& Task<TypeT>::operator=(Task&& other) noexcept {
     if (handle_) {
       handle_.destroy();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
+
     handle_ = std::exchange(other.handle_, {});
   }
 
@@ -1618,7 +1619,8 @@ inline FutureAwaiter<TypeT>::~FutureAwaiter() {
 
 template <typename TypeT>
 inline bool FutureAwaiter<TypeT>::await_ready() const noexcept {
-  return !state_->fut.valid() || state_->fut.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::ready;
+  return !state_ || !state_->fut.valid() ||
+         state_->fut.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::ready;
 }
 
 template <typename TypeT>
@@ -1630,7 +1632,7 @@ inline void FutureAwaiter<TypeT>::await_suspend(std::coroutine_handle<> handle) 
 
   const bool deferred = state->fut.wait_for(std::chrono::nanoseconds::zero()) == std::future_status::deferred;
 
-  auto poll = MoveFunction<bool()>([loop_ptr, loop_alive, state = std::move(state),
+  auto poll = MoveFunction<bool()>([loop_ptr, loop_alive = std::move(loop_alive), state = std::move(state),
                                     retry_count = 0U]() mutable -> bool {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
     if VUNLIKELY (state->abandoned.load(std::memory_order_acquire)) {
       return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1642,28 +1644,32 @@ inline void FutureAwaiter<TypeT>::await_suspend(std::coroutine_handle<> handle) 
 
     const auto result = detail::post_callback_if_alive(
         loop_ptr, loop_alive, MoveFunction<void()>([state]() { state->resume_ready(); }),
-        MoveFunction<void()>([state]() {
-          detail::register_future_wait(MoveFunction<bool()>([state]() {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
-            if (!state->abandoned.load(std::memory_order_acquire)) {     // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
-              state->cancel_and_resume();
-            }
+        MoveFunction<void()>([state]() mutable {
+          detail::register_future_wait(
+              MoveFunction<bool()>([state = std::move(state)]() {         // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
+                if (!state->abandoned.load(std::memory_order_acquire)) {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
+                  state->cancel_and_resume();
+                }
 
-            return true;
-          }));
+                return true;
+              }));
         }));
 
     if (result == detail::ResumePostResult::kPosted) {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
       return true;
     }
 
-    if (result == detail::ResumePostResult::kRetry) {                  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
-      if (++retry_count >= detail::kMaxResumePostRetry) {              // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
-        detail::register_future_wait(MoveFunction<bool()>([state]() {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
-          if (!state->abandoned.load(std::memory_order_acquire)) {     // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
-            state->cancel_and_resume();                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
-          return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }));
+    if (result == detail::ResumePostResult::kRetry) {      // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
+      if (++retry_count >= detail::kMaxResumePostRetry) {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
+        detail::register_future_wait(
+            MoveFunction<bool()>([state = std::move(state)]() {         // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
+              if (!state->abandoned.load(std::memory_order_acquire)) {  // LCOV_EXCL_BR_LINE GCOVR_EXCL_BR_LINE
+                state->cancel_and_resume();                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+              }
+
+              return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            }));
+
         return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
@@ -1687,6 +1693,10 @@ inline void FutureAwaiter<TypeT>::await_suspend(std::coroutine_handle<> handle) 
 
 template <typename TypeT>
 inline TypeT FutureAwaiter<TypeT>::await_resume() {
+  if VUNLIKELY (!state_) {
+    throw Exception::InvalidArgument{"await_future: the awaiter has been moved from"};
+  }
+
   state_->abandoned.store(true, std::memory_order_release);
   state_->clear_handle();
 
@@ -1740,9 +1750,32 @@ inline Task<void> exec(MessageLoop& loop, Schedule::Config config, CallbackT cal
     auto promise_ptr = MemoryResource::make_shared<std::promise<void>>();
     fut = promise_ptr->get_future();
 
-    auto status = loop.exec_task(config, [cb = std::move(callback), promise_ptr]() mutable {
+    auto exec_config = config;
+    exec_config.execution_timeout_ms = 0;
+
+    auto status = loop.exec_task(exec_config, [cb = std::move(callback), promise_ptr,
+                                               execution_timeout_ms = config.execution_timeout_ms]() mutable {
       try {
+        std::chrono::steady_clock::time_point exec_start;
+
+        if (execution_timeout_ms > 0) {
+          exec_start = std::chrono::steady_clock::now();
+        }
+
         cb();
+
+        if (execution_timeout_ms > 0) {
+          const auto exec_ms =
+              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - exec_start)
+                  .count();
+
+          if (exec_ms > 0 && static_cast<uint64_t>(exec_ms) > execution_timeout_ms) {
+            promise_ptr->set_exception(
+                std::make_exception_ptr(std::runtime_error("Coroutine::exec: execution timeout")));
+            return;
+          }
+        }
+
         promise_ptr->set_value();
       } catch (...) {
         promise_ptr->set_exception(std::current_exception());
@@ -1822,6 +1855,7 @@ template <typename TypeT>
 inline Task<void> when_all_runner(Task<TypeT> task, size_t i, WhenAllGuard<TypeT> guard) {
   try {
     auto value = co_await std::move(task);
+
     if constexpr (std::is_same_v<TypeT, bool>) {
       std::lock_guard lock(guard.state->exc_mtx);
       guard.state->results[i] = value;

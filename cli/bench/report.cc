@@ -74,35 +74,53 @@ enum class TerminalSortMode : uint8_t {
 
 constexpr const char* kEllipsis = "\xE2\x80\xA6";
 
+inline std::string sanitize_terminal_inline(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+
+  for (char ch : text) {
+    const auto uch = static_cast<unsigned char>(ch);
+
+    if (ch == '\t' || ch == '\r' || ch == '\n') {
+      out.push_back(' ');
+    } else if (uch >= 0x20 && uch != 0x7F) {
+      out.push_back(ch);
+    }
+  }
+
+  return out;
+}
+
 inline std::pair<std::string, int> truncate_to_width(std::string_view text, int max_width, bool with_ellipsis) {
   if (max_width <= 0) {
     return {std::string(), 0};
   }
 
-  const int full_width = display_width(text);
+  const std::string clean = sanitize_terminal_inline(text);
+  const int full_width = display_width(clean);
 
   if (full_width <= max_width) {
-    return {std::string(text), full_width};
+    return {clean, full_width};
   }
 
   const bool room_for_ellipsis = with_ellipsis && max_width >= 2;
   const int budget = room_for_ellipsis ? max_width - 1 : max_width;
 
   std::string result;
-  result.reserve(text.size());
+  result.reserve(clean.size());
   int width = 0;
 
-  for (size_t index = 0; index < text.size();) {
+  for (size_t index = 0; index < clean.size();) {
     uint32_t cp = 0;
     size_t bytes = 0;
-    decode_utf8(text, index, cp, bytes);
+    decode_utf8(clean, index, cp, bytes);
     const int cw = codepoint_width(cp);
 
     if (width + cw > budget) {
       break;
     }
 
-    result.append(text.data() + index, bytes);
+    result.append(clean.data() + index, bytes);
     width += cw;
     index += bytes;
   }
@@ -190,7 +208,8 @@ void append_wrapped_detail(std::vector<std::string>& lines, std::string_view lab
   const int prefix_width = display_width(prefix);
   const std::string indent(static_cast<size_t>(prefix_width), ' ');
   const int content_width = std::max(width - prefix_width, 1);
-  std::string_view remaining(value);
+  const std::string sanitized_value = sanitize_terminal_inline(value);
+  std::string_view remaining(sanitized_value);
   bool first_line = true;
 
   if (remaining.empty()) {
@@ -276,9 +295,11 @@ std::vector<std::string> build_terminal_detail_lines(const AggregatedCase& item,
                             " % | rss " + format_memory_cell(item.memory_usage) + " MB",
                         width);
   append_wrapped_detail(lines, " url : ", item.scenario.url, width);
+
   if (item.transport == "shm2" && item.wire_size != 0) {
     append_wrapped_detail(lines, " slice: ", format_size_label(item.wire_size), width);
   }
+
   append_wrapped_detail(
       lines,
       " node: ", item.scenario.properties.empty() ? std::string("-") : format_property_list(item.scenario.properties),
@@ -493,9 +514,7 @@ std::vector<const AggregatedCase*> build_terminal_view(const std::vector<Aggrega
                   default:
                     break;
                 }
-              }
-
-              if (sort_mode != TerminalSortMode::kDefault) {
+              } else if (sort_mode != TerminalSortMode::kDefault) {
                 switch (sort_mode) {
                   case TerminalSortMode::kRecvMbDesc:
                     if (lhs->recv_mb_per_sec.average() != rhs->recv_mb_per_sec.average()) {
@@ -504,8 +523,12 @@ std::vector<const AggregatedCase*> build_terminal_view(const std::vector<Aggrega
 
                     break;
                   case TerminalSortMode::kP95Asc:
-                    if (lhs->p95_latency_us.count == 0 || rhs->p95_latency_us.count == 0) {
+                    if ((lhs->p95_latency_us.count == 0) != (rhs->p95_latency_us.count == 0)) {
                       return lhs->p95_latency_us.count > rhs->p95_latency_us.count;
+                    }
+
+                    if (lhs->p95_latency_us.count == 0) {
+                      break;
                     }
 
                     if (lhs->p95_latency_us.average() != rhs->p95_latency_us.average()) {
@@ -697,8 +720,6 @@ constexpr const char* kStatusIconWarn = "\xE2\x97\x90 ";
 constexpr const char* kStatusIconFail = "\xE2\x97\x8B ";
 constexpr const char* kStatusIconSelected = "\xE2\x96\xB6 ";
 
-constexpr size_t kStatusIconBytes = 4;
-
 inline const char* pick_status_icon(const AggregatedCase& item) {
   if (item.all_success() && !has_delivery_loss(item)) {
     return kStatusIconPass;
@@ -729,7 +750,7 @@ std::string build_terminal_header(const TerminalLayout& layout) {
   return line;
 }
 
-std::string build_terminal_row(const TerminalLayout& layout, const AggregatedCase& item) {
+std::string build_terminal_row(const TerminalLayout& layout, const AggregatedCase& item, bool selected = false) {
   std::string line = " ";
   bool first = true;
 
@@ -737,7 +758,7 @@ std::string build_terminal_row(const TerminalLayout& layout, const AggregatedCas
     if (first) {
       const int inner_width = std::max(column.width - 2, 0);
       std::string inner = fit_text(column.value(item), inner_width);
-      line += pick_status_icon(item);
+      line += selected ? kStatusIconSelected : pick_status_icon(item);
       line += std::move(inner);
       first = false;
     } else {
@@ -787,16 +808,6 @@ inline std::string make_horizontal_rule(int line_width) {
   }
 
   return out;
-}
-
-inline void overwrite_with_selection_chevron(std::string& row) {
-  if (row.size() >= 1 + kStatusIconBytes) {
-    const std::string chevron(kStatusIconSelected);
-
-    if (chevron.size() == kStatusIconBytes) {
-      std::copy(chevron.begin(), chevron.end(), row.begin() + 1);
-    }
-  }
 }
 
 inline bool case_matches_search(const AggregatedCase& item, const std::string& needle_lc) {
@@ -1027,10 +1038,10 @@ void draw_terminal_page(const std::vector<AggregatedCase>& items, const std::vec
 
   for (size_t index = start_index; index < end_index; ++index) {
     const auto& item = *view.at(index);
-    auto row = fit_text_no_pad(build_terminal_row(layout, item), line_width);
+    const bool is_selected = index == selected;
+    auto row = fit_text_no_pad(build_terminal_row(layout, item, is_selected), line_width);
 
-    if (index == selected) {
-      overwrite_with_selection_chevron(row);
+    if (is_selected) {
       output << kAnsiClearLine << kStyleSelectedRow << row << kAnsiReset << "\n";
     } else if (item.all_success() && !has_delivery_loss(item)) {
       output << kAnsiClearLine << kStylePassText << row << kAnsiReset << "\n";
@@ -1223,7 +1234,7 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
 
   if (!options.interactive || terminal_size.first <= 0 || terminal_size.second <= 0) {
     const int line_width = terminal_size.first > 0 ? terminal_size.first : 160;
-    const bool colorize = terminal_size.first > 0 && terminal_size.second > 0;
+    const bool colorize = VLINK_TERM_OUT.is_tty() && terminal_size.first > 0 && terminal_size.second > 0;
     const size_t planned_cases = result.planned_case_count == 0 ? items.size() : result.planned_case_count;
     const size_t passed_cases = std::count_if(items.begin(), items.end(), [](const AggregatedCase& item) {
       return item.all_success() && !has_delivery_loss(item);
@@ -1447,7 +1458,50 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
     const int line_width = std::max(terminal_size.first, 1);
 
     if (search_mode) {
-      std::string prompt = " /search: " + search_buffer + "_  (enter to apply, esc to cancel)";
+      const std::string prefix = " /search: ";
+      const std::string suffix = "_  (enter to apply, esc to cancel)";
+      const int prefix_w = display_width(prefix);
+      const int suffix_w = display_width(suffix);
+      std::string prompt;
+
+      if (prefix_w + display_width(search_buffer) + suffix_w <= line_width) {
+        prompt = prefix + search_buffer + suffix;
+      } else {
+        const std::string short_suffix = "_";
+        const int query_budget = std::max(1, line_width - prefix_w - display_width(short_suffix));
+        std::string visible_query = search_buffer;
+
+        if (display_width(visible_query) > query_budget) {
+          const int tail_budget = std::max(0, query_budget - 1);
+          size_t start_idx = visible_query.size();
+          int used_w = 0;
+          std::vector<std::pair<size_t, int>> cps;
+
+          for (size_t idx = 0; idx < visible_query.size();) {
+            uint32_t cp = 0;
+            size_t bytes = 0;
+            decode_utf8(visible_query, idx, cp, bytes);
+            cps.emplace_back(idx, codepoint_width(cp));
+            idx += bytes;
+          }
+
+          for (size_t pos = cps.size(); pos > 0; --pos) {
+            const auto& entry = cps[pos - 1];
+
+            if (used_w + entry.second > tail_budget) {
+              break;
+            }
+
+            used_w += entry.second;
+            start_idx = entry.first;
+          }
+
+          visible_query = std::string(kEllipsis) + visible_query.substr(start_idx);
+        }
+
+        prompt = prefix + visible_query + short_suffix;
+      }
+
       std::ostringstream overlay;
       overlay << "\033[" << std::max(terminal_size.second, 1) << ";1H" << kAnsiClearLine << kStyleColumnHeader
               << fit_text_no_pad(prompt, line_width) << kAnsiReset;
@@ -1501,7 +1555,7 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
       return;
     }
 
-    terminal_loop.post_task([&, key]() {
+    terminal_loop.post_task([&, key = key]() {
       if VUNLIKELY (has_quit.load(std::memory_order_relaxed) || Bench::stop_requested()) {
         quit_function();
         return;
@@ -1538,6 +1592,23 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
           return;
         }
 
+        if (key == "backspace") {
+          if (!search_buffer.empty()) {
+            while (!search_buffer.empty() && (static_cast<unsigned char>(search_buffer.back()) & 0xC0) == 0x80) {
+              search_buffer.pop_back();
+            }
+
+            if (!search_buffer.empty()) {
+              search_buffer.pop_back();
+            }
+
+            redraw = true;
+            print_function();
+          }
+
+          return;
+        }
+
         if (key.size() == 1) {
           const auto ch = static_cast<unsigned char>(key[0]);
 
@@ -1547,6 +1618,11 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
             print_function();
             return;
           }
+        } else if (!key.empty() && static_cast<unsigned char>(key[0]) >= 0x80) {
+          search_buffer.append(key);
+          redraw = true;
+          print_function();
+          return;
         }
 
         return;
@@ -1747,7 +1823,8 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
                    << ',' << quote_csv(format_property_list(item->scenario.properties)) << ','
                    << item->scenario.payload_size << ',' << item->scenario.rate_hz << ','
                    << format_metric_cell(item->recv_mb_per_sec) << ',' << format_metric_cell(item->p95_latency_us)
-                   << ',' << format_loss_ratio_cell(*item) << ',' << quote_csv(make_case_status_text(*item)) << '\n';
+                   << ',' << format_avg_loss_ratio_cell(*item) << ',' << quote_csv(make_case_status_text(*item))
+                   << '\n';
           }
 
           std::string write_error;
@@ -1769,26 +1846,24 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
       }
 
       if (state_changed) {
-        if (footer_flash_ttl == 0) {
-          if (key == "s") {
-            footer_flash_message =
-                std::string("sort: ") +
-                terminal_sort_mode_to_string(sort_mode, suite_filter == static_cast<int>(Bench::kSerializationSuite));
-            footer_flash_ttl = 2;
-          } else if (key == "u") {
-            footer_flash_message = std::string("filter: suite=") + terminal_suite_filter_to_string(suite_filter);
-            footer_flash_ttl = 2;
-          } else if (key == "m") {
-            footer_flash_message = std::string("filter: mode=") + terminal_mode_filter_to_string(mode_filter);
-            footer_flash_ttl = 2;
-          } else if (key == "t") {
-            footer_flash_message =
-                std::string("filter: transport=") + (transport_filter.empty() ? std::string("all") : transport_filter);
-            footer_flash_ttl = 2;
-          } else if (key == "f") {
-            footer_flash_message = std::string("unstable-only: ") + (failures_only ? "on" : "off");
-            footer_flash_ttl = 2;
-          }
+        if (key == "s") {
+          footer_flash_message =
+              std::string("sort: ") +
+              terminal_sort_mode_to_string(sort_mode, suite_filter == static_cast<int>(Bench::kSerializationSuite));
+          footer_flash_ttl = 2;
+        } else if (key == "u") {
+          footer_flash_message = std::string("filter: suite=") + terminal_suite_filter_to_string(suite_filter);
+          footer_flash_ttl = 2;
+        } else if (key == "m") {
+          footer_flash_message = std::string("filter: mode=") + terminal_mode_filter_to_string(mode_filter);
+          footer_flash_ttl = 2;
+        } else if (key == "t") {
+          footer_flash_message =
+              std::string("filter: transport=") + (transport_filter.empty() ? std::string("all") : transport_filter);
+          footer_flash_ttl = 2;
+        } else if (key == "f") {
+          footer_flash_message = std::string("unstable-only: ") + (failures_only ? "on" : "off");
+          footer_flash_ttl = 2;
         }
 
         redraw = true;

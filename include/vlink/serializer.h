@@ -126,6 +126,7 @@
 
 #include <cstddef>
 #include <string>
+#include <type_traits>
 
 #include "./base/bytes.h"
 #include "./impl/types.h"
@@ -199,6 +200,18 @@ enum Type : uint8_t {
  */
 template <typename T>
 [[nodiscard]] static constexpr Type get_type_of() noexcept;
+
+/**
+ * @brief Reports whether the receiver can reuse storage for this message type.
+ *
+ * @details A custom decoder can opt in with a public static constexpr bool
+ * @c kEnableReceiveReuse when every successful decode replaces the entire value.
+ *
+ * @tparam T  Concrete C++ message type.
+ * @return    True when a subscriber can reuse the decode target for this value type.
+ */
+template <typename T>
+[[nodiscard]] static constexpr bool is_reuse_supported() noexcept;
 
 /**
  * @brief Returns the coarse schema family for @c T with an explicit codec tag.
@@ -352,7 +365,8 @@ static bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
  * storage. Use @c std::string for deserialisation.  When @c TypeT is
  * @c kSomeipType, source storage must not overlap any storage reachable from
  * @p des.  Exceptions raised by Dynamic or Custom decoding operators retain
- * the operator's own exception contract.
+ * the operator's own exception contract.  POD pointer decoding requires source
+ * storage aligned for the pointed-to type.
  *
  * @tparam TypeT       Codec kind.
  * @tparam T           C++ message type.
@@ -379,6 +393,26 @@ static bool deserialize(const Bytes& src, T& des, TransportType transport = Tran
  */
 template <typename T>
 static bool deserialize(const Bytes& src, T& des);
+
+/**
+ * @brief Deserialises @p src into a value that the receiver will retain.
+ *
+ * @details
+ * A class that declares @c VLINK_ZEROCOPY_TYPE with borrowing enabled is decoded
+ * into a value-initialised temporary.  An owned value can be transferred with @c move_copy(T&).
+ * Otherwise @c deep_copy(const T&) copies the full value.
+ * Each derived class retaining borrowed data must declare the macro for its own type.
+ * Unmarked types follow the ownership and lifetime rules of @c deserialize().
+ *
+ * @tparam TypeT     Codec kind.
+ * @tparam T         C++ message type.
+ * @param src        Source @c Bytes buffer.
+ * @param des        Destination value.  A shared pointer must already contain an object.
+ * @param transport  Active transport back-end.
+ * @return           @c true on success, @c false if decoding or copying the payload fails.
+ */
+template <Type TypeT, typename T>
+static bool deserialize_owned(const Bytes& src, T& des, TransportType transport = TransportType::kUnknown);
 
 /**
  * @brief Converts between two types where at least one side is @c Bytes.

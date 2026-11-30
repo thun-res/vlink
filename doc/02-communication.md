@@ -55,14 +55,14 @@ VLink 的全部通信能力由三种模型、六个原语承载：事件模型�
 vlink::Publisher<MyMsg> pub("dds://vehicle/speed");
 ```
 
-**Conf 配置对象构造**　需指定 domain、history depth、QoS profile 等后端参数时，先构造对应的 `Conf` 再传入。
+**传输对象构造**　需指定 domain、history depth、QoS profile 等参数时，可传入具体后端对象。
 
 ```cpp
-vlink::DdsConf conf("vehicle/speed", /*domain=*/0, /*depth=*/0, /*qos=*/"sensor");
-vlink::Publisher<MyMsg> pub(conf);
+vlink::DdsTransport transport("vehicle/speed", /*domain=*/0, /*depth=*/0, /*qos=*/"sensor");
+vlink::Publisher<MyMsg> pub(transport);
 ```
 
-`DdsConf` 另提供 `DdsConf(topic, domain, const PropertiesMap& qos_ext)` 重载，用于在运行期组装 per-entity QoS 属性映射，而非引用已注册的命名 profile；该重载与命名 `qos` 字段互斥（二者同时非空时 `is_valid()` 返回 `false`）。
+`DdsTransport` 另提供 `DdsTransport(topic, domain, const PropertiesMap& qos_ext)` 重载，用于在运行期组装 per-entity QoS 属性映射，而非引用已注册的命名 profile；该重载与命名 `qos` 字段互斥（二者同时非空时 `is_valid()` 返回 `false`）。
 
 **延迟初始化构造**　传入 `InitType::kWithoutInit`，节点构造后不立即初始化，留出施加"仅在 `init()` 之前生效"配置的窗口，配置完成后手动调用 `init()`（见 2.2.4）。
 
@@ -136,7 +136,7 @@ pub->init();
 
 | 方法 | 语义 |
 | --- | --- |
-| `const std::string& get_url() const` | 返回构造时的 URL；以 Conf 构造时为空 |
+| `const std::string& get_url() const` | 返回构造时的 URL；以传输对象构造时为空 |
 | `TransportType get_transport_type() const` | 返回所用后端，如 `kDds` / `kShm` |
 | `void set_property(const std::string& key, const std::string& value)` | 设置后端调优属性 |
 | `std::string get_property(const std::string& key) const` | 读取属性当前值 |
@@ -194,7 +194,7 @@ loop.run();
 | Client 异步响应回调（DDS 系列以外的后端） | 后端 delivery context | Client 自己绑定的 MessageLoop 线程 |
 | `Publisher::publish()` / `Client::invoke()` | 调用者线程 | 调用者线程 |
 
-边界条件：仅在后端支持 attach 时，`attach()` 须在 `listen()` 之前调用——`listen()` 一旦激活回调分发，节点需先绑定 loop 才能确定回调投递到哪个线程。从与 loop 不同的线程调用 `detach()` 时，会先解除绑定，再等待原 loop 空闲；已在该 loop 执行的回调返回前，`detach()` 不会返回。调用方必须检查 attach 的布尔返回值；`MessageLoop` 完整接口见 [基础库](08-base-library.md)。
+边界条件：仅在后端支持 attach 时，`attach()` 须在 `listen()` 之前调用——`listen()` 一旦激活回调分发，节点需先绑定 loop 才能确定回调投递到哪个线程。从与 loop 不同的线程调用 `detach()` 时，会先解除绑定，再等待原 loop 空闲；已在该 loop 执行的回调返回前，`detach()` 不会返回。在 loop 自身线程调用 `detach()` 会跳过等待。`MultiLoop` 可在多个工作线程并发执行回调；从中解绑后，节点须存活至已投递任务结束。调用方必须检查 attach 的布尔返回值；`MessageLoop` 完整接口见 [基础库](08-base-library.md)。
 
 DDS 系列以外的后端，其同步 RPC ACK 直接完成等待，不排入 Client 的回调 loop。DDS 系列仍在绑定 loop 中接收响应，不应在该 loop 内阻塞等待自身完成的请求。连接检测回调的执行线程随后端而异。
 
@@ -208,7 +208,7 @@ DDS 系列以外的后端，其同步 RPC ACK 直接完成等待，不排入 Cli
 | `bool suspend()` | 临时暂停消息传递；行为依后端而定 |
 | `bool resume()` | 恢复消息传递 |
 | `bool is_suspend() const` | 查询是否处于暂停态 |
-| `double get_cpu_usage() const` | 收发操作的 CPU 占用百分比 `[0.0, 100.0]` |
+| `double get_cpu_usage() const` | 收发操作的 CPU 占用百分比，未启用时为 `-1.0` |
 
 **`interrupt()`**　打断阻塞等待，使各原语的 `wait_for_*`（如 `Publisher::wait_for_subscribers()`、`Client::wait_for_connected()`、`Getter::wait_for_value()`）立即返回 `false`。`deinit()` 在释放前会自动调用它，因此析构不会因等待而死锁。
 
@@ -227,7 +227,7 @@ t.join();
 **`suspend()` / `resume()`**　暂停语义依传输后端而定；后端不支持时打印警告并返回 `false`。
 SHM、SHM2 与 Zenoh 的共享订阅分别按节点暂停，不影响共用底层订阅的其他节点。
 
-**`get_cpu_usage()`**　返回节点在收发操作中消耗的 CPU 占比，需以环境变量 `VLINK_PROFILER_ENABLE` 启用 profiler；未启用时返回 `-1.0`。详见 [集成](13-integration.md)。
+**`get_cpu_usage()`**　设置 `VLINK_PROFILER_ENABLE=1` 后可查询节点收发操作的 CPU 占比，关闭服务发现的节点也支持查询。关闭采样或编译时定义 `VLINK_DISABLE_PROFILER` 时返回 `-1.0`。详见 [集成](13-integration.md)。
 
 ### 2.2.8 ⚡ 零拷贝借贷
 
@@ -278,7 +278,7 @@ auto sub = vlink::Subscriber<MyMsg>::create_shared("dds://topic");
 - **传输层 TLS**　`set_ssl_options(const SslOptions&)`，须在 `init()` 之前调用；后端编译能力满足时适用于 `mqtt://` / `dds://` / `ddsc://` / `ddsr://` / `zenoh://`。详见 [安全加密](07-security.md)。
 - **状态查询**　`get_status()` / `register_status_handler()` 查询连接状态变化，仅 DDS 系列后端有效。详见 [可观测性](12-observability.md)。
 - **消息录制**　`set_record_path(path)` 为单个节点开启录包。详见 [录制与回放](09-recording.md)。
-- **安全退出**　`set_safety_quit(true)` 在退出时拒绝新的数据与 RPC 回调，并等待已进入的同类回调结束后再释放后端资源；引入锁开销，热路径慎用。
+- **安全退出**　`set_safety_quit(true)` 在退出时拒绝新的数据与 RPC 回调，并等待已进入的同类回调结束后再释放后端资源。仅在没有回调分发时切换该选项；开启后须在节点自身回调之外调用 `deinit()`。
 
 ---
 
@@ -364,6 +364,7 @@ sub.listen([](const MyMsg& msg) { handle(msg); });
 | 方法 | 语义 |
 | --- | --- |
 | `bool listen(callback)` | 注册 `void(const MsgT&)` 回调，每条消息触发一次 |
+| `void set_reuse_enabled(bool enable)` | 在 `listen()` 前设置支持类型的接收复用，默认开启 |
 | `void set_latency_and_lost_enabled(bool)` | 开启 / 关闭端到端延迟与丢样统计（默认关闭） |
 | `bool is_latency_and_lost_enabled() const` | 查询延迟与丢样统计是否已开启 |
 | `int64_t get_latency() const` | 最近一条消息的端到端延迟（纳秒）；未开启时返回 0 |
@@ -371,7 +372,7 @@ sub.listen([](const MyMsg& msg) { handle(msg); });
 
 两项约束必须遵守：
 
-- 回调参数引用仅在回调体内有效：值类型使用每次投递独立的局部临时对象，指针视图类型和 `Bytes` 可能引用外部 arena 或会在回调返回后自动归还的 transport buffer。带出回调前须复制到明确拥有的存储；复制 `Bytes` 会生成独立存储，`shared_ptr<IntraDataType>` 则可通过复制 shared_ptr 延长对象生命周期。
+- 回调参数引用仅在回调体内有效：支持的消息值默认使用[线程内复用](03-serialization.md#-32-类型族编码与选型)，指针视图类型和 `Bytes` 可能引用外部 arena 或会在回调返回后自动归还的 transport buffer。带出回调前须复制到明确拥有的存储；复制 `Bytes` 会生成独立存储，`shared_ptr<IntraDataType>` 则可通过复制 shared_ptr 延长对象生命周期。
 - `listen()` 仅可调用一次，重复调用为致命错误。
 
 回调默认由后端 delivery context 执行。后端支持时可先 `attach(MessageLoop*)` 并入自有线程串行处理，限制见 2.2.6。性能分析时可开启统计：
@@ -415,7 +416,7 @@ vlink::Publisher<MyMsg> pub("dds://lidar/points?qos=sensor");
 | `kField` | 最新值状态同步 |
 | `kCommand` | 控制指令 |
 
-自定义 QoS 经 `DdsConf::register_qos("name", qos)` 注册后在 URL 中引用；若需在运行期直接组装 per-entity QoS 而不注册命名 profile，可改用 `DdsConf(topic, domain, qos_ext)` 重载传入属性映射（见 2.2.2）。QoS 主要对 DDS 系列与 `zenoh://` 生效，其他后端忽略不支持的字段。字段含义、完整 profile 列表与兼容规则见 [QoS 配置](05-qos.md)。
+自定义 QoS 经 `DdsTransport::register_qos("name", qos)` 注册后在 URL 中引用；若需在运行期直接组装 per-entity QoS 而不注册命名 profile，可改用 `DdsTransport(topic, domain, qos_ext)` 重载传入属性映射（见 2.2.2）。QoS 主要对 DDS 系列与 `zenoh://` 生效，其他后端忽略不支持的字段。字段含义、完整 profile 列表与兼容规则见 [QoS 配置](05-qos.md)。
 
 ### 2.3.7 🧪 POD 与 Bytes 收发
 
@@ -578,7 +579,8 @@ if (client.invoke(req, resp, std::chrono::seconds(3))) {
 同步 optional：
 
 ```cpp
-if (auto r = client.invoke(req, std::chrono::seconds(3))) {
+auto r = client.invoke(req, std::chrono::seconds(3));
+if (r) {
   use(*r);
 }
 ```
@@ -692,7 +694,7 @@ client.detect_connected([](bool connected) {
 | 响应反序列化失败 | 返回字节流无法解析为 `RespT` |
 | 服务端断开 | 请求发出后服务端下线 |
 
-`async_invoke()` 不返回失败标志。序列化、立即发送或反序列化失败时，`get()` 抛出 `vlink::Exception::RuntimeError`。Client 析构时，未完成的 future 以 `std::future_errc::broken_promise` 就绪，`get()` 抛出 `std::future_error`。`wait_for()` 只限制调用方等待，不取消后端请求。
+`async_invoke()` 通过 future 交付应答或错误。请求序列化、发送、应答解密或反序列化返回失败时，`get()` 抛出 `vlink::Exception::RuntimeError`。已收到的应答优先于随后报告的发送失败。请求编码器抛出的异常直接从 `async_invoke()` 传播。响应类型在构造或解码时抛出的异常由 `get()` 原样传播。Client 显式调用 `deinit()` 或析构时，仍在等待应答的 future 以 `std::future_errc::broken_promise` 就绪，`get()` 抛出 `std::future_error`。`wait_for()` 只限制调用方等待，不取消后端请求。
 
 ```cpp
 auto fut = client.async_invoke(req);
@@ -734,7 +736,7 @@ server.listen([&](const Req& req, Resp& resp) {
 
 ## 🗄️ 2.5 字段模型（Setter / Getter）
 
-字段模型用于在节点之间同步"当前状态值"。它只维护单一最新值而不保留历史队列：写端 `Setter<T>` 每次写入覆盖并广播当前值，读端 `Getter<T>` 读到的始终是最近一次写入的内容。其语义对应配置参数、传感器读数、运行状态等"只关心当前值、不关心历史序列"的需求。
+字段模型用于在节点之间同步"当前状态值"。它只维护单一最新值而不保留历史队列：写端 `Setter<T>` 每次写入覆盖并广播当前值，读端 `Getter<T>` 返回本地最近一次成功更新的值。其语义对应配置参数、传感器读数、运行状态等"只关心当前值、不关心历史序列"的需求。
 
 ### 2.5.1 🗺️ 状态语义与模型
 
@@ -757,7 +759,8 @@ int main() {
 
   vlink::Getter<float> getter("shm://vehicle/speed");
 
-  if (auto v = getter.get()) {
+  auto v = getter.get();
+  if (v) {
     VLOG_I("speed: ", *v);
   }
 
@@ -769,7 +772,7 @@ int main() {
 
 ### 2.5.3 ✍️ Setter 核心 API
 
-写端构造时绑定 URL，随后反复调用 `set()` 刷新当前值。
+写端构造时绑定 URL，随后反复调用 `set()` 刷新当前值。同一 Setter 上的写入若有重叠，缓存更新顺序与广播顺序可能不同。需要确定写入顺序时，由调用方依次调用 `set()`。
 
 | 方法 | 语义 |
 | --- | --- |
@@ -783,13 +786,13 @@ max_speed.set(120);
 max_speed.set(100);  // 当前值被覆盖为 100，后续读取得到 100
 ```
 
-亦可用传输配置对象（继承自 `Conf`，如 `ShmConf`）构造，用于需要细调后端参数的场景：
+亦可用传输配置对象（继承自 `Transport`，如 `ShmTransport`）构造，用于需要细调后端参数的场景：
 
 ```cpp
-vlink::ShmConf::init_runtime("my_app");
+vlink::ShmTransport::init_runtime("my_app");
 
-vlink::ShmConf conf("vehicle/gear", "", 0, 0, 1);
-vlink::Setter<int> setter(conf);
+vlink::ShmTransport transport("vehicle/gear", "", 0, 0, 1);
+vlink::Setter<int> setter(transport);
 setter.set(2);
 ```
 
@@ -800,9 +803,9 @@ setter.set(2);
 | 方法 | 语义 |
 | --- | --- |
 | `Getter<T>(url)` / `create_unique` / `create_shared` | 构造 / 工厂 |
-| `std::optional<T> get()` | 读取缓存当前值；首次写入前返回 `nullopt` |
+| `std::optional<T> get()` | 读取缓存当前值；首次写入前返回 `nullopt`。内置 CPU 零拷贝消息的缓存独立持有载荷 |
 | `bool wait_for_value(timeout)` | 阻塞至收到值、超时或被 `interrupt()` 打断；返回 `true` 表示有值可读 |
-| `bool listen(cb)` | 注册 `void(const T&)` 回调，每次更新触发；仅可调用一次 |
+| `bool listen(cb)` | 注册 `void(const T&)` 回调，每次更新触发；每个初始化周期可注册一次，`deinit()` 清除回调 |
 | `void set_change_reporting(bool)` | 启用后，序列化字节与上次完全相同的新值在缓存与回调前即被丢弃（不更新缓存、不触发回调） |
 | `bool get_change_reporting() const` | 查询变化过滤是否已开启 |
 
@@ -814,12 +817,13 @@ setter.set(2);
 
 **轮询**　`get()` 返回缓存当前值的副本，可在任意线程安全调用。
 
-内置零拷贝对象、POD 裸指针和 FlatBuffers 裸视图反序列化后仍借用接收缓冲，`get()` 返回的副本不会使借用型载荷拥有存储。需要长期保留结果时，使用 `Bytes`、POD 值或 FlatBuffers NativeTable；零拷贝数据应在回调内显式复制后保存，借用规则见 [零拷贝通信](06-zerocopy.md)。
+内置 CPU 零拷贝消息的缓存拥有载荷，`get()` 返回的值可在接收缓冲释放后使用。`FastBuffer` 的共享资源由插件管理。POD 裸指针和 FlatBuffers 裸视图只在接收回调期间有效；需要轮询或长期保存时，请用 POD 值、FlatBuffers NativeTable 或 `Bytes`。详见 [零拷贝通信](06-zerocopy.md)。
 
 ```cpp
 vlink::Getter<int> getter("shm://config/max_speed");
 
-if (auto v = getter.get()) {
+auto v = getter.get();
+if (v) {
   use_max_speed(*v);
 }
 ```
@@ -838,7 +842,7 @@ if (getter.wait_for_value(std::chrono::seconds(5))) {
 
 **回调与变化过滤**　仅在值更新时执行逻辑时，回调比轮询更省。配合 `set_change_reporting(true)`，序列化字节与上次相同的样本在入口即被丢弃（既不更新缓存也不触发回调），进一步降低 CPU 占用。
 
-切换变化过滤开关会使旧的去重依据失效；重新启用后，首个成功解码的值正常投递。Getter 仍先调用用户回调，再提交本地值缓存。
+切换变化过滤开关会使旧的去重依据失效。Getter 在回调返回且新值构造成功后提交缓存。回调重入或并发时，缓存按成功提交的顺序更新。启用过滤时，在回调内立即重发相同帧会被去重。同步直连调用端捕获异常后，失败的投递不影响已提交的值，可重发该帧。由传输线程执行的回调须自行处理异常。
 
 ```cpp
 vlink::Getter<int> getter("dds://config/max_retry");
@@ -858,7 +862,8 @@ getter.listen([](const int& v) {
 ```cpp
 vlink::Getter<int> getter("shm://my_field");
 
-if (auto v = getter.get()) {
+auto v = getter.get();
+if (v) {
   use(*v);
 }
 

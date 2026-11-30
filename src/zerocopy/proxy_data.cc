@@ -79,22 +79,18 @@ bool ProxyData::operator<<(const Bytes& bytes) noexcept {
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
   // static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
 
-  if VUNLIKELY (bytes.empty()) {
-    return false;
-  }
-
   if VUNLIKELY (!check_valid(bytes)) {
     return false;
   }
 
-  uint32_t wire_version = 0;
-  std::memcpy(&wire_version, bytes.data() + kMagicNumberBeginSize, kVersionSize);
-
-  if VUNLIKELY (version_major(wire_version) != version_major(kWireVersion)) {
-    return false;
-  }
-
   if (is_owner_ && data_ && size_ != 0) {
+    const auto current = reinterpret_cast<uintptr_t>(data_);
+    const auto source = reinterpret_cast<uintptr_t>(bytes.data());
+
+    if VUNLIKELY (source >= current && source - current < size_) {
+      return false;
+    }
+
     Bytes::bytes_free(data_, size_);
   }
 
@@ -122,7 +118,7 @@ bool ProxyData::operator<<(const Bytes& bytes) noexcept {
     return false;
   }
 
-  if VUNLIKELY (static_cast<uint64_t>(data_pos_) + data_size_ != url_pos_) {
+  if VUNLIKELY (data_pos_ != 0 || static_cast<uint64_t>(data_pos_) + data_size_ != url_pos_) {
     clear();
     return false;
   }
@@ -149,13 +145,33 @@ bool ProxyData::operator>>(Bytes& bytes) const noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
   static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kPayloadOffset = kMagicNumberBeginSize + kVersionSize + sizeof(ProxyData);
 
-  if (bytes.empty() || bytes.size() != get_serialized_size()) {
-    bytes = Bytes::create(get_serialized_size());
+  const size_t serialized_size = get_serialized_size();
+
+  if (bytes.size() != serialized_size) {
+    if VUNLIKELY (bytes.is_loaned()) {
+      return false;
+    }
+
+    if (bytes.is_owner() && data_ && size_ != 0) {
+      const auto current = reinterpret_cast<uintptr_t>(bytes.real_data());
+      const auto source = reinterpret_cast<uintptr_t>(data_);
+
+      if VUNLIKELY (source >= current && source - current < bytes.capacity() + bytes.offset()) {
+        return false;
+      }
+    }
+
+    bytes = Bytes::create(serialized_size);
 
     if VUNLIKELY (bytes.empty()) {
       return false;
     }
+  }
+
+  if (data_ && size_ != 0 && data_ != bytes.data() + kPayloadOffset) {
+    std::memmove(bytes.data() + kPayloadOffset, data_, size_);
   }
 
   std::memcpy(bytes.data(), &kMagicNumberBegin, kMagicNumberBeginSize);
@@ -169,12 +185,7 @@ bool ProxyData::operator>>(Bytes& bytes) const noexcept {
   const size_t data_pointer_size = sizeof(data_);
   std::memset(bytes.data() + kMagicNumberBeginSize + kVersionSize + data_offset, 0, data_pointer_size);
 
-  if VLIKELY (data_ != nullptr && size_ != 0) {
-    std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(ProxyData), data_, size_);
-  }
-
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(ProxyData) + size_, &kMagicNumberEnd,
-              kMagicNumberEndSize);
+  std::memcpy(bytes.data() + kPayloadOffset + size_, &kMagicNumberEnd, kMagicNumberEndSize);
 
   return true;
 }
@@ -273,7 +284,7 @@ size_t ProxyData::get_serialized_size() const noexcept {
 }
 
 bool ProxyData::is_valid() const noexcept {
-  if VUNLIKELY (static_cast<uint64_t>(data_pos_) + data_size_ != url_pos_) {
+  if VUNLIKELY (data_pos_ != 0 || static_cast<uint64_t>(data_pos_) + data_size_ != url_pos_) {
     return false;
   }
 
@@ -387,6 +398,8 @@ bool ProxyData::deep_copy(const ProxyData& target) noexcept {
 
     std::memcpy(data_, target_data, size_);
     is_owner_ = true;
+  } else {
+    data_ = nullptr;
   }
 
   return true;
@@ -474,6 +487,7 @@ void ProxyData::create(const Bytes& raw, std::string_view url, std::string_view 
   const auto hostname_size = static_cast<uint32_t>(hostname.size());
 
   uint8_t* new_data = nullptr;
+
   if VLIKELY (total != 0) {
     new_data = Bytes::bytes_malloc(total);
 

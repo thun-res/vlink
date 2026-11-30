@@ -25,69 +25,72 @@
 
 #ifdef VLINK_SUPPORT_FDBUS
 
+#include <fdbus/fdbus.h>
+
 #include <atomic>
 #include <future>
 #include <memory>
 #include <string>
 #include <thread>
 
+#include "./base/helpers.h"
 #include "./common_test.h"
-#include "./modules/fdbus_conf.h"
+#include "./transports/fdbus_transport.h"
 
-static bool fdbus_available() { return FdbusConf::has_name_server(); }
+static bool fdbus_available() { return FdbusTransport::has_name_server(); }
 
 TEST_SUITE("fdbus-init") {
-  TEST_CASE("default conf stores address with svc transport") {
-    MESSAGE("[fdbus-init] default conf stores address with svc transport");
+  TEST_CASE("default transport stores address with svc mode") {
+    MESSAGE("[fdbus-init] default transport stores address with svc mode");
 
     if (!fdbus_available()) {
       return;
     }
 
-    FdbusConf conf("fdbus_test_svc");
+    FdbusTransport transport("fdbus_test_svc");
 
-    CHECK(conf.address == "fdbus_test_svc");
-    CHECK(conf.event.empty());
-    CHECK(conf.transport == "svc");
-    CHECK(conf.get_transport_type() == TransportType::kFdbus);
+    CHECK(transport.address == "fdbus_test_svc");
+    CHECK(transport.event.empty());
+    CHECK(transport.mode == "svc");
+    CHECK(transport.get_transport_type() == TransportType::kFdbus);
   }
 
-  TEST_CASE("conf with event name stores event field") {
-    MESSAGE("[fdbus-init] conf with event name stores event field");
+  TEST_CASE("transport with event name stores event field") {
+    MESSAGE("[fdbus-init] transport with event name stores event field");
 
     if (!fdbus_available()) {
       return;
     }
 
-    FdbusConf conf("fdbus_test_svc", "speed");
+    FdbusTransport transport("fdbus_test_svc", "speed");
 
-    CHECK(conf.event == "speed");
+    CHECK(transport.event == "speed");
   }
 
-  TEST_CASE("conf with ipc transport stores transport field") {
-    MESSAGE("[fdbus-init] conf with ipc transport stores transport field");
+  TEST_CASE("transport with ipc mode stores mode field") {
+    MESSAGE("[fdbus-init] transport with ipc mode stores mode field");
 
     if (!fdbus_available()) {
       return;
     }
 
-    FdbusConf conf("fdbus_test_ipc", "", "ipc");
+    FdbusTransport transport("fdbus_test_ipc", "", "ipc");
 
-    CHECK(conf.transport == "ipc");
+    CHECK(transport.mode == "ipc");
   }
 
-  TEST_CASE("conf equality compares address and event but not transport") {
-    MESSAGE("[fdbus-init] conf equality compares address and event but not transport");
+  TEST_CASE("transport equality compares address and event but not mode") {
+    MESSAGE("[fdbus-init] transport equality compares address and event but not mode");
 
     if (!fdbus_available()) {
       return;
     }
 
-    FdbusConf a("my_svc", "evt");
-    FdbusConf b("my_svc", "evt");
-    FdbusConf c("my_svc", "evt2");
-    FdbusConf svc("my_svc", "evt", "svc");
-    FdbusConf ipc("my_svc", "evt", "ipc");
+    FdbusTransport a("my_svc", "evt");
+    FdbusTransport b("my_svc", "evt");
+    FdbusTransport c("my_svc", "evt2");
+    FdbusTransport svc("my_svc", "evt", "svc");
+    FdbusTransport ipc("my_svc", "evt", "ipc");
 
     CHECK(a == b);
     CHECK(a != c);
@@ -172,8 +175,8 @@ TEST_SUITE("fdbus-pubsub") {
     REQUIRE(second_loop.async_run());
     const auto first_thread = first_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
     const auto second_thread = second_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
-    const FdbusConf conf("fdbus_subscriber_loops", "data");
-    Publisher<Bytes> publisher(conf);
+    const FdbusTransport transport("fdbus_subscriber_loops", "data");
+    Publisher<Bytes> publisher(transport);
     std::promise<void> subscribed;
     auto subscribed_result = subscribed.get_future();
     publisher.detect_subscribers([&](bool present) {
@@ -185,13 +188,13 @@ TEST_SUITE("fdbus-pubsub") {
     std::promise<std::thread::id> second_received;
     auto first_result = first_received.get_future();
     auto second_result = second_received.get_future();
-    Subscriber<Bytes> first(conf);
+    Subscriber<Bytes> first(transport);
     REQUIRE(first.attach(&first_loop));
     REQUIRE(first.listen([&](const Bytes&) { first_received.set_value(std::this_thread::get_id()); }));
-    Subscriber<Bytes> second(conf);
+    Subscriber<Bytes> second(transport);
     REQUIRE(second.attach(&second_loop));
     REQUIRE(second.listen([&](const Bytes&) { second_received.set_value(std::this_thread::get_id()); }));
-    Client<Bytes, Bytes> unrelated(FdbusConf(conf.address, "call"));
+    Client<Bytes, Bytes> unrelated(FdbusTransport(transport.address, "call"));
     REQUIRE(subscribed_result.wait_for(3s) == std::future_status::ready);
     publisher.detect_subscribers(nullptr);
     REQUIRE(publisher.publish(Bytes{1, 2, 3}, true));
@@ -215,7 +218,7 @@ TEST_SUITE("fdbus-pubsub") {
     std::atomic<bool> callback_on_loop{false};
     Bytes captured;
 
-    Publisher<Bytes> pub(FdbusConf("fdbus_evt_pubsub1", "data"));
+    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_pubsub1", "data"));
     Subscriber<Bytes> sub("fdbus://fdbus_evt_pubsub1?event=data");
 
     REQUIRE(sub.attach(&loop));
@@ -253,7 +256,7 @@ TEST_SUITE("fdbus-pubsub") {
     std::atomic<bool> received{false};
     std::string captured;
 
-    Publisher<std::string> pub(FdbusConf("fdbus_evt_str1", "name"));
+    Publisher<std::string> pub(FdbusTransport("fdbus_evt_str1", "name"));
     Subscriber<std::string> sub("fdbus://fdbus_evt_str1?event=name");
 
     sub.listen([&](const std::string& val) {
@@ -277,10 +280,14 @@ TEST_SUITE("fdbus-pubsub") {
 
     std::atomic<int> count{0};
 
-    Publisher<int> pub(FdbusConf("fdbus_evt_multi1", "counter"));
+    Publisher<int> pub(FdbusTransport("fdbus_evt_multi1", "counter"));
     Subscriber<int> sub("fdbus://fdbus_evt_multi1?event=counter");
 
-    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -303,12 +310,20 @@ TEST_SUITE("fdbus-pubsub") {
     std::atomic<int> count1{0};
     std::atomic<int> count2{0};
 
-    Publisher<Bytes> pub(FdbusConf("fdbus_evt_multisub1", "raw"));
+    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_multisub1", "raw"));
     Subscriber<Bytes> sub1("fdbus://fdbus_evt_multisub1?event=raw");
     Subscriber<Bytes> sub2("fdbus://fdbus_evt_multisub1?event=raw");
 
-    sub1.listen([&](const Bytes& /*d*/) { count1.fetch_add(1, std::memory_order_relaxed); });
-    sub2.listen([&](const Bytes& /*d*/) { count2.fetch_add(1, std::memory_order_relaxed); });
+    sub1.listen([&](const Bytes& d) {
+      (void)d;
+
+      count1.fetch_add(1, std::memory_order_relaxed);
+    });
+    sub2.listen([&](const Bytes& d) {
+      (void)d;
+
+      count2.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -329,7 +344,7 @@ TEST_SUITE("fdbus-pubsub") {
       return;
     }
 
-    Publisher<Bytes> pub(FdbusConf("fdbus_evt_force1", "force"));
+    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_force1", "force"));
 
     CHECK(!pub.has_subscribers());
 
@@ -347,7 +362,7 @@ TEST_SUITE("fdbus-pubsub") {
 
     std::atomic<int> connected_count{0};
 
-    Publisher<Bytes> pub(FdbusConf("fdbus_evt_detect1", "detect"));
+    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_detect1", "detect"));
     pub.detect_subscribers([&](bool connected) {
       if (connected) {
         connected_count.fetch_add(1, std::memory_order_relaxed);
@@ -356,13 +371,43 @@ TEST_SUITE("fdbus-pubsub") {
 
     {
       Subscriber<Bytes> sub("fdbus://fdbus_evt_detect1?event=detect");
-      sub.listen([](const Bytes& /*d*/) {});
+      sub.listen([](const Bytes& d) { (void)d; });
       std::this_thread::sleep_for(500ms);
       CHECK(pub.has_subscribers());
     }
 
     std::this_thread::sleep_for(500ms);
     CHECK(!pub.has_subscribers());
+  }
+
+  TEST_CASE("only the last local subscriber removes its event from the shared session") {
+    if (!fdbus_available()) {
+      return;
+    }
+
+    const FdbusTransport transport("fdbus_shared_unsubscribe", "value");
+    const FdbusTransport other_transport(transport.address, "other");
+    std::atomic<bool> present{false};
+    Publisher<int> pub(transport);
+    pub.detect_subscribers([&](bool connected) { present.store(connected, std::memory_order_release); });
+    Publisher<int> other_pub(other_transport);
+    Subscriber<int> other_sub(other_transport);
+    REQUIRE(other_pub.wait_for_subscribers(3s));
+
+    Subscriber<int> sub(transport);
+    Getter<int> getter(transport);
+    REQUIRE(common_test::wait_until([&] { return present.load(std::memory_order_acquire); }, 3s));
+    REQUIRE(sub.deinit());
+    REQUIRE(pub.publish(42));
+    REQUIRE(getter.wait_for_value(3s));
+    CHECK(getter.get() == std::optional<int>(42));
+
+    REQUIRE(getter.deinit());
+    REQUIRE(common_test::wait_until([&] { return !present.load(std::memory_order_acquire); }, 3s));
+    CHECK_FALSE(pub.has_subscribers());
+    CHECK(other_pub.has_subscribers());
+    REQUIRE(sub.init());
+    CHECK(pub.wait_for_subscribers(3s));
   }
 }
 
@@ -388,11 +433,13 @@ TEST_SUITE("fdbus-method") {
       return true;
     };
 
-    SecurityServer<Bytes, Bytes> server(FdbusConf("fdbus_mth_encrypt_failure"), std::move(config));
+    SecurityServer<Bytes, Bytes> server(FdbusTransport("fdbus_mth_encrypt_failure"), std::move(config));
+
     if (attach_loop) {
       loop.async_run();
       REQUIRE(server.attach(&loop));
     }
+
     REQUIRE(server.listen([](const Bytes& request, Bytes& response) { response = request; }));
 
     Client<Bytes, Bytes> client("fdbus://fdbus_mth_encrypt_failure");
@@ -429,34 +476,36 @@ TEST_SUITE("fdbus-method") {
     REQUIRE(second_loop.async_run());
     const auto first_thread = first_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
     const auto second_thread = second_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
-    const FdbusConf first_conf("fdbus_method_loops", "first");
-    const FdbusConf second_conf("fdbus_method_loops", "second");
+    const FdbusTransport first_transport("fdbus_method_loops", "first");
+    const FdbusTransport second_transport("fdbus_method_loops", "second");
     std::atomic<bool> first_server_thread{true};
     std::atomic<bool> second_server_thread{true};
     std::promise<std::thread::id> first_received;
     std::promise<std::thread::id> second_received;
     auto first_result = first_received.get_future();
     auto second_result = second_received.get_future();
-    Server<int, int> first_server(first_conf);
+    Server<int, int> first_server(first_transport);
     REQUIRE(first_server.attach(&first_loop));
     REQUIRE(first_server.listen([&](const int& req, int& resp) {
       if (std::this_thread::get_id() != first_thread) {
         first_server_thread.store(false, std::memory_order_relaxed);
       }
+
       resp = req + 1;
     }));
-    Server<int, int> second_server(second_conf);
+    Server<int, int> second_server(second_transport);
     REQUIRE(second_server.attach(&second_loop));
     REQUIRE(second_server.listen([&](const int& req, int& resp) {
       if (std::this_thread::get_id() != second_thread) {
         second_server_thread.store(false, std::memory_order_relaxed);
       }
+
       resp = req + 2;
     }));
-    Publisher<int> unrelated(FdbusConf(first_conf.address, "data"));
-    Client<int, int> first(first_conf);
+    Publisher<int> unrelated(FdbusTransport(first_transport.address, "data"));
+    Client<int, int> first(first_transport);
     REQUIRE(first.attach(&second_loop));
-    Client<int, int> second(second_conf);
+    Client<int, int> second(second_transport);
     REQUIRE(second.attach(&first_loop));
     REQUIRE(first.wait_for_connected(3s));
     auto first_sync = second_loop.invoke_task([&] { return first.invoke(10, 2s); });
@@ -487,18 +536,19 @@ TEST_SUITE("fdbus-method") {
     auto entered_result = entered.get_future();
     std::promise<void> release;
     auto released = release.get_future();
-    const FdbusConf conf("fdbus_client_owner", "call");
-    Server<std::string, std::string> server(conf);
+    const FdbusTransport transport("fdbus_client_owner", "call");
+    Server<std::string, std::string> server(transport);
     REQUIRE(server.attach(&server_loop));
     REQUIRE(server.listen([&](const std::string& req, std::string& resp) {
       if (req == "first") {
         entered.set_value();
         released.wait_for(5s);
       }
+
       resp = req;
     }));
-    auto first = std::make_unique<Client<std::string, std::string>>(conf);
-    Client<std::string, std::string> second(conf);
+    auto first = std::make_unique<Client<std::string, std::string>>(transport);
+    Client<std::string, std::string> second(transport);
     REQUIRE(first->wait_for_connected(2s));
     auto cancelled = first->async_invoke("first");
     REQUIRE(entered_result.wait_for(2s) == std::future_status::ready);
@@ -506,9 +556,11 @@ TEST_SUITE("fdbus-method") {
     const bool ready = cancelled.wait_for(100ms) == std::future_status::ready;
     release.set_value();
     CHECK(ready);
+
     if (ready) {
       CHECK_THROWS_AS(cancelled.get(), std::future_error);
     }
+
     auto response = second.invoke("second", 2s);
     REQUIRE(response.has_value());
     CHECK(*response == "second");
@@ -523,8 +575,12 @@ TEST_SUITE("fdbus-method") {
 
     std::atomic<int> counter{0};
 
-    Server<std::string> server(FdbusConf("fdbus_mth_send1"));
-    server.listen([&](const std::string& /*req*/) { counter.fetch_add(1, std::memory_order_relaxed); });
+    Server<std::string> server(FdbusTransport("fdbus_mth_send1"));
+    server.listen([&](const std::string& req) {
+      (void)req;
+
+      counter.fetch_add(1, std::memory_order_relaxed);
+    });
 
     Client<std::string> client("fdbus://fdbus_mth_send1");
     CHECK(client.wait_for_connected(1s));
@@ -546,7 +602,7 @@ TEST_SUITE("fdbus-method") {
       return;
     }
 
-    Server<std::string, std::string> server(FdbusConf("fdbus_mth_invoke1"));
+    Server<std::string, std::string> server(FdbusTransport("fdbus_mth_invoke1"));
     server.listen([](const std::string& req, std::string& resp) { resp = "fdbus:" + req; });
 
     Client<std::string, std::string> client("fdbus://fdbus_mth_invoke1");
@@ -591,9 +647,11 @@ TEST_SUITE("fdbus-method") {
 
     std::atomic<bool> server_on_loop{false};
 
-    Server<std::string, std::string> server(FdbusConf("fdbus_mth_cb1"));
+    Server<std::string, std::string> server(FdbusTransport("fdbus_mth_cb1"));
     REQUIRE(server.attach(&loop));
-    server.listen([&](const std::string& /*req*/, std::string& resp) {
+    server.listen([&](const std::string& req, std::string& resp) {
+      (void)req;
+
       server_on_loop.store(loop.is_in_same_thread(), std::memory_order_release);
       resp = "fdbus_cb";
     });
@@ -634,32 +692,101 @@ TEST_SUITE("fdbus-method") {
 
     std::atomic<bool> conn_flag{false};
 
-    Server<std::string, std::string> server(FdbusConf("fdbus_mth_detect1"));
-    server.listen([](const std::string& /*req*/, std::string& resp) { resp = "ok"; });
-
     Client<std::string, std::string> client("fdbus://fdbus_mth_detect1");
     client.detect_connected([&](bool connected) { conn_flag.store(connected, std::memory_order_release); });
 
-    CHECK(client.wait_for_connected(1s));
-    std::this_thread::sleep_for(200ms);
-    CHECK(conn_flag.load(std::memory_order_acquire));
+    for (int i = 0; i < 2; ++i) {
+      CHECK_FALSE(client.is_connected());
+
+      {
+        Server<std::string, std::string> server(FdbusTransport("fdbus_mth_detect1"));
+        REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = req; }));
+        REQUIRE(client.wait_for_connected(3s));
+        REQUIRE(common_test::wait_until([&] { return conn_flag.load(std::memory_order_acquire); }, 3s));
+        CHECK(client.invoke("ok", 3s) == "ok");
+      }
+
+      REQUIRE(common_test::wait_until([&] { return !conn_flag.load(std::memory_order_acquire); }, 3s));
+    }
   }
 }
 
 TEST_SUITE("fdbus-field") {
+  TEST_CASE("native wildcard subscriptions receive matching retained fields") {
+    if (!fdbus_available()) {
+      return;
+    }
+
+    struct Peer final : ipc::fdbus::CBaseClient {
+      ~Peer() override { prepareDestroy(); }
+
+      void onBroadcast(ipc::fdbus::CBaseJob::Ptr& msg_ref) override {
+        auto* msg = ipc::fdbus::castToMessage<ipc::fdbus::CBaseMessage*>(msg_ref);
+
+        if (msg->getPayloadSize() == 1) {
+          value.store(msg->getPayloadBuffer()[0], std::memory_order_release);
+        }
+      }
+
+      void onStatus(ipc::fdbus::CBaseJob::Ptr& msg_ref, int32_t code, const char*) override {
+        if (ipc::fdbus::castToMessage<ipc::fdbus::CBaseMessage*>(msg_ref)->isSubscribe()) {
+          acknowledged.set_value(code);
+        }
+      }
+
+      std::promise<int32_t> acknowledged;
+      std::atomic<int> value{-1};
+    };
+
+    const FdbusTransport transport("fdbus_fld_group", "Speed");
+    const auto code = static_cast<int32_t>(Helpers::get_hash_code(transport.event));
+    Publisher<Bytes> publisher(transport);
+    Setter<Bytes> setter(transport);
+    setter.set(Bytes{42});
+
+    ipc::fdbus::CFdbMsgSubscribeList events;
+    bool matches = true;
+    SUBCASE("exact event without a topic") { events.addNotifyItem(code); }
+    SUBCASE("event group with an empty topic") { events.addNotifyGroup(fdbEventGroup(code), ""); }
+    SUBCASE("all event groups with an exact topic") { events.addNotifyGroup(FDB_EVENT_ALL_GROUPS, "Speed"); }
+    SUBCASE("event group with a different topic case") {
+      events.addNotifyGroup(fdbEventGroup(code), "speed");
+      matches = false;
+    }
+    SUBCASE("different event group with an exact topic") {
+      events.addNotifyGroup(fdbEventGroup(code) == 0 ? 1 : 0, "Speed");
+      matches = false;
+    }
+
+    Peer peer;
+    REQUIRE(peer.connect("svc://fdbus_fld_group", 3000) == ipc::fdbus::CONNECTED);
+    auto status = peer.acknowledged.get_future();
+    peer.subscribe(events, 3000, FDB_QOS_RELIABLE);
+
+    REQUIRE(status.wait_for(3s) == std::future_status::ready);
+    REQUIRE(status.get() == ipc::fdbus::FDB_ST_AUTO_REPLY_OK);
+    CHECK(publisher.has_subscribers() == matches);
+
+    if (matches) {
+      CHECK(common_test::wait_until([&] { return peer.value.load(std::memory_order_acquire) == 42; }, 3s));
+    } else {
+      CHECK(peer.value.load(std::memory_order_acquire) == -1);
+    }
+  }
+
   TEST_CASE("a marked subscriber receives the cached value after delayed listen") {
     if (!fdbus_available()) {
       return;
     }
 
-    const FdbusConf conf("fdbus_fld_marked_sub", "value");
-    Setter<int> setter(conf);
+    const FdbusTransport transport("fdbus_fld_marked_sub", "value");
+    Setter<int> setter(transport);
     setter.set(42);
-    Getter<int> connected(conf);
+    Getter<int> connected(transport);
     REQUIRE(connected.wait_for_value(3s));
 
     std::atomic<int> received{0};
-    Subscriber<int> subscriber(conf, InitType::kWithoutInit);
+    Subscriber<int> subscriber(transport, InitType::kWithoutInit);
     subscriber.mark_as_getter();
     REQUIRE(subscriber.init());
     std::this_thread::sleep_for(200ms);
@@ -675,7 +802,7 @@ TEST_SUITE("fdbus-field") {
     }
 
     SUBCASE("polling get") {
-      Setter<Bytes> setter(FdbusConf("fdbus_fld_poll1", "value"));
+      Setter<Bytes> setter(FdbusTransport("fdbus_fld_poll1", "value"));
       Getter<Bytes> getter("fdbus://fdbus_fld_poll1?event=value");
 
       setter.set(Bytes{0x13, 0x37});
@@ -689,7 +816,7 @@ TEST_SUITE("fdbus-field") {
     }
 
     SUBCASE("wait for value blocks until setter publishes") {
-      Setter<Bytes> setter(FdbusConf("fdbus_fld_wait1", "state"));
+      Setter<Bytes> setter(FdbusTransport("fdbus_fld_wait1", "state"));
       Getter<Bytes> getter("fdbus://fdbus_fld_wait1?event=state");
 
       std::thread writer([&] {
@@ -708,10 +835,14 @@ TEST_SUITE("fdbus-field") {
     SUBCASE("listen callback is invoked on value change") {
       std::atomic<bool> notified{false};
 
-      Setter<Bytes> setter(FdbusConf("fdbus_fld_cb1", "notify"));
+      Setter<Bytes> setter(FdbusTransport("fdbus_fld_cb1", "notify"));
       Getter<Bytes> getter("fdbus://fdbus_fld_cb1?event=notify");
 
-      getter.listen([&](const Bytes& /*val*/) { notified.store(true, std::memory_order_release); });
+      getter.listen([&](const Bytes& val) {
+        (void)val;
+
+        notified.store(true, std::memory_order_release);
+      });
 
       std::this_thread::sleep_for(100ms);
       setter.set(Bytes{0x42});
@@ -722,11 +853,15 @@ TEST_SUITE("fdbus-field") {
     SUBCASE("change reporting suppresses duplicate value callbacks") {
       std::atomic<int> cb_count{0};
 
-      Setter<Bytes> setter(FdbusConf("fdbus_fld_cr1", "temp"));
+      Setter<Bytes> setter(FdbusTransport("fdbus_fld_cr1", "temp"));
       Getter<Bytes> getter("fdbus://fdbus_fld_cr1?event=temp");
 
       getter.set_change_reporting(true);
-      getter.listen([&](const Bytes& /*v*/) { cb_count.fetch_add(1, std::memory_order_relaxed); });
+      getter.listen([&](const Bytes& v) {
+        (void)v;
+
+        cb_count.fetch_add(1, std::memory_order_relaxed);
+      });
 
       std::this_thread::sleep_for(100ms);
 
@@ -739,7 +874,7 @@ TEST_SUITE("fdbus-field") {
     }
 
     SUBCASE("late getter receives cached value from setter") {
-      Setter<Bytes> setter(FdbusConf("fdbus_fld_late1", "cache"));
+      Setter<Bytes> setter(FdbusTransport("fdbus_fld_late1", "cache"));
       setter.set(Bytes{0xC0, 0xDE});
       std::this_thread::sleep_for(200ms);
 
@@ -751,7 +886,7 @@ TEST_SUITE("fdbus-field") {
     }
 
     SUBCASE("string field round trip") {
-      Setter<std::string> setter(FdbusConf("fdbus_fld_str1", "label"));
+      Setter<std::string> setter(FdbusTransport("fdbus_fld_str1", "label"));
       Getter<std::string> getter("fdbus://fdbus_fld_str1?event=label");
 
       setter.set(std::string("fdbus_field_val"));
@@ -776,7 +911,7 @@ TEST_SUITE("fdbus-pubsub") {
     std::atomic<bool> received{false};
     size_t captured_size{0};
 
-    Publisher<Bytes> pub(FdbusConf("fdbus_evt_large1k", "data"));
+    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_large1k", "data"));
     Subscriber<Bytes> sub("fdbus://fdbus_evt_large1k?event=data");
 
     sub.listen([&](const Bytes& data) {
@@ -803,18 +938,26 @@ TEST_SUITE("fdbus-pubsub") {
     std::atomic<bool> received{false};
     size_t captured_size{1};
 
-    Publisher<Bytes> pub(FdbusConf("fdbus_evt_empty1", "data"));
+    Publisher<Bytes> pub(FdbusTransport("fdbus_evt_empty1", "data"));
+    Publisher<Bytes> other_pub(FdbusTransport("fdbus_evt_empty1", "other"));
+    Subscriber<Bytes> other_sub("fdbus://fdbus_evt_empty1?event=other");
+    REQUIRE(other_pub.wait_for_subscribers(3s));
+    CHECK_FALSE(pub.has_subscribers());
+    CHECK_FALSE(pub.wait_for_subscribers(20ms));
+
     Subscriber<Bytes> sub("fdbus://fdbus_evt_empty1?event=data");
 
-    sub.listen([&](const Bytes& data) {
+    REQUIRE(sub.listen([&](const Bytes& data) {
       captured_size = data.size();
       received.store(true, std::memory_order_release);
-    });
+    }));
 
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes{}));
+    REQUIRE(pub.wait_for_subscribers(3s));
+    Publisher<Bytes> late_pub(FdbusTransport("fdbus_evt_empty1", "data"));
+    REQUIRE(late_pub.has_subscribers());
+    REQUIRE(late_pub.publish(Bytes{}));
 
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
     CHECK_EQ(captured_size, 0u);
   }
 
@@ -830,10 +973,14 @@ TEST_SUITE("fdbus-pubsub") {
 
     std::atomic<int> total{0};
 
-    Publisher<int> pub(FdbusConf("fdbus_evt_concurrent1", "num"));
+    Publisher<int> pub(FdbusTransport("fdbus_evt_concurrent1", "num"));
     Subscriber<int> sub("fdbus://fdbus_evt_concurrent1?event=num");
 
-    sub.listen([&](const int& /*v*/) { total.fetch_add(1, std::memory_order_relaxed); });
+    sub.listen([&](const int& v) {
+      (void)v;
+
+      total.fetch_add(1, std::memory_order_relaxed);
+    });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -864,11 +1011,11 @@ TEST_SUITE("fdbus-pubsub") {
       return;
     }
 
-    Publisher<int> pub(FdbusConf("fdbus_evt_lifecycle1", "num"));
+    Publisher<int> pub(FdbusTransport("fdbus_evt_lifecycle1", "num"));
 
     {
       Subscriber<int> sub("fdbus://fdbus_evt_lifecycle1?event=num");
-      sub.listen([](const int& /*v*/) {});
+      sub.listen([](const int& v) { (void)v; });
 
       CHECK(pub.wait_for_subscribers(1s));
 
@@ -912,8 +1059,10 @@ TEST_SUITE("fdbus-method") {
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
 
-    Server<std::string, std::string> server(FdbusConf("fdbus_mth_async_reply1"));
-    server.listen_for_reply([&](uint64_t req_id, const std::string& /*req*/) {
+    Server<std::string, std::string> server(FdbusTransport("fdbus_mth_async_reply1"));
+    server.listen_for_reply([&](uint64_t req_id, const std::string& req) {
+      (void)req;
+
       saved_id.store(req_id, std::memory_order_release);
       req_received.store(true, std::memory_order_release);
     });
@@ -953,7 +1102,7 @@ TEST_SUITE("fdbus-field") {
       return;
     }
 
-    Setter<int> setter(FdbusConf("fdbus_fld_int1", "value"));
+    Setter<int> setter(FdbusTransport("fdbus_fld_int1", "value"));
     Getter<int> getter("fdbus://fdbus_fld_int1?event=value");
 
     setter.set(12345678);
@@ -973,8 +1122,8 @@ TEST_SUITE("fdbus-error") {
       return;
     }
 
-    Publisher<int> pub1(FdbusConf("fdbus_id_p1", "evt"));
-    Publisher<int> pub2(FdbusConf("fdbus_id_p2", "evt"));
+    Publisher<int> pub1(FdbusTransport("fdbus_id_p1", "evt"));
+    Publisher<int> pub2(FdbusTransport("fdbus_id_p2", "evt"));
     Subscriber<int> sub("fdbus://fdbus_id_p1?event=evt");
 
     CHECK(pub1.get_abstract_node() != nullptr);
@@ -1017,7 +1166,7 @@ TEST_SUITE("fdbus-custom") {
       std::atomic<bool> received{false};
       FdbusCustomMsg captured{};
 
-      Publisher<FdbusCustomMsg> pub(FdbusConf("fdbus_cust_basic", "evt"));
+      Publisher<FdbusCustomMsg> pub(FdbusTransport("fdbus_cust_basic", "evt"));
       Subscriber<FdbusCustomMsg> sub("fdbus://fdbus_cust_basic?event=evt");
 
       sub.listen([&](const FdbusCustomMsg& m) {
@@ -1062,7 +1211,7 @@ TEST_SUITE("fdbus-dynamicdata") {
       std::atomic<bool> received{false};
       DynamicData captured;
 
-      Publisher<DynamicData> pub(FdbusConf("fdbus_dyn_int1", "data"));
+      Publisher<DynamicData> pub(FdbusTransport("fdbus_dyn_int1", "data"));
       Subscriber<DynamicData> sub("fdbus://fdbus_dyn_int1?event=data");
 
       sub.listen([&](const DynamicData& d) {
@@ -1095,7 +1244,7 @@ TEST_SUITE("fdbus-dynamicdata") {
       std::atomic<bool> received{false};
       DynamicData captured;
 
-      Publisher<DynamicData> pub(FdbusConf("fdbus_dyn_tag1", "data"));
+      Publisher<DynamicData> pub(FdbusTransport("fdbus_dyn_tag1", "data"));
       Subscriber<DynamicData> sub("fdbus://fdbus_dyn_tag1?event=data");
 
       sub.listen([&](const DynamicData& d) {
@@ -1128,10 +1277,13 @@ TEST_SUITE("fdbus-zerocopy") {
     }
 
     try {
+      std::atomic<bool> subscribed{false};
       std::atomic<bool> received{false};
       zerocopy::RawData captured;
 
-      Publisher<zerocopy::RawData> pub(FdbusConf("fdbus_zc_raw1", "data"));
+      Publisher<zerocopy::RawData> pub(FdbusTransport("fdbus_zc_raw1", "data"));
+      pub.detect_subscribers([&](bool connected) { subscribed.store(connected, std::memory_order_release); });
+
       Subscriber<zerocopy::RawData> sub("fdbus://fdbus_zc_raw1?event=data");
 
       sub.listen([&](const zerocopy::RawData& d) {
@@ -1139,19 +1291,20 @@ TEST_SUITE("fdbus-zerocopy") {
         received.store(true, std::memory_order_release);
       });
 
-      CHECK(pub.wait_for_subscribers(1s));
+      REQUIRE(common_test::wait_until([&subscribed] { return subscribed.load(std::memory_order_acquire); }, 1s));
 
       zerocopy::RawData rd;
       rd.header.seq = 9;
       rd.create(2);
       const_cast<uint8_t*>(rd.data())[0] = 0x77;
       const_cast<uint8_t*>(rd.data())[1] = 0x88;
-      CHECK(pub.publish(rd));
+      REQUIRE(pub.publish(rd));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+      REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
       REQUIRE_EQ(captured.size(), 2u);
       CHECK_EQ(captured.header.seq, 9u);
       CHECK_EQ(captured.data()[0], 0x77u);
+      CHECK_EQ(captured.data()[1], 0x88u);
     } catch (const std::exception&) {
       return;
     }
@@ -1233,7 +1386,11 @@ TEST_SUITE("fdbus-security") {
       SecurityPublisher<Bytes> pub("fdbus://fdbus_sec_rsa_mm1?event=data", std::move(pub_cfg));
       SecuritySubscriber<Bytes> sub("fdbus://fdbus_sec_rsa_mm1?event=data", std::move(sub_cfg));
 
-      sub.listen([&](const Bytes& /*data*/) { received.store(true, std::memory_order_release); });
+      sub.listen([&](const Bytes& data) {
+        (void)data;
+
+        received.store(true, std::memory_order_release);
+      });
 
       if (pub.wait_for_subscribers(1s)) {
         pub.publish(Bytes{0x01, 0x02, 0x03});

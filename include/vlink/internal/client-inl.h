@@ -23,24 +23,16 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "../base/cpu_profiler_guard.h"
 #include "../base/logger.h"
-#include "../base/memory_resource.h"
 #include "../client.h"
 #include "../impl/url.h"
 #include "../serializer.h"
-#include "../zerocopy/audio_frame.h"
-#include "../zerocopy/camera_frame.h"
-#include "../zerocopy/object_array.h"
-#include "../zerocopy/occupancy_grid.h"
-#include "../zerocopy/point_cloud.h"
-#include "../zerocopy/proxy_data.h"
-#include "../zerocopy/raw_data.h"
-#include "../zerocopy/tensor.h"
 
 namespace vlink {
 
@@ -57,23 +49,23 @@ inline typename Client<ReqT, RespT, SecT>::SharedPtr Client<ReqT, RespT, SecT>::
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
-template <typename ConfT, typename>
-inline Client<ReqT, RespT, SecT>::Client(const ConfT& conf, InitType type) {
-  static_assert(ConfT::get_allow_impl_type() & kImplType, "Conf does not support client mode.");
+template <typename TransportT, typename>
+inline Client<ReqT, RespT, SecT>::Client(const TransportT& transport, InitType type) {
+  static_assert(TransportT::get_allow_impl_type() & kImplType, "Transport does not support client mode.");
 
-  if VUNLIKELY (!conf.parse(kImplType) || !conf.is_valid()) {
-    VLOG_F(conf, " client configuration is invalid or could not be parsed.");
+  if VUNLIKELY (!transport.parse(kImplType) || !transport.is_valid()) {
+    VLOG_F(transport, " client configuration is invalid or could not be parsed.");
     return;
   }
 
-  this->impl_ = conf.create_client();
+  this->impl_ = transport.create_client();
 
   if VUNLIKELY (!this->impl_) {
-    VLOG_F(conf, " client implementation not available for this transport.");
+    VLOG_F(transport, " client implementation not available for this transport.");
     return;
   }
 
-  this->impl_->transport_type = conf.get_transport_type();
+  this->impl_->transport_type = transport.get_transport_type();
   this->impl_->ser_type = Serializer::get_serialized_type<kReqType, ReqT>();
 
   if constexpr (kHasResp) {
@@ -102,8 +94,8 @@ inline Client<ReqT, RespT, SecT>::Client(const ConfT& conf, InitType type) {
     this->impl_->is_resp_cdr_type = Serializer::is_cdr_type<RespT>();
   }
 
-  if constexpr (std::is_same_v<ConfT, Url>) {
-    this->impl_->url = conf.get_str();
+  if constexpr (std::is_same_v<TransportT, Url>) {
+    this->impl_->url = transport.get_str();
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -121,13 +113,20 @@ inline Client<ReqT, RespT, SecT>::Client(const std::string& url_str, InitType ty
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline Client<ReqT, RespT, SecT>::~Client() {
-  {
-    std::lock_guard lock(future_mtx_);
-    future_map_.clear();
-  }
-
   // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
   this->deinit();
+}
+
+template <typename ReqT, typename RespT, SecurityType SecT>
+inline void Client<ReqT, RespT, SecT>::interrupt() {
+  if constexpr (kHasResp) {
+    if (!this->has_inited()) {
+      std::lock_guard lock(future_mtx_);
+      future_map_.clear();
+    }
+  }
+
+  Node<ClientImpl, SecT>::interrupt();
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
@@ -177,37 +176,37 @@ inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespT& resp, std:
     ret = ret && received;
   } else {
     Bytes req_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
 
     if constexpr (std::is_same_v<ReqT, Bytes>) {
       req_data =
           req.is_loaned() ? Bytes::loan_internal(req.data(), req.size()) : Bytes::shallow_copy(req.data(), req.size());
-    } else if VUNLIKELY (!Serializer::serialize_to_transport<kReqType>(
-                             req, req_data, this->impl_->transport_type, use_loan,
-                             [this](size_t size) { return this->impl_->loan(size); })) {
+    } else if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
       VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(req_data);
-        }
-      }
 
       return false;
     }
 
+    std::exception_ptr callback_exception;
     bool deserialize_success = false;
 
     ret = call_bytes(
         req_data,
-        [this, &resp, &deserialize_success](const Bytes& resp_data) {
-          if VLIKELY (deserialize_response(resp_data, resp)) {
-            deserialize_success = true;
-          } else {
-            VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
+        [this, &resp, &deserialize_success, &callback_exception](const Bytes& resp_data) {
+          try {
+            if VLIKELY (deserialize_response(resp_data, resp)) {
+              deserialize_success = true;
+            } else {
+              VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
+            }
+          } catch (...) {
+            callback_exception = std::current_exception();
           }
         },
         timeout);
+
+    if VUNLIKELY (callback_exception) {
+      std::rethrow_exception(callback_exception);
+    }
 
     ret = ret && deserialize_success;
   }
@@ -249,21 +248,12 @@ inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespCallback&& ca
     ret = call_bytes(req, [callback = std::move(callback)](const Bytes& resp_data) { callback(resp_data); });
   } else {
     Bytes req_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
 
     if constexpr (std::is_same_v<ReqT, Bytes>) {
       req_data =
           req.is_loaned() ? Bytes::loan_internal(req.data(), req.size()) : Bytes::shallow_copy(req.data(), req.size());
-    } else if VUNLIKELY (!Serializer::serialize_to_transport<kReqType>(
-                             req, req_data, this->impl_->transport_type, use_loan,
-                             [this](size_t size) { return this->impl_->loan(size); })) {
+    } else if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
       VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(req_data);
-        }
-      }
 
       return false;
     }
@@ -292,94 +282,91 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
 
   static_assert(kHasResp, "async_invoke requires a response type.");
 
-  auto pro = MemoryResource::make_shared<std::promise<RespT>>();
+  auto pro = std::make_shared<std::promise<RespT>>();
   auto future = pro->get_future();
 
   bool ret = false;
-  int64_t target_seq = 0;
+  uint64_t target_seq = 0;
 
   {
     std::lock_guard lock(future_mtx_);
-    target_seq = future_seq_++;
-    future_map_.emplace(target_seq, pro);
-  }
 
-  auto cleanup_on_error = [this, target_seq, pro](const std::string& error_str) {
-    std::lock_guard lock(future_mtx_);
-    future_map_.erase(target_seq);
-
-    try {
-      throw Exception::RuntimeError(error_str);
-    } catch (std::exception&) {
-      pro->set_exception(std::current_exception());
-    }
-  };
-
-  if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
-    ret = call_bytes(req, [this, target_seq](const Bytes& resp_data) {
-      std::lock_guard lock(future_mtx_);
-      auto it = future_map_.find(target_seq);
-
-      if VLIKELY (it != future_map_.end()) {
-        it->second->set_value(resp_data);
-        future_map_.erase(it);
-      }
-    });
-  } else {
-    Bytes req_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
-
-    if constexpr (std::is_same_v<ReqT, Bytes>) {
-      req_data =
-          req.is_loaned() ? Bytes::loan_internal(req.data(), req.size()) : Bytes::shallow_copy(req.data(), req.size());
-    } else if VUNLIKELY (!Serializer::serialize_to_transport<kReqType>(
-                             req, req_data, this->impl_->transport_type, use_loan,
-                             [this](size_t size) { return this->impl_->loan(size); })) {
-      VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(req_data);
-        }
-      }
-
-      cleanup_on_error("Client async_invoke error (Failed to serialize req)");
+    if VUNLIKELY (!this->has_inited()) {
+      pro->set_exception(
+          std::make_exception_ptr(Exception::RuntimeError("Client async_invoke error (Not initialized)")));
       return future;
     }
 
-    ret = call_bytes(req_data, [this, target_seq](const Bytes& resp_data) {
-      bool convert_success = false;
+    target_seq = future_seq_++;
+    future_map_.emplace(target_seq, std::move(pro));
+  }
 
-      auto resp = this->template get_default_value<RespT>();
-
-      if VLIKELY (deserialize_response(resp_data, resp)) {
-        convert_success = true;
-      } else {
-        VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
+  auto on_response = [this, target_seq](const Bytes* resp_data) {
+    if constexpr (SecT == SecurityType::kWithSecurity) {
+      if VUNLIKELY (!resp_data) {
+        fail_future(target_seq, "Client async_invoke error (Failed to decrypt resp)");
+        return;
       }
+    }
 
+    std::shared_ptr<std::promise<RespT>> target_pro;
+
+    {
       std::lock_guard lock(future_mtx_);
-
       auto it = future_map_.find(target_seq);
 
-      if VLIKELY (it != future_map_.end()) {
-        if VLIKELY (convert_success) {
-          it->second->set_value(std::move(resp));
-        } else {
-          try {
-            throw Exception::RuntimeError("Client async_invoke error (Failed to deserialize resp)");
-          } catch (std::exception&) {
-            it->second->set_exception(std::current_exception());
-          }
+      if VUNLIKELY (it == future_map_.end()) {
+        return;
+      }
+
+      target_pro = std::move(it->second);
+      future_map_.erase(it);
+    }
+
+    if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
+      target_pro->set_value(*resp_data);
+    } else {
+      try {
+        auto resp = this->template get_default_value<RespT>();
+
+        if VUNLIKELY (!deserialize_response(*resp_data, resp)) {
+          VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
+          throw Exception::RuntimeError("Client async_invoke error (Failed to deserialize resp)");
         }
 
-        future_map_.erase(it);
+        target_pro->set_value(std::move(resp));
+      } catch (...) {
+        target_pro->set_exception(std::current_exception());
       }
-    });
+    }
+  };
+
+  try {
+    if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
+      ret = call_bytes<true>(req, std::move(on_response));
+    } else {
+      Bytes req_data;
+
+      if constexpr (std::is_same_v<ReqT, Bytes>) {
+        req_data = req.is_loaned() ? Bytes::loan_internal(req.data(), req.size())
+                                   : Bytes::shallow_copy(req.data(), req.size());
+      } else if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
+        VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
+
+        fail_future(target_seq, "Client async_invoke error (Failed to serialize req)");
+        return future;
+      }
+
+      ret = call_bytes<true>(req_data, std::move(on_response));
+    }
+  } catch (...) {
+    std::lock_guard lock(future_mtx_);
+    future_map_.erase(target_seq);
+    throw;
   }
 
   if VUNLIKELY (!ret) {
-    cleanup_on_error("Client async_invoke error (Failed to call)");
+    fail_future(target_seq, "Client async_invoke error (Failed to call)");
   }
 
   return future;
@@ -399,18 +386,9 @@ inline bool Client<ReqT, RespT, SecT>::send(const ReqT& req) {
     ret = call_bytes(req);
   } else {
     Bytes req_data;
-    const bool use_loan = SecT != SecurityType::kWithSecurity && this->is_support_loan_;
 
-    if VUNLIKELY (!Serializer::serialize_to_transport<kReqType>(
-                      req, req_data, this->impl_->transport_type, use_loan,
-                      [this](size_t size) { return this->impl_->loan(size); })) {
+    if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
       VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
-
-      if constexpr (SecT != SecurityType::kWithSecurity) {
-        if (this->is_support_loan_) {
-          this->impl_->return_loan(req_data);
-        }
-      }
 
       return false;
     }
@@ -423,40 +401,33 @@ inline bool Client<ReqT, RespT, SecT>::send(const ReqT& req) {
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Client<ReqT, RespT, SecT>::deserialize_response(const Bytes& data, RespT& response) {
-  using RealType = typename Traits::RemoveSharedPtr<RespT>::Type;
-
-  if constexpr (std::is_same_v<RealType, zerocopy::RawData> || std::is_same_v<RealType, zerocopy::CameraFrame> ||
-                std::is_same_v<RealType, zerocopy::AudioFrame> || std::is_same_v<RealType, zerocopy::PointCloud> ||
-                std::is_same_v<RealType, zerocopy::Tensor> || std::is_same_v<RealType, zerocopy::OccupancyGrid> ||
-                std::is_same_v<RealType, zerocopy::ObjectArray> || std::is_same_v<RealType, zerocopy::ProxyData>) {
-    if constexpr (Traits::IsSharedPtr<RespT>()) {
-      if VUNLIKELY (!response) {
-        return false;
-      }
-    }
-
-    RealType decoded;
-
-    if VUNLIKELY (!Serializer::deserialize<kRespType>(data, decoded, this->impl_->transport_type)) {
-      return false;
-    }
-
-    auto& output = Serializer::deref(response);
-
-    if (decoded.is_owner()) {
-      output = std::move(decoded);
-      return true;
-    }
-
-    return output.deep_copy(decoded);
-  } else {
-    return Serializer::deserialize<kRespType>(data, response, this->impl_->transport_type);
-  }
+  return Serializer::deserialize_owned<kRespType>(data, response, this->impl_->transport_type);
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
-inline bool Client<ReqT, RespT, SecT>::call_bytes(const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                                                  std::chrono::milliseconds timeout) {
+inline void Client<ReqT, RespT, SecT>::fail_future(uint64_t seq, const char* error) {
+  std::shared_ptr<std::promise<RespT>> pro;
+
+  {
+    std::lock_guard lock(future_mtx_);
+    auto entry = future_map_.extract(seq);
+
+    if (entry.empty()) {
+      return;
+    }
+
+    pro = std::move(entry.mapped());
+  }
+
+  pro->set_exception(std::make_exception_ptr(Exception::RuntimeError(error)));
+}
+
+template <typename ReqT, typename RespT, SecurityType SecT>
+template <bool ReportFailureT>
+inline bool Client<ReqT, RespT, SecT>::call_bytes(
+    const Bytes& req_data,
+    std::conditional_t<ReportFailureT, Function<void(const Bytes*)>, NodeImpl::MsgCallback>&& callback,
+    std::chrono::milliseconds timeout) {
   if constexpr (SecT == SecurityType::kWithSecurity) {
     Bytes req_sec_data;
 
@@ -476,14 +447,23 @@ inline bool Client<ReqT, RespT, SecT>::call_bytes(const Bytes& req_data, NodeImp
 
           if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(resp_data, resp_sec_data)) {
             VLOG_T("Client decrypt failed, url: ", this->impl_->url, ".");
+
+            if constexpr (ReportFailureT) {
+              this->invoke_callback(callback, nullptr);
+            }
+
             return;
           }
 
-          this->invoke_callback(callback, resp_sec_data);
+          if constexpr (ReportFailureT) {
+            this->invoke_callback(callback, &resp_sec_data);
+          } else {
+            this->invoke_callback(callback, resp_sec_data);
+          }
         },
         timeout);
   } else {
-    this->impl_->try_record(ActionType::kClientRequest, req_data);
+    this->impl_->record_before_send(ActionType::kClientRequest, req_data);
 
     if VUNLIKELY (!callback) {
       return this->impl_->call(req_data, nullptr, timeout);
@@ -494,7 +474,11 @@ inline bool Client<ReqT, RespT, SecT>::call_bytes(const Bytes& req_data, NodeImp
         [this, callback = std::move(callback)](const Bytes& resp_data) {
           this->impl_->try_record(ActionType::kClientResponse, resp_data);
 
-          this->invoke_callback(callback, resp_data);
+          if constexpr (ReportFailureT) {
+            this->invoke_callback(callback, &resp_data);
+          } else {
+            this->invoke_callback(callback, resp_data);
+          }
         },
         timeout);
   }
@@ -521,9 +505,10 @@ inline typename SecurityClient<ReqT, RespT>::SharedPtr SecurityClient<ReqT, Resp
 }
 
 template <typename ReqT, typename RespT>
-template <typename ConfT, typename SecurityConfigT, typename>
-inline SecurityClient<ReqT, RespT>::SecurityClient(const ConfT& conf, SecurityConfigT&& sec_cfg, InitType type)
-    : Client<ReqT, RespT, SecurityType::kWithSecurity>(conf, InitType::kWithoutInit) {
+template <typename TransportT, typename SecurityConfigT, typename>
+inline SecurityClient<ReqT, RespT>::SecurityClient(const TransportT& transport, SecurityConfigT&& sec_cfg,
+                                                   InitType type)
+    : Client<ReqT, RespT, SecurityType::kWithSecurity>(transport, InitType::kWithoutInit) {
   static_assert(std::is_same_v<std::decay_t<SecurityConfigT>, Security::Config>,
                 "SecurityConfigT must be Security::Config.");
 

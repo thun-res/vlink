@@ -1,15 +1,12 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg/master/scripts/vcpkg.schema.json",
   "name": "vlink",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "High-performance middleware for autonomous driving and embodied AI",
   "homepage": "https://vlink.work",
   "license": "Apache-2.0",
   "supports": "!uwp",
   "builtin-baseline": "a0400024711b283056538ac19ced80b91a83c24c",
-  "dependencies": [
-    "zlib"
-  ],
   "default-features": [
     "security",
     "zstd",
@@ -60,19 +57,19 @@
       ]
     },
     "dds": {
-      "description": "eProsima Fast-DDS transport backend (maps to module dds)",
+      "description": "eProsima Fast-DDS transport backend (maps to transport dds)",
       "dependencies": [
         "fastdds"
       ]
     },
     "ddsc": {
-      "description": "Eclipse Cyclone DDS transport backend (maps to module ddsc)",
+      "description": "Eclipse Cyclone DDS transport backend (maps to transport ddsc)",
       "dependencies": [
         "cyclonedds"
       ]
     },
     "shm": {
-      "description": "Eclipse iceoryx shared-memory transport backend (maps to module shm)",
+      "description": "Eclipse iceoryx shared-memory transport backend (maps to transport shm)",
       "dependencies": [
         "iceoryx"
       ]

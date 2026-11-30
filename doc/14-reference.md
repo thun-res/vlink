@@ -70,6 +70,7 @@ auto sp = vlink::Publisher<T>::create_shared(url_str);             // shared_ptr
 | Publisher | `bool has_subscribers() const` | 非阻塞查询是否有订阅者在线 |
 | Publisher | `void detect_subscribers(ConnectCallback&&)` | 注册 `void(bool)` 回调，订阅者集合在空与非空间切换时触发（已有订阅者则注册时同步触发一次） |
 | Subscriber | `bool listen(MsgCallback&&)` | 注册 `void(const T&)` 回调，每条消息触发一次 |
+| Subscriber | `void set_reuse_enabled(bool)` | 在 `listen()` 前设置支持类型的接收复用 |
 
 `listen()` 仅可调用一次。回调入参仅在回调执行期间有效，需带出作用域时必须先复制。
 
@@ -116,7 +117,7 @@ auto sp = vlink::Publisher<T>::create_shared(url_str);             // shared_ptr
 | `bool suspend()` / `bool resume()` / `bool is_suspend() const` | 暂停 / 恢复 / 查询收发 |
 | `bool is_support_loan() const` | 当前后端是否支持零拷贝借贷 |
 | `Bytes loan(int64_t size)` / `bool return_loan(const Bytes&)` | 借用 / 归还共享内存（见 [§14.10](#-1410-零拷贝)） |
-| `const std::string& get_url() const` | URL 构造时返回原串；typed `Conf` 构造时为空 |
+| `const std::string& get_url() const` | URL 构造时返回原串；以具体后端对象构造时为空 |
 | `void set_safety_quit(bool)` | 退出时拒绝新的数据与 RPC 回调，等待已进入的同类回调结束后再释放后端资源 |
 | `void set_ssl_options(const SslOptions&)` | TLS 配置，须在 `init()` 前设置；后端编译能力满足时适用 mqtt/dds/ddsc/ddsr/zenoh |
 
@@ -141,7 +142,7 @@ URL 语法：`<scheme>://[<host>[:<port>]]/<path>[?<query>][#<frag>]`。`scheme`
 | `zenoh://` | Zenoh | 跨机 / 云边 | 条件 | IoT 边缘 | Beta |
 | `someip://` | vsomeip | 车载以太网 | 否 | ECU 服务化 | Beta |
 | `mqtt://` | Paho MQTT | 跨机 / 云 | 否 | IoT 云端 | Beta |
-| `fdbus://` | FDBus | 同机 | 否 | Android/Linux 混合 | Beta |
+| `fdbus://` | FDBus | 同机 | 否 | 同机服务间通信 | QNX 稳定，整体 Beta |
 
 后端选型按部署拓扑与负载推进：同进程高频传递选 `intra://`；同机大负载选 `shm://`；跨机通用选 `dds://` 或轻量 `ddsc://`；车载服务化选 `someip://`；云边协同选 `zenoh://`；云端桥接选 `mqtt://`。
 
@@ -153,7 +154,7 @@ URL 语法：`<scheme>://[<host>[:<port>]]/<path>[?<query>][#<frag>]`。`scheme`
 
 ## 🎚️ 14.6 QoS 配置
 
-节点没有运行时 `set_qos()`；QoS 可通过 URL 的 `?qos=<profile>` 引用命名 profile，也可在构造 typed `Conf` 时提供后端配置。预置 profile 按用途命名。
+节点没有运行时 `set_qos()`；QoS 可通过 URL 的 `?qos=<profile>` 引用命名 profile，也可在构造具体后端对象时提供参数。预置 profile 按用途命名。
 
 | Profile | 适用 |
 | --- | --- |
@@ -164,14 +165,14 @@ URL 语法：`<scheme>://[<host>[:<port>]]/<path>[?<query>][#<frag>]`。`scheme`
 | `command` / `alarm` / `log` | 控制指令 / 故障报警 / 日志流 |
 | `parameter` / `service` / `clock` / `static` 等 | 配置 / 发现 / 时钟 / 地图，见 [QoS 配置](05-qos.md) |
 
-所有内置 profile 均默认构造 Deadline 与 Lifespan，使 `deadline.period` 和 `lifespan.duration` 都为 `-1`。有限 Deadline 仅用于自定义周期流；有限 Lifespan 还要求通信主机之间具有可靠的时钟同步。
+所有内置 profile 均默认构造 Liveliness、Deadline 与 Lifespan，使 `liveliness.duration`、`deadline.period` 和 `lifespan.duration` 都为 `-1`。有限 Liveliness 租约或 Deadline 仅按需配置于自定义 profile；有限 Lifespan 还要求通信主机之间具有可靠的时钟同步。
 
 ```cpp
 vlink::Publisher<Imu> pub("dds://sensor/imu?qos=sensor");
 
 vlink::Qos qos = vlink::QosProfile::kSensor;
 qos.history.depth = 50;
-vlink::DdsConf::register_qos("my_sensor", qos);
+vlink::DdsTransport::register_qos("my_sensor", qos);
 vlink::Publisher<Imu> pub2("dds://sensor/imu?qos=my_sensor");
 ```
 
@@ -186,6 +187,8 @@ vlink::Publisher<Imu> pub2("dds://sensor/imu?qos=my_sensor");
 ![序列化类型自动推导](images/serialization-type-detection.png)
 
 开箱即用的类型族：POD 结构体（二进制直存，无编码转换但会内存复制）、Protobuf、FlatBuffers、DDS CDR（实现 `serialize/deserialize(Cdr&)`，生成含 encapsulation header 的字节负载）、由 `VLINK_SOMEIP_FIELDS(...)` 声明的 SOME/IP 结构、`std::string`、仅用于发送的 `const char*` / `char[]`、`vlink::Bytes`，以及实现一对编解码运算符的自定义类型。接收文本必须使用 `std::string`；SOME/IP 宏用法、部署边界及其他机制见 [消息序列化](03-serialization.md#-35-someip-与自定义序列化器)。
+
+零拷贝类型用 `VLINK_ZEROCOPY_TYPE(T, reuse, borrow)` 声明接收复用和载荷借用能力。Getter 和 Client 需要保留接收值时使用 `Serializer::deserialize_owned<TypeT>()`。类型约束见 [序列化 §3.2](03-serialization.md#-32-类型族编码与选型)。
 
 ---
 
@@ -228,7 +231,7 @@ vlink::SecurityPublisher<Msg> pub("dds://topic", cfg);
 | `public_key_pem` / `private_key_pem` | RSA 非对称封装 + AES 会话密钥 |
 | `encrypt_callback` / `decrypt_callback` | 自定义算法，旁路内置管道 |
 
-加密发生在序列化之后、传输之前，对上层透明。需 `ENABLE_SECURITY=ON`（默认开，依赖 OpenSSL）；`intra://` 与 `dds://` 的 CDR 载荷不参与逐消息加密管道。`mqtt://`、`dds://`、`ddsc://`、`zenoh://` 的通道可使用 TLS，经 `set_ssl_options()` 或 `VLINK_SSL_*` 环境变量配置。完整说明见 [安全加密](07-security.md)。
+加密发生在序列化之后、传输之前，对上层透明。需 `ENABLE_SECURITY=ON`（默认开，依赖 OpenSSL）；`intra://` 与 `dds://` 的 CDR 载荷不参与逐消息加密管道。`mqtt://`、`dds://`、`ddsc://`、`ddsr://`、`zenoh://` 在后端支持时可使用 TLS，经 `set_ssl_options()` 或 `VLINK_SSL_*` 环境变量配置。完整说明见 [安全加密](07-security.md)。
 
 ---
 
@@ -290,17 +293,19 @@ if (pub.is_support_loan()) {
 | `VLINK_LOG_LEVEL` | 日志总级别（`0=Trace` .. `5=Fatal`，`6=Off`；也接受对应英文名称） |
 | `VLINK_LOG_DIR` | 默认日志根目录，其下按 `<应用名>` 分目录 |
 | `VLINK_LOG_PID_ENABLE` | 置 `1` 在应用名目录下再按 `<PID>` 隔离，供同名多实例并存 |
-| `VLINK_DDS_IP` | DDS 发现对外通告的本机单播 IP 列表（多值以逗号或空格分隔；未设置时取 `VLINK_DISCOVER_IP`） |
-| `VLINK_DDS_NATIVE_IP` | native 模式绑定的 DDS IP（未设置时为 `127.0.0.1`） |
+| `VLINK_DDS_IP` | DDS 发现对外通告的本机单播 IP 列表（多值以逗号或空格分隔；未设置时取 `VLINK_DISCOVERY_IP`） |
+| `VLINK_DDS_NATIVE_IP` | 本地模式 DDS IP；未设置或为空时依次取 `VLINK_DISCOVERY_NATIVE_IP`、`127.0.0.1` |
 | `VLINK_DDS_PEER` | DDS 静态单播对端列表，绕开多播发现（多值以逗号或空格分隔，见 [§14.18](#-1418-跨机或容器不连通)） |
 | `VLINK_DDS_DOMAIN` | DDS domain id |
-| `VLINK_DISCOVER_DISABLE` | 置 `1` 关闭运行时发现上报 |
-| `VLINK_DISCOVER_NATIVE` | 置 `1` 仅限本机发现 |
-| `VLINK_DISCOVER_IP` | 发现组播使用的本机 IPv4 地址列表（多值以逗号或空格分隔；未设置时收发按系统路由走），同时是 `VLINK_DDS_IP` 的缺省值 |
-| `VLINK_DISCOVER_DOMAIN` | 发现域（`0`–`255`，默认 `0`）：UDP 端口取 `51600 + domain`，组播地址不变，所有进程须一致 |
+| `VLINK_DISCOVERY_DISABLE` | 置 `1` 关闭运行时发现上报 |
+| `VLINK_DISCOVERY_NATIVE` | 置 `1` 仅限本机发现 |
+| `VLINK_DISCOVERY_IP` | 发现组播使用的本机 IPv4 地址列表（多值以逗号或空格分隔；未设置时网络接口按系统路由选择；Viewer 始终额外加入回环组），同时是 `VLINK_DDS_IP` 的缺省值 |
+| `VLINK_DISCOVERY_NATIVE_IP` | 本地模式地址回退；未设置或为空时为 `127.0.0.1` |
+| `VLINK_DISCOVERY_DOMAIN` | 发现域（`0`–`255`，默认 `0`）：UDP 端口取 `29600 + domain`，组播地址不变，所有进程须一致 |
 | `VLINK_PROTO_DIR` / `VLINK_FBS_DIR` | 动态 schema 目录（`vlink-eproto`/`-efbs`） |
-| `VLINK_FASTBUFFER_PLUGIN` | 首次构造 FastBuffer 时加载的插件名或路径；未设置或空值使用普通 CPU 内存，`shm` 使用可跨进程共享的 CPU 内存 |
-| `VLINK_URL_PLUGINS` | 首次 URL 初始化前设置：完整值 `auto` 按需加载未链接的已知共享 transport，`none` / 空值关闭插件加载，其他非空值为显式预加载列表；模式值大小写不敏感 |
+| `VLINK_FASTBUFFER_PLUGIN` | 首次构造 `FastBuffer` 或 `FastBufferPool` 时加载的插件名或路径；未设置或空值使用普通 CPU 内存，`shm` 使用可跨进程共享的 CPU 内存 |
+| `VLINK_TRANSPORT_PLUGINS` | 首次 URL 初始化前设置：最终值 `auto` 按需加载未链接的已知共享 transport，`none` / 空值关闭插件加载，其他非空值为显式预加载列表；模式值大小写不敏感 |
+| `VLINK_URL_PLUGINS` | 兼容旧名，在 `VLINK_TRANSPORT_PLUGINS` 未设置或为空时读取 |
 | `VLINK_BAG_PATH` | 进程级全局录制的 bag 文件路径（后缀须为 `.vdb`/`.vdbx`/`.vcap`/`.vcapx`），录制经过 Bytes 路径的普通六原语收发 action；限制见 [消息录制与回放](09-recording.md) |
 
 如需逐节点而非进程级录制，可调用 API 层唯一录制钩子 `node.set_record_path(path)`：按相同后缀规则（`.vdb`/`.vdbx`/`.vcap`/`.vcapx`，不支持的后缀静默禁用）单独开启该节点的收发录制；`intra://` 不支持（触发 fatal 日志），`dds://` CDR 按完整封装字节录制。
@@ -320,7 +325,7 @@ vlink_generate_cpp(TARGET gen PROTO msg.proto)
 target_link_libraries(app PRIVATE gen)
 ```
 
-常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<module>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`。
+常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`。
 
 | 构建选项 | 默认 | 说明 |
 | --- | :-: | --- |
@@ -334,7 +339,7 @@ target_link_libraries(app PRIVATE gen)
 | `ENABLE_PROXY` | ON | proxy / vlink-proxy |
 | `ENABLE_VIEWER` / `ENABLE_WEBVIZ` | OFF | Qt GUI / Foxglove · Rerun 桥接 |
 
-模块裁剪开关 `SKIP_*` 与完整选项表见 [快速开始](01-started.md)。
+后端裁剪开关 `SKIP_*` 与完整选项表见 [快速开始](01-started.md)。
 
 ---
 
@@ -366,7 +371,8 @@ if (cli.invoke(req, r, std::chrono::seconds(1))) {           // 同步出参
   use(r);
 }
 
-if (auto opt = cli.invoke(req, std::chrono::seconds(1))) {   // 同步 optional
+auto opt = cli.invoke(req, std::chrono::seconds(1));
+if (opt) {   // 同步 optional
   use(*opt);
 }
 
@@ -409,7 +415,7 @@ vlink-check diag
 # 3) 列出网络内活跃节点,判断两端是否互相发现(加 -n 仅查本机)
 vlink-list
 
-# 4) 查看本次构建编入的后端模块与启用特性
+# 4) 查看本次构建编入的后端与启用特性
 vlink-info -l
 ```
 
@@ -420,7 +426,7 @@ vlink-info -l
 | `VLINK_LOG_LEVEL=0` | C++ 层异常 `what()`，多数错误的直接来源 |
 | `vlink-check diag` | 运行环境（网络、内核、共享内存）的逐项体检结论 |
 | `vlink-list` | 当前网络的节点与话题拓扑，判断发现是否成功（`-n` 仅列本机节点） |
-| `vlink-info -l` | 本次构建的后端模块清单与特性开关 |
+| `vlink-info -l` | 本次构建的后端清单与特性开关 |
 
 ---
 
@@ -443,7 +449,7 @@ DiscoveryReporter 基于 `239.255.0.100` 的 UDP 多播上报节点与端点元�
 
 ![服务发现网络](images/discovery-network.png)
 
-`vlink-list` 列不出任何节点时，可检查 `239.255.0.100` 路由表项、`VLINK_DISCOVER_IP` 是否遗漏了目标网段的本机地址、`set_discovery_enabled(false)` 以及 DiscoveryReporter 是否被禁用。设置 `VLINK_DISCOVER_IP` 后 Reporter 与 Viewer 逐地址指定多播出口并加组，不依赖该路由表项；未设置时收发都按系统路由走。
+`vlink-list` 列不出任何节点时，可检查 `239.255.0.100` 路由表项、`VLINK_DISCOVERY_IP` 是否遗漏了目标网段的本机地址、`set_discovery_enabled(false)` 以及 DiscoveryReporter 是否被禁用。设置 `VLINK_DISCOVERY_IP` 后 Reporter 与 Viewer 逐地址指定多播出口并加组，不依赖该路由表项；未设置时网络接口按系统路由选择。Viewer 始终额外加入回环组，网络接口加入失败也保留回环发现。Native 播放节点的公告始终仅经回环发送。
 
 排除链路本身的最小验证：以下两段代码的 URL 逐字相同，构成一条最短的收发回路。
 
@@ -468,7 +474,7 @@ sub.listen([](const MyMsg& msg) { VLOG_I("received"); });
 
 | 环节 | 确认方法与处置 |
 | --- | --- |
-| 防火墙 | 按后端放行实际数据与发现端口；若仅拓扑工具不可见，再检查 `239.255.0.100` 的发现端口（`51600 + VLINK_DISCOVER_DOMAIN`，默认 `51600`） |
+| 防火墙 | 按后端放行实际数据与发现端口；若仅拓扑工具不可见，再检查 `239.255.0.100` 的发现端口（`29600 + VLINK_DISCOVERY_DOMAIN`，默认 `29600`） |
 | 网卡多播标记 | `ip link show eth0 \| grep MULTICAST` 应含 `MULTICAST` |
 | 容器网络 | `--net=host` 可用于区分 bridge/NAT 问题；需要的端口与多播取决于所用后端 |
 | 容器共享内存 | `/dev/shm` 默认 64 MB，`shm://` 易失败，启动加 `--shm-size=2g` |
@@ -531,11 +537,11 @@ ls /dev/shm | grep iox           # 验证共享内存段是否存在
 | `Invalid character found in the URL transport prefix.` | scheme 含非法字符 |
 | `A path is required on a hierarchical URL, even an empty path.` | URL 缺少 path 部分 |
 | `Bad key in the query string!` | `?` 之后的查询参数名拼写错误 |
-| `Unsupported plugin module, libname: ...` | 该 scheme 对应后端未编入本次构建，或插件库未找到 |
+| `Unsupported transport plugin, libname: ...` | 该 scheme 对应后端未编入本次构建，或插件库未找到 |
 
-最后一条对应后端模块缺失：以 `vlink-info -l` 查看 `Modules:` 行是否含目标后端；项目的 `find_package(vlink REQUIRED COMPONENTS ...)` 须列出所需模块。
+最后一条对应后端缺失：以 `vlink-info -l` 查看 `Transports:` 行是否含目标后端；项目的 `find_package(vlink REQUIRED COMPONENTS ...)` 须列出所需后端。
 
-链接期出现 `undefined reference to vlink::...` 时，根因通常是漏链核心库——模块库依赖核心库，核心库须始终在列。
+链接期出现 `undefined reference to vlink::...` 时，根因通常是漏链核心库——后端库依赖核心库，核心库须始终在列。
 
 ```cmake
 target_link_libraries(app PRIVATE vlink::vlink vlink::shm vlink::dds)
@@ -611,13 +617,13 @@ if (!pub.init()) {
 | --- | --- |
 | `The URL transport prefix cannot be empty.` | URL 缺少 `xxx://` 前缀，见 §14.20 |
 | `Bad key in the query string!` | URL `?` 之后参数名拼写错误，见 §14.20 |
-| `Unsupported plugin module, libname: ...` | scheme 对应后端未编入或插件缺失，见 §14.20 |
+| `Unsupported transport plugin, libname: ...` | scheme 对应后端未编入或插件缺失，见 §14.20 |
 | `Cdr type does not support security.` | CDR 与加密不兼容，改用 Protobuf/FlatBuffers 或 DDS-Security，见 §14.23 |
 | `Topic ... has no CDR type name.` | CDR 节点未提供 DDS 类型名；为 Bytes 节点调用 `set_ser_type(type, SchemaType::kCdr)`，或使用可自动推导类型名的 IDL/ROS 2 消息 |
 | `DDS raw/CDR mode and CDR type name cannot be changed while initialised` | 先调用 `deinit()`，修改序列化元数据后再调用 `init()` |
 | `Failed to loan buffer, size: ...` | 共享内存池不足或借出未归还，见 §14.19 |
 | `Shm roudi is not supported.` | 确认 `vlink-proxy -l 3` 已启动，业务进程不应自行启动 RouDi，见 §14.19 |
-| `ShmConf: Input string length is too long.` | 共享内存 runtime name 超过 80 字符，缩短后重试，见 §14.19 |
+| `ShmTransport: Input string length is too long.` | 共享内存 runtime name 超过 80 字符，缩短后重试，见 §14.19 |
 | `Database version is incompatible.` / `Mcap version is incompatible.` | Bag 与读取端版本错位，升级读取端，见 §14.23 |
 | `Must set proto dir [-d], ...` | 动态 proto 未设 schema 目录，以 `-d` 指定或设 `VLINK_PROTO_DIR` |
 | `Plugin: Version mismatch: ...` | 插件主版本须与 VLink 一致，重新编译插件对齐版本 |

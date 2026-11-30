@@ -38,6 +38,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "./bag_commands.h"
@@ -63,7 +64,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 #endif
 
     if VUNLIKELY (!std::filesystem::exists(filesys_source_path)) {
-      std::cerr << "The target file not exists." << std::endl;
+      std::cerr << "The source file not exists." << std::endl;
       has_quit = true;
       return -1;
     }
@@ -132,8 +133,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   std::unordered_set<std::string> final_urls_set;
 
   if (!quiet_flag) {
-    std::cout << "Please Wait...";
-    std::cout.flush();
+    std::cout << "Please Wait..." << std::endl;
   }
 
   try {
@@ -149,13 +149,15 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     return -1;
   }
 
-  int64_t date_time = player->get_info().start_timestamp % (24ULL * 60 * 60 * 1000);
+  const int64_t start_ts = player->get_info().start_timestamp;
 
-  if VUNLIKELY (date_time < 0) {
-    std::cerr << "Invalid datatime." << std::endl;
+  if VUNLIKELY (start_ts < 0) {
+    std::cerr << "Invalid datetime." << std::endl;
     has_quit = true;
     return -1;
   }
+
+  int64_t date_time = start_ts % kDayMilliseconds;
 
   if (time_method == kUseLocalTime || time_method == kUseUtcTime) {
     int64_t clock_start = date_time;
@@ -223,6 +225,13 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     record_config.ignore_compress_urls.insert(ignore_compress.begin(), ignore_compress.end());
   }
 
+  std::shared_ptr<vlink::BagPluginInterface> plugin_interface;
+
+  if VUNLIKELY (load_bag_plugin(plugin, plugin_name, plugin_interface) != 0) {
+    has_quit = true;
+    return -1;
+  }
+
   try {
     recorder = vlink::BagWriter::create(target_path, record_config);
   } catch (vlink::Exception::RuntimeError&) {
@@ -230,9 +239,8 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     return -1;
   }
 
-  if VUNLIKELY (load_and_bind_bag_plugin(plugin, plugin_name, recorder) != 0) {
-    has_quit = true;
-    return -1;
+  if (plugin_interface) {
+    recorder->bind_bag_interface(plugin_interface);
   }
 
   is_split_mode = player->is_split_mode();
@@ -272,6 +280,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     } else {
       auto iter = std::find(urls.begin(), urls.end(), url);
       bool condition = black_mode ? iter == urls.end() : iter != urls.end();
+
       if VLIKELY (condition) {
         final_urls_set.emplace(url);
         filter_urls.emplace(url);
@@ -293,20 +302,22 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     recorder->set_url_loss(url_meta.url, url_meta.loss);
   }
 
-  auto quit_function = [player](int) {
+  auto quit_function = [weak_player = std::weak_ptr<vlink::BagReader>(player)](int) {
     if VUNLIKELY (has_quit.exchange(true, std::memory_order_acq_rel)) {
       return;
     }
 
     is_broken = true;
 
-    if VLIKELY (player) {
-      player->stop();
-      player->quit(true);
+    auto player_ptr = weak_player.lock();
+
+    if (player_ptr) {
+      player_ptr->stop();
+      player_ptr->quit(true);
     }
   };
 
-  vlink::Utils::register_terminate_signal(quit_function, true);
+  vlink::Utils::register_terminate_signal(std::move(quit_function), true);
 
   player->register_begin_handler([player_ptr = player.get(), recorder_ptr = recorder.get(), &clone_write_failed]() {
     auto schema_list = player_ptr->detect_schema();
@@ -325,8 +336,8 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     }
   });
 
-  player->register_output_callback([player_ptr = player.get(), recorder_ptr = recorder.get(), actions, clone_all,
-                                    &final_urls_set, &clone_write_failed](const vlink::Frame& frame) {
+  player->register_output_callback([player_ptr = player.get(), recorder_ptr = recorder.get(), actions = actions,
+                                    clone_all, &final_urls_set, &clone_write_failed](const vlink::Frame& frame) {
     const int64_t timestamp = frame.timestamp;
     const std::string& url = frame.url;
     const vlink::ActionType action_type = frame.action_type;
@@ -366,11 +377,9 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
         return;
       }
 
-      if (!quiet_flag) {
-        if (detail_flag) {
-          std::cout << "\033[2K\r";
-          std::cout << std::fixed << std::setprecision(6) << timestamp / 1000000.0 << "s " << url << std::endl;
-        }
+      if (!quiet_flag && detail_flag) {
+        std::cout << "\033[2K\r";
+        std::cout << std::fixed << std::setprecision(6) << timestamp / 1000000.0 << "s " << url << std::endl;
       }
     }
   });
@@ -388,7 +397,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   config.auto_quit = true;
 
   if (!filter_list.empty()) {
-    config.filter_urls = filter_urls;
+    config.filter_urls = std::move(filter_urls);
   }
 
   player->play(config);
@@ -396,18 +405,17 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   int64_t rel_begin_time = begin_time > 0 ? begin_time : player->get_info().blank_duration;
   int64_t rel_end_time = end_time > 0 ? end_time : player->get_info().total_duration;
 
-  auto update_progress_function = [rel_begin_time, rel_end_time, &player]() {
-    if (player->get_status() == vlink::BagReader::kPlaying) {
-      if (!quiet_flag) {
-        int64_t time_diff = player->get_real_timestamp() - rel_begin_time;
+  bool progress_visible = false;
+  auto update_progress_function = [rel_begin_time, rel_end_time, &player, &progress_visible]() {
+    if (player->get_status() == vlink::BagReader::kPlaying && !quiet_flag) {
+      int64_t time_diff = player->get_real_timestamp() - rel_begin_time;
 
-        if (time_diff < 0) {
-          time_diff = 0;
-        }
-
-        print_progress(static_cast<double>(time_diff) /
-                       std::max(rel_end_time - rel_begin_time, static_cast<int64_t>(1)));
+      if (time_diff < 0) {
+        time_diff = 0;
       }
+
+      print_progress(static_cast<double>(time_diff) / std::max(rel_end_time - rel_begin_time, static_cast<int64_t>(1)));
+      progress_visible = true;
     }
   };
 
@@ -440,7 +448,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   recorder->wait_for_quit();
   recorder->close();
 
-  if VUNLIKELY (recorder->fail()) {
+  if VUNLIKELY (recorder->fail() || player->fail()) {
     clone_write_failed = true;
   }
 
@@ -450,19 +458,29 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   recorder.reset();
 
   if VUNLIKELY (clone_write_failed) {
+    if (progress_visible) {
+      std::cout << std::endl;
+    }
     std::cerr << "Clone did not complete; the output may be partial." << std::endl;
     return -1;
   }
 
-  if (!quiet_flag) {
-    if (is_broken) {
+  if (is_broken) {
+    if (!quiet_flag) {
       std::cout << std::endl;
       std::cout << "Break." << std::endl;
-    } else {
-      print_progress(100);
-      std::cout << std::endl;
-      std::cout << "Done." << std::endl;
     }
+
+    return -1;
+  }
+
+  if (!quiet_flag) {
+    if (!detail_flag) {
+      print_progress(1.0);
+      std::cout << std::endl;
+    }
+
+    std::cout << "Done." << std::endl;
   }
 
   return 0;

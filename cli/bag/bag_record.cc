@@ -58,11 +58,19 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
                bool sync_mode, const std::vector<std::string>& ignore_compress, const std::string& plugin_name) {
   using RawSub = vlink::Subscriber<vlink::Bytes>;
 
-  const std::string native_ip = native_mode ? vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1") : std::string();
+  const std::string native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   is_play_mode = false;
 
-  std::atomic<int> status = 0;
+  struct RecordQuitState final {
+    std::mutex mtx;
+    std::shared_ptr<vlink::MessageLoop> message_loop;
+    std::shared_ptr<vlink::BagWriter> recorder;
+    std::atomic<int> status{0};
+  };
+
+  auto quit_state = std::make_shared<RecordQuitState>();
+  auto& status = quit_state->status;
 
 #ifdef _WIN32
   auto filesys_path = std::filesystem::path(vlink::Helpers::string_to_wstring(path));
@@ -119,17 +127,26 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
 
   size_t real_max_memory_size = max_memory_size * 1024L * 1024L * 1024L;
 
-  auto quit_function = [&message_loop, &recorder, wait_time, &status](int) {
+  auto quit_function = [quit_state, wait_time](int) {
     if VUNLIKELY (has_quit.exchange(true)) {
       return;
     }
 
-    if VLIKELY (message_loop) {
-      message_loop->quit(true);
+    std::shared_ptr<vlink::MessageLoop> loop_ptr;
+    std::shared_ptr<vlink::BagWriter> recorder_ptr;
+
+    {
+      std::lock_guard lock(quit_state->mtx);
+      loop_ptr = quit_state->message_loop;
+      recorder_ptr = quit_state->recorder;
     }
 
-    if VLIKELY (recorder) {
-      recorder->clear_bag_interface();
+    if VLIKELY (loop_ptr) {
+      loop_ptr->quit(true);
+    }
+
+    if VLIKELY (recorder_ptr) {
+      recorder_ptr->clear_bag_interface();
 
       if (!quiet_flag && !detail_flag) {
         stop_print();
@@ -137,22 +154,31 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
 
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
-      std::cout << "\033[2K\rPlease wait for record(Up to " << std::fixed << std::setprecision(1) << wait_time;
-      std::cout << "s)...";
-      std::cout.flush();
-
-      if VUNLIKELY (!recorder->wait_for_idle(wait_time * 1000)) {
-        std::cerr << "BagWriter force to quit." << std::endl;
-        recorder->quit(true);
-        status = 1;
-      } else {
-        recorder->quit();
+      if (!quiet_flag) {
+        std::cout << "\033[2K\rPlease wait for record(Up to " << std::fixed << std::setprecision(1) << wait_time;
+        std::cout << "s)...";
+        std::cout.flush();
       }
 
-      std::cout << "\033[2K\r";
-      std::cout.flush();
+      if VUNLIKELY (!recorder_ptr->wait_for_idle(wait_time * 1000)) {
+        if (!quiet_flag) {
+          std::cout << std::endl;
+        }
+        std::cerr << "BagWriter force to quit." << std::endl;
+        recorder_ptr->quit(true);
+        quit_state->status = 1;
+      } else {
+        recorder_ptr->quit();
+      }
+
+      if (!quiet_flag) {
+        std::cout << "\033[2K\r";
+        std::cout.flush();
+      }
     }
 
+    recorder_ptr.reset();
+    loop_ptr.reset();
     is_broken = true;
   };
 
@@ -177,6 +203,11 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
     message_loop = discovery_viewer;
   }
 
+  {
+    std::lock_guard lock(quit_state->mtx);
+    quit_state->message_loop = message_loop;
+  }
+
   message_loop->async_run();
 
   if (!deft) {
@@ -191,6 +222,34 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
       std::cout << "\033[2K\r";
       std::cout.flush();
     }
+  }
+
+  auto cleanup_early_exit = [&quit_state, &message_loop, &discovery_viewer, &recorder]() {
+    if (has_quit.exchange(true)) {
+      while (!is_broken) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+
+    {
+      std::lock_guard lock(quit_state->mtx);
+      quit_state->message_loop.reset();
+      quit_state->recorder.reset();
+    }
+
+    if (message_loop) {
+      message_loop->quit(true);
+      message_loop->wait_for_quit();
+    }
+
+    discovery_viewer.reset();
+    message_loop.reset();
+    recorder.reset();
+  };
+
+  if VUNLIKELY (has_quit.load(std::memory_order_acquire)) {
+    cleanup_early_exit();
+    return -1;
   }
 
   vlink::BagWriter::Config config;
@@ -219,16 +278,27 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
 
   std::unordered_set<std::string> target_urls_set(urls.begin(), urls.end());
 
-  try {
-    recorder = vlink::BagWriter::create(path, config);
-  } catch (vlink::Exception::RuntimeError&) {
-    has_quit = true;
+  std::shared_ptr<vlink::BagPluginInterface> plugin_interface;
+
+  if VUNLIKELY (load_bag_plugin(plugin, plugin_name, plugin_interface) != 0) {
+    cleanup_early_exit();
     return -1;
   }
 
-  if VUNLIKELY (load_and_bind_bag_plugin(plugin, plugin_name, recorder) != 0) {
-    has_quit = true;
+  try {
+    recorder = vlink::BagWriter::create(path, config);
+  } catch (vlink::Exception::RuntimeError&) {
+    cleanup_early_exit();
     return -1;
+  }
+
+  {
+    std::lock_guard lock(quit_state->mtx);
+    quit_state->recorder = recorder;
+  }
+
+  if (plugin_interface) {
+    recorder->bind_bag_interface(plugin_interface);
   }
 
   is_split_mode = recorder->is_split_mode();
@@ -306,8 +376,9 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
           }
 
           const auto current_schema_type = target_sub->get_schema_type();
-          const auto expected_schema_type =
-              info.schema_type == vlink::SchemaType::kUnknown ? current_schema_type : info.schema_type;
+          const auto expected_schema_type = (info.ser_type.empty() || info.schema_type == vlink::SchemaType::kUnknown)
+                                                ? current_schema_type
+                                                : info.schema_type;
 
           if VUNLIKELY (target_sub->get_ser_type() != info.ser_type || current_schema_type != expected_schema_type ||
                         sub_iter->second.getter_semantics != getter_semantics) {
@@ -392,7 +463,7 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
           return;
         }
 
-        int64_t timestamp = main_elapsed_timer.get() - pause_total_time;
+        int64_t timestamp = std::max<int64_t>(main_elapsed_timer.get() - pause_total_time, 0);
 
         total_size += data.size();
 
@@ -401,8 +472,16 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
         frame.url = url;
         frame.ser_type = sub_ptr->get_ser_type();
         frame.schema_type = sub_ptr->get_schema_type();
+
+        if VUNLIKELY (frame.ser_type.empty() && (frame.schema_type == vlink::SchemaType::kUnknown ||
+                                                 frame.schema_type == vlink::SchemaType::kRaw)) {
+          frame.ser_type = "raw";
+          frame.schema_type = vlink::SchemaType::kRaw;
+        }
+
         frame.action_type = getter_semantics ? vlink::ActionType::kGet : vlink::ActionType::kSubscribe;
         frame.data = vlink::Bytes::shallow_copy(data.data(), data.size());
+
         if VUNLIKELY (recorder->push(frame) < 0) {
           status = 1;
           const bool owns_quit = !has_quit.exchange(true, std::memory_order_acq_rel);
@@ -478,11 +557,13 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
               pause_total_time += pause_elapsed_timer.get();
               pause_elapsed_timer.stop();
             }
+
             is_paused = false;
           } else {
             pause_elapsed_timer.start();
             is_paused = true;
           }
+
           reset_print();
         }
       });
@@ -559,6 +640,12 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
     while (!is_broken) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+  }
+
+  {
+    std::lock_guard lock(quit_state->mtx);
+    quit_state->message_loop.reset();
+    quit_state->recorder.reset();
   }
 
   duration_timer.stop();

@@ -26,7 +26,7 @@
 int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std::string& fbstxt_file,
                    const std::string& fbs_json, const std::string& ser, vlink::SchemaType schema_type,
                    bool use_blob_encoding, bool native_mode, int times, int interval) {
-  const std::string native_ip = native_mode ? vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1") : std::string();
+  const std::string native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   if VUNLIKELY (!has_intra_bind && vlink::Url::is_intra_type(url)) {
     std::cerr << "Cannot pub intra url." << std::endl;
@@ -81,7 +81,9 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
       return;
     }
 
-    if (auto viewer = weak_viewer.lock()) {
+    auto viewer = weak_viewer.lock();
+
+    if (viewer) {
       viewer->quit(true);
     }
   };
@@ -98,6 +100,16 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
 
     VLINK_TERM_OUT << "\033[2K\r";
     VLINK_TERM_OUT.flush();
+
+    if VUNLIKELY (discovery_viewer->is_ready_to_quit() || has_quit.load(std::memory_order_relaxed)) {
+      has_quit = true;
+
+      raw_pub.reset();
+      parser.reset();
+      discovery_viewer.reset();
+
+      return 0;
+    }
 
     target_ser = discovery_viewer->get_ser_type(url);
 
@@ -148,9 +160,9 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
   const bool is_blob_type = target_schema_type == vlink::SchemaType::kRaw && use_blob_encoding;
   const bool is_text_type =
       !is_blob_type && (target_schema_type == vlink::SchemaType::kRaw || is_text_ser_type(target_ser));
-  const bool is_zerocopy_type = target_schema_type == vlink::SchemaType::kZeroCopy;
 
-  if VUNLIKELY (is_zerocopy_type) {
+  if VUNLIKELY (target_schema_type != vlink::SchemaType::kFlatbuffers &&
+                target_schema_type != vlink::SchemaType::kRaw) {
     std::cerr << "efbs pub only supports flatbuffers or raw text/json payloads." << std::endl;
     has_quit = true;
     return -1;
@@ -298,6 +310,12 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
 
       if VUNLIKELY (!load_text_for_file(fbstxt_file, json_text)) {
         std::cerr << "load_text_for_file failed." << std::endl;
+        has_quit = true;
+        return -1;
+      }
+
+      if VUNLIKELY (json_text.find('\0') != std::string::npos) {
+        std::cerr << "Parse flatbuffers json failed: input contains NUL byte." << std::endl;
         has_quit = true;
         return -1;
       }

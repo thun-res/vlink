@@ -24,6 +24,7 @@
 #include <vlink/base/helpers.h>
 #include <vlink/base/utils.h>
 #include <vlink/extension/bag_reader.h>
+#include <vlink/impl/node_impl.h>
 #include <vlink/vlink.h>
 
 #include <algorithm>
@@ -35,7 +36,6 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -49,7 +49,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
              const std::string& plugin_name) {
   using RawPub = vlink::Publisher<vlink::Bytes>;
 
-  const std::string native_ip = native_mode ? vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1") : std::string();
+  const std::string native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   is_play_mode = true;
 
@@ -83,8 +83,6 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
   std::vector<std::string> filter_list = vlink::Helpers::split_any(filter);
 
-  std::unordered_set<std::string> filter_urls;
-
   try {
     player = vlink::BagReader::create(path, true);
   } catch (vlink::Exception::RuntimeError&) {
@@ -98,13 +96,15 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     return -1;
   }
 
-  int64_t date_time = player->get_info().start_timestamp % (24ULL * 60 * 60 * 1000);
+  const int64_t start_ts = player->get_info().start_timestamp;
 
-  if VUNLIKELY (date_time < 0) {
-    std::cerr << "Invalid datatime." << std::endl;
+  if VUNLIKELY (start_ts < 0) {
+    std::cerr << "Invalid datetime." << std::endl;
     has_quit = true;
     return -1;
   }
+
+  int64_t date_time = start_ts % kDayMilliseconds;
 
   if (input_time_method == kUseLocalTime || input_time_method == kUseUtcTime) {
     int64_t clock_start = date_time;
@@ -208,6 +208,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
       if (native_mode) {
         pub->set_property("dds.ip", native_ip);
+        pub->set_property("discovery.native", "1");
       }
 
       pub->set_ser_type(ser, meta.schema_type);
@@ -221,12 +222,12 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
       }
 
       pub_map.emplace(url, std::move(pub));
-      filter_urls.emplace(url);
     } else {
       std::shared_ptr<RawPub> pub;
 
       auto iter = std::find(urls.begin(), urls.end(), url);
       bool condition = black_mode ? iter == urls.end() : iter != urls.end();
+
       if VLIKELY (condition) {
         try {
           pub = std::make_shared<RawPub>(url, vlink::InitType::kWithoutInit);
@@ -240,6 +241,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
         if (native_mode) {
           pub->set_property("dds.ip", native_ip);
+          pub->set_property("discovery.native", "1");
         }
 
         pub->set_ser_type(ser, meta.schema_type);
@@ -253,7 +255,6 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
         }
 
         pub_map.emplace(url, std::move(pub));
-        filter_urls.emplace(url);
       }
     }
   }
@@ -283,7 +284,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     return player_ptr->get_split_index();
   };
 
-  player->register_output_callback([player_ptr = player.get(), actions, &pub_map](const vlink::Frame& frame) {
+  player->register_output_callback([player_ptr = player.get(), actions = actions, &pub_map](const vlink::Frame& frame) {
     const int64_t timestamp = frame.timestamp;
     const std::string& url = frame.url;
     const vlink::ActionType action_type = frame.action_type;
@@ -348,7 +349,8 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
           int64_t target_date_time = 0;
 
           if (time_method == kUseLocalTime) {
-            target_date_time = (date_time + player_ptr->get_info().timezone * 60 * 1000) % kDayMilliseconds;
+            target_date_time =
+                (date_time + static_cast<int64_t>(player_ptr->get_info().timezone) * 60 * 1000) % kDayMilliseconds;
 
             if (target_date_time < 0) {
               target_date_time += kDayMilliseconds;
@@ -373,16 +375,18 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
         update_print();
       });
 
-  auto quit_function = [player](int) {
+  auto quit_function = [weak_player = std::weak_ptr<vlink::BagReader>(player)](int) {
     if VUNLIKELY (has_quit.exchange(true, std::memory_order_acq_rel)) {
       return;
     }
 
     is_broken = true;
 
-    if VLIKELY (player) {
-      player->stop();
-      player->quit(true);
+    auto player_ptr = weak_player.lock();
+
+    if (player_ptr) {
+      player_ptr->stop();
+      player_ptr->quit(true);
     }
 
     // if (!quiet_flag && !detail_flag) {
@@ -394,6 +398,11 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
   if (!quiet_flag) {
     vlink::Utils::start_detect_keyboard([&quit_function, &player, rate, times](const std::string& key) {
+      auto jump = [&player, rate, times](int64_t offset) {
+        player->jump(player->get_timestamp() + offset, rate, times, false);
+        update_print();
+      };
+
       if (key == "q" || key == "esc") {
         quit_function(0);
       } else if (key == " ") {
@@ -413,18 +422,16 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
         reset_print();
       } else if (key == "left") {
-        player->jump(player->get_timestamp() - 1000, rate, times, false);
+        jump(-1000);
       } else if (key == "right") {
-        player->jump(player->get_timestamp() + 1000, rate, times, false);
+        jump(1000);
       } else if (key == "up") {
-        player->jump(player->get_timestamp() - 5000, rate, times, false);
+        jump(-5000);
       } else if (key == "down") {
-        player->jump(player->get_timestamp() + 5000, rate, times, false);
-      } else if (key == "p") {
-        if (player->get_status() == vlink::BagReader::kPaused) {
-          pause_to_next_flag = true;
-          player->pause_to_next();
-        }
+        jump(5000);
+      } else if (key == "p" && player->get_status() == vlink::BagReader::kPaused) {
+        pause_to_next_flag = true;
+        player->pause_to_next();
       }
     });
 
@@ -443,12 +450,18 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
   config.auto_quit = true;
 
   if (!filter_list.empty()) {
-    config.filter_urls = filter_urls;
+    config.filter_urls.reserve(pub_map.size());
+
+    for (const auto& entry : pub_map) {
+      config.filter_urls.emplace(entry.first);
+    }
   }
 
   player->play(config);
 
   player->run();
+
+  const bool play_read_failed = player->fail();
 
   player->clear_bag_interface();
 
@@ -470,6 +483,11 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
   if (!quiet_flag) {
     std::cout << "\033[2K\r";
     std::cout.flush();
+  }
+
+  if VUNLIKELY (play_read_failed) {
+    std::cerr << "Failed to read bag file cleanly." << std::endl;
+    return -1;
   }
 
   return 0;

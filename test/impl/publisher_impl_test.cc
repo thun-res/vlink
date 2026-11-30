@@ -47,7 +47,9 @@ class TestPublisher : public PublisherImpl {
     return has_subs_.load();
   }
 
-  bool write(const Bytes& /*msg*/) override {
+  bool write(const Bytes& msg) override {
+    (void)msg;
+
     ++write_count;
     return true;
   }
@@ -112,6 +114,7 @@ TEST_SUITE("impl-PublisherImpl") {
       if (!subscribed) {
         pub.detect_subscribers([&new_count](bool) { ++new_count; });
       }
+
       ++old_count;
     });
 
@@ -204,6 +207,29 @@ TEST_SUITE("impl-PublisherImpl") {
     CHECK_EQ(pub.has_subscriber_checks(), 1);
   }
 
+  TEST_CASE("wait_for_subscribers rechecks a stale discovery state") {
+    TestPublisher pub;
+    int callbacks = 0;
+    pub.detect_subscribers([&](bool) { ++callbacks; });
+
+    pub.set_has_subs(true);
+    pub.update_subscribers();
+    pub.set_has_subs(false);
+
+    CHECK_FALSE(pub.wait_for_subscribers(20ms));
+
+    const int checks = pub.has_subscriber_checks();
+    bool connected = false;
+    std::thread waiter([&]() { connected = pub.wait_for_subscribers(2s); });
+
+    CHECK(common_test::wait_until([&]() { return pub.has_subscriber_checks() >= checks + 3; }, 1s));
+    pub.set_has_subs(true);
+    waiter.join();
+
+    CHECK(connected);
+    CHECK_EQ(callbacks, 1);
+  }
+
   TEST_CASE("wait_for_subscribers returns true when subscriber appears mid-wait") {
     TestPublisher pub;
 
@@ -240,6 +266,14 @@ TEST_SUITE("impl-PublisherImpl") {
     bool result = static_cast<PublisherImpl&>(pub).write(data);
 
     CHECK_FALSE(result);
+  }
+
+  TEST_CASE("rvalue write defaults to the transport byte writer") {
+    TestPublisher pub;
+    PublisherImpl& impl = pub;
+
+    CHECK(impl.write(Bytes::from_string("payload")));
+    CHECK_EQ(pub.write_count, 1);
   }
 
   TEST_CASE("write(Bytes) delegates to subclass override") {

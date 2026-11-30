@@ -205,6 +205,7 @@ static void start_print() {
               2);
           std::cout << "% [" << ctx_ref.output_count << " samples]";
           std::cout.flush();
+          ctx_ref.progress_visible = true;
         }
       } else {
         std::cout << "\033[2K\r";
@@ -222,6 +223,7 @@ static void start_print() {
         std::cout << " [" << ctx_ref.output_count << " samples]";
         std::cout << "\033[0m:";
         std::cout.flush();
+        ctx_ref.progress_visible = true;
       }
     }
   });
@@ -313,12 +315,12 @@ static int stop_bag_play() {
   return 0;
 }
 
-static int start_viewer(bool native_mode) {
+static int start_viewer(bool native_mode, const std::string& target_url) {
   auto& ctx = vlink::parse::ParseContext::get();
   std::string native_ip;
 
   if (native_mode) {
-    native_ip = vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1");
+    native_ip = vlink::Utils::get_native_ip();
   }
 
   try {
@@ -340,8 +342,8 @@ static int start_viewer(bool native_mode) {
 
   ctx.main_elapsed_timer.restart();
 
-  auto sync_subs = [native_mode,
-                    native_ip = std::move(native_ip)](const std::vector<vlink::DiscoveryViewer::Info>& info_list) {
+  auto sync_subs = [native_mode, native_ip = std::move(native_ip),
+                    target_url](const std::vector<vlink::DiscoveryViewer::Info>& info_list) {
     auto& sync_ctx = vlink::parse::ParseContext::get();
     std::unordered_set<std::string> current_urls;
     current_urls.reserve(info_list.size());
@@ -351,6 +353,10 @@ static int start_viewer(bool native_mode) {
 
       for (const auto& info : info_list) {
         if ((info.type & vlink::kPublisher) == 0 && (info.type & vlink::kSetter) == 0) {
+          continue;
+        }
+
+        if (!target_url.empty() && info.url != target_url) {
           continue;
         }
 
@@ -392,9 +398,7 @@ static int start_viewer(bool native_mode) {
             continue;
           }
 
-          std::weak_ptr<RawSub> weak_sub = raw_sub;
-
-          if (!raw_sub->listen([weak_sub, url = info.url](const vlink::Bytes& bytes) {
+          if (!raw_sub->listen([weak_sub = std::weak_ptr<RawSub>(raw_sub), url = info.url](const vlink::Bytes& bytes) {
                 auto& cb_ctx = vlink::parse::ParseContext::get();
 
                 if VUNLIKELY (cb_ctx.has_quit || !cb_ctx.callback_has_set) {
@@ -500,9 +504,20 @@ static std::vector<double> evaluate_expressions(const std::vector<VariantType>& 
   return ctx.expr_ctx.evaluate_all();
 }
 
+template <typename... Args>
+static void print_parse_diagnostic(const Args&... parts) {
+  auto& ctx = vlink::parse::ParseContext::get();
+  std::lock_guard lock(ctx.print_mtx);
+  if (ctx.progress_visible) {
+    std::cout << std::endl;
+    ctx.progress_visible = false;
+  }
+  (std::cerr << ... << parts) << std::endl;
+}
+
 static void fail_output_write(const std::string& path) {
   auto& ctx = vlink::parse::ParseContext::get();
-  std::cerr << "Failed to write output file: " << path << std::endl;
+  print_parse_diagnostic("Failed to write output file: ", path);
   ctx.is_broken = true;
   ctx.callback_has_set = false;
   ctx.request_stop();
@@ -673,7 +688,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
     const bool exists = std::filesystem::exists(output_path, ec);
 
     if VUNLIKELY (ec) {
-      std::cerr << "Failed to inspect output path: " << path << " (" << ec.message() << ")" << std::endl;
+      print_parse_diagnostic("Failed to inspect output path: ", path, " (", ec.message(), ")");
       return false;
     }
 
@@ -689,12 +704,12 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
           continue;
         }
 
-        std::cerr << "Failed to compare output path with input: " << path << " (" << ec.message() << ")" << std::endl;
+        print_parse_diagnostic("Failed to compare output path with input: ", path, " (", ec.message(), ")");
         return false;
       }
 
       if VUNLIKELY (overlaps) {
-        std::cerr << "Refusing to overwrite input file: " << path << std::endl;
+        print_parse_diagnostic("Refusing to overwrite input file: ", path);
         return false;
       }
     }
@@ -790,7 +805,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
       if (!fbs_parser && !fbs_dir.empty()) {
         bool has_import = false;
         std::error_code fbs_ec;
-        auto fbs_path = std::filesystem::path(fbs_dir);
+        auto fbs_path = vlink::parse::utf8_to_path(fbs_dir);
 
         if (std::filesystem::exists(fbs_path, fbs_ec) && !fbs_ec) {
           import_fbs(fbs_parser, ser, fbs_path, fbs_path, has_import);
@@ -821,13 +836,13 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
     }
 
     warned_flatbuffers_fields = true;
-    std::cerr << "Warning: FlatBuffers field extraction is not supported in parse " << mode
-              << "; use explicit protobuf fields or raw/console output." << std::endl;
+    print_parse_diagnostic("Warning: FlatBuffers field extraction is not supported in parse ", mode,
+                           "; use explicit protobuf fields or raw/console output.");
   };
 
   {
     std::lock_guard lock(ctx.parse_callback_mtx);
-    ctx.parse_callback = [target_url, &parse_seq, &out_file_name, &proto_cache, &default_binary_field_path,
+    ctx.parse_callback = [target_url = target_url, &parse_seq, &out_file_name, &proto_cache, &default_binary_field_path,
                           &can_write_output, &table_output, &table_output_path, &table_record_count, &first_json_record,
 #ifdef VLINK_HAS_FBS_COMPILER
                           &ensure_fbs_parser, &fbs_schema, &fbs_root_object,
@@ -1094,7 +1109,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
             table_output << (first_json_record ? "\n" : ",\n") << json_text;
             first_json_record = false;
           } catch (const nlohmann::json::exception& e) {
-            std::cerr << "Failed to serialize JSON record: " << e.what() << std::endl;
+            print_parse_diagnostic("Failed to serialize JSON record: ", e.what());
             fail_output_write(table_output_path);
             return;
           }
@@ -1121,7 +1136,12 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
     try {
       ctx.bag_player->run();
     } catch (const std::exception& e) {
-      std::cerr << "Playback error: " << e.what() << std::endl;
+      print_parse_diagnostic("Playback error: ", e.what());
+      ctx.is_broken = true;
+    }
+
+    if VUNLIKELY (ctx.bag_player->fail()) {
+      print_parse_diagnostic("Failed to read bag file cleanly.");
       ctx.is_broken = true;
     }
 
@@ -1137,27 +1157,31 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
   } else {
     start_print();
 
-    auto quit_function = [discovery_viewer = ctx.discovery_viewer](int) {
+    auto stop_live = [weak_viewer = std::weak_ptr<vlink::DiscoveryViewer>(ctx.discovery_viewer)](bool broken) {
       auto& sig_ctx = vlink::parse::ParseContext::get();
 
       if VUNLIKELY (sig_ctx.has_quit.exchange(true, std::memory_order_relaxed)) {
         return;
       }
 
-      sig_ctx.is_broken = true;
+      if (broken) {
+        sig_ctx.is_broken = true;
+      }
+
+      auto discovery_viewer = weak_viewer.lock();
 
       if (discovery_viewer) {
         discovery_viewer->quit(true);
       }
     };
 
-    vlink::Utils::start_detect_keyboard([&quit_function](const std::string& key) {
+    vlink::Utils::start_detect_keyboard([stop_live](const std::string& key) {
       if (key == "q" || key == "esc") {
-        quit_function(0);
+        stop_live(false);
       }
     });
 
-    vlink::Utils::register_terminate_signal(quit_function, true);
+    vlink::Utils::register_terminate_signal([stop_live = std::move(stop_live)](int) { stop_live(true); }, true);
 
     ctx.discovery_viewer->wait_for_quit();
     ctx.has_quit = true;
@@ -1180,7 +1204,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
     table_output.close();
 
     if (!table_output.good()) {
-      std::cerr << "Failed to write output file: " << table_output_path << std::endl;
+      print_parse_diagnostic("Failed to write output file: ", table_output_path);
       ctx.is_broken = true;
     }
   }
@@ -1285,7 +1309,7 @@ int main(int argc, char* argv[]) {
       .nargs(1);
 
   program.add_argument("--native")
-      .help("Use native mode (DDS IP from VLINK_DDS_NATIVE_IP; default 127.0.0.1)")
+      .help("Use native mode (DDS IP from VLINK_DDS_NATIVE_IP, VLINK_DISCOVERY_NATIVE_IP, or 127.0.0.1)")
       .default_value(false)
       .implicit_value(true);
 
@@ -1854,7 +1878,7 @@ int main(int argc, char* argv[]) {
       return ret;
     }
   } else {
-    ret = start_viewer(native_mode);
+    ret = start_viewer(native_mode, target_url);
 
     if (ret != 0) {
       return ret;

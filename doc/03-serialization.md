@@ -33,7 +33,7 @@
 | 消息类型 | 自动编码 | 关键约束 | 适用场景 |
 | --- | --- | --- | --- |
 | POD 结构体（`SensorData`） | 内存直拷 | 两端结构体定义须完全一致；不跨字节序 | 同机高频、结构固定、追求极致开销 |
-| POD 指针（`LargeFrame*`） | 指针内容视图 | 避免 serializer 中间 owning 分配；SHM 发布仍复制一次进 transport loan | 大消息同机单拷贝传递 |
+| POD 指针（`LargeFrame*`） | 借用接收缓冲区，地址须满足 `alignof(LargeFrame)` | 避免 serializer 中间 owning 分配；SHM 发布仍复制一次进 transport loan | 大消息同机单拷贝传递 |
 | FlatBuffers 对象（`MyMsgT`） | FlatBuffers | NativeTable Object API，读写均便利 | 高性能结构化消息、需向前兼容 |
 | FlatBuffers 表指针（`const MyMsg*`） | FlatBuffers（零拷贝只读） | 指针指向接收缓冲区，仅在回调内有效 | 高性能只读路径 |
 | FlatBuffers builder（含 `fbb_` + `Finish()`） | FlatBuffers | 直接发布手工构建的 builder，序列化时完成构建并按最终大小申请目标缓冲 | 自管缓冲区的高性能写入路径 |
@@ -47,6 +47,24 @@
 | `vlink::DynamicData` | 类型名标签 + 已序列化负载 | 运行期按类型名标签选择编解码，无需编译期固定消息类型，见 [3.6](#-36-dds-cdr-与-dynamicdata) | 监控、协议桥接 |
 
 判据的取舍要点：POD 提供最低开销，但不携带版本信息且不跨字节序；FlatBuffers 与 Protobuf 以编码开销换取结构演进能力；`Bytes` 不解释内容，适合协议透传。后端选择与 URL 写法见 [传输后端](04-transport.md)；面向感知的零拷贝容器见 [零拷贝](06-zerocopy.md)。
+
+Subscriber 默认对 `Serializer::is_reuse_supported<T>()` 返回 `true` 的类型复用解码对象。可在 `listen()` 前调用 `set_reuse_enabled(false)` 关闭。同线程重入时，每个仍在执行的回调持有独立对象。容器容量可能保留到接收线程退出。
+
+| 接收复用 | 类型与条件 |
+| --- | --- |
+| 默认支持 | `std::string`、POD 值、`DynamicData`、内置 zerocopy 消息值、Protobuf 生成消息值、FlatBuffers 生成的 NativeTable、结构名与字段名均未占用复用标记的 AUTOSAR 生成结构、ROS 2 的 `has_fixed_size<T>` 为真的生成消息 |
+| 按类型声明 | 自定义、流式、其他 CDR，以及自行实现 DynamicData、Protobuf、SOME/IP 接口的值类型可公开声明 `static constexpr bool kEnableReceiveReuse{true};`。每次成功解码须完整覆盖旧值，包括解码失败后的状态。手写 `VLINK_SOMEIP_FIELDS` 只描述线格式；派生字段无法完整覆盖时须在派生类关闭复用 |
+| 直接传递或借用 | `Bytes` 直接传给回调；`shared_ptr`、Arena 指针、FlatBuffers 表指针和 POD 指针沿用各自的所有权契约 |
+| 无接收解码 | C 字符串、FlatBuffers builder 和未识别类型 |
+
+FlatBuffers NativeTable 在解包前仍恢复默认值，避免缺失字段残留。它可以复用外层对象，内部容器是否重新分配取决于解码实现。ROS 2 变长生成消息逐帧构造，避免嵌套解码提前返回时交付上一帧的字段。
+
+零拷贝消息在编解码和清理方法声明后使用 `VLINK_ZEROCOPY_TYPE(类名, 允许接收复用, 可能借用输入载荷)`。两个布尔参数独立生效：
+
+- 第二个参数为 `true` 时，Subscriber 可复用本类的解码对象。类型须提供公开的 `noexcept clear(bool)` 或 `noexcept clear()`；回调结束后优先调用 `clear(true)`。
+- 第三个参数为 `true` 时，`Serializer::deserialize_owned<TypeT>()` 默认构造临时消息，再通过 `deep_copy(const T&)` 保留完整值。提供 `is_owner()` 和 `move_copy(T&)` 的消息可以转移已自持的载荷。借用型派生类须用自己的类型名重新声明宏。Getter 按值读取时会复制缓存，Client 的 optional 和 future 要求从右值构造结果时保留所有权。MSVC STL 14.44 的 promise 对可默认构造的结果还会使用右值赋值。若相应操作只建立视图，请用 `std::shared_ptr<T>` 或 Client 同步出参。
+
+例如 `RawData` 使用 `VLINK_ZEROCOPY_TYPE(RawData, true, true)`；`FastBuffer` 使用 `VLINK_ZEROCOPY_TYPE(FastBuffer, true, false)`，其句柄按插件自身的契约管理。
 
 发送字符指针时，调用方必须保证其可访问到 NUL；字符数组必须在数组边界内包含 NUL。两者都只序列化首个 NUL 之前的字节。接收端不能使用 `char*` 或 `const char*`，因为指针本身不拥有反序列化存储；接收文本必须使用 `std::string`。
 
@@ -86,7 +104,7 @@ state->set_speed(80.0f);
 pub.publish(state);
 ```
 
-框架需要创建裸 Protobuf 指针对象时必须先调用 `bind_proto_arena()`：这包括 `Subscriber` 的 `MsgT`、`Server` 的 `ReqT` / `RespT`、`Client` 的 `RespT` 和 `Getter` 的 `ValueT`。`Subscriber` / `Server` 应在 `listen()` 前绑定，`Client` 应在首次调用前绑定；`Getter` 建议以 `InitType::kWithoutInit` 构造，绑定后再 `init()`。框架会为每次投递创建独立消息，避免嵌套或并发回调覆盖同一对象；消息占用的存储会保留到调用方 reset 或销毁 Arena。完整节点说明见 [通信模型](02-communication.md#-225-属性配置与查询)。
+框架需要创建裸 Protobuf 指针对象时必须先调用 `bind_proto_arena()`：这包括 `Subscriber` 的 `MsgT`、`Server` 的 `ReqT` / `RespT`、`Client` 的 `RespT` 和 `Getter` 的 `ValueT`。`Subscriber` / `Server` 应在 `listen()` 前绑定，`Client` 应在首次调用前绑定；`Getter` 建议以 `InitType::kWithoutInit` 构造，绑定后再 `init()`。框架会为每次投递创建独立消息，避免嵌套或并发回调覆盖同一对象；消息占用的存储会保留到调用方 reset 或销毁 Arena。完整节点说明见 [通信模型](02-communication.md#225--属性配置与查询)。
 
 ---
 
@@ -329,7 +347,7 @@ DDS raw/CDR 模式与 CDR 类型名参与原生 endpoint 创建，必须在 `ini
 #include "MyMessage.h"
 #include "MyMessagePubSubTypes.h"
 
-vlink::DdsConf::register_topic<MyMessagePubSubType>("my_topic");
+vlink::DdsTransport::register_topic<MyMessagePubSubType>("my_topic");
 
 vlink::Publisher<MyMessage> pub("dds://my_topic");
 MyMessage msg;

@@ -71,8 +71,14 @@ static bool read_inheritable_mb(const nlohmann::json& item, const char* key, con
   return mb_to_bytes(megabytes, field_name, result);
 }
 
-static bool read_non_negative_ms(const nlohmann::json& data, const std::string& field_name, int64_t& result) {
+static bool read_ms(const nlohmann::json& data, const std::string& field_name, int64_t& result,
+                    bool inherit_negative = false) {
   const auto& input = data.at(field_name);
+
+  if (inherit_negative && input.is_number() && input.get<double>() < 0.0) {
+    result = -1;
+    return true;
+  }
 
   if (input.is_number_float()) {
     const auto value = input.get<double>();
@@ -141,13 +147,79 @@ static bool path_is_within(const std::filesystem::path& root, const std::filesys
   auto root_iter = root.begin();
   auto candidate_iter = candidate.begin();
 
-  for (; root_iter != root.end(); ++root_iter, ++candidate_iter) {
+  for (; root_iter != root.end(); ++root_iter) {
+    if (root_iter->empty()) {
+      continue;
+    }
+
     if VUNLIKELY (candidate_iter == candidate.end() || *candidate_iter != *root_iter) {
       return false;
     }
+
+    ++candidate_iter;
   }
 
   return true;
+}
+
+static bool resolve_out_path(std::filesystem::path& path, const char* label, std::string& error) {
+  static constexpr size_t kMaxSymlinkHops = 40;
+
+  for (size_t hop = 0; hop <= kMaxSymlinkHops; ++hop) {
+    std::error_code ec;
+    path = std::filesystem::weakly_canonical(path, ec);
+
+    if VUNLIKELY (ec) {
+      error = std::string("cannot canonicalize ") + label + ": " + ec.message();
+      return false;
+    }
+
+    std::filesystem::path probe = path.root_path();
+    const auto rel = path.relative_path();
+    bool expanded = false;
+
+    for (auto it = rel.begin(); it != rel.end(); ++it) {
+      if (it->empty()) {
+        continue;
+      }
+
+      probe /= *it;
+
+      std::error_code st_ec;
+      const auto st = std::filesystem::symlink_status(probe, st_ec);
+
+      if (!st_ec && std::filesystem::is_symlink(st)) {
+        if VUNLIKELY (hop == kMaxSymlinkHops) {
+          error = std::string("too many symbolic link levels in ") + label;
+          return false;
+        }
+
+        std::error_code link_ec;
+        auto target = std::filesystem::read_symlink(probe, link_ec);
+
+        if VUNLIKELY (link_ec || target.empty()) {
+          error = std::string("cannot read symbolic link in ") + label;
+          return false;
+        }
+
+        std::filesystem::path next = target.is_absolute() ? target : (probe.parent_path() / target);
+
+        for (auto tail = std::next(it); tail != rel.end(); ++tail) {
+          next /= *tail;
+        }
+
+        path = std::move(next);
+        expanded = true;
+        break;
+      }
+    }
+
+    if (!expanded) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 static bool validate_out_file(const std::string& requested, const std::string& dump_dir,
@@ -169,22 +241,23 @@ static bool validate_out_file(const std::string& requested, const std::string& d
   auto root = std::filesystem::absolute(std::filesystem::path(dump_dir), ec);
 
   if VUNLIKELY (ec) {
-    error = "cannot resolve dump_dir: " + ec.message();
+    error = "cannot resolve dump_dir: ";
+    error += ec.message();
     return false;
   }
 
-  root = std::filesystem::weakly_canonical(root, ec);
-
-  if VUNLIKELY (ec) {
-    error = "cannot canonicalize dump_dir: " + ec.message();
+  if VUNLIKELY (!resolve_out_path(root, "dump_dir", error)) {
     return false;
   }
 
   auto candidate = requested_path.is_absolute() ? requested_path : root / requested_path;
-  candidate = std::filesystem::weakly_canonical(candidate, ec);
 
-  if VUNLIKELY (ec) {
-    error = "cannot canonicalize out_file: " + ec.message();
+  if VUNLIKELY (!resolve_out_path(candidate, "out_file", error)) {
+    return false;
+  }
+
+  if VUNLIKELY (to_lower(candidate.extension().string()) != expected_suffix) {
+    error = "out_file suffix must be " + expected_suffix;
     return false;
   }
 
@@ -242,13 +315,13 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
     }
 
     if (data.contains("default_pre_ms")) {
-      if VUNLIKELY (!read_non_negative_ms(data, "default_pre_ms", config.default_pre_ms)) {
+      if VUNLIKELY (!read_ms(data, "default_pre_ms", config.default_pre_ms)) {
         return false;
       }
     }
 
     if (data.contains("default_post_ms")) {
-      if VUNLIKELY (!read_non_negative_ms(data, "default_post_ms", config.default_post_ms)) {
+      if VUNLIKELY (!read_ms(data, "default_post_ms", config.default_post_ms)) {
         return false;
       }
     }
@@ -274,13 +347,20 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
     }
 
     if (data.contains("retention_guard_ms")) {
-      if VUNLIKELY (!read_non_negative_ms(data, "retention_guard_ms", config.retention_guard_ms)) {
+      if VUNLIKELY (!read_ms(data, "retention_guard_ms", config.retention_guard_ms)) {
         return false;
       }
     }
 
     if (data.contains("max_dump_file_count")) {
-      config.max_dump_file_count = data.at("max_dump_file_count").get<int>();
+      const auto count = std::trunc(data.at("max_dump_file_count").get<double>());
+
+      if VUNLIKELY (!(count >= std::numeric_limits<int>::min() && count <= std::numeric_limits<int>::max())) {
+        std::cerr << "max_dump_file_count exceeds the supported integer range." << std::endl;
+        return false;
+      }
+
+      config.max_dump_file_count = static_cast<int>(count);
     }
 
     if (data.contains("enable_compress")) {
@@ -320,7 +400,7 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
     }
 
     if (data.contains("sleep_time_ms")) {
-      if VUNLIKELY (!read_non_negative_ms(data, "sleep_time_ms", config.sleep_time_ms)) {
+      if VUNLIKELY (!read_ms(data, "sleep_time_ms", config.sleep_time_ms)) {
         return false;
       }
     }
@@ -372,12 +452,12 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
       for (const auto& [url, item] : data.at("url_overrides").get_ref<const nlohmann::json::object_t&>()) {
         vlink::TriggerRecorder::UrlConfig uc;
 
-        if (item.contains("pre_ms")) {
-          uc.pre_ms = item.at("pre_ms").get<int64_t>();
+        if (item.contains("pre_ms") && !read_ms(item, "pre_ms", uc.pre_ms, true)) {
+          return false;
         }
 
-        if (item.contains("post_ms")) {
-          uc.post_ms = item.at("post_ms").get<int64_t>();
+        if (item.contains("post_ms") && !read_ms(item, "post_ms", uc.post_ms, true)) {
+          return false;
         }
 
         if (item.contains("max_packet_size")) {
@@ -486,7 +566,7 @@ int run_daemon(const DaemonArguments& arguments) {
   std::string native_ip;
 
   if (arguments.native_mode) {
-    native_ip = vlink::Utils::get_env("VLINK_DDS_NATIVE_IP", "127.0.0.1");
+    native_ip = vlink::Utils::get_native_ip();
   }
 
   std::unique_ptr<vlink::TriggerRecorder> recorder;
@@ -537,11 +617,11 @@ int run_daemon(const DaemonArguments& arguments) {
   server->set_safety_quit(true);
 
   const bool allow_outside_dir = options.allow_outside_dir;
-  const std::string expected_suffix = config.file_type == vlink::TriggerRecorder::kVcap ? ".vcap" : ".vdb";
-  const std::string dump_dir = config.dump_dir;
+  std::string expected_suffix = config.file_type == vlink::TriggerRecorder::kVcap ? ".vcap" : ".vdb";
 
-  const bool listening = server->listen(
-      [&recorder, allow_outside_dir, dump_dir, expected_suffix](const std::string& request, std::string& response) {
+  const bool listening =
+      server->listen([&recorder, allow_outside_dir, dump_dir = std::move(config.dump_dir),
+                      expected_suffix = std::move(expected_suffix)](const std::string& request, std::string& response) {
         nlohmann::json resp;
         resp["ok"] = false;
         resp["error_code"] = 0;
@@ -554,7 +634,7 @@ int run_daemon(const DaemonArguments& arguments) {
             resp["error_code"] = 3;
             resp["error_string"] = "Unknown request type";
             VLOG_W("vlink-trigger: unknown request type");
-            response = resp.dump();
+            response = resp.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
             return;
           }
@@ -570,7 +650,7 @@ int run_daemon(const DaemonArguments& arguments) {
             resp["error_code"] = 4;
             resp["error_string"] = "Invalid request: " + request_error;
             VLOG_W("vlink-trigger: invalid dump request: ", request_error);
-            response = resp.dump();
+            response = resp.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             return;
           }
 
@@ -615,7 +695,7 @@ int run_daemon(const DaemonArguments& arguments) {
           VLOG_W("vlink-trigger: invalid dump request: ", e.what());
         }
 
-        response = resp.dump();
+        response = resp.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
       });
 
   if VUNLIKELY (!listening) {
@@ -625,26 +705,30 @@ int run_daemon(const DaemonArguments& arguments) {
     return 1;
   }
 
-  std::mutex quit_mtx;
-  vlink::ConditionVariable quit_cv;
-  bool quit_flag = false;
+  struct QuitState final {
+    std::mutex mtx;
+    vlink::ConditionVariable cv;
+    bool quit_flag{false};
+  };
+
+  auto quit_state = std::make_shared<QuitState>();
 
   vlink::Utils::register_terminate_signal(
-      [&quit_mtx, &quit_cv, &quit_flag](int) {
+      [quit_state](int) {
         {
-          std::lock_guard lock(quit_mtx);
-          quit_flag = true;
+          std::lock_guard lock(quit_state->mtx);
+          quit_state->quit_flag = true;
         }
 
-        quit_cv.notify_all();
+        quit_state->cv.notify_all();
       },
       true);
 
   VLOG_I("vlink-trigger daemon started, method_url=", options.method_url);
 
   {
-    std::unique_lock lock(quit_mtx);
-    quit_cv.wait(lock, [&quit_flag] { return quit_flag; });
+    std::unique_lock lock(quit_state->mtx);
+    quit_state->cv.wait(lock, [&quit_state] { return quit_state->quit_flag; });
   }
 
   server.reset();

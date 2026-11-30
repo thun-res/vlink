@@ -9,7 +9,7 @@ import shutil
 
 class VLinkConan(ConanFile):
     name = "vlink"
-    version = "2.3.0"
+    version = "2.4.0"
     author = "Thun Lu <thun.lu@zohomail.cn>"
     license = "Apache-2.0"
     url = "https://github.com/thun-res/vlink"
@@ -117,20 +117,18 @@ class VLinkConan(ConanFile):
 
     def requirements(self):
         if not self.options.enable_cpm and not self.options.enable_cpm_all:
-            self.requires("zlib/1.3.2")
             self.requires("zstd/1.5.7")
             self.requires("sqlite3/3.53.4")
-            self.requires("openssl/3.0.21")
+            self.requires("openssl/3.0.22")
             self.requires("protobuf/3.21.12")
             self.requires("flatbuffers/25.12.19")
             self.requires("fast-dds/2.11.2")
             self.requires("cyclonedds/0.10.5")
             self.requires("iceoryx/2.0.8")
         elif not self.options.enable_cpm_all:
-            self.requires("zlib/1.3.2")
             self.requires("zstd/1.5.7")
             self.requires("sqlite3/3.53.4")
-            self.requires("openssl/3.0.21")
+            self.requires("openssl/3.0.22")
             self.requires("protobuf/3.21.12")
             self.requires("flatbuffers/25.12.19")
         if self.options.enable_viewer:
@@ -261,7 +259,7 @@ class VLinkConan(ConanFile):
         self.cpp_info.set_property("cmake_file_name", "vlink")
 
         core_deps_available = not self.options.enable_cpm_all
-        module_deps_available = not self.options.enable_cpm and not self.options.enable_cpm_all
+        transport_deps_available = not self.options.enable_cpm and not self.options.enable_cpm_all
 
         self.cpp_info.components["vlink"].libs = ["vlink"]
         if not self.options.shared:
@@ -278,7 +276,7 @@ class VLinkConan(ConanFile):
 
         self.cpp_info.components["dds"].libs = ["vlink-dds"]
         self.cpp_info.components["dds"].requires = ["vlink"]
-        if module_deps_available:
+        if transport_deps_available:
             self.cpp_info.components["dds"].requires.append("fast-dds::fastrtps")
         self.cpp_info.components["dds"].defines = ["VLINK_SUPPORT_DDS"]
         self.cpp_info.components["dds"].set_property("cmake_target_name", "vlink::dds")
@@ -286,7 +284,7 @@ class VLinkConan(ConanFile):
 
         self.cpp_info.components["ddsc"].libs = ["vlink-ddsc"]
         self.cpp_info.components["ddsc"].requires = ["vlink"]
-        if module_deps_available:
+        if transport_deps_available:
             self.cpp_info.components["ddsc"].requires.append("cyclonedds::CycloneDDS")
         self.cpp_info.components["ddsc"].defines = ["VLINK_SUPPORT_DDSC"]
         self.cpp_info.components["ddsc"].set_property("cmake_target_name", "vlink::ddsc")
@@ -294,7 +292,7 @@ class VLinkConan(ConanFile):
 
         self.cpp_info.components["shm"].libs = ["vlink-shm"]
         self.cpp_info.components["shm"].requires = ["vlink"]
-        if module_deps_available:
+        if transport_deps_available:
             self.cpp_info.components["shm"].requires.append("iceoryx::iceoryx_posh")
         self.cpp_info.components["shm"].defines = ["VLINK_SUPPORT_SHM"]
         self.cpp_info.components["shm"].set_property("cmake_target_name", "vlink::shm")

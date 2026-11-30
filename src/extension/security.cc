@@ -40,6 +40,7 @@
 
 #ifdef VLINK_ENABLE_SECURITY
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
@@ -920,6 +921,8 @@ static bool validate_rsa_key(EVP_PKEY* pkey) noexcept {
   return true;
 }
 
+static int no_passphrase_cb(char*, int, int, void*) { return 0; }
+
 static EvpPkeyPtr load_pubkey_from_pem(const std::string& pem) noexcept {
   if VUNLIKELY (!size_fits_int(pem.size())) {
     return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -931,7 +934,7 @@ static EvpPkeyPtr load_pubkey_from_pem(const std::string& pem) noexcept {
     return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  EvpPkeyPtr pkey{PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr)};
+  EvpPkeyPtr pkey{PEM_read_bio_PUBKEY(bio.get(), nullptr, no_passphrase_cb, nullptr)};
 
   if VUNLIKELY (!validate_rsa_key(pkey.get())) {
     return nullptr;
@@ -951,7 +954,7 @@ static EvpPkeyPtr load_privkey_from_pem(const std::string& pem) noexcept {
     return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  EvpPkeyPtr pkey{PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr)};
+  EvpPkeyPtr pkey{PEM_read_bio_PrivateKey(bio.get(), nullptr, no_passphrase_cb, nullptr)};
 
   if VUNLIKELY (!validate_rsa_key(pkey.get())) {
     return nullptr;
@@ -1230,6 +1233,12 @@ Security::Config Security::from_key_paths(const std::string& public_key_path, co
   return config;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
+void Security::init_openssl_crypto() noexcept {
+#ifdef VLINK_ENABLE_SECURITY
+  [[maybe_unused]] static const int kOpenSslInitialized = OPENSSL_init_crypto(0, nullptr);
+#endif
+}
+
 Security::Security() : Security(Config{}) {}
 
 Security::Security(const Config& cfg) : Security(Config{cfg}) {}
@@ -1238,6 +1247,7 @@ Security::Security(Config&& cfg) : impl_(std::make_unique<Impl>()) {
   impl_->config = std::move(cfg);
 
 #ifdef VLINK_ENABLE_SECURITY
+  init_openssl_crypto();
   const bool had_explicit_security_field = has_explicit_security_field(impl_->config);
 #endif
 
@@ -1676,6 +1686,11 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
   }
 
   if (header.mode == kEnvelopeModeSymmetric) {
+    if VUNLIKELY (impl_->private_key || impl_->verify_key) {
+      VLOG_W("Security::decrypt rejected symmetric envelope when asymmetric private_key or verify_key is configured");
+      return false;
+    }
+
     auto* key_slot = &impl_->symmetric_key;
 
     if VUNLIKELY (key_slot->key.size() < kAesKeySize || key_slot->key.data() == nullptr) {
@@ -1794,7 +1809,8 @@ bool Security::can_decrypt() const noexcept {
     return false;
   }
 
-  if (impl_->symmetric_key.key.size() >= kAesKeySize && impl_->symmetric_key.key.data() != nullptr) {
+  if (!impl_->verify_key && impl_->symmetric_key.key.size() >= kAesKeySize &&
+      impl_->symmetric_key.key.data() != nullptr) {
     return true;
   }
 

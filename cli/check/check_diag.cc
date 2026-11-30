@@ -22,6 +22,15 @@
  */
 
 #include <vlink/base/process.h>
+#include <vlink/base/uuid.h>
+
+#include <cstdio>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
 
 #include "./check_common.h"
 
@@ -216,8 +225,8 @@ void check_dds_ip(DiagContext& ctx) {
   std::string dds_ip_key = "VLINK_DDS_IP";
 
   if (dds_ip.empty()) {
-    dds_ip = vlink::Utils::get_env("VLINK_DISCOVER_IP");
-    dds_ip_key = "VLINK_DISCOVER_IP";
+    dds_ip = vlink::Utils::get_env("VLINK_DISCOVERY_IP");
+    dds_ip_key = "VLINK_DISCOVERY_IP";
   }
 
   if (dds_ip.empty()) {
@@ -245,8 +254,8 @@ void check_dds_interface(DiagContext& ctx) {
   std::string dds_ip_key = "VLINK_DDS_IP";
 
   if (dds_ip.empty()) {
-    dds_ip = vlink::Utils::get_env("VLINK_DISCOVER_IP");
-    dds_ip_key = "VLINK_DISCOVER_IP";
+    dds_ip = vlink::Utils::get_env("VLINK_DISCOVERY_IP");
+    dds_ip_key = "VLINK_DISCOVERY_IP";
   }
 
   if (dds_ip.empty()) {
@@ -309,11 +318,11 @@ void check_multicast_address(DiagContext& ctx, const int (&octets)[4], bool warn
 }
 
 void check_discover_ip(DiagContext& ctx) {
-  const auto discover_ip = vlink::Utils::get_env("VLINK_DISCOVER_IP");
+  const auto discover_ip = vlink::Utils::get_env("VLINK_DISCOVERY_IP");
   const auto discover_ip_list = vlink::Helpers::split_any_view(discover_ip);
 
   if (discover_ip_list.empty()) {
-    end_diag(ctx, DiagType::kWarning, "VLINK_DISCOVER_IP is empty");
+    end_diag(ctx, DiagType::kWarning, "VLINK_DISCOVERY_IP is empty");
     return;
   }
 
@@ -345,7 +354,7 @@ void check_discover_domain(DiagContext& ctx) {
   const uint32_t domain = vlink::DiscoveryViewer::get_listen_domain();
   const std::string channel =
       vlink::DiscoveryViewer::get_listen_address() + ":" + std::to_string(vlink::DiscoveryViewer::get_listen_port());
-  const auto value = vlink::Utils::get_env("VLINK_DISCOVER_DOMAIN");
+  const auto value = vlink::Utils::get_env("VLINK_DISCOVERY_DOMAIN");
 
   if (value.empty()) {
     end_diag(ctx, DiagType::kPass, "Domain 0 (default) on " + channel);
@@ -357,22 +366,16 @@ void check_discover_domain(DiagContext& ctx) {
 
   if VUNLIKELY (error != std::errc() || ptr != value.data() + value.size() || parsed != domain) {
     end_diag(ctx, DiagType::kFailed,
-             "VLINK_DISCOVER_DOMAIN=" + value + " is invalid, fallback to domain 0 on " + channel);
+             "VLINK_DISCOVERY_DOMAIN=" + value + " is invalid, fallback to domain 0 on " + channel);
     return;
   }
 
   end_diag(ctx, DiagType::kPass, "Domain " + std::to_string(domain) + " on " + channel);
 }
 
-void check_log_dir_space(DiagContext& ctx) {
-  std::string log_dir = vlink::Utils::get_env("VLINK_LOG_DIR");
-
-  if (log_dir.empty()) {
-    log_dir = vlink::Utils::get_tmp_dir();
-  }
-
+void check_log_dir_space(DiagContext& ctx, const std::filesystem::path& directory) {
   try {
-    auto space_info = std::filesystem::space(log_dir);
+    auto space_info = std::filesystem::space(directory);
 
     if VLIKELY (space_info.available >= 1024ULL * 1024ULL * 1024ULL) {
       end_diag(
@@ -394,29 +397,36 @@ void check_log_dir_space(DiagContext& ctx) {
   }
 }
 
-void check_log_dir_writable(DiagContext& ctx) {
-  std::string log_dir = vlink::Utils::get_env("VLINK_LOG_DIR");
+void check_log_dir_writable(DiagContext& ctx, const std::filesystem::path& directory) {
+  const auto log_dir = vlink::Helpers::path_to_string(directory);
+  const auto probe = directory / (".check_" + vlink::Uuid::random_hex());
+#ifdef _WIN32
+  const int fd =
+      ::_wopen(probe.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
 
-  if (log_dir.empty()) {
-    log_dir = vlink::Utils::get_tmp_dir();
-  }
-
-  const auto probe = std::filesystem::path(log_dir) / (".check_" + vlink::Utils::get_pid_str());
-
-  std::ofstream ofs(probe, std::ios::out | std::ios::trunc);
-
-  if VUNLIKELY (!ofs.is_open()) {
+  if VUNLIKELY (fd < 0) {
     end_diag(ctx, DiagType::kFailed, "Cannot write to " + log_dir);
     return;
   }
 
-  ofs << "check" << std::endl;
-  ofs.close();
+  const bool written = ::_write(fd, "check\n", 6) == 6;
+  const bool closed = ::_close(fd) == 0;
+#else
+  auto* file = std::fopen(probe.c_str(), "wx");
+
+  if VUNLIKELY (!file) {
+    end_diag(ctx, DiagType::kFailed, "Cannot write to " + log_dir);
+    return;
+  }
+
+  const bool written = std::fputs("check\n", file) >= 0;
+  const bool closed = std::fclose(file) == 0;
+#endif
 
   std::error_code ec;
   std::filesystem::remove(probe, ec);
 
-  end_diag(ctx, ofs.good() ? DiagType::kPass : DiagType::kFailed, log_dir);
+  end_diag(ctx, written && closed ? DiagType::kPass : DiagType::kFailed, log_dir);
 }
 
 void check_directory_env(DiagContext& ctx, const std::string& env_key, bool warn_if_missing) {
@@ -428,8 +438,13 @@ void check_directory_env(DiagContext& ctx, const std::string& env_key, bool warn
   }
 
   std::error_code ec;
+#ifdef _WIN32
+  const std::filesystem::path dir_path(vlink::Helpers::string_to_wstring(dir));
+#else
+  const std::filesystem::path dir_path(dir);
+#endif
 
-  if VUNLIKELY (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+  if VUNLIKELY (!std::filesystem::exists(dir_path, ec) || !std::filesystem::is_directory(dir_path, ec)) {
     end_diag(ctx, DiagType::kFailed, dir + " is not a directory");
     return;
   }
@@ -446,8 +461,13 @@ void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_m
   }
 
   std::error_code ec;
+#ifdef _WIN32
+  const std::filesystem::path file_path(vlink::Helpers::string_to_wstring(file));
+#else
+  const std::filesystem::path file_path(file);
+#endif
 
-  if VUNLIKELY (!std::filesystem::exists(file, ec) || !std::filesystem::is_regular_file(file, ec)) {
+  if VUNLIKELY (!std::filesystem::exists(file_path, ec) || !std::filesystem::is_regular_file(file_path, ec)) {
     end_diag(ctx, DiagType::kFailed, file + " is not a file");
     return;
   }
@@ -459,7 +479,13 @@ double sample_avg(const vlink::Function<double()>& fn, vlink::MessageLoop* loop,
   double total = 0;
 
   for (int i = 0; i < times; ++i) {
-    total += fn();
+    const double sample = fn();
+
+    if VUNLIKELY (std::isnan(sample) || sample < 0) {
+      return sample;
+    }
+
+    total += sample;
 
     if (i + 1 < times) {
       loop->wait_for_quit(interval_ms);
@@ -544,6 +570,7 @@ void check_process(DiagContext& ctx, const ProcessCheck& pc) {
     } else {
       end_diag(ctx, DiagType::kFailed, pc.label + " is not running");
     }
+
     return;
   }
 
@@ -574,7 +601,7 @@ void check_others_running(DiagContext& ctx) {
 
   const int exit_code = process.get_exit_code();
 
-  if VUNLIKELY (exit_code < 0 || exit_code > 250) {
+  if VUNLIKELY (exit_code < 0 || exit_code > 254) {
     end_diag(ctx, DiagType::kFailed, "List running failed");
   } else if (exit_code == 0) {
     end_diag(ctx, DiagType::kPass, "No vlink user process running");
@@ -824,20 +851,20 @@ void check_log_level_range(DiagContext& ctx) {
 void check_roudi_running(DiagContext& ctx) {
 #ifdef VLINK_SUPPORT_SHM
 
-  if (vlink::ShmConf::has_roudi_running()) {
+  if (vlink::ShmTransport::has_roudi_running()) {
     end_diag(ctx, DiagType::kPass, "RouDi management segment detected");
     return;
   }
 
   end_diag(ctx, DiagType::kWarning, "iox-roudi not running (shm:// needs it)");
 #else
-  end_diag(ctx, DiagType::kPass, "shm module not compiled in");
+  end_diag(ctx, DiagType::kPass, "shm transport not compiled in");
 #endif
 }
 
 #ifdef VLINK_SUPPORT_FDBUS
 void check_name_server_running(DiagContext& ctx) {
-  if (vlink::FdbusConf::has_name_server()) {
+  if (vlink::FdbusTransport::has_name_server()) {
     end_diag(ctx, DiagType::kPass, "FDBus name_server detected");
     return;
   }
@@ -864,7 +891,7 @@ void check_interface_mtu(DiagContext& ctx) {
   auto dds_ip = vlink::Utils::get_env("VLINK_DDS_IP");
 
   if (dds_ip.empty()) {
-    dds_ip = vlink::Utils::get_env("VLINK_DISCOVER_IP");
+    dds_ip = vlink::Utils::get_env("VLINK_DISCOVERY_IP");
   }
 
   std::string ip;
@@ -983,13 +1010,34 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
   run_check(ctx, "* Check rp_filter...", 50, [&ctx]() { check_rp_filter(ctx); });
 
 #if !defined(_WIN32) && !defined(__CYGWIN__)
+#ifdef RLIMIT_NOFILE
   run_check(ctx, "* Check RLIMIT_NOFILE...", 50, [&ctx]() { check_rlimit(ctx, RLIMIT_NOFILE, "nofile", 4096); });
+#endif
+#ifdef RLIMIT_MEMLOCK
   run_check(ctx, "* Check RLIMIT_MEMLOCK...", 50,
             [&ctx]() { check_rlimit(ctx, RLIMIT_MEMLOCK, "memlock", 64UL * 1024UL * 1024UL); });
 #endif
+#endif
 
-  run_check(ctx, "* Check available space for log dir...", 500, [&ctx]() { check_log_dir_space(ctx); });
-  run_check(ctx, "* Check log dir writable...", 100, [&ctx]() { check_log_dir_writable(ctx); });
+  std::string log_dir = vlink::Utils::get_env("VLINK_LOG_DIR");
+
+#ifdef _WIN32
+  if (log_dir.empty()) {
+    log_dir = vlink::Utils::get_env("VLINK_TMP_DIR");
+  }
+
+  const auto directory = log_dir.empty() ? std::filesystem::path(vlink::Utils::get_tmp_dir())
+                                         : std::filesystem::path(vlink::Helpers::string_to_wstring(log_dir));
+#else
+  if (log_dir.empty()) {
+    log_dir = vlink::Utils::get_tmp_dir();
+  }
+
+  const std::filesystem::path directory(log_dir);
+#endif
+
+  run_check(ctx, "* Check available space for log dir...", 500, [&]() { check_log_dir_space(ctx, directory); });
+  run_check(ctx, "* Check log dir writable...", 100, [&]() { check_log_dir_writable(ctx, directory); });
 
 #if defined(VLINK_SUPPORT_SHM) || defined(VLINK_SUPPORT_SHM2)
   run_check(ctx, "* Check /dev/shm space...", 100, [&ctx]() { check_shm_space(ctx); });

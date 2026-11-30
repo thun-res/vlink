@@ -23,9 +23,11 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "../base/logger.h"
@@ -35,6 +37,8 @@
 #include "../version.h"
 
 namespace vlink {
+
+class GetterImpl;
 
 template <typename ImplT, SecurityType SecT>
 inline bool Node<ImplT, SecT>::init() {
@@ -80,8 +84,12 @@ inline bool Node<ImplT, SecT>::deinit() {
   impl_->deinit();
   impl_->deinit_ext();
 
-  if constexpr (VLINK_HAS_MEMBER(ImplT, is_listened)) {
-    impl_->is_listened = false;
+  if constexpr (VLINK_HAS_MEMBER(ImplT, is_listened) && !std::is_same_v<ImplT, GetterImpl>) {
+    if constexpr (std::is_same_v<decltype(impl_->is_listened), std::atomic_bool>) {
+      impl_->is_listened.store(false, std::memory_order_release);
+    } else {
+      impl_->is_listened = false;
+    }
   }
 
   return true;
@@ -216,6 +224,7 @@ inline void Node<ImplT, SecT>::set_ser_type(const std::string& ser_type, SchemaT
   }
 
   const bool has_inited = has_inited_.load(std::memory_order_acquire);
+
   if VUNLIKELY (has_inited && impl_->transport_type == TransportType::kDds &&
                 (impl_->is_cdr_type != next_is_cdr_type || (impl_->is_cdr_type && ser_changed))) {
     VLOG_F(
@@ -237,11 +246,11 @@ inline void Node<ImplT, SecT>::set_ser_type(const std::string& ser_type, SchemaT
     impl_->deinit_ext();
   }
 
-  impl_->ser_type = ser_type;
-  impl_->schema_type = next_schema_type;
+  impl_->set_ser_type(ser_type, next_schema_type);
 
-  if (impl_->transport_type == TransportType::kDds) {
+  if (!has_inited && impl_->transport_type == TransportType::kDds) {
     impl_->is_cdr_type = next_is_cdr_type;
+
     if constexpr (VLINK_HAS_MEMBER(ImplT, is_resp_cdr_type)) {
       if (impl_->is_resp_type) {
         impl_->is_resp_cdr_type = next_is_cdr_type;
@@ -287,11 +296,13 @@ inline void Node<ImplT, SecT>::bind_proto_arena(void* proto_arena) {
 
 template <typename ImplT, SecurityType SecT>
 inline double Node<ImplT, SecT>::get_cpu_usage() const {
+#ifndef VLINK_DISABLE_PROFILER
   if VUNLIKELY (impl_->profiler) {
     return impl_->profiler->get();
-  } else {
-    return -1;
   }
+#endif
+
+  return -1;
 }
 
 template <typename ImplT, SecurityType SecT>
@@ -348,6 +359,35 @@ inline bool Node<ImplT, SecT>::enable_security(Security::Config&& cfg) {
   }
 
   return impl_->enable_security(std::move(cfg));
+}
+
+template <typename ImplT, SecurityType SecT>
+template <Serializer::Type TypeT, typename T>
+inline bool Node<ImplT, SecT>::serialize_to_transport(const T& value, Bytes& data) {
+  size_t loan_size = 0;
+  auto release = [this, &data, &loan_size](uint8_t* ptr) {
+    impl_->return_loan(Bytes::loan_internal(ptr, loan_size));
+    data.clear();
+  };
+  std::unique_ptr<uint8_t, decltype(release)> loan(nullptr, release);
+
+  const bool ok = Serializer::serialize_to_transport<TypeT>(
+      value, data, impl_->transport_type, SecT != SecurityType::kWithSecurity && is_support_loan_, [&](size_t size) {
+        auto bytes = impl_->loan(size);
+
+        if (bytes.is_loaned()) {
+          loan_size = bytes.size();
+          loan.reset(bytes.data());
+        }
+
+        return bytes;
+      });
+
+  if VLIKELY (ok) {
+    loan.release();
+  }
+
+  return ok;
 }
 
 template <typename ImplT, SecurityType SecT>

@@ -24,6 +24,7 @@
 #include "./base/wheel_timer.h"
 
 #include <atomic>
+#include <exception>
 #include <limits>
 #include <list>
 #include <mutex>
@@ -110,15 +111,15 @@ WheelTimer::~WheelTimer() {
 }
 
 void WheelTimer::start() {
-  std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
+  std::unique_lock lifecycle_lock(impl_->lifecycle_mtx, std::defer_lock);
 
-  {
-    std::lock_guard lock(impl_->mtx);
+  if (Impl::current_worker_ != impl_.get()) {
+    lifecycle_lock.lock();
+  }
 
-    if VUNLIKELY (impl_->is_running.load(std::memory_order_acquire)) {
-      VLOG_W("WheelTimer: Timer is already running.");
-      return;
-    }
+  if VUNLIKELY (is_running()) {
+    VLOG_W("WheelTimer: Timer is already running.");
+    return;
   }
 
   if (impl_->worker_thread.joinable()) {
@@ -132,8 +133,7 @@ void WheelTimer::start() {
   }
 
   try {
-    auto impl_copy = impl_;
-    impl_->worker_thread = std::thread([impl_copy]() { impl_copy->run(); });
+    impl_->worker_thread = std::thread([impl_copy = impl_]() { impl_copy->run(); });
   } catch (std::exception&) {
     // LCOV_EXCL_START GCOVR_EXCL_START
     {
@@ -147,6 +147,13 @@ void WheelTimer::start() {
 }
 
 void WheelTimer::stop() {
+  const bool on_worker = Impl::current_worker_ == impl_.get();
+  std::unique_lock lifecycle_lock(impl_->lifecycle_mtx, std::defer_lock);
+
+  if (!on_worker) {
+    lifecycle_lock.lock();
+  }
+
   {
     std::lock_guard lock(impl_->mtx);
     impl_->stop_flag.store(true, std::memory_order_release);
@@ -154,19 +161,13 @@ void WheelTimer::stop() {
 
   wakeup();
 
-  if (Impl::current_worker_ == impl_.get()) {
-    if (impl_->lifecycle_mtx.try_lock()) {
-      if (impl_->worker_thread.joinable()) {
-        impl_->worker_thread.detach();
-      }
-
-      impl_->lifecycle_mtx.unlock();
+  if (on_worker) {
+    if (lifecycle_lock.try_lock() && impl_->worker_thread.joinable()) {
+      impl_->worker_thread.detach();
     }
 
     return;
   }
-
-  std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
 
   if (impl_->worker_thread.joinable()) {
     impl_->worker_thread.join();
@@ -262,8 +263,6 @@ WheelTimer::Key WheelTimer::add(uint32_t timeout_ms, Callback&& callback, uint32
   auto it = std::prev(slot_list.end());
   impl_->timer_index[key] = {slot, it};
 
-  wakeup();
-
   return key;
 }
 
@@ -284,8 +283,6 @@ bool WheelTimer::remove(WheelTimer::Key key) {
     slot_list.erase(it->second.second);
     impl_->timer_index.erase(it);
   }
-
-  wakeup();
 
   return true;
 }
@@ -373,7 +370,7 @@ void WheelTimer::Impl::run() {
 
       for (auto it = timers.begin(); it != timers.end();) {
         if VLIKELY (it->remaining_rounds > 0) {
-          --(it->remaining_rounds);
+          --it->remaining_rounds;
           ++it;
         } else {
           if (it->repeat_interval_ms > 0) {
@@ -405,10 +402,8 @@ void WheelTimer::Impl::run() {
 
       next_tick += interval;
 
-      if (catchup_limit_snapshot > 0) {
-        if (++advanced >= catchup_limit_snapshot) {
-          break;
-        }
+      if (catchup_limit_snapshot > 0 && ++advanced >= catchup_limit_snapshot) {
+        break;
       }
     }
 
@@ -434,7 +429,13 @@ void WheelTimer::Impl::run() {
         callback = std::move(entry->second.second->callback);
       }
 
-      callback(key);
+      try {
+        callback(key);
+      } catch (const std::exception& e) {
+        CLOG_E("WheelTimer: callback threw an exception: %s.", e.what());
+      } catch (...) {
+        CLOG_E("WheelTimer: callback threw a non-std exception.");
+      }
 
       if VUNLIKELY (stop_flag.load(std::memory_order_acquire)) {
         break;

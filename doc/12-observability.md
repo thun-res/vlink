@@ -28,6 +28,8 @@
 - **进程归属**：承载该 URL 的进程标识——主机名、PID、进程名，以及发现源 IP 列表和可选的 CPU 占用。
 - **生命周期**：新节点周期广播即被纳入视图，停止广播超过心跳时限则被剔除。
 
+普通公告按发现配置选择网络接口；Native 播放节点通过 `discovery.native=1` 使用独立回环 socket，组播 TTL 为 0，接口配置失败时不回退到网络发送。Viewer 启动时即加入回环组，普通模式还监听配置的网络接口，因此 Proxy / Viewer 可先于播放器启动。`VLINK_DISCOVERY_NATIVE=1` 使接收端只接收回环来源。该范围限制的是发现公告，不改变其他传输后端的数据通道或 Proxy 的访问控制。
+
 ![Discovery 网络](images/discovery-network.png)
 
 两个边界条件需明确：
@@ -90,8 +92,8 @@ auto snapshot = viewer.get_info_list();
 | `convert_type_to_view(uint32_t type, const std::vector<Process>&)` | 同上，并附带进程列表的完整标签 |
 | `convert_type(std::string_view str)` | 将角色字符串（`"Pub"`、`"Sub"` 等）转回 `ImplType` 位 |
 | `get_listen_address()` | 返回发现子系统使用的 UDP 组播/广播地址（默认 `239.255.0.100`） |
-| `get_listen_domain()` | 返回 `VLINK_DISCOVER_DOMAIN` 选定的发现域（默认 `0`） |
-| `get_listen_port()` | 返回发现子系统使用的 UDP 端口（`51600 + domain`） |
+| `get_listen_domain()` | 返回 `VLINK_DISCOVERY_DOMAIN` 选定的发现域（默认 `0`） |
+| `get_listen_port()` | 返回发现子系统使用的 UDP 端口（`29600 + domain`） |
 
 ---
 
@@ -130,10 +132,11 @@ auto snapshot = viewer.get_info_list();
 | `ip_list` | `std::vector<std::string>`，当前仍有效的发现源 IPv4 地址，按 IPv4 数值升序排序并去重 |
 | `profiler` | 一个有效地址上报的 CPU 利用率百分比，不叠加多地址副本；`-1` 表示未启用（需 `VLINK_PROFILER_ENABLE=1`） |
 | `bridge` | 是否为 proxy 转发创建的 Publisher；旧报文缺省为 `false`，Python 同步提供此字段 |
+| `native` | 节点是否显式限制为回环发现；旧报文缺省为 `false`，Python 同步提供此字段 |
 
 `type` 是位掩码而非单一角色：同一 URL 可在同进程或跨进程上被多种角色同时使用（例如既有发布者又有订阅者），展示时统一经 `convert_type_to_view` 转换。
 
-同一 URL、同一角色下，按主机名、PID、进程名和 `bridge` 来源合并地址，保留角色与来源间的独立记录。每个地址独立超时，全部地址过期后该记录消失；`ip_list` 只包含观测到的发现源地址，不代表主机全部网卡或业务后端地址。Python 的 `DiscoveryViewer.Process.ip_list` 对应字符串列表。
+同一 URL、同一角色下，按主机名、PID、进程名、`bridge` 来源和 `native` 发现范围合并地址，保留角色与来源间的独立记录。每个地址独立超时，全部地址过期后该记录消失；`ip_list` 只包含观测到的发现源地址，不代表主机全部网卡或业务后端地址。Python 的 `DiscoveryViewer.Process.ip_list` 对应字符串列表。
 
 下例实时打印每个 URL 的角色与序列化类型，并逐进程输出 PID / 主机 / IP，在 Profiler 启用时附带 CPU 占用：
 
@@ -245,12 +248,14 @@ sub->register_status_handler([](const vlink::Status::BasePtr& status) {
 
 发现行为经环境变量调节（完整说明见 [集成与扩展](13-integration.md)）：
 
+工具的本地模式地址优先级见 [DDS 运行时配置](13-integration.md#-1323-dds-传输)。
+
 | 环境变量 | 作用 |
 | ---- | ---- |
-| `VLINK_DISCOVER_DISABLE=1` | 禁用本进程的发现上报 |
-| `VLINK_DISCOVER_NATIVE=1` | 仅限本机发现（组播绑定 loopback） |
-| `VLINK_DISCOVER_IP=<ip,...>` | 指定发现组播逐地址发送与加组的本机 IPv4 地址；未设置时收发按系统路由走；同时是 `VLINK_DDS_IP` 的缺省值 |
-| `VLINK_DISCOVER_DOMAIN=<0-255>` | 发现域，默认 `0`：UDP 端口取 `51600 + domain`，组播地址与路由不变；须在所有进程上设为同一值；非十进制数字或超出 `[0,255]` 的值会告警并回落到 `0`，该值在进程内读取一次，此后修改无效 |
+| `VLINK_DISCOVERY_DISABLE=1` | 禁用本进程的发现上报 |
+| `VLINK_DISCOVERY_NATIVE=1` | 仅限本机发现（组播绑定 loopback） |
+| `VLINK_DISCOVERY_IP=<ip,...>` | 指定普通发现公告逐地址发送与加组的本机 IPv4 地址；未设置时网络接口按系统路由选择；Viewer 始终额外加入回环组；同时是 `VLINK_DDS_IP` 的缺省值 |
+| `VLINK_DISCOVERY_DOMAIN=<0-255>` | 发现域，默认 `0`：UDP 端口取 `29600 + domain`，组播地址与路由不变；须在所有进程上设为同一值；非十进制数字或超出 `[0,255]` 的值会告警并回落到 `0`，该值在进程内读取一次，此后修改无效 |
 | `VLINK_PROFILER_ENABLE=1` | 启用 CPU Profiler，使 `Process::profiler` 有效 |
 
 若需让单个节点不出现在发现视图，可在 `init()` 之前关闭其上报。这要求节点以延迟初始化方式构造：
@@ -367,7 +372,7 @@ vlink-proxy -d 0 -k "my_secret_key"
 | ---- | ---- |
 | `kObserveAll` | 观察域内全部话题：监控面板、Foxglove/Rerun 全量桥接 |
 | `kObserveOne` | 仅观察 `url_meta_list` 指定的单个话题 |
-| `kRecord` | 录制指定话题，配合落盘工具 |
+| `kRecord` | 录制 `url_meta_list` 指定话题，配合落盘工具；服务端不应用 `filter_str` / `filter_type`，`kController` 端不投递 `InfoCallback` |
 | `kPlay` | 回放注入：经 `send_data()` 灌入数据，服务端转发到真实话题 |
 | `kEdit` | 编辑注入：服务端转发控制端注入的数据 |
 | `kAuto` / `kAutoAndObserveAll` | 观察 `url_meta_list` 指定话题并接受控制端注入；后者改为观察全部话题 |
@@ -389,10 +394,10 @@ vlink-proxy -d 0 -k "my_secret_key"
 
 | 方法 | 语义 |
 | ---- | ---- |
-| `bool send_control(const Control& ctrl, bool async = true)` | 设置模式与关注话题，控制端专用。`async=true`（默认）投递到事件循环后即返回；`false` 同步发布并返回真实结果 |
+| `bool send_control(const Control& ctrl, bool async = true)` | 设置模式与关注话题，控制端专用。默认按入队顺序异步发布，返回值表示投递是否成功。`async=false` 同步发布，成功时丢弃尚未发布的旧控制，并在返回前更新 `direct` 映射 |
 | `bool send_data(const Data& data)` | 向数据通道注入一条消息（`kPlay` / `kEdit` 用），控制端专用 |
 
-`send_control()` 被内部缓存，断线重连后自动重发。`send_data()` 返回 `false` 不一定是链路故障，也可能是对端暂无订阅者，或注入数据未填全 `ser` 与 `schema` 路由元数据。
+`send_control()` 被内部缓存，断线重连后自动重发。`send_data()` 返回 `false` 不一定是链路故障，也可能是对端暂无订阅者，或注入数据缺少 `ser` / `schema` 路由元数据（`kUnknown` 仅对内置 `raw` / 文本 / JSON 及 `vlink::zerocopy::*` 类型静态推断，不会回查发现缓存）。
 
 ### 📥 12.10.4 查询接口
 
@@ -459,7 +464,7 @@ api.register_time_callback([](uint64_t sys_time, uint64_t boot_time) {
 | `role` | `kController` | 客户端角色（见 12.10.1） |
 | `domain_id` | `0` | DDS 域 ID，须与服务端一致 |
 | `security_key` | `""` | 控制面对称密钥；空串使用内置默认槽位，显式设置时须与服务端一致 |
-| `native` | `false` | 将 DDS 节点绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
+| `native` | `false` | 将 DDS 节点绑定到本地模式地址，所创建节点的发现公告仅经回环发送 |
 | `reliable` / `enable_tcp` / `direct` | `false` | 数据通道选项，三者均须与服务端完全一致 |
 | `match_version` | `true` | 是否校验 VLink 版本字符串一致 |
 
@@ -482,7 +487,7 @@ api.register_time_callback([](uint64_t sys_time, uint64_t boot_time) {
 | `-x, --max_packet_size FLOAT` | 单条消息最大转发大小（MiB，默认 4.0） |
 | `-b, --allow_ip` / `-p, --peer_ip` | 本地绑定 IP / 单播对端 IP（跨子网用） |
 | `-s, --buf_size INT` / `-e, --mtu_size INT` | DDS 收发缓冲区 / MTU 字节数（默认 0 = 内置默认） |
-| `-n, --native` | 仅发现本机节点，并将 DDS 节点绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
+| `-n, --native` | 仅发现本机节点，DDS 节点绑定到本地模式地址，所创建节点的发现公告仅经回环发送 |
 | `-c, --iox_config PATH` | 指定 Iceoryx TOML 配置；提供此项即拉起内嵌 RouDi（direct/SHM 所需） |
 | `-l, --iox_strategy INT` | Iceoryx 内存策略（1 mini / 2 低 / 3 中 / 4 高，默认 3）；提供此项即按内置策略拉起 RouDi |
 | `-m, --iox_monitoring on\|off` | Iceoryx 监控开关（默认 `on`） |
@@ -517,7 +522,7 @@ vlink-proxy --config proxy_config.json --bridge_domain_id 11 --bridge_filter "ca
 
 JSON 键与长参数名一致（去掉 `--`），例如 `domain_id`、`key`、`tcp`、`iox_config`、`runnable`、`bridge_domain_id`。每项按**显式命令行值 → JSON 值 → 内置默认值**取值，`domain_id` 默认仍为 `0`。布尔参数使用 JSON 布尔值，`runnable` 使用字符串数组，`iox_monitoring` 使用 `"on"` / `"off"`。显式空字符串、空插件列表和数值 `0` 也会覆盖 JSON；现有布尔开关出现时设为 `true`。`--config` 只指定当前文件，不递归加载其他配置。
 
-完整配置示例为 [`proxy/etc/proxy_config.json`](../proxy/etc/proxy_config.json)，其中启用了连接域 `10` 的桥接和内嵌 RouDi。JSON 中提供 `iox_config` 或 `iox_strategy` 与命令行 `-c` / `-l` 一样启用 RouDi；使用外部 RouDi 时应省略这两项。JSON 内的相对 `iox_config` 路径以 JSON 文件目录为基准，命令行路径仍以工作目录为基准。同机多个代理应共享一个 RouDi，不能各自重复启动。
+完整配置示例为 [`src/external/proxy_api/etc/proxy_config.json`](../src/external/proxy_api/etc/proxy_config.json)，其中启用了连接域 `10` 的桥接和内嵌 RouDi。JSON 中提供 `iox_config` 或 `iox_strategy` 与命令行 `-c` / `-l` 一样启用 RouDi；使用外部 RouDi 时应省略这两项。JSON 内的相对 `iox_config` 路径以 JSON 文件目录为基准，命令行路径仍以工作目录为基准。同机多个代理应共享一个 RouDi，不能各自重复启动。
 
 桥接内嵌 `ProxyAPI::kController`，使用 `kAuto` 模式按远端服务发现及 `bridge_filter` 配置采集和发布通道。远端 proxy 的控制权由 bridge 持有。两端 proxy 均需使用非 direct 数据通道，密钥、DDS 实现、可靠性和 TCP 设置须与桥接参数匹配。
 
@@ -531,7 +536,7 @@ JSON 键与长参数名一致（去掉 `--`），例如 `domain_id`、`key`、`t
 
 桥接发布表独立于本地监控控制，按源端 Info 快照增删，断连或协议错误时清除。镜像与主动采集在接收回调内同步转发，Viewer 本地投递沿用 `async`，载荷受本代理 `max_packet_size` 限制；不缓存断线期间的数据，不保证跨网络零拷贝。同机判断要求 hostname 与本机 IPv4 地址集合匹配；两端 machine-id 均非空时还须一致，允许 machine-id 为空。相同机器上的 SHM/SHM2 源通道已可直接访问，桥接按实际后端跳过这些通道，包括 `VLINK_INTRA_BIND` 映射的 intra，以避免回灌；部署须无环，不要将镜像发布通道再桥接回源端。
 
-未映射到其他传输的 intra 只报告源代理进程内的端点，避免同机其他代理的镜像反馈；桥接合并的远端订阅仍用于下行路由。开启桥接时，本地 DDS 业务端点及镜像使用本代理指定的绑定 IP、peer、buffer 和 MTU；启用 `tcp` 时设置 TCP，未启用时保留后端环境配置；`native` 优先使用 `VLINK_DDS_NATIVE_IP`。
+未映射到其他传输的 intra 只报告源代理进程内的端点，避免同机其他代理的镜像反馈；桥接合并的远端订阅仍用于下行路由。代理自身的 `allow_ip`、`peer_ip`、`buf_size`、`mtu_size` 和 `tcp` 参数仅作用于代理内部通信通道，不覆盖本地 DDS 业务端点与镜像的后端环境配置；仅启用 `native` 时将业务端点及镜像的 `dds.ip` 绑定到本地模式地址，并设置 `discovery.native=1`。
 
 停止服务并等待退出会排空桥接接收回调、撤销镜像及路由。
 
@@ -567,6 +572,12 @@ int main() {
 
 `ProxyServer` 析构同步阻塞，会等待全部 DDS 句柄清理后返回，须确保进程退出前调用。
 
+嵌入式接收可设置 `cfg.callback_mode = true`，再通过 `register_data_callback`、`register_info_callback`、`register_time_callback` 和 `send_control` 直接交互，无需本地 `ProxyAPI`。该模式与内部 Proxy DDS 通道互斥，不创建数据、控制、信息、心跳及握手端点；默认 `false` 保留原有行为。业务话题传输、发现、Field Getter、Schema 校验、过滤和大小限制沿用现有实现，远端 bridge 仍按原配置工作。
+
+数据回调在话题接收线程同步执行，载荷为 `shallow_copy` 的借用视图，仅在回调期间有效；需要保留时由应用复制。不同话题可并发调用；信息和心跳在服务端循环执行。回调在启动前注册，运行期间保持不变；停止并确认退出后才能更换、清空回调或释放捕获资源。回调不得抛出异常、阻塞等待服务端停止或执行耗时网络发送。`async` 不启动额外转发线程，`direct` 不关闭回调接收。
+
+`send_control` 返回是否成功入队，话题订阅就绪须另行确认；选择话题仍须提供匹配的 `ser` 和 `schema`。此接口仅增加进程内上行出口，未增加数据注入接口。Python 同步暴露这些接口，Data 载荷复制一次为可保留的 `bytes`，用法与生命周期见 [13.7.1](13-integration.md#1371-python)。新增 `Config` 字段改变 C++ ABI，使用方须配套更新头文件、库并重新编译。
+
 嵌入式桥接使用 `cfg.bridge.emplace()` 填写远端 `ProxyAPI::Config`，例如 `cfg.bridge->domain_id = 10`；`cfg.bridge_filter` 默认同命令行。内部强制使用 Controller，两端 `direct` 必须为 `false`。新增配置字段改变了 `Config` 布局，使用该 C++ 接口的程序需重新编译。
 
 ---
@@ -598,7 +609,7 @@ ctrl.filter_type       = 1;              // 见下文
 api.send_control(ctrl);
 ```
 
-`filter_type` 取值：`0` 全部；`1`/`2`/`3` 分别仅显示成对的 Pub+Sub / Server+Client / Setter+Getter 话题；`4`/`5`/`6` 分别显示 Event / Method / Field 类话题；`7`~`12` 分别仅显示单一角色。可用 `ProxyAPI::is_enable_filter()` 查询当前构建是否支持过滤。
+`filter_type` 取值：`0` 全部；`1`/`2`/`3` 分别仅显示成对的 Pub+Sub / Server+Client / Setter+Getter 话题；`4`/`5`/`6` 分别显示 Event / Method / Field 类话题；`7`~`12` 分别仅显示单一角色。过滤仅在 `kObserveOne` / `kObserveAll` / `kAuto` / `kAutoAndObserveAll` 模式下生效，`kRecord` 模式不应用 `filter_str` 与 `filter_type`。可用 `ProxyAPI::is_enable_filter()` 查询当前构建是否支持过滤。
 
 ---
 
@@ -631,7 +642,7 @@ cfg.peer_ip      = "192.168.1.100";  // EdgePC IP
 
 ## ⏺️ 12.17 代理监控：录制与回放
 
-**录制**：选 `kRecord` 模式，在 `DataCallback` 中立即将数据写入 bag（落盘容器用法见 [录制与回放](09-recording.md)）。`Data::raw` 仅在回调内有效，因此下例的 shallow view 只覆盖紧随其后的 `BagWriter::push()` 调用；`push()` 的异步分支会在返回前建立 owning `Bytes` 副本，同步分支则在调用内完成写入。若应用先把 `Frame` 排入自己的异步队列、稍后才调用 `push()`，必须在回调内改用 `deep_copy`。
+**录制**：选 `kRecord` 模式，在 `DataCallback` 中立即将数据写入 bag（落盘容器用法见 [录制与回放](09-recording.md)）。`kRecord` 仅按 `url_meta_list` 订阅转发，不应用 `filter_str` / `filter_type`，且 `kController` 端不投递 `InfoCallback`（连接状态与心跳 `TimeCallback` 仍正常触发）。`Data::raw` 仅在回调内有效，因此下例的 shallow view 只覆盖紧随其后的 `BagWriter::push()` 调用；`push()` 的异步分支会在返回前建立 owning `Bytes` 副本，同步分支则在调用内完成写入。若应用先把 `Frame` 排入自己的异步队列、稍后才调用 `push()`，必须在回调内改用 `deep_copy`。
 
 ```cpp
 vlink::ProxyAPI::Control ctrl;

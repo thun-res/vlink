@@ -83,7 +83,7 @@ pub.publish(vlink::Bytes::from_string("hello"));
 | `private_key_pem` | 非对称 | 接收端持有的自身私钥 |
 | `encrypt_callback` + `decrypt_callback` | 自定义 | 必须成对设置 |
 
-低频策略集中在 `Config::advanced`：`signing_key_pem` / `verify_key_pem`（均为 RSA 私钥 / 公钥 PEM）用于非对称模式下的发送方身份签名与验签（RSA-PSS-SHA256，仅在非对称加密路径生效，对称模式不签名）；`aad_context`（≤ 65535 字节，留空时框架自动以 `url|序列化类型|schema 类型` 填充并绑定进 AEAD AAD）、`replay_window`（默认 `4096`，滑动防重放窗口消息数，`0` 关闭防重放）用于绑定通道上下文与防重放。按需填写，不影响主流程。
+低频策略集中在 `Config::advanced`：`signing_key_pem` / `verify_key_pem`（均为 RSA 私钥 / 公钥 PEM）用于非对称模式下的发送方身份签名与验签（RSA-PSS-SHA256，对称消息不携带签名；接收端成功加载验签公钥或解密私钥后，内置解密路径拒绝对称消息）；`aad_context`（≤ 65535 字节，留空时框架自动以 `url|序列化类型|schema 类型` 填充并绑定进 AEAD AAD）、`replay_window`（默认 `4096`，滑动防重放窗口消息数，`0` 关闭防重放）用于绑定通道上下文与防重放。按需填写，不影响主流程。
 
 RSA 相关 PEM 可经工厂方法从文件直接加载：`from_public_key_path(path)`、`from_private_key_path(path)`、`from_key_paths(pub, priv)` 均返回预填好的 `Config`。
 
@@ -124,7 +124,7 @@ vlink::SecuritySubscriber<MyMsg> sub("dds://secure/topic", receiver_cfg);
 
 ### 7.5.3 自定义回调
 
-成对安装 `encrypt_callback` 与 `decrypt_callback`，完全绕过内置算法，用于接入 SM4、ChaCha20、HSM、白盒密码等。回调签名为 `Function<bool(const Bytes& in, Bytes& out)>`（即 `Security::Callback`）：发送端读 `in` 写出密文，接收端反之；实现必须填充 `out` 并在成功时返回 `true`，返回 `false` 视为失败——发送方 `encrypt` 失败使 `publish` / `invoke` / `set` 直接返回 `false`（消息不发送），接收方 `decrypt` 失败则在进入业务回调前丢弃该消息。仅安装单个回调（缺另一个）会被告警并双双忽略，以避免加解密不对称。
+成对安装 `encrypt_callback` 与 `decrypt_callback`，完全绕过内置算法，用于接入 SM4、ChaCha20、HSM、白盒密码等。回调签名为 `Function<bool(const Bytes& in, Bytes& out)>`（即 `Security::Callback`）：发送端读 `in` 写出密文，接收端反之；实现必须填充 `out` 并在成功时返回 `true`，返回 `false` 视为失败——发送方 `encrypt` 失败使 `publish` / `invoke` / `set` 直接返回 `false`（消息不发送），接收方 `decrypt` 失败会跳过业务回调。若解密失败的是 RPC 应答，`async_invoke()` 返回的 Future 以异常完成。仅安装单个回调（缺另一个）会被告警并双双忽略，以避免加解密不对称。
 
 ```cpp
 auto xor_codec = [](const vlink::Bytes& in, vlink::Bytes& out) -> bool {
@@ -148,7 +148,7 @@ vlink::SecuritySubscriber<vlink::Bytes> sub("dds://secure/data", cfg);
 
 ## 🚧 7.6 约束与边界条件
 
-- **双端配置必须一致**。对称模式同 `key`，或同 `passphrase + salt + iterations`；非对称模式发送方 `public_key_pem` 须对应接收方 `private_key_pem`，签名/验签同理；自定义回调双端须使用相同算法与密钥。不一致时解密失败，消息被静默丢弃（日志记录 tag 不匹配等原因）。
+- **双端配置必须一致**。对称模式同 `key`，或同 `passphrase + salt + iterations`；非对称模式发送方 `public_key_pem` 须对应接收方 `private_key_pem`，签名/验签同理；自定义回调双端须使用相同算法与密钥。不一致时解密失败，业务回调不接收消息。RPC 同步调用报告失败，Future 调用在应答解密失败时记录异常。
 - **安全节点与普通节点不可混用**。同一 topic 上一端为 `SecurityPublisher`、另一端为普通 `Subscriber` 将无法通信；双端必须同时启用安全且配置一致。
 - **空配置仅供开发**。在 `VLINK_ENABLE_SECURITY` 已编译时，缺省 `Config{}` 落入内置默认对称槽位，`is_configured()` 为 `true`，构造不会 fatal，且不会回退到明文；生产环境必须显式配置。一旦填入显式字段，密钥校验失败时也不回退到默认密钥（失败字段直接留空）。若关闭 `VLINK_ENABLE_SECURITY`，所有内置算法字段被忽略并告警，空配置使 `is_configured()` 返回 `false`，`enable_security()` 打印 `Security::Config has no usable slot.` 并返回 `false`、不安装安全对象；此时安全节点变体默认随构造执行的 `init()` 仍因缺少可用 `Security` 抛出 `Exception::RuntimeError`（仅自定义回调模式可在该编译配置下正常工作）。
 - **不保护元数据**。topic 名、发现消息、消息长度与传输层握手均不在保护范围；敏感场景须叠加传输层 TLS（[7.8](#-78-传输层-tls)）或 DDS Security 插件。
@@ -164,7 +164,7 @@ cmake -DENABLE_SECURITY=ON ...
 target_link_libraries(my_app PRIVATE vlink::vlink)
 ```
 
-关闭该选项后，内置对称 / 非对称路径不可用，仅自定义回调模式仍可工作。
+关闭该选项后，内置对称 / 非对称路径不可用，仅自定义回调模式仍可工作。`Security::init_openssl_crypto()` 负责一次性初始化 OpenSSL 加密基础状态，由 `NodeImpl::global_init()` 与 `Security` 构造自动调用；关闭 `ENABLE_SECURITY` 时为空操作。
 
 以下传输组合不支持消息级加密：构造时 `enable_security()` 打印警告（`Security::Config will ignore intra/dds(cdr) transport.`）并返回 `false`，**不安装任何安全对象**。由于安全节点变体默认以 `InitType::kWithInit` 构造，紧随其后的 `init()` 检测到无可用 `Security`，会以 `VLOG_F` 致命级日志抛出 `Exception::RuntimeError`（即构造期 fatal）。须由调用方自行避免在不可信链路上对这些传输使用 `Security*` 变体；若需在 `init()` 前自查配置，可用 `InitType::kWithoutInit` 延迟初始化并在内部 `Security` 上检查 `can_encrypt()` / `can_decrypt()`。机制原因与替代方案见 [传输后端与 URL](04-transport.md)：
 
@@ -179,7 +179,7 @@ target_link_libraries(my_app PRIVATE vlink::vlink)
 
 ## 🛡️ 7.8 传输层 TLS
 
-`VLINK_SSL_*` 系列环境变量（`VLINK_SSL_CA` / `_CERT` / `_KEY` / `_KEY_PASS` / `_VERIFY` / `_SNI` / `_CIPHERS`，分别映射到 `ssl.ca` / `ssl.cert` / `ssl.key` / `ssl.key_password` / `ssl.verify` / `ssl.server_name` / `ssl.ciphers` 属性）为支持 TLS 的传输端点提供 CA、客户端证书、证书校验等配置；显式属性优先于环境变量。具备原生 TLS 机制的后端为 `mqtt://`（Paho `MQTTClient_SSLOptions`，自动将 `tcp://` 升级为 `ssl://`）、`dds://`（Fast-DDS `TCPv4TransportDescriptor::tls_config`）、`ddsc://`（CycloneDDS，需编译期 `DDS_HAS_SSL`）、`ddsr://`（RTI Connext DDS，`SslOptions::parse_from` 写入 `dds.transport.tcp.tcp1.tls.*` 属性并启用 `NDDS_TRANSPORT_CLASSID_TLSV4_LAN`）、`zenoh://`（zenoh-c；zenoh-pico 需以 `Z_FEATURE_LINK_TLS=1` 构建）。除手动 `set_ssl_options()` / `set_property("ssl.ca", ...)` 外，`ca_file` 或 `cert_file` 任一非空即自动启用 TLS，无独立开关；DDS/CycloneDDS 启用 TLS 会强制改用 TCP 传输。DDSR 不支持通过 `ssl.verify=0` 关闭证书校验，该设置会告警并保留校验。Zenoh 1.x 映射 CA、连接/监听证书与私钥、mTLS 和 hostname 校验，但不支持 VLink 的 `ssl.server_name`、`ssl.key_password`、`ssl.ciphers` 覆盖。这属于链路层安全，与本章的消息级加密是两个独立层次，可叠加形成纵深防御：消息级加密保护 payload 端到端机密性，TLS 保护链路握手与传输通道。完整变量清单见 [集成与环境](13-integration.md)。
+`VLINK_SSL_*` 系列环境变量（`VLINK_SSL_CA` / `_CERT` / `_KEY` / `_KEY_PASS` / `_VERIFY` / `_SNI` / `_CIPHERS`，分别映射到 `ssl.ca` / `ssl.cert` / `ssl.key` / `ssl.key_password` / `ssl.verify` / `ssl.server_name` / `ssl.ciphers` 属性）为支持 TLS 的传输端点提供 CA、客户端证书、证书校验等配置；显式属性优先于环境变量。具备原生 TLS 机制的后端为 `mqtt://`（需链接 Paho 的 SSL 库 `paho-mqtt3cs`，自动将 `tcp://` 升级为 `ssl://`）、`dds://`（需启用 TLS 的 Fast DDS）、`ddsc://`（CycloneDDS，需编译期 `DDS_HAS_SSL`）、`ddsr://`（RTI Connext DDS，`SslOptions::parse_from` 写入 `dds.transport.tcp.tcp1.tls.*` 属性并启用 `NDDS_TRANSPORT_CLASSID_TLSV4_LAN`）、`zenoh://`（zenoh-c；zenoh-pico 需以 `Z_FEATURE_LINK_TLS=1` 构建）。除手动 `set_ssl_options()` / `set_property("ssl.ca", ...)` 外，`ca_file` 或 `cert_file` 任一非空即自动启用 TLS，无独立开关；DDS/CycloneDDS 启用 TLS 会强制改用 TCP 传输。Fast DDS 如果通过 `part` 指定原生 participant profile，传输由该 profile 决定，TLS 也须在其中配置。DDSR 不支持通过 `ssl.verify=0` 关闭证书校验，该设置会告警并保留校验。Zenoh 1.x 映射 CA、连接/监听证书与私钥、mTLS 和 hostname 校验，但不支持 VLink 的 `ssl.server_name`、`ssl.key_password`、`ssl.ciphers` 覆盖；`ssl.server_name` 仅由 Fast-DDS（`dds://`）生效，Paho MQTT C、CycloneDDS 与 RTI Connext DDS 亦无 SNI 覆盖。这属于链路层安全，与本章的消息级加密是两个独立层次，可叠加形成纵深防御：消息级加密保护 payload 端到端机密性，TLS 保护链路握手与传输通道。完整变量清单见 [集成与环境](13-integration.md)。
 
 ---
 

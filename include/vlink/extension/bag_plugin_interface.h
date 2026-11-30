@@ -74,14 +74,16 @@
  *
  * @verbatim
  *   read  : load .so -> bind_direction(kRead) -> register_callback -> convert_url_meta (per URL)
- *                    -> on_reset -> [on_read -> do_callback -> callback_ -> user] (per frame) -> flush
+ *                    -> on_reset -> [on_read -> do_callback -> user] (per frame) -> flush
  *   write : load .so -> bind_direction(kWrite) -> register_callback
- *                    -> on_write (per frame) -> do_callback -> callback_ -> writer persists
+ *                    -> on_write (per frame) -> do_callback -> writer persists
  * @endverbatim
  *
  * A read pass calls @c flush() only after natural completion.  If the reader observes @c stop() or
  * @c jump() before the boundary drain begins, it skips @c flush(); the next top-level session calls
  * @c on_reset() to discard that retained tail.
+ * Stop producing or reading frames before replacing a plugin.  If another thread is already changing
+ * the same host's binding, @c bind_bag_interface() and @c clear_bag_interface() throw @c std::runtime_error.
  *
  * @par Read-side example (rename a topic on replay)
  * @code
@@ -132,9 +134,12 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
+#include "../base/condition_variable.h"
 #include "../base/plugin.h"
 #include "../impl/types.h"
 
@@ -155,7 +160,7 @@ class BagPluginInterface {
   VLINK_PLUGIN_REGISTER(BagPluginInterface)
 
  protected:
-  BagPluginInterface() = default;
+  VLINK_EXPORT BagPluginInterface();
 
   virtual ~BagPluginInterface() = default;
 
@@ -200,15 +205,15 @@ class BagPluginInterface {
    * @brief Stores the forwarding sink used by @c do_callback().
    *
    * @details
-   * Invoked by the host's @c bind_bag_interface() at attach time.  The plugin keeps @p callback in
-   * @c callback_ and calls it from @c do_callback() to deliver a frame downstream -- toward the user's
+   * Invoked by the host's @c bind_bag_interface() at attach time.  The plugin invokes @p callback
+   * from @c do_callback() to deliver a frame downstream -- toward the user's
    * playback callback on the read side, or toward persistence on the write side.  Cleared (with an
    * empty callable) on rebind and at host teardown, so a plugin-owned worker thread cannot reach a
    * destroyed host.
    *
    * @param callback Sink that forwards a frame downstream.
    */
-  void register_callback(Callback&& callback);
+  VLINK_EXPORT void register_callback(Callback&& callback);
 
   /**
    * @brief Rewrites or filters a stored URL before playback begins (read side).
@@ -297,8 +302,9 @@ class BagPluginInterface {
    * asynchronous re-emit (e.g. a @c BagProcessor reorder buffer) must override this to flush those frames
    * synchronously -- typically @c processor_.flush() -- so a buffered tail is recorded / replayed instead
    * of dropped and cannot leak into the next playback pass.  The default implementation is a no-op (a
-   * synchronous plugin holds nothing back).  On detach, after @c flush() returns, the host stops delivering
-   * this plugin's emitted frames, so any frame produced afterwards is ignored.
+   * synchronous plugin holds nothing back).  Detaching from outside the plugin's output waits for
+   * in-flight deliveries.  When a delivery detaches its own binding, calls already in progress can
+   * finish, and subsequent emits are ignored.
    */
   virtual void flush();
 
@@ -307,18 +313,52 @@ class BagPluginInterface {
    *
    * @details
    * The emit helper a plugin calls -- typically from @c on_read() / @c on_write() or from a reorder
-   * buffer's output callback -- to deliver a frame downstream without touching @c callback_ directly.
-   * Invokes @c callback_ when one is registered and is otherwise a no-op.
+   * buffer's output callback -- to invoke the registered sink.  An empty binding is a no-op.
    *
    * @param frame Frame to forward to the sink.
    */
-  void do_callback(const Frame& frame);
+  VLINK_EXPORT void do_callback(const Frame& frame);
 
  protected:
   Direction direction_{Direction::kRead};
 
  private:
-  Callback callback_;
+  friend class BagReader;
+  friend class BagWriter;
+  struct Binding;
+
+  struct Gate final {
+    struct Call final {
+      explicit Call(Binding& value);
+      ~Call();
+      static void enter_output_callback();
+
+      Binding& binding;
+      bool entered;
+      bool in_output_callback{false};
+      Call* previous{nullptr};
+      static thread_local Call* current_;
+    };
+
+    std::unique_lock<std::recursive_mutex> lock_binding();
+    void close();
+    std::recursive_mutex binding_mtx;
+    uint64_t generation{0};
+    std::mutex mtx;
+    ConditionVariable cv;
+    size_t active{0};
+    bool closed{false};
+  };
+
+  using BindingPtr = std::shared_ptr<Binding>;
+
+  BindingPtr replace_callback(Callback&& callback, BindingPtr& previous, const std::shared_ptr<Gate>& gate = {});
+  void retire_callback(const BindingPtr& binding);
+  void flush_binding(const BindingPtr& binding);
+  void flush_before_destroy(const BindingPtr& binding);
+
+  std::mutex binding_mtx_;
+  BindingPtr binding_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(BagPluginInterface)
 };
@@ -330,8 +370,6 @@ class BagPluginInterface {
 inline void BagPluginInterface::bind_direction(Direction direction) { direction_ = direction; }
 
 inline BagPluginInterface::Direction BagPluginInterface::get_direction() const { return direction_; }
-
-inline void BagPluginInterface::register_callback(Callback&& callback) { callback_ = std::move(callback); }
 
 inline bool BagPluginInterface::convert_url_meta(std::string& url, std::string& ser_type,
                                                  SchemaType& schema_type) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -345,11 +383,5 @@ inline bool BagPluginInterface::convert_url_meta(std::string& url, std::string& 
 inline void BagPluginInterface::on_reset() {}
 
 inline void BagPluginInterface::flush() {}
-
-inline void BagPluginInterface::do_callback(const Frame& frame) {
-  if (callback_) {
-    callback_(frame);
-  }
-}
 
 }  // namespace vlink

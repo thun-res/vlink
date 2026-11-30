@@ -36,7 +36,7 @@ int main(int argc, char* argv[]) {
 
   // env
   vlink::Utils::unset_env("VLINK_BAG_PATH");
-  // vlink::Utils::set_env("VLINK_DISCOVER_DISABLE", "1");
+  // vlink::Utils::set_env("VLINK_DISCOVERY_DISABLE", "1");
 
   // intra_bind
   std::string intra_bind = vlink::Utils::get_env("VLINK_INTRA_BIND");
@@ -58,7 +58,7 @@ int main(int argc, char* argv[]) {
   pub_command.add_argument("--schema_plugin").help("Path to schema plugin shared library").default_value(std::string());
   pub_command.add_argument("-s", "--ser_type").help("Serialization type").default_value(std::string());
   pub_command.add_argument("-x", "--encoding")
-      .help("Encoding (protobuf/flatbuffers/raw/blob/zerocopy, blob sends binary bytes: -c hex / -f file)")
+      .help("Encoding (flatbuffers/raw/blob, blob sends binary bytes: -c hex / -f file)")
       .default_value(std::string());
   pub_command.add_argument("-n", "--native").help("Native mode").default_value(false).implicit_value(true);
   pub_command.add_argument("-f", "--fbstxt_file").help("Fbs txt file").default_value(std::string());
@@ -77,9 +77,9 @@ int main(int argc, char* argv[]) {
 
   pub_command.add_description("Publish data");
 
-  std::string pub_example_str = "Example:\n  vlink-efbs pub shm://test -d /home/fbs_dir -s pb.Test -f test.fbstxt";
+  std::string pub_example_str = "Example:\n  vlink-efbs pub shm://test -d /home/fbs_dir -s fbs.Test -f test.fbstxt";
   pub_example_str += "\n  ";
-  pub_example_str += "vlink-efbs pub shm://test -d /home/fbs_dir -s pb.Test -c '{ width: 800, height: 600 }'";
+  pub_example_str += "vlink-efbs pub shm://test -d /home/fbs_dir -s fbs.Test -c '{ width: 800, height: 600 }'";
 
   pub_command.add_epilog(std::move(pub_example_str));
 
@@ -89,7 +89,7 @@ int main(int argc, char* argv[]) {
   sub_command.add_argument("--schema_plugin").help("Path to schema plugin shared library").default_value(std::string());
   sub_command.add_argument("-s", "--ser_type").help("Serialization type").default_value(std::string());
   sub_command.add_argument("-x", "--encoding")
-      .help("Encoding (protobuf/flatbuffers/raw/blob/zerocopy)")
+      .help("Encoding (flatbuffers/raw/blob/zerocopy)")
       .default_value(std::string());
   sub_command.add_argument("-i", "--filter")
       .help("Property filter list, comma-separated or quoted space-separated")
@@ -107,7 +107,7 @@ int main(int argc, char* argv[]) {
       .default_value(static_cast<uint64_t>(1000'00000UL));
 
   sub_command.add_argument("-e", "--print_enum_string")
-      .help("Print enum number (Hot key)")
+      .help("Print enum string (Hot key)")
       .default_value(false)
       .implicit_value(true);
   sub_command.add_argument("-r", "--ignore_array")
@@ -148,7 +148,7 @@ int main(int argc, char* argv[]) {
 
   sub_command.add_description("Subscribe data");
 
-  sub_command.add_epilog("Example:\n  vlink-efbs sub shm://test -d /home/fbs_dir -s pb.Test");
+  sub_command.add_epilog("Example:\n  vlink-efbs sub shm://test -d /home/fbs_dir -s fbs.Test");
 
   argparse::ArgumentParser import_command("import", VLINK_VERSION, argparse::default_arguments::help);
   import_command.add_argument("dir").help("Fbs dir path to persist").required();
@@ -214,6 +214,16 @@ int main(int argc, char* argv[]) {
 
     auto fbstxt_file = pub_command.get<std::string>("-f");
     auto fbstxt_content = pub_command.get<std::string>("-c");
+
+#ifdef _WIN32
+    if (pub_command.is_used("-f")) {
+      try {
+        fbstxt_file = vlink::Helpers::path_to_string(std::filesystem::path(fbstxt_file));
+      } catch (std::filesystem::filesystem_error&) {
+      }
+    }
+#endif
+
     const auto& ser = pub_command.get<std::string>("-s");
     auto encoding = pub_command.get<std::string>("-x");
     std::transform(encoding.begin(), encoding.end(), encoding.begin(),
@@ -255,7 +265,6 @@ int main(int argc, char* argv[]) {
                          times, interval);
 
     return ret;
-
   } else if (program.is_subcommand_used("sub")) {
     const auto& url = sub_command.get<std::string>("url");
     const auto& ser = sub_command.get<std::string>("-s");

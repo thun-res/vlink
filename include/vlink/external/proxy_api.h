@@ -366,7 +366,7 @@ class VLINK_PROXY_API_EXPORT ProxyAPI : public MessageLoop {
     int domain_id{0};             ///< DDS domain ID; must match the server's @c domain_id.
     std::string dds_impl{"dds"};  ///< DDS implementation: "dds", "ddsc", "ddsr", etc.
     std::string security_key;     ///< Optional security key; empty selects the default slot.
-    bool native{false};           ///< Bind all DDS endpoints to @c VLINK_DDS_NATIVE_IP (default @c 127.0.0.1).
+    bool native{false};           ///< Native DDS binding and loopback-only discovery for direct publishers/setters.
     bool reliable{false};         ///< Use reliable DDS QoS; must match the server.
     bool direct{false};           ///< Use direct SHM channels for data; must match the server.
     bool enable_tcp{false};       ///< Use TCP transport for data channels; must match the server.
@@ -515,17 +515,22 @@ class VLINK_PROXY_API_EXPORT ProxyAPI : public MessageLoop {
    * @c kListener.  The control is cached internally and automatically re-sent when
    * the server reconnects after a dropout.
    *
-   * When @p async is @c true (default) the DDS @c Control publish is posted to the
-   * @c MessageLoop thread and the return value reports only whether posting was
-   * accepted.  When @p async is @c false the publish runs synchronously on the
-   * calling thread and the return value reports the publish result.  In direct
-   * mode, direct-map synchronisation is still queued on the @c MessageLoop, so the
-   * return value also depends on whether that enqueue was accepted.
+   * When @p async is @c true (default) the DDS @c Control publish and any direct-map
+   * synchronisation are posted to the @c MessageLoop thread and the return value
+   * reports only whether posting was accepted.  Queued async controls are published in
+   * FIFO order on the @c MessageLoop thread; a subsequent successful synchronous
+   * (@p async = @c false) call or shutdown @c kOffline discards any still-pending
+   * async controls so stale requests cannot overwrite the newer control state.  When
+   * @p async is @c false the publish and any direct-map synchronisation run
+   * synchronously on the calling thread; on publish failure @c last_control and
+   * direct maps are left unchanged.
    *
    * Entries in @c control.url_meta_list are encoded using their supplied @c ser and
    * @c schema verbatim.  Proxy no longer back-fills missing routing metadata from
-   * discovery caches: entries with an empty @c ser or unknown @c schema are ignored
-   * by the direct-map sync path and cannot become usable server-side routes.
+   * discovery caches: entries with an empty @c ser are ignored, and @c SchemaType::kUnknown
+   * is only normalised statically via @c SchemaData::infer_ser_type() for built-in raw
+   * and zerocopy type names (@c raw, @c string, @c std::string, @c text, @c json,
+   * @c application/json, @c text/json, and @c vlink::zerocopy:: prefixes).
    *
    * In @c direct mode, matching local SHM publishers are created or destroyed to
    * mirror the publisher entries.  Direct subscribers are synchronised either from
@@ -537,9 +542,11 @@ class VLINK_PROXY_API_EXPORT ProxyAPI : public MessageLoop {
    * @param control  Control message to send.
    * @param async    @c true to post asynchronously (default); @c false to block.
    * @return         When @p async=false, @c true means the DDS publish succeeded and
-   *                 any direct-map sync was queued.  When @p async=true, @c true
-   *                 means the publish task was accepted.  @c false on listener role,
-   *                 shutdown, or enqueue/publish failure.
+   *                 any direct-map sync completed; @c false leaves @c last_control and
+   *                 direct maps unchanged.  When @p async=true, @c true means the
+   *                 publish task (and in direct mode, the direct-map sync task) was
+   *                 accepted.  @c false on listener role, shutdown, or enqueue/publish
+   *                 failure.
    *
    * @note Thread-safe.  The control is also stored as the last-known control for
    *       automatic resend on reconnect.
@@ -557,8 +564,11 @@ class VLINK_PROXY_API_EXPORT ProxyAPI : public MessageLoop {
    * DDS data channel.  Returns @c false if no subscribers are listening on the
    * target channel.
    *
-   * The caller must provide both @c data.ser and a known @c data.schema.  Proxy no
-   * longer guesses the decode stack from cached discovery metadata.
+   * The caller must provide @c data.ser and, for non-inferred types, a known
+   * @c data.schema.  When @c data.schema is @c SchemaType::kUnknown, Proxy applies
+   * static @c SchemaData::infer_ser_type() normalisation for built-in raw and
+   * zerocopy type names in both direct and non-direct modes; it never guesses the
+   * decode stack from cached discovery metadata.
    *
    * @param data  Data to inject: URL, serialisation type, schema family, raw bytes,
    *              timestamp, and sequence number.
@@ -794,7 +804,7 @@ class VLINK_PROXY_API_EXPORT ProxyAPI : public MessageLoop {
 
   bool send_control_sync(const Control& control);
 
-  void sync_direct_maps(const Control& control);
+  void sync_direct_maps();
 
   bool do_handshake(Error& out_err);
 

@@ -31,6 +31,7 @@
 #include <utility>
 
 #include "./base/bytes.h"
+#include "./base/condition_variable.h"
 #include "./base/logger.h"
 #include "./base/message_loop.h"
 #include "./extension/bag_writer.h"
@@ -40,13 +41,10 @@
 #include "./private/license_check.h"
 #include "./version.h"
 
-#ifdef VLINK_ENABLE_SECURITY
-#include <openssl/crypto.h>
-#endif
-
 namespace vlink {
 
 static constexpr bool kIgnoreIntraUrl{false};
+static std::atomic<size_t> g_attached_loop_count{0U};
 
 // GlobalDiscoveryReporter
 struct GlobalDiscoveryReporter final {
@@ -81,7 +79,7 @@ struct GlobalDiscoveryReporter final {
 
     disable_checked_ = true;
 
-    static std::string discovery = Utils::get_env("VLINK_DISCOVER_DISABLE");
+    static std::string discovery = Utils::get_env("VLINK_DISCOVERY_DISABLE");
 
     if (!discovery.empty()) {
       int value = 0;
@@ -117,16 +115,39 @@ AbstractNode::AbstractNode() = default;
 
 AbstractNode::~AbstractNode() = default;
 
+struct NodeImpl::LoopGate final {
+  struct Attachment final {
+    static constexpr uint32_t kDetachingBit = 1U << 31U;
+
+    MessageLoop* message_loop{nullptr};
+    std::shared_ptr<MessageLoop::AliveState> alive_state;
+    std::atomic<uint32_t> state{0U};
+    bool counted{false};
+
+    ~Attachment() {
+      if (counted) {
+        g_attached_loop_count.fetch_sub(1U, std::memory_order_release);
+      }
+    }
+  };
+
+  std::mutex mtx;
+  ConditionVariable cv;
+  std::atomic<MessageLoop*> message_loop{nullptr};
+  std::shared_ptr<Attachment> attachment;
+};
+
 // NodeImpl
 struct NodeImplHelper final {
+  std::atomic<uint64_t> interrupt_generation{0};
   std::atomic_bool is_interrupted{false};
+  std::atomic_bool reuse_enabled{true};
 
-  Conf::PropertiesMap property_map;
+  Transport::PropertiesMap property_map;
   std::shared_mutex mtx;
   std::shared_mutex status_mtx;
-  std::mutex post_mtx;
-  NodeImpl::StatusCallback status_callback;
-  std::atomic<MessageLoop*> message_loop{nullptr};
+  std::shared_ptr<NodeImpl::StatusCallback> status_callback;
+  NodeImpl::LoopGatePtr loop_gate{std::make_shared<NodeImpl::LoopGate>()};
 
   std::shared_ptr<BagWriter> data_recorder;
   std::atomic_bool data_recorder_enabled{false};
@@ -154,7 +175,10 @@ bool NodeImpl::is_suspend() const {
   return false;
 }
 
-void NodeImpl::interrupt() { helper_->is_interrupted.store(true, std::memory_order_release); }
+void NodeImpl::interrupt() {
+  helper_->is_interrupted.store(true, std::memory_order_release);
+  helper_->interrupt_generation.fetch_add(1, std::memory_order_release);
+}
 
 bool NodeImpl::is_support_loan() const { return false; }
 
@@ -170,7 +194,7 @@ bool NodeImpl::return_loan(const Bytes& bytes) {
   return false;
 }
 
-const struct Conf* NodeImpl::get_conf() const { return nullptr; }
+const struct Transport* NodeImpl::get_transport() const { return nullptr; }
 
 const AbstractNode* NodeImpl::get_abstract_node() const { return nullptr; }
 
@@ -204,32 +228,185 @@ bool NodeImpl::attach(class MessageLoop* message_loop) {
     return false;
   }
 
-  MessageLoop* expected = nullptr;
-  return helper_->message_loop.compare_exchange_strong(expected, message_loop, std::memory_order_release,
-                                                       std::memory_order_relaxed);
-}
+  auto alive_state = message_loop->get_alive_state();
 
-bool NodeImpl::detach() {
-  MessageLoop* message_loop = nullptr;
-
-  {
-    std::lock_guard lock(helper_->post_mtx);
-
-    message_loop = helper_->message_loop.exchange(nullptr, std::memory_order_acq_rel);
-  }
-
-  if (!message_loop) {
+  if VUNLIKELY (!alive_state) {
     return false;
   }
 
-  if (!message_loop->is_in_same_thread()) {
-    message_loop->wait_for_idle();
+  auto next_attachment = std::make_shared<LoopGate::Attachment>();
+  next_attachment->message_loop = message_loop;
+  next_attachment->alive_state = std::move(alive_state);
+
+  auto gate_ptr = helper_->loop_gate;
+  auto& gate = *gate_ptr;
+  std::lock_guard lock(gate.mtx);
+
+  if (gate.message_loop.load(std::memory_order_relaxed) != nullptr) {
+    return false;
+  }
+
+  next_attachment->counted = true;
+  g_attached_loop_count.fetch_add(1U, std::memory_order_release);
+  gate.attachment = std::move(next_attachment);
+  gate.message_loop.store(message_loop, std::memory_order_release);
+
+  return true;
+}
+
+bool NodeImpl::detach() {
+  auto gate_ptr = helper_->loop_gate;
+  auto& gate = *gate_ptr;
+  std::shared_ptr<LoopGate::Attachment> attachment;
+
+  {
+    std::lock_guard lock(gate.mtx);
+
+    gate.message_loop.store(nullptr, std::memory_order_release);
+    attachment = std::move(gate.attachment);
+  }
+
+  if (!attachment || !attachment->message_loop || !attachment->alive_state) {
+    return false;
+  }
+
+  {
+    std::shared_lock alive_lock(attachment->alive_state->mtx);
+
+    if VUNLIKELY (!attachment->alive_state->alive.load(std::memory_order_acquire)) {
+      return true;
+    }
+
+    if (attachment->message_loop->is_in_same_thread()) {
+      return true;
+    }
+  }
+
+  {
+    std::unique_lock lock(gate.mtx);
+    const uint32_t prev = attachment->state.fetch_or(LoopGate::Attachment::kDetachingBit, std::memory_order_acq_rel);
+
+    if VUNLIKELY (prev != 0U) {
+      gate.cv.wait(lock, [&attachment]() {
+        return attachment->state.load(std::memory_order_acquire) == LoopGate::Attachment::kDetachingBit;
+      });
+    }
+  }
+
+  std::shared_lock alive_lock(attachment->alive_state->mtx);
+
+  if VLIKELY (attachment->alive_state->alive.load(std::memory_order_acquire)) {
+    attachment->message_loop->wait_for_idle();
   }
 
   return true;
 }
 
-class MessageLoop* NodeImpl::get_message_loop() const { return helper_->message_loop.load(std::memory_order_acquire); }
+class MessageLoop* NodeImpl::get_message_loop() const {
+  return helper_->loop_gate->message_loop.load(std::memory_order_acquire);
+}
+
+bool NodeImpl::has_any_attached_loop() noexcept { return g_attached_loop_count.load(std::memory_order_acquire) != 0U; }
+
+static int post_with_loop_gate(const NodeImpl::LoopGatePtr& gate_ptr, MessageLoop* expected_loop,
+                               MoveFunction<void()>&& task) {
+  if VUNLIKELY (!gate_ptr) {
+    return 0;
+  }
+
+  auto& gate = *gate_ptr;
+  MessageLoop* const current_loop = gate.message_loop.load(std::memory_order_acquire);
+
+  if VUNLIKELY (current_loop == nullptr || (expected_loop != nullptr && current_loop != expected_loop)) {
+    return 0;
+  }
+
+  std::shared_ptr<NodeImpl::LoopGate::Attachment> attachment;
+
+  {
+    std::lock_guard lock(gate.mtx);
+
+    if VUNLIKELY (!gate.attachment || !gate.attachment->message_loop || !gate.attachment->alive_state) {
+      return 0;
+    }
+
+    if VUNLIKELY (expected_loop != nullptr && gate.attachment->message_loop != expected_loop) {
+      return 0;
+    }
+
+    attachment = gate.attachment;
+    attachment->state.fetch_add(1U, std::memory_order_relaxed);
+  }
+
+  struct ActivePostGuard final {
+    NodeImpl::LoopGate& gate;
+    NodeImpl::LoopGate::Attachment& attachment;
+
+    ~ActivePostGuard() {
+      if VUNLIKELY (attachment.state.fetch_sub(1U, std::memory_order_release) ==
+                    (NodeImpl::LoopGate::Attachment::kDetachingBit | 1U)) {
+        std::lock_guard lock(gate.mtx);
+        gate.cv.notify_all();
+      }
+    }
+  } active_guard{gate, *attachment};
+
+  std::shared_lock alive_lock(attachment->alive_state->mtx);
+
+  if VUNLIKELY (!attachment->alive_state->alive.load(std::memory_order_acquire)) {
+    return -1;
+  }
+
+  return attachment->message_loop->post_task(std::move(task)) ? 1 : -1;
+}
+
+bool NodeImpl::post_to_message_loop(MoveFunction<void()>&& task) {
+  return post_with_loop_gate(helper_->loop_gate, nullptr, std::move(task)) > 0;
+}
+
+NodeImpl::LoopGatePtr NodeImpl::get_loop_gate() const { return helper_->loop_gate; }
+
+bool NodeImpl::post_to_loop_gate(const LoopGatePtr& gate, class MessageLoop* expected_loop,
+                                 MoveFunction<void()>&& task) {
+  return post_to_loop_gate_status(gate, expected_loop, std::move(task)) > 0;
+}
+
+int NodeImpl::post_to_loop_gate_status(const LoopGatePtr& gate, class MessageLoop* expected_loop,
+                                       MoveFunction<void()>&& task) {
+  if VUNLIKELY (!gate || !expected_loop) {
+    return 0;
+  }
+
+  return post_with_loop_gate(gate, expected_loop, std::move(task));
+}
+
+bool NodeImpl::is_loop_gate_in_same_thread(const LoopGatePtr& gate, class MessageLoop* expected_loop) {
+  if VUNLIKELY (!gate || !expected_loop) {
+    return false;
+  }
+
+  if VUNLIKELY (gate->message_loop.load(std::memory_order_acquire) != expected_loop) {
+    return false;
+  }
+
+  std::shared_ptr<LoopGate::Attachment> attachment;
+
+  {
+    std::lock_guard lock(gate->mtx);
+
+    if VUNLIKELY (!gate->attachment || gate->attachment->message_loop != expected_loop ||
+                  !gate->attachment->alive_state) {
+      return false;
+    }
+
+    attachment = gate->attachment;
+  }
+
+  std::shared_lock alive_lock(attachment->alive_state->mtx);
+
+  return attachment->alive_state->alive.load(std::memory_order_acquire) &&
+         attachment->message_loop->is_in_same_thread();
+}
 
 void NodeImpl::register_status_handler(StatusCallback&& callback) {
   if VUNLIKELY (transport_type != TransportType::kDds && transport_type != TransportType::kDdsc &&
@@ -238,8 +415,12 @@ void NodeImpl::register_status_handler(StatusCallback&& callback) {
     return;
   }
 
-  std::lock_guard lock(helper_->status_mtx);
-  helper_->status_callback = std::move(callback);
+  auto next = callback ? std::make_shared<StatusCallback>(std::move(callback)) : nullptr;
+
+  {
+    std::lock_guard lock(helper_->status_mtx);
+    helper_->status_callback.swap(next);
+  }
 }
 
 bool NodeImpl::has_register_status() const {
@@ -261,26 +442,21 @@ void NodeImpl::call_status(Status::BasePtr ptr) {
     return;
   }
 
-  {
-    std::lock_guard post_lock(helper_->post_mtx);
+  auto notify = [this, ptr = std::move(ptr)] {
+    std::shared_ptr<StatusCallback> callback;
 
-    auto* message_loop = helper_->message_loop.load(std::memory_order_acquire);
-
-    if VLIKELY (message_loop) {
-      message_loop->post_task([this, ptr]() mutable {
-        std::shared_lock lock(helper_->status_mtx);
-        if VLIKELY (helper_->status_callback) {
-          helper_->status_callback(std::move(ptr));
-        }
-      });
-      return;
+    {
+      std::shared_lock lock(helper_->status_mtx);
+      callback = helper_->status_callback;
     }
-  }
 
-  std::shared_lock lock(helper_->status_mtx);
+    if VLIKELY (callback) {
+      (*callback)(ptr);
+    }
+  };
 
-  if VLIKELY (helper_->status_callback) {
-    helper_->status_callback(std::move(ptr));
+  if (get_message_loop() == nullptr || post_with_loop_gate(helper_->loop_gate, nullptr, notify) == 0) {
+    notify();
   }
 }
 
@@ -301,14 +477,24 @@ std::string NodeImpl::get_property(const std::string& prop) const {
   return {};
 }
 
-Conf::PropertiesMap NodeImpl::get_all_properties() const {
+Transport::PropertiesMap NodeImpl::get_all_properties() const {
   std::shared_lock lock(helper_->mtx);
   return helper_->property_map;
 }
 
+void NodeImpl::set_reuse_enabled(bool enable) { helper_->reuse_enabled.store(enable, std::memory_order_relaxed); }
+
+bool NodeImpl::is_reuse_enabled() const { return helper_->reuse_enabled.load(std::memory_order_relaxed); }
+
 void NodeImpl::set_discovery_enabled(bool enable) { is_discovery_enabled = enable; }
 
 bool NodeImpl::get_discovery_enabled() const { return is_discovery_enabled; }
+
+void NodeImpl::set_ser_type(const std::string& type, SchemaType schema) {
+  std::lock_guard lock(helper_->mtx);
+  ser_type = type;
+  schema_type = schema;
+}
 
 void NodeImpl::set_record_path(const std::string& path) {
   std::shared_ptr<BagWriter> new_recorder;
@@ -323,7 +509,9 @@ void NodeImpl::set_record_path(const std::string& path) {
     std::lock_guard lock(helper_->mtx);
     old_recorder = std::move(helper_->data_recorder);
     helper_->data_recorder = std::move(new_recorder);
-    helper_->data_recorder_enabled.store(helper_->data_recorder != nullptr, std::memory_order_release);
+    const bool local_enabled = helper_->data_recorder != nullptr;
+    helper_->data_recorder_enabled.store(local_enabled, std::memory_order_release);
+    is_record_enabled_.store(local_enabled || BagWriter::global_get() != nullptr, std::memory_order_release);
   }
 
   old_recorder.reset();
@@ -343,9 +531,9 @@ bool NodeImpl::enable_security(Security::Config&& cfg) {
 
   if VLIKELY (cfg.advanced.aad_context.empty()) {
     cfg.advanced.aad_context = url;
-    cfg.advanced.aad_context += "|";
+    cfg.advanced.aad_context += '|';
     cfg.advanced.aad_context += ser_type;
-    cfg.advanced.aad_context += "|";
+    cfg.advanced.aad_context += '|';
     cfg.advanced.aad_context += std::to_string(static_cast<uint32_t>(schema_type));
   }
 
@@ -409,17 +597,6 @@ void NodeImpl::try_record(ActionType action_type, const Bytes& data) {
     return;
   }
 
-  std::shared_ptr<BagWriter> data_recorder;
-
-  if (data_recorder_enabled) {
-    std::shared_lock lock(helper_->mtx);
-    data_recorder = helper_->data_recorder;
-  }
-
-  if VLIKELY (!global_recorder && !data_recorder) {
-    return;
-  }
-
   if constexpr (kIgnoreIntraUrl) {
     if (transport_type == TransportType::kIntra) {
       return;
@@ -427,10 +604,22 @@ void NodeImpl::try_record(ActionType action_type, const Bytes& data) {
   }
 
   Frame frame;
+  std::shared_ptr<BagWriter> data_recorder;
+
+  {
+    std::shared_lock lock(helper_->mtx);
+    data_recorder = helper_->data_recorder;
+
+    if VUNLIKELY (!global_recorder && !data_recorder) {
+      return;
+    }
+
+    frame.ser_type = ser_type;
+    frame.schema_type = schema_type;
+  }
+
   frame.timestamp = -1;
   frame.url = url;
-  frame.ser_type = ser_type;
-  frame.schema_type = schema_type;
 
   if (action_type == ActionType::kPublish && init_impl_type == kSetter) {
     frame.action_type = ActionType::kSet;
@@ -451,19 +640,31 @@ void NodeImpl::try_record(ActionType action_type, const Bytes& data) {
   }
 }
 
+void NodeImpl::record_before_send(ActionType action_type, const Bytes& data) {
+  try {
+    try_record(action_type, data);
+  } catch (...) {
+    if (data.is_loaned()) {
+      return_loan(data);
+    }
+
+    throw;
+  }
+}
+
 void NodeImpl::reset_interrupted() { helper_->is_interrupted.store(false, std::memory_order_release); }
 
 bool NodeImpl::is_interrupted() const { return helper_->is_interrupted.load(std::memory_order_acquire); }
+
+uint64_t NodeImpl::get_interrupt_generation() const {
+  return helper_->interrupt_generation.load(std::memory_order_acquire);
+}
 
 void NodeImpl::init_ext() {
   if (should_report_discovery(*this)) {
     auto* global_reporter = GlobalDiscoveryReporter::get();
 
     if (global_reporter) {
-      if (CpuProfiler::is_global_enabled() && !profiler) {
-        profiler = std::make_unique<CpuProfiler>();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
       global_reporter->add(this);
     }
   }
@@ -474,6 +675,10 @@ void NodeImpl::init_ext() {
 }
 
 void NodeImpl::deinit_ext() {
+  if (profiler) {
+    profiler->restart();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
   if (!should_report_discovery(*this)) {
     return;
   }
@@ -482,18 +687,19 @@ void NodeImpl::deinit_ext() {
 
   if (global_reporter) {
     global_reporter->remove(this);
+  }
+}
 
-    if (CpuProfiler::is_global_enabled() && profiler) {
-      profiler->restart();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+void NodeImpl::reload_discovery() {
+  auto* reporter = GlobalDiscoveryReporter::get(false);
+
+  if (reporter != nullptr) {
+    reporter->reload();
   }
 }
 
 void NodeImpl::global_init() {
-#ifdef VLINK_ENABLE_SECURITY
-  [[maybe_unused]] static const int kOpenSslInitialized =
-      OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
-#endif
+  Security::init_openssl_crypto();
 
   Logger::get();
 
@@ -504,8 +710,13 @@ void NodeImpl::global_init() {
   GlobalDiscoveryReporter::get(false);
 }
 
-NodeImpl::NodeImpl(ImplType type) : impl_type(type), init_impl_type(type), helper_(std::make_unique<NodeImplHelper>()) {
+NodeImpl::NodeImpl(ImplType type)
+    : impl_type(type),
+      init_impl_type(type),
+      profiler(CpuProfiler::is_global_enabled() ? std::make_unique<CpuProfiler>() : nullptr),
+      helper_(std::make_unique<NodeImplHelper>()) {
   global_init();
+  is_record_enabled_.store(BagWriter::global_get() != nullptr, std::memory_order_release);
 }
 
 NodeImpl::~NodeImpl() = default;

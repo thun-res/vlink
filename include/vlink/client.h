@@ -68,7 +68,8 @@
  * Resp resp;
  * if (cli.invoke(Req{1, 2}, resp)) { use(resp); }
  *
- * if (auto r = cli.invoke(Req{3, 4})) { use(*r); }
+ * auto r = cli.invoke(Req{3, 4});
+ * if (r) { use(*r); }
  * @endcode
  *
  * @par Asynchronous Invocation Example
@@ -166,16 +167,16 @@ class Client : public Node<ClientImpl, SecT> {
    * @brief Constructs a client from a typed transport configuration object.
    *
    * @details
-   * Accepts any @c Conf-derived configuration.  A compile-time check
+   * Accepts any @c Transport-derived configuration.  A compile-time check
    * enforces that the configuration permits the client role.
    *
-   * @tparam ConfT  Concrete configuration type derived from @c Conf.
-   * @param conf    Populated configuration aggregate.
-   * @param type    Whether to call @c init() inline; default is @c InitType::kWithInit.
+   * @tparam TransportT  Concrete configuration type derived from @c Transport.
+   * @param transport    Populated configuration aggregate.
+   * @param type         Whether to call @c init() inline; default is @c InitType::kWithInit.
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
-  template <typename ConfT, typename = std::enable_if_t<std::is_base_of_v<Conf, ConfT>>>
-  explicit Client(const ConfT& conf, InitType type = InitType::kWithInit);
+  template <typename TransportT, typename = std::enable_if_t<std::is_base_of_v<Transport, TransportT>>>
+  explicit Client(const TransportT& transport, InitType type = InitType::kWithInit);
 
   /**
    * @brief Constructs a client from a URL string.
@@ -193,6 +194,11 @@ class Client : public Node<ClientImpl, SecT> {
    * object's locks and maps are destroyed.
    */
   ~Client() override;
+
+  /**
+   * @brief Interrupts transport waits and releases pending futures during deinitialisation.
+   */
+  void interrupt() override;
 
   /**
    * @brief Registers a callback invoked when the server-presence state changes.
@@ -265,6 +271,7 @@ class Client : public Node<ClientImpl, SecT> {
    * Only available when @c kHasResp is @c true.  The method returns
    * immediately; @p callback runs on the transport delivery thread or on the
    * attached @c MessageLoop thread when the response arrives.
+   * A response that fails decoding or decryption is discarded.
    * Borrowed CPU zero-copy payloads must be copied inside the callback if retained.
    *
    * @param req       Request value.
@@ -277,10 +284,13 @@ class Client : public Node<ClientImpl, SecT> {
    * @brief Asynchronous future-based invocation.
    *
    * @details
-   * Returns a @c std::future that is set when the response arrives.  On
-   * serialisation, transport, or deserialisation failure the future's
-   * exception state is populated with @c Exception::RuntimeError.  Only
-   * available when @c kHasResp is @c true.
+   * A response received before the transport reports a send failure completes the future.
+   * Request serialisation, send, response decryption, or deserialisation failures
+   * reported by the respective operation store @c Exception::RuntimeError.
+   * Exceptions thrown by the request codec propagate to the caller.
+   * Exceptions thrown while constructing or decoding the response are propagated by
+   * @c get().  Deinitialising the client breaks promises still awaiting a response.
+   * Only available when @c kHasResp is @c true.
    * Built-in CPU zero-copy responses retain independent payload storage.
    *
    * @param req  Request value.
@@ -301,10 +311,18 @@ class Client : public Node<ClientImpl, SecT> {
   bool send(const ReqT& req);
 
  private:
+  template <typename ClientT>
+  friend struct PythonClient;
+
   bool deserialize_response(const Bytes& data, RespT& response);
 
-  bool call_bytes(const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-                  std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
+  void fail_future(uint64_t seq, const char* error);
+
+  template <bool ReportFailureT = false>
+  bool call_bytes(
+      const Bytes& req_data,
+      std::conditional_t<ReportFailureT, Function<void(const Bytes*)>, NodeImpl::MsgCallback>&& callback = nullptr,
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
 
   uint64_t future_seq_{0};
   std::mutex future_mtx_;
@@ -360,16 +378,17 @@ class SecurityClient : public Client<ReqT, RespT, SecurityType::kWithSecurity> {
   /**
    * @brief Constructs a @c SecurityClient from a typed configuration object.
    *
-   * @tparam ConfT           Configuration type derived from @c Conf.
-   * @tparam SecurityConfigT Forwardable @c Security::Config compatible type.
-   * @param conf     Populated configuration aggregate.
-   * @param sec_cfg  Security configuration; empty uses the default symmetric slot.
-   * @param type     Whether to call @c init() inline; default is @c InitType::kWithInit.
+   * @tparam TransportT       Configuration type derived from @c Transport.
+   * @tparam SecurityConfigT  Forwardable @c Security::Config compatible type.
+   * @param transport         Populated configuration aggregate.
+   * @param sec_cfg           Security configuration; empty uses the default symmetric slot.
+   * @param type              Whether to call @c init() inline; default is @c InitType::kWithInit.
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
-  template <typename ConfT, typename SecurityConfigT = Security::Config,
-            typename = std::enable_if_t<std::is_base_of_v<Conf, ConfT>>>
-  explicit SecurityClient(const ConfT& conf, SecurityConfigT&& sec_cfg = {}, InitType type = InitType::kWithInit);
+  template <typename TransportT, typename SecurityConfigT = Security::Config,
+            typename = std::enable_if_t<std::is_base_of_v<Transport, TransportT>>>
+  explicit SecurityClient(const TransportT& transport, SecurityConfigT&& sec_cfg = {},
+                          InitType type = InitType::kWithInit);
 
   /**
    * @brief Constructs a @c SecurityClient from a URL string and installs the security configuration.

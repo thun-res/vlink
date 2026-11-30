@@ -1,0 +1,40 @@
+[
+  {
+    "_comment": "Protobuf: send_time tags the logged TextLog row with send_time timeline; it is not a standalone event",
+    "ser": "system.proto.TimeSync",
+    "converter": "send_time",
+    "encoding": "protobuf",
+    "timestamp_field": "timestamp_ns",
+    "timestamp_unit": "ns"
+  },
+  {
+    "ser": "system.proto.TimeSync",
+    "archetype": "TextLog",
+    "encoding": "protobuf",
+    "field_mappings": [
+      {
+        "target": "text",
+        "default_value": "time sync"
+      }
+    ]
+  },
+  {
+    "_comment": "FlatBuffers: pair send_time with an archetype mapping for the same message",
+    "ser": "system.TimeSyncFbs",
+    "converter": "send_time",
+    "encoding": "flatbuffers",
+    "timestamp_field": "header.timestamp_ns",
+    "timestamp_unit": "ns"
+  },
+  {
+    "ser": "system.TimeSyncFbs",
+    "archetype": "TextLog",
+    "encoding": "flatbuffers",
+    "field_mappings": [
+      {
+        "target": "text",
+        "default_value": "time sync"
+      }
+    ]
+  }
+]

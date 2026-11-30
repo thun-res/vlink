@@ -71,20 +71,29 @@ RawData& RawData::operator=(RawData&& target) noexcept {
 bool RawData::operator<<(const Bytes& bytes) noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
-  // static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
-
-  if VUNLIKELY (bytes.empty()) {
-    return false;
-  }
+  static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kSerializedOverhead =
+      kMagicNumberBeginSize + kVersionSize + sizeof(RawData) + kMagicNumberEndSize;
 
   if VUNLIKELY (!check_valid(bytes)) {
     return false;
   }
 
-  uint32_t wire_version = 0;
-  std::memcpy(&wire_version, bytes.data() + kMagicNumberBeginSize, kVersionSize);
+  if (is_owner_ && data_ && size_ != 0) {
+    const auto current = reinterpret_cast<uintptr_t>(data_);
+    const auto source = reinterpret_cast<uintptr_t>(bytes.data());
 
-  if VUNLIKELY (version_major(wire_version) != version_major(kWireVersion)) {
+    if VUNLIKELY (source >= current && source - current < size_) {
+      return false;
+    }
+  }
+
+  const auto size_offset = reinterpret_cast<const uint8_t*>(&size_) - reinterpret_cast<const uint8_t*>(this);
+  size_t wire_size = 0;
+  std::memcpy(&wire_size, bytes.data() + kMagicNumberBeginSize + kVersionSize + size_offset, sizeof(wire_size));
+
+  if VUNLIKELY (bytes.size() - kSerializedOverhead != wire_size) {
+    clear();
     return false;
   }
 
@@ -111,11 +120,6 @@ bool RawData::operator<<(const Bytes& bytes) noexcept {
   data_ = const_cast<uint8_t*>(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(RawData));
   is_owner_ = false;
 
-  if VUNLIKELY (bytes.size() != get_serialized_size()) {
-    clear();
-    return false;
-  }
-
   return true;
 }
 
@@ -123,32 +127,69 @@ bool RawData::operator>>(Bytes& bytes) const noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
   static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kPayloadOffset = kMagicNumberBeginSize + kVersionSize + sizeof(RawData);
 
-  if (bytes.empty() || bytes.size() != get_serialized_size()) {
-    bytes = Bytes::create(get_serialized_size());
+  const size_t serialized_size = get_serialized_size();
+
+  if VUNLIKELY (serialized_size < size_) {
+    return false;
+  }
+
+  if (bytes.size() != serialized_size) {
+    if VUNLIKELY (bytes.is_loaned()) {
+      return false;
+    }
+
+    if (bytes.is_owner() && data_ && size_ != 0) {
+      const auto current = reinterpret_cast<uintptr_t>(bytes.real_data());
+      const auto source = reinterpret_cast<uintptr_t>(data_);
+
+      if VUNLIKELY (source >= current && source - current < bytes.capacity() + bytes.offset()) {
+        return false;
+      }
+    }
+
+    bytes = Bytes::create(serialized_size);
 
     if VUNLIKELY (bytes.empty()) {
       return false;
     }
   }
 
+  if (data_ && size_ != 0 && data_ != bytes.data() + kPayloadOffset) {
+    std::memmove(bytes.data() + kPayloadOffset, data_, size_);
+  }
+
   std::memcpy(bytes.data(), &kMagicNumberBegin, kMagicNumberBeginSize);
 
   std::memcpy(bytes.data() + kMagicNumberBeginSize, &kWireVersion, kVersionSize);
 
+  uint8_t* struct_base = bytes.data() + kMagicNumberBeginSize + kVersionSize;
+
   // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize, this, sizeof(RawData));
+  std::memcpy(struct_base, this, sizeof(RawData));
 
   const auto data_offset = reinterpret_cast<const uint8_t*>(&data_) - reinterpret_cast<const uint8_t*>(this);
   const size_t data_pointer_size = sizeof(data_);
-  std::memset(bytes.data() + kMagicNumberBeginSize + kVersionSize + data_offset, 0, data_pointer_size);
+  std::memset(struct_base + data_offset, 0, data_pointer_size);
 
-  if VLIKELY (data_ != nullptr && size_ != 0) {
-    std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(RawData), data_, size_);
+  const auto is_owner_end =
+      static_cast<size_t>(reinterpret_cast<const uint8_t*>(&is_owner_) - reinterpret_cast<const uint8_t*>(this)) +
+      sizeof(is_owner_);
+  const auto reserved_offset =
+      static_cast<size_t>(reinterpret_cast<const uint8_t*>(&reserved_buf_) - reinterpret_cast<const uint8_t*>(this));
+
+  if (reserved_offset > is_owner_end) {
+    std::memset(struct_base + is_owner_end, 0, reserved_offset - is_owner_end);
   }
 
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(RawData) + size_, &kMagicNumberEnd,
-              kMagicNumberEndSize);
+  const size_t reserved_end = reserved_offset + sizeof(reserved_buf_);
+
+  if (sizeof(RawData) > reserved_end) {
+    std::memset(struct_base + reserved_end, 0, sizeof(RawData) - reserved_end);
+  }
+
+  std::memcpy(bytes.data() + kPayloadOffset + size_, &kMagicNumberEnd, kMagicNumberEndSize);
 
   return true;
 }
@@ -254,6 +295,8 @@ bool RawData::deep_copy(const RawData& target) noexcept {
 
     std::memcpy(data_, target_data, size_);
     is_owner_ = true;
+  } else {
+    data_ = nullptr;
   }
 
   return true;

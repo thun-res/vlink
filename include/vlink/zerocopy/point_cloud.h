@@ -342,17 +342,17 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
    * @brief Deserialises a @c PointCloud from @p bytes with zero-copy borrowing semantics.
    *
    * @param bytes Wire buffer produced by @c operator>>.
-   * @return @c true on success; @c false on magic mismatch or size mismatch.
+   * @return @c false if the wire data is invalid or the input borrows this object's owned storage,
+   *         or vertical unpacking cannot allocate the point buffer.
    */
   bool operator<<(const Bytes& bytes) noexcept;
 
   /**
    * @brief Serialises the struct snapshot plus point bytes into @p bytes.
    *
-   * @param bytes Output buffer; resized automatically when its size differs from the serialized size.
-   * @return @c true on success; @c false when output allocation fails or vertical
-   *         serialization would overwrite or release the source payload. Unsafe
-   *         output reuse is rejected before modifying @p bytes.
+   * @param bytes Output buffer, reused when its size matches the serialized size.
+   * @return @c false if allocation fails, resizing would release the source payload,
+   *         or vertical packing would overwrite the source points.
    */
   bool operator>>(Bytes& bytes) const noexcept;
 
@@ -951,7 +951,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
 
   Header header;  ///< Sequencing and timestamp metadata prefix.
 
-  static constexpr bool kZerocopyTypes{true};  ///< Marker probed by the VLink type-trait machinery.
+  VLINK_ZEROCOPY_TYPE(PointCloud, true, true)
 
  private:
   struct VLINK_EXPORT_AND_ALIGNED(8) Protocol final {
@@ -1030,7 +1030,13 @@ inline bool PointCloud::get_value(T& t, size_t loop_index, uint16_t offset) cons
 
       const size_t p = (loop_index * pack_size_) + offset;
       std::memcpy(&value, data_ + p, sizeof(value));
-      t = Quantize::decode<T>(extent_, value);
+
+      if constexpr (std::is_same_v<T, float>) {
+        static constexpr double kInvQuantMax = 1.0 / 32767.0;
+        t = static_cast<float>(static_cast<double>(value) * (static_cast<double>(extent_) * kInvQuantMax));
+      } else {
+        t = static_cast<double>(value) * static_cast<double>(extent_) / 32767.0;
+      }
 
       return true;
     }
@@ -1042,7 +1048,14 @@ inline bool PointCloud::get_value(T& t, size_t loop_index, uint16_t offset) cons
   }
 
   const size_t p = (loop_index * pack_size_) + offset;
-  std::memcpy(&t, data_ + p, sizeof(T));
+
+  if constexpr (std::is_same_v<T, bool>) {
+    uint8_t raw = 0;
+    std::memcpy(&raw, data_ + p, sizeof(raw));
+    t = (raw != 0);
+  } else {
+    std::memcpy(&t, data_ + p, sizeof(T));
+  }
 
   return true;
 }
@@ -1216,23 +1229,23 @@ inline bool PointCloud::push_value(T... args) noexcept {
     return false;
   }
 
-  if VUNLIKELY (size_ * pack_size_ >= capacity_) {
-    return false;
-  }
-
   constexpr size_t kTargetPackSize = (sizeof(T) + ...);
 
   if VUNLIKELY (kTargetPackSize != pack_size_) {
     return false;
   }
 
+  if VUNLIKELY (index_ > capacity_ || capacity_ - index_ < kTargetPackSize) {
+    return false;
+  }
+
   auto* target_ptr = data_ + index_;
 
   (
-      [&]() {
-        std::memcpy(target_ptr, &args, sizeof(args));
-        target_ptr += sizeof(args);
-      }(),
+      [&target_ptr](const auto& field) {
+        std::memcpy(target_ptr, &field, sizeof(field));
+        target_ptr += sizeof(field);
+      }(args),
       ...);
 
   index_ += pack_size_;
@@ -1319,9 +1332,6 @@ bool PointCloud::set_value(size_t loop_index, T... args) noexcept {
   }
 
   if VUNLIKELY (index_ != size_ * pack_size_) {
-    std::cerr << "[PointCloud::set_value] Invalid buffer state: "
-              << "The current buffer size does not match the capacity. "
-              << "Please call resize(size) before using set_value()." << std::endl;
     return false;
   }
 
@@ -1334,10 +1344,10 @@ bool PointCloud::set_value(size_t loop_index, T... args) noexcept {
   auto* target_ptr = data_ + (loop_index * pack_size_);
 
   (
-      [&]() {
-        std::memcpy(target_ptr, &args, sizeof(args));
-        target_ptr += sizeof(args);
-      }(),
+      [&target_ptr](const auto& field) {
+        std::memcpy(target_ptr, &field, sizeof(field));
+        target_ptr += sizeof(field);
+      }(args),
       ...);
 
   return true;

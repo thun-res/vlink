@@ -34,6 +34,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 [[maybe_unused]] static std::atomic_bool has_quit{false};
@@ -64,12 +65,14 @@ int start_viewer(bool native_mode, bool check_process_count) {
       return;
     }
 
-    if (auto viewer = weak_viewer.lock()) {
+    auto viewer = weak_viewer.lock();
+
+    if (viewer) {
       viewer->quit(true);
     }
   };
 
-  vlink::Utils::register_terminate_signal(quit_function, true);
+  vlink::Utils::register_terminate_signal(std::move(quit_function), true);
 
   if (!check_process_count) {
     std::cout << "Information Collecting, Please Wait...";
@@ -168,33 +171,22 @@ int list_process(const std::string& name, uint32_t pid, bool check_process_count
   size_t max_url_size = 0;
 
   for (const auto& info : discovery_viewer->get_info_list()) {
-    max_url_size = std::max(max_url_size, info.url.size());
-
     for (const auto& process : info.process_list) {
-      if (check_process_count) {
-        if ((pid != 0 && process.pid != pid) || (pid == 0 && !name.empty() && process.name != name)) {
-          continue;
-        }
+      if ((pid != 0 && process.pid != pid) || (!name.empty() && process.name != name)) {
+        continue;
+      }
 
+      if (check_process_count) {
         process_set.emplace(process.host, process.name, process.pid);
       } else {
-        if (name.empty() && pid == 0) {
-          emplace_function(info, process);
-        } else if (pid != 0) {
-          if (process.pid == pid) {
-            emplace_function(info, process);
-          }
-        } else if (!name.empty()) {
-          if (process.name == name) {
-            emplace_function(info, process);
-          }
-        }
+        max_url_size = std::max(max_url_size, info.url.size());
+        emplace_function(info, process);
       }
     }
   }
 
   if (check_process_count) {
-    return static_cast<int>(process_set.size());
+    return static_cast<int>(std::min<size_t>(process_set.size(), 254));
   }
 
   for (const auto& [process_info, msg_list] : process_list_map) {
@@ -365,7 +357,7 @@ int main(int argc, char* argv[]) {
 
   // env
   vlink::Utils::unset_env("VLINK_BAG_PATH");
-  // vlink::Utils::set_env("VLINK_DISCOVER_DISABLE", "1");
+  // vlink::Utils::set_env("VLINK_DISCOVERY_DISABLE", "1");
 
   // arg parser
   argparse::ArgumentParser program("vlink-list", VLINK_VERSION, argparse::default_arguments::all);

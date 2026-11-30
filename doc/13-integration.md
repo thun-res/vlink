@@ -189,7 +189,7 @@ typedef struct {
 | `vlink_create_setter(url, schema, handle)` | 创建 Setter |
 | `vlink_destroy_setter(handle)` | 销毁并释放资源 |
 | `vlink_set(handle, data, size)` | 写入最新字段值并广播 |
-| `vlink_create_getter(url, schema, handle, msg_cb, user_data)` | 创建 Getter；`msg_cb` 为 `NULL` 走轮询、非 `NULL` 走推送 |
+| `vlink_create_getter(url, schema, handle, msg_cb, user_data)` | 创建 Getter；`msg_cb` 为 `NULL` 走轮询、非 `NULL` 走推送。初始化或注册监听失败返回 `VLINK_RET_TRANSFER_ERROR` |
 | `vlink_destroy_getter(handle)` | 销毁并释放资源 |
 | `vlink_get(handle, data, size)` | 轮询读取最新值至调用方缓冲区 |
 
@@ -316,16 +316,16 @@ vlink_create_publisher_with_ssl_options("mqtt://sensor/data", &schema, &pub, &op
 
 vlink 为 Python 提供两条路径，**首选原生绑定**：
 
-- **原生 nanobind 绑定（首选）**：源码位于 `languages/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink.py` 负责导出），编译产出名为 `_vlink_nanobind` 的扩展模块，由 `vlink.py` 再导出（`from _vlink_nanobind import *`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。需在配置时开启构建开关 `ENABLE_PYTHON_API`（`CMakeLists.txt` 中默认 `OFF`），即 `cmake -DENABLE_PYTHON_API=ON ...`；该开关依赖系统已安装 `nanobind`。导出的主要类/接口如下，完整清单以 `languages/python_api/vlink.py` 的 `__all__` 为准：
+- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer` 及全部 11 个 `vlink-*` 命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`）；从仓库根执行 `pip install .` 源码构建需 CMake ≥ 3.18、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
   - 收发端点：`Publisher`、`Subscriber`、`Server`、`Client`、`Setter`、`Getter`、`FireForgetServer`、`FireForgetClient`；
   - 安全版端点：`Security`、`SecurityConfig`、`SecurityConfigAdvanced`、`SecurityPublisher`、`SecuritySubscriber`、`SecurityServer`、`SecurityClient`、`SecuritySetter`、`SecurityGetter`、`SecurityFireForgetServer`、`SecurityFireForgetClient`、`SslOptions`；
   - 录制/回放与发现：`BagWriter`、`BagReader`、`TriggerRecorder`、`DiscoveryViewer`；
-  - Proxy（同时启用 `ENABLE_PROXY`）：`ProxyAPI`、`ProxyServer`，含各自的 `Config`、控制/发现/数据类型及桥接配置；
+  - Proxy（同时启用 `ENABLE_PROXY`）：`ProxyAPI`、`ProxyServer`，含各自的 `Config`、控制/发现/数据类型、服务端回调模式及桥接配置；
   - QoS 与杂项：`Qos`、`QosProfile`、`UrlRemap`、`Logger`（含 `log_trace`/`log_debug`/`log_info`/`log_warn`/`log_error`/`log_fatal`）、`Status`；
   - 基础类型与工具：`Bytes`、`Frame`、`Uuid`、`Version`、`SchemaData`、`SampleLostInfo`、`ElapsedTimer`、`DeadlineTimer`、`Timer`、`WheelTimer`、`MessageLoop`、`MultiLoop`、`ThreadPool`、`SpinLock`、`CpuProfiler`、`CpuProfilerGuard`、`MemoryPool`、`Process`、`utils`、`helpers`、`quantize`；
   - 各类枚举：`ImplType`、`TransportType`、`InitType`、`SecurityType`、`ActionType`、`SchemaType`、`LogLevel`、`StatusType` 等。
 
-  具体方法签名以 `languages/python_api/` 下各功能绑定文件为准，注册入口见 `vlink_python.cc`，示例可参考 `languages/python_api/examples/`。
+  具体方法签名以 `src/external/python_api/` 下各功能绑定文件为准，注册入口见 `vlink_python.cc`，示例可参考 `src/external/python_api/examples/`。
 
   | 文件 | 职责 |
   | --- | --- |
@@ -341,21 +341,24 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
   | `callbacks.h/.cc`、`ownership.h/.cc` | 共用 GIL、回调生命周期与 Python 对象所有权管理 |
   | `bindings.h`、`buffer.h`、`strings.h` | 注册声明、buffer 转换与 UTF-8 辅助 |
 
-  所有功能文件共同编译为同一个 `_vlink_nanobind` 扩展，Python 导入方式和安装布局不变。
+  所有功能文件共同编译为同一个 `_vlink_nanobind` 扩展，与 `__init__.py` 共同构成 `vlink` 包（CMake 常规安装到 `<libdir>/python/vlink/`，wheel 安装到 `site-packages/vlink/`），公开导入方式保持 `import vlink`。
 
   Python 生命周期与可修改数据的约定：
 
   - 普通通信端点发送真实 loan 时会移动其存储，原 Python `Bytes` 随即清空；发送返回失败也不恢复该对象。无订阅者而提前拒绝发布时保留原 loan，调用方仍须归还；未初始化的 Setter 只保存快照。发送前须释放该 loan 的 `memoryview` 等借用视图，否则抛出 `BufferError`。普通缓冲区继续按快照发送，安全端点仍不支持显式 loan。
+  - `Publisher.publish()` 和 `publish_fbb()` 接受 `bytes`、`bytearray`、连续 `memoryview` 和 `vlink.Bytes`。需要复制快照的缓冲区达到 64 KiB 时，默认 `force=False` 会先查询订阅者，没有订阅者就返回 `False`。`SecurityPublisher` 收到其他端点借出的 `Bytes` 时也按此规则复制，原 loan 仍由调用方归还。
+  - `Client.async_invoke(data)` 返回 `concurrent.futures.Future`。`result(timeout=...)` 取得应答字节，或抛出交付应答时的 Python 异常。提交失败或 `SecurityClient` 应答解密失败时，`result()` 抛出 `RuntimeError`；回调接口 `invoke_async()` 跳过解密失败的应答。`interrupt()`、`deinit()` 和客户端析构会取消待应答的 Future。`wait()` 和 `as_completed()` 可立即观察到取消，已发出的请求仍可能在服务端执行。
 
   - `DiscoveryViewer` 继承 `MessageLoop`：注册发现回调后调用 `async_run()`，结束时调用 `quit()` 和 `wait_for_quit(timeout_ms)`；构造本身不启动发现消息处理。
   - `ProxyAPI`、`ProxyServer` 同样通过 `async_run()` 启动、`close()` 停止并等待退出；每进程只构造一个 `ProxyServer`。服务端关闭会停止业务转发，重启后客户端需重新发送 Control。不得从 Python 回调内同步 `close()` 或等待服务端退出，可调用 `quit()` 后由外部等待。`ProxyServer.Config.bridge` 接收远端 `ProxyAPI.Config` 或 `None`，过滤使用 `bridge_filter`，主动采集下发由默认关闭的 `bridge_subscribe` 控制，桥接语义见 [12.12–12.13](12-observability.md)。Python 中异步字段/参数命名为 `async_`。
   - `ProxyAPI.register_*_callback(None)` 注销回调。Info 与 Data 回调交付可保留的快照；`ProxyAPI.Data.raw` 是不可变 `bytes`，接收复制一次，可修改输入赋值时复制，发送借用并保活 `bytes`。不得在该 API 自身回调或工作线程的 Logger 回调中替换回调、`close()` 或 `wait_for_quit()`，这些操作抛出 `RuntimeError`；可调用 `quit()` 后由外部等待。回调内释放最后引用会延后原生对象销毁。独立 `ProxyAPI` 停启后需重新发送所需 Control。
+  - `ProxyServer.Config.callback_mode = True` 使用进程内控制与回调，默认 `False` 保留内部 Proxy DDS 通道。启动前注册 `register_data_callback`、`register_info_callback`、`register_time_callback`，启动后调用 `send_control(control)`；返回值仅表示控制入队。运行中注册或清空回调抛出 `RuntimeError`，生命周期操作须由应用串行执行。Data 使用同一 `ProxyAPI.Data` 类型，载荷复制一次为独立 `bytes`，Info 为可保留快照；回调异常沿用绑定层的不可传播异常报告。`close()` 等待退出并清空回调，再次启动前需重新注册和发送 Control；C++ 回调借用载荷，见 [12.13](12-observability.md#-1213-代理监控proxyserver-嵌入式用法)。
   - `MessageLoop` 的投递接口在等待队列容量时释放 GIL，使 `Block` 策略下的 Python 消费回调可以继续执行。
   - `Security` 加解密及状态查询在原生调用期间释放 GIL；加解密保留不可变 `bytes` 输入，可修改缓冲区则先复制，以保证并发调用时的输入快照。
-  - `ProxyData.raw()` 返回浅 `Bytes`；该对象及由它派生的 `memoryview`、借用消息仍存活时，父对象的 `clear()`、`create()`、`from_bytes()` 抛出 `BufferError`。释放这些视图后才能替换父存储。
-  - `PointCloud.deep_copy(source)`、`ObjectArray.deep_copy(source)` 显式复制元数据与载荷，非空结果拥有独立存储；空结果保留元数据但不借用源指针。自复制返回 `False`。点云逐点改写前仍需按原生契约调用 `resize(size())`。
+  - `ProxyData.raw()` 返回借用的 `Bytes`，其 `memoryview` 只读。只要该 `Bytes`、派生视图或借用消息仍存活，父对象的 `clear()`、`create()`、`from_bytes()` 就会抛出 `BufferError`。将非空只读借用缓冲区传给 `FastBuffer.copy_to_host()` 同样会抛出 `BufferError`。
+  - `PointCloud.deep_copy(source)`、`ObjectArray.deep_copy(source)` 显式复制元数据与载荷，非空结果拥有独立存储；空结果保留元数据但不借用源指针。自复制返回 `False`。
   - `Logger.register_console_handler(None)`、`register_file_handler(None)` 释放 Python 回调并恢复对应默认输出；并发注册与清除按安装顺序串行执行，旧回调在释放注册锁后销毁。允许从日志回调内部替换或清除 handler，该注册在本次回调返回后生效。
-  - `BagReader`、`BagWriter` 均提供 `bind_bag_interface(plugin)` 和 `clear_bag_interface()`，接收 `Plugin.load_bag_plugin()` 返回的接口并持有共享所有权。替换或解绑会排空旧插件，须在读写停止后执行；从该对象的 Python 回调内部调用会抛出 `RuntimeError`。
+  - `BagReader`、`BagWriter` 均提供 `bind_bag_interface(plugin)` 和 `clear_bag_interface()`，接收 `Plugin.load_bag_plugin()` 返回的接口并持有共享所有权。替换或解绑须在读写停止后执行，并会排空旧插件。在该对象的 Python 回调中调用，或另一线程正在更改同一对象的绑定时，抛出 `RuntimeError`。
 
 - **ctypes-over-C-API（轻量替代）**：当不便编译原生绑定时，可直接用 `ctypes` 调用 C API 共享库，无需额外构建步骤，但需手写与 `vlink_schema_info_t`、句柄结构体匹配的 ABI 布局并自行管理生命周期：
 
@@ -476,7 +479,7 @@ if parser.parse("vlink::zerocopy::ObjectArray", wire):
     track_id = parser.value_at("data", 0, "track_id") if count else None
 ```
 
-Python 返回值保持字符串、字节与 64 位有符号/无符号整数类型，因此 `track_id` 等大整数不会先经过 `double` 而丢失精度。绑定会让输入 `Bytes` 至少与解析器同寿命，并在检测到输入指针或大小变化后拒绝继续读取；但解析器有效期间仍不得修改该 `Bytes` 的内容、大小、容量或底层存储。C++ 调用方也应遵守 [零拷贝生命周期约束](06-zerocopy.md#-611-生命周期约束)。
+`value_at()` 接受字段名或 `element_fields()` 返回的 `Field`，64 位整数保留原始精度。解析成功后，输入 `Bytes` 保持固定，直到解析器清空、重新解析或析构。期间 `clear()`、`resize()` 会抛出 `BufferError`，调用方仍须避免原地改写内容。C++ 调用方也应遵守 [零拷贝生命周期约束](06-zerocopy.md#-611-生命周期约束)。
 
 ---
 
@@ -933,13 +936,13 @@ if (mgr.is_valid()) {
 }
 ```
 
-框架内扩展接口主要由 VLink 运行时或特定工具链宿主装配，应用代码一般不直接构造：`BagPluginInterface` 由宿主加载或创建后绑定到录制 / 回放组件，组件自身只依赖接口（详见 [录制与回放](09-recording.md)）；`DiscoveryReporter` 用于节点上线 / 下线上报，可经 `VLINK_DISCOVER_DISABLE`、`VLINK_DISCOVER_NATIVE`、`VLINK_DISCOVER_IP` 控制（详见 [可观测性](12-observability.md)）；`ConfPluginInterface` 为已识别的传输后端提供外部 `Conf` 工厂，不能注册新的 URL scheme（详见 [传输后端与 URL](04-transport.md)）。
+框架内扩展接口主要由 VLink 运行时或特定工具链宿主装配，应用代码一般不直接构造：`BagPluginInterface` 由宿主加载或创建后绑定到录制 / 回放组件，组件自身只依赖接口（详见 [录制与回放](09-recording.md)）；`DiscoveryReporter` 用于节点上线 / 下线上报，可经 `VLINK_DISCOVERY_DISABLE`、`VLINK_DISCOVERY_NATIVE`、`VLINK_DISCOVERY_IP` 控制（详见 [可观测性](12-observability.md)）；`TransportPluginInterface` 为已识别的传输后端提供外部 `Transport` 工厂，不能注册新的 URL scheme（详见 [传输后端与 URL](04-transport.md)）。
 
 ---
 
 ## 🌱 环境变量：运行时配置
 
-VLink 专有环境变量统一以 `VLINK_` 前缀命名。对 domain/QoS/depth 等同一后端参数，它们通常作为 URL/Conf 缺省时的全局兜底；`VLINK_URL_REMAP`、`VLINK_DDS_BIND`、`VLINK_INTRA_BIND` 则是有意覆盖显式 URL 的部署级例外。本节界定这些优先级与作用域，并给出查看当前生效值的方法。
+VLink 专有环境变量统一以 `VLINK_` 前缀命名。对 domain/QoS/depth 等同一后端参数，它们通常作为 URL/Transport 缺省时的全局兜底；`VLINK_URL_REMAP`、`VLINK_DDS_BIND`、`VLINK_INTRA_BIND` 则是有意覆盖显式 URL 的部署级例外。本节界定这些优先级与作用域，并给出查看当前生效值的方法。
 
 ### 🪜 13.18 配置来源与优先级
 
@@ -948,7 +951,7 @@ domain/QoS/depth 等后端参数可由三处声明，遵循就近覆盖原则。
 | 优先级 | 来源 | 作用域 | 示例 |
 | --- | --- | --- | --- |
 | 高 | URL 查询参数 | 单个节点 | `dds://speed?qos=sensor` |
-| 中 | `Conf` 字段 | 单类后端 | `vlink::DdsConf("speed", /*domain=*/7)` |
+| 中 | `Transport` 字段 | 单类后端 | `vlink::DdsTransport("speed", /*domain=*/7)` |
 | 低 | 环境变量 | 全局进程 | `VLINK_DDS_DOMAIN=7` |
 
 由此确立两条使用原则：
@@ -963,12 +966,12 @@ domain/QoS/depth 等后端参数可由三处声明，遵循就近覆盖原则。
 
 | 变量 | 作用 |
 | --- | --- |
-| `VLINK_URL_PLUGINS` | `auto` 按需加载未链接的已知共享后端，`none` / 空值关闭插件加载，其他非空值为显式预加载列表（模式值大小写不敏感） |
+| `VLINK_TRANSPORT_PLUGINS` | `auto` 按需加载未链接的已知共享后端，`none` 关闭插件加载，其他非空值为显式预加载列表（模式值大小写不敏感） |
 | `VLINK_DDS_BIND` | 将所有 `dds://` 整体绑定到指定 DDS 实现（`ddsc`/`ddsr`） |
 | `VLINK_INTRA_BIND` | 将所有 `intra://` 重定向到其他 scheme（`shm`/`dds` 等） |
 | `VLINK_LOG_LEVEL` | 全局日志级别（`0`=TRACE … `6`=OFF，也接受对应英文名称） |
-| `VLINK_DDS_IP` | 指定 DDS 单播 IP，多网卡主机通常必设；未设置时取 `VLINK_DISCOVER_IP` |
-| `VLINK_DDS_NATIVE_IP` | native 模式使用的 DDS IP（未设置时为 `127.0.0.1`） |
+| `VLINK_DDS_IP` | 指定 DDS 单播 IP，多网卡主机通常必设；未设置时取 `VLINK_DISCOVERY_IP` |
+| `VLINK_DDS_NATIVE_IP` | 本地模式 DDS IP；未设置或为空时依次取 `VLINK_DISCOVERY_NATIVE_IP`、`127.0.0.1` |
 
 ```bash
 export VLINK_DDS_BIND=ddsc
@@ -978,13 +981,14 @@ export VLINK_LOG_LEVEL=3
 
 ### 🧰 13.20 核心运行时
 
-控制插件加载、资源路径与内存池行为，与具体传输后端无关。这些变量是扩展机制的运行期注入面：`VLINK_URL_PLUGINS` 以 `auto` / `none` / 显式模块列表三种互斥模式控制已知传输插件；`VLINK_PLUGIN_DIR` 影响 13.12 的搜索路径，`VLINK_CONVERT_PLUGIN` 注入 13.16 的转换插件、`VLINK_SCHEMA_PLUGIN` 注入 13.17 的 schema 插件，`VLINK_URL_REMAP` 等价于 13.10 的 `UrlRemap` 全局形式。
+控制插件加载、资源路径与内存池行为，与具体传输后端无关。这些变量是扩展机制的运行期注入面：`VLINK_TRANSPORT_PLUGINS` 以 `auto` / `none` / 显式后端列表三种互斥模式控制已知传输插件；`VLINK_PLUGIN_DIR` 影响 13.12 的搜索路径，`VLINK_CONVERT_PLUGIN` 注入 13.16 的转换插件、`VLINK_SCHEMA_PLUGIN` 注入 13.17 的 schema 插件，`VLINK_URL_REMAP` 等价于 13.10 的 `UrlRemap` 全局形式。
 
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
-| `VLINK_URL_PLUGINS` | 模式或名称列表 | 完整值为 `auto`（大小写不敏感）时，未链接的已知 transport 在 URL 首次使用时尝试加载固定的 `vlink-<module>`；为空或完整值为 `none`（大小写不敏感）时关闭插件加载；其他非空值是逗号或空格分隔的显式预加载基础名列表（可省略 `vlink-`，不含路径、平台库前缀与 `.so` / `.dylib` / `.dll` 后缀）。三种模式互斥，设置在进程级插件管理器首次初始化时读取一次；仅适用于共享模块，不加载静态归档（Unix `.a` / Windows 静态 `.lib`）；分包的运行时组件即包含所需加载名称；已链接后端优先，未知 scheme 不支持 |
+| `VLINK_TRANSPORT_PLUGINS` | 模式或名称列表 | 最终值为 `auto`（大小写不敏感）时，未链接的已知 transport 在 URL 首次使用时尝试加载固定的 `vlink-<transport>`；最终值为空或为 `none`（大小写不敏感）时关闭插件加载；其他非空值是逗号或空格分隔的显式预加载基础名列表（可省略 `vlink-`，不含路径、平台库前缀与 `.so` / `.dylib` / `.dll` 后缀）。三种模式互斥，设置在进程级插件管理器首次初始化时读取一次；仅适用于共享库，不加载静态归档（Unix `.a` / Windows 静态 `.lib`）；分包的运行时组件即包含所需加载名称；已链接后端优先，未知 scheme 不支持 |
+| `VLINK_URL_PLUGINS` | 同上 | `VLINK_TRANSPORT_PLUGINS` 未设置或为空时读取；两者都为空时关闭插件加载 |
 | `VLINK_SCHEMA_PLUGIN` | 路径或插件名 | Schema 插件共享库路径或基础名 |
-| `VLINK_FASTBUFFER_PLUGIN` | 路径、插件名或 `shm` | 首次构造 FastBuffer 时解析一次；未设置或空值使用普通 CPU 内存，`shm` 使用可跨进程共享的 CPU 内存，显式加载失败不回退 |
+| `VLINK_FASTBUFFER_PLUGIN` | 路径、插件名或 `shm` | 首次构造 `FastBuffer` 或 `FastBufferPool` 时解析一次；未设置或空值使用普通 CPU 内存，`shm` 使用可跨进程共享的 CPU 内存，显式加载失败不回退 |
 | `VLINK_CONVERT_PLUGIN` | 路径或插件名 | 转换插件路径或基础名；WebViz 桥接及 `vlink-bag2mcap`/`vlink-bag2rrd` 在未传 `--convert_plugin` 时读取 |
 | `VLINK_PROTO_DIR` | 目录路径 | `.proto` 搜索目录，亦可经 `vlink-eproto import <dir>` 持久化 |
 | `VLINK_FBS_DIR` | 目录路径 | `.fbs` 搜索目录，亦可经 `vlink-efbs import <dir>` 持久化 |
@@ -1001,13 +1005,13 @@ export VLINK_LOG_LEVEL=3
 
 ```bash
 # 显式预加载
-export VLINK_URL_PLUGINS="zenoh,ddsc"
+export VLINK_TRANSPORT_PLUGINS="zenoh,ddsc"
 
 # 或改用按需加载模式（与显式列表互斥）
-# export VLINK_URL_PLUGINS=auto
+# export VLINK_TRANSPORT_PLUGINS=auto
 
 # 或显式关闭插件加载
-# export VLINK_URL_PLUGINS=none
+# export VLINK_TRANSPORT_PLUGINS=none
 export VLINK_PROTO_DIR=/opt/vlink/proto
 export VLINK_FBS_DIR=/opt/vlink/fbs
 ```
@@ -1062,24 +1066,27 @@ export VLINK_LOG_DIR=/var/log/vlink
 
 | 变量 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `VLINK_DISCOVER_DISABLE` | `1`/`0` | `0` | `=1` 关闭节点发现，减少 UDP 广播开销 |
-| `VLINK_DISCOVER_NATIVE` | `1`/`0` | `0` | `=1` 仅发现本机节点，组播绑定到 `127.0.0.1` |
-| `VLINK_DISCOVER_IP` | IP 列表 | 空 | 发现组播使用的本机 IPv4 地址列表（逗号或空格分隔）：Reporter 逐地址发送、Viewer 逐地址加组；空值时 Reporter 与 Viewer 都按系统路由走；同时是 `VLINK_DDS_IP` 的缺省值，只限制发现请用 `VLINK_DISCOVER_NATIVE=1` |
-| `VLINK_DISCOVER_DOMAIN` | `0`–`255` | `0` | 发现域：UDP 端口取 `51600 + domain` 以隔离发现通道，组播地址与路由不变；须在所有进程上设为同一值；非十进制数字或超出 `[0,255]` 的值会告警并回落到 `0`；该值在进程内读取一次，此后修改无效 |
+| `VLINK_DISCOVERY_DISABLE` | `1`/`0` | `0` | `=1` 关闭节点发现，减少 UDP 广播开销 |
+| `VLINK_DISCOVERY_NATIVE` | `1`/`0` | `0` | `=1` 仅发现本机节点，组播绑定到 `127.0.0.1` |
+| `VLINK_DISCOVERY_NATIVE_IP` | IP | `127.0.0.1` | 本地模式地址，在 `VLINK_DDS_NATIVE_IP` 未设置或为空时使用；空值跳过 |
+| `VLINK_DISCOVERY_IP` | IP 列表 | 空 | 发现组播使用的本机 IPv4 地址列表（逗号或空格分隔）：普通节点的 Reporter 逐地址发送、Viewer 逐地址加组；空值时网络接口按系统路由选择；Viewer 始终额外加入回环组；同时是 `VLINK_DDS_IP` 的缺省值，只限制发现请用 `VLINK_DISCOVERY_NATIVE=1` |
+| `VLINK_DISCOVERY_DOMAIN` | `0`–`255` | `0` | 发现域：UDP 端口取 `29600 + domain` 以隔离发现通道，组播地址与路由不变；须在所有进程上设为同一值；非十进制数字或超出 `[0,255]` 的值会告警并回落到 `0`；该值在进程内读取一次，此后修改无效 |
 | `VLINK_PROFILER_ENABLE` | `1`/`0` | `0` | `=1` 启用内置 CPU 性能分析 |
 
 ### 🛰️ 13.23 DDS 传输
 
 影响 `dds://`、`ddsc://`、`ddsr://` 后端，详见 [传输后端与 URL](04-transport.md)。各变量是否生效取决于当前实际启用的 DDS 实现。IP 与 peer 列表以逗号或空格分隔。
 
+本地模式地址优先级为 `VLINK_DDS_NATIVE_IP` → `VLINK_DISCOVERY_NATIVE_IP` → `127.0.0.1`，空值跳过。Native `bag play` 和 Player 在发布节点初始化前设置 `dds.ip` 和 `discovery.native=1`，不修改进程环境变量。发现公告固定由回环接口发送，组播 TTL 为 0；自定义 Native DDS 地址也不会扩大公告范围。Player 切回普通模式后，新节点使用原有 DDS 与发现配置。该属性在发现注册时固定，运行中修改属性不会改变已注册节点的范围。
+
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
 | `VLINK_DDS_DOMAIN` | 数字 | DDS Domain ID |
-| `VLINK_DDS_IP` | IP 列表 | DDS 单播 IP，多网卡时通常必设；未设置时取 `VLINK_DISCOVER_IP` |
-| `VLINK_DDS_NATIVE_IP` | IP | CLI、Proxy、Viewer 与 WebViz 的 native 模式为 DDS 节点显式设置的 IP；未设置时使用 `127.0.0.1`，并覆盖该节点的 `VLINK_DDS_IP` 缺省值 |
+| `VLINK_DDS_IP` | IP 列表 | DDS 单播 IP，多网卡时通常必设；未设置时取 `VLINK_DISCOVERY_IP` |
+| `VLINK_DDS_NATIVE_IP` | IP | CLI、Proxy、Viewer、Player 与 WebViz 的本地模式 DDS 地址；未设置或为空时依次取 `VLINK_DISCOVERY_NATIVE_IP`、`127.0.0.1`，覆盖该节点的 `VLINK_DDS_IP` 缺省值 |
 | `VLINK_DDS_IP_FILTER` | `1`/`0` | 仅使用当前可用地址 |
 | `VLINK_DDS_MULTICAST_IP` | IP 列表 | DDS 组播 IP |
-| `VLINK_DDS_PEER` | 字符串 | DDS 对等端配置 |
+| `VLINK_DDS_PEER` | 字符串 | DDS 静态对端列表。Fast DDS 纯 TCP/TLS 可用 `IPv4:端口` 指向对端的 TCP 监听端口，单写 IPv4 时按当前 domain 的 RTPS 单播端口探测 |
 | `VLINK_DDS_BUF` | 数字 | DDS 缓冲区大小 |
 | `VLINK_DDS_MTU` | 数字 | 传输层最大消息大小（MTU） |
 | `VLINK_DDS_UDP` / `_TCP` / `_SHM` | 字符串 | 对应传输层配置 |
@@ -1090,6 +1097,8 @@ export VLINK_LOG_DIR=/var/log/vlink
 | `VLINK_DDS_EVENT_QOS` / `_METHOD_QOS` / `_FIELD_QOS` | 字符串 | 三种模型的默认 QoS 配置，URL `?qos=profile` 优先级更高，见 [QoS 配置](05-qos.md) |
 | `VLINK_FASTDDS_QOS_FILE` | 文件路径 | Fast-DDS QoS XML 路径 |
 | `VLINK_CYCLONEDDS_URI` | URI | CycloneDDS 配置 URI |
+
+Fast DDS 纯 TCP（`dds.tcp=1`、`dds.udp=0`）或 TLS 静态发现至少需要一端监听已知端口。例如，监听端在初始化前设置节点属性 `dds.tcp.port=5100`，连接端设置 `dds.peer=192.168.1.100:5100`。默认端口为 `0`，由系统分配。绑定多个 IPv4 地址时应指定固定端口，使每个接口的监听端口与公告一致。同机独立 participant 应使用不同的固定端口。
 
 `ddsc://` 的 `VLINK_DDS_MULTICAST_IP`（或节点属性 `dds.multicast.ip`）只控制组播范围：空值仅允许 SPDP 发现组播，非空允许全部组播，不采用填写的地址或列表。
 
@@ -1108,7 +1117,6 @@ export VLINK_DDS_IP="192.168.1.100,192.168.1.101"
 | `VLINK_SHM2_DEPTH` | 数字 | `shm2://` 缓冲深度 |
 | `VLINK_SHM2_CONFIG` | 文件路径 | Iceoryx2 配置文件路径 |
 | `VLINK_SHM2_NOTIFY_EVERY` | 数字 | 每 N 条消息通知一次消费者（默认 `1`）；调大可批量唤醒、降低系统调用次数 |
-| `VLINK_SHM2_LOAN_MIN` | 字节数 | `shm2://` 非 loaned `Bytes` 使用 loan/write/send 的最小 payload 大小（默认 `65536`） |
 
 共享内存后端依赖共享内存守护进程，推荐经 `vlink-proxy -l 3` 按默认内存策略内嵌启动，详见 [可观测性](12-observability.md)。
 
@@ -1116,7 +1124,7 @@ export VLINK_DDS_IP="192.168.1.100,192.168.1.101"
 
 #### 13.25.1 zenoh://
 
-多值列表以逗号或空格分隔；`zenoh-pico` 下 `VLINK_ZENOH_LISTEN` 仅取首个端点。zenoh-c 的解析优先级为 JSON5 配置文件 < `VLINK_ZENOH_*` 环境变量 < `ZenohConf::set_global_property()` < URL/显式 `ZenohConf` < 节点 `set_property()`；未设置的环境变量不会覆盖配置文件已有值。
+多值列表以逗号或空格分隔；`zenoh-pico` 下 `VLINK_ZENOH_LISTEN` 仅取首个端点。zenoh-c 的解析优先级为 JSON5 配置文件 < `VLINK_ZENOH_*` 环境变量 < `ZenohTransport::set_global_property()` < URL/显式 `ZenohTransport` < 节点 `set_property()`；未设置的环境变量不会覆盖配置文件已有值。
 
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
@@ -1224,7 +1232,7 @@ vlink-check env       # 列出内置清单中各变量的当前值
 vlink-check env -b    # 仅显示已设置的变量
 ```
 
-`vlink-check env` 的清单按编译时启用的模块裁剪显示，例如未启用 Zenoh 时不列 `VLINK_ZENOH_*`；未列出并不代表运行时不读取该变量。
+`vlink-check env` 的清单按编译时启用的后端和工具裁剪显示，例如未启用 Zenoh 时不列 `VLINK_ZENOH_*`；未列出并不代表运行时不读取该变量。
 
 ---
 

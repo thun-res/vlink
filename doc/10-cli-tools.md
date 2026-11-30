@@ -1,5 +1,7 @@
 # ⌨️ 10. CLI 工具
 
+本地模式地址的优先级见 [DDS 运行时配置](13-integration.md#-1323-dds-传输)。
+
 VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlink-*` 前缀），用于在不修改业务代码的前提下对运行中的系统进行发现、监控、录制、调试与性能评估。该层最轻量、可脚本化、零图形依赖，适合终端排障与 CI 对接。需要本地图形化预览图像、点云、目标检测，或经浏览器远程协作的可视化能力，见 [可视化工具](11-visualization.md)。
 
 命令行工具与桌面、Web 可视化层共享同一套观测设施：启用了 `DiscoveryReporter` 的进程向观测面上报节点，代理层（ProxyAPI / `vlink-proxy`）再聚合 URL、序列化类型与统计信息；这与各后端自身的数据面发现不是同一机制。工具侧通常无需随 topic 后端改代码，但业务 URL 必须满足目标后端契约：`intra://` / `shm://` / `dds://` 等兼容地址可只换 scheme，SOME/IP 等专用寻址须重写完整 URL，并部署相应运行时。
@@ -117,7 +119,7 @@ vlink-info -l
 | 子命令 | 作用 |
 | --- | --- |
 | `vlink-check diag` | 逐项检查 IP/网卡/内核参数/文件系统/运行时进程，给出 PASSED / WARNING / FAILED |
-| `vlink-check env` | 列出常用 `VLINK_*` 环境变量及当前取值（按编译进的传输模块裁剪） |
+| `vlink-check env` | 列出常用 `VLINK_*` 环境变量及当前取值（按编译进的传输后端裁剪） |
 | `vlink-check test` | 执行通信冒烟测试，验证三种通信模型与各后端能否收发 |
 
 `diag` 遍历一组诊断项（VLink 版本、可用 IP、组播路由、内核网络缓冲、文件描述符上限、`/dev/shm` 空间、时间同步、CPU/内存占用、相关工具是否在运行等），以彩色状态栏汇报，并将退出码置为失败项数量，全部通过返回 0，因而可直接用于脚本判定。
@@ -237,7 +239,7 @@ vlink-monitor --plain > monitor_output.txt
 | `-x` / `--preset` | 常用组合预设，等价 `-l -o -p -c` |
 | `-p` / `--process` | 进程面板（热键 `P`） |
 | `-c` / `--chart` | Sparkline 图表面板（热键 `C`） |
-| `-n` / `--native` | 本地模式：仅发现本机节点，DDS 订阅绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
+| `-n` / `--native` | 本地模式：仅发现本机节点，DDS 订阅绑定到本地模式地址 |
 | `-b` / `--blob` | Enter 跳转时强制以十六进制显示 |
 | `-g` / `--proto_args <str>` | Enter 跳转检视时追加的 eproto/efbs 参数 |
 | `-d` / `--proto_dir <dir>` | Proto 目录（默认取环境变量 `VLINK_PROTO_DIR`） |
@@ -293,8 +295,8 @@ vlink-bag info /tmp/test.vdb
 | `-t` / `--tag <name>` | 录制标签名 |
 | `-z` / `--split_by_size <GB>` / `-y` / `--split_by_time <s>` | 按大小/时间分割文件 |
 | `--max_split_count <n>` | 分包文件保留上限；`0` 不限制，超限后删除最旧分包（仅 `.vdbx` / `.vcapx`） |
-| `-n` / `--native` | 本地模式：仅发现本机节点，DDS 订阅绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
-| `-g` / `--deft` | 跳过服务发现，直接以事件模型原始字节订阅 `-u` 指定的 URL（`ser_type` 为空）；须指定 `-u`，不可与 `-k` 同用 |
+| `-n` / `--native` | 本地模式：仅发现本机节点，DDS 订阅绑定到本地模式地址 |
+| `-g` / `--deft` | 跳过服务发现，直接以事件模型原始字节订阅 `-u` 指定的 URL（以 `raw` 原始字节落盘）；须指定 `-u`，不可与 `-k` 同用 |
 
 录制时 `Space` 暂停/恢复，`q` / `Esc` 停止。
 
@@ -309,7 +311,7 @@ vlink-bag info /tmp/test.vdb
 | `-t` / `--times <n>` | 回放次数，≤0 无限循环 |
 | `-b` / `--begin_time <s>` / `-e` / `--end_time <s>` | 回放起止相对时间（秒） |
 | `-m` / `--skip_blank` | 跳过空白段 |
-| `-n` / `--native` | 将回放创建的 DDS 发布节点绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
+| `-n` / `--native` | DDS 发布节点绑定到本地模式地址；这些节点的发现公告仅经回环发送，不修改进程发现配置 |
 
 回放时 `Space` 暂停/恢复，方向键前后跳转（`Left` / `Right` 1 秒、`Up` / `Down` 5 秒），暂停态下 `p` 单步前进一帧。
 
@@ -352,7 +354,7 @@ vlink-bag tag /tmp/test.vdb "highway_test_20260317"
 
 `vlink-trigger` 是"内存打点 / 触发录制"工具，实现行车记录仪式的事件数据记录（EDR）：守护进程常驻后台，经服务发现订阅总线上全部话题的原始字节，为每个 URL 维护一个滚动的内存环形缓冲，仅保留最近一段历史；收到触发时，把触发点前后窗口内的数据在内存中按采集时刻排序后落盘为 bag 文件，并对历史文件做轮转。其能力由 extension 库的 `vlink::TriggerRecorder` 引擎提供。若配置 `bag_plugin`，`vlink-trigger` CLI 宿主会加载对应的 `BagPluginInterface` 重排插件并经 `bind_bag_interface()` 注入引擎，落盘写入路径随之改为按 payload 内的真实**数据面时间**（data-plane time）滑窗重排——与在线 `BagWriter` 的重排机制一致（见 [录制与回放](09-recording.md)）。`TriggerRecorder` 本身不读取这个 CLI 配置，也不动态加载插件。
 
-守护进程在 `vlink-trigger` 自身的编译单元中创建原始订阅器，因此正常情况下直接使用构建时链接的非 intra transport，不要求设置插件环境变量。只有需要使用未链接的已知共享模块时，才在进程首次初始化 URL 前（通常即启动前）把 `VLINK_URL_PLUGINS` 设为 `auto` 按需加载，或设为模块列表进行显式预加载；为空或设为 `none` 时关闭插件加载。模式值大小写不敏感且不能与列表混写。加载方式、搜索路径和限制见 [传输后端与 URL](04-transport.md) 与 [集成](13-integration.md)。`intra://` 仅限同一进程，独立守护进程无法录制其他进程的 intra 数据。
+守护进程在 `vlink-trigger` 自身的编译单元中创建原始订阅器，因此正常情况下直接使用构建时链接的非 intra transport，不要求设置插件环境变量。只有需要使用未链接的已知共享后端时，才在进程首次初始化 URL 前（通常即启动前）把 `VLINK_TRANSPORT_PLUGINS` 设为 `auto` 按需加载，或设为后端列表进行显式预加载；设为 `none` 时关闭插件加载。模式值大小写不敏感且不能与列表混写。加载方式、搜索路径和限制见 [传输后端与 URL](04-transport.md) 与 [集成](13-integration.md)。`intra://` 仅限同一进程，独立守护进程无法录制其他进程的 intra 数据。
 
 ![触发录制（EDR）数据流](images/trigger-recording-flow.png)
 
@@ -366,16 +368,16 @@ vlink-bag tag /tmp/test.vdb "highway_test_20260317"
 
 #### daemon 子命令
 
-`vlink-trigger daemon` 使用内置默认配置启动守护进程，随后常驻缓冲直至收到终止信号；需要覆盖默认值时再通过 `-c` 读取 JSON 配置：
+`vlink-trigger daemon` 使用内置默认配置启动守护进程，随后常驻缓冲直至收到终止信号；可通过 `-c` 指定 JSON 配置。以下示例使用当前目录的文件，deb、rpm 和 Arch 包的示例配置位于 `/usr/share/vlink/vlink-trigger/`：
 
 ```bash
 vlink-trigger daemon
 
-vlink-trigger daemon -c /etc/vlink/trigger/trigger.json
+vlink-trigger daemon -c ./trigger.json
 
-vlink-trigger daemon -c /etc/vlink/trigger/trigger.json -n
+vlink-trigger daemon -c ./trigger.json -n
 
-vlink-trigger daemon -c /etc/vlink/trigger/trigger.json \
+vlink-trigger daemon -c ./trigger.json \
     --trigger_plugin edr-upload \
     --trigger_plugin_config '{"endpoint":"https://example.test/upload"}'
 ```
@@ -383,7 +385,7 @@ vlink-trigger daemon -c /etc/vlink/trigger/trigger.json \
 | 参数 | 说明 |
 | --- | --- |
 | `-c` / `--config <path>` | 可选配置文件路径（JSON）；省略时全部使用内置默认值 |
-| `-n` / `--native` | 本地模式：本机发现，并将数据面订阅绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`；不影响 `method_url` 控制面） |
+| `-n` / `--native` | 本地模式：本机发现，数据面订阅绑定到本地模式地址；不影响 `method_url` 控制面 |
 | `--bag_plugin <name>` | 覆盖配置文件中的 `bag_plugin`；由 CLI 宿主加载并绑定，不传入 `TriggerRecorder::Config` |
 | `--trigger_plugin <name>` | 覆盖配置文件中的 `trigger_plugin` |
 | `--trigger_plugin_config <str>` | 覆盖配置文件中的 `trigger_plugin_config`；字符串内容由插件解释 |
@@ -397,7 +399,7 @@ daemon 在指定 `-c` 时先读取 JSON，再按字段应用命令行中**显式
 | `method_url` | `dds://trigger/method` | 控制面 RPC 的服务 URL（scheme 决定后端，可换 `shm://` 等），客户端 `-m` 须与之一致 |
 | `dump_dir` | `{tmp}/vlink-trigger` | 落盘目录，空则取系统临时目录下的 `vlink-trigger` |
 | `allow_outside_dir` | `true` | 是否允许 RPC 的显式 `out_file` 位于 `dump_dir` 外；设为 `false` 时限制在 `dump_dir` 内。该开关不改变相对路径基准和后缀校验 |
-| `file_type` | `vdb` | 落盘格式：`vdb`（SQLite 容器）/ `vcap`（MCAP 容器） |
+| `file_type` | `vdb` | 落盘格式：`vdb`（SQLite 容器）/ `vcap`（MCAP 容器，别名 `mcap`） |
 | `default_pre_ms` | `15000` | 默认触发前窗口（毫秒） |
 | `default_post_ms` | `0` | 默认触发后窗口（毫秒） |
 | `default_max_packet_size` | `4` | 默认单包上限（MB），`0` 表示不限制，超限的包丢弃 |
@@ -409,7 +411,7 @@ daemon 在指定 `-c` 时先读取 JSON，再按字段应用命令行中**显式
 | `enable_chunk_crc` | `false` | VCAP/MCAP 落盘时计算 chunk CRC；VDB 忽略 |
 | `busy_skip_data` | `false` | 落盘进行中丢弃新到数据（会在环形缓冲留下时间空洞） |
 | `destroy_on_offline` | `false` | URL 从发现中消失时销毁其订阅者；已缓冲数据仍供在飞落盘读取 |
-| `overflow` | `drop` | 字节上限溢出策略：`cover`（淘汰最旧帧）/ `drop`（丢弃新帧） |
+| `overflow` | `drop` | 字节上限溢出策略：`cover`（淘汰最旧帧，别名 `cover_oldest`）/ `drop`（丢弃新帧，别名 `drop_newest`） |
 | `sleep_interval_mb` | `4` | 落盘流控：每推送该字节数（MB）后休眠一次，摊薄 dump 瞬时的 IO 与写入队列压力 |
 | `sleep_time_ms` | `0` | 落盘流控：单次休眠时长（毫秒），`0` 关闭流控 |
 | `discovery_filter` | `available` | 发现过滤：`available` / `native` / `none` |
@@ -500,7 +502,7 @@ vlink-trigger dump -i "camera radar" -k
 **车队 EDR 常驻采集**　守护进程随系统启动常驻，业务侧在检测到碰撞、急刹、接管等异常时调用 `dump` 落盘事件前后窗口，长期运行仅积累关键片段：
 
 ```bash
-vlink-trigger daemon -c /etc/vlink/trigger/trigger.json &
+vlink-trigger daemon -c ./trigger.json &
 
 vlink-trigger dump -r takeover --post 8000
 ```
@@ -517,7 +519,7 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 
 `vlink-parse` 从实时话题或 bag 文件中提取指定字段，输出为 CSV、JSON、原始二进制、图像/视频或点云，并支持对离线 bag 做切片（`slice`）与扫描（`scan`）。它面向"将通信数据转为可离线分析的结构化产物"这一任务。
 
-提取 Protobuf 字段需经 `-d` 或 `VLINK_PROTO_DIR` 指定 `.proto` 目录，FlatBuffers 经 `--fbs_dir` 或 `VLINK_FBS_DIR` 指定 `.fbs` 目录；零拷贝类型（CameraFrame、PointCloud、Tensor、OccupancyGrid 等）的内置字段无需额外配置，字段定义见 [零拷贝](06-zerocopy.md)。表达式功能需构建时启用 `ENABLE_EXPRTK=ON`。
+提取 Protobuf 字段按 `-d` / `--proto_dir` → `VLINK_PROTO_DIR` → `$HOME/.vlink_proto_dir` 配置文件中记录的路径查找 `.proto` 目录，FlatBuffers 按 `--fbs_dir` → `VLINK_FBS_DIR` → `$HOME/.vlink_fbs_dir` 配置文件中记录的路径查找 `.fbs` 目录（配置文件由 `vlink-eproto import` / `vlink-efbs import` 写入，Windows 回退 `%USERPROFILE%`）；零拷贝类型（CameraFrame、PointCloud、Tensor、OccupancyGrid 等）的内置字段无需额外配置，字段定义见 [零拷贝](06-zerocopy.md)。表达式功能需构建时启用 `ENABLE_EXPRTK=ON`。
 
 基础参数：
 
@@ -529,9 +531,9 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 | `-f` / `--bag_file <path>` | 从 bag 提取（缺省则从实时通信） |
 | `-b` / `--begin_time` / `-e` / `--end_time` | 时间范围（秒，仅对 `-f` 有效） |
 | `-n` / `--count <n>` / `--hz <hz>` | 最大样本数 / 最大输出频率 |
-| `--native` | 实时模式仅发现本机节点，DDS 订阅绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
+| `--native` | 实时模式仅发现本机节点，DDS 订阅绑定到本地模式地址 |
 | `-o` / `--out_dir` / `-m` / `--base_name` | 输出目录 / 文件基础名 |
-| `-d` / `--proto_dir` / `--fbs_dir` | schema 目录 |
+| `-d` / `--proto_dir` / `--fbs_dir` | schema 目录（缺省时依次回退环境变量及 `$HOME/.vlink_proto_dir` / `$HOME/.vlink_fbs_dir` 文件中记录的路径） |
 | `-x` / `--expression <expr>` | 表达式，可重复（配合 `-c`，需 exprtk） |
 | `-u` / `--urls <url...>` | `slice` / `scan` 精确 URL 过滤 |
 | `-i` / `--url_filter <str>` | `slice` / `scan` URL 关键字过滤，空格或逗号分隔且不区分大小写 |
@@ -602,7 +604,7 @@ vlink-eproto sub dds://sensor/imu -d /home/protos/ -s pb.ImuData -j
 | `-i` / `--filter <str>` / `-k` / `--black` | 字段名过滤 / 黑名单 |
 | `-j` / `--json` | 以 JSON 格式输出 |
 | `-g` / `--getter` | 强制以 Getter 接收（字段模型） |
-| `-n` / `--native` | 本地模式：仅发现本机节点，DDS 节点绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`） |
+| `-n` / `--native` | 本地模式：仅发现本机节点，DDS 节点绑定到本地模式地址 |
 
 未指定 `-s` 时，工具等待一轮服务发现自动推断类型，并在话题属于字段模型时自动切到 Getter 接收。标题行实时显示 URL、活动指示点与帧率，颜色策略与 `vlink-monitor` 一致。各类订阅内容按终端显示宽度主动换行；终端尺寸变化后会重新分页，暂停状态下也同步重排。交互热键：`q` / `Esc` 退出、`Space` 暂停、方向键翻页，以及 `E` / `R` / `T` / `Y` / `U` / `O` / `P` 切换枚举/数组/字符串/时间/十六进制/默认值/repeated 等显示选项。
 
@@ -619,7 +621,7 @@ vlink-eproto pub dds://test/msg -d /home/protos/ -s pb.TestMsg \
   -f /tmp/test.prototxt -t 0 -l 500
 ```
 
-`pub` 常用参数：`-s` 消息名（省略时经服务发现自动推断）、`-c` / `-f` 消息内容/文件（二者必择其一）、`-j` 按 JSON 解析、`-t` 发布次数（≤0 无限）、`-l` 发布间隔（毫秒，默认 100）。`-n` / `--native` 将 DDS 发布节点绑定到 `VLINK_DDS_NATIVE_IP`（未设置时为 `127.0.0.1`）。
+`pub` 常用参数：`-s` 消息名（省略时经服务发现自动推断）、`-c` / `-f` 消息内容/文件（二者必择其一）、`-j` 按 JSON 解析、`-t` 发布次数（≤0 无限）、`-l` 发布间隔（毫秒，默认 100）。`-n` / `--native` 将 DDS 发布节点绑定到本地模式地址。
 
 `import <dir>` 将 schema 目录持久化，之后任意 shell 中无需再传 `-d` 或设环境变量：
 
@@ -679,7 +681,7 @@ vlink-bench plot /tmp/bench-full.json --report html,terminal
 
 预设差异：`showcase` 与 `quick` 为保守默认（`throughput` + `latency`、`process` 模式、`1:1` 拓扑、`bytes` payload，分钟级耗时）；`full` 默认展开 `throughput` / `latency` / `topology` / `serialization` 四个套件、三种执行模式（`local-direct` / `local-loop` / `process`）、更大的 payload 阶梯与拓扑/QoS 扫描，适合正式报告与横向对比。`fanout` 与 `backpressure` 套件不在任何预设的默认集中，需经 `--suite fanout` / `--suite backpressure` 显式启用。
 
-报告结构：HTML 报告以"结论—定位—细节"为序组织，顶部为推荐传输配置与综合评分，往下依次为测试概览、传输健康、按消息大小的延迟/吞吐对比、分项结果与完整明细表，并提供可缩放/拖拽/悬浮的趋势折线图；评分以延迟与吞吐为主、辅以资源占用与丢包等维度。终端视图（`--report terminal`）为可翻页/搜索/排序/导出的聚合表格，`q` / `Esc` 退出。报告中的 `ssl.key_password` 属性值会脱敏；JSON 的命令行元数据含此属性时整行遮蔽，实际运行参数不受影响。
+报告结构：HTML 报告以"结论—定位—细节"为序组织，顶部为推荐传输配置与综合评分，往下依次为测试概览、传输健康、按消息大小的延迟/吞吐对比、分项结果与完整明细表，并提供可缩放/拖拽/悬浮的趋势折线图；评分以延迟与吞吐为主、辅以资源占用与丢包等维度。终端视图（`--report terminal`）为可翻页/搜索/排序/导出的聚合表格，`q` / `Esc` 退出。发送阻塞的均值和最大值统计整个测量期；分位数由各发布者在测量期均匀抽取的样本合并估算，每个发布者最多保留 20 万个。报告中的 `ssl.key_password` 属性值会脱敏；JSON 的命令行元数据含此属性时整行遮蔽，实际运行参数不受影响。
 
 ### 🔗 10.2.12 命令行工具组合工作流
 

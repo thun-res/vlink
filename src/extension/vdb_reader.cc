@@ -53,6 +53,7 @@
 #endif
 
 #define ENABLE_DATABASE_TABLE_CHECK 0
+#define ENABLE_DATABASE_ROWID_SORT 0
 
 namespace vlink {
 
@@ -61,6 +62,12 @@ namespace vlink {
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 50000U;
 
 #ifdef VLINK_ENABLE_SQLITE
+#if ENABLE_DATABASE_ROWID_SORT
+static constexpr const char* kOrderByElapsed = " ORDER BY elapsed, rowid;";
+#else
+static constexpr const char* kOrderByElapsed = " ORDER BY elapsed;";
+#endif
+
 struct SqliteStmtFinalizer final {
   void operator()(::sqlite3_stmt* stmt) const noexcept {
     if (stmt) {
@@ -98,10 +105,10 @@ static bool exec_repair_sql(::sqlite3* db, const char* sql, const char* what) {
   return true;
 }
 
-static bool repair_bag_metadata(::sqlite3* db) {
+static bool repair_bag_metadata(::sqlite3* db, bool* header_completed) {
   static constexpr const char* kCollectStats =
       "CREATE TEMP TABLE _vlink_fix_stats AS SELECT url AS uid, COUNT(*) AS n, MIN(elapsed) AS mn, "
-      "MAX(elapsed) AS mx FROM VLinkDatas GROUP BY url;";
+      "MAX(elapsed) AS mx FROM VLinkDatas NOT INDEXED GROUP BY url;";
   static constexpr const char* kRepairUrls =
       "UPDATE VLinkUrls SET count = IFNULL((SELECT n FROM _vlink_fix_stats WHERE uid = VLinkUrls.id), 0), "
       "freq = IFNULL((SELECT CASE WHEN mx > mn THEN n / ((mx - mn) / 1000000.0) ELSE 0 END FROM "
@@ -111,6 +118,10 @@ static bool repair_bag_metadata(::sqlite3* db) {
       "duration = IFNULL((SELECT MAX(mx) FROM _vlink_fix_stats), 0), "
       "complete = CASE WHEN (SELECT COUNT(*) FROM _vlink_fix_stats) > 0 THEN 1 ELSE complete END;";
   static constexpr const char* kDropStats = "DROP TABLE IF EXISTS temp._vlink_fix_stats;";
+
+  if (header_completed) {
+    *header_completed = false;
+  }
 
   if VUNLIKELY (!exec_repair_sql(db, kDropStats, "drop stale repair table")) {
     return false;
@@ -134,7 +145,22 @@ static bool repair_bag_metadata(::sqlite3* db) {
     return false;
   }
 
-  return exec_repair_sql(db, kDropStats, "drop repair table");
+  if VUNLIKELY (!exec_repair_sql(db, kDropStats, "drop repair table")) {
+    return false;
+  }
+
+  if (header_completed) {
+    ::sqlite3_stmt* complete_stmt = nullptr;
+    const int ret = ::sqlite3_prepare_v2(db, "SELECT complete FROM VLinkHeader LIMIT 1;", -1, &complete_stmt, nullptr);
+    SqliteStmtPtr complete_stmt_guard(complete_stmt);
+
+    if VLIKELY (ret == SQLITE_OK && ::sqlite3_step(complete_stmt) == SQLITE_ROW) {
+      *header_completed = (::sqlite3_column_type(complete_stmt, get_column(0)) == SQLITE_INTEGER &&
+                           ::sqlite3_column_int64(complete_stmt, get_column(0)) == 1);
+    }
+  }
+
+  return true;
 }
 #endif
 
@@ -153,6 +179,7 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::atomic<double> rate{1.0};
   std::atomic<int> times{1};
   std::atomic_bool is_pending{false};
+  std::atomic_bool no_delay_mode{false};
   std::atomic<int> split_index{0};
 
   bool read_only{false};
@@ -174,12 +201,15 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   ElapsedTimer offset_timer{ElapsedTimer::kMicro};
   ElapsedTimer real_timer{ElapsedTimer::kMicro};
 
-  BagReader::StatusCallback status_callback;
-  BagReader::ReadyCallback ready_callback;
-  BagReader::FinishCallback finish_callback;
-
-  std::string update_sql_default_str;
-  std::string update_sql_time_str;
+#ifdef __cpp_lib_atomic_shared_ptr
+  std::atomic<std::shared_ptr<BagReader::StatusCallback>> status_callback;
+  std::atomic<std::shared_ptr<BagReader::ReadyCallback>> ready_callback;
+  std::atomic<std::shared_ptr<BagReader::FinishCallback>> finish_callback;
+#else
+  std::shared_ptr<BagReader::StatusCallback> status_callback;
+  std::shared_ptr<BagReader::ReadyCallback> ready_callback;
+  std::shared_ptr<BagReader::FinishCallback> finish_callback;
+#endif
 
   int64_t total_start_timestamp_ns{-1};
   bool total_has_completed{false};
@@ -202,11 +232,81 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
     bool has_idx_url{false};
     bool has_schema{false};
     bool has_completed{false};
+    bool header_completed{true};
     bool is_channel_broken{false};
 
     WrapperFile() {
       url_to_id_map.reserve(128);
       id_to_url_map.reserve(128);
+    }
+
+    WrapperFile(const WrapperFile&) = delete;
+    WrapperFile& operator=(const WrapperFile&) = delete;
+
+    WrapperFile(WrapperFile&& other) noexcept
+        : path(std::move(other.path)),
+          db(other.db),
+          stmt(other.stmt),
+          index(other.index),
+          start_timestamp_ns(other.start_timestamp_ns),
+          begin(other.begin),
+          end(other.end),
+          url_to_id_map(std::move(other.url_to_id_map)),
+          id_to_url_map(std::move(other.id_to_url_map)),
+          has_idx_elapsed(other.has_idx_elapsed),
+          has_idx_url(other.has_idx_url),
+          has_schema(other.has_schema),
+          has_completed(other.has_completed),
+          header_completed(other.header_completed),
+          is_channel_broken(other.is_channel_broken) {
+      other.db = nullptr;
+      other.stmt = nullptr;
+    }
+
+    WrapperFile& operator=(WrapperFile&& other) noexcept {
+      if (this != &other) {
+        if (stmt) {
+          ::sqlite3_finalize(stmt);
+          stmt = nullptr;
+        }
+
+        if (db) {
+          ::sqlite3_close_v2(db);
+          db = nullptr;
+        }
+
+        path = std::move(other.path);
+        db = other.db;
+        stmt = other.stmt;
+        index = other.index;
+        start_timestamp_ns = other.start_timestamp_ns;
+        begin = other.begin;
+        end = other.end;
+        url_to_id_map = std::move(other.url_to_id_map);
+        id_to_url_map = std::move(other.id_to_url_map);
+        has_idx_elapsed = other.has_idx_elapsed;
+        has_idx_url = other.has_idx_url;
+        has_schema = other.has_schema;
+        has_completed = other.has_completed;
+        header_completed = other.header_completed;
+        is_channel_broken = other.is_channel_broken;
+        other.db = nullptr;
+        other.stmt = nullptr;
+      }
+
+      return *this;
+    }
+
+    ~WrapperFile() {
+      if (stmt) {
+        ::sqlite3_finalize(stmt);
+        stmt = nullptr;
+      }
+
+      if (db) {
+        ::sqlite3_close_v2(db);
+        db = nullptr;
+      }
     }
   };
 
@@ -224,11 +324,10 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 VDBReader::VDBReader(const std::string& path, bool read_only, bool try_to_fix)
     : BagReader(path, read_only, try_to_fix), impl_(std::make_unique<Impl>()) {
   set_name("VDBReader");
+  register_quit_condition(impl_->mtx, impl_->cv);
 
   url_ser_map().reserve(128);
   url_schema_type_map().reserve(128);
-  impl_->update_sql_default_str.reserve(256);
-  impl_->update_sql_time_str.reserve(256);
 
   impl_->read_only = read_only;
   impl_->try_to_fix = try_to_fix;
@@ -246,9 +345,6 @@ VDBReader::~VDBReader() {
   }
 
   quit(true);
-
-  impl_->cv.notify_one();
-
   wait_for_quit();
 
   detach_plugin();
@@ -257,22 +353,34 @@ VDBReader::~VDBReader() {
 }
 
 void VDBReader::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& bag_interface) {
-  BagReader::bind_bag_interface(bag_interface);
-  impl_->info.url_metas = impl_->raw_url_metas;
-  process_url_metas(impl_->info.url_metas);
-  rebuild_url_meta_lookup(impl_->info.url_metas);
+  bind_plugin(bag_interface, impl_->raw_url_metas, &impl_->info.url_metas);
 }
 
 void VDBReader::register_status_callback(StatusCallback&& status_callback) {
-  impl_->status_callback = std::move(status_callback);
+  auto callback = status_callback ? std::make_shared<StatusCallback>(std::move(status_callback)) : nullptr;
+#ifdef __cpp_lib_atomic_shared_ptr
+  impl_->status_callback.store(std::move(callback), std::memory_order_release);
+#else
+  std::atomic_store_explicit(&impl_->status_callback, std::move(callback), std::memory_order_release);
+#endif
 }
 
 void VDBReader::register_ready_callback(ReadyCallback&& ready_callback) {
-  impl_->ready_callback = std::move(ready_callback);
+  auto callback = ready_callback ? std::make_shared<ReadyCallback>(std::move(ready_callback)) : nullptr;
+#ifdef __cpp_lib_atomic_shared_ptr
+  impl_->ready_callback.store(std::move(callback), std::memory_order_release);
+#else
+  std::atomic_store_explicit(&impl_->ready_callback, std::move(callback), std::memory_order_release);
+#endif
 }
 
 void VDBReader::register_finish_callback(FinishCallback&& finish_callback) {
-  impl_->finish_callback = std::move(finish_callback);
+  auto callback = finish_callback ? std::make_shared<FinishCallback>(std::move(finish_callback)) : nullptr;
+#ifdef __cpp_lib_atomic_shared_ptr
+  impl_->finish_callback.store(std::move(callback), std::memory_order_release);
+#else
+  std::atomic_store_explicit(&impl_->finish_callback, std::move(callback), std::memory_order_release);
+#endif
 }
 
 void VDBReader::register_output_callback(OutputCallback&& output_callback) {
@@ -285,6 +393,8 @@ void VDBReader::play(const Config& config) {
   if VUNLIKELY (is_busy()) {
     VLOG_W("VDBReader: Is busy.");
   }
+
+  set_read_fail(false);
 
   if (config.skip_blank) {
     impl_->begin_time.store(std::max(config.begin_time, impl_->info.blank_duration), std::memory_order_relaxed);
@@ -374,9 +484,6 @@ void VDBReader::jump(int64_t begin_time, double rate, int times, bool force_to_p
     begin_time = std::max<int64_t>(0, impl_->info.total_duration - 100);
   }
 
-  impl_->real_elapsed.store(begin_time * 1000U, std::memory_order_relaxed);
-  impl_->is_pending.store(true, std::memory_order_relaxed);
-
   bool last_pause_flag = impl_->pause_flag.load(std::memory_order_relaxed);
 
   {
@@ -398,6 +505,12 @@ void VDBReader::jump(int64_t begin_time, double rate, int times, bool force_to_p
   wait_for_idle();
 
   impl_->begin_time.store(begin_time, std::memory_order_relaxed);
+
+  {
+    std::lock_guard time_lock(impl_->time_mtx);
+    impl_->real_elapsed.store(begin_time * 1000U, std::memory_order_relaxed);
+    impl_->is_pending.store(true, std::memory_order_relaxed);
+  }
 
   if (rate <= 0) {
     impl_->rate.store(1, std::memory_order_relaxed);
@@ -800,7 +913,9 @@ std::future<bool> VDBReader::fix(bool rebuild) {
         wrapper_file.stmt = nullptr;
       }
 
-      if (can_repair_metadata && !repair_bag_metadata(wrapper_file.db)) {
+      bool repaired_completed = false;
+
+      if (can_repair_metadata && !repair_bag_metadata(wrapper_file.db, &repaired_completed)) {
         return false;
       }
 
@@ -1075,6 +1190,23 @@ std::future<bool> VDBReader::fix(bool rebuild) {
         ::sqlite3_free(err_msg);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         err_msg = nullptr;        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
+
+      if (can_repair_metadata && repaired_completed) {
+        wrapper_file.header_completed = true;
+      }
+    }
+
+    if (can_repair_metadata) {
+      bool all_completed = !impl_->file_list.empty();
+
+      for (const auto& wrapper_file : impl_->file_list) {
+        if (!wrapper_file.has_completed || !wrapper_file.header_completed) {
+          all_completed = false;
+          break;
+        }
+      }
+
+      impl_->total_has_completed = all_completed;
     }
 
     return true;
@@ -1088,12 +1220,18 @@ std::future<bool> VDBReader::fix(bool rebuild) {
 void VDBReader::tag(const std::string& tag_name) {
 #ifdef VLINK_ENABLE_SQLITE
 
+  if VUNLIKELY (impl_->read_only) {
+    VLOG_W("VDBReader: Read-only mode, cannot set tag.");
+    return;
+  }
+
   if VUNLIKELY (is_busy()) {
     VLOG_W("VDBReader: Is busy.");
   }
 
-  post_task([this, tag_name]() {
+  post_task([this, tag_name = tag_name]() {
     int ret = 0;
+    bool has_updated_db = false;
     std::string update_tag_sql;
 
     for (auto& wrapper_file : impl_->file_list) {
@@ -1140,9 +1278,19 @@ void VDBReader::tag(const std::string& tag_name) {
         return;                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
-      ::sqlite3_step(wrapper_file.stmt);
+      ret = ::sqlite3_step(wrapper_file.stmt);
 
-      impl_->info.tag_name = tag_name;
+      if VUNLIKELY (ret != SQLITE_ROW && ret != SQLITE_DONE) {
+        CLOG_W("Failed to step datas table: %s.",   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+               ::sqlite3_errmsg(wrapper_file.db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return;                                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
+
+      has_updated_db = true;
+    }
+
+    if VUNLIKELY (!has_updated_db) {
+      return;
     }
 
     try {
@@ -1159,38 +1307,50 @@ void VDBReader::tag(const std::string& tag_name) {
       if (suffix == ".vdbx") {
         try {
           nlohmann::ordered_json root_json;
-          nlohmann::ordered_json header_json;
 
           {
             std::ifstream file(file_path);
+
+            if VUNLIKELY (!file.is_open()) {
+              CLOG_W("VDBReader: Failed to open [%s] for reading tag.", impl_->path.c_str());
+              return;
+            }
 
             file >> root_json;
 
             file.close();
           }
 
-          header_json = root_json["VLinkHeader"];
-
-          header_json["tag"] = tag_name;
-
-          root_json["VLinkHeader"] = std::move(header_json);
+          root_json["VLinkHeader"]["tag"] = tag_name;
+          const std::string dumped_json = root_json.dump(4);
 
           {
-            std::ofstream filex(impl_->path, std::ios::out | std::ios::trunc);
+            std::ofstream filex(file_path, std::ios::out | std::ios::trunc);
 
-            if VLIKELY (filex.is_open()) {
-              filex << root_json.dump(4);
-              filex.close();
+            if VUNLIKELY (!filex.is_open()) {
+              CLOG_W("VDBReader: Failed to open [%s] for writing tag.", impl_->path.c_str());
+              return;
+            }
+
+            filex << dumped_json;
+            filex.close();
+
+            if VUNLIKELY (!filex) {
+              CLOG_W("VDBReader: Failed to write tag to [%s].", impl_->path.c_str());
+              return;
             }
           }
         } catch (nlohmann::json::exception& e) {
           VLOG_W("VDBReader: JSON parse error, ", e.what(), ".");
+          return;
         }
       }
     } catch (std::filesystem::filesystem_error& e) {
-      VLOG_F("VDBReader: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      VLOG_E("VDBReader: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return;                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    impl_->info.tag_name = tag_name;
   });
 #else
   (void)tag_name;
@@ -1199,22 +1359,25 @@ void VDBReader::tag(const std::string& tag_name) {
 
 int64_t VDBReader::get_timestamp() const {
   std::shared_lock time_lock(impl_->time_mtx);
+  const auto status = impl_->status.load(std::memory_order_relaxed);
 
-  if (impl_->status.load(std::memory_order_relaxed) == kPlaying) {
-    if (impl_->is_pending.load(std::memory_order_relaxed)) {
-      return impl_->real_elapsed.load(std::memory_order_relaxed) / 1000U;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    } else {
-      return (impl_->real_elapsed.load(std::memory_order_relaxed) +
-              (impl_->real_timer.get() * impl_->rate.load(std::memory_order_relaxed))) /
-             1000U;
-    }
-  } else if (impl_->status.load(std::memory_order_relaxed) == kPaused) {
+  if (status == kStopped) {
+    return 0;
+  }
+
+  if (impl_->is_pending.load(std::memory_order_relaxed) || impl_->no_delay_mode.load(std::memory_order_relaxed)) {
+    return impl_->real_elapsed.load(std::memory_order_relaxed) / 1000U;
+  }
+
+  if (status == kPlaying) {
+    return (impl_->real_elapsed.load(std::memory_order_relaxed) +
+            (impl_->real_timer.get() * impl_->rate.load(std::memory_order_relaxed))) /
+           1000U;
+  } else {
     return (impl_->real_elapsed.load(std::memory_order_relaxed) +
             ((impl_->real_timer.get() - impl_->pause_elapsed_timer.get()) *
              impl_->rate.load(std::memory_order_relaxed))) /
            1000U;
-  } else {
-    return 0;
   }
 }
 
@@ -1243,20 +1406,19 @@ std::vector<SchemaData> VDBReader::detect_schema() {
   schema_index_map.reserve(impl_->info.url_metas.size());
 
   for (auto& wrapper_file : impl_->file_list) {
+    if VUNLIKELY (!wrapper_file.db) {
+      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
     ::sqlite3_stmt* schema_stmt = nullptr;
 
     int ret = ::sqlite3_prepare_v2(wrapper_file.db, "SELECT ser, encoding, data FROM VLinkSchemas;", -1, &schema_stmt,
                                    nullptr);
+    SqliteStmtPtr schema_stmt_guard(schema_stmt);
 
     if VUNLIKELY (ret != SQLITE_OK) {
       // LCOV_EXCL_START GCOVR_EXCL_START
       CLOG_E("Failed to prepare schema table: %s.", ::sqlite3_errmsg(wrapper_file.db));
-
-      if (schema_stmt) {
-        ::sqlite3_finalize(schema_stmt);
-        schema_stmt = nullptr;
-      }
-
       return schema_list;
       // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
@@ -1298,10 +1460,7 @@ std::vector<SchemaData> VDBReader::detect_schema() {
       }
     }
 
-    if VLIKELY (schema_stmt) {
-      ::sqlite3_finalize(schema_stmt);
-      schema_stmt = nullptr;
-    }
+    schema_stmt_guard.reset();
   }
 
   return schema_list;
@@ -1396,6 +1555,12 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
 
       if VUNLIKELY (impl_->enable_compress && Bytes::is_compress_data(data, size)) {
         out.data = Bytes::uncompress_data(data, size, false);
+
+        if VUNLIKELY (out.data.empty()) {
+          CLOG_W("VDBReader: Failed to decompress cursor frame for url=%s.", out.url.c_str());
+          is_error = true;
+          return false;
+        }
       } else {
         out.data = Bytes::shallow_copy(data, size);
       }
@@ -1497,7 +1662,7 @@ bool VDBReader::prepare_cursor_stmt(int file_index) {
 
   const bool order_by_elapsed = wrapper_file.has_idx_elapsed;
 
-  select_sql.append(order_by_elapsed ? " ORDER BY elapsed, rowid;" : " ORDER BY rowid;");
+  select_sql.append(order_by_elapsed ? kOrderByElapsed : " ORDER BY rowid;");
 
   ::sqlite3_stmt* stmt = nullptr;
   const int ret = ::sqlite3_prepare_v2(wrapper_file.db, select_sql.c_str(), -1, &stmt, nullptr);
@@ -1519,29 +1684,16 @@ bool VDBReader::prepare_cursor_stmt(int file_index) {
 }
 
 void VDBReader::update_status(Status status) {
-  bool has_changed = false;
-
-  if (status == kStopped) {
-    if (impl_->status.load(std::memory_order_relaxed) != kStopped) {
-      impl_->status.store(kStopped, std::memory_order_relaxed);
-      has_changed = true;
-    }
-  } else if (status == kPaused) {
-    if (impl_->status.load(std::memory_order_relaxed) != kPaused) {
-      impl_->status.store(kPaused, std::memory_order_relaxed);
-      has_changed = true;
-    }
-  } else if (status == kPlaying) {
-    if (impl_->status.load(std::memory_order_relaxed) != kPlaying) {
-      impl_->status.store(kPlaying, std::memory_order_relaxed);
-      has_changed = true;
-    }
+  if (impl_->status.load(std::memory_order_relaxed) == status) {
+    return;
   }
 
-  if (has_changed) {
-    if VLIKELY (impl_->status_callback) {
-      impl_->status_callback(impl_->status.load(std::memory_order_relaxed));
-    }
+  impl_->status.store(status, std::memory_order_relaxed);
+
+  auto callback = std::atomic_load_explicit(&impl_->status_callback, std::memory_order_acquire);
+
+  if (callback) {
+    (*callback)(status);
   }
 }
 
@@ -1570,13 +1722,21 @@ void VDBReader::do_pause() {
 
   while (impl_->pause_flag.load(std::memory_order_relaxed)) {
     impl_->pause_elapsed_timer.restart();
+
+    lock.unlock();
     update_status(kPaused);
+    lock.lock();
 
     impl_->cv.wait(lock, [this]() -> bool {
       return impl_->stop_flag.load(std::memory_order_relaxed) || !impl_->pause_flag.load(std::memory_order_relaxed) ||
              impl_->pause_next_flag.load(std::memory_order_relaxed) ||
              impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
     });
+
+    if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
+        is_ready_to_quit()) {
+      return;
+    }
 
     impl_->pause_elapsed.fetch_add(impl_->pause_elapsed_timer.get(), std::memory_order_relaxed);
 
@@ -1594,7 +1754,9 @@ void VDBReader::do_pause() {
       }
     }
 
+    lock.unlock();
     update_status(kPlaying);
+    lock.lock();
 
     if (impl_->pause_next_flag.load(std::memory_order_relaxed)) {
       impl_->pause_elapsed.fetch_sub(impl_->offset_elapsed.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -1707,6 +1869,7 @@ bool VDBReader::prepare_file(void* file) {
 
       if (!need_rebuild_header) {
         need_rebuild_header = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
+
         if (need_rebuild_header) {
           invalid_header_num = 4;
         }
@@ -1732,6 +1895,7 @@ bool VDBReader::prepare_file(void* file) {
       char* err_msg = nullptr;
 
       ret = ::sqlite3_exec(wrapper_file->db, "DROP TABLE IF EXISTS VLinkHeader;", nullptr, nullptr, &err_msg);
+
       if VUNLIKELY (ret != SQLITE_OK) {
         CLOG_F("Failed to drop VLinkHeader: %s.", err_msg);
 
@@ -1749,6 +1913,7 @@ bool VDBReader::prepare_file(void* file) {
           "duration INTEGER, accuracy TEXT, compress TEXT, process TEXT, date TEXT, tag TEXT, complete INTEGER, "
           "timezone INTEGER, start_timestamp INTEGER);",
           nullptr, nullptr, &err_msg);
+
       if VUNLIKELY (ret != SQLITE_OK) {
         CLOG_F("Failed to create header table: %s.", err_msg);
 
@@ -1879,6 +2044,7 @@ bool VDBReader::prepare_file(void* file) {
 
       if (!invalid_schema_table) {
         invalid_schema_table = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
+
         if (invalid_schema_table) {
           invalid_schema_num = 4;
         }
@@ -1959,6 +2125,7 @@ bool VDBReader::prepare_file(void* file) {
 
       if (!invalid_urls_table) {
         invalid_urls_table = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
+
         if (invalid_urls_table) {
           invalid_urls_num = 4;
         }
@@ -2039,6 +2206,7 @@ bool VDBReader::prepare_file(void* file) {
 
       if (!invalid_datas_table) {
         invalid_datas_table = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
+
         if (invalid_datas_table) {
           invalid_datas_num = 4;
         }
@@ -2109,7 +2277,10 @@ bool VDBReader::prepare_file(void* file) {
     impl_->info.tag_name = "Empty";
   }
 
-  impl_->info.has_completed = (::sqlite3_column_int(header_stmt, get_column(10)) == 1);
+  wrapper_file->header_completed = (::sqlite3_column_type(header_stmt, get_column(10)) == SQLITE_INTEGER &&
+                                    ::sqlite3_column_int64(header_stmt, get_column(10)) == 1);
+  impl_->info.has_completed = wrapper_file->header_completed;
+
   impl_->info.timezone = ::sqlite3_column_int(header_stmt, get_column(11));
   impl_->info.start_timestamp = ::sqlite3_column_int64(header_stmt, get_column(12));
 
@@ -2326,6 +2497,7 @@ bool VDBReader::prepare_file(void* file) {
       wrapper_file->stmt = nullptr;
     }
   }
+
   return true;
 #else
   (void)file;
@@ -2353,6 +2525,10 @@ void VDBReader::open(const std::string& path) {
 
         return false;
         // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+      }
+
+      if constexpr (sizeof(void*) >= 8U) {
+        (void)::sqlite3_exec(wrapper_file.db, "PRAGMA mmap_size = 268435456;", nullptr, nullptr, nullptr);
       }
     } else {
       int ret = ::sqlite3_open_v2(wrapper_file.path.c_str(), &wrapper_file.db,
@@ -2443,9 +2619,9 @@ void VDBReader::open(const std::string& path) {
           filex.close();
         }
 
-        nlohmann::json header_json = root_json["VLinkHeader"];
-        nlohmann::json urls_json = root_json["VLinkUrls"];
-        nlohmann::json files_json = root_json["VLinkFiles"];
+        auto& header_json = root_json["VLinkHeader"];
+        const auto& urls_json = root_json["VLinkUrls"];
+        const auto& files_json = root_json["VLinkFiles"];
 
         impl_->info.file_size = 0;
 
@@ -2465,28 +2641,41 @@ void VDBReader::open(const std::string& path) {
 
         std::filesystem::path file_db;
         std::string file_db_str;
+        bool has_idx_elapsed = !files_json.empty();
+        bool has_idx_url = !files_json.empty();
         bool has_schema = false;
 
         for (const auto& file_info : files_json) {
+          if VUNLIKELY (!file_info.is_string()) {
+            close();
+            VLOG_F("VDBReader: Invalid file entry in vdbx.");
+            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          }
+
+          const std::string file_name = file_info.get<std::string>();
 #ifdef _WIN32
-
-          if (parent_path.empty()) {
-            file_db = std::filesystem::path(Helpers::string_to_wstring(file_info));
-          } else {
-            file_db = parent_path / std::filesystem::path(Helpers::string_to_wstring(file_info));
-          }
+          const std::filesystem::path entry_path(Helpers::string_to_wstring(file_name));
 #else
-
-          if (parent_path.empty()) {
-            file_db = std::filesystem::path(file_info);
-          } else {
-            file_db = parent_path / std::filesystem::path(file_info);
-          }
+          const std::filesystem::path entry_path(file_name);
 #endif
 
-          file_db_str = file_db.string();
+          if VUNLIKELY (entry_path.empty() || entry_path != entry_path.filename() || entry_path == "." ||
+                        entry_path == "..") {
+            close();
+            CLOG_F("VDBReader: Unsafe vdb segment path [%s].", file_name.c_str());
+            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          }
+
+          if (parent_path.empty()) {
+            file_db = entry_path;
+          } else {
+            file_db = parent_path / entry_path;
+          }
+
+          file_db_str = Helpers::path_to_string(file_db);
 
           if VUNLIKELY (!std::filesystem::exists(file_db)) {
+            close();
             CLOG_F("Database [%s] does not exist.", file_db_str.c_str());
             return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
@@ -2503,11 +2692,11 @@ void VDBReader::open(const std::string& path) {
           // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
           if (!wrapper_file.has_idx_elapsed) {
-            impl_->info.has_idx_elapsed = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            has_idx_elapsed = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           if (!wrapper_file.has_idx_url) {
-            impl_->info.has_idx_url = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            has_idx_url = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           if (wrapper_file.has_schema) {
@@ -2533,7 +2722,7 @@ void VDBReader::open(const std::string& path) {
             impl_->total_start_timestamp_ns = wrapper_file.start_timestamp_ns;
           }
 
-          if (!wrapper_file.has_completed) {
+          if (!wrapper_file.has_completed || !wrapper_file.header_completed) {
             impl_->total_has_completed = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
@@ -2545,6 +2734,8 @@ void VDBReader::open(const std::string& path) {
           ++file_index;
         }
 
+        impl_->info.has_idx_elapsed = has_idx_elapsed;
+        impl_->info.has_idx_url = has_idx_url;
         impl_->info.has_schema = has_schema;
         impl_->info.split_count = impl_->file_list.size();
 
@@ -2592,6 +2783,12 @@ void VDBReader::open(const std::string& path) {
           impl_->info.has_completed = header_json["complete"];
         } else {
           impl_->info.has_completed = true;
+        }
+
+        if (!impl_->info.has_completed) {
+          impl_->total_has_completed = false;
+        } else if (!impl_->total_has_completed) {
+          impl_->info.has_completed = false;
         }
 
         if (header_json.contains("timezone")) {
@@ -2669,6 +2866,7 @@ void VDBReader::open(const std::string& path) {
         impl_->raw_url_metas = impl_->info.url_metas;
         rebuild_url_meta_lookup(impl_->info.url_metas);
       } catch (nlohmann::json::exception& e) {
+        close();
         VLOG_F("VDBReader: JSON parse error, ", e.what(), ".");
         return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
@@ -2703,7 +2901,7 @@ void VDBReader::open(const std::string& path) {
         impl_->total_start_timestamp_ns = wrapper_file.start_timestamp_ns;
       }
 
-      if (!wrapper_file.has_completed) {
+      if (!wrapper_file.has_completed || !wrapper_file.header_completed) {
         impl_->total_has_completed = false;
       }
 
@@ -2748,92 +2946,61 @@ int VDBReader::get_reset_index(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
   impl_->is_pending.store(true, std::memory_order_relaxed);
 
-  int ret = 0;
   int start_index = -1;
-
-  int64_t last_time = impl_->begin_time.load(std::memory_order_relaxed);
-
-  impl_->update_sql_default_str = "SELECT elapsed, url, action, data FROM VLinkDatas ORDER BY rowid;";
-
-  impl_->update_sql_time_str = "SELECT elapsed, url, action, data FROM VLinkDatas WHERE elapsed >= ";
-  impl_->update_sql_time_str.append(std::to_string(impl_->begin_time.load(std::memory_order_relaxed) * 1000));
-  impl_->update_sql_time_str.append(" ORDER BY rowid;");
-
-  std::string* select_sql = nullptr;
+  const auto begin_time = impl_->begin_time.load(std::memory_order_relaxed);
+  int64_t last_time = begin_time;
+  std::string select_sql;
+  select_sql.reserve(256);
 
   for (auto& wrapper_file : impl_->file_list) {
-    if (wrapper_file.has_idx_elapsed && wrapper_file.has_idx_url) {
-      if (config.filter_urls.empty()) {
-        impl_->update_sql_default_str = "SELECT elapsed, url, action, data FROM VLinkDatas ORDER BY elapsed, rowid;";
+    select_sql = "SELECT elapsed, url, action, data FROM VLinkDatas";
+    const bool filter_urls = wrapper_file.has_idx_elapsed && wrapper_file.has_idx_url && !config.filter_urls.empty();
 
-        impl_->update_sql_time_str = "SELECT elapsed, url, action, data FROM VLinkDatas WHERE elapsed >= ";
-        impl_->update_sql_time_str.append(std::to_string(impl_->begin_time.load(std::memory_order_relaxed) * 1000));
-        impl_->update_sql_time_str.append(" ORDER BY elapsed, rowid;");
-      } else {
-        std::string id_list_str = " url IN (";
-        bool id_appended = false;
+    if (filter_urls) {
+      select_sql.append(" WHERE url IN (");
+      bool id_appended = false;
 
-        for (const auto& [url, id] : wrapper_file.url_to_id_map) {
-          if (!match_playback_url_filter(url, config.filter_urls)) {
-            continue;
-          }
-
-          id_list_str.append(std::to_string(id));
-          id_list_str.append(",");
-          id_appended = true;
+      for (const auto& [url, id] : wrapper_file.url_to_id_map) {
+        if (!match_playback_url_filter(url, config.filter_urls)) {
+          continue;
         }
 
-        if (id_appended) {
-          id_list_str.pop_back();
-          id_list_str.append(")");
-        } else {
-          id_list_str = " url IN (NULL)";
-        }
-
-        impl_->update_sql_default_str = "SELECT elapsed, url, action, data FROM VLinkDatas WHERE";
-        impl_->update_sql_default_str.append(id_list_str);
-        impl_->update_sql_default_str.append(wrapper_file.has_idx_elapsed
-                                                 ? " ORDER BY elapsed, rowid;"
-                                                 : " ORDER BY rowid;");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-
-        impl_->update_sql_time_str = "SELECT elapsed, url, action, data FROM VLinkDatas WHERE";
-        impl_->update_sql_time_str.append(id_list_str);
-        impl_->update_sql_time_str.append(" AND elapsed >= ");
-        impl_->update_sql_time_str.append(std::to_string(impl_->begin_time.load(std::memory_order_relaxed) * 1000));
-        impl_->update_sql_time_str.append(wrapper_file.has_idx_elapsed
-                                              ? " ORDER BY elapsed, rowid;"
-                                              : " ORDER BY rowid;");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        select_sql.append(std::to_string(id));
+        select_sql.push_back(',');
+        id_appended = true;
       }
+
+      if (id_appended) {
+        select_sql.pop_back();
+      } else {
+        select_sql.append("NULL");
+      }
+
+      select_sql.push_back(')');
     }
 
-    if (start_index < 0 && impl_->begin_time.load(std::memory_order_relaxed) >= last_time &&
-        impl_->begin_time.load(std::memory_order_relaxed) <= wrapper_file.end) {
-      if (impl_->begin_time.load(std::memory_order_relaxed) > 0) {
-        select_sql = &impl_->update_sql_time_str;
-      } else {
-        select_sql = &impl_->update_sql_default_str;
-      }
-
+    if (start_index < 0 && begin_time >= last_time && begin_time <= wrapper_file.end) {
       start_index = wrapper_file.index;
-    } else {
-      select_sql = &impl_->update_sql_default_str;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+      if (begin_time > 0) {
+        select_sql.append(filter_urls ? " AND elapsed >= " : " WHERE elapsed >= ");
+        select_sql.append(std::to_string(begin_time * 1000));
+      }
     }
+
+    select_sql.append(wrapper_file.has_idx_elapsed ? kOrderByElapsed : " ORDER BY rowid;");
 
     if VLIKELY (wrapper_file.stmt) {
       ::sqlite3_finalize(wrapper_file.stmt);
       wrapper_file.stmt = nullptr;
     }
 
-    if VLIKELY (!select_sql) {
-      VLOG_E("VDBReader: Failed to prepare select sql str.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      break;                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    ret = ::sqlite3_prepare_v2(wrapper_file.db, select_sql->c_str(), -1, &wrapper_file.stmt, nullptr);
+    const int ret = ::sqlite3_prepare_v2(wrapper_file.db, select_sql.c_str(), -1, &wrapper_file.stmt, nullptr);
 
     if VUNLIKELY (ret != SQLITE_OK) {
       // LCOV_EXCL_START GCOVR_EXCL_START
       CLOG_W("Failed to prepare datas table: %s.", ::sqlite3_errmsg(wrapper_file.db));
+      set_read_fail(true);
 
       start_index = -1;
 
@@ -2847,8 +3014,6 @@ int VDBReader::get_reset_index(const Config& config) {
     last_time = wrapper_file.end;
   }
 
-  impl_->is_pending.store(false, std::memory_order_relaxed);
-
   return start_index;
 #else
   (void)config;
@@ -2860,6 +3025,8 @@ void VDBReader::read(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
   int loop_times = 0;
 
+  impl_->no_delay_mode.store(config.force_delay == 0, std::memory_order_relaxed);
+  set_read_fail(false);
   reset_plugin();
 
   if (config.auto_pause) {
@@ -2872,8 +3039,12 @@ void VDBReader::read(const Config& config) {
     // prepare
     int start_index = get_reset_index(config);
 
-    if (impl_->ready_callback) {
-      impl_->ready_callback();
+    {
+      auto callback = std::atomic_load_explicit(&impl_->ready_callback, std::memory_order_acquire);
+
+      if (callback) {
+        (*callback)();
+      }
     }
 
     if VUNLIKELY (start_index < 0 || start_index > static_cast<int>(impl_->file_list.size()) - 1) {
@@ -2900,9 +3071,10 @@ void VDBReader::read(const Config& config) {
       impl_->pause_elapsed_timer.restart();
       impl_->offset_timer.restart();
       impl_->real_timer.restart();
+      impl_->is_pending.store(false, std::memory_order_relaxed);
     }
 
-    if (impl_->stop_flag.load(std::memory_order_relaxed)) {
+    if (impl_->stop_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
       is_interrupted = true;
       update_status(kStopped);
       break;
@@ -2912,6 +3084,12 @@ void VDBReader::read(const Config& config) {
       impl_->pause_elapsed_timer.restart();
       update_status(kPaused);
       do_pause();
+
+      if (!impl_->pause_flag.load(std::memory_order_relaxed) && !impl_->stop_flag.load(std::memory_order_relaxed) &&
+          !impl_->jump_flag.load(std::memory_order_relaxed) && !is_ready_to_quit()) {
+        update_status(kPlaying);
+      }
+
       {
         std::lock_guard time_lock(impl_->time_mtx);
         impl_->pause_elapsed.store(0, std::memory_order_relaxed);
@@ -2923,7 +3101,6 @@ void VDBReader::read(const Config& config) {
         impl_->offset_timer.restart();
         impl_->real_timer.restart();
       }
-
     } else {
       update_status(kPlaying);
     }
@@ -2948,12 +3125,20 @@ void VDBReader::read(const Config& config) {
       }
 
       // process datas
-      for ([[maybe_unused]] int row = 0; ::sqlite3_step(wrapper_file.stmt) == SQLITE_ROW; ++row) {
+      const bool has_delay = config.force_delay != 0;
+      Frame frame;
+      int step_ret = SQLITE_DONE;
+      bool reached_end_time = false;
+
+      for ([[maybe_unused]] int row = 0; (step_ret = ::sqlite3_step(wrapper_file.stmt)) == SQLITE_ROW; ++row) {
         timestamp = ::sqlite3_column_int64(wrapper_file.stmt, get_column(0));
 
-        impl_->offset_timer.restart();
+        if (has_delay) {
+          impl_->offset_timer.restart();
+        }
 
-        if VUNLIKELY (last_timestamp > timestamp + 10'000U) {
+        if VUNLIKELY (timestamp < last_timestamp &&
+                      static_cast<uint64_t>(last_timestamp) - static_cast<uint64_t>(timestamp) > 10'000U) {
           VLOG_W("VDBReader: The database timestamp is incorrect.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
@@ -2966,7 +3151,13 @@ void VDBReader::read(const Config& config) {
         if (config.end_time > 0 && timestamp > config.end_time * 1000U) {
           is_interrupted = impl_->stop_flag.load(std::memory_order_relaxed) ||
                            impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
-          break;
+
+          if (is_interrupted || wrapper_file.has_idx_elapsed) {
+            reached_end_time = !is_interrupted;
+            break;
+          }
+
+          continue;
         }
 
         url_id = ::sqlite3_column_int(wrapper_file.stmt, get_column(1));
@@ -2987,8 +3178,8 @@ void VDBReader::read(const Config& config) {
           continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
-            is_ready_to_quit()) {
+        if VUNLIKELY (impl_->stop_flag.load(std::memory_order_relaxed) ||
+                      impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
           is_interrupted = true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           break;
         }
@@ -3007,18 +3198,25 @@ void VDBReader::read(const Config& config) {
         if VUNLIKELY (impl_->enable_compress && Bytes::is_compress_data(data, size)) {
           decompressed_data = Bytes::uncompress_data(data, size, false);
 
+          if VUNLIKELY (decompressed_data.empty()) {
+            CLOG_W("VDBReader: Failed to decompress frame for url=%s.", url.c_str());
+            set_read_fail(true);
+            is_interrupted = true;
+            break;
+          }
+
           data = decompressed_data.data();
           size = decompressed_data.size();
         }
 
-        elapsed =
-            (timestamp / impl_->rate.load(std::memory_order_relaxed)) -
-            (impl_->elapsed_timer.get() - impl_->pause_elapsed.load(std::memory_order_relaxed)) -
-            (impl_->begin_time.load(std::memory_order_relaxed) * 1000U / impl_->rate.load(std::memory_order_relaxed));
+        if (has_delay) {
+          elapsed =
+              (timestamp / impl_->rate.load(std::memory_order_relaxed)) -
+              (impl_->elapsed_timer.get() - impl_->pause_elapsed.load(std::memory_order_relaxed)) -
+              (impl_->begin_time.load(std::memory_order_relaxed) * 1000U / impl_->rate.load(std::memory_order_relaxed));
 
-        impl_->extra_elapsed.store(impl_->offset_timer.get(), std::memory_order_relaxed);
+          impl_->extra_elapsed.store(impl_->offset_timer.get(), std::memory_order_relaxed);
 
-        {
           std::unique_lock lock(impl_->mtx);
 
           if (config.force_delay > 0) {
@@ -3044,11 +3242,11 @@ void VDBReader::read(const Config& config) {
           }
         }
 
-        if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
-            is_ready_to_quit()) {
+        if VUNLIKELY (impl_->stop_flag.load(std::memory_order_relaxed) ||
+                      impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
           is_interrupted = true;
           break;
-        } else if (impl_->pause_flag.load(std::memory_order_relaxed)) {
+        } else if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
           do_pause();
           impl_->pause_next_flag.store(false, std::memory_order_relaxed);
 
@@ -3059,19 +3257,35 @@ void VDBReader::read(const Config& config) {
           }
         }
 
-        {
+        if (has_delay) {
           std::lock_guard time_lock(impl_->time_mtx);
           impl_->real_timer.restart();
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
+        } else {
+          impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
         }
 
-        Frame frame;
         frame.timestamp = timestamp;
         frame.url = url;
+        frame.ser_type.clear();
+        frame.schema_type = SchemaType::kUnknown;
         frame.action_type = convert_action(action_str);
         frame.data = Bytes::shallow_copy(data, size);
 
         BagReader::process_output(frame);
+      }
+
+      if VUNLIKELY (!is_interrupted && !reached_end_time && step_ret != SQLITE_DONE) {
+        const bool interrupted_by_control =
+            step_ret == SQLITE_INTERRUPT && (impl_->stop_flag.load(std::memory_order_relaxed) ||
+                                             impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit());
+
+        if (!interrupted_by_control) {
+          CLOG_W("VDBReader: Failed to step datas table (ret=%d): %s.", step_ret, ::sqlite3_errmsg(wrapper_file.db));
+          set_read_fail(true);
+        }
+
+        is_interrupted = true;
       }
 
       if (is_interrupted) {
@@ -3080,7 +3294,7 @@ void VDBReader::read(const Config& config) {
     }
 
     if (is_interrupted) {
-      if (impl_->stop_flag.load(std::memory_order_relaxed)) {
+      if (impl_->stop_flag.load(std::memory_order_relaxed) || is_ready_to_quit() || read_failed()) {
         update_status(kStopped);
       }
 
@@ -3108,12 +3322,16 @@ void VDBReader::read(const Config& config) {
            (impl_->times.load(std::memory_order_relaxed) > 0 &&
             ++loop_times < impl_->times.load(std::memory_order_relaxed)));
 
-  if (impl_->stop_flag.load(std::memory_order_relaxed)) {
+  if (impl_->stop_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
     is_interrupted = true;
   }
 
-  if (!impl_->jump_flag.load(std::memory_order_relaxed) && impl_->finish_callback) {
-    impl_->finish_callback(is_interrupted);
+  if (!impl_->jump_flag.load(std::memory_order_relaxed)) {
+    auto callback = std::atomic_load_explicit(&impl_->finish_callback, std::memory_order_acquire);
+
+    if (callback) {
+      (*callback)(is_interrupted);
+    }
   }
 
   if (!impl_->jump_flag.load(std::memory_order_relaxed) && config.auto_quit) {

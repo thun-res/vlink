@@ -54,6 +54,7 @@
 namespace vlink {
 
 static constexpr std::string_view kMcapMagic{"\x89MCAP0\r\n", 8};
+static constexpr size_t kVcapStreamBufferSize = 256U * 1024U;
 
 static const std::string& make_channel_key(std::string& buffer, const std::string& url, std::string_view action_name) {
   buffer.assign(url);
@@ -88,29 +89,11 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
     std::unordered_map<std::string, UrlMsgInfo> url_map;
   };
 
-  struct MemoryCharge final {
-    MemoryCharge(std::atomic<int64_t>& counter, int64_t bytes) : value(&counter), size(bytes) {}
-
-    MemoryCharge(MemoryCharge&& other) noexcept : value(std::exchange(other.value, nullptr)), size(other.size) {}
-
-    ~MemoryCharge() {
-      if (value) {
-        value->fetch_sub(size, std::memory_order_relaxed);
-      }
-    }
-
-    std::atomic<int64_t>* value;
-    int64_t size;
-
-    VLINK_DISALLOW_COPY_AND_ASSIGN(MemoryCharge)
-  };
-
   std::atomic_bool is_dumping{false};
   std::atomic_bool is_split_mode{false};
   std::atomic<int> split_index{0};
   std::atomic<int64_t> memory_size{0};
   std::atomic_bool in_cached{false};
-  std::atomic<int64_t> cached_size{0};
   std::atomic_bool quit_flag{false};
 
   std::string path;
@@ -162,6 +145,7 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::string write_channel_key;
 
   // mcap
+  std::vector<char> output_buffer;
   std::ofstream output;
   std::optional<mcap::McapWriter> writer;
   mcap::McapWriterOptions writer_options{"vlink"};
@@ -172,7 +156,9 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
 // VCAPWriter
 VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
-    : BagWriter(path, config), impl_{std::make_unique<Impl>()} {
+    : BagWriter(path, config,
+                [this](Frame&& frame, int64_t timestamp) { return record_impl(std::move(frame), timestamp); }),
+      impl_{std::make_unique<Impl>()} {
   set_name("VCAPWriter");
 
   impl_->url_map.reserve(128);
@@ -290,9 +276,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
             filex.close();
           }
 
-          nlohmann::json files_json = root_json["VLinkFiles"];
-
-          for (const auto& file_info : files_json) {
+          for (const auto& file_info : root_json["VLinkFiles"]) {
             if (!file_info.is_string()) {
               continue;
             }
@@ -369,43 +353,61 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
       }
 #endif
 
-      impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-      impl_->time_current = impl_->time_start;
-
       if (impl_->config.start_timestamp > 0) {
         impl_->start_timestamp = impl_->config.start_timestamp;
+        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
       } else {
+        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
         impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
       }
+
+      impl_->time_current = impl_->time_start;
 
       write_filex(false);
 
       if (impl_->config.split_name_by_time) {
-        if (impl_->base_dir.empty()) {
-          impl_->split_filename = get_format_date(&impl_->time_current, true) + ".vcap";
-        } else {
-          impl_->split_filename = impl_->base_dir + "/" + get_format_date(&impl_->time_current, true) + ".vcap";
-        }
+        const std::string base = get_format_date(&impl_->time_current, true);
+        std::string filename = base + ".vcap";
+        size_t collision_index = 2;
+
+        auto split_exists = [&](const std::string& name) {
+          std::error_code exists_ec;
+#ifdef _WIN32
+          return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
+#else
+          return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
+#endif
+        };
+
+        while
+          VUNLIKELY(split_exists(filename)) { filename = base + "." + std::to_string(collision_index++) + ".vcap"; }
+
+        impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
       } else {
         impl_->split_filename =
             impl_->base_name + "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1) + ".vcap";
       }
 
-      open_split(impl_->split_filename);
+      if VUNLIKELY (!open_split(impl_->split_filename, true)) {
+        set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
     } else {
-      impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-      impl_->time_current = impl_->time_start;
-
       if (impl_->config.start_timestamp > 0) {
         impl_->start_timestamp = impl_->config.start_timestamp;
+        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
       } else {
+        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
         impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
       }
+
+      impl_->time_current = impl_->time_start;
 
       impl_->is_split_mode.store(false, std::memory_order_relaxed);
       impl_->split_index.store(0, std::memory_order_relaxed);
 
-      open(path);
+      if VUNLIKELY (!open(path, true)) {
+        set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
     }
   } catch (std::filesystem::filesystem_error& e) {
     VLOG_F("VCAPWriter: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -438,6 +440,8 @@ VCAPWriter::~VCAPWriter() {
 }
 
 void VCAPWriter::close() {
+  std::lock_guard lock(impl_->write_mtx);
+
   close_segment();
 
   if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_relaxed) && !write_filex(true)) {
@@ -483,7 +487,10 @@ bool VCAPWriter::is_split_mode() const { return impl_->is_split_mode.load(std::m
 
 int VCAPWriter::get_split_index() const { return impl_->split_index.load(std::memory_order_relaxed); }
 
-int64_t VCAPWriter::record(const Frame& frame, int64_t timestamp) {
+int64_t VCAPWriter::record(const Frame& frame, int64_t timestamp) { return record_impl(frame, timestamp); }
+
+template <typename FrameT>
+int64_t VCAPWriter::record_impl(FrameT&& frame, int64_t timestamp) {
   const std::string& url = frame.url;
   const std::string& ser_type = frame.ser_type;
   const SchemaType schema_type = frame.schema_type;
@@ -498,11 +505,11 @@ int64_t VCAPWriter::record(const Frame& frame, int64_t timestamp) {
       return -1;
     }
   } else {
-    if VUNLIKELY (impl_->memory_size.load(std::memory_order_relaxed) + static_cast<int64_t>(data.size()) >
-                  impl_->config.max_memory_size) {
-      CLOG_E("The memory data in the queue exceeds %.1fGB and the task is automatically discarded.",
-             impl_->config.max_memory_size / 1024.0 / 1024.0 / 1024.0);
+    BagWriteData queued;
 
+    if VUNLIKELY (!queued.assign(impl_->memory_size, impl_->config.max_memory_size, std::forward<FrameT>(frame).data)) {
+      CLOG_E("Failed to queue bag frame within the memory limit of %.1fGB.",
+             impl_->config.max_memory_size / 1024.0 / 1024.0 / 1024.0);
       return -1;
     }
 
@@ -511,26 +518,19 @@ int64_t VCAPWriter::record(const Frame& frame, int64_t timestamp) {
 
     get_url_meta(url, ser_type, url_index, ser_index);
 
-    const auto queued_size = static_cast<int64_t>(data.size());
+    bool posted =
+        post_persistent_task([this, url_index, ser_index, schema_type, action_type, queued = std::move(queued),
+                              microseconds_timestamp]() {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          std::string url;
+          std::string ser_type;
 
-    impl_->memory_size.fetch_add(queued_size, std::memory_order_relaxed);
-    Impl::MemoryCharge memory_charge(impl_->memory_size, queued_size);
+          std::lock_guard lock(impl_->write_mtx);
+          get_url_meta(url_index, ser_index, url, ser_type);
 
-    bool posted = post_persistent_task([this, url_index, ser_index, schema_type, action_type, data,
-                                        memory_charge = std::move(memory_charge),
-                                        microseconds_timestamp]() {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      (void)memory_charge;
-
-      std::lock_guard lock(impl_->write_mtx);
-      std::string url;
-      std::string ser_type;
-
-      get_url_meta(url_index, ser_index, url, ser_type);
-
-      if VUNLIKELY (!write(url, ser_type, schema_type, action_type, data, microseconds_timestamp)) {
-        set_fail();
-      }
-    });
+          if VUNLIKELY (!write(url, ser_type, schema_type, action_type, queued.data, microseconds_timestamp)) {
+            set_fail();
+          }
+        });
 
     if VUNLIKELY (!posted) {
       return -1;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -544,23 +544,21 @@ int64_t VCAPWriter::get_record_timestamp() const { return impl_->elapsed_timer.g
 
 size_t VCAPWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
 
-void VCAPWriter::on_begin() {
-  MessageLoop::on_begin();
-
-  impl_->elapsed_timer.restart();
-}
+void VCAPWriter::on_begin() { MessageLoop::on_begin(); }
 
 void VCAPWriter::on_end() { MessageLoop::on_end(); }
 
-void VCAPWriter::open(const std::string& path) {
+bool VCAPWriter::open(const std::string& path, bool fatal_on_error) {
+  const auto split_file_count = impl_->split_file_list.size();
+
   try {
 #ifdef _WIN32
-    impl_->split_file_list.emplace_back(Helpers::path_to_string(std::filesystem::path(path).filename()));
     std::filesystem::path file_path(Helpers::string_to_wstring(path));
 #else
-    impl_->split_file_list.emplace_back(std::filesystem::path(path).filename().string());
     std::filesystem::path file_path(path);
 #endif
+
+    impl_->split_file_list.emplace_back(Helpers::path_to_string(file_path.filename()));
 
     std::error_code absolute_ec;
     impl_->active_path = std::filesystem::absolute(file_path, absolute_ec);
@@ -579,11 +577,27 @@ void VCAPWriter::open(const std::string& path) {
       }
     }
   } catch (std::filesystem::filesystem_error& e) {
-    VLOG_F("VCAPWriter: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->split_file_list.resize(split_file_count);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    if (fatal_on_error) {
+      VLOG_F("VCAPWriter: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    } else {
+      VLOG_E("VCAPWriter: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
   mcap::Status status;
+
+  if (impl_->output_buffer.empty()) {
+    impl_->output_buffer.resize(kVcapStreamBufferSize);
+  }
+
+#ifndef _MSC_VER
+  impl_->output.rdbuf()->pubsetbuf(impl_->output_buffer.data(),
+                                   static_cast<std::streamsize>(impl_->output_buffer.size()));
+#endif
 
 #ifdef _WIN32
   impl_->output.open(std::filesystem::path(Helpers::string_to_wstring(path)), std::ios::binary | std::ios::trunc);
@@ -592,9 +606,21 @@ void VCAPWriter::open(const std::string& path) {
 #endif
 
   if VUNLIKELY (!impl_->output) {
-    VLOG_F("Failed to open output: ", path);
-    return;
+    impl_->split_file_list.resize(split_file_count);
+
+    if (fatal_on_error) {
+      VLOG_F("Failed to open output: ", path);
+    } else {
+      VLOG_E("Failed to open output: ", path);
+    }
+
+    return false;
   }
+
+#ifdef _MSC_VER
+  impl_->output.rdbuf()->pubsetbuf(impl_->output_buffer.data(),
+                                   static_cast<std::streamsize>(impl_->output_buffer.size()));
+#endif
 
   impl_->writer.emplace();
   impl_->writer->open(impl_->output, impl_->writer_options);
@@ -612,30 +638,40 @@ void VCAPWriter::open(const std::string& path) {
   status = impl_->writer->write(header_meta_data);
 
   if VUNLIKELY (!status.ok()) {
-    CLOG_F("VCAPWriter: Failed to write header meta data, error = %s.",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-           status.message.c_str());                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->writer->close();                                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->writer->terminate();                                          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->writer.reset();
-    impl_->output.close();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->writer->close();                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->writer->terminate();                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->writer.reset();                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->output.close();                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    impl_->split_file_list.resize(split_file_count);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    if (fatal_on_error) {
+      CLOG_F("VCAPWriter: Failed to write header meta data, error = %s.",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+             status.message.c_str());                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    } else {
+      CLOG_E("VCAPWriter: Failed to write header meta data, error = %s.",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+             status.message.c_str());                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   impl_->last_timestamp = 0;
+
+  return true;
 }
 
-bool VCAPWriter::open_split(const std::string& path) {
+bool VCAPWriter::open_split(const std::string& path, bool fatal_on_error) {
   const auto split_file_count = impl_->split_file_list.size();
 #ifdef _WIN32
   const auto file_name = std::filesystem::path(Helpers::string_to_wstring(path)).filename();
   const auto split_path = impl_->split_output_dir / file_name;
-  open(Helpers::path_to_string(split_path));
+  const bool opened = open(Helpers::path_to_string(split_path), fatal_on_error);
 #else
   const auto split_path = impl_->split_output_dir / std::filesystem::path(path).filename();
-  open(split_path.string());
+  const bool opened = open(split_path.string(), fatal_on_error);
 #endif
 
-  if VLIKELY (impl_->writer) {
+  if VLIKELY (opened && impl_->writer) {
     return true;
   }
 
@@ -724,15 +760,19 @@ void VCAPWriter::close_segment() {
   } else {
     impl_->url_map.clear();
   }
+
   impl_->ser_map.clear();
-  url_loss_map_ref().clear();
+
+  {
+    std::lock_guard lock(sample_mutex());
+    url_loss_map_ref().clear();
+  }
 
   impl_->current_row = 0;
   impl_->current_size = 0;
   impl_->has_oversize = false;
 
   impl_->in_cached.store(false, std::memory_order_relaxed);
-  impl_->cached_size.store(0, std::memory_order_relaxed);
 }
 
 bool VCAPWriter::merge_schema(SchemaData& schema_data) {
@@ -805,35 +845,33 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
     return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  std::string schema_key = ser_type;
-  schema_key.push_back('\x1F');
-  schema_key.append(SchemaData::convert_type(schema_type));
-
-  std::string unknown_schema_key;
   auto schema_iter = impl_->total_schema_map.end();
 
-  if (schema_type != SchemaType::kUnknown) {
-    schema_iter = impl_->total_schema_map.find(schema_key);
+  if (!impl_->total_schema_map.empty()) {
+    std::string schema_key = ser_type;
+    schema_key.push_back('\x1F');
 
-    if (schema_iter == impl_->total_schema_map.end()) {
-      unknown_schema_key = ser_type;
-      unknown_schema_key.push_back('\x1F');
-      schema_iter = impl_->total_schema_map.find(unknown_schema_key);
-    }
-  } else {
-    const auto prefix = ser_type + std::string("\x1F");
+    if (schema_type != SchemaType::kUnknown) {
+      schema_key.append(SchemaData::convert_type(schema_type));
+      schema_iter = impl_->total_schema_map.find(schema_key);
 
-    for (auto iter = impl_->total_schema_map.begin(); iter != impl_->total_schema_map.end(); ++iter) {
-      if (!Helpers::has_startwith(iter->first, prefix)) {
-        continue;
+      if (schema_iter == impl_->total_schema_map.end()) {
+        schema_key.resize(ser_type.size() + 1);
+        schema_iter = impl_->total_schema_map.find(schema_key);
       }
+    } else {
+      for (auto iter = impl_->total_schema_map.begin(); iter != impl_->total_schema_map.end(); ++iter) {
+        if (!Helpers::has_startwith(iter->first, schema_key)) {
+          continue;
+        }
 
-      if (schema_iter != impl_->total_schema_map.end()) {
-        schema_iter = impl_->total_schema_map.end();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        break;                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        if (schema_iter != impl_->total_schema_map.end()) {
+          schema_iter = impl_->total_schema_map.end();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          break;                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+
+        schema_iter = iter;
       }
-
-      schema_iter = iter;
     }
   }
 
@@ -940,12 +978,30 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
       impl_->time_current = time_current;
 
       if (impl_->config.split_name_by_time) {
-        std::string filename = get_format_date(&impl_->time_current, true) + ".vcap";
+        const std::string base = get_format_date(&impl_->time_current, true);
+        std::string filename = base + ".vcap";
 
-        if VUNLIKELY (same_millisecond || std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(),
-                                                    filename) != impl_->split_file_list.end()) {
-          filename.insert(filename.find_last_of('.'),
-                          "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1));
+        auto split_exists = [&](const std::string& name) {
+          if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
+              impl_->split_file_list.end()) {
+            return true;
+          }
+
+          std::error_code exists_ec;
+#ifdef _WIN32
+          return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
+#else
+          return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
+#endif
+        };
+
+        if VUNLIKELY (same_millisecond || split_exists(filename)) {
+          size_t collision_index =
+              std::max<size_t>(2, static_cast<size_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
+
+          do {
+            filename = base + "." + std::to_string(collision_index++) + ".vcap";
+          } while (split_exists(filename));
         }
 
         impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
@@ -974,6 +1030,7 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
       auto discard_new_split = [this]() {
         close_segment();
         impl_->split_file_list.pop_back();
+
         if (impl_->config.max_split_count > 0) {
           impl_->split_info_list.pop_back();
         }
@@ -1050,8 +1107,8 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
 
   // insert url
   const std::string& channel_key = make_channel_key(impl_->write_channel_key, url, convert_action(action_type));
-  auto total_url_iter_ret = impl_->total_url_map.try_emplace(channel_key, Impl::UrlMsgInfo());
-  auto url_iter_ret = impl_->url_map.try_emplace(channel_key, Impl::UrlMsgInfo());
+  auto total_url_iter_ret = impl_->total_url_map.try_emplace(channel_key);
+  auto url_iter_ret = impl_->url_map.try_emplace(channel_key);
 
   auto discard_new_url_entries = [this, &url_iter_ret, &total_url_iter_ret]() {
     if (url_iter_ret.second) {
@@ -1148,31 +1205,36 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
     schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
   }
 
-  std::string storage_schema_key = schema_ser_type;
-  storage_schema_key.push_back('\x1F');
-  storage_schema_key.append(SchemaData::convert_type(schema_storage_type));
-
   if (total_url_iter_ret.second) {
     total_url_msg_info.index = impl_->total_url_map.size() - 1;
     total_url_msg_info.url = url;
     impl_->total_url_list.emplace_back(channel_key);
   }
 
+  mcap::SchemaId schema_id = 0;
+
   if (!schema_ser_type.empty() &&
       (schema_storage_type == SchemaType::kProtobuf || schema_storage_type == SchemaType::kFlatbuffers)) {
-    if (impl_->ser_map.find(storage_schema_key) == impl_->ser_map.end()) {
-      if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
-        mcap::Schema schema;
-        schema.id = static_cast<mcap::SchemaId>(impl_->ser_map.size() + 1);
-        schema.name = schema_data.name;
-        schema.encoding = schema_data.encoding;
-        schema.data.assign(reinterpret_cast<const std::byte*>(schema_data.data.data()),
-                           reinterpret_cast<const std::byte*>(schema_data.data.data()) + schema_data.data.size());
+    std::string storage_schema_key = schema_ser_type;
+    storage_schema_key.push_back('\x1F');
+    storage_schema_key.append(SchemaData::convert_type(schema_storage_type));
 
-        impl_->writer->addSchema(schema);
+    auto iter = impl_->ser_map.find(storage_schema_key);
 
-        impl_->ser_map.emplace(storage_schema_key, schema.id);
-      }
+    if (iter != impl_->ser_map.end()) {
+      schema_id = iter->second;
+    } else if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
+      mcap::Schema schema;
+      schema.id = static_cast<mcap::SchemaId>(impl_->ser_map.size() + 1);
+      schema.name = schema_data.name;
+      schema.encoding = schema_data.encoding;
+      schema.data.assign(reinterpret_cast<const std::byte*>(schema_data.data.data()),
+                         reinterpret_cast<const std::byte*>(schema_data.data.data()) + schema_data.data.size());
+
+      impl_->writer->addSchema(schema);
+
+      impl_->ser_map.emplace(std::move(storage_schema_key), schema.id);
+      schema_id = schema.id;
     }
   }
 
@@ -1190,19 +1252,9 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
       impl_->write_url_type = "Unknown";
     }
 
-    mcap::SchemaId schema_id = 0;
-
-    if (impl_->write_url_type != "Method" && !next_ser_type.empty()) {
-      auto iter = impl_->ser_map.find(storage_schema_key);
-
-      if (iter != impl_->ser_map.end()) {
-        schema_id = iter->second;
-      }
-    }
-
     mcap::Channel channel;
     channel.id = url_msg_info.index + 1;
-    channel.schemaId = schema_id;
+    channel.schemaId = impl_->write_url_type == "Method" ? 0 : schema_id;
     channel.topic = url;
     channel.metadata["action"] = std::string(convert_action(action_type));
 
@@ -1287,7 +1339,8 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
   mcap::Message message;
   message.channelId = url_msg_info.index + 1;
   message.sequence = url_msg_info.count;
-  message.logTime = microseconds_timestamp * 1000U + impl_->start_timestamp * 1000'000;
+  message.logTime = static_cast<uint64_t>(microseconds_timestamp) * 1000ULL +
+                    static_cast<uint64_t>(impl_->start_timestamp) * 1000'000ULL;
   message.publishTime = message.logTime;
   message.data = reinterpret_cast<const std::byte*>(data.data());
   message.dataSize = data.size();
@@ -1299,8 +1352,6 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
            status.message.c_str());                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
-
-  impl_->cached_size.fetch_add(data.size(), std::memory_order_relaxed);
 
   ++impl_->current_row;
   impl_->current_size += data.size();
@@ -1323,6 +1374,7 @@ bool VCAPWriter::write_filex(bool complete) {
     nlohmann::ordered_json json;
 
     auto message_count = impl_->total_current_row;
+
     if (impl_->config.max_split_count > 0) {
       message_count = impl_->current_row;
 
@@ -1431,13 +1483,15 @@ bool VCAPWriter::write_filex(bool complete) {
 
     json["VLinkFiles"] = std::move(files_json);
 
+    const std::string dumped = json.dump(4);
+
     std::ofstream filex(file_path);
 
     if VUNLIKELY (!filex.is_open()) {
       return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    filex << json.dump(4);
+    filex << dumped;
     filex.close();
 
     if VUNLIKELY (!filex) {

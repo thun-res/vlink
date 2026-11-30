@@ -711,13 +711,15 @@ int main() {
     ['VLINK_PLUGIN_DIR', '', 'Directory path where plugins are stored and loaded from.', false],
     ['VLINK_BAG_PATH', '', 'Activates process-global recording at the specified .vdb/.vcap path.', false],
     ['VLINK_BAG_TAG', '', 'A tag or identifier for the current data recording session.', false],
-    ['VLINK_DISCOVER_DISABLE', '', 'Disables the system discovery feature when set to true.', false],
-    ['VLINK_DISCOVER_NATIVE', '', 'Restricts discovery to localhost only.', false],
-    ['VLINK_DISCOVER_IP', '', 'Local IPv4 addresses for discovery multicast (comma or space separated); empty sends and joins through the system route.', false],
-    ['VLINK_DISCOVER_DOMAIN', '', 'Discovery domain (0 to 255, default 0) isolating the discovery channel: the UDP port becomes 51600 plus the domain while the multicast address and its route stay unchanged. Must match on every process.', false],
+    ['VLINK_DISCOVERY_DISABLE', '', 'Disables the system discovery feature when set to true.', false],
+    ['VLINK_DISCOVERY_NATIVE', '', 'Restricts discovery to localhost only.', false],
+    ['VLINK_DISCOVERY_NATIVE_IP', '', 'Native-mode IP fallback when VLINK_DDS_NATIVE_IP is unset or empty; defaults to 127.0.0.1.', false],
+    ['VLINK_DISCOVERY_IP', '', 'Local IPv4 addresses for discovery multicast (comma or space separated); empty sends and joins through the system route.', false],
+    ['VLINK_DISCOVERY_DOMAIN', '', 'Discovery domain (0 to 255, default 0) isolating the discovery channel: the UDP port becomes 29600 plus the domain while the multicast address and its route stay unchanged. Must match on every process.', false],
     ['VLINK_PROFILER_ENABLE', '', 'Enables the system profiler feature when set to true.', false],
     ['VLINK_QOS_CONFIG', '', 'Path to the configuration file for Quality of Service (QoS) settings.', false],
-    ['VLINK_URL_PLUGINS', '', 'Before first URL initialization: auto enables on-demand recognized shared transports; none or empty disables plugins; other non-empty values are explicit preload lists (auto/none are case-insensitive).', false],
+    ['VLINK_TRANSPORT_PLUGINS', '', 'Before first URL initialization, set auto to load recognized shared transports on demand, none to disable loading, or a list to preload. Mode names are case-insensitive.', false],
+    ['VLINK_URL_PLUGINS', '', 'Legacy name, read when VLINK_TRANSPORT_PLUGINS is unset or empty. If both are empty, plugin loading is disabled.', false],
     ['VLINK_URL_REMAP', '', 'Configuration for remapping URLs or endpoints.', false],
     ['VLINK_INTRA_BIND', '', 'Rebinds intra:// URLs to another transport scheme for this process.', false],
     ['VLINK_DDS_BIND', '', 'Rebinds dds:// URLs to a selected DDS backend.', false],
@@ -727,7 +729,7 @@ int main() {
     ['VLINK_DDS_FIELD_QOS', '', 'Quality of Service (QoS) settings for DDS fields.', false],
     ['VLINK_DDS_DOMAIN', '', 'Specifies the DDS domain ID for communication.', false],
     ['VLINK_DDS_IP', '192.168.1.10', 'Sets the unicast IP address for DDS communication.', true],
-    ['VLINK_DDS_NATIVE_IP', '', 'DDS IP applied by native-mode CLI, Proxy, Viewer, and WebViz; defaults to 127.0.0.1 when unset.', false],
+    ['VLINK_DDS_NATIVE_IP', '', 'DDS IP applied by native-mode CLI, Proxy, Viewer, Player, and WebViz; falls back to VLINK_DISCOVERY_NATIVE_IP, then 127.0.0.1 when unset or empty.', false],
     ['VLINK_DDS_IP_FILTER', '', 'Enables filtering to include only currently available addresses for DDS.', false],
     ['VLINK_DDS_MULTICAST_IP', '', 'Sets the multicast IP address for DDS communication.', false],
     ['VLINK_DDS_PEER', '', 'Configures the DDS peer-to-peer communication settings.', false],
@@ -1659,7 +1661,21 @@ int main() {
     };
     tick();
   };
-  panelBodies.forEach((bodyEl) => startPanelLoop(bodyEl));
+  if (!('IntersectionObserver' in window)) {
+    panelBodies.forEach(startPanelLoop);
+    return;
+  }
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach(({ target, isIntersecting }) => {
+      if (isIntersecting) {
+        if (!panelLoops.has(target)) startPanelLoop(target);
+      } else {
+        window.clearTimeout(panelLoops.get(target));
+        panelLoops.delete(target);
+      }
+    });
+  });
+  panelBodies.forEach((bodyEl) => io.observe(bodyEl));
 })();
 
 /* ---------- 5. QQ group modal ---------- */

@@ -50,7 +50,7 @@ int main() {
   // ---------- Change-reporting (de-duplication) ----------
   // set_change_reporting(true) makes the Getter compare each incoming value
   // against the last delivered one and suppress callback invocation when the
-  // serialized bytes are identical. Must be configured before listen().
+  // serialized bytes are identical.
   vlink::Setter<BrightnessConfig> setter("ddsc://display/brightness");
   setter.set({50, false, {}});
 
@@ -97,6 +97,7 @@ int main() {
 
   if (late_getter.wait_for_value(2000ms)) {
     auto val = late_getter.get();
+
     if (val.has_value()) {
       VLOG_I("[late-getter] get(): level=", val->level, " auto=", val->auto_mode);
     }

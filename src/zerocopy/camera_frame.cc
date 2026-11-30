@@ -23,7 +23,6 @@
 
 #include "./zerocopy/camera_frame.h"
 
-#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -37,24 +36,30 @@ struct CameraFrameFormatEncoding final {
   CameraFrame::Format format;
 };
 
-static std::string_view normalize_camera_encoding(std::string_view encoding, char (&BufferT)[64]) noexcept {
+static std::string_view normalize_camera_encoding(std::string_view encoding, char (&buffer)[64]) noexcept {
   size_t n = 0;
 
   for (char c : encoding) {
-    if (std::isspace(static_cast<unsigned char>(c)) != 0) {
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') {
       continue;
     }
 
-    if VUNLIKELY (n + 1 >= sizeof(BufferT)) {
+    if VUNLIKELY (n + 1 >= sizeof(buffer)) {
       return {};
     }
 
-    BufferT[n++] = static_cast<char>(std::tolower(static_cast<unsigned char>(c == '-' ? '_' : c)));
+    char normalized = (c == '-') ? '_' : c;
+
+    if (normalized >= 'A' && normalized <= 'Z') {
+      normalized = static_cast<char>(normalized - 'A' + 'a');
+    }
+
+    buffer[n++] = normalized;
   }
 
-  BufferT[n] = '\0';
+  buffer[n] = '\0';
 
-  return std::string_view(BufferT, n);
+  return std::string_view(buffer, n);
 }
 
 static constexpr CameraFrameFormatEncoding kCameraFrameEncodingAliases[] = {
@@ -238,20 +243,29 @@ CameraFrame& CameraFrame::operator=(CameraFrame&& target) noexcept {
 bool CameraFrame::operator<<(const Bytes& bytes) noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
-  // static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
-
-  if VUNLIKELY (bytes.empty()) {
-    return false;
-  }
+  static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kSerializedOverhead =
+      kMagicNumberBeginSize + kVersionSize + sizeof(CameraFrame) + kMagicNumberEndSize;
 
   if VUNLIKELY (!check_valid(bytes)) {
     return false;
   }
 
-  uint32_t wire_version = 0;
-  std::memcpy(&wire_version, bytes.data() + kMagicNumberBeginSize, kVersionSize);
+  if (is_owner_ && data_ && size_ != 0) {
+    const auto current = reinterpret_cast<uintptr_t>(data_);
+    const auto source = reinterpret_cast<uintptr_t>(bytes.data());
 
-  if VUNLIKELY (version_major(wire_version) != version_major(kWireVersion)) {
+    if VUNLIKELY (source >= current && source - current < size_) {
+      return false;
+    }
+  }
+
+  const auto size_offset = reinterpret_cast<const uint8_t*>(&size_) - reinterpret_cast<const uint8_t*>(this);
+  size_t wire_size = 0;
+  std::memcpy(&wire_size, bytes.data() + kMagicNumberBeginSize + kVersionSize + size_offset, sizeof(wire_size));
+
+  if VUNLIKELY (bytes.size() - kSerializedOverhead != wire_size) {
+    clear();
     return false;
   }
 
@@ -278,11 +292,6 @@ bool CameraFrame::operator<<(const Bytes& bytes) noexcept {
   data_ = const_cast<uint8_t*>(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(CameraFrame));
   is_owner_ = false;
 
-  if VUNLIKELY (bytes.size() != get_serialized_size()) {
-    clear();
-    return false;
-  }
-
   return true;
 }
 
@@ -290,32 +299,63 @@ bool CameraFrame::operator>>(Bytes& bytes) const noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
   static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kPayloadOffset = kMagicNumberBeginSize + kVersionSize + sizeof(CameraFrame);
 
-  if (bytes.empty() || bytes.size() != get_serialized_size()) {
-    bytes = Bytes::create(get_serialized_size());
+  const size_t serialized_size = get_serialized_size();
+
+  if VUNLIKELY (serialized_size < size_) {
+    return false;
+  }
+
+  if (bytes.size() != serialized_size) {
+    if VUNLIKELY (bytes.is_loaned()) {
+      return false;
+    }
+
+    if (bytes.is_owner() && data_ && size_ != 0) {
+      const auto current = reinterpret_cast<uintptr_t>(bytes.real_data());
+      const auto source = reinterpret_cast<uintptr_t>(data_);
+
+      if VUNLIKELY (source >= current && source - current < bytes.capacity() + bytes.offset()) {
+        return false;
+      }
+    }
+
+    bytes = Bytes::create(serialized_size);
 
     if VUNLIKELY (bytes.empty()) {
       return false;
     }
   }
 
+  if (data_ && size_ != 0 && data_ != bytes.data() + kPayloadOffset) {
+    std::memmove(bytes.data() + kPayloadOffset, data_, size_);
+  }
+
   std::memcpy(bytes.data(), &kMagicNumberBegin, kMagicNumberBeginSize);
 
   std::memcpy(bytes.data() + kMagicNumberBeginSize, &kWireVersion, kVersionSize);
 
+  uint8_t* struct_base = bytes.data() + kMagicNumberBeginSize + kVersionSize;
+
   // NOLINTNEXTLINE(bugprone-undefined-memory-manipulation)
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize, this, sizeof(CameraFrame));
+  std::memcpy(struct_base, this, sizeof(CameraFrame));
 
   const auto data_offset = reinterpret_cast<const uint8_t*>(&data_) - reinterpret_cast<const uint8_t*>(this);
   const size_t data_pointer_size = sizeof(data_);
-  std::memset(bytes.data() + kMagicNumberBeginSize + kVersionSize + data_offset, 0, data_pointer_size);
+  std::memset(struct_base + data_offset, 0, data_pointer_size);
 
-  if VLIKELY (data_ != nullptr && size_ != 0) {
-    std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(CameraFrame), data_, size_);
+  const auto is_owner_end =
+      static_cast<size_t>(reinterpret_cast<const uint8_t*>(&is_owner_) - reinterpret_cast<const uint8_t*>(this)) +
+      sizeof(is_owner_);
+  const auto reserved_offset =
+      static_cast<size_t>(reinterpret_cast<const uint8_t*>(&reserved_buf_) - reinterpret_cast<const uint8_t*>(this));
+
+  if (reserved_offset > is_owner_end) {
+    std::memset(struct_base + is_owner_end, 0, reserved_offset - is_owner_end);
   }
 
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(CameraFrame) + size_, &kMagicNumberEnd,
-              kMagicNumberEndSize);
+  std::memcpy(bytes.data() + kPayloadOffset + size_, &kMagicNumberEnd, kMagicNumberEndSize);
 
   return true;
 }
@@ -356,6 +396,7 @@ bool CameraFrame::check_valid(const Bytes& bytes) noexcept {
 CameraFrame::Format CameraFrame::format_from_encoding(std::string_view encoding) noexcept {
   char normalized[64];
   const auto key = normalize_camera_encoding(encoding, normalized);
+
   if (key.empty()) {
     return kFormatUnknown;
   }
@@ -460,6 +501,8 @@ bool CameraFrame::deep_copy(const CameraFrame& target) noexcept {
 
     std::memcpy(data_, target_data, size_);
     is_owner_ = true;
+  } else {
+    data_ = nullptr;
   }
 
   return true;

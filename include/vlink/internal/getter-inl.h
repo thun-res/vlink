@@ -48,29 +48,29 @@ inline typename Getter<ValueT, SecT>::SharedPtr Getter<ValueT, SecT>::create_sha
 }
 
 template <typename ValueT, SecurityType SecT>
-template <typename ConfT, typename>
-inline Getter<ValueT, SecT>::Getter(const ConfT& conf, InitType type) {
-  static_assert(ConfT::get_allow_impl_type() & kImplType, "Conf does not support getter mode.");
+template <typename TransportT, typename>
+inline Getter<ValueT, SecT>::Getter(const TransportT& transport, InitType type) {
+  static_assert(TransportT::get_allow_impl_type() & kImplType, "Transport does not support getter mode.");
 
-  if VUNLIKELY (!conf.parse(kImplType) || !conf.is_valid()) {
-    VLOG_F(conf, " getter configuration is invalid or could not be parsed.");
+  if VUNLIKELY (!transport.parse(kImplType) || !transport.is_valid()) {
+    VLOG_F(transport, " getter configuration is invalid or could not be parsed.");
     return;
   }
 
-  this->impl_ = conf.create_getter();
+  this->impl_ = transport.create_getter();
 
   if VUNLIKELY (!this->impl_) {
-    VLOG_F(conf, " getter implementation not available for this transport.");
+    VLOG_F(transport, " getter implementation not available for this transport.");
     return;
   }
 
-  this->impl_->transport_type = conf.get_transport_type();
+  this->impl_->transport_type = transport.get_transport_type();
   this->impl_->ser_type = Serializer::get_serialized_type<kValueType, ValueT>();
   this->impl_->schema_type = Serializer::get_schema_type<kValueType, ValueT>();
   this->impl_->is_cdr_type = Serializer::is_cdr_type<ValueT>();
 
-  if constexpr (std::is_same_v<ConfT, Url>) {
-    this->impl_->url = conf.get_str();
+  if constexpr (std::is_same_v<TransportT, Url>) {
+    this->impl_->url = transport.get_str();
   }
 
   if constexpr (SecT == SecurityType::kWithSecurity) {
@@ -93,9 +93,38 @@ inline Getter<ValueT, SecT>::~Getter() {
 }
 
 template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
+                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
+    : head(head), lock(lock), data(data), previous(head) {
+  head = this;
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
+  if (!lock.owns_lock()) {
+    lock.lock();
+  }
+
+  auto** link = &head;
+
+  while (*link && *link != this) {
+    link = &(*link)->previous;
+  }
+
+  if (*link) {
+    *link = committed ? nullptr : previous;
+  }
+}
+
+template <typename ValueT, SecurityType SecT>
 inline std::optional<ValueT> Getter<ValueT, SecT>::get() const {
   std::lock_guard lock(mtx_);
-  return value_;
+
+  if constexpr (kInlineValue) {
+    return value_;
+  } else {
+    return value_ ? *value_ : std::nullopt;
+  }
 }
 
 template <typename ValueT, SecurityType SecT>
@@ -105,23 +134,30 @@ inline bool Getter<ValueT, SecT>::wait_for_value(std::chrono::milliseconds timeo
     timeout = Timeout::kInfinite;
   }
 
+  const auto generation = this->impl_->get_interrupt_generation();
   std::unique_lock lock(mtx_);
+
+  auto interrupted = [&]() { return this->impl_->get_interrupt_generation() != generation; };
+
+  if VUNLIKELY (interrupted()) {
+    return false;
+  }
 
   this->impl_->reset_interrupted();
 
-  if (value_.has_value()) {
+  if (value_) {
     return true;
   }
 
   has_value_notification_ = false;
 
-  auto predicate = [this]() -> bool { return has_value_notification_ || this->impl_->is_interrupted(); };
+  auto predicate = [&]() { return has_value_notification_ || interrupted(); };
 
   if (timeout.count() < 0) {
     cv_.wait(lock, std::move(predicate));
-    return !this->impl_->is_interrupted();
+    return !interrupted();
   } else {
-    return cv_.wait_for(lock, timeout, std::move(predicate)) && !this->impl_->is_interrupted();
+    return cv_.wait_for(lock, timeout, std::move(predicate)) && !interrupted();
   }
 }
 
@@ -134,7 +170,7 @@ inline bool Getter<ValueT, SecT>::listen(MsgCallback&& callback) {
     return false;
   }
 
-  callback_ = std::move(callback);
+  callback_ = callback ? std::make_shared<MsgCallback>(std::move(callback)) : nullptr;
 
   this->impl_->is_listened = true;
 
@@ -147,6 +183,9 @@ inline void Getter<ValueT, SecT>::set_change_reporting(bool enable) {
 
   if (change_reporting_ != enable) {
     last_cache_.reset();
+    value_is_basis_ = false;
+    pending_delivery_ = nullptr;
+    ++change_generation_;
   }
 
   change_reporting_ = enable;
@@ -189,64 +228,204 @@ inline bool Getter<ValueT, SecT>::init() {
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
 
-    bool has_callback = false;
+    const auto is_duplicate = [this, &data]() {
+      if (pending_delivery_) {
+        return pending_delivery_->data == data;
+      }
 
-    {
-      std::lock_guard lock(mtx_);
+      if constexpr (std::is_same_v<ValueT, Bytes>) {
+        if (value_is_basis_) {
+          return value_ == data;
+        }
+      }
 
-      if (change_reporting_) {
-        if (value_.has_value() && last_cache_ == data) {
+      return last_cache_ == data;
+    };
+
+    std::unique_lock lock(mtx_);
+    const bool change_reporting = change_reporting_;
+    const auto generation = change_generation_;
+
+    if (change_reporting && is_duplicate()) {
+      return;
+    }
+
+    auto callback = callback_;
+    const bool has_callback = static_cast<bool>(callback);
+
+    auto deliver = [this, &data, &is_duplicate, change_reporting, generation, has_callback,
+                    callback = std::move(callback)](auto& value, std::unique_lock<std::mutex> delivery_lock) {
+      std::optional<Bytes> snapshot;
+      const auto copy_snapshot = [&delivery_lock, &snapshot, &data]() {
+        if (delivery_lock.owns_lock()) {
+          delivery_lock.unlock();
+        }
+
+        snapshot.emplace(data);
+        return snapshot->real_size() == data.real_size();
+      };
+
+      const auto wire_size = data.real_size();
+      std::optional<PendingDelivery> pending;
+
+      if (has_callback && (std::is_same_v<ValueT, Bytes> || change_reporting)) {
+        if VUNLIKELY (!copy_snapshot()) {
           return;
         }
 
-        last_cache_ = data;
+        if (change_reporting) {
+          delivery_lock.lock();
+
+          if VLIKELY (generation == change_generation_) {
+            if VUNLIKELY (is_duplicate()) {
+              delivery_lock.unlock();
+              return;
+            }
+
+            pending.emplace(pending_delivery_, delivery_lock, *snapshot);
+          }
+        }
       }
 
-      has_callback = static_cast<bool>(callback_);
-    }
+      if VLIKELY (has_callback) {
+        if (delivery_lock.owns_lock()) {
+          delivery_lock.unlock();
+        }
+
+        if constexpr (std::is_same_v<ValueT, Bytes>) {
+          (*callback)(*snapshot);
+        } else {
+          (*callback)(value);
+        }
+      }
+
+      std::unique_ptr<std::optional<ValueT>> prepared_value;
+
+      if constexpr (!kInlineValue) {
+        prepared_value = std::make_unique<std::optional<ValueT>>(std::in_place, std::move(value));
+      }
+
+      bool recheck = !delivery_lock.owns_lock();
+
+      if (recheck) {
+        delivery_lock.lock();
+      }
+
+      if (!snapshot) {
+        const auto can_reuse = [&data](const std::optional<Bytes>& buffer) {
+          return buffer && data.offset() == 0U && buffer->real_size() == data.size();
+        };
+
+        bool needs_snapshot;
+
+        if constexpr (std::is_same_v<ValueT, Bytes>) {
+          needs_snapshot = !can_reuse(value_);
+        } else {
+          needs_snapshot = change_reporting && generation == change_generation_ && !can_reuse(last_cache_);
+        }
+
+        if (needs_snapshot) {
+          if VUNLIKELY (!copy_snapshot()) {
+            if constexpr (std::is_same_v<ValueT, Bytes>) {
+              return;
+            }
+          }
+
+          delivery_lock.lock();
+          recheck = true;
+        }
+      }
+
+      const bool current_basis = change_reporting && generation == change_generation_;
+
+      if (recheck && !has_callback && current_basis && is_duplicate()) {
+        delivery_lock.unlock();
+        return;
+      }
+
+      const auto update_bytes = [&data, &snapshot](std::optional<Bytes>& cache) {
+        if (!snapshot) {
+          cache = data;
+        } else if (cache && cache->capacity() + cache->offset() > Bytes::stack_size()) {
+          cache.swap(snapshot);
+        } else {
+          cache.emplace(std::move(*snapshot));
+        }
+      };
+
+      if constexpr (std::is_same_v<ValueT, Bytes>) {
+        if VUNLIKELY (value_is_basis_ && !current_basis) {
+          last_cache_.emplace(std::move(*value_));
+          value_is_basis_ = false;
+        }
+
+        update_bytes(value_);
+
+        if (current_basis) {
+          last_cache_.reset();
+          value_is_basis_ = true;
+        }
+      } else {
+        if constexpr (kInlineValue) {
+          value_.emplace(std::move(value));
+        } else {
+          value_.swap(prepared_value);
+        }
+
+        if (current_basis) {
+          update_bytes(last_cache_);
+
+          if VUNLIKELY (last_cache_->real_size() != wire_size) {
+            last_cache_.reset();
+          }
+        }
+      }
+
+      if (pending.has_value()) {
+        pending->committed = true;
+        pending.reset();
+      }
+
+      has_value_notification_ = true;
+      delivery_lock.unlock();
+      cv_.notify_all();
+    };
 
     if constexpr (std::is_same_v<ValueT, Bytes>) {
-      if VLIKELY (has_callback) {
-        callback_(data);
-      }
-
-      {
-        std::lock_guard lock(mtx_);
-
-        has_value_notification_ = true;
-
-        value_.emplace(data);
-      }
-
-      cv_.notify_all();
-
+      deliver(data, std::move(lock));
     } else {
+      lock.unlock();
       auto value = this->template get_default_value<ValueT>();
 
-      if VUNLIKELY (!Serializer::deserialize<kValueType>(data, value, this->impl_->transport_type)) {
+      if VUNLIKELY (!Serializer::deserialize_owned<kValueType>(data, value, this->impl_->transport_type)) {
         VLOG_T("Getter deserialize failed, url: ", this->impl_->url, ".");
         return;
       }
 
-      if VLIKELY (has_callback) {
-        callback_(value);
-      }
-
-      {
-        std::lock_guard lock(mtx_);
-
-        has_value_notification_ = true;
-
-        value_.emplace(std::move(value));
-      }
-
-      cv_.notify_all();
+      deliver(value, std::move(lock));
     }
   });
 
   if VUNLIKELY (!listened) {
     Node<GetterImpl, SecT>::deinit();
     return false;
+  }
+
+  return true;
+}
+
+template <typename ValueT, SecurityType SecT>
+inline bool Getter<ValueT, SecT>::deinit() {
+  if VUNLIKELY ((!Node<GetterImpl, SecT>::deinit())) {
+    return false;
+  }
+
+  std::shared_ptr<MsgCallback> old_callback;
+
+  {
+    std::lock_guard lock(mtx_);
+    old_callback.swap(callback_);
+    this->impl_->is_listened = false;
   }
 
   return true;
@@ -275,7 +454,7 @@ inline void Getter<ValueT, SecT>::mark_as_subscriber() {
 
 template <typename ValueT, SecurityType SecT>
 inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback) {
-  if (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
     return false;
   }
 
@@ -320,9 +499,9 @@ inline typename SecurityGetter<ValueT>::SharedPtr SecurityGetter<ValueT>::create
 }
 
 template <typename ValueT>
-template <typename ConfT, typename SecurityConfigT, typename>
-inline SecurityGetter<ValueT>::SecurityGetter(const ConfT& conf, SecurityConfigT&& sec_cfg, InitType type)
-    : Getter<ValueT, SecurityType::kWithSecurity>(conf, InitType::kWithoutInit) {
+template <typename TransportT, typename SecurityConfigT, typename>
+inline SecurityGetter<ValueT>::SecurityGetter(const TransportT& transport, SecurityConfigT&& sec_cfg, InitType type)
+    : Getter<ValueT, SecurityType::kWithSecurity>(transport, InitType::kWithoutInit) {
   static_assert(std::is_same_v<std::decay_t<SecurityConfigT>, Security::Config>,
                 "SecurityConfigT must be Security::Config.");
 

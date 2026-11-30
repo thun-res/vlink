@@ -74,21 +74,30 @@ Tensor& Tensor::operator=(Tensor&& target) noexcept {
 bool Tensor::operator<<(const Bytes& bytes) noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
-  // static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
-
-  if VUNLIKELY (bytes.empty()) {
-    return false;
-  }
+  static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kSerializedOverhead =
+      kMagicNumberBeginSize + kVersionSize + sizeof(Tensor) + kMagicNumberEndSize;
 
   if VUNLIKELY (!check_valid(bytes)) {
     return false;
   }
 
-  uint32_t wire_version = 0;
-  std::memcpy(&wire_version, bytes.data() + kMagicNumberBeginSize, kVersionSize);
+  if (is_owner_ && data_ && size_ != 0) {
+    const auto current = reinterpret_cast<uintptr_t>(data_);
+    const auto source = reinterpret_cast<uintptr_t>(bytes.data());
 
-  if VUNLIKELY (version_major(wire_version) != version_major(kWireVersion)) {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if VUNLIKELY (source >= current && source - current < size_) {
+      return false;
+    }
+  }
+
+  const auto size_offset = reinterpret_cast<const uint8_t*>(&size_) - reinterpret_cast<const uint8_t*>(this);
+  size_t wire_size = 0;
+  std::memcpy(&wire_size, bytes.data() + kMagicNumberBeginSize + kVersionSize + size_offset, sizeof(wire_size));
+
+  if VUNLIKELY (bytes.size() - kSerializedOverhead != wire_size) {
+    clear();
+    return false;
   }
 
   if (is_owner_ && data_ && size_ != 0) {
@@ -114,11 +123,6 @@ bool Tensor::operator<<(const Bytes& bytes) noexcept {
   data_ = const_cast<uint8_t*>(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(Tensor));
   is_owner_ = false;
 
-  if VUNLIKELY (bytes.size() != get_serialized_size()) {
-    clear();
-    return false;
-  }
-
   if VUNLIKELY (rank_ > kMaxRank) {
     rank_ = kMaxRank;
   }
@@ -132,13 +136,37 @@ bool Tensor::operator>>(Bytes& bytes) const noexcept {
   static constexpr size_t kMagicNumberBeginSize = sizeof(kMagicNumberBegin);
   static constexpr size_t kVersionSize = sizeof(kWireVersion);
   static constexpr size_t kMagicNumberEndSize = sizeof(kMagicNumberEnd);
+  static constexpr size_t kPayloadOffset = kMagicNumberBeginSize + kVersionSize + sizeof(Tensor);
 
-  if (bytes.empty() || bytes.size() != get_serialized_size()) {
-    bytes = Bytes::create(get_serialized_size());
+  const size_t serialized_size = get_serialized_size();
+
+  if VUNLIKELY (serialized_size < size_) {
+    return false;
+  }
+
+  if (bytes.size() != serialized_size) {
+    if VUNLIKELY (bytes.is_loaned()) {
+      return false;
+    }
+
+    if (bytes.is_owner() && data_ && size_ != 0) {
+      const auto current = reinterpret_cast<uintptr_t>(bytes.real_data());
+      const auto source = reinterpret_cast<uintptr_t>(data_);
+
+      if VUNLIKELY (source >= current && source - current < bytes.capacity() + bytes.offset()) {
+        return false;
+      }
+    }
+
+    bytes = Bytes::create(serialized_size);
 
     if VUNLIKELY (bytes.empty()) {
       return false;
     }
+  }
+
+  if (data_ && size_ != 0 && data_ != bytes.data() + kPayloadOffset) {
+    std::memmove(bytes.data() + kPayloadOffset, data_, size_);
   }
 
   std::memcpy(bytes.data(), &kMagicNumberBegin, kMagicNumberBeginSize);
@@ -152,12 +180,7 @@ bool Tensor::operator>>(Bytes& bytes) const noexcept {
   const size_t data_pointer_size = sizeof(data_);
   std::memset(bytes.data() + kMagicNumberBeginSize + kVersionSize + data_offset, 0, data_pointer_size);
 
-  if VLIKELY (data_ != nullptr && size_ != 0) {
-    std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(Tensor), data_, size_);
-  }
-
-  std::memcpy(bytes.data() + kMagicNumberBeginSize + kVersionSize + sizeof(Tensor) + size_, &kMagicNumberEnd,
-              kMagicNumberEndSize);
+  std::memcpy(bytes.data() + kPayloadOffset + size_, &kMagicNumberEnd, kMagicNumberEndSize);
 
   return true;
 }
@@ -300,6 +323,8 @@ bool Tensor::deep_copy(const Tensor& target) noexcept {
 
     std::memcpy(data_, target_data, size_);
     is_owner_ = true;
+  } else {
+    data_ = nullptr;
   }
 
   return true;

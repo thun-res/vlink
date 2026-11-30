@@ -65,10 +65,10 @@
  * @par Collection mapping
  * | Message type       | Indexed collections                     | Element field form       |
  * | ------------------ | --------------------------------------- | ------------------------ |
- * | @c RawData         | None                                    | —                        |
- * | @c CameraFrame     | None                                    | —                        |
+ * | @c RawData         | None                                    | --                       |
+ * | @c CameraFrame     | None                                    | --                       |
  * | @c PointCloud      | @c data / @c points                     | Dynamic point key        |
- * | @c ProxyData       | None                                    | —                        |
+ * | @c ProxyData       | None                                    | --                       |
  * | @c OccupancyGrid   | @c data / @c cells                      | Empty or @c value        |
  * | @c Tensor          | @c data / @c elements, shape, strides   | Empty or @c value        |
  * | @c ObjectArray     | @c data / @c objects                    | Object member or alias   |
@@ -217,21 +217,16 @@ class VLINK_EXPORT MessageParser final {
    */
   ~MessageParser() = default;
 
-  /**
-   * @brief Parsers are non-copyable because decoded containers may borrow wire storage.
-   *
-   * @param target Parser whose borrowed state would otherwise be copied.
-   */
   MessageParser(const MessageParser&) = delete;
   MessageParser& operator=(const MessageParser&) = delete;
 
   /**
    * @brief Move-constructs or move-assigns the retained parser state.
    *
-   * @param target Parser whose retained state is transferred.
+   * @param target Parser whose retained state is transferred and cleared.
    */
-  MessageParser(MessageParser&&) noexcept = default;
-  MessageParser& operator=(MessageParser&&) noexcept = default;
+  MessageParser(MessageParser&& target) noexcept;
+  MessageParser& operator=(MessageParser&& target) noexcept;
 
   /**
    * @brief Detects @p serialized_type and parses @p bytes; failure clears the parser.

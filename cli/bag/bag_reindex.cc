@@ -31,6 +31,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "./bag_commands.h"
 #include "./bag_common.h"
@@ -67,20 +68,22 @@ int bag_reindex(const std::string& path) {
 
   is_split_mode = player->is_split_mode();
 
-  auto quit_function = [player](int) {
+  auto quit_function = [weak_player = std::weak_ptr<vlink::BagReader>(player)](int) {
     if VUNLIKELY (has_quit.exchange(true, std::memory_order_acq_rel)) {
       return;
     }
 
     is_broken = true;
 
-    if VLIKELY (player) {
-      player->stop();
-      player->quit(true);
+    auto player_ptr = weak_player.lock();
+
+    if (player_ptr) {
+      player_ptr->stop();
+      player_ptr->quit(true);
     }
   };
 
-  vlink::Utils::register_terminate_signal(quit_function, true);
+  vlink::Utils::register_terminate_signal(std::move(quit_function), true);
 
   if (!quiet_flag) {
     std::cout << "Please Wait...";

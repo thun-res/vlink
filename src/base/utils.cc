@@ -29,6 +29,7 @@
 #include <cctype>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -78,6 +79,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/file.h>
@@ -89,7 +91,6 @@
 
 #include <climits>
 #include <cstdlib>
-#include <cstring>
 
 #if defined(__linux__)
 #include <malloc.h>
@@ -279,13 +280,7 @@ int32_t get_pid() noexcept {
 #endif
 }
 
-std::string get_pid_str() noexcept {
-  static auto pid = get_pid();
-
-  static auto pid_str = std::to_string(pid);
-
-  return pid_str;
-}
+std::string get_pid_str() noexcept { return std::to_string(get_pid()); }
 
 uint64_t get_process_start_time(int32_t pid) noexcept {
   if VUNLIKELY (pid <= 0) {
@@ -1163,6 +1158,20 @@ std::string get_interface_name_by_ipv6(const std::string& ipv6) noexcept {
   return {};
 }
 
+std::string get_native_ip() noexcept {
+  std::string ip = get_env("VLINK_DDS_NATIVE_IP");
+
+  if (ip.empty()) {
+    ip = get_env("VLINK_DISCOVERY_NATIVE_IP");
+  }
+
+  if (ip.empty()) {
+    return "127.0.0.1";
+  }
+
+  return ip;
+}
+
 std::vector<std::string> get_dds_default_address(bool filter_available, int max_count) noexcept {
   if VUNLIKELY (max_count <= 0) {
     return {};
@@ -1245,7 +1254,7 @@ bool check_singleton(const std::string& program_name) noexcept {
 
   std::string lock_path = lock_dir + "/" + check_str + ".lock";
 
-  int fd = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0666);
+  int fd = ::open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0666);
 
   if VUNLIKELY (fd < 0) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1502,6 +1511,19 @@ struct SignalHelper final {
   static void on_terminate(int signal) {
     static auto& instance = SignalHelper::get();
 
+#ifndef _WIN32
+    if (instance.terminate_callback && !instance.pass_through) {
+      struct sigaction act{};
+      act.sa_handler = SIG_IGN;
+#ifdef __APPLE__
+      act.sa_mask = 0;
+#else
+      ::sigemptyset(&act.sa_mask);
+#endif
+      ::sigaction(signal, &act, nullptr);
+    }
+#endif
+
     auto invoke = [signal]() {
       if (instance.terminate_callback) {
         instance.terminate_callback(signal);
@@ -1523,12 +1545,6 @@ struct SignalHelper final {
     } else {
       invoke();
     }
-
-#ifdef __unix__
-    if (instance.terminate_callback && !instance.pass_through) {
-      ::signal(signal, SIG_IGN);
-    }
-#endif
   }
 
   // LCOV_EXCL_START GCOVR_EXCL_START
@@ -1698,6 +1714,16 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
   }
 
 #ifndef _WIN32
+  if VUNLIKELY (!::isatty(STDIN_FILENO)) {
+    return;
+  }
+
+  const pid_t fg_pgrp = ::tcgetpgrp(STDIN_FILENO);
+
+  if VUNLIKELY (fg_pgrp != -1 && fg_pgrp != ::getpgrp()) {
+    return;
+  }
+
   termios last_ttystate{};
 
   if VUNLIKELY (::tcgetattr(STDIN_FILENO, &last_ttystate) != 0) {
@@ -1707,16 +1733,9 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
   termios tmp_ttystate = last_ttystate;
   tmp_ttystate.c_lflag &= ~(ICANON | ECHO);
   tmp_ttystate.c_cc[VTIME] = 0;
-  tmp_ttystate.c_cc[VMIN] = 1;
+  tmp_ttystate.c_cc[VMIN] = 0;
 
   if VUNLIKELY (::tcsetattr(STDIN_FILENO, TCSANOW, &tmp_ttystate) != 0) {
-    return;
-  }
-
-  int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-
-  if VUNLIKELY (flags == -1 || ::fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) == -1) {
-    ::tcsetattr(STDIN_FILENO, TCSANOW, &last_ttystate);
     return;
   }
 #endif
@@ -1726,7 +1745,7 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
 #ifdef _WIN32
   auto detector = [poll_ms]() {
 #else
-  auto detector = [poll_ms, last_ttystate, flags]() {
+  auto detector = [poll_ms, last_ttystate]() {
 #endif
     std::unique_lock lock(instance.mtx);
 
@@ -1795,11 +1814,13 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
                   break;
                 default: {
                   char ascii_char = event.uChar.AsciiChar;
+
                   if (std::isprint(ascii_char)) {
                     key = std::string(1, std::tolower(ascii_char));
                   } else if (ascii_char == '\n' || ascii_char == '\r') {
                     key = "enter";
                   }
+
                   break;
                 }
               }
@@ -1824,8 +1845,14 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
 
     while (!instance.quit_flag.load(std::memory_order_acquire)) {
       char buffer[64] = {0};
-      ssize_t size =
-          ::read(STDIN_FILENO, &buffer, sizeof(buffer));  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+      pollfd pfd{};
+      pfd.fd = STDIN_FILENO;
+      pfd.events = POLLIN;
+      ssize_t size = 0;
+
+      if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN) != 0) {
+        size = ::read(STDIN_FILENO, &buffer, sizeof(buffer));  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+      }
 
       if VUNLIKELY (size > 0) {
         pending_escape_polls = 0;
@@ -1950,6 +1977,46 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
             instance.callback("backspace");
           } else if (std::isprint(ch)) {
             instance.callback(std::string(1, static_cast<char>(std::tolower(ch))));
+          } else if (ch >= 0xC2 && ch <= 0xF4) {
+            size_t utf8_len = 0;
+
+            if ((ch & 0xE0) == 0xC0) {
+              utf8_len = 2;
+            } else if ((ch & 0xF0) == 0xE0) {
+              utf8_len = 3;
+            } else if ((ch & 0xF8) == 0xF0) {
+              utf8_len = 4;
+            }
+
+            if (utf8_len > 0) {
+              if (index + utf8_len > pending_input.size()) {
+                break;
+              }
+
+              bool valid_utf8 = true;
+
+              for (size_t k = 1; k < utf8_len; ++k) {
+                if ((static_cast<unsigned char>(pending_input[index + k]) & 0xC0) != 0x80) {
+                  valid_utf8 = false;
+                  break;
+                }
+              }
+
+              if (valid_utf8 && utf8_len >= 3) {
+                const auto b1 = static_cast<unsigned char>(pending_input[index + 1]);
+
+                if ((ch == 0xE0 && b1 < 0xA0) || (ch == 0xED && b1 >= 0xA0) || (ch == 0xF0 && b1 < 0x90) ||
+                    (ch == 0xF4 && b1 >= 0x90)) {
+                  valid_utf8 = false;
+                }
+              }
+
+              if (valid_utf8) {
+                instance.callback(pending_input.substr(index, utf8_len));
+                index += utf8_len;
+                continue;
+              }
+            }
           }
 
           ++index;
@@ -1958,11 +2025,14 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
         if (index > 0) {
           pending_input.erase(0, index);
         }
-      } else if (pending_input == "\033") {
+      } else if (!pending_input.empty()) {
         ++pending_escape_polls;
 
         if (pending_escape_polls >= 2) {
-          instance.callback("esc");
+          if (pending_input == "\033") {
+            instance.callback("esc");
+          }
+
           pending_input.clear();
           pending_escape_polls = 0;
         }
@@ -1971,7 +2041,6 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
       instance.cv.wait_for(lock, std::chrono::milliseconds(poll_ms));
     }
 
-    ::fcntl(STDIN_FILENO, F_SETFL, flags);
     ::tcsetattr(STDIN_FILENO, TCSANOW, &last_ttystate);
 #endif
   };
@@ -1980,7 +2049,6 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
     instance.thread = std::thread(std::move(detector));
   } catch (...) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 #ifndef _WIN32
-    ::fcntl(STDIN_FILENO, F_SETFL, flags);               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     ::tcsetattr(STDIN_FILENO, TCSANOW, &last_ttystate);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 #endif
     return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2066,7 +2134,10 @@ double get_cpu_usage() noexcept {
   FILETIME idle_time;
   FILETIME kernel_time;
   FILETIME user_time;
-  GetSystemTimes(&idle_time, &kernel_time, &user_time);
+
+  if VUNLIKELY (!GetSystemTimes(&idle_time, &kernel_time, &user_time)) {
+    return -1;
+  }
 
   ULARGE_INTEGER idle;
   ULARGE_INTEGER kernel;
@@ -2235,9 +2306,8 @@ double get_memory_usage() noexcept {
 #ifdef _WIN32
   MEMORYSTATUSEX mem_status;
   mem_status.dwLength = sizeof(MEMORYSTATUSEX);
-  GlobalMemoryStatusEx(&mem_status);
 
-  if VUNLIKELY (mem_status.ullTotalPhys == 0) {
+  if VUNLIKELY (!GlobalMemoryStatusEx(&mem_status) || mem_status.ullTotalPhys == 0) {
     return -1;
   }
 
