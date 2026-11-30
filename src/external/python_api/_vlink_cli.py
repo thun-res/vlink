@@ -77,3 +77,11 @@ def main_trigger() -> None:
 
 def main_proxy() -> None:
     _run("vlink-proxy")
+
+
+def main_foxglove() -> None:
+    _run("vlink-foxglove")
+
+
+def main_bag2mcap() -> None:
+    _run("vlink-bag2mcap")

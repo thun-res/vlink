@@ -235,7 +235,7 @@ WebViz 支持两个可视化后端，并各自配套一个离线转换工具。�
 
 ### 🚀 11.2.2 快速开始
 
-**接入 Foxglove Studio**　启动桥接服务，默认监听 `8765` 端口：
+**接入 Foxglove Studio**　在当前源码根目录执行 `pip install .` 可安装 `vlink-foxglove` 和 `vlink-bag2mcap`。启动桥接服务，默认监听 `8765` 端口：
 
 ```bash
 vlink-foxglove
