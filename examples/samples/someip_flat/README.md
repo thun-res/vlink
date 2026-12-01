@@ -1,6 +1,6 @@
 # 🚗 someip_flat —— SOME/IP + FlatBuffers 三模型示例
 
-用 `someip://`（vsomeip 后端）搭配 FlatBuffers 零拷贝序列化，在单进程内跑通 Method / Event / Field 三种通信模型。典型场景：AUTOSAR Adaptive / 车载以太网服务栈，SOME/IP 为强制协议，FlatBuffers 只读零拷贝降低单帧 CPU 开销。
+用 `someip://`（OpenSOMEIP 默认后端，亦支持 `osomeip://`；若同时链接 `vlink::vsomeip` 或启用 `VLINK_TRANSPORT_PLUGINS=auto`，亦可通过 `vsomeip://` 或 `VLINK_SOMEIP_BIND=vsomeip` 切换至 vsomeip）搭配 FlatBuffers 零拷贝序列化，在单进程内跑通 Method / Event / Field 三种通信模型。典型场景：AUTOSAR Adaptive / 车载以太网服务栈，SOME/IP 为强制协议，FlatBuffers 只读零拷贝降低单帧 CPU 开销。
 
 ## 🧩 核心 API
 
@@ -40,7 +40,7 @@ vlink::Getter<fbs::MessageT> getter("someip://0x1/0x4?groups=0x1|0x2&event=0x4&f
 
 ## 🔗 SOME/IP URL 格式
 
-服务 / 实例 / 方法使用数值 ID，可写十进制、`0x` 十六进制（也接受前导 `0` 的八进制）；多个事件组用 `|` 分隔：
+服务 / 实例 / 方法使用 16 位数值 ID，支持十进制与 `0x` 十六进制（前导 `0` 按十进制解析）；多个事件组用 `|` 分隔：
 
 ```
 someip://服务ID/实例ID?method=方法ID                     —— Method（RPC）
@@ -63,10 +63,10 @@ someip://服务ID/实例ID?groups=组ID&event=事件ID&field=1  —— Field
 ```bash
 cmake -B build -S . -DCMAKE_PREFIX_PATH=<vlink安装路径>
 cmake --build build
-./build/output/bin/sample_someip_flat   # 需先启动 vsomeip 路由管理器（vsomeipd）
+./build/output/bin/sample_someip_flat
 ```
 
-无 vsomeip 环境时程序会阻塞等待连接。
+OpenSOMEIP 默认后端开箱直连，无需外部守护进程；若需切换到 vsomeip 后端，需同时启用 `vlink::vsomeip`（或通过 `VLINK_TRANSPORT_PLUGINS=auto` 加载已安装的 `vlink-vsomeip` 插件）并配置对应的 vsomeip 环境。
 
 ## 📚 相关文档
 

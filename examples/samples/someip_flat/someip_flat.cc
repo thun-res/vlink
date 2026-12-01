@@ -24,7 +24,7 @@
 // SOME/IP + FlatBuffers sample.
 //
 // Exercises all three VLink models (Method / Event / Field) over the
-// someip:// transport (vsomeip backend) with FlatBuffers payloads. SOME/IP
+// someip:// transport (OpenSOMEIP default backend) with FlatBuffers payloads. SOME/IP
 // URL format:
 //   someip://ServiceID/InstanceID?method=MethodID        -- method model
 //   someip://ServiceID/InstanceID?groups=GID&event=EID   -- event/field model
@@ -38,7 +38,8 @@
 // stack where SOME/IP is mandated and FlatBuffers' zero-copy read minimises
 // per-frame CPU cost.
 //
-// Prerequisite: the vsomeip daemon must be running.
+// OpenSOMEIP works directly out of the box without an external daemon;
+// set VLINK_SOMEIP_BIND=vsomeip to switch to the vsomeip backend.
 
 // VLink core communication API
 #include <vlink/base/logger.h>
@@ -66,7 +67,7 @@ int main() {
   // callback reads directly from the wire buffer with no copy.
   vlink::Server<fbs::Request*> server("someip://0x1/0x2?method=0x3");
 
-  // Callback fires on a vsomeip worker thread; the req pointer is only valid
+  // Callback fires on the SOME/IP worker thread; the req pointer is only valid
   // inside the callback (lifetime tied to the incoming SOME/IP frame).
   server.listen([&flag](const fbs::Request* req) {
     VLOG_I("type:", req->type());

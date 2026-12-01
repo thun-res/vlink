@@ -367,6 +367,11 @@ int check_test() {
                                    nullptr));
 #endif
 
+#ifdef VLINK_SUPPORT_VSOMEIP
+  account(run_transport_event_test("EVENT  vsomeip://", "vsomeip://0x5566/0x5486?groups=0x8&event=0x9", 2000, true,
+                                   true, nullptr));
+#endif
+
 #ifdef VLINK_SUPPORT_MQTT
   {
     const auto broker = vlink::Utils::get_env("VLINK_MQTT_BROKER");

@@ -452,7 +452,7 @@ void check_directory_env(DiagContext& ctx, const std::string& env_key, bool warn
   end_diag(ctx, DiagType::kPass, dir);
 }
 
-void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_missing) {
+void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_missing, bool allow_directory = false) {
   const auto file = vlink::Utils::get_env(env_key);
 
   if (file.empty()) {
@@ -467,8 +467,11 @@ void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_m
   const std::filesystem::path file_path(file);
 #endif
 
-  if VUNLIKELY (!std::filesystem::exists(file_path, ec) || !std::filesystem::is_regular_file(file_path, ec)) {
-    end_diag(ctx, DiagType::kFailed, file + " is not a file");
+  const bool valid_type = std::filesystem::is_regular_file(file_path, ec) ||
+                          (allow_directory && std::filesystem::is_directory(file_path, ec));
+
+  if VUNLIKELY (!std::filesystem::exists(file_path, ec) || !valid_type) {
+    end_diag(ctx, DiagType::kFailed, allow_directory ? file + " is not a file or directory" : file + " is not a file");
     return;
   }
 
@@ -1061,6 +1064,15 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
       end_diag(ctx, DiagType::kWarning, "URI configured; validation is performed by Cyclone DDS at startup");
     }
   });
+#endif
+
+#ifdef VLINK_SUPPORT_SOMEIP
+  run_check(ctx, "* Check VLINK_SOMEIP_CFG...", 100, [&ctx]() { check_file_env(ctx, "VLINK_SOMEIP_CFG", false); });
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+  run_check(ctx, "* Check VLINK_VSOMEIP_CFG...", 100,
+            [&ctx]() { check_file_env(ctx, "VLINK_VSOMEIP_CFG", false, true); });
 #endif
 
   run_check(ctx, "* Check VLINK_LOG_LEVEL value...", 50, [&ctx]() { check_log_level_range(ctx); });

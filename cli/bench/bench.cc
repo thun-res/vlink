@@ -1096,12 +1096,24 @@ std::string get_transport_from_resolved_url(std::string_view mapped_url) {
     } else if (scheme == "ddsf") {
       scheme = "dds";
     }
+  } else if (scheme == "someip" || scheme == "osomeip" || scheme == "vsomeip") {
+    const auto someip_bind = vlink::Utils::get_env("VLINK_SOMEIP_BIND");
+
+    if (someip_bind == "someip" || someip_bind == "osomeip") {
+      scheme = "someip";
+    } else if (someip_bind == "vsomeip") {
+      scheme = "vsomeip";
+    } else if (scheme == "osomeip") {
+      scheme = "someip";
+    }
   } else if (scheme == "intra") {
     const auto intra_bind = vlink::Utils::get_env("VLINK_INTRA_BIND");
 
     if (intra_bind == "dds" || intra_bind == "ddsf") {
       scheme = "dds";
-    } else if (intra_bind == "ddsc" || intra_bind == "ddsr" || intra_bind == "zenoh" || intra_bind == "someip" ||
+    } else if (intra_bind == "someip" || intra_bind == "osomeip") {
+      scheme = "someip";
+    } else if (intra_bind == "ddsc" || intra_bind == "ddsr" || intra_bind == "zenoh" || intra_bind == "vsomeip" ||
                intra_bind == "mqtt" || intra_bind == "fdbus") {
       scheme = intra_bind;
     }
@@ -3051,7 +3063,8 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
   const std::string transport_scheme = get_transport_from_url(runtime_url);
   const bool transport_needs_stagger = transport_scheme == "dds" || transport_scheme == "ddsc" ||
                                        transport_scheme == "ddsr" || transport_scheme == "someip" ||
-                                       transport_scheme == "zenoh" || transport_scheme == "mqtt";
+                                       transport_scheme == "vsomeip" || transport_scheme == "zenoh" ||
+                                       transport_scheme == "mqtt";
   const int sub_spawn_stagger_ms = transport_needs_stagger && scenario.subscribers > 4 ? 120 : 0;
 
   for (int index = 0; index < scenario.subscribers; ++index) {

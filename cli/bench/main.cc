@@ -237,12 +237,24 @@ std::string_view transport_unavailable_reason(const std::string& url, bool check
     } else if (scheme == "ddsf") {
       scheme = "dds";
     }
+  } else if (scheme == "someip" || scheme == "osomeip" || scheme == "vsomeip") {
+    const auto someip_bind = vlink::Utils::get_env("VLINK_SOMEIP_BIND");
+
+    if (someip_bind == "someip" || someip_bind == "osomeip") {
+      scheme = "someip";
+    } else if (someip_bind == "vsomeip") {
+      scheme = "vsomeip";
+    } else if (scheme == "osomeip") {
+      scheme = "someip";
+    }
   } else if (scheme == "intra") {
     const auto intra_bind = vlink::Utils::get_env("VLINK_INTRA_BIND");
 
     if (intra_bind == "dds" || intra_bind == "ddsf") {
       scheme = "dds";
-    } else if (intra_bind == "ddsc" || intra_bind == "ddsr" || intra_bind == "zenoh" || intra_bind == "someip" ||
+    } else if (intra_bind == "someip" || intra_bind == "osomeip") {
+      scheme = "someip";
+    } else if (intra_bind == "ddsc" || intra_bind == "ddsr" || intra_bind == "zenoh" || intra_bind == "vsomeip" ||
                intra_bind == "mqtt" || intra_bind == "fdbus") {
       scheme = intra_bind;
     }
@@ -330,6 +342,15 @@ std::string_view transport_unavailable_reason(const std::string& url, bool check
     return {};
   }
 
+  if (scheme == "vsomeip") {
+#ifndef VLINK_SUPPORT_VSOMEIP
+    if (!has_plugin_transport(vlink::TransportType::kVSomeip)) {
+      return "vsomeip:// is not compiled in this build";
+    }
+#endif
+    return {};
+  }
+
   if (scheme == "mqtt") {
 #ifndef VLINK_SUPPORT_MQTT
     if (!has_plugin_transport(vlink::TransportType::kMqtt)) {
@@ -398,6 +419,9 @@ std::vector<std::string> get_builtin_urls(bool include_intra) {
 #endif
 #ifdef VLINK_SUPPORT_SOMEIP
   append_if_runnable(urls, "someip://0x5566/0x5486?groups=0x8&event=0x9");
+#endif
+#ifdef VLINK_SUPPORT_VSOMEIP
+  append_if_runnable(urls, "vsomeip://0x5566/0x5486?groups=0x8&event=0x9");
 #endif
 #ifdef VLINK_SUPPORT_MQTT
   append_if_runnable(urls, "mqtt://bench/perf_mqtt");

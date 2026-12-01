@@ -161,8 +161,27 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_MQTT_QOS", "", "MQTT default QoS level for published messages (0 / 1 / 2).", false},
 #endif
 
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+      {"VLINK_SOMEIP_BIND", "", "Backend for someip:// URLs (someip/osomeip or vsomeip).", false},
+#endif
+
 #ifdef VLINK_SUPPORT_SOMEIP
-      {"VLINK_SOMEIP_CFG", "", "Path to the vSomeIP JSON configuration file.", false},
+      {"VLINK_SOMEIP_CFG", "", "Path to the OpenSOMEIP JSON configuration file.", false},
+      {"VLINK_SOMEIP_TRANSPORT", "", "OpenSOMEIP L4 transport protocol (udp / tcp).", false},
+      {"VLINK_SOMEIP_LOCAL_IP", "", "OpenSOMEIP local IPv4 bind address.", false},
+      {"VLINK_SOMEIP_LOCAL_PORT", "", "OpenSOMEIP local port override.", false},
+      {"VLINK_SOMEIP_REMOTE_IP", "", "OpenSOMEIP remote peer IPv4 address.", false},
+      {"VLINK_SOMEIP_REMOTE_PORT", "", "OpenSOMEIP remote peer port override.", false},
+      {"VLINK_SOMEIP_CLIENT_ID", "", "OpenSOMEIP client ID override.", false},
+      {"VLINK_SOMEIP_INTERFACE_VERSION", "", "OpenSOMEIP interface major version.", false},
+      {"VLINK_SOMEIP_SD", "", "Enable OpenSOMEIP Service Discovery (true / false).", false},
+      {"VLINK_SOMEIP_SD_MULTICAST_IP", "", "OpenSOMEIP SD IPv4 multicast group address.", false},
+      {"VLINK_SOMEIP_SD_MULTICAST_PORT", "", "OpenSOMEIP SD UDP port (default 30490).", false},
+      {"VLINK_SOMEIP_E2E", "", "Enable OpenSOMEIP E2E protection (true / false).", false},
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+      {"VLINK_VSOMEIP_CFG", "", "Path to the vsomeip JSON configuration file or directory.", false},
 #endif
 
       {"VLINK_SSL_VERIFY", "", "Enable TLS certificate verification.", false},
