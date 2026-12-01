@@ -767,6 +767,7 @@ class ProgressTicker final {
   std::atomic_bool stopped_{false};
 };
 
+// ProgressTicker
 ProgressTicker::ProgressTicker(bool enabled, int warmup_ms, int duration_ms, int drain_ms)
     : enabled_(enabled),
       warmup_ms_(std::max(0, warmup_ms)),
@@ -3777,6 +3778,7 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
   return scenarios;
 }
 
+// Bench
 const char* Bench::suite_to_string(Suite suite) noexcept {
   switch (suite) {
     case kThroughputSuite:

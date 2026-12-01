@@ -218,6 +218,7 @@ struct DiscoveryReporter::Impl final {
   }
 };
 
+// DiscoveryReporter
 DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
   set_name("DiscoveryReporter");
 

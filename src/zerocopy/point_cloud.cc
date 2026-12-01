@@ -1298,6 +1298,7 @@ std::string PointCloud::Protocol::get_type_for_print() const noexcept {
   return print_str;
 }
 
+// PointCloud
 bool PointCloud::compress_protocol_xyz() noexcept {
   uint16_t num_fields = 0;
   uint64_t temp_size_num = protocol_.size_num;

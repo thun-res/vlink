@@ -27,6 +27,7 @@
 
 namespace vlink {
 
+// SomeipSetterImpl
 SomeipSetterImpl::SomeipSetterImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipSetterImpl::init() {

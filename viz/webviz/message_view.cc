@@ -182,6 +182,7 @@ std::string field_text(const FieldValue& value) {
       value);
 }
 
+// MessageView
 MessageView::MessageView(const google::protobuf::Message& message) : kind_(kProto), proto_(&message) {}
 
 MessageView::MessageView(const nlohmann::json& message) : kind_(kJson), json_(&message) {}

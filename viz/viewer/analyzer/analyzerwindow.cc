@@ -560,6 +560,7 @@ class TimeTicker : public QCPAxisTicker {
   }
 };
 
+// AnalyzerWindow
 AnalyzerWindow::AnalyzerWindow(const QString& bag_path, bool enable_timeline, QWidget* parent)
     : QMainWindow(parent), ui(new Ui::AnalyzerWindow) {
   default_bag_path_ = bag_path;

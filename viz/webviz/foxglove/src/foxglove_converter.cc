@@ -62,6 +62,7 @@ static std::string native_schema(const std::string& ser) {
   }
 }
 
+// FoxgloveConverter
 FoxgloveConverter::FoxgloveConverter(const Config& config) : registry_(config), mappings_(config.vlink_msgs, "schema") {
   mappings_.validate(validate_foxglove_mapping);
   load_convert_plugin(config.convert_plugin_path, config.convert_plugin_config, plugin_loader_, plugin_);

@@ -39,6 +39,7 @@
 namespace vlink {
 namespace webviz {
 
+// FieldExpression
 FieldExpression::FieldExpression(const std::string& expression) {
 #ifdef VLINK_ENABLE_EXPRTK
   std::string compiled;
@@ -202,6 +203,7 @@ static int64_t time_scale(std::string_view unit) {
   return unit == "us" ? 1000 : 1;
 }
 
+// MappingSet
 MappingSet::MappingSet(const std::vector<std::string>& files, std::string_view target_key) {
   for (const auto& file : files) {
     std::ifstream stream(utf8_to_path(file));
@@ -459,6 +461,7 @@ std::string native_ser(std::string_view converter) {
   return {};
 }
 
+// FieldReader
 FieldReader::FieldReader(const MessageView& source, const MessageMapping* mapping)
     : source_(source), root_(source), mapping_(mapping) {}
 

@@ -30,6 +30,7 @@
 
 namespace vlink {
 
+// DdsCdrPubSubType
 DdsCdrPubSubType::DdsCdrPubSubType(const std::string& type_name, dds::TypeSupport native_type)
     : native_type_(std::move(native_type)) {
 #ifdef VLINK_SUPPORT_DDS_V3

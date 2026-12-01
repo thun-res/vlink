@@ -312,6 +312,7 @@ void WheelTimer::set_catchup_limit(uint32_t max_slots_to_catch_up) {
   impl_->catchup_limit.store(max_slots_to_catch_up, std::memory_order_relaxed);
 }
 
+// WheelTimer::Impl
 void WheelTimer::Impl::run() {
   current_worker_ = this;
 

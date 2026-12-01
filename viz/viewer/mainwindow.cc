@@ -170,6 +170,7 @@ class CustomSqlQueryModel : public QSqlQueryModel {
   }
 };
 
+// MainWindow
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWindow) {
   setWindowFlags(Qt::Window | Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
 

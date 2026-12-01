@@ -27,6 +27,7 @@
 
 namespace vlink {
 
+// SomeipPublisherImpl
 SomeipPublisherImpl::SomeipPublisherImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipPublisherImpl::init() {

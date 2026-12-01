@@ -60,8 +60,10 @@ struct BagPluginInterface::Binding final {
   std::atomic_bool flushing{false};
 };
 
+// BagPluginInterface
 BagPluginInterface::BagPluginInterface() = default;
 
+// Call
 thread_local BagPluginInterface::Gate::Call* BagPluginInterface::Gate::Call::current_ = nullptr;
 
 BagPluginInterface::Gate::Call::Call(Binding& value) : binding(value) {
@@ -97,6 +99,7 @@ BagPluginInterface::Gate::Call::~Call() {
 
 void BagPluginInterface::Gate::Call::enter_output_callback() { current_->in_output_callback = true; }
 
+// Gate
 std::unique_lock<std::recursive_mutex> BagPluginInterface::Gate::lock_binding() {
   std::unique_lock lock(binding_mtx, std::try_to_lock);
 
@@ -121,6 +124,7 @@ void BagPluginInterface::Gate::close() {
   cv.wait(lock, [this, local_outputs] { return active == local_outputs; });
 }
 
+// BagPluginInterface
 BagPluginInterface::BindingPtr BagPluginInterface::replace_callback(Callback&& callback, BindingPtr& previous,
                                                                     const std::shared_ptr<Gate>& gate) {
   auto next = callback ? std::make_shared<Binding>(std::move(callback), gate) : nullptr;

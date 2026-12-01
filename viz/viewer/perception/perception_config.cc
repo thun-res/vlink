@@ -653,6 +653,7 @@ Json dump_field_mappings(const std::vector<perception::FieldMapping>& mappings) 
 
 namespace pcd = perception_config_detail;
 
+// PerceptionConfig
 PerceptionConfig PerceptionConfig::default_config() {
   PerceptionConfig config;
 

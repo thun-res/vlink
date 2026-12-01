@@ -117,6 +117,7 @@
   return !is_black_mode;
 }
 
+// PlayerWindow
 PlayerWindow::PlayerWindow(const QString& bag_path, QWidget* parent) : QMainWindow(parent), ui(new Ui::PlayerWindow) {
   setWindowFlags(Qt::Dialog | Qt::WindowMinimizeButtonHint | Qt::WindowCloseButtonHint | Qt::WindowStaysOnTopHint);
 

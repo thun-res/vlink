@@ -37,6 +37,7 @@ struct ExprtkExpression::Impl final {
   bool compiled{false};
 };
 
+// ExprtkSymbolTable
 ExprtkSymbolTable::ExprtkSymbolTable() : impl_(std::make_unique<Impl>()) {}
 
 ExprtkSymbolTable::~ExprtkSymbolTable() = default;
@@ -51,6 +52,7 @@ bool ExprtkSymbolTable::add_variable(const std::string& name, double& value) {
   return impl_->symbol_table.add_variable(name, value);
 }
 
+// ExprtkExpression
 ExprtkExpression::ExprtkExpression() : impl_(std::make_unique<Impl>()) {}
 
 ExprtkExpression::~ExprtkExpression() = default;

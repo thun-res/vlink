@@ -117,6 +117,7 @@ struct FFmpegDecoder::Impl {
   std::mutex mtx;
 };
 
+// FFmpegDecoder
 FFmpegDecoder::FFmpegDecoder(const Config& config) : impl_(std::make_unique<Impl>()) {
   impl_->config = config;
 

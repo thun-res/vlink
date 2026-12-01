@@ -1125,6 +1125,7 @@ class CameraLabel : public QLabel {
   QPixmap points_pixmap_;
 };
 
+// CameraDialog
 CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::CameraDialog) {
   window_ = MainWindow::get_instance();
 

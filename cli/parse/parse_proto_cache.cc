@@ -32,6 +32,7 @@
 
 namespace vlink::parse {
 
+// ProtoMessageCache
 ProtoMessageCache::ProtoMessageCache(ProtoRuntime runtime) : runtime_(std::move(runtime)) {}
 
 bool ProtoMessageCache::ready() const { return runtime_.factory && (runtime_.pool != nullptr || runtime_.plugin); }

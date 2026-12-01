@@ -101,6 +101,7 @@ static void close_slow_client(const ConnectionPtr& conn, const websocketpp::lib:
   conn->close(websocketpp::close::status::policy_violation, "outgoing send buffer limit exceeded", close_ec);
 }
 
+// FoxgloveServer
 FoxgloveServer::FoxgloveServer(const Config& config)
     : MessageLoop(MessageLoop::kNormalType),
       config_(config),

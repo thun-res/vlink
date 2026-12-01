@@ -814,6 +814,7 @@ struct MemoryPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   size_t oversized_count{0};
 };
 
+// MemoryPool
 MemoryPool::MemoryPool() : MemoryPool(Config{}) {}
 
 MemoryPool::MemoryPool(int level, bool prealloc) : MemoryPool(create_memory_config(level, prealloc)) {}

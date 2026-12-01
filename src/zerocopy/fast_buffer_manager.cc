@@ -587,6 +587,7 @@ static bool purge_readers(FastBufferControl& control, bool stop_on_live = false)
   return !busy;
 }
 
+// FastBufferManager::Impl
 void FastBufferManager::Impl::free_resource(FastBufferResource* resource) noexcept {
   if VUNLIKELY (!interface->release(resource->native)) {
     VLOG_E("FastBufferManager: Keeping resource after SDK release failure.");

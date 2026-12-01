@@ -33,6 +33,7 @@
 #include "./mainwindow.h"
 #include "./ui_aboutdialog.h"
 
+// AboutDialog
 AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent), ui(new Ui::AboutDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowCloseButtonHint);
 

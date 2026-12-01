@@ -171,6 +171,7 @@ static const reflection::Object* resolve_collection_element(const reflection::Ob
   return object;
 }
 
+// PerceptionEditorDialog
 PerceptionEditorDialog::PerceptionEditorDialog(const PerceptionConfig& config, QString config_path, MainWindow* window,
                                                std::vector<SourceMessage> sources, QWidget* parent)
     : QDialog(parent),

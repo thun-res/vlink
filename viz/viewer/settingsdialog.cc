@@ -42,6 +42,7 @@ static const QRegularExpression g_ip_regex(
 static constexpr int kDefaultDdsBufSize = 8388608;
 static constexpr int kDefaultDdsMtuSize = 65500;
 
+// SettingsDialog
 bool SettingsDialog::do_select() {
   SettingsDialog dialog;
   return dialog.exec() == SettingsDialog::Accepted;

@@ -31,6 +31,7 @@
 #include <QMovie>
 #include <QPainter>
 
+// GifLabel
 GifLabel::GifLabel(QWidget* parent) : QLabel(parent) {
   movie_ = new QMovie(":/resource/wait.gif");
 

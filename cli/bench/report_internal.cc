@@ -38,6 +38,7 @@
 
 namespace vlink::bench::report {
 
+// MetricSummary
 void MetricSummary::add(double value) {
   if (count == 0) {
     min = value;
@@ -59,6 +60,7 @@ double MetricSummary::average() const noexcept {
   return sum / static_cast<double>(count);
 }
 
+// AggregatedCase
 bool AggregatedCase::has_success() const noexcept { return success_count > 0; }
 
 bool AggregatedCase::all_success() const noexcept {

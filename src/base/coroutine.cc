@@ -683,6 +683,7 @@ detail::DetachedTask& detail::DetachedTask::operator=(DetachedTask&& other) noex
 }
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
+// promise_type
 void* detail::DetachedTask::promise_type::operator new(size_t size) { return detail::allocate_frame(size); }
 
 void detail::DetachedTask::promise_type::operator delete(void* ptr, size_t size) noexcept {

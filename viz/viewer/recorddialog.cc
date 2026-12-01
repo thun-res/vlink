@@ -40,6 +40,7 @@
 #include "./ui_mainwindow.h"
 #include "./ui_recorddialog.h"
 
+// RecordDialog
 RecordDialog::RecordDialog(QWidget* parent) : QDialog(parent), ui(new Ui::RecordDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
 

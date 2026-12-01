@@ -42,6 +42,7 @@ static std::string primary_url(const UrlSelector& selector) {
   return is_static_url_selector(selector) && !selector.whitelist_exact.empty() ? selector.whitelist_exact.front() : "";
 }
 
+// VlinkConvert
 VlinkConvert::VlinkConvert(const Config& config) : registry_(config) {
   load_convert_plugin(config.convert_plugin_path, config.convert_plugin_config, plugin_loader_, plugin_);
 

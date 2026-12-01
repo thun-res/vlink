@@ -31,6 +31,7 @@
 namespace vlink {
 namespace webviz {
 
+// RerunConverter
 RerunConverter::RerunConverter(const Config& config)
     : registry_(config),
       mappings_(config.vlink_msgs, "archetype"),

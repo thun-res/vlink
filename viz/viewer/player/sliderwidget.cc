@@ -44,6 +44,7 @@ class SliderStyle : public QProxyStyle {
   }
 };
 
+// SliderWidget
 SliderWidget::SliderWidget(QWidget* parent) : QSlider(parent), style_(new SliderStyle) { setStyle(style_); }
 
 SliderWidget::~SliderWidget() {

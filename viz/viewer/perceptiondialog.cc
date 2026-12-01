@@ -177,6 +177,7 @@ static osg::Vec4d perception_value_color(double value, double min_value, double 
 
 #endif
 
+// PerceptionDialog
 PerceptionDialog::PerceptionDialog(QWidget* parent) : QDialog(parent), ui(new Ui::PerceptionDialog) {
   window_ = MainWindow::get_instance();
 

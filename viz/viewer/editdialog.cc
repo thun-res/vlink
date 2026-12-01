@@ -174,6 +174,7 @@ class EditItemDelegate : public QItemDelegate {
   }
 };
 
+// EditDialog
 EditDialog::EditDialog(QWidget* parent) : QDialog(parent), ui(new Ui::EditDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
 

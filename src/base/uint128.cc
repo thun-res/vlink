@@ -181,6 +181,8 @@ std::pair<Uint128, Uint128> Uint128::u128_divmod(const Uint128& dividend, const 
 }  // namespace vlink
 
 namespace std {
+
+// hash<vlink::Uint128>
 size_t hash<vlink::Uint128>::operator()(const vlink::Uint128& value) const noexcept {
   uint64_t h = value.get_high();
   uint64_t l = value.get_low();

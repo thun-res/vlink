@@ -128,6 +128,7 @@ static bool is_true_value(std::string_view value) {
   return lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on";
 }
 
+// SomeipFactory
 SomeipFactory::SomeipFactory() {
   Bytes::init_memory_pool();
 
@@ -754,6 +755,7 @@ std::shared_ptr<SomeipSd> SomeipFactory::acquire_sd(const someip::sd::SdConfig& 
   return sd;
 }
 
+// SomeipServer
 SomeipServer::SomeipServer(const SomeipID& id) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);
@@ -1488,6 +1490,7 @@ void SomeipServer::on_error(someip::Result error) {
   CLOG_E("SomeipServer: OpenSOMEIP transport error [%s].", someip::to_string(error).c_str());
 }
 
+// SomeipClient
 SomeipClient::SomeipClient(const SomeipID& id) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);

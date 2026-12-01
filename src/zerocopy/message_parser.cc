@@ -428,6 +428,7 @@ static size_t audio_element_size(uint8_t format) noexcept {
   }
 }
 
+// MessageParser
 bool MessageParser::parse(std::string_view serialized_type, const Bytes& bytes) {
   return parse(detect_type(serialized_type), bytes);
 }

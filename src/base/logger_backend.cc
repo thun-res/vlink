@@ -363,6 +363,7 @@ struct LoggerBackend::Impl final {
 #endif
 };
 
+// LoggerBackend
 LoggerBackend::LoggerBackend(Config&& config, ErrorHandler&& error_handler, ConsoleWriter&& console_writer)
     : impl_(std::make_unique<Impl>()) {
   impl_->error_handler = std::move(error_handler);

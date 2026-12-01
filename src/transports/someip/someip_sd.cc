@@ -39,6 +39,7 @@
 
 namespace vlink {
 
+// Port
 SomeipSd::Port::Port(SomeipSd& sd) : sd_(sd) {}
 
 SomeipSd::Port::~Port() { static_cast<void>(stop()); }
@@ -137,6 +138,7 @@ void SomeipSd::Port::dispatch_message(const someip::MessagePtr& message, const s
   }
 }
 
+// SomeipSd
 SomeipSd::SomeipSd(const someip::sd::SdConfig& config) : config_(config) {
   someip::transport::UdpTransportConfig udp_cfg;
   udp_cfg.reuse_port = true;

@@ -141,6 +141,7 @@ static void append_proto_dependencies(const google::protobuf::FileDescriptor& fi
   file.CopyTo(output.add_file());
 }
 
+// SchemaRegistry
 SchemaRegistry::SchemaRegistry(const ConversionConfig& config) {
   auto& manager = SchemaPluginManager::get(config.schema_plugin_path);
 
@@ -443,6 +444,7 @@ bool SchemaRegistry::encode_json(const std::string& name, SchemaType type, const
   return true;
 }
 
+// DecodedMessage
 bool DecodedMessage::decode(const SourceSchema* schema, SchemaType type, const std::string& ser, const Bytes& raw) {
   view_ = MessageView{};
 

@@ -33,6 +33,7 @@
 #include "./ui_mainwindow.h"
 #include "./ui_rawdialog.h"
 
+// RawDialog
 RawDialog::RawDialog(QWidget* parent) : QDialog(parent), ui(new Ui::RawDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
 

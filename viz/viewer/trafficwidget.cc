@@ -42,6 +42,7 @@ static QString format_integer_tick(double value) {
   return QString::number(value, 'f', 0);
 }
 
+// TrafficWidget
 TrafficWidget::TrafficWidget(QWidget* parent) : QWidget{parent} {}
 
 TrafficWidget::~TrafficWidget() {}

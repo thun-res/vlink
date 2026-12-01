@@ -38,6 +38,7 @@
 namespace vlink {
 namespace webviz {
 
+// ProxyConfigHelper
 void ProxyConfigHelper::add_arguments(argparse::ArgumentParser& program) {
   program.add_argument("--proxy_interface")
       .help("Proxy bridge interface mode: proxy_api or proxy_server")

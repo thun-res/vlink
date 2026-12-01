@@ -28,6 +28,7 @@
 #include "./mainwindow.h"
 #include "./ui_topologydialog.h"
 
+// TopologyDialog
 TopologyDialog::TopologyDialog(QWidget* parent) : QDialog(parent), ui(new Ui::TopologyDialog) {
   ui->setupUi(this);
 

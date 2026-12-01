@@ -40,6 +40,7 @@
 
 #include "./ui_infodialog.h"
 
+// InfoDialog
 InfoDialog::InfoDialog(QWidget* parent) : QDialog(parent), ui(new Ui::InfoDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint | Qt::WindowStaysOnTopHint);
 

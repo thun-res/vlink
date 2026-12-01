@@ -42,6 +42,7 @@
 
 #include <QSocketNotifier>
 
+// IpcChannel
 IpcChannel::IpcChannel(QObject* parent) : QObject{parent} {
 #ifdef _WIN32
   const HANDLE hstdin = ::GetStdHandle(STD_INPUT_HANDLE);

@@ -683,6 +683,7 @@ void BagWriter::flush_plugin() {
 
 void BagWriter::detach_plugin() { impl_->detach_plugin(true); }
 
+// BagWriter::Impl
 void BagWriter::Impl::detach_plugin(bool flush) {
   std::shared_ptr<BagPluginInterface> plugin;
   BagPluginInterface::BindingPtr old_binding;
@@ -715,6 +716,7 @@ void BagWriter::Impl::detach_plugin(bool flush) {
   }
 }
 
+// BagWriter
 bool BagWriter::post_persistent_task(Callback&& callback) {
   return post_untracked_task(std::move(callback), TaskOverflowPolicy::kReject, TaskDropPolicy::kProtected);
 }

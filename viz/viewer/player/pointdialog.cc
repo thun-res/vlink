@@ -42,6 +42,7 @@
 #include "./playerwindow.h"
 #include "./ui_pointdialog.h"
 
+// PointDialog
 PointDialog::PointDialog(QWidget* parent) : QDialog(parent), ui(new Ui::PointDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint | Qt::WindowStaysOnTopHint);
 

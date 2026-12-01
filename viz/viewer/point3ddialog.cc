@@ -792,6 +792,7 @@ static void collect_flatbuffers_value_fields_recursive(
   stack.erase(object);
 }
 
+// Point3DDialog
 Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent), ui(new Ui::Point3DDialog) {
   window_ = MainWindow::get_instance();
 

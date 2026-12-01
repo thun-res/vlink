@@ -32,6 +32,7 @@
 
 #include "./ui_waitwidget.h"
 
+// WaitWidget
 WaitWidget::WaitWidget(QWidget* parent) : QFrame(parent), ui(new Ui::WaitWidget) {
   setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
 

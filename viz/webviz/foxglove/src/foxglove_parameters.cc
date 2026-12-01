@@ -36,6 +36,7 @@ namespace webviz {
 
 using Json = nlohmann::json;
 
+// FoxgloveParameters
 FoxgloveParameters::FoxgloveParameters(const Config& config) : config_(config) {
   std::unique_lock lock(state_mtx_);
 

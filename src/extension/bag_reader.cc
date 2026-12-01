@@ -630,6 +630,7 @@ ActionType BagReader::convert_action(std::string_view str) {
 
 void BagReader::detach_plugin() { impl_->detach_plugin(true); }
 
+// BagReader::Impl
 void BagReader::Impl::detach_plugin(bool flush) {
   std::shared_ptr<BagPluginInterface> plugin;
   BagPluginInterface::BindingPtr old_binding;

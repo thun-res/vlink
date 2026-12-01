@@ -45,6 +45,7 @@ namespace vlink {
 
 VLINK_DEFINE_GLOBAL_PROPERTY(SomeipTransport)
 
+// SomeipTransport
 bool SomeipTransport::load_global_config_file(const std::string& filepath) {
   return SomeipFactory::load_global_config_file(filepath);
 }

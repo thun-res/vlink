@@ -49,6 +49,7 @@ void require_python_finalizers() {
   }
 }
 
+// PythonCallbackScope
 PythonCallbackScope::PythonCallbackScope(const std::shared_ptr<PythonCallbackActivity>& activity, const void* owner,
                                          const void* kind)
     : activity(activity), owner(owner), kind(kind), previous(current_python_callback_scope) {
@@ -121,6 +122,7 @@ void release_python_loop_owner(nb::handle retained) noexcept {
   }
 }
 
+// PythonCallbackActivity
 PythonCallbackActivity::~PythonCallbackActivity() { release_python_loop_owner(loop_owner.release()); }
 
 void set_python_timer_loop(const std::shared_ptr<PythonCallbackActivity>& activity, nb::object loop) {
