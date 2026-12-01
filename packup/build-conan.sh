@@ -127,6 +127,7 @@ if [ ! -z $QT_DIR ];then
         -DENABLE_SYMLINKS=ON \
         -DENABLE_COMPLETIONS=ON \
         -DENABLE_CPM=ON \
+        -DSKIP_VSOMEIP=ON \
         -DENABLE_IOX_ROUDI=ON \
         -DENABLE_VIEWER=ON \
         -DENABLE_VIEWER_FFMPEG=ON \
@@ -143,6 +144,7 @@ else
         -DENABLE_SYMLINKS=ON \
         -DENABLE_COMPLETIONS=ON \
         -DENABLE_CPM=ON \
+        -DSKIP_VSOMEIP=ON \
         -DENABLE_IOX_ROUDI=ON \
         -DENABLE_VIEWER=ON \
         -DENABLE_VIEWER_FFMPEG=ON \
