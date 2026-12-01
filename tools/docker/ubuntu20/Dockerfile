@@ -45,6 +45,7 @@ RUN apt-get install -yq --no-install-recommends \
     git \
     git-lfs \
     rpm \
+    software-properties-common \
     zsh \
     zsh-syntax-highlighting \
     zsh-autosuggestions \
