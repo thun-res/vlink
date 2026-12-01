@@ -1305,6 +1305,57 @@ TEST_SUITE("someip-field") {
     CHECK_EQ(*val_b, 42);
   }
 
+  TEST_CASE("getter joining during a field update replays the current value") {
+    const std::string url = "someip://0x3016/1?groups=1&event=16&field=1#tcp";
+    std::atomic<int> replayed{-1};
+    Setter<int> setter(url);
+    Getter<int> second(url, InitType::kWithoutInit);
+    Getter<int> first(url);
+    REQUIRE(first.listen([&second, &replayed](const int& value) {
+      if (value == 2 && second.init()) {
+        replayed.store(second.get().value_or(0));
+      }
+    }));
+
+    setter.set(1);
+    REQUIRE(first.wait_for_value(2s));
+    setter.set(2);
+    REQUIRE(common_test::wait_until([&replayed] { return replayed.load() >= 0; }, 2s));
+    CHECK_EQ(replayed.load(), 2);
+  }
+
+  TEST_CASE("tcp field updates keep their order when a getter joins") {
+    const std::string url = "someip://0x3015/1?groups=1&event=16&field=1#tcp";
+    std::atomic<int> last{-1};
+    std::atomic<bool> regressed{false};
+    Setter<int> setter(url);
+    Getter<int> getter(url, InitType::kWithoutInit);
+    REQUIRE(getter.listen([&last, &regressed](const int& value) {
+      if (last.exchange(value) > value) {
+        regressed.store(true);
+      }
+    }));
+
+    setter.set(0);
+    auto writer = std::async(std::launch::async, [&setter, &last]() {
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
+      int value = 0;
+
+      do {
+        setter.set(++value);
+        std::this_thread::yield();
+      } while (last.load() < 0 && std::chrono::steady_clock::now() < deadline);
+
+      setter.set(++value);
+      return value;
+    });
+
+    REQUIRE(getter.init());
+    const auto final_value = writer.get();
+    REQUIRE(common_test::wait_until([&getter, final_value] { return getter.get() == final_value; }, 2s));
+    CHECK_FALSE(regressed.load());
+  }
+
   TEST_CASE("recreated getter in shared eventgroup receives updated field value") {
     MESSAGE("[someip-field] recreated getter in shared eventgroup receives updated field value");
 

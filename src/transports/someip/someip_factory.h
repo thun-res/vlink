@@ -151,7 +151,13 @@ class SomeipServer final : public AbstractObject<SomeipID>,
     size_t field_references{0};
     someip::platform::ByteBuffer cached_payload;
     bool has_cached_payload{false};
+    std::shared_ptr<std::mutex> field_send_mtx;
     size_t references{0};
+  };
+
+  struct PendingSubscription final {
+    std::chrono::steady_clock::time_point expiry;
+    bool initial;
   };
 
   bool create_transport(uint16_t port);
@@ -160,6 +166,11 @@ class SomeipServer final : public AbstractObject<SomeipID>,
 
   std::optional<someip::Message> process_request(NodeImpl* impl, const someip::Message& received,
                                                  const NodeImpl::ReqRespCallback& callback) const;
+
+  template <typename F>
+  bool send_field(std::mutex& field_mtx, F&& send);
+
+  bool publish_event(uint16_t event, const Bytes& msg_data, const std::mutex* field_mtx);
 
   bool send_message(someip::Message& message, const someip::transport::Endpoint& endpoint);
 
@@ -194,6 +205,7 @@ class SomeipServer final : public AbstractObject<SomeipID>,
   std::unordered_map<uint16_t, std::unordered_map<someip::transport::Endpoint, std::chrono::steady_clock::time_point,
                                                   someip::transport::Endpoint::Hash>>
       subscribers_;
+  std::map<std::pair<someip::transport::Endpoint, uint16_t>, PendingSubscription> pending_tcp_groups_;
   mutable std::mutex mtx_;
 };
 
@@ -260,7 +272,6 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   std::atomic_bool has_started_{false};
   std::atomic_bool connected_{false};
   std::atomic_bool monitor_running_{false};
-  std::atomic_bool has_field_cache_{false};
   std::shared_ptr<std::atomic_bool> alive_{std::make_shared<std::atomic_bool>(true)};
   std::atomic<uint16_t> next_session_id_{1};
   std::atomic<uint64_t> receive_thread_id_{0};

@@ -67,13 +67,17 @@ static constexpr size_t kMaxUdpPayload = 65507;
 struct SomeipCallbackScope final {
   const void* target{nullptr};
   const SomeipCallbackScope* prev{nullptr};
+  bool* subscriber_change{nullptr};
 
   static const SomeipCallbackScope*& head() noexcept {
     static thread_local const SomeipCallbackScope* top = nullptr;
     return top;
   }
 
-  explicit SomeipCallbackScope(const void* obj) noexcept : target(obj), prev(head()) { head() = this; }
+  explicit SomeipCallbackScope(const void* obj, bool* changed = nullptr) noexcept
+      : target(obj), prev(head()), subscriber_change(changed) {
+    head() = this;
+  }
 
   ~SomeipCallbackScope() { head() = prev; }
 
@@ -917,7 +921,7 @@ void SomeipServer::on_sd_subscription(uint16_t group, const someip::transport::E
 
 void SomeipServer::on_sd_subscription_ttl(uint16_t group, const someip::transport::Endpoint& subscriber,
                                           uint32_t ttl_seconds) {
-  if (!settings_.sd_enabled || settings_.use_tcp || ttl_seconds == 0) {
+  if (!settings_.sd_enabled || ttl_seconds == 0) {
     return;
   }
 
@@ -926,12 +930,24 @@ void SomeipServer::on_sd_subscription_ttl(uint16_t group, const someip::transpor
     return;
   }
 
-  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(),
-                                                    someip::transport::TransportProtocol::UDP);
+  const auto proto =
+      settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
+  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(), proto);
   const auto expiry = ttl_seconds == 0xFFFFFFU ? std::chrono::steady_clock::time_point::max()
                                                : (std::chrono::steady_clock::now() + std::chrono::seconds(ttl_seconds));
 
   std::lock_guard lock(mtx_);
+
+  if (settings_.use_tcp) {
+    const auto pending = pending_tcp_groups_.find({target_endpoint, group});
+
+    if VUNLIKELY (pending != pending_tcp_groups_.end()) {
+      pending->second.expiry = expiry;
+    }
+
+    return;
+  }
+
   const auto group_iter = subscribers_.find(group);
 
   if VUNLIKELY (group_iter == subscribers_.end()) {
@@ -968,8 +984,8 @@ void SomeipServer::offer_event(uint16_t event, const SomeipTransport::Groups& gr
     ++info.group_ref_counts[group];
   }
 
-  if (field) {
-    ++info.field_references;
+  if (field && ++info.field_references == 1) {
+    info.field_send_mtx = std::make_shared<std::mutex>();
   }
 
   ++info.references;
@@ -999,6 +1015,7 @@ void SomeipServer::stop_offer_event(uint16_t event, const SomeipTransport::Group
     if (info.field_references == 0) {
       info.cached_payload.clear();
       info.has_cached_payload = false;
+      info.field_send_mtx.reset();
     }
   }
 
@@ -1009,7 +1026,47 @@ void SomeipServer::stop_offer_event(uint16_t event, const SomeipTransport::Group
   }
 }
 
+template <typename F>
+bool SomeipServer::send_field(std::mutex& field_mtx, F&& send) {
+  bool changed = false;
+  bool success;
+
+  {
+    std::lock_guard lock(field_mtx);
+    SomeipCallbackScope scope(this, &changed);
+    success = send();
+  }
+
+  if (changed) {
+    notify_subscriber_change();
+  }
+
+  return success;
+}
+
 bool SomeipServer::publish(uint16_t event, const Bytes& msg_data, bool field) {
+  if (!field) {
+    return publish_event(event, msg_data, nullptr);
+  }
+
+  std::shared_ptr<std::mutex> field_mtx;
+
+  {
+    std::lock_guard lock(mtx_);
+    const auto iter = events_.find(event);
+
+    if VUNLIKELY (iter == events_.end() || !iter->second.field_send_mtx) {
+      return false;
+    }
+
+    field_mtx = iter->second.field_send_mtx;
+  }
+
+  return send_field(*field_mtx,
+                    [this, event, &msg_data, &field_mtx]() { return publish_event(event, msg_data, field_mtx.get()); });
+}
+
+bool SomeipServer::publish_event(uint16_t event, const Bytes& msg_data, const std::mutex* field_mtx) {
   if VUNLIKELY (msg_data.size() > settings_.max_payload_size) {
     VLOG_E("SomeipServer: Payload exceeds the configured OpenSOMEIP transport limit.");
     return false;
@@ -1029,11 +1086,11 @@ bool SomeipServer::publish(uint16_t event, const Bytes& msg_data, bool field) {
     std::lock_guard lock(mtx_);
     auto event_iter = events_.find(event);
 
-    if VUNLIKELY (event_iter == events_.end()) {
+    if VUNLIKELY (event_iter == events_.end() || (field_mtx && event_iter->second.field_send_mtx.get() != field_mtx)) {
       return false;
     }
 
-    if (field) {
+    if (field_mtx) {
       if (msg_data.empty()) {
         event_iter->second.cached_payload.clear();
       } else {
@@ -1214,8 +1271,8 @@ void SomeipServer::handle_control(const someip::Message& message, const someip::
 
 void SomeipServer::update_subscriber(const someip::transport::Endpoint& endpoint, const SomeipTransport::Groups& groups,
                                      bool subscribed, bool send_initial_data, bool force_initial_data) {
-  std::vector<std::pair<uint16_t, someip::platform::ByteBuffer>> cached_fields;
-  SomeipTransport::Groups new_groups;
+  std::vector<std::pair<uint16_t, std::shared_ptr<std::mutex>>> cached_fields;
+  SomeipTransport::Groups initial_groups;
   const bool track_ttl = subscribed && settings_.sd_enabled && !settings_.use_tcp && settings_.sd.ttl.count() > 0;
   const auto now = track_ttl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   const auto expiry = track_ttl ? (now + settings_.sd.ttl) : std::chrono::steady_clock::time_point::max();
@@ -1224,22 +1281,58 @@ void SomeipServer::update_subscriber(const someip::transport::Endpoint& endpoint
   {
     std::lock_guard lock(mtx_);
 
-    for (const auto group : groups) {
-      if (subscribed) {
-        auto& endpoints = subscribers_[group];
-        const auto [iter, inserted] = endpoints.emplace(endpoint, expiry);
+    const auto subscribe = [this, &endpoint, expiry, track_ttl, now, &changed, &initial_groups](
+                               uint16_t group, bool initial, bool force) {
+      auto& endpoints = subscribers_[group];
+      const auto [iter, inserted] = endpoints.emplace(endpoint, expiry);
+      const bool added = inserted || (track_ttl && iter->second <= now);
+      iter->second = expiry;
+      changed = changed || added;
 
-        if (inserted) {
-          new_groups.emplace(group);
-          changed = true;
-        } else {
-          if (track_ttl && iter->second <= now) {
-            new_groups.emplace(group);
-            changed = true;
+      if (initial && (added || force)) {
+        initial_groups.emplace(group);
+      }
+    };
+
+    if (settings_.use_tcp && settings_.sd_enabled) {
+      if (subscribed) {
+        const auto tcp_now = std::chrono::steady_clock::now();
+        const bool connected =
+            static_cast<someip::transport::TcpTransport*>(transport_.get())->is_peer_connected(endpoint);
+
+        for (auto iter = pending_tcp_groups_.begin(); iter != pending_tcp_groups_.end();) {
+          if (iter->second.expiry <= tcp_now) {
+            iter = pending_tcp_groups_.erase(iter);
+          } else if (connected && iter->first.first == endpoint) {
+            subscribe(iter->first.second, iter->second.initial, false);
+            iter = pending_tcp_groups_.erase(iter);
+          } else {
+            ++iter;
+          }
+        }
+
+        if VUNLIKELY (!connected) {
+          for (auto group : groups) {
+            const PendingSubscription pending{tcp_now + settings_.sd.ttl, send_initial_data};
+            const auto iter = pending_tcp_groups_.try_emplace({endpoint, group}, pending).first;
+
+            if (force_initial_data) {
+              iter->second.initial = true;
+            }
           }
 
-          iter->second = expiry;
+          return;
         }
+      } else {
+        for (auto group : groups) {
+          pending_tcp_groups_.erase({endpoint, group});
+        }
+      }
+    }
+
+    for (auto group : groups) {
+      if (subscribed) {
+        subscribe(group, send_initial_data, force_initial_data);
       } else {
         const auto iter = subscribers_.find(group);
 
@@ -1253,33 +1346,64 @@ void SomeipServer::update_subscriber(const someip::transport::Endpoint& endpoint
       }
     }
 
-    const auto& initial_groups = force_initial_data ? groups : new_groups;
-
-    if (subscribed && send_initial_data && !initial_groups.empty()) {
+    if (!initial_groups.empty()) {
       for (const auto& [event, info] : events_) {
         const bool shares_group =
             std::any_of(info.group_ref_counts.begin(), info.group_ref_counts.end(),
                         [&initial_groups](const auto& entry) { return initial_groups.count(entry.first) != 0; });
 
-        if (info.field_references != 0 && info.has_cached_payload && shares_group) {
-          cached_fields.emplace_back(event, info.cached_payload);
+        if (info.has_cached_payload && shares_group) {
+          cached_fields.emplace_back(event, info.field_send_mtx);
         }
       }
     }
   }
 
-  for (auto& [event, payload] : cached_fields) {
-    uint16_t session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+  for (const auto& cached : cached_fields) {
+    send_field(*cached.second, [this, &cached, &endpoint]() {
+      const auto& [event, field_mtx] = cached;
+      someip::platform::ByteBuffer payload;
 
-    if VUNLIKELY (session == 0) {
-      session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
-    }
+      {
+        std::lock_guard lock(mtx_);
+        const auto iter = events_.find(event);
 
-    someip::Message notification({service_id_, event}, {0, session}, someip::MessageType::NOTIFICATION,
-                                 someip::ReturnCode::E_OK);
-    notification.set_interface_version(settings_.interface_version);
-    notification.set_payload(std::move(payload));
-    static_cast<void>(send_message(notification, endpoint));
+        if VUNLIKELY (iter == events_.end() || iter->second.field_send_mtx != field_mtx) {
+          return true;
+        }
+
+        const auto delivery_time = std::chrono::steady_clock::now();
+        const auto active = std::any_of(iter->second.group_ref_counts.begin(), iter->second.group_ref_counts.end(),
+                                        [this, &endpoint, delivery_time](const auto& entry) {
+                                          const auto group = subscribers_.find(entry.first);
+
+                                          if (group == subscribers_.end()) {
+                                            return false;
+                                          }
+
+                                          const auto peer = group->second.find(endpoint);
+                                          return peer != group->second.end() && peer->second > delivery_time;
+                                        });
+
+        if (!active) {
+          return true;
+        }
+
+        payload = iter->second.cached_payload;
+      }
+
+      uint16_t session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+
+      if VUNLIKELY (session == 0) {
+        session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+      }
+
+      someip::Message notification({service_id_, event}, {0, session}, someip::MessageType::NOTIFICATION,
+                                   someip::ReturnCode::E_OK);
+      notification.set_interface_version(settings_.interface_version);
+      notification.set_payload(std::move(payload));
+      return send_message(notification, endpoint);
+    });
   }
 
   if (changed) {
@@ -1288,6 +1412,15 @@ void SomeipServer::update_subscriber(const someip::transport::Endpoint& endpoint
 }
 
 void SomeipServer::notify_subscriber_change() {
+  for (const auto* scope = SomeipCallbackScope::head(); scope != nullptr; scope = scope->prev) {
+    if (scope->target == this && scope->subscriber_change) {
+      *scope->subscriber_change = true;
+      return;
+    }
+  }
+
+  auto keep_alive = shared_from_this();
+
   traverse_sub_connect_callback([this](NodeImpl* impl, const auto& callback) {
     const auto* conf = impl->get_target_transport<SomeipTransport>();
     callback(has_subscribers(conf->groups));
@@ -1416,7 +1549,8 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
           bool handled = false;
           std::optional<someip::Message> loop_response;
 
-          self->invoke_req_resp_callback(owner, [&](NodeImpl* target, const auto& target_callback) {
+          self->invoke_req_resp_callback(owner, [&self, &message, message_loop, &handled, &loop_response](
+                                                    NodeImpl* target, const auto& target_callback) {
             if VLIKELY (target->get_message_loop() == message_loop && !target->has_suspend) {
               handled = true;
               loop_response = self->process_request(target, *message, target_callback);
@@ -1477,12 +1611,16 @@ void SomeipServer::on_connection_lost(const someip::transport::Endpoint& endpoin
   }
 }
 
-void SomeipServer::on_connection_established(const someip::transport::Endpoint&) {
+void SomeipServer::on_connection_established(const someip::transport::Endpoint& endpoint) {
   SomeipCallbackScope callback_scope(this);
   auto keep_alive = weak_from_this().lock();
 
   if VUNLIKELY (!keep_alive) {
     return;
+  }
+
+  if (settings_.use_tcp && settings_.sd_enabled) {
+    update_subscriber(endpoint, {}, true);
   }
 }
 
@@ -1792,6 +1930,7 @@ void SomeipClient::unsubscribe(const SomeipTransport::Groups& groups) {
   SomeipTransport::Groups removed_groups;
 
   {
+    std::lock_guard dispatch_lock(object_mutex());
     std::lock_guard lock(mtx_);
 
     for (const auto group : groups) {
@@ -1805,7 +1944,6 @@ void SomeipClient::unsubscribe(const SomeipTransport::Groups& groups) {
 
     if (group_ref_counts_.empty()) {
       field_cache_.clear();
-      has_field_cache_.store(false, std::memory_order_release);
     }
   }
 
@@ -1867,19 +2005,16 @@ bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data,
 }
 
 void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
-  Bytes cached;
-  SomeipTransport::Groups existing_groups;
-  bool cache_hit = false;
+  std::unique_lock dispatch_lock(object_mutex());
+  const auto iter = field_cache_.find(event);
 
-  {
-    std::lock_guard lock(mtx_);
-    const auto iter = field_cache_.find(event);
+  if (iter == field_cache_.end()) {
+    dispatch_lock.unlock();
+    SomeipTransport::Groups existing_groups;
 
-    if (iter != field_cache_.end()) {
-      cached = Bytes::deep_copy(iter->second.data(), iter->second.size());
-      cache_hit = true;
-    } else if (has_started_.load(std::memory_order_acquire) && connected_.load(std::memory_order_acquire)) {
+    if (has_started_.load(std::memory_order_acquire) && connected_.load(std::memory_order_acquire)) {
       const auto* conf = owner->get_target_transport<SomeipTransport>();
+      std::lock_guard lock(mtx_);
 
       for (const auto group : conf->groups) {
         const auto group_iter = group_ref_counts_.find(group);
@@ -1889,9 +2024,7 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
         }
       }
     }
-  }
 
-  if (!cache_hit) {
     if (!existing_groups.empty()) {
       if (settings_.sd_enabled) {
         static_cast<void>(send_sd_eventgroup(existing_groups, true, true));
@@ -1903,11 +2036,12 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
     return;
   }
 
+  Bytes cached = Bytes::deep_copy(iter->second.data(), iter->second.size());
   bool should_invoke = false;
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  invoke_callback(owner, [&]() {
+  invoke_callback(owner, [owner, &message_loop, &loop_gate, &should_invoke]() {
     if VUNLIKELY (owner->has_suspend) {
       return;
     }
@@ -1927,22 +2061,22 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
   }
 
   if (message_loop) {
+    dispatch_lock.unlock();
     static_cast<void>(NodeImpl::post_to_loop_gate(
-        loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, data = std::move(cached)]() mutable {
+        loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, event, data = std::move(cached)]() {
           auto self = weak.lock();
 
           if VUNLIKELY (!self) {
             return;
           }
 
-          bool active = false;
-
-          self->invoke_callback(owner,
-                                [&]() { active = owner->get_message_loop() == message_loop && !owner->has_suspend; });
-
-          if VLIKELY (active) {
-            self->invoke_msg_callback(owner, data);
-          }
+          self->invoke_callback(owner, [&self, owner, message_loop, event, &data]() {
+            const auto current = self->field_cache_.find(event);
+            if (owner->get_message_loop() == message_loop && !owner->has_suspend &&
+                current != self->field_cache_.end() && current->second == data) {
+              self->invoke_msg_callback(owner, data);
+            }
+          });
         }));
   }
 }
@@ -2340,20 +2474,28 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
   if (received->get_message_type() == someip::MessageType::NOTIFICATION) {
     const auto& payload = received->get_payload();
     const Bytes data = Bytes::shallow_copy(payload.data(), payload.size());
-    bool has_field_listener = false;
     LoopRoute first_route;
     std::vector<LoopRoute> other_routes;
 
+    std::unique_lock dispatch_lock(object_mutex());
+    const auto iter = field_cache_.find(received->get_method_id());
+    bool cached = iter != field_cache_.end();
+
+    if (cached) {
+      iter->second.deep_copy(data);
+    }
+
     traverse_msg_callback(
-        [received, &data, &has_field_listener, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
+        [this, received, &data, &cached, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
           const auto* conf = impl->get_target_transport<SomeipTransport>();
 
           if (conf->event != received->get_method_id() || impl->has_suspend) {
             return;
           }
 
-          if (conf->field) {
-            has_field_listener = true;
+          if (conf->field && !cached) {
+            field_cache_[conf->event].deep_copy(data);
+            cached = true;
           }
 
           auto* loop = impl->get_message_loop();
@@ -2368,22 +2510,9 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
           }
         });
 
-    if (has_field_listener || has_field_cache_.load(std::memory_order_acquire)) {
-      std::lock_guard lock(mtx_);
+    dispatch_lock.unlock();
 
-      if (has_field_listener) {
-        field_cache_[received->get_method_id()].deep_copy(data);
-        has_field_cache_.store(true, std::memory_order_release);
-      } else {
-        const auto iter = field_cache_.find(received->get_method_id());
-
-        if (iter != field_cache_.end()) {
-          iter->second.deep_copy(data);
-        }
-      }
-    }
-
-    auto post = [&](const LoopRoute& target) {
+    auto post = [this, &message](const LoopRoute& target) {
       post_to_subscriber_loop(target, [weak = weak_from_this(), message, loop = target.loop]() {
         auto self = weak.lock();
 
@@ -2394,7 +2523,7 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
         const auto& msg_payload = message->get_payload();
         const Bytes loop_data = Bytes::shallow_copy(msg_payload.data(), msg_payload.size());
 
-        self->traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
+        self->traverse_msg_callback([loop, &message, &loop_data](NodeImpl* impl, const auto& callback) {
           const auto* conf = impl->get_target_transport<SomeipTransport>();
 
           if (impl->get_message_loop() == loop && !impl->has_suspend && conf->event == message->get_method_id()) {
@@ -2465,7 +2594,7 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  invoke_callback(response.owner, [&]() {
+  invoke_callback(response.owner, [&response, &message_loop, &loop_gate]() {
     message_loop = response.owner->get_message_loop();
 
     if (message_loop) {
@@ -2485,7 +2614,8 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
           }
 
           bool attached = false;
-          self->invoke_callback(owner, [&]() { attached = owner->get_message_loop() == message_loop; });
+          self->invoke_callback(
+              owner, [owner, message_loop, &attached]() { attached = owner->get_message_loop() == message_loop; });
 
           if VLIKELY (attached) {
             const auto& msg_payload = message->get_payload();
