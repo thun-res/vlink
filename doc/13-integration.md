@@ -1184,6 +1184,7 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
 | `VLINK_SOMEIP_BIND` | `someip` / `osomeip` / `vsomeip` | 运行时覆盖 `someip://`、`osomeip://`、`vsomeip://` 的底层后端 |
+| `VLINK_SOMEIP_REMAP` | 文件路径 | 两个后端共用的 topic 映射 JSON，如 `{"hal/imu":"0x1234/1?groups=1&event=16"}`。各后端首次解析无查询参数的 URL 时读取，按完整 topic 匹配 |
 | `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json`） |
 | `VLINK_SOMEIP_TRANSPORT` | `udp` / `tcp` | OpenSOMEIP L4 传输协议 |
 | `VLINK_SOMEIP_LOCAL_IP` | IPv4 地址 | OpenSOMEIP 本地绑定地址 |
@@ -1200,8 +1201,8 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 
 生效边界与节点属性（`set_property` / `SomeipTransport::set_global_property`）：
 
-- 优先级：`默认值 < JSON（VLINK_SOMEIP_CFG） < 环境变量（VLINK_SOMEIP_*） < 全局属性 < 节点属性`；属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
-- 通过 `VLINK_SOMEIP_BIND=vsomeip` 切换至 `vsomeip` 后端时，上述 `VLINK_SOMEIP_*` 环境变量与 `someip.*` 属性不生效，配置需由 `VLINK_VSOMEIP_CFG` 或 `VSOMEIP_CONFIGURATION` 提供。
+- 优先级：`默认值 < JSON（VLINK_SOMEIP_CFG） < 环境变量（VLINK_SOMEIP_*） < 全局属性 < URL 片段（#tcp / #udp） < 节点属性`；属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
+- `vsomeip` 同样支持 `VLINK_SOMEIP_REMAP`，URL 片段优先于映射值的片段。远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
 - `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]` 或节点 `set_property()`。
 - 节点属性完整键集合：`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`。
 

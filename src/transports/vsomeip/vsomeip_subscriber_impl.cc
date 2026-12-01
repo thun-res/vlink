@@ -38,16 +38,16 @@ void VSomeipSubscriberImpl::init() {
   object_->add_impl(this);
 
   if (init_impl_type != kGetter) {
-    start_subscription();
+    has_acquired_event_ = object_->acquire_event(transport_);
+
+    if (has_acquired_event_) {
+      start_subscription();
+    }
   }
 }
 
 void VSomeipSubscriberImpl::deinit() {
   object_->remove_impl(this);
-
-  if (init_impl_type == kGetter && !is_listened) {
-    return;
-  }
 
   if (has_acquired_event_) {
     has_acquired_event_ = false;
@@ -74,9 +74,11 @@ const Transport* VSomeipSubscriberImpl::get_transport() const { return &transpor
 const AbstractNode* VSomeipSubscriberImpl::get_abstract_node() const { return object_.get(); }
 
 bool VSomeipSubscriberImpl::listen(MsgCallback&& callback) {
-  auto app = object_->app();
+  if (init_impl_type == kGetter && !has_acquired_event_) {
+    has_acquired_event_ = object_->acquire_event(transport_);
+  }
 
-  if VUNLIKELY (!app || !object_->is_initialized()) {
+  if VUNLIKELY (!has_acquired_event_) {
     return false;
   }
 
@@ -91,16 +93,6 @@ bool VSomeipSubscriberImpl::listen(MsgCallback&& callback) {
 
 void VSomeipSubscriberImpl::start_subscription() {
   auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
-    return;
-  }
-
-  if (!has_acquired_event_) {
-    object_->acquire_event(transport_.event, transport_.groups,
-                           transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT);
-    has_acquired_event_ = true;
-  }
 
   object_->invoke_callback(this, [this, &app]() {
     has_subscribed_ = false;

@@ -38,18 +38,14 @@ void VSomeipPublisherImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
 
   object_->add_impl(this);
-  object_->register_sub_connect_callback(this, [this](bool) { PublisherImpl::update_subscribers(); });
 
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
+  if VUNLIKELY (!object_->acquire_event(transport_, true)) {
     return;
   }
 
-  object_->acquire_event(transport_.event, transport_.groups,
-                         transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT, true);
-  has_offered_ = true;
+  has_offered_.store(true, std::memory_order_release);
 
+  object_->register_sub_connect_callback(this, [this](bool) { PublisherImpl::update_subscribers(); });
   object_->start();
 
   PublisherImpl::update_subscribers();
@@ -58,8 +54,7 @@ void VSomeipPublisherImpl::init() {
 void VSomeipPublisherImpl::deinit() {
   object_->remove_impl(this);
 
-  if (has_offered_) {
-    has_offered_ = false;
+  if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
     object_->release_event(transport_.event, transport_.groups, true);
   }
 }
@@ -69,6 +64,10 @@ const Transport* VSomeipPublisherImpl::get_transport() const { return &transport
 const AbstractNode* VSomeipPublisherImpl::get_abstract_node() const { return object_.get(); }
 
 bool VSomeipPublisherImpl::has_subscribers() const {
+  if VUNLIKELY (!has_offered_.load(std::memory_order_acquire)) {
+    return false;
+  }
+
   std::lock_guard lock(object_->get_client_mtx());
 
   const auto& clients = object_->get_clients();
@@ -90,9 +89,7 @@ bool VSomeipPublisherImpl::write(const Bytes& msg_data) {
     return false;
   }
 
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
+  if VUNLIKELY (!has_offered_.load(std::memory_order_acquire)) {
     return false;
   }
 
@@ -100,7 +97,7 @@ bool VSomeipPublisherImpl::write(const Bytes& msg_data) {
                      ? someip::runtime::get()->create_payload()
                      : someip::runtime::get()->create_payload(msg_data.data(), static_cast<uint32_t>(msg_data.size()));
 
-  app->notify(transport_.service, transport_.instance, transport_.event, payload);
+  object_->app()->notify(transport_.service, transport_.instance, transport_.event, payload);
 
   return true;
 }

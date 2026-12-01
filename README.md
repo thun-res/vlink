@@ -24,7 +24,7 @@ VLink 的全部设计围绕一个中心抽象：一次通信由“通信模型 +
 <scheme>://<topic_name>[?参数]
 ```
 
-`scheme` 决定后端。地址模型兼容的 topic 后端通常只需更换 scheme，通信原语和业务处理逻辑不变；SOME/IP、MQTT、FDBUS 等专用后端还须提供其合法地址和查询参数：
+`scheme` 决定后端。地址模型兼容的 topic 后端通常只需更换 scheme，通信原语和业务处理逻辑不变；专用后端须使用其支持的地址格式：
 
 ```cpp
 vlink::Publisher<Imu> pub("intra://sensor/imu");  // 进程内

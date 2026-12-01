@@ -24,6 +24,7 @@
 #include "./vsomeip_factory.h"
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -68,6 +69,14 @@ bool VSomeipFactory::load_global_config_file(const std::string& filepath) {
   return Utils::set_env("VSOMEIP_CONFIGURATION", filepath, true);
 }
 
+static someip::reliability_type_e get_reliability(const VSomeipTransport& transport) {
+  if (transport.type.empty()) {
+    return someip::reliability_type_e::RT_UNKNOWN;
+  }
+
+  return transport.type == "tcp" ? someip::reliability_type_e::RT_RELIABLE : someip::reliability_type_e::RT_UNRELIABLE;
+}
+
 // VSomeipServer
 VSomeipServer::VSomeipServer(const VSomeipID& id) {
   std::tie(std::ignore, service_id_, instance_id_) = id;
@@ -97,7 +106,8 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
         traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
           const auto* transport_ptr = impl->get_target_transport<VSomeipTransport>();
 
-          if VUNLIKELY (transport_ptr->method != request->get_method() || impl->has_suspend) {
+          if VUNLIKELY (transport_ptr->method != request->get_method() || impl->has_suspend ||
+                        (!transport_ptr->type.empty() && (transport_ptr->type == "tcp") != request->is_reliable())) {
             ignore_called();
             return;
           }
@@ -229,21 +239,27 @@ std::unordered_map<someip::eventgroup_t, std::unordered_set<someip::client_t>>& 
 
 std::mutex& VSomeipServer::get_client_mtx() { return client_mtx_; }
 
-void VSomeipServer::acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                                  someip::event_type_e event_type, bool register_sub_handler) {
+bool VSomeipServer::acquire_event(const VSomeipTransport& transport, bool register_sub_handler) {
   auto current_app = app_;
 
   if VUNLIKELY (!current_app || !is_initialized()) {
-    return;
+    return false;
   }
 
   std::lock_guard event_lock(event_mtx_);
 
+  const auto event = transport.event;
+  const auto& groups = transport.groups;
   auto& entry = event_entries_[event];
   const bool first_event = entry.ref_count == 0U;
+  const auto reliability = get_reliability(transport);
 
   if (first_event) {
-    entry.event_type = event_type;
+    entry.event_type = transport.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT;
+    entry.reliability = reliability;
+  } else if VUNLIKELY (entry.reliability != reliability) {
+    VLOG_E(transport, "Conflicting protocols for the same SOME/IP event.");
+    return false;
   }
 
   ++entry.ref_count;
@@ -256,7 +272,8 @@ void VSomeipServer::acquire_event(someip::event_t event, const std::set<someip::
   }
 
   if (first_event) {
-    current_app->offer_event(service_id_, instance_id_, event, groups, entry.event_type);
+    current_app->offer_event(service_id_, instance_id_, event, groups, entry.event_type,
+                             std::chrono::milliseconds::zero(), false, true, nullptr, entry.reliability);
   } else if VUNLIKELY (groups_expanded) {
     std::set<someip::eventgroup_t> active_groups;
 
@@ -267,11 +284,12 @@ void VSomeipServer::acquire_event(someip::event_t event, const std::set<someip::
     }
 
     current_app->stop_offer_event(service_id_, instance_id_, event);
-    current_app->offer_event(service_id_, instance_id_, event, active_groups, entry.event_type);
+    current_app->offer_event(service_id_, instance_id_, event, active_groups, entry.event_type,
+                             std::chrono::milliseconds::zero(), false, true, nullptr, entry.reliability);
   }
 
   if (!register_sub_handler) {
-    return;
+    return true;
   }
 
   for (auto g : groups) {
@@ -304,6 +322,8 @@ void VSomeipServer::acquire_event(someip::event_t event, const std::set<someip::
           return is_reg;
         });
   }
+
+  return true;
 }
 
 void VSomeipServer::release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
@@ -575,7 +595,7 @@ bool VSomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& 
     return false;
   }
 
-  auto request = runtime_->create_request();
+  auto request = runtime_->create_request(owner->get_target_transport<VSomeipTransport>()->type == "tcp");
 
   request->set_service(service_id_);
   request->set_instance(instance_id_);
@@ -626,21 +646,27 @@ void VSomeipClient::cancel_calls(NodeImpl* owner) {
 
 bool VSomeipClient::is_connected() const { return connected_.load(std::memory_order_acquire); }
 
-void VSomeipClient::acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                                  someip::event_type_e event_type) {
+bool VSomeipClient::acquire_event(const VSomeipTransport& transport) {
   auto current_app = app_;
 
   if VUNLIKELY (!current_app || !is_initialized()) {
-    return;
+    return false;
   }
 
   std::lock_guard event_lock(event_mtx_);
 
+  const auto event = transport.event;
+  const auto& groups = transport.groups;
   auto& entry = event_entries_[event];
   const bool first_event = entry.ref_count == 0U;
+  const auto reliability = get_reliability(transport);
 
   if (first_event) {
-    entry.event_type = event_type;
+    entry.event_type = transport.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT;
+    entry.reliability = reliability;
+  } else if VUNLIKELY (entry.reliability != reliability) {
+    VLOG_E(transport, "Conflicting protocols for the same SOME/IP event.");
+    return false;
   }
 
   ++entry.ref_count;
@@ -655,7 +681,7 @@ void VSomeipClient::acquire_event(someip::event_t event, const std::set<someip::
   }
 
   if (first_event) {
-    current_app->request_event(service_id_, instance_id_, event, groups, entry.event_type);
+    current_app->request_event(service_id_, instance_id_, event, groups, entry.event_type, entry.reliability);
   } else if VUNLIKELY (groups_expanded) {
     std::set<someip::eventgroup_t> active_groups;
 
@@ -666,8 +692,10 @@ void VSomeipClient::acquire_event(someip::event_t event, const std::set<someip::
     }
 
     current_app->release_event(service_id_, instance_id_, event);
-    current_app->request_event(service_id_, instance_id_, event, active_groups, entry.event_type);
+    current_app->request_event(service_id_, instance_id_, event, active_groups, entry.event_type, entry.reliability);
   }
+
+  return true;
 }
 
 void VSomeipClient::release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups) {

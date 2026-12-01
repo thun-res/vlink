@@ -186,6 +186,15 @@ TEST_SUITE("vsomeip-pubsub") {
     REQUIRE(first_publisher.wait_for_subscribers(3s));
     REQUIRE(second_publisher.wait_for_subscribers(3s));
 
+    {
+      const std::string url = "vsomeip://0x1405/1?groups=2&event=0x8002#tcp";
+      Publisher<int> conflicting_publisher(url);
+      Subscriber<int> conflicting_subscriber(url);
+      CHECK_FALSE(conflicting_publisher.has_subscribers());
+      CHECK_FALSE(conflicting_publisher.publish(17, true));
+      CHECK_FALSE(conflicting_subscriber.listen([](const int&) {}));
+    }
+
     REQUIRE(first.deinit());
     REQUIRE(common_test::wait_until([&] { return !first_publisher.has_subscribers(); }, 3s));
     REQUIRE(second_publisher.has_subscribers());

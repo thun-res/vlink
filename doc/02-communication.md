@@ -526,7 +526,7 @@ int main() {
 }
 ```
 
-迁移到地址模型兼容的 `shm://`、`intra://`、`zenoh://` 等后端时可保留同一方法地址；迁移到 SOME/IP 时须使用数值 service/instance，并为方法提供 `method` 参数。Client/Server 调用逻辑不变，完整可运行示例见 [快速开始](01-started.md)（`hello_rpc`、`helloworld`）。
+迁移到地址模型兼容的 `shm://`、`intra://`、`zenoh://` 等后端时可保留同一方法地址；SOME/IP 可使用配置了映射的方法名，或带 `method` 参数的数值 service/instance 地址。Client/Server 调用逻辑不变，完整可运行示例见 [快速开始](01-started.md)（`hello_rpc`、`helloworld`）。
 
 ### 2.4.3 🧮 核心 API
 

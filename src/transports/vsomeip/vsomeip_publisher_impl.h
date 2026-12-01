@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <set>
 #include <utility>
@@ -55,7 +56,7 @@ class VSomeipPublisherImpl final : public PublisherImpl {
 
   VSomeipTransport transport_;
   std::shared_ptr<Object> object_;
-  bool has_offered_{false};
+  std::atomic_bool has_offered_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(VSomeipPublisherImpl)
 };

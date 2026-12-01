@@ -34,7 +34,7 @@ VLink 的全部设计围绕一个中心抽象展开：**一次通信由"通信�
 <scheme>://<topic_name>[?参数]
 ```
 
-`scheme` 决定传输后端，后续地址和可选参数按后端解释。对于地址模型兼容的 topic 后端（如 intra、SHM、DDS、Zenoh），同一段业务代码通常只需改变 `scheme`；SOME/IP、MQTT、FDBUS 等后端还须提供各自合法的完整地址和查询参数：
+`scheme` 决定传输后端，后续地址和可选参数按后端解释。对于地址模型兼容的 topic 后端（如 intra、SHM、DDS、Zenoh），同一段业务代码通常只需改变 `scheme`；SOME/IP、MQTT、FDBUS 等后端使用各自支持的地址格式：
 
 ```cpp
 vlink::Publisher<Frame> pub("intra://sensor/camera");  // 进程内

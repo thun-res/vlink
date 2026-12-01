@@ -24,7 +24,7 @@ VLink's design centers on one abstraction: a communication is defined by a model
 <scheme>://<topic_name>[?params]
 ```
 
-The `scheme` selects the backend. Topic-style backends with compatible addressing can usually be switched by changing the scheme while preserving the communication primitive and message-handling logic; specialized backends such as SOME/IP, MQTT, and FDBUS also require their own valid address and query parameters:
+The `scheme` selects the backend. Topic-style backends with compatible addressing can usually be switched by changing the scheme while preserving the communication primitive and message-handling logic; specialized backends require a supported address format:
 
 ```cpp
 vlink::Publisher<Imu> pub("intra://sensor/imu");  // intra-process

@@ -29,8 +29,8 @@
  * @c SomeipTransport binds the default @c someip:// and @c osomeip:// URL schemes to
  * OpenSOMEIP, an Apache-2.0 C++17 implementation of the AUTOSAR SOME/IP (Scalable
  * service-Oriented MiddlewarE over IP) protocol supporting UDP/TCP transport,
- * SOME/IP-SD service discovery and E2E protection.  Unlike string-named transports,
- * SOME/IP identifies endpoints purely through 16-bit numeric identifiers.
+ * SOME/IP-SD service discovery and E2E protection. Topic URLs resolve to
+ * 16-bit SOME/IP identifiers.
  *
  * @par Supported Node Types
  *
@@ -38,7 +38,7 @@
  * | :-------: | :--------: | :----: | :----: | :----: | :----: |
  * | yes       | yes        | yes    | yes    | yes    | yes    |
  *
- * @par SOME/IP Identifier Model
+ * @par SOME/IP Endpoint Fields
  *
  * | Field         | Applies to         | Description                                    |
  * | ------------- | ------------------ | ---------------------------------------------- |
@@ -48,6 +48,7 @@
  * | @c groups     | Pub/Sub + Field    | Set of 16-bit Event Group IDs                  |
  * | @c event      | Pub/Sub + Field    | 16-bit Event ID within the selected groups     |
  * | @c field      | Setter / Getter    | @c true marks the endpoint as a SOME/IP field  |
+ * | @c type       | all node types     | Optional protocol fragment (@c tcp or @c udp)  |
  *
  * @par URL Format
  * @code
@@ -62,6 +63,8 @@
  *   someip://<service>/<instance>?groups=<g1|g2|...>&event=<event_id>&field=1
  * @endcode
  *
+ * @c VLINK_SOMEIP_REMAP can map a topic such as @c someip://hal/imu to a numeric endpoint.
+ * Append @c #tcp or @c #udp to select the transport protocol.
  * Numeric values accept decimal and @c 0x-prefixed hexadecimal forms within the
  * 16-bit unsigned range.  @c service and @c instance must be non-zero.
  *
@@ -124,6 +127,7 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
   Groups groups;         ///< Set of SOME/IP Event Group IDs; required for event and field endpoints.
   uint16_t event{0};     ///< SOME/IP Event ID within the selected groups; required for event / field endpoints.
   bool field{false};     ///< @c true when this endpoint is a SOME/IP field (@c kSetter / @c kGetter).
+  std::string type;      ///< Optional URL fragment selecting TCP or UDP.
 
   /**
    * @brief Builds a @c SomeipTransport for an RPC endpoint (Server or Client).
@@ -150,7 +154,8 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
    * @brief Component-wise equality on all configuration fields.
    *
    * @param transport  Configuration to compare with.
-   * @return           @c true when @c service, @c instance, @c method, @c groups, @c event and @c field all match.
+   * @return           @c true when @c service, @c instance, @c method, @c groups, @c event, @c field and @c type all
+   * match.
    */
   [[nodiscard]] bool operator==(const SomeipTransport& transport) const noexcept;
 
@@ -204,7 +209,7 @@ inline SomeipTransport::SomeipTransport(uint16_t _service, uint16_t _instance, c
 
 inline bool SomeipTransport::operator==(const SomeipTransport& transport) const noexcept {
   return service == transport.service && instance == transport.instance && method == transport.method &&
-         groups == transport.groups && event == transport.event && field == transport.field;
+         groups == transport.groups && event == transport.event && field == transport.field && type == transport.type;
 }
 
 inline bool SomeipTransport::operator!=(const SomeipTransport& transport) const noexcept {

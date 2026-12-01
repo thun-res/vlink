@@ -39,7 +39,7 @@ if (resp.has_value()) { VLOG_I("10 + 3 = ", resp->result); }
 
 - 需要对端**明确返回**才能继续 → 用本模型（Method）。多种 `invoke` 形态见 [`method_sync`](../../communication/method_sync/)。
 - 只广播不要应答 → Event 模型（[`hello_pubsub`](../hello_pubsub/)）；只同步「最新值」→ Field 模型（[`hello_field`](../hello_field/)）。
-- 换后端时，`dds://`、`zenoh://` 等地址模型兼容的后端可保留 `hello/rpc`；SOME/IP 须改为合法的 service/instance/method URL。Client/Server 调用逻辑不变。
+- 换后端时，`dds://`、`zenoh://` 等地址模型兼容的后端可保留 `hello/rpc`；SOME/IP 可使用已映射的方法名或 service/instance/method URL。Client/Server 调用逻辑不变。
 
 ## 🔗 参考
 

@@ -42,9 +42,7 @@ namespace Common {  // NOLINT(readability-identifier-naming)
 //   transport_env : selects scheme: "dds" / "ddsc" / "someip" / "osomeip" /
 //                   "vsomeip" / "shm" / "fdbus".
 //   topic         : topic/path used by URL-style schemes (dds/ddsc/shm/fdbus).
-//   someip_url    : SOME/IP requires numeric service/instance/event IDs rather than
-//                   a free-form path, so the caller must pre-format it; this
-//                   helper forwards it for "someip", "osomeip", and "vsomeip".
+//   someip_url    : SOME/IP endpoint used for "someip", "osomeip", and "vsomeip".
 inline std::string get_transport_url(const std::string& env_var, const std::string& transport_env,
                                      const std::string& topic, const std::string& someip_url = "") {
   // Priority 1: full URL override via env_var (e.g. METHOD_URL=zenoh://foo).
@@ -67,8 +65,6 @@ inline std::string get_transport_url(const std::string& env_var, const std::stri
   } else if (transport == "fdbus") {
     url = "fdbus://" + topic;
   } else if (transport == "someip") {
-    // SOME/IP cannot use the path-style topic; fall back to dds:// if the
-    // caller forgot to supply a properly-formed SOME/IP URL.
     url = someip_url.empty() ? "dds://" + topic : someip_url;
   } else if (transport == "osomeip") {
     if (someip_url.empty()) {

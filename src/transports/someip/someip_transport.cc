@@ -24,16 +24,23 @@
 #include "./transports/someip_transport.h"
 
 #include <charconv>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
+#include "./base/exception.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./base/utils.h"
 #include "./impl/transport_plugin_interface.h"
 #include "./impl/url.h"
+#include "./impl/url_parser.h"
 #include "./someip_client_impl.h"
 #include "./someip_getter_impl.h"
 #include "./someip_publisher_impl.h"
@@ -77,6 +84,65 @@ static bool parse_someip_id(std::string_view text, uint16_t& out) noexcept {
   return true;
 }
 
+static bool remap_someip_topic(Protocol& protocol) {
+  static const auto kTopics = [] {
+    const auto path = Utils::get_env("VLINK_SOMEIP_REMAP");
+
+    if (path.empty()) {
+      return nlohmann::json{};
+    }
+
+    try {
+#ifdef _WIN32
+      std::ifstream stream(std::filesystem::path(Helpers::string_to_wstring(path)));
+#else
+      std::ifstream stream(path);
+#endif
+      auto table = nlohmann::json::parse(stream, nullptr, false);
+
+      if (table.is_object()) {
+        return table;
+      }
+
+      VLOG_E("Invalid SOME/IP topic map: ", path);
+    } catch (const std::system_error& e) {
+      VLOG_E("Failed to read SOME/IP topic map: ", path, ": ", e.what());
+    }
+
+    return nlohmann::json{};
+  }();
+
+  const auto scheme_end = protocol.str.find(':');
+
+  if (kTopics.empty() || scheme_end == std::string::npos || protocol.str.compare(scheme_end, 3, "://") != 0) {
+    return false;
+  }
+
+  std::string_view topic(protocol.str);
+  topic.remove_prefix(scheme_end + 3);
+  const auto iter = kTopics.find(topic.substr(0, topic.find_first_of("?#")));
+
+  if (iter == kTopics.end() || !iter->is_string()) {
+    return false;
+  }
+
+  try {
+    const UrlParser endpoint("someip://" + iter->get_ref<const std::string&>());
+    protocol.host = endpoint.get_host();
+    protocol.path = endpoint.get_path();
+    protocol.dictionary = endpoint.get_query_dictionary();
+
+    if (protocol.fragment.empty()) {
+      protocol.fragment = endpoint.get_fragment();
+    }
+  } catch (const Exception::RuntimeError& e) {
+    VLOG_E("Invalid SOME/IP topic mapping for ", protocol.str, ": ", e.what());
+    return false;
+  }
+
+  return !protocol.dictionary.empty();
+}
+
 bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
   const auto impl_type = get_impl_type();
 
@@ -86,7 +152,7 @@ bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
     return false;
   }
 
-  if VUNLIKELY (protocol->host.empty() || protocol->path.empty() || protocol->dictionary.empty()) {
+  if VUNLIKELY (protocol->dictionary.empty() && !remap_someip_topic(*protocol)) {
     return false;
   }
 
@@ -137,6 +203,10 @@ bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
     }
   }
 
+  if (!protocol->fragment.empty()) {
+    type = protocol->fragment;
+  }
+
   return true;
 }
 
@@ -157,7 +227,7 @@ std::unique_ptr<SetterImpl> SomeipTransport::create_setter() const { return std:
 std::unique_ptr<GetterImpl> SomeipTransport::create_getter() const { return std::make_unique<SomeipGetterImpl>(*this); }
 
 bool SomeipTransport::is_valid() const {
-  if VUNLIKELY (service == 0 || instance == 0) {
+  if VUNLIKELY (service == 0 || instance == 0 || (!type.empty() && type != "tcp" && type != "udp")) {
     return false;
   }
 
@@ -198,6 +268,10 @@ std::ostream& operator<<(std::ostream& ostream, const SomeipTransport& transport
           << transport.instance << "[method]0x" << transport.method << "[groups]";
   write_groups(ostream, transport.groups);
   ostream << "[event]0x" << transport.event << std::dec << "[field]" << transport.field;
+
+  if (!transport.type.empty()) {
+    ostream << "[protocol]" << transport.type;
+  }
 
   ostream.flags(f);
 

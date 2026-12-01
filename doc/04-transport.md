@@ -24,7 +24,7 @@ VLink 不自研传输协议，而在成熟后端之上提供一致的编程模�
 | `query` | 配置参数，`&` 分隔 | 否 | `domain=1&depth=10&qos=sensor` |
 | `fragment` | 传输提示，部分后端使用 | 否 | `#queue`、`#1M`、`#tcp` |
 
-由此得到一项贯穿全框架的不变量：**统一通信 API 不随后端改变，后端及其地址由 URL 决定。** 对 `intra`、`shm`、DDS、Zenoh 等地址模型兼容的 topic 后端，通常只需改变 `transport` 前缀；SOME/IP、MQTT、FDBUS 等具有专用寻址模型的后端须改写完整 URL 及查询参数，但消息处理和通信原语调用代码仍可保持不变。
+由此得到一项贯穿全框架的不变量：**统一通信 API 不随后端改变，后端及其地址由 URL 决定。** 对 `intra`、`shm`、DDS、Zenoh 等地址模型兼容的 topic 后端，通常只需改变 `transport` 前缀；SOME/IP、MQTT、FDBUS 等后端须使用其支持的地址格式，但消息处理和通信原语调用代码仍可保持不变。
 
 ```cpp
 vlink::Publisher<Imu> pub("intra://sensor/imu");   // 进程内
@@ -334,7 +334,7 @@ AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供
 
 OpenSOMEIP 0.2.2 默认 UDP-TP 的单条业务载荷最多为 65,535 字节；64 KiB（65,536 字节）超出上限。
 
-端点以数字 ID 体系标识（Service ID / Instance ID / Method、Event ID），而非字符串 Topic：
+URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可用 `VLINK_SOMEIP_REMAP` 将 `someip://hal/imu`、`vsomeip://hal/imu` 等 topic URL 映射到同一组 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
 
 ```
 # 方法：someip://<service>/<instance>?method=<id>   （或 osomeip:// / vsomeip://）

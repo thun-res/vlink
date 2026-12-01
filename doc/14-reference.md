@@ -493,7 +493,7 @@ zenoh://vehicle/speed
 export VLINK_DDS_PEER=10.0.0.1,10.0.0.2
 ```
 
-统一 API 允许在不改业务处理逻辑的情况下更换节点 URL，这也是有效的故障隔离手段。地址模型兼容的 topic 后端通常只需替换 scheme；SOME/IP、MQTT、FDBUS 等后端仍须提供各自合法的完整地址和查询参数。
+统一 API 允许在不改业务处理逻辑的情况下更换节点 URL，这也是有效的故障隔离手段。地址模型兼容的 topic 后端通常只需替换 scheme；SOME/IP、MQTT、FDBUS 等后端须使用其支持的地址格式。
 
 | 验证场景 | 切换至 | 隔离意义 |
 | --- | --- | --- |

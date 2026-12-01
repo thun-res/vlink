@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -37,6 +39,7 @@
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/helpers.h"
 #include "./base/process.h"
 #include "./base/utils.h"
 
@@ -249,6 +252,49 @@ TEST_SUITE("impl-Url") {
   TEST_CASE("child process covers url environment branches") {
     const auto child_case = Utils::get_env("VLINK_URL_CHILD_CASE");
 
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+    if (child_case == "someip-remap" || child_case == "someip-remap-invalid") {
+      const auto check_topic = [&child_case](const std::string& scheme, auto expected) {
+        Url named(scheme + "://hal/imu");
+        if (child_case == "someip-remap-invalid") {
+          CHECK_FALSE(named.parse(kGetter));
+          CHECK(Url(scheme + "://0x1234/1?method=16").parse(kClient));
+          return;
+        }
+
+        REQUIRE(named.parse(kGetter));
+        CHECK(named.is_valid());
+        REQUIRE_EQ(named.get_transport_type(), expected.get_transport_type());
+        expected.type = "udp";
+        CHECK(*static_cast<const decltype(expected)*>(named.get_target()) == expected);
+
+        Url tcp(scheme + "://hal/imu#tcp");
+        REQUIRE(tcp.parse(kGetter));
+        expected.type = "tcp";
+        CHECK(*static_cast<const decltype(expected)*>(tcp.get_target()) == expected);
+
+        Url invalid(scheme + "://0x1234/1?method=16#other");
+        REQUIRE(invalid.parse(kClient));
+        CHECK_FALSE(invalid.is_valid());
+        CHECK_EQ(named.get_str(), scheme + "://hal/imu");
+        CHECK_FALSE(Url(scheme + "://hal/imu2").parse(kGetter));
+        CHECK_FALSE(Url(scheme + "://hal:123/imu").parse(kGetter));
+        CHECK_FALSE(Url(scheme + "://hal/imu/").parse(kGetter));
+        CHECK_FALSE(Url(scheme + ":other://hal/imu").parse(kGetter));
+        CHECK_FALSE(named.parse(kClient));
+      };
+#ifdef VLINK_SUPPORT_SOMEIP
+      const SomeipTransport expected(0x1234, 1, {1}, 16, true);
+      check_topic("someip", expected);
+      check_topic("osomeip", expected);
+#endif
+#ifdef VLINK_SUPPORT_VSOMEIP
+      check_topic("vsomeip", VSomeipTransport(0x1234, 1, {1}, 16, true));
+#endif
+      return;
+    }
+#endif
+
     if (child_case == "plugin-autoload-disabled") {
       Url::init_plugins(Url::kEnableEmpty);
       CHECK_EQ(Url::load_for_plugin(TransportType::kIntra), nullptr);
@@ -421,6 +467,16 @@ TEST_SUITE("impl-Url") {
     if (!child_case.empty()) {
       return;
     }
+
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+    const auto path = std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_remap_" + Utils::get_pid_str());
+    std::ofstream(path) << R"({"hal/imu":"0x1234/1?groups=1&event=16&field=1#udp"})";
+    run_url_child_case("someip-remap",
+                       {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path)}, {"VLINK_SOMEIP_BIND", ""}});
+    std::filesystem::remove(path);
+    run_url_child_case("someip-remap-invalid", {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path.parent_path())},
+                                                {"VLINK_SOMEIP_BIND", ""}});
+#endif
 
     run_url_child_case("plugin-autoload-disabled", {});
     run_url_child_case("plugin-autoload-disabled", {{"VLINK_TRANSPORT_PLUGINS", "NoNe"}});

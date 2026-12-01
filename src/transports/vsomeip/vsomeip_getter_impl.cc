@@ -66,20 +66,16 @@ const Transport* VSomeipGetterImpl::get_transport() const { return &transport_; 
 const AbstractNode* VSomeipGetterImpl::get_abstract_node() const { return object_.get(); }
 
 bool VSomeipGetterImpl::listen(MsgCallback&& callback) {
-  auto app = object_->app();
+  if (!has_acquired_event_) {
+    has_acquired_event_ = object_->acquire_event(transport_);
+  }
 
-  if VUNLIKELY (!app || !object_->is_initialized()) {
+  if VUNLIKELY (!has_acquired_event_) {
     return false;
   }
 
+  auto app = object_->app();
   object_->register_msg_callback(this, std::move(callback));
-
-  if (!has_acquired_event_) {
-    object_->acquire_event(transport_.event, transport_.groups,
-                           transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT);
-    has_acquired_event_ = true;
-  }
-
   object_->invoke_callback(this, [this, &app]() {
     has_subscribed_ = false;
 

@@ -40,6 +40,7 @@ add_library(${PROJECT_NAMESPACE}${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 add_library(${PROJECT_NAMESPACE}${VLINK_MODULE_NAME} ALIAS ${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME} PUBLIC vlink::vlink)
 target_link_libraries(${PROJECT_NAME} PRIVATE vsomeip3)
+target_link_libraries(${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:thirdparty::json>)
 target_compile_definitions(
   ${PROJECT_NAME}
   PRIVATE "${VLINK_LIB_DEFINES}" "VSOMEIP_INTERNAL_SUPPRESS_DEPRECATED"

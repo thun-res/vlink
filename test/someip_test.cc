@@ -186,12 +186,11 @@ TEST_SUITE("someip-init") {
 
     Publisher<int> pub(SomeipTransport(0x7101, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
                        InitType::kWithoutInit);
-    Subscriber<int> sub("someip://28929/1?groups=1&event=1", InitType::kWithoutInit);
+    Subscriber<int> sub("someip://28929/1?groups=1&event=1#udp", InitType::kWithoutInit);
 
     pub.set_property("someip.transport", "udp");
     pub.set_property("someip.local_ip", "127.0.0.1");
     pub.set_property("someip.local_port", "43101");
-    sub.set_property("someip.transport", "udp");
     sub.set_property("someip.local_ip", "127.0.0.1");
     sub.set_property("someip.remote_ip", "127.0.0.1");
     sub.set_property("someip.remote_port", "43101");
@@ -214,14 +213,13 @@ TEST_SUITE("someip-init") {
     MESSAGE("[someip-init] tcp properties configure rpc endpoints");
 
     Server<std::string, std::string> server(SomeipTransport(0x7102, 0x0001, 0x0001), InitType::kWithoutInit);
-    Client<std::string, std::string> client("someip://28930/1?method=1", InitType::kWithoutInit);
+    Client<std::string, std::string> client("someip://28930/1?method=1#tcp", InitType::kWithoutInit);
 
     server.set_property("someip.transport", "tcp");
     server.set_property("someip.e2e.enabled", "true");
     server.set_property("someip.interface_version", "7");
     server.set_property("someip.local_ip", "127.0.0.1");
     server.set_property("someip.local_port", "43102");
-    client.set_property("someip.transport", "tcp");
     client.set_property("someip.e2e.enabled", "true");
     client.set_property("someip.interface_version", "7");
     client.set_property("someip.local_ip", "127.0.0.1");
@@ -1384,8 +1382,7 @@ TEST_SUITE("someip-field") {
     setter.set_property("someip.sd.enabled", "true");
     REQUIRE(setter.init());
 
-    Getter<int> getter("someip://12320/1?groups=1&event=16&field=1", InitType::kWithoutInit);
-    getter.set_property("someip.transport", "tcp");
+    Getter<int> getter("someip://12320/1?groups=1&event=16&field=1#tcp", InitType::kWithoutInit);
     getter.set_property("someip.sd.enabled", "true");
     REQUIRE(getter.init());
 
@@ -1732,9 +1729,9 @@ struct ScopedVSomeipInteropConfig {
         << "    { \"name\": \"" << app_name << "\", \"id\": \"0x4199\" }\n"
         << "  ],\n"
         << "  \"services\": [\n"
-        << "    { \"service\": \"0x4102\", \"instance\": \"0x0001\", \"unreliable\": \"31402\" },\n"
+        << "    { \"service\": \"0x4102\", \"instance\": \"0x0001\", \"reliable\": \"31402\" },\n"
         << "    { \"service\": \"0x4104\", \"instance\": \"0x0001\", \"unreliable\": \"31404\" },\n"
-        << "    { \"service\": \"0x4106\", \"instance\": \"0x0001\", \"unreliable\": \"31406\" }\n"
+        << "    { \"service\": \"0x4106\", \"instance\": \"0x0001\", \"reliable\": \"31406\" }\n"
         << "  ],\n"
         << "  \"routing\": \"" << app_name << "\",\n"
         << "  \"service-discovery\": {\n"
@@ -1779,7 +1776,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       ScopedVSomeipInteropConfig vsomeip_cfg(kInteropSdPort);
 
       {
-        Client<int, int> rpc_client(VSomeipTransport(0x4101, 0x0001, 0x0001));
+        Client<int, int> rpc_client("vsomeip://0x4101/1?method=1#tcp");
         REQUIRE(rpc_client.wait_for_connected(5s));
         int result = 0;
         REQUIRE(rpc_client.invoke(23, result, 3s));
@@ -1788,7 +1785,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       }
 
       {
-        Server<int, int> rpc_server(VSomeipTransport(0x4102, 0x0001, 0x0001));
+        Server<int, int> rpc_server("vsomeip://0x4102/1?method=1#tcp");
         std::atomic<bool> handled{false};
         rpc_server.listen([&](const int& req, int& resp) {
           resp = req * 3;
@@ -1799,8 +1796,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       }
 
       {
-        Subscriber<SomeipTransportMessage> evt_sub(
-            VSomeipTransport(0x4103, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8001));
+        Subscriber<SomeipTransportMessage> evt_sub("vsomeip://0x4103/1?groups=1&event=0x8001#tcp");
         std::atomic<bool> received{false};
         SomeipTransportMessage captured;
         evt_sub.listen([&](const SomeipTransportMessage& value) {
@@ -1818,8 +1814,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       }
 
       {
-        Publisher<SomeipTransportMessage> evt_pub(
-            VSomeipTransport(0x4104, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8001));
+        Publisher<SomeipTransportMessage> evt_pub("vsomeip://0x4104/1?groups=1&event=0x8001#udp");
         REQUIRE(evt_pub.wait_for_subscribers(5s));
         std::this_thread::sleep_for(50ms);
         SomeipTransportMessage msg;
@@ -1831,7 +1826,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       }
 
       {
-        Getter<int> fld_getter(VSomeipTransport(0x4105, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8002, true));
+        Getter<int> fld_getter("vsomeip://0x4105/1?groups=1&event=0x8002&field=1#udp");
         REQUIRE(common_test::wait_until(
             [&] {
               auto v = fld_getter.get();
@@ -1849,7 +1844,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       }
 
       {
-        Setter<int> fld_setter(VSomeipTransport(0x4106, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8002, true));
+        Setter<int> fld_setter("vsomeip://0x4106/1?groups=1&event=0x8002&field=1#tcp");
         fld_setter.set(66);
         REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p6_init").good(); }, 5s));
         fld_setter.set(111);
@@ -1860,22 +1855,20 @@ TEST_SUITE("someip-vsomeip-interop") {
     }
 
     if (role == "someip") {
-      Server<int, int> rpc_server(SomeipTransport(0x4101, 0x0001, 0x0001), InitType::kWithoutInit);
+      Server<int, int> rpc_server("someip://0x4101/1?method=1#tcp", InitType::kWithoutInit);
       apply_someip_sd_props(rpc_server, "10.200.0.2", 31401, kInteropSdPort);
       REQUIRE(rpc_server.init());
       rpc_server.listen([](const int& req, int& resp) { resp = req + 100; });
 
-      Client<int, int> rpc_client(SomeipTransport(0x4102, 0x0001, 0x0001), InitType::kWithoutInit);
+      Client<int, int> rpc_client("someip://0x4102/1?method=1#tcp", InitType::kWithoutInit);
       apply_someip_sd_props(rpc_client, "10.200.0.2", 0, kInteropSdPort);
       REQUIRE(rpc_client.init());
 
-      Publisher<SomeipTransportMessage> evt_pub(
-          SomeipTransport(0x4103, 0x0001, SomeipTransport::Groups{0x0001}, 0x8001), InitType::kWithoutInit);
+      Publisher<SomeipTransportMessage> evt_pub("someip://0x4103/1?groups=1&event=0x8001#tcp", InitType::kWithoutInit);
       apply_someip_sd_props(evt_pub, "10.200.0.2", 31403, kInteropSdPort);
       REQUIRE(evt_pub.init());
 
-      Subscriber<SomeipTransportMessage> evt_sub(
-          SomeipTransport(0x4104, 0x0001, SomeipTransport::Groups{0x0001}, 0x8001), InitType::kWithoutInit);
+      Subscriber<SomeipTransportMessage> evt_sub("someip://0x4104/1?groups=1&event=0x8001#udp", InitType::kWithoutInit);
       apply_someip_sd_props(evt_sub, "10.200.0.2", 0, kInteropSdPort);
       REQUIRE(evt_sub.init());
       std::atomic<bool> received{false};
@@ -1885,14 +1878,12 @@ TEST_SUITE("someip-vsomeip-interop") {
         received.store(true, std::memory_order_release);
       });
 
-      Setter<int> fld_setter(SomeipTransport(0x4105, 0x0001, SomeipTransport::Groups{0x0001}, 0x8002, true),
-                             InitType::kWithoutInit);
+      Setter<int> fld_setter("someip://0x4105/1?groups=1&event=0x8002&field=1#udp", InitType::kWithoutInit);
       apply_someip_sd_props(fld_setter, "10.200.0.2", 31405, kInteropSdPort);
       REQUIRE(fld_setter.init());
       fld_setter.set(55);
 
-      Getter<int> fld_getter(SomeipTransport(0x4106, 0x0001, SomeipTransport::Groups{0x0001}, 0x8002, true),
-                             InitType::kWithoutInit);
+      Getter<int> fld_getter("someip://0x4106/1?groups=1&event=0x8002&field=1#tcp", InitType::kWithoutInit);
       apply_someip_sd_props(fld_getter, "10.200.0.2", 0, kInteropSdPort);
       REQUIRE(fld_getter.init());
 

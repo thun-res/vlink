@@ -1,6 +1,6 @@
 # 🌐 url_basics — URL 解剖与跨传输切换
 
-VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 API 可用于多种传输，但 URL 的地址和参数必须满足目标后端契约。`intra://`、`shm://`、`dds://` 等 topic 后端常可保留地址只改 scheme；SOME/IP 等专用协议需重写完整 URL。本示例演示 URL 的字段构成、各传输的实例写法，以及传输无关的 pub/sub 调用。
+VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 API 可用于多种传输，但 URL 的地址和参数必须满足目标后端契约。`intra://`、`shm://`、`dds://` 等 topic 后端常可保留地址只改 scheme；SOME/IP 可使用数字端点或已映射的 topic。本示例演示 URL 的字段构成、各传输的实例写法，以及传输无关的 pub/sub 调用。
 
 ## 🧩 URL 通用形状
 

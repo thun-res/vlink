@@ -37,15 +37,11 @@ void VSomeipSetterImpl::init() {
 
   object_->add_impl(this);
 
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
+  if VUNLIKELY (!object_->acquire_event(transport_, false)) {
     return;
   }
 
-  object_->acquire_event(transport_.event, transport_.groups,
-                         transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT, false);
-  has_offered_ = true;
+  has_offered_.store(true, std::memory_order_release);
 
   object_->start();
 }
@@ -53,8 +49,7 @@ void VSomeipSetterImpl::init() {
 void VSomeipSetterImpl::deinit() {
   object_->remove_impl(this);
 
-  if (has_offered_) {
-    has_offered_ = false;
+  if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
     object_->release_event(transport_.event, transport_.groups, false);
   }
 }
@@ -69,9 +64,7 @@ void VSomeipSetterImpl::write(const Bytes& msg_data) {
     return;
   }
 
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
+  if VUNLIKELY (!has_offered_.load(std::memory_order_acquire)) {
     return;
   }
 
@@ -79,7 +72,7 @@ void VSomeipSetterImpl::write(const Bytes& msg_data) {
                      ? someip::runtime::get()->create_payload()
                      : someip::runtime::get()->create_payload(msg_data.data(), static_cast<uint32_t>(msg_data.size()));
 
-  app->notify(transport_.service, transport_.instance, transport_.event, payload);
+  object_->app()->notify(transport_.service, transport_.instance, transport_.event, payload);
 }
 
 void VSomeipSetterImpl::sync(SyncCallback&& callback) { callback(); }

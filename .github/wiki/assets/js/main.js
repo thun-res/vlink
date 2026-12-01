@@ -744,6 +744,7 @@ int main() {
     ['VLINK_SHM_DEBUG', '', 'Enables debug information for shared memory transport.', false],
     ['VLINK_SHM_DEPTH', '', 'Configures the depth (queue size) of the shared memory transport buffer.', false],
     ['VLINK_SOMEIP_BIND', '', 'Backend for someip:// URLs (someip/osomeip or vsomeip).', false],
+    ['VLINK_SOMEIP_REMAP', '', 'Path to the SOME/IP topic mapping JSON file.', false],
     ['VLINK_SOMEIP_CFG', '', 'Path to the OpenSOMEIP JSON configuration file.', false],
     ['VLINK_VSOMEIP_CFG', '', 'Path to the vsomeip JSON configuration file or directory.', false],
     ['VLINK_FASTDDS_QOS_FILE', '', 'Path to the QoS configuration file for Fast DDS.', false],

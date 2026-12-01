@@ -84,8 +84,7 @@ class VSomeipServer final : public AbstractObject<VSomeipID>, public std::enable
 
   std::mutex& get_client_mtx();
 
-  void acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                     someip::event_type_e event_type, bool register_sub_handler);
+  bool acquire_event(const VSomeipTransport& transport, bool register_sub_handler);
 
   void release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups, bool unregister_sub_handler);
 
@@ -106,6 +105,7 @@ class VSomeipServer final : public AbstractObject<VSomeipID>, public std::enable
   struct EventEntry final {
     size_t ref_count{0};
     someip::event_type_e event_type{someip::event_type_e::ET_EVENT};
+    someip::reliability_type_e reliability{someip::reliability_type_e::RT_UNKNOWN};
     std::unordered_map<someip::eventgroup_t, size_t> group_refs;
   };
 
@@ -138,8 +138,7 @@ class VSomeipClient final : public AbstractObject<VSomeipID>, public std::enable
 
   bool is_connected() const;
 
-  void acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                     someip::event_type_e event_type);
+  bool acquire_event(const VSomeipTransport& transport);
 
   void release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups);
 
@@ -164,6 +163,7 @@ class VSomeipClient final : public AbstractObject<VSomeipID>, public std::enable
   struct EventEntry final {
     size_t ref_count{0};
     someip::event_type_e event_type{someip::event_type_e::ET_EVENT};
+    someip::reliability_type_e reliability{someip::reliability_type_e::RT_UNKNOWN};
     std::unordered_map<someip::eventgroup_t, size_t> group_refs;
   };
 

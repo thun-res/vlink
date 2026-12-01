@@ -504,6 +504,10 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
     apply_property(entry.first, entry.second);
   }
 
+  if (!transport.type.empty()) {
+    properties["someip.transport"] = transport.type;
+  }
+
   for (const auto& entry : node_properties) {
     apply_property(entry.first, entry.second);
   }

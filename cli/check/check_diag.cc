@@ -1066,6 +1066,10 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
   });
 #endif
 
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+  run_check(ctx, "* Check VLINK_SOMEIP_REMAP...", 100, [&ctx]() { check_file_env(ctx, "VLINK_SOMEIP_REMAP", false); });
+#endif
+
 #ifdef VLINK_SUPPORT_SOMEIP
   run_check(ctx, "* Check VLINK_SOMEIP_CFG...", 100, [&ctx]() { check_file_env(ctx, "VLINK_SOMEIP_CFG", false); });
 #endif

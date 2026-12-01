@@ -163,6 +163,7 @@ int check_env(bool available_case, const std::string& prefix) {
 
 #if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
       {"VLINK_SOMEIP_BIND", "", "Backend for someip:// URLs (someip/osomeip or vsomeip).", false},
+      {"VLINK_SOMEIP_REMAP", "", "Path to the SOME/IP topic mapping JSON file.", false},
 #endif
 
 #ifdef VLINK_SUPPORT_SOMEIP
