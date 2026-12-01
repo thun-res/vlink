@@ -65,12 +65,22 @@ using DataPub = Publisher<zerocopy::ProxyData>;
 using RawPub = Publisher<Bytes>;
 using RawSub = Subscriber<Bytes>;
 
+#ifdef VLINK_ENABLE_SECURITY
 using TimeSub = SecuritySubscriber<proxy::TimePacket>;
 using InfoSub = SecuritySubscriber<proxy::InfoListPacket>;
 using ControlPub = SecurityPublisher<proxy::ControlPacket>;
 
 #if VLINK_PROXY_ENABLE_HANDSHAKE
 using HandshakeCli = SecurityClient<proxy::HandshakeReqPacket, proxy::HandshakeRespPacket>;
+#endif
+#else
+using TimeSub = Subscriber<proxy::TimePacket>;
+using InfoSub = Subscriber<proxy::InfoListPacket>;
+using ControlPub = Publisher<proxy::ControlPacket>;
+
+#if VLINK_PROXY_ENABLE_HANDSHAKE
+using HandshakeCli = Client<proxy::HandshakeReqPacket, proxy::HandshakeRespPacket>;
+#endif
 #endif
 
 // ProxyAPI::Impl
@@ -1603,6 +1613,7 @@ void ProxyAPI::reset_handle() {
 
   impl_->data_sub->set_latency_and_lost_enabled(true);
 
+#ifdef VLINK_ENABLE_SECURITY
   Security::Config sec_cfg;
 
   if (!impl_->config.security_key.empty()) {
@@ -1623,6 +1634,27 @@ void ProxyAPI::reset_handle() {
 #if VLINK_PROXY_ENABLE_HANDSHAKE
   impl_->handshake_cli = std::make_shared<HandshakeCli>(
       proxy::make_url(impl_->config.dds_impl, proxy::kHandshakeUrlCtx, domain_id_str), sec_cfg, InitType::kWithoutInit);
+#endif
+#else
+  if (!impl_->config.security_key.empty()) {
+    VLOG_W("ProxyApi: Security key ignored because VLINK_ENABLE_SECURITY is disabled.");
+  }
+
+  impl_->time_sub = std::make_shared<TimeSub>(
+      proxy::make_url(impl_->config.dds_impl, proxy::kTimeUrlCtx, domain_id_str), InitType::kWithoutInit);
+  impl_->info_sub = std::make_shared<InfoSub>(
+      proxy::make_url(impl_->config.dds_impl, proxy::kInfoListUrlCtx, domain_id_str), InitType::kWithoutInit);
+  impl_->control_pub = std::make_shared<ControlPub>(
+      proxy::make_url(impl_->config.dds_impl, proxy::kControlUrlCtx, domain_id_str), InitType::kWithoutInit);
+
+  impl_->data_sub->set_safety_quit(true);
+  impl_->time_sub->set_safety_quit(true);
+  impl_->info_sub->set_safety_quit(true);
+
+#if VLINK_PROXY_ENABLE_HANDSHAKE
+  impl_->handshake_cli = std::make_shared<HandshakeCli>(
+      proxy::make_url(impl_->config.dds_impl, proxy::kHandshakeUrlCtx, domain_id_str), InitType::kWithoutInit);
+#endif
 #endif
 
   impl_->data_sub->set_discovery_enabled(false);
