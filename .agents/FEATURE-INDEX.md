@@ -37,7 +37,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | URL 契约(`<scheme>://<topic>[?参数]`) | — | `doc/04` §4.1;`doc/00-overview.md` §0.2 |
 | 后端选型与能力矩阵 | — | `doc/04` §4.3/§4.4 |
 | 高频查询参数(通用配置) | `include/vlink/transports/*_transport.h` | `doc/04` §4.5 |
-| 各后端接入要点:intra / shm / shm2(Iceoryx 系)/ dds(Fast-DDS) / ddsc / ddsr / zenoh / someip(vsomeip) / fdbus / mqtt | `src/transports/<名>/` + `include/vlink/transports/` | `doc/04` §4.6 |
+| 各后端接入要点:intra / shm / shm2(Iceoryx 系)/ dds(Fast-DDS) / ddsc / ddsr / zenoh / someip(OpenSOMEIP,含 osomeip://) / vsomeip(vsomeip) / fdbus / mqtt | `src/transports/<名>/` + `include/vlink/transports/` | `doc/04` §4.6 |
 | 后端混合、桥接与 URL 重映射 | `src/extension/url_remap.cc` | `doc/04` §4.7 |
 | 高频环境变量 | — | `doc/14` §14.12;`doc/13` 环境变量节 |
 
