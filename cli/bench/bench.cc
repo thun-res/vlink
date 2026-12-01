@@ -3663,6 +3663,9 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
                 }
               }
             } else if (suite == Bench::kBackpressureSuite) {
+              const bool use_small_payload = !options.payload_sizes_explicit &&
+                                             backpressure_payload_size > std::numeric_limits<uint16_t>::max() &&
+                                             get_transport_from_url(url) == "someip";
               for (auto sleep_us : backpressure_sleeps) {
                 if (sleep_us <= 0) {
                   continue;
@@ -3673,7 +3676,7 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
                   make_base(scenario, suite, mode, payload, url, qos_profile, repeat);
                   scenario.topology = Bench::kOneToOneTopology;
                   scenario.rate_pattern = Bench::kMaxRatePattern;
-                  scenario.payload_size = backpressure_payload_size;
+                  scenario.payload_size = use_small_payload ? payload_sizes.front() : backpressure_payload_size;
                   scenario.rate_hz = 0;
                   scenario.burst_messages = 1;
                   scenario.subscriber_sleep_us = sleep_us;
@@ -4011,10 +4014,33 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
 
   bool intra_rewritten_logged = false;
   bool intra_skipped_logged = false;
+  bool someip_size_logged = false;
   for (const auto& scenario : scenarios) {
-    const bool is_intra = get_transport_from_url(scenario.url) == "intra";
+    const auto transport = get_transport_from_url(scenario.url);
 
-    if (is_intra && scenario.mode == kProcessMode) {
+    if (scenario.suite != kSerializationSuite && transport == "someip" &&
+        scenario.payload_size > std::numeric_limits<uint16_t>::max()) {
+      bool size_explicit = options.payload_sizes_explicit;
+
+      if (scenario.suite == kLatencySuite) {
+        size_explicit = options.latency_sizes_explicit;
+      } else if (scenario.suite == kTopologySuite) {
+        size_explicit = options.topology_sizes_explicit;
+      }
+
+      if (!size_explicit) {
+        ++skipped_count;
+        if (!someip_size_logged) {
+          result.skip_messages.emplace_back(
+              "someip:// preset sizes above the default OpenSOMEIP payload limit skipped");
+          someip_size_logged = true;
+        }
+
+        continue;
+      }
+    }
+
+    if (transport == "intra" && scenario.mode == kProcessMode) {
       if (has_local_mode) {
         ++skipped_count;
 

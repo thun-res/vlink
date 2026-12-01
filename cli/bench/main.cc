@@ -419,8 +419,7 @@ std::vector<std::string> get_builtin_urls(bool include_intra) {
 #endif
 #ifdef VLINK_SUPPORT_SOMEIP
   append_if_runnable(urls, "someip://0x5566/0x5486?groups=0x8&event=0x9");
-#endif
-#ifdef VLINK_SUPPORT_VSOMEIP
+#elif defined(VLINK_SUPPORT_VSOMEIP)
   append_if_runnable(urls, "vsomeip://0x5566/0x5486?groups=0x8&event=0x9");
 #endif
 #ifdef VLINK_SUPPORT_MQTT
