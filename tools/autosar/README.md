@@ -101,7 +101,8 @@ python3 tools/autosar/arxml_to_vlink_someip.py input.arxml --list-prototypes
 - 标量、枚举、结构体、别名、固定/变长/多维数组、vector、关联 map、union/variant、定长/变长
   UTF-8/UTF-16 字符串、`std::optional` TLV 成员和 `vlink::Bytes`。
 - event、field、method call/return 及直接 ROOT/TARGET 的细粒度 data-prototype deployment；带
-  `CONTEXT-DATA-PROTOTYPE-REFS` 的实例路径 deployment 会明确拒绝；prototype 顶层必须解析为结构体。
+  `CONTEXT-DATA-PROTOTYPE-REFS` 的实例路径 deployment 会明确拒绝。显式选择的非结构服务原型按原型生成单成员包装，
+  字段沿用该参数的部署；结构名称由父元素和原型名称组成。
 - prototype `INIT-VALUE`；结构体生成带来源注释的静态 `make_default()`，其他已支持的值规格保留带来源注释的独立
   factory；map、optional 和 variant 值规格暂不生成。
 - `VLINK_SOMEIP_ENDIAN_BIG/LITTLE`。

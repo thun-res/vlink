@@ -1016,7 +1016,7 @@ class SomeipGenerator:
         return emitted_roots
 
     def apply_deployments(
-        self, roots: Sequence[str], prototype_selectors: Sequence[str]
+        self, roots: List[str], prototype_selectors: Sequence[str]
     ) -> None:
         selected_prototypes: List[str] = []
         if prototype_selectors:
@@ -1039,7 +1039,8 @@ class SomeipGenerator:
                 if type_ref in roots or mapped_type_ref in roots:
                     selected_prototypes.append(prototype_ref)
 
-        for prototype_ref in selected_prototypes:
+        used_names: Set[str] = set()
+        for prototype_ref in dict.fromkeys(selected_prototypes):
             unsupported = self.model.unsupported_service_deployments.get(prototype_ref)
             if unsupported is not None:
                 raise GeneratorError(f"{prototype_ref}: {unsupported}")
@@ -1050,12 +1051,21 @@ class SomeipGenerator:
             root_declaration = (
                 self.declarations.get(resolved_root.value) if resolved_root.kind == "ref" else None
             )
-            if self.model.is_service_prototype(prototype_ref) and (
-                root_declaration is None or root_declaration.kind != "struct"
+            if (root_declaration is None or root_declaration.kind != "struct") and self.model.is_service_prototype(
+                prototype_ref
             ):
-                raise GeneratorError(
-                    f"{prototype_ref}: top-level SOME/IP payload must resolve to a structure"
-                )
+                if not prototype_selectors:
+                    raise GeneratorError(f"{prototype_ref}: top-level SOME/IP payload must resolve to a structure")
+                base_name = "_".join(sanitize_identifier(part) for part in prototype_ref.split("/")[-2:])
+                if not used_names:
+                    used_names.update(self.symbols.values())
+                name = unique_name(base_name, used_names)
+                self.symbols[prototype_ref] = name
+                member_name = unique_name("value", {self.symbols[type_ref]})
+                member = StructField(member_name, TypeExpr("ref", type_ref), prototype_ref)
+                self.declarations[prototype_ref] = self._struct_decl(prototype_ref, name, [member])
+                roots.append(prototype_ref)
+                type_ref = prototype_ref
             defaults_ref = self.model.service_props.get(prototype_ref)
             defaults = self._resolve_props(defaults_ref, prototype_ref) if defaults_ref else None
             overrides: Dict[str, SomeipProps] = {}
@@ -1140,7 +1150,8 @@ class SomeipGenerator:
                 if declaration.kind != "struct":
                     return
                 source_fields = self._source_fields.setdefault(declaration.ref, tuple(declaration.fields))
-                self._record_struct_width(declaration, inherited, context_ref, prototype_ref)
+                if declaration.ref != prototype_ref:
+                    self._record_struct_width(declaration, inherited, context_ref, prototype_ref)
                 self._record_struct_alignment(declaration, inherited, context_ref, prototype_ref)
                 profile = self._effective_length_profile(inherited)
                 visit_key = (expression.value, *profile)
@@ -2636,7 +2647,7 @@ class SomeipGenerator:
         while "/" in parent[1:]:
             parent = parent.rsplit("/", 1)[0]
             item = self.model.items.get(parent)
-            if item is not None and local_name(item.element.tag) in TYPE_TAGS:
+            if item is not None and local_name(item.element.tag) in TYPE_TAGS | {"SERVICE-INTERFACE"}:
                 return parent.rsplit("/", 1)[0]
         return ref.rsplit("/", 1)[0]
 
@@ -2645,6 +2656,9 @@ class SomeipGenerator:
         standalone_initials: List[InitialValue] = []
         for initial in self.initial_values:
             if initial.value_spec is None:
+                continue
+            if initial.ref in self.declarations:
+                struct_defaults[initial.ref] = initial
                 continue
             resolved = self._resolve_alias(TypeExpr("ref", initial.type_ref))
             declaration = self.declarations.get(resolved.value) if resolved.kind == "ref" else None
@@ -2923,10 +2937,16 @@ class SomeipGenerator:
                 lines.append(f"      {self._render_field(member)}{comma}")
             lines.append("  )")
         if initial is not None:
-            initializer = self._render_initial_expr(
-                TypeExpr("ref", initial.type_ref), initial.value_spec, initial.ref, reuse_type
-            )
             type_name = self._render_expr(TypeExpr("ref", declaration.ref), reuse_type)
+            if initial.ref == declaration.ref:
+                value = self._render_initial_expr(
+                    declaration.fields[0].type_expr, initial.value_spec, initial.ref, reuse_type
+                )
+                initializer = self._render_braced_initial(type_name, [value])
+            else:
+                initializer = self._render_initial_expr(
+                    TypeExpr("ref", initial.type_ref), initial.value_spec, initial.ref, reuse_type
+                )
             lines.append("")
             lines.append(f"  // AUTOSAR INIT-VALUE source: {initial.ref}.")
             lines.append(f"  [[nodiscard]] static {type_name} make_default() {{")

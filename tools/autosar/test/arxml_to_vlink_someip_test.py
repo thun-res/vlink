@@ -485,7 +485,7 @@ class ArxmlToVlinkSomeipTest(unittest.TestCase):
         self.assertIn("using AppMessage = ImplMessage;", result.stdout)
         self.assertNotIn("unusedModelField", result.stdout)
 
-    def test_rejects_non_struct_top_level_prototype_without_deployment(self) -> None:
+    def test_wraps_explicit_scalar_service_prototype_without_changing_the_alias(self) -> None:
         arxml = package_xml(
             "Scalar",
             """
@@ -504,8 +504,36 @@ class ArxmlToVlinkSomeipTest(unittest.TestCase):
             {"scalar.arxml": arxml}, "--prototype", "/Scalar/Service/Event"
         )
 
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("top-level SOME/IP payload must resolve to a structure", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("struct Service_Event final", result.stdout)
+        self.assertIn("Counter value{};", result.stdout)
+        self.assertIn("VLINK_SOMEIP_FIELDS(value)", result.stdout)
+        alias, _ = self.run_tool({"scalar.arxml": arxml}, "--type", "/Scalar/Counter")
+        self.assertEqual(alias.returncode, 0, alias.stderr)
+        self.assertIn("using Counter = uint32_t;", alias.stdout)
+        self.assertNotIn("Service_Event", alias.stdout)
+
+    def test_wrapped_string_applies_deployment_to_its_member_and_uses_deployed_initial_type(self) -> None:
+        arxml = service_element_deployment_xml(
+            """<EVENTS><VARIABLE-DATA-PROTOTYPE><SHORT-NAME>Event</SHORT-NAME><TYPE-TREF>/ServiceDeploy/Text</TYPE-TREF>
+            <INIT-VALUE><TEXT-VALUE-SPECIFICATION><VALUE>abc</VALUE></TEXT-VALUE-SPECIFICATION></INIT-VALUE>
+            </VARIABLE-DATA-PROTOTYPE></EVENTS>""",
+            "<EVENT-REFS><EVENT-REF>/ServiceDeploy/Service/Event</EVENT-REF></EVENT-REFS>",
+        ).replace("<SERVICE-INTERFACE>", """
+            <STD-CPP-IMPLEMENTATION-DATA-TYPE><SHORT-NAME>Text</SHORT-NAME><CATEGORY>STRING</CATEGORY>
+            </STD-CPP-IMPLEMENTATION-DATA-TYPE>
+            <STD-CPP-IMPLEMENTATION-DATA-TYPE><SHORT-NAME>Service_Event</SHORT-NAME><CATEGORY>STRING</CATEGORY>
+            </STD-CPP-IMPLEMENTATION-DATA-TYPE><SERVICE-INTERFACE>""").replace(
+                "<SHORT-NAME>Defaults</SHORT-NAME>",
+                "<SHORT-NAME>Defaults</SHORT-NAME><STRING-ENCODING>UTF-16LE</STRING-ENCODING>",
+            )
+        result, _ = self.run_tool({"text.arxml": arxml}, "--prototype", "Event", "--strict")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("struct Service_Event_2 final", result.stdout)
+        self.assertIn("std::u16string value{};", result.stdout)
+        self.assertIn("VLINK_SOMEIP_UTF16_LE(value, 1U)", result.stdout)
+        self.assertNotIn("VLINK_SOMEIP_STRUCT_LENGTH", result.stdout)
+        self.assertIn('return Service_Event_2{u"abc"};', result.stdout)
 
     def test_rejects_port_interface_scoped_type_mapping(self) -> None:
         mappings = package_xml(
