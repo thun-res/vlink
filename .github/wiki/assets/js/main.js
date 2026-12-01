@@ -406,7 +406,8 @@ int main() {
     if (url.startsWith('dds://')) return 5;
     if (url.startsWith('ddsc://')) return 6;
     if (url.startsWith('ddsr://')) return 7;
-    if (url.startsWith('someip://')) return 9;
+    if (url.startsWith('vsomeip://')) return 8;
+    if (url.startsWith('someip://') || url.startsWith('osomeip://')) return 9;
     if (url.startsWith('mqtt://')) return 10;
     if (url.startsWith('fdbus://')) return 11;
     return 99;
@@ -742,7 +743,9 @@ int main() {
     ['VLINK_DDS_LESS_MEMORY', '', 'Enable DDS low memory usage mode.', false],
     ['VLINK_SHM_DEBUG', '', 'Enables debug information for shared memory transport.', false],
     ['VLINK_SHM_DEPTH', '', 'Configures the depth (queue size) of the shared memory transport buffer.', false],
-    ['VLINK_SOMEIP_CFG', '', 'Path to the configuration file for SOME/IP communication.', false],
+    ['VLINK_SOMEIP_BIND', '', 'Backend for someip:// URLs (someip/osomeip or vsomeip).', false],
+    ['VLINK_SOMEIP_CFG', '', 'Path to the OpenSOMEIP JSON configuration file.', false],
+    ['VLINK_VSOMEIP_CFG', '', 'Path to the vsomeip JSON configuration file or directory.', false],
     ['VLINK_FASTDDS_QOS_FILE', '', 'Path to the QoS configuration file for Fast DDS.', false],
     ['VLINK_CYCLONEDDS_URI', '', 'URI or path to the configuration file for Cyclone DDS.', false],
   ];
