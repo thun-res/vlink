@@ -23,588 +23,1876 @@
 
 #include "./someip_factory.h"
 
+#include <e2e/e2e_header.h>
+#include <e2e/e2e_profiles/standard_profile.h>
+#include <sd/sd_message.h>
+
 #include <algorithm>
-#include <memory>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cinttypes>
+#include <csignal>
+#include <fstream>
+#include <limits>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
-#include <unordered_set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
-#include "./base/message_loop.h"
-#include "./extension/someip_serializer.h"
-#include "./impl/server_impl.h"
-
-#ifdef VSOMEIP_DEPRECATED_UID_GID
-#define VSOMEIP_SUB_HANDLE_ARG const vsomeip_sec_client_t*, const std::string&
-#else
-#define VSOMEIP_SUB_HANDLE_ARG someip::uid_t, someip::gid_t
+#ifdef _WIN32
+#include <winsock2.h>
 #endif
+
+#include "./base/message_loop.h"
+#include "./base/utils.h"
+#include "./impl/server_impl.h"
+#include "./someip_sd.h"
 
 namespace vlink {
 
-// SomeipFactory
+static constexpr uint16_t kControlMethod = 0xFFFE;
+static constexpr uint8_t kControlSubscribe = 1;
+static constexpr uint8_t kControlUnsubscribe = 2;
+static constexpr uint8_t kControlProbe = 3;
+static constexpr uint8_t kControlDisconnect = 4;
+static constexpr std::array<uint8_t, 4> kControlMagic{{'V', 'L', 'N', 'K'}};
+static constexpr size_t kControlHeaderSize = kControlMagic.size() + 1;
+static constexpr uint16_t kDefaultBasePort = 30491;
+static constexpr uint16_t kDefaultPortSpan = 30000;
+static constexpr size_t kMaxUdpPayload = 65507;
+
+struct SomeipCallbackScope final {
+  const void* target{nullptr};
+  const SomeipCallbackScope* prev{nullptr};
+
+  static const SomeipCallbackScope*& head() noexcept {
+    static thread_local const SomeipCallbackScope* top = nullptr;
+    return top;
+  }
+
+  explicit SomeipCallbackScope(const void* obj) noexcept : target(obj), prev(head()) { head() = this; }
+
+  ~SomeipCallbackScope() { head() = prev; }
+
+  static bool contains(const void* obj) noexcept {
+    for (const auto* node = head(); node != nullptr; node = node->prev) {
+      if (node->target == obj) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  VLINK_DISALLOW_COPY_AND_ASSIGN(SomeipCallbackScope)
+};
+
+static someip::platform::ByteBuffer encode_control(uint8_t operation, const SomeipTransport::Groups& groups) {
+  someip::platform::ByteBuffer payload;
+
+  payload.reserve(kControlHeaderSize + groups.size() * 2);
+  payload.insert(payload.end(), kControlMagic.begin(), kControlMagic.end());
+  payload.push_back(operation);
+
+  for (const auto group : groups) {
+    payload.push_back(static_cast<uint8_t>(group >> 8U));
+    payload.push_back(static_cast<uint8_t>(group & 0xFFU));
+  }
+
+  return payload;
+}
+
+static bool is_control_message(const someip::Message& message) {
+  const auto& payload = message.get_payload();
+  return message.get_method_id() == kControlMethod && payload.size() >= kControlHeaderSize &&
+         std::equal(kControlMagic.begin(), kControlMagic.end(), payload.begin());
+}
+
+static std::string to_lower_ascii(std::string_view value) {
+  std::string lowered(value);
+
+  for (auto& ch : lowered) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+
+  return lowered;
+}
+
+static bool is_true_value(std::string_view value) {
+  const auto lowered = to_lower_ascii(value);
+  return lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on";
+}
+
 SomeipFactory::SomeipFactory() {
   Bytes::init_memory_pool();
 
-  if VUNLIKELY (SomeipTransport::get_thread_count() == 0) {
-    VLOG_W("SomeipFactory: Someip does not support zero thread count.");
-
-    SomeipTransport::set_thread_count(1);
+  if (SomeipTransport::get_thread_count() != 1) {
+    VLOG_W("SomeipFactory: OpenSOMEIP does not support setting thread count.");
   }
 
-  // NOLINTNEXTLINE(readability-static-accessed-through-instance)
-  someip::runtime::get()->set_property("threads", std::to_string(SomeipTransport::get_thread_count()));
+#ifdef _WIN32
+  WSADATA wsa_data{};
+  static_cast<void>(WSAStartup(MAKEWORD(2, 2), &wsa_data));
+#endif
 
-  std::string cfg_env = Utils::get_env("VLINK_SOMEIP_CFG");
+  const std::string config = Utils::get_env("VLINK_SOMEIP_CFG");
 
-  if (!cfg_env.empty()) {
-    load_global_config_file(cfg_env);
+  if (!config.empty()) {
+    if VUNLIKELY (!load_config_file(config)) {
+      CLOG_E("SomeipFactory: Failed to load VLINK_SOMEIP_CFG [%s].", config.c_str());
+    }
   }
 }
 
-SomeipFactory::~SomeipFactory() = default;
-
-bool SomeipFactory::load_global_config_file(const std::string& filepath) {
-  return Utils::set_env("VSOMEIP_CONFIGURATION", filepath, true);
+SomeipFactory::~SomeipFactory() {
+#ifdef _WIN32
+  WSACleanup();
+#endif
 }
 
-// SomeipServer
-SomeipServer::SomeipServer(const SomeipID& id) {
-  std::tie(std::ignore, service_id_, instance_id_) = id;
+bool SomeipFactory::load_global_config_file(const std::string& filepath) { return get().load_config_file(filepath); }
 
-  runtime_ = someip::runtime::get();
+bool SomeipFactory::load_config_file(const std::string& filepath) {
+  std::ifstream stream(filepath);
 
-  app_ = runtime_->create_application(Utils::get_app_name());
-
-  if VUNLIKELY (!app_ || !app_->init()) {
-    VLOG_E("SomeipFactory: Failed to init app.");
-    return;
+  if VUNLIKELY (!stream.is_open()) {
+    CLOG_E("SomeipFactory: Cannot open config file [%s].", filepath.c_str());
+    return false;
   }
 
-  initialized_.store(true, std::memory_order_release);
+  try {
+    nlohmann::json root;
+    stream >> root;
 
-  app_->register_message_handler(
-      service_id_, instance_id_, someip::ANY_METHOD, [this](const std::shared_ptr<someip::message>& request) {
-        if VUNLIKELY (request->get_message_type() != someip::message_type_e::MT_REQUEST &&
-                      request->get_message_type() != someip::message_type_e::MT_REQUEST_NO_RETURN) {
-          return;
+    Transport::PropertiesMap parsed_global;
+    std::map<std::pair<uint16_t, uint16_t>, ServiceConfig> parsed_services;
+
+    const auto scalar = [](const nlohmann::json& value) {
+      if (value.is_string()) {
+        return value.get<std::string>();
+      }
+
+      if (value.is_boolean()) {
+        return value.get<bool>() ? std::string("true") : std::string("false");
+      }
+
+      if (value.is_number_unsigned()) {
+        return std::to_string(value.get<uint64_t>());
+      }
+
+      if (value.is_number_integer()) {
+        return std::to_string(value.get<int64_t>());
+      }
+
+      return std::string();
+    };
+
+    const auto id = [&scalar](const nlohmann::json& value) {
+      const auto text = scalar(value);
+      const char* begin = text.data();
+      const char* end = begin + text.size();
+      int base = 10;
+
+      if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        begin += 2;
+        base = 16;
+      }
+
+      uint64_t parsed = 0;
+      const auto result = std::from_chars(begin, end, parsed, base);
+
+      if (result.ec != std::errc() || result.ptr != end || parsed > std::numeric_limits<uint16_t>::max()) {
+        return uint16_t{0};
+      }
+
+      return static_cast<uint16_t>(parsed);
+    };
+
+    const auto port_value = [&id](const nlohmann::json& value) {
+      if (value.is_object() && value.contains("port")) {
+        return id(value["port"]);
+      }
+
+      return id(value);
+    };
+
+    if (root.contains("unicast")) {
+      parsed_global["someip.local_ip"] = scalar(root["unicast"]);
+    }
+
+    if (root.contains("applications") && root["applications"].is_array()) {
+      const std::string app_name = Utils::get_app_name();
+
+      for (const auto& app : root["applications"]) {
+        if VUNLIKELY (!app.is_object() || !app.contains("id")) {
+          continue;
         }
 
-        NodeImpl* owner = nullptr;
-        NodeImpl::LoopGatePtr loop_gate;
-        MessageLoop* message_loop = nullptr;
+        const auto cid = scalar(app["id"]);
 
-        traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
-          const auto* transport_ptr = impl->get_target_transport<SomeipTransport>();
+        if (cid.empty()) {
+          continue;
+        }
 
-          if VUNLIKELY (transport_ptr->method != request->get_method() || impl->has_suspend) {
-            ignore_called();
-            return;
-          }
+        if (app.contains("name") && scalar(app["name"]) == app_name) {
+          parsed_global["someip.client_id"] = cid;
+          break;
+        }
+      }
+    }
 
-          if VUNLIKELY (has_called()) {
-            VLOG_F(*transport_ptr, "Two identical service requests.");
-            return;
-          }
+    if (root.contains("service-discovery") && root["service-discovery"].is_object()) {
+      const auto& sd = root["service-discovery"];
 
-          message_loop = impl->get_message_loop();
+      if (sd.contains("enable")) {
+        parsed_global["someip.sd.enabled"] = scalar(sd["enable"]);
+      }
 
-          if (message_loop) {
-            owner = impl;
-            loop_gate = impl->get_loop_gate();
-            return;
-          }
+      if (sd.contains("multicast")) {
+        parsed_global["someip.sd.multicast_ip"] = scalar(sd["multicast"]);
+      }
 
-          process_request(impl, request, callback);
-        });
+      if (sd.contains("port")) {
+        parsed_global["someip.sd.multicast_port"] = scalar(sd["port"]);
+      }
 
-        if (message_loop) {
-          const bool posted = NodeImpl::post_to_loop_gate(
-              loop_gate, message_loop, [weak = weak_from_this(), request = request, owner, message_loop]() {
-                auto self = weak.lock();
+      if (sd.contains("ttl")) {
+        parsed_global["someip.sd.ttl"] = scalar(sd["ttl"]);
+      }
 
-                if VUNLIKELY (!self) {
-                  return;
-                }
+      if (sd.contains("cyclic_offer_delay")) {
+        parsed_global["someip.sd.cyclic_offer_delay"] = scalar(sd["cyclic_offer_delay"]);
+      }
 
-                bool handled = false;
+      if (sd.contains("initial_delay_min")) {
+        parsed_global["someip.sd.initial_delay_min"] = scalar(sd["initial_delay_min"]);
+      }
 
-                self->invoke_req_resp_callback(owner, [&](NodeImpl* target, const auto& target_callback) {
-                  if VLIKELY (target->get_message_loop() == message_loop && !target->has_suspend) {
-                    handled = true;
-                    self->process_request(target, request, target_callback);
-                  }
-                });
+      if (sd.contains("initial_delay_max")) {
+        parsed_global["someip.sd.initial_delay_max"] = scalar(sd["initial_delay_max"]);
+      }
 
-                if VUNLIKELY (!handled && request->get_message_type() == someip::message_type_e::MT_REQUEST &&
-                              self->runtime_ && self->app_ && self->is_initialized()) {
-                  auto error_resp = self->runtime_->create_response(request);
-                  error_resp->set_message_type(someip::message_type_e::MT_ERROR);
-                  error_resp->set_return_code(someip::return_code_e::E_NOT_READY);
-                  self->app_->send(error_resp);
-                }
-              });
+      if (sd.contains("repetitions_base_delay")) {
+        parsed_global["someip.sd.repetitions_base_delay"] = scalar(sd["repetitions_base_delay"]);
+      }
+    }
 
-          if VUNLIKELY (!posted && request->get_message_type() == someip::message_type_e::MT_REQUEST) {
-            auto error_resp = runtime_->create_response(request);
-            error_resp->set_message_type(someip::message_type_e::MT_ERROR);
-            error_resp->set_return_code(someip::return_code_e::E_NOT_READY);
-            app_->send(error_resp);
+    if (root.contains("e2e") && root["e2e"].is_object() && root["e2e"].contains("e2e_enabled")) {
+      parsed_global["someip.e2e.enabled"] = scalar(root["e2e"]["e2e_enabled"]);
+    }
+
+    const auto apply_simple_config = [&parsed_global, &scalar](const nlohmann::json& config) {
+      if (config.contains("transport")) {
+        parsed_global["someip.transport"] = scalar(config["transport"]);
+      }
+
+      if (config.contains("local_ip")) {
+        parsed_global["someip.local_ip"] = scalar(config["local_ip"]);
+      }
+
+      if (config.contains("local_port")) {
+        parsed_global["someip.local_port"] = scalar(config["local_port"]);
+      }
+
+      if (config.contains("remote_ip")) {
+        parsed_global["someip.remote_ip"] = scalar(config["remote_ip"]);
+      }
+
+      if (config.contains("remote_port")) {
+        parsed_global["someip.remote_port"] = scalar(config["remote_port"]);
+      }
+
+      if (config.contains("client_id")) {
+        parsed_global["someip.client_id"] = scalar(config["client_id"]);
+      }
+
+      if (config.contains("interface_version")) {
+        parsed_global["someip.interface_version"] = scalar(config["interface_version"]);
+      }
+
+      if (config.contains("sd") && config["sd"].is_object()) {
+        const auto& sd = config["sd"];
+
+        if (sd.contains("enabled")) {
+          parsed_global["someip.sd.enabled"] = scalar(sd["enabled"]);
+        }
+
+        if (sd.contains("multicast_ip")) {
+          parsed_global["someip.sd.multicast_ip"] = scalar(sd["multicast_ip"]);
+        }
+
+        if (sd.contains("multicast_port")) {
+          parsed_global["someip.sd.multicast_port"] = scalar(sd["multicast_port"]);
+        }
+
+        if (sd.contains("ttl")) {
+          parsed_global["someip.sd.ttl"] = scalar(sd["ttl"]);
+        }
+
+        if (sd.contains("cyclic_offer_delay")) {
+          parsed_global["someip.sd.cyclic_offer_delay"] = scalar(sd["cyclic_offer_delay"]);
+        }
+
+        if (sd.contains("initial_delay_min")) {
+          parsed_global["someip.sd.initial_delay_min"] = scalar(sd["initial_delay_min"]);
+        }
+
+        if (sd.contains("initial_delay_max")) {
+          parsed_global["someip.sd.initial_delay_max"] = scalar(sd["initial_delay_max"]);
+        }
+
+        if (sd.contains("repetitions_base_delay")) {
+          parsed_global["someip.sd.repetitions_base_delay"] = scalar(sd["repetitions_base_delay"]);
+        }
+      }
+
+      if (config.contains("e2e") && config["e2e"].is_object() && config["e2e"].contains("enabled")) {
+        parsed_global["someip.e2e.enabled"] = scalar(config["e2e"]["enabled"]);
+      }
+    };
+
+    apply_simple_config(root);
+
+    if (root.contains("opensomeip") && root["opensomeip"].is_object()) {
+      apply_simple_config(root["opensomeip"]);
+    }
+
+    if (root.contains("services") && root["services"].is_array()) {
+      for (const auto& service : root["services"]) {
+        if VUNLIKELY (!service.is_object() || !service.contains("service") || !service.contains("instance")) {
+          continue;
+        }
+
+        ServiceConfig config;
+
+        if (service.contains("unicast")) {
+          config.unicast = scalar(service["unicast"]);
+        }
+
+        if (service.contains("protocol")) {
+          const auto proto = to_lower_ascii(scalar(service["protocol"]));
+
+          if (proto == "udp" || proto == "tcp" || proto == "unreliable" || proto == "reliable") {
+            config.transport = proto;
           }
         }
-      });
+
+        if (service.contains("unreliable")) {
+          if (config.transport.empty()) {
+            config.transport = "udp";
+          }
+
+          config.unreliable_port = port_value(service["unreliable"]);
+        }
+
+        if (service.contains("reliable")) {
+          if (config.transport.empty()) {
+            config.transport = "tcp";
+          }
+
+          config.reliable_port = port_value(service["reliable"]);
+
+          if (service["reliable"].is_object() && service["reliable"].contains("enable-magic-cookies")) {
+            config.magic_cookies = is_true_value(scalar(service["reliable"]["enable-magic-cookies"]));
+          }
+        }
+
+        if (!config.transport.empty() && (config.unreliable_port != 0 || config.reliable_port != 0)) {
+          parsed_services[{id(service["service"]), id(service["instance"])}] = std::move(config);
+        }
+      }
+    }
+
+    std::lock_guard lock(config_mtx_);
+    config_properties_ = std::move(parsed_global);
+    service_configs_ = std::move(parsed_services);
+  } catch (const nlohmann::json::exception& error) {
+    CLOG_E("SomeipFactory: Invalid JSON config [%s]: %s.", filepath.c_str(), error.what());
+    return false;
+  }
+
+  return true;
 }
 
-void SomeipServer::process_request(NodeImpl* impl, const std::shared_ptr<someip::message>& request,
-                                   const NodeImpl::ReqRespCallback& callback) {
-  auto payload = request->get_payload();
-  Bytes req_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
+Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport& transport,
+                                                           const Transport::PropertiesMap& node_properties) const {
+  static constexpr std::array<std::pair<const char*, const char*>, 11> kEnvironmentProperties{{
+      {"VLINK_SOMEIP_TRANSPORT", "someip.transport"},
+      {"VLINK_SOMEIP_LOCAL_IP", "someip.local_ip"},
+      {"VLINK_SOMEIP_LOCAL_PORT", "someip.local_port"},
+      {"VLINK_SOMEIP_REMOTE_IP", "someip.remote_ip"},
+      {"VLINK_SOMEIP_REMOTE_PORT", "someip.remote_port"},
+      {"VLINK_SOMEIP_CLIENT_ID", "someip.client_id"},
+      {"VLINK_SOMEIP_INTERFACE_VERSION", "someip.interface_version"},
+      {"VLINK_SOMEIP_SD", "someip.sd.enabled"},
+      {"VLINK_SOMEIP_SD_MULTICAST_IP", "someip.sd.multicast_ip"},
+      {"VLINK_SOMEIP_SD_MULTICAST_PORT", "someip.sd.multicast_port"},
+      {"VLINK_SOMEIP_E2E", "someip.e2e.enabled"},
+  }};
 
-  if (static_cast<ServerImpl*>(impl)->is_resp_type &&
-      request->get_message_type() == someip::message_type_e::MT_REQUEST) {
-    Bytes resp_data;
+  Transport::PropertiesMap properties;
 
-    callback(0, req_data, &resp_data);
+  {
+    std::lock_guard lock(config_mtx_);
+    properties = config_properties_;
+    const auto service_iter = service_configs_.find({transport.service, transport.instance});
 
-    if VUNLIKELY (resp_data.size() > SomeipSerializer::kMaxPayloadSize) {
-      VLOG_E(*impl->get_target_transport<SomeipTransport>(), "SOME/IP response payload exceeds the protocol limit.");
+    if (service_iter != service_configs_.end()) {
+      if (!service_iter->second.transport.empty()) {
+        properties["someip.transport"] = service_iter->second.transport;
+      }
+
+      if (!service_iter->second.unicast.empty()) {
+        const auto impl_type = transport.get_impl_type();
+        const bool is_server = impl_type == kServer || impl_type == kPublisher || impl_type == kSetter;
+        properties[is_server ? "someip.local_ip" : "someip.remote_ip"] = service_iter->second.unicast;
+      }
+    }
+  }
+
+  for (const auto& [environment, property] : kEnvironmentProperties) {
+    const auto value = Utils::get_env(environment);
+
+    if (!value.empty()) {
+      properties[property] = value;
+    }
+  }
+
+  static constexpr std::array<const char*, 16> kKnownProperties{{
+      "someip.transport",
+      "someip.local_ip",
+      "someip.local_port",
+      "someip.remote_ip",
+      "someip.remote_port",
+      "someip.client_id",
+      "someip.interface_version",
+      "someip.sd.enabled",
+      "someip.sd.multicast_ip",
+      "someip.sd.multicast_port",
+      "someip.sd.ttl",
+      "someip.sd.cyclic_offer_delay",
+      "someip.sd.initial_delay_min",
+      "someip.sd.initial_delay_max",
+      "someip.sd.repetitions_base_delay",
+      "someip.e2e.enabled",
+  }};
+
+  auto apply_property = [&properties](const std::string& key, const std::string& value) {
+    std::string normalized = key;
+
+    if (Helpers::has_startwith(key, "osomeip.")) {
+      normalized = "someip." + key.substr(8);
+    }
+
+    if (Helpers::has_startwith(normalized, "someip.") &&
+        std::none_of(kKnownProperties.begin(), kKnownProperties.end(),
+                     [&normalized](const char* known) { return normalized == known; })) {
+      CLOG_W("SomeipFactory: Unknown property [%s], ignoring.", key.c_str());
       return;
     }
 
-    auto response = runtime_->create_response(request);
+    properties[normalized] = value;
+  };
 
-    response->set_payload(resp_data.empty()
-                              ? runtime_->create_payload()
-                              : runtime_->create_payload(resp_data.data(), static_cast<uint32_t>(resp_data.size())));
-
-    app_->send(response);
-  } else {
-    callback(0, req_data, nullptr);
+  for (const auto& entry : SomeipTransport::get_global_all_properties()) {
+    apply_property(entry.first, entry.second);
   }
+
+  for (const auto& entry : node_properties) {
+    apply_property(entry.first, entry.second);
+  }
+
+  const auto impl_type = transport.get_impl_type();
+  const bool server = impl_type == kServer || impl_type == kPublisher || impl_type == kSetter;
+  const auto settings = make_settings(transport.service, transport.instance, server, properties);
+
+  Transport::PropertiesMap resolved{
+      {"someip.transport", settings.use_tcp ? "tcp" : "udp"},
+      {"someip.local_ip", settings.local_ip},
+      {"someip.local_port", std::to_string(settings.local_port)},
+      {"someip.interface_version", std::to_string(settings.interface_version)},
+      {"someip.sd.enabled", settings.sd_enabled ? "true" : "false"},
+      {"someip.sd.multicast_ip",
+       std::string(settings.sd.multicast_address.data(), settings.sd.multicast_address.size())},
+      {"someip.sd.multicast_port", std::to_string(settings.sd.multicast_port)},
+      {"someip.sd.ttl", std::to_string(settings.sd.ttl.count() / 1000)},
+      {"someip.e2e.enabled", settings.e2e_enabled ? "true" : "false"},
+  };
+
+  if (server) {
+    resolved["someip.sd.cyclic_offer_delay"] = std::to_string(settings.sd.cyclic_offer.count());
+    resolved["someip.sd.initial_delay_min"] = std::to_string(settings.sd.initial_delay_min.count());
+    resolved["someip.sd.initial_delay_max"] = std::to_string(settings.sd.initial_delay_max.count());
+    resolved["someip.sd.repetitions_base_delay"] = std::to_string(settings.sd.repetition_base.count());
+  } else {
+    resolved["someip.remote_ip"] = settings.remote_ip;
+    resolved["someip.remote_port"] = std::to_string(settings.remote_port);
+    resolved["someip.client_id"] = std::to_string(settings.client_id);
+  }
+
+  return resolved;
+}
+
+SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance, bool server,
+                                            const Transport::PropertiesMap& properties) const {
+  SomeipSettings settings;
+  const auto number = [&properties](const char* key, uint64_t fallback, uint64_t maximum) {
+    const auto iter = properties.find(key);
+
+    if (iter == properties.end() || iter->second.empty()) {
+      return fallback;
+    }
+
+    const auto& value = iter->second;
+    const char* begin = value.data();
+    const char* end = begin + value.size();
+    int base = 10;
+
+    if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
+      begin += 2;
+      base = 16;
+    }
+
+    uint64_t parsed = 0;
+    const auto result = std::from_chars(begin, end, parsed, base);
+
+    if (result.ec != std::errc() || result.ptr != end || parsed > maximum) {
+      CLOG_W("SomeipFactory: Invalid value [%s] for property [%s], using fallback [%" PRIu64 "].", value.c_str(), key,
+             fallback);
+      return fallback;
+    }
+
+    return parsed;
+  };
+
+  auto iter = properties.find("someip.transport");
+
+  if (iter != properties.end() && !iter->second.empty()) {
+    const auto transport_value = to_lower_ascii(iter->second);
+
+    if (transport_value == "tcp" || transport_value == "reliable") {
+      settings.use_tcp = true;
+    } else if (transport_value == "udp" || transport_value == "unreliable") {
+      settings.use_tcp = false;
+    } else {
+      CLOG_W("SomeipFactory: Invalid value [%s] for property [someip.transport], using fallback [udp].",
+             iter->second.c_str());
+    }
+  }
+
+  iter = properties.find("someip.local_ip");
+
+  if (iter != properties.end()) {
+    settings.local_ip = iter->second;
+  }
+
+  iter = properties.find("someip.remote_ip");
+
+  if (iter != properties.end()) {
+    settings.remote_ip = iter->second;
+  }
+
+  const auto available = static_cast<uint32_t>(std::numeric_limits<uint16_t>::max()) - kDefaultBasePort + 1U;
+  const auto span = std::min<uint32_t>(available, kDefaultPortSpan);
+  const auto offset = (static_cast<uint32_t>(service) * 31U + instance) % span;
+  auto service_port = static_cast<uint16_t>(kDefaultBasePort + offset);
+  bool magic_cookies = false;
+
+  {
+    std::lock_guard lock(config_mtx_);
+    auto service_iter = service_configs_.find({service, instance});
+
+    if (service_iter != service_configs_.end()) {
+      const auto configured_port =
+          settings.use_tcp ? service_iter->second.reliable_port : service_iter->second.unreliable_port;
+
+      if (configured_port != 0) {
+        service_port = configured_port;
+      }
+
+      magic_cookies = service_iter->second.magic_cookies;
+    }
+  }
+
+  settings.local_port = static_cast<uint16_t>(
+      number("someip.local_port", server ? service_port : 0, std::numeric_limits<uint16_t>::max()));
+  settings.remote_port =
+      static_cast<uint16_t>(number("someip.remote_port", service_port, std::numeric_limits<uint16_t>::max()));
+
+  if (server && settings.local_port == 0) {
+    settings.local_port = service_port;
+  }
+
+  if (settings.remote_port == 0) {
+    settings.remote_port = service_port;
+  }
+
+  const auto process_client_id = static_cast<uint16_t>(static_cast<uint16_t>(Utils::get_pid()) | 1U);
+  settings.client_id =
+      static_cast<uint16_t>(number("someip.client_id", process_client_id, std::numeric_limits<uint16_t>::max()));
+
+  if (settings.client_id == 0) {
+    settings.client_id = process_client_id;
+  }
+
+  settings.interface_version = static_cast<uint8_t>(number("someip.interface_version", 0, 0xFF));
+
+  iter = properties.find("someip.sd.enabled");
+
+  if (iter != properties.end()) {
+    settings.sd_enabled = is_true_value(iter->second);
+  }
+
+  settings.sd.multicast_address = "224.224.224.245";
+  iter = properties.find("someip.sd.multicast_ip");
+
+  if (iter != properties.end()) {
+    settings.sd.multicast_address = iter->second;
+  }
+
+  settings.sd.multicast_port = static_cast<uint16_t>(
+      number("someip.sd.multicast_port", settings.sd.multicast_port, std::numeric_limits<uint16_t>::max()));
+  settings.sd.unicast_address = settings.local_ip;
+
+  const auto sd_ttl_seconds = number("someip.sd.ttl", static_cast<uint64_t>(settings.sd.ttl.count() / 1000), 0xFFFFFFU);
+
+  if (sd_ttl_seconds > 0) {
+    settings.sd.ttl = std::chrono::milliseconds(sd_ttl_seconds * 1000U);
+  }
+
+  const auto sd_cyclic_ms =
+      number("someip.sd.cyclic_offer_delay", static_cast<uint64_t>(settings.sd.cyclic_offer.count()), 3600000U);
+  settings.sd.cyclic_offer = std::chrono::milliseconds(sd_cyclic_ms);
+
+  const auto sd_init_min_ms =
+      number("someip.sd.initial_delay_min", static_cast<uint64_t>(settings.sd.initial_delay_min.count()), 60000U);
+  const auto sd_init_max_ms =
+      number("someip.sd.initial_delay_max", static_cast<uint64_t>(settings.sd.initial_delay_max.count()), 60000U);
+  settings.sd.initial_delay_min = std::chrono::milliseconds(sd_init_min_ms);
+  settings.sd.initial_delay_max = std::chrono::milliseconds(std::max(sd_init_min_ms, sd_init_max_ms));
+  settings.sd.initial_delay = settings.sd.initial_delay_max;
+
+  const auto sd_rep_base_ms =
+      number("someip.sd.repetitions_base_delay", static_cast<uint64_t>(settings.sd.repetition_base.count()), 60000U);
+  settings.sd.repetition_base = std::chrono::milliseconds(sd_rep_base_ms);
+
+  const someip::transport::Endpoint sd_endpoint(settings.sd.multicast_address, settings.sd.multicast_port,
+                                                someip::transport::TransportProtocol::UDP);
+
+  if VUNLIKELY (settings.sd_enabled && (!sd_endpoint.is_ipv4() || !sd_endpoint.is_multicast())) {
+    VLOG_E("SomeipFactory: OpenSOMEIP SD requires a valid IPv4 multicast endpoint.");
+    settings.sd_enabled = false;
+  }
+
+  iter = properties.find("someip.e2e.enabled");
+
+  if (iter != properties.end()) {
+    settings.e2e_enabled = is_true_value(iter->second);
+  }
+
+  settings.e2e.data_id = service;
+  settings.e2e.enable_counter = false;
+  settings.e2e.enable_freshness = false;
+
+  if (settings.e2e_enabled) {
+    static std::once_flag e2e_profile_flag;
+    std::call_once(e2e_profile_flag, someip::e2e::initialize_basic_profile);
+  }
+
+  if (settings.use_tcp) {
+#ifndef _WIN32
+    static std::once_flag sigpipe_flag;
+    std::call_once(sigpipe_flag, [] { std::signal(SIGPIPE, SIG_IGN); });
+#endif
+  }
+
+  const size_t header_size =
+      someip::Message::get_header_size() + (settings.e2e_enabled ? someip::e2e::E2EHeader::get_header_size() : 0);
+  size_t message_limit = kMaxUdpPayload;
+
+  if (settings.use_tcp) {
+    message_limit = settings.tcp.max_receive_buffer;
+  } else if (settings.e2e_enabled) {
+    message_limit = settings.udp.max_message_size;
+  }
+
+  settings.max_payload_size = message_limit > header_size ? message_limit - header_size : 0;
+  settings.tcp.magic_cookie_enabled = magic_cookies;
+
+  return settings;
+}
+
+std::shared_ptr<SomeipSd> SomeipFactory::acquire_sd(const someip::sd::SdConfig& config) {
+  const SdDomainKey key{std::string(config.multicast_address.data(), config.multicast_address.size()),
+                        config.multicast_port,
+                        std::string(config.unicast_address.data(), config.unicast_address.size())};
+
+  std::lock_guard lock(sd_mtx_);
+  auto& slot = sds_[key];
+  auto sd = slot.lock();
+
+  if (!sd) {
+    sd = std::make_shared<SomeipSd>(config);
+    slot = sd;
+  }
+
+  return sd;
+}
+
+SomeipServer::SomeipServer(const SomeipID& id) {
+  service_id_ = std::get<1>(id);
+  instance_id_ = std::get<2>(id);
+  settings_ = SomeipFactory::get().make_settings(service_id_, instance_id_, true, std::get<3>(id));
+
+  const auto protocol =
+      settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
+  const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port, protocol);
+
+  if VUNLIKELY (!local_endpoint.is_ipv4()) {
+    VLOG_E("SomeipServer: OpenSOMEIP transport requires an IPv4 local endpoint.");
+    return;
+  }
+
+  if (settings_.use_tcp) {
+    transport_ = std::make_unique<someip::transport::TcpTransport>(settings_.tcp);
+  } else {
+    transport_ = std::make_unique<someip::transport::UdpTransport>(local_endpoint, settings_.udp);
+  }
+
+  transport_->set_listener(this);
 }
 
 SomeipServer::~SomeipServer() {
-  if (app_ && initialized_.load(std::memory_order_acquire)) {
-    app_->stop_offer_service(service_id_, instance_id_);
-    app_->unregister_message_handler(service_id_, instance_id_, someip::ANY_METHOD);
-    app_->clear_all_handler();
+  if (transport_) {
+    transport_->set_listener(nullptr);
+  }
 
-    if (has_started_.load(std::memory_order_acquire)) {
-      app_->stop();
+  if (sd_) {
+    const auto current_thread = Utils::get_native_thread_id();
+
+    if (sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
+      std::thread([service = service_id_, instance = instance_id_, raw = this, sd = std::move(sd_)]() mutable {
+        sd->unregister_server(service, instance, raw);
+      }).detach();
+    } else {
+      sd_->unregister_server(service_id_, instance_id_, this);
+      sd_.reset();
     }
   }
 
-  if (thread_.joinable()) {
-    if (thread_.get_id() == std::this_thread::get_id()) {
-      thread_.detach();
+  if (transport_) {
+    if (SomeipCallbackScope::contains(this) ||
+        receive_thread_id_.load(std::memory_order_acquire) == Utils::get_native_thread_id()) {
+      std::thread([transport = std::move(transport_)]() mutable { static_cast<void>(transport->stop()); }).detach();
     } else {
-      thread_.join();
+      static_cast<void>(transport_->stop());
     }
   }
 }
 
-std::any SomeipServer::get_native_handle() const { return app_.get(); }
-
-std::shared_ptr<someip::application> SomeipServer::app() { return app_; }
+std::any SomeipServer::get_native_handle() const { return transport_.get(); }
 
 void SomeipServer::start() {
-  if VUNLIKELY (!initialized_.load(std::memory_order_acquire)) {
+  if (has_started_.load(std::memory_order_acquire)) {
     return;
   }
 
-  bool expected = false;
+  std::lock_guard start_lock(start_mtx_);
 
-  if (has_started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-    app_->offer_service(service_id_, instance_id_);
-    thread_ = std::thread([app = app_, runtime = runtime_]() {
-      (void)runtime;
-      app->start();
-    });
-  }
-}
-
-std::unordered_map<someip::eventgroup_t, std::unordered_set<someip::client_t>>& SomeipServer::get_clients() {
-  return clients_;
-}
-
-std::mutex& SomeipServer::get_client_mtx() { return client_mtx_; }
-
-void SomeipServer::acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                                 someip::event_type_e event_type, bool register_sub_handler) {
-  auto current_app = app_;
-
-  if VUNLIKELY (!current_app || !is_initialized()) {
+  if (has_started_.load(std::memory_order_relaxed)) {
     return;
   }
 
-  std::lock_guard event_lock(event_mtx_);
+  if (settings_.use_tcp && transport_) {
+    const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
+                                                     someip::transport::TransportProtocol::TCP);
+    auto* transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
 
-  auto& entry = event_entries_[event];
-  const bool first_event = entry.ref_count == 0U;
-
-  if (first_event) {
-    entry.event_type = event_type;
-  }
-
-  ++entry.ref_count;
-  bool groups_expanded = false;
-
-  for (auto g : groups) {
-    if (++entry.group_refs[g] == 1U) {
-      groups_expanded = true;
+    if (transport->initialize(local_endpoint) != someip::Result::SUCCESS ||
+        transport->enable_server_mode(static_cast<int>(settings_.tcp.max_connections)) != someip::Result::SUCCESS) {
+      CLOG_E("SomeipServer: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
+      return;
     }
   }
 
-  if (first_event) {
-    current_app->offer_event(service_id_, instance_id_, event, groups, entry.event_type);
-  } else if VUNLIKELY (groups_expanded) {
-    std::set<someip::eventgroup_t> active_groups;
-
-    for (const auto& [g, count] : entry.group_refs) {
-      if (count > 0U) {
-        active_groups.emplace(g);
-      }
-    }
-
-    current_app->stop_offer_event(service_id_, instance_id_, event);
-    current_app->offer_event(service_id_, instance_id_, event, active_groups, entry.event_type);
-  }
-
-  if (!register_sub_handler) {
+  if VUNLIKELY (!transport_ || transport_->start() != someip::Result::SUCCESS) {
+    CLOG_E("SomeipServer: Failed to start service [0x%04x/0x%04x].", static_cast<unsigned>(service_id_),
+           static_cast<unsigned>(instance_id_));
     return;
   }
 
-  for (auto g : groups) {
-    if (++sub_group_refs_[g] != 1U) {
-      continue;
+  if (settings_.sd_enabled) {
+    sd_ = SomeipFactory::get().acquire_sd(settings_.sd);
+
+    someip::sd::ServiceInstance instance(service_id_, instance_id_, settings_.interface_version, 0);
+    instance.protocol = settings_.use_tcp ? 0x06 : 0x11;
+    instance.ttl_seconds = static_cast<uint32_t>(settings_.sd.ttl.count() / 1000);
+
+    const auto local_endpoint = transport_->get_local_endpoint();
+    const std::string address(local_endpoint.get_address().data(), local_endpoint.get_address().size());
+    const auto endpoint = address + ":" + std::to_string(local_endpoint.get_port());
+
+    if VUNLIKELY (!sd_ || !sd_->register_server(service_id_, instance_id_, instance, endpoint, settings_.sd, this,
+                                                weak_from_this())) {
+      VLOG_E("SomeipServer: Failed to offer service through OpenSOMEIP SD.");
+      sd_.reset();
     }
-
-    current_app->register_subscription_handler(
-        service_id_, instance_id_, g,
-        [weak = weak_from_this(), g](someip::client_t client_id, VSOMEIP_SUB_HANDLE_ARG, bool is_reg) {
-          auto object = weak.lock();
-
-          if VUNLIKELY (!object) {
-            return false;
-          }
-
-          {
-            std::lock_guard lock(object->get_client_mtx());
-            auto& clients = object->get_clients()[g];
-
-            if (is_reg) {
-              clients.emplace(client_id);
-            } else {
-              clients.erase(client_id);
-            }
-          }
-
-          object->traverse_sub_connect_callback([is_reg](NodeImpl*, const auto& callback) { callback(is_reg); });
-
-          return is_reg;
-        });
   }
+
+  has_started_.store(true, std::memory_order_release);
 }
 
-void SomeipServer::release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                                 bool unregister_sub_handler) {
-  auto current_app = app_;
-  const bool app_ready = current_app && is_initialized();
+void SomeipServer::on_sd_subscription(uint16_t group, const someip::transport::Endpoint& subscriber,
+                                      someip::sd::InitialDataDelivery initial_data) {
+  sd_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
 
-  std::lock_guard event_lock(event_mtx_);
-
-  if (unregister_sub_handler) {
-    for (auto g : groups) {
-      auto iter = sub_group_refs_.find(g);
-
-      if (iter == sub_group_refs_.end()) {
-        continue;
-      }
-
-      if (--iter->second > 0U) {
-        continue;
-      }
-
-      sub_group_refs_.erase(iter);
-
-      if (app_ready) {
-        current_app->unregister_subscription_handler(service_id_, instance_id_, g);
-      }
-
-      std::lock_guard lock(client_mtx_);
-      clients_.erase(g);
-    }
-  }
-
-  auto event_iter = event_entries_.find(event);
-
-  if (event_iter != event_entries_.end()) {
-    auto& entry = event_iter->second;
-
-    for (auto g : groups) {
-      auto g_iter = entry.group_refs.find(g);
-
-      if (g_iter != entry.group_refs.end() && --g_iter->second == 0U) {
-        entry.group_refs.erase(g_iter);
-      }
-    }
-
-    if (--entry.ref_count == 0U) {
-      event_entries_.erase(event_iter);
-
-      if (app_ready) {
-        current_app->stop_offer_event(service_id_, instance_id_, event);
-      }
-    }
-  }
-}
-
-// SomeipClient
-SomeipClient::SomeipClient(const SomeipID& id) {
-  std::tie(std::ignore, service_id_, instance_id_) = id;
-
-  runtime_ = someip::runtime::get();
-
-  app_ = runtime_->create_application(Utils::get_app_name());
-
-  if VUNLIKELY (!app_ || !app_->init()) {
-    VLOG_E("SomeipFactory: Failed to init app.");
+  if VUNLIKELY (!subscriber.is_ipv4() || subscriber.get_port() == 0 ||
+                subscriber.get_port() == settings_.sd.multicast_port) {
     return;
   }
 
-  initialized_.store(true, std::memory_order_release);
-
-  // connected_ = app()->is_available(service_id_, instance_id_);
-  app_->register_message_handler(
-      service_id_, instance_id_, someip::ANY_EVENT, [this](const std::shared_ptr<someip::message>& message) {
-        if (message->get_message_type() == someip::message_type_e::MT_NOTIFICATION) {
-          auto payload = message->get_payload();
-          Bytes msg_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
-          LoopRoute first_route;
-          std::vector<LoopRoute> other_routes;
-
-          traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
-            const auto* transport = impl->get_target_transport<SomeipTransport>();
-
-            if VUNLIKELY (transport->event != message->get_method() || impl->has_suspend) {
-              return;
-            }
-
-            auto* loop = impl->get_message_loop();
-
-            if (!loop) {
-              callback(msg_data);
-            } else if (!first_route.loop) {
-              first_route = {loop, impl->get_loop_gate()};
-            } else if (loop != first_route.loop &&
-                       std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
-              other_routes.push_back({loop, impl->get_loop_gate()});
-            }
-          });
-
-          auto post = [&](const LoopRoute& target) {
-            post_to_subscriber_loop(target, [weak = weak_from_this(), message = message, loop = target.loop]() {
-              auto self = weak.lock();
-
-              if VUNLIKELY (!self) {
-                return;
-              }
-
-              auto payload = message->get_payload();
-              Bytes data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
-
-              self->traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
-                const auto* transport = impl->get_target_transport<SomeipTransport>();
-
-                if (impl->get_message_loop() == loop && !impl->has_suspend &&
-                    transport->event == message->get_method()) {
-                  callback(data);
-                }
-              });
-            });
-          };
-
-          if (first_route.loop) {
-            post(first_route);
-          }
-
-          for (const auto& route : other_routes) {
-            post(route);
-          }
-        } else if (message->get_message_type() == someip::message_type_e::MT_RESPONSE) {
-          auto payload = message->get_payload();
-          Bytes resp_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
-
-          ResponseCallback response;
-          {
-            std::lock_guard lock(mtx_);
-            auto iter = resp_callbacks_.find(message->get_request());
-
-            if VUNLIKELY (iter == resp_callbacks_.end()) {
-              return;
-            }
-
-            response = std::move(iter->second);
-            resp_callbacks_.erase(iter);
-          }
-
-          if (!response.dispatch) {
-            response.callback(resp_data);
-
-            return;
-          }
-
-          MessageLoop* message_loop = nullptr;
-          NodeImpl::LoopGatePtr loop_gate;
-
-          invoke_callback(response.owner, [&]() {
-            message_loop = response.owner->get_message_loop();
-
-            if (!message_loop) {
-              response.callback(resp_data);
-              return;
-            }
-
-            loop_gate = response.owner->get_loop_gate();
-          });
-
-          if (message_loop) {
-            NodeImpl::post_to_loop_gate(
-                loop_gate, message_loop,
-                [weak = weak_from_this(), owner = response.owner, message_loop, callback = std::move(response.callback),
-                 message = message]() {
-                  auto self = weak.lock();
-
-                  if VUNLIKELY (!self) {
-                    return;
-                  }
-
-                  bool attached = false;
-                  self->invoke_callback(owner, [&]() { attached = owner->get_message_loop() == message_loop; });
-
-                  if VLIKELY (attached) {
-                    auto payload = message->get_payload();
-
-                    callback(payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes());
-                  }
-                });
-          }
-        } else if (message->get_message_type() == someip::message_type_e::MT_ERROR) {
-          ResponseCallback response;
-          {
-            std::lock_guard lock(mtx_);
-            auto iter = resp_callbacks_.find(message->get_request());
-
-            if VUNLIKELY (iter == resp_callbacks_.end()) {
-              return;
-            }
-
-            response = std::move(iter->second);
-            resp_callbacks_.erase(iter);
-          }
-
-          if (response.error_callback) {
-            response.error_callback();
-          }
-        }
-      });
-
-  app_->register_availability_handler(
-      service_id_, instance_id_, [this](someip::service_t service, someip::instance_t instance, bool is_available) {
-        if VUNLIKELY (service != service_id_ || instance_id_ != instance) {
-          return;
-        }
-
-        connected_.store(is_available, std::memory_order_release);
-
-        traverse_server_connect_callback([is_available](NodeImpl*, const auto& callback) { callback(is_available); });
-      });
+  const auto expected_proto =
+      settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
+  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(), expected_proto);
+  const bool send_initial = initial_data != someip::sd::InitialDataDelivery::SUPPRESSED;
+  const bool force_initial = initial_data == someip::sd::InitialDataDelivery::REQUESTED;
+  update_subscriber(target_endpoint, SomeipTransport::Groups{group}, true, send_initial, force_initial);
 }
 
-SomeipClient::~SomeipClient() {
-  if (app_ && initialized_.load(std::memory_order_acquire)) {
-    app_->release_service(service_id_, instance_id_);
-    app_->unregister_availability_handler(service_id_, instance_id_);
-    app_->unregister_message_handler(service_id_, instance_id_, someip::ANY_EVENT);
-    app_->clear_all_handler();
-
-    if (has_started_.load(std::memory_order_acquire)) {
-      app_->stop();
-    }
-  }
-
-  if (thread_.joinable()) {
-    if (thread_.get_id() == std::this_thread::get_id()) {
-      thread_.detach();
-    } else {
-      thread_.join();
-    }
-  }
-}
-
-std::any SomeipClient::get_native_handle() const { return app_.get(); }
-
-std::shared_ptr<someip::application> SomeipClient::app() { return app_; }
-
-void SomeipClient::start() {
-  if VUNLIKELY (!initialized_.load(std::memory_order_acquire)) {
+void SomeipServer::on_sd_subscription_ttl(uint16_t group, const someip::transport::Endpoint& subscriber,
+                                          uint32_t ttl_seconds) {
+  if (!settings_.sd_enabled || settings_.use_tcp || ttl_seconds == 0) {
     return;
   }
 
-  bool expected = false;
+  if VUNLIKELY (!subscriber.is_ipv4() || subscriber.get_port() == 0 ||
+                subscriber.get_port() == settings_.sd.multicast_port) {
+    return;
+  }
 
-  if (has_started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-    app_->request_service(service_id_, instance_id_);
+  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(),
+                                                    someip::transport::TransportProtocol::UDP);
+  const auto expiry = ttl_seconds == 0xFFFFFFU ? std::chrono::steady_clock::time_point::max()
+                                               : (std::chrono::steady_clock::now() + std::chrono::seconds(ttl_seconds));
 
-    thread_ = std::thread([app = app_, runtime = runtime_]() {
-      (void)runtime;
-      app->start();
-    });
+  std::lock_guard lock(mtx_);
+  const auto group_iter = subscribers_.find(group);
+
+  if VUNLIKELY (group_iter == subscribers_.end()) {
+    return;
+  }
+
+  const auto ep_iter = group_iter->second.find(target_endpoint);
+
+  if VLIKELY (ep_iter != group_iter->second.end()) {
+    ep_iter->second = expiry;
   }
 }
 
-bool SomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& req_data,
-                        NodeImpl::MsgCallback&& callback, uint64_t* seq_out, bool dispatch,
-                        MoveFunction<void()>&& error_callback) {
-  if VUNLIKELY (!initialized_.load(std::memory_order_acquire)) {
+void SomeipServer::on_sd_unsubscription(uint16_t group, const someip::transport::Endpoint& subscriber) {
+  sd_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
+
+  if VUNLIKELY (!subscriber.is_ipv4() || subscriber.get_port() == 0 ||
+                subscriber.get_port() == settings_.sd.multicast_port) {
+    return;
+  }
+
+  const auto expected_proto =
+      settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
+  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(), expected_proto);
+  update_subscriber(target_endpoint, SomeipTransport::Groups{group}, false, false);
+}
+
+void SomeipServer::offer_event(uint16_t event, const SomeipTransport::Groups& groups, bool field) {
+  std::lock_guard lock(mtx_);
+
+  auto& info = events_[event];
+
+  for (const auto group : groups) {
+    ++info.group_ref_counts[group];
+  }
+
+  if (field) {
+    ++info.field_references;
+  }
+
+  ++info.references;
+}
+
+void SomeipServer::stop_offer_event(uint16_t event, const SomeipTransport::Groups& groups, bool field) {
+  std::lock_guard lock(mtx_);
+  const auto iter = events_.find(event);
+
+  if (iter == events_.end()) {
+    return;
+  }
+
+  auto& info = iter->second;
+
+  for (const auto group : groups) {
+    const auto group_iter = info.group_ref_counts.find(group);
+
+    if (group_iter != info.group_ref_counts.end() && --group_iter->second == 0) {
+      info.group_ref_counts.erase(group_iter);
+    }
+  }
+
+  if (field && info.field_references != 0) {
+    --info.field_references;
+
+    if (info.field_references == 0) {
+      info.cached_payload.clear();
+      info.has_cached_payload = false;
+    }
+  }
+
+  if (info.references <= 1) {
+    events_.erase(iter);
+  } else {
+    --info.references;
+  }
+}
+
+bool SomeipServer::publish(uint16_t event, const Bytes& msg_data, bool field) {
+  if VUNLIKELY (msg_data.size() > settings_.max_payload_size) {
+    VLOG_E("SomeipServer: Payload exceeds the configured OpenSOMEIP transport limit.");
     return false;
   }
 
-  if VUNLIKELY (req_data.size() > SomeipSerializer::kMaxPayloadSize) {
-    VLOG_E("SomeipClient: Request payload exceeds the protocol limit.");
+  if VUNLIKELY (!transport_) {
     return false;
   }
 
-  auto request = runtime_->create_request();
+  std::vector<someip::transport::Endpoint> targets;
+  bool single_group = false;
+  bool expired = false;
+  const bool check_ttl = settings_.sd_enabled && !settings_.use_tcp && settings_.sd.ttl.count() > 0;
+  const auto now = check_ttl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
-  request->set_service(service_id_);
-  request->set_instance(instance_id_);
-  request->set_method(method);
-  request->set_client(app_->get_client());
-  request->set_message_type(callback ? someip::message_type_e::MT_REQUEST
-                                     : someip::message_type_e::MT_REQUEST_NO_RETURN);
-
-  auto payload = req_data.empty() ? runtime_->create_payload()
-                                  : runtime_->create_payload(req_data.data(), static_cast<uint32_t>(req_data.size()));
-  request->set_payload(payload);
-
-  if VLIKELY (callback) {
+  {
     std::lock_guard lock(mtx_);
-    app_->send(request);
+    auto event_iter = events_.find(event);
 
-    uint64_t seq = request->get_request();
-
-    if (seq_out) {
-      *seq_out = seq;
+    if VUNLIKELY (event_iter == events_.end()) {
+      return false;
     }
 
-    resp_callbacks_[seq] = ResponseCallback{owner, dispatch, std::move(callback), std::move(error_callback)};
+    if (field) {
+      if (msg_data.empty()) {
+        event_iter->second.cached_payload.clear();
+      } else {
+        event_iter->second.cached_payload.assign(msg_data.data(), msg_data.data() + msg_data.size());
+      }
+
+      event_iter->second.has_cached_payload = true;
+    }
+
+    single_group = event_iter->second.group_ref_counts.size() == 1;
+
+    for (const auto& entry : event_iter->second.group_ref_counts) {
+      const auto subscribers = subscribers_.find(entry.first);
+
+      if VLIKELY (subscribers != subscribers_.end()) {
+        for (auto sub_iter = subscribers->second.begin(); sub_iter != subscribers->second.end();) {
+          if VUNLIKELY (check_ttl && sub_iter->second <= now) {
+            sub_iter = subscribers->second.erase(sub_iter);
+            expired = true;
+          } else {
+            targets.emplace_back(sub_iter->first);
+            ++sub_iter;
+          }
+        }
+
+        if VUNLIKELY (subscribers->second.empty()) {
+          subscribers_.erase(subscribers);
+        }
+      }
+    }
+  }
+
+  if VUNLIKELY (expired) {
+    notify_subscriber_change();
+  }
+
+  if VUNLIKELY (targets.empty()) {
     return true;
   }
 
-  app_->send(request);
+  if (!single_group && targets.size() > 1) {
+    std::sort(targets.begin(), targets.end());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+  }
+
+  uint16_t session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+
+  if VUNLIKELY (session == 0) {
+    session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  someip::Message message({service_id_, event}, {0, session}, someip::MessageType::NOTIFICATION,
+                          someip::ReturnCode::E_OK);
+  message.set_interface_version(settings_.interface_version);
+  message.set_payload(msg_data.data(), msg_data.size());
+
+  if VUNLIKELY (settings_.e2e_enabled && e2e_.protect(message, settings_.e2e) != someip::Result::SUCCESS) {
+    VLOG_E("SomeipServer: OpenSOMEIP E2E protection failed.");
+    return false;
+  }
+
+  std::unique_lock send_lock(send_mtx_, std::defer_lock);
+
+  if (!settings_.use_tcp && settings_.udp.enable_tp) {
+    const size_t tp_limit = settings_.udp.max_message_size > 0 ? settings_.udp.max_message_size
+                                                               : settings_.udp.tp_config.max_single_datagram_size;
+
+    if (message.get_total_size() > tp_limit) {
+      send_lock.lock();
+    }
+  }
+
+  bool success = true;
+
+  for (const auto& endpoint : targets) {
+    success = (transport_->send_message(message, endpoint) == someip::Result::SUCCESS) && success;
+  }
+
+  return success;
+}
+
+bool SomeipServer::has_subscribers(const SomeipTransport::Groups& groups) {
+  const bool check_ttl = settings_.sd_enabled && !settings_.use_tcp && settings_.sd.ttl.count() > 0;
+  const auto now = check_ttl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  bool active = false;
+
+  std::lock_guard lock(mtx_);
+
+  for (const auto group : groups) {
+    const auto iter = subscribers_.find(group);
+
+    if (iter == subscribers_.end() || iter->second.empty()) {
+      continue;
+    }
+
+    if (!check_ttl) {
+      return true;
+    }
+
+    for (auto sub_iter = iter->second.begin(); sub_iter != iter->second.end();) {
+      if VUNLIKELY (sub_iter->second <= now) {
+        sub_iter = iter->second.erase(sub_iter);
+      } else {
+        active = true;
+        ++sub_iter;
+      }
+    }
+
+    if VUNLIKELY (iter->second.empty()) {
+      subscribers_.erase(iter);
+    }
+  }
+
+  return active;
+}
+
+bool SomeipServer::send_message(someip::Message& message, const someip::transport::Endpoint& endpoint) {
+  if VUNLIKELY (!transport_) {
+    return false;
+  }
+
+  if VUNLIKELY (settings_.e2e_enabled && e2e_.protect(message, settings_.e2e) != someip::Result::SUCCESS) {
+    VLOG_E("SomeipServer: OpenSOMEIP E2E protection failed.");
+    return false;
+  }
+
+  bool success = false;
+
+  {
+    std::unique_lock send_lock(send_mtx_, std::defer_lock);
+
+    if (!settings_.use_tcp && settings_.udp.enable_tp) {
+      const size_t tp_limit = settings_.udp.max_message_size > 0 ? settings_.udp.max_message_size
+                                                                 : settings_.udp.tp_config.max_single_datagram_size;
+
+      if (message.get_total_size() > tp_limit) {
+        send_lock.lock();
+      }
+    }
+
+    success = transport_->send_message(message, endpoint) == someip::Result::SUCCESS;
+  }
+
+  if (settings_.e2e_enabled) {
+    message.clear_e2e_header();
+  }
+
+  return success;
+}
+
+void SomeipServer::handle_control(const someip::Message& message, const someip::transport::Endpoint& sender) {
+  const auto& payload = message.get_payload();
+  const auto operation = payload[kControlMagic.size()];
+
+  SomeipTransport::Groups groups;
+
+  for (size_t offset = kControlHeaderSize; offset + 1 < payload.size(); offset += 2) {
+    groups.emplace(static_cast<uint16_t>((static_cast<uint16_t>(payload[offset]) << 8U) | payload[offset + 1]));
+  }
+
+  if (operation == kControlSubscribe || operation == kControlUnsubscribe) {
+    const bool subscribed = operation == kControlSubscribe;
+    update_subscriber(sender, groups, subscribed, subscribed, subscribed);
+  } else if (operation == kControlDisconnect) {
+    on_connection_lost(sender);
+  } else if (operation != kControlProbe) {
+    return;
+  }
+
+  if (message.get_message_type() == someip::MessageType::REQUEST) {
+    someip::Message response(message.get_message_id(), message.get_request_id(), someip::MessageType::RESPONSE,
+                             someip::ReturnCode::E_OK);
+    response.set_interface_version(settings_.interface_version);
+    response.set_payload(encode_control(operation, {}));
+    static_cast<void>(send_message(response, sender));
+  }
+}
+
+void SomeipServer::update_subscriber(const someip::transport::Endpoint& endpoint, const SomeipTransport::Groups& groups,
+                                     bool subscribed, bool send_initial_data, bool force_initial_data) {
+  std::vector<std::pair<uint16_t, someip::platform::ByteBuffer>> cached_fields;
+  SomeipTransport::Groups new_groups;
+  const bool track_ttl = subscribed && settings_.sd_enabled && !settings_.use_tcp && settings_.sd.ttl.count() > 0;
+  const auto now = track_ttl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  const auto expiry = track_ttl ? (now + settings_.sd.ttl) : std::chrono::steady_clock::time_point::max();
+  bool changed = false;
+
+  {
+    std::lock_guard lock(mtx_);
+
+    for (const auto group : groups) {
+      if (subscribed) {
+        auto& endpoints = subscribers_[group];
+        const auto [iter, inserted] = endpoints.emplace(endpoint, expiry);
+
+        if (inserted) {
+          new_groups.emplace(group);
+          changed = true;
+        } else {
+          if (track_ttl && iter->second <= now) {
+            new_groups.emplace(group);
+            changed = true;
+          }
+
+          iter->second = expiry;
+        }
+      } else {
+        const auto iter = subscribers_.find(group);
+
+        if (iter != subscribers_.end()) {
+          changed = iter->second.erase(endpoint) != 0 || changed;
+
+          if (iter->second.empty()) {
+            subscribers_.erase(iter);
+          }
+        }
+      }
+    }
+
+    const auto& initial_groups = force_initial_data ? groups : new_groups;
+
+    if (subscribed && send_initial_data && !initial_groups.empty()) {
+      for (const auto& [event, info] : events_) {
+        const bool shares_group =
+            std::any_of(info.group_ref_counts.begin(), info.group_ref_counts.end(),
+                        [&initial_groups](const auto& entry) { return initial_groups.count(entry.first) != 0; });
+
+        if (info.field_references != 0 && info.has_cached_payload && shares_group) {
+          cached_fields.emplace_back(event, info.cached_payload);
+        }
+      }
+    }
+  }
+
+  for (auto& [event, payload] : cached_fields) {
+    uint16_t session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+
+    if VUNLIKELY (session == 0) {
+      session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    someip::Message notification({service_id_, event}, {0, session}, someip::MessageType::NOTIFICATION,
+                                 someip::ReturnCode::E_OK);
+    notification.set_interface_version(settings_.interface_version);
+    notification.set_payload(std::move(payload));
+    static_cast<void>(send_message(notification, endpoint));
+  }
+
+  if (changed) {
+    notify_subscriber_change();
+  }
+}
+
+void SomeipServer::notify_subscriber_change() {
+  traverse_sub_connect_callback([this](NodeImpl* impl, const auto& callback) {
+    const auto* conf = impl->get_target_transport<SomeipTransport>();
+    callback(has_subscribers(conf->groups));
+  });
+}
+
+std::optional<someip::Message> SomeipServer::process_request(NodeImpl* impl, const someip::Message& received,
+                                                             const NodeImpl::ReqRespCallback& callback) const {
+  const auto& payload = received.get_payload();
+  const Bytes request = Bytes::shallow_copy(payload.data(), payload.size());
+
+  if (static_cast<ServerImpl*>(impl)->is_resp_type && received.get_message_type() == someip::MessageType::REQUEST) {
+    Bytes response_data;
+    callback(0, request, &response_data);
+
+    if VUNLIKELY (response_data.size() > settings_.max_payload_size) {
+      VLOG_E(*impl->get_target_transport<SomeipTransport>(),
+             "SOME/IP response payload exceeds the configured OpenSOMEIP transport limit.");
+      return std::nullopt;
+    }
+
+    someip::Message response(received.get_message_id(), received.get_request_id(), someip::MessageType::RESPONSE,
+                             someip::ReturnCode::E_OK);
+    response.set_interface_version(settings_.interface_version);
+    response.set_payload(response_data.data(), response_data.size());
+    return response;
+  }
+
+  callback(0, request, nullptr);
+  return std::nullopt;
+}
+
+void SomeipServer::on_message_received(someip::MessagePtr message, const someip::transport::Endpoint& sender) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+
+  static thread_local const uint64_t kThreadId = Utils::get_native_thread_id();
+
+  if VUNLIKELY (receive_thread_id_.load(std::memory_order_relaxed) != kThreadId) {
+    receive_thread_id_.store(kThreadId, std::memory_order_release);
+  }
+
+  if VUNLIKELY (!message) {
+    return;
+  }
+
+  const auto* received = message.get();
+
+  if VUNLIKELY (received->get_service_id() != service_id_ ||
+                received->get_interface_version() != settings_.interface_version) {
+    return;
+  }
+
+  if (settings_.e2e_enabled) {
+    const auto& payload = message->get_payload();
+    someip::e2e::E2EHeader header;
+
+    if VUNLIKELY (payload.size() < someip::e2e::E2EHeader::get_header_size() || !header.deserialize(payload)) {
+      VLOG_E("SomeipServer: Rejected a message that failed OpenSOMEIP E2E validation.");
+      return;
+    }
+
+    someip::platform::ByteBuffer actual_payload(payload.begin() + someip::e2e::E2EHeader::get_header_size(),
+                                                payload.end());
+    message->set_e2e_header(header);
+    message->set_payload(std::move(actual_payload));
+
+    if VUNLIKELY (e2e_.validate(*message, settings_.e2e) != someip::Result::SUCCESS) {
+      VLOG_E("SomeipServer: Rejected a message that failed OpenSOMEIP E2E validation.");
+      return;
+    }
+  }
+
+  if VUNLIKELY (received->is_request() && is_control_message(*received)) {
+    handle_control(*received, sender);
+    return;
+  }
+
+  if VUNLIKELY (!received->is_request()) {
+    return;
+  }
+
+  std::optional<someip::Message> pending_response;
+  NodeImpl* owner = nullptr;
+  NodeImpl::LoopGatePtr loop_gate;
+  MessageLoop* message_loop = nullptr;
+
+  traverse_req_resp_callback(
+      [this, received, &pending_response, &owner, &loop_gate, &message_loop](NodeImpl* impl, const auto& callback) {
+        const auto* conf = impl->get_target_transport<SomeipTransport>();
+
+        if (conf->method != received->get_method_id() || impl->has_suspend) {
+          ignore_called();
+          return;
+        }
+
+        if VUNLIKELY (has_called()) {
+          VLOG_F(*conf, "Two identical service requests.");
+          return;
+        }
+
+        message_loop = impl->get_message_loop();
+
+        if (message_loop) {
+          owner = impl;
+          loop_gate = impl->get_loop_gate();
+          return;
+        }
+
+        pending_response = process_request(impl, *received, callback);
+      });
+
+  if (message_loop) {
+    const bool posted = NodeImpl::post_to_loop_gate(
+        loop_gate, message_loop, [weak = weak_from_this(), message, sender, owner, message_loop]() {
+          auto self = weak.lock();
+
+          if VUNLIKELY (!self) {
+            return;
+          }
+
+          bool handled = false;
+          std::optional<someip::Message> loop_response;
+
+          self->invoke_req_resp_callback(owner, [&](NodeImpl* target, const auto& target_callback) {
+            if VLIKELY (target->get_message_loop() == message_loop && !target->has_suspend) {
+              handled = true;
+              loop_response = self->process_request(target, *message, target_callback);
+            }
+          });
+
+          if (loop_response.has_value()) {
+            static_cast<void>(self->send_message(*loop_response, sender));
+          } else if VUNLIKELY (!handled && message->get_message_type() == someip::MessageType::REQUEST) {
+            someip::Message error_resp(message->get_message_id(), message->get_request_id(), someip::MessageType::ERROR,
+                                       someip::ReturnCode::E_NOT_READY);
+            error_resp.set_interface_version(self->settings_.interface_version);
+            static_cast<void>(self->send_message(error_resp, sender));
+          }
+        });
+
+    if VUNLIKELY (!posted && received->get_message_type() == someip::MessageType::REQUEST) {
+      someip::Message error_resp(received->get_message_id(), received->get_request_id(), someip::MessageType::ERROR,
+                                 someip::ReturnCode::E_NOT_READY);
+      error_resp.set_interface_version(settings_.interface_version);
+      static_cast<void>(send_message(error_resp, sender));
+    }
+
+    return;
+  }
+
+  if (pending_response.has_value()) {
+    static_cast<void>(send_message(*pending_response, sender));
+  }
+}
+
+void SomeipServer::on_connection_lost(const someip::transport::Endpoint& endpoint) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+
+  bool changed = false;
+
+  {
+    std::lock_guard lock(mtx_);
+
+    for (auto iter = subscribers_.begin(); iter != subscribers_.end();) {
+      changed = iter->second.erase(endpoint) != 0 || changed;
+
+      if (iter->second.empty()) {
+        iter = subscribers_.erase(iter);
+      } else {
+        ++iter;
+      }
+    }
+  }
+
+  if (changed) {
+    notify_subscriber_change();
+  }
+}
+
+void SomeipServer::on_connection_established(const someip::transport::Endpoint&) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+}
+
+void SomeipServer::on_error(someip::Result error) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+
+  CLOG_E("SomeipServer: OpenSOMEIP transport error [%s].", someip::to_string(error).c_str());
+}
+
+SomeipClient::SomeipClient(const SomeipID& id) {
+  service_id_ = std::get<1>(id);
+  instance_id_ = std::get<2>(id);
+  settings_ = SomeipFactory::get().make_settings(service_id_, instance_id_, false, std::get<3>(id));
+
+  const auto protocol =
+      settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
+  const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port, protocol);
+  remote_endpoint_ = someip::transport::Endpoint(settings_.remote_ip, settings_.remote_port, protocol);
+
+  if VUNLIKELY (!local_endpoint.is_ipv4() || !remote_endpoint_.is_ipv4()) {
+    VLOG_E("SomeipClient: OpenSOMEIP transport requires IPv4 local and remote endpoints.");
+    return;
+  }
+
+  if (settings_.use_tcp) {
+    transport_ = std::make_unique<someip::transport::TcpTransport>(settings_.tcp);
+  } else {
+    transport_ = std::make_unique<someip::transport::UdpTransport>(local_endpoint, settings_.udp);
+  }
+
+  transport_->set_listener(this);
+}
+
+SomeipClient::~SomeipClient() {
+  alive_->store(false, std::memory_order_release);
+
+  {
+    std::lock_guard lock(monitor_mtx_);
+    monitor_running_.store(false, std::memory_order_release);
+  }
+
+  monitor_cv_.notify_all();
+
+  if (monitor_thread_.joinable()) {
+    if (monitor_thread_.get_id() == std::this_thread::get_id()) {
+      monitor_thread_.detach();
+    } else {
+      monitor_thread_.join();
+    }
+  }
+
+  if (transport_) {
+    transport_->set_listener(nullptr);
+  }
+
+  SomeipTransport::Groups groups;
+
+  {
+    std::lock_guard lock(mtx_);
+
+    for (const auto& entry : group_ref_counts_) {
+      groups.emplace(entry.first);
+    }
+  }
+
+  if (!groups.empty()) {
+    if (settings_.sd_enabled) {
+      static_cast<void>(send_sd_eventgroup(groups, false));
+    } else {
+      static_cast<void>(send_control(kControlUnsubscribe, groups));
+    }
+  }
+
+  if (!settings_.sd_enabled && has_started_.load(std::memory_order_acquire)) {
+    static_cast<void>(send_control(kControlDisconnect, {}));
+  }
+
+  if (sd_) {
+    const auto current_thread = Utils::get_native_thread_id();
+
+    if (sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
+      std::thread([service = service_id_, raw = this, sd = std::move(sd_)]() mutable {
+        sd->unregister_client(service, raw);
+      }).detach();
+    } else {
+      sd_->unregister_client(service_id_, this);
+      sd_.reset();
+    }
+  }
+
+  if (transport_) {
+    if (SomeipCallbackScope::contains(this) ||
+        receive_thread_id_.load(std::memory_order_acquire) == Utils::get_native_thread_id()) {
+      std::thread([transport = std::move(transport_)]() mutable {
+        static_cast<void>(transport->disconnect());
+        static_cast<void>(transport->stop());
+      }).detach();
+    } else {
+      static_cast<void>(transport_->disconnect());
+      static_cast<void>(transport_->stop());
+    }
+  }
+}
+
+std::any SomeipClient::get_native_handle() const { return transport_.get(); }
+
+void SomeipClient::start() {
+  if (has_started_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  std::lock_guard start_lock(start_mtx_);
+
+  if (has_started_.load(std::memory_order_relaxed)) {
+    return;
+  }
+
+  if (settings_.use_tcp && !settings_.sd_enabled && transport_) {
+    const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
+                                                     someip::transport::TransportProtocol::TCP);
+    auto* transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
+
+    if (transport->initialize(local_endpoint) != someip::Result::SUCCESS) {
+      CLOG_E("SomeipClient: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
+      return;
+    }
+  }
+
+  if VUNLIKELY (!transport_ || transport_->start() != someip::Result::SUCCESS) {
+    VLOG_E("SomeipClient: Failed to start OpenSOMEIP transport.");
+    return;
+  }
+
+  if (settings_.use_tcp) {
+    if (!settings_.sd_enabled && transport_->connect(remote_endpoint_) != someip::Result::SUCCESS) {
+      CLOG_W("SomeipClient: TCP service is not available at [%s].", remote_endpoint_.to_string().c_str());
+    }
+  } else if (!settings_.sd_enabled) {
+    static_cast<void>(send_control(kControlProbe, {}));
+  }
+
+  if (settings_.sd_enabled) {
+    auto sd = SomeipFactory::get().acquire_sd(settings_.sd);
+
+    {
+      std::lock_guard lock(remote_mtx_);
+      sd_ = sd;
+    }
+
+    if (!sd || !sd->register_client(service_id_, this, weak_from_this())) {
+      VLOG_E("SomeipClient: Failed to initialize OpenSOMEIP SD.");
+
+      std::lock_guard lock(remote_mtx_);
+      sd_.reset();
+    }
+  }
+
+  has_started_.store(true, std::memory_order_release);
+
+  const bool need_monitor = (settings_.sd_enabled && settings_.sd.ttl.count() > 0) ||
+                            (!settings_.sd_enabled && settings_.probe_interval.count() > 0);
+
+  if (need_monitor) {
+    monitor_running_.store(true, std::memory_order_release);
+    monitor_thread_ = std::thread([this] { monitor_connection(); });
+  }
+}
+
+void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& instance) {
+  sd_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
+
+  const uint8_t expected_protocol = settings_.use_tcp ? 0x06 : 0x11;
+
+  if (instance.service_id != service_id_ || instance.instance_id != instance_id_ || instance.ip_address.empty() ||
+      instance.port == 0 || instance.protocol != expected_protocol ||
+      instance.major_version != settings_.interface_version) {
+    return;
+  }
+
+  const auto protocol =
+      settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
+  someip::transport::Endpoint target_endpoint(instance.ip_address, instance.port, protocol);
+  someip::transport::Endpoint sd_endpoint(instance.ip_address, settings_.sd.multicast_port,
+                                          someip::transport::TransportProtocol::UDP);
+
+  if (!target_endpoint.is_ipv4()) {
+    return;
+  }
+
+  bool endpoint_changed = false;
+
+  {
+    std::lock_guard lock(remote_mtx_);
+    endpoint_changed = remote_endpoint_ != target_endpoint;
+    remote_endpoint_ = target_endpoint;
+    sd_remote_endpoint_ = sd_endpoint;
+  }
+
+  const bool was_connected = connected_.load(std::memory_order_acquire);
+
+  if (settings_.use_tcp) {
+    if (!endpoint_changed && was_connected) {
+      return;
+    }
+
+    if (transport_) {
+      if (!endpoint_changed && transport_->is_connected()) {
+        update_connected(true);
+        return;
+      }
+
+      if (was_connected || transport_->is_connected()) {
+        static_cast<void>(transport_->disconnect());
+      }
+
+      const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
+                                                       someip::transport::TransportProtocol::TCP);
+      auto* tcp_transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
+      someip::Result init_result = someip::Result::SUCCESS;
+
+      {
+        std::lock_guard lock(send_mtx_);
+        init_result = tcp_transport->initialize(local_endpoint);
+      }
+
+      if (init_result != someip::Result::SUCCESS) {
+        CLOG_E("SomeipClient: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
+        update_connected(false);
+        return;
+      }
+
+      if (transport_->connect(target_endpoint) != someip::Result::SUCCESS) {
+        update_connected(false);
+        return;
+      }
+    }
+  }
+
+  update_connected(true);
+
+  if (!endpoint_changed || !was_connected) {
+    return;
+  }
+
+  SomeipTransport::Groups groups;
+
+  {
+    std::lock_guard lock(mtx_);
+
+    for (const auto& entry : group_ref_counts_) {
+      groups.emplace(entry.first);
+    }
+  }
+
+  if (!groups.empty()) {
+    if (settings_.sd_enabled) {
+      static_cast<void>(send_sd_eventgroup(groups, true));
+    } else {
+      static_cast<void>(send_control(kControlSubscribe, groups));
+    }
+  }
+}
+
+void SomeipClient::on_sd_service_unavailable(uint16_t service, uint16_t instance) {
+  sd_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
+
+  if VUNLIKELY (service != service_id_ || instance != instance_id_) {
+    return;
+  }
+
+  update_connected(false);
+}
+
+bool SomeipClient::subscribe(const SomeipTransport::Groups& groups) {
+  SomeipTransport::Groups new_groups;
+
+  {
+    std::lock_guard lock(mtx_);
+
+    for (const auto group : groups) {
+      auto& count = group_ref_counts_[group];
+
+      if (count++ == 0) {
+        new_groups.emplace(group);
+      }
+    }
+  }
+
+  if (new_groups.empty() || !has_started_.load(std::memory_order_acquire)) {
+    return true;
+  }
+
+  if (settings_.sd_enabled) {
+    return send_sd_eventgroup(new_groups, true);
+  }
+
+  return send_control(kControlSubscribe, new_groups);
+}
+
+void SomeipClient::unsubscribe(const SomeipTransport::Groups& groups) {
+  SomeipTransport::Groups removed_groups;
+
+  {
+    std::lock_guard lock(mtx_);
+
+    for (const auto group : groups) {
+      const auto iter = group_ref_counts_.find(group);
+
+      if (iter != group_ref_counts_.end() && --iter->second == 0) {
+        removed_groups.emplace(group);
+        group_ref_counts_.erase(iter);
+      }
+    }
+
+    if (group_ref_counts_.empty()) {
+      field_cache_.clear();
+      has_field_cache_.store(false, std::memory_order_release);
+    }
+  }
+
+  if (!removed_groups.empty() && has_started_.load(std::memory_order_acquire)) {
+    if (settings_.sd_enabled) {
+      static_cast<void>(send_sd_eventgroup(removed_groups, false));
+    } else {
+      static_cast<void>(send_control(kControlUnsubscribe, removed_groups));
+    }
+  }
+}
+
+bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
+                        uint64_t* seq_out, bool dispatch, MoveFunction<void()>&& error_callback) {
+  if VUNLIKELY (req_data.size() > settings_.max_payload_size) {
+    VLOG_E("SomeipClient: Request payload exceeds the configured OpenSOMEIP transport limit.");
+    return false;
+  }
+
+  uint16_t session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+
+  if VUNLIKELY (session == 0) {
+    session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  const someip::RequestId request_id(settings_.client_id, session);
+  const uint64_t sequence = request_id.to_uint32();
+  someip::Message request({service_id_, method}, request_id,
+                          callback ? someip::MessageType::REQUEST : someip::MessageType::REQUEST_NO_RETURN,
+                          someip::ReturnCode::E_OK);
+  request.set_interface_version(settings_.interface_version);
+  request.set_payload(req_data.data(), req_data.size());
+
+  const bool has_callback = static_cast<bool>(callback);
+
+  if VLIKELY (has_callback) {
+    std::lock_guard lock(mtx_);
+    ResponseCallback entry{method, owner, std::move(callback), std::move(error_callback), dispatch};
+
+    if VUNLIKELY (!resp_callbacks_.try_emplace(sequence, std::move(entry)).second) {
+      return false;
+    }
+  }
+
+  if VUNLIKELY (!send_message(request)) {
+    if (has_callback) {
+      std::lock_guard lock(mtx_);
+      resp_callbacks_.erase(sequence);
+    }
+
+    return false;
+  }
+
+  if (seq_out) {
+    *seq_out = sequence;
+  }
 
   return true;
+}
+
+void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
+  Bytes cached;
+  SomeipTransport::Groups existing_groups;
+  bool cache_hit = false;
+
+  {
+    std::lock_guard lock(mtx_);
+    const auto iter = field_cache_.find(event);
+
+    if (iter != field_cache_.end()) {
+      cached = Bytes::deep_copy(iter->second.data(), iter->second.size());
+      cache_hit = true;
+    } else if (has_started_.load(std::memory_order_acquire) && connected_.load(std::memory_order_acquire)) {
+      const auto* conf = owner->get_target_transport<SomeipTransport>();
+
+      for (const auto group : conf->groups) {
+        const auto group_iter = group_ref_counts_.find(group);
+
+        if (group_iter != group_ref_counts_.end() && group_iter->second > 1) {
+          existing_groups.emplace(group);
+        }
+      }
+    }
+  }
+
+  if (!cache_hit) {
+    if (!existing_groups.empty()) {
+      if (settings_.sd_enabled) {
+        static_cast<void>(send_sd_eventgroup(existing_groups, true, true));
+      } else {
+        static_cast<void>(send_control(kControlSubscribe, existing_groups));
+      }
+    }
+
+    return;
+  }
+
+  bool should_invoke = false;
+  MessageLoop* message_loop = nullptr;
+  NodeImpl::LoopGatePtr loop_gate;
+
+  invoke_callback(owner, [&]() {
+    if VUNLIKELY (owner->has_suspend) {
+      return;
+    }
+
+    message_loop = owner->get_message_loop();
+
+    if (message_loop) {
+      loop_gate = owner->get_loop_gate();
+    } else {
+      should_invoke = true;
+    }
+  });
+
+  if (should_invoke) {
+    invoke_msg_callback(owner, cached);
+    return;
+  }
+
+  if (message_loop) {
+    static_cast<void>(NodeImpl::post_to_loop_gate(
+        loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, data = std::move(cached)]() mutable {
+          auto self = weak.lock();
+
+          if VUNLIKELY (!self) {
+            return;
+          }
+
+          bool active = false;
+
+          self->invoke_callback(owner,
+                                [&]() { active = owner->get_message_loop() == message_loop && !owner->has_suspend; });
+
+          if VLIKELY (active) {
+            self->invoke_msg_callback(owner, data);
+          }
+        }));
+  }
 }
 
 void SomeipClient::remove_response_callback(uint64_t seq) {
@@ -612,109 +1900,583 @@ void SomeipClient::remove_response_callback(uint64_t seq) {
   resp_callbacks_.erase(seq);
 }
 
-void SomeipClient::cancel_calls(NodeImpl* owner) {
-  std::lock_guard lock(mtx_);
+void SomeipClient::cancel_response_callbacks(const NodeImpl* owner) {
+  std::vector<MoveFunction<void()>> errors;
 
-  for (auto it = resp_callbacks_.begin(); it != resp_callbacks_.end();) {
-    if (it->second.owner == owner) {
-      it = resp_callbacks_.erase(it);
-    } else {
-      ++it;
+  {
+    std::lock_guard lock(mtx_);
+
+    for (auto iter = resp_callbacks_.begin(); iter != resp_callbacks_.end();) {
+      if (owner == nullptr || iter->second.owner == owner) {
+        if (iter->second.error_callback) {
+          errors.emplace_back(std::move(iter->second.error_callback));
+        }
+
+        iter = resp_callbacks_.erase(iter);
+      } else {
+        ++iter;
+      }
     }
+  }
+
+  for (auto& error_cb : errors) {
+    error_cb();
   }
 }
 
 bool SomeipClient::is_connected() const { return connected_.load(std::memory_order_acquire); }
 
-void SomeipClient::acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                                 someip::event_type_e event_type) {
-  auto current_app = app_;
+bool SomeipClient::is_receive_thread() const {
+  static thread_local const uint64_t kThreadId = Utils::get_native_thread_id();
+  return receive_thread_id_.load(std::memory_order_acquire) == kThreadId;
+}
 
-  if VUNLIKELY (!current_app || !is_initialized()) {
+bool SomeipClient::send_message(someip::Message& message) {
+  if VUNLIKELY (!transport_) {
+    return false;
+  }
+
+  someip::transport::Endpoint sd_target;
+  const someip::transport::Endpoint* target = &remote_endpoint_;
+
+  if (settings_.sd_enabled) {
+    std::lock_guard lock(remote_mtx_);
+    sd_target = remote_endpoint_;
+    target = &sd_target;
+  }
+
+  if VUNLIKELY (settings_.e2e_enabled && e2e_.protect(message, settings_.e2e) != someip::Result::SUCCESS) {
+    VLOG_E("SomeipClient: OpenSOMEIP E2E protection failed.");
+    return false;
+  }
+
+  bool success = false;
+
+  {
+    std::unique_lock send_lock(send_mtx_, std::defer_lock);
+
+    if (!settings_.use_tcp && settings_.udp.enable_tp) {
+      const size_t tp_limit = settings_.udp.max_message_size > 0 ? settings_.udp.max_message_size
+                                                                 : settings_.udp.tp_config.max_single_datagram_size;
+
+      if (message.get_total_size() > tp_limit) {
+        send_lock.lock();
+      }
+    }
+
+    success = transport_->send_message(message, *target) == someip::Result::SUCCESS;
+  }
+
+  if (settings_.e2e_enabled) {
+    message.clear_e2e_header();
+  }
+
+  return success;
+}
+
+bool SomeipClient::send_control(uint8_t operation, const SomeipTransport::Groups& groups) {
+  uint16_t session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+
+  if VUNLIKELY (session == 0) {
+    session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  someip::Message message({service_id_, kControlMethod}, {settings_.client_id, session}, someip::MessageType::REQUEST,
+                          someip::ReturnCode::E_OK);
+  message.set_interface_version(settings_.interface_version);
+  message.set_payload(encode_control(operation, groups));
+
+  return send_message(message);
+}
+
+bool SomeipClient::send_sd_eventgroup(const SomeipTransport::Groups& groups, bool subscribe, bool request_initial) {
+  if VUNLIKELY (groups.empty() || !transport_) {
+    return false;
+  }
+
+  someip::transport::Endpoint sd_target;
+  someip::transport::Endpoint local_endpoint;
+  std::shared_ptr<SomeipSd> sd;
+
+  {
+    std::lock_guard lock(remote_mtx_);
+    sd = sd_;
+
+    if VUNLIKELY (!sd || !sd_remote_endpoint_.is_ipv4() || sd_remote_endpoint_.get_port() == 0) {
+      return false;
+    }
+
+    sd_target = sd_remote_endpoint_;
+  }
+
+  {
+    std::lock_guard lock(send_mtx_);
+    local_endpoint = transport_->get_local_endpoint();
+  }
+
+  if VUNLIKELY (!local_endpoint.is_ipv4() || local_endpoint.get_port() == 0) {
+    return false;
+  }
+
+  someip::sd::SdMessage sd_msg;
+  sd_msg.set_unicast(true);
+  sd_msg.set_explicit_initial_data_control(true);
+
+  const uint32_t ttl_seconds = subscribe ? static_cast<uint32_t>(settings_.sd.ttl.count() / 1000) : 0U;
+
+  for (const auto group : groups) {
+    someip::sd::EventGroupEntry entry(subscribe ? someip::sd::EntryType::SUBSCRIBE_EVENTGROUP
+                                                : someip::sd::EntryType::STOP_SUBSCRIBE_EVENTGROUP);
+    entry.set_service_id(service_id_);
+    entry.set_instance_id(instance_id_);
+    entry.set_eventgroup_id(group);
+    entry.set_major_version(settings_.interface_version);
+    entry.set_ttl(ttl_seconds);
+    entry.set_initial_data_requested(subscribe && request_initial);
+    entry.set_index1(0);
+    entry.set_num_opts1(1);
+
+    if VUNLIKELY (!sd_msg.add_entry(std::move(entry))) {
+      return false;
+    }
+  }
+
+  someip::sd::IPv4EndpointOption endpoint_opt;
+  endpoint_opt.set_ipv4_address_from_string(local_endpoint.get_address());
+  endpoint_opt.set_port(local_endpoint.get_port());
+  endpoint_opt.set_protocol(settings_.use_tcp ? 0x06 : 0x11);
+
+  if VUNLIKELY (!sd_msg.add_option(std::move(endpoint_opt))) {
+    return false;
+  }
+
+  auto serialized = sd_msg.serialize();
+
+  if VUNLIKELY (serialized.empty()) {
+    return false;
+  }
+
+  someip::Message sd_packet({0xFFFF, 0x8100}, {0x0000, 0x0001}, someip::MessageType::NOTIFICATION,
+                            someip::ReturnCode::E_OK);
+  sd_packet.set_interface_version(0x01);
+  sd_packet.set_payload(std::move(serialized));
+
+  return sd->send_sd_message(sd_packet, sd_target) == someip::Result::SUCCESS;
+}
+
+void SomeipClient::update_connected(bool connected) {
+  if (connected && !settings_.sd_enabled && !settings_.use_tcp) {
+    last_message_time_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+  }
+
+  if VLIKELY (connected_.load(std::memory_order_acquire) == connected) {
     return;
   }
 
-  std::lock_guard event_lock(event_mtx_);
-
-  auto& entry = event_entries_[event];
-  const bool first_event = entry.ref_count == 0U;
-
-  if (first_event) {
-    entry.event_type = event_type;
+  if (connected_.exchange(connected, std::memory_order_acq_rel) == connected) {
+    return;
   }
 
-  ++entry.ref_count;
-  bool groups_expanded = false;
+  if (connected) {
+    SomeipTransport::Groups groups;
 
-  for (auto g : groups) {
-    if (++entry.group_refs[g] == 1U) {
-      groups_expanded = true;
-    }
+    {
+      std::lock_guard lock(mtx_);
 
-    ++sub_group_refs_[g];
-  }
-
-  if (first_event) {
-    current_app->request_event(service_id_, instance_id_, event, groups, entry.event_type);
-  } else if VUNLIKELY (groups_expanded) {
-    std::set<someip::eventgroup_t> active_groups;
-
-    for (const auto& [g, count] : entry.group_refs) {
-      if (count > 0U) {
-        active_groups.emplace(g);
+      for (const auto& entry : group_ref_counts_) {
+        groups.emplace(entry.first);
       }
     }
 
-    current_app->release_event(service_id_, instance_id_, event);
-    current_app->request_event(service_id_, instance_id_, event, active_groups, entry.event_type);
+    if (!groups.empty()) {
+      if (settings_.sd_enabled) {
+        static_cast<void>(send_sd_eventgroup(groups, true));
+      } else {
+        static_cast<void>(send_control(kControlSubscribe, groups));
+      }
+    }
+  }
+
+  traverse_server_connect_callback([connected](NodeImpl*, const auto& callback) { callback(connected); });
+}
+
+void SomeipClient::monitor_connection() {
+  const auto alive = alive_;
+
+  if (settings_.sd_enabled) {
+    const auto renew_interval = std::max(settings_.sd.ttl / 2, std::chrono::milliseconds(500));
+
+    while (alive->load(std::memory_order_acquire) && monitor_running_.load(std::memory_order_acquire)) {
+      {
+        std::unique_lock lock(monitor_mtx_);
+        monitor_cv_.wait_for(lock, renew_interval,
+                             [this] { return !monitor_running_.load(std::memory_order_acquire); });
+      }
+
+      if VUNLIKELY (!alive->load(std::memory_order_acquire) || !monitor_running_.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      if (!has_impl() || !connected_.load(std::memory_order_acquire)) {
+        continue;
+      }
+
+      SomeipTransport::Groups groups;
+
+      {
+        std::lock_guard lock(mtx_);
+
+        for (const auto& entry : group_ref_counts_) {
+          groups.emplace(entry.first);
+        }
+      }
+
+      if (!groups.empty()) {
+        static_cast<void>(send_sd_eventgroup(groups, true, false));
+      }
+    }
+
+    return;
+  }
+
+  if (settings_.use_tcp) {
+    while (alive->load(std::memory_order_acquire) && monitor_running_.load(std::memory_order_acquire)) {
+      {
+        std::unique_lock lock(monitor_mtx_);
+        monitor_cv_.wait_for(lock, settings_.probe_interval,
+                             [this] { return !monitor_running_.load(std::memory_order_acquire); });
+      }
+
+      if VUNLIKELY (!alive->load(std::memory_order_acquire) || !monitor_running_.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      if (!has_impl() || connected_.load(std::memory_order_acquire) || !transport_) {
+        continue;
+      }
+
+      auto guard = weak_from_this().lock();
+
+      if VUNLIKELY (!guard) {
+        return;
+      }
+
+      someip::transport::Endpoint target;
+
+      {
+        std::lock_guard lock(remote_mtx_);
+        target = remote_endpoint_;
+      }
+
+      const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
+                                                       someip::transport::TransportProtocol::TCP);
+      auto* tcp_transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
+      someip::Result init_result = someip::Result::SUCCESS;
+
+      {
+        std::lock_guard lock(send_mtx_);
+        init_result = tcp_transport->initialize(local_endpoint);
+      }
+
+      if VUNLIKELY (init_result != someip::Result::SUCCESS) {
+        CLOG_E("SomeipClient: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
+        continue;
+      }
+
+      static_cast<void>(transport_->connect(target));
+    }
+
+    return;
+  }
+
+  while (alive->load(std::memory_order_acquire) && monitor_running_.load(std::memory_order_acquire)) {
+    if (has_impl()) {
+      auto guard = weak_from_this().lock();
+
+      if VUNLIKELY (!guard) {
+        return;
+      }
+
+      if (connected_.load(std::memory_order_acquire)) {
+        const auto last_message = std::chrono::steady_clock::time_point(
+            std::chrono::steady_clock::duration(last_message_time_.load(std::memory_order_relaxed)));
+
+        if (settings_.connection_timeout.count() > 0 &&
+            std::chrono::steady_clock::now() - last_message > settings_.connection_timeout) {
+          update_connected(false);
+
+          if VUNLIKELY (!alive->load(std::memory_order_acquire) || !monitor_running_.load(std::memory_order_acquire)) {
+            return;
+          }
+        }
+      }
+
+      if (has_impl()) {
+        static_cast<void>(send_control(kControlProbe, {}));
+      }
+
+      guard.reset();
+    }
+
+    if VUNLIKELY (!alive->load(std::memory_order_acquire)) {
+      return;
+    }
+
+    std::unique_lock lock(monitor_mtx_);
+    monitor_cv_.wait_for(lock, settings_.probe_interval,
+                         [this] { return !monitor_running_.load(std::memory_order_acquire); });
   }
 }
 
-void SomeipClient::release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups) {
-  auto current_app = app_;
-  const bool app_ready = current_app && is_initialized();
+void SomeipClient::on_message_received(someip::MessagePtr message, const someip::transport::Endpoint& sender) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
 
-  std::lock_guard event_lock(event_mtx_);
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
 
-  for (auto g : groups) {
-    auto iter = sub_group_refs_.find(g);
+  static thread_local const uint64_t kThreadId = Utils::get_native_thread_id();
 
-    if (iter == sub_group_refs_.end()) {
-      continue;
+  if VUNLIKELY (receive_thread_id_.load(std::memory_order_relaxed) != kThreadId) {
+    receive_thread_id_.store(kThreadId, std::memory_order_release);
+  }
+
+  if VUNLIKELY (!message) {
+    return;
+  }
+
+  const auto* received = message.get();
+
+  if VUNLIKELY (received->get_service_id() != service_id_ ||
+                received->get_interface_version() != settings_.interface_version) {
+    return;
+  }
+
+  if (settings_.sd_enabled) {
+    std::lock_guard lock(remote_mtx_);
+
+    if VUNLIKELY (sender != remote_endpoint_) {
+      return;
+    }
+  } else if VUNLIKELY (sender != remote_endpoint_) {
+    return;
+  }
+
+  if (settings_.e2e_enabled) {
+    const auto& payload = message->get_payload();
+    someip::e2e::E2EHeader header;
+
+    if VUNLIKELY (payload.size() < someip::e2e::E2EHeader::get_header_size() || !header.deserialize(payload)) {
+      VLOG_E("SomeipClient: Rejected a message that failed OpenSOMEIP E2E validation.");
+      return;
     }
 
-    if (--iter->second > 0U) {
-      continue;
-    }
+    someip::platform::ByteBuffer actual_payload(payload.begin() + someip::e2e::E2EHeader::get_header_size(),
+                                                payload.end());
+    message->set_e2e_header(header);
+    message->set_payload(std::move(actual_payload));
 
-    sub_group_refs_.erase(iter);
-
-    if (app_ready) {
-      current_app->unsubscribe(service_id_, instance_id_, g);
+    if VUNLIKELY (e2e_.validate(*message, settings_.e2e) != someip::Result::SUCCESS) {
+      VLOG_E("SomeipClient: Rejected a message that failed OpenSOMEIP E2E validation.");
+      return;
     }
   }
 
-  auto event_iter = event_entries_.find(event);
+  update_connected(true);
 
-  if (event_iter != event_entries_.end()) {
-    auto& entry = event_iter->second;
+  if (received->get_message_type() == someip::MessageType::NOTIFICATION) {
+    const auto& payload = received->get_payload();
+    const Bytes data = Bytes::shallow_copy(payload.data(), payload.size());
+    bool has_field_listener = false;
+    LoopRoute first_route;
+    std::vector<LoopRoute> other_routes;
 
-    for (auto g : groups) {
-      auto g_iter = entry.group_refs.find(g);
+    traverse_msg_callback(
+        [received, &data, &has_field_listener, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
+          const auto* conf = impl->get_target_transport<SomeipTransport>();
 
-      if (g_iter != entry.group_refs.end() && --g_iter->second == 0U) {
-        entry.group_refs.erase(g_iter);
+          if (conf->event != received->get_method_id() || impl->has_suspend) {
+            return;
+          }
+
+          if (conf->field) {
+            has_field_listener = true;
+          }
+
+          auto* loop = impl->get_message_loop();
+
+          if (!loop) {
+            callback(data);
+          } else if (!first_route.loop) {
+            first_route = {loop, impl->get_loop_gate()};
+          } else if (loop != first_route.loop &&
+                     std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
+            other_routes.push_back({loop, impl->get_loop_gate()});
+          }
+        });
+
+    if (has_field_listener || has_field_cache_.load(std::memory_order_acquire)) {
+      std::lock_guard lock(mtx_);
+
+      if (has_field_listener) {
+        field_cache_[received->get_method_id()].deep_copy(data);
+        has_field_cache_.store(true, std::memory_order_release);
+      } else {
+        const auto iter = field_cache_.find(received->get_method_id());
+
+        if (iter != field_cache_.end()) {
+          iter->second.deep_copy(data);
+        }
       }
     }
 
-    if (--entry.ref_count == 0U) {
-      event_entries_.erase(event_iter);
+    auto post = [&](const LoopRoute& target) {
+      post_to_subscriber_loop(target, [weak = weak_from_this(), message, loop = target.loop]() {
+        auto self = weak.lock();
 
-      if (app_ready) {
-        current_app->release_event(service_id_, instance_id_, event);
-      }
+        if VUNLIKELY (!self) {
+          return;
+        }
+
+        const auto& msg_payload = message->get_payload();
+        const Bytes loop_data = Bytes::shallow_copy(msg_payload.data(), msg_payload.size());
+
+        self->traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
+          const auto* conf = impl->get_target_transport<SomeipTransport>();
+
+          if (impl->get_message_loop() == loop && !impl->has_suspend && conf->event == message->get_method_id()) {
+            callback(loop_data);
+          }
+        });
+      });
+    };
+
+    if (first_route.loop) {
+      post(first_route);
     }
+
+    for (const auto& route : other_routes) {
+      post(route);
+    }
+
+    return;
   }
+
+  if VUNLIKELY (!received->is_response()) {
+    return;
+  }
+
+  if VUNLIKELY (is_control_message(*received)) {
+    return;
+  }
+
+  const bool is_error_response = received->get_message_type() == someip::MessageType::ERROR ||
+                                 received->get_message_type() == someip::MessageType::ERROR_ACK ||
+                                 received->get_return_code() != someip::ReturnCode::E_OK;
+
+  ResponseCallback response;
+
+  {
+    std::lock_guard lock(mtx_);
+    const auto sequence = received->get_request_id().to_uint32();
+    const auto iter = resp_callbacks_.find(sequence);
+
+    if VUNLIKELY (iter == resp_callbacks_.end()) {
+      return;
+    }
+
+    if VUNLIKELY (iter->second.method != received->get_method_id()) {
+      return;
+    }
+
+    response = std::move(iter->second);
+    resp_callbacks_.erase(iter);
+  }
+
+  if VUNLIKELY (is_error_response) {
+    if (response.error_callback) {
+      response.error_callback();
+    }
+
+    return;
+  }
+
+  const auto& payload = received->get_payload();
+  const Bytes resp_data = Bytes::shallow_copy(payload.data(), payload.size());
+
+  if (!response.dispatch) {
+    response.callback(resp_data);
+    return;
+  }
+
+  MessageLoop* message_loop = nullptr;
+  NodeImpl::LoopGatePtr loop_gate;
+
+  invoke_callback(response.owner, [&]() {
+    message_loop = response.owner->get_message_loop();
+
+    if (message_loop) {
+      loop_gate = response.owner->get_loop_gate();
+    }
+  });
+
+  if (message_loop) {
+    static_cast<void>(NodeImpl::post_to_loop_gate(
+        loop_gate, message_loop,
+        [weak = weak_from_this(), owner = response.owner, message_loop, message = std::move(message),
+         callback = std::move(response.callback)]() mutable {
+          auto self = weak.lock();
+
+          if VUNLIKELY (!self) {
+            return;
+          }
+
+          bool attached = false;
+          self->invoke_callback(owner, [&]() { attached = owner->get_message_loop() == message_loop; });
+
+          if VLIKELY (attached) {
+            const auto& msg_payload = message->get_payload();
+            callback(Bytes::shallow_copy(msg_payload.data(), msg_payload.size()));
+          }
+        }));
+  } else {
+    response.callback(resp_data);
+  }
+}
+
+void SomeipClient::on_connection_lost(const someip::transport::Endpoint&) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+
+  cancel_response_callbacks();
+  update_connected(false);
+}
+
+void SomeipClient::on_connection_established(const someip::transport::Endpoint&) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+
+  update_connected(true);
+}
+
+void SomeipClient::on_error(someip::Result error) {
+  SomeipCallbackScope callback_scope(this);
+  auto keep_alive = weak_from_this().lock();
+
+  if VUNLIKELY (!keep_alive) {
+    return;
+  }
+
+  CLOG_E("SomeipClient: OpenSOMEIP transport error [%s].", someip::to_string(error).c_str());
 }
 
 }  // namespace vlink

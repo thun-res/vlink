@@ -285,6 +285,9 @@ TEST_SUITE("impl-Url") {
 #ifdef VLINK_SUPPORT_SOMEIP
       types.push_back(TransportType::kSomeip);
 #endif
+#ifdef VLINK_SUPPORT_VSOMEIP
+      types.push_back(TransportType::kVSomeip);
+#endif
 #ifdef VLINK_SUPPORT_MQTT
       types.push_back(TransportType::kMqtt);
 #endif
@@ -297,8 +300,8 @@ TEST_SUITE("impl-Url") {
 #if !defined(__ANDROID__)
           TransportType::kShm,    TransportType::kShm2,
 #endif
-          TransportType::kZenoh,  TransportType::kDds,  TransportType::kDdsc,  TransportType::kDdsr,
-          TransportType::kSomeip, TransportType::kMqtt, TransportType::kFdbus,
+          TransportType::kZenoh,  TransportType::kDds,     TransportType::kDdsc, TransportType::kDdsr,
+          TransportType::kSomeip, TransportType::kVSomeip, TransportType::kMqtt, TransportType::kFdbus,
       };
 
       for (const auto type : all_types) {
@@ -521,14 +524,51 @@ TEST_SUITE("impl-Url") {
 #endif
 
 #ifdef VLINK_SUPPORT_SOMEIP
-  TEST_CASE("get_transport_type returns kSomeip for someip url") {
-    Url url("someip://namespace/topic");
+  TEST_CASE("get_transport_type returns kSomeip for someip and osomeip url") {
+    Url default_url("someip://namespace/topic");
+    Url explicit_url("osomeip://namespace/topic");
 
-    CHECK_EQ(url.get_transport_type(), TransportType::kSomeip);
+    CHECK_EQ(default_url.get_transport_type(), TransportType::kSomeip);
+    CHECK_EQ(explicit_url.get_transport_type(), TransportType::kSomeip);
   }
 #else
-  TEST_CASE("someip url throws when someip transport is not linked") {
+  TEST_CASE("someip and osomeip url throw when someip transport is not linked") {
     CHECK_THROWS((void)Url("someip://namespace/topic"));
+    CHECK_THROWS((void)Url("osomeip://namespace/topic"));
+  }
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+  TEST_CASE("get_transport_type returns kVSomeip for vsomeip url") {
+    Url url("vsomeip://namespace/topic");
+
+    CHECK_EQ(url.get_transport_type(), TransportType::kVSomeip);
+  }
+#else
+  TEST_CASE("vsomeip url throws when vsomeip transport is not linked") {
+    CHECK_THROWS((void)Url("vsomeip://namespace/topic"));
+  }
+#endif
+
+#if defined(VLINK_SUPPORT_SOMEIP) && defined(VLINK_SUPPORT_VSOMEIP)
+  TEST_CASE("VLINK_SOMEIP_BIND overrides someip and vsomeip transport selection") {
+    const std::string saved = Utils::get_env("VLINK_SOMEIP_BIND");
+
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_BIND", "vsomeip", true));
+    CHECK_EQ(Url("someip://namespace/topic").get_transport_type(), TransportType::kVSomeip);
+    CHECK_EQ(Url("osomeip://namespace/topic").get_transport_type(), TransportType::kVSomeip);
+
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_BIND", "osomeip", true));
+    CHECK_EQ(Url("vsomeip://namespace/topic").get_transport_type(), TransportType::kSomeip);
+
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_BIND", "someip", true));
+    CHECK_EQ(Url("vsomeip://namespace/topic").get_transport_type(), TransportType::kSomeip);
+
+    if (saved.empty()) {
+      Utils::unset_env("VLINK_SOMEIP_BIND");
+    } else {
+      Utils::set_env("VLINK_SOMEIP_BIND", saved, true);
+    }
   }
 #endif
 
@@ -615,6 +655,8 @@ TEST_SUITE("impl-Url") {
     CHECK_EQ(Url::get_sort_index("ddsc://t"), static_cast<int>(TransportType::kDdsc));
     CHECK_EQ(Url::get_sort_index("ddsr://t"), static_cast<int>(TransportType::kDdsr));
     CHECK_EQ(Url::get_sort_index("someip://t"), static_cast<int>(TransportType::kSomeip));
+    CHECK_EQ(Url::get_sort_index("osomeip://t"), static_cast<int>(TransportType::kSomeip));
+    CHECK_EQ(Url::get_sort_index("vsomeip://t"), static_cast<int>(TransportType::kVSomeip));
     CHECK_EQ(Url::get_sort_index("mqtt://t"), static_cast<int>(TransportType::kMqtt));
     CHECK_EQ(Url::get_sort_index("fdbus://t"), static_cast<int>(TransportType::kFdbus));
   }
@@ -650,6 +692,7 @@ TEST_SUITE("impl-Url") {
     CHECK_NE((Url::kEnableAll & Url::kEnableDdsc), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableDdsr), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableSomeip), 0);
+    CHECK_NE((Url::kEnableAll & Url::kEnableVSomeip), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableMqtt), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableFdbus), 0);
   }

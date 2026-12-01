@@ -1,0 +1,29 @@
+{
+  "transport": "udp",
+  "local_ip": "127.0.0.1",
+  "local_port": 0,
+  "remote_ip": "127.0.0.1",
+  "remote_port": 0,
+  "client_id": 0,
+  "interface_version": 0,
+  "sd": {
+    "enabled": true,
+    "multicast_ip": "224.224.224.245",
+    "multicast_port": 30490,
+    "ttl": 3,
+    "cyclic_offer_delay": 2000,
+    "initial_delay_min": 10,
+    "initial_delay_max": 100,
+    "repetitions_base_delay": 200
+  },
+  "e2e": {
+    "enabled": false
+  },
+  "services": [
+    {
+      "service": "0x1234",
+      "instance": "0x0001",
+      "unreliable": 30509
+    }
+  ]
+}

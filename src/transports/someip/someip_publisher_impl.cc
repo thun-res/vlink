@@ -23,45 +23,34 @@
 
 #include "./someip_publisher_impl.h"
 
-#include <memory>
-
-#include "./extension/someip_serializer.h"
+#include <utility>
 
 namespace vlink {
 
-// SomeipPublisherImpl
 SomeipPublisherImpl::SomeipPublisherImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipPublisherImpl::init() {
   static auto& factory = SomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
+  auto properties = factory.resolve_properties(transport_, get_all_properties());
+
+  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
-  object_->register_sub_connect_callback(this, [this](bool) { PublisherImpl::update_subscribers(); });
-
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
-    return;
-  }
-
-  object_->acquire_event(transport_.event, transport_.groups,
-                         transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT, true);
-  has_offered_ = true;
-
+  object_->offer_event(transport_.event, transport_.groups, transport_.field);
+  object_->register_sub_connect_callback(this, [this](bool connected) {
+    last_has_subscribers_.store(connected, std::memory_order_release);
+    PublisherImpl::update_subscribers();
+  });
   object_->start();
 
   PublisherImpl::update_subscribers();
 }
 
 void SomeipPublisherImpl::deinit() {
+  last_has_subscribers_.store(false, std::memory_order_release);
+  object_->stop_offer_event(transport_.event, transport_.groups, transport_.field);
   object_->remove_impl(this);
-
-  if (has_offered_) {
-    has_offered_ = false;
-    object_->release_event(transport_.event, transport_.groups, true);
-  }
 }
 
 const Transport* SomeipPublisherImpl::get_transport() const { return &transport_; }
@@ -69,40 +58,17 @@ const Transport* SomeipPublisherImpl::get_transport() const { return &transport_
 const AbstractNode* SomeipPublisherImpl::get_abstract_node() const { return object_.get(); }
 
 bool SomeipPublisherImpl::has_subscribers() const {
-  std::lock_guard lock(object_->get_client_mtx());
+  const bool active = object_->has_subscribers(transport_.groups);
 
-  const auto& clients = object_->get_clients();
-
-  for (auto g : transport_.groups) {
-    auto iter = clients.find(g);
-
-    if (iter != clients.end() && !iter->second.empty()) {
-      return true;
-    }
+  if VUNLIKELY (last_has_subscribers_.exchange(active, std::memory_order_acq_rel) && !active) {
+    const_cast<SomeipPublisherImpl*>(this)->PublisherImpl::update_subscribers();
   }
 
-  return false;
+  return active;
 }
 
 bool SomeipPublisherImpl::write(const Bytes& msg_data) {
-  if VUNLIKELY (msg_data.size() > SomeipSerializer::kMaxPayloadSize) {
-    VLOG_E("SomeipPublisherImpl: Payload exceeds the protocol limit.");
-    return false;
-  }
-
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
-    return false;
-  }
-
-  auto payload = msg_data.empty()
-                     ? someip::runtime::get()->create_payload()
-                     : someip::runtime::get()->create_payload(msg_data.data(), static_cast<uint32_t>(msg_data.size()));
-
-  app->notify(transport_.service, transport_.instance, transport_.event, payload);
-
-  return true;
+  return object_->publish(transport_.event, msg_data, transport_.field);
 }
 
 }  // namespace vlink

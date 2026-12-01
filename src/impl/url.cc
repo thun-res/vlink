@@ -89,8 +89,12 @@ namespace vlink {
     return TransportType::kDdsr;
   }
 
-  if (str == "someip") {
+  if (str == "someip" || str == "osomeip") {
     return TransportType::kSomeip;
+  }
+
+  if (str == "vsomeip") {
+    return TransportType::kVSomeip;
   }
 
   if (str == "mqtt") {
@@ -124,6 +128,22 @@ namespace vlink {
   return transport == TransportType::kDds || transport == TransportType::kDdsc || transport == TransportType::kDdsr;
 }
 
+[[maybe_unused]] inline static TransportType get_someip_transport_for_str(const std::string& str) noexcept {
+  if (str == "someip" || str == "osomeip") {
+    return TransportType::kSomeip;
+  }
+
+  if (str == "vsomeip") {
+    return TransportType::kVSomeip;
+  }
+
+  return TransportType::kUnknown;
+}
+
+[[maybe_unused]] inline static bool is_someip_type(const TransportType& transport) noexcept {
+  return transport == TransportType::kSomeip || transport == TransportType::kVSomeip;
+}
+
 [[maybe_unused]] inline static const char* get_transport_name(TransportType type) noexcept {
   switch (type) {
     case TransportType::kIntra:
@@ -152,6 +172,9 @@ namespace vlink {
 
     case TransportType::kSomeip:
       return "someip";
+
+    case TransportType::kVSomeip:
+      return "vsomeip";
 
     case TransportType::kMqtt:
       return "mqtt";
@@ -208,8 +231,12 @@ namespace vlink {
     return static_cast<int>(TransportType::kDdsr);
   }
 
-  if (Helpers::has_startwith(url, "someip://")) {
+  if (Helpers::has_startwith(url, "someip://") || Helpers::has_startwith(url, "osomeip://")) {
     return static_cast<int>(TransportType::kSomeip);
+  }
+
+  if (Helpers::has_startwith(url, "vsomeip://")) {
+    return static_cast<int>(TransportType::kVSomeip);
   }
 
   if (Helpers::has_startwith(url, "mqtt://")) {
@@ -305,7 +332,13 @@ class GlobalTransportManager final {
         continue;
       }
 
-      const std::string plugin_lib_name = "vlink-" + libname;
+      const char* canonical_name = get_transport_name(expected_type);
+
+      if VUNLIKELY (canonical_name == nullptr) {
+        continue;
+      }
+
+      const std::string plugin_lib_name = std::string("vlink-") + canonical_name;
       auto ptr = plugin_.load<TransportPluginInterface>(plugin_lib_name, 1, 0);
 
       if VLIKELY (ptr) {
@@ -425,6 +458,22 @@ Protocol::Protocol(const std::string& address) {
         }
 
         transport = dds_bind_transport;
+      }
+    }
+  } else if (is_someip_type(transport)) {
+    const auto someip_bind_transport_str = Utils::get_env("VLINK_SOMEIP_BIND", "");
+
+    if VUNLIKELY (!someip_bind_transport_str.empty()) {
+      TransportType someip_bind_transport = get_someip_transport_for_str(someip_bind_transport_str);
+
+      if VLIKELY (someip_bind_transport != TransportType::kUnknown) {
+        static std::atomic_bool someip_bind_print{false};
+
+        if (!someip_bind_print.exchange(true, std::memory_order_relaxed)) {
+          CLOG_I("Bind [someip] to [%s].", someip_bind_transport_str.c_str());
+        }
+
+        transport = someip_bind_transport;
       }
     }
   } else if (transport == TransportType::kIntra) {

@@ -78,7 +78,8 @@
  * | @c ddsc://     | CycloneDDS                        | CycloneDDS-based deployments           |
  * | @c ddsr://     | RTI Connext DDS                   | RTI-licensed deployments               |
  * | @c zenoh://    | Eclipse Zenoh                     | Pub/sub and query/reply, edge to cloud |
- * | @c someip://   | SOME/IP                           | Automotive AUTOSAR adaptive services   |
+ * | @c someip://   | SOME/IP (OpenSOMEIP)              | Default SOME/IP (@c osomeip://)        |
+ * | @c vsomeip://  | SOME/IP (vsomeip)                 | Legacy vsomeip3 deployments            |
  * | @c fdbus://    | FDBus                             | Linux/Android service bus              |
  * | @c mqtt://     | MQTT                              | Telemetry to cloud brokers             |
  *

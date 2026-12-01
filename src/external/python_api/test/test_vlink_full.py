@@ -1608,6 +1608,7 @@ assert released.wait(2.0)
 
     # Transport type
     assert pub.get_transport_type() == _vlink.TransportType.Intra
+    assert _vlink.TransportType.Someip != _vlink.TransportType.VSomeip
 
     # Properties
     pub.set_property("test_key", "test_val")

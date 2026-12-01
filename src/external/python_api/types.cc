@@ -55,6 +55,7 @@ void bind_enums(nb::module_& m) {
       .value("Dds", vlink::TransportType::kDds)
       .value("Ddsc", vlink::TransportType::kDdsc)
       .value("Ddsr", vlink::TransportType::kDdsr)
+      .value("VSomeip", vlink::TransportType::kVSomeip)
       .value("Someip", vlink::TransportType::kSomeip)
       .value("Mqtt", vlink::TransportType::kMqtt)
       .value("Fdbus", vlink::TransportType::kFdbus);

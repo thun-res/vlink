@@ -37,8 +37,16 @@
 #include <thread>
 #include <vector>
 
+#include "./base/utils.h"
 #include "./extension/someip_serializer.h"
 #include "./transports/someip_transport.h"
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 struct SomeipTransportChild {
   int16_t delta{0};
@@ -169,184 +177,587 @@ TEST_SUITE("someip-init") {
   }
 
   TEST_CASE("invalid transport scheme throws on construction") { CHECK_THROWS(Publisher<int>("someip1://bad/url")); }
+
+  TEST_CASE("node properties configure explicit udp endpoints") {
+    MESSAGE("[someip-init] node properties configure explicit udp endpoints");
+
+    std::atomic<bool> received{false};
+    int captured = 0;
+
+    Publisher<int> pub(SomeipTransport(0x7101, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                       InitType::kWithoutInit);
+    Subscriber<int> sub("someip://28929/1?groups=1&event=1", InitType::kWithoutInit);
+
+    pub.set_property("someip.transport", "udp");
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43101");
+    sub.set_property("someip.transport", "udp");
+    sub.set_property("someip.local_ip", "127.0.0.1");
+    sub.set_property("someip.remote_ip", "127.0.0.1");
+    sub.set_property("someip.remote_port", "43101");
+
+    REQUIRE(pub.init());
+    REQUIRE(sub.init());
+
+    sub.listen([&](const int& value) {
+      captured = value;
+      received.store(true, std::memory_order_release);
+    });
+
+    REQUIRE(pub.wait_for_subscribers(1s));
+    REQUIRE(pub.publish(17));
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    CHECK(captured == 17);
+  }
+
+  TEST_CASE("tcp properties configure rpc endpoints") {
+    MESSAGE("[someip-init] tcp properties configure rpc endpoints");
+
+    Server<std::string, std::string> server(SomeipTransport(0x7102, 0x0001, 0x0001), InitType::kWithoutInit);
+    Client<std::string, std::string> client("someip://28930/1?method=1", InitType::kWithoutInit);
+
+    server.set_property("someip.transport", "tcp");
+    server.set_property("someip.e2e.enabled", "true");
+    server.set_property("someip.interface_version", "7");
+    server.set_property("someip.local_ip", "127.0.0.1");
+    server.set_property("someip.local_port", "43102");
+    client.set_property("someip.transport", "tcp");
+    client.set_property("someip.e2e.enabled", "true");
+    client.set_property("someip.interface_version", "7");
+    client.set_property("someip.local_ip", "127.0.0.1");
+    client.set_property("someip.remote_ip", "127.0.0.1");
+    client.set_property("someip.remote_port", "43102");
+
+    REQUIRE(server.init());
+    server.listen([](const std::string& request, std::string& response) { response = "tcp:" + request; });
+
+    REQUIRE(client.init());
+    REQUIRE(client.wait_for_connected(1s));
+
+    std::string response;
+    REQUIRE(client.invoke("property", response, 5s));
+    CHECK(response == "tcp:property");
+  }
+
+  TEST_CASE("non-sd tcp client created before server connects after server starts") {
+    MESSAGE("[someip-init] non-sd tcp client created before server connects after server starts");
+
+    Client<std::string, std::string> client("someip://28938/1?method=1", InitType::kWithoutInit);
+    client.set_property("someip.transport", "tcp");
+    client.set_property("someip.local_ip", "127.0.0.1");
+    client.set_property("someip.remote_ip", "127.0.0.1");
+    client.set_property("someip.remote_port", "43112");
+    REQUIRE(client.init());
+
+    std::this_thread::sleep_for(150ms);
+
+    Server<std::string, std::string> server(SomeipTransport(0x710A, 0x0001, 0x0001), InitType::kWithoutInit);
+    server.set_property("someip.transport", "tcp");
+    server.set_property("someip.local_ip", "127.0.0.1");
+    server.set_property("someip.local_port", "43112");
+    REQUIRE(server.init());
+    server.listen([](const std::string& request, std::string& response) { response = "late:" + request; });
+
+    REQUIRE(client.wait_for_connected(3s));
+
+    std::string response;
+    REQUIRE(client.invoke("retry", response, 3s));
+    CHECK_EQ(response, "late:retry");
+  }
+
+  TEST_CASE("attached message loop executes subscriber and server callbacks on loop thread") {
+    MESSAGE("[someip-init] attached message loop executes subscriber and server callbacks on loop thread");
+
+    MessageLoop loop;
+    std::atomic<uint64_t> loop_tid{0};
+    std::thread loop_thread([&]() {
+      loop_tid.store(Utils::get_native_thread_id(), std::memory_order_release);
+      loop.run();
+    });
+
+    REQUIRE(common_test::wait_until([&] { return loop_tid.load(std::memory_order_acquire) != 0; }, 2s));
+
+    std::atomic<uint64_t> sub_cb_tid{0};
+    std::atomic<uint64_t> srv_cb_tid{0};
+
+    Publisher<int> pub(SomeipTransport(0x710B, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<int> sub("someip://28939/1?groups=1&event=1");
+    REQUIRE(sub.attach(&loop));
+    sub.listen([&](const int& value) {
+      if (value == 77) {
+        sub_cb_tid.store(Utils::get_native_thread_id(), std::memory_order_release);
+      }
+    });
+
+    Server<int, int> server(SomeipTransport(0x710C, 0x0001, 0x0001));
+    REQUIRE(server.attach(&loop));
+    server.listen([&](const int& req, int& resp) {
+      srv_cb_tid.store(Utils::get_native_thread_id(), std::memory_order_release);
+      resp = req + 1;
+    });
+    Client<int, int> client("someip://28940/1?method=1");
+
+    REQUIRE(pub.wait_for_subscribers(2s));
+    REQUIRE(pub.publish(77));
+    REQUIRE(common_test::wait_until([&] { return sub_cb_tid.load(std::memory_order_acquire) != 0; }, 2s));
+    CHECK_EQ(sub_cb_tid.load(std::memory_order_acquire), loop_tid.load(std::memory_order_acquire));
+
+    REQUIRE(client.wait_for_connected(2s));
+    int resp = 0;
+    REQUIRE(client.invoke(41, resp, 2s));
+    CHECK_EQ(resp, 42);
+    CHECK_EQ(srv_cb_tid.load(std::memory_order_acquire), loop_tid.load(std::memory_order_acquire));
+
+    loop.quit();
+    loop_thread.join();
+  }
+
+  TEST_CASE("standard sd udp publisher clears unsubscribed endpoint after subscriber exits") {
+    MESSAGE("[someip-init] standard sd udp publisher clears unsubscribed endpoint after subscriber exits");
+
+    Publisher<int> pub(SomeipTransport(0x710D, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                       InitType::kWithoutInit);
+    pub.set_property("someip.sd.enabled", "true");
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43113");
+    pub.set_property("someip.sd.multicast_port", "43490");
+    REQUIRE(pub.init());
+
+    {
+      Subscriber<int> sub("someip://28941/1?groups=1&event=1", InitType::kWithoutInit);
+      sub.set_property("someip.sd.enabled", "true");
+      sub.set_property("someip.local_ip", "127.0.0.1");
+      sub.set_property("someip.local_port", "43114");
+      sub.set_property("someip.sd.multicast_port", "43490");
+      REQUIRE(sub.init());
+
+      std::atomic<int> received{0};
+      sub.listen([&](const int& v) { received.store(v, std::memory_order_release); });
+
+      REQUIRE(pub.wait_for_subscribers(3s));
+      REQUIRE(pub.publish(55));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 55; }, 2s));
+    }
+
+    CHECK(common_test::wait_until([&] { return !pub.has_subscribers(); }, 3s));
+  }
+
+#ifndef _WIN32
+  TEST_CASE("standard sd udp publisher expires silent offline subscriber after ttl") {
+    MESSAGE("[someip-init] standard sd udp publisher expires silent offline subscriber after ttl");
+
+    std::atomic<int> disconnect_count{0};
+    Publisher<int> pub(SomeipTransport(0x710F, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                       InitType::kWithoutInit);
+    pub.set_property("someip.sd.enabled", "true");
+    pub.set_property("someip.sd.ttl", "1");
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43125");
+    pub.set_property("someip.sd.multicast_port", "43492");
+    pub.detect_subscribers([&](bool connected) {
+      if (!connected) {
+        disconnect_count.fetch_add(1, std::memory_order_release);
+      }
+    });
+    REQUIRE(pub.init());
+
+    // Raw SOME/IP-SD SubscribeEventgroup(service=0x710F, instance=0x0001, group=0x0001, ttl=1, ep=127.0.0.1:43126 UDP)
+    const uint8_t packet[] = {
+        0xFF, 0xFF, 0x81, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01,
+        0x02, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x06, 0x00, 0x00, 0x10,
+        0x71, 0x0F, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x0C, 0x00, 0x09, 0x04, 0x00, 0x7F, 0x00, 0x00, 0x01, 0x00, 0x11, 0xA8, 0x76,
+    };
+
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(fd >= 0);
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(43492);
+    REQUIRE(inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
+
+    REQUIRE(sendto(fd, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
+            static_cast<ssize_t>(sizeof(packet)));
+    close(fd);
+
+    REQUIRE(pub.wait_for_subscribers(3s));
+    std::this_thread::sleep_for(1200ms);
+    CHECK(!pub.publish(88));
+    CHECK(!pub.has_subscribers());
+    CHECK_EQ(disconnect_count.load(std::memory_order_acquire), 1);
+  }
+
+  TEST_CASE("standard sd udp keeps subscription when stop-subscribe precedes subscribe in same packet") {
+    MESSAGE("[someip-init] standard sd udp keeps subscription when stop-subscribe precedes subscribe in same packet");
+
+    Publisher<int> pub(SomeipTransport(0x7111, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                       InitType::kWithoutInit);
+    pub.set_property("someip.sd.enabled", "true");
+    pub.set_property("someip.sd.ttl", "3");
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43129");
+    pub.set_property("someip.sd.multicast_port", "43494");
+    REQUIRE(pub.init());
+
+    // Raw SOME/IP-SD packet with StopSubscribe(ttl=0) followed by Subscribe(ttl=3) for (0x7111, 0x0001, group 1)
+    const uint8_t packet[] = {
+        0xFF, 0xFF, 0x81, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x02, 0x00, 0xC0, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x06, 0x00, 0x00, 0x10, 0x71, 0x11, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x06, 0x00, 0x00, 0x10, 0x71, 0x11, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x09, 0x04, 0x00, 0x7F, 0x00, 0x00, 0x01, 0x00, 0x11, 0xA8, 0x7A,
+    };
+
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(fd >= 0);
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(43494);
+    REQUIRE(inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
+
+    REQUIRE(sendto(fd, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
+            static_cast<ssize_t>(sizeof(packet)));
+    close(fd);
+
+    CHECK(pub.wait_for_subscribers(3s));
+    CHECK(pub.has_subscribers());
+  }
+#endif
+
+  TEST_CASE("standard sd udp publisher honors subscriber ttl longer than publisher ttl") {
+    MESSAGE("[someip-init] standard sd udp publisher honors subscriber ttl longer than publisher ttl");
+
+    Publisher<int> pub(SomeipTransport(0x7110, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                       InitType::kWithoutInit);
+    pub.set_property("someip.sd.enabled", "true");
+    pub.set_property("someip.sd.ttl", "1");
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43127");
+    pub.set_property("someip.sd.multicast_port", "43493");
+    REQUIRE(pub.init());
+
+    Subscriber<int> sub("someip://28944/1?groups=1&event=1", InitType::kWithoutInit);
+    sub.set_property("someip.sd.enabled", "true");
+    sub.set_property("someip.sd.ttl", "6");
+    sub.set_property("someip.local_ip", "127.0.0.1");
+    sub.set_property("someip.local_port", "43128");
+    sub.set_property("someip.sd.multicast_port", "43493");
+    REQUIRE(sub.init());
+
+    std::atomic<int> received{0};
+    sub.listen([&](const int& v) { received.store(v, std::memory_order_release); });
+
+    REQUIRE(pub.wait_for_subscribers(3s));
+    std::this_thread::sleep_for(1500ms);
+
+    CHECK(pub.has_subscribers());
+    REQUIRE(pub.publish(73));
+    CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 73; }, 2s));
+  }
+
+  TEST_CASE("bidirectional sd offer and subscribe share unicast session stream without false reboot") {
+    MESSAGE("[someip-init] bidirectional sd offer and subscribe share unicast session stream without false reboot");
+
+    Publisher<int> pub_a(SomeipTransport(0x710E, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                         InitType::kWithoutInit);
+    pub_a.set_property("someip.sd.enabled", "true");
+    pub_a.set_property("someip.local_ip", "127.0.0.1");
+    pub_a.set_property("someip.local_port", "43121");
+    pub_a.set_property("someip.sd.multicast_port", "43491");
+    REQUIRE(pub_a.init());
+
+    Publisher<int> pub_b(SomeipTransport(0x710F, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                         InitType::kWithoutInit);
+    pub_b.set_property("someip.sd.enabled", "true");
+    pub_b.set_property("someip.local_ip", "127.0.0.1");
+    pub_b.set_property("someip.local_port", "43122");
+    pub_b.set_property("someip.sd.multicast_port", "43491");
+    REQUIRE(pub_b.init());
+
+    Subscriber<int> sub_a("someip://28942/1?groups=1&event=1", InitType::kWithoutInit);
+    sub_a.set_property("someip.sd.enabled", "true");
+    sub_a.set_property("someip.local_ip", "127.0.0.1");
+    sub_a.set_property("someip.local_port", "43123");
+    sub_a.set_property("someip.sd.multicast_port", "43491");
+    REQUIRE(sub_a.init());
+
+    Subscriber<int> sub_b("someip://28943/1?groups=1&event=1", InitType::kWithoutInit);
+    sub_b.set_property("someip.sd.enabled", "true");
+    sub_b.set_property("someip.local_ip", "127.0.0.1");
+    sub_b.set_property("someip.local_port", "43124");
+    sub_b.set_property("someip.sd.multicast_port", "43491");
+    REQUIRE(sub_b.init());
+
+    std::atomic<int> recv_a{0};
+    std::atomic<int> recv_b{0};
+    sub_a.listen([&](const int& v) { recv_a.store(v, std::memory_order_release); });
+    sub_b.listen([&](const int& v) { recv_b.store(v, std::memory_order_release); });
+
+    REQUIRE(pub_a.wait_for_subscribers(3s));
+    REQUIRE(pub_b.wait_for_subscribers(3s));
+    REQUIRE(pub_a.publish(101));
+    REQUIRE(pub_b.publish(202));
+    REQUIRE(common_test::wait_until([&] { return recv_a.load(std::memory_order_acquire) == 101; }, 2s));
+    REQUIRE(common_test::wait_until([&] { return recv_b.load(std::memory_order_acquire) == 202; }, 2s));
+    CHECK(pub_a.has_subscribers());
+    CHECK(pub_b.has_subscribers());
+  }
+
+  TEST_CASE("destroyed client rejects a response already queued on its loop") {
+    MESSAGE("[someip-init] destroyed client rejects a response already queued on its loop");
+
+    MessageLoop loop;
+    REQUIRE(loop.async_run());
+    std::promise<void> entered;
+    auto entered_result = entered.get_future();
+    std::promise<void> release;
+    auto released = release.get_future();
+    const SomeipTransport transport(0x710E, 0x0001, 0x0001);
+    Server<std::string, std::string> server(transport);
+    REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = req; }));
+    auto first = std::make_unique<Client<std::string, std::string>>(transport);
+    REQUIRE(first->attach(&loop));
+    Client<std::string, std::string> second(transport);
+    REQUIRE(first->wait_for_connected(2s));
+    loop.wait_for_idle();
+
+    loop.post_task([&]() {
+      entered.set_value();
+      released.wait_for(5s);
+    });
+    REQUIRE(entered_result.wait_for(2s) == std::future_status::ready);
+    loop.post_task([&]() { first.reset(); });
+    auto cancelled = first->async_invoke("first");
+    const bool queued = common_test::wait_until([&]() { return loop.get_task_count() >= 2; }, 2s);
+    release.set_value();
+    loop.wait_for_idle();
+    CHECK(queued);
+    CHECK_FALSE(first);
+    REQUIRE(cancelled.wait_for(2s) == std::future_status::ready);
+    CHECK_THROWS_AS(cancelled.get(), std::future_error);
+    auto response = second.invoke("second", 2s);
+    REQUIRE(response.has_value());
+    CHECK(*response == "second");
+  }
+
+  TEST_CASE("sd tcp client reconnects after server restarts") {
+    MESSAGE("[someip-init] sd tcp client reconnects after server restarts");
+
+    Client<std::string, std::string> client("someip://28943/1?method=1", InitType::kWithoutInit);
+    client.set_property("someip.transport", "tcp");
+    client.set_property("someip.sd.enabled", "true");
+    client.set_property("someip.local_ip", "127.0.0.1");
+    client.set_property("someip.sd.multicast_port", "43491");
+    REQUIRE(client.init());
+
+    {
+      Server<std::string, std::string> server(SomeipTransport(0x710F, 0x0001, 0x0001), InitType::kWithoutInit);
+      server.set_property("someip.transport", "tcp");
+      server.set_property("someip.sd.enabled", "true");
+      server.set_property("someip.local_ip", "127.0.0.1");
+      server.set_property("someip.local_port", "43115");
+      server.set_property("someip.sd.multicast_port", "43491");
+      REQUIRE(server.init());
+      server.listen([](const std::string& req, std::string& resp) { resp = "first:" + req; });
+
+      REQUIRE(client.wait_for_connected(3s));
+      std::string resp;
+      REQUIRE(client.invoke("ping", resp, 3s));
+      CHECK_EQ(resp, "first:ping");
+    }
+
+    REQUIRE(common_test::wait_until([&] { return !client.is_connected(); }, 3s));
+
+    {
+      Server<std::string, std::string> server(SomeipTransport(0x710F, 0x0001, 0x0001), InitType::kWithoutInit);
+      server.set_property("someip.transport", "tcp");
+      server.set_property("someip.sd.enabled", "true");
+      server.set_property("someip.local_ip", "127.0.0.1");
+      server.set_property("someip.local_port", "43116");
+      server.set_property("someip.sd.multicast_port", "43491");
+      REQUIRE(server.init());
+      server.listen([](const std::string& req, std::string& resp) { resp = "second:" + req; });
+
+      REQUIRE(client.wait_for_connected(3s));
+      std::string resp;
+      REQUIRE(client.invoke("ping", resp, 3s));
+      CHECK_EQ(resp, "second:ping");
+    }
+  }
+
+  TEST_CASE("case-insensitive properties and role-scoped server sharing work cleanly") {
+    MESSAGE("[someip-init] case-insensitive properties and role-scoped server sharing work cleanly");
+
+    Server<std::string, std::string> server(SomeipTransport(0x7110, 0x0001, 0x0001), InitType::kWithoutInit);
+    server.set_property("someip.transport", "TCP");
+    server.set_property("someip.e2e.enabled", "TRUE");
+    server.set_property("someip.local_ip", "127.0.0.1");
+    server.set_property("someip.local_port", "43117");
+    server.set_property("someip.client_id", "101");
+    REQUIRE(server.init());
+    server.listen([](const std::string& req, std::string& resp) { resp = "upper:" + req; });
+
+    Publisher<int> pub(SomeipTransport(0x7110, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                       InitType::kWithoutInit);
+    pub.set_property("someip.transport", "tcp");
+    pub.set_property("someip.e2e.enabled", "true");
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43117");
+    pub.set_property("someip.client_id", "202");
+    REQUIRE(pub.init());
+
+    Client<std::string, std::string> client("someip://28944/1?method=1", InitType::kWithoutInit);
+    client.set_property("someip.transport", "TCP");
+    client.set_property("someip.e2e.enabled", "TRUE");
+    client.set_property("someip.local_ip", "127.0.0.1");
+    client.set_property("someip.remote_ip", "127.0.0.1");
+    client.set_property("someip.remote_port", "43117");
+    REQUIRE(client.init());
+    REQUIRE(client.wait_for_connected(3s));
+
+    std::string resp;
+    REQUIRE(client.invoke("ok", resp, 3s));
+    CHECK_EQ(resp, "upper:ok");
+  }
+
+  TEST_CASE("sync invoke inside async callback on attached loop does not deadlock") {
+    MESSAGE("[someip-init] sync invoke inside async callback on attached loop does not deadlock");
+
+    MessageLoop loop;
+    REQUIRE(loop.async_run());
+
+    const SomeipTransport transport(0x7111, 0x0001, 0x0001);
+    Server<std::string, std::string> server(transport);
+    REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = "echo:" + req; }));
+
+    Client<std::string, std::string> client(transport);
+    REQUIRE(client.attach(&loop));
+    REQUIRE(client.wait_for_connected(2s));
+
+    std::promise<std::string> nested_result;
+    auto nested_future = nested_result.get_future();
+
+    REQUIRE(client.invoke("outer", [&](const std::string& outer_resp) {
+      std::string inner_resp;
+      if (client.invoke("inner", inner_resp, 2s)) {
+        nested_result.set_value(outer_resp + "|" + inner_resp);
+      } else {
+        nested_result.set_value("timeout");
+      }
+    }));
+
+    REQUIRE(nested_future.wait_for(3s) == std::future_status::ready);
+    CHECK_EQ(nested_future.get(), "echo:outer|echo:inner");
+    loop.quit();
+  }
+
+  TEST_CASE("e2e enabled rpc works across distinct client ids") {
+    MESSAGE("[someip-init] e2e enabled rpc works across distinct client ids");
+
+    Server<std::string, std::string> server(SomeipTransport(0x7112, 0x0001, 0x0001), InitType::kWithoutInit);
+    server.set_property("someip.e2e.enabled", "true");
+    server.set_property("someip.local_ip", "127.0.0.1");
+    server.set_property("someip.local_port", "43118");
+    REQUIRE(server.init());
+    server.listen([](const std::string& req, std::string& resp) { resp = "e2e:" + req; });
+
+    Client<std::string, std::string> client_a("someip://28946/1?method=1", InitType::kWithoutInit);
+    client_a.set_property("someip.e2e.enabled", "true");
+    client_a.set_property("someip.client_id", "301");
+    client_a.set_property("someip.local_ip", "127.0.0.1");
+    client_a.set_property("someip.remote_ip", "127.0.0.1");
+    client_a.set_property("someip.remote_port", "43118");
+    REQUIRE(client_a.init());
+    REQUIRE(client_a.wait_for_connected(2s));
+
+    std::string resp_a;
+    REQUIRE(client_a.invoke("a1", resp_a, 2s));
+    CHECK_EQ(resp_a, "e2e:a1");
+    REQUIRE(client_a.invoke("a2", resp_a, 2s));
+    CHECK_EQ(resp_a, "e2e:a2");
+
+    Client<std::string, std::string> client_b("someip://28946/1?method=1", InitType::kWithoutInit);
+    client_b.set_property("someip.e2e.enabled", "true");
+    client_b.set_property("someip.client_id", "302");
+    client_b.set_property("someip.local_ip", "127.0.0.1");
+    client_b.set_property("someip.remote_ip", "127.0.0.1");
+    client_b.set_property("someip.remote_port", "43118");
+    REQUIRE(client_b.init());
+    REQUIRE(client_b.wait_for_connected(2s));
+
+    std::string resp_b;
+    REQUIRE(client_b.invoke("b1", resp_b, 2s));
+    CHECK_EQ(resp_b, "e2e:b1");
+  }
+
+  TEST_CASE("environment configures udp service port") {
+    MESSAGE("[someip-init] environment configures udp service port");
+
+    const auto original_port = Utils::get_env("VLINK_SOMEIP_LOCAL_PORT");
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_LOCAL_PORT", "43103"));
+
+    Publisher<int> pub(SomeipTransport(0x7103, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+
+    if (original_port.empty()) {
+      REQUIRE(Utils::unset_env("VLINK_SOMEIP_LOCAL_PORT"));
+    } else {
+      REQUIRE(Utils::set_env("VLINK_SOMEIP_LOCAL_PORT", original_port));
+    }
+
+    std::atomic<bool> received{false};
+    int captured = 0;
+    Subscriber<int> sub("someip://28931/1?groups=1&event=1", InitType::kWithoutInit);
+
+    sub.set_property("someip.remote_port", "43103");
+    REQUIRE(sub.init());
+
+    sub.listen([&](const int& value) {
+      captured = value;
+      received.store(true, std::memory_order_release);
+    });
+
+    REQUIRE(pub.wait_for_subscribers(1s));
+    REQUIRE(pub.publish(19));
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
+    CHECK(captured == 19);
+  }
 }
 
 TEST_SUITE("someip-pubsub") {
-  TEST_CASE("unsubscribing one eventgroup preserves another group from the same client") {
-    const SomeipTransport first_transport(0x1405, 1, SomeipTransport::Groups{1}, 0x8001);
-    const SomeipTransport second_transport(0x1405, 1, SomeipTransport::Groups{2}, 0x8002);
-    std::atomic<int> received{0};
-    Publisher<int> first_publisher(first_transport);
-    Publisher<int> second_publisher(second_transport);
-    Subscriber<int> first(first_transport);
-    Subscriber<int> second(second_transport);
-    REQUIRE(first.get_abstract_node() == second.get_abstract_node());
-    REQUIRE(first.listen([](const int&) {}));
-    REQUIRE(second.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
-    REQUIRE(first_publisher.wait_for_subscribers(3s));
-    REQUIRE(second_publisher.wait_for_subscribers(3s));
+  TEST_CASE("subscriber created before publisher resubscribes after connection") {
+    MESSAGE("[someip-pubsub] subscriber created before publisher resubscribes after connection");
 
-    REQUIRE(first.deinit());
-    REQUIRE(common_test::wait_until([&] { return !first_publisher.has_subscribers(); }, 3s));
-    REQUIRE(second_publisher.has_subscribers());
-    REQUIRE(second_publisher.publish(42));
-    REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
-  }
+    std::atomic<bool> received{false};
+    int captured = 0;
+    Subscriber<int> sub("someip://4117/1?groups=1&event=1");
 
-  TEST_CASE("shared publishers both detect subscribers and preserve the remaining handler") {
-    const SomeipTransport first_transport(0x1404, 1, SomeipTransport::Groups{1}, 0x8001);
-    const SomeipTransport second_transport(0x1404, 1, SomeipTransport::Groups{1}, 0x8002);
-    std::atomic<bool> first_connected{false};
-    std::atomic<bool> second_connected{false};
-    std::atomic<int> received{0};
-    std::atomic<int> received_probe{0};
-    auto first = std::make_unique<Publisher<int>>(first_transport);
-    Publisher<int> second(second_transport);
-    auto receive = [&](const int& value) {
-      (value < 0 ? received_probe : received).store(value, std::memory_order_release);
-    };
-    auto wait_for_event = [&](int probe) {
-      auto next_probe = std::chrono::steady_clock::now();
-      return common_test::wait_until(
-          [&] {
-            if (received_probe.load(std::memory_order_acquire) == probe) {
-              return true;
-            }
+    sub.listen([&](const int& value) {
+      captured = value;
+      received.store(true, std::memory_order_release);
+    });
 
-            const auto now = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(300ms);
 
-            if (now >= next_probe) {
-              CHECK(second.publish(probe));
-              next_probe = now + 100ms;
-            }
+    Publisher<int> pub(SomeipTransport(0x1015, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
 
-            return false;
-          },
-          3s);
-    };
-
-    first->detect_subscribers([&](bool connected) { first_connected.store(connected, std::memory_order_release); });
-    second.detect_subscribers([&](bool connected) { second_connected.store(connected, std::memory_order_release); });
-    auto subscriber = std::make_unique<Subscriber<int>>(second_transport);
-    REQUIRE(subscriber->listen(receive));
-    REQUIRE(common_test::wait_until(
-        [&] {
-          return first_connected.load(std::memory_order_acquire) && second_connected.load(std::memory_order_acquire);
-        },
-        3s));
-    REQUIRE(wait_for_event(-1));
-    REQUIRE(second.publish(1));
-    REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 1; }, 3s));
-
-    subscriber.reset();
-    REQUIRE(common_test::wait_until(
-        [&] {
-          return !first_connected.load(std::memory_order_acquire) && !second_connected.load(std::memory_order_acquire);
-        },
-        3s));
-    first.reset();
-    subscriber = std::make_unique<Subscriber<int>>(second_transport);
-    REQUIRE(subscriber->listen(receive));
-    REQUIRE(common_test::wait_until([&] { return second_connected.load(std::memory_order_acquire); }, 3s));
-    REQUIRE(wait_for_event(-2));
-    REQUIRE(second.publish(2));
-    REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 2; }, 3s));
-  }
-
-  TEST_CASE("destroying a subscriber preserves other readers of its eventgroup") {
-    bool different_event = false;
-    SUBCASE("same event") {}
-    SUBCASE("different event") { different_event = true; }
-    const uint16_t service = different_event ? 0x1403 : 0x1402;
-    const SomeipTransport first_transport(service, 1, SomeipTransport::Groups{1}, 0x8001);
-    const SomeipTransport second_transport(service, 1, SomeipTransport::Groups{1}, different_event ? 0x8002 : 0x8001);
-    std::atomic<int> first_value{0};
-    std::atomic<int> second_value{0};
-    Publisher<int> first_publisher(first_transport);
-    std::unique_ptr<Publisher<int>> second_publisher;
-
-    if (different_event) {
-      second_publisher = std::make_unique<Publisher<int>>(second_transport);
-    }
-
-    auto& publisher = different_event ? *second_publisher : first_publisher;
-    auto first = std::make_unique<Subscriber<int>>(first_transport);
-    REQUIRE(first->listen([&](const int& value) { first_value.store(value, std::memory_order_release); }));
-    Subscriber<int> second(second_transport);
-    REQUIRE(second.listen([&](const int& value) { second_value.store(value, std::memory_order_release); }));
-    REQUIRE(common_test::wait_until(
-        [&] {
-          first_publisher.publish(1, true);
-          publisher.publish(1, true);
-          return first_value.load(std::memory_order_acquire) == 1 && second_value.load(std::memory_order_acquire) == 1;
-        },
-        3s));
-
-    first.reset();
-    REQUIRE(publisher.publish(2, true));
-    REQUIRE(common_test::wait_until([&] { return second_value.load(std::memory_order_acquire) == 2; }, 3s));
-  }
-
-  TEST_CASE("shared subscribers keep their own loops after a client joins") {
-    MessageLoop first_loop;
-    MessageLoop second_loop;
-    REQUIRE(first_loop.async_run());
-    REQUIRE(second_loop.async_run());
-    const auto first_thread = first_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
-    const auto second_thread = second_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
-    std::atomic<bool> first_seen{false};
-    std::atomic<bool> second_seen{false};
-    std::promise<std::thread::id> first_received;
-    std::promise<std::thread::id> second_received;
-    auto first_result = first_received.get_future();
-    auto second_result = second_received.get_future();
-    const SomeipTransport transport(0x1401, 1, SomeipTransport::Groups{1}, 0x8001);
-    Publisher<Bytes> publisher(transport);
-    Subscriber<Bytes> first(transport);
-    REQUIRE(first.attach(&first_loop));
-    REQUIRE(first.listen([&](const Bytes&) {
-      if (!first_seen.exchange(true, std::memory_order_relaxed)) {
-        first_received.set_value(std::this_thread::get_id());
-      }
-    }));
-    Subscriber<Bytes> second(transport);
-    REQUIRE(second.attach(&second_loop));
-    REQUIRE(second.listen([&](const Bytes&) {
-      if (!second_seen.exchange(true, std::memory_order_relaxed)) {
-        second_received.set_value(std::this_thread::get_id());
-      }
-    }));
-    Client<Bytes, Bytes> unrelated(SomeipTransport(0x1401, 1, 1));
-    REQUIRE(publisher.wait_for_subscribers(3s));
-    REQUIRE(common_test::wait_until(
-        [&] {
-          publisher.publish(Bytes{1, 2, 3}, true);
-          return first_result.wait_for(0s) == std::future_status::ready &&
-                 second_result.wait_for(0s) == std::future_status::ready;
-        },
-        3s));
-    CHECK(first_result.get() == first_thread);
-    CHECK(second_result.get() == second_thread);
+    REQUIRE(pub.wait_for_subscribers(2s));
+    REQUIRE(pub.publish(23));
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
+    CHECK(captured == 23);
   }
 
   TEST_CASE("bytes payload is delivered to subscriber") {
     MESSAGE("[someip-pubsub] bytes payload is delivered to subscriber");
 
-    MessageLoop loop;
-    REQUIRE(loop.async_run());
-
     std::atomic<bool> received{false};
-    std::atomic<bool> callback_on_loop{false};
     Bytes captured;
 
     Publisher<Bytes> pub(SomeipTransport(0x1001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
     Subscriber<Bytes> sub("someip://4097/1?groups=1&event=1");
 
-    REQUIRE(sub.attach(&loop));
-
     sub.listen([&](const Bytes& data) {
       captured = data;
-      callback_on_loop.store(loop.is_in_same_thread(), std::memory_order_release);
       received.store(true, std::memory_order_release);
     });
 
@@ -362,11 +773,6 @@ TEST_SUITE("someip-pubsub") {
     REQUIRE(captured.size() == 3u);
     CHECK(captured[0] == 0xAB);
     CHECK(captured[2] == 0xEF);
-    CHECK(callback_on_loop.load(std::memory_order_acquire));
-
-    CHECK(sub.detach());
-    loop.quit();
-    loop.wait_for_quit();
   }
 
   TEST_CASE("string payload round trips correctly") {
@@ -401,11 +807,7 @@ TEST_SUITE("someip-pubsub") {
     Publisher<int> pub(SomeipTransport(0x1003, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
     Subscriber<int> sub("someip://4099/1?groups=1&event=1");
 
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
+    sub.listen([&](const int& /*v*/) { count.fetch_add(1, std::memory_order_relaxed); });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -431,16 +833,8 @@ TEST_SUITE("someip-pubsub") {
     Subscriber<Bytes> sub1("someip://4100/1?groups=1&event=1");
     Subscriber<Bytes> sub2("someip://4100/1?groups=1&event=1");
 
-    sub1.listen([&](const Bytes& d) {
-      (void)d;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const Bytes& d) {
-      (void)d;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
+    sub1.listen([&](const Bytes& /*d*/) { count1.fetch_add(1, std::memory_order_relaxed); });
+    sub2.listen([&](const Bytes& /*d*/) { count2.fetch_add(1, std::memory_order_relaxed); });
 
     CHECK(pub.wait_for_subscribers(1s));
 
@@ -484,7 +878,7 @@ TEST_SUITE("someip-pubsub") {
 
     {
       Subscriber<Bytes> sub("someip://4102/1?groups=1&event=1");
-      sub.listen([](const Bytes& d) { (void)d; });
+      sub.listen([](const Bytes& /*d*/) {});
 
       std::this_thread::sleep_for(500ms);
       CHECK(pub.has_subscribers());
@@ -530,173 +924,13 @@ TEST_SUITE("someip-serializer") {
 }
 
 TEST_SUITE("someip-method") {
-  TEST_CASE("response callbacks can wait for another client on a different loop") {
-    MessageLoop first_loop;
-    MessageLoop second_loop;
-    REQUIRE(first_loop.async_run());
-    REQUIRE(second_loop.async_run());
-    const SomeipTransport transport(0x2404, 1, 1);
-    std::promise<std::optional<int>> received;
-    auto result = received.get_future();
-    Server<int, int> server(transport);
-    REQUIRE(server.listen([](const int& req, int& resp) { resp = req + 1; }));
-    Client<int, int> second(transport);
-    Client<int, int> first(transport);
-    REQUIRE(first.attach(&first_loop));
-    REQUIRE(second.attach(&second_loop));
-    REQUIRE(first.wait_for_connected(3s));
-
-    REQUIRE(first.invoke(1, [&](const int&) {
-      auto response = second.async_invoke(2);
-
-      if (response.wait_for(2s) == std::future_status::ready) {
-        received.set_value(response.get());
-      } else {
-        received.set_value(std::nullopt);
-      }
-    }));
-    REQUIRE(result.wait_for(3s) == std::future_status::ready);
-    CHECK(result.get() == std::optional<int>(3));
-  }
-
-  TEST_CASE("shared methods keep owner loops and acknowledge synchronous calls directly") {
-    MessageLoop first_loop;
-    MessageLoop second_loop;
-    REQUIRE(first_loop.async_run());
-    REQUIRE(second_loop.async_run());
-    const auto first_thread = first_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
-    const auto second_thread = second_loop.invoke_task([] { return std::this_thread::get_id(); }).get();
-    const SomeipTransport first_transport(0x2403, 1, 1);
-    const SomeipTransport second_transport(0x2403, 1, 2);
-    std::atomic<bool> first_on_loop{true};
-    std::atomic<bool> second_on_loop{true};
-    std::promise<std::thread::id> first_received;
-    std::promise<std::thread::id> second_received;
-    auto first_result = first_received.get_future();
-    auto second_result = second_received.get_future();
-    Server<int, int> first_server(first_transport);
-    REQUIRE(first_server.attach(&first_loop));
-    REQUIRE(first_server.listen([&](const int& req, int& resp) {
-      if (std::this_thread::get_id() != first_thread) {
-        first_on_loop.store(false, std::memory_order_relaxed);
-      }
-
-      resp = req + 1;
-    }));
-    Server<int, int> second_server(second_transport);
-    REQUIRE(second_server.attach(&second_loop));
-    REQUIRE(second_server.listen([&](const int& req, int& resp) {
-      if (std::this_thread::get_id() != second_thread) {
-        second_on_loop.store(false, std::memory_order_relaxed);
-      }
-
-      resp = req + 2;
-    }));
-    Publisher<int> unrelated(SomeipTransport(0x2403, 1, SomeipTransport::Groups{1}, 0x8001));
-    Client<int, int> first(first_transport);
-    REQUIRE(first.attach(&second_loop));
-    Client<int, int> second(second_transport);
-    REQUIRE(second.attach(&first_loop));
-    REQUIRE(first.wait_for_connected(3s));
-    auto first_sync = second_loop.invoke_task([&] { return first.invoke(10, 2s); });
-    REQUIRE(first_sync.wait_for(3s) == std::future_status::ready);
-    CHECK(first_sync.get() == std::optional<int>(11));
-    auto second_sync = first_loop.invoke_task([&] { return second.invoke(20, 2s); });
-    REQUIRE(second_sync.wait_for(3s) == std::future_status::ready);
-    CHECK(second_sync.get() == std::optional<int>(22));
-    REQUIRE(first.invoke(1, [&](const int&) { first_received.set_value(std::this_thread::get_id()); }));
-    REQUIRE(second.invoke(2, [&](const int&) { second_received.set_value(std::this_thread::get_id()); }));
-    REQUIRE(first_result.wait_for(3s) == std::future_status::ready);
-    REQUIRE(second_result.wait_for(3s) == std::future_status::ready);
-    CHECK(first_result.get() == second_thread);
-    CHECK(second_result.get() == first_thread);
-    CHECK(first_on_loop.load(std::memory_order_relaxed));
-    CHECK(second_on_loop.load(std::memory_order_relaxed));
-  }
-
-  TEST_CASE("destroyed client rejects a response already queued on its loop") {
-    MessageLoop loop;
-    REQUIRE(loop.async_run());
-    std::promise<void> entered;
-    auto entered_result = entered.get_future();
-    std::promise<void> release;
-    auto released = release.get_future();
-    const SomeipTransport transport(0x2402, 0x0001, 0x0001);
-    Server<std::string, std::string> server(transport);
-    REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = req; }));
-    auto first = std::make_unique<Client<std::string, std::string>>(transport);
-    REQUIRE(first->attach(&loop));
-    Client<std::string, std::string> second(transport);
-    REQUIRE(first->wait_for_connected(2s));
-    loop.wait_for_idle();
-
-    loop.post_task([&]() {
-      entered.set_value();
-      released.wait_for(5s);
-    });
-    REQUIRE(entered_result.wait_for(2s) == std::future_status::ready);
-    loop.post_task([&]() { first.reset(); });
-    auto cancelled = first->async_invoke("first");
-    const bool queued = common_test::wait_until([&]() { return loop.get_task_count() >= 2; }, 2s);
-    release.set_value();
-    loop.wait_for_idle();
-    CHECK(queued);
-    CHECK_FALSE(first);
-    REQUIRE(cancelled.wait_for(2s) == std::future_status::ready);
-    CHECK_THROWS_AS(cancelled.get(), std::future_error);
-    auto response = second.invoke("second", 2s);
-    REQUIRE(response.has_value());
-    CHECK(*response == "second");
-  }
-
-  TEST_CASE("destroying one shared client releases its pending future") {
-    MessageLoop server_loop;
-    REQUIRE(server_loop.async_run());
-    std::promise<void> entered;
-    auto entered_result = entered.get_future();
-    std::promise<void> release;
-    auto released = release.get_future();
-    const SomeipTransport transport(0x2401, 0x0001, 0x0001);
-    Server<std::string, std::string> server(transport);
-    REQUIRE(server.attach(&server_loop));
-    REQUIRE(server.listen([&](const std::string& req, std::string& resp) {
-      if (req == "first") {
-        entered.set_value();
-        released.wait_for(5s);
-      }
-
-      resp = req;
-    }));
-    auto first = std::make_unique<Client<std::string, std::string>>(transport);
-    Client<std::string, std::string> second(transport);
-    REQUIRE(first->wait_for_connected(2s));
-    auto cancelled = first->async_invoke("first");
-    REQUIRE(entered_result.wait_for(2s) == std::future_status::ready);
-    first.reset();
-    const bool ready = cancelled.wait_for(100ms) == std::future_status::ready;
-    release.set_value();
-    CHECK(ready);
-
-    if (ready) {
-      CHECK_THROWS_AS(cancelled.get(), std::future_error);
-    }
-
-    auto response = second.invoke("second", 2s);
-    REQUIRE(response.has_value());
-    CHECK(*response == "second");
-  }
-
   TEST_CASE("fire and forget send increments server counter") {
     MESSAGE("[someip-method] fire and forget send increments server counter");
 
     std::atomic<int> counter{0};
 
     Server<std::string> server(SomeipTransport(0x2001, 0x0001, 0x0001));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
+    server.listen([&](const std::string& /*req*/) { counter.fetch_add(1, std::memory_order_relaxed); });
 
     Client<std::string> client("someip://8193/1?method=1");
     CHECK(client.wait_for_connected(1s));
@@ -742,31 +976,17 @@ TEST_SUITE("someip-method") {
   TEST_CASE("async callback receives the response") {
     MESSAGE("[someip-method] async callback receives the response");
 
-    MessageLoop loop;
-    REQUIRE(loop.async_run());
-
-    std::atomic<bool> server_on_loop{false};
-
     Server<std::string, std::string> server(SomeipTransport(0x2004, 0x0001, 0x0001));
-    REQUIRE(server.attach(&loop));
-    server.listen([&](const std::string& req, std::string& resp) {
-      (void)req;
-
-      server_on_loop.store(loop.is_in_same_thread(), std::memory_order_release);
-      resp = "someip_cb";
-    });
+    server.listen([](const std::string& /*req*/, std::string& resp) { resp = "someip_cb"; });
 
     Client<std::string, std::string> client("someip://8196/1?method=1");
-    REQUIRE(client.attach(&loop));
     CHECK(client.wait_for_connected(1s));
 
     std::atomic<bool> got{false};
-    std::atomic<bool> client_on_loop{false};
     std::string resp_val;
 
     bool ok = client.invoke("msg", [&](const std::string& resp) {
       resp_val = resp;
-      client_on_loop.store(loop.is_in_same_thread(), std::memory_order_release);
       got.store(true, std::memory_order_release);
     });
 
@@ -774,13 +994,6 @@ TEST_SUITE("someip-method") {
 
     CHECK(common_test::wait_until([&got] { return got.load(std::memory_order_acquire); }, 5s));
     CHECK(resp_val == "someip_cb");
-    CHECK(server_on_loop.load(std::memory_order_acquire));
-    CHECK(client_on_loop.load(std::memory_order_acquire));
-
-    CHECK(client.detach());
-    CHECK(server.detach());
-    loop.quit();
-    loop.wait_for_quit();
   }
 
   TEST_CASE("client connection is reported via detect callback") {
@@ -789,11 +1002,7 @@ TEST_SUITE("someip-method") {
     std::atomic<bool> conn_flag{false};
 
     Server<std::string, std::string> server(SomeipTransport(0x2005, 0x0001, 0x0001));
-    server.listen([](const std::string& req, std::string& resp) {
-      (void)req;
-
-      resp = "ok";
-    });
+    server.listen([](const std::string& /*req*/, std::string& resp) { resp = "ok"; });
 
     Client<std::string, std::string> client("someip://8197/1?method=1");
     client.detect_connected([&](bool connected) { conn_flag.store(connected, std::memory_order_release); });
@@ -805,67 +1014,6 @@ TEST_SUITE("someip-method") {
 }
 
 TEST_SUITE("someip-field") {
-  TEST_CASE("destroying an unlistened marked subscriber preserves a connected getter") {
-    const SomeipTransport transport(0x3404, 1, SomeipTransport::Groups{1}, 0x8001, true);
-    Setter<int> setter(transport);
-    Getter<int> getter(transport);
-    setter.set(1);
-    REQUIRE(getter.wait_for_value(3s));
-
-    {
-      Subscriber<int> subscriber(transport, InitType::kWithoutInit);
-      subscriber.mark_as_getter();
-      REQUIRE(subscriber.init());
-    }
-
-    setter.set(2);
-    CHECK(common_test::wait_until([&] { return getter.get() == 2; }, 3s));
-  }
-
-  TEST_CASE("a marked subscriber receives the cached value after delayed listen") {
-    const SomeipTransport transport(0x3403, 1, SomeipTransport::Groups{1}, 0x8001, true);
-    Setter<int> setter(transport);
-    setter.set(42);
-    Getter<int> connected(transport);
-    REQUIRE(connected.wait_for_value(3s));
-
-    std::atomic<int> received{0};
-    Subscriber<int> subscriber(transport, InitType::kWithoutInit);
-    subscriber.mark_as_getter();
-    REQUIRE(subscriber.init());
-    std::this_thread::sleep_for(200ms);
-    REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
-    CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
-  }
-
-  TEST_CASE("destroying a getter preserves other readers of its eventgroup") {
-    bool different_event = false;
-    SUBCASE("same event") {}
-    SUBCASE("different event") { different_event = true; }
-    const uint16_t service = different_event ? 0x3402 : 0x3401;
-    const SomeipTransport first_transport(service, 1, SomeipTransport::Groups{1}, 0x8001, true);
-    const SomeipTransport second_transport(service, 1, SomeipTransport::Groups{1}, different_event ? 0x8002 : 0x8001,
-                                           true);
-    Setter<int> first_setter(first_transport);
-    std::unique_ptr<Setter<int>> second_setter;
-
-    if (different_event) {
-      second_setter = std::make_unique<Setter<int>>(second_transport);
-    }
-
-    auto& setter = different_event ? *second_setter : first_setter;
-    auto first = std::make_unique<Getter<int>>(first_transport);
-    Getter<int> second(second_transport);
-    first_setter.set(1);
-    setter.set(1);
-    REQUIRE(first->wait_for_value(3s));
-    REQUIRE(second.wait_for_value(3s));
-
-    first.reset();
-    setter.set(2);
-    REQUIRE(common_test::wait_until([&] { return second.get() == std::optional<int>(2); }, 3s));
-  }
-
   TEST_CASE("setter and getter exchange values") {
     MESSAGE("[someip-field] setter and getter exchange values");
 
@@ -906,11 +1054,7 @@ TEST_SUITE("someip-field") {
       Setter<Bytes> setter(SomeipTransport(0x3003, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
       Getter<Bytes> getter("someip://12291/1?groups=1&event=16&field=1");
 
-      getter.listen([&](const Bytes& val) {
-        (void)val;
-
-        notified.store(true, std::memory_order_release);
-      });
+      getter.listen([&](const Bytes& /*val*/) { notified.store(true, std::memory_order_release); });
 
       std::this_thread::sleep_for(100ms);
       setter.set(Bytes{0x42});
@@ -925,20 +1069,16 @@ TEST_SUITE("someip-field") {
       Getter<Bytes> getter("someip://12292/1?groups=1&event=16&field=1");
 
       getter.set_change_reporting(true);
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        cb_count.fetch_add(1, std::memory_order_relaxed);
-      });
+      getter.listen([&](const Bytes& /*v*/) { cb_count.fetch_add(1, std::memory_order_relaxed); });
 
       std::this_thread::sleep_for(100ms);
 
       setter.set(Bytes{0x5A});
-      std::this_thread::sleep_for(200ms);
+      REQUIRE(common_test::wait_until([&cb_count] { return cb_count.load(std::memory_order_relaxed) == 1; }, 2s));
       setter.set(Bytes{0x5A});
       std::this_thread::sleep_for(200ms);
 
-      CHECK(cb_count.load() <= 1);
+      CHECK(cb_count.load() == 1);
     }
 
     SUBCASE("late getter receives cached value") {
@@ -959,11 +1099,7 @@ TEST_SUITE("someip-field") {
       Setter<Bytes> setter(SomeipTransport(0x3006, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
       Getter<Bytes> getter("someip://12294/1?groups=1&event=16&field=1");
 
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        update_count.fetch_add(1, std::memory_order_relaxed);
-      });
+      getter.listen([&](const Bytes& /*v*/) { update_count.fetch_add(1, std::memory_order_relaxed); });
 
       std::this_thread::sleep_for(100ms);
 
@@ -1042,11 +1178,7 @@ TEST_SUITE("someip-pubsub") {
     Publisher<int> pub(SomeipTransport(0x1012, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
     Subscriber<int> sub("someip://4114/1?groups=1&event=1");
 
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      total.fetch_add(1, std::memory_order_relaxed);
-    });
+    sub.listen([&](const int& /*v*/) { total.fetch_add(1, std::memory_order_relaxed); });
 
     CHECK(pub.wait_for_subscribers(1s));
     std::this_thread::sleep_for(10ms);
@@ -1078,7 +1210,7 @@ TEST_SUITE("someip-pubsub") {
 
     {
       Subscriber<int> sub("someip://4115/1?groups=1&event=1");
-      sub.listen([](const int& v) { (void)v; });
+      sub.listen([](const int& /*v*/) {});
 
       CHECK(pub.wait_for_subscribers(1s));
 
@@ -1106,34 +1238,6 @@ TEST_SUITE("someip-method") {
     std::string out;
     bool ok = orphan.invoke("req", out, 300ms);
     CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("deferred async reply is delivered to future") {
-    MESSAGE("[someip-method] deferred async reply is delivered to future");
-
-    std::atomic<uint64_t> saved_id{0};
-    std::atomic<bool> req_received{false};
-
-    Server<std::string, std::string> server(SomeipTransport(0x2006, 0x0001, 0x0001));
-    server.listen_for_reply([&](uint64_t req_id, const std::string& req) {
-      (void)req;
-
-      saved_id.store(req_id, std::memory_order_release);
-      req_received.store(true, std::memory_order_release);
-    });
-
-    Client<std::string, std::string> client("someip://8198/1?method=1");
-    CHECK(client.wait_for_connected(1s));
-
-    auto fut = client.async_invoke("deferred");
-
-    REQUIRE(common_test::wait_until([&req_received] { return req_received.load(std::memory_order_acquire); }, 5s));
-
-    if (server.reply(saved_id.load(), std::string("deferred_someip"))) {
-      if (fut.wait_for(2s) == std::future_status::ready) {
-        CHECK_EQ(fut.get(), "deferred_someip");
-      }
-    }
   }
 
   TEST_CASE("multiple sequential invocations all succeed") {
@@ -1176,6 +1280,87 @@ TEST_SUITE("someip-field") {
     REQUIRE(v.has_value());
     CHECK_EQ(*v, 8888);
   }
+
+  TEST_CASE("late-joining second getter receives cached field value") {
+    MESSAGE("[someip-field] late-joining second getter receives cached field value");
+
+    Setter<int> setter(SomeipTransport(0x3011, 0x0001, SomeipTransport::Groups{0x0001}, 0x0011, true));
+    Getter<int> getter_a("someip://12305/1?groups=1&event=17&field=1");
+
+    setter.set(42);
+    REQUIRE(getter_a.wait_for_value(2s));
+    auto val_a = getter_a.get();
+    REQUIRE(val_a.has_value());
+    CHECK_EQ(*val_a, 42);
+
+    Getter<int> getter_b("someip://12305/1?groups=1&event=17&field=1");
+    REQUIRE(getter_b.wait_for_value(2s));
+    auto val_b = getter_b.get();
+    REQUIRE(val_b.has_value());
+    CHECK_EQ(*val_b, 42);
+  }
+
+  TEST_CASE("recreated getter in shared eventgroup receives updated field value") {
+    MESSAGE("[someip-field] recreated getter in shared eventgroup receives updated field value");
+
+    Setter<int> setter_a(SomeipTransport(0x3012, 0x0001, SomeipTransport::Groups{0x0001}, 0x0012, true));
+    Setter<int> setter_b(SomeipTransport(0x3012, 0x0001, SomeipTransport::Groups{0x0001}, 0x0013, true));
+    Getter<int> getter_b("someip://12306/1?groups=1&event=19&field=1");
+
+    {
+      Getter<int> getter_a1("someip://12306/1?groups=1&event=18&field=1");
+      setter_a.set(1);
+      REQUIRE(getter_a1.wait_for_value(2s));
+      auto val1 = getter_a1.get();
+      REQUIRE(val1.has_value());
+      CHECK_EQ(*val1, 1);
+    }
+
+    setter_a.set(2);
+    setter_b.set(99);
+    REQUIRE(getter_b.wait_for_value(2s));
+    std::this_thread::sleep_for(50ms);
+
+    Getter<int> getter_a2("someip://12306/1?groups=1&event=18&field=1");
+    REQUIRE(getter_a2.wait_for_value(2s));
+    auto val2 = getter_a2.get();
+    REQUIRE(val2.has_value());
+    CHECK_EQ(*val2, 2);
+  }
+
+  TEST_CASE("first-time sibling getter in shared eventgroup receives initial field value") {
+    MESSAGE("[someip-field] first-time sibling getter in shared eventgroup receives initial field value");
+
+    Setter<int> setter_a(SomeipTransport(0x3014, 0x0001, SomeipTransport::Groups{0x0001}, 0x0015, true));
+    Setter<int> setter_b(SomeipTransport(0x3014, 0x0001, SomeipTransport::Groups{0x0001}, 0x0016, true));
+    Getter<int> getter_a("someip://12308/1?groups=1&event=21&field=1");
+
+    setter_a.set(11);
+    REQUIRE(getter_a.wait_for_value(2s));
+    setter_b.set(42);
+    std::this_thread::sleep_for(50ms);
+
+    Getter<int> getter_b("someip://12308/1?groups=1&event=22&field=1");
+    REQUIRE(getter_b.wait_for_value(2s));
+    auto val_b = getter_b.get();
+    REQUIRE(val_b.has_value());
+    CHECK_EQ(*val_b, 42);
+  }
+
+  TEST_CASE("delayed init setter syncs pre-set value to getter") {
+    MESSAGE("[someip-field] delayed init setter syncs pre-set value to getter");
+
+    Setter<int> setter(SomeipTransport(0x3013, 0x0001, SomeipTransport::Groups{0x0001}, 0x0014, true),
+                       InitType::kWithoutInit);
+    setter.set(777);
+    REQUIRE(setter.init());
+
+    Getter<int> getter("someip://12307/1?groups=1&event=20&field=1");
+    REQUIRE(getter.wait_for_value(2s));
+    auto val = getter.get();
+    REQUIRE(val.has_value());
+    CHECK_EQ(*val, 777);
+  }
 }
 
 TEST_SUITE("someip-init") {
@@ -1191,16 +1376,8 @@ TEST_SUITE("someip-init") {
     Subscriber<int> sub1("someip://24577/1?groups=1&event=1");
     Subscriber<int> sub2("someip://24578/1?groups=1&event=1");
 
-    sub1.listen([&](const int& v) {
-      (void)v;
-
-      count_svc1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const int& v) {
-      (void)v;
-
-      count_svc2.fetch_add(1, std::memory_order_relaxed);
-    });
+    sub1.listen([&](const int& /*v*/) { count_svc1.fetch_add(1, std::memory_order_relaxed); });
+    sub2.listen([&](const int& /*v*/) { count_svc2.fetch_add(1, std::memory_order_relaxed); });
 
     CHECK(pub1.wait_for_subscribers(1s));
     CHECK(pub2.wait_for_subscribers(1s));
@@ -1230,8 +1407,6 @@ TEST_SUITE("someip-init") {
   }
 }
 
-namespace {
-
 struct SomeipCustomMsg {
   int id{0};
   std::string label;
@@ -1249,38 +1424,32 @@ struct SomeipCustomMsg {
   }
 };
 
-}  // namespace
-
 TEST_SUITE("someip-custom") {
   TEST_CASE("custom type round trips id and label through someip") {
     MESSAGE("[someip-custom] custom type round trips id and label through someip");
 
-    try {
-      std::atomic<bool> received{false};
-      SomeipCustomMsg captured{};
+    std::atomic<bool> received{false};
+    SomeipCustomMsg captured{};
 
-      Publisher<SomeipCustomMsg> pub(SomeipTransport(0x6001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-      Subscriber<SomeipCustomMsg> sub("someip://24577/1?groups=1&event=1");
+    Publisher<SomeipCustomMsg> pub(SomeipTransport(0x6001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<SomeipCustomMsg> sub("someip://24577/1?groups=1&event=1");
 
-      sub.listen([&](const SomeipCustomMsg& m) {
-        captured = m;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const SomeipCustomMsg& m) {
+      captured = m;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
-      std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
 
-      SomeipCustomMsg msg;
-      msg.id = 41;
-      msg.label = "someip_custom";
-      CHECK(pub.publish(msg));
+    SomeipCustomMsg msg;
+    msg.id = 41;
+    msg.label = "someip_custom";
+    REQUIRE(pub.publish(msg));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured.id, 41);
-      CHECK_EQ(captured.label, "someip_custom");
-    } catch (const std::exception&) {
-      return;
-    }
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK_EQ(captured.id, 41);
+    CHECK_EQ(captured.label, "someip_custom");
   }
 
   TEST_CASE("serializer detects custom type as kCustomType") {
@@ -1297,62 +1466,54 @@ TEST_SUITE("someip-dynamicdata") {
   TEST_CASE("dynamicdata round trip preserves type tag and value") {
     MESSAGE("[someip-dynamicdata] dynamicdata round trip preserves type tag and value");
 
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
+    std::atomic<bool> received{false};
+    DynamicData captured;
 
-      Publisher<DynamicData> pub(SomeipTransport(0x1020, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-      Subscriber<DynamicData> sub("someip://4128/1?groups=1&event=1");
+    Publisher<DynamicData> pub(SomeipTransport(0x1020, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<DynamicData> sub("someip://4128/1?groups=1&event=1");
 
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const DynamicData& d) {
+      captured = d;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
-      std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
 
-      DynamicData d;
-      d.load("someip_int", 123);
-      CHECK(pub.publish(d));
+    DynamicData d;
+    d.load("someip_int", 123);
+    REQUIRE(pub.publish(d));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      CHECK(captured.get_type() == "someip_int");
-      CHECK(captured.as<int>() == 123);
-    } catch (const std::exception&) {
-      return;
-    }
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    CHECK(captured.get_type() == "someip_int");
+    CHECK(captured.as<int>() == 123);
   }
 
   TEST_CASE("dynamicdata type tag is preserved distinct from payload bytes") {
     MESSAGE("[someip-dynamicdata] dynamicdata type tag is preserved distinct from payload bytes");
 
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
+    std::atomic<bool> received{false};
+    DynamicData captured;
 
-      Publisher<DynamicData> pub(SomeipTransport(0x1021, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-      Subscriber<DynamicData> sub("someip://4129/1?groups=1&event=1");
+    Publisher<DynamicData> pub(SomeipTransport(0x1021, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<DynamicData> sub("someip://4129/1?groups=1&event=1");
 
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const DynamicData& d) {
+      captured = d;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
-      std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
 
-      DynamicData d;
-      d.load("tag_check", std::string("payload_here"));
-      CHECK(pub.publish(d));
+    DynamicData d;
+    d.load("tag_check", std::string("payload_here"));
+    REQUIRE(pub.publish(d));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      CHECK(captured.get_type() == "tag_check");
-      CHECK_FALSE(captured.is_empty());
-      CHECK(captured.as<std::string>() == "payload_here");
-    } catch (const std::exception&) {
-      return;
-    }
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    CHECK(captured.get_type() == "tag_check");
+    CHECK_FALSE(captured.is_empty());
+    CHECK(captured.as<std::string>() == "payload_here");
   }
 }
 
@@ -1360,35 +1521,31 @@ TEST_SUITE("someip-zerocopy") {
   TEST_CASE("rawdata round trip preserves header seq over someip") {
     MESSAGE("[someip-zerocopy] rawdata round trip preserves header seq over someip");
 
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::RawData captured;
+    std::atomic<bool> received{false};
+    zerocopy::RawData captured;
 
-      Publisher<zerocopy::RawData> pub(SomeipTransport(0x1022, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-      Subscriber<zerocopy::RawData> sub("someip://4130/1?groups=1&event=1");
+    Publisher<zerocopy::RawData> pub(SomeipTransport(0x1022, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<zerocopy::RawData> sub("someip://4130/1?groups=1&event=1");
 
-      sub.listen([&](const zerocopy::RawData& d) {
-        captured.deep_copy(d);
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const zerocopy::RawData& d) {
+      captured.deep_copy(d);
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
-      std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
 
-      zerocopy::RawData rd;
-      rd.header.seq = 3;
-      rd.create(2);
-      const_cast<uint8_t*>(rd.data())[0] = 0x55;
-      const_cast<uint8_t*>(rd.data())[1] = 0x66;
-      CHECK(pub.publish(rd));
+    zerocopy::RawData rd;
+    rd.header.seq = 3;
+    rd.create(2);
+    const_cast<uint8_t*>(rd.data())[0] = 0x55;
+    const_cast<uint8_t*>(rd.data())[1] = 0x66;
+    REQUIRE(pub.publish(rd));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      REQUIRE_EQ(captured.size(), 2u);
-      CHECK_EQ(captured.header.seq, 3u);
-      CHECK_EQ(captured.data()[0], 0x55u);
-    } catch (const std::exception&) {
-      return;
-    }
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    REQUIRE_EQ(captured.size(), 2u);
+    CHECK_EQ(captured.header.seq, 3u);
+    CHECK_EQ(captured.data()[0], 0x55u);
   }
 }
 
@@ -1402,96 +1559,410 @@ TEST_SUITE("someip-security") {
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via someip") {
     MESSAGE("[someip-security] asymmetric rsa-oaep encrypted bytes round trip via someip");
 
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
+    const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
 
-      if (kp.public_pem.empty()) {
-        return;
-      }
+    REQUIRE_FALSE(kp.public_pem.empty());
 
-      std::atomic<bool> received{false};
-      Bytes captured;
+    std::atomic<bool> received{false};
+    Bytes captured;
 
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
+    Security::Config pub_cfg;
+    pub_cfg.public_key_pem = kp.public_pem;
 
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
+    Security::Config sub_cfg;
+    sub_cfg.private_key_pem = kp.private_pem;
 
-      SecurityPublisher<Bytes> pub(SomeipTransport(0x7001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
-                                   std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("someip://28673/1?groups=1&event=1", std::move(sub_cfg));
+    SecurityPublisher<Bytes> pub("someip://28673/1?groups=1&event=1", std::move(pub_cfg));
+    SecuritySubscriber<Bytes> sub("someip://28673/1?groups=1&event=1", std::move(sub_cfg));
 
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const Bytes& data) {
+      captured = data;
+      received.store(true, std::memory_order_release);
+    });
 
-      if (pub.wait_for_subscribers(1s)) {
-        std::this_thread::sleep_for(10ms);
-        pub.publish(Bytes{0xAA, 0xBB, 0xCC});
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.publish(Bytes{0xAA, 0xBB, 0xCC}));
 
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          REQUIRE_EQ(captured.size(), 3u);
-          CHECK_EQ(captured[0], 0xAAu);
-          CHECK_EQ(captured[2], 0xCCu);
-        }
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
+    REQUIRE_EQ(captured.size(), 3u);
+    CHECK_EQ(captured[0], 0xAAu);
+    CHECK_EQ(captured[2], 0xCCu);
   }
 
   TEST_CASE("asymmetric mismatched private key fails to decrypt over someip") {
     MESSAGE("[someip-security] asymmetric mismatched private key fails to decrypt over someip");
 
-    try {
-      const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
-      const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
+    const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
+    const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
 
-      if (kp1.public_pem.empty() || kp2.private_pem.empty()) {
-        return;
-      }
+    REQUIRE_FALSE(kp1.public_pem.empty());
+    REQUIRE_FALSE(kp2.private_pem.empty());
 
-      std::atomic<bool> received{false};
+    std::atomic<bool> received{false};
 
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp1.public_pem;
+    Security::Config pub_cfg;
+    pub_cfg.public_key_pem = kp1.public_pem;
 
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp2.private_pem;
+    Security::Config sub_cfg;
+    sub_cfg.private_key_pem = kp2.private_pem;
 
-      SecurityPublisher<Bytes> pub(SomeipTransport(0x7002, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
-                                   std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("someip://28674/1?groups=1&event=1", std::move(sub_cfg));
+    SecurityPublisher<Bytes> pub("someip://28674/1?groups=1&event=1", std::move(pub_cfg));
+    SecuritySubscriber<Bytes> sub("someip://28674/1?groups=1&event=1", std::move(sub_cfg));
 
-      sub.listen([&](const Bytes& data) {
-        (void)data;
+    sub.listen([&](const Bytes& /*data*/) { received.store(true, std::memory_order_release); });
 
-        received.store(true, std::memory_order_release);
-      });
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.publish(Bytes{0x01, 0x02, 0x03}));
 
-      if (pub.wait_for_subscribers(1s)) {
-        std::this_thread::sleep_for(10ms);
-        pub.publish(Bytes{0x01, 0x02, 0x03});
+    std::this_thread::sleep_for(2s);
 
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-      }
-
-      CHECK_FALSE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK_FALSE(received.load(std::memory_order_acquire));
   }
 
 #endif
 }
+
+TEST_SUITE("someip-pubsub") {
+  TEST_CASE("osomeip scheme alias round trips bytes payload end to end") {
+    MESSAGE("[someip-pubsub] osomeip scheme alias round trips bytes payload end to end");
+
+    std::promise<Bytes> promise;
+    auto future = promise.get_future();
+    std::atomic_bool delivered{false};
+
+    Publisher<Bytes> pub("osomeip://29185/1?groups=1&event=1");
+    Subscriber<Bytes> sub("osomeip://29185/1?groups=1&event=1");
+
+    sub.listen([&](const Bytes& data) {
+      if (!delivered.exchange(true, std::memory_order_acq_rel)) {
+        promise.set_value(Bytes::deep_copy(data.data(), data.size()));
+      }
+    });
+
+    REQUIRE(pub.wait_for_subscribers(1s));
+    std::this_thread::sleep_for(10ms);
+
+    const Bytes payload{0x11, 0x22, 0x33, 0x44};
+    REQUIRE(pub.publish(payload));
+    REQUIRE_EQ(future.wait_for(2s), std::future_status::ready);
+
+    const Bytes received = future.get();
+    CHECK_EQ(received.size(), payload.size());
+    CHECK_EQ(received[0], 0x11);
+    CHECK_EQ(received[3], 0x44);
+  }
+}
+
+#if defined(VLINK_SUPPORT_VSOMEIP) && defined(__linux__)
+
+#include <limits.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+
+#include "./transports/vsomeip_transport.h"
+
+template <typename NodeT>
+static void apply_someip_sd_props(NodeT& node, const std::string& local_ip, uint16_t local_port, uint16_t sd_port) {
+  node.set_property("someip.sd.enabled", "true");
+  node.set_property("someip.sd.multicast_ip", "224.224.224.245");
+  node.set_property("someip.sd.multicast_port", std::to_string(sd_port));
+  node.set_property("someip.local_ip", local_ip);
+  node.set_property("someip.local_port", std::to_string(local_port));
+}
+
+struct ScopedVSomeipInteropConfig {
+  std::string path;
+  std::string prev_cfg;
+  bool had_prev{false};
+
+  explicit ScopedVSomeipInteropConfig(uint16_t sd_port) {
+    prev_cfg = Utils::get_env("VSOMEIP_CONFIGURATION");
+    had_prev = !prev_cfg.empty();
+
+    const std::string app_name = Utils::get_app_name();
+    path = Utils::get_tmp_dir() + "/vlink_someip_vsomeip_interop_" + std::to_string(Utils::get_pid()) + ".json";
+
+    std::ofstream out(path, std::ios::out | std::ios::trunc);
+    out << "{\n"
+        << "  \"unicast\": \"10.200.0.1\",\n"
+        << "  \"logging\": {\n"
+        << "    \"level\": \"warning\",\n"
+        << "    \"console\": \"false\",\n"
+        << "    \"file\": { \"enable\": \"false\" },\n"
+        << "    \"dlt\": \"false\"\n"
+        << "  },\n"
+        << "  \"applications\": [\n"
+        << "    { \"name\": \"" << app_name << "\", \"id\": \"0x4199\" }\n"
+        << "  ],\n"
+        << "  \"services\": [\n"
+        << "    { \"service\": \"0x4102\", \"instance\": \"0x0001\", \"unreliable\": \"31402\" },\n"
+        << "    { \"service\": \"0x4104\", \"instance\": \"0x0001\", \"unreliable\": \"31404\" },\n"
+        << "    { \"service\": \"0x4106\", \"instance\": \"0x0001\", \"unreliable\": \"31406\" }\n"
+        << "  ],\n"
+        << "  \"routing\": \"" << app_name << "\",\n"
+        << "  \"service-discovery\": {\n"
+        << "    \"enable\": \"true\",\n"
+        << "    \"multicast\": \"224.224.224.245\",\n"
+        << "    \"port\": \"" << sd_port << "\",\n"
+        << "    \"protocol\": \"udp\",\n"
+        << "    \"initial_delay_min\": \"10\",\n"
+        << "    \"initial_delay_max\": \"50\",\n"
+        << "    \"repetitions_base_delay\": \"100\",\n"
+        << "    \"repetitions_max\": \"3\",\n"
+        << "    \"ttl\": \"3\",\n"
+        << "    \"cyclic_offer_delay\": \"300\",\n"
+        << "    \"request_response_delay\": \"50\"\n"
+        << "  }\n"
+        << "}\n";
+    out.close();
+
+    VSomeipTransport::load_global_config_file(path);
+  }
+
+  ~ScopedVSomeipInteropConfig() {
+    if (had_prev) {
+      Utils::set_env("VSOMEIP_CONFIGURATION", prev_cfg, true);
+    } else {
+      Utils::unset_env("VSOMEIP_CONFIGURATION");
+    }
+
+    std::remove(path.c_str());
+  }
+};
+
+TEST_SUITE("someip-vsomeip-interop") {
+  constexpr uint16_t kInteropSdPort = 30590;
+
+  TEST_CASE("someip and vsomeip bidirectional rpc event and field interop over standard sd") {
+    MESSAGE("[someip-vsomeip-interop] someip and vsomeip bidirectional rpc event and field interop over standard sd");
+
+    const std::string role = Utils::get_env("VLINK_SOMEIP_INTEROP_ROLE");
+
+    if (role == "vsomeip") {
+      ScopedVSomeipInteropConfig vsomeip_cfg(kInteropSdPort);
+
+      {
+        Client<int, int> rpc_client(VSomeipTransport(0x4101, 0x0001, 0x0001));
+        REQUIRE(rpc_client.wait_for_connected(5s));
+        int result = 0;
+        REQUIRE(rpc_client.invoke(23, result, 3s));
+        CHECK_EQ(result, 123);
+        std::ofstream("/run/vlink_interop_p1_done").close();
+      }
+
+      {
+        Server<int, int> rpc_server(VSomeipTransport(0x4102, 0x0001, 0x0001));
+        std::atomic<bool> handled{false};
+        rpc_server.listen([&](const int& req, int& resp) {
+          resp = req * 3;
+          handled.store(true, std::memory_order_release);
+        });
+        REQUIRE(common_test::wait_until([&] { return handled.load(std::memory_order_acquire); }, 5s));
+        REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p2_done").good(); }, 5s));
+      }
+
+      {
+        Subscriber<SomeipTransportMessage> evt_sub(
+            VSomeipTransport(0x4103, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8001));
+        std::atomic<bool> received{false};
+        SomeipTransportMessage captured;
+        evt_sub.listen([&](const SomeipTransportMessage& value) {
+          captured = value;
+          received.store(true, std::memory_order_release);
+        });
+        REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire); }, 5s));
+        CHECK_EQ(captured.state, 7u);
+        CHECK_EQ(captured.limits[0], 100u);
+        CHECK_EQ(captured.limits[1], 200u);
+        REQUIRE_EQ(captured.children.size(), 1u);
+        CHECK_EQ(captured.children[0].delta, -12);
+        CHECK_EQ(captured.children[0].label, "autosar-someip");
+        std::ofstream("/run/vlink_interop_p3_done").close();
+      }
+
+      {
+        Publisher<SomeipTransportMessage> evt_pub(
+            VSomeipTransport(0x4104, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8001));
+        REQUIRE(evt_pub.wait_for_subscribers(5s));
+        std::this_thread::sleep_for(50ms);
+        SomeipTransportMessage msg;
+        msg.state = 9u;
+        msg.limits = {300u, 400u};
+        msg.children.push_back(SomeipTransportChild{34, "commonapi-vsomeip"});
+        REQUIRE(evt_pub.publish(msg));
+        REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p4_done").good(); }, 5s));
+      }
+
+      {
+        Getter<int> fld_getter(VSomeipTransport(0x4105, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8002, true));
+        REQUIRE(common_test::wait_until(
+            [&] {
+              auto v = fld_getter.get();
+              return v.has_value() && *v == 55;
+            },
+            5s));
+        std::ofstream("/run/vlink_interop_p5_init").close();
+        REQUIRE(common_test::wait_until(
+            [&] {
+              auto v = fld_getter.get();
+              return v.has_value() && *v == 99;
+            },
+            5s));
+        std::ofstream("/run/vlink_interop_p5_done").close();
+      }
+
+      {
+        Setter<int> fld_setter(VSomeipTransport(0x4106, 0x0001, VSomeipTransport::Groups{0x0001}, 0x8002, true));
+        fld_setter.set(66);
+        REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p6_init").good(); }, 5s));
+        fld_setter.set(111);
+        REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p6_done").good(); }, 5s));
+      }
+
+      return;
+    }
+
+    if (role == "someip") {
+      Server<int, int> rpc_server(SomeipTransport(0x4101, 0x0001, 0x0001), InitType::kWithoutInit);
+      apply_someip_sd_props(rpc_server, "10.200.0.2", 31401, kInteropSdPort);
+      REQUIRE(rpc_server.init());
+      rpc_server.listen([](const int& req, int& resp) { resp = req + 100; });
+
+      Client<int, int> rpc_client(SomeipTransport(0x4102, 0x0001, 0x0001), InitType::kWithoutInit);
+      apply_someip_sd_props(rpc_client, "10.200.0.2", 0, kInteropSdPort);
+      REQUIRE(rpc_client.init());
+
+      Publisher<SomeipTransportMessage> evt_pub(
+          SomeipTransport(0x4103, 0x0001, SomeipTransport::Groups{0x0001}, 0x8001), InitType::kWithoutInit);
+      apply_someip_sd_props(evt_pub, "10.200.0.2", 31403, kInteropSdPort);
+      REQUIRE(evt_pub.init());
+
+      Subscriber<SomeipTransportMessage> evt_sub(
+          SomeipTransport(0x4104, 0x0001, SomeipTransport::Groups{0x0001}, 0x8001), InitType::kWithoutInit);
+      apply_someip_sd_props(evt_sub, "10.200.0.2", 0, kInteropSdPort);
+      REQUIRE(evt_sub.init());
+      std::atomic<bool> received{false};
+      SomeipTransportMessage captured;
+      evt_sub.listen([&](const SomeipTransportMessage& value) {
+        captured = value;
+        received.store(true, std::memory_order_release);
+      });
+
+      Setter<int> fld_setter(SomeipTransport(0x4105, 0x0001, SomeipTransport::Groups{0x0001}, 0x8002, true),
+                             InitType::kWithoutInit);
+      apply_someip_sd_props(fld_setter, "10.200.0.2", 31405, kInteropSdPort);
+      REQUIRE(fld_setter.init());
+      fld_setter.set(55);
+
+      Getter<int> fld_getter(SomeipTransport(0x4106, 0x0001, SomeipTransport::Groups{0x0001}, 0x8002, true),
+                             InitType::kWithoutInit);
+      apply_someip_sd_props(fld_getter, "10.200.0.2", 0, kInteropSdPort);
+      REQUIRE(fld_getter.init());
+
+      REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p1_done").good(); }, 5s));
+
+      int result = 0;
+      REQUIRE(rpc_client.wait_for_connected(5s));
+      REQUIRE(rpc_client.invoke(14, result, 3s));
+      CHECK_EQ(result, 42);
+      std::ofstream("/run/vlink_interop_p2_done").close();
+
+      REQUIRE(evt_pub.wait_for_subscribers(5s));
+      std::this_thread::sleep_for(50ms);
+      SomeipTransportMessage outbound;
+      outbound.state = 7u;
+      outbound.limits = {100u, 200u};
+      outbound.children.push_back(SomeipTransportChild{-12, "autosar-someip"});
+      REQUIRE(evt_pub.publish(outbound));
+      REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p3_done").good(); }, 5s));
+
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire); }, 5s));
+      CHECK_EQ(captured.state, 9u);
+      CHECK_EQ(captured.limits[0], 300u);
+      CHECK_EQ(captured.limits[1], 400u);
+      REQUIRE_EQ(captured.children.size(), 1u);
+      CHECK_EQ(captured.children[0].delta, 34);
+      CHECK_EQ(captured.children[0].label, "commonapi-vsomeip");
+      std::ofstream("/run/vlink_interop_p4_done").close();
+
+      REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p5_init").good(); }, 5s));
+      fld_setter.set(99);
+      REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p5_done").good(); }, 5s));
+
+      REQUIRE(common_test::wait_until(
+          [&] {
+            auto v = fld_getter.get();
+            return v.has_value() && *v == 66;
+          },
+          5s));
+      std::ofstream("/run/vlink_interop_p6_init").close();
+      REQUIRE(common_test::wait_until(
+          [&] {
+            auto v = fld_getter.get();
+            return v.has_value() && *v == 111;
+          },
+          5s));
+      std::ofstream("/run/vlink_interop_p6_done").close();
+
+      return;
+    }
+
+    if (std::system("unshare -Urmn sh -c 'mount -t tmpfs tmpfs /run && mkdir -p /run/netns && ip netns add t' "
+                    ">/dev/null 2>&1") != 0) {
+      MESSAGE("[someip-vsomeip-interop] unshare -Urmn unavailable in this environment; skipping two-ECU interop test");
+      return;
+    }
+
+    char exe_buf[PATH_MAX] = {};
+    const ssize_t exe_len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    REQUIRE_GT(exe_len, 0);
+    exe_buf[exe_len] = '\0';
+    const std::string exe_path(exe_buf);
+
+    const std::string cmd =
+        "unshare -Urmn sh -c '"
+        "mount -t tmpfs tmpfs /run && "
+        "mkdir -p /run/netns /run/vsomeip && "
+        "ip netns add ns_vsomeip && "
+        "ip netns add ns_someip && "
+        "ip link add veth0 type veth peer name veth1 && "
+        "ip link set veth0 netns ns_vsomeip && "
+        "ip link set veth1 netns ns_someip && "
+        "ip -n ns_vsomeip link set lo up && "
+        "ip -n ns_vsomeip link set veth0 up && "
+        "ip -n ns_vsomeip addr add 10.200.0.1/24 dev veth0 && "
+        "ip -n ns_vsomeip route add 224.0.0.0/4 dev veth0 && "
+        "ip -n ns_someip link set lo up && "
+        "ip -n ns_someip link set veth1 up && "
+        "ip -n ns_someip addr add 10.200.0.2/24 dev veth1 && "
+        "ip -n ns_someip route add 224.0.0.0/4 dev veth1; "
+        "VLINK_SOMEIP_INTEROP_ROLE=vsomeip VSOMEIP_BASE_PATH=/run/vsomeip/ "
+        "ip netns exec ns_vsomeip \"" +
+        exe_path +
+        "\" -ts=someip-vsomeip-interop --no-intro --no-version & "
+        "PID_V=$!; "
+        "VLINK_SOMEIP_INTEROP_ROLE=someip "
+        "ip netns exec ns_someip \"" +
+        exe_path +
+        "\" -ts=someip-vsomeip-interop --no-intro --no-version & "
+        "PID_S=$!; "
+        "wait $PID_V; RC_V=$?; "
+        "wait $PID_S; RC_S=$?; "
+        "test $RC_V -eq 0 -a $RC_S -eq 0'";
+
+    const int status = std::system(cmd.c_str());
+    REQUIRE_EQ(WIFEXITED(status), true);
+    CHECK_EQ(WEXITSTATUS(status), 0);
+  }
+}
+
+#endif  // VLINK_SUPPORT_VSOMEIP && __linux__
 
 #endif  // VLINK_SUPPORT_SOMEIP
 

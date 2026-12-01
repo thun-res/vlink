@@ -23,40 +23,28 @@
 
 #include "./someip_setter_impl.h"
 
-#include "./extension/someip_serializer.h"
+#include <utility>
 
 namespace vlink {
 
-// SomeipSetterImpl
 SomeipSetterImpl::SomeipSetterImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipSetterImpl::init() {
   static auto& factory = SomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
+  auto properties = factory.resolve_properties(transport_, get_all_properties());
+
+  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
 
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
-    return;
-  }
-
-  object_->acquire_event(transport_.event, transport_.groups,
-                         transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT, false);
-  has_offered_ = true;
-
+  object_->offer_event(transport_.event, transport_.groups, true);
   object_->start();
 }
 
 void SomeipSetterImpl::deinit() {
+  object_->stop_offer_event(transport_.event, transport_.groups, true);
   object_->remove_impl(this);
-
-  if (has_offered_) {
-    has_offered_ = false;
-    object_->release_event(transport_.event, transport_.groups, false);
-  }
 }
 
 const Transport* SomeipSetterImpl::get_transport() const { return &transport_; }
@@ -64,24 +52,13 @@ const Transport* SomeipSetterImpl::get_transport() const { return &transport_; }
 const AbstractNode* SomeipSetterImpl::get_abstract_node() const { return object_.get(); }
 
 void SomeipSetterImpl::write(const Bytes& msg_data) {
-  if VUNLIKELY (msg_data.size() > SomeipSerializer::kMaxPayloadSize) {
-    VLOG_E("SomeipSetterImpl: Payload exceeds the protocol limit.");
-    return;
-  }
-
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
-    return;
-  }
-
-  auto payload = msg_data.empty()
-                     ? someip::runtime::get()->create_payload()
-                     : someip::runtime::get()->create_payload(msg_data.data(), static_cast<uint32_t>(msg_data.size()));
-
-  app->notify(transport_.service, transport_.instance, transport_.event, payload);
+  static_cast<void>(object_->publish(transport_.event, msg_data, true));
 }
 
-void SomeipSetterImpl::sync(SyncCallback&& callback) { callback(); }
+void SomeipSetterImpl::sync(SyncCallback&& callback) {
+  if VLIKELY (callback) {
+    callback();
+  }
+}
 
 }  // namespace vlink

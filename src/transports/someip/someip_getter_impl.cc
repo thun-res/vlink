@@ -27,24 +27,25 @@
 
 namespace vlink {
 
-// SomeipGetterImpl
 SomeipGetterImpl::SomeipGetterImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipGetterImpl::init() {
   static auto& factory = SomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
+  auto properties = factory.resolve_properties(transport_, get_all_properties());
+
+  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
 }
 
 void SomeipGetterImpl::deinit() {
-  object_->remove_impl(this);
-
-  if (has_acquired_event_) {
-    has_acquired_event_ = false;
-    object_->release_event(transport_.event, transport_.groups);
+  if (has_subscribed_) {
+    object_->unsubscribe(transport_.groups);
+    has_subscribed_ = false;
   }
+
+  object_->remove_impl(this);
 }
 
 bool SomeipGetterImpl::suspend() {
@@ -66,47 +67,15 @@ const Transport* SomeipGetterImpl::get_transport() const { return &transport_; }
 const AbstractNode* SomeipGetterImpl::get_abstract_node() const { return object_.get(); }
 
 bool SomeipGetterImpl::listen(MsgCallback&& callback) {
-  auto app = object_->app();
-
-  if VUNLIKELY (!app || !object_->is_initialized()) {
-    return false;
-  }
-
   object_->register_msg_callback(this, std::move(callback));
 
-  if (!has_acquired_event_) {
-    object_->acquire_event(transport_.event, transport_.groups,
-                           transport_.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT);
-    has_acquired_event_ = true;
+  if (!has_subscribed_) {
+    object_->subscribe(transport_.groups);
+    has_subscribed_ = true;
   }
 
-  object_->invoke_callback(this, [this, &app]() {
-    has_subscribed_ = false;
-
-    if (object_->is_connected()) {
-      for (auto g : transport_.groups) {
-        app->subscribe(transport_.service, transport_.instance, g);
-      }
-
-      has_subscribed_ = true;
-    }
-
-    object_->register_server_connect_callback(this, [this](bool connected) {
-      if (!has_subscribed_ && connected) {
-        auto current_app = object_->app();
-
-        if VLIKELY (current_app && object_->is_initialized()) {
-          for (auto g : transport_.groups) {
-            current_app->subscribe(transport_.service, transport_.instance, g);
-          }
-        }
-      }
-
-      has_subscribed_ = connected;
-    });
-  });
-
   object_->start();
+  object_->replay_field(this, transport_.event);
 
   return true;
 }

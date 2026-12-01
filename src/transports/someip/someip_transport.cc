@@ -23,9 +23,12 @@
 
 #include "./transports/someip_transport.h"
 
+#include <charconv>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #include "./base/helpers.h"
 #include "./base/logger.h"
@@ -42,15 +45,41 @@ namespace vlink {
 
 VLINK_DEFINE_GLOBAL_PROPERTY(SomeipTransport)
 
-// SomeipTransport
 bool SomeipTransport::load_global_config_file(const std::string& filepath) {
   return SomeipFactory::load_global_config_file(filepath);
 }
 
 void SomeipTransport::global_init() { SomeipFactory::get(); }
 
+static bool parse_someip_id(std::string_view text, uint16_t& out) noexcept {
+  if VUNLIKELY (text.empty()) {
+    return false;
+  }
+
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  int base = 10;
+
+  if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    begin += 2;
+    base = 16;
+  }
+
+  uint32_t value = 0;
+  const auto result = std::from_chars(begin, end, value, base);
+
+  if VUNLIKELY (result.ec != std::errc() || result.ptr != end || value > std::numeric_limits<uint16_t>::max()) {
+    return false;
+  }
+
+  out = static_cast<uint16_t>(value);
+  return true;
+}
+
 bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
-  if VUNLIKELY (get_impl_type() == kUnknownImplType) {
+  const auto impl_type = get_impl_type();
+
+  if VUNLIKELY (impl_type == kUnknownImplType) {
     VLOG_F("SomeipTransport: Unknown node type, cannot parse protocol.");
 
     return false;
@@ -60,24 +89,51 @@ bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
     return false;
   }
 
-  service = Helpers::to_int(protocol->host, 0);
-  instance = Helpers::to_int(protocol->path, 0);
-  method = Helpers::to_int(protocol->dictionary["method"], 0);
+  if VUNLIKELY (!parse_someip_id(protocol->host, service) || !parse_someip_id(protocol->path, instance)) {
+    return false;
+  }
 
-  auto groups_str = protocol->dictionary["groups"];
+  const auto method_iter = protocol->dictionary.find("method");
 
-  if (!groups_str.empty()) {
-    std::stringstream ss(groups_str);
+  if (method_iter != protocol->dictionary.end()) {
+    if VUNLIKELY (!parse_someip_id(method_iter->second, method)) {
+      return false;
+    }
+  } else if (impl_type == kServer || impl_type == kClient) {
+    return false;
+  }
+
+  const auto groups_iter = protocol->dictionary.find("groups");
+
+  if (groups_iter != protocol->dictionary.end() && !groups_iter->second.empty()) {
+    std::stringstream ss(groups_iter->second);
     std::string substr;
 
     while (std::getline(ss, substr, '|')) {
       if VLIKELY (!substr.empty()) {
-        groups.emplace(Helpers::to_int(substr, 0));
+        uint16_t group_id = 0;
+
+        if VUNLIKELY (!parse_someip_id(substr, group_id)) {
+          return false;
+        }
+
+        groups.emplace(group_id);
       }
     }
 
-    event = Helpers::to_int(protocol->dictionary["event"], 0);
-    field = Helpers::to_int(protocol->dictionary["field"], 0) != 0;
+    const auto event_iter = protocol->dictionary.find("event");
+
+    if (event_iter != protocol->dictionary.end()) {
+      if VUNLIKELY (!parse_someip_id(event_iter->second, event)) {
+        return false;
+      }
+    }
+
+    const auto field_iter = protocol->dictionary.find("field");
+
+    if (field_iter != protocol->dictionary.end()) {
+      field = Helpers::to_int(field_iter->second, 0) != 0;
+    }
   }
 
   return true;
@@ -116,7 +172,7 @@ bool SomeipTransport::is_valid() const {
   return true;
 }
 
-std::ostream& operator<<(std::ostream& ostream, const SomeipTransport::Groups& groups) noexcept {
+static void write_groups(std::ostream& ostream, const SomeipTransport::Groups& groups) noexcept {
   std::ios_base::fmtflags f = ostream.flags();
 
   int i = 0;
@@ -131,8 +187,6 @@ std::ostream& operator<<(std::ostream& ostream, const SomeipTransport::Groups& g
   }
 
   ostream.flags(f);
-
-  return ostream;
 }
 
 std::ostream& operator<<(std::ostream& ostream, const SomeipTransport& transport) noexcept {
@@ -140,8 +194,9 @@ std::ostream& operator<<(std::ostream& ostream, const SomeipTransport& transport
 
   ostream << "SomeipTransport:"
           << "[type]" << +transport.get_impl_type() << std::hex << "[service]0x" << transport.service << "[instance]0x"
-          << transport.instance << "[method]0x" << transport.method << "[groups]" << transport.groups << "[event]0x"
-          << transport.event << std::dec << "[field]" << transport.field;
+          << transport.instance << "[method]0x" << transport.method << "[groups]";
+  write_groups(ostream, transport.groups);
+  ostream << "[event]0x" << transport.event << std::dec << "[field]" << transport.field;
 
   ostream.flags(f);
 

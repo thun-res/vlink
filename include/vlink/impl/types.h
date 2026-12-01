@@ -49,19 +49,20 @@
  * @par TransportType
  * Resolved at URL construction time from the URI scheme.
  *
- * | Value        | URL prefix    | Backend                              |
- * | ------------ | ------------- | ------------------------------------ |
- * | @c kUnknown  | (none)        | Unknown or unsupported.              |
- * | @c kIntra    | @c intra://   | In-process queue (no serialisation). |
- * | @c kShm      | @c shm://     | Iceoryx shared memory.               |
- * | @c kShm2     | @c shm2://    | Iceoryx2 shared memory.              |
- * | @c kZenoh    | @c zenoh://   | Zenoh publish / subscribe.           |
- * | @c kDds      | @c dds://     | Fast-DDS RTPS.                       |
- * | @c kDdsc     | @c ddsc://    | CycloneDDS.                          |
- * | @c kDdsr     | @c ddsr://    | RTI DDS.                             |
- * | @c kSomeip   | @c someip://  | SOME/IP through vsomeip.             |
- * | @c kMqtt     | @c mqtt://    | MQTT publish / subscribe.            |
- * | @c kFdbus    | @c fdbus://   | FDBus IPC.                           |
+ * | Value         | URL prefix    | Backend                                  |
+ * | ------------- | ------------- | ---------------------------------------- |
+ * | @c kUnknown   | (none)        | Unknown or unsupported.                  |
+ * | @c kIntra     | @c intra://   | In-process queue (no serialisation).     |
+ * | @c kShm       | @c shm://     | Iceoryx shared memory.                   |
+ * | @c kShm2      | @c shm2://    | Iceoryx2 shared memory.                  |
+ * | @c kZenoh     | @c zenoh://   | Zenoh publish / subscribe.               |
+ * | @c kDds       | @c dds://     | Fast-DDS RTPS.                           |
+ * | @c kDdsc      | @c ddsc://    | CycloneDDS.                              |
+ * | @c kDdsr      | @c ddsr://    | RTI DDS.                                 |
+ * | @c kSomeip    | @c someip://  | SOME/IP through OpenSOMEIP (@c osomeip://). |
+ * | @c kVSomeip   | @c vsomeip:// | SOME/IP through vsomeip.                 |
+ * | @c kMqtt      | @c mqtt://    | MQTT publish / subscribe.                |
+ * | @c kFdbus     | @c fdbus://   | FDBus IPC.                               |
  *
  * @par InitType
  * Controls whether the public Node<> template runs @c init() immediately or
@@ -132,7 +133,8 @@ enum class TransportType : uint8_t {
   kDds = 5,      ///< Fast-DDS RTPS (@c dds://).
   kDdsc = 6,     ///< CycloneDDS (@c ddsc://).
   kDdsr = 7,     ///< RTI DDS (@c ddsr://).
-  kSomeip = 9,   ///< SOME/IP through vsomeip (@c someip://).
+  kVSomeip = 8,  ///< SOME/IP through vsomeip (@c vsomeip://).
+  kSomeip = 9,   ///< SOME/IP through OpenSOMEIP (@c someip://, @c osomeip://).
   kMqtt = 10,    ///< MQTT (@c mqtt://).
   kFdbus = 11,   ///< FDBus IPC (@c fdbus://).
 };

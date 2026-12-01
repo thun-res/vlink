@@ -128,6 +128,7 @@ if(ENABLE_CPM OR ENABLE_CPM_ALL)
       fastdds
       cyclonedds
       iceoryx
+      opensomeip
       protobuf
       flatbuffers
       sqlite3

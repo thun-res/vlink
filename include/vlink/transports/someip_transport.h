@@ -23,16 +23,14 @@
 
 /**
  * @file someip_transport.h
- * @brief Transport configuration for the @c someip:// AUTOSAR SOME/IP transport.
+ * @brief Transport configuration for the default @c someip:// and @c osomeip:// AUTOSAR SOME/IP transport.
  *
  * @details
- * @c SomeipTransport binds the @c someip:// URL scheme to vsomeip, the reference
- * open-source implementation of the AUTOSAR SOME/IP (Scalable service-Oriented
- * MiddlewarE over IP) protocol.  SOME/IP is the standard service-oriented
- * communication protocol used in modern automotive Ethernet backbones; it carries
- * RPC method calls, event broadcasts and notifiable field updates between ECUs.
- * Unlike string-named transports, SOME/IP identifies endpoints purely through
- * 16-bit numeric identifiers.
+ * @c SomeipTransport binds the default @c someip:// and @c osomeip:// URL schemes to
+ * OpenSOMEIP, an Apache-2.0 C++17 implementation of the AUTOSAR SOME/IP (Scalable
+ * service-Oriented MiddlewarE over IP) protocol supporting UDP/TCP transport,
+ * SOME/IP-SD service discovery and E2E protection.  Unlike string-named transports,
+ * SOME/IP identifies endpoints purely through 16-bit numeric identifiers.
  *
  * @par Supported Node Types
  *
@@ -55,6 +53,7 @@
  * @code
  *   // RPC (Server / Client):
  *   someip://<service>/<instance>?method=<method_id>
+ *   osomeip://<service>/<instance>?method=<method_id>
  *
  *   // Event (Publisher / Subscriber):
  *   someip://<service>/<instance>?groups=<g1|g2|...>&event=<event_id>
@@ -63,9 +62,8 @@
  *   someip://<service>/<instance>?groups=<g1|g2|...>&event=<event_id>&field=1
  * @endcode
  *
- * Numeric values are parsed by @c Helpers::to_int(), so decimal, @c 0x-prefixed
- * hexadecimal, and leading-zero octal forms are all accepted.  @c service and
- * @c instance must be non-zero.
+ * Numeric values accept decimal and @c 0x-prefixed hexadecimal forms within the
+ * 16-bit unsigned range.  @c service and @c instance must be non-zero.
  *
  * @par Example
  * @code
@@ -73,18 +71,18 @@
  *   auto server = vlink::Server<MyReq, MyResp>::create_unique("someip://4660/22136?method=1");
  *
  *   // Event publisher: service 0x1234, instance 0x5678, group 0x0001, event 0x0010
- *   auto pub = vlink::Publisher<MyMsg>::create_unique("someip://4660/22136?groups=1&event=16");
+ *   auto pub = vlink::Publisher<MyMsg>::create_unique("osomeip://4660/22136?groups=1&event=16");
  *
  *   // Direct construction:
  *   vlink::SomeipTransport transport(0x1234, 0x5678, {0x0001}, 0x0010);
  *   auto pub2 = vlink::Publisher<MyMsg>::create_unique(transport);
  * @endcode
  *
- * @par vsomeip Configuration
- * A vsomeip JSON configuration file can be loaded process-wide before any
+ * @par OpenSOMEIP Configuration
+ * A VLink SOME/IP JSON configuration file can be loaded process-wide before any
  * endpoint is created:
  * @code
- *   vlink::SomeipTransport::load_global_config_file("/etc/vsomeip/vsomeip.json");
+ *   vlink::SomeipTransport::load_global_config_file("/etc/vlink/someip_config.json");
  * @endcode
  *
  * @note Compiled only when @c VLINK_SUPPORT_SOMEIP is defined.
@@ -109,7 +107,7 @@ namespace vlink {
 
 /**
  * @struct SomeipTransport
- * @brief Concrete @c Transport describing a SOME/IP endpoint addressed by a @c someip:// URL.
+ * @brief Concrete @c Transport describing an OpenSOMEIP endpoint addressed by a @c someip:// or @c osomeip:// URL.
  *
  * @details
  * Two constructor overloads cover the two SOME/IP communication patterns: one for
@@ -172,16 +170,17 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
   [[nodiscard]] TransportType get_transport_type() const override;
 
   /**
-   * @brief Sets a vsomeip JSON configuration file as the process-wide default.
+   * @brief Loads a VLink OpenSOMEIP JSON configuration file as the process-wide default.
    *
    * @details
-   * Delegates to @c SomeipFactory::load_global_config_file(), which exports the
-   * @c VSOMEIP_CONFIGURATION environment variable so vsomeip can read the file
-   * during application initialisation.  Must be called before any @c someip://
-   * endpoint is created.
+   * Delegates to @c SomeipFactory::load_global_config_file().  The loader accepts
+   * top-level or @c opensomeip object settings (such as @c transport, @c local_ip,
+   * @c sd, @c e2e) as well as the common @c unicast, @c service-discovery and
+   * @c services fields used by existing SOME/IP JSON deployments.  Call before
+   * creating any @c someip:// or @c osomeip:// endpoint.
    *
-   * @param filepath  Path to the vsomeip JSON configuration file.
-   * @return          @c true when the environment variable was successfully set, @c false otherwise.
+   * @param filepath  Path to the JSON configuration file.
+   * @return          @c true when the file was parsed and installed, @c false otherwise.
    */
   static bool load_global_config_file(const std::string& filepath);
 

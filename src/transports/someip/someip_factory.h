@@ -23,35 +23,61 @@
 
 #pragma once
 
+#include <e2e/e2e_config.h>
+#include <e2e/e2e_protection.h>
+#include <sd/sd_client.h>
+#include <sd/sd_server.h>
+#include <someip/message.h>
+#include <transport/tcp_transport.h>
+#include <transport/transport.h>
+#include <transport/udp_transport.h>
+
 #include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-#include <vector>
-#include <vsomeip/vsomeip.hpp>
 
-#if __has_include(<vsomeip/deprecated.hpp>)
-#include <vsomeip/deprecated.hpp>
-#endif
-
-#include "./base/functional.h"
-#include "./base/utils.h"
+#include "./base/condition_variable.h"
 #include "./impl/abstract_factory.h"
 #include "./transports/someip_transport.h"
 
 namespace vlink {
 
-namespace someip = vsomeip;
+using SomeipID = std::tuple<uint8_t, uint16_t, uint16_t, Transport::PropertiesMap>;
 
-using SomeipID = std::tuple<uint8_t, uint16_t, uint16_t>;
+struct SomeipSettings final {
+  bool use_tcp{false};
+  std::string local_ip{"127.0.0.1"};
+  std::string remote_ip{"127.0.0.1"};
+  uint16_t local_port{0};
+  uint16_t remote_port{0};
+  uint16_t client_id{0};
+  uint8_t interface_version{0};
+  size_t max_payload_size{1400 - someip::Message::get_header_size()};
+  someip::transport::UdpTransportConfig udp;
+  someip::transport::TcpTransportConfig tcp;
+  bool sd_enabled{false};
+  someip::sd::SdConfig sd;
+  bool e2e_enabled{false};
+  someip::e2e::E2EConfig e2e;
+  std::chrono::milliseconds probe_interval{250};
+  std::chrono::milliseconds connection_timeout{1000};
+};
 
-// SomeipFactory
+class SomeipClient;
+class SomeipSd;
+class SomeipServer;
+
 class SomeipFactory final : public AbstractFactory<SomeipID> {
  private:
   SomeipFactory();
@@ -61,12 +87,39 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
  public:
   static bool load_global_config_file(const std::string& filepath);
 
+  [[nodiscard]] Transport::PropertiesMap resolve_properties(const SomeipTransport& transport,
+                                                            const Transport::PropertiesMap& node_properties) const;
+
+  [[nodiscard]] SomeipSettings make_settings(uint16_t service, uint16_t instance, bool server,
+                                             const Transport::PropertiesMap& properties) const;
+
+  [[nodiscard]] std::shared_ptr<SomeipSd> acquire_sd(const someip::sd::SdConfig& config);
+
  private:
+  struct ServiceConfig final {
+    std::string transport;
+    std::string unicast;
+    uint16_t unreliable_port{0};
+    uint16_t reliable_port{0};
+    bool magic_cookies{false};
+  };
+
+  using SdDomainKey = std::tuple<std::string, uint16_t, std::string>;
+
+  bool load_config_file(const std::string& filepath);
+
+  mutable std::mutex config_mtx_;
+  Transport::PropertiesMap config_properties_;
+  std::map<std::pair<uint16_t, uint16_t>, ServiceConfig> service_configs_;
+  std::mutex sd_mtx_;
+  std::map<SdDomainKey, std::weak_ptr<SomeipSd>> sds_;
+
   VLINK_SINGLETON_DECLARE(SomeipFactory)
 };
 
-// SomeipServer
-class SomeipServer final : public AbstractObject<SomeipID>, public std::enable_shared_from_this<SomeipServer> {
+class SomeipServer final : public AbstractObject<SomeipID>,
+                           public someip::transport::ITransportListener,
+                           public std::enable_shared_from_this<SomeipServer> {
  public:
   explicit SomeipServer(const SomeipID& id);
 
@@ -74,48 +127,74 @@ class SomeipServer final : public AbstractObject<SomeipID>, public std::enable_s
 
   std::any get_native_handle() const override;
 
-  std::shared_ptr<someip::application> app();
-
-  bool is_initialized() const noexcept { return initialized_.load(std::memory_order_acquire); }
-
   void start();
 
-  std::unordered_map<someip::eventgroup_t, std::unordered_set<someip::client_t>>& get_clients();
+  void offer_event(uint16_t event, const SomeipTransport::Groups& groups, bool field);
 
-  std::mutex& get_client_mtx();
+  void stop_offer_event(uint16_t event, const SomeipTransport::Groups& groups, bool field);
 
-  void acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                     someip::event_type_e event_type, bool register_sub_handler);
+  bool publish(uint16_t event, const Bytes& msg_data, bool field);
 
-  void release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups, bool unregister_sub_handler);
+  [[nodiscard]] bool has_subscribers(const SomeipTransport::Groups& groups);
+
+  void on_sd_subscription(uint16_t group, const someip::transport::Endpoint& subscriber,
+                          someip::sd::InitialDataDelivery initial_data);
+
+  void on_sd_subscription_ttl(uint16_t group, const someip::transport::Endpoint& subscriber, uint32_t ttl_seconds);
+
+  void on_sd_unsubscription(uint16_t group, const someip::transport::Endpoint& subscriber);
 
  private:
-  void process_request(NodeImpl* impl, const std::shared_ptr<someip::message>& request,
-                       const NodeImpl::ReqRespCallback& callback);
-
-  std::atomic_bool initialized_{false};
-  std::atomic_bool has_started_{false};
-
-  uint16_t service_id_{0};
-  uint16_t instance_id_{0};
-  std::shared_ptr<someip::runtime> runtime_;
-  std::shared_ptr<someip::application> app_;
-  std::thread thread_;
-  std::unordered_map<someip::eventgroup_t, std::unordered_set<someip::client_t>> clients_;
-  std::mutex client_mtx_;
-  struct EventEntry final {
-    size_t ref_count{0};
-    someip::event_type_e event_type{someip::event_type_e::ET_EVENT};
-    std::unordered_map<someip::eventgroup_t, size_t> group_refs;
+  struct EventInfo final {
+    std::map<uint16_t, size_t> group_ref_counts;
+    size_t field_references{0};
+    someip::platform::ByteBuffer cached_payload;
+    bool has_cached_payload{false};
+    size_t references{0};
   };
 
-  std::unordered_map<someip::event_t, EventEntry> event_entries_;
-  std::unordered_map<someip::eventgroup_t, size_t> sub_group_refs_;
-  std::mutex event_mtx_;
+  std::optional<someip::Message> process_request(NodeImpl* impl, const someip::Message& received,
+                                                 const NodeImpl::ReqRespCallback& callback) const;
+
+  bool send_message(someip::Message& message, const someip::transport::Endpoint& endpoint);
+
+  void handle_control(const someip::Message& message, const someip::transport::Endpoint& sender);
+
+  void update_subscriber(const someip::transport::Endpoint& endpoint, const SomeipTransport::Groups& groups,
+                         bool subscribed, bool send_initial_data = true, bool force_initial_data = false);
+
+  void notify_subscriber_change();
+
+  void on_message_received(someip::MessagePtr message, const someip::transport::Endpoint& sender) override;
+
+  void on_connection_lost(const someip::transport::Endpoint& endpoint) override;
+
+  void on_connection_established(const someip::transport::Endpoint& endpoint) override;
+
+  void on_error(someip::Result error) override;
+
+  std::atomic_bool has_started_{false};
+  std::atomic<uint16_t> next_session_id_{1};
+  std::atomic<uint64_t> receive_thread_id_{0};
+  std::atomic<uint64_t> sd_thread_id_{0};
+  uint16_t service_id_{0};
+  uint16_t instance_id_{0};
+  SomeipSettings settings_;
+  std::unique_ptr<someip::transport::ITransport> transport_;
+  std::shared_ptr<SomeipSd> sd_;
+  someip::e2e::E2EProtection e2e_;
+  std::mutex start_mtx_;
+  std::mutex send_mtx_;
+  std::map<uint16_t, EventInfo> events_;
+  std::unordered_map<uint16_t, std::unordered_map<someip::transport::Endpoint, std::chrono::steady_clock::time_point,
+                                                  someip::transport::Endpoint::Hash>>
+      subscribers_;
+  mutable std::mutex mtx_;
 };
 
-// SomeipClient
-class SomeipClient final : public AbstractObject<SomeipID>, public std::enable_shared_from_this<SomeipClient> {
+class SomeipClient final : public AbstractObject<SomeipID>,
+                           public someip::transport::ITransportListener,
+                           public std::enable_shared_from_this<SomeipClient> {
  public:
   explicit SomeipClient(const SomeipID& id);
 
@@ -123,53 +202,83 @@ class SomeipClient final : public AbstractObject<SomeipID>, public std::enable_s
 
   std::any get_native_handle() const override;
 
-  std::shared_ptr<someip::application> app();
-
-  bool is_initialized() const noexcept { return initialized_.load(std::memory_order_acquire); }
-
   void start();
 
-  bool call(NodeImpl* owner, someip::method_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true, MoveFunction<void()>&& error_callback = nullptr);
+  bool subscribe(const SomeipTransport::Groups& groups);
+
+  void unsubscribe(const SomeipTransport::Groups& groups);
+
+  bool call(NodeImpl* owner, uint16_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
+            uint64_t* seq_out = nullptr, bool dispatch = false, MoveFunction<void()>&& error_callback = nullptr);
+
+  void replay_field(NodeImpl* owner, uint16_t event);
 
   void remove_response_callback(uint64_t seq);
 
-  void cancel_calls(NodeImpl* owner);
+  void cancel_response_callbacks(const NodeImpl* owner = nullptr);
 
-  bool is_connected() const;
+  [[nodiscard]] bool is_connected() const;
 
-  void acquire_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups,
-                     someip::event_type_e event_type);
+  [[nodiscard]] bool is_receive_thread() const;
 
-  void release_event(someip::event_t event, const std::set<someip::eventgroup_t>& groups);
+  void on_sd_service_available(const someip::sd::ServiceInstance& instance);
+
+  void on_sd_service_unavailable(uint16_t service, uint16_t instance);
 
  private:
-  std::atomic_bool initialized_{false};
-  std::atomic_bool has_started_{false};
-  std::atomic_bool connected_{false};
-
-  uint16_t service_id_{0};
-  uint16_t instance_id_{0};
-  std::shared_ptr<someip::runtime> runtime_;
-  std::shared_ptr<someip::application> app_;
-  std::thread thread_;
-  std::recursive_mutex mtx_;
   struct ResponseCallback final {
+    uint16_t method{0};
     NodeImpl* owner{nullptr};
-    bool dispatch{true};
     NodeImpl::MsgCallback callback;
     MoveFunction<void()> error_callback;
-  };
-  std::unordered_map<uint64_t, ResponseCallback> resp_callbacks_;
-  struct EventEntry final {
-    size_t ref_count{0};
-    someip::event_type_e event_type{someip::event_type_e::ET_EVENT};
-    std::unordered_map<someip::eventgroup_t, size_t> group_refs;
+    bool dispatch{false};
   };
 
-  std::unordered_map<someip::event_t, EventEntry> event_entries_;
-  std::unordered_map<someip::eventgroup_t, size_t> sub_group_refs_;
-  std::mutex event_mtx_;
+  bool send_message(someip::Message& message);
+
+  bool send_control(uint8_t operation, const SomeipTransport::Groups& groups);
+
+  bool send_sd_eventgroup(const SomeipTransport::Groups& groups, bool subscribe, bool request_initial = true);
+
+  void update_connected(bool connected);
+
+  void monitor_connection();
+
+  void on_message_received(someip::MessagePtr message, const someip::transport::Endpoint& sender) override;
+
+  void on_connection_lost(const someip::transport::Endpoint& endpoint) override;
+
+  void on_connection_established(const someip::transport::Endpoint& endpoint) override;
+
+  void on_error(someip::Result error) override;
+
+  std::atomic_bool has_started_{false};
+  std::atomic_bool connected_{false};
+  std::atomic_bool monitor_running_{false};
+  std::atomic_bool has_field_cache_{false};
+  std::shared_ptr<std::atomic_bool> alive_{std::make_shared<std::atomic_bool>(true)};
+  std::atomic<uint16_t> next_session_id_{1};
+  std::atomic<uint64_t> receive_thread_id_{0};
+  std::atomic<uint64_t> sd_thread_id_{0};
+  std::atomic<int64_t> last_message_time_{std::chrono::steady_clock::now().time_since_epoch().count()};
+  uint16_t service_id_{0};
+  uint16_t instance_id_{0};
+  SomeipSettings settings_;
+  someip::transport::Endpoint remote_endpoint_;
+  someip::transport::Endpoint sd_remote_endpoint_;
+  std::unique_ptr<someip::transport::ITransport> transport_;
+  std::shared_ptr<SomeipSd> sd_;
+  someip::e2e::E2EProtection e2e_;
+  std::mutex start_mtx_;
+  std::mutex remote_mtx_;
+  std::mutex send_mtx_;
+  std::map<uint16_t, size_t> group_ref_counts_;
+  std::unordered_map<uint64_t, ResponseCallback> resp_callbacks_;
+  std::unordered_map<uint16_t, Bytes> field_cache_;
+  std::thread monitor_thread_;
+  ConditionVariable monitor_cv_;
+  std::mutex monitor_mtx_;
+  mutable std::mutex mtx_;
 };
 
 }  // namespace vlink

@@ -55,19 +55,20 @@
  * | @c fragment    | Fragment identifier following @c #.                      |
  *
  * @par Transport prefix to backend
- * | URL prefix    | Transport class created in @c init_target_internal() |
- * | ------------- | ---------------------------------------------------- |
- * | @c intra://   | @c IntraTransport                                    |
- * | @c shm://     | @c ShmTransport                                      |
- * | @c shm2://    | @c Shm2Transport                                     |
- * | @c zenoh://   | @c ZenohTransport                                    |
- * | @c dds://     | @c DdsTransport                                      |
- * | @c ddsc://    | @c DdscTransport                                     |
- * | @c ddsr://    | @c DdsrTransport                                     |
- * | @c someip://  | @c SomeipTransport                                   |
- * | @c mqtt://    | @c MqttTransport                                     |
- * | @c fdbus://   | @c FdbusTransport                                    |
- * | other         | Unsupported; custom schemes are not registered.      |
+ * | URL prefix     | Transport class created in @c init_target_internal() |
+ * | -------------- | ---------------------------------------------------- |
+ * | @c intra://    | @c IntraTransport                                    |
+ * | @c shm://      | @c ShmTransport                                      |
+ * | @c shm2://     | @c Shm2Transport                                     |
+ * | @c zenoh://    | @c ZenohTransport                                    |
+ * | @c dds://      | @c DdsTransport                                      |
+ * | @c ddsc://     | @c DdscTransport                                     |
+ * | @c ddsr://     | @c DdsrTransport                                     |
+ * | @c someip://   | @c SomeipTransport (also @c osomeip://)              |
+ * | @c vsomeip://  | @c VSomeipTransport                                  |
+ * | @c mqtt://     | @c MqttTransport                                     |
+ * | @c fdbus://    | @c FdbusTransport                                    |
+ * | other          | Unsupported; custom schemes are not registered.      |
  *
  * @par Construction flow
  * @code
@@ -149,6 +150,7 @@
 #include "../transports/shm2_transport.h"
 #include "../transports/shm_transport.h"
 #include "../transports/someip_transport.h"
+#include "../transports/vsomeip_transport.h"
 #include "../transports/zenoh_transport.h"
 //
 #include "./client_impl.h"
@@ -224,33 +226,35 @@ struct Url final : public Transport {
    * skip transports they cannot support at runtime.  Bit positions are
    * independent of the numeric @c TransportType values.
    *
-   * | Flag             | Bit position | Transport       |
-   * | ---------------- | ------------ | --------------- |
-   * | @c kEnableIntra  | 15           | @c intra://     |
-   * | @c kEnableShm    | 14           | @c shm://       |
-   * | @c kEnableShm2   | 13           | @c shm2://      |
-   * | @c kEnableZenoh  | 12           | @c zenoh://     |
-   * | @c kEnableDds    | 11           | @c dds://       |
-   * | @c kEnableDdsc   | 10           | @c ddsc://      |
-   * | @c kEnableDdsr   |  9           | @c ddsr://      |
-   * | @c kEnableSomeip |  7           | @c someip://    |
-   * | @c kEnableMqtt   |  6           | @c mqtt://      |
-   * | @c kEnableFdbus  |  5           | @c fdbus://     |
-   * | @c kEnableAll    | all bits set | Every transport |
+   * | Flag              | Bit position | Transport                   |
+   * | ----------------- | ------------ | --------------------------- |
+   * | @c kEnableIntra   | 15           | @c intra://                 |
+   * | @c kEnableShm     | 14           | @c shm://                   |
+   * | @c kEnableShm2    | 13           | @c shm2://                  |
+   * | @c kEnableZenoh   | 12           | @c zenoh://                 |
+   * | @c kEnableDds     | 11           | @c dds://                   |
+   * | @c kEnableDdsc    | 10           | @c ddsc://                  |
+   * | @c kEnableDdsr    |  9           | @c ddsr://                  |
+   * | @c kEnableVSomeip |  8           | @c vsomeip://               |
+   * | @c kEnableSomeip  |  7           | @c someip://, @c osomeip:// |
+   * | @c kEnableMqtt    |  6           | @c mqtt://                  |
+   * | @c kEnableFdbus   |  5           | @c fdbus://                 |
+   * | @c kEnableAll     | all bits set | Every transport             |
    */
   enum TransportEnableFlag : uint16_t {
-    kEnableEmpty = 0b0000'0000'0000'0000,   ///< No transport enabled.
-    kEnableIntra = 0b1000'0000'0000'0000,   ///< Enable the @c intra:// transport.
-    kEnableShm = 0b0100'0000'0000'0000,     ///< Enable the @c shm:// (Iceoryx) transport.
-    kEnableShm2 = 0b0010'0000'0000'0000,    ///< Enable the @c shm2:// (Iceoryx2) transport.
-    kEnableZenoh = 0b0001'0000'0000'0000,   ///< Enable the @c zenoh:// transport.
-    kEnableDds = 0b0000'1000'0000'0000,     ///< Enable the @c dds:// (Fast-DDS) transport.
-    kEnableDdsc = 0b0000'0100'0000'0000,    ///< Enable the @c ddsc:// (CycloneDDS) transport.
-    kEnableDdsr = 0b0000'0010'0000'0000,    ///< Enable the @c ddsr:// (RTI DDS) transport.
-    kEnableSomeip = 0b0000'0000'1000'0000,  ///< Enable the @c someip:// transport.
-    kEnableMqtt = 0b0000'0000'0100'0000,    ///< Enable the @c mqtt:// transport.
-    kEnableFdbus = 0b0000'0000'0010'0000,   ///< Enable the @c fdbus:// transport.
-    kEnableAll = 0b1111'1111'1111'1111,     ///< Enable every transport.
+    kEnableEmpty = 0b0000'0000'0000'0000,    ///< No transport enabled.
+    kEnableIntra = 0b1000'0000'0000'0000,    ///< Enable the @c intra:// transport.
+    kEnableShm = 0b0100'0000'0000'0000,      ///< Enable the @c shm:// (Iceoryx) transport.
+    kEnableShm2 = 0b0010'0000'0000'0000,     ///< Enable the @c shm2:// (Iceoryx2) transport.
+    kEnableZenoh = 0b0001'0000'0000'0000,    ///< Enable the @c zenoh:// transport.
+    kEnableDds = 0b0000'1000'0000'0000,      ///< Enable the @c dds:// (Fast-DDS) transport.
+    kEnableDdsc = 0b0000'0100'0000'0000,     ///< Enable the @c ddsc:// (CycloneDDS) transport.
+    kEnableDdsr = 0b0000'0010'0000'0000,     ///< Enable the @c ddsr:// (RTI DDS) transport.
+    kEnableVSomeip = 0b0000'0001'0000'0000,  ///< Enable the @c vsomeip:// (vsomeip) transport.
+    kEnableSomeip = 0b0000'0000'1000'0000,   ///< Enable the @c someip:// / @c osomeip:// (OpenSOMEIP) transport.
+    kEnableMqtt = 0b0000'0000'0100'0000,     ///< Enable the @c mqtt:// transport.
+    kEnableFdbus = 0b0000'0000'0010'0000,    ///< Enable the @c fdbus:// transport.
+    kEnableAll = 0b1111'1111'1111'1111,      ///< Enable every transport.
   };
 
   /**
@@ -655,6 +659,13 @@ inline void Url::global_init(uint16_t transport_enable_flags) {
   }
 #endif
 
+#ifdef VLINK_SUPPORT_VSOMEIP
+
+  if (transport_enable_flags & kEnableVSomeip) {
+    VSomeipTransport::global_init();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+#endif
+
 #ifdef VLINK_SUPPORT_MQTT
 
   if (transport_enable_flags & kEnableMqtt) {
@@ -705,6 +716,10 @@ inline uint16_t Url::get_transport_enable_flags() {
 
 #ifdef VLINK_SUPPORT_SOMEIP
   flags |= kEnableSomeip;
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+  flags |= kEnableVSomeip;
 #endif
 
 #ifdef VLINK_SUPPORT_MQTT
@@ -770,6 +785,12 @@ inline void Url::init_target_internal(const Protocol& protocol, std::unique_ptr<
 #ifdef VLINK_SUPPORT_SOMEIP
     case TransportType::kSomeip:
       target = std::make_unique<SomeipTransport>();
+      break;
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+    case TransportType::kVSomeip:
+      target = std::make_unique<VSomeipTransport>();
       break;
 #endif
 

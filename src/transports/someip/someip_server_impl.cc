@@ -27,13 +27,14 @@
 
 namespace vlink {
 
-// SomeipServerImpl
 SomeipServerImpl::SomeipServerImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipServerImpl::init() {
   static auto& factory = SomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
+  auto properties = factory.resolve_properties(transport_, get_all_properties());
+
+  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
 

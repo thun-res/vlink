@@ -33,6 +33,7 @@ files).
 | `fastdds` | Apache-2.0 | <https://github.com/eProsima/Fast-DDS> | static, linked into libvlink-dds (CPM, patched) |
 | `cyclonedds` | EPL-2.0 OR EDL-1.0 | <https://github.com/eclipse-cyclonedds/cyclonedds> | static, linked into libvlink-ddsc (CPM, patched) |
 | `iceoryx` | Apache-2.0 | <https://github.com/eclipse-iceoryx/iceoryx> | static, linked into libvlink-shm; iox-roudi binary (CPM, patched) |
+| `opensomeip` | Apache-2.0 | <https://github.com/vtz/opensomeip> | static, linked into libvlink-someip (CPM) |
 | `protobuf` | BSD-3-Clause | <https://github.com/protocolbuffers/protobuf> | static, linked into CLI/viewer/webviz (CPM) |
 | `flatbuffers` | Apache-2.0 | <https://github.com/google/flatbuffers> | static, linked into CLI/viewer/webviz (CPM) |
 | `sqlite3` | Public Domain | <https://www.sqlite.org> | static, linked into libvlink (CPM) |
