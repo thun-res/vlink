@@ -1,0 +1,50 @@
+package interop
+
+interface Matrix {
+    version { major 1 minor 0 }
+
+    struct SimplePayload {
+        UInt16 sequence
+        String name
+        UInt8[] values
+        UInt16 tail
+    }
+
+    enumeration Gear { PARK DRIVE REVERSE }
+    struct Position { Int32 x Int32 y }
+    array Row of UInt16
+    struct Vehicle {
+        UInt32 sequence
+        Boolean valid
+        Gear gear
+        Float temperature
+        String name
+        Position position
+        UInt16[] samples
+        Position[] objects
+        UInt8[] payload
+        Row[] matrix
+    }
+
+    method vehicle {
+        in { Vehicle request }
+        out { Vehicle response }
+    }
+    attribute SimplePayload reading
+    method submit fireAndForget { in { SimplePayload request } }
+    broadcast changedReliable { out { SimplePayload sample } }
+
+    method exchange {
+        in { SimplePayload request }
+        out { SimplePayload response }
+    }
+
+    method exchangeReliable {
+        in { SimplePayload request }
+        out { SimplePayload response }
+    }
+
+    broadcast changed {
+        out { SimplePayload sample }
+    }
+}

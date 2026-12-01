@@ -1,0 +1,17 @@
+package interop
+
+interface Models {
+    version { major 1 minor 0 }
+
+    map Lookup { UInt16 to UInt32 }
+    union Choice { UInt16 small UInt32 large }
+    struct Advanced {
+        String title
+        Lookup lookup
+        UInt16[] samples
+        Choice choice
+    }
+    struct SwNameVersion { String name String revision }
+    method transform { in { Advanced request } out { Advanced response } }
+    method metadata { in { SwNameVersion request } out { SwNameVersion response } }
+}

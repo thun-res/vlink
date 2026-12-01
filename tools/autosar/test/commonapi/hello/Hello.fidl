@@ -1,0 +1,6 @@
+package cmtest
+interface Hello {
+    version { major 1 minor 0 }
+    method echoMethod { in { String msg } out { String echo } }
+    broadcast testEvent { out { UInt8[] bytes } }
+}
