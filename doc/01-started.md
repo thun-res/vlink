@@ -175,7 +175,7 @@ output/
 | zenoh-c | Zenoh（`zenoh://`） | 后端依赖 | 见 [Zenoh 官方文档](https://zenoh.io/) |
 | Paho MQTT C | MQTT（`mqtt://`） | 后端依赖 | 见 [Eclipse Paho](https://github.com/eclipse/paho.mqtt.c) |
 
-> 其余传输后端（someip / fdbus / shm2 / ddsr 等）依赖见 [传输后端与 URL](04-transport.md)。无系统库时可让 CMake 自动下载，见 [§1.4.5 CPM 选项](#-145-用-cpm-自动下载依赖)。
+> 其余传输后端（someip / vsomeip / fdbus / shm2 / ddsr 等）依赖见 [传输后端与 URL](04-transport.md)。无系统库时可让 CMake 自动下载，见 [§1.4.5 CPM 选项](#-145-用-cpm-自动下载依赖)。
 
 ### 🖥️ 1.3.3 各平台编译器要求
 
@@ -227,7 +227,7 @@ Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN
 | --- | --- | --- | --- | --- | --- |
 | `SKIP_INTRA` | `OFF` | 跳过 `intra://` | `SKIP_ZENOH` | `OFF` | 跳过 `zenoh://` |
 | `SKIP_SHM` | `OFF` | 跳过 `shm://`（Iceoryx） | `SKIP_MQTT` | `OFF` | 跳过 `mqtt://` |
-| `SKIP_SHM2` | `OFF` | 跳过 `shm2://`（Iceoryx2） | `SKIP_SOMEIP` | `OFF` | 跳过 `someip://` |
+| `SKIP_SHM2` | `OFF` | 跳过 `shm2://`（Iceoryx2） | `SKIP_SOMEIP` / `SKIP_VSOMEIP` | `OFF` | 跳过 `someip://` / `vsomeip://` |
 | `SKIP_DDS` | `OFF` | 跳过 `dds://`（Fast-DDS） | `SKIP_FDBUS` | `OFF` | 跳过 `fdbus://` |
 | `SKIP_DDSC` | `OFF` | 跳过 `ddsc://`（CycloneDDS） | `SKIP_DDSR` | `ON` | 跳过 `ddsr://`（需 RTI SDK） |
 
@@ -262,7 +262,7 @@ LD_LIBRARY_PATH=$PWD/build-dbg/output/lib ctest --test-dir build-dbg --output-on
 
 ### ☁️ 1.4.5 用 CPM 自动下载依赖
 
-无法用系统包安装依赖时，`-DENABLE_CPM=ON` 令 CMake 自动下载并构建传输后端（Fast-DDS / CycloneDDS / Iceoryx 等）；叠加 `-DENABLE_CPM_ALL=ON` 将 Protobuf / FlatBuffers / OpenSSL / SQLite3 / zstd 一并交给 CPM：
+无法用系统包安装依赖时，`-DENABLE_CPM=ON` 令 CMake 自动下载并构建传输后端（Fast-DDS / CycloneDDS / Iceoryx / OpenSOMEIP 等；启用默认 OpenSOMEIP 后端需 CMake ≥ 3.20，使用 CMake 3.18/3.19 时可追加 `-DSKIP_SOMEIP=ON`）；叠加 `-DENABLE_CPM_ALL=ON` 将 Protobuf / FlatBuffers / OpenSSL / SQLite3 / zstd 一并交给 CPM：
 
 ```bash
 cmake -B build-cpm -DCMAKE_BUILD_TYPE=Release -DENABLE_CPM_ALL=ON
@@ -305,7 +305,8 @@ target_link_libraries(my_app PRIVATE vlink::vlink vlink::dds vlink::shm vlink::i
 | `dds://` | `vlink::dds` | Fast-DDS，跨机首选 |
 | `ddsc://` | `vlink::ddsc` | CycloneDDS，跨机 |
 | `zenoh://` | `vlink::zenoh` | 云边协同（Beta） |
-| `someip://` | `vlink::someip` | 车载以太网 SOA（Beta） |
+| `someip://` / `osomeip://` | `vlink::someip` | 车载以太网 SOA（OpenSOMEIP，默认，Beta） |
+| `vsomeip://` | `vlink::vsomeip` | 车载以太网 SOA（vsomeip，Beta） |
 | `mqtt://` | `vlink::mqtt` | IoT / 云端桥接（Beta） |
 | —（C 调用） | `vlink::c_api` | 纯 C API / 跨语言 FFI |
 
@@ -534,7 +535,8 @@ VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、macOS（App
 | `dds://` | 是 | 是 | 是 | 是 | 跨机首选 |
 | `ddsc://` | 是 | 是 | 是 | 是 | CycloneDDS，跨机 |
 | `zenoh://` | 是 | 是 | [待验证](https://github.com/thun-res/vlink/issues/20#issuecomment-5125425413) | 是 | 云边场景 |
-| `someip://` | 是 | 是 | 是 | 否 | 车载以太网 |
+| `someip://` | 是 | 是 | 是 | 是 | 车载以太网（默认 OpenSOMEIP；含 `osomeip://` 别名） |
+| `vsomeip://` | 是 | 是 | 是 | 否 | 车载以太网（兼容既有 vsomeip3 部署） |
 | `fdbus://` | 是 | 是 | 稳定支持 | 待确认 | 同机 IPC，依赖 FDBus |
 | `mqtt://` | 是 | 是 | 是 | 是 | IoT / 云端桥接 |
 
@@ -776,12 +778,13 @@ ls build/output/bin/
 
 ### 🚦 1.12.8 后端运行前置
 
-多数后端（`intra://`、`dds://`、`ddsc://`、`zenoh://`）无需守护进程即可运行。以下后端在运行示例前需先准备对应服务。
+多数后端（`intra://`、`dds://`、`ddsc://`、`zenoh://`、`someip://`）无需守护进程即可运行。以下列出其余后端的运行前置或可选配置。
 
 | 后端 | 运行前置 |
 | --- | --- |
 | `shm://` | 启动 SHM 守护进程（`iox-roudi`，或用 VLink 内置代理 `vlink-proxy -c <iox 配置>` 内嵌拉起） |
-| `someip://` | 启动 vsomeip routing manager（Beta） |
+| `someip://` / `osomeip://` | 开箱直连（可选 JSON 配置与 SD/E2E，Beta） |
+| `vsomeip://` | 启动 vsomeip routing manager（Beta） |
 | `fdbus://` | 默认 `#svc` 模式需启动 FDBus 名称服务 `name_server` |
 | `mqtt://` | 运行 MQTT Broker（Beta） |
 

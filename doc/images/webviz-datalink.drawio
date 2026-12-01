@@ -22,7 +22,7 @@
         <mxCell id="app_nodes" value="Publishers / Subscribers&#10;camera · lidar · GNSS&#10;perception · planning · control" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eceff1;strokeColor=#90a4ae;strokeWidth=1.2;fontSize=12;fontStyle=1;fontColor=#37474f;align=center;verticalAlign=middle;fontFamily=Helvetica;" vertex="1" parent="1">
           <mxGeometry x="60" y="168" width="200" height="76" as="geometry" />
         </mxCell>
-        <mxCell id="transport_summary" value="10 transport backends&#10;intra · shm · shm2 · dds · ddsc&#10;ddsr · zenoh · someip · mqtt · fdbus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f7f8;strokeColor=#b0bec5;strokeWidth=1.2;fontSize=11;fontColor=#455a64;align=center;verticalAlign=middle;fontFamily=Helvetica;" vertex="1" parent="1">
+        <mxCell id="transport_summary" value="11 transport backends&#10;intra · shm · shm2 · dds · ddsc&#10;ddsr · zenoh · someip · vsomeip · mqtt · fdbus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f7f8;strokeColor=#b0bec5;strokeWidth=1.2;fontSize=11;fontColor=#455a64;align=center;verticalAlign=middle;fontFamily=Helvetica;" vertex="1" parent="1">
           <mxGeometry x="60" y="260" width="200" height="70" as="geometry" />
         </mxCell>
 

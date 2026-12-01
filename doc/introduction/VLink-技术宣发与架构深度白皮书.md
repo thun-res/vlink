@@ -2,7 +2,7 @@
 
 <img src="assets/brand/vlink.svg" alt="VLink Logo" width="220" />
 
-# VLink v2.4.0 技术白皮书
+# VLink 技术白皮书
 
 ### 面向自动驾驶与具身智能的高性能通信与全栈工程底座
 
@@ -22,17 +22,17 @@
 
 ROS 2 在科研原型和开源算法库（Nav2、MoveIt2、TF2 及海量传感器驱动）上的积累无可否认，但把它直接塞进量产域控、QNX 安全核或者高频人形机器人本体时，结构性短板会立刻暴露：单个 Fast-DDS 示例二进制接近 1 MB 并拖带 **102 个动态库**；30 个 FastDDS UDP 节点空载拉起就要吃掉 **816 MB 内存和 300 条线程**、全网收敛耗时 **679 ms**；哪怕底层加载物理完全相同的 Eclipse Iceoryx 2.0.5 共享内存库（ROS 2 CycloneDDS + Iceoryx），因为上层序列化与 `rmw` 抽象没有打通，跨进程传递 1 MiB 数据依然要花 **1,028.8 µs**，16 MiB 原始帧更是飙到 **6.41 ms**。此外，ROS 2 既无法在同一份代码里统一调度 SHM、DDS、SOME/IP、FDBus 与 Zenoh，也缺乏跨进程 GPU/DMA-BUF 显存共享以及车端可配恒定内存触发黑匣子。
 
-**VLink v2.4.0** 正是为解决这一整套量产工程难题而生。它是一套全自研通信内核与全栈工程底座，覆盖统一通信原语、10 种传输后端、两层零拷贝与跨进程显存共享、无依赖基础库、编译期裁剪的应用层加密、内存触发黑匣子、防回环观测代理、10 个终端 CLI 以及 Qt / Foxglove / Rerun 双模可视化。
+**VLink** 正是为解决这一整套量产工程难题而生。它是一套全自研通信内核与全栈工程底座，覆盖统一通信原语、多种传输后端、两层零拷贝与跨进程显存共享、无依赖基础库、编译期裁剪的应用层加密、内存触发黑匣子、防回环观测代理、终端 CLI 工具链以及 Qt / Foxglove / Rerun 双模可视化。
 
 ### 与 ROS 2 的全方位架构与能力对照
 
-在展开各模块源码设计之前，下表从量产落地最关键的七个维度，直接对照 **VLink v2.4.0** 与 **ROS 2（Humble 典型部署）**（通信与周边实测数据来自仓库 `.github/perf/vlink_vs_ros2_report.html` 已归档的 `v2.4.0 @ 9d880ba` 6/6 物理同库基准）：
+在展开各模块源码设计之前，下表从量产落地最关键的七个维度，直接对照 **VLink** 与 **ROS 2（Humble 典型部署）**（通信与周边实测数据来自仓库 `.github/perf/vlink_vs_ros2_report.html` 已归档的 `v2.4.0 @ 9d880ba` 6/6 物理同库基准）：
 
-| 核心维度 | ROS 2（Humble 典型部署） | VLink v2.4.0 核心优势 | 6/6 同库实测或工程验证结果 |
+| 核心维度 | ROS 2（Humble 典型部署） | VLink 核心优势 | 6/6 同库实测或工程验证结果 |
 | :--- | :--- | :--- | :--- |
-| **传输后端与协议统一** | 强绑定 DDS / RMW 抽象；跨 SOME/IP、FDBus、MQTT 须维护独立桥接进程 | 一个 URL 统一路由 10 种传输后端（含无守护 Rust Iceoryx2、AUTOSAR SOME/IP、FDBus、Zenoh、MQTT）；内置原生 XCDR | 换传输后端不改业务代码，支持 `VLINK_URL_REMAP` 免重编改拓扑；直通原生 ROS 2 节点，无需独立 `ros2_bridge` |
+| **传输后端与协议统一** | 强绑定 DDS / RMW 抽象；跨 SOME/IP、FDBus、MQTT 须维护独立桥接进程 | 一个 URL 统一路由多种传输后端（含无守护 Rust Iceoryx2、AUTOSAR SOME/IP、FDBus、Zenoh、MQTT）；内置原生 XCDR | 换传输后端不改业务代码，支持 `VLINK_URL_REMAP` 免重编改拓扑；直通原生 ROS 2 节点，无需独立 `ros2_bridge` |
 | **主机零拷贝与 GPU 显存** | `loan_message` 仅限固定 POD；CycloneDDS + Iceoryx 上层仍拷贝；无跨进程显存方案 | 变长 RAII Loan 结合 9 类冻结线格式感知容器；`FastBuffer` 跨进程共享 GPU 显存与车规 DMA-BUF（CUDA / HIP / `hbmem`） | 同库 Iceoryx 1 MiB 延迟 **47.1 vs 1,028.8 µs（快 21.8 倍）**，有效载荷吞吐 **35,657 vs 1,115 MiB/s（高 32.0 倍）**；同机共享句柄无附加元数据时控制信封仅 **140 B** |
-| **序列化与多语言协同** | 依赖 IDL 预生成与 `rclpy` 拷贝开销；开源 `vsomeip` 缺失序列化引擎 | 编译期 `if constexpr` 自动推导 15 种受支持类型分支；配 R25-11 ARXML 生成器；Python `nanobind` PEP 3118 与 `FastBufferPool` 零拷贝绑定 | 同库 FastCDR 324 B IMU **0.11 vs 0.79 µs（快 7.2 倍）**；扩展零拷贝 720p 反序列化 **0.04 µs**；C++ 感知与 PyTorch VLA 进程隔离且显存直通 |
+| **序列化与多语言协同** | 依赖 IDL 预生成与 `rclpy` 拷贝开销；开源 `vsomeip` 缺失序列化引擎 | 编译期 `if constexpr` 自动推导多种受支持类型分支；配 R25-11 ARXML 生成器；Python `nanobind` PEP 3118 与 `FastBufferPool` 零拷贝绑定 | 同库 FastCDR 324 B IMU **0.11 vs 0.79 µs（快 7.2 倍）**；扩展零拷贝 720p 反序列化 **0.04 µs**；C++ 感知与 PyTorch VLA 进程隔离且显存直通 |
 | **基础库与 P99 尾延迟** | 多层 `rclcpp → rcl → rmw` 调度加外部同步日志；高频大载荷易触发分配器抖动 | 全自研无依赖基础库：128 B 双缓存行 `Bytes`、19 档分片 `MemoryPool`（锁外 `trim()`）、异步低竞争日志、池化 C++20 协程 | 同库 FastDDS SHM 1 MiB 压测 P99 **255.4 vs 9,019.0 µs（收敛 35.3 倍）**；4 线程并发写盘 **3.39M vs 0.72M msg/s（高 4.7 倍）** |
 | **安全加密与事件黑匣子** | SROS2 强绑定 DDS-Security 且 PKI 繁重；`rosbag2` 默认偏重持续录放（`--snapshot-mode` 缺每话题独立前后窗与插件回传） | 模板编译期裁剪 Security v2（明文零指令），34 B 固定头 AEAD 信封叠加 5 类 TLS；内建进程内恒定保留环 `TriggerRecorder` | 跨任意后端端到端防窃听防跨话题重放，支持国密 SM2/SM4 回调；同库无压 MCAP 读取高 **1.62 倍**、SQLite WAL 写入高 **2.17 倍** |
 | **现场排障与 3D 可视化** | 偏重桌面 RViz2；无内置跨网防回环代理，远程桥接与离线转码易口径漂移 | 10 个零图形依赖 CLI + 四层 `bridge=1` 防回环代理；桌面 Qt 14 类 OSG 3D + 本地外参投影；WebViz 共享核驱动 Foxglove 与 Rerun | SSH 终端快速完成频率、丢包与字段定界；实时流与 `bag2mcap` / `bag2rrd` 离线转码 100% 共用唯一转换逻辑 |
@@ -45,12 +45,12 @@ ROS 2 在科研原型和开源算法库（Nav2、MoveIt2、TF2 及海量传感�
 - **自主研发与开源透明**：当前主流通信中间件（ROS 2、Fast-DDS、CycloneDDS、RTI Connext）的核心维护力量均在海外，存在出口管制与上游停供风险；而国内大型企业内部自研的通信框架多为闭源实现，缺乏通用工具链与社区协作。VLink 自有代码（通信抽象、零拷贝容器、`src/base` 基础库、Security v2、`TriggerRecorder` 与观测可视化）全部自主研发，并以商业友好的 **Apache 2.0** 协议完整开源（第三方依赖遵循各自许可，见仓库 `cmake/LICENSE_NOTICES.md.in` 及安装产物 `LICENSE_NOTICES.md`），代码可审计、可控可演进。
 - **传输解耦与防供应商锁定**：业务代码只面向六个通信原语与 URL 契约，底层按已注册 `TransportType` 通过 `TransportPluginInterface` 解耦具体协议栈实现。当某一海外商业或开源传输库出现合规、授权或断供风险时，团队可在不重写上层算法逻辑的前提下切换至其他开源或国产传输实现。
 - **国产芯片、国密回调与可控构建链**：`FastBuffer` 显存共享已通过动态插件机制支持**地平线 64 位 Linux 车规 `hbmem` DMA-BUF**（搭配厂商 SDK 打通 CPU / BPU / VPU / ISP 共享内存，核心库不耦合芯片 SDK，可按同一契约扩展更多国产 SoC）；Security v2 提供不依赖 OpenSSL 的自定义加解密回调，便于业务侧对接**国密 SM2 / SM4 与硬件 HSM**；配套构建套件 **VKit** 的核心构建脚本采用纯 Bash + CMake（仅部分主机准备或可选 Rerun 桥接构建期脚本需 Python），便于在受控环境下开展跨平台交叉编译与源码级审计。
-- **研发效率、类型安全与可测试性**：15 种序列化分支在编译期静态推导，非法消息类型在编译期由 `static_assert` 拦截，减少运行期故障；借助 `intra://`，算法与业务团队无需配置 RouDi 或 DDS 域即可在单进程 CI 中完成端到端断点调试，上线时再通过 `VLINK_URL_REMAP` 切换部署拓扑。
-- **渐进演进与全生命周期运维**：原生 XCDR 直连 ROS 2、ARXML 自动生成 SOME/IP 头文件、MCAP 兼容 Foxglove 生态，使存量团队可以按模块分步迁移而无需推倒重来；配合 10 个 CLI、防回环代理、桌面 Qt 与 WebViz 以及车端黑匣子，形成从开发、联调、路测到量产运维的完整工程闭环。
+- **研发效率、类型安全与可测试性**：多种序列化分支在编译期静态推导，非法消息类型在编译期由 `static_assert` 拦截，减少运行期故障；借助 `intra://`，算法与业务团队无需配置 RouDi 或 DDS 域即可在单进程 CI 中完成端到端断点调试，上线时再通过 `VLINK_URL_REMAP` 切换部署拓扑。
+- **渐进演进与全生命周期运维**：原生 XCDR 直连 ROS 2、ARXML 自动生成 SOME/IP 头文件、MCAP 兼容 Foxglove 生态，使存量团队可以按模块分步迁移而无需推倒重来；配合 CLI 工具链、防回环代理、桌面 Qt 与 WebViz 以及车端黑匣子，形成从开发、联调、路测到量产运维的完整工程闭环。
 
 ---
 
-## 一、统一通信抽象：一个 URL 路由 10 种后端，零桥接直通 ROS 2
+## 一、统一通信抽象：一个 URL 路由多种后端，零桥接直通 ROS 2
 
 底层传输协议在汽车与机器人行业注定长期异构：底盘 ECU 按车厂规范使用 SOME/IP，既有仿真环境运行在 ROS 2 RTPS/CDR 上，QNX 安全核与 Android 座舱常用 FDBus，域控内的高频感知需要共享内存，云边协同需要 Zenoh 或 MQTT。与其发明又一套封闭私有协议，不如把所有协议细节彻底关在传输层以下，让业务代码只面对一套稳定、精简、高性能的通信原语。
 
@@ -61,9 +61,9 @@ VLink 将整套通信栈严格分成四层单向依赖，面向业务层只暴�
 - **Method 请求应答**：`Client<Req, Resp>` / `Server<Req, Resp>`（覆盖同步调用、异步回调、`std::future`、服务端异步 `listen_for_reply()` + `reply(req_id, resp)` 以及单向 fire-and-forget）；
 - **Field 状态同步**：`Setter<T>` / `Getter<T>`（内置本地末值缓存与变更过滤）。
 
-![VLink v2.4.0 整体架构与全栈工程生态](assets/diagrams/01-vlink-panorama-architecture.png)
+![VLink 整体架构与全栈工程生态](assets/diagrams/01-vlink-panorama-architecture.png)
 
-> **图 1**：VLink v2.4.0 整体架构。左侧为四层解耦通信内核与无依赖基础库，右侧为防回环观测代理、10 个 CLI、桌面 Qt 三件套、WebViz 双引擎与 8 类动态插件契约（源文件：[01-vlink-panorama-architecture.drawio](assets/diagrams/01-vlink-panorama-architecture.drawio)）。
+> **图 1**：VLink 整体架构。左侧为四层解耦通信内核与无依赖基础库，右侧为防回环观测代理、CLI 工具链、桌面 Qt 工具、WebViz 双引擎与动态插件契约（源文件：[01-vlink-panorama-architecture.drawio](assets/diagrams/01-vlink-panorama-architecture.drawio)）。
 
 相比原生 Fast-DDS 建一个发布者就需要十余行样板代码（尚未计入错误处理、QoS XML 与逆序析构），且切换共享内存后端时整段代码必须推倒重写：
 
@@ -100,23 +100,23 @@ pub.publish(imu_sample);
 
 > **图 2**：对应 `examples/quickstart/hello_pubsub/hello_pubsub.cc` 的可编译代码，只修改 URL 即可在五类兼容后端间切换（`someip://`、`mqtt://`、`fdbus://` 同样复用六个原语，按各自协议规范填写地址字段）。
 
-### 1.2 10 种传输后端按物理距离分层覆盖
+### 1.2 多传输后端按物理距离分层覆盖
 
-对比 ROS 2 局限于 DDS / RMW 抽象，VLink 将 10 种主流工业与车规传输后端统一纳入六个原语之下，按物理通信距离分层覆盖从纳秒级进程内到公网云边的全部链路：
+对比 ROS 2 局限于 DDS / RMW 抽象，VLink 将多种主流工业与车规传输后端统一纳入六个原语之下，按物理通信距离分层覆盖从纳秒级进程内到公网云边的全部链路：
 
-![10 种传输后端按物理通信距离分层](assets/diagrams/04-ten-transports-matrix.png)
+![多传输后端按物理通信距离分层](assets/diagrams/04-ten-transports-matrix.png)
 
-> **图 3**：10 种传输后端的五层部署分布与能力特性（源文件：[04-ten-transports-matrix.drawio](assets/diagrams/04-ten-transports-matrix.drawio)）。
+> **图 3**：多种传输后端的五层部署分布与能力特性（源文件：[04-ten-transports-matrix.drawio](assets/diagrams/04-ten-transports-matrix.drawio)）。
 
 其中两类后端在现代量产架构中尤为关键：一是基于 Rust 内核的 **`shm2://`（Eclipse Iceoryx2）**，彻底去除了中心守护进程 `iox-roudi`，在容器化与故障隔离场景中部署极为干净，1 MiB 饱和有效载荷吞吐实测达 **31,472 MiB/s**；二是 **`zenoh://`**，同时适配支持懒加载 SHM 与 mTLS 的 `zenoh-c` 以及面向极小端的 `zenoh-pico`（开启 `Z_FEATURE_LINK_TLS=1` 支持 TLS），本机 P2P 1 MiB 饱和吞吐达 **4,344 MiB/s**。传输层 `SslOptions` TLS 支持 **MQTT、Fast-DDS、CycloneDDS、RTI Connext、Zenoh** 五类后端，可与上层消息加密正交叠加。
 
-### 1.3 编译期 15 种序列化分支、零桥接直通 ROS 2 与 ARXML 生成
+### 1.3 编译期多格式序列化分发、零桥接直通 ROS 2 与 ARXML 生成
 
-针对团队内部 Protobuf、FlatBuffers、FastCDR、SOME/IP 与 POD 并存的现实，VLink 在 `include/vlink/internal/serializer-inl.h` 中利用 C++17 `if constexpr`、SFINAE 与 `__has_include`，在编译期通过 `Serializer::get_type_of<T>()` 将消息类型静态映射到 **15 种受支持类型分支**（另有 `kUnknownType` 哨兵拦截非法类型并触发 `static_assert`）：包括 `Bytes`、`DynamicData`、`SOME/IP`、`FastCDR / XCDR`、Protobuf 值与原始指针（接收可绑定 Arena）、FlatBuffers Object / 只读 `Table*` / `FlatBuilder`、自定义 `operator>>/<<`（9 类 `vlink::zerocopy::*` 通过 `VLINK_ZEROCOPY_TYPE` 特化走零拷贝）、`std::string`、`char*`、标准 POD 值、平凡标准布局类型指针以及文本流。合法类型全部折叠为静态内联调用，无运行时虚表与字符串查表开销。
+针对团队内部 Protobuf、FlatBuffers、FastCDR、SOME/IP 与 POD 并存的现实，VLink 在 `include/vlink/internal/serializer-inl.h` 中利用 C++17 `if constexpr`、SFINAE 与 `__has_include`，在编译期通过 `Serializer::get_type_of<T>()` 将消息类型静态映射到受支持的序列化分支（另有 `kUnknownType` 哨兵拦截非法类型并触发 `static_assert`）：包括 `Bytes`、`DynamicData`、`SOME/IP`、`FastCDR / XCDR`、Protobuf 值与原始指针（接收可绑定 Arena）、FlatBuffers Object / 只读 `Table*` / `FlatBuilder`、自定义 `operator>>/<<`（`vlink::zerocopy::*` 通过 `VLINK_ZEROCOPY_TYPE` 特化走零拷贝）、`std::string`、`char*`、标准 POD 值、平凡标准布局类型指针以及文本流。合法类型全部折叠为静态内联调用，无运行时虚表与字符串查表开销。
 
-![URL 路由门禁与编译期 15 种序列化分发](assets/diagrams/03-url-contract-and-compile-dispatch.png)
+![URL 路由门禁与编译期多格式序列化分发](assets/diagrams/03-url-contract-and-compile-dispatch.png)
 
-> **图 4**：节点构造期单次 URL 路由门禁与数据面 15 种编译期序列化展开，右侧为原生 ROS 2 XCDR 互通与 AUTOSAR ARXML 代码生成管线（源文件：[03-url-contract-and-compile-dispatch.drawio](assets/diagrams/03-url-contract-and-compile-dispatch.drawio)）。
+> **图 4**：节点构造期单次 URL 路由门禁与数据面编译期序列化展开，右侧为原生 ROS 2 XCDR 互通与 AUTOSAR ARXML 代码生成管线（源文件：[03-url-contract-and-compile-dispatch.drawio](assets/diagrams/03-url-contract-and-compile-dispatch.drawio)）。
 
 在这层之上，VLink 专门打通了两个极耗人力的工程断点：
 - **免独立桥接直通 ROS 2**：编译期自动识别 `rosidl_generator_traits::is_message` 与 FastCDR 签名，按 XCDR 规范封装 4 字节头部交由 `DdsCdrPubSubType` 直接收发。老系统可以把高实时感知与规控率先迁到 VLink，外围 ROS 2 仿真与驱动节点直接互通，省去维护独立 `ros2_bridge` 进程的延迟与故障点。
@@ -224,11 +224,11 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 
 中间件在工程团队能否真正落地，一半取决于通信性能，另一半取决于半夜两点仅凭 SSH 连上车机时，能否在 30 秒内定界“没发包、URL 错配、掉频还是字段值异常”。VLink 从底层协议起将可观测性内建为一等公民，形成超越 RViz2 单一桌面模式的终端、桌面与 Web 全栈观测体系。
 
-### 4.1 UDP 轻发现、四层 `bridge=1` 防回环代理与 10 个 CLI 工具
+### 4.1 UDP 轻发现、四层 `bridge=1` 防回环代理与 CLI 工具链
 
-![轻发现协议、vlink-proxy 四层防回环与 10 个 CLI 工具](assets/diagrams/08-discovery-proxy-and-cli-toolchain.png)
+![轻发现协议、vlink-proxy 四层防回环与 CLI 工具链](assets/diagrams/08-discovery-proxy-and-cli-toolchain.png)
 
-> **图 11**：UDP 1450 B 批打包轻发现、`ProxyServer` v3 控制/数据面与四层 `bridge=1` 防回环，以及 10 个零图形依赖 CLI 工具（源文件：[08-discovery-proxy-and-cli-toolchain.drawio](assets/diagrams/08-discovery-proxy-and-cli-toolchain.drawio)）。
+> **图 11**：UDP 1450 B 批打包轻发现、`ProxyServer` v3 控制/数据面与四层 `bridge=1` 防回环，以及零图形依赖 CLI 工具链（源文件：[08-discovery-proxy-and-cli-toolchain.drawio](assets/diagrams/08-discovery-proxy-and-cli-toolchain.drawio)）。
 
 每个 VLink 节点内置 `DiscoveryReporter`，经 UDP 组播 `239.255.0.100:29600+domain` 按 500 ms 周期批打包上报端点与 CPU 采样，2 秒失联自动摘除；本地 `native` 回放严格绑定 `127.0.0.1` 且 `TTL=0`，杜绝回放流污染同局域网实车。
 
@@ -300,13 +300,13 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 - **3 组纯 UDP 饱和吞吐低于 ROS 2**：FastDDS UDP 1 KiB 为 `23.8 vs 43.6 MiB/s`，CycloneDDS UDP 1 KiB 为 `129.3 vs 137.8 MiB/s`，CycloneDDS UDP 1 MiB 为 `61.7 vs 79.3 MiB/s`，属于后续 UDP 批量写调度优化重点。
 - **可复现前提对齐**：VLink 为兼顾跨机兼容默认关闭 FastDDS 内置 SHM（1 MiB P50 延迟默认慢约 1.20×：`314.0 vs 261.7 µs`），同机对比设 `VLINK_DDS_SHM=1` 对齐后 P50 延迟快约 **1.40×**（`177.3 vs 247.9 µs`）、饱和吞吐高约 **2.20×**（`1,931.8 vs 878.5 MiB/s`）；30 节点 210 线程在设置 `VLINK_DISCOVERY_DISABLE=1` 对齐纯 DDS 发现后测得（开启额外 UDP 发现每节点增 1 线程 2 FD）；对标基线为 ROS 2 Humble，升级 Jazzy+ 并启用 `EventsExecutor` 后 ROS 2 调度差距会缩小。
 - **跨线格式与压缩取舍**：720p 0.04 µs 零拷贝已从 84.0 同库主分严格剔除；`intra://#direct`（50 ns）为发布线程同步调用，异步 `#queue` 64 B 小包因 `futex_wait` 唤醒（5.36 µs）高于 ROS 2 轮询（2.40 µs），但吞吐高 7.8 倍且大包反超；SQLite 压缩回放 VLink 单核 LZAV 速度高 2 倍（2,622 vs 1,299 MB/s），ROS 2 双线程 Zstd 压缩比更高（1.62 vs 1.30）。
-- **选型建议**：科研原型、机械臂开发及重度依赖 MoveIt2 / Nav2 / TF2 现成驱动栈的团队应继续使用 ROS 2；面向**量产自动驾驶域控、高频人形机器人本体、大帧与显存零拷贝、多协议融合、国产自主可控、QNX / Android 轻量化体量以及车端黑匣子与 3D 调试**的团队，VLink v2.4.0 具备显著的工程适配优势，并可通过原生 XCDR 与 MCAP 与既有 ROS 2 仿真系统平滑共存。
+- **选型建议**：科研原型、机械臂开发及重度依赖 MoveIt2 / Nav2 / TF2 现成驱动栈的团队应继续使用 ROS 2；面向**量产自动驾驶域控、高频人形机器人本体、大帧与显存零拷贝、多协议融合、国产自主可控、QNX / Android 轻量化体量以及车端黑匣子与 3D 调试**的团队，VLink 具备显著的工程适配优势，并可通过原生 XCDR 与 MCAP 与既有 ROS 2 仿真系统平滑共存。
 
 ---
 
 ## 六、真实项目选型参考与四步渐进迁移路径
 
-将 VLink v2.4.0 投入自动驾驶域控或人形机器人整机软件栈时，各类典型业务链路可直接按如下配置落地：
+将 VLink 投入自动驾驶域控或人形机器人整机软件栈时，各类典型业务链路可直接按如下配置落地：
 
 | 业务链路 | 典型频率与载荷 | 推荐配置（URL 与核心能力） | 选型理由 |
 | :--- | :--- | :--- | :--- |

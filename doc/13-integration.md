@@ -293,7 +293,7 @@ vlink_security_destroy(sec);
 
 #### 13.6.3 传输层 TLS
 
-需要信道级 TLS（当前支持 `mqtt://`、`dds://`、`ddsc://`、`ddsr://`、`zenoh://`；`someip://` 不消费 `ssl.*` 配置）时，用 `*_with_ssl_options` 系列创建。配置先经 `vlink_ssl_options_init()` 取默认值（`verify_peer` 默认为 1）：
+需要信道级 TLS（当前支持 `mqtt://`、`dds://`、`ddsc://`、`ddsr://`、`zenoh://`；`someip://` / `vsomeip://` 不消费 `ssl.*` 配置）时，用 `*_with_ssl_options` 系列创建。配置先经 `vlink_ssl_options_init()` 取默认值（`verify_peer` 默认为 1）：
 
 ```c
 vlink_ssl_options_t opt;
@@ -316,7 +316,7 @@ vlink_create_publisher_with_ssl_options("mqtt://sensor/data", &schema, &pub, &op
 
 vlink 为 Python 提供两条路径，**首选原生绑定**：
 
-- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer` 及命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`）；从当前仓库根执行 `pip install .` 还会安装 `vlink-foxglove` 和 `vlink-bag2mcap`。源码构建需 CMake ≥ 3.18、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
+- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc`/`someip` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer` 及命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`）；从当前仓库根执行 `pip install .` 还会安装 `vlink-foxglove` 和 `vlink-bag2mcap`。源码构建需 CMake ≥ 3.20、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
   - 收发端点：`Publisher`、`Subscriber`、`Server`、`Client`、`Setter`、`Getter`、`FireForgetServer`、`FireForgetClient`；
   - 安全版端点：`Security`、`SecurityConfig`、`SecurityConfigAdvanced`、`SecurityPublisher`、`SecuritySubscriber`、`SecurityServer`、`SecurityClient`、`SecuritySetter`、`SecurityGetter`、`SecurityFireForgetServer`、`SecurityFireForgetClient`、`SslOptions`；
   - 录制/回放与发现：`BagWriter`、`BagReader`、`TriggerRecorder`、`DiscoveryViewer`；
@@ -942,7 +942,7 @@ if (mgr.is_valid()) {
 
 ## 🌱 环境变量：运行时配置
 
-VLink 专有环境变量统一以 `VLINK_` 前缀命名。对 domain/QoS/depth 等同一后端参数，它们通常作为 URL/Transport 缺省时的全局兜底；`VLINK_URL_REMAP`、`VLINK_DDS_BIND`、`VLINK_INTRA_BIND` 则是有意覆盖显式 URL 的部署级例外。本节界定这些优先级与作用域，并给出查看当前生效值的方法。
+VLink 专有环境变量统一以 `VLINK_` 前缀命名。对 domain/QoS/depth 等同一后端参数，它们通常作为 URL/Transport 缺省时的全局兜底；`VLINK_URL_REMAP`、`VLINK_DDS_BIND`、`VLINK_SOMEIP_BIND`、`VLINK_INTRA_BIND` 则是有意覆盖显式 URL 的部署级例外。本节界定这些优先级与作用域，并给出查看当前生效值的方法。
 
 ### 🪜 13.18 配置来源与优先级
 
@@ -958,7 +958,7 @@ domain/QoS/depth 等后端参数可由三处声明，遵循就近覆盖原则。
 
 - 切换后端的首选方式仍是修改 URL 前缀（`dds://` → `ddsc://`），其语义最显式、作用域最精确。
 - 环境变量适用于不改动代码的全局重映射或参数兜底，例如将进程内所有 `dds://` 节点整体绑定到 CycloneDDS 实现。
-- URL remap 与 DDS/intra bind 变量会在 URL 解析阶段主动覆盖源码中的 scheme/完整 URL，不遵循上表的“环境变量最低”规则；应只在部署层需要全局改写时启用。
+- URL remap 与 DDS/SOMEIP/intra bind 变量会在 URL 解析阶段主动覆盖源码中的 scheme/完整 URL，不遵循上表的“环境变量最低”规则；应只在部署层需要全局改写时启用。
 
 ### ⭐ 13.19 高频变量概览
 
@@ -968,6 +968,7 @@ domain/QoS/depth 等后端参数可由三处声明，遵循就近覆盖原则。
 | --- | --- |
 | `VLINK_TRANSPORT_PLUGINS` | `auto` 按需加载未链接的已知共享后端，`none` 关闭插件加载，其他非空值为显式预加载列表（模式值大小写不敏感） |
 | `VLINK_DDS_BIND` | 将所有 `dds://` 整体绑定到指定 DDS 实现（`ddsc`/`ddsr`） |
+| `VLINK_SOMEIP_BIND` | 将 `someip://` 整体绑定到指定 SOME/IP 实现（`someip`/`osomeip`/`vsomeip`） |
 | `VLINK_INTRA_BIND` | 将所有 `intra://` 重定向到其他 scheme（`shm`/`dds` 等） |
 | `VLINK_LOG_LEVEL` | 全局日志级别（`0`=TRACE … `6`=OFF，也接受对应英文名称） |
 | `VLINK_DDS_IP` | 指定 DDS 单播 IP，多网卡主机通常必设；未设置时取 `VLINK_DISCOVERY_IP` |
@@ -1178,11 +1179,96 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `VLINK_MQTT_QOS` | `1` | MQTT QoS 级别 |
 | `VLINK_MQTT_KEEPALIVE` | `60` | 心跳保活间隔，秒 |
 
-#### 13.25.3 someip://
+#### 13.25.3 someip:// / osomeip:// / vsomeip://
 
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
-| `VLINK_SOMEIP_CFG` | 文件路径 | SOME/IP（vsomeip）配置文件路径 |
+| `VLINK_SOMEIP_BIND` | `someip` / `osomeip` / `vsomeip` | 运行时覆盖 `someip://`、`osomeip://`、`vsomeip://` 的底层后端 |
+| `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json`） |
+| `VLINK_SOMEIP_TRANSPORT` | `udp` / `tcp` | OpenSOMEIP L4 传输协议 |
+| `VLINK_SOMEIP_LOCAL_IP` | IPv4 地址 | OpenSOMEIP 本地绑定地址 |
+| `VLINK_SOMEIP_LOCAL_PORT` | 端口号 | OpenSOMEIP 本地端口覆盖 |
+| `VLINK_SOMEIP_REMOTE_IP` | IPv4 地址 | OpenSOMEIP 远端对端地址 |
+| `VLINK_SOMEIP_REMOTE_PORT` | 端口号 | OpenSOMEIP 远端对端端口覆盖 |
+| `VLINK_SOMEIP_CLIENT_ID` | 整数 | OpenSOMEIP 客户端 ID 覆盖 |
+| `VLINK_SOMEIP_INTERFACE_VERSION` | 整数 | OpenSOMEIP 接口主版本号 |
+| `VLINK_SOMEIP_SD` | `true` / `false` | 是否启用 OpenSOMEIP 标准服务发现（SD） |
+| `VLINK_SOMEIP_SD_MULTICAST_IP` | IPv4 组播地址 | OpenSOMEIP SD 组播地址（默认 `224.224.224.245`） |
+| `VLINK_SOMEIP_SD_MULTICAST_PORT` | 端口号 | OpenSOMEIP SD UDP 端口（默认 `30490`） |
+| `VLINK_SOMEIP_E2E` | `true` / `false` | 是否启用 OpenSOMEIP E2E 保护 |
+| `VLINK_VSOMEIP_CFG` | 文件路径 | vsomeip JSON 配置文件路径（示例：`src/transports/vsomeip/etc/vsomeip_config.json`），设置时优先于 `VSOMEIP_CONFIGURATION` |
+
+生效边界与节点属性（`set_property` / `SomeipTransport::set_global_property`）：
+
+- 优先级：`默认值 < JSON（VLINK_SOMEIP_CFG） < 环境变量（VLINK_SOMEIP_*） < 全局属性 < 节点属性`；属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
+- 通过 `VLINK_SOMEIP_BIND=vsomeip` 切换至 `vsomeip` 后端时，上述 `VLINK_SOMEIP_*` 环境变量与 `someip.*` 属性不生效，配置需由 `VLINK_VSOMEIP_CFG` 或 `VSOMEIP_CONFIGURATION` 提供。
+- `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]` 或节点 `set_property()`。
+- 节点属性完整键集合：`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`。
+
+**OpenSOMEIP JSON 配置文件（`VLINK_SOMEIP_CFG`）详解**：
+
+通过 `VLINK_SOMEIP_CFG=/path/to/someip_config.json` 或代码调用 `SomeipTransport::load_global_config_file(path)` 加载（默认示例见 `src/transports/someip/etc/someip_config.json`）。配置支持三类写法并按顺序叠加：**vsomeip 兼容字段 < 顶层原生字段 < `opensomeip` 命名空间字段**，适合单配置文件同时管理全局默认参数与多服务端口映射：
+
+1. **顶层原生字段**（也可放入 `"opensomeip": { ... }` 子对象中覆盖顶层同名键）：
+
+| JSON 字段 | 类型 / 单位 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `transport` | `udp` / `tcp`（或 `unreliable` / `reliable`） | `udp` | 默认 L4 传输协议，大小写不敏感 |
+| `local_ip` | IPv4 字符串 | `127.0.0.1` | 本端业务绑定 IP，同时作为 SD 组播出口网卡地址 |
+| `local_port` | `0`–`65535` | Server 按服务哈希推导；Client `0`（临时端口） | 本端固定端口；Server 填 `0` 回退至 `services[]` 或默认端口推导 |
+| `remote_ip` | IPv4 字符串 | `127.0.0.1` | 非 SD 模式下客户端连接的目标 IP |
+| `remote_port` | `0`–`65535` | 同服务端口 | 非 SD 模式下客户端连接的目标端口；SD 模式下由 Offer 覆盖 |
+| `client_id` | `0`–`65535`（支持 `0x` 十六进制） | `0`（自动按 PID 派生非零奇数） | SOME/IP 请求头 Client ID |
+| `interface_version` | `0`–`255` | `0` | SOME/IP 协议接口主版本号（与对端服务一致） |
+| `sd.enabled` | 布尔 | `false` | 是否启用标准 SOME/IP-SD 服务发现（与 `vsomeip` 互通时须为 `true`） |
+| `sd.multicast_ip` | IPv4 组播地址 | `224.224.224.245` | SD 组播地址，须为合法 IPv4 组播段，否则自动回退关闭 SD |
+| `sd.multicast_port` | `1`–`65535` | `30490` | SD UDP 端口（组播与单播共用） |
+| `sd.ttl` | 秒（`1`–`16777215`） | `3600`（样例 JSON 为 `3`） | Offer 与 SubscribeEventgroup 租约时长；客户端按 `max(ttl/2, 500ms)` 自动续约，UDP 服务端按订阅报文实际 TTL 清理静默离线订阅者 |
+| `sd.cyclic_offer_delay` | 毫秒（`0`–`3600000`） | `30000`（样例 JSON 为 `2000`） | 服务端周期发送 OfferService 的间隔 |
+| `sd.initial_delay_min` | 毫秒（`0`–`60000`） | `0`（样例 JSON 为 `10`） | 服务端首次 Offer 随机退避下限 |
+| `sd.initial_delay_max` | 毫秒（`0`–`60000`） | `100` | 服务端首次 Offer 随机退避上限（不小于 `initial_delay_min`） |
+| `sd.repetitions_base_delay` | 毫秒（`0`–`60000`） | `2000`（样例 JSON 为 `200`） | 服务端初始重复阶段 Offer 的指数退避基数 |
+| `e2e.enabled` | 布尔 | `false` | 是否启用 OpenSOMEIP E2E Basic Profile 保护（`data_id` 自动绑定 Service ID） |
+
+2. **`services[]` 逐服务配置**（按 `(service, instance)` 精确匹配，多服务推荐用法）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `service` / `instance` | 整数或 `"0x..."` 字符串 | 必填；Service ID 与 Instance ID |
+| `unicast` | IPv4 字符串 | 可选；覆盖该服务的本端/对端单播 IP |
+| `protocol` | `udp` / `tcp` / `unreliable` / `reliable` | 可选；显式指定该服务协议，缺省时按 `unreliable`/`reliable` 字段推导 |
+| `unreliable` | 端口号或 `{"port": N}` | UDP 服务端口 |
+| `reliable` | 端口号或 `{"port": N, "enable-magic-cookies": bool}` | TCP 服务端口；对象形式支持开启 SOME/IP TCP Magic Cookies |
+
+3. **兼容 `vsomeip.json` 字段**（可直接复用既有 vsomeip 配置中的核心字段）：
+
+- `unicast` → 映射为 `someip.local_ip`；
+- `applications[]` → 按当前进程名匹配 `name`，将其 `id` 映射为 `someip.client_id`；
+- `service-discovery` 对象中的 `enable` / `multicast` / `port` / `ttl` / `cyclic_offer_delay` / `initial_delay_min` / `initial_delay_max` / `repetitions_base_delay` → 自动映射为对应的 `someip.sd.*` 属性；
+- `e2e.e2e_enabled` → 映射为 `someip.e2e.enabled`。
+
+```json
+{
+  "transport": "udp",
+  "local_ip": "10.200.0.2",
+  "interface_version": 1,
+  "sd": {
+    "enabled": true,
+    "multicast_ip": "224.224.224.245",
+    "multicast_port": 30490,
+    "ttl": 3,
+    "cyclic_offer_delay": 2000,
+    "initial_delay_min": 10,
+    "initial_delay_max": 100,
+    "repetitions_base_delay": 200
+  },
+  "e2e": { "enabled": false },
+  "services": [
+    { "service": "0x1234", "instance": "0x0001", "unreliable": 30509 },
+    { "service": "0x5678", "instance": "0x0001", "reliable": { "port": 30510, "enable-magic-cookies": true } }
+  ]
+}
+```
 
 #### 13.25.4 SSL / TLS
 

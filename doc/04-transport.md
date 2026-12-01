@@ -69,7 +69,7 @@ pub.publish(25.6f);
 | 局域网跨机，DDS 生态 | `dds://` / `ddsc://` | 稳定 |
 | 同机跨进程共享内存、需要 loan 且进程自治（无守护进程） | `shm2://` | Beta |
 | 云边协同、物联网；经可达 router/显式 endpoint 跨 NAT | `zenoh://` | Beta |
-| 车载以太网、AUTOSAR 服务化 | `someip://` | Beta |
+| 车载以太网、AUTOSAR 服务化 | `someip://` / `vsomeip://` | Beta |
 | 带宽受限的物联网消息分发 | `mqtt://` | Beta |
 | 同机标准 IPC，类 D-Bus | `fdbus://` | QNX 稳定，整体 Beta |
 
@@ -88,7 +88,8 @@ pub.publish(25.6f);
 | `shm2://` | 同机跨进程 | 是 | iceoryx2-c | Beta |
 | `ddsr://` | 跨机 / 局域网 | 否 | RTI Connext DDS | Beta |
 | `zenoh://` | 跨机 / 云边 | 条件支持 | zenoh-c / zenoh-pico | Beta |
-| `someip://` | 车载以太网 | 否 | vsomeip | Beta |
+| `someip://` / `osomeip://` | 车载以太网 | 否 | OpenSOMEIP（默认） | Beta |
+| `vsomeip://` | 车载以太网 | 否 | vsomeip | Beta |
 | `mqtt://` | 跨机 / 物联网 | 否 | Paho MQTT C | Beta |
 | `fdbus://` | 同机 | 否 | fdbus | QNX 稳定，整体 Beta |
 
@@ -323,12 +324,18 @@ sub.listen([](const std::string& data) { VLOG_I("recv: ", data); });
 
 pico 路径不支持 Zenoh SHM、JSON5 配置文件和 unstable locality 过滤。TLS 仅在 zenoh-pico 以 `Z_FEATURE_LINK_TLS=1` 构建时生效。pico 的 `#tcp`/`#tls` 需显式配置连接端点或 `zenoh.listen`；监听端口必须非零，不自动分配或占用默认端口。zenoh-c 的 SHM/locality 同样取决于对应编译特性。
 
-### 🚗 4.6.6 someip:// — SOME/IP 车载以太网（Beta）
+### 🚗 4.6.6 someip:// / osomeip:// / vsomeip:// — SOME/IP 车载以太网（Beta）
 
-AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。端点以数字 ID 体系标识（Service ID / Instance ID / Method、Event ID），而非字符串 Topic：
+AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供两套 SOME/IP 传输后端：
+
+- `someip://` / `osomeip://`（OpenSOMEIP）：默认后端，由 `vlink::someip`（`SomeipTransport`）提供；内置 UDP/TCP、SOME/IP-SD 与 E2E，无需外部守护进程。
+- `vsomeip://`（vsomeip）：兼容既有 vsomeip3 部署，由 `vlink::vsomeip`（`VSomeipTransport`）提供。
+- 可通过环境变量 `VLINK_SOMEIP_BIND=someip|osomeip|vsomeip` 在运行时重绑 `someip://` / `osomeip://` / `vsomeip://`。
+
+端点以数字 ID 体系标识（Service ID / Instance ID / Method、Event ID），而非字符串 Topic：
 
 ```
-# 方法：someip://<service>/<instance>?method=<id>
+# 方法：someip://<service>/<instance>?method=<id>   （或 osomeip:// / vsomeip://）
 # 事件：someip://<service>/<instance>?groups=<g1|g2>&event=<id>
 # 字段：someip://<service>/<instance>?groups=<g1|g2>&event=<id>&field=1
 ```
@@ -352,7 +359,7 @@ vlink::Subscriber<float> sub("someip://0x1234/0x5678?groups=0x1&event=0x10");
 sub.listen([](const float& v) { VLOG_I("recv: ", v); });
 ```
 
-边界条件：依赖 vsomeip JSON 配置文件，路径由环境变量 `VSOMEIP_CONFIGURATION` 指定；事件与字段节点须同时设 `groups` 与 `event`，字段还需 `field=1`；vsomeip 可能要求网络权限（root 或 `CAP_NET_RAW`）。建议进程启动时调用 `SomeipTransport::load_global_config_file()` 预加载配置。
+边界条件：事件与字段节点须同时设 `groups` 与 `event`，字段还需 `field=1`。`someip://` / `osomeip://` 可通过 `SomeipTransport::load_global_config_file()` 或 `VLINK_SOMEIP_CFG` 加载 JSON 配置（示例见 `src/transports/someip/etc/someip_config.json`，完整字段与 `services[]` / `vsomeip.json` 兼容说明见 [集成与配置 §13.25.3](13-integration.md#13253-someip--osomeip--vsomeip)）；`vsomeip://` 通过 `VSomeipTransport::load_global_config_file()` 或 `VLINK_VSOMEIP_CFG` / `VSOMEIP_CONFIGURATION` 加载配置（示例见 `src/transports/vsomeip/etc/vsomeip_config.json`）。启用标准 SOME/IP-SD（`someip.sd.enabled=true`）后，`someip://` 与 `vsomeip://` 可跨节点实现 RPC、Event 与 Field 全向互通。
 
 ### 📦 4.6.7 mqtt:// / fdbus://（Beta）
 
@@ -418,7 +425,8 @@ shm_sub.listen([&dds_pub](const vlink::Bytes& frame) {
 | `dds://` | 可选 `DdsTransport::register_qos()` / `load_global_qos_file()` | 节点析构自动 |
 | `ddsc://` | 可选 `DdscTransport::register_qos()` | 节点析构自动 |
 | `zenoh://` | 可选 `ZenohTransport::register_qos()` | 节点析构自动 |
-| `someip://` | 推荐 `SomeipTransport::load_global_config_file()` | 节点析构自动 |
+| `someip://` / `osomeip://` | 可选 `SomeipTransport::load_global_config_file()` | 节点析构自动 |
+| `vsomeip://` | 推荐 `VSomeipTransport::load_global_config_file()` | 节点析构自动 |
 | `mqtt://` | 无需（依赖外部 Broker） | 节点析构自动 |
 | `fdbus://` | 无需（依赖系统级名称服务） | 节点析构自动 |
 

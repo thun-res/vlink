@@ -140,15 +140,16 @@ URL 语法：`<scheme>://[<host>[:<port>]]/<path>[?<query>][#<frag>]`。`scheme`
 | `ddsc://` | CycloneDDS | 跨机 | 否 | 轻量跨机 | 稳定 |
 | `ddsr://` | RTI Connext | 跨机 | 否 | 工业高可靠 | Beta |
 | `zenoh://` | Zenoh | 跨机 / 云边 | 条件 | IoT 边缘 | Beta |
-| `someip://` | vsomeip | 车载以太网 | 否 | ECU 服务化 | Beta |
+| `someip://` / `osomeip://` | OpenSOMEIP | 车载以太网 | 否 | ECU 服务化（默认） | Beta |
+| `vsomeip://` | vsomeip | 车载以太网 | 否 | ECU 服务化 | Beta |
 | `mqtt://` | Paho MQTT | 跨机 / 云 | 否 | IoT 云端 | Beta |
 | `fdbus://` | FDBus | 同机 | 否 | 同机服务间通信 | QNX 稳定，整体 Beta |
 
-后端选型按部署拓扑与负载推进：同进程高频传递选 `intra://`；同机大负载选 `shm://`；跨机通用选 `dds://` 或轻量 `ddsc://`；车载服务化选 `someip://`；云边协同选 `zenoh://`；云端桥接选 `mqtt://`。
+后端选型按部署拓扑与负载推进：同进程高频传递选 `intra://`；同机大负载选 `shm://`；跨机通用选 `dds://` 或轻量 `ddsc://`；车载服务化默认选 `someip://`（或兼容既有部署选 `vsomeip://`）；云边协同选 `zenoh://`；云端桥接选 `mqtt://`。
 
 ![传输选型决策树](images/transport-decision-tree.png)
 
-高频 query 参数：DDS 系支持 `domain` / `depth` / `qos`；`shm`/`shm2` 支持 `domain` / `depth`；`zenoh` 另有 `shm=<bool>`；`mqtt` 用 `qos=<0|1|2>`。`someip` 的 `service` / `instance` 写在主机/路径段（`someip://<service>/<instance>`，数值支持十进制/`0x` 十六进制/八进制），RPC 用 `?method=`、事件用 `?groups=&event=`、字段加 `?field=1`。完整参数与各后端能力见 [传输后端与 URL](04-transport.md)。
+高频 query 参数：DDS 系支持 `domain` / `depth` / `qos`；`shm`/`shm2` 支持 `domain` / `depth`；`zenoh` 另有 `shm=<bool>`；`mqtt` 用 `qos=<0|1|2>`。`someip`（`osomeip` / `vsomeip` 同构）的 `service` / `instance` 写在主机/路径段（`someip://<service>/<instance>`，数值支持 16 位十进制或 `0x` 十六进制），RPC 用 `?method=`、事件用 `?groups=&event=`、字段加 `?field=1`。完整参数与各后端能力见 [传输后端与 URL](04-transport.md)。
 
 ---
 

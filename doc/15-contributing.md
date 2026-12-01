@@ -58,7 +58,7 @@ test/
 ├── dds_test.cc        # dds://（FastDDS）
 ├── ddsc_test.cc / ddsr_test.cc                  # ddsc:// / ddsr://
 ├── zenoh_test.cc      # zenoh://
-├── someip_test.cc / mqtt_test.cc / fdbus_test.cc
+├── someip_test.cc / vsomeip_test.cc / mqtt_test.cc / fdbus_test.cc
 ├── serializer_test.cc # 序列化（suite 前缀 ser-）
 ├── base/              # 基础库：logger/bytes/timer/message_loop 等
 ├── extension/         # bag/discovery/qos/security 等扩展
@@ -212,10 +212,10 @@ macOS 将上例的 `LD_LIBRARY_PATH` 换为 `DYLD_LIBRARY_PATH`。Windows 使用
 ```bash
 ./build/output/bin/vlink-test --test-suite="dds-*"    # 指定后端
 ./build/output/bin/vlink-test --test-case="*round*"   # 按用例名
-./build/output/bin/vlink-test -tse="someip-*"         # 排除某 suite
+./build/output/bin/vlink-test -tse="vsomeip-*"        # 排除某 suite
 ```
 
-> SOME/IP 测试依赖外部守护进程；在其缺失的环境中以 `-tse="someip-*"` 排除，避免用例挂起。
+> `someip-*`（OpenSOMEIP 默认后端）无需外部守护进程即可运行；`vsomeip-*` 若缺少 vsomeip 运行环境，可以 `-tse="vsomeip-*"` 排除。
 
 ---
 

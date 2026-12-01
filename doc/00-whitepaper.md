@@ -10,7 +10,7 @@
 
 随着自动驾驶与具身智能产业的快速发展，车载与机器人系统对进程间通信（IPC）中间件的性能、可靠性与可移植性提出了前所未有的高要求。现有主流方案——包括 ROS2、eProsima Fast-DDS、SOME/IP 等——在传输后端绑定、API 复杂度、序列化开销、调试工具链完整性等方面均存在明显短板。国内自动驾驶与智能机器人产业的崛起，也对中间件的国产化、自主可控提出了迫切诉求。
 
-本文以开源项目 VLink 为研究对象，深入分析其产生背景、核心设计理念、体系结构与关键技术。VLink 以"一套极简的 API，多种传输，业务代码低成本切换"为核心目标，提供事件（Event）、方法（Method）、字段（Field）三种通信模型共六种通信原语（Publisher、Subscriber、Server、Client、Getter、Setter），支持 intra、shm、shm2、dds、ddsc、ddsr、zenoh、someip、mqtt、fdbus 共 10 种传输后端，并内置零拷贝、安全加密、多格式序列化、消息录制、实时发现监控、CLI 工具链等完整的工程能力。本文从行业背景、痛点剖析、架构设计、技术优势、横向对比、性能分析、开发效率与调试工具等维度展开系统论述，力图为自动驾驶与具身智能领域的中间件选型与设计提供参考。
+本文以开源项目 VLink 为研究对象，深入分析其产生背景、核心设计理念、体系结构与关键技术。VLink 以"一套极简的 API，多种传输，业务代码低成本切换"为核心目标，提供事件（Event）、方法（Method）、字段（Field）通信模型与对应原语（Publisher、Subscriber、Server、Client、Getter、Setter），支持 intra、shm、shm2、dds、ddsc、ddsr、zenoh、someip、vsomeip、mqtt、fdbus 等多种传输后端，并内置零拷贝、安全加密、多格式序列化、消息录制、实时发现监控、CLI 工具链等完整的工程能力。本文从行业背景、痛点剖析、架构设计、技术优势、横向对比、性能分析、开发效率与调试工具等维度展开系统论述，力图为自动驾驶与具身智能领域的中间件选型与设计提供参考。
 
 **关键词：** 中间件；进程间通信；自动驾驶；具身智能；DDS；ROS2；零拷贝；国产化；VLink
 
@@ -445,7 +445,8 @@ VLink 通过 URL 前缀选择传输后端，同一套业务代码可以在不同
 | `shm2://`   | Iceoryx2          | 同机跨进程     | 条件支持（transport loan） | 极高 | 次代共享内存方案 |
 | `ddsr://`   | RTI Connext DDS   | 跨机器         | 否     | 高     | 高可靠性工业级场景            |
 | `zenoh://`  | Zenoh 协议        | 跨机/云边      | 条件   | 高     | IoT 边缘节点通信              |
-| `someip://` | vsomeip SOME/IP   | 车载以太网     | 否     | 高     | 车载 ECU 服务化通信           |
+| `someip://` / `osomeip://` | OpenSOMEIP SOME/IP | 车载以太网 | 否 | 高 | 车载 ECU 服务化通信（默认） |
+| `vsomeip://` | vsomeip SOME/IP | 车载以太网 | 否 | 高 | 车载 ECU 服务化通信（兼容） |
 | `fdbus://`  | FDBus IPC         | 同机           | 否     | 高     | QNX、Android 和 Linux 同机 IPC |
 | `mqtt://`   | MQTT (Paho C)     | 跨网络/云端    | 否     | 中     | IoT 传感器桥接、云端消息      |
 
@@ -455,7 +456,7 @@ VLink 通过 URL 前缀选择传输后端，同一套业务代码可以在不同
 
 ### 7.4 序列化体系
 
-序列化是通信中间件性能的关键瓶颈之一。VLink 通过编译期静态分派实现了对 15 种序列化类型的统一支持，而无需运行时类型判断的开销：
+序列化是通信中间件性能的关键瓶颈之一。VLink 通过编译期静态分派实现了对多种序列化类型的统一支持，而无需运行时类型判断的开销：
 
 | 类型常量             | 对应 C++ 类型                                   | 适用场景                            |
 | -------------------- | ----------------------------------------------- | ----------------------------------- |
@@ -836,11 +837,11 @@ ROS2 要求使用 `rclcpp::Node` 基类，节点必须在 ROS 执行器（Execut
 
 **序列化支持**
 
-ROS2 使用 `.msg` 格式定义消息类型，序列化为 CDR，与 Protobuf/FlatBuffers 的集成需要手动封装。VLink 原生支持 15 种序列化格式，无需格式转换。
+ROS2 使用 `.msg` 格式定义消息类型，序列化为 CDR，与 Protobuf/FlatBuffers 的集成需要手动封装。VLink 原生支持多种序列化格式，无需格式转换。
 
 **传输灵活性**
 
-ROS2 通过 rmw 层支持多种 DDS 实现，但切换需要重新编译并更新环境变量，且传输协议种类有限（主要为 DDS）。VLink 通过 URL 前缀支持 10 种传输后端，切换无需重新编译。
+ROS2 通过 rmw 层支持多种 DDS 实现，但切换需要重新编译并更新环境变量，且传输协议种类有限（主要为 DDS）。VLink 通过 URL 前缀支持多种传输后端，切换无需重新编译。
 
 **依赖规模**
 
@@ -866,7 +867,7 @@ ROS2 生态中有 foxglove_bridge 等项目可将 ROS2 数据桥接到 Foxglove 
 
 ### 10.3 VLink 与 SOME/IP 的对比
 
-SOME/IP 是车载以太网的核心通信协议，VLink 在 someip:// 传输后端下兼容 SOME/IP 协议，可与现有车载 ECU 进行互通。
+SOME/IP 是车载以太网的核心通信协议，VLink 通过 `someip://`（默认 OpenSOMEIP）与 `vsomeip://`（兼容 vsomeip3）双后端兼容 SOME/IP 协议，可与现有车载 ECU 进行互通。
 
 对比维度：
 - **吞吐量**：SOME/IP 设计之初面向控制信号（小数据量高频次），对于大数据量（相机原始帧）性能不佳；VLink 可以在需要大数据量时自动选择 shm:// 或 dds://。
@@ -888,10 +889,10 @@ Zenoh 是新兴的云边一体通信协议，VLink 在 zenoh:// 后端下兼容 
 
 | 评估维度           | VLink                  | ROS2                     | Fast-DDS          | SOME/IP             | Zenoh                |
 | ------------------ | ---------------------- | ------------------------ | ----------------- | ------------------- | -------------------- |
-| 多传输后端支持     | 支持（10 种 scheme）   | 部分（以 DDS 为主）      | 不支持（仅 DDS）  | 不支持（仅 SOME/IP）| 部分                 |
+| 多传输后端支持     | 支持（多 scheme）      | 部分（以 DDS 为主）      | 不支持（仅 DDS）  | 不支持（仅 SOME/IP）| 部分                 |
 | 极简 API           | 支持                   | 部分（需继承 Node）      | 不支持（API 复杂）| 不支持（协议复杂）  | 支持                 |
 | 零拷贝支持         | 条件支持（SHM loan / Intra 共享指针直达路径） | 部分（intra-process） | 部分 | 不支持 | 部分（实验性） |
-| 多序列化格式支持   | 支持（15 种）          | 部分（CDR 为主）         | 部分（CDR）       | 不支持              | 不支持（raw bytes）  |
+| 多序列化格式支持   | 支持（多格式）         | 部分（CDR 为主）         | 部分（CDR）       | 不支持              | 不支持（raw bytes）  |
 | 实时性保障         | 支持                   | 部分                     | 支持              | 支持                | 支持                 |
 | 调试工具链         | 支持                   | 支持（生态丰富）         | 部分              | 部分                | 部分                 |
 | Web 可视化集成     | 支持（Foxglove+Rerun） | 部分（foxglove_bridge）  | 不支持            | 不支持              | 不支持               |
@@ -947,7 +948,7 @@ VLink 的延迟特性取决于所选传输后端：
 | `intra://` | 线程调度、队列实现、消息对象生命周期 | 同进程控制回路与单元测试 |
 | `shm://` | RouDi 配置、共享内存池大小、消息大小、消费者处理速度 | 同机跨进程大数据传输 |
 | `dds://` / `ddsc://` | QoS、网络拓扑、MTU、序列化、系统负载 | 跨机器分布式通信 |
-| `someip://` | vsomeip 配置、服务发现、以太网带宽、ECU 调度 | 车载服务化通信 |
+| `someip://` / `vsomeip://` | OpenSOMEIP / vsomeip 配置、服务发现、以太网带宽、ECU 调度 | 车载服务化通信 |
 | `zenoh://` | peer/client/router 模式、路由器部署、网络质量、是否启用 SHM | 云边协同与边缘节点通信 |
 
 **吞吐量特性：**
@@ -955,7 +956,7 @@ VLink 的延迟特性取决于所选传输后端：
 对于大数据量传输（如 4K 相机帧，约 12 MB/帧，30 fps = 360 MB/s）：
 - `intra://` 的共享 `IntraDataType` 专用路径与直接写 `shm://` transport loan 的路径可减少大块额外复制；实际吞吐受消息构造、调度与硬件影响，须实测
 - `dds://`：受目标网络有效吞吐、QoS、序列化和 CPU 开销共同限制
-- `someip://`：受限于车载以太网带宽（通常 100 Mbps - 1 Gbps）
+- `someip://` / `vsomeip://`：受限于车载以太网带宽（通常 100 Mbps - 1 Gbps）
 
 ### 11.4 跨传输后端性能对比
 
@@ -1128,7 +1129,7 @@ lib.vlink_publish(pub, data, 4)
 | Publisher / Subscriber     | ✅    | ✅          | ✅     |
 | Client / Server（RPC）     | ✅    | ✅          | ✅     |
 | Setter / Getter            | ✅    | ✅          | ✅     |
-| 全部 10 种传输后端          | ✅    | ✅          | ✅     |
+| 全部传输后端                | ✅    | ✅          | ✅     |
 | MessageLoop / Timer        | ✅    | ✅          | —     |
 | BagWriter / BagReader      | ✅    | ✅          | —     |
 | DiscoveryViewer            | ✅    | ✅          | —     |
@@ -1519,7 +1520,7 @@ vlink-bench run \
 | 同网段多机器分布式通信            | `dds://` / `ddsc://`   | 标准 RTPS 协议，互联互通性强                      | **稳定** |
 | 同机多进程，无 RouDi 依赖         | `shm2://`              | Iceoryx2 无需中心守护进程，部署更简单              | Beta     |
 | 跨 NAT / 云边协同                 | `zenoh://`             | 可经可达的 Zenoh router / 显式 endpoint 连接；VLink 不自动穿透 NAT | Beta     |
-| 面向 AUTOSAR 的车载以太网集成     | `someip://`            | 基于 vsomeip 的传输适配与 SOME/IP payload 子集     | Beta     |
+| 面向 AUTOSAR 的车载以太网集成     | `someip://` / `vsomeip://` | 基于 OpenSOMEIP（默认）与 vsomeip 的传输适配与 SOME/IP payload 子集 | Beta |
 
 综合延迟、吞吐、资源消耗、API 复杂度、工具链完整性等维度，对 VLink 与主流竞品的综合能力矩阵如下：
 
@@ -1660,7 +1661,7 @@ VLink 的长期价值需要依托健康的开源生态来实现。生态建设�
 
 **第三，将零拷贝、安全加密、多序列化等高级特性封装到统一 API 中**。零拷贝 SHM 传输通过框架 API 封装借贷细节，安全加密可通过模板参数 `SecurityType::kWithSecurity` 开启，多格式序列化（SOME/IP/Protobuf/FlatBuffers/CDR/POD/自定义）通过统一的序列化 traits 自动推导。这些特性在现有方案中往往需要额外配置，VLink 将其收敛为编译期选项或 URL 参数，降低了工程实现难度。
 
-**第四，构建了完整的工程工具链**。10 个 CLI 工具（vlink-info、vlink-check、vlink-list、vlink-monitor、vlink-bag、vlink-trigger、vlink-parse、vlink-eproto、vlink-efbs、vlink-bench）覆盖了从环境诊断、拓扑发现、实时监控、数据管理到性能基准测试的全链路调试需求；BagWriter、DiscoveryViewer、CpuProfiler、Logger 等基础组件内建于框架，使系统可观测性成为默认能力。这使 VLink 从单纯的通信库升级为具备完整运维支撑的通信基础设施平台。
+**第四，构建了完整的工程工具链**。配套 CLI 工具链（vlink-info、vlink-check、vlink-list、vlink-monitor、vlink-bag、vlink-trigger、vlink-parse、vlink-eproto、vlink-efbs、vlink-bench）覆盖了从环境诊断、拓扑发现、实时监控、数据管理到性能基准测试的全链路调试需求；BagWriter、DiscoveryViewer、CpuProfiler、Logger 等基础组件内建于框架，使系统可观测性成为默认能力。这使 VLink 从单纯的通信库升级为具备完整运维支撑的通信基础设施平台。
 
 **第五，提供了自动驾驶领域专项设计的多层次可视化工具链**。桌面端，vlink-viewer 的多通道相机显示、FFmpeg 视频解码、OpenSceneGraph 三维点云渲染、相机-点云 2D/3D 联动投影，vlink-player 的三窗口时间轴联动与 URL 重映射，vlink-analyzer 的 JSON 驱动时序分析——这三个工具组成的可视化套件在功能深度与自动驾驶场景适配性上，提供了较为完整的国产中间件可视化能力。此外，WebViz 工具集（`vlink-foxglove` 和 `vlink-rerun` 两个独立 C++ 桥接可执行文件）通过标准 WebSocket / gRPC 协议将 VLink 实时数据桥接到 Foxglove Studio 与 Rerun Viewer 前端，结合 `vlink-bag2mcap` 与 `vlink-bag2rrd` 离线转换工具，构成了"桌面 Qt GUI + Foxglove 浏览器前端 + Rerun 客户端 + 离线文件"的组合式可视化覆盖。
 
