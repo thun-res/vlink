@@ -2,7 +2,7 @@
 
 ![](doc/images/vlink.svg)
 
-![](https://img.shields.io/badge/version-v2.4.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
+![](https://img.shields.io/badge/version-v2.5.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
 
 [![CI Lint](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-lint.yml?branch=master&label=CI%20Lint)](https://github.com/thun-res/vlink/actions/workflows/ci-lint.yml) [![CI Test](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-test.yml?branch=master&label=CI%20Test)](https://github.com/thun-res/vlink/actions/workflows/ci-test.yml) [![coverage](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/coverage/badge.json)](https://thun-res.github.io/vlink/coverage/) [![benchmark](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/bench/badge.json)](https://thun-res.github.io/vlink/bench/)
 
@@ -10,7 +10,7 @@
 
 VLink 是面向自动驾驶与具身智能的高性能通信中间件，定位为 ROS 2 的全场景替代方案。它以一套类型安全的统一 API 覆盖进程内、共享内存、车载以太网与跨机网络的全部通信需求；通信后端由 URL 选择，切换时按目标后端调整 URL 及必要参数，而通信原语和主要业务逻辑保持不变。
 
-当前源码支持 10 种传输后端、15 种序列化格式、3 种通信模型与 6 个核心原语，并提供安全加密、录制回放、服务发现、10 个 CLI 工具及 Foxglove / Rerun 可视化桥接。
+当前源码覆盖多种传输后端、主流序列化格式、Event / Method / Field 通信模型与配套原语，并提供安全加密、录制回放、服务发现、CLI 工具链及 Foxglove / Rerun 可视化桥接。
 
 ![VLink 架构](doc/images/readme-architecture.png)
 
@@ -92,7 +92,8 @@ getter.listen([](const Status& s) { use(s); });
 | `shm2://` | Iceoryx2 | 同机跨进程 | 是 | Beta |
 | `ddsr://` | RTI Connext | 跨机网络 | 否 | Beta |
 | `zenoh://` | Zenoh | 跨机 / 云边 | 条件 | Beta |
-| `someip://` | vsomeip | 车载以太网 | 否 | Beta |
+| `someip://` / `osomeip://` | OpenSOMEIP | 车载以太网（默认 SOME/IP） | 否 | Beta |
+| `vsomeip://` | vsomeip | 车载以太网 | 否 | Beta |
 | `mqtt://` | Paho MQTT | 云端 | 否 | Beta |
 | `fdbus://` | FDBus | 同机 | 否 | QNX 稳定，整体 Beta |
 
@@ -173,7 +174,7 @@ VLink 由三个协同的仓库构成：
 
 | 文档 | 内容 |
 | --- | --- |
-| [4. 传输后端与 URL](doc/04-transport.md) | 10 种后端与 URL 规范 |
+| [4. 传输后端与 URL](doc/04-transport.md) | 传输后端与 URL 规范 |
 | [5. QoS 配置](doc/05-qos.md) | 服务质量策略与 profile |
 | [6. 零拷贝](doc/06-zerocopy.md) | 借贷接口与感知数据容器 |
 | [7. 安全加密](doc/07-security.md) | 消息级加密与密钥管理 |

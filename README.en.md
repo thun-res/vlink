@@ -2,7 +2,7 @@
 
 ![](doc/images/vlink.svg)
 
-![](https://img.shields.io/badge/version-v2.4.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
+![](https://img.shields.io/badge/version-v2.5.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
 
 [![CI Lint](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-lint.yml?branch=master&label=CI%20Lint)](https://github.com/thun-res/vlink/actions/workflows/ci-lint.yml) [![CI Test](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-test.yml?branch=master&label=CI%20Test)](https://github.com/thun-res/vlink/actions/workflows/ci-test.yml) [![coverage](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/coverage/badge.json)](https://thun-res.github.io/vlink/coverage/) [![benchmark](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/bench/badge.json)](https://thun-res.github.io/vlink/bench/)
 
@@ -10,7 +10,7 @@ English | [中文](README.md) · [Website](https://vlink.work) · [Documentation
 
 VLink is high-performance communication middleware for autonomous driving and embodied intelligence, positioned as a full-scenario alternative to ROS 2. A single type-safe API covers intra-process, shared-memory, automotive-Ethernet, and cross-machine communication. The URL selects the backend; switching may require backend-specific addressing and parameters, while the communication primitives and main application logic remain unchanged.
 
-The current source supports 10 transport backends, 15 serialization formats, 3 communication models with 6 core primitives, plus security, recording/playback, service discovery, 10 CLI tools, and Foxglove / Rerun visualization bridges.
+The current source covers multiple transport backends, mainstream serialization formats, and Event / Method / Field communication models, plus security, recording/playback, service discovery, a CLI toolchain, and Foxglove / Rerun visualization bridges.
 
 ![VLink architecture](doc/images/readme-architecture.png)
 
@@ -92,7 +92,8 @@ getter.listen([](const Status& s) { use(s); });
 | `shm2://` | Iceoryx2 | same-host | yes | beta |
 | `ddsr://` | RTI Connext | cross-machine | no | beta |
 | `zenoh://` | Zenoh | cross-machine / edge | conditional | beta |
-| `someip://` | vsomeip | automotive Ethernet | no | beta |
+| `someip://` / `osomeip://` | OpenSOMEIP | automotive Ethernet (default SOME/IP) | no | beta |
+| `vsomeip://` | vsomeip | automotive Ethernet | no | beta |
 | `mqtt://` | Paho MQTT | cloud | no | beta |
 | `fdbus://` | FDBus | same-host | no | stable on QNX, beta overall |
 
@@ -173,7 +174,7 @@ The following is a 16-part learning path, best read in order.
 
 | Document | Content |
 | --- | --- |
-| [4. Transport and URL](doc/04-transport.md) | 10 backends and URL specification |
+| [4. Transport and URL](doc/04-transport.md) | Transport backends and URL specification |
 | [5. QoS](doc/05-qos.md) | quality-of-service policies and profiles |
 | [6. Zero-Copy](doc/06-zerocopy.md) | loan interface and perception data containers |
 | [7. Security](doc/07-security.md) | message-level encryption and key management |

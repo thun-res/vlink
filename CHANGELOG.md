@@ -1,5 +1,16 @@
 # 🗒️ 更新日志
 
+## v2.5.0 (2026/12/15)
+
+### 新增功能
+
+- **SOME/IP 双后端**：`someip://`（别名 `osomeip://`）默认切换为基于 OpenSOMEIP 的无守护进程后端，支持 UDP/TCP、SD 服务发现、E2E 保护与 `VLINK_SOMEIP_CFG`；原 vsomeip 后端独立为 `vsomeip://`（`VSomeipTransport`、`VLINK_VSOMEIP_CFG`），可通过 `VLINK_SOMEIP_BIND=vsomeip` 重绑定。`TransportType` 新增 `kVSomeip` 区分并同步 Python 枚举，C++ 应用与后端插件须重新编译。
+
+### 改进
+
+- **SOME/IP URL**：数值 ID 仅按 16 位十进制或 `0x` 十六进制解析，不再将前导零按八进制处理。
+- **CLI 与打包**：`vlink-bench`、`vlink-check`、Shell 补全与构建脚本同步支持 `someip://` 与 `vsomeip://`。
+
 ## v2.4.0 (2026/11/30)
 
 ### 改进

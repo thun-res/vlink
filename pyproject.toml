@@ -64,7 +64,7 @@ vlink-bag2mcap = "_vlink_cli:main_bag2mcap"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
-cmake.version = ">=3.18"
+cmake.version = ">=3.20"
 cmake.build-type = "Release"
 install.components = ["runtime"]
 wheel.packages = []
@@ -134,7 +134,7 @@ ENABLE_IOX_ROUDI = "OFF"
 SKIP_SHM2 = "ON"
 SKIP_ZENOH = "ON"
 SKIP_DDSR = "ON"
-SKIP_SOMEIP = "ON"
+SKIP_VSOMEIP = "ON"
 SKIP_MQTT = "ON"
 SKIP_FDBUS = "ON"
 ENABLE_CLI_INFO = "ON"

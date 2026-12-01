@@ -1,5 +1,5 @@
 Name:           vlink
-Version:        2.4.0
+Version:        2.5.0
 Release:        1%{?dist}
 Summary:        C++ communication middleware and command-line tools
 License:        Apache-2.0 AND MIT
@@ -41,7 +41,7 @@ Development files for building C and C++ applications against VLink.
     -DENABLE_EXAMPLES=OFF -DENABLE_PROXY=OFF \
     -DENABLE_CLI_EPROTO=OFF -DENABLE_CLI_EFBS=OFF -DENABLE_CLI_PARSE=OFF \
     -DSKIP_SHM=ON -DSKIP_SHM2=ON -DSKIP_DDS=ON -DSKIP_DDSC=ON \
-    -DSKIP_ZENOH=ON -DSKIP_SOMEIP=ON -DSKIP_FDBUS=ON
+    -DSKIP_ZENOH=ON -DSKIP_SOMEIP=ON -DSKIP_VSOMEIP=ON -DSKIP_FDBUS=ON
 %cmake_build
 
 %install
@@ -71,5 +71,8 @@ test -f %{_vpath_builddir}/output/lib/libvlink-mqtt.so
 %{_libdir}/libvlink*.so
 
 %changelog
+* Tue Dec 01 2026 Thun Lu <thun.lu@zohomail.cn> - 2.5.0-1
+- New upstream release
+
 * Mon Nov 30 2026 Thun Lu <thun.lu@zohomail.cn> - 2.4.0-1
 - Initial packaging

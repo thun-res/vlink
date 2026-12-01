@@ -7,7 +7,7 @@ Standards-Version: 4.7.4
 Homepage: https://github.com/thun-res/vlink
 Rules-Requires-Root: no
 
-Package: libvlink2.4
+Package: libvlink2.5
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: C++ communication middleware runtime
@@ -16,7 +16,7 @@ Description: C++ communication middleware runtime
 Package: libvlink-dev
 Section: libdevel
 Architecture: any
-Depends: libvlink2.4 (= ${binary:Version}), ${misc:Depends}
+Depends: libvlink2.5 (= ${binary:Version}), ${misc:Depends}
 Breaks: vlink (<= ${source:Upstream-Version}), vlink-dev
 Replaces: vlink (<= ${source:Upstream-Version}), vlink-dev
 Description: development files for the VLink communication middleware
@@ -25,7 +25,7 @@ Description: development files for the VLink communication middleware
 Package: vlink
 Section: utils
 Architecture: any
-Depends: libvlink2.4 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Depends: libvlink2.5 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
 Breaks: vlink-runtime
 Replaces: vlink-runtime
 Description: command-line tools for the VLink communication middleware
