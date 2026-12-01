@@ -730,6 +730,9 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
     message_limit = settings.tcp.max_receive_buffer;
   } else if (settings.e2e_enabled) {
     message_limit = settings.udp.max_message_size;
+  } else if (settings.udp.enable_tp) {
+    message_limit =
+        header_size + std::min<size_t>(settings.udp.tp_config.max_message_size, std::numeric_limits<uint16_t>::max());
   }
 
   settings.max_payload_size = message_limit > header_size ? message_limit - header_size : 0;

@@ -1120,30 +1120,36 @@ TEST_SUITE("someip-field") {
 }
 
 TEST_SUITE("someip-pubsub") {
-  TEST_CASE("large 1kb payload is received intact") {
-    MESSAGE("[someip-pubsub] large 1kb payload is received intact");
+  TEST_CASE("default UDP-TP payload limit") {
+    MESSAGE("[someip-pubsub] default UDP-TP payload limit");
 
-    static constexpr size_t kSize1K = 1024;
+    static constexpr size_t kMaxPayload = 65535;
+    auto payload = Bytes::create(kMaxPayload);
+    for (size_t i = 0; i < payload.size(); ++i) {
+      payload[i] = static_cast<uint8_t>(i);
+    }
 
     std::atomic<bool> received{false};
-    size_t captured_size{0};
 
-    Publisher<Bytes> pub(SomeipTransport(0x1010, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-    Subscriber<Bytes> sub("someip://4112/1?groups=1&event=1");
+    const SomeipTransport transport(0x1010, 1, {1}, 1);
+    Publisher<Bytes> pub(transport, InitType::kWithoutInit);
+    Subscriber<Bytes> sub(transport, InitType::kWithoutInit);
+    pub.set_property("someip.transport", "udp");
+    pub.set_property("someip.e2e.enabled", "false");
+    sub.set_property("someip.transport", "udp");
+    sub.set_property("someip.e2e.enabled", "false");
+    REQUIRE(pub.init());
+    REQUIRE(sub.init());
 
-    sub.listen([&](const Bytes& data) {
-      captured_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
+    sub.listen(
+        [&received, &payload](const Bytes& data) { received.store(data == payload, std::memory_order_release); });
 
-    CHECK(pub.wait_for_subscribers(1s));
-    std::this_thread::sleep_for(10ms);
+    REQUIRE(pub.wait_for_subscribers(1s));
 
-    Bytes payload = Bytes::create(kSize1K);
-    CHECK(pub.publish(payload));
+    REQUIRE(pub.publish(payload));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK_EQ(captured_size, kSize1K);
+    CHECK_FALSE(pub.publish(Bytes::create(kMaxPayload + 1)));
   }
 
   TEST_CASE("empty bytes payload is received without crash") {

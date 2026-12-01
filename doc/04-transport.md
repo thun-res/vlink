@@ -332,6 +332,8 @@ AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供
 - `vsomeip://`（vsomeip）：兼容既有 vsomeip3 部署，由 `vlink::vsomeip`（`VSomeipTransport`）提供。
 - 可通过环境变量 `VLINK_SOMEIP_BIND=someip|osomeip|vsomeip` 在运行时重绑 `someip://` / `osomeip://` / `vsomeip://`。
 
+OpenSOMEIP 0.2.2 默认 UDP-TP 的单条业务载荷最多为 65,535 字节；64 KiB（65,536 字节）超出上限。
+
 端点以数字 ID 体系标识（Service ID / Instance ID / Method、Event ID），而非字符串 Topic：
 
 ```
