@@ -620,11 +620,8 @@ TEST_SUITE("ddsr-error") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 #include "./security_test_helpers.h"
-#endif
 
 TEST_SUITE("ddsr-security") {
-#if defined(VLINK_TEST_SUPPORT_SECURITY)
-
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via ddsr") {
     MESSAGE("[ddsr-security] asymmetric rsa-oaep encrypted bytes round trip via ddsr");
 
@@ -703,9 +700,8 @@ TEST_SUITE("ddsr-security") {
       return;
     }
   }
-
-#endif
 }
+#endif
 
 #endif  // VLINK_SUPPORT_DDSR
 

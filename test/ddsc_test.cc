@@ -1402,8 +1402,8 @@ TEST_SUITE("ddsc-field") {
       };
 
       std::atomic<int> delivered{0};
-      SecuritySetter<int> setter(DdscTransport("ddsc/fld/sec_fail_set"), std::move(encrypt_fail_cfg));
-      SecurityGetter<int> getter("ddsc://ddsc/fld/sec_fail_set");
+      SecuritySetter<int> setter(DdscTransport("ddsc/fld/sec_fail_set"), encrypt_fail_cfg);
+      SecurityGetter<int> getter("ddsc://ddsc/fld/sec_fail_set", std::move(encrypt_fail_cfg));
 
       CHECK(getter.listen([&](const int&) { delivered.fetch_add(1, std::memory_order_relaxed); }));
       std::this_thread::sleep_for(30ms);
@@ -2183,11 +2183,8 @@ TEST_SUITE("ddsc-status") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 #include "./security_test_helpers.h"
-#endif
 
 TEST_SUITE("ddsc-security") {
-#if defined(VLINK_TEST_SUPPORT_SECURITY)
-
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via ddsc") {
     MESSAGE("[ddsc-security] asymmetric rsa-oaep encrypted bytes round trip via ddsc");
 
@@ -2325,9 +2322,8 @@ TEST_SUITE("ddsc-security") {
       return;
     }
   }
-
-#endif
 }
+#endif
 
 TEST_SUITE("ddsc-qos") {
   TEST_CASE("named qos profiles exercise every convert_qos branch") {

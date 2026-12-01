@@ -1394,11 +1394,8 @@ TEST_SUITE("vsomeip-zerocopy") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 #include "./security_test_helpers.h"
-#endif
 
 TEST_SUITE("vsomeip-security") {
-#if defined(VLINK_TEST_SUPPORT_SECURITY)
-
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via vsomeip") {
     MESSAGE("[vsomeip-security] asymmetric rsa-oaep encrypted bytes round trip via vsomeip");
 
@@ -1489,9 +1486,8 @@ TEST_SUITE("vsomeip-security") {
       return;
     }
   }
-
-#endif
 }
+#endif
 
 #endif  // VLINK_SUPPORT_VSOMEIP
 

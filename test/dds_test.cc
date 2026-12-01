@@ -1701,8 +1701,8 @@ TEST_SUITE("dds-field") {
       };
 
       std::atomic<int> delivered{0};
-      SecuritySetter<int> setter(DdsTransport("dds/fld/sec_fail_set"), std::move(encrypt_fail_cfg));
-      SecurityGetter<int> getter("dds://dds/fld/sec_fail_set");
+      SecuritySetter<int> setter(DdsTransport("dds/fld/sec_fail_set"), encrypt_fail_cfg);
+      SecurityGetter<int> getter("dds://dds/fld/sec_fail_set", std::move(encrypt_fail_cfg));
 
       CHECK(getter.listen([&](const int&) { delivered.fetch_add(1, std::memory_order_relaxed); }));
       std::this_thread::sleep_for(30ms);
@@ -2057,6 +2057,7 @@ TEST_SUITE("dds-qos") {
     CHECK(sub2.get_abstract_node()->get_native_handle().has_value());
   }
 
+#if defined(VLINK_TEST_SUPPORT_SECURITY)
   TEST_CASE("participant ssl options force tcp transport during initialization") {
     MESSAGE("[dds-qos] participant ssl options force tcp transport during initialization");
 
@@ -2095,6 +2096,7 @@ TEST_SUITE("dds-qos") {
     CHECK(verify_pub.has_inited());
     CHECK_EQ(verify_pub.get_property("ssl.ca"), ca_path.string());
   }
+#endif
 }
 
 TEST_SUITE("dds-method") {
@@ -2284,11 +2286,8 @@ TEST_SUITE("dds-field") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 #include "./security_test_helpers.h"
-#endif
 
 TEST_SUITE("dds-security") {
-#if defined(VLINK_TEST_SUPPORT_SECURITY)
-
   TEST_CASE("symmetric key security encrypts and decrypts payload") {
     MESSAGE("[dds-security] symmetric key security encrypts and decrypts payload");
 
@@ -2457,9 +2456,8 @@ TEST_SUITE("dds-security") {
       return;
     }
   }
-
-#endif
 }
+#endif
 
 TEST_SUITE("dds-init") {
   TEST_CASE("multi-domain publishers on different domains are isolated") {
