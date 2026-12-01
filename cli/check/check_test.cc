@@ -365,6 +365,9 @@ int check_test() {
 #ifdef VLINK_SUPPORT_SOMEIP
   account(run_transport_event_test("EVENT  someip://", "someip://0x5566/0x5486?groups=0x8&event=0x9", 2000, true, true,
                                    nullptr));
+  account(run_transport_method_test("METHOD someip://", "someip://0x5566/0x5486?method=1", 2000, true, true, nullptr));
+  account(run_transport_field_test("FIELD  someip://", "someip://0x5566/0x5486?groups=0x8&event=0xa&field=1", 2000,
+                                   true, true, nullptr));
 #endif
 
 #ifdef VLINK_SUPPORT_VSOMEIP
