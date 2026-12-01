@@ -61,7 +61,7 @@ static constexpr uint8_t kControlDisconnect = 4;
 static constexpr std::array<uint8_t, 4> kControlMagic{{'V', 'L', 'N', 'K'}};
 static constexpr size_t kControlHeaderSize = kControlMagic.size() + 1;
 static constexpr uint16_t kDefaultBasePort = 30491;
-static constexpr uint16_t kDefaultPortSpan = 30000;
+static constexpr uint16_t kDefaultPortSpan = 18000;
 static constexpr size_t kMaxUdpPayload = 65507;
 
 struct SomeipCallbackScope final {
@@ -514,7 +514,6 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
   Transport::PropertiesMap resolved{
       {"someip.transport", settings.use_tcp ? "tcp" : "udp"},
       {"someip.local_ip", settings.local_ip},
-      {"someip.local_port", std::to_string(settings.local_port)},
       {"someip.interface_version", std::to_string(settings.interface_version)},
       {"someip.sd.enabled", settings.sd_enabled ? "true" : "false"},
       {"someip.sd.multicast_ip",
@@ -523,6 +522,10 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       {"someip.sd.ttl", std::to_string(settings.sd.ttl.count() / 1000)},
       {"someip.e2e.enabled", settings.e2e_enabled ? "true" : "false"},
   };
+
+  if (settings.local_port_explicit) {
+    resolved["someip.local_port"] = std::to_string(settings.local_port);
+  }
 
   if (server) {
     resolved["someip.sd.cyclic_offer_delay"] = std::to_string(settings.sd.cyclic_offer.count());
@@ -602,6 +605,7 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
   const auto offset = (static_cast<uint32_t>(service) * 31U + instance) % span;
   auto service_port = static_cast<uint16_t>(kDefaultBasePort + offset);
   bool magic_cookies = false;
+  bool local_port_explicit = false;
 
   {
     std::lock_guard lock(config_mtx_);
@@ -613,20 +617,26 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
 
       if (configured_port != 0) {
         service_port = configured_port;
+        local_port_explicit = true;
       }
 
       magic_cookies = service_iter->second.magic_cookies;
     }
   }
 
-  settings.local_port = static_cast<uint16_t>(
-      number("someip.local_port", server ? service_port : 0, std::numeric_limits<uint16_t>::max()));
+  const auto configured_local_port =
+      static_cast<uint16_t>(number("someip.local_port", 0, std::numeric_limits<uint16_t>::max()));
+
+  if (configured_local_port != 0) {
+    settings.local_port = configured_local_port;
+    local_port_explicit = true;
+  } else {
+    settings.local_port = server ? service_port : 0;
+  }
+
+  settings.local_port_explicit = local_port_explicit;
   settings.remote_port =
       static_cast<uint16_t>(number("someip.remote_port", service_port, std::numeric_limits<uint16_t>::max()));
-
-  if (server && settings.local_port == 0) {
-    settings.local_port = service_port;
-  }
 
   if (settings.remote_port == 0) {
     settings.remote_port = service_port;
@@ -748,14 +758,23 @@ SomeipServer::SomeipServer(const SomeipID& id) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);
   settings_ = SomeipFactory::get().make_settings(service_id_, instance_id_, true, std::get<3>(id));
+  static_cast<void>(create_transport(settings_.local_port));
+}
 
+bool SomeipServer::create_transport(uint16_t port) {
   const auto protocol =
       settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
-  const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port, protocol);
+  const someip::transport::Endpoint local_endpoint(settings_.local_ip, port, protocol);
 
   if VUNLIKELY (!local_endpoint.is_ipv4()) {
     VLOG_E("SomeipServer: OpenSOMEIP transport requires an IPv4 local endpoint.");
-    return;
+    return false;
+  }
+
+  if (transport_) {
+    transport_->set_listener(nullptr);
+    static_cast<void>(transport_->stop());
+    transport_.reset();
   }
 
   if (settings_.use_tcp) {
@@ -765,6 +784,27 @@ SomeipServer::SomeipServer(const SomeipID& id) {
   }
 
   transport_->set_listener(this);
+  return true;
+}
+
+bool SomeipServer::start_transport(uint16_t port) {
+  if VUNLIKELY (!transport_) {
+    return false;
+  }
+
+  if (settings_.use_tcp) {
+    const someip::transport::Endpoint local_endpoint(settings_.local_ip, port,
+                                                     someip::transport::TransportProtocol::TCP);
+    auto* transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
+
+    if VUNLIKELY (transport->initialize(local_endpoint) != someip::Result::SUCCESS ||
+                  transport->enable_server_mode(static_cast<int>(settings_.tcp.max_connections)) !=
+                      someip::Result::SUCCESS) {
+      return false;
+    }
+  }
+
+  return transport_->start() == someip::Result::SUCCESS;
 }
 
 SomeipServer::~SomeipServer() {
@@ -808,23 +848,25 @@ void SomeipServer::start() {
     return;
   }
 
-  if (settings_.use_tcp && transport_) {
-    const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
-                                                     someip::transport::TransportProtocol::TCP);
-    auto* transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
+  bool started = start_transport(settings_.local_port);
 
-    if (transport->initialize(local_endpoint) != someip::Result::SUCCESS ||
-        transport->enable_server_mode(static_cast<int>(settings_.tcp.max_connections)) != someip::Result::SUCCESS) {
-      CLOG_E("SomeipServer: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
-      return;
+  if VUNLIKELY (!started && settings_.sd_enabled && !settings_.local_port_explicit && settings_.local_port != 0) {
+    CLOG_W("SomeipServer: Failed to bind default port [%u] for service [0x%04x/0x%04x], using ephemeral port.",
+           static_cast<unsigned>(settings_.local_port), static_cast<unsigned>(service_id_),
+           static_cast<unsigned>(instance_id_));
+
+    if (create_transport(0)) {
+      started = start_transport(0);
     }
   }
 
-  if VUNLIKELY (!transport_ || transport_->start() != someip::Result::SUCCESS) {
+  if VUNLIKELY (!started) {
     CLOG_E("SomeipServer: Failed to start service [0x%04x/0x%04x].", static_cast<unsigned>(service_id_),
            static_cast<unsigned>(instance_id_));
     return;
   }
+
+  settings_.local_port = transport_->get_local_endpoint().get_port();
 
   if (settings_.sd_enabled) {
     sd_ = SomeipFactory::get().acquire_sd(settings_.sd);

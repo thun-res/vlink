@@ -61,6 +61,7 @@ struct SomeipSettings final {
   std::string remote_ip{"127.0.0.1"};
   uint16_t local_port{0};
   uint16_t remote_port{0};
+  bool local_port_explicit{false};
   uint16_t client_id{0};
   uint8_t interface_version{0};
   size_t max_payload_size{1400 - someip::Message::get_header_size()};
@@ -152,6 +153,10 @@ class SomeipServer final : public AbstractObject<SomeipID>,
     bool has_cached_payload{false};
     size_t references{0};
   };
+
+  bool create_transport(uint16_t port);
+
+  bool start_transport(uint16_t port);
 
   std::optional<someip::Message> process_request(NodeImpl* impl, const someip::Message& received,
                                                  const NodeImpl::ReqRespCallback& callback) const;

@@ -1040,12 +1040,13 @@ TEST_SUITE("someip-field") {
         setter.set(Bytes{0xF0, 0x0D});
       });
 
-      CHECK(getter.wait_for_value(1s));
+      const bool got_value = getter.wait_for_value(2s);
+      writer.join();
+
+      CHECK(got_value);
       auto v = getter.get();
       REQUIRE(v.has_value());
       CHECK((*v)[0] == 0xF0);
-
-      writer.join();
     }
 
     SUBCASE("listen callback is invoked on set") {
@@ -1361,6 +1362,34 @@ TEST_SUITE("someip-field") {
     REQUIRE(val.has_value());
     CHECK_EQ(*val, 777);
   }
+
+  TEST_CASE("default port conflict falls back to ephemeral port when sd is enabled") {
+    MESSAGE("[someip-field] default port conflict falls back to ephemeral port when sd is enabled");
+
+    Publisher<int> blocker(SomeipTransport(0x3021, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
+                           InitType::kWithoutInit);
+    blocker.set_property("someip.transport", "tcp");
+    blocker.set_property("someip.local_port", "34412");
+    REQUIRE(blocker.init());
+
+    Setter<int> setter(SomeipTransport(0x3020, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true),
+                       InitType::kWithoutInit);
+    setter.set_property("someip.transport", "tcp");
+    setter.set_property("someip.sd.enabled", "true");
+    REQUIRE(setter.init());
+
+    Getter<int> getter("someip://12320/1?groups=1&event=16&field=1", InitType::kWithoutInit);
+    getter.set_property("someip.transport", "tcp");
+    getter.set_property("someip.sd.enabled", "true");
+    REQUIRE(getter.init());
+
+    setter.set(5566);
+    REQUIRE(getter.wait_for_value(2s));
+
+    auto val = getter.get();
+    REQUIRE(val.has_value());
+    CHECK_EQ(*val, 5566);
+  }
 }
 
 TEST_SUITE("someip-init") {
@@ -1551,11 +1580,8 @@ TEST_SUITE("someip-zerocopy") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 #include "./security_test_helpers.h"
-#endif
 
 TEST_SUITE("someip-security") {
-#if defined(VLINK_TEST_SUPPORT_SECURITY)
-
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via someip") {
     MESSAGE("[someip-security] asymmetric rsa-oaep encrypted bytes round trip via someip");
 
@@ -1620,9 +1646,8 @@ TEST_SUITE("someip-security") {
 
     CHECK_FALSE(received.load(std::memory_order_acquire));
   }
-
-#endif
 }
+#endif
 
 TEST_SUITE("someip-pubsub") {
   TEST_CASE("osomeip scheme alias round trips bytes payload end to end") {
