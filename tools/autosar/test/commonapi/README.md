@@ -11,6 +11,7 @@ veth 和 SOME/IP-SD 通信。每项交换服务端角色，校验应用端解码
 | --- | --- |
 | `baseline` | 双向 UDP/TCP RPC、UDP/TCP 事件、单向请求、字段设置后读回、订阅前已缓存的字段初始值、32 个异步 RPC 的逐会话关联、服务下线及重发现、不同实例 ID 的隔离 |
 | `mixed`、`le8`、`lewide` | 结构、字符串、数组长度宽度分别为 4/2/1、1/1/1、2/4/2 字节，后两组配置小端标量。每组执行 UDP/TCP RPC 和 UDP 事件 |
+| `bewide`、`packed` | 分别从 `lewide` 和 `aligned` 只改变一项部署：标量改大端、对齐改为 1 字节。验证双方采用共同部署时的线上布局 |
 | `utf16be`、`utf16le` | 大端标量与两种 UTF-16 编码独立部署，分别验证空串、多语言文本、BOM、终止符、数组和后续字段 |
 | `bulk`、`aligned` | 8 KiB 字节数组的 TCP 往返与事件，以及常规载荷在 16 位对齐配置下的往返与事件 |
 | `vehicle` | 同一车辆状态结构的大端与小端部署，包括 ARXML 初始值、枚举、布尔、浮点、带负数的坐标、定长窗口、变长对象数组、字节数组和二维矩阵 |
@@ -22,9 +23,8 @@ veth 和 SOME/IP-SD 通信。每项交换服务端角色，校验应用端解码
 重发现用例在首个 RPC 返回后关闭服务进程，待原客户端观测到服务失效，再启动新进程。抓包需有 StopOffer
 或前一 Offer 的 TTL 届满，以及后续 Offer 和第二个成功的 RPC。
 
-HelloWorld 的字符串和字节向量可由 `--type` 生成类型别名。VLink 端用单成员 SOME/IP 聚合表达参数列表。
-直接对该样例的 `EchoMethod/msg`、`EchoMethod/echo` 和 `testEvent` 使用 `--prototype --strict`
-会得到 `top-level SOME/IP payload must resolve to a structure`。这里运行的是按该模型构建的两个测试端点。
+HelloWorld 直接对原 ARXML 的 `EchoMethod/msg`、`EchoMethod/echo` 和 `testEvent` 使用
+`--prototype --strict` 生成请求、响应和事件包装。
 
 ## 复跑
 

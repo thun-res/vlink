@@ -29,6 +29,8 @@ PROFILES = {
     "utf16le": Profile("big", 4, 2, 1, "utf16le"),
     "bulk": Profile("big", 4, 2, 4, maximum=8192),
     "aligned": Profile("big", 2, 1, 2, alignment=2),
+    "bewide": Profile("big", 2, 4, 2),
+    "packed": Profile("big", 2, 1, 2),
 }
 NS = "http://autosar.org/schema/r4.0"
 

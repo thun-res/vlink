@@ -14,7 +14,10 @@ if(NOT CORE_GENERATOR OR NOT SOMEIP_GENERATOR)
 endif()
 
 set(AUTOSAR_R25_11_XSD "" CACHE FILEPATH "Official AUTOSAR_00054.xsd for input validation")
-set(INTEROP_PROFILES "baseline;mixed;le8;lewide;utf16be;utf16le;bulk;aligned" CACHE STRING "Deployment profiles")
+set(INTEROP_PROFILES
+    "baseline;mixed;le8;lewide;utf16be;utf16le;bulk;aligned;bewide;packed"
+    CACHE STRING "Deployment profiles"
+)
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS interop_generators=1)
 enable_testing()
 foreach(profile IN LISTS INTEROP_PROFILES)
@@ -64,7 +67,7 @@ foreach(profile IN LISTS INTEROP_PROFILES)
   set(modes udp tcp event)
   if(profile STREQUAL "baseline")
     list(APPEND modes event_tcp field_rw field_initial oneway vehicle burst rediscover instance_mismatch)
-  elseif(profile STREQUAL "lewide")
+  elseif(profile STREQUAL "lewide" OR profile STREQUAL "bewide")
     list(APPEND modes vehicle)
   elseif(profile STREQUAL "bulk")
     set(modes tcp event_tcp)

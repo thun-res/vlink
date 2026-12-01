@@ -38,16 +38,6 @@ class HelloService final : public v1::cmtest::HelloStubDefault {
 #include <vlink/vlink.h>
 
 #include "hello_types.h"
-
-struct Echo {
-  cm_sample::String message;
-  VLINK_SOMEIP_FIELDS(message)
-};
-
-struct TestEvent {
-  cm_sample::ByteArray bytes;
-  VLINK_SOMEIP_FIELDS(bytes)
-};
 #endif
 
 int main(int argc, char** argv) {
@@ -102,13 +92,15 @@ int main(int argc, char** argv) {
   if (event) {
     const vlink::SomeipTransport transport(101, 29, {1}, 0x8001);
     if (server) {
-      vlink::Publisher<TestEvent> pub(transport);
-      serve_events([&](bool full) { pub.publish(TestEvent{full ? bytes : cm_sample::ByteArray{}}); });
+      vlink::Publisher<cm_sample::ServiceHelloWorld_testEvent> pub(transport);
+      serve_events([&](bool full) {
+        pub.publish(cm_sample::ServiceHelloWorld_testEvent{full ? bytes : cm_sample::ByteArray{}});
+      });
       return 0;
     }
 
-    vlink::Subscriber<TestEvent> sub(transport);
-    if (!sub.listen([&](const TestEvent& update) { receive(update.bytes); })) {
+    vlink::Subscriber<cm_sample::ServiceHelloWorld_testEvent> sub(transport);
+    if (!sub.listen([&](const cm_sample::ServiceHelloWorld_testEvent& update) { receive(update.value); })) {
       return 1;
     }
     return wait_until([&] { return seen.load() >= 3U; }) && seen.load() == 3U ? 0 : 1;
@@ -116,8 +108,10 @@ int main(int argc, char** argv) {
 
   const vlink::SomeipTransport transport(101, 29, 32000);
   if (server) {
-    vlink::Server<Echo, Echo> node(transport);
-    if (!node.listen([](const Echo& request, Echo& response) { response.message = request.message; })) {
+    vlink::Server<cm_sample::EchoMethod_msg, cm_sample::EchoMethod_echo> node(transport);
+    if (!node.listen([](const cm_sample::EchoMethod_msg& request, cm_sample::EchoMethod_echo& response) {
+          response.value = request.value;
+        })) {
       return 1;
     }
 
@@ -125,13 +119,13 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  vlink::Client<Echo, Echo> node(transport);
+  vlink::Client<cm_sample::EchoMethod_msg, cm_sample::EchoMethod_echo> node(transport);
   if (!node.wait_for_connected(8s)) {
     return 1;
   }
   for (const auto* text : {"", u8"你好, SOME/IP"}) {
-    Echo response;
-    if (!node.invoke(Echo{text}, response, 3s) || response.message != text) {
+    cm_sample::EchoMethod_echo response;
+    if (!node.invoke(cm_sample::EchoMethod_msg{text}, response, 3s) || response.value != text) {
       return 1;
     }
   }

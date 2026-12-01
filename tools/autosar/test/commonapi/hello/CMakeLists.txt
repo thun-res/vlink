@@ -8,7 +8,9 @@ add_custom_command(
   OUTPUT "${gen}/hello_types.h"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${gen}"
   COMMAND Python3::Interpreter "${converter}" ${inputs} --strict --namespace cm_sample
-          --type /ISOFT/SharedTypes/String --type /ISOFT/SharedTypes/ByteArray -o "${gen}/hello_types.h"
+          --prototype /HelloWorldServiceInterfaces/ServiceHelloWorld/EchoMethod/msg
+          --prototype /HelloWorldServiceInterfaces/ServiceHelloWorld/EchoMethod/echo
+          --prototype /HelloWorldServiceInterfaces/ServiceHelloWorld/testEvent -o "${gen}/hello_types.h"
   DEPENDS ${inputs} "${converter}"
   VERBATIM
 )
