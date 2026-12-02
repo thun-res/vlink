@@ -33,16 +33,20 @@ namespace vlink {
 VSomeipPublisherImpl::VSomeipPublisherImpl(const VSomeipTransport& transport) : transport_(transport) {}
 
 void VSomeipPublisherImpl::init() {
+  if (impl_type == kSetter) {
+    transport_.field = true;
+  }
+
   static auto& factory = VSomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
+  auto object = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
 
-  object_->add_impl(this);
-
-  if VUNLIKELY (!object_->acquire_event(transport_, true)) {
+  if VUNLIKELY (!object->acquire_event(transport_, true)) {
     return;
   }
 
+  object_ = std::move(object);
+  object_->add_impl(this);
   has_offered_.store(true, std::memory_order_release);
 
   object_->register_sub_connect_callback(this, [this](bool) { PublisherImpl::update_subscribers(); });
@@ -52,10 +56,14 @@ void VSomeipPublisherImpl::init() {
 }
 
 void VSomeipPublisherImpl::deinit() {
+  if VUNLIKELY (!object_) {
+    return;
+  }
+
   object_->remove_impl(this);
 
   if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
-    object_->release_event(transport_.event, transport_.groups, true);
+    object_->release_event(transport_.method, transport_.groups, true);
   }
 }
 
@@ -97,7 +105,7 @@ bool VSomeipPublisherImpl::write(const Bytes& msg_data) {
                      ? someip::runtime::get()->create_payload()
                      : someip::runtime::get()->create_payload(msg_data.data(), static_cast<uint32_t>(msg_data.size()));
 
-  object_->app()->notify(transport_.service, transport_.instance, transport_.event, payload);
+  object_->app()->notify(transport_.service, transport_.instance, transport_.method, payload);
 
   return true;
 }

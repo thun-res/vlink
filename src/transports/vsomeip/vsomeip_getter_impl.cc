@@ -43,7 +43,7 @@ void VSomeipGetterImpl::deinit() {
 
   if (has_acquired_event_) {
     has_acquired_event_ = false;
-    object_->release_event(transport_.event, transport_.groups);
+    object_->release_event(transport_.method, transport_.groups);
   }
 }
 

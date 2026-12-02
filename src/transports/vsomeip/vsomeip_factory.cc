@@ -248,15 +248,19 @@ bool VSomeipServer::acquire_event(const VSomeipTransport& transport, bool regist
 
   std::lock_guard event_lock(event_mtx_);
 
-  const auto event = transport.event;
+  const auto event = transport.method;
   const auto& groups = transport.groups;
   auto& entry = event_entries_[event];
   const bool first_event = entry.ref_count == 0U;
+  const auto event_type = transport.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT;
   const auto reliability = get_reliability(transport);
 
   if (first_event) {
-    entry.event_type = transport.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT;
+    entry.event_type = event_type;
     entry.reliability = reliability;
+  } else if VUNLIKELY (entry.event_type != event_type) {
+    VLOG_E(transport, "Conflicting event and field types for the same SOME/IP event.");
+    return false;
   } else if VUNLIKELY (entry.reliability != reliability) {
     VLOG_E(transport, "Conflicting protocols for the same SOME/IP event.");
     return false;
@@ -406,7 +410,7 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
             const auto* transport = impl->get_target_transport<VSomeipTransport>();
 
-            if VUNLIKELY (transport->event != message->get_method() || impl->has_suspend) {
+            if VUNLIKELY (transport->method != message->get_method() || impl->has_suspend) {
               return;
             }
 
@@ -437,7 +441,7 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
                 const auto* transport = impl->get_target_transport<VSomeipTransport>();
 
                 if (impl->get_message_loop() == loop && !impl->has_suspend &&
-                    transport->event == message->get_method()) {
+                    transport->method == message->get_method()) {
                   callback(data);
                 }
               });
@@ -655,15 +659,19 @@ bool VSomeipClient::acquire_event(const VSomeipTransport& transport) {
 
   std::lock_guard event_lock(event_mtx_);
 
-  const auto event = transport.event;
+  const auto event = transport.method;
   const auto& groups = transport.groups;
   auto& entry = event_entries_[event];
   const bool first_event = entry.ref_count == 0U;
+  const auto event_type = transport.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT;
   const auto reliability = get_reliability(transport);
 
   if (first_event) {
-    entry.event_type = transport.field ? someip::event_type_e::ET_FIELD : someip::event_type_e::ET_EVENT;
+    entry.event_type = event_type;
     entry.reliability = reliability;
+  } else if VUNLIKELY (entry.event_type != event_type) {
+    VLOG_E(transport, "Conflicting event and field types for the same SOME/IP event.");
+    return false;
   } else if VUNLIKELY (entry.reliability != reliability) {
     VLOG_E(transport, "Conflicting protocols for the same SOME/IP event.");
     return false;

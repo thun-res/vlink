@@ -33,25 +33,35 @@ VSomeipSubscriberImpl::VSomeipSubscriberImpl(const VSomeipTransport& transport) 
 void VSomeipSubscriberImpl::init() {
   static auto& factory = VSomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
-
-  object_->add_impl(this);
+  auto object = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
 
   if (init_impl_type != kGetter) {
-    has_acquired_event_ = object_->acquire_event(transport_);
+    has_acquired_event_ = object->acquire_event(transport_);
 
-    if (has_acquired_event_) {
-      start_subscription();
+    if VUNLIKELY (!has_acquired_event_) {
+      return;
     }
+
+    object_ = std::move(object);
+    object_->add_impl(this);
+    start_subscription();
+    return;
   }
+
+  object_ = std::move(object);
+  object_->add_impl(this);
 }
 
 void VSomeipSubscriberImpl::deinit() {
+  if VUNLIKELY (!object_) {
+    return;
+  }
+
   object_->remove_impl(this);
 
   if (has_acquired_event_) {
     has_acquired_event_ = false;
-    object_->release_event(transport_.event, transport_.groups);
+    object_->release_event(transport_.method, transport_.groups);
   }
 }
 
@@ -75,6 +85,7 @@ const AbstractNode* VSomeipSubscriberImpl::get_abstract_node() const { return ob
 
 bool VSomeipSubscriberImpl::listen(MsgCallback&& callback) {
   if (init_impl_type == kGetter && !has_acquired_event_) {
+    transport_.field = true;
     has_acquired_event_ = object_->acquire_event(transport_);
   }
 

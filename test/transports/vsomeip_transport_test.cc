@@ -43,20 +43,18 @@ TEST_SUITE("transports-VSomeipTransport") {
     CHECK_EQ(transport.instance, 0x5678);
     CHECK_EQ(transport.method, 0x0001);
     CHECK(transport.groups.empty());
-    CHECK_EQ(transport.event, 0);
     CHECK_EQ(transport.field, false);
   }
 
-  TEST_CASE("event constructor stores service instance groups and event") {
+  TEST_CASE("event constructor stores service instance groups and method") {
     VSomeipTransport::Groups groups = {0x0001, 0x0002};
     VSomeipTransport transport(0x1234, 0x5678, groups, 0x0010, false);
 
     CHECK_EQ(transport.service, 0x1234);
     CHECK_EQ(transport.instance, 0x5678);
     CHECK_EQ(transport.groups, groups);
-    CHECK_EQ(transport.event, 0x0010);
+    CHECK_EQ(transport.method, 0x0010);
     CHECK_EQ(transport.field, false);
-    CHECK_EQ(transport.method, 0);
   }
 
   TEST_CASE("field constructor stores field flag as true") {
@@ -64,7 +62,7 @@ TEST_SUITE("transports-VSomeipTransport") {
     VSomeipTransport transport(0x1234, 0x5678, groups, 0x0020, true);
 
     CHECK_EQ(transport.field, true);
-    CHECK_EQ(transport.event, 0x0020);
+    CHECK_EQ(transport.method, 0x0020);
   }
 
   TEST_CASE("groups set stores all provided group ids") {
@@ -172,9 +170,11 @@ TEST_SUITE("transports-VSomeipTransport") {
     std::ostringstream transport_stream;
     transport_stream << transport;
     CHECK(transport_stream.str().find("VSomeipTransport:") != std::string::npos);
+    CHECK(transport_stream.str().find("[method]0x99") != std::string::npos);
     CHECK(transport_stream.str().find("0x0001") != std::string::npos);
     CHECK(transport_stream.str().find("|") != std::string::npos);
     CHECK(transport_stream.str().find("[field]1") != std::string::npos);
+    CHECK(transport_stream.str().find("[event]") == std::string::npos);
 
     CHECK_FALSE(VSomeipTransport(0, 1, 1).is_valid());
     CHECK_FALSE(VSomeipTransport(1, 0, 1).is_valid());
@@ -195,7 +195,7 @@ TEST_SUITE("transports-VSomeipTransport") {
     const auto* parsed = static_cast<const VSomeipTransport*>(event.get_target());
     REQUIRE(parsed != nullptr);
     CHECK_EQ(parsed->groups.size(), 3u);
-    CHECK_EQ(parsed->event, 16);
+    CHECK_EQ(parsed->method, 16);
     CHECK(parsed->field);
 
     CHECK_FALSE(Url("vsomeip://4660").parse(kClient));
@@ -212,6 +212,77 @@ TEST_SUITE("transports-VSomeipTransport") {
     CHECK_EQ(parsed_leading_zero->service, 10);
     CHECK_EQ(parsed_leading_zero->instance, 20);
     CHECK_EQ(parsed_leading_zero->method, 30);
+  }
+
+  TEST_CASE("compact 3-segment url infers method event field and default group") {
+    Url rpc("vsomeip://0x1234/0x5678/0x0010#tcp");
+    REQUIRE(rpc.parse(kClient));
+    CHECK(rpc.is_valid());
+    const auto* parsed_rpc = static_cast<const VSomeipTransport*>(rpc.get_target());
+    REQUIRE(parsed_rpc != nullptr);
+    CHECK_EQ(parsed_rpc->service, 0x1234);
+    CHECK_EQ(parsed_rpc->instance, 0x5678);
+    CHECK_EQ(parsed_rpc->method, 0x0010);
+    CHECK(parsed_rpc->groups.empty());
+    CHECK_EQ(parsed_rpc->type, "tcp");
+
+    Url event("vsomeip://0x1234/0x5678/0x8010");
+    REQUIRE(event.parse(kPublisher));
+    CHECK(event.is_valid());
+    const auto* parsed_event = static_cast<const VSomeipTransport*>(event.get_target());
+    REQUIRE(parsed_event != nullptr);
+    CHECK_EQ(parsed_event->service, 0x1234);
+    CHECK_EQ(parsed_event->instance, 0x5678);
+    CHECK_EQ(parsed_event->method, 0x8010);
+    CHECK_EQ(parsed_event->groups, VSomeipTransport::Groups{0x8010});
+    CHECK_FALSE(parsed_event->field);
+
+    Url event_groups("vsomeip://0x1234/0x5678/0x8010?groups=1|2#udp");
+    REQUIRE(event_groups.parse(kSubscriber));
+    CHECK(event_groups.is_valid());
+    const auto* parsed_event_groups = static_cast<const VSomeipTransport*>(event_groups.get_target());
+    REQUIRE(parsed_event_groups != nullptr);
+    CHECK_EQ(parsed_event_groups->method, 0x8010);
+    CHECK_EQ(parsed_event_groups->groups, VSomeipTransport::Groups({1, 2}));
+    CHECK_EQ(parsed_event_groups->type, "udp");
+
+    Url field("vsomeip://0x1234/0x5678/0x8020");
+    REQUIRE(field.parse(kSetter));
+    CHECK(field.is_valid());
+    const auto* parsed_field = static_cast<const VSomeipTransport*>(field.get_target());
+    REQUIRE(parsed_field != nullptr);
+    CHECK_EQ(parsed_field->method, 0x8020);
+    CHECK_EQ(parsed_field->groups, VSomeipTransport::Groups{0x8020});
+    CHECK(parsed_field->field);
+
+    Url field_disabled("vsomeip://0x1234/0x5678/0x8020?field=0");
+    REQUIRE(field_disabled.parse(kGetter));
+    CHECK_FALSE(field_disabled.is_valid());
+
+    Url event_query_only("vsomeip://0x1234/0x5678?event=0x8011");
+    REQUIRE(event_query_only.parse(kPublisher));
+    CHECK(event_query_only.is_valid());
+    const auto* parsed_query_only = static_cast<const VSomeipTransport*>(event_query_only.get_target());
+    REQUIRE(parsed_query_only != nullptr);
+    CHECK_EQ(parsed_query_only->method, 0x8011);
+    CHECK_EQ(parsed_query_only->groups, VSomeipTransport::Groups{0x8011});
+
+    CHECK_FALSE(Url("vsomeip://0x1234/0x5678/0x0010/0x0001").parse(kClient));
+    CHECK_FALSE(Url("vsomeip://0x1234/0x5678/").parse(kClient));
+    CHECK_FALSE(Url("vsomeip://0x1234/0x5678").parse(kPublisher));
+    CHECK_FALSE(Url("vsomeip://0x1234/0x5678/0x0010?method=0x0011").parse(kClient));
+    CHECK_FALSE(Url("vsomeip://0x1234/0x5678/0x8010?event=0x8011").parse(kPublisher));
+    CHECK_FALSE(Url("vsomeip://0x1234/0x5678/70000").parse(kClient));
+    Url zero_event("vsomeip://0x1234/0x5678/0");
+    REQUIRE(zero_event.parse(kPublisher));
+    CHECK_FALSE(zero_event.is_valid());
+
+    // Reusing the same Url across Getter -> Publisher must reset field=false.
+    Url reused("vsomeip://0x1234/0x5678/0x8020");
+    REQUIRE(reused.parse(kGetter));
+    CHECK(static_cast<const VSomeipTransport*>(reused.get_target())->field);
+    REQUIRE(reused.parse(kPublisher));
+    CHECK_FALSE(static_cast<const VSomeipTransport*>(reused.get_target())->field);
   }
 }
 

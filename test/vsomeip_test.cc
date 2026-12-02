@@ -65,7 +65,6 @@ TEST_SUITE("vsomeip-init") {
     CHECK(transport.instance == 0x0001);
     CHECK(transport.method == 0x0001);
     CHECK(transport.groups.empty());
-    CHECK(transport.event == 0);
     CHECK(transport.field == false);
     CHECK(transport.get_transport_type() == TransportType::kVSomeip);
   }
@@ -77,9 +76,8 @@ TEST_SUITE("vsomeip-init") {
 
     CHECK(transport.service == 0x0002);
     CHECK(transport.instance == 0x0001);
-    CHECK(transport.method == 0);
+    CHECK(transport.method == 0x0010);
     CHECK(transport.groups == VSomeipTransport::Groups{0x0001});
-    CHECK(transport.event == 0x0010);
     CHECK(transport.field == false);
   }
 
@@ -88,6 +86,7 @@ TEST_SUITE("vsomeip-init") {
 
     VSomeipTransport transport(0x0003, 0x0001, VSomeipTransport::Groups{0x0001}, 0x0010, true);
 
+    CHECK(transport.method == 0x0010);
     CHECK(transport.field == true);
   }
 
@@ -166,6 +165,37 @@ TEST_SUITE("vsomeip-init") {
 
     CHECK(url.parse(kSetter));
     CHECK(url.parse(kGetter));
+  }
+
+  TEST_CASE("compact 3-segment url round trips event method and field") {
+    MESSAGE("[vsomeip-init] compact 3-segment url round trips event method and field");
+
+    std::atomic<int> received_event{0};
+    Publisher<int> pub("vsomeip://0x1419/1/0x8010");
+    Subscriber<int> sub("vsomeip://0x1419/1/0x8010");
+    sub.listen([&received_event](const int& value) { received_event.store(value, std::memory_order_release); });
+    REQUIRE(pub.wait_for_subscribers(2s));
+    REQUIRE(pub.publish(77));
+    CHECK(common_test::wait_until([&received_event] { return received_event.load(std::memory_order_acquire) == 77; },
+                                  5s));
+
+    Server<int, int> server("vsomeip://0x1419/1/0x0010");
+    server.listen([](const int& req, int& res) { res = req * 2; });
+    Client<int, int> client("vsomeip://0x1419/1/0x0010");
+    REQUIRE(client.wait_for_connected(2s));
+    const auto reply = client.invoke(21, 2s);
+    REQUIRE(reply.has_value());
+    CHECK_EQ(*reply, 42);
+
+    Setter<int> setter("vsomeip://0x1419/1/0x8020");
+    setter.set(99);
+    Getter<int> getter("vsomeip://0x1419/1/0x8020");
+    CHECK(common_test::wait_until(
+        [&getter] {
+          const auto v = getter.get();
+          return v.has_value() && *v == 99;
+        },
+        5s));
   }
 
   TEST_CASE("invalid transport scheme throws on construction") { CHECK_THROWS(Publisher<int>("vsomeip1://bad/url")); }
@@ -845,6 +875,40 @@ TEST_SUITE("vsomeip-field") {
     std::this_thread::sleep_for(200ms);
     REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
     CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
+  }
+
+  TEST_CASE("compact 3-segment url marked subscriber receives cached value after delayed listen") {
+    const std::string url = "vsomeip://0x3404/1/0x8001";
+    Setter<int> setter(url);
+    setter.set(42);
+    Getter<int> connected(url);
+    REQUIRE(connected.wait_for_value(3s));
+
+    std::atomic<int> received{0};
+    Subscriber<int> subscriber(url, InitType::kWithoutInit);
+    subscriber.mark_as_getter();
+    REQUIRE(subscriber.init());
+    std::this_thread::sleep_for(200ms);
+    REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
+    CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
+  }
+
+  TEST_CASE("conflicting setter registration leaves existing publisher intact") {
+    const std::string url = "vsomeip://0x3405/1/0x8005";
+    std::atomic<int> received{0};
+    Publisher<int> publisher(url);
+    Subscriber<int> subscriber(url);
+    REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
+    REQUIRE(publisher.wait_for_subscribers(3s));
+
+    {
+      Setter<int> setter(url);
+      CHECK_EQ(setter.get_abstract_node(), nullptr);
+      setter.set(99);
+    }
+
+    REQUIRE(publisher.publish(77));
+    CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 77; }, 3s));
   }
 
   TEST_CASE("destroying a getter preserves other readers of its eventgroup") {
