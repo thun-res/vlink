@@ -31,6 +31,10 @@ namespace vlink {
 SomeipSubscriberImpl::SomeipSubscriberImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipSubscriberImpl::init() {
+  if (init_impl_type == kGetter) {
+    transport_.field = true;
+  }
+
   static auto& factory = SomeipFactory::get();
 
   auto properties = factory.resolve_properties(transport_, get_all_properties());
@@ -38,13 +42,21 @@ void SomeipSubscriberImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
-  object_->subscribe(transport_.groups);
-  object_->start();
+
+  if (init_impl_type != kGetter) {
+    object_->subscribe(transport_.groups);
+    has_subscribed_ = true;
+    object_->start();
+  }
 }
 
 void SomeipSubscriberImpl::deinit() {
-  object_->unsubscribe(transport_.groups);
   object_->remove_impl(this);
+
+  if (has_subscribed_) {
+    object_->unsubscribe(transport_.groups);
+    has_subscribed_ = false;
+  }
 }
 
 bool SomeipSubscriberImpl::suspend() {
@@ -66,7 +78,17 @@ const Transport* SomeipSubscriberImpl::get_transport() const { return &transport
 const AbstractNode* SomeipSubscriberImpl::get_abstract_node() const { return object_.get(); }
 
 bool SomeipSubscriberImpl::listen(MsgCallback&& callback) {
+  if (init_impl_type == kGetter && !has_subscribed_) {
+    object_->subscribe(transport_.groups);
+    has_subscribed_ = true;
+  }
+
   object_->register_msg_callback(this, std::move(callback));
+
+  if (init_impl_type == kGetter) {
+    object_->start();
+    object_->replay_field(this, transport_.method);
+  }
 
   return true;
 }

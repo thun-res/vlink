@@ -31,12 +31,15 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "./base/helpers.h"
 #include "./base/utils.h"
 #include "./extension/someip_serializer.h"
 #include "./transports/someip_transport.h"
@@ -73,7 +76,6 @@ TEST_SUITE("someip-init") {
     CHECK(transport.instance == 0x0001);
     CHECK(transport.method == 0x0001);
     CHECK(transport.groups.empty());
-    CHECK(transport.event == 0);
     CHECK(transport.field == false);
     CHECK(transport.get_transport_type() == TransportType::kSomeip);
   }
@@ -85,9 +87,8 @@ TEST_SUITE("someip-init") {
 
     CHECK(transport.service == 0x0002);
     CHECK(transport.instance == 0x0001);
-    CHECK(transport.method == 0);
+    CHECK(transport.method == 0x0010);
     CHECK(transport.groups == SomeipTransport::Groups{0x0001});
-    CHECK(transport.event == 0x0010);
     CHECK(transport.field == false);
   }
 
@@ -96,7 +97,92 @@ TEST_SUITE("someip-init") {
 
     SomeipTransport transport(0x0003, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true);
 
+    CHECK(transport.method == 0x0010);
     CHECK(transport.field == true);
+  }
+
+  TEST_CASE("cfg remap drives live pubsub rpc and field communication") {
+    MESSAGE("[someip-init] cfg remap drives live pubsub rpc and field communication");
+
+    const auto cfg_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_live_remap_" + Utils::get_pid_str() + ".json");
+    const auto reset_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_live_reset_" + Utils::get_pid_str() + ".json");
+    {
+      std::ofstream out(cfg_path);
+      out << R"({
+        "mappings": [
+          {
+            "url": "someip://live/event",
+            "service": "0x1701",
+            "instance": "0x0001",
+            "method": "0x8010"
+          },
+          {
+            "url": "someip://live/rpc",
+            "service": "0x1702",
+            "instance": "0x0001",
+            "method": "0x0001"
+          },
+          {
+            "url": "someip://live/field",
+            "service": "0x1703",
+            "instance": "0x0001",
+            "method": "0x8020",
+            "field": true
+          }
+        ]
+      })";
+    }
+    {
+      std::ofstream out(reset_path);
+      out << "{}";
+    }
+
+    REQUIRE(SomeipTransport::load_global_config_file(Helpers::path_to_string(cfg_path)));
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://live/event");
+      Subscriber<int> sub("someip://live/event");
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      REQUIRE(pub.wait_for_subscribers(3s));
+      REQUIRE(pub.publish(77));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 77; }, 3s));
+    }
+
+    {
+      Server<int, int> server("someip://live/rpc");
+      server.listen([](const int& req, int& resp) { resp = req + 10; });
+      Client<int, int> client("someip://live/rpc");
+      REQUIRE(client.wait_for_connected(3s));
+      int resp = 0;
+      REQUIRE(client.invoke(32, resp, 3s));
+      CHECK_EQ(resp, 42);
+    }
+
+    {
+      Setter<int> setter("someip://live/field");
+      setter.set(99);
+      Getter<int> getter("someip://live/field");
+      REQUIRE(common_test::wait_until(
+          [&] {
+            auto value = getter.get();
+            return value.has_value() && *value == 99;
+          },
+          3s));
+    }
+
+    REQUIRE(SomeipTransport::load_global_config_file(Helpers::path_to_string(reset_path)));
+
+    const std::string prev_someip_cfg = Utils::get_env("VLINK_SOMEIP_CFG");
+
+    if (!prev_someip_cfg.empty()) {
+      static_cast<void>(SomeipTransport::load_global_config_file(prev_someip_cfg));
+    }
+
+    std::filesystem::remove(cfg_path);
+    std::filesystem::remove(reset_path);
   }
 
   TEST_CASE("transport with multiple groups stores all entries") {
@@ -1180,6 +1266,37 @@ TEST_SUITE("someip-pubsub") {
     verify_roundtrip(0x1028, kMaxPayload);
   }
 
+  TEST_CASE("compact 3-segment url round trips event method and field") {
+    MESSAGE("[someip-pubsub] compact 3-segment url round trips event method and field");
+
+    std::atomic<int> received_event{0};
+    Publisher<int> pub("someip://0x1029/1/0x8010");
+    Subscriber<int> sub("someip://0x1029/1/0x8010");
+    sub.listen([&received_event](const int& value) { received_event.store(value, std::memory_order_release); });
+    REQUIRE(pub.wait_for_subscribers(2s));
+    REQUIRE(pub.publish(77));
+    CHECK(common_test::wait_until([&received_event] { return received_event.load(std::memory_order_acquire) == 77; },
+                                  5s));
+
+    Server<int, int> server("someip://0x1029/1/0x0010");
+    server.listen([](const int& req, int& res) { res = req * 2; });
+    Client<int, int> client("someip://0x1029/1/0x0010");
+    REQUIRE(client.wait_for_connected(2s));
+    const auto reply = client.invoke(21, 2s);
+    REQUIRE(reply.has_value());
+    CHECK_EQ(*reply, 42);
+
+    Setter<int> setter("someip://0x1029/1/0x8020");
+    setter.set(99);
+    Getter<int> getter("someip://0x1029/1/0x8020");
+    CHECK(common_test::wait_until(
+        [&getter] {
+          const auto v = getter.get();
+          return v.has_value() && *v == 99;
+        },
+        5s));
+  }
+
   TEST_CASE("empty bytes payload is received without crash") {
     MESSAGE("[someip-pubsub] empty bytes payload is received without crash");
 
@@ -1473,6 +1590,49 @@ TEST_SUITE("someip-field") {
     auto val = getter.get();
     REQUIRE(val.has_value());
     CHECK_EQ(*val, 5566);
+  }
+
+  TEST_CASE("late getter receives non-empty replay after sibling eventgroup unsubscribes in callback") {
+    MESSAGE("[someip-field] late getter receives non-empty replay after sibling eventgroup unsubscribes in callback");
+
+    Setter<Bytes> setter(SomeipTransport(0x3022, 0x0001, SomeipTransport::Groups{0x0001, 0x0002}, 0x8022, true));
+
+    std::atomic<bool> unsubscribed_first{false};
+    std::atomic<int> surviving_group{0};
+    auto getter_a = std::make_unique<Getter<Bytes>>("someip://0x3022/1/0x8022?groups=1");
+    auto getter_b = std::make_unique<Getter<Bytes>>("someip://0x3022/1/0x8022?groups=2");
+
+    auto on_value = [&](Getter<Bytes>* self, int group, const Bytes& data) {
+      if (data.size() != 2u || data[0] != 0xCA || data[1] != 0xFE) {
+        return;
+      }
+
+      bool expected = false;
+
+      if (unsubscribed_first.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        self->deinit();
+      } else {
+        surviving_group.store(group, std::memory_order_release);
+      }
+    };
+
+    getter_a->listen([&](const Bytes& data) { on_value(getter_a.get(), 1, data); });
+    getter_b->listen([&](const Bytes& data) { on_value(getter_b.get(), 2, data); });
+
+    std::this_thread::sleep_for(200ms);
+    setter.set(Bytes{0xCA, 0xFE});
+
+    REQUIRE(common_test::wait_until([&] { return surviving_group.load(std::memory_order_acquire) != 0; }, 3s));
+
+    const std::string survivor_url =
+        "someip://0x3022/1/0x8022?groups=" + std::to_string(surviving_group.load(std::memory_order_acquire));
+    Getter<Bytes> late_getter(survivor_url);
+    REQUIRE(late_getter.wait_for_value(2s));
+    const auto replayed = late_getter.get();
+    REQUIRE(replayed.has_value());
+    REQUIRE_EQ(replayed->size(), 2u);
+    CHECK_EQ((*replayed)[0], 0xCA);
+    CHECK_EQ((*replayed)[1], 0xFE);
   }
 }
 
@@ -1857,7 +2017,7 @@ TEST_SUITE("someip-vsomeip-interop") {
       ScopedVSomeipInteropConfig vsomeip_cfg(kInteropSdPort);
 
       {
-        Client<int, int> rpc_client("vsomeip://0x4101/1?method=1#tcp");
+        Client<int, int> rpc_client("vsomeip://0x4101/1/1#tcp");
         REQUIRE(rpc_client.wait_for_connected(5s));
         int result = 0;
         REQUIRE(rpc_client.invoke(23, result, 3s));

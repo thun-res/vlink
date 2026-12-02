@@ -31,6 +31,10 @@ namespace vlink {
 SomeipPublisherImpl::SomeipPublisherImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipPublisherImpl::init() {
+  if (impl_type == kSetter) {
+    transport_.field = true;
+  }
+
   static auto& factory = SomeipFactory::get();
 
   auto properties = factory.resolve_properties(transport_, get_all_properties());
@@ -38,7 +42,7 @@ void SomeipPublisherImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
-  object_->offer_event(transport_.event, transport_.groups, transport_.field);
+  object_->offer_event(transport_.method, transport_.groups, transport_.field);
   object_->register_sub_connect_callback(this, [this](bool connected) {
     last_has_subscribers_.store(connected, std::memory_order_release);
     PublisherImpl::update_subscribers();
@@ -50,7 +54,7 @@ void SomeipPublisherImpl::init() {
 
 void SomeipPublisherImpl::deinit() {
   last_has_subscribers_.store(false, std::memory_order_release);
-  object_->stop_offer_event(transport_.event, transport_.groups, transport_.field);
+  object_->stop_offer_event(transport_.method, transport_.groups, transport_.field);
   object_->remove_impl(this);
 }
 
@@ -69,7 +73,7 @@ bool SomeipPublisherImpl::has_subscribers() const {
 }
 
 bool SomeipPublisherImpl::write(const Bytes& msg_data) {
-  return object_->publish(transport_.event, msg_data, transport_.field);
+  return object_->publish(transport_.method, msg_data, transport_.field);
 }
 
 }  // namespace vlink

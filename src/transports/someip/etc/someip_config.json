@@ -25,5 +25,16 @@
       "instance": "0x0001",
       "unreliable": 30509
     }
+  ],
+  "mappings": [
+    {
+      "url": "someip://hal/imu",
+      "service": "0x1234",
+      "instance": "0x0001",
+      "method": "0x8010",
+      "groups": ["0x0001"],
+      "field": false,
+      "protocol": "udp"
+    }
   ]
 }

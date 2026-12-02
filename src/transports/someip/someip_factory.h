@@ -41,6 +41,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -75,6 +76,15 @@ struct SomeipSettings final {
   std::chrono::milliseconds connection_timeout{1000};
 };
 
+struct SomeipTopicMapping final {
+  uint16_t service{0};
+  uint16_t instance{0};
+  uint16_t method{0};
+  SomeipTransport::Groups groups;
+  std::optional<bool> field;
+  std::string protocol;
+};
+
 class SomeipClient;
 class SomeipSd;
 class SomeipServer;
@@ -87,6 +97,8 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
 
  public:
   static bool load_global_config_file(const std::string& filepath);
+
+  [[nodiscard]] static std::optional<SomeipTopicMapping> lookup_topic_mapping(std::string_view topic);
 
   [[nodiscard]] Transport::PropertiesMap resolve_properties(const SomeipTransport& transport,
                                                             const Transport::PropertiesMap& node_properties) const;
@@ -112,6 +124,7 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   mutable std::mutex config_mtx_;
   Transport::PropertiesMap config_properties_;
   std::map<std::pair<uint16_t, uint16_t>, ServiceConfig> service_configs_;
+  std::unordered_map<std::string, SomeipTopicMapping> topic_mappings_;
   std::mutex sd_mtx_;
   std::map<SdDomainKey, std::weak_ptr<SomeipSd>> sds_;
 
@@ -288,9 +301,14 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   std::mutex start_mtx_;
   std::mutex remote_mtx_;
   std::mutex send_mtx_;
+  struct FieldCacheEntry final {
+    Bytes payload;
+    SomeipTransport::Groups groups;
+  };
+
   std::map<uint16_t, size_t> group_ref_counts_;
   std::unordered_map<uint64_t, ResponseCallback> resp_callbacks_;
-  std::unordered_map<uint16_t, Bytes> field_cache_;
+  std::unordered_map<uint16_t, FieldCacheEntry> field_cache_;
   std::thread monitor_thread_;
   ConditionVariable monitor_cv_;
   std::mutex monitor_mtx_;

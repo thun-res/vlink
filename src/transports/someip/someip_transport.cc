@@ -27,12 +27,13 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "./base/exception.h"
 #include "./base/helpers.h"
@@ -84,7 +85,48 @@ static bool parse_someip_id(std::string_view text, uint16_t& out) noexcept {
   return true;
 }
 
-static bool remap_someip_topic(Protocol& protocol) {
+static bool parse_someip_groups(std::string_view text, SomeipTransport::Groups& groups) {
+  size_t pos = 0;
+
+  while (pos < text.size()) {
+    const size_t next = text.find('|', pos);
+    const std::string_view token = next == std::string_view::npos ? text.substr(pos) : text.substr(pos, next - pos);
+
+    if VLIKELY (!token.empty()) {
+      uint16_t group_id = 0;
+
+      if VUNLIKELY (!parse_someip_id(token, group_id)) {
+        return false;
+      }
+
+      groups.emplace(group_id);
+    }
+
+    if (next == std::string_view::npos) {
+      break;
+    }
+
+    pos = next + 1;
+  }
+
+  return true;
+}
+
+static std::string_view extract_someip_topic_key(const std::string& url) noexcept {
+  const auto scheme_end = url.find(':');
+
+  if VUNLIKELY (scheme_end == std::string::npos || url.compare(scheme_end, 3, "://") != 0) {
+    return {};
+  }
+
+  std::string_view topic(url);
+  topic.remove_prefix(scheme_end + 3);
+  return topic.substr(0, topic.find_first_of("?#"));
+}
+
+static bool remap_someip_env_topic(const Protocol& input, std::string_view topic_key, std::string& host,
+                                   std::string& path, std::map<std::string, std::string>& dictionary,
+                                   std::string& fragment) {
   static const auto kTopics = [] {
     const auto path = Utils::get_env("VLINK_SOMEIP_REMAP");
 
@@ -112,35 +154,59 @@ static bool remap_someip_topic(Protocol& protocol) {
     return nlohmann::json{};
   }();
 
-  const auto scheme_end = protocol.str.find(':');
-
-  if (kTopics.empty() || scheme_end == std::string::npos || protocol.str.compare(scheme_end, 3, "://") != 0) {
+  if (kTopics.empty() || topic_key.empty()) {
     return false;
   }
 
-  std::string_view topic(protocol.str);
-  topic.remove_prefix(scheme_end + 3);
-  const auto iter = kTopics.find(topic.substr(0, topic.find_first_of("?#")));
+  const auto iter = kTopics.find(topic_key);
 
   if (iter == kTopics.end() || !iter->is_string()) {
     return false;
   }
 
-  try {
-    const UrlParser endpoint("someip://" + iter->get_ref<const std::string&>());
-    protocol.host = endpoint.get_host();
-    protocol.path = endpoint.get_path();
-    protocol.dictionary = endpoint.get_query_dictionary();
+  const auto& mapped = iter->get_ref<const std::string&>();
 
-    if (protocol.fragment.empty()) {
-      protocol.fragment = endpoint.get_fragment();
-    }
-  } catch (const Exception::RuntimeError& e) {
-    VLOG_E("Invalid SOME/IP topic mapping for ", protocol.str, ": ", e.what());
+  if VUNLIKELY (mapped.empty()) {
     return false;
   }
 
-  return !protocol.dictionary.empty();
+  std::string_view endpoint_view(mapped);
+
+  if (Helpers::has_startwith(mapped, "someip://")) {
+    endpoint_view.remove_prefix(9);
+  } else if (Helpers::has_startwith(mapped, "osomeip://")) {
+    endpoint_view.remove_prefix(10);
+  } else if (Helpers::has_startwith(mapped, "vsomeip://")) {
+    endpoint_view.remove_prefix(10);
+  }
+
+  if VUNLIKELY (endpoint_view.empty() || endpoint_view.find("://") != std::string_view::npos) {
+    VLOG_E("Invalid SOME/IP topic mapping for ", input.str, ": ", mapped);
+    return false;
+  }
+
+  try {
+    const UrlParser endpoint("someip://" + std::string(endpoint_view));
+    auto merged_dictionary = endpoint.get_query_dictionary();
+
+    for (const auto& [key, value] : input.dictionary) {
+      if (key == "groups" && value.empty()) {
+        continue;
+      }
+
+      merged_dictionary[key] = value;
+    }
+
+    host = endpoint.get_host();
+    path = endpoint.get_path();
+    dictionary = std::move(merged_dictionary);
+    fragment = input.fragment.empty() ? endpoint.get_fragment() : input.fragment;
+  } catch (const Exception::RuntimeError& e) {
+    VLOG_E("Invalid SOME/IP topic mapping for ", input.str, ": ", e.what());
+    return false;
+  }
+
+  return !host.empty() && !path.empty();
 }
 
 bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
@@ -152,59 +218,186 @@ bool SomeipTransport::parse_protocol(struct Protocol* protocol) {
     return false;
   }
 
-  if VUNLIKELY (protocol->dictionary.empty() && !remap_someip_topic(*protocol)) {
-    return false;
-  }
+  service = 0;
+  instance = 0;
+  method = 0;
+  groups.clear();
+  field = false;
+  type.clear();
 
-  if VUNLIKELY (!parse_someip_id(protocol->host, service) || !parse_someip_id(protocol->path, instance)) {
-    return false;
-  }
+  const std::string_view topic_key = extract_someip_topic_key(protocol->str);
+  std::string remapped_host;
+  std::string remapped_path;
+  std::map<std::string, std::string> remapped_dictionary;
+  std::string remapped_fragment;
+  std::string_view active_host(protocol->host);
+  std::string_view active_path(protocol->path);
+  const auto* active_dictionary = &protocol->dictionary;
+  std::string_view active_fragment(protocol->fragment);
+  const bool env_remapped = remap_someip_env_topic(*protocol, topic_key, remapped_host, remapped_path,
+                                                   remapped_dictionary, remapped_fragment);
 
-  const auto method_iter = protocol->dictionary.find("method");
+  if (env_remapped) {
+    active_host = remapped_host;
+    active_path = remapped_path;
+    active_dictionary = &remapped_dictionary;
+    active_fragment = remapped_fragment;
+  } else if (!topic_key.empty()) {
+    auto mapping = SomeipFactory::lookup_topic_mapping(topic_key);
 
-  if (method_iter != protocol->dictionary.end()) {
-    if VUNLIKELY (!parse_someip_id(method_iter->second, method)) {
-      return false;
-    }
-  } else if (impl_type == kServer || impl_type == kClient) {
-    return false;
-  }
+    if (mapping) {
+      service = mapping->service;
+      instance = mapping->instance;
+      method = mapping->method;
 
-  const auto groups_iter = protocol->dictionary.find("groups");
+      if (impl_type == kServer || impl_type == kClient) {
+        const auto method_iter = protocol->dictionary.find("method");
 
-  if (groups_iter != protocol->dictionary.end() && !groups_iter->second.empty()) {
-    std::stringstream ss(groups_iter->second);
-    std::string substr;
+        if (method_iter != protocol->dictionary.end()) {
+          if VUNLIKELY (!parse_someip_id(method_iter->second, method)) {
+            return false;
+          }
+        }
+      } else {
+        const auto event_iter = protocol->dictionary.find("event");
 
-    while (std::getline(ss, substr, '|')) {
-      if VLIKELY (!substr.empty()) {
-        uint16_t group_id = 0;
-
-        if VUNLIKELY (!parse_someip_id(substr, group_id)) {
-          return false;
+        if (event_iter != protocol->dictionary.end()) {
+          if VUNLIKELY (!parse_someip_id(event_iter->second, method)) {
+            return false;
+          }
         }
 
-        groups.emplace(group_id);
+        const auto groups_iter = protocol->dictionary.find("groups");
+
+        if (groups_iter != protocol->dictionary.end() && !groups_iter->second.empty()) {
+          if VUNLIKELY (!parse_someip_groups(groups_iter->second, groups)) {
+            return false;
+          }
+        } else if (!mapping->groups.empty()) {
+          groups = std::move(mapping->groups);
+        }
+
+        if (groups.empty() && method != 0) {
+          groups.emplace(method == std::numeric_limits<uint16_t>::max() ? static_cast<uint16_t>(1) : method);
+        }
+
+        const auto field_iter = protocol->dictionary.find("field");
+
+        if (field_iter != protocol->dictionary.end()) {
+          field = Helpers::to_int(field_iter->second, 0) != 0;
+        } else if (mapping->field.has_value()) {
+          field = *mapping->field;
+        } else if (impl_type == kSetter || impl_type == kGetter) {
+          field = true;
+        }
       }
+
+      if (!protocol->fragment.empty()) {
+        type = protocol->fragment;
+      } else if (!mapping->protocol.empty()) {
+        type = std::move(mapping->protocol);
+      }
+
+      return true;
+    }
+  }
+
+  if VUNLIKELY (!parse_someip_id(active_host, service)) {
+    return false;
+  }
+
+  bool has_path_id = false;
+  uint16_t path_id = 0;
+  std::string_view instance_text = active_path;
+  const size_t slash_pos = instance_text.find('/');
+
+  if (slash_pos != std::string_view::npos) {
+    if VUNLIKELY (instance_text.find('/', slash_pos + 1) != std::string_view::npos) {
+      return false;
     }
 
-    const auto event_iter = protocol->dictionary.find("event");
+    const std::string_view id_text = instance_text.substr(slash_pos + 1);
+    instance_text = instance_text.substr(0, slash_pos);
 
-    if (event_iter != protocol->dictionary.end()) {
-      if VUNLIKELY (!parse_someip_id(event_iter->second, event)) {
+    if VUNLIKELY (!parse_someip_id(id_text, path_id)) {
+      return false;
+    }
+
+    has_path_id = true;
+  }
+
+  if VUNLIKELY (!parse_someip_id(instance_text, instance)) {
+    return false;
+  }
+
+  if (impl_type == kServer || impl_type == kClient) {
+    const auto method_iter = active_dictionary->find("method");
+
+    if (method_iter != active_dictionary->end()) {
+      uint16_t query_method = 0;
+
+      if VUNLIKELY (!parse_someip_id(method_iter->second, query_method)) {
+        return false;
+      }
+
+      const bool caller_override = env_remapped && protocol->dictionary.find("method") != protocol->dictionary.end();
+
+      if VUNLIKELY (!caller_override && has_path_id && query_method != path_id) {
+        return false;
+      }
+
+      method = query_method;
+    } else if (has_path_id) {
+      method = path_id;
+    } else {
+      return false;
+    }
+  } else {
+    const auto groups_iter = active_dictionary->find("groups");
+
+    if (groups_iter != active_dictionary->end() && !groups_iter->second.empty()) {
+      if VUNLIKELY (!parse_someip_groups(groups_iter->second, groups)) {
         return false;
       }
     }
 
-    const auto field_iter = protocol->dictionary.find("field");
+    const auto event_iter = active_dictionary->find("event");
 
-    if (field_iter != protocol->dictionary.end()) {
+    if (event_iter != active_dictionary->end()) {
+      uint16_t query_event = 0;
+
+      if VUNLIKELY (!parse_someip_id(event_iter->second, query_event)) {
+        return false;
+      }
+
+      const bool caller_override = env_remapped && protocol->dictionary.find("event") != protocol->dictionary.end();
+
+      if VUNLIKELY (!caller_override && has_path_id && query_event != path_id) {
+        return false;
+      }
+
+      method = query_event;
+    } else if (has_path_id) {
+      method = path_id;
+    } else {
+      return false;
+    }
+
+    if (groups.empty() && method != 0) {
+      groups.emplace(method == std::numeric_limits<uint16_t>::max() ? static_cast<uint16_t>(1) : method);
+    }
+
+    const auto field_iter = active_dictionary->find("field");
+
+    if (field_iter != active_dictionary->end()) {
       field = Helpers::to_int(field_iter->second, 0) != 0;
+    } else if (impl_type == kSetter || impl_type == kGetter) {
+      field = true;
     }
   }
 
-  if (!protocol->fragment.empty()) {
-    type = protocol->fragment;
+  if (!active_fragment.empty()) {
+    type.assign(active_fragment.data(), active_fragment.size());
   }
 
   return true;
@@ -231,8 +424,8 @@ bool SomeipTransport::is_valid() const {
     return false;
   }
 
-  if VUNLIKELY ((groups.empty() || event == 0) && (get_impl_type() == kPublisher || get_impl_type() == kSubscriber ||
-                                                   get_impl_type() == kSetter || get_impl_type() == kGetter)) {
+  if VUNLIKELY ((groups.empty() || method == 0) && (get_impl_type() == kPublisher || get_impl_type() == kSubscriber ||
+                                                    get_impl_type() == kSetter || get_impl_type() == kGetter)) {
     return false;
   }
 
@@ -267,7 +460,7 @@ std::ostream& operator<<(std::ostream& ostream, const SomeipTransport& transport
           << "[type]" << +transport.get_impl_type() << std::hex << "[service]0x" << transport.service << "[instance]0x"
           << transport.instance << "[method]0x" << transport.method << "[groups]";
   write_groups(ostream, transport.groups);
-  ostream << "[event]0x" << transport.event << std::dec << "[field]" << transport.field;
+  ostream << std::dec << "[field]" << transport.field;
 
   if (!transport.type.empty()) {
     ostream << "[protocol]" << transport.type;

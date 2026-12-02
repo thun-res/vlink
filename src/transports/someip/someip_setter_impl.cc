@@ -39,12 +39,12 @@ void SomeipSetterImpl::init() {
 
   object_->add_impl(this);
 
-  object_->offer_event(transport_.event, transport_.groups, true);
+  object_->offer_event(transport_.method, transport_.groups, true);
   object_->start();
 }
 
 void SomeipSetterImpl::deinit() {
-  object_->stop_offer_event(transport_.event, transport_.groups, true);
+  object_->stop_offer_event(transport_.method, transport_.groups, true);
   object_->remove_impl(this);
 }
 
@@ -53,7 +53,7 @@ const Transport* SomeipSetterImpl::get_transport() const { return &transport_; }
 const AbstractNode* SomeipSetterImpl::get_abstract_node() const { return object_.get(); }
 
 void SomeipSetterImpl::write(const Bytes& msg_data) {
-  static_cast<void>(object_->publish(transport_.event, msg_data, true));
+  static_cast<void>(object_->publish(transport_.method, msg_data, true));
 }
 
 void SomeipSetterImpl::sync(SyncCallback&& callback) {

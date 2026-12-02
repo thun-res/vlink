@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <csignal>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -46,6 +47,7 @@
 #include <winsock2.h>
 #endif
 
+#include "./base/helpers.h"
 #include "./base/message_loop.h"
 #include "./base/utils.h"
 #include "./impl/server_impl.h"
@@ -132,6 +134,59 @@ static bool is_true_value(std::string_view value) {
   return lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on";
 }
 
+static bool parse_json_u16(const nlohmann::json& value, uint16_t& out) {
+  if (value.is_number_unsigned()) {
+    const auto v = value.get<uint64_t>();
+
+    if VUNLIKELY (v > std::numeric_limits<uint16_t>::max()) {
+      return false;
+    }
+
+    out = static_cast<uint16_t>(v);
+    return true;
+  }
+
+  if (value.is_number_integer()) {
+    const auto v = value.get<int64_t>();
+
+    if VUNLIKELY (v < 0 || v > std::numeric_limits<uint16_t>::max()) {
+      return false;
+    }
+
+    out = static_cast<uint16_t>(v);
+    return true;
+  }
+
+  if VUNLIKELY (!value.is_string()) {
+    return false;
+  }
+
+  const auto& text = value.get_ref<const std::string&>();
+
+  if VUNLIKELY (text.empty()) {
+    return false;
+  }
+
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  int base = 10;
+
+  if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    begin += 2;
+    base = 16;
+  }
+
+  uint32_t parsed = 0;
+  const auto result = std::from_chars(begin, end, parsed, base);
+
+  if VUNLIKELY (result.ec != std::errc() || result.ptr != end || parsed > std::numeric_limits<uint16_t>::max()) {
+    return false;
+  }
+
+  out = static_cast<uint16_t>(parsed);
+  return true;
+}
+
 // SomeipFactory
 SomeipFactory::SomeipFactory() {
   Bytes::init_memory_pool();
@@ -162,8 +217,38 @@ SomeipFactory::~SomeipFactory() {
 
 bool SomeipFactory::load_global_config_file(const std::string& filepath) { return get().load_config_file(filepath); }
 
+std::optional<SomeipTopicMapping> SomeipFactory::lookup_topic_mapping(std::string_view topic) {
+  auto& factory = get();
+  std::lock_guard lock(factory.config_mtx_);
+
+  if (factory.topic_mappings_.empty()) {
+    return std::nullopt;
+  }
+
+  const auto iter = factory.topic_mappings_.find(std::string(topic));
+
+  if (iter == factory.topic_mappings_.end()) {
+    return std::nullopt;
+  }
+
+  return iter->second;
+}
+
 bool SomeipFactory::load_config_file(const std::string& filepath) {
-  std::ifstream stream(filepath);
+  std::error_code ec;
+#ifdef _WIN32
+  const std::filesystem::path path(Helpers::string_to_wstring(filepath));
+#else
+  const std::filesystem::path path(filepath);
+#endif
+  const auto status = std::filesystem::status(path, ec);
+
+  if VUNLIKELY (ec || !std::filesystem::is_regular_file(status)) {
+    CLOG_E("SomeipFactory: Config file does not exist or is not a regular file [%s].", filepath.c_str());
+    return false;
+  }
+
+  std::ifstream stream(path);
 
   if VUNLIKELY (!stream.is_open()) {
     CLOG_E("SomeipFactory: Cannot open config file [%s].", filepath.c_str());
@@ -171,11 +256,16 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
   }
 
   try {
-    nlohmann::json root;
-    stream >> root;
+    const auto root = nlohmann::json::parse(stream, nullptr, false);
+
+    if VUNLIKELY (root.is_discarded() || !root.is_object()) {
+      CLOG_E("SomeipFactory: Invalid JSON config [%s].", filepath.c_str());
+      return false;
+    }
 
     Transport::PropertiesMap parsed_global;
     std::map<std::pair<uint16_t, uint16_t>, ServiceConfig> parsed_services;
+    std::unordered_map<std::string, SomeipTopicMapping> parsed_mappings;
 
     const auto scalar = [](const nlohmann::json& value) {
       if (value.is_string()) {
@@ -197,25 +287,9 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
       return std::string();
     };
 
-    const auto id = [&scalar](const nlohmann::json& value) {
-      const auto text = scalar(value);
-      const char* begin = text.data();
-      const char* end = begin + text.size();
-      int base = 10;
-
-      if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
-        begin += 2;
-        base = 16;
-      }
-
-      uint64_t parsed = 0;
-      const auto result = std::from_chars(begin, end, parsed, base);
-
-      if (result.ec != std::errc() || result.ptr != end || parsed > std::numeric_limits<uint16_t>::max()) {
-        return uint16_t{0};
-      }
-
-      return static_cast<uint16_t>(parsed);
+    const auto id = [](const nlohmann::json& value) {
+      uint16_t parsed = 0;
+      return parse_json_u16(value, parsed) ? parsed : uint16_t{0};
     };
 
     const auto port_value = [&id](const nlohmann::json& value) {
@@ -361,10 +435,112 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
       }
     };
 
+    const auto parse_mappings = [&parsed_mappings, &filepath](const nlohmann::json& config) {
+      if (!config.contains("mappings")) {
+        return;
+      }
+
+      const auto& mappings = config["mappings"];
+
+      if VUNLIKELY (!mappings.is_array()) {
+        CLOG_W("SomeipFactory: Ignoring non-array 'mappings' field in [%s].", filepath.c_str());
+        return;
+      }
+
+      for (const auto& entry : mappings) {
+        if VUNLIKELY (!entry.is_object() || !entry.contains("url") || !entry["url"].is_string() ||
+                      !entry.contains("service") || !entry.contains("instance") || !entry.contains("method")) {
+          CLOG_W("SomeipFactory: Ignoring incomplete mapping entry in [%s].", filepath.c_str());
+          continue;
+        }
+
+        const auto& raw_url = entry["url"].get_ref<const std::string&>();
+        std::string_view topic_view(raw_url);
+
+        if (Helpers::has_startwith(raw_url, "someip://")) {
+          topic_view.remove_prefix(9);
+        } else if (Helpers::has_startwith(raw_url, "osomeip://")) {
+          topic_view.remove_prefix(10);
+        } else if (Helpers::has_startwith(raw_url, "vsomeip://")) {
+          topic_view.remove_prefix(10);
+        }
+
+        if VUNLIKELY (topic_view.empty() || topic_view.find("://") != std::string_view::npos ||
+                      topic_view.find_first_of("?#") != std::string_view::npos) {
+          CLOG_W("SomeipFactory: Ignoring invalid mapping url [%s] in [%s].", raw_url.c_str(), filepath.c_str());
+          continue;
+        }
+
+        SomeipTopicMapping mapping;
+
+        if VUNLIKELY (!parse_json_u16(entry["service"], mapping.service) ||
+                      !parse_json_u16(entry["instance"], mapping.instance) ||
+                      !parse_json_u16(entry["method"], mapping.method) || mapping.service == 0 ||
+                      mapping.instance == 0) {
+          CLOG_W("SomeipFactory: Ignoring mapping [%s] with invalid SOME/IP IDs in [%s].", raw_url.c_str(),
+                 filepath.c_str());
+          continue;
+        }
+
+        bool entry_valid = true;
+
+        if (entry.contains("groups")) {
+          const auto& groups_json = entry["groups"];
+
+          if VUNLIKELY (!groups_json.is_array()) {
+            entry_valid = false;
+          } else {
+            for (const auto& group_elem : groups_json) {
+              uint16_t group_id = 0;
+
+              if VUNLIKELY (!parse_json_u16(group_elem, group_id)) {
+                entry_valid = false;
+                break;
+              }
+
+              mapping.groups.emplace(group_id);
+            }
+          }
+        }
+
+        if (entry_valid && entry.contains("field")) {
+          if VUNLIKELY (!entry["field"].is_boolean()) {
+            entry_valid = false;
+          } else {
+            mapping.field = entry["field"].get<bool>();
+          }
+        }
+
+        if (entry_valid && entry.contains("protocol")) {
+          if VUNLIKELY (!entry["protocol"].is_string()) {
+            entry_valid = false;
+          } else {
+            const auto proto = to_lower_ascii(entry["protocol"].get_ref<const std::string&>());
+
+            if (proto == "tcp" || proto == "udp") {
+              mapping.protocol = proto;
+            } else {
+              entry_valid = false;
+            }
+          }
+        }
+
+        if VUNLIKELY (!entry_valid) {
+          CLOG_W("SomeipFactory: Ignoring mapping [%s] with invalid optional fields in [%s].", raw_url.c_str(),
+                 filepath.c_str());
+          continue;
+        }
+
+        parsed_mappings[std::string(topic_view)] = std::move(mapping);
+      }
+    };
+
     apply_simple_config(root);
+    parse_mappings(root);
 
     if (root.contains("opensomeip") && root["opensomeip"].is_object()) {
       apply_simple_config(root["opensomeip"]);
+      parse_mappings(root["opensomeip"]);
     }
 
     if (root.contains("services") && root["services"].is_array()) {
@@ -416,6 +592,7 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
     std::lock_guard lock(config_mtx_);
     config_properties_ = std::move(parsed_global);
     service_configs_ = std::move(parsed_services);
+    topic_mappings_ = std::move(parsed_mappings);
   } catch (const nlohmann::json::exception& error) {
     CLOG_E("SomeipFactory: Invalid JSON config [%s]: %s.", filepath.c_str(), error.what());
     return false;
@@ -1948,6 +2125,18 @@ void SomeipClient::unsubscribe(const SomeipTransport::Groups& groups) {
 
     if (group_ref_counts_.empty()) {
       field_cache_.clear();
+    } else if (!removed_groups.empty()) {
+      for (auto cache_iter = field_cache_.begin(); cache_iter != field_cache_.end();) {
+        for (const auto group : removed_groups) {
+          cache_iter->second.groups.erase(group);
+        }
+
+        if (cache_iter->second.groups.empty()) {
+          cache_iter = field_cache_.erase(cache_iter);
+        } else {
+          ++cache_iter;
+        }
+      }
     }
   }
 
@@ -2010,14 +2199,24 @@ bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data,
 
 void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
   std::unique_lock dispatch_lock(object_mutex());
+  const auto* conf = owner->get_target_transport<SomeipTransport>();
   const auto iter = field_cache_.find(event);
+  bool group_matched = false;
 
-  if (iter == field_cache_.end()) {
+  if (iter != field_cache_.end() && conf != nullptr) {
+    for (const auto group : conf->groups) {
+      if (iter->second.groups.find(group) != iter->second.groups.end()) {
+        group_matched = true;
+        break;
+      }
+    }
+  }
+
+  if (iter == field_cache_.end() || !group_matched) {
     dispatch_lock.unlock();
     SomeipTransport::Groups existing_groups;
 
-    if (has_started_.load(std::memory_order_acquire) && connected_.load(std::memory_order_acquire)) {
-      const auto* conf = owner->get_target_transport<SomeipTransport>();
+    if (has_started_.load(std::memory_order_acquire) && connected_.load(std::memory_order_acquire) && conf != nullptr) {
       std::lock_guard lock(mtx_);
 
       for (const auto group : conf->groups) {
@@ -2040,7 +2239,7 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
     return;
   }
 
-  Bytes cached = Bytes::deep_copy(iter->second.data(), iter->second.size());
+  Bytes cached = Bytes::deep_copy(iter->second.payload.data(), iter->second.payload.size());
   bool should_invoke = false;
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
@@ -2077,7 +2276,7 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
           self->invoke_callback(owner, [&self, owner, message_loop, event, &data]() {
             const auto current = self->field_cache_.find(event);
             if (owner->get_message_loop() == message_loop && !owner->has_suspend &&
-                current != self->field_cache_.end() && current->second == data) {
+                current != self->field_cache_.end() && current->second.payload == data) {
               self->invoke_msg_callback(owner, data);
             }
           });
@@ -2483,36 +2682,39 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
 
     std::unique_lock dispatch_lock(object_mutex());
     const auto iter = field_cache_.find(received->get_method_id());
-    bool cached = iter != field_cache_.end();
 
-    if (cached) {
-      iter->second.deep_copy(data);
+    if (iter != field_cache_.end()) {
+      iter->second.payload.deep_copy(data);
     }
 
-    traverse_msg_callback(
-        [this, received, &data, &cached, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
-          const auto* conf = impl->get_target_transport<SomeipTransport>();
+    traverse_msg_callback([this, received, &data, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
+      const auto* conf = impl->get_target_transport<SomeipTransport>();
 
-          if (conf->event != received->get_method_id() || impl->has_suspend) {
-            return;
-          }
+      if (conf->method != received->get_method_id() || impl->has_suspend) {
+        return;
+      }
 
-          if (conf->field && !cached) {
-            field_cache_[conf->event].deep_copy(data);
-            cached = true;
-          }
+      if (conf->field) {
+        auto [cache_iter, inserted] = field_cache_.try_emplace(conf->method);
 
-          auto* loop = impl->get_message_loop();
+        if (inserted) {
+          cache_iter->second.payload.deep_copy(data);
+        }
 
-          if (!loop) {
-            callback(data);
-          } else if (!first_route.loop) {
-            first_route = {loop, impl->get_loop_gate()};
-          } else if (loop != first_route.loop &&
-                     std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
-            other_routes.push_back({loop, impl->get_loop_gate()});
-          }
-        });
+        cache_iter->second.groups.insert(conf->groups.begin(), conf->groups.end());
+      }
+
+      auto* loop = impl->get_message_loop();
+
+      if (!loop) {
+        callback(data);
+      } else if (!first_route.loop) {
+        first_route = {loop, impl->get_loop_gate()};
+      } else if (loop != first_route.loop &&
+                 std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
+        other_routes.push_back({loop, impl->get_loop_gate()});
+      }
+    });
 
     dispatch_lock.unlock();
 
@@ -2530,7 +2732,7 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
         self->traverse_msg_callback([loop, &message, &loop_data](NodeImpl* impl, const auto& callback) {
           const auto* conf = impl->get_target_transport<SomeipTransport>();
 
-          if (impl->get_message_loop() == loop && !impl->has_suspend && conf->event == message->get_method_id()) {
+          if (impl->get_message_loop() == loop && !impl->has_suspend && conf->method == message->get_method_id()) {
             callback(loop_data);
           }
         });

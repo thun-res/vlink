@@ -41,12 +41,12 @@ void SomeipGetterImpl::init() {
 }
 
 void SomeipGetterImpl::deinit() {
+  object_->remove_impl(this);
+
   if (has_subscribed_) {
     object_->unsubscribe(transport_.groups);
     has_subscribed_ = false;
   }
-
-  object_->remove_impl(this);
 }
 
 bool SomeipGetterImpl::suspend() {
@@ -76,7 +76,7 @@ bool SomeipGetterImpl::listen(MsgCallback&& callback) {
   }
 
   object_->start();
-  object_->replay_field(this, transport_.event);
+  object_->replay_field(this, transport_.method);
 
   return true;
 }

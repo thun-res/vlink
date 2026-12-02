@@ -282,6 +282,35 @@ TEST_SUITE("impl-Url") {
         CHECK_FALSE(Url(scheme + "://hal/imu/").parse(kGetter));
         CHECK_FALSE(Url(scheme + ":other://hal/imu").parse(kGetter));
         CHECK_FALSE(named.parse(kClient));
+
+        Url compact(scheme + "://hal/speed");
+        REQUIRE(compact.parse(kPublisher));
+        CHECK(compact.is_valid());
+        auto compact_expected = expected;
+        compact_expected.instance = 2;
+        compact_expected.groups = {0x8010};
+        compact_expected.method = 0x8010;
+        compact_expected.field = false;
+        compact_expected.type = "udp";
+        CHECK(*static_cast<const decltype(expected)*>(compact.get_target()) == compact_expected);
+
+        Url compact_override(scheme + "://hal/speed?groups=3#tcp");
+        REQUIRE(compact_override.parse(kGetter));
+        CHECK(compact_override.is_valid());
+        compact_expected.groups = {3};
+        compact_expected.field = true;
+        compact_expected.type = "tcp";
+        CHECK(*static_cast<const decltype(expected)*>(compact_override.get_target()) == compact_expected);
+
+        Url numeric_prefix(scheme + "://42/imu");
+        REQUIRE(numeric_prefix.parse(kClient));
+        CHECK(numeric_prefix.is_valid());
+        const auto* parsed_num = static_cast<const decltype(expected)*>(numeric_prefix.get_target());
+        REQUIRE(parsed_num != nullptr);
+        CHECK_EQ(parsed_num->service, 1);
+        CHECK_EQ(parsed_num->instance, 2);
+        CHECK_EQ(parsed_num->method, 3);
+        CHECK_FALSE(Url(scheme + "://bad/conflict").parse(kClient));
       };
 #ifdef VLINK_SUPPORT_SOMEIP
       const SomeipTransport expected(0x1234, 1, {1}, 16, true);
@@ -293,6 +322,50 @@ TEST_SUITE("impl-Url") {
 #endif
       return;
     }
+
+#ifdef VLINK_SUPPORT_SOMEIP
+    if (child_case == "someip-cfg-remap" || child_case == "someip-cfg-remap-precedence") {
+      const bool has_env_override = child_case == "someip-cfg-remap-precedence";
+      auto check_cfg_remap = [has_env_override](const std::string& scheme, auto sample) {
+        Url cfg_only(scheme + "://cfg/imu");
+        REQUIRE(cfg_only.parse(kPublisher));
+        CHECK(cfg_only.is_valid());
+        auto expected_cfg = sample;
+        expected_cfg.service = 0x2001;
+        expected_cfg.instance = 1;
+        expected_cfg.method = 0x8010;
+        expected_cfg.groups = {0x8010};
+        expected_cfg.field = false;
+        expected_cfg.type = "udp";
+        CHECK(*static_cast<const decltype(sample)*>(cfg_only.get_target()) == expected_cfg);
+
+        Url shared(scheme + "://cfg/shared");
+        REQUIRE(shared.parse(kGetter));
+        CHECK(shared.is_valid());
+        auto expected_shared = sample;
+        if (has_env_override) {
+          expected_shared.service = 0x3002;
+          expected_shared.instance = 2;
+          expected_shared.method = 0x8099;
+          expected_shared.groups = {0x9};
+          expected_shared.field = true;
+          expected_shared.type = "tcp";
+        } else {
+          expected_shared.service = 0x2002;
+          expected_shared.instance = 1;
+          expected_shared.method = 0x8020;
+          expected_shared.groups = {0x8020};
+          expected_shared.field = true;
+          expected_shared.type = "";
+        }
+        CHECK(*static_cast<const decltype(sample)*>(shared.get_target()) == expected_shared);
+      };
+      const SomeipTransport someip_sample(1, 1, 1);
+      check_cfg_remap("someip", someip_sample);
+      check_cfg_remap("osomeip", someip_sample);
+      return;
+    }
+#endif
 #endif
 
     if (child_case == "plugin-autoload-disabled") {
@@ -470,12 +543,54 @@ TEST_SUITE("impl-Url") {
 
 #if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
     const auto path = std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_remap_" + Utils::get_pid_str());
-    std::ofstream(path) << R"({"hal/imu":"0x1234/1?groups=1&event=16&field=1#udp"})";
-    run_url_child_case("someip-remap",
-                       {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path)}, {"VLINK_SOMEIP_BIND", ""}});
+    std::ofstream(path)
+        << R"({"hal/imu":"0x1234/1?groups=1&event=16&field=1#udp","hal/speed":"0x1234/2/0x8010#udp","42/imu":"1/2?method=3","bad/conflict":"1/1/2?method=3"})";
+    run_url_child_case("someip-remap", {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path)},
+                                        {"VLINK_SOMEIP_CFG", ""},
+                                        {"VLINK_VSOMEIP_CFG", ""},
+                                        {"VSOMEIP_CONFIGURATION", ""},
+                                        {"VLINK_SOMEIP_BIND", ""}});
     std::filesystem::remove(path);
     run_url_child_case("someip-remap-invalid", {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path.parent_path())},
+                                                {"VLINK_SOMEIP_CFG", ""},
+                                                {"VLINK_VSOMEIP_CFG", ""},
+                                                {"VSOMEIP_CONFIGURATION", ""},
                                                 {"VLINK_SOMEIP_BIND", ""}});
+
+#ifdef VLINK_SUPPORT_SOMEIP
+    const auto cfg_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_cfg_" + Utils::get_pid_str() + ".json");
+    const auto override_remap_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_override_remap_" + Utils::get_pid_str() + ".json");
+    std::ofstream(cfg_path) << R"({
+      "unicast": "127.0.0.1",
+      "mappings": [
+        {
+          "url": "someip://cfg/imu",
+          "service": "0x2001",
+          "instance": 1,
+          "method": "0x8010",
+          "protocol": "udp"
+        },
+        {
+          "url": "cfg/shared",
+          "service": "0x2002",
+          "instance": 1,
+          "method": "0x8020"
+        }
+      ]
+    })";
+    std::ofstream(override_remap_path) << R"({"cfg/shared":"0x3002/2/0x8099?groups=0x9#tcp"})";
+    run_url_child_case("someip-cfg-remap", {{"VLINK_SOMEIP_CFG", Helpers::path_to_string(cfg_path)},
+                                            {"VLINK_SOMEIP_REMAP", ""},
+                                            {"VLINK_SOMEIP_BIND", ""}});
+    run_url_child_case("someip-cfg-remap-precedence",
+                       {{"VLINK_SOMEIP_CFG", Helpers::path_to_string(cfg_path)},
+                        {"VLINK_SOMEIP_REMAP", Helpers::path_to_string(override_remap_path)},
+                        {"VLINK_SOMEIP_BIND", ""}});
+    std::filesystem::remove(cfg_path);
+    std::filesystem::remove(override_remap_path);
+#endif
 #endif
 
     run_url_child_case("plugin-autoload-disabled", {});
