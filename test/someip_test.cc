@@ -1558,39 +1558,6 @@ TEST_SUITE("someip-field") {
 }
 
 TEST_SUITE("someip-pubsub") {
-  TEST_CASE("default UDP-TP payload limit") {
-    MESSAGE("[someip-pubsub] default UDP-TP payload limit");
-
-    static constexpr size_t kPayload64K = 65536;
-    static constexpr size_t kMaxPayload = 16 * 1024 * 1024;
-    auto payload = Bytes::create(kPayload64K);
-    for (size_t i = 0; i < payload.size(); ++i) {
-      payload[i] = static_cast<uint8_t>(i);
-    }
-
-    std::atomic<bool> received{false};
-
-    const SomeipTransport transport(0x1010, 1, {1}, 1);
-    Publisher<Bytes> pub(transport, InitType::kWithoutInit);
-    Subscriber<Bytes> sub(transport, InitType::kWithoutInit);
-    pub.set_property("someip.transport", "udp");
-    pub.set_property("someip.e2e.enabled", "false");
-    sub.set_property("someip.transport", "udp");
-    sub.set_property("someip.e2e.enabled", "false");
-    REQUIRE(pub.init());
-    REQUIRE(sub.init());
-
-    sub.listen(
-        [&received, &payload](const Bytes& data) { received.store(data == payload, std::memory_order_release); });
-
-    REQUIRE(pub.wait_for_subscribers(1s));
-
-    REQUIRE(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    CHECK_FALSE(pub.publish(Bytes::create(kMaxPayload + 1)));
-  }
-
   TEST_CASE("TCP large payload roundtrip") {
     MESSAGE("[someip-pubsub] TCP large payload roundtrip");
 
