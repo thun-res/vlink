@@ -1184,8 +1184,8 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
 | `VLINK_SOMEIP_BIND` | `someip` / `osomeip` / `vsomeip` | 运行时覆盖 `someip://`、`osomeip://`、`vsomeip://` 的底层后端 |
-| `VLINK_SOMEIP_REMAP` | 文件路径 | 两个后端共用的 topic 映射 JSON，如 `{"hal/imu":"0x1234/1?groups=1&event=16"}`。各后端首次解析无查询参数的 URL 时读取，按完整 topic 匹配 |
-| `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json`） |
+| `VLINK_SOMEIP_REMAP` | 文件路径 | 两个后端共用的独立 topic 映射 JSON，如 `{"hal/imu":"0x1234/1/0x8010"}`（亦支持带 `someip://`/`osomeip://`/`vsomeip://` 前缀或 `?groups=&event=` 查询写法）；优先于配置文件中的 `"mappings"` 数组。解析 URL 时按完整 topic 匹配，调用方附带的查询参数与 `#tcp`/`#udp` 片段覆盖映射值 |
+| `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json`），支持内置 `"mappings"` 数组 |
 | `VLINK_SOMEIP_TRANSPORT` | `udp` / `tcp` | OpenSOMEIP L4 传输协议 |
 | `VLINK_SOMEIP_LOCAL_IP` | IPv4 地址 | OpenSOMEIP 本地绑定地址 |
 | `VLINK_SOMEIP_LOCAL_PORT` | 端口号 | OpenSOMEIP 本地端口覆盖 |
@@ -1197,12 +1197,13 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `VLINK_SOMEIP_SD_MULTICAST_IP` | IPv4 组播地址 | OpenSOMEIP SD 组播地址（默认 `224.224.224.245`） |
 | `VLINK_SOMEIP_SD_MULTICAST_PORT` | 端口号 | OpenSOMEIP SD UDP 端口（默认 `30490`） |
 | `VLINK_SOMEIP_E2E` | `true` / `false` | 是否启用 OpenSOMEIP E2E 保护 |
-| `VLINK_VSOMEIP_CFG` | 文件路径 | vsomeip JSON 配置文件路径（示例：`src/transports/vsomeip/etc/vsomeip_config.json`），设置时优先于 `VSOMEIP_CONFIGURATION` |
+| `VLINK_VSOMEIP_CFG` | 文件路径或目录 | vsomeip 原生 JSON 配置文件或目录路径（示例：`src/transports/vsomeip/etc/vsomeip_config.json`），设置时优先于 `VSOMEIP_CONFIGURATION` |
 
 生效边界与节点属性（`set_property` / `SomeipTransport::set_global_property`）：
 
-- 优先级：`默认值 < JSON（VLINK_SOMEIP_CFG） < 环境变量（VLINK_SOMEIP_*） < 全局属性 < URL 片段（#tcp / #udp） < 节点属性`；属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
-- `vsomeip` 同样支持 `VLINK_SOMEIP_REMAP`，URL 片段优先于映射值的片段。远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
+- 属性优先级：`默认值 < JSON（VLINK_SOMEIP_CFG） < 环境变量（VLINK_SOMEIP_*） < 全局属性 < URL 片段（#tcp / #udp） < 节点属性`；属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
+- topic 映射优先级：`OpenSOMEIP 配置文件 "mappings"（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file） < 环境变量文件（VLINK_SOMEIP_REMAP） < 调用方 URL 的 ?query 与 #tcp/#udp 片段`。`vsomeip://` 的命名 URL 映射使用 `VLINK_SOMEIP_REMAP`。
+- `vsomeip` 远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
 - `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]` 或节点 `set_property()`。
 - 节点属性完整键集合：`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`。
 
@@ -1241,7 +1242,18 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `unreliable` | 端口号或 `{"port": N}` | UDP 服务端口 |
 | `reliable` | 端口号或 `{"port": N, "enable-magic-cookies": bool}` | TCP 服务端口；对象形式支持开启 SOME/IP TCP Magic Cookies |
 
-3. **兼容 `vsomeip.json` 字段**（可直接复用既有 vsomeip 配置中的核心字段）：
+3. **`mappings[]` 结构化 URL 映射数组**（仅 OpenSOMEIP `someip_config.json` 支持；`opensomeip.mappings` 按 `url` 覆盖顶层同名条目，`VLINK_SOMEIP_REMAP` 环境变量优先级更高）：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `url` | 字符串 | 是 | 业务 URL（如 `"someip://hal/imu"`、`"osomeip://hal/imu"` 或 `"hal/imu"`，自动剥离 SOME/IP scheme，不含 `?`/`#`） |
+| `service` / `instance` | 16 位整数或 `"0x..."` 字符串 | 是 | 非零 Service ID 与 Instance ID |
+| `method` | 16 位整数或 `"0x..."` 字符串 | 是 | 统一接口 ID（RPC Method ID 或 Event/Field ID） |
+| `groups` | 16 位整数/字符串数组 | 否 | Event Group ID 列表（如 `["0x0001", "0x0002"]`）；省略或为空数组时按 `{method}` 默认成组（`0xFFFF` 回退 `1`），调用方 `?groups=` 可覆盖 |
+| `field` | 布尔 | 否 | 是否为 SOME/IP Field；省略时由节点角色推导（`Setter`/`Getter` 默认 `true`），调用方 `?field=` 可覆盖 |
+| `protocol` | `udp` / `tcp` | 否 | 传输协议，调用方 `#tcp`/`#udp` 片段可覆盖 |
+
+4. **兼容 `vsomeip.json` 字段**（可直接复用既有 vsomeip 配置中的核心字段）：
 
 - `unicast` → 映射为 `someip.local_ip`；
 - `applications[]` → 按当前进程名匹配 `name`，将其 `id` 映射为 `someip.client_id`；
@@ -1267,6 +1279,24 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
   "services": [
     { "service": "0x1234", "instance": "0x0001", "unreliable": 30509 },
     { "service": "0x5678", "instance": "0x0001", "reliable": { "port": 30510, "enable-magic-cookies": true } }
+  ],
+  "mappings": [
+    {
+      "url": "someip://hal/imu",
+      "service": "0x1234",
+      "instance": "0x0001",
+      "method": "0x8010",
+      "groups": ["0x0001"],
+      "field": false,
+      "protocol": "udp"
+    },
+    {
+      "url": "someip://chassis/ctrl",
+      "service": "0x5678",
+      "instance": "0x0001",
+      "method": "0x0001",
+      "protocol": "tcp"
+    }
   ]
 }
 ```

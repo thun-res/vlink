@@ -314,7 +314,7 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 | **128 线 LiDAR → 感知融合** | 10–20 Hz × 4 MB | `shm://lidar/top` + `PointCloud`（两层零拷贝） | 0.22 ms 送达、0.06 µs 反序列化，内置 16-bit 量化与体素降采样 |
 | **人形全身动力学伺服回路** | 500–2,000 Hz × 256 B | `intra://ctrl/wbc#direct` 或 `shm2://ctrl/wbc` | 50 ns 同进程直达，或无 RouDi 守护 Rust 共享内存进程隔离 |
 | **跨算力板协同 / ROS 2 互通** | 20–100 Hz × 64 KB | `dds://plan/traj?qos=best` + 原生 XCDR | 免独立桥接直连 ROS 2 节点，配 `dds.noblock` 防网络拥塞反卡控制线程 |
-| **底盘执行 ECU 服务调用** | 50–100 Hz × 64 B | `someip://1001/1?method=1` + ARXML 生成器 | 严守 AUTOSAR R25-11 线格式，自动生成带超限校验的 C++17 头文件 |
+| **底盘执行 ECU 服务调用** | 50–100 Hz × 64 B | `someip://1001/1/1` + ARXML 生成器 | 严守 AUTOSAR R25-11 线格式，自动生成带超限校验的 C++17 头文件 |
 | **座舱 3D SR / 远程看车** | 10–30 Hz | `fdbus://` 或 `ProxyServer` + Qt / Foxglove / Rerun | 四层 `bridge=1` 防回环；本地 14 类 OSG 3D 与远程双 Web 同源转换 |
 | **云边遥操作 / 异常黑匣子** | 广域网 / 事件触发 | `zenoh://` + `Security v2` + `TriggerRecorder` | TLS 与 34 B 固定头 AEAD 叠加，可配置进程内内存环抓回急刹与接管现场 |
 

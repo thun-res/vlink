@@ -33,14 +33,13 @@ namespace Common {  // NOLINT(readability-identifier-naming)
 // (scheme only); default scheme is dds://. The SOME/IP fallback uses service
 // 0x01 / instance 0x02, method 0x1 -- adjust to match your service catalog.
 inline std::string get_method_url() {
-  return get_transport_url("METHOD_URL", "METHOD_TRANSPORT", "helloworld/method", "someip://0x01/0x02?method=0x1");
+  return get_transport_url("METHOD_URL", "METHOD_TRANSPORT", "helloworld/method", "someip://0x01/0x02/0x0001");
 }
 
 // Resolve the event (pub/sub) channel URL. Same precedence rules as above.
-// SOME/IP fallback uses service 0x01 / instance 0x02, eventgroup 0x1, event 0x2.
+// SOME/IP fallback uses service 0x01 / instance 0x02, event 0x8002.
 inline std::string get_event_url() {
-  return get_transport_url("EVENT_URL", "EVENT_TRANSPORT", "helloworld/event",
-                           "someip://0x01/0x02?groups=0x1&event=0x2");
+  return get_transport_url("EVENT_URL", "EVENT_TRANSPORT", "helloworld/event", "someip://0x01/0x02/0x8002");
 }
 
 }  // namespace Common

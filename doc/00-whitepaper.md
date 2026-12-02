@@ -647,7 +647,7 @@ auto pub_zenoh = vlink::Publisher<MySensor>::create_unique("zenoh://sensor/camer
 
 // SOME/IP 使用数值型 service/instance 以及 event/group 等协议标识
 auto pub_someip = vlink::Publisher<MySensor>::create_unique(
-    "someip://0x1234/0x5678?groups=0x1&event=0x10");
+    "someip://0x1234/0x5678/0x8010");
 ```
 
 这些代码的业务逻辑保持一致，主要变化是 URL scheme 及后端特定参数。其中 `intra://`、`shm://`、`dds://` 为稳定后端，`someip://` 和 `zenoh://` 目前为 Beta 状态。在大型系统中，传输协议的选择可以通过配置文件动态注入，实现业务代码层面的零修改切换。

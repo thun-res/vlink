@@ -149,7 +149,7 @@ URL 语法：`<scheme>://[<host>[:<port>]]/<path>[?<query>][#<frag>]`。`scheme`
 
 ![传输选型决策树](images/transport-decision-tree.png)
 
-高频 query 参数：DDS 系支持 `domain` / `depth` / `qos`；`shm`/`shm2` 支持 `domain` / `depth`；`zenoh` 另有 `shm=<bool>`；`mqtt` 用 `qos=<0|1|2>`。`someip`（`osomeip` / `vsomeip` 同构）的 `service` / `instance` 写在主机/路径段（`someip://<service>/<instance>`，数值支持 16 位十进制或 `0x` 十六进制），RPC 用 `?method=`、事件用 `?groups=&event=`、字段加 `?field=1`。完整参数与各后端能力见 [传输后端与 URL](04-transport.md)。
+高频 query 参数：DDS 系支持 `domain` / `depth` / `qos`；`shm`/`shm2` 支持 `domain` / `depth`；`zenoh` 另有 `shm=<bool>`；`mqtt` 用 `qos=<0|1|2>`。`someip`（`osomeip` / `vsomeip` 同构）推荐三段式 `someip://<service>/<instance>/<id>[?groups=<g1|g2>][#tcp|#udp]`（16 位十进制或 `0x` 十六进制，按节点类型自动推导 Method / Event / Field 与默认 Eventgroup，亦兼容 `?method=` / `?groups=&event=&field=1`、OpenSOMEIP 的 `someip_config.json` `"mappings"` 数组及两后端共用的 `VLINK_SOMEIP_REMAP` 命名 URL 映射）。完整参数与各后端能力见 [传输后端与 URL](04-transport.md)。
 
 ---
 

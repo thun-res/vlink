@@ -21,7 +21,7 @@ VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 AP
 |-----|------|
 | `intra://sensor/lidar` | 进程内传输，话题 `sensor/lidar` |
 | `dds://vehicle/speed?domain=42&depth=10&qos=sensor` | FastDDS，Domain 42，KeepLast(10)，`kSensor` QoS 预设 |
-| `someip://4660/22136?groups=1&event=16` | SOME/IP 事件端点，service 4660 / instance 22136（十进制，等价 hex `0x1234` / `0x5678`），event group 1，event 16 |
+| `someip://0x1234/0x5678/0x8010?groups=1\|2#udp` | SOME/IP 事件端点，service `0x1234` / instance `0x5678` / event `0x8010`，事件组 `1\|2`，UDP 传输（省略 `?groups=` 时默认独立成组） |
 
 ## 🚀 同代码跨传输
 

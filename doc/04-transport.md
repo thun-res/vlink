@@ -356,34 +356,39 @@ AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供
 
 OpenSOMEIP（默认集成 v0.2.2 + VLink 补丁）在关闭 E2E 时，默认 `UDP-TP` 与 `#tcp` 的单条业务载荷上限为 16 MiB（`16 * 1024 * 1024` 字节；UDP 大包同时受系统 `net.core.rmem_max` 接收缓冲区限制，大载荷建议优先选用 `#tcp`）。开启 E2E 时，`#tcp` 单条上限相应扣除 12 字节 E2E 头（`16 MiB - 12` 字节）；而默认 `UDP + E2E` 不启用 TP 分片，仅走单报上限 `1,416` 字节（扣除 16 字节 SOME/IP 头与 12 字节 E2E 头后，实际业务载荷上限为 **`1,388` 字节**）。
 
-URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可用 `VLINK_SOMEIP_REMAP` 将 `someip://hal/imu`、`vsomeip://hal/imu` 等 topic URL 映射到同一组 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
+URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可在 OpenSOMEIP 的 `someip_config.json`（`VLINK_SOMEIP_CFG`）`"mappings"` 结构化数组或两后端共用的 `VLINK_SOMEIP_REMAP` 文件中将 `someip://hal/imu`、`vsomeip://hal/imu` 等命名 URL 映射到对应 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
 
 ```
-# 方法：someip://<service>/<instance>?method=<id>   （或 osomeip:// / vsomeip://）
-# 事件：someip://<service>/<instance>?groups=<g1|g2>&event=<id>
-# 字段：someip://<service>/<instance>?groups=<g1|g2>&event=<id>&field=1
+# 推荐三段式写法（由节点类型自动决定 method / event / field）：
+someip://<service>/<instance>/<id>[?groups=<g1|g2>][#tcp|#udp]   # 或 osomeip:// / vsomeip://
+
+# 亦兼容显式查询参数写法（对接 ARXML / 既有配置时可显式指定 groups）：
+someip://<service>/<instance>?method=<id>
+someip://<service>/<instance>?groups=<g1|g2>&event=<id>[&field=1]
 ```
 
 | 参数 | 位置 | 语义 |
 | --- | --- | --- |
 | `service` | `<host>` | Service ID，16 位非零，十进制或 `0x` |
-| `instance` | `<path>` | Instance ID，16 位非零 |
-| `method` | `?method=` | Method ID，仅 Server/Client |
-| `groups` | `?groups=g1\|g2` | Event Group 集合，`\|` 分隔 |
-| `event` | `?event=` | Event ID |
-| `field` | `?field=1` | 字段模式（Setter/Getter） |
+| `instance` | `<path>` 第 1 段 | Instance ID，16 位非零 |
+| `id` | `<path>` 第 2 段（推荐） | 16 位接口 ID，统一存入 `SomeipTransport::method` / `VSomeipTransport::method`：`Server`/`Client` 作为 Method ID（建议 `0x0000–0x7FFF`）；`Publisher`/`Subscriber` 作为 Event ID（建议 `0x8000–0xFFFE`）；`Setter`/`Getter` 作为 Event ID 并自动置 `field=true` |
+| `groups` | `?groups=g1\|g2` | 可选 Event Group 集合，`\|` 分隔；省略时默认以 `method` 独立成组（`{method}`），对接外部 ECU/ARXML 时显式指定 |
+| `method` / `event` / `field` | `?method=` / `?event=` / `?field=` | 兼容显式查询参数：`?method=`（RPC）或 `?event=`（Event/Field）与路径 `<id>` 同时提供且值不一致时解析失败；`?field=0\|1` 控制字段标记 |
 
 ```cpp
 #include <vlink/vlink.h>
 
-vlink::Publisher<float> pub("someip://0x1234/0x5678?groups=0x1&event=0x10");
+vlink::Publisher<float> pub("someip://0x1234/0x5678/0x8010");
 pub.publish(80.5f);
 
-vlink::Subscriber<float> sub("someip://0x1234/0x5678?groups=0x1&event=0x10");
+vlink::Subscriber<float> sub("someip://0x1234/0x5678/0x8010");
 sub.listen([](const float& v) { VLOG_I("recv: ", v); });
+
+// 对接指定 Eventgroup 时追加 ?groups=；Setter/Getter 无需再手写 &field=1
+vlink::Setter<int> gear("someip://0x1234/0x5678/0x8020?groups=0x1");
 ```
 
-边界条件：事件与字段节点须同时设 `groups` 与 `event`，字段还需 `field=1`。`someip://` / `osomeip://` 可通过 `SomeipTransport::load_global_config_file()` 或 `VLINK_SOMEIP_CFG` 加载 JSON 配置（示例见 `src/transports/someip/etc/someip_config.json`，完整字段与 `services[]` / `vsomeip.json` 兼容说明见 [集成与配置 §13.25.3](13-integration.md#13253-someip--osomeip--vsomeip)）；`vsomeip://` 通过 `VSomeipTransport::load_global_config_file()` 或 `VLINK_VSOMEIP_CFG` / `VSOMEIP_CONFIGURATION` 加载配置（示例见 `src/transports/vsomeip/etc/vsomeip_config.json`）。启用标准 SOME/IP-SD（`someip.sd.enabled=true`）后，`someip://` 与 `vsomeip://` 可跨节点实现 RPC、Event 与 Field 全向互通。
+边界条件：`SomeipTransport` 与 `VSomeipTransport` 统一以 `method` 成员承载 Method ID 与 Event ID（无独立 `event` 成员）；三段式写法下，`Setter`/`Getter` 默认自动启用 `field=true`（显式传 `field=0` 会拒绝初始化），Event/Field 省略 `?groups=` 时默认使用 `{method}`（若 `method=0xFFFF` 则回退 `1`）；仍完全兼容旧 `?method=` / `?groups=&event=&field=1` 写法。`someip://` / `osomeip://` 可通过 `SomeipTransport::load_global_config_file()` 或 `VLINK_SOMEIP_CFG` 加载 JSON 配置（含 `"mappings"` 映射数组与 `services[]`，示例见 `src/transports/someip/etc/someip_config.json`，完整字段与 `vsomeip.json` 兼容说明见 [集成与配置 §13.25.3](13-integration.md#13253-someip--osomeip--vsomeip)）；`vsomeip://` 通过 `VSomeipTransport::load_global_config_file()` 或 `VLINK_VSOMEIP_CFG` / `VSOMEIP_CONFIGURATION` 加载原生 vsomeip 配置（示例见 `src/transports/vsomeip/etc/vsomeip_config.json`）。启用标准 SOME/IP-SD（`someip.sd.enabled=true`）后，`someip://` 与 `vsomeip://` 可跨节点实现 RPC、Event 与 Field 全向互通。
 
 ### 📦 4.6.7 mqtt:// / fdbus://（Beta）
 

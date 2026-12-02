@@ -30,7 +30,7 @@ VLink 通过 URL 将“业务话题”与“传输后端”两层概念解耦：
 |------|----------------------|
 | `dds://` / `ddsc://` | `domain`、`depth`、`qos`；FastDDS `dds://` 另支持 `part` / `topic` / `pub` / `sub` / `writer` / `reader` XML profile key |
 | `shm://` | `domain`、`depth`、`history`、`wait` |
-| `someip://` | `groups`、`event`、`field`、`method`、`major`、`minor` |
+| `someip://` / `vsomeip://` | 三段式 `<service>/<instance>/<id>` + 可选 `groups`（兼容 `method`/`event`/`field`）；fragment 选 `#tcp`/`#udp` |
 | `mqtt://` | `qos`（MQTT QoS 0/1/2）；fragment 携带 broker 地址（`#tcp://broker:1883`） |
 | `fdbus://` | `event`、`field`、`method`；fragment 携带 service 名（`#svc`） |
 

@@ -25,10 +25,9 @@
 //
 // Exercises all three VLink models (Method / Event / Field) over the
 // someip:// transport (OpenSOMEIP default backend) with FlatBuffers payloads. SOME/IP
-// URL format:
-//   someip://ServiceID/InstanceID?method=MethodID        -- method model
-//   someip://ServiceID/InstanceID?groups=GID&event=EID   -- event/field model
-//   add &field=1                                         -- field semantics
+// URL format (3-segment compact form; role inferred from node type):
+//   someip://ServiceID/InstanceID/MethodOrEventID[?groups=G1|G2][#tcp|#udp]
+// Explicit query form (?method= / ?groups=&event=&field=1) is also supported.
 // FlatBuffers exposes two flavours that VLink picks up automatically:
 //   - fbs::RequestT (NativeTable / Object API) maps to kFlatTableType: value
 //     semantics, data is copied during (de)serialization.
@@ -65,7 +64,7 @@ int main() {
 
   // Server receives a FlatBuffers Table pointer -- kFlatPtrType -- so the
   // callback reads directly from the wire buffer with no copy.
-  vlink::Server<fbs::Request*> server("someip://0x1/0x2?method=0x3");
+  vlink::Server<fbs::Request*> server("someip://0x1/0x2/0x0003");
 
   // Callback fires on the SOME/IP worker thread; the req pointer is only valid
   // inside the callback (lifetime tied to the incoming SOME/IP frame).
@@ -75,7 +74,7 @@ int main() {
   });
 
   // Client uses NativeTable type (Object API) -- VLink serializes it for us.
-  vlink::Client<fbs::RequestT> client("someip://0x1/0x2?method=0x3");
+  vlink::Client<fbs::RequestT> client("someip://0x1/0x2/0x0003");
 
   fbs::RequestT req;
   req.type = 100;
@@ -94,14 +93,14 @@ int main() {
   // ======== Event model (Pub/Sub) ========
   // Asymmetric typing is idiomatic: Subscriber takes a pointer (zero-copy
   // read), Publisher takes the value type (Object API for easy construction).
-  vlink::Subscriber<fbs::Message*> sub("someip://0x1/0x3?groups=0x1|0x2&event=0x3");
+  vlink::Subscriber<fbs::Message*> sub("someip://0x1/0x3/0x8003?groups=0x1|0x2");
 
   // Pointer lifetime: valid only inside the callback. Do not capture, cache,
   // or hand off to other threads -- the underlying buffer is recycled on
   // return.
   sub.listen([](const fbs::Message* msg) { VLOG_I("event:", msg->type(), ", value:", msg->value()->c_str()); });
 
-  vlink::Publisher<fbs::MessageT> pub("someip://0x1/0x3?groups=0x1|0x2&event=0x3");
+  vlink::Publisher<fbs::MessageT> pub("someip://0x1/0x3/0x8003?groups=0x1|0x2");
 
   fbs::MessageT msg;
 
@@ -125,17 +124,16 @@ int main() {
   pub.publish(msg);
 
   // ======== Field model (Getter/Setter) ========
-  // The &field=1 query parameter switches SOME/IP into field semantics
-  // (notifier + getter pattern): a late-joining Getter receives the latest
-  // value immediately.
-  vlink::Setter<fbs::MessageT> setter("someip://0x1/0x4?groups=0x1|0x2&event=0x4&field=1");
+  // Setter/Getter automatically enable field semantics (notifier + getter
+  // pattern): a late-joining Getter receives the latest value immediately.
+  vlink::Setter<fbs::MessageT> setter("someip://0x1/0x4/0x8004?groups=0x1|0x2");
 
   fbs::MessageT value;
   value.type = 1000;
   value.value = "hi";
   setter.set(value);
 
-  vlink::Getter<fbs::MessageT> getter("someip://0x1/0x4?groups=0x1|0x2&event=0x4&field=1");
+  vlink::Getter<fbs::MessageT> getter("someip://0x1/0x4/0x8004?groups=0x1|0x2");
 
   // Allow the notifier to settle before reading back.
   std::this_thread::sleep_for(100ms);
