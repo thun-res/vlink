@@ -418,10 +418,10 @@ std::vector<std::string> get_builtin_urls(bool include_intra) {
   append_if_runnable(urls, "zenoh://bench/perf_zenoh?qos=better");
 #endif
 #ifdef VLINK_SUPPORT_SOMEIP
-  append_if_runnable(urls, "someip://0x5566/0x5486?groups=0x8&event=0x9");
+  append_if_runnable(urls, "someip://0x5566/0x5486/0x8009");
 #endif
 #ifdef VLINK_SUPPORT_VSOMEIP
-  append_if_runnable(urls, "vsomeip://0x5566/0x5486?groups=0x8&event=0x9");
+  append_if_runnable(urls, "vsomeip://0x5566/0x5486/0x8009");
 #endif
 #ifdef VLINK_SUPPORT_MQTT
   append_if_runnable(urls, "mqtt://bench/perf_mqtt");

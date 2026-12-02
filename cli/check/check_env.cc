@@ -163,11 +163,11 @@ int check_env(bool available_case, const std::string& prefix) {
 
 #if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
       {"VLINK_SOMEIP_BIND", "", "Backend for someip:// URLs (someip/osomeip or vsomeip).", false},
-      {"VLINK_SOMEIP_REMAP", "", "Path to the SOME/IP topic mapping JSON file.", false},
+      {"VLINK_SOMEIP_REMAP", "", "Path to the SOME/IP topic mapping JSON file (overrides cfg mappings).", false},
 #endif
 
 #ifdef VLINK_SUPPORT_SOMEIP
-      {"VLINK_SOMEIP_CFG", "", "Path to the OpenSOMEIP JSON configuration file.", false},
+      {"VLINK_SOMEIP_CFG", "", "Path to the OpenSOMEIP JSON configuration file (supports mappings).", false},
       {"VLINK_SOMEIP_TRANSPORT", "", "OpenSOMEIP L4 transport protocol (udp / tcp).", false},
       {"VLINK_SOMEIP_LOCAL_IP", "", "OpenSOMEIP local IPv4 bind address.", false},
       {"VLINK_SOMEIP_LOCAL_PORT", "", "OpenSOMEIP local port override.", false},

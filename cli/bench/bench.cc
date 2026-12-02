@@ -1137,7 +1137,13 @@ size_t someip_preset_payload_limit(const std::string& url, const std::vector<std
   constexpr size_t kDefaultSomeipUdpPresetLimit = 65536;
   constexpr size_t kDefaultSomeipTcpPresetLimit = 16 * 1024 * 1024;
   bool use_tcp = false;
-  const auto resolved = resolve_remapped_url(url);
+  const std::string env_transport = to_lower_copy(vlink::Utils::get_env("VLINK_SOMEIP_TRANSPORT"));
+
+  if (env_transport == "tcp" || env_transport == "reliable") {
+    use_tcp = true;
+  }
+
+  const auto& resolved = resolve_remapped_url(url);
   const size_t hash_pos = resolved.find('#');
 
   if (hash_pos != std::string::npos) {
@@ -1149,6 +1155,28 @@ size_t someip_preset_payload_limit(const std::string& url, const std::vector<std
       use_tcp = false;
     }
   }
+#ifdef VLINK_SUPPORT_SOMEIP
+  else {
+    try {
+      vlink::Url parsed(resolved);
+
+      if (parsed.parse(vlink::kPublisher) && parsed.get_transport_type() == vlink::TransportType::kSomeip) {
+        const auto* conf = static_cast<const vlink::SomeipTransport*>(parsed.get_target());
+
+        if (conf != nullptr && !conf->type.empty()) {
+          const std::string proto = to_lower_copy(conf->type);
+
+          if (proto == "tcp") {
+            use_tcp = true;
+          } else if (proto == "udp") {
+            use_tcp = false;
+          }
+        }
+      }
+    } catch (const std::exception&) {
+    }
+  }
+#endif
 
   const auto apply_properties = [&use_tcp](const std::vector<std::string>& props) {
     for (const auto& entry : props) {
