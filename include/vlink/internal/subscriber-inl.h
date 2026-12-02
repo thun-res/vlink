@@ -109,8 +109,7 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
   }
 
   const bool reuse = this->impl_->is_reuse_enabled();
-
-  bool ret = this->impl_->listen([this, callback = std::move(callback), reuse](const Bytes& raw_data) {
+  NodeImpl::MsgCallback wrapped = [this, callback = std::move(callback), reuse](const Bytes& raw_data) {
     auto dispatch = [this, &callback, reuse](const Bytes& data) {
 #ifndef VLINK_DISABLE_PROFILER
       CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
@@ -149,9 +148,14 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
 
       this->invoke_callback(dispatch, raw_data);
     }
-  });
+  };
 
-  this->impl_->is_listened = ret;
+  this->impl_->is_listened = true;
+  bool ret = this->impl_->listen(std::move(wrapped));
+
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened = false;
+  }
 
   return ret;
 }
@@ -247,7 +251,7 @@ inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callbac
     return false;
   }
 
-  bool ret = this->impl_->listen([this, callback = std::move(callback)](const Bytes& data) {
+  NodeImpl::MsgCallback wrapped = [this, callback = std::move(callback)](const Bytes& data) {
     if constexpr (SecT == SecurityType::kWithSecurity) {
       Bytes sec_data;
 
@@ -264,9 +268,14 @@ inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callbac
 
       this->invoke_callback(callback, data);
     }
-  });
+  };
 
-  this->impl_->is_listened = ret;
+  this->impl_->is_listened = true;
+  bool ret = this->impl_->listen(std::move(wrapped));
+
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened = false;
+  }
 
   return ret;
 }
@@ -283,7 +292,7 @@ inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
     return false;
   }
 
-  bool ret = this->impl_->listen([this, callback = std::move(callback)](const IntraData& intra_data) {
+  NodeImpl::IntraMsgCallback wrapped = [this, callback = std::move(callback)](const IntraData& intra_data) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -302,9 +311,14 @@ inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
         VLOG_T("Subscriber get intra data failed, url: ", this->impl_->url, ".");
       }
     }
-  });
+  };
 
-  this->impl_->is_listened = ret;
+  this->impl_->is_listened = true;
+  bool ret = this->impl_->listen(std::move(wrapped));
+
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened = false;
+  }
 
   return ret;
 }
