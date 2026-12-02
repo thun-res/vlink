@@ -251,7 +251,7 @@ class SomeipClient final : public AbstractObject<SomeipID>,
 
   [[nodiscard]] bool is_receive_thread() const;
 
-  void on_sd_service_available(const someip::sd::ServiceInstance& instance);
+  void on_sd_service_available(const someip::sd::ServiceInstance& instance, const someip::transport::Endpoint& sd_peer);
 
   void on_sd_service_unavailable(uint16_t service, uint16_t instance);
 
@@ -301,6 +301,7 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   std::mutex start_mtx_;
   std::mutex remote_mtx_;
   std::mutex send_mtx_;
+
   struct FieldCacheEntry final {
     Bytes payload;
     SomeipTransport::Groups groups;

@@ -1009,7 +1009,7 @@ SomeipServer::~SomeipServer() {
   if (sd_) {
     const auto current_thread = Utils::get_native_thread_id();
 
-    if (sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
+    if VUNLIKELY (sd_->is_dispatch_thread() || sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
       std::thread([service = service_id_, instance = instance_id_, raw = this, sd = std::move(sd_)]() mutable {
         sd->unregister_server(service, instance, raw);
       }).detach();
@@ -1102,6 +1102,8 @@ void SomeipServer::on_sd_subscription(uint16_t group, const someip::transport::E
 
 void SomeipServer::on_sd_subscription_ttl(uint16_t group, const someip::transport::Endpoint& subscriber,
                                           uint32_t ttl_seconds) {
+  sd_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
+
   if (!settings_.sd_enabled || ttl_seconds == 0) {
     return;
   }
@@ -1888,7 +1890,7 @@ SomeipClient::~SomeipClient() {
   if (sd_) {
     const auto current_thread = Utils::get_native_thread_id();
 
-    if (sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
+    if VUNLIKELY (sd_->is_dispatch_thread() || sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
       std::thread([service = service_id_, raw = this, sd = std::move(sd_)]() mutable {
         sd->unregister_client(service, raw);
       }).detach();
@@ -1976,7 +1978,8 @@ void SomeipClient::start() {
   }
 }
 
-void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& instance) {
+void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& instance,
+                                           const someip::transport::Endpoint& sd_peer) {
   sd_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
 
   const uint8_t expected_protocol = settings_.use_tcp ? 0x06 : 0x11;
@@ -1989,19 +1992,24 @@ void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& in
 
   const auto protocol =
       settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
-  someip::transport::Endpoint target_endpoint(instance.ip_address, instance.port, protocol);
-  someip::transport::Endpoint sd_endpoint(instance.ip_address, settings_.sd.multicast_port,
-                                          someip::transport::TransportProtocol::UDP);
+  const someip::transport::Endpoint target_endpoint(instance.ip_address, instance.port, protocol);
 
-  if (!target_endpoint.is_ipv4()) {
+  if VUNLIKELY (!target_endpoint.is_ipv4()) {
     return;
   }
 
+  const bool has_sd_peer = sd_peer.is_ipv4() && sd_peer.get_port() != 0;
+  const someip::transport::Endpoint sd_endpoint(has_sd_peer ? sd_peer.get_address() : instance.ip_address,
+                                                has_sd_peer ? sd_peer.get_port() : settings_.sd.multicast_port,
+                                                someip::transport::TransportProtocol::UDP);
+
   bool endpoint_changed = false;
+  bool sd_endpoint_changed = false;
 
   {
     std::lock_guard lock(remote_mtx_);
     endpoint_changed = remote_endpoint_ != target_endpoint;
+    sd_endpoint_changed = sd_remote_endpoint_ != sd_endpoint;
     remote_endpoint_ = target_endpoint;
     sd_remote_endpoint_ = sd_endpoint;
   }
@@ -2010,10 +2018,10 @@ void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& in
 
   if (settings_.use_tcp) {
     if (!endpoint_changed && was_connected) {
-      return;
-    }
-
-    if (transport_) {
+      if (!sd_endpoint_changed) {
+        return;
+      }
+    } else if (transport_) {
       if (!endpoint_changed && transport_->is_connected()) {
         update_connected(true);
         return;
@@ -2048,7 +2056,7 @@ void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& in
 
   update_connected(true);
 
-  if (!endpoint_changed || !was_connected) {
+  if ((!endpoint_changed && !sd_endpoint_changed) || !was_connected) {
     return;
   }
 
@@ -2407,50 +2415,60 @@ bool SomeipClient::send_sd_eventgroup(const SomeipTransport::Groups& groups, boo
     return false;
   }
 
-  someip::sd::SdMessage sd_msg;
-  sd_msg.set_unicast(true);
-  sd_msg.set_explicit_initial_data_control(true);
-
+  // Keep each SD datagram within OpenSOMEIP's 1400-byte single-datagram budget (including optional 0x24 option)
+  // so subscriptions never trigger SOME/IP-TP segmentation on the SD port.
+  static constexpr size_t kMaxGroupsPerDatagram = 80;
   const uint32_t ttl_seconds = subscribe ? static_cast<uint32_t>(settings_.sd.ttl.count() / 1000) : 0U;
+  auto group_it = groups.begin();
 
-  for (const auto group : groups) {
-    someip::sd::EventGroupEntry entry(subscribe ? someip::sd::EntryType::SUBSCRIBE_EVENTGROUP
-                                                : someip::sd::EntryType::STOP_SUBSCRIBE_EVENTGROUP);
-    entry.set_service_id(service_id_);
-    entry.set_instance_id(instance_id_);
-    entry.set_eventgroup_id(group);
-    entry.set_major_version(settings_.interface_version);
-    entry.set_ttl(ttl_seconds);
-    entry.set_initial_data_requested(subscribe && request_initial);
-    entry.set_index1(0);
-    entry.set_num_opts1(1);
+  while (group_it != groups.end()) {
+    someip::sd::SdMessage sd_msg;
+    sd_msg.set_unicast(true);
+    sd_msg.set_explicit_initial_data_control(true);
 
-    if VUNLIKELY (!sd_msg.add_entry(std::move(entry))) {
+    for (size_t count = 0; count < kMaxGroupsPerDatagram && group_it != groups.end(); ++count, ++group_it) {
+      someip::sd::EventGroupEntry entry(subscribe ? someip::sd::EntryType::SUBSCRIBE_EVENTGROUP
+                                                  : someip::sd::EntryType::STOP_SUBSCRIBE_EVENTGROUP);
+      entry.set_service_id(service_id_);
+      entry.set_instance_id(instance_id_);
+      entry.set_eventgroup_id(*group_it);
+      entry.set_major_version(settings_.interface_version);
+      entry.set_ttl(ttl_seconds);
+      entry.set_initial_data_requested(subscribe && request_initial);
+      entry.set_index1(0);
+      entry.set_num_opts1(1);
+
+      if VUNLIKELY (!sd_msg.add_entry(std::move(entry))) {
+        return false;
+      }
+    }
+
+    someip::sd::IPv4EndpointOption endpoint_opt;
+    endpoint_opt.set_ipv4_address_from_string(local_endpoint.get_address());
+    endpoint_opt.set_port(local_endpoint.get_port());
+    endpoint_opt.set_protocol(settings_.use_tcp ? 0x06 : 0x11);
+
+    if VUNLIKELY (!sd_msg.add_option(std::move(endpoint_opt))) {
+      return false;
+    }
+
+    auto serialized = sd_msg.serialize();
+
+    if VUNLIKELY (serialized.empty()) {
+      return false;
+    }
+
+    someip::Message sd_packet({0xFFFF, 0x8100}, {0x0000, 0x0001}, someip::MessageType::NOTIFICATION,
+                              someip::ReturnCode::E_OK);
+    sd_packet.set_interface_version(0x01);
+    sd_packet.set_payload(std::move(serialized));
+
+    if VUNLIKELY (sd->send_sd_message(sd_packet, sd_target) != someip::Result::SUCCESS) {
       return false;
     }
   }
 
-  someip::sd::IPv4EndpointOption endpoint_opt;
-  endpoint_opt.set_ipv4_address_from_string(local_endpoint.get_address());
-  endpoint_opt.set_port(local_endpoint.get_port());
-  endpoint_opt.set_protocol(settings_.use_tcp ? 0x06 : 0x11);
-
-  if VUNLIKELY (!sd_msg.add_option(std::move(endpoint_opt))) {
-    return false;
-  }
-
-  auto serialized = sd_msg.serialize();
-
-  if VUNLIKELY (serialized.empty()) {
-    return false;
-  }
-
-  someip::Message sd_packet({0xFFFF, 0x8100}, {0x0000, 0x0001}, someip::MessageType::NOTIFICATION,
-                            someip::ReturnCode::E_OK);
-  sd_packet.set_interface_version(0x01);
-  sd_packet.set_payload(std::move(serialized));
-
-  return sd->send_sd_message(sd_packet, sd_target) == someip::Result::SUCCESS;
+  return true;
 }
 
 void SomeipClient::update_connected(bool connected) {

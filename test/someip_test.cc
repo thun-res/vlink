@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "./base/helpers.h"
+#include "./base/process.h"
 #include "./base/utils.h"
 #include "./extension/someip_serializer.h"
 #include "./transports/someip_transport.h"
@@ -1317,6 +1318,162 @@ TEST_SUITE("someip-pubsub") {
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
     CHECK_EQ(captured_size, 0u);
+  }
+
+  TEST_CASE("late-joining subscriber processes receive events over sd without restarting server") {
+    MESSAGE("[someip-pubsub] late-joining subscriber processes receive events over sd without restarting server");
+
+    const std::string role = Utils::get_env("VLINK_SOMEIP_SD_MP_ROLE");
+    const std::string dir = Utils::get_env("VLINK_SOMEIP_SD_MP_DIR");
+
+    auto apply_sd_props = [](auto& node) {
+      node.set_property("someip.sd.enabled", "true");
+      node.set_property("someip.sd.multicast_ip", "224.224.224.245");
+      node.set_property("someip.sd.multicast_port", "30591");
+      node.set_property("someip.sd.ttl", "3");
+      node.set_property("someip.sd.initial_delay_min", "10");
+      node.set_property("someip.sd.initial_delay_max", "20");
+      node.set_property("someip.sd.cyclic_offer_delay", "200");
+      node.set_property("someip.local_ip", "127.0.0.1");
+    };
+
+    if (role == "server") {
+      REQUIRE_FALSE(dir.empty());
+      Publisher<int> pub("someip://0x102A/1/0x8001", InitType::kWithoutInit);
+      apply_sd_props(pub);
+      REQUIRE(pub.init());
+
+      {
+        std::ofstream ready(dir + "/ready");
+        REQUIRE(ready.good());
+      }
+
+      const auto deadline = std::chrono::steady_clock::now() + 20s;
+      int seq = 1;
+
+      while (std::chrono::steady_clock::now() < deadline && !std::filesystem::exists(dir + "/stop")) {
+        static_cast<void>(pub.publish(seq++));
+        std::this_thread::sleep_for(50ms);
+      }
+
+      return;
+    }
+
+    if (role == "sub1" || role == "sub2") {
+      REQUIRE_FALSE(dir.empty());
+      std::atomic<int> received{0};
+      Subscriber<int> sub("someip://0x102A/1/0x8001", InitType::kWithoutInit);
+      apply_sd_props(sub);
+      REQUIRE(sub.init());
+
+      sub.listen([&received](const int& value) {
+        if (value > 0) {
+          received.store(value, std::memory_order_release);
+        }
+      });
+
+      REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire) > 0; }, 5s));
+
+      if (role == "sub1") {
+        {
+          std::ofstream ready(dir + "/sub1_ready");
+          REQUIRE(ready.good());
+        }
+
+        REQUIRE(common_test::wait_until([&dir] { return std::filesystem::exists(dir + "/sub2_done"); }, 8s));
+        const int baseline = received.load(std::memory_order_acquire);
+        REQUIRE(common_test::wait_until(
+            [&received, baseline] { return received.load(std::memory_order_acquire) > baseline; }, 3s));
+      } else {
+        std::ofstream done(dir + "/sub2_done");
+        REQUIRE(done.good());
+      }
+
+      return;
+    }
+
+    const std::string work_dir = Utils::get_tmp_dir() + "/vlink_someip_sd_mp_" + std::to_string(Utils::get_pid());
+    std::error_code ec;
+    std::filesystem::remove_all(work_dir, ec);
+    REQUIRE(std::filesystem::create_directories(work_dir, ec));
+
+    const std::vector<std::string> child_args = {
+        "--test-suite=someip-pubsub",
+        "--test-case=late-joining subscriber processes receive events over sd without restarting server",
+        "--no-intro",
+        "--no-version",
+    };
+
+    Process server_proc;
+    server_proc.set_process_mode(Process::kForwardedMode);
+    server_proc.set_inherit_environment(true);
+    server_proc.set_environment({{"VLINK_SOMEIP_SD_MP_ROLE", "server"}, {"VLINK_SOMEIP_SD_MP_DIR", work_dir}});
+    server_proc.start(Utils::get_app_path(), child_args);
+
+    const bool server_ready =
+        common_test::wait_until([&work_dir] { return std::filesystem::exists(work_dir + "/ready"); }, 5s);
+    if (!server_ready) {
+      server_proc.kill();
+      static_cast<void>(server_proc.wait_for_finished(3000));
+      std::filesystem::remove_all(work_dir, ec);
+      FAIL("server child process failed to become ready");
+    }
+
+    std::this_thread::sleep_for(100ms);
+
+    Process sub1_proc;
+    sub1_proc.set_process_mode(Process::kForwardedMode);
+    sub1_proc.set_inherit_environment(true);
+    sub1_proc.set_environment({{"VLINK_SOMEIP_SD_MP_ROLE", "sub1"}, {"VLINK_SOMEIP_SD_MP_DIR", work_dir}});
+    sub1_proc.start(Utils::get_app_path(), child_args);
+
+    const bool sub1_ready =
+        common_test::wait_until([&work_dir] { return std::filesystem::exists(work_dir + "/sub1_ready"); }, 6s);
+
+    Process sub2_proc;
+    bool sub2_done = false;
+
+    if (sub1_ready) {
+      sub2_proc.set_process_mode(Process::kForwardedMode);
+      sub2_proc.set_inherit_environment(true);
+      sub2_proc.set_environment({{"VLINK_SOMEIP_SD_MP_ROLE", "sub2"}, {"VLINK_SOMEIP_SD_MP_DIR", work_dir}});
+      sub2_proc.start(Utils::get_app_path(), child_args);
+      sub2_done = sub2_proc.wait_for_finished(8000);
+
+      if (!sub2_done) {
+        sub2_proc.kill();
+        static_cast<void>(sub2_proc.wait_for_finished(3000));
+      }
+    }
+
+    const bool sub1_done = sub1_proc.wait_for_finished(8000);
+
+    if (!sub1_done) {
+      sub1_proc.kill();
+      static_cast<void>(sub1_proc.wait_for_finished(3000));
+    }
+
+    {
+      std::ofstream stop_file(work_dir + "/stop");
+      static_cast<void>(stop_file.good());
+    }
+
+    const bool server_done = server_proc.wait_for_finished(5000);
+
+    if (!server_done) {
+      server_proc.kill();
+      static_cast<void>(server_proc.wait_for_finished(3000));
+    }
+
+    std::filesystem::remove_all(work_dir, ec);
+
+    CHECK(sub1_ready);
+    CHECK(sub1_done);
+    CHECK_EQ(sub1_proc.get_exit_code(), 0);
+    CHECK(sub2_done);
+    CHECK_EQ(sub2_proc.get_exit_code(), 0);
+    CHECK(server_done);
+    CHECK_EQ(server_proc.get_exit_code(), 0);
   }
 
   TEST_CASE("concurrent sends from multiple threads reach subscriber") {

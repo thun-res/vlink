@@ -140,6 +140,36 @@ void SomeipSd::Port::dispatch_message(const someip::MessagePtr& message, const s
 
 // SomeipSd
 SomeipSd::SomeipSd(const someip::sd::SdConfig& config) : config_(config) {
+  if (!config_.unicast_address.empty()) {
+    const char* cur = config_.unicast_address.data();
+    const char* const end = cur + config_.unicast_address.size();
+    std::array<uint8_t, 4> octets{};
+    bool valid = true;
+
+    for (size_t i = 0; i < 4; ++i) {
+      uint32_t value = 0;
+      const auto parsed = std::from_chars(cur, end, value, 10);
+
+      if (parsed.ec != std::errc() || value > 255U ||
+          (i < 3 ? (parsed.ptr == end || *parsed.ptr != '.') : parsed.ptr != end)) {
+        valid = false;
+        break;
+      }
+
+      octets[i] = static_cast<uint8_t>(value);
+      cur = parsed.ptr + (i < 3 ? 1 : 0);
+    }
+
+    const bool is_zero = octets[0] == 0 && octets[1] == 0 && octets[2] == 0 && octets[3] == 0;
+    const bool is_broadcast = octets[0] == 255 && octets[1] == 255 && octets[2] == 255 && octets[3] == 255;
+    const bool is_multicast = octets[0] >= 224 && octets[0] <= 239;
+
+    if (valid && !is_zero && !is_broadcast && !is_multicast) {
+      unicast_ipv4_ = octets;
+      has_unicast_ipv4_ = true;
+    }
+  }
+
   someip::transport::UdpTransportConfig udp_cfg;
   udp_cfg.reuse_port = true;
   udp_cfg.multicast_interface = config_.unicast_address;
@@ -149,6 +179,12 @@ SomeipSd::SomeipSd(const someip::sd::SdConfig& config) : config_(config) {
 }
 
 SomeipSd::~SomeipSd() {
+  unicast_port_.store(0, std::memory_order_release);
+
+  if (unicast_transport_) {
+    unicast_transport_->set_listener(nullptr);
+  }
+
   if (transport_) {
     transport_->set_listener(nullptr);
   }
@@ -188,6 +224,11 @@ SomeipSd::~SomeipSd() {
   if (dead_server_port) {
     static_cast<void>(dead_server_port->stop());
     dead_server_port.reset();
+  }
+
+  if (unicast_transport_) {
+    static_cast<void>(unicast_transport_->stop());
+    unicast_transport_.reset();
   }
 
   if (transport_) {
@@ -425,6 +466,7 @@ bool SomeipSd::register_client(uint16_t service_id, const SomeipClient* raw_clie
 
               {
                 std::lock_guard lock(self->registry_mtx_);
+                self->service_sd_peers_.erase({instance.service_id, instance.instance_id});
                 const auto iter = self->clients_.find(instance.service_id);
 
                 if (iter != self->clients_.end()) {
@@ -501,10 +543,19 @@ void SomeipSd::unregister_client(uint16_t service_id, const SomeipClient* raw_cl
         if (list.empty()) {
           clients_.erase(iter);
           service_empty = true;
+
+          for (auto peer_it = service_sd_peers_.lower_bound({service_id, 0});
+               peer_it != service_sd_peers_.end() && peer_it->first.first == service_id;) {
+            peer_it = service_sd_peers_.erase(peer_it);
+          }
         }
       }
 
       all_empty = clients_.empty();
+
+      if (all_empty) {
+        service_sd_peers_.clear();
+      }
     }
 
     if (sd_client_) {
@@ -564,10 +615,107 @@ someip::Result SomeipSd::send_sd_message(const someip::Message& message, const s
     const bool reboot = counter.reboot_flag();
     const uint16_t session_id = counter.next();
 
-    someip::Message stamped = message;
-    stamped.set_session_id(session_id);
+    someip::Message stamped(message.get_message_id(), {message.get_client_id(), session_id}, message.get_message_type(),
+                            message.get_return_code());
+    stamped.set_protocol_version(message.get_protocol_version());
+    stamped.set_interface_version(message.get_interface_version());
 
-    auto payload = stamped.get_payload();
+    const auto& src_payload = message.get_payload();
+    const uint16_t unicast_port = unicast_port_.load(std::memory_order_acquire);
+    constexpr size_t kSdOptSize = 12U;
+    size_t entries_len = 0;
+    size_t options_len_offset = 0;
+    size_t options_data_offset = 0;
+    uint32_t options_len = 0;
+    bool inject_sd_opt = false;
+
+    if VLIKELY (has_unicast_ipv4_ && unicast_port != 0 && src_payload.size() >= 12U &&
+                src_payload.size() + kSdOptSize + someip::Message::get_header_size() <=
+                    someip::tp::DEFAULT_SINGLE_DATAGRAM_SIZE) {
+      const uint32_t raw_entries_len =
+          (static_cast<uint32_t>(src_payload[4]) << 24U) | (static_cast<uint32_t>(src_payload[5]) << 16U) |
+          (static_cast<uint32_t>(src_payload[6]) << 8U) | static_cast<uint32_t>(src_payload[7]);
+
+      if VLIKELY ((raw_entries_len % 16U) == 0 && static_cast<size_t>(raw_entries_len) <= src_payload.size() - 12U) {
+        entries_len = static_cast<size_t>(raw_entries_len);
+        options_len_offset = 8U + entries_len;
+        options_len = (static_cast<uint32_t>(src_payload[options_len_offset]) << 24U) |
+                      (static_cast<uint32_t>(src_payload[options_len_offset + 1]) << 16U) |
+                      (static_cast<uint32_t>(src_payload[options_len_offset + 2]) << 8U) |
+                      static_cast<uint32_t>(src_payload[options_len_offset + 3]);
+        options_data_offset = options_len_offset + 4U;
+        const bool already_has_sd_opt = options_len >= 3U && src_payload.size() - options_data_offset >= 3U &&
+                                        src_payload[options_data_offset + 2] == 0x24U;
+
+        if (!already_has_sd_opt && static_cast<size_t>(options_len) <= src_payload.size() - options_data_offset) {
+          bool can_shift = true;
+
+          for (size_t pos = 8U; pos < options_len_offset; pos += 16U) {
+            const auto num_opts1 = static_cast<uint8_t>(src_payload[pos + 3] >> 4U);
+            const auto num_opts2 = static_cast<uint8_t>(src_payload[pos + 3] & 0x0FU);
+
+            if VUNLIKELY ((num_opts1 != 0 && src_payload[pos + 1] == 0xFFU) ||
+                          (num_opts2 != 0 && src_payload[pos + 2] == 0xFFU)) {
+              can_shift = false;
+              break;
+            }
+          }
+
+          inject_sd_opt = can_shift;
+        }
+      }
+    }
+
+    someip::platform::ByteBuffer payload;
+
+    if VLIKELY (inject_sd_opt) {
+      payload.reserve(src_payload.size() + kSdOptSize);
+      payload.insert(payload.end(), src_payload.begin(),
+                     src_payload.begin() + static_cast<std::ptrdiff_t>(options_data_offset));
+
+      const std::array<uint8_t, kSdOptSize> sd_opt = {
+          0x00,
+          0x09,
+          0x24,
+          0x00,
+          unicast_ipv4_[0],
+          unicast_ipv4_[1],
+          unicast_ipv4_[2],
+          unicast_ipv4_[3],
+          0x00,
+          0x11,
+          static_cast<uint8_t>((unicast_port >> 8U) & 0xFFU),
+          static_cast<uint8_t>(unicast_port & 0xFFU),
+      };
+      payload.insert(payload.end(), sd_opt.begin(), sd_opt.end());
+      payload.insert(payload.end(), src_payload.begin() + static_cast<std::ptrdiff_t>(options_data_offset),
+                     src_payload.end());
+
+      if VLIKELY (payload.size() == src_payload.size() + kSdOptSize) {
+        for (size_t pos = 8U; pos < options_len_offset; pos += 16U) {
+          const auto num_opts1 = static_cast<uint8_t>(payload[pos + 3] >> 4U);
+          const auto num_opts2 = static_cast<uint8_t>(payload[pos + 3] & 0x0FU);
+
+          if (num_opts1 != 0) {
+            ++payload[pos + 1];
+          }
+
+          if (num_opts2 != 0) {
+            ++payload[pos + 2];
+          }
+        }
+
+        const uint32_t new_options_len = options_len + static_cast<uint32_t>(kSdOptSize);
+        payload[options_len_offset] = static_cast<uint8_t>((new_options_len >> 24U) & 0xFFU);
+        payload[options_len_offset + 1] = static_cast<uint8_t>((new_options_len >> 16U) & 0xFFU);
+        payload[options_len_offset + 2] = static_cast<uint8_t>((new_options_len >> 8U) & 0xFFU);
+        payload[options_len_offset + 3] = static_cast<uint8_t>(new_options_len & 0xFFU);
+      } else {
+        payload = src_payload;
+      }
+    } else {
+      payload = src_payload;
+    }
 
     if (reboot) {
       payload[0] = static_cast<uint8_t>(payload[0] | 0x80U);
@@ -590,15 +738,38 @@ someip::transport::Endpoint SomeipSd::get_local_endpoint() const {
   return transport_->get_local_endpoint();
 }
 
+bool SomeipSd::is_dispatch_thread() const {
+  return dispatch_thread_id_.load(std::memory_order_acquire) == Utils::get_native_thread_id();
+}
+
 someip::Result SomeipSd::acquire_transport() {
   std::lock_guard lock(transport_mtx_);
 
   if (active_ports_ == 0) {
     transport_->set_listener(this);
-    const auto result = transport_->start();
+    auto result = transport_->start();
 
     if VUNLIKELY (result != someip::Result::SUCCESS) {
       return result;
+    }
+
+    if (has_unicast_ipv4_) {
+      someip::transport::UdpTransportConfig unicast_cfg;
+      unicast_cfg.reuse_address = false;
+      unicast_cfg.reuse_port = false;
+      auto new_unicast =
+          std::make_unique<someip::transport::UdpTransport>(someip::transport::Endpoint("0.0.0.0", 0), unicast_cfg);
+      new_unicast->set_listener(this);
+      result = new_unicast->start();
+
+      if VUNLIKELY (result != someip::Result::SUCCESS) {
+        unicast_port_.store(0, std::memory_order_release);
+        static_cast<void>(transport_->stop());
+        return result;
+      }
+
+      unicast_port_.store(new_unicast->get_local_endpoint().get_port(), std::memory_order_release);
+      unicast_transport_ = std::move(new_unicast);
     }
   }
 
@@ -615,8 +786,25 @@ someip::Result SomeipSd::release_transport() {
 
   --active_ports_;
 
-  if (active_ports_ == 0 && transport_) {
-    return transport_->stop();
+  if (active_ports_ == 0) {
+    unicast_port_.store(0, std::memory_order_release);
+    someip::Result result = someip::Result::SUCCESS;
+
+    if (unicast_transport_) {
+      unicast_transport_->set_listener(nullptr);
+      result = unicast_transport_->stop();
+      unicast_transport_.reset();
+    }
+
+    if (transport_) {
+      const auto transport_result = transport_->stop();
+
+      if (result == someip::Result::SUCCESS) {
+        result = transport_result;
+      }
+    }
+
+    return result;
   }
 
   return someip::Result::SUCCESS;
@@ -661,12 +849,27 @@ someip::Result SomeipSd::leave_multicast_group(const someip::platform::String<>&
 
 void SomeipSd::dispatch_service_available(const someip::sd::ServiceInstance& instance) {
   std::vector<std::shared_ptr<SomeipClient>> targets;
+  const bool has_active_peer = is_dispatch_thread() && active_sd_peer_.is_ipv4() && active_sd_peer_.get_port() != 0;
+  someip::transport::Endpoint sd_peer = has_active_peer
+                                            ? active_sd_peer_
+                                            : someip::transport::Endpoint(instance.ip_address, config_.multicast_port,
+                                                                          someip::transport::TransportProtocol::UDP);
 
   {
     std::lock_guard lock(registry_mtx_);
     const auto iter = clients_.find(instance.service_id);
 
     if (iter != clients_.end()) {
+      if VLIKELY (has_active_peer) {
+        service_sd_peers_[{instance.service_id, instance.instance_id}] = sd_peer;
+      } else {
+        const auto peer_iter = service_sd_peers_.find({instance.service_id, instance.instance_id});
+
+        if VLIKELY (peer_iter != service_sd_peers_.end()) {
+          sd_peer = peer_iter->second;
+        }
+      }
+
       targets.reserve(iter->second.size());
 
       for (const auto& entry : iter->second) {
@@ -680,7 +883,7 @@ void SomeipSd::dispatch_service_available(const someip::sd::ServiceInstance& ins
   }
 
   for (const auto& target : targets) {
-    target->on_sd_service_available(instance);
+    target->on_sd_service_available(instance, sd_peer);
   }
 }
 
@@ -690,6 +893,19 @@ void SomeipSd::on_message_received(someip::MessagePtr message, const someip::tra
 
 void SomeipSd::on_message_received(const someip::MessagePtr& message, const someip::transport::Endpoint& sender,
                                    const someip::transport::Endpoint& destination) {
+  std::lock_guard dispatch_lock(dispatch_mtx_);
+  dispatch_thread_id_.store(Utils::get_native_thread_id(), std::memory_order_release);
+
+  struct DispatchScope final {
+    std::atomic<uint64_t>& thread_id;
+    someip::transport::Endpoint& peer;
+
+    ~DispatchScope() {
+      peer = someip::transport::Endpoint();
+      thread_id.store(0, std::memory_order_release);
+    }
+  } dispatch_scope{dispatch_thread_id_, active_sd_peer_};
+
   std::shared_ptr<Port> sp;
   std::shared_ptr<Port> cp;
   bool has_servers = false;
@@ -701,6 +917,26 @@ void SomeipSd::on_message_received(const someip::MessagePtr& message, const some
     has_servers = !servers_.empty();
   }
 
+  someip::sd::SdMessage sd_msg;
+  bool parsed_sd = false;
+
+  if VLIKELY ((has_servers || cp) && message && message->get_service_id() == 0xFFFF &&
+              message->get_method_id() == 0x8100) {
+    parsed_sd = sd_msg.deserialize(message->get_payload());
+  }
+
+  if (cp) {
+    someip::platform::String<> sd_addr;
+    uint16_t sd_port = 0;
+
+    if (parsed_sd && sd_msg.ipv4_sd_endpoint(sd_addr, sd_port)) {
+      active_sd_peer_ = someip::transport::Endpoint(sd_addr, sd_port, someip::transport::TransportProtocol::UDP);
+    } else if VLIKELY (sender.is_ipv4() && sender.get_port() != 0) {
+      active_sd_peer_ = someip::transport::Endpoint(sender.get_address(), sender.get_port(),
+                                                    someip::transport::TransportProtocol::UDP);
+    }
+  }
+
   if (sp) {
     sp->dispatch_message(message, sender, destination);
   }
@@ -709,13 +945,7 @@ void SomeipSd::on_message_received(const someip::MessagePtr& message, const some
     cp->dispatch_message(message, sender, destination);
   }
 
-  if (!has_servers || !message || message->get_service_id() != 0xFFFF || message->get_method_id() != 0x8100) {
-    return;
-  }
-
-  someip::sd::SdMessage sd_msg;
-
-  if (!sd_msg.deserialize(message->get_payload())) {
+  if (!has_servers || !parsed_sd) {
     return;
   }
 

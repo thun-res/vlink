@@ -30,6 +30,7 @@
 #include <transport/transport.h>
 #include <transport/udp_transport.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -115,6 +116,8 @@ class SomeipSd final : public someip::transport::ITransportListener, public std:
 
   [[nodiscard]] someip::transport::Endpoint get_local_endpoint() const;
 
+  [[nodiscard]] bool is_dispatch_thread() const;
+
  private:
   someip::Result acquire_transport();
 
@@ -138,7 +141,11 @@ class SomeipSd final : public someip::transport::ITransportListener, public std:
   void on_error(someip::Result error) override;
 
   someip::sd::SdConfig config_;
+  std::array<uint8_t, 4> unicast_ipv4_{};
+  bool has_unicast_ipv4_{false};
   std::unique_ptr<someip::transport::UdpTransport> transport_;
+  std::unique_ptr<someip::transport::UdpTransport> unicast_transport_;
+  std::atomic<uint16_t> unicast_port_{0};
   std::shared_ptr<Port> server_port_;
   std::shared_ptr<Port> client_port_;
   std::mutex transport_mtx_;
@@ -147,9 +154,13 @@ class SomeipSd final : public someip::transport::ITransportListener, public std:
   std::mutex sd_mtx_;
   std::unique_ptr<someip::sd::SdServer> sd_server_;
   std::unique_ptr<someip::sd::SdClient> sd_client_;
+  std::mutex dispatch_mtx_;
+  std::atomic<uint64_t> dispatch_thread_id_{0};
+  someip::transport::Endpoint active_sd_peer_;
   std::mutex registry_mtx_;
   std::map<std::pair<uint16_t, uint16_t>, std::pair<const SomeipServer*, std::weak_ptr<SomeipServer>>> servers_;
   std::map<uint16_t, std::vector<std::pair<const SomeipClient*, std::weak_ptr<SomeipClient>>>> clients_;
+  std::map<std::pair<uint16_t, uint16_t>, someip::transport::Endpoint> service_sd_peers_;
   std::mutex session_mtx_;
   someip::sd::SdSessionIdCounter multicast_session_;
   std::map<std::string, someip::sd::SdSessionIdCounter> unicast_sessions_;
