@@ -262,7 +262,7 @@ LD_LIBRARY_PATH=$PWD/build-dbg/output/lib ctest --test-dir build-dbg --output-on
 
 ### ☁️ 1.4.5 用 CPM 自动下载依赖
 
-无法用系统包安装依赖时，`-DENABLE_CPM=ON` 令 CMake 自动下载并构建传输后端（Fast-DDS / CycloneDDS / Iceoryx / OpenSOMEIP 等；启用默认 OpenSOMEIP 后端需 CMake ≥ 3.20，使用 CMake 3.18/3.19 时可追加 `-DSKIP_SOMEIP=ON`）；叠加 `-DENABLE_CPM_ALL=ON` 将 Protobuf / FlatBuffers / OpenSSL / SQLite3 / zstd 一并交给 CPM：
+无法用系统包安装依赖时，`-DENABLE_CPM=ON` 令 CMake 自动下载并构建传输后端（Fast-DDS / CycloneDDS / Iceoryx / OpenSOMEIP 等）；叠加 `-DENABLE_CPM_ALL=ON` 将 Protobuf / FlatBuffers / OpenSSL / SQLite3 / zstd 一并交给 CPM：
 
 ```bash
 cmake -B build-cpm -DCMAKE_BUILD_TYPE=Release -DENABLE_CPM_ALL=ON

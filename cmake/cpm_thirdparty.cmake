@@ -320,13 +320,7 @@ if(iceoryx_ADDED
 )
   add_executable(iceoryx_posh::iox-roudi ALIAS iox-roudi)
 endif()
-if(NOT SKIP_SOMEIP)
-  cpmaddpackage(
-    NAME
-    opensomeip
-    URL
-    "${CPM_GITHUB_URL}/vtz/opensomeip/archive/refs/tags/v0.2.2.zip"
-    OPTIONS
+set(_opensomeip_cpm_options
     "CMAKE_PROJECT_INCLUDE_BEFORE ${CMAKE_SOURCE_DIR}/cmake/cpm_external.cmake"
     "CMAKE_POSITION_INDEPENDENT_CODE ON"
     "BUILD_SHARED_LIBS OFF"
@@ -335,15 +329,29 @@ if(NOT SKIP_SOMEIP)
     "BUILD_CAPI OFF"
     "SOMEIP_DEV_TOOLS OFF"
     "ENABLE_WERROR OFF"
-    "SAFETY_LEVEL ASIL_A"
-    EXCLUDE_FROM_ALL
-    ON
-  )
-  if(opensomeip_ADDED
-     AND TARGET opensomeip
-     AND NOT TARGET opensomeip::opensomeip
-  )
-    add_library(opensomeip::opensomeip ALIAS opensomeip)
-  endif()
+)
+string(TOLOWER "${CMAKE_BUILD_TYPE}" _opensomeip_build_type)
+if(_opensomeip_build_type STREQUAL "debug")
+  list(APPEND _opensomeip_cpm_options "SAFETY_LEVEL ASIL_A")
+endif()
+cpmaddpackage(
+  NAME
+  opensomeip
+  URL
+  "${CPM_GITHUB_URL}/vtz/opensomeip/archive/refs/tags/v0.2.2.zip"
+  PATCHES
+  "${CMAKE_SOURCE_DIR}/packup/patch/opensomeip_0.2.x.patch"
+  OPTIONS
+  ${_opensomeip_cpm_options}
+  EXCLUDE_FROM_ALL
+  ON
+)
+unset(_opensomeip_build_type)
+unset(_opensomeip_cpm_options)
+if(opensomeip_ADDED
+   AND TARGET opensomeip
+   AND NOT TARGET opensomeip::opensomeip
+)
+  add_library(opensomeip::opensomeip ALIAS opensomeip)
 endif()
 unset(CMAKE_PROJECT_INCLUDE_BEFORE)

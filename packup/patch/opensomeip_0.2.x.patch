@@ -1,0 +1,748 @@
+# VLink modifications for OpenSOMEIP v0.2.2 (Apache License 2.0 §4(b)).
+# See packup/patch/opensomeip_0.2.x.NOTICE.md for details.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a9d4b91..80e1290 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -18,7 +18,7 @@
+ #        code quality tools integration, and safety-critical build options
+ ################################################################################
+ 
+-cmake_minimum_required(VERSION 3.20)
++cmake_minimum_required(VERSION 3.16)
+ 
+ # Read version from VERSION file
+ # Use CMAKE_CURRENT_SOURCE_DIR to support being used as a subdirectory
+@@ -42,13 +42,18 @@ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
++# build type
++if(NOT CMAKE_BUILD_TYPE)
++  set(CMAKE_BUILD_TYPE "Release")
++endif()
++
+ # Include FetchContent for dependencies
+ include(FetchContent)
+ 
+ # Default heavy targets only for standalone builds.
+ if(PROJECT_IS_TOP_LEVEL)
+-    set(_someip_default_build_tests ON)
+-    set(_someip_default_build_examples ON)
++    set(_someip_default_build_tests OFF)
++    set(_someip_default_build_examples OFF)
+ else()
+     set(_someip_default_build_tests OFF)
+     set(_someip_default_build_examples OFF)
+@@ -59,8 +64,8 @@ option(SAFETY_LEVEL "Safety level (ASIL_A, ASIL_B, ASIL_C, ASIL_D)" "ASIL_B")
+ option(BUILD_TESTS "Build test executables" ${_someip_default_build_tests})
+ option(BUILD_EXAMPLES "Build example programs" ${_someip_default_build_examples})
+ option(BUILD_TOOLS "Build development tools (reserved for future use)" OFF)
+-option(SOMEIP_DEV_TOOLS "Enable development tools (static analysis, formatting, traceability targets)" ON)
+-option(BUILD_CAPI "Build C API wrapper (extern C FFI boundary)" ${PROJECT_IS_TOP_LEVEL})
++option(SOMEIP_DEV_TOOLS "Enable development tools (static analysis, formatting, traceability targets)" OFF)
++option(BUILD_CAPI "Build C API wrapper (extern C FFI boundary)" OFF)
+ option(COVERAGE "Enable code coverage reporting" OFF)
+ option(ENABLE_WERROR "Treat compiler warnings as errors (recommended for CI)" OFF)
+ 
+diff --git a/include/someip/message.h b/include/someip/message.h
+index 3c95ccc..e3d9b28 100644
+--- a/include/someip/message.h
++++ b/include/someip/message.h
+@@ -242,7 +242,11 @@ private:
+     static constexpr size_t HEADER_SIZE = 16;
+     static constexpr size_t MIN_MESSAGE_SIZE = HEADER_SIZE;
+     static constexpr size_t DEFAULT_MAX_PAYLOAD_SIZE = 1400; // Ethernet MTU minus headers
+-    static constexpr size_t MAX_TCP_PAYLOAD_SIZE = 65535; // Much larger for TCP
++#ifdef SOMEIP_STATIC_ALLOC
++    static constexpr size_t MAX_TCP_PAYLOAD_SIZE = SOMEIP_MAX_TCP_PAYLOAD_SIZE;
++#else
++    static constexpr size_t MAX_TCP_PAYLOAD_SIZE = 16 * 1024 * 1024; // 16 MiB
++#endif
+ 
+     // Helper methods
+     void update_length();
+diff --git a/include/tp/tp_types.h b/include/tp/tp_types.h
+index 0e682df..0eb858a 100644
+--- a/include/tp/tp_types.h
++++ b/include/tp/tp_types.h
+@@ -80,7 +80,11 @@ struct TpConfig {
+     /// Serialized SOME/IP message (header + payload) that still fits in
+     /// one UDP datagram. The 16-byte header counts toward this budget.
+     uint32_t max_single_datagram_size{DEFAULT_SINGLE_DATAGRAM_SIZE};
+-    uint32_t max_message_size{1000000};     // Maximum total message size (1MB default)
++#ifdef SOMEIP_STATIC_ALLOC
++    uint32_t max_message_size{SOMEIP_MAX_TP_REASSEMBLY_SIZE};
++#else
++    uint32_t max_message_size{16 * 1024 * 1024};     // Maximum total message size (16MB default)
++#endif
+     uint8_t max_retries{3};                 // Maximum retransmission attempts
+     std::chrono::milliseconds retry_timeout{500};      // Timeout between retries
+     std::chrono::milliseconds reassembly_timeout{5000}; // Timeout for reassembly
+@@ -208,7 +212,8 @@ struct TpReassemblyBuffer {
+     uint32_t message_id{0};
+     uint32_t total_length{0};
+     platform::ByteBuffer received_data;
+-    platform::Vector<bool, MAX_TP_REASSEMBLY_SIZE> received_segments;
++    platform::Vector<uint8_t, MAX_TP_REASSEMBLY_SIZE> received_segments;
++    uint32_t received_byte_count{0};
+     std::chrono::steady_clock::time_point start_time{std::chrono::steady_clock::now()};
+     uint8_t last_sequence_number{0};
+     uint16_t session_id{0};  // Track Session ID for stale detection (feat_req_someiptp_795)
+diff --git a/include/transport/event_driven_tcp_transport.h b/include/transport/event_driven_tcp_transport.h
+index 6b24405..3821c40 100644
+--- a/include/transport/event_driven_tcp_transport.h
++++ b/include/transport/event_driven_tcp_transport.h
+@@ -34,7 +34,11 @@ namespace someip::transport {
+  * @brief Configuration for event-driven TCP transport (stream reassembly limits).
+  */
+ struct EventDrivenTcpTransportConfig {
++#ifdef SOMEIP_STATIC_ALLOC
+     size_t max_receive_buffer{65536};
++#else
++    size_t max_receive_buffer{16 * 1024 * 1024 + 16};
++#endif
+ 
+     // Filled before the transport is constructed. Default layout only.
+     e2e::E2EReceiveTable e2e_receive{};
+diff --git a/include/transport/tcp_transport.h b/include/transport/tcp_transport.h
+index 589870c..9890f08 100644
+--- a/include/transport/tcp_transport.h
++++ b/include/transport/tcp_transport.h
+@@ -100,7 +100,11 @@ struct TcpTransportConfig {
+     std::chrono::milliseconds connection_timeout{5000};     // Connection timeout
+     std::chrono::milliseconds receive_timeout{100};        // Receive timeout
+     std::chrono::milliseconds send_timeout{1000};          // Send timeout
++#ifdef SOMEIP_STATIC_ALLOC
+     size_t max_receive_buffer{65543};  // 8 + MAX_MESSAGE_SIZE, largest accepted frame
++#else
++    size_t max_receive_buffer{16 * 1024 * 1024 + 16};  // 8 + MAX_MESSAGE_SIZE (16 MiB payload + header)
++#endif
+     size_t max_connections{10};                             // Concurrent connections (clamped)
+     bool keep_alive{true};                                  // TCP keep-alive
+     std::chrono::milliseconds keep_alive_interval{30000};   // Keep-alive interval
+@@ -343,7 +347,11 @@ public:
+                                        size_t& framing_skip);
+ 
+     static constexpr size_t SOMEIP_HEADER_SIZE = 16;
++#ifdef SOMEIP_STATIC_ALLOC
+     static constexpr size_t MAX_MESSAGE_SIZE = 65535;
++#else
++    static constexpr size_t MAX_MESSAGE_SIZE = 16 * 1024 * 1024 + 8;
++#endif
+ 
+     /** @implements REQ_TRANSPORT_020, REQ_TRANSPORT_025 */
+     static bool is_magic_cookie(const platform::ByteBuffer& data, size_t offset = 0);
+diff --git a/include/transport/udp_transport.h b/include/transport/udp_transport.h
+index a0598d5..d765ef2 100644
+--- a/include/transport/udp_transport.h
++++ b/include/transport/udp_transport.h
+@@ -40,8 +40,13 @@ namespace someip::transport {
+  */
+ struct UdpTransportConfig {
+     bool blocking{true};                    // Use blocking I/O (recommended for efficiency)
++#ifdef SOMEIP_STATIC_ALLOC
+     size_t receive_buffer_size{65536};      // Receive buffer size
+     size_t send_buffer_size{65536};         // Send buffer size
++#else
++    size_t receive_buffer_size{2 * 1024 * 1024};      // Receive buffer size
++    size_t send_buffer_size{2 * 1024 * 1024};         // Send buffer size
++#endif
+     bool reuse_address{true};               // Allow address reuse (SO_REUSEADDR)
+     bool reuse_port{false};                 // Allow port reuse (SO_REUSEPORT) - for multicast
+     bool enable_broadcast{false};           // Enable broadcast sending
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 9fa962d..231ac7f 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -215,10 +215,10 @@ if(BUILD_CAPI)
+         C_STANDARD 11
+     )
+     if(BUILD_SHARED_LIBS)
+-        set_target_properties(opensomeip_capi PROPERTIES
+-            CXX_VISIBILITY_PRESET hidden
+-            VISIBILITY_INLINES_HIDDEN ON
+-        )
++        # set_target_properties(opensomeip_capi PROPERTIES
++        #     CXX_VISIBILITY_PRESET hidden
++        #     VISIBILITY_INLINES_HIDDEN ON
++        # )
+         target_compile_definitions(opensomeip_capi
+             PUBLIC  OPENSOMEIP_CAPI_SHARED
+             PRIVATE OPENSOMEIP_CAPI_BUILDING
+@@ -262,10 +262,10 @@ set_target_properties(opensomeip PROPERTIES
+ 
+ # Symbol visibility for shared builds: hide by default, export explicitly
+ if(BUILD_SHARED_LIBS)
+-    set_target_properties(opensomeip PROPERTIES
+-        CXX_VISIBILITY_PRESET hidden
+-        VISIBILITY_INLINES_HIDDEN ON
+-    )
++    # set_target_properties(opensomeip PROPERTIES
++    #     CXX_VISIBILITY_PRESET hidden
++    #     VISIBILITY_INLINES_HIDDEN ON
++    # )
+ endif()
+ 
+ # Host unit tests delay outbound connect so get_connection_state() can
+diff --git a/src/tp/tp_reassembler.cpp b/src/tp/tp_reassembler.cpp
+index 180906e..2cd2f1b 100644
+--- a/src/tp/tp_reassembler.cpp
++++ b/src/tp/tp_reassembler.cpp
+@@ -17,6 +17,7 @@
+ #include "platform/thread.h"
+ #include "tp/tp_types.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <chrono>
+ #include <cstddef>
+@@ -357,6 +358,34 @@ TpReassemblyBuffer* TpReassembler::find_or_create_buffer(const TpSegment& segmen
+         return nullptr;
+     }
+ 
++    const auto config = get_config_copy();
++
++    uint32_t initial_length = segment.header.message_length;
++    if (initial_length == 0 && segment.header.message_type != TpMessageType::SINGLE_MESSAGE) {
++        uint32_t wire_offset = 0;
++        bool wire_more = false;
++        if (parse_tp_header(segment.payload.data(), segment.payload.size(), wire_offset, wire_more)) {
++            const uint32_t bytes = tp_payload_bytes(segment);
++            if (wire_offset > config.max_message_size || bytes > config.max_message_size - wire_offset) {
++                return nullptr;
++            }
++            initial_length = wire_offset + bytes;
++        }
++    }
++
++    if (initial_length > config.max_message_size) {
++        return nullptr;
++    }
++
++    TpReassemblyBuffer new_buffer(key.message_id, initial_length, segment.header.session_id);
++    if (initial_length > 0 &&
++        (new_buffer.received_data.size() < initial_length || new_buffer.received_data.data() == nullptr)) {
++        return nullptr;
++    }
++    if (segment.header.message_length == 0) {
++        new_buffer.known_total = false;
++    }
++
+     // Stale detection (feat_req_someiptp_795, 793): discard any existing buffer
+     // that matches on everything except Session ID (same Client ID, different Session).
+     const auto client_id_bits = static_cast<uint16_t>(key.request_id >> 16U);
+@@ -374,26 +403,11 @@ TpReassemblyBuffer* TpReassembler::find_or_create_buffer(const TpSegment& segmen
+         }
+     }
+ 
+-    const auto config = get_config_copy();
+     if (reassembly_buffers_.size() >= config.max_concurrent_transfers) {
+         return nullptr;
+     }
+ 
+-    uint32_t initial_length = segment.header.message_length;
+-    if (initial_length == 0 && segment.header.message_type != TpMessageType::SINGLE_MESSAGE) {
+-        uint32_t wire_offset = 0;
+-        bool wire_more = false;
+-        if (parse_tp_header(segment.payload.data(), segment.payload.size(), wire_offset, wire_more)) {
+-            initial_length = wire_offset + tp_payload_bytes(segment);
+-        }
+-    }
+-
+-    auto result = reassembly_buffers_.insert(
+-        std::make_pair(key,
+-            TpReassemblyBuffer(key.message_id, initial_length, segment.header.session_id)));
+-    if (segment.header.message_length == 0) {
+-        result.first->second.known_total = false;
+-    }
++    auto result = reassembly_buffers_.emplace(key, std::move(new_buffer));
+     return &result.first->second;
+ }
+ 
+@@ -411,31 +425,46 @@ bool TpReassembler::add_segment_to_buffer(TpReassemblyBuffer& buffer, const TpSe
+             return false;
+         }
+         const size_t bytes = segment.payload.size() - header_size;
+-
+-        if (buffer.is_segment_received(0, static_cast<uint32_t>(bytes))) {
+-            return true;
++        if (bytes > max_message_size) {
++            return false;
++        }
++        const auto single_len = static_cast<uint32_t>(bytes);
++        if (buffer.last_segment_seen && buffer.finalized_length != single_len) {
++            return false;
+         }
+         if (buffer.known_total && bytes > buffer.total_length) {
+             return false;
+         }
+-        if (!buffer.ensure_size(static_cast<uint32_t>(bytes), max_message_size)) {
++        if (!buffer.ensure_size(single_len, max_message_size)) {
+             return false;
+         }
++        if (buffer.is_segment_received(0, single_len)) {
++            buffer.last_segment_seen = true;
++            buffer.finalized_length = single_len;
++            store_someip_header(buffer, segment, true);
++            return true;
++        }
+ 
+         /** @implements REQ_TP_081_FW */
+         {
+             const auto* src = segment.payload.data() + header_size;
+-            for (size_t i = 0; i < bytes; ++i) {
+-                if (i < buffer.received_segments.size() && buffer.received_segments[i]) {
+-                    continue;
++            const size_t overlap_len = std::min(bytes, buffer.received_segments.size());
++            if (overlap_len == 0 ||
++                std::memchr(buffer.received_segments.data(), 1, overlap_len) == nullptr) {
++                std::memcpy(buffer.received_data.data(), src, bytes);
++            } else {
++                for (size_t i = 0; i < bytes; ++i) {
++                    if (i < buffer.received_segments.size() && buffer.received_segments[i] != 0) {
++                        continue;
++                    }
++                    buffer.received_data[i] = src[i];
+                 }
+-                buffer.received_data[i] = src[i];
+             }
+         }
+-        buffer.mark_segment_received(0, static_cast<uint32_t>(bytes));
++        buffer.mark_segment_received(0, single_len);
+         buffer.last_sequence_number = segment.header.sequence_number;
+         buffer.last_segment_seen = true;
+-        buffer.finalized_length = static_cast<uint32_t>(bytes);
++        buffer.finalized_length = single_len;
+         store_someip_header(buffer, segment, true);
+         return true;
+     }
+@@ -452,8 +481,8 @@ bool TpReassembler::add_segment_to_buffer(TpReassemblyBuffer& buffer, const TpSe
+ 
+     const auto bytes = static_cast<uint32_t>(segment.payload.size() - TP_OVERHEAD);
+ 
+-    if (buffer.is_segment_received(wire_offset, bytes)) {
+-        return true;
++    if (wire_offset > max_message_size || bytes > max_message_size - wire_offset) {
++        return false;
+     }
+ 
+     if (buffer.last_segment_seen &&
+@@ -462,44 +491,69 @@ bool TpReassembler::add_segment_to_buffer(TpReassemblyBuffer& buffer, const TpSe
+         return false;
+     }
+ 
+-    if (buffer.known_total) {
+-        if (wire_offset > buffer.total_length ||
+-            bytes > buffer.total_length - wire_offset) {
++    if (buffer.known_total &&
++        (wire_offset > buffer.total_length ||
++         bytes > buffer.total_length - wire_offset)) {
++        return false;
++    }
++
++    const uint32_t seg_end = wire_offset + bytes;
++
++    if (!wire_more) {
++        if (buffer.last_segment_seen && buffer.finalized_length != seg_end) {
+             return false;
+         }
+-    } else {
+-        if (wire_offset > max_message_size || bytes > max_message_size - wire_offset) {
++        if (buffer.known_total && seg_end != buffer.total_length) {
+             return false;
+         }
+-        if (!buffer.ensure_size(wire_offset + bytes, max_message_size)) {
++        if (!buffer.known_total && seg_end < buffer.total_length) {
+             return false;
+         }
+     }
+ 
+-    if (!wire_more) {
+-        const uint32_t implied = wire_offset + bytes;
+-        if (buffer.last_segment_seen && buffer.finalized_length != implied) {
+-            return false;
+-        }
+-        if (buffer.known_total && implied != buffer.total_length) {
+-            return false;
++    const uint32_t target_len =
++        buffer.known_total ? buffer.total_length : std::max(buffer.total_length, seg_end);
++    if (!buffer.ensure_size(target_len, max_message_size)) {
++        return false;
++    }
++
++    if (buffer.is_segment_received(wire_offset, bytes)) {
++        if (!wire_more) {
++            buffer.last_segment_seen = true;
++            buffer.finalized_length = seg_end;
++            if (!buffer.known_total) {
++                buffer.total_length = seg_end;
++            }
++            store_someip_header(buffer, segment, true);
+         }
++        return true;
++    }
++
++    if (!wire_more) {
+         buffer.last_segment_seen = true;
+-        buffer.finalized_length = implied;
++        buffer.finalized_length = seg_end;
+         if (!buffer.known_total) {
+-            buffer.total_length = implied;
++            buffer.total_length = seg_end;
+         }
+     }
+ 
+     /** @implements REQ_TP_081_FW */
+     {
+         const auto* src = segment.payload.data() + TP_OVERHEAD;
+-        for (uint32_t i = 0; i < bytes; ++i) {
+-            const auto buf_idx = static_cast<size_t>(wire_offset) + i;
+-            if (buf_idx < buffer.received_segments.size() && buffer.received_segments[buf_idx]) {
+-                continue;
++        const size_t mask_size = buffer.received_segments.size();
++        const size_t overlap_len =
++            (wire_offset < mask_size) ? std::min<size_t>(bytes, mask_size - wire_offset) : 0;
++        if (overlap_len == 0 ||
++            std::memchr(buffer.received_segments.data() + wire_offset, 1, overlap_len) == nullptr) {
++            std::memcpy(buffer.received_data.data() + wire_offset, src, bytes);
++        } else {
++            for (uint32_t i = 0; i < bytes; ++i) {
++                const auto buf_idx = static_cast<size_t>(wire_offset) + i;
++                if (buf_idx < buffer.received_segments.size() && buffer.received_segments[buf_idx] != 0) {
++                    continue;
++                }
++                buffer.received_data[buf_idx] = src[i];
+             }
+-            buffer.received_data[buf_idx] = src[i];
+         }
+     }
+     buffer.mark_segment_received(wire_offset, bytes);
+@@ -530,14 +584,7 @@ bool TpReassembler::get_reassembly_progress(uint32_t message_id, uint32_t& recei
+         if (pair.first.message_id == message_id) {
+             const auto& buffer = pair.second;
+             total_bytes = buffer.total_length;
+-
+-            // received_segments is a per-byte bitmap; count set bits.
+-            received_bytes = 0;
+-            for (bool const received : buffer.received_segments) {
+-                if (received) {
+-                    ++received_bytes;
+-                }
+-            }
++            received_bytes = buffer.received_byte_count;
+ 
+             return true;
+         }
+@@ -556,13 +603,7 @@ bool TpReassembler::get_reassembly_progress(const TpReassemblyKey& key, uint32_t
+ 
+     const auto& buffer = it->second;
+     total_bytes = buffer.total_length;
+-
+-    received_bytes = 0;
+-    for (bool const received : buffer.received_segments) {
+-        if (received) {
+-            ++received_bytes;
+-        }
+-    }
++    received_bytes = buffer.received_byte_count;
+ 
+     return true;
+ }
+@@ -651,27 +692,38 @@ TpConfig TpReassembler::get_config_copy() const {
+ 
+ // TpReassemblyBuffer implementation
+ bool TpReassemblyBuffer::is_segment_received(uint32_t offset, uint32_t length) const {
+-    if (length == 0) {
++    if (length == 0 || offset > received_segments.size() || length > received_segments.size() - offset) {
+         return false;
+     }
+-    for (uint32_t i = 0; i < length; ++i) {
+-        size_t const bit_index = offset + i;
+-        if (bit_index >= received_segments.size() || !received_segments[bit_index]) {
+-            return false;
+-        }
+-    }
+-    return true;
++    return std::memchr(received_segments.data() + offset, 0, length) == nullptr;
+ }
+ 
+ void TpReassemblyBuffer::mark_segment_received(uint32_t offset, uint32_t length) {
+-    if (received_segments.size() < total_length) {
+-        received_segments.resize(total_length, false);
++    if (length == 0) {
++        return;
++    }
++
++    const size_t target_size = std::min<size_t>(total_length, received_segments.max_size());
++    if (received_segments.size() < target_size) {
++        received_segments.resize(target_size, 0);
++    }
++
++    if (offset >= received_segments.size()) {
++        return;
++    }
++
++    const size_t span = std::min<size_t>(length, received_segments.size() - offset);
++    uint8_t* dst = received_segments.data() + offset;
++    if (std::memchr(dst, 1, span) == nullptr) {
++        std::memset(dst, 1, span);
++        received_byte_count += static_cast<uint32_t>(span);
++        return;
+     }
+ 
+-    for (uint32_t i = 0; i < length; ++i) {
+-        size_t const bit_index = offset + i;
+-        if (bit_index < received_segments.size()) {
+-            received_segments[bit_index] = true;
++    for (size_t i = 0; i < span; ++i) {
++        if (dst[i] == 0) {
++            dst[i] = 1;
++            ++received_byte_count;
+         }
+     }
+ }
+@@ -685,17 +737,15 @@ bool TpReassemblyBuffer::is_complete() const {
+         return false;
+     }
+ 
+-    if (received_segments.size() < finalized_length) {
++    if (received_segments.size() < finalized_length || received_byte_count < finalized_length) {
+         return false;
+     }
+ 
+-    for (uint32_t i = 0; i < finalized_length; ++i) {
+-        if (!received_segments[i]) {
+-            return false;
+-        }
++    if (received_byte_count == finalized_length && received_segments.size() <= finalized_length) {
++        return true;
+     }
+ 
+-    return true;
++    return std::memchr(received_segments.data(), 0, finalized_length) == nullptr;
+ }
+ 
+ platform::ByteBuffer TpReassemblyBuffer::get_complete_message() const {
+@@ -722,15 +772,15 @@ bool TpReassemblyBuffer::ensure_size(uint32_t needed, uint32_t max_message_size)
+     }
+     if (received_data.size() < needed) {
+         received_data.resize(needed);
+-        if (received_data.size() < needed) {
+-            return false;
+-        }
++    }
++    if (received_data.size() < needed || received_data.data() == nullptr) {
++        return false;
+     }
+     if (received_segments.size() < needed) {
+-        received_segments.resize(needed, false);
+-        if (received_segments.size() < needed) {
+-            return false;
+-        }
++        received_segments.resize(needed, 0);
++    }
++    if (received_segments.size() < needed || received_segments.data() == nullptr) {
++        return false;
+     }
+     if (total_length < needed) {
+         total_length = needed;
+diff --git a/src/tp/tp_segmenter.cpp b/src/tp/tp_segmenter.cpp
+index 826310a..a27f48d 100644
+--- a/src/tp/tp_segmenter.cpp
++++ b/src/tp/tp_segmenter.cpp
+@@ -162,8 +162,13 @@ TpResult TpSegmenter::create_multi_segments(const Message& message,
+         segment.header.protocol_version = message.get_protocol_version();
+         segment.header.interface_version = message.get_interface_version();
+ 
+-        // Copy the pre-built 16-byte SOME/IP header
+-        platform::ByteBuffer seg_data(common_header);
++        // Copy the pre-built 16-byte SOME/IP header into a single pre-sized buffer
++        platform::ByteBuffer seg_data;
++        seg_data.reserve(16 + 4 + seg_payload_size);
++        seg_data.insert(seg_data.end(), common_header.begin(), common_header.end());
++        if (seg_data.capacity() < 16 + 4 + seg_payload_size && seg_data.empty()) {
++            return TpResult::RESOURCE_EXHAUSTED;
++        }
+ 
+         // Patch the SOME/IP Length field: 8 + 4 + seg_payload_size
+         const uint32_t someip_length = 8 + 4 + seg_payload_size;
+diff --git a/src/transport/event_driven_tcp_transport.cpp b/src/transport/event_driven_tcp_transport.cpp
+index 199d32a..d25ec45 100644
+--- a/src/transport/event_driven_tcp_transport.cpp
++++ b/src/transport/event_driven_tcp_transport.cpp
+@@ -38,7 +38,11 @@
+ namespace someip::transport {
+ 
+ const size_t EventDrivenTcpTransport::SOMEIP_HEADER_SIZE = 16;
++#ifdef SOMEIP_STATIC_ALLOC
+ const size_t EventDrivenTcpTransport::MAX_MESSAGE_SIZE = 65535;
++#else
++const size_t EventDrivenTcpTransport::MAX_MESSAGE_SIZE = 16 * 1024 * 1024 + 8;
++#endif
+ 
+ EventDrivenTcpTransport::EventDrivenTcpTransport(ITcpSocketAdapter& adapter,
+                                                  const EventDrivenTcpTransportConfig& config)
+@@ -247,12 +251,28 @@ void EventDrivenTcpTransport::on_adapter_receive(const platform::ByteBuffer& dat
+         return;
+     }
+ 
++    bool append_overflow = false;
++    Endpoint overflow_sender;
+     {
+         const platform::ScopedLock lock(queue_mutex_);
+         if (!data.empty()) {
++            const size_t size_before = receive_buffer_.size();
+             receive_buffer_.insert(receive_buffer_.end(), data.data(), data.data() + data.size());
++            if (receive_buffer_.size() != size_before + data.size()) {
++                receive_buffer_.clear();
++                overflow_sender = connection_remote_;
++                append_overflow = true;
++            }
+         }
+     }
++    if (append_overflow) {
++        MessageRejectionInfo info;
++        info.sender = overflow_sender;
++        info.result = Result::BUFFER_OVERFLOW;
++        info.stage = MessageRejectionStage::TCP_FRAMING;
++        notify_rejection(info);
++        return;
++    }
+ 
+     for (;;) {
+         MessagePtr message;
+@@ -326,7 +346,15 @@ void EventDrivenTcpTransport::on_adapter_disconnected()
+     {
+         const platform::ScopedLock lock(queue_mutex_);
+         lost = connection_remote_;
++#ifndef SOMEIP_STATIC_ALLOC
++        if (receive_buffer_.capacity() > 65536) {
++            platform::ByteBuffer().swap(receive_buffer_);
++        } else {
++            receive_buffer_.clear();
++        }
++#else
+         receive_buffer_.clear();
++#endif
+     }
+     ITransportListener* const cb = listener_.load(std::memory_order_acquire);
+     if (cb != nullptr) {
+diff --git a/src/transport/tcp_transport.cpp b/src/transport/tcp_transport.cpp
+index 63153c2..543cd3f 100644
+--- a/src/transport/tcp_transport.cpp
++++ b/src/transport/tcp_transport.cpp
+@@ -406,7 +406,15 @@ void TcpTransport::finish_close(ConnectionSlot& slot) {
+         platform::ScopedLock const lock(table_mutex_);
+         slot.conn.socket_fd = SOMEIP_INVALID_SOCKET;
+         slot.conn.state = TcpConnectionState::DISCONNECTED;
++#ifndef SOMEIP_STATIC_ALLOC
++        if (slot.conn.receive_buffer.capacity() > 65536) {
++            platform::ByteBuffer().swap(slot.conn.receive_buffer);
++        } else {
++            slot.conn.receive_buffer.clear();
++        }
++#else
+         slot.conn.receive_buffer.clear();
++#endif
+         // Retires every handle taken on the session that just ended, before the
+         // slot can be handed to a new peer.
+         ++slot.generation;
+@@ -631,6 +639,11 @@ Result TcpTransport::create_socket() {
+         return Result::NETWORK_ERROR;
+     }
+ 
++#if !defined(_WIN32) && !defined(SOMEIP_NET_LWIP)
++    int reuse = 1;
++    static_cast<void>(someip_setsockopt(bound_socket_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)));
++#endif
++
+     // Set socket options (listening socket should be non-blocking)
+     return setup_socket_options(bound_socket_fd_, false);
+ }
+@@ -934,7 +947,15 @@ void TcpTransport::service_peer(someip_socket_t socket_fd) {
+ 
+     if (result != Result::SUCCESS) {
+         platform::ScopedLock const lock(table_mutex_);
++#ifndef SOMEIP_STATIC_ALLOC
++        if (slot->conn.receive_buffer.capacity() > 65536) {
++            platform::ByteBuffer().swap(slot->conn.receive_buffer);
++        } else {
++            slot->conn.receive_buffer.clear();
++        }
++#else
+         slot->conn.receive_buffer.clear();
++#endif
+     }
+ 
+     release_io(*slot);
+diff --git a/src/transport/udp_transport.cpp b/src/transport/udp_transport.cpp
+index 0689c3c..7372ced 100644
+--- a/src/transport/udp_transport.cpp
++++ b/src/transport/udp_transport.cpp
+@@ -26,6 +26,7 @@
+ #include "transport/message_rejection.h"
+ #include "transport/transport.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <atomic>
+ #include <chrono>
+@@ -514,8 +515,10 @@ std::optional<MulticastError> UdpTransport::last_multicast_error() const {
+ /** @implements REQ_TRANSPORT_010, REQ_TP_091, REQ_TRANSPORT_026
+  *  @satisfies feat_req_someiptp_785 */
+ void UdpTransport::receive_loop() {
+-    platform::ByteBuffer buffer(config_.receive_buffer_size);
+-    if (buffer.data() == nullptr) { return; }
++    constexpr size_t kMaxDatagramBuffer = 65536;
++    const size_t rx_buf_size = std::min(config_.receive_buffer_size, kMaxDatagramBuffer);
++    platform::ByteBuffer buffer(rx_buf_size);
++    if (rx_buf_size == 0 || buffer.data() == nullptr) { return; }
+ 
+     while (running_) {
+         if (tp_manager_) {
+diff --git a/tests/test_message.cpp b/tests/test_message.cpp
+index 0e07af5..09f5f23 100644
+--- a/tests/test_message.cpp
++++ b/tests/test_message.cpp
+@@ -784,15 +784,35 @@ TEST_F(MessageTest, TryDeserializeDistinguishesRejectionClasses) {
+     EXPECT_EQ(msg.try_deserialize(valid_request_wire(), /*expect_e2e=*/true),
+               Result::MALFORMED_MESSAGE);
+ 
+-    // Payload 65536 exceeds MAX_TCP_PAYLOAD_SIZE (65535). The static ByteBuffer
+-    // slab is 65536 bytes, so 16+65536 cannot be constructed there; keep the
+-    // assertion on backends that can allocate it.
+-    platform::ByteBuffer oversized(16 + 65536, 0);
++#ifdef SOMEIP_STATIC_ALLOC
++    constexpr size_t kLimit = SOMEIP_MAX_TCP_PAYLOAD_SIZE;
++#else
++    constexpr size_t kLimit = 16 * 1024 * 1024;
++    // Dynamic builds accept 65536-byte payloads (exceeding the legacy 65535 cap).
++    platform::ByteBuffer large_64k(16 + 65536, 0);
++    if (!large_64k.empty()) {
++        large_64k[0] = 0x12;
++        large_64k[1] = 0x34;
++        large_64k[3] = 0x01;  // method 0x0001
++        const uint32_t length = 8 + 65536;
++        large_64k[4] = static_cast<uint8_t>((length >> 24) & 0xFF);
++        large_64k[5] = static_cast<uint8_t>((length >> 16) & 0xFF);
++        large_64k[6] = static_cast<uint8_t>((length >> 8) & 0xFF);
++        large_64k[7] = static_cast<uint8_t>(length & 0xFF);
++        large_64k[11] = 0x01;  // session
++        large_64k[12] = SOMEIP_PROTOCOL_VERSION;
++        large_64k[14] = static_cast<uint8_t>(MessageType::REQUEST);
++        EXPECT_EQ(msg.try_deserialize(large_64k), Result::SUCCESS);
++    }
++#endif
++
++    // Payload (kLimit + 1) exceeds MAX_TCP_PAYLOAD_SIZE.
++    platform::ByteBuffer oversized(16 + kLimit + 1, 0);
+     if (!oversized.empty()) {
+         oversized[0] = 0x12;
+         oversized[1] = 0x34;
+         oversized[3] = 0x01;  // method 0x0001
+-        const uint32_t length = 8 + 65536;
++        const uint32_t length = static_cast<uint32_t>(8 + kLimit + 1);
+         oversized[4] = static_cast<uint8_t>((length >> 24) & 0xFF);
+         oversized[5] = static_cast<uint8_t>((length >> 16) & 0xFF);
+         oversized[6] = static_cast<uint8_t>((length >> 8) & 0xFF);
