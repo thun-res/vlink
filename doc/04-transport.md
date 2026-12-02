@@ -197,14 +197,14 @@ vlink-proxy -l 4                            # 按内置高内存策略拉起 Rou
 
 > 代理允许同机不同 DDS 域各运行一个实例，但应共享一个 RouDi；完整参数与服务发现/监控见 [可观测性](12-observability.md) §12.12。
 
-业务进程在创建节点前须完成运行时初始化，进程退出前清理；注册名在连接同一 RouDi 的所有进程间应保持唯一。关闭前先销毁 SHM 节点并归还借出的缓冲区，再从发现回调以外的线程调用 `deinit_runtime()`；它会等待发现任务结束，返回后方可停止 RouDi。运行时初始化、关闭与节点创建须由调用方串行执行：
+外部 RouDi 已运行时，业务代码**一般无需显式调用** `init_runtime()` 与 `deinit_runtime()`——首个 `shm://` 节点构造会自动以 `<app_name>_<pid>` 完成初始化，进程退出时自动清理。仅当需要**自定义固定注册名**，或需在销毁全部 SHM 节点并归还借出缓冲区后**显式等待发现任务结束、再先于静态析构停止同进程 RouDi**时，才按如下方式串行调用（注册名在连接同一 RouDi 的进程间须唯一，且 `deinit_runtime()` 须从发现回调以外的线程调用）：
 
 ```cpp
 #include <vlink/vlink.h>
 #include <vlink/transports/shm_transport.h>
 
 int main() {
-    vlink::ShmTransport::init_runtime("my_process");
+    vlink::ShmTransport::init_runtime("my_process");  // 可选：省略时首个 shm:// 节点会自动初始化
 
     {
         vlink::Publisher<float> pub("shm://sensor/temperature");

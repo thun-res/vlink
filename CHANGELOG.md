@@ -11,7 +11,7 @@
 - **ARXML 生成器**：支持为显式选择的非结构服务原型生成单成员载荷。
 - **SOME/IP URL**：数值 ID 仅按 16 位十进制或 `0x` 十六进制解析，不再将前导零按八进制处理。
 - **CLI 与打包**：`vlink-bench`、`vlink-check`、Shell 补全与构建脚本同步支持 `someip://` 与 `vsomeip://`。
-- **SOME/IP 传输**：两种后端支持 `VLINK_SOMEIP_REMAP` 命名 topic 和 `#tcp` / `#udp` 协议选择；OpenSOMEIP 修正 UDP-TP 载荷上限。
+- **SOME/IP 传输**：两种后端支持 `VLINK_SOMEIP_REMAP` 命名 topic 和 `#tcp` / `#udp` 协议选择；OpenSOMEIP 补丁将 UDP-TP 与 TCP 单条载荷上限提升至 16 MiB 并优化分段重组。
 
 ## v2.4.0 (2026/11/30)
 

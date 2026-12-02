@@ -730,17 +730,21 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
 #endif
   }
 
+  constexpr size_t kTcpWireHeaderOverhead = 8;
+  const size_t tcp_wire_payload_cap = someip::transport::TcpTransport::MAX_MESSAGE_SIZE > kTcpWireHeaderOverhead
+                                          ? someip::transport::TcpTransport::MAX_MESSAGE_SIZE - kTcpWireHeaderOverhead
+                                          : 0;
   const size_t header_size =
       someip::Message::get_header_size() + (settings.e2e_enabled ? someip::e2e::E2EHeader::get_header_size() : 0);
   size_t message_limit = kMaxUdpPayload;
 
   if (settings.use_tcp) {
-    message_limit = settings.tcp.max_receive_buffer;
+    message_limit = std::min(settings.tcp.max_receive_buffer,
+                             someip::transport::TcpTransport::MAX_MESSAGE_SIZE + kTcpWireHeaderOverhead);
   } else if (settings.e2e_enabled) {
     message_limit = settings.udp.max_message_size;
   } else if (settings.udp.enable_tp) {
-    message_limit =
-        header_size + std::min<size_t>(settings.udp.tp_config.max_message_size, std::numeric_limits<uint16_t>::max());
+    message_limit = header_size + std::min<size_t>(settings.udp.tp_config.max_message_size, tcp_wire_payload_cap);
   }
 
   settings.max_payload_size = message_limit > header_size ? message_limit - header_size : 0;
