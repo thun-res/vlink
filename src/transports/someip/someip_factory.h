@@ -103,8 +103,8 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   [[nodiscard]] Transport::PropertiesMap resolve_properties(const SomeipTransport& transport,
                                                             const Transport::PropertiesMap& node_properties) const;
 
-  [[nodiscard]] SomeipSettings make_settings(uint16_t service, uint16_t instance, bool server,
-                                             const Transport::PropertiesMap& properties) const;
+  [[nodiscard]] static SomeipSettings make_settings(uint16_t service, uint16_t instance, bool server,
+                                                    const Transport::PropertiesMap& properties);
 
   [[nodiscard]] std::shared_ptr<SomeipSd> acquire_sd(const someip::sd::SdConfig& config);
 
@@ -115,11 +115,24 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
     uint16_t unreliable_port{0};
     uint16_t reliable_port{0};
     bool magic_cookies{false};
+    Transport::PropertiesMap properties;
+  };
+
+  struct ParsedConfig final {
+    Transport::PropertiesMap properties;
+    std::map<std::pair<uint16_t, uint16_t>, ServiceConfig> services;
+    std::unordered_map<std::string, SomeipTopicMapping> mappings;
   };
 
   using SdDomainKey = std::tuple<std::string, uint16_t, std::string>;
 
+  static bool parse_config_file(const std::string& filepath, ParsedConfig& out);
+
   bool load_config_file(const std::string& filepath);
+
+  [[nodiscard]] static SomeipSettings make_settings(uint16_t service, uint16_t instance, bool server,
+                                                    const Transport::PropertiesMap& properties,
+                                                    const ServiceConfig* service_config_override);
 
   mutable std::mutex config_mtx_;
   Transport::PropertiesMap config_properties_;

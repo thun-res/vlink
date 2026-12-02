@@ -1185,7 +1185,7 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | --- | --- | --- |
 | `VLINK_SOMEIP_BIND` | `someip` / `osomeip` / `vsomeip` | 运行时覆盖 `someip://`、`osomeip://`、`vsomeip://` 的底层后端 |
 | `VLINK_SOMEIP_REMAP` | 文件路径 | 两个后端共用的独立 topic 映射 JSON，如 `{"hal/imu":"0x1234/1/0x8010"}`（亦支持带 `someip://`/`osomeip://`/`vsomeip://` 前缀或 `?groups=&event=` 查询写法）；优先于配置文件中的 `"mappings"` 数组。解析 URL 时按完整 topic 匹配，调用方附带的查询参数与 `#tcp`/`#udp` 片段覆盖映射值 |
-| `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json`），支持内置 `"mappings"` 数组 |
+| `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json` 与 `someip_mappings_config.json`），支持内置 `"mappings"` 数组及其逐服务参数 |
 | `VLINK_SOMEIP_TRANSPORT` | `udp` / `tcp` | OpenSOMEIP L4 传输协议 |
 | `VLINK_SOMEIP_LOCAL_IP` | IPv4 地址 | OpenSOMEIP 本地绑定地址 |
 | `VLINK_SOMEIP_LOCAL_PORT` | 端口号 | OpenSOMEIP 本地端口覆盖 |
@@ -1201,15 +1201,19 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 
 生效边界与节点属性（`set_property` / `SomeipTransport::set_global_property`）：
 
-- 属性优先级：`默认值 < JSON（VLINK_SOMEIP_CFG） < 环境变量（VLINK_SOMEIP_*） < 全局属性 < URL 片段（#tcp / #udp） < 节点属性`；属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
+- 配置文件选择（互斥取其一）：`节点 someip.cfg > 进程默认 JSON（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file）`。`someip.cfg`（别名 `osomeip.cfg`）为**节点级属性**（通过句柄 `set_property("someip.cfg", path)` 配合 `InitType::kWithoutInit` 在 `init()` 前设置，仅作用于该节点且不污染其他节点）；进程级配置与命名 URL 映射的 `mappings[]` 解析使用 `VLINK_SOMEIP_CFG` 或 `SomeipTransport::load_global_config_file()`。
+- 字段覆盖优先级：
+  - 未指定节点 `someip.cfg`：`默认值 < 进程默认 JSON < 环境变量（VLINK_SOMEIP_*） < 全局属性 < URL 片段（#tcp / #udp）或全局映射 protocol < 节点属性`；
+  - 指定节点 `someip.cfg`：`默认值 < 节点 someip.cfg < URL 片段（#tcp / #udp）或全局映射 protocol < 同节点其余属性`（隔离全局配置、全局属性与 `VLINK_SOMEIP_*` 环境变量）。
+  属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
 - topic 映射优先级：`OpenSOMEIP 配置文件 "mappings"（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file） < 环境变量文件（VLINK_SOMEIP_REMAP） < 调用方 URL 的 ?query 与 #tcp/#udp 片段`。`vsomeip://` 的命名 URL 映射使用 `VLINK_SOMEIP_REMAP`。
 - `vsomeip` 远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
-- `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]` 或节点 `set_property()`。
-- 节点属性完整键集合：`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`。
+- `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]`、`mappings[]` 或节点 `set_property()`。
+- 节点属性完整键集合：`someip.cfg`（仅节点级）、`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`。
 
-**OpenSOMEIP JSON 配置文件（`VLINK_SOMEIP_CFG`）详解**：
+**OpenSOMEIP JSON 配置文件（`VLINK_SOMEIP_CFG` / 节点 `someip.cfg`）详解**：
 
-通过 `VLINK_SOMEIP_CFG=/path/to/someip_config.json` 或代码调用 `SomeipTransport::load_global_config_file(path)` 加载（默认示例见 `src/transports/someip/etc/someip_config.json`）。配置支持三类写法并按顺序叠加：**vsomeip 兼容字段 < 顶层原生字段 < `opensomeip` 命名空间字段**，适合单配置文件同时管理全局默认参数与多服务端口映射：
+通过 `VLINK_SOMEIP_CFG=/path/to/someip_config.json`、代码调用 `SomeipTransport::load_global_config_file(path)` 或节点句柄 `set_property("someip.cfg", path)` 加载（提供两种模板示例：全局+`services[]` 风格见 `src/transports/someip/etc/someip_config.json`，逐映射明细风格见 `src/transports/someip/etc/someip_mappings_config.json`）。配置支持三类写法并按顺序叠加：**vsomeip 兼容字段 < 顶层原生字段 < `opensomeip` 命名空间字段**，适合单配置文件同时管理全局默认参数与多服务端口映射：
 
 1. **顶层原生字段**（也可放入 `"opensomeip": { ... }` 子对象中覆盖顶层同名键）：
 
@@ -1242,7 +1246,7 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `unreliable` | 端口号或 `{"port": N}` | UDP 服务端口 |
 | `reliable` | 端口号或 `{"port": N, "enable-magic-cookies": bool}` | TCP 服务端口；对象形式支持开启 SOME/IP TCP Magic Cookies |
 
-3. **`mappings[]` 结构化 URL 映射数组**（仅 OpenSOMEIP `someip_config.json` 支持；`opensomeip.mappings` 按 `url` 覆盖顶层同名条目，`VLINK_SOMEIP_REMAP` 环境变量优先级更高）：
+3. **`mappings[]` 结构化 URL 映射数组**（仅 OpenSOMEIP 配置文件支持；`opensomeip.mappings` 按 `url` 覆盖顶层同名条目并按最终出现顺序合并服务参数，`VLINK_SOMEIP_REMAP` 环境变量优先级更高）：
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
@@ -1251,7 +1255,8 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `method` | 16 位整数或 `"0x..."` 字符串 | 是 | 统一接口 ID（RPC Method ID 或 Event/Field ID） |
 | `groups` | 16 位整数/字符串数组 | 否 | Event Group ID 列表（如 `["0x0001", "0x0002"]`）；省略或为空数组时按 `{method}` 默认成组（`0xFFFF` 回退 `1`），调用方 `?groups=` 可覆盖 |
 | `field` | 布尔 | 否 | 是否为 SOME/IP Field；省略时由节点角色推导（`Setter`/`Getter` 默认 `true`），调用方 `?field=` 可覆盖 |
-| `protocol` | `udp` / `tcp` | 否 | 传输协议，调用方 `#tcp`/`#udp` 片段可覆盖 |
+| `protocol` | `udp` / `tcp` | 否 | 该命名 URL 的传输协议，调用方 `#tcp`/`#udp` 片段可覆盖 |
+| 顶层原生参数（`transport`、`local_ip`、`local_port`、`remote_ip`、`remote_port`、`client_id`、`interface_version`、`sd`、`e2e`） | 同上表 1 | 否 | 逐条目覆盖根级与 `services[]` 参数，按该条目的 `(service, instance)` 生效（同 SD 域内 Offer 周期、首次延迟与重复退避由该域首个服务确定） |
 
 4. **兼容 `vsomeip.json` 字段**（可直接复用既有 vsomeip 配置中的核心字段）：
 

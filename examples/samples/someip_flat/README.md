@@ -51,7 +51,7 @@ someip://服务ID/实例ID?method=方法ID
 someip://服务ID/实例ID?groups=组ID&event=事件ID[&field=1]
 ```
 
-亦可在 OpenSOMEIP 的 `VLINK_SOMEIP_CFG` JSON 的 `"mappings"` 数组中将业务命名 URL（如 `someip://hal/imu`）展开映射到对应的 `service` / `instance` / `method` / `groups` / `field` / `protocol`（详见 [doc/13-integration.md](../../../doc/13-integration.md#13253-someip--osomeip--vsomeip)）。
+亦可在 OpenSOMEIP 的进程级 JSON 配置（`VLINK_SOMEIP_CFG` / `SomeipTransport::load_global_config_file()`，示例见 `src/transports/someip/etc/someip_config.json` 与 `someip_mappings_config.json`）的 `"mappings"` 数组中将业务命名 URL（如 `someip://hal/imu`）展开映射到对应的 `service` / `instance` / `method` / `groups` / `field` / `protocol` 及全量根节点传输/SD/E2E 参数；单节点独立配置也可通过句柄 `set_property("someip.cfg", path)` 指定（详见 [doc/13-integration.md](../../../doc/13-integration.md#13253-someip--osomeip--vsomeip)）。
 
 ## 🧭 模型选择
 

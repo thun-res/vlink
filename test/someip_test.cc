@@ -186,6 +186,359 @@ TEST_SUITE("someip-init") {
     std::filesystem::remove(reset_path);
   }
 
+  TEST_CASE("someip.cfg per-node property isolates endpoints and supports explicit overrides") {
+    MESSAGE("[someip-init] someip.cfg per-node property isolates endpoints and supports explicit overrides");
+
+    const auto node_cfg =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_node_cfg_" + Utils::get_pid_str() + ".json");
+    const auto udp_cfg =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_udp_cfg_" + Utils::get_pid_str() + ".json");
+
+    const std::string prev_ver = Utils::get_env("VLINK_SOMEIP_INTERFACE_VERSION");
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_INTERFACE_VERSION", "6"));
+
+    struct ScopedFilesCleanup final {
+      std::string prev_version;
+      std::filesystem::path p1;
+      std::filesystem::path p2;
+
+      ~ScopedFilesCleanup() {
+        if (prev_version.empty()) {
+          static_cast<void>(Utils::unset_env("VLINK_SOMEIP_INTERFACE_VERSION"));
+        } else {
+          static_cast<void>(Utils::set_env("VLINK_SOMEIP_INTERFACE_VERSION", prev_version));
+        }
+
+        std::error_code ec;
+        std::filesystem::remove(p1, ec);
+        std::filesystem::remove(p2, ec);
+      }
+    } cleanup{prev_ver, node_cfg, udp_cfg};
+
+    {
+      std::ofstream out(node_cfg);
+      out << R"({
+        "transport": "tcp",
+        "local_ip": "127.0.0.1",
+        "remote_ip": "127.0.0.1",
+        "interface_version": 2,
+        "e2e": { "enabled": true },
+        "services": [
+          {
+            "service": "0x1704",
+            "instance": "0x0001",
+            "reliable": { "port": 43188, "enable-magic-cookies": true }
+          }
+        ]
+      })";
+    }
+
+    {
+      std::ofstream out(udp_cfg);
+      out << R"({
+        "transport": "udp",
+        "local_ip": "127.0.0.1",
+        "services": [
+          {
+            "service": "0x1705",
+            "instance": "0x0001",
+            "unreliable": 43190,
+            "reliable": { "port": 43190, "enable-magic-cookies": true }
+          }
+        ]
+      })";
+    }
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      pub.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
+      REQUIRE(pub.init());
+
+      Publisher<int> pub_sibling("someip://0x1704/1/0x8011", InitType::kWithoutInit);
+      const auto alias_path = node_cfg.parent_path() / "." / node_cfg.filename();
+      pub_sibling.set_property("someip.cfg", Helpers::path_to_string(alias_path));
+      REQUIRE(pub_sibling.init());
+      CHECK_EQ(pub.get_abstract_node(), pub_sibling.get_abstract_node());
+
+      Subscriber<int> sub("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      sub.set_property("osomeip.cfg", Helpers::path_to_string(node_cfg));
+      REQUIRE(sub.init());
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+
+      REQUIRE(pub.wait_for_subscribers(3s));
+      REQUIRE(pub.publish(123));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 123; }, 3s));
+    }
+
+    {
+      std::atomic<int> override_received{0};
+      Publisher<int> pub_override("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      pub_override.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
+      pub_override.set_property("someip.local_port", "43189");
+      REQUIRE(pub_override.init());
+
+      Subscriber<int> sub_default_port("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      sub_default_port.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
+      REQUIRE(sub_default_port.init());
+      CHECK_FALSE(pub_override.wait_for_subscribers(300ms));
+
+      Subscriber<int> sub_override("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      sub_override.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
+      sub_override.set_property("someip.remote_port", "43189");
+      REQUIRE(sub_override.init());
+      sub_override.listen([&](const int& value) { override_received.store(value, std::memory_order_release); });
+
+      REQUIRE(pub_override.wait_for_subscribers(3s));
+      REQUIRE(pub_override.publish(456));
+      REQUIRE(common_test::wait_until([&] { return override_received.load(std::memory_order_acquire) == 456; }, 3s));
+    }
+
+    {
+      std::atomic<int> sibling_received{0};
+      Publisher<int> sibling_pub("someip://0x1704/1/0x8010");
+      Subscriber<int> explicit_default_sub("someip://0x1704/1/0x8010#udp", InitType::kWithoutInit);
+      explicit_default_sub.set_property("someip.interface_version", "6");
+      explicit_default_sub.set_property("someip.e2e.enabled", "false");
+      REQUIRE(explicit_default_sub.init());
+      explicit_default_sub.listen([&](const int& value) { sibling_received.store(value, std::memory_order_release); });
+      REQUIRE(sibling_pub.wait_for_subscribers(2s));
+      REQUIRE(sibling_pub.publish(88));
+      REQUIRE(common_test::wait_until([&] { return sibling_received.load(std::memory_order_acquire) == 88; }, 2s));
+    }
+
+    {
+      Publisher<int> udp_from_cfg("someip://0x1705/1/0x8012#udp", InitType::kWithoutInit);
+      udp_from_cfg.set_property("someip.cfg", Helpers::path_to_string(udp_cfg));
+      REQUIRE(udp_from_cfg.init());
+
+      Publisher<int> udp_direct("someip://0x1705/1/0x8013#udp", InitType::kWithoutInit);
+      udp_direct.set_property("someip.local_port", "43190");
+      udp_direct.set_property("someip.interface_version", "0");
+      REQUIRE(udp_direct.init());
+      CHECK_EQ(udp_from_cfg.get_abstract_node(), udp_direct.get_abstract_node());
+    }
+  }
+
+  TEST_CASE("mappings entry supports root-level parameters per service instance") {
+    MESSAGE("[someip-init] mappings entry supports root-level parameters per service instance");
+
+    const auto cfg_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_mapping_detail_" + Utils::get_pid_str() + ".json");
+    const auto reset_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_mapping_reset_" + Utils::get_pid_str() + ".json");
+
+    struct ScopedGlobalConfigReset final {
+      std::filesystem::path cfg;
+      std::filesystem::path reset;
+
+      ~ScopedGlobalConfigReset() {
+        static_cast<void>(SomeipTransport::load_global_config_file(Helpers::path_to_string(reset)));
+        const std::string prev_someip_cfg = Utils::get_env("VLINK_SOMEIP_CFG");
+
+        if (!prev_someip_cfg.empty()) {
+          static_cast<void>(SomeipTransport::load_global_config_file(prev_someip_cfg));
+        }
+
+        std::error_code ec;
+        std::filesystem::remove(cfg, ec);
+        std::filesystem::remove(reset, ec);
+      }
+    } cleanup{cfg_path, reset_path};
+
+    {
+      std::ofstream out(reset_path);
+      out << "{}";
+    }
+
+    {
+      std::ofstream out(cfg_path);
+      out << R"({
+        "transport": "udp",
+        "local_ip": "127.0.0.1",
+        "interface_version": 0,
+        "sd": { "enabled": false },
+        "e2e": { "enabled": false },
+        "mappings": [
+          {
+            "url": "someip://mapped/detail",
+            "service": "0x1708",
+            "instance": "0x0001",
+            "method": "0x8014",
+            "groups": ["0x0001"],
+            "protocol": "tcp",
+            "transport": "tcp",
+            "local_ip": "127.0.0.1",
+            "local_port": 43191,
+            "remote_ip": "127.0.0.1",
+            "remote_port": 43191,
+            "client_id": "0x0202",
+            "interface_version": 4,
+            "sd": {
+              "enabled": true,
+              "multicast_ip": "224.224.224.245",
+              "multicast_port": 30593,
+              "ttl": 3,
+              "cyclic_offer_delay": 200,
+              "initial_delay_min": 10,
+              "initial_delay_max": 20,
+              "repetitions_base_delay": 100
+            },
+            "e2e": { "enabled": true }
+          },
+          {
+            "url": "someip://mapped/plain",
+            "service": "0x1709",
+            "instance": "0x0001",
+            "method": "0x8015",
+            "groups": ["0x0001"]
+          },
+          {
+            "url": "someip://mapped/replaced",
+            "service": "0x170A",
+            "instance": "0x0001",
+            "method": "0x8016",
+            "groups": ["0x0001"],
+            "interface_version": 7
+          },
+          {
+            "url": "someip://mapped/order_a",
+            "service": "0x170C",
+            "instance": "0x0001",
+            "method": "0x8018",
+            "groups": ["0x0001"],
+            "interface_version": 1
+          },
+          {
+            "url": "someip://mapped/order_b",
+            "service": "0x170C",
+            "instance": "0x0001",
+            "method": "0x8019",
+            "groups": ["0x0002"],
+            "interface_version": 2,
+            "e2e": { "enabled": true }
+          }
+        ],
+        "opensomeip": {
+          "mappings": [
+            {
+              "url": "someip://mapped/replaced",
+              "service": "0x170B",
+              "instance": "0x0001",
+              "method": "0x8017",
+              "groups": ["0x0001"]
+            },
+            {
+              "url": "someip://mapped/order_a",
+              "service": "0x170C",
+              "instance": "0x0001",
+              "method": "0x8018",
+              "groups": ["0x0001"],
+              "interface_version": 5
+            }
+          ]
+        }
+      })";
+    }
+
+    REQUIRE(SomeipTransport::load_global_config_file(Helpers::path_to_string(cfg_path)));
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://mapped/detail");
+      Subscriber<int> sub("someip://mapped/detail", InitType::kWithoutInit);
+      sub.set_property("someip.local_port", "0");
+      REQUIRE(sub.init());
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      REQUIRE(pub.wait_for_subscribers(3s));
+      REQUIRE(pub.publish(321));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 321; }, 3s));
+    }
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://mapped/detail");
+      Subscriber<int> sub("someip://mapped/detail", InitType::kWithoutInit);
+      sub.set_property("someip.local_port", "0");
+      sub.set_property("someip.interface_version", "1");
+      REQUIRE(sub.init());
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      CHECK_FALSE(pub.wait_for_subscribers(400ms));
+      CHECK_EQ(received.load(std::memory_order_acquire), 0);
+    }
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://mapped/plain");
+      Subscriber<int> sub("someip://mapped/plain");
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      REQUIRE(pub.wait_for_subscribers(2s));
+      REQUIRE(pub.publish(654));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 654; }, 2s));
+    }
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://0x170A/1/0x8016");
+      Subscriber<int> sub("someip://0x170A/1/0x8016", InitType::kWithoutInit);
+      sub.set_property("someip.interface_version", "0");
+      REQUIRE(sub.init());
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      REQUIRE(pub.wait_for_subscribers(2s));
+      REQUIRE(pub.publish(987));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 987; }, 2s));
+    }
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://mapped/replaced");
+      Subscriber<int> sub("someip://mapped/replaced", InitType::kWithoutInit);
+      sub.set_property("someip.interface_version", "0");
+      REQUIRE(sub.init());
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      REQUIRE(pub.wait_for_subscribers(2s));
+      REQUIRE(pub.publish(741));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 741; }, 2s));
+    }
+
+    {
+      std::atomic<int> received{0};
+      Publisher<int> pub("someip://mapped/order_a");
+      Subscriber<int> sub("someip://mapped/order_a", InitType::kWithoutInit);
+      sub.set_property("someip.interface_version", "5");
+      sub.set_property("someip.e2e.enabled", "true");
+      REQUIRE(sub.init());
+      sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
+      REQUIRE(pub.wait_for_subscribers(2s));
+      REQUIRE(pub.publish(555));
+      REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 555; }, 2s));
+
+      std::atomic<int> mismatched_e2e{0};
+      Subscriber<int> no_e2e_sub("someip://mapped/order_a", InitType::kWithoutInit);
+      no_e2e_sub.set_property("someip.interface_version", "5");
+      no_e2e_sub.set_property("someip.e2e.enabled", "false");
+      REQUIRE(no_e2e_sub.init());
+      no_e2e_sub.listen([&](const int& value) { mismatched_e2e.store(value, std::memory_order_release); });
+      REQUIRE(pub.publish(556));
+      std::this_thread::sleep_for(150ms);
+      CHECK_EQ(mismatched_e2e.load(std::memory_order_acquire), 0);
+    }
+
+    {
+      Url udp_url("someip://mapped/detail#udp");
+      REQUIRE(udp_url.parse(kPublisher));
+      const auto* parsed = static_cast<const SomeipTransport*>(udp_url.get_target());
+      REQUIRE(parsed != nullptr);
+      CHECK_EQ(parsed->type, "udp");
+
+      Url default_url("someip://mapped/detail");
+      REQUIRE(default_url.parse(kPublisher));
+      const auto* default_parsed = static_cast<const SomeipTransport*>(default_url.get_target());
+      REQUIRE(default_parsed != nullptr);
+      CHECK_EQ(default_parsed->type, "tcp");
+    }
+  }
+
   TEST_CASE("transport with multiple groups stores all entries") {
     MESSAGE("[someip-init] transport with multiple groups stores all entries");
 

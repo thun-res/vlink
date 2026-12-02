@@ -40,6 +40,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -234,7 +235,7 @@ std::optional<SomeipTopicMapping> SomeipFactory::lookup_topic_mapping(std::strin
   return iter->second;
 }
 
-bool SomeipFactory::load_config_file(const std::string& filepath) {
+bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig& out) {
   std::error_code ec;
 #ifdef _WIN32
   const std::filesystem::path path(Helpers::string_to_wstring(filepath));
@@ -263,9 +264,7 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
       return false;
     }
 
-    Transport::PropertiesMap parsed_global;
-    std::map<std::pair<uint16_t, uint16_t>, ServiceConfig> parsed_services;
-    std::unordered_map<std::string, SomeipTopicMapping> parsed_mappings;
+    ParsedConfig parsed;
 
     const auto scalar = [](const nlohmann::json& value) {
       if (value.is_string()) {
@@ -288,8 +287,8 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
     };
 
     const auto id = [](const nlohmann::json& value) {
-      uint16_t parsed = 0;
-      return parse_json_u16(value, parsed) ? parsed : uint16_t{0};
+      uint16_t parsed_id = 0;
+      return parse_json_u16(value, parsed_id) ? parsed_id : uint16_t{0};
     };
 
     const auto port_value = [&id](const nlohmann::json& value) {
@@ -301,7 +300,7 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
     };
 
     if (root.contains("unicast")) {
-      parsed_global["someip.local_ip"] = scalar(root["unicast"]);
+      parsed.properties["someip.local_ip"] = scalar(root["unicast"]);
     }
 
     if (root.contains("applications") && root["applications"].is_array()) {
@@ -319,7 +318,7 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
         }
 
         if (app.contains("name") && scalar(app["name"]) == app_name) {
-          parsed_global["someip.client_id"] = cid;
+          parsed.properties["someip.client_id"] = cid;
           break;
         }
       }
@@ -329,113 +328,116 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
       const auto& sd = root["service-discovery"];
 
       if (sd.contains("enable")) {
-        parsed_global["someip.sd.enabled"] = scalar(sd["enable"]);
+        parsed.properties["someip.sd.enabled"] = scalar(sd["enable"]);
       }
 
       if (sd.contains("multicast")) {
-        parsed_global["someip.sd.multicast_ip"] = scalar(sd["multicast"]);
+        parsed.properties["someip.sd.multicast_ip"] = scalar(sd["multicast"]);
       }
 
       if (sd.contains("port")) {
-        parsed_global["someip.sd.multicast_port"] = scalar(sd["port"]);
+        parsed.properties["someip.sd.multicast_port"] = scalar(sd["port"]);
       }
 
       if (sd.contains("ttl")) {
-        parsed_global["someip.sd.ttl"] = scalar(sd["ttl"]);
+        parsed.properties["someip.sd.ttl"] = scalar(sd["ttl"]);
       }
 
       if (sd.contains("cyclic_offer_delay")) {
-        parsed_global["someip.sd.cyclic_offer_delay"] = scalar(sd["cyclic_offer_delay"]);
+        parsed.properties["someip.sd.cyclic_offer_delay"] = scalar(sd["cyclic_offer_delay"]);
       }
 
       if (sd.contains("initial_delay_min")) {
-        parsed_global["someip.sd.initial_delay_min"] = scalar(sd["initial_delay_min"]);
+        parsed.properties["someip.sd.initial_delay_min"] = scalar(sd["initial_delay_min"]);
       }
 
       if (sd.contains("initial_delay_max")) {
-        parsed_global["someip.sd.initial_delay_max"] = scalar(sd["initial_delay_max"]);
+        parsed.properties["someip.sd.initial_delay_max"] = scalar(sd["initial_delay_max"]);
       }
 
       if (sd.contains("repetitions_base_delay")) {
-        parsed_global["someip.sd.repetitions_base_delay"] = scalar(sd["repetitions_base_delay"]);
+        parsed.properties["someip.sd.repetitions_base_delay"] = scalar(sd["repetitions_base_delay"]);
       }
     }
 
     if (root.contains("e2e") && root["e2e"].is_object() && root["e2e"].contains("e2e_enabled")) {
-      parsed_global["someip.e2e.enabled"] = scalar(root["e2e"]["e2e_enabled"]);
+      parsed.properties["someip.e2e.enabled"] = scalar(root["e2e"]["e2e_enabled"]);
     }
 
-    const auto apply_simple_config = [&parsed_global, &scalar](const nlohmann::json& config) {
+    const auto apply_simple_config = [&scalar](const nlohmann::json& config, Transport::PropertiesMap& target) {
       if (config.contains("transport")) {
-        parsed_global["someip.transport"] = scalar(config["transport"]);
+        target["someip.transport"] = scalar(config["transport"]);
       }
 
       if (config.contains("local_ip")) {
-        parsed_global["someip.local_ip"] = scalar(config["local_ip"]);
+        target["someip.local_ip"] = scalar(config["local_ip"]);
       }
 
       if (config.contains("local_port")) {
-        parsed_global["someip.local_port"] = scalar(config["local_port"]);
+        target["someip.local_port"] = scalar(config["local_port"]);
       }
 
       if (config.contains("remote_ip")) {
-        parsed_global["someip.remote_ip"] = scalar(config["remote_ip"]);
+        target["someip.remote_ip"] = scalar(config["remote_ip"]);
       }
 
       if (config.contains("remote_port")) {
-        parsed_global["someip.remote_port"] = scalar(config["remote_port"]);
+        target["someip.remote_port"] = scalar(config["remote_port"]);
       }
 
       if (config.contains("client_id")) {
-        parsed_global["someip.client_id"] = scalar(config["client_id"]);
+        target["someip.client_id"] = scalar(config["client_id"]);
       }
 
       if (config.contains("interface_version")) {
-        parsed_global["someip.interface_version"] = scalar(config["interface_version"]);
+        target["someip.interface_version"] = scalar(config["interface_version"]);
       }
 
       if (config.contains("sd") && config["sd"].is_object()) {
         const auto& sd = config["sd"];
 
         if (sd.contains("enabled")) {
-          parsed_global["someip.sd.enabled"] = scalar(sd["enabled"]);
+          target["someip.sd.enabled"] = scalar(sd["enabled"]);
         }
 
         if (sd.contains("multicast_ip")) {
-          parsed_global["someip.sd.multicast_ip"] = scalar(sd["multicast_ip"]);
+          target["someip.sd.multicast_ip"] = scalar(sd["multicast_ip"]);
         }
 
         if (sd.contains("multicast_port")) {
-          parsed_global["someip.sd.multicast_port"] = scalar(sd["multicast_port"]);
+          target["someip.sd.multicast_port"] = scalar(sd["multicast_port"]);
         }
 
         if (sd.contains("ttl")) {
-          parsed_global["someip.sd.ttl"] = scalar(sd["ttl"]);
+          target["someip.sd.ttl"] = scalar(sd["ttl"]);
         }
 
         if (sd.contains("cyclic_offer_delay")) {
-          parsed_global["someip.sd.cyclic_offer_delay"] = scalar(sd["cyclic_offer_delay"]);
+          target["someip.sd.cyclic_offer_delay"] = scalar(sd["cyclic_offer_delay"]);
         }
 
         if (sd.contains("initial_delay_min")) {
-          parsed_global["someip.sd.initial_delay_min"] = scalar(sd["initial_delay_min"]);
+          target["someip.sd.initial_delay_min"] = scalar(sd["initial_delay_min"]);
         }
 
         if (sd.contains("initial_delay_max")) {
-          parsed_global["someip.sd.initial_delay_max"] = scalar(sd["initial_delay_max"]);
+          target["someip.sd.initial_delay_max"] = scalar(sd["initial_delay_max"]);
         }
 
         if (sd.contains("repetitions_base_delay")) {
-          parsed_global["someip.sd.repetitions_base_delay"] = scalar(sd["repetitions_base_delay"]);
+          target["someip.sd.repetitions_base_delay"] = scalar(sd["repetitions_base_delay"]);
         }
       }
 
       if (config.contains("e2e") && config["e2e"].is_object() && config["e2e"].contains("enabled")) {
-        parsed_global["someip.e2e.enabled"] = scalar(config["e2e"]["enabled"]);
+        target["someip.e2e.enabled"] = scalar(config["e2e"]["enabled"]);
       }
     };
 
-    const auto parse_mappings = [&parsed_mappings, &filepath](const nlohmann::json& config) {
+    std::vector<std::pair<const std::string*, Transport::PropertiesMap>> mapping_entries;
+
+    const auto parse_mappings = [&parsed, &mapping_entries, &apply_simple_config,
+                                 &filepath](const nlohmann::json& config) {
       if (!config.contains("mappings")) {
         return;
       }
@@ -531,16 +533,19 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
           continue;
         }
 
-        parsed_mappings[std::string(topic_view)] = std::move(mapping);
+        Transport::PropertiesMap entry_props;
+        apply_simple_config(entry, entry_props);
+
+        auto [map_iter, inserted] = parsed.mappings.insert_or_assign(std::string(topic_view), std::move(mapping));
+        static_cast<void>(inserted);
+        mapping_entries.emplace_back(&map_iter->first, std::move(entry_props));
       }
     };
 
-    apply_simple_config(root);
-    parse_mappings(root);
+    apply_simple_config(root, parsed.properties);
 
     if (root.contains("opensomeip") && root["opensomeip"].is_object()) {
-      apply_simple_config(root["opensomeip"]);
-      parse_mappings(root["opensomeip"]);
+      apply_simple_config(root["opensomeip"], parsed.properties);
     }
 
     if (root.contains("services") && root["services"].is_array()) {
@@ -584,20 +589,51 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
         }
 
         if (!config.transport.empty() && (config.unreliable_port != 0 || config.reliable_port != 0)) {
-          parsed_services[{id(service["service"]), id(service["instance"])}] = std::move(config);
+          parsed.services[{id(service["service"]), id(service["instance"])}] = std::move(config);
         }
       }
     }
 
-    std::lock_guard lock(config_mtx_);
-    config_properties_ = std::move(parsed_global);
-    service_configs_ = std::move(parsed_services);
-    topic_mappings_ = std::move(parsed_mappings);
+    parse_mappings(root);
+
+    if (root.contains("opensomeip") && root["opensomeip"].is_object()) {
+      parse_mappings(root["opensomeip"]);
+    }
+
+    if (!mapping_entries.empty()) {
+      std::unordered_set<const std::string*> seen_topics;
+      seen_topics.reserve(mapping_entries.size());
+
+      for (auto iter = mapping_entries.rbegin(); iter != mapping_entries.rend(); ++iter) {
+        if (!seen_topics.emplace(iter->first).second || iter->second.empty()) {
+          continue;
+        }
+
+        const auto& mapping = parsed.mappings.at(*iter->first);
+        parsed.services[{mapping.service, mapping.instance}].properties.merge(iter->second);
+      }
+    }
+
+    out = std::move(parsed);
   } catch (const nlohmann::json::exception& error) {
     CLOG_E("SomeipFactory: Invalid JSON config [%s]: %s.", filepath.c_str(), error.what());
     return false;
   }
 
+  return true;
+}
+
+bool SomeipFactory::load_config_file(const std::string& filepath) {
+  ParsedConfig parsed;
+
+  if VUNLIKELY (!parse_config_file(filepath, parsed)) {
+    return false;
+  }
+
+  std::lock_guard lock(config_mtx_);
+  config_properties_ = std::move(parsed.properties);
+  service_configs_ = std::move(parsed.services);
+  topic_mappings_ = std::move(parsed.mappings);
   return true;
 }
 
@@ -617,31 +653,89 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       {"VLINK_SOMEIP_E2E", "someip.e2e.enabled"},
   }};
 
-  Transport::PropertiesMap properties;
+  const auto impl_type = transport.get_impl_type();
+  const bool server = impl_type == kServer || impl_type == kPublisher || impl_type == kSetter;
+  const std::string* node_cfg = nullptr;
+  auto cfg_iter = node_properties.find("someip.cfg");
 
-  {
-    std::lock_guard lock(config_mtx_);
-    properties = config_properties_;
-    const auto service_iter = service_configs_.find({transport.service, transport.instance});
+  if (cfg_iter != node_properties.end() && !cfg_iter->second.empty()) {
+    node_cfg = &cfg_iter->second;
+  } else {
+    cfg_iter = node_properties.find("osomeip.cfg");
 
-    if (service_iter != service_configs_.end()) {
-      if (!service_iter->second.transport.empty()) {
-        properties["someip.transport"] = service_iter->second.transport;
-      }
-
-      if (!service_iter->second.unicast.empty()) {
-        const auto impl_type = transport.get_impl_type();
-        const bool is_server = impl_type == kServer || impl_type == kPublisher || impl_type == kSetter;
-        properties[is_server ? "someip.local_ip" : "someip.remote_ip"] = service_iter->second.unicast;
-      }
+    if (cfg_iter != node_properties.end() && !cfg_iter->second.empty()) {
+      node_cfg = &cfg_iter->second;
     }
   }
 
-  for (const auto& [environment, property] : kEnvironmentProperties) {
-    const auto value = Utils::get_env(environment);
+  const bool has_node_cfg = node_cfg != nullptr;
 
-    if (!value.empty()) {
-      properties[property] = value;
+  Transport::PropertiesMap properties;
+  ServiceConfig active_service_config;
+  bool has_active_service_config = false;
+
+  if (has_node_cfg) {
+    ParsedConfig parsed;
+
+    if VLIKELY (parse_config_file(*node_cfg, parsed)) {
+      properties = std::move(parsed.properties);
+      const auto service_iter = parsed.services.find({transport.service, transport.instance});
+
+      if (service_iter != parsed.services.end()) {
+        auto& svc = service_iter->second;
+
+        if (!svc.transport.empty()) {
+          properties["someip.transport"] = std::move(svc.transport);
+        }
+
+        if (!svc.unicast.empty()) {
+          properties[server ? "someip.local_ip" : "someip.remote_ip"] = std::move(svc.unicast);
+        }
+
+        for (auto& [key, value] : svc.properties) {
+          properties[key] = std::move(value);
+        }
+
+        active_service_config.unreliable_port = svc.unreliable_port;
+        active_service_config.reliable_port = svc.reliable_port;
+        active_service_config.magic_cookies = svc.magic_cookies;
+        has_active_service_config = true;
+      }
+    }
+  } else {
+    {
+      std::lock_guard lock(config_mtx_);
+      properties = config_properties_;
+      const auto service_iter = service_configs_.find({transport.service, transport.instance});
+
+      if (service_iter != service_configs_.end()) {
+        const auto& svc = service_iter->second;
+
+        if (!svc.transport.empty()) {
+          properties["someip.transport"] = svc.transport;
+        }
+
+        if (!svc.unicast.empty()) {
+          properties[server ? "someip.local_ip" : "someip.remote_ip"] = svc.unicast;
+        }
+
+        for (const auto& [key, value] : svc.properties) {
+          properties[key] = value;
+        }
+
+        active_service_config.unreliable_port = svc.unreliable_port;
+        active_service_config.reliable_port = svc.reliable_port;
+        active_service_config.magic_cookies = svc.magic_cookies;
+        has_active_service_config = true;
+      }
+    }
+
+    for (const auto& [environment, property] : kEnvironmentProperties) {
+      const auto value = Utils::get_env(environment);
+
+      if (!value.empty()) {
+        properties[property] = value;
+      }
     }
   }
 
@@ -681,8 +775,10 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
     properties[normalized] = value;
   };
 
-  for (const auto& entry : SomeipTransport::get_global_all_properties()) {
-    apply_property(entry.first, entry.second);
+  if (!has_node_cfg) {
+    for (const auto& entry : SomeipTransport::get_global_all_properties()) {
+      apply_property(entry.first, entry.second);
+    }
   }
 
   if (!transport.type.empty()) {
@@ -690,12 +786,15 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
   }
 
   for (const auto& entry : node_properties) {
+    if (entry.first == "someip.cfg" || entry.first == "osomeip.cfg") {
+      continue;
+    }
+
     apply_property(entry.first, entry.second);
   }
 
-  const auto impl_type = transport.get_impl_type();
-  const bool server = impl_type == kServer || impl_type == kPublisher || impl_type == kSetter;
-  const auto settings = make_settings(transport.service, transport.instance, server, properties);
+  const auto settings = make_settings(transport.service, transport.instance, server, properties,
+                                      has_active_service_config ? &active_service_config : nullptr);
 
   Transport::PropertiesMap resolved{
       {"someip.transport", settings.use_tcp ? "tcp" : "udp"},
@@ -708,6 +807,10 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       {"someip.sd.ttl", std::to_string(settings.sd.ttl.count() / 1000)},
       {"someip.e2e.enabled", settings.e2e_enabled ? "true" : "false"},
   };
+
+  if (settings.use_tcp && settings.tcp.magic_cookie_enabled) {
+    resolved["someip.tcp.magic_cookies"] = "true";
+  }
 
   if (settings.local_port_explicit) {
     resolved["someip.local_port"] = std::to_string(settings.local_port);
@@ -728,7 +831,13 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
 }
 
 SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance, bool server,
-                                            const Transport::PropertiesMap& properties) const {
+                                            const Transport::PropertiesMap& properties) {
+  return make_settings(service, instance, server, properties, nullptr);
+}
+
+SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance, bool server,
+                                            const Transport::PropertiesMap& properties,
+                                            const ServiceConfig* service_config_override) {
   SomeipSettings settings;
   const auto number = [&properties](const char* key, uint64_t fallback, uint64_t maximum) {
     const auto iter = properties.find(key);
@@ -793,20 +902,21 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
   bool magic_cookies = false;
   bool local_port_explicit = false;
 
-  {
-    std::lock_guard lock(config_mtx_);
-    auto service_iter = service_configs_.find({service, instance});
+  if (service_config_override != nullptr) {
+    const auto configured_port =
+        settings.use_tcp ? service_config_override->reliable_port : service_config_override->unreliable_port;
 
-    if (service_iter != service_configs_.end()) {
-      const auto configured_port =
-          settings.use_tcp ? service_iter->second.reliable_port : service_iter->second.unreliable_port;
+    if (configured_port != 0) {
+      service_port = configured_port;
+      local_port_explicit = server;
+    }
 
-      if (configured_port != 0) {
-        service_port = configured_port;
-        local_port_explicit = true;
-      }
+    magic_cookies = service_config_override->magic_cookies;
+  } else {
+    const auto mc_iter = properties.find("someip.tcp.magic_cookies");
 
-      magic_cookies = service_iter->second.magic_cookies;
+    if (mc_iter != properties.end()) {
+      magic_cookies = is_true_value(mc_iter->second);
     }
   }
 
@@ -951,7 +1061,7 @@ std::shared_ptr<SomeipSd> SomeipFactory::acquire_sd(const someip::sd::SdConfig& 
 SomeipServer::SomeipServer(const SomeipID& id) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);
-  settings_ = SomeipFactory::get().make_settings(service_id_, instance_id_, true, std::get<3>(id));
+  settings_ = SomeipFactory::make_settings(service_id_, instance_id_, true, std::get<3>(id));
   static_cast<void>(create_transport(settings_.local_port));
 }
 
@@ -1822,7 +1932,7 @@ void SomeipServer::on_error(someip::Result error) {
 SomeipClient::SomeipClient(const SomeipID& id) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);
-  settings_ = SomeipFactory::get().make_settings(service_id_, instance_id_, false, std::get<3>(id));
+  settings_ = SomeipFactory::make_settings(service_id_, instance_id_, false, std::get<3>(id));
 
   const auto protocol =
       settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;

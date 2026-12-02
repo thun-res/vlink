@@ -64,8 +64,11 @@
  * @endcode
  *
  * Named topics such as @c someip://hal/imu can be mapped to structured endpoints via
- * the @c "mappings" array inside the SOME/IP JSON config (@c VLINK_SOMEIP_CFG /
+ * the @c "mappings" array inside the SOME/IP JSON config (@c VLINK_SOMEIP_CFG or
  * @c load_global_config_file()) or via @c VLINK_SOMEIP_REMAP (higher precedence).
+ * Each @c "mappings" entry also accepts the root-level OpenSOMEIP configuration
+ * parameters (@c transport, @c local_ip, @c local_port, @c remote_ip, @c remote_port,
+ * @c client_id, @c interface_version, @c sd, @c e2e) scoped to its @c (service, instance).
  * Append @c #tcp or @c #udp to select the transport protocol.
  * Numeric values accept decimal and @c 0x-prefixed hexadecimal forms within the
  * 16-bit unsigned range.  @c service and @c instance must be non-zero.
@@ -88,9 +91,12 @@
  *
  * @par OpenSOMEIP Configuration
  * A VLink SOME/IP JSON configuration file can be loaded process-wide before any
- * endpoint is created:
+ * endpoint is created, or supplied per node via the @c someip.cfg / @c osomeip.cfg
+ * property:
  * @code
  *   vlink::SomeipTransport::load_global_config_file("/etc/vlink/someip_config.json");
+ *   // Or per node (with InitType::kWithoutInit before init()):
+ *   node.set_property("someip.cfg", "/etc/vlink/someip_mappings_config.json");
  * @endcode
  *
  * @note Compiled only when @c VLINK_SUPPORT_SOMEIP is defined.
