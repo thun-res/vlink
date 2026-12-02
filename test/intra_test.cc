@@ -3689,58 +3689,45 @@ TEST_SUITE("intra-custom") {
   TEST_CASE("custom type round trips id label and values") {
     MESSAGE("[intra-custom] custom type round trips id label and values");
 
+    const IntraCustomMsg msg{7, "hello", {1, 2, 3}};
     std::atomic<bool> received{false};
-    IntraCustomMsg captured{};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_basic", "", 0, "queue"));
     Subscriber<IntraCustomMsg> sub("intra://intra_cust_basic");
 
     sub.listen([&](const IntraCustomMsg& m) {
-      captured = m;
+      CHECK_EQ(m.id, msg.id);
+      CHECK_EQ(m.label, msg.label);
+      CHECK_EQ(m.values, msg.values);
       received.store(true, std::memory_order_release);
     });
 
     CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 7;
-    msg.label = "hello";
-    msg.values = {1, 2, 3};
     CHECK(pub.publish(msg));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.id, 7);
-    CHECK_EQ(captured.label, "hello");
-    REQUIRE_EQ(captured.values.size(), 3u);
-    CHECK_EQ(captured.values[1], 2);
   }
 
   TEST_CASE("custom type with nested fields survives encode decode") {
     MESSAGE("[intra-custom] custom type with nested fields survives encode decode");
 
+    const IntraCustomMsg msg{99, "deep_nested_label_value", {10, 20, 30, 40, 50}};
     std::atomic<bool> received{false};
-    IntraCustomMsg captured{};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_nested", "", 0, "queue"));
     Subscriber<IntraCustomMsg> sub("intra://intra_cust_nested");
 
     sub.listen([&](const IntraCustomMsg& m) {
-      captured = m;
+      CHECK_EQ(m.id, msg.id);
+      CHECK_EQ(m.label, msg.label);
+      CHECK_EQ(m.values, msg.values);
       received.store(true, std::memory_order_release);
     });
 
     CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 99;
-    msg.label = "deep_nested_label_value";
-    msg.values = {10, 20, 30, 40, 50};
-    pub.publish(msg);
+    CHECK(pub.publish(msg));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.id, 99);
-    REQUIRE_EQ(captured.values.size(), 5u);
-    CHECK_EQ(captured.values[4], 50);
   }
 
   TEST_CASE("multiple subscribers all receive custom type message") {
@@ -3774,32 +3761,25 @@ TEST_SUITE("intra-custom") {
   TEST_CASE("large custom value vector survives round trip") {
     MESSAGE("[intra-custom] large custom value vector survives round trip");
 
+    IntraCustomMsg msg{5, "large", {}};
+    for (int k = 0; k < 100; ++k) {
+      msg.values.push_back(k);
+    }
+
     std::atomic<bool> received{false};
-    IntraCustomMsg captured{};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_large", "", 0, "queue"));
     Subscriber<IntraCustomMsg> sub("intra://intra_cust_large");
 
     sub.listen([&](const IntraCustomMsg& m) {
-      captured = m;
+      CHECK_EQ(m.values, msg.values);
       received.store(true, std::memory_order_release);
     });
 
     CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 5;
-    msg.label = "large";
-
-    for (int k = 0; k < 100; ++k) {
-      msg.values.push_back(k);
-    }
-
-    pub.publish(msg);
+    CHECK(pub.publish(msg));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    REQUIRE_EQ(captured.values.size(), 100u);
-    CHECK_EQ(captured.values[99], 99);
   }
 
   TEST_CASE("serializer detects custom type correctly") {

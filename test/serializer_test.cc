@@ -1760,7 +1760,8 @@ TEST_SUITE("ser-someip") {
 
   TEST_CASE("serializes every dimension of a dynamic array with its own byte length") {
     SomeipDynamicMatrix source;
-    source.values = {{0x0001, 0x0002}, {0x0003}};
+    source.values.push_back({0x0001, 0x0002});
+    source.values.push_back({0x0003});
 
     vlink::Bytes data;
     REQUIRE((source >> data));
@@ -1777,10 +1778,11 @@ TEST_SUITE("ser-someip") {
 
   TEST_CASE("uses configured length widths for nested array dimensions") {
     SomeipArrayLengths source;
-    source.dynamic = {{0x0001, 0x0002}, {0x0003}};
+    source.dynamic.push_back({0x0001, 0x0002});
+    source.dynamic.push_back({0x0003});
     source.fixed = {{{0x04, 0x05}, {0x06, 0x07}}};
-    source.partial = {{0x08, 0x09}};
-    source.children = {{{0x0A, 0x0B, 0x0C}}};
+    source.partial.push_back({0x08, 0x09});
+    source.children.push_back({{0x0A, 0x0B, 0x0C}});
 
     vlink::Bytes data;
     REQUIRE((source >> data));
@@ -1803,7 +1805,7 @@ TEST_SUITE("ser-someip") {
   TEST_CASE("aligns after a configured multidimensional array") {
     SomeipAlignedArrayLengths source;
     source.prefix = 0xAAU;
-    source.values = {{0x01U, 0x02U}};
+    source.values.push_back({0x01U, 0x02U});
     source.suffix = 0xBBU;
 
     vlink::Bytes data;
@@ -2436,7 +2438,8 @@ TEST_SUITE("ser-someip") {
 
   TEST_CASE("inherits tlv length width in multidimensional arrays") {
     SomeipTlvMatrix source;
-    source.values = {{0xAAU}, {0xBBU, 0xCCU}};
+    source.values.push_back({0xAAU});
+    source.values.push_back({0xBBU, 0xCCU});
 
     vlink::Bytes data;
     REQUIRE((source >> data));
@@ -2450,7 +2453,7 @@ TEST_SUITE("ser-someip") {
     CHECK(target.values == source.values);
     CHECK_FALSE(target.extra.has_value());
 
-    source.extra = std::vector<std::vector<uint8_t>>{{0xDDU}};
+    source.extra.emplace().push_back({0xDDU});
     REQUIRE((source >> data));
     REQUIRE((target << data));
     CHECK(target.extra == source.extra);
