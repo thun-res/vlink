@@ -73,12 +73,9 @@ int main() {
         // Respond with a string-typed result wrapped back into DynamicData.
         res = vlink::DynamicData().load("type1", "I love you");
       }
-    } else if (req.get_type() == "type2") {
-      // Deserialize DynamicData -> pb::Message.
-      if (req.as<pb::Message>().value() == "forever") {
-        // Respond with an int-typed result.
-        res = vlink::DynamicData().load("type2", 1314);
-      }
+    } else if (req.get_type() == "type2" && req.as<pb::Message>().value() == "forever") {
+      // Deserialize DynamicData -> pb::Message and respond with an int-typed result.
+      res = vlink::DynamicData().load("type2", 1314);
     }
   });
 

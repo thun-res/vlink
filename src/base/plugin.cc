@@ -474,7 +474,7 @@ Plugin::Handle Plugin::load_and_create(const std::string& plugin_id, const std::
     }
 
     if (plugin_entry) {
-      *plugin_entry = entry;
+      *plugin_entry = std::move(entry);
     }
 
     return handle;

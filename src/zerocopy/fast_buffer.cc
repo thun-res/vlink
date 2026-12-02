@@ -101,6 +101,7 @@ bool FastBuffer::operator<<(const Bytes& bytes) noexcept {
 
   std::unique_ptr<MetadataBuffer> copied_metadata(copy_metadata(metadata.buffer));
 
+  // NOLINTNEXTLINE(readability-container-size-empty)
   if VUNLIKELY (metadata.buffer.size() != 0 && !copied_metadata) {
     return false;
   }
@@ -194,6 +195,7 @@ bool FastBuffer::operator>>(Bytes& bytes) const noexcept {
   std::memcpy(bytes.data() + sizeof(kMagicNumberBegin), &kWireVersion, sizeof(kWireVersion));
   std::memcpy(bytes.data() + sizeof(uint32_t) * 2, &metadata, sizeof(metadata));
 
+  // NOLINTNEXTLINE(readability-container-size-empty)
   if (metadata_bytes.size() != 0) {
     std::memcpy(bytes.data() + kFastBufferPrefixSize, metadata_bytes.data(), metadata_bytes.size());
   }
@@ -335,6 +337,7 @@ bool FastBuffer::deep_copy(const FastBuffer& target) noexcept {
   FastBuffer::Buffer buffer;
   std::unique_ptr<MetadataBuffer> copied_metadata(copy_metadata(target.get_metadata()));
 
+  // NOLINTNEXTLINE(readability-container-size-empty)
   if VUNLIKELY (target.get_metadata().size() != 0 && !copied_metadata) {
     return false;
   }
@@ -404,6 +407,7 @@ bool FastBuffer::synchronize() const noexcept {
 }
 
 FastBuffer::MetadataBuffer* FastBuffer::copy_metadata(const Bytes& bytes) noexcept {
+  // NOLINTNEXTLINE(readability-container-size-empty)
   if (bytes.size() == 0) {
     return nullptr;
   }
@@ -429,6 +433,7 @@ void FastBuffer::clear_metadata() noexcept {
 bool FastBuffer::set_metadata(const Bytes& bytes) noexcept {
   MetadataBuffer* metadata = copy_metadata(bytes);
 
+  // NOLINTNEXTLINE(readability-container-size-empty)
   if VUNLIKELY (bytes.size() != 0 && !metadata) {
     return false;
   }
@@ -439,6 +444,7 @@ bool FastBuffer::set_metadata(const Bytes& bytes) noexcept {
 }
 
 bool FastBuffer::set_metadata(Bytes&& bytes) noexcept {
+  // NOLINTNEXTLINE(readability-container-size-empty)
   if (bytes.size() == 0 || !bytes.is_owner()) {
     return set_metadata(static_cast<const Bytes&>(bytes));
   }

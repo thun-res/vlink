@@ -896,6 +896,7 @@ std::vector<std::string> get_all_ipv4_address(bool filter_available) noexcept {
       continue;
     }
 
+    // NOLINTNEXTLINE(readability-redundant-parentheses)
     tmp_addr_ptr = &(reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr)->sin_addr);
 
     if VLIKELY (::inet_ntop(AF_INET, tmp_addr_ptr, ip_buffer, INET_ADDRSTRLEN) != nullptr) {
@@ -985,6 +986,7 @@ std::vector<std::string> get_all_ipv6_address(bool filter_available) noexcept {
       continue;
     }
 
+    // NOLINTNEXTLINE(readability-redundant-parentheses)
     tmp_addr_ptr = &(reinterpret_cast<struct sockaddr_in6*>(ifa->ifa_addr)->sin6_addr);
 
     if VLIKELY (::inet_ntop(AF_INET6, tmp_addr_ptr, ip_buffer, INET6_ADDRSTRLEN) != nullptr) {
@@ -1064,6 +1066,7 @@ std::string get_interface_name_by_ipv4(const std::string& ipv4) noexcept {
     }
 
     addr_str[0] = '\0';
+    // NOLINTNEXTLINE(readability-redundant-parentheses)
     ::inet_ntop(AF_INET, &(reinterpret_cast<sockaddr_in*>(ifa->ifa_addr)->sin_addr), addr_str, sizeof(addr_str));
 
     if (ipv4 == addr_str) {
@@ -1143,6 +1146,7 @@ std::string get_interface_name_by_ipv6(const std::string& ipv6) noexcept {
     }
 
     addr_str[0] = '\0';
+    // NOLINTNEXTLINE(readability-redundant-parentheses)
     ::inet_ntop(AF_INET6, &(reinterpret_cast<sockaddr_in6*>(ifa->ifa_addr)->sin6_addr), addr_str, sizeof(addr_str));
 
     if (ipv6 == addr_str) {

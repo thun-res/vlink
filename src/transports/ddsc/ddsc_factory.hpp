@@ -80,6 +80,7 @@ class DdscFactory final {
     uint64_t guid{0};
     int64_t timestamp{0};
 
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     [[nodiscard]] bool has_buffered() const noexcept {
 #if VLINK_DDSC_USE_CUSTOM_SERTYPE || DDS_VERSION_MAJOR >= 11
       return batch_index < batch_count;

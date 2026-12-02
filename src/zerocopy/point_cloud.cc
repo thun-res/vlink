@@ -846,7 +846,7 @@ bool PointCloud::get_value_v3d(double& x, double& y, double& z, size_t loop_inde
     std::memcpy(&qy, base + sizeof(int16_t), sizeof(int16_t));
     std::memcpy(&qz, base + (sizeof(int16_t) * 2), sizeof(int16_t));
 
-    const double extent = static_cast<double>(extent_);
+    const auto extent = static_cast<double>(extent_);
 
     x = static_cast<double>(qx) * extent / 32767.0;
     y = static_cast<double>(qy) * extent / 32767.0;
