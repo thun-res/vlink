@@ -1132,6 +1132,54 @@ std::string get_transport_from_url(const std::string& url) {
   return get_transport_from_resolved_url(resolve_remapped_url(url));
 }
 
+size_t someip_preset_payload_limit(const std::string& url, const std::vector<std::string>& properties,
+                                   const std::vector<std::string>& pub_properties) {
+  constexpr size_t kDefaultSomeipUdpPresetLimit = 65536;
+  constexpr size_t kDefaultSomeipTcpPresetLimit = 16 * 1024 * 1024;
+  bool use_tcp = false;
+  const auto resolved = resolve_remapped_url(url);
+  const size_t hash_pos = resolved.find('#');
+
+  if (hash_pos != std::string::npos) {
+    const std::string fragment = to_lower_copy(resolved.substr(hash_pos + 1));
+
+    if (fragment == "tcp") {
+      use_tcp = true;
+    } else if (fragment == "udp") {
+      use_tcp = false;
+    }
+  }
+
+  const auto apply_properties = [&use_tcp](const std::vector<std::string>& props) {
+    for (const auto& entry : props) {
+      const size_t eq = entry.find('=');
+
+      if (eq == std::string::npos) {
+        continue;
+      }
+
+      const std::string key = to_lower_copy(entry.substr(0, eq));
+
+      if (key != "someip.transport" && key != "osomeip.transport") {
+        continue;
+      }
+
+      const std::string value = to_lower_copy(entry.substr(eq + 1));
+
+      if (value == "tcp" || value == "reliable") {
+        use_tcp = true;
+      } else if (value == "udp" || value == "unreliable") {
+        use_tcp = false;
+      }
+    }
+  };
+
+  apply_properties(properties);
+  apply_properties(pub_properties);
+
+  return use_tcp ? kDefaultSomeipTcpPresetLimit : kDefaultSomeipUdpPresetLimit;
+}
+
 std::string extract_qos_profile_from_url(const std::string& url) {
   const std::string& target_url = resolve_remapped_url(url);
   const std::string transport = get_transport_from_resolved_url(target_url);
@@ -3663,9 +3711,10 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
                 }
               }
             } else if (suite == Bench::kBackpressureSuite) {
-              const bool use_small_payload = !options.payload_sizes_explicit &&
-                                             backpressure_payload_size > std::numeric_limits<uint16_t>::max() &&
-                                             get_transport_from_url(url) == "someip";
+              const bool use_small_payload =
+                  !options.payload_sizes_explicit && get_transport_from_url(url) == "someip" &&
+                  backpressure_payload_size >
+                      someip_preset_payload_limit(url, options.properties, options.pub_properties);
               for (auto sleep_us : backpressure_sleeps) {
                 if (sleep_us <= 0) {
                   continue;
@@ -4019,7 +4068,8 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
     const auto transport = get_transport_from_url(scenario.url);
 
     if (scenario.suite != kSerializationSuite && transport == "someip" &&
-        scenario.payload_size > std::numeric_limits<uint16_t>::max()) {
+        scenario.payload_size >
+            someip_preset_payload_limit(scenario.url, scenario.properties, scenario.pub_properties)) {
       bool size_explicit = options.payload_sizes_explicit;
 
       if (scenario.suite == kLatencySuite) {
@@ -4030,9 +4080,10 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
 
       if (!size_explicit) {
         ++skipped_count;
+
         if (!someip_size_logged) {
           result.skip_messages.emplace_back(
-              "someip:// preset sizes above the default OpenSOMEIP payload limit skipped");
+              "someip:// preset sizes above the configured OpenSOMEIP transport payload limit skipped");
           someip_size_logged = true;
         }
 

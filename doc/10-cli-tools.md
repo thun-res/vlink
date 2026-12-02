@@ -667,13 +667,13 @@ vlink-bench plot /tmp/bench-full.json --report html,terminal
 | 参数 | 说明 |
 | --- | --- |
 | `-p` / `--preset` | 预设矩阵：`showcase`（默认）/ `quick` / `full` |
-| `-u` / `--url` | URL 列表，可重复或逗号/空格分隔；SOME/IP 预设优先使用 `someip://` |
+| `-u` / `--url` | URL 列表，可重复或逗号/空格分隔；省略时取当前可用的内建 URL |
 | `-s` / `--suite` | 套件：`throughput` / `latency` / `topology` / `fanout` / `serialization` / `backpressure` |
 | `-m` / `--mode` | 执行模式：`local-direct` / `local-loop` / `process` |
 | `-t` / `--topology` | 拓扑：`1:1` / `1:n` / `n:1` / `n:n` |
 | `-k` / `--payload` | 负载类型：`bytes` / `string` / `rawdata` |
 | `-q` / `--qos` | QoS profile 列表 |
-| `--size` / `--latency-size` | 吞吐 / 时延的 payload 字节数；OpenSOMEIP 预设跳过大于 65,535 字节的档位，显式指定时照常测试 |
+| `--size` / `--latency-size` | 吞吐 / 时延的 payload 字节数；OpenSOMEIP `#udp` 预设跳过大于 65,536 字节（64 KiB）的档位，`#tcp` 预设支持至 16 MiB，显式指定时照常测试 |
 | `-r` / `--rate` | 固定速率场景的速率列表（Hz） |
 | `--report` | 输出目标：`html` / `json` / `csv` / `terminal` / `both`，可组合（默认 `html` + `terminal`） |
 | `--no-pager` / `--silent` | 关闭交互分页 / 静默（适合 CI） |
