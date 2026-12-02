@@ -52,7 +52,7 @@ pub.wait_for_subscribers(std::chrono::milliseconds(500));
 pub.publish(25.6f);
 ```
 
-对这类 topic 地址，将 scheme 换为 `intra://` 或 `dds://` 时通信 API 与业务处理可保持不变；仍须链接并部署目标后端，按需配置发现、QoS 与网络。`shm://` 还要求运行共享内存守护进程并初始化运行时，见 [§4.6.2](#-462-shm--共享内存零拷贝)。
+对这类 topic 地址，将 scheme 换为 `intra://` 或 `dds://` 时通信 API 与业务处理可保持不变；仍须链接并部署目标后端，按需配置发现、QoS 与网络。`shm://` 还要求先运行共享内存守护进程（运行时默认随首个节点自动初始化，按需显式初始化与清理见 [§4.6.2](#-462-shm--共享内存零拷贝)）。
 
 ---
 
@@ -143,7 +143,7 @@ if (pub.has_subscribers()) {  // 非阻塞查询
 
 ### 🧵 4.6.1 intra:// — 进程内通信
 
-同一进程内各模块间通信，无内核通信与外部依赖。`shared_ptr<IntraDataType>` 走共享对象直传；普通消息仍序列化为 `Bytes` 并在订阅端反序列化。未绑定 `MessageLoop` 时，默认 `#queue` 由 intra pipeline 异步派发，`#direct` 在调用线程内同步执行回调；绑定后直接投递到目标 loop。
+同一进程内各模块间通信，无内核通信与外部依赖。业务代码使用 `VLINK_INTRA_DATA_DECLARE(TargetType, WrapperName)` 声明专用容器后，`shared_ptr<IntraDataType>` 走共享对象直传（零序列化、仅传递引用计数指针，同时保留按需序列化操作符）；普通消息则仍序列化为 `Bytes` 并在订阅端反序列化。未绑定 `MessageLoop` 时，默认 `#queue` 由 intra pipeline 异步派发，`#direct` 在调用线程内同步执行回调；绑定后直接投递到目标 loop。
 
 异步发布自有 `Bytes` 时，`pub.publish(std::move(bytes))` 可将缓冲区移交给队列。多个 loop 共享同一份载荷。传入左值或借用的字节视图时，队列在同步回调结束后保存快照，`publish()` 返回后即可复用源缓冲区。
 
@@ -167,7 +167,29 @@ sub.listen([](const int& v) { VLOG_I("recv: ", v); });
 pub.publish(42);
 ```
 
-边界条件：未绑定 `MessageLoop` 时，`#direct` 回调在 `publish()` 的调用线程内执行，需避免在回调中重入或持锁等待；仅限同进程，跨进程无效。
+#### 零拷贝对象直传：`VLINK_INTRA_DATA_DECLARE`
+
+普通类型通过 `intra://` 发送时仍会经历一次序列化与反序列化；若要在进程内**完全绕开序列化与深拷贝**，请在**命名空间或全局作用域**（不可放在函数体内）使用 `VLINK_INTRA_DATA_DECLARE(target_type, declare_name)` 声明专用消息包装器：
+
+- **`target_type`**：业务载荷类型，编译期经 `static_assert` 校验须受 `Serializer::is_supported` 支持（如 Protobuf、`Bytes`、`std::string`、`CameraFrame` 等）。
+- **生成类型**：展开后得到继承 `vlink::IntraDataType` 的 `<declare_name>Type`（内含 `target_type value;` 成员及按需序列化所需的 `operator<<` / `operator>>`、`get_serialized_size()`、`get_serialized_type()`、`get_schema_type()`）与继承 `std::shared_ptr<declare_name##Type>` 的句柄 `<declare_name>`（提供 `<declare_name>::create()` 工厂）。
+
+```cpp
+// 在头文件或命名空间作用域声明（不可写在函数内部）
+VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::CameraFrame, CameraIntraFrame)
+
+void run_intra_zerocopy(const vlink::zerocopy::CameraFrame& frame) {
+    vlink::Publisher<CameraIntraFrame> pub("intra://camera/front");
+    vlink::Subscriber<CameraIntraFrame> sub("intra://camera/front");
+    sub.listen([](const CameraIntraFrame& msg) { process(msg->value); });
+
+    auto data = CameraIntraFrame::create();
+    data->value = frame;
+    pub.publish(data);  // 仅传递 shared_ptr 引用，无序列化与 payload 拷贝
+}
+```
+
+边界条件：未绑定 `MessageLoop` 时，`#direct` 回调在 `publish()` 的调用线程内执行，需避免在回调中重入或持锁等待；仅限同进程，跨进程无效。`VLINK_INTRA_DATA_DECLARE` 生成的类型仅可用于 `intra://`（在其他后端写入会打警告并返回 `false`，不接入消息加密且会触发 `Security*` 编译期 `static_assert`，也不被 `set_record_path()` / `VLINK_BAG_PATH` 直通捕获）；多订阅共享同一 `shared_ptr` 实例，发布后不应再原地修改 `->value`。
 
 ### 🗄️ 4.6.2 shm:// — 共享内存零拷贝
 
@@ -212,7 +234,7 @@ int main() {
         pub.publish(25.6f);
     }
 
-    vlink::ShmTransport::deinit_runtime();
+    vlink::ShmTransport::deinit_runtime();            // 可选：省略时进程退出阶段自动清理
     return 0;
 }
 ```
@@ -332,7 +354,7 @@ AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供
 - `vsomeip://`（vsomeip）：兼容既有 vsomeip3 部署，由 `vlink::vsomeip`（`VSomeipTransport`）提供。
 - 可通过环境变量 `VLINK_SOMEIP_BIND=someip|osomeip|vsomeip` 在运行时重绑 `someip://` / `osomeip://` / `vsomeip://`。
 
-OpenSOMEIP 0.2.2 默认 UDP-TP 的单条业务载荷最多为 65,535 字节；64 KiB（65,536 字节）超出上限。
+OpenSOMEIP（默认集成 v0.2.2 + VLink 补丁）在关闭 E2E 时，默认 `UDP-TP` 与 `#tcp` 的单条业务载荷上限为 16 MiB（`16 * 1024 * 1024` 字节；UDP 大包同时受系统 `net.core.rmem_max` 接收缓冲区限制，大载荷建议优先选用 `#tcp`）。开启 E2E 时，`#tcp` 单条上限相应扣除 12 字节 E2E 头（`16 MiB - 12` 字节）；而默认 `UDP + E2E` 不启用 TP 分片，仅走单报上限 `1,416` 字节（扣除 16 字节 SOME/IP 头与 12 字节 E2E 头后，实际业务载荷上限为 **`1,388` 字节**）。
 
 URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可用 `VLINK_SOMEIP_REMAP` 将 `someip://hal/imu`、`vsomeip://hal/imu` 等 topic URL 映射到同一组 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
 
@@ -422,7 +444,7 @@ shm_sub.listen([&dds_pub](const vlink::Bytes& frame) {
 | 后端 | 初始化 | 清理 |
 | --- | --- | --- |
 | `intra://` | 无需 | 无需 |
-| `shm://` | `ShmTransport::init_runtime("name")`（守护进程须先运行） | `ShmTransport::deinit_runtime()` |
+| `shm://` | 守护进程须先运行；可选 `ShmTransport::init_runtime("name")`（省略时随首个节点自动初始化） | 进程退出自动（可选 `ShmTransport::deinit_runtime()`） |
 | `shm2://` | 无需（进程自治） | 无需 |
 | `dds://` | 可选 `DdsTransport::register_qos()` / `load_global_qos_file()` | 节点析构自动 |
 | `ddsc://` | 可选 `DdscTransport::register_qos()` | 节点析构自动 |

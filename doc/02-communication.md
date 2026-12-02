@@ -789,7 +789,7 @@ max_speed.set(100);  // 当前值被覆盖为 100，后续读取得到 100
 亦可用传输配置对象（继承自 `Transport`，如 `ShmTransport`）构造，用于需要细调后端参数的场景：
 
 ```cpp
-vlink::ShmTransport::init_runtime("my_app");
+vlink::ShmTransport::init_runtime("my_app");  // 可选：指定固定注册名
 
 vlink::ShmTransport transport("vehicle/gear", "", 0, 0, 1);
 vlink::Setter<int> setter(transport);

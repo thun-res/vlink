@@ -128,7 +128,7 @@
  * frame.create(1920 * 1080 * 3 / 2);
  *
  * // Intra-process zero-copy publishing (no serialisation hop):
- * VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::CameraFrame, "camera/front");
+ * VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::CameraFrame, CameraIntraFrame)
  * vlink::Bytes wire;
  * frame >> wire;
  * @endcode

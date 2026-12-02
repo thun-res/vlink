@@ -21,7 +21,7 @@
 | `zenoh://?shm=1` | 是 | 是 | transport 可借贷，接收容器不复制 payload |
 | `dds://` / `intra://` 等 | 是 | 否 | 仅容器层借用 |
 
-这里的两层组合表示 transport 提供 loan 且接收容器不做 payload 解码复制，不保证调用方本地 payload 到接收端全程零复制：普通 `Publisher<zerocopy容器>` 的 `operator>>` 仍可能把本地 payload 复制进 transport loan。发布端要直接就地写共享池，应使用 [6.10](#-610-传输层-loan) 的显式 `Publisher<Bytes>::loan()` 路径；完整后端参数见 [传输后端与 URL](04-transport.md)。
+这里的两层组合表示 transport 提供 loan 且接收容器不做 payload 解码复制，不保证调用方本地 payload 到接收端全程零复制：普通 `Publisher<zerocopy容器>` 的 `operator>>` 仍可能把本地 payload 复制进 transport loan。发布端要直接就地写共享池，应使用 [6.10](#-610-传输层-loan) 的显式 `Publisher<Bytes>::loan()` 路径；若同进程通信走 `intra://`，还可用 `VLINK_INTRA_DATA_DECLARE` 直传 `shared_ptr<IntraDataType>` 彻底跳过序列化（见 [传输后端与 URL §4.6.1](04-transport.md#-461-intra--进程内通信)）。完整后端参数见 [传输后端与 URL](04-transport.md)。
 
 `FastBuffer` 通过插件导入共享资源，机制与下面的 CPU 领域容器不同，见 [6.13](#-613-fastbuffer-插件缓冲区)。
 
