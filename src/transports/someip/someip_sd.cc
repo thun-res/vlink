@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <charconv>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -591,19 +592,8 @@ someip::Result SomeipSd::send_sd_message(const someip::Message& message, const s
     return someip::Result::NOT_CONNECTED;
   }
 
-  bool is_multicast = endpoint.get_protocol() == someip::transport::TransportProtocol::MULTICAST_UDP;
-
-  if (!is_multicast && endpoint.is_ipv4()) {
-    const auto& addr = endpoint.get_address();
-    const char* begin = addr.data();
-    const char* end = begin + addr.size();
-    uint32_t first_octet = 0;
-    const auto parsed = std::from_chars(begin, end, first_octet, 10);
-
-    if (parsed.ec == std::errc() && parsed.ptr != end && *parsed.ptr == '.') {
-      is_multicast = first_octet >= 224U && first_octet <= 239U;
-    }
-  }
+  const bool is_multicast =
+      endpoint.get_protocol() == someip::transport::TransportProtocol::MULTICAST_UDP || endpoint.is_multicast();
 
   if VLIKELY (message.get_service_id() == 0xFFFF && message.get_method_id() == 0x8100 &&
               !message.get_payload().empty()) {
@@ -945,21 +935,45 @@ void SomeipSd::on_message_received(const someip::MessagePtr& message, const some
     cp->dispatch_message(message, sender, destination);
   }
 
-  if (!has_servers || !parsed_sd) {
+  if (!has_servers || !parsed_sd || destination.get_protocol() == someip::transport::TransportProtocol::MULTICAST_UDP ||
+      destination.is_multicast()) {
     return;
   }
 
   const auto& options = sd_msg.get_options();
-  std::map<std::tuple<uint16_t, uint16_t, uint16_t, someip::transport::Endpoint>, uint32_t> final_ttls;
+  std::map<std::tuple<uint16_t, uint16_t, uint16_t, someip::transport::Endpoint>,
+           std::pair<std::shared_ptr<SomeipServer>, uint32_t>>
+      final_ttls;
 
   for (const auto& entry_variant : sd_msg.get_entries()) {
     const auto* eg = std::get_if<someip::sd::EventGroupEntry>(&entry_variant);
 
-    if (!eg || eg->get_type() != someip::sd::EntryType::SUBSCRIBE_EVENTGROUP) {
+    if (!eg || eg->get_type() != someip::sd::EntryType::SUBSCRIBE_EVENTGROUP ||
+        sd_msg.entry_references_ipv4_sd_endpoint(*eg)) {
+      continue;
+    }
+
+    std::shared_ptr<SomeipServer> target;
+
+    {
+      std::lock_guard lock(registry_mtx_);
+      const auto iter = servers_.find({eg->get_service_id(), eg->get_instance_id()});
+
+      if VLIKELY (iter != servers_.end()) {
+        target = iter->second.second.lock();
+      }
+    }
+
+    if VUNLIKELY (!target || eg->get_major_version() != target->interface_version()) {
       continue;
     }
 
     const uint32_t ttl_seconds = eg->get_ttl();
+    bool have_udp = false;
+    bool have_tcp = false;
+    bool has_conflict = false;
+    std::optional<someip::transport::Endpoint> udp_ep;
+    std::optional<someip::transport::Endpoint> tcp_ep;
 
     auto collect_run = [&](uint8_t start_idx, uint8_t count) {
       for (size_t i = 0; i < count; ++i) {
@@ -971,39 +985,72 @@ void SomeipSd::on_message_received(const someip::MessagePtr& message, const some
 
         const auto* ep_opt = std::get_if<someip::sd::IPv4EndpointOption>(&options[opt_idx]);
 
-        if (ep_opt && ep_opt->get_port() != 0) {
-          const auto proto = ep_opt->get_protocol() == 0x06 ? someip::transport::TransportProtocol::TCP
-                                                            : someip::transport::TransportProtocol::UDP;
-          someip::transport::Endpoint subscriber(ep_opt->get_ipv4_address_string(), ep_opt->get_port(), proto);
-          final_ttls[{eg->get_service_id(), eg->get_instance_id(), eg->get_eventgroup_id(), std::move(subscriber)}] =
-              ttl_seconds;
+        if (!ep_opt) {
+          continue;
+        }
+
+        const uint8_t proto_byte = ep_opt->get_protocol();
+
+        if (proto_byte == 0x11) {
+          if VUNLIKELY (have_udp) {
+            has_conflict = true;
+            return;
+          }
+
+          have_udp = true;
+
+          if (ep_opt->get_port() != 0) {
+            udp_ep.emplace(ep_opt->get_ipv4_address_string(), ep_opt->get_port(),
+                           someip::transport::TransportProtocol::UDP);
+          }
+        } else if (proto_byte == 0x06) {
+          if VUNLIKELY (have_tcp) {
+            has_conflict = true;
+            return;
+          }
+
+          have_tcp = true;
+
+          if (ep_opt->get_port() != 0) {
+            tcp_ep.emplace(ep_opt->get_ipv4_address_string(), ep_opt->get_port(),
+                           someip::transport::TransportProtocol::TCP);
+          }
+        } else {
+          has_conflict = true;
+          return;
         }
       }
     };
 
     collect_run(eg->get_index1(), eg->get_num_opts1());
-    collect_run(eg->get_index2(), eg->get_num_opts2());
-  }
 
-  for (const auto& [key, ttl_seconds] : final_ttls) {
-    const auto& [service_id, instance_id, eventgroup_id, subscriber] = key;
-    std::shared_ptr<SomeipServer> target;
-
-    {
-      std::lock_guard lock(registry_mtx_);
-      const auto iter = servers_.find({service_id, instance_id});
-
-      if VLIKELY (iter != servers_.end()) {
-        target = iter->second.second.lock();
-      }
+    if (!has_conflict) {
+      collect_run(eg->get_index2(), eg->get_num_opts2());
     }
 
-    if (target) {
-      if (ttl_seconds == 0) {
-        target->on_sd_unsubscription(eventgroup_id, subscriber);
-      } else {
-        target->on_sd_subscription_ttl(eventgroup_id, subscriber, ttl_seconds);
-      }
+    if VUNLIKELY (has_conflict) {
+      continue;
+    }
+
+    if (udp_ep.has_value()) {
+      final_ttls[{eg->get_service_id(), eg->get_instance_id(), eg->get_eventgroup_id(), std::move(*udp_ep)}] = {
+          target, ttl_seconds};
+    }
+
+    if (tcp_ep.has_value()) {
+      final_ttls[{eg->get_service_id(), eg->get_instance_id(), eg->get_eventgroup_id(), std::move(*tcp_ep)}] = {
+          target, ttl_seconds};
+    }
+  }
+
+  for (const auto& [key, entry_state] : final_ttls) {
+    const auto& [service_id, instance_id, eventgroup_id, subscriber] = key;
+    const auto& [target, ttl_seconds] = entry_state;
+
+    if (ttl_seconds == 0) {
+      target->on_sd_unsubscription(eventgroup_id, subscriber);
+    } else {
+      target->on_sd_subscription_ttl(eventgroup_id, subscriber, ttl_seconds);
     }
   }
 }

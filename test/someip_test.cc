@@ -23,6 +23,17 @@
 
 // NOLINTBEGIN
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "./common_test.h"
 
 #ifdef VLINK_SUPPORT_SOMEIP
@@ -31,6 +42,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -49,6 +61,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -1884,6 +1897,160 @@ TEST_SUITE("someip-method") {
       CHECK(resp.has_value());
       CHECK_EQ(*resp, "si:" + key);
     }
+  }
+
+  TEST_CASE("udp datagram unpacks multiple concatenated someip requests and returns standard errors") {
+    MESSAGE("[someip-method] udp datagram unpacks multiple concatenated someip requests and returns standard errors");
+
+    const uint16_t port = static_cast<uint16_t>(23200U + (Utils::get_pid() % 1000U));
+
+    Server<uint32_t, uint32_t> server("someip://0x2088/0x0001/0x0001#udp", InitType::kWithoutInit);
+    server.set_property("someip.local_ip", "127.0.0.1");
+    server.set_property("someip.local_port", std::to_string(port));
+    server.set_property("someip.interface_version", "1");
+    REQUIRE(server.init());
+    server.listen([](const uint32_t& req, uint32_t& resp) { resp = req + 1U; });
+
+    auto build_frame = [](uint16_t svc, uint16_t meth, uint16_t cid, uint16_t sid, uint8_t iv, uint8_t mt,
+                          const uint8_t* payload, size_t payload_size) {
+      std::vector<uint8_t> out(16U + payload_size, 0U);
+      const uint32_t length = static_cast<uint32_t>(8U + payload_size);
+      out[0] = static_cast<uint8_t>((svc >> 8U) & 0xFFU);
+      out[1] = static_cast<uint8_t>(svc & 0xFFU);
+      out[2] = static_cast<uint8_t>((meth >> 8U) & 0xFFU);
+      out[3] = static_cast<uint8_t>(meth & 0xFFU);
+      out[4] = static_cast<uint8_t>((length >> 24U) & 0xFFU);
+      out[5] = static_cast<uint8_t>((length >> 16U) & 0xFFU);
+      out[6] = static_cast<uint8_t>((length >> 8U) & 0xFFU);
+      out[7] = static_cast<uint8_t>(length & 0xFFU);
+      out[8] = static_cast<uint8_t>((cid >> 8U) & 0xFFU);
+      out[9] = static_cast<uint8_t>(cid & 0xFFU);
+      out[10] = static_cast<uint8_t>((sid >> 8U) & 0xFFU);
+      out[11] = static_cast<uint8_t>(sid & 0xFFU);
+      out[12] = 0x01U;
+      out[13] = iv;
+      out[14] = mt;
+      out[15] = 0x00U;
+
+      if (payload && payload_size > 0U) {
+        std::memcpy(out.data() + 16U, payload, payload_size);
+      }
+
+      return out;
+    };
+
+#ifdef _WIN32
+    using RawSocket = SOCKET;
+    constexpr RawSocket kInvalidSocket = INVALID_SOCKET;
+#else
+    using RawSocket = int;
+    constexpr RawSocket kInvalidSocket = -1;
+#endif
+
+    const RawSocket fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE_NE(fd, kInvalidSocket);
+
+    struct ScopedSocket final {
+      RawSocket handle{kInvalidSocket};
+      ~ScopedSocket() {
+        if (handle != kInvalidSocket) {
+#ifdef _WIN32
+          ::closesocket(handle);
+#else
+          ::close(handle);
+#endif
+        }
+      }
+    } fd_guard{fd};
+
+#ifdef _WIN32
+    const DWORD timeout_ms = 1000U;
+    REQUIRE_EQ(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),
+                            static_cast<int>(sizeof(timeout_ms))),
+               0);
+#else
+    struct timeval tv{};
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    REQUIRE_EQ(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)), 0);
+#endif
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    REQUIRE_EQ(::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr), 1);
+
+    auto send_udp = [&](const std::vector<uint8_t>& buf) {
+#ifdef _WIN32
+      return ::sendto(fd, reinterpret_cast<const char*>(buf.data()), static_cast<int>(buf.size()), 0,
+                      reinterpret_cast<const sockaddr*>(&dst),
+                      static_cast<int>(sizeof(dst))) == static_cast<int>(buf.size());
+#else
+      return ::sendto(fd, buf.data(), buf.size(), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
+             static_cast<ssize_t>(buf.size());
+#endif
+    };
+    auto recv_udp = [&](std::array<uint8_t, 64>& buf) -> int {
+#ifdef _WIN32
+      return ::recvfrom(fd, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0, nullptr, nullptr);
+#else
+      return static_cast<int>(::recvfrom(fd, buf.data(), buf.size(), 0, nullptr, nullptr));
+#endif
+    };
+
+    const uint32_t v1 = 10U;
+    const uint32_t v2 = 20U;
+    auto frame1 =
+        build_frame(0x2088U, 0x0001U, 0x0401U, 0x0001U, 1U, 0x00U, reinterpret_cast<const uint8_t*>(&v1), sizeof(v1));
+    auto frame2 =
+        build_frame(0x2088U, 0x0001U, 0x0401U, 0x0002U, 1U, 0x00U, reinterpret_cast<const uint8_t*>(&v2), sizeof(v2));
+    std::vector<uint8_t> combined = frame1;
+    combined.insert(combined.end(), frame2.begin(), frame2.end());
+
+    REQUIRE(send_udp(combined));
+
+    std::array<uint8_t, 64> rx{};
+    for (int i = 0; i < 2; ++i) {
+      const int n = recv_udp(rx);
+      REQUIRE_EQ(n, static_cast<int>(16U + sizeof(uint32_t)));
+      CHECK_EQ(rx[8], 0x04U);
+      CHECK_EQ(rx[9], 0x01U);
+      CHECK_EQ(rx[10], 0x00U);
+      CHECK_EQ(rx[11], static_cast<uint8_t>(i + 1));
+      CHECK_EQ(rx[14], 0x80U);
+      CHECK_EQ(rx[15], 0x00U);
+      uint32_t got = 0U;
+      std::memcpy(&got, rx.data() + 16U, sizeof(got));
+      CHECK_EQ(got, (i == 0 ? 11U : 21U));
+    }
+
+    auto expect_error = [&](const std::vector<uint8_t>& req, uint8_t expected_rc, uint8_t expected_iv) {
+      REQUIRE(send_udp(req));
+      const int n = recv_udp(rx);
+      REQUIRE_EQ(n, 16);
+      CHECK_EQ(rx[0], req[0]);
+      CHECK_EQ(rx[1], req[1]);
+      CHECK_EQ(rx[2], req[2]);
+      CHECK_EQ(rx[3], req[3]);
+      CHECK_EQ(rx[8], req[8]);
+      CHECK_EQ(rx[9], req[9]);
+      CHECK_EQ(rx[10], req[10]);
+      CHECK_EQ(rx[11], req[11]);
+      CHECK_EQ(rx[13], expected_iv);
+      CHECK_EQ(rx[14], 0x81U);
+      CHECK_EQ(rx[15], expected_rc);
+    };
+
+    expect_error(build_frame(0x2099U, 0x0001U, 0x0401U, 0x0003U, 1U, 0x00U, nullptr, 0U), 0x02U, 1U);
+    expect_error(build_frame(0x2088U, 0x0001U, 0x0401U, 0x0004U, 2U, 0x00U, nullptr, 0U), 0x08U, 2U);
+    expect_error(build_frame(0x2088U, 0x0099U, 0x0401U, 0x0005U, 1U, 0x00U, nullptr, 0U), 0x03U, 1U);
+
+    // REQUEST_NO_RETURN for an unknown method must not elicit an ERROR message.
+    const auto no_return = build_frame(0x2088U, 0x0099U, 0x0401U, 0x0006U, 1U, 0x01U, nullptr, 0U);
+    REQUIRE(send_udp(no_return));
+
+    server.suspend();
+    expect_error(build_frame(0x2088U, 0x0001U, 0x0401U, 0x0007U, 1U, 0x00U, nullptr, 0U), 0x04U, 1U);
   }
 }
 

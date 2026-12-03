@@ -21,6 +21,7 @@ if(MSVC)
 endif()
 
 if(WIN32)
+  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32)
   if(EXISTS ${CMAKE_SOURCE_DIR}/packup/ico/vlink-cmd.rc)
     target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/packup/ico/vlink-cmd.rc)
   endif()

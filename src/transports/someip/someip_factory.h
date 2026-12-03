@@ -164,6 +164,8 @@ class SomeipServer final : public AbstractObject<SomeipID>,
 
   [[nodiscard]] bool has_subscribers(const SomeipTransport::Groups& groups);
 
+  [[nodiscard]] uint8_t interface_version() const noexcept { return settings_.interface_version; }
+
   void on_sd_subscription(uint16_t group, const someip::transport::Endpoint& subscriber,
                           someip::sd::InitialDataDelivery initial_data);
 

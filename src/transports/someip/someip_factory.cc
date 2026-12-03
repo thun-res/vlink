@@ -1225,14 +1225,18 @@ void SomeipServer::on_sd_subscription_ttl(uint16_t group, const someip::transpor
 
   const auto proto =
       settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
-  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(), proto);
+
+  if VUNLIKELY (subscriber.get_protocol() != proto) {
+    return;
+  }
+
   const auto expiry = ttl_seconds == 0xFFFFFFU ? std::chrono::steady_clock::time_point::max()
                                                : (std::chrono::steady_clock::now() + std::chrono::seconds(ttl_seconds));
 
   std::lock_guard lock(mtx_);
 
   if (settings_.use_tcp) {
-    const auto pending = pending_tcp_groups_.find({target_endpoint, group});
+    const auto pending = pending_tcp_groups_.find({subscriber, group});
 
     if VUNLIKELY (pending != pending_tcp_groups_.end()) {
       pending->second.expiry = expiry;
@@ -1247,7 +1251,7 @@ void SomeipServer::on_sd_subscription_ttl(uint16_t group, const someip::transpor
     return;
   }
 
-  const auto ep_iter = group_iter->second.find(target_endpoint);
+  const auto ep_iter = group_iter->second.find(subscriber);
 
   if VLIKELY (ep_iter != group_iter->second.end()) {
     ep_iter->second = expiry;
@@ -1264,8 +1268,12 @@ void SomeipServer::on_sd_unsubscription(uint16_t group, const someip::transport:
 
   const auto expected_proto =
       settings_.use_tcp ? someip::transport::TransportProtocol::TCP : someip::transport::TransportProtocol::UDP;
-  const someip::transport::Endpoint target_endpoint(subscriber.get_address(), subscriber.get_port(), expected_proto);
-  update_subscriber(target_endpoint, SomeipTransport::Groups{group}, false, false);
+
+  if VUNLIKELY (subscriber.get_protocol() != expected_proto) {
+    return;
+  }
+
+  update_subscriber(subscriber, SomeipTransport::Groups{group}, false, false);
 }
 
 void SomeipServer::offer_event(uint16_t event, const SomeipTransport::Groups& groups, bool field) {
@@ -1732,7 +1740,15 @@ std::optional<someip::Message> SomeipServer::process_request(NodeImpl* impl, con
     if VUNLIKELY (response_data.size() > settings_.max_payload_size) {
       VLOG_E(*impl->get_target_transport<SomeipTransport>(),
              "SOME/IP response payload exceeds the configured OpenSOMEIP transport limit.");
-      return std::nullopt;
+
+      if (received.get_return_code() != someip::ReturnCode::E_OK) {
+        return std::nullopt;
+      }
+
+      someip::Message error_resp(received.get_message_id(), received.get_request_id(), someip::MessageType::ERROR,
+                                 someip::ReturnCode::E_NOT_OK);
+      error_resp.set_interface_version(settings_.interface_version);
+      return error_resp;
     }
 
     someip::Message response(received.get_message_id(), received.get_request_id(), someip::MessageType::RESPONSE,
@@ -1766,8 +1782,31 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
   const auto* received = message.get();
 
-  if VUNLIKELY (received->get_service_id() != service_id_ ||
-                received->get_interface_version() != settings_.interface_version) {
+  auto send_error = [this, received, &sender](someip::ReturnCode code, uint8_t iface_version) {
+    if VUNLIKELY (received->get_message_type() != someip::MessageType::REQUEST ||
+                  received->get_return_code() != someip::ReturnCode::E_OK || is_control_message(*received)) {
+      return;
+    }
+
+    someip::Message error_resp(received->get_message_id(), received->get_request_id(), someip::MessageType::ERROR,
+                               code);
+    error_resp.set_interface_version(iface_version);
+    static_cast<void>(send_message(error_resp, sender));
+  };
+
+  if VUNLIKELY (received->get_service_id() != service_id_) {
+    if (!settings_.e2e_enabled) {
+      send_error(someip::ReturnCode::E_UNKNOWN_SERVICE, received->get_interface_version());
+    }
+
+    return;
+  }
+
+  if VUNLIKELY (received->get_interface_version() != settings_.interface_version) {
+    if (!settings_.e2e_enabled) {
+      send_error(someip::ReturnCode::E_WRONG_INTERFACE_VERSION, received->get_interface_version());
+    }
+
     return;
   }
 
@@ -1804,31 +1843,40 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
   NodeImpl* owner = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
   MessageLoop* message_loop = nullptr;
+  bool matched_method = false;
+  bool suspended_method = false;
 
-  traverse_req_resp_callback(
-      [this, received, &pending_response, &owner, &loop_gate, &message_loop](NodeImpl* impl, const auto& callback) {
-        const auto* conf = impl->get_target_transport<SomeipTransport>();
+  traverse_req_resp_callback([this, received, &pending_response, &owner, &loop_gate, &message_loop, &matched_method,
+                              &suspended_method](NodeImpl* impl, const auto& callback) {
+    const auto* conf = impl->get_target_transport<SomeipTransport>();
 
-        if (conf->method != received->get_method_id() || impl->has_suspend) {
-          ignore_called();
-          return;
-        }
+    if (conf->method != received->get_method_id()) {
+      ignore_called();
+      return;
+    }
 
-        if VUNLIKELY (has_called()) {
-          VLOG_F(*conf, "Two identical service requests.");
-          return;
-        }
+    if VUNLIKELY (impl->has_suspend) {
+      suspended_method = true;
+      ignore_called();
+      return;
+    }
 
-        message_loop = impl->get_message_loop();
+    if VUNLIKELY (has_called()) {
+      VLOG_F(*conf, "Two identical service requests.");
+      return;
+    }
 
-        if (message_loop) {
-          owner = impl;
-          loop_gate = impl->get_loop_gate();
-          return;
-        }
+    matched_method = true;
+    message_loop = impl->get_message_loop();
 
-        pending_response = process_request(impl, *received, callback);
-      });
+    if (message_loop) {
+      owner = impl;
+      loop_gate = impl->get_loop_gate();
+      return;
+    }
+
+    pending_response = process_request(impl, *received, callback);
+  });
 
   if (message_loop) {
     const bool posted = NodeImpl::post_to_loop_gate(
@@ -1852,7 +1900,8 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
           if (loop_response.has_value()) {
             static_cast<void>(self->send_message(*loop_response, sender));
-          } else if VUNLIKELY (!handled && message->get_message_type() == someip::MessageType::REQUEST) {
+          } else if VUNLIKELY (!handled && message->get_message_type() == someip::MessageType::REQUEST &&
+                               message->get_return_code() == someip::ReturnCode::E_OK) {
             someip::Message error_resp(message->get_message_id(), message->get_request_id(), someip::MessageType::ERROR,
                                        someip::ReturnCode::E_NOT_READY);
             error_resp.set_interface_version(self->settings_.interface_version);
@@ -1860,11 +1909,8 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
           }
         });
 
-    if VUNLIKELY (!posted && received->get_message_type() == someip::MessageType::REQUEST) {
-      someip::Message error_resp(received->get_message_id(), received->get_request_id(), someip::MessageType::ERROR,
-                                 someip::ReturnCode::E_NOT_READY);
-      error_resp.set_interface_version(settings_.interface_version);
-      static_cast<void>(send_message(error_resp, sender));
+    if VUNLIKELY (!posted) {
+      send_error(someip::ReturnCode::E_NOT_READY, settings_.interface_version);
     }
 
     return;
@@ -1872,6 +1918,9 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
   if (pending_response.has_value()) {
     static_cast<void>(send_message(*pending_response, sender));
+  } else if VUNLIKELY (!matched_method) {
+    send_error(suspended_method ? someip::ReturnCode::E_NOT_READY : someip::ReturnCode::E_UNKNOWN_METHOD,
+               settings_.interface_version);
   }
 }
 
@@ -2878,7 +2927,9 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
     return;
   }
 
-  if VUNLIKELY (!received->is_response()) {
+  const auto msg_type = received->get_message_type();
+
+  if VUNLIKELY (msg_type != someip::MessageType::RESPONSE && msg_type != someip::MessageType::ERROR) {
     return;
   }
 
@@ -2886,9 +2937,8 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
     return;
   }
 
-  const bool is_error_response = received->get_message_type() == someip::MessageType::ERROR ||
-                                 received->get_message_type() == someip::MessageType::ERROR_ACK ||
-                                 received->get_return_code() != someip::ReturnCode::E_OK;
+  const bool is_error_response =
+      msg_type == someip::MessageType::ERROR || received->get_return_code() != someip::ReturnCode::E_OK;
 
   ResponseCallback response;
 
