@@ -839,17 +839,12 @@ void DdsFactory::return_cdr_loan(dds::DataReader* reader, ReadCdrMessage& msg) {
 #endif
 }
 
-uint64_t DdsFactory::get_guid(const rtps::GUID_t& guid, uint32_t seq) {
+uint64_t DdsFactory::get_guid_hash(const rtps::GUID_t& guid) noexcept {
   const auto& handle = static_cast<const rtps::InstanceHandle_t&>(guid);
   uint64_t result = 14695981039346656037ULL;
 
   for (size_t i = 0; i < 16U; ++i) {
     result ^= static_cast<uint64_t>(handle.value[i]);
-    result *= 1099511628211ULL;
-  }
-
-  for (size_t i = 0; i < sizeof(seq); ++i) {
-    result ^= static_cast<uint64_t>((seq >> (i * 8)) & 0xFFU);
     result *= 1099511628211ULL;
   }
 
