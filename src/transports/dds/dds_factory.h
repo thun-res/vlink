@@ -181,7 +181,8 @@ class DdsFactory final {
  private:
   static bool set_participant_qos(dds::DomainParticipantQos& dds_qos, const Transport::PropertiesMap& properties);
 
-  static rtps::LocatorList_t get_locators(const std::vector<std::string>& list, bool tcp = false);
+  static rtps::LocatorList_t get_locators(const std::vector<std::string>& list, bool tcp = false,
+                                          bool allow_port = false);
 
   static std::string get_qos_ext(const Transport::PropertiesMap& ext, const std::string& key);
 

@@ -1087,7 +1087,7 @@ export VLINK_LOG_DIR=/var/log/vlink
 | `VLINK_DDS_NATIVE_IP` | IP | CLI、Proxy、Viewer、Player 与 WebViz 的本地模式 DDS 地址；未设置或为空时依次取 `VLINK_DISCOVERY_NATIVE_IP`、`127.0.0.1`，覆盖该节点的 `VLINK_DDS_IP` 缺省值 |
 | `VLINK_DDS_IP_FILTER` | `1`/`0` | 仅使用当前可用地址 |
 | `VLINK_DDS_MULTICAST_IP` | IP 列表 | DDS 组播 IP |
-| `VLINK_DDS_PEER` | 字符串 | DDS 静态对端列表。Fast DDS 纯 TCP/TLS 可用 `IPv4:端口` 指向对端的 TCP 监听端口，单写 IPv4 时按当前 domain 的 RTPS 单播端口探测 |
+| `VLINK_DDS_PEER` | 字符串 | DDS 静态对端列表。Fast DDS 在 UDP 与纯 TCP/TLS 下均支持 `IPv4:端口`（分别指定对端 RTPS 发现端口或 TCP 监听端口；UDP 与 TCP 同开时静态 peer 走 UDP），单写 IPv4 时按当前 domain 的 RTPS 单播端口探测 |
 | `VLINK_DDS_BUF` | 数字 | DDS 缓冲区大小 |
 | `VLINK_DDS_MTU` | 数字 | 传输层最大消息大小（MTU） |
 | `VLINK_DDS_UDP` / `_TCP` / `_SHM` | 字符串 | 对应传输层配置 |
