@@ -102,12 +102,27 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
         NodeImpl* owner = nullptr;
         NodeImpl::LoopGatePtr loop_gate;
         MessageLoop* message_loop = nullptr;
+        bool matched_method = false;
+        bool known_method = false;
+        bool suspended_method = false;
 
         traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
           const auto* transport_ptr = impl->get_target_transport<VSomeipTransport>();
 
-          if VUNLIKELY (transport_ptr->method != request->get_method() || impl->has_suspend ||
-                        (!transport_ptr->type.empty() && (transport_ptr->type == "tcp") != request->is_reliable())) {
+          if (transport_ptr->method != request->get_method()) {
+            ignore_called();
+            return;
+          }
+
+          known_method = true;
+
+          if VUNLIKELY (!transport_ptr->type.empty() && (transport_ptr->type == "tcp") != request->is_reliable()) {
+            ignore_called();
+            return;
+          }
+
+          if VUNLIKELY (impl->has_suspend) {
+            suspended_method = true;
             ignore_called();
             return;
           }
@@ -117,6 +132,7 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
             return;
           }
 
+          matched_method = true;
           message_loop = impl->get_message_loop();
 
           if (message_loop) {
@@ -127,6 +143,17 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
 
           process_request(impl, request, callback);
         });
+
+        if VUNLIKELY (!matched_method && (!known_method || suspended_method) &&
+                      request->get_message_type() == someip::message_type_e::MT_REQUEST &&
+                      request->get_return_code() == someip::return_code_e::E_OK) {
+          auto error_resp = runtime_->create_response(request);
+          error_resp->set_message_type(someip::message_type_e::MT_ERROR);
+          error_resp->set_return_code(suspended_method ? someip::return_code_e::E_NOT_READY
+                                                       : someip::return_code_e::E_UNKNOWN_METHOD);
+          app_->send(error_resp);
+          return;
+        }
 
         if (message_loop) {
           const bool posted = NodeImpl::post_to_loop_gate(
@@ -147,7 +174,8 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
                 });
 
                 if VUNLIKELY (!handled && request->get_message_type() == someip::message_type_e::MT_REQUEST &&
-                              self->runtime_ && self->app_ && self->is_initialized()) {
+                              request->get_return_code() == someip::return_code_e::E_OK && self->runtime_ &&
+                              self->app_ && self->is_initialized()) {
                   auto error_resp = self->runtime_->create_response(request);
                   error_resp->set_message_type(someip::message_type_e::MT_ERROR);
                   error_resp->set_return_code(someip::return_code_e::E_NOT_READY);
@@ -155,7 +183,8 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
                 }
               });
 
-          if VUNLIKELY (!posted && request->get_message_type() == someip::message_type_e::MT_REQUEST) {
+          if VUNLIKELY (!posted && request->get_message_type() == someip::message_type_e::MT_REQUEST &&
+                        request->get_return_code() == someip::return_code_e::E_OK) {
             auto error_resp = runtime_->create_response(request);
             error_resp->set_message_type(someip::message_type_e::MT_ERROR);
             error_resp->set_return_code(someip::return_code_e::E_NOT_READY);
@@ -178,6 +207,14 @@ void VSomeipServer::process_request(NodeImpl* impl, const std::shared_ptr<someip
 
     if VUNLIKELY (resp_data.size() > SomeipSerializer::kMaxPayloadSize) {
       VLOG_E(*impl->get_target_transport<VSomeipTransport>(), "SOME/IP response payload exceeds the protocol limit.");
+
+      if (request->get_return_code() == someip::return_code_e::E_OK) {
+        auto error_resp = runtime_->create_response(request);
+        error_resp->set_message_type(someip::message_type_e::MT_ERROR);
+        error_resp->set_return_code(someip::return_code_e::E_NOT_OK);
+        app_->send(error_resp);
+      }
+
       return;
     }
 
@@ -456,21 +493,29 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
             post(route);
           }
         } else if (message->get_message_type() == someip::message_type_e::MT_RESPONSE) {
-          auto payload = message->get_payload();
-          Bytes resp_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
-
           ResponseCallback response;
           {
             std::lock_guard lock(mtx_);
             auto iter = resp_callbacks_.find(message->get_request());
 
-            if VUNLIKELY (iter == resp_callbacks_.end()) {
+            if VUNLIKELY (iter == resp_callbacks_.end() || iter->second.method != message->get_method()) {
               return;
             }
 
             response = std::move(iter->second);
             resp_callbacks_.erase(iter);
           }
+
+          if VUNLIKELY (message->get_return_code() != someip::return_code_e::E_OK) {
+            if (response.error_callback) {
+              response.error_callback();
+            }
+
+            return;
+          }
+
+          auto payload = message->get_payload();
+          Bytes resp_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
 
           if (!response.dispatch) {
             response.callback(resp_data);
@@ -519,7 +564,7 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
             std::lock_guard lock(mtx_);
             auto iter = resp_callbacks_.find(message->get_request());
 
-            if VUNLIKELY (iter == resp_callbacks_.end()) {
+            if VUNLIKELY (iter == resp_callbacks_.end() || iter->second.method != message->get_method()) {
               return;
             }
 
@@ -622,7 +667,7 @@ bool VSomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& 
       *seq_out = seq;
     }
 
-    resp_callbacks_[seq] = ResponseCallback{owner, dispatch, std::move(callback), std::move(error_callback)};
+    resp_callbacks_[seq] = ResponseCallback{owner, method, dispatch, std::move(callback), std::move(error_callback)};
     return true;
   }
 
