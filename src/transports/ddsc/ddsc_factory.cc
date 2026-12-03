@@ -815,16 +815,11 @@ bool DdscFactory::release_data(dds_entity_t entity, ReadMessage& msg) {
 #endif
 }
 
-uint64_t DdscFactory::get_guid(const dds_guid_t* guid, uint32_t seq) {
+uint64_t DdscFactory::get_guid_hash(const dds_guid_t* guid) noexcept {
   uint64_t result = 14695981039346656037ULL;
 
   for (const auto value : guid->v) {
     result ^= static_cast<uint64_t>(value);
-    result *= 1099511628211ULL;
-  }
-
-  for (size_t i = 0; i < sizeof(seq); ++i) {
-    result ^= static_cast<uint64_t>((seq >> (i * 8)) & 0xFFU);
     result *= 1099511628211ULL;
   }
 
