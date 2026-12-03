@@ -20,7 +20,7 @@ The current source covers multiple transport backends, mainstream serialization 
 
 VLink's design centers on one abstraction: a communication is defined by a model, a URL, and a core method. The URL scheme selects the backend, while the complete URL carries that backend's address and parameters.
 
-```
+```text
 <scheme>://<topic_name>[?params]
 ```
 
@@ -225,7 +225,7 @@ VLink automatically runs benchmarks and coverage analysis on every release and p
 
 ## 📁 Project Layout
 
-```
+```text
 vlink/
 ├── include/         public headers
 ├── src/             core library and transport backends
@@ -244,6 +244,7 @@ vlink/
 ├── version.txt      project version
 ├── README.md        Chinese project overview
 ├── README.en.md     English project overview
+├── CONTRIBUTING.md  English contribution guide
 ├── CHANGELOG.md     changelog
 ├── LICENSE          project license
 ├── AGENTS.md        agent instructions
@@ -252,9 +253,28 @@ vlink/
 
 ---
 
-## 🤝 Contributing
+## 🤝 Contributing & Contact
 
-VLink is maintained by Thun Lu. PRs, issues, and documentation improvements are welcome. Please read the [Contributing guide](doc/15-contributing.md) before submitting.
+VLink is maintained by Thun Lu, and we welcome individual contributors as well as enterprise teams. Whether you'd like to help stabilize Beta backends (`zenoh://`, `shm2://`, `someip://`, etc.), expand Python/C APIs and examples, or improve documentation and tests, feel free to reach out first to align on ideas:
+
+- **Open an Issue**: Use the [Contributor / Collaboration template](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) to introduce yourself or claim a task
+- **Email**: Reach out at [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn) for contributions or collaboration inquiries
+- **Discussions**: Start a thread on [GitHub Discussions](https://github.com/thun-res/vlink/discussions)
+- **Guidelines**: Please read [CONTRIBUTING.md](CONTRIBUTING.md) (or the full Chinese guide in [doc/15-contributing.md](doc/15-contributing.md)) before submitting a PR
+
+### 👥 Contributors
+
+Thanks to everyone who has contributed to VLink (automatically updated from repository history):
+
+[![Contributors](https://contrib.rocks/image?repo=thun-res/vlink)](https://github.com/thun-res/vlink/graphs/contributors)
+
+---
+
+## 🏢 Partners
+
+We welcome autonomous driving, embodied AI, robotics, and industry partners to collaborate with VLink on real-world validation and ecosystem building. If your organization uses VLink or would like to partner with us, please reach out via [Issue](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) or [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn) — we'd be glad to showcase partner names and logos here.
+
+---
 
 ## 📜 License
 

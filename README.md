@@ -20,7 +20,7 @@ VLink 是面向自动驾驶与具身智能的高性能通信中间件，定位�
 
 VLink 的全部设计围绕一个中心抽象：一次通信由“通信模型 + URL + 核心方法”三要素确定，URL 的 scheme 选择后端，完整 URL 同时承载该后端的地址与参数。
 
-```
+```text
 <scheme>://<topic_name>[?参数]
 ```
 
@@ -225,7 +225,7 @@ VLink 在每次版本发布时自动运行基准测试与覆盖率统计，并�
 
 ## 📁 项目结构
 
-```
+```text
 vlink/
 ├── include/         公共头文件
 ├── src/             核心库与传输后端实现
@@ -244,6 +244,7 @@ vlink/
 ├── version.txt      项目版本号
 ├── README.md        中文项目说明
 ├── README.en.md     英文项目说明
+├── CONTRIBUTING.md  英文贡献入口指南
 ├── CHANGELOG.md     更新日志
 ├── LICENSE          项目许可证
 ├── AGENTS.md        Agent 工作规则
@@ -252,9 +253,28 @@ vlink/
 
 ---
 
-## 🤝 贡献
+## 🤝 贡献与联系
 
-VLink 由 Thun Lu 维护，欢迎 PR、issue 与文档改进。提交前请阅读 [贡献规范](doc/15-contributing.md)。
+VLink 由 Thun Lu 维护，欢迎个人开发者与企业团队参与共建。无论你是想完善 `zenoh://`、`shm2://`、`someip://` 等 Beta 后端、丰富 Python/C API 与示例，还是改进文档与测试，都可以先联系对齐方向再动手：
+
+- **提 Issue 联系**：通过 [成为贡献者 / 合作联系模板](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) 说明你感兴趣的方向或认领任务
+- **邮件联系**：发送邮件至 [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn)（个人贡献、技术交流或合作洽谈）
+- **讨论与社群**：前往 [GitHub Discussions](https://github.com/thun-res/vlink/discussions) 发起话题，或加入开发者 QQ 群 `887246136`（验证口令：`vlink`）
+- **提交规范**：准备提交 PR 前请阅读 [测试与贡献规范](doc/15-contributing.md)（英文简版见 [CONTRIBUTING.md](CONTRIBUTING.md)）
+
+### 👥 贡献者
+
+感谢所有为 VLink 做出贡献的开发者（名单随仓库提交自动更新）：
+
+[![Contributors](https://contrib.rocks/image?repo=thun-res/vlink)](https://github.com/thun-res/vlink/graphs/contributors)
+
+---
+
+## 🏢 合作企业
+
+欢迎自动驾驶、具身智能、机器人及相关产业链企业与 VLink 开展技术合作、场景验证或生态共建。如果贵司正在使用 VLink 或有合作意向，欢迎通过 [Issue](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) 或邮件 [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn) 联系，我们很乐意在此展示合作伙伴名称与 Logo。
+
+---
 
 ## 📜 许可证
 

@@ -1,0 +1,54 @@
+name: 🤝 Contributor / 成为贡献者与合作联系
+description: Reach out to become a contributor, claim a task, or discuss collaboration. / 联系成为贡献者、认领任务或探讨合作。
+title: "[Contributor] "
+labels: ["help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Welcome! You don't need a ready-made PR to say hello — tell us what you're interested in and we'll help you get started.
+        欢迎加入 VLink！无需先写好 PR 再打招呼，欢迎先聊聊你想参与的方向；如需私下沟通或企业合作，也可以直接发送邮件至 `thun.lu@zohomail.cn`，或加入开发者 QQ 群 `887246136`（口令：`vlink`）。
+
+  - type: dropdown
+    id: role
+    attributes:
+      label: Collaboration type / 参与方式
+      options:
+        - Individual contributor / 个人贡献者
+        - Enterprise / Team collaboration / 企业或团队合作
+        - Academic / Research / 高校或科研合作
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area of interest / 感兴趣的方向
+      options:
+        - Beta backends (shm2://, zenoh://, someip://, vsomeip://, mqtt://, fdbus://, ddsr://)
+        - Platform support (macOS, Windows, QNX, Android)
+        - Core library (src / include) & Zero-copy
+        - Python / C API & Examples
+        - CLI tools & Visualization (Viewer / Foxglove / Rerun)
+        - Benchmarks & Testing
+        - Docs & Translations / 文档与翻译
+        - Open to suggestions / 听从维护者安排
+    validations:
+      required: true
+
+  - type: textarea
+    id: plan
+    attributes:
+      label: What you'd like to work on / 希望认领或探讨的内容
+      description: Briefly describe your idea, target scenario, or the task you'd like to take on. / 简述你的想法、使用场景或想参与的任务。
+    validations:
+      required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: Background & Contact (Optional) / 背景与联系方式（选填）
+      description: Your familiar tech stack (C++/Python/ROS2/DDS/etc.) or preferred contact (e.g. email / WeChat) if needed. / 熟悉的技术栈，或方便进一步沟通的联系方式（如邮箱、微信等，注意公开可见）。
+    validations:
+      required: false
