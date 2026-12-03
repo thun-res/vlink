@@ -564,16 +564,11 @@ bool DdsrFactory::release_data(DDS_DataReader* reader, ReadMessage& msg) {
   return ret == DDS_RETCODE_OK;
 }
 
-uint64_t DdsrFactory::get_guid(DDS_GUID_t* guid, uint32_t seq) {
+uint64_t DdsrFactory::get_guid_hash(const DDS_GUID_t* guid) noexcept {
   uint64_t result = 14695981039346656037ULL;
 
   for (const auto value : guid->value) {
     result ^= static_cast<uint64_t>(value);
-    result *= 1099511628211ULL;
-  }
-
-  for (size_t i = 0; i < sizeof(seq); ++i) {
-    result ^= static_cast<uint64_t>((seq >> (i * 8)) & 0xFFU);
     result *= 1099511628211ULL;
   }
 

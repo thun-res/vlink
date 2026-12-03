@@ -96,7 +96,18 @@ class DdsrFactory final {
 
   static bool release_data(DDS_DataReader* reader, ReadMessage& msg);
 
-  static uint64_t get_guid(DDS_GUID_t* guid, uint32_t seq);
+  static uint64_t get_guid_hash(const DDS_GUID_t* guid) noexcept;
+
+  static uint64_t get_guid(uint64_t guid_hash, uint32_t seq) noexcept {
+    uint64_t result = guid_hash;
+
+    for (size_t i = 0; i < sizeof(seq); ++i) {
+      result ^= static_cast<uint64_t>((seq >> (i * 8U)) & 0xFFU);
+      result *= 1099511628211ULL;
+    }
+
+    return result;
+  }
 
   static int get_default_domain_id();
 

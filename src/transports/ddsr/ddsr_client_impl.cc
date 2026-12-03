@@ -35,6 +35,18 @@
 
 namespace vlink {
 
+static void deliver_pending(NodeImpl::MsgCallback& cb, AckManager::RequestPtr& ack, const Bytes& data) {
+  if VLIKELY (ack) {
+    AckManager::notify(std::move(ack), [&]() {
+      if VLIKELY (cb) {
+        cb(data);
+      }
+    });
+  } else if VLIKELY (cb) {
+    cb(data);
+  }
+}
+
 // WriterListener
 DdsrClientImpl::WriterListener::WriterListener(NodeImpl* impl) : DdsrWriterListener(impl) {}
 
@@ -123,7 +135,14 @@ void DdsrClientImpl::process_message(DDS_DataReader* reader) {
       continue;
     }
 
-    NodeImpl::MsgCallback cb;
+    const uint64_t fast_id = fast_pending_id_.load(std::memory_order_acquire);
+
+    if (fast_id == 0U || (fast_id != kMultiPendingId && fast_id != msg.id)) {
+      DdsrFactory::release_data(reader, msg);
+      continue;
+    }
+
+    PendingCall pending;
     {
       std::lock_guard param_lock(param_mtx_);
       auto iter = callbacks_.find(msg.id);
@@ -133,12 +152,13 @@ void DdsrClientImpl::process_message(DDS_DataReader* reader) {
         continue;
       }
 
-      cb = std::move(iter->second);
+      pending = std::move(iter->second);
       callbacks_.erase(iter);
+      update_fast_pending_id();
     }
 
-    if VLIKELY (cb) {
-      cb(msg.bytes);
+    if VLIKELY (pending.cb || pending.ack) {
+      deliver_pending(pending.cb, pending.ack, msg.bytes);
     }
 
     DdsrFactory::release_data(reader, msg);
@@ -166,7 +186,11 @@ void DdsrClientImpl::init() {
                                              writer_listener_->get_ptr());
 
     if VLIKELY (writer_) {
-      DDS_Entity_get_guid(DDS_DataWriter_as_entity(writer_->entity), &writer_guid_);
+      DDS_GUID_t writer_guid{};
+      DDS_Entity_get_guid(DDS_DataWriter_as_entity(writer_->entity), &writer_guid);
+      writer_guid_hash_ = DdsrFactory::get_guid_hash(&writer_guid);
+      std::lock_guard lock(param_mtx_);
+      callbacks_.reserve(16U);
     }
 
     subscriber_ = DdsrFactory::create_subscriber(kClient, transport_, participant_.get());
@@ -214,6 +238,7 @@ void DdsrClientImpl::deinit() {
   participant_.reset();
   std::lock_guard lock(param_mtx_);
   callbacks_.clear();
+  fast_pending_id_.store(0U, std::memory_order_release);
   write_session_count_.store(0, std::memory_order_release);
   read_session_count_.store(0, std::memory_order_release);
 }
@@ -259,6 +284,20 @@ bool DdsrClientImpl::is_connected() const {
   }
 }
 
+void DdsrClientImpl::update_fast_pending_id() noexcept {
+  const size_t count = callbacks_.size();
+
+  if (count == 0U) {
+    fast_pending_id_.store(0U, std::memory_order_release);
+  } else if VLIKELY (count == 1U) {
+    const uint64_t only_id = callbacks_.begin()->first;
+    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
+                           std::memory_order_release);
+  } else {
+    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
+  }
+}
+
 bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) {
   if VUNLIKELY (!writer_ || (callback && !reader_)) {
     return false;
@@ -268,62 +307,64 @@ bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
     return DdsrFactory::write_data(writer_->entity, req_data, 0);
   }
 
-  uint64_t id = DdsrFactory::get_guid(&writer_guid_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
+  const uint64_t id = DdsrFactory::get_guid(writer_guid_hash_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
+  AckManager::RequestPtr ack_request;
 
-  auto cleanup_callback = [this, &id]() {
-    std::lock_guard param_lock(param_mtx_);
-    callbacks_.erase(id);
-  };
-
-  if (timeout.count() != 0) {
-    ack_manager_.reset_interrupted();
-
-    auto ack_request = ack_manager_.create_request();
-
+  auto send = [&]() {
     {
       std::lock_guard param_lock(param_mtx_);
-      callbacks_[id] = [ack_request, callback = std::move(callback)](const Bytes& resp_data) {
-        AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-      };
+      callbacks_[id] = PendingCall{std::move(callback), std::move(ack_request)};
+      update_fast_pending_id();
     }
 
-    ElapsedTimer timer;
-    timer.start();
+    return DdsrFactory::write_data(writer_->entity, req_data, id);
+  };
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      cleanup_callback();
-      return false;
-    }
-
-    auto elapsed = timer.get();
-
-    if VUNLIKELY (timeout.count() > 0 && elapsed >= timeout.count()) {
-      cleanup_callback();
-      return false;
-    }
-
-    const int remaining_ms =
-        timeout.count() < 0 ? -1
-                            : static_cast<int>(std::min<int64_t>(
-                                  timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
-
-    bool result = ack_manager_.process(std::move(ack_request), remaining_ms, [this, &req_data, &id]() {
-      return DdsrFactory::write_data(writer_->entity, req_data, id);
-    });
-
-    if VUNLIKELY (!result) {
-      cleanup_callback();
-    }
-
-    return result;
-  }
-
-  {
+  auto cleanup_callback = [&]() {
     std::lock_guard param_lock(param_mtx_);
-    callbacks_[id] = std::move(callback);
-  }
+    callbacks_.erase(id);
+    update_fast_pending_id();
+  };
 
-  bool result = DdsrFactory::write_data(writer_->entity, req_data, id);
+  bool result = false;
+
+  try {
+    if (timeout.count() == 0) {
+      result = send();
+    } else {
+      ack_manager_.reset_interrupted();
+      auto request = ack_manager_.create_request();
+      int remaining_ms = -1;
+
+      if (timeout.count() < 0) {
+        if VUNLIKELY (!wait_for_connected(timeout)) {
+          return false;
+        }
+      } else {
+        ElapsedTimer timer;
+        timer.start();
+
+        if VUNLIKELY (!wait_for_connected(timeout)) {
+          return false;
+        }
+
+        const auto elapsed = timer.get();
+
+        if VUNLIKELY (elapsed >= timeout.count()) {
+          return false;
+        }
+
+        remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
+      }
+
+      ack_request = request;
+
+      result = ack_manager_.process(std::move(request), remaining_ms, send);
+    }
+  } catch (...) {
+    cleanup_callback();
+    throw;
+  }
 
   if VUNLIKELY (!result) {
     cleanup_callback();
