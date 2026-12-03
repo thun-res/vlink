@@ -4,7 +4,7 @@ VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 AP
 
 ## 🧩 URL 通用形状
 
-```
+```text
 <transport>://<host>[/path][?key=value&...][#fragment]
 ```
 

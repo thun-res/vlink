@@ -35,7 +35,7 @@ auto ret = getter.get();  // std::optional
 
 FDBus 用查询参数 `event=` 区分同一服务下的不同话题：
 
-```
+```text
 fdbus://服务名?event=话题名
 ```
 

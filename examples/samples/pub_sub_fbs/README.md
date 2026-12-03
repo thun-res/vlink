@@ -42,7 +42,7 @@ pub.publish(u);                                  // 框架自动序列化
 
 ## 📦 文件
 
-```
+```text
 pub_sub_fbs/
   pub_sub_fbs.cc         # main，角色由 argv[1] 选择
   fbs/helloworld.fbs     # User / Profile / Order / Item / Vec2 schema

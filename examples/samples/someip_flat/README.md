@@ -42,7 +42,7 @@ vlink::Getter<fbs::MessageT> getter("someip://0x1/0x4/0x8004?groups=0x1|0x2");
 
 服务 / 实例 / 接口 ID 使用 16 位数值，支持十进制与 `0x` 十六进制（前导 `0` 按十进制解析）；多个事件组用 `|` 分隔：
 
-```
+```text
 # 推荐三段式写法（按节点类型自动推导 Method / Event / Field）：
 someip://服务ID/实例ID/接口ID[?groups=组ID][#tcp|#udp]
 

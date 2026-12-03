@@ -12,7 +12,7 @@ VLink 通过 URL 将“业务话题”与“传输后端”两层概念解耦：
 
 ## 🧩 URL 通用形状
 
-```
+```text
 <transport>://<host>[/path][?key=value&key=value][#fragment]
 ```
 
