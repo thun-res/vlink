@@ -68,18 +68,22 @@ static const std::string& make_channel_key(std::string& buffer, const std::strin
 struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   // UrlMsgInfo
   struct UrlMsgInfo final {
-    int index{0};
     size_t count{0};
     size_t size{0};
     int64_t first_timestamp{-1};
     int64_t last_timestamp{-1};
     double freq{0};
     double loss{0};
+    uint64_t cached_schema_gen{0U};
     std::string url;
     std::string url_type;
     std::string ser_type;
+    int index{0};
     SchemaType schema_type{SchemaType::kUnknown};
     ActionType action_type{ActionType::kUnknownAction};
+    SchemaType cached_input_schema_type{SchemaType::kUnknown};
+    bool schema_settled{false};
+    bool cached_input_ser_empty{false};
 
     bool operator<(const UrlMsgInfo& target) const noexcept { return index < target.index; }
   };
@@ -143,6 +147,12 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
   std::string write_url_type;
   std::string write_channel_key;
+
+  uint64_t schema_generation{0U};
+  UrlMsgInfo* last_url_info{nullptr};
+  UrlMsgInfo* last_total_url_info{nullptr};
+  std::vector<std::pair<bool, std::string>> worker_url_cache;
+  std::vector<std::pair<bool, std::string>> worker_ser_cache;
 
   // mcap
   std::vector<char> output_buffer;
@@ -458,6 +468,7 @@ void VCAPWriter::register_split_callback(SplitCallback&& callback, bool before) 
 void VCAPWriter::register_schema_callback(SchemaCallback&& callback) {
   std::lock_guard lock(impl_->write_mtx);
   impl_->schema_callback = std::move(callback);
+  ++impl_->schema_generation;
 }
 
 bool VCAPWriter::push_schema(const SchemaData& schema_data) {
@@ -521,11 +532,39 @@ int64_t VCAPWriter::record_impl(FrameT&& frame, int64_t timestamp) {
     bool posted =
         post_persistent_task([this, url_index, ser_index, schema_type, action_type, queued = std::move(queued),
                               microseconds_timestamp]() {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          std::string url;
-          std::string ser_type;
+          const auto u_idx = static_cast<size_t>(url_index);
+          const auto s_idx = static_cast<size_t>(ser_index);
+          const bool url_cached = u_idx < impl_->worker_url_cache.size() && impl_->worker_url_cache[u_idx].first;
+          const bool ser_cached = s_idx < impl_->worker_ser_cache.size() && impl_->worker_ser_cache[s_idx].first;
+
+          if VUNLIKELY (!url_cached || !ser_cached) {
+            std::string resolved_url;
+            std::string resolved_ser;
+            get_url_meta(url_index, ser_index, resolved_url, resolved_ser);
+
+            if (!url_cached) {
+              if (u_idx >= impl_->worker_url_cache.size()) {
+                impl_->worker_url_cache.resize(u_idx + 1U);
+              }
+
+              impl_->worker_url_cache[u_idx].first = true;
+              impl_->worker_url_cache[u_idx].second = std::move(resolved_url);
+            }
+
+            if (!ser_cached) {
+              if (s_idx >= impl_->worker_ser_cache.size()) {
+                impl_->worker_ser_cache.resize(s_idx + 1U);
+              }
+
+              impl_->worker_ser_cache[s_idx].first = true;
+              impl_->worker_ser_cache[s_idx].second = std::move(resolved_ser);
+            }
+          }
+
+          const std::string& url = impl_->worker_url_cache[u_idx].second;
+          const std::string& ser_type = impl_->worker_ser_cache[s_idx].second;
 
           std::lock_guard lock(impl_->write_mtx);
-          get_url_meta(url_index, ser_index, url, ser_type);
 
           if VUNLIKELY (!write(url, ser_type, schema_type, action_type, queued.data, microseconds_timestamp)) {
             set_fail();
@@ -755,6 +794,9 @@ void VCAPWriter::close_segment() {
     }
   }
 
+  impl_->last_url_info = nullptr;
+  impl_->last_total_url_info = nullptr;
+
   if (impl_->is_split_mode.load(std::memory_order_relaxed) && impl_->config.max_split_count > 0) {
     impl_->split_info_list.emplace_back(Impl::SplitInfo{impl_->current_row, std::move(impl_->url_map)});
   } else {
@@ -803,6 +845,7 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
 
   if (schema_iter == impl_->total_schema_map.end()) {
     impl_->total_schema_map.emplace(schema_key, schema_data);
+    ++impl_->schema_generation;
   } else {
     auto& current = schema_iter->second;
 
@@ -815,16 +858,21 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
       return false;
     }
 
+    bool schema_changed = false;
+
     if (current.encoding.empty() && !schema_data.encoding.empty()) {
       current.encoding = schema_data.encoding;
+      schema_changed = true;
     }
 
     if (current.data.empty() && !schema_data.data.empty()) {
       current.data = schema_data.data;
+      schema_changed = true;
     }
 
     if (!SchemaData::is_real_type(current.schema_type) && SchemaData::is_real_type(resolved_schema_type)) {
       current.schema_type = resolved_schema_type;
+      schema_changed = true;
     }
 
     schema_data = current;
@@ -832,6 +880,11 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
     if (schema_iter->first != schema_key && current.schema_type == resolved_schema_type) {
       impl_->total_schema_map.erase(schema_iter);
       schema_iter = impl_->total_schema_map.emplace(schema_key, schema_data).first;
+      schema_changed = true;
+    }
+
+    if (schema_changed) {
+      ++impl_->schema_generation;
     }
   }
 
@@ -911,11 +964,21 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
     resolved_schema_key.append(SchemaData::convert_type(schema_data.schema_type));
 
     if VLIKELY (schema_iter != impl_->total_schema_map.end() && schema_iter->first == resolved_schema_key) {
+      bool schema_changed = false;
+
       if (schema_iter->second.encoding.empty() && !schema_data.encoding.empty()) {
         schema_iter->second.encoding = schema_data.encoding;
+        schema_changed = true;
       }
 
-      schema_iter->second.schema_type = schema_data.schema_type;
+      if (schema_iter->second.schema_type != schema_data.schema_type) {
+        schema_iter->second.schema_type = schema_data.schema_type;
+        schema_changed = true;
+      }
+
+      if (schema_changed) {
+        ++impl_->schema_generation;
+      }
     } else {
       SchemaData stored_schema = schema_data;
 
@@ -926,6 +989,7 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
 
       const auto stored_iter =
           impl_->total_schema_map.insert_or_assign(resolved_schema_key, std::move(stored_schema)).first;
+      ++impl_->schema_generation;
       schema_data.data.shallow_copy(stored_iter->second.data);
     }
   }
@@ -1105,193 +1169,242 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
     }
   }
 
-  // insert url
-  const std::string& channel_key = make_channel_key(impl_->write_channel_key, url, convert_action(action_type));
-  auto total_url_iter_ret = impl_->total_url_map.try_emplace(channel_key);
-  auto url_iter_ret = impl_->url_map.try_emplace(channel_key);
+  Impl::UrlMsgInfo* url_msg_info_ptr = nullptr;
+  Impl::UrlMsgInfo* total_url_msg_info_ptr = nullptr;
 
-  auto discard_new_url_entries = [this, &url_iter_ret, &total_url_iter_ret]() {
-    if (url_iter_ret.second) {
-      impl_->url_map.erase(url_iter_ret.first);
-    }
-
-    if (total_url_iter_ret.second) {
-      impl_->total_url_map.erase(total_url_iter_ret.first);
-    }
-  };
-
-  Impl::UrlMsgInfo& total_url_msg_info = total_url_iter_ret.first->second;
-
-  Impl::UrlMsgInfo& url_msg_info = url_iter_ret.first->second;
-  auto resolved_schema_type = SchemaData::resolve_type(schema_type, ser_type);
-  const std::string& next_ser_type = total_url_msg_info.ser_type.empty() ? ser_type : total_url_msg_info.ser_type;
-  SchemaType next_schema_type = total_url_msg_info.schema_type;
-
-  if (total_url_iter_ret.second) {
-    next_schema_type = resolved_schema_type;
-  } else if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
-    CLOG_E("VCAPWriter: URL [%s] ser changed from [%s] to [%s].", url.c_str(), next_ser_type.c_str(), ser_type.c_str());
-    discard_new_url_entries();
-    return false;
-  }
-
-  SchemaData schema_data;
-  std::string split_ser_type;
-  const auto schema_ser_source = ser_type.empty() ? std::string_view{next_ser_type} : std::string_view{ser_type};
-  SchemaType schema_storage_type = SchemaData::resolve_type(schema_type, schema_ser_source);
-  bool has_split_method_schema = false;
-
-  if ((action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
-       action_type == ActionType::kServerRequest || action_type == ActionType::kServerResponse) &&
-      !schema_ser_source.empty()) {
-    const auto split_pos = schema_ser_source.find('|');
-
-    if (split_pos != std::string_view::npos) {
-      auto payload_ser_type = schema_ser_source.substr(0, split_pos);
-
-      if (action_type == ActionType::kClientResponse || action_type == ActionType::kServerResponse) {
-        payload_ser_type = schema_ser_source.substr(split_pos + 1);
-      }
-
-      if (!payload_ser_type.empty()) {
-        split_ser_type.assign(payload_ser_type.begin(), payload_ser_type.end());
-        schema_storage_type = SchemaData::resolve_type(schema_type, payload_ser_type);
-        has_split_method_schema = true;
-      }
-    }
-  }
-
-  const std::string& schema_ser_type = has_split_method_schema ? split_ser_type : next_ser_type;
-
-  if (!next_ser_type.empty()) {
-    if VUNLIKELY (!load_schema(schema_ser_type, schema_storage_type, schema_data)) {
-      discard_new_url_entries();
-      return false;
-    }
-
-    schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
-
-    if (has_split_method_schema) {
-      if (schema_storage_type != SchemaType::kUnknown) {
-        if (next_schema_type == SchemaType::kUnknown) {
-          next_schema_type = schema_storage_type;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        } else if (next_schema_type != schema_storage_type) {
-          next_schema_type = SchemaType::kUnknown;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-      }
-    } else {
-      if (resolved_schema_type == SchemaType::kUnknown) {
-        const auto inferred_schema_type =
-            SchemaData::resolve_type(schema_data.schema_type, schema_data.name, schema_data.encoding);
-
-        if (inferred_schema_type != SchemaType::kUnknown) {
-          resolved_schema_type = inferred_schema_type;
-        }
-      }
-
-      if (resolved_schema_type != SchemaType::kUnknown) {
-        if (next_schema_type == SchemaType::kUnknown) {
-          next_schema_type = resolved_schema_type;
-        } else if VUNLIKELY (next_schema_type != resolved_schema_type) {
-          CLOG_E("VCAPWriter: URL [%s] schema changed from [%d] to [%d].",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                 url.c_str(),                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                 static_cast<int>(next_schema_type), static_cast<int>(resolved_schema_type));
-          discard_new_url_entries();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          return false;               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-      }
-    }
+  if VLIKELY (impl_->last_url_info != nullptr && impl_->last_total_url_info != nullptr &&
+              impl_->last_url_info->action_type == action_type && impl_->last_url_info->url == url &&
+              impl_->last_url_info->schema_settled &&
+              impl_->last_url_info->cached_schema_gen == impl_->schema_generation &&
+              impl_->last_url_info->cached_input_schema_type == schema_type &&
+              (impl_->last_url_info->cached_input_ser_empty
+                   ? ser_type.empty()
+                   : (!ser_type.empty() && impl_->last_url_info->ser_type == ser_type))) {
+    url_msg_info_ptr = impl_->last_url_info;
+    total_url_msg_info_ptr = impl_->last_total_url_info;
   } else {
-    schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
-  }
+    const std::string& channel_key = make_channel_key(impl_->write_channel_key, url, convert_action(action_type));
+    auto total_url_iter_ret = impl_->total_url_map.try_emplace(channel_key);
+    auto url_iter_ret = impl_->url_map.try_emplace(channel_key);
 
-  if (total_url_iter_ret.second) {
-    total_url_msg_info.index = impl_->total_url_map.size() - 1;
-    total_url_msg_info.url = url;
-    impl_->total_url_list.emplace_back(channel_key);
-  }
-
-  mcap::SchemaId schema_id = 0;
-
-  if (!schema_ser_type.empty() &&
-      (schema_storage_type == SchemaType::kProtobuf || schema_storage_type == SchemaType::kFlatbuffers)) {
-    std::string storage_schema_key = schema_ser_type;
-    storage_schema_key.push_back('\x1F');
-    storage_schema_key.append(SchemaData::convert_type(schema_storage_type));
-
-    auto iter = impl_->ser_map.find(storage_schema_key);
-
-    if (iter != impl_->ser_map.end()) {
-      schema_id = iter->second;
-    } else if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
-      mcap::Schema schema;
-      schema.id = static_cast<mcap::SchemaId>(impl_->ser_map.size() + 1);
-      schema.name = schema_data.name;
-      schema.encoding = schema_data.encoding;
-      schema.data.assign(reinterpret_cast<const std::byte*>(schema_data.data.data()),
-                         reinterpret_cast<const std::byte*>(schema_data.data.data()) + schema_data.data.size());
-
-      impl_->writer->addSchema(schema);
-
-      impl_->ser_map.emplace(std::move(storage_schema_key), schema.id);
-      schema_id = schema.id;
-    }
-  }
-
-  if (url_iter_ret.second) {
-    url_msg_info.index = impl_->url_map.size() - 1;
-
-    if (action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
-        action_type == ActionType::kServerRequest || action_type == ActionType::kServerResponse) {
-      impl_->write_url_type = "Method";
-    } else if (action_type == ActionType::kPublish || action_type == ActionType::kSubscribe) {
-      impl_->write_url_type = "Event";
-    } else if (action_type == ActionType::kSet || action_type == ActionType::kGet) {
-      impl_->write_url_type = "Field";
-    } else {
-      impl_->write_url_type = "Unknown";
-    }
-
-    mcap::Channel channel;
-    channel.id = url_msg_info.index + 1;
-    channel.schemaId = impl_->write_url_type == "Method" ? 0 : schema_id;
-    channel.topic = url;
-    channel.metadata["action"] = std::string(convert_action(action_type));
-
-    if (impl_->write_url_type != "Method") {
-      if (!schema_data.encoding.empty()) {
-        channel.messageEncoding = schema_data.encoding;
-      } else if (next_schema_type != SchemaType::kUnknown) {
-        channel.messageEncoding = SchemaData::convert_type(next_schema_type);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    auto discard_new_url_entries = [this, &url_iter_ret, &total_url_iter_ret]() {
+      if (url_iter_ret.second) {
+        impl_->url_map.erase(url_iter_ret.first);
       }
+
+      if (total_url_iter_ret.second) {
+        impl_->total_url_map.erase(total_url_iter_ret.first);
+      }
+
+      impl_->last_url_info = nullptr;
+      impl_->last_total_url_info = nullptr;
+    };
+
+    Impl::UrlMsgInfo& total_url_msg_info = total_url_iter_ret.first->second;
+    Impl::UrlMsgInfo& url_msg_info = url_iter_ret.first->second;
+
+    if VLIKELY (!url_iter_ret.second && !total_url_iter_ret.second && url_msg_info.schema_settled &&
+                url_msg_info.cached_schema_gen == impl_->schema_generation &&
+                url_msg_info.cached_input_schema_type == schema_type &&
+                (url_msg_info.cached_input_ser_empty ? ser_type.empty()
+                                                     : (!ser_type.empty() && url_msg_info.ser_type == ser_type))) {
+      url_msg_info_ptr = &url_msg_info;
+      total_url_msg_info_ptr = &total_url_msg_info;
+    } else {
+      auto resolved_schema_type = SchemaData::resolve_type(schema_type, ser_type);
+      const std::string& next_ser_type = total_url_msg_info.ser_type.empty() ? ser_type : total_url_msg_info.ser_type;
+      SchemaType next_schema_type = total_url_msg_info.schema_type;
+
+      if (total_url_iter_ret.second) {
+        next_schema_type = resolved_schema_type;
+      } else if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
+        CLOG_E("VCAPWriter: URL [%s] ser changed from [%s] to [%s].", url.c_str(), next_ser_type.c_str(),
+               ser_type.c_str());
+        discard_new_url_entries();
+        return false;
+      }
+
+      SchemaData schema_data;
+      std::string split_ser_type;
+      const auto schema_ser_source = ser_type.empty() ? std::string_view{next_ser_type} : std::string_view{ser_type};
+      SchemaType schema_storage_type = SchemaData::resolve_type(schema_type, schema_ser_source);
+      bool has_split_method_schema = false;
+
+      if ((action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
+           action_type == ActionType::kServerRequest || action_type == ActionType::kServerResponse) &&
+          !schema_ser_source.empty()) {
+        const auto split_pos = schema_ser_source.find('|');
+
+        if (split_pos != std::string_view::npos) {
+          auto payload_ser_type = schema_ser_source.substr(0, split_pos);
+
+          if (action_type == ActionType::kClientResponse || action_type == ActionType::kServerResponse) {
+            payload_ser_type = schema_ser_source.substr(split_pos + 1);
+          }
+
+          if (!payload_ser_type.empty()) {
+            split_ser_type.assign(payload_ser_type.begin(), payload_ser_type.end());
+            schema_storage_type = SchemaData::resolve_type(schema_type, payload_ser_type);
+            has_split_method_schema = true;
+          }
+        }
+      }
+
+      const std::string& schema_ser_type = has_split_method_schema ? split_ser_type : next_ser_type;
+
+      if (!next_ser_type.empty()) {
+        if VUNLIKELY (!load_schema(schema_ser_type, schema_storage_type, schema_data)) {
+          discard_new_url_entries();
+          return false;
+        }
+
+        schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
+
+        if (has_split_method_schema) {
+          if (schema_storage_type != SchemaType::kUnknown) {
+            if (next_schema_type == SchemaType::kUnknown) {
+              next_schema_type = schema_storage_type;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            } else if (next_schema_type != schema_storage_type) {
+              next_schema_type = SchemaType::kUnknown;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            }
+          }
+        } else {
+          if (resolved_schema_type == SchemaType::kUnknown) {
+            const auto inferred_schema_type =
+                SchemaData::resolve_type(schema_data.schema_type, schema_data.name, schema_data.encoding);
+
+            if (inferred_schema_type != SchemaType::kUnknown) {
+              resolved_schema_type = inferred_schema_type;
+            }
+          }
+
+          if (resolved_schema_type != SchemaType::kUnknown) {
+            if (next_schema_type == SchemaType::kUnknown) {
+              next_schema_type = resolved_schema_type;
+            } else if VUNLIKELY (next_schema_type != resolved_schema_type) {
+              CLOG_E("VCAPWriter: URL [%s] schema changed from [%d] to [%d].",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+                     url.c_str(),                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+                     static_cast<int>(next_schema_type), static_cast<int>(resolved_schema_type));
+              discard_new_url_entries();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+              return false;               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            }
+          }
+        }
+      } else {
+        schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
+      }
+
+      if (total_url_iter_ret.second) {
+        total_url_msg_info.index = impl_->total_url_map.size() - 1;
+        total_url_msg_info.url = url;
+        impl_->total_url_list.emplace_back(channel_key);
+      }
+
+      mcap::SchemaId schema_id = 0;
+
+      if (!schema_ser_type.empty() &&
+          (schema_storage_type == SchemaType::kProtobuf || schema_storage_type == SchemaType::kFlatbuffers)) {
+        std::string storage_schema_key = schema_ser_type;
+        storage_schema_key.push_back('\x1F');
+        storage_schema_key.append(SchemaData::convert_type(schema_storage_type));
+
+        auto iter = impl_->ser_map.find(storage_schema_key);
+
+        if (iter != impl_->ser_map.end()) {
+          schema_id = iter->second;
+        } else if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
+          mcap::Schema schema;
+          schema.id = static_cast<mcap::SchemaId>(impl_->ser_map.size() + 1);
+          schema.name = schema_data.name;
+          schema.encoding = schema_data.encoding;
+          schema.data.assign(reinterpret_cast<const std::byte*>(schema_data.data.data()),
+                             reinterpret_cast<const std::byte*>(schema_data.data.data()) + schema_data.data.size());
+
+          impl_->writer->addSchema(schema);
+
+          impl_->ser_map.emplace(std::move(storage_schema_key), schema.id);
+          schema_id = schema.id;
+        }
+      }
+
+      if (url_iter_ret.second) {
+        url_msg_info.index = impl_->url_map.size() - 1;
+
+        if (action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
+            action_type == ActionType::kServerRequest || action_type == ActionType::kServerResponse) {
+          impl_->write_url_type = "Method";
+        } else if (action_type == ActionType::kPublish || action_type == ActionType::kSubscribe) {
+          impl_->write_url_type = "Event";
+        } else if (action_type == ActionType::kSet || action_type == ActionType::kGet) {
+          impl_->write_url_type = "Field";
+        } else {
+          impl_->write_url_type = "Unknown";
+        }
+
+        mcap::Channel channel;
+        channel.id = url_msg_info.index + 1;
+        channel.schemaId = impl_->write_url_type == "Method" ? 0 : schema_id;
+        channel.topic = url;
+        channel.metadata["action"] = std::string(convert_action(action_type));
+
+        if (impl_->write_url_type != "Method") {
+          if (!schema_data.encoding.empty()) {
+            channel.messageEncoding = schema_data.encoding;
+          } else if (next_schema_type != SchemaType::kUnknown) {
+            channel.messageEncoding = SchemaData::convert_type(next_schema_type);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          }
+        }
+
+        url_msg_info.index = channel.id - 1;
+
+        impl_->writer->addChannel(channel);
+
+        url_msg_info.url = url;
+        url_msg_info.url_type = impl_->write_url_type;
+        total_url_msg_info.url_type = impl_->write_url_type;
+
+        if VLIKELY (!next_ser_type.empty()) {
+          url_msg_info.ser_type = next_ser_type;
+          total_url_msg_info.ser_type = next_ser_type;
+        }
+
+        url_msg_info.schema_type = next_schema_type;
+        total_url_msg_info.schema_type = next_schema_type;
+        url_msg_info.action_type = action_type;
+        total_url_msg_info.action_type = action_type;
+      } else {
+        if VUNLIKELY (total_url_msg_info.ser_type.empty() && !next_ser_type.empty()) {
+          total_url_msg_info.ser_type = next_ser_type;
+          url_msg_info.ser_type = next_ser_type;
+        }
+
+        total_url_msg_info.schema_type = next_schema_type;
+        url_msg_info.schema_type = next_schema_type;
+      }
+
+      const bool no_dynamic_resolver = impl_->schema_plugin_interface == nullptr && !impl_->schema_callback;
+      const bool needs_storage_schema = !schema_ser_type.empty() && (schema_storage_type == SchemaType::kProtobuf ||
+                                                                     schema_storage_type == SchemaType::kFlatbuffers);
+      const bool schema_materialized = SchemaData::is_valid_type(schema_type) &&
+                                       next_schema_type != SchemaType::kUnknown && !schema_data.name.empty() &&
+                                       (!needs_storage_schema || schema_id != 0U);
+      const bool resolved_without_dynamic =
+          no_dynamic_resolver && (!has_split_method_schema || next_schema_type != SchemaType::kUnknown);
+      url_msg_info.schema_settled = next_ser_type.empty() || resolved_without_dynamic || schema_materialized;
+
+      if VLIKELY (url_msg_info.schema_settled) {
+        url_msg_info.cached_schema_gen = impl_->schema_generation;
+        url_msg_info.cached_input_ser_empty = ser_type.empty();
+        url_msg_info.cached_input_schema_type = schema_type;
+      }
+
+      url_msg_info_ptr = &url_msg_info;
+      total_url_msg_info_ptr = &total_url_msg_info;
     }
-
-    url_msg_info.index = channel.id - 1;
-
-    impl_->writer->addChannel(channel);
-
-    url_msg_info.url = url;
-    url_msg_info.url_type = impl_->write_url_type;
-    total_url_msg_info.url_type = impl_->write_url_type;
-
-    if VLIKELY (!next_ser_type.empty()) {
-      url_msg_info.ser_type = next_ser_type;
-      total_url_msg_info.ser_type = next_ser_type;
-    }
-
-    url_msg_info.schema_type = next_schema_type;
-    total_url_msg_info.schema_type = next_schema_type;
-    url_msg_info.action_type = action_type;
-    total_url_msg_info.action_type = action_type;
-  } else {
-    if VUNLIKELY (total_url_msg_info.ser_type.empty() && !next_ser_type.empty()) {
-      total_url_msg_info.ser_type = next_ser_type;
-      url_msg_info.ser_type = next_ser_type;
-    }
-
-    total_url_msg_info.schema_type = next_schema_type;
-    url_msg_info.schema_type = next_schema_type;
   }
+
+  Impl::UrlMsgInfo& url_msg_info = *url_msg_info_ptr;
+  Impl::UrlMsgInfo& total_url_msg_info = *total_url_msg_info_ptr;
 
   // update count
   ++url_msg_info.count;
@@ -1352,6 +1465,9 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
            status.message.c_str());                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
+
+  impl_->last_url_info = url_msg_info_ptr;
+  impl_->last_total_url_info = total_url_msg_info_ptr;
 
   ++impl_->current_row;
   impl_->current_size += data.size();
