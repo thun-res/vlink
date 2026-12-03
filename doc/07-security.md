@@ -15,7 +15,7 @@ VLink 在序列化层与传输层之间提供一层应用级认证加密（authe
 每个端点（六原语之一）至多持有一个安全上下文，其行为由三个不变量界定：
 
 - **透明接入**：将普通节点类型替换为对应的 `Security*` 变体时，调用签名与业务消息类型不变；发送返回值和回调投递额外受加解密、验签与防重放结果约束。
-- **初始化前配置**：可在构造时传入 `Security::Config`，也可对延迟初始化节点在 `init()` 前调用 `enable_security()`；节点初始化后不可再替换配置，更换运行中端点的密钥或回调需重建节点。
+- **初始化前配置**：安全配置在构造 `Security*` 节点时通过 `Security::Config` 传入并在 `init()` 前安装；节点初始化后不可再替换配置，更换运行中端点的密钥或回调需重建节点。
 - **零侵入**：未使用 `Security*` 变体的端点不引入任何加密代码路径。
 
 框架支持三种工作模式，按 `Config` 中实际填写的字段自动选择，优先级为**自定义回调 > 非对称 > 对称**：
@@ -166,7 +166,7 @@ target_link_libraries(my_app PRIVATE vlink::vlink)
 
 关闭该选项后，内置对称 / 非对称路径不可用，仅自定义回调模式仍可工作。`Security::init_openssl_crypto()` 负责一次性初始化 OpenSSL 加密基础状态，由 `NodeImpl::global_init()` 与 `Security` 构造自动调用；关闭 `ENABLE_SECURITY` 时为空操作。
 
-以下传输组合不支持消息级加密：构造时 `enable_security()` 打印警告（`Security::Config will ignore intra/dds(cdr) transport.`）并返回 `false`，**不安装任何安全对象**。由于安全节点变体默认以 `InitType::kWithInit` 构造，紧随其后的 `init()` 检测到无可用 `Security`，会以 `VLOG_F` 致命级日志抛出 `Exception::RuntimeError`（即构造期 fatal）。须由调用方自行避免在不可信链路上对这些传输使用 `Security*` 变体；若需在 `init()` 前自查配置，可用 `InitType::kWithoutInit` 延迟初始化并在内部 `Security` 上检查 `can_encrypt()` / `can_decrypt()`。机制原因与替代方案见 [传输后端与 URL](04-transport.md)：
+以下传输组合不支持消息级加密：构造时内部 `enable_security()` 打印警告（`Security::Config will ignore intra/dds(cdr) transport.`）并返回 `false`，**不安装任何安全对象**。由于安全节点变体默认以 `InitType::kWithInit` 构造，紧随其后的 `init()` 检测到无可用 `Security`，会以 `VLOG_F` 致命级日志抛出 `Exception::RuntimeError`（即构造期 fatal）。须由调用方自行避免在不可信链路上对这些传输使用 `Security*` 变体；若需在构造安全节点前自查密钥配置，可先独立构造 `vlink::Security sec(cfg)` 并检查 `sec.is_configured()` / `sec.can_encrypt()` / `sec.can_decrypt()`。机制原因与替代方案见 [传输后端与 URL](04-transport.md)：
 
 - `intra://`：当前实现显式排除整个 intra 路径；其中 `shared_ptr<IntraDataType>` 专用对象路径还会对安全模板触发编译期 `static_assert`。普通 intra 消息虽经 Bytes 编解码，也不因此启用安全层。
 - `dds://` 配合 CDR 类型：消息级安全封装会破坏原生 CDR 负载格式，应改用 DDS Security 插件或传输层 TLS。

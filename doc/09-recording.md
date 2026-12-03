@@ -543,7 +543,7 @@ int main() {
     config.split_name_by_time = true;
     config.tag_name           = "field_test_2026";
 
-    auto writer = vlink::BagWriter::create("/data/field_test.vdb", config);
+    auto writer = vlink::BagWriter::create("/data/field_test.vdbx", config);
     writer->async_run();
 
     std::atomic_bool running{true};

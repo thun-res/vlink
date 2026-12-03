@@ -14,7 +14,7 @@ VLink 的 `base` 基础库是一套轻量、高性能、无第三方强制依赖
 | --- | --- | --- | --- |
 | 日志输出与自研文件后端 | `Logger` / `LoggerBackend` | `base/logger.h` / `base/logger_backend.h` | [8.2](#-82-logger-日志系统) |
 | 承载/传递原始字节 | `Bytes` | `base/bytes.h` | [8.3](#-83-bytes-字节载体) |
-| 对象与 PMR 容器复用内存池 | `MemoryPool` / `MemoryResource` | `base/memory_pool.h` | [8.4](#-84-内存池与-pmr-接入) |
+| 对象与 PMR 容器复用内存池 | `MemoryPool` / `MemoryResource` | `base/memory_pool.h` / `base/memory_resource.h` | [8.4](#-84-内存池与-pmr-接入) |
 | 类型擦除的可调用包装 | `Function` / `MoveFunction` | `base/functional.h` | [8.5](#-85-function-与-movefunction) |
 | 单线程串行调度回调（免锁） | `MessageLoop` | `base/message_loop.h` | [8.6](#-86-messageloop-消息循环) |
 | 周期/单次/高精度计时 | `Timer` 等四种 | `base/timer.h` | [8.7](#-87-定时器) |
@@ -222,7 +222,7 @@ uint32_t crc32  = vlink::Bytes::get_crc_32(buf);
 `vlink::MemoryPool` 是 Bytes 的默认堆分配器，按尺寸分级复用空闲块以减少 `new`/`delete` 开销。常规用法是在应用启动时初始化一次，其余分配由 Bytes 自动经过该池。
 
 ```cpp
-#include <vlink/base/memory_pool.h>
+#include <vlink/base/bytes.h>
 
 vlink::Bytes::init_memory_pool();       // 启动时调用一次
 vlink::Bytes::release_memory_pool();    // 运行期可选回收完全空闲的块
@@ -877,7 +877,7 @@ cv.notify_one();
 
 ### 8.11.6 选型决策
 
-```
+```text
 需要任务调度？
   +-- 串行执行 ---------> MessageLoop
   +-- 并行 + 定时器 ----> MultiLoop

@@ -10,7 +10,7 @@ URL 是业务代码与传输实现之间的契约面：其 `scheme` 决定**用�
 
 VLink 不自研传输协议，而在成熟后端之上提供一致的编程模型。一次通信由「通信模型 + URL + 核心方法」三要素确定，其中 URL 是业务代码与传输实现之间的唯一契约面：
 
-```
+```text
 <transport>://[<host>[:<port>]]/<path>[?<query>][#<fragment>]
 |----------|  |--------------|  |-----|  |-------|  |--------|
    传输后端     主机与端口(可选)   路径     配置参数    传输提示
@@ -147,7 +147,7 @@ if (pub.has_subscribers()) {  // 非阻塞查询
 
 异步发布自有 `Bytes` 时，`pub.publish(std::move(bytes))` 可将缓冲区移交给队列。多个 loop 共享同一份载荷。传入左值或借用的字节视图时，队列在同步回调结束后保存快照，`publish()` 返回后即可复用源缓冲区。
 
-```
+```text
 intra://<address>[?event=<name>&pipeline=<N>][#queue|#direct]
 ```
 
@@ -195,7 +195,7 @@ void run_intra_zerocopy(const vlink::zerocopy::CameraFrame& frame) {
 
 同机跨进程的零拷贝 IPC，适用于相机帧、点云等高频大负载传输。受底层限制，地址与事件字符串不超过 80 字符。
 
-```
+```text
 shm://<address>[?event=<name>&domain=<N>&depth=<N>&history=<N>&wait=<ms>]
 ```
 
@@ -249,7 +249,7 @@ RPC 与 Field 按 event 隔离原生服务；每个 Getter 使用独立接收端
 
 Iceoryx2 为下一代实现，进程自治管理共享内存，无需独立守护进程。URL 片段 `#<size>` 设置初始 payload 分配容量，默认 4 KiB，配置上限 32 MiB；底层采用动态 slice 与 BEST_FIT 分配，实际消息可以超过初始容量。
 
-```
+```text
 shm2://<address>[?event=<name>&domain=<N>&depth=<N>&history=<N>&wait=<ms>][#<size>]
 ```
 
@@ -282,7 +282,7 @@ sub.listen([](const vlink::Bytes& data) {
 
 以 `dds://` 为例，其余替换前缀即可：
 
-```
+```text
 dds://<topic>[?domain=<N>&depth=<N>&qos=<name>]
 ```
 
@@ -309,7 +309,7 @@ sub.listen([](const std::string& msg) { VLOG_I("recv: ", msg); });
 
 面向云-边-端统一数据管理的协议，支持 P2P 与经 `zenohd` 路由两种部署，适用于跨多网络域（WiFi/5G/以太网）的物联网与云边协同。
 
-```
+```text
 zenoh://<address>[?event=<name>&domain=<N>&qos=<name>&depth=<N>&shm=<bool>][#<hint>]
 ```
 
@@ -358,7 +358,7 @@ OpenSOMEIP（默认集成 v0.2.2 + VLink 补丁）在关闭 E2E 时，默认 `UD
 
 URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可在 OpenSOMEIP 的 JSON 配置（`VLINK_SOMEIP_CFG` / `load_global_config_file()`）`"mappings"` 结构化数组或两后端共用的 `VLINK_SOMEIP_REMAP` 文件中将 `someip://hal/imu`、`vsomeip://hal/imu` 等命名 URL 映射到对应 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
 
-```
+```text
 # 推荐三段式写法（由节点类型自动决定 method / event / field）：
 someip://<service>/<instance>/<id>[?groups=<g1|g2>][#tcp|#udp]   # 或 osomeip:// / vsomeip://
 
@@ -494,7 +494,7 @@ export VLINK_URL_REMAP="/etc/vlink/remap.json"
 
 vlink::UrlRemap remap;
 remap.load("/etc/vlink/remap.json");
-const std::string& actual = remap.convert("dds://sensor/imu");  // -> "shm://sensor/imu"
+std::string actual = remap.convert("dds://sensor/imu");  // -> "shm://sensor/imu"
 ```
 
 边界条件：`VLINK_URL_REMAP` 的值是文件路径而非映射规则本身；VLink 首次创建 `Url` 时自动加载并对后续 URL 转换。详见 [集成](13-integration.md)。

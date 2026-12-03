@@ -48,7 +48,7 @@ TEST_CASE("module-feature") {
 
 测试按传输后端与功能域分文件组织，每个文件以 `TEST_SUITE("<后端>-<方面>")` 分组，方面取 `init` / `pubsub` / `method` / `field` / `qos` / `security` / `error` / `status` 等，可由 `--test-suite=` 过滤（`test/CMakeLists.txt` 编译期为测试目标定义 `DOCTEST_CONFIG_USE_STD_HEADERS`，并扫描每个源文件的 `TEST_SUITE(...)` 名，按 suite 名拆成多个 `ctest` 用例）。每个传输后端单独一个文件，无依赖时由 `src/transports/<name>/` 是否构建决定是否纳入。
 
-```
+```text
 test/
 ├── main.cc            # doctest 入口（DOCTEST_CONFIG_IMPLEMENT）
 ├── common_test.h      # 公共头：vlink include、std 头与 wait_until 辅助
@@ -191,7 +191,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DENABLE_TEST=ON -DENABLE_C_API=ON -DENABLE_PYTHON_API=ON
 cmake --build build \
   --target vlink-test vlink-proxy vlink-c-test _vlink_nanobind -j
-BUILD_DIR=build .github/scripts/run-posix-ci-tests.sh
+BUILD_DIR=build bash .github/scripts/run-posix-ci-tests.sh
 
 export VLINK_DDS_IP=127.0.0.1
 export PYTHONPATH="$PWD/build/output/lib"
@@ -240,6 +240,7 @@ macOS 将上例的 `LD_LIBRARY_PATH` 换为 `DYLD_LIBRARY_PATH`。Windows 使用
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Debug -DENABLE_TEST=ON -DENABLE_TEST_COVERAGE=ON
+cmake --build build -j
 ctest --test-dir build --output-on-failure
 cmake --build build --target coverage -j
 ```
@@ -250,7 +251,9 @@ cmake --build build --target coverage -j
 
 ## 🚦 15.8 提交流程概览
 
-以下转入贡献规范。配套设施已落地：统一格式与检查脚本（`tools/format.sh`、`tools/check.sh`）、`.github/PULL_REQUEST_TEMPLATE.md`、以及 `.github/workflows/` 下齐备的 CI 流水线（`ci-lint.yml`、`ci-test.yml`、`ci-coverage.yml`、`release*.yml` 等）。请以本章描述的规范为自检基准。
+以下转入贡献规范。若想先认领任务、对齐方案或沟通合作意向，可先通过 [Contributor Issue 模板](https://github.com/thun-res/vlink/issues/new?template=contributor.yml)、[GitHub Discussions](https://github.com/thun-res/vlink/discussions) 或邮件 `thun.lu@zohomail.cn` 联系维护者。
+
+仓库配套设施已落地：统一格式与检查脚本（`tools/format.sh`、`tools/check.sh`）、`.github/PULL_REQUEST_TEMPLATE.md`、以及 `.github/workflows/` 下齐备的 CI 流水线（`ci-lint.yml`、`ci-test.yml`、`ci-coverage.yml`、`release*.yml` 等）。请以本章描述的规范为自检基准。
 
 ![分支模型](images/pr-branch-model.png)
 
@@ -265,7 +268,7 @@ git checkout -b feat/add-websocket-transport-42 origin/master
 clang-format -i path/to/your_file.cc
 
 # 3. 以 Conventional Commits 格式提交（type(scope): subject）
-git commit -m "feat(transport-websocket): 增加 websocket 传输后端"
+git commit -m "feat(transport-websocket): add websocket transport backend"
 
 # 4. 推送到自己的分支并发起 PR（PR 标题取最重要那条 commit 的 subject）
 git push -u origin feat/add-websocket-transport-42
@@ -361,7 +364,7 @@ VLink 采用 master + 功能分支模型：`master` 为保护分支，禁止直�
 
 ### 📝 15.11.2 Commit 格式（Conventional Commits）
 
-```
+```text
 type(scope): subject
 
 body (optional)
@@ -377,7 +380,7 @@ footer (optional)
 
 合规示例：
 
-```
+```text
 feat(transport-mqtt): add mutual TLS authentication with SslOptions
 
 Public cloud IoT brokers require mTLS authentication. Apply the existing
@@ -386,7 +389,7 @@ SslOptions to the Paho MQTT C API publish and subscribe paths.
 Refs: #207
 ```
 
-```
+```text
 docs: synchronize CLI counts across project documentation
 
 Several documents omit vlink-bench. Synchronize both README variants,
@@ -401,9 +404,9 @@ overview, reference, and the cli-tools-overview drawio and PNG.
 
 ### 🏷️ 15.12.1 PR 标题
 
-PR 标题取本次最重要那条 commit 的 subject，使用简体中文并遵循相同规则（含 type/scope、≤ 72 字符）：
+PR 标题取本次最重要那条 commit 的 subject，遵循相同 Conventional 规则（含 type/scope、≤ 72 字符；中文贡献者优先使用简体中文，国际贡献者可使用英文）：
 
-```
+```text
 feat(transport-zenoh): 通过 URL 参数公开 keyexpr 缓存大小
 fix(viewer): 修复 ARM macOS 缺少 Qt6 OpenGLWidgets
 ```

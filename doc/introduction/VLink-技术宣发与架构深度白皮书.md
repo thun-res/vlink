@@ -26,7 +26,7 @@ ROS 2 在科研原型和开源算法库（Nav2、MoveIt2、TF2 及海量传感�
 
 ### 与 ROS 2 的全方位架构与能力对照
 
-在展开各模块源码设计之前，下表从量产落地最关键的七个维度，直接对照 **VLink** 与 **ROS 2（Humble 典型部署）**（通信与周边实测数据来自仓库 `.github/perf/vlink_vs_ros2_report.html` 已归档的 `v2.4.0 @ 9d880ba` 6/6 物理同库基准）：
+在展开各模块源码设计之前，下表从量产落地最关键的七个维度，直接对照 **VLink** 与 **ROS 2（Humble 典型部署）**（通信与周边实测数据采自 `v2.4.0 @ 9d880ba` 6/6 物理同库基准历史快照，最新归档报告见 `.github/perf/vlink_vs_ros2_report.html`）：
 
 | 核心维度 | ROS 2（Humble 典型部署） | VLink 核心优势 | 6/6 同库实测或工程验证结果 |
 | :--- | :--- | :--- | :--- |
@@ -130,7 +130,7 @@ pub.publish(imu_sample);
 
 > **图 5**：`NodeImpl::LoopGate` 投递与退场路径、变长消息 RAII Loan 原位编码，以及接收端 `ReceiveSlot` 与 `ClearGuard` 保护闭环（源文件：[02-comm-models-and-loopgate.drawio](assets/diagrams/02-comm-models-and-loopgate.drawio)）。
 
-- **`NodeImpl::LoopGate` 防回调自死锁**：后台收包线程在 `post_with_loop_gate()` 中只在极短锁内取得 `attachment` 并递增 `active_posts`，退出短锁后构造栈上 `ActivePostGuard`，再持 `alive_state` 共享锁调用 `loop->post_task()`（返回 `bool`，外层 `post_with_loop_gate()` 返回 `1 / 0 / -1` 三态）。守卫退栈时执行 `fetch_sub(1, seq_cst)` 并与 `detach()` 侧的原子 `detach_waiters` 构成 Dekker 配对，仅在归零且存在等待者时加锁唤醒，热路径全程零通知锁。业务线程调用 `detach()` 时先置空 `message_loop` 切断新投递，再检查 `is_in_same_thread()`：若正处于回调线程内则立即返回 `true` 绝不自死锁（当前回调栈帧由 `shared_ptr<Attachment>` 保活至退出）；外部线程则等待在途投递归零并调用 `wait_for_idle()` 排空队列。
+- **`NodeImpl::LoopGate` 防回调自死锁**：后台收包线程在 `post_with_loop_gate()` 中只在极短锁内取得 `attachment` 并以 `fetch_add(1U, relaxed)` 递增单原子位域 `state` 中的在途投递计数，退出短锁后构造栈上 `ActivePostGuard`，再持 `alive_state` 共享锁调用 `loop->post_task()`（返回 `bool`，外层 `post_with_loop_gate()` 返回 `1 / 0 / -1` 三态）。守卫退栈时执行 `fetch_sub(1U, release)`，仅在返回值等于 `kDetachingBit | 1U`（即最后一条在途投递退出且存在解绑等待者）时加锁唤醒 `cv`，热路径全程零通知锁。业务线程调用 `detach()` 时先置空 `message_loop` 切断新投递，再检查 `is_in_same_thread()`：若正处于回调线程内则立即返回 `true` 绝不自死锁（当前回调栈帧由 `shared_ptr<Attachment>` 保活至退出）；外部线程则以 `fetch_or(kDetachingBit, acq_rel)` 标记解绑，等待 `state == kDetachingBit` 归零后调用 `wait_for_idle()` 排空队列。
 - **变长消息 RAII Loan 与接收防悬垂**：ROS 2 的 `loan_message` 只能用于固定大小 POD，变长消息仍需先序列化至临时缓冲再拷贝。VLink 在 `Node::serialize_to_transport()` 中先调用 `get_serialized_size()` 估算长度，向 `impl_->loan(size)` 借出物理共享内存并立即交由自定义 deleter 的 `std::unique_ptr` 托管，让 Protobuf、FastCDR 或零拷贝容器原位编码；编码失败或抛异常时析构器自动 `return_loan()`，确保共享内存池零泄漏。接收端复用 `thread_local ReceiveSlot` 并配 `ReceiveGuard` 防回调重入和 TLS 析构顺序冲突，离开回调由 `ClearGuard` 即刻解绑借用指针；`Client` 同步返回与 `Getter` 缓存自动走 `deserialize_owned<T>()` 拷贝为独立所有权。
 - **16 组语义化 QoS 预设**：针对原生 DDS 上百种参数极易错配静默失联的问题，VLink 提炼出 16 组 `constexpr Qos`（位于 `QosProfile` 命名空间，如 `?qos=sensor` 异步旁路、`?qos=best` 刻意采用浅队列 `KeepLast(10)` 防止网络拥塞时重传拖垮消费端），且内置预设默认将 `Deadline` 与 `Lifespan` 保持为 `-1`，避免实车多板数百毫秒时钟漂移导致有效帧被静默丢光；现场需要调整时可通过 `VLINK_QOS_CONFIG` JSON 热覆写。
 
@@ -266,7 +266,7 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 
 ## 五、6/6 物理同库实测对比：硬数据与坦诚边界
 
-为了杜绝“拿新库打老库”的不公平对比，2026 年 11 月在 AMD Ryzen 7 5800X + Linux 6.12 + GCC 16.2 上执行的 **VLink vs ROS 2 Humble** 全量评测（原始报告归档于 `.github/perf/vlink_vs_ros2_report.html`，采自 `v2.4.0 @ 9d880ba`，3 轮中位数，总耗时 874.6 秒）在开跑前通过 `ldd` 强制审计：双方加载的 `libfastrtps.so.2.6.10`、`libfastcdr.so.1.0.24`、`libddsc.so.0.10.5`、`libiceoryx_posh.so` (2.0.5)、`libzstd.so.1.5.7`、`libsqlite3.so.3.53.4` 全部指向磁盘上**物理完全相同的 6 个动态库文件**。在此前提下，七维同库量化评分 **VLink 84.0 vs ROS 2 Humble 66.6**（含定性维度的综合评分 **84.6 vs 72.0**）。
+为了杜绝“拿新库打老库”的不公平对比，2026 年 11 月在 AMD Ryzen 7 5800X + Linux 6.12 + GCC 16.2 上执行的 **VLink vs ROS 2 Humble** 全量评测（本节图表与数据采自 `v2.4.0 @ 9d880ba` 历史快照，3 轮中位数，总耗时 874.6 秒；最新归档报告见 `.github/perf/vlink_vs_ros2_report.html`）在开跑前通过 `ldd` 强制审计：双方加载的 `libfastrtps.so.2.6.10`、`libfastcdr.so.1.0.24`、`libddsc.so.0.10.5`、`libiceoryx_posh.so` (2.0.5)、`libzstd.so.1.5.7`、`libsqlite3.so.3.53.4` 全部指向磁盘上**物理完全相同的 6 个动态库文件**。在此前提下，七维同库量化评分 **VLink 84.0 vs ROS 2 Humble 66.6**（含定性维度的综合评分 **84.6 vs 72.0**）。
 
 ![跨进程延迟、大帧感知、持续吞吐与同步 RPC 实测对比](assets/charts/chart-01-ipc-latency-and-throughput.png)
 

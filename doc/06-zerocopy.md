@@ -38,7 +38,7 @@
 | `ObjectArray` | 3D 检测 / 跟踪目标列表 | 任意 | — |
 | `AudioFrame` | PCM / 编码音频帧 | 任意 | — |
 | `RawData` | 自定义二进制负载 | 任意 | — |
-| `ProxyData` | 代理层消息信封及原始载荷 | 任意 | — |
+| `ProxyData` | 代理层消息信封及原始载荷 | 任意 | proxy-data-structure |
 | `FastBuffer` | GPU 图像、张量、点云及其他不透明缓冲区 | 同机、兼容插件 | fastbuffer-layout |
 
 ```cpp

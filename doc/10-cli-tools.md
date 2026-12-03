@@ -103,7 +103,7 @@ vlink-info -l
 
 输出示例：
 
-```
+```text
 ┌──────── VLink Informations ────────────────────────────────────────────────────
 │ Version:                     2.1.0
 │ Time stamp:                  2026-03-17 10:00:00
@@ -183,7 +183,7 @@ echo "Process count: $?"
 
 输出示例：
 
-```
+```text
 camera_node (pid: 1001, host: myhost, IP: [192.168.1.10, 192.168.2.10])
   Publisher:
     dds://camera/image       CameraFrame
@@ -553,7 +553,7 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 
 内容过滤、事件表达式和切片 CSV 导出只支持零拷贝类型与 Protobuf；Protobuf 必须能从 `-d`、`--schema_config` 或 `VLINK_SCHEMA_PLUGIN` 找到目标消息的真实 descriptor。`--schema_plugin` 与 `VLINK_SCHEMA_PLUGIN` 均可使用插件 stem 或共享库直接路径，显式配置但加载失败会终止命令。Method、FlatBuffers、Raw 或未知 schema 参与这些字段操作时会在写文件前拒绝；这项预检验证解码能力，但不会假定每个 selector 都存在于异构 topic 的每一种消息中。不做 `--filter` / `--event` / `--export_csv` 时，单独的 `-c` 不会触发无用解码。`--force` 仍拒绝覆盖符号链接、输入 bag、分片成员及其已有的 SQLite WAL/SHM 文件，也不会覆盖本次命令读取的 `--segments` / `--schema_config` 文件。
 
-字段路径写法：Protobuf 使用点路径（`header.seq`、`status.velocity.x`），repeated 字段使用完整的非负整数下标（如 `chunks[1].data`）；空路径分量、尾随字符、负数或用于非 repeated 字段的下标不会被宽松解释。八种零拷贝类型统一经 `MessageParser` 读取，根字段使用 `header.seq`、`width` 等点路径，集合使用 `data[N].field`、`shape[N].value` 或 `strides[N].value`。完整清单与边界规则见 [零拷贝](06-zerocopy.md)。整数在字段导出时保持原始 64 位值；只有送入 ExprTk 表达式、必须转换为 `double` 时，工具才会对超出精确表示范围的整数给出精度提示。
+字段路径写法：Protobuf 使用点路径（`header.seq`、`status.velocity.x`），repeated 字段使用完整的非负整数下标（如 `chunks[1].data`）；空路径分量、尾随字符、负数或用于非 repeated 字段的下标不会被宽松解释。九种零拷贝类型统一经 `MessageParser` 读取，根字段使用 `header.seq`、`width` 等点路径，集合使用 `data[N].field`、`shape[N].value` 或 `strides[N].value`。完整清单与边界规则见 [零拷贝](06-zerocopy.md)。整数在字段导出时保持原始 64 位值；只有送入 ExprTk 表达式、必须转换为 `double` 时，工具才会对超出精确表示范围的整数给出精度提示。
 
 ```bash
 vlink-parse dds://sensor/imu -t csv -c "header.seq" -o /tmp/ -d /home/protos/
@@ -600,7 +600,7 @@ vlink-eproto sub dds://sensor/imu -d /home/protos/ -s pb.ImuData -j
 | `url` | 目标 URL（必填） |
 | `-d` / `--proto_dir <dir>` | `.proto` 目录（默认读 `VLINK_PROTO_DIR`） |
 | `-s` / `--ser_type <type>` | 显式指定消息名（指定后不等服务发现） |
-| `-x` / `--encoding <type>` | 编码提示：`protobuf`/`flatbuffers`/`raw`/`blob`/`zerocopy`（`blob` 以十六进制显示） |
+| `-x` / `--encoding <type>` | 编码提示：`protobuf`/`raw`/`blob`/`zerocopy`（`blob` 以十六进制显示） |
 | `-i` / `--filter <str>` / `-k` / `--black` | 字段名过滤 / 黑名单 |
 | `-j` / `--json` | 以 JSON 格式输出 |
 | `-g` / `--getter` | 强制以 Getter 接收（字段模型） |
@@ -630,7 +630,7 @@ vlink-eproto import /home/protos
 vlink-eproto sub dds://sensor/imu -s pb.ImuData
 ```
 
-**`vlink-efbs` 差异**：针对 FlatBuffers，schema 目录用 `-d` / `--fbs_dir`（或 `VLINK_FBS_DIR`），消息类型为 FlatBuffers table 名；`pub` 的内容/文件参数为 `-c` / `--fbstxt_content` 与 `-f` / `--fbstxt_file`，输入按 FlatBuffers JSON 语法解析，显示默认即为 JSON 风格，故不提供 `-j` 开关。其余 `sub` / `pub` / `import` 用法、热键与参数含义与 `vlink-eproto` 一致。
+**`vlink-efbs` 差异**：针对 FlatBuffers，schema 目录用 `-d` / `--fbs_dir`（或 `VLINK_FBS_DIR`），消息类型为 FlatBuffers table 名，`-x` / `--encoding` 支持 `flatbuffers`/`raw`/`blob`/`zerocopy`；`pub` 的内容/文件参数为 `-c` / `--fbstxt_content` 与 `-f` / `--fbstxt_file`，输入按 FlatBuffers JSON 语法解析，显示默认即为 JSON 风格，故不提供 `-j` 开关。其余 `sub` / `pub` / `import` 用法、热键与参数含义与 `vlink-eproto` 一致。
 
 ```bash
 vlink-efbs sub dds://sensor/scan -d /home/fbs_schemas/ -s MyScan

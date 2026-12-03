@@ -20,9 +20,9 @@
 
 ### 🏛️ 11.1.1 架构与数据来源
 
-三个程序均不直接接入中间件传输层，而是经由代理层（ProxyAPI）连接本地或远端的 `vlink-proxy` 进程，由代理聚合整个系统的话题、序列化类型与统计信息后转交前端渲染。这一间接层带来两点性质：观测范围由代理的接入域决定；前端崩溃或退出不影响被观测系统的通信（后端透明性见本章导言）。
+`vlink-viewer` 不直接接入中间件传输层，而是经由代理层（ProxyAPI）连接本地或远端的 `vlink-proxy` 进程，由代理聚合整个系统的话题、序列化类型与统计信息后转交前端渲染——因此其观测范围由代理的接入域决定，前端崩溃或退出不影响被观测系统的通信（后端透明性见本章导言）。`vlink-player` 直接通过 `BagReader` 读取本地 bag 并向传输层回放；`vlink-analyzer` 直接离线读取本地 bag。
 
-三个程序既可独立启动，也可相互联动：viewer 可作为入口拉起 player 与 analyzer；player 回放时，analyzer 的时间轴游标自动跟随播放位置。连接、握手、token 校验等控制面机制由代理层承担，详见 [代理监控与服务发现](12-observability.md)。
+三个程序既可独立启动，也可相互联动：`vlink-player` 可作为入口按需拉起 `vlink-viewer` 与 `vlink-analyzer`，且回放时 `vlink-analyzer` 的时间轴游标自动跟随播放位置；`vlink-viewer` 内置的回放对话框经由 `ProxyAPI` 控制 `vlink-proxy` 回放。连接、握手、token 校验等控制面机制由代理层承担，详见 [代理监控与服务发现](12-observability.md)。
 
 ### 📥 11.1.2 安装与启动
 
@@ -44,8 +44,8 @@ option(ENABLE_VIEWER "Enable viewer" OFF)
 
 ```bash
 vlink-viewer     # 启动后先弹出连接设置对话框，再进入主窗口
-vlink-player     # 可拖入 bag 文件，或由 viewer 的 Play(P) 拉起
-vlink-analyzer   # 可由 viewer / player 作为子进程拉起
+vlink-player     # 可拖入 bag 文件，并可按需拉起 viewer / analyzer
+vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 ```
 
 ### 🚀 11.1.3 快速开始
@@ -56,7 +56,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 2. **启动 viewer**：执行 `vlink-viewer`，在连接设置中选择 **Controller** 模式，填入与中间件一致的 **Domain ID**，确认。
 3. **选话题观测**：主窗口左侧 URL 列表列出全部活跃话题，点选某个 URL，右侧面板实时展示字段内容。
 
-查看图像按 `S`（相机窗口），查看 3D 场景按 `Z`（点云、目标检测、车道线等）。
+查看图像可打开 `Camera`（相机窗口），查看 3D 场景可打开 `Point3D`（点云、目标检测、车道线等）。
 
 ### 🪟 11.1.4 vlink-viewer 主窗口
 
@@ -72,17 +72,17 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 话题的进程列表保留 PID、名称两列，悬停显示主机和 IP：单个 IP 与 `IP:` 同行，多个 IP 在其下逐行显示。同一侧列表按主机、PID 和名称合并进程地址，按 IP 数值排序去重；不同主机的同 PID 进程分别显示。
 
-**菜单加速键概览**　菜单项均带 `Alt+<字母>` 加速键（菜单文字中带下划线的字母），常用项如下：
+**菜单助记符概览**　主窗口菜单项为所属顶层菜单（`Start(&S)` / `Tools(&T)` / `View(&V)` / `Help(&H)`）展开后的助记符（菜单文字中带下划线的字母，可先按 `Alt+S`/`Alt+T`/`Alt+V`/`Alt+H` 展开对应菜单再按字母，或直接点击菜单/工具栏），常用项如下：
 
-| 键 | 功能 | 键 | 功能 |
+| 助记符 | 功能 | 助记符 | 功能 |
 | --- | --- | --- | --- |
-| `S` | 相机帧预览 | `Z` | 3D 场景可视化（Point3D） |
-| `J` | 原始字节查看（Raw） | `E` | 编辑字段值并发布 |
-| `R` | 录制对话框 | `P` | 回放（拉起 player） |
-| `K` | 启动分析器 | `D` | 切换本地 / 离线模式（Local） |
-| `V` | 感知可视化（Perception） | `G` | 地图（Map） |
-| `X` | 切换状态统计面板（Status Viewer） | `Y` | 切换 Proto/Fbs 目录面板（Proto Viewer） |
-| `Q` | 退出 | `A` | 关于 |
+| `S` | 相机帧预览（`Start -> Camera`） | `Z` | 3D 场景可视化（`Start -> Point3D`） |
+| `J` | 原始字节查看（`Start -> Raw`） | `E` | 编辑字段值并发布（`Start -> Edit`） |
+| `R` | 录制对话框（`Start -> Record`） | `P` | 回放对话框（`Start -> Play`，经代理回放） |
+| `D` | 切换本地 / 离线模式（`Start -> Local`） | `V` | 感知可视化（`Start -> Perception`） |
+| `G` | 地图（`Start -> Map`） | `X` | 切换状态统计面板（`View -> Status Viewer`） |
+| `Y` | 切换 Proto/Fbs 目录面板（`View -> Proto Viewer`） | `Q` | 退出（`Start -> Quit`） |
+| `A` | 关于（`Help -> About`） | — | — |
 
 > 其余菜单项：`N` 拓扑图、`M` 通信矩阵、`W` DB Browser、`F` Protobuf Decoder、`B` 反馈、`U` 帮助、`L` 下载。
 
@@ -95,7 +95,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 ### 🎥 11.1.5 相机与 3D 可视化
 
-**相机帧预览（S）**　按 `S` 打开相机窗口，预览图像话题。零拷贝 `CameraFrame` 会按 `format()` 自动选择直接渲染或解码路径；Protobuf、FlatBuffers 与原始字节入口的格式下拉框默认使用 `Auto`，可识别内嵌的序列化 `CameraFrame` 或 Qt 支持的静态图像。裸 YUV / 裸 RGB 等无头原始像素流需手动指定格式和尺寸；H.264、H.265、H.266、AV1、MPEG4 等编码视频流需手动指定格式，尺寸由解码器从码流解析。JPEG、PNG、WebP 等静态图像优先走 Qt 解码，Qt 失败且启用 FFmpeg 时会尝试解码 fallback；FFmpeg 还支持 MJPEG、YUV420/422/444、NV12、NV21、YUYV、YVYU、UYVY、BGR888、RGB888 等格式。通用 OpenCV/ROS 数值格式按首通道灰度预览；彩色图像应使用 `rgb8`、`bgr8`、`rgba8`、`bgra8` 等明确通道顺序的编码。支持多通道并排显示、暂停、硬件解码，并可联动 3D 投影视图将点云投影并叠加到图像。关闭 `ENABLE_VIEWER_FFMPEG` 时，零拷贝 `CameraFrame` 的直接渲染格式与 Qt 可解码的静态图像仍可显示，手动裸流和编码视频解码不可用。
+**相机帧预览（Camera）**　通过菜单或工具栏打开相机窗口，预览图像话题。零拷贝 `CameraFrame` 会按 `format()` 自动选择直接渲染或解码路径；Protobuf、FlatBuffers 与原始字节入口的格式下拉框默认使用 `Auto`，可识别内嵌的序列化 `CameraFrame` 或 Qt 支持的静态图像。裸 YUV / 裸 RGB 等无头原始像素流需手动指定格式和尺寸；H.264、H.265、H.266、AV1、MPEG4 等编码视频流需手动指定格式，尺寸由解码器从码流解析。JPEG、PNG、WebP 等静态图像优先走 Qt 解码，Qt 失败且启用 FFmpeg 时会尝试解码 fallback；FFmpeg 还支持 MJPEG、YUV420/422/444、NV12、NV21、YUYV、YVYU、UYVY、BGR888、RGB888 等格式。通用 OpenCV/ROS 数值格式按首通道灰度预览；彩色图像应使用 `rgb8`、`bgr8`、`rgba8`、`bgra8` 等明确通道顺序的编码。支持多通道并排显示、暂停、硬件解码，并可联动 3D 投影视图将点云投影并叠加到图像。关闭 `ENABLE_VIEWER_FFMPEG` 时，零拷贝 `CameraFrame` 的直接渲染格式与 Qt 可解码的静态图像仍可显示，手动裸流和编码视频解码不可用。
 
 ![相机帧结构](images/camera-frame-structure.png)
 
@@ -103,7 +103,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 ![Viewer 点云到相机视图的本地投影流程](images/foreword-projection-flow.png)
 
-**3D 场景可视化（Z）**　按 `Z` 打开 3D 场景窗口，是自动驾驶场景可视化的核心。`Point3DRenderType` 共定义十四类渲染：
+**3D 场景可视化（Point3D）**　通过菜单或工具栏打开 3D 场景窗口，是自动驾驶场景可视化的核心。`Point3DRenderType` 共定义十四类渲染：
 
 | 渲染类型（内部名） | 内容 |
 | --- | --- |
@@ -189,9 +189,9 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 **离线数据库查看**
 
-1. 在 `vlink-viewer` 中按 `D` 切换至离线模式。
+1. 在 `vlink-viewer` 中通过 `Start -> Local`（或工具栏）切换至离线模式。
 2. 选择未压缩的 `.vdb` 文件（离线模式直接以 SQLite 打开数据库，仅支持 `.vdb`），从历史数据中浏览。
-3. 选中 URL 查看字段值，按 `K` 进一步分析。
+3. 选中 URL 查看字段值（若需时序曲线分析，可另行启动 `vlink-analyzer` 打开对应 bag）。
 
 ### ⚠️ 11.1.9 边界条件
 

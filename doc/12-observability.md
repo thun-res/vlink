@@ -689,12 +689,12 @@ api.send_data(data);
 ## 🔗 12.18 代理监控：CMake 集成
 
 ```cmake
-find_package(vlink REQUIRED)
+find_package(vlink REQUIRED COMPONENTS proxy_api proxy_server)
 
-# 仅需客户端
+# 仅需客户端（若不需要服务端可只写 COMPONENTS proxy_api）
 target_link_libraries(my_monitor PRIVATE vlink::proxy_api)
 
-# 需要嵌入式服务端
+# 需要嵌入式服务端（若不需要客户端可只写 COMPONENTS proxy_server）
 target_link_libraries(my_server PRIVATE vlink::proxy_server)
 ```
 

@@ -120,7 +120,7 @@ pub.init();
 | `set_discovery_enabled()` | 推荐 | 自动重启扩展后生效 |
 | `bind_proto_arena()` | 必须在对应节点首次创建接收对象前；`Getter` 建议以 `kWithoutInit` 构造，绑定后再 `init()` | 可在首次 `listen()` / `invoke()` / 接收更新前绑定 |
 | `set_record_path()` | 允许 | 允许 |
-| 安全配置（构造参数或 `enable_security()`） | 必须在 `init()` 前 | 拒绝修改 |
+| 安全配置（`Security*` 构造参数） | 必须在构造时传入 | 不支持初始化后修改 |
 
 工厂方法同样接受 `InitType`，延迟初始化模式一致：
 
@@ -274,7 +274,7 @@ auto sub = vlink::Subscriber<MyMsg>::create_shared("dds://topic");
 
 下列能力面向特定场景，本节仅给定位，详见对应专章。
 
-- **消息级加密**　使用 `SecurityPublisher` / `SecuritySubscriber` 等节点变体；可在构造时传入配置，或对延迟初始化节点在 `init()` 前调用 `enable_security()`，初始化后不可替换。详见 [安全加密](07-security.md)。
+- **消息级加密**　使用 `SecurityPublisher` / `SecuritySubscriber` 等节点变体，在构造时传入 `Security::Config`，初始化后不可替换。详见 [安全加密](07-security.md)。
 - **传输层 TLS**　`set_ssl_options(const SslOptions&)`，须在 `init()` 之前调用；后端编译能力满足时适用于 `mqtt://` / `dds://` / `ddsc://` / `ddsr://` / `zenoh://`。详见 [安全加密](07-security.md)。
 - **状态查询**　`get_status()` / `register_status_handler()` 查询连接状态变化，仅 DDS 系列后端有效。详见 [可观测性](12-observability.md)。
 - **消息录制**　`set_record_path(path)` 为单个节点开启录包。详见 [录制与回放](09-recording.md)。
@@ -730,7 +730,7 @@ server.listen([&](const Req& req, Resp& resp) {
 - **加密 RPC**：`vlink::SecurityClient<Req, Resp>` / `vlink::SecurityServer<Req, Resp>` 构造时传入 `Security::Config`，调用方式与普通 Client/Server 一致。详见 [安全加密](07-security.md)。
 - **车载服务化**：使用合法的 SOME/IP service/instance/method URL 接入车载以太网，Client/Server 业务处理逻辑可保持不变；FlatBuffers 示例见 `someip_flat`。详见 [传输后端与 URL](04-transport.md)。
 - **QoS 服务质量**：经 URL 参数 `?qos=<profile>` 调节可靠性与历史深度。方法模型推荐使用 `kMethod` profile（Reliable + KeepAll），经 `?qos=method` 启用。详见 [QoS 配置](05-qos.md)。
-- **延迟异步服务完整示例**：将耗时处理交给工作线程，`listen_for_reply` 入队、`reply()` 回复（机制见 2.4.5），完整可运行版本见 [快速开始](01-started.md)（`method_sync`）。
+- **延迟异步服务**：将耗时处理交给工作线程，`listen_for_reply` 入队、`reply()` 回复（机制与用法见 2.4.5；同步 RPC 完整示例见 [快速开始](01-started.md) 中的 `method_sync`）。
 
 ---
 

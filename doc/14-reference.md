@@ -217,7 +217,7 @@ Fatal 只用于无法安全继续的错误。
 
 ## 🔒 14.9 安全加密
 
-使用 `SecurityXxx<T>` 别名，通常在构造时传入 `Security::Config`；延迟初始化节点也可在 `init()` 前调用 `enable_security()`。初始化后安全配置不可替换，更换运行中端点的密钥须销毁并重建节点。
+使用 `SecurityXxx<T>` 别名，在构造时传入 `Security::Config`（延迟初始化同样在构造时传入配置并配合 `InitType::kWithoutInit`）。初始化后安全配置不可替换，更换运行中端点的密钥须销毁并重建节点。
 
 ```cpp
 vlink::Security::Config cfg;
@@ -244,12 +244,11 @@ vlink::SecurityPublisher<Msg> pub("dds://topic", cfg);
 vlink::Publisher<vlink::Bytes> pub("shm://image/raw");
 
 if (pub.is_support_loan()) {
-  vlink::Bytes buf = pub.loan(sizeof(vlink::zerocopy::CameraFrame));
+  vlink::Bytes buf = pub.loan(frame_size);
   if (!buf.empty()) {
-    auto* frame = new (buf.data()) vlink::zerocopy::CameraFrame(); // 就地构造,无额外拷贝
-    fill_frame(frame);
+    fill_raw_frame(buf.data(), buf.size()); // 直接写入借出的共享内存缓冲,无额外拷贝
     if (!pub.publish(buf)) {
-      pub.return_loan(buf);                                       // 发布失败时显式归还
+      pub.return_loan(buf);                 // 发布失败时显式归还
     }
   }
 }
@@ -627,7 +626,7 @@ if (!pub.init()) {
 | `ShmTransport: Input string length is too long.` | 共享内存 runtime name 超过 80 字符，缩短后重试，见 §14.19 |
 | `Database version is incompatible.` / `Mcap version is incompatible.` | Bag 与读取端版本错位，升级读取端，见 §14.23 |
 | `Must set proto dir [-d], ...` | 动态 proto 未设 schema 目录，以 `-d` 指定或设 `VLINK_PROTO_DIR` |
-| `Plugin: Version mismatch: ...` | 插件主版本须与 VLink 一致，重新编译插件对齐版本 |
+| `Plugin: Version mismatch: ...` | 插件通过 `VLINK_PLUGIN_DECLARE` 声明的接口主版本须与宿主加载要求一致且次版本不低于要求，核对后重新编译 |
 | `VLINK_RET_RUNTIME_ERROR` / `_MEMORY_ERROR` / `_TRANSFER_ERROR` | C API 返回码，见 §14.23 |
 
 各后端与各 CLI 工具的完整错误目录分别见 [传输后端与 URL](04-transport.md) 与 [命令行工具](10-cli-tools.md)，插件加载相关见 [集成](13-integration.md)。

@@ -817,7 +817,7 @@ VLink 提供了多层语言互操作能力：
 
 **Proxy API（proxy_api.h）**：面向代理进程的监控接口，用于在不修改业务进程代码的情况下对通信流量进行旁路监控。
 
-**零拷贝数据容器（zerocopy/）**：提供 `CameraFrame`、`PointCloud`、`RawData`、`AudioFrame`、`OccupancyGrid`、`ObjectArray`、`Tensor` 共 7 类领域特定的零拷贝容器，支持从 C 语言直接访问数据指针。
+**零拷贝数据容器（zerocopy/）**：提供 `CameraFrame`、`PointCloud`、`RawData`、`AudioFrame`、`OccupancyGrid`、`ObjectArray`、`Tensor`、`ProxyData`、`FastBuffer` 共 9 类领域特定的零拷贝容器，支持从 C 语言直接访问数据指针。
 
 ---
 
@@ -1219,7 +1219,7 @@ vlink-monitor -i sensor -lo         # 过滤含 sensor 的 URL，开启详细与
 vlink-monitor --plain > monitor.log # 纯文本输出，适合脚本/日志集成
 ```
 
-**数据管理（vlink-bag）。** `vlink-bag` 是 VLink 数据管理工具链的核心，提供 `info`、`record`、`play`、`clone`、`check`、`reindex`、`fix`、`tag` 共 8 个子命令，覆盖 Bag 文件从录制、回放、克隆转换、完整性校验、索引重建、损坏修复到元数据标注的完整生命周期。其中 `record` 支持按 URL/关键字过滤、压缩、按大小或时间分包、内存队列上限控制等生产级录制维度；`play` 支持相对/本地/UTC 多种时间基准的区间过滤、速率控制与循环回放。
+**数据管理（vlink-bag）。** `vlink-bag` 是 VLink 数据管理工具链的核心，提供 `info`、`record`、`play`、`clone`、`merge`、`check`、`reindex`、`fix`、`tag` 共 9 个子命令，覆盖 Bag 文件从录制、回放、克隆转换、合并、完整性校验、索引重建、损坏修复到元数据标注的完整生命周期。其中 `record` 支持按 URL/关键字过滤、压缩、按大小或时间分包、内存队列上限控制等生产级录制维度；`play` 支持相对/本地/UTC 多种时间基准的区间过滤、速率控制与循环回放。
 
 ```bash
 vlink-bag record /tmp/output.vdb -p          # 录制全部话题并压缩存储
@@ -1269,7 +1269,7 @@ vlink-bench run --preset full --report html,csv,json -o /tmp/bench-full
 
 ### 13.2 性能剖析器（CpuProfiler）
 
-可观测性不仅体现在外部工具，也内建于运行时本身。VLink 在每个节点内部集成了轻量级 CPU 性能剖析器（CpuProfiler），除非定义 `VLINK_DISABLE_PROFILER`，否则随节点自动启用，通过 `get_cpu_usage()` 即可查询当前节点的 CPU 使用率：
+可观测性不仅体现在外部工具，也内建于运行时本身。VLink 在每个节点内部集成了轻量级 CPU 性能剖析器（CpuProfiler），默认关闭以保持零采样开销；在未定义 `VLINK_DISABLE_PROFILER` 构建且运行时设置环境变量 `VLINK_PROFILER_ENABLE=1` 后，可通过 `get_cpu_usage()` 查询当前节点的 CPU 使用率（未启用时返回 `-1.0`）：
 
 ```cpp
 vlink::Publisher<MySensor> pub("shm://sensor/camera");
@@ -1374,7 +1374,7 @@ WebViz 的扩展点主要是 JSON 消息映射：用户可以把 VLink 原生消
 
 性能基准测试是中间件选型决策的核心依据，也是评估工程可行性的客观基础。本章给出 VLink 主要传输后端的延迟、吞吐量与横向对比测试口径，不嵌入未经固定版本和固定环境验证的静态数值。实际选型时应使用 `vlink-bench` 在目标硬件、目标构建选项和目标网络拓扑下生成报告，并在报告中记录版本、依赖、内核参数与运行命令。
 
-[VLink 2.4.0 与 ROS 2 Humble 基准评测报告](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html)记录了同一台 Ryzen 7 5800X 主机上的进程内与跨进程通信延迟、吞吐量和资源占用，并列出两侧使用的底层库版本及测试配置。
+[VLink 2.5.0 与 ROS 2 Humble 基准评测报告](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html)记录了同一台 Ryzen 7 5800X 主机上的进程内与跨进程通信延迟、吞吐量和资源占用，并列出两侧使用的底层库版本及测试配置。
 
 **测试场景的现实意义**
 
@@ -1400,7 +1400,7 @@ WebViz 的扩展点主要是 JSON 消息映射：用户可以把 VLink 原生消
 | 内存               | 64 GB DDR5-6000                                   |
 | 网络               | 千兆以太网（跨机测试）                            |
 | 编译器             | GCC 12.2，`-O2 -DNDEBUG`，关闭 ASLR              |
-| VLink 版本         | 2.0.0                                             |
+| VLink 版本         | 2.5.0                                             |
 | ROS2 版本          | Humble（Fast-DDS 2.10）                           |
 | CycloneDDS         | 0.10.x                                            |
 | Zenoh-C            | 0.11.x                                            |
@@ -1451,7 +1451,7 @@ VLink 的 `shm://` 传输后端基于 Eclipse Iceoryx 实现进程间零拷贝�
 - 传统方案：每秒至少 2 × 10 MB × 100 = 2 GB 的内存带宽开销（不含序列化）
 - 零拷贝方案：消除传递阶段额外的 payload 复制带宽；Producer 写入与 Consumer 读取 payload 本身仍消耗必要的内存带宽
 
-**与非零拷贝方案的 CPU/吞吐对比入口：** 对 VLink 后端使用 `vlink-bench throughput` 生成目标机器上的实测报告；与 ROS2 或原生 POSIX shm 对比时，应使用同一 payload、频率、CPU 亲和性和系统调优参数单独跑对照 harness，避免把跨工具默认配置差异写成性能结论。
+**与非零拷贝方案的 CPU/吞吐对比入口：** 对 VLink 后端使用 `vlink-bench run --suite throughput` 生成目标机器上的实测报告；与 ROS2 或原生 POSIX shm 对比时，应使用同一 payload、频率、CPU 亲和性和系统调优参数单独跑对照 harness，避免把跨工具默认配置差异写成性能结论。
 
 ```bash
 vlink-bench run \
@@ -1475,7 +1475,7 @@ vlink-bench run \
 
 在跨进程与跨机器场景下，VLink 支持多种 DDS 后端（Fast-DDS / CycloneDDS / RTI DDS）以及 Zenoh，各后端在延迟、吞吐与资源消耗上各有差异。理解这些差异需要从 DDS 协议栈的延迟构成入手：
 
-```
+```text
 端到端延迟 = 序列化时间 + 系统调用时间（send/recv）
            + 网络传输时间 + 内核缓冲区等待时间
            + 反序列化时间 + 应用层回调时间

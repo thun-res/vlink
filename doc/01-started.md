@@ -135,7 +135,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
 
 产物统一位于 `<build_dir>/output/`：
 
-```
+```text
 output/
 ├── vlink-setup.sh      # 运行时环境配置脚本（source 后即可运行程序）
 ├── bin/                # CLI 工具与示例（vlink-info / vlink-bag / vlink-monitor ...）
@@ -217,7 +217,7 @@ output/
 
 Viewer / WebViz 子开关：`ENABLE_VIEWER_FFMPEG`、`ENABLE_VIEWER_OSG`、`ENABLE_WEBVIZ_FOXGLOVE`、`ENABLE_WEBVIZ_RERUN`，按需启用对应渲染/导出能力。
 
-Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN_SDK_DIR` CMake cache 参数指定 SDK 源码或安装路径，默认读取同名环境变量，见 [WebViz 编译说明](11-visualization.md#️-11211-编译与环境变量)。
+Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN_SDK_DIR` CMake cache 参数指定 SDK 源码或安装路径，默认读取同名环境变量，见 [WebViz 编译说明](11-visualization.md#-11211-编译与环境变量)。
 
 ### 🚌 1.4.2 传输后端开关
 
@@ -503,7 +503,7 @@ conan install . --build=missing -s build_type=Release \
 
 ```ini
 [requires]
-vlink/2.1.0
+vlink/2.5.0
 [generators]
 CMakeDeps
 CMakeToolchain
@@ -522,7 +522,7 @@ cmake --preset conan-release && cmake --build build
 
 ## 🧭 1.8 交叉编译与平台支持
 
-VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、macOS（Apple Silicon / x86_64）、Yocto / Buildroot 嵌入式 Linux，Windows 为 Beta。
+VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、Windows、Yocto / Buildroot 嵌入式 Linux，macOS（Apple Silicon / x86_64）为 Beta。
 
 ![跨平台支持矩阵](images/cross-platform-support.png)
 
@@ -552,7 +552,7 @@ VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、macOS（App
 
 ```bash
 cmake -B build_cross \
-    -DCMAKE_TOOLCHAIN_FILE=/work/vlink/tools/linux/linux.toolchain.aarch64.cmake \
+    -DCMAKE_TOOLCHAIN_FILE=tools/linux/linux.toolchain.aarch64.cmake \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build build_cross -j$(nproc)
 ```
@@ -576,7 +576,7 @@ cmake --build build_cross -j$(nproc)
 
 执行 `cmake --install` 后的目录结构（仅列对集成有用的部分）：
 
-```
+```text
 <prefix>/
 ├── include/vlink/          # 公共头文件
 │   ├── vlink.h             # 主 include（含全部六个核心原语）
@@ -709,6 +709,7 @@ ls build/output/bin/
 | `qos/` | QoS 基础与预设 profile | url_guide |
 | `security/` | 应用层加密 | communication |
 | `zerocopy/` | 借贷型零拷贝与 `RawData` | base/bytes |
+| `fastbuffer/` | 跨进程通用缓冲区插件（CUDA / HIP / hbmem） | zerocopy + 对应厂商 SDK |
 | `recording/` | Bag 录制与回放 | communication |
 | `plugin/` | 插件加载与可运行插件 | base |
 | `proxy/` | ProxyAPI 客户端监控 | communication |
