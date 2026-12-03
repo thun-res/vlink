@@ -13,6 +13,10 @@
 - **CLI 与打包**：`vlink-bench`、`vlink-check`、Shell 补全与构建脚本同步支持 `someip://` 与 `vsomeip://`。
 - **SOME/IP 传输**：OpenSOMEIP 支持通过节点属性 `someip.cfg`（等价 `osomeip.cfg`）按句柄指定独立 JSON 配置文件，并在 `mappings[]` 中直接配置所有根节点原生参数（示例见 `src/transports/someip/etc/someip_config.json` 与 `someip_mappings_config.json`），两种后端继续支持独立 `VLINK_SOMEIP_REMAP` 及 `#tcp` / `#udp` 协议选择；修复开启 SD 时同机多进程晚接入订阅者单播投递丢包问题；OpenSOMEIP 补丁将 UDP-TP 与 TCP 单条载荷上限提升至 16 MiB 并优化分段重组。
 
+### 修复
+
+- **DDS / CycloneDDS 互通**：修复 Fast DDS 3.x 非 4 字节对齐大载荷分片（`DATA_FRAG`）的 XCDR 尾部填充与长度不匹配问题，移除强制 `ignore_non_matching_locators=true` 并支持 UDP 静态 `VLINK_DDS_PEER` 使用 `IPv4:端口`（纯 TCP 模式跳过裸 IPv6）；修复 CycloneDDS 0.11 接口组播与 peer 剪枝默认初始化缺失、静态 peer 未启用自动 `participantIndex`、多网卡/SHM 超过接口上限导致回落及自定义 `VLINK_DDS_MTU` 未预留 RTPS 头开销与 4 字节分片对齐的问题。
+
 ## v2.4.0 (2026/11/30)
 
 ### 改进

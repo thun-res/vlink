@@ -25,6 +25,7 @@
 
 #include <dds/ddsi/ddsi_config.h>
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cstring>
@@ -1022,15 +1023,32 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
   }
 
   if (prop_mtu > 0) {
-    if (prop_mtu < config.fragment_size) {
-      config.fragment_size = static_cast<uint32_t>(prop_mtu);
+    static constexpr size_t kRtpsHeaderReserve = 128U;
+    static constexpr size_t kMinFragmentSize = 256U;
+    size_t effective_mtu = prop_mtu;
+
+    if (prop_mtu > kMinFragmentSize) {
+      effective_mtu = std::max(prop_mtu - kRtpsHeaderReserve, kMinFragmentSize);
     }
 
-    if (prop_mtu < config.max_rexmit_msg_size) {
-      config.max_rexmit_msg_size = static_cast<uint32_t>(prop_mtu);
+    const uint32_t clamped_mtu =
+        static_cast<uint32_t>(std::min<size_t>(effective_mtu, std::numeric_limits<uint32_t>::max()));
+    const uint32_t aligned_fragment = std::max<uint32_t>(clamped_mtu & ~uint32_t{3U}, 4U);
+
+    if (aligned_fragment < config.fragment_size) {
+      config.fragment_size = static_cast<uint16_t>(aligned_fragment);
+
+      if VUNLIKELY (config.fragment_size <= 1024U) {
+        VLOG_W("DdscFactory: Effective fragment size ", config.fragment_size, " from MTU ", prop_mtu,
+               " is <= 1024 bytes and may be rejected by strict-mode peers.");
+      }
     }
 
-    config.max_msg_size = static_cast<uint32_t>(prop_mtu);
+    if (clamped_mtu < config.max_rexmit_msg_size) {
+      config.max_rexmit_msg_size = clamped_mtu;
+    }
+
+    config.max_msg_size = clamped_mtu;
   }
 
 #ifdef DDS_HAS_SHM
@@ -1049,10 +1067,28 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
     config.allowMulticast = DDSI_AMC_TRUE;
   }
 
+  size_t max_interfaces = 4U;
+
+#ifdef DDS_HAS_SHM
+  if (prop_enable_shm) {
+    max_interfaces = 3U;
+  }
+#endif
+
   if (prop_ip_str.empty()) {
     domain_config.network_interface_list = default_ip_list;
+
+    if (domain_config.network_interface_list.size() > max_interfaces) {
+      domain_config.network_interface_list.resize(max_interfaces);
+    }
   } else {
     domain_config.network_interface_list = Helpers::split_any(prop_ip_str);
+
+    if VUNLIKELY (domain_config.network_interface_list.size() > max_interfaces) {
+      VLOG_W("DdscFactory: Configured ", domain_config.network_interface_list.size(),
+             " network interfaces, exceeding CycloneDDS limit ", max_interfaces, "; truncating excess entries.");
+      domain_config.network_interface_list.resize(max_interfaces);
+    }
   }
 
   if (!domain_config.network_interface_list.empty()) {
@@ -1072,9 +1108,12 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
       interfaces[i].cfg.name = nullptr;
       interfaces[i].cfg.address = const_cast<char*>(domain_config.network_interface_list.at(i).c_str());
       interfaces[i].cfg.prefer_multicast = 0;
-      interfaces[i].cfg.presence_required = 1;
+      interfaces[i].cfg.presence_required = prop_ip_str.empty() ? 0 : 1;
       interfaces[i].cfg.priority.isdefault = 1;
       interfaces[i].cfg.multicast = DDSI_BOOLDEF_TRUE;
+#if (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
+      interfaces[i].cfg.allow_multicast = DDSI_AMC_DEFAULT;
+#endif
     }
 
     config.network_interfaces = domain_config.network_interface_elements.get();
@@ -1083,6 +1122,7 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
   domain_config.peer_list = Helpers::split_any(prop_peer_str);
 
   if (!domain_config.peer_list.empty()) {
+    config.participantIndex = DDSI_PARTICIPANT_INDEX_AUTO;
     domain_config.peer_elements = std::make_unique<ddsi_config_peer_listelem[]>(domain_config.peer_list.size());
 
     for (size_t i = 0; i < domain_config.peer_list.size(); ++i) {
@@ -1095,6 +1135,9 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
       }
 
       peers[i].peer = const_cast<char*>(domain_config.peer_list.at(i).c_str());
+#if (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
+      peers[i].prune_delay.isdefault = 1;
+#endif
     }
 
     config.peers = domain_config.peer_elements.get();
@@ -1110,6 +1153,7 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
       return false;
     }
 
+    VLOG_W("DdscFactory: Failed to create domain ", domain_id, " with raw config, fallback to default.");
     return true;
   }
 
