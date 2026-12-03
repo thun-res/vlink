@@ -45,6 +45,113 @@ index a9d4b91..80e1290 100644
  option(COVERAGE "Enable code coverage reporting" OFF)
  option(ENABLE_WERROR "Treat compiler warnings as errors (recommended for CI)" OFF)
  
+diff --git a/include/platform/win32/net_impl.h b/include/platform/win32/net_impl.h
+--- a/include/platform/win32/net_impl.h
++++ b/include/platform/win32/net_impl.h
+@@ -9,6 +9,8 @@
+ 
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
++#include <mswsock.h>
++#include <cstring>
+ #include <BaseTsd.h>
+ #pragma comment(lib, "ws2_32.lib")
+ 
+@@ -126,16 +128,92 @@
+ 
+-static inline int someip_enable_recv_dest(someip_socket_t /*fd*/) {
++static inline int someip_enable_recv_dest(someip_socket_t fd) {
++#if defined(IP_PKTINFO)
++    DWORD on = 1;
++    return setsockopt(fd, IPPROTO_IP, IP_PKTINFO,
++                      reinterpret_cast<const char*>(&on), sizeof(on));
++#else
++    (void)fd;
+     return -1;
++#endif
+ }
+ 
++#if defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++static inline LPFN_WSARECVMSG someip_query_wsarecvmsg(someip_socket_t fd) {
++    GUID guid = WSAID_WSARECVMSG;
++    LPFN_WSARECVMSG queried = nullptr;
++    DWORD bytes_returned = 0;
++    if (WSAIoctl(fd, SIO_GET_EXTENSION_FUNCTION_POINTER,
++                 &guid, sizeof(guid),
++                 &queried, sizeof(queried),
++                 &bytes_returned, nullptr, nullptr) == 0) {
++        return queried;
++    }
++    return nullptr;
++}
++
+ static inline ssize_t someip_recvfrom_with_dest(someip_socket_t fd, void* buf,
+                                                 size_t len, int flags,
+                                                 struct sockaddr* src,
+                                                 socklen_t* addrlen,
+-                                                char* dest_ip, size_t dest_ip_len) {
++                                                char* dest_ip, size_t dest_ip_len,
++                                                LPFN_WSARECVMSG wsarecvmsg) {
+     if (dest_ip != nullptr && dest_ip_len > 0) {
+         dest_ip[0] = '\0';
+     }
++    if (wsarecvmsg != nullptr) {
++        WSABUF wsa_buf{};
++        wsa_buf.buf = reinterpret_cast<CHAR*>(buf);
++        wsa_buf.len = static_cast<ULONG>(len);
++
++        alignas(WSACMSGHDR) char cmsg_buf[256];
++        WSAMSG msg{};
++        msg.name = reinterpret_cast<LPSOCKADDR>(src);
++        msg.namelen = (src != nullptr && addrlen != nullptr) ? static_cast<INT>(*addrlen) : 0;
++        msg.lpBuffers = &wsa_buf;
++        msg.dwBufferCount = 1;
++        msg.Control.buf = cmsg_buf;
++        msg.Control.len = static_cast<ULONG>(sizeof(cmsg_buf));
++        msg.dwFlags = static_cast<DWORD>(flags);
++
++        DWORD received = 0;
++        if (wsarecvmsg(fd, &msg, &received, nullptr, nullptr) == SOCKET_ERROR) {
++            return -1;
++        }
++        if (src != nullptr && addrlen != nullptr) {
++            *addrlen = static_cast<socklen_t>(msg.namelen);
++        }
++        if (dest_ip != nullptr && dest_ip_len > 0) {
++            for (WSACMSGHDR* cmsg = WSA_CMSG_FIRSTHDR(&msg); cmsg != nullptr;
++                 cmsg = WSA_CMSG_NXTHDR(&msg, cmsg)) {
++                if (cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_PKTINFO &&
++                    cmsg->cmsg_len >= WSA_CMSG_LEN(sizeof(IN_PKTINFO))) {
++                    IN_PKTINFO pkt{};
++                    std::memcpy(&pkt, WSA_CMSG_DATA(cmsg), sizeof(pkt));
++                    someip_inet_ntop(AF_INET, &pkt.ipi_addr,
++                                     dest_ip, static_cast<socklen_t>(dest_ip_len));
++                    break;
++                }
++            }
++        }
++        return static_cast<ssize_t>(received);
++    }
+     return someip_recvfrom(fd, buf, len, flags, src, addrlen);
+ }
++#endif
++
++static inline ssize_t someip_recvfrom_with_dest(someip_socket_t fd, void* buf,
++                                                size_t len, int flags,
++                                                struct sockaddr* src,
++                                                socklen_t* addrlen,
++                                                char* dest_ip, size_t dest_ip_len) {
++#if defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++    return someip_recvfrom_with_dest(fd, buf, len, flags, src, addrlen, dest_ip, dest_ip_len,
++                                     someip_query_wsarecvmsg(fd));
++#else
++    if (dest_ip != nullptr && dest_ip_len > 0) {
++        dest_ip[0] = '\0';
++    }
++    return someip_recvfrom(fd, buf, len, flags, src, addrlen);
++#endif
++}
+ 
 diff --git a/include/someip/message.h b/include/someip/message.h
 index 3c95ccc..e3d9b28 100644
 --- a/include/someip/message.h
@@ -151,6 +258,16 @@ index a0598d5..d765ef2 100644
      bool reuse_address{true};               // Allow address reuse (SO_REUSEADDR)
      bool reuse_port{false};                 // Allow port reuse (SO_REUSEPORT) - for multicast
      bool enable_broadcast{false};           // Enable broadcast sending
+@@ -170,6 +175,9 @@ private:
+     Endpoint local_endpoint_;
+     UdpTransportConfig config_;
+     someip_socket_t socket_fd_{SOMEIP_INVALID_SOCKET};
++#if defined(_WIN32) && defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++    LPFN_WSARECVMSG wsarecvmsg_{nullptr};
++#endif
+     std::atomic<bool> running_;
+     std::optional<platform::Thread> receive_thread_;
+     std::atomic<ITransportListener*> listener_{nullptr};
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 9fa962d..231ac7f 100644
 --- a/src/CMakeLists.txt
@@ -185,6 +302,189 @@ index 9fa962d..231ac7f 100644
  endif()
  
  # Host unit tests delay outbound connect so get_connection_state() can
+diff --git a/src/sd/sd_client.cpp b/src/sd/sd_client.cpp
+--- a/src/sd/sd_client.cpp
++++ b/src/sd/sd_client.cpp
+@@ -205,7 +205,8 @@
+         ServiceEntry find_entry(EntryType::FIND_SERVICE);
+         find_entry.set_service_id(service_id);
+         find_entry.set_instance_id(0xFFFF);
+         find_entry.set_major_version(0xFF);
++        find_entry.set_minor_version(0xFFFFFFFFU);
+         find_entry.set_ttl(3);
+ 
+         SdMessage sd_message;
+@@ -291,9 +292,11 @@
+         bool peer_explicit = false;
++        uint8_t major_version = 0x01;
+         {
+             platform::ScopedLock const lock(available_services_mutex_);
+             const auto cached = cached_services_.find(make_service_key(service_id, instance_id));
+             if (cached != cached_services_.end()) {
+                 peer_explicit = cached->second.explicit_initial_data;
++                major_version = cached->second.instance.major_version;
+             }
+         }
+ 
+@@ -312,7 +315,7 @@
+             sub.service_id = service_id;
+             sub.instance_id = instance_id;
+             sub.eventgroup_id = eventgroup_id;
+-            sub.major_version = 0x01;
++            sub.major_version = major_version;
+             sub.ttl_seconds = 3600;
+             sub.state = SubscriptionState::PENDING_ACK;
+             // Preserve prior multicast ownership across replay / resubscribe so
+@@ -343,7 +346,7 @@
+         subscribe_entry.set_service_id(service_id);
+         subscribe_entry.set_instance_id(instance_id);
+         subscribe_entry.set_eventgroup_id(eventgroup_id);
+-        subscribe_entry.set_major_version(0x01);
++        subscribe_entry.set_major_version(major_version);
+         subscribe_entry.set_ttl(3600);
+         subscribe_entry.set_initial_data_requested(request_initial);
+ 
+@@ -356,7 +359,7 @@
+             stop_entry.set_service_id(service_id);
+             stop_entry.set_instance_id(instance_id);
+             stop_entry.set_eventgroup_id(eventgroup_id);
+-            stop_entry.set_major_version(0x01);
++            stop_entry.set_major_version(major_version);
+             stop_entry.set_ttl(0);
+             stop_entry.set_index1(0);
+             stop_entry.set_num_opts1(1);
+@@ -417,10 +420,19 @@
+         }
+ 
++        uint8_t major_version = 0x01;
++        {
++            platform::ScopedLock const lock(available_services_mutex_);
++            const auto cached = cached_services_.find(make_service_key(service_id, instance_id));
++            if (cached != cached_services_.end()) {
++                major_version = cached->second.instance.major_version;
++            }
++        }
++
+         EventGroupEntry unsubscribe_entry(EntryType::STOP_SUBSCRIBE_EVENTGROUP);
+         unsubscribe_entry.set_service_id(service_id);
+         unsubscribe_entry.set_instance_id(instance_id);
+         unsubscribe_entry.set_eventgroup_id(eventgroup_id);
+-        unsubscribe_entry.set_major_version(0x01);
++        unsubscribe_entry.set_major_version(major_version);
+         unsubscribe_entry.set_ttl(0);  // TTL = 0 means unsubscribe
+ 
+         SdMessage sd_message;
+diff --git a/src/sd/sd_server.cpp b/src/sd/sd_server.cpp
+--- a/src/sd/sd_server.cpp
++++ b/src/sd/sd_server.cpp
+@@ -711,16 +711,26 @@
+     void handle_find_service(const ServiceEntry& find_entry, const transport::Endpoint& sender) {
+         platform::ScopedLock const lock(offered_services_mutex_);
+ 
+         // Check if we offer the requested service
+         for (const auto& service : offered_services_) {
+-            if (service.instance.service_id == find_entry.get_service_id() &&
+-                (find_entry.get_instance_id() == 0xFFFF ||  // Any instance
+-                 service.instance.instance_id == find_entry.get_instance_id())) {
++            if (!service.initial_offer_sent) {
++                continue;
++            }
++            if ((find_entry.get_service_id() == 0xFFFF ||
++                 service.instance.service_id == find_entry.get_service_id()) &&
++                (find_entry.get_instance_id() == 0xFFFF ||  // Any instance
++                 service.instance.instance_id == find_entry.get_instance_id()) &&
++                (find_entry.get_major_version() == 0xFF ||
++                 service.instance.major_version == find_entry.get_major_version()) &&
++                (find_entry.get_minor_version() == 0xFFFFFFFFU ||
++                 service.instance.minor_version == find_entry.get_minor_version())) {
+ 
+                 // Send unicast offer to the finder
+                 send_service_offer_to_client(service, sender);
+-                break;
++                if (find_entry.get_service_id() != 0xFFFF && find_entry.get_instance_id() != 0xFFFF) {
++                    break;
++                }
+             }
+         }
+     }
+ 
+@@ -750,6 +760,7 @@
+         }
+ 
+         bool nack = false;
++        uint8_t expected_protocol = 0x11;
+         {
+             platform::ScopedLock const lock(offered_services_mutex_);
+             const auto svc_it = std::find_if(offered_services_.begin(), offered_services_.end(),
+@@ -757,9 +774,11 @@
+                     return svc.instance.service_id == service_id &&
+                            svc.instance.instance_id == instance_id;
+                 });
+-            if (svc_it == offered_services_.end()) {
++            if (svc_it == offered_services_.end() ||
++                svc_it->instance.major_version != subscription_entry.get_major_version()) {
+                 nack = true;
+             } else {
++                expected_protocol = svc_it->instance.protocol;
+                 bool eventgroup_found = false;
+                 for (const auto& eg : svc_it->eventgroups) {
+                     if (eg.eventgroup_id == eventgroup_id) {
+@@ -802,8 +821,8 @@
+                 has_conflicting_options = true;
+                 return;
+             }
+-            // Prefer UDP as the event-delivery endpoint when both are present.
+-            if (!have_event_endpoint || proto == 0x11) {
++            // Prefer the endpoint matching the offered service protocol when both are present.
++            if (!have_event_endpoint || proto == expected_protocol) {
+                 event_ip = ep.get_ipv4_address_string();
+                 event_port = ep.get_port();
+                 event_protocol = proto;
+@@ -844,16 +863,22 @@
+             return;
+         }
+ 
+-        (void)event_protocol;
++        if (expected_protocol != 0 && event_protocol != expected_protocol) {
++            send_subscribe_nack(subscription_entry, reply_to);
++            return;
++        }
++
+         InitialDataDelivery delivery = InitialDataDelivery::DEFAULT;
+         if (message.explicit_initial_data_control()) {
+             delivery = subscription_entry.get_initial_data_requested()
+                 ? InitialDataDelivery::REQUESTED
+                 : InitialDataDelivery::SUPPRESSED;
+         }
++        const auto delivery_proto = event_protocol == 0x06 ? transport::TransportProtocol::TCP
++                                                           : transport::TransportProtocol::UDP;
+         send_subscribe_response(
+             subscription_entry, reply_to, true, ttl,
+-            transport::Endpoint(event_ip, event_port), delivery);
++            transport::Endpoint(event_ip, event_port, delivery_proto), delivery);
+     }
+ 
+     void handle_stop_subscribe(const EventGroupEntry& subscription_entry,
+diff --git a/src/someip/message.cpp b/src/someip/message.cpp
+--- a/src/someip/message.cpp
++++ b/src/someip/message.cpp
+@@ -559,8 +559,15 @@ Result Message::header_validation_result() const {
+         case ReturnCode::E_E2E_NOT_AVAILABLE:
+         case ReturnCode::E_E2E_NO_NEW_DATA:
+             break;
+-        default:
++        default: {
++            const auto rc = static_cast<uint8_t>(return_code_);
++            const auto base_type = without_tp_flag(message_type_);
++            if (rc >= 0x20U && rc <= 0x5EU &&
++                (base_type == MessageType::RESPONSE || base_type == MessageType::ERROR)) {
++                break;
++            }
+             return Result::INVALID_MESSAGE;
++        }
+     }
+ 
+     return Result::SUCCESS;
 diff --git a/src/tp/tp_reassembler.cpp b/src/tp/tp_reassembler.cpp
 index 180906e..2cd2f1b 100644
 --- a/src/tp/tp_reassembler.cpp
@@ -688,6 +988,40 @@ index 0689c3c..7372ced 100644
  #include <array>
  #include <atomic>
  #include <chrono>
+@@ -249,6 +250,9 @@ Result UdpTransport::stop() {
+     if (receive_thread_ && receive_thread_->joinable()) {
+         receive_thread_->join();
+     }
++#if defined(_WIN32) && defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++    wsarecvmsg_ = nullptr;
++#endif
+ 
+     return Result::SUCCESS;
+ }
+@@ -350,6 +354,9 @@ Result UdpTransport::create_socket() {
+ Result UdpTransport::create_socket() {
+     platform::ScopedLock const lock(socket_mutex_);
+ 
++#if defined(_WIN32) && defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++    wsarecvmsg_ = nullptr;
++#endif
+     socket_fd_ = someip_socket(AF_INET, SOCK_DGRAM, 0);
+     if (socket_fd_ == SOMEIP_INVALID_SOCKET) {
+         return Result::NETWORK_ERROR;
+@@ -413,7 +420,13 @@ Result UdpTransport::create_socket() {
+     }
+ 
+     // Destination address for multicast vs unicast filtering (POSIX only).
++#if defined(_WIN32) && defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++    wsarecvmsg_ = (someip_enable_recv_dest(socket_fd_) == 0)
++                      ? someip_query_wsarecvmsg(socket_fd_)
++                      : nullptr;
++#else
+     static_cast<void>(someip_enable_recv_dest(socket_fd_));
++#endif
+ 
+     return Result::SUCCESS;
+ }
 @@ -514,8 +515,10 @@ std::optional<MulticastError> UdpTransport::last_multicast_error() const {
  /** @implements REQ_TRANSPORT_010, REQ_TP_091, REQ_TRANSPORT_026
   *  @satisfies feat_req_someiptp_785 */
@@ -701,6 +1035,236 @@ index 0689c3c..7372ced 100644
  
      while (running_) {
          if (tp_manager_) {
+@@ -534,95 +537,115 @@ void UdpTransport::receive_loop() {
+         }
+ 
+         if (result == Result::SUCCESS && bytes_received > 0) {
+-            MessagePtr const message = platform::allocate_message();
+-            if (!message) {
+-                MessageRejectionInfo info;
+-                info.sender = sender;
+-                info.result = Result::OUT_OF_MEMORY;
+-                info.stage = MessageRejectionStage::DESERIALIZE;
+-                fill_rejection_ids(info, buffer.data(), bytes_received);
+-                notify_rejection(info);
+-                continue;
+-            }
+-
+-            bool delivered = false;
+-            const bool tp_datagram = config_.enable_tp && tp_manager_ &&
+-                bytes_received >= 15 &&
+-                (buffer.data()[14] & 0x20U) != 0U;
+-
+-            if (tp_datagram) {
+-                const uint32_t sender_ipv4 = ntohl(someip_inet_addr(sender.get_address().c_str()));
+-                Result ingest_error = Result::SUCCESS;
+-                if (tp_manager_->ingest_datagram(buffer.data(), bytes_received, *message,
+-                                                 sender_ipv4, sender.get_port(),
+-                                                 &ingest_error)) {
+-                    // E2E is checked on the reassembled message, not on a segment.
+-                    if (config_.e2e_receive.empty()) {
++            size_t offset = 0;
++            while (offset < bytes_received) {
++                const uint8_t* const frame_data = buffer.data() + offset;
++                const size_t remaining = bytes_received - offset;
++                size_t frame_size = remaining;
++
++                if (remaining >= 16) {
++                    const uint32_t wire_length =
++                        (static_cast<uint32_t>(frame_data[4]) << 24U) |
++                        (static_cast<uint32_t>(frame_data[5]) << 16U) |
++                        (static_cast<uint32_t>(frame_data[6]) << 8U) |
++                        static_cast<uint32_t>(frame_data[7]);
++                    if (wire_length >= 8U && static_cast<uint64_t>(wire_length) + 8ULL <= remaining) {
++                        frame_size = static_cast<size_t>(wire_length) + 8U;
++                    }
++                }
++
++                MessagePtr const message = platform::allocate_message();
++                if (!message) {
++                    MessageRejectionInfo info;
++                    info.sender = sender;
++                    info.result = Result::OUT_OF_MEMORY;
++                    info.stage = MessageRejectionStage::DESERIALIZE;
++                    fill_rejection_ids(info, frame_data, frame_size);
++                    notify_rejection(info);
++                    break;
++                }
++
++                bool delivered = false;
++                const bool tp_datagram = config_.enable_tp && tp_manager_ &&
++                    frame_size >= 15 &&
++                    (frame_data[14] & 0x20U) != 0U;
++
++                if (tp_datagram) {
++                    const uint32_t sender_ipv4 = ntohl(someip_inet_addr(sender.get_address().c_str()));
++                    Result ingest_error = Result::SUCCESS;
++                    if (tp_manager_->ingest_datagram(frame_data, frame_size, *message,
++                                                     sender_ipv4, sender.get_port(),
++                                                     &ingest_error)) {
++                        // E2E is checked on the reassembled message, not on a segment.
++                        if (config_.e2e_receive.empty()) {
++                            delivered = true;
++                        } else {
++                            const platform::ByteBuffer wire = message->serialize();
++                            const e2e::E2EReceiveOutcome e2e_outcome = e2e::receive_if_e2e_protected(
++                                config_.e2e_receive, wire.data(), wire.size(), *message);
++                            if (e2e_outcome.status == e2e::E2EReceiveStatus::REJECTED) {
++                                MessageRejectionInfo info;
++                                info.sender = sender;
++                                info.result = e2e_outcome.result;
++                                info.stage = e2e_outcome.integrity_failure
++                                                 ? MessageRejectionStage::E2E_INTEGRITY
++                                                 : MessageRejectionStage::DESERIALIZE;
++                                fill_rejection_ids(info, *message, wire.size());
++                                notify_rejection(info);
++                            } else {
++                                delivered = true;
++                            }
++                        }
++                    } else if (ingest_error != Result::SUCCESS) {
++                        MessageRejectionInfo info;
++                        info.sender = sender;
++                        info.result = ingest_error;
++                        info.stage = MessageRejectionStage::TP_REASSEMBLY;
++                        fill_rejection_ids(info, frame_data, frame_size);
++                        notify_rejection(info);
++                    }
++                    // Incomplete reassembly is not a rejection; wait for more segments.
++                } else {
++                    const e2e::E2EReceiveOutcome e2e_outcome = e2e::receive_if_e2e_protected(
++                        config_.e2e_receive, frame_data, frame_size, *message);
++                    if (e2e_outcome.status == e2e::E2EReceiveStatus::REJECTED) {
++                        MessageRejectionInfo info;
++                        info.sender = sender;
++                        info.result = e2e_outcome.result;
++                        info.stage = e2e_outcome.integrity_failure
++                                         ? MessageRejectionStage::E2E_INTEGRITY
++                                         : MessageRejectionStage::DESERIALIZE;
++                        // try_deserialize can fail before it writes Message IDs.
++                        if (e2e_outcome.integrity_failure) {
++                            fill_rejection_ids(info, *message, frame_size);
++                        } else {
++                            fill_rejection_ids(info, frame_data, frame_size);
++                        }
++                        notify_rejection(info);
++                    } else if (e2e_outcome.status == e2e::E2EReceiveStatus::ACCEPTED ||
++                               message->deserialize(frame_data, frame_size)) {
+                         delivered = true;
+                     } else {
+-                        const platform::ByteBuffer wire = message->serialize();
+-                        const e2e::E2EReceiveOutcome e2e_outcome = e2e::receive_if_e2e_protected(
+-                            config_.e2e_receive, wire.data(), wire.size(), *message);
+-                        if (e2e_outcome.status == e2e::E2EReceiveStatus::REJECTED) {
+-                            MessageRejectionInfo info;
+-                            info.sender = sender;
+-                            info.result = e2e_outcome.result;
+-                            info.stage = e2e_outcome.integrity_failure
+-                                             ? MessageRejectionStage::E2E_INTEGRITY
+-                                             : MessageRejectionStage::DESERIALIZE;
+-                            fill_rejection_ids(info, *message, wire.size());
+-                            notify_rejection(info);
+-                        } else {
+-                            delivered = true;
+-                        }
++                        MessageRejectionInfo info;
++                        info.sender = sender;
++                        info.result = Result::MALFORMED_MESSAGE;
++                        info.stage = MessageRejectionStage::DESERIALIZE;
++                        fill_rejection_ids(info, frame_data, frame_size);
++                        notify_rejection(info);
+                     }
+-                } else if (ingest_error != Result::SUCCESS) {
+-                    MessageRejectionInfo info;
+-                    info.sender = sender;
+-                    info.result = ingest_error;
+-                    info.stage = MessageRejectionStage::TP_REASSEMBLY;
+-                    fill_rejection_ids(info, buffer.data(), bytes_received);
+-                    notify_rejection(info);
+                 }
+-                // Incomplete reassembly is not a rejection; wait for more segments.
+-            } else {
+-                const e2e::E2EReceiveOutcome e2e_outcome = e2e::receive_if_e2e_protected(
+-                    config_.e2e_receive, buffer.data(), bytes_received, *message);
+-                if (e2e_outcome.status == e2e::E2EReceiveStatus::REJECTED) {
+-                    MessageRejectionInfo info;
+-                    info.sender = sender;
+-                    info.result = e2e_outcome.result;
+-                    info.stage = e2e_outcome.integrity_failure
+-                                     ? MessageRejectionStage::E2E_INTEGRITY
+-                                     : MessageRejectionStage::DESERIALIZE;
+-                    // try_deserialize can fail before it writes Message IDs.
+-                    if (e2e_outcome.integrity_failure) {
+-                        fill_rejection_ids(info, *message, bytes_received);
++
++                if (delivered) {
++                    auto* l = listener_.load(std::memory_order_acquire);
++                    if (l != nullptr) {
++                        l->on_message_received(message, sender, destination);
+                     } else {
+-                        fill_rejection_ids(info, buffer.data(), bytes_received);
++                        platform::ScopedLock const lock(queue_mutex_);
++                        receive_queue_.emplace(message, sender);
++                        queue_cv_.notify_one();
+                     }
+-                    notify_rejection(info);
+-                } else if (e2e_outcome.status == e2e::E2EReceiveStatus::ACCEPTED ||
+-                           message->deserialize(buffer.data(), bytes_received)) {
+-                    delivered = true;
+-                } else {
+-                    MessageRejectionInfo info;
+-                    info.sender = sender;
+-                    info.result = Result::MALFORMED_MESSAGE;
+-                    info.stage = MessageRejectionStage::DESERIALIZE;
+-                    fill_rejection_ids(info, buffer.data(), bytes_received);
+-                    notify_rejection(info);
+                 }
+-            }
+ 
+-            if (delivered) {
+-                auto* l = listener_.load(std::memory_order_acquire);
+-                if (l != nullptr) {
+-                    l->on_message_received(message, sender, destination);
+-                } else {
+-                    platform::ScopedLock const lock(queue_mutex_);
+-                    receive_queue_.emplace(message, sender);
+-                    queue_cv_.notify_one();
+-                }
++                offset += frame_size;
+             }
+         } else if (result == Result::NOT_CONNECTED) {
+@@ -688,15 +726,23 @@ Result UdpTransport::receive_data(platform::ByteBuffer& data, Endpoint& sender,
+     destination = Endpoint("", 0);
+ 
+     std::array<char, INET_ADDRSTRLEN> dest_ip{};
+-    ssize_t received = someip_recvfrom_with_dest(
+-        socket_fd_, data.data(), data.size(), 0,
+-        reinterpret_cast<sockaddr*>(&src_addr), &addr_len,
+-        dest_ip.data(), dest_ip.size());
++    auto recv_once = [&]() -> ssize_t {
++#if defined(_WIN32) && defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
++        return wsarecvmsg_ != nullptr
++                   ? someip_recvfrom_with_dest(socket_fd_, data.data(), data.size(), 0,
++                                               reinterpret_cast<sockaddr*>(&src_addr), &addr_len,
++                                               dest_ip.data(), dest_ip.size(), wsarecvmsg_)
++                   : someip_recvfrom(socket_fd_, data.data(), data.size(), 0,
++                                     reinterpret_cast<sockaddr*>(&src_addr), &addr_len);
++#else
++        return someip_recvfrom_with_dest(socket_fd_, data.data(), data.size(), 0,
++                                         reinterpret_cast<sockaddr*>(&src_addr), &addr_len,
++                                         dest_ip.data(), dest_ip.size());
++#endif
++    };
++    ssize_t received = recv_once();
+     while (received < 0 && someip_socket_errno() == SOMEIP_EINTR) {
+-        received = someip_recvfrom_with_dest(
+-            socket_fd_, data.data(), data.size(), 0,
+-            reinterpret_cast<sockaddr*>(&src_addr), &addr_len,
+-            dest_ip.data(), dest_ip.size());
++        received = recv_once();
+     }
+ 
+     if (received < 0) {
 diff --git a/tests/test_message.cpp b/tests/test_message.cpp
 index 0e07af5..09f5f23 100644
 --- a/tests/test_message.cpp
