@@ -135,6 +135,7 @@ class TypeDecl:
     fields: List[StructField] = field(default_factory=list)
     enum_underlying: str = ""
     enum_values: List[Tuple[str, int]] = field(default_factory=list)
+    enum_labels: Dict[str, str] = field(default_factory=dict)
     struct_length_width: Optional[int] = None
     alignment: Optional[int] = None
     endian: Optional[str] = None
@@ -255,7 +256,7 @@ def scoped_descendants(element: ET.Element, names: Iterable[str]) -> Iterable[ET
         tag = local_name(child.tag)
         if tag in wanted:
             yield child
-        if tag not in {"ELEMENTS", "SUB-ELEMENTS"}:
+        if tag not in {"ELEMENTS", "SUB-ELEMENTS", "NAMESPACES"}:
             pending.extend(reversed(list(child)))
 
 
@@ -736,13 +737,17 @@ class ArxmlModel:
                     elements.append((child, child_ref))
             references = descendant_texts(item.element, DATA_TYPE_REF_TAGS | {"TEMPLATE-TYPE-REF"})
             for reference in references:
-                target = normalize_ref(reference)
-                target = self.application_mappings.get(target, target)
-                target_item = self.items.get(target)
-                if target_item is None or local_name(target_item.element.tag) not in TYPE_TAGS or target in reachable:
-                    continue
-                reachable.add(target)
-                pending.append(target)
+                try:
+                    raw_target = self.resolve(reference, current).ref
+                except UnresolvedReference:
+                    raw_target = normalize_ref(reference)
+                mapped_target = self.application_mappings.get(raw_target, raw_target)
+                for target in dict.fromkeys((raw_target, mapped_target)):
+                    target_item = self.items.get(target)
+                    if target_item is None or local_name(target_item.element.tag) not in TYPE_TAGS or target in reachable:
+                        continue
+                    reachable.add(target)
+                    pending.append(target)
         selected = {
             target: data_id
             for target, data_id in values.items()
@@ -1083,10 +1088,13 @@ class SomeipGenerator:
             for (root_ref, target), reason in self.model.unsupported_field_deployments.items():
                 if root_ref == prototype_ref:
                     raise GeneratorError(f"{target}: {reason}")
-            tlv_data_ids = {
-                self._mapped_deployment_target(target): data_id
-                for target, data_id in self.model.service_tlv_data_ids.get(prototype_ref, {}).items()
-            }
+            tlv_data_ids: Dict[str, int] = {}
+            for target, data_id in self.model.service_tlv_data_ids.get(prototype_ref, {}).items():
+                mapped_target = self._mapped_deployment_target(target)
+                previous_id = tlv_data_ids.get(mapped_target)
+                if previous_id is not None and previous_id != data_id:
+                    raise GeneratorError(f"{prototype_ref}: conflicting TLV data IDs for '{mapped_target}'")
+                tlv_data_ids[mapped_target] = data_id
             self._apply_root_deployment(type_ref, prototype_ref, defaults, overrides, tlv_data_ids)
 
     @staticmethod
@@ -1829,7 +1837,8 @@ class SomeipGenerator:
             reference = first_scoped_descendant_text(item.element, {"TYPE-REFERENCE-REF", "TYPE-TREF"})
             if not reference:
                 raise UnsupportedType(f"{item.ref}: type reference has no target")
-            return TypeDecl(item.ref, name, "alias", alias=self._expr_for_reference(reference, item.ref))
+            expression = self._expr_for_reference(reference, item.ref)
+            return self._value_decl(item, name, expression)
         if category in {"ASSOCIATIVE-MAP", "MAP"}:
             arguments = list(descendants(item.element, {"CPP-TEMPLATE-ARGUMENT"}))
             references: List[str] = []
@@ -1868,7 +1877,12 @@ class SomeipGenerator:
             expression = TypeExpr("optional", element=self._expr_for_reference(references[0], item.ref))
             return TypeDecl(item.ref, name, "alias", alias=expression)
         if category in {"VALUE", "BOOLEAN", "BOOL"}:
-            expression = self._builtin_reference_expr(direct_text(item.element, "SHORT-NAME"))
+            has_explicit_base = bool(
+                first_scoped_descendant_text(item.element, {"BASE-TYPE-REF", "SW-BASE-TYPE-REF"})
+            )
+            expression = (
+                None if has_explicit_base else self._builtin_reference_expr(direct_text(item.element, "SHORT-NAME"))
+            )
             if expression is None:
                 expression = self._parse_value_expr(item.element, item.ref)
             return self._value_decl(item, name, expression)
@@ -1882,15 +1896,19 @@ class SomeipGenerator:
             raise UnsupportedType(f"{item.ref}: CP variable-array size profiles are not supported")
         if direct_text(item.element, "IS-STRUCT-WITH-OPTIONAL-ELEMENT").lower() in {"1", "true"}:
             raise UnsupportedType(f"{item.ref}: CP availability-bitfield structures are not supported")
-        if (
+        is_cp_wrapper_candidate = (
             category in {"STRUCTURE", "RECORD"}
             and len(sub_elements) == 2
-            and normalized_category(sub_elements[1]) in {"UNION", "VARIANT"}
-        ):
+            and normalized_category(sub_elements[0]) not in {"STRUCTURE", "RECORD", "ARRAY", "VECTOR"}
+            and not self._sub_elements(sub_elements[0], "IMPLEMENTATION-DATA-TYPE-ELEMENT")
+            and first_scoped_descendant(sub_elements[0], {"ARRAY-SIZE", "MAX-NUMBER-OF-ELEMENTS"}) is None
+            and not first_scoped_descendant_text(sub_elements[0], {"ARRAY-SIZE-SEMANTICS"})
+        )
+        if is_cp_wrapper_candidate and normalized_category(sub_elements[1]) in {"UNION", "VARIANT"}:
             selector = self._parse_value_expr(sub_elements[0], item.ref)
             if any(self._is_unsigned_scalar_expr(selector, width) for width in (8, 16, 32)):
                 raise UnsupportedType(f"{item.ref}: CP wrapped unions are not supported")
-        if category in {"STRUCTURE", "RECORD"} and len(sub_elements) == 2:
+        if is_cp_wrapper_candidate:
             array_semantics = direct_text(sub_elements[1], "ARRAY-SIZE-SEMANTICS").upper()
             if array_semantics == "VARIABLE-SIZE":
                 size_indicator = self._parse_value_expr(sub_elements[0], item.ref)
@@ -1925,7 +1943,7 @@ class SomeipGenerator:
             if not reference:
                 raise UnsupportedType(f"{item.ref}: type reference has no target")
             target = self.model.resolve(reference, item.ref)
-            return TypeDecl(item.ref, name, "alias", alias=self._expr_for_item(target, item.ref))
+            return self._value_decl(item, name, self._expr_for_item(target, item.ref))
         if category in {"BITFIELD", "BIT-FIELD"}:
             raise UnsupportedType(f"{item.ref}: this tool does not generate {category.lower()} deployments yet")
 
@@ -1963,21 +1981,26 @@ class SomeipGenerator:
         return None
 
     def _value_decl(self, item: XmlItem, name: str, expression: TypeExpr) -> TypeDecl:
-        if expression.kind == "scalar" and expression.value.startswith("uint"):
-            enum_values = self._parse_enum_values(item.element, item.ref)
-            if enum_values:
-                width = int(re.search(r"(8|16|32|64)", expression.value).group(1))
-                if any(value < 0 or value >= 1 << width for _, value in enum_values):
+        enum_values, enum_labels = self._parse_enum_values(item.element, item.ref)
+        if enum_values:
+            unsigned_width = next(
+                (width for width in (8, 16, 32, 64) if self._is_unsigned_scalar_expr(expression, width)),
+                None,
+            )
+            if unsigned_width is not None:
+                underlying = f"uint{unsigned_width}_t"
+                if any(value < 0 or value >= 1 << unsigned_width for _, value in enum_values):
                     self.warnings.append(
-                        f"{item.ref}: enum constants do not fit {expression.value}; generated an integer alias"
+                        f"{item.ref}: enum constants do not fit {underlying}; generated an integer alias"
                     )
                     return TypeDecl(item.ref, name, "alias", alias=expression)
                 return TypeDecl(
                     item.ref,
                     name,
                     "enum",
-                    enum_underlying=expression.value,
+                    enum_underlying=underlying,
                     enum_values=enum_values,
+                    enum_labels=enum_labels,
                 )
         return TypeDecl(item.ref, name, "alias", alias=expression)
 
@@ -2011,11 +2034,44 @@ class SomeipGenerator:
             has_array_size = first_scoped_descendant(
                 member, {"ARRAY-SIZE", "MAX-NUMBER-OF-ELEMENTS"}
             ) is not None
-            if category in {"STRUCTURE", "RECORD"}:
+            has_array_semantics = bool(first_scoped_descendant_text(member, {"ARRAY-SIZE-SEMANTICS"}))
+            has_inline_sub_elements = bool(self._sub_elements(member, element_tag))
+            type_ref = first_scoped_descendant_text(member, DATA_TYPE_REF_TAGS)
+            ref_is_array = False
+            if type_ref and not has_array_size and not has_array_semantics and not has_inline_sub_elements:
+                cur_ref: Optional[str] = type_ref
+                seen_refs: Set[str] = set()
+                while cur_ref:
+                    try:
+                        target_item = self.model.resolve(cur_ref, member_context)
+                    except UnresolvedReference:
+                        break
+                    if target_item.ref in seen_refs:
+                        break
+                    seen_refs.add(target_item.ref)
+                    target_tag = local_name(target_item.element.tag)
+                    target_cat = normalized_category(target_item.element)
+                    if target_tag == "APPLICATION-ARRAY-DATA-TYPE" or target_cat in {"ARRAY", "VECTOR"}:
+                        ref_is_array = True
+                        break
+                    mapped = self.model.application_mappings.get(target_item.ref)
+                    if mapped:
+                        cur_ref = mapped
+                        continue
+                    if target_cat in {"TYPE-REFERENCE", "REFERENCE"}:
+                        cur_ref = first_scoped_descendant_text(target_item.element, DATA_TYPE_REF_TAGS)
+                        continue
+                    break
+            is_string_category = category in {"STRING", "TEXT", "UTF-8", "UTF8"}
+            if category in {"STRUCTURE", "RECORD"} and (has_inline_sub_elements or not type_ref):
                 expression = self._parse_inline_structure(member, member_context)
-                if has_array_size:
+                if has_array_size or has_array_semantics:
                     expression = self._apply_array_dimension(member, expression, member_context)
-            elif category in {"ARRAY", "VECTOR"} or has_array_size:
+            elif (
+                (category in {"ARRAY", "VECTOR"} and not ref_is_array)
+                or has_array_size
+                or (has_array_semantics and not is_string_category)
+            ):
                 expression = self._parse_array_element(member, f"{context}/{short_name}")
             else:
                 expression = self._parse_value_expr(member, member_context)
@@ -2048,10 +2104,6 @@ class SomeipGenerator:
         return self._parse_array_element(array_element, context)
 
     def _parse_array_element(self, element: ET.Element, context: str) -> TypeExpr:
-        if normalized_category(element) in {"STRUCTURE", "RECORD"}:
-            value_expr = self._parse_inline_structure(element, context + "/element")
-            return self._apply_array_dimension(element, value_expr, context)
-
         reference = first_scoped_descendant_text(
             element,
             {
@@ -2063,10 +2115,14 @@ class SomeipGenerator:
                 "TYPE-TREF",
             },
         )
+        nested_elements = self._sub_elements(element, "IMPLEMENTATION-DATA-TYPE-ELEMENT")
+        if normalized_category(element) in {"STRUCTURE", "RECORD"} and (nested_elements or not reference):
+            value_expr = self._parse_inline_structure(element, context + "/element")
+            return self._apply_array_dimension(element, value_expr, context)
+
         if reference:
             value_expr = self._expr_for_reference(reference, context)
         else:
-            nested_elements = self._sub_elements(element, "IMPLEMENTATION-DATA-TYPE-ELEMENT")
             if len(nested_elements) > 1:
                 raise UnsupportedType(f"{context}: array element contains multiple nested implementation elements")
             if nested_elements:
@@ -2075,7 +2131,9 @@ class SomeipGenerator:
                 nested_has_array_size = first_scoped_descendant(
                     nested, {"ARRAY-SIZE", "MAX-NUMBER-OF-ELEMENTS"}
                 ) is not None
-                if nested_category in {"STRUCTURE", "RECORD"}:
+                nested_ref = first_scoped_descendant_text(nested, DATA_TYPE_REF_TAGS)
+                nested_has_subs = bool(self._sub_elements(nested, "IMPLEMENTATION-DATA-TYPE-ELEMENT"))
+                if nested_category in {"STRUCTURE", "RECORD"} and (nested_has_subs or not nested_ref):
                     value_expr = self._parse_inline_structure(nested, context + "/element")
                     if nested_has_array_size:
                         value_expr = self._apply_array_dimension(nested, value_expr, context + "/element")
@@ -2142,7 +2200,9 @@ class SomeipGenerator:
             return self._base_type_expr(item, context)
         if tag in {"CUSTOM-CPP-IMPLEMENTATION-DATA-TYPE", "STD-CPP-IMPLEMENTATION-DATA-TYPE"}:
             category = normalized_category(item.element)
-            if category in {"VALUE", "BOOLEAN", "BOOL"}:
+            if category in {"VALUE", "BOOLEAN", "BOOL"} and not first_scoped_descendant_text(
+                item.element, {"BASE-TYPE-REF", "SW-BASE-TYPE-REF", "COMPU-METHOD-REF"}
+            ):
                 expression = self._builtin_reference_expr(direct_text(item.element, "SHORT-NAME"))
                 if expression is not None:
                     return expression
@@ -2205,16 +2265,22 @@ class SomeipGenerator:
             "STD-CPP-IMPLEMENTATION-DATA-TYPE",
         }:
             return False
-        if self._parse_enum_values(item.element, item.ref):
+        if self._parse_enum_values(item.element, item.ref)[0]:
             return False
 
         category = normalized_category(item.element)
         if tag in {"CUSTOM-CPP-IMPLEMENTATION-DATA-TYPE", "STD-CPP-IMPLEMENTATION-DATA-TYPE"}:
             if category not in {"VALUE", "BOOLEAN", "BOOL", "TYPE-REFERENCE", "REFERENCE"}:
                 return False
-            builtin = self._builtin_reference_expr(direct_text(item.element, "SHORT-NAME"))
-            if builtin is not None:
-                return self._is_unsigned_scalar_expr(builtin, width, visited)
+            has_explicit_target = bool(
+                first_scoped_descendant_text(
+                    item.element, {"BASE-TYPE-REF", "SW-BASE-TYPE-REF", "TYPE-REFERENCE-REF", "TYPE-TREF"}
+                )
+            )
+            if not has_explicit_target:
+                builtin = self._builtin_reference_expr(direct_text(item.element, "SHORT-NAME"))
+                if builtin is not None:
+                    return self._is_unsigned_scalar_expr(builtin, width, visited)
         try:
             target = self._parse_value_expr(item.element, item.ref)
         except UnsupportedType:
@@ -2224,16 +2290,24 @@ class SomeipGenerator:
     def _builtin_reference_expr(self, reference: str) -> Optional[TypeExpr]:
         short_name = normalize_ref(reference).rsplit("/", 1)[-1]
         upper = re.sub(r"[^A-Z0-9]+", "", short_name.upper())
+        if upper.startswith("STD") and len(upper) > 3:
+            upper = upper[3:]
         if "UTF16" in upper:
             return TypeExpr("u16string", "little" if "UTF16LE" in upper else "big")
         if upper in {"UTF8", "UTF8STRING", "STRING", "STRINGUTF8"}:
             return TypeExpr("string")
-        if upper in {"FLOAT", "FLOAT32"}:
+        if upper in {"FLOAT", "FLOAT32", "FLOAT32T", "SINGLE"}:
             return TypeExpr("scalar", "float")
-        if upper in {"DOUBLE", "FLOAT64"}:
+        if upper in {"DOUBLE", "FLOAT64", "FLOAT64T"}:
             return TypeExpr("scalar", "double")
-        scalar = self._scalar_from_text(short_name, 0)
-        return TypeExpr("scalar", scalar) if scalar else None
+        if upper in {"BOOL", "BOOLEAN", "BOOLEANT"}:
+            return TypeExpr("scalar", "bool")
+        scalar_match = re.fullmatch(r"(U?INT|SINT|UNSIGNEDINT|SIGNEDINT)(8|16|32|64)T?", upper)
+        if scalar_match:
+            prefix, width = scalar_match.groups()
+            signed = prefix in {"INT", "SINT", "SIGNEDINT"}
+            return TypeExpr("scalar", f"{'int' if signed else 'uint'}{width}_t")
+        return None
 
     def _base_type_expr(self, item: XmlItem, context: str) -> TypeExpr:
         encoding = first_descendant_text(item.element, {"BASE-TYPE-ENCODING"})
@@ -2242,14 +2316,19 @@ class SomeipGenerator:
         combined = " ".join(value for value in (encoding, native, short_name) if value)
         upper = combined.upper().replace("_", "-")
         if "UTF-16" in upper or "UTF16" in upper:
+            byte_order = first_descendant_text(item.element, {"BYTE-ORDER"}).upper().replace("_", "-")
+            little_order = byte_order in {"MOST-SIGNIFICANT-BYTE-LAST", "LITTLE-ENDIAN"}
             if encoding:
                 try:
                     normalized_encoding = normalize_string_encoding(encoding)
                 except ValueError as error:
                     raise UnsupportedType(f"{context}: unsupported string encoding '{encoding}'") from error
-                return TypeExpr("u16string", "little" if normalized_encoding == "utf16le" else "big")
+                is_little = normalized_encoding == "utf16le" or (
+                    re.sub(r"[^A-Z0-9]+", "", encoding.upper()) == "UTF16" and little_order
+                )
+                return TypeExpr("u16string", "little" if is_little else "big")
             normalized = re.sub(r"[^A-Z0-9]+", "", upper)
-            return TypeExpr("u16string", "little" if "UTF16LE" in normalized else "big")
+            return TypeExpr("u16string", "little" if ("UTF16LE" in normalized or little_order) else "big")
         if "UCS-2" in upper or "UCS2" in upper:
             raise UnsupportedType(f"{context}: UCS-2 strings are not supported by VLink's SOME/IP codec")
         if any(token in upper for token in ("UTF-8", "UTF8")):
@@ -2260,6 +2339,29 @@ class SomeipGenerator:
             bits = parse_integer(size_text) if size_text else 0
         except ValueError as error:
             raise UnsupportedType(f"{context}: invalid BASE-TYPE-SIZE '{size_text}'") from error
+        normalized_encoding = re.sub(r"[^A-Z0-9]+", "", encoding.upper()) if encoding else ""
+        if normalized_encoding not in {
+            "",
+            "NONE",
+            "2C",
+            "2SCOMPLEMENT",
+            "TWOSCOMPLEMENT",
+            "IEEE754",
+            "IEEE75432",
+            "IEEE75464",
+            "FLOAT",
+            "FLOAT32",
+            "FLOAT64",
+            "SINGLE",
+            "DOUBLE",
+            "BOOLEAN",
+            "BOOL",
+            "SIGNED",
+            "UNSIGNED",
+        }:
+            raise UnsupportedType(
+                f"{context}: cannot map SW-BASE-TYPE '{item.ref}' (encoding='{encoding}', size='{size_text}')"
+            )
         scalar = self._scalar_from_text(encoding, bits) if encoding else ""
         if not scalar:
             scalar = self._scalar_from_text(" ".join((native, short_name)), bits)
@@ -2309,11 +2411,16 @@ class SomeipGenerator:
             if fill != 0:
                 raise UnsupportedType(f"{context}: non-zero SW-FILL-CHARACTER is not supported")
         encoding = first_descendant_text(element, {"STRING-ENCODING", "ENCODING"})
-        if not encoding:
-            base_ref = first_descendant_text(element, {"BASE-TYPE-REF"})
+        byte_order = first_descendant_text(element, {"BYTE-ORDER"})
+        needs_base_order = bool(encoding) and not byte_order and re.sub(r"[^A-Z0-9]+", "", encoding.upper()) == "UTF16"
+        if not encoding or needs_base_order:
+            base_ref = first_descendant_text(element, {"BASE-TYPE-REF", "SW-BASE-TYPE-REF"})
             if base_ref:
                 base = self.model.resolve(base_ref, context)
-                encoding = first_descendant_text(base.element, {"BASE-TYPE-ENCODING"})
+                if not encoding:
+                    encoding = first_descendant_text(base.element, {"BASE-TYPE-ENCODING"})
+                if not byte_order:
+                    byte_order = first_descendant_text(base.element, {"BYTE-ORDER"})
         semantics = first_descendant_text(element, {"ARRAY-SIZE-SEMANTICS"})
         fixed = semantics.upper().replace("_", "-") in {"FIXED", "FIXED-SIZE", "STATIC"}
         maximum_text = first_descendant_text(element, {"SW-MAX-TEXT-SIZE"})
@@ -2332,38 +2439,56 @@ class SomeipGenerator:
         if normalized == "utf8":
             return TypeExpr("fixed_string" if fixed else "string", maximum=maximum)
         kind = "fixed_u16string" if fixed else "u16string"
-        return TypeExpr(kind, "little" if normalized == "utf16le" else "big", maximum=maximum)
+        is_little = normalized == "utf16le" or (
+            re.sub(r"[^A-Z0-9]+", "", encoding.upper()) == "UTF16"
+            and byte_order.upper().replace("_", "-") in {"MOST-SIGNIFICANT-BYTE-LAST", "LITTLE-ENDIAN"}
+        )
+        return TypeExpr(kind, "little" if is_little else "big", maximum=maximum)
 
-    def _parse_enum_values(self, element: ET.Element, context: str) -> List[Tuple[str, int]]:
+    def _parse_enum_values(self, element: ET.Element, context: str) -> Tuple[List[Tuple[str, int]], Dict[str, str]]:
         compu_ref = first_descendant_text(element, {"COMPU-METHOD-REF"})
         if not compu_ref:
-            return []
+            return [], {}
         compu_item = self.model.resolve(compu_ref, context)
         if local_name(compu_item.element.tag) != "COMPU-METHOD":
-            return []
+            return [], {}
+        compu_category = normalized_category(compu_item.element)
+        if compu_category and compu_category != "TEXTTABLE":
+            return [], {}
 
         values: List[Tuple[str, int]] = []
+        labels: Dict[str, str] = {}
         used: Set[str] = set()
         for scale in descendants(compu_item.element, {"COMPU-SCALE"}):
-            lower = first_descendant_text(scale, {"LOWER-LIMIT"})
-            upper = first_descendant_text(scale, {"UPPER-LIMIT"})
+            lower_elem = first_descendant(scale, {"LOWER-LIMIT"})
+            upper_elem = first_descendant(scale, {"UPPER-LIMIT"})
+            lower = (lower_elem.text or "").strip() if lower_elem is not None else ""
+            upper = (upper_elem.text or "").strip() if upper_elem is not None else ""
+            if (lower_elem is not None and lower_elem.attrib.get("INTERVAL-TYPE", "").upper() == "OPEN") or (
+                upper_elem is not None and upper_elem.attrib.get("INTERVAL-TYPE", "").upper() == "OPEN"
+            ):
+                continue
             label = first_descendant_text(scale, {"SYMBOL"})
             if not label:
                 label = first_descendant_text(scale, {"VT"})
             if not label:
                 label = first_descendant_text(scale, {"SHORT-LABEL"})
-            if not lower or not label or (upper and upper != lower):
+            if not lower or not label:
                 continue
             try:
                 numeric = parse_integer(lower)
+                if upper and parse_integer(upper) != numeric:
+                    continue
             except ValueError:
                 continue
-            name = sanitize_identifier(label, "Value")
+            raw_identifier = sanitize_identifier(label, "Value")
+            name = raw_identifier
             if not name.startswith("k"):
                 name = "k" + name[0].upper() + name[1:]
             name = unique_name(name, used)
             values.append((name, numeric))
-        return values
+            labels.setdefault(label, name)
+        return values, labels
 
     def _render_initial_factory(self, initial: InitialValue, function_name: str) -> List[str]:
         expression = TypeExpr("ref", initial.type_ref)
@@ -2507,11 +2632,31 @@ class SomeipGenerator:
         try:
             numeric = parse_integer(value)
         except ValueError:
-            wanted = sanitize_identifier(value, "Value").lower()
+            exact = declaration.enum_labels.get(value)
+            if exact is not None:
+                return f"{type_name}::{exact}"
             for name, _ in declaration.enum_values:
-                label = name[1:] if name.startswith("k") else name
-                if label.lower() == wanted:
+                if name == value:
                     return f"{type_name}::{name}"
+            wanted = sanitize_identifier(value, "Value").lower()
+            fuzzy = [
+                name
+                for raw, name in declaration.enum_labels.items()
+                if sanitize_identifier(raw, "Value").lower() == wanted
+            ]
+            if len(fuzzy) == 1:
+                return f"{type_name}::{fuzzy[0]}"
+            if len(fuzzy) > 1:
+                raise GeneratorError(f"{context}: ambiguous {declaration.name} enumeration label '{value}'")
+            matches = [
+                name
+                for name, _ in declaration.enum_values
+                if name.lower() == wanted or (name[1:] if name.startswith("k") else name).lower() == wanted
+            ]
+            if len(matches) == 1:
+                return f"{type_name}::{matches[0]}"
+            if len(matches) > 1:
+                raise GeneratorError(f"{context}: ambiguous {declaration.name} enumeration label '{value}'")
             raise GeneratorError(f"{context}: unknown {declaration.name} enumeration label '{value}'")
 
         for name, enum_value in declaration.enum_values:
@@ -2610,7 +2755,7 @@ class SomeipGenerator:
                         normalize_string_encoding(text)
                     except ValueError:
                         self.warnings.append(f"{source}: unsupported {tag}={text}")
-                elif "LENGTH-FIELD-SIZE" in tag:
+                elif "LENGTH-FIELD-SIZE" in tag and tag != "IS-DYNAMIC-LENGTH-FIELD-SIZE":
                     try:
                         size = parse_integer(text)
                     except ValueError:
@@ -3093,15 +3238,24 @@ class SomeipGenerator:
                     f"{fixed_string.maximum}U)"
                 )
             return f"VLINK_SOMEIP_FIXED_UTF16_{suffix}({member.name}, {fixed_string.size}U, {width}U)"
-        if member.utf16_endian is not None:
+        utf16_endian = member.utf16_endian
+        if utf16_endian is None:
+            inferred_utf16 = self._string_endian(member.type_expr)
+            if inferred_utf16 == "little":
+                utf16_endian = "little"
+            elif inferred_utf16 is None and self._contains_utf16_little(member.type_expr):
+                raise GeneratorError(
+                    f"{member.source_ref}: nested UTF-16LE cannot be expressed by VLink SOME/IP field macros"
+                )
+        if utf16_endian is not None:
             width = 4 if member.length_width is None else member.length_width
             if maximum is not None:
-                endian = "kLittle" if member.utf16_endian == "little" else "kBig"
+                endian = "kLittle" if utf16_endian == "little" else "kBig"
                 return (
                     f"VLINK_SOMEIP_UTF16_MAX({member.name}, {width}U, "
                     f"vlink::SomeipSerializer::Endian::{endian}, {maximum}U)"
                 )
-            suffix = "LE" if member.utf16_endian == "little" else "BE"
+            suffix = "LE" if utf16_endian == "little" else "BE"
             return f"VLINK_SOMEIP_UTF16_{suffix}({member.name}, {width}U)"
         if self._length_kind(member.type_expr) == "union":
             length_width = 4 if member.length_width is None else member.length_width
