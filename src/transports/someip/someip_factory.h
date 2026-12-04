@@ -50,6 +50,7 @@
 
 #include "./base/condition_variable.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./transports/someip_transport.h"
 
 namespace vlink {
@@ -96,6 +97,33 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   ~SomeipFactory() override;
 
  public:
+  struct EndpointRegistry;
+
+  using LocalEndpointKey = std::pair<bool, uint16_t>;
+
+  struct EndpointLease final {
+    EndpointLease() = default;
+
+    EndpointLease(std::shared_ptr<EndpointRegistry> registry, LocalEndpointKey key, uint64_t id);
+
+    EndpointLease(EndpointLease&& other) noexcept;
+
+    EndpointLease& operator=(EndpointLease&& other) noexcept;
+
+    ~EndpointLease();
+
+    void mark_deferred(uint64_t thread_id);
+
+    void release();
+
+   private:
+    std::shared_ptr<EndpointRegistry> registry_;
+    LocalEndpointKey key_;
+    uint64_t id_{0};
+
+    VLINK_DISALLOW_COPY_AND_ASSIGN(EndpointLease)
+  };
+
   static bool load_global_config_file(const std::string& filepath);
 
   [[nodiscard]] static std::optional<SomeipTopicMapping> lookup_topic_mapping(std::string_view topic);
@@ -107,6 +135,11 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
                                                     const Transport::PropertiesMap& properties);
 
   [[nodiscard]] std::shared_ptr<SomeipSd> acquire_sd(const someip::sd::SdConfig& config);
+
+  void wait_for_endpoint_release(bool use_tcp, const std::string& ip, uint16_t port);
+
+  [[nodiscard]] EndpointLease acquire_endpoint_lease(bool use_tcp, const std::string& ip, uint16_t port,
+                                                     std::weak_ptr<void> owner);
 
  private:
   struct ServiceConfig final {
@@ -140,6 +173,7 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   std::unordered_map<std::string, SomeipTopicMapping> topic_mappings_;
   std::mutex sd_mtx_;
   std::map<SdDomainKey, std::weak_ptr<SomeipSd>> sds_;
+  std::shared_ptr<EndpointRegistry> endpoint_registry_;
 
   VLINK_SINGLETON_DECLARE(SomeipFactory)
 };
@@ -224,6 +258,7 @@ class SomeipServer final : public AbstractObject<SomeipID>,
   uint16_t service_id_{0};
   uint16_t instance_id_{0};
   SomeipSettings settings_;
+  SomeipFactory::EndpointLease endpoint_lease_;
   std::unique_ptr<someip::transport::ITransport> transport_;
   std::shared_ptr<SomeipSd> sd_;
   someip::e2e::E2EProtection e2e_;
@@ -254,7 +289,7 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   void unsubscribe(const SomeipTransport::Groups& groups);
 
   bool call(NodeImpl* owner, uint16_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = false, MoveFunction<void()>&& error_callback = nullptr);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
   void replay_field(NodeImpl* owner, uint16_t event);
 
@@ -272,11 +307,11 @@ class SomeipClient final : public AbstractObject<SomeipID>,
 
  private:
   struct ResponseCallback final {
-    uint16_t method{0};
     NodeImpl* owner{nullptr};
+    uint16_t method{0};
+    bool dispatch{true};
     NodeImpl::MsgCallback callback;
-    MoveFunction<void()> error_callback;
-    bool dispatch{false};
+    AckManager::RequestPtr ack;
   };
 
   bool send_message(someip::Message& message);
@@ -310,6 +345,7 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   SomeipSettings settings_;
   someip::transport::Endpoint remote_endpoint_;
   someip::transport::Endpoint sd_remote_endpoint_;
+  SomeipFactory::EndpointLease endpoint_lease_;
   std::unique_ptr<someip::transport::ITransport> transport_;
   std::shared_ptr<SomeipSd> sd_;
   someip::e2e::E2EProtection e2e_;

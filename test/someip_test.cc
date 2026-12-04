@@ -1899,6 +1899,73 @@ TEST_SUITE("someip-method") {
     }
   }
 
+  TEST_CASE("rapid server restart on same service rebinds cleanly") {
+    MESSAGE("[someip-method] rapid server restart on same service rebinds cleanly");
+
+    for (int round = 0; round < 8; ++round) {
+      struct CallbackState final {
+        std::mutex mtx;
+        std::unique_ptr<Publisher<std::string>> pub;
+        std::promise<void> destroyed;
+        bool signaled{false};
+      };
+
+      auto state = std::make_shared<CallbackState>();
+      auto destroyed_fut = state->destroyed.get_future();
+      state->pub = std::make_unique<Publisher<std::string>>(
+          SomeipTransport(0x2008, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+      std::weak_ptr<CallbackState> weak_state = state;
+      state->pub->detect_subscribers([weak_state](bool connected) {
+        if (!connected) {
+          return;
+        }
+
+        auto state = weak_state.lock();
+
+        if (!state) {
+          return;
+        }
+
+        std::unique_ptr<Publisher<std::string>> to_destroy;
+
+        {
+          std::lock_guard lock(state->mtx);
+
+          if (!state->pub || state->signaled) {
+            return;
+          }
+
+          to_destroy = std::move(state->pub);
+          state->signaled = true;
+        }
+
+        to_destroy.reset();
+        state->destroyed.set_value();
+      });
+
+      {
+        Subscriber<std::string> sub("someip://8200/1?groups=1&event=1");
+        REQUIRE(destroyed_fut.wait_for(2s) == std::future_status::ready);
+      }
+
+      {
+        std::lock_guard lock(state->mtx);
+        CHECK_FALSE(state->pub);
+      }
+
+      Server<std::string, std::string> server(SomeipTransport(0x2008, 0x0001, 0x0001));
+      server.listen([](const std::string& req, std::string& resp) { resp = "rebind:" + req; });
+
+      Client<std::string, std::string> client("someip://8200/1?method=1");
+      REQUIRE(client.wait_for_connected(2s));
+
+      const std::string payload = std::to_string(round);
+      auto resp = client.invoke(payload, 2s);
+      REQUIRE(resp.has_value());
+      CHECK_EQ(*resp, "rebind:" + payload);
+    }
+  }
+
   TEST_CASE("udp datagram unpacks multiple concatenated someip requests and returns standard errors") {
     MESSAGE("[someip-method] udp datagram unpacks multiple concatenated someip requests and returns standard errors");
 

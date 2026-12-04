@@ -23,6 +23,7 @@
 
 #include "./someip_client_impl.h"
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -73,6 +74,7 @@ void SomeipClientImpl::deinit() {
   }
 
   object_->cancel_response_callbacks(this);
+  ack_manager_.clear();
   object_->remove_impl(this);
 }
 
@@ -97,125 +99,111 @@ bool SomeipClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::
     return object_->call(this, transport_.method, req_data);
   }
 
-  auto make_guarded_callback = [callback_state = callback_state_](auto&& invoke) mutable {
-    return [callback_state = std::move(callback_state),
-            invoke = std::forward<decltype(invoke)>(invoke)](const Bytes& resp_data) mutable {
-      static thread_local const uint64_t kThreadId = Utils::get_native_thread_id();
-
-      {
-        std::lock_guard lock(callback_state->mtx);
-
-        if VUNLIKELY (!callback_state->active) {
-          return;
-        }
-
-        bool found = false;
-
-        for (auto& entry : callback_state->thread_in_flight) {
-          if (entry.first == kThreadId) {
-            ++entry.second;
-            found = true;
-            break;
-          }
-        }
-
-        if (!found) {
-          callback_state->thread_in_flight.emplace_back(kThreadId, 1);
-        }
-
-        ++callback_state->in_flight;
-      }
-
-      struct FlightGuard final {
-        CallbackState& state;
-        uint64_t thread_id{0};
-
-        ~FlightGuard() {
-          std::lock_guard lock(state.mtx);
-
-          for (size_t idx = 0; idx < state.thread_in_flight.size(); ++idx) {
-            if (state.thread_in_flight[idx].first == thread_id) {
-              if VLIKELY (--state.thread_in_flight[idx].second == 0) {
-                state.thread_in_flight[idx] = state.thread_in_flight.back();
-                state.thread_in_flight.pop_back();
-              }
-
-              break;
-            }
-          }
-
-          --state.in_flight;
-
-          if VUNLIKELY (!state.active) {
-            state.cv.notify_all();
-          }
-        }
-      } guard{*callback_state, kThreadId};
-
-      invoke(resp_data);
-    };
-  };
-
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
     if VUNLIKELY (object_->is_receive_thread()) {
       VLOG_W("SomeipClientImpl: Blocking call is not allowed on the OpenSOMEIP receive thread.");
-
       return false;
     }
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      return false;
-    }
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
 
-    auto elapsed = timer.get();
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
 
-    if VUNLIKELY (timeout.count() > 0 && elapsed >= timeout.count()) {
-      return false;
-    }
+      const auto elapsed = timer.get();
 
-    int remaining_timeout = -1;
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        return false;
+      }
 
-    if (timeout.count() > 0) {
-      const auto remaining = timeout.count() - elapsed;
-      remaining_timeout =
-          remaining > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max() : static_cast<int>(remaining);
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
     uint64_t seq = 0;
     bool has_seq = false;
 
-    auto ack_function =
-        make_guarded_callback([ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-          AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-        });
+    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
+      has_seq =
+          object_->call(this, transport_.method, req_data, std::move(callback), &seq, false, std::move(ack_request));
+      return has_seq;
+    });
 
-    auto error_function = [ack_request]() { AckManager::cancel(ack_request); };
-
-    bool ret = ack_manager_.process(std::move(ack_request), remaining_timeout,
-                                    [this, &req_data, &seq, &has_seq, ack_function = std::move(ack_function),
-                                     error_function = std::move(error_function)]() mutable {
-                                      has_seq =
-                                          object_->call(this, transport_.method, req_data, std::move(ack_function),
-                                                        &seq, false, std::move(error_function));
-                                      return has_seq;
-                                    });
-
-    if VUNLIKELY (!ret && has_seq) {
+    if VUNLIKELY (!result && has_seq) {
       object_->remove_response_callback(seq);
     }
 
-    return ret;
+    return result;
   }
 
-  auto response_callback = make_guarded_callback(std::move(callback));
+  auto response_callback = [callback_state = callback_state_, invoke = std::move(callback)](const Bytes& resp_data) {
+    static thread_local const uint64_t kThreadId = Utils::get_native_thread_id();
 
-  return object_->call(this, transport_.method, req_data, std::move(response_callback), nullptr, true);
+    {
+      std::lock_guard lock(callback_state->mtx);
+
+      if VUNLIKELY (!callback_state->active) {
+        return;
+      }
+
+      bool found = false;
+
+      for (auto& entry : callback_state->thread_in_flight) {
+        if (entry.first == kThreadId) {
+          ++entry.second;
+          found = true;
+          break;
+        }
+      }
+
+      if (!found) {
+        callback_state->thread_in_flight.emplace_back(kThreadId, 1);
+      }
+
+      ++callback_state->in_flight;
+    }
+
+    struct FlightGuard final {
+      CallbackState& state;
+      uint64_t thread_id{0};
+
+      ~FlightGuard() {
+        std::lock_guard lock(state.mtx);
+
+        for (size_t idx = 0; idx < state.thread_in_flight.size(); ++idx) {
+          if (state.thread_in_flight[idx].first == thread_id) {
+            if VLIKELY (--state.thread_in_flight[idx].second == 0) {
+              state.thread_in_flight[idx] = state.thread_in_flight.back();
+              state.thread_in_flight.pop_back();
+            }
+
+            break;
+          }
+        }
+
+        --state.in_flight;
+
+        if VUNLIKELY (!state.active) {
+          state.cv.notify_all();
+        }
+      }
+    } guard{*callback_state, kThreadId};
+
+    invoke(resp_data);
+  };
+
+  return object_->call(this, transport_.method, req_data, std::move(response_callback));
 }
 
 }  // namespace vlink

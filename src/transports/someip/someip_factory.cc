@@ -188,8 +188,147 @@ static bool parse_json_u16(const nlohmann::json& value, uint16_t& out) {
   return true;
 }
 
+// SomeipFactory::EndpointRegistry
+struct SomeipFactory::EndpointRegistry final {
+  struct Entry final {
+    std::string ip;
+    std::weak_ptr<void> owner;
+    uint64_t id{0};
+    uint64_t defer_thread_id{0};
+  };
+
+  std::mutex mtx;
+  ConditionVariable cv;
+  uint64_t next_id{1};
+  std::map<LocalEndpointKey, std::vector<Entry>> entries;
+
+  static bool addresses_conflict(const std::string& lhs, const std::string& rhs) {
+    return lhs == rhs || lhs == "0.0.0.0" || rhs == "0.0.0.0";
+  }
+
+  uint64_t acquire(const LocalEndpointKey& key, const std::string& ip, std::weak_ptr<void> owner) {
+    std::lock_guard lock(mtx);
+    uint64_t id = next_id++;
+
+    if VUNLIKELY (id == 0) {
+      id = next_id++;
+    }
+
+    entries[key].push_back(Entry{ip, std::move(owner), id, 0});
+    return id;
+  }
+
+  void mark_deferred(const LocalEndpointKey& key, uint64_t id, uint64_t thread_id) {
+    bool updated = false;
+
+    {
+      std::lock_guard lock(mtx);
+      const auto iter = entries.find(key);
+
+      if (iter != entries.end()) {
+        for (auto& entry : iter->second) {
+          if (entry.id == id) {
+            entry.defer_thread_id = thread_id;
+            updated = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (updated) {
+      cv.notify_all();
+    }
+  }
+
+  void release(const LocalEndpointKey& key, uint64_t id) {
+    bool removed = false;
+
+    {
+      std::lock_guard lock(mtx);
+      const auto iter = entries.find(key);
+
+      if (iter != entries.end()) {
+        auto& list = iter->second;
+
+        for (size_t idx = 0; idx < list.size(); ++idx) {
+          if (list[idx].id == id) {
+            list[idx] = std::move(list.back());
+            list.pop_back();
+            removed = true;
+            break;
+          }
+        }
+
+        if (list.empty()) {
+          entries.erase(iter);
+        }
+      }
+    }
+
+    if (removed) {
+      cv.notify_all();
+    }
+  }
+
+  void wait_for_release(const LocalEndpointKey& key, const std::string& ip) {
+    const auto current_thread = Utils::get_native_thread_id();
+    std::unique_lock lock(mtx);
+    cv.wait(lock, [this, &key, &ip, current_thread]() {
+      const auto iter = entries.find(key);
+
+      if (iter == entries.end()) {
+        return true;
+      }
+
+      for (const auto& entry : iter->second) {
+        if (entry.owner.expired() && entry.defer_thread_id != current_thread && addresses_conflict(entry.ip, ip)) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }
+};
+
+// SomeipFactory::EndpointLease
+SomeipFactory::EndpointLease::EndpointLease(std::shared_ptr<EndpointRegistry> registry, LocalEndpointKey key,
+                                            uint64_t id)
+    : registry_(std::move(registry)), key_(std::move(key)), id_(id) {}
+
+SomeipFactory::EndpointLease::EndpointLease(EndpointLease&& other) noexcept
+    : registry_(std::move(other.registry_)), key_(std::move(other.key_)), id_(std::exchange(other.id_, 0)) {}
+
+SomeipFactory::EndpointLease& SomeipFactory::EndpointLease::operator=(EndpointLease&& other) noexcept {
+  if (this != &other) {
+    release();
+    registry_ = std::move(other.registry_);
+    key_ = std::move(other.key_);
+    id_ = std::exchange(other.id_, 0);
+  }
+
+  return *this;
+}
+
+SomeipFactory::EndpointLease::~EndpointLease() { release(); }
+
+void SomeipFactory::EndpointLease::mark_deferred(uint64_t thread_id) {
+  if (registry_ && id_ != 0) {
+    registry_->mark_deferred(key_, id_, thread_id);
+  }
+}
+
+void SomeipFactory::EndpointLease::release() {
+  if (registry_ && id_ != 0) {
+    registry_->release(key_, id_);
+    registry_.reset();
+    id_ = 0;
+  }
+}
+
 // SomeipFactory
-SomeipFactory::SomeipFactory() {
+SomeipFactory::SomeipFactory() : endpoint_registry_(std::make_shared<EndpointRegistry>()) {
   Bytes::init_memory_pool();
 
   if (SomeipTransport::get_thread_count() != 1) {
@@ -1057,6 +1196,25 @@ std::shared_ptr<SomeipSd> SomeipFactory::acquire_sd(const someip::sd::SdConfig& 
   return sd;
 }
 
+void SomeipFactory::wait_for_endpoint_release(bool use_tcp, const std::string& ip, uint16_t port) {
+  if (port == 0 || !endpoint_registry_) {
+    return;
+  }
+
+  endpoint_registry_->wait_for_release(LocalEndpointKey{use_tcp, port}, ip);
+}
+
+SomeipFactory::EndpointLease SomeipFactory::acquire_endpoint_lease(bool use_tcp, const std::string& ip, uint16_t port,
+                                                                   std::weak_ptr<void> owner) {
+  if (port == 0 || !endpoint_registry_) {
+    return {};
+  }
+
+  const LocalEndpointKey key{use_tcp, port};
+  const uint64_t id = endpoint_registry_->acquire(key, ip, std::move(owner));
+  return EndpointLease(endpoint_registry_, key, id);
+}
+
 // SomeipServer
 SomeipServer::SomeipServer(const SomeipID& id) {
   service_id_ = std::get<1>(id);
@@ -1116,26 +1274,40 @@ SomeipServer::~SomeipServer() {
     transport_->set_listener(nullptr);
   }
 
-  if (sd_) {
-    const auto current_thread = Utils::get_native_thread_id();
+  const auto current_thread = Utils::get_native_thread_id();
+  const bool defer_sd =
+      sd_ && (sd_->is_dispatch_thread() || sd_thread_id_.load(std::memory_order_acquire) == current_thread);
+  const bool defer_transport = transport_ && (SomeipCallbackScope::contains(this) ||
+                                              receive_thread_id_.load(std::memory_order_acquire) == current_thread);
 
-    if VUNLIKELY (sd_->is_dispatch_thread() || sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
-      std::thread([service = service_id_, instance = instance_id_, raw = this, sd = std::move(sd_)]() mutable {
-        sd->unregister_server(service, instance, raw);
-      }).detach();
-    } else {
-      sd_->unregister_server(service_id_, instance_id_, this);
-      sd_.reset();
-    }
+  if (!defer_sd && sd_) {
+    sd_->unregister_server(service_id_, instance_id_, this);
+    sd_.reset();
   }
 
-  if (transport_) {
-    if (SomeipCallbackScope::contains(this) ||
-        receive_thread_id_.load(std::memory_order_acquire) == Utils::get_native_thread_id()) {
-      std::thread([transport = std::move(transport_)]() mutable { static_cast<void>(transport->stop()); }).detach();
-    } else {
-      static_cast<void>(transport_->stop());
-    }
+  if (!defer_transport && transport_) {
+    static_cast<void>(transport_->stop());
+    transport_.reset();
+  }
+
+  if (defer_sd || defer_transport) {
+    endpoint_lease_.mark_deferred(current_thread);
+    std::thread([service = service_id_, instance = instance_id_, raw = this, sd = std::move(sd_),
+                 transport = std::move(transport_), lease = std::move(endpoint_lease_)]() mutable {
+      if (sd) {
+        sd->unregister_server(service, instance, raw);
+        sd.reset();
+      }
+
+      if (transport) {
+        static_cast<void>(transport->stop());
+        transport.reset();
+      }
+
+      lease.release();
+    }).detach();
+  } else {
+    endpoint_lease_.release();
   }
 }
 
@@ -1150,6 +1322,10 @@ void SomeipServer::start() {
 
   if (has_started_.load(std::memory_order_relaxed)) {
     return;
+  }
+
+  if (settings_.local_port != 0) {
+    SomeipFactory::get().wait_for_endpoint_release(settings_.use_tcp, settings_.local_ip, settings_.local_port);
   }
 
   bool started = start_transport(settings_.local_port);
@@ -1171,6 +1347,11 @@ void SomeipServer::start() {
   }
 
   settings_.local_port = transport_->get_local_endpoint().get_port();
+
+  if (settings_.local_port != 0) {
+    endpoint_lease_ = SomeipFactory::get().acquire_endpoint_lease(settings_.use_tcp, settings_.local_ip,
+                                                                  settings_.local_port, weak_from_this());
+  }
 
   if (settings_.sd_enabled) {
     sd_ = SomeipFactory::get().acquire_sd(settings_.sd);
@@ -1993,6 +2174,8 @@ SomeipClient::SomeipClient(const SomeipID& id) {
     return;
   }
 
+  resp_callbacks_.reserve(16U);
+
   if (settings_.use_tcp) {
     transport_ = std::make_unique<someip::transport::TcpTransport>(settings_.tcp);
   } else {
@@ -2060,15 +2243,21 @@ SomeipClient::~SomeipClient() {
   }
 
   if (transport_) {
-    if (SomeipCallbackScope::contains(this) ||
-        receive_thread_id_.load(std::memory_order_acquire) == Utils::get_native_thread_id()) {
-      std::thread([transport = std::move(transport_)]() mutable {
+    const auto current_thread = Utils::get_native_thread_id();
+
+    if (SomeipCallbackScope::contains(this) || receive_thread_id_.load(std::memory_order_acquire) == current_thread) {
+      endpoint_lease_.mark_deferred(current_thread);
+      std::thread([transport = std::move(transport_), lease = std::move(endpoint_lease_)]() mutable {
         static_cast<void>(transport->disconnect());
         static_cast<void>(transport->stop());
+        transport.reset();
+        lease.release();
       }).detach();
     } else {
       static_cast<void>(transport_->disconnect());
       static_cast<void>(transport_->stop());
+      transport_.reset();
+      endpoint_lease_.release();
     }
   }
 }
@@ -2086,6 +2275,10 @@ void SomeipClient::start() {
     return;
   }
 
+  if (settings_.local_port != 0) {
+    SomeipFactory::get().wait_for_endpoint_release(settings_.use_tcp, settings_.local_ip, settings_.local_port);
+  }
+
   if (settings_.use_tcp && !settings_.sd_enabled && transport_) {
     const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
                                                      someip::transport::TransportProtocol::TCP);
@@ -2100,6 +2293,11 @@ void SomeipClient::start() {
   if VUNLIKELY (!transport_ || transport_->start() != someip::Result::SUCCESS) {
     VLOG_E("SomeipClient: Failed to start OpenSOMEIP transport.");
     return;
+  }
+
+  if (settings_.local_port != 0) {
+    endpoint_lease_ = SomeipFactory::get().acquire_endpoint_lease(settings_.use_tcp, settings_.local_ip,
+                                                                  settings_.local_port, weak_from_this());
   }
 
   if (settings_.use_tcp) {
@@ -2188,6 +2386,10 @@ void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& in
 
       if (was_connected || transport_->is_connected()) {
         static_cast<void>(transport_->disconnect());
+      }
+
+      if (settings_.local_port != 0) {
+        SomeipFactory::get().wait_for_endpoint_release(true, settings_.local_ip, settings_.local_port);
       }
 
       const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
@@ -2317,7 +2519,7 @@ void SomeipClient::unsubscribe(const SomeipTransport::Groups& groups) {
 }
 
 bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                        uint64_t* seq_out, bool dispatch, MoveFunction<void()>&& error_callback) {
+                        uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
   if VUNLIKELY (req_data.size() > settings_.max_payload_size) {
     VLOG_E("SomeipClient: Request payload exceeds the configured OpenSOMEIP transport limit.");
     return false;
@@ -2341,7 +2543,7 @@ bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data,
 
   if VLIKELY (has_callback) {
     std::lock_guard lock(mtx_);
-    ResponseCallback entry{method, owner, std::move(callback), std::move(error_callback), dispatch};
+    ResponseCallback entry{owner, method, dispatch, std::move(callback), std::move(ack_request)};
 
     if VUNLIKELY (!resp_callbacks_.try_emplace(sequence, std::move(entry)).second) {
       return false;
@@ -2457,15 +2659,15 @@ void SomeipClient::remove_response_callback(uint64_t seq) {
 }
 
 void SomeipClient::cancel_response_callbacks(const NodeImpl* owner) {
-  std::vector<MoveFunction<void()>> errors;
+  std::vector<AckManager::RequestPtr> acks;
 
   {
     std::lock_guard lock(mtx_);
 
     for (auto iter = resp_callbacks_.begin(); iter != resp_callbacks_.end();) {
       if (owner == nullptr || iter->second.owner == owner) {
-        if (iter->second.error_callback) {
-          errors.emplace_back(std::move(iter->second.error_callback));
+        if (iter->second.ack) {
+          acks.emplace_back(std::move(iter->second.ack));
         }
 
         iter = resp_callbacks_.erase(iter);
@@ -2475,8 +2677,8 @@ void SomeipClient::cancel_response_callbacks(const NodeImpl* owner) {
     }
   }
 
-  for (auto& error_cb : errors) {
-    error_cb();
+  for (auto& ack : acks) {
+    AckManager::cancel(ack);
   }
 }
 
@@ -2537,7 +2739,9 @@ bool SomeipClient::send_control(uint8_t operation, const SomeipTransport::Groups
     session = next_session_id_.fetch_add(1, std::memory_order_relaxed);
   }
 
-  someip::Message message({service_id_, kControlMethod}, {settings_.client_id, session}, someip::MessageType::REQUEST,
+  const auto message_type =
+      operation == kControlDisconnect ? someip::MessageType::REQUEST_NO_RETURN : someip::MessageType::REQUEST;
+  someip::Message message({service_id_, kControlMethod}, {settings_.client_id, session}, message_type,
                           someip::ReturnCode::E_OK);
   message.set_interface_version(settings_.interface_version);
   message.set_payload(encode_control(operation, groups));
@@ -2732,6 +2936,10 @@ void SomeipClient::monitor_connection() {
       {
         std::lock_guard lock(remote_mtx_);
         target = remote_endpoint_;
+      }
+
+      if (settings_.local_port != 0) {
+        SomeipFactory::get().wait_for_endpoint_release(true, settings_.local_ip, settings_.local_port);
       }
 
       const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
@@ -2960,8 +3168,8 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
   }
 
   if VUNLIKELY (is_error_response) {
-    if (response.error_callback) {
-      response.error_callback();
+    if (response.ack) {
+      AckManager::cancel(response.ack);
     }
 
     return;
@@ -2971,7 +3179,7 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
   const Bytes resp_data = Bytes::shallow_copy(payload.data(), payload.size());
 
   if (!response.dispatch) {
-    response.callback(resp_data);
+    AckManager::notify(std::move(response.ack), [&]() { response.callback(resp_data); });
     return;
   }
 
