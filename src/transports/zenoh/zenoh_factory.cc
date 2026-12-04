@@ -2334,6 +2334,7 @@ void ZenohServer::cleanup_expired_queries() {
 // ZenohClient
 ZenohClient::ZenohClient(const ZenohID& id) {
   z_internal_null(&liveliness_sub_);
+  callbacks_.reserve(16U);
 
   static auto& factory = ZenohFactory::get();
 
@@ -2472,7 +2473,7 @@ bool ZenohClient::release(const Bytes& bytes) {
 }
 
 bool ZenohClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                       int timeout_ms, bool dispatch, MoveFunction<void()>&& error_callback) {
+                       int timeout_ms, bool dispatch, AckManager::RequestPtr ack_request) {
   if VUNLIKELY (!is_connected()) {
     release(req_data);
     return false;
@@ -2524,17 +2525,7 @@ bool ZenohClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data,
                     new ZenohReplyContext{weak_from_this(), seq_guid});
 
     std::lock_guard lock(mtx_);
-
-    callbacks_[seq_guid] =
-        ResponseCallback{owner,
-                         [callback = std::move(callback), channel](uint64_t target_channel, const Bytes& bytes) {
-                           if (channel != target_channel) {
-                             return;
-                           }
-
-                           callback(bytes);
-                         },
-                         dispatch, std::move(error_callback)};
+    callbacks_[seq_guid] = PendingCall{owner, channel, std::move(callback), std::move(ack_request), dispatch};
   } else {
     z_closure_reply(&reply_closure, nullptr, nullptr, nullptr);
   }
@@ -2600,26 +2591,23 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 
   Bytes resp_bytes = Bytes::shallow_copy(payload.data, payload.size);
 
-  Function<void(uint64_t, const Bytes&)> callback;
-  NodeImpl* owner = nullptr;
-  bool dispatch = true;
+  PendingCall pending;
 
   {
     std::lock_guard lock(instance->mtx_);
 
     auto iter = instance->callbacks_.find(header.seq);
 
-    if (iter != instance->callbacks_.end()) {
-      owner = iter->second.owner;
-      dispatch = iter->second.dispatch;
-      callback = std::move(iter->second.callback);
+    if VLIKELY (iter != instance->callbacks_.end()) {
+      pending = std::move(iter->second);
       instance->callbacks_.erase(iter);
     }
   }
 
-  if (callback) {
-    if (!dispatch) {
-      callback(header.channel, resp_bytes);
+  if (pending.callback && pending.channel == header.channel) {
+    if (!pending.dispatch) {
+      AckManager::notify(std::move(pending.ack), [&]() { pending.callback(resp_bytes); });
+
       return;
     }
 
@@ -2627,22 +2615,22 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
     NodeImpl::LoopGatePtr loop_gate;
     std::shared_ptr<ZenohPayloadView> retained;
 
-    instance->invoke_callback(owner, [&]() {
-      auto* message_loop = owner->get_message_loop();
+    instance->invoke_callback(pending.owner, [&]() {
+      auto* message_loop = pending.owner->get_message_loop();
 
       if (message_loop) {
         target_loop = message_loop;
-        loop_gate = owner->get_loop_gate();
+        loop_gate = pending.owner->get_loop_gate();
         retained = payload.retain();
       } else {
-        callback(header.channel, resp_bytes);
+        pending.callback(resp_bytes);
       }
     });
 
     if (target_loop) {
       NodeImpl::post_to_loop_gate(loop_gate, target_loop,
-                                  [weak_self = instance->weak_from_this(), owner, target_loop, channel = header.channel,
-                                   callback = std::move(callback), payload = std::move(retained)]() {
+                                  [weak_self = instance->weak_from_this(), owner = pending.owner, target_loop,
+                                   callback = std::move(pending.callback), payload = std::move(retained)]() {
                                     auto self = weak_self.lock();
 
                                     if VUNLIKELY (!self) {
@@ -2655,7 +2643,7 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
                                         owner, [&]() { attached = owner->get_message_loop() == target_loop; });
 
                                     if VLIKELY (attached) {
-                                      callback(channel, Bytes::shallow_copy(payload->data, payload->size));
+                                      callback(Bytes::shallow_copy(payload->data, payload->size));
                                     }
                                   });
     }
@@ -2667,19 +2655,19 @@ void ZenohClient::on_reply_drop(void* context) {
   auto instance = reply_context->instance.lock();
 
   if (instance && ZenohFactory::get().has_object(instance.get())) {
-    MoveFunction<void()> error_callback;
+    AckManager::RequestPtr ack;
     {
       std::lock_guard lock(instance->mtx_);
       auto iter = instance->callbacks_.find(reply_context->seq);
 
       if (iter != instance->callbacks_.end()) {
-        error_callback = std::move(iter->second.error_callback);
+        ack = std::move(iter->second.ack);
         instance->callbacks_.erase(iter);
       }
     }
 
-    if (error_callback) {
-      error_callback();
+    if (ack) {
+      AckManager::cancel(ack);
     }
   }
 }

@@ -48,6 +48,7 @@
 #include "./base/utils.h"
 #include "./extension/qos.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/zenoh_transport.h"
 
@@ -281,7 +282,7 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            int timeout_ms = 0, bool dispatch = true, MoveFunction<void()>&& error_callback = nullptr);
+            int timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
   void cancel_calls(NodeImpl* owner);
 
@@ -318,14 +319,15 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
 #endif
   std::mutex mtx_;
 
-  struct ResponseCallback final {
+  struct PendingCall final {
     NodeImpl* owner{nullptr};
-    Function<void(uint64_t, const Bytes&)> callback;
+    uint64_t channel{0};
+    NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
     bool dispatch{true};
-    MoveFunction<void()> error_callback;
   };
 
-  std::unordered_map<uint64_t, ResponseCallback> callbacks_;
+  std::unordered_map<uint64_t, PendingCall> callbacks_;
 #if VLINK_ZENOH_SHM_AVAILABLE
   mutable ZenohShmSupport shm_;
 #endif

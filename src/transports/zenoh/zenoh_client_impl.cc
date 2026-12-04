@@ -96,32 +96,36 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    ElapsedTimer timer;
-    timer.start();
-
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      object_->release(req_data);
-
-      return false;
-    }
-
-    auto elapsed = timer.get();
-
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      object_->release(req_data);
-
-      return false;
-    }
-
     int remaining_timeout = -1;
 
-    if (timeout.count() > 0) {
-      auto remaining = timeout.count() - elapsed;
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
+
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+
+        return false;
+      }
+
+      const auto elapsed = timer.get();
+
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        object_->release(req_data);
+
+        return false;
+      }
+
+      const auto remaining = timeout.count() - elapsed;
 
       if (remaining > std::numeric_limits<int>::max()) {
         remaining_timeout = std::numeric_limits<int>::max();
-      } else if (remaining < std::numeric_limits<int>::min()) {
-        remaining_timeout = std::numeric_limits<int>::min();
       } else {
         remaining_timeout = static_cast<int>(remaining);
       }
@@ -129,22 +133,13 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
 
     auto ack_request = ack_manager_.create_request();
 
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
-
-    auto ack_cancel = [ack_request]() { AckManager::cancel(ack_request); };
-
     bool submitted = false;
-    const bool result = ack_manager_.process(std::move(ack_request), remaining_timeout,
-                                             [this, &req_data, &submitted, ack_function = std::move(ack_function),
-                                              ack_cancel = std::move(ack_cancel), remaining_timeout]() mutable {
-                                               submitted = true;
+    const bool result = ack_manager_.process(ack_request, remaining_timeout, [&]() {
+      submitted = true;
 
-                                               return object_->call(this, static_cast<uint64_t>(transport_.hash_code),
-                                                                    req_data, std::move(ack_function),
-                                                                    remaining_timeout, false, std::move(ack_cancel));
-                                             });
+      return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
+                           remaining_timeout, false, std::move(ack_request));
+    });
 
     if (!submitted) {
       object_->release(req_data);
