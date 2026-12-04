@@ -94,6 +94,32 @@ struct Shm2ListenerContext final {
   }
 };
 
+struct Shm2NotifierContext final {
+  iox2_port_factory_event_t pf_storage{};
+  iox2_port_factory_event_h pf_handle{nullptr};
+  iox2_notifier_t notifier_storage{};
+  iox2_notifier_h notifier{nullptr};
+  std::mutex mtx;
+
+  Shm2NotifierContext() = default;
+
+  Shm2NotifierContext(const Shm2NotifierContext&) = delete;
+
+  Shm2NotifierContext& operator=(const Shm2NotifierContext&) = delete;
+
+  ~Shm2NotifierContext() {
+    if (notifier) {
+      iox2_notifier_drop(notifier);
+      notifier = nullptr;
+    }
+
+    if (pf_handle) {
+      iox2_port_factory_event_drop(pf_handle);
+      pf_handle = nullptr;
+    }
+  }
+};
+
 class Shm2Factory final : public AbstractFactory<ShmID2> {
  public:
   using DetectCallback = Function<void()>;
@@ -389,7 +415,7 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
 
   std::unordered_map<uint64_t, PendingCall> pending_calls_;
 
-  Function<void()> req_notifier_fn_;
+  std::shared_ptr<Shm2NotifierContext> req_notifier_ctx_;
 
   struct ClientLoanEntry {
     std::unique_ptr<iox2_request_mut_t> storage;

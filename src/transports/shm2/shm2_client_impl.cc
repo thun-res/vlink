@@ -125,32 +125,30 @@ bool Shm2ClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
         return false;
       }
 
-      remaining_ms = static_cast<int>(
-          std::min<int64_t>(timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
-
-    uint64_t response_seq = 0;
-    bool has_response_seq = false;
+    uint64_t seq = 0;
+    bool has_seq = false;
     bool submitted = false;
 
-    bool ret = ack_manager_.process(ack_request, remaining_ms, [&]() {
+    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
       submitted = true;
-      has_response_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
-                                       &response_seq, false, std::move(ack_request));
-      return has_response_seq;
+      has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback), &seq,
+                              false, std::move(ack_request));
+      return has_seq;
     });
 
-    if (!submitted) {
+    if VUNLIKELY (!submitted) {
       object_->release(req_data);
     }
 
-    if VUNLIKELY (!ret && has_response_seq) {
-      object_->remove_response_callback(response_seq);
+    if VUNLIKELY (!result && has_seq) {
+      object_->remove_response_callback(seq);
     }
 
-    return ret;
+    return result;
   }
 
   return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback));

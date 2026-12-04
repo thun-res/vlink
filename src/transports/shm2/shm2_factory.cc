@@ -1140,15 +1140,21 @@ void Shm2Server::process_message() {
           }
 
           auto release = [this](iox2_active_request_h handle) {
-            std::lock_guard lock(mtx_);
+            {
+              std::lock_guard lock(mtx_);
 
-            for (auto& [_, entry] : loan_map_) {
-              iox2_response_mut_drop(entry.handle);
+              if VUNLIKELY (!loan_map_.empty()) {
+                for (auto& [_, entry] : loan_map_) {
+                  iox2_response_mut_drop(entry.handle);
+                }
+
+                loan_map_.clear();
+              }
+
+              active_req_ = nullptr;
             }
 
-            loan_map_.clear();
             iox2_active_request_drop(handle);
-            active_req_ = nullptr;
           };
           std::unique_ptr<iox2_active_request_h_t, decltype(release)> active(request.release(), release);
 
@@ -1363,33 +1369,7 @@ Shm2Client::Shm2Client(const ShmID2& id) {
   }
 
   const std::string req_notify_svc = service_name_ + "/request";
-
-  struct ReqNotifierCtx final {
-    iox2_port_factory_event_t pf_storage;
-    iox2_port_factory_event_h pf_handle{nullptr};
-    iox2_notifier_t notifier_storage;
-    iox2_notifier_h notifier{nullptr};
-
-    ReqNotifierCtx() = default;
-
-    ReqNotifierCtx(const ReqNotifierCtx&) = delete;
-
-    ReqNotifierCtx& operator=(const ReqNotifierCtx&) = delete;
-
-    ~ReqNotifierCtx() {
-      if (notifier) {
-        iox2_notifier_drop(notifier);
-        notifier = nullptr;
-      }
-
-      if (pf_handle) {
-        iox2_port_factory_event_drop(pf_handle);
-        pf_handle = nullptr;
-      }
-    }
-  };
-
-  auto req_ctx = std::make_shared<ReqNotifierCtx>();
+  auto req_ctx = std::make_shared<Shm2NotifierContext>();
 
   if VUNLIKELY (!open_or_create_event_service(factory.get_node(), req_notify_svc, req_ctx->pf_storage,
                                               req_ctx->pf_handle)) {
@@ -1456,11 +1436,7 @@ Shm2Client::Shm2Client(const ShmID2& id) {
     factory.register_poll(this, std::move(poll_cb), &listener_ctx->listener, false, &listener_ctx->pf_handle);
   }
 
-  req_notifier_fn_ = [req_ctx = std::move(req_ctx)]() {
-    if (req_ctx->notifier) {
-      iox2_notifier_notify(&req_ctx->notifier, nullptr);
-    }
-  };
+  req_notifier_ctx_ = std::move(req_ctx);
 }
 
 Shm2Client::~Shm2Client() {
@@ -1469,9 +1445,9 @@ Shm2Client::~Shm2Client() {
 
   Shm2Factory::get().unregister_poll(this);
 
-  req_notifier_fn_ = nullptr;
-
   std::lock_guard lock(mtx_);
+
+  req_notifier_ctx_.reset();
 
   {
     std::lock_guard loan_lock(loan_mtx_);
@@ -1534,11 +1510,19 @@ void Shm2Client::process_message() {
       auto& handle = entry.handle;
       const bool retain = entry.dispatch;
 
-      const bool disconnected = !iox2_pending_response_is_connected(&handle);
       iox2_response_t resp_storage{};
       iox2_response_h resp_handle{nullptr};
 
       auto ret = iox2_pending_response_receive(&handle, retain ? nullptr : &resp_storage, &resp_handle);
+      bool disconnected = false;
+
+      if (ret != IOX2_OK || !resp_handle) {
+        disconnected = !iox2_pending_response_is_connected(&handle);
+
+        if VUNLIKELY (disconnected) {
+          ret = iox2_pending_response_receive(&handle, retain ? nullptr : &resp_storage, &resp_handle);
+        }
+      }
 
       if (ret == IOX2_OK && resp_handle) {
         std::unique_ptr<iox2_response_h_t, decltype(&iox2_response_drop)> response(resp_handle, &iox2_response_drop);
@@ -1612,9 +1596,19 @@ void Shm2Client::process_message() {
 
         progressed = true;
         break;
-      } else if (disconnected) {
+      } else if VUNLIKELY (disconnected) {
+        AckManager::RequestPtr ack = std::move(entry.ack);
+
         iox2_pending_response_drop(handle);
         iter = pending_calls_.erase(iter);
+
+        if (ack) {
+          lock.unlock();
+          AckManager::cancel(ack);
+          lock.lock();
+          progressed = true;
+          break;
+        }
       } else {
         ++iter;
       }
@@ -1718,7 +1712,7 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
     return false;
   }
 
-  std::lock_guard lock(mtx_);
+  std::unique_lock lock(mtx_);
 
   std::unique_ptr<iox2_request_mut_t> loaned_storage;
   iox2_request_mut_t stack_storage{};
@@ -1767,7 +1761,7 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
 
   int ret = 0;
 
-  if (callback) {
+  if VLIKELY (callback) {
     decltype(pending_calls_)::iterator entry_iter;
 
     try {
@@ -1811,8 +1805,12 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
     }
   }
 
-  if (req_notifier_fn_) {
-    req_notifier_fn_();
+  auto req_notifier = req_notifier_ctx_;
+  lock.unlock();
+
+  if VLIKELY (req_notifier) {
+    std::lock_guard notify_lock(req_notifier->mtx);
+    iox2_notifier_notify(&req_notifier->notifier, nullptr);
   }
 
   return true;
