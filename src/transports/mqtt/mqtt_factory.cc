@@ -1313,6 +1313,8 @@ void MqttServer::stop_listening() {
 
 // MqttClient
 MqttClient::MqttClient(const MqttID& id) {
+  callbacks_.reserve(16U);
+
   const auto& [impl_type, address, domain, qos, fragment, properties] = id;
 
   topic_ = address;
@@ -1377,10 +1379,12 @@ void MqttClient::start_listening() {
 
           auto iter = self->callbacks_.find(header.seq);
 
-          if (iter != self->callbacks_.end()) {
-            response = std::move(iter->second);
-            self->callbacks_.erase(iter);
+          if (iter == self->callbacks_.end() || iter->second.channel != header.channel) {
+            return;
           }
+
+          response = std::move(iter->second);
+          self->callbacks_.erase(iter);
         }
 
         if VUNLIKELY (!response.callback) {
@@ -1388,8 +1392,7 @@ void MqttClient::start_listening() {
         }
 
         if (!response.dispatch) {
-          response.callback(header.channel, resp_bytes);
-
+          AckManager::notify(std::move(response.ack), [&]() { response.callback(resp_bytes); });
           return;
         }
 
@@ -1402,28 +1405,27 @@ void MqttClient::start_listening() {
           if (loop) {
             loop_gate = response.owner->get_loop_gate();
           } else {
-            response.callback(header.channel, resp_bytes);
+            response.callback(resp_bytes);
           }
         });
 
         if (loop) {
-          NodeImpl::post_to_loop_gate(loop_gate, loop,
-                                      [weak_self, owner = response.owner, loop, callback = std::move(response.callback),
-                                       channel = header.channel, resp_bytes]() {
-                                        auto self = weak_self.lock();
+          NodeImpl::post_to_loop_gate(
+              loop_gate, loop,
+              [weak_self, owner = response.owner, loop, callback = std::move(response.callback), resp_bytes]() {
+                auto self = weak_self.lock();
 
-                                        if VUNLIKELY (!self) {
-                                          return;
-                                        }
+                if VUNLIKELY (!self) {
+                  return;
+                }
 
-                                        bool attached = false;
-                                        self->invoke_callback(owner,
-                                                              [&]() { attached = owner->get_message_loop() == loop; });
+                bool attached = false;
+                self->invoke_callback(owner, [&]() { attached = owner->get_message_loop() == loop; });
 
-                                        if VLIKELY (attached) {
-                                          callback(channel, resp_bytes);
-                                        }
-                                      });
+                if VLIKELY (attached) {
+                  callback(resp_bytes);
+                }
+              });
         }
       });
 }
@@ -1483,7 +1485,7 @@ bool MqttClient::is_connected() const {
 }
 
 bool MqttClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                      uint64_t* seq_out, bool dispatch) {
+                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
   auto& factory = MqttFactory::get();
 
   if VUNLIKELY (req_data.size() > static_cast<size_t>(std::numeric_limits<int>::max()) - kMqttHeaderSize) {
@@ -1504,14 +1506,7 @@ bool MqttClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
       *seq_out = seq_guid;
     }
 
-    callbacks_[seq_guid] = ResponseCallback{
-        owner, dispatch, [callback = std::move(callback), channel](uint64_t target_channel, const Bytes& bytes) {
-          if (channel != target_channel) {
-            return;
-          }
-
-          callback(bytes);
-        }};
+    callbacks_[seq_guid] = ResponseCallback{owner, channel, dispatch, std::move(callback), std::move(ack_request)};
   }
 
   bool published = publish_mqtt_payload(factory, domain_, fragment_, properties_, topic_, qos_, header, req_data);

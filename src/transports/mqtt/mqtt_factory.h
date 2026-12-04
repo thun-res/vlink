@@ -37,6 +37,7 @@
 
 #include "./base/message_loop.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/mqtt_transport.h"
 
@@ -279,7 +280,7 @@ class MqttClient final : public AbstractObject<MqttID>, public std::enable_share
   bool is_connected() const;
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
   void remove_response_callback(uint64_t seq);
 
@@ -288,8 +289,10 @@ class MqttClient final : public AbstractObject<MqttID>, public std::enable_share
  private:
   struct ResponseCallback final {
     NodeImpl* owner{nullptr};
+    uint64_t channel{0};
     bool dispatch{true};
-    Function<void(uint64_t, const Bytes&)> callback;
+    NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
   };
 
   std::atomic_bool has_connected_{false};

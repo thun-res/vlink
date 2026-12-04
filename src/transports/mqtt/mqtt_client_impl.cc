@@ -23,6 +23,7 @@
 
 #include "./mqtt_client_impl.h"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -84,51 +85,44 @@ bool MqttClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      return false;
-    }
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
 
-    auto elapsed = timer.get();
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
 
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      return false;
+      const auto elapsed = timer.get();
+
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        return false;
+      }
+
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
     uint64_t seq = 0;
     bool has_seq = false;
 
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
+    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
+      has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback), &seq,
+                              false, std::move(ack_request));
+      return has_seq;
+    });
 
-    auto remaining = timeout.count() - elapsed;
-    int object_timeout = 0;
-
-    if (remaining > std::numeric_limits<int>::max()) {
-      object_timeout = std::numeric_limits<int>::max();
-    } else if (remaining < std::numeric_limits<int>::min()) {
-      object_timeout = std::numeric_limits<int>::min();
-    } else {
-      object_timeout = static_cast<int>(remaining);
-    }
-
-    bool ret =
-        ack_manager_.process(std::move(ack_request), object_timeout,
-                             [this, &req_data, &seq, &has_seq, ack_function = std::move(ack_function)]() mutable {
-                               has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data,
-                                                       std::move(ack_function), &seq, false);
-                               return has_seq;
-                             });
-
-    if VUNLIKELY (!ret && has_seq) {
+    if VUNLIKELY (!result && has_seq) {
       object_->remove_response_callback(seq);
     }
 
-    return ret;
+    return result;
   }
 
   return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback));
