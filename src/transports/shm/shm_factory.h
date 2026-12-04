@@ -67,6 +67,7 @@
 #include "./base/sys_semaphore.h"
 #include "./base/utils.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/shm_transport.h"
 
@@ -270,7 +271,7 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
   void remove_response_callback(uint64_t seq);
 
@@ -297,6 +298,7 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
     NodeImpl* owner{nullptr};
     bool dispatch{true};
     NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
   };
   std::unordered_map<uint64_t, ResponseCallback> callbacks_;
 };

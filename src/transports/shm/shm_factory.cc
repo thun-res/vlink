@@ -908,6 +908,8 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
 
 // ShmClient
 ShmClient::ShmClient(const ShmID& id) {
+  callbacks_.reserve(16U);
+
   static auto& factory = ShmFactory::get();
 
   const auto& [impl_type, address, domain, depth, history, wait, method, owner] = id;
@@ -985,7 +987,9 @@ void ShmClient::process_message() {
     MessageLoop* message_loop = nullptr;
     NodeImpl::LoopGatePtr loop_gate;
 
-    if (callback.dispatch) {
+    if (!callback.dispatch) {
+      AckManager::notify(std::move(callback.ack), [&]() { callback.callback(resp_bytes); });
+    } else {
       invoke_callback(callback.owner, [&]() {
         message_loop = callback.owner->get_message_loop();
 
@@ -996,8 +1000,6 @@ void ShmClient::process_message() {
 
         loop_gate = callback.owner->get_loop_gate();
       });
-    } else {
-      callback.callback(resp_bytes);
     }
 
     if (message_loop) {
@@ -1086,10 +1088,9 @@ bool ShmClient::release(const Bytes& bytes) {
 }
 
 bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                     uint64_t* seq_out, bool dispatch) {
+                     uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
   if VUNLIKELY (!is_connected()) {
     release(req_data);
-
     return false;
   }
 
@@ -1101,10 +1102,10 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
     auto* write_header =
         shm::popo::RequestHeader::fromPayload(const_cast<uint8_t*>(req_data.data()) - ShmFactory::get_loaned_offset());
 
-    if (callback) {
+    if VLIKELY (callback) {
       response_seq = seq_.load(std::memory_order_relaxed);
       has_response_callback = true;
-      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback)};
+      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback), std::move(ack_request)};
       write_header->setSequenceId(response_seq);
 
       if (seq_out) {
@@ -1136,7 +1137,6 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
     if VUNLIKELY (write_req_result.has_error()) {
       VLOG_E("ShmFactory: Failed to loan buffer, size: ", req_data.size() + ShmFactory::get_loaned_offset(),
              ", error: ", write_req_result.get_error(), ".");
-
       return false;
     }
 
@@ -1146,11 +1146,11 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
 
     uint64_t req_seq = 0;
 
-    if (callback) {
+    if VLIKELY (callback) {
       response_seq = seq_.fetch_add(1, std::memory_order_relaxed);
       req_seq = response_seq + 1;
       has_response_callback = true;
-      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback)};
+      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback), std::move(ack_request)};
       write_header->setSequenceId(response_seq);
 
       if (seq_out) {

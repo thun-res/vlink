@@ -101,58 +101,53 @@ bool ShmClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      object_->release(req_data);
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
 
-      return false;
-    }
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+        return false;
+      }
 
-    auto elapsed = timer.get();
+      const auto elapsed = timer.get();
 
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      object_->release(req_data);
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        object_->release(req_data);
+        return false;
+      }
 
-      return false;
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
-
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
-
-    uint64_t response_seq = 0;
-    bool has_response_seq = false;
+    uint64_t seq = 0;
+    bool has_seq = false;
     bool submitted = false;
 
-    const int remaining_ms =
-        timeout.count() < 0 ? -1
-                            : static_cast<int>(std::min<int64_t>(
-                                  timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
+    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
+      submitted = true;
+      has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback), &seq,
+                              false, std::move(ack_request));
+      return has_seq;
+    });
 
-    bool ret = ack_manager_.process(std::move(ack_request), remaining_ms,
-                                    [this, &req_data, &response_seq, &has_response_seq, &submitted,
-                                     ack_function = std::move(ack_function)]() mutable {
-                                      submitted = true;
-                                      has_response_seq =
-                                          object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data,
-                                                        std::move(ack_function), &response_seq, false);
-
-                                      return has_response_seq;
-                                    });
-
-    if (!submitted) {
+    if VUNLIKELY (!submitted) {
       object_->release(req_data);
     }
 
-    if VUNLIKELY (!ret && has_response_seq) {
-      object_->remove_response_callback(response_seq);
+    if VUNLIKELY (!result && has_seq) {
+      object_->remove_response_callback(seq);
     }
 
-    return ret;
+    return result;
   }
 
   return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback));
