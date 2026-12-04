@@ -40,9 +40,9 @@
 #include <vsomeip/deprecated.hpp>
 #endif
 
-#include "./base/functional.h"
 #include "./base/utils.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./transports/vsomeip_transport.h"
 
 namespace vlink {
@@ -130,7 +130,7 @@ class VSomeipClient final : public AbstractObject<VSomeipID>, public std::enable
   void start();
 
   bool call(NodeImpl* owner, someip::method_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true, MoveFunction<void()>&& error_callback = nullptr);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
   void remove_response_callback(uint64_t seq);
 
@@ -158,7 +158,7 @@ class VSomeipClient final : public AbstractObject<VSomeipID>, public std::enable
     someip::method_t method{0};
     bool dispatch{true};
     NodeImpl::MsgCallback callback;
-    MoveFunction<void()> error_callback;
+    AckManager::RequestPtr ack;
   };
   std::unordered_map<uint64_t, ResponseCallback> resp_callbacks_;
   struct EventEntry final {

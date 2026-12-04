@@ -433,6 +433,8 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
     return;
   }
 
+  resp_callbacks_.reserve(16U);
+
   initialized_.store(true, std::memory_order_release);
 
   // connected_ = app()->is_available(service_id_, instance_id_);
@@ -507,8 +509,8 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           }
 
           if VUNLIKELY (message->get_return_code() != someip::return_code_e::E_OK) {
-            if (response.error_callback) {
-              response.error_callback();
+            if (response.ack) {
+              AckManager::cancel(response.ack);
             }
 
             return;
@@ -518,8 +520,7 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           Bytes resp_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
 
           if (!response.dispatch) {
-            response.callback(resp_data);
-
+            AckManager::notify(std::move(response.ack), [&]() { response.callback(resp_data); });
             return;
           }
 
@@ -572,8 +573,8 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
             resp_callbacks_.erase(iter);
           }
 
-          if (response.error_callback) {
-            response.error_callback();
+          if (response.ack) {
+            AckManager::cancel(response.ack);
           }
         }
       });
@@ -634,7 +635,7 @@ void VSomeipClient::start() {
 
 bool VSomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& req_data,
                          NodeImpl::MsgCallback&& callback, uint64_t* seq_out, bool dispatch,
-                         MoveFunction<void()>&& error_callback) {
+                         AckManager::RequestPtr ack_request) {
   if VUNLIKELY (!initialized_.load(std::memory_order_acquire)) {
     return false;
   }
@@ -667,12 +668,11 @@ bool VSomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& 
       *seq_out = seq;
     }
 
-    resp_callbacks_[seq] = ResponseCallback{owner, method, dispatch, std::move(callback), std::move(error_callback)};
+    resp_callbacks_[seq] = ResponseCallback{owner, method, dispatch, std::move(callback), std::move(ack_request)};
     return true;
   }
 
   app_->send(request);
-
   return true;
 }
 
