@@ -33,9 +33,9 @@
 #include <utility>
 #include <vector>
 
-#include "./base/functional.h"
 #include "./base/message_loop.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./transports/fdbus_transport.h"
 
 namespace vlink {
@@ -115,7 +115,7 @@ class FdbusClient final : public AbstractObject<FdbusID>,
   void start_timer();
 
   bool call(NodeImpl* owner, uint32_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            int32_t timeout_ms = 0, bool dispatch = true, Function<void()>&& error_callback = nullptr);
+            int32_t timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
  private:
   void onOnline(const fdbus::CFdbOnlineInfo& info) override;

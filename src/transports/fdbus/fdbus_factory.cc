@@ -448,7 +448,7 @@ void FdbusClient::start_timer() {
 }
 
 bool FdbusClient::call(NodeImpl* owner, uint32_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                       int32_t timeout_ms, bool dispatch, Function<void()>&& error_callback) {
+                       int32_t timeout_ms, bool dispatch, AckManager::RequestPtr ack_request) {
   if VUNLIKELY (!callback) {
     return send(channel, req_data.data(), req_data.size(), FDB_QOS_RELIABLE);
   }
@@ -456,19 +456,17 @@ bool FdbusClient::call(NodeImpl* owner, uint32_t channel, const Bytes& req_data,
   if (!dispatch) {
     return invoke(
         channel,
-        [channel, callback = std::move(callback), error_callback = std::move(error_callback)](
-            fdbus::CBaseJob::Ptr& msg_ref, fdbus::CFdbBaseObject*) mutable {
+        [channel, callback = std::move(callback), ack = std::move(ack_request)](fdbus::CBaseJob::Ptr& msg_ref,
+                                                                                fdbus::CFdbBaseObject*) mutable {
           auto* msg = fdbus::castToMessage<fdbus::CBaseMessage*>(msg_ref);
 
           if VUNLIKELY (msg->isStatus() || msg->code() != static_cast<int32_t>(channel)) {
-            if (error_callback) {
-              error_callback();
-            }
-
+            AckManager::cancel(ack);
             return;
           }
 
-          callback(Bytes::shallow_copy(msg->getPayloadBuffer(), msg->getPayloadSize()));
+          AckManager::notify(std::move(ack),
+                             [&]() { callback(Bytes::shallow_copy(msg->getPayloadBuffer(), msg->getPayloadSize())); });
         },
         req_data.data(), req_data.size(), nullptr, timeout_ms, FDB_QOS_RELIABLE);
   }
