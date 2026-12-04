@@ -23,6 +23,7 @@
 
 #include "./zenoh_client_impl.h"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -96,12 +97,11 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    int remaining_timeout = -1;
+    int remaining_ms = -1;
 
     if (timeout.count() < 0) {
       if VUNLIKELY (!wait_for_connected(timeout)) {
         object_->release(req_data);
-
         return false;
       }
     } else {
@@ -110,7 +110,6 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
 
       if VUNLIKELY (!wait_for_connected(timeout)) {
         object_->release(req_data);
-
         return false;
       }
 
@@ -118,30 +117,23 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
 
       if VUNLIKELY (elapsed >= timeout.count()) {
         object_->release(req_data);
-
         return false;
       }
 
-      const auto remaining = timeout.count() - elapsed;
-
-      if (remaining > std::numeric_limits<int>::max()) {
-        remaining_timeout = std::numeric_limits<int>::max();
-      } else {
-        remaining_timeout = static_cast<int>(remaining);
-      }
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
 
     bool submitted = false;
-    const bool result = ack_manager_.process(ack_request, remaining_timeout, [&]() {
+    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
       submitted = true;
 
       return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
-                           remaining_timeout, false, std::move(ack_request));
+                           remaining_ms, false, std::move(ack_request));
     });
 
-    if (!submitted) {
+    if VUNLIKELY (!submitted) {
       object_->release(req_data);
     }
 

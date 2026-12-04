@@ -220,12 +220,15 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   bool reply(uint64_t channel, uint64_t req_id, const Bytes& resp_data);
 
-  void process_message(uint64_t channel, uint64_t seq, ZenohPayloadView& payload);
+  void process_message(uint64_t channel, uint64_t seq, uint64_t requested_timeout, ZenohPayloadView& payload,
+                       z_loaned_query_t* query);
 
   static void on_data_callback(z_loaned_query_t* query, void* context);
 
  private:
   bool build_payload(z_owned_bytes_t* payload, const Bytes& bytes);
+
+  bool store_query(uint64_t req_id, uint64_t requested_timeout, z_loaned_query_t* query);
 
   void drop_query(uint64_t req_id);
 

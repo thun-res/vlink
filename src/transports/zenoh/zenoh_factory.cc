@@ -325,6 +325,7 @@ namespace vlink {
 struct ZenohReplyContext final {
   std::weak_ptr<ZenohClient> instance;
   uint64_t seq{0};
+  std::atomic_bool handled{false};
 };
 
 struct ZenohPayloadView final {
@@ -407,6 +408,38 @@ struct ZenohPayloadView final {
   z_owned_bytes_t owner;
   bool bytes_owned{false};
 };
+
+struct ActiveZenohQuery final {
+  ZenohServer* server{nullptr};
+  uint64_t seq{0};
+  z_loaned_query_t* query{nullptr};
+  ActiveZenohQuery* prev{nullptr};
+};
+
+static thread_local ActiveZenohQuery* tl_active_zenoh_query = nullptr;
+
+struct ActiveZenohQueryGuard final {
+  ActiveZenohQueryGuard(ZenohServer* server, uint64_t seq, z_loaned_query_t* query) noexcept
+      : node{server, seq, query, tl_active_zenoh_query} {
+    tl_active_zenoh_query = &node;
+  }
+
+  ~ActiveZenohQueryGuard() { tl_active_zenoh_query = node.prev; }
+
+  ActiveZenohQuery node;
+
+  VLINK_DISALLOW_COPY_AND_ASSIGN(ActiveZenohQueryGuard)
+};
+
+static z_loaned_query_t* find_active_zenoh_query(const ZenohServer* server, uint64_t req_id) noexcept {
+  for (auto* node = tl_active_zenoh_query; node; node = node->prev) {
+    if VLIKELY (node->server == server && node->seq == req_id) {
+      return node->query;
+    }
+  }
+
+  return nullptr;
+}
 
 static bool keep_query_for_deferred_reply(z_owned_query_t* dst, z_loaned_query_t* src) {
   if VUNLIKELY (!dst || !src) {
@@ -1929,6 +1962,7 @@ void ZenohFactory::unregister_local_setter(const ZenohSessionPtr& session, const
 ZenohServer::ZenohServer(const ZenohID& id) {
   z_internal_null(&liveliness_token_);
   z_internal_null(&server_);
+  query_map_.reserve(16U);
 
   static auto& factory = ZenohFactory::get();
 
@@ -2100,13 +2134,19 @@ bool ZenohServer::release(const Bytes& bytes) {
 }
 
 bool ZenohServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_data) {
+  z_loaned_query_t* inline_query = find_active_zenoh_query(this, req_id);
+
   ZenohHeader header{guid_, 0, channel, req_id};
   z_owned_bytes_t attachment;
 
   if VUNLIKELY (!ZenohFactory::write_header(header, &attachment)) {
     VLOG_E("ZenohFactory: Failed to build reply attachment header.");
     release(resp_data);
-    drop_query(req_id);
+
+    if (!inline_query) {
+      drop_query(req_id);
+    }
+
     return false;
   }
 
@@ -2115,8 +2155,23 @@ bool ZenohServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_dat
   if VUNLIKELY (!build_payload(&payload, resp_data)) {
     VLOG_E("ZenohFactory: Failed to build reply payload.");
     z_drop(z_move(attachment));
-    drop_query(req_id);
+
+    if (!inline_query) {
+      drop_query(req_id);
+    }
+
     return false;
+  }
+
+  z_query_reply_options_t reply_options;
+  z_query_reply_options_default(&reply_options);
+  reply_options.congestion_control = congestion_control_;
+  reply_options.priority = priority_;
+  reply_options.is_express = is_express_;
+  reply_options.attachment = z_move(attachment);
+
+  if VLIKELY (inline_query) {
+    return z_query_reply(inline_query, z_loan(keyexpr_), z_move(payload), &reply_options) == Z_OK;
   }
 
   z_owned_query_t query;
@@ -2138,25 +2193,19 @@ bool ZenohServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_dat
     query_deadlines_.erase(req_id);
   }
 
-  z_query_reply_options_t reply_options;
-  z_query_reply_options_default(&reply_options);
-  reply_options.congestion_control = congestion_control_;
-  reply_options.priority = priority_;
-  reply_options.is_express = is_express_;
-  reply_options.attachment = z_move(attachment);
-
   z_result_t ret = z_query_reply(z_loan(query), z_loan(keyexpr_), z_move(payload), &reply_options);
   z_drop(z_move(query));
 
   return ret == Z_OK;
 }
 
-void ZenohServer::process_message(uint64_t channel, uint64_t seq, ZenohPayloadView& payload) {
-  bool retained_query = false;
+void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t requested_timeout, ZenohPayloadView& payload,
+                                  z_loaned_query_t* query) {
   NodeImpl* owner = nullptr;
   MessageLoop* target_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
   std::shared_ptr<ZenohPayloadView> retained;
+  bool loop_needs_query = false;
 
   traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
     const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
@@ -2171,6 +2220,7 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, ZenohPayloadVi
       return;
     }
 
+    auto* server = static_cast<ServerImpl*>(impl);
     auto* message_loop = impl->get_message_loop();
 
     if (message_loop) {
@@ -2178,25 +2228,40 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, ZenohPayloadVi
       target_loop = message_loop;
       loop_gate = impl->get_loop_gate();
       retained = payload.retain();
+      loop_needs_query = server->is_resp_type;
       return;
     }
 
     const auto req_bytes = Bytes::shallow_copy(payload.data, payload.size);
 
-    if (static_cast<ServerImpl*>(impl)->is_resp_type) {
+    if (server->is_resp_type) {
       Bytes resp_bytes;
 
-      callback(seq, req_bytes, &resp_bytes);
-      retained_query = !static_cast<ServerImpl*>(impl)->is_sync_type.load(std::memory_order_acquire);
+      if VLIKELY (server->is_sync_type.load(std::memory_order_acquire)) {
+        ActiveZenohQueryGuard active_guard(this, seq, query);
+        callback(seq, req_bytes, &resp_bytes);
+      } else {
+        if VUNLIKELY (!store_query(seq, requested_timeout, query)) {
+          return;
+        }
+
+        callback(seq, req_bytes, &resp_bytes);
+      }
     } else {
       callback(seq, req_bytes, nullptr);
     }
   });
 
   if (target_loop) {
-    retained_query = NodeImpl::post_to_loop_gate(
+    if (loop_needs_query) {
+      if VUNLIKELY (!store_query(seq, requested_timeout, query)) {
+        return;
+      }
+    }
+
+    const bool posted = NodeImpl::post_to_loop_gate(
         loop_gate, target_loop,
-        [weak_self = weak_from_this(), owner, target_loop, seq, payload = std::move(retained)]() {
+        [weak_self = weak_from_this(), owner, target_loop, seq, loop_needs_query, payload = std::move(retained)]() {
           auto self = weak_self.lock();
 
           if VUNLIKELY (!self) {
@@ -2218,14 +2283,14 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, ZenohPayloadVi
             is_deferred = server->is_resp_type && !server->is_sync_type.load(std::memory_order_acquire);
           });
 
-          if (!is_deferred) {
+          if (loop_needs_query && !is_deferred) {
             self->drop_query(seq);
           }
         });
-  }
 
-  if VLIKELY (!retained_query) {
-    drop_query(seq);
+    if VUNLIKELY (!posted && loop_needs_query) {
+      drop_query(seq);
+    }
   }
 }
 
@@ -2254,39 +2319,36 @@ void ZenohServer::on_data_callback(z_loaned_query_t* query, void* context) {
     return;
   }
 
+  instance->process_message(header.channel, header.seq, header.timestamp, payload, query);
+}
+
+bool ZenohServer::store_query(uint64_t req_id, uint64_t requested_timeout, z_loaned_query_t* query) {
   z_owned_query_t kept_query;
   z_internal_null(&kept_query);
 
   if VUNLIKELY (!keep_query_for_deferred_reply(&kept_query, query)) {
     VLOG_E("ZenohFactory: Failed to keep query for deferred reply.");
-
-    return;
+    return false;
   }
 
-  {
-    std::lock_guard lock(instance->query_mtx_);
-    auto [iter, inserted] = instance->query_map_.emplace(header.seq, z_owned_query_t());
+  std::lock_guard lock(query_mtx_);
+  auto [iter, inserted] = query_map_.emplace(req_id, z_owned_query_t());
 
-    if VUNLIKELY (!inserted) {
-      VLOG_W("ZenohFactory: Duplicate query sequence received, replacing old query. seq=", header.seq, ".");
-      z_drop(z_move(iter->second));
-    }
-
-    z_take(&iter->second, z_move(kept_query));
-    instance->query_deadlines_.erase(header.seq);
-
-    const uint64_t requested_timeout = header.timestamp;
-
-    if (requested_timeout != std::numeric_limits<uint64_t>::max()) {
-      const uint64_t retention_ms = requested_timeout > 0
-                                        ? std::min<uint64_t>(requested_timeout, instance->deferred_timeout_ms_)
-                                        : instance->deferred_timeout_ms_;
-      instance->query_deadlines_[header.seq] =
-          std::chrono::steady_clock::now() + std::chrono::milliseconds(retention_ms);
-    }
+  if VUNLIKELY (!inserted) {
+    VLOG_W("ZenohFactory: Duplicate query sequence received, replacing old query. seq=", req_id, ".");
+    z_drop(z_move(iter->second));
   }
 
-  instance->process_message(header.channel, header.seq, payload);
+  z_take(&iter->second, z_move(kept_query));
+  query_deadlines_.erase(req_id);
+
+  if (requested_timeout != std::numeric_limits<uint64_t>::max()) {
+    const uint64_t retention_ms =
+        requested_timeout > 0 ? std::min<uint64_t>(requested_timeout, deferred_timeout_ms_) : deferred_timeout_ms_;
+    query_deadlines_[req_id] = std::chrono::steady_clock::now() + std::chrono::milliseconds(retention_ms);
+  }
+
+  return true;
 }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -2300,9 +2362,14 @@ bool ZenohServer::build_payload(z_owned_bytes_t* payload, const Bytes& bytes) {
 
 void ZenohServer::drop_query(uint64_t req_id) {
   std::lock_guard lock(query_mtx_);
+
+  if VLIKELY (query_map_.empty()) {
+    return;
+  }
+
   auto iter = query_map_.find(req_id);
 
-  if VLIKELY (iter != query_map_.end()) {
+  if (iter != query_map_.end()) {
     z_drop(z_move(iter->second));
     query_map_.erase(iter);
   }
@@ -2311,8 +2378,13 @@ void ZenohServer::drop_query(uint64_t req_id) {
 }
 
 void ZenohServer::cleanup_expired_queries() {
-  const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(query_mtx_);
+
+  if VLIKELY (query_deadlines_.empty()) {
+    return;
+  }
+
+  const auto now = std::chrono::steady_clock::now();
 
   for (auto iter = query_deadlines_.begin(); iter != query_deadlines_.end();) {
     if (iter->second > now) {
@@ -2564,7 +2636,7 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
   auto* reply_context = static_cast<ZenohReplyContext*>(context);
   auto instance = reply_context->instance.lock();
 
-  if VUNLIKELY (!instance || !ZenohFactory::get().has_object(instance.get())) {
+  if VUNLIKELY (!instance) {
     return;
   }
 
@@ -2579,6 +2651,10 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 
   if VUNLIKELY (!ZenohFactory::read_header(header, z_sample_attachment(sample))) {
     VLOG_E("ZenohFactory: Failed to read client header.");
+    return;
+  }
+
+  if VUNLIKELY (header.seq != reply_context->seq) {
     return;
   }
 
@@ -2598,16 +2674,16 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 
     auto iter = instance->callbacks_.find(header.seq);
 
-    if VLIKELY (iter != instance->callbacks_.end()) {
+    if VLIKELY (iter != instance->callbacks_.end() && iter->second.channel == header.channel) {
       pending = std::move(iter->second);
       instance->callbacks_.erase(iter);
+      reply_context->handled.store(true, std::memory_order_release);
     }
   }
 
-  if (pending.callback && pending.channel == header.channel) {
+  if VLIKELY (pending.callback) {
     if (!pending.dispatch) {
       AckManager::notify(std::move(pending.ack), [&]() { pending.callback(resp_bytes); });
-
       return;
     }
 
@@ -2652,9 +2728,14 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 
 void ZenohClient::on_reply_drop(void* context) {
   std::unique_ptr<ZenohReplyContext> reply_context(static_cast<ZenohReplyContext*>(context));
+
+  if VLIKELY (reply_context->handled.load(std::memory_order_acquire)) {
+    return;
+  }
+
   auto instance = reply_context->instance.lock();
 
-  if (instance && ZenohFactory::get().has_object(instance.get())) {
+  if (instance) {
     AckManager::RequestPtr ack;
     {
       std::lock_guard lock(instance->mtx_);
