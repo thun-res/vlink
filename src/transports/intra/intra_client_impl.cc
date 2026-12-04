@@ -55,6 +55,7 @@ void IntraClientImpl::init() {
 }
 
 void IntraClientImpl::deinit() {
+  ack_manager_.clear();
   object_->remove_impl(this);
 
   detach();
@@ -80,34 +81,35 @@ bool IntraClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      return false;
-    }
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
 
-    auto elapsed = timer.get();
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
 
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      return false;
+      const auto elapsed = timer.get();
+
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        return false;
+      }
+
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
 
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
-
-    const int remaining_ms =
-        timeout.count() < 0 ? -1
-                            : static_cast<int>(std::min<int64_t>(
-                                  timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
-
-    return ack_manager_.process(
-        std::move(ack_request), remaining_ms, [this, &req_data, ack_function = std::move(ack_function)]() mutable {
-          return object_->call(this, type_, transport_.hash_code, req_data, std::move(ack_function), true);
-        });
+    return ack_manager_.process(ack_request, remaining_ms, [&]() {
+      return object_->call(this, type_, transport_.hash_code, req_data, std::move(callback), true,
+                           std::move(ack_request));
+    });
   }
 
   return object_->call(this, type_, transport_.hash_code, req_data, std::move(callback));

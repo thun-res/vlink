@@ -32,6 +32,22 @@
 
 namespace vlink {
 
+struct IntraAckCancelGuard final {
+  AckManager::RequestPtr request;
+
+  explicit IntraAckCancelGuard(AckManager::RequestPtr req) noexcept : request(std::move(req)) {}
+
+  IntraAckCancelGuard(IntraAckCancelGuard&&) noexcept = default;
+
+  ~IntraAckCancelGuard() {
+    if VUNLIKELY (request) {
+      AckManager::cancel(request);
+    }
+  }
+
+  VLINK_DISALLOW_COPY_AND_ASSIGN(IntraAckCancelGuard)
+};
+
 constexpr size_t kMaxTaskSize = 10000U;
 
 // IntraPipeline
@@ -290,9 +306,10 @@ bool IntraNode::publish(IntraType type, uint32_t channel, const IntraData& intra
   return publish_data(type, channel, intra_data);
 }
 
-void IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLoop* target_loop, const Bytes& request,
-                                const NodeImpl::MsgCallback& callback) {
+bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLoop* target_loop, const Bytes& request,
+                                NodeImpl::MsgCallback&& callback, AckManager::RequestPtr&& ack_request) {
   Bytes response;
+  bool delivered = false;
   bool replied = false;
 
   invoke_req_resp_callback(server, [&, this](NodeImpl* impl, const auto& handler) {
@@ -302,9 +319,12 @@ void IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
       loop = pipeline_;
     }
 
-    if VUNLIKELY (!is_contains_impl(requester) || impl->has_suspend || loop != target_loop) {
+    if VUNLIKELY (!is_contains_impl(requester) || impl->has_suspend.load(std::memory_order_relaxed) ||
+                  loop != target_loop) {
       return;
     }
+
+    delivered = true;
 
     if (callback) {
       handler(0, request, &response);
@@ -314,60 +334,69 @@ void IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
     }
   });
 
-  if (replied) {
-    callback(response);
+  if (!replied) {
+    if (ack_request) {
+      AckManager::cancel(ack_request);
+    }
+
+    return delivered;
   }
+
+  if (ack_request) {
+    AckManager::notify(std::move(ack_request), [&]() { callback(response); });
+    return true;
+  }
+
+  const auto self = shared_from_this();
+  MessageLoop* loop = nullptr;
+  NodeImpl::LoopGatePtr loop_gate;
+
+  invoke_callback(requester, [&]() {
+    loop = requester->get_message_loop();
+
+    if (!loop) {
+      callback(response);
+      return;
+    }
+
+    loop_gate = requester->get_loop_gate();
+  });
+
+  if (loop) {
+    if VUNLIKELY (!response.is_owner()) {
+      Bytes snapshot(response);
+
+      if VUNLIKELY (snapshot.real_size() != response.real_size()) {
+        return false;
+      }
+
+      response = std::move(snapshot);
+    }
+
+    return NodeImpl::post_to_loop_gate(loop_gate, loop,
+                                       [weak_self = weak_from_this(), requester, loop, response = std::move(response),
+                                        callback = std::move(callback)]() {
+                                         auto self = weak_self.lock();
+
+                                         if VUNLIKELY (!self) {
+                                           return;
+                                         }
+
+                                         bool attached = false;
+                                         self->invoke_callback(
+                                             requester, [&]() { attached = requester->get_message_loop() == loop; });
+
+                                         if VLIKELY (attached) {
+                                           callback(response);
+                                         }
+                                       });
+  }
+
+  return true;
 }
 
 bool IntraNode::call(NodeImpl* requester, IntraType type, uint32_t channel, const Bytes& req_data,
-                     NodeImpl::MsgCallback&& callback, bool inline_if_same_thread) {
-  if (callback) {
-    auto response_callback = std::move(callback);
-
-    callback = [weak_self = weak_from_this(), requester, inline_if_same_thread,
-                response_callback = std::move(response_callback)](const Bytes& response) mutable {
-      auto self = weak_self.lock();
-
-      if VUNLIKELY (!self) {
-        return;
-      }
-
-      MessageLoop* loop = nullptr;
-      NodeImpl::LoopGatePtr loop_gate;
-
-      self->invoke_callback(requester, [&]() {
-        loop = requester->get_message_loop();
-
-        if (!loop || inline_if_same_thread) {
-          response_callback(response);
-          return;
-        }
-
-        loop_gate = requester->get_loop_gate();
-      });
-
-      if (loop && !inline_if_same_thread) {
-        NodeImpl::post_to_loop_gate(loop_gate, loop,
-                                    [weak_self = std::move(weak_self), requester, loop, response = response,
-                                     response_callback = std::move(response_callback)]() {
-                                      auto self = weak_self.lock();
-
-                                      if VUNLIKELY (!self) {
-                                        return;
-                                      }
-
-                                      bool attached = false;
-                                      self->invoke_callback(
-                                          requester, [&]() { attached = requester->get_message_loop() == loop; });
-
-                                      if VLIKELY (attached) {
-                                        response_callback(response);
-                                      }
-                                    });
-      }
-    };
-  }
-
+                     NodeImpl::MsgCallback&& callback, bool inline_if_same_thread, AckManager::RequestPtr ack_request) {
   bool found = false;
   bool result = false;
   NodeImpl* server = nullptr;
@@ -404,18 +433,18 @@ bool IntraNode::call(NodeImpl* requester, IntraType type, uint32_t channel, cons
                                                : target_loop->is_in_same_thread());
 
     if (!target_loop || in_same_thread) {
-      deliver_request(server, requester, target_loop, req_data, callback);
-      result = true;
+      result = deliver_request(server, requester, target_loop, req_data, std::move(callback), std::move(ack_request));
     } else {
       auto task = [weak_self = weak_from_this(), server, requester, target_loop, req_data = req_data,
-                   callback = std::move(callback)]() {
+                   callback = std::move(callback), ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {
         auto self = weak_self.lock();
 
         if VUNLIKELY (!self) {
           return;
         }
 
-        self->deliver_request(server, requester, target_loop, req_data, callback);
+        static_cast<void>(self->deliver_request(server, requester, target_loop, req_data, std::move(callback),
+                                                std::move(ack_guard.request)));
       };
 
       result = attached_loop ? NodeImpl::post_to_loop_gate(server_loop_gate, attached_loop, std::move(task))
@@ -425,11 +454,15 @@ bool IntraNode::call(NodeImpl* requester, IntraType type, uint32_t channel, cons
 
   if (!found && type == IntraType::kQueue) {
     return pipeline_->post_task([weak_self = weak_from_this(), requester, channel, req_data = req_data,
-                                 callback = std::move(callback)]() mutable {
+                                 callback = std::move(callback),
+                                 ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {
       auto self = weak_self.lock();
 
       if (self && self->is_contains_impl(requester)) {
-        self->call(requester, IntraType::kDirect, channel, req_data, std::move(callback), true);
+        if VLIKELY (self->call(requester, IntraType::kDirect, channel, req_data, std::move(callback), true,
+                               ack_guard.request)) {
+          ack_guard.request.reset();
+        }
       }
     });
   }
