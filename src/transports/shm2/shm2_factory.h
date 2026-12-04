@@ -55,6 +55,7 @@
 #include "./base/sys_semaphore.h"
 #include "./base/utils.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/shm2_transport.h"
 
@@ -349,7 +350,7 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
 
   void remove_response_callback(uint64_t seq);
 
@@ -376,15 +377,17 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
   std::shared_ptr<Shm2ListenerContext> listener_ctx_;
 
   std::mutex mtx_;
-  struct ResponseCallback final {
-    NodeImpl* owner{nullptr};
-    bool dispatch{true};
-    NodeImpl::MsgCallback callback;
-  };
-  std::unordered_map<uint64_t, ResponseCallback> callbacks_;
 
-  std::unordered_map<uint64_t, iox2_pending_response_t> pending_storage_map_;
-  std::unordered_map<uint64_t, iox2_pending_response_h> pending_map_;
+  struct PendingCall final {
+    iox2_pending_response_t storage{};
+    iox2_pending_response_h handle{nullptr};
+    NodeImpl* owner{nullptr};
+    NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
+    bool dispatch{true};
+  };
+
+  std::unordered_map<uint64_t, PendingCall> pending_calls_;
 
   Function<void()> req_notifier_fn_;
 

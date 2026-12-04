@@ -1308,6 +1308,8 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
 
 // Shm2Client
 Shm2Client::Shm2Client(const ShmID2& id) {
+  pending_calls_.reserve(16U);
+
   static auto& factory = Shm2Factory::get();
 
   const auto& [impl_type, address, domain, depth, history, wait, size, event, owner] = id;
@@ -1481,12 +1483,13 @@ Shm2Client::~Shm2Client() {
     loan_map_.clear();
   }
 
-  for (auto& [seq, handle] : pending_map_) {
-    iox2_pending_response_drop(handle);
+  for (auto& [seq, entry] : pending_calls_) {
+    if (entry.handle) {
+      iox2_pending_response_drop(entry.handle);
+    }
   }
 
-  pending_map_.clear();
-  pending_storage_map_.clear();
+  pending_calls_.clear();
 
   listener_ctx_.reset();
 
@@ -1511,7 +1514,7 @@ void Shm2Client::process_message() {
   std::shared_ptr<Shm2Client> self;
   std::unique_lock lock(mtx_);
 
-  if (pending_map_.empty()) {
+  if (pending_calls_.empty()) {
     return;
   }
 
@@ -1523,14 +1526,13 @@ void Shm2Client::process_message() {
 
   bool progressed = true;
 
-  while (progressed) {
+  while (progressed && !pending_calls_.empty()) {
     progressed = false;
 
-    for (auto iter = pending_map_.begin(); iter != pending_map_.end();) {
-      auto seq = iter->first;
-      auto& handle = iter->second;
-      auto cb_iter = callbacks_.find(seq);
-      const bool retain = cb_iter != callbacks_.end() && cb_iter->second.dispatch;
+    for (auto iter = pending_calls_.begin(); iter != pending_calls_.end();) {
+      auto& entry = iter->second;
+      auto& handle = entry.handle;
+      const bool retain = entry.dispatch;
 
       const bool disconnected = !iox2_pending_response_is_connected(&handle);
       iox2_response_t resp_storage{};
@@ -1544,16 +1546,17 @@ void Shm2Client::process_message() {
         size_t num_elements = 0;
         iox2_response_payload(&resp_handle, &payload_ptr, &num_elements);
 
-        if (cb_iter != callbacks_.end()) {
-          auto callback = std::move(cb_iter->second);
-          callbacks_.erase(cb_iter);
+        NodeImpl* owner = entry.owner;
+        const bool dispatch = entry.dispatch;
+        NodeImpl::MsgCallback callback = std::move(entry.callback);
+        AckManager::RequestPtr ack = std::move(entry.ack);
 
-          iox2_pending_response_drop(handle);
-          pending_map_.erase(iter);
-          pending_storage_map_.erase(seq);
+        iox2_pending_response_drop(handle);
+        pending_calls_.erase(iter);
 
-          lock.unlock();
+        lock.unlock();
 
+        if VLIKELY (callback) {
           const auto* read_resp = static_cast<const uint8_t*>(payload_ptr);
           uint64_t channel = 0;
           uint64_t resp_seq = 0;
@@ -1564,16 +1567,16 @@ void Shm2Client::process_message() {
           MessageLoop* message_loop = nullptr;
           NodeImpl::LoopGatePtr loop_gate;
 
-          if (!callback.dispatch) {
-            callback.callback(resp_bytes);
+          if (!dispatch) {
+            AckManager::notify(std::move(ack), [&]() { callback(resp_bytes); });
           } else {
-            invoke_callback(callback.owner, [&]() {
-              message_loop = callback.owner->get_message_loop();
+            invoke_callback(owner, [&]() {
+              message_loop = owner->get_message_loop();
 
               if (message_loop) {
-                loop_gate = callback.owner->get_loop_gate();
+                loop_gate = owner->get_loop_gate();
               } else {
-                callback.callback(resp_bytes);
+                callback(resp_bytes);
               }
             });
           }
@@ -1588,8 +1591,8 @@ void Shm2Client::process_message() {
                                                                                  std::move(drop_response));
 
             NodeImpl::post_to_loop_gate(loop_gate, message_loop,
-                                        [this, owner = callback.owner, message_loop, response = std::move(retained),
-                                         bytes = std::move(resp_bytes), cb = std::move(callback.callback)]() {
+                                        [this, owner, message_loop, response = std::move(retained),
+                                         bytes = std::move(resp_bytes), cb = std::move(callback)]() {
                                           bool attached = false;
                                           invoke_callback(
                                               owner, [&]() { attached = owner->get_message_loop() == message_loop; });
@@ -1600,25 +1603,18 @@ void Shm2Client::process_message() {
                                         });
           }
 
-          callback.callback = {};
-
-          lock.lock();
-
-          response.reset();
-
-          progressed = true;
-          break;
+          callback = {};
         }
 
+        lock.lock();
+
         response.reset();
-        iox2_pending_response_drop(handle);
-        iter = pending_map_.erase(iter);
-        pending_storage_map_.erase(seq);
+
+        progressed = true;
+        break;
       } else if (disconnected) {
         iox2_pending_response_drop(handle);
-        iter = pending_map_.erase(iter);
-        pending_storage_map_.erase(seq);
-        callbacks_.erase(seq);
+        iter = pending_calls_.erase(iter);
       } else {
         ++iter;
       }
@@ -1716,7 +1712,7 @@ bool Shm2Client::release(const Bytes& bytes) {
 }
 
 bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                      uint64_t* seq_out, bool dispatch) {
+                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
   if VUNLIKELY (!is_connected()) {
     release(req_data);
     return false;
@@ -1772,28 +1768,28 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
   int ret = 0;
 
   if (callback) {
-    iox2_pending_response_t* storage;
-    iox2_pending_response_h* pending;
+    decltype(pending_calls_)::iterator entry_iter;
 
     try {
-      storage = &pending_storage_map_[seq];
-      pending = &pending_map_[seq];
-      callbacks_[seq] = ResponseCallback{owner, dispatch, std::move(callback)};
+      entry_iter = pending_calls_.emplace(seq, PendingCall{}).first;
+      auto& entry = entry_iter->second;
+      entry.owner = owner;
+      entry.callback = std::move(callback);
+      entry.ack = std::move(ack_request);
+      entry.dispatch = dispatch;
     } catch (...) {
       iox2_request_mut_drop(req_handle);
-      pending_storage_map_.erase(seq);
-      pending_map_.erase(seq);
+      pending_calls_.erase(seq);
       throw;
     }
 
-    ret = iox2_request_mut_send(req_handle, storage, pending);
+    auto& entry = entry_iter->second;
+    ret = iox2_request_mut_send(req_handle, &entry.storage, &entry.handle);
 
     if VUNLIKELY (ret != IOX2_OK) {
       VLOG_E("Shm2Factory: Failed to send client request, error: ", ret, ".");
 
-      callbacks_.erase(seq);
-      pending_map_.erase(seq);
-      pending_storage_map_.erase(seq);
+      pending_calls_.erase(entry_iter);
       return false;
     }
 
@@ -1825,37 +1821,31 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
 void Shm2Client::remove_response_callback(uint64_t seq) {
   std::lock_guard lock(mtx_);
 
-  callbacks_.erase(seq);
+  auto iter = pending_calls_.find(seq);
 
-  auto pending_iter = pending_map_.find(seq);
+  if (iter != pending_calls_.end()) {
+    if (iter->second.handle) {
+      iox2_pending_response_drop(iter->second.handle);
+    }
 
-  if (pending_iter != pending_map_.end()) {
-    iox2_pending_response_drop(pending_iter->second);
-    pending_map_.erase(pending_iter);
+    pending_calls_.erase(iter);
   }
-
-  pending_storage_map_.erase(seq);
 }
 
 void Shm2Client::cancel_calls(NodeImpl* owner) {
   std::lock_guard lock(mtx_);
 
-  for (auto iter = callbacks_.begin(); iter != callbacks_.end();) {
+  for (auto iter = pending_calls_.begin(); iter != pending_calls_.end();) {
     if (iter->second.owner != owner) {
       ++iter;
       continue;
     }
 
-    const auto seq = iter->first;
-    auto pending = pending_map_.find(seq);
-
-    if (pending != pending_map_.end()) {
-      iox2_pending_response_drop(pending->second);
-      pending_map_.erase(pending);
+    if (iter->second.handle) {
+      iox2_pending_response_drop(iter->second.handle);
     }
 
-    pending_storage_map_.erase(seq);
-    iter = callbacks_.erase(iter);
+    iter = pending_calls_.erase(iter);
   }
 }
 
