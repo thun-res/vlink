@@ -24,6 +24,7 @@
 #include "./someip_factory.h"
 
 #include <e2e/e2e_header.h>
+#include <e2e/e2e_layout.h>
 #include <e2e/e2e_profiles/standard_profile.h>
 #include <sd/sd_message.h>
 
@@ -36,10 +37,12 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -48,8 +51,15 @@
 #include <winsock2.h>
 #endif
 
+#include "./base/condition_variable.h"
+#include "./base/functional.h"
 #include "./base/helpers.h"
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+#include "./base/memory_resource.h"
+#endif
 #include "./base/message_loop.h"
+#include "./base/thread_pool.h"
+#include "./base/timer.h"
 #include "./base/utils.h"
 #include "./impl/server_impl.h"
 #include "./someip_sd.h"
@@ -130,9 +140,93 @@ static std::string to_lower_ascii(std::string_view value) {
   return lowered;
 }
 
-static bool is_true_value(std::string_view value) {
+static bool parse_bool_value(std::string_view value, bool& out) {
   const auto lowered = to_lower_ascii(value);
-  return lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on";
+
+  if (lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on") {
+    out = true;
+    return true;
+  }
+
+  if (lowered == "0" || lowered == "false" || lowered == "no" || lowered == "off") {
+    out = false;
+    return true;
+  }
+
+  return false;
+}
+
+static bool is_true_value(std::string_view value) {
+  bool parsed = false;
+  return parse_bool_value(value, parsed) && parsed;
+}
+
+static bool parse_e2e_crc_type(std::string_view value, uint8_t& out) {
+  const auto lowered = to_lower_ascii(value);
+
+  if (lowered == "0" || lowered == "crc8") {
+    out = 0;
+    return true;
+  }
+
+  if (lowered == "1" || lowered == "crc16") {
+    out = 1;
+    return true;
+  }
+
+  if (lowered == "2" || lowered == "crc32") {
+    out = 2;
+    return true;
+  }
+
+  return false;
+}
+
+static bool protect_e2e_message(someip::Message& message, someip::e2e::E2EProtection& e2e,
+                                const someip::e2e::E2EConfig& config) {
+  if (config.offset_bits > someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS) {
+    static constexpr std::array<uint8_t, someip::e2e::MAX_E2E_PREFIX_SIZE> kZeroPrefix{};
+    const size_t prefix_bytes =
+        static_cast<size_t>(config.offset_bits - someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS) / 8U;
+
+    if VUNLIKELY (message.set_e2e_unprotected_prefix(config.offset_bits, kZeroPrefix.data(), prefix_bytes) !=
+                  someip::Result::SUCCESS) {
+      return false;
+    }
+  }
+
+  return e2e.protect(message, config) == someip::Result::SUCCESS;
+}
+
+static bool validate_e2e_message(someip::Message& message, someip::e2e::E2EProtection& e2e,
+                                 const someip::e2e::E2EConfig& config) {
+  static constexpr size_t kHeaderSize = someip::e2e::E2EHeader::get_header_size();
+  const auto& payload = message.get_payload();
+  size_t strip_size = kHeaderSize;
+
+  if (config.offset_bits == someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS) {
+    someip::e2e::E2EHeader header;
+
+    if VUNLIKELY (payload.size() < kHeaderSize || !header.deserialize(payload)) {
+      return false;
+    }
+
+    message.set_e2e_header(header);
+  } else {
+    const size_t prefix_bytes =
+        static_cast<size_t>(config.offset_bits - someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS) / 8U;
+    strip_size = prefix_bytes + kHeaderSize;
+
+    if VUNLIKELY (payload.size() < strip_size ||
+                  message.set_e2e_profile_bytes(config.offset_bits, payload.data() + prefix_bytes, kHeaderSize,
+                                                payload.data(), prefix_bytes) != someip::Result::SUCCESS) {
+      return false;
+    }
+  }
+
+  someip::platform::ByteBuffer actual_payload(payload.begin() + static_cast<std::ptrdiff_t>(strip_size), payload.end());
+  message.set_payload(std::move(actual_payload));
+  return e2e.validate(message, config) == someip::Result::SUCCESS;
 }
 
 static bool parse_json_u16(const nlohmann::json& value, uint16_t& out) {
@@ -327,9 +421,420 @@ void SomeipFactory::EndpointLease::release() {
   }
 }
 
+// SomeipFactory::CleanupPool
+struct SomeipFactory::CleanupPool final {
+  static constexpr size_t kCleanupThreads = 2U;
+
+  std::mutex mtx;
+  std::shared_ptr<ThreadPool> pool;
+  std::atomic_bool stopping{false};
+
+  ~CleanupPool() { shutdown(); }
+
+  void enqueue(MoveFunction<void()>&& task) {
+#ifdef _WIN32
+    if (Utils::is_terminating()) {
+      (void)::new (std::nothrow) auto(std::move(task));
+      return;
+    }
+#endif
+
+    if (!stopping.load(std::memory_order_acquire)) {
+      std::shared_ptr<ThreadPool> active_pool;
+
+      {
+        std::lock_guard lock(mtx);
+
+        if (!stopping.load(std::memory_order_acquire) && !pool) {
+          auto created = std::make_shared<ThreadPool>(kCleanupThreads);
+          created->set_name("SOMEIP-CLEANUP");
+          created->set_strategy(ThreadPool::kBlockStrategy);
+          pool = std::move(created);
+        }
+
+        active_pool = pool;
+      }
+
+      if (active_pool && active_pool->post_task(std::move(task))) {
+        return;
+      }
+    }
+
+    std::thread(std::move(task)).detach();
+  }
+
+  void shutdown() {
+#ifdef _WIN32
+    if (Utils::is_terminating()) {
+      stopping.store(true, std::memory_order_release);
+      return;
+    }
+#endif
+
+    std::shared_ptr<ThreadPool> old_pool;
+
+    {
+      std::lock_guard lock(mtx);
+      stopping.store(true, std::memory_order_release);
+      old_pool = std::move(pool);
+    }
+
+    if (old_pool) {
+      old_pool->shutdown();
+    }
+  }
+};
+
+// SomeipFactory::MonitorHub
+struct SomeipFactory::MonitorHub final : std::enable_shared_from_this<MonitorHub> {
+  struct Task final {
+    uint64_t id{0};
+    std::weak_ptr<SomeipClient> client;
+    std::chrono::steady_clock::duration interval{};
+    std::chrono::steady_clock::time_point next_run;
+  };
+
+  static constexpr uint32_t kMaxTimerSliceMs = 60000U;
+  static constexpr size_t kAsyncPoolThreads = 2U;
+
+  std::shared_ptr<CleanupPool> cleanup_pool;
+
+  std::mutex lifecycle_mtx;
+  std::shared_ptr<MessageLoop> loop;
+  std::unique_ptr<Timer> wakeup_timer;
+  std::atomic_bool stopping{false};
+
+  std::mutex tasks_mtx;
+  uint64_t next_id{1};
+  std::vector<Task> tasks;
+  size_t scan_offset{0};
+  bool reschedule_posted{false};
+
+  std::mutex async_mtx;
+  std::shared_ptr<ThreadPool> async_pool;
+
+  explicit MonitorHub(std::shared_ptr<CleanupPool> pool) : cleanup_pool(std::move(pool)) {}
+
+  ~MonitorHub() { shutdown(); }
+
+  [[nodiscard]] uint64_t add(std::weak_ptr<SomeipClient> client, std::chrono::steady_clock::duration interval) {
+#ifdef _WIN32
+    if (Utils::is_terminating()) {
+      return 0;
+    }
+#endif
+
+    if (stopping.load(std::memory_order_acquire)) {
+      return 0;
+    }
+
+    std::shared_ptr<MessageLoop> active_loop;
+
+    {
+      std::lock_guard lock(lifecycle_mtx);
+
+      if (stopping.load(std::memory_order_acquire)) {
+        return 0;
+      }
+
+      if (!loop) {
+        auto created = std::make_shared<MessageLoop>();
+        created->set_name("SOMEIP-MONITOR");
+        created->set_strategy(MessageLoop::kBlockStrategy);
+        std::weak_ptr<MessageLoop> weak_loop(created);
+        auto timer =
+            std::make_unique<Timer>(created.get(), kMaxTimerSliceMs, 1, [weak = weak_from_this(), weak_loop]() {
+              auto self = weak.lock();
+              auto target_loop = weak_loop.lock();
+
+              if (self && target_loop) {
+                self->process_due_on_loop(*target_loop, weak_loop);
+              }
+            });
+        created->async_run();
+        loop = std::move(created);
+        wakeup_timer = std::move(timer);
+      }
+
+      active_loop = loop;
+    }
+
+    uint64_t id = 0;
+    bool should_wake = false;
+
+    {
+      std::lock_guard lock(tasks_mtx);
+
+      if (stopping.load(std::memory_order_acquire)) {
+        return 0;
+      }
+
+      id = next_id++;
+
+      if VUNLIKELY (id == 0) {
+        id = next_id++;
+      }
+
+      tasks.push_back(Task{id, std::move(client), interval, std::chrono::steady_clock::now() + interval});
+      should_wake = !reschedule_posted;
+
+      if (should_wake) {
+        reschedule_posted = true;
+      }
+    }
+
+    if (should_wake) {
+      std::weak_ptr<MessageLoop> weak_loop(active_loop);
+      const bool posted = active_loop->post_task([weak = weak_from_this(), weak_loop]() {
+        auto self = weak.lock();
+        auto target_loop = weak_loop.lock();
+
+        if (self && target_loop) {
+          self->process_due_on_loop(*target_loop, weak_loop);
+        }
+      });
+
+      if (!posted) {
+        std::lock_guard lock(tasks_mtx);
+        reschedule_posted = false;
+
+        if (stopping.load(std::memory_order_acquire)) {
+          for (size_t idx = 0; idx < tasks.size(); ++idx) {
+            if (tasks[idx].id == id) {
+              tasks[idx] = std::move(tasks.back());
+              tasks.pop_back();
+              break;
+            }
+          }
+
+          return 0;
+        }
+      }
+    }
+
+    return id;
+  }
+
+  void remove(uint64_t id) {
+    if (id == 0) {
+      return;
+    }
+
+    std::lock_guard lock(tasks_mtx);
+
+    for (size_t idx = 0; idx < tasks.size(); ++idx) {
+      if (tasks[idx].id == id) {
+        tasks[idx] = std::move(tasks.back());
+        tasks.pop_back();
+        return;
+      }
+    }
+  }
+
+  [[nodiscard]] bool dispatch_async(MoveFunction<void()>&& task) {
+#ifdef _WIN32
+    if (Utils::is_terminating()) {
+      return false;
+    }
+#endif
+
+    if (stopping.load(std::memory_order_acquire)) {
+      return false;
+    }
+
+    std::shared_ptr<ThreadPool> pool;
+
+    {
+      std::lock_guard lock(async_mtx);
+
+      if (stopping.load(std::memory_order_acquire)) {
+        return false;
+      }
+
+      if (!async_pool) {
+        auto created = std::make_shared<ThreadPool>(kAsyncPoolThreads);
+        created->set_name("SOMEIP-ASYNC");
+        created->set_strategy(ThreadPool::kBlockStrategy);
+        async_pool = std::move(created);
+      }
+
+      pool = async_pool;
+    }
+
+    return pool->post_task([weak = weak_from_this(), task = std::move(task)]() mutable {
+      auto self = weak.lock();
+
+      if (!self || self->stopping.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      task();
+    });
+  }
+
+  void process_due_on_loop(MessageLoop& active_loop, const std::weak_ptr<MessageLoop>& weak_loop) {
+    if (stopping.load(std::memory_order_acquire)) {
+      return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    auto earliest = std::chrono::steady_clock::time_point::max();
+    std::vector<std::weak_ptr<SomeipClient>> due;
+
+    {
+      std::lock_guard lock(tasks_mtx);
+      reschedule_posted = false;
+
+      for (size_t idx = 0; idx < tasks.size();) {
+        if (tasks[idx].client.expired()) {
+          tasks[idx] = std::move(tasks.back());
+          tasks.pop_back();
+          continue;
+        }
+
+        ++idx;
+      }
+
+      if (tasks.empty()) {
+        scan_offset = 0;
+      } else {
+        const size_t count = tasks.size();
+        const size_t start = scan_offset % count;
+        scan_offset = (start + 1U) % count;
+
+        for (size_t step = 0; step < count; ++step) {
+          const size_t idx = (start + step) % count;
+
+          if (tasks[idx].next_run <= now) {
+            tasks[idx].next_run = now + tasks[idx].interval;
+
+            if (tasks[idx].next_run < earliest) {
+              earliest = tasks[idx].next_run;
+            }
+
+            due.push_back(tasks[idx].client);
+          } else if (tasks[idx].next_run < earliest) {
+            earliest = tasks[idx].next_run;
+          }
+        }
+      }
+    }
+
+    for (const auto& weak_client : due) {
+      auto client = weak_client.lock();
+
+      if (!client) {
+        continue;
+      }
+
+      client->on_monitor_tick(*this);
+
+      if (client.use_count() == 1 && cleanup_pool) {
+        cleanup_pool->enqueue([dead = std::move(client)]() mutable { dead.reset(); });
+      } else {
+        client.reset();
+      }
+
+      if (stopping.load(std::memory_order_acquire)) {
+        return;
+      }
+    }
+
+    if (stopping.load(std::memory_order_acquire) || !wakeup_timer) {
+      return;
+    }
+
+    if (earliest == std::chrono::steady_clock::time_point::max()) {
+      wakeup_timer->stop();
+      return;
+    }
+
+    const auto after = std::chrono::steady_clock::now();
+
+    if (earliest <= after) {
+      wakeup_timer->stop();
+
+      if (!active_loop.post_task([weak = weak_from_this(), weak_loop]() {
+            auto self = weak.lock();
+            auto target_loop = weak_loop.lock();
+
+            if (self && target_loop) {
+              self->process_due_on_loop(*target_loop, weak_loop);
+            }
+          })) {
+        wakeup_timer->set_interval(1U);
+        wakeup_timer->restart();
+      }
+
+      return;
+    }
+
+    const auto remain_ms = std::chrono::duration_cast<std::chrono::milliseconds>(earliest - after).count();
+    const uint32_t delay_ms = static_cast<uint32_t>(std::clamp<int64_t>(remain_ms + 1, 1, kMaxTimerSliceMs));
+    wakeup_timer->stop();
+    wakeup_timer->set_interval(delay_ms);
+    wakeup_timer->restart();
+  }
+
+  void shutdown() {
+#ifdef _WIN32
+    if (Utils::is_terminating()) {
+      stopping.store(true, std::memory_order_release);
+      return;
+    }
+#endif
+
+    std::shared_ptr<MessageLoop> old_loop;
+
+    {
+      std::lock_guard lock(lifecycle_mtx);
+      stopping.store(true, std::memory_order_release);
+      old_loop = std::move(loop);
+    }
+
+    if (old_loop) {
+      old_loop->quit();
+      old_loop->wait_for_quit();
+    }
+
+    std::unique_ptr<Timer> old_timer;
+
+    {
+      std::lock_guard lock(lifecycle_mtx);
+      old_timer = std::move(wakeup_timer);
+    }
+
+    old_timer.reset();
+    old_loop.reset();
+
+    {
+      std::lock_guard lock(tasks_mtx);
+      tasks.clear();
+      reschedule_posted = false;
+    }
+
+    std::shared_ptr<ThreadPool> old_pool;
+
+    {
+      std::lock_guard lock(async_mtx);
+      old_pool = std::move(async_pool);
+    }
+
+    if (old_pool) {
+      old_pool->shutdown();
+    }
+  }
+};
+
 // SomeipFactory
-SomeipFactory::SomeipFactory() : endpoint_registry_(std::make_shared<EndpointRegistry>()) {
+SomeipFactory::SomeipFactory()
+    : endpoint_registry_(std::make_shared<EndpointRegistry>()),
+      cleanup_pool_(std::make_shared<CleanupPool>()),
+      monitor_hub_(std::make_shared<MonitorHub>(cleanup_pool_)) {
   Bytes::init_memory_pool();
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+  static_cast<void>(MemoryResource::global_instance());
+#endif
 
   if (SomeipTransport::get_thread_count() != 1) {
     VLOG_W("SomeipFactory: OpenSOMEIP does not support setting thread count.");
@@ -350,6 +855,20 @@ SomeipFactory::SomeipFactory() : endpoint_registry_(std::make_shared<EndpointReg
 }
 
 SomeipFactory::~SomeipFactory() {
+#ifdef _WIN32
+  if (Utils::is_terminating()) {
+    return;
+  }
+#endif
+
+  if (monitor_hub_) {
+    monitor_hub_->shutdown();
+  }
+
+  if (cleanup_pool_) {
+    cleanup_pool_->shutdown();
+  }
+
 #ifdef _WIN32
   WSACleanup();
 #endif
@@ -568,8 +1087,28 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
         }
       }
 
-      if (config.contains("e2e") && config["e2e"].is_object() && config["e2e"].contains("enabled")) {
-        target["someip.e2e.enabled"] = scalar(config["e2e"]["enabled"]);
+      if (config.contains("e2e") && config["e2e"].is_object()) {
+        const auto& e2e = config["e2e"];
+
+        if (e2e.contains("enabled")) {
+          target["someip.e2e.enabled"] = scalar(e2e["enabled"]);
+        }
+
+        if (e2e.contains("data_id")) {
+          target["someip.e2e.data_id"] = scalar(e2e["data_id"]);
+        }
+
+        if (e2e.contains("crc")) {
+          target["someip.e2e.crc"] = scalar(e2e["crc"]);
+        }
+
+        if (e2e.contains("crc_type")) {
+          target["someip.e2e.crc_type"] = scalar(e2e["crc_type"]);
+        }
+
+        if (e2e.contains("offset_bits")) {
+          target["someip.e2e.offset_bits"] = scalar(e2e["offset_bits"]);
+        }
       }
     };
 
@@ -743,13 +1282,15 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
       std::unordered_set<const std::string*> seen_topics;
       seen_topics.reserve(mapping_entries.size());
 
-      for (auto iter = mapping_entries.rbegin(); iter != mapping_entries.rend(); ++iter) {
-        if (!seen_topics.emplace(iter->first).second || iter->second.empty()) {
+      for (size_t idx = mapping_entries.size(); idx > 0; --idx) {
+        auto& entry = mapping_entries[idx - 1];
+
+        if (!seen_topics.emplace(entry.first).second || entry.second.empty()) {
           continue;
         }
 
-        const auto& mapping = parsed.mappings.at(*iter->first);
-        parsed.services[{mapping.service, mapping.instance}].properties.merge(iter->second);
+        const auto& mapping = parsed.mappings.at(*entry.first);
+        parsed.services[{mapping.service, mapping.instance}].properties.merge(entry.second);
       }
     }
 
@@ -778,7 +1319,7 @@ bool SomeipFactory::load_config_file(const std::string& filepath) {
 
 Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport& transport,
                                                            const Transport::PropertiesMap& node_properties) const {
-  static constexpr std::array<std::pair<const char*, const char*>, 11> kEnvironmentProperties{{
+  static constexpr std::array<std::pair<const char*, const char*>, 15> kEnvironmentProperties{{
       {"VLINK_SOMEIP_TRANSPORT", "someip.transport"},
       {"VLINK_SOMEIP_LOCAL_IP", "someip.local_ip"},
       {"VLINK_SOMEIP_LOCAL_PORT", "someip.local_port"},
@@ -790,6 +1331,10 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       {"VLINK_SOMEIP_SD_MULTICAST_IP", "someip.sd.multicast_ip"},
       {"VLINK_SOMEIP_SD_MULTICAST_PORT", "someip.sd.multicast_port"},
       {"VLINK_SOMEIP_E2E", "someip.e2e.enabled"},
+      {"VLINK_SOMEIP_E2E_DATA_ID", "someip.e2e.data_id"},
+      {"VLINK_SOMEIP_E2E_CRC", "someip.e2e.crc"},
+      {"VLINK_SOMEIP_E2E_CRC_TYPE", "someip.e2e.crc_type"},
+      {"VLINK_SOMEIP_E2E_OFFSET_BITS", "someip.e2e.offset_bits"},
   }};
 
   const auto impl_type = transport.get_impl_type();
@@ -878,7 +1423,7 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
     }
   }
 
-  static constexpr std::array<const char*, 16> kKnownProperties{{
+  static constexpr std::array<const char*, 20> kKnownProperties{{
       "someip.transport",
       "someip.local_ip",
       "someip.local_port",
@@ -895,6 +1440,10 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       "someip.sd.initial_delay_max",
       "someip.sd.repetitions_base_delay",
       "someip.e2e.enabled",
+      "someip.e2e.data_id",
+      "someip.e2e.crc",
+      "someip.e2e.crc_type",
+      "someip.e2e.offset_bits",
   }};
 
   auto apply_property = [&properties](const std::string& key, const std::string& value) {
@@ -946,6 +1495,17 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       {"someip.sd.ttl", std::to_string(settings.sd.ttl.count() / 1000)},
       {"someip.e2e.enabled", settings.e2e_enabled ? "true" : "false"},
   };
+
+  if (settings.e2e_enabled) {
+    resolved["someip.e2e.data_id"] = std::to_string(settings.e2e.data_id);
+    resolved["someip.e2e.crc"] = settings.e2e.enable_crc ? "true" : "false";
+
+    if (settings.e2e.enable_crc) {
+      resolved["someip.e2e.crc_type"] = std::to_string(settings.e2e.crc_type);
+    }
+
+    resolved["someip.e2e.offset_bits"] = std::to_string(settings.e2e.offset_bits);
+  }
 
   if (settings.use_tcp && settings.tcp.magic_cookie_enabled) {
     resolved["someip.tcp.magic_cookies"] = "true";
@@ -1140,13 +1700,50 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
     settings.e2e_enabled = is_true_value(iter->second);
   }
 
-  settings.e2e.data_id = service;
+  settings.e2e.data_id =
+      static_cast<uint16_t>(number("someip.e2e.data_id", service, std::numeric_limits<uint16_t>::max()));
+
+  iter = properties.find("someip.e2e.crc");
+
+  if (iter != properties.end() && !iter->second.empty()) {
+    if (!parse_bool_value(iter->second, settings.e2e.enable_crc)) {
+      CLOG_W("SomeipFactory: Invalid value [%s] for property [someip.e2e.crc], using fallback [%s].",
+             iter->second.c_str(), settings.e2e.enable_crc ? "true" : "false");
+    }
+  }
+
+  iter = properties.find("someip.e2e.crc_type");
+
+  if (iter != properties.end() && !iter->second.empty()) {
+    if (!parse_e2e_crc_type(iter->second, settings.e2e.crc_type)) {
+      CLOG_W("SomeipFactory: Invalid value [%s] for property [someip.e2e.crc_type], using fallback [%u].",
+             iter->second.c_str(), static_cast<unsigned>(settings.e2e.crc_type));
+    }
+  }
+
   settings.e2e.enable_counter = false;
   settings.e2e.enable_freshness = false;
+
+  const uint64_t max_offset_bits =
+      static_cast<uint64_t>(someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS) + someip::e2e::MAX_E2E_PREFIX_SIZE * 8U;
+  const auto offset_bits =
+      number("someip.e2e.offset_bits", someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS, max_offset_bits);
+
+  if (offset_bits >= someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS && (offset_bits % 8U) == 0U) {
+    settings.e2e.offset_bits = static_cast<uint32_t>(offset_bits);
+  } else {
+    CLOG_W("SomeipFactory: Invalid value [%" PRIu64 "] for property [someip.e2e.offset_bits], using fallback [%u].",
+           offset_bits, someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS);
+  }
+
+  size_t e2e_overhead = 0;
 
   if (settings.e2e_enabled) {
     static std::once_flag e2e_profile_flag;
     std::call_once(e2e_profile_flag, someip::e2e::initialize_basic_profile);
+    const size_t e2e_prefix_size =
+        static_cast<size_t>(settings.e2e.offset_bits - someip::e2e::E2EConfig::DEFAULT_OFFSET_BITS) / 8U;
+    e2e_overhead = e2e_prefix_size + someip::e2e::E2EHeader::get_header_size();
   }
 
   if (settings.use_tcp) {
@@ -1160,8 +1757,7 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
   const size_t tcp_wire_payload_cap = someip::transport::TcpTransport::MAX_MESSAGE_SIZE > kTcpWireHeaderOverhead
                                           ? someip::transport::TcpTransport::MAX_MESSAGE_SIZE - kTcpWireHeaderOverhead
                                           : 0;
-  const size_t header_size =
-      someip::Message::get_header_size() + (settings.e2e_enabled ? someip::e2e::E2EHeader::get_header_size() : 0);
+  const size_t header_size = someip::Message::get_header_size() + e2e_overhead;
   size_t message_limit = kMaxUdpPayload;
 
   if (settings.use_tcp) {
@@ -1215,8 +1811,12 @@ SomeipFactory::EndpointLease SomeipFactory::acquire_endpoint_lease(bool use_tcp,
   return EndpointLease(endpoint_registry_, key, id);
 }
 
+std::shared_ptr<SomeipFactory::MonitorHub> SomeipFactory::monitor_hub() const { return monitor_hub_; }
+
+std::shared_ptr<SomeipFactory::CleanupPool> SomeipFactory::cleanup_pool() const { return cleanup_pool_; }
+
 // SomeipServer
-SomeipServer::SomeipServer(const SomeipID& id) {
+SomeipServer::SomeipServer(const SomeipID& id) : cleanup_pool_(SomeipFactory::get().cleanup_pool()) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);
   settings_ = SomeipFactory::make_settings(service_id_, instance_id_, true, std::get<3>(id));
@@ -1292,8 +1892,10 @@ SomeipServer::~SomeipServer() {
 
   if (defer_sd || defer_transport) {
     endpoint_lease_.mark_deferred(current_thread);
-    std::thread([service = service_id_, instance = instance_id_, raw = this, sd = std::move(sd_),
-                 transport = std::move(transport_), lease = std::move(endpoint_lease_)]() mutable {
+
+    cleanup_pool_->enqueue([service = service_id_, instance = instance_id_, raw = this,
+                            lease = std::move(endpoint_lease_), sd = std::move(sd_),
+                            transport = std::move(transport_)]() mutable {
       if (sd) {
         sd->unregister_server(service, instance, raw);
         sd.reset();
@@ -1305,7 +1907,7 @@ SomeipServer::~SomeipServer() {
       }
 
       lease.release();
-    }).detach();
+    });
   } else {
     endpoint_lease_.release();
   }
@@ -1629,7 +2231,7 @@ bool SomeipServer::publish_event(uint16_t event, const Bytes& msg_data, const st
   message.set_interface_version(settings_.interface_version);
   message.set_payload(msg_data.data(), msg_data.size());
 
-  if VUNLIKELY (settings_.e2e_enabled && e2e_.protect(message, settings_.e2e) != someip::Result::SUCCESS) {
+  if VUNLIKELY (settings_.e2e_enabled && !protect_e2e_message(message, e2e_, settings_.e2e)) {
     VLOG_E("SomeipServer: OpenSOMEIP E2E protection failed.");
     return false;
   }
@@ -1694,7 +2296,7 @@ bool SomeipServer::send_message(someip::Message& message, const someip::transpor
     return false;
   }
 
-  if VUNLIKELY (settings_.e2e_enabled && e2e_.protect(message, settings_.e2e) != someip::Result::SUCCESS) {
+  if VUNLIKELY (settings_.e2e_enabled && !protect_e2e_message(message, e2e_, settings_.e2e)) {
     VLOG_E("SomeipServer: OpenSOMEIP E2E protection failed.");
     return false;
   }
@@ -1992,20 +2594,7 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
   }
 
   if (settings_.e2e_enabled) {
-    const auto& payload = message->get_payload();
-    someip::e2e::E2EHeader header;
-
-    if VUNLIKELY (payload.size() < someip::e2e::E2EHeader::get_header_size() || !header.deserialize(payload)) {
-      VLOG_E("SomeipServer: Rejected a message that failed OpenSOMEIP E2E validation.");
-      return;
-    }
-
-    someip::platform::ByteBuffer actual_payload(payload.begin() + someip::e2e::E2EHeader::get_header_size(),
-                                                payload.end());
-    message->set_e2e_header(header);
-    message->set_payload(std::move(actual_payload));
-
-    if VUNLIKELY (e2e_.validate(*message, settings_.e2e) != someip::Result::SUCCESS) {
+    if VUNLIKELY (!validate_e2e_message(*message, e2e_, settings_.e2e)) {
       VLOG_E("SomeipServer: Rejected a message that failed OpenSOMEIP E2E validation.");
       return;
     }
@@ -2159,7 +2748,8 @@ void SomeipServer::on_error(someip::Result error) {
 }
 
 // SomeipClient
-SomeipClient::SomeipClient(const SomeipID& id) {
+SomeipClient::SomeipClient(const SomeipID& id)
+    : monitor_hub_(SomeipFactory::get().monitor_hub()), cleanup_pool_(SomeipFactory::get().cleanup_pool()) {
   service_id_ = std::get<1>(id);
   instance_id_ = std::get<2>(id);
   settings_ = SomeipFactory::make_settings(service_id_, instance_id_, false, std::get<3>(id));
@@ -2186,21 +2776,9 @@ SomeipClient::SomeipClient(const SomeipID& id) {
 }
 
 SomeipClient::~SomeipClient() {
-  alive_->store(false, std::memory_order_release);
-
-  {
-    std::lock_guard lock(monitor_mtx_);
-    monitor_running_.store(false, std::memory_order_release);
-  }
-
-  monitor_cv_.notify_all();
-
-  if (monitor_thread_.joinable()) {
-    if (monitor_thread_.get_id() == std::this_thread::get_id()) {
-      monitor_thread_.detach();
-    } else {
-      monitor_thread_.join();
-    }
+  if (monitor_hub_ && monitor_id_ != 0) {
+    monitor_hub_->remove(monitor_id_);
+    monitor_id_ = 0;
   }
 
   if (transport_) {
@@ -2229,36 +2807,47 @@ SomeipClient::~SomeipClient() {
     static_cast<void>(send_control(kControlDisconnect, {}));
   }
 
-  if (sd_) {
-    const auto current_thread = Utils::get_native_thread_id();
+  const auto current_thread = Utils::get_native_thread_id();
+  const bool defer_sd =
+      sd_ && (sd_->is_dispatch_thread() || sd_thread_id_.load(std::memory_order_acquire) == current_thread);
+  const bool defer_transport = transport_ && (SomeipCallbackScope::contains(this) ||
+                                              receive_thread_id_.load(std::memory_order_acquire) == current_thread);
 
-    if VUNLIKELY (sd_->is_dispatch_thread() || sd_thread_id_.load(std::memory_order_acquire) == current_thread) {
-      std::thread([service = service_id_, raw = this, sd = std::move(sd_)]() mutable {
-        sd->unregister_client(service, raw);
-      }).detach();
-    } else {
-      sd_->unregister_client(service_id_, this);
-      sd_.reset();
-    }
+  if (!defer_sd && sd_) {
+    sd_->unregister_client(service_id_, this);
+    sd_.reset();
   }
 
-  if (transport_) {
-    const auto current_thread = Utils::get_native_thread_id();
+  if (!defer_transport && transport_) {
+    static_cast<void>(transport_->disconnect());
+    static_cast<void>(transport_->stop());
+    transport_.reset();
+  }
 
-    if (SomeipCallbackScope::contains(this) || receive_thread_id_.load(std::memory_order_acquire) == current_thread) {
+  if (defer_sd || defer_transport) {
+    if (defer_transport) {
       endpoint_lease_.mark_deferred(current_thread);
-      std::thread([transport = std::move(transport_), lease = std::move(endpoint_lease_)]() mutable {
+    } else {
+      endpoint_lease_.release();
+    }
+
+    cleanup_pool_->enqueue([service = service_id_, raw = this, lease = std::move(endpoint_lease_), sd = std::move(sd_),
+                            transport = std::move(transport_)]() mutable {
+      if (sd) {
+        sd->unregister_client(service, raw);
+        sd.reset();
+      }
+
+      if (transport) {
         static_cast<void>(transport->disconnect());
         static_cast<void>(transport->stop());
         transport.reset();
-        lease.release();
-      }).detach();
-    } else {
-      static_cast<void>(transport_->disconnect());
-      static_cast<void>(transport_->stop());
-      transport_.reset();
-      endpoint_lease_.release();
-    }
+      }
+
+      lease.release();
+    });
+  } else {
+    endpoint_lease_.release();
   }
 }
 
@@ -2295,6 +2884,11 @@ void SomeipClient::start() {
     return;
   }
 
+  if (settings_.sd_enabled) {
+    std::lock_guard lock(remote_mtx_);
+    local_endpoint_ = transport_->get_local_endpoint();
+  }
+
   if (settings_.local_port != 0) {
     endpoint_lease_ = SomeipFactory::get().acquire_endpoint_lease(settings_.use_tcp, settings_.local_ip,
                                                                   settings_.local_port, weak_from_this());
@@ -2329,9 +2923,10 @@ void SomeipClient::start() {
   const bool need_monitor = (settings_.sd_enabled && settings_.sd.ttl.count() > 0) ||
                             (!settings_.sd_enabled && settings_.probe_interval.count() > 0);
 
-  if (need_monitor) {
-    monitor_running_.store(true, std::memory_order_release);
-    monitor_thread_ = std::thread([this] { monitor_connection(); });
+  if (need_monitor && monitor_hub_) {
+    const auto interval = settings_.sd_enabled ? std::max(settings_.sd.ttl / 2, std::chrono::milliseconds(500))
+                                               : settings_.probe_interval;
+    monitor_id_ = monitor_hub_->add(weak_from_this(), interval);
   }
 }
 
@@ -2406,6 +3001,11 @@ void SomeipClient::on_sd_service_available(const someip::sd::ServiceInstance& in
         CLOG_E("SomeipClient: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
         update_connected(false);
         return;
+      }
+
+      {
+        std::lock_guard lock(remote_mtx_);
+        local_endpoint_ = transport_->get_local_endpoint();
       }
 
       if (transport_->connect(target_endpoint) != someip::Result::SUCCESS) {
@@ -2703,7 +3303,7 @@ bool SomeipClient::send_message(someip::Message& message) {
     target = &sd_target;
   }
 
-  if VUNLIKELY (settings_.e2e_enabled && e2e_.protect(message, settings_.e2e) != someip::Result::SUCCESS) {
+  if VUNLIKELY (settings_.e2e_enabled && !protect_e2e_message(message, e2e_, settings_.e2e)) {
     VLOG_E("SomeipClient: OpenSOMEIP E2E protection failed.");
     return false;
   }
@@ -2767,11 +3367,7 @@ bool SomeipClient::send_sd_eventgroup(const SomeipTransport::Groups& groups, boo
     }
 
     sd_target = sd_remote_endpoint_;
-  }
-
-  {
-    std::lock_guard lock(send_mtx_);
-    local_endpoint = transport_->get_local_endpoint();
+    local_endpoint = local_endpoint_;
   }
 
   if VUNLIKELY (!local_endpoint.is_ipv4() || local_endpoint.get_port() == 0) {
@@ -2870,136 +3466,123 @@ void SomeipClient::update_connected(bool connected) {
   traverse_server_connect_callback([connected](NodeImpl*, const auto& callback) { callback(connected); });
 }
 
-void SomeipClient::monitor_connection() {
-  const auto alive = alive_;
+void SomeipClient::on_monitor_tick(SomeipFactory::MonitorHub& hub) {
+  struct BusyGuard final {
+    std::atomic_bool& busy;
+
+    explicit BusyGuard(std::atomic_bool& flag) noexcept : busy(flag) {}
+
+    ~BusyGuard() { busy.store(false, std::memory_order_release); }
+
+    VLINK_DISALLOW_COPY_AND_ASSIGN(BusyGuard)
+  };
+
+  if (!has_started_.load(std::memory_order_acquire) || !has_impl()) {
+    return;
+  }
 
   if (settings_.sd_enabled) {
-    const auto renew_interval = std::max(settings_.sd.ttl / 2, std::chrono::milliseconds(500));
+    if (!connected_.load(std::memory_order_acquire)) {
+      return;
+    }
 
-    while (alive->load(std::memory_order_acquire) && monitor_running_.load(std::memory_order_acquire)) {
-      {
-        std::unique_lock lock(monitor_mtx_);
-        monitor_cv_.wait_for(lock, renew_interval,
-                             [this] { return !monitor_running_.load(std::memory_order_acquire); });
+    SomeipTransport::Groups groups;
+
+    {
+      std::lock_guard lock(mtx_);
+
+      for (const auto& entry : group_ref_counts_) {
+        groups.emplace(entry.first);
       }
+    }
 
-      if VUNLIKELY (!alive->load(std::memory_order_acquire) || !monitor_running_.load(std::memory_order_acquire)) {
-        return;
-      }
-
-      if (!has_impl() || !connected_.load(std::memory_order_acquire)) {
-        continue;
-      }
-
-      SomeipTransport::Groups groups;
-
-      {
-        std::lock_guard lock(mtx_);
-
-        for (const auto& entry : group_ref_counts_) {
-          groups.emplace(entry.first);
-        }
-      }
-
-      if (!groups.empty()) {
-        static_cast<void>(send_sd_eventgroup(groups, true, false));
-      }
+    if (!groups.empty()) {
+      static_cast<void>(send_sd_eventgroup(groups, true, false));
     }
 
     return;
   }
 
   if (settings_.use_tcp) {
-    while (alive->load(std::memory_order_acquire) && monitor_running_.load(std::memory_order_acquire)) {
-      {
-        std::unique_lock lock(monitor_mtx_);
-        monitor_cv_.wait_for(lock, settings_.probe_interval,
-                             [this] { return !monitor_running_.load(std::memory_order_acquire); });
-      }
+    if (connected_.load(std::memory_order_acquire) || !transport_) {
+      return;
+    }
 
-      if VUNLIKELY (!alive->load(std::memory_order_acquire) || !monitor_running_.load(std::memory_order_acquire)) {
+    if (monitor_async_busy_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+
+    const bool dispatched = hub.dispatch_async([weak = weak_from_this()]() {
+      auto self = weak.lock();
+
+      if (!self) {
         return;
       }
 
-      if (!has_impl() || connected_.load(std::memory_order_acquire) || !transport_) {
-        continue;
-      }
+      BusyGuard guard(self->monitor_async_busy_);
 
-      auto guard = weak_from_this().lock();
-
-      if VUNLIKELY (!guard) {
+      if (!self->has_impl() || self->connected_.load(std::memory_order_acquire) || !self->transport_) {
         return;
       }
 
-      someip::transport::Endpoint target;
-
-      {
-        std::lock_guard lock(remote_mtx_);
-        target = remote_endpoint_;
+      if (self->settings_.local_port != 0) {
+        SomeipFactory::get().wait_for_endpoint_release(true, self->settings_.local_ip, self->settings_.local_port);
       }
 
-      if (settings_.local_port != 0) {
-        SomeipFactory::get().wait_for_endpoint_release(true, settings_.local_ip, settings_.local_port);
-      }
-
-      const someip::transport::Endpoint local_endpoint(settings_.local_ip, settings_.local_port,
+      const someip::transport::Endpoint local_endpoint(self->settings_.local_ip, self->settings_.local_port,
                                                        someip::transport::TransportProtocol::TCP);
-      auto* tcp_transport = static_cast<someip::transport::TcpTransport*>(transport_.get());
+      auto* tcp_transport = static_cast<someip::transport::TcpTransport*>(self->transport_.get());
       someip::Result init_result = someip::Result::SUCCESS;
 
       {
-        std::lock_guard lock(send_mtx_);
+        std::lock_guard lock(self->send_mtx_);
         init_result = tcp_transport->initialize(local_endpoint);
       }
 
-      if VUNLIKELY (init_result != someip::Result::SUCCESS) {
+      if (init_result != someip::Result::SUCCESS) {
         CLOG_E("SomeipClient: Failed to initialize TCP endpoint [%s].", local_endpoint.to_string().c_str());
-        continue;
+        return;
       }
 
-      static_cast<void>(transport_->connect(target));
+      static_cast<void>(self->transport_->connect(self->remote_endpoint_));
+    });
+
+    if (!dispatched) {
+      monitor_async_busy_.store(false, std::memory_order_release);
     }
 
     return;
   }
 
-  while (alive->load(std::memory_order_acquire) && monitor_running_.load(std::memory_order_acquire)) {
-    if (has_impl()) {
-      auto guard = weak_from_this().lock();
+  if (connected_.load(std::memory_order_acquire) && settings_.connection_timeout.count() > 0) {
+    const auto last_message = std::chrono::steady_clock::time_point(
+        std::chrono::steady_clock::duration(last_message_time_.load(std::memory_order_relaxed)));
 
-      if VUNLIKELY (!guard) {
-        return;
-      }
+    if (std::chrono::steady_clock::now() - last_message > settings_.connection_timeout &&
+        !monitor_async_busy_.exchange(true, std::memory_order_acq_rel)) {
+      const bool dispatched = hub.dispatch_async([weak = weak_from_this()]() {
+        auto self = weak.lock();
 
-      if (connected_.load(std::memory_order_acquire)) {
-        const auto last_message = std::chrono::steady_clock::time_point(
-            std::chrono::steady_clock::duration(last_message_time_.load(std::memory_order_relaxed)));
-
-        if (settings_.connection_timeout.count() > 0 &&
-            std::chrono::steady_clock::now() - last_message > settings_.connection_timeout) {
-          update_connected(false);
-
-          if VUNLIKELY (!alive->load(std::memory_order_acquire) || !monitor_running_.load(std::memory_order_acquire)) {
-            return;
-          }
+        if (!self) {
+          return;
         }
+
+        BusyGuard guard(self->monitor_async_busy_);
+        const auto refreshed = std::chrono::steady_clock::time_point(
+            std::chrono::steady_clock::duration(self->last_message_time_.load(std::memory_order_relaxed)));
+
+        if (self->has_impl() && std::chrono::steady_clock::now() - refreshed > self->settings_.connection_timeout) {
+          self->update_connected(false);
+        }
+      });
+
+      if (!dispatched) {
+        monitor_async_busy_.store(false, std::memory_order_release);
       }
-
-      if (has_impl()) {
-        static_cast<void>(send_control(kControlProbe, {}));
-      }
-
-      guard.reset();
     }
-
-    if VUNLIKELY (!alive->load(std::memory_order_acquire)) {
-      return;
-    }
-
-    std::unique_lock lock(monitor_mtx_);
-    monitor_cv_.wait_for(lock, settings_.probe_interval,
-                         [this] { return !monitor_running_.load(std::memory_order_acquire); });
   }
+
+  static_cast<void>(send_control(kControlProbe, {}));
 }
 
 void SomeipClient::on_message_received(someip::MessagePtr message, const someip::transport::Endpoint& sender) {
@@ -3038,20 +3621,7 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
   }
 
   if (settings_.e2e_enabled) {
-    const auto& payload = message->get_payload();
-    someip::e2e::E2EHeader header;
-
-    if VUNLIKELY (payload.size() < someip::e2e::E2EHeader::get_header_size() || !header.deserialize(payload)) {
-      VLOG_E("SomeipClient: Rejected a message that failed OpenSOMEIP E2E validation.");
-      return;
-    }
-
-    someip::platform::ByteBuffer actual_payload(payload.begin() + someip::e2e::E2EHeader::get_header_size(),
-                                                payload.end());
-    message->set_e2e_header(header);
-    message->set_payload(std::move(actual_payload));
-
-    if VUNLIKELY (e2e_.validate(*message, settings_.e2e) != someip::Result::SUCCESS) {
+    if VUNLIKELY (!validate_e2e_message(*message, e2e_, settings_.e2e)) {
       VLOG_E("SomeipClient: Rejected a message that failed OpenSOMEIP E2E validation.");
       return;
     }

@@ -354,7 +354,7 @@ AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供
 - `vsomeip://`（vsomeip）：兼容既有 vsomeip3 部署，由 `vlink::vsomeip`（`VSomeipTransport`）提供。
 - 可通过环境变量 `VLINK_SOMEIP_BIND=someip|osomeip|vsomeip` 在运行时重绑 `someip://` / `osomeip://` / `vsomeip://`。
 
-OpenSOMEIP（默认集成 v0.2.2 + VLink 补丁）在关闭 E2E 时，默认 `UDP-TP` 与 `#tcp` 的单条业务载荷上限为 16 MiB（`16 * 1024 * 1024` 字节；UDP 大包同时受系统 `net.core.rmem_max` 接收缓冲区限制，大载荷建议优先选用 `#tcp`）。开启 E2E 时，`#tcp` 单条上限相应扣除 12 字节 E2E 头（`16 MiB - 12` 字节）；而默认 `UDP + E2E` 不启用 TP 分片，仅走单报上限 `1,416` 字节（扣除 16 字节 SOME/IP 头与 12 字节 E2E 头后，实际业务载荷上限为 **`1,388` 字节**）。
+OpenSOMEIP（默认集成 v0.2.2 + VLink 补丁）在关闭 E2E 时，默认 `UDP-TP` 与 `#tcp` 的单条业务载荷上限为 16 MiB（`16 * 1024 * 1024` 字节；UDP 大包同时受系统 `net.core.rmem_max` 接收缓冲区限制，大载荷建议优先选用 `#tcp`）。开启 E2E 时，`#tcp` 单条上限按 12 字节 E2E 头与 `offset_bits` 对应前缀字节扣除（默认 `offset_bits=64` 时为 `16 MiB - 12` 字节）；而默认 `UDP + E2E` 不启用 TP 分片，仅走单报上限 `1,416` 字节（默认配置扣除 16 字节 SOME/IP 头与 12 字节 E2E 头后，实际业务载荷上限为 **`1,388` 字节**）。
 
 URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可在 OpenSOMEIP 的 JSON 配置（`VLINK_SOMEIP_CFG` / `load_global_config_file()`）`"mappings"` 结构化数组或两后端共用的 `VLINK_SOMEIP_REMAP` 文件中将 `someip://hal/imu`、`vsomeip://hal/imu` 等命名 URL 映射到对应 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
 

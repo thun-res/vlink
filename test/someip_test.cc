@@ -1142,6 +1142,441 @@ TEST_SUITE("someip-init") {
     CHECK_EQ(resp_b, "e2e:b1");
   }
 
+  TEST_CASE("e2e data_id crc crc_type and offset_bits behave as configured") {
+    MESSAGE("[someip-init] e2e data_id crc crc_type and offset_bits behave as configured");
+
+    Server<std::string, std::string> server(SomeipTransport(0x7120, 0x0001, 0x0001), InitType::kWithoutInit);
+    server.set_property("someip.local_ip", "127.0.0.1");
+    server.set_property("someip.local_port", "43133");
+    server.set_property("someip.e2e.enabled", "true");
+    server.set_property("someip.e2e.data_id", "0x4242");
+    server.set_property("someip.e2e.crc", "true");
+    server.set_property("someip.e2e.crc_type", "crc32");
+    server.set_property("someip.e2e.offset_bits", "96");
+    REQUIRE(server.init());
+    server.listen([](const std::string& req, std::string& resp) { resp = "e2e_cfg:" + req; });
+
+    auto configure_matching = [](Client<std::string, std::string>& client) {
+      client.set_property("someip.local_ip", "127.0.0.1");
+      client.set_property("someip.remote_ip", "127.0.0.1");
+      client.set_property("someip.remote_port", "43133");
+      client.set_property("someip.e2e.enabled", "true");
+      client.set_property("someip.e2e.data_id", "0x4242");
+      client.set_property("someip.e2e.crc", "true");
+      client.set_property("someip.e2e.crc_type", "2");
+      client.set_property("someip.e2e.offset_bits", "96");
+    };
+
+    Client<std::string, std::string> matched("someip://0x7120/0x0001/0x0001", InitType::kWithoutInit);
+    configure_matching(matched);
+    REQUIRE(matched.init());
+    REQUIRE(matched.wait_for_connected(2s));
+
+    std::string resp;
+    REQUIRE(matched.invoke("ok1", resp, 2s));
+    CHECK_EQ(resp, "e2e_cfg:ok1");
+
+    Client<std::string, std::string> typo_crc("someip://0x7120/0x0001/0x0001", InitType::kWithoutInit);
+    configure_matching(typo_crc);
+    typo_crc.set_property("someip.e2e.crc", "ture");
+    REQUIRE(typo_crc.init());
+    REQUIRE(typo_crc.wait_for_connected(2s));
+    REQUIRE(typo_crc.invoke("ok_typo", resp, 2s));
+    CHECK_EQ(resp, "e2e_cfg:ok_typo");
+
+    Client<std::string, std::string> bad_data_id("someip://0x7120/0x0001/0x0001", InitType::kWithoutInit);
+    configure_matching(bad_data_id);
+    bad_data_id.set_property("someip.e2e.data_id", "0x4243");
+    REQUIRE(bad_data_id.init());
+    CHECK_FALSE(bad_data_id.wait_for_connected(350ms));
+
+    Client<std::string, std::string> bad_crc("someip://0x7120/0x0001/0x0001", InitType::kWithoutInit);
+    configure_matching(bad_crc);
+    bad_crc.set_property("someip.e2e.crc_type", "crc16");
+    REQUIRE(bad_crc.init());
+    CHECK_FALSE(bad_crc.wait_for_connected(350ms));
+
+    Client<std::string, std::string> bad_offset("someip://0x7120/0x0001/0x0001", InitType::kWithoutInit);
+    configure_matching(bad_offset);
+    bad_offset.set_property("someip.e2e.offset_bits", "64");
+    REQUIRE(bad_offset.init());
+    CHECK_FALSE(bad_offset.wait_for_connected(350ms));
+
+    Server<int, int> zero_id_server("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
+    zero_id_server.set_property("someip.local_ip", "127.0.0.1");
+    zero_id_server.set_property("someip.local_port", "43134");
+    zero_id_server.set_property("someip.e2e.enabled", "true");
+    zero_id_server.set_property("someip.e2e.data_id", "0");
+    zero_id_server.set_property("someip.e2e.offset_bits", "68");
+    REQUIRE(zero_id_server.init());
+    zero_id_server.listen([](const int& req, int& out) { out = req + 1; });
+
+    Client<int, int> zero_id_client("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
+    zero_id_client.set_property("someip.local_ip", "127.0.0.1");
+    zero_id_client.set_property("someip.remote_ip", "127.0.0.1");
+    zero_id_client.set_property("someip.remote_port", "43134");
+    zero_id_client.set_property("someip.e2e.enabled", "true");
+    zero_id_client.set_property("someip.e2e.data_id", "0");
+    zero_id_client.set_property("someip.e2e.offset_bits", "32");
+    REQUIRE(zero_id_client.init());
+    REQUIRE(zero_id_client.wait_for_connected(2s));
+
+    int reply = 0;
+    REQUIRE(zero_id_client.invoke(41, reply, 2s));
+    CHECK_EQ(reply, 42);
+
+    Client<int, int> overflow_offset_client("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
+    overflow_offset_client.set_property("someip.local_ip", "127.0.0.1");
+    overflow_offset_client.set_property("someip.remote_ip", "127.0.0.1");
+    overflow_offset_client.set_property("someip.remote_port", "43134");
+    overflow_offset_client.set_property("someip.e2e.enabled", "true");
+    overflow_offset_client.set_property("someip.e2e.data_id", "0");
+    overflow_offset_client.set_property("someip.e2e.offset_bits", "12000");
+    REQUIRE(overflow_offset_client.init());
+    REQUIRE(overflow_offset_client.wait_for_connected(2s));
+    reply = 0;
+    REQUIRE(overflow_offset_client.invoke(51, reply, 2s));
+    CHECK_EQ(reply, 52);
+
+    Client<int, int> default_id_client("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
+    default_id_client.set_property("someip.local_ip", "127.0.0.1");
+    default_id_client.set_property("someip.remote_ip", "127.0.0.1");
+    default_id_client.set_property("someip.remote_port", "43134");
+    default_id_client.set_property("someip.e2e.enabled", "true");
+    REQUIRE(default_id_client.init());
+    CHECK_FALSE(default_id_client.wait_for_connected(350ms));
+
+    Server<int, int> nocrc_a("someip://0x7122/0x0001/0x0001#tcp", InitType::kWithoutInit);
+    nocrc_a.set_property("someip.local_ip", "127.0.0.1");
+    nocrc_a.set_property("someip.local_port", "43135");
+    nocrc_a.set_property("someip.e2e.enabled", "true");
+    nocrc_a.set_property("someip.e2e.crc", "false");
+    nocrc_a.set_property("someip.e2e.crc_type", "0");
+    REQUIRE(nocrc_a.init());
+    nocrc_a.listen([](const int& req, int& out) { out = req + 5; });
+
+    Server<int, int> nocrc_b("someip://0x7122/0x0001/0x0002#tcp", InitType::kWithoutInit);
+    nocrc_b.set_property("someip.local_ip", "127.0.0.1");
+    nocrc_b.set_property("someip.local_port", "43135");
+    nocrc_b.set_property("someip.e2e.enabled", "true");
+    nocrc_b.set_property("someip.e2e.crc", "false");
+    nocrc_b.set_property("someip.e2e.crc_type", "2");
+    REQUIRE(nocrc_b.init());
+    CHECK_EQ(nocrc_a.get_abstract_node(), nocrc_b.get_abstract_node());
+
+    Client<int, int> nocrc_client("someip://0x7122/0x0001/0x0001#tcp", InitType::kWithoutInit);
+    nocrc_client.set_property("someip.local_ip", "127.0.0.1");
+    nocrc_client.set_property("someip.remote_ip", "127.0.0.1");
+    nocrc_client.set_property("someip.remote_port", "43135");
+    nocrc_client.set_property("someip.e2e.enabled", "true");
+    nocrc_client.set_property("someip.e2e.crc", "false");
+    REQUIRE(nocrc_client.init());
+    REQUIRE(nocrc_client.wait_for_connected(2s));
+    REQUIRE(nocrc_client.invoke(37, reply, 2s));
+    CHECK_EQ(reply, 42);
+  }
+
+  TEST_CASE("e2e per-node someip.cfg applies non-default e2e options against explicit peer") {
+    MESSAGE("[someip-init] e2e per-node someip.cfg applies non-default e2e options against explicit peer");
+
+    const std::string cfg_path = Utils::get_tmp_dir() + "/vlink_someip_e2e_cfg_" + Utils::get_pid_str() + ".json";
+    struct FileCleanup final {
+      std::string path;
+
+      ~FileCleanup() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+      }
+    } cleanup{cfg_path};
+
+    {
+      std::ofstream out(cfg_path);
+      REQUIRE(out.is_open());
+      out << R"({
+        "transport": "udp",
+        "local_ip": "127.0.0.1",
+        "remote_ip": "127.0.0.1",
+        "e2e": {
+          "enabled": true,
+          "data_id": "0x2026",
+          "crc": false,
+          "offset_bits": 128
+        }
+      })";
+    }
+
+    Server<int, int> server("someip://0x7124/0x0001/0x0001", InitType::kWithoutInit);
+    server.set_property("someip.cfg", cfg_path);
+    server.set_property("someip.local_port", "43137");
+    REQUIRE(server.init());
+    server.listen([](const int& req, int& resp) { resp = req * 3; });
+
+    Client<int, int> client("someip://0x7124/0x0001/0x0001", InitType::kWithoutInit);
+    client.set_property("someip.local_ip", "127.0.0.1");
+    client.set_property("someip.remote_ip", "127.0.0.1");
+    client.set_property("someip.remote_port", "43137");
+    client.set_property("someip.e2e.enabled", "true");
+    client.set_property("someip.e2e.data_id", "0x2026");
+    client.set_property("someip.e2e.crc", "false");
+    client.set_property("someip.e2e.offset_bits", "128");
+    REQUIRE(client.init());
+    REQUIRE(client.wait_for_connected(2s));
+
+    int reply = 0;
+    REQUIRE(client.invoke(14, reply, 2s));
+    CHECK_EQ(reply, 42);
+  }
+
+  TEST_CASE("shared monitor bounds threads isolates tcp reconnect and detects udp timeout") {
+    MESSAGE("[someip-init] shared monitor bounds threads isolates tcp reconnect and detects udp timeout");
+
+#ifdef __linux__
+    auto read_thread_count = []() -> int {
+      std::ifstream in("/proc/self/status");
+      std::string line;
+
+      while (std::getline(in, line)) {
+        if (line.rfind("Threads:", 0) == 0) {
+          return std::stoi(line.substr(8));
+        }
+      }
+
+      return 0;
+    };
+
+    const int threads_before = read_thread_count();
+#endif
+
+    constexpr int kClientCount = 16;
+    std::atomic<bool> udp_disconnected{false};
+    std::vector<std::unique_ptr<Client<int, int>>> clients;
+    clients.reserve(kClientCount);
+
+    for (int i = 0; i < kClientCount; ++i) {
+      const uint16_t svc = static_cast<uint16_t>(0x7140 + i);
+      auto client =
+          std::make_unique<Client<int, int>>("someip://" + std::to_string(svc) + "/1/1", InitType::kWithoutInit);
+      client->set_property("someip.local_ip", "127.0.0.1");
+      client->set_property("someip.remote_ip", "127.0.0.1");
+      client->set_property("someip.remote_port", std::to_string(43140 + i));
+      REQUIRE(client->init());
+      clients.push_back(std::move(client));
+    }
+
+#ifdef __linux__
+    const int threads_peak = read_thread_count();
+
+    if (threads_before > 0 && threads_peak > 0) {
+      CHECK_LE(threads_peak - threads_before, kClientCount + 4);
+    }
+#endif
+
+    Client<int, int> tcp_client_a("someip://0x7158/1/1#tcp", InitType::kWithoutInit);
+    tcp_client_a.set_property("someip.local_ip", "127.0.0.1");
+    tcp_client_a.set_property("someip.remote_ip", "127.0.0.1");
+    tcp_client_a.set_property("someip.remote_port", "43158");
+    REQUIRE(tcp_client_a.init());
+
+    Client<int, int> tcp_client_b("someip://0x7159/1/1#tcp", InitType::kWithoutInit);
+    tcp_client_b.set_property("someip.local_ip", "127.0.0.1");
+    tcp_client_b.set_property("someip.remote_ip", "127.0.0.1");
+    tcp_client_b.set_property("someip.remote_port", "43159");
+    REQUIRE(tcp_client_b.init());
+
+    clients.back()->detect_connected([&udp_disconnected](bool connected) {
+      if (!connected) {
+        udp_disconnected.store(true, std::memory_order_release);
+      }
+    });
+
+    {
+      Server<int, int> late_udp_server("someip://0x714F/1/1", InitType::kWithoutInit);
+      late_udp_server.set_property("someip.local_ip", "127.0.0.1");
+      late_udp_server.set_property("someip.local_port", std::to_string(43140 + kClientCount - 1));
+      REQUIRE(late_udp_server.init());
+      late_udp_server.listen([](const int& req, int& resp) { resp = req + 7; });
+
+      REQUIRE(clients.back()->wait_for_connected(2s));
+      int udp_reply = 0;
+      REQUIRE(clients.back()->invoke(35, udp_reply, 2s));
+      CHECK_EQ(udp_reply, 42);
+    }
+
+    Server<int, int> late_tcp_server_a("someip://0x7158/1/1#tcp", InitType::kWithoutInit);
+    late_tcp_server_a.set_property("someip.local_ip", "127.0.0.1");
+    late_tcp_server_a.set_property("someip.local_port", "43158");
+    REQUIRE(late_tcp_server_a.init());
+    late_tcp_server_a.listen([](const int& req, int& resp) { resp = req * 2; });
+
+    Server<int, int> late_tcp_server_b("someip://0x7159/1/1#tcp", InitType::kWithoutInit);
+    late_tcp_server_b.set_property("someip.local_ip", "127.0.0.1");
+    late_tcp_server_b.set_property("someip.local_port", "43159");
+    REQUIRE(late_tcp_server_b.init());
+    late_tcp_server_b.listen([](const int& req, int& resp) { resp = req + 10; });
+
+    REQUIRE(tcp_client_a.wait_for_connected(2s));
+    REQUIRE(tcp_client_b.wait_for_connected(2s));
+
+    int tcp_reply = 0;
+    REQUIRE(tcp_client_a.invoke(21, tcp_reply, 2s));
+    CHECK_EQ(tcp_reply, 42);
+    REQUIRE(tcp_client_b.invoke(32, tcp_reply, 2s));
+    CHECK_EQ(tcp_reply, 42);
+
+    REQUIRE(common_test::wait_until([&]() { return udp_disconnected.load(std::memory_order_acquire); }, 3s));
+
+    Publisher<int> blocked_pub("someip://0x7156/1/0x8010?groups=1", InitType::kWithoutInit);
+    blocked_pub.set_property("someip.local_ip", "127.0.0.1");
+    blocked_pub.set_property("someip.local_port", "43156");
+    REQUIRE(blocked_pub.init());
+
+    Client<int, int> peer_client("someip://0x7157/1/1", InitType::kWithoutInit);
+    peer_client.set_property("someip.local_ip", "127.0.0.1");
+    peer_client.set_property("someip.remote_ip", "127.0.0.1");
+    peer_client.set_property("someip.remote_port", "43157");
+    REQUIRE(peer_client.init());
+
+    std::atomic<bool> in_callback{false};
+    std::atomic<bool> peer_connected{false};
+    std::atomic<bool> callback_done{false};
+
+    Subscriber<int> blocked_sub("someip://0x7156/1/0x8010?groups=1", InitType::kWithoutInit);
+    blocked_sub.set_property("someip.local_ip", "127.0.0.1");
+    blocked_sub.set_property("someip.remote_ip", "127.0.0.1");
+    blocked_sub.set_property("someip.remote_port", "43156");
+    REQUIRE(blocked_sub.init());
+    blocked_sub.listen([&](const int&) {
+      if (!in_callback.exchange(true, std::memory_order_acq_rel)) {
+        peer_connected.store(peer_client.wait_for_connected(2s), std::memory_order_release);
+        callback_done.store(true, std::memory_order_release);
+      }
+    });
+
+    REQUIRE(blocked_pub.wait_for_subscribers(2s));
+    REQUIRE(blocked_pub.publish(1));
+    REQUIRE(common_test::wait_until([&]() { return in_callback.load(std::memory_order_acquire); }, 2s));
+    std::this_thread::sleep_for(350ms);
+
+    Server<int, int> peer_server("someip://0x7157/1/1", InitType::kWithoutInit);
+    peer_server.set_property("someip.local_ip", "127.0.0.1");
+    peer_server.set_property("someip.local_port", "43157");
+    REQUIRE(peer_server.init());
+    peer_server.listen([](const int& req, int& resp) { resp = req * 2; });
+
+    REQUIRE(common_test::wait_until([&]() { return callback_done.load(std::memory_order_acquire); }, 3s));
+    CHECK(peer_connected.load(std::memory_order_acquire));
+
+    int peer_reply = 0;
+    REQUIRE(peer_client.invoke(10, peer_reply, 2s));
+    CHECK_EQ(peer_reply, 20);
+  }
+
+  TEST_CASE("callback self-destruction cleans up via managed pool and rebinds distinct backends on same port") {
+    MESSAGE(
+        "[someip-init] callback self-destruction cleans up via managed pool and rebinds distinct backends on same "
+        "port");
+
+    Publisher<int> pub("someip://0x7160/1/0x8010?groups=1", InitType::kWithoutInit);
+    pub.set_property("someip.local_ip", "127.0.0.1");
+    pub.set_property("someip.local_port", "43160");
+    REQUIRE(pub.init());
+
+    for (int round = 0; round < 6; ++round) {
+      struct SubState final {
+        std::mutex mtx;
+        std::unique_ptr<Subscriber<int>> sub;
+        std::atomic<int> received{0};
+      };
+
+      auto state = std::make_shared<SubState>();
+      auto sub = std::make_unique<Subscriber<int>>("someip://0x7160/1/0x8010?groups=1", InitType::kWithoutInit);
+      sub->set_property("someip.local_ip", "127.0.0.1");
+      sub->set_property("someip.local_port", "43161");
+      sub->set_property("someip.remote_ip", "127.0.0.1");
+      sub->set_property("someip.remote_port", "43160");
+      sub->set_property("someip.client_id", std::to_string(1001 + round));
+      REQUIRE(sub->init());
+      state->sub = std::move(sub);
+
+      std::weak_ptr<SubState> weak_state(state);
+      state->sub->listen([weak_state](const int& value) {
+        auto locked = weak_state.lock();
+
+        if (!locked) {
+          return;
+        }
+
+        std::unique_ptr<Subscriber<int>> dead_sub;
+
+        {
+          std::lock_guard lock(locked->mtx);
+          dead_sub = std::move(locked->sub);
+        }
+
+        dead_sub.reset();
+        int expected = 0;
+        locked->received.compare_exchange_strong(expected, value, std::memory_order_acq_rel);
+      });
+
+      const int expected_value = round + 100;
+      REQUIRE(common_test::wait_until(
+          [&]() {
+            static_cast<void>(pub.publish(expected_value));
+            return state->received.load(std::memory_order_acquire) == expected_value;
+          },
+          2s));
+      REQUIRE(common_test::wait_until([&]() { return !pub.has_subscribers(); }, 2s));
+    }
+
+    for (int round = 0; round < 3; ++round) {
+      struct ServerState final {
+        std::mutex mtx;
+        std::unique_ptr<Server<int>> srv;
+        std::atomic<int> handled{-1};
+      };
+
+      const std::string url = "someip://" + std::to_string(0x7162 + round) + "/1/1#tcp";
+      auto state = std::make_shared<ServerState>();
+      auto srv = std::make_unique<Server<int>>(url, InitType::kWithoutInit);
+      srv->set_property("someip.local_ip", "127.0.0.1");
+      srv->set_property("someip.local_port", "43162");
+      REQUIRE(srv->init());
+      state->srv = std::move(srv);
+
+      std::weak_ptr<ServerState> weak_state(state);
+      state->srv->listen([weak_state](const int& req) {
+        auto locked = weak_state.lock();
+
+        if (!locked) {
+          return;
+        }
+
+        std::unique_ptr<Server<int>> dead_srv;
+
+        {
+          std::lock_guard lock(locked->mtx);
+          dead_srv = std::move(locked->srv);
+        }
+
+        dead_srv.reset();
+        locked->handled.store(req, std::memory_order_release);
+      });
+
+      Client<int> client(url, InitType::kWithoutInit);
+      client.set_property("someip.local_ip", "127.0.0.1");
+      client.set_property("someip.remote_ip", "127.0.0.1");
+      client.set_property("someip.remote_port", "43162");
+      client.set_property("someip.client_id", std::to_string(2001 + round));
+      REQUIRE(client.init());
+      REQUIRE(client.wait_for_connected(2s));
+
+      REQUIRE(client.send(round + 50));
+      REQUIRE(
+          common_test::wait_until([&]() { return state->handled.load(std::memory_order_acquire) == round + 50; }, 2s));
+      REQUIRE(common_test::wait_until([&]() { return !client.is_connected(); }, 2s));
+    }
+  }
+
   TEST_CASE("environment configures udp service port") {
     MESSAGE("[someip-init] environment configures udp service port");
 

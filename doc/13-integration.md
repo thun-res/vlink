@@ -1197,6 +1197,10 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `VLINK_SOMEIP_SD_MULTICAST_IP` | IPv4 组播地址 | OpenSOMEIP SD 组播地址（默认 `224.224.224.245`） |
 | `VLINK_SOMEIP_SD_MULTICAST_PORT` | 端口号 | OpenSOMEIP SD UDP 端口（默认 `30490`） |
 | `VLINK_SOMEIP_E2E` | `true` / `false` | 是否启用 OpenSOMEIP E2E 保护 |
+| `VLINK_SOMEIP_E2E_DATA_ID` | `0`–`65535`（支持 `0x`） | E2E Data ID（缺省绑定当前 Service ID） |
+| `VLINK_SOMEIP_E2E_CRC` | `true` / `false` | 是否启用 E2E CRC 校验（默认 `true`，非法值告警并保持默认） |
+| `VLINK_SOMEIP_E2E_CRC_TYPE` | `0`/`1`/`2` 或 `crc8`/`crc16`/`crc32` | OpenSOMEIP Basic Profile CRC 位宽（`0`/8 位、`1`/16 位默认、`2`/32 位） |
+| `VLINK_SOMEIP_E2E_OFFSET_BITS` | 默认构建 `64`–`576`，按 8 位对齐 | E2E 头偏移位（默认 `64`；超出 `64` 位的前缀字节发送端填零、接收端剥离） |
 | `VLINK_VSOMEIP_CFG` | 文件路径或目录 | vsomeip 原生 JSON 配置文件或目录路径（示例：`src/transports/vsomeip/etc/vsomeip_config.json`），设置时优先于 `VSOMEIP_CONFIGURATION` |
 
 生效边界与节点属性（`set_property` / `SomeipTransport::set_global_property`）：
@@ -1209,7 +1213,7 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 - topic 映射优先级：`OpenSOMEIP 配置文件 "mappings"（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file） < 环境变量文件（VLINK_SOMEIP_REMAP） < 调用方 URL 的 ?query 与 #tcp/#udp 片段`。`vsomeip://` 的命名 URL 映射使用 `VLINK_SOMEIP_REMAP`。
 - `vsomeip` 远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
 - `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]`、`mappings[]` 或节点 `set_property()`。
-- 节点属性完整键集合：`someip.cfg`（仅节点级）、`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`。
+- 节点属性完整键集合：`someip.cfg`（仅节点级）、`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`、`someip.e2e.data_id`、`someip.e2e.crc`、`someip.e2e.crc_type`、`someip.e2e.offset_bits`。
 
 **OpenSOMEIP JSON 配置文件（`VLINK_SOMEIP_CFG` / 节点 `someip.cfg`）详解**：
 
@@ -1234,7 +1238,11 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 | `sd.initial_delay_min` | 毫秒（`0`–`60000`） | `0`（样例 JSON 为 `10`） | 服务端首次 Offer 随机退避下限 |
 | `sd.initial_delay_max` | 毫秒（`0`–`60000`） | `100` | 服务端首次 Offer 随机退避上限（不小于 `initial_delay_min`） |
 | `sd.repetitions_base_delay` | 毫秒（`0`–`60000`） | `2000`（样例 JSON 为 `200`） | 服务端初始重复阶段 Offer 的指数退避基数 |
-| `e2e.enabled` | 布尔 | `false` | 是否启用 OpenSOMEIP E2E Basic Profile 保护（`data_id` 自动绑定 Service ID） |
+| `e2e.enabled` | 布尔 | `false` | 是否启用 OpenSOMEIP E2E Basic Profile 保护 |
+| `e2e.data_id` | `0`–`65535`（支持 `0x`） | 当前 Service ID | 保护数据标识，可按服务/节点独立指定（共享同一监听端口的节点须保持一致的有效 E2E 参数；JSON 中按服务配置 E2E 请写在 `mappings[]`，`services[]` 不解析 E2E 字段） |
+| `e2e.crc` | 布尔 | `true` | 是否启用 CRC 校验（非空非法值告警并保持默认值） |
+| `e2e.crc_type` | `0`/`1`/`2` 或 `crc8`/`crc16`/`crc32` | `1`（16 位） | OpenSOMEIP Basic Profile CRC 位宽（`0`=8 位、`1`=16 位、`2`=32 位） |
+| `e2e.offset_bits` | 默认构建 `64`–`576`，按 8 位对齐 | `64` | E2E 头偏移位（默认编译期前缀上限 64 字节；发送端填零、接收端剥离） |
 
 2. **`services[]` 逐服务配置**（按 `(service, instance)` 精确匹配，多服务推荐用法）：
 

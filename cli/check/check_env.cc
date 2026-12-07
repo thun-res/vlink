@@ -179,6 +179,11 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_SOMEIP_SD_MULTICAST_IP", "", "OpenSOMEIP SD IPv4 multicast group address.", false},
       {"VLINK_SOMEIP_SD_MULTICAST_PORT", "", "OpenSOMEIP SD UDP port (default 30490).", false},
       {"VLINK_SOMEIP_E2E", "", "Enable OpenSOMEIP E2E protection (true / false).", false},
+      {"VLINK_SOMEIP_E2E_DATA_ID", "", "OpenSOMEIP E2E Data ID (0-65535, defaults to Service ID).", false},
+      {"VLINK_SOMEIP_E2E_CRC", "", "Enable OpenSOMEIP E2E CRC check (true / false, default true).", false},
+      {"VLINK_SOMEIP_E2E_CRC_TYPE", "", "OpenSOMEIP Basic E2E CRC width (0/crc8, 1/crc16, 2/crc32).", false},
+      {"VLINK_SOMEIP_E2E_OFFSET_BITS", "",
+       "OpenSOMEIP E2E header offset in bits (default build 64-576, multiple of 8).", false},
 #endif
 
 #ifdef VLINK_SUPPORT_VSOMEIP

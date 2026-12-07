@@ -42,13 +42,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
-#include "./base/condition_variable.h"
 #include "./impl/abstract_factory.h"
 #include "./impl/ack_manager.h"
 #include "./transports/someip_transport.h"
@@ -97,7 +95,9 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   ~SomeipFactory() override;
 
  public:
+  struct CleanupPool;
   struct EndpointRegistry;
+  struct MonitorHub;
 
   using LocalEndpointKey = std::pair<bool, uint16_t>;
 
@@ -141,6 +141,10 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   [[nodiscard]] EndpointLease acquire_endpoint_lease(bool use_tcp, const std::string& ip, uint16_t port,
                                                      std::weak_ptr<void> owner);
 
+  [[nodiscard]] std::shared_ptr<MonitorHub> monitor_hub() const;
+
+  [[nodiscard]] std::shared_ptr<CleanupPool> cleanup_pool() const;
+
  private:
   struct ServiceConfig final {
     std::string transport;
@@ -174,6 +178,8 @@ class SomeipFactory final : public AbstractFactory<SomeipID> {
   std::mutex sd_mtx_;
   std::map<SdDomainKey, std::weak_ptr<SomeipSd>> sds_;
   std::shared_ptr<EndpointRegistry> endpoint_registry_;
+  std::shared_ptr<CleanupPool> cleanup_pool_;
+  std::shared_ptr<MonitorHub> monitor_hub_;
 
   VLINK_SINGLETON_DECLARE(SomeipFactory)
 };
@@ -259,6 +265,7 @@ class SomeipServer final : public AbstractObject<SomeipID>,
   uint16_t instance_id_{0};
   SomeipSettings settings_;
   SomeipFactory::EndpointLease endpoint_lease_;
+  std::shared_ptr<SomeipFactory::CleanupPool> cleanup_pool_;
   std::unique_ptr<someip::transport::ITransport> transport_;
   std::shared_ptr<SomeipSd> sd_;
   someip::e2e::E2EProtection e2e_;
@@ -305,6 +312,8 @@ class SomeipClient final : public AbstractObject<SomeipID>,
 
   void on_sd_service_unavailable(uint16_t service, uint16_t instance);
 
+  void on_monitor_tick(SomeipFactory::MonitorHub& hub);
+
  private:
   struct ResponseCallback final {
     NodeImpl* owner{nullptr};
@@ -322,8 +331,6 @@ class SomeipClient final : public AbstractObject<SomeipID>,
 
   void update_connected(bool connected);
 
-  void monitor_connection();
-
   void on_message_received(someip::MessagePtr message, const someip::transport::Endpoint& sender) override;
 
   void on_connection_lost(const someip::transport::Endpoint& endpoint) override;
@@ -334,8 +341,7 @@ class SomeipClient final : public AbstractObject<SomeipID>,
 
   std::atomic_bool has_started_{false};
   std::atomic_bool connected_{false};
-  std::atomic_bool monitor_running_{false};
-  std::shared_ptr<std::atomic_bool> alive_{std::make_shared<std::atomic_bool>(true)};
+  std::atomic_bool monitor_async_busy_{false};
   std::atomic<uint16_t> next_session_id_{1};
   std::atomic<uint64_t> receive_thread_id_{0};
   std::atomic<uint64_t> sd_thread_id_{0};
@@ -343,9 +349,13 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   uint16_t service_id_{0};
   uint16_t instance_id_{0};
   SomeipSettings settings_;
+  someip::transport::Endpoint local_endpoint_;
   someip::transport::Endpoint remote_endpoint_;
   someip::transport::Endpoint sd_remote_endpoint_;
   SomeipFactory::EndpointLease endpoint_lease_;
+  std::shared_ptr<SomeipFactory::MonitorHub> monitor_hub_;
+  uint64_t monitor_id_{0};
+  std::shared_ptr<SomeipFactory::CleanupPool> cleanup_pool_;
   std::unique_ptr<someip::transport::ITransport> transport_;
   std::shared_ptr<SomeipSd> sd_;
   someip::e2e::E2EProtection e2e_;
@@ -361,9 +371,6 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   std::map<uint16_t, size_t> group_ref_counts_;
   std::unordered_map<uint64_t, ResponseCallback> resp_callbacks_;
   std::unordered_map<uint16_t, FieldCacheEntry> field_cache_;
-  std::thread monitor_thread_;
-  ConditionVariable monitor_cv_;
-  std::mutex monitor_mtx_;
   mutable std::mutex mtx_;
 };
 
