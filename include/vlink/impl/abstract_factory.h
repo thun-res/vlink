@@ -92,7 +92,8 @@
  * });
  * @endcode
  *
- * @note Every public @c AbstractObject method acquires the internal
+ * @note Except for @c has_impl() (atomic read without locking the object mutex),
+ *       every public @c AbstractObject method acquires the internal
  *       @c std::recursive_mutex; callbacks invoked through @c traverse_*() execute
  *       under that lock and may re-enter the same @c AbstractObject safely.
  *
@@ -101,6 +102,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -160,7 +162,7 @@ class AbstractObject : public AbstractNode {
    * @details
    * Inserts @p impl into @c impl_list_ and refreshes the cached @c first_impl_
    * pointer to the latest registrant.  The operation is serialised against all
-   * other public methods.
+   * other mutating and mutex-guarded methods.
    *
    * @param impl  Non-owning peer pointer to track.
    * @return @c true when the pointer was newly inserted; @c false when it was
@@ -203,7 +205,7 @@ class AbstractObject : public AbstractNode {
   /**
    * @brief Indicates whether at least one peer has been registered.
    *
-   * @return @c true when @c impl_list_ is non-empty.
+   * @return @c true when at least one non-deferred peer is active.
    */
   [[nodiscard]] bool has_impl() const;
 
@@ -434,6 +436,7 @@ class AbstractObject : public AbstractNode {
   bool ignore_called_{false};
   size_t traverse_depth_{0};
   size_t callback_traverse_depth_{0};
+  std::atomic<size_t> active_impl_count_{0};
   ImplList impl_list_;
   std::vector<NodeImpl*> deferred_remove_list_;
   mutable std::recursive_mutex mtx_;
@@ -530,7 +533,13 @@ inline bool AbstractObject<FilterT>::add_impl(NodeImpl* impl) {
 
   first_impl_ = impl;
 
-  return impl_list_.emplace(impl).second;
+  const bool inserted = impl_list_.emplace(impl).second;
+
+  if (inserted) {
+    active_impl_count_.fetch_add(1U, std::memory_order_release);
+  }
+
+  return inserted;
 }
 
 template <typename FilterT>
@@ -543,6 +552,7 @@ inline bool AbstractObject<FilterT>::remove_impl(NodeImpl* impl) {
     }
 
     deferred_remove_list_.push_back(impl);
+    active_impl_count_.fetch_sub(1U, std::memory_order_release);
 
     if (first_impl_ == impl) {
       first_impl_ = nullptr;
@@ -554,6 +564,8 @@ inline bool AbstractObject<FilterT>::remove_impl(NodeImpl* impl) {
   if VUNLIKELY (impl_list_.erase(impl) == 0) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
+
+  active_impl_count_.fetch_sub(1U, std::memory_order_release);
 
   if (first_impl_ == impl) {
     first_impl_ = impl_list_.empty() ? nullptr : *impl_list_.begin();
@@ -578,19 +590,7 @@ inline bool AbstractObject<FilterT>::is_contains_impl(NodeImpl* impl) const {
 
 template <typename FilterT>
 inline bool AbstractObject<FilterT>::has_impl() const {
-  std::lock_guard lock(mtx_);
-
-  if VLIKELY (deferred_remove_list_.empty()) {
-    return !impl_list_.empty();
-  }
-
-  for (auto* impl : impl_list_) {
-    if (!is_deferred_removed(impl)) {
-      return true;
-    }
-  }
-
-  return false;
+  return active_impl_count_.load(std::memory_order_acquire) != 0;
 }
 
 template <typename FilterT>
@@ -896,12 +896,32 @@ inline void AbstractObject<FilterT>::apply_deferred_removals() {
     return;
   }
 
-  for (auto* impl : deferred_remove_list_) {
-    impl_list_.erase(impl);
-    erase_impl_callbacks(impl);
-  }
-
+  auto deferred = std::move(deferred_remove_list_);
   deferred_remove_list_.clear();
+
+  std::vector<typename ConnectCallbackMap::node_type> connect_nodes;
+  std::vector<typename ReqRespCallbackMap::node_type> req_resp_nodes;
+  std::vector<typename MsgCallbackMap::node_type> msg_nodes;
+  std::vector<typename IntraMsgCallbackMap::node_type> intra_msg_nodes;
+  std::vector<typename StatusCallbackMap::node_type> status_nodes;
+
+  auto detach = [](auto& map, auto& out, NodeImpl* impl) {
+    auto node = map.extract(impl);
+
+    if (node) {
+      out.push_back(std::move(node));
+    }
+  };
+
+  for (auto* impl : deferred) {
+    impl_list_.erase(impl);
+    detach(server_connect_callback_map_, connect_nodes, impl);
+    detach(sub_connect_callback_map_, connect_nodes, impl);
+    detach(req_resp_callback_map_, req_resp_nodes, impl);
+    detach(msg_callback_map_, msg_nodes, impl);
+    detach(intra_msg_callback_map_, intra_msg_nodes, impl);
+    detach(status_callback_map_, status_nodes, impl);
+  }
 
   if (first_impl_ == nullptr && !impl_list_.empty()) {
     first_impl_ = *impl_list_.begin();

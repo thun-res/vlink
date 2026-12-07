@@ -107,6 +107,82 @@ TEST_SUITE("impl-AbstractFactory") {
     CHECK_FALSE(object.invoke_req_resp_callback(&other, [&](NodeImpl*, const auto&) { seen_seq = 0; }));
     CHECK_EQ(seen_seq, 42U);
   }
+
+  TEST_CASE("deferred removal callback teardown re-entering remove_impl preserves has_impl") {
+    struct RemoveOnDestroy final {
+      FactoryTestObject* obj;
+      FactoryTestNode* peer;
+      RemoveOnDestroy(FactoryTestObject* o, FactoryTestNode* p) : obj(o), peer(p) {}
+      ~RemoveOnDestroy() { obj->remove_impl(peer); }
+      RemoveOnDestroy(const RemoveOnDestroy&) = delete;
+      RemoveOnDestroy& operator=(const RemoveOnDestroy&) = delete;
+    };
+
+    {
+      FactoryTestObject object;
+      FactoryTestNode node_a;
+      FactoryTestNode node_b;
+      FactoryTestNode node_c;
+      REQUIRE(object.add_impl(&node_a));
+      REQUIRE(object.add_impl(&node_b));
+      REQUIRE(object.add_impl(&node_c));
+      auto guard = std::make_shared<RemoveOnDestroy>(&object, &node_b);
+      REQUIRE(object.register_msg_callback(&node_a, [&object, &node_a, guard](const Bytes&) {
+        static_cast<void>(guard);
+        object.remove_impl(&node_a);
+      }));
+      guard.reset();
+      CHECK(object.invoke_msg_callback(&node_a, Bytes{}));
+      CHECK(object.has_impl());
+      CHECK(object.remove_impl(&node_c));
+      CHECK_FALSE(object.has_impl());
+    }
+
+    {
+      FactoryTestObject object;
+      FactoryTestNode node_a;
+      FactoryTestNode node_b;
+      REQUIRE(object.add_impl(&node_a));
+      REQUIRE(object.add_impl(&node_b));
+      auto guard = std::make_shared<RemoveOnDestroy>(&object, &node_b);
+      REQUIRE(object.register_msg_callback(&node_a, [&object, &node_a, guard](const Bytes&) {
+        static_cast<void>(guard);
+        object.remove_impl(&node_a);
+      }));
+      guard.reset();
+      CHECK(object.invoke_msg_callback(&node_a, Bytes{}));
+      CHECK_FALSE(object.has_impl());
+    }
+
+    {
+      struct DispatchOnDestroy final {
+        FactoryTestObject* obj;
+        FactoryTestNode* peer;
+        DispatchOnDestroy(FactoryTestObject* o, FactoryTestNode* p) : obj(o), peer(p) {}
+        ~DispatchOnDestroy() { static_cast<void>(obj->invoke_msg_callback(peer, Bytes{})); }
+        DispatchOnDestroy(const DispatchOnDestroy&) = delete;
+        DispatchOnDestroy& operator=(const DispatchOnDestroy&) = delete;
+      };
+
+      FactoryTestObject object;
+      FactoryTestNode node_a;
+      FactoryTestNode node_b;
+      int peer_calls = 0;
+      REQUIRE(object.add_impl(&node_a));
+      REQUIRE(object.add_impl(&node_b));
+      auto guard = std::make_shared<DispatchOnDestroy>(&object, &node_b);
+      REQUIRE(object.register_msg_callback(&node_a, [&object, &node_a, &node_b, guard](const Bytes&) {
+        static_cast<void>(guard);
+        object.remove_impl(&node_a);
+        object.remove_impl(&node_b);
+      }));
+      REQUIRE(object.register_msg_callback(&node_b, [&peer_calls](const Bytes&) { ++peer_calls; }));
+      guard.reset();
+      CHECK(object.invoke_msg_callback(&node_a, Bytes{}));
+      CHECK_EQ(peer_calls, 0);
+      CHECK_FALSE(object.has_impl());
+    }
+  }
 }
 
 // NOLINTEND
