@@ -37,8 +37,14 @@ void MqttGetterImpl::init() {
 
   transport_.hash_code = Helpers::get_hash_code(transport_.event);
 
+  auto config = MqttFactory::resolve_config(transport_, get_all_properties());
+
+  if VUNLIKELY (config.raw && !transport_.event.empty()) {
+    VLOG_W("MqttFactory: ?event= filter is ignored in #raw mode.");
+  }
+
   object_ = factory.get_object<Object>(
-      {kImplType, transport_.address, transport_.domain, transport_.qos, transport_.fragment, get_all_properties()});
+      {kImplType, transport_.address, config.qos, std::move(config.session), false, config.raw});
 
   object_->add_impl(this);
 
@@ -46,36 +52,41 @@ void MqttGetterImpl::init() {
 }
 
 void MqttGetterImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+
   detach();
 
-  object_->remove_impl(this);
-
-  if (!object_->has_impl()) {
+  if (object_ && !object_->has_impl()) {
     object_->unsubscribe();
   }
 }
 
 bool MqttGetterImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool MqttGetterImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool MqttGetterImpl::is_suspend() const { return has_suspend; }
+bool MqttGetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* MqttGetterImpl::get_transport() const { return &transport_; }
 
 const AbstractNode* MqttGetterImpl::get_abstract_node() const { return object_.get(); }
 
 bool MqttGetterImpl::listen(MsgCallback&& callback) {
-  object_->register_msg_callback(this, std::move(callback));
+  if VUNLIKELY (!object_) {
+    return false;
+  }
 
+  object_->register_msg_callback(this, std::move(callback));
   object_->subscribe();
 
   return true;

@@ -29,11 +29,14 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <future>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 
+#include "./base/uuid.h"
 #include "./transports/mqtt_transport.h"
 
 static bool is_mqtt_broker_available() {
@@ -151,6 +154,270 @@ TEST_SUITE("mqtt-init") {
 
       CHECK(transport.is_valid());
     }
+  }
+
+  TEST_CASE("global and node mqtt properties resolve precedence and defaults") {
+    MESSAGE("[mqtt-init] global and node mqtt properties resolve precedence and defaults");
+
+    struct GlobalPropertyGuard final {
+      std::string prev_domain;
+      std::string prev_qos;
+      std::string prev_broker;
+      std::string prev_keepalive;
+
+      GlobalPropertyGuard()
+          : prev_domain(MqttTransport::get_global_property("mqtt.domain")),
+            prev_qos(MqttTransport::get_global_property("mqtt.qos")),
+            prev_broker(MqttTransport::get_global_property("mqtt.broker")),
+            prev_keepalive(MqttTransport::get_global_property("mqtt.keepalive")) {}
+
+      ~GlobalPropertyGuard() {
+        MqttTransport::set_global_property("mqtt.domain", prev_domain);
+        MqttTransport::set_global_property("mqtt.qos", prev_qos);
+        MqttTransport::set_global_property("mqtt.broker", prev_broker);
+        MqttTransport::set_global_property("mqtt.keepalive", prev_keepalive);
+      }
+    } guard;
+
+    MqttTransport::set_global_property("mqtt.domain", "7");
+    MqttTransport::set_global_property("mqtt.qos", "2");
+    MqttTransport::set_global_property("mqtt.broker", "tcp://127.0.0.1:1");
+
+    Url default_url("mqtt://sensor/prop_defaults?event=data");
+    REQUIRE(default_url.parse(kPublisher));
+    REQUIRE_EQ(default_url.get_transport_type(), TransportType::kMqtt);
+    const auto* parsed_default = static_cast<const MqttTransport*>(default_url.get_target());
+    REQUIRE(parsed_default != nullptr);
+    CHECK_EQ(parsed_default->domain, 7);
+    CHECK_EQ(parsed_default->qos, 2);
+
+    Url override_url("mqtt://sensor/prop_defaults?event=data&domain=3&qos=0#tcp://127.0.0.1:2");
+    REQUIRE(override_url.parse(kPublisher));
+    REQUIRE_EQ(override_url.get_transport_type(), TransportType::kMqtt);
+    const auto* parsed_override = static_cast<const MqttTransport*>(override_url.get_target());
+    REQUIRE(parsed_override != nullptr);
+    CHECK_EQ(parsed_override->domain, 3);
+    CHECK_EQ(parsed_override->qos, 0);
+    CHECK_EQ(parsed_override->fragment, "tcp://127.0.0.1:2");
+
+    const std::string topic = "mqtt/init/props_" + Utils::get_pid_str();
+
+    Publisher<int> global_pub("mqtt://" + topic + "?event=data", InitType::kWithoutInit);
+    global_pub.set_property("mqtt.auto_reconnect", "false");
+    global_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(global_pub.init());
+
+    Publisher<int> frag_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:2", InitType::kWithoutInit);
+    frag_pub.set_property("mqtt.keepalive", "60");
+    frag_pub.set_property("mqtt.clean_session", "true");
+    frag_pub.set_property("mqtt.auto_reconnect", "false");
+    frag_pub.set_property("mqtt.connect_timeout", "1");
+    frag_pub.set_property("mqtt.unknown_ignored_key", "value");
+    REQUIRE(frag_pub.init());
+
+    Publisher<int> node_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:3", InitType::kWithoutInit);
+    node_pub.set_property("mqtt.broker", "tcp://127.0.0.1:2");
+    node_pub.set_property("mqtt.keepalive", "60");
+    node_pub.set_property("mqtt.clean_session", "1");
+    node_pub.set_property("mqtt.auto_reconnect", "0");
+    node_pub.set_property("mqtt.reconnect_interval_ms", "25");
+    node_pub.set_property("mqtt.will.qos", "2");
+    node_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(node_pub.init());
+
+    CHECK_NE(global_pub.get_abstract_node(), frag_pub.get_abstract_node());
+    CHECK_EQ(frag_pub.get_abstract_node(), node_pub.get_abstract_node());
+    CHECK(!frag_pub.has_subscribers());
+
+    Publisher<int> url_domain_pub("mqtt://" + topic + "?event=data&domain=4&qos=0#tcp://127.0.0.1:2",
+                                  InitType::kWithoutInit);
+    url_domain_pub.set_property("mqtt.keepalive", "60");
+    url_domain_pub.set_property("mqtt.clean_session", "true");
+    url_domain_pub.set_property("mqtt.auto_reconnect", "false");
+    url_domain_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(url_domain_pub.init());
+
+    Publisher<int> prop_domain_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:2", InitType::kWithoutInit);
+    prop_domain_pub.set_property("mqtt.domain", "4");
+    prop_domain_pub.set_property("mqtt.qos", "0");
+    prop_domain_pub.set_property("mqtt.keepalive", "60");
+    prop_domain_pub.set_property("mqtt.clean_session", "true");
+    prop_domain_pub.set_property("mqtt.auto_reconnect", "false");
+    prop_domain_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(prop_domain_pub.init());
+    CHECK_EQ(url_domain_pub.get_abstract_node(), prop_domain_pub.get_abstract_node());
+
+    REQUIRE(prop_domain_pub.deinit());
+    prop_domain_pub.set_property("mqtt.domain", "");
+    prop_domain_pub.set_property("mqtt.qos", "");
+    REQUIRE(prop_domain_pub.init());
+    CHECK_EQ(prop_domain_pub.get_abstract_node(), frag_pub.get_abstract_node());
+
+    Publisher<int> custom_pub("mqtt://" + topic + "?event=data", InitType::kWithoutInit);
+    custom_pub.set_property("mqtt.broker", "tcp://127.0.0.1:2");
+    custom_pub.set_property("mqtt.domain", "4");
+    custom_pub.set_property("mqtt.qos", "0");
+    custom_pub.set_property("mqtt.client_id", "exact_cid_" + Utils::get_pid_str());
+    custom_pub.set_property("mqtt.clean_session", "false");
+    custom_pub.set_property("mqtt.keepalive", "30");
+    custom_pub.set_property("mqtt.connect_timeout", "1");
+    custom_pub.set_property("mqtt.auto_reconnect", "false");
+    custom_pub.set_property("mqtt.reconnect_interval_ms", "20");
+    custom_pub.set_property("mqtt.reconnect_max_interval_ms", "80");
+    custom_pub.set_property("mqtt.reconnect_max_retries", "2");
+    custom_pub.set_property("mqtt.retained", "true");
+    custom_pub.set_property("mqtt.will.topic", topic + "/will");
+    custom_pub.set_property("mqtt.will.payload", "offline");
+    custom_pub.set_property("mqtt.will.qos", "1");
+    custom_pub.set_property("mqtt.will.retained", "false");
+    REQUIRE(custom_pub.init());
+
+    CHECK_NE(custom_pub.get_abstract_node(), node_pub.get_abstract_node());
+    CHECK(!custom_pub.has_subscribers());
+
+    Publisher<int> raw_hash_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:2#raw", InitType::kWithoutInit);
+    raw_hash_pub.set_property("mqtt.keepalive", "60");
+    raw_hash_pub.set_property("mqtt.clean_session", "true");
+    raw_hash_pub.set_property("mqtt.auto_reconnect", "false");
+    raw_hash_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(raw_hash_pub.init());
+
+    Publisher<int> raw_comma_pub("mqtt://" + topic + "?event=data#raw,tcp://127.0.0.1:2", InitType::kWithoutInit);
+    raw_comma_pub.set_property("mqtt.keepalive", "60");
+    raw_comma_pub.set_property("mqtt.clean_session", "true");
+    raw_comma_pub.set_property("mqtt.auto_reconnect", "false");
+    raw_comma_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(raw_comma_pub.init());
+
+    CHECK_EQ(raw_hash_pub.get_abstract_node(), raw_comma_pub.get_abstract_node());
+    CHECK_NE(raw_hash_pub.get_abstract_node(), frag_pub.get_abstract_node());
+
+    Publisher<int> wildcard_will_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:2", InitType::kWithoutInit);
+    wildcard_will_pub.set_property("mqtt.keepalive", "60");
+    wildcard_will_pub.set_property("mqtt.clean_session", "true");
+    wildcard_will_pub.set_property("mqtt.auto_reconnect", "false");
+    wildcard_will_pub.set_property("mqtt.connect_timeout", "1");
+    wildcard_will_pub.set_property("mqtt.will.topic", "status/#");
+    REQUIRE(wildcard_will_pub.init());
+    CHECK_EQ(wildcard_will_pub.get_abstract_node(), frag_pub.get_abstract_node());
+
+    MqttTransport::set_global_property("mqtt.keepalive", "45");
+    Publisher<int> valid_ka_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:2", InitType::kWithoutInit);
+    valid_ka_pub.set_property("mqtt.clean_session", "true");
+    valid_ka_pub.set_property("mqtt.auto_reconnect", "false");
+    valid_ka_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(valid_ka_pub.init());
+
+    Publisher<int> invalid_ka_pub("mqtt://" + topic + "?event=data#tcp://127.0.0.1:2", InitType::kWithoutInit);
+    invalid_ka_pub.set_property("mqtt.keepalive", "not_a_number");
+    invalid_ka_pub.set_property("mqtt.clean_session", "true");
+    invalid_ka_pub.set_property("mqtt.auto_reconnect", "false");
+    invalid_ka_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(invalid_ka_pub.init());
+    CHECK_EQ(invalid_ka_pub.get_abstract_node(), valid_ka_pub.get_abstract_node());
+    MqttTransport::set_global_property("mqtt.keepalive", "");
+
+    MqttTransport comma_pw_hash("sensor/temp", "", 0, 1, "tcp://alice:a,b@broker:1883#raw");
+    std::ostringstream oss_hash;
+    oss_hash << comma_pw_hash;
+    CHECK(oss_hash.str().find("alice") == std::string::npos);
+    CHECK(oss_hash.str().find("a,b") == std::string::npos);
+    CHECK(oss_hash.str().find("[fragment]tcp://broker:1883#raw") != std::string::npos);
+
+    MqttTransport comma_pw_tail("sensor/temp", "", 0, 1, "tcp://alice:a,b@broker:1883,raw");
+    std::ostringstream oss_tail;
+    oss_tail << comma_pw_tail;
+    CHECK(oss_tail.str().find("alice") == std::string::npos);
+    CHECK(oss_tail.str().find("a,b") == std::string::npos);
+    CHECK(oss_tail.str().find("[fragment]tcp://broker:1883,raw") != std::string::npos);
+
+    MqttTransport pub_wildcard("sensor/+");
+    REQUIRE(pub_wildcard.parse(kPublisher));
+    CHECK_FALSE(pub_wildcard.is_valid());
+    MqttTransport sub_wildcard("sensor/+");
+    REQUIRE(sub_wildcard.parse(kSubscriber));
+    CHECK(sub_wildcard.is_valid());
+
+    {
+      Subscriber<int> prop_dom_wildcard("mqtt://sensor/+?domain=0#tcp://127.0.0.1:2", InitType::kWithoutInit);
+      prop_dom_wildcard.set_property("mqtt.domain", "1");
+      prop_dom_wildcard.set_property("mqtt.auto_reconnect", "false");
+      prop_dom_wildcard.set_property("mqtt.connect_timeout", "1");
+      CHECK_THROWS_AS((void)prop_dom_wildcard.init(), std::exception);
+      CHECK_FALSE(prop_dom_wildcard.listen([](const int&) {}));
+      REQUIRE(prop_dom_wildcard.deinit());
+      CHECK_FALSE(prop_dom_wildcard.has_inited());
+
+      prop_dom_wildcard.set_property("mqtt.domain", "0");
+      REQUIRE(prop_dom_wildcard.init());
+      REQUIRE(prop_dom_wildcard.listen([](const int&) {}));
+    }
+
+    {
+      Publisher<int> bare_ssl_pub("mqtt://" + topic + "?event=data#127.0.0.1:8883", InitType::kWithoutInit);
+      bare_ssl_pub.set_property("ssl.ca", "/nonexistent/ca.pem");
+      bare_ssl_pub.set_property("mqtt.auto_reconnect", "false");
+      bare_ssl_pub.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(bare_ssl_pub.init());
+
+      Publisher<int> mqtt_scheme_ssl_pub("mqtt://" + topic + "?event=data", InitType::kWithoutInit);
+      mqtt_scheme_ssl_pub.set_property("mqtt.broker", " mqtt://127.0.0.1:8883 ");
+      mqtt_scheme_ssl_pub.set_property("ssl.ca", "/nonexistent/ca.pem");
+      mqtt_scheme_ssl_pub.set_property("mqtt.auto_reconnect", "false");
+      mqtt_scheme_ssl_pub.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(mqtt_scheme_ssl_pub.init());
+
+      Publisher<int> explicit_ssl_pub("mqtt://" + topic + "?event=data#ssl://127.0.0.1:8883", InitType::kWithoutInit);
+      explicit_ssl_pub.set_property("ssl.ca", "/nonexistent/ca.pem");
+      explicit_ssl_pub.set_property("mqtt.auto_reconnect", "false");
+      explicit_ssl_pub.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(explicit_ssl_pub.init());
+      CHECK_EQ(bare_ssl_pub.get_abstract_node(), explicit_ssl_pub.get_abstract_node());
+      CHECK_EQ(mqtt_scheme_ssl_pub.get_abstract_node(), explicit_ssl_pub.get_abstract_node());
+    }
+
+    {
+      Subscriber<int> url_dom_override("mqtt://sensor/+?domain=7#tcp://127.0.0.1:2", InitType::kWithoutInit);
+      url_dom_override.set_property("mqtt.domain", "0");
+      url_dom_override.set_property("mqtt.auto_reconnect", "false");
+      url_dom_override.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(url_dom_override.init());
+      CHECK(url_dom_override.has_inited());
+
+      Getter<int> getter_dom_override("mqtt://sensor/+?domain=7#tcp://127.0.0.1:2", InitType::kWithoutInit);
+      getter_dom_override.set_property("mqtt.domain", "0");
+      getter_dom_override.set_property("mqtt.auto_reconnect", "false");
+      getter_dom_override.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(getter_dom_override.init());
+      CHECK(getter_dom_override.has_inited());
+
+      Subscriber<int> mid_wildcard("mqtt://sensor/+/temp?domain=7#tcp://127.0.0.1:2", InitType::kWithoutInit);
+      mid_wildcard.set_property("mqtt.auto_reconnect", "false");
+      mid_wildcard.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(mid_wildcard.init());
+
+      Subscriber<int> raw_wildcard("mqtt://sensor/+?domain=7#tcp://127.0.0.1:2#raw", InitType::kWithoutInit);
+      raw_wildcard.set_property("mqtt.auto_reconnect", "false");
+      raw_wildcard.set_property("mqtt.connect_timeout", "1");
+      REQUIRE(raw_wildcard.init());
+    }
+
+    Publisher<int> bare_host_pub("mqtt://" + topic + "?event=data#127.0.0.1:2", InitType::kWithoutInit);
+    bare_host_pub.set_property("mqtt.keepalive", "60");
+    bare_host_pub.set_property("mqtt.clean_session", "true");
+    bare_host_pub.set_property("mqtt.auto_reconnect", "false");
+    bare_host_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(bare_host_pub.init());
+    CHECK_NE(bare_host_pub.get_abstract_node(), global_pub.get_abstract_node());
+
+    Publisher<int> bare_hostname_pub("mqtt://" + topic + "?event=data#127.0.0.2", InitType::kWithoutInit);
+    bare_hostname_pub.set_property("mqtt.keepalive", "60");
+    bare_hostname_pub.set_property("mqtt.clean_session", "true");
+    bare_hostname_pub.set_property("mqtt.auto_reconnect", "false");
+    bare_hostname_pub.set_property("mqtt.connect_timeout", "1");
+    REQUIRE(bare_hostname_pub.init());
+    CHECK_NE(bare_hostname_pub.get_abstract_node(), global_pub.get_abstract_node());
+    CHECK_NE(bare_hostname_pub.get_abstract_node(), bare_host_pub.get_abstract_node());
   }
 }
 
@@ -844,32 +1111,602 @@ TEST_SUITE("mqtt-pubsub") {
     static constexpr size_t k1KB = 1024;
     static constexpr size_t k64KB = 64 * 1024;
 
+    const std::string pid_suffix = Utils::get_pid_str();
     size_t payload_size = 0;
+    std::string topic;
 
-    SUBCASE("1 KB") { payload_size = k1KB; }
-    SUBCASE("64 KB") { payload_size = k64KB; }
+    SUBCASE("1 KB") {
+      payload_size = k1KB;
+      topic = "mqtt/large/rtt1_1k_" + pid_suffix;
+    }
+    SUBCASE("64 KB") {
+      payload_size = k64KB;
+      topic = "mqtt/large/rtt1_64k_" + pid_suffix;
+    }
 
-    std::atomic<bool> received{false};
+    std::atomic<bool> sync_done{false};
+    std::atomic<bool> first_loop_done{false};
+    std::atomic<bool> second_loop_done{false};
+    std::promise<uintptr_t> sync_address;
+    std::promise<uintptr_t> first_loop_address;
+    std::promise<uintptr_t> second_loop_address;
+    auto sync_result = sync_address.get_future();
+    auto first_loop_result = first_loop_address.get_future();
+    auto second_loop_result = second_loop_address.get_future();
     Bytes captured;
+    MessageLoop first_loop;
+    MessageLoop second_loop;
+    REQUIRE(first_loop.async_run());
+    REQUIRE(second_loop.async_run());
 
-    Publisher<Bytes> pub(MqttTransport("mqtt/large/rtt1", "data"));
-    Subscriber<Bytes> sub("mqtt://mqtt/large/rtt1?event=data");
+    const MqttTransport transport(topic, "data");
+    Publisher<Bytes> pub(transport);
+    Subscriber<Bytes> sub(transport);
+    Subscriber<Bytes> first_attached(transport);
+    Subscriber<Bytes> second_attached(transport);
 
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
+    REQUIRE(sub.listen([&](const Bytes& data) {
+      if (!sync_done.exchange(true, std::memory_order_relaxed)) {
+        sync_address.set_value(reinterpret_cast<uintptr_t>(data.data()));
+      }
+    }));
+    REQUIRE(first_attached.attach(&first_loop));
+    REQUIRE(first_attached.listen([&](const Bytes& data) {
+      if (!first_loop_done.exchange(true, std::memory_order_relaxed)) {
+        captured = data;
+        first_loop_address.set_value(reinterpret_cast<uintptr_t>(data.data()));
+      }
+    }));
+    REQUIRE(second_attached.attach(&second_loop));
+    REQUIRE(second_attached.listen([&](const Bytes& data) {
+      if (!second_loop_done.exchange(true, std::memory_order_relaxed)) {
+        second_loop_address.set_value(reinterpret_cast<uintptr_t>(data.data()));
+      }
+    }));
 
     CHECK(pub.wait_for_subscribers(1s));
 
-    std::vector<uint8_t> raw(payload_size, 0xE7);
+    std::vector<uint8_t> raw(payload_size);
+
+    for (size_t i = 0; i < payload_size; ++i) {
+      raw[i] = static_cast<uint8_t>((i * 131U + 0xE7U) & 0xFFU);
+    }
+
     Bytes payload = Bytes::deep_copy(raw.data(), raw.size());
     CHECK(pub.publish(payload));
 
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-    REQUIRE(captured.size() == payload_size);
-    CHECK(captured[0] == 0xE7);
-    CHECK(captured[payload_size - 1] == 0xE7);
+    REQUIRE(sync_result.wait_for(5s) == std::future_status::ready);
+    REQUIRE(first_loop_result.wait_for(5s) == std::future_status::ready);
+    REQUIRE(second_loop_result.wait_for(5s) == std::future_status::ready);
+    const uintptr_t sync_addr = sync_result.get();
+    CHECK(sync_addr != 0U);
+    CHECK(sync_addr == first_loop_result.get());
+    CHECK(sync_addr == second_loop_result.get());
+    CHECK(captured == payload);
+  }
+
+  TEST_CASE("independent subscribers share retained packet across sbo and heap payloads") {
+    MESSAGE("[mqtt-pubsub] independent subscribers share retained packet across sbo and heap payloads");
+
+    MQTT_REQUIRE_BROKER();
+
+    const std::string pid_suffix = Utils::get_pid_str();
+    size_t payload_size = 0;
+    std::string suffix;
+
+    SUBCASE("0 B") {
+      payload_size = 0U;
+      suffix = "0b";
+    }
+    SUBCASE("64 B SBO boundary") {
+      payload_size = 64U;
+      suffix = "64b";
+    }
+    SUBCASE("65 B heap boundary") {
+      payload_size = 65U;
+      suffix = "65b";
+    }
+    SUBCASE("64 KB") {
+      payload_size = 64U * 1024U;
+      suffix = "64k";
+    }
+
+    const std::string topic = "mqtt/retain/shared_" + suffix + "_" + pid_suffix;
+
+    std::atomic<bool> first_done{false};
+    std::atomic<bool> second_sync_done{false};
+    std::atomic<bool> second_loop_done{false};
+    std::promise<uintptr_t> first_address;
+    std::promise<uintptr_t> second_sync_address;
+    std::promise<uintptr_t> second_loop_address;
+    auto first_result = first_address.get_future();
+    auto second_sync_result = second_sync_address.get_future();
+    auto second_loop_result = second_loop_address.get_future();
+    Bytes first_captured;
+    Bytes second_sync_captured;
+    Bytes second_loop_captured;
+
+    MessageLoop first_loop;
+    MessageLoop second_loop;
+    REQUIRE(first_loop.async_run());
+    REQUIRE(second_loop.async_run());
+
+    const MqttTransport qos1_transport(topic, "data", 0, 1);
+    const MqttTransport qos2_transport(topic, "data", 0, 2);
+    Publisher<Bytes> pub(qos1_transport);
+    Subscriber<Bytes> first_attached(qos1_transport);
+    Subscriber<Bytes> second_sync(qos2_transport);
+    Subscriber<Bytes> second_attached(qos2_transport);
+    REQUIRE(first_attached.get_abstract_node() != second_attached.get_abstract_node());
+
+    REQUIRE(first_attached.attach(&first_loop));
+    REQUIRE(first_attached.listen([&](const Bytes& data) {
+      if (!first_done.exchange(true, std::memory_order_relaxed)) {
+        first_captured = data;
+        first_address.set_value(reinterpret_cast<uintptr_t>(data.data()));
+      }
+    }));
+    REQUIRE(second_sync.listen([&](const Bytes& data) {
+      if (!second_sync_done.exchange(true, std::memory_order_relaxed)) {
+        second_sync_captured = data;
+        second_sync_address.set_value(reinterpret_cast<uintptr_t>(data.data()));
+      }
+    }));
+    REQUIRE(second_attached.attach(&second_loop));
+    REQUIRE(second_attached.listen([&](const Bytes& data) {
+      if (!second_loop_done.exchange(true, std::memory_order_relaxed)) {
+        second_loop_captured = data;
+        second_loop_address.set_value(reinterpret_cast<uintptr_t>(data.data()));
+      }
+    }));
+
+    CHECK(pub.wait_for_subscribers(1s));
+
+    Bytes payload;
+
+    if (payload_size > 0U) {
+      std::vector<uint8_t> raw(payload_size);
+
+      for (size_t i = 0; i < payload_size; ++i) {
+        raw[i] = static_cast<uint8_t>((i * 73U + 0x3DU) & 0xFFU);
+      }
+
+      payload = Bytes::deep_copy(raw.data(), raw.size());
+    }
+
+    CHECK(pub.publish(payload));
+
+    REQUIRE(first_result.wait_for(5s) == std::future_status::ready);
+    REQUIRE(second_sync_result.wait_for(5s) == std::future_status::ready);
+    REQUIRE(second_loop_result.wait_for(5s) == std::future_status::ready);
+
+    const uintptr_t first_addr = first_result.get();
+    const uintptr_t second_sync_addr = second_sync_result.get();
+    const uintptr_t second_loop_addr = second_loop_result.get();
+
+    if (payload_size == 0U) {
+      CHECK(first_addr == 0U);
+      CHECK(second_sync_addr == 0U);
+      CHECK(second_loop_addr == 0U);
+    } else {
+      CHECK(first_addr != 0U);
+      CHECK(first_addr == second_loop_addr);
+
+      if (payload_size > 64U) {
+        CHECK(first_addr == second_sync_addr);
+      }
+    }
+
+    CHECK(first_captured == payload);
+    CHECK(second_sync_captured == payload);
+    CHECK(second_loop_captured == payload);
+  }
+
+  TEST_CASE("retained publish delivers cached message to late subscriber with session options") {
+    MESSAGE("[mqtt-pubsub] retained publish delivers cached message to late subscriber with session options");
+
+    MQTT_REQUIRE_BROKER();
+
+    const std::string run_id = Utils::get_pid_str() + "_" + Uuid::generate_random().to_compact_string().substr(0, 8);
+    const std::string topic = "mqtt/retained/late_" + run_id;
+    const std::string will_topic = "mqtt/retained/will_" + run_id;
+
+    Publisher<Bytes> pub(MqttTransport(topic, "data", 0, 1), InitType::kWithoutInit);
+    pub.set_property("mqtt.client_id", "vlink_retained_pub_" + run_id);
+    pub.set_property("mqtt.keepalive", "30");
+    pub.set_property("mqtt.connect_timeout", "5");
+    pub.set_property("mqtt.retained", "true");
+    pub.set_property("mqtt.auto_reconnect", "true");
+    pub.set_property("mqtt.reconnect_interval_ms", "50");
+    pub.set_property("mqtt.reconnect_max_interval_ms", "200");
+    pub.set_property("mqtt.reconnect_max_retries", "3");
+    pub.set_property("mqtt.will.topic", will_topic);
+    pub.set_property("mqtt.will.payload", "offline");
+    pub.set_property("mqtt.will.qos", "1");
+    pub.set_property("mqtt.will.retained", "false");
+    REQUIRE(pub.init());
+    REQUIRE(pub.wait_for_subscribers(1s));
+
+    const Bytes payload = Bytes::from_string("retained_payload_" + run_id);
+    REQUIRE(pub.publish(payload));
+
+    struct RetainedClearGuard final {
+      std::string clear_topic;
+      ~RetainedClearGuard() {
+        Publisher<Bytes> clear_pub("mqtt://" + clear_topic + "?domain=0&qos=1#raw", InitType::kWithoutInit);
+        clear_pub.set_property("mqtt.retained", "true");
+        if (clear_pub.init()) {
+          (void)clear_pub.publish(Bytes{}, true);
+        }
+      }
+    } clear_guard{topic};
+
+    std::atomic<bool> received{false};
+    std::promise<Bytes> retained_promise;
+    auto retained_future = retained_promise.get_future();
+
+    Subscriber<Bytes> late_sub(MqttTransport(topic, "data", 0, 1));
+    REQUIRE(late_sub.listen([&](const Bytes& data) {
+      if (!received.exchange(true, std::memory_order_relaxed)) {
+        retained_promise.set_value(data);
+      }
+    }));
+
+    REQUIRE(retained_future.wait_for(5s) == std::future_status::ready);
+    CHECK(retained_future.get() == payload);
+  }
+
+  TEST_CASE("raw fragment bypasses mqtt header for pubsub and field") {
+    MESSAGE("[mqtt-pubsub] raw fragment bypasses mqtt header for pubsub and field");
+
+    MQTT_REQUIRE_BROKER();
+
+    const std::string run_id = Utils::get_pid_str() + "_" + Uuid::generate_random().to_compact_string().substr(0, 8);
+    const std::string topic = "mqtt/raw/payload_" + run_id;
+    const std::string field_topic = "mqtt/raw/field_" + run_id;
+
+    MessageLoop loop;
+    MessageLoop loop2;
+    REQUIRE(loop.async_run());
+    REQUIRE(loop2.async_run());
+
+    std::atomic<bool> sync_done{false};
+    std::atomic<bool> loop_done{false};
+    std::atomic<bool> loop2_done{false};
+    std::promise<Bytes> sync_promise;
+    std::promise<Bytes> loop_promise;
+    std::promise<Bytes> loop2_promise;
+    std::promise<uintptr_t> sync_ptr_promise;
+    std::promise<uintptr_t> loop_ptr_promise;
+    std::promise<uintptr_t> loop2_ptr_promise;
+    std::promise<bool> loop_barrier_promise;
+    std::promise<bool> loop2_barrier_promise;
+    std::promise<void> both_entered_promise;
+    std::shared_future<void> both_entered = both_entered_promise.get_future().share();
+    std::atomic<int> in_flight{0};
+    auto sync_future = sync_promise.get_future();
+    auto loop_future = loop_promise.get_future();
+    auto loop2_future = loop2_promise.get_future();
+    auto sync_ptr_future = sync_ptr_promise.get_future();
+    auto loop_ptr_future = loop_ptr_promise.get_future();
+    auto loop2_ptr_future = loop2_ptr_promise.get_future();
+    auto loop_barrier_future = loop_barrier_promise.get_future();
+    auto loop2_barrier_future = loop2_barrier_promise.get_future();
+
+    Subscriber<Bytes> sync_sub("mqtt://" + topic + "?domain=0&qos=1#raw");
+    REQUIRE(sync_sub.listen([&](const Bytes& data) {
+      if (!sync_done.exchange(true, std::memory_order_relaxed)) {
+        sync_ptr_promise.set_value(reinterpret_cast<uintptr_t>(data.data()));
+        sync_promise.set_value(data);
+      }
+    }));
+
+    Subscriber<Bytes> loop_sub("mqtt://" + topic + "?domain=0&qos=1#raw");
+    REQUIRE(loop_sub.attach(&loop));
+    REQUIRE(loop_sub.listen([&](const Bytes& data) {
+      if (!loop_done.exchange(true, std::memory_order_relaxed)) {
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(data.data());
+        if (in_flight.fetch_add(1, std::memory_order_acq_rel) == 1) {
+          both_entered_promise.set_value();
+        }
+        loop_barrier_promise.set_value(both_entered.wait_for(3s) == std::future_status::ready);
+        loop_ptr_promise.set_value(addr);
+        loop_promise.set_value(data);
+      }
+    }));
+
+    Subscriber<Bytes> loop2_sub("mqtt://" + topic + "?domain=0&qos=0#raw");
+    REQUIRE(loop2_sub.attach(&loop2));
+    REQUIRE(loop2_sub.listen([&](const Bytes& data) {
+      if (!loop2_done.exchange(true, std::memory_order_relaxed)) {
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(data.data());
+        if (in_flight.fetch_add(1, std::memory_order_acq_rel) == 1) {
+          both_entered_promise.set_value();
+        }
+        loop2_barrier_promise.set_value(both_entered.wait_for(3s) == std::future_status::ready);
+        loop2_ptr_promise.set_value(addr);
+        loop2_promise.set_value(data);
+      }
+    }));
+
+    CHECK_NE(loop_sub.get_abstract_node(), loop2_sub.get_abstract_node());
+
+    Publisher<Bytes> raw_pub("mqtt://" + topic + "?domain=0&qos=1#raw");
+    REQUIRE(raw_pub.wait_for_subscribers(2s));
+
+    std::vector<uint8_t> raw_buf(64U * 1024U);
+    for (size_t i = 0; i < raw_buf.size(); ++i) {
+      raw_buf[i] = static_cast<uint8_t>((i * 17U + 5U) & 0xFFU);
+    }
+    const Bytes expected = Bytes::deep_copy(raw_buf.data(), raw_buf.size());
+    REQUIRE(raw_pub.publish(expected, true));
+
+    REQUIRE(sync_future.wait_for(5s) == std::future_status::ready);
+    REQUIRE(loop_future.wait_for(5s) == std::future_status::ready);
+    REQUIRE(loop2_future.wait_for(5s) == std::future_status::ready);
+    CHECK(loop_barrier_future.get());
+    CHECK(loop2_barrier_future.get());
+    CHECK(sync_future.get() == expected);
+    CHECK(loop_future.get() == expected);
+    CHECK(loop2_future.get() == expected);
+    const uintptr_t sync_addr = sync_ptr_future.get();
+    const uintptr_t loop_addr = loop_ptr_future.get();
+    const uintptr_t loop2_addr = loop2_ptr_future.get();
+    CHECK(sync_addr != 0U);
+    CHECK(sync_addr == loop_addr);
+    CHECK(loop_addr == loop2_addr);
+
+    std::atomic<bool> empty_done{false};
+    std::promise<size_t> empty_promise;
+    auto empty_future = empty_promise.get_future();
+    Subscriber<Bytes> empty_sub("mqtt://" + topic + "_empty#raw");
+    REQUIRE(empty_sub.listen([&](const Bytes& data) {
+      if (!empty_done.exchange(true, std::memory_order_relaxed)) {
+        empty_promise.set_value(data.size());
+      }
+    }));
+    Publisher<Bytes> empty_pub("mqtt://" + topic + "_empty#raw");
+    REQUIRE(empty_pub.wait_for_subscribers(2s));
+    REQUIRE(empty_pub.publish(Bytes{}, true));
+    REQUIRE(empty_future.wait_for(5s) == std::future_status::ready);
+    CHECK_EQ(empty_future.get(), 0U);
+
+    std::atomic<bool> wire_done{false};
+    std::promise<Bytes> wire_promise;
+    auto wire_future = wire_promise.get_future();
+    Subscriber<Bytes> raw_wire_sub("mqtt://" + topic + "_wire?domain=0&qos=1#raw");
+    REQUIRE(raw_wire_sub.listen([&](const Bytes& data) {
+      if (!wire_done.exchange(true, std::memory_order_relaxed)) {
+        wire_promise.set_value(data);
+      }
+    }));
+    Publisher<Bytes> normal_wire_pub("mqtt://" + topic + "_wire?domain=0&qos=1");
+    REQUIRE(normal_wire_pub.wait_for_subscribers(2s));
+    const Bytes wire_payload = Bytes::from_string("vlink_wire");
+    REQUIRE(normal_wire_pub.publish(wire_payload, true));
+    REQUIRE(wire_future.wait_for(5s) == std::future_status::ready);
+    const Bytes raw_wire_bytes = wire_future.get();
+    REQUIRE_EQ(raw_wire_bytes.size(), 32U + wire_payload.size());
+    CHECK(std::memcmp(raw_wire_bytes.data() + 32U, wire_payload.data(), wire_payload.size()) == 0);
+
+    std::atomic<bool> dom_done{false};
+    std::promise<std::string> dom_promise;
+    auto dom_future = dom_promise.get_future();
+    Subscriber<std::string> raw_dom_sub("mqtt://" + topic + "_dom?domain=0&qos=1#raw");
+    REQUIRE(raw_dom_sub.listen([&](const std::string& val) {
+      if (!dom_done.exchange(true, std::memory_order_relaxed)) {
+        dom_promise.set_value(val);
+      }
+    }));
+    Publisher<std::string> raw_dom_pub("mqtt://" + topic + "_dom?domain=1&qos=1#raw");
+    REQUIRE(raw_dom_pub.wait_for_subscribers(2s));
+    REQUIRE(raw_dom_pub.publish("domain_independent_raw", true));
+    REQUIRE(dom_future.wait_for(5s) == std::future_status::ready);
+    CHECK_EQ(dom_future.get(), "domain_independent_raw");
+
+    Setter<std::string> raw_setter("mqtt://" + field_topic + "?domain=0&qos=1#raw");
+    Getter<std::string> raw_getter("mqtt://" + field_topic + "?domain=0&qos=1#raw");
+    raw_setter.set("{\"temp\":25.6}");
+    REQUIRE(raw_getter.wait_for_value(3s));
+    const auto field_opt = raw_getter.get();
+    REQUIRE(field_opt.has_value());
+    CHECK_EQ(*field_opt, "{\"temp\":25.6}");
+
+    const std::string raw_rpc_topic = "mqtt/raw/rpc_" + run_id;
+    Server<std::string, std::string> raw_rpc_server("mqtt://" + raw_rpc_topic + "?domain=0&qos=1#raw");
+    REQUIRE(raw_rpc_server.listen([](const std::string& req, std::string& resp) { resp = req + "_rpc"; }));
+    Client<std::string, std::string> raw_rpc_client("mqtt://" + raw_rpc_topic + "?domain=0&qos=1#raw");
+    REQUIRE(raw_rpc_client.wait_for_connected(3s));
+    std::string rpc_out;
+    REQUIRE(raw_rpc_client.invoke("hi", rpc_out, 5s));
+    CHECK_EQ(rpc_out, "hi_rpc");
+  }
+
+  TEST_CASE("current_message_info exposes matched topic and native flags across sync, loop, retained and rpc") {
+    MESSAGE(
+        "[mqtt-pubsub] current_message_info exposes matched topic and native flags across sync, loop, retained and "
+        "rpc");
+
+    MQTT_REQUIRE_BROKER();
+
+    CHECK(MqttTransport::current_message_info() == nullptr);
+
+    const std::string run_id = Utils::get_pid_str() + "_" + Uuid::generate_random().to_compact_string().substr(0, 8);
+    const std::string wildcard_filter = "mqtt/meta/" + run_id + "/+/temp";
+    const std::string concrete_topic = "mqtt/meta/" + run_id + "/dev42/temp";
+
+    struct CapturedMeta {
+      bool present{false};
+      std::string topic;
+      int32_t qos{-1};
+      bool retained{false};
+      bool dup{true};
+    };
+
+    MessageLoop loop;
+    REQUIRE(loop.async_run());
+
+    std::atomic<bool> sync_done{false};
+    std::atomic<bool> loop_done{false};
+    std::promise<CapturedMeta> sync_promise;
+    std::promise<CapturedMeta> loop_promise;
+    auto sync_future = sync_promise.get_future();
+    auto loop_future = loop_promise.get_future();
+
+    auto capture_meta = []() {
+      CapturedMeta meta;
+
+      if (const auto* info = MqttTransport::current_message_info()) {
+        meta.present = true;
+        meta.topic = std::string(info->topic);
+        meta.qos = info->qos;
+        meta.retained = info->retained;
+        meta.dup = info->dup;
+      }
+
+      return meta;
+    };
+
+    Subscriber<std::string> sync_sub("mqtt://" + wildcard_filter + "?domain=0&qos=1#raw");
+    REQUIRE(sync_sub.listen([&](const std::string& payload) {
+      if (payload == "25.6" && !sync_done.exchange(true, std::memory_order_relaxed)) {
+        sync_promise.set_value(capture_meta());
+      }
+    }));
+
+    Subscriber<std::string> loop_sub("mqtt://" + wildcard_filter + "?domain=0&qos=1#raw");
+    REQUIRE(loop_sub.attach(&loop));
+    REQUIRE(loop_sub.listen([&](const std::string& payload) {
+      if (payload == "25.6" && !loop_done.exchange(true, std::memory_order_relaxed)) {
+        loop_promise.set_value(capture_meta());
+      }
+    }));
+
+    Publisher<std::string> pub("mqtt://" + concrete_topic + "?domain=0&qos=1#raw", InitType::kWithoutInit);
+    pub.set_property("mqtt.retained", "true");
+    REQUIRE(pub.init());
+    REQUIRE(pub.wait_for_subscribers(2s));
+    REQUIRE(pub.publish("25.6", true));
+
+    struct MetaRetainedClearGuard final {
+      std::string clear_topic;
+      ~MetaRetainedClearGuard() {
+        Publisher<Bytes> clear_pub("mqtt://" + clear_topic + "?domain=0&qos=1#raw", InitType::kWithoutInit);
+        clear_pub.set_property("mqtt.retained", "true");
+        if (clear_pub.init()) {
+          (void)clear_pub.publish(Bytes{}, true);
+        }
+      }
+    } clear_guard{concrete_topic};
+
+    REQUIRE(sync_future.wait_for(5s) == std::future_status::ready);
+    REQUIRE(loop_future.wait_for(5s) == std::future_status::ready);
+    const auto sync_meta = sync_future.get();
+    const auto loop_meta = loop_future.get();
+
+    CHECK(sync_meta.present);
+    CHECK_EQ(sync_meta.topic, concrete_topic);
+    CHECK_EQ(sync_meta.qos, 1);
+    CHECK_FALSE(sync_meta.retained);
+    CHECK_FALSE(sync_meta.dup);
+
+    CHECK(loop_meta.present);
+    CHECK_EQ(loop_meta.topic, concrete_topic);
+    CHECK_EQ(loop_meta.qos, 1);
+    CHECK_FALSE(loop_meta.retained);
+    CHECK_FALSE(loop_meta.dup);
+
+    std::atomic<bool> retained_done{false};
+    std::promise<CapturedMeta> retained_promise;
+    auto retained_future = retained_promise.get_future();
+
+    Subscriber<std::string> late_sub("mqtt://" + wildcard_filter + "?domain=0&qos=0#raw", InitType::kWithoutInit);
+    late_sub.set_property("mqtt.client_id", "vlink_meta_late_" + run_id);
+    REQUIRE(late_sub.init());
+    REQUIRE(late_sub.listen([&](const std::string& payload) {
+      if (payload == "25.6" && !retained_done.exchange(true, std::memory_order_relaxed)) {
+        retained_promise.set_value(capture_meta());
+      }
+    }));
+
+    REQUIRE(retained_future.wait_for(5s) == std::future_status::ready);
+    const auto retained_meta = retained_future.get();
+    CHECK(retained_meta.present);
+    CHECK_EQ(retained_meta.topic, concrete_topic);
+    CHECK_EQ(retained_meta.qos, 0);
+    CHECK(retained_meta.retained);
+    CHECK_FALSE(retained_meta.dup);
+
+    const std::string getter_topic = "mqtt/meta/getter_" + run_id;
+    std::atomic<bool> getter_done{false};
+    std::promise<CapturedMeta> getter_promise;
+    auto getter_future = getter_promise.get_future();
+    Getter<std::string> meta_getter("mqtt://" + getter_topic + "?domain=0&qos=1#raw");
+    REQUIRE(meta_getter.listen([&](const std::string& val) {
+      if (val == "field_val" && !getter_done.exchange(true, std::memory_order_relaxed)) {
+        getter_promise.set_value(capture_meta());
+      }
+    }));
+    Setter<std::string> meta_setter("mqtt://" + getter_topic + "?domain=0&qos=1#raw");
+    meta_setter.set("field_val");
+    REQUIRE(getter_future.wait_for(5s) == std::future_status::ready);
+    const auto getter_meta = getter_future.get();
+    CHECK(getter_meta.present);
+    CHECK_EQ(getter_meta.topic, getter_topic);
+    CHECK_EQ(getter_meta.qos, 1);
+    CHECK_FALSE(getter_meta.retained);
+    CHECK_FALSE(getter_meta.dup);
+
+    const std::string rpc_topic = "mqtt/meta/rpc_" + run_id;
+    std::promise<CapturedMeta> srv_promise;
+    std::promise<CapturedMeta> cli_promise;
+    auto srv_future = srv_promise.get_future();
+    auto cli_future = cli_promise.get_future();
+    std::atomic<bool> srv_done{false};
+    std::atomic<bool> cli_done{false};
+    const std::string large_reply(256U, 'R');
+
+    Server<std::string, std::string> server(MqttTransport(rpc_topic, "", 0, 1));
+    REQUIRE(server.attach(&loop));
+    REQUIRE(server.listen([&](const std::string& req, std::string& resp) {
+      if (!srv_done.exchange(true, std::memory_order_relaxed)) {
+        srv_promise.set_value(capture_meta());
+      }
+      resp = req + "_" + large_reply;
+    }));
+
+    Client<std::string, std::string> client(MqttTransport(rpc_topic, "", 0, 1));
+    REQUIRE(client.attach(&loop));
+    REQUIRE(client.wait_for_connected(3s));
+    REQUIRE(client.invoke("ping", [&](const std::string& resp) {
+      if (resp == ("ping_" + large_reply) && !cli_done.exchange(true, std::memory_order_relaxed)) {
+        cli_promise.set_value(capture_meta());
+      }
+    }));
+
+    REQUIRE(srv_future.wait_for(5s) == std::future_status::ready);
+    REQUIRE(cli_future.wait_for(5s) == std::future_status::ready);
+    const auto srv_meta = srv_future.get();
+    const auto cli_meta = cli_future.get();
+
+    CHECK(srv_meta.present);
+    CHECK_EQ(srv_meta.topic, rpc_topic);
+    CHECK_EQ(srv_meta.qos, 1);
+    CHECK_FALSE(srv_meta.retained);
+    CHECK_FALSE(srv_meta.dup);
+
+    CHECK(cli_meta.present);
+    CHECK_EQ(cli_meta.topic, rpc_topic + MqttTransport::kRespSuffix);
+    CHECK_EQ(cli_meta.qos, 1);
+    CHECK_FALSE(cli_meta.retained);
+    CHECK_FALSE(cli_meta.dup);
+
+    std::promise<bool> loop_clean_promise;
+    auto loop_clean_future = loop_clean_promise.get_future();
+    loop.post_task([&]() { loop_clean_promise.set_value(MqttTransport::current_message_info() == nullptr); });
+    REQUIRE(loop_clean_future.wait_for(3s) == std::future_status::ready);
+    CHECK(loop_clean_future.get());
+    CHECK(MqttTransport::current_message_info() == nullptr);
   }
 
   TEST_CASE("empty bytes payload is delivered and size is zero") {
@@ -1027,6 +1864,39 @@ TEST_SUITE("mqtt-method") {
     CHECK_FALSE(client.invoke("never", out, 300ms));
   }
 
+  TEST_CASE("sync invoke interrupted by concurrent deinit exits safely") {
+    MESSAGE("[mqtt-method] sync invoke interrupted by concurrent deinit exits safely");
+
+    MQTT_REQUIRE_BROKER();
+
+    const std::string topic = "mqtt/timeout/deinit_" + Utils::get_pid_str();
+    const MqttTransport transport(topic, "req");
+    std::atomic<bool> req_received{false};
+    Server<std::string, std::string> server(transport);
+    REQUIRE(server.listen_for_reply(
+        [&](uint64_t, const std::string&) { req_received.store(true, std::memory_order_release); }));
+
+    Client<std::string, std::string> client(transport);
+    REQUIRE(client.wait_for_connected(2s));
+
+    std::atomic<bool> call_result{true};
+    std::thread caller([&]() {
+      std::string out;
+      call_result.store(client.invoke("pending", out, 5s), std::memory_order_release);
+    });
+
+    const bool arrived = common_test::wait_until([&]() { return req_received.load(std::memory_order_acquire); }, 2s);
+    ElapsedTimer timer;
+    timer.start();
+    const bool deinited = client.deinit();
+    caller.join();
+
+    CHECK(arrived);
+    CHECK(deinited);
+    CHECK_FALSE(call_result.load(std::memory_order_acquire));
+    CHECK(timer.get() < 2000);
+  }
+
   TEST_CASE("concurrent client invocations return correct responses") {
     MESSAGE("[mqtt-method] concurrent client invocations return correct responses");
 
@@ -1088,6 +1958,92 @@ TEST_SUITE("mqtt-method") {
     std::string out;
     CHECK(client.invoke("any", out, 5s));
     CHECK(out.empty());
+  }
+
+  TEST_CASE("large payload async invoke preserves server and client loops") {
+    MESSAGE("[mqtt-method] large payload async invoke preserves server and client loops");
+
+    MQTT_REQUIRE_BROKER();
+
+    const std::string pid_suffix = Utils::get_pid_str();
+    size_t payload_size = 0;
+    std::string suffix;
+
+    SUBCASE("0 B") {
+      payload_size = 0U;
+      suffix = "0b";
+    }
+    SUBCASE("64 B SBO") {
+      payload_size = 64U;
+      suffix = "64b";
+    }
+    SUBCASE("65 B heap") {
+      payload_size = 65U;
+      suffix = "65b";
+    }
+    SUBCASE("96 B heap") {
+      payload_size = 96U;
+      suffix = "96b";
+    }
+    SUBCASE("97 B heap") {
+      payload_size = 97U;
+      suffix = "97b";
+    }
+    SUBCASE("64 KB") {
+      payload_size = 64U * 1024U;
+      suffix = "64k";
+    }
+
+    std::atomic<bool> server_done{false};
+    std::atomic<bool> server_on_loop{false};
+    std::promise<std::thread::id> client_callback_thread;
+    auto client_thread_result = client_callback_thread.get_future();
+    Bytes echoed;
+
+    MessageLoop server_loop;
+    MessageLoop client_loop;
+    REQUIRE(server_loop.async_run());
+    REQUIRE(client_loop.async_run());
+
+    const auto server_thread = server_loop.invoke_task([]() { return std::this_thread::get_id(); }).get();
+    const auto client_thread = client_loop.invoke_task([]() { return std::this_thread::get_id(); }).get();
+
+    const MqttTransport transport("mqtt/rpc/large_loops_" + suffix + "_" + pid_suffix, "echo");
+    Server<Bytes, Bytes> server(transport);
+    REQUIRE(server.attach(&server_loop));
+    REQUIRE(server.listen([&](const Bytes& req, Bytes& resp) {
+      if (!server_done.exchange(true, std::memory_order_relaxed)) {
+        server_on_loop.store(std::this_thread::get_id() == server_thread, std::memory_order_release);
+      }
+
+      resp = req;
+    }));
+
+    Client<Bytes, Bytes> client(transport);
+    REQUIRE(client.attach(&client_loop));
+    REQUIRE(client.wait_for_connected(1s));
+
+    Bytes payload;
+
+    if (payload_size > 0U) {
+      std::vector<uint8_t> raw(payload_size);
+
+      for (size_t i = 0; i < payload_size; ++i) {
+        raw[i] = static_cast<uint8_t>((i * 53U + 0x5AU) & 0xFFU);
+      }
+
+      payload = Bytes::deep_copy(raw.data(), raw.size());
+    }
+
+    REQUIRE(client.invoke(payload, [&](const Bytes& resp) {
+      echoed = resp;
+      client_callback_thread.set_value(std::this_thread::get_id());
+    }));
+
+    REQUIRE(client_thread_result.wait_for(5s) == std::future_status::ready);
+    CHECK(server_on_loop.load(std::memory_order_acquire));
+    CHECK(client_thread_result.get() == client_thread);
+    CHECK(echoed == payload);
   }
 }
 

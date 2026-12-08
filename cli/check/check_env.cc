@@ -154,11 +154,20 @@ int check_env(bool available_case, const std::string& prefix) {
 #endif
 
 #ifdef VLINK_SUPPORT_MQTT
-      {"VLINK_MQTT_BROKER", "", "MQTT broker endpoint (default tcp://localhost:1883).", false},
-      {"VLINK_MQTT_CLIENT_ID", "", "MQTT client ID prefix (default vlink_mqtt, PID/UUID appended).", false},
-      {"VLINK_MQTT_DOMAIN", "", "Domain id mixed into MQTT topic prefixes for tenant isolation.", false},
-      {"VLINK_MQTT_KEEPALIVE", "", "MQTT keepalive interval in seconds (default 60).", false},
-      {"VLINK_MQTT_QOS", "", "MQTT default QoS level for published messages (0 / 1 / 2).", false},
+      {"VLINK_MQTT_BROKER", "", "MQTT broker endpoint (default tcp://localhost:1883; credentials redacted).", false},
+      {"VLINK_MQTT_CLIENT_ID", "", "MQTT exact client ID (auto-generated when unset).", false},
+      {"VLINK_MQTT_USERNAME", "", "MQTT broker authentication username.", false},
+      {"VLINK_MQTT_PASSWORD", "", "MQTT broker authentication password (redacted in output).", false},
+      {"VLINK_MQTT_DOMAIN", "", "Domain id appended as MQTT topic suffix (_<domain>) for tenant isolation.", false},
+      {"VLINK_MQTT_QOS", "", "MQTT default QoS level for publish/subscribe (0 / 1 / 2, default 1).", false},
+      {"VLINK_MQTT_CLEAN_SESSION", "", "MQTT clean session flag (true / false, default true).", false},
+      {"VLINK_MQTT_KEEPALIVE", "", "MQTT keepalive interval in seconds (0-65535, default 60).", false},
+      {"VLINK_MQTT_CONNECT_TIMEOUT", "", "MQTT connect timeout in seconds (default 5).", false},
+      {"VLINK_MQTT_AUTO_RECONNECT", "", "Enable MQTT automatic reconnect on disconnect (default true).", false},
+      {"VLINK_MQTT_RECONNECT_INTERVAL_MS", "", "MQTT initial reconnect backoff interval in ms (default 1000).", false},
+      {"VLINK_MQTT_RECONNECT_MAX_INTERVAL_MS", "", "MQTT maximum reconnect backoff interval in ms (default 30000).",
+       false},
+      {"VLINK_MQTT_RECONNECT_MAX_RETRIES", "", "MQTT max consecutive reconnect retries (0 = unlimited).", false},
 #endif
 
 #if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
@@ -221,7 +230,31 @@ int check_env(bool available_case, const std::string& prefix) {
     if (info.has_set) {
       std::cout << kColorPass;
       std::cout << "[" << info.env_key << "]: ";
-      std::cout << (info.env_key == "VLINK_SSL_KEY_PASS" ? "<redacted>" : info.env_value.c_str());
+      const bool redact = (info.env_key == "VLINK_SSL_KEY_PASS" || info.env_key == "VLINK_MQTT_PASSWORD");
+
+      if (redact) {
+        std::cout << "<redacted>";
+      } else if (info.env_key == "VLINK_MQTT_BROKER") {
+        const std::string_view uri(info.env_value);
+        const size_t scheme_end = uri.find("://");
+        const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);
+        const size_t path_start = uri.find('/', authority_start);
+        const std::string_view authority_and_rest = (path_start == std::string_view::npos)
+                                                        ? uri.substr(authority_start)
+                                                        : uri.substr(authority_start, path_start - authority_start);
+        const size_t at_pos = authority_and_rest.rfind('@');
+        const size_t host_start =
+            (at_pos == std::string_view::npos) ? authority_start : (authority_start + at_pos + 1U);
+        const size_t query_pos = uri.find_first_of("?#", host_start);
+        const std::string_view suffix = (query_pos == std::string_view::npos)
+                                            ? uri.substr(host_start)
+                                            : uri.substr(host_start, query_pos - host_start);
+
+        std::cout << uri.substr(0, authority_start) << suffix;
+      } else {
+        std::cout << info.env_value.c_str();
+      }
+
       std::cout << kColorReset << std::endl;
 
       std::cout << info.description << std::endl << std::endl;

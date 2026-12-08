@@ -23,8 +23,8 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
-#include <utility>
 
 #include "./impl/getter_impl.h"
 #include "./mqtt_factory.h"

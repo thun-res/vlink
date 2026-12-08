@@ -23,8 +23,8 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
-#include <utility>
 
 #include "./impl/subscriber_impl.h"
 #include "./mqtt_factory.h"
@@ -43,6 +43,12 @@ class MqttSubscriberImpl final : public SubscriberImpl {
   void init() override;
 
   void deinit() override;
+
+  bool suspend() override;
+
+  bool resume() override;
+
+  bool is_suspend() const override;
 
   const Transport* get_transport() const override;
 

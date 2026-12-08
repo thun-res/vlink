@@ -1171,13 +1171,30 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 
 #### 13.25.2 mqtt://
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `VLINK_MQTT_BROKER` | `tcp://localhost:1883` | Broker 连接 URI |
-| `VLINK_MQTT_CLIENT_ID` | `vlink_mqtt` | 客户端 ID 前缀 |
-| `VLINK_MQTT_DOMAIN` | `0` | Domain ID |
-| `VLINK_MQTT_QOS` | `1` | MQTT QoS 级别 |
-| `VLINK_MQTT_KEEPALIVE` | `60` | 心跳保活间隔，秒 |
+解析优先级：`默认值 < 环境变量（VLINK_MQTT_*） < 全局属性（MqttTransport::set_global_property） < URL/显式 MqttTransport（#fragment、?domain=、?qos=） < 节点属性（set_property，配合 InitType::kWithoutInit 在 init() 前设置）`。TLS 证书、主机名校验与加密套件复用通用 `ssl.*` / `VLINK_SSL_*`（支持全局属性与节点属性，Paho 具备 `verify` 字段时 `ssl.verify` 同时控制证书链与主机名校验）；未知 `mqtt.*` 属性会告警并忽略。全局属性空字符串视为未设置（不覆盖环境变量），节点属性空字符串可清除上层 `mqtt.*` 覆盖（`mqtt.domain`/`mqtt.qos` 回退至 URL/构造参数，`ssl.*` 按通用 `SslOptions` 环境变量回退）。密码不输出到日志，MQTT 传输日志与 `MqttTransport` 输出会对 Broker URI 脱敏。
+
+| 环境变量 | 节点/全局属性 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `VLINK_MQTT_BROKER` | `mqtt.broker` | `tcp://localhost:1883` | Broker 连接 URI（支持 `tcp://`/`ssl://`/`tls://`/`mqtts://`/`ws://`/`wss://`）；`#fragment` 覆盖全局与环境变量，节点 `mqtt.broker` 优先级最高 |
+| `VLINK_MQTT_CLIENT_ID` | `mqtt.client_id` | 自动生成 | 精确客户端 ID（未设置时自动生成 `vlink_mqtt_<domain>_<12位随机UUID>`；显式设置时原样使用，多进程共用环境配置时应留空或按进程分配不同值；同进程内对同一 Broker 复用同一显式 ID 时会话参数应保持一致） |
+| `VLINK_MQTT_USERNAME` | `mqtt.username` | 空 | Broker 认证用户名 |
+| `VLINK_MQTT_PASSWORD` | `mqtt.password` | 空 | Broker 认证密码 |
+| `VLINK_MQTT_DOMAIN` | `mqtt.domain` | `0` | Domain ID（非负整数；参与会话隔离键） |
+| `VLINK_MQTT_QOS` | `mqtt.qos` | `1` | MQTT QoS 级别（`0`/`1`/`2`） |
+| `VLINK_MQTT_CLEAN_SESSION` | `mqtt.clean_session` | `true` | 清理会话标志 |
+| `VLINK_MQTT_KEEPALIVE` | `mqtt.keepalive` | `60` | 心跳保活间隔（秒，`0`–`65535`） |
+| `VLINK_MQTT_CONNECT_TIMEOUT` | `mqtt.connect_timeout` | `5` | 建连超时（秒，`> 0`） |
+| `VLINK_MQTT_AUTO_RECONNECT` | `mqtt.auto_reconnect` | `true` | 建连失败或断线后是否自动重连 |
+| `VLINK_MQTT_RECONNECT_INTERVAL_MS` | `mqtt.reconnect_interval_ms` | `1000` | 首次重连与指数退避基准间隔（毫秒，`>= 10`） |
+| `VLINK_MQTT_RECONNECT_MAX_INTERVAL_MS` | `mqtt.reconnect_max_interval_ms` | `30000` | 指数退避最大间隔上限（毫秒，不小于基准间隔） |
+| `VLINK_MQTT_RECONNECT_MAX_RETRIES` | `mqtt.reconnect_max_retries` | `0` | 后台重连连续失败最大次数（`0` 表示无限重试；建连并恢复订阅成功后自动清零） |
+| — | `mqtt.retained` | `false` | 设置 MQTT 发布报文的 RETAIN 标志（仅作用于 `Publisher`/`Setter`，不用于 RPC 请求与响应；Broker 仅对新的底层订阅重放保留消息，未发出新的底层 SUBSCRIBE 时不会重复触发重放） |
+| — | `mqtt.will.topic` | 空 | 遗嘱消息（LWT）主题（非空时启用 LWT） |
+| — | `mqtt.will.payload` | 空 | 遗嘱消息载荷（按长度透传，支持二进制与空载荷，上限 65535 字节） |
+| — | `mqtt.will.qos` | `0` | 遗嘱消息 QoS（`0`/`1`/`2`） |
+| — | `mqtt.will.retained` | `false` | 遗嘱消息保留标志 |
+
+说明：会话按解析后的有效 `domain` 与规范化会话配置在 `MqttFactory` 进程连接池内复用，并在进程退出或工厂清理时统一断开销毁；`mqtt.qos`、`mqtt.retained` 与 URL `#raw` 为端点级属性，不参与会话隔离键，因此同域同会话配置下开启 `mqtt.retained` 或 `#raw` 的端点仍与普通端点复用同一条 TCP 连接。MQTT 载荷默认携带 32 字节 `MqttHeader`；添加 `#raw`（支持与 Broker 片段通过 `#` 或 `,` 组合，如 `#tcp://ip:1883#raw`、`#raw,tcp://ip:1883`、`#127.0.0.1:1883#raw`）时，`Publisher`/`Subscriber`/`Setter`/`Getter` 省略头部以兼容第三方标准 MQTT 客户端（接收端大载荷在多订阅/事件循环派发时复用底层缓冲；`#raw` 保持原主题不追加 `_<domain>` 后缀，并忽略 `?event=` 过滤与延迟/丢包统计；`Server`/`Client` RPC 不支持 `#raw` 并保留 `MqttHeader`）。普通模式（非 `#raw`）下不允许非零 `domain` 搭配末级通配符 `+`/`#`；由于 URL 语法以 `#` 起始片段，订阅多级通配符 `#` 需直接构造 `MqttTransport("sensors/#", ...)`；发布/RPC 主题与 `mqtt.will.topic` 不允许包含 `+`/`#` 通配符。接收回调内（含绑定 `MessageLoop` 的异步回调）可调用 `MqttTransport::current_message_info()` 读取当前消息的原生 `topic`（通配符订阅下为实际命中的完整主题）、`qos`、`retained` 与 `dup`；回调外返回 `nullptr`，其中 `topic` 视图仅在回调执行期间有效。
 
 #### 13.25.3 someip:// / osomeip:// / vsomeip://
 

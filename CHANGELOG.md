@@ -12,6 +12,7 @@
 - **SOME/IP URL 与配置**：支持三段式简写 `someip://<service>/<instance>/<id>[?groups=...]`（按节点类型自动推导 Method / Event / Field 与默认 Eventgroup，兼容既有查询参数写法）；`SomeipTransport` / `VSomeipTransport` 移除冗余 `event` 成员并统一复用 `method`（C++ 结构体布局变化，直接访问 `.event` 的代码须改为 `.method`）；数值 ID 仅按 16 位十进制或 `0x` 十六进制解析，不再将前导零按八进制处理。
 - **CLI 与打包**：`vlink-bench`、`vlink-check`、Shell 补全与构建脚本同步支持 `someip://` 与 `vsomeip://`。
 - **SOME/IP 传输**：OpenSOMEIP 支持通过节点属性 `someip.cfg`（等价 `osomeip.cfg`）按句柄指定独立 JSON 配置文件，并在 `mappings[]` 中直接配置所有根节点原生参数（示例见 `src/transports/someip/etc/someip_config.json` 与 `someip_mappings_config.json`），两种后端继续支持独立 `VLINK_SOMEIP_REMAP` 及 `#tcp` / `#udp` 协议选择；支持 E2E 基础参数配置，客户端监控与异步清理收敛为工厂级共享池；修复开启 SD 时同机多进程晚接入订阅者单播投递丢包问题；OpenSOMEIP 补丁将 UDP-TP 与 TCP 单条载荷上限提升至 16 MiB 并优化分段重组。
+- **MQTT 传输**：补齐 `mqtt.*` / `VLINK_MQTT_*` 配置与断线指数退避重连，支持认证、`clean_session`、遗嘱消息（LWT）、`retained`、URL `#raw` 裸载荷透传、`MqttTransport::current_message_info()` 原生收包元数据及接收端大载荷零拷贝；`VLINK_MQTT_CLIENT_ID` 由前缀调整为精确客户端 ID（多进程共用环境配置须留空或分别指定），`vlink-check env` 同步支持并脱敏 `VLINK_MQTT_PASSWORD`。
 
 ### 修复
 

@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/server_impl.h"
 #include "./mqtt_factory.h"
@@ -32,7 +31,7 @@
 namespace vlink {
 
 // MqttServerImpl
-class MqttServerImpl final : public ServerImpl, public AbstractNode {
+class MqttServerImpl final : public ServerImpl {
  public:
   using Object = MqttServer;
   static constexpr uint8_t kImplType = kServer;
@@ -43,6 +42,12 @@ class MqttServerImpl final : public ServerImpl, public AbstractNode {
   void init() override;
 
   void deinit() override;
+
+  bool suspend() override;
+
+  bool resume() override;
+
+  bool is_suspend() const override;
 
   const Transport* get_transport() const override;
 

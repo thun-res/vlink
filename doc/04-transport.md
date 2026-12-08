@@ -392,7 +392,7 @@ vlink::Setter<int> gear("someip://0x1234/0x5678/0x8020?groups=0x1");
 
 ### 📦 4.6.7 mqtt:// / fdbus://（Beta）
 
-**mqtt://** — 面向物联网的轻量发布/订阅，适用于带宽受限、网络不稳定场景，依赖外部 MQTT Broker（Mosquitto、EMQX 等）。`?event=` 设置次级事件名；`?domain=` 设置隔离域，默认读取 `VLINK_MQTT_DOMAIN`（未设置时为 `0`）；`?qos=` 为 MQTT 自身的 0/1/2 级别，默认读取 `VLINK_MQTT_QOS`（未设置时为 `1`）；`#tcp://ip:1883` 可覆盖 Broker 地址。
+**mqtt://** — 面向物联网的轻量发布/订阅，适用于带宽受限、网络不稳定场景，依赖外部 MQTT Broker（Mosquitto、EMQX 等）。`?event=` 设置次级事件名；`?domain=` 设置隔离域，默认读取全局 `mqtt.domain` / `VLINK_MQTT_DOMAIN`（未设置时为 `0`）；`?qos=` 为 MQTT 自身的 0/1/2 级别，默认读取全局 `mqtt.qos` / `VLINK_MQTT_QOS`（未设置时为 `1`）；`#` 片段支持覆盖 Broker 地址（如 `#tcp://ip:1883` 或裸 `#ip:1883`）及附加 `#raw` 关闭默认 32 字节 `MqttHeader`（如 `mqtt://sensor/data#raw` 或 `mqtt://sensor/data#tcp://ip:1883#raw`，用于与第三方标准 MQTT 客户端直接收发裸载荷；`Publisher`/`Subscriber`/`Setter`/`Getter` 生效，`#raw` 下保持原主题不追加 `_<domain>` 后缀，并忽略 `?event=` 过滤与延迟/丢包统计）。普通模式（非 `#raw`）下不支持非零 `domain` 搭配末级通配符 `+`/`#`；多级通配符 `#` 与 URL `#fragment` 冲突，需直接构造 `MqttTransport("sensors/#", ...)`。接收回调内可通过 `MqttTransport::current_message_info()` 读取当前报文的实际命中 `topic`（含通配符匹配结果）、`qos`、`retained` 与 `dup` 元数据（仅回调期间有效）。完整的环境变量、`MqttTransport::set_global_property()` 与节点级 `mqtt.*` 属性（认证、`client_id`、会话参数、断线指数退避重连、保留消息、遗嘱消息 LWT 与 TLS）见 [集成与配置 §13.25.2](13-integration.md#13252-mqtt)。
 
 ```cpp
 vlink::Publisher<std::string> pub("mqtt://sensor/data");
@@ -456,7 +456,7 @@ shm_sub.listen([&dds_pub](const vlink::Bytes& frame) {
 | `zenoh://` | 可选 `ZenohTransport::register_qos()` | 节点析构自动 |
 | `someip://` / `osomeip://` | 可选 `SomeipTransport::load_global_config_file()` 或节点 `someip.cfg` 属性 | 节点析构自动 |
 | `vsomeip://` | 推荐 `VSomeipTransport::load_global_config_file()` | 节点析构自动 |
-| `mqtt://` | 无需（依赖外部 Broker） | 节点析构自动 |
+| `mqtt://` | 无需（依赖外部 Broker） | 节点析构注销端点，连接池随进程退出自动清理 |
 | `fdbus://` | 无需（依赖系统级名称服务） | 节点析构自动 |
 
 进程启动时可调用 `vlink::Url::global_init(...)` 预初始化指定的已链接后端；它不控制传输插件发现。插件管理器优先读取 `VLINK_TRANSPORT_PLUGINS`，未设置或为空时读取旧变量 `VLINK_URL_PLUGINS`。最终值选择一种互斥模式：等于 `auto`（大小写不敏感）时，允许未链接的已知后端在对应 URL 首次使用时按固定名称 `vlink-<transport>` 加载；为空或等于 `none`（大小写不敏感）时关闭插件加载；其他非空值仍按逗号或空格分隔的显式预加载列表解析，并在首次 URL 初始化时加载其中列出的已知后端。`auto` / `none` 必须是完整值，不能与后端列表混写。该设置在进程级插件管理器首次初始化时读取一次，此后修改无效。已链接后端始终优先，未知 transport / 自定义 URL scheme 不会通过该机制加载；插件机制只适用于共享库，不会加载静态归档（Unix `.a` / Windows 静态 `.lib`），共享库搜索路径可用 `VLINK_PLUGIN_DIR` 配置。分包安装时，运行时组件已包含这些可加载名称，无需开发组件。

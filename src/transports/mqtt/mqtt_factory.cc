@@ -24,14 +24,19 @@
 #include "./mqtt_factory.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
+#include "./base/memory_resource.h"
 #include "./base/timer.h"
 #include "./base/utils.h"
 #include "./base/uuid.h"
@@ -39,6 +44,210 @@
 #include "./impl/ssl_options.h"
 
 namespace vlink {
+
+static thread_local const MqttTransport::MessageInfo* g_current_mqtt_message_info = nullptr;
+
+class ScopedMqttMessageInfo final {
+ public:
+  explicit ScopedMqttMessageInfo(const MqttTransport::MessageInfo& info) noexcept : info_(info) {
+    g_current_mqtt_message_info = &info_;
+  }
+
+  ~ScopedMqttMessageInfo() noexcept { g_current_mqtt_message_info = prev_; }
+
+  ScopedMqttMessageInfo(const ScopedMqttMessageInfo&) = delete;
+  ScopedMqttMessageInfo& operator=(const ScopedMqttMessageInfo&) = delete;
+  ScopedMqttMessageInfo(ScopedMqttMessageInfo&&) = delete;
+  ScopedMqttMessageInfo& operator=(ScopedMqttMessageInfo&&) = delete;
+
+ private:
+  MqttTransport::MessageInfo info_;
+  const MqttTransport::MessageInfo* prev_{g_current_mqtt_message_info};
+};
+
+const MqttTransport::MessageInfo* MqttTransport::current_message_info() noexcept { return g_current_mqtt_message_info; }
+
+struct MqttRetainedPacket final {
+  MqttRetainedPacket(Bytes&& packet_bytes, std::string&& packet_topic, int32_t packet_qos, bool packet_retained,
+                     bool packet_dup)
+      : bytes(std::move(packet_bytes)),
+        topic(std::move(packet_topic)),
+        qos(packet_qos),
+        retained(packet_retained),
+        dup(packet_dup) {}
+
+  Bytes bytes;
+  std::string topic;
+  int32_t qos{0};
+  bool retained{false};
+  bool dup{false};
+};
+
+struct MqttReceivedPacket final {
+  Bytes& bytes;
+  std::string& topic_storage;
+  std::string_view topic;
+  int32_t qos{0};
+  bool retained{false};
+  bool dup{false};
+  std::shared_ptr<const MqttRetainedPacket> owner;
+
+  const std::shared_ptr<const MqttRetainedPacket>& retain() {
+    if VLIKELY (!owner) {
+      owner = MemoryResource::make_shared<MqttRetainedPacket>(std::move(bytes), std::move(topic_storage), qos, retained,
+                                                              dup);
+      bytes.shallow_copy(owner->bytes);
+      topic = owner->topic;
+    }
+
+    return owner;
+  }
+};
+
+static Bytes mqtt_payload(const Bytes& packet) {
+  return Bytes::shallow_copy(packet.data() + kMqttHeaderSize, packet.size() - kMqttHeaderSize);
+}
+
+static uint64_t monotonic_now_ms() noexcept { return ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMilli, false); }
+
+static std::string to_lower_ascii(std::string_view value) {
+  std::string lowered(value);
+
+  for (auto& ch : lowered) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+
+  return lowered;
+}
+
+static bool parse_bool_value(std::string_view raw, bool& out) {
+  const std::string lower = to_lower_ascii(Helpers::trim_string_view(raw));
+
+  if (lower == "1" || lower == "true" || lower == "yes" || lower == "on") {
+    out = true;
+    return true;
+  }
+
+  if (lower == "0" || lower == "false" || lower == "no" || lower == "off") {
+    out = false;
+    return true;
+  }
+
+  return false;
+}
+
+static bool parse_int_value(std::string_view raw, int& out) noexcept {
+  const std::string_view trimmed = Helpers::trim_string_view(raw);
+
+  if (trimmed.empty()) {
+    return false;
+  }
+
+  int parsed = 0;
+  const char* begin = trimmed.data();
+  const char* end = begin + trimmed.size();
+  const auto [ptr, error] = std::from_chars(begin, end, parsed);
+
+  if (error != std::errc() || ptr != end) {
+    return false;
+  }
+
+  out = parsed;
+  return true;
+}
+
+static bool parse_u32_value(std::string_view raw, uint32_t& out) noexcept {
+  const std::string_view trimmed = Helpers::trim_string_view(raw);
+
+  if (trimmed.empty()) {
+    return false;
+  }
+
+  uint32_t parsed = 0;
+  const char* begin = trimmed.data();
+  const char* end = begin + trimmed.size();
+  const auto [ptr, error] = std::from_chars(begin, end, parsed);
+
+  if (error != std::errc() || ptr != end) {
+    return false;
+  }
+
+  out = parsed;
+  return true;
+}
+
+static bool is_ssl_uri(std::string_view uri) {
+  const size_t scheme_end = uri.find("://");
+
+  if (scheme_end == std::string_view::npos) {
+    return false;
+  }
+
+  const std::string scheme = to_lower_ascii(uri.substr(0, scheme_end));
+  return scheme == "ssl" || scheme == "tls" || scheme == "mqtts" || scheme == "wss";
+}
+
+static std::string promote_ssl_uri(std::string uri, bool ssl_cfg_valid) {
+  if (!ssl_cfg_valid) {
+    return uri;
+  }
+
+  const size_t scheme_end = uri.find("://");
+
+  if (scheme_end == std::string::npos) {
+    return uri.empty() ? uri : "ssl://" + uri;
+  }
+
+  const std::string scheme = to_lower_ascii(uri.substr(0, scheme_end));
+
+  if (scheme == "tcp" || scheme == "mqtt") {
+    return "ssl://" + uri.substr(scheme_end + 3U);
+  }
+
+  if (scheme == "ws") {
+    return "wss://" + uri.substr(scheme_end + 3U);
+  }
+
+  return uri;
+}
+
+template <typename T, typename = void>
+struct HasMqttSslVerify : std::false_type {};
+
+template <typename T>
+struct HasMqttSslVerify<T, std::void_t<decltype(std::declval<T&>().verify)>> : std::true_type {};
+
+template <typename SslOptsT>
+static void apply_mqtt_ssl_verify(SslOptsT& ssl_opts, bool verify_peer) {
+  if constexpr (HasMqttSslVerify<SslOptsT>::value) {
+    ssl_opts.verify = verify_peer ? 1 : 0;
+  } else {
+    (void)ssl_opts;
+    (void)verify_peer;
+  }
+}
+
+static std::string sanitize_broker_uri(std::string_view uri) {
+  const size_t scheme_end = uri.find("://");
+  const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);
+  const size_t path_start = uri.find('/', authority_start);
+  const std::string_view authority_and_rest = (path_start == std::string_view::npos)
+                                                  ? uri.substr(authority_start)
+                                                  : uri.substr(authority_start, path_start - authority_start);
+  const size_t at_pos = authority_and_rest.rfind('@');
+  const size_t host_start = (at_pos == std::string_view::npos) ? authority_start : (authority_start + at_pos + 1U);
+  const size_t query_pos = uri.find_first_of("?#", host_start);
+  const std::string_view suffix =
+      (query_pos == std::string_view::npos) ? uri.substr(host_start) : uri.substr(host_start, query_pos - host_start);
+
+  std::string sanitized;
+  sanitized.reserve(authority_start + suffix.size());
+  sanitized.append(uri.substr(0, authority_start));
+  sanitized.append(suffix);
+  return sanitized;
+}
 
 static void encode_u64be(uint8_t* buf, uint64_t val) {
   buf[0] = static_cast<uint8_t>(val >> 56);
@@ -67,6 +276,15 @@ static bool post_connection_task(MessageLoop& loop, MessageLoop::Callback&& call
 
 static bool is_mqtt_wildcard(std::string_view topic) {
   return topic.find('+') != std::string_view::npos || topic.find('#') != std::string_view::npos;
+}
+
+static bool ends_with_mqtt_wildcard_level(std::string_view topic) noexcept {
+  return topic == "+" || topic == "#" || Helpers::has_endwith(topic, "/+") || Helpers::has_endwith(topic, "/#");
+}
+
+static bool equals_raw_token(std::string_view token) noexcept {
+  return token.size() == 3U && (token[0] == 'r' || token[0] == 'R') && (token[1] == 'a' || token[1] == 'A') &&
+         (token[2] == 'w' || token[2] == 'W');
 }
 
 static bool mqtt_topic_matches(std::string_view filter, std::string_view topic) {
@@ -124,9 +342,8 @@ static bool mqtt_topic_matches(std::string_view filter, std::string_view topic) 
   return false;
 }
 
-static bool publish_mqtt_payload(MqttFactory& factory, int32_t domain, const std::string& fragment,
-                                 const Transport::PropertiesMap& properties, const std::string& topic, int qos,
-                                 const MqttHeader& header, const Bytes& bytes) {
+static bool publish_mqtt_payload(const MqttFactory::SessionPtr& session, const std::string& topic, int qos,
+                                 const MqttHeader& header, const Bytes& bytes, bool retained = false) {
   auto payload = Bytes::create(kMqttHeaderSize + bytes.size());
 
   if VUNLIKELY (payload.empty()) {
@@ -139,7 +356,7 @@ static bool publish_mqtt_payload(MqttFactory& factory, int32_t domain, const std
     std::memcpy(payload.data() + kMqttHeaderSize, bytes.data(), bytes.size());
   }
 
-  return factory.publish_topic(domain, fragment, properties, topic, payload.data(), payload.size(), qos);
+  return MqttFactory::publish_topic(session, topic, payload.data(), payload.size(), qos, retained);
 }
 
 // MqttFactory
@@ -147,7 +364,7 @@ MqttFactory::MqttFactory() {
   Bytes::init_memory_pool();
 
   if VUNLIKELY (MqttTransport::get_thread_count() != 1) {
-    VLOG_W("MqttTransport: Mqtt does not support setting thread count.");
+    VLOG_W("MqttFactory: Mqtt does not support setting thread count.");
   }
 
   init();
@@ -171,6 +388,10 @@ void MqttFactory::init() {
     return;
   }
 
+  reconnect_timer_.attach(&reconnect_loop_);
+  reconnect_timer_.set_loop_count(1);
+  reconnect_timer_.set_callback([this]() { arm_reconnect_timer_on_loop(); });
+
   message_loop_.async_run();
   reconnect_loop_.async_run();
 }
@@ -185,6 +406,10 @@ void MqttFactory::deinit() {
 
   const bool in_reconnect_loop = reconnect_loop_.is_in_same_thread();
 
+  if VLIKELY (!in_reconnect_loop) {
+    reconnect_timer_.detach();
+  }
+
   reconnect_loop_.quit();
 
   if VLIKELY (!in_reconnect_loop) {
@@ -192,19 +417,26 @@ void MqttFactory::deinit() {
   }
 
   const bool in_loop = message_loop_.is_in_same_thread();
+  std::atomic_bool cleaned{false};
 
   if (in_loop) {
     cleanup();
-  } else if VLIKELY (message_loop_.post_task([this]() { cleanup(); })) {
+    cleaned.store(true, std::memory_order_release);
+  } else if VLIKELY (post_connection_task(message_loop_, [this, &cleaned]() {
+                       cleanup();
+                       cleaned.store(true, std::memory_order_release);
+                     })) {
     message_loop_.wait_for_idle();
-  } else {
-    cleanup();
   }
 
   message_loop_.quit();
 
   if VLIKELY (!in_loop) {
     message_loop_.wait_for_quit();
+  }
+
+  if VUNLIKELY (!cleaned.load(std::memory_order_acquire)) {
+    cleanup();
   }
 }
 
@@ -220,14 +452,40 @@ void MqttFactory::cleanup() {
     connection_callbacks_.clear();
   }
 
-  std::map<MqttSessionID, SessionPtr> sessions;
+  {
+    std::lock_guard lock(reconnect_mtx_);
+    scheduled_reconnect_deadline_ms_.reset();
+  }
+
+  std::map<MqttSessionConfig, SessionPtr> sessions;
   {
     std::lock_guard lock(client_mtx_);
     sessions.swap(client_map_);
   }
 
-  for (auto& [session_id, session] : sessions) {
-    (void)session_id;
+  for (auto& [config, session] : sessions) {
+    (void)config;
+
+    if (!session) {
+      continue;
+    }
+
+    std::lock_guard session_lock(session->mtx);
+    session->closing = true;
+    session->reconnect_exhausted = true;
+    session->next_reconnect_ms = 0U;
+
+    if (session->context) {
+      session->context->factory.store(nullptr, std::memory_order_release);
+    }
+
+    if (session->client && MQTTClient_isConnected(session->client)) {
+      MQTTClient_disconnect(session->client, 1000);
+    }
+  }
+
+  for (auto& [config, session] : sessions) {
+    (void)config;
 
     if (!session) {
       continue;
@@ -235,20 +493,14 @@ void MqttFactory::cleanup() {
 
     std::lock_guard session_lock(session->mtx);
 
-    if (session->context) {
-      session->context->factory.store(nullptr, std::memory_order_release);
-    }
-
     if (session->client) {
-      if (MQTTClient_isConnected(session->client)) {
-        MQTTClient_disconnect(session->client, 1000);
-      }
-
       MQTTClient_destroy(&session->client);
     }
 
     session->connected = false;
+    session->reconnect_attempts = 0U;
     session->dirty_topics.clear();
+    session->pending_unsubscribes.clear();
   }
 }
 
@@ -273,113 +525,556 @@ bool MqttFactory::decode_header(MqttHeader& header, const uint8_t* data, size_t 
 }
 
 int MqttFactory::get_default_domain_id() {
-  const std::string& domain_str = Utils::get_env("VLINK_MQTT_DOMAIN");
-  return Helpers::to_int(domain_str, 0);
+  const std::string global_domain = MqttTransport::get_global_property("mqtt.domain");
+
+  if (!global_domain.empty()) {
+    int parsed = 0;
+
+    if (parse_int_value(global_domain, parsed) && parsed >= 0) {
+      return parsed;
+    }
+
+    VLOG_W("MqttFactory: Invalid global mqtt.domain='", global_domain, "', falling back to env/default.");
+  }
+
+  const std::string env_domain = Utils::get_env("VLINK_MQTT_DOMAIN");
+
+  if (!env_domain.empty()) {
+    int parsed = 0;
+
+    if (parse_int_value(env_domain, parsed) && parsed >= 0) {
+      return parsed;
+    }
+
+    VLOG_W("MqttFactory: Invalid VLINK_MQTT_DOMAIN='", env_domain, "', keeping default 0.");
+  }
+
+  return 0;
 }
 
 int MqttFactory::get_default_qos() {
-  const std::string& qos_str = Utils::get_env("VLINK_MQTT_QOS");
-  return Helpers::to_int(qos_str, 1);
-}
+  const std::string global_qos = MqttTransport::get_global_property("mqtt.qos");
 
-MqttFactory::SessionPtr MqttFactory::get_or_create_session(const MqttSessionID& session_id) {
-  std::lock_guard lock(client_mtx_);
+  if (!global_qos.empty()) {
+    int parsed = 1;
 
-  auto [iter, inserted] = client_map_.try_emplace(session_id);
-
-  if (inserted || !iter->second) {
-    iter->second = std::make_shared<SessionEntry>();
-  }
-
-  return iter->second;
-}
-
-MqttFactory::SessionPtr MqttFactory::find_session(const MqttSessionID& session_id) {
-  std::lock_guard lock(client_mtx_);
-
-  auto iter = client_map_.find(session_id);
-
-  if (iter == client_map_.end()) {
-    return nullptr;
-  }
-
-  return iter->second;
-}
-
-MQTTClient* MqttFactory::get_client(int32_t domain, const std::string& fragment,
-                                    const Transport::PropertiesMap& properties) {
-  MqttSessionID session_id = MqttSessionID{domain, fragment, properties};
-  auto session = get_or_create_session(session_id);
-
-  int rc = MQTTCLIENT_SUCCESS;
-  {
-    std::lock_guard session_lock(session->mtx);
-    rc = connect_session_locked(session_id, *session);
-  }
-
-  if VUNLIKELY (rc == MQTTCLIENT_SSL_NOT_SUPPORTED) {
-    std::lock_guard lock(client_mtx_);
-    auto iter = client_map_.find(session_id);
-
-    if (iter != client_map_.end() && iter->second == session) {
-      client_map_.erase(iter);
+    if (parse_int_value(global_qos, parsed) && parsed >= 0 && parsed <= 2) {
+      return parsed;
     }
 
-    return nullptr;
+    VLOG_W("MqttFactory: Invalid global mqtt.qos='", global_qos, "', falling back to env/default.");
   }
 
-  if (rc != MQTTCLIENT_SUCCESS) {
-    schedule_reconnect(1000);
+  const std::string env_qos = Utils::get_env("VLINK_MQTT_QOS");
+
+  if (!env_qos.empty()) {
+    int parsed = 1;
+
+    if (parse_int_value(env_qos, parsed) && parsed >= 0 && parsed <= 2) {
+      return parsed;
+    }
+
+    VLOG_W("MqttFactory: Invalid VLINK_MQTT_QOS='", env_qos, "', keeping default 1.");
   }
 
-  return &session->client;
+  return 1;
 }
 
-bool MqttFactory::is_client_connected(int32_t domain, const std::string& fragment,
-                                      const Transport::PropertiesMap& properties) {
-  auto session = find_session(MqttSessionID{domain, fragment, properties});
+MqttEndpointConfig MqttFactory::resolve_config(const MqttTransport& transport,
+                                               const Transport::PropertiesMap& node_properties) {
+  static constexpr std::array<std::pair<const char*, const char*>, 11> kEnvironmentProperties{{
+      {"VLINK_MQTT_BROKER", "mqtt.broker"},
+      {"VLINK_MQTT_CLIENT_ID", "mqtt.client_id"},
+      {"VLINK_MQTT_USERNAME", "mqtt.username"},
+      {"VLINK_MQTT_PASSWORD", "mqtt.password"},
+      {"VLINK_MQTT_CLEAN_SESSION", "mqtt.clean_session"},
+      {"VLINK_MQTT_KEEPALIVE", "mqtt.keepalive"},
+      {"VLINK_MQTT_CONNECT_TIMEOUT", "mqtt.connect_timeout"},
+      {"VLINK_MQTT_AUTO_RECONNECT", "mqtt.auto_reconnect"},
+      {"VLINK_MQTT_RECONNECT_INTERVAL_MS", "mqtt.reconnect_interval_ms"},
+      {"VLINK_MQTT_RECONNECT_MAX_INTERVAL_MS", "mqtt.reconnect_max_interval_ms"},
+      {"VLINK_MQTT_RECONNECT_MAX_RETRIES", "mqtt.reconnect_max_retries"},
+  }};
 
+  static constexpr std::array<const char*, 18> kKnownProperties{{
+      "mqtt.broker",
+      "mqtt.client_id",
+      "mqtt.username",
+      "mqtt.password",
+      "mqtt.domain",
+      "mqtt.qos",
+      "mqtt.clean_session",
+      "mqtt.keepalive",
+      "mqtt.connect_timeout",
+      "mqtt.auto_reconnect",
+      "mqtt.reconnect_interval_ms",
+      "mqtt.reconnect_max_interval_ms",
+      "mqtt.reconnect_max_retries",
+      "mqtt.retained",
+      "mqtt.will.topic",
+      "mqtt.will.payload",
+      "mqtt.will.qos",
+      "mqtt.will.retained",
+  }};
+
+  MqttEndpointConfig endpoint;
+  auto& config = endpoint.session;
+  config.domain = transport.domain;
+  config.broker = "tcp://localhost:1883";
+  endpoint.qos = transport.qos;
+
+  Transport::PropertiesMap ssl_properties;
+
+  auto apply_property = [&transport, &endpoint, &config, &ssl_properties](
+                            const std::string& key, const std::string& value, bool is_node_layer) {
+    if (!Helpers::has_startwith(key, "mqtt.")) {
+      if (value.empty()) {
+        if (is_node_layer) {
+          ssl_properties.erase(key);
+        }
+      } else {
+        ssl_properties[key] = value;
+      }
+
+      return;
+    }
+
+    if (std::none_of(kKnownProperties.begin(), kKnownProperties.end(),
+                     [&key](const char* known) { return key == known; })) {
+      VLOG_W("MqttFactory: Unknown property [", key, "], ignoring.");
+      return;
+    }
+
+    if (value.empty()) {
+      if (!is_node_layer) {
+        return;
+      }
+
+      if (key == "mqtt.broker") {
+        config.broker = "tcp://localhost:1883";
+      } else if (key == "mqtt.client_id") {
+        config.client_id.clear();
+      } else if (key == "mqtt.username") {
+        config.username.clear();
+      } else if (key == "mqtt.password") {
+        config.password.clear();
+      } else if (key == "mqtt.domain") {
+        config.domain = transport.domain;
+      } else if (key == "mqtt.qos") {
+        endpoint.qos = transport.qos;
+      } else if (key == "mqtt.clean_session") {
+        config.clean_session = true;
+      } else if (key == "mqtt.keepalive") {
+        config.keepalive = 60;
+      } else if (key == "mqtt.connect_timeout") {
+        config.connect_timeout = 5;
+      } else if (key == "mqtt.auto_reconnect") {
+        config.reconnect.auto_reconnect = true;
+      } else if (key == "mqtt.reconnect_interval_ms") {
+        config.reconnect.initial_interval_ms = 1000U;
+      } else if (key == "mqtt.reconnect_max_interval_ms") {
+        config.reconnect.max_interval_ms = 30000U;
+      } else if (key == "mqtt.reconnect_max_retries") {
+        config.reconnect.max_retries = 0U;
+      } else if (key == "mqtt.retained") {
+        endpoint.retained = false;
+      } else if (key == "mqtt.will.topic") {
+        config.will_topic.clear();
+      } else if (key == "mqtt.will.payload") {
+        config.will_payload.clear();
+      } else if (key == "mqtt.will.qos") {
+        config.will_qos = 0;
+      } else if (key == "mqtt.will.retained") {
+        config.will_retained = false;
+      }
+
+      return;
+    }
+
+    if (key == "mqtt.broker") {
+      const std::string_view trimmed = Helpers::trim_string_view(value);
+
+      if (!trimmed.empty()) {
+        config.broker.assign(trimmed.data(), trimmed.size());
+      } else if (is_node_layer) {
+        config.broker = "tcp://localhost:1883";
+      }
+    } else if (key == "mqtt.client_id") {
+      config.client_id = value;
+    } else if (key == "mqtt.username") {
+      config.username = value;
+    } else if (key == "mqtt.password") {
+      config.password = value;
+    } else if (key == "mqtt.domain") {
+      if (!is_node_layer) {
+        return;
+      }
+
+      int parsed = 0;
+
+      if (parse_int_value(value, parsed) && parsed >= 0) {
+        config.domain = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.domain='", value, "', keeping domain=", config.domain, ".");
+      }
+    } else if (key == "mqtt.qos") {
+      if (!is_node_layer) {
+        return;
+      }
+
+      int parsed = 1;
+
+      if (parse_int_value(value, parsed) && parsed >= 0 && parsed <= 2) {
+        endpoint.qos = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.qos='", value, "', keeping qos=", endpoint.qos, ".");
+      }
+    } else if (key == "mqtt.clean_session") {
+      bool parsed = true;
+
+      if (parse_bool_value(value, parsed)) {
+        config.clean_session = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.clean_session='", value, "', keeping ",
+               config.clean_session ? "true" : "false", ".");
+      }
+    } else if (key == "mqtt.keepalive") {
+      int parsed = 60;
+
+      if (parse_int_value(value, parsed) && parsed >= 0 && parsed <= 65535) {
+        config.keepalive = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.keepalive='", value, "', keeping ", config.keepalive, ".");
+      }
+    } else if (key == "mqtt.connect_timeout") {
+      int parsed = 5;
+
+      if (parse_int_value(value, parsed) && parsed > 0 && parsed <= std::numeric_limits<int>::max() / 1000) {
+        config.connect_timeout = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.connect_timeout='", value, "', keeping ", config.connect_timeout, ".");
+      }
+    } else if (key == "mqtt.auto_reconnect") {
+      bool parsed = true;
+
+      if (parse_bool_value(value, parsed)) {
+        config.reconnect.auto_reconnect = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.auto_reconnect='", value, "', keeping ",
+               config.reconnect.auto_reconnect ? "true" : "false", ".");
+      }
+    } else if (key == "mqtt.reconnect_interval_ms") {
+      uint32_t parsed = 1000U;
+
+      if (parse_u32_value(value, parsed) && parsed >= 10U) {
+        config.reconnect.initial_interval_ms = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.reconnect_interval_ms='", value, "', keeping ",
+               config.reconnect.initial_interval_ms, ".");
+      }
+    } else if (key == "mqtt.reconnect_max_interval_ms") {
+      uint32_t parsed = 30000U;
+
+      if (parse_u32_value(value, parsed) && parsed >= 10U) {
+        config.reconnect.max_interval_ms = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.reconnect_max_interval_ms='", value, "', keeping ",
+               config.reconnect.max_interval_ms, ".");
+      }
+    } else if (key == "mqtt.reconnect_max_retries") {
+      uint32_t parsed = 0U;
+
+      if (parse_u32_value(value, parsed)) {
+        config.reconnect.max_retries = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.reconnect_max_retries='", value, "', keeping ", config.reconnect.max_retries,
+               ".");
+      }
+    } else if (key == "mqtt.retained") {
+      bool parsed = false;
+
+      if (parse_bool_value(value, parsed)) {
+        endpoint.retained = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.retained='", value, "', keeping ", endpoint.retained ? "true" : "false", ".");
+      }
+    } else if (key == "mqtt.will.topic") {
+      if VUNLIKELY (is_mqtt_wildcard(value)) {
+        VLOG_W("MqttFactory: Invalid mqtt.will.topic='", value, "' (wildcards are not allowed), ignoring.");
+      } else {
+        config.will_topic = value;
+      }
+    } else if (key == "mqtt.will.payload") {
+      if (value.size() <= 65535U) {
+        config.will_payload = value;
+      } else {
+        VLOG_W("MqttFactory: mqtt.will.payload exceeds 65535 bytes, ignoring.");
+      }
+    } else if (key == "mqtt.will.qos") {
+      int parsed = 0;
+
+      if (parse_int_value(value, parsed) && parsed >= 0 && parsed <= 2) {
+        config.will_qos = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.will.qos='", value, "', keeping ", config.will_qos, ".");
+      }
+    } else if (key == "mqtt.will.retained") {
+      bool parsed = false;
+
+      if (parse_bool_value(value, parsed)) {
+        config.will_retained = parsed;
+      } else {
+        VLOG_W("MqttFactory: Invalid mqtt.will.retained='", value, "', keeping ",
+               config.will_retained ? "true" : "false", ".");
+      }
+    }
+  };
+
+  for (const auto& [environment, property] : kEnvironmentProperties) {
+    const std::string value = Utils::get_env(environment);
+
+    if (!value.empty()) {
+      apply_property(property, value, false);
+    }
+  }
+
+  for (const auto& [key, value] : MqttTransport::get_global_all_properties()) {
+    apply_property(key, value, false);
+  }
+
+  if (!transport.fragment.empty()) {
+    size_t pos = 0U;
+
+    while (pos <= transport.fragment.size()) {
+      const size_t hash_pos = transport.fragment.find('#', pos);
+      std::string_view segment = (hash_pos == std::string::npos)
+                                     ? std::string_view(transport.fragment).substr(pos)
+                                     : std::string_view(transport.fragment).substr(pos, hash_pos - pos);
+      segment = Helpers::trim_string_view(segment);
+
+      while (!segment.empty()) {
+        const size_t first_comma = segment.find(',');
+
+        if (first_comma != std::string_view::npos &&
+            equals_raw_token(Helpers::trim_string_view(segment.substr(0, first_comma)))) {
+          endpoint.raw = true;
+          segment = Helpers::trim_string_view(segment.substr(first_comma + 1U));
+          continue;
+        }
+
+        const size_t last_comma = segment.rfind(',');
+
+        if (last_comma != std::string_view::npos &&
+            equals_raw_token(Helpers::trim_string_view(segment.substr(last_comma + 1U)))) {
+          endpoint.raw = true;
+          segment = Helpers::trim_string_view(segment.substr(0, last_comma));
+          continue;
+        }
+
+        break;
+      }
+
+      if (!segment.empty()) {
+        if (equals_raw_token(segment)) {
+          endpoint.raw = true;
+        } else {
+          config.broker.assign(segment.data(), segment.size());
+        }
+      }
+
+      if (hash_pos == std::string::npos) {
+        break;
+      }
+
+      pos = hash_pos + 1U;
+    }
+  }
+
+  for (const auto& [key, value] : node_properties) {
+    apply_property(key, value, true);
+  }
+
+  if (!config.reconnect.auto_reconnect) {
+    config.reconnect.initial_interval_ms = 1000U;
+    config.reconnect.max_interval_ms = 30000U;
+    config.reconnect.max_retries = 0U;
+  } else if (config.reconnect.max_interval_ms < config.reconnect.initial_interval_ms) {
+    config.reconnect.max_interval_ms = config.reconnect.initial_interval_ms;
+  }
+
+  if (config.will_topic.empty()) {
+    config.will_payload.clear();
+    config.will_qos = 0;
+    config.will_retained = false;
+  }
+
+  config.ssl = SslOptions::parse_from(ssl_properties);
+  const bool ssl_cfg_valid = config.ssl.is_valid();
+  config.broker = promote_ssl_uri(std::move(config.broker), ssl_cfg_valid);
+  const bool use_ssl = ssl_cfg_valid || is_ssl_uri(config.broker);
+
+  if (!use_ssl) {
+    config.ssl = SslOptions{};
+  } else if VUNLIKELY (!config.ssl.server_name.empty()) {
+    VLOG_W("MqttFactory: ssl.server_name (SNI) is not supported by Paho MQTT C.");
+  }
+
+  config.ssl.server_name.clear();
+
+  return endpoint;
+}
+
+uint32_t MqttFactory::compute_reconnect_delay_ms(const MqttReconnectConfig& config, uint32_t attempts) {
+  uint64_t delay = config.initial_interval_ms;
+
+  for (uint32_t i = 0U; i < attempts && delay < config.max_interval_ms; ++i) {
+    if (delay > config.max_interval_ms / 2U) {
+      delay = config.max_interval_ms;
+      break;
+    }
+
+    delay *= 2U;
+  }
+
+  return static_cast<uint32_t>(delay);
+}
+
+std::optional<uint64_t> MqttFactory::arm_initial_reconnect_locked(SessionEntry& session, uint64_t now_ms) {
+  const auto& policy = session.config.reconnect;
+
+  if (session.closing || session.ssl_unsupported || !policy.auto_reconnect) {
+    session.reconnect_exhausted = true;
+    session.next_reconnect_ms = 0U;
+    return std::nullopt;
+  }
+
+  if (session.reconnect_exhausted) {
+    return std::nullopt;
+  }
+
+  if (session.next_reconnect_ms != 0U) {
+    return session.next_reconnect_ms;
+  }
+
+  const uint32_t delay_ms = compute_reconnect_delay_ms(policy, session.reconnect_attempts);
+  session.next_reconnect_ms = now_ms + delay_ms;
+  return session.next_reconnect_ms;
+}
+
+std::optional<uint64_t> MqttFactory::advance_reconnect_failure_locked(SessionEntry& session, uint64_t now_ms) {
+  const auto& policy = session.config.reconnect;
+
+  if (session.closing || session.ssl_unsupported || !policy.auto_reconnect) {
+    session.reconnect_exhausted = true;
+    session.next_reconnect_ms = 0U;
+    return std::nullopt;
+  }
+
+  ++session.reconnect_attempts;
+
+  if (policy.max_retries > 0U && session.reconnect_attempts >= policy.max_retries) {
+    if (!session.reconnect_exhausted) {
+      VLOG_W("MqttFactory: Reached mqtt.reconnect_max_retries=", policy.max_retries,
+             ", stopping reconnect for broker=", sanitize_broker_uri(session.config.broker), ".");
+      session.reconnect_exhausted = true;
+    }
+
+    session.next_reconnect_ms = 0U;
+    return std::nullopt;
+  }
+
+  const uint32_t delay_ms = compute_reconnect_delay_ms(policy, session.reconnect_attempts);
+  session.next_reconnect_ms = now_ms + delay_ms;
+  return session.next_reconnect_ms;
+}
+
+MqttFactory::SessionPtr MqttFactory::get_or_create_session(const MqttSessionConfig& config) {
+  SessionPtr session;
+
+  {
+    std::lock_guard lock(client_mtx_);
+    auto [iter, inserted] = client_map_.try_emplace(config);
+
+    if (inserted || !iter->second) {
+      session = std::make_shared<SessionEntry>();
+      session->id = next_session_id_++;
+      session->config = config;
+      session->context = std::make_unique<ClientContext>();
+      session->context->session_id = session->id;
+      session->context->session = session;
+      iter->second = session;
+    } else {
+      session = iter->second;
+    }
+  }
+
+  int rc = MQTTCLIENT_SUCCESS;
+  std::optional<uint64_t> reconnect_deadline;
+
+  {
+    std::lock_guard session_lock(session->mtx);
+
+    if (!session->closing && !session->ssl_unsupported &&
+        (!session->client || !MQTTClient_isConnected(session->client)) && session->next_reconnect_ms == 0U) {
+      session->reconnect_attempts = 0U;
+      session->reconnect_exhausted = false;
+      rc = connect_session_locked(*session);
+
+      if (rc == MQTTCLIENT_SSL_NOT_SUPPORTED) {
+        session->ssl_unsupported = true;
+      } else if (rc != MQTTCLIENT_SUCCESS) {
+        reconnect_deadline = arm_initial_reconnect_locked(*session, monotonic_now_ms());
+      }
+    }
+  }
+
+  if (reconnect_deadline.has_value()) {
+    schedule_reconnect_at(*reconnect_deadline);
+  }
+
+  return session;
+}
+
+bool MqttFactory::is_session_connected(const SessionPtr& session) {
   if (!session) {
     return false;
   }
 
   std::lock_guard session_lock(session->mtx);
 
-  return session->client != nullptr && MQTTClient_isConnected(session->client) != 0;
+  return !session->closing && session->connected && session->client != nullptr &&
+         MQTTClient_isConnected(session->client) != 0;
 }
 
 MessageLoop& MqttFactory::get_message_loop() { return message_loop_; }
 
-void MqttFactory::subscribe_topic(void* owner, int32_t domain, const std::string& fragment,
-                                  const Transport::PropertiesMap& properties, const std::string& topic, int qos,
-                                  Function<void(const std::string&, const uint8_t*, size_t)>&& callback) {
-  MqttSessionID session_id = MqttSessionID{domain, fragment, properties};
-  auto session = get_or_create_session(session_id);
-
-  int connect_rc = MQTTCLIENT_SUCCESS;
-  {
-    std::lock_guard session_lock(session->mtx);
-    connect_rc = connect_session_locked(session_id, *session);
-  }
-
-  if VUNLIKELY (connect_rc == MQTTCLIENT_SSL_NOT_SUPPORTED) {
-    std::lock_guard lock(client_mtx_);
-    auto iter = client_map_.find(session_id);
-
-    if (iter != client_map_.end() && iter->second == session) {
-      client_map_.erase(iter);
-    }
-
+void MqttFactory::subscribe_topic(void* owner, const SessionPtr& session, const std::string& topic, int qos,
+                                  Function<void(MqttReceivedPacket&)>&& callback) {
+  if (!session) {
     return;
   }
 
-  bool need_reconnect = connect_rc != MQTTCLIENT_SUCCESS;
-  MqttSubscriptionID subscription_id = MqttSubscriptionID{std::move(session_id), topic};
+  MqttSubscriptionID subscription_id = MqttSubscriptionID{session->id, topic};
   int target_qos = qos;
   bool should_subscribe = false;
+  std::optional<uint64_t> reconnect_deadline;
 
   {
     std::lock_guard session_lock(session->mtx);
+
+    if (session->closing || session->ssl_unsupported) {
+      return;
+    }
+
+    if ((!session->client || !MQTTClient_isConnected(session->client)) && session->next_reconnect_ms == 0U &&
+        !session->reconnect_exhausted) {
+      const int rc = connect_session_locked(*session);
+
+      if VUNLIKELY (rc == MQTTCLIENT_SSL_NOT_SUPPORTED) {
+        session->ssl_unsupported = true;
+        return;
+      }
+    }
 
     {
       std::lock_guard lock(sub_mtx_);
@@ -406,6 +1101,8 @@ void MqttFactory::subscribe_topic(void* owner, int32_t domain, const std::string
       should_subscribe = !had_subscription || target_qos != old_target_qos;
     }
 
+    session->pending_unsubscribes.erase(topic);
+
     if (should_subscribe) {
       if (session->client && MQTTClient_isConnected(session->client)) {
         int rc = MQTTClient_subscribe(session->client, topic.c_str(), target_qos);
@@ -413,34 +1110,43 @@ void MqttFactory::subscribe_topic(void* owner, int32_t domain, const std::string
         if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
           VLOG_E("MqttFactory: Failed to subscribe to topic '", topic, "', rc=", rc, ".");
           session->dirty_topics.emplace(topic);
-          need_reconnect = true;
         } else {
           session->dirty_topics.erase(topic);
         }
       } else {
         session->dirty_topics.emplace(topic);
-        need_reconnect = true;
       }
+    }
+
+    if (!session->client || !MQTTClient_isConnected(session->client) || !session->dirty_topics.empty() ||
+        !session->pending_unsubscribes.empty()) {
+      reconnect_deadline = arm_initial_reconnect_locked(*session, monotonic_now_ms());
+    } else {
+      session->reconnect_attempts = 0U;
+      session->next_reconnect_ms = 0U;
+      session->reconnect_exhausted = false;
     }
   }
 
-  if (need_reconnect) {
-    schedule_reconnect(1000);
+  if (reconnect_deadline.has_value()) {
+    schedule_reconnect_at(*reconnect_deadline);
   }
 }
 
-void MqttFactory::unsubscribe_topic(void* owner, int32_t domain, const std::string& fragment,
-                                    const Transport::PropertiesMap& properties, const std::string& topic) {
-  MqttSessionID session_id = MqttSessionID{domain, fragment, properties};
-  auto session = find_session(session_id);
-  MqttSubscriptionID subscription_id = MqttSubscriptionID{std::move(session_id), topic};
+void MqttFactory::unsubscribe_topic(void* owner, const SessionPtr& session, const std::string& topic) {
+  if (!session) {
+    return;
+  }
+
+  MqttSubscriptionID subscription_id = MqttSubscriptionID{session->id, topic};
   bool should_unsubscribe = false;
   bool should_resubscribe = false;
   int old_target_qos = 0;
   int target_qos = 0;
-  bool need_reconnect = false;
+  std::optional<uint64_t> reconnect_deadline;
 
-  auto update_subscriptions = [&]() -> bool {
+  auto update_subscriptions = [this, &subscription_id, &old_target_qos, owner, &topic, &should_unsubscribe, &target_qos,
+                               &should_resubscribe]() -> bool {
     std::lock_guard lock(sub_mtx_);
 
     auto iter = subscription_callbacks_.find(subscription_id);
@@ -453,12 +1159,12 @@ void MqttFactory::unsubscribe_topic(void* owner, int32_t domain, const std::stri
       old_target_qos = std::max(old_target_qos, owner_entry.second.qos);
     }
 
-    if (iter->second.erase(owner) == 0) {
+    if (iter->second.erase(owner) == 0U) {
       return false;
     }
 
     if (iter->second.empty()) {
-      if (is_mqtt_wildcard(topic) && wildcard_sub_count_ > 0) {
+      if (is_mqtt_wildcard(topic) && wildcard_sub_count_ > 0U) {
         --wildcard_sub_count_;
       }
 
@@ -475,11 +1181,6 @@ void MqttFactory::unsubscribe_topic(void* owner, int32_t domain, const std::stri
     return true;
   };
 
-  if (!session) {
-    update_subscriptions();
-    return;
-  }
-
   {
     std::lock_guard session_lock(session->mtx);
 
@@ -491,60 +1192,86 @@ void MqttFactory::unsubscribe_topic(void* owner, int32_t domain, const std::stri
       session->dirty_topics.erase(topic);
     }
 
+    if (session->closing) {
+      return;
+    }
+
     if (!session->client || MQTTClient_isConnected(session->client) == 0) {
+      if (should_unsubscribe && !session->config.clean_session) {
+        session->pending_unsubscribes.emplace(topic);
+      }
+
       return;
     }
 
     if (should_unsubscribe) {
-      MQTTClient_unsubscribe(session->client, topic.c_str());
+      const int rc = MQTTClient_unsubscribe(session->client, topic.c_str());
+
+      if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
+        VLOG_E("MqttFactory: Failed to unsubscribe from topic '", topic, "', rc=", rc, ".");
+
+        if (!session->config.clean_session) {
+          session->pending_unsubscribes.emplace(topic);
+          reconnect_deadline = arm_initial_reconnect_locked(*session, monotonic_now_ms());
+        }
+      } else {
+        session->pending_unsubscribes.erase(topic);
+      }
     } else if (should_resubscribe) {
-      int rc = MQTTClient_subscribe(session->client, topic.c_str(), target_qos);
+      const int rc = MQTTClient_subscribe(session->client, topic.c_str(), target_qos);
 
       if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
         VLOG_E("MqttFactory: Failed to resubscribe to topic '", topic, "', rc=", rc, ".");
         session->dirty_topics.emplace(topic);
-        need_reconnect = true;
+        reconnect_deadline = arm_initial_reconnect_locked(*session, monotonic_now_ms());
       } else {
         session->dirty_topics.erase(topic);
       }
     }
+
+    if (session->dirty_topics.empty() && session->pending_unsubscribes.empty()) {
+      session->reconnect_attempts = 0U;
+      session->next_reconnect_ms = 0U;
+      session->reconnect_exhausted = false;
+    }
   }
 
-  if (need_reconnect) {
-    schedule_reconnect(1000);
+  if (reconnect_deadline.has_value()) {
+    schedule_reconnect_at(*reconnect_deadline);
   }
 }
 
-bool MqttFactory::publish_topic(int32_t domain, const std::string& fragment, const Transport::PropertiesMap& properties,
-                                const std::string& topic, const uint8_t* payload, size_t payload_size, int qos) {
+bool MqttFactory::publish_topic(const SessionPtr& session, const std::string& topic, const uint8_t* payload,
+                                size_t payload_size, int qos, bool retained) {
+  if VUNLIKELY (!session) {
+    return false;
+  }
+
   if VUNLIKELY (payload_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
     VLOG_E("MqttFactory: Payload is too large for MQTTClient_publish, size=", payload_size, ".");
     return false;
   }
 
-  auto session = find_session(MqttSessionID{domain, fragment, properties});
-
-  if VUNLIKELY (!session) {
-    return false;
-  }
-
   std::lock_guard session_lock(session->mtx);
 
-  if VUNLIKELY (!session->client || !MQTTClient_isConnected(session->client)) {
+  if VUNLIKELY (session->closing || !session->client || !MQTTClient_isConnected(session->client)) {
     return false;
   }
 
   int rc = MQTTClient_publish(session->client, topic.c_str(), static_cast<int>(payload_size),
-                              const_cast<uint8_t*>(payload), qos, 0, nullptr);
+                              const_cast<uint8_t*>(payload), qos, retained ? 1 : 0, nullptr);
 
   return rc == MQTTCLIENT_SUCCESS;
 }
 
-void MqttFactory::register_connection_callback(void* owner, int32_t domain, const std::string& fragment,
-                                               const Transport::PropertiesMap& properties,
+void MqttFactory::register_connection_callback(void* owner, const SessionPtr& session,
                                                Function<void(bool)>&& callback) {
+  if (!session) {
+    return;
+  }
+
   std::lock_guard lock(connection_mtx_);
-  connection_callbacks_[owner] = {MqttSessionID{domain, fragment, properties}, std::move(callback)};
+  connection_callbacks_[owner] = {session->id, std::move(callback)};
 }
 
 void MqttFactory::unregister_connection_callback(void* owner) {
@@ -552,48 +1279,32 @@ void MqttFactory::unregister_connection_callback(void* owner) {
   connection_callbacks_.erase(owner);
 }
 
-int MqttFactory::connect_session_locked(const MqttSessionID& session_id, SessionEntry& session, bool retry_dirty) {
-  const auto& [domain, fragment, properties] = session_id;
+int MqttFactory::connect_session_locked(SessionEntry& session, bool retry_dirty) {
+  if (session.closing) {
+    return MQTTCLIENT_FAILURE;
+  }
+
+  const auto& config = session.config;
 
   if (session.client && MQTTClient_isConnected(session.client)) {
-    if (!retry_dirty || session.dirty_topics.empty()) {
+    if (!retry_dirty || (session.dirty_topics.empty() && session.pending_unsubscribes.empty())) {
       return MQTTCLIENT_SUCCESS;
     }
 
-    return restore_subscriptions_locked(session_id, session, true) ? MQTTCLIENT_SUCCESS : MQTTCLIENT_FAILURE;
-  }
-
-  static std::string env_broker = Utils::get_env("VLINK_MQTT_BROKER", "tcp://localhost:1883");
-  static std::string env_client_prefix = Utils::get_env("VLINK_MQTT_CLIENT_ID", "vlink_mqtt");
-  static int env_keepalive = Helpers::to_int(Utils::get_env("VLINK_MQTT_KEEPALIVE", "60"), 60);
-
-  std::string broker = env_broker;
-
-  if (!fragment.empty()) {
-    broker = fragment;
-  }
-
-  for (const auto& [prop, value] : properties) {
-    if (prop == "mqtt.broker") {
-      broker = value;
+    if (restore_subscriptions_locked(session, true)) {
+      session.reconnect_attempts = 0U;
+      session.next_reconnect_ms = 0U;
+      session.reconnect_exhausted = false;
+      return MQTTCLIENT_SUCCESS;
     }
+
+    return MQTTCLIENT_FAILURE;
   }
 
-  auto ssl_cfg = SslOptions::parse_from(properties);
-
+  const auto& ssl_cfg = config.ssl;
   const bool ssl_cfg_valid = ssl_cfg.is_valid();
-
-  if (ssl_cfg_valid) {
-    if (Helpers::has_startwith(broker, "tcp://")) {
-      broker = "ssl://" + broker.substr(6);
-    } else if (Helpers::has_startwith(broker, "ws://")) {
-      broker = "wss://" + broker.substr(5);
-    }
-  }
-
-  const bool use_ssl = ssl_cfg_valid || Helpers::has_startwith(broker, "ssl://") ||
-                       Helpers::has_startwith(broker, "tls://") || Helpers::has_startwith(broker, "mqtts://") ||
-                       Helpers::has_startwith(broker, "wss://");
+  const std::string& broker = config.broker;
+  const bool use_ssl = ssl_cfg_valid || is_ssl_uri(broker);
 
 #ifndef VLINK_MQTT_HAS_SSL
   if VUNLIKELY (use_ssl) {
@@ -602,16 +1313,32 @@ int MqttFactory::connect_session_locked(const MqttSessionID& session_id, Session
   }
 #endif
 
-  set_connection_state_locked(session_id, session, false);
-
-  if VUNLIKELY (use_ssl && !ssl_cfg.server_name.empty()) {
-    VLOG_W("MqttFactory: ssl.server_name (SNI) is not supported by Paho MQTT C.");
-  }
+  set_connection_state_locked(session, false);
 
   MQTTClient_connectOptions conn_opts = MQTTClient_connectOptions_initializer;
-  conn_opts.keepAliveInterval = env_keepalive >= 0 ? env_keepalive : 60;
-  conn_opts.connectTimeout = 5;
-  conn_opts.cleansession = 1;
+  conn_opts.keepAliveInterval = config.keepalive;
+  conn_opts.connectTimeout = config.connect_timeout;
+  conn_opts.cleansession = config.clean_session ? 1 : 0;
+
+  if (!config.username.empty()) {
+    conn_opts.username = config.username.c_str();
+  }
+
+  if (!config.password.empty()) {
+    conn_opts.password = config.password.c_str();
+  }
+
+  MQTTClient_willOptions will_opts = MQTTClient_willOptions_initializer;
+
+  if (!config.will_topic.empty()) {
+    will_opts.topicName = config.will_topic.c_str();
+    will_opts.message = nullptr;
+    will_opts.payload.len = static_cast<int>(config.will_payload.size());
+    will_opts.payload.data = config.will_payload.empty() ? nullptr : config.will_payload.data();
+    will_opts.qos = config.will_qos;
+    will_opts.retained = config.will_retained ? 1 : 0;
+    conn_opts.will = &will_opts;
+  }
 
   MQTTClient_SSLOptions ssl_opts = MQTTClient_SSLOptions_initializer;
 
@@ -637,73 +1364,89 @@ int MqttFactory::connect_session_locked(const MqttSessionID& session_id, Session
     }
 
     ssl_opts.enableServerCertAuth = ssl_cfg.verify_peer ? 1 : 0;
+    apply_mqtt_ssl_verify(ssl_opts, ssl_cfg.verify_peer);
 
     conn_opts.ssl = &ssl_opts;
   }
 
   if (!session.client) {
-    if (!session.context) {
-      session.context = std::make_unique<ClientContext>();
-    }
-
     session.context->factory.store(this, std::memory_order_release);
-    session.context->session_id = session_id;
+    session.context->session_id = session.id;
 
-    std::string client_id = env_client_prefix + "_" + std::to_string(domain) + "_" +
-                            Uuid::generate_random().to_compact_string().substr(0, 12);
+    std::string client_id = !config.client_id.empty() ? config.client_id
+                                                      : ("vlink_mqtt_" + std::to_string(config.domain) + "_" +
+                                                         Uuid::generate_random().to_compact_string().substr(0, 12));
 
-    int rc =
-        MQTTClient_create(&session.client, broker.c_str(), client_id.c_str(), MQTTCLIENT_PERSISTENCE_NONE, nullptr);
+    MQTTClient raw_client = nullptr;
+    int rc = MQTTClient_create(&raw_client, broker.c_str(), client_id.c_str(), MQTTCLIENT_PERSISTENCE_NONE, nullptr);
 
     if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
       VLOG_E("MqttFactory: Failed to invoke [MQTTClient_create], rc=", rc, ".");
       return MQTTCLIENT_FAILURE;
     }
 
-    rc = MQTTClient_setCallbacks(session.client, session.context.get(), on_connection_lost, on_message_arrived,
+    rc = MQTTClient_setCallbacks(raw_client, session.context.get(), on_connection_lost, on_message_arrived,
                                  on_delivered);
 
     if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
       VLOG_E("MqttFactory: Failed to invoke [MQTTClient_setCallbacks], rc=", rc, ".");
-      MQTTClient_destroy(&session.client);
+      MQTTClient_destroy(&raw_client);
       return MQTTCLIENT_FAILURE;
     }
+
+    session.client = raw_client;
   }
 
   ClientContext* ctx = session.context.get();
-
   int rc = MQTTClient_connect(session.client, &conn_opts);
 
   if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
-    if (!ctx || ctx->last_failed_rc != rc) {
-      VLOG_E("MqttFactory: Failed to invoke [MQTTClient_connect], broker=", broker, " rc=", rc, ".");
-
-      if (ctx) {
-        ctx->last_failed_rc = rc;
-      }
+    if (ctx->last_failed_rc != rc) {
+      VLOG_E("MqttFactory: Failed to invoke [MQTTClient_connect], broker=", sanitize_broker_uri(broker), " rc=", rc,
+             ".");
+      ctx->last_failed_rc = rc;
     }
 
     return MQTTCLIENT_FAILURE;
   }
 
-  if (ctx) {
-    ctx->last_failed_rc = 0;
+  ctx->last_failed_rc = 0;
+
+  set_connection_state_locked(session, true);
+
+  if (!restore_subscriptions_locked(session, false)) {
+    return MQTTCLIENT_FAILURE;
   }
 
-  set_connection_state_locked(session_id, session, true);
-
-  return restore_subscriptions_locked(session_id, session, false) ? MQTTCLIENT_SUCCESS : MQTTCLIENT_FAILURE;
+  session.reconnect_attempts = 0U;
+  session.next_reconnect_ms = 0U;
+  session.reconnect_exhausted = false;
+  return MQTTCLIENT_SUCCESS;
 }
 
-bool MqttFactory::restore_subscriptions_locked(const MqttSessionID& session_id, SessionEntry& session,
-                                               bool only_dirty) {
+bool MqttFactory::restore_subscriptions_locked(SessionEntry& session, bool only_dirty) {
+  if (!session.pending_unsubscribes.empty()) {
+    std::unordered_set<std::string> failed_unsubscribes;
+
+    for (const auto& topic : session.pending_unsubscribes) {
+      const int rc = MQTTClient_unsubscribe(session.client, topic.c_str());
+
+      if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
+        VLOG_E("MqttFactory: Failed to flush pending unsubscribe for topic '", topic, "', rc=", rc, ".");
+        failed_unsubscribes.emplace(topic);
+      }
+    }
+
+    session.pending_unsubscribes = std::move(failed_unsubscribes);
+  }
+
   std::vector<std::pair<std::string, int>> subscriptions;
 
   {
     std::lock_guard lock(sub_mtx_);
-    auto iter = subscription_callbacks_.lower_bound({session_id, {}});
+    auto iter = subscription_callbacks_.lower_bound({session.id, {}});
 
-    for (; iter != subscription_callbacks_.end() && std::get<0>(iter->first) == session_id; ++iter) {
+    for (; iter != subscription_callbacks_.end() && std::get<0>(iter->first) == session.id; ++iter) {
       if (iter->second.empty()) {
         continue;
       }
@@ -727,7 +1470,7 @@ bool MqttFactory::restore_subscriptions_locked(const MqttSessionID& session_id, 
   std::unordered_set<std::string> failed_topics;
 
   for (const auto& [topic, qos] : subscriptions) {
-    int rc = MQTTClient_subscribe(session.client, topic.c_str(), qos);
+    const int rc = MQTTClient_subscribe(session.client, topic.c_str(), qos);
 
     if VUNLIKELY (rc != MQTTCLIENT_SUCCESS) {
       VLOG_E("MqttFactory: Failed to subscribe to topic '", topic, "', rc=", rc, ".");
@@ -736,20 +1479,21 @@ bool MqttFactory::restore_subscriptions_locked(const MqttSessionID& session_id, 
   }
 
   session.dirty_topics = std::move(failed_topics);
-  return session.dirty_topics.empty();
+  return session.dirty_topics.empty() && session.pending_unsubscribes.empty();
 }
 
-void MqttFactory::set_connection_state_locked(const MqttSessionID& session_id, SessionEntry& session, bool connected) {
+void MqttFactory::set_connection_state_locked(SessionEntry& session, bool connected) {
   if (session.connected == connected) {
     return;
   }
 
   session.connected = connected;
+  const uint64_t session_id = session.id;
   post_connection_task(message_loop_,
                        [this, session_id, connected]() { notify_connection_change(session_id, connected); });
 }
 
-void MqttFactory::notify_connection_change(const MqttSessionID& session_id, bool connected) {
+void MqttFactory::notify_connection_change(uint64_t session_id, bool connected) {
   std::vector<Function<void(bool)>> callbacks;
 
   {
@@ -767,36 +1511,117 @@ void MqttFactory::notify_connection_change(const MqttSessionID& session_id, bool
   }
 }
 
-void MqttFactory::schedule_reconnect(uint32_t delay_ms) {
+void MqttFactory::schedule_reconnect_at(uint64_t deadline_ms) {
   if (!has_inited_.load(std::memory_order_acquire)) {
     return;
   }
 
-  bool expected = false;
+  {
+    std::lock_guard lock(reconnect_mtx_);
 
-  if (!reconnect_scheduled_.compare_exchange_strong(expected, true, std::memory_order_acquire,
-                                                    std::memory_order_relaxed)) {
+    if (scheduled_reconnect_deadline_ms_.has_value() && deadline_ms >= *scheduled_reconnect_deadline_ms_) {
+      return;
+    }
+
+    scheduled_reconnect_deadline_ms_ = deadline_ms;
+  }
+
+  if VUNLIKELY (!post_connection_task(reconnect_loop_, [this]() { arm_reconnect_timer_on_loop(); })) {
+    std::lock_guard lock(reconnect_mtx_);
+
+    if (scheduled_reconnect_deadline_ms_.has_value() && *scheduled_reconnect_deadline_ms_ == deadline_ms) {
+      scheduled_reconnect_deadline_ms_.reset();
+    }
+  }
+}
+
+void MqttFactory::arm_reconnect_timer_on_loop() {
+  if (!has_inited_.load(std::memory_order_acquire)) {
+    reconnect_timer_.stop();
     return;
   }
 
-  auto reconnect_task = [this]() {
-    reconnect_scheduled_.store(false, std::memory_order_release);
+  std::optional<uint64_t> target_ms;
 
-    if (has_inited_.load(std::memory_order_acquire) && reconnect_all()) {
-      schedule_reconnect(1000);
-    }
-  };
-
-  bool posted = false;
-
-  if (delay_ms == 0) {
-    posted = post_connection_task(reconnect_loop_, std::move(reconnect_task));
-  } else {
-    posted = Timer::call_once(&reconnect_loop_, delay_ms, std::move(reconnect_task));
+  {
+    std::lock_guard lock(reconnect_mtx_);
+    target_ms = scheduled_reconnect_deadline_ms_;
   }
 
-  if VUNLIKELY (!posted) {
-    reconnect_scheduled_.store(false, std::memory_order_release);
+  if (!target_ms.has_value()) {
+    reconnect_timer_.stop();
+    return;
+  }
+
+  const uint64_t now_ms = monotonic_now_ms();
+
+  if (*target_ms > now_ms) {
+    const uint64_t remaining = *target_ms - now_ms;
+    const uint32_t delay_ms =
+        static_cast<uint32_t>(std::min<uint64_t>(remaining, std::numeric_limits<uint32_t>::max()));
+    reconnect_timer_.stop();
+    reconnect_timer_.set_interval(delay_ms);
+    reconnect_timer_.restart();
+    return;
+  }
+
+  {
+    std::lock_guard lock(reconnect_mtx_);
+
+    if (!scheduled_reconnect_deadline_ms_.has_value() || *scheduled_reconnect_deadline_ms_ > now_ms) {
+      return;
+    }
+
+    scheduled_reconnect_deadline_ms_.reset();
+  }
+
+  reconnect_timer_.stop();
+
+  const auto next_deadline = reconnect_all();
+
+  if (next_deadline.has_value()) {
+    schedule_reconnect_at(*next_deadline);
+  }
+}
+
+void MqttFactory::handle_disconnect_event(const SessionPtr& session, const std::string& reason) {
+  if (!session) {
+    return;
+  }
+
+  VLOG_W("MqttFactory: Connection lost, cause: ", reason, ".");
+
+  std::optional<uint64_t> reconnect_deadline;
+
+  {
+    std::lock_guard session_lock(session->mtx);
+
+    if (session->closing) {
+      return;
+    }
+
+    if (session->client && MQTTClient_isConnected(session->client)) {
+      return;
+    }
+
+    const bool was_healthy =
+        session->connected && session->dirty_topics.empty() && session->pending_unsubscribes.empty();
+    set_connection_state_locked(*session, false);
+
+    if (session->config.reconnect.auto_reconnect && !session->ssl_unsupported) {
+      if (was_healthy) {
+        session->reconnect_attempts = 0U;
+        session->reconnect_exhausted = false;
+        session->next_reconnect_ms = monotonic_now_ms() + session->config.reconnect.initial_interval_ms;
+        reconnect_deadline = session->next_reconnect_ms;
+      } else {
+        reconnect_deadline = arm_initial_reconnect_locked(*session, monotonic_now_ms());
+      }
+    }
+  }
+
+  if (reconnect_deadline.has_value()) {
+    schedule_reconnect_at(*reconnect_deadline);
   }
 }
 
@@ -806,9 +1631,12 @@ int MqttFactory::on_message_arrived(void* context, char* topic_name, int topic_l
   auto* factory = client_context ? client_context->factory.load(std::memory_order_acquire) : nullptr;
 
   if VUNLIKELY (!factory) {
-    MQTTClient_freeMessage(&message);
-    MQTTClient_free(topic_name);
-    return 1;
+    return 0;
+  }
+
+  if VUNLIKELY (!message || message->payloadlen < 0) {
+    VLOG_E("MqttFactory: Received invalid MQTT message payload.");
+    return 0;
   }
 
   MqttSubscriptionID subscription_id = MqttSubscriptionID{
@@ -816,16 +1644,24 @@ int MqttFactory::on_message_arrived(void* context, char* topic_name, int topic_l
       (topic_len > 0) ? std::string(topic_name, static_cast<size_t>(topic_len)) : std::string(topic_name)};
 
   const auto* payload = static_cast<const uint8_t*>(message->payload);
-  auto payload_len = static_cast<size_t>(message->payloadlen);
+  const auto payload_len = static_cast<size_t>(message->payloadlen);
+  const int32_t qos = message->qos;
+  const bool retained = message->retained != 0;
+  const bool dup = message->dup != 0;
 
   Bytes data_copy = Bytes::deep_copy(payload, payload_len);
+
+  if VUNLIKELY (payload_len > 0U && data_copy.size() != payload_len) {
+    VLOG_E("MqttFactory: Failed to allocate receive buffer, size=", payload_len, ".");
+    return 0;
+  }
 
   MQTTClient_freeMessage(&message);
   MQTTClient_free(topic_name);
 
-  factory->message_loop_.post_task([factory, subscription_id = std::move(subscription_id),
-                                    data = std::move(data_copy)]() {
-    std::vector<Function<void(const std::string&, const uint8_t*, size_t)>> callbacks;
+  factory->message_loop_.post_task([factory, subscription_id = std::move(subscription_id), data = std::move(data_copy),
+                                    qos, retained, dup]() mutable {
+    std::vector<Function<void(MqttReceivedPacket&)>> callbacks;
 
     {
       std::lock_guard lock(factory->sub_mtx_);
@@ -865,8 +1701,11 @@ int MqttFactory::on_message_arrived(void* context, char* topic_name, int topic_l
       }
     }
 
+    auto& target_topic = std::get<1>(subscription_id);
+    MqttReceivedPacket packet{data, target_topic, target_topic, qos, retained, dup, {}};
+
     for (const auto& callback : callbacks) {
-      callback(std::get<1>(subscription_id), data.data(), data.size());
+      callback(packet);
     }
   });
 
@@ -883,28 +1722,16 @@ void MqttFactory::on_connection_lost(void* context, char* cause) {
     return;
   }
 
-  post_connection_task(factory->message_loop_, [factory, session_id = client_context->session_id,
-                                                reason = std::string(cause ? cause : "unknown")]() {
-    VLOG_W("MqttFactory: Connection lost, cause: ", reason, ".");
+  auto session = client_context->session.lock();
 
-    auto session = factory->find_session(session_id);
+  if VUNLIKELY (!session) {
+    return;
+  }
 
-    if (!session) {
-      return;
-    }
-
-    {
-      std::lock_guard session_lock(session->mtx);
-
-      if (session->client && MQTTClient_isConnected(session->client)) {
-        return;
-      }
-
-      factory->set_connection_state_locked(session_id, *session, false);
-    }
-
-    factory->schedule_reconnect();
-  });
+  post_connection_task(factory->message_loop_,
+                       [factory, session = std::move(session), reason = std::string(cause ? cause : "unknown")]() {
+                         factory->handle_disconnect_event(session, reason);
+                       });
 }
 
 void MqttFactory::on_delivered(void* context, MQTTClient_deliveryToken dt) {
@@ -912,79 +1739,116 @@ void MqttFactory::on_delivered(void* context, MQTTClient_deliveryToken dt) {
   (void)dt;
 }
 
-bool MqttFactory::reconnect_all() {
-  bool has_disconnected = false;
-  std::vector<std::pair<MqttSessionID, SessionPtr>> sessions;
+std::optional<uint64_t> MqttFactory::reconnect_all() {
+  std::optional<uint64_t> earliest_deadline;
+  std::vector<SessionPtr> sessions;
 
   {
     std::lock_guard client_lock(client_mtx_);
     sessions.reserve(client_map_.size());
 
-    for (const auto& [session_id, session] : client_map_) {
+    for (const auto& [config, session] : client_map_) {
+      (void)config;
+
       if (session) {
-        sessions.emplace_back(session_id, session);
+        sessions.emplace_back(session);
       }
     }
   }
 
-  for (auto& [session_id, session] : sessions) {
+  auto track_deadline = [&earliest_deadline](uint64_t deadline_ms) {
+    if (!earliest_deadline.has_value() || deadline_ms < *earliest_deadline) {
+      earliest_deadline = deadline_ms;
+    }
+  };
+
+  for (auto& session : sessions) {
     if (!has_inited_.load(std::memory_order_acquire)) {
       break;
     }
 
     std::lock_guard session_lock(session->mtx);
 
-    if (connect_session_locked(session_id, *session, true) != MQTTCLIENT_SUCCESS) {
-      has_disconnected = true;
+    if (session->closing || session->ssl_unsupported) {
+      continue;
+    }
+
+    if (session->client && MQTTClient_isConnected(session->client) && session->dirty_topics.empty() &&
+        session->pending_unsubscribes.empty()) {
+      continue;
+    }
+
+    if (!session->config.reconnect.auto_reconnect || session->reconnect_exhausted) {
+      continue;
+    }
+
+    if (session->next_reconnect_ms == 0U) {
+      continue;
+    }
+
+    const uint64_t now_ms = monotonic_now_ms();
+
+    if (session->next_reconnect_ms > now_ms) {
+      track_deadline(session->next_reconnect_ms);
+      continue;
+    }
+
+    const int rc = connect_session_locked(*session, true);
+
+    if (rc == MQTTCLIENT_SSL_NOT_SUPPORTED) {
+      session->ssl_unsupported = true;
+    } else if (rc != MQTTCLIENT_SUCCESS) {
+      const auto next_deadline = advance_reconnect_failure_locked(*session, monotonic_now_ms());
+
+      if (next_deadline.has_value()) {
+        track_deadline(*next_deadline);
+      }
     }
   }
 
-  return has_disconnected;
+  return earliest_deadline;
 }
 
 // MqttPublisher
 MqttPublisher::MqttPublisher(const MqttID& id) {
-  const auto& [impl_type, address, domain, qos, fragment, properties] = id;
+  const auto& [impl_type, address, qos, session_config, retained, raw] = id;
 
   topic_ = address;
 
-  if (domain != 0) {
-    topic_ += ("_" + std::to_string(domain));
+  if (!raw && session_config.domain != 0) {
+    topic_ += ("_" + std::to_string(session_config.domain));
   }
 
   guid_ = decode_u64be(Uuid::generate_random().bytes().data() + sizeof(guid_));
 
-  domain_ = domain;
   qos_ = qos;
-  fragment_ = fragment;
-  properties_ = properties;
-
-  MqttFactory::get().get_client(domain_, fragment_, properties_);
+  retained_ = retained;
+  raw_ = raw;
+  session_ = MqttFactory::get().get_or_create_session(session_config);
 }
 
 MqttPublisher::~MqttPublisher() { MqttFactory::get().unregister_connection_callback(this); }
 
 std::any MqttPublisher::get_native_handle() const { return this; }
 
-bool MqttPublisher::has_subscribers() const {
-  return MqttFactory::get().is_client_connected(domain_, fragment_, properties_);
-}
+bool MqttPublisher::has_subscribers() const { return MqttFactory::is_session_connected(session_); }
 
 void MqttPublisher::enable_connection_notifications() {
-  MqttFactory::get().register_connection_callback(
-      this, domain_, fragment_, properties_, [weak_self = weak_from_this()](bool connected) {
-        auto self = weak_self.lock();
+  MqttFactory::get().register_connection_callback(this, session_, [weak_self = weak_from_this()](bool connected) {
+    auto self = weak_self.lock();
 
-        if VUNLIKELY (!self) {
-          return;
-        }
+    if VUNLIKELY (!self) {
+      return;
+    }
 
-        self->traverse_sub_connect_callback([connected](NodeImpl*, const auto& callback) { callback(connected); });
-      });
+    self->traverse_sub_connect_callback([connected](NodeImpl*, const auto& callback) { callback(connected); });
+  });
 }
 
 bool MqttPublisher::publish(uint64_t channel, const Bytes& bytes) {
-  auto& factory = MqttFactory::get();
+  if (raw_) {
+    return MqttFactory::publish_topic(session_, topic_, bytes.data(), bytes.size(), qos_, retained_);
+  }
 
   if VUNLIKELY (bytes.size() > static_cast<size_t>(std::numeric_limits<int>::max()) - kMqttHeaderSize) {
     VLOG_E("MqttFactory: Publisher payload is too large, size=", bytes.size(), ".");
@@ -994,27 +1858,30 @@ bool MqttPublisher::publish(uint64_t channel, const Bytes& bytes) {
   MqttHeader header{guid_, ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano, false), channel,
                     seq_.fetch_add(1, std::memory_order_relaxed) + 1};
 
-  return publish_mqtt_payload(factory, domain_, fragment_, properties_, topic_, qos_, header, bytes);
+  return publish_mqtt_payload(session_, topic_, qos_, header, bytes, retained_);
 }
 
 // MqttSubscriber
 MqttSubscriber::MqttSubscriber(const MqttID& id) {
-  const auto& [impl_type, address, domain, qos, fragment, properties] = id;
+  const auto& [impl_type, address, qos, session_config, retained, raw] = id;
+  (void)retained;
 
   topic_ = address;
 
-  if (domain != 0) {
-    topic_ += ("_" + std::to_string(domain));
+  if (!raw && session_config.domain != 0) {
+    if VUNLIKELY (ends_with_mqtt_wildcard_level(topic_)) {
+      VLOG_F("MqttFactory: Non-zero domain ", session_config.domain,
+             " cannot be combined with trailing wildcard filter '", topic_, "' without #raw.");
+    }
+
+    topic_ += ("_" + std::to_string(session_config.domain));
   }
 
   guid_ = std::hash<std::string>{}(topic_) ^ (reinterpret_cast<uint64_t>(this) << 32);
 
-  domain_ = domain;
   qos_ = qos;
-  fragment_ = fragment;
-  properties_ = properties;
-
-  MqttFactory::get().get_client(domain_, fragment_, properties_);
+  raw_ = raw;
+  session_ = MqttFactory::get().get_or_create_session(session_config);
 }
 
 MqttSubscriber::~MqttSubscriber() { unsubscribe(); }
@@ -1022,47 +1889,47 @@ MqttSubscriber::~MqttSubscriber() { unsubscribe(); }
 std::any MqttSubscriber::get_native_handle() const { return this; }
 
 void MqttSubscriber::subscribe() {
-  bool expected = false;
+  std::lock_guard lock(subscribe_mtx_);
 
-  if VUNLIKELY (!has_subscribe_.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                                        std::memory_order_relaxed)) {
+  if VUNLIKELY (has_subscribe_) {
     return;
   }
 
-  MqttFactory::get().subscribe_topic(
-      this, domain_, fragment_, properties_, topic_, qos_,
-      [weak_self = weak_from_this()](const std::string& topic, const uint8_t* data, size_t size) {
-        (void)topic;
+  has_subscribe_ = true;
 
+  MqttFactory::get().subscribe_topic(
+      this, session_, topic_, qos_, [weak_self = weak_from_this()](MqttReceivedPacket& packet) {
         auto self = weak_self.lock();
 
         if VUNLIKELY (!self) {
           return;
         }
 
+        if (self->raw_) {
+          self->process_message(0U, 0U, 0U, 0U, packet);
+          return;
+        }
+
         MqttHeader header;
 
-        if VUNLIKELY (!MqttFactory::decode_header(header, data, size)) {
+        if VUNLIKELY (!MqttFactory::decode_header(header, packet.bytes.data(), packet.bytes.size())) {
           VLOG_E("MqttFactory: Failed to decode subscriber header.");
           return;
         }
 
-        Bytes msg_bytes =
-            (size > kMqttHeaderSize) ? Bytes::shallow_copy(data + kMqttHeaderSize, size - kMqttHeaderSize) : Bytes();
-
-        self->process_message(header.channel, header.seq, header.guid, header.timestamp, msg_bytes);
+        self->process_message(header.channel, header.seq, header.guid, header.timestamp, packet);
       });
 }
 
 void MqttSubscriber::unsubscribe() {
-  bool expected = true;
+  std::lock_guard lock(subscribe_mtx_);
 
-  if VUNLIKELY (!has_subscribe_.compare_exchange_strong(expected, false, std::memory_order_acq_rel,
-                                                        std::memory_order_relaxed)) {
+  if VUNLIKELY (!has_subscribe_ || has_impl()) {
     return;
   }
 
-  MqttFactory::get().unsubscribe_topic(this, domain_, fragment_, properties_, topic_);
+  has_subscribe_ = false;
+  MqttFactory::get().unsubscribe_topic(this, session_, topic_);
 }
 
 void MqttSubscriber::set_latency_and_lost_enabled(bool enable) {
@@ -1084,8 +1951,8 @@ int64_t MqttSubscriber::get_latency() const {
 const CalculateSample& MqttSubscriber::get_calculate_sample() const { return calc_sample_; }
 
 void MqttSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t guid, uint64_t timestamp,
-                                     const Bytes& bytes) {
-  if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+                                     MqttReceivedPacket& packet) {
+  if VUNLIKELY (!raw_ && is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
     calc_sample_.update(seq, guid);
     last_latency_.store(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano, false) - timestamp,
                         std::memory_order_relaxed);
@@ -1094,17 +1961,24 @@ void MqttSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t gu
   LoopRoute first_route;
   std::vector<LoopRoute> other_routes;
 
-  traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
+  traverse_msg_callback([this, channel, &packet, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
     const auto* transport = impl->get_target_transport<MqttTransport>();
 
-    if VUNLIKELY (static_cast<uint64_t>(transport->hash_code) != channel || impl->has_suspend) {
+    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire) ||
+                  (!raw_ && static_cast<uint64_t>(transport->hash_code) != channel)) {
       return;
     }
 
     auto* loop = impl->get_message_loop();
 
     if (!loop) {
-      callback(bytes);
+      ScopedMqttMessageInfo info_guard({packet.topic, packet.qos, packet.retained, packet.dup});
+
+      if (raw_) {
+        callback(packet.bytes);
+      } else {
+        callback(mqtt_payload(packet.bytes));
+      }
     } else if (!first_route.loop) {
       first_route = {loop, impl->get_loop_gate()};
     } else if (loop != first_route.loop &&
@@ -1117,23 +1991,9 @@ void MqttSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t gu
     return;
   }
 
-  if (other_routes.empty()) {
-    post_to_subscriber_loop(first_route, [weak = weak_from_this(), loop = first_route.loop, channel, bytes = bytes]() {
-      auto self = weak.lock();
+  const auto& data = packet.retain();
 
-      if VUNLIKELY (!self) {
-        return;
-      }
-
-      self->deliver_message(loop, channel, bytes);
-    });
-
-    return;
-  }
-
-  auto data = std::make_shared<Bytes>(bytes);
-
-  auto post = [&](const LoopRoute& route) {
+  auto post = [this, channel, &data](const LoopRoute& route) {
     post_to_subscriber_loop(route, [weak = weak_from_this(), loop = route.loop, channel, data]() {
       auto self = weak.lock();
 
@@ -1141,7 +2001,13 @@ void MqttSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t gu
         return;
       }
 
-      self->deliver_message(loop, channel, *data);
+      ScopedMqttMessageInfo info_guard({data->topic, data->qos, data->retained, data->dup});
+
+      if (self->raw_) {
+        self->deliver_message(loop, channel, data->bytes);
+      } else {
+        self->deliver_message(loop, channel, mqtt_payload(data->bytes));
+      }
     });
   };
 
@@ -1153,11 +2019,11 @@ void MqttSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t gu
 }
 
 void MqttSubscriber::deliver_message(MessageLoop* loop, uint64_t channel, const Bytes& bytes) {
-  traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
+  traverse_msg_callback([this, loop, channel, &bytes](NodeImpl* impl, const auto& callback) {
     const auto* transport = impl->get_target_transport<MqttTransport>();
 
-    if (impl->get_message_loop() == loop && !impl->has_suspend &&
-        static_cast<uint64_t>(transport->hash_code) == channel) {
+    if (impl->get_message_loop() == loop && !impl->has_suspend.load(std::memory_order_acquire) &&
+        (raw_ || static_cast<uint64_t>(transport->hash_code) == channel)) {
       callback(bytes);
     }
   });
@@ -1165,81 +2031,56 @@ void MqttSubscriber::deliver_message(MessageLoop* loop, uint64_t channel, const 
 
 // MqttServer
 MqttServer::MqttServer(const MqttID& id) {
-  const auto& [impl_type, address, domain, qos, fragment, properties] = id;
+  const auto& [impl_type, address, qos, session_config, retained, raw] = id;
+  (void)retained;
+  (void)raw;
 
   topic_ = address;
 
-  if (domain != 0) {
-    topic_ += ("_" + std::to_string(domain));
+  if (session_config.domain != 0) {
+    topic_ += ("_" + std::to_string(session_config.domain));
   }
 
   guid_ = std::hash<std::string>{}(topic_) ^ (reinterpret_cast<uint64_t>(this) << 32);
 
   resp_topic_ = topic_ + MqttTransport::kRespSuffix;
-  domain_ = domain;
   qos_ = qos;
-  fragment_ = fragment;
-  properties_ = properties;
-
-  MqttFactory::get().get_client(domain_, fragment_, properties_);
+  session_ = MqttFactory::get().get_or_create_session(session_config);
 }
 
-MqttServer::~MqttServer() { MqttFactory::get().unsubscribe_topic(this, domain_, fragment_, properties_, topic_); }
+MqttServer::~MqttServer() { stop_listening(); }
 
 std::any MqttServer::get_native_handle() const { return this; }
 
 void MqttServer::start_listening() {
-  bool expected = false;
+  std::lock_guard lock(subscribe_mtx_);
 
-  if VUNLIKELY (!has_listening_.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                                        std::memory_order_relaxed)) {
+  if VUNLIKELY (has_listening_) {
     return;
   }
 
-  MqttFactory::get().subscribe_topic(
-      this, domain_, fragment_, properties_, topic_, qos_,
-      [weak_self = weak_from_this()](const std::string& topic, const uint8_t* data, size_t size) {
-        (void)topic;
+  has_listening_ = true;
 
+  MqttFactory::get().subscribe_topic(
+      this, session_, topic_, qos_, [weak_self = weak_from_this()](MqttReceivedPacket& packet) {
         auto self = weak_self.lock();
 
         if VUNLIKELY (!self) {
           return;
         }
 
-        if VUNLIKELY (self->is_suspend_.load(std::memory_order_relaxed)) {
-          return;
-        }
-
         MqttHeader header;
 
-        if VUNLIKELY (!MqttFactory::decode_header(header, data, size)) {
+        if VUNLIKELY (!MqttFactory::decode_header(header, packet.bytes.data(), packet.bytes.size())) {
           VLOG_E("MqttFactory: Failed to decode server header.");
           return;
         }
 
-        Bytes req_bytes =
-            (size > kMqttHeaderSize) ? Bytes::shallow_copy(data + kMqttHeaderSize, size - kMqttHeaderSize) : Bytes();
-
-        self->process_message(header.channel, header.seq, req_bytes);
+        self->process_message(header.channel, header.seq, packet);
       });
 }
 
-bool MqttServer::suspend() {
-  is_suspend_.store(true, std::memory_order_relaxed);
-  return true;
-}
-
-bool MqttServer::resume() {
-  is_suspend_.store(false, std::memory_order_relaxed);
-  return true;
-}
-
-bool MqttServer::is_suspend() const { return is_suspend_.load(std::memory_order_relaxed); }
-
 bool MqttServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_data) {
-  auto& factory = MqttFactory::get();
-
   if VUNLIKELY (resp_data.size() > static_cast<size_t>(std::numeric_limits<int>::max()) - kMqttHeaderSize) {
     VLOG_E("MqttFactory: Server response payload is too large, size=", resp_data.size(), ".");
     return false;
@@ -1247,18 +2088,20 @@ bool MqttServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_data
 
   MqttHeader header{guid_, 0, channel, req_id};
 
-  return publish_mqtt_payload(factory, domain_, fragment_, properties_, resp_topic_, qos_, header, resp_data);
+  return publish_mqtt_payload(session_, resp_topic_, qos_, header, resp_data);
 }
 
-void MqttServer::process_message(uint64_t channel, uint64_t seq, const Bytes& req_bytes) {
+void MqttServer::process_message(uint64_t channel, uint64_t seq, MqttReceivedPacket& packet) {
   NodeImpl* owner = nullptr;
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
+  traverse_req_resp_callback([this, channel, &owner, &message_loop, &loop_gate, &packet, seq](NodeImpl* impl,
+                                                                                              const auto& callback) {
     const auto* transport = impl->get_target_transport<MqttTransport>();
 
-    if VUNLIKELY (static_cast<uint64_t>(transport->hash_code) != channel) {
+    if VUNLIKELY (static_cast<uint64_t>(transport->hash_code) != channel ||
+                  impl->has_suspend.load(std::memory_order_acquire)) {
       ignore_called();
       return;
     }
@@ -1275,88 +2118,85 @@ void MqttServer::process_message(uint64_t channel, uint64_t seq, const Bytes& re
       loop_gate = impl->get_loop_gate();
     } else {
       Bytes resp_bytes;
+      ScopedMqttMessageInfo info_guard({packet.topic, packet.qos, packet.retained, packet.dup});
 
-      callback(seq, req_bytes, static_cast<ServerImpl*>(impl)->is_resp_type ? &resp_bytes : nullptr);
+      callback(seq, mqtt_payload(packet.bytes), static_cast<ServerImpl*>(impl)->is_resp_type ? &resp_bytes : nullptr);
     }
   });
 
   if (message_loop) {
-    NodeImpl::post_to_loop_gate(
-        loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, seq, req_bytes = req_bytes]() {
-          auto self = weak.lock();
+    const auto& data = packet.retain();
 
-          if VUNLIKELY (!self) {
-            return;
-          }
+    NodeImpl::post_to_loop_gate(loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, seq, data]() {
+      auto self = weak.lock();
 
-          self->invoke_req_resp_callback(owner, [&](NodeImpl* impl, const auto& callback) {
-            if VLIKELY (impl->get_message_loop() == message_loop) {
-              Bytes resp_bytes;
+      if VUNLIKELY (!self) {
+        return;
+      }
 
-              callback(seq, req_bytes, static_cast<ServerImpl*>(impl)->is_resp_type ? &resp_bytes : nullptr);
-            }
-          });
-        });
+      self->invoke_req_resp_callback(owner, [message_loop, &data, seq](NodeImpl* impl, const auto& callback) {
+        if VLIKELY (impl->get_message_loop() == message_loop && !impl->has_suspend.load(std::memory_order_acquire)) {
+          Bytes resp_bytes;
+          ScopedMqttMessageInfo info_guard({data->topic, data->qos, data->retained, data->dup});
+
+          callback(seq, mqtt_payload(data->bytes),
+                   static_cast<ServerImpl*>(impl)->is_resp_type ? &resp_bytes : nullptr);
+        }
+      });
+    });
   }
 }
 
 void MqttServer::stop_listening() {
-  bool expected = true;
+  std::lock_guard lock(subscribe_mtx_);
 
-  if VUNLIKELY (!has_listening_.compare_exchange_strong(expected, false, std::memory_order_acq_rel,
-                                                        std::memory_order_relaxed)) {
+  if VUNLIKELY (!has_listening_ || has_impl()) {
     return;
   }
 
-  MqttFactory::get().unsubscribe_topic(this, domain_, fragment_, properties_, topic_);
+  has_listening_ = false;
+  MqttFactory::get().unsubscribe_topic(this, session_, topic_);
 }
 
 // MqttClient
 MqttClient::MqttClient(const MqttID& id) {
   callbacks_.reserve(16U);
 
-  const auto& [impl_type, address, domain, qos, fragment, properties] = id;
+  const auto& [impl_type, address, qos, session_config, retained, raw] = id;
+  (void)retained;
+  (void)raw;
 
   topic_ = address;
 
-  if (domain != 0) {
-    topic_ += ("_" + std::to_string(domain));
+  if (session_config.domain != 0) {
+    topic_ += ("_" + std::to_string(session_config.domain));
   }
 
   guid_ = decode_u64be(Uuid::generate_random().bytes().data() + sizeof(guid_));
 
   resp_topic_ = topic_ + MqttTransport::kRespSuffix;
-  domain_ = domain;
   qos_ = qos;
-  fragment_ = fragment;
-  properties_ = properties;
-
-  MqttFactory::get().get_client(domain_, fragment_, properties_);
-
-  has_connected_.store(MqttFactory::get().is_client_connected(domain_, fragment_, properties_),
-                       std::memory_order_release);
+  session_ = MqttFactory::get().get_or_create_session(session_config);
 }
 
 MqttClient::~MqttClient() {
-  MqttFactory::get().unsubscribe_topic(this, domain_, fragment_, properties_, resp_topic_);
+  stop_listening();
   MqttFactory::get().unregister_connection_callback(this);
 }
 
 std::any MqttClient::get_native_handle() const { return this; }
 
 void MqttClient::start_listening() {
-  bool expected = false;
+  std::lock_guard lock(subscribe_mtx_);
 
-  if VUNLIKELY (!has_listening_.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                                        std::memory_order_relaxed)) {
+  if VUNLIKELY (has_listening_) {
     return;
   }
 
-  MqttFactory::get().subscribe_topic(
-      this, domain_, fragment_, properties_, resp_topic_, qos_,
-      [weak_self = weak_from_this()](const std::string& topic, const uint8_t* data, size_t size) {
-        (void)topic;
+  has_listening_ = true;
 
+  MqttFactory::get().subscribe_topic(
+      this, session_, resp_topic_, qos_, [weak_self = weak_from_this()](MqttReceivedPacket& packet) {
         auto self = weak_self.lock();
 
         if VUNLIKELY (!self) {
@@ -1365,12 +2205,10 @@ void MqttClient::start_listening() {
 
         MqttHeader header;
 
-        if VUNLIKELY (!MqttFactory::decode_header(header, data, size)) {
+        if VUNLIKELY (!MqttFactory::decode_header(header, packet.bytes.data(), packet.bytes.size())) {
           VLOG_E("MqttFactory: Failed to decode client response header.");
           return;
         }
-
-        Bytes resp_bytes = Bytes::shallow_copy(data + kMqttHeaderSize, size - kMqttHeaderSize);
 
         ResponseCallback response;
 
@@ -1392,102 +2230,122 @@ void MqttClient::start_listening() {
         }
 
         if (!response.dispatch) {
-          AckManager::notify(std::move(response.ack), [&]() { response.callback(resp_bytes); });
+          AckManager::notify(std::move(response.ack), [&packet, &response]() {
+            ScopedMqttMessageInfo info_guard({packet.topic, packet.qos, packet.retained, packet.dup});
+            response.callback(mqtt_payload(packet.bytes));
+          });
           return;
         }
 
         MessageLoop* loop = nullptr;
         NodeImpl::LoopGatePtr loop_gate;
 
-        self->invoke_callback(response.owner, [&] {
+        self->invoke_callback(response.owner, response.token, [&response, &loop, &loop_gate, &packet]() {
           loop = response.owner->get_message_loop();
 
           if (loop) {
             loop_gate = response.owner->get_loop_gate();
           } else {
-            response.callback(resp_bytes);
+            ScopedMqttMessageInfo info_guard({packet.topic, packet.qos, packet.retained, packet.dup});
+            response.callback(mqtt_payload(packet.bytes));
           }
         });
 
         if (loop) {
-          NodeImpl::post_to_loop_gate(
-              loop_gate, loop,
-              [weak_self, owner = response.owner, loop, callback = std::move(response.callback), resp_bytes]() {
-                auto self = weak_self.lock();
+          const int32_t qos = packet.qos;
+          const bool retained = packet.retained;
+          const bool dup = packet.dup;
 
-                if VUNLIKELY (!self) {
-                  return;
-                }
+          auto post_response = [&loop_gate, loop, &weak_self, &response, qos, retained, dup](auto&& payload_holder) {
+            NodeImpl::post_to_loop_gate(loop_gate, loop,
+                                        [weak_self, owner = response.owner, token = response.token, loop,
+                                         callback = std::move(response.callback), qos, retained, dup,
+                                         payload = std::forward<decltype(payload_holder)>(payload_holder)]() {
+                                          auto self = weak_self.lock();
 
-                bool attached = false;
-                self->invoke_callback(owner, [&]() { attached = owner->get_message_loop() == loop; });
+                                          if VUNLIKELY (!self) {
+                                            return;
+                                          }
 
-                if VLIKELY (attached) {
-                  callback(resp_bytes);
-                }
-              });
+                                          bool attached = false;
+                                          self->invoke_callback(owner, token, [&attached, owner, loop]() {
+                                            attached = owner->get_message_loop() == loop;
+                                          });
+
+                                          if VLIKELY (attached) {
+                                            if constexpr (std::is_same_v<std::decay_t<decltype(payload)>, Bytes>) {
+                                              ScopedMqttMessageInfo info_guard({self->resp_topic_, qos, retained, dup});
+                                              callback(payload);
+                                            } else {
+                                              ScopedMqttMessageInfo info_guard({payload->topic, qos, retained, dup});
+                                              callback(mqtt_payload(payload->bytes));
+                                            }
+                                          }
+                                        });
+          };
+
+          if (packet.bytes.size() - kMqttHeaderSize <= Bytes::stack_size()) {
+            const Bytes resp_view = mqtt_payload(packet.bytes);
+            post_response(resp_view);
+          } else {
+            post_response(packet.retain());
+          }
         }
       });
 }
 
 void MqttClient::stop_listening() {
-  bool expected = true;
+  std::lock_guard lock(subscribe_mtx_);
 
-  if VUNLIKELY (!has_listening_.compare_exchange_strong(expected, false, std::memory_order_acq_rel,
-                                                        std::memory_order_relaxed)) {
+  if VUNLIKELY (!has_listening_ || has_impl()) {
     return;
   }
 
-  MqttFactory::get().unsubscribe_topic(this, domain_, fragment_, properties_, resp_topic_);
+  has_listening_ = false;
+  MqttFactory::get().unsubscribe_topic(this, session_, resp_topic_);
 }
 
 void MqttClient::enable_connection_notifications() {
-  MqttFactory::get().register_connection_callback(
-      this, domain_, fragment_, properties_, [weak_self = weak_from_this()](bool connected) {
-        auto self = weak_self.lock();
+  MqttFactory::get().register_connection_callback(this, session_, [weak_self = weak_from_this()](bool connected) {
+    auto self = weak_self.lock();
 
-        if VUNLIKELY (!self) {
-          return;
-        }
+    if VUNLIKELY (!self) {
+      return;
+    }
 
-        self->has_connected_.store(connected, std::memory_order_release);
-        std::vector<std::pair<LoopRoute, MoveFunction<void()>>> pending;
-        self->traverse_server_connect_callback([&](NodeImpl* owner, const auto& callback) {
-          auto* loop = owner->get_message_loop();
+    std::vector<std::pair<LoopRoute, MoveFunction<void()>>> pending;
+    self->traverse_server_connect_callback([connected, &pending, &weak_self](NodeImpl* owner, const auto& callback) {
+      auto* loop = owner->get_message_loop();
 
-          if (!loop) {
+      if (!loop) {
+        callback(connected);
+        return;
+      }
+
+      pending.emplace_back(LoopRoute{loop, owner->get_loop_gate()}, [weak_self, owner, loop, callback, connected]() {
+        auto object = weak_self.lock();
+
+        if (object) {
+          bool attached = false;
+          object->invoke_callback(owner, [&attached, owner, loop]() { attached = owner->get_message_loop() == loop; });
+
+          if (attached) {
             callback(connected);
-            return;
           }
-
-          pending.emplace_back(LoopRoute{loop, owner->get_loop_gate()}, [weak_self, owner, loop, callback, connected] {
-            auto object = weak_self.lock();
-
-            if (object) {
-              bool attached = false;
-              object->invoke_callback(owner, [&] { attached = owner->get_message_loop() == loop; });
-
-              if (attached) {
-                callback(connected);
-              }
-            }
-          });
-        });
-
-        for (auto& [route, task] : pending) {
-          NodeImpl::post_to_loop_gate(route.gate, route.loop, std::move(task));
         }
       });
+    });
+
+    for (auto& [route, task] : pending) {
+      NodeImpl::post_to_loop_gate(route.gate, route.loop, std::move(task));
+    }
+  });
 }
 
-bool MqttClient::is_connected() const {
-  return MqttFactory::get().is_client_connected(domain_, fragment_, properties_);
-}
+bool MqttClient::is_connected() const { return MqttFactory::is_session_connected(session_); }
 
 bool MqttClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
-  auto& factory = MqttFactory::get();
-
+                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
   if VUNLIKELY (req_data.size() > static_cast<size_t>(std::numeric_limits<int>::max()) - kMqttHeaderSize) {
     VLOG_E("MqttFactory: Client request payload is too large, size=", req_data.size(), ".");
     return false;
@@ -1500,16 +2358,21 @@ bool MqttClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
   const bool has_callback = static_cast<bool>(callback);
 
   if VLIKELY (has_callback) {
+    if VUNLIKELY (dispatch && impl_token == 0U) {
+      return false;
+    }
+
     std::lock_guard lock(mtx_);
 
     if (seq_out) {
       *seq_out = seq_guid;
     }
 
-    callbacks_[seq_guid] = ResponseCallback{owner, channel, dispatch, std::move(callback), std::move(ack_request)};
+    callbacks_[seq_guid] =
+        ResponseCallback{owner, impl_token, channel, dispatch, std::move(callback), std::move(ack_request)};
   }
 
-  bool published = publish_mqtt_payload(factory, domain_, fragment_, properties_, topic_, qos_, header, req_data);
+  bool published = publish_mqtt_payload(session_, topic_, qos_, header, req_data);
 
   if VUNLIKELY (!published) {
     if VLIKELY (has_callback) {

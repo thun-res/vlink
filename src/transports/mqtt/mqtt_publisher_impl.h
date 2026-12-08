@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/publisher_impl.h"
 #include "./mqtt_factory.h"

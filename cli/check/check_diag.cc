@@ -881,7 +881,25 @@ void check_mqtt_broker(DiagContext& ctx) {
   const auto broker = vlink::Utils::get_env("VLINK_MQTT_BROKER");
 
   if (!broker.empty()) {
-    end_diag(ctx, DiagType::kPass, "VLINK_MQTT_BROKER=" + broker);
+    const std::string_view uri(broker);
+    const size_t scheme_end = uri.find("://");
+    const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);
+    const size_t path_start = uri.find('/', authority_start);
+    const std::string_view authority_and_rest = (path_start == std::string_view::npos)
+                                                    ? uri.substr(authority_start)
+                                                    : uri.substr(authority_start, path_start - authority_start);
+    const size_t at_pos = authority_and_rest.rfind('@');
+    const size_t host_start = (at_pos == std::string_view::npos) ? authority_start : (authority_start + at_pos + 1U);
+    const size_t query_pos = uri.find_first_of("?#", host_start);
+    const std::string_view suffix =
+        (query_pos == std::string_view::npos) ? uri.substr(host_start) : uri.substr(host_start, query_pos - host_start);
+
+    std::string sanitized;
+    sanitized.reserve(authority_start + suffix.size());
+    sanitized.append(uri.substr(0, authority_start));
+    sanitized.append(suffix);
+
+    end_diag(ctx, DiagType::kPass, "VLINK_MQTT_BROKER=" + sanitized);
     return;
   }
 
@@ -1039,8 +1057,9 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
   const std::filesystem::path directory(log_dir);
 #endif
 
-  run_check(ctx, "* Check available space for log dir...", 500, [&]() { check_log_dir_space(ctx, directory); });
-  run_check(ctx, "* Check log dir writable...", 100, [&]() { check_log_dir_writable(ctx, directory); });
+  run_check(ctx, "* Check available space for log dir...", 500,
+            [&ctx, &directory]() { check_log_dir_space(ctx, directory); });
+  run_check(ctx, "* Check log dir writable...", 100, [&ctx, &directory]() { check_log_dir_writable(ctx, directory); });
 
 #if defined(VLINK_SUPPORT_SHM) || defined(VLINK_SUPPORT_SHM2)
   run_check(ctx, "* Check /dev/shm space...", 100, [&ctx]() { check_shm_space(ctx); });
