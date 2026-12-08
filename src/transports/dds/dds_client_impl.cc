@@ -35,7 +35,7 @@ namespace vlink {
 
 static void deliver_pending(NodeImpl::MsgCallback& cb, AckManager::RequestPtr& ack, const Bytes& data) {
   if VLIKELY (ack) {
-    AckManager::notify(std::move(ack), [&]() {
+    AckManager::notify(std::move(ack), [&cb, &data]() {
       if VLIKELY (cb) {
         cb(data);
       }
@@ -54,8 +54,6 @@ void DdsClientImpl::WriterListener::on_publication_matched(dds::DataWriter* writ
   auto* message_loop = instance->get_message_loop();
 
   instance->write_session_count_.store(status.current_count, std::memory_order_release);
-
-  // std::this_thread::sleep_for(std::chrono::microseconds(1));  //?
 
   if (message_loop) {
     instance->post_to_message_loop([instance]() {
@@ -81,8 +79,6 @@ void DdsClientImpl::ReaderListener::on_subscription_matched(dds::DataReader* rea
   auto* message_loop = instance->get_message_loop();
 
   instance->read_session_count_.store(status.current_count, std::memory_order_release);
-
-  // std::this_thread::sleep_for(std::chrono::microseconds(1));  //?
 
   if (message_loop) {
     instance->post_to_message_loop([instance]() {
@@ -371,11 +367,7 @@ Status::BasePtr DdsClientImpl::get_status(Status::Type type) const {
     return std::make_shared<Status::Unknown>();
   }
 
-  if (reader_listener_) {
-    return ReaderListener::get_status(reader_.get(), type);
-  }
-
-  return std::make_shared<Status::Unknown>();
+  return ReaderListener::get_status(reader_.get(), type);
 }
 
 std::any DdsClientImpl::get_native_handle() const { return publisher_; }
@@ -421,7 +413,7 @@ bool DdsClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
   rtps::WriteParams params;
   AckManager::RequestPtr ack_request;
 
-  auto send = [&]() {
+  auto send = [this, id, &callback, &ack_request, &req_data, &params]() {
     if (!is_cdr_type) {
       {
         std::lock_guard lock(param_mtx_);
@@ -485,7 +477,7 @@ bool DdsClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
     return true;
   };
 
-  auto cleanup = [&]() {
+  auto cleanup = [this, &params, id]() {
     std::lock_guard lock(param_mtx_);
 
     if (is_cdr_type) {

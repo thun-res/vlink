@@ -260,7 +260,8 @@ std::shared_ptr<dds::Topic> DdsFactory::create_topic(uint8_t type, const DdsTran
     return nullptr;
   }
 
-  const auto validate_topic = [&](const dds::Topic* existing_topic) {
+  const auto validate_topic = [is_cdr_type, &cdr_type_name, &topic, &dds_qos_ext,
+                               part](const dds::Topic* existing_topic) {
     const auto& expected_type_name = is_cdr_type ? cdr_type_name : factory.raw_typesupport_.get_type_name();
 
     if VUNLIKELY (existing_topic->get_type_name() != expected_type_name) {
@@ -1058,7 +1059,7 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
 
   const bool restrict_interfaces = ip_str_list.size() == 1 || !prop_ip_str.empty();
 
-  auto set_interfaces = [&](rtps2::SocketTransportDescriptor& descriptor) {
+  auto set_interfaces = [restrict_interfaces, &ip_str_list](rtps2::SocketTransportDescriptor& descriptor) {
     if (restrict_interfaces) {
 #ifdef VLINK_SUPPORT_DDS_V3
       descriptor.interface_allowlist.reserve(ip_str_list.size());

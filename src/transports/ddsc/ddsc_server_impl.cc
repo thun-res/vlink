@@ -40,7 +40,7 @@ void DdscServerImpl::ReaderListener::on_subscription_matched(NodeImpl* impl,
                                                              const dds_subscription_matched_status_t& status) {
   auto* instance = static_cast<DdscServerImpl*>(impl);
 
-  instance->read_session_count_.store(status.current_count, std::memory_order_relaxed);
+  instance->read_session_count_.store(status.current_count, std::memory_order_release);
 
   DdscReaderListener::on_subscription_matched(impl, status);
 }
@@ -182,8 +182,7 @@ void DdscServerImpl::deinit() {
   topic_req_.reset();
   participant_.reset();
   callback_ = {};
-  is_listened.store(false, std::memory_order_release);
-  read_session_count_.store(0, std::memory_order_relaxed);
+  read_session_count_.store(0, std::memory_order_release);
 }
 
 bool DdscServerImpl::suspend() {
@@ -206,11 +205,11 @@ const AbstractNode* DdscServerImpl::get_abstract_node() const { return this; }
 
 Status::BasePtr DdscServerImpl::get_status(Status::Type type) const {
   if (Status::is_for_writer(type)) {
-    if (writer_) {
-      return WriterListener::get_status(writer_->entity, type);
+    if VUNLIKELY (!writer_) {
+      return std::make_shared<Status::Unknown>();
     }
 
-    return std::make_shared<Status::Unknown>();
+    return WriterListener::get_status(writer_->entity, type);
   }
 
   if VUNLIKELY (!reader_) {
@@ -222,7 +221,7 @@ Status::BasePtr DdscServerImpl::get_status(Status::Type type) const {
 
 std::any DdscServerImpl::get_native_handle() const { return subscriber_; }
 
-bool DdscServerImpl::has_clients() const { return read_session_count_.load(std::memory_order_relaxed) > 0; }
+bool DdscServerImpl::has_clients() const { return read_session_count_.load(std::memory_order_acquire) > 0; }
 
 bool DdscServerImpl::listen(ReqRespCallback&& callback) {
   if VUNLIKELY (callback_ || (is_resp_type && !writer_)) {
@@ -252,9 +251,7 @@ bool DdscServerImpl::reply(uint64_t req_id, const Bytes& resp_data, bool is_sync
 
   (void)is_sync;
 
-  bool ret = DdscFactory::write_data(writer_->entity, resp_data, req_id);
-
-  return ret;
+  return DdscFactory::write_data(writer_->entity, resp_data, req_id);
 }
 
 }  // namespace vlink

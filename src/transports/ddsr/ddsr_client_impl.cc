@@ -37,7 +37,7 @@ namespace vlink {
 
 static void deliver_pending(NodeImpl::MsgCallback& cb, AckManager::RequestPtr& ack, const Bytes& data) {
   if VLIKELY (ack) {
-    AckManager::notify(std::move(ack), [&]() {
+    AckManager::notify(std::move(ack), [&cb, &data]() {
       if VLIKELY (cb) {
         cb(data);
       }
@@ -169,8 +169,7 @@ void DdsrClientImpl::init() {
   participant_ = DdsrFactory::create_participant(kServer | kClient, transport_, get_all_properties());
 
   if VUNLIKELY (!participant_) {
-    VLOG_E("DdsrClientImpl::init(): participant creation failed; client left uninitialised.");
-
+    VLOG_E("DdsrClient: Create participant failed.");
     return;
   }
 
@@ -266,11 +265,7 @@ Status::BasePtr DdsrClientImpl::get_status(Status::Type type) const {
     return std::make_shared<Status::Unknown>();
   }
 
-  if (reader_listener_) {
-    return ReaderListener::get_status(reader_->entity, type);
-  }
-
-  return std::make_shared<Status::Unknown>();
+  return ReaderListener::get_status(reader_->entity, type);
 }
 
 std::any DdsrClientImpl::get_native_handle() const { return publisher_; }
@@ -310,7 +305,7 @@ bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
   const uint64_t id = DdsrFactory::get_guid(writer_guid_hash_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
   AckManager::RequestPtr ack_request;
 
-  auto send = [&]() {
+  auto send = [this, id, &callback, &ack_request, &req_data]() {
     {
       std::lock_guard param_lock(param_mtx_);
       callbacks_[id] = PendingCall{std::move(callback), std::move(ack_request)};
@@ -320,7 +315,7 @@ bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
     return DdsrFactory::write_data(writer_->entity, req_data, id);
   };
 
-  auto cleanup_callback = [&]() {
+  auto cleanup_callback = [this, id]() {
     std::lock_guard param_lock(param_mtx_);
     callbacks_.erase(id);
     update_fast_pending_id();

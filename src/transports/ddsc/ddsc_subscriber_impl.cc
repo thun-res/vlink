@@ -142,7 +142,6 @@ void DdscSubscriberImpl::deinit() {
   topic_.reset();
   participant_.reset();
   callback_ = {};
-  is_listened = false;
 }
 
 bool DdscSubscriberImpl::suspend() {

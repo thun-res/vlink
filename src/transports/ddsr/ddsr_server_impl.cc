@@ -40,7 +40,7 @@ void DdsrServerImpl::ReaderListener::on_subscription_matched(NodeImpl* impl,
                                                              const DDS_SubscriptionMatchedStatus& status) {
   auto* instance = static_cast<DdsrServerImpl*>(impl);
 
-  instance->read_session_count_.store(status.current_count, std::memory_order_relaxed);
+  instance->read_session_count_.store(status.current_count, std::memory_order_release);
 
   DdsrReaderListener::on_subscription_matched(impl, status);
 }
@@ -49,13 +49,13 @@ void DdsrServerImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   auto* instance = static_cast<DdsrServerImpl*>(impl);
   auto* message_loop = instance->get_message_loop();
 
-  if VUNLIKELY (instance->has_suspend) {
+  if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
     DdsrFactory::ReadMessage msg;
 
     while (DdsrFactory::take_data(reader, msg)) {
       DdsrFactory::release_data(reader, msg);
 
-      if VUNLIKELY (instance->quit_flag_.load(std::memory_order_relaxed)) {
+      if VUNLIKELY (instance->quit_flag_.load(std::memory_order_acquire)) {
         break;
       }
     }
@@ -115,25 +115,49 @@ void DdsrServerImpl::process_message(DDS_DataReader* reader) {
 void DdsrServerImpl::init() {
   participant_ = DdsrFactory::create_participant(kServer | kClient, transport_, get_all_properties());
 
+  if VUNLIKELY (!participant_) {
+    VLOG_E("DdsrServer: Create participant failed.");
+    return;
+  }
+
   if (is_resp_type) {
     std::tie(topic_req_, topic_resp_) =
         DdsrFactory::create_method_topic(kServer | kClient, transport_, participant_.get());
 
+    if VUNLIKELY (!topic_req_ || !topic_resp_) {
+      VLOG_E("DdsrServer: Create topic failed.");
+      return;
+    }
+
     publisher_ = DdsrFactory::create_publisher(kServer, transport_, participant_.get());
+
+    if VUNLIKELY (!publisher_) {
+      VLOG_E("DdsrServer: Create publisher failed.");
+      return;
+    }
 
     writer_listener_.emplace(this);
 
     writer_ = DdsrFactory::create_datawriter(kServer, transport_, publisher_.get(), topic_resp_.get(),
                                              writer_listener_->get_ptr());
+
+    if VUNLIKELY (!writer_) {
+      VLOG_E("DdsrServer: Create datawriter failed.");
+      return;
+    }
   } else {
     topic_req_ = DdsrFactory::create_topic(kServer | kClient, transport_, participant_.get());
+
+    if VUNLIKELY (!topic_req_) {
+      VLOG_E("DdsrServer: Create topic failed.");
+      return;
+    }
   }
 
   subscriber_ = DdsrFactory::create_subscriber(kServer, transport_, participant_.get());
 
-  if VUNLIKELY (!participant_ || !topic_req_) {
-    VLOG_E("DdsrServerImpl::init(): participant/topic creation failed; server left uninitialised.");
-
+  if VUNLIKELY (!subscriber_) {
+    VLOG_E("DdsrServer: Create subscriber failed.");
     return;
   }
 
@@ -164,23 +188,22 @@ void DdsrServerImpl::deinit() {
   topic_req_.reset();
   participant_.reset();
   callback_ = {};
-  is_listened.store(false, std::memory_order_release);
   read_session_count_.store(0, std::memory_order_release);
 }
 
 bool DdsrServerImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool DdsrServerImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool DdsrServerImpl::is_suspend() const { return has_suspend; }
+bool DdsrServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* DdsrServerImpl::get_transport() const { return &transport_; }
 
@@ -188,11 +211,11 @@ const AbstractNode* DdsrServerImpl::get_abstract_node() const { return this; }
 
 Status::BasePtr DdsrServerImpl::get_status(Status::Type type) const {
   if (Status::is_for_writer(type)) {
-    if (writer_) {
-      return WriterListener::get_status(writer_->entity, type);
+    if VUNLIKELY (!writer_) {
+      return std::make_shared<Status::Unknown>();
     }
 
-    return std::make_shared<Status::Unknown>();
+    return WriterListener::get_status(writer_->entity, type);
   }
 
   if VUNLIKELY (!reader_) {
@@ -204,7 +227,7 @@ Status::BasePtr DdsrServerImpl::get_status(Status::Type type) const {
 
 std::any DdsrServerImpl::get_native_handle() const { return subscriber_; }
 
-bool DdsrServerImpl::has_clients() const { return read_session_count_.load(std::memory_order_relaxed) > 0; }
+bool DdsrServerImpl::has_clients() const { return read_session_count_.load(std::memory_order_acquire) > 0; }
 
 bool DdsrServerImpl::listen(ReqRespCallback&& callback) {
   if VUNLIKELY (callback_ || (is_resp_type && !writer_)) {
@@ -234,9 +257,7 @@ bool DdsrServerImpl::reply(uint64_t req_id, const Bytes& resp_data, bool is_sync
 
   (void)is_sync;
 
-  bool ret = DdsrFactory::write_data(writer_->entity, resp_data, req_id);
-
-  return ret;
+  return DdsrFactory::write_data(writer_->entity, resp_data, req_id);
 }
 
 }  // namespace vlink

@@ -38,7 +38,7 @@ void DdsSubscriberImpl::ReaderListener::on_data_available(dds::DataReader* reade
   auto* instance = static_cast<DdsSubscriberImpl*>(get_impl());
   auto* message_loop = instance->get_message_loop();
 
-  if VUNLIKELY (instance->has_suspend.load(std::memory_order_relaxed)) {
+  if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
     if (instance->is_cdr_type) {
       DdsFactory::ReadCdrMessage msg;
 
@@ -232,22 +232,21 @@ void DdsSubscriberImpl::deinit() {
   topic_.reset();
   participant_.reset();
   callback_ = {};
-  is_listened = false;
 }
 
 bool DdsSubscriberImpl::suspend() {
-  has_suspend.store(true, std::memory_order_relaxed);
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool DdsSubscriberImpl::resume() {
-  has_suspend.store(false, std::memory_order_relaxed);
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool DdsSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_relaxed); }
+bool DdsSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* DdsSubscriberImpl::get_transport() const { return &transport_; }
 

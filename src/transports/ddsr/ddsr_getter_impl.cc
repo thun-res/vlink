@@ -38,7 +38,7 @@ void DdsrGetterImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   auto* instance = static_cast<DdsrGetterImpl*>(impl);
   auto* message_loop = instance->get_message_loop();
 
-  if VUNLIKELY (instance->has_suspend) {
+  if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
     DdsrFactory::ReadMessage msg;
 
     while (DdsrFactory::take_data(reader, msg)) {
@@ -112,13 +112,22 @@ void DdsrGetterImpl::process_message(DDS_DataReader* reader) {
 void DdsrGetterImpl::init() {
   participant_ = DdsrFactory::create_participant(kPublisher | kSubscriber, transport_, get_all_properties());
 
+  if VUNLIKELY (!participant_) {
+    VLOG_E("DdsrGetter: Create participant failed.");
+    return;
+  }
+
   topic_ = DdsrFactory::create_topic(kPublisher | kSubscriber, transport_, participant_.get());
+
+  if VUNLIKELY (!topic_) {
+    VLOG_E("DdsrGetter: Create topic failed.");
+    return;
+  }
 
   subscriber_ = DdsrFactory::create_subscriber(kSubscriber, transport_, participant_.get());
 
-  if VUNLIKELY (!participant_ || !topic_) {
-    VLOG_E("DdsrGetterImpl::init(): participant/topic creation failed; getter left uninitialised.");
-
+  if VUNLIKELY (!subscriber_) {
+    VLOG_E("DdsrGetter: Create subscriber failed.");
     return;
   }
 
@@ -144,18 +153,18 @@ void DdsrGetterImpl::deinit() {
 }
 
 bool DdsrGetterImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool DdsrGetterImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool DdsrGetterImpl::is_suspend() const { return has_suspend; }
+bool DdsrGetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* DdsrGetterImpl::get_transport() const { return &transport_; }
 

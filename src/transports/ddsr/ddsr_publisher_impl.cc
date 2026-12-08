@@ -58,13 +58,22 @@ DdsrPublisherImpl::DdsrPublisherImpl(const DdsrTransport& transport) : transport
 void DdsrPublisherImpl::init() {
   participant_ = DdsrFactory::create_participant(kPublisher | kSubscriber, transport_, get_all_properties());
 
+  if VUNLIKELY (!participant_) {
+    VLOG_E("DdsrPublisher: Create participant failed.");
+    return;
+  }
+
   topic_ = DdsrFactory::create_topic(kPublisher | kSubscriber, transport_, participant_.get());
+
+  if VUNLIKELY (!topic_) {
+    VLOG_E("DdsrPublisher: Create topic failed.");
+    return;
+  }
 
   publisher_ = DdsrFactory::create_publisher(kPublisher, transport_, participant_.get());
 
-  if VUNLIKELY (!participant_ || !topic_) {
-    VLOG_E("DdsrPublisherImpl::init(): participant/topic creation failed; publisher left uninitialised.");
-
+  if VUNLIKELY (!publisher_) {
+    VLOG_E("DdsrPublisher: Create publisher failed.");
     return;
   }
 

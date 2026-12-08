@@ -112,13 +112,22 @@ void DdsrSubscriberImpl::process_message(DDS_DataReader* reader) {
 void DdsrSubscriberImpl::init() {
   participant_ = DdsrFactory::create_participant(kPublisher | kSubscriber, transport_, get_all_properties());
 
+  if VUNLIKELY (!participant_) {
+    VLOG_E("DdsrSubscriber: Create participant failed.");
+    return;
+  }
+
   topic_ = DdsrFactory::create_topic(kPublisher | kSubscriber, transport_, participant_.get());
+
+  if VUNLIKELY (!topic_) {
+    VLOG_E("DdsrSubscriber: Create topic failed.");
+    return;
+  }
 
   subscriber_ = DdsrFactory::create_subscriber(kSubscriber, transport_, participant_.get());
 
-  if VUNLIKELY (!participant_ || !topic_) {
-    VLOG_E("DdsrSubscriberImpl::init(): participant/topic creation failed; subscriber left uninitialised.");
-
+  if VUNLIKELY (!subscriber_) {
+    VLOG_E("DdsrSubscriber: Create subscriber failed.");
     return;
   }
 
@@ -141,7 +150,6 @@ void DdsrSubscriberImpl::deinit() {
   topic_.reset();
   participant_.reset();
   callback_ = {};
-  is_listened = false;
 }
 
 bool DdsrSubscriberImpl::suspend() {
