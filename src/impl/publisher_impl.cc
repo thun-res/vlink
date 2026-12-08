@@ -69,7 +69,7 @@ void PublisherImpl::detect_subscribers(ConnectCallback&& callback) {
 
 bool PublisherImpl::wait_for_subscribers(std::chrono::milliseconds timeout) {
   const auto generation = get_interrupt_generation();
-  auto interrupted = [&]() { return get_interrupt_generation() != generation; };
+  auto interrupted = [this, generation]() { return get_interrupt_generation() != generation; };
 
   if VLIKELY (has_subscribers()) {
     return !interrupted();
@@ -88,7 +88,9 @@ bool PublisherImpl::wait_for_subscribers(std::chrono::milliseconds timeout) {
     reset_interrupted();
   }
 
-  auto ready = [&]() { return helper_->has_subscribers.load(std::memory_order_acquire) || interrupted(); };
+  auto ready = [this, &interrupted]() {
+    return helper_->has_subscribers.load(std::memory_order_acquire) || interrupted();
+  };
 
   for (;;) {
     if (deadline == Clock::time_point::max()) {
@@ -115,9 +117,9 @@ bool PublisherImpl::wait_for_subscribers(std::chrono::milliseconds timeout) {
       return false;
     }
 
-    helper_->connected_cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)), [&]() {
-      return !helper_->has_subscribers.load(std::memory_order_acquire) || interrupted();
-    });
+    helper_->connected_cv.wait_until(
+        lock, std::min(deadline, now + std::chrono::milliseconds(50)),
+        [this, &interrupted]() { return !helper_->has_subscribers.load(std::memory_order_acquire) || interrupted(); });
   }
 }
 

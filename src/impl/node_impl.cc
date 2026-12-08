@@ -295,7 +295,8 @@ bool NodeImpl::detach() {
 
   std::shared_lock alive_lock(attachment->alive_state->mtx);
 
-  if VLIKELY (attachment->alive_state->alive.load(std::memory_order_acquire)) {
+  if VLIKELY (attachment->alive_state->alive.load(std::memory_order_acquire) &&
+              (attachment->message_loop->is_running() || attachment->message_loop->is_busy())) {
     attachment->message_loop->wait_for_idle();
   }
 

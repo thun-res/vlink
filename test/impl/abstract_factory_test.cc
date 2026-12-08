@@ -183,6 +183,44 @@ TEST_SUITE("impl-AbstractFactory") {
       CHECK_FALSE(object.has_impl());
     }
   }
+
+  TEST_CASE("registration token rejects stale callbacks after same-address re-registration") {
+    FactoryTestObject object;
+    FactoryTestNode owner;
+    CHECK_EQ(object.get_impl_token(&owner), 0U);
+    REQUIRE(object.add_impl(&owner));
+    const uint64_t first_token = object.get_impl_token(&owner);
+    CHECK_NE(first_token, 0U);
+
+    int calls = 0;
+    CHECK(object.invoke_callback(&owner, first_token, [&calls]() { ++calls; }));
+    CHECK_EQ(calls, 1);
+
+    REQUIRE(object.remove_impl(&owner));
+    CHECK_EQ(object.get_impl_token(&owner), 0U);
+    CHECK_FALSE(object.invoke_callback(&owner, first_token, [&calls]() { ++calls; }));
+
+    REQUIRE(object.add_impl(&owner));
+    const uint64_t second_token = object.get_impl_token(&owner);
+    CHECK_NE(second_token, 0U);
+    CHECK_NE(second_token, first_token);
+
+    CHECK_FALSE(object.invoke_callback(&owner, first_token, [&calls]() { ++calls; }));
+    CHECK(object.invoke_callback(&owner, second_token, [&calls]() { ++calls; }));
+    CHECK_EQ(calls, 2);
+
+    uint64_t third_token = 0U;
+    CHECK(object.invoke_callback(&owner, second_token, [&object, &owner, &third_token]() {
+      REQUIRE(object.remove_impl(&owner));
+      REQUIRE(object.add_impl(&owner));
+      third_token = object.get_impl_token(&owner);
+    }));
+    CHECK_NE(third_token, 0U);
+    CHECK_NE(third_token, second_token);
+    CHECK_FALSE(object.invoke_callback(&owner, second_token, [&calls]() { ++calls; }));
+    CHECK(object.invoke_callback(&owner, third_token, [&calls]() { ++calls; }));
+    CHECK_EQ(calls, 3);
+  }
 }
 
 // NOLINTEND

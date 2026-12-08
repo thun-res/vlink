@@ -69,7 +69,7 @@ void ClientImpl::detect_connected(ConnectCallback&& callback) {
 
 bool ClientImpl::wait_for_connected(std::chrono::milliseconds timeout) {
   const auto generation = get_interrupt_generation();
-  auto interrupted = [&]() { return get_interrupt_generation() != generation; };
+  auto interrupted = [this, generation]() { return get_interrupt_generation() != generation; };
 
   if VLIKELY (is_connected()) {
     return !interrupted();
@@ -88,7 +88,7 @@ bool ClientImpl::wait_for_connected(std::chrono::milliseconds timeout) {
     reset_interrupted();
   }
 
-  auto ready = [&]() { return helper_->connected.load(std::memory_order_acquire) || interrupted(); };
+  auto ready = [this, &interrupted]() { return helper_->connected.load(std::memory_order_acquire) || interrupted(); };
 
   for (;;) {
     if (deadline == Clock::time_point::max()) {
@@ -115,9 +115,9 @@ bool ClientImpl::wait_for_connected(std::chrono::milliseconds timeout) {
       return false;
     }
 
-    helper_->connected_cv.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(50)), [&]() {
-      return !helper_->connected.load(std::memory_order_acquire) || interrupted();
-    });
+    helper_->connected_cv.wait_until(
+        lock, std::min(deadline, now + std::chrono::milliseconds(50)),
+        [this, &interrupted]() { return !helper_->connected.load(std::memory_order_acquire) || interrupted(); });
   }
 }
 
