@@ -48,21 +48,25 @@ void FdbusSubscriberImpl::init() {
   }
 }
 
-void FdbusSubscriberImpl::deinit() { object_->remove_subscriber(this); }
+void FdbusSubscriberImpl::deinit() {
+  if (object_) {
+    object_->remove_subscriber(this);
+  }
+}
 
 bool FdbusSubscriberImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool FdbusSubscriberImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool FdbusSubscriberImpl::is_suspend() const { return has_suspend; }
+bool FdbusSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* FdbusSubscriberImpl::get_transport() const { return &transport_; }
 
@@ -88,12 +92,10 @@ void FdbusSubscriberImpl::subscribe() {
 
 void FdbusSubscriberImpl::start_subscription() {
   object_->invoke_callback(this, [this]() {
-    has_subscribed_ = false;
+    has_subscribed_ = object_->is_connected();
 
-    if (object_->is_connected()) {
+    if (has_subscribed_) {
       subscribe();
-
-      has_subscribed_ = true;
     }
 
     object_->register_server_connect_callback(this, [this](bool connected) {

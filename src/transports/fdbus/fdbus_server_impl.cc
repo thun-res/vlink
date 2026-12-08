@@ -42,21 +42,25 @@ void FdbusServerImpl::init() {
   object_->add_impl(this);
 }
 
-void FdbusServerImpl::deinit() { object_->remove_impl(this); }
+void FdbusServerImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+}
 
 bool FdbusServerImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool FdbusServerImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool FdbusServerImpl::is_suspend() const { return has_suspend; }
+bool FdbusServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* FdbusServerImpl::get_transport() const { return &transport_; }
 

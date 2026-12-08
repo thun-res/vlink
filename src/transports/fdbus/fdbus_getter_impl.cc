@@ -44,28 +44,32 @@ void FdbusGetterImpl::init() {
   object_->start_timer();
 }
 
-void FdbusGetterImpl::deinit() { object_->remove_subscriber(this); }
+void FdbusGetterImpl::deinit() {
+  if (object_) {
+    object_->remove_subscriber(this);
+  }
+}
 
 bool FdbusGetterImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool FdbusGetterImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool FdbusGetterImpl::is_suspend() const { return has_suspend; }
+bool FdbusGetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* FdbusGetterImpl::get_transport() const { return &transport_; }
 
 const AbstractNode* FdbusGetterImpl::get_abstract_node() const { return object_.get(); }
 
 bool FdbusGetterImpl::listen(MsgCallback&& callback) {
-  return object_->invoke_callback(this, [this, &callback] {
+  return object_->invoke_callback(this, [this, &callback]() {
     object_->register_msg_callback(this, std::move(callback));
 
     has_subscribed_ = object_->is_connected();

@@ -23,9 +23,9 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
-#include <mutex>
-#include <utility>
 
 #include "./fdbus_factory.h"
 #include "./impl/ack_manager.h"
@@ -56,15 +56,10 @@ class FdbusClientImpl final : public ClientImpl {
 
   bool call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) override;
 
-  struct CallbackState final {
-    std::recursive_mutex mtx;
-    bool active{true};
-  };
-
   FdbusTransport transport_;
-  std::shared_ptr<CallbackState> callback_state_;
   std::shared_ptr<Object> object_;
   AckManager ack_manager_;
+  std::atomic<uint64_t> impl_token_{0U};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(FdbusClientImpl)
 };

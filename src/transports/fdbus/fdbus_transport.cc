@@ -54,7 +54,6 @@ void FdbusTransport::global_init() { FdbusFactory::get(); }
 bool FdbusTransport::parse_protocol(struct Protocol* protocol) {
   if VUNLIKELY (get_impl_type() == kUnknownImplType) {
     VLOG_F("FdbusTransport: Unknown node type, cannot parse protocol.");
-
     return false;
   }
 

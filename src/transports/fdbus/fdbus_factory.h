@@ -28,9 +28,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
-#include <thread>
 #include <tuple>
-#include <utility>
 #include <vector>
 
 #include "./base/message_loop.h"
@@ -57,7 +55,7 @@ class FdbusFactory final : public AbstractFactory<FdbusID> {
   static MessageLoop& get_message_loop();
 
  private:
-  std::vector<std::shared_ptr<ipc::fdbus::CBaseWorker>> workers_;
+  std::vector<std::shared_ptr<fdbus::CBaseWorker>> workers_;
   size_t worker_nums_{0};
   std::mutex mtx_;
   MessageLoop message_loop_;
@@ -115,7 +113,8 @@ class FdbusClient final : public AbstractObject<FdbusID>,
   void start_timer();
 
   bool call(NodeImpl* owner, uint32_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            int32_t timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
+            int32_t timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
  private:
   void onOnline(const fdbus::CFdbOnlineInfo& info) override;

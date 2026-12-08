@@ -48,7 +48,11 @@ void FdbusPublisherImpl::init() {
   PublisherImpl::update_subscribers();
 }
 
-void FdbusPublisherImpl::deinit() { object_->remove_impl(this); }
+void FdbusPublisherImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+}
 
 const Transport* FdbusPublisherImpl::get_transport() const { return &transport_; }
 

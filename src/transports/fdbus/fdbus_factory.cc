@@ -24,7 +24,6 @@
 #include "./fdbus_factory.h"
 
 #include <algorithm>
-#include <charconv>
 #include <memory>
 #include <new>
 #include <string>
@@ -108,7 +107,6 @@ FdbusServer::FdbusServer(const FdbusID& id) {
   enableAysncRead(true);
   enableAysncWrite(true);
   enableBlockingMode(true);
-  // enableReconnect(false);
   enableTCPSecure(false);
   keepAlive(1000, 3);
 
@@ -131,14 +129,14 @@ bool FdbusServer::has_clients() const { return has_clients_.load(std::memory_ord
 
 bool FdbusServer::has_subscribers(const FdbusTransport& transport) {
   fdbus::tSubscribedSessionSets sessions;
-  return context()->sendSyncEndeavor([&](fdbus::CBaseJob::Ptr&) {
+  return context()->sendSyncEndeavor([this, &transport, &sessions](fdbus::CBaseJob::Ptr&) {
     getSubscribeTable(static_cast<int32_t>(transport.hash_code), transport.event.c_str(), sessions);
   }) && !sessions.empty();
 }
 
 bool FdbusServer::monitor_subscribers(const FdbusTransport& transport) {
-  worker()->sendAsync([weak = weak_from_this()](fdbus::CBaseJob::Ptr&) {
-    auto self = weak.lock();
+  worker()->sendAsync([weak_self = weak_from_this()](fdbus::CBaseJob::Ptr&) {
+    auto self = weak_self.lock();
 
     if (self) {
       self->subscriber_timer_.enable();
@@ -166,12 +164,22 @@ void FdbusServer::refresh_subscribers(fdbus::CMethodLoopTimer<FdbusServer>* time
   if (!has_clients()) {
     bool has_publishers = false;
 
-    traverse_sub_connect_callback([&](NodeImpl* impl, const auto& callback) {
+    traverse_sub_connect_callback([&has_publishers](NodeImpl* impl, const auto& callback) {
+      const auto* transport = impl->get_target_transport<FdbusTransport>();
+
+      if (!transport || transport->get_impl_type() != kPublisher) {
+        return;
+      }
+
+#if defined(NDEBUG) || defined(__ANDROID__)
+      auto* publisher = static_cast<PublisherImpl*>(impl);
+#else
       auto* publisher = dynamic_cast<PublisherImpl*>(impl);
 
       if (!publisher) {
         return;
       }
+#endif
 
       has_publishers = true;
 
@@ -189,21 +197,31 @@ void FdbusServer::refresh_subscribers(fdbus::CMethodLoopTimer<FdbusServer>* time
 
   fdbus::tFdbSubscribeMsgTbl subscriptions;
 
-  if VUNLIKELY (!context()->sendSyncEndeavor([&](fdbus::CBaseJob::Ptr&) { getSubscribeTable(subscriptions); })) {
+  if VUNLIKELY (!context()->sendSyncEndeavor(
+                    [this, &subscriptions](fdbus::CBaseJob::Ptr&) { getSubscribeTable(subscriptions); })) {
     return;
   }
 
   bool has_publishers = false;
-  traverse_sub_connect_callback([&](NodeImpl* impl, const auto& callback) {
+  traverse_sub_connect_callback([&has_publishers, &subscriptions](NodeImpl* impl, const auto& callback) {
+    const auto* transport = impl->get_target_transport<FdbusTransport>();
+
+    if (!transport || transport->get_impl_type() != kPublisher) {
+      return;
+    }
+
+#if defined(NDEBUG) || defined(__ANDROID__)
+    auto* publisher = static_cast<PublisherImpl*>(impl);
+#else
     auto* publisher = dynamic_cast<PublisherImpl*>(impl);
 
     if (!publisher) {
       return;
     }
+#endif
 
     has_publishers = true;
-    const auto* transport = impl->get_target_transport<FdbusTransport>();
-    const auto matches = [&](int32_t code) {
+    const auto matches = [&subscriptions, transport](int32_t code) {
       const auto iter = subscriptions.find(code);
       return iter != subscriptions.end() && (iter->second.count(transport->event) != 0 || iter->second.count("") != 0);
     };
@@ -234,13 +252,13 @@ void FdbusServer::onSubscribe(fdbus::CBaseJob::Ptr& msg_ref) {
 
   FDB_BEGIN_FOREACH_SIGNAL(msg, sub_item) {
     traverse_sub_connect_callback([this, sub_item](NodeImpl* impl, const auto& callback) {
-      const auto* transport_ptr = impl->get_target_transport<FdbusTransport>();
-      const auto code = static_cast<int32_t>(transport_ptr->hash_code);
+      const auto* transport = impl->get_target_transport<FdbusTransport>();
+      const auto code = static_cast<int32_t>(transport->hash_code);
       const auto subscribed = sub_item->msg_code();
 
       if ((subscribed != code && subscribed != fdbMakeGroup(code) &&
            subscribed != fdbMakeGroupEvent(FDB_EVENT_ALL_GROUPS)) ||
-          (sub_item->has_topic() && !sub_item->topic().empty() && transport_ptr->event != sub_item->topic())) {
+          (sub_item->has_topic() && !sub_item->topic().empty() && transport->event != sub_item->topic())) {
         return;
       }
 
@@ -270,42 +288,44 @@ void FdbusServer::onInvoke(fdbus::CBaseJob::Ptr& msg_ref) {
   NodeImpl::LoopGatePtr loop_gate;
   MessageLoop* message_loop = nullptr;
 
-  traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
-    const auto* transport_ptr = impl->get_target_transport<FdbusTransport>();
+  traverse_req_resp_callback(
+      [this, msg, &message_loop, &owner, &loop_gate, &req_data, &msg_ref](NodeImpl* impl, const auto& callback) {
+        const auto* transport = impl->get_target_transport<FdbusTransport>();
 
-    if VUNLIKELY (static_cast<int32_t>(transport_ptr->hash_code) != msg->code() || impl->has_suspend) {
-      ignore_called();
-      return;
-    }
+        if VUNLIKELY (static_cast<int32_t>(transport->hash_code) != msg->code() ||
+                      impl->has_suspend.load(std::memory_order_acquire)) {
+          ignore_called();
+          return;
+        }
 
-    if VUNLIKELY (has_called()) {
-      VLOG_F(*transport_ptr, "Two identical service requests.");
-      return;
-    }
+        if VUNLIKELY (has_called()) {
+          VLOG_F(*transport, "Two identical service requests.");
+          return;
+        }
 
-    message_loop = impl->get_message_loop();
+        message_loop = impl->get_message_loop();
 
-    if (message_loop) {
-      owner = impl;
-      loop_gate = impl->get_loop_gate();
-      return;
-    }
+        if (message_loop) {
+          owner = impl;
+          loop_gate = impl->get_loop_gate();
+          return;
+        }
 
-    if (static_cast<ServerImpl*>(impl)->is_resp_type && msg->needReply()) {
-      Bytes resp_data;
+        if (static_cast<ServerImpl*>(impl)->is_resp_type && msg->needReply()) {
+          Bytes resp_data;
 
-      callback(0, req_data, &resp_data);
+          callback(0, req_data, &resp_data);
 
-      fdbus::CBaseMessage::reply(msg_ref, resp_data.data(), resp_data.size());
-    } else {
-      callback(0, req_data, nullptr);
-    }
-  });
+          fdbus::CBaseMessage::reply(msg_ref, resp_data.data(), resp_data.size());
+        } else {
+          callback(0, req_data, nullptr);
+        }
+      });
 
   if (message_loop) {
     const bool posted = NodeImpl::post_to_loop_gate(
-        loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, request_ref = msg_ref]() mutable {
-          auto self = weak.lock();
+        loop_gate, message_loop, [weak_self = weak_from_this(), owner, message_loop, request_ref = msg_ref]() mutable {
+          auto self = weak_self.lock();
 
           auto reply_unavailable = [&request_ref]() {
             auto* request = fdbus::castToMessage<fdbus::CBaseMessage*>(request_ref);
@@ -322,26 +342,27 @@ void FdbusServer::onInvoke(fdbus::CBaseJob::Ptr& msg_ref) {
 
           bool handled = false;
 
-          self->invoke_req_resp_callback(owner, [&](NodeImpl* target, const auto& target_callback) {
-            if VUNLIKELY (target->get_message_loop() != message_loop ||
-                          target->has_suspend.load(std::memory_order_relaxed)) {
-              return;
-            }
+          self->invoke_req_resp_callback(
+              owner, [message_loop, &handled, &request_ref](NodeImpl* target, const auto& target_callback) {
+                if VUNLIKELY (target->get_message_loop() != message_loop ||
+                              target->has_suspend.load(std::memory_order_acquire)) {
+                  return;
+                }
 
-            handled = true;
+                handled = true;
 
-            auto* request = fdbus::castToMessage<fdbus::CBaseMessage*>(request_ref);
-            Bytes data = Bytes::shallow_copy(request->getPayloadBuffer(), request->getPayloadSize());
+                auto* request = fdbus::castToMessage<fdbus::CBaseMessage*>(request_ref);
+                Bytes data = Bytes::shallow_copy(request->getPayloadBuffer(), request->getPayloadSize());
 
-            if (static_cast<ServerImpl*>(target)->is_resp_type && request->needReply()) {
-              Bytes response;
+                if (static_cast<ServerImpl*>(target)->is_resp_type && request->needReply()) {
+                  Bytes response;
 
-              target_callback(0, data, &response);
-              fdbus::CBaseMessage::reply(request_ref, response.data(), response.size());
-            } else {
-              target_callback(0, data, nullptr);
-            }
-          });
+                  target_callback(0, data, &response);
+                  fdbus::CBaseMessage::reply(request_ref, response.data(), response.size());
+                } else {
+                  target_callback(0, data, nullptr);
+                }
+              });
 
           if VUNLIKELY (!handled) {
             reply_unavailable();
@@ -382,10 +403,10 @@ FdbusClient::FdbusClient(const FdbusID& id) {
 FdbusClient::~FdbusClient() {
   quit_flag_.store(true, std::memory_order_release);
 
-  prepareDestroy();
-
   timer_.stop();
   timer_.detach();
+
+  prepareDestroy();
 }
 
 std::any FdbusClient::get_native_handle() const { return this; }
@@ -393,11 +414,11 @@ std::any FdbusClient::get_native_handle() const { return this; }
 bool FdbusClient::is_connected() const { return connected_.load(std::memory_order_acquire); }
 
 void FdbusClient::remove_subscriber(NodeImpl* owner) {
-  invoke_callback(owner, [&] {
+  invoke_callback(owner, [this, owner]() {
     const auto* transport = owner->get_target_transport<FdbusTransport>();
     bool subscribed = false;
     bool shared = false;
-    traverse_server_connect_callback([&](NodeImpl* impl, const auto&) {
+    traverse_server_connect_callback([owner, &subscribed, transport, &shared](NodeImpl* impl, const auto&) {
       if (impl == owner) {
         subscribed = true;
       } else if (impl->init_impl_type != kClient &&
@@ -448,7 +469,7 @@ void FdbusClient::start_timer() {
 }
 
 bool FdbusClient::call(NodeImpl* owner, uint32_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                       int32_t timeout_ms, bool dispatch, AckManager::RequestPtr ack_request) {
+                       int32_t timeout_ms, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
   if VUNLIKELY (!callback) {
     return send(channel, req_data.data(), req_data.size(), FDB_QOS_RELIABLE);
   }
@@ -465,16 +486,21 @@ bool FdbusClient::call(NodeImpl* owner, uint32_t channel, const Bytes& req_data,
             return;
           }
 
-          AckManager::notify(std::move(ack),
-                             [&]() { callback(Bytes::shallow_copy(msg->getPayloadBuffer(), msg->getPayloadSize())); });
+          AckManager::notify(std::move(ack), [&callback, msg]() {
+            callback(Bytes::shallow_copy(msg->getPayloadBuffer(), msg->getPayloadSize()));
+          });
         },
         req_data.data(), req_data.size(), nullptr, timeout_ms, FDB_QOS_RELIABLE);
   }
 
+  if VUNLIKELY (impl_token == 0U) {
+    return false;
+  }
+
   return invoke(
       channel,
-      [weak_self = weak_from_this(), owner, channel, callback = std::move(callback)](fdbus::CBaseJob::Ptr& msg_ref,
-                                                                                     fdbus::CFdbBaseObject*) mutable {
+      [weak_self = weak_from_this(), owner, impl_token, channel, callback = std::move(callback)](
+          fdbus::CBaseJob::Ptr& msg_ref, fdbus::CFdbBaseObject*) mutable {
         auto* msg = fdbus::castToMessage<fdbus::CBaseMessage*>(msg_ref);
 
         if VUNLIKELY (msg->isStatus() || msg->code() != static_cast<int32_t>(channel)) {
@@ -490,7 +516,7 @@ bool FdbusClient::call(NodeImpl* owner, uint32_t channel, const Bytes& req_data,
         MessageLoop* message_loop = nullptr;
         NodeImpl::LoopGatePtr loop_gate;
 
-        self->invoke_callback(owner, [&] {
+        self->invoke_callback(owner, impl_token, [&message_loop, owner, &callback, msg, &loop_gate]() {
           message_loop = owner->get_message_loop();
 
           if (!message_loop) {
@@ -504,18 +530,21 @@ bool FdbusClient::call(NodeImpl* owner, uint32_t channel, const Bytes& req_data,
         if (message_loop) {
           NodeImpl::post_to_loop_gate(
               loop_gate, message_loop,
-              [weak_self = std::move(weak_self), owner, callback = std::move(callback), msg_ref,
+              [weak_self = std::move(weak_self), owner, impl_token, callback = std::move(callback), msg_ref,
                message_loop]() mutable {
                 auto self = weak_self.lock();
-                bool attached = false;
 
-                if (self) {
-                  self->invoke_callback(owner, [&] { attached = owner->get_message_loop() == message_loop; });
+                if VUNLIKELY (!self) {
+                  return;
                 }
+
+                bool attached = false;
+                self->invoke_callback(owner, impl_token, [&attached, owner, message_loop]() {
+                  attached = owner->get_message_loop() == message_loop;
+                });
 
                 if VLIKELY (attached) {
                   auto* response = fdbus::castToMessage<fdbus::CBaseMessage*>(msg_ref);
-
                   callback(Bytes::shallow_copy(response->getPayloadBuffer(), response->getPayloadSize()));
                 }
               });
@@ -544,11 +573,11 @@ void FdbusClient::onBroadcast(fdbus::CBaseJob::Ptr& msg_ref) {
   LoopRoute first_route;
   std::vector<LoopRoute> other_routes;
 
-  traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
-    const auto* transport_ptr = impl->get_target_transport<FdbusTransport>();
+  traverse_msg_callback([msg, &msg_data, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
+    const auto* transport = impl->get_target_transport<FdbusTransport>();
 
-    if VUNLIKELY (static_cast<int32_t>(transport_ptr->hash_code) != msg->code() || impl->has_suspend ||
-                  transport_ptr->event != msg->topic()) {
+    if VUNLIKELY (static_cast<int32_t>(transport->hash_code) != msg->code() ||
+                  impl->has_suspend.load(std::memory_order_acquire) || transport->event != msg->topic()) {
       return;
     }
 
@@ -564,31 +593,34 @@ void FdbusClient::onBroadcast(fdbus::CBaseJob::Ptr& msg_ref) {
     }
   });
 
-  auto post = [&](const LoopRoute& target) {
-    post_to_subscriber_loop(target, [weak = weak_from_this(), message_ref = msg_ref, loop = target.loop]() mutable {
-      auto self = weak.lock();
+  if (!first_route.loop) {
+    return;
+  }
 
-      if VUNLIKELY (!self) {
-        return;
-      }
+  auto post = [this, &msg_ref](const LoopRoute& target) {
+    post_to_subscriber_loop(
+        target, [weak_self = weak_from_this(), message_ref = msg_ref, loop = target.loop]() mutable {
+          auto self = weak_self.lock();
 
-      auto* message = fdbus::castToMessage<fdbus::CBaseMessage*>(message_ref);
-      Bytes data = Bytes::shallow_copy(message->getPayloadBuffer(), message->getPayloadSize());
+          if VUNLIKELY (!self) {
+            return;
+          }
 
-      self->traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
-        const auto* transport = impl->get_target_transport<FdbusTransport>();
+          auto* message = fdbus::castToMessage<fdbus::CBaseMessage*>(message_ref);
+          Bytes data = Bytes::shallow_copy(message->getPayloadBuffer(), message->getPayloadSize());
 
-        if (impl->get_message_loop() == loop && !impl->has_suspend &&
-            static_cast<int32_t>(transport->hash_code) == message->code() && transport->event == message->topic()) {
-          callback(data);
-        }
-      });
-    });
+          self->traverse_msg_callback([loop, message, &data](NodeImpl* impl, const auto& callback) {
+            const auto* transport = impl->get_target_transport<FdbusTransport>();
+
+            if (impl->get_message_loop() == loop && !impl->has_suspend.load(std::memory_order_acquire) &&
+                static_cast<int32_t>(transport->hash_code) == message->code() && transport->event == message->topic()) {
+              callback(data);
+            }
+          });
+        });
   };
 
-  if (first_route.loop) {
-    post(first_route);
-  }
+  post(first_route);
 
   for (const auto& route : other_routes) {
     post(route);

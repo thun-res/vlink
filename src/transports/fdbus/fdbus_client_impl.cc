@@ -39,11 +39,11 @@ void FdbusClientImpl::init() {
   static auto& factory = FdbusFactory::get();
 
   transport_.hash_code = Helpers::get_hash_code(transport_.event);
-  callback_state_ = std::make_shared<CallbackState>();
 
   object_ = factory.get_object<Object>({kImplType, transport_.mode, transport_.address});
 
   object_->add_impl(this);
+  impl_token_.store(object_->get_impl_token(this), std::memory_order_release);
 
   object_->start_timer();
 
@@ -53,12 +53,14 @@ void FdbusClientImpl::init() {
 }
 
 void FdbusClientImpl::deinit() {
-  {
-    std::lock_guard lock(callback_state_->mtx);
-    callback_state_->active = false;
+  impl_token_.store(0U, std::memory_order_release);
+  ack_manager_.clear();
+
+  if (object_) {
+    object_->remove_impl(this);
   }
 
-  object_->remove_impl(this);
+  detach();
 }
 
 void FdbusClientImpl::interrupt() {
@@ -82,7 +84,7 @@ bool FdbusClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
     ack_manager_.reset_interrupted();
 
     if VUNLIKELY (object_->worker()->isSelf()) {
-      VLOG_W("Blocking call is not allowed on the fdbus worker thread.");
+      VLOG_W("FdbusClientImpl: Blocking call is not allowed on the fdbus worker thread.");
       return false;
     }
 
@@ -113,26 +115,15 @@ bool FdbusClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
 
     auto ack_request = ack_manager_.create_request();
 
-    return ack_manager_.process(ack_request, remaining_ms, [&]() {
-      return object_->call(this, transport_.hash_code, req_data, std::move(callback), object_timeout, false,
-                           std::move(ack_request));
-    });
+    return ack_manager_.process(ack_request, remaining_ms,
+                                [this, &req_data, &callback, object_timeout, &ack_request]() {
+                                  return object_->call(this, transport_.hash_code, req_data, std::move(callback),
+                                                       object_timeout, false, std::move(ack_request));
+                                });
   }
 
-  auto callback_state = callback_state_;
-
-  auto response_callback = [callback_state = std::move(callback_state),
-                            callback = std::move(callback)](const Bytes& resp_data) {
-    std::lock_guard lock(callback_state->mtx);
-
-    if VUNLIKELY (!callback_state->active) {
-      return;
-    }
-
-    callback(resp_data);
-  };
-
-  return object_->call(this, transport_.hash_code, req_data, std::move(response_callback));
+  return object_->call(this, transport_.hash_code, req_data, std::move(callback), 0, true, nullptr,
+                       impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink
