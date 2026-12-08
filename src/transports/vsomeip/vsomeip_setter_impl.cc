@@ -23,6 +23,8 @@
 
 #include "./vsomeip_setter_impl.h"
 
+#include <utility>
+
 #include "./extension/someip_serializer.h"
 
 namespace vlink {
@@ -47,14 +49,12 @@ void VSomeipSetterImpl::init() {
 }
 
 void VSomeipSetterImpl::deinit() {
-  if VUNLIKELY (!object_) {
-    return;
-  }
+  if (object_) {
+    object_->remove_impl(this);
 
-  object_->remove_impl(this);
-
-  if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
-    object_->release_event(transport_.method, transport_.groups, false);
+    if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
+      object_->release_event(transport_.method, transport_.groups, false);
+    }
   }
 }
 
@@ -79,6 +79,10 @@ void VSomeipSetterImpl::write(const Bytes& msg_data) {
   object_->app()->notify(transport_.service, transport_.instance, transport_.method, payload);
 }
 
-void VSomeipSetterImpl::sync(SyncCallback&& callback) { callback(); }
+void VSomeipSetterImpl::sync(SyncCallback&& callback) {
+  if VLIKELY (callback) {
+    callback();
+  }
+}
 
 }  // namespace vlink

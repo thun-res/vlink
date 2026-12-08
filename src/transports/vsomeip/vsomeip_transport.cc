@@ -146,9 +146,9 @@ static bool remap_vsomeip_env_topic(const Protocol& input, std::string_view topi
         return table;
       }
 
-      VLOG_E("Invalid SOME/IP topic map: ", path);
+      VLOG_E("VSomeipTransport: Invalid SOME/IP topic map: ", path, ".");
     } catch (const std::system_error& e) {
-      VLOG_E("Failed to read SOME/IP topic map: ", path, ": ", e.what());
+      VLOG_E("VSomeipTransport: Failed to read SOME/IP topic map: ", path, ": ", e.what(), ".");
     }
 
     return nlohmann::json{};
@@ -181,7 +181,7 @@ static bool remap_vsomeip_env_topic(const Protocol& input, std::string_view topi
   }
 
   if VUNLIKELY (endpoint_view.empty() || endpoint_view.find("://") != std::string_view::npos) {
-    VLOG_E("Invalid SOME/IP topic mapping for ", input.str, ": ", mapped);
+    VLOG_E("VSomeipTransport: Invalid SOME/IP topic mapping for ", input.str, ": ", mapped, ".");
     return false;
   }
 
@@ -202,7 +202,7 @@ static bool remap_vsomeip_env_topic(const Protocol& input, std::string_view topi
     dictionary = std::move(merged_dictionary);
     fragment = input.fragment.empty() ? endpoint.get_fragment() : input.fragment;
   } catch (const Exception::RuntimeError& e) {
-    VLOG_E("Invalid SOME/IP topic mapping for ", input.str, ": ", e.what());
+    VLOG_E("VSomeipTransport: Invalid SOME/IP topic mapping for ", input.str, ": ", e.what(), ".");
     return false;
   }
 

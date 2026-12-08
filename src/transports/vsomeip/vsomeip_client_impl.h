@@ -24,8 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <mutex>
-#include <utility>
 
 #include "./impl/ack_manager.h"
 #include "./impl/client_impl.h"

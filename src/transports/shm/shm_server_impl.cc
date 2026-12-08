@@ -44,18 +44,26 @@ void ShmServerImpl::init() {
 }
 
 void ShmServerImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
-bool ShmServerImpl::suspend() { return object_->suspend(); }
+bool ShmServerImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
 
-bool ShmServerImpl::resume() { return object_->resume(); }
+  return true;
+}
 
-bool ShmServerImpl::is_suspend() const { return object_->is_suspend(); }
+bool ShmServerImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool ShmServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 bool ShmServerImpl::is_support_loan() const { return true; }
 

@@ -25,8 +25,6 @@
 
 #include <utility>
 
-#include "./base/helpers.h"
-
 namespace vlink {
 
 // ZenohPublisherImpl
@@ -52,11 +50,11 @@ void ZenohPublisherImpl::init() {
 }
 
 void ZenohPublisherImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
 const Transport* ZenohPublisherImpl::get_transport() const { return &transport_; }

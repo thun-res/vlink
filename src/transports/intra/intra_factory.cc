@@ -48,7 +48,7 @@ struct IntraAckCancelGuard final {
   VLINK_DISALLOW_COPY_AND_ASSIGN(IntraAckCancelGuard)
 };
 
-constexpr size_t kMaxTaskSize = 10000U;
+static constexpr size_t kMaxTaskSize = 10000U;
 
 // IntraPipeline
 size_t IntraPipeline::get_max_task_count() const { return kMaxTaskSize; }
@@ -116,7 +116,7 @@ void IntraNode::deliver_data(MessageLoop* target_loop, uint32_t channel, const D
       loop = pipeline_;
     }
 
-    if VUNLIKELY (impl->has_suspend.load(std::memory_order_relaxed) || loop != target_loop) {
+    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire) || loop != target_loop) {
       return;
     }
 
@@ -132,17 +132,12 @@ void IntraNode::deliver_data(MessageLoop* target_loop, uint32_t channel, const D
 
 template <typename DataT>
 bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
-  struct LoopRoute final {
-    NodeImpl::LoopGatePtr gate;
-    MessageLoop* loop{nullptr};
-  };
-
   LoopRoute first_route{};
   std::vector<LoopRoute> other_routes;
   bool delivered = false;
 
   auto route = [this, &data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
-    if VUNLIKELY (impl->has_suspend.load(std::memory_order_relaxed)) {
+    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
       return;
     }
 
@@ -153,11 +148,10 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
       callback(data);
       delivered = true;
     } else if (!first_route.loop) {
-      first_route = {attached_loop ? impl->get_loop_gate() : nullptr, loop};
+      first_route = {loop, attached_loop ? impl->get_loop_gate() : nullptr};
     } else if (loop != first_route.loop &&
-               std::find_if(other_routes.begin(), other_routes.end(),
-                            [loop](const LoopRoute& item) { return item.loop == loop; }) == other_routes.end()) {
-      other_routes.push_back({attached_loop ? impl->get_loop_gate() : nullptr, loop});
+               std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
+      other_routes.push_back({loop, attached_loop ? impl->get_loop_gate() : nullptr});
     }
   };
 
@@ -172,7 +166,7 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
       return delivered;
     }
 
-    first_route = {nullptr, pipeline_};
+    first_route = {pipeline_, nullptr};
   }
 
   if constexpr (std::is_same_v<DataT, Bytes>) {
@@ -312,14 +306,15 @@ bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
   bool delivered = false;
   bool replied = false;
 
-  invoke_req_resp_callback(server, [&, this](NodeImpl* impl, const auto& handler) {
+  invoke_req_resp_callback(server, [this, requester, target_loop, &delivered, &callback, &request, &response, &replied](
+                                       NodeImpl* impl, const auto& handler) {
     auto* loop = impl->get_message_loop();
 
     if (!loop) {
       loop = pipeline_;
     }
 
-    if VUNLIKELY (!is_contains_impl(requester) || impl->has_suspend.load(std::memory_order_relaxed) ||
+    if VUNLIKELY (!is_contains_impl(requester) || impl->has_suspend.load(std::memory_order_acquire) ||
                   loop != target_loop) {
       return;
     }
@@ -343,7 +338,7 @@ bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
   }
 
   if (ack_request) {
-    AckManager::notify(std::move(ack_request), [&]() { callback(response); });
+    AckManager::notify(std::move(ack_request), [&callback, &response]() { callback(response); });
     return true;
   }
 
@@ -351,7 +346,7 @@ bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
   MessageLoop* loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  invoke_callback(requester, [&]() {
+  invoke_callback(requester, [&loop, requester, &callback, &response, &loop_gate]() {
     loop = requester->get_message_loop();
 
     if (!loop) {
@@ -383,8 +378,9 @@ bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
                                          }
 
                                          bool attached = false;
-                                         self->invoke_callback(
-                                             requester, [&]() { attached = requester->get_message_loop() == loop; });
+                                         self->invoke_callback(requester, [&attached, requester, loop]() {
+                                           attached = requester->get_message_loop() == loop;
+                                         });
 
                                          if VLIKELY (attached) {
                                            callback(response);
@@ -404,28 +400,29 @@ bool IntraNode::call(NodeImpl* requester, IntraType type, uint32_t channel, cons
   MessageLoop* attached_loop = nullptr;
   MessageLoop* target_loop = nullptr;
 
-  traverse_req_resp_callback([&](NodeImpl* impl, const auto&) {
-    if VUNLIKELY (impl->has_suspend.load(std::memory_order_relaxed)) {
-      return;
-    }
+  traverse_req_resp_callback(
+      [this, &found, &server, &attached_loop, &server_loop_gate, &target_loop](NodeImpl* impl, const auto&) {
+        if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
+          return;
+        }
 
-    if VUNLIKELY (found) {
-      const auto* transport = impl->get_target_transport<IntraTransport>();
-      VLOG_F(*transport, "Two identical service requests.");
-      return;
-    }
+        if VUNLIKELY (found) {
+          const auto* transport = impl->get_target_transport<IntraTransport>();
+          VLOG_F(*transport, "Two identical service requests.");
+          return;
+        }
 
-    found = true;
-    server = impl;
-    attached_loop = impl->get_message_loop();
+        found = true;
+        server = impl;
+        attached_loop = impl->get_message_loop();
 
-    if (attached_loop) {
-      server_loop_gate = impl->get_loop_gate();
-      target_loop = attached_loop;
-    } else {
-      target_loop = pipeline_;
-    }
-  });
+        if (attached_loop) {
+          server_loop_gate = impl->get_loop_gate();
+          target_loop = attached_loop;
+        } else {
+          target_loop = pipeline_;
+        }
+      });
 
   if (server) {
     const bool in_same_thread = inline_if_same_thread && target_loop != nullptr &&

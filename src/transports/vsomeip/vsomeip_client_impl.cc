@@ -51,9 +51,17 @@ void VSomeipClientImpl::init() {
 }
 
 void VSomeipClientImpl::deinit() {
+  if (object_) {
+    object_->cancel_calls(this);
+  }
+
+  ack_manager_.clear();
+
+  if (object_) {
+    object_->remove_impl(this);
+  }
+
   detach();
-  object_->cancel_calls(this);
-  object_->remove_impl(this);
 }
 
 void VSomeipClientImpl::interrupt() {
@@ -111,11 +119,12 @@ bool VSomeipClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std:
     uint64_t seq = 0;
     bool has_seq = false;
 
-    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
-      has_seq =
-          object_->call(this, transport_.method, req_data, std::move(callback), &seq, false, std::move(ack_request));
-      return has_seq;
-    });
+    const bool result =
+        ack_manager_.process(ack_request, remaining_ms, [this, &has_seq, &req_data, &callback, &seq, &ack_request]() {
+          has_seq = object_->call(this, transport_.method, req_data, std::move(callback), &seq, false,
+                                  std::move(ack_request));
+          return has_seq;
+        });
 
     if VUNLIKELY (!result && has_seq) {
       object_->remove_response_callback(seq);

@@ -24,8 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <string>
-#include <utility>
 
 #include "./impl/server_impl.h"
 #include "./vsomeip_factory.h"

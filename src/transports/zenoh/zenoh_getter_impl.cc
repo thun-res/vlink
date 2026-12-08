@@ -25,8 +25,6 @@
 
 #include <utility>
 
-#include "./base/helpers.h"
-
 namespace vlink {
 
 // ZenohGetterImpl
@@ -50,13 +48,10 @@ void ZenohGetterImpl::init() {
 void ZenohGetterImpl::deinit() {
   if (object_) {
     object_->undeclare_getter(&token_);
+    object_->remove_impl(this);
   }
 
   detach();
-
-  if (object_) {
-    object_->remove_impl(this);
-  }
 }
 
 bool ZenohGetterImpl::suspend() {
@@ -79,7 +74,6 @@ const AbstractNode* ZenohGetterImpl::get_abstract_node() const { return object_.
 
 bool ZenohGetterImpl::listen(MsgCallback&& callback) {
   object_->register_msg_callback(this, std::move(callback));
-
   object_->subscribe();
 
   return object_->declare_getter(&token_);

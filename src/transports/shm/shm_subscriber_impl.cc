@@ -55,11 +55,11 @@ void ShmSubscriberImpl::init() {
 }
 
 void ShmSubscriberImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
 bool ShmSubscriberImpl::suspend() {

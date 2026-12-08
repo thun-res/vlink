@@ -25,8 +25,6 @@
 
 #include <utility>
 
-#include "./base/helpers.h"
-
 namespace vlink {
 
 // ZenohServerImpl
@@ -46,18 +44,26 @@ void ZenohServerImpl::init() {
 }
 
 void ZenohServerImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
-bool ZenohServerImpl::suspend() { return object_->suspend(); }
+bool ZenohServerImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
 
-bool ZenohServerImpl::resume() { return object_->resume(); }
+  return true;
+}
 
-bool ZenohServerImpl::is_suspend() const { return object_->is_suspend(); }
+bool ZenohServerImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool ZenohServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* ZenohServerImpl::get_transport() const { return &transport_; }
 

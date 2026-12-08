@@ -53,31 +53,29 @@ void VSomeipSubscriberImpl::init() {
 }
 
 void VSomeipSubscriberImpl::deinit() {
-  if VUNLIKELY (!object_) {
-    return;
-  }
+  if (object_) {
+    object_->remove_impl(this);
 
-  object_->remove_impl(this);
-
-  if (has_acquired_event_) {
-    has_acquired_event_ = false;
-    object_->release_event(transport_.method, transport_.groups);
+    if (has_acquired_event_) {
+      has_acquired_event_ = false;
+      object_->release_event(transport_.method, transport_.groups);
+    }
   }
 }
 
 bool VSomeipSubscriberImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool VSomeipSubscriberImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool VSomeipSubscriberImpl::is_suspend() const { return has_suspend; }
+bool VSomeipSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* VSomeipSubscriberImpl::get_transport() const { return &transport_; }
 

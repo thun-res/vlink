@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/setter_impl.h"
 #include "./intra_factory.h"
@@ -48,7 +47,7 @@ class IntraSetterImpl final : public SetterImpl {
 
   const AbstractNode* get_abstract_node() const override;
 
-  void write(const Bytes& value_data) override;
+  void write(const Bytes& msg_data) override;
 
   void sync(SyncCallback&& callback) override;
 

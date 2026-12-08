@@ -47,30 +47,31 @@ void IntraSubscriberImpl::init() {
 }
 
 void IntraSubscriberImpl::deinit() {
-  bool was_listened = is_listened;
+  const bool was_listened = is_listened;
 
-  object_->remove_impl(this);
-  object_->update_subscriber_state();
-  is_listened = false;
+  if (object_) {
+    object_->remove_impl(this);
+    object_->update_subscriber_state();
 
-  if (was_listened && !object_->has_subscribers()) {
-    object_->traverse_sub_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+    if (was_listened && !object_->has_subscribers()) {
+      object_->traverse_sub_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+    }
   }
 }
 
 bool IntraSubscriberImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool IntraSubscriberImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool IntraSubscriberImpl::is_suspend() const { return has_suspend; }
+bool IntraSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* IntraSubscriberImpl::get_transport() const { return &transport_; }
 

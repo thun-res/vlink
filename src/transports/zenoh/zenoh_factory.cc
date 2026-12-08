@@ -2065,7 +2065,7 @@ ZenohServer::ZenohServer(const ZenohID& id) {
 }
 
 ZenohServer::~ZenohServer() {
-  is_suspend_.store(true, std::memory_order_release);
+  quit_flag_.store(true, std::memory_order_release);
   query_cleanup_timer_.reset();
 #ifdef VLINK_ENABLE_ZENOH_PICO
   if (local_server_registered_) {
@@ -2089,18 +2089,6 @@ ZenohServer::~ZenohServer() {
 }
 
 std::any ZenohServer::get_native_handle() const { return this; }
-
-bool ZenohServer::suspend() {
-  is_suspend_.store(true, std::memory_order_release);
-  return true;
-}
-
-bool ZenohServer::resume() {
-  is_suspend_.store(false, std::memory_order_release);
-  return true;
-}
-
-bool ZenohServer::is_suspend() const { return is_suspend_.load(std::memory_order_acquire); }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 bool ZenohServer::is_support_loan() const {
@@ -2207,10 +2195,12 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
   std::shared_ptr<ZenohPayloadView> retained;
   bool loop_needs_query = false;
 
-  traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
+  traverse_req_resp_callback([this, channel, &owner, &target_loop, &loop_gate, &retained, &payload, &loop_needs_query,
+                              seq, query, requested_timeout](NodeImpl* impl, const auto& callback) {
     const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
 
-    if (static_cast<uint64_t>(transport_ptr->hash_code) != channel) {
+    if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+                  impl->has_suspend.load(std::memory_order_acquire)) {
       ignore_called();
       return;
     }
@@ -2270,18 +2260,20 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 
           bool is_deferred = false;
 
-          self->invoke_req_resp_callback(owner, [&](NodeImpl* target, const auto& target_callback) {
-            if VUNLIKELY (target->get_message_loop() != target_loop) {
-              return;
-            }
+          self->invoke_req_resp_callback(
+              owner, [target_loop, &payload, seq, &is_deferred](NodeImpl* target, const auto& target_callback) {
+                if VUNLIKELY (target->get_message_loop() != target_loop ||
+                              target->has_suspend.load(std::memory_order_acquire)) {
+                  return;
+                }
 
-            const auto bytes = Bytes::shallow_copy(payload->data, payload->size);
-            auto* server = static_cast<ServerImpl*>(target);
-            Bytes response;
+                const auto bytes = Bytes::shallow_copy(payload->data, payload->size);
+                auto* server = static_cast<ServerImpl*>(target);
+                Bytes response;
 
-            target_callback(seq, bytes, server->is_resp_type ? &response : nullptr);
-            is_deferred = server->is_resp_type && !server->is_sync_type.load(std::memory_order_acquire);
-          });
+                target_callback(seq, bytes, server->is_resp_type ? &response : nullptr);
+                is_deferred = server->is_resp_type && !server->is_sync_type.load(std::memory_order_acquire);
+              });
 
           if (loop_needs_query && !is_deferred) {
             self->drop_query(seq);
@@ -2297,11 +2289,7 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 void ZenohServer::on_data_callback(z_loaned_query_t* query, void* context) {
   auto* instance = static_cast<ZenohServer*>(context);
 
-  if VUNLIKELY (!ZenohFactory::get().has_object(instance)) {
-    return;
-  }
-
-  if VUNLIKELY (instance->is_suspend_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!ZenohFactory::get().has_object(instance) || instance->quit_flag_.load(std::memory_order_acquire)) {
     return;
   }
 
@@ -2683,7 +2671,7 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 
   if VLIKELY (pending.callback) {
     if (!pending.dispatch) {
-      AckManager::notify(std::move(pending.ack), [&]() { pending.callback(resp_bytes); });
+      AckManager::notify(std::move(pending.ack), [&pending, &resp_bytes]() { pending.callback(resp_bytes); });
       return;
     }
 
@@ -2691,7 +2679,7 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
     NodeImpl::LoopGatePtr loop_gate;
     std::shared_ptr<ZenohPayloadView> retained;
 
-    instance->invoke_callback(pending.owner, [&]() {
+    instance->invoke_callback(pending.owner, [&pending, &target_loop, &loop_gate, &retained, &payload, &resp_bytes]() {
       auto* message_loop = pending.owner->get_message_loop();
 
       if (message_loop) {
@@ -2715,8 +2703,9 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 
                                     bool attached = false;
 
-                                    self->invoke_callback(
-                                        owner, [&]() { attached = owner->get_message_loop() == target_loop; });
+                                    self->invoke_callback(owner, [&attached, owner, target_loop]() {
+                                      attached = owner->get_message_loop() == target_loop;
+                                    });
 
                                     if VLIKELY (attached) {
                                       callback(Bytes::shallow_copy(payload->data, payload->size));
@@ -3522,35 +3511,36 @@ void ZenohSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t g
   LoopRoute first_route;
   std::vector<LoopRoute> other_routes;
 
-  traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
-    const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
+  traverse_msg_callback(
+      [channel, &bytes, &first_route, &other_routes, &retained, &payload](NodeImpl* impl, const auto& callback) {
+        const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
 
-    if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
-                  impl->has_suspend.load(std::memory_order_acquire)) {
-      return;
-    }
+        if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+                      impl->has_suspend.load(std::memory_order_acquire)) {
+          return;
+        }
 
-    auto* message_loop = impl->get_message_loop();
+        auto* message_loop = impl->get_message_loop();
 
-    if (!message_loop) {
-      callback(bytes);
-      return;
-    }
+        if (!message_loop) {
+          callback(bytes);
+          return;
+        }
 
-    if (message_loop == first_route.loop ||
-        std::find(other_routes.begin(), other_routes.end(), message_loop) != other_routes.end()) {
-      return;
-    }
+        if (message_loop == first_route.loop ||
+            std::find(other_routes.begin(), other_routes.end(), message_loop) != other_routes.end()) {
+          return;
+        }
 
-    if (!first_route.loop) {
-      retained = payload.retain();
-      first_route = {message_loop, impl->get_loop_gate()};
-    } else {
-      other_routes.push_back({message_loop, impl->get_loop_gate()});
-    }
-  });
+        if (!first_route.loop) {
+          retained = payload.retain();
+          first_route = {message_loop, impl->get_loop_gate()};
+        } else {
+          other_routes.push_back({message_loop, impl->get_loop_gate()});
+        }
+      });
 
-  auto post = [&](const LoopRoute& route) {
+  auto post = [this, channel, &retained](const LoopRoute& route) {
     post_to_subscriber_loop(route, [weak_self = weak_from_this(), channel, message_loop = route.loop, retained]() {
       auto self = weak_self.lock();
 
@@ -3560,7 +3550,7 @@ void ZenohSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t g
 
       const auto message = Bytes::shallow_copy(retained->data, retained->size);
 
-      self->traverse_msg_callback([&](NodeImpl* target, const auto& target_callback) {
+      self->traverse_msg_callback([message_loop, channel, &message](NodeImpl* target, const auto& target_callback) {
         if (target->get_message_loop() == message_loop && !target->has_suspend.load(std::memory_order_acquire) &&
             static_cast<uint64_t>(target->get_target_transport<ZenohTransport>()->hash_code) == channel) {
           target_callback(message);

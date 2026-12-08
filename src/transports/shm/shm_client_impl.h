@@ -23,10 +23,7 @@
 
 #pragma once
 
-#include <atomic>
 #include <memory>
-#include <unordered_map>
-#include <utility>
 
 #include "./impl/ack_manager.h"
 #include "./impl/client_impl.h"
@@ -35,7 +32,7 @@
 namespace vlink {
 
 // ShmClientImpl
-class ShmClientImpl final : public ClientImpl, public AbstractNode {
+class ShmClientImpl final : public ClientImpl {
  public:
   using Object = ShmClient;
   static constexpr uint8_t kImplType = kClient;

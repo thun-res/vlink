@@ -47,28 +47,29 @@ void IntraServerImpl::init() {
 }
 
 void IntraServerImpl::deinit() {
-  object_->remove_impl(this);
-  object_->update_server_state();
-  is_listened.store(false, std::memory_order_release);
+  if (object_) {
+    object_->remove_impl(this);
+    object_->update_server_state();
 
-  if (!object_->has_servers()) {
-    object_->traverse_server_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+    if (!object_->has_servers()) {
+      object_->traverse_server_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+    }
   }
 }
 
 bool IntraServerImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool IntraServerImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool IntraServerImpl::is_suspend() const { return has_suspend; }
+bool IntraServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* IntraServerImpl::get_transport() const { return &transport_; }
 

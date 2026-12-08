@@ -50,18 +50,26 @@ void Shm2GetterImpl::init() {
 }
 
 void Shm2GetterImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
-bool Shm2GetterImpl::suspend() { return object_->suspend(); }
+bool Shm2GetterImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
 
-bool Shm2GetterImpl::resume() { return object_->resume(); }
+  return true;
+}
 
-bool Shm2GetterImpl::is_suspend() const { return object_->is_suspend(); }
+bool Shm2GetterImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool Shm2GetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 bool Shm2GetterImpl::is_support_loan() const { return true; }
 
@@ -71,7 +79,6 @@ const AbstractNode* Shm2GetterImpl::get_abstract_node() const { return object_.g
 
 bool Shm2GetterImpl::listen(MsgCallback&& callback) {
   object_->register_msg_callback(this, std::move(callback));
-
   object_->subscribe();
 
   return true;

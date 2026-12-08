@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/server_impl.h"
 #include "./zenoh_factory.h"
@@ -32,7 +31,7 @@
 namespace vlink {
 
 // ZenohServerImpl
-class ZenohServerImpl final : public ServerImpl, public AbstractNode {
+class ZenohServerImpl final : public ServerImpl {
  public:
   using Object = ZenohServer;
   static constexpr uint8_t kImplType = kServer;

@@ -56,7 +56,10 @@ void IntraClientImpl::init() {
 
 void IntraClientImpl::deinit() {
   ack_manager_.clear();
-  object_->remove_impl(this);
+
+  if (object_) {
+    object_->remove_impl(this);
+  }
 
   detach();
 }
@@ -106,7 +109,7 @@ bool IntraClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
 
     auto ack_request = ack_manager_.create_request();
 
-    return ack_manager_.process(ack_request, remaining_ms, [&]() {
+    return ack_manager_.process(ack_request, remaining_ms, [this, &req_data, &callback, &ack_request]() {
       return object_->call(this, type_, transport_.hash_code, req_data, std::move(callback), true,
                            std::move(ack_request));
     });

@@ -23,7 +23,7 @@
 
 #include "./zenoh_setter_impl.h"
 
-#include "./base/helpers.h"
+#include <utility>
 
 namespace vlink {
 
@@ -44,11 +44,11 @@ void ZenohSetterImpl::init() {
 }
 
 void ZenohSetterImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
 const Transport* ZenohSetterImpl::get_transport() const { return &transport_; }

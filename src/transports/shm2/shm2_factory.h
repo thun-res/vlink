@@ -59,7 +59,7 @@
 #include "./impl/calculate_sample.h"
 #include "./transports/shm2_transport.h"
 
-#define SHM2_USE_CUSTOM_SEQ 1
+#define VLINK_SHM2_USE_CUSTOM_SEQ 1
 
 namespace vlink {
 
@@ -139,7 +139,7 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
 
  public:
   static constexpr size_t get_loaned_offset() {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
     return sizeof(uint64_t) + sizeof(uint64_t);
 #else
     return sizeof(uint64_t);
@@ -149,7 +149,7 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   static constexpr size_t get_loaned_alignment() { return sizeof(uint64_t); }
 
   static void write_header(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq) {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
     std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
     std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
 #else
@@ -159,7 +159,7 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   }
 
   static void write_data(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq, const Bytes& data) {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
     std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
     std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
     std::memcpy(loaned_ptr + sizeof(uint64_t) + sizeof(uint64_t), data.data(), data.size());
@@ -172,7 +172,7 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
 
   static void read_data(const uint8_t* loaned_ptr, uint64_t payload_size, uint64_t& channel, uint64_t& seq,
                         Bytes& data) {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
 
     if VUNLIKELY (payload_size < sizeof(uint64_t) + sizeof(uint64_t)) {
       return;
@@ -304,17 +304,7 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   void process_message();
-
-  void start();
-
-  void stop();
 
   bool has_clients() const;
 
@@ -326,8 +316,7 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
 
  private:
   alignas(64) std::atomic<uint64_t> seq_{0};
-  std::atomic_bool is_suspend_{false};
-  std::atomic_bool is_offering_{false};
+  std::atomic_bool quit_flag_{false};
 
   iox2_port_factory_request_response_t pf_storage_{};
   iox2_port_factory_request_response_h pf_handle_{nullptr};
@@ -500,12 +489,6 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   void process_message(MessageLoop* message_loop = nullptr, bool can_use_stack_sample = false);
 
   void subscribe();
@@ -519,7 +502,6 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
   const CalculateSample& get_calculate_sample() const;
 
  private:
-  std::atomic_bool is_suspend_{false};
   std::atomic_bool is_subscribed_{false};
 
   iox2_port_factory_pub_sub_t pf_storage_{};

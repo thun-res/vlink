@@ -28,7 +28,6 @@
 #include <utility>
 
 #include "./base/elapsed_timer.h"
-#include "./base/helpers.h"
 
 namespace vlink {
 
@@ -54,8 +53,6 @@ void ZenohClientImpl::init() {
 }
 
 void ZenohClientImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->cancel_calls(this);
   }
@@ -65,6 +62,8 @@ void ZenohClientImpl::deinit() {
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
 void ZenohClientImpl::interrupt() {
@@ -126,12 +125,13 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
     auto ack_request = ack_manager_.create_request();
 
     bool submitted = false;
-    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
-      submitted = true;
+    const bool result = ack_manager_.process(
+        ack_request, remaining_ms, [this, &submitted, &req_data, &callback, remaining_ms, &ack_request]() {
+          submitted = true;
 
-      return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
-                           remaining_ms, false, std::move(ack_request));
-    });
+          return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
+                               remaining_ms, false, std::move(ack_request));
+        });
 
     if VUNLIKELY (!submitted) {
       object_->release(req_data);

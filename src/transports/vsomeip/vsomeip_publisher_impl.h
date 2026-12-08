@@ -25,8 +25,6 @@
 
 #include <atomic>
 #include <memory>
-#include <set>
-#include <utility>
 
 #include "./impl/publisher_impl.h"
 #include "./vsomeip_factory.h"

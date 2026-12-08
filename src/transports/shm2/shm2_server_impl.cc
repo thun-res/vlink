@@ -45,18 +45,26 @@ void Shm2ServerImpl::init() {
 }
 
 void Shm2ServerImpl::deinit() {
-  detach();
-
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
-bool Shm2ServerImpl::suspend() { return object_->suspend(); }
+bool Shm2ServerImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
 
-bool Shm2ServerImpl::resume() { return object_->resume(); }
+  return true;
+}
 
-bool Shm2ServerImpl::is_suspend() const { return object_->is_suspend(); }
+bool Shm2ServerImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool Shm2ServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 bool Shm2ServerImpl::is_support_loan() const { return true; }
 
@@ -78,7 +86,6 @@ bool Shm2ServerImpl::has_clients() const { return object_->has_clients(); }
 
 bool Shm2ServerImpl::listen(ReqRespCallback&& callback) {
   object_->register_req_resp_callback(this, std::move(callback));
-  object_->start();
 
   return true;
 }

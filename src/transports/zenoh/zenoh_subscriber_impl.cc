@@ -25,8 +25,6 @@
 
 #include <utility>
 
-#include "./base/helpers.h"
-
 namespace vlink {
 
 // ZenohSubscriberImpl
@@ -52,13 +50,10 @@ void ZenohSubscriberImpl::init() {
 void ZenohSubscriberImpl::deinit() {
   if (object_) {
     object_->undeclare_getter(&getter_token_);
+    object_->remove_impl(this);
   }
 
   detach();
-
-  if (object_) {
-    object_->remove_impl(this);
-  }
 }
 
 bool ZenohSubscriberImpl::suspend() {

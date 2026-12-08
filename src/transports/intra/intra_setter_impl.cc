@@ -23,6 +23,8 @@
 
 #include "./intra_setter_impl.h"
 
+#include <utility>
+
 #include "./base/helpers.h"
 
 namespace vlink {
@@ -45,13 +47,17 @@ void IntraSetterImpl::init() {
   object_->add_impl(this);
 }
 
-void IntraSetterImpl::deinit() { object_->remove_impl(this); }
+void IntraSetterImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+}
 
 const Transport* IntraSetterImpl::get_transport() const { return &transport_; }
 
 const AbstractNode* IntraSetterImpl::get_abstract_node() const { return object_.get(); }
 
-void IntraSetterImpl::write(const Bytes& value_data) { object_->publish(type_, transport_.hash_code, value_data); }
+void IntraSetterImpl::write(const Bytes& msg_data) { object_->publish(type_, transport_.hash_code, msg_data); }
 
 void IntraSetterImpl::sync(SyncCallback&& callback) {
   object_->register_sub_connect_callback(this, [callback = std::move(callback)](bool connected) mutable {

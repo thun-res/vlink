@@ -106,7 +106,8 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
         bool known_method = false;
         bool suspended_method = false;
 
-        traverse_req_resp_callback([&](NodeImpl* impl, const auto& callback) {
+        traverse_req_resp_callback([this, &request, &known_method, &suspended_method, &matched_method, &message_loop,
+                                    &owner, &loop_gate](NodeImpl* impl, const auto& callback) {
           const auto* transport_ptr = impl->get_target_transport<VSomeipTransport>();
 
           if (transport_ptr->method != request->get_method()) {
@@ -121,7 +122,7 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
             return;
           }
 
-          if VUNLIKELY (impl->has_suspend) {
+          if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
             suspended_method = true;
             ignore_called();
             return;
@@ -166,12 +167,14 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
 
                 bool handled = false;
 
-                self->invoke_req_resp_callback(owner, [&](NodeImpl* target, const auto& target_callback) {
-                  if VLIKELY (target->get_message_loop() == message_loop && !target->has_suspend) {
-                    handled = true;
-                    self->process_request(target, request, target_callback);
-                  }
-                });
+                self->invoke_req_resp_callback(
+                    owner, [&self, message_loop, &handled, &request](NodeImpl* target, const auto& target_callback) {
+                      if VLIKELY (target->get_message_loop() == message_loop &&
+                                  !target->has_suspend.load(std::memory_order_acquire)) {
+                        handled = true;
+                        self->process_request(target, request, target_callback);
+                      }
+                    });
 
                 if VUNLIKELY (!handled && request->get_message_type() == someip::message_type_e::MT_REQUEST &&
                               request->get_return_code() == someip::return_code_e::E_OK && self->runtime_ &&
@@ -437,7 +440,6 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
 
   initialized_.store(true, std::memory_order_release);
 
-  // connected_ = app()->is_available(service_id_, instance_id_);
   app_->register_message_handler(
       service_id_, instance_id_, someip::ANY_EVENT, [this](const std::shared_ptr<someip::message>& message) {
         if (message->get_message_type() == someip::message_type_e::MT_NOTIFICATION) {
@@ -446,26 +448,28 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           LoopRoute first_route;
           std::vector<LoopRoute> other_routes;
 
-          traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
-            const auto* transport = impl->get_target_transport<VSomeipTransport>();
+          traverse_msg_callback(
+              [&message, &msg_data, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
+                const auto* transport = impl->get_target_transport<VSomeipTransport>();
 
-            if VUNLIKELY (transport->method != message->get_method() || impl->has_suspend) {
-              return;
-            }
+                if VUNLIKELY (transport->method != message->get_method() ||
+                              impl->has_suspend.load(std::memory_order_acquire)) {
+                  return;
+                }
 
-            auto* loop = impl->get_message_loop();
+                auto* loop = impl->get_message_loop();
 
-            if (!loop) {
-              callback(msg_data);
-            } else if (!first_route.loop) {
-              first_route = {loop, impl->get_loop_gate()};
-            } else if (loop != first_route.loop &&
-                       std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
-              other_routes.push_back({loop, impl->get_loop_gate()});
-            }
-          });
+                if (!loop) {
+                  callback(msg_data);
+                } else if (!first_route.loop) {
+                  first_route = {loop, impl->get_loop_gate()};
+                } else if (loop != first_route.loop &&
+                           std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
+                  other_routes.push_back({loop, impl->get_loop_gate()});
+                }
+              });
 
-          auto post = [&](const LoopRoute& target) {
+          auto post = [this, &message](const LoopRoute& target) {
             post_to_subscriber_loop(target, [weak = weak_from_this(), message = message, loop = target.loop]() {
               auto self = weak.lock();
 
@@ -476,10 +480,10 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
               auto payload = message->get_payload();
               Bytes data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
 
-              self->traverse_msg_callback([&](NodeImpl* impl, const auto& callback) {
+              self->traverse_msg_callback([loop, &message, &data](NodeImpl* impl, const auto& callback) {
                 const auto* transport = impl->get_target_transport<VSomeipTransport>();
 
-                if (impl->get_message_loop() == loop && !impl->has_suspend &&
+                if (impl->get_message_loop() == loop && !impl->has_suspend.load(std::memory_order_acquire) &&
                     transport->method == message->get_method()) {
                   callback(data);
                 }
@@ -520,14 +524,14 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           Bytes resp_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
 
           if (!response.dispatch) {
-            AckManager::notify(std::move(response.ack), [&]() { response.callback(resp_data); });
+            AckManager::notify(std::move(response.ack), [&response, &resp_data]() { response.callback(resp_data); });
             return;
           }
 
           MessageLoop* message_loop = nullptr;
           NodeImpl::LoopGatePtr loop_gate;
 
-          invoke_callback(response.owner, [&]() {
+          invoke_callback(response.owner, [&message_loop, &response, &resp_data, &loop_gate]() {
             message_loop = response.owner->get_message_loop();
 
             if (!message_loop) {
@@ -550,7 +554,9 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
                   }
 
                   bool attached = false;
-                  self->invoke_callback(owner, [&]() { attached = owner->get_message_loop() == message_loop; });
+                  self->invoke_callback(owner, [&attached, owner, message_loop]() {
+                    attached = owner->get_message_loop() == message_loop;
+                  });
 
                   if VLIKELY (attached) {
                     auto payload = message->get_payload();
@@ -682,14 +688,26 @@ void VSomeipClient::remove_response_callback(uint64_t seq) {
 }
 
 void VSomeipClient::cancel_calls(NodeImpl* owner) {
-  std::lock_guard lock(mtx_);
+  std::vector<AckManager::RequestPtr> cancelled;
 
-  for (auto it = resp_callbacks_.begin(); it != resp_callbacks_.end();) {
-    if (it->second.owner == owner) {
-      it = resp_callbacks_.erase(it);
-    } else {
-      ++it;
+  {
+    std::lock_guard lock(mtx_);
+
+    for (auto it = resp_callbacks_.begin(); it != resp_callbacks_.end();) {
+      if (it->second.owner == owner) {
+        if (it->second.ack) {
+          cancelled.emplace_back(std::move(it->second.ack));
+        }
+
+        it = resp_callbacks_.erase(it);
+      } else {
+        ++it;
+      }
     }
+  }
+
+  for (auto& ack : cancelled) {
+    AckManager::cancel(ack);
   }
 }
 

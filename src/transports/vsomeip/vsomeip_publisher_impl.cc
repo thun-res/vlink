@@ -24,6 +24,7 @@
 #include "./vsomeip_publisher_impl.h"
 
 #include <memory>
+#include <utility>
 
 #include "./extension/someip_serializer.h"
 
@@ -33,7 +34,7 @@ namespace vlink {
 VSomeipPublisherImpl::VSomeipPublisherImpl(const VSomeipTransport& transport) : transport_(transport) {}
 
 void VSomeipPublisherImpl::init() {
-  if (impl_type == kSetter) {
+  if (init_impl_type == kSetter) {
     transport_.field = true;
   }
 
@@ -56,14 +57,12 @@ void VSomeipPublisherImpl::init() {
 }
 
 void VSomeipPublisherImpl::deinit() {
-  if VUNLIKELY (!object_) {
-    return;
-  }
+  if (object_) {
+    object_->remove_impl(this);
 
-  object_->remove_impl(this);
-
-  if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
-    object_->release_event(transport_.method, transport_.groups, true);
+    if (has_offered_.exchange(false, std::memory_order_acq_rel)) {
+      object_->release_event(transport_.method, transport_.groups, true);
+    }
   }
 }
 

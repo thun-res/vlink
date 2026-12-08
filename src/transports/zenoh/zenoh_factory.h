@@ -206,12 +206,6 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   bool is_support_loan() const;
 
   Bytes loan(uint64_t channel, int64_t size);
@@ -234,7 +228,7 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   void cleanup_expired_queries();
 
-  std::atomic_bool is_suspend_{false};
+  std::atomic_bool quit_flag_{false};
 
   uint64_t guid_{0};
   std::string topic_;

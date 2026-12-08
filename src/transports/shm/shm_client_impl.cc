@@ -53,6 +53,11 @@ void ShmClientImpl::init() {
 void ShmClientImpl::deinit() {
   if (object_) {
     object_->cancel_calls(this);
+  }
+
+  ack_manager_.clear();
+
+  if (object_) {
     object_->remove_impl(this);
   }
 
@@ -132,12 +137,13 @@ bool ShmClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
     bool has_seq = false;
     bool submitted = false;
 
-    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
-      submitted = true;
-      has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback), &seq,
-                              false, std::move(ack_request));
-      return has_seq;
-    });
+    const bool result = ack_manager_.process(
+        ack_request, remaining_ms, [this, &submitted, &has_seq, &req_data, &callback, &seq, &ack_request]() {
+          submitted = true;
+          has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
+                                  &seq, false, std::move(ack_request));
+          return has_seq;
+        });
 
     if VUNLIKELY (!submitted) {
       object_->release(req_data);
