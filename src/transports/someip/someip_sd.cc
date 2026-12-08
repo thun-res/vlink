@@ -975,7 +975,8 @@ void SomeipSd::on_message_received(const someip::MessagePtr& message, const some
     std::optional<someip::transport::Endpoint> udp_ep;
     std::optional<someip::transport::Endpoint> tcp_ep;
 
-    auto collect_run = [&](uint8_t start_idx, uint8_t count) {
+    auto collect_run = [&options, &have_udp, &has_conflict, &udp_ep, &have_tcp, &tcp_ep](uint8_t start_idx,
+                                                                                         uint8_t count) {
       for (size_t i = 0; i < count; ++i) {
         const size_t opt_idx = static_cast<size_t>(start_idx) + i;
 

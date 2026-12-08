@@ -41,27 +41,29 @@ void SomeipGetterImpl::init() {
 }
 
 void SomeipGetterImpl::deinit() {
-  object_->remove_impl(this);
+  if (object_) {
+    object_->remove_impl(this);
 
-  if (has_subscribed_) {
-    object_->unsubscribe(transport_.groups);
-    has_subscribed_ = false;
+    if (has_subscribed_) {
+      object_->unsubscribe(transport_.groups);
+      has_subscribed_ = false;
+    }
   }
 }
 
 bool SomeipGetterImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool SomeipGetterImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool SomeipGetterImpl::is_suspend() const { return has_suspend; }
+bool SomeipGetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* SomeipGetterImpl::get_transport() const { return &transport_; }
 

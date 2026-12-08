@@ -31,7 +31,7 @@ namespace vlink {
 SomeipPublisherImpl::SomeipPublisherImpl(const SomeipTransport& transport) : transport_(transport) {}
 
 void SomeipPublisherImpl::init() {
-  if (impl_type == kSetter) {
+  if (init_impl_type == kSetter) {
     transport_.field = true;
   }
 
@@ -54,8 +54,11 @@ void SomeipPublisherImpl::init() {
 
 void SomeipPublisherImpl::deinit() {
   last_has_subscribers_.store(false, std::memory_order_release);
-  object_->stop_offer_event(transport_.method, transport_.groups, transport_.field);
-  object_->remove_impl(this);
+
+  if (object_) {
+    object_->stop_offer_event(transport_.method, transport_.groups, transport_.field);
+    object_->remove_impl(this);
+  }
 }
 
 const Transport* SomeipPublisherImpl::get_transport() const { return &transport_; }

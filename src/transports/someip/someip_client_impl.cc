@@ -25,11 +25,9 @@
 
 #include <algorithm>
 #include <limits>
-#include <memory>
 #include <utility>
 
 #include "./base/elapsed_timer.h"
-#include "./base/utils.h"
 
 namespace vlink {
 
@@ -41,11 +39,10 @@ void SomeipClientImpl::init() {
 
   auto properties = factory.resolve_properties(transport_, get_all_properties());
 
-  callback_state_ = std::make_shared<CallbackState>();
-
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
+  impl_token_.store(object_->get_impl_token(this), std::memory_order_release);
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
 
@@ -55,27 +52,19 @@ void SomeipClientImpl::init() {
 }
 
 void SomeipClientImpl::deinit() {
-  {
-    std::unique_lock lock(callback_state_->mtx);
-    callback_state_->active = false;
-    const auto current_thread = Utils::get_native_thread_id();
-    callback_state_->cv.wait(lock, [this, current_thread] {
-      size_t own_in_flight = 0;
+  impl_token_.store(0U, std::memory_order_release);
 
-      for (const auto& entry : callback_state_->thread_in_flight) {
-        if (entry.first == current_thread) {
-          own_in_flight = entry.second;
-          break;
-        }
-      }
-
-      return callback_state_->in_flight <= own_in_flight;
-    });
+  if (object_) {
+    object_->cancel_response_callbacks(this);
   }
 
-  object_->cancel_response_callbacks(this);
   ack_manager_.clear();
-  object_->remove_impl(this);
+
+  if (object_) {
+    object_->remove_impl(this);
+  }
+
+  detach();
 }
 
 void SomeipClientImpl::interrupt() {
@@ -134,11 +123,12 @@ bool SomeipClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::
     uint64_t seq = 0;
     bool has_seq = false;
 
-    const bool result = ack_manager_.process(ack_request, remaining_ms, [&]() {
-      has_seq =
-          object_->call(this, transport_.method, req_data, std::move(callback), &seq, false, std::move(ack_request));
-      return has_seq;
-    });
+    const bool result =
+        ack_manager_.process(ack_request, remaining_ms, [this, &has_seq, &req_data, &callback, &seq, &ack_request]() {
+          has_seq = object_->call(this, transport_.method, req_data, std::move(callback), &seq, false,
+                                  std::move(ack_request));
+          return has_seq;
+        });
 
     if VUNLIKELY (!result && has_seq) {
       object_->remove_response_callback(seq);
@@ -147,63 +137,8 @@ bool SomeipClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::
     return result;
   }
 
-  auto response_callback = [callback_state = callback_state_, invoke = std::move(callback)](const Bytes& resp_data) {
-    static thread_local const uint64_t kThreadId = Utils::get_native_thread_id();
-
-    {
-      std::lock_guard lock(callback_state->mtx);
-
-      if VUNLIKELY (!callback_state->active) {
-        return;
-      }
-
-      bool found = false;
-
-      for (auto& entry : callback_state->thread_in_flight) {
-        if (entry.first == kThreadId) {
-          ++entry.second;
-          found = true;
-          break;
-        }
-      }
-
-      if (!found) {
-        callback_state->thread_in_flight.emplace_back(kThreadId, 1);
-      }
-
-      ++callback_state->in_flight;
-    }
-
-    struct FlightGuard final {
-      CallbackState& state;
-      uint64_t thread_id{0};
-
-      ~FlightGuard() {
-        std::lock_guard lock(state.mtx);
-
-        for (size_t idx = 0; idx < state.thread_in_flight.size(); ++idx) {
-          if (state.thread_in_flight[idx].first == thread_id) {
-            if VLIKELY (--state.thread_in_flight[idx].second == 0) {
-              state.thread_in_flight[idx] = state.thread_in_flight.back();
-              state.thread_in_flight.pop_back();
-            }
-
-            break;
-          }
-        }
-
-        --state.in_flight;
-
-        if VUNLIKELY (!state.active) {
-          state.cv.notify_all();
-        }
-      }
-    } guard{*callback_state, kThreadId};
-
-    invoke(resp_data);
-  };
-
-  return object_->call(this, transport_.method, req_data, std::move(response_callback));
+  return object_->call(this, transport_.method, req_data, std::move(callback), nullptr, true, nullptr,
+                       impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

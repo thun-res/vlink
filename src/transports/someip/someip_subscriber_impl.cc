@@ -51,27 +51,29 @@ void SomeipSubscriberImpl::init() {
 }
 
 void SomeipSubscriberImpl::deinit() {
-  object_->remove_impl(this);
+  if (object_) {
+    object_->remove_impl(this);
 
-  if (has_subscribed_) {
-    object_->unsubscribe(transport_.groups);
-    has_subscribed_ = false;
+    if (has_subscribed_) {
+      object_->unsubscribe(transport_.groups);
+      has_subscribed_ = false;
+    }
   }
 }
 
 bool SomeipSubscriberImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool SomeipSubscriberImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool SomeipSubscriberImpl::is_suspend() const { return has_suspend; }
+bool SomeipSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* SomeipSubscriberImpl::get_transport() const { return &transport_; }
 

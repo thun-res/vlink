@@ -1230,7 +1230,7 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 - topic 映射优先级：`OpenSOMEIP 配置文件 "mappings"（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file） < 环境变量文件（VLINK_SOMEIP_REMAP） < 调用方 URL 的 ?query 与 #tcp/#udp 片段`。`vsomeip://` 的命名 URL 映射使用 `VLINK_SOMEIP_REMAP`。
 - `vsomeip` 远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
 - `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]`、`mappings[]` 或节点 `set_property()`。
-- 节点属性完整键集合：`someip.cfg`（仅节点级）、`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`、`someip.e2e.data_id`、`someip.e2e.crc`、`someip.e2e.crc_type`、`someip.e2e.offset_bits`。
+- 节点属性完整键集合：`someip.cfg`（仅节点级）、`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.tcp.magic_cookies`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`、`someip.e2e.data_id`、`someip.e2e.crc`、`someip.e2e.crc_type`、`someip.e2e.offset_bits`。
 
 **OpenSOMEIP JSON 配置文件（`VLINK_SOMEIP_CFG` / 节点 `someip.cfg`）详解**：
 

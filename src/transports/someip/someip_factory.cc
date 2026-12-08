@@ -1423,7 +1423,7 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
     }
   }
 
-  static constexpr std::array<const char*, 20> kKnownProperties{{
+  static constexpr std::array<const char*, 21> kKnownProperties{{
       "someip.transport",
       "someip.local_ip",
       "someip.local_port",
@@ -1431,6 +1431,7 @@ Transport::PropertiesMap SomeipFactory::resolve_properties(const SomeipTransport
       "someip.remote_port",
       "someip.client_id",
       "someip.interface_version",
+      "someip.tcp.magic_cookies",
       "someip.sd.enabled",
       "someip.sd.multicast_ip",
       "someip.sd.multicast_port",
@@ -1611,12 +1612,12 @@ SomeipSettings SomeipFactory::make_settings(uint16_t service, uint16_t instance,
     }
 
     magic_cookies = service_config_override->magic_cookies;
-  } else {
-    const auto mc_iter = properties.find("someip.tcp.magic_cookies");
+  }
 
-    if (mc_iter != properties.end()) {
-      magic_cookies = is_true_value(mc_iter->second);
-    }
+  const auto mc_iter = properties.find("someip.tcp.magic_cookies");
+
+  if (mc_iter != properties.end()) {
+    magic_cookies = is_true_value(mc_iter->second);
   }
 
   const auto configured_local_port =
@@ -2524,10 +2525,6 @@ std::optional<someip::Message> SomeipServer::process_request(NodeImpl* impl, con
       VLOG_E(*impl->get_target_transport<SomeipTransport>(),
              "SOME/IP response payload exceeds the configured OpenSOMEIP transport limit.");
 
-      if (received.get_return_code() != someip::ReturnCode::E_OK) {
-        return std::nullopt;
-      }
-
       someip::Message error_resp(received.get_message_id(), received.get_request_id(), someip::MessageType::ERROR,
                                  someip::ReturnCode::E_NOT_OK);
       error_resp.set_interface_version(settings_.interface_version);
@@ -2593,6 +2590,10 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
     return;
   }
 
+  if VUNLIKELY (!received->is_request() || received->get_return_code() != someip::ReturnCode::E_OK) {
+    return;
+  }
+
   if (settings_.e2e_enabled) {
     if VUNLIKELY (!validate_e2e_message(*message, e2e_, settings_.e2e)) {
       VLOG_E("SomeipServer: Rejected a message that failed OpenSOMEIP E2E validation.");
@@ -2600,12 +2601,8 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
     }
   }
 
-  if VUNLIKELY (received->is_request() && is_control_message(*received)) {
+  if VUNLIKELY (is_control_message(*received)) {
     handle_control(*received, sender);
-    return;
-  }
-
-  if VUNLIKELY (!received->is_request()) {
     return;
   }
 
@@ -2625,7 +2622,7 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
       return;
     }
 
-    if VUNLIKELY (impl->has_suspend) {
+    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
       suspended_method = true;
       ignore_called();
       return;
@@ -2662,7 +2659,8 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
           self->invoke_req_resp_callback(owner, [&self, &message, message_loop, &handled, &loop_response](
                                                     NodeImpl* target, const auto& target_callback) {
-            if VLIKELY (target->get_message_loop() == message_loop && !target->has_suspend) {
+            if VLIKELY (target->get_message_loop() == message_loop &&
+                        !target->has_suspend.load(std::memory_order_acquire)) {
               handled = true;
               loop_response = self->process_request(target, *message, target_callback);
             }
@@ -2670,8 +2668,7 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
           if (loop_response.has_value()) {
             static_cast<void>(self->send_message(*loop_response, sender));
-          } else if VUNLIKELY (!handled && message->get_message_type() == someip::MessageType::REQUEST &&
-                               message->get_return_code() == someip::ReturnCode::E_OK) {
+          } else if VUNLIKELY (!handled && message->get_message_type() == someip::MessageType::REQUEST) {
             someip::Message error_resp(message->get_message_id(), message->get_request_id(), someip::MessageType::ERROR,
                                        someip::ReturnCode::E_NOT_READY);
             error_resp.set_interface_version(self->settings_.interface_version);
@@ -3119,7 +3116,7 @@ void SomeipClient::unsubscribe(const SomeipTransport::Groups& groups) {
 }
 
 bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                        uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
+                        uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
   if VUNLIKELY (req_data.size() > settings_.max_payload_size) {
     VLOG_E("SomeipClient: Request payload exceeds the configured OpenSOMEIP transport limit.");
     return false;
@@ -3142,8 +3139,12 @@ bool SomeipClient::call(NodeImpl* owner, uint16_t method, const Bytes& req_data,
   const bool has_callback = static_cast<bool>(callback);
 
   if VLIKELY (has_callback) {
+    if VUNLIKELY (dispatch && impl_token == 0U) {
+      return false;
+    }
+
     std::lock_guard lock(mtx_);
-    ResponseCallback entry{owner, method, dispatch, std::move(callback), std::move(ack_request)};
+    ResponseCallback entry{owner, impl_token, method, dispatch, std::move(callback), std::move(ack_request)};
 
     if VUNLIKELY (!resp_callbacks_.try_emplace(sequence, std::move(entry)).second) {
       return false;
@@ -3214,7 +3215,7 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
   NodeImpl::LoopGatePtr loop_gate;
 
   invoke_callback(owner, [owner, &message_loop, &loop_gate, &should_invoke]() {
-    if VUNLIKELY (owner->has_suspend) {
+    if VUNLIKELY (owner->has_suspend.load(std::memory_order_acquire)) {
       return;
     }
 
@@ -3244,7 +3245,7 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
 
           self->invoke_callback(owner, [&self, owner, message_loop, event, &data]() {
             const auto current = self->field_cache_.find(event);
-            if (owner->get_message_loop() == message_loop && !owner->has_suspend &&
+            if (owner->get_message_loop() == message_loop && !owner->has_suspend.load(std::memory_order_acquire) &&
                 current != self->field_cache_.end() && current->second.payload == data) {
               self->invoke_msg_callback(owner, data);
             }
@@ -3645,7 +3646,7 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
     traverse_msg_callback([this, received, &data, &first_route, &other_routes](NodeImpl* impl, const auto& callback) {
       const auto* conf = impl->get_target_transport<SomeipTransport>();
 
-      if (conf->method != received->get_method_id() || impl->has_suspend) {
+      if (conf->method != received->get_method_id() || impl->has_suspend.load(std::memory_order_acquire)) {
         return;
       }
 
@@ -3687,7 +3688,8 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
         self->traverse_msg_callback([loop, &message, &loop_data](NodeImpl* impl, const auto& callback) {
           const auto* conf = impl->get_target_transport<SomeipTransport>();
 
-          if (impl->get_message_loop() == loop && !impl->has_suspend && conf->method == message->get_method_id()) {
+          if (impl->get_message_loop() == loop && !impl->has_suspend.load(std::memory_order_acquire) &&
+              conf->method == message->get_method_id()) {
             callback(loop_data);
           }
         });
@@ -3749,43 +3751,44 @@ void SomeipClient::on_message_received(someip::MessagePtr message, const someip:
   const Bytes resp_data = Bytes::shallow_copy(payload.data(), payload.size());
 
   if (!response.dispatch) {
-    AckManager::notify(std::move(response.ack), [&]() { response.callback(resp_data); });
+    AckManager::notify(std::move(response.ack), [&response, &resp_data]() { response.callback(resp_data); });
     return;
   }
 
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  invoke_callback(response.owner, [&response, &message_loop, &loop_gate]() {
+  invoke_callback(response.owner, response.token, [&response, &message_loop, &loop_gate, &resp_data]() {
     message_loop = response.owner->get_message_loop();
 
     if (message_loop) {
       loop_gate = response.owner->get_loop_gate();
+    } else {
+      response.callback(resp_data);
     }
   });
 
   if (message_loop) {
     static_cast<void>(NodeImpl::post_to_loop_gate(
         loop_gate, message_loop,
-        [weak = weak_from_this(), owner = response.owner, message_loop, message = std::move(message),
-         callback = std::move(response.callback)]() mutable {
-          auto self = weak.lock();
+        [weak_self = weak_from_this(), owner = response.owner, token = response.token, message_loop,
+         message = std::move(message), callback = std::move(response.callback)]() mutable {
+          auto self = weak_self.lock();
 
           if VUNLIKELY (!self) {
             return;
           }
 
           bool attached = false;
-          self->invoke_callback(
-              owner, [owner, message_loop, &attached]() { attached = owner->get_message_loop() == message_loop; });
+          self->invoke_callback(owner, token, [&attached, owner, message_loop]() {
+            attached = owner->get_message_loop() == message_loop;
+          });
 
           if VLIKELY (attached) {
             const auto& msg_payload = message->get_payload();
             callback(Bytes::shallow_copy(msg_payload.data(), msg_payload.size()));
           }
         }));
-  } else {
-    response.callback(resp_data);
   }
 }
 

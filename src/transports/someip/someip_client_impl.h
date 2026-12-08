@@ -23,20 +23,17 @@
 
 #pragma once
 
-#include <cstddef>
+#include <atomic>
 #include <cstdint>
 #include <memory>
-#include <mutex>
-#include <utility>
-#include <vector>
 
-#include "./base/condition_variable.h"
 #include "./impl/ack_manager.h"
 #include "./impl/client_impl.h"
 #include "./someip_factory.h"
 
 namespace vlink {
 
+// SomeipClientImpl
 class SomeipClientImpl final : public ClientImpl {
  public:
   using Object = SomeipClient;
@@ -59,18 +56,10 @@ class SomeipClientImpl final : public ClientImpl {
 
   bool call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) override;
 
-  struct CallbackState final {
-    std::mutex mtx;
-    ConditionVariable cv;
-    bool active{true};
-    size_t in_flight{0};
-    std::vector<std::pair<uint64_t, size_t>> thread_in_flight;
-  };
-
   SomeipTransport transport_;
-  std::shared_ptr<CallbackState> callback_state_;
   std::shared_ptr<Object> object_;
   AckManager ack_manager_;
+  std::atomic<uint64_t> impl_token_{0U};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(SomeipClientImpl)
 };

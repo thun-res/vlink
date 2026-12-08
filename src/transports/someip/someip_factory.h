@@ -296,7 +296,8 @@ class SomeipClient final : public AbstractObject<SomeipID>,
   void unsubscribe(const SomeipTransport::Groups& groups);
 
   bool call(NodeImpl* owner, uint16_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void replay_field(NodeImpl* owner, uint16_t event);
 
@@ -317,6 +318,7 @@ class SomeipClient final : public AbstractObject<SomeipID>,
  private:
   struct ResponseCallback final {
     NodeImpl* owner{nullptr};
+    uint64_t token{0};
     uint16_t method{0};
     bool dispatch{true};
     NodeImpl::MsgCallback callback;

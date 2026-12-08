@@ -44,8 +44,10 @@ void SomeipSetterImpl::init() {
 }
 
 void SomeipSetterImpl::deinit() {
-  object_->stop_offer_event(transport_.method, transport_.groups, true);
-  object_->remove_impl(this);
+  if (object_) {
+    object_->stop_offer_event(transport_.method, transport_.groups, true);
+    object_->remove_impl(this);
+  }
 }
 
 const Transport* SomeipSetterImpl::get_transport() const { return &transport_; }

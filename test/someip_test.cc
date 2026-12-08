@@ -2406,12 +2406,29 @@ TEST_SUITE("someip-method") {
 
     const uint16_t port = static_cast<uint16_t>(23200U + (Utils::get_pid() % 1000U));
 
+    std::atomic<int> call_count{0};
+    std::atomic<int> ff_count{0};
+    std::atomic<uint32_t> ff_last_val{0U};
+
     Server<uint32_t, uint32_t> server("someip://0x2088/0x0001/0x0001#udp", InitType::kWithoutInit);
     server.set_property("someip.local_ip", "127.0.0.1");
     server.set_property("someip.local_port", std::to_string(port));
     server.set_property("someip.interface_version", "1");
     REQUIRE(server.init());
-    server.listen([](const uint32_t& req, uint32_t& resp) { resp = req + 1U; });
+    server.listen([&](const uint32_t& req, uint32_t& resp) {
+      call_count.fetch_add(1, std::memory_order_relaxed);
+      resp = req + 1U;
+    });
+
+    Server<uint32_t> ff_server("someip://0x2088/0x0001/0x0002#udp", InitType::kWithoutInit);
+    ff_server.set_property("someip.local_ip", "127.0.0.1");
+    ff_server.set_property("someip.local_port", std::to_string(port));
+    ff_server.set_property("someip.interface_version", "1");
+    REQUIRE(ff_server.init());
+    ff_server.listen([&](const uint32_t& req) {
+      ff_last_val.store(req, std::memory_order_relaxed);
+      ff_count.fetch_add(1, std::memory_order_relaxed);
+    });
 
     auto build_frame = [](uint16_t svc, uint16_t meth, uint16_t cid, uint16_t sid, uint8_t iv, uint8_t mt,
                           const uint8_t* payload, size_t payload_size) {
@@ -2551,8 +2568,139 @@ TEST_SUITE("someip-method") {
     const auto no_return = build_frame(0x2088U, 0x0099U, 0x0401U, 0x0006U, 1U, 0x01U, nullptr, 0U);
     REQUIRE(send_udp(no_return));
 
+    std::vector<uint8_t> rc_batch =
+        build_frame(0x2088U, 0x0002U, 0x0401U, 0x0008U, 1U, 0x01U, reinterpret_cast<const uint8_t*>(&v1), sizeof(v1));
+    auto bad_rc_ff =
+        build_frame(0x2088U, 0x0002U, 0x0401U, 0x0009U, 1U, 0x01U, reinterpret_cast<const uint8_t*>(&v2), sizeof(v2));
+    bad_rc_ff[15] = 0x01U;
+    auto bad_rc_req =
+        build_frame(0x2088U, 0x0001U, 0x0401U, 0x000AU, 1U, 0x00U, reinterpret_cast<const uint8_t*>(&v2), sizeof(v2));
+    bad_rc_req[15] = 0x01U;
+    const auto barrier_req =
+        build_frame(0x2088U, 0x0001U, 0x0401U, 0x000BU, 1U, 0x00U, reinterpret_cast<const uint8_t*>(&v1), sizeof(v1));
+
+    rc_batch.insert(rc_batch.end(), bad_rc_ff.begin(), bad_rc_ff.end());
+    rc_batch.insert(rc_batch.end(), bad_rc_req.begin(), bad_rc_req.end());
+    rc_batch.insert(rc_batch.end(), barrier_req.begin(), barrier_req.end());
+    REQUIRE(send_udp(rc_batch));
+
+    const int barrier_n = recv_udp(rx);
+    REQUIRE_EQ(barrier_n, static_cast<int>(16U + sizeof(uint32_t)));
+    CHECK_EQ(rx[10], 0x00U);
+    CHECK_EQ(rx[11], 0x0BU);
+    CHECK_EQ(rx[14], 0x80U);
+    CHECK_EQ(rx[15], 0x00U);
+    CHECK_EQ(ff_count.load(std::memory_order_relaxed), 1);
+    CHECK_EQ(ff_last_val.load(std::memory_order_relaxed), v1);
+    CHECK_EQ(call_count.load(std::memory_order_relaxed), 3);
+
     server.suspend();
     expect_error(build_frame(0x2088U, 0x0001U, 0x0401U, 0x0007U, 1U, 0x00U, nullptr, 0U), 0x04U, 1U);
+  }
+
+  TEST_CASE("tcp magic cookies property resolves and overrides service config") {
+    MESSAGE("[someip-method] tcp magic cookies property resolves and overrides service config");
+
+    const uint16_t port = static_cast<uint16_t>(23300U + (Utils::get_pid() % 1000U));
+    const auto base_dir =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_mc_prop_" + std::to_string(Utils::get_pid()));
+    std::error_code ec;
+    std::filesystem::remove_all(base_dir, ec);
+    REQUIRE(std::filesystem::create_directories(base_dir, ec));
+
+    struct TempCleanup final {
+      std::filesystem::path dir;
+      ~TempCleanup() {
+        std::error_code remove_ec;
+        std::filesystem::remove_all(dir, remove_ec);
+      }
+    } cleanup{base_dir};
+
+    const auto cfg_on = base_dir / "mc_on.json";
+    const auto cfg_off = base_dir / "mc_off.json";
+    {
+      std::ofstream out(cfg_on);
+      REQUIRE(out.is_open());
+      out << R"({"unicast":"127.0.0.1","services":[{"service":"0x2089","instance":"0x0001","reliable":{"port":)" << port
+          << R"(,"enable-magic-cookies":true}}]})";
+    }
+    {
+      std::ofstream out(cfg_off);
+      REQUIRE(out.is_open());
+      out << R"({"unicast":"127.0.0.1","services":[{"service":"0x2089","instance":"0x0001","reliable":{"port":)" << port
+          << R"(,"enable-magic-cookies":false}}]})";
+    }
+
+    const std::string cfg_on_path = Helpers::path_to_string(cfg_on);
+    const std::string cfg_off_path = Helpers::path_to_string(cfg_off);
+
+    {
+      Server<uint32_t, uint32_t> srv_cfg_on("someip://0x2089/0x0001/0x0001#tcp", InitType::kWithoutInit);
+      srv_cfg_on.set_property("someip.cfg", cfg_on_path);
+      REQUIRE(srv_cfg_on.init());
+
+      Server<uint32_t, uint32_t> srv_prop_on("someip://0x2089/0x0001/0x0002#tcp", InitType::kWithoutInit);
+      srv_prop_on.set_property("someip.cfg", cfg_off_path);
+      srv_prop_on.set_property("someip.tcp.magic_cookies", "true");
+      REQUIRE(srv_prop_on.init());
+
+      Server<uint32_t, uint32_t> srv_alias_on("someip://0x2089/0x0001/0x0003#tcp", InitType::kWithoutInit);
+      srv_alias_on.set_property("someip.cfg", cfg_off_path);
+      srv_alias_on.set_property("osomeip.tcp.magic_cookies", "true");
+      REQUIRE(srv_alias_on.init());
+
+      CHECK_EQ(srv_cfg_on.get_abstract_node(), srv_prop_on.get_abstract_node());
+      CHECK_EQ(srv_cfg_on.get_abstract_node(), srv_alias_on.get_abstract_node());
+
+      Server<uint32_t, uint32_t> srv_conflict_off("someip://0x2089/0x0001/0x0004#tcp", InitType::kWithoutInit);
+      srv_conflict_off.set_property("someip.cfg", cfg_on_path);
+      srv_conflict_off.set_property("someip.tcp.magic_cookies", "false");
+      const bool conflict_init = srv_conflict_off.init();
+      CHECK((!conflict_init || srv_conflict_off.get_abstract_node() != srv_cfg_on.get_abstract_node()));
+    }
+
+    {
+      Server<uint32_t, uint32_t> srv_cfg_off("someip://0x2089/0x0001/0x0001#tcp", InitType::kWithoutInit);
+      srv_cfg_off.set_property("someip.cfg", cfg_off_path);
+      REQUIRE(srv_cfg_off.init());
+
+      Server<uint32_t, uint32_t> srv_override_off("someip://0x2089/0x0001/0x0002#tcp", InitType::kWithoutInit);
+      srv_override_off.set_property("someip.cfg", cfg_on_path);
+      srv_override_off.set_property("someip.tcp.magic_cookies", "false");
+      REQUIRE(srv_override_off.init());
+
+      CHECK_EQ(srv_cfg_off.get_abstract_node(), srv_override_off.get_abstract_node());
+    }
+
+    {
+      Client<uint32_t, uint32_t> cli_cfg_on("someip://0x2089/0x0001/0x0001#tcp", InitType::kWithoutInit);
+      cli_cfg_on.set_property("someip.cfg", cfg_on_path);
+      REQUIRE(cli_cfg_on.init());
+
+      Client<uint32_t, uint32_t> cli_prop_on("someip://0x2089/0x0001/0x0002#tcp", InitType::kWithoutInit);
+      cli_prop_on.set_property("someip.cfg", cfg_off_path);
+      cli_prop_on.set_property("someip.tcp.magic_cookies", "true");
+      REQUIRE(cli_prop_on.init());
+
+      Client<uint32_t, uint32_t> cli_alias_on("someip://0x2089/0x0001/0x0003#tcp", InitType::kWithoutInit);
+      cli_alias_on.set_property("someip.cfg", cfg_off_path);
+      cli_alias_on.set_property("osomeip.tcp.magic_cookies", "true");
+      REQUIRE(cli_alias_on.init());
+
+      Client<uint32_t, uint32_t> cli_cfg_off("someip://0x2089/0x0001/0x0004#tcp", InitType::kWithoutInit);
+      cli_cfg_off.set_property("someip.cfg", cfg_off_path);
+      REQUIRE(cli_cfg_off.init());
+
+      Client<uint32_t, uint32_t> cli_override_off("someip://0x2089/0x0001/0x0005#tcp", InitType::kWithoutInit);
+      cli_override_off.set_property("someip.cfg", cfg_on_path);
+      cli_override_off.set_property("someip.tcp.magic_cookies", "false");
+      REQUIRE(cli_override_off.init());
+
+      CHECK_EQ(cli_cfg_on.get_abstract_node(), cli_prop_on.get_abstract_node());
+      CHECK_EQ(cli_cfg_on.get_abstract_node(), cli_alias_on.get_abstract_node());
+      CHECK_EQ(cli_cfg_off.get_abstract_node(), cli_override_off.get_abstract_node());
+      CHECK_NE(cli_cfg_on.get_abstract_node(), cli_cfg_off.get_abstract_node());
+    }
   }
 }
 
