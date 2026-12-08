@@ -371,17 +371,18 @@ inline bool Node<ImplT, SecT>::serialize_to_transport(const T& value, Bytes& dat
   };
   std::unique_ptr<uint8_t, decltype(release)> loan(nullptr, release);
 
-  const bool ok = Serializer::serialize_to_transport<TypeT>(
-      value, data, impl_->transport_type, SecT != SecurityType::kWithSecurity && is_support_loan_, [&](size_t size) {
-        auto bytes = impl_->loan(size);
+  const bool ok = Serializer::serialize_to_transport<TypeT>(value, data, impl_->transport_type,
+                                                            SecT != SecurityType::kWithSecurity && is_support_loan_,
+                                                            [this, &loan_size, &loan](size_t size) {
+                                                              auto bytes = impl_->loan(size);
 
-        if (bytes.is_loaned()) {
-          loan_size = bytes.size();
-          loan.reset(bytes.data());
-        }
+                                                              if (bytes.is_loaned()) {
+                                                                loan_size = bytes.size();
+                                                                loan.reset(bytes.data());
+                                                              }
 
-        return bytes;
-      });
+                                                              return bytes;
+                                                            });
 
   if VLIKELY (ok) {
     loan.release();

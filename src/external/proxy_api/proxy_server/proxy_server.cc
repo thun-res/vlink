@@ -936,11 +936,12 @@ void ProxyServer::update_bridge(const std::vector<ProxyAPI::Info>& info_list) {
         }
       }
 
-      if (std::none_of(local.process_list.begin(), local.process_list.end(), [&](const DiscoveryViewer::Process& p) {
-            return !p.bridge && (p.type & kPublisher) &&
-                   (!pure_intra ||
-                    (p.host == impl_->current_host_name && p.pid == static_cast<uint32_t>(Utils::get_pid())));
-          })) {
+      if (std::none_of(local.process_list.begin(), local.process_list.end(),
+                       [this, pure_intra](const DiscoveryViewer::Process& p) {
+                         return !p.bridge && (p.type & kPublisher) &&
+                                (!pure_intra || (p.host == impl_->current_host_name &&
+                                                 p.pid == static_cast<uint32_t>(Utils::get_pid())));
+                       })) {
         continue;
       }
 
@@ -1474,7 +1475,7 @@ void ProxyServer::update_all() {
   info_list.erase(
       std::remove_if(
           info_list.begin(), info_list.end(),
-          [&](DiscoveryViewer::Info& info) {
+          [this, current_pid](DiscoveryViewer::Info& info) {
             const bool intra = Url::is_intra_type(info.url);
             TransportType transport = TransportType::kUnknown;
 
@@ -1495,7 +1496,7 @@ void ProxyServer::update_all() {
             processes.erase(
                 std::remove_if(
                     processes.begin(), processes.end(),
-                    [&](DiscoveryViewer::Process& process) {
+                    [this, current_pid, pure_intra, local_only](DiscoveryViewer::Process& process) {
                       const bool own_process = process.host == impl_->current_host_name && process.pid == current_pid;
 
                       if (pure_intra && !own_process) {
@@ -1503,7 +1504,7 @@ void ProxyServer::update_all() {
                       }
 
                       if (local_only && !process.ip_list.empty() &&
-                          std::none_of(process.ip_list.begin(), process.ip_list.end(), [&](const std::string& ip) {
+                          std::none_of(process.ip_list.begin(), process.ip_list.end(), [this](const std::string& ip) {
                             return std::find(impl_->current_ip_list.begin(), impl_->current_ip_list.end(), ip) !=
                                    impl_->current_ip_list.end();
                           })) {

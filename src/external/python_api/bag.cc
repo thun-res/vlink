@@ -227,7 +227,7 @@ void bind_bag(nb::module_& m) {
               vlink::SchemaData schema;
               invoke_owned_python_callback(
                   native, activity, "vlink::BagWriter.register_schema_callback",
-                  [&]() {
+                  [&cb, &ser_type, schema_type, &schema]() {
                     nb::object result = cb->fn(ser_type, schema_type);
 
                     if VLIKELY (!result.is_none()) {
@@ -265,8 +265,8 @@ void bind_bag(nb::module_& m) {
                 [native = &self, activity = std::move(activity), cb = std::move(cb)](int idx,
                                                                                      const std::string& file_name) {
                   invoke_owned_python_callback(
-                      native, activity, "vlink::BagWriter.register_split_callback", [&]() { cb->fn(idx, file_name); },
-                      python_bag_writer_split_callback_kind());
+                      native, activity, "vlink::BagWriter.register_split_callback",
+                      [&cb, idx, &file_name]() { cb->fn(idx, file_name); }, python_bag_writer_split_callback_kind());
                 },
                 before);
           },
@@ -562,12 +562,12 @@ void bind_bag(nb::module_& m) {
             GilSafePyFunction cb(std::move(callback));
 
             nb::gil_scoped_release release;
-            self.register_output_callback(
-                [native = &self, activity = std::move(activity), cb = std::move(cb)](const vlink::Frame& frame) {
-                  invoke_owned_python_callback(
-                      native, activity, "vlink::BagReader.register_output_callback",
-                      [&]() { cb.fn(nb::cast(vlink::Frame(frame))); }, python_bag_reader_output_callback_kind());
-                });
+            self.register_output_callback([native = &self, activity = std::move(activity),
+                                           cb = std::move(cb)](const vlink::Frame& frame) {
+              invoke_owned_python_callback(
+                  native, activity, "vlink::BagReader.register_output_callback",
+                  [&cb, &frame]() { cb.fn(nb::cast(vlink::Frame(frame))); }, python_bag_reader_output_callback_kind());
+            });
           },
           "callback"_a)
       .def(
@@ -580,7 +580,7 @@ void bind_bag(nb::module_& m) {
             self.register_status_callback(
                 [native = &self, activity = std::move(activity), cb = std::move(cb)](vlink::BagReader::Status status) {
                   invoke_owned_python_callback(native, activity, "vlink::BagReader.register_status_callback",
-                                               [&]() { cb.fn(status); });
+                                               [&cb, status]() { cb.fn(status); });
                 });
           },
           "callback"_a)
@@ -593,7 +593,7 @@ void bind_bag(nb::module_& m) {
 
             self.register_ready_callback([native = &self, activity = std::move(activity), cb = std::move(cb)]() {
               invoke_owned_python_callback(native, activity, "vlink::BagReader.register_ready_callback",
-                                           [&]() { cb.fn(); });
+                                           [&cb]() { cb.fn(); });
             });
           },
           "callback"_a)
@@ -607,7 +607,7 @@ void bind_bag(nb::module_& m) {
             self.register_finish_callback(
                 [native = &self, activity = std::move(activity), cb = std::move(cb)](bool interrupted) {
                   invoke_owned_python_callback(native, activity, "vlink::BagReader.register_finish_callback",
-                                               [&]() { cb.fn(interrupted); });
+                                               [&cb, interrupted]() { cb.fn(interrupted); });
                 });
           },
           "callback"_a)

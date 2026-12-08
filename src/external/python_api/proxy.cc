@@ -86,7 +86,7 @@ static void bind_proxy_callback(nb::class_<ProxyT, MessageLoop>& cls, const char
           auto activity = std::make_shared<PythonCallbackActivity>();
 
           wrapped = [native = &self, activity = std::move(activity), cb = std::move(cb), name](ArgsT... args) {
-            invoke_owned_python_callback(native, activity, name, [&]() { cb.fn(args...); });
+            invoke_owned_python_callback(native, activity, name, [&cb, &args...]() { cb.fn(args...); });
           };
         }
 
@@ -272,16 +272,17 @@ void bind_proxy(nb::module_& m) {
 
               wrapped = [native = &self, activity = std::move(activity),
                          cb = std::move(cb)](const ProxyAPI::Data& data) {
-                invoke_owned_python_callback(native, activity, "vlink::ProxyAPI.register_data_callback", [&]() {
-                  PythonProxyData owned;
-                  owned.url = data.url;
-                  owned.ser = data.ser;
-                  owned.schema = data.schema;
-                  owned.raw = nb::bytes(data.raw.data(), data.raw.size());
-                  owned.timestamp = data.timestamp;
-                  owned.seq = data.seq;
-                  cb.fn(std::move(owned));
-                });
+                invoke_owned_python_callback(native, activity, "vlink::ProxyAPI.register_data_callback",
+                                             [&cb, &data]() {
+                                               PythonProxyData owned;
+                                               owned.url = data.url;
+                                               owned.ser = data.ser;
+                                               owned.schema = data.schema;
+                                               owned.raw = nb::bytes(data.raw.data(), data.raw.size());
+                                               owned.timestamp = data.timestamp;
+                                               owned.seq = data.seq;
+                                               cb.fn(std::move(owned));
+                                             });
               };
             }
 
@@ -425,16 +426,17 @@ void bind_proxy(nb::module_& m) {
 
               wrapped = [native = &self, activity = std::move(activity),
                          cb = std::move(cb)](const ProxyAPI::Data& data) {
-                invoke_owned_python_callback(native, activity, "vlink::ProxyServer.register_data_callback", [&]() {
-                  PythonProxyData owned;
-                  owned.url = data.url;
-                  owned.ser = data.ser;
-                  owned.schema = data.schema;
-                  owned.raw = nb::bytes(data.raw.data(), data.raw.size());
-                  owned.timestamp = data.timestamp;
-                  owned.seq = data.seq;
-                  cb.fn(std::move(owned));
-                });
+                invoke_owned_python_callback(native, activity, "vlink::ProxyServer.register_data_callback",
+                                             [&cb, &data]() {
+                                               PythonProxyData owned;
+                                               owned.url = data.url;
+                                               owned.ser = data.ser;
+                                               owned.schema = data.schema;
+                                               owned.raw = nb::bytes(data.raw.data(), data.raw.size());
+                                               owned.timestamp = data.timestamp;
+                                               owned.seq = data.seq;
+                                               cb.fn(std::move(owned));
+                                             });
               };
             }
 

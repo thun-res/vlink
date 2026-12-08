@@ -2206,7 +2206,9 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
   ElapsedTimer publisher_cpu(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kMicro);
 
   for (int i = 0; i < scenario.publishers; ++i) {
-    publisher_threads.emplace_back([&, index = i]() {
+    publisher_threads.emplace_back([&scenario, &start_flag, &publish_begin_ns, &publish_end_ns, &publisher_send_block,
+                                    &publish_measure_begin_ns, &publish_measure_end_ns, &publishers, &measured_sent,
+                                    &measured_bytes, &collector, &publisher_thread_failed, index = i]() {
       try {
         MsgT message_template = BenchCodec<MsgT>::create_template(scenario.payload_size);
 

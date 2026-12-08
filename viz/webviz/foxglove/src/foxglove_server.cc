@@ -2626,7 +2626,7 @@ void FoxgloveServer::update_channels(const std::vector<ProxyAPI::Info>& info_lis
 
   {
     std::unique_lock lock(channels_mtx_);
-    const auto remove_stream = [&](const Stream& stream) {
+    const auto remove_stream = [this, &removed, &removed_ids](const Stream& stream) {
       for (const auto id : stream.channel_ids) {
         const auto channel = channels_.find(id);
 

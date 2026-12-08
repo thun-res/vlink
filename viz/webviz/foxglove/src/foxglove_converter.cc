@@ -182,7 +182,7 @@ std::vector<FoxgloveMessage> FoxgloveConverter::convert(const FoxgloveRoute& rou
   bool decoded = false;
   bool attempted_decode = false;
 
-  const auto decode = [&] {
+  const auto decode = [&attempted_decode, &decoded, &source, &route, &raw]() {
     if (!attempted_decode) {
       attempted_decode = true;
       decoded = source.decode(route.source, route.type, route.ser, raw);

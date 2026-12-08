@@ -305,7 +305,7 @@ MappingSet::MappingSet(const std::vector<std::string>& files, std::string_view t
                     (!mapped.expression || mapped.expression->valid()) &&
                     (!mapped.source.empty() || mapped.expression || mapped.has_default) &&
                     std::none_of(mapping.fields.begin(), mapping.fields.end(),
-                                 [&](const MappedField& existing) { return existing.target == mapped.target; });
+                                 [&mapped](const MappedField& existing) { return existing.target == mapped.target; });
 
             if (!valid) {
               MLOG_E("Invalid mapping field: {}", file);
@@ -385,7 +385,7 @@ std::vector<const MessageMapping*> MappingSet::select(std::string_view url, cons
       continue;
     }
 
-    auto slot = std::find_if(selected.begin(), selected.end(), [&](const Selection& item) {
+    auto slot = std::find_if(selected.begin(), selected.end(), [&candidate](const Selection& item) {
       return item.mapping->target == candidate.target && item.mapping->converter == candidate.converter &&
              item.mapping->entity_path == candidate.entity_path;
     });

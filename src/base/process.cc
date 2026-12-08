@@ -1913,8 +1913,9 @@ Process::ReadResult Process::read_from_pipes() {
 
 #ifdef _WIN32
   char buffer[8192];
-  auto drain_pipe = [&](HANDLE handle, std::vector<uint8_t>& target, size_t& offset, std::atomic<bool>& closed,
-                        bool& has_data) {
+  auto drain_pipe = [this, &buffer, &result, &append_to_buffer](HANDLE handle, std::vector<uint8_t>& target,
+                                                                size_t& offset, std::atomic<bool>& closed,
+                                                                bool& has_data) {
     while (handle != INVALID_HANDLE_VALUE && !closed.load(std::memory_order_acquire)) {
       DWORD available = 0;
 

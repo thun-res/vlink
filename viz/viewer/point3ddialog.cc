@@ -2602,8 +2602,8 @@ void Point3DDialog::update_ui_for_zero_copy_types(const QVariant& variant, bool 
     }
   }
 
-  auto read_key_as_double = [&](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
-                                uint16_t offset) -> double {
+  auto read_key_as_double = [&pcl](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
+                                   uint16_t offset) -> double {
     if (key.type == vlink::zerocopy::PointCloud::kUnknownType) {
       if (key.size == 1) {
         return pcl.get_value<uint8_t>(point_idx, offset);
@@ -2699,7 +2699,7 @@ void Point3DDialog::update_ui_for_zero_copy_types(const QVariant& variant, bool 
   const double range_max = use_range ? ui->doubleSpinBox_max->value() * percent : 0.0;
   const bool invert_color = ui->toolButton_inversion->isChecked();
 
-  auto push_osg_point = [&](double px, double py, double pz, uint32_t pt_color) {
+  auto push_osg_point = [&vertex_array, &color_array](double px, double py, double pz, uint32_t pt_color) {
     if (vertex_array && color_array) {
       vertex_array->push_back(osg::Vec3d(px, py, pz));
       color_array->push_back(osg::Vec4d(((pt_color >> 16) & 0xFFU) / 255.0, ((pt_color >> 8) & 0xFFU) / 255.0,
@@ -2987,7 +2987,7 @@ bool Point3DDialog::evaluate_expression(int index, const QString& exp_str, const
 
     eval_func = [target_exact = std::move(target_exact), target_lower = std::move(target_lower), op_type, ok_double,
                  target_double, ok_int, target_int](int, const PointValueList& value_list) {
-      auto compare_value = [&](int v_type, double v_value) -> bool {
+      auto compare_value = [op_type, ok_double, target_double, ok_int, target_int](int v_type, double v_value) -> bool {
         if (v_type == vlink::zerocopy::PointCloud::kFloatType || v_type == vlink::zerocopy::PointCloud::kDoubleType) {
           if (!ok_double) {
             return false;

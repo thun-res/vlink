@@ -131,7 +131,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
       }
     };
 
-    auto select_url = [&](const std::string& url) {
+    auto select_url = [&urls, black_mode, &filter_list](const std::string& url) {
       if (!urls.empty()) {
         const bool found = std::find(urls.begin(), urls.end(), url) != urls.end();
 
@@ -144,9 +144,10 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
         std::string lower_url = url;
         std::transform(lower_url.begin(), lower_url.end(), lower_url.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const bool found = std::any_of(filter_list.begin(), filter_list.end(), [&](const std::string& keyword) {
-          return !keyword.empty() && lower_url.find(keyword) != std::string::npos;
-        });
+        const bool found =
+            std::any_of(filter_list.begin(), filter_list.end(), [&lower_url](const std::string& keyword) {
+              return !keyword.empty() && lower_url.find(keyword) != std::string::npos;
+            });
 
         if (found == black_mode) {
           return false;
@@ -354,7 +355,8 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     std::priority_queue<size_t, std::vector<size_t>, decltype(later)> pending(later);
     bool read_failed = false;
 
-    auto read_frame = [&](size_t index) {
+    auto read_frame = [&readers, &frames, &source_paths, &read_failed, start_timestamp, &previous_timestamps,
+                       max_timestamp](size_t index) {
       auto& reader = readers[index];
       auto& frame = frames[index];
 

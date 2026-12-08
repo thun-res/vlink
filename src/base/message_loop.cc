@@ -961,7 +961,7 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
       return;
     }
 
-    auto capacity_available = [&] {
+    auto capacity_available = [this, &is_cancelled, &has_capacity, overflow_policy, strategy]() {
       return impl_->quit_flag.load(std::memory_order_acquire) || is_cancelled() || has_capacity() ||
              (overflow_policy != TaskOverflowPolicy::kBlock &&
               (strategy == kPopStrategy || impl_->strategy.load(std::memory_order_acquire) != strategy));
@@ -1934,7 +1934,8 @@ bool MessageLoop::process_timer_task(int64_t& next_sleep_time, std::vector<Callb
                                                    std::chrono::steady_clock::time_point::max().time_since_epoch())
                                                    .count());
 
-  auto record_deadline = [&](uint64_t deadline_ns, uint64_t now_ns) {
+  auto record_deadline = [max_tp_ns, &has_earliest_deadline, &earliest_deadline_ns, &next_sleep_time](
+                             uint64_t deadline_ns, uint64_t now_ns) {
     const uint64_t clamped_deadline = std::min(deadline_ns, max_tp_ns);
 
     if (!has_earliest_deadline || clamped_deadline < earliest_deadline_ns) {

@@ -210,7 +210,7 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  const auto read = [&](const char* key, auto& value) {
+  const auto read = [&program, &root](const char* key, auto& value) {
     if VUNLIKELY (!read_config_option(program, root, key, value)) {
       std::cerr << "Invalid proxy config field: " << key << std::endl;
       return false;

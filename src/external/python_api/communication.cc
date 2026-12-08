@@ -460,8 +460,8 @@ static void bind_node_common(ClassT& cls) {
             self.register_status_handler([native = &self, activity = std::move(activity),
                                           cb = std::move(cb)](const vlink::Status::BasePtr& status) {
               invoke_owned_python_callback(
-                  native, activity, "vlink::register_status_handler", [&]() { cb->fn(status_to_dict(status)); },
-                  python_node_status_callback_kind());
+                  native, activity, "vlink::register_status_handler",
+                  [&cb, &status]() { cb->fn(status_to_dict(status)); }, python_node_status_callback_kind());
             });
           },
           "callback"_a);
@@ -618,7 +618,7 @@ static void bind_server(nb::module_& m, const char* name, const char* doc) {
            auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
            return self.listen(
                [native = &self, activity = std::move(activity), cb = std::move(cb)](const ReqT& req, RespT& resp) {
-                 invoke_owned_python_callback(native, activity, "vlink::Server.listen", [&]() {
+                 invoke_owned_python_callback(native, activity, "vlink::Server.listen", [&cb, &req, &resp]() {
                    nb::object result = cb->fn(ReqCodecT::to_python(req));
 
                    if VLIKELY (!result.is_none()) {
@@ -638,7 +638,7 @@ static void bind_server(nb::module_& m, const char* name, const char* doc) {
             return self.listen_for_reply(
                 [native = &self, activity = std::move(activity), cb = std::move(cb)](uint64_t req_id, const ReqT& req) {
                   invoke_owned_python_callback(native, activity, "vlink::Server.listen_for_reply",
-                                               [&]() { cb->fn(req_id, ReqCodecT::to_python(req)); });
+                                               [&cb, req_id, &req]() { cb->fn(req_id, ReqCodecT::to_python(req)); });
                 });
           },
           "callback"_a, "callback(req_id, request). Call reply(req_id, response) later")
@@ -686,7 +686,7 @@ static void bind_fire_forget_server(nb::module_& m, const char* name, const char
            auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
            return self.listen([native = &self, activity = std::move(activity), cb = std::move(cb)](const ReqT& req) {
              invoke_owned_python_callback(native, activity, "vlink::FireForgetServer.listen",
-                                          [&]() { cb->fn(ReqCodecT::to_python(req)); });
+                                          [&cb, &req]() { cb->fn(ReqCodecT::to_python(req)); });
            });
          },
          "callback"_a, "callback(request) -> None")
@@ -754,7 +754,7 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
             return self.invoke(req,
                                [native = &self, activity = std::move(activity), cb = std::move(cb)](const RespT& resp) {
                                  invoke_owned_python_callback(native, activity, "vlink::Client.invoke_async",
-                                                              [&]() { cb->fn(RespCodecT::to_python(resp)); });
+                                                              [&cb, &resp]() { cb->fn(RespCodecT::to_python(resp)); });
                                });
           },
           "data"_a, "callback"_a)
@@ -781,50 +781,51 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
               nb::gil_scoped_release release;
               auto on_response = [native = &self, activity = std::move(activity), future_ref = std::move(future_ref),
                                   claimed](const RespT* resp) {
-                invoke_owned_python_callback(native, activity, "vlink::Client.async_invoke.set_result", [&]() {
-                  auto future = std::move(future_ref->obj);
+                invoke_owned_python_callback(
+                    native, activity, "vlink::Client.async_invoke.set_result", [&future_ref, &claimed, resp]() {
+                      auto future = std::move(future_ref->obj);
 
-                  try {
-                    if (std::exchange(*claimed, true) ||
-                        !nb::cast<bool>(future.attr("set_running_or_notify_cancel")())) {
-                      return;
-                    }
+                      try {
+                        if (std::exchange(*claimed, true) ||
+                            !nb::cast<bool>(future.attr("set_running_or_notify_cancel")())) {
+                          return;
+                        }
 
-                    if constexpr (SecurityNodeT) {
-                      if VUNLIKELY (!resp) {
-                        future.attr("set_exception")(
-                            nb::module_::import_("builtins").attr("RuntimeError")("VLink failed to decrypt response"));
-                        return;
-                      }
-                    }
+                        if constexpr (SecurityNodeT) {
+                          if VUNLIKELY (!resp) {
+                            future.attr("set_exception")(nb::module_::import_("builtins")
+                                                             .attr("RuntimeError")("VLink failed to decrypt response"));
+                            return;
+                          }
+                        }
 
-                    future.attr("set_result")(RespCodecT::to_python(*resp));
-                  } catch (nb::python_error& error) {
-                    if (nb::cast<bool>(future.attr("done")())) {
-                      throw;
-                    }
+                        future.attr("set_result")(RespCodecT::to_python(*resp));
+                      } catch (nb::python_error& error) {
+                        if (nb::cast<bool>(future.attr("done")())) {
+                          throw;
+                        }
 
 #if PY_VERSION_HEX < 0x030C0000
-                    error.restore();
-                    PyObject* type = nullptr;
-                    PyObject* value = nullptr;
-                    PyObject* traceback = nullptr;
-                    PyErr_Fetch(&type, &value, &traceback);
-                    PyErr_NormalizeException(&type, &value, &traceback);
+                        error.restore();
+                        PyObject* type = nullptr;
+                        PyObject* value = nullptr;
+                        PyObject* traceback = nullptr;
+                        PyErr_Fetch(&type, &value, &traceback);
+                        PyErr_NormalizeException(&type, &value, &traceback);
 
-                    if (traceback) {
-                      PyException_SetTraceback(value, traceback);
-                    }
+                        if (traceback) {
+                          PyException_SetTraceback(value, traceback);
+                        }
 
-                    Py_DECREF(type);
-                    Py_XDECREF(traceback);
-                    auto exception = nb::steal(value);
+                        Py_DECREF(type);
+                        Py_XDECREF(traceback);
+                        auto exception = nb::steal(value);
 #else
                     auto exception = error.value();
 #endif
-                    future.attr("set_exception")(exception);
-                  }
-                });
+                        future.attr("set_exception")(exception);
+                      }
+                    });
               };
               accepted = self.invoke_bytes(req, std::move(on_response));
             }

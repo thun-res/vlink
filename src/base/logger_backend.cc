@@ -555,7 +555,7 @@ void LoggerBackend::dump_backtrace(const ConsoleWriter& console_writer) noexcept
 
       const uint64_t thread_id = Utils::get_native_thread_id();
 
-      auto dump_marker = [&](std::string_view text) {
+      auto dump_marker = [this, thread_id, &dump_record](std::string_view text) {
         auto marker = std::unique_ptr<LoggerRecord>(
             new (text.size()) LoggerRecord(Logger::kInfo, std::chrono::system_clock::now(), thread_id, text));
 

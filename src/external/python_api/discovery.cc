@@ -88,7 +88,7 @@ void bind_discovery(nb::module_& m) {
             self.register_callback([native = &self, activity = std::move(activity),
                                     cb = std::move(cb)](const std::vector<vlink::DiscoveryViewer::Info>& info_list) {
               invoke_owned_python_callback(native, activity, "vlink::DiscoveryViewer.register_callback",
-                                           [&]() { cb->fn(info_list); });
+                                           [&cb, &info_list]() { cb->fn(info_list); });
             });
           },
           "callback"_a, "Register callback for discovery changes: callback(info_list)")

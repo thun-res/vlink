@@ -393,7 +393,7 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
         std::string filename = base + ".vdb";
         size_t collision_index = 2;
 
-        auto split_exists = [&](const std::string& name) {
+        auto split_exists = [this](const std::string& name) {
           std::error_code exists_ec;
 #ifdef _WIN32
           return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
@@ -687,7 +687,7 @@ bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
   };
   // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-  auto fail_open = [&](const std::string& msg) -> bool {
+  auto fail_open = [this, &free_err_msg, &close_db, split_file_count, fatal_on_error](const std::string& msg) -> bool {
     // LCOV_EXCL_START GCOVR_EXCL_START
     free_err_msg();
     close_db();
@@ -1510,7 +1510,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
         const std::string base = get_format_date(&impl_->time_current, true);
         std::string filename = base + ".vdb";
 
-        auto split_exists = [&](const std::string& name) {
+        auto split_exists = [this](const std::string& name) {
           if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
               impl_->split_file_list.end()) {
             return true;
@@ -2112,7 +2112,7 @@ bool VDBWriter::write_filex(bool complete) {
           int64_t first_timestamp = -1;
           int64_t last_timestamp = -1;
 
-          auto merge_url_info = [&](const auto& url_map) {
+          auto merge_url_info = [&url, &count, &size, &first_timestamp, &last_timestamp](const auto& url_map) {
             const auto iter = url_map.find(url);
 
             if (iter == url_map.end()) {

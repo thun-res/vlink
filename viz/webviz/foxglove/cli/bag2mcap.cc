@@ -220,7 +220,8 @@ int main(int argc, char* argv[]) {
   std::unordered_map<std::string, Stream> streams;
   std::unordered_map<std::string, mcap::SchemaId> schemas;
   std::unordered_map<std::string, mcap::ChannelId> channels;
-  const auto add_stream = [&](const std::string& url, vlink::SchemaType type, const std::string& ser) -> Stream& {
+  const auto add_stream = [&converter, &streams](const std::string& url, vlink::SchemaType type,
+                                                 const std::string& ser) -> Stream& {
     Stream stream;
     stream.route = converter.resolve(url, type, ser);
     stream.outputs.resize(stream.route.outputs.size());
@@ -233,7 +234,8 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  const auto ensure_channel = [&](const std::string& url, const std::string& encoding, const std::string& name,
+  const auto ensure_channel = [&schemas, &mcap_writer, &channels](
+                                  const std::string& url, const std::string& encoding, const std::string& name,
                                   const std::string& schema_encoding, const std::string& schema_data) {
     mcap::SchemaId schema_id = 0;
 
@@ -271,7 +273,8 @@ int main(int argc, char* argv[]) {
   std::atomic<uint64_t> msg_skipped{0};
   uint32_t sequence = 0;
   bool progress_visible = false;
-  const auto write_message = [&](mcap::ChannelId channel, uint64_t timestamp, const vlink::Bytes& payload) {
+  const auto write_message = [&sequence, &mcap_writer, &output_stream, &reader, &progress_visible](
+                                 mcap::ChannelId channel, uint64_t timestamp, const vlink::Bytes& payload) {
     mcap::Message message;
     message.channelId = channel;
     message.sequence = ++sequence;
@@ -301,7 +304,9 @@ int main(int argc, char* argv[]) {
   vlink::Utils::register_terminate_signal([](int) { stop_requested.store(true, std::memory_order_relaxed); });
 
   bool interrupted = false;
-  reader->register_output_callback([&](const vlink::Frame& frame) {
+  reader->register_output_callback([&interrupted, &reader, &streams, &add_stream, recording_start_ns, &msg_failed,
+                                    &ensure_channel, &write_message, &msg_skipped, &converter, &msg_converted, &info,
+                                    &progress_visible](const vlink::Frame& frame) {
     if VUNLIKELY (stop_requested.load(std::memory_order_relaxed)) {
       interrupted = true;
       reader->quit();

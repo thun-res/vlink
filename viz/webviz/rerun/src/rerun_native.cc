@@ -223,7 +223,8 @@ static bool camera(rr::RecordingStream& rec, const std::string& path, const Byte
   }
 
   const rr::WidthHeight resolution{width, height};
-  const auto image = [&](re::ColorModel model, re::ChannelDatatype type = re::ChannelDatatype::U8) {
+  const auto image = [pixels, &data, &rec, &path, &resolution](re::ColorModel model,
+                                                               re::ChannelDatatype type = re::ChannelDatatype::U8) {
     size_t channels = 1;
 
     if (model == re::ColorModel::RGB || model == re::ColorModel::BGR) {
@@ -442,7 +443,7 @@ static bool camera(rr::RecordingStream& rec, const std::string& path, const Byte
 
 static bool points(rr::RecordingStream& rec, const std::string& path, const zerocopy::MessageParser& parser) {
   const auto fields = parser.element_fields("data");
-  const auto find = [&](std::string_view name) -> const zerocopy::MessageParser::Field* {
+  const auto find = [&fields](std::string_view name) -> const zerocopy::MessageParser::Field* {
     for (const auto& field : fields) {
       if (field.name == name) {
         return &field;
@@ -516,7 +517,7 @@ static bool points(rr::RecordingStream& rec, const std::string& path, const zero
 
   for (size_t i = 0; i < count; ++i) {
     bool valid = true;
-    const auto value = [&](const zerocopy::MessageParser::Field* field, double fallback = 0) {
+    const auto value = [&parser, i, &valid](const zerocopy::MessageParser::Field* field, double fallback = 0) {
       double number = fallback;
 
       if VUNLIKELY (field && (!parser.numeric("data", i, *field, number) || !std::isfinite(number))) {

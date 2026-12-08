@@ -174,7 +174,7 @@ extern "C" int test_security_getter_concurrent_read(void) {
   ret += static_cast<int>(vlink_get(getter, output, &size) != VLINK_RET_NO_ERROR || size != sizeof(first) ||
                           std::memcmp(output, first, sizeof(first)) != 0);
   int set_result = VLINK_RET_UNKNOWN_ERROR;
-  std::thread sender([&] { set_result = vlink_set(setter, second, sizeof(second)); });
+  std::thread sender([&set_result, setter, &second]() { set_result = vlink_set(setter, second, sizeof(second)); });
 
   if (entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready) {
     size = 1;
@@ -195,7 +195,7 @@ extern "C" int test_security_getter_concurrent_read(void) {
                             std::memcmp(output, second, sizeof(second)) != 0);
 
     std::atomic<int> errors{0};
-    auto read_values = [&] {
+    auto read_values = [poller, &errors]() {
       for (size_t i = 0; i < 1000; ++i) {
         uint8_t value[2]{};
         size_t capacity = sizeof(value);

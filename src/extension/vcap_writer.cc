@@ -380,7 +380,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
         std::string filename = base + ".vcap";
         size_t collision_index = 2;
 
-        auto split_exists = [&](const std::string& name) {
+        auto split_exists = [this](const std::string& name) {
           std::error_code exists_ec;
 #ifdef _WIN32
           return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
@@ -1045,7 +1045,7 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
         const std::string base = get_format_date(&impl_->time_current, true);
         std::string filename = base + ".vcap";
 
-        auto split_exists = [&](const std::string& name) {
+        auto split_exists = [this](const std::string& name) {
           if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
               impl_->split_file_list.end()) {
             return true;
@@ -1534,7 +1534,7 @@ bool VCAPWriter::write_filex(bool complete) {
           int64_t first_timestamp = -1;
           int64_t last_timestamp = -1;
 
-          auto merge_url_info = [&](const auto& url_map) {
+          auto merge_url_info = [&channel_key, &count, &size, &first_timestamp, &last_timestamp](const auto& url_map) {
             const auto iter = url_map.find(channel_key);
 
             if (iter == url_map.end()) {

@@ -425,7 +425,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
     std::unique_lock lock(impl_->mtx);
     const auto strategy = impl_->strategy.load(std::memory_order_acquire);
 
-    auto capacity_available = [&] {
+    auto capacity_available = [this, &is_cancelled, &has_capacity, overflow_policy, strategy]() {
       return impl_->quit_flag.load(std::memory_order_acquire) || is_cancelled() || has_capacity() ||
              (overflow_policy != TaskOverflowPolicy::kBlock &&
               (strategy == kPopStrategy || impl_->strategy.load(std::memory_order_acquire) != strategy));

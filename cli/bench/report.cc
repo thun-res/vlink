@@ -1555,7 +1555,11 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
       return;
     }
 
-    terminal_loop.post_task([&, key = key]() {
+    terminal_loop.post_task([&has_quit, &quit_function, &search_mode, &search_query, &selected_index, &detail_offset,
+                             &view_dirty, &redraw, &footer_flash_message, &footer_flash_ttl, &print_function,
+                             &search_buffer, &show_help, &suite_filter, &mode_filter, &transport_filter, &failures_only,
+                             &items, &sort_mode, &view, &rows_per_page, &terminal_size, &reverse_sort, &page_index,
+                             key = key]() {
       if VUNLIKELY (has_quit.load(std::memory_order_relaxed) || Bench::stop_requested()) {
         quit_function();
         return;

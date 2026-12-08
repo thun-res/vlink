@@ -488,13 +488,13 @@ bool write_foxglove_native(const std::string& ser, const Bytes& raw, Builder& b,
         {0.5, 0.5, 0.5, 0.8}, {0.2, 0.6, 1.0, 0.8}, {0.2, 0.9, 0.2, 0.8}, {1.0, 0.8, 0.0, 0.8}, {0.8, 0.2, 0.8, 0.8}};
 
     for (size_t i = 0; i < count; ++i) {
-      const auto get = [&](std::string_view name) {
+      const auto get = [&parser, i](std::string_view name) {
         double value = 0;
         parser.numeric("objects", i, name, value);
         return value;
       };
 
-      const auto size = [&](std::string_view name) {
+      const auto size = [&get](std::string_view name) {
         const auto v = get(name);
         return v > 0 ? v : 1.0;
       };

@@ -48,7 +48,7 @@ VlinkConvert::VlinkConvert(const Config& config) : registry_(config) {
 
   for (const auto& path : config.foxglove_msgs) {
     std::vector<CommandMapping> loaded;
-    const auto parse = [&](const Json& entry) {
+    const auto parse = [this, &path, &loaded](const Json& entry) {
       try {
         for (const auto* key : {"topic", "vlink_encoding", "payload_encoding", "schema_base64", "converter",
                                 "schema_type", "field_mappings"}) {

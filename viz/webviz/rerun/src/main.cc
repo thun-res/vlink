@@ -542,7 +542,7 @@ int main(int argc, char* argv[]) {
   static std::atomic_bool stop_requested{false};
   static_assert(std::atomic_bool::is_always_lock_free);
   vlink::Utils::register_terminate_signal([](int) { stop_requested.store(true); });
-  vlink::Timer stop_timer(&server, 100, vlink::Timer::kInfinite, [&]() {
+  vlink::Timer stop_timer(&server, 100, vlink::Timer::kInfinite, [&server]() {
     if (stop_requested.load()) {
       server.stop();
     }

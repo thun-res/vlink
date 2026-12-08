@@ -243,7 +243,8 @@ int main(int argc, char* argv[]) {
   };
 
   std::unordered_map<std::string, Stream> streams;
-  const auto add_stream = [&](const std::string& url, vlink::SchemaType type, const std::string& ser) -> Stream& {
+  const auto add_stream = [&converter, &streams](const std::string& url, vlink::SchemaType type,
+                                                 const std::string& ser) -> Stream& {
     Stream stream;
     stream.route = converter.resolve(url, type, ser);
     stream.path = url;
@@ -271,7 +272,9 @@ int main(int argc, char* argv[]) {
 
   bool interrupted = false;
   bool progress_visible = false;
-  reader->register_output_callback([&](const vlink::Frame& frame) {
+  reader->register_output_callback([&interrupted, &reader, &streams, &add_stream, &converter, &rec, use_time_timeline,
+                                    &time_timeline, use_sequence_timeline, &sequence_timeline, &msg_failed,
+                                    &progress_visible, &msg_processed, &info](const vlink::Frame& frame) {
     if VUNLIKELY (stop_requested.load(std::memory_order_relaxed)) {
       interrupted = true;
       reader->quit();

@@ -185,7 +185,7 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
 
   const uint32_t* color_table = get_color_table();
 
-  auto clear_geometry = [&]() {
+  auto clear_geometry = [&cell_verts, &cell_colors, &border_verts, &border_colors, &cell_geo, &border_geo]() {
     cell_verts->dirty();
     cell_colors->dirty();
     border_verts->dirty();

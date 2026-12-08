@@ -1404,7 +1404,7 @@ inline uint64_t PointCloud::Protocol::get_size_num() noexcept {
   uint64_t key_shift = sizeof...(T) * 4;
 
   (
-      [&](auto type) {
+      [&key_shift, &target_num](auto type) {
         key_shift -= 4;
         target_num |= (static_cast<uint64_t>(sizeof(type)) & 0xF) << key_shift;
       }(T{}),
@@ -1420,7 +1420,7 @@ inline uint64_t PointCloud::Protocol::get_type_num() noexcept {
   uint64_t key_shift = sizeof...(T) * 4;
 
   (
-      [&](auto type) {
+      [&key_shift, &target_num](auto type) {
         key_shift -= 4;
         target_num |= (static_cast<uint64_t>(get_type<decltype(type)>()) & 0xF) << key_shift;
       }(T{}),

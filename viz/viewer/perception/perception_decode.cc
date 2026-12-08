@@ -208,8 +208,8 @@ bool decode_zerocopy_point_cloud(const vlink::Bytes& raw, Layer& out) {
     return false;
   }
 
-  auto read_key_as_double = [&](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
-                                uint16_t offset) -> double {
+  auto read_key_as_double = [&pcl](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
+                                   uint16_t offset) -> double {
     if (key.type == vlink::zerocopy::PointCloud::kUnknownType) {
       if (key.size == 1) {
         return pcl.get_value<uint8_t>(point_idx, offset);

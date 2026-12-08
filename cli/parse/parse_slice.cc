@@ -1364,7 +1364,9 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
       bool plugin_order_error = false;
       bool plugin_timestamp_error = false;
 
-      player->register_output_callback([&](const vlink::Frame& frame) {
+      player->register_output_callback([&slice_selection, &opt, &plugin_timestamp_error, &has_plugin_output_timestamp,
+                                        &last_plugin_output_us, &plugin_order_error, &plugin_output_begin_us,
+                                        &plugin_output_end_us](const vlink::Frame& frame) {
         if ((!slice_selection.all && slice_selection.urls.count(frame.url) == 0) ||
             !vlink::parse::action_selected(opt.actions, frame.action_type)) {
           return;
@@ -1817,7 +1819,15 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
   bool has_last_timestamp = false;
   int64_t last_timestamp = 0;
 
-  player->register_output_callback([&](const vlink::Frame& frame) {
+  player->register_output_callback([&ctx, &current_writer, &slice_error, &slice_selection, &opt, &has_last_timestamp,
+                                    &last_timestamp, &player, playback_begin, playback_end, &current_slice_index,
+                                    &slice_stats_list, &close_current_csv, &close_current_writer,
+                                    &create_writer_for_slice, &sample_counters, &url_ser_override,
+                                    needs_slice_field_extraction, &slice_proto_cache, has_fields, has_filter,
+#ifdef VLINK_ENABLE_EXPRTK
+                                    &filter_ctx,
+#endif
+                                    &current_csv_file](const vlink::Frame& frame) {
     const int64_t timestamp = frame.timestamp;
     const std::string& url = frame.url;
     const vlink::ActionType action_type = frame.action_type;

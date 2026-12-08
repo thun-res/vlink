@@ -486,7 +486,7 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
   const int64_t max_cache_size = impl_->config.max_cache_size;
   const bool drop_newest = impl_->config.overflow == kDropNewest;
 
-  auto evict_expired = [&](int64_t capture_ts) -> int64_t {
+  auto evict_expired = [this, &url_buffer](int64_t capture_ts) -> int64_t {
     const int64_t horizon = capture_ts - url_buffer.retention_us.load(std::memory_order_relaxed);
     int64_t url_bytes = url_buffer.bytes.load(std::memory_order_relaxed);
     int64_t expired_bytes = 0;

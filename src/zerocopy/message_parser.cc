@@ -2166,7 +2166,7 @@ bool MessageParser::point_value(size_t index, const Field& field, Value& out) co
     return store_number(parsed, out);
   }
 
-  const auto read_typed = [&](auto type_tag) -> bool {
+  const auto read_typed = [&field, &message, index, &out](auto type_tag) -> bool {
     using TargetT = decltype(type_tag);
 
     if VUNLIKELY (field.storage_size != sizeof(TargetT)) {

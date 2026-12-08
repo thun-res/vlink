@@ -4429,7 +4429,7 @@ bool MainWindow::set_property_list(QTreeWidget* widget, const std::string& paren
           id_to_item_map_.erase(t);
         }
 
-        vlink::MoveFunction<void(QTreeWidgetItem*)> erase_subtree = [&](QTreeWidgetItem* cur) {
+        vlink::MoveFunction<void(QTreeWidgetItem*)> erase_subtree = [this, &erase_subtree](QTreeWidgetItem* cur) {
           item_to_msg_map_.erase(cur);
           item_to_field_map_.erase(cur);
           all_item_list_.erase(cur);

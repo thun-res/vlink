@@ -291,13 +291,13 @@ static bool zerocopy_from_bytes(MessageT& target, const vlink::Bytes& bytes) {
   const uint8_t* previous_payload = target.is_owner() ? nullptr : zerocopy_payload_address(target);
   const uint8_t* input_data = bytes.data();
   const auto input_begin = reinterpret_cast<uintptr_t>(input_data);
-  const auto uses_input_storage = [&](const uint8_t* payload) {
+  const auto uses_input_storage = [input_data, input_begin, &bytes](const uint8_t* payload) {
     const auto payload_address = reinterpret_cast<uintptr_t>(payload);
     return payload != nullptr && input_data != nullptr && payload_address >= input_begin &&
            payload_address - input_begin < bytes.size();
   };
 
-  const auto bind_input = [&]() {
+  const auto bind_input = [&target, &bytes]() {
     try {
       nb::object instance = nb::find(&target);
       nb::object input = nb::find(const_cast<vlink::Bytes*>(&bytes));

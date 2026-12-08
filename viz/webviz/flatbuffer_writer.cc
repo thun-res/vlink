@@ -137,7 +137,7 @@ class FlatbufferWriter final {
           continue;
         }
 
-        if VUNLIKELY (!enum_value(*field.type(), value) || !scalar_type(type, [&](auto scalar) {
+        if VUNLIKELY (!enum_value(*field.type(), value) || !scalar_type(type, [this, &value, &field](auto scalar) {
                         if VUNLIKELY (!field_numeric(value, scalar)) {
                           return false;
                         }
@@ -250,7 +250,7 @@ class FlatbufferWriter final {
                                                                  : FieldValue(field->default_integer());
       }
 
-      if VUNLIKELY (!scalar_type(field->type()->base_type(), [&](auto scalar) {
+      if VUNLIKELY (!scalar_type(field->type()->base_type(), [&value, output, field](auto scalar) {
                       if VUNLIKELY (!field_numeric(value, scalar)) {
                         return false;
                       }
@@ -321,7 +321,8 @@ class FlatbufferWriter final {
     }
 
     if (flatbuffers::IsScalar(type.element())) {
-      return scalar_type(type.element(), [&](auto scalar) {
+      return scalar_type(type.element(), [this, size, &path, &fields, binary, &bytes, &source, generated, &type,
+                                          &output](auto scalar) {
         builder_.StartVector(size, sizeof(scalar), alignof(decltype(scalar)));
 
         for (size_t i = size; i > 0; --i) {

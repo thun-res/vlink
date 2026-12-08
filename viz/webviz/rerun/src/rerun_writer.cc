@@ -135,7 +135,7 @@ bool valid_image(const arrow::Array& format_array, const arrow::Array& buffer_ar
 
   sample.width = 2;
   sample.height = 1;
-  const auto set_enum = [&](const char* name, auto& target) {
+  const auto set_enum = [&format](const char* name, auto& target) {
     const auto& values = static_cast<const arrow::UInt8Array&>(*format.GetFieldByName(name));
 
     if (!values.IsNull(0)) {
@@ -299,9 +299,9 @@ bool append_value(arrow::ArrayBuilder& builder, const FieldReader& fields, const
       }
 
       for (const char direction : text) {
-        const auto entry = std::find_if(rerun_enums().begin(), rerun_enums().end(), [&](const RerunEnum& value) {
-          return value.type == "ViewDir" && value.name.front() == direction;
-        });
+        const auto entry = std::find_if(
+            rerun_enums().begin(), rerun_enums().end(),
+            [direction](const RerunEnum& value) { return value.type == "ViewDir" && value.name.front() == direction; });
 
         if VUNLIKELY (entry == rerun_enums().end() ||
                       !static_cast<arrow::UInt8Builder*>(values)->Append(static_cast<uint8_t>(entry->value)).ok()) {
@@ -494,7 +494,7 @@ bool validate_rerun_mapping(const MessageMapping& mapping) {
   }
 
   const auto first = std::find_if(rerun_fields().begin(), rerun_fields().end(),
-                                  [&](const RerunField& field) { return field.archetype == mapping.target; });
+                                  [&mapping](const RerunField& field) { return field.archetype == mapping.target; });
 
   if (first == rerun_fields().end()) {
     return false;
@@ -507,7 +507,7 @@ bool validate_rerun_mapping(const MessageMapping& mapping) {
       return false;
     }
 
-    const auto found = std::find_if(first, rerun_fields().end(), [&](const RerunField& item) {
+    const auto found = std::find_if(first, rerun_fields().end(), [&mapping, &path](const RerunField& item) {
       return item.archetype == mapping.target && item.name == path.front().name;
     });
 
@@ -527,7 +527,7 @@ bool validate_rerun_mapping(const MessageMapping& mapping) {
         }
 
         const auto member = std::find_if(type->fields().begin(), type->fields().end(),
-                                         [&](const auto& item) { return item->name() == step.name; });
+                                         [&step](const auto& item) { return item->name() == step.name; });
 
         if (member == type->fields().end()) {
           return false;

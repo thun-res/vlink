@@ -137,7 +137,7 @@ inline bool Getter<ValueT, SecT>::wait_for_value(std::chrono::milliseconds timeo
   const auto generation = this->impl_->get_interrupt_generation();
   std::unique_lock lock(mtx_);
 
-  auto interrupted = [&]() { return this->impl_->get_interrupt_generation() != generation; };
+  auto interrupted = [this, generation]() { return this->impl_->get_interrupt_generation() != generation; };
 
   if VUNLIKELY (interrupted()) {
     return false;
@@ -151,7 +151,7 @@ inline bool Getter<ValueT, SecT>::wait_for_value(std::chrono::milliseconds timeo
 
   has_value_notification_ = false;
 
-  auto predicate = [&]() { return has_value_notification_ || interrupted(); };
+  auto predicate = [this, &interrupted]() { return has_value_notification_ || interrupted(); };
 
   if (timeout.count() < 0) {
     cv_.wait(lock, std::move(predicate));
