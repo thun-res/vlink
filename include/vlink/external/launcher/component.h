@@ -195,7 +195,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherComponentBase : public LauncherModule {
 
   static void enqueue_primary(const std::shared_ptr<StrandState>& st, void* user_data, SlotWriteFn write_fn);
 
-  bool teardown_strand(bool wait_forever = false);
+  void teardown_strand();
 
  private:
   friend struct ComponentDrainRunner;
@@ -338,7 +338,7 @@ inline LauncherComponent<Msg0T, AuxMsgT...>::LauncherComponent(std::array<std::s
 
 template <typename Msg0T, typename... AuxMsgT>
 inline LauncherComponent<Msg0T, AuxMsgT...>::~LauncherComponent() {
-  (void)teardown_strand(true);
+  teardown_strand();
 }
 
 template <typename Msg0T, typename... AuxMsgT>

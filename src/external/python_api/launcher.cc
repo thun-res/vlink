@@ -57,6 +57,7 @@ struct PythonLauncherScheduler final {
 
   ~PythonLauncherScheduler() {
     if (scheduler && scheduler->loop().is_in_same_thread()) {
+      activity->stopping.store(true, std::memory_order_release);
       LauncherScheduler* deferred = scheduler.release();
       auto state = activity;
 
@@ -64,6 +65,7 @@ struct PythonLauncherScheduler final {
         std::thread([deferred, state = std::move(state)]() {
           state->wait();
           deferred->stop();
+          (void)deferred->clear_tasks();
           delete deferred;
         }).detach();
       } catch (const std::exception& ex) {
@@ -131,8 +133,11 @@ struct PythonLauncherScheduler final {
         nb::find(this),
         [this]() {
           activity->stopping.store(true, std::memory_order_release);
-          nb::gil_scoped_release release;
-          scheduler->stop();
+          {
+            nb::gil_scoped_release release;
+            scheduler->stop();
+          }
+          (void)scheduler->clear_tasks();
         },
         true);
   }
@@ -343,6 +348,7 @@ void bind_launcher(nb::module_& m) {
       .def(
           "post",
           [](PythonLauncherScheduler& self, nb::callable callback, uint16_t priority) {
+            self.ensure_exit_hook();
             auto wrapped = self.make_callback(std::move(callback), "vlink::LauncherScheduler.post");
             nb::gil_scoped_release release;
             return self->post(std::move(wrapped), priority);
@@ -352,6 +358,7 @@ void bind_launcher(nb::module_& m) {
           "add_timer",
           [](PythonLauncherScheduler& self, uint32_t interval_ms, nb::callable callback, bool repeat, uint16_t priority,
              LauncherScheduler::TimerBackend backend) {
+            self.ensure_exit_hook();
             auto wrapped = self.make_callback(std::move(callback), "vlink::LauncherScheduler.add_timer");
             nb::gil_scoped_release release;
             return self->add_timer(interval_ms, std::move(wrapped), repeat, priority, backend);
@@ -363,6 +370,7 @@ void bind_launcher(nb::module_& m) {
           "post_delayed",
           [](PythonLauncherScheduler& self, uint32_t delay_ms, nb::callable callback, uint16_t priority,
              LauncherScheduler::TimerBackend backend) {
+            self.ensure_exit_hook();
             auto wrapped = self.make_callback(std::move(callback), "vlink::LauncherScheduler.post_delayed");
             nb::gil_scoped_release release;
             return self->post_delayed(delay_ms, std::move(wrapped), priority, backend);
@@ -380,6 +388,7 @@ void bind_launcher(nb::module_& m) {
           "add_task",
           [](PythonLauncherScheduler& self, std::string name, nb::callable callback, std::vector<std::string> deps,
              uint16_t priority) {
+            self.ensure_exit_hook();
             auto wrapped = self.make_callback(std::move(callback), "vlink::LauncherScheduler.add_task", true);
             return self->add_task(std::move(name), std::move(wrapped), std::move(deps), priority);
           },
@@ -716,17 +725,32 @@ void bind_launcher(nb::module_& m) {
             return self.run_with_error([&self, &group](std::string* err) { return self->restart_group(group, err); });
           },
           "group"_a)
-      .def("status", [](const PythonLauncher& self) { return self->status(); })
+      .def("status",
+           [](const PythonLauncher& self) {
+             nb::gil_scoped_release release;
+             return self->status();
+           })
       .def(
-          "events", [](const PythonLauncher& self, size_t max_count) { return self->events(max_count); },
+          "events",
+          [](const PythonLauncher& self, size_t max_count) {
+            nb::gil_scoped_release release;
+            return self->events(max_count);
+          },
           "max_count"_a = 0U)
-      .def("dag_diagnostics", [](const PythonLauncher& self) { return self->dag_diagnostics(); })
+      .def("dag_diagnostics",
+           [](const PythonLauncher& self) {
+             nb::gil_scoped_release release;
+             return self->dag_diagnostics();
+           })
       .def(
           "unit_status",
           [](const PythonLauncher& self, const std::string& name) -> std::optional<Launcher::UnitStatus> {
-            for (const auto& st : self->status()) {
+            nb::gil_scoped_release release;
+            auto statuses = self->status();
+
+            for (auto& st : statuses) {
               if (st.name == name) {
-                return st;
+                return std::move(st);
               }
             }
 

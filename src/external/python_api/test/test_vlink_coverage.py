@@ -958,6 +958,54 @@ def test_launcher_bindings():
     assert isinstance(_vlink.Launcher.list_instances(tr), list)
     cli = _vlink.LauncherClient("nonexistent-py-inst", tr)
     assert cli.query(200) is None
+
+    # Verify self-dropping LauncherScheduler from inside its own callback and cycle cleanup via clear_tasks().
+    import gc
+    import weakref
+
+    class _PyClosureMarker:
+        pass
+
+    gate_evt = threading.Event()
+    done_evt = threading.Event()
+    drop_marker = _PyClosureMarker()
+    drop_ref = weakref.ref(drop_marker)
+    holder = [_vlink.LauncherScheduler()]
+    sched_ref = weakref.ref(holder[0])
+    assert holder[0].start()
+
+    def _drop_self(m=drop_marker):
+        assert m is not None
+        assert gate_evt.wait(timeout=3.0)
+        holder[0] = None
+        done_evt.set()
+
+    del drop_marker
+    assert holder[0].post(_drop_self)
+    del _drop_self
+    gate_evt.set()
+    assert done_evt.wait(timeout=3.0)
+    for _ in range(40):
+        gc.collect()
+        if sched_ref() is None and drop_ref() is None:
+            break
+        time.sleep(0.02)
+    assert sched_ref() is None and drop_ref() is None
+
+    cyc_marker = _PyClosureMarker()
+    cyc_marker_ref = weakref.ref(cyc_marker)
+    cyc_sched = _vlink.LauncherScheduler()
+    cyc_sched_ref = weakref.ref(cyc_sched)
+    assert cyc_sched.add_task("self_ref", lambda m=cyc_marker: (m, cyc_sched.step_count()))
+    del cyc_marker
+    assert cyc_marker_ref() is not None
+    assert cyc_sched.clear_tasks()
+    gc.collect()
+    assert cyc_marker_ref() is None
+    del cyc_sched
+    gc.collect()
+    assert cyc_sched_ref() is None
+
     print("[PASS] Launcher, LauncherClient, LauncherScheduler, LauncherNotify & Process.set_create_group")
 
 

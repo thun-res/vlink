@@ -23,6 +23,7 @@
 
 #include <vlink/external/launcher/launcher.h>
 //
+#include <vlink/base/condition_variable.h>
 #include <vlink/base/deadline_timer.h>
 #include <vlink/base/elapsed_timer.h>
 #include <vlink/base/uuid.h>
@@ -68,7 +69,14 @@ static bool parse_decimal_pid(std::string_view text, int32_t& out_pid) noexcept 
 }
 
 static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launcher::TransportOpts& tr_opts,
-                                                                    uint32_t discover_ms) {
+                                                                    uint32_t discover_ms,
+                                                                    std::string_view match_name = {},
+                                                                    int32_t match_pid = 0,
+                                                                    bool* out_settled = nullptr) {
+  if (out_settled != nullptr) {
+    *out_settled = true;
+  }
+
   const std::string url = launcher::make_announce_url(tr_opts);
   auto sub = std::make_shared<LauncherAnnounceSub>(url, tr_opts);
   (void)sub->init();
@@ -78,9 +86,12 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
   }
 
   std::mutex map_mtx;
+  ConditionVariable map_cv;
+  bool matched = false;
   std::map<std::string, Launcher::InstanceInfo> found;
 
-  const bool listening = sub->listen([&map_mtx, &found](const launcher::InstanceAnnouncePacket& pkt) {
+  const bool listening = sub->listen([&map_mtx, &map_cv, &matched, &found, match_name,
+                                      match_pid](const launcher::InstanceAnnouncePacket& pkt) {
     if (pkt.name.empty()) {
       return;
     }
@@ -109,8 +120,21 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
     info.running_count = pkt.running_count;
     info.failed_count = pkt.failed_count;
 
-    std::lock_guard lock(map_mtx);
-    found[key] = std::move(info);
+    bool wake = false;
+
+    {
+      std::lock_guard lock(map_mtx);
+      found[key] = std::move(info);
+
+      if (!matched && ((!match_name.empty() && pkt.name == match_name) || (match_pid > 0 && pkt.pid == match_pid))) {
+        matched = true;
+        wake = true;
+      }
+    }
+
+    if (wake) {
+      map_cv.notify_all();
+    }
   });
 
   if VUNLIKELY (!listening) {
@@ -119,7 +143,33 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
   }
 
   const uint32_t wait_ms = std::clamp<uint32_t>(discover_ms, 100U, 10000U);
-  std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+
+  if (match_name.empty() && match_pid <= 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+  } else {
+    DeadlineTimer dl(static_cast<int64_t>(wait_ms));
+    bool saw_match = false;
+
+    {
+      std::unique_lock wlock(map_mtx);
+      saw_match = map_cv.wait_for(wlock, std::chrono::milliseconds(wait_ms), [&matched]() { return matched; });
+    }
+
+    if (saw_match) {
+      const int64_t rem_dl = std::max<int64_t>(dl.remaining_time(), 0);
+
+      if (out_settled != nullptr && rem_dl < 300) {
+        *out_settled = false;
+      }
+
+      const int64_t settle_ms = std::min<int64_t>(rem_dl, 320);
+
+      if (settle_ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(settle_ms));
+      }
+    }
+  }
+
   sub.reset();
 
   std::vector<Launcher::InstanceInfo> result;
@@ -163,7 +213,7 @@ struct LauncherClient::Impl final {
   std::shared_ptr<LauncherControlCli> control_cli;
 
   bool ensure_token(std::string& out_token, std::string& out_name, int32_t& out_expected_pid, uint32_t budget_ms,
-                    std::string* error_msg) {
+                    bool require_full_settle, std::string* error_msg) {
     std::lock_guard lock(token_mtx);
 
     if VUNLIKELY (!transport_valid) {
@@ -198,31 +248,73 @@ struct LauncherClient::Impl final {
       return true;
     }
 
-    const uint32_t discover_ms = std::clamp<uint32_t>(budget_ms / 2U, 150U, 550U);
-    const auto instances = list_instances_with_opts(tr_opts, discover_ms);
-    const Launcher::InstanceInfo* matched = nullptr;
-    size_t match_count = 0U;
+    const uint32_t discover_ms = std::clamp<uint32_t>(budget_ms / 2U, 150U, 3300U);
+    bool settled = true;
+    const auto instances = list_instances_with_opts(tr_opts, discover_ms, raw_target, parsed_pid, &settled);
+    const Launcher::InstanceInfo* name_matched = nullptr;
+    const Launcher::InstanceInfo* pid_matched = nullptr;
+    size_t name_match_count = 0U;
+    size_t pid_match_count = 0U;
 
     for (const auto& inst : instances) {
+      if (inst.name == raw_target) {
+        name_matched = &inst;
+        ++name_match_count;
+      }
+
       if (inst.pid == parsed_pid) {
-        matched = &inst;
-        ++match_count;
+        pid_matched = &inst;
+        ++pid_match_count;
       }
     }
 
-    if VUNLIKELY (match_count > 1U) {
+    if VUNLIKELY (name_matched != nullptr && pid_matched != nullptr &&
+                  (name_match_count > 1U || pid_match_count > 1U || name_matched != pid_matched)) {
+      launcher_set_error(error_msg,
+                         "Ambiguous target '" + raw_target + "': matches both an instance name and a different PID.");
+      return false;
+    }
+
+    if VUNLIKELY (require_full_settle && !settled && (name_matched != nullptr || pid_matched != nullptr) &&
+                  name_matched != pid_matched) {
+      launcher_set_error(
+          error_msg, "Insufficient timeout budget to disambiguate numeric target '" + raw_target + "' before control.");
+      return false;
+    }
+
+    if (name_matched != nullptr) {
+      if VUNLIKELY (name_match_count > 1U) {
+        launcher_set_error(
+            error_msg, "Ambiguous instance name '" + raw_target + "': multiple launcher instances match across hosts.");
+        return false;
+      }
+
+      if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, name_matched->name, error_msg)) {
+        return false;
+      }
+
+      resolved_token = launcher_sanitize_token(name_matched->name);
+      resolved_name = name_matched->name;
+      expected_pid = name_matched->pid;
+      out_token = resolved_token;
+      out_name = resolved_name;
+      out_expected_pid = expected_pid;
+      return true;
+    }
+
+    if VUNLIKELY (pid_match_count > 1U) {
       launcher_set_error(error_msg, "Ambiguous PID '" + raw_target +
                                         "': multiple launcher instances match across hosts; target by instance name.");
       return false;
     }
 
-    if (matched != nullptr) {
-      if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, matched->name, error_msg)) {
+    if (pid_matched != nullptr) {
+      if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, pid_matched->name, error_msg)) {
         return false;
       }
 
-      resolved_token = launcher_sanitize_token(matched->name);
-      resolved_name = matched->name;
+      resolved_token = launcher_sanitize_token(pid_matched->name);
+      resolved_name = pid_matched->name;
       expected_pid = parsed_pid;
       out_token = resolved_token;
       out_name = resolved_name;
@@ -230,14 +322,14 @@ struct LauncherClient::Impl final {
       return true;
     }
 
-    launcher_set_error(error_msg, "Launcher instance with PID '" + raw_target + "' not found.");
+    launcher_set_error(error_msg, "Launcher instance '" + raw_target + "' not found.");
     return false;
   }
 
   template <typename CliT, typename UrlFnT>
   bool ensure_rpc_client(std::shared_ptr<CliT>& slot, UrlFnT&& make_url, const DeadlineTimer& deadline,
-                         uint32_t max_connect_ms, std::string& out_name, int32_t& out_expected_pid,
-                         std::string* error_msg) {
+                         uint32_t max_connect_ms, bool require_full_settle, std::string& out_name,
+                         int32_t& out_expected_pid, std::string* error_msg) {
     const int64_t rem_before = deadline.remaining_time();
 
     if VUNLIKELY (rem_before <= 0) {
@@ -247,12 +339,14 @@ struct LauncherClient::Impl final {
 
     std::string tok;
 
-    if (!ensure_token(tok, out_name, out_expected_pid, static_cast<uint32_t>(rem_before), error_msg)) {
+    if (!ensure_token(tok, out_name, out_expected_pid, static_cast<uint32_t>(rem_before), require_full_settle,
+                      error_msg)) {
       return false;
     }
 
     if (!slot) {
-      auto cli = std::make_shared<CliT>(make_url(tr_opts, tok), tr_opts);
+      const std::string target_url = make_url(tr_opts, tok);
+      auto cli = std::make_shared<CliT>(target_url, tr_opts);
       (void)cli->init();
 
       if VUNLIKELY (!cli->has_inited()) {
@@ -289,8 +383,11 @@ struct LauncherClient::Impl final {
     std::string exp_name;
     int32_t exp_pid = 0;
 
-    if VUNLIKELY (!ensure_rpc_client(status_cli, launcher::make_status_url, deadline, 1000U, exp_name, exp_pid,
-                                     error_msg)) {
+    const uint32_t max_conn =
+        (timeout_ms > 550U) ? std::min<uint32_t>(timeout_ms - 250U, 4000U) : std::min<uint32_t>(timeout_ms, 300U);
+
+    if VUNLIKELY (!ensure_rpc_client(status_cli, launcher::make_status_url, deadline, max_conn, false, exp_name,
+                                     exp_pid, error_msg)) {
       return false;
     }
 
@@ -327,6 +424,11 @@ struct LauncherClient::Impl final {
     return true;
   }
 
+  [[nodiscard]] bool has_resolved_token() {
+    std::lock_guard lock(token_mtx);
+    return !resolved_token.empty();
+  }
+
   [[nodiscard]] bool is_status_connected() {
     std::lock_guard lock(status_mtx);
     return status_cli != nullptr && status_cli->is_connected();
@@ -351,7 +453,9 @@ std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConf
 bool Launcher::query_instance(std::string_view target, InstanceInfo& out, std::string* error_msg,
                               const TransportConfig& transport) {
   LauncherClient client(target, transport);
-  return client.query(out, 1500U, error_msg);
+  int32_t parsed_pid = 0;
+  const uint32_t budget_ms = parse_decimal_pid(target, parsed_pid) ? 6800U : 4000U;
+  return client.query(out, budget_ms, error_msg);
 }
 
 bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::string* error_msg,
@@ -360,7 +464,8 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
   LauncherClient client(target, transport);
   ControlResult ctl_res;
   std::string ctl_err;
-  const uint32_t ctl_timeout = (timeout_ms > 2000U) ? std::max<uint32_t>(2000U, timeout_ms / 2U) : timeout_ms;
+  const uint32_t ctl_timeout = std::min<uint32_t>(
+      timeout_ms, (timeout_ms > 2000U) ? std::max<uint32_t>(2000U, (timeout_ms * 2U) / 3U) : timeout_ms);
   bool stopped_disconnected = false;
 
   if VUNLIKELY (!client.control(ControlOp::kStopInstance, "", ctl_res, ctl_timeout, &ctl_err)) {
@@ -425,23 +530,49 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
   ElapsedTimer elapsed;
   elapsed.start();
   LauncherClient client(target, transport);
+
+  if VUNLIKELY (!client.impl_->transport_valid) {
+    launcher_set_error(error_msg, client.impl_->transport_error);
+    return false;
+  }
+
   bool ever_seen = false;
   int consecutive_query_fails = 0;
+  std::string last_detail;
 
   while (true) {
     const int64_t rem = deadline.remaining_time();
 
     if VUNLIKELY (rem <= 0) {
-      launcher_set_error(error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms waiting for '" +
-                                        std::string(target) + "' readiness.");
+      std::string msg =
+          "Timed out after " + std::to_string(timeout_ms) + "ms waiting for '" + std::string(target) + "' readiness";
+
+      if (!last_detail.empty()) {
+        msg += " (" + last_detail + ")";
+      }
+
+      msg += '.';
+      launcher_set_error(error_msg, msg);
       return false;
     }
 
     InstanceInfo info;
     std::string qerr;
-    const uint32_t q_timeout = static_cast<uint32_t>(std::min<int64_t>(rem, 600));
+    int32_t target_pid = 0;
+    const bool numeric_target = parse_decimal_pid(target, target_pid);
+    int64_t slice_cap = 600;
+
+    if (!client.impl_->has_resolved_token()) {
+      slice_cap = numeric_target ? 3600 : 1200;
+    }
+
+    const auto q_timeout = static_cast<uint32_t>(std::min<int64_t>(rem, slice_cap));
 
     if (!client.query(info, 0U, false, q_timeout, &qerr)) {
+      if (!qerr.empty()) {
+        last_detail = qerr;
+      }
+
       ++consecutive_query_fails;
 
       if (ever_seen && consecutive_query_fails >= 3) {
@@ -482,6 +613,8 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
     }
 
     if (info.phase == "starting" && info.units.empty()) {
+      last_detail = "instance initializing";
+
       if (deadline.remaining_time() <= 0) {
         launcher_set_error(error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms while instance '" +
                                           info.name + "' is still initializing.");
@@ -577,11 +710,11 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
       return true;
     }
 
+    last_detail = pending_desc.empty() ? "instance finalizing startup" : launcher_join_strings(pending_desc);
+
     if (deadline.remaining_time() <= 0) {
-      const std::string detail =
-          pending_desc.empty() ? "instance finalizing startup" : launcher_join_strings(pending_desc);
-      launcher_set_error(
-          error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms waiting for readiness (" + detail + ").");
+      launcher_set_error(error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms waiting for readiness (" +
+                                        last_detail + ").");
       return false;
     }
 
@@ -622,8 +755,10 @@ bool LauncherClient::control(Launcher::ControlOp op, std::string_view unit_or_gr
   std::string exp_name;
   int32_t exp_pid = 0;
 
-  if VUNLIKELY (!impl_->ensure_rpc_client(impl_->control_cli, launcher::make_control_url, deadline, 1500U, exp_name,
-                                          exp_pid, error_msg)) {
+  const uint32_t max_conn = std::clamp<uint32_t>(timeout_ms / 2U, 1500U, 4000U);
+
+  if VUNLIKELY (!impl_->ensure_rpc_client(impl_->control_cli, launcher::make_control_url, deadline, max_conn, true,
+                                          exp_name, exp_pid, error_msg)) {
     out.code = "INSTANCE_NOT_FOUND";
     out.message = (error_msg != nullptr) ? *error_msg : "Launcher instance not found.";
     return false;

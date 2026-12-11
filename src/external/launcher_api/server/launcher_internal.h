@@ -39,6 +39,8 @@
 
 namespace vlink {
 
+inline constexpr size_t kLauncherMaxHostSpecBytes = 4U * 1024U * 1024U;
+
 class LauncherLimitGuard final {
  public:
   LauncherLimitGuard() = default;
@@ -111,7 +113,8 @@ void launcher_apply_group_defaults(Launcher::Config& cfg);
 [[nodiscard]] bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter,
                                             std::vector<std::string>* out_order, std::string* error_msg,
                                             std::vector<std::string>* out_container_order = nullptr,
-                                            std::vector<LauncherDagNode>* out_active_nodes = nullptr);
+                                            std::vector<LauncherDagNode>* out_active_nodes = nullptr,
+                                            bool is_managed_host = false);
 
 [[nodiscard]] std::string launcher_serialize_host_spec(const Launcher::Config& host_config);
 

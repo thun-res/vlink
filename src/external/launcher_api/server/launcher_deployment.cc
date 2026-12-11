@@ -30,6 +30,7 @@
 //
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <string>
@@ -40,7 +41,18 @@
 #include <utility>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#undef min
+#undef max
+#else
+#include <dlfcn.h>
 #include <unistd.h>
 #endif
 
@@ -67,6 +79,36 @@ std::deque<std::string> launcher_build_plugin_search_paths(const std::vector<std
   return paths;
 }
 
+static std::filesystem::path self_library_dir() noexcept {
+#ifdef _WIN32
+  HMODULE mod = nullptr;
+
+  if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&launcher_resolve_host_binary), &mod) ||
+      mod == nullptr) {
+    return {};
+  }
+
+  wchar_t buf[MAX_PATH];
+  const DWORD len = ::GetModuleFileNameW(mod, buf, MAX_PATH);
+
+  if (len == 0U || len >= MAX_PATH) {
+    return {};
+  }
+
+  return std::filesystem::path(std::wstring(buf, len)).parent_path();
+#else
+  Dl_info info{};
+
+  if (::dladdr(reinterpret_cast<const void*>(&launcher_resolve_host_binary), &info) == 0 || info.dli_fname == nullptr ||
+      info.dli_fname[0] == '\0') {
+    return {};
+  }
+
+  return launcher_utf8_path(info.dli_fname).parent_path();
+#endif
+}
+
 std::string launcher_resolve_host_binary(const std::string& explicit_path) {
   if (!explicit_path.empty()) {
     return explicit_path;
@@ -84,15 +126,44 @@ std::string launcher_resolve_host_binary(const std::string& explicit_path) {
   static constexpr const char* kBinName = "vlink-launcher";
 #endif
 
+  auto is_host_exec = [](const std::filesystem::path& p) -> bool {
+    std::error_code ec;
+
+    if (!std::filesystem::is_regular_file(p, ec) || ec) {
+      return false;
+    }
+
+#ifdef _WIN32
+    return true;
+#else
+    return ::access(Helpers::path_to_string(p).c_str(), X_OK) == 0;
+#endif
+  };
+
+  auto check_base_dir = [&is_host_exec](const std::filesystem::path& base, std::string& resolved) -> bool {
+    if (base.empty()) {
+      return false;
+    }
+
+    for (const auto& cand : {base / kBinName, base.parent_path() / "bin" / kBinName}) {
+      if (is_host_exec(cand)) {
+        resolved = Helpers::path_to_string(cand);
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  std::string resolved;
   const std::string app_dir = Utils::get_app_dir();
 
-  if (!app_dir.empty()) {
-    std::error_code ec;
-    const auto candidate = launcher_utf8_path(app_dir) / kBinName;
+  if (!app_dir.empty() && check_base_dir(launcher_utf8_path(app_dir), resolved)) {
+    return resolved;
+  }
 
-    if (std::filesystem::is_regular_file(candidate, ec)) {
-      return Helpers::path_to_string(candidate);
-    }
+  if (check_base_dir(self_library_dir(), resolved)) {
+    return resolved;
   }
 
   return kBinName;
@@ -194,15 +265,19 @@ static bool resolve_executable_path(std::string_view cmd, std::string_view cwd,
   (void)env;
   path_env = Utils::get_env("PATH");
 #else
+  bool has_env_path = false;
+
   for (const auto& kv : env) {
     if (kv.first == "PATH") {
       path_env = kv.second;
+      has_env_path = true;
       break;
     }
   }
 
-  if (path_env.empty()) {
-    path_env = Utils::get_env("PATH");
+  if (!has_env_path) {
+    const char* parent_path = std::getenv("PATH");  // NOLINT(concurrency-mt-unsafe)
+    path_env = (parent_path != nullptr) ? std::string(parent_path) : std::string("/bin:/usr/bin");
   }
 #endif
 
@@ -233,8 +308,19 @@ static bool resolve_executable_path(std::string_view cmd, std::string_view cwd,
     append_path_dir(d);
   }
 #else
-  for (const auto d : Helpers::split_any_view(path_env, ":")) {
-    append_path_dir(d);
+  size_t start = 0U;
+
+  while (start <= path_env.size()) {
+    const size_t end = path_env.find(':', start);
+    const std::string_view seg = (end == std::string::npos) ? std::string_view(path_env).substr(start)
+                                                            : std::string_view(path_env).substr(start, end - start);
+    append_path_dir(seg.empty() ? std::string_view(".") : seg);
+
+    if (end == std::string::npos) {
+      break;
+    }
+
+    start = end + 1U;
   }
 #endif
 

@@ -72,7 +72,7 @@ _vlink_launcher() {
             done < <(compgen -d -- "$cur")
             return
             ;;
-        --only|--skip|--group|--unit|--env|--class|--name|--params|--remaps|--period-ms|--threads|--priority|--os-priority|--cpu-mask|--tick-ms|--interval-ms|--timeout-ms|--last|-d|--domain-id|-k|--key|--allow-ip|--peer-ip|--announce-url|--status-url|--control-url|--notify-url)
+        --only|--skip|--group|--unit|--env|--class|--name|--params|--remaps|--period-ms|--threads|--priority|--os-priority|--cpu-mask|--tick-ms|--stop-timeout-ms|--interval-ms|--timeout-ms|--last|-d|--domain-id|-k|--key|--allow-ip|--peer-ip|--announce-url|--status-url|--control-url|--notify-url)
             return
             ;;
     esac
@@ -116,7 +116,7 @@ _vlink_launcher() {
             _vlink_bash_complete_words "--unit --interval-ms --plain ${net_opts} -h --help" "$cur"
             ;;
         stop)
-            _vlink_bash_complete_words "--timeout-ms --plain ${net_opts} -h --help" "$cur"
+            _vlink_bash_complete_words "--timeout-ms --json --plain ${net_opts} -h --help" "$cur"
             ;;
         start-unit|stop-unit|restart-unit|start-group|stop-group|restart-group)
             _vlink_bash_complete_words "--timeout-ms --json --plain ${net_opts} -h --help" "$cur"
@@ -131,7 +131,7 @@ _vlink_launcher() {
             _vlink_bash_complete_words "--plugin-dir --json -h --help" "$cur"
             ;;
         exec)
-            _vlink_bash_complete_words "--class --name --plugin-dir --params --remaps --period-ms --mode --queue --priority --os-policy --os-priority --cpu-mask --tick-ms --stop-timeout-ms --no-state --no-proxy --use-iox ${net_opts} -h --help" "$cur"
+            _vlink_bash_complete_words "--class --name --plugin-dir --params --remaps --period-ms --mode --threads --queue --priority --os-policy --os-priority --cpu-mask --tick-ms --stop-timeout-ms --no-state --no-proxy --use-iox --plain ${net_opts} -h --help" "$cur"
             ;;
         host)
             _vlink_bash_complete_words "-h --help" "$cur"

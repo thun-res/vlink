@@ -58,7 +58,7 @@ void Launcher::Impl::fill_control_result(ControlResult* res, bool ok, std::strin
     res->ok = ok;
     res->code = launcher_truncate_utf8(code, launcher::kMaxShortSize);
     res->message = launcher_truncate_utf8(message, launcher::kMaxDetailSize);
-    res->hint = launcher_truncate_utf8(hint, launcher::kMaxDetailSize);
+    res->hint = launcher_truncate_utf8(hint, launcher::kMaxTextSize);
     res->affected_units.clear();
     res->affected_units.reserve(affected.size());
 

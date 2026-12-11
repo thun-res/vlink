@@ -30,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "./launcher_common.h"
 
@@ -364,6 +365,34 @@ inline TransportOpts to_transport_opts(const Launcher::TransportConfig& cfg) {
 
 }  // namespace launcher
 
+struct LauncherInspectHost final {
+  std::string host_key;
+  std::string kind;
+  std::string title;
+  std::string group;
+  std::string scheduler_desc;
+  std::string scheduler_source;
+  std::string policy_desc;
+  std::string policy_source;
+  std::string limits_desc;
+  std::string limits_source;
+  std::string note;
+  std::vector<std::string> members;
+  std::vector<std::string> member_details;
+};
+
+[[nodiscard]] inline std::string launcher_format_scheduler_summary(const LauncherScheduler::Config& sched) {
+  std::string out = std::string(launcher_to_string(sched.mode)) + "/" + std::string(launcher_to_string(sched.queue));
+
+  if (sched.mode == LauncherScheduler::Mode::kMulti && sched.threads > 0U) {
+    out += " (" + std::to_string(sched.threads) + " threads)";
+  } else if (sched.mode == LauncherScheduler::Mode::kDeterministic && sched.tick_ms > 0U) {
+    out += " (tick=" + std::to_string(sched.tick_ms) + "ms)";
+  }
+
+  return out;
+}
+
 VLINK_LAUNCHER_SERVER_EXPORT Launcher::ProxyConfig launcher_get_proxy_config(const Launcher& launcher);
 
 VLINK_LAUNCHER_SERVER_EXPORT Launcher::TransportConfig launcher_get_transport_config(const Launcher& launcher);
@@ -376,5 +405,8 @@ VLINK_LAUNCHER_SERVER_EXPORT bool launcher_load_file_with_overrides(Launcher& la
                                                                     MoveFunction<void(Launcher::Config&)>&& mutator,
                                                                     const Launcher::Filter& filter,
                                                                     std::string* error_msg);
+
+VLINK_LAUNCHER_SERVER_EXPORT std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(
+    const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& order);
 
 }  // namespace vlink

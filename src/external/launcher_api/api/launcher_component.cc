@@ -56,6 +56,8 @@ struct LauncherComponentBase::StrandState final {
   std::mutex mtx;
   ConditionVariable cv;
   bool armed{false};
+  bool in_callback{false};
+  size_t reposting{0U};
   std::thread::id running_tid;
   size_t head{0U};
   size_t count{0U};
@@ -194,7 +196,7 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
   }
 
   if (!on_component_start(ctx)) {
-    (void)teardown_strand();
+    teardown_strand();
     return false;
   }
 
@@ -209,7 +211,7 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
   }
 
   if (!sub_ok) {
-    (void)teardown_strand();
+    teardown_strand();
     impl_->component_started = false;
 
     try {
@@ -225,7 +227,7 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
 }
 
 void LauncherComponentBase::on_stop(LauncherContext& ctx) {
-  const bool drained = teardown_strand();
+  teardown_strand();
 
   if (impl_->component_started) {
     impl_->component_started = false;
@@ -237,13 +239,12 @@ void LauncherComponentBase::on_stop(LauncherContext& ctx) {
     }
   }
 
-  if (drained) {
-    impl_->ctx = nullptr;
-  }
+  impl_->ctx = nullptr;
 }
 
 const std::string& LauncherComponentBase::channel_url(size_t index) const noexcept {
-  return impl_->resolved_channels[index];
+  static const std::string kEmpty;
+  return (index < impl_->resolved_channels.size()) ? impl_->resolved_channels[index] : kEmpty;
 }
 
 uint64_t LauncherComponentBase::processed_count() const noexcept {
@@ -392,7 +393,7 @@ void LauncherComponentBase::enqueue_primary(const std::shared_ptr<StrandState>& 
   }
 }
 
-bool LauncherComponentBase::teardown_strand(bool wait_forever) {
+void LauncherComponentBase::teardown_strand() {
   std::shared_ptr<StrandState> st;
 
   {
@@ -427,38 +428,25 @@ bool LauncherComponentBase::teardown_strand(bool wait_forever) {
     }
   }
 
-  bool drained = true;
-
   if (st) {
     std::unique_lock lock(st->mtx);
-    const bool single_thread_loop =
-        (st->ctx != nullptr && st->ctx->scheduler().config().mode != LauncherScheduler::Mode::kMulti &&
-         st->ctx->loop().is_in_same_thread());
-    const bool same_running_thread = (st->running_tid == std::this_thread::get_id());
+    const bool same_running_thread = st->in_callback && (st->running_tid == std::this_thread::get_id());
 
-    if (st->armed && !single_thread_loop && !same_running_thread) {
-      if (wait_forever) {
-        st->cv.wait(lock, [&st]() { return !st->armed; });
-        drained = true;
-      } else {
-        drained = st->cv.wait_for(lock, std::chrono::milliseconds(2000), [&st]() { return !st->armed; });
-
-        if VUNLIKELY (!drained) {
-          VLOG_W("LauncherComponent: Teardown drain timed out after 2000ms.");
-        }
-      }
+    if ((st->in_callback && !same_running_thread) || st->reposting > 0U) {
+      st->cv.wait(lock, [&st, same_running_thread]() {
+        return (same_running_thread || !st->in_callback) && st->reposting == 0U;
+      });
     }
 
-    if (drained && !same_running_thread && (!single_thread_loop || !st->armed)) {
-      st->owner = nullptr;
-      st->ctx = nullptr;
-    }
+    st->owner = nullptr;
+    st->ctx = nullptr;
 
     std::lock_guard slock(impl_->state_mtx);
-    impl_->strand.reset();
-  }
 
-  return drained;
+    if (impl_->strand == st) {
+      impl_->strand.reset();
+    }
+  }
 }
 
 void LauncherComponentBase::drop_pending_in_strand(const std::shared_ptr<StrandState>& st) noexcept {
@@ -504,6 +492,7 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
       --st->count;
       owner = st->owner;
       ctx = st->ctx;
+      st->in_callback = true;
       st->running_tid = std::this_thread::get_id();
       owner->take_slot_locked(slot);
     }
@@ -516,16 +505,24 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
     }
 
     owner->reset_active_slot();
+    const bool stop_batch =
+        (batch + 1U < kComponentMaxDrainBatch) &&
+        (!st->active.load(std::memory_order_acquire) || ctx->cancellation_token().is_cancellation_requested());
 
-    if (batch + 1U < kComponentMaxDrainBatch) {
-      if VUNLIKELY (!st->active.load(std::memory_order_acquire) ||
-                    ctx->cancellation_token().is_cancellation_requested()) {
-        std::lock_guard lock(st->mtx);
-        st->running_tid = std::thread::id{};
+    {
+      std::lock_guard lock(st->mtx);
+      st->in_callback = false;
+      st->running_tid = std::thread::id{};
+
+      if VUNLIKELY (stop_batch) {
         st->armed = false;
-        st->cv.notify_all();
-        return;
       }
+
+      st->cv.notify_all();
+    }
+
+    if VUNLIKELY (stop_batch) {
+      return;
     }
   }
 
@@ -535,13 +532,13 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
 
   {
     std::lock_guard lock(st->mtx);
-    st->running_tid = std::thread::id{};
 
-    if (st->active.load(std::memory_order_acquire) && st->count > 0U && st->ctx != nullptr &&
+    if (st->active.load(std::memory_order_acquire) && st->count > 0U && st->owner != nullptr && st->ctx != nullptr &&
         !st->ctx->cancellation_token().is_cancellation_requested()) {
       repost = true;
       post_ctx = st->ctx;
       post_prio = st->priority;
+      ++st->reposting;
     } else {
       st->armed = false;
       st->cv.notify_all();
@@ -550,6 +547,9 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
 
   if (repost) {
     (void)post_ctx->post(ComponentDrainRunner(st), post_prio);
+    std::lock_guard lock(st->mtx);
+    --st->reposting;
+    st->cv.notify_all();
   }
 }
 

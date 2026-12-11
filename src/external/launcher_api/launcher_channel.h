@@ -180,8 +180,11 @@ class DualChannel final {
       return;
     }
 #else
-    if (use_security && !opts.security_key.empty()) {
-      VLOG_W("Launcher: Security key ignored because VLINK_ENABLE_SECURITY is disabled.");
+    if VUNLIKELY (use_security && (!opts.native_mode || !opts.security_key.empty())) {
+      VLOG_E(
+          "Launcher: Refusing cleartext fallback when remote mode or security_key is requested without "
+          "VLINK_ENABLE_SECURITY.");
+      return;
     }
 #endif
     auto& node = node_.template emplace<PlainT>(url, InitType::kWithoutInit);
@@ -189,6 +192,8 @@ class DualChannel final {
   }
 
   ~DualChannel() = default;
+
+  [[nodiscard]] bool valid() const noexcept { return !std::holds_alternative<std::monostate>(node_); }
 
   template <typename FnT>
   decltype(auto) visit(FnT&& fn) {
@@ -215,44 +220,44 @@ class DualChannel final {
   }
 
   bool init() {
-    return visit([](auto& n) { return n.init(); });
+    return valid() && visit([](auto& n) { return n.init(); });
   }
 
   [[nodiscard]] bool has_inited() const {
-    return visit([](const auto& n) { return n.has_inited(); });
+    return valid() && visit([](const auto& n) { return n.has_inited(); });
   }
 
   [[nodiscard]] bool is_connected() const {
-    return visit([](const auto& n) { return n.is_connected(); });
+    return valid() && visit([](const auto& n) { return n.is_connected(); });
   }
 
   bool wait_for_connected(std::chrono::milliseconds timeout) {
-    return visit([timeout](auto& n) { return n.wait_for_connected(timeout); });
+    return valid() && visit([timeout](auto& n) { return n.wait_for_connected(timeout); });
   }
 
   template <typename ReqT, typename RespT>
   bool invoke(const ReqT& req, RespT& resp, std::chrono::milliseconds timeout) {
-    return visit([&req, &resp, timeout](auto& n) { return n.invoke(req, resp, timeout); });
+    return valid() && visit([&req, &resp, timeout](auto& n) { return n.invoke(req, resp, timeout); });
   }
 
   template <typename CbT>
   bool listen(CbT&& cb) {
-    return visit([&cb](auto& n) { return n.listen(std::forward<CbT>(cb)); });
+    return valid() && visit([&cb](auto& n) { return n.listen(std::forward<CbT>(cb)); });
   }
 
   template <typename CbT>
   bool listen_for_reply(CbT&& cb) {
-    return visit([&cb](auto& n) { return n.listen_for_reply(std::forward<CbT>(cb)); });
+    return valid() && visit([&cb](auto& n) { return n.listen_for_reply(std::forward<CbT>(cb)); });
   }
 
   template <typename RespT>
   bool reply(uint64_t rpc_id, const RespT& resp) {
-    return visit([rpc_id, &resp](auto& n) { return n.reply(rpc_id, resp); });
+    return valid() && visit([rpc_id, &resp](auto& n) { return n.reply(rpc_id, resp); });
   }
 
   template <typename MsgT>
   bool publish(const MsgT& msg, bool cached = false) {
-    return visit([&msg, cached](auto& n) { return n.publish(msg, cached); });
+    return valid() && visit([&msg, cached](auto& n) { return n.publish(msg, cached); });
   }
 
  private:

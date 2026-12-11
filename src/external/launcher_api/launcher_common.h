@@ -183,6 +183,7 @@ namespace launcher {
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyKey = "VLINK_LAUNCHER_NOTIFY_KEY";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyGen = "VLINK_LAUNCHER_NOTIFY_GEN";
 [[maybe_unused]] static constexpr std::string_view kEnvWatchdogMs = "VLINK_LAUNCHER_WATCHDOG_MS";
+[[maybe_unused]] static constexpr std::string_view kEnvNotifyStartMs = "VLINK_LAUNCHER_NOTIFY_START_MS";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyNative = "VLINK_LAUNCHER_NOTIFY_NATIVE";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifySecurity = "VLINK_LAUNCHER_NOTIFY_SECURITY";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyAllowIp = "VLINK_LAUNCHER_NOTIFY_ALLOW_IP";
@@ -233,6 +234,19 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
 
   if VUNLIKELY (sep == std::string::npos || sep == 0U || sep + 3U >= trimmed.size()) {
     launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' must be a full VLink URL (scheme://path).");
+    return false;
+  }
+
+  const std::string_view after_scheme = std::string_view(trimmed).substr(sep + 3U);
+  const size_t qpos = after_scheme.find('?');
+  std::string_view path_part = (qpos == std::string_view::npos) ? after_scheme : after_scheme.substr(0U, qpos);
+
+  while (!path_part.empty() && path_part.front() == '/') {
+    path_part.remove_prefix(1U);
+  }
+
+  if VUNLIKELY (path_part.empty()) {
+    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' must contain a non-empty topic path.");
     return false;
   }
 
@@ -582,7 +596,7 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
 }  // namespace launcher
 
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_handshake(bool ok, std::string_view err_msg,
-                                                              uint32_t timeout_ms = 5000U) noexcept;
+                                                              uint32_t timeout_ms = 0U) noexcept;
 
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit_state(std::string_view unit_name, bool failed,
                                                                std::string_view reason = {},
@@ -590,6 +604,8 @@ VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit_state(std::string_view 
 
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit_status(std::string_view unit_name, std::string_view text,
                                                                 uint32_t timeout_ms = 1000U) noexcept;
+
+VLINK_LAUNCHER_API_EXPORT bool launcher_notify_set_status_timed(std::string_view text, uint32_t timeout_ms) noexcept;
 
 VLINK_LAUNCHER_API_EXPORT void launcher_notify_shutdown() noexcept;
 

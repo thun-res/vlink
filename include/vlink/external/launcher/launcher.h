@@ -175,7 +175,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Optional per-module or per-group scheduler overrides; unset fields inherit from base @c Config.
    */
   struct SchedulerOverride final {
-    bool dedicated{false};                                     ///< Allocate a private @c LauncherScheduler in plugin.
+    bool dedicated{true};                                      ///< Allocate a private @c LauncherScheduler in plugin.
     std::optional<LauncherScheduler::Mode> mode;               ///< Optional execution mode override.
     std::optional<LauncherScheduler::QueueType> queue;         ///< Optional queue backend override.
     std::optional<LauncherScheduler::QueueStrategy> strategy;  ///< Optional back-pressure strategy override.
@@ -254,9 +254,11 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * All internal Launcher channels disable VLink discovery (@c set_discovery_enabled(false)) so they never pollute
    * business topic listings.  @c url_prefix selects the VLink transport scheme and optional topic prefix (e.g.
    * @c "dds://", @c "shm://", @c "shm2://", @c "zenoh://", @c "shm://robot1/").  Empty @c url_prefix resolves from
-   * @c VLINK_LAUNCHER_URL_PREFIX or defaults to @c "dds://".  QoS query parameters are only attached on transports
-   * that support them (@c dds/@c ddsc/@c ddsr/@c zenoh).  Optional @c announce_url / @c status_url / @c control_url /
-   * @c notify_url override individual channels with full explicit VLink URLs (empty by default).
+   * @c VLINK_LAUNCHER_URL_PREFIX or defaults to the highest-priority compiled transport (@c "dds://" -> @c "ddsc://"
+   * -> @c "ddsr://" -> @c "zenoh://" -> @c "shm2://" -> @c "shm://" -> @c "intra://").  QoS query parameters are only
+   * attached on transports that support them (@c dds/@c ddsc/@c ddsr/@c zenoh).  Optional @c announce_url /
+   * @c status_url / @c control_url / @c notify_url override individual channels with full explicit VLink URLs (empty
+   * by default).
    */
   struct TransportConfig final {
     VLINK_LAUNCHER_SERVER_EXPORT TransportConfig();
@@ -341,7 +343,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string host_bin;                  ///< Optional explicit host binary path (programmatic override).
     uint32_t stop_timeout_ms{3000};        ///< Default graceful shutdown timeout (ms).
     uint32_t start_timeout_ms{10000};      ///< Default managed host startup ready timeout (ms).
-    TransportConfig transport;             ///< Internal VLink transport configuration (default @c dds).
+    TransportConfig transport;             ///< Internal VLink transport configuration (default @c dds or fallback).
     ProxyConfig proxy;                     ///< Embedded @c ProxyServer / Iceoryx RouDi configuration.
     LauncherScheduler::Config scheduler;   ///< Default in-process scheduler configuration.
     std::vector<GroupSpec> groups;         ///< Declared functional / process groups.
@@ -602,21 +604,21 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * for @c list_instances(), @c query_instance(), @c control_instance(), and @c stop_instance(),
    * starts embedded @c ProxyServer if enabled, blocks in @c wait(), and shuts down cleanly on exit.
    *
-   * @note At most one @c serve() call may be active per OS process; concurrent calls return @c 1.
-   *
    * @param filter          Optional unit selection and mode override filter.
    * @param register_state  Whether to expose VLink RPC control/status/announce endpoints.
    * @param error_msg       Optional output receiving a startup error message on failure.
    * @return @c 0 on clean shutdown, non-zero on startup or required-unit failure.
+   *
+   * @note At most one @c serve() call may be active per OS process; concurrent calls return @c 1.
    */
   [[nodiscard]] int serve(const Filter& filter = {}, bool register_state = true, std::string* error_msg = nullptr);
 
   /**
    * @brief Executes one deterministic frame pass on the shared in-process scheduler.
    *
-   * @note Thread-safe against concurrent @c stop(); drives shared in-process plugin DAG tasks only.
-   *
    * @return @c true when the pass succeeded.
+   *
+   * @note Thread-safe against concurrent @c stop(); drives shared in-process plugin DAG tasks only.
    */
   [[nodiscard]] bool step();
 
@@ -734,7 +736,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   /**
    * @brief Discovers all live launcher server instances announcing on the configured VLink transport.
    *
-   * @param transport    Optional VLink transport/domain override (defaults to env or @c dds loopback).
+   * @param transport    Optional VLink transport/domain override (defaults to env or compiled default loopback).
    * @param discover_ms  Discovery listen window in milliseconds.
    * @return Vector of live @c InstanceInfo summaries.
    */
@@ -831,7 +833,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    * @brief Creates a persistent client targeting a running @c Launcher instance name or PID.
    *
    * @param target     Instance name or decimal PID string.
-   * @param transport  Optional VLink transport/domain override (defaults to env or @c dds loopback).
+   * @param transport  Optional VLink transport/domain override (defaults to env or compiled default loopback).
    */
   explicit LauncherClient(std::string_view target,
                           const Launcher::TransportConfig& transport = Launcher::TransportConfig{});
@@ -879,6 +881,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
 
  private:
   friend class Launcher;
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 

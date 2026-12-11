@@ -77,7 +77,7 @@ if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
     ${PROJECT_NAME} vlink-launcher vlink_launcher_test_plugin vlink_launcher_test_single_plugin
     vlink_launcher_test_standalone
   )
-  target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server)
+  target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server thirdparty::bitsery)
   if(ENABLE_PROXY AND TARGET vlink::proxy_api)
     target_link_libraries(${PROJECT_NAME} PRIVATE vlink::proxy_api)
   endif()

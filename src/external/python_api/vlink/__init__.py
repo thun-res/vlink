@@ -56,8 +56,14 @@ if _HAS_LAUNCHER:
 
     if not _os.environ.get("VLINK_LAUNCHER_HOST_BIN"):
         _exe_name = "vlink-launcher.exe" if _os.name == "nt" else "vlink-launcher"
-        for _candidate in (_pkg_dir / "bin" / _exe_name, _pkg_dir / _exe_name):
-            if _candidate.is_file():
+        _candidates = (
+            _pkg_dir / "bin" / _exe_name,
+            _pkg_dir / _exe_name,
+            _pkg_dir.parent / "bin" / _exe_name,
+            _pkg_dir.parent.parent / "bin" / _exe_name,
+        )
+        for _candidate in _candidates:
+            if _candidate.is_file() and (_os.name == "nt" or _os.access(_candidate, _os.X_OK)):
                 _os.environ["VLINK_LAUNCHER_HOST_BIN"] = str(_candidate)
                 break
 
@@ -77,7 +83,8 @@ __all__ = [
     "Publisher", "Subscriber", "Server", "Client", "FireForgetServer", "FireForgetClient", "Setter", "Getter",
     "SecurityPublisher", "SecuritySubscriber", "SecurityServer", "SecurityClient", "SecuritySetter", "SecurityGetter",
     "SecurityFireForgetServer", "SecurityFireForgetClient",
-    "DiscoveryViewer", "BagPluginInterface", "TriggerPluginInterface", "Plugin", "BagWriter", "BagReader", "TriggerRecorder",
+    "DiscoveryViewer", "BagPluginInterface", "TriggerPluginInterface", "Plugin", "BagWriter", "BagReader",
+    "TriggerRecorder",
     "utils", "helpers", "quantize", "QosProfile", "Status",
     "log_trace", "log_debug", "log_info", "log_warn", "log_error", "log_fatal",
     "TIMER_INFINITE", "VERSION", "VERSION_MAJOR", "VERSION_MINOR", "VERSION_PATCH",

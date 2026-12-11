@@ -153,7 +153,7 @@ _vlink-launcher() {
         '*:target:'
       ;;
     stop)
-      _arguments '--timeout-ms=[Graceful stop timeout in ms]:ms:' '--plain[Disable ANSI colors]' "${net_args[@]}" '*:target:'
+      _arguments '--timeout-ms=[Graceful stop timeout in ms]:ms:' '--json[Output JSON]' '--plain[Disable ANSI colors]' "${net_args[@]}" '*:target:'
       ;;
     start-unit|stop-unit|restart-unit|start-group|stop-group|restart-group)
       _arguments \
@@ -193,6 +193,7 @@ _vlink-launcher() {
         '--remaps=[JSON remaps]:json:' \
         '--period-ms=[Tick period in ms]:ms:' \
         '--mode=[Scheduler mode]:mode:(single multi deterministic)' \
+        '--threads=[Worker thread count for multi mode]:threads:' \
         '--queue=[Queue type]:queue:(normal lockfree priority)' \
         '--priority=[Task priority]:prio:' \
         '--os-policy=[OS policy]:policy:(default fifo rr)' \
@@ -203,6 +204,7 @@ _vlink-launcher() {
         '--no-state[Disable VLink control/status RPC service]' \
         '--no-proxy[Disable embedded ProxyServer]' \
         '--use-iox[Enable embedded Iceoryx RouDi in ProxyServer]' \
+        '--plain[Disable ANSI colors and startup banner]' \
         "${net_args[@]}" \
         '*:lib:'
       ;;

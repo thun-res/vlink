@@ -457,7 +457,8 @@ static bool parse_scheduler_override_table(const toml::table& tbl, const std::st
   bool present = false;
 
   if (allow_dedicated) {
-    bool dedicated = false;
+    out.dedicated = true;
+    bool dedicated = true;
 
     if (!parse_bool_field(tbl, "dedicated", scope, dedicated, present, error_msg)) {
       return false;
@@ -466,6 +467,8 @@ static bool parse_scheduler_override_table(const toml::table& tbl, const std::st
     if (present) {
       out.dedicated = dedicated;
     }
+  } else {
+    out.dedicated = false;
   }
 
   std::string text;
@@ -1431,7 +1434,12 @@ bool launcher_parse_toml_file(std::string_view path, Launcher::Config& out_confi
 bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter,
                               std::vector<std::string>* out_order, std::string* error_msg,
                               std::vector<std::string>* out_container_order,
-                              std::vector<LauncherDagNode>* out_active_nodes) {
+                              std::vector<LauncherDagNode>* out_active_nodes, bool is_managed_host) {
+  if VUNLIKELY (config.name.empty()) {
+    launcher_set_error(error_msg, "Launcher instance name must not be empty.");
+    return false;
+  }
+
   if VUNLIKELY (config.name.size() > launcher::kMaxNameSize) {
     launcher_set_error(error_msg, "Launcher instance name exceeds maximum length of " +
                                       std::to_string(launcher::kMaxNameSize) + " bytes.");
@@ -1440,7 +1448,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
   const launcher::TransportOpts raw_tr_opts = launcher::to_raw_transport_opts(config.transport);
 
-  if (!launcher::validate_transport_opts(raw_tr_opts, config.name, error_msg)) {
+  if (!launcher::validate_transport_opts(raw_tr_opts, is_managed_host ? std::string_view{} : config.name, error_msg)) {
     return false;
   }
 
@@ -1618,7 +1626,10 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
       known_groups.insert(mod.group);
 
-      if (eff_mode == Launcher::UnitMode::kProcess) {
+      auto dgit = declared_groups.find(mod.group);
+      const bool grp_enabled = (dgit == declared_groups.end()) || dgit->second->enabled;
+
+      if (mod.enabled && grp_enabled && eff_mode == Launcher::UnitMode::kProcess) {
         ++group_proc_module_counts[mod.group];
       }
     }
@@ -1726,8 +1737,16 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    if (eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty() &&
-        declared_groups.find(mod.group) == declared_groups.end()) {
+    if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess && mod.params_json.size() >= kLauncherMaxHostSpecBytes) {
+      launcher_set_error(error_msg, "Module '" + mod.name + "' params_json exceeds 4 MiB host specification limit.");
+      return false;
+    }
+
+    auto dgit = declared_groups.find(mod.group);
+    const bool grp_enabled = (dgit == declared_groups.end()) || dgit->second->enabled;
+
+    if (mod.enabled && grp_enabled && eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty() &&
+        dgit == declared_groups.end()) {
       auto git = group_first_proc_module.find(mod.group);
 
       if (git == group_first_proc_module.end()) {
@@ -1751,15 +1770,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    bool eff_enabled = mod.enabled;
-
-    if (!mod.group.empty()) {
-      auto dgit = declared_groups.find(mod.group);
-
-      if (dgit != declared_groups.end() && !dgit->second->enabled) {
-        eff_enabled = false;
-      }
-    }
+    const bool eff_enabled = mod.enabled && grp_enabled;
 
     all_units.push_back(UnitMeta{
         mod.name, mod.group, eff_enabled, true, eff_mode, mod.priority, idx, mod.depends_on, mod.after, {}, {}});
@@ -2151,11 +2162,9 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   std::vector<std::string> seed_only = filter.only;
 
   if (!filter.groups.empty()) {
-    std::unordered_set<std::string> grp_set(filter.groups.begin(), filter.groups.end());
-
-    for (const auto& u : all_units) {
-      if (u.enabled && !u.group.empty() && grp_set.find(u.group) != grp_set.end()) {
-        seed_only.push_back(u.name);
+    for (const auto& gname : filter.groups) {
+      if (!expand_group_closure("Filter --group '" + gname + "'", "", gname, true, seed_only)) {
+        return false;
       }
     }
   }
@@ -2412,6 +2421,7 @@ std::string launcher_serialize_host_spec(const Launcher::Config& host_config) {
   root["name"] = host_config.name;
   root["plugin_dirs"] = host_config.plugin_dirs;
   root["stop_timeout_ms"] = host_config.stop_timeout_ms;
+  root["start_timeout_ms"] = host_config.start_timeout_ms;
   root["scheduler"] = scheduler_config_to_json(host_config.scheduler);
 
   nlohmann::json mods = nlohmann::json::array();
@@ -2427,6 +2437,7 @@ std::string launcher_serialize_host_spec(const Launcher::Config& host_config) {
     m["period_ms"] = mod.period_ms;
     m["delay_ms"] = mod.delay_ms;
     m["stop_timeout_ms"] = mod.policy.stop_timeout_ms;
+    m["start_timeout_ms"] = mod.policy.start_timeout_ms;
     m["watchdog_ms"] = mod.policy.watchdog_ms;
     m["depends_on"] = mod.depends_on;
     m["after"] = mod.after;
@@ -2462,6 +2473,7 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
 
     out_config.name = root.value("name", std::string("vlink-launcher-host"));
     out_config.stop_timeout_ms = root.value("stop_timeout_ms", 3000U);
+    out_config.start_timeout_ms = root.value("start_timeout_ms", 10000U);
 
     if (root.contains("plugin_dirs") && root["plugin_dirs"].is_array()) {
       for (const auto& dir : root["plugin_dirs"]) {
@@ -2496,6 +2508,7 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
       spec.period_ms = item.value("period_ms", 0U);
       spec.delay_ms = item.value("delay_ms", 0U);
       spec.policy.stop_timeout_ms = item.value("stop_timeout_ms", 0U);
+      spec.policy.start_timeout_ms = item.value("start_timeout_ms", 0U);
       spec.policy.watchdog_ms = item.value("watchdog_ms", 0U);
       spec.params_json = item.value("params_json", std::string("{}"));
 

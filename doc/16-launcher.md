@@ -201,7 +201,7 @@ if (sched.start()) {
 
 - **双后端定时器**：`add_timer(interval_ms, cb, repeat, priority, backend)` 与 `post_delayed(delay_ms, task, priority, backend)` 支持 `TimerBackend::kEvent`（`vlink::Timer`）与 `TimerBackend::kWheel`（`vlink::WheelTimer`），支持回调内安全自取消与停机自动清空。
 - **同步与协程混合 DAG**：`add_task` 与 C++20 `add_co_task` 支持 Kahn 拓扑排序与环检测（就绪节点按 `priority` 降序、注册序升序决胜）；`add_edge` / `remove_task` / `set_task_enabled` / `task_stats` / `export_dot` 覆盖构图、消融与观测全链路。
-- **OS 调度边界**：`os_policy` 与 `cpu_mask` 在 `single`、`deterministic` 及插件 `dedicated = true` 独立循环线程上生效；`multi` 模式下仅作用于 dispatcher 线程，实时敏感模块应配置独立单循环。
+- **OS 调度边界**：`os_policy` 与 `cpu_mask` 在 `single`、`deterministic`、`multi`（含内部 worker 线程）及插件 `[module.scheduler]` 独立循环线程上均自动生效；硬实时确定性模块推荐配置独立单循环。
 
 ---
 
@@ -215,8 +215,8 @@ if (sched.start()) {
 | `LauncherScheduler::co_spawn(task, [on_done], prio)` | 托管协程派发 | 纳入活跃协程计数，`stop()` 自动排空并保证协程帧先于 `on_done` 销毁 |
 | `LauncherScheduler::add_co_task(name, factory, deps, prio)` | 协程 DAG 节点 | 与同步任务混合编排，支持手动 `step()`/`co_step()` 与自动 `tick_ms` |
 | `LauncherScheduler::co_step()` | 协程内单步驱动 | 非阻塞 `co_await sched.co_step()` 执行整轮 DAG（`kMulti` 纯同步 DAG 复用 `GraphTask` + `Co::await_future` 真并行） |
-| `schedule` / `yield` / `delay_ms` / `co_exec` | 调度原语与超时信封 | `LauncherScheduler` 与 `LauncherContext` 均提供薄转发 awaiter（自动继承模块 `priority`，`co_exec` 桥接 `vlink::Co::exec`） |
-| `co_when_all` / `co_sequence` | 结构化并发 | 并发聚合 / 顺序串行多个 `Co::Task` |
+| `schedule` / `yield` / `delay_ms` / `co_exec` | 调度原语与超时信封 | `LauncherScheduler` 与 `LauncherContext` 均提供（自动继承模块 `priority`，`delay_ms` 感知取消信号以加速停机排空，`co_exec` 桥接 `vlink::Co::exec`） |
+| `LauncherScheduler::co_when_all` / `co_sequence` | 结构化并发 | 并发聚合 / 顺序串行多个 `Co::Task` |
 | `active_coroutines()` | 在途计数查询 | 便于诊断与停机观测 |
 
 关闭 `ENABLE_CXX_STD_20=OFF` 时，Launcher 与所有模块在 C++17 下零改动正常编译运行。
@@ -227,7 +227,7 @@ if (sched.start()) {
 
 `[[group]]` 将逻辑功能子系统、默认守护策略、资源配额模板与托管进程容器统一起来：
 
-- **统一开关与默认模板**：`enabled = false` 一键禁用整组所有成员；`required`、`delay_ms`、`restart`、`watchdog_ms` 与 `[group.limits]` 作为组内成员的默认值（成员可按需覆盖）；`[group.scheduler]` 仅作为同组 `mode = "process"` 托管容器进程的默认共享调度器（组内多模块仅允许通过 `dedicated = true` 声明独立 `[module.scheduler]`）。
+- **统一开关与默认模板**：`enabled = false` 一键禁用整组所有成员；`required`、`delay_ms`、`restart`、`watchdog_ms` 与 `[group.limits]` 作为组内成员的默认值（成员可按需覆盖）；`[group.scheduler]` 作为同组 `mode = "process"` 托管容器进程的默认共享调度器（声明 `[module.scheduler]` 时默认 `dedicated = true` 分配独立调度器）。
 - **类 systemd 硬依赖与软顺序**：
   - `depends_on`（硬依赖 = systemd `Requires=` + `After=`）：可写在 `[[group]]`、`[[module]]`、`[[process]]` 上，目标支持单元名、`"group:<组名>"` 或未重名组名；`--only` / `--group` 自动递归拉起上游，`--skip` 级联跳过下游，DOT 图中渲染为实线边。
   - `after`（软顺序 = systemd `After=`）：仅约束同时启用时的启停顺序；上游被 `--skip` 或 `enabled = false` 禁用时下游仍正常启动，DOT 图中渲染为虚线边（`[style=dashed]`）。
@@ -495,7 +495,7 @@ vlink-launcher [--cli] start-unit|stop-unit|restart-unit robot-stack lidar [--js
 vlink-launcher [--cli] start-group|stop-group|restart-group robot-stack perception [--json]  # 跨终端功能组启停与重启
 vlink-launcher [--cli] wait-ready robot-stack [--unit lidar] [--timeout-ms 10000] [--json] # 等待就绪（区分就绪/终态失败/超时）
 vlink-launcher [--cli] events robot-stack [--unit lidar] [--last 20] [--json]              # 查看有界生命周期事件短历史
-vlink-launcher [--cli] stop robot-stack [--timeout-ms 5000]                                # 通过 VLink RPC 优雅停机
+vlink-launcher [--cli] stop robot-stack [--timeout-ms 5000] [--json]                       # 通过 VLink RPC 优雅停机
 ```
 
 **跨终端控制契约与交互 TUI**：
@@ -505,7 +505,7 @@ vlink-launcher [--cli] stop robot-stack [--timeout-ms 5000]                     
 - **硬依赖门控**：`start-unit`/`start-group` 在上游 `depends_on` 未运行就绪时拒绝；`stop-unit`/`stop-group` 在仍有运行中的下游 `depends_on` 依赖时拒绝；`after` 仅约束启动顺序，不拦截运行期控制。
 - **启动过程可见与请求关联**：`serve()` 在启动阶段即登记实例（`phase = "starting"`）并实时刷新等待条件（延迟、插件加载、宿主握手、`notify_ready`）；控制请求返回 `request_id` 并在 `events` 中以 `[req=<id>]` 记录最终结果，超时后可直接追溯；存在确定性/DAG 任务时，`status` / `top` 同步展示各任务最近/最大耗时与帧预算告警。
 - **部署预检**：`validate --deployment` 复用真实运行期路径解析规则，核查活跃单元所需的 `host`、插件库及导出类、外部命令与工作目录。
-- **交互式键盘 TUI**（`status --watch` 或 `top` 在 TTY 下自动启用；管道、`NO_COLOR`、`--plain` 自动降级纯文本）：支持 `↑/↓`/`j/k` 移动、`g` 切换 Units/Groups、`s`/`x`/`r` 启停重启（停/重启弹确认框）、`Enter`/`d`/`e` 展开详情与事件抽屉、`/` 过滤、`f` 状态筛选、`o` 排序、`c` 紧凑模式、`+/-` 调节刷新频率、`Space` 暂停、`?` 帮助、`q` 退出。
+- **交互式键盘 TUI**（`status --watch` 或 `top` 在 TTY 下自动启用；管道、`NO_COLOR`、`--plain` 自动降级纯文本）：支持 `↑/↓`/`j/k` 移动、`g` 切换 Units/Groups、`s`/`x`/`r` 启停重启（停/重启及共置组内单元升级为组级启停重启均弹确认框）、`Enter`/`d`/`e` 展开详情与事件抽屉、`/` 实时高亮过滤、`f` 状态筛选、`o` 排序、`c` 紧凑模式、`+/-` 调节刷新频率、`Space`/`.` 暂停与即时刷新、`?` 帮助、`q` 退出。
 
 ### 环境变量
 
@@ -513,7 +513,7 @@ vlink-launcher [--cli] stop robot-stack [--timeout-ms 5000]                     
 
 | 变量 | 作用 |
 | ---- | ---- |
-| `VLINK_LAUNCHER_URL_PREFIX` / `VLINK_LAUNCHER_DOMAIN` | 覆盖内部管控/心跳通道的 URL 前缀（默认 `dds://`，支持 `shm://`、`shm2://`、`zenoh://` 及路径前缀如 `shm://robot1/`）与域 ID（`0..255`，默认 `0`） |
+| `VLINK_LAUNCHER_URL_PREFIX` / `VLINK_LAUNCHER_DOMAIN` | 覆盖内部管控/心跳通道的 URL 前缀（默认 `dds://`，裁剪 DDS 时自动回退可用后端；支持 `shm://`、`shm2://`、`zenoh://` 及路径前缀如 `shm://robot1/`）与域 ID（`0..255`，默认 `0`） |
 | `VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL` | 可选的 4 条内部通道完整 URL 覆盖（默认缺省为空，非空时直接使用完整 URL，如 `dds://my/ctl?qos=method&domain=3` 或 `shm2://my/ctl`） |
 | `VLINK_LAUNCHER_NATIVE` / `VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP` | 控制内部通道本地模式（默认 `1`，通过 `Utils::get_native_ip()` 绑定 `127.0.0.1` 或 `VLINK_DDS_NATIVE_IP`；置 `0` 允许局域网）、本地绑定 IP 与单播对端 IP |
 | `VLINK_LAUNCHER_SECURITY` / `VLINK_LAUNCHER_KEY` | 控制内部 VLink 通道加密开关（启用 `VLINK_ENABLE_SECURITY` 时默认 `1` 开启）与自定义加密密钥（`--remote` 生产部署强烈建议显式配置密钥，`vlink-check env` 自动脱敏） |

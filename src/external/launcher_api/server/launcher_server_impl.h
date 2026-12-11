@@ -80,7 +80,8 @@ namespace vlink {
   return static_cast<uint32_t>(std::min<uint64_t>(delay, kLauncherMaxRestartBackoffMs));
 }
 
-struct Launcher::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
+struct Launcher::Impl final {
   enum class ContainerKind : uint8_t {
     kPluginModule = 0,
     kProcessHost = 1,
@@ -105,6 +106,7 @@ struct Launcher::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
     uint32_t restart_count{0};
     std::string status_text;
     bool has_user_status{false};
+    uint64_t status_seq{0};
     std::string last_error;
     std::string limit_status;
     std::string cgroup_path;
@@ -172,6 +174,7 @@ struct Launcher::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
   Config config;
   std::string source_config_path;
   bool is_managed_host{false};
+  bool defer_proxy_stop{false};
 
   mutable std::mutex mtx;
   mutable std::mutex control_mtx;
@@ -187,6 +190,7 @@ struct Launcher::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
   ElapsedTimer uptime_timer;
   uint64_t next_event_seq{0};
   std::deque<LifecycleEvent> event_log;
+  std::unordered_set<std::string> dirty_status_units;
 
   Plugin plugin;
   launcher::TransportOpts active_transport;
@@ -253,7 +257,8 @@ struct Launcher::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
 
   bool start_notify_rpc_server(std::string* error_msg);
 
-  void build_host_specs(const std::unordered_map<std::string_view, const LauncherDagNode*>& active_node_by_name);
+  bool build_host_specs(const std::unordered_map<std::string_view, const LauncherDagNode*>& active_node_by_name,
+                        std::string* error_msg);
 
   bool start_plugin_unit(size_t unit_idx, std::string* error_msg);
 

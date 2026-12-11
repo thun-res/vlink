@@ -24,11 +24,13 @@
 #include <vlink/external/launcher/module.h>
 //
 #include <vlink/base/condition_variable.h>
+#include <vlink/base/elapsed_timer.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/terminal_stream.h>
 #include <vlink/base/utils.h>
 //
+#include <argparse/argparse.hpp>
 #include <nlohmann/json.hpp>
 //
 #include <atomic>
@@ -116,8 +118,7 @@ struct LauncherContext::Impl final {
   uint64_t timer_owner_id{0};
   uint16_t priority{MessageLoop::kNormalPriority};
   uint32_t watchdog_ms{0};
-  bool forward_notify{false};
-  std::atomic<int64_t> last_hb_forward_ms{0};
+  std::atomic<uint64_t> last_hb_forward_ms{0};
   CancellationToken cancel_token;
   MoveFunction<void()> stop_callback;
   MoveFunction<void()> heartbeat_callback;
@@ -134,7 +135,6 @@ struct LauncherContext::Impl final {
         timer_owner_id(g_next_ctx_owner_id.fetch_add(1U, std::memory_order_relaxed)),
         priority(data.priority),
         watchdog_ms(data.watchdog_ms),
-        forward_notify(data.forward_notify),
         cancel_token(std::move(data.cancellation_token)),
         stop_callback(std::move(data.stop_callback)),
         heartbeat_callback(std::move(data.heartbeat_callback)),
@@ -237,6 +237,94 @@ std::vector<std::string> LauncherContext::get_strings(std::string_view key) cons
 
 const std::string& LauncherContext::params_json() const noexcept { return impl_->params_json; }
 
+struct SplitUrlParts final {
+  std::string_view base;
+  std::string_view query;
+  std::string_view fragment;
+  bool has_fragment{false};
+};
+
+static SplitUrlParts split_url_parts(std::string_view raw) noexcept {
+  SplitUrlParts out;
+  const size_t fpos = raw.find('#');
+  const std::string_view no_frag = (fpos == std::string_view::npos) ? raw : raw.substr(0U, fpos);
+
+  if (fpos != std::string_view::npos) {
+    out.fragment = raw.substr(fpos + 1U);
+    out.has_fragment = true;
+  }
+
+  const size_t qpos = no_frag.find('?');
+  out.base = (qpos == std::string_view::npos) ? no_frag : no_frag.substr(0U, qpos);
+
+  if (qpos != std::string_view::npos) {
+    out.query = no_frag.substr(qpos + 1U);
+  }
+
+  return out;
+}
+
+static std::string merge_remapped_url(std::string_view target, std::string_view suffix) {
+  if (suffix.empty()) {
+    return std::string(target);
+  }
+
+  const SplitUrlParts target_parts = split_url_parts(target);
+  const SplitUrlParts suffix_parts = split_url_parts(suffix);
+
+  std::string out(target_parts.base);
+  out.append(suffix_parts.base.data(), suffix_parts.base.size());
+
+  std::vector<std::string_view> seen_keys;
+  bool first_param = true;
+
+  auto append_query = [&out, &seen_keys, &first_param](std::string_view query_str) {
+    size_t pos = 0U;
+
+    while (pos < query_str.size()) {
+      const size_t amp = query_str.find('&', pos);
+      const std::string_view item =
+          (amp == std::string_view::npos) ? query_str.substr(pos) : query_str.substr(pos, amp - pos);
+
+      if (!item.empty()) {
+        const size_t eq = item.find('=');
+        const std::string_view key = (eq == std::string_view::npos) ? item : item.substr(0U, eq);
+
+        if (std::find(seen_keys.begin(), seen_keys.end(), key) == seen_keys.end()) {
+          seen_keys.push_back(key);
+          out.push_back(first_param ? '?' : '&');
+          out.append(item.data(), item.size());
+          first_param = false;
+        }
+      }
+
+      if (amp == std::string_view::npos) {
+        break;
+      }
+
+      pos = amp + 1U;
+    }
+  };
+
+  if (!target_parts.query.empty()) {
+    append_query(target_parts.query);
+  }
+
+  if (!suffix_parts.query.empty()) {
+    append_query(suffix_parts.query);
+  }
+
+  if (target_parts.has_fragment) {
+    out.push_back('#');
+    out.append(target_parts.fragment.data(), target_parts.fragment.size());
+  } else if (suffix_parts.has_fragment) {
+    out.push_back('#');
+    out.append(suffix_parts.fragment.data(), suffix_parts.fragment.size());
+  }
+
+  return out;
+}
+
 std::string LauncherContext::resolve_url(std::string_view url) const {
   if (impl_->remaps.empty()) {
     return std::string(url);
@@ -253,18 +341,24 @@ std::string LauncherContext::resolve_url(std::string_view url) const {
   const std::string* best_target = nullptr;
 
   for (const auto& kv : impl_->remaps) {
-    if (!kv.first.empty() && kv.first.size() > best_len && Helpers::has_startwith(url, kv.first)) {
-      best_len = kv.first.size();
+    const std::string& prefix = kv.first;
+
+    if (prefix.empty() || prefix.size() <= best_len || prefix.find('?') != std::string::npos ||
+        prefix.find('#') != std::string::npos || !Helpers::has_startwith(url, prefix)) {
+      continue;
+    }
+
+    const bool at_boundary = (url.size() == prefix.size()) || (prefix.back() == '/') || (url[prefix.size()] == '/') ||
+                             (url[prefix.size()] == '?') || (url[prefix.size()] == '#');
+
+    if (at_boundary) {
+      best_len = prefix.size();
       best_target = &kv.second;
     }
   }
 
   if (best_target != nullptr) {
-    std::string remapped;
-    remapped.reserve(best_target->size() + (url.size() - best_len));
-    remapped.append(*best_target);
-    remapped.append(url.data() + best_len, url.size() - best_len);
-    return remapped;
+    return merge_remapped_url(*best_target, url.substr(best_len));
   }
 
   return result;
@@ -334,63 +428,49 @@ bool LauncherContext::cancel_timer(LauncherScheduler::TimerId id) {
 uint32_t LauncherContext::watchdog_ms() const noexcept { return impl_->watchdog_ms; }
 
 bool LauncherContext::heartbeat() noexcept {
-  bool ok = true;
-
   if (impl_->heartbeat_callback) {
     try {
       impl_->heartbeat_callback();
+      return true;
     } catch (const std::exception& ex) {
       VLOG_W("LauncherContext[", impl_->name, "]: heartbeat callback threw: ", ex.what());
-      ok = false;
-    }
-
-    if (!impl_->forward_notify) {
-      return ok;
+      return false;
     }
   }
 
   if (impl_->watchdog_ms == 0U) {
-    return ok;
+    return true;
   }
 
-  const int64_t now_ms =
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-          .count();
-  const int64_t min_interval = static_cast<int64_t>(std::clamp<uint32_t>(impl_->watchdog_ms / 4U, 10U, 250U));
-  int64_t prev_ms = impl_->last_hb_forward_ms.load(std::memory_order_acquire);
+  const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
+  const uint64_t min_interval = std::clamp<uint32_t>(impl_->watchdog_ms / 4U, 10U, 250U);
+  uint64_t prev_ms = impl_->last_hb_forward_ms.load(std::memory_order_acquire);
 
-  if (prev_ms > 0 && now_ms - prev_ms < min_interval) {
-    return ok;
+  if (prev_ms > 0U && now_ms >= prev_ms && (now_ms - prev_ms) < min_interval) {
+    return true;
   }
 
   if (!impl_->last_hb_forward_ms.compare_exchange_strong(prev_ms, now_ms, std::memory_order_acq_rel)) {
-    return ok;
+    return true;
   }
 
-  return LauncherNotify::heartbeat() && ok;
+  return LauncherNotify::heartbeat();
 }
 
 bool LauncherContext::set_status(std::string_view text) noexcept {
-  bool ok = true;
-
   if (impl_->status_callback) {
     const std::string clean = launcher_sanitize_status_text(text);
 
     try {
       impl_->status_callback(clean);
+      return true;
     } catch (const std::exception& ex) {
       VLOG_W("LauncherContext[", impl_->name, "]: status callback threw: ", ex.what());
-      ok = false;
+      return false;
     }
-
-    if (!impl_->forward_notify) {
-      return ok;
-    }
-
-    return launcher_notify_host_unit_status(impl_->name, clean) && ok;
   }
 
-  return LauncherNotify::set_status(text) && ok;
+  return LauncherNotify::set_status(text);
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
@@ -428,39 +508,50 @@ bool LauncherContext::co_spawn(Co::Task<void> task, uint16_t priority) {
   return impl_->scheduler->co_spawn(run_context_coroutine(std::move(holder)), {}, prio);
 }
 
-Co::Task<void> LauncherContext::co_sequence(std::vector<Co::Task<void>> tasks) {
-  return Co::sequence(loop(), std::move(tasks));
+static Co::Task<void> make_noop_delay_task() { co_return; }
+
+Co::Task<void> LauncherContext::delay_ms(uint32_t ms, uint16_t priority) {
+  if VUNLIKELY (impl_->scheduler == nullptr) {
+    return make_noop_delay_task();
+  }
+
+  const uint16_t prio = (priority == MessageLoop::kNoPriority) ? impl_->priority : priority;
+  return impl_->scheduler->delay_ms_with_token(ms, prio, impl_->cancel_token);
 }
 
 size_t LauncherContext::active_coroutines() const noexcept { return impl_->coro_tracker->count(); }
 #endif
 
-Schedule::Status LauncherContext::exec_void(Schedule::Config config, Schedule::Callback&& callback) {
+Schedule::Status LauncherContext::exec_void(const Schedule::Config& config, Schedule::Callback&& callback) {
   if VUNLIKELY (!callback || impl_->scheduler == nullptr || !impl_->task_tracker->acquire()) {
     return {};
   }
 
-  if (config.priority == MessageLoop::kNoPriority) {
-    config.priority = impl_->priority;
+  Schedule::Config eff = config;
+
+  if (eff.priority == MessageLoop::kNoPriority) {
+    eff.priority = impl_->priority;
   }
 
   TrackedExecRunner<Schedule::Callback> runner(LauncherInFlightToken(impl_->task_tracker), impl_->cancel_token,
                                                std::move(callback));
-  return loop().exec_task(config, std::move(runner));
+  return loop().exec_task(eff, std::move(runner));
 }
 
-Schedule::RetStatus LauncherContext::exec_bool(Schedule::Config config, Schedule::RetCallback&& callback) {
+Schedule::RetStatus LauncherContext::exec_bool(const Schedule::Config& config, Schedule::RetCallback&& callback) {
   if VUNLIKELY (!callback || impl_->scheduler == nullptr || !impl_->task_tracker->acquire()) {
     return {};
   }
 
-  if (config.priority == MessageLoop::kNoPriority) {
-    config.priority = impl_->priority;
+  Schedule::Config eff = config;
+
+  if (eff.priority == MessageLoop::kNoPriority) {
+    eff.priority = impl_->priority;
   }
 
   TrackedExecRunner<Schedule::RetCallback> runner(LauncherInFlightToken(impl_->task_tracker), impl_->cancel_token,
                                                   std::move(callback));
-  return loop().exec_task(config, std::move(runner));
+  return loop().exec_task(eff, std::move(runner));
 }
 
 bool LauncherContext::drain_coroutines(uint32_t timeout_ms) noexcept { return impl_->coro_tracker->drain(timeout_ms); }
@@ -530,169 +621,107 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   }
 
   std::string unit_name = default_name.empty() ? std::string("module") : std::string(default_name);
-  std::string params_json = "{}";
-  std::unordered_map<std::string, std::string> remaps;
+  std::string params_raw = "{}";
+  std::string remaps_raw = "{}";
+  std::string mode_str = "single";
+  std::string queue_str = "normal";
+  std::string os_policy_str = "default";
   uint32_t period_ms = 0U;
   uint32_t stop_timeout_ms = 3000U;
+  uint32_t threads = 2U;
+  uint32_t prio_raw = MessageLoop::kNormalPriority;
+  int os_priority = 0;
+  uint32_t cpu_mask = 0U;
+  uint32_t tick_ms = 0U;
+
+  argparse::ArgumentParser parser(unit_name, "1.0", argparse::default_arguments::none);
+  parser.add_argument("-h", "--help").flag();
+  parser.add_argument("--name").store_into(unit_name);
+  parser.add_argument("--params").store_into(params_raw);
+  parser.add_argument("--remaps").store_into(remaps_raw);
+  parser.add_argument("--period-ms").scan<'u', uint32_t>().store_into(period_ms);
+  parser.add_argument("--mode").store_into(mode_str);
+  parser.add_argument("--threads").scan<'u', uint32_t>().store_into(threads);
+  parser.add_argument("--queue").store_into(queue_str);
+  parser.add_argument("--priority").scan<'u', uint32_t>().store_into(prio_raw);
+  parser.add_argument("--os-policy").store_into(os_policy_str);
+  parser.add_argument("--os-priority").scan<'i', int>().store_into(os_priority);
+  parser.add_argument("--cpu-mask").scan<'u', uint32_t>().store_into(cpu_mask);
+  parser.add_argument("--tick-ms").scan<'u', uint32_t>().store_into(tick_ms);
+  parser.add_argument("--stop-timeout-ms").scan<'u', uint32_t>().store_into(stop_timeout_ms);
+
+  try {
+    parser.parse_args(argc, argv);
+  } catch (const std::exception& ex) {
+    VLOG_E("Launcher: ", ex.what());
+    return 1;
+  }
+
+  if (parser.get<bool>("--help")) {
+    VLINK_TERM_OUT << "Usage: " << ((argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : unit_name.c_str())
+                   << " [--name NAME] [--params JSON] [--remaps JSON] [--period-ms MS] [--mode "
+                      "single|multi|deterministic] [--threads N] [--queue normal|lockfree|priority] [--priority N] "
+                      "[--os-policy default|fifo|rr] [--os-priority N] [--cpu-mask MASK] [--tick-ms MS] "
+                      "[--stop-timeout-ms MS]\n"
+                   << TerminalStream::flush_manip;
+    return 0;
+  }
+
   LauncherScheduler::Config sched_cfg;
   sched_cfg.name = unit_name + "-sched";
-  sched_cfg.mode = LauncherScheduler::Mode::kSingle;
-  uint16_t priority = MessageLoop::kNormalPriority;
+  sched_cfg.threads = threads;
+  sched_cfg.os_priority = os_priority;
+  sched_cfg.cpu_mask = cpu_mask;
+  sched_cfg.tick_ms = tick_ms;
 
-  auto parse_u32_arg = [](std::string_view raw, uint32_t& out) -> bool {
-    if (raw.empty()) {
-      return false;
-    }
+  if VUNLIKELY (threads == 0U || prio_raw == 0U || prio_raw > 65535U ||
+                !launcher_parse_scheduler_mode(mode_str, sched_cfg.mode) ||
+                !launcher_parse_queue_type(queue_str, sched_cfg.queue) ||
+                !launcher_parse_os_policy(os_policy_str, sched_cfg.os_policy)) {
+    VLOG_E("Launcher: Invalid standalone scheduler option.");
+    return 1;
+  }
 
-    uint64_t val = 0U;
+  if (sched_cfg.mode == LauncherScheduler::Mode::kDeterministic && sched_cfg.tick_ms == 0U && period_ms > 0U) {
+    sched_cfg.tick_ms = period_ms;
+  }
 
-    for (const char ch : raw) {
-      if (ch < '0' || ch > '9') {
-        return false;
-      }
+  const auto parsed_params = nlohmann::json::parse(params_raw, nullptr, false);
 
-      val = val * 10U + static_cast<uint64_t>(ch - '0');
+  if VUNLIKELY (!parsed_params.is_object()) {
+    VLOG_E("Launcher: --params must be a valid JSON object.");
+    return 1;
+  }
 
-      if (val > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
-        return false;
-      }
-    }
+  std::string params_json = parsed_params.dump();
+  const auto parsed_remaps = nlohmann::json::parse(remaps_raw, nullptr, false);
 
-    out = static_cast<uint32_t>(val);
-    return true;
-  };
+  if VUNLIKELY (!parsed_remaps.is_object()) {
+    VLOG_E("Launcher: --remaps must be a valid JSON object.");
+    return 1;
+  }
 
-  for (int i = 1; i < argc; ++i) {
-    const std::string_view arg = argv[i];
+  std::unordered_map<std::string, std::string> remaps;
 
-    if (arg == "-h" || arg == "--help") {
-      VLINK_TERM_OUT << "Usage: " << argv[0]
-                     << " [--name NAME] [--params JSON] [--remaps JSON] [--period-ms MS] [--mode "
-                        "single|multi|deterministic] [--threads N] [--queue normal|lockfree|priority] [--priority N] "
-                        "[--os-policy default|fifo|rr] [--os-priority N] [--cpu-mask MASK] [--tick-ms MS] "
-                        "[--stop-timeout-ms MS]\n"
-                     << TerminalStream::flush_manip;
-      return 0;
-    }
-
-    auto require_value = [argc, argv, &i, arg](std::string_view& out) -> bool {
-      if (i + 1 >= argc) {
-        VLOG_E("Launcher: Missing value for option '", arg, "'.");
-        return false;
-      }
-
-      out = argv[++i];
-      return true;
-    };
-
-    std::string_view val;
-
-    if (arg == "--name") {
-      if (!require_value(val)) {
-        return 1;
-      }
-
-      unit_name.assign(val);
-      sched_cfg.name = unit_name + "-sched";
-    } else if (arg == "--params") {
-      if (!require_value(val)) {
-        return 1;
-      }
-
-      const auto parsed = nlohmann::json::parse(val, nullptr, false);
-
-      if (!parsed.is_object()) {
-        VLOG_E("Launcher: --params must be a valid JSON object.");
-        return 1;
-      }
-
-      params_json = parsed.dump();
-    } else if (arg == "--remaps") {
-      if (!require_value(val)) {
-        return 1;
-      }
-
-      const auto parsed = nlohmann::json::parse(val, nullptr, false);
-
-      if (!parsed.is_object()) {
-        VLOG_E("Launcher: --remaps must be a valid JSON object.");
-        return 1;
-      }
-
-      remaps.clear();
-
-      for (const auto& item : parsed.items()) {
-        if (!item.value().is_string()) {
-          VLOG_E("Launcher: --remaps values must be strings.");
-          return 1;
-        }
-
-        remaps[item.key()] = item.value().get<std::string>();
-      }
-    } else if (arg == "--period-ms") {
-      if (!require_value(val) || !parse_u32_arg(val, period_ms)) {
-        return 1;
-      }
-    } else if (arg == "--mode") {
-      if (!require_value(val) || !launcher_parse_scheduler_mode(val, sched_cfg.mode)) {
-        VLOG_E("Launcher: Invalid --mode '", val, "'.");
-        return 1;
-      }
-    } else if (arg == "--threads") {
-      uint32_t th = 0U;
-
-      if (!require_value(val) || !parse_u32_arg(val, th) || th == 0U) {
-        VLOG_E("Launcher: Invalid --threads '", val, "'.");
-        return 1;
-      }
-
-      sched_cfg.threads = th;
-    } else if (arg == "--queue") {
-      if (!require_value(val) || !launcher_parse_queue_type(val, sched_cfg.queue)) {
-        VLOG_E("Launcher: Invalid --queue '", val, "'.");
-        return 1;
-      }
-    } else if (arg == "--priority") {
-      uint32_t prio = 0U;
-
-      if (!require_value(val) || !parse_u32_arg(val, prio) || prio > 65535U) {
-        return 1;
-      }
-
-      priority = static_cast<uint16_t>(prio);
-    } else if (arg == "--os-policy") {
-      if (!require_value(val) || !launcher_parse_os_policy(val, sched_cfg.os_policy)) {
-        VLOG_E("Launcher: Invalid --os-policy '", val, "'.");
-        return 1;
-      }
-    } else if (arg == "--os-priority") {
-      if (!require_value(val)) {
-        return 1;
-      }
-
-      sched_cfg.os_priority = Helpers::to_int(std::string(val), 0);
-    } else if (arg == "--cpu-mask") {
-      if (!require_value(val) || !parse_u32_arg(val, sched_cfg.cpu_mask)) {
-        return 1;
-      }
-    } else if (arg == "--tick-ms") {
-      if (!require_value(val) || !parse_u32_arg(val, sched_cfg.tick_ms)) {
-        return 1;
-      }
-    } else if (arg == "--stop-timeout-ms") {
-      if (!require_value(val) || !parse_u32_arg(val, stop_timeout_ms)) {
-        return 1;
-      }
-    } else {
-      VLOG_E("Launcher: Unknown standalone option '", arg, "'.");
+  for (const auto& item : parsed_remaps.items()) {
+    if VUNLIKELY (!item.value().is_string()) {
+      VLOG_E("Launcher: --remaps values must be strings.");
       return 1;
     }
+
+    remaps[item.key()] = item.value().get<std::string>();
   }
+
+  const auto priority = static_cast<uint16_t>(prio_raw);
 
   LauncherScheduler scheduler(sched_cfg);
   std::mutex wait_mtx;
   ConditionVariable wait_cv;
   std::atomic<bool> stop_requested{false};
+  std::atomic<bool> hb_dirty{false};
+  bool status_dirty = false;
+  uint64_t status_seq = 0U;
+  std::string pending_status;
   CancellationSource module_cancel;
 
   auto trigger_stop = [&wait_mtx, &wait_cv, &stop_requested]() {
@@ -702,16 +731,55 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     }
   };
 
+  const uint32_t supervised_wd_ms = LauncherNotify::watchdog_ms();
+  const std::string env_notify_gen = Utils::get_env(std::string(launcher::kEnvNotifyGen));
+  const bool notify_supervised = !Utils::get_env(std::string(launcher::kEnvNotifyUrl)).empty() &&
+                                 !Utils::get_env(std::string(launcher::kEnvNotifyKey)).empty() &&
+                                 !env_notify_gen.empty() && Helpers::to_long(env_notify_gen, -1) >= 0;
+
   LauncherContext::InitData ctx_init;
   ctx_init.name = unit_name;
   ctx_init.params_json = std::move(params_json);
   ctx_init.remaps = std::move(remaps);
   ctx_init.scheduler = &scheduler;
   ctx_init.priority = priority;
-  ctx_init.watchdog_ms = LauncherNotify::watchdog_ms();
+  ctx_init.watchdog_ms = supervised_wd_ms;
   ctx_init.cancellation_token = module_cancel.token();
   ctx_init.stop_callback = trigger_stop;
+  ctx_init.heartbeat_callback = [notify_supervised, supervised_wd_ms, &hb_dirty, &wait_mtx, &wait_cv]() {
+    if (notify_supervised && supervised_wd_ms > 0U && !hb_dirty.exchange(true, std::memory_order_acq_rel)) {
+      std::lock_guard lock(wait_mtx);
+      wait_cv.notify_all();
+    }
+  };
+  ctx_init.status_callback = [notify_supervised, &wait_mtx, &wait_cv, &status_dirty, &status_seq,
+                              &pending_status](std::string_view text) {
+    if (!notify_supervised) {
+      return;
+    }
+
+    {
+      std::lock_guard lock(wait_mtx);
+      pending_status.assign(text.data(), text.size());
+      status_dirty = true;
+      ++status_seq;
+    }
+
+    wait_cv.notify_all();
+  };
   LauncherContext ctx(std::move(ctx_init));
+
+  g_standalone_stop_flag.store(false, std::memory_order_release);
+  Utils::register_terminate_signal(
+      [](int sig) {
+        (void)sig;
+        g_standalone_stop_flag.store(true, std::memory_order_release);
+      },
+      false, false);
+
+  struct SignalCleanupGuard final {
+    ~SignalCleanupGuard() { Utils::register_terminate_signal(nullptr, false, false); }
+  } signal_guard;
 
   std::unique_ptr<LauncherModule> module;
 
@@ -752,7 +820,38 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     return 1;
   }
 
+  auto wait_startup_future = [&stop_requested, &module_cancel](std::future<bool>& fut) -> bool {
+    if VUNLIKELY (!fut.valid()) {
+      return false;
+    }
+
+    bool cancel_sent = false;
+
+    while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+      if (!cancel_sent &&
+          (stop_requested.load(std::memory_order_acquire) || g_standalone_stop_flag.load(std::memory_order_acquire))) {
+        module_cancel.request_cancel();
+        cancel_sent = true;
+      }
+    }
+
+    if (stop_requested.load(std::memory_order_acquire) || g_standalone_stop_flag.load(std::memory_order_acquire)) {
+      module_cancel.request_cancel();
+      return false;
+    }
+
+    try {
+      return fut.get();
+    } catch (const std::future_error&) {
+      return false;
+    }
+  };
+
   auto init_fut = scheduler.loop().invoke_task([&module, &ctx]() -> bool {
+    if VUNLIKELY (ctx.cancellation_token().is_cancellation_requested()) {
+      return false;
+    }
+
     try {
       return module->on_init(ctx);
     } catch (const std::exception& ex) {
@@ -761,22 +860,20 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     }
   });
 
-  bool init_ok = false;
-
-  if (init_fut.valid()) {
-    try {
-      init_ok = init_fut.get();
-    } catch (const std::future_error&) {
-      init_ok = false;
-    }
-  }
-
-  if (!init_ok) {
+  if (!wait_startup_future(init_fut)) {
+    module_cancel.request_cancel();
+    (void)ctx.cancel_timers();
+    (void)ctx.drain_coroutines(stop_timeout_ms);
+    (void)ctx.drain_tasks(stop_timeout_ms);
     scheduler.stop();
     return 1;
   }
 
   auto start_fut = scheduler.loop().invoke_task([&module, &ctx]() -> bool {
+    if VUNLIKELY (ctx.cancellation_token().is_cancellation_requested()) {
+      return false;
+    }
+
     try {
       return module->on_start(ctx);
     } catch (const std::exception& ex) {
@@ -785,101 +882,141 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     }
   });
 
-  bool start_ok = false;
-
-  if (start_fut.valid()) {
-    try {
-      start_ok = start_fut.get();
-    } catch (const std::future_error&) {
-      start_ok = false;
-    }
-  }
-
-  if (!start_ok) {
+  auto shutdown_started = [&module, &ctx, &module_cancel, &scheduler, &unit_name, stop_timeout_ms]() {
     module_cancel.request_cancel();
-    (void)ctx.cancel_timers();
-    (void)ctx.drain_coroutines(stop_timeout_ms);
-    (void)ctx.drain_tasks(stop_timeout_ms);
-    auto rb_fut = scheduler.loop().invoke_task([&module, &ctx]() {
-      try {
-        module->on_stop(ctx);
-      } catch (const std::exception& ex) {
-        VLOG_E("Launcher: Module '", ctx.name(), "' rollback on_stop threw: ", ex.what());
-      }
-    });
+    const bool timers_drained = ctx.cancel_timers();
+    const bool coros_drained = ctx.drain_coroutines(stop_timeout_ms);
+    const bool tasks_drained = ctx.drain_tasks(stop_timeout_ms);
 
-    if (rb_fut.valid()) {
-      (void)rb_fut.wait_for(std::chrono::milliseconds(stop_timeout_ms));
+    if VLIKELY (timers_drained && coros_drained && tasks_drained) {
+      auto stop_fut = scheduler.loop().invoke_task([&module, &ctx]() {
+        try {
+          module->on_stop(ctx);
+        } catch (const std::exception& ex) {
+          VLOG_E("Launcher: Module '", ctx.name(), "' on_stop threw: ", ex.what());
+        }
+      });
+
+      if (stop_fut.valid() &&
+          stop_fut.wait_for(std::chrono::milliseconds(stop_timeout_ms)) != std::future_status::ready) {
+        VLOG_W("Launcher: Standalone module '", unit_name, "' on_stop timed out after ", stop_timeout_ms, "ms.");
+      }
+    } else {
+      VLOG_E("Launcher: Standalone module '", unit_name, "' failed to drain in-flight work within ", stop_timeout_ms,
+             "ms; skipping blocking on_stop.");
     }
 
     scheduler.stop();
+  };
+
+  if (!wait_startup_future(start_fut)) {
+    shutdown_started();
     return 1;
   }
 
   module_ready.store(true, std::memory_order_release);
 
   if (sched_cfg.mode != LauncherScheduler::Mode::kDeterministic && period_ms > 0U) {
-    (void)ctx.add_timer(period_ms, [&module, &ctx]() {
+    const auto tick_id = ctx.add_timer(period_ms, [&module, &ctx]() {
       try {
         module->on_tick(ctx);
+        (void)ctx.heartbeat();
       } catch (const std::exception& ex) {
         VLOG_E("Launcher: Module '", ctx.name(), "' on_tick threw: ", ex.what());
       }
-
-      (void)ctx.heartbeat();
     });
+
+    if VUNLIKELY (tick_id <= 0) {
+      VLOG_E("Launcher: Failed to register periodic timer for '", unit_name, "'.");
+      module_ready.store(false, std::memory_order_release);
+      shutdown_started();
+      return 1;
+    }
   }
-
-  g_standalone_stop_flag.store(false, std::memory_order_release);
-  Utils::register_terminate_signal(
-      [](int sig) {
-        (void)sig;
-        g_standalone_stop_flag.store(true, std::memory_order_release);
-      },
-      false, false);
-
-  struct SignalCleanupGuard final {
-    ~SignalCleanupGuard() { Utils::register_terminate_signal(nullptr, false, false); }
-  } signal_guard;
 
   (void)LauncherNotify::ready();
 
-  {
-    std::unique_lock lock(wait_mtx);
+  uint64_t last_hb_sent_ms = 0U;
+  const uint64_t hb_min_interval =
+      (supervised_wd_ms > 0U) ? std::clamp<uint32_t>(supervised_wd_ms / 4U, 10U, 250U) : 0U;
 
-    while (!stop_requested.load(std::memory_order_acquire) && !g_standalone_stop_flag.load(std::memory_order_acquire)) {
-      (void)wait_cv.wait_for(lock, std::chrono::milliseconds(50), [&stop_requested]() {
-        return stop_requested.load(std::memory_order_acquire) || g_standalone_stop_flag.load(std::memory_order_acquire);
-      });
+  while (!stop_requested.load(std::memory_order_acquire) && !g_standalone_stop_flag.load(std::memory_order_acquire)) {
+    std::string status_to_send;
+    uint64_t obs_status_seq = 0U;
+    bool send_status = false;
+
+    {
+      std::unique_lock lock(wait_mtx);
+      const bool dirty_before = hb_dirty.load(std::memory_order_acquire);
+      int64_t wait_slice_ms = 50;
+      bool throttling_hb = false;
+
+      if (hb_min_interval > 0U && dirty_before) {
+        const uint64_t now_wait_ms = ElapsedTimer::get_cpu_timestamp();
+
+        if (last_hb_sent_ms > 0U && now_wait_ms >= last_hb_sent_ms &&
+            (now_wait_ms - last_hb_sent_ms) < hb_min_interval) {
+          const uint64_t rem_ms = hb_min_interval - (now_wait_ms - last_hb_sent_ms);
+          wait_slice_ms = std::clamp<int64_t>(static_cast<int64_t>(rem_ms), 1, 50);
+          throttling_hb = true;
+        } else {
+          wait_slice_ms = 0;
+        }
+      } else if (status_dirty) {
+        wait_slice_ms = 0;
+      }
+
+      if (wait_slice_ms > 0) {
+        (void)wait_cv.wait_for(lock, std::chrono::milliseconds(wait_slice_ms),
+                               [&stop_requested, &hb_dirty, &status_dirty, throttling_hb]() {
+                                 return stop_requested.load(std::memory_order_acquire) ||
+                                        g_standalone_stop_flag.load(std::memory_order_acquire) || status_dirty ||
+                                        (!throttling_hb && hb_dirty.load(std::memory_order_acquire));
+                               });
+      }
+
+      if (status_dirty) {
+        status_to_send = pending_status;
+        obs_status_seq = status_seq;
+        send_status = true;
+      }
+    }
+
+    if (hb_min_interval > 0U && hb_dirty.load(std::memory_order_acquire)) {
+      const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
+
+      if (last_hb_sent_ms == 0U || now_ms < last_hb_sent_ms || (now_ms - last_hb_sent_ms) >= hb_min_interval) {
+        hb_dirty.store(false, std::memory_order_release);
+        last_hb_sent_ms = now_ms;
+        (void)LauncherNotify::heartbeat();
+      }
+    }
+
+    if (send_status) {
+      uint32_t status_budget_ms = 1000U;
+
+      if (supervised_wd_ms > 0U) {
+        const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
+        const uint64_t since_hb = (last_hb_sent_ms > 0U && now_ms >= last_hb_sent_ms) ? (now_ms - last_hb_sent_ms) : 0U;
+        const uint64_t safe_cap = (supervised_wd_ms > 40U) ? (supervised_wd_ms / 2U) : 20U;
+        const uint64_t rem_wd = (safe_cap > since_hb) ? (safe_cap - since_hb) : 20U;
+        status_budget_ms = static_cast<uint32_t>(std::clamp<uint64_t>(rem_wd, 20U, 1000U));
+      }
+
+      if (launcher_notify_set_status_timed(status_to_send, status_budget_ms)) {
+        std::lock_guard lock(wait_mtx);
+
+        if (status_seq == obs_status_seq) {
+          status_dirty = false;
+          pending_status.clear();
+        }
+      }
     }
   }
 
   (void)LauncherNotify::stopping();
   module_ready.store(false, std::memory_order_release);
-  module_cancel.request_cancel();
-  const bool timers_drained = ctx.cancel_timers();
-  const bool coros_drained = ctx.drain_coroutines(stop_timeout_ms);
-  const bool tasks_drained = ctx.drain_tasks(stop_timeout_ms);
-
-  if VLIKELY (timers_drained && coros_drained && tasks_drained) {
-    auto stop_fut = scheduler.loop().invoke_task([&module, &ctx]() {
-      try {
-        module->on_stop(ctx);
-      } catch (const std::exception& ex) {
-        VLOG_E("Launcher: Module '", ctx.name(), "' on_stop threw: ", ex.what());
-      }
-    });
-
-    if (stop_fut.valid() &&
-        stop_fut.wait_for(std::chrono::milliseconds(stop_timeout_ms)) != std::future_status::ready) {
-      VLOG_W("Launcher: Standalone module '", unit_name, "' on_stop timed out after ", stop_timeout_ms, "ms.");
-    }
-  } else {
-    VLOG_E("Launcher: Standalone module '", unit_name, "' failed to drain in-flight work within ", stop_timeout_ms,
-           "ms; skipping blocking on_stop.");
-  }
-
-  scheduler.stop();
+  shutdown_started();
   module.reset();
   return 0;
 }

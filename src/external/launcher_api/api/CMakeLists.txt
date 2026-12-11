@@ -17,7 +17,8 @@ add_library(${PROJECT_NAMESPACE}${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 add_library(${PROJECT_NAMESPACE}${VLINK_MODULE_NAME} ALIAS ${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME} PUBLIC vlink::vlink vlink::all)
 target_link_libraries(
-  ${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:thirdparty::bitsery> $<BUILD_INTERFACE:thirdparty::json>
+  ${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:thirdparty::argparse> $<BUILD_INTERFACE:thirdparty::bitsery>
+                          $<BUILD_INTERFACE:thirdparty::json>
 )
 target_compile_definitions(${PROJECT_NAME} PUBLIC "VLINK_ENABLE_LAUNCHER")
 if(BUILD_SHARED_LIBS)

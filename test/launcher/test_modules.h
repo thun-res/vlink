@@ -23,6 +23,8 @@
 
 #pragma once
 
+// NOLINTBEGIN
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -76,6 +78,8 @@ class ProbeModule final : public vlink::LauncherModule {
     send_heartbeat_ = ctx.get_bool("heartbeat", false);
     heartbeat_limit_ = ctx.get_int("heartbeat_limit", 0);
     status_text_ = ctx.get_string("status_text", "");
+    tick_set_status_ = ctx.get_bool("tick_set_status", false);
+    record_start_ts_ = ctx.get_bool("record_start_ts", false);
     notify_ready_ = ctx.get_bool("notify_ready", false);
     throw_on_tick_ = ctx.get_bool("throw_on_tick", false);
     throw_on_stop_ = ctx.get_bool("throw_on_stop", false);
@@ -102,6 +106,22 @@ class ProbeModule final : public vlink::LauncherModule {
       throw std::runtime_error("injected init error");
     }
 
+    const int64_t init_wait_ms = ctx.get_int("init_wait_ms", 0);
+
+    if (init_wait_ms > 0) {
+      const bool respect_cancel = ctx.get_bool("init_respect_cancel", true);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(init_wait_ms);
+
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (respect_cancel && ctx.cancellation_token().is_cancellation_requested()) {
+          append_trace(trace_file_, "init_cancelled:" + ctx.name());
+          return false;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+
     if (ctx.get_bool("fail_init", false)) {
       return false;
     }
@@ -111,6 +131,11 @@ class ProbeModule final : public vlink::LauncherModule {
 
   bool on_start(vlink::LauncherContext& ctx) override {
     append_trace(trace_file_, "start:" + ctx.name());
+
+    if (record_start_ts_) {
+      append_trace(trace_file_,
+                   "start_ts:" + ctx.name() + ":" + std::to_string(vlink::ElapsedTimer::get_cpu_timestamp()));
+    }
 
     if (ctx.get_bool("throw_on_start", false)) {
       throw std::runtime_error("injected start error");
@@ -177,6 +202,10 @@ class ProbeModule final : public vlink::LauncherModule {
       throw std::runtime_error("injected tick error");
     }
 
+    if (tick_set_status_) {
+      (void)ctx.set_status("tick-" + std::to_string(count));
+    }
+
     if (send_heartbeat_ && (heartbeat_limit_ <= 0 || count <= heartbeat_limit_)) {
       (void)ctx.heartbeat();
     }
@@ -209,6 +238,8 @@ class ProbeModule final : public vlink::LauncherModule {
   int64_t timer_block_ms_{0};
   int64_t stop_delay_ms_{0};
   bool send_heartbeat_{false};
+  bool tick_set_status_{false};
+  bool record_start_ts_{false};
   bool notify_ready_{false};
   bool throw_on_tick_{false};
   bool throw_on_stop_{false};
@@ -914,3 +945,5 @@ class AlgoPlannerModule final : public vlink::LauncherComponent<std::string> {
 };
 
 }  // namespace vlink_launcher_test
+
+// NOLINTEND

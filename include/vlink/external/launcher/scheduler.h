@@ -452,13 +452,14 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
   [[nodiscard]] Co::YieldAwaiter yield(uint16_t priority = MessageLoop::kNormalPriority);
 
   /**
-   * @brief Returns an awaiter that suspends non-blockingly for @p ms milliseconds on this scheduler.
+   * @brief Returns a cancellation-aware coroutine that suspends non-blockingly for @p ms milliseconds on this
+   *        scheduler.
    *
    * @param ms        Delay duration in milliseconds.
    * @param priority  Resume priority.
-   * @return Awaiter forwarding to @c vlink::Co::delay_ms().
+   * @return Coroutine resuming after @p ms or early upon @c stop() cancellation.
    */
-  [[nodiscard]] Co::DelayAwaiter delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNormalPriority);
+  [[nodiscard]] Co::Task<void> delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNormalPriority);
 
   /**
    * @brief Executes @p callback under a @c Schedule::Config timeout/delay envelope as a coroutine.
@@ -605,6 +606,10 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
 
   bool cancel_timers_by_owner(uint64_t owner_id);
 
+#ifdef VLINK_ENABLE_COROUTINE
+  [[nodiscard]] Co::Task<void> delay_ms_with_token(uint32_t ms, uint16_t priority, CancellationToken token);
+#endif
+
   struct Impl;
   std::shared_ptr<Impl> impl_;
 
@@ -624,10 +629,6 @@ inline decltype(auto) LauncherScheduler::exec(const Schedule::Config& config, Ca
 inline Co::ScheduleAwaiter LauncherScheduler::schedule(uint16_t priority) { return Co::schedule(loop(), priority); }
 
 inline Co::YieldAwaiter LauncherScheduler::yield(uint16_t priority) { return Co::yield(loop(), priority); }
-
-inline Co::DelayAwaiter LauncherScheduler::delay_ms(uint32_t ms, uint16_t priority) {
-  return Co::delay_ms(loop(), ms, priority);
-}
 
 template <typename CallbackT>
 inline auto LauncherScheduler::co_exec(const Schedule::Config& config, CallbackT&& callback) {

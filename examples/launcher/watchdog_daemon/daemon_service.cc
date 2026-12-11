@@ -73,9 +73,9 @@ int main(int argc, char** argv) {
     if (hang_after <= 0 || beat <= hang_after) {
       if (beat == 1) {
         (void)vlink::LauncherNotify::set_status("healthy");
-      } else {
-        (void)vlink::LauncherNotify::heartbeat();
       }
+
+      (void)vlink::LauncherNotify::heartbeat();
     } else if (beat == hang_after + 1) {
       std::cout << "[Service pid=" << vlink::Utils::get_pid() << "] simulating hang (stopping heartbeats)...\n"
                 << std::flush;

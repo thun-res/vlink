@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <vlink/base/macros.h>
 #include <vlink/external/launcher/launcher.h>
 //
 #include <nlohmann/json.hpp>
@@ -47,6 +48,20 @@ namespace vlink {
 [[maybe_unused]] static constexpr std::string_view kCliAnsiSelectRow = "\033[47;30;1m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiModal = "\033[44;1;37m";
 
+class CliProgressGuard final {
+ public:
+  CliProgressGuard(std::string_view text, bool enabled);
+
+  ~CliProgressGuard();
+
+  void clear() noexcept;
+
+ private:
+  bool active_{false};
+
+  VLINK_DISALLOW_COPY_AND_ASSIGN(CliProgressGuard)
+};
+
 bool cli_use_color(bool json_mode, bool plain_mode) noexcept;
 
 int cli_panel_width(bool colorize) noexcept;
@@ -60,7 +75,9 @@ std::string cli_pad_right(std::string_view text, size_t width);
 void cli_print_box_header(std::string& out, std::string_view title, const std::vector<std::string>& lines, int width,
                           bool colorize);
 
-void cli_write_stdout(std::string_view text, bool colorize);
+void cli_write_stdout(std::string_view text);
+
+void cli_print_error(std::string_view msg, bool allow_color = true);
 
 nlohmann::json cli_lifecycle_event_to_json(const Launcher::LifecycleEvent& ev);
 

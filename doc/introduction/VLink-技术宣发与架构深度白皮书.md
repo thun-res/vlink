@@ -331,7 +331,7 @@ VLink 以商业友好的 **Apache 2.0** 协议完整开源。欢迎直接拉取�
 ### 参考与延伸阅读
 
 - 项目主页与开源仓库：<https://vlink.work> ｜ <https://github.com/thun-res/vlink>
-- 完整中文架构手册：仓库 `doc/` 目录（00–15 章，含 `doc/04-transport.md`、`doc/06-zerocopy.md`、`doc/11-visualization.md`、`doc/12-observability.md`）
+- 完整中文架构手册：仓库 `doc/` 目录（00–16 章，含 `doc/04-transport.md`、`doc/06-zerocopy.md`、`doc/11-visualization.md`、`doc/12-observability.md`、`doc/16-launcher.md`）
 - 6/6 同库实测原始归档：仓库 `.github/perf/vlink_vs_ros2_report.html`
 - 分主题参考工程：仓库 `examples/`（`quickstart` / `communication` / `zerocopy` / `fastbuffer` / `security` / `recording` / `proxy` 等）
 - 相关标准与文献：OMG DDS 1.4 & DDS-Security 1.1 · AUTOSAR Foundation R25-11 · Eclipse Iceoryx / Iceoryx2 / Zenoh · eProsima Fast-DDS / Fast-CDR · Foxglove MCAP Specification · Macenski et al., *Robot Operating System 2*, Science Robotics (2022)

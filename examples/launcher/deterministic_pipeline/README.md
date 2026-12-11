@@ -6,7 +6,7 @@
 - `planner`（`PlannerModule`，`LauncherComponent<Bytes, std::string>`）多通道融合障碍物与最新位姿输出轨迹；
 - `control`（`ControlRtModule`）运行在独立 `dedicated` + `lockfree` 实时控制调度器上消费轨迹指令。
 
-`main.cc` 直接加载 `pipeline.toml`，通过 `Launcher::step()` 逐帧确定性推进并打印 `dag_diagnostics()` 每节点微秒耗时。
+`main.cc` 直接加载 `pipeline.toml`，通过 `Launcher::step()` 逐帧确定性推进共享进程内 DAG 并打印 `dag_diagnostics()` 各 DAG 节点回调微秒耗时（注：`LauncherComponent::on_proc` 消息融合与 `dedicated` 独立控制循环在各自队列异步执行，不计入单步 DAG 回调耗时）。
 
 ## 运行示例（在仓库根目录执行）
 

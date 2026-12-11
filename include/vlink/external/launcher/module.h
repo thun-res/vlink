@@ -128,7 +128,6 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
     uint16_t priority{MessageLoop::kNormalPriority};       ///< Configured unit priority.
     LauncherScheduler* scheduler{nullptr};                 ///< Owning scheduler (must outlive context).
     CancellationToken cancellation_token;                  ///< Cooperative cancellation token.
-    bool forward_notify{false};                            ///< Forward heartbeat/status via @c LauncherNotify RPC.
     MoveFunction<void()> stop_callback;                    ///< Non-blocking stop request callback.
     MoveFunction<void()> heartbeat_callback;               ///< Lock-free watchdog heartbeat callback.
     MoveFunction<void(std::string_view)> status_callback;  ///< Optional status text update callback.
@@ -289,7 +288,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
                                        const PostTaskOptions& options = {});
 
   /**
-   * @brief Schedules a @c void-returning task under a @c Schedule::Config timeout/delay envelope.
+   * @brief Schedules a @c void- or @c bool-returning task under a @c Schedule::Config timeout/delay envelope.
    *
    * @details
    * When @p config.priority is @c MessageLoop::kNoPriority, it inherits @c priority().
@@ -297,32 +296,13 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * For delayed callbacks that must be synchronously cancelled and drained before module teardown,
    * prefer @c post_delayed().
    *
-   * @tparam CallbackT  Callable returning @c void.
+   * @tparam CallbackT  Callable returning @c void or @c bool.
    * @param config    Scheduling envelope.
    * @param callback  Callable to execute on this module's loop.
-   * @return Chainable @c Schedule::Status handle.
+   * @return Chainable @c Schedule::Status (for @c void) or @c Schedule::RetStatus (for @c bool).
    */
-  // NOLINTNEXTLINE(modernize-use-constraints)
-  template <typename CallbackT, typename = std::enable_if_t<!std::is_convertible_v<CallbackT, Schedule::RetCallback>>>
-  Schedule::Status exec(Schedule::Config config, CallbackT&& callback);
-
-  /**
-   * @brief Schedules a @c bool-returning task under a @c Schedule::Config timeout/delay envelope.
-   *
-   * @details
-   * When @p config.priority is @c MessageLoop::kNoPriority, it inherits @c priority().
-   * Returns @c false without invoking @p callback if this module's @c cancellation_token() is cancelled.
-   * For delayed callbacks that must be synchronously cancelled and drained before module teardown,
-   * prefer @c post_delayed().
-   *
-   * @tparam CallbackT  Callable returning @c bool.
-   * @param config    Scheduling envelope.
-   * @param callback  Callable to execute on this module's loop.
-   * @return Chainable @c Schedule::RetStatus handle.
-   */
-  // NOLINTNEXTLINE(modernize-use-constraints)
-  template <typename CallbackT, typename = std::enable_if_t<std::is_convertible_v<CallbackT, Schedule::RetCallback>>>
-  Schedule::RetStatus exec(Schedule::Config config, CallbackT&& callback);
+  template <typename CallbackT>
+  decltype(auto) exec(const Schedule::Config& config, CallbackT&& callback);
 
   /**
    * @brief Registers a module-scoped timer automatically cancelled before module teardown.
@@ -413,13 +393,13 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
   [[nodiscard]] Co::YieldAwaiter yield(uint16_t priority = MessageLoop::kNoPriority);
 
   /**
-   * @brief Returns an awaiter delaying non-blockingly for @p ms milliseconds on this module's loop.
+   * @brief Returns a cancellation-aware coroutine delaying non-blockingly for @p ms milliseconds on this module's loop.
    *
    * @param ms        Delay duration in milliseconds.
    * @param priority  Resume priority (@c kNoPriority inherits @c priority()).
-   * @return Awaiter forwarding to @c vlink::Co::delay_ms().
+   * @return Coroutine resuming after @p ms or immediately when @c cancellation_token() is signalled.
    */
-  [[nodiscard]] Co::DelayAwaiter delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNoPriority);
+  [[nodiscard]] Co::Task<void> delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNoPriority);
 
   /**
    * @brief Executes @p callback under a @c Schedule::Config timeout/delay envelope as a coroutine.
@@ -433,25 +413,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @return Coroutine forwarding to @c vlink::Co::exec().
    */
   template <typename CallbackT>
-  [[nodiscard]] auto co_exec(Schedule::Config config, CallbackT&& callback);
-
-  /**
-   * @brief Concurrently awaits all tasks on this module's loop.
-   *
-   * @tparam TypeT  Value type of each task.
-   * @param tasks   Vector of tasks to run concurrently.
-   * @return Combined coroutine forwarding to @c vlink::Co::when_all().
-   */
-  template <typename TypeT>
-  [[nodiscard]] auto co_when_all(std::vector<Co::Task<TypeT>> tasks);
-
-  /**
-   * @brief Sequentially awaits all tasks in order on this module's loop.
-   *
-   * @param tasks  Ordered vector of void tasks.
-   * @return Combined coroutine forwarding to @c vlink::Co::sequence().
-   */
-  [[nodiscard]] Co::Task<void> co_sequence(std::vector<Co::Task<void>> tasks);
+  [[nodiscard]] auto co_exec(const Schedule::Config& config, CallbackT&& callback);
 
   /**
    * @brief Returns the number of currently active tracked coroutines owned by this module.
@@ -467,9 +429,9 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
                                                            MoveFunction<std::unique_ptr<LauncherModule>()>&& creator,
                                                            std::string_view default_name);
 
-  Schedule::Status exec_void(Schedule::Config config, Schedule::Callback&& callback);
+  Schedule::Status exec_void(const Schedule::Config& config, Schedule::Callback&& callback);
 
-  Schedule::RetStatus exec_bool(Schedule::Config config, Schedule::RetCallback&& callback);
+  Schedule::RetStatus exec_bool(const Schedule::Config& config, Schedule::RetCallback&& callback);
 
   bool drain_coroutines(uint32_t timeout_ms) noexcept;
 
@@ -488,9 +450,9 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
  * @brief Lightweight systemd-style client readiness and watchdog heartbeat API.
  *
  * @details
- * Communicates with the supervising @c Launcher over VLink native RPC (default @c dds loopback, discovery disabled).
- * External @c [[process]] binaries and hosted modules can signal readiness, refresh the watchdog timestamp, and
- * report status text directly.
+ * Communicates with the supervising @c Launcher over VLink native RPC (default @c dds or compiled transport loopback,
+ * discovery disabled).  External @c [[process]] binaries and hosted modules can signal readiness, refresh the watchdog
+ * timestamp, and report status text directly.
  */
 class VLINK_LAUNCHER_API_EXPORT LauncherNotify final {
  public:
@@ -711,16 +673,13 @@ int run_launcher_main(int argc, char** argv);
 /// Details
 ////////////////////////////////////////////////////////////////
 
-// NOLINTNEXTLINE(modernize-use-constraints)
-template <typename CallbackT, typename>
-inline Schedule::Status LauncherContext::exec(Schedule::Config config, CallbackT&& callback) {
-  return exec_void(config, Schedule::Callback(std::forward<CallbackT>(callback)));
-}
-
-// NOLINTNEXTLINE(modernize-use-constraints)
-template <typename CallbackT, typename>
-inline Schedule::RetStatus LauncherContext::exec(Schedule::Config config, CallbackT&& callback) {
-  return exec_bool(config, Schedule::RetCallback(std::forward<CallbackT>(callback)));
+template <typename CallbackT>
+inline decltype(auto) LauncherContext::exec(const Schedule::Config& config, CallbackT&& callback) {
+  if constexpr (std::is_convertible_v<CallbackT, Schedule::RetCallback>) {
+    return exec_bool(config, Schedule::RetCallback(std::forward<CallbackT>(callback)));
+  } else {
+    return exec_void(config, Schedule::Callback(std::forward<CallbackT>(callback)));
+  }
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
@@ -732,22 +691,15 @@ inline Co::YieldAwaiter LauncherContext::yield(uint16_t priority) {
   return Co::yield(loop(), (priority == MessageLoop::kNoPriority) ? this->priority() : priority);
 }
 
-inline Co::DelayAwaiter LauncherContext::delay_ms(uint32_t ms, uint16_t priority) {
-  return Co::delay_ms(loop(), ms, (priority == MessageLoop::kNoPriority) ? this->priority() : priority);
-}
-
 template <typename CallbackT>
-inline auto LauncherContext::co_exec(Schedule::Config config, CallbackT&& callback) {
-  if (config.priority == MessageLoop::kNoPriority) {
-    config.priority = priority();
+inline auto LauncherContext::co_exec(const Schedule::Config& config, CallbackT&& callback) {
+  Schedule::Config eff = config;
+
+  if (eff.priority == MessageLoop::kNoPriority) {
+    eff.priority = priority();
   }
 
-  return Co::exec(loop(), config, std::forward<CallbackT>(callback));
-}
-
-template <typename TypeT>
-inline auto LauncherContext::co_when_all(std::vector<Co::Task<TypeT>> tasks) {
-  return Co::when_all(loop(), std::move(tasks));
+  return Co::exec(loop(), eff, std::forward<CallbackT>(callback));
 }
 #endif
 

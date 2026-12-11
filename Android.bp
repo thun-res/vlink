@@ -283,6 +283,7 @@ cc_library_shared {
     local_include_dirs: [
         "src/external/launcher_api",
         "include/vlink",
+        "thirdparty/argparse/include",
         "thirdparty/bitsery/include",
         "thirdparty/json/include",
     ],
