@@ -691,11 +691,6 @@ bool FastBufferManager::is_valid() const { return impl_->interface != nullptr; }
 
 FastBufferPluginInterface* FastBufferManager::get_interface() const { return impl_->interface.get(); }
 
-const zerocopy::FastBuffer::Buffer& FastBufferManager::native_buffer(
-    const zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  return static_cast<const FastBufferResource*>(buffer.handle)->native;
-}
-
 bool FastBufferManager::create(size_t size, const zerocopy::FastBuffer::Config& config,
                                zerocopy::FastBuffer::Buffer& buffer) noexcept {
   impl_->reclaim_retired();
@@ -1068,6 +1063,11 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   buffer.handle = resource.release();
   return true;
 #endif
+}
+
+const zerocopy::FastBuffer::Buffer& FastBufferManager::native_buffer(
+    const zerocopy::FastBuffer::Buffer& buffer) noexcept {
+  return static_cast<const FastBufferResource*>(buffer.handle)->native;
 }
 
 FastBufferManager::FastBufferManager() : impl_(std::make_unique<Impl>()) {

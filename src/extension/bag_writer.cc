@@ -117,55 +117,6 @@ struct BagWriter::Impl final {
   std::atomic_bool stream_fail{false};
 };
 
-// BagWriter::BagWriteData
-BagWriter::BagWriteData::BagWriteData() = default;
-
-BagWriter::BagWriteData::BagWriteData(BagWriteData&& other) noexcept
-    : data(std::move(other.data)), counter_(std::exchange(other.counter_, nullptr)), size_(other.size_) {}
-
-BagWriter::BagWriteData::~BagWriteData() {
-  if (counter_) {
-    data.clear();
-    counter_->fetch_sub(size_, std::memory_order_relaxed);
-  }
-}
-
-template <typename BytesT>
-bool BagWriter::BagWriteData::assign(std::atomic<int64_t>& memory_size, int64_t limit, BytesT&& source) {
-  const auto payload_size = source.size();
-  const auto storage_size =
-      std::is_rvalue_reference_v<BytesT&&> ? source.capacity() + source.offset() : source.real_size();
-  auto used = memory_size.load(std::memory_order_relaxed);
-
-  while (used <= limit) {
-    const auto available = static_cast<uint64_t>(limit - used);
-
-    if VUNLIKELY (payload_size > available) {
-      break;
-    }
-
-    const bool compact = storage_size > available;
-    size_ = static_cast<int64_t>(compact ? payload_size : storage_size);
-
-    if (memory_size.compare_exchange_weak(used, used + size_, std::memory_order_relaxed)) {
-      counter_ = &memory_size;
-
-      if (compact) {
-        data = Bytes::deep_copy(source.data(), payload_size);
-      } else {
-        data = std::forward<BytesT>(source);
-      }
-
-      return data.size() == payload_size;
-    }
-  }
-
-  return false;
-}
-
-template bool BagWriter::BagWriteData::assign(std::atomic<int64_t>&, int64_t, const Bytes&);
-template bool BagWriter::BagWriteData::assign(std::atomic<int64_t>&, int64_t, Bytes&&);
-
 // BagWriter
 std::shared_ptr<BagWriter> BagWriter::create(const std::string& path, const Config& config) {
   std::string suffix_check = path;
@@ -259,12 +210,6 @@ BagWriter::BagWriter(const std::string& path, const Config& config) : impl_(std:
   }
 
   Bytes::init_memory_pool();
-}
-
-BagWriter::BagWriter(const std::string& path, const Config& config,
-                     MoveFunction<int64_t(Frame&&, int64_t)>&& record_owned)
-    : BagWriter(path, config) {
-  impl_->record_owned = std::move(record_owned);
 }
 
 BagWriter::~BagWriter() {
@@ -390,59 +335,6 @@ void BagWriter::clear_bag_interface() { bind_bag_interface(nullptr); }
 int64_t BagWriter::push(const Frame& frame) { return push_impl(frame); }
 
 int64_t BagWriter::push(Frame&& frame) { return push_impl(std::move(frame)); }
-
-template <typename FrameT>
-int64_t BagWriter::push_impl(FrameT&& frame) {
-  if VUNLIKELY (frame.url.empty()) {
-    return -1;
-  }
-
-  const int64_t target_timestamp = frame.timestamp < 0 ? get_record_timestamp() : frame.timestamp;
-
-  std::shared_ptr<BagPluginInterface> plugin_interface;
-
-  if VUNLIKELY (impl_->has_plugin.load(std::memory_order_acquire)) {
-    std::shared_lock state_lock(impl_->record_state_mtx);
-    plugin_interface = impl_->plugin_interface;
-  }
-
-  if VLIKELY (!plugin_interface) {
-    if constexpr (std::is_rvalue_reference_v<FrameT&&>) {
-      if (frame.data.is_owner() && impl_->record_owned) {
-        return impl_->record_owned(std::forward<FrameT>(frame), target_timestamp);
-      }
-    }
-
-    return record(frame, target_timestamp);
-  }
-
-  Frame stamped;
-  const Frame* effective = &frame;
-
-  if (frame.timestamp != target_timestamp) {
-    stamped.timestamp = target_timestamp;
-    stamped.url = frame.url;
-    stamped.ser_type = frame.ser_type;
-    stamped.schema_type = frame.schema_type;
-    stamped.action_type = frame.action_type;
-    stamped.data = Bytes::shallow_copy(frame.data.data(), frame.data.size());
-    effective = &stamped;
-  }
-
-  std::lock_guard active_lock(impl_->active_write_mtx);
-
-  impl_->active_origin_url = effective->url;
-  impl_->active_record_result = target_timestamp;
-  impl_->active_thread_id.store(Utils::get_native_thread_id(), std::memory_order_release);
-  plugin_interface->on_write(*effective);
-
-  impl_->active_thread_id.store(0, std::memory_order_release);
-  const int64_t result = impl_->active_record_result < 0 ? impl_->active_record_result : target_timestamp;
-  impl_->active_origin_url.clear();
-  impl_->active_record_result = 0;
-
-  return result;
-}
 
 BagWriter& BagWriter::operator<<(const Frame& frame) {
   if VUNLIKELY (push(frame) < 0) {
@@ -722,6 +614,114 @@ bool BagWriter::post_persistent_task(Callback&& callback) {
 }
 
 void BagWriter::set_fail() noexcept { impl_->stream_fail.store(true, std::memory_order_release); }
+
+// BagWriter::BagWriteData
+BagWriter::BagWriteData::BagWriteData() = default;
+
+BagWriter::BagWriteData::BagWriteData(BagWriteData&& other) noexcept
+    : data(std::move(other.data)), counter_(std::exchange(other.counter_, nullptr)), size_(other.size_) {}
+
+BagWriter::BagWriteData::~BagWriteData() {
+  if (counter_) {
+    data.clear();
+    counter_->fetch_sub(size_, std::memory_order_relaxed);
+  }
+}
+
+template <typename BytesT>
+bool BagWriter::BagWriteData::assign(std::atomic<int64_t>& memory_size, int64_t limit, BytesT&& source) {
+  const auto payload_size = source.size();
+  const auto storage_size =
+      std::is_rvalue_reference_v<BytesT&&> ? source.capacity() + source.offset() : source.real_size();
+  auto used = memory_size.load(std::memory_order_relaxed);
+
+  while (used <= limit) {
+    const auto available = static_cast<uint64_t>(limit - used);
+
+    if VUNLIKELY (payload_size > available) {
+      break;
+    }
+
+    const bool compact = storage_size > available;
+    size_ = static_cast<int64_t>(compact ? payload_size : storage_size);
+
+    if (memory_size.compare_exchange_weak(used, used + size_, std::memory_order_relaxed)) {
+      counter_ = &memory_size;
+
+      if (compact) {
+        data = Bytes::deep_copy(source.data(), payload_size);
+      } else {
+        data = std::forward<BytesT>(source);
+      }
+
+      return data.size() == payload_size;
+    }
+  }
+
+  return false;
+}
+
+template bool BagWriter::BagWriteData::assign(std::atomic<int64_t>&, int64_t, const Bytes&);
+template bool BagWriter::BagWriteData::assign(std::atomic<int64_t>&, int64_t, Bytes&&);
+
+BagWriter::BagWriter(const std::string& path, const Config& config,
+                     MoveFunction<int64_t(Frame&&, int64_t)>&& record_owned)
+    : BagWriter(path, config) {
+  impl_->record_owned = std::move(record_owned);
+}
+
+template <typename FrameT>
+int64_t BagWriter::push_impl(FrameT&& frame) {
+  if VUNLIKELY (frame.url.empty()) {
+    return -1;
+  }
+
+  const int64_t target_timestamp = frame.timestamp < 0 ? get_record_timestamp() : frame.timestamp;
+
+  std::shared_ptr<BagPluginInterface> plugin_interface;
+
+  if VUNLIKELY (impl_->has_plugin.load(std::memory_order_acquire)) {
+    std::shared_lock state_lock(impl_->record_state_mtx);
+    plugin_interface = impl_->plugin_interface;
+  }
+
+  if VLIKELY (!plugin_interface) {
+    if constexpr (std::is_rvalue_reference_v<FrameT&&>) {
+      if (frame.data.is_owner() && impl_->record_owned) {
+        return impl_->record_owned(std::forward<FrameT>(frame), target_timestamp);
+      }
+    }
+
+    return record(frame, target_timestamp);
+  }
+
+  Frame stamped;
+  const Frame* effective = &frame;
+
+  if (frame.timestamp != target_timestamp) {
+    stamped.timestamp = target_timestamp;
+    stamped.url = frame.url;
+    stamped.ser_type = frame.ser_type;
+    stamped.schema_type = frame.schema_type;
+    stamped.action_type = frame.action_type;
+    stamped.data = Bytes::shallow_copy(frame.data.data(), frame.data.size());
+    effective = &stamped;
+  }
+
+  std::lock_guard active_lock(impl_->active_write_mtx);
+
+  impl_->active_origin_url = effective->url;
+  impl_->active_record_result = target_timestamp;
+  impl_->active_thread_id.store(Utils::get_native_thread_id(), std::memory_order_release);
+  plugin_interface->on_write(*effective);
+
+  impl_->active_thread_id.store(0, std::memory_order_release);
+  const int64_t result = impl_->active_record_result < 0 ? impl_->active_record_result : target_timestamp;
+  impl_->active_origin_url.clear();
+  impl_->active_record_result = 0;
+
+  return result;
+}
 
 void BagWriter::learn_recorded_url(const std::string& origin_url, const std::string& recorded_url) {
   {

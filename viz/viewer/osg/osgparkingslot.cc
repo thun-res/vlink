@@ -52,18 +52,6 @@ static osg::Vec4d color_from_rgb(uint32_t rgb, double alpha = 1.0) {
   return osg::Vec4d(((rgb >> 16) & 0xFF) / 255.0, ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0, alpha);
 }
 
-uint32_t get_slot_color(uint32_t slot_type) {
-  if (slot_type == 1) {
-    return 0x00FF88;
-  }
-
-  if (slot_type == 2) {
-    return 0xFFAA00;
-  }
-
-  return 0x00AAFF;
-}
-
 osg::ref_ptr<osg::Geode> create() {
   osg::ref_ptr<osg::Geode> geode = new osg::Geode();
 
@@ -356,6 +344,18 @@ void update(osg::Geode* geode, const std::vector<SlotData>& slots, float line_wi
   if (entry_da) {
     entry_da->setCount(entry_verts->size());
   }
+}
+
+uint32_t get_slot_color(uint32_t slot_type) {
+  if (slot_type == 1) {
+    return 0x00FF88;
+  }
+
+  if (slot_type == 2) {
+    return 0xFFAA00;
+  }
+
+  return 0x00AAFF;
 }
 
 }  // namespace OsgParkingSlot

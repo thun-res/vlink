@@ -93,30 +93,6 @@ inline Getter<ValueT, SecT>::~Getter() {
 }
 
 template <typename ValueT, SecurityType SecT>
-inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
-                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
-    : head(head), lock(lock), data(data), previous(head) {
-  head = this;
-}
-
-template <typename ValueT, SecurityType SecT>
-inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
-  if (!lock.owns_lock()) {
-    lock.lock();
-  }
-
-  auto** link = &head;
-
-  while (*link && *link != this) {
-    link = &(*link)->previous;
-  }
-
-  if (*link) {
-    *link = committed ? nullptr : previous;
-  }
-}
-
-template <typename ValueT, SecurityType SecT>
 inline std::optional<ValueT> Getter<ValueT, SecT>::get() const {
   std::lock_guard lock(mtx_);
 
@@ -474,6 +450,30 @@ inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback)
       this->invoke_callback(callback, data);
     }
   });
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
+                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
+    : head(head), lock(lock), data(data), previous(head) {
+  head = this;
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
+  if (!lock.owns_lock()) {
+    lock.lock();
+  }
+
+  auto** link = &head;
+
+  while (*link && *link != this) {
+    link = &(*link)->previous;
+  }
+
+  if (*link) {
+    *link = committed ? nullptr : previous;
+  }
 }
 
 template <typename ValueT>

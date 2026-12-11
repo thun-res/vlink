@@ -544,47 +544,6 @@ bool MessageLoop::spin_once(bool block) {
 
 bool MessageLoop::quit(bool force) { return do_quit(force, impl_->quit_cv); }
 
-void MessageLoop::register_quit_condition(std::mutex& mtx, ConditionVariable& cv) {
-  impl_->quit_mtx = &mtx;
-  impl_->quit_cv = &cv;
-}
-
-bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
-  if VUNLIKELY (!force && (!impl_->is_running.load(std::memory_order_acquire) ||
-                           impl_->quit_flag.load(std::memory_order_acquire))) {
-    return false;
-  }
-
-  {
-    std::lock_guard lock(impl_->mtx);
-    impl_->quit_flag.store(true, std::memory_order_seq_cst);
-    impl_->force_quit_flag.store(force, std::memory_order_release);
-  }
-
-  if (quit_cv) {
-    std::lock_guard lock(*impl_->quit_mtx);
-    quit_cv->notify_all();
-  }
-
-  if (impl_->type == kLockfreeType) {
-    std::unique_lock lock(impl_->mtx);
-    impl_->state_cv.wait(lock, [this] { return impl_->lockfree_producer_count.load(std::memory_order_seq_cst) == 0U; });
-  }
-
-  drop_pending_tasks();
-
-  if (impl_->type == kLockfreeType) {
-    impl_->lockfree_queue->notify_to_quit();
-    impl_->lockfree_needs_reset.store(true, std::memory_order_release);
-  }
-
-  impl_->cv.notify_all();
-  impl_->state_cv.notify_all();
-  impl_->capacity_cv.notify_all();
-
-  return true;
-}
-
 bool MessageLoop::wait_for_quit(int ms, bool check) {
 #ifdef _WIN32
   {
@@ -843,6 +802,11 @@ bool MessageLoop::is_in_same_thread() const {
 
 std::shared_ptr<MessageLoop::AliveState> MessageLoop::get_alive_state() const { return impl_->alive_state; }
 
+void MessageLoop::register_quit_condition(std::mutex& mtx, ConditionVariable& cv) {
+  impl_->quit_mtx = &mtx;
+  impl_->quit_cv = &cv;
+}
+
 bool MessageLoop::post_untracked_task(Callback&& callback, TaskOverflowPolicy overflow_policy,
                                       TaskDropPolicy drop_policy) {
   if VUNLIKELY (impl_->type == kLockfreeType && drop_policy == TaskDropPolicy::kProtected) {
@@ -870,8 +834,6 @@ void MessageLoop::on_idle() {
   }
 }
 
-bool MessageLoop::is_current_task_droppable() const { return impl_->current_task_droppable; }
-
 void MessageLoop::on_task_changed(Callback&& callback, uint32_t start_time) {
   if (start_time > 0 && get_max_elapsed_time() > 0) {
     uint32_t elapsed_time =
@@ -898,6 +860,44 @@ uint64_t MessageLoop::get_current_nano_time() {
   return get_current_time<std::chrono::steady_clock, std::chrono::nanoseconds, uint64_t>();
 }
 
+bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
+  if VUNLIKELY (!force && (!impl_->is_running.load(std::memory_order_acquire) ||
+                           impl_->quit_flag.load(std::memory_order_acquire))) {
+    return false;
+  }
+
+  {
+    std::lock_guard lock(impl_->mtx);
+    impl_->quit_flag.store(true, std::memory_order_seq_cst);
+    impl_->force_quit_flag.store(force, std::memory_order_release);
+  }
+
+  if (quit_cv) {
+    std::lock_guard lock(*impl_->quit_mtx);
+    quit_cv->notify_all();
+  }
+
+  if (impl_->type == kLockfreeType) {
+    std::unique_lock lock(impl_->mtx);
+    impl_->state_cv.wait(lock, [this] { return impl_->lockfree_producer_count.load(std::memory_order_seq_cst) == 0U; });
+  }
+
+  drop_pending_tasks();
+
+  if (impl_->type == kLockfreeType) {
+    impl_->lockfree_queue->notify_to_quit();
+    impl_->lockfree_needs_reset.store(true, std::memory_order_release);
+  }
+
+  impl_->cv.notify_all();
+  impl_->state_cv.notify_all();
+  impl_->capacity_cv.notify_all();
+
+  return true;
+}
+
+bool MessageLoop::is_current_task_droppable() const { return impl_->current_task_droppable; }
+
 bool MessageLoop::add_timer(Timer* timer) {
   std::lock_guard lock(impl_->mtx);
 
@@ -914,8 +914,6 @@ bool MessageLoop::add_timer(Timer* timer) {
   impl_->has_timers.store(!impl_->timer_set.empty(), std::memory_order_release);
   return inserted;
 }
-
-std::unique_lock<std::mutex> MessageLoop::lock_timers() { return std::unique_lock(impl_->mtx); }
 
 bool MessageLoop::remove_timer(Timer* timer) {
   std::lock_guard lock(impl_->mtx);
@@ -2169,5 +2167,7 @@ void MessageLoop::drop_pending_tasks() {
     }
   }
 }
+
+std::unique_lock<std::mutex> MessageLoop::lock_timers() { return std::unique_lock(impl_->mtx); }
 
 }  // namespace vlink

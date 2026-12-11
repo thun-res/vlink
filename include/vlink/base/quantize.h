@@ -212,72 +212,6 @@ inline QuantT encode(MinT quant_min, MaxT quant_max, ValueT value) noexcept {
   return static_cast<QuantT>(rounded);
 }
 
-template <typename QuantT, typename ExtentT, typename ValueT>
-inline QuantT encode(ExtentT extent, ValueT value) noexcept {
-  static_assert(std::is_integral_v<QuantT> && std::is_signed_v<QuantT> && !std::is_same_v<QuantT, bool>,
-                "QuantT must be a signed integral type.");
-  static_assert(std::is_arithmetic_v<ExtentT>, "ExtentT must be arithmetic.");
-  static_assert(std::is_arithmetic_v<ValueT>, "ValueT must be arithmetic.");
-
-  using CalcT = std::common_type_t<float, ExtentT, ValueT>;
-  // NOLINTNEXTLINE(google-runtime-float)
-  using WideT = long double;
-
-  auto extent_value = static_cast<CalcT>(extent);
-  auto target = static_cast<CalcT>(value);
-
-  if VUNLIKELY (!std::isfinite(extent_value) || std::isnan(target) || extent_value <= static_cast<CalcT>(0)) {
-    return static_cast<QuantT>(0);
-  }
-
-  auto quant_max_value = static_cast<CalcT>(std::numeric_limits<QuantT>::max());
-  auto quant_lowest_value = static_cast<CalcT>(std::numeric_limits<QuantT>::lowest());
-  auto scaled = target * quant_max_value / extent_value;
-
-  if VUNLIKELY (!std::isfinite(scaled) && std::isfinite(target)) {
-    scaled = (target / extent_value) * quant_max_value;
-  }
-
-  auto rounded = scaled >= static_cast<CalcT>(0) ? scaled + static_cast<CalcT>(0.5) : scaled - static_cast<CalcT>(0.5);
-
-  if VUNLIKELY (std::isnan(rounded)) {
-    return static_cast<QuantT>(0);
-  }
-
-  if VUNLIKELY (rounded >= quant_max_value) {
-    return std::numeric_limits<QuantT>::max();
-  }
-
-  if VUNLIKELY (rounded <= quant_lowest_value) {
-    const auto bound = static_cast<WideT>(extent);
-
-    if constexpr (std::numeric_limits<ValueT>::digits > std::numeric_limits<WideT>::digits ||
-                  std::numeric_limits<ExtentT>::digits > std::numeric_limits<WideT>::digits) {
-      const auto offset_from = [](auto input, WideT origin) -> WideT {
-        using T = decltype(input);
-
-        if constexpr (std::is_integral_v<T> && std::numeric_limits<T>::digits > std::numeric_limits<WideT>::digits) {
-          const auto high = static_cast<WideT>(input / 2);
-          const auto half = static_cast<T>(high);
-          const auto rest = input - half;
-          const auto low = rest < half ? -static_cast<WideT>(half - rest) : static_cast<WideT>(rest - half);
-          return (high * 2 - origin) + low;
-        } else {
-          return static_cast<WideT>(input) - origin;
-        }
-      };
-
-      return offset_from(value, -bound) < -offset_from(extent, bound) ? std::numeric_limits<QuantT>::lowest()
-                                                                      : -std::numeric_limits<QuantT>::max();
-    } else {
-      return static_cast<WideT>(value) < -bound ? std::numeric_limits<QuantT>::lowest()
-                                                : -std::numeric_limits<QuantT>::max();
-    }
-  }
-
-  return static_cast<QuantT>(rounded);
-}
-
 template <typename ReturnT, typename MinT, typename MaxT, typename ValueT>
 inline ReturnT decode(MinT quant_min, MaxT quant_max, ValueT value) noexcept {
   static_assert(std::is_arithmetic_v<ReturnT>, "ReturnT must be arithmetic.");
@@ -382,6 +316,72 @@ inline ReturnT decode(MinT quant_min, MaxT quant_max, ValueT value) noexcept {
   }
 
   return static_cast<ReturnT>(decoded);
+}
+
+template <typename QuantT, typename ExtentT, typename ValueT>
+inline QuantT encode(ExtentT extent, ValueT value) noexcept {
+  static_assert(std::is_integral_v<QuantT> && std::is_signed_v<QuantT> && !std::is_same_v<QuantT, bool>,
+                "QuantT must be a signed integral type.");
+  static_assert(std::is_arithmetic_v<ExtentT>, "ExtentT must be arithmetic.");
+  static_assert(std::is_arithmetic_v<ValueT>, "ValueT must be arithmetic.");
+
+  using CalcT = std::common_type_t<float, ExtentT, ValueT>;
+  // NOLINTNEXTLINE(google-runtime-float)
+  using WideT = long double;
+
+  auto extent_value = static_cast<CalcT>(extent);
+  auto target = static_cast<CalcT>(value);
+
+  if VUNLIKELY (!std::isfinite(extent_value) || std::isnan(target) || extent_value <= static_cast<CalcT>(0)) {
+    return static_cast<QuantT>(0);
+  }
+
+  auto quant_max_value = static_cast<CalcT>(std::numeric_limits<QuantT>::max());
+  auto quant_lowest_value = static_cast<CalcT>(std::numeric_limits<QuantT>::lowest());
+  auto scaled = target * quant_max_value / extent_value;
+
+  if VUNLIKELY (!std::isfinite(scaled) && std::isfinite(target)) {
+    scaled = (target / extent_value) * quant_max_value;
+  }
+
+  auto rounded = scaled >= static_cast<CalcT>(0) ? scaled + static_cast<CalcT>(0.5) : scaled - static_cast<CalcT>(0.5);
+
+  if VUNLIKELY (std::isnan(rounded)) {
+    return static_cast<QuantT>(0);
+  }
+
+  if VUNLIKELY (rounded >= quant_max_value) {
+    return std::numeric_limits<QuantT>::max();
+  }
+
+  if VUNLIKELY (rounded <= quant_lowest_value) {
+    const auto bound = static_cast<WideT>(extent);
+
+    if constexpr (std::numeric_limits<ValueT>::digits > std::numeric_limits<WideT>::digits ||
+                  std::numeric_limits<ExtentT>::digits > std::numeric_limits<WideT>::digits) {
+      const auto offset_from = [](auto input, WideT origin) -> WideT {
+        using T = decltype(input);
+
+        if constexpr (std::is_integral_v<T> && std::numeric_limits<T>::digits > std::numeric_limits<WideT>::digits) {
+          const auto high = static_cast<WideT>(input / 2);
+          const auto half = static_cast<T>(high);
+          const auto rest = input - half;
+          const auto low = rest < half ? -static_cast<WideT>(half - rest) : static_cast<WideT>(rest - half);
+          return (high * 2 - origin) + low;
+        } else {
+          return static_cast<WideT>(input) - origin;
+        }
+      };
+
+      return offset_from(value, -bound) < -offset_from(extent, bound) ? std::numeric_limits<QuantT>::lowest()
+                                                                      : -std::numeric_limits<QuantT>::max();
+    } else {
+      return static_cast<WideT>(value) < -bound ? std::numeric_limits<QuantT>::lowest()
+                                                : -std::numeric_limits<QuantT>::max();
+    }
+  }
+
+  return static_cast<QuantT>(rounded);
 }
 
 template <typename ReturnT, typename ExtentT, typename ValueT>

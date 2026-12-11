@@ -487,81 +487,6 @@ bool append_value(arrow::ArrayBuilder& builder, const FieldReader& fields, const
 
 }  // namespace
 
-bool validate_rerun_mapping(const MessageMapping& mapping) {
-  if (!mapping.converter.empty()) {
-    return mapping.fields.empty() && !mapping.is_static &&
-           (mapping.converter == "send_time" || !native_ser(mapping.converter).empty());
-  }
-
-  const auto first = std::find_if(rerun_fields().begin(), rerun_fields().end(),
-                                  [&mapping](const RerunField& field) { return field.archetype == mapping.target; });
-
-  if (first == rerun_fields().end()) {
-    return false;
-  }
-
-  for (const auto& field : mapping.fields) {
-    FieldPath path;
-
-    if (field.time_scale || !parse_field_path(field.target, path, true) || path.empty()) {
-      return false;
-    }
-
-    const auto found = std::find_if(first, rerun_fields().end(), [&mapping, &path](const RerunField& item) {
-      return item.archetype == mapping.target && item.name == path.front().name;
-    });
-
-    if (found == rerun_fields().end()) {
-      return false;
-    }
-
-    auto type = found->type();
-    bool batch = found->batch;
-
-    for (size_t i = 0; i < path.size(); ++i) {
-      const auto& step = path[i];
-
-      if (i > 0 && !step.name.empty()) {
-        if (batch || (type->id() != arrow::Type::STRUCT && type->id() != arrow::Type::DENSE_UNION)) {
-          return false;
-        }
-
-        const auto member = std::find_if(type->fields().begin(), type->fields().end(),
-                                         [&step](const auto& item) { return item->name() == step.name; });
-
-        if (member == type->fields().end()) {
-          return false;
-        }
-
-        type = (*member)->type();
-      }
-
-      if (step.indexed) {
-        if (batch) {
-          batch = false;
-        } else if (type->id() == arrow::Type::LIST || type->id() == arrow::Type::FIXED_SIZE_LIST) {
-          if (type->id() == arrow::Type::FIXED_SIZE_LIST &&
-              step.index >= static_cast<size_t>(static_cast<const arrow::FixedSizeListType&>(*type).list_size())) {
-            return false;
-          }
-
-          type = static_cast<const arrow::BaseListType&>(*type).value_type();
-        } else {
-          return false;
-        }
-      }
-    }
-
-    if (field.expression && (type->id() == arrow::Type::STRUCT || type->id() == arrow::Type::LIST ||
-                             type->id() == arrow::Type::FIXED_SIZE_LIST || type->id() == arrow::Type::DENSE_UNION ||
-                             type->id() == arrow::Type::STRING || type->id() == arrow::Type::NA)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 bool write_rerun(::rerun::RecordingStream& recording, const std::string& path, std::string_view archetype,
                  const FieldReader& fields, bool is_static) {
   std::vector<::rerun::ComponentBatch> batches;
@@ -662,6 +587,81 @@ bool write_rerun(::rerun::RecordingStream& recording, const std::string& path, s
                                  .try_log_serialized_batches(properties ? "__properties/" : path,
                                                              properties || is_static, std::move(batches))
                                  .is_ok();
+}
+
+bool validate_rerun_mapping(const MessageMapping& mapping) {
+  if (!mapping.converter.empty()) {
+    return mapping.fields.empty() && !mapping.is_static &&
+           (mapping.converter == "send_time" || !native_ser(mapping.converter).empty());
+  }
+
+  const auto first = std::find_if(rerun_fields().begin(), rerun_fields().end(),
+                                  [&mapping](const RerunField& field) { return field.archetype == mapping.target; });
+
+  if (first == rerun_fields().end()) {
+    return false;
+  }
+
+  for (const auto& field : mapping.fields) {
+    FieldPath path;
+
+    if (field.time_scale || !parse_field_path(field.target, path, true) || path.empty()) {
+      return false;
+    }
+
+    const auto found = std::find_if(first, rerun_fields().end(), [&mapping, &path](const RerunField& item) {
+      return item.archetype == mapping.target && item.name == path.front().name;
+    });
+
+    if (found == rerun_fields().end()) {
+      return false;
+    }
+
+    auto type = found->type();
+    bool batch = found->batch;
+
+    for (size_t i = 0; i < path.size(); ++i) {
+      const auto& step = path[i];
+
+      if (i > 0 && !step.name.empty()) {
+        if (batch || (type->id() != arrow::Type::STRUCT && type->id() != arrow::Type::DENSE_UNION)) {
+          return false;
+        }
+
+        const auto member = std::find_if(type->fields().begin(), type->fields().end(),
+                                         [&step](const auto& item) { return item->name() == step.name; });
+
+        if (member == type->fields().end()) {
+          return false;
+        }
+
+        type = (*member)->type();
+      }
+
+      if (step.indexed) {
+        if (batch) {
+          batch = false;
+        } else if (type->id() == arrow::Type::LIST || type->id() == arrow::Type::FIXED_SIZE_LIST) {
+          if (type->id() == arrow::Type::FIXED_SIZE_LIST &&
+              step.index >= static_cast<size_t>(static_cast<const arrow::FixedSizeListType&>(*type).list_size())) {
+            return false;
+          }
+
+          type = static_cast<const arrow::BaseListType&>(*type).value_type();
+        } else {
+          return false;
+        }
+      }
+    }
+
+    if (field.expression && (type->id() == arrow::Type::STRUCT || type->id() == arrow::Type::LIST ||
+                             type->id() == arrow::Type::FIXED_SIZE_LIST || type->id() == arrow::Type::DENSE_UNION ||
+                             type->id() == arrow::Type::STRING || type->id() == arrow::Type::NA)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 }  // namespace webviz

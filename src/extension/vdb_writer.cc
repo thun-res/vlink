@@ -528,6 +528,18 @@ int VDBWriter::get_split_index() const { return impl_->split_index.load(std::mem
 
 int64_t VDBWriter::record(const Frame& frame, int64_t timestamp) { return record_impl(frame, timestamp); }
 
+int64_t VDBWriter::get_record_timestamp() const { return impl_->elapsed_timer.get(); }
+
+size_t VDBWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
+
+void VDBWriter::on_begin() {
+  MessageLoop::on_begin();
+
+  impl_->sync_timer.restart();
+}
+
+void VDBWriter::on_end() { MessageLoop::on_end(); }
+
 template <typename FrameT>
 int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
 #ifdef VLINK_ENABLE_SQLITE
@@ -585,18 +597,6 @@ int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
   return -1;
 #endif
 }
-
-int64_t VDBWriter::get_record_timestamp() const { return impl_->elapsed_timer.get(); }
-
-size_t VDBWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
-
-void VDBWriter::on_begin() {
-  MessageLoop::on_begin();
-
-  impl_->sync_timer.restart();
-}
-
-void VDBWriter::on_end() { MessageLoop::on_end(); }
 
 bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
 #ifdef VLINK_ENABLE_SQLITE

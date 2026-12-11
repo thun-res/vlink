@@ -608,45 +608,6 @@ void Shm2Factory::unregister_poll(void* handle) {
   }
 }
 
-void Shm2Factory::flush_deferred_waitset_ops() {
-  if VUNLIKELY (!deferred_guard_drops_.empty()) {
-    std::vector<DeferredGuardDrop> drops;
-    drops.swap(deferred_guard_drops_);
-
-    for (auto& item : drops) {
-      if (item.guard) {
-        iox2_waitset_guard_drop(item.guard);
-        item.guard = nullptr;
-      }
-    }
-
-    drops.clear();
-  }
-
-  if VUNLIKELY (!deferred_attaches_.empty()) {
-    std::vector<DeferredAttach> attaches;
-    attaches.swap(deferred_attaches_);
-
-    if VUNLIKELY (poll_quit_.load(std::memory_order_acquire) || !waitset_) {
-      attaches.clear();
-      return;
-    }
-
-    for (auto& item : attaches) {
-      auto guard_storage = std::make_unique<iox2_waitset_guard_t>();
-      iox2_waitset_guard_h guard = nullptr;
-      int ret = iox2_waitset_attach_notification(&waitset_, item.fd, guard_storage.get(), &guard);
-
-      if VUNLIKELY (ret != IOX2_OK) {
-        VLOG_E("Shm2Factory: Failed to attach deferred listener fd to waitset, error: ", ret, ".");
-        continue;
-      }
-
-      poll_entries_.push_back(PollEntry{item.handle, std::move(item.callback), std::move(guard_storage), guard});
-    }
-  }
-}
-
 void Shm2Factory::poll_thread_func() {
   auto drain_commands = [this]() {
     std::vector<MoveFunction<void()>> pending;
@@ -829,6 +790,45 @@ void Shm2Factory::stop_blocking_waiter(BlockingWaiter* waiter) {
   if (waiter->wake_notifier) {
     iox2_notifier_drop(waiter->wake_notifier);
     waiter->wake_notifier = nullptr;
+  }
+}
+
+void Shm2Factory::flush_deferred_waitset_ops() {
+  if VUNLIKELY (!deferred_guard_drops_.empty()) {
+    std::vector<DeferredGuardDrop> drops;
+    drops.swap(deferred_guard_drops_);
+
+    for (auto& item : drops) {
+      if (item.guard) {
+        iox2_waitset_guard_drop(item.guard);
+        item.guard = nullptr;
+      }
+    }
+
+    drops.clear();
+  }
+
+  if VUNLIKELY (!deferred_attaches_.empty()) {
+    std::vector<DeferredAttach> attaches;
+    attaches.swap(deferred_attaches_);
+
+    if VUNLIKELY (poll_quit_.load(std::memory_order_acquire) || !waitset_) {
+      attaches.clear();
+      return;
+    }
+
+    for (auto& item : attaches) {
+      auto guard_storage = std::make_unique<iox2_waitset_guard_t>();
+      iox2_waitset_guard_h guard = nullptr;
+      int ret = iox2_waitset_attach_notification(&waitset_, item.fd, guard_storage.get(), &guard);
+
+      if VUNLIKELY (ret != IOX2_OK) {
+        VLOG_E("Shm2Factory: Failed to attach deferred listener fd to waitset, error: ", ret, ".");
+        continue;
+      }
+
+      poll_entries_.push_back(PollEntry{item.handle, std::move(item.callback), std::move(guard_storage), guard});
+    }
   }
 }
 

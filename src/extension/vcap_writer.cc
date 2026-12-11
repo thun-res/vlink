@@ -500,6 +500,14 @@ int VCAPWriter::get_split_index() const { return impl_->split_index.load(std::me
 
 int64_t VCAPWriter::record(const Frame& frame, int64_t timestamp) { return record_impl(frame, timestamp); }
 
+int64_t VCAPWriter::get_record_timestamp() const { return impl_->elapsed_timer.get(); }
+
+size_t VCAPWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
+
+void VCAPWriter::on_begin() { MessageLoop::on_begin(); }
+
+void VCAPWriter::on_end() { MessageLoop::on_end(); }
+
 template <typename FrameT>
 int64_t VCAPWriter::record_impl(FrameT&& frame, int64_t timestamp) {
   const std::string& url = frame.url;
@@ -578,14 +586,6 @@ int64_t VCAPWriter::record_impl(FrameT&& frame, int64_t timestamp) {
 
   return microseconds_timestamp;
 }
-
-int64_t VCAPWriter::get_record_timestamp() const { return impl_->elapsed_timer.get(); }
-
-size_t VCAPWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
-
-void VCAPWriter::on_begin() { MessageLoop::on_begin(); }
-
-void VCAPWriter::on_end() { MessageLoop::on_end(); }
 
 bool VCAPWriter::open(const std::string& path, bool fatal_on_error) {
   const auto split_file_count = impl_->split_file_list.size();

@@ -279,20 +279,6 @@ bool DdsrClientImpl::is_connected() const {
   }
 }
 
-void DdsrClientImpl::update_fast_pending_id() noexcept {
-  const size_t count = callbacks_.size();
-
-  if (count == 0U) {
-    fast_pending_id_.store(0U, std::memory_order_release);
-  } else if VLIKELY (count == 1U) {
-    const uint64_t only_id = callbacks_.begin()->first;
-    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
-                           std::memory_order_release);
-  } else {
-    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
-  }
-}
-
 bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) {
   if VUNLIKELY (!writer_ || (callback && !reader_)) {
     return false;
@@ -366,6 +352,20 @@ bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
   }
 
   return result;
+}
+
+void DdsrClientImpl::update_fast_pending_id() noexcept {
+  const size_t count = callbacks_.size();
+
+  if (count == 0U) {
+    fast_pending_id_.store(0U, std::memory_order_release);
+  } else if VLIKELY (count == 1U) {
+    const uint64_t only_id = callbacks_.begin()->first;
+    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
+                           std::memory_order_release);
+  } else {
+    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
+  }
 }
 
 }  // namespace vlink

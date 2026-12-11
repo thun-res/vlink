@@ -57,8 +57,6 @@ static osg::Vec4d color_from_rgb(uint32_t rgb, double alpha = 1.0) {
   return osg::Vec4d(((rgb >> 16) & 0xFF) / 255.0, ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0, alpha);
 }
 
-uint32_t get_lane_color(size_t index) { return kLaneColors[index % kLaneColorCount]; }
-
 osg::ref_ptr<osg::Geode> create() {
   osg::ref_ptr<osg::Geode> geode = new osg::Geode();
 
@@ -393,6 +391,8 @@ void update(osg::Geode* geode, const std::vector<LaneData>& lanes, float line_wi
     arrow_da->setCount(arrow_verts->size());
   }
 }
+
+uint32_t get_lane_color(size_t index) { return kLaneColors[index % kLaneColorCount]; }
 
 }  // namespace OsgLaneLine
 

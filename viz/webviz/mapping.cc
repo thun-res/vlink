@@ -39,6 +39,38 @@
 namespace vlink {
 namespace webviz {
 
+std::string native_ser(std::string_view converter) {
+  if (converter == "camera_frame") {
+    return "CameraFrame";
+  }
+
+  if (converter == "point_cloud") {
+    return "PointCloud";
+  }
+
+  if (converter == "occupancy_grid") {
+    return "OccupancyGrid";
+  }
+
+  if (converter == "object_array") {
+    return "ObjectArray";
+  }
+
+  if (converter == "audio_frame") {
+    return "AudioFrame";
+  }
+
+  if (converter == "tensor") {
+    return "Tensor";
+  }
+
+  if (converter == "raw_data") {
+    return "RawData";
+  }
+
+  return {};
+}
+
 // FieldExpression
 FieldExpression::FieldExpression(const std::string& expression) {
 #ifdef VLINK_ENABLE_EXPRTK
@@ -429,38 +461,6 @@ bool MappingSet::has_converter(std::string_view converter) const {
   return false;
 }
 
-std::string native_ser(std::string_view converter) {
-  if (converter == "camera_frame") {
-    return "CameraFrame";
-  }
-
-  if (converter == "point_cloud") {
-    return "PointCloud";
-  }
-
-  if (converter == "occupancy_grid") {
-    return "OccupancyGrid";
-  }
-
-  if (converter == "object_array") {
-    return "ObjectArray";
-  }
-
-  if (converter == "audio_frame") {
-    return "AudioFrame";
-  }
-
-  if (converter == "tensor") {
-    return "Tensor";
-  }
-
-  if (converter == "raw_data") {
-    return "RawData";
-  }
-
-  return {};
-}
-
 // FieldReader
 FieldReader::FieldReader(const MessageView& source, const MessageMapping* mapping)
     : source_(source), root_(source), mapping_(mapping) {}
@@ -536,16 +536,6 @@ const MappedField* FieldReader::field(std::string_view target) const {
   return result;
 }
 
-FieldValue FieldReader::value(std::string_view target) const {
-  const auto* mapped = field(target);
-
-  if (mapped && mapped->expression) {
-    return mapped->expression->evaluate(*this);
-  }
-
-  return view(target).value();
-}
-
 bool FieldReader::has_descendant(std::string_view target) const {
   if (!mapping_) {
     return false;
@@ -593,6 +583,16 @@ std::vector<size_t> FieldReader::indices(std::string_view target) const {
   std::sort(result.begin(), result.end());
   result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
+}
+
+FieldValue FieldReader::value(std::string_view target) const {
+  const auto* mapped = field(target);
+
+  if (mapped && mapped->expression) {
+    return mapped->expression->evaluate(*this);
+  }
+
+  return view(target).value();
 }
 
 double FieldReader::number(std::string_view target, double fallback) const {

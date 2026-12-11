@@ -142,10 +142,6 @@ Bytes Bytes::create(size_t size, uint8_t offset) noexcept {
   return Bytes(kCreate, nullptr, size, offset, false);
 }
 
-void Bytes::report_shallow_copy_null() noexcept {
-  VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
-}
-
 Bytes Bytes::deep_copy(uint8_t* data, size_t size, uint8_t offset) noexcept {
   if VUNLIKELY (!data && size > 0) {
     VLOG_E("Bytes: Cannot deep copy null data with a non-zero size.");
@@ -912,6 +908,10 @@ Bytes& Bytes::deep_copy_self() noexcept {
 
 Bytes::Bytes(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned) noexcept {
   process_type(type, data, size, offset, loaned);
+}
+
+void Bytes::report_shallow_copy_null() noexcept {
+  VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
 }
 
 void Bytes::process_type(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned, Bytes* tmp) noexcept {

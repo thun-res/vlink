@@ -161,6 +161,42 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
 }
 
 template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::set_reuse_enabled(bool enable) {
+  this->impl_->set_reuse_enabled(enable);
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::set_latency_and_lost_enabled(bool enable) {
+  this->impl_->set_latency_and_lost_enabled(enable);
+}
+
+template <typename MsgT, SecurityType SecT>
+inline bool Subscriber<MsgT, SecT>::is_latency_and_lost_enabled() const {
+  return this->impl_->is_latency_and_lost_enabled();
+}
+
+template <typename MsgT, SecurityType SecT>
+inline int64_t Subscriber<MsgT, SecT>::get_latency() const {
+  return this->impl_->get_latency();
+}
+
+template <typename MsgT, SecurityType SecT>
+inline SampleLostInfo Subscriber<MsgT, SecT>::get_lost() const {
+  return this->impl_->get_lost();
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::mark_as_getter() {
+  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+    this->impl_->deinit_ext();
+    this->impl_->impl_type = kGetter;
+    this->impl_->init_ext();
+  } else {
+    this->impl_->impl_type = kGetter;
+  }
+}
+
+template <typename MsgT, SecurityType SecT>
 template <typename CallbackT>
 inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const CallbackT& callback) {
   if constexpr (Serializer::is_reuse_supported<MsgT>()) {
@@ -201,42 +237,6 @@ inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const Callbac
 
   auto value = this->template get_default_value<MsgT>();
   callback(value);
-}
-
-template <typename MsgT, SecurityType SecT>
-inline void Subscriber<MsgT, SecT>::set_reuse_enabled(bool enable) {
-  this->impl_->set_reuse_enabled(enable);
-}
-
-template <typename MsgT, SecurityType SecT>
-inline void Subscriber<MsgT, SecT>::set_latency_and_lost_enabled(bool enable) {
-  this->impl_->set_latency_and_lost_enabled(enable);
-}
-
-template <typename MsgT, SecurityType SecT>
-inline bool Subscriber<MsgT, SecT>::is_latency_and_lost_enabled() const {
-  return this->impl_->is_latency_and_lost_enabled();
-}
-
-template <typename MsgT, SecurityType SecT>
-inline int64_t Subscriber<MsgT, SecT>::get_latency() const {
-  return this->impl_->get_latency();
-}
-
-template <typename MsgT, SecurityType SecT>
-inline SampleLostInfo Subscriber<MsgT, SecT>::get_lost() const {
-  return this->impl_->get_lost();
-}
-
-template <typename MsgT, SecurityType SecT>
-inline void Subscriber<MsgT, SecT>::mark_as_getter() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
-    this->impl_->deinit_ext();
-    this->impl_->impl_type = kGetter;
-    this->impl_->init_ext();
-  } else {
-    this->impl_->impl_type = kGetter;
-  }
 }
 
 template <typename MsgT, SecurityType SecT>

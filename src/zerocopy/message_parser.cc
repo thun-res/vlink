@@ -429,6 +429,32 @@ static size_t audio_element_size(uint8_t format) noexcept {
 }
 
 // MessageParser
+MessageParser::MessageParser(MessageParser&& target) noexcept
+    : type_(target.type_),
+      message_(std::move(target.message_)),
+      reserved_(target.reserved_),
+      point_fields_(std::move(target.point_fields_)),
+      point_field_buckets_(std::move(target.point_field_buckets_)),
+      point_field_next_(std::move(target.point_field_next_)) {
+  target.clear();
+}
+
+MessageParser& MessageParser::operator=(MessageParser&& target) noexcept {
+  if VUNLIKELY (this == &target) {
+    return *this;
+  }
+
+  type_ = target.type_;
+  message_ = std::move(target.message_);
+  reserved_ = target.reserved_;
+  point_fields_ = std::move(target.point_fields_);
+  point_field_buckets_ = std::move(target.point_field_buckets_);
+  point_field_next_ = std::move(target.point_field_next_);
+  target.clear();
+
+  return *this;
+}
+
 bool MessageParser::parse(std::string_view serialized_type, const Bytes& bytes) {
   return parse(detect_type(serialized_type), bytes);
 }
@@ -581,32 +607,6 @@ static MessageParser::ValueType value_type_of(const MessageParser::Value& value)
   }
 
   return MessageParser::ValueType::kBytes;
-}
-
-MessageParser::MessageParser(MessageParser&& target) noexcept
-    : type_(target.type_),
-      message_(std::move(target.message_)),
-      reserved_(target.reserved_),
-      point_fields_(std::move(target.point_fields_)),
-      point_field_buckets_(std::move(target.point_field_buckets_)),
-      point_field_next_(std::move(target.point_field_next_)) {
-  target.clear();
-}
-
-MessageParser& MessageParser::operator=(MessageParser&& target) noexcept {
-  if VUNLIKELY (this == &target) {
-    return *this;
-  }
-
-  type_ = target.type_;
-  message_ = std::move(target.message_);
-  reserved_ = target.reserved_;
-  point_fields_ = std::move(target.point_fields_);
-  point_field_buckets_ = std::move(target.point_field_buckets_);
-  point_field_next_ = std::move(target.point_field_next_);
-  target.clear();
-
-  return *this;
 }
 
 void MessageParser::clear() noexcept {

@@ -1177,13 +1177,6 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] constexpr bool is_variable_size() noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
-
-  return is_variable_size(static_cast<const ValueType*>(nullptr));
-}
-
-template <typename T>
 inline bool write_value(Writer& writer, const T& value) noexcept {
   using ValueType = std::remove_cv_t<T>;
 
@@ -1472,6 +1465,13 @@ inline bool deserialize(const Bytes& src, T& des) noexcept {
   Reader reader(src.data(), src.size(), get_alignment<T>(), get_endian<T>());
 
   return read_value(reader, des, reader.size());
+}
+
+template <typename T>
+[[nodiscard]] constexpr bool is_variable_size() noexcept {
+  using ValueType = Traits::detail::RemoveCvref<T>;
+
+  return is_variable_size(static_cast<const ValueType*>(nullptr));
 }
 
 template <size_t LenT, typename T, size_t MaxT>

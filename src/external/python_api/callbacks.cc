@@ -32,22 +32,8 @@ namespace vlink::python {
 static thread_local PythonCallbackScope* current_python_callback_scope{nullptr};
 static bool python_finalizers_closed{false};
 
-void close_python_finalizers() { python_finalizers_closed = true; }
-
-void initialize_python_finalizers() {
-  nb::object finalize = nb::module_::import_("weakref").attr("finalize");
-  python_finalizers_closed = nb::cast<bool>(finalize.attr("_shutdown"));
-
-  if (!python_finalizers_closed) {
-    finalize(finalize, nb::cpp_function(&close_python_finalizers));
-  }
-}
-
-void require_python_finalizers() {
-  if VUNLIKELY (python_finalizers_closed || !is_python_runtime_available()) {
-    throw std::runtime_error("Cannot start or register a VLink resource during interpreter shutdown");
-  }
-}
+// PythonCallbackActivity
+PythonCallbackActivity::~PythonCallbackActivity() { release_python_loop_owner(loop_owner.release()); }
 
 // PythonCallbackScope
 PythonCallbackScope::PythonCallbackScope(const std::shared_ptr<PythonCallbackActivity>& activity, const void* owner,
@@ -73,6 +59,23 @@ void report_current_exception(const char* context) noexcept {
   } catch (...) {
     PyErr_SetString(PyExc_RuntimeError, "Unknown C++ exception");
     PyErr_WriteUnraisable(nb::str(context).ptr());
+  }
+}
+
+void initialize_python_finalizers() {
+  nb::object finalize = nb::module_::import_("weakref").attr("finalize");
+  python_finalizers_closed = nb::cast<bool>(finalize.attr("_shutdown"));
+
+  if (!python_finalizers_closed) {
+    finalize(finalize, nb::cpp_function(&close_python_finalizers));
+  }
+}
+
+void close_python_finalizers() { python_finalizers_closed = true; }
+
+void require_python_finalizers() {
+  if VUNLIKELY (python_finalizers_closed || !is_python_runtime_available()) {
+    throw std::runtime_error("Cannot start or register a VLink resource during interpreter shutdown");
   }
 }
 
@@ -121,9 +124,6 @@ void release_python_loop_owner(nb::handle retained) noexcept {
     report_current_exception("vlink::Timer preparing to release its MessageLoop");
   }
 }
-
-// PythonCallbackActivity
-PythonCallbackActivity::~PythonCallbackActivity() { release_python_loop_owner(loop_owner.release()); }
 
 void set_python_timer_loop(const std::shared_ptr<PythonCallbackActivity>& activity, nb::object loop) {
   auto previous = std::exchange(activity->loop_owner, std::move(loop));

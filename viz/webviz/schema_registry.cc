@@ -176,83 +176,6 @@ SchemaRegistry::SchemaRegistry(const ConversionConfig& config) {
   load_flatbuffers(config.fbs_dir);
 }
 
-void SchemaRegistry::add_proto(const google::protobuf::Descriptor& fallback) {
-  const auto* preferred = plugin_ ? static_cast<const google::protobuf::Descriptor*>(
-                                        plugin_->search_protobuf_descriptor(std::string(fallback.full_name())))
-                                  : nullptr;
-  const auto& descriptor = preferred ? *preferred : fallback;
-
-  if (proto_schemas_.count(std::string(descriptor.full_name())) != 0U) {
-    return;
-  }
-
-  auto entry = std::make_unique<SourceSchema>();
-  entry->name = std::string(descriptor.full_name());
-  entry->prototype = factory_.GetPrototype(&descriptor);
-
-  google::protobuf::FileDescriptorSet files;
-  std::unordered_set<const google::protobuf::FileDescriptor*> seen;
-  append_proto_dependencies(*descriptor.file(), files, seen);
-
-  if (!files.SerializeToString(&entry->data)) {
-    MLOG_E("Cannot serialize protobuf schema: {}", entry->name);
-    return;
-  }
-
-  proto_schemas_[entry->name] = std::move(entry);
-
-  for (int i = 0; i < descriptor.nested_type_count(); ++i) {
-    add_proto(*descriptor.nested_type(i));
-  }
-}
-
-void SchemaRegistry::load_flatbuffers(const std::string& directory) {
-#ifdef _WIN32
-  ensure_flatbuffers_utf8_file_hooks();
-#endif
-
-  for (const auto& file : schema_files(directory, ".fbs")) {
-    const auto path = Helpers::path_to_string(file);
-    std::ifstream stream(file, std::ios::binary);
-
-    if (!stream) {
-      MLOG_E("Cannot read FlatBuffers schema: {}", path);
-      continue;
-    }
-
-    std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-
-    flatbuffers::Parser parser;
-    const auto parent = Helpers::path_to_string(file.parent_path());
-    const char* includes[] = {parent.c_str(), directory.c_str(), nullptr};
-
-    if (!parser.Parse(text.c_str(), includes, path.c_str())) {
-      MLOG_E("Cannot parse FlatBuffers schema {}: {}", path, parser.error_);
-      continue;
-    }
-
-    for (const auto* object : parser.structs_.vec) {
-      if (object->fixed) {
-        continue;
-      }
-
-      const auto name = object->defined_namespace->GetFullyQualifiedName(object->name);
-
-      if (fbs_schemas_.count(name) || !parser.SetRootType(name.c_str())) {
-        continue;
-      }
-
-      parser.Serialize();
-
-      auto entry = std::make_unique<SourceSchema>();
-      entry->name = name;
-      entry->data.assign(reinterpret_cast<const char*>(parser.builder_.GetBufferPointer()), parser.builder_.GetSize());
-      entry->flatbuffer = reflection::GetSchema(entry->data.data());
-      fbs_schemas_.emplace(name, std::move(entry));
-    }
-  }
-}
-
 const SourceSchema* SchemaRegistry::find(const std::string& name, SchemaType type) {
   if (type != SchemaType::kProtobuf && type != SchemaType::kFlatbuffers) {
     return nullptr;
@@ -442,6 +365,83 @@ bool SchemaRegistry::encode_json(const std::string& name, SchemaType type, const
 
   std::memcpy(output.data(), parser.builder_.GetBufferPointer(), output.size());
   return true;
+}
+
+void SchemaRegistry::add_proto(const google::protobuf::Descriptor& fallback) {
+  const auto* preferred = plugin_ ? static_cast<const google::protobuf::Descriptor*>(
+                                        plugin_->search_protobuf_descriptor(std::string(fallback.full_name())))
+                                  : nullptr;
+  const auto& descriptor = preferred ? *preferred : fallback;
+
+  if (proto_schemas_.count(std::string(descriptor.full_name())) != 0U) {
+    return;
+  }
+
+  auto entry = std::make_unique<SourceSchema>();
+  entry->name = std::string(descriptor.full_name());
+  entry->prototype = factory_.GetPrototype(&descriptor);
+
+  google::protobuf::FileDescriptorSet files;
+  std::unordered_set<const google::protobuf::FileDescriptor*> seen;
+  append_proto_dependencies(*descriptor.file(), files, seen);
+
+  if (!files.SerializeToString(&entry->data)) {
+    MLOG_E("Cannot serialize protobuf schema: {}", entry->name);
+    return;
+  }
+
+  proto_schemas_[entry->name] = std::move(entry);
+
+  for (int i = 0; i < descriptor.nested_type_count(); ++i) {
+    add_proto(*descriptor.nested_type(i));
+  }
+}
+
+void SchemaRegistry::load_flatbuffers(const std::string& directory) {
+#ifdef _WIN32
+  ensure_flatbuffers_utf8_file_hooks();
+#endif
+
+  for (const auto& file : schema_files(directory, ".fbs")) {
+    const auto path = Helpers::path_to_string(file);
+    std::ifstream stream(file, std::ios::binary);
+
+    if (!stream) {
+      MLOG_E("Cannot read FlatBuffers schema: {}", path);
+      continue;
+    }
+
+    std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+
+    flatbuffers::Parser parser;
+    const auto parent = Helpers::path_to_string(file.parent_path());
+    const char* includes[] = {parent.c_str(), directory.c_str(), nullptr};
+
+    if (!parser.Parse(text.c_str(), includes, path.c_str())) {
+      MLOG_E("Cannot parse FlatBuffers schema {}: {}", path, parser.error_);
+      continue;
+    }
+
+    for (const auto* object : parser.structs_.vec) {
+      if (object->fixed) {
+        continue;
+      }
+
+      const auto name = object->defined_namespace->GetFullyQualifiedName(object->name);
+
+      if (fbs_schemas_.count(name) || !parser.SetRootType(name.c_str())) {
+        continue;
+      }
+
+      parser.Serialize();
+
+      auto entry = std::make_unique<SourceSchema>();
+      entry->name = name;
+      entry->data.assign(reinterpret_cast<const char*>(parser.builder_.GetBufferPointer()), parser.builder_.GetSize());
+      entry->flatbuffer = reflection::GetSchema(entry->data.data());
+      fbs_schemas_.emplace(name, std::move(entry));
+    }
+  }
 }
 
 // DecodedMessage

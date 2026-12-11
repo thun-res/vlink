@@ -91,19 +91,6 @@ static void append_key_part(std::string& out, const std::vector<std::string>& va
   }
 }
 
-std::string build_endpoint_key(const AggregatedCase& item) {
-  std::string key;
-  append_key_part(key, static_cast<int>(item.deployment_layer));
-  append_key_part(key, static_cast<int>(item.scenario.mode));
-  append_key_part(key, item.transport);
-  append_key_part(key, item.scenario.url);
-  append_key_part(key, item.scenario.qos_profile);
-  append_key_part(key, item.scenario.properties);
-  append_key_part(key, item.scenario.pub_properties);
-  append_key_part(key, item.scenario.sub_properties);
-  return key;
-}
-
 void add_metric_sample(AggregatedCase& item, const Bench::ScenarioResult& result) {
   if (result.scenario.suite != Bench::kSerializationSuite) {
     item.sent.add(static_cast<double>(result.sent));
@@ -229,6 +216,19 @@ std::string build_case_key(const Bench::ScenarioResult& result) {
   append_key_part(key, result.scenario.warmup_ms);
   append_key_part(key, result.scenario.duration_ms);
   append_key_part(key, result.scenario.drain_ms);
+  return key;
+}
+
+std::string build_endpoint_key(const AggregatedCase& item) {
+  std::string key;
+  append_key_part(key, static_cast<int>(item.deployment_layer));
+  append_key_part(key, static_cast<int>(item.scenario.mode));
+  append_key_part(key, item.transport);
+  append_key_part(key, item.scenario.url);
+  append_key_part(key, item.scenario.qos_profile);
+  append_key_part(key, item.scenario.properties);
+  append_key_part(key, item.scenario.pub_properties);
+  append_key_part(key, item.scenario.sub_properties);
   return key;
 }
 

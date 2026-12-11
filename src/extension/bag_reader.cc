@@ -151,135 +151,6 @@ void BagReader::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& ba
   bind_plugin(bag_interface, {}, nullptr);
 }
 
-void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
-                            const std::vector<Info::UrlMeta>& raw_url_metas, std::vector<Info::UrlMeta>* url_metas) {
-  std::shared_ptr<BagPluginInterface::Gate> gate;
-  std::unique_lock<std::recursive_mutex> binding_lock;
-  std::shared_ptr<BagPluginInterface> old_plugin;
-  BagPluginInterface::BindingPtr old_binding;
-  uint64_t generation;
-
-  {
-    std::unique_lock state_lock(impl_->playback_state_mtx);
-
-    if (impl_->detaching) {
-      return;
-    }
-
-    if (!impl_->gate) {
-      impl_->gate = std::make_shared<BagPluginInterface::Gate>();
-    }
-
-    gate = impl_->gate;
-    binding_lock = gate->lock_binding();
-    generation = ++gate->generation;
-    old_plugin = impl_->plugin_interface;
-    old_binding = impl_->binding;
-  }
-
-  if (old_plugin && old_plugin != bag_interface) {
-    old_plugin->flush_binding(old_binding);
-    old_plugin->retire_callback(old_binding);
-  }
-
-  BagPluginInterface::BindingPtr previous;
-  std::vector<Info::UrlMeta> metas;
-
-  {
-    std::lock_guard gate_lock(gate->mtx);
-
-    if (gate->closed || generation != gate->generation) {
-      return;
-    }
-
-    std::unique_lock state_lock(impl_->playback_state_mtx);
-
-    if (impl_->gate != gate) {
-      return;
-    }
-
-    if (!bag_interface || !url_metas) {
-      impl_->playback_url_remap.clear();
-      impl_->excluded_playback_urls.clear();
-      impl_->playback_url_rules_enabled.store(false, std::memory_order_release);
-    }
-
-    if (!bag_interface) {
-      impl_->binding.reset();
-      impl_->plugin_interface.reset();
-
-      if (url_metas) {
-        *url_metas = raw_url_metas;
-        rebuild_url_meta_maps(*url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
-      }
-
-      return;
-    }
-
-    if (url_metas) {
-      metas = raw_url_metas;
-    }
-
-    bag_interface->bind_direction(BagPluginInterface::Direction::kRead);
-    impl_->binding = bag_interface->replace_callback(
-        [this](const Frame& frame) {
-          Frame out;
-          std::shared_ptr<OutputCallback> output_callback;
-
-          {
-            std::shared_lock state_lock(impl_->playback_state_mtx);
-            const auto* url = impl_->find_playback_url_locked(frame.url);
-
-            if VUNLIKELY (!url || !impl_->output_callback) {
-              return;
-            }
-
-            out.url = *url;
-            output_callback = impl_->output_callback;
-          }
-
-          out.timestamp = frame.timestamp;
-          out.ser_type = frame.ser_type;
-          out.schema_type = frame.schema_type;
-          out.action_type = frame.action_type;
-          out.data = Bytes::shallow_copy(frame.data.data(), frame.data.size());
-
-          if (out.ser_type.empty() || out.schema_type == SchemaType::kUnknown) {
-            fill_frame_meta(out);
-          }
-
-          BagPluginInterface::Gate::Call::enter_output_callback();
-          (*output_callback)(out);
-        },
-        previous, impl_->gate);
-    impl_->plugin_interface = bag_interface;
-  }
-
-  if (old_plugin == bag_interface) {
-    old_plugin->retire_callback(old_binding);
-  }
-
-  if (url_metas) {
-    std::unordered_map<std::string, std::string> remap;
-    std::unordered_set<std::string> excluded;
-    convert_url_metas(*bag_interface, metas, remap, excluded);
-
-    std::lock_guard gate_lock(gate->mtx);
-
-    if (gate->closed || generation != gate->generation) {
-      return;
-    }
-
-    std::unique_lock state_lock(impl_->playback_state_mtx);
-
-    if (impl_->gate == gate) {
-      *url_metas = std::move(metas);
-      rebuild_url_meta_maps(*url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
-      impl_->set_playback_url_rules(std::move(remap), std::move(excluded));
-    }
-  }
-}
-
 void BagReader::clear_bag_interface() { bind_bag_interface(nullptr); }
 
 void BagReader::register_status_callback(StatusCallback&& status_callback) { (void)status_callback; }
@@ -355,10 +226,6 @@ bool BagReader::fail() const noexcept {
 BagReader::operator bool() const noexcept {
   return !impl_->cursor_eof && !impl_->cursor_fail.load(std::memory_order_acquire);
 }
-
-void BagReader::set_read_fail(bool failed) noexcept { impl_->read_fail.store(failed, std::memory_order_release); }
-
-bool BagReader::read_failed() const noexcept { return impl_->read_fail.load(std::memory_order_acquire); }
 
 std::string BagReader::get_ser_type(const std::string& url) const {
   std::shared_lock state_lock(impl_->playback_state_mtx);
@@ -536,6 +403,135 @@ void BagReader::flush_plugin() {
   }
 }
 
+void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
+                            const std::vector<Info::UrlMeta>& raw_url_metas, std::vector<Info::UrlMeta>* url_metas) {
+  std::shared_ptr<BagPluginInterface::Gate> gate;
+  std::unique_lock<std::recursive_mutex> binding_lock;
+  std::shared_ptr<BagPluginInterface> old_plugin;
+  BagPluginInterface::BindingPtr old_binding;
+  uint64_t generation;
+
+  {
+    std::unique_lock state_lock(impl_->playback_state_mtx);
+
+    if (impl_->detaching) {
+      return;
+    }
+
+    if (!impl_->gate) {
+      impl_->gate = std::make_shared<BagPluginInterface::Gate>();
+    }
+
+    gate = impl_->gate;
+    binding_lock = gate->lock_binding();
+    generation = ++gate->generation;
+    old_plugin = impl_->plugin_interface;
+    old_binding = impl_->binding;
+  }
+
+  if (old_plugin && old_plugin != bag_interface) {
+    old_plugin->flush_binding(old_binding);
+    old_plugin->retire_callback(old_binding);
+  }
+
+  BagPluginInterface::BindingPtr previous;
+  std::vector<Info::UrlMeta> metas;
+
+  {
+    std::lock_guard gate_lock(gate->mtx);
+
+    if (gate->closed || generation != gate->generation) {
+      return;
+    }
+
+    std::unique_lock state_lock(impl_->playback_state_mtx);
+
+    if (impl_->gate != gate) {
+      return;
+    }
+
+    if (!bag_interface || !url_metas) {
+      impl_->playback_url_remap.clear();
+      impl_->excluded_playback_urls.clear();
+      impl_->playback_url_rules_enabled.store(false, std::memory_order_release);
+    }
+
+    if (!bag_interface) {
+      impl_->binding.reset();
+      impl_->plugin_interface.reset();
+
+      if (url_metas) {
+        *url_metas = raw_url_metas;
+        rebuild_url_meta_maps(*url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
+      }
+
+      return;
+    }
+
+    if (url_metas) {
+      metas = raw_url_metas;
+    }
+
+    bag_interface->bind_direction(BagPluginInterface::Direction::kRead);
+    impl_->binding = bag_interface->replace_callback(
+        [this](const Frame& frame) {
+          Frame out;
+          std::shared_ptr<OutputCallback> output_callback;
+
+          {
+            std::shared_lock state_lock(impl_->playback_state_mtx);
+            const auto* url = impl_->find_playback_url_locked(frame.url);
+
+            if VUNLIKELY (!url || !impl_->output_callback) {
+              return;
+            }
+
+            out.url = *url;
+            output_callback = impl_->output_callback;
+          }
+
+          out.timestamp = frame.timestamp;
+          out.ser_type = frame.ser_type;
+          out.schema_type = frame.schema_type;
+          out.action_type = frame.action_type;
+          out.data = Bytes::shallow_copy(frame.data.data(), frame.data.size());
+
+          if (out.ser_type.empty() || out.schema_type == SchemaType::kUnknown) {
+            fill_frame_meta(out);
+          }
+
+          BagPluginInterface::Gate::Call::enter_output_callback();
+          (*output_callback)(out);
+        },
+        previous, impl_->gate);
+    impl_->plugin_interface = bag_interface;
+  }
+
+  if (old_plugin == bag_interface) {
+    old_plugin->retire_callback(old_binding);
+  }
+
+  if (url_metas) {
+    std::unordered_map<std::string, std::string> remap;
+    std::unordered_set<std::string> excluded;
+    convert_url_metas(*bag_interface, metas, remap, excluded);
+
+    std::lock_guard gate_lock(gate->mtx);
+
+    if (gate->closed || generation != gate->generation) {
+      return;
+    }
+
+    std::unique_lock state_lock(impl_->playback_state_mtx);
+
+    if (impl_->gate == gate) {
+      *url_metas = std::move(metas);
+      rebuild_url_meta_maps(*url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
+      impl_->set_playback_url_rules(std::move(remap), std::move(excluded));
+    }
+  }
+}
+
 void BagReader::process_url_metas(std::vector<Info::UrlMeta>& url_metas) {
   std::shared_ptr<BagPluginInterface> plugin_interface;
 
@@ -629,6 +625,10 @@ ActionType BagReader::convert_action(std::string_view str) {
 }
 
 void BagReader::detach_plugin() { impl_->detach_plugin(true); }
+
+void BagReader::set_read_fail(bool failed) noexcept { impl_->read_fail.store(failed, std::memory_order_release); }
+
+bool BagReader::read_failed() const noexcept { return impl_->read_fail.load(std::memory_order_acquire); }
 
 // BagReader::Impl
 void BagReader::Impl::detach_plugin(bool flush) {

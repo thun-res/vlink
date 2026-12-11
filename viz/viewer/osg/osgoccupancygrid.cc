@@ -104,8 +104,6 @@ static const uint32_t* get_color_table() {
   return table.data();
 }
 
-uint32_t get_cell_color(int8_t value) { return get_color_table()[static_cast<uint8_t>(value)]; }
-
 osg::ref_ptr<osg::Geode> create() {
   osg::ref_ptr<osg::Geode> geode = new osg::Geode();
 
@@ -357,6 +355,8 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
     border_da->setCount(border_verts->size());
   }
 }
+
+uint32_t get_cell_color(int8_t value) { return get_color_table()[static_cast<uint8_t>(value)]; }
 
 }  // namespace OsgOccupancyGrid
 

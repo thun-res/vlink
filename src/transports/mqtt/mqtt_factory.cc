@@ -924,70 +924,6 @@ MqttEndpointConfig MqttFactory::resolve_config(const MqttTransport& transport,
   return endpoint;
 }
 
-uint32_t MqttFactory::compute_reconnect_delay_ms(const MqttReconnectConfig& config, uint32_t attempts) {
-  uint64_t delay = config.initial_interval_ms;
-
-  for (uint32_t i = 0U; i < attempts && delay < config.max_interval_ms; ++i) {
-    if (delay > config.max_interval_ms / 2U) {
-      delay = config.max_interval_ms;
-      break;
-    }
-
-    delay *= 2U;
-  }
-
-  return static_cast<uint32_t>(delay);
-}
-
-std::optional<uint64_t> MqttFactory::arm_initial_reconnect_locked(SessionEntry& session, uint64_t now_ms) {
-  const auto& policy = session.config.reconnect;
-
-  if (session.closing || session.ssl_unsupported || !policy.auto_reconnect) {
-    session.reconnect_exhausted = true;
-    session.next_reconnect_ms = 0U;
-    return std::nullopt;
-  }
-
-  if (session.reconnect_exhausted) {
-    return std::nullopt;
-  }
-
-  if (session.next_reconnect_ms != 0U) {
-    return session.next_reconnect_ms;
-  }
-
-  const uint32_t delay_ms = compute_reconnect_delay_ms(policy, session.reconnect_attempts);
-  session.next_reconnect_ms = now_ms + delay_ms;
-  return session.next_reconnect_ms;
-}
-
-std::optional<uint64_t> MqttFactory::advance_reconnect_failure_locked(SessionEntry& session, uint64_t now_ms) {
-  const auto& policy = session.config.reconnect;
-
-  if (session.closing || session.ssl_unsupported || !policy.auto_reconnect) {
-    session.reconnect_exhausted = true;
-    session.next_reconnect_ms = 0U;
-    return std::nullopt;
-  }
-
-  ++session.reconnect_attempts;
-
-  if (policy.max_retries > 0U && session.reconnect_attempts >= policy.max_retries) {
-    if (!session.reconnect_exhausted) {
-      VLOG_W("MqttFactory: Reached mqtt.reconnect_max_retries=", policy.max_retries,
-             ", stopping reconnect for broker=", sanitize_broker_uri(session.config.broker), ".");
-      session.reconnect_exhausted = true;
-    }
-
-    session.next_reconnect_ms = 0U;
-    return std::nullopt;
-  }
-
-  const uint32_t delay_ms = compute_reconnect_delay_ms(policy, session.reconnect_attempts);
-  session.next_reconnect_ms = now_ms + delay_ms;
-  return session.next_reconnect_ms;
-}
-
 MqttFactory::SessionPtr MqttFactory::get_or_create_session(const MqttSessionConfig& config) {
   SessionPtr session;
 
@@ -1277,6 +1213,70 @@ void MqttFactory::register_connection_callback(void* owner, const SessionPtr& se
 void MqttFactory::unregister_connection_callback(void* owner) {
   std::lock_guard lock(connection_mtx_);
   connection_callbacks_.erase(owner);
+}
+
+uint32_t MqttFactory::compute_reconnect_delay_ms(const MqttReconnectConfig& config, uint32_t attempts) {
+  uint64_t delay = config.initial_interval_ms;
+
+  for (uint32_t i = 0U; i < attempts && delay < config.max_interval_ms; ++i) {
+    if (delay > config.max_interval_ms / 2U) {
+      delay = config.max_interval_ms;
+      break;
+    }
+
+    delay *= 2U;
+  }
+
+  return static_cast<uint32_t>(delay);
+}
+
+std::optional<uint64_t> MqttFactory::arm_initial_reconnect_locked(SessionEntry& session, uint64_t now_ms) {
+  const auto& policy = session.config.reconnect;
+
+  if (session.closing || session.ssl_unsupported || !policy.auto_reconnect) {
+    session.reconnect_exhausted = true;
+    session.next_reconnect_ms = 0U;
+    return std::nullopt;
+  }
+
+  if (session.reconnect_exhausted) {
+    return std::nullopt;
+  }
+
+  if (session.next_reconnect_ms != 0U) {
+    return session.next_reconnect_ms;
+  }
+
+  const uint32_t delay_ms = compute_reconnect_delay_ms(policy, session.reconnect_attempts);
+  session.next_reconnect_ms = now_ms + delay_ms;
+  return session.next_reconnect_ms;
+}
+
+std::optional<uint64_t> MqttFactory::advance_reconnect_failure_locked(SessionEntry& session, uint64_t now_ms) {
+  const auto& policy = session.config.reconnect;
+
+  if (session.closing || session.ssl_unsupported || !policy.auto_reconnect) {
+    session.reconnect_exhausted = true;
+    session.next_reconnect_ms = 0U;
+    return std::nullopt;
+  }
+
+  ++session.reconnect_attempts;
+
+  if (policy.max_retries > 0U && session.reconnect_attempts >= policy.max_retries) {
+    if (!session.reconnect_exhausted) {
+      VLOG_W("MqttFactory: Reached mqtt.reconnect_max_retries=", policy.max_retries,
+             ", stopping reconnect for broker=", sanitize_broker_uri(session.config.broker), ".");
+      session.reconnect_exhausted = true;
+    }
+
+    session.next_reconnect_ms = 0U;
+    return std::nullopt;
+  }
+
+  const uint32_t delay_ms = compute_reconnect_delay_ms(policy, session.reconnect_attempts);
+  session.next_reconnect_ms = now_ms + delay_ms;
+  return session.next_reconnect_ms;
 }
 
 int MqttFactory::connect_session_locked(SessionEntry& session, bool retry_dirty) {

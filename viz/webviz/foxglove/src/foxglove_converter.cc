@@ -68,79 +68,6 @@ FoxgloveConverter::FoxgloveConverter(const Config& config) : registry_(config), 
   load_convert_plugin(config.convert_plugin_path, config.convert_plugin_config, plugin_loader_, plugin_);
 }
 
-bool FoxgloveConverter::describe(SchemaType type, const std::string& ser, FoxgloveOutput& output) {
-  auto& result = output.schema;
-  const auto* mapping = output.mapping;
-
-  result.encoding = "flatbuffer";
-  result.schema_encoding = "flatbuffer";
-
-  if (mapping && mapping->converter == "send_time") {
-    result.is_send_time = true;
-    const auto* source = registry_.find(ser, type);
-
-    if (source) {
-      result.schema_name = source->name;
-      result.encoding = result.schema_encoding = type == SchemaType::kProtobuf ? "protobuf" : "flatbuffer";
-      result.schema_data = source->data;
-    } else {
-      result.schema_name = "SendTime";
-      result.encoding = "send_time";
-      result.schema_encoding.clear();
-    }
-
-    return true;
-  }
-
-  if (mapping) {
-    result.schema_name = native_schema(native_ser(mapping->converter));
-    output.schema_from_payload = result.schema_name == "foxglove.RawImage";
-
-    if (result.schema_name.empty()) {
-      result.schema_name = mapping->target.empty() ? ser : mapping->target;
-      result.schema_encoding = wire_encoding(mapping->schema_encoding);
-      result.encoding = mapping->converter == "passthrough" ? wire_encoding(mapping->encoding) : result.schema_encoding;
-    }
-  } else if (type == SchemaType::kZeroCopy) {
-    result.schema_name = native_schema(ser);
-    output.schema_from_payload = result.schema_name == "foxglove.RawImage";
-  }
-
-  if (!mapping && result.schema_name.empty() && plugin_ &&
-      plugin_->can_convert(ser, ConvertPluginInterface::Target::kFoxglove)) {
-    ConvertPluginInterface::SchemaInfo schema;
-
-    if VUNLIKELY (!plugin_->get_schema(ser, ConvertPluginInterface::Target::kFoxglove, schema)) {
-      return false;
-    }
-
-    output.plugin = true;
-    result.schema_name = std::move(schema.type_name);
-    result.encoding = wire_encoding(schema.encoding);
-    result.schema_encoding = wire_encoding(schema.schema_encoding);
-    result.schema_data = std::move(schema.schema_data);
-    result.is_send_time = result.schema_name == "SendTime";
-
-    if (result.is_send_time) {
-      result.encoding = "send_time";
-    }
-
-    return !result.schema_name.empty();
-  }
-
-  if (!mapping && result.schema_name.empty()) {
-    if (type == SchemaType::kRaw && is_text_ser(ser)) {
-      result.schema_name = "foxglove.Log";
-    } else if (type == SchemaType::kProtobuf || type == SchemaType::kFlatbuffers) {
-      result.schema_name = ser;
-      result.encoding = result.schema_encoding = type == SchemaType::kProtobuf ? "protobuf" : "flatbuffer";
-    }
-  }
-
-  return !result.schema_name.empty() &&
-         resolve_schema_by_name(result.schema_name, result.schema_encoding, result.schema_data);
-}
-
 FoxgloveRoute FoxgloveConverter::resolve(std::string_view url, SchemaType type, const std::string& ser) {
   FoxgloveRoute route;
   route.type = type;
@@ -326,6 +253,79 @@ bool FoxgloveConverter::resolve_schema_by_name(const std::string& name, const st
 }
 
 bool FoxgloveConverter::has_send_time_mapping() const { return mappings_.has_converter("send_time"); }
+
+bool FoxgloveConverter::describe(SchemaType type, const std::string& ser, FoxgloveOutput& output) {
+  auto& result = output.schema;
+  const auto* mapping = output.mapping;
+
+  result.encoding = "flatbuffer";
+  result.schema_encoding = "flatbuffer";
+
+  if (mapping && mapping->converter == "send_time") {
+    result.is_send_time = true;
+    const auto* source = registry_.find(ser, type);
+
+    if (source) {
+      result.schema_name = source->name;
+      result.encoding = result.schema_encoding = type == SchemaType::kProtobuf ? "protobuf" : "flatbuffer";
+      result.schema_data = source->data;
+    } else {
+      result.schema_name = "SendTime";
+      result.encoding = "send_time";
+      result.schema_encoding.clear();
+    }
+
+    return true;
+  }
+
+  if (mapping) {
+    result.schema_name = native_schema(native_ser(mapping->converter));
+    output.schema_from_payload = result.schema_name == "foxglove.RawImage";
+
+    if (result.schema_name.empty()) {
+      result.schema_name = mapping->target.empty() ? ser : mapping->target;
+      result.schema_encoding = wire_encoding(mapping->schema_encoding);
+      result.encoding = mapping->converter == "passthrough" ? wire_encoding(mapping->encoding) : result.schema_encoding;
+    }
+  } else if (type == SchemaType::kZeroCopy) {
+    result.schema_name = native_schema(ser);
+    output.schema_from_payload = result.schema_name == "foxglove.RawImage";
+  }
+
+  if (!mapping && result.schema_name.empty() && plugin_ &&
+      plugin_->can_convert(ser, ConvertPluginInterface::Target::kFoxglove)) {
+    ConvertPluginInterface::SchemaInfo schema;
+
+    if VUNLIKELY (!plugin_->get_schema(ser, ConvertPluginInterface::Target::kFoxglove, schema)) {
+      return false;
+    }
+
+    output.plugin = true;
+    result.schema_name = std::move(schema.type_name);
+    result.encoding = wire_encoding(schema.encoding);
+    result.schema_encoding = wire_encoding(schema.schema_encoding);
+    result.schema_data = std::move(schema.schema_data);
+    result.is_send_time = result.schema_name == "SendTime";
+
+    if (result.is_send_time) {
+      result.encoding = "send_time";
+    }
+
+    return !result.schema_name.empty();
+  }
+
+  if (!mapping && result.schema_name.empty()) {
+    if (type == SchemaType::kRaw && is_text_ser(ser)) {
+      result.schema_name = "foxglove.Log";
+    } else if (type == SchemaType::kProtobuf || type == SchemaType::kFlatbuffers) {
+      result.schema_name = ser;
+      result.encoding = result.schema_encoding = type == SchemaType::kProtobuf ? "protobuf" : "flatbuffer";
+    }
+  }
+
+  return !result.schema_name.empty() &&
+         resolve_schema_by_name(result.schema_name, result.schema_encoding, result.schema_data);
+}
 
 }  // namespace webviz
 }  // namespace vlink

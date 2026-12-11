@@ -2508,12 +2508,6 @@ int32_t get_timezone_diff() noexcept {
 #endif
 }
 
-void try_release_sys_memory() noexcept {
-#if defined(__linux__) && !defined(__ANDROID__)
-  malloc_trim(0);
-#endif
-}
-
 std::string get_machine_id() noexcept {
 #ifdef _WIN32
   HKEY hkey;
@@ -2619,6 +2613,12 @@ std::string get_machine_id() noexcept {
 #endif
 
   return std::string();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+}
+
+void try_release_sys_memory() noexcept {
+#if defined(__linux__) && !defined(__ANDROID__)
+  malloc_trim(0);
+#endif
 }
 
 }  // namespace Utils

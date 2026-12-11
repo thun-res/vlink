@@ -118,6 +118,40 @@ inline bool Publisher<MsgT, SecT>::publish(T&& msg, bool force) {
 }
 
 template <typename MsgT, SecurityType SecT>
+bool Publisher<MsgT, SecT>::publish_fbb(const void* fbb, bool force) {
+#ifdef VLINK_HAS_FLATBUFFERS
+  const auto* fbb_ptr = static_cast<const flatbuffers::FlatBufferBuilder*>(fbb);
+
+#ifndef VLINK_DISABLE_PROFILER
+  CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
+#endif
+
+  if (!force) {
+    if VUNLIKELY (!this->impl_->has_subscribers()) {
+      return false;
+    }
+  }
+
+  return write_bytes(Bytes::shallow_copy(fbb_ptr->GetBufferPointer(), fbb_ptr->GetSize()));
+#else
+  (void)fbb;
+  (void)force;
+  return false;
+#endif
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Publisher<MsgT, SecT>::mark_as_setter() {
+  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+    this->impl_->deinit_ext();
+    this->impl_->impl_type = kSetter;
+    this->impl_->init_ext();
+  } else {
+    this->impl_->impl_type = kSetter;
+  }
+}
+
+template <typename MsgT, SecurityType SecT>
 template <typename T>
 inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
 #ifndef VLINK_DISABLE_PROFILER
@@ -152,40 +186,6 @@ inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
     }
 
     return write_bytes(std::move(msg_data));
-  }
-}
-
-template <typename MsgT, SecurityType SecT>
-bool Publisher<MsgT, SecT>::publish_fbb(const void* fbb, bool force) {
-#ifdef VLINK_HAS_FLATBUFFERS
-  const auto* fbb_ptr = static_cast<const flatbuffers::FlatBufferBuilder*>(fbb);
-
-#ifndef VLINK_DISABLE_PROFILER
-  CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
-#endif
-
-  if (!force) {
-    if VUNLIKELY (!this->impl_->has_subscribers()) {
-      return false;
-    }
-  }
-
-  return write_bytes(Bytes::shallow_copy(fbb_ptr->GetBufferPointer(), fbb_ptr->GetSize()));
-#else
-  (void)fbb;
-  (void)force;
-  return false;
-#endif
-}
-
-template <typename MsgT, SecurityType SecT>
-inline void Publisher<MsgT, SecT>::mark_as_setter() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
-    this->impl_->deinit_ext();
-    this->impl_->impl_type = kSetter;
-    this->impl_->init_ext();
-  } else {
-    this->impl_->impl_type = kSetter;
   }
 }
 

@@ -730,27 +730,6 @@ inline void AbstractObject<FilterT>::traverse_status_callback(const FindStatusCa
 }
 
 template <typename FilterT>
-template <typename CallbackMapT, typename CallbackT>
-inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
-                                                              const CallbackT& callback) {
-  std::lock_guard lock(mtx_);
-
-  auto iter = map.find(owner);
-
-  if VUNLIKELY (iter == map.end() || is_deferred_removed(owner)) {
-    return false;
-  }
-
-  ++traverse_depth_;
-
-  TraverseGuard guard{*this};
-
-  callback(iter->second);
-
-  return true;
-}
-
-template <typename FilterT>
 inline bool AbstractObject<FilterT>::invoke_msg_callback(NodeImpl* owner, const Bytes& bytes) {
   return invoke_internal_callback(msg_callback_map_, owner, [&bytes](const auto& callback) { callback(bytes); });
 }
@@ -917,6 +896,27 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
       this->has_called_ = true;
     }
   }
+}
+
+template <typename FilterT>
+template <typename CallbackMapT, typename CallbackT>
+inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
+                                                              const CallbackT& callback) {
+  std::lock_guard lock(mtx_);
+
+  auto iter = map.find(owner);
+
+  if VUNLIKELY (iter == map.end() || is_deferred_removed(owner)) {
+    return false;
+  }
+
+  ++traverse_depth_;
+
+  TraverseGuard guard{*this};
+
+  callback(iter->second);
+
+  return true;
 }
 
 template <typename FilterT>
