@@ -122,10 +122,10 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_TEST=ON
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 
-# 嵌入式精简：关闭安全/压缩/SQLite/Proxy/测试，仅留核心库与传输后端
+# 嵌入式精简：关闭安全/压缩/SQLite/Proxy/Launcher/测试，仅留核心库与传输后端
 cmake -B build-min -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DENABLE_SECURITY=OFF -DENABLE_SQLITE=OFF -DENABLE_ZSTD=OFF -DENABLE_LOG_BACKEND=OFF \
-    -DENABLE_PROXY=OFF -DENABLE_TEST=OFF
+    -DENABLE_PROXY=OFF -DENABLE_LAUNCHER=OFF -DENABLE_TEST=OFF
 
 # Ninja 加速
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
@@ -210,6 +210,7 @@ output/
 | `ENABLE_C_API` | `ON` | 编译纯 C API 封装层 |
 | `ENABLE_PYTHON_API` | `OFF` | 编译 Python 绑定（需 Python + nanobind） |
 | `ENABLE_PROXY` | `ON` | 编译代理层（需至少一种 DDS 后端） |
+| `ENABLE_LAUNCHER` | `ON` | 编译 Launcher 模块库（`vlink::launcher_api`）、服务端库（`vlink::launcher_server`）与 `vlink-launcher` 工具 |
 | `ENABLE_VIEWER` | `OFF` | 编译桌面 Viewer（需 Qt + `ENABLE_PROXY`） |
 | `ENABLE_WEBVIZ` | `OFF` | 编译 WebViz 桥接（Foxglove / Rerun，需 `ENABLE_PROXY`） |
 | `ENABLE_DOC` | `OFF` | 构建 Doxygen 文档（需 doxygen + graphviz） |
@@ -585,7 +586,7 @@ cmake --build build_cross -j$(nproc)
 │   ├── base/               # 基础工具（Logger / MessageLoop / Timer / Bytes ...）
 │   ├── extension/          # 扩展功能（QoS / 安全 / Bag ...）
 │   ├── transports/         # 各传输后端配置头
-│   ├── external/           # C API、代理 API 头
+│   ├── external/           # C API、代理 API、Launcher API 头
 │   └── zerocopy/           # 零拷贝数据类型头
 ├── lib/
 │   ├── libvlink.so                 # 核心库
@@ -713,6 +714,7 @@ ls build/output/bin/
 | `recording/` | Bag 录制与回放 | communication |
 | `plugin/` | 插件加载与可运行插件 | base |
 | `proxy/` | ProxyAPI 客户端监控 | communication |
+| `launcher/` | Launcher 插件/进程无感切换、确定性 DAG 调度与进程守护 | base + communication |
 | `c_api/` | 纯 C 绑定 | quickstart |
 | `node_features/` | 节点 init / deinit / interrupt 生命周期 | communication |
 | `samples/` | 围绕具体传输协议的端到端样例 | 视示例而定 |
@@ -761,6 +763,7 @@ ls build/output/bin/
 | recording | `record_basic` | Bag 写读（`.vdb`）与节点级自动录制 | [录制与回放](09-recording.md) |
 | plugin | `plugin_basic` | 插件加载与可运行插件 | [集成](13-integration.md) |
 | proxy | `proxy_api_basic` | ProxyAPI 客户端监控 | [可观测性](12-observability.md) |
+| launcher | `seamless_switch` / `deterministic_pipeline` / `watchdog_daemon` / `robot_stack` | 同源码插件/进程无感切换、确定性 DAG 数据流、看门狗守护与生产级多组运维（含 Python） | [Launcher 编排与调度器](16-launcher.md) |
 | c_api | `c_pubsub` | 纯 C 绑定的发布 / 订阅 | [集成](13-integration.md) |
 | node_features | `lifecycle` | 节点生命周期与事件循环绑定 | [通信模型](02-communication.md) |
 

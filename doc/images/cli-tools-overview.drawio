@@ -8,7 +8,7 @@
         <mxCell id="title" value="VLink CLI Tools Overview" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=24;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="40" y="18" width="880" height="34" as="geometry" />
         </mxCell>
-        <mxCell id="sub" value="Ten command-line tools attached to the VLink Runtime" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#607d8b;" vertex="1" parent="1">
+        <mxCell id="sub" value="Eleven command-line tools attached to the VLink Runtime" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#607d8b;" vertex="1" parent="1">
           <mxGeometry x="40" y="54" width="880" height="22" as="geometry" />
         </mxCell>
 
@@ -57,6 +57,11 @@
           <mxGeometry x="80" y="528" width="200" height="60" as="geometry" />
         </mxCell>
 
+        <!-- Bottom right: launcher — service orchestration (amber) -->
+        <mxCell id="launcher" value="&lt;b&gt;vlink-launcher&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;service orchestration&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.5;fontFamily=Helvetica;fontSize=13;fontColor=#e65100;shadow=0;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="680" y="528" width="200" height="60" as="geometry" />
+        </mxCell>
+
         <!-- Arrows: unified blue, block arrowhead -->
         <mxCell id="a_info" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.5;exitY=1;entryX=0.25;entryY=0;" edge="1" parent="1" source="info" target="center">
           <mxGeometry relative="1" as="geometry" />
@@ -82,11 +87,33 @@
         <mxCell id="a_efbs" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.5;exitY=0;entryX=0.75;entryY=1;" edge="1" parent="1" source="efbs" target="center">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="a_bench" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.5;exitY=0;entryX=0.6;entryY=1;" edge="1" parent="1" source="bench" target="center">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="a_bench" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.5;exitY=0;entryX=0.55;entryY=1;" edge="1" parent="1" source="bench" target="center">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="480" y="510" />
+              <mxPoint x="620" y="510" />
+              <mxPoint x="620" y="400" />
+              <mxPoint x="492" y="400" />
+            </Array>
+          </mxGeometry>
         </mxCell>
-        <mxCell id="a_trigger" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.5;exitY=0;entryX=0.3;entryY=1;" edge="1" parent="1" source="trigger" target="center">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="a_trigger" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=1;exitY=0.5;entryX=0.3;entryY=1;" edge="1" parent="1" source="trigger" target="center">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="330" y="558" />
+              <mxPoint x="330" y="400" />
+              <mxPoint x="432" y="400" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_launcher" style="edgeStyle=orthogonalEdgeStyle;rounded=1;endArrow=block;endFill=1;html=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0;exitY=0.5;entryX=0.7;entryY=1;" edge="1" parent="1" source="launcher" target="center">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="630" y="558" />
+              <mxPoint x="630" y="400" />
+              <mxPoint x="528" y="400" />
+            </Array>
+          </mxGeometry>
         </mxCell>
 
       </root>

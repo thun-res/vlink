@@ -683,6 +683,7 @@ if (some_global_failure) {
 | `read_all_output(str)` / `read_all_error(str)` | 读取全部 stdout / stderr |
 | `read_line_stdout(line)` / `can_read_line_stdout()` | 按行读取 stdout |
 | `write(str)` / `close_write_channel()` | 写入 stdin / 关闭写通道 |
+| `set_create_group(bool)` / `get_create_group()` | 进程组（POSIX）或 Job 对象（Windows）隔离，终止时连带回收子孙进程 |
 | `terminate()` / `kill()` / `close(force)` | 优雅终止 / 强制结束 / 关闭 |
 | `get_state()` / `is_running()` / `get_exit_code()` | 状态查询 |
 | `register_finished_callback(cb)` 等 | 注册异步回调（建议在 `start()` 前完成以避免竞态） |

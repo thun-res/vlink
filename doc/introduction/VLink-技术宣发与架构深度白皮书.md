@@ -35,7 +35,7 @@ ROS 2 在科研原型和开源算法库（Nav2、MoveIt2、TF2 及海量传感�
 | **序列化与多语言协同** | 依赖 IDL 预生成与 `rclpy` 拷贝开销；开源 `vsomeip` 缺失序列化引擎 | 编译期 `if constexpr` 自动推导多种受支持类型分支；配 R25-11 ARXML 生成器；Python `nanobind` PEP 3118 与 `FastBufferPool` 零拷贝绑定 | 同库 FastCDR 324 B IMU **0.11 vs 0.79 µs（快 7.2 倍）**；扩展零拷贝 720p 反序列化 **0.04 µs**；C++ 感知与 PyTorch VLA 进程隔离且显存直通 |
 | **基础库与 P99 尾延迟** | 多层 `rclcpp → rcl → rmw` 调度加外部同步日志；高频大载荷易触发分配器抖动 | 全自研无依赖基础库：128 B 双缓存行 `Bytes`、19 档分片 `MemoryPool`（锁外 `trim()`）、异步低竞争日志、池化 C++20 协程 | 同库 FastDDS SHM 1 MiB 压测 P99 **255.4 vs 9,019.0 µs（收敛 35.3 倍）**；4 线程并发写盘 **3.39M vs 0.72M msg/s（高 4.7 倍）** |
 | **安全加密与事件黑匣子** | SROS2 强绑定 DDS-Security 且 PKI 繁重；`rosbag2` 默认偏重持续录放（`--snapshot-mode` 缺每话题独立前后窗与插件回传） | 模板编译期裁剪 Security v2（明文零指令），34 B 固定头 AEAD 信封叠加 5 类 TLS；内建进程内恒定保留环 `TriggerRecorder` | 跨任意后端端到端防窃听防跨话题重放，支持国密 SM2/SM4 回调；同库无压 MCAP 读取高 **1.62 倍**、SQLite WAL 写入高 **2.17 倍** |
-| **现场排障与 3D 可视化** | 偏重桌面 RViz2；无内置跨网防回环代理，远程桥接与离线转码易口径漂移 | 10 个零图形依赖 CLI + 四层 `bridge=1` 防回环代理；桌面 Qt 14 类 OSG 3D + 本地外参投影；WebViz 共享核驱动 Foxglove 与 Rerun | SSH 终端快速完成频率、丢包与字段定界；实时流与 `bag2mcap` / `bag2rrd` 离线转码 100% 共用唯一转换逻辑 |
+| **现场排障与 3D 可视化** | 偏重桌面 RViz2；无内置跨网防回环代理，远程桥接与离线转码易口径漂移 | 11 个零图形依赖 CLI（含 `vlink-launcher` 编排与 TUI） + 四层 `bridge=1` 防回环代理；桌面 Qt 14 类 OSG 3D + 本地外参投影；WebViz 共享核驱动 Foxglove 与 Rerun | SSH 终端快速完成服务编排、频率、丢包与字段定界；实时流与 `bag2mcap` / `bag2rrd` 离线转码 100% 共用唯一转换逻辑 |
 | **跨平台体量与裁剪交付** | 重度绑定 Linux；单 FastDDS 示例 **993.1 KB**、**102 个 `.so`**；30 节点 **816 MB / 300 线程** | 原生覆盖 Linux、QNX 7/8、Android、Windows、macOS；Android AOSP 局部 RTTI 静态库隔离；支持 CMake / Conan / vcpkg 精细裁剪 | 单 FastDDS 示例仅 **48.0 KB（小 20.7 倍）**、依赖 **14 个 `.so`（少 7.3 倍，闭合 21.95 vs 29.17 MB）**；30 节点收敛快 **32%**、省 **293 MB**、少 **90 线程** |
 
 ### 国产自主可控与性能之外的多维工程价值
@@ -234,7 +234,7 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 
 跨网段观测与双域桥接由 **`vlink-proxy`（`ProxyServer`）** 承担，客户端 `ProxyAPI::Mode` 覆盖完整 8 态（`kOffline`、`kObserveOne`、`kObserveAll`、`kRecord`、`kPlay`、`kEdit`、`kAuto`、`kAutoAndObserveAll`）。控制面走加密 Bitsery 通道与 128-bit 会话 Token（5 秒无心跳判定断线，重连自动恢复 `last_control`）；数据面按部署场景在 `ProxyData`（固定结构 80 B 另附头尾与变长载荷）中继、本机直连 SHM 与进程内回调之间切换。针对双代理跨网双向桥接极易引发的发布风暴，VLink 从协议层焊死四道防线：镜像发布端打上 `proxy.bridge="1"` 属性，`DiscoveryReporter` 在端点记录中写入可选标记 `bridge=1`（其后可附 `native=1`），`ProxyServer::update_all()` 汇总快照时对带标记进程记录清除 `kPublisher` 位保留其余角色，同时反向订阅关闭自身发现并在同机跳过 SHM 镜像。
 
-终端侧按 Unix 哲学拆出 **10 个独立可裁剪 CLI 工具**：零图形界面下敲 `vlink-monitor -x --dot`，右侧用 Braille 盲文双倍密度点阵绘制四路实时曲线，盯上异常话题**按回车直接拉起 `vlink-eproto` 或 `vlink-efbs` 免编译动态解码实时字段**；`vlink-parse` 支持 **11 类输出**与内嵌 ExprTk 表达式，配合 `--event` 一条命令即可从几十 GB 录包中按跨话题条件自动切包；上车前执行 `vlink-check diag`，一次性跨五平台体检网卡 MTU、组播路由、内核缓冲、`/dev/shm` 与守护进程等 35+ 项环境指标；配合 `vlink-bag`（9 子命令断电修复与格式互转）、`vlink-bench`、`vlink-trigger`、`vlink-list` 与 `vlink-info`，覆盖车机终端全生命周期排障。
+终端侧按 Unix 哲学拆出 **11 个独立可裁剪 CLI 工具**：零图形界面下敲 `vlink-monitor -x --dot`，右侧用 Braille 盲文双倍密度点阵绘制四路实时曲线，盯上异常话题**按回车直接拉起 `vlink-eproto` 或 `vlink-efbs` 免编译动态解码实时字段**；`vlink-parse` 支持 **11 类输出**与内嵌 ExprTk 表达式，配合 `--event` 一条命令即可从几十 GB 录包中按跨话题条件自动切包；上车前执行 `vlink-check diag`，一次性跨五平台体检网卡 MTU、组播路由、内核缓冲、`/dev/shm` 与守护进程等 35+ 项环境指标；配合 `vlink-launcher`（TOML 声明式编排、DAG 依赖、看门狗、跨终端热启停与交互 TUI）、`vlink-bag`（9 子命令断电修复与格式互转）、`vlink-bench`、`vlink-trigger`、`vlink-list` 与 `vlink-info`，覆盖车机终端全生命周期排障与运维。
 
 ### 4.2 桌面 Qt 三件套与 WebViz 同源双引擎（对比 RViz2）
 

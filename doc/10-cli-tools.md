@@ -22,6 +22,7 @@ VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlin
 | 命令行 | `vlink-monitor` | 实时监控话题的频率、速率、丢包率与时延 |
 | 命令行 | `vlink-bag` | 录制、回放与运维消息数据包 |
 | 命令行 | `vlink-trigger` | 内存触发录制（EDR）：后台滚动缓冲，事件触发落盘触发点前后窗口 |
+| 命令行 | `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`），支持服务模式（`--server`/`run`/`exec`/`host`）与运维 CLI/TUI（`--cli`/`validate`/`inspect`/`graph`/`list`/`ps`/`status`/`top`/`start\|stop\|restart-unit`/`start\|stop\|restart-group`/`wait-ready`/`events`/`stop`） |
 | 命令行 | `vlink-parse` | 从话题或 bag 提取字段，导出 CSV/JSON/图像/点云 |
 | 命令行 | `vlink-eproto` / `vlink-efbs` | 订阅/发布 Protobuf / FlatBuffers 消息并在终端解析显示 |
 | 命令行 | `vlink-bench` | 发布/订阅性能基准测试与报告 |
@@ -730,4 +731,5 @@ vlink-bag record /tmp/test.vdb -d 30
 - [录制与回放](09-recording.md)：bag 文件格式与录制/回放 C++ API
 - [可视化工具](11-visualization.md)：桌面 Viewer 套件与 Web 可视化（Foxglove / Rerun）
 - [可观测性](12-observability.md)：服务发现与代理监控（`vlink-proxy`）
+- [Launcher 编排与调度器](16-launcher.md)：模块与进程编排工具（`vlink-launcher`，快捷 `launcher`）
 - [集成与环境变量](13-integration.md)：完整 `VLINK_*` 环境变量清单与 C API

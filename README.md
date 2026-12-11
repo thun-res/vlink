@@ -154,7 +154,7 @@ VLink 由三个协同的仓库构成：
 
 > 📄 **[VLink 技术白皮书](doc/00-whitepaper.md)** —— 行业背景、技术论证、横向对比与性能分析的完整学术论述。
 
-以下为面向使用的学习路径（16 篇），建议顺序阅读。
+以下为面向使用的学习路径（17 篇），建议顺序阅读。
 
 **入门**
 
@@ -185,7 +185,7 @@ VLink 由三个协同的仓库构成：
 
 | 文档 | 内容 |
 | --- | --- |
-| [10. CLI 工具](doc/10-cli-tools.md) | 10 个命令行工具 |
+| [10. CLI 工具](doc/10-cli-tools.md) | 11 个命令行工具 |
 | [11. 可视化（Viewer / WebViz）](doc/11-visualization.md) | 桌面 Viewer 与 Foxglove / Rerun 桥接 |
 | [12. 服务发现与代理监控](doc/12-observability.md) | 拓扑发现与跨网段观测 |
 
@@ -196,6 +196,7 @@ VLink 由三个协同的仓库构成：
 | [13. 集成与扩展](doc/13-integration.md) | C API、插件系统、环境变量 |
 | [14. 速查与故障排查](doc/14-reference.md) | 单页 API/URL/QoS/CLI 参考与症状索引 |
 | [15. 测试与贡献规范](doc/15-contributing.md) | 测试框架与贡献流程 |
+| [16. Launcher 编排与调度器](doc/16-launcher.md) | 轻量级模块与进程编排、无感插件/进程切换、确定性调度与看门狗守护 |
 
 ---
 

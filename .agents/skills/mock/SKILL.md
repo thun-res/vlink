@@ -19,7 +19,7 @@ description: >-
 
 | 模块 | 分册 | 主要目标 |
 | ---- | ---- | -------- |
-| CLI | [CLI.md](references/CLI.md) | 10 个 `cli/*` 工具及全部子命令 |
+| CLI | [CLI.md](references/CLI.md) | 11 个命令行工具(`cli/*` 10 个 + `vlink-launcher`)及全部子命令 |
 | Proxy | [PROXY.md](references/PROXY.md) | `vlink-proxy`、发现、转发与进程生命周期 |
 | Viewer | [VIEWER.md](references/VIEWER.md) | `vlink-viewer`、`vlink-player`、`vlink-analyzer` |
 | WebViz | [WEBVIZ.md](references/WEBVIZ.md) | Foxglove、Rerun、bag2mcap、bag2rrd |

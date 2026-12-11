@@ -8,7 +8,7 @@
         <mxCell id="title" value="examples/ Directory Layout" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=24;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="20" y="20" width="1520" height="34" as="geometry" />
         </mxCell>
-        <mxCell id="subtitle" value="15 categories  ·  32 standalone example projects  ·  each leaf is a self-contained CMake subproject  ·  see examples/README.md" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#546e7a;" vertex="1" parent="1">
+        <mxCell id="subtitle" value="16 categories  ·  36 standalone example projects (33 apps + 3 FastBuffer plugins)  ·  each leaf is a self-contained CMake subproject  ·  see examples/README.md" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#546e7a;" vertex="1" parent="1">
           <mxGeometry x="20" y="56" width="1520" height="22" as="geometry" />
         </mxCell>
 
@@ -70,8 +70,11 @@
         <mxCell id="cat_fastbuffer" value="&lt;b&gt;fastbuffer/&lt;/b&gt;  (3)&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;cuda · hip · hbmem&lt;br/&gt;SDK plugins (opt-in)&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffcdd2;strokeColor=#d32f2f;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#b71c1c;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="415" y="452" width="355" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="cat_samples" value="&lt;b&gt;samples/&lt;/b&gt;  (9; default build 8)&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;helloworld · ping_pong · shm_raw · someip_flat · ddsc_proto&lt;br/&gt;dds_dynamic · fdbus_proto · pub_sub_fbs · dds_idl (disabled)&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#e65100;verticalAlign=middle;align=center;" vertex="1" parent="1">
-          <mxGeometry x="790" y="452" width="730" height="80" as="geometry" />
+        <mxCell id="cat_launcher" value="&lt;b&gt;launcher/&lt;/b&gt;  (4)&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;seamless_switch · deterministic_pipeline&lt;br/&gt;watchdog_daemon · robot_stack&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1bee7;strokeColor=#8e24aa;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#4a148c;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="790" y="452" width="355" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cat_samples" value="&lt;b&gt;samples/&lt;/b&gt;  (9; default build 8)&lt;br/&gt;&lt;span style=&quot;font-size:10px;&quot;&gt;helloworld · ping_pong · shm_raw · someip_flat&lt;br/&gt;ddsc_proto · dds_dynamic · fdbus_proto · pub_sub_fbs&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#e65100;verticalAlign=middle;align=center;" vertex="1" parent="1">
+          <mxGeometry x="1165" y="452" width="355" height="80" as="geometry" />
         </mxCell>
 
         <!-- Legend strip -->
@@ -90,7 +93,7 @@
         <mxCell id="lg3" value="Comm / Serialization / QoS / Nodes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=11;fontColor=#0d47a1;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="512" y="574" width="260" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="lg4" value="Tooling (Recording / Proxy)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1bee7;strokeColor=#8e24aa;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=11;fontColor=#4a148c;align=center;verticalAlign=middle;" vertex="1" parent="1">
+        <mxCell id="lg4" value="Tooling (Recording / Proxy / Launcher)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1bee7;strokeColor=#8e24aa;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=11;fontColor=#4a148c;align=center;verticalAlign=middle;" vertex="1" parent="1">
           <mxGeometry x="784" y="574" width="240" height="24" as="geometry" />
         </mxCell>
         <mxCell id="lg5" value="Plugin / C API (extension)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffcdd2;strokeColor=#d32f2f;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=11;fontColor=#b71c1c;align=center;verticalAlign=middle;" vertex="1" parent="1">

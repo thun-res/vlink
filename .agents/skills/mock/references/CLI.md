@@ -7,8 +7,8 @@
 ## 1. 公共入口
 
 对每个已构建工具执行 `--help`、`--version` 和一个明确的非法参数。
-再覆盖 24 个子命令的 `<tool> <subcommand> --help`:bag 9 个、bench
-4 个、check 3 个、eproto 3 个、efbs 3 个、trigger 2 个。构建树只测试
+再覆盖 43 个子命令的 `<tool> <subcommand> --help`:bag 9 个、bench
+4 个、check 3 个、eproto 3 个、efbs 3 个、trigger 2 个、launcher 19 个。构建树只测试
 完整 `vlink-*` 名称,安装阶段生成的短别名不在此冒充已覆盖。
 
 | 工具 | 业务场景 |
@@ -23,6 +23,7 @@
 | `vlink-eproto` | `pub`、`sub`、`import` |
 | `vlink-efbs` | `pub`、`sub`、`import` |
 | `vlink-bench` | `run`、`plot`、`pub`、`sub` 的参数入口 |
+| `vlink-launcher` | `run`、`exec`、`host`、`validate`、`inspect`、`graph`、`list`、`ps`、`status`、`top`、`stop`、`start-unit`/`stop-unit`/`restart-unit`、`start-group`/`stop-group`/`restart-group`、`wait-ready`、`events` |
 
 帮助、版本和非法参数只验证解析层。对每个子进程仅设置
 `VLINK_LOG_FILE_LEVEL=OFF`,避免帮助命令创建文件日志;不得永久修改

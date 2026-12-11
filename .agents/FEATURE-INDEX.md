@@ -172,3 +172,13 @@ API §14.22、Bag/C API/安全排障 §14.23、错误文本反查 §14.24。
 §15.8–§15.12(分支/Commit/PR 规范);代码风格与静态检查 §15.13/§15.14;
 文档同步规则 §15.16(配套 `/sync-review` skill);API/ABI 兼容与 SemVer
 §15.17;评审与禁止事项 §15.19。
+
+## 16. Launcher 编排与调度器(`doc/16`)
+
+| 功能 | 代码入口 | 文档小节 |
+| ---- | -------- | -------- |
+| 统一模块接口(`LauncherModule`/`LauncherComponent`/`LauncherCoroutineModule`)与插件/进程无感切换 | `include/vlink/external/launcher_api.h`、`launcher/{module,component}.h`、`src/external/launcher_api/api/` | `doc/16` §16.1 |
+| 调度器与任务编排(`LauncherScheduler`: 队列/双后端定时器/`exec`/DAG/OS 策略/协程) | `include/vlink/external/launcher/scheduler.h`、`src/external/launcher_api/api/launcher_scheduler.cc` | `doc/16` §16.2/§16.3 |
+| 功能组(`[[group]]`)、类 systemd `depends_on`/`after` 依赖、编排器控制面与四阶段停机 | `include/vlink/external/launcher_server.h`、`launcher/launcher.h`、`src/external/launcher_api/server/` | `doc/16` §16.4/§16.6/§16.7 |
+| 类 systemd 心跳守护(`LauncherNotify`)、Linux cgroup v2 / Windows Job 资源配额 | `src/external/launcher_api/api/launcher_notify.cc`、`server/launcher_limits.cc` | `doc/16` §16.5 |
+| 统一 CLI(`vlink-launcher`/`launcher`)、环境变量(`VLINK_LAUNCHER_*`)与 Python API | `src/external/launcher_api/launcher.cc`、`src/external/python_api/launcher.cc`、`examples/launcher/` | `doc/16` §16.8 |

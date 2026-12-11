@@ -63,6 +63,7 @@ test/
 ├── base/              # 基础库：logger/bytes/timer/message_loop 等
 ├── extension/         # bag/discovery/qos/security 等扩展
 ├── impl/              # 内部实现（url/transport/各 *Impl）
+├── launcher/          # Launcher 编排、调度器、组件与 CLI 集成测试
 ├── transports/        # 各后端 *Transport 单元测试
 ├── zerocopy/          # CameraFrame/PointCloud 等零拷贝容器
 └── idl/               # 测试用 .proto / .fbs / .idl

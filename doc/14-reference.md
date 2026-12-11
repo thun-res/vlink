@@ -279,8 +279,9 @@ if (pub.is_support_loan()) {
 | `vlink-efbs` | FlatBuffers 动态 pub/sub | `pub` / `sub` / `import` |
 | `vlink-bench` | 基准测试与报告 | `run` / `plot` / `pub` / `sub` |
 | `vlink-proxy` | 远程监控守护进程（可内嵌 iox-roudi） | — |
+| `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`） | `[--server] run/exec/host` · `[--cli] validate/inspect/graph/list/ps/status/top/start\|stop\|restart-unit/start\|stop\|restart-group/wait-ready/events/stop` |
 
-各工具完整参数见 [命令行工具](10-cli-tools.md)；`vlink-proxy` 见 [可观测性](12-observability.md)。
+各工具完整参数见 [命令行工具](10-cli-tools.md)；`vlink-proxy` 见 [可观测性](12-observability.md)；`vlink-launcher` 见 [Launcher 编排与调度器](16-launcher.md)。
 
 ---
 
@@ -307,6 +308,7 @@ if (pub.is_support_loan()) {
 | `VLINK_TRANSPORT_PLUGINS` | 首次 URL 初始化前设置：最终值 `auto` 按需加载未链接的已知共享 transport，`none` / 空值关闭插件加载，其他非空值为显式预加载列表；模式值大小写不敏感 |
 | `VLINK_URL_PLUGINS` | 兼容旧名，在 `VLINK_TRANSPORT_PLUGINS` 未设置或为空时读取 |
 | `VLINK_BAG_PATH` | 进程级全局录制的 bag 文件路径（后缀须为 `.vdb`/`.vdbx`/`.vcap`/`.vcapx`），录制经过 Bytes 路径的普通六原语收发 action；限制见 [消息录制与回放](09-recording.md) |
+| `VLINK_LAUNCHER_URL_PREFIX` / `VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_PLUGIN_DIR` / `VLINK_LAUNCHER_HOST_BIN` | Launcher 内部 VLink 通道 URL 前缀、内嵌 ProxyServer 开关、额外插件搜索目录与托管进程加载器路径覆盖；完整环境变量列表见 [Launcher](16-launcher.md) |
 
 如需逐节点而非进程级录制，可调用 API 层唯一录制钩子 `node.set_record_path(path)`：按相同后缀规则（`.vdb`/`.vdbx`/`.vcap`/`.vcapx`，不支持的后缀静默禁用）单独开启该节点的收发录制；`intra://` 不支持（触发 fatal 日志），`dds://` CDR 按完整封装字节录制。
 
@@ -325,7 +327,7 @@ vlink_generate_cpp(TARGET gen PROTO msg.proto)
 target_link_libraries(app PRIVATE gen)
 ```
 
-常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`。
+常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`、`vlink::proxy_server`、`vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）。
 
 | 构建选项 | 默认 | 说明 |
 | --- | :-: | --- |
@@ -337,6 +339,7 @@ target_link_libraries(app PRIVATE gen)
 | `ENABLE_LOG_BACKEND` | ON（Android/QNX 为 OFF） | 自研日志后端；Android/QNX/Linux 可设为 OFF 使用平台日志 |
 | `ENABLE_C_API` | ON | C ABI 库 |
 | `ENABLE_PROXY` | ON | proxy / vlink-proxy |
+| `ENABLE_LAUNCHER` | ON | launcher_api / launcher_server / vlink-launcher |
 | `ENABLE_VIEWER` / `ENABLE_WEBVIZ` | OFF | Qt GUI / Foxglove · Rerun 桥接 |
 
 后端裁剪开关 `SKIP_*` 与完整选项表见 [快速开始](01-started.md)。
@@ -652,4 +655,4 @@ if (!pub.init()) {
 - 基础库 [08-base-library](08-base-library.md) · 录制与回放 [09-recording](09-recording.md)
 - 命令行工具 [10-cli-tools](10-cli-tools.md) · 可视化 [11-visualization](11-visualization.md)
 - 可观测性 [12-observability](12-observability.md) · 集成 [13-integration](13-integration.md)
-- 贡献规范 [15-contributing](15-contributing.md) · 回根目录 [README.md](../README.md)
+- 贡献规范 [15-contributing](15-contributing.md) · 服务编排与 Launcher [16-launcher](16-launcher.md) · 回根目录 [README.md](../README.md)

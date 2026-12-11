@@ -14,6 +14,11 @@ skill 与 `tools/format.sh` 的既定范围执行全仓机械格式化。
 - 没有第二个真实用例不抽 helper、基类或通用接口。
 - 不预留未使用的模板参数、配置项、策略和扩展点。
 - 删除本次引入或直接触及的死代码,不顺手清理无关历史。
+- **接口收敛与分层**:公开类型优先收拢到扁平 `namespace vlink`,按职责拆分客户端与服务端头文件(`include/vlink/external/<mod>_api.h` + `<mod>_server.h`,细分子头收敛在 `<mod>/` 下);源码目录与 `proxy_api` 保持对称(`src/external/<mod>_api/{api/,server/}`),不在子目录名中重复模块前缀。
+- **不把简单问题复杂化**:公开接口、示例与文档默认走最简惯用写法(如 `Publisher<T>(url)` 默认构造初始化,非必要不引入 `InitType::kWithoutInit` + 手动 `init()`);运行期部署开关灵活复用 `VLINK_<MODULE>_*` 环境变量,严格遵循 `CLI/API > 配置文件显式字段 > 环境变量 > 内置默认` 优先级。
+- **“同作者”代码细节一致性**:新增模块前必须先通读相邻模块(如 `src/external/proxy_api/` 与 `src/base/`)，在头文件分组(`src/` 优先 `#include <vlink/...>`、`include/vlink/` 内使用相对 `#include "./..."`)、常量初始化、命名节奏、日志前缀、分支预测、锁粒度与注释形态上做到像同一人所写，不引入割裂风格。
+- **头文件声明与实现分离**:公开头文件(`include/vlink/`)类定义内只保留声明，不在类体中直接内联函数实现；必要的内联或模板实现统一放到文件末尾，以 `////////////////////////////////////////////////////////////////` / `/// Details` / `////////////////////////////////////////////////////////////////` 分隔(参考 `include/vlink/base/bytes.h`)，非模板实现优先下沉到 `.cc` 以减少依赖和编译膨胀。
+- **声明与实现严格同序**:同一作用域或类内的函数/成员方法，其实现顺序必须与声明顺序严格一致——头文件类声明顺序、`/// Details` 内联实现顺序以及 `.cc` 源文件定义顺序须逐项一一对应，不得交叉或错位。
 
 ## 2. 复用优先：VLink base 基础库
 
@@ -25,11 +30,12 @@ skill 与 `tools/format.sh` 的既定范围执行全仓机械格式化。
 | 类型擦除回调 | `Function` / `MoveFunction` | `std::function`、手写虚接口 |
 | 字节缓冲 | `Bytes`(移动或显式 `shallow_copy`) | `vector<uint8_t>` 裸传、自制 buffer |
 | 日志 | `Logger` 及日志宏 | `printf` / `iostream` / 新日志库 |
-| 事件循环/定时 | `MessageLoop`、`Timer` | 手写 `std::thread` + sleep 轮询 |
-| 并行 | `ThreadPool`、MultiLoop、graph_task | 自建线程池 |
-| 条件变量 | `vlink::ConditionVariable` | `std::condition_variable`(_any) |
+| 事件循环/超时调度 | `MessageLoop`、`Schedule`/`exec_task`、`TaskHandle`(`PostTaskOptions`)、`get_alive_state()` | 手写 `std::thread` + sleep 轮询、自造超时包装 |
+| 定时器与截止时间 | `Timer`、`WheelTimer`、`DeadlineTimer`、`ElapsedTimer` | 手动 `steady_clock` 截止差值循环、自制时间轮 |
+| 并行与协程 | `ThreadPool`、`MultiLoop`、`GraphTask`、`Coroutine`(`vlink::Co`) | 自建线程池、裸协程框架 |
+| 取消与同步原语 | `CancellationSource`/`CancellationToken`、`vlink::ConditionVariable` | 裸 `std::atomic<bool>` 取消轮询、`std::condition_variable`(_any) |
 | 并发原语/IPC | `base/` 并发工具、`sys_semaphore`、`sys_sharemem` | 平台裸 API |
-| 格式化 / UUID / 子进程 | `format.h`、`Uuid`、`Process` | 新依赖、手搓实现 |
+| 格式化 / UUID / 子进程 / 环境 | `format.h`、`Uuid`、`Process`、`Utils::get_env`/`Helpers` | 新依赖、手搓实现 |
 
 只有能力缺失且已有多个真实消费者时才考虑补充 `base/`。
 
@@ -71,6 +77,9 @@ Doxygen `@file` 块,要求见第 10 节。
 
 ## 4. 命名
 
+- **严禁新增 `namespace detail`**;文件内部辅助优先使用 `static` 函数/结构体或模块私有内部头(`*_common.h` / `*_internal.h`),公开符号收敛在扁平 `namespace vlink` 下。
+- 公开函数、选项与字段命名简短克制,去冗余词(如用 `set_create_group` 替代 `set_create_process_group`,上下文已明确时字段用 `policy` / `scheduler` / `mode` 而非冗长复合名)。
+- 环境变量统一采用 `VLINK_<MODULE>_<NAME>` 大写下划线命名,通过 `Utils::get_env()` 读取,列表值优先复用 `Helpers::split_any()`。
 - 模板参数以 `T` 结尾:`MsgT`、`TypeT`、`EnumT`、`UnderlyingT`、
   `SecT`,非类型参数同样(如 `size_t SboSizeT`);**单个字母的除外**
   (`typename T` 允许,不必写成 `TT`)。例:
@@ -112,6 +121,12 @@ Doxygen `@file` 块,要求见第 10 节。
 - 可预期失败沿用现有返回语义;只在既有契约允许且调用方可处理时抛出。
 - 异常不得穿过 C ABI、线程入口或未允许异常的回调;禁止空 `catch`、
   丢失上下文或用异常做普通控制流。
+- 除 C ABI 边界外禁止使用全局异常捕获 `catch (...)`,优先捕获具体异常
+  类型或 `const std::exception&`。
+- 严禁绕过 `vlink/base/` 已有跨平台封装(`Utils::get_env`/`set_env`/
+  `unset_env`、`Utils::yield_cpu`、`Utils::get_native_thread_id`、
+  `DeadlineTimer`、`ElapsedTimer`、`ConditionVariable`、`Helpers::*`
+  等)直接调用裸 OS 或标准库等价接口;仅在基础库确无封装时放行。
 
 ## 6. 并发
 

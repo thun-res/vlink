@@ -1,0 +1,104 @@
+<mxfile host="app.diagrams.net" modified="2026-12-10T00:00:00.000Z" agent="Antigravity" version="24.0.0" type="device">
+  <diagram id="launcher-architecture" name="Launcher Architecture">
+    <mxGraphModel dx="1120" dy="620" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1120" pageHeight="620" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="VLink Launcher Architecture" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=22;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="16" width="1040" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Write Module Once &#160;&#183;&#160; Switch Seamlessly Between In-Process Plugin and Managed Host Process" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#607d8b;" vertex="1" parent="1">
+          <mxGeometry x="40" y="50" width="1040" height="22" as="geometry" />
+        </mxCell>
+
+        <mxCell id="manifest" value="TOML Manifest&#10;[launcher] / [proxy] / [scheduler] / [[group]] / [[module]] / [[process]]" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e3f2fd;strokeColor=#1976d2;strokeWidth=1.5;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="92" width="330" height="58" as="geometry" />
+        </mxCell>
+
+        <mxCell id="orchestrator" value="vlink::Launcher  (launcher_server.h)&#10;DAG Validation &#183; Topological Start &#183; Reverse 4-Phase Stop" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.5;fontFamily=Helvetica;fontSize=12;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="405" y="92" width="360" height="58" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cli" value="vlink-launcher  (shortcut: launcher)&#10;--server: run|exec|host  &#183;  --cli: validate|inspect|graph|list|ps|status|top|wait-ready|events|*-unit|*-group|stop" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.5;fontFamily=Helvetica;fontSize=9;fontStyle=1;fontColor=#e65100;align=center;arcSize=10;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="800" y="92" width="280" height="58" as="geometry" />
+        </mxCell>
+
+        <mxCell id="arr_m2o" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="manifest" target="orchestrator">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr_c2o" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#ef6c00;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cli" target="orchestrator">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="plugin_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#90a4ae;strokeWidth=1.5;arcSize=4;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="196" width="330" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="plugin_hdr" value="mode = &quot;plugin&quot; &#160;&#183;&#160; Same Address Space" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;strokeWidth=1;fontFamily=Helvetica;fontSize=13;fontStyle=1;fontColor=#ffffff;align=left;spacingLeft=14;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="40" y="196" width="330" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="plugin_sched" value="LauncherScheduler (single / multi / deterministic)&#10;Queue: normal | lockfree | priority &#183; Timer &amp; WheelTimer&#10;OS Policy: default | fifo | rr  &#183;  CPU Affinity" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.2;fontFamily=Helvetica;fontSize=10;fontStyle=1;fontColor=#e65100;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="60" y="246" width="290" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="plugin_mod1" value="LauncherModule / LauncherComponent&amp;lt;M0,...&amp;gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#1b5e20;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="60" y="330" width="290" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="plugin_mod2" value="Single-Flight Strand &#183; C++20 Co::Task (opt)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#1b5e20;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="60" y="382" width="290" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="plugin_intra" value="Zero-Copy intra:// &amp; Deterministic step()" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e3f2fd;strokeColor=#1976d2;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="60" y="434" width="290" height="36" as="geometry" />
+        </mxCell>
+
+        <mxCell id="host_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#90a4ae;strokeWidth=1.5;arcSize=4;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="405" y="196" width="360" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="host_hdr" value="mode = &quot;process&quot; &#160;&#183;&#160; Managed Host Process" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;strokeWidth=1;fontFamily=Helvetica;fontSize=13;fontStyle=1;fontColor=#ffffff;align=left;spacingLeft=14;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="405" y="196" width="360" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="host_proc" value="vlink::Process (create_group = true)&#10;stdin JSON Spec &#183; Ready Handshake &#183; stdin EOF Stop" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="425" y="246" width="320" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="host_loader" value="vlink-launcher host  (Process Loader main)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.2;fontFamily=Courier New;fontSize=12;fontStyle=1;fontColor=#e65100;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="425" y="316" width="320" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="host_group" value="Single Module OR group=&quot;perception&quot;&#10;Loads Identical .so via FactoryCache + Scheduler" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=12;fontStyle=1;fontColor=#1b5e20;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="425" y="370" width="320" height="52" as="geometry" />
+        </mxCell>
+        <mxCell id="host_iso" value="Fault Isolation &#183; cgroup v2 / Win Job &#183; Watchdog &amp; Backoff" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e3f2fd;strokeColor=#1976d2;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="425" y="436" width="320" height="34" as="geometry" />
+        </mxCell>
+
+        <mxCell id="raw_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#90a4ae;strokeWidth=1.5;arcSize=4;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="800" y="196" width="280" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="raw_hdr" value="[[process]] &#160;&#183;&#160; External Binary" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;strokeWidth=1;fontFamily=Helvetica;fontSize=13;fontStyle=1;fontColor=#ffffff;align=left;spacingLeft=14;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="800" y="196" width="280" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="raw_proc" value="vlink::Process&#10;inherit_env=true &#183; create_group=true" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="820" y="246" width="240" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="raw_exec" value="Any Executable&#10;or VLINK_LAUNCHER_MAIN" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#1b5e20;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="820" y="320" width="240" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="raw_policy" value="LauncherNotify::ready / heartbeat / set_status&#10;watchdog_ms &#183; restart backoff &#183; cgroup v2 / Job&#10;SIGTERM -&gt; stop_timeout -&gt; SIGKILL" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e3f2fd;strokeColor=#1976d2;strokeWidth=1.2;fontFamily=Helvetica;fontSize=10;fontStyle=1;fontColor=#0d47a1;align=center;arcSize=10;" vertex="1" parent="1">
+          <mxGeometry x="820" y="384" width="240" height="86" as="geometry" />
+        </mxCell>
+
+        <mxCell id="arr_o2p" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="orchestrator" target="plugin_box">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr_o2h" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="orchestrator" target="host_box">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="arr_o2r" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#1976d2;exitX=0.75;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="orchestrator" target="raw_box">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="base_layer" value="VLink Native Reuse:  Encrypted VLink RPC (discovery=false) &#183; Embedded ProxyServer/RouDi &#183; Process &#183; Plugin &#183; MessageLoop / MultiLoop / GraphTask &#183; Timer / WheelTimer &#183; Coroutine (C++20) &#183; Python API" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eceff1;strokeColor=#607d8b;strokeWidth=1.5;fontFamily=Helvetica;fontSize=10;fontStyle=1;fontColor=#37474f;align=center;arcSize=10;shadow=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="520" width="1040" height="58" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
