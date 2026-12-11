@@ -21,6 +21,15 @@
  * limitations under the License.
  */
 
+/**
+ * @file bitsery_bytes.h
+ * @brief Internal Bitsery traits and bounded codec helpers for @c vlink::Bytes.
+ *
+ * @details
+ * Private, non-installed header shared by internal control/data-plane wire codecs
+ * (such as @c proxy_api and @c launcher_api). Must not be included from public headers.
+ */
+
 #pragma once
 
 #include <vlink/base/bytes.h>
@@ -38,6 +47,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <new>
 #include <string>
 #include <type_traits>
@@ -65,17 +75,25 @@ struct BufferAdapterTraits<vlink::Bytes> {
 
   // NOLINTNEXTLINE(readability-identifier-naming)
   static void increaseBufferSize(vlink::Bytes& c, size_t currSize, size_t minSize) {
-    const size_t cap = c.capacity();
-    size_t target;
+    static constexpr size_t kMaxTarget = std::numeric_limits<size_t>::max() - 63U;
 
-    if (cap == 0) {
+    if VUNLIKELY (minSize > kMaxTarget) {
+      throw std::bad_alloc{};
+    }
+
+    const size_t cap = c.capacity();
+    size_t target = 0U;
+
+    if (cap == 0U) {
       target = std::max<size_t>(minSize, vlink::Bytes::stack_size());
+    } else if (cap > (kMaxTarget - 64U) / 2U) {
+      target = (minSize + 63U) & ~size_t{63U};
     } else {
-      target = cap + (cap >> 1) + 64;
-      target -= target % 64;
+      target = cap + (cap >> 1U) + 64U;
+      target -= target % 64U;
 
       if (target < minSize) {
-        target = (minSize + 63) & ~size_t{63};
+        target = (minSize + 63U) & ~size_t{63U};
       }
     }
 
@@ -119,7 +137,17 @@ inline auto bounded(SerializerT& s, T& value, size_t limit) {
 
     return bitsery::maxSize(std::as_const(value), limit);
   } else {
-    return bitsery::maxSize(value, limit);
+    const auto& reader = s.adapter();
+    const size_t end_pos = reader.currentReadEndPos();
+    size_t eff_limit = limit;
+
+    if (end_pos > 0U) {
+      const size_t cur_pos = reader.currentReadPos();
+      const size_t max_possible = (end_pos > cur_pos + 1U) ? (end_pos - cur_pos - 1U) : 0U;
+      eff_limit = std::min(limit, max_possible);
+    }
+
+    return bitsery::maxSize(value, eff_limit);
   }
 }
 
@@ -135,7 +163,7 @@ inline bool encode_to_bytes(const T& src, Bytes& des, const char* log_tag = "Bit
   try {
     const size_t reserve_cap = std::max<size_t>(initial_capacity, Bytes::stack_size());
 
-    if (des.is_owner() && des.capacity() >= reserve_cap) {
+    if (des.is_owner() && des.offset() == 0U && des.capacity() >= reserve_cap) {
       if VUNLIKELY (!des.resize(des.capacity())) {
         des.clear();
         return false;
@@ -170,7 +198,7 @@ inline bool encode_to_bytes(const T& src, Bytes& des, const char* log_tag = "Bit
 
 template <typename T>
 inline bool decode_from_bytes(const Bytes& src, T& des, const char* log_tag = "BitseryCodec") noexcept {
-  if VUNLIKELY (src.empty() || src.data() == nullptr) {
+  if VUNLIKELY (src.size() == 0U || src.data() == nullptr) {
     des = T{};
     VLOG_T(log_tag, ": Empty payload, returning default-constructed value.");
     return true;

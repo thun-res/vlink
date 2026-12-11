@@ -40,8 +40,8 @@
 #include <utility>
 #include <variant>
 
-#include "../common/bitsery_bytes.h"
 #include "./launcher_common.h"
+#include "private/bitsery_bytes.h"
 
 namespace vlink {
 

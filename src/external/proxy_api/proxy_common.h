@@ -36,7 +36,7 @@
 #include <utility>
 #include <vector>
 
-#include "../common/bitsery_bytes.h"
+#include "private/bitsery_bytes.h"
 
 #define VLINK_PROXY_ENABLE_FILTER 1
 #define VLINK_PROXY_ENABLE_HANDSHAKE 1

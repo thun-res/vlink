@@ -591,7 +591,6 @@ if(ENABLE_TEST)
     set(VLINK_TEST_COVERAGE_EXCLUDES
         */build-*/*
         */src/external/c_api/*
-        */src/external/common/*
         */cli/*
         */src/external/exprtk_api/*
         */src/external/launcher_api/*

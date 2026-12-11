@@ -17,7 +17,7 @@ description: >-
 `cmake/functions/common.cmake`):注入 `-O0 -g -fprofile-arcs
 -ftest-coverage`;构建并运行 `vlink-test` 产生被测库 profile 数据,
 并生成 `coverage` 构建目标。排除目录由根 CMakeLists 的
-`VLINK_TEST_COVERAGE_EXCLUDES` 统一维护(`src/external/c_api/`、`src/external/common/`、
+`VLINK_TEST_COVERAGE_EXCLUDES` 统一维护(`src/external/c_api/`、
 `cli/`、`src/external/exprtk_api/`、`src/external/launcher_api/`、`src/external/proxy_api/`、
 `examples/launcher/`、`examples/proxy/`、`test/`、`thirdparty/` 等)。
 
