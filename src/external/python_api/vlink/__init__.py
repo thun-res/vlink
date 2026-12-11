@@ -35,6 +35,32 @@ try:
 except ImportError:
     _HAS_PROXY = False
 
+try:
+    from ._vlink_nanobind import Launcher, LauncherClient, LauncherNotify, LauncherScheduler  # noqa: F401
+    _HAS_LAUNCHER = True
+except ImportError:
+    _HAS_LAUNCHER = False
+
+if _HAS_LAUNCHER:
+    import os as _os
+    from pathlib import Path as _Path
+
+    _pkg_dir = _Path(__file__).resolve().parent
+    if _os.name == "nt":
+        _libs_dir = _pkg_dir.parent / "vlink.libs"
+        if _libs_dir.is_dir():
+            _libs_str = str(_libs_dir)
+            _cur_path = _os.environ.get("PATH", "")
+            if _libs_str not in _cur_path.split(_os.pathsep):
+                _os.environ["PATH"] = f"{_libs_str}{_os.pathsep}{_cur_path}" if _cur_path else _libs_str
+
+    if not _os.environ.get("VLINK_LAUNCHER_HOST_BIN"):
+        _exe_name = "vlink-launcher.exe" if _os.name == "nt" else "vlink-launcher"
+        for _candidate in (_pkg_dir / "bin" / _exe_name, _pkg_dir / _exe_name):
+            if _candidate.is_file():
+                _os.environ["VLINK_LAUNCHER_HOST_BIN"] = str(_candidate)
+                break
+
 __backend__ = "nanobind"
 __version__ = VERSION
 __all__ = [
@@ -61,3 +87,5 @@ if _HAS_MEMORY_RESOURCE:
     __all__.insert(__all__.index("MemoryPool") + 1, "MemoryResource")
 if _HAS_PROXY:
     __all__.extend(["ProxyAPI", "ProxyServer"])
+if _HAS_LAUNCHER:
+    __all__.extend(["Launcher", "LauncherClient", "LauncherNotify", "LauncherScheduler"])

@@ -79,6 +79,10 @@ def main_proxy() -> None:
     _run("vlink-proxy")
 
 
+def main_launcher() -> None:
+    _run("vlink-launcher")
+
+
 def main_foxglove() -> None:
     _run("vlink-foxglove")
 

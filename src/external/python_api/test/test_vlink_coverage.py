@@ -723,6 +723,244 @@ def test_url_remap_reload_and_errors():
     print("[PASS] UrlRemap reload + load-error path")
 
 
+def test_launcher_bindings():
+    proc = _vlink.Process()
+    assert not proc.get_create_group()
+    proc.set_create_group(True)
+    assert proc.get_create_group()
+
+    if not hasattr(_vlink, "Launcher"):
+        print("[SKIP] Launcher bindings disabled in build")
+        return
+
+    assert not _vlink.LauncherNotify.is_active()
+    assert _vlink.LauncherNotify.watchdog_ms() == 0
+
+    cfg = _vlink.LauncherScheduler.Config()
+    cfg.name = "py-det-sched"
+    cfg.mode = _vlink.LauncherScheduler.Mode.Deterministic
+    cfg.queue = _vlink.MessageLoopType.Priority
+
+    order = []
+    with _vlink.LauncherScheduler(cfg) as sched:
+        assert sched.add_task("sense", lambda: order.append("sense"), [], 300)
+        assert sched.add_task("plan", lambda: order.append("plan"), ["sense"], 200)
+        assert sched.add_task("ctrl", lambda: order.append("ctrl"), ["plan"], 100)
+        ok, err = sched.validate_graph()
+        assert ok and err == ""
+        assert not sched.has_cycle()
+        assert sched.task_order() == ["sense", "plan", "ctrl"]
+        assert "sense" in sched.export_dot()
+        assert sched.start()
+        assert sched.step()
+        assert sched.step_count() == 1
+        assert order == ["sense", "plan", "ctrl"]
+
+        fired = []
+        tid = sched.post_delayed(15, lambda: fired.append("delayed"), 100, _vlink.LauncherScheduler.TimerBackend.Wheel)
+        assert tid > 0
+        deadline = time.monotonic() + 2.0
+        while not fired and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert fired == ["delayed"]
+        assert sched.wait_for_idle(2000)
+
+        stats = sched.task_stats()
+        assert len(stats) == 3 and stats[0].runs == 1
+
+    # Verify a failing Python DAG task increments failures instead of runs.
+    err_cfg = _vlink.LauncherScheduler.Config()
+    err_cfg.name = "py-err-sched"
+    err_cfg.mode = _vlink.LauncherScheduler.Mode.Deterministic
+    with _vlink.LauncherScheduler(err_cfg) as err_sched:
+        def _boom():
+            raise ValueError("expected task failure")
+
+        assert err_sched.add_task("boom", _boom, [], 100)
+        assert err_sched.start()
+        assert err_sched.step()
+        err_stats = err_sched.task_stats()
+        assert len(err_stats) == 1
+        assert err_stats[0].runs == 0 and err_stats[0].failures == 1
+
+    # Verify remove_task releasing a Python callable whose __del__ calls task_stats() does not deadlock.
+    reentrant_sched = _vlink.LauncherScheduler()
+    del_called = []
+
+    class ReentrantTask:
+        def __call__(self):
+            pass
+
+        def __del__(self):
+            del_called.append(len(reentrant_sched.task_stats()))
+
+    assert reentrant_sched.add_task("temp", ReentrantTask(), [], 100)
+    assert reentrant_sched.remove_task("temp")
+    assert del_called == [0]
+
+    py_exe = sys.executable.replace("\\", "/")
+    notify_code = (
+        "import time, vlink\\n"
+        "assert vlink.LauncherNotify.is_active()\\n"
+        "vlink.LauncherNotify.set_status('py-ready')\\n"
+        "vlink.LauncherNotify.ready()\\n"
+        "for _ in range(200):\\n"
+        "    vlink.LauncherNotify.heartbeat()\\n"
+        "    time.sleep(0.05)\\n"
+    )
+    toml_text = (
+        '[launcher]\nname = "py-launcher-test"\nstop_timeout_ms = 2000\ndomain_id = 193\n\n'
+        '[proxy]\nenabled = false\n\n'
+        '[[group]]\nname = "workers"\n\n'
+        '[[process]]\nname = "py_worker"\ngroup = "workers"\n'
+        f'cmd = "{py_exe}"\n'
+        f'args = ["-c", "{notify_code}"]\n'
+        'notify_ready = true\nwatchdog_ms = 1000\n'
+    )
+    with _vlink.Launcher() as launcher:
+        assert launcher.load_toml(toml_text), launcher.last_error()
+        ok, err = launcher.validate()
+        assert ok and err == ""
+        dep_ok, dep_items, dep_err = launcher.validate_deployment()
+        assert dep_ok and dep_err == "" and len(dep_items) >= 1 and dep_items[0].ok
+        assert launcher.startup_order() == ["py_worker"]
+        assert "py_worker" in launcher.export_dot()
+        assert launcher.start(), launcher.last_error()
+        assert isinstance(launcher.dag_diagnostics(), list)
+        st = launcher.unit_status("py_worker")
+        assert st is not None
+        assert st.state == _vlink.Launcher.UnitState.Running
+        assert st.ready
+        assert st.notify_ready
+        assert st.watchdog_ms == 1000
+        assert st.host_key == "py_worker"
+        assert st.status_text == "py-ready"
+        evs = launcher.events(16)
+        assert len(evs) >= 1
+        assert any(ev.unit == "py_worker" for ev in evs)
+        assert launcher.stop_group("workers"), launcher.last_error()
+        st2 = launcher.unit_status("py_worker")
+        assert st2 is not None and st2.state == _vlink.Launcher.UnitState.Stopped and st2.manually_stopped
+        assert launcher.start_group("workers"), launcher.last_error()
+        st3 = launcher.unit_status("py_worker")
+        assert st3 is not None and st3.state == _vlink.Launcher.UnitState.Running
+        assert launcher.stop_unit("py_worker"), launcher.last_error()
+
+    # Verify scheduler callback invoking stop() / wait_for_idle() raises RuntimeError instead of deadlocking.
+    cb_err = []
+    cb_cfg = _vlink.LauncherScheduler.Config()
+    cb_cfg.name = "py-reentry-guard"
+    cb_cfg.mode = _vlink.LauncherScheduler.Mode.Single
+    with _vlink.LauncherScheduler(cb_cfg) as cb_sched:
+        assert cb_sched.start()
+
+        def _try_reenter():
+            try:
+                cb_sched.stop()
+            except RuntimeError:
+                cb_err.append("stop_guard")
+            try:
+                cb_sched.wait_for_idle(100)
+            except RuntimeError:
+                cb_err.append("idle_guard")
+
+        assert cb_sched.post(_try_reenter)
+        assert cb_sched.wait_for_idle(2000)
+    assert cb_err == ["stop_guard", "idle_guard"]
+
+    # Live background Launcher.serve() + LauncherClient (name & PID) + control_instance + wait_instance_ready + security toggle
+    live_name = f"py-live-srv-{os.getpid()}"
+    live_dom = 194
+    live_key = "py-cov-secret-key"
+    live_code = (
+        "import time, vlink\\n"
+        "vlink.LauncherNotify.set_status('py-live-ok')\\n"
+        "vlink.LauncherNotify.ready()\\n"
+        "while True:\\n"
+        "    vlink.LauncherNotify.heartbeat()\\n"
+        "    time.sleep(0.05)\\n"
+    )
+    live_toml = (
+        f'[launcher]\nname = "{live_name}"\nstop_timeout_ms = 2000\ndomain_id = {live_dom}\n'
+        f'security = true\nsecurity_key = "{live_key}"\n\n'
+        '[proxy]\nenabled = false\n\n'
+        '[[group]]\nname = "g_live"\n\n'
+        '[[process]]\nname = "live_worker"\ngroup = "g_live"\n'
+        f'cmd = "{py_exe}"\nargs = ["-c", "{live_code}"]\n'
+        'notify_ready = true\nwatchdog_ms = 1500\n'
+    )
+
+    srv_rc = []
+    srv_launcher = _vlink.Launcher()
+    assert srv_launcher.load_toml(live_toml), srv_launcher.last_error()
+    srv_thread = threading.Thread(target=lambda: srv_rc.append(srv_launcher.serve()), daemon=True)
+    srv_thread.start()
+    try:
+        ok_tr = _vlink.Launcher.TransportConfig()
+        ok_tr.domain_id = live_dom
+        ok_tr.security = True
+        ok_tr.security_key = live_key
+
+        ready_ok, ready_msg = _vlink.Launcher.wait_instance_ready(live_name, "live_worker", 6000, ok_tr)
+        assert ready_ok, f"wait_instance_ready failed: {ready_msg}"
+
+        cli_name = _vlink.LauncherClient(live_name, ok_tr)
+        snap = cli_name.query(2000)
+        assert snap is not None and snap.name == live_name and snap.running and snap.pid == os.getpid()
+
+        cli_pid = _vlink.LauncherClient(str(os.getpid()), ok_tr)
+        snap_pid = cli_pid.query(2000)
+        assert snap_pid is not None and snap_pid.name == live_name
+
+        bad_tr = _vlink.Launcher.TransportConfig()
+        bad_tr.domain_id = live_dom
+        bad_tr.security = True
+        bad_tr.security_key = "wrong-py-key"
+        assert _vlink.LauncherClient(live_name, bad_tr).query(500) is None
+
+        ctl = _vlink.Launcher.control_instance(
+            live_name, _vlink.Launcher.ControlOp.RestartUnit, "live_worker", 6000, ok_tr
+        )
+        assert ctl.ok and ctl.request_id != ""
+
+        bad_ctl = _vlink.Launcher.control_instance(
+            live_name, _vlink.Launcher.ControlOp.StopUnit, "no_such_unit", 3000, ok_tr
+        )
+        assert not bad_ctl.ok and bad_ctl.code != ""
+
+        assert _vlink.Launcher.stop_instance(live_name, 5000, ok_tr)
+    finally:
+        srv_launcher.request_stop()
+        srv_thread.join(timeout=8.0)
+        assert not srv_thread.is_alive(), "Launcher.serve() thread did not exit"
+    assert srv_rc == [0], f"unexpected serve rc: {srv_rc}"
+
+    tr = _vlink.Launcher.TransportConfig()
+    tr.url_prefix = "dds://"
+    assert tr.announce_url == "" and tr.status_url == "" and tr.control_url == "" and tr.notify_url == ""
+    tr.domain_id = 193
+    tr.native_mode = True
+    pc = _vlink.Launcher.ProxyConfig()
+    assert pc.enabled is True
+    assert pc.async_ is False
+    assert pc.use_iox is False
+    assert pc.runnable_version_major == 1
+    assert pc.bridge is None
+    br = _vlink.Launcher.ProxyConfig.BridgeConfig()
+    br.domain_id = 42
+    br.reliable = True
+    pc.bridge = br
+    assert pc.bridge is not None and pc.bridge.domain_id == 42 and pc.bridge.reliable is True
+    cfg_l = _vlink.Launcher()
+    assert cfg_l.load_toml("[launcher]\nname = 'py-pc'\n[[module]]\nname = 'm'\nlib = 'x'\nclass = 'C'\n")
+    assert cfg_l.set_proxy_config(pc)
+    assert cfg_l.proxy_config().bridge is not None and cfg_l.proxy_config().bridge.domain_id == 42
+    assert isinstance(_vlink.Launcher.list_instances(tr), list)
+    cli = _vlink.LauncherClient("nonexistent-py-inst", tr)
+    assert cli.query(200) is None
+    print("[PASS] Launcher, LauncherClient, LauncherScheduler, LauncherNotify & Process.set_create_group")
+
+
 if __name__ == "__main__":
     _vlink.Logger.init("py_coverage")
     print(f"VLink Coverage Test - v{_vlink.VERSION}")
@@ -755,6 +993,7 @@ if __name__ == "__main__":
     test_message_loop_post_task_failure_after_quit()
     test_bytes_buffer_protocol_roundtrip()
     test_url_remap_reload_and_errors()
+    test_launcher_bindings()
 
     print("=" * 60)
     print("ALL COVERAGE TESTS PASSED!")
