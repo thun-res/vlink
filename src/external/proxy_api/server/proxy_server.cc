@@ -307,6 +307,18 @@ ProxyServer::ProxyServer(const Config& config) : impl_(std::make_unique<Impl>())
             self.impl_->discovery_viewer->quit(true);
             self.impl_->discovery_viewer->wait_for_quit();
           }
+
+#if VLINK_PROXY_ENABLE_HANDSHAKE
+          self.impl_->handshake_srv.reset();
+#endif
+          self.impl_->data_sub.reset();
+          self.impl_->bridge_api.reset();
+          self.impl_->data_pub.reset();
+          self.impl_->time_pub.reset();
+          self.impl_->info_pub.reset();
+          self.impl_->control_sub.reset();
+          self.impl_->discovery_viewer.reset();
+          self.impl_->runnable_plugin.clear();
         }
 
         ProxyServerGlobal::get().has_quit.store(false, std::memory_order_release);
@@ -320,8 +332,7 @@ ProxyServer::ProxyServer(const Config& config) : impl_(std::make_unique<Impl>())
   // CLOG_I("ProxyServer: Auth token issued (prefix=%.8s..., length=%zu).", impl_->token.c_str(), impl_->token.size());
 #endif
 
-  // intra_bind
-  static std::string intra_bind = Utils::get_env("VLINK_INTRA_BIND");
+  const std::string intra_bind = Utils::get_env("VLINK_INTRA_BIND");
 
   if (!intra_bind.empty()) {
     impl_->has_intra_bind = true;

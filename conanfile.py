@@ -353,7 +353,9 @@ class VLinkConan(ConanFile):
             if not self.options.shared:
                 self.cpp_info.components["proxy_server"].defines.append("VLINK_PROXY_SERVER_LIBRARY_STATIC")
             self.cpp_info.components["proxy_server"].set_property("cmake_target_name", "vlink::proxy_server")
-            self.cpp_info.components["proxy_server"].set_property("cmake_target_aliases", ["vlink-proxy_server"])
+            self.cpp_info.components["proxy_server"].set_property(
+                "cmake_target_aliases", ["vlink-proxy_server", "vlink::proxy"]
+            )
 
         if self.options.enable_launcher:
             self.cpp_info.components["launcher_api"].libs = ["vlink-launcher_api"]

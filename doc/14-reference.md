@@ -327,7 +327,7 @@ vlink_generate_cpp(TARGET gen PROTO msg.proto)
 target_link_libraries(app PRIVATE gen)
 ```
 
-常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`、`vlink::proxy_server`、`vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）。
+常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`、`vlink::proxy_server`（别名 `vlink::proxy`）、`vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）。
 
 | 构建选项 | 默认 | 说明 |
 | --- | :-: | --- |

@@ -209,8 +209,8 @@ output/
 | `ENABLE_LOG_BACKEND` | `ON`（Android/QNX 为 `OFF`） | 自研日志后端；Android/QNX/Linux 可设为 `OFF` 使用平台日志 |
 | `ENABLE_C_API` | `ON` | 编译纯 C API 封装层 |
 | `ENABLE_PYTHON_API` | `OFF` | 编译 Python 绑定（需 Python + nanobind） |
-| `ENABLE_PROXY` | `ON` | 编译代理层（需至少一种 DDS 后端） |
-| `ENABLE_LAUNCHER` | `ON` | 编译 Launcher 模块库（`vlink::launcher_api`）、服务端库（`vlink::launcher_server`）与 `vlink-launcher` 工具 |
+| `ENABLE_PROXY` | `ON` | 编译代理层（`vlink::proxy_api`、`vlink::proxy_server` / `vlink::proxy` 及 `vlink-proxy`，需至少一种 DDS 后端） |
+| `ENABLE_LAUNCHER` | `ON` | 编译 Launcher 模块库（`vlink::launcher_api`）、服务端库（`vlink::launcher_server`，聚合别名 `vlink::launcher`）与 `vlink-launcher` 工具 |
 | `ENABLE_VIEWER` | `OFF` | 编译桌面 Viewer（需 Qt + `ENABLE_PROXY`） |
 | `ENABLE_WEBVIZ` | `OFF` | 编译 WebViz 桥接（Foxglove / Rerun，需 `ENABLE_PROXY`） |
 | `ENABLE_DOC` | `OFF` | 构建 Doxygen 文档（需 doxygen + graphviz） |
@@ -310,6 +310,8 @@ target_link_libraries(my_app PRIVATE vlink::vlink vlink::dds vlink::shm vlink::i
 | `vsomeip://` | `vlink::vsomeip` | 车载以太网 SOA（vsomeip，Beta） |
 | `mqtt://` | `vlink::mqtt` | IoT / 云端桥接（Beta） |
 | —（C 调用） | `vlink::c_api` | 纯 C API / 跨语言 FFI |
+| —（代理与桥接） | `vlink::proxy_api` / `vlink::proxy_server`（或 `vlink::proxy`） | 代理控制客户端与内嵌 `ProxyServer` |
+| —（编排与守护） | `vlink::launcher_api` / `vlink::launcher_server`（或 `vlink::launcher`） | 模块/组件开发与进程/插件编排守护 |
 
 > 其余后端（`ddsr` / `fdbus`）目标名同理，均为 `vlink::<scheme>`。完整后端对比见 [传输后端与 URL](04-transport.md)。
 
