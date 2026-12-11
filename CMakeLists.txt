@@ -130,6 +130,7 @@ option(ENABLE_CLI_CHECK "Enable cli-check" ON)
 option(ENABLE_CLI_BENCH "Enable cli-bench" ON)
 option(ENABLE_CLI_TRIGGER "Enable cli-trigger" ON)
 option(ENABLE_PROXY "Enable proxy" ON)
+option(ENABLE_LAUNCHER "Enable launcher" ON)
 option(ENABLE_VIEWER "Enable viewer" OFF)
 option(ENABLE_WEBVIZ "Enable webviz" OFF)
 option(ENABLE_EXPRTK "Enable exprtk expression engine (required by cli-parse/viewer/webviz)" ON)
@@ -232,14 +233,20 @@ if(ENABLE_CLI_EPROTO
     set(ENABLE_WEBVIZ OFF)
   endif()
 endif()
-if((ENABLE_PROXY OR ENABLE_TEST) AND NOT SKIP_DDS)
+if((ENABLE_PROXY
+    OR ENABLE_LAUNCHER
+    OR ENABLE_TEST)
+   AND NOT SKIP_DDS
+)
   find_package(fastdds CONFIG QUIET)
   find_package(fastrtps CONFIG QUIET)
 endif()
-if(ENABLE_PROXY)
+if(ENABLE_PROXY OR ENABLE_LAUNCHER)
   if(NOT SKIP_DDSC)
     find_package(CycloneDDS CONFIG QUIET)
   endif()
+endif()
+if(ENABLE_PROXY)
   if(NOT TARGET fastrtps
      AND NOT TARGET fastdds
      AND NOT TARGET CycloneDDS::ddsc
@@ -293,6 +300,7 @@ set(VLINK_ENABLE_CLI_CHECK ${ENABLE_CLI_CHECK})
 set(VLINK_ENABLE_CLI_TRIGGER ${ENABLE_CLI_TRIGGER})
 set(VLINK_ENABLE_EXPRTK ${ENABLE_EXPRTK})
 set(VLINK_ENABLE_PROXY ${ENABLE_PROXY})
+set(VLINK_ENABLE_LAUNCHER ${ENABLE_LAUNCHER})
 set(VLINK_ENABLE_VIEWER ${ENABLE_VIEWER})
 set(VLINK_ENABLE_WEBVIZ ${ENABLE_WEBVIZ})
 set(VLINK_ENABLE_SYMLINKS ${ENABLE_SYMLINKS})
@@ -313,6 +321,7 @@ add_subdirectory(thirdparty/exprtk)
 add_subdirectory(thirdparty/robin-map)
 add_subdirectory(thirdparty/asio)
 add_subdirectory(thirdparty/websocketpp)
+add_subdirectory(thirdparty/tomlplusplus)
 
 # src
 file(GLOB_RECURSE PROJECT_HDRS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/*.h)
@@ -326,6 +335,10 @@ file(
   src/private/*.cc
   src/zerocopy/*.cc
 )
+if(ENABLE_LAUNCHER AND NOT BUILD_SHARED_LIBS)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 add_library(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 add_library(${PROJECT_NAMESPACE}${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 if(NOT SKBUILD)
@@ -545,6 +558,11 @@ if(ENABLE_PROXY)
   add_subdirectory(src/external/proxy_api)
 endif()
 
+# launcher
+if(ENABLE_LAUNCHER)
+  add_subdirectory(src/external/launcher_api)
+endif()
+
 # viewer
 if(ENABLE_VIEWER)
   add_subdirectory(viz/viewer)
@@ -573,9 +591,12 @@ if(ENABLE_TEST)
     set(VLINK_TEST_COVERAGE_EXCLUDES
         */build-*/*
         */src/external/c_api/*
+        */src/external/common/*
         */cli/*
         */src/external/exprtk_api/*
+        */src/external/launcher_api/*
         */src/external/proxy_api/*
+        */examples/launcher/*
         */examples/proxy/*
         */test/*
         */thirdparty/*
@@ -681,6 +702,7 @@ vlink_log("│ ENABLE_CLI_BENCH:            ${ENABLE_CLI_BENCH}")
 vlink_log("│ ENABLE_CLI_TRIGGER:          ${ENABLE_CLI_TRIGGER}")
 vlink_log("│ ENABLE_EXPRTK:               ${ENABLE_EXPRTK}")
 vlink_log("│ ENABLE_PROXY:                ${ENABLE_PROXY}")
+vlink_log("│ ENABLE_LAUNCHER:             ${ENABLE_LAUNCHER}")
 vlink_log("│ ENABLE_VIEWER:               ${ENABLE_VIEWER}")
 vlink_log("│ ENABLE_WEBVIZ:               ${ENABLE_WEBVIZ}")
 vlink_log("│ ENABLE_SYMLINKS:             ${ENABLE_SYMLINKS}")

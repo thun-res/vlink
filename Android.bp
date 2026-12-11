@@ -187,7 +187,7 @@ cc_library_shared {
     ],
     // vendor_available: true,
     srcs: [
-        "src/external/proxy_api/proxy_api/*.cc",
+        "src/external/proxy_api/api/*.cc",
     ],
     local_include_dirs: [
         "src/external/proxy_api",
@@ -217,7 +217,7 @@ cc_library_shared {
     ],
     // vendor_available: true,
     srcs: [
-        "src/external/proxy_api/proxy_server/*.cc",
+        "src/external/proxy_api/server/*.cc",
     ],
     local_include_dirs: [
         "src/external/proxy_api",
@@ -267,6 +267,110 @@ cc_binary {
         "libvlink-dds",
         "libvlink-ddsc",
         "libvlink-proxy_server",
+    ],
+}
+
+// libvlink-launcher_api
+cc_library_shared {
+    name: "libvlink-launcher_api",
+    defaults: [
+        "libvlink-defaults",
+    ],
+    // vendor_available: true,
+    srcs: [
+        "src/external/launcher_api/api/*.cc",
+    ],
+    local_include_dirs: [
+        "src/external/launcher_api",
+        "include/vlink",
+        "thirdparty/bitsery/include",
+        "thirdparty/json/include",
+    ],
+    cppflags: [
+        "-DVLINK_ENABLE_LAUNCHER",
+        "-DVLINK_ENABLE_SECURITY",
+        "-DVLINK_LAUNCHER_API_LIBRARY",
+        "-DVLINK_SUPPORT_INTRA",
+        "-DVLINK_SUPPORT_DDS",
+        "-DVLINK_SUPPORT_DDSC",
+    ],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+    ],
+}
+
+// libvlink-launcher_server
+cc_library_shared {
+    name: "libvlink-launcher_server",
+    defaults: [
+        "libvlink-defaults",
+    ],
+    // vendor_available: true,
+    srcs: [
+        "src/external/launcher_api/server/*.cc",
+    ],
+    local_include_dirs: [
+        "src/external/launcher_api",
+        "include/vlink",
+        "thirdparty/bitsery/include",
+        "thirdparty/json/include",
+        "thirdparty/tomlplusplus/include",
+    ],
+    cppflags: [
+        "-DVLINK_ENABLE_LAUNCHER",
+        "-DVLINK_ENABLE_PROXY",
+        "-DVLINK_ENABLE_SECURITY",
+        "-DVLINK_LAUNCHER_SERVER_LIBRARY",
+        "-DVLINK_SUPPORT_INTRA",
+        "-DVLINK_SUPPORT_DDS",
+        "-DVLINK_SUPPORT_DDSC",
+    ],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+        "libvlink-proxy_api",
+        "libvlink-proxy_server",
+        "libvlink-launcher_api",
+    ],
+}
+
+// vlink-launcher
+cc_binary {
+    name: "vlink-launcher",
+    defaults: [
+        "libvlink-defaults",
+    ],
+    srcs: [
+        "src/external/launcher_api/*.cc",
+    ],
+    local_include_dirs: [
+        "src/external/launcher_api",
+        "include/vlink",
+        "thirdparty/argparse/include",
+        "thirdparty/json/include",
+    ],
+    cppflags: [
+        "-DVLINK_ENABLE_LAUNCHER",
+        "-DVLINK_ENABLE_PROXY",
+        "-DVLINK_ENABLE_SECURITY",
+        "-DVLINK_SUPPORT_INTRA",
+        "-DVLINK_SUPPORT_DDS",
+        "-DVLINK_SUPPORT_DDSC",
+    ],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+        "libvlink-proxy_api",
+        "libvlink-proxy_server",
+        "libvlink-launcher_api",
+        "libvlink-launcher_server",
     ],
 }
 

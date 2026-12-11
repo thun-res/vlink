@@ -37,6 +37,10 @@ if(vlink_FOUND)
   if("@VLINK_MODULE_NAME@" STREQUAL "proxy_server")
     find_package(@CMAKE_PROJECT_NAME@-proxy_api CONFIG ${@PROJECT_NAME@_FIND_ARGS})
   endif()
+  if("@VLINK_MODULE_NAME@" STREQUAL "launcher_server")
+    find_package(@CMAKE_PROJECT_NAME@-launcher_api CONFIG ${@PROJECT_NAME@_FIND_ARGS})
+    find_package(@CMAKE_PROJECT_NAME@-proxy_server CONFIG QUIET)
+  endif()
   set(_VLINK_BUILD_SHARED_LIBS @BUILD_SHARED_LIBS@)
   if("@VLINK_MODULE_NAME@" STREQUAL "someip"
      AND NOT _VLINK_BUILD_SHARED_LIBS
@@ -51,6 +55,12 @@ if(vlink_FOUND)
     set_target_properties(
       @PROJECT_NAMESPACE@@VLINK_MODULE_NAME@
       PROPERTIES INTERFACE_LINK_LIBRARIES "@PROJECT_NAMESPACE@@CMAKE_PROJECT_NAME@;@PROJECT_NAMESPACE@@PROJECT_NAME@"
+    )
+  endif()
+  if("@VLINK_MODULE_NAME@" STREQUAL "launcher_server" AND NOT TARGET @PROJECT_NAMESPACE@launcher)
+    add_library(@PROJECT_NAMESPACE@launcher INTERFACE IMPORTED GLOBAL)
+    set_target_properties(
+      @PROJECT_NAMESPACE@launcher PROPERTIES INTERFACE_LINK_LIBRARIES "@PROJECT_NAMESPACE@@VLINK_MODULE_NAME@"
     )
   endif()
 endif()

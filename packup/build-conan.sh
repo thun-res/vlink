@@ -354,6 +354,7 @@ if [ "$PLATFORM_OS" = "Darwin" ];then
 </plist>
 EOL
     ln -sf bin/vlink-proxy     "$MACOS_PACKUP_DIR/MacOS/proxy"
+    ln -sf bin/vlink-launcher  "$MACOS_PACKUP_DIR/MacOS/launcher"
     ln -sf bin/vlink-info      "$MACOS_PACKUP_DIR/MacOS/info"
     ln -sf bin/vlink-monitor   "$MACOS_PACKUP_DIR/MacOS/monitor"
     ln -sf bin/vlink-bag       "$MACOS_PACKUP_DIR/MacOS/bag"

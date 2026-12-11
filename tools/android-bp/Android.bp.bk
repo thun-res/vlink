@@ -137,7 +137,6 @@ cc_prebuilt_library_shared {
         "libvlink-intra",
         "libvlink-dds",
         "libvlink-ddsc",
-        "libprotobuf-cpp-lite",
     ],
     check_elf_files: false,
     strip: {
@@ -167,7 +166,68 @@ cc_prebuilt_library_shared {
         "libvlink-intra",
         "libvlink-dds",
         "libvlink-ddsc",
-        "libprotobuf-cpp-lite",
+        "libvlink-proxy_api",
+    ],
+    check_elf_files: false,
+    strip: {
+        none: true,
+    },
+}
+
+// libvlink-launcher_api
+cc_prebuilt_library_shared {
+    name: "libvlink-launcher_api",
+    owner: "vlink",
+    vendor_available: true,
+    compile_multilib: "both",
+    arch: {
+        arm: {
+            srcs: ["libs/arm/libvlink-launcher_api.so"],
+        },
+        arm64: {
+            srcs: ["libs/arm64/libvlink-launcher_api.so"],
+        },
+    },
+    export_include_dirs: [
+        "include",
+    ],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+    ],
+    check_elf_files: false,
+    strip: {
+        none: true,
+    },
+}
+
+// libvlink-launcher_server
+cc_prebuilt_library_shared {
+    name: "libvlink-launcher_server",
+    owner: "vlink",
+    vendor_available: true,
+    compile_multilib: "both",
+    arch: {
+        arm: {
+            srcs: ["libs/arm/libvlink-launcher_server.so"],
+        },
+        arm64: {
+            srcs: ["libs/arm64/libvlink-launcher_server.so"],
+        },
+    },
+    export_include_dirs: [
+        "include",
+    ],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+        "libvlink-proxy_api",
+        "libvlink-proxy_server",
+        "libvlink-launcher_api",
     ],
     check_elf_files: false,
     strip: {
@@ -210,6 +270,18 @@ cc_prebuilt_binary {
     owner: "vlink",
     vendor_available: true,
     srcs: ["bin/vlink-proxy"],
+    check_elf_files: false,
+    strip: {
+        none: true,
+    },
+}
+
+// vlink-launcher
+cc_prebuilt_binary {
+    name: "vlink-launcher",
+    owner: "vlink",
+    vendor_available: true,
+    srcs: ["bin/vlink-launcher"],
     check_elf_files: false,
     strip: {
         none: true,

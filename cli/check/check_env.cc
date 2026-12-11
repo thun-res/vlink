@@ -206,6 +206,33 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_SSL_KEY_PASS", "", "Password used to decrypt the TLS private key.", false},
       {"VLINK_SSL_CIPHERS", "", "Allowed TLS cipher list.", false},
       {"VLINK_SSL_SNI", "", "Server Name Indication override for TLS.", false},
+
+#ifdef VLINK_ENABLE_LAUNCHER
+      {"VLINK_LAUNCHER_PLUGIN_DIR", "", "Extra module plugin search directories for VLink Launcher.", false},
+      {"VLINK_LAUNCHER_HOST_BIN", "", "Override path to the vlink-launcher host binary.", false},
+      {"VLINK_LAUNCHER_CGROUP_ROOT", "", "Delegated Linux cgroup v2 root directory for process limits.", false},
+      {"VLINK_LAUNCHER_MODE", "", "Default Launcher scheduler mode (single / multi / deterministic).", false},
+      {"VLINK_LAUNCHER_QUEUE", "", "Default Launcher scheduler queue (normal / lockfree / priority).", false},
+      {"VLINK_LAUNCHER_START_TIMEOUT_MS", "", "Default Launcher startup handshake timeout in ms.", false},
+      {"VLINK_LAUNCHER_STOP_TIMEOUT_MS", "", "Default Launcher graceful stop timeout in ms.", false},
+      {"VLINK_LAUNCHER_URL_PREFIX", "",
+       "Internal Launcher VLink URL prefix (default dds://; supports shm://, shm2://, zenoh://, custom path prefix).",
+       false},
+      {"VLINK_LAUNCHER_ANNOUNCE_URL", "", "Optional full VLink URL override for Launcher announce channel.", false},
+      {"VLINK_LAUNCHER_STATUS_URL", "", "Optional full VLink URL override for Launcher status RPC channel.", false},
+      {"VLINK_LAUNCHER_CONTROL_URL", "", "Optional full VLink URL override for Launcher control RPC channel.", false},
+      {"VLINK_LAUNCHER_NOTIFY_URL", "", "Optional full VLink URL override for Launcher host/watchdog notify RPC.",
+       false},
+      {"VLINK_LAUNCHER_DOMAIN", "", "Internal Launcher VLink transport domain ID (0..255, default 0).", false},
+      {"VLINK_LAUNCHER_NATIVE", "", "Bind internal Launcher transport to loopback (1=local, 0=LAN, default 1).", false},
+      {"VLINK_LAUNCHER_SECURITY", "",
+       "Enable encryption for internal Launcher VLink channels (1=on, 0=off, default 1).", false},
+      {"VLINK_LAUNCHER_KEY", "", "Security key for internal Launcher VLink channels (redacted in output).", false},
+      {"VLINK_LAUNCHER_ALLOW_IP", "", "Explicit local IPv4 bind address for internal Launcher channels.", false},
+      {"VLINK_LAUNCHER_PEER_IP", "", "Unicast peer IPv4 address for remote Launcher control.", false},
+      {"VLINK_LAUNCHER_PROXY", "", "Enable embedded ProxyServer inside Launcher (1=on, 0=off, default 1).", false},
+      {"VLINK_LAUNCHER_USE_IOX", "", "Enable embedded Iceoryx RouDi inside Launcher ProxyServer (1=on, 0=off).", false},
+#endif
   };
 
   int set_count = 0;
@@ -230,11 +257,17 @@ int check_env(bool available_case, const std::string& prefix) {
     if (info.has_set) {
       std::cout << kColorPass;
       std::cout << "[" << info.env_key << "]: ";
-      const bool redact = (info.env_key == "VLINK_SSL_KEY_PASS" || info.env_key == "VLINK_MQTT_PASSWORD");
+      const bool redact = (info.env_key == "VLINK_SSL_KEY_PASS" || info.env_key == "VLINK_MQTT_PASSWORD" ||
+                           info.env_key == "VLINK_LAUNCHER_KEY");
+
+      const bool is_url_env =
+          (info.env_key == "VLINK_MQTT_BROKER" || info.env_key == "VLINK_LAUNCHER_URL_PREFIX" ||
+           info.env_key == "VLINK_LAUNCHER_ANNOUNCE_URL" || info.env_key == "VLINK_LAUNCHER_STATUS_URL" ||
+           info.env_key == "VLINK_LAUNCHER_CONTROL_URL" || info.env_key == "VLINK_LAUNCHER_NOTIFY_URL");
 
       if (redact) {
         std::cout << "<redacted>";
-      } else if (info.env_key == "VLINK_MQTT_BROKER") {
+      } else if (is_url_env) {
         const std::string_view uri(info.env_value);
         const size_t scheme_end = uri.find("://");
         const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);

@@ -1,0 +1,101 @@
+[launcher]
+name = "vlink-robot-stack"
+plugin_dirs = ["${this_dir}/../../lib", "${this_dir}/../lib"]
+stop_timeout_ms = 3000
+start_timeout_ms = 10000
+url_prefix = "dds://"
+# announce_url = "dds://launcher/announce/v1?qos=poor&domain=0"
+# status_url = "dds://launcher/status/vlink-robot-stack/v1?qos=method&domain=0"
+# control_url = "dds://launcher/control/vlink-robot-stack/v1?qos=method&domain=0"
+# notify_url = "dds://launcher/notify/custom/v1?qos=method&domain=0"
+domain_id = 0
+native_mode = true
+security = true
+# security_key = ""  # Empty uses VLink's default security key slot (same as [proxy].security_key)
+# allow_ip = ""
+# peer_ip = ""
+
+[proxy]
+enabled = true
+use_iox = false
+iox_monitoring = true
+iox_strategy = 3
+domain_id = 0
+dds_impl = "dds"
+native_mode = false
+async = false
+reliable = false
+enable_tcp = false
+direct = false
+max_packet_size = 4.0
+bridge_filter = "shm://,shm2://,intra://"
+bridge_subscribe = false
+# [proxy.bridge]
+# domain_id = 1
+# peer_ip = "192.168.1.10"
+
+[scheduler]
+mode = "deterministic"
+queue = "priority"
+strategy = "optimization"
+os_policy = "default"
+os_priority = 0
+cpu_mask = 0
+tick_ms = 100
+
+[[group]]
+name = "perception"
+required = true
+restart = "on_failure"
+restart_delay_ms = 500
+max_restarts = 5
+watchdog_ms = 2000
+
+[group.scheduler]
+mode = "deterministic"
+queue = "priority"
+tick_ms = 100
+
+[group.limits]
+cpu_quota_pct = 200
+memory_mb = 1024
+max_pids = 64
+cpu_mask = 0
+
+[[module]]
+name = "consumer"
+lib = "launcher_switch_module"
+class = "ConsumerModule"
+mode = "process"
+group = "perception"
+priority = 200
+params = { channels = ["shm://demo/lidar", "shm://demo/imu"], latest_only = true, max_queue = 32 }
+remaps = { "shm://" = "intra://" }
+
+[[module]]
+name = "sensor"
+lib = "launcher_switch_module"
+class = "SensorModule"
+mode = "process"
+group = "perception"
+depends_on = ["consumer"]
+priority = 100
+params = { lidar_topic = "shm://demo/lidar", imu_topic = "shm://demo/imu", step = 1 }
+remaps = { "shm://" = "intra://" }
+
+[[process]]
+name = "health_service"
+cmd = "example_launcher_watchdog_service"
+args = ["--hang-after", "0"]
+group = "ops"
+depends_on = ["sensor"]
+notify_ready = true
+watchdog_ms = 1000
+restart = "on_failure"
+restart_delay_ms = 500
+max_restarts = 3
+
+[process.limits]
+cpu_quota_pct = 50
+memory_mb = 128
+max_pids = 16
