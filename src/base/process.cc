@@ -586,10 +586,10 @@ Process::~Process() {
   }
 
 #ifndef _WIN32
-  const pid_t pgid = impl_->process_group_id.exchange(-1, std::memory_order_acq_rel);
+  const int64_t raw_pgid = impl_->process_group_id.exchange(-1, std::memory_order_acq_rel);
 
-  if (pgid > 0) {
-    (void)::kill(-pgid, SIGKILL);
+  if (raw_pgid > 0) {
+    (void)::kill(-static_cast<pid_t>(raw_pgid), SIGKILL);
   }
 #endif
 
@@ -709,11 +709,6 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
   impl_->stdout_closed.store(false, std::memory_order_release);
   impl_->stderr_closed.store(false, std::memory_order_release);
   impl_->forced_termination.store(false, std::memory_order_release);
-#ifdef _WIN32
-  close_handle_if_valid(impl_->job_object);
-#else
-  impl_->process_group_id.store(-1, std::memory_order_release);
-#endif
 
   {
     std::lock_guard lock(impl_->buffer_mtx);
@@ -1169,17 +1164,19 @@ void Process::terminate() {
       return;
     }
 
+    impl_->forced_termination.store(true, std::memory_order_release);
+
     if (impl_->job_object != INVALID_HANDLE_VALUE) {
       if (!::TerminateJobObject(impl_->job_object, 1)) {
         if (!::TerminateProcess(impl_->process, 1)) {
+          impl_->forced_termination.store(false, std::memory_order_release);
           return;
         }
       }
     } else if (!::TerminateProcess(impl_->process, 1)) {
+      impl_->forced_termination.store(false, std::memory_order_release);
       return;
     }
-
-    impl_->forced_termination.store(true, std::memory_order_release);
 
     DWORD wait_ret = ::WaitForSingleObject(impl_->process, 100);
 
@@ -1260,17 +1257,19 @@ void Process::kill() {
       return;
     }
 
+    impl_->forced_termination.store(true, std::memory_order_release);
+
     if (impl_->job_object != INVALID_HANDLE_VALUE) {
       if (!::TerminateJobObject(impl_->job_object, 9)) {
         if (!::TerminateProcess(impl_->process, 9)) {
+          impl_->forced_termination.store(false, std::memory_order_release);
           return;
         }
       }
     } else if (!::TerminateProcess(impl_->process, 9)) {
+      impl_->forced_termination.store(false, std::memory_order_release);
       return;
     }
-
-    impl_->forced_termination.store(true, std::memory_order_release);
 
     DWORD wait_ret = ::WaitForSingleObject(impl_->process, 100);
 
@@ -1350,10 +1349,10 @@ void Process::close(bool force_kill_on_timeout) {
 
 #ifndef _WIN32
   if (force_kill_on_timeout) {
-    const pid_t pgid = impl_->process_group_id.exchange(-1, std::memory_order_acq_rel);
+    const int64_t raw_pgid = impl_->process_group_id.exchange(-1, std::memory_order_acq_rel);
 
-    if (pgid > 0) {
-      (void)::kill(-pgid, SIGKILL);
+    if (raw_pgid > 0) {
+      (void)::kill(-static_cast<pid_t>(raw_pgid), SIGKILL);
     }
   }
 #endif
@@ -2837,8 +2836,9 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
   }
 
   if (create_pg) {
-    (void)::setpgid(fork_pid, fork_pid);
-    impl_->process_group_id.store(fork_pid, std::memory_order_release);
+    if (::setpgid(fork_pid, fork_pid) == 0 || errno == EACCES) {
+      impl_->process_group_id.store(fork_pid, std::memory_order_release);
+    }
   }
 
   impl_->process_id.store(fork_pid, std::memory_order_release);
@@ -3012,9 +3012,9 @@ void Process::handle_process_exit(int exit_code, ExitStatus status) {
         normalize_windows_exit_status(status, impl_->forced_termination.exchange(false, std::memory_order_acq_rel));
 #else
     impl_->process_id.store(-1, std::memory_order_release);
-    const pid_t pgid = impl_->process_group_id.load(std::memory_order_acquire);
+    const int64_t raw_pgid = impl_->process_group_id.load(std::memory_order_acquire);
 
-    if (pgid > 0 && ::kill(-pgid, 0) == -1 && errno == ESRCH) {
+    if (raw_pgid > 0 && ::kill(-static_cast<pid_t>(raw_pgid), 0) == -1 && errno == ESRCH) {
       impl_->process_group_id.store(-1, std::memory_order_release);
     }
 #endif

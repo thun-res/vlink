@@ -496,21 +496,21 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
   template <typename TypeT>
   struct SharedAllocator;
 
-  std::vector<std::shared_ptr<GraphTask>> prepare_execution();
+  std::vector<std::shared_ptr<GraphTask>> prepare_execution(uint64_t& out_epoch);
 
-  std::optional<int> invoke(bool once);
+  void cancel_dropped(uint64_t expected_epoch) noexcept;
 
-  void set_ready_callback(Callback&& callback);
+  std::optional<int> invoke(bool once, uint64_t expected_epoch);
 
-  void notify(int condition_number, bool first_invocation = true);
+  void set_ready_callback(uint64_t expected_epoch, Callback&& callback);
 
-  void notify_skip();
+  void notify(int condition_number, bool first_invocation, uint64_t expected_epoch);
+
+  void notify_skip(uint64_t expected_epoch);
 
   bool mark_predecessor_satisfied(bool active, bool* has_active, bool first_invocation = true);
 
-  bool mark_ready(bool enable);
-
-  void update_status(Status status);
+  bool mark_ready(bool enable, uint64_t expected_epoch);
 
   bool detect_cycle(const GraphTask* task, std::unordered_set<const GraphTask*>& visited,
                     std::unordered_set<const GraphTask*>& recursion_stack, uint32_t& depth, uint32_t max_depth) const;
@@ -540,11 +540,12 @@ using GraphTaskPtr = std::shared_ptr<GraphTask>;
 template <class GraphEngineT>
 inline void GraphTask::execute(GraphEngineT* graph_engine) {
   auto self = shared_from_this();
-  auto tasks = std::make_shared<std::vector<std::shared_ptr<GraphTask>>>(prepare_execution());
+  uint64_t exec_epoch = 0U;
+  auto tasks = std::make_shared<std::vector<std::shared_ptr<GraphTask>>>(prepare_execution(exec_epoch));
 
   for (const auto& task : *tasks) {
-    task->set_ready_callback([weak_tasks = std::weak_ptr<std::vector<GraphTaskPtr>>(tasks), node = task.get(),
-                              graph_engine]() {
+    task->set_ready_callback(exec_epoch, [weak_tasks = std::weak_ptr<std::vector<GraphTaskPtr>>(tasks),
+                                          node = task.get(), graph_engine, exec_epoch]() {
       auto tasks = weak_tasks.lock();
 
       if VUNLIKELY (!tasks) {
@@ -562,17 +563,15 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
       struct GraphNodeCancelState final {
         std::shared_ptr<std::vector<GraphTaskPtr>> keep_tasks;
         GraphTask* target{nullptr};
+        uint64_t epoch{0U};
         std::atomic<bool> executed{false};
 
-        GraphNodeCancelState(std::shared_ptr<std::vector<GraphTaskPtr>> t, GraphTask* n) noexcept
-            : keep_tasks(std::move(t)), target(n) {}
+        GraphNodeCancelState(std::shared_ptr<std::vector<GraphTaskPtr>> t, GraphTask* n, uint64_t ep) noexcept
+            : keep_tasks(std::move(t)), target(n), epoch(ep) {}
 
         ~GraphNodeCancelState() {
           if VUNLIKELY (!executed.load(std::memory_order_acquire) && target != nullptr) {
-            try {
-              target->cancel();
-            } catch (const std::exception&) {
-            }
+            target->cancel_dropped(epoch);
           }
         }
       };
@@ -588,15 +587,15 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
           }
 
           state->executed.store(true, std::memory_order_release);
-          auto ret = state->target->invoke(true);
+          auto ret = state->target->invoke(true, state->epoch);
 
           if VLIKELY (ret.has_value()) {
-            state->target->notify(*ret);
+            state->target->notify(*ret, true, state->epoch);
           }
         }
       };
 
-      auto cancel_state = std::make_shared<GraphNodeCancelState>(std::move(tasks), node);
+      auto cancel_state = std::make_shared<GraphNodeCancelState>(std::move(tasks), node, exec_epoch);
       GraphNodeRunner task_func(cancel_state);
 
       auto post_task = [graph_engine](auto&& func) -> bool {
@@ -640,12 +639,12 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
 
       if VUNLIKELY (!posted) {
         cancel_state->executed.store(true, std::memory_order_release);
-        node->cancel();
+        node->cancel_dropped(exec_epoch);
       }
     });
   }
 
-  self->mark_ready(true);
+  self->mark_ready(true, exec_epoch);
 }
 
 [[maybe_unused]] static inline GraphTaskPtr& operator--(GraphTaskPtr& task, int) { return task; }

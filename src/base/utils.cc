@@ -1429,6 +1429,15 @@ bool set_thread_stick(uint32_t core_mask, std::thread* thread) noexcept {
   }
 
   return ::pthread_setaffinity_np(native_handle, sizeof(cpu_set_t), &cpuset) == 0;
+#elif defined(__QNX__)
+  (void)native_handle;
+
+  if VUNLIKELY (core_mask == 0U || thread != nullptr) {
+    return false;
+  }
+
+  const auto runmask = static_cast<unsigned>(core_mask);
+  return ::ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(static_cast<uintptr_t>(runmask))) == 0;
 #else
   (void)core_mask;
   (void)thread;

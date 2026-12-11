@@ -1184,6 +1184,186 @@ TEST_SUITE("base-GraphTask") {
     CHECK_EQ(join_ran->load(), 1);
     CHECK_EQ(join->get_status(), GraphTask::kStatusDone);
   }
+
+  TEST_CASE("dropped branch preserves completed kPolicyOnce sink and unblocks kPolicyWaitAll across epochs") {
+    struct SelectiveDropExecutor final {
+      bool drop_slow{false};
+      bool drop_all_branches{false};
+      int call_idx{0};
+      std::vector<GraphTask::Callback> queue;
+
+      bool post_task(GraphTask::Callback&& fn) {
+        const int idx = ++call_idx;
+
+        if (drop_all_branches && (idx == 2 || idx == 3)) {
+          return false;
+        }
+
+        if (drop_slow && idx == 3) {
+          return false;
+        }
+
+        queue.push_back(std::move(fn));
+        return true;
+      }
+
+      void drain() {
+        for (size_t i = 0U; i < queue.size(); ++i) {
+          auto cb = std::move(queue[i]);
+
+          if (cb) {
+            cb();
+          }
+        }
+
+        queue.clear();
+      }
+    };
+
+    {
+      auto sink_runs = std::make_shared<std::atomic<int>>(0);
+      auto root = GraphTask::create("root_once", [] {});
+      auto fast = GraphTask::create("fast_once", [] {});
+      auto slow = GraphTask::create("slow_once", [] {});
+      auto sink = GraphTask::create("sink_once", [sink_runs] { sink_runs->fetch_add(1); });
+      sink->set_policy(GraphTask::kPolicyOnce);
+
+      root->precede(fast);
+      root->precede(slow);
+      fast->precede(sink);
+      slow->precede(sink);
+
+      SelectiveDropExecutor exec_drop_one;
+      exec_drop_one.drop_slow = true;
+      root->execute(&exec_drop_one);
+      exec_drop_one.drain();
+
+      CHECK_EQ(sink_runs->load(), 1);
+      CHECK_EQ(fast->get_status(), GraphTask::kStatusDone);
+      CHECK_EQ(slow->get_status(), GraphTask::kStatusInActive);
+      CHECK_EQ(sink->get_status(), GraphTask::kStatusDone);
+
+      SelectiveDropExecutor exec_drop_both;
+      exec_drop_both.drop_all_branches = true;
+      root->execute(&exec_drop_both);
+      exec_drop_both.drain();
+
+      CHECK_EQ(sink_runs->load(), 1);
+      CHECK_EQ(fast->get_status(), GraphTask::kStatusInActive);
+      CHECK_EQ(slow->get_status(), GraphTask::kStatusInActive);
+      CHECK_EQ(sink->get_status(), GraphTask::kStatusInActive);
+    }
+
+    {
+      auto join_runs = std::make_shared<std::atomic<int>>(0);
+      auto root = GraphTask::create("root_wait", [] {});
+      auto b1 = GraphTask::create("b1_wait", [] {});
+      auto b2 = GraphTask::create("b2_wait", [] {});
+      auto join = GraphTask::create("join_wait", [join_runs] { join_runs->fetch_add(1); });
+      join->set_policy(GraphTask::kPolicyWaitAll);
+
+      root->precede(b1);
+      root->precede(b2);
+      b1->precede(join);
+      b2->precede(join);
+
+      SelectiveDropExecutor exec_fail;
+      exec_fail.drop_slow = true;
+      root->execute(&exec_fail);
+      exec_fail.drain();
+
+      CHECK_EQ(join_runs->load(), 0);
+      CHECK_EQ(join->get_status(), GraphTask::kStatusInActive);
+
+      SelectiveDropExecutor exec_stale;
+      root->execute(&exec_stale);
+      REQUIRE_EQ(exec_stale.queue.size(), 1U);
+      auto stale_runner = std::move(exec_stale.queue[0]);
+      exec_stale.queue.clear();
+
+      SelectiveDropExecutor exec_ok;
+      root->execute(&exec_ok);
+      stale_runner();
+      stale_runner = GraphTask::Callback{};
+      exec_ok.drain();
+
+      CHECK_EQ(join_runs->load(), 1);
+      CHECK_EQ(join->get_status(), GraphTask::kStatusDone);
+    }
+
+    {
+      ManualGraphEngine engine1;
+      ManualGraphEngine engine2;
+      int pass_idx = 0;
+      int b0_runs = 0;
+      int b1_runs = 0;
+
+      auto cond = GraphTask::create_condition("reentrant_cond", [&] { return pass_idx++; });
+      auto b0 = GraphTask::create("b0_reentrant", [&] { ++b0_runs; }, 0);
+      auto b1 = GraphTask::create("b1_reentrant", [&] { ++b1_runs; }, 1);
+      cond->precede(b0);
+      cond->precede(b1);
+
+      bool triggered_reentry = false;
+      (void)cond->register_status_callback([&](const std::string&, GraphTask::Status st) {
+        if (st == GraphTask::kStatusDone && !triggered_reentry) {
+          triggered_reentry = true;
+          cond->execute(&engine2);
+        }
+      });
+
+      cond->execute(&engine1);
+      engine1.drain();
+      CHECK(engine1.pending.empty());
+      CHECK_EQ(b0_runs, 0);
+
+      engine2.drain();
+      CHECK_EQ(b0_runs, 0);
+      CHECK_EQ(b1_runs, 1);
+      CHECK_EQ(b0->get_status(), GraphTask::kStatusInActive);
+      CHECK_EQ(b1->get_status(), GraphTask::kStatusDone);
+    }
+
+    {
+      ManualGraphEngine engine1;
+      ManualGraphEngine engine2;
+      int a_runs = 0;
+      int b_runs = 0;
+
+      auto node_a = GraphTask::create("pending_reentry_a", [&] { ++a_runs; });
+      auto node_b = GraphTask::create("pending_reentry_b", [&] { ++b_runs; });
+      node_a->precede(node_b);
+
+      bool reentered_on_pending = false;
+      (void)node_a->register_status_callback([&](const std::string&, GraphTask::Status st) {
+        if (st == GraphTask::kStatusPending && !reentered_on_pending) {
+          reentered_on_pending = true;
+          node_a->execute(&engine2);
+        }
+      });
+
+      node_a->execute(&engine1);
+      CHECK(engine1.pending.empty());
+      REQUIRE_EQ(engine2.pending.size(), 1U);
+      engine2.drain();
+      CHECK_EQ(a_runs, 1);
+      CHECK_EQ(b_runs, 1);
+      CHECK_EQ(node_a->get_status(), GraphTask::kStatusDone);
+      CHECK_EQ(node_b->get_status(), GraphTask::kStatusDone);
+    }
+
+    {
+      ManualGraphEngine engine;
+      int ran = 0;
+      auto task = GraphTask::create("cancel_queued", [&] { ++ran; });
+      task->execute(&engine);
+      REQUIRE_EQ(engine.pending.size(), 1U);
+      task->cancel();
+      engine.drain();
+      CHECK_EQ(ran, 0);
+      CHECK_EQ(task->get_status(), GraphTask::kStatusInActive);
+    }
+  }
 }
 
 // NOLINTEND

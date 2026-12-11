@@ -333,7 +333,9 @@ VLINK_EXPORT bool set_thread_priority(int priority_level, int policy = -1, std::
  *
  * @details
  * Bit @c i of @p core_mask corresponds to core @c i, so @c 0b0101 pins to cores @c 0 and
- * @c 2.  Wraps @c pthread_setaffinity_np on Linux.
+ * @c 2.  Uses @c pthread_setaffinity_np on Linux, @c SetThreadAffinityMask on Windows,
+ * and @c ThreadCtl(@c _NTO_TCTL_RUNMASK) on QNX (calling thread only; returns @c false
+ * when @p thread targets a different thread on QNX).
  *
  * @param core_mask  Bitmask of CPU cores.
  * @param thread     Thread to pin, or @c nullptr for the calling thread.  Default: @c nullptr.
