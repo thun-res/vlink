@@ -652,14 +652,6 @@ std::string ProxyAPI::get_current_machine_id() const {
   return impl_->machine_id;
 }
 
-bool ProxyAPI::is_same_machine(const std::string& hostname, const std::string& machine_id,
-                               const std::vector<std::string>& ip_list) const {
-  std::shared_lock lock(impl_->version_mtx);
-  return !hostname.empty() && !ip_list.empty() && impl_->hostname == hostname &&
-         (machine_id.empty() || impl_->machine_id.empty() || impl_->machine_id == machine_id) &&
-         std::is_permutation(impl_->ip_list.begin(), impl_->ip_list.end(), ip_list.begin(), ip_list.end());
-}
-
 uint64_t ProxyAPI::get_current_sys_time() const {
   std::shared_lock time_state_lock(impl_->time_state_mtx);
 
@@ -861,6 +853,14 @@ void ProxyAPI::on_end() {
   deferred_retired_pubs.clear();
 
   MessageLoop::on_end();
+}
+
+bool ProxyAPI::is_same_machine(const std::string& hostname, const std::string& machine_id,
+                               const std::vector<std::string>& ip_list) const {
+  std::shared_lock lock(impl_->version_mtx);
+  return !hostname.empty() && !ip_list.empty() && impl_->hostname == hostname &&
+         (machine_id.empty() || impl_->machine_id.empty() || impl_->machine_id == machine_id) &&
+         std::is_permutation(impl_->ip_list.begin(), impl_->ip_list.end(), ip_list.begin(), ip_list.end());
 }
 
 bool ProxyAPI::send_control_sync(const Control& control) {

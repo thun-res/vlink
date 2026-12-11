@@ -26,15 +26,7 @@
 #include <vlink/base/bytes.h>
 #include <vlink/base/logger.h>
 #include <vlink/external/proxy_api.h>
-//
-#include <bitsery/adapter/buffer.h>
-#include <bitsery/bitsery.h>
-#include <bitsery/brief_syntax.h>
-#include <bitsery/brief_syntax/string.h>
-#include <bitsery/brief_syntax/vector.h>
-#include <bitsery/ext/growable.h>
-#include <bitsery/traits/vector.h>
-//
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -44,65 +36,10 @@
 #include <utility>
 #include <vector>
 
+#include "../common/bitsery_bytes.h"
+
 #define VLINK_PROXY_ENABLE_FILTER 1
 #define VLINK_PROXY_ENABLE_HANDSHAKE 1
-
-namespace bitsery {
-
-namespace traits {
-
-template <>
-struct ContainerTraits<vlink::Bytes> {
-  using TValue = uint8_t;
-  static constexpr bool isResizable = true;   // NOLINT(readability-identifier-naming)
-  static constexpr bool isContiguous = true;  // NOLINT(readability-identifier-naming)
-
-  static size_t size(const vlink::Bytes& c) noexcept { return c.size(); }
-};
-
-template <>
-struct BufferAdapterTraits<vlink::Bytes> {
-  using TIterator = uint8_t*;
-  using TConstIterator = const uint8_t*;
-  using TValue = uint8_t;
-
-  // NOLINTNEXTLINE(readability-identifier-naming)
-  static void increaseBufferSize(vlink::Bytes& c, size_t currSize, size_t minSize) {
-    const size_t cap = c.capacity();
-    size_t target;
-
-    if (cap == 0) {
-      target = std::max<size_t>(minSize, vlink::Bytes::stack_size());
-    } else {
-      target = cap + (cap >> 1) + 64;
-      target -= target % 64;
-
-      if (target < minSize) {
-        target = (minSize + 63) & ~size_t{63};
-      }
-    }
-
-    if VUNLIKELY (!c.is_owner()) {
-      auto new_buf = vlink::Bytes::create(target);
-
-      if VUNLIKELY (!new_buf.is_owner()) {
-        throw std::bad_alloc{};
-      }
-
-      if (currSize > 0 && c.data() != nullptr) {
-        std::memcpy(new_buf.data(), c.data(), currSize);
-      }
-
-      c = std::move(new_buf);
-    } else if VUNLIKELY (!c.resize(target)) {
-      throw std::bad_alloc{};
-    }
-  }
-};
-
-}  // namespace traits
-
-}  // namespace bitsery
 
 namespace vlink {
 
@@ -154,78 +91,21 @@ enum HandshakeResult : uint8_t {
   return out;
 }
 
-using OutputAdapter = bitsery::OutputBufferAdapter<Bytes>;
-using InputAdapter = bitsery::InputBufferAdapter<const uint8_t*>;
-
-template <typename SerializerT, typename T>
-inline auto bounded(SerializerT& s, T& value, size_t limit) {
-  if constexpr (std::is_same_v<SerializerT, bitsery::Serializer<OutputAdapter, bool>>) {
-    if VUNLIKELY (value.size() > limit) {
-      s.template context<bool>() = false;
-      static const T kEmpty;
-      return bitsery::maxSize(kEmpty, limit);
-    }
-
-    return bitsery::maxSize(std::as_const(value), limit);
-  } else {
-    return bitsery::maxSize(value, limit);
-  }
-}
+using bitsery_codec::bounded;
 
 template <typename SerializerT>
 inline void serialize_ip_list(SerializerT& s, std::vector<std::string>& ips) {
-  const auto list = bounded(s, ips, kMaxIpListSize);
-  s.container(list.data, list.maxSize, [](auto& item, auto& ip) { item(bounded(item, ip, kMaxStringSize)); });
+  bitsery_codec::serialize_str_list(s, ips, kMaxIpListSize, kMaxStringSize);
 }
 
 template <typename T>
 inline bool encode_to_bytes(const T& src, Bytes& des) noexcept {
-  des.clear();
-
-  try {
-    bool valid = true;
-    const size_t written = bitsery::quickSerialization(valid, OutputAdapter{des}, src);
-
-    if VUNLIKELY (!valid) {
-      des.clear();
-      VLOG_T("ProxyCommon: Bitsery payload exceeds field size limit.");
-      return false;
-    }
-
-    (void)des.shrink_to(written);
-
-    return true;
-  } catch (const std::exception& e) {
-    des.clear();
-    VLOG_T("ProxyCommon: Bitsery serialize failed: ", e.what(), ".");
-    return false;
-  }
+  return bitsery_codec::encode_to_bytes(src, des, "ProxyCommon");
 }
 
 template <typename T>
 inline bool decode_from_bytes(const Bytes& src, T& des) noexcept {
-  if VUNLIKELY (src.empty()) {
-    des = T{};
-    VLOG_T("ProxyCommon: Empty payload, returning default-constructed value.");
-    return true;
-  }
-
-  try {
-    const auto state = bitsery::quickDeserialization<InputAdapter>(InputAdapter{src.data(), src.size()}, des);
-
-    if VUNLIKELY (state.first != bitsery::ReaderError::NoError || !state.second) {
-      des = T{};
-      VLOG_T("ProxyCommon: Bitsery deserialize failed: error=", static_cast<int>(state.first),
-             ", completed=", state.second, ".");
-      return false;
-    }
-
-    return true;
-  } catch (const std::exception& e) {
-    des = T{};
-    VLOG_T("ProxyCommon: Bitsery deserialize failed: ", e.what(), ".");
-    return false;
-  }
+  return bitsery_codec::decode_from_bytes(src, des, "ProxyCommon");
 }
 
 }  // namespace proxy

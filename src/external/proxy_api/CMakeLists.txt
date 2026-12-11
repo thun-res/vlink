@@ -5,10 +5,10 @@
 project(vlink-proxy)
 
 # proxy_api
-add_subdirectory(proxy_api)
+add_subdirectory(api)
 
 # proxy_server
-add_subdirectory(proxy_server)
+add_subdirectory(server)
 
 # proxy_app
 add_executable(${PROJECT_NAME} proxy_common.h proxy.cc)
