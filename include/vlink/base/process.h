@@ -346,6 +346,28 @@ class VLINK_EXPORT Process {
   [[nodiscard]] bool get_inherit_environment() const;
 
   /**
+   * @brief Controls whether child processes are placed into an isolated process group / job.
+   *
+   * @details
+   * On POSIX, both the child (before @c exec*) and parent call @c setpgid(pid, pid), and
+   * @c terminate() / @c kill() signal the negative process group ID so descendant processes in
+   * the group are terminated together even if the direct child exits early (call @c kill()
+   * explicitly to sweep lingering descendants; @c close() without force only clears tracking).
+   * On Windows, the child is assigned to a @c JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE Job Object, so
+   * closing or destroying the @c Process handle terminates any remaining processes in the job.
+   *
+   * @param enabled  @c true to isolate the child into its own process group / job.
+   */
+  void set_create_group(bool enabled);
+
+  /**
+   * @brief Reports whether process-group / job isolation is enabled for the next @c start() call.
+   *
+   * @return @c true when isolation is enabled.
+   */
+  [[nodiscard]] bool get_create_group() const;
+
+  /**
    * @brief Sets the working directory used at the next @c start() call.
    *
    * @param dir  Absolute path the child should @c chdir to before executing the program.

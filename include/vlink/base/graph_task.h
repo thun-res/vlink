@@ -559,13 +559,45 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
         return;
       }
 
-      auto task_func = [tasks, node]() {
-        auto ret = node->invoke(true);
+      struct GraphNodeCancelState final {
+        std::shared_ptr<std::vector<GraphTaskPtr>> keep_tasks;
+        GraphTask* target{nullptr};
+        std::atomic<bool> executed{false};
 
-        if VLIKELY (ret.has_value()) {
-          node->notify(*ret);
+        GraphNodeCancelState(std::shared_ptr<std::vector<GraphTaskPtr>> t, GraphTask* n) noexcept
+            : keep_tasks(std::move(t)), target(n) {}
+
+        ~GraphNodeCancelState() {
+          if VUNLIKELY (!executed.load(std::memory_order_acquire) && target != nullptr) {
+            try {
+              target->cancel();
+            } catch (const std::exception&) {
+            }
+          }
         }
       };
+
+      struct GraphNodeRunner final {
+        std::shared_ptr<GraphNodeCancelState> state;
+
+        explicit GraphNodeRunner(std::shared_ptr<GraphNodeCancelState> st) noexcept : state(std::move(st)) {}
+
+        void operator()() const {
+          if VUNLIKELY (!state || state->target == nullptr) {
+            return;
+          }
+
+          state->executed.store(true, std::memory_order_release);
+          auto ret = state->target->invoke(true);
+
+          if VLIKELY (ret.has_value()) {
+            state->target->notify(*ret);
+          }
+        }
+      };
+
+      auto cancel_state = std::make_shared<GraphNodeCancelState>(std::move(tasks), node);
+      GraphNodeRunner task_func(cancel_state);
 
       auto post_task = [graph_engine](auto&& func) -> bool {
         using Ret = decltype(graph_engine->post_task(std::forward<decltype(func)>(func)));
@@ -607,6 +639,7 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
       }
 
       if VUNLIKELY (!posted) {
+        cancel_state->executed.store(true, std::memory_order_release);
         node->cancel();
       }
     });

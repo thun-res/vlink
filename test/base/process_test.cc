@@ -128,6 +128,17 @@ TEST_SUITE("base-Process") {
     CHECK(proc.get_inherit_environment());
   }
 
+  TEST_CASE("create group flag default is false and is settable") {
+    Process proc;
+    CHECK_FALSE(proc.get_create_group());
+
+    proc.set_create_group(true);
+    CHECK(proc.get_create_group());
+
+    proc.set_create_group(false);
+    CHECK_FALSE(proc.get_create_group());
+  }
+
   TEST_CASE("set and get environment map preserves entries") {
     Process proc;
     Process::EnvironmentMap env{{"MY_VAR", "hello"}, {"OTHER", "42"}};
@@ -248,6 +259,66 @@ TEST_SUITE("base-Process") {
     CHECK_EQ(proc.get_state(), Process::kNotRunningState);
     CHECK_EQ(proc.get_exit_status(), Process::kNormalExitStatus);
     CHECK_EQ(proc.get_exit_code(), 0);
+  }
+
+  TEST_CASE("create group kills lingering grandchild after leader exits") {
+    const std::string pid_file = Utils::get_tmp_dir() + "/vlink_proc_group_gc_" + Utils::get_pid_str() + ".pid";
+    struct ScopedRemove final {
+      std::string path;
+      ~ScopedRemove() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+      }
+    } cleanup{pid_file};
+    std::error_code remove_ec;
+    std::filesystem::remove(pid_file, remove_ec);
+
+    Process proc;
+    proc.set_inherit_environment(true);
+    proc.set_create_group(true);
+    proc.set_process_mode(Process::kForwardedMode);
+
+    const std::string script = "sleep 30 & echo $! > \"" + pid_file + "\"; exit 0";
+    proc.start("/bin/sh", {"-c", script});
+    REQUIRE(proc.wait_for_started(3000));
+    REQUIRE(proc.wait_for_finished(3000));
+
+    pid_t gc_pid = -1;
+
+    for (int i = 0; i < 100 && gc_pid <= 0; ++i) {
+      std::ifstream ifs(pid_file);
+
+      if (ifs.is_open()) {
+        long parsed = 0;
+
+        if (ifs >> parsed && parsed > 0) {
+          gc_pid = static_cast<pid_t>(parsed);
+          break;
+        }
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    std::filesystem::remove(pid_file, remove_ec);
+    REQUIRE(gc_pid > 0);
+    CHECK_EQ(::kill(gc_pid, 0), 0);
+
+    proc.kill();
+    proc.close(true);
+
+    bool gone = false;
+
+    for (int i = 0; i < 100; ++i) {
+      if (::kill(gc_pid, 0) != 0 || Utils::get_process_start_time(static_cast<int32_t>(gc_pid)) == 0U) {
+        gone = true;
+        break;
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    CHECK(gone);
   }
 
   TEST_CASE("start_command parses command string and runs it") {
