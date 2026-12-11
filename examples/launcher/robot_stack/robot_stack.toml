@@ -1,0 +1,100 @@
+[launcher]
+name = "robot-stack-demo"
+plugin_dirs = ["./build/output/lib", "./output/lib", "${this_dir}/../../../output/lib"]
+stop_timeout_ms = 3000
+start_timeout_ms = 10000
+url_prefix = "dds://"
+domain_id = 0
+native_mode = true
+security = true
+# security_key = ""  # Empty uses VLink's default security key slot (same as [proxy].security_key)
+# announce_url = "dds://launcher/announce/v1?qos=poor&domain=0"
+# status_url = "dds://launcher/status/robot-stack-demo/v1?qos=method&domain=0"
+# control_url = "dds://launcher/control/robot-stack-demo/v1?qos=method&domain=0"
+# notify_url = "dds://launcher/notify/robot/v1?qos=method&domain=0"
+
+[proxy]
+enabled = true
+use_iox = false
+domain_id = 0
+dds_impl = "dds"
+native_mode = false
+max_packet_size = 4.0
+bridge_filter = "shm://,shm2://,intra://"
+# [proxy.bridge]
+# domain_id = 1
+# peer_ip = "192.168.1.10"
+
+[scheduler]
+mode = "deterministic"
+queue = "priority"
+strategy = "optimization"
+tick_ms = 100
+
+[[group]]
+name = "sensors"
+restart = "on_failure"
+restart_delay_ms = 200
+max_restarts = 3
+watchdog_ms = 2000
+
+[group.limits]
+memory_mb = 256
+max_pids = 16
+
+[[group]]
+name = "perception"
+depends_on = ["group:sensors"]
+restart = "on_failure"
+restart_delay_ms = 200
+max_restarts = 3
+watchdog_ms = 2000
+
+[group.limits]
+memory_mb = 512
+max_pids = 32
+
+[[module]]
+name = "lidar_imu_driver"
+group = "sensors"
+lib = "launcher_switch_module"
+class = "SensorModule"
+mode = "process"
+priority = 200
+params = { lidar_topic = "shm://robot/lidar", imu_topic = "shm://robot/imu", step = 1, max_samples = 0 }
+remaps = { "shm://" = "shm2://" }
+
+[[module]]
+name = "sensor_fusion"
+group = "perception"
+lib = "launcher_switch_module"
+class = "ConsumerModule"
+mode = "process"
+priority = 250
+params = { channels = ["shm://robot/lidar", "shm://robot/imu"], latest_only = true, max_queue = 32 }
+remaps = { "shm://" = "shm2://" }
+
+[[module]]
+name = "control_rt"
+lib = "launcher_pipeline_module"
+class = "ControlRtModule"
+mode = "plugin"
+after = ["group:perception"]
+priority = 400
+params = { channels = ["shm2://robot/lidar"], latest_only = true }
+
+[module.scheduler]
+dedicated = true
+mode = "single"
+queue = "lockfree"
+
+[[process]]
+name = "health_daemon"
+cmd = "./build/output/bin/example_launcher_watchdog_service"
+args = ["--hang-after", "0"]
+after = ["group:perception"]
+notify_ready = true
+watchdog_ms = 1500
+restart = "always"
+restart_delay_ms = 200
+max_restarts = 5

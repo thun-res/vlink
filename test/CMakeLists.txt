@@ -6,7 +6,21 @@ project(vlink-test)
 
 # src
 file(GLOB_RECURSE PROJECT_HDRS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.h)
-file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.cc ${PROJECT_SOURCE_DIR}/*.cxx)
+file(
+  GLOB
+  PROJECT_SRCS
+  CONFIGURE_DEPENDS
+  ${PROJECT_SOURCE_DIR}/*.cc
+  ${PROJECT_SOURCE_DIR}/*.cxx
+  ${PROJECT_SOURCE_DIR}/base/*.cc
+  ${PROJECT_SOURCE_DIR}/extension/*.cc
+  ${PROJECT_SOURCE_DIR}/impl/*.cc
+  ${PROJECT_SOURCE_DIR}/transports/*.cc
+  ${PROJECT_SOURCE_DIR}/zerocopy/*.cc
+)
+if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
+  list(APPEND PROJECT_SRCS ${PROJECT_SOURCE_DIR}/launcher/launcher_test.cc)
+endif()
 add_executable(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/idl)
 target_link_libraries(${PROJECT_NAME} PRIVATE vlink::vlink vlink::all)
@@ -46,6 +60,38 @@ if(ENABLE_SECURITY)
   endif()
 endif()
 
+if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
+  add_library(vlink_launcher_test_plugin SHARED ${PROJECT_SOURCE_DIR}/launcher/launcher_test_plugin.cc)
+  target_link_libraries(vlink_launcher_test_plugin PRIVATE vlink::launcher_api vlink::all)
+  set_target_properties(vlink_launcher_test_plugin PROPERTIES CXX_CLANG_TIDY "")
+
+  add_library(vlink_launcher_test_single_plugin SHARED ${PROJECT_SOURCE_DIR}/launcher/launcher_test_single_plugin.cc)
+  target_link_libraries(vlink_launcher_test_single_plugin PRIVATE vlink::launcher_api vlink::all)
+  set_target_properties(vlink_launcher_test_single_plugin PROPERTIES CXX_CLANG_TIDY "")
+
+  add_executable(vlink_launcher_test_standalone ${PROJECT_SOURCE_DIR}/launcher/launcher_test_standalone.cc)
+  target_link_libraries(vlink_launcher_test_standalone PRIVATE vlink::launcher_api vlink::all)
+  set_target_properties(vlink_launcher_test_standalone PROPERTIES CXX_CLANG_TIDY "")
+
+  add_dependencies(
+    ${PROJECT_NAME} vlink-launcher vlink_launcher_test_plugin vlink_launcher_test_single_plugin
+    vlink_launcher_test_standalone
+  )
+  target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server)
+  if(ENABLE_PROXY AND TARGET vlink::proxy_api)
+    target_link_libraries(${PROJECT_NAME} PRIVATE vlink::proxy_api)
+  endif()
+  target_compile_definitions(
+    ${PROJECT_NAME}
+    PRIVATE "VLINK_TEST_SUPPORT_LAUNCHER" "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\""
+            "VLINK_LAUNCHER_TEST_PLUGIN_DIR=\"$<TARGET_FILE_DIR:vlink_launcher_test_plugin>\""
+            "VLINK_LAUNCHER_TEST_STANDALONE_BIN=\"$<TARGET_FILE:vlink_launcher_test_standalone>\""
+  )
+  if(TARGET vlink-shm2)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_TEST_SUPPORT_SHM2")
+  endif()
+endif()
+
 # test
 set(_VLINK_TEST_SUITES "")
 set(_VLINK_TRANSPORT_TEST_SUITES "")
@@ -80,6 +126,8 @@ foreach(_SUITE IN LISTS _VLINK_TEST_SUITES)
     if("${PROJECT_NAMESPACE}${_SUITE_TRANSPORT}" IN_LIST VLINK_LIBRARIES)
       list(APPEND _VLINK_TRANSPORT_TEST_SUITES "${_SUITE}")
     endif()
+  elseif(_SUITE STREQUAL "launcher")
+    list(APPEND _VLINK_TRANSPORT_TEST_SUITES "${_SUITE}")
   endif()
 endforeach()
 if(NOT _VLINK_TEST_SUITES)

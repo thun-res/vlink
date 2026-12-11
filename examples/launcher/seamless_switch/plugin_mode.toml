@@ -1,0 +1,33 @@
+[launcher]
+name = "seamless-plugin-demo"
+plugin_dirs = ["./build/output/lib", "./output/lib", "${this_dir}/../../../output/lib"]
+stop_timeout_ms = 2000
+
+[proxy]
+enabled = false
+
+[scheduler]
+mode = "deterministic"
+queue = "priority"
+strategy = "optimization"
+tick_ms = 120
+
+[[module]]
+name = "consumer"
+lib = "launcher_switch_module"
+class = "ConsumerModule"
+mode = "plugin"
+priority = 200
+params = { channels = ["shm://launcher/lidar", "shm://launcher/imu"], latest_only = true, max_queue = 32 }
+remaps = { "shm://" = "intra://" }
+
+[[module]]
+name = "sensor"
+lib = "launcher_switch_module"
+class = "SensorModule"
+mode = "plugin"
+required = true
+depends_on = ["consumer"]
+priority = 100
+params = { lidar_topic = "shm://launcher/lidar", imu_topic = "shm://launcher/imu", step = 1, max_samples = 5 }
+remaps = { "shm://" = "intra://" }

@@ -1,0 +1,64 @@
+[launcher]
+name = "ad-deterministic-pipeline"
+plugin_dirs = ["./build/output/lib", "./output/lib", "${this_dir}/../../../output/lib"]
+stop_timeout_ms = 2000
+
+[proxy]
+enabled = false
+
+[scheduler]
+mode = "deterministic"
+queue = "priority"
+strategy = "optimization"
+os_policy = "default"
+tick_ms = 100
+
+[[module]]
+name = "control"
+lib = "launcher_pipeline_module"
+class = "ControlRtModule"
+mode = "plugin"
+priority = 400
+params = { channels = ["intra://ad/planner/trajectory"], latest_only = true }
+
+[module.scheduler]
+dedicated = true
+mode = "single"
+queue = "lockfree"
+os_policy = "default"
+
+[[module]]
+name = "planner"
+lib = "launcher_pipeline_module"
+class = "PlannerModule"
+mode = "plugin"
+depends_on = ["control"]
+priority = 200
+params = { channels = ["intra://ad/perception/obstacles", "intra://ad/localization/pose"], latest_only = true }
+
+[[module]]
+name = "perception"
+lib = "launcher_pipeline_module"
+class = "PerceptionModule"
+mode = "plugin"
+depends_on = ["planner"]
+priority = 250
+params = { channels = ["intra://ad/camera/front"], enable_coro = true, latest_only = true }
+
+[[module]]
+name = "localization"
+lib = "launcher_pipeline_module"
+class = "LocalizationModule"
+mode = "plugin"
+depends_on = ["planner"]
+priority = 220
+params = { channels = ["intra://ad/camera/front"], latest_only = true }
+
+[[module]]
+name = "camera"
+lib = "launcher_pipeline_module"
+class = "CameraDriverModule"
+mode = "plugin"
+depends_on = ["perception", "localization"]
+priority = 300
+params = { camera_topic = "intra://ad/camera/front" }

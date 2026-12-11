@@ -1,0 +1,22 @@
+[launcher]
+name = "watchdog-daemon-demo"
+stop_timeout_ms = 1500
+start_timeout_ms = 5000
+
+[proxy]
+enabled = false
+
+[[process]]
+name = "heartbeat_daemon"
+cmd = "./build/output/bin/example_launcher_watchdog_service"
+args = ["--hang-after", "0"]
+notify_ready = true
+watchdog_ms = 500
+required = true
+restart = "on_failure"
+restart_delay_ms = 200
+max_restarts = 3
+
+[process.limits]
+memory_mb = 256
+max_pids = 16
