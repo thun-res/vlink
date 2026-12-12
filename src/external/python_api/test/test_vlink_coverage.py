@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import tempfile
+from pathlib import Path
 
 os.environ["VLINK_DISCOVERY_DISABLE"] = "1"
 
@@ -258,6 +259,7 @@ def test_multi_loop():
     assert isinstance(loop, _vlink.MessageLoop)
     loop.set_name("py_multi")
     assert loop.get_name() == "py_multi"
+    assert loop.get_pending_worker_tasks() == 0
 
     done = threading.Event()
     counter = [0]
@@ -380,8 +382,16 @@ def test_utils_leftover():
     _vlink.utils.set_console_utf8_output()
 
     # Best-effort: these may return False without permissions or on unsupported platforms.
-    assert isinstance(_vlink.utils.set_thread_priority(0), bool)
-    assert isinstance(_vlink.utils.set_thread_stick(0x1), bool)
+    thread_results = []
+
+    def configure_thread():
+        thread_results.append(_vlink.utils.set_thread_priority(0))
+        thread_results.append(_vlink.utils.set_thread_stick(0x1))
+
+    worker = threading.Thread(target=configure_thread)
+    worker.start()
+    worker.join()
+    assert len(thread_results) == 2 and all(isinstance(result, bool) for result in thread_results)
 
     addrs6 = _vlink.utils.get_all_ipv6_address()
     assert isinstance(addrs6, list)
@@ -736,6 +746,53 @@ def test_launcher_bindings():
     assert not _vlink.LauncherNotify.is_active()
     assert _vlink.LauncherNotify.watchdog_ms() == 0
 
+    plugin_dir = Path(_vlink.__file__).resolve().parents[1]
+    if os.name == "nt":
+        plugin_dir = plugin_dir.parent / "bin"
+    manifest = (
+        '[launcher]\nname = "py-step"\nplugin_dirs = ["${this_dir}"]\n'
+        '[proxy]\nenabled = false\n'
+        '[scheduler]\nmode = "deterministic"\n'
+        '[[scheduler_group]]\nname = "control"\nmode = "deterministic"\n'
+        '[[module]]\nname = "sensor"\nlib = "vlink_launcher_test_plugin"\nclass = "ProbeModule"\n'
+        '[[module]]\nname = "motor"\nlib = "vlink_launcher_test_plugin"\nclass = "ProbeModule"\n'
+        'scheduler_group = "control"\n'
+    )
+    with _vlink.Launcher() as launcher:
+        assert launcher.load_toml(manifest, plugin_dir.as_posix()), launcher.last_error()
+        assert not launcher.step()
+        assert not launcher.step(scheduler_group="control")
+        if any(plugin_dir.glob("*vlink_launcher_test_plugin.*")):
+            assert launcher.start(), launcher.last_error()
+            assert not launcher.step("missing")
+            assert launcher.step(scheduler_group="control")
+            schedulers = launcher.scheduler_diagnostics()
+            assert len(schedulers) == 2
+            control = next(d for d in schedulers if d.config.name == "control")
+            units = launcher.status()
+            assert launcher.unit_status("motor").name == "motor"
+            assert launcher.unit_status("missing") is None
+            assert [units[i].name for i in control.unit_indices] == ["motor"]
+            assert control.stats.running and control.stats.steps == 1
+            assert {t.name: t.runs for t in launcher.dag_diagnostics()} == {"sensor": 0, "motor": 1}
+            assert launcher.step()
+            assert {t.name: t.runs for t in launcher.dag_diagnostics()} == {"sensor": 1, "motor": 1}
+        else:
+            print("[SKIP] Launcher.step execution requires the C++ test plugin")
+
+    if hasattr(os, "sched_getaffinity"):
+        multi = _vlink.LauncherScheduler.Config()
+        multi.mode = _vlink.LauncherScheduler.Mode.Multi
+        cpus = sorted(os.sched_getaffinity(0), reverse=True)[:2]
+        multi.cpus = cpus
+        multi.threads = len(cpus)
+        multi.pin_workers = True
+        with _vlink.LauncherScheduler(multi) as sched:
+            assert sched.start()
+            assert sched.config().cpus == cpus
+            assert sched.affinity_applied()
+            assert sched.policy_applied()
+
     cfg = _vlink.LauncherScheduler.Config()
     cfg.name = "py-det-sched"
     cfg.mode = _vlink.LauncherScheduler.Mode.Deterministic
@@ -754,6 +811,9 @@ def test_launcher_bindings():
         assert sched.start()
         assert sched.step()
         assert sched.step_count() == 1
+        frame = sched.stats()
+        assert frame.running and frame.steps == 1 and not frame.stepping
+        assert frame.last_step_us == frame.max_step_us and frame.current_step_us == 0
         assert order == ["sense", "plan", "ctrl"]
 
         fired = []
@@ -798,54 +858,6 @@ def test_launcher_bindings():
     assert reentrant_sched.remove_task("temp")
     assert del_called == [0]
 
-    py_exe = sys.executable.replace("\\", "/")
-    notify_code = (
-        "import time, vlink\\n"
-        "assert vlink.LauncherNotify.is_active()\\n"
-        "vlink.LauncherNotify.set_status('py-ready')\\n"
-        "vlink.LauncherNotify.ready()\\n"
-        "for _ in range(200):\\n"
-        "    vlink.LauncherNotify.heartbeat()\\n"
-        "    time.sleep(0.05)\\n"
-    )
-    toml_text = (
-        '[launcher]\nname = "py-launcher-test"\nstop_timeout_ms = 2000\ndomain_id = 193\n\n'
-        '[proxy]\nenabled = false\n\n'
-        '[[group]]\nname = "workers"\n\n'
-        '[[process]]\nname = "py_worker"\ngroup = "workers"\n'
-        f'cmd = "{py_exe}"\n'
-        f'args = ["-c", "{notify_code}"]\n'
-        'notify_ready = true\nwatchdog_ms = 1000\n'
-    )
-    with _vlink.Launcher() as launcher:
-        assert launcher.load_toml(toml_text), launcher.last_error()
-        ok, err = launcher.validate()
-        assert ok and err == ""
-        dep_ok, dep_items, dep_err = launcher.validate_deployment()
-        assert dep_ok and dep_err == "" and len(dep_items) >= 1 and dep_items[0].ok
-        assert launcher.startup_order() == ["py_worker"]
-        assert "py_worker" in launcher.export_dot()
-        assert launcher.start(), launcher.last_error()
-        assert isinstance(launcher.dag_diagnostics(), list)
-        st = launcher.unit_status("py_worker")
-        assert st is not None
-        assert st.state == _vlink.Launcher.UnitState.Running
-        assert st.ready
-        assert st.notify_ready
-        assert st.watchdog_ms == 1000
-        assert st.host_key == "py_worker"
-        assert st.status_text == "py-ready"
-        evs = launcher.events(16)
-        assert len(evs) >= 1
-        assert any(ev.unit == "py_worker" for ev in evs)
-        assert launcher.stop_group("workers"), launcher.last_error()
-        st2 = launcher.unit_status("py_worker")
-        assert st2 is not None and st2.state == _vlink.Launcher.UnitState.Stopped and st2.manually_stopped
-        assert launcher.start_group("workers"), launcher.last_error()
-        st3 = launcher.unit_status("py_worker")
-        assert st3 is not None and st3.state == _vlink.Launcher.UnitState.Running
-        assert launcher.stop_unit("py_worker"), launcher.last_error()
-
     # Verify scheduler callback invoking stop() / wait_for_idle() raises RuntimeError instead of deadlocking.
     cb_err = []
     cb_cfg = _vlink.LauncherScheduler.Config()
@@ -868,75 +880,7 @@ def test_launcher_bindings():
         assert cb_sched.wait_for_idle(2000)
     assert cb_err == ["stop_guard", "idle_guard"]
 
-    # Live background Launcher.serve() + LauncherClient (name & PID) + control_instance + wait_instance_ready + security toggle
-    live_name = f"py-live-srv-{os.getpid()}"
-    live_dom = 194
-    live_key = "py-cov-secret-key"
-    live_code = (
-        "import time, vlink\\n"
-        "vlink.LauncherNotify.set_status('py-live-ok')\\n"
-        "vlink.LauncherNotify.ready()\\n"
-        "while True:\\n"
-        "    vlink.LauncherNotify.heartbeat()\\n"
-        "    time.sleep(0.05)\\n"
-    )
-    live_toml = (
-        f'[launcher]\nname = "{live_name}"\nstop_timeout_ms = 2000\ndomain_id = {live_dom}\n'
-        f'security = true\nsecurity_key = "{live_key}"\n\n'
-        '[proxy]\nenabled = false\n\n'
-        '[[group]]\nname = "g_live"\n\n'
-        '[[process]]\nname = "live_worker"\ngroup = "g_live"\n'
-        f'cmd = "{py_exe}"\nargs = ["-c", "{live_code}"]\n'
-        'notify_ready = true\nwatchdog_ms = 1500\n'
-    )
-
-    srv_rc = []
-    srv_launcher = _vlink.Launcher()
-    assert srv_launcher.load_toml(live_toml), srv_launcher.last_error()
-    srv_thread = threading.Thread(target=lambda: srv_rc.append(srv_launcher.serve()), daemon=True)
-    srv_thread.start()
-    try:
-        ok_tr = _vlink.Launcher.TransportConfig()
-        ok_tr.domain_id = live_dom
-        ok_tr.security = True
-        ok_tr.security_key = live_key
-
-        ready_ok, ready_msg = _vlink.Launcher.wait_instance_ready(live_name, "live_worker", 6000, ok_tr)
-        assert ready_ok, f"wait_instance_ready failed: {ready_msg}"
-
-        cli_name = _vlink.LauncherClient(live_name, ok_tr)
-        snap = cli_name.query(2000)
-        assert snap is not None and snap.name == live_name and snap.running and snap.pid == os.getpid()
-
-        cli_pid = _vlink.LauncherClient(str(os.getpid()), ok_tr)
-        snap_pid = cli_pid.query(2000)
-        assert snap_pid is not None and snap_pid.name == live_name
-
-        bad_tr = _vlink.Launcher.TransportConfig()
-        bad_tr.domain_id = live_dom
-        bad_tr.security = True
-        bad_tr.security_key = "wrong-py-key"
-        assert _vlink.LauncherClient(live_name, bad_tr).query(500) is None
-
-        ctl = _vlink.Launcher.control_instance(
-            live_name, _vlink.Launcher.ControlOp.RestartUnit, "live_worker", 6000, ok_tr
-        )
-        assert ctl.ok and ctl.request_id != ""
-
-        bad_ctl = _vlink.Launcher.control_instance(
-            live_name, _vlink.Launcher.ControlOp.StopUnit, "no_such_unit", 3000, ok_tr
-        )
-        assert not bad_ctl.ok and bad_ctl.code != ""
-
-        assert _vlink.Launcher.stop_instance(live_name, 5000, ok_tr)
-    finally:
-        srv_launcher.request_stop()
-        srv_thread.join(timeout=8.0)
-        assert not srv_thread.is_alive(), "Launcher.serve() thread did not exit"
-    assert srv_rc == [0], f"unexpected serve rc: {srv_rc}"
-
     tr = _vlink.Launcher.TransportConfig()
-    tr.url_prefix = "dds://"
     assert tr.announce_url == "" and tr.status_url == "" and tr.control_url == "" and tr.notify_url == ""
     tr.domain_id = 193
     tr.native_mode = True
@@ -1006,7 +950,138 @@ def test_launcher_bindings():
     gc.collect()
     assert cyc_sched_ref() is None
 
-    print("[PASS] Launcher, LauncherClient, LauncherScheduler, LauncherNotify & Process.set_create_group")
+    print("[PASS] Launcher, LauncherClient, LauncherScheduler & Process.set_create_group")
+
+    py_exe = sys.executable.replace("\\", "/")
+    notify_code = (
+        "import time, vlink\\n"
+        "assert vlink.LauncherNotify.is_active()\\n"
+        "vlink.LauncherNotify.set_status('py-ready')\\n"
+        "vlink.LauncherNotify.ready()\\n"
+        "for _ in range(200):\\n"
+        "    vlink.LauncherNotify.heartbeat()\\n"
+        "    time.sleep(0.05)\\n"
+    )
+    toml_text = (
+        '[launcher]\nname = "py-launcher-test"\nstop_timeout_ms = 2000\ndomain_id = 193\n\n'
+        '[proxy]\nenabled = false\n\n'
+        '[[group]]\nname = "workers"\n\n'
+        '[[process]]\nname = "py_worker"\ngroup = "workers"\n'
+        f'cmd = "{py_exe}"\n'
+        f'args = ["-c", "{notify_code}"]\n'
+        'notify_ready = true\nwatchdog_ms = 1000\n'
+    )
+    with _vlink.Launcher() as launcher:
+        if not launcher.load_toml(toml_text):
+            err = launcher.last_error()
+            assert "Native 'intra://' url_prefix cannot supervise cross-process unit" in err, err
+            print("[SKIP] Cross-process Launcher tests require a non-intra transport")
+            return
+        ok, err = launcher.validate()
+        assert ok and err == ""
+        dep_ok, dep_items, dep_err = launcher.validate_deployment()
+        assert dep_ok and dep_err == "" and len(dep_items) >= 1 and dep_items[0].ok
+        assert launcher.startup_order() == ["py_worker"]
+        assert "py_worker" in launcher.export_dot()
+        assert launcher.start(), launcher.last_error()
+        assert isinstance(launcher.dag_diagnostics(), list)
+        st = launcher.unit_status("py_worker")
+        assert st is not None
+        assert st.state == _vlink.Launcher.UnitState.Running
+        assert st.ready
+        assert st.notify_ready
+        assert st.watchdog_ms == 1000
+        assert st.host_key == "py_worker"
+        assert st.status_text == "py-ready"
+        evs = launcher.events(16)
+        assert len(evs) >= 1
+        assert any(ev.unit == "py_worker" for ev in evs)
+        assert launcher.stop_group("workers"), launcher.last_error()
+        st2 = launcher.unit_status("py_worker")
+        assert st2 is not None and st2.state == _vlink.Launcher.UnitState.Stopped and st2.manually_stopped
+        assert launcher.start_group("workers"), launcher.last_error()
+        st3 = launcher.unit_status("py_worker")
+        assert st3 is not None and st3.state == _vlink.Launcher.UnitState.Running
+        assert launcher.stop_unit("py_worker"), launcher.last_error()
+
+    # Live background Launcher.serve() + LauncherClient (name & PID) + control_instance + wait_instance_ready + security toggle
+    live_name = f"py-live-srv-{os.getpid()}"
+    live_dom = 194
+    live_key = "py-cov-secret-key"
+    live_code = (
+        "import time, vlink\\n"
+        "vlink.LauncherNotify.set_status('py-live-ok')\\n"
+        "vlink.LauncherNotify.ready()\\n"
+        "while True:\\n"
+        "    vlink.LauncherNotify.heartbeat()\\n"
+        "    time.sleep(0.05)\\n"
+    )
+    live_security = f'security = true\nsecurity_key = "{live_key}"\n'
+    live_toml = (
+        f'[launcher]\nname = "{live_name}"\nstop_timeout_ms = 2000\ndomain_id = {live_dom}\n'
+        f'{live_security}\n'
+        '[proxy]\nenabled = false\n\n'
+        '[[group]]\nname = "g_live"\n\n'
+        '[[process]]\nname = "live_worker"\ngroup = "g_live"\n'
+        f'cmd = "{py_exe}"\nargs = ["-c", "{live_code}"]\n'
+        'notify_ready = true\nwatchdog_ms = 1500\n'
+    )
+
+    srv_rc = []
+    srv_launcher = _vlink.Launcher()
+    use_security = srv_launcher.load_toml(live_toml)
+    if not use_security:
+        assert "built without ENABLE_SECURITY" in srv_launcher.last_error(), srv_launcher.last_error()
+        live_toml = live_toml.replace(live_security, "security = false\n")
+        assert srv_launcher.load_toml(live_toml), srv_launcher.last_error()
+
+    srv_thread = threading.Thread(target=lambda: srv_rc.append(srv_launcher.serve()), daemon=True)
+    srv_thread.start()
+    try:
+        ok_tr = _vlink.Launcher.TransportConfig()
+        ok_tr.domain_id = live_dom
+        ok_tr.security = use_security
+        if use_security:
+            ok_tr.security_key = live_key
+
+        ready_ok, ready_msg = _vlink.Launcher.wait_instance_ready(live_name, "", 6000, ok_tr)
+        assert ready_ok, f"wait_instance_ready failed: {ready_msg}"
+
+        cli_name = _vlink.LauncherClient(live_name, ok_tr)
+        snap = cli_name.query(2000)
+        assert snap is not None and snap.name == live_name and snap.running and snap.pid == os.getpid()
+
+        brief = cli_name.query(2000, max_events=0, include_dag=False)
+        assert brief is not None and not brief.events
+
+        cli_pid = _vlink.LauncherClient(str(os.getpid()), ok_tr)
+        snap_pid = cli_pid.query(2000)
+        assert snap_pid is not None and snap_pid.name == live_name
+
+        bad_tr = _vlink.Launcher.TransportConfig()
+        bad_tr.domain_id = live_dom
+        bad_tr.security = True
+        bad_tr.security_key = "wrong-py-key"
+        assert _vlink.LauncherClient(live_name, bad_tr).query(500) is None
+
+        ctl = _vlink.Launcher.control_instance(
+            live_name, _vlink.Launcher.ControlOp.RestartUnit, "live_worker", 6000, ok_tr
+        )
+        assert ctl.ok and ctl.request_id != ""
+
+        bad_ctl = _vlink.Launcher.control_instance(
+            live_name, _vlink.Launcher.ControlOp.StopUnit, "no_such_unit", 3000, ok_tr
+        )
+        assert not bad_ctl.ok and bad_ctl.code and bad_ctl.message
+
+        assert _vlink.Launcher.stop_instance(live_name, 5000, ok_tr)
+    finally:
+        srv_launcher.request_stop()
+        srv_thread.join(timeout=8.0)
+        assert not srv_thread.is_alive(), "Launcher.serve() thread did not exit"
+    assert srv_rc == [0], f"unexpected serve rc: {srv_rc}"
+
+    print("[PASS] LauncherNotify, process supervision and live LauncherClient control")
 
 
 if __name__ == "__main__":

@@ -111,7 +111,7 @@ python3 test_vlink_coverage.py
 - `SchemaData.is_valid_type` / `is_real_type` / `convert_type`
 - `quantize` 子模块的 int16 线性量化辅助函数
 - `MemoryPool.Config.batch_size` / `lazy_scale` 的默认值、可写绑定及构造传递
-- `Launcher` / `LauncherClient` / `LauncherNotify` / `LauncherScheduler` 的配置、DAG 调度、跨进程发现控制与退订清理契约
+- `Launcher` / `LauncherClient` / `LauncherNotify` / `LauncherScheduler` 的配置、DAG 调度、同进程发现与控制、跨进程监督与通知。构建 C++ 测试插件后还会验证 `Launcher.step()` 与调度组诊断
 - 各零拷贝类型的 enum 值齐全
 
 ---
