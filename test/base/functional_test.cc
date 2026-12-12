@@ -630,7 +630,7 @@ TEST_SUITE("base-LargeFunction") {
   TEST_CASE("LargeFunction holds a 200-byte functor inline") {
     struct HeavyFunctor {
       std::array<char, 200> payload{};
-      int marker;
+      int marker{0};
 
       explicit HeavyFunctor(int m) noexcept : marker(m) { payload.fill('L'); }
 

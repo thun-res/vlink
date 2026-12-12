@@ -667,22 +667,6 @@ void detail::deallocate_frame(void* ptr, size_t size) noexcept {
   MemoryPool::global_instance().deallocate(ptr, size);
 }
 
-// DetachedTask
-detail::DetachedTask::DetachedTask() noexcept = default;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-
-detail::DetachedTask::~DetachedTask() = default;
-
-detail::DetachedTask::DetachedTask(Handle h) noexcept : handle(h) {}
-
-// LCOV_EXCL_START GCOVR_EXCL_START
-detail::DetachedTask::DetachedTask(DetachedTask&& other) noexcept : handle(std::exchange(other.handle, {})) {}
-
-detail::DetachedTask& detail::DetachedTask::operator=(DetachedTask&& other) noexcept {
-  handle = std::exchange(other.handle, {});
-  return *this;
-}
-// LCOV_EXCL_STOP GCOVR_EXCL_STOP
-
 // promise_type
 void* detail::DetachedTask::promise_type::operator new(size_t size) { return detail::allocate_frame(size); }
 
@@ -718,6 +702,22 @@ void detail::DetachedTask::promise_type::unhandled_exception() noexcept {
     CLOG_E("DetachedTask: coroutine threw a non-std exception.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 }
+
+// DetachedTask
+detail::DetachedTask::DetachedTask() noexcept = default;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+detail::DetachedTask::~DetachedTask() = default;
+
+detail::DetachedTask::DetachedTask(Handle h) noexcept : handle(h) {}
+
+// LCOV_EXCL_START GCOVR_EXCL_START
+detail::DetachedTask::DetachedTask(DetachedTask&& other) noexcept : handle(std::exchange(other.handle, {})) {}
+
+detail::DetachedTask& detail::DetachedTask::operator=(DetachedTask&& other) noexcept {
+  handle = std::exchange(other.handle, {});
+  return *this;
+}
+// LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
 detail::DetachedTask detail::co_spawn_void_impl(Task<void> task) { co_await std::move(task); }
 

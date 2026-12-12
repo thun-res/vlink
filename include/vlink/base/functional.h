@@ -339,20 +339,20 @@ class Function<ReturnT(ArgsT...), SboSizeT> {
                                     std::is_nothrow_move_constructible_v<FunctorT>;
 
   struct VTable final {
-    ReturnT (*invoke)(const void* storage, ArgsT&&... args);
+    ReturnT (*invoke)(const void* storage, ArgsT&&... args){nullptr};
 
-    void (*copy_construct)(void* dst, const void* src);
+    void (*copy_construct)(void* dst, const void* src){nullptr};
 
-    void (*move_construct)(void* dst, void* src) noexcept;
+    void (*move_construct)(void* dst, void* src) noexcept {nullptr};
 
-    void (*destroy)(void* storage) noexcept;
+    void (*destroy)(void* storage) noexcept {nullptr};
 
 #if defined(__cpp_rtti)
-    const std::type_info& (*target_type)() noexcept;
+    const std::type_info& (*target_type)() noexcept {nullptr};
 
-    void* (*target)(void* storage) noexcept;
+    void* (*target)(void* storage) noexcept {nullptr};
 
-    const void* (*target_const)(const void* storage) noexcept;
+    const void* (*target_const)(const void* storage) noexcept {nullptr};
 #endif
   };
 
@@ -600,18 +600,18 @@ class MoveFunction<ReturnT(ArgsT...), SboSizeT> {
                                     std::is_nothrow_move_constructible_v<FunctorT>;
 
   struct VTable final {
-    ReturnT (*invoke)(void* storage, ArgsT&&... args);
+    ReturnT (*invoke)(void* storage, ArgsT&&... args){nullptr};
 
-    void (*move_construct)(void* dst, void* src) noexcept;
+    void (*move_construct)(void* dst, void* src) noexcept {nullptr};
 
-    void (*destroy)(void* storage) noexcept;
+    void (*destroy)(void* storage) noexcept {nullptr};
 
 #if defined(__cpp_rtti)
-    const std::type_info& (*target_type)() noexcept;
+    const std::type_info& (*target_type)() noexcept {nullptr};
 
-    void* (*target)(void* storage) noexcept;
+    void* (*target)(void* storage) noexcept {nullptr};
 
-    const void* (*target_const)(const void* storage) noexcept;
+    const void* (*target_const)(const void* storage) noexcept {nullptr};
 #endif
   };
 

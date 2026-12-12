@@ -43,7 +43,7 @@ std::string make_shm_name(const char* tag) {
 
 struct ShmGuard {
   SysSharemem& shm;
-  bool force;
+  bool force{true};
 
   explicit ShmGuard(SysSharemem& s, bool f = true) : shm(s), force(f) {}
 

@@ -69,6 +69,7 @@ struct alignas(std::max_align_t) LoggerRecordHeader final {
   size_t size{0U};
 };
 
+// LoggerBackend::LoggerRecord
 struct LoggerBackend::LoggerRecord final {
   LoggerRecord() = delete;
 
@@ -136,9 +137,9 @@ struct LoggerBackend::LoggerRecord final {
     operator delete(memory);                                    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  Logger::Level level;
+  Logger::Level level{Logger::kInfo};
   std::chrono::system_clock::time_point timestamp;
-  uint64_t thread_id;
+  uint64_t thread_id{0U};
   std::string_view message;
 };
 
@@ -316,6 +317,7 @@ static LoggerFileInfo parse_timestamp_file(const std::filesystem::path& path) {
   return info;
 }
 
+// LoggerBackend::Impl
 struct LoggerBackend::Impl final {
   Config config;
   ErrorHandler error_handler;
