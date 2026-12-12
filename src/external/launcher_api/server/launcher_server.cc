@@ -1056,8 +1056,7 @@ int Launcher::wait() {
   }
 
   const uint32_t host_wd_ms = impl_->is_managed_host ? LauncherNotify::watchdog_ms() : 0U;
-  const uint64_t host_hb_interval =
-      (host_wd_ms > 0U) ? static_cast<uint64_t>(std::clamp<uint32_t>(host_wd_ms / 3U, 1U, 200U)) : 0U;
+  const uint32_t host_hb_interval = host_wd_ms > 0U ? std::clamp<uint32_t>(host_wd_ms / 3U, 1U, 200U) : 0U;
   uint64_t last_host_hb_ms = 0U;
   auto host_hb_remaining = [&last_host_hb_ms, host_hb_interval](uint64_t now_ms) -> int64_t {
     if (last_host_hb_ms == 0U || now_ms < last_host_hb_ms || now_ms - last_host_hb_ms >= host_hb_interval) {
@@ -1233,8 +1232,8 @@ int Launcher::wait() {
         const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
 
         if (host_hb_remaining(now_ms) == 0) {
-          (void)LauncherNotify::heartbeat();
-          last_host_hb_ms = ElapsedTimer::get_cpu_timestamp();
+          last_host_hb_ms = now_ms;
+          (void)launcher_notify_heartbeat_timed(host_hb_interval);
         }
       }
     };

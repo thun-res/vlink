@@ -638,6 +638,8 @@ VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit(std::string_view unit_n
                                                          std::string_view text = {},
                                                          uint32_t timeout_ms = 1500U) noexcept;
 
+VLINK_LAUNCHER_API_EXPORT bool launcher_notify_heartbeat_timed(uint32_t timeout_ms) noexcept;
+
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_set_status_timed(std::string_view text, uint32_t timeout_ms) noexcept;
 
 VLINK_LAUNCHER_API_EXPORT void launcher_notify_shutdown() noexcept;

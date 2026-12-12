@@ -441,13 +441,7 @@ bool LauncherNotify::ready() noexcept {
   }
 }
 
-bool LauncherNotify::heartbeat() noexcept {
-  try {
-    return notify_client().send(launcher::kNotifyHeartbeat, {}, 1000U);
-  } catch (const std::exception&) {
-    return false;
-  }
-}
+bool LauncherNotify::heartbeat() noexcept { return launcher_notify_heartbeat_timed(1000U); }
 
 bool LauncherNotify::set_status(std::string_view text) noexcept {
   try {
@@ -501,6 +495,14 @@ bool launcher_notify_host_unit(std::string_view unit_name, launcher::NotifyKind 
                                uint32_t timeout_ms) noexcept {
   try {
     return !unit_name.empty() && notify_client().send(kind, text, timeout_ms, unit_name);
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+bool launcher_notify_heartbeat_timed(uint32_t timeout_ms) noexcept {
+  try {
+    return notify_client().send(launcher::kNotifyHeartbeat, {}, timeout_ms);
   } catch (const std::exception&) {
     return false;
   }

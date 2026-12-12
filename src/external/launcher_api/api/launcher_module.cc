@@ -908,8 +908,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   (void)LauncherNotify::ready();
 
   uint64_t last_hb_sent_ms = 0U;
-  const uint64_t hb_min_interval =
-      (supervised_wd_ms > 0U) ? std::clamp<uint32_t>(supervised_wd_ms / 4U, 10U, 250U) : 0U;
+  const uint32_t hb_min_interval = supervised_wd_ms > 0U ? std::clamp<uint32_t>(supervised_wd_ms / 4U, 10U, 250U) : 0U;
 
   while (!stop_requested.load(std::memory_order_acquire) && !g_standalone_stop_flag.load(std::memory_order_acquire)) {
     std::string status_to_send;
@@ -959,7 +958,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
       if (last_hb_sent_ms == 0U || now_ms < last_hb_sent_ms || (now_ms - last_hb_sent_ms) >= hb_min_interval) {
         hb_dirty.store(false, std::memory_order_release);
         last_hb_sent_ms = now_ms;
-        (void)LauncherNotify::heartbeat();
+        (void)launcher_notify_heartbeat_timed(hb_min_interval);
       }
     }
 
