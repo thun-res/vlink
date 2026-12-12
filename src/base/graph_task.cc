@@ -55,8 +55,12 @@ static std::recursive_mutex& topology_mutex() {
 
 // GraphTask::Impl
 struct GraphTask::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  alignas(64) std::atomic<size_t> pending_index{0};
-  alignas(64) std::atomic<size_t> active_index{0};
+  struct Visit final {
+    size_t* cached_height{nullptr};
+    std::vector<std::weak_ptr<GraphTask>> successors;
+    size_t height{1U};
+  };
+
   alignas(64) std::atomic<bool> is_ready{false};
   std::atomic<uint64_t> exec_epoch{0};
   std::atomic<GraphTask::Status> status{GraphTask::kStatusInActive};
@@ -70,6 +74,10 @@ struct GraphTask::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::vector<std::weak_ptr<GraphTask>> succeed_task_list;
 
   mutable std::mutex mtx;
+  size_t pending_count{0};
+  size_t running_count{0};
+  bool has_active{false};
+  bool has_dropped{false};
   GraphTask::Callback ready_callback;
 
   std::shared_mutex shared_mtx;
@@ -82,47 +90,14 @@ struct GraphTask::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 
   std::mutex status_callbacks_mtx;
   std::atomic<uint32_t> next_status_callback_id{1};
-  std::unordered_map<uint32_t, std::shared_ptr<GraphTask::StatusCallback>> status_callbacks;
-
-  bool is_condition_task{false};
-
-  void notify_status_callbacks(const GraphTask& task, GraphTask::Status status_value) {
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
-    std::pmr::vector<std::shared_ptr<GraphTask::StatusCallback>> callbacks(&MemoryResource::global_instance());
+  std::pmr::unordered_map<uint32_t, std::shared_ptr<GraphTask::StatusCallback>> status_callbacks{
+      &MemoryResource::global_instance()};
 #else
-    std::vector<std::shared_ptr<GraphTask::StatusCallback>> callbacks;
+  std::unordered_map<uint32_t, std::shared_ptr<GraphTask::StatusCallback>> status_callbacks;
 #endif
 
-    {
-      std::lock_guard lock(status_callbacks_mtx);
-
-      callbacks.reserve(status_callbacks.size());
-
-      for (auto& [id, cb] : status_callbacks) {
-        (void)id;
-
-        if VLIKELY (cb) {
-          callbacks.emplace_back(cb);
-        }
-      }
-    }
-
-    if (callbacks.empty()) {
-      return;
-    }
-
-    const auto name_copy = task.get_name();
-
-    for (auto& cb : callbacks) {
-      try {
-        (*cb)(name_copy, status_value);
-      } catch (const std::exception& e) {
-        CLOG_E("GraphTask: status_callback (%s) threw an exception: %s.", name_copy.c_str(), e.what());
-      } catch (...) {
-        CLOG_E("GraphTask: status_callback (%s) threw a non-std exception.", name_copy.c_str());
-      }
-    }
-  }
+  bool is_condition_task{false};
 };
 
 template <typename TypeT>
@@ -263,7 +238,7 @@ void GraphTask::cancel() {
   }
 
   for (const auto& node : cancelled_nodes) {
-    node->impl_->notify_status_callbacks(*node, kStatusInActive);
+    node->notify_status_callbacks(kStatusInActive);
   }
 }
 
@@ -490,12 +465,50 @@ std::vector<std::weak_ptr<GraphTask>> GraphTask::get_succeed_task_list() const {
 bool GraphTask::is_condition_task() const { return impl_->is_condition_task; }
 
 bool GraphTask::has_cycle() const {
-  std::unordered_set<const GraphTask*> visited;
-  std::unordered_set<const GraphTask*> recursion_stack;
-  uint32_t depth = 0;
-  const uint32_t max_depth = impl_->max_recursion_depth.load(std::memory_order_relaxed);
+  const uint32_t max_depth = get_max_recursion_depth();
+  std::unordered_map<std::shared_ptr<const GraphTask>, size_t> heights;
+  std::vector<Impl::Visit> stack;
+  stack.push_back({&heights[shared_from_this()], get_succeed_task_list()});
 
-  return detect_cycle(this, visited, recursion_stack, depth, max_depth);
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+
+    if VUNLIKELY (stack.size() - 1U + frame.height > max_depth) {
+      CLOG_F("GraphTask: exceeded max_recursion_depth (%u).", max_depth);
+      return true;
+    }
+
+    if (frame.successors.empty()) {
+      const size_t height = frame.height;
+      *frame.cached_height = height;
+      stack.pop_back();
+
+      if (!stack.empty()) {
+        stack.back().height = std::max(stack.back().height, height + 1U);
+      }
+
+      continue;
+    }
+
+    auto next = frame.successors.back().lock();
+    frame.successors.pop_back();
+
+    if VUNLIKELY (!next) {
+      continue;
+    }
+
+    const auto [it, first_seen] = heights.try_emplace(std::move(next), 0U);
+
+    if (first_seen) {
+      stack.push_back({&it->second, it->first->get_succeed_task_list()});
+    } else if VUNLIKELY (it->second == 0U) {
+      return true;
+    } else {
+      frame.height = std::max(frame.height, it->second + 1U);
+    }
+  }
+
+  return false;
 }
 
 std::string GraphTask::export_to_dot() const {
@@ -617,9 +630,17 @@ std::string GraphTask::export_to_dot() const {
   return dot_stream.str();
 }
 
-std::vector<std::shared_ptr<GraphTask>> GraphTask::prepare_execution(uint64_t& out_epoch) {
-  std::vector<std::shared_ptr<GraphTask>> top_task_list;
+GraphTask::TaskList GraphTask::prepare_execution(uint64_t& out_epoch) {
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+  TaskList top_task_list(&MemoryResource::global_instance());
+  std::pmr::monotonic_buffer_resource scratch(&MemoryResource::global_instance());
+  std::pmr::vector<GraphTask*> changed_tasks(&scratch);
+  std::pmr::unordered_map<GraphTask*, int> pending_count_map(&scratch);
+#else
+  TaskList top_task_list;
   std::vector<GraphTask*> changed_tasks;
+  std::unordered_map<GraphTask*, int> pending_count_map;
+#endif
   uint64_t epoch = 0U;
 
   {
@@ -627,50 +648,32 @@ std::vector<std::shared_ptr<GraphTask>> GraphTask::prepare_execution(uint64_t& o
     epoch = global_graph_exec_epoch.fetch_add(1U, std::memory_order_relaxed) + 1U;
     out_epoch = epoch;
 
-    uint32_t recursion_count = 0;
-    std::stack<std::shared_ptr<GraphTask>> task_stack;
-    task_stack.emplace(shared_from_this());
-    std::unordered_map<GraphTask*, int> pending_count_map;
+    top_task_list.emplace_back(shared_from_this());
+    pending_count_map.emplace(this, 1);
 
-    while (!task_stack.empty()) {
-      auto current_task = task_stack.top();
-      task_stack.pop();
+    for (size_t i = 0U; i < top_task_list.size(); ++i) {
+      auto* current_task = top_task_list[i].get();
+      std::lock_guard lock(current_task->impl_->mtx);
+      current_task->clear_invalid_task();
 
-      {
-        std::lock_guard lock(current_task->impl_->mtx);
+      for (const auto& task : current_task->impl_->succeed_task_list) {
+        auto task_ptr = task.lock();
 
-        clear_invalid_task(current_task);
-
-        if (recursion_count == 0) {
-          auto& sub_pending_count = pending_count_map[current_task.get()];
-          ++sub_pending_count;
-          top_task_list.emplace_back(current_task);
+        if VUNLIKELY (!task_ptr) {
+          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        for (const auto& task : current_task->impl_->succeed_task_list) {
-          auto task_ptr = task.lock();
+        auto [it, first_seen] = pending_count_map.try_emplace(task_ptr.get(), 0);
+        ++it->second;
 
-          if VUNLIKELY (!task_ptr) {
-            continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
-
-          const bool first_seen = (pending_count_map.find(task_ptr.get()) == pending_count_map.end());
-
-          auto& sub_pending_count = pending_count_map[task_ptr.get()];
-          ++sub_pending_count;
-
-          if (first_seen) {
-            top_task_list.emplace_back(task_ptr);
-            task_stack.emplace(task_ptr);
-          }
-
-          if VUNLIKELY (recursion_count++ >= impl_->max_recursion_depth.load(std::memory_order_relaxed)) {
-            CLOG_F("GraphTask: Recursion detection exceeds the upper limit (%d).",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                   impl_->max_recursion_depth.load(std::memory_order_relaxed));
-            return {};  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
+        if (first_seen) {
+          top_task_list.emplace_back(std::move(task_ptr));
         }
       }
+    }
+
+    if VUNLIKELY (top_task_list.size() > get_max_recursion_depth() && has_cycle()) {
+      return {};
     }
 
     changed_tasks.reserve(top_task_list.size());
@@ -682,9 +685,11 @@ std::vector<std::shared_ptr<GraphTask>> GraphTask::prepare_execution(uint64_t& o
       {
         std::lock_guard lock(top_task->impl_->mtx);
         top_task->impl_->exec_epoch.store(epoch, std::memory_order_release);
+        top_task->impl_->running_count = 0U;
         top_task->impl_->is_ready.store(false, std::memory_order_release);
-        top_task->impl_->active_index.store(0U, std::memory_order_release);
-        top_task->impl_->pending_index.store(static_cast<size_t>(pending_count), std::memory_order_release);
+        top_task->impl_->has_active = false;
+        top_task->impl_->has_dropped = false;
+        top_task->impl_->pending_count = static_cast<size_t>(pending_count);
         old_ready_cb = std::move(top_task->impl_->ready_callback);
 
         if (top_task->impl_->status.exchange(kStatusPending, std::memory_order_acq_rel) != kStatusPending) {
@@ -698,7 +703,7 @@ std::vector<std::shared_ptr<GraphTask>> GraphTask::prepare_execution(uint64_t& o
 
   for (GraphTask* changed_task : changed_tasks) {
     if (changed_task->impl_->exec_epoch.load(std::memory_order_acquire) == epoch) {
-      changed_task->impl_->notify_status_callbacks(*changed_task, kStatusPending);
+      changed_task->notify_status_callbacks(kStatusPending);
     }
   }
 
@@ -732,7 +737,7 @@ void GraphTask::cancel_dropped(uint64_t expected_epoch) noexcept {
     }
 
     (void)dropped_ready_cb;
-    node.impl_->notify_status_callbacks(node, kStatusInActive);
+    node.notify_status_callbacks(kStatusInActive);
     return true;
   };
 
@@ -761,22 +766,27 @@ void GraphTask::cancel_dropped(uint64_t expected_epoch) noexcept {
         continue;
       }
 
-      if (succ->impl_->policy.load(std::memory_order_relaxed) == kPolicyWaitAll) {
+      const auto policy = succ->get_policy();
+
+      if (policy == kPolicyWaitAll) {
         if (try_deactivate_pending(*succ)) {
           stack.push(std::move(succ));
         }
       } else {
         Callback dropped_ready_cb;
         bool deactivated = false;
+        bool propagate_drop = false;
 
         {
           std::lock_guard lock(succ->impl_->mtx);
 
           if (succ->impl_->exec_epoch.load(std::memory_order_acquire) == expected_epoch) {
-            bool has_active = false;
-            const bool all_satisfied = succ->mark_predecessor_satisfied(false, &has_active);
+            const bool all_satisfied = --succ->impl_->pending_count == 0U;
 
-            if (all_satisfied && !has_active && !succ->impl_->is_ready.load(std::memory_order_acquire)) {
+            succ->impl_->has_dropped = true;
+            propagate_drop = all_satisfied && policy == kPolicyMultiple;
+
+            if (all_satisfied && !succ->impl_->has_active && !succ->impl_->is_ready.load(std::memory_order_acquire)) {
               Status expected = kStatusPending;
 
               if (succ->impl_->status.compare_exchange_strong(expected, kStatusInActive, std::memory_order_acq_rel,
@@ -792,7 +802,10 @@ void GraphTask::cancel_dropped(uint64_t expected_epoch) noexcept {
         (void)dropped_ready_cb;
 
         if (deactivated) {
-          succ->impl_->notify_status_callbacks(*succ, kStatusInActive);
+          succ->notify_status_callbacks(kStatusInActive);
+        }
+
+        if (deactivated || propagate_drop) {
           stack.push(std::move(succ));
         }
       }
@@ -800,103 +813,71 @@ void GraphTask::cancel_dropped(uint64_t expected_epoch) noexcept {
   }
 }
 
-std::optional<int> GraphTask::invoke(bool once, uint64_t expected_epoch) {
+void GraphTask::invoke(bool once, uint64_t expected_epoch) {
   bool transitioned_to_running = false;
 
   {
     std::lock_guard lock(impl_->mtx);
 
     if VUNLIKELY (impl_->exec_epoch.load(std::memory_order_acquire) != expected_epoch) {
-      return std::nullopt;
+      return;
     }
 
     const auto status = impl_->status.load(std::memory_order_acquire);
 
     if (status == kStatusInActive || (once && status != kStatusPending)) {
-      return std::nullopt;
+      return;
     }
 
-    if (status != kStatusRunning) {
+    if (impl_->running_count++ == 0U) {
       impl_->status.store(kStatusRunning, std::memory_order_release);
       transitioned_to_running = true;
     }
   }
 
   if (transitioned_to_running) {
-    impl_->notify_status_callbacks(*this, kStatusRunning);
+    notify_status_callbacks(kStatusRunning);
   }
 
-  auto finish_if_running = [this, expected_epoch]() -> bool {
-    bool finished = false;
+  std::optional<int> result;
 
-    {
-      std::lock_guard lock(impl_->mtx);
+  try {
+    if (!impl_->is_condition_task) {
+      result = 0;
 
-      if VUNLIKELY (impl_->exec_epoch.load(std::memory_order_acquire) != expected_epoch) {
-        return false;
+      if VLIKELY (impl_->callback) {
+        impl_->callback();
       }
-
-      auto expected = kStatusRunning;
-
-      if (impl_->status.compare_exchange_strong(expected, kStatusDone, std::memory_order_acq_rel,
-                                                std::memory_order_acquire)) {
-        finished = true;
-      }
+    } else if (impl_->condition_callback) {
+      result = impl_->condition_callback();
     }
-
-    if (finished) {
-      impl_->notify_status_callbacks(*this, kStatusDone);
-    }
-
-    return true;
-  };
-
-  if (!impl_->is_condition_task && impl_->callback) {
-    try {
-      impl_->callback();
-    } catch (const std::exception& e) {
-      CLOG_E("GraphTask: callback (%s) threw an exception: %s.", get_name().c_str(), e.what());
-    } catch (...) {
-      CLOG_E("GraphTask: callback (%s) threw a non-std exception.", get_name().c_str());
-    }
-
-    if VUNLIKELY (!finish_if_running()) {
-      return std::nullopt;
-    }
-
-    return 0;
+  } catch (const std::exception& e) {
+    CLOG_E("GraphTask: callback (%s) threw an exception: %s.", get_name().c_str(), e.what());
+  } catch (...) {
+    CLOG_E("GraphTask: callback (%s) threw a non-std exception.", get_name().c_str());
   }
 
-  if (impl_->is_condition_task && impl_->condition_callback) {
-    int ret = 0;
-    bool failed = false;
+  bool transitioned_to_done = false;
 
-    try {
-      ret = impl_->condition_callback();
-    } catch (const std::exception& e) {
-      failed = true;
-      CLOG_E("GraphTask: condition_callback (%s) threw an exception: %s.", get_name().c_str(), e.what());
-    } catch (...) {
-      failed = true;
-      CLOG_E("GraphTask: condition_callback (%s) threw a non-std exception.", get_name().c_str());
+  {
+    std::lock_guard lock(impl_->mtx);
+
+    if VUNLIKELY (impl_->exec_epoch.load(std::memory_order_acquire) != expected_epoch ||
+                  impl_->status.load(std::memory_order_acquire) != kStatusRunning) {
+      return;
     }
 
-    if VUNLIKELY (!finish_if_running()) {
-      return std::nullopt;
+    if (--impl_->running_count == 0U) {
+      impl_->status.store(kStatusDone, std::memory_order_release);
+      transitioned_to_done = true;
     }
-
-    if (failed) {
-      return std::numeric_limits<int>::max();
-    }
-
-    return ret;
   }
 
-  if VUNLIKELY (!finish_if_running()) {
-    return std::nullopt;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if (transitioned_to_done) {
+    notify_status_callbacks(kStatusDone);
   }
 
-  return std::nullopt;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  notify(result, once, expected_epoch);
 }
 
 void GraphTask::set_ready_callback(uint64_t expected_epoch, Callback&& callback) {
@@ -915,10 +896,53 @@ void GraphTask::set_ready_callback(uint64_t expected_epoch, Callback&& callback)
   (void)dropped;
 }
 
-void GraphTask::notify(int condition_number, bool first_invocation, uint64_t expected_epoch) {
-  std::vector<std::pair<std::weak_ptr<GraphTask>, bool>> invoke_list;
+void GraphTask::notify_status_callbacks(Status status) const {
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+  std::pmr::vector<std::shared_ptr<StatusCallback>> callbacks(&MemoryResource::global_instance());
+#else
+  std::vector<std::shared_ptr<StatusCallback>> callbacks;
+#endif
+
+  {
+    std::lock_guard lock(impl_->status_callbacks_mtx);
+
+    callbacks.reserve(impl_->status_callbacks.size());
+
+    for (const auto& [id, cb] : impl_->status_callbacks) {
+      (void)id;
+
+      if VLIKELY (cb) {
+        callbacks.emplace_back(cb);
+      }
+    }
+  }
+
+  if (callbacks.empty()) {
+    return;
+  }
+
+  const auto name_copy = get_name();
+
+  for (const auto& cb : callbacks) {
+    try {
+      (*cb)(name_copy, status);
+    } catch (const std::exception& e) {
+      CLOG_E("GraphTask: status_callback (%s) threw an exception: %s.", name_copy.c_str(), e.what());
+    } catch (...) {
+      CLOG_E("GraphTask: status_callback (%s) threw a non-std exception.", name_copy.c_str());
+    }
+  }
+}
+
+void GraphTask::notify(std::optional<int> condition_number, bool completed, uint64_t expected_epoch) {
+  std::vector<std::shared_ptr<GraphTask>> invoke_list;
   std::vector<std::shared_ptr<GraphTask>> skip_list;
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+  std::pmr::vector<std::weak_ptr<GraphTask>> successors(&MemoryResource::global_instance());
+#else
   std::vector<std::weak_ptr<GraphTask>> successors;
+#endif
+  bool dropped = false;
 
   {
     std::lock_guard lock(impl_->mtx);
@@ -927,7 +951,13 @@ void GraphTask::notify(int condition_number, bool first_invocation, uint64_t exp
       return;
     }
 
-    successors = impl_->succeed_task_list;
+    if (!completed && impl_->pending_count == 1U) {
+      impl_->pending_count = 0U;
+      completed = true;
+    }
+
+    dropped = completed && impl_->has_dropped && (!impl_->has_active || get_policy() == kPolicyMultiple);
+    successors.assign(impl_->succeed_task_list.begin(), impl_->succeed_task_list.end());
   }
 
   for (const auto& task : successors) {
@@ -940,102 +970,13 @@ void GraphTask::notify(int condition_number, bool first_invocation, uint64_t exp
     bool matches = false;
     bool has_active = false;
     bool ready = false;
-    Policy succ_policy = kPolicyOnce;
+    const auto succ_policy = task_ptr->get_policy();
 
-    {
-      std::lock_guard lock(task_ptr->impl_->mtx);
-
-      if VUNLIKELY (task_ptr->impl_->exec_epoch.load(std::memory_order_acquire) != expected_epoch) {
-        continue;
-      }
-
-      succ_policy = task_ptr->impl_->policy.load(std::memory_order_relaxed);
-      matches = (condition_number == task_ptr->impl_->condition_number.load(std::memory_order_relaxed));
-      ready = task_ptr->mark_predecessor_satisfied(matches, &has_active, first_invocation);
-    }
-
-    if (!matches) {
-      if (ready && !has_active) {
-        if (task_ptr->mark_ready(false, expected_epoch)) {
-          skip_list.emplace_back(task_ptr);
-        }
-      } else if (ready && succ_policy == kPolicyWaitAll) {
-        task_ptr->mark_ready(true, expected_epoch);
-      }
-
+    if VUNLIKELY (dropped && succ_policy == kPolicyWaitAll) {
+      task_ptr->cancel_dropped(expected_epoch);
       continue;
     }
 
-    if (succ_policy == kPolicyOnce) {
-      task_ptr->mark_ready(true, expected_epoch);
-    } else if (succ_policy == kPolicyMultiple) {
-      invoke_list.emplace_back(task, task_ptr->mark_ready(false, expected_epoch));
-    } else if (succ_policy == kPolicyWaitAll) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      if (!ready || !has_active) {
-        continue;
-      }
-
-      task_ptr->mark_ready(true, expected_epoch);
-    }
-  }
-
-  for (const auto& task_ptr : skip_list) {
-    bool deactivated = false;
-
-    {
-      std::lock_guard lock(task_ptr->impl_->mtx);
-
-      if (task_ptr->impl_->exec_epoch.load(std::memory_order_acquire) == expected_epoch) {
-        deactivated = (task_ptr->impl_->status.exchange(kStatusInActive, std::memory_order_acq_rel) != kStatusInActive);
-      }
-    }
-
-    if (deactivated) {
-      task_ptr->impl_->notify_status_callbacks(*task_ptr, kStatusInActive);
-      task_ptr->notify_skip(expected_epoch);
-    }
-  }
-
-  for (const auto& [task, first] : invoke_list) {
-    auto task_ptr = task.lock();
-
-    if VUNLIKELY (!task_ptr) {
-      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    auto result = task_ptr->invoke(false, expected_epoch);
-
-    if (result.has_value()) {
-      task_ptr->notify(*result, first, expected_epoch);
-    }
-  }
-}
-
-void GraphTask::notify_skip(uint64_t expected_epoch) {
-  std::vector<std::weak_ptr<GraphTask>> succ_snapshot;
-  std::vector<std::shared_ptr<GraphTask>> skip_list;
-
-  {
-    std::lock_guard lock(impl_->mtx);
-
-    if VUNLIKELY (impl_->exec_epoch.load(std::memory_order_acquire) != expected_epoch) {
-      return;
-    }
-
-    succ_snapshot = impl_->succeed_task_list;
-  }
-
-  for (const auto& task : succ_snapshot) {
-    auto task_ptr = task.lock();
-
-    if VUNLIKELY (!task_ptr) {
-      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    bool has_active = false;
-    bool ready = false;
-    Policy succ_policy = kPolicyOnce;
-
     {
       std::lock_guard lock(task_ptr->impl_->mtx);
 
@@ -1043,23 +984,53 @@ void GraphTask::notify_skip(uint64_t expected_epoch) {
         continue;
       }
 
-      succ_policy = task_ptr->impl_->policy.load(std::memory_order_relaxed);
-      ready = task_ptr->mark_predecessor_satisfied(false, &has_active);
-    }
+      matches = (condition_number == task_ptr->impl_->condition_number.load(std::memory_order_relaxed));
 
-    if (!ready) {
-      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    if (!has_active) {
-      if (task_ptr->mark_ready(false, expected_epoch)) {
-        skip_list.emplace_back(task_ptr);
+      if VUNLIKELY (dropped) {
+        task_ptr->impl_->has_dropped = true;
       }
-      // LCOV_EXCL_START GCOVR_EXCL_START
-    } else if (succ_policy == kPolicyWaitAll) {
-      task_ptr->mark_ready(true, expected_epoch);
+
+      if (matches) {
+        task_ptr->impl_->has_active = true;
+
+        if (succ_policy == kPolicyMultiple) {
+          ++task_ptr->impl_->pending_count;
+        }
+      }
+
+      has_active = task_ptr->impl_->has_active;
+      ready = completed && --task_ptr->impl_->pending_count == 0U;
     }
-    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+
+    if (ready && !has_active) {
+      if (task_ptr->mark_ready(false, expected_epoch)) {
+        skip_list.emplace_back(std::move(task_ptr));
+      }
+    } else if ((matches && succ_policy == kPolicyOnce) || (ready && succ_policy == kPolicyWaitAll)) {
+      task_ptr->mark_ready(true, expected_epoch);
+    } else if (succ_policy == kPolicyMultiple) {
+      if (matches) {
+        invoke_list.emplace_back(std::move(task_ptr));
+      } else if (ready) {
+        task_ptr->notify(std::nullopt, true, expected_epoch);
+      }
+    }
+  }
+
+  if (!completed) {
+    {
+      std::lock_guard lock(impl_->mtx);
+
+      if VUNLIKELY (impl_->exec_epoch.load(std::memory_order_acquire) != expected_epoch) {
+        return;
+      }
+
+      completed = --impl_->pending_count == 0U;
+    }
+
+    if (completed) {
+      notify(std::nullopt, true, expected_epoch);
+    }
   }
 
   for (const auto& task_ptr : skip_list) {
@@ -1074,38 +1045,14 @@ void GraphTask::notify_skip(uint64_t expected_epoch) {
     }
 
     if (deactivated) {
-      task_ptr->impl_->notify_status_callbacks(*task_ptr, kStatusInActive);
-      task_ptr->notify_skip(expected_epoch);
-    }
-  }
-}
-
-bool GraphTask::mark_predecessor_satisfied(bool active, bool* has_active, bool first_invocation) {
-  if (active) {
-    impl_->active_index.fetch_add(1U, std::memory_order_acq_rel);
-  }
-
-  size_t expected = impl_->pending_index.load(std::memory_order_acquire);
-
-  while (first_invocation && expected > 0U) {
-    const size_t desired = expected - 1U;
-
-    if (impl_->pending_index.compare_exchange_weak(expected, desired,
-                                                   std::memory_order_acq_rel,  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                                   std::memory_order_acquire)) {
-      if (has_active != nullptr) {
-        *has_active = impl_->active_index.load(std::memory_order_acquire) > 0U;
-      }
-
-      return desired == 0U;
+      task_ptr->notify_status_callbacks(kStatusInActive);
+      task_ptr->notify(std::nullopt, true, expected_epoch);
     }
   }
 
-  if (has_active != nullptr) {
-    *has_active = impl_->active_index.load(std::memory_order_acquire) > 0U;
+  for (const auto& task_ptr : invoke_list) {
+    task_ptr->invoke(false, expected_epoch);
   }
-
-  return expected == 0U;
 }
 
 bool GraphTask::mark_ready(bool enable, uint64_t expected_epoch) {
@@ -1133,49 +1080,6 @@ bool GraphTask::mark_ready(bool enable, uint64_t expected_epoch) {
   return first;
 }
 
-bool GraphTask::detect_cycle(const GraphTask* task, std::unordered_set<const GraphTask*>& visited,
-                             std::unordered_set<const GraphTask*>& recursion_stack, uint32_t& depth,
-                             uint32_t max_depth) const {
-  if VUNLIKELY (recursion_stack.count(task)) {
-    return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if (visited.count(task)) {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if VUNLIKELY (++depth > max_depth) {
-    CLOG_F("GraphTask: detect_cycle exceeded max_recursion_depth (%u).", max_depth);
-    return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  visited.insert(task);
-  recursion_stack.insert(task);
-
-  std::vector<std::weak_ptr<GraphTask>> succ_copy;
-  {
-    std::lock_guard lock(task->impl_->mtx);
-    succ_copy = task->impl_->succeed_task_list;
-  }
-
-  for (const auto& weak_task : succ_copy) {
-    auto next_task = weak_task.lock();
-
-    if VUNLIKELY (!next_task) {
-      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    if VUNLIKELY (detect_cycle(next_task.get(), visited, recursion_stack, depth, max_depth)) {
-      return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-  }
-
-  recursion_stack.erase(task);
-  --depth;
-
-  return false;
-}
-
 bool GraphTask::reaches_via_successors(const GraphTask* start_node,
                                        const std::vector<std::weak_ptr<GraphTask>>& start_successors,
                                        const GraphTask* target) const {
@@ -1183,7 +1087,7 @@ bool GraphTask::reaches_via_successors(const GraphTask* start_node,
   visited.insert(start_node);
   visited.insert(target);
 
-  std::stack<std::shared_ptr<GraphTask>> stack;
+  std::stack<std::pair<GraphTaskPtr, uint32_t>> stack;
 
   for (const auto& w : start_successors) {
     auto p = w.lock();
@@ -1197,18 +1101,17 @@ bool GraphTask::reaches_via_successors(const GraphTask* start_node,
     }
 
     if (visited.insert(p.get()).second) {
-      stack.push(std::move(p));
+      stack.emplace(std::move(p), 2U);
     }
   }
 
   const uint32_t max_depth = impl_->max_recursion_depth.load(std::memory_order_relaxed);
-  uint32_t visit_count = 0;
 
   while (!stack.empty()) {
-    auto cur = std::move(stack.top());
+    auto [cur, depth] = std::move(stack.top());
     stack.pop();
 
-    if VUNLIKELY (++visit_count > max_depth) {
+    if VUNLIKELY (depth > max_depth) {
       CLOG_F("GraphTask: reaches() exceeded max_recursion_depth (%u).", max_depth);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return true;                                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -1230,8 +1133,8 @@ bool GraphTask::reaches_via_successors(const GraphTask* start_node,
         return true;
       }
 
-      if (visited.insert(p.get()).second) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        stack.push(std::move(p));            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      if (visited.insert(p.get()).second) {       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        stack.emplace(std::move(p), depth + 1U);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     }
   }
@@ -1239,18 +1142,16 @@ bool GraphTask::reaches_via_successors(const GraphTask* start_node,
   return false;
 }
 
-void GraphTask::clear_invalid_task(const std::shared_ptr<GraphTask>& task) {
-  {
-    task->impl_->precede_task_list.erase(
-        std::remove_if(task->impl_->precede_task_list.begin(), task->impl_->precede_task_list.end(),
-                       [](const std::weak_ptr<GraphTask>& weak_task) { return weak_task.expired(); }),
-        task->impl_->precede_task_list.end());
+void GraphTask::clear_invalid_task() {
+  impl_->precede_task_list.erase(
+      std::remove_if(impl_->precede_task_list.begin(), impl_->precede_task_list.end(),
+                     [](const std::weak_ptr<GraphTask>& weak_task) { return weak_task.expired(); }),
+      impl_->precede_task_list.end());
 
-    task->impl_->succeed_task_list.erase(
-        std::remove_if(task->impl_->succeed_task_list.begin(), task->impl_->succeed_task_list.end(),
-                       [](const std::weak_ptr<GraphTask>& weak_task) { return weak_task.expired(); }),
-        task->impl_->succeed_task_list.end());
-  }
+  impl_->succeed_task_list.erase(
+      std::remove_if(impl_->succeed_task_list.begin(), impl_->succeed_task_list.end(),
+                     [](const std::weak_ptr<GraphTask>& weak_task) { return weak_task.expired(); }),
+      impl_->succeed_task_list.end());
 }
 
 }  // namespace vlink

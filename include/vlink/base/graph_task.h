@@ -57,13 +57,15 @@
  * | @c create(callback)           | @c void()           | Regular work node                     |
  * | @c create_condition(callback) | @c int()            | Branch selector (return value picks)  |
  *
+ * An empty work callback acts as a no-op.  An empty or throwing condition selects no branch.
+ *
  * @par Execution policies
  *
  * | Policy             | Behaviour                                                          |
  * | ------------------ | ------------------------------------------------------------------ |
  * | @c kPolicyOnce     | Runs exactly once per @c execute pass (default)                    |
- * | @c kPolicyMultiple | Runs multiple times within one @c execute pass                     |
- * | @c kPolicyWaitAll  | Waits for every predecessor before running                         |
+ * | @c kPolicyMultiple | Runs on every matching input, possibly concurrently                |
+ * | @c kPolicyWaitAll  | Waits for all invocations of every predecessor in the pass         |
  *
  * @par Example
  * @code
@@ -84,16 +86,18 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <type_traits>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "./functional.h"
 #include "./macros.h"
+#include "./memory_resource.h"
 #include "./traits.h"
 
 namespace vlink {
@@ -140,8 +144,8 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
    */
   enum Policy : uint8_t {
     kPolicyOnce = 0,      ///< Run exactly once per @c execute pass (default).
-    kPolicyMultiple = 1,  ///< Allow multiple invocations within the pass.
-    kPolicyWaitAll = 2,   ///< Wait for every predecessor before running.
+    kPolicyMultiple = 1,  ///< Run on each matching input, possibly concurrently.
+    kPolicyWaitAll = 2,   ///< Wait for all invocations of every predecessor in the pass.
   };
 
   /**
@@ -279,9 +283,8 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
    * Runs a reachability pre-check on @p task 's downstream cone before mutating any list; the
    * edge is rejected (with an error log) if it would form a cycle.  On success @p task is
    * appended to this node's successor list and this node is appended to @p task 's predecessor
-   * list.  Topology mutation is serialised by a process-wide recursive mutex shared across
-   * every @c GraphTask instance, so concurrent writers are safe; read paths (@c execute,
-   * @c has_cycle, @c export_to_dot) read per-node snapshots without taking that mutex.
+   * list.  Topology changes and execution preparation share a process-wide recursive mutex.
+   * @c has_cycle and @c export_to_dot read per-node snapshots without taking that mutex.
    *
    * A rejected cycle is only logged, because a cycle is a legitimate run-time topology the
    * caller may probe for.  Misuse of the call itself -- a null or self @p task, or an edge that
@@ -363,10 +366,10 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
   void set_priority(uint16_t priority);
 
   /**
-   * @brief Sets the maximum recursion depth that bounds DFS traversals.
+   * @brief Limits the number of nodes on a path from this task.
    *
    * @details
-   * Traversals exceeding this depth treat the graph as conservatively cyclic.  Default: @c 10000.
+   * Exceeding this limit triggers a fatal log.  Default: @c 10000.
    *
    * @param depth  Maximum recursion depth.
    */
@@ -477,11 +480,12 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
    * @brief Detects whether the reachable sub-graph contains a cycle.
    *
    * @details
-   * Iterative DFS with a recursion stack.  Acquires per-node mutexes one at a time and does
+   * Iterative DFS with cached subtree heights.  Acquires per-node mutexes one at a time and does
    * not take the global topology mutex; safe to call from status callbacks fired by @c invoke
    * or @c cancel.
    *
-   * @return @c true when a cycle is found or the recursion bound is exceeded.
+   * @return @c true when a cycle is found.
+   * @throws std::runtime_error if a path exceeds the configured depth limit.
    */
   [[nodiscard]] bool has_cycle() const;
 
@@ -496,30 +500,31 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
   template <typename TypeT>
   struct SharedAllocator;
 
-  std::vector<std::shared_ptr<GraphTask>> prepare_execution(uint64_t& out_epoch);
+#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
+  using TaskList = std::pmr::vector<std::shared_ptr<GraphTask>>;
+#else
+  using TaskList = std::vector<std::shared_ptr<GraphTask>>;
+#endif
+
+  TaskList prepare_execution(uint64_t& out_epoch);
 
   void cancel_dropped(uint64_t expected_epoch) noexcept;
 
-  std::optional<int> invoke(bool once, uint64_t expected_epoch);
+  void invoke(bool once, uint64_t expected_epoch);
 
   void set_ready_callback(uint64_t expected_epoch, Callback&& callback);
 
-  void notify(int condition_number, bool first_invocation, uint64_t expected_epoch);
+  void notify_status_callbacks(Status status) const;
 
-  void notify_skip(uint64_t expected_epoch);
-
-  bool mark_predecessor_satisfied(bool active, bool* has_active, bool first_invocation = true);
+  void notify(std::optional<int> condition_number, bool completed, uint64_t expected_epoch);
 
   bool mark_ready(bool enable, uint64_t expected_epoch);
-
-  bool detect_cycle(const GraphTask* task, std::unordered_set<const GraphTask*>& visited,
-                    std::unordered_set<const GraphTask*>& recursion_stack, uint32_t& depth, uint32_t max_depth) const;
 
   bool reaches_via_successors(const GraphTask* start_node,
                               const std::vector<std::weak_ptr<GraphTask>>& start_successors,
                               const GraphTask* target) const;
 
-  static void clear_invalid_task(const std::shared_ptr<GraphTask>& task);
+  void clear_invalid_task();
 
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -541,11 +546,11 @@ template <class GraphEngineT>
 inline void GraphTask::execute(GraphEngineT* graph_engine) {
   auto self = shared_from_this();
   uint64_t exec_epoch = 0U;
-  auto tasks = std::make_shared<std::vector<std::shared_ptr<GraphTask>>>(prepare_execution(exec_epoch));
+  auto tasks = MemoryResource::make_shared<TaskList>(prepare_execution(exec_epoch));
 
   for (const auto& task : *tasks) {
-    task->set_ready_callback(exec_epoch, [weak_tasks = std::weak_ptr<std::vector<GraphTaskPtr>>(tasks),
-                                          node = task.get(), graph_engine, exec_epoch]() {
+    task->set_ready_callback(exec_epoch, [weak_tasks = std::weak_ptr<TaskList>(tasks), node = task.get(), graph_engine,
+                                          exec_epoch]() {
       auto tasks = weak_tasks.lock();
 
       if VUNLIKELY (!tasks) {
@@ -561,12 +566,12 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
       }
 
       struct GraphNodeCancelState final {
-        std::shared_ptr<std::vector<GraphTaskPtr>> keep_tasks;
+        std::shared_ptr<TaskList> keep_tasks;
         GraphTask* target{nullptr};
         uint64_t epoch{0U};
         std::atomic<bool> executed{false};
 
-        GraphNodeCancelState(std::shared_ptr<std::vector<GraphTaskPtr>> t, GraphTask* n, uint64_t ep) noexcept
+        GraphNodeCancelState(std::shared_ptr<TaskList> t, GraphTask* n, uint64_t ep) noexcept
             : keep_tasks(std::move(t)), target(n), epoch(ep) {}
 
         ~GraphNodeCancelState() {
@@ -587,15 +592,11 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
           }
 
           state->executed.store(true, std::memory_order_release);
-          auto ret = state->target->invoke(true, state->epoch);
-
-          if VLIKELY (ret.has_value()) {
-            state->target->notify(*ret, true, state->epoch);
-          }
+          state->target->invoke(true, state->epoch);
         }
       };
 
-      auto cancel_state = std::make_shared<GraphNodeCancelState>(std::move(tasks), node, exec_epoch);
+      auto cancel_state = MemoryResource::make_shared<GraphNodeCancelState>(std::move(tasks), node, exec_epoch);
       GraphNodeRunner task_func(cancel_state);
 
       auto post_task = [graph_engine](auto&& func) -> bool {
