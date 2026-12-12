@@ -233,20 +233,14 @@ if(ENABLE_CLI_EPROTO
     set(ENABLE_WEBVIZ OFF)
   endif()
 endif()
-if((ENABLE_PROXY
-    OR ENABLE_LAUNCHER
-    OR ENABLE_TEST)
-   AND NOT SKIP_DDS
-)
+if((ENABLE_PROXY OR ENABLE_TEST) AND NOT SKIP_DDS)
   find_package(fastdds CONFIG QUIET)
   find_package(fastrtps CONFIG QUIET)
 endif()
-if(ENABLE_PROXY OR ENABLE_LAUNCHER)
+if(ENABLE_PROXY)
   if(NOT SKIP_DDSC)
     find_package(CycloneDDS CONFIG QUIET)
   endif()
-endif()
-if(ENABLE_PROXY)
   if(NOT TARGET fastrtps
      AND NOT TARGET fastdds
      AND NOT TARGET CycloneDDS::ddsc

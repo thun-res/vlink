@@ -8,10 +8,10 @@ project(example_hello_pubsub LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-if(NOT TARGET vlink::vlink)
+if(NOT TARGET vlink::all)
   find_package(vlink QUIET COMPONENTS ALL)
 endif()
-if(NOT TARGET vlink::vlink)
+if(NOT TARGET vlink::all)
   message(FATAL_ERROR "Can not find_package for vlink.")
 endif()
 

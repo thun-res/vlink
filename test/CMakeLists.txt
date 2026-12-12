@@ -7,19 +7,13 @@ project(vlink-test)
 # src
 file(GLOB_RECURSE PROJECT_HDRS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.h)
 file(
-  GLOB
-  PROJECT_SRCS
-  CONFIGURE_DEPENDS
-  ${PROJECT_SOURCE_DIR}/*.cc
-  ${PROJECT_SOURCE_DIR}/*.cxx
-  ${PROJECT_SOURCE_DIR}/base/*.cc
-  ${PROJECT_SOURCE_DIR}/extension/*.cc
-  ${PROJECT_SOURCE_DIR}/impl/*.cc
-  ${PROJECT_SOURCE_DIR}/transports/*.cc
-  ${PROJECT_SOURCE_DIR}/zerocopy/*.cc
+  GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
+  RELATIVE "${PROJECT_SOURCE_DIR}"
+  "*.cc" "*.cxx"
 )
+list(FILTER PROJECT_SRCS EXCLUDE REGEX "^launcher/")
 if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
-  list(APPEND PROJECT_SRCS ${PROJECT_SOURCE_DIR}/launcher/launcher_test.cc)
+  list(APPEND PROJECT_SRCS launcher/launcher_test.cc)
 endif()
 add_executable(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/idl)
@@ -83,13 +77,10 @@ if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
   endif()
   target_compile_definitions(
     ${PROJECT_NAME}
-    PRIVATE "VLINK_TEST_SUPPORT_LAUNCHER" "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\""
+    PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\""
             "VLINK_LAUNCHER_TEST_PLUGIN_DIR=\"$<TARGET_FILE_DIR:vlink_launcher_test_plugin>\""
             "VLINK_LAUNCHER_TEST_STANDALONE_BIN=\"$<TARGET_FILE:vlink_launcher_test_standalone>\""
   )
-  if(TARGET vlink-shm2)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_TEST_SUPPORT_SHM2")
-  endif()
 endif()
 
 # test
