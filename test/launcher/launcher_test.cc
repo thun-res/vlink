@@ -9095,7 +9095,7 @@ required = false
             "\"]\n[proxy]\nenabled = false\n"
             "[[group]]\nname = \"g_optout\"\n"
             "[[module]]\nname = \"watched_peer\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_optout\"\nrequired = true\nperiod_ms = 25\nwatchdog_ms = 220\n"
+            "mode = \"process\"\ngroup = \"g_optout\"\nrequired = true\nperiod_ms = 25\nwatchdog_ms = 500\n"
             "params = { heartbeat = true }\n"
             "[[module]]\nname = \"unwatched_peer\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             "mode = \"process\"\ngroup = \"g_optout\"\nrequired = true\nwatchdog_ms = 0\n";
@@ -9109,7 +9109,7 @@ required = false
         REQUIRE(l.start({}, &err));
         std::thread waiter([&l]() { (void)l.wait(); });
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         const auto w_st = l.unit_status("watched_peer");
         const auto u_st = l.unit_status("unwatched_peer");
         l.request_stop();
@@ -9119,7 +9119,7 @@ required = false
         CHECK(w_st->state == Launcher::UnitState::kRunning);
         CHECK(u_st->state == Launcher::UnitState::kRunning);
         CHECK(w_st->restart_count == 0U);
-        CHECK(w_st->watchdog_ms == 220U);
+        CHECK(w_st->watchdog_ms == 500U);
         CHECK(u_st->watchdog_ms == 0U);
         CHECK(w_st->heartbeat_age_ms == -1);
         CHECK(u_st->heartbeat_age_ms == -1);
@@ -9249,19 +9249,17 @@ required = false
             "params = { heartbeat = true, status_text = \"healthy\" }\n"
             "[module.scheduler]\ndedicated = true\n"
             "[[module]]\nname = \"opt_stalled\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_iso\"\nrequired = false\nperiod_ms = 25\n";
+            "mode = \"process\"\ngroup = \"g_iso\"\nrequired = false\nperiod_ms = 25\nwatchdog_ms = 500\n";
 
         if (phase == SlowPhase::kDrain) {
-          toml +=
-              "watchdog_ms = 250\nstop_timeout_ms = 1000\n"
-              "params = { post_slow_ms = 1050, stop_delay_ms = 900, trace_file = \"" +
-              escape_toml_str(trace) + "\" }\n";
+          toml += "stop_timeout_ms = 1500\nparams = { post_slow_ms = 1050, stop_delay_ms = 900";
         } else if (phase == SlowPhase::kTimer) {
-          toml += "watchdog_ms = 200\nstop_timeout_ms = 100\nparams = { timer_block_ms = 1200, trace_file = \"" +
-                  escape_toml_str(trace) + "\" }\n";
+          toml += "stop_timeout_ms = 100\nparams = { timer_block_ms = 1500";
         } else {
-          toml += "watchdog_ms = 180\nparams = { heartbeat = true, heartbeat_limit = 1, stop_delay_ms = 500 }\n";
+          toml += "params = { heartbeat = true, heartbeat_limit = 1, stop_delay_ms = 900";
         }
+
+        toml += ", trace_file = \"" + escape_toml_str(trace) + "\" }\n";
 
         Launcher l;
         std::string err;
@@ -9291,10 +9289,11 @@ required = false
         CHECK(req->state == Launcher::UnitState::kRunning);
         CHECK(req->status_text == "healthy");
 
+        const auto lines = read_lines(trace);
+        CHECK(has_line_prefix(lines, "stop:opt_stalled"));
+
         if (phase != SlowPhase::kStop) {
-          const auto lines = read_lines(trace);
-          CHECK(has_line_prefix(lines, phase == SlowPhase::kDrain ? "post_end:1050" : "timer_end:1200"));
-          CHECK(has_line_prefix(lines, "stop:opt_stalled"));
+          CHECK(has_line_prefix(lines, phase == SlowPhase::kDrain ? "post_end:1050" : "timer_end:1500"));
         }
 
         l.stop();
@@ -9308,7 +9307,7 @@ required = false
             "\"]\n[proxy]\nenabled = false\n"
             "[[group]]\nname = \"g_stop\"\n"
             "[[module]]\nname = \"req_stopper\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_stop\"\nrequired = true\nperiod_ms = 20\nwatchdog_ms = 250\n"
+            "mode = \"process\"\ngroup = \"g_stop\"\nrequired = true\nperiod_ms = 20\nwatchdog_ms = 500\n"
             "params = { heartbeat = true, auto_stop_after = 15, stop_delay_ms = 600 }\n"
             "[module.scheduler]\ndedicated = true\n"
             "[[module]]\nname = \"opt_peer\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"

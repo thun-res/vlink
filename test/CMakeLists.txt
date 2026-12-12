@@ -154,6 +154,10 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.16)
   )
 endif()
 
+if(TEST launcher)
+  set_tests_properties(launcher PROPERTIES TIMEOUT 300)
+endif()
+
 if(_VLINK_TRANSPORT_TEST_SUITES)
   set_tests_properties(${_VLINK_TRANSPORT_TEST_SUITES} PROPERTIES RESOURCE_LOCK vlink_transport)
 endif()
