@@ -386,41 +386,6 @@ struct SomeipFactory::EndpointRegistry final {
   }
 };
 
-// SomeipFactory::EndpointLease
-SomeipFactory::EndpointLease::EndpointLease(std::shared_ptr<EndpointRegistry> registry, LocalEndpointKey key,
-                                            uint64_t id)
-    : registry_(std::move(registry)), key_(std::move(key)), id_(id) {}
-
-SomeipFactory::EndpointLease::EndpointLease(EndpointLease&& other) noexcept
-    : registry_(std::move(other.registry_)), key_(std::move(other.key_)), id_(std::exchange(other.id_, 0)) {}
-
-SomeipFactory::EndpointLease& SomeipFactory::EndpointLease::operator=(EndpointLease&& other) noexcept {
-  if (this != &other) {
-    release();
-    registry_ = std::move(other.registry_);
-    key_ = std::move(other.key_);
-    id_ = std::exchange(other.id_, 0);
-  }
-
-  return *this;
-}
-
-SomeipFactory::EndpointLease::~EndpointLease() { release(); }
-
-void SomeipFactory::EndpointLease::mark_deferred(uint64_t thread_id) {
-  if (registry_ && id_ != 0) {
-    registry_->mark_deferred(key_, id_, thread_id);
-  }
-}
-
-void SomeipFactory::EndpointLease::release() {
-  if (registry_ && id_ != 0) {
-    registry_->release(key_, id_);
-    registry_.reset();
-    id_ = 0;
-  }
-}
-
 // SomeipFactory::CleanupPool
 struct SomeipFactory::CleanupPool final {
   static constexpr size_t kCleanupThreads = 2U;
@@ -872,6 +837,41 @@ SomeipFactory::~SomeipFactory() {
 #ifdef _WIN32
   WSACleanup();
 #endif
+}
+
+// SomeipFactory::EndpointLease
+SomeipFactory::EndpointLease::EndpointLease(std::shared_ptr<EndpointRegistry> registry, LocalEndpointKey key,
+                                            uint64_t id)
+    : registry_(std::move(registry)), key_(std::move(key)), id_(id) {}
+
+SomeipFactory::EndpointLease::EndpointLease(EndpointLease&& other) noexcept
+    : registry_(std::move(other.registry_)), key_(std::move(other.key_)), id_(std::exchange(other.id_, 0)) {}
+
+SomeipFactory::EndpointLease& SomeipFactory::EndpointLease::operator=(EndpointLease&& other) noexcept {
+  if (this != &other) {
+    release();
+    registry_ = std::move(other.registry_);
+    key_ = std::move(other.key_);
+    id_ = std::exchange(other.id_, 0);
+  }
+
+  return *this;
+}
+
+SomeipFactory::EndpointLease::~EndpointLease() { release(); }
+
+void SomeipFactory::EndpointLease::mark_deferred(uint64_t thread_id) {
+  if (registry_ && id_ != 0) {
+    registry_->mark_deferred(key_, id_, thread_id);
+  }
+}
+
+void SomeipFactory::EndpointLease::release() {
+  if (registry_ && id_ != 0) {
+    registry_->release(key_, id_);
+    registry_.reset();
+    id_ = 0;
+  }
 }
 
 bool SomeipFactory::load_global_config_file(const std::string& filepath) { return get().load_config_file(filepath); }
@@ -3494,8 +3494,6 @@ bool SomeipClient::send_sd_eventgroup(const SomeipTransport::Groups& groups, boo
     return false;
   }
 
-  // Keep each SD datagram within OpenSOMEIP's 1400-byte single-datagram budget (including optional 0x24 option)
-  // so subscriptions never trigger SOME/IP-TP segmentation on the SD port.
   static constexpr size_t kMaxGroupsPerDatagram = 80;
   const uint32_t ttl_seconds = subscribe ? static_cast<uint32_t>(settings_.sd.ttl.count() / 1000) : 0U;
   auto group_it = groups.begin();

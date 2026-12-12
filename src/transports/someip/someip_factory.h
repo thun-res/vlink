@@ -225,7 +225,7 @@ class SomeipServer final : public AbstractObject<SomeipID>,
 
   struct PendingSubscription final {
     std::chrono::steady_clock::time_point expiry;
-    bool initial;
+    bool initial{false};
   };
 
   bool create_transport(uint16_t port);

@@ -334,7 +334,7 @@ class BagPluginInterface {
       static void enter_output_callback();
 
       Binding& binding;
-      bool entered;
+      bool entered{false};
       bool in_output_callback{false};
       Call* previous{nullptr};
       static thread_local Call* current_;

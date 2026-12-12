@@ -860,9 +860,9 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
 
   struct CallStateGuard final {
     AbstractObject& object;
-    bool prev_has_called;
-    bool prev_ignore_called;
-    bool restore;
+    bool prev_has_called{false};
+    bool prev_ignore_called{false};
+    bool restore{false};
 
     ~CallStateGuard() {
       --object.callback_traverse_depth_;

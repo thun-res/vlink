@@ -177,12 +177,12 @@ namespace vlink {
  *       from the other fields.
  */
 struct VLINK_EXPORT Protocol final {
-  std::string str;                                ///< URL string after remap, if any.
-  TransportType transport;                        ///< Resolved transport backend identifier.
-  std::string host;                               ///< Hostname or IP component, if any.
-  std::string path;                               ///< Topic path component.
-  std::map<std::string, std::string> dictionary;  ///< Query parameters parsed into a key/value dictionary.
-  std::string fragment;                           ///< Fragment identifier (after @c #).
+  std::string str;                                   ///< URL string after remap, if any.
+  TransportType transport{TransportType::kUnknown};  ///< Resolved transport backend identifier.
+  std::string host;                                  ///< Hostname or IP component, if any.
+  std::string path;                                  ///< Topic path component.
+  std::map<std::string, std::string> dictionary;     ///< Query parameters parsed into a key/value dictionary.
+  std::string fragment;                              ///< Fragment identifier (after @c #).
 
  private:
   friend struct Url;

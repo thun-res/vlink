@@ -964,14 +964,14 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   };
 
   struct SnapFrame final {
-    int64_t capture_ts_us;
+    int64_t capture_ts_us{0};
     std::shared_ptr<const Bytes> payload;
-    const UrlBuffer* source;
+    const UrlBuffer* source{nullptr};
   };
 
   struct LossInfo final {
-    const UrlBuffer* source;
-    double loss;
+    const UrlBuffer* source{nullptr};
+    double loss{0.0};
   };
 
   FinishGuard guard{*this, job};
