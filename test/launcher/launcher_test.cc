@@ -184,6 +184,19 @@ static bool wait_for_condition(PredT&& pred, int timeout_ms = 5000, int poll_ms 
   return pred();
 }
 
+static bool wait_for_watchdog_renewal(const Launcher& launcher, std::string_view name) {
+  ElapsedTimer timer;
+  timer.start();
+
+  return wait_for_condition([&launcher, name, &timer]() {
+    const int64_t elapsed_ms = timer.get();
+    const auto st = launcher.unit_status(name);
+
+    return st && st->state == Launcher::UnitState::kRunning && st->watchdog_ms > 0U && st->heartbeat_age_ms >= 0 &&
+           elapsed_ms - st->heartbeat_age_ms > st->watchdog_ms;
+  });
+}
+
 static std::string escape_toml_str(const std::string& path) {
   std::string out;
   out.reserve(path.size());
@@ -9171,11 +9184,11 @@ required = false
 
       {
         const std::string toml =
-            "[launcher]\nname = \"standalone-short-wd\"\ndomain_id = 186\nsecurity = false\n"
+            "[launcher]\nname = \"standalone-periodic-wd\"\ndomain_id = 186\nsecurity = false\n"
             "[proxy]\nenabled = false\n"
             "[[process]]\nname = \"fast_sa\"\ncmd = \"" +
             escape_toml_str(standalone_test_bin()) +
-            "\"\nargs = [\"--period-ms\", \"5\"]\nnotify_ready = true\nwatchdog_ms = 45\n";
+            "\"\nargs = [\"--period-ms\", \"5\"]\nnotify_ready = true\nwatchdog_ms = 500\n";
 
         Launcher l;
         std::string err;
@@ -9183,7 +9196,7 @@ required = false
         REQUIRE(l.start({}, &err));
         std::thread waiter([&l]() { (void)l.wait(); });
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(wait_for_watchdog_renewal(l, "fast_sa"));
         const auto st = l.unit_status("fast_sa");
         l.request_stop();
         waiter.join();
@@ -9657,12 +9670,14 @@ required = false
             "[launcher]\nname = \"shared-det-wd-arm\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
             "\"]\n[proxy]\nenabled = false\n[scheduler]\nmode = \"deterministic\"\ntick_ms = 25\n"
             "[[module]]\nname = \"early_dag\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"plugin\"\nrequired = true\nwatchdog_ms = 160\n"
+            "mode = \"plugin\"\nrequired = true\nwatchdog_ms = 500\n"
             "params = { trace_file = \"" +
             escape_toml_str(arm_trace) +
             "\", heartbeat = true }\n"
             "[[module]]\nname = \"slow_tail\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"plugin\"\ndepends_on = [\"early_dag\"]\ndelay_ms = 340\n";
+            "mode = \"plugin\"\ndepends_on = [\"early_dag\"]\ndelay_ms = 700\n"
+            "params = { trace_file = \"" +
+            escape_toml_str(arm_trace) + "\" }\n";
 
         Launcher arm_l;
         std::string arm_err;
@@ -9670,7 +9685,7 @@ required = false
         REQUIRE(arm_l.start({}, &arm_err));
         std::atomic<int> arm_rc{-99};
         std::thread arm_waiter([&arm_l, &arm_rc]() { arm_rc.store(arm_l.wait(), std::memory_order_release); });
-        std::this_thread::sleep_for(std::chrono::milliseconds(260));
+        CHECK(wait_for_watchdog_renewal(arm_l, "early_dag"));
         const auto early_st = arm_l.unit_status("early_dag");
         arm_l.request_stop();
         arm_waiter.join();
@@ -9678,7 +9693,11 @@ required = false
         CHECK(early_st->state == Launcher::UnitState::kRunning);
         CHECK(arm_rc.load(std::memory_order_acquire) == 0);
         arm_l.stop();
-        CHECK(has_line_prefix(read_lines(arm_trace), "tick:early_dag:3"));
+        const auto lines = read_lines(arm_trace);
+        const int tail_start = find_line_index_prefix(lines, "start:slow_tail");
+        CHECK(tail_start >= 0);
+        CHECK(find_line_index_prefix(lines, "tick:early_dag:1:") > tail_start);
+        CHECK(has_line_prefix(lines, "tick:early_dag:3:"));
       }
 
 #if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
