@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <mutex>
@@ -228,6 +229,59 @@ TEST_SUITE("base-Process") {
     CHECK_FALSE(proc.is_running());
   }
 
+  TEST_CASE("ready-read wait drains full pipes and restart preserves each exit") {
+    const auto child = Utils::get_env("VLINK_PROCESS_PIPE_CHILD");
+
+    if (!child.empty()) {
+      std::cout << "ready" << std::flush;
+      std::cin.get();
+      std::cout << std::string(256U * 1024U, 'x') << std::flush;
+      std::_Exit(child == "first" ? 7 : 9);
+    }
+
+    const std::vector<std::string> args{"--test-suite=base-Process",
+                                        "--test-case=ready-read wait drains full pipes and restart preserves each exit",
+                                        "--no-version"};
+    std::promise<void> done;
+    std::vector<int> exits;
+    std::vector<Process::State> states;
+    std::vector<bool> drained;
+    Process proc;
+    proc.set_inherit_environment(true);
+    proc.register_state_changed_callback([&states](Process::State state) { states.push_back(state); });
+    proc.register_finished_callback([&](int code, Process::ExitStatus) {
+      exits.push_back(code);
+
+      if (exits.size() == 2U) {
+        done.set_value();
+      }
+    });
+    proc.register_ready_read_stdout_callback([&] {
+      proc.write("go\n", 1000);
+      const bool finished = proc.wait_for_finished(5000);
+      std::string output;
+      proc.read_all_output(output);
+      const auto last = output.find_last_not_of('x');
+      drained.push_back(finished && output.size() - (last + 1U) == 256U * 1024U);
+
+      if (finished && drained.size() == 1U) {
+        proc.set_environment({{"VLINK_PROCESS_PIPE_CHILD", "second"}});
+        proc.start(Utils::get_app_path(), args);
+      }
+    });
+
+    proc.set_environment({{"VLINK_PROCESS_PIPE_CHILD", "first"}});
+    proc.start(Utils::get_app_path(), args);
+    REQUIRE(done.get_future().wait_for(15s) == std::future_status::ready);
+    proc.close();
+
+    CHECK(exits == std::vector<int>{7, 9});
+    CHECK(drained == std::vector<bool>{true, true});
+    CHECK(states == std::vector<Process::State>{Process::kStartingState, Process::kRunningState,
+                                                Process::kNotRunningState, Process::kStartingState,
+                                                Process::kRunningState, Process::kNotRunningState});
+  }
+
 #if defined(__linux__) && defined(__x86_64__)
 
   TEST_CASE("execute true returns zero exit code") {
@@ -259,6 +313,74 @@ TEST_SUITE("base-Process") {
     CHECK_EQ(proc.get_state(), Process::kNotRunningState);
     CHECK_EQ(proc.get_exit_status(), Process::kNormalExitStatus);
     CHECK_EQ(proc.get_exit_code(), 0);
+  }
+
+  TEST_CASE("terminate and wait from running and ready-read callbacks") {
+    for (const bool on_output : {false, true}) {
+      std::atomic<bool> finished{false};
+      Process proc;
+      auto stop = [&proc, &finished] {
+        proc.terminate();
+        finished.store(proc.wait_for_finished(2000), std::memory_order_release);
+      };
+
+      if (on_output) {
+        proc.register_ready_read_stdout_callback(stop);
+      } else {
+        proc.register_state_changed_callback([&stop](Process::State state) {
+          if (state == Process::kRunningState) {
+            stop();
+          }
+        });
+      }
+
+      proc.start("/bin/sh", {"-c", "echo ready; exec sleep 10"});
+      REQUIRE(proc.wait_for_finished(3000));
+      proc.close();
+      CHECK(finished.load(std::memory_order_acquire));
+    }
+  }
+
+  TEST_CASE("waiting in a ready-read callback defers the next notification") {
+    for (const bool wait_for_exit : {true, false}) {
+      std::string first;
+      std::string second;
+      int finished = 0;
+      bool waiting = false;
+      bool reentered = false;
+      bool waited = false;
+      bool delivered_before_exit = false;
+      Process proc;
+
+      proc.register_finished_callback([&](int, Process::ExitStatus) {
+        delivered_before_exit = second == "second";
+        ++finished;
+      });
+      proc.register_ready_read_stdout_callback([&]() {
+        if (!first.empty()) {
+          reentered = waiting;
+          proc.read_all_output(second);
+          return;
+        }
+
+        proc.read_all_output(first);
+        proc.write("next\n", 1000);
+        waiting = true;
+        waited = wait_for_exit ? proc.wait_for_finished(1000) : proc.wait_for_ready_read(1000);
+        waiting = false;
+      });
+
+      proc.start("/bin/sh", {"-c", "printf first; read line && printf second"});
+      REQUIRE(proc.wait_for_finished(3000));
+      proc.close();
+
+      CHECK(waited);
+      CHECK_FALSE(reentered);
+      CHECK_EQ(first, "first");
+      CHECK_EQ(second, "second");
+      CHECK(delivered_before_exit);
+      CHECK_EQ(finished, 1);
+    }
   }
 
   TEST_CASE("create group kills lingering grandchild after leader exits") {
@@ -305,7 +427,6 @@ TEST_SUITE("base-Process") {
     CHECK_EQ(::kill(gc_pid, 0), 0);
 
     proc.kill();
-    proc.close(true);
 
     bool gone = false;
 

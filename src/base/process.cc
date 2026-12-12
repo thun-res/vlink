@@ -75,7 +75,7 @@ namespace vlink {
 
 [[maybe_unused]] static constexpr int kExecFailedExitCode{127};
 [[maybe_unused]] static constexpr size_t kDefaultMaxBufferSize{16 * 1024 * 1024};
-[[maybe_unused]] static constexpr int kMonitorLoopDelayMs{10};
+static constexpr int kMonitorLoopDelayMs{10};
 
 #ifdef _WIN32
 [[maybe_unused]] static void close_handle_if_valid(HANDLE& handle) {
@@ -486,6 +486,33 @@ static std::string_view buffer_view(const std::vector<uint8_t>& buffer, size_t o
   return {reinterpret_cast<const char*>(buffer.data() + offset), buffer.size() - offset};
 }
 
+// ProcessReadDispatch
+struct ProcessReadDispatch final {
+  inline static thread_local ProcessReadDispatch* current_{nullptr};
+
+  const Process* process{nullptr};
+  ProcessReadDispatch* previous{nullptr};
+  bool finish_pending{false};
+  bool stdout_pending{false};
+  bool stderr_pending{false};
+
+  ~ProcessReadDispatch();
+
+  static ProcessReadDispatch* find(const Process* process);
+};
+
+ProcessReadDispatch::~ProcessReadDispatch() { current_ = previous; }
+
+ProcessReadDispatch* ProcessReadDispatch::find(const Process* process) {
+  auto* active = current_;
+
+  while (active != nullptr && active->process != process) {
+    active = active->previous;
+  }
+
+  return active;
+}
+
 // Process::Impl
 struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<Process::State> state{Process::kNotRunningState};
@@ -503,8 +530,9 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
   std::atomic<bool> is_being_destroyed{false};
   std::atomic<bool> forced_termination{false};
   std::atomic<size_t> max_buffer_size{kDefaultMaxBufferSize};
+  std::atomic<uint64_t> finished_count{0U};
   std::atomic<bool> monitor_running{false};
-  std::atomic<bool> monitor_should_stop{false};
+  inline static thread_local const Process* current_monitor_{nullptr};
 
 #ifdef _WIN32
   HANDLE process{INVALID_HANDLE_VALUE};
@@ -692,6 +720,14 @@ void Process::register_state_changed_callback(StateChangedCallback&& callback) {
 }
 
 void Process::start(const std::string& program, const std::vector<std::string>& arguments) {
+  auto* dispatch = ProcessReadDispatch::find(this);
+
+  if VUNLIKELY (dispatch != nullptr && dispatch->finish_pending) {
+    dispatch->process = nullptr;
+    invoke_callbacks_outside_lock(kNoError, true, get_exit_code(), get_exit_status(), kNotRunningState, true, false,
+                                  false);
+  }
+
   State expected = kNotRunningState;
 
   if VUNLIKELY (!impl_->state.compare_exchange_strong(expected, kStartingState, std::memory_order_acq_rel)) {
@@ -722,19 +758,11 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
 
   invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, kStartingState, true, false, false);
 
-  bool pipes_ready = setup_pipes();
-  bool success = false;
-
-  if VUNLIKELY (!pipes_ready) {
+  if VUNLIKELY (!setup_pipes()) {
     // LCOV_EXCL_START GCOVR_EXCL_START
     set_error(kStartError);
 
-    {
-      std::lock_guard lock(impl_->state_mtx);
-      impl_->state.store(kNotRunningState, std::memory_order_release);
-    }
-
-    impl_->state_cv.notify_all();
+    mark_finished();
 
     invoke_callbacks_outside_lock(kStartError, false, -1, kNormalExitStatus,
                                   impl_->state.load(std::memory_order_acquire), true, false, false);
@@ -742,9 +770,7 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
-  success = start_program(program, arguments);
-
-  if VLIKELY (success) {
+  if VLIKELY (start_program(program, arguments)) {
     bool running_published = false;
 
     {
@@ -761,18 +787,15 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
     if VLIKELY (running_published) {
       invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, kRunningState, true, false, false);
 
-      start_monitor_thread();
+      if (is_running() && !impl_->monitor_running.load(std::memory_order_acquire)) {
+        start_monitor_thread();
+      }
     }
   } else {
     cleanup();
     set_error(kStartError);
 
-    {
-      std::lock_guard lock(impl_->state_mtx);
-      impl_->state.store(kNotRunningState, std::memory_order_release);
-    }
-
-    impl_->state_cv.notify_all();
+    mark_finished();
 
     invoke_callbacks_outside_lock(kStartError, false, -1, kNormalExitStatus,
                                   impl_->state.load(std::memory_order_acquire), true, false, false);
@@ -908,94 +931,100 @@ bool Process::wait_for_started(int msecs) {
 }
 
 bool Process::wait_for_finished(int msecs) {
-  if VUNLIKELY (impl_->state.load(std::memory_order_acquire) == kNotRunningState) {
+  const auto finished = [this, count = impl_->finished_count.load(std::memory_order_acquire)] {
+    return get_state() == kNotRunningState || impl_->finished_count.load(std::memory_order_acquire) != count;
+  };
+
+  if VUNLIKELY (finished()) {
     return true;
   }
 
-#ifdef _WIN32
+  const auto deadline = msecs < 0 ? std::chrono::steady_clock::time_point::max()
+                                  : std::chrono::steady_clock::now() + std::chrono::milliseconds(msecs);
+  const bool monitored =
+      !is_running() || (impl_->monitor_running.load(std::memory_order_acquire) && Impl::current_monitor_ != this);
 
-  if (impl_->process == INVALID_HANDLE_VALUE) {
-    return true;
-  }
+  if (monitored) {
+    std::unique_lock lock(impl_->state_mtx);
 
-  DWORD timeout = (msecs < 0) ? INFINITE : static_cast<DWORD>(msecs);
-
-  DWORD result = ::WaitForSingleObject(impl_->process, timeout);
-
-  if (result == WAIT_OBJECT_0) {
-    DWORD exit_code;
-
-    if (::GetExitCodeProcess(impl_->process, &exit_code)) {
-      read_from_pipes_with_lock();
-      handle_process_exit(static_cast<int>(exit_code), kNormalExitStatus);
-
-      std::unique_lock lock(impl_->state_mtx);
-      impl_->state_cv.wait(lock, [this]() { return impl_->state.load(std::memory_order_acquire) == kNotRunningState; });
-    }
-
-    return true;
-  }
-
-  return false;
-#else
-  std::unique_lock lock(impl_->state_mtx);
-
-  if (msecs < 0) {
-    impl_->state_cv.wait(lock, [this]() { return impl_->state.load(std::memory_order_acquire) == kNotRunningState; });
-
-    return true;
-  } else {
-    auto timeout = std::chrono::milliseconds(msecs);
-
-    if (impl_->state_cv.wait_for(
-            lock, timeout, [this]() { return impl_->state.load(std::memory_order_acquire) == kNotRunningState; })) {
+    if (msecs < 0) {
+      impl_->state_cv.wait(lock, finished);
       return true;
     }
+
+    if (impl_->state_cv.wait_until(lock, deadline, finished)) {
+      return true;
+    }
+
+    if (!is_running()) {
+      return finished();
+    }
   }
 
-  lock.unlock();
-
+#ifndef _WIN32
   const auto pid = static_cast<pid_t>(impl_->process_id.load(std::memory_order_acquire));
+#endif
 
-  if (pid > 0 && !impl_->exit_processed.load(std::memory_order_acquire)) {
+  while (is_running() && !impl_->exit_processed.load(std::memory_order_acquire)) {
+#ifdef _WIN32
+    const DWORD result = ::WaitForSingleObject(impl_->process, 0);
+
+    if (result == WAIT_OBJECT_0) {
+      DWORD exit_code;
+
+      if VUNLIKELY (!::GetExitCodeProcess(impl_->process, &exit_code)) {
+        return false;
+      }
+
+      handle_process_exit(static_cast<int>(exit_code), kNormalExitStatus);
+      return true;
+    }
+
+    if VUNLIKELY (result != WAIT_TIMEOUT) {
+      return false;
+    }
+#else
+    if (pid <= 0) {
+      break;
+    }
+
     int status = 0;
-    pid_t result = 0;
+    pid_t result;
 
     do {
       result = waitpid(pid, &status, WNOHANG);
     } while (result < 0 && errno == EINTR);
 
     if (result == pid) {
-      // LCOV_EXCL_START GCOVR_EXCL_START
-      int exit_code = -1;
-      ExitStatus exit_status = kCrashExitStatus;
-
-      if VLIKELY (WIFEXITED(status)) {
-        exit_code = WEXITSTATUS(status);
-        exit_status = kNormalExitStatus;
-      } else if (WIFSIGNALED(status)) {
-        int sig = WTERMSIG(status);
-        exit_code = 128 + sig;
-        exit_status = kCrashExitStatus;
+      if (WIFEXITED(status)) {
+        handle_process_exit(WEXITSTATUS(status), kNormalExitStatus);
+      } else {
+        handle_process_exit(WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1, kCrashExitStatus);
       }
 
-      read_from_pipes_with_lock();
-      handle_process_exit(exit_code, exit_status);
-
       return true;
-      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
-    } else if (result < 0 && errno == ECHILD) {
-      // LCOV_EXCL_START GCOVR_EXCL_START
-      std::unique_lock relock(impl_->state_mtx);
-      return impl_->state_cv.wait_for(relock, std::chrono::milliseconds(kMonitorLoopDelayMs), [this]() {
-        return impl_->state.load(std::memory_order_acquire) == kNotRunningState;
-      });
     }
-    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+
+    if (result < 0) {
+      break;
+    }
+#endif
+
+    if (monitored || std::chrono::steady_clock::now() >= deadline) {
+      break;
+    }
+
+    read_from_pipes_with_lock();
+
+    if (finished()) {
+      return true;
+    }
+
+    std::this_thread::sleep_until(
+        std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(kMonitorLoopDelayMs)));
   }
 
-  return impl_->state.load(std::memory_order_acquire) == kNotRunningState;
-#endif
+  return finished();
 }
 
 bool Process::wait_for_ready_read(int msecs) {
@@ -1048,7 +1077,6 @@ bool Process::wait_for_ready_read(int msecs) {
         DWORD exit_code = 0;
 
         if (::GetExitCodeProcess(impl_->process, &exit_code)) {
-          read_from_pipes_with_lock();
           handle_process_exit(static_cast<int>(exit_code), kNormalExitStatus);
         }
       }
@@ -1157,7 +1185,6 @@ void Process::terminate() {
       DWORD exit_code_win = 0;
 
       if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        read_from_pipes_with_lock();
         handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
       }
 
@@ -1184,7 +1211,6 @@ void Process::terminate() {
       DWORD exit_code_win;
 
       if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        read_from_pipes_with_lock();
         handle_process_exit(static_cast<int>(exit_code_win), kCrashExitStatus);
       }
     }
@@ -1205,36 +1231,6 @@ void Process::terminate() {
   } else if VLIKELY (pid > 0) {
     ::kill(static_cast<pid_t>(pid), SIGTERM);
   }
-
-  if VLIKELY (pid > 0 && !impl_->exit_processed.load(std::memory_order_acquire)) {
-    for (int i = 0; i < 20; ++i) {
-      int status;
-      pid_t result = waitpid(static_cast<pid_t>(pid), &status, WNOHANG);
-
-      if (result == static_cast<pid_t>(pid)) {
-        // LCOV_EXCL_START GCOVR_EXCL_START
-        int exit_code = -1;
-        ExitStatus exit_status = kCrashExitStatus;
-
-        if (WIFEXITED(status)) {
-          exit_code = WEXITSTATUS(status);
-          exit_status = kNormalExitStatus;
-        } else if (WIFSIGNALED(status)) {
-          int sig = WTERMSIG(status);
-          exit_code = 128 + sig;
-          exit_status = kCrashExitStatus;
-        }
-
-        read_from_pipes_with_lock();
-        handle_process_exit(exit_code, exit_status);
-
-        break;
-        // LCOV_EXCL_STOP GCOVR_EXCL_STOP
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-  }
 #endif
 }
 
@@ -1250,7 +1246,6 @@ void Process::kill() {
       DWORD exit_code_win = 0;
 
       if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        read_from_pipes_with_lock();
         handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
       }
 
@@ -1277,7 +1272,6 @@ void Process::kill() {
       DWORD exit_code_win;
 
       if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        read_from_pipes_with_lock();
         handle_process_exit(static_cast<int>(exit_code_win), kCrashExitStatus);
       }
     }
@@ -1313,7 +1307,6 @@ void Process::kill() {
           exit_status = kCrashExitStatus;
         }
 
-        read_from_pipes_with_lock();
         handle_process_exit(exit_code, exit_status);
 
         break;
@@ -1826,17 +1819,14 @@ size_t Process::write_buffer(const uint8_t* data, size_t size, int timeout_ms) {
   return total;
 }
 
-void Process::set_state(State state) {
-  State old_state;
-
+void Process::mark_finished() {
   {
     std::lock_guard lock(impl_->state_mtx);
-    old_state = impl_->state.exchange(state, std::memory_order_acq_rel);
+    impl_->finished_count.fetch_add(1U, std::memory_order_release);
+    impl_->state.store(kNotRunningState, std::memory_order_release);
   }
 
-  if (old_state != state) {
-    impl_->state_cv.notify_all();
-  }
+  impl_->state_cv.notify_all();
 }
 
 void Process::set_error(Error error) { impl_->error.store(error, std::memory_order_release); }
@@ -1853,7 +1843,6 @@ void Process::cleanup() {
       DWORD exit_code_win;
 
       if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        read_from_pipes_with_lock();
         handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
       }
     }
@@ -2093,10 +2082,36 @@ Process::ReadResult Process::read_from_pipes() {
   return result;
 }
 
-void Process::report_read_result(const ReadResult& result, bool notify_data) {
-  if (notify_data && (result.has_stdout_data || result.has_stderr_data)) {
-    invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, impl_->state.load(std::memory_order_acquire),
-                                  false, result.has_stdout_data, result.has_stderr_data);
+void Process::report_read_result(const ReadResult& result, bool notify_data, bool finished) {
+  const bool out = notify_data && result.has_stdout_data;
+  const bool err = notify_data && result.has_stderr_data;
+
+  if (!out && !err && !finished && !result.read_error && !result.truncated) {
+    return;
+  }
+
+  auto* active = ProcessReadDispatch::find(this);
+  ProcessReadDispatch dispatch{this, ProcessReadDispatch::current_, finished};
+
+  if VUNLIKELY (active != nullptr) {
+    active->stdout_pending |= out;
+    active->stderr_pending |= err;
+    active->finish_pending |= finished;
+  } else {
+    ProcessReadDispatch::current_ = &dispatch;
+    bool send_out = out;
+    bool send_err = err;
+
+    while (send_out || send_err) {
+      invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, get_state(), false, send_out, send_err);
+
+      if VUNLIKELY (dispatch.process == nullptr) {
+        return;
+      }
+
+      send_out = std::exchange(dispatch.stdout_pending, false) && bytes_available_stdout() > 0U;
+      send_err = std::exchange(dispatch.stderr_pending, false) && bytes_available_stderr() > 0U;
+    }
   }
 
   if VUNLIKELY (result.read_error) {
@@ -2110,6 +2125,12 @@ void Process::report_read_result(const ReadResult& result, bool notify_data) {
     set_error(kBufferOverflowError);
     invoke_callbacks_outside_lock(kBufferOverflowError, false, -1, kNormalExitStatus,
                                   impl_->state.load(std::memory_order_acquire), false, false, false);
+  }
+
+  if (active == nullptr && dispatch.process != nullptr && dispatch.finish_pending) {
+    dispatch.process = nullptr;
+    invoke_callbacks_outside_lock(kNoError, true, get_exit_code(), get_exit_status(), kNotRunningState, true, false,
+                                  false);
   }
 }
 
@@ -2871,25 +2892,23 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
 }
 
 void Process::monitor_thread() {
+  Impl::current_monitor_ = this;
+
 #ifdef _WIN32
   while (impl_->monitor_running.load(std::memory_order_acquire) &&
          impl_->state.load(std::memory_order_acquire) == kRunningState) {
-    if (impl_->monitor_should_stop.load(std::memory_order_acquire)) {
-      break;
-    }
-
     if (impl_->exit_processed.load(std::memory_order_acquire)) {
       break;
     }
 
-    DWORD wait_ret = ::WaitForSingleObject(impl_->process, 10);
+    DWORD wait_ret = ::WaitForSingleObject(impl_->process, kMonitorLoopDelayMs);
 
     if (wait_ret == WAIT_OBJECT_0) {
       DWORD exit_code_win = 0;
 
       if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        read_from_pipes_with_lock();
         handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
+        continue;
       }
 
       break;
@@ -2903,10 +2922,6 @@ void Process::monitor_thread() {
 
   while (impl_->monitor_running.load(std::memory_order_acquire) &&
          impl_->state.load(std::memory_order_acquire) == kRunningState) {
-    if (impl_->monitor_should_stop.load(std::memory_order_acquire)) {
-      break;
-    }
-
     if (impl_->exit_processed.load(std::memory_order_acquire)) {
       break;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -2934,10 +2949,8 @@ void Process::monitor_thread() {
         exit_status = kCrashExitStatus;
       }
 
-      read_from_pipes_with_lock();
       handle_process_exit(exit_code, exit_status);
-
-      break;
+      continue;
     } else if (result < 0) {
       if VUNLIKELY (errno != EINTR && errno != ECHILD) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         break;                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2973,29 +2986,21 @@ void Process::monitor_thread() {
 }
 
 void Process::start_monitor_thread() {
-  if (impl_->monitor_thread && impl_->monitor_thread->joinable()) {
-    if (impl_->monitor_thread->get_id() == std::this_thread::get_id()) {
-      impl_->monitor_thread->detach();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    } else {
-      impl_->monitor_should_stop.store(true, std::memory_order_release);
-      impl_->monitor_thread->join();
-    }
-  }
-
   impl_->monitor_running.store(true, std::memory_order_release);
-  impl_->monitor_should_stop.store(false, std::memory_order_release);
-  impl_->monitor_thread = std::make_unique<std::thread>([this]() { monitor_thread(); });
+
+  if (Impl::current_monitor_ != this) {
+    impl_->monitor_thread = std::make_unique<std::thread>([this]() { monitor_thread(); });
+  }
 }
 
 void Process::stop_monitor_thread() {
-  impl_->monitor_should_stop.store(true, std::memory_order_release);
   impl_->monitor_running.store(false, std::memory_order_release);
 
-  if VLIKELY (impl_->monitor_thread && impl_->monitor_thread->joinable()) {
-    if (impl_->monitor_thread->get_id() == std::this_thread::get_id()) {
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+  if (Impl::current_monitor_ == this) {
+    return;
+  }
 
+  if (impl_->monitor_thread && impl_->monitor_thread->joinable()) {
     impl_->monitor_thread->join();
   }
 
@@ -3021,11 +3026,15 @@ void Process::handle_process_exit(int exit_code, ExitStatus status) {
     impl_->exit_code.store(exit_code, std::memory_order_release);
     impl_->exit_status.store(status, std::memory_order_release);
 
-    set_state(kNotRunningState);
+    ReadResult result;
 
-    if (!impl_->is_being_destroyed.load(std::memory_order_acquire)) {
-      invoke_callbacks_outside_lock(kNoError, true, exit_code, status, kNotRunningState, true, false, false);
+    {
+      std::lock_guard lock(impl_->buffer_mtx);
+      result = read_from_pipes();
     }
+
+    mark_finished();
+    report_read_result(result, true, true);
   }
 }
 
@@ -3075,6 +3084,10 @@ void Process::invoke_callbacks_outside_lock(Error error_to_report, bool has_fini
   }
 
   if (stderr_cb) {
+    if VUNLIKELY (has_stdout_data && ProcessReadDispatch::find(this) == nullptr) {
+      return;
+    }
+
     if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
       return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }

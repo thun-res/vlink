@@ -57,6 +57,9 @@
  *
  * @note
  * - Callbacks run on the monitor thread or synchronously in the calling operation; protect shared state accordingly.
+ * - Nested waits in a ready-read callback buffer new output and defer further read notifications on that thread
+ *   until the callback returns. Restarting here delivers the previous exit before the new start
+ *   and clears unread output.
  * - The destructor first sends @c SIGTERM, drains pending I/O, then optionally escalates to
  *   @c SIGKILL after @c kDestructorWaitTimeoutMs (5000 ms) before joining.
  * - The class is non-copyable and non-movable.
@@ -452,7 +455,7 @@ class VLINK_EXPORT Process {
   bool wait_for_started(int msecs = kDefaultWaitTimeoutMs);
 
   /**
-   * @brief Blocks until the child terminates or the timeout elapses.
+   * @brief Blocks until the current child terminates or the timeout elapses.
    *
    * @param msecs  Maximum wait in milliseconds.  Default: @c kDefaultWaitTimeoutMs.
    * @return @c true when the child has exited within the timeout.
@@ -667,7 +670,7 @@ class VLINK_EXPORT Process {
 
   size_t write_buffer(const uint8_t* data, size_t size, int timeout_ms);
 
-  void set_state(State state);
+  void mark_finished();
 
   void set_error(Error error);
 
@@ -675,7 +678,7 @@ class VLINK_EXPORT Process {
 
   ReadResult read_from_pipes();
 
-  void report_read_result(const ReadResult& result, bool notify_data = true);
+  void report_read_result(const ReadResult& result, bool notify_data = true, bool finished = false);
 
   void read_from_pipes_with_lock();
 

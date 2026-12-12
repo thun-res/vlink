@@ -690,7 +690,7 @@ if (some_global_failure) {
 | `Process::execute(prog, args, ms)` | 静态：同步执行并返回退出码 |
 | `Process::start_detached(prog, args)` | 静态：启动完全分离的子进程 |
 
-I/O 通道模式（`set_process_mode`）共五种：默认 `kSeparateMode`（stdout/stderr 各自缓冲）、`kMergedMode`（stderr 并入 stdout 管道）、`kForwardedMode`（stdout/stderr 均继承父进程，不捕获）、`kForwardedOutputMode`（stdout 继承父进程、stderr 捕获）、`kForwardedErrorMode`（stdout 捕获、stderr 继承父进程）。回调由内部监控线程或当前操作同步触发，访问共享数据须注意线程安全。`Process` 不可拷贝、不可移动。
+I/O 通道模式（`set_process_mode`）共五种：默认 `kSeparateMode`（stdout/stderr 各自缓冲）、`kMergedMode`（stderr 并入 stdout 管道）、`kForwardedMode`（stdout/stderr 均继承父进程，不捕获）、`kForwardedOutputMode`（stdout 继承父进程、stderr 捕获）、`kForwardedErrorMode`（stdout 捕获、stderr 继承父进程）。回调由内部监控线程或当前操作同步触发，访问共享数据须注意线程安全。在读就绪回调中等待新数据或子进程退出时，同一线程会继续缓冲输出，待当前回调返回后再通知尚未读取的新数据。若在回调内重启，先发送上一轮的退出通知，再清空未读输出并启动新进程。`Process` 不可拷贝、不可移动。
 
 ### 8.10.2 捕获子进程输出
 
