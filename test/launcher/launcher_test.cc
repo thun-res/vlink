@@ -5334,7 +5334,8 @@ required = false
       CHECK(exec_end_idx < stop_idx);
       launcher.stop();
 
-      for (const uint32_t budget_ms : {100U, 5000U}) {
+      for (const bool clean : {false, true}) {
+        const uint32_t budget_ms = clean ? 5000U : 100U;
         const std::string timer_trace = make_temp_path("timer_orphan", ".log");
         ScopedRemoveFile cleanup2(timer_trace);
         const std::string timer_toml =
@@ -5344,38 +5345,21 @@ required = false
             "[scheduler]\nmode = \"multi\"\nqueue = \"normal\"\nthreads = 2\n"
             "[[module]]\nname = \"timer_stuck\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             "params = { trace_file = \"" +
-            escape_toml_str(timer_trace) + "\", timer_block_ms = 2350 }\n";
+            escape_toml_str(timer_trace) +
+            (clean ? "\", timer_block_ms = 2350 }\n" : "\", timer_block_ms = 10000, timer_wait_for_quit = true }\n");
 
         Launcher timer_launcher;
         REQUIRE(timer_launcher.load_toml(timer_toml, "", &err));
         REQUIRE(timer_launcher.start({}, &err));
-        REQUIRE(wait_for_condition(
-            [&timer_trace]() {
-              for (const auto& line : read_lines(timer_trace)) {
-                if (line == "timer_begin:2350") {
-                  return true;
-                }
-              }
+        REQUIRE(
+            wait_for_condition([&timer_trace]() { return has_line_prefix(read_lines(timer_trace), "timer_begin:"); }));
 
-              return false;
-            },
-            2000));
-
-        const bool clean = budget_ms > 2350U;
         CHECK(timer_launcher.stop_unit("timer_stuck", &err) == clean);
-        CHECK(has_line_prefix(read_lines(timer_trace), "stop:timer_stuck") == clean);
-        CHECK(wait_for_condition(
-            [&timer_trace]() {
-              for (const auto& line : read_lines(timer_trace)) {
-                if (line == "timer_end:2350") {
-                  return true;
-                }
-              }
-
-              return false;
-            },
-            4000));
+        const auto timer_lines = read_lines(timer_trace);
+        CHECK(has_line_prefix(timer_lines, "timer_end:") == clean);
+        CHECK(has_line_prefix(timer_lines, "stop:timer_stuck") == clean);
         timer_launcher.stop();
+        CHECK(wait_for_condition([&timer_trace]() { return has_line_prefix(read_lines(timer_trace), "timer_end:"); }));
       }
     }
 

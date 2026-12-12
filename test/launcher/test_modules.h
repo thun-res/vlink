@@ -190,11 +190,23 @@ class ProbeModule final : public vlink::LauncherModule {
 
     if (timer_block_ms_ > 0) {
       const int64_t delay_ms = timer_block_ms_;
+      auto* quit_loop = ctx.get_bool("timer_wait_for_quit", false) ? &ctx.loop() : nullptr;
+
       (void)ctx.add_timer(
           5U,
-          [this, delay_ms]() {
+          [this, delay_ms, quit_loop]() {
             append_trace(trace_file_, "timer_begin:" + std::to_string(delay_ms));
-            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+
+            if (quit_loop != nullptr) {
+              const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+
+              while (!quit_loop->is_ready_to_quit() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+              }
+            } else {
+              std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+            }
+
             append_trace(trace_file_, "timer_end:" + std::to_string(delay_ms));
           },
           false);
