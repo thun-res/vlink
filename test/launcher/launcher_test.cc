@@ -77,8 +77,10 @@ using namespace vlink;
 #if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
     defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
 #define VLINK_TEST_HAS_CROSS_PROC 1
+static constexpr Launcher::UnitMode kTestModuleModes[] = {Launcher::UnitMode::kPlugin, Launcher::UnitMode::kProcess};
 #else
 #define VLINK_TEST_HAS_CROSS_PROC 0
+static constexpr Launcher::UnitMode kTestModuleModes[] = {Launcher::UnitMode::kPlugin};
 #endif
 
 struct CodecReuseSample {
@@ -980,11 +982,7 @@ restart = "no"
     CHECK(err.find("is stopping") != std::string::npos);
     launcher.stop();
 
-    for (const auto mode : {Launcher::UnitMode::kPlugin, Launcher::UnitMode::kProcess}) {
-      if (!VLINK_TEST_HAS_CROSS_PROC && mode == Launcher::UnitMode::kProcess) {
-        continue;
-      }
-
+    for (const auto mode : kTestModuleModes) {
       Launcher::Filter filter;
       filter.only = {"opt"};
       filter.mode = mode;
@@ -1014,8 +1012,10 @@ restart = "no"
     const std::string topic = "intra://launcher/switch/" + Uuid::random_hex(6);
 
     for (const std::string& mode_label : {std::string("plugin"), std::string("process"), std::string("group")}) {
-      if (!VLINK_TEST_HAS_CROSS_PROC && mode_label != "plugin") {
-        continue;
+      if constexpr (!VLINK_TEST_HAS_CROSS_PROC) {
+        if (mode_label != "plugin") {
+          continue;
+        }
       }
 
       const std::string trace_path = make_temp_path("switch_" + mode_label, ".log");
@@ -1118,11 +1118,8 @@ restart = "no"
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "startup_failure_rollback_in_plugin_and_process_modes") {
-    for (const std::string& bad_mode : {std::string("plugin"), std::string("process")}) {
-      if (!VLINK_TEST_HAS_CROSS_PROC && bad_mode == "process") {
-        continue;
-      }
-
+    for (const auto unit_mode : kTestModuleModes) {
+      const std::string bad_mode = unit_mode == Launcher::UnitMode::kPlugin ? "plugin" : "process";
       const std::string trace_path = make_temp_path("rollback_" + bad_mode, ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -1159,11 +1156,8 @@ restart = "no"
 
 #ifdef VLINK_ENABLE_COROUTINE
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cpp20_coroutine_module_plugin_and_process_drain") {
-    for (const std::string& mode : {std::string("plugin"), std::string("process")}) {
-      if (!VLINK_TEST_HAS_CROSS_PROC && mode == "process") {
-        continue;
-      }
-
+    for (const auto unit_mode : kTestModuleModes) {
+      const std::string mode = unit_mode == Launcher::UnitMode::kPlugin ? "plugin" : "process";
       const std::string trace_path = make_temp_path("coro_" + mode, ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -1724,8 +1718,8 @@ max_restarts = 2
         REQUIRE(sched.start());
         CHECK_FALSE(sched.start());
 
-        constexpr int kThreads = 4;
-        constexpr int kPerThread = 100;
+        static constexpr int kThreads = 4;
+        static constexpr int kPerThread = 100;
         std::atomic<int> executed{0};
         std::vector<std::thread> producers;
         producers.reserve(kThreads);
@@ -1744,7 +1738,8 @@ max_restarts = 2
           th.join();
         }
 
-        CHECK(wait_for_condition([&executed]() { return executed.load(std::memory_order_relaxed) == 400; }));
+        CHECK(wait_for_condition(
+            [&executed]() { return executed.load(std::memory_order_relaxed) == kThreads * kPerThread; }));
         sched.stop();
       }
     }
@@ -1906,11 +1901,7 @@ max_restarts = 2
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_groups_share_threads_within_each_plugin_or_process_host") {
-    for (const auto mode : {Launcher::UnitMode::kPlugin, Launcher::UnitMode::kProcess}) {
-      if (!VLINK_TEST_HAS_CROSS_PROC && mode == Launcher::UnitMode::kProcess) {
-        continue;
-      }
-
+    for (const auto mode : kTestModuleModes) {
       const auto trace = make_temp_path("scheduler_groups", ".log");
       ScopedRemoveFile cleanup(trace);
       std::string control_config = "[[scheduler_group]]\nname = \"control\"\nmode = \"single\"\nwheel_tick_ms = 3\n";
@@ -2246,11 +2237,8 @@ required = false
     }
 #endif
 
-    for (bool plugin : {false, true}) {
-      if (!VLINK_TEST_HAS_CROSS_PROC && !plugin) {
-        continue;
-      }
-
+    for (const auto mode : kTestModuleModes) {
+      const bool plugin = mode == Launcher::UnitMode::kPlugin;
       std::string toml =
           "[launcher]\nname = \"delay-cancel\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) + "\"]\n";
       toml += plugin ? "[[module]]\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
