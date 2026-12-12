@@ -28,6 +28,7 @@ text covering both the original work and these modifications is shipped at
 | `iceoryx_hoofs/cmake/Config.cmake.in` | Use `${PACKAGE_PREFIX_DIR}` instead of the install-time `@CMAKE_INSTALL_PREFIX@` so the exported config is relocatable when iceoryx is built as a CPM sub-project. |
 | `iceoryx_hoofs/cmake/IceoryxPlatform.cmake` | Promote `ICEORYX_CXX_STANDARD` from 14 to 17 on Linux/QNX to match VLink's C++17 baseline. |
 | `iceoryx_hoofs/include/iceoryx_hoofs/internal/cxx/helplets.inl` | Accept punctuation and non-ASCII bytes in resource names while retaining reserved-character and trailing-dot/space restrictions. |
+| `iceoryx_hoofs/include/iceoryx_hoofs/internal/cxx/string.inl` | Copy C strings up to the first null or capacity in one pass to avoid GCC bounds warnings on short arrays. |
 | `iceoryx_hoofs/include/iceoryx_hoofs/error_handling/error_handling.hpp` | Add a runtime-name IPC-separator error without renumbering existing errors. |
 | `iceoryx_hoofs/test/moduletests/test_cxx_helplets.cpp` | Align character expectations with resource-name validation; exclude trailing spaces from valid-name combinations. |
 | `iceoryx_hoofs/include/iceoryx_hoofs/internal/concurrent/periodic_task.hpp` | Switch the periodic-task wait primitive from `std::condition_variable_any` to the new `condition_variable.hpp` wrapper (CLOCK_MONOTONIC). |
