@@ -101,9 +101,7 @@ int main(int argc, char** argv) {
 
   const int rc = launcher.wait();
 
-  if (observer.joinable()) {
-    observer.join();
-  }
+  observer.join();
 
   std::cout << "=== Lifecycle Events ===\n";
 

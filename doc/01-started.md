@@ -122,7 +122,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_TEST=ON
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 
-# 嵌入式精简：关闭安全/压缩/SQLite/Proxy/Launcher/测试，仅留核心库与传输后端
+# 嵌入式精简：关闭安全/压缩/SQLite/Proxy/Launcher/测试
 cmake -B build-min -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DENABLE_SECURITY=OFF -DENABLE_SQLITE=OFF -DENABLE_ZSTD=OFF -DENABLE_LOG_BACKEND=OFF \
     -DENABLE_PROXY=OFF -DENABLE_LAUNCHER=OFF -DENABLE_TEST=OFF
@@ -765,7 +765,7 @@ ls build/output/bin/
 | recording | `record_basic` | Bag 写读（`.vdb`）与节点级自动录制 | [录制与回放](09-recording.md) |
 | plugin | `plugin_basic` | 插件加载与可运行插件 | [集成](13-integration.md) |
 | proxy | `proxy_api_basic` | ProxyAPI 客户端监控 | [可观测性](12-observability.md) |
-| launcher | `seamless_switch` / `deterministic_pipeline` / `watchdog_daemon` / `robot_stack` | 同源码插件/进程无感切换、确定性 DAG 数据流、看门狗守护与生产级多组运维（含 Python） | [Launcher 编排与调度器](16-launcher.md) |
+| [launcher](../examples/launcher/README.md) | `seamless_switch` / `deterministic_pipeline` / `watchdog_daemon` / `robot_stack` | 插件与进程切换、DAG 单步调度、看门狗与跨终端运维 | [Launcher 编排与调度器](16-launcher.md) |
 | c_api | `c_pubsub` | 纯 C 绑定的发布 / 订阅 | [集成](13-integration.md) |
 | node_features | `lifecycle` | 节点生命周期与事件循环绑定 | [通信模型](02-communication.md) |
 

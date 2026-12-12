@@ -34,7 +34,7 @@ cmake --build build -j
 | [recording](recording) | `record_basic` | 节点级与全局消息录制 |
 | [plugin](plugin) | `plugin_basic` | 插件加载与调用 |
 | [proxy](proxy) | `proxy_api_basic` | ProxyAPI 客户端 |
-| [launcher](launcher) | `seamless_switch` · `deterministic_pipeline` · `watchdog_daemon` · `robot_stack` | 插件/进程无感切换、确定性 DAG 数据流、看门狗守护与生产级多组运维（含 Python） |
+| [launcher](launcher) | `seamless_switch` · `deterministic_pipeline` · `watchdog_daemon` · `robot_stack` | 插件与进程切换、DAG 单步调度、看门狗与跨终端运维 |
 | [c_api](c_api) | `c_pubsub` | C 语言绑定：发布订阅 |
 | [node_features](node_features) | `lifecycle` | 节点 init / deinit / interrupt 生命周期 |
 | [samples](samples) | `helloworld` · `ping_pong` · `shm_raw` · `someip_flat` · `ddsc_proto` · `dds_dynamic` · `fdbus_proto` · `pub_sub_fbs` · `dds_idl` | 围绕具体传输协议的端到端样例 |

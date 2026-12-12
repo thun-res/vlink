@@ -8,7 +8,7 @@ enabled = false
 
 [[process]]
 name = "heartbeat_daemon"
-cmd = "./build/output/bin/example_launcher_watchdog_service"
+cmd = "example_launcher_watchdog_service"
 args = ["--hang-after", "0"]
 notify_ready = true
 watchdog_ms = 500

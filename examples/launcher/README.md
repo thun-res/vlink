@@ -1,12 +1,40 @@
 # Launcher 示例
 
-本目录收录 4 个覆盖算法研发到生产部署全链路的典型 Launcher 示例工程：
+## 运行第一个插件
 
-| 示例 | 产物 | 核心场景 |
-| ---- | ---- | -------- |
-| [seamless_switch](seamless_switch) | `liblauncher_switch_module.so` · `example_launcher_switch_standalone` | 基于 `LauncherComponent<Bytes, std::string>` 多通道融合与 `latest_only`，演示同份源码零改动切换：① 单进程插件（`intra://`）、② 双功能组跨进程隔离（`shm2://`）、③ `vlink-launcher exec` 单模块调试、④ `VLINK_LAUNCHER_MAIN` 独立可执行文件 |
-| [deterministic_pipeline](deterministic_pipeline) | `liblauncher_pipeline_module.so` · `example_launcher_pipeline` | 5 节点真实 VLink 数据流自动驾驶 DAG（`camera` → `perception` + `localization` → `planner` → 独立 `dedicated` + `lockfree` `control`），覆盖确定性 `Launcher::step()` 单步推进、`dag_diagnostics()` 帧耗时诊断、`WheelTimer`、`exec(Schedule::Config)` 与 C++20 协程 |
-| [watchdog_daemon](watchdog_daemon) | `example_launcher_watchdog_service` · `example_launcher_watchdog_demo` | 外部服务 `LauncherNotify::ready()` 就绪门控、`heartbeat()` 喂狗、`set_status()` 状态上报、`[process.limits]` 资源限额、看门狗超时强杀、指数退避重启与 `events()` 生命周期回溯 |
-| [robot_stack](robot_stack) | `example_launcher_ops_client` · `ops_client.py` · `robot_stack.toml` | 生产级多进程组编排 + 内嵌 `ProxyServer` + 资源配额 + 硬/软依赖，配套 C++ 与 Python 跨终端运维客户端演示实例发现、就绪等待、DAG 诊断、单单元/功能组热重启与交互 TUI |
+在仓库根目录执行。以下命令使用 Bash，构建目录为 `build`，可替换为自己的目录。
 
-构建时启用 `-DENABLE_LAUNCHER=ON -DENABLE_EXAMPLES_ALL=ON`，各子目录 README 提供了可直接执行的完整命令。
+```bash
+cmake -S . -B build -DENABLE_LAUNCHER=ON -DENABLE_EXAMPLES_ALL=ON
+cmake --build build --target vlink-launcher launcher_switch_module
+source build/output/vlink-setup.sh
+vlink-launcher validate --deployment examples/launcher/seamless_switch/plugin_mode.toml
+vlink-launcher examples/launcher/seamless_switch/plugin_mode.toml
+```
+
+[清单](seamless_switch/plugin_mode.toml) 启动传感器和消费者，发布 5 组样本后自动退出。要持续运行传感器，可在同一终端单独启动它。
+
+```bash
+vlink-launcher exec launcher_switch_module --class SensorModule --name sensor --period-ms 100 --no-proxy
+```
+
+在另一终端进入仓库根目录，查看 `sensor` 的状态（`streaming`），然后停止实例。
+
+```bash
+source build/output/vlink-setup.sh
+vlink-launcher status sensor
+vlink-launcher stop sensor
+```
+
+## 四个示例
+
+执行 `cmake --build build` 构建其余示例。每个终端都在仓库根目录执行 `source build/output/vlink-setup.sh`，让 Launcher 能通过 `PATH` 找到外部服务。
+
+| 示例 | 适合了解 |
+| ---- | -------- |
+| [seamless_switch](seamless_switch) | 同一模块如何在插件、托管进程与独立程序之间切换 |
+| [deterministic_pipeline](deterministic_pipeline) | 如何手动推进一帧并查看 DAG 节点耗时 |
+| [watchdog_daemon](watchdog_daemon) | 外部服务如何上报就绪、发送心跳并在超时后重启 |
+| [robot_stack](robot_stack) | 如何编排多个进程组，用 CLI、C++ 或 Python 从另一终端运维 |
+
+跨进程的 `shm2://` 示例需要构建 Iceoryx2 后端（`iceoryx2-c`，`SKIP_SHM2=OFF`），无需启动 RouDi。更多配置见[第 16 章](../../doc/16-launcher.md)。

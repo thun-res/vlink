@@ -26,7 +26,6 @@
 #include <vlink/external/launcher_server.h>
 
 #include <chrono>
-#include <filesystem>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -35,18 +34,7 @@ int main(int argc, char** argv) {
   vlink::Utils::set_console_utf8_output();
   vlink::Logger::init("launcher_pipeline_demo");
 
-  const std::string plugin_dir = (argc > 1) ? std::string(argv[1]) : (vlink::Utils::get_app_dir() + "/../lib");
-  std::string manifest_path =
-      (argc > 2) ? std::string(argv[2]) : "examples/launcher/deterministic_pipeline/pipeline.toml";
-
-  if (!std::filesystem::exists(manifest_path)) {
-    const std::string fallback =
-        vlink::Utils::get_app_dir() + "/../../../examples/launcher/deterministic_pipeline/pipeline.toml";
-
-    if (std::filesystem::exists(fallback)) {
-      manifest_path = fallback;
-    }
-  }
+  const std::string manifest_path = (argc > 2) ? argv[2] : "examples/launcher/deterministic_pipeline/pipeline.toml";
 
   vlink::Launcher launcher;
   std::string err;
@@ -57,7 +45,11 @@ int main(int argc, char** argv) {
   }
 
   vlink::Launcher::Config cfg = launcher.config();
-  cfg.plugin_dirs.insert(cfg.plugin_dirs.begin(), plugin_dir);
+
+  if (argc > 1) {
+    cfg.plugin_dirs.emplace(cfg.plugin_dirs.begin(), argv[1]);
+  }
+
   cfg.scheduler.tick_ms = 0U;
 
   if (!launcher.set_config(std::move(cfg), &err)) {

@@ -22,9 +22,13 @@ def main() -> int:
     parser.add_argument("-d", "--domain-id", type=int, default=None, help="Internal VLink domain ID (0..255)")
     parser.add_argument("--no-security", action="store_true", help="Disable internal channel encryption")
     parser.add_argument("-k", "--key", default="", help="Optional VLink security key")
-    parser.add_argument("--restart-unit", default="", help="Hot-restart a single unit")
-    parser.add_argument("--restart-group", default="", help="Hot-restart a functional group")
+    parser.add_argument("--restart-unit", help="Hot-restart a single unit")
+    parser.add_argument("--restart-group", help="Hot-restart a functional group")
     args = parser.parse_args()
+    if args.domain_id is not None and not 0 <= args.domain_id <= 255:
+        parser.error("Invalid --domain-id value (expected 0..255)")
+    if args.restart_unit == "" or args.restart_group == "":
+        parser.error("A restart target cannot be empty")
 
     vlink.Logger.init("launcher_py_ops")
 
@@ -39,20 +43,28 @@ def main() -> int:
         tr.security_key = args.key
 
     print("=== 1. Discover Live Instances ===")
-    for inst in vlink.Launcher.list_instances(tr):
+    try:
+        instances = vlink.Launcher.list_instances(tr)
+    except RuntimeError as exc:
+        print(f"Discovery failed: {exc}", file=sys.stderr)
+        return 1
+
+    for inst in instances:
         print(
             f"  instance={inst.name} pid={inst.pid} phase={inst.phase} "
             f"proxy={'on' if inst.proxy_enabled else 'off'} units={inst.running_count}/{inst.unit_count}"
         )
 
-    ok, detail = vlink.Launcher.wait_instance_ready(args.target, "", 5000, tr)
-    if not ok:
-        print(f"wait_instance_ready failed: {detail}", file=sys.stderr)
-        return 1
-    print(f"=== 2. Ready ===\n  {detail}")
+    restart = bool(args.restart_unit or args.restart_group)
+    if not restart:
+        ok, detail = vlink.Launcher.wait_instance_ready(args.target, "", 5000, tr)
+        if not ok:
+            print(f"wait_instance_ready failed: {detail}", file=sys.stderr)
+            return 1
+        print(f"=== 2. Ready ===\n  {detail}")
 
     client = vlink.LauncherClient(args.target, tr)
-    info = client.query(2000)
+    info = client.query(2000, max_events=0 if restart else 10)
     if info is None:
         print(f"Failed to query instance '{args.target}'", file=sys.stderr)
         return 1
@@ -78,13 +90,14 @@ def main() -> int:
         if not res.ok:
             return 1
 
-    if args.restart_unit or args.restart_group:
-        refreshed = client.query(2000)
-        if refreshed is not None:
-            info = refreshed
+    if restart:
+        info = client.query(2000, max_events=10, include_dag=False)
+        if info is None:
+            print(f"Post-restart query failed for '{args.target}'", file=sys.stderr)
+            return 1
 
     print("=== 5. Recent Lifecycle Events ===")
-    for ev in info.events[-10:]:
+    for ev in info.events:
         print(f"  #{ev.seq} [{ev.event}] unit={ev.unit} group={ev.group} {ev.detail}")
 
     return 0

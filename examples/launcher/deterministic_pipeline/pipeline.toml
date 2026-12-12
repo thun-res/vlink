@@ -1,6 +1,5 @@
 [launcher]
 name = "ad-deterministic-pipeline"
-plugin_dirs = ["./build/output/lib", "./output/lib", "${this_dir}/../../../output/lib"]
 stop_timeout_ms = 2000
 
 [proxy]
@@ -18,7 +17,6 @@ name = "control"
 lib = "launcher_pipeline_module"
 class = "ControlRtModule"
 mode = "plugin"
-priority = 400
 params = { channels = ["intra://ad/planner/trajectory"], latest_only = true }
 
 [module.scheduler]
@@ -51,7 +49,7 @@ lib = "launcher_pipeline_module"
 class = "LocalizationModule"
 mode = "plugin"
 depends_on = ["planner"]
-priority = 220
+priority = 260
 params = { channels = ["intra://ad/camera/front"], latest_only = true }
 
 [[module]]

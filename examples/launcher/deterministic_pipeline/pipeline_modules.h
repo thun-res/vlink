@@ -38,8 +38,8 @@
 class CameraDriverModule final : public vlink::LauncherModule {
  public:
   bool on_init(vlink::LauncherContext& ctx) override {
-    topic_ = ctx.resolve_url(ctx.get_string("camera_topic", "intra://ad/camera/front"));
-    pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(topic_);
+    const auto topic = ctx.resolve_url(ctx.get_string("camera_topic", "intra://ad/camera/front"));
+    pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(topic);
     return pub_->has_inited();
   }
 
@@ -62,7 +62,6 @@ class CameraDriverModule final : public vlink::LauncherModule {
   }
 
  private:
-  std::string topic_;
   std::string payload_;
   std::atomic<uint64_t> frame_id_{0};
   std::unique_ptr<vlink::Publisher<vlink::Bytes>> pub_;
@@ -74,9 +73,8 @@ class PerceptionModule final : public vlink::LauncherComponent<vlink::Bytes> {
 
  protected:
   bool on_component_init(vlink::LauncherContext& ctx) override {
-    out_topic_ = ctx.resolve_url(ctx.get_string("obstacles_topic", "intra://ad/perception/obstacles"));
-    enable_coro_ = ctx.get_bool("enable_coro", false);
-    pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(out_topic_);
+    const auto topic = ctx.resolve_url(ctx.get_string("obstacles_topic", "intra://ad/perception/obstacles"));
+    pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(topic);
     return pub_->has_inited();
   }
 
@@ -90,7 +88,7 @@ class PerceptionModule final : public vlink::LauncherComponent<vlink::Bytes> {
         .on_execution_timeout([]() { VLOG_W("[Perception] startup self-check exceeded 50ms budget!"); });
 
 #ifdef VLINK_ENABLE_COROUTINE
-    if (enable_coro_) {
+    if (ctx.get_bool("enable_coro", false)) {
       (void)ctx.co_spawn(run_health_coro(ctx));
     }
 #endif
@@ -98,7 +96,7 @@ class PerceptionModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 
   void on_proc(vlink::LauncherContext& ctx, const vlink::Bytes& cam_frame) override {
-    const uint64_t n = detected_.fetch_add(1, std::memory_order_relaxed) + 1U;
+    const uint64_t n = processed_count() + 1U;
     (void)ctx.heartbeat();
     out_buf_.assign("obs(");
     out_buf_.append(cam_frame.to_string_view());
@@ -108,8 +106,9 @@ class PerceptionModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("[Perception] stopped: processed=", processed_count(), " wheel_ticks=", wheel_ticks_.load(),
-           " checks=", budget_checks_.load(), " unit=", ctx.name());
+    VLOG_I("[Perception] stopped: processed=", processed_count(),
+           " wheel_ticks=", wheel_ticks_.load(std::memory_order_relaxed),
+           " checks=", budget_checks_.load(std::memory_order_relaxed), " unit=", ctx.name());
     pub_.reset();
   }
 
@@ -131,10 +130,7 @@ class PerceptionModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 #endif
 
-  std::string out_topic_;
   std::string out_buf_;
-  bool enable_coro_{false};
-  std::atomic<uint64_t> detected_{0};
   std::atomic<uint64_t> wheel_ticks_{0};
   std::atomic<uint64_t> budget_checks_{0};
   std::unique_ptr<vlink::Publisher<vlink::Bytes>> pub_;
@@ -146,8 +142,8 @@ class LocalizationModule final : public vlink::LauncherComponent<vlink::Bytes> {
 
  protected:
   bool on_component_init(vlink::LauncherContext& ctx) override {
-    out_topic_ = ctx.resolve_url(ctx.get_string("pose_topic", "intra://ad/localization/pose"));
-    pub_ = std::make_unique<vlink::Publisher<std::string>>(out_topic_);
+    const auto topic = ctx.resolve_url(ctx.get_string("pose_topic", "intra://ad/localization/pose"));
+    pub_ = std::make_unique<vlink::Publisher<std::string>>(topic);
     return pub_->has_inited();
   }
 
@@ -157,7 +153,7 @@ class LocalizationModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 
   void on_proc(vlink::LauncherContext& ctx, const vlink::Bytes& cam_frame) override {
-    const uint64_t n = poses_.fetch_add(1, std::memory_order_relaxed) + 1U;
+    const uint64_t n = processed_count() + 1U;
     (void)ctx.heartbeat();
     (void)cam_frame;
     pose_buf_ = "pose(x=" + std::to_string(n * 2U) + ".0,y=0.1,yaw=0.02)";
@@ -165,14 +161,12 @@ class LocalizationModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("[Localization] stopped: poses=", poses_.load(std::memory_order_relaxed), " unit=", ctx.name());
+    VLOG_I("[Localization] stopped: poses=", processed_count(), " unit=", ctx.name());
     pub_.reset();
   }
 
  private:
-  std::string out_topic_;
   std::string pose_buf_;
-  std::atomic<uint64_t> poses_{0};
   std::unique_ptr<vlink::Publisher<std::string>> pub_;
 };
 
@@ -184,8 +178,8 @@ class PlannerModule final : public vlink::LauncherComponent<vlink::Bytes, std::s
 
  protected:
   bool on_component_init(vlink::LauncherContext& ctx) override {
-    out_topic_ = ctx.resolve_url(ctx.get_string("trajectory_topic", "intra://ad/planner/trajectory"));
-    pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(out_topic_);
+    const auto topic = ctx.resolve_url(ctx.get_string("trajectory_topic", "intra://ad/planner/trajectory"));
+    pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(topic);
     return pub_->has_inited();
   }
 
@@ -195,7 +189,7 @@ class PlannerModule final : public vlink::LauncherComponent<vlink::Bytes, std::s
   }
 
   void on_proc(vlink::LauncherContext& ctx, const vlink::Bytes& obs, const std::string& pose) override {
-    const uint64_t n = plans_.fetch_add(1, std::memory_order_relaxed) + 1U;
+    const uint64_t n = processed_count() + 1U;
     (void)ctx.heartbeat();
     traj_buf_.assign("traj#");
     traj_buf_.append(std::to_string(n)).append("|").append(pose).append("|").append(obs.to_string_view());
@@ -205,14 +199,12 @@ class PlannerModule final : public vlink::LauncherComponent<vlink::Bytes, std::s
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("[Planner] stopped: plans=", plans_.load(std::memory_order_relaxed), " unit=", ctx.name());
+    VLOG_I("[Planner] stopped: plans=", processed_count(), " unit=", ctx.name());
     pub_.reset();
   }
 
  private:
-  std::string out_topic_;
   std::string traj_buf_;
-  std::atomic<uint64_t> plans_{0};
   std::unique_ptr<vlink::Publisher<vlink::Bytes>> pub_;
 };
 
@@ -227,16 +219,13 @@ class ControlRtModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 
   void on_proc(vlink::LauncherContext& ctx, const vlink::Bytes& traj) override {
-    const uint64_t n = cmds_.fetch_add(1, std::memory_order_relaxed) + 1U;
+    const uint64_t n = processed_count() + 1U;
     (void)ctx.heartbeat();
     (void)ctx.set_status("control-rt:cmd#" + std::to_string(n));
     VLOG_I_EVERY_MS(200, "[ControlRT] dedicated lockfree cmd #", n, " bytes=", traj.size());
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("[ControlRT] stopped: cmds=", cmds_.load(std::memory_order_relaxed), " unit=", ctx.name());
+    VLOG_I("[ControlRT] stopped: cmds=", processed_count(), " unit=", ctx.name());
   }
-
- private:
-  std::atomic<uint64_t> cmds_{0};
 };

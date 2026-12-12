@@ -1,9 +1,8 @@
 [launcher]
 name = "robot-stack-demo"
-plugin_dirs = ["./build/output/lib", "./output/lib", "${this_dir}/../../../output/lib"]
 stop_timeout_ms = 3000
 start_timeout_ms = 10000
-url_prefix = "dds://"
+# url_prefix = "dds://"
 domain_id = 0
 native_mode = true
 security = true
@@ -17,7 +16,7 @@ security = true
 enabled = true
 use_iox = false
 domain_id = 0
-dds_impl = "dds"
+# dds_impl = "dds"
 native_mode = false
 max_packet_size = 4.0
 bridge_filter = "shm://,shm2://,intra://"
@@ -71,7 +70,7 @@ lib = "launcher_switch_module"
 class = "ConsumerModule"
 mode = "process"
 priority = 250
-params = { channels = ["shm://robot/lidar", "shm://robot/imu"], latest_only = true, max_queue = 32 }
+params = { channels = ["shm://robot/lidar", "shm://robot/imu"], latest_only = true }
 remaps = { "shm://" = "shm2://" }
 
 [[module]]
@@ -90,7 +89,7 @@ queue = "lockfree"
 
 [[process]]
 name = "health_daemon"
-cmd = "./build/output/bin/example_launcher_watchdog_service"
+cmd = "example_launcher_watchdog_service"
 args = ["--hang-after", "0"]
 after = ["group:perception"]
 notify_ready = true

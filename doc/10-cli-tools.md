@@ -49,7 +49,7 @@ VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlin
 
 ## 🖥️ 10.2 命令行工具
 
-全部命令行工具遵循一致的接口约定：均支持 `-h` / `--help` 与 `-v` / `--version`；除本地诊断类命令外，多数工具默认经服务发现感知远端节点，因此跨机使用要求组播/广播在链路上可达。是否将某工具编入由对应的 `ENABLE_CLI_*` 构建选项控制。
+命令行工具支持 `-h` / `--help` 与 `-v` / `--version`。多数观测工具默认通过服务发现感知远端节点，跨机使用时需要组播或广播可达。Launcher 与 Proxy 分别由 `ENABLE_LAUNCHER` 和 `ENABLE_PROXY` 控制，其他命令行工具使用对应的 `ENABLE_CLI_*` 选项。
 
 ### 📦 10.2.1 安装与通用约定
 
@@ -74,6 +74,7 @@ export PATH=/usr/local/bin:$PATH
 | 任务 | 工具 |
 | --- | --- |
 | 确认运行环境是否就绪 | `vlink-check diag` |
+| 检查[编排清单](16-launcher.md)的部署依赖、预览启动顺序、查看运行状态 | `vlink-launcher validate --deployment app.toml` / `vlink-launcher run app.toml --dry-run` / `vlink-launcher top <实例名>` / `vlink-launcher status <实例名> --schedulers --json` |
 | 枚举当前节点与话题 | `vlink-list` |
 | 量化话题频率与丢包 | `vlink-monitor` |
 | 检视话题消息内容 | `vlink-eproto sub` / `vlink-efbs sub` |

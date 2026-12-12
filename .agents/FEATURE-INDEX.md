@@ -91,7 +91,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | MessageLoop 消息循环 | `include/vlink/base/` | `doc/08` §8.6 |
 | 定时器 Timer | `include/vlink/base/` | `doc/08` §8.7 |
 | ThreadPool 与 MultiLoop 并行 | `include/vlink/base/` | `doc/08` §8.8 |
-| 可追踪任务与协作取消 | `include/vlink/base/graph_task.h` 等 | `doc/08` §8.9 |
+| 可追踪任务与协作取消 | `include/vlink/base/task_handle.h`、`cancellation.h` | `doc/08` §8.9 |
 | Process 子进程管理 | `include/vlink/base/` | `doc/08` §8.10 |
 | 并发工具 / 跨进程 IPC / 任务调度 | `include/vlink/base/condition_variable.h` 等 | `doc/08` §8.11–§8.13 |
 | CPU 利用率、Uuid、Coroutine | `include/vlink/base/coroutine.h` 等 | `doc/08` §8.14–§8.16 |
@@ -177,8 +177,8 @@ API §14.22、Bag/C API/安全排障 §14.23、错误文本反查 §14.24。
 
 | 功能 | 代码入口 | 文档小节 |
 | ---- | -------- | -------- |
-| 统一模块接口(`LauncherModule`/`LauncherComponent`/`LauncherCoroutineModule`)与插件/进程无感切换 | `include/vlink/external/launcher_api.h`、`launcher/{module,component}.h`、`src/external/launcher_api/api/` | `doc/16` §16.1 |
-| 调度器与任务编排(`LauncherScheduler`: 队列/双后端定时器/`exec`/DAG/OS 策略/协程) | `include/vlink/external/launcher/scheduler.h`、`src/external/launcher_api/api/launcher_scheduler.cc` | `doc/16` §16.2/§16.3 |
-| 功能组(`[[group]]`)、类 systemd `depends_on`/`after` 依赖、编排器控制面与四阶段停机 | `include/vlink/external/launcher_server.h`、`launcher/launcher.h`、`src/external/launcher_api/server/` | `doc/16` §16.4/§16.6/§16.7 |
-| 类 systemd 心跳守护(`LauncherNotify`)、Linux cgroup v2 / Windows Job 资源配额 | `src/external/launcher_api/api/launcher_notify.cc`、`server/launcher_limits.cc` | `doc/16` §16.5 |
-| 统一 CLI(`vlink-launcher`/`launcher`)、环境变量(`VLINK_LAUNCHER_*`)与 Python API | `src/external/launcher_api/launcher.cc`、`src/external/python_api/launcher.cc`、`examples/launcher/` | `doc/16` §16.8 |
+| 统一模块接口(`LauncherModule`/`LauncherComponent`/`LauncherCoroutineModule`)与插件/进程无感切换 | `include/vlink/external/launcher_api.h`、`launcher/{module,component}.h`、`src/external/launcher_api/api/` | `doc/16` §16.2/§16.5/§16.6 |
+| 具名调度组(`[[scheduler_group]]`)、调度器与任务编排(`LauncherScheduler`: 队列/双后端定时器/`exec`/DAG/OS 策略与 CPU 亲和性/协程) | `include/vlink/external/launcher/scheduler.h`、`src/external/launcher_api/api/launcher_scheduler.cc` | `doc/16` §16.6/§16.8 |
+| 功能组(`[[group]]`)、类 systemd `depends_on`/`after` 依赖、编排器控制面与四阶段停机 | `include/vlink/external/launcher_server.h`、`launcher/launcher.h`、`src/external/launcher_api/server/` | `doc/16` §16.3/§16.7 |
+| 类 systemd 心跳守护(`LauncherNotify`)、Linux cgroup v2 / Windows Job 资源配额 | `src/external/launcher_api/api/launcher_notify.cc`、`server/launcher_limits.cc` | `doc/16` §16.4/§16.8 |
+| 统一 CLI(`vlink-launcher`/`launcher`，含 `status`/`top --schedulers` 调度诊断)、环境变量(`VLINK_LAUNCHER_*`)与 Python API | `src/external/launcher_api/launcher.cc`、`src/external/python_api/launcher.cc`、`examples/launcher/` | `doc/16` §16.1–§16.4/§16.6–§16.8 |

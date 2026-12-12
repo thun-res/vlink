@@ -1,6 +1,5 @@
 [launcher]
 name = "seamless-process-group-demo"
-plugin_dirs = ["./build/output/lib", "./output/lib", "${this_dir}/../../../output/lib"]
 stop_timeout_ms = 2000
 
 [proxy]
@@ -30,7 +29,7 @@ class = "ConsumerModule"
 mode = "process"
 group = "perception"
 priority = 200
-params = { channels = ["shm://launcher/lidar", "shm://launcher/imu"], latest_only = true, max_queue = 32 }
+params = { channels = ["shm://launcher/lidar", "shm://launcher/imu"], latest_only = true }
 remaps = { "shm://" = "shm2://" }
 
 [[module]]

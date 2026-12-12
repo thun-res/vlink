@@ -29,10 +29,8 @@
 #include <vlink/external/launcher_api.h>
 #include <vlink/publisher.h>
 
-#include <atomic>
 #include <charconv>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -43,7 +41,7 @@ class SensorModule final : public vlink::LauncherModule {
     lidar_topic_ = ctx.resolve_url(ctx.get_string("lidar_topic", "intra://launcher/lidar"));
     imu_topic_ = ctx.resolve_url(ctx.get_string("imu_topic", "intra://launcher/imu"));
     step_ = ctx.get_int("step", 1);
-    max_samples_ = ctx.get_int("max_samples", 0);
+    remaining_samples_ = ctx.get_int("max_samples", 0);
     lidar_pub_ = std::make_unique<vlink::Publisher<vlink::Bytes>>(lidar_topic_);
     imu_pub_ = std::make_unique<vlink::Publisher<std::string>>(imu_topic_);
     return lidar_pub_->has_inited() && imu_pub_->has_inited();
@@ -60,20 +58,16 @@ class SensorModule final : public vlink::LauncherModule {
     counter_ += step_;
     (void)ctx.heartbeat();
 
-    if (imu_pub_) {
-      imu_buf_.assign("imu-pose-");
-      append_i64(imu_buf_, counter_);
-      (void)imu_pub_->publish(imu_buf_);
-    }
+    imu_buf_.assign("imu-pose-");
+    append_i64(imu_buf_, counter_);
+    (void)imu_pub_->publish(imu_buf_);
 
-    if (lidar_pub_) {
-      lidar_buf_.assign("lidar-frame-");
-      append_i64(lidar_buf_, counter_);
-      (void)lidar_pub_->publish(
-          vlink::Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(lidar_buf_.data()), lidar_buf_.size()));
-    }
+    lidar_buf_.assign("lidar-frame-");
+    append_i64(lidar_buf_, counter_);
+    (void)lidar_pub_->publish(
+        vlink::Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(lidar_buf_.data()), lidar_buf_.size()));
 
-    if (max_samples_ > 0 && counter_ >= max_samples_) {
+    if VUNLIKELY (remaining_samples_ > 0 && --remaining_samples_ == 0) {
       ctx.request_stop();
     }
   }
@@ -99,7 +93,7 @@ class SensorModule final : public vlink::LauncherModule {
   std::string imu_buf_;
   std::string lidar_buf_;
   int64_t step_{1};
-  int64_t max_samples_{0};
+  int64_t remaining_samples_{0};
   int64_t counter_{0};
   std::unique_ptr<vlink::Publisher<vlink::Bytes>> lidar_pub_;
   std::unique_ptr<vlink::Publisher<std::string>> imu_pub_;
@@ -118,11 +112,10 @@ class ConsumerModule final : public vlink::LauncherComponent<vlink::Bytes, std::
   }
 
   void on_proc(vlink::LauncherContext& ctx, const vlink::Bytes& lidar_bytes, const std::string& imu) override {
-    const uint64_t n = received_.fetch_add(1, std::memory_order_relaxed) + 1U;
     const std::string_view lidar_text = lidar_bytes.to_string_view();
     (void)ctx.heartbeat();
-    VLOG_I_EVERY_MS(200, "ConsumerModule[", ctx.name(), "] pid=", pid_, " fused #", n, ": ", lidar_text, " + ", imu,
-                    " (processed=", processed_count(), ", dropped=", dropped_count(), ")");
+    VLOG_I_EVERY_MS(200, "ConsumerModule[", ctx.name(), "] pid=", pid_, " fused #", processed_count() + 1U, ": ",
+                    lidar_text, " + ", imu, " (dropped=", dropped_count(), ")");
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
@@ -131,5 +124,4 @@ class ConsumerModule final : public vlink::LauncherComponent<vlink::Bytes, std::
 
  private:
   int32_t pid_{0};
-  std::atomic<uint64_t> received_{0};
 };

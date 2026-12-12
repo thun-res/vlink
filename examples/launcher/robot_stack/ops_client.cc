@@ -21,6 +21,7 @@
  * limitations under the License.
  */
 
+#include <vlink/base/exception.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/utils.h>
@@ -53,17 +54,19 @@ int main(int argc, char** argv) {
   vlink::Utils::set_console_utf8_output();
   vlink::Logger::init("launcher_ops_client");
 
-  std::string target = "robot-stack-demo";
+  std::string target;
   std::string restart_unit;
   std::string restart_group;
   vlink::Launcher::TransportConfig transport;
 
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg(argv[i]);
+    const bool has_value = i + 1 < argc && argv[i + 1][0] != '\0';
+    const bool has_name = has_value && argv[i + 1][0] != '-';
 
-    if ((arg == "-u" || arg == "--url-prefix") && i + 1 < argc) {
+    if ((arg == "-u" || arg == "--url-prefix") && has_value) {
       transport.url_prefix = argv[++i];
-    } else if ((arg == "-d" || arg == "--domain-id") && i + 1 < argc) {
+    } else if ((arg == "-d" || arg == "--domain-id") && has_value) {
       const int dom = vlink::Helpers::to_int(argv[++i], -1);
 
       if (dom < 0 || dom > 255) {
@@ -74,40 +77,58 @@ int main(int argc, char** argv) {
       transport.domain_id = dom;
     } else if (arg == "--no-security") {
       transport.security = false;
-    } else if ((arg == "-k" || arg == "--key") && i + 1 < argc) {
+    } else if ((arg == "-k" || arg == "--key") && has_value) {
       transport.security_key = argv[++i];
-    } else if (arg == "--restart-unit" && i + 1 < argc) {
+    } else if (arg == "--restart-unit" && has_name) {
       restart_unit = argv[++i];
-    } else if (arg == "--restart-group" && i + 1 < argc) {
+    } else if (arg == "--restart-group" && has_name) {
       restart_group = argv[++i];
-    } else if (!arg.empty() && arg[0] != '-') {
-      target = std::string(arg);
+    } else if (target.empty() && !arg.empty() && arg[0] != '-') {
+      target = arg;
+    } else {
+      std::cerr << "Usage: example_launcher_ops_client [target] [-u prefix] [-d domain] [--no-security] [-k key] "
+                   "[--restart-unit unit] [--restart-group group]\n";
+      return 1;
     }
   }
 
-  std::cout << "=== 1. Discover Live Instances ===\n";
-  const auto instances = vlink::Launcher::list_instances(transport, 800U);
-
-  for (const auto& inst : instances) {
-    std::cout << "  instance=" << inst.name << " pid=" << inst.pid << " phase=" << inst.phase
-              << " proxy=" << (inst.proxy_enabled ? "on" : "off") << " units=" << inst.running_count << "/"
-              << inst.unit_count << "\n";
+  if (target.empty()) {
+    target = "robot-stack-demo";
   }
 
-  std::string detail;
-  std::string err;
+  std::cout << "=== 1. Discover Live Instances ===\n";
 
-  if (!vlink::Launcher::wait_instance_ready(target, "", 5000U, &detail, &err, transport)) {
-    std::cerr << "wait_instance_ready failed: " << err << "\n";
+  try {
+    const auto instances = vlink::Launcher::list_instances(transport, 800U);
+
+    for (const auto& inst : instances) {
+      std::cout << "  instance=" << inst.name << " pid=" << inst.pid << " phase=" << inst.phase
+                << " proxy=" << (inst.proxy_enabled ? "on" : "off") << " units=" << inst.running_count << "/"
+                << inst.unit_count << "\n";
+    }
+  } catch (const vlink::Exception::RuntimeError& ex) {
+    std::cerr << "Discovery failed: " << ex.what() << "\n";
     return 1;
   }
 
-  std::cout << "=== 2. Ready ===\n  " << detail << "\n";
+  std::string err;
+  const bool restart = !restart_unit.empty() || !restart_group.empty();
+
+  if (!restart) {
+    std::string detail;
+
+    if (!vlink::Launcher::wait_instance_ready(target, "", 5000U, &detail, &err, transport)) {
+      std::cerr << "wait_instance_ready failed: " << err << "\n";
+      return 1;
+    }
+
+    std::cout << "=== 2. Ready ===\n  " << detail << "\n";
+  }
 
   vlink::LauncherClient client(target, transport);
   vlink::Launcher::InstanceInfo info;
 
-  if (!client.query(info, 2000U, &err)) {
+  if (!client.query(info, restart ? 0U : 10U, true, 2000U, &err)) {
     std::cerr << "query failed: " << err << "\n";
     return 1;
   }
@@ -127,7 +148,7 @@ int main(int argc, char** argv) {
 
   if (!restart_unit.empty()) {
     vlink::Launcher::ControlResult res;
-    const bool ok = client.control(vlink::Launcher::ControlOp::kRestartUnit, restart_unit, res, 10000U, &err);
+    const bool ok = client.control(vlink::Launcher::ControlOp::kRestartUnit, restart_unit, res, 10000U);
     std::cout << "=== 4. Restart Unit '" << restart_unit << "' ===\n  ok=" << (ok ? "true" : "false")
               << " code=" << res.code << " req=" << res.request_id << " msg=" << res.message << "\n";
 
@@ -138,7 +159,7 @@ int main(int argc, char** argv) {
 
   if (!restart_group.empty()) {
     vlink::Launcher::ControlResult res;
-    const bool ok = client.control(vlink::Launcher::ControlOp::kRestartGroup, restart_group, res, 10000U, &err);
+    const bool ok = client.control(vlink::Launcher::ControlOp::kRestartGroup, restart_group, res, 10000U);
     std::cout << "=== 4. Restart Group '" << restart_group << "' ===\n  ok=" << (ok ? "true" : "false")
               << " code=" << res.code << " req=" << res.request_id << " msg=" << res.message << "\n";
 
@@ -147,12 +168,9 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (!restart_unit.empty() || !restart_group.empty()) {
-    vlink::Launcher::InstanceInfo refreshed;
-
-    if (client.query(refreshed, 2000U, &err)) {
-      info = std::move(refreshed);
-    }
+  if (restart && !client.query(info, 10U, false, 2000U, &err)) {
+    std::cerr << "Post-restart query failed: " << err << "\n";
+    return 1;
   }
 
   std::cout << "=== 5. Recent Lifecycle Events ===\n";
