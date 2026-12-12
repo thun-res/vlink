@@ -1955,8 +1955,8 @@ bool try_run_launcher_host(int argc, char** argv, int& exit_code) {
     return false;
   }
 
-  for (int i = host_idx + 1; i < argc; ++i) {
-    const std::string_view arg(argv[i]);
+  if (argc > host_idx + 1) {
+    const std::string_view arg(argv[host_idx + 1]);
 
     if (arg == "-h" || arg == "--help") {
       return false;
