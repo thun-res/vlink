@@ -55,6 +55,26 @@ struct VSomeipTransportMessage {
   VLINK_SOMEIP_FIELDS(state, limits, children)
 };
 
+static bool wait_for_event_route(Publisher<int>& publisher, const std::atomic<int>& received_probe, int probe) {
+  auto next_probe = std::chrono::steady_clock::now();
+  return common_test::wait_until(
+      [&] {
+        if (received_probe.load(std::memory_order_acquire) == probe) {
+          return true;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+
+        if (now >= next_probe) {
+          CHECK(publisher.publish(probe));
+          next_probe = now + 100ms;
+        }
+
+        return false;
+      },
+      3s);
+}
+
 TEST_SUITE("vsomeip-init") {
   TEST_CASE("rpc transport defaults are set correctly") {
     MESSAGE("[vsomeip-init] rpc transport defaults are set correctly");
@@ -171,10 +191,14 @@ TEST_SUITE("vsomeip-init") {
     MESSAGE("[vsomeip-init] compact 3-segment url round trips event method and field");
 
     std::atomic<int> received_event{0};
+    std::atomic<int> received_probe{0};
     Publisher<int> pub("vsomeip://0x1419/1/0x8010");
     Subscriber<int> sub("vsomeip://0x1419/1/0x8010");
-    sub.listen([&received_event](const int& value) { received_event.store(value, std::memory_order_release); });
+    REQUIRE(sub.listen([&](const int& value) {
+      (value < 0 ? received_probe : received_event).store(value, std::memory_order_release);
+    }));
     REQUIRE(pub.wait_for_subscribers(2s));
+    REQUIRE(wait_for_event_route(pub, received_probe, -1));
     REQUIRE(pub.publish(77));
     CHECK(common_test::wait_until([&received_event] { return received_event.load(std::memory_order_acquire) == 77; },
                                   5s));
@@ -244,25 +268,6 @@ TEST_SUITE("vsomeip-pubsub") {
     auto receive = [&](const int& value) {
       (value < 0 ? received_probe : received).store(value, std::memory_order_release);
     };
-    auto wait_for_event = [&](int probe) {
-      auto next_probe = std::chrono::steady_clock::now();
-      return common_test::wait_until(
-          [&] {
-            if (received_probe.load(std::memory_order_acquire) == probe) {
-              return true;
-            }
-
-            const auto now = std::chrono::steady_clock::now();
-
-            if (now >= next_probe) {
-              CHECK(second.publish(probe));
-              next_probe = now + 100ms;
-            }
-
-            return false;
-          },
-          3s);
-    };
 
     first->detect_subscribers([&](bool connected) { first_connected.store(connected, std::memory_order_release); });
     second.detect_subscribers([&](bool connected) { second_connected.store(connected, std::memory_order_release); });
@@ -273,7 +278,7 @@ TEST_SUITE("vsomeip-pubsub") {
           return first_connected.load(std::memory_order_acquire) && second_connected.load(std::memory_order_acquire);
         },
         3s));
-    REQUIRE(wait_for_event(-1));
+    REQUIRE(wait_for_event_route(second, received_probe, -1));
     REQUIRE(second.publish(1));
     REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 1; }, 3s));
 
@@ -287,7 +292,7 @@ TEST_SUITE("vsomeip-pubsub") {
     subscriber = std::make_unique<Subscriber<int>>(second_transport);
     REQUIRE(subscriber->listen(receive));
     REQUIRE(common_test::wait_until([&] { return second_connected.load(std::memory_order_acquire); }, 3s));
-    REQUIRE(wait_for_event(-2));
+    REQUIRE(wait_for_event_route(second, received_probe, -2));
     REQUIRE(second.publish(2));
     REQUIRE(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 2; }, 3s));
   }
