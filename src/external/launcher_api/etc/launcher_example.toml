@@ -3,7 +3,7 @@ name = "vlink-robot-stack"
 plugin_dirs = ["${this_dir}/../../lib", "${this_dir}/../lib"]
 stop_timeout_ms = 3000
 start_timeout_ms = 10000
-url_prefix = "dds://"
+# url_prefix = "dds://"
 # announce_url = "dds://launcher/announce/v1?qos=poor&domain=0"
 # status_url = "dds://launcher/status/vlink-robot-stack/v1?qos=method&domain=0"
 # control_url = "dds://launcher/control/vlink-robot-stack/v1?qos=method&domain=0"
@@ -21,7 +21,7 @@ use_iox = false
 iox_monitoring = true
 iox_strategy = 3
 domain_id = 0
-dds_impl = "dds"
+# dds_impl = "dds"
 native_mode = false
 async = false
 reliable = false
@@ -40,8 +40,13 @@ queue = "priority"
 strategy = "optimization"
 os_policy = "default"
 os_priority = 0
-cpu_mask = 0
+cpus = []
+pin_workers = false  # With mode = "multi", use true for one CPU per worker (threads = 3, cpus = [2, 3, 4])
 tick_ms = 100
+
+[[scheduler_group]]
+name = "fusion"
+mode = "single"
 
 [[group]]
 name = "perception"
@@ -60,7 +65,7 @@ tick_ms = 100
 cpu_quota_pct = 200
 memory_mb = 1024
 max_pids = 64
-cpu_mask = 0
+cpus = []
 
 [[module]]
 name = "consumer"
@@ -68,8 +73,9 @@ lib = "launcher_switch_module"
 class = "ConsumerModule"
 mode = "process"
 group = "perception"
+scheduler_group = "fusion"
 priority = 200
-params = { channels = ["shm://demo/lidar", "shm://demo/imu"], latest_only = true, max_queue = 32 }
+params = { channels = ["shm://demo/lidar", "shm://demo/imu"], latest_only = true }
 remaps = { "shm://" = "intra://" }
 
 [[module]]

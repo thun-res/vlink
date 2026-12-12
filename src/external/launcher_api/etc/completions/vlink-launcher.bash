@@ -1,8 +1,84 @@
 # VLink bash completion for vlink-launcher.
 
+_vlink_launcher_is_url_opt() {
+    case "$1" in
+        -u | --url-prefix | --announce-url | --status-url | --control-url | --notify-url)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+_vlink_launcher_is_value_opt() {
+    case "$1" in
+        -u | --url-prefix | --announce-url | --status-url | --control-url | --notify-url | \
+        -d | --domain-id | -k | --key | --allow-ip | --peer-ip | --unit-mode | --mode | \
+        --queue | --os-policy | --plugin-dir | --only | --skip | --group | --unit | --env | \
+        --class | --name | --params | --remaps | --period-ms | --threads | --priority | \
+        --os-priority | --cpus | --tick-ms | --stop-timeout-ms | --interval-ms | \
+        --timeout-ms | --last)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+_vlink_launcher_complete_url() {
+    local cur_word="$1"
+    local prev_word="$2"
+
+    if [[ "$cur_word" == *://* || "$prev_word" == ":" ]]; then
+        return
+    fi
+
+    if [[ "$cur_word" == ":" ]]; then
+        case "$prev_word" in
+            dds | ddsc | ddsr | zenoh | shm | shm2 | intra)
+                COMPREPLY=("//")
+                compopt -o nospace 2>/dev/null || true
+                ;;
+        esac
+        return
+    fi
+
+    _vlink_bash_complete_words "dds:// ddsc:// ddsr:// zenoh:// shm:// shm2:// intra://" "$cur_word"
+    compopt -o nospace 2>/dev/null || true
+}
+
+_vlink_launcher_has_positional_after() {
+    local start_idx="$1"
+    local i word
+
+    for ((i = start_idx; i < COMP_CWORD; i++)); do
+        word="${COMP_WORDS[i]}"
+        if _vlink_launcher_is_value_opt "$word"; then
+            if (( i + 1 < COMP_CWORD )) && [[ "${COMP_WORDS[i+1]}" == "=" ]]; then
+                ((i += 2))
+            else
+                ((i += 1))
+            fi
+            while (( i + 1 < COMP_CWORD )) && [[ "${COMP_WORDS[i+1]}" == ":" || "${COMP_WORDS[i+1]}" == "=" ]]; do
+                ((i += 1))
+                if (( i + 1 < COMP_CWORD )) && [[ "${COMP_WORDS[i+1]}" != -* && "${COMP_WORDS[i+1]}" != ":" && "${COMP_WORDS[i+1]}" != "=" ]]; then
+                    ((i += 1))
+                fi
+            done
+            continue
+        fi
+        if [[ "$word" == -* ]]; then
+            continue
+        fi
+        return 0
+    done
+
+    return 1
+}
+
 _vlink_launcher() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local prev="${COMP_WORDS[COMP_CWORD-1]}"
+    local opt_word="$prev"
+    local val_word="$cur"
     local idx=1
     local cmd=""
     local cli_subcmds="validate inspect graph ps status top stop start-unit stop-unit restart-unit start-group stop-group restart-group wait-ready events list"
@@ -13,7 +89,7 @@ _vlink_launcher() {
     if [[ "${COMP_WORDS[1]}" == "--server" || "${COMP_WORDS[1]}" == "--cli" ]]; then
         idx=2
     fi
-    cmd="${COMP_WORDS[${idx}]}"
+    cmd="${COMP_WORDS[idx]:-}"
 
     if (( COMP_CWORD == 1 )); then
         if [[ "$cur" == -* ]]; then
@@ -29,10 +105,10 @@ _vlink_launcher() {
 
     if (( COMP_CWORD == 2 )) && [[ "${COMP_WORDS[1]}" == "--server" ]]; then
         if [[ "$cur" == -* ]]; then
-            _vlink_bash_complete_words "-h --help" "$cur"
+            _vlink_bash_complete_words "-h --help -v --version" "$cur"
             return
         fi
-        _vlink_bash_complete_words "run exec host -h --help" "$cur"
+        _vlink_bash_complete_words "run exec host -h --help -v --version" "$cur"
         local words=("${COMPREPLY[@]}")
         _vlink_bash_complete_files_ext "$cur" "toml"
         COMPREPLY=("${words[@]}" "${COMPREPLY[@]}")
@@ -40,85 +116,106 @@ _vlink_launcher() {
     fi
 
     if (( COMP_CWORD == 2 )) && [[ "${COMP_WORDS[1]}" == "--cli" ]]; then
-        _vlink_bash_complete_words "${cli_subcmds} -h --help" "$cur"
+        _vlink_bash_complete_words "${cli_subcmds} -h --help -v --version" "$cur"
         return
     fi
 
-    case "$prev" in
-        -u|--url-prefix)
-            _vlink_bash_complete_words "dds:// ddsc:// ddsr:// zenoh:// shm:// shm2:// intra://" "$cur"
+    if [[ "$cur" == "=" ]] && _vlink_launcher_is_value_opt "$prev"; then
+        opt_word="$prev"
+        val_word=""
+    elif [[ "$prev" == "=" ]] && (( COMP_CWORD >= 2 )) && _vlink_launcher_is_value_opt "${COMP_WORDS[COMP_CWORD-2]}"; then
+        opt_word="${COMP_WORDS[COMP_CWORD-2]}"
+        val_word="$cur"
+    fi
+
+    case "$opt_word" in
+        -u | --url-prefix | --announce-url | --status-url | --control-url | --notify-url)
+            _vlink_launcher_complete_url "$val_word" ""
             return
             ;;
         --unit-mode)
-            _vlink_bash_complete_words "plugin process" "$cur"
+            _vlink_bash_complete_words "plugin process" "$val_word"
             return
             ;;
         --mode)
-            _vlink_bash_complete_words "single multi deterministic" "$cur"
+            _vlink_bash_complete_words "single multi deterministic" "$val_word"
             return
             ;;
         --queue)
-            _vlink_bash_complete_words "normal lockfree priority" "$cur"
+            _vlink_bash_complete_words "normal lockfree priority" "$val_word"
             return
             ;;
         --os-policy)
-            _vlink_bash_complete_words "default fifo rr" "$cur"
+            _vlink_bash_complete_words "default fifo rr" "$val_word"
             return
             ;;
         --plugin-dir)
-            COMPREPLY=()
-            while IFS= read -r _dir; do
-                COMPREPLY+=("$_dir")
-            done < <(compgen -d -- "$cur")
+            _vlink_bash_complete_dirs "$val_word"
             return
             ;;
-        --only|--skip|--group|--unit|--env|--class|--name|--params|--remaps|--period-ms|--threads|--priority|--os-priority|--cpu-mask|--tick-ms|--stop-timeout-ms|--interval-ms|--timeout-ms|--last|-d|--domain-id|-k|--key|--allow-ip|--peer-ip|--announce-url|--status-url|--control-url|--notify-url)
+        --only | --skip | --group | --unit | --env | --class | --name | --params | --remaps | \
+        --period-ms | --threads | --priority | --os-priority | --cpus | --tick-ms | \
+        --stop-timeout-ms | --interval-ms | --timeout-ms | --last | -d | --domain-id | \
+        -k | --key | --allow-ip | --peer-ip)
             return
             ;;
     esac
 
+    if [[ "$cur" == ":" ]] && (( COMP_CWORD >= 2 )); then
+        if _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-2]}" || \
+           ( (( COMP_CWORD >= 3 )) && [[ "${COMP_WORDS[COMP_CWORD-2]}" == "=" ]] && _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-3]}" ); then
+            _vlink_launcher_complete_url "$cur" "$prev"
+            return
+        fi
+    elif [[ "$prev" == ":" ]] && (( COMP_CWORD >= 3 )); then
+        if _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-3]}" || \
+           ( (( COMP_CWORD >= 4 )) && [[ "${COMP_WORDS[COMP_CWORD-3]}" == "=" ]] && _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-4]}" ); then
+            return
+        fi
+    fi
+
     case "$cmd" in
-        run|*.toml)
-            if [[ "$cur" == -* ]]; then
+        run | *.toml)
+            if [[ "$cmd" == *.toml || "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
                 _vlink_bash_complete_words "--only --skip --group --unit-mode --env --dry-run --json --plain --no-state --no-proxy --use-iox ${net_opts} -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         validate)
-            if [[ "$cur" == -* ]]; then
+            if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
                 _vlink_bash_complete_words "--only --skip --group --unit-mode --deployment --json --plain -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         inspect)
-            if [[ "$cur" == -* ]]; then
+            if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
                 _vlink_bash_complete_words "--only --skip --group --unit-mode --json --plain -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         graph)
-            if [[ "$cur" == -* ]]; then
+            if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
                 _vlink_bash_complete_words "--only --skip --group --unit-mode -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         ps)
-            _vlink_bash_complete_words "--json --plain ${net_opts} -h --help" "$cur"
+            _vlink_bash_complete_words "--timeout-ms --json --plain ${net_opts} -h --help" "$cur"
             ;;
         status)
-            _vlink_bash_complete_words "--unit --watch --interval-ms --json --plain ${net_opts} -h --help" "$cur"
+            _vlink_bash_complete_words "--unit --schedulers --watch --interval-ms --json --plain ${net_opts} -h --help" "$cur"
             ;;
         top)
-            _vlink_bash_complete_words "--unit --interval-ms --plain ${net_opts} -h --help" "$cur"
+            _vlink_bash_complete_words "--unit --schedulers --interval-ms --plain ${net_opts} -h --help" "$cur"
             ;;
         stop)
             _vlink_bash_complete_words "--timeout-ms --json --plain ${net_opts} -h --help" "$cur"
             ;;
-        start-unit|stop-unit|restart-unit|start-group|stop-group|restart-group)
+        start-unit | stop-unit | restart-unit | start-group | stop-group | restart-group)
             _vlink_bash_complete_words "--timeout-ms --json --plain ${net_opts} -h --help" "$cur"
             ;;
         wait-ready)
@@ -128,10 +225,18 @@ _vlink_launcher() {
             _vlink_bash_complete_words "--unit --last --json --plain ${net_opts} -h --help" "$cur"
             ;;
         list)
-            _vlink_bash_complete_words "--plugin-dir --json -h --help" "$cur"
+            if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
+                _vlink_bash_complete_words "--plugin-dir --json -h --help" "$cur"
+                return
+            fi
+            _vlink_bash_complete_files_ext "$cur" "${_vlink_bash_plugin_ext:-so|dll|dylib}"
             ;;
         exec)
-            _vlink_bash_complete_words "--class --name --plugin-dir --params --remaps --period-ms --mode --threads --queue --priority --os-policy --os-priority --cpu-mask --tick-ms --stop-timeout-ms --no-state --no-proxy --use-iox --plain ${net_opts} -h --help" "$cur"
+            if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
+                _vlink_bash_complete_words "--class --name --plugin-dir --params --remaps --period-ms --mode --threads --queue --priority --os-policy --os-priority --cpus --pin-workers --tick-ms --stop-timeout-ms --no-state --no-proxy --use-iox --plain ${net_opts} -h --help" "$cur"
+                return
+            fi
+            _vlink_bash_complete_files_ext "$cur" "${_vlink_bash_plugin_ext:-so|dll|dylib}"
             ;;
         host)
             _vlink_bash_complete_words "-h --help" "$cur"

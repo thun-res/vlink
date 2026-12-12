@@ -106,6 +106,10 @@ class ProbeModule final : public vlink::LauncherModule {
       throw std::runtime_error("injected init error");
     }
 
+    if (ctx.get_bool("stop_on_init", false)) {
+      ctx.request_stop();
+    }
+
     const int64_t init_wait_ms = ctx.get_int("init_wait_ms", 0);
 
     if (init_wait_ms > 0) {
@@ -143,6 +147,11 @@ class ProbeModule final : public vlink::LauncherModule {
 
     if (ctx.get_bool("fail_start", false)) {
       return false;
+    }
+
+    if (ctx.get_bool("stop_on_start", false)) {
+      ctx.request_stop();
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
     if (!status_text_.empty()) {
@@ -191,12 +200,23 @@ class ProbeModule final : public vlink::LauncherModule {
           false);
     }
 
+    if (ctx.get_bool("trace_scheduler", false)) {
+      return ctx.post([this, &ctx]() {
+        const auto& cfg = ctx.scheduler().config();
+        append_trace(trace_file_, "post:" + ctx.name() + ":" + cfg.name +
+                                      ":wheel=" + std::to_string(cfg.wheel_tick_ms) + ":tid=" + current_tid_str());
+      });
+    }
+
     return true;
   }
 
   void on_tick(vlink::LauncherContext& ctx) override {
     const int64_t count = ticks_.fetch_add(1, std::memory_order_relaxed) + 1;
-    append_trace(trace_file_, "tick:" + ctx.name() + ":" + std::to_string(count) + ":tid=" + current_tid_str());
+
+    if (!trace_file_.empty()) {
+      append_trace(trace_file_, "tick:" + ctx.name() + ":" + std::to_string(count) + ":tid=" + current_tid_str());
+    }
 
     if (throw_on_tick_ && count == 1) {
       throw std::runtime_error("injected tick error");

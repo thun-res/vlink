@@ -26,14 +26,19 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 #ifndef _WIN32
@@ -54,6 +59,7 @@
 #include "vlink/base/graph_task.h"
 #include "vlink/base/helpers.h"
 #include "vlink/base/process.h"
+#include "vlink/base/timer.h"
 #include "vlink/base/utils.h"
 #include "vlink/base/uuid.h"
 #include "vlink/client.h"
@@ -64,21 +70,31 @@
 #include "vlink/external/proxy_api.h"
 #endif
 #include "vlink/publisher.h"
-
-#ifdef VLINK_TEST_SUPPORT_LAUNCHER
+#include "vlink/server.h"
 
 using namespace vlink;
 
+#if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
+    defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
+#define VLINK_TEST_HAS_CROSS_PROC 1
+#else
+#define VLINK_TEST_HAS_CROSS_PROC 0
+#endif
+
 struct CodecReuseSample {
   std::string label;
+  std::vector<uint32_t> samples;
   std::vector<std::string> items;
+  uint32_t count{0U};
+  bool enabled{false};
 };
 
 template <typename S>
 void serialize(S& s, CodecReuseSample& msg) {
   s.ext(msg, bitsery::ext::Growable{}, [](S& gs, CodecReuseSample& m) {
-    gs(bitsery_codec::bounded(gs, m.label, 256U));
+    gs(bitsery_codec::bounded(gs, m.label, 256U), bitsery_codec::bounded(gs, m.samples, 16U));
     bitsery_codec::serialize_str_list(gs, m.items, 16U, 128U);
+    gs(m.count, m.enabled);
   });
 }
 
@@ -125,15 +141,6 @@ static std::string read_file_text(const std::string& path) {
     return {};
   }
   return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-}
-
-static std::optional<Launcher::UnitStatus> find_unit_status(const Launcher& launcher, std::string_view name) {
-  for (const auto& st : launcher.status()) {
-    if (st.name == name) {
-      return st;
-    }
-  }
-  return std::nullopt;
 }
 
 static Bytes make_bytes(std::string_view text) {
@@ -209,6 +216,15 @@ struct ScopedRemoveFile final {
   }
 };
 
+struct ScopedRemoveDir final {
+  std::filesystem::path path;
+
+  ~ScopedRemoveDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
 struct ScopedEnvGuard final {
   std::string key;
   std::string prev;
@@ -227,6 +243,23 @@ struct ScopedEnvGuard final {
     }
   }
 };
+
+#if defined(__linux__) && !defined(__ANDROID__)
+static std::vector<uint32_t> available_test_cpus() {
+  cpu_set_t allowed;
+  REQUIRE(::sched_getaffinity(0, sizeof(allowed), &allowed) == 0);
+
+  std::vector<uint32_t> cpus;
+
+  for (uint32_t cpu = 0; cpu < CPU_SETSIZE && cpus.size() < 2U; ++cpu) {
+    if (CPU_ISSET(cpu, &allowed)) {
+      cpus.push_back(cpu);
+    }
+  }
+
+  return cpus;
+}
+#endif
 
 struct LauncherTestEnvFixture {
   ScopedEnvGuard no_proxy{"VLINK_LAUNCHER_PROXY", "0"};
@@ -269,19 +302,15 @@ depends_on = ["sensor"]
 priority = 100
 )";
 
-#if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
-    defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
-    constexpr bool kHasCrossProcBackend = true;
-    valid_toml += R"(
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
+      valid_toml += R"(
 [[process]]
 name = "helper"
 cmd = "true"
 depends_on = ["planner"]
 restart = "no"
 )";
-#else
-    constexpr bool kHasCrossProcBackend = false;
-#endif
+    }
 
     REQUIRE(launcher.load_toml(valid_toml, "/opt/app", &err));
     CHECK(err.empty());
@@ -292,16 +321,16 @@ restart = "no"
     CHECK(launcher.config().scheduler.queue == MessageLoop::kPriorityType);
 
     const auto order = launcher.startup_order();
-    REQUIRE(order.size() == (kHasCrossProcBackend ? 3U : 2U));
+    REQUIRE(order.size() == (VLINK_TEST_HAS_CROSS_PROC ? 3U : 2U));
     CHECK(order[0] == "sensor");
     CHECK(order[1] == "planner");
-    if constexpr (kHasCrossProcBackend) {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       CHECK(order[2] == "helper");
     }
 
     const std::string dot = launcher.export_dot();
     CHECK(dot.find("\"sensor\" -> \"planner\"") != std::string::npos);
-    if constexpr (kHasCrossProcBackend) {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       CHECK(dot.find("\"planner\" -> \"helper\"") != std::string::npos);
     }
 
@@ -353,6 +382,7 @@ restart = "no"
     CHECK(err.find("date/time") != std::string::npos);
 
     CHECK_FALSE(launcher.load_toml(
+        "[launcher]\nurl_prefix = \"dds://\"\n"
         "[[module]]\nname = \"a\"\nlib = \"x\"\nmode = \"process\"\ngroup = \"g1\"\n"
         "[[module]]\nname = \"b\"\nlib = \"x\"\nmode = \"process\"\ngroup = \"g2\"\ndepends_on = [\"a\"]\n"
         "[[module]]\nname = \"c\"\nlib = \"x\"\nmode = \"process\"\ngroup = \"g1\"\ndepends_on = [\"b\"]\n",
@@ -387,68 +417,250 @@ restart = "no"
     prio_cfg.mode = LauncherScheduler::Mode::kSingle;
     prio_cfg.queue = MessageLoop::kPriorityType;
 
-    LauncherScheduler prio_sched(prio_cfg);
-    REQUIRE(prio_sched.start());
-
-    std::mutex gate_mtx;
-    ConditionVariable gate_cv;
-    bool gate_entered = false;
-    bool gate_release = false;
-
-    CHECK(prio_sched.post(
-        [&gate_mtx, &gate_cv, &gate_entered, &gate_release]() {
-          std::unique_lock lock(gate_mtx);
-          gate_entered = true;
-          gate_cv.notify_all();
-          gate_cv.wait(lock, [&gate_release]() { return gate_release; });
-        },
-        MessageLoop::kHighestPriority));
-
-    {
-      std::unique_lock lock(gate_mtx);
-      CHECK(gate_cv.wait_for(lock, std::chrono::seconds(2), [&gate_entered]() { return gate_entered; }));
-    }
-
-    std::mutex order_mtx;
     std::vector<int> order;
+    std::promise<void> started;
+    LauncherScheduler prio_sched(prio_cfg);
+    std::promise<void> release;
 
-    CHECK(prio_sched.post(
-        [&order_mtx, &order]() {
-          std::lock_guard lock(order_mtx);
-          order.push_back(10);
-        },
-        10));
-    CHECK(prio_sched.post(
-        [&order_mtx, &order]() {
-          std::lock_guard lock(order_mtx);
-          order.push_back(100);
-        },
-        100));
-    CHECK(prio_sched.post(
-        [&order_mtx, &order]() {
-          std::lock_guard lock(order_mtx);
+    REQUIRE(prio_sched.start());
+    REQUIRE(prio_sched.post([&started, gate = release.get_future()] {
+      started.set_value();
+      gate.wait();
+    }));
+    REQUIRE(started.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+
+    REQUIRE(prio_sched.post([&] { order.push_back(10); }, 10));
+    REQUIRE(prio_sched.post([&] { order.push_back(100); }, 100));
+    REQUIRE(prio_sched.post(
+        [&] {
           order.push_back(1000);
+          CHECK(prio_sched.post([&] { order.push_back(500); }, 500));
         },
         1000));
 
-    {
-      std::lock_guard lock(gate_mtx);
-      gate_release = true;
+    const auto busy = prio_sched.stats();
+    CHECK(busy.dispatcher_busy);
+    CHECK(busy.queued == 3U);
+    CHECK(busy.worker_pending == 0U);
+
+    release.set_value();
+    REQUIRE(prio_sched.wait_for_idle(2000));
+    CHECK((order == std::vector<int>{1000, 500, 100, 10}));
+    prio_sched.stop();
+  }
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_cpu_list_validation_and_inheritance") {
+    const std::string module = "\n[[module]]\nname = \"sensor\"\nlib = \"sensor\"\nclass = \"Sensor\"\n";
+    const std::string multi = "[scheduler]\nmode = \"multi\"\nthreads = 2\npin_workers = true\n";
+    Launcher launcher;
+    std::string err;
+
+    REQUIRE(launcher.load_toml(multi + "cpus = [65, 2]" + module, "", &err));
+    CHECK(launcher.config().scheduler.cpus == std::vector<uint32_t>{65U, 2U});
+    CHECK(launcher.config().scheduler.pin_workers);
+
+    for (const auto* value : {"[]", "[1]", "[1, 1]", "[-1, 0]", "[0, 1.0]", "[0, 4294967296]", "42"}) {
+      CAPTURE(value);
+      CHECK_FALSE(launcher.load_toml(multi + "cpus = " + value + module, "", &err));
     }
 
-    gate_cv.notify_all();
+    const auto dedicated =
+        multi + "cpus = [2, 3]" + module + "[module.scheduler]\ndedicated = true\nmode = \"single\"\n";
+    CHECK_FALSE(launcher.load_toml(dedicated, "", &err));
+    CHECK(err.find("pin_workers") != std::string::npos);
+    CHECK(launcher.load_toml(dedicated + "pin_workers = false\ncpus = []\n", "", &err));
 
-    CHECK(wait_for_condition([&order_mtx, &order]() {
-      std::lock_guard lock(order_mtx);
-      return order.size() == 3U;
-    }));
+    const std::string host =
+        "[launcher]\nurl_prefix = \"dds://\"\n[[group]]\nname = \"cam\"\n"
+        "[group.limits]\ncpus = [2, 3]\n[group.scheduler]\ncpus = [3, 4]" +
+        module + "mode = \"process\"\ngroup = \"cam\"\n";
+    CHECK_FALSE(launcher.load_toml(host, "", &err));
+    CHECK(err.find("outside host limits.cpus") != std::string::npos);
+    CHECK(launcher.load_toml(host + "[module.scheduler]\ndedicated = true\ncpus = [2]\n", "", &err));
 
-    REQUIRE(order.size() == 3U);
-    CHECK(order[0] == 1000);
-    CHECK(order[1] == 100);
-    CHECK(order[2] == 10);
+    LauncherScheduler::Config cfg;
+    cfg.mode = LauncherScheduler::Mode::kMulti;
+    cfg.cpus = {2U};
+    cfg.pin_workers = true;
+    LauncherScheduler invalid(cfg);
+    CHECK_FALSE(invalid.start());
+  }
 
-    prio_sched.stop();
+#if defined(__linux__) && !defined(__ANDROID__)
+  TEST_CASE("scheduler_worker_cpu_sets_are_applied_before_dispatch_and_after_restart") {
+    LauncherScheduler::Config cfg;
+    cfg.mode = LauncherScheduler::Mode::kMulti;
+    cfg.cpus = available_test_cpus();
+    REQUIRE_FALSE(cfg.cpus.empty());
+    cfg.threads = static_cast<uint32_t>(cfg.cpus.size());
+    std::reverse(cfg.cpus.begin(), cfg.cpus.end());
+
+    {
+      auto unavailable = cfg;
+      unavailable.cpus.back() = CPU_SETSIZE;
+      unavailable.pin_workers = true;
+      LauncherScheduler sched(unavailable);
+      REQUIRE(sched.start());
+      CHECK_FALSE(sched.affinity_applied());
+    }
+
+    for (bool pin : {false, true}) {
+      cfg.pin_workers = pin;
+      for (auto queue : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+        cfg.queue = queue;
+        LauncherScheduler sched(cfg);
+
+        for (int run = 0; run < 2; ++run) {
+          REQUIRE(sched.start());
+          CHECK(sched.affinity_applied());
+
+          std::promise<void> release;
+          auto gate = release.get_future().share();
+          std::vector<std::future<cpu_set_t>> masks;
+
+          for (size_t i = 0; i < cfg.threads; ++i) {
+            std::promise<cpu_set_t> result;
+            masks.push_back(result.get_future());
+            REQUIRE(sched.post([gate, result = std::move(result)]() mutable {
+              cpu_set_t mask;
+              CPU_ZERO(&mask);
+              (void)::sched_getaffinity(0, sizeof(mask), &mask);
+              result.set_value(mask);
+              gate.wait();
+            }));
+          }
+
+          cpu_set_t observed;
+          CPU_ZERO(&observed);
+          for (auto& mask : masks) {
+            REQUIRE(mask.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+            const auto actual = mask.get();
+            CHECK(CPU_COUNT(&actual) == (cfg.pin_workers ? 1 : static_cast<int>(cfg.threads)));
+            CPU_OR(&observed, &observed, &actual);
+          }
+
+          for (auto cpu : cfg.cpus) {
+            CHECK(CPU_ISSET(cpu, &observed));
+          }
+
+          release.set_value();
+          sched.stop();
+        }
+      }
+    }
+  }
+
+#if VLINK_TEST_HAS_CROSS_PROC
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "hosted_workers_apply_group_and_dedicated_cpu_sets") {
+    const auto cpus = available_test_cpus();
+
+    if (cpus.size() < 2U) {
+      return;
+    }
+
+    const auto trace = make_temp_path("host_cpus", ".log");
+    ScopedRemoveFile cleanup(trace);
+    const auto cpu = std::to_string(cpus[1]);
+    const auto list = "[" + cpu + ", " + std::to_string(cpus[0]) + "]";
+    const auto module =
+        "\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+        "mode = \"process\"\nparams = { trace_file = \"" +
+        escape_toml_str(trace) + "\" }\n";
+    const std::string toml = "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+                             "\"]\n"
+                             "[[group]]\nname = \"g\"\n[group.limits]\ncpus = " +
+                             list + "\n[group.scheduler]\nmode = \"multi\"\nthreads = 2\ncpus = " + list +
+                             "\npin_workers = true\n"
+                             "[[module]]\nname = \"shared\"\ngroup = \"g\"" +
+                             module + "[[module]]\nname = \"dedicated\"\ngroup = \"g\"" + module +
+                             "[module.scheduler]\ndedicated = true\nmode = \"single\"\npin_workers = false\ncpus = [" +
+                             cpu + "]\n[[module]]\nname = \"limited\"" + module + "[module.limits]\ncpus = [" + cpu +
+                             "]\n";
+
+    Launcher launcher;
+    std::string err;
+    REQUIRE_MESSAGE(launcher.load_toml(toml, "", &err), err);
+    REQUIRE_MESSAGE(launcher.start({}, &err), err);
+
+    const auto limited = launcher.unit_status("limited");
+    REQUIRE(limited.has_value());
+    REQUIRE(limited->pid > 0);
+    CHECK((limited->limit_status == "affinity" || limited->limit_status == "cgroup2(cpuset)"));
+
+    cpu_set_t host_mask;
+    REQUIRE(::sched_getaffinity(static_cast<pid_t>(limited->pid), sizeof(host_mask), &host_mask) == 0);
+    CHECK(CPU_COUNT(&host_mask) == 1);
+    CHECK(CPU_ISSET(cpus[1], &host_mask));
+
+    const auto lines = read_lines(trace);
+    for (const auto* name : {"shared", "dedicated", "limited"}) {
+      const int idx = find_line_index_prefix(lines, std::string("init:") + name + ":");
+      REQUIRE(idx >= 0);
+      const auto& line = lines[static_cast<size_t>(idx)];
+      const auto pos = line.find(":tid=");
+      REQUIRE(pos != std::string::npos);
+
+      const auto tid = static_cast<pid_t>(std::stol(line.substr(pos + 5)));
+      cpu_set_t mask;
+      REQUIRE(::sched_getaffinity(tid, sizeof(mask), &mask) == 0);
+      CHECK(CPU_COUNT(&mask) == 1);
+
+      if (std::string_view(name) == "shared") {
+        CHECK((CPU_ISSET(cpus[0], &mask) || CPU_ISSET(cpus[1], &mask)));
+      } else {
+        CHECK(CPU_ISSET(cpus[1], &mask));
+      }
+    }
+
+    launcher.stop();
+  }
+#endif
+#endif
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_stats_track_worker_backlog_and_frame_overruns") {
+    LauncherScheduler::Config cfg;
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+
+    SUBCASE("multi") {
+      cfg.mode = LauncherScheduler::Mode::kMulti;
+      cfg.threads = 1;
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.start());
+      REQUIRE(sched.post([gate] { gate.wait_for(std::chrono::seconds(5)); }));
+      REQUIRE(sched.post([] {}));
+      CHECK(wait_for_condition([&] { return sched.stats().worker_pending == 2U; }, 2000));
+
+      release.set_value();
+      REQUIRE(sched.wait_for_idle(2000));
+      CHECK(sched.stats().worker_pending == 0U);
+      CHECK(sched.stats().steps == 0U);
+      sched.stop();
+    }
+
+    SUBCASE("deterministic") {
+      cfg.mode = LauncherScheduler::Mode::kDeterministic;
+      cfg.tick_ms = 10;
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.add_task("slow", [gate] { gate.wait_for(std::chrono::seconds(5)); }));
+      REQUIRE(sched.start());
+      CHECK(wait_for_condition([&] { return sched.stats().current_step_us > 10000U; }, 2000));
+      const auto active = sched.stats();
+      CHECK(active.stepping);
+      CHECK(active.steps == 0U);
+      CHECK(active.overruns == 0U);
+
+      release.set_value();
+      CHECK(wait_for_condition([&] { return sched.stats().overruns > 0U; }, 2000));
+      sched.stop();
+      const auto done = sched.stats();
+      CHECK_FALSE(done.running);
+      CHECK_FALSE(done.stepping);
+      CHECK(done.current_step_us == 0U);
+      CHECK(done.max_step_us >= active.current_step_us);
+      CHECK(done.steps == sched.step_count());
+      CHECK(done.steps >= done.overruns);
+    }
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_deterministic_dag_multi_graph_and_os_policy") {
@@ -457,7 +669,6 @@ restart = "no"
     det_cfg.mode = LauncherScheduler::Mode::kDeterministic;
     det_cfg.queue = MessageLoop::kPriorityType;
     det_cfg.os_policy = LauncherScheduler::OsPolicy::kDefault;
-    det_cfg.cpu_mask = 0U;
 
     LauncherScheduler det(det_cfg);
     std::vector<std::string> trace;
@@ -548,7 +759,7 @@ restart = "no"
     rt_cfg.mode = LauncherScheduler::Mode::kSingle;
     rt_cfg.os_policy = LauncherScheduler::OsPolicy::kFifo;
     rt_cfg.os_priority = 1;
-    rt_cfg.cpu_mask = 1U;
+    rt_cfg.cpus = {0U};
 
     LauncherScheduler rt_sched(rt_cfg);
     CHECK(rt_sched.start());
@@ -605,8 +816,8 @@ restart = "no"
     const int init_p1 = find_line_index_prefix(lines, "init:p1:");
     const int init_p2 = find_line_index_prefix(lines, "init:p2:");
     const int init_single = find_line_index_prefix(lines, "init:single:");
-    CHECK(init_p1 >= 0);
-    CHECK(init_p2 > init_p1);
+    REQUIRE(init_p1 >= 0);
+    REQUIRE(init_p2 > init_p1);
     CHECK(init_single > init_p2);
     CHECK(lines[static_cast<size_t>(init_p1)].find("url=intra://cam/0") != std::string::npos);
     CHECK(lines[static_cast<size_t>(init_p1)].find("num=7") != std::string::npos);
@@ -661,13 +872,152 @@ restart = "no"
       CHECK(self_launcher.wait() == 0);
       observer.join();
       CHECK(opt_stopped_while_keeper_running.load(std::memory_order_acquire));
+
+      Launcher::Filter only_opt;
+      only_opt.only = {"opt"};
+      REQUIRE(self_launcher.start(only_opt, &err));
+      int rc = -1;
+      std::thread waiter([&self_launcher, &rc]() { rc = self_launcher.wait(); });
+      CHECK(wait_for_condition([&self_launcher]() { return !self_launcher.is_running(); }, 2000));
+      self_launcher.request_stop();
+      waiter.join();
+      CHECK(rc == 0);
     }
+  }
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "self_stop_during_successful_init_preserves_start_and_stop_hooks") {
+    const std::string trace = make_temp_path("stop_on_init", ".log");
+    ScopedRemoveFile cleanup(trace);
+    const std::string params =
+        R"({"stop_on_init":true,"init_wait_ms":120,"trace_file":")" + escape_toml_str(trace) + R"("})";
+
+    Process proc;
+    proc.set_inherit_environment(true);
+    proc.start(standalone_test_bin(), {"--name", "standalone", "--period-ms", "1", "--params", params});
+    REQUIRE(proc.wait_for_finished(5000));
+    CHECK(proc.get_exit_code() == 0);
+
+    Launcher launcher;
+    std::string err;
+    const std::string toml =
+        "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+        "\"]\n[[module]]\nname = \"plugin\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+        "required = true\nperiod_ms = 1\nparams = { stop_on_init = true, init_wait_ms = 120, trace_file = \"" +
+        escape_toml_str(trace) + "\" }\n";
+    REQUIRE(launcher.load_toml(toml, "", &err));
+    REQUIRE(launcher.start({}, &err));
+    CHECK_MESSAGE(launcher.restart_unit("plugin", &err), err);
+    launcher.stop();
+
+    const auto lines = read_lines(trace);
+    CHECK(std::count(lines.begin(), lines.end(), "start:standalone") == 1);
+    CHECK(std::count(lines.begin(), lines.end(), "stop:standalone") == 1);
+    CHECK(std::count(lines.begin(), lines.end(), "start:plugin") == 2);
+    CHECK(std::count(lines.begin(), lines.end(), "stop:plugin") == 2);
+    CHECK_FALSE(has_line_prefix(lines, "tick:"));
+  }
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "optional_plugin_self_stop_during_hot_start_without_watchdog") {
+    const std::string trace = make_temp_path("stop_on_start", ".log");
+    ScopedRemoveFile cleanup(trace);
+    const std::string toml =
+        "[launcher]\nname = \"hot-self-stop\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+        "\"]\n[[module]]\nname = \"keeper\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+        "[[module]]\nname = \"opt\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+        "required = false\nperiod_ms = 10\nparams = { stop_on_start = true, trace_file = \"" +
+        escape_toml_str(trace) + "\" }\n";
+
+    Launcher launcher;
+    std::string err;
+    REQUIRE(launcher.load_toml(toml, "", &err));
+    REQUIRE(launcher.start({}, &err));
+    int rc = -1;
+    std::thread waiter([&launcher, &rc]() { rc = launcher.wait(); });
+    const auto stopped = [&launcher]() {
+      const auto opt = launcher.unit_status("opt");
+      return opt && opt->state == Launcher::UnitState::kStopped;
+    };
+
+    CHECK(wait_for_condition(stopped, 2000));
+    CHECK(launcher.start_unit("opt", &err));
+    CHECK(wait_for_condition(stopped, 2000));
+    const auto keeper = launcher.unit_status("keeper");
+    launcher.request_stop();
+    waiter.join();
+    CHECK(rc == 0);
+    REQUIRE(keeper.has_value());
+    CHECK(keeper->state == Launcher::UnitState::kRunning);
+    const auto lines = read_lines(trace);
+    CHECK(std::count(lines.begin(), lines.end(), "stop:opt") == 2);
+    CHECK_FALSE(has_line_prefix(lines, "tick:opt:"));
+
+    auto cfg = launcher.config();
+    cfg.modules[0].depends_on = {"opt"};
+    cfg.modules[1].required = true;
+    cfg.host_bin = launcher_server_bin();
+    REQUIRE(launcher.set_config(cfg, &err));
+    CHECK_FALSE(launcher.start({}, &err));
+    CHECK(err.find("opt (stopping)") != std::string::npos);
+
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
+      cfg.modules[1].mode = Launcher::UnitMode::kProcess;
+      REQUIRE(launcher.set_config(cfg, &err));
+      CHECK_FALSE(launcher.start({}, &err));
+      CHECK(err.find("required upstream hard dependencies") != std::string::npos);
+      cfg.modules[1].mode = Launcher::UnitMode::kPlugin;
+    }
+
+    cfg.modules[0].depends_on.clear();
+    cfg.modules[0].after = {"opt"};
+    cfg.modules[1].required = false;
+    REQUIRE(launcher.set_config(cfg, &err));
+    REQUIRE(launcher.start({}, &err));
+    const auto stopping = launcher.unit_status("opt");
+    REQUIRE(stopping.has_value());
+    CHECK(stopping->state == Launcher::UnitState::kStopping);
+    CHECK_FALSE(stopping->ready);
+    CHECK_FALSE(launcher.start_unit("opt", &err));
+    CHECK(err.find("is stopping") != std::string::npos);
+    launcher.stop();
+
+    for (const auto mode : {Launcher::UnitMode::kPlugin, Launcher::UnitMode::kProcess}) {
+      if (!VLINK_TEST_HAS_CROSS_PROC && mode == Launcher::UnitMode::kProcess) {
+        continue;
+      }
+
+      Launcher::Filter filter;
+      filter.only = {"opt"};
+      filter.mode = mode;
+      REQUIRE(launcher.start(filter, &err));
+      std::thread single_waiter([&launcher, &rc]() { rc = launcher.wait(); });
+      CHECK(wait_for_condition([&launcher]() { return !launcher.is_running(); }, 3000));
+      launcher.request_stop();
+      single_waiter.join();
+      CHECK(rc == 0);
+    }
+
+    cfg.modules[0].after.clear();
+    cfg.modules[0].group = "mix";
+    cfg.modules[1].group = "mix";
+    REQUIRE(launcher.set_config(std::move(cfg), &err));
+    REQUIRE(launcher.start({}, &err));
+    REQUIRE(launcher.stop_unit("keeper", &err));
+    CHECK_FALSE(launcher.start_group("mix", &err));
+    CHECK(err.find("is stopping") != std::string::npos);
+    const auto stopped_keeper = launcher.unit_status("keeper");
+    REQUIRE(stopped_keeper.has_value());
+    CHECK(stopped_keeper->state == Launcher::UnitState::kStopped);
+    launcher.stop();
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "seamless_plugin_to_process_and_group_switching") {
     const std::string topic = "intra://launcher/switch/" + Uuid::random_hex(6);
 
     for (const std::string& mode_label : {std::string("plugin"), std::string("process"), std::string("group")}) {
+      if (!VLINK_TEST_HAS_CROSS_PROC && mode_label != "plugin") {
+        continue;
+      }
+
       const std::string trace_path = make_temp_path("switch_" + mode_label, ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -769,6 +1119,10 @@ restart = "no"
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "startup_failure_rollback_in_plugin_and_process_modes") {
     for (const std::string& bad_mode : {std::string("plugin"), std::string("process")}) {
+      if (!VLINK_TEST_HAS_CROSS_PROC && bad_mode == "process") {
+        continue;
+      }
+
       const std::string trace_path = make_temp_path("rollback_" + bad_mode, ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -806,6 +1160,10 @@ restart = "no"
 #ifdef VLINK_ENABLE_COROUTINE
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cpp20_coroutine_module_plugin_and_process_drain") {
     for (const std::string& mode : {std::string("plugin"), std::string("process")}) {
+      if (!VLINK_TEST_HAS_CROSS_PROC && mode == "process") {
+        continue;
+      }
+
       const std::string trace_path = make_temp_path("coro_" + mode, ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -843,6 +1201,7 @@ restart = "no"
   }
 #endif
 
+#if VLINK_TEST_HAS_CROSS_PROC
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "raw_process_restart_required_failure_and_pgid_cleanup") {
 #ifndef _WIN32
     {
@@ -928,6 +1287,7 @@ max_restarts = 2
     }
 #endif
   }
+#endif
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_and_standalone_loader_mock_integration") {
     const std::string manifest_path = make_temp_path("cli_manifest", ".toml");
@@ -1011,10 +1371,11 @@ max_restarts = 2
       ScopedRemoveFile cleanup_exec(exec_trace);
       Process proc;
       proc.set_inherit_environment(true);
-      proc.start(launcher_server_bin(),
-                 {"exec", "vlink_launcher_test_plugin", "--class", "ProbeModule", "--name", "exec_mod", "--plugin-dir",
-                  plugin_dir_path(), "--period-ms", "20", "--params",
-                  "{\"trace_file\":\"" + escape_toml_str(exec_trace) + "\",\"auto_stop_after\":2}"});
+      proc.start(
+          launcher_server_bin(),
+          {"exec", "vlink_launcher_test_plugin", "--class", "ProbeModule", "--name", "exec_mod", "--plugin-dir",
+           plugin_dir_path(), "--mode", "multi", "--threads", "2", "--cpus", "1,0", "--pin-workers", "--period-ms",
+           "20", "--params", "{\"trace_file\":\"" + escape_toml_str(exec_trace) + "\",\"auto_stop_after\":2}"});
       CHECK(proc.wait_for_finished(5000));
       CHECK(proc.get_exit_code() == 0);
       const auto lines = read_lines(exec_trace);
@@ -1027,18 +1388,68 @@ max_restarts = 2
       ScopedRemoveFile cleanup_sa(standalone_trace);
       Process proc;
       proc.set_inherit_environment(true);
-      proc.start(standalone_test_bin(),
-                 {"--name", "sa_mod", "--period-ms", "20", "--params",
-                  "{\"trace_file\":\"" + escape_toml_str(standalone_trace) + "\",\"auto_stop_after\":2}"});
+      proc.start(
+          standalone_test_bin(),
+          {"--name", "sa_mod", "--mode", "multi", "--threads", "2", "--cpus", "1,0", "--pin-workers", "--period-ms",
+           "20", "--params", "{\"trace_file\":\"" + escape_toml_str(standalone_trace) + "\",\"auto_stop_after\":2}"});
       CHECK(proc.wait_for_finished(5000));
       CHECK(proc.get_exit_code() == 0);
       const auto lines = read_lines(standalone_trace);
       CHECK(has_line_prefix(lines, "tick:sa_mod:2"));
       CHECK(has_line_prefix(lines, "stop:sa_mod"));
     }
+
+    for (const bool fail : {false, true}) {
+      Process proc;
+      proc.set_inherit_environment(true);
+      proc.start(standalone_test_bin(), {"--params", fail ? R"({"fail_start":true})" : R"({"stop_on_start":true})"});
+      REQUIRE(proc.wait_for_finished(5000));
+      CHECK(proc.get_exit_code() == (fail ? 1 : 0));
+    }
   }
 
+#if VLINK_TEST_HAS_CROSS_PROC
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "systemd_watchdog_heartbeat_notify_ready_and_status") {
+    {
+      const std::string toml =
+          "[launcher]\nname = \"standalone-self-stop\"\n"
+          "[[process]]\nname = \"early\"\ncmd = \"" +
+          escape_toml_str(standalone_test_bin()) +
+          "\"\nargs = [\"--period-ms\", \"1\", \"--params\", '{\"stop_on_start\":true,\"stop_delay_ms\":500}']\n"
+          "notify_ready = true\nrestart = \"on_failure\"\n";
+      Launcher launcher;
+      std::string err;
+      REQUIRE(launcher.load_toml(toml, "", &err));
+      REQUIRE(launcher.start({}, &err));
+      const auto early = launcher.unit_status("early");
+      REQUIRE(early.has_value());
+      CHECK(early->state == Launcher::UnitState::kStopping);
+      CHECK_FALSE(early->ready);
+      CHECK(wait_for_condition([&launcher]() {
+        const auto st = launcher.unit_status("early");
+        return st && st->state == Launcher::UnitState::kStopped && st->exit_code == 0 && st->restart_count == 0U;
+      }));
+      launcher.stop();
+    }
+
+    {
+      const std::string toml =
+          "[launcher]\nname = \"wd-arm\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+          "\"]\n[[process]]\nname = \"early\"\ncmd = \"" + escape_toml_str(standalone_test_bin()) +
+          "\"\nnotify_ready = true\nwatchdog_ms = 250\n"
+          "[[module]]\nname = \"tail\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "depends_on = [\"early\"]\ndelay_ms = 400\n";
+      Launcher launcher;
+      std::string err;
+      REQUIRE(launcher.load_toml(toml, "", &err));
+      REQUIRE(launcher.start({}, &err));
+      const auto early = launcher.unit_status("early");
+      launcher.stop();
+      REQUIRE(early.has_value());
+      CHECK(early->heartbeat_age_ms >= 0);
+      CHECK(early->heartbeat_age_ms < 250);
+    }
+
     {
       const std::string trace_path = make_temp_path("notify_ready", ".log");
       ScopedRemoveFile cleanup(trace_path);
@@ -1127,6 +1538,84 @@ max_restarts = 2
     }
   }
 
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "restart_ready_wait_cancellation_and_peer_watchdog") {
+    const std::string bin = escape_toml_str(standalone_test_bin());
+    std::string toml =
+        "[launcher]\nname = \"restart-ready\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+        "\"]\n"
+        "[[process]]\nname = \"worker\"\ncmd = \"" +
+        bin +
+        "\"\nargs = [\"--period-ms\", \"30\", \"--params\", '{\"init_wait_ms\":1500,\"auto_stop_after\":5}']\n"
+        "notify_ready = true\nrequired = true\nrestart = \"always\"\nrestart_delay_ms = 20\nmax_restarts = 1\n";
+
+    bool cancel = false;
+    bool plugin_stop = false;
+
+    SUBCASE("stop_during_restart_is_clean") { cancel = true; }
+
+    SUBCASE("required_plugin_interrupts_restart_ready_wait") {
+      cancel = true;
+      plugin_stop = true;
+      toml +=
+          "[scheduler]\nmode = \"deterministic\"\ntick_ms = 0\n"
+          "[[module]]\nname = \"stopper\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "required = true\nparams = { auto_stop_after = 1 }\n";
+    }
+
+    SUBCASE("stop_during_host_restart_is_clean") {
+      cancel = true;
+      toml = "[launcher]\nname = \"restart-host\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+             "\"]\n[[module]]\nname = \"worker\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+             "mode = \"process\"\nperiod_ms = 30\nrequired = true\nrestart = \"always\"\nrestart_delay_ms = "
+             "20\nmax_restarts = 1\n"
+             "params = { init_wait_ms = 1500, auto_stop_after = 5 }\n";
+    }
+
+    SUBCASE("late_heartbeat_does_not_erase_peer_timeout") {
+      toml += "[[process]]\nname = \"peer\"\ncmd = \"" + bin +
+              "\"\nargs = [\"--period-ms\", \"30\", \"--params\", '{\"notify_ready\":true,\"timer_block_ms\":950}']\n"
+              "notify_ready = true\nwatchdog_ms = 500\nrequired = false\n";
+    }
+
+    Launcher launcher;
+    std::string err;
+    REQUIRE(launcher.load_toml(toml, "", &err));
+    REQUIRE(launcher.start({}, &err));
+    int rc = -1;
+    std::thread waiter([&launcher, &rc]() { rc = launcher.wait(); });
+    CHECK(wait_for_condition(
+        [&launcher]() {
+          const auto st = launcher.unit_status("worker");
+          return st && st->restart_count == 1U && st->state == Launcher::UnitState::kStarting && st->pid > 0;
+        },
+        5000));
+
+    if (plugin_stop) {
+      CHECK(launcher.step());
+      CHECK(wait_for_condition([&launcher]() { return !launcher.is_running(); }, 1000));
+    } else if (!cancel) {
+      CHECK(wait_for_condition(
+          [&launcher]() {
+            const auto st = launcher.unit_status("peer");
+            return st && st->state == Launcher::UnitState::kFailed && st->last_error == "Watchdog timeout.";
+          },
+          5000));
+    }
+
+    launcher.request_stop();
+    waiter.join();
+    CHECK(rc == 0);
+
+    if (cancel) {
+      const auto st = launcher.unit_status("worker");
+      REQUIRE(st.has_value());
+      CHECK(st->state == Launcher::UnitState::kStopped);
+      CHECK(st->status_text.empty());
+      CHECK(st->last_error.empty());
+    }
+  }
+#endif
+
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "toml_config_exhaustive_errors_and_api_state_guards") {
     Launcher launcher;
     std::string err;
@@ -1146,6 +1635,7 @@ max_restarts = 2
         "[scheduler]\nos_policy = \"bogus\"\n",
         "[scheduler]\nthreads = 0\n",
         "[scheduler]\nthreads = 65\n",
+        "[proxy]\nmax_packet_size = 17592186044416\n[[module]]\nname = \"m\"\nlib = \"x\"\n",
         "[[module]]\nlib = \"x\"\n",
         "[[module]]\nname = \"a\"\n",
         "[[module]]\nname = \"a\"\nlib = \"x\"\nunknown_mod_key = 1\n",
@@ -1390,6 +1880,172 @@ max_restarts = 2
     }
   }
 
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_group_validation_and_independent_defaults") {
+    const std::string module = "[[module]]\nname = \"probe\"\nlib = \"probe\"\n";
+    const std::string group = "[[scheduler_group]]\nname = \"control\"\n";
+    const std::string assigned = module + "scheduler_group = \"control\"\n";
+    Launcher launcher;
+    std::string err;
+
+    const auto valid = "[scheduler]\nmode = \"deterministic\"\n" + group + assigned + "period_ms = 10\n";
+    REQUIRE_MESSAGE(launcher.load_toml(valid, "", &err), err);
+    REQUIRE(launcher.config().scheduler_groups.size() == 1U);
+    CHECK(launcher.config().scheduler_groups.front().mode == LauncherScheduler::Mode::kSingle);
+    CHECK_FALSE(launcher.load_toml("[[scheduler_group]]\nmode = \"single\"\n" + module, "", &err));
+    CHECK_FALSE(launcher.load_toml("[[scheduler_group]]\nname = \"\"\n" + module, "", &err));
+    CHECK_FALSE(launcher.load_toml(group + group + assigned, "", &err));
+    CHECK_FALSE(launcher.load_toml(assigned, "", &err));
+    CHECK_FALSE(launcher.load_toml(group + assigned + "[module.scheduler]\nmode = \"single\"\n", "", &err));
+    CHECK_FALSE(launcher.load_toml(group + "pin_workers = true\ncpus = [1]\n" + assigned, "", &err));
+    CHECK_FALSE(launcher.load_toml(group + "mode = \"deterministic\"\n" + assigned + "period_ms = 10\n", "", &err));
+
+    const auto host = "[launcher]\nurl_prefix = \"dds://\"\n" + group + "cpus = [2]\n" + assigned +
+                      "mode = \"process\"\n[module.limits]\n";
+    CHECK_FALSE(launcher.load_toml(host + "cpus = [1]\n", "", &err));
+    CHECK(launcher.load_toml(host + "cpus = [2]\n", "", &err));
+  }
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_groups_share_threads_within_each_plugin_or_process_host") {
+    for (const auto mode : {Launcher::UnitMode::kPlugin, Launcher::UnitMode::kProcess}) {
+      if (!VLINK_TEST_HAS_CROSS_PROC && mode == Launcher::UnitMode::kProcess) {
+        continue;
+      }
+
+      const auto trace = make_temp_path("scheduler_groups", ".log");
+      ScopedRemoveFile cleanup(trace);
+      std::string control_config = "[[scheduler_group]]\nname = \"control\"\nmode = \"single\"\nwheel_tick_ms = 3\n";
+#if defined(__linux__) && !defined(__ANDROID__)
+      const auto cpus = available_test_cpus();
+      REQUIRE_FALSE(cpus.empty());
+      control_config += "cpus = [" + std::to_string(cpus.front()) + "]\n";
+#endif
+
+      const std::string probe =
+          "\ngroup = \"robot\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "params = { trace_file = \"" +
+          escape_toml_str(trace) + "\", trace_scheduler = true }\n";
+      const std::string toml = "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) + "\"]\n" +
+                               control_config +
+                               "[[scheduler_group]]\nname = \"io\"\nmode = \"deterministic\"\ntick_ms = 20\n"
+                               "[[module]]\nname = \"left\"\nscheduler_group = \"control\"" +
+                               probe + "[[module]]\nname = \"right\"\nscheduler_group = \"control\"" + probe +
+                               "[[module]]\nname = \"camera\"\nscheduler_group = \"io\"" + probe;
+      Launcher launcher;
+      Launcher::Filter filter;
+      filter.mode = mode;
+      std::string err;
+      REQUIRE_MESSAGE(launcher.load_toml(toml, "", &err), err);
+      REQUIRE_MESSAGE(launcher.start(filter, &err), err);
+
+      const auto lines = read_lines(trace);
+      const auto init_tid = [&lines](const std::string& name) {
+        const int idx = find_line_index_prefix(lines, "init:" + name + ":");
+        REQUIRE(idx >= 0);
+        const auto& line = lines[static_cast<size_t>(idx)];
+        const auto pos = line.find(":tid=");
+        REQUIRE(pos != std::string::npos);
+        return line.substr(pos + 5U);
+      };
+      const auto control = init_tid("left");
+      const auto io = init_tid("camera");
+      CHECK(init_tid("right") == control);
+      CHECK(io != control);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+      cpu_set_t mask;
+      REQUIRE(::sched_getaffinity(static_cast<pid_t>(std::stol(control)), sizeof(mask), &mask) == 0);
+      CHECK(CPU_COUNT(&mask) == 1);
+      CHECK(CPU_ISSET(cpus.front(), &mask));
+#endif
+
+      const auto left_post = "post:left:control:wheel=3:tid=" + control;
+      REQUIRE(wait_for_condition([&]() {
+        const auto posts = read_lines(trace);
+        return std::count(posts.begin(), posts.end(), left_post) == 1 &&
+               std::count(posts.begin(), posts.end(), "post:right:control:wheel=3:tid=" + control) == 1 &&
+               std::count(posts.begin(), posts.end(), "post:camera:io:wheel=10:tid=" + io) == 1 &&
+               std::count(posts.begin(), posts.end(), "tick:camera:1:tid=" + io) == 1;
+      }));
+
+      const auto schedulers = launcher.scheduler_diagnostics();
+
+      if (mode == Launcher::UnitMode::kProcess) {
+        CHECK(schedulers.empty());
+        const auto units = launcher.status();
+        REQUIRE(units.size() == 3U);
+        REQUIRE(units.front().pid > 0);
+        CHECK(units[1].pid == units.front().pid);
+        CHECK(units[2].pid == units.front().pid);
+      } else {
+        REQUIRE(schedulers.size() == 2U);
+        for (const auto& diag : schedulers) {
+          CHECK(diag.stats.running);
+          if (diag.config.name == "control") {
+            CHECK((diag.unit_indices == std::vector<uint32_t>{0U, 1U}));
+            CHECK(diag.config.wheel_tick_ms == 3U);
+          } else {
+            CHECK(diag.config.name == "io");
+            CHECK((diag.unit_indices == std::vector<uint32_t>{2U}));
+            CHECK(diag.config.tick_ms == 20U);
+          }
+        }
+
+        REQUIRE_MESSAGE(launcher.stop_unit("left", &err), err);
+        REQUIRE_MESSAGE(launcher.start_unit("left", &err), err);
+        REQUIRE(wait_for_condition([&]() {
+          const auto posts = read_lines(trace);
+          return std::count(posts.begin(), posts.end(), left_post) == 2;
+        }));
+      }
+
+      launcher.stop();
+    }
+  }
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_group_step_isolates_frames_dependencies_and_diagnostics") {
+    const auto trace = make_temp_path("scheduler_group_step", ".log");
+    ScopedRemoveFile cleanup(trace);
+    const std::string probe =
+        "\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+        "params = { trace_file = \"" +
+        escape_toml_str(trace) + "\" }\n";
+    const std::string toml = "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+                             "\"]\n[scheduler]\nname = \"base\"\nmode = \"deterministic\"\n"
+                             "[[scheduler_group]]\nname = \"frame\"\nmode = \"deterministic\"\n"
+                             "[[module]]\nname = \"root\"" +
+                             probe +
+                             "[[module]]\nname = \"input\"\nscheduler_group = \"frame\"\n"
+                             "priority = 10\ndepends_on = [\"root\"]" +
+                             probe +
+                             "[[module]]\nname = \"output\"\nscheduler_group = \"frame\"\n"
+                             "priority = 200\ndepends_on = [\"input\"]" +
+                             probe;
+    Launcher launcher;
+    std::string err;
+    REQUIRE_MESSAGE(launcher.load_toml(toml, "", &err), err);
+    REQUIRE_MESSAGE(launcher.start({}, &err), err);
+    CHECK_FALSE(launcher.step("missing"));
+    REQUIRE(launcher.step("frame"));
+    const auto lines = read_lines(trace);
+    CHECK_FALSE(has_line_prefix(lines, "tick:root:"));
+    const int input = find_line_index_prefix(lines, "tick:input:1:");
+    REQUIRE(input >= 0);
+    CHECK(find_line_index_prefix(lines, "tick:output:1:") > input);
+
+    REQUIRE(launcher.step());
+    REQUIRE(launcher.step("frame"));
+    const auto diag = launcher.dag_diagnostics();
+    REQUIRE(diag.size() == 3U);
+    for (const auto& task : diag) {
+      const bool base = task.name == "root";
+      CHECK(task.scheduler == (base ? "base" : "frame"));
+      CHECK(task.runs == (base ? 1U : 2U));
+    }
+
+    launcher.stop();
+    CHECK_FALSE(launcher.step("frame"));
+  }
+
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "dedicated_scheduler_thread_isolation_and_unit_restart") {
     const std::string trace_path = make_temp_path("dedicated_tid", ".log");
     ScopedRemoveFile cleanup(trace_path);
@@ -1501,7 +2157,7 @@ max_restarts = 2
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "process_restart_policies_and_interruptible_startup_delay") {
-#ifndef _WIN32
+#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
     {
       const std::string toml = R"(
 [launcher]
@@ -1588,17 +2244,18 @@ required = false
       observer.join();
       CHECK(saw_opt_failed_and_keeper_running);
     }
+#endif
 
-    {
-      const std::string toml = R"(
-[launcher]
-name = "delay-cancel"
+    for (bool plugin : {false, true}) {
+      if (!VLINK_TEST_HAS_CROSS_PROC && !plugin) {
+        continue;
+      }
 
-[[process]]
-name = "delayed"
-cmd = "/bin/true"
-delay_ms = 3000
-)";
+      std::string toml =
+          "[launcher]\nname = \"delay-cancel\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) + "\"]\n";
+      toml += plugin ? "[[module]]\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+                     : "[[process]]\ncmd = \"" + escape_toml_str(standalone_test_bin()) + "\"\n";
+      toml += "name = \"delayed\"\ndelay_ms = 3000\n";
 
       Launcher launcher;
       std::string err;
@@ -1607,7 +2264,12 @@ delay_ms = 3000
       ElapsedTimer delay_timer;
       delay_timer.start();
       std::thread killer([&launcher]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        (void)wait_for_condition(
+            [&launcher]() {
+              const auto st = launcher.unit_status("delayed");
+              return st && st->state == Launcher::UnitState::kStarting;
+            },
+            2000);
         launcher.request_stop();
       });
 
@@ -1615,8 +2277,11 @@ delay_ms = 3000
       killer.join();
       const int64_t elapsed = delay_timer.get();
       CHECK(elapsed < 1000);
+      const auto st = launcher.unit_status("delayed");
+      REQUIRE(st.has_value());
+      CHECK(st->state == Launcher::UnitState::kStopped);
+      CHECK(st->status_text.empty());
     }
-#endif
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture,
@@ -1681,7 +2346,7 @@ delay_ms = 3000
       launcher.stop();
     }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
     {
       const std::string trace_path = make_temp_path("ready_timeout", ".log");
       ScopedRemoveFile cleanup(trace_path);
@@ -1707,6 +2372,7 @@ delay_ms = 3000
 #endif
   }
 
+#if VLINK_TEST_HAS_CROSS_PROC
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "process_group_watchdog_restart_propagates_to_all_group_members") {
     const std::string trace_path = make_temp_path("group_wd", ".log");
     ScopedRemoveFile cleanup(trace_path);
@@ -1743,6 +2409,7 @@ delay_ms = 3000
     CHECK(st[0].state == Launcher::UnitState::kFailed);
     CHECK(st[1].state == Launcher::UnitState::kFailed);
   }
+#endif
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_error_paths_filters_host_and_standalone_validation") {
     const std::string manifest_path = make_temp_path("cli_filter", ".toml");
@@ -1861,10 +2528,18 @@ delay_ms = 3000
       CHECK(proc.get_exit_code() != 0);
     }
 
-    {
+    for (const auto& args :
+         std::vector<std::vector<std::string>>{{"--params", "not-json"},
+                                               {"--threads", "0"},
+                                               {"--mode", "multi", "--threads", "65"},
+                                               {"--cpus", "1,"},
+                                               {"--cpus", "0,,1"},
+                                               {"--cpus", "1,1"},
+                                               {"--cpus", "4294967296"},
+                                               {"--mode", "multi", "--pin-workers", "--cpus", "1"}}) {
       Process proc;
       proc.set_inherit_environment(true);
-      proc.start(standalone_test_bin(), {"--params", "not-json"});
+      proc.start(standalone_test_bin(), args);
       CHECK(proc.wait_for_finished(5000));
       CHECK(proc.get_exit_code() != 0);
     }
@@ -2079,12 +2754,17 @@ delay_ms = 3000
     ScopedRemoveFile cleanup(trace_path);
 
     const std::string toml =
-        "[launcher]\nname = \"group-full\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+        "[launcher]\nname = \"group-full\"\n"
+#if !VLINK_TEST_HAS_CROSS_PROC
+        "url_prefix = \"dds://\"\n"
+#endif
+        "plugin_dirs = [\"" +
+        escape_toml_str(plugin_dir_path()) +
         "\"]\nstop_timeout_ms = 1000\n"
         "[scheduler]\nmode = \"single\"\nqueue = \"normal\"\n"
         "[[group]]\nname = \"perception\"\nrequired = false\nrestart = \"on_failure\"\nmax_restarts = 2\n"
         "[group.scheduler]\nmode = \"single\"\nqueue = \"priority\"\n"
-        "[group.limits]\ncpu_quota_pct = 100\nmemory_mb = 512\nmax_pids = 64\ncpu_mask = 1\n"
+        "[group.limits]\ncpu_quota_pct = 100\nmemory_mb = 512\nmax_pids = 64\ncpus = [0]\n"
         "[[module]]\nname = \"cam\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
         "mode = \"process\"\ngroup = \"perception\"\nperiod_ms = 25\n"
         "params = { trace_file = \"" +
@@ -2135,12 +2815,33 @@ delay_ms = 3000
     CHECK(after_stop[2].state == Launcher::UnitState::kRunning);
 
     launcher.stop();
+
+    if constexpr (!VLINK_TEST_HAS_CROSS_PROC) {
+      return;
+    }
+
+    REQUIRE(launcher.start(grp_filter, &err));
+    const auto hosted = launcher.status();
+    REQUIRE(hosted.size() == 2U);
+    REQUIRE(hosted[0].pid > 0);
+    CHECK(hosted[0].pid == hosted[1].pid);
+    CHECK(hosted[0].limit_status == hosted[1].limit_status);
+    CHECK(hosted[0].cgroup_path == hosted[1].cgroup_path);
+
+    REQUIRE(launcher.stop_group("perception", &err));
+
+    for (const auto& unit : launcher.status()) {
+      CHECK(unit.state == Launcher::UnitState::kStopped);
+      CHECK(unit.limit_status.empty());
+      CHECK(unit.cgroup_path.empty());
+    }
+
+    launcher.stop();
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_inspect_ps_status_stop_unit_mode_and_env_mock") {
     const std::string manifest_path = make_temp_path("cli_v2", ".toml");
     const std::string trace_path = make_temp_path("cli_v2_trace", ".log");
-    const std::string state_dir = make_temp_path("cli_state_dir", "");
     ScopedRemoveFile cleanup_manifest(manifest_path);
     ScopedRemoveFile cleanup_trace(trace_path);
 
@@ -2170,12 +2871,17 @@ delay_ms = 3000
     {
       Process proc;
       proc.set_inherit_environment(true);
-      proc.start(launcher_server_bin(), {"run", "--dry-run", "--json", "--group", "core", manifest_path});
+      proc.start(launcher_server_bin(), {"run", "--dry-run", "--json", "--url-prefix", "dds://", "--group", "core",
+                                         "-d", "7", "--no-proxy", manifest_path});
       CHECK(proc.wait_for_finished(5000));
       CHECK(proc.get_exit_code() == 0);
       std::string out;
       (void)proc.read_all_output(out);
-      CHECK(out.find("\"svc1\"") != std::string::npos);
+      const auto plan = nlohmann::json::parse(out, nullptr, false);
+      REQUIRE(plan.is_object());
+      CHECK(plan.at("order").at(0) == "svc1");
+      CHECK(plan.at("transport").at("domain_id") == 7);
+      CHECK(plan.at("proxy").at("enabled") == false);
     }
 
     {
@@ -2186,7 +2892,7 @@ delay_ms = 3000
       CHECK(proc.get_exit_code() != 0);
     }
 
-    {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       Process bg;
       bg.set_inherit_environment(true);
       bg.set_environment({{"VLINK_LAUNCHER_DOMAIN", "192"}, {"VLINK_LAUNCHER_PROXY", "0"}});
@@ -2196,23 +2902,18 @@ delay_ms = 3000
 
       CHECK(wait_for_condition([&trace_path]() { return has_line_prefix(read_lines(trace_path), "tick:svc1:1"); }));
 
-      std::string ps_out;
-      CHECK(wait_for_condition(
-          [&ps_out]() {
-            Process ps;
-            ps.set_inherit_environment(true);
-            ps.set_environment({{"VLINK_LAUNCHER_DOMAIN", "192"}});
-            ps.start(launcher_cli_bin(), {"ps", "--json"});
+      {
+        Process ps;
+        ps.set_inherit_environment(true);
+        ps.set_environment({{"VLINK_LAUNCHER_DOMAIN", "192"}});
+        ps.start(launcher_cli_bin(), {"ps", "--json", "--timeout-ms", "3500"});
+        REQUIRE(ps.wait_for_finished(6000));
+        REQUIRE(ps.get_exit_code() == 0);
 
-            if (!ps.wait_for_finished(4000) || ps.get_exit_code() != 0) {
-              return false;
-            }
-
-            ps_out.clear();
-            (void)ps.read_all_output(ps_out);
-            return ps_out.find("cli-v2-inst") != std::string::npos;
-          },
-          5000, 50));
+        std::string ps_out;
+        (void)ps.read_all_output(ps_out);
+        CHECK(ps_out.find("cli-v2-inst") != std::string::npos);
+      }
 
       {
         Process st_proc;
@@ -2225,6 +2926,26 @@ delay_ms = 3000
         (void)st_proc.read_all_output(st_out);
         CHECK(st_out.find("\"svc1\"") != std::string::npos);
         CHECK(st_out.find("live-ok") != std::string::npos);
+        CHECK(st_out.find("\"schedulers\"") == std::string::npos);
+      }
+
+      {
+        Process sched_proc;
+        sched_proc.set_inherit_environment(true);
+        sched_proc.set_environment({{"VLINK_LAUNCHER_DOMAIN", "192"}});
+        sched_proc.start(launcher_cli_bin(), {"status", "cli-v2-inst", "--schedulers", "--unit", "svc1", "--json"});
+        CHECK(sched_proc.wait_for_finished(5000));
+        CHECK(sched_proc.get_exit_code() == 0);
+        std::string out;
+        (void)sched_proc.read_all_output(out);
+        const auto doc = nlohmann::json::parse(out, nullptr, false);
+        REQUIRE(doc.contains("schedulers"));
+        REQUIRE(doc.at("schedulers").size() == 1U);
+        const auto& diag = doc.at("schedulers").front();
+        CHECK(diag.at("units") == nlohmann::json::array({"svc1"}));
+        CHECK(diag.at("stats").at("running").get<bool>());
+        CHECK(diag.at("stats").contains("worker_pending"));
+        CHECK_FALSE(doc.contains("events"));
       }
 
       {
@@ -2239,9 +2960,6 @@ delay_ms = 3000
       CHECK(bg.wait_for_finished(5000));
       CHECK(bg.get_exit_code() == 0);
     }
-
-    std::error_code ec;
-    std::filesystem::remove_all(state_dir, ec);
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cyberrt_component_single_and_multi_channel_fusion_dispatch") {
@@ -2276,12 +2994,10 @@ delay_ms = 3000
     REQUIRE(
         wait_for_condition([&trace_path]() { return has_line_prefix(read_lines(trace_path), "fusion_init:fusion:"); }));
 
-    // Primary before aux must NOT trigger fusion on_proc
     (void)primary_pub.publish("before-aux");
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
     CHECK_FALSE(has_line_prefix(read_lines(trace_path), "fusion_proc:fusion:before-aux"));
 
-    // Publish aux then two primary samples (first throws, second must still execute cleanly)
     (void)aux_pub.publish(42);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     (void)primary_pub.publish("frame-1");
@@ -2357,6 +3073,29 @@ delay_ms = 3000
       CHECK(wheel_count.load() == snap);
       CHECK(event_count.load() == 2);
 
+      LauncherContext::InitData init;
+      init.scheduler = &sched;
+      init.name = "peer";
+      LauncherContext peer(std::move(init));
+      const auto peer_timer = peer.post_delayed(5000U, []() {});
+      REQUIRE(peer_timer > 0);
+
+      for (const auto backend : {LauncherScheduler::TimerBackend::kEvent, LauncherScheduler::TimerBackend::kWheel}) {
+        LauncherScheduler::TimerId owned = 0;
+
+        {
+          LauncherContext::InitData data;
+          data.scheduler = &sched;
+          data.name = "worker";
+          LauncherContext ctx(std::move(data));
+          owned = ctx.post_delayed(5000U, []() {}, MessageLoop::kNoPriority, backend);
+          REQUIRE(owned > 0);
+        }
+
+        CHECK_FALSE(sched.cancel_timer(owned));
+      }
+
+      CHECK(peer.cancel_timer(peer_timer));
       sched.stop();
     }
 
@@ -2443,7 +3182,6 @@ delay_ms = 3000
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "launcher_server_api_serve_instance_registry_and_role_flags") {
     const std::string manifest_path = make_temp_path("srv_api", ".toml");
     const std::string trace_path = make_temp_path("srv_api_trace", ".log");
-    const std::string state_dir = make_temp_path("srv_api_state", "");
     ScopedRemoveFile cleanup_m(manifest_path);
     ScopedRemoveFile cleanup_t(trace_path);
 
@@ -2494,7 +3232,7 @@ delay_ms = 3000
       CHECK(p_mismatch2.get_exit_code() != 0);
     }
 
-    {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       Process bg;
       bg.set_inherit_environment(true);
       bg.set_environment({{"VLINK_LAUNCHER_DOMAIN", "192"}, {"VLINK_LAUNCHER_PROXY", "0"}});
@@ -2530,9 +3268,6 @@ delay_ms = 3000
       CHECK(bg.get_exit_code() == 0);
       CHECK_FALSE(Launcher::query_instance("srv-api-inst", info, &err, tcfg));
     }
-
-    std::error_code ec;
-    std::filesystem::remove_all(state_dir, ec);
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "algorithm_e2e_bytes_fusion_pipeline_plugin_and_process_shm_switch") {
@@ -2594,7 +3329,7 @@ delay_ms = 3000
       CHECK(has_line_prefix(lines, "plan_stop:planner:proc=2"));
     }
 
-    {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       const std::string trace_path = make_temp_path("algo_bytes_proc", ".log");
       ScopedRemoveFile cleanup(trace_path);
       const std::string tag = Uuid::random_hex(4);
@@ -2708,6 +3443,26 @@ delay_ms = 3000
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "algorithm_sil_deterministic_replay_ablation_and_concurrent_step_stop") {
+    {
+      const std::string toml =
+          "[launcher]\nname = \"dag-tick-error\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+          "\"]\n[scheduler]\nmode = \"deterministic\"\n"
+          "[[module]]\nname = \"probe\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "params = { throw_on_tick = true }\n";
+
+      Launcher launcher;
+      std::string err;
+      REQUIRE(launcher.load_toml(toml, "", &err));
+      REQUIRE(launcher.start({}, &err));
+      REQUIRE(launcher.step());
+      REQUIRE(launcher.step());
+      const auto diag = launcher.dag_diagnostics();
+      REQUIRE(diag.size() == 1U);
+      CHECK(diag[0].runs == 1U);
+      CHECK(diag[0].failures == 1U);
+      launcher.stop();
+    }
+
     {
       LauncherScheduler::Config cfg;
       cfg.name = "sil-replay";
@@ -2875,7 +3630,7 @@ delay_ms = 3000
       sched.stop();
     }
 
-    {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       const std::string trace_path = make_temp_path("dcoro_proc", ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -2903,7 +3658,7 @@ delay_ms = 3000
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture,
                     "group_colocated_single_member_watchdog_reverse_stop_group_and_utf8_status") {
-    {
+    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
       const std::string trace_path = make_temp_path("grp_masked_wd", ".log");
       ScopedRemoveFile cleanup(trace_path);
 
@@ -2972,7 +3727,6 @@ delay_ms = 3000
 
     {
       const std::string trace_path = make_temp_path("utf8_status", ".log");
-      const std::string state_dir = make_temp_path("utf8_state", "");
       ScopedRemoveFile cleanup(trace_path);
 
       std::string long_zh;
@@ -3030,16 +3784,12 @@ delay_ms = 3000
       srv.join();
       CHECK(serve_rc.load() == 0);
       CHECK_FALSE(Launcher::query_instance("utf8-inst", info));
-
-      std::error_code ec;
-      std::filesystem::remove_all(state_dir, ec);
     }
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "unified_launcher_cli_server_full_mock_matrix_and_api_edges") {
     const std::string manifest_path = make_temp_path("mock_full", ".toml");
     const std::string trace_path = make_temp_path("mock_full_trace", ".log");
-    const std::string state_dir = make_temp_path("mock_full_state", "");
     ScopedRemoveFile cleanup_m(manifest_path);
     ScopedRemoveFile cleanup_t(trace_path);
 
@@ -3106,7 +3856,7 @@ delay_ms = 3000
       CHECK(p.get_exit_code() == 0);
       std::string out;
       (void)p.read_all_output(out);
-      CHECK(out.find("No running vlink-launcher instances") != std::string::npos);
+      CHECK(out.find("No vlink-launcher instances discovered") != std::string::npos);
     }
 
     for (const std::vector<std::string>& bad_args : std::vector<std::vector<std::string>>{
@@ -3153,9 +3903,33 @@ delay_ms = 3000
       CHECK_FALSE(l.stop_group("no_such_group", &err));
       l.stop();
     }
+  }
 
-    std::error_code ec;
-    std::filesystem::remove_all(state_dir, ec);
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler_auto_tick_requires_a_timer_slot_and_can_retry") {
+    LauncherScheduler::Config cfg;
+    cfg.mode = LauncherScheduler::Mode::kDeterministic;
+    cfg.tick_ms = 10;
+    std::atomic<bool> ticked{false};
+    LauncherScheduler sched(cfg);
+    REQUIRE(sched.add_task("tick", [&ticked]() { ticked.store(true, std::memory_order_release); }));
+
+    std::vector<std::unique_ptr<Timer>> timers;
+
+    for (size_t i = 0; i < sched.loop().get_max_timer_count(); ++i) {
+      timers.emplace_back(std::make_unique<Timer>(&sched.loop()));
+      REQUIRE(timers.back()->get_message_loop() == &sched.loop());
+    }
+
+    CHECK_FALSE(sched.start());
+    CHECK_FALSE(sched.loop().is_running());
+    const auto failed_run = sched.cancellation_token();
+    CHECK(failed_run.is_cancellation_requested());
+    timers.clear();
+    REQUIRE(sched.start());
+    CHECK_FALSE(sched.cancellation_token().is_cancellation_requested());
+    CHECK(failed_run.is_cancellation_requested());
+    CHECK(wait_for_condition([&ticked]() { return ticked.load(std::memory_order_acquire); }));
+    sched.stop();
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture,
@@ -3166,6 +3940,13 @@ delay_ms = 3000
       cfg.mode = LauncherScheduler::Mode::kSingle;
       cfg.queue = MessageLoop::kPriorityType;
 
+      std::atomic<bool> release_gate{false};
+      std::atomic<bool> gate_entered{false};
+      std::atomic<bool> queued_ran{false};
+      std::atomic<bool> sched_timeout_fired{false};
+      std::atomic<bool> stale_ran{false};
+      std::atomic<bool> fresh_ran{false};
+
       LauncherScheduler sched(cfg);
       REQUIRE(sched.start());
 
@@ -3173,17 +3954,10 @@ delay_ms = 3000
       REQUIRE(tok1.valid());
       CHECK_FALSE(tok1.is_cancellation_requested());
 
-      std::atomic<bool> release_gate{false};
-      std::atomic<bool> gate_entered{false};
-      std::atomic<bool> queued_ran{false};
-      std::atomic<bool> sched_timeout_fired{false};
-
       REQUIRE(sched.post([&release_gate, &gate_entered]() {
         gate_entered.store(true, std::memory_order_release);
 
-        while (!release_gate.load(std::memory_order_acquire)) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
+        (void)wait_for_condition([&release_gate]() { return release_gate.load(std::memory_order_acquire); }, 5000, 2);
       }));
 
       REQUIRE(wait_for_condition([&gate_entered]() { return gate_entered.load(std::memory_order_acquire); }));
@@ -3231,6 +4005,7 @@ delay_ms = 3000
       CHECK(else_fired.load(std::memory_order_acquire));
       CHECK(exec_timeout_fired.load(std::memory_order_acquire));
 
+      REQUIRE(sched.exec(Schedule::Config(100U), [&stale_ran]() { stale_ran.store(true); }).dispatch());
       sched.stop();
       CHECK(tok1.is_cancellation_requested());
 
@@ -3238,6 +4013,9 @@ delay_ms = 3000
       auto tok2 = sched.cancellation_token();
       CHECK(tok2.valid());
       CHECK_FALSE(tok2.is_cancellation_requested());
+      REQUIRE(sched.exec(Schedule::Config(150U), [&fresh_ran]() { fresh_ran.store(true); }).dispatch());
+      REQUIRE(wait_for_condition([&fresh_ran]() { return fresh_ran.load(); }));
+      CHECK_FALSE(stale_ran.load());
 
       CancellationSource mod_cancel;
       LauncherContext::InitData init_data;
@@ -3259,7 +4037,29 @@ delay_ms = 3000
       CHECK(ctx_post_ok.load(std::memory_order_acquire));
       CHECK(ctx_exec_ok.load(std::memory_order_acquire));
 
+      std::atomic<int> calls{0};
+      std::promise<void> release;
+      auto gate = release.get_future();
+      REQUIRE(sched.post([&gate]() { gate.wait_for(std::chrono::seconds(3)); }, MessageLoop::kHighestPriority));
+
+      ctx.exec(Schedule::Config{},
+               [&calls]() {
+                 ++calls;
+                 return false;
+               })
+          .on_then([&calls]() {
+            ++calls;
+            return true;
+          })
+          .on_else([&calls]() { ++calls; });
+      ctx.exec(Schedule::Config(0, 0, 1), [&calls]() { ++calls; }).on_schedule_timeout([&calls]() { ++calls; });
+
       (void)mod_cancel.request_cancel();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      release.set_value();
+      CHECK(sched.wait_for_idle(2000));
+      CHECK(calls.load(std::memory_order_acquire) == 0);
+
       auto cancelled_handle = ctx.post_handle([]() {});
       CHECK(cancelled_handle.valid());
       CHECK(cancelled_handle.state() == TaskExecutionState::kCancelled);
@@ -3306,7 +4106,7 @@ delay_ms = 3000
         const bool ok = co_await s->co_step();
         ok_out->store(ok, std::memory_order_release);
 
-        co_await s->co_exec(Schedule::Config{},
+        co_await s->co_exec(Schedule::Config(10U),
                             [exec_ok_out]() { exec_ok_out->store(true, std::memory_order_release); });
 
         try {
@@ -3472,6 +4272,47 @@ delay_ms = 3000
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "adversarial_regressions_scheduler_reentrancy_and_timers") {
+    SUBCASE("concurrent_stop_waits_for_busy_task_and_allows_restart") {
+      for (const auto mode : {LauncherScheduler::Mode::kSingle, LauncherScheduler::Mode::kMulti}) {
+        LauncherScheduler::Config cfg;
+        cfg.mode = mode;
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+        LauncherScheduler sched(cfg);
+        REQUIRE(sched.start());
+        REQUIRE(sched.post([&entered, &release]() {
+          entered.store(true, std::memory_order_release);
+          (void)wait_for_condition([&release]() { return release.load(std::memory_order_acquire); });
+        }));
+        REQUIRE(wait_for_condition([&entered]() { return entered.load(std::memory_order_acquire); }));
+
+        std::thread stopper([&sched]() { sched.stop(); });
+        CHECK(wait_for_condition([&sched]() { return !sched.is_running(); }));
+
+        std::atomic<bool> waiting{false};
+        std::atomic<bool> returned{false};
+        bool restarted = false;
+        std::thread waiter([&sched, &waiting, &returned, &restarted]() {
+          waiting.store(true, std::memory_order_release);
+          sched.stop();
+          returned.store(true, std::memory_order_release);
+          restarted = sched.start();
+        });
+        CHECK(wait_for_condition([&waiting]() { return waiting.load(std::memory_order_acquire); }));
+        CHECK_FALSE(sched.wait_for_idle(20));
+        CHECK_FALSE(returned.load(std::memory_order_acquire));
+
+        release.store(true, std::memory_order_release);
+        stopper.join();
+        waiter.join();
+        CHECK(returned.load(std::memory_order_acquire));
+        CHECK(restarted);
+        CHECK(sched.is_running());
+        sched.stop();
+        CHECK(sched.wait_for_idle(0));
+      }
+    }
+
     SUBCASE("reentrant_stop_from_cancellation_callback_and_oneshot_event_timer") {
       LauncherScheduler sched;
       REQUIRE(sched.start());
@@ -3501,6 +4342,28 @@ delay_ms = 3000
                                2000));
       oneshot_sched.stop();
       CHECK_FALSE(oneshot_sched.is_running());
+    }
+
+    SUBCASE("worker_stop_returns_before_another_timer_callback_finishes") {
+      std::atomic<bool> entered{false};
+      std::atomic<bool> returned{false};
+      LauncherScheduler::Config cfg;
+      cfg.mode = LauncherScheduler::Mode::kMulti;
+      cfg.threads = 2U;
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.start());
+      REQUIRE(sched.post_delayed(10U, [&entered, &returned]() {
+        entered.store(true, std::memory_order_release);
+        (void)wait_for_condition([&returned]() { return returned.load(std::memory_order_acquire); }, 4000);
+      }) > 0);
+      REQUIRE(wait_for_condition([&entered]() { return entered.load(std::memory_order_acquire); }, 1500));
+
+      REQUIRE(sched.post([&sched, &returned]() {
+        sched.stop();
+        returned.store(true, std::memory_order_release);
+      }));
+      CHECK(wait_for_condition([&returned]() { return returned.load(std::memory_order_acquire); }, 1000));
+      sched.stop();
     }
 
     SUBCASE("multi_mode_timer_self_cancel_does_not_block_2000ms") {
@@ -3815,12 +4678,12 @@ delay_ms = 3000
     };
 
     SUBCASE("in_process_plugin_zero_copy_intra") { run_full_stack(false); }
-#ifdef VLINK_TEST_SUPPORT_SHM2
+#ifdef VLINK_SUPPORT_SHM2
     SUBCASE("multi_process_group_real_shm") { run_full_stack(true); }
 #endif
   }
 
-#ifdef VLINK_TEST_SUPPORT_SHM2
+#ifdef VLINK_SUPPORT_SHM2
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "real_algorithm_perception_crash_and_watchdog_self_healing_pipeline") {
     auto run_self_heal = [](bool inject_crash) {
       const std::string tag = inject_crash ? "heal_crash" : "heal_wd";
@@ -3940,6 +4803,7 @@ delay_ms = 3000
       CHECK_FALSE(sched.is_running());
     }
 
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("managed_host_preserves_intra_group_after_order") {
       const std::string trace_path = make_temp_path("host_after", ".log");
       ScopedRemoveFile cleanup(trace_path);
@@ -3971,6 +4835,7 @@ delay_ms = 3000
       CHECK(idx_of("start:second_high") >= 0);
       CHECK(idx_of("start:first_low") < idx_of("start:second_high"));
     }
+#endif
 
     SUBCASE("programmatic_set_config_inherits_group_policy_defaults") {
       Launcher::Config cfg;
@@ -4063,6 +4928,7 @@ delay_ms = 3000
       (void)::sigaction(SIGINT, &orig_act, nullptr);
     }
 
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("launcher_notify_rpc_owner_pid_prevents_grandchild_spoofing") {
       const std::string child_out = make_temp_path("grandchild_env", ".txt");
       ScopedRemoveFile cleanup(child_out);
@@ -4083,8 +4949,46 @@ delay_ms = 3000
       CHECK(wait_for_condition([&child_out]() { return !read_lines(child_out).empty(); }, 5000));
       launcher.stop();
     }
+#endif
   }
 #endif
+
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "dropped_event_timer_releases_callback_and_slot") {
+    LauncherScheduler::Config cfg;
+    cfg.mode = LauncherScheduler::Mode::kMulti;
+    cfg.threads = 1;
+    cfg.queue = MessageLoop::kNormalType;
+    std::promise<void> started;
+    LauncherScheduler sched(cfg);
+    std::promise<void> release;
+    REQUIRE(sched.start());
+    REQUIRE(sched.post([&started, gate = release.get_future()]() {
+      started.set_value();
+      gate.wait();
+    }));
+    REQUIRE(started.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+
+    auto captured = std::make_shared<int>(0);
+    std::weak_ptr<int> weak = captured;
+    const auto id = sched.post_delayed(1U, [held = std::move(captured)]() { ++*held; });
+    REQUIRE(id > 0);
+    REQUIRE(wait_for_condition([&sched]() { return sched.stats().worker_pending == 2U; }, 2000));
+
+    constexpr size_t kWorkerCapacity = 10000U;
+    size_t posted = 0U;
+
+    while (posted < kWorkerCapacity && sched.post([]() {})) {
+      ++posted;
+    }
+
+    REQUIRE(posted == kWorkerCapacity);
+
+    CHECK(wait_for_condition([&weak]() { return weak.expired(); }, 5000));
+    CHECK_FALSE(sched.cancel_timer(id));
+    release.set_value();
+    CHECK(sched.wait_for_idle(5000));
+    sched.stop();
+  }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "lifecycle_timer_policy_and_boundary_regressions") {
     SUBCASE("kmulti_plugin_hot_restart_drains_in_flight_ctx_post_before_destroy") {
@@ -4131,6 +5035,7 @@ delay_ms = 3000
         }
       }
 
+      REQUIRE(stop_idx < mid_lines.size());
       CHECK(post_end_idx < stop_idx);
 
       REQUIRE(wait_for_condition(
@@ -4203,19 +5108,21 @@ delay_ms = 3000
       cfg.name = "timer-edge";
       cfg.mode = LauncherScheduler::Mode::kSingle;
       cfg.wheel_tick_ms = 5U;
-      LauncherScheduler sched(cfg);
-      REQUIRE(sched.start());
 
       std::atomic<bool> gate_entered{false};
       std::atomic<bool> gate_release{false};
       std::atomic<int> wheel_fired{0};
 
+      std::atomic<bool> ev_entered{false};
+      std::atomic<bool> ev_release{false};
+
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.start());
+
       REQUIRE(sched.post([&gate_entered, &gate_release]() {
         gate_entered.store(true, std::memory_order_release);
 
-        while (!gate_release.load(std::memory_order_acquire)) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
+        (void)wait_for_condition([&gate_release]() { return gate_release.load(std::memory_order_acquire); }, 5000, 5);
       }));
       REQUIRE(wait_for_condition([&gate_entered]() { return gate_entered.load(std::memory_order_acquire); }, 1000));
 
@@ -4223,23 +5130,19 @@ delay_ms = 3000
           15U, [&wheel_fired]() { wheel_fired.fetch_add(1, std::memory_order_relaxed); }, MessageLoop::kNormalPriority,
           LauncherScheduler::TimerBackend::kWheel);
       REQUIRE(wtid > 0);
-      std::this_thread::sleep_for(std::chrono::milliseconds(60));
+      REQUIRE(wait_for_condition([&sched]() { return sched.pending_tasks() > 0U; }, 1000, 10));
       CHECK(sched.cancel_timer(wtid));
 
       gate_release.store(true, std::memory_order_release);
       CHECK(sched.wait_for_idle(2000));
       CHECK(wheel_fired.load(std::memory_order_relaxed) == 0);
 
-      std::atomic<bool> ev_entered{false};
-      std::atomic<bool> ev_release{false};
       const auto etid = sched.add_timer(
           5U,
           [&ev_entered, &ev_release]() {
             ev_entered.store(true, std::memory_order_release);
 
-            while (!ev_release.load(std::memory_order_acquire)) {
-              std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
+            (void)wait_for_condition([&ev_release]() { return ev_release.load(std::memory_order_acquire); }, 5000, 10);
           },
           false, MessageLoop::kNormalPriority, LauncherScheduler::TimerBackend::kEvent);
       REQUIRE(etid > 0);
@@ -4258,7 +5161,8 @@ delay_ms = 3000
 
     SUBCASE("toml_explicit_member_override_beats_group_defaults_and_single_member_group_keeps_policy") {
       const std::string toml =
-          "[launcher]\nname = \"override-test\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+          "[launcher]\nurl_prefix = \"dds://\"\nname = \"override-test\"\nplugin_dirs = [\"" +
+          escape_toml_str(plugin_dir_path()) +
           "\"]\nstop_timeout_ms = 1500\n"
           "[[group]]\nname = \"g1\"\nrestart = \"always\"\nrequired = true\nwatchdog_ms = 2000\n"
           "[[group]]\nname = \"solo\"\n"
@@ -4280,6 +5184,16 @@ delay_ms = 3000
       CHECK(cfg.modules[1].policy.max_restarts == 2U);
     }
 
+    SUBCASE("context_get_strings_rejects_mixed_arrays") {
+      LauncherContext::InitData init;
+      init.name = "ctx-strings";
+      init.params_json = R"({"mixed":["A",false,"B"],"valid":["A","B"]})";
+      LauncherContext ctx(std::move(init));
+      CHECK(ctx.get_strings("mixed").empty());
+      CHECK(ctx.get_strings("valid") == std::vector<std::string>{"A", "B"});
+      CHECK(ctx.get_strings("missing").empty());
+    }
+
     SUBCASE("context_get_int_rejects_unsigned_overflow_above_int64_max") {
       LauncherScheduler sched;
       REQUIRE(sched.start());
@@ -4295,6 +5209,7 @@ delay_ms = 3000
     }
 
 #ifndef _WIN32
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("posix_lingering_grandchild_killed_on_stop_even_after_leader_exits") {
       const std::string pid_file = make_temp_path("gc_pid", ".txt");
       ScopedRemoveFile cleanup(pid_file);
@@ -4325,6 +5240,7 @@ delay_ms = 3000
         (void)::kill(gc_pid, SIGKILL);
       }
     }
+#endif
 
     SUBCASE("serve_interrupts_long_start_delay_on_sigterm") {
       const std::string inst_name = "sig-start-" + Uuid::random_hex(6);
@@ -4413,48 +5329,53 @@ delay_ms = 3000
         }
       }
 
+      REQUIRE(stop_idx < lines.size());
       CHECK(exec_end_idx < stop_idx);
       launcher.stop();
 
-      const std::string timer_trace = make_temp_path("timer_orphan", ".log");
-      ScopedRemoveFile cleanup2(timer_trace);
-      const std::string timer_toml =
-          "[launcher]\nname = \"timer-orphan\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-          "\"]\nstop_timeout_ms = 100\n"
-          "[scheduler]\nmode = \"multi\"\nqueue = \"normal\"\nthreads = 2\n"
-          "[[module]]\nname = \"timer_stuck\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-          "params = { trace_file = \"" +
-          escape_toml_str(timer_trace) + "\", timer_block_ms = 2350 }\n";
+      for (const uint32_t budget_ms : {100U, 5000U}) {
+        const std::string timer_trace = make_temp_path("timer_orphan", ".log");
+        ScopedRemoveFile cleanup2(timer_trace);
+        const std::string timer_toml =
+            "[launcher]\nname = \"timer-orphan\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+            "\"]\nstop_timeout_ms = " + std::to_string(budget_ms) +
+            "\n"
+            "[scheduler]\nmode = \"multi\"\nqueue = \"normal\"\nthreads = 2\n"
+            "[[module]]\nname = \"timer_stuck\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+            "params = { trace_file = \"" +
+            escape_toml_str(timer_trace) + "\", timer_block_ms = 2350 }\n";
 
-      Launcher timer_launcher;
-      REQUIRE(timer_launcher.load_toml(timer_toml, "", &err));
-      REQUIRE(timer_launcher.start({}, &err));
-      REQUIRE(wait_for_condition(
-          [&timer_trace]() {
-            for (const auto& line : read_lines(timer_trace)) {
-              if (line == "timer_begin:2350") {
-                return true;
+        Launcher timer_launcher;
+        REQUIRE(timer_launcher.load_toml(timer_toml, "", &err));
+        REQUIRE(timer_launcher.start({}, &err));
+        REQUIRE(wait_for_condition(
+            [&timer_trace]() {
+              for (const auto& line : read_lines(timer_trace)) {
+                if (line == "timer_begin:2350") {
+                  return true;
+                }
               }
-            }
 
-            return false;
-          },
-          2000));
+              return false;
+            },
+            2000));
 
-      CHECK_FALSE(timer_launcher.stop_unit("timer_stuck", &err));
-      CHECK_FALSE(err.empty());
-      CHECK(wait_for_condition(
-          [&timer_trace]() {
-            for (const auto& line : read_lines(timer_trace)) {
-              if (line == "timer_end:2350") {
-                return true;
+        const bool clean = budget_ms > 2350U;
+        CHECK(timer_launcher.stop_unit("timer_stuck", &err) == clean);
+        CHECK(has_line_prefix(read_lines(timer_trace), "stop:timer_stuck") == clean);
+        CHECK(wait_for_condition(
+            [&timer_trace]() {
+              for (const auto& line : read_lines(timer_trace)) {
+                if (line == "timer_end:2350") {
+                  return true;
+                }
               }
-            }
 
-            return false;
-          },
-          4000));
-      timer_launcher.stop();
+              return false;
+            },
+            4000));
+        timer_launcher.stop();
+      }
     }
 
     SUBCASE("plugin_constructor_exception_in_serve_returns_error_without_terminating_host") {
@@ -4664,6 +5585,144 @@ delay_ms = 3000
       CHECK_FALSE(err.empty());
     }
 
+#if VLINK_TEST_HAS_CROSS_PROC
+    SUBCASE("watchdog_publishes_failure_together_with_restart_plan") {
+      std::string toml = "[launcher]\nname = \"watchdog-reaping\"\n";
+
+#ifndef _WIN32
+      SUBCASE("external_process") {
+        toml +=
+            "[[process]]\nname = \"worker\"\ncmd = \"/bin/sh\"\n"
+            "args = [\"-c\", \"trap 'sleep 1; exit 0' TERM; while :; do sleep 1; done\"]\n"
+            "watchdog_ms = 400\nstop_timeout_ms = 3000\nrestart = \"on_failure\"\nmax_restarts = 1\n"
+            "restart_delay_ms = 1000\n";
+      }
+#endif
+
+      SUBCASE("shared_host_with_slow_peer") {
+        toml += "plugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+                "\"]\n"
+                "[[group]]\nname = \"pair\"\nrestart = \"on_failure\"\nmax_restarts = 1\nrestart_delay_ms = 1000\n"
+                "[[module]]\nname = \"peer\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+                "mode = \"process\"\ngroup = \"pair\"\nparams = { stop_delay_ms = 400 }\n"
+                "[[module]]\nname = \"worker\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+                "mode = \"process\"\ngroup = \"pair\"\nrequired = true\nwatchdog_ms = 1200\nperiod_ms = 25\n";
+      }
+
+      Launcher launcher;
+      std::string err;
+      REQUIRE(launcher.load_toml(toml, "", &err));
+      REQUIRE(launcher.start({}, &err));
+      std::thread waiter([&launcher]() { (void)launcher.wait(); });
+      bool stopping = false;
+      bool premature_failure = false;
+      const bool scheduled = wait_for_condition(
+          [&launcher, &stopping, &premature_failure]() {
+            const auto st = launcher.unit_status("worker");
+            if (!st) {
+              return false;
+            }
+
+            if (st->state == Launcher::UnitState::kStopping && st->pid > 0) {
+              stopping = true;
+            }
+
+            if (st->state == Launcher::UnitState::kFailed) {
+              if (st->next_restart_ms < 0) {
+                premature_failure = true;
+              }
+
+              return st->next_restart_ms >= 0 && st->pid == -1;
+            }
+
+            return false;
+          },
+          6000);
+      launcher.request_stop();
+      waiter.join();
+      CHECK(stopping);
+      CHECK_FALSE(premature_failure);
+      CHECK(scheduled);
+    }
+
+    SUBCASE("shared_host_exits_when_last_optional_member_stops") {
+      for (const bool failed : {false, true}) {
+        Launcher launcher;
+        std::string err;
+        const std::string trace = make_temp_path("optional-host", ".log");
+        ScopedRemoveFile cleanup(trace);
+        const std::string toml =
+            "[launcher]\nname = \"optional-host\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+            "\"]\n[[group]]\nname = \"pair\"\nmax_restarts = 1\nrestart_delay_ms = 20\nrestart = \"" +
+            (failed ? "on_failure" : "always") +
+            "\"\n[[module]]\nname = \"first\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+            "mode = \"process\"\ngroup = \"pair\"\nparams = { stop_on_start = true }\n"
+            "[[module]]\nname = \"last\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+            "mode = \"process\"\ngroup = \"pair\"\nperiod_ms = 25\n" +
+            (failed ? "watchdog_ms = 500\n" : "") + "[module.params]\ntrace_file = \"" + escape_toml_str(trace) +
+            "\"\n" + (failed ? "" : "auto_stop_after = 3\n");
+        REQUIRE(launcher.load_toml(toml, "", &err));
+        REQUIRE(launcher.start({}, &err));
+        std::thread waiter([&launcher]() { (void)launcher.wait(); });
+        const bool restarted = wait_for_condition(
+            [&launcher, failed]() {
+              const auto first = launcher.unit_status("first");
+              const auto last = launcher.unit_status("last");
+              return first && last && first->restart_count == 1U && first->state == Launcher::UnitState::kStopped &&
+                     last->state == (failed ? Launcher::UnitState::kFailed : Launcher::UnitState::kStopped) &&
+                     last->pid == -1 && (!failed || last->exit_code != 0);
+            },
+            12000);
+
+        int32_t last_pid = 0;
+        size_t starts = 0U;
+
+        for (const auto& line : read_lines(trace)) {
+          const auto pos = line.find(":pid=");
+
+          if (pos != std::string::npos && Helpers::has_startwith(line, "init:last:")) {
+            const size_t begin = pos + 5U;
+            last_pid = static_cast<int32_t>(Helpers::to_long(line.substr(begin, line.find(':', begin) - begin)));
+            ++starts;
+          }
+        }
+
+        const bool exited =
+            last_pid > 0 &&
+            wait_for_condition([last_pid]() { return Utils::get_process_start_time(last_pid) == 0U; }, 4000);
+        launcher.request_stop();
+        waiter.join();
+        CHECK(restarted);
+        CHECK(starts == 2U);
+        CHECK(exited);
+      }
+    }
+
+    SUBCASE("host_watchdog_preserves_stopped_member") {
+      const std::string toml =
+          "[launcher]\nname = \"host-timeout\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+          "\"]\n[[group]]\nname = \"pair\"\n"
+          "[[module]]\nname = \"first\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "mode = \"process\"\ngroup = \"pair\"\nparams = { stop_on_start = true }\n"
+          "[[module]]\nname = \"last\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "mode = \"process\"\ngroup = \"pair\"\nrequired = true\nwatchdog_ms = 500\n"
+          "params = { stop_delay_ms = 1200 }\n";
+
+      Launcher launcher;
+      std::string err;
+      REQUIRE(launcher.load_toml(toml, "", &err));
+      REQUIRE(launcher.start({}, &err));
+      CHECK(launcher.wait() == 1);
+      const auto first = launcher.unit_status("first");
+      const auto last = launcher.unit_status("last");
+      REQUIRE(first.has_value());
+      REQUIRE(last.has_value());
+      CHECK(first->state == Launcher::UnitState::kStopped);
+      CHECK(first->last_error.empty());
+      CHECK(last->state == Launcher::UnitState::kFailed);
+      CHECK(last->last_error == "Watchdog timeout.");
+    }
+
     SUBCASE("multi_member_host_non_required_request_stop_keeps_required_member_running") {
       const std::string trace_path = make_temp_path("host_self_stop", ".log");
       ScopedRemoveFile cleanup(trace_path);
@@ -4680,12 +5739,19 @@ delay_ms = 3000
           "[[module]]\nname = \"helper\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
           "mode = \"process\"\ngroup = \"mix\"\nrequired = false\nperiod_ms = 20\n"
           "params = { trace_file = \"" +
-          escape_toml_str(trace_path) + "\", auto_stop_after = 2 }\n";
+          escape_toml_str(trace_path) + "\", auto_stop_after = 2, stop_delay_ms = 500 }\n";
 
       Launcher launcher;
       std::string err;
       REQUIRE(launcher.load_toml(toml, "", &err));
       REQUIRE(launcher.start({}, &err));
+
+      REQUIRE(wait_for_condition([&launcher]() {
+        const auto st = launcher.unit_status("helper");
+        return st && st->state == Launcher::UnitState::kStopping && !st->ready;
+      }));
+      CHECK_FALSE(launcher.start_group("mix", &err));
+      CHECK(err.find("is stopping") != std::string::npos);
 
       REQUIRE(wait_for_condition(
           [&trace_path]() {
@@ -4701,27 +5767,27 @@ delay_ms = 3000
 
       REQUIRE(wait_for_condition(
           [&launcher]() {
-            const auto st = find_unit_status(launcher, "helper");
+            const auto st = launcher.unit_status("helper");
             return st.has_value() && st->state == Launcher::UnitState::kStopped && !st->ready;
           },
           4000));
 
       CHECK(launcher.is_running());
 
-      const auto helper_st = find_unit_status(launcher, "helper");
-      const auto core_st = find_unit_status(launcher, "core");
+      const auto helper_st = launcher.unit_status("helper");
+      const auto core_st = launcher.unit_status("core");
       REQUIRE(helper_st.has_value());
       REQUIRE(core_st.has_value());
       CHECK(helper_st->state == Launcher::UnitState::kStopped);
       CHECK_FALSE(helper_st->ready);
+      CHECK(helper_st->pid == -1);
       CHECK(core_st->state == Launcher::UnitState::kRunning);
       CHECK(core_st->ready);
       const int32_t old_pid = core_st->pid;
 
-      // Even though 'core' is listed first and still Running, start_group("mix") must recover stopped 'helper'.
       REQUIRE(launcher.start_group("mix", &err));
-      const auto core_after = find_unit_status(launcher, "core");
-      const auto helper_after = find_unit_status(launcher, "helper");
+      const auto core_after = launcher.unit_status("core");
+      const auto helper_after = launcher.unit_status("helper");
       REQUIRE(core_after.has_value());
       REQUIRE(helper_after.has_value());
       CHECK(core_after->state == Launcher::UnitState::kRunning);
@@ -4729,8 +5795,106 @@ delay_ms = 3000
       CHECK(helper_after->state == Launcher::UnitState::kRunning);
       launcher.stop();
     }
+#endif
 
 #ifdef VLINK_ENABLE_COROUTINE
+    SUBCASE("co_exec_schedule_budget_includes_queue_wait_after_delay") {
+      std::atomic<bool> ran{false};
+      std::atomic<bool> timed_out{false};
+      LauncherScheduler sched;
+      REQUIRE(sched.start());
+      auto run = [](LauncherScheduler* scheduler, std::atomic<bool>* executed,
+                    std::atomic<bool>* timeout) -> Co::Task<void> {
+        (void)scheduler->post([]() { std::this_thread::sleep_for(std::chrono::milliseconds(150)); });
+
+        try {
+          co_await scheduler->co_exec(Schedule::Config(10U, MessageLoop::kNormalPriority, 40U),
+                                      [executed]() { executed->store(true, std::memory_order_release); });
+        } catch (const std::runtime_error& ex) {
+          timeout->store(Helpers::contains_substring(ex.what(), "schedule timeout"), std::memory_order_release);
+        }
+      };
+      REQUIRE(sched.co_spawn(run(&sched, &ran, &timed_out)));
+      CHECK(wait_for_condition([&timed_out]() { return timed_out.load(std::memory_order_acquire); }, 1500));
+      sched.stop();
+      CHECK_FALSE(ran.load(std::memory_order_acquire));
+    }
+
+    SUBCASE("context_co_exec_cancelled_after_delay_before_dispatch") {
+      CancellationSource cancel;
+      std::atomic<bool> ran{false};
+      LauncherScheduler sched;
+      LauncherContext::InitData init;
+      init.scheduler = &sched;
+      init.cancellation_token = cancel.token();
+      LauncherContext ctx(std::move(init));
+      REQUIRE(sched.start());
+
+      auto setup = sched.loop().invoke_task([&sched, &ctx, &ran, &cancel]() {
+        auto task = ctx.co_exec(Schedule::Config(10U), [&ran]() { ran.store(true, std::memory_order_release); });
+        return sched.co_spawn(std::move(task)) && sched.post([&sched, &cancel]() {
+          if (wait_for_condition([&sched]() { return sched.pending_tasks() > 0U; }, 2000)) {
+            (void)sched.post([&cancel]() { cancel.request_cancel(); });
+          }
+        });
+      });
+      REQUIRE(setup.get());
+      CHECK(wait_for_condition([&sched]() { return sched.active_coroutines() == 0U; }));
+      CHECK(cancel.is_cancellation_requested());
+      CHECK_FALSE(ran.load(std::memory_order_acquire));
+      sched.stop();
+    }
+
+    SUBCASE("stopping_during_delayed_co_exec_releases_the_step_before_restart") {
+      std::atomic<bool> entered{false};
+      std::atomic<bool> ran{false};
+      LauncherScheduler::Config cfg;
+      cfg.mode = LauncherScheduler::Mode::kDeterministic;
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.add_co_task("delayed", [&sched, &entered, &ran]() -> Co::Task<void> {
+        entered.store(true, std::memory_order_release);
+        co_await sched.co_exec(Schedule::Config(15000U), [&ran]() { ran.store(true, std::memory_order_release); });
+      }));
+      REQUIRE(sched.start());
+      auto step = [](LauncherScheduler* s) -> Co::Task<void> { (void)co_await s->co_step(); };
+      REQUIRE(sched.co_spawn(step(&sched)));
+      REQUIRE(wait_for_condition([&entered]() { return entered.load(std::memory_order_acquire); }));
+      sched.stop();
+      CHECK(sched.active_coroutines() == 0U);
+      CHECK_FALSE(ran.load(std::memory_order_acquire));
+      REQUIRE(sched.start());
+      sched.stop();
+    }
+
+    SUBCASE("abandoned_co_step_does_not_release_running_workers") {
+      LauncherScheduler::Config cfg;
+      cfg.mode = LauncherScheduler::Mode::kMulti;
+      cfg.threads = 2;
+      std::promise<void> entered;
+      std::promise<void> release;
+      auto gate = release.get_future().share();
+      std::atomic<int> calls{0};
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.add_task("worker", [&]() {
+        if (calls.fetch_add(1) == 0) {
+          entered.set_value();
+          (void)gate.wait_for(std::chrono::seconds(5));
+        }
+      }));
+      REQUIRE(sched.start());
+
+      auto step = sched.co_step();
+      step.native_handle().resume();
+      REQUIRE(entered.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+      step = {};
+      CHECK_FALSE(sched.step());
+      release.set_value();
+      REQUIRE(sched.wait_for_idle(5000));
+      CHECK(sched.step());
+      CHECK(calls.load() == 2);
+      sched.stop();
+    }
+
     SUBCASE("co_step_destroyed_after_stop_has_no_uaf") {
       Co::Task<bool> orphan_step;
 
@@ -4751,6 +5915,7 @@ delay_ms = 3000
     }
 #endif
 
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("manual_stop_suppresses_restart_always_until_explicit_start") {
       const std::string toml =
           "[launcher]\nname = \"manual-stop-rst\"\nstop_timeout_ms = 2000\n"
@@ -4827,6 +5992,8 @@ delay_ms = 3000
           "[[module]]\nname = \"cam\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
           "mode = \"process\"\ngroup = \"perception\"\n"
           "[[module]]\nname = \"fusion\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "mode = \"process\"\ngroup = \"perception\"\nafter = [\"imu\"]\n"
+          "[[module]]\nname = \"imu\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
           "mode = \"process\"\ngroup = \"perception\"\n";
 
       Launcher launcher;
@@ -4841,8 +6008,7 @@ delay_ms = 3000
         if (st.name == "cam") {
           cam_pid = st.pid;
           CHECK(st.host_key == "group:perception");
-          REQUIRE(st.colocated_units.size() == 1U);
-          CHECK(st.colocated_units[0] == "fusion");
+          CHECK(st.colocated_units == std::vector<std::string>{"fusion", "imu"});
         } else if (st.name == "fusion") {
           fusion_pid = st.pid;
         }
@@ -4850,6 +6016,11 @@ delay_ms = 3000
 
       CHECK(cam_pid > 0);
       CHECK(cam_pid == fusion_pid);
+      const auto cam = launcher.unit_status("cam");
+      REQUIRE(cam.has_value());
+      CHECK(cam->pid == cam_pid);
+      CHECK(cam->colocated_units == std::vector<std::string>{"fusion", "imu"});
+      CHECK_FALSE(launcher.unit_status("missing").has_value());
 
       CHECK_FALSE(launcher.stop_unit("cam", &err));
       CHECK(err.find("fusion") != std::string::npos);
@@ -4875,6 +6046,7 @@ delay_ms = 3000
 
       launcher.stop();
     }
+#endif
 
     SUBCASE("hard_depends_on_enforced_while_after_does_not_block") {
       const std::string toml =
@@ -4910,6 +6082,7 @@ delay_ms = 3000
       launcher.stop();
     }
 
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("cross_terminal_vlink_rpc_control_wait_ready_and_events") {
       const std::string inst_name = "ctl-inst-" + Uuid::random_hex(6);
 
@@ -4955,6 +6128,7 @@ delay_ms = 3000
       REQUIRE(Launcher::query_instance(inst_name, before, &err));
       CHECK(before.running);
       CHECK_FALSE(before.events.empty());
+      REQUIRE(before.units.size() == 4U);
 
       int64_t cam_pid_before = -1;
       int64_t planner_pid_before = -1;
@@ -4962,8 +6136,14 @@ delay_ms = 3000
       for (const auto& st : before.units) {
         if (st.name == "cam") {
           cam_pid_before = st.pid;
+          CHECK(st.colocated_units.empty());
         } else if (st.name == "planner") {
           planner_pid_before = st.pid;
+          CHECK(st.colocated_units.empty());
+        } else if (st.name == "g1") {
+          CHECK(st.colocated_units == std::vector<std::string>{"g2"});
+        } else if (st.name == "g2") {
+          CHECK(st.colocated_units == std::vector<std::string>{"g1"});
         }
       }
 
@@ -5012,11 +6192,13 @@ delay_ms = 3000
       serve_thread.join();
       CHECK(serve_rc == 0);
     }
+#endif
 
     SUBCASE("startup_visibility_request_id_trace_deployment_check_and_dag_diag") {
       {
         const std::string good_toml =
-            "[launcher]\nname = \"deploy-ok\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+            "[launcher]\nurl_prefix = \"dds://\"\nname = \"deploy-ok\"\nplugin_dirs = [\"" +
+            escape_toml_str(plugin_dir_path()) +
             "\"]\n"
             "[[module]]\nname = \"m_ok\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             "mode = \"process\"\n"
@@ -5047,13 +6229,7 @@ delay_ms = 3000
 
 #ifndef _WIN32
         const std::string custom_dir = make_temp_path("deploy_cwd", "");
-        struct ScopedRemoveDir final {
-          std::string path;
-          ~ScopedRemoveDir() {
-            std::error_code ec;
-            std::filesystem::remove_all(path, ec);
-          }
-        } cleanup_dir{custom_dir};
+        ScopedRemoveDir cleanup_dir{custom_dir};
         std::error_code ec;
         std::filesystem::create_directories(custom_dir, ec);
         REQUIRE_FALSE(ec);
@@ -5066,7 +6242,7 @@ delay_ms = 3000
 
         REQUIRE(::chmod(script_path.c_str(), 0755) == 0);
         const std::string rel_toml =
-            "[launcher]\nname = \"deploy-rel\"\n"
+            "[launcher]\nurl_prefix = \"dds://\"\nname = \"deploy-rel\"\n"
             "[[process]]\nname = \"p_rel\"\ncmd = \"./worker.sh\"\ncwd = \"" +
             escape_toml_str(custom_dir) +
             "\"\n"
@@ -5082,14 +6258,13 @@ delay_ms = 3000
         for (const auto& it : rel_items) {
           CHECK(it.ok);
         }
-
-        std::filesystem::remove_all(custom_dir, ec);
 #endif
       }
 
       {
         const std::string bad_toml =
-            "[launcher]\nname = \"deploy-bad\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+            "[launcher]\nurl_prefix = \"dds://\"\nname = \"deploy-bad\"\nplugin_dirs = [\"" +
+            escape_toml_str(plugin_dir_path()) +
             "\"]\n"
             "[[module]]\nname = \"m_bad\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"NoSuchClass\"\n"
             "[[process]]\nname = \"p_bad\"\ncmd = \"/no/such/vlink_binary_xyz\"\ncwd = \"/no/such/vlink_dir_xyz\"\n";
@@ -5185,6 +6360,17 @@ delay_ms = 3000
         REQUIRE(Launcher::query_instance(inst_name, live, &err));
         CHECK(live.phase == "running");
         CHECK(live.dag_tasks.size() == 2U);
+        REQUIRE(live.schedulers.size() == 1U);
+        CHECK(live.schedulers.front().stats.running);
+        CHECK(live.schedulers.front().config.tick_ms == 50U);
+        CHECK((live.schedulers.front().unit_indices == std::vector<uint32_t>{0U, 1U}));
+
+        LauncherClient client(inst_name);
+        Launcher::InstanceInfo light;
+        REQUIRE_MESSAGE(client.query(light, 0U, false, 2000, &err), err);
+        CHECK(light.units.size() == 2U);
+        CHECK(light.schedulers.empty());
+        CHECK(light.dag_tasks.empty());
 
         bool found_req_event = false;
         const std::string req_tag = "[req=" + ctl_res.request_id + "]";
@@ -5216,6 +6402,62 @@ delay_ms = 3000
   }
 
   TEST_CASE("vlink_native_ipc_discovery_isolation_and_embedded_proxy_server") {
+    SUBCASE("invalid_client_arguments_fail_before_discovery") {
+      Launcher::TransportConfig tr;
+      tr.url_prefix = "intra://local/";
+      std::string err;
+      CHECK_FALSE(Launcher::wait_instance_ready("", "", 100U, nullptr, &err, tr));
+      CHECK(Helpers::contains_substring(err, "empty"));
+      CHECK_FALSE(Launcher::wait_instance_ready(std::string(120U, 'a'), "", 100U, nullptr, &err, tr));
+      CHECK(Helpers::contains_substring(err, "maximum length"));
+
+      CHECK_FALSE(Launcher::stop_instance("missing", 100U, &err, tr));
+      CHECK(Helpers::contains_substring(err, "not found"));
+
+      LauncherClient client("missing", tr);
+      Launcher::ControlResult result;
+      CHECK_FALSE(client.control(Launcher::ControlOp::kStartUnit, std::string(257U, 'b'), result, 100U));
+      CHECK(result.code == "INVALID_ARGUMENT");
+    }
+
+#ifdef VLINK_SUPPORT_DDS
+    SUBCASE("stop_instance_confirms_exit_without_a_control_reply") {
+      Launcher::TransportConfig tr;
+      tr.security = false;
+      tr.url_prefix = "dds://stop_probe_" + Uuid::random_hex(6) + "/";
+      tr.control_url = tr.url_prefix + "control?qos=method&domain=183";
+      std::promise<void> received;
+      std::future<bool> stopped;
+
+      {
+        Server<Bytes, Bytes> server(tr.control_url, InitType::kWithoutInit);
+        server.set_discovery_enabled(false);
+        server.set_property("dds.ip", Utils::get_native_ip());
+        REQUIRE(server.init());
+        REQUIRE(server.listen_for_reply([&received](uint64_t, const Bytes&) { received.set_value(); }));
+        stopped = std::async(std::launch::async,
+                             [&tr]() { return Launcher::stop_instance("stop-probe", 6000U, nullptr, tr); });
+        REQUIRE(received.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+        CHECK(stopped.wait_for(std::chrono::milliseconds(400)) == std::future_status::timeout);
+      }
+
+      REQUIRE(stopped.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+      CHECK(stopped.get());
+    }
+#endif
+
+    SUBCASE("numeric_discovery_respects_short_readiness_timeout") {
+      Launcher::TransportConfig tr;
+      tr.url_prefix = "intra://missing_" + Uuid::random_hex(6) + "/";
+      tr.security = false;
+      std::string err;
+      ElapsedTimer elapsed;
+      elapsed.start();
+      CHECK_FALSE(Launcher::wait_instance_ready("12345", "", 20U, nullptr, &err, tr));
+      CHECK(Helpers::has_startwith(err, "Timed out"));
+      CHECK(elapsed.get() < 120);
+    }
+
     SUBCASE("launcher_client_persistent_rpc_pid_lookup_and_zero_discovery_leak") {
       ScopedEnvGuard no_proxy("VLINK_LAUNCHER_PROXY", "0");
       const int dom = 196;
@@ -5227,9 +6469,9 @@ delay_ms = 3000
           "[[module]]\nname = \"worker\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
           "mode = \"plugin\"\nperiod_ms = 40\n";
 
-      DiscoveryViewer viewer;
       std::mutex disc_mtx;
       bool saw_launcher_internal = false;
+      DiscoveryViewer viewer;
       viewer.register_callback([&disc_mtx, &saw_launcher_internal](const std::vector<DiscoveryViewer::Info>& list) {
         for (const auto& info : list) {
           if (info.url.find("launcher/") != std::string::npos) {
@@ -5293,6 +6535,12 @@ delay_ms = 3000
       CHECK(pid_snap.name == inst_name);
 
       Launcher::ControlResult ctl;
+      LauncherClient short_client(std::to_string(Utils::get_pid()), tcfg);
+      REQUIRE(wait_for_condition([&short_client, &pid_snap]() { return short_client.query(pid_snap, 590); }, 3000));
+      CHECK_FALSE(short_client.control(Launcher::ControlOp::kRestartUnit, "worker", ctl, 590, &err));
+      CHECK(ctl.code == "INSTANCE_NOT_FOUND");
+      REQUIRE(short_client.control(Launcher::ControlOp::kRestartUnit, "worker", ctl, 5000, &err));
+
       REQUIRE(client.control(Launcher::ControlOp::kRestartUnit, "worker", ctl, 5000, &err));
       CHECK(ctl.ok);
 
@@ -5356,12 +6604,12 @@ delay_ms = 3000
             [&plain_cli, &snap]() { return plain_cli.query(snap, 1000, nullptr) && snap.running; }, 5000, 50));
         CHECK(snap.name == plain_inst);
 
-        REQUIRE(Launcher::stop_instance(plain_inst, 5000, &err, plain_tcfg));
+        REQUIRE(Launcher::stop_instance(plain_inst, 2000, &err, plain_tcfg));
         serve_thread.join();
         CHECK(serve_rc == 0);
       }
 
-#ifdef VLINK_ENABLE_SECURITY
+#if defined(VLINK_ENABLE_SECURITY) && VLINK_TEST_HAS_CROSS_PROC
       const std::string enc_inst = "sec-enc-" + Uuid::random_hex(6);
       Launcher::Config enc_cfg = plain_cfg;
       enc_cfg.name = enc_inst;
@@ -5465,6 +6713,9 @@ delay_ms = 3000
       CHECK_FALSE(info.proxy_use_iox);
 
       ProxyAPI::Config api_cfg;
+#if !defined(VLINK_SUPPORT_DDS) && defined(VLINK_SUPPORT_DDSC)
+      api_cfg.dds_impl = "ddsc";
+#endif
       api_cfg.domain_id = 200;
       api_cfg.native = true;
       ProxyAPI api(api_cfg);
@@ -5474,8 +6725,8 @@ delay_ms = 3000
       api.wait_for_quit();
       CHECK(connected);
 
-      CHECK(Launcher::stop_instance(inst_name, 5000, &err, tcfg));
-      CHECK(bg.wait_for_finished(5000));
+      REQUIRE_MESSAGE(Launcher::stop_instance(inst_name, 5000, &err, tcfg), err);
+      REQUIRE(bg.wait_for_finished(5000));
       CHECK(bg.get_exit_code() == 0);
 
       Process bg_off;
@@ -5493,14 +6744,13 @@ delay_ms = 3000
           6000, 50));
       CHECK_FALSE(info_off.proxy_enabled);
 
-      CHECK(Launcher::stop_instance(inst_name, 5000, &err, tcfg));
-      CHECK(bg_off.wait_for_finished(5000));
+      REQUIRE_MESSAGE(Launcher::stop_instance(inst_name, 5000, &err, tcfg), err);
+      REQUIRE(bg_off.wait_for_finished(5000));
       CHECK(bg_off.get_exit_code() == 0);
     }
 #endif
 
     SUBCASE("url_prefix_validation_shm_and_custom_namespace_isolation") {
-      // 1. Validate shm://, shm2://, custom path prefix, and reject query/bad scheme.
       {
         Launcher l;
         std::string err;
@@ -5509,6 +6759,22 @@ delay_ms = 3000
                         "[[module]]\nname = \"m\"\nlib = \"x\"\n",
                         "", &err));
         CHECK(l.config().transport.url_prefix == "shm://robot_alpha/");
+
+        Launcher::Config cfg = l.config();
+
+        for (const std::string prefix : {"shm://", "shm2://"}) {
+          cfg.transport.control_url.clear();
+          cfg.transport.url_prefix = prefix;
+          cfg.name.assign(60U, 'a');
+          CHECK(l.set_config(cfg, &err));
+          cfg.name.push_back('b');
+          CHECK_FALSE(l.set_config(cfg, &err));
+          cfg.transport.control_url = prefix + std::string(80U, 'c') + "?domain=1";
+          CHECK(l.set_config(cfg, &err));
+          cfg.transport.control_url = prefix + std::string(81U, 'c');
+          CHECK_FALSE(l.set_config(cfg, &err));
+        }
+
         CHECK(
             l.load_toml("[launcher]\nname = \"p-shm2\"\nurl_prefix = \"shm2://\"\n"
                         "[[module]]\nname = \"m\"\nlib = \"x\"\n",
@@ -5523,7 +6789,6 @@ delay_ms = 3000
                         "", &err));
       }
 
-      // 1b. Full [proxy] and [proxy.bridge] TOML parsing and validation bounds.
       {
         const std::string full_proxy_toml =
             "[launcher]\nname = \"proxy-full\"\n"
@@ -5585,8 +6850,7 @@ delay_ms = 3000
                         "", &err));
       }
 
-#ifdef VLINK_TEST_SUPPORT_SHM2
-      // 2. Live shm2:// with custom namespace prefix (zero DDS QoS query) & cross-prefix isolation.
+#ifdef VLINK_SUPPORT_SHM2
       {
         const std::string inst_name = "shm2-pfx-" + Uuid::random_hex(6);
         const std::string pfx_a = "shm2://ut_" + Uuid::random_hex(4) + "/";
@@ -5650,7 +6914,6 @@ delay_ms = 3000
         CHECK(serve_rc == 0);
       }
 
-      // Explicit full channel URL overrides (announce_url / status_url / control_url / notify_url) end-to-end.
       {
         const std::string tag = Uuid::random_hex(5);
         const std::string inst_name = "full-url-" + tag;
@@ -5709,7 +6972,6 @@ delay_ms = 3000
         sth.join();
         CHECK(serve_rc == 0);
 
-        // Reject malformed or overlong full URL overrides.
         Launcher bad_l;
         CHECK_FALSE(
             bad_l.load_toml("[launcher]\nname = \"bad-full\"\nstatus_url = \"not-a-url\"\n"
@@ -5722,7 +6984,6 @@ delay_ms = 3000
       }
 #endif
 
-      // Reject port in prefix, overlong prefix/name, native intra with process unit, and invalid proxy combinations.
       {
         Launcher l;
         std::string err;
@@ -5769,9 +7030,11 @@ delay_ms = 3000
         std::string cli_err;
         CHECK_FALSE(bad_cli.query(dummy, 300, &cli_err));
         CHECK_FALSE(cli_err.empty());
+        Launcher::ControlResult result;
+        CHECK_FALSE(bad_cli.control(Launcher::ControlOp::kRestartUnit, "m1", result, 300));
+        CHECK(result.message == cli_err);
       }
 
-      // MultiLoop: worker B cancelling a timer running on worker A must wait for worker A to finish.
       {
         LauncherScheduler::Config scfg;
         scfg.name = "multi-cancel-wait";
@@ -5811,8 +7074,7 @@ delay_ms = 3000
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "fault_injection_zero_timeouts_restart_orphan_and_host_stdin") {
     SUBCASE("zero_start_timeout_inheritance_and_bounded_failure") {
-#ifndef _WIN32
-      // 1. Unit start_timeout_ms=0 inherits positive global start_timeout_ms=3000 -> succeeds.
+#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
       {
         const std::string toml =
             "[launcher]\nname = \"zero-inherit-ok\"\nstart_timeout_ms = 3000\nstop_timeout_ms = 2000\n"
@@ -5822,13 +7084,12 @@ delay_ms = 3000
         std::string err;
         REQUIRE(l.load_toml(toml, "", &err));
         REQUIRE(l.start({}, &err));
-        const auto st = find_unit_status(l, "p_ok");
+        const auto st = l.unit_status("p_ok");
         REQUIRE(st.has_value());
         CHECK(st->state == Launcher::UnitState::kRunning);
         l.stop();
       }
 
-      // 2. Global start_timeout_ms=0 with notify_ready=true raw process -> bounded fast failure + PID cleanup.
       {
         const std::string toml =
             "[launcher]\nname = \"zero-global-raw\"\nstart_timeout_ms = 0\nstop_timeout_ms = 2000\n"
@@ -5847,7 +7108,6 @@ delay_ms = 3000
         l.stop();
       }
 
-      // 3. Global start_timeout_ms=0 with managed host -> bounded failure + rollback.
       {
         const std::string toml =
             "[launcher]\nname = \"zero-global-host\"\nstart_timeout_ms = 0\nstop_timeout_ms = 2000\n"
@@ -5873,9 +7133,7 @@ delay_ms = 3000
     }
 
     SUBCASE("zero_restart_delay_sigkill_recovery_and_exhaustion_required_vs_optional") {
-#ifndef _WIN32
-      // A. Required=true: 2-member managed host + healthy sibling -> 1st SIGKILL recovers with backoff 0ms,
-      //    2nd SIGKILL exhausts max_restarts=1 -> wait() returns 1 and shuts down sibling.
+#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
       {
         const std::string toml =
             "[launcher]\nname = \"zero-backoff-req\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
@@ -5909,7 +7167,7 @@ delay_ms = 3000
           }
         } jg{l, wt};
 
-        const auto st0 = find_unit_status(l, "h1");
+        const auto st0 = l.unit_status("h1");
         REQUIRE(st0.has_value());
         const int64_t pid0 = st0->pid;
         REQUIRE(pid0 > 0);
@@ -5919,8 +7177,8 @@ delay_ms = 3000
         int64_t pid1 = -1;
         const bool recovered = wait_for_condition(
             [&l, pid0, &pid1]() {
-              const auto s1 = find_unit_status(l, "h1");
-              const auto s2 = find_unit_status(l, "h2");
+              const auto s1 = l.unit_status("h1");
+              const auto s2 = l.unit_status("h2");
               if (s1 && s2 && s1->state == Launcher::UnitState::kRunning &&
                   s2->state == Launcher::UnitState::kRunning && s1->pid > 0 && s1->pid != pid0 && s1->pid == s2->pid &&
                   s1->restart_count == 1U) {
@@ -5947,7 +7205,6 @@ delay_ms = 3000
         CHECK_FALSE(l.is_running());
       }
 
-      // B. Required=false raw process with restart_delay_ms=0, max_restarts=1 -> exhaustion keeps healthy sibling up.
       {
         const std::string toml =
             "[launcher]\nname = \"zero-backoff-opt\"\nstop_timeout_ms = 2000\n[proxy]\nenabled = false\n"
@@ -5973,7 +7230,7 @@ delay_ms = 3000
           }
         } jg{l, wt};
 
-        const auto st0 = find_unit_status(l, "opt_worker");
+        const auto st0 = l.unit_status("opt_worker");
         REQUIRE(st0.has_value());
         const int64_t pid0 = st0->pid;
         REQUIRE(pid0 > 0);
@@ -5982,7 +7239,7 @@ delay_ms = 3000
         int64_t pid1 = -1;
         REQUIRE(wait_for_condition(
             [&l, pid0, &pid1]() {
-              const auto s = find_unit_status(l, "opt_worker");
+              const auto s = l.unit_status("opt_worker");
               if (s && s->state == Launcher::UnitState::kRunning && s->pid > 0 && s->pid != pid0 &&
                   s->restart_count == 1U) {
                 pid1 = s->pid;
@@ -5995,13 +7252,13 @@ delay_ms = 3000
         REQUIRE(::kill(static_cast<pid_t>(pid1), SIGKILL) == 0);
         REQUIRE(wait_for_condition(
             [&l]() {
-              const auto s = find_unit_status(l, "opt_worker");
+              const auto s = l.unit_status("opt_worker");
               return s && s->state == Launcher::UnitState::kFailed;
             },
             4000, 30));
 
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        const auto h = find_unit_status(l, "healthy");
+        const auto h = l.unit_status("healthy");
         REQUIRE(h.has_value());
         CHECK(h->state == Launcher::UnitState::kRunning);
         CHECK(l.is_running());
@@ -6014,7 +7271,6 @@ delay_ms = 3000
     }
 
     SUBCASE("scheduler_zero_delay_timers_cycle_vs_missing_dep_and_loop_thread_coro_step") {
-      // 1. has_cycle() false on missing dependency vs true on real cycle.
       {
         LauncherScheduler::Config scfg;
         scfg.name = "dag-missing-vs-cycle";
@@ -6032,7 +7288,6 @@ delay_ms = 3000
         CHECK(cyc.has_cycle());
       }
 
-      // 2. add_timer(0) one-shot and repeat on both kEvent and kWheel.
       for (const auto backend : {LauncherScheduler::TimerBackend::kEvent, LauncherScheduler::TimerBackend::kWheel}) {
         LauncherScheduler::Config scfg;
         scfg.name = "zero-timer-test";
@@ -6065,7 +7320,6 @@ delay_ms = 3000
         sched.stop();
       }
 
-      // 3. kWheel one-shot cancel: before expiry, queued-after-expiry (while loop blocked), and inside callback.
       {
         LauncherScheduler::Config scfg;
         scfg.name = "wheel-cancel-tri";
@@ -6106,7 +7360,6 @@ delay_ms = 3000
       }
 
 #ifdef VLINK_ENABLE_COROUTINE
-      // 4. Calling sync step() on loop thread with mixed coroutine DAG returns false without running sync prefix.
       {
         LauncherScheduler::Config scfg;
         scfg.name = "loop-thread-coro-reject";
@@ -6128,13 +7381,63 @@ delay_ms = 3000
         CHECK(sync_runs.load(std::memory_order_relaxed) == 0);
         CHECK(coro_runs.load(std::memory_order_relaxed) == 0);
 
-        // External step() / co_step() succeeds afterwards.
         CHECK(sched.step());
         CHECK(sync_runs.load(std::memory_order_relaxed) == 1);
         CHECK(coro_runs.load(std::memory_order_relaxed) == 1);
         sched.stop();
       }
 #endif
+    }
+
+#if VLINK_TEST_HAS_CROSS_PROC
+    SUBCASE("delayed_start_rechecks_hard_dependencies_but_preserves_soft_order") {
+      const std::string toml =
+          "[launcher]\nname = \"delayed-dep\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+          "\"]\n[proxy]\nenabled = false\n"
+          "[[process]]\nname = \"early\"\ncmd = \"" +
+          escape_toml_str(standalone_test_bin()) +
+          "\"\nargs = [\"--period-ms\", \"20\", \"--params\", '{\"auto_stop_after\":2}']\nnotify_ready = true\n"
+          "[[module]]\nname = \"late\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "delay_ms = 600\n";
+      std::string err;
+      Launcher launcher;
+      REQUIRE(launcher.load_toml(toml + "depends_on = [\"early\"]\n", "", &err));
+      CHECK_FALSE(launcher.start({}, &err));
+      CHECK(err.find("upstream hard dependencies") != std::string::npos);
+      REQUIRE(launcher.load_toml(toml + "after = [\"early\"]\n", "", &err));
+      REQUIRE(launcher.start({}, &err));
+      const auto early = launcher.unit_status("early");
+      REQUIRE(early.has_value());
+      CHECK(early->state == Launcher::UnitState::kStopped);
+      launcher.stop();
+    }
+#endif
+
+    SUBCASE("shutdown_does_not_stop_a_module_still_initializing_during_hot_restart") {
+      const std::string trace = make_temp_path("restart_init", ".log");
+      ScopedRemoveFile cleanup(trace);
+      const std::string toml =
+          "[launcher]\nname = \"restart-init\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+          "\"]\nstop_timeout_ms = 100\n[proxy]\nenabled = false\n"
+          "[scheduler]\nmode = \"multi\"\nthreads = 2\n"
+          "[[module]]\nname = \"probe\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+          "params = { init_wait_ms = 800, init_respect_cancel = false, trace_file = \"" +
+          escape_toml_str(trace) + "\" }\n";
+      Launcher launcher;
+      std::string err;
+      REQUIRE(launcher.load_toml(toml, "", &err));
+      REQUIRE(launcher.start({}, &err));
+      auto restart = std::async(std::launch::async, [&launcher]() { return launcher.restart_unit("probe"); });
+      CHECK(wait_for_condition([&trace]() {
+        const auto lines = read_lines(trace);
+        return std::count_if(lines.begin(), lines.end(),
+                             [](const std::string& line) { return Helpers::has_startwith(line, "init:probe:"); }) == 2;
+      }));
+      launcher.request_stop();
+      CHECK_FALSE(restart.get());
+      launcher.stop();
+      const auto lines = read_lines(trace);
+      CHECK(std::count(lines.begin(), lines.end(), "stop:probe") == 1);
     }
 
     SUBCASE("orphaned_plugin_preserves_second_library_reload_and_sibling_start") {
@@ -6152,17 +7455,14 @@ delay_ms = 3000
       REQUIRE(l.load_toml(toml, "", &err));
       REQUIRE(l.start({}, &err));
 
-      // Force stuck to become orphaned via hot restart_unit timeout.
       CHECK_FALSE(l.restart_unit("stuck", &err));
-      const auto stuck_st = find_unit_status(l, "stuck");
+      const auto stuck_st = l.unit_status("stuck");
       REQUIRE(stuck_st.has_value());
       CHECK(stuck_st->state == Launcher::UnitState::kFailed);
 
-      // Healthy module in second library can still stop & restart cleanly while first library is pinned.
       REQUIRE(l.stop_unit("healthy_other_lib", &err));
       REQUIRE(l.start_unit("healthy_other_lib", &err));
 
-      // Full stop() + second start() still reloads second library cleanly without pinning pollution.
       l.stop();
       std::this_thread::sleep_for(std::chrono::milliseconds(650));
 
@@ -6173,20 +7473,18 @@ delay_ms = 3000
           "mode = \"plugin\"\n";
       REQUIRE(l.load_toml(toml2, "", &err));
       REQUIRE(l.start({}, &err));
-      const auto st2 = find_unit_status(l, "healthy_other_lib");
+      const auto st2 = l.unit_status("healthy_other_lib");
       REQUIRE(st2.has_value());
       CHECK(st2->state == Launcher::UnitState::kRunning);
       l.stop();
     }
 
     SUBCASE("cross_container_hot_group_restart_respects_container_order_and_external_deps") {
-#ifndef _WIN32
+#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
       const std::string trace_file = make_temp_path("xcont_grp", ".log");
       ScopedRemoveFile cleanup_trace(trace_file);
       const std::string esc_trace = escape_toml_str(trace_file);
 
-      // Declare members in REVERSE dependency order to verify container_order sorting:
-      // P (raw) <- H1, H2 (shared host) <- Q (plugin) <- ext_down (external hard dependent).
       const std::string toml =
           "[launcher]\nname = \"xcont-grp\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
           "\"]\nstop_timeout_ms = 2000\n[proxy]\nenabled = false\n"
@@ -6215,45 +7513,41 @@ delay_ms = 3000
       REQUIRE(l.set_config(cfg, &err));
       REQUIRE(l.start({}, &err));
 
-      const int64_t h1_pid0 = find_unit_status(l, "H1")->pid;
-      const int64_t h2_pid0 = find_unit_status(l, "H2")->pid;
-      const int64_t p_pid0 = find_unit_status(l, "P")->pid;
+      const int64_t h1_pid0 = l.unit_status("H1")->pid;
+      const int64_t h2_pid0 = l.unit_status("H2")->pid;
+      const int64_t p_pid0 = l.unit_status("P")->pid;
       REQUIRE(h1_pid0 > 0);
       CHECK(h1_pid0 == h2_pid0);
       REQUIRE(p_pid0 > 0);
 
-      // External hard dependent blocks stop_group.
       CHECK_FALSE(l.stop_group("pipe", &err));
       CHECK(err.find("ext_down") != std::string::npos);
 
-      // restart_group preserves ext_down and rotates PIDs of P and shared host(H1, H2).
       REQUIRE(l.restart_group("pipe", &err));
-      const int64_t h1_pid1 = find_unit_status(l, "H1")->pid;
-      const int64_t h2_pid1 = find_unit_status(l, "H2")->pid;
-      const int64_t p_pid1 = find_unit_status(l, "P")->pid;
+      const int64_t h1_pid1 = l.unit_status("H1")->pid;
+      const int64_t h2_pid1 = l.unit_status("H2")->pid;
+      const int64_t p_pid1 = l.unit_status("P")->pid;
       CHECK(h1_pid1 > 0);
       CHECK(h1_pid1 == h2_pid1);
       CHECK(h1_pid1 != h1_pid0);
       CHECK(p_pid1 != p_pid0);
-      CHECK(find_unit_status(l, "Q")->state == Launcher::UnitState::kRunning);
-      CHECK(find_unit_status(l, "ext_down")->state == Launcher::UnitState::kRunning);
+      CHECK(l.unit_status("Q")->state == Launcher::UnitState::kRunning);
+      CHECK(l.unit_status("ext_down")->state == Launcher::UnitState::kRunning);
 
-      // Stopping ext_down unblocks stop_group -> start_group.
       REQUIRE(l.stop_unit("ext_down", &err));
       REQUIRE(l.stop_group("pipe", &err));
       REQUIRE(l.start_group("pipe", &err));
-      CHECK(find_unit_status(l, "Q")->state == Launcher::UnitState::kRunning);
+      CHECK(l.unit_status("Q")->state == Launcher::UnitState::kRunning);
       l.stop();
 #endif
     }
 
     SUBCASE("sanitized_instance_name_collision_rejected_and_host_stdin_faults") {
-      // 1. Instance name sanitization collision: "rig/a" vs "rig_a" on same domain.
       {
         constexpr uint16_t dom = 203U;
         const std::string real_name = "rig/a-" + Uuid::random_hex(4);
         std::string fake_name = real_name;
-        fake_name[3] = '_';  // Collides after URL sanitization ('/' -> '_').
+        fake_name[3] = '_';
 
         Launcher::Config cfg;
         cfg.name = real_name;
@@ -6303,7 +7597,6 @@ delay_ms = 3000
         CHECK_FALSE(fake_cli.control(Launcher::ControlOp::kStopUnit, "w", fake_ctl, 2000, &err));
         CHECK(fake_ctl.code == "INSTANCE_MISMATCH");
 
-        // Real instance remained untouched and running.
         Launcher::InstanceInfo still_ok;
         REQUIRE(real_cli.query(still_ok, 1000, &err));
         CHECK(still_ok.running);
@@ -6314,41 +7607,24 @@ delay_ms = 3000
         CHECK(serve_rc == 0);
       }
 
-      // 2. Host stdin malformed JSON / EOF / wrong types / multi-chunk (>4096B) payload.
-      auto run_host_with_stdin = [](const std::string& input) -> int {
+      auto check_invalid_host_spec = [](const std::string& input) {
         Process host;
         host.set_inherit_environment(true);
         host.set_process_mode(Process::kForwardedMode);
         host.start(launcher_server_bin(), {"host"});
-        if (!host.wait_for_started(3000)) {
-          return -99;
-        }
-        if (!input.empty()) {
-          size_t off = 0U;
-          while (off < input.size()) {
-            const int64_t n = host.write(input.data() + off, input.size() - off);
-            if (n <= 0) {
-              break;
-            }
-            off += static_cast<size_t>(n);
-          }
-        }
+        REQUIRE(host.wait_for_started(3000));
+        REQUIRE(host.write(input) == input.size());
         host.close_write_channel();
-        if (!host.wait_for_finished(5000)) {
-          host.kill();
-          (void)host.wait_for_finished(1000);
-          return -98;
-        }
-        return host.get_exit_code();
+        REQUIRE(host.wait_for_finished(5000));
+        CHECK(host.get_exit_status() == Process::kNormalExitStatus);
+        CHECK(host.get_exit_code() == 1);
       };
 
-      CHECK(run_host_with_stdin("{\"name\":\"trunc\"") != 0);
-      CHECK(run_host_with_stdin("[]\n") != 0);
-      CHECK(run_host_with_stdin("{\"name\":\"bad\",\"modules\":123}\n") != 0);
+      check_invalid_host_spec("{\"name\":\"trunc\"");
+      check_invalid_host_spec("[]\n");
+      check_invalid_host_spec("{\"name\":\"bad\",\"modules\":123}\n");
 
-      // Large valid host spec (>5000 bytes, spans multiple 4096B stdin read chunks) via full Launcher -> host
-      // handshake.
-      {
+      if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
         const std::string big_pad(4600U, 'x');
         const std::string toml =
             "[launcher]\nname = \"big-host-spec\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
@@ -6363,7 +7639,7 @@ delay_ms = 3000
         bcfg.host_bin = launcher_server_bin();
         REQUIRE(big_l.set_config(bcfg, &berr));
         REQUIRE(big_l.start({}, &berr));
-        const auto st = find_unit_status(big_l, "m_big");
+        const auto st = big_l.unit_status("m_big");
         REQUIRE(st.has_value());
         CHECK(st->state == Launcher::UnitState::kRunning);
         big_l.stop();
@@ -6374,11 +7650,11 @@ delay_ms = 3000
 #ifndef _WIN32
       std::string err;
 
-      // 1. Missing host_bin when process module present.
       {
         Launcher l;
         const std::string toml =
-            "[launcher]\nname = \"dep-nohost\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+            "[launcher]\nurl_prefix = \"dds://\"\nname = \"dep-nohost\"\nplugin_dirs = [\"" +
+            escape_toml_str(plugin_dir_path()) +
             "\"]\n[[module]]\nname = \"m1\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             "mode = \"process\"\n";
         REQUIRE(l.load_toml(toml, "", &err));
@@ -6396,7 +7672,6 @@ delay_ms = 3000
         CHECK(saw_host_fail);
       }
 
-      // 2. Ambiguous multi-class plugin without class specified.
       {
         Launcher l;
         const std::string toml =
@@ -6408,16 +7683,9 @@ delay_ms = 3000
         CHECK_FALSE(err.empty());
       }
 
-      // 3. Non-executable file & relative PATH=bin resolved against cwd=X (with decoy in parent).
       {
         const std::string root = make_temp_path("dep_relpath", "");
-        struct ScopedRemoveDir final {
-          std::string path;
-          ~ScopedRemoveDir() {
-            std::error_code ec;
-            std::filesystem::remove_all(path, ec);
-          }
-        } cleanup_root{root};
+        ScopedRemoveDir cleanup_root{root};
         const std::string sub_cwd = root + "/sub";
         const std::string sub_bin = sub_cwd + "/bin";
         std::error_code ec;
@@ -6435,11 +7703,10 @@ delay_ms = 3000
         REQUIRE(::chmod(real_tool.c_str(), 0755) == 0);
         REQUIRE(::chmod(nonexec_tool.c_str(), 0644) == 0);
 
-        // Passing relative PATH against cwd.
         {
           Launcher l;
           const std::string toml =
-              "[launcher]\nname = \"dep-relpath-ok\"\n"
+              "[launcher]\nurl_prefix = \"dds://\"\nname = \"dep-relpath-ok\"\n"
               "[[process]]\nname = \"p_rel\"\ncmd = \"tool.sh\"\ncwd = \"" +
               escape_toml_str(sub_cwd) + "\"\nenv = { PATH = \"bin\" }\n";
           REQUIRE(l.load_toml(toml, "", &err));
@@ -6454,19 +7721,16 @@ delay_ms = 3000
           CHECK(matched);
         }
 
-        // Failing non-executable script.
         {
           Launcher l;
           const std::string toml =
-              "[launcher]\nname = \"dep-nonexec\"\n"
+              "[launcher]\nurl_prefix = \"dds://\"\nname = \"dep-nonexec\"\n"
               "[[process]]\nname = \"p_nx\"\ncmd = \"" +
               escape_toml_str(nonexec_tool) + "\"\n";
           REQUIRE(l.load_toml(toml, "", &err));
           std::vector<Launcher::DeploymentCheckItem> items;
           CHECK_FALSE(l.validate_deployment({}, items, &err));
         }
-
-        std::filesystem::remove_all(root, ec);
       }
 #endif
     }
@@ -6480,8 +7744,6 @@ delay_ms = 3000
       const std::string esc_trace = escape_toml_str(trace_file);
       const std::string prefix = "intra://tri_" + Uuid::random_hex(4) + "/";
 
-      // A. Fixed ring capacity=2 (overriding ctor default 3 via params.max_queue):
-      //    block frame 1, publish 2..7 -> must process 1, 6, 7 with drop=4.
       {
         const std::string toml = "[launcher]\nname = \"tri-fifo\"\nplugin_dirs = [\"" +
                                  escape_toml_str(plugin_dir_path()) +
@@ -6506,16 +7768,14 @@ delay_ms = 3000
         REQUIRE(imu_pub.has_inited());
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
 
-        // 0/2 aux ready -> primary dropped without triggering on_proc.
         (void)cam_pub.publish(make_bytes("c0"));
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        // 1/2 aux ready -> still gated!
+
         (void)lidar_pub.publish(make_bytes("l0"));
         (void)cam_pub.publish(make_bytes("c0b"));
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         CHECK(read_file_text(trace_file).find("tri_proc:") == std::string::npos);
 
-        // 2/2 aux ready -> wait deterministically for frame 1 to enter on_proc, then burst 2..7.
         (void)imu_pub.publish("imu1");
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         (void)cam_pub.publish(make_bytes("c1"));
@@ -6541,7 +7801,6 @@ delay_ms = 3000
         CHECK(trace.find(":proc=3:drop=4:overlap=0") != std::string::npos);
       }
 
-      // B. latest_only=true: block frame 1, publish 2..7 -> processes 1, 7 with drop=5.
       {
         const std::string trace2 = make_temp_path("tri_latest", ".log");
         ScopedRemoveFile cleanup2(trace2);
@@ -6589,7 +7848,6 @@ delay_ms = 3000
     }
 
     SUBCASE("component_start_failure_rollback_and_on_proc_exception_counting") {
-      // 1. on_component_start returns false -> clean rollback, no leak, subsequent start succeeds.
       {
         const std::string trace = make_temp_path("tri_failstart", ".log");
         ScopedRemoveFile cleanup(trace);
@@ -6610,7 +7868,6 @@ delay_ms = 3000
         l.stop();
       }
 
-      // 2. on_proc throws on frame 1 -> processed_count excludes throwing frame, drop=0, frame 2 succeeds.
       {
         const std::string trace = make_temp_path("tri_throw", ".log");
         ScopedRemoveFile cleanup(trace);
@@ -6650,12 +7907,13 @@ delay_ms = 3000
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "algorithm_e2e_autonomous_driving_live_fault_isolation_and_recovery") {
-#ifndef _WIN32
+#if !defined(_WIN32) && defined(VLINK_SUPPORT_DDS)
     const std::string trace_file = make_temp_path("algo_ad_e2e", ".log");
     ScopedRemoveFile cleanup_trace(trace_file);
     const std::string esc_trace = escape_toml_str(trace_file);
     const std::string inst_name = "ad-e2e-" + Uuid::random_hex(6);
     constexpr uint16_t dom = 204U;
+    constexpr int kFrameTimeoutMs = 6000;
     const std::string tag = Uuid::random_hex(4);
     const std::string lidar_url = "dds://ad_" + tag + "/lidar?domain=205";
     const std::string imu_url = "dds://ad_" + tag + "/imu?domain=205";
@@ -6670,7 +7928,9 @@ delay_ms = 3000
         "[proxy]\nenabled = false\n"
         "[scheduler]\nmode = \"multi\"\nthreads = 2\nqueue = \"priority\"\n"
         "[[group]]\nname = \"perception\"\nrestart = \"on_failure\"\nrestart_delay_ms = 50\nmax_restarts = 5\n"
-        "watchdog_ms = 3000\n"
+        "watchdog_ms = " +
+        std::to_string(kFrameTimeoutMs) +
+        "\n"
         "[[module]]\nname = \"lidar_drv\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"AlgoPointCloudSensor\"\n"
         "mode = \"plugin\"\nperiod_ms = 30\nparams = { trace_file = \"" +
         esc_trace + "\", topic = \"" + lidar_url +
@@ -6724,7 +7984,6 @@ delay_ms = 3000
     tcfg.domain_id = dom;
     tcfg.security = false;
 
-    // Phase 1 (Pre-fault): wait ready and verify fusion -> planner receives frames from gen-0 PID.
     std::string err;
     REQUIRE(Launcher::wait_instance_ready(inst_name, "", 8000, nullptr, &err, tcfg));
     LauncherClient cli(inst_name, tcfg);
@@ -6738,15 +7997,22 @@ delay_ms = 3000
       }
     }
     REQUIRE(perc_pid0 > 0);
-    const std::string gen0_tag = ":pid=" + std::to_string(perc_pid0);
-    REQUIRE(wait_for_condition(
-        [&trace_file, &gen0_tag]() {
-          const std::string t = read_file_text(trace_file);
-          return t.find("algo_plan_rx:") != std::string::npos && t.find(gen0_tag) != std::string::npos;
-        },
-        6000, 40));
+    auto wait_for_planner_frame = [&trace_file](int64_t pid) {
+      const std::string tag = ":pid=" + std::to_string(pid);
+      return wait_for_condition(
+          [&trace_file, &tag]() {
+            for (const auto& line : read_lines(trace_file)) {
+              if (Helpers::has_startwith(line, "algo_plan_rx:planner:") && Helpers::has_endwith(line, tag)) {
+                return true;
+              }
+            }
 
-    // Phase 2A: Live cross-terminal group hot restart of perception (control_rt & planner stay untouched).
+            return false;
+          },
+          kFrameTimeoutMs, 40);
+    };
+    REQUIRE(wait_for_planner_frame(perc_pid0));
+
     Launcher::ControlResult ctl_res;
     REQUIRE(cli.control(Launcher::ControlOp::kRestartGroup, "perception", ctl_res, 8000, &err));
     CHECK(ctl_res.ok);
@@ -6764,8 +8030,8 @@ delay_ms = 3000
     }
     REQUIRE(perc_pid1 > 0);
     CHECK(perc_pid1 != perc_pid0);
+    REQUIRE(wait_for_planner_frame(perc_pid1));
 
-    // Phase 2B: External SIGKILL (simulating CUDA OOM crash) -> supervisor self-heals perception group.
     REQUIRE(::kill(static_cast<pid_t>(perc_pid1), SIGKILL) == 0);
 
     int64_t perc_pid2 = -1;
@@ -6786,15 +8052,7 @@ delay_ms = 3000
         },
         8000, 50));
 
-    // Phase 3 (Post-recovery): planner receives frames from gen-2 PID, control_rt never restarted and ticked
-    // continuously.
-    const std::string gen2_tag = ":pid=" + std::to_string(perc_pid2);
-    REQUIRE(wait_for_condition(
-        [&trace_file, &gen2_tag]() {
-          const std::string t = read_file_text(trace_file);
-          return t.find("algo_plan_rx:") != std::string::npos && t.find(gen2_tag) != std::string::npos;
-        },
-        6000, 40));
+    REQUIRE(wait_for_planner_frame(perc_pid2));
 
     REQUIRE(Launcher::stop_instance(inst_name, 5000, &err, tcfg));
     serve_thread.join();
@@ -6803,7 +8061,7 @@ delay_ms = 3000
     const std::string final_trace = read_file_text(trace_file);
     CHECK(final_trace.find(":corrupt=0:overlap=0:nonmono=0") != std::string::npos);
     CHECK(final_trace.find("algo_ctrl_stop:control_rt:ticks=") != std::string::npos);
-    // Extract control_rt ticks and verify continuous execution across both perception disruptions.
+
     const size_t tpos = final_trace.find("algo_ctrl_stop:control_rt:ticks=");
     REQUIRE(tpos != std::string::npos);
     const int64_t ctrl_ticks = std::strtoll(final_trace.c_str() + tpos + 32U, nullptr, 10);
@@ -6859,7 +8117,6 @@ delay_ms = 3000
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "protocol_name_length_validation_and_cli_intra_to_dds_mode_switch") {
-    // 1. Names exceeding 256-byte wire limit are rejected at validation time.
     {
       const std::string long_name(257U, 'a');
       Launcher l;
@@ -6873,7 +8130,6 @@ delay_ms = 3000
           l.load_toml("[launcher]\nname = \"" + long_name + "\"\n[[module]]\nname = \"m\"\nlib = \"x\"\n", "", &err));
       CHECK(err.find("256") != std::string::npos);
 
-      // Group name reserves 6 bytes for "group:" runner_key prefix (max 250 bytes).
       const std::string group_251(251U, 'g');
       err.clear();
       CHECK_FALSE(l.load_toml("[launcher]\nname = \"ok\"\n[[group]]\nname = \"" + group_251 +
@@ -6888,7 +8144,6 @@ delay_ms = 3000
                         "", &err));
     }
 
-    // 2. Valid intra:// + mode="plugin" manifest can switch to --unit-mode process --url-prefix dds:// on CLI.
     {
       const std::string manifest = make_temp_path("intra_switch", ".toml");
       ScopedRemoveFile cleanup(manifest);
@@ -6908,7 +8163,6 @@ delay_ms = 3000
       CHECK(proc.get_exit_code() == 0);
     }
 
-    // 3. [[process]] manifest with env VLINK_LAUNCHER_URL_PREFIX=intra:// succeeds when CLI passes --url-prefix dds://.
     {
       const std::string manifest = make_temp_path("env_intra_cli_dds", ".toml");
       ScopedRemoveFile cleanup(manifest);
@@ -6929,8 +8183,50 @@ delay_ms = 3000
     }
   }
 
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "kmulti_failed_step_waits_for_running_siblings") {
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    std::atomic<int> entered{0};
+    std::atomic<int> tail_runs{0};
+    LauncherScheduler::Config cfg;
+    cfg.mode = LauncherScheduler::Mode::kMulti;
+    cfg.threads = 2U;
+    LauncherScheduler sched(cfg);
+    auto block = [&entered, &gate]() {
+      entered.fetch_add(1, std::memory_order_release);
+      (void)gate.wait_for(std::chrono::seconds(10));
+    };
+
+    REQUIRE(sched.add_task("a", block));
+    REQUIRE(sched.add_task("b", block));
+    REQUIRE(sched.add_task("tail", [&tail_runs]() { tail_runs.fetch_add(1, std::memory_order_relaxed); }));
+    REQUIRE(sched.start());
+    auto step = std::async(std::launch::async, [&sched]() { return sched.step(); });
+    CHECK(wait_for_condition([&entered]() { return entered.load(std::memory_order_acquire) == 2; }));
+
+    auto marker = sched.post_handle([]() {});
+    const size_t capacity = sched.loop().get_max_task_count();
+    size_t posted = 0U;
+
+    while (posted < capacity && sched.post([]() {})) {
+      ++posted;
+    }
+
+    CHECK(posted == capacity);
+    CHECK(marker.wait(3000));
+    CHECK(marker.state() == TaskExecutionState::kDropped);
+    CHECK(step.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+    release.set_value();
+    CHECK_FALSE(step.get());
+    CHECK(tail_runs.load(std::memory_order_relaxed) == 0);
+    REQUIRE(sched.wait_for_idle(5000));
+    REQUIRE(sched.step());
+    CHECK(tail_runs.load(std::memory_order_relaxed) == 1);
+    CHECK(sched.step_count() == 1U);
+    sched.stop();
+  }
+
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "kmulti_self_stop_step_no_uaf_and_backpressure_cancellation") {
-    // 1. External step() racing with in-task self-stop in kMulti must not UAF SyncGraph/StepSyncState.
     for (int iter = 0; iter < 5; ++iter) {
       LauncherScheduler::Config cfg;
       cfg.name = "multi-self-stop";
@@ -6950,7 +8246,6 @@ delay_ms = 3000
     }
 
 #ifdef VLINK_ENABLE_COROUTINE
-    // 2. kMulti co_step() returns false promptly when stopped/cancelled instead of hanging on kStatusInActive.
     {
       LauncherScheduler::Config cfg;
       cfg.name = "multi-costep-cancel";
@@ -6974,7 +8269,6 @@ delay_ms = 3000
     }
 #endif
 
-    // 3. Loop-thread self-stop immediately followed by destructor must never self-join/terminate.
     for (int iter = 0; iter < 5; ++iter) {
       LauncherScheduler::Config cfg;
       cfg.name = "self-stop-dtor";
@@ -6986,19 +8280,22 @@ delay_ms = 3000
       REQUIRE(wait_for_condition([&sched]() { return !sched.is_running(); }, 2000, 5));
     }
 
-    // 4. inspect --json reflects merged shared-host policy & limits; ps --domain-id 256 fails non-zero.
     {
       const std::string manifest = make_temp_path("inspect_merge", ".toml");
       ScopedRemoveFile cleanup(manifest);
       {
         std::ofstream ofs(manifest);
-        ofs << "[launcher]\nname = \"inspect-merge\"\n"
+        ofs << "[launcher]\nurl_prefix = \"dds://\"\nname = \"inspect-merge\"\ndomain_id = 7\n"
             << "plugin_dirs = [\"" << escape_toml_str(plugin_dir_path()) << "\"]\n"
-            << "[[group]]\nname = \"g1\"\n"
+            << "[proxy]\nenabled = true\ndomain_id = 10\nuse_iox = true\n"
+            << "[proxy.bridge]\ndomain_id = 11\n"
+            << "[[group]]\nname = \"g1\"\nwatchdog_ms = 300\n"
             << "[[module]]\nname = \"m1\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             << "mode = \"process\"\ngroup = \"g1\"\n"
+            << "[module.scheduler]\nmode = \"multi\"\ncpus = [3, 1]\npin_workers = true\n"
             << "[[module]]\nname = \"m2\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             << "mode = \"process\"\ngroup = \"g1\"\nrestart = \"on_failure\"\n"
+            << "[module.scheduler]\ncpus = [2]\n"
             << "[module.limits]\nmemory_mb = 256\n";
       }
 
@@ -7012,11 +8309,22 @@ delay_ms = 3000
       (void)inspect_proc.read_all_output(out);
       const auto parsed = nlohmann::json::parse(out, nullptr, false);
       REQUIRE(parsed.is_object());
+      CHECK(parsed.at("transport").at("domain_id") == 7);
+      CHECK(parsed.at("proxy").at("domain_id") == 10);
+      CHECK(parsed.at("proxy").at("use_iox") == true);
+      CHECK(parsed.at("proxy").at("bridge").at("domain_id") == 11);
       REQUIRE(parsed.contains("hosts"));
       REQUIRE(parsed["hosts"].is_array());
       REQUIRE(parsed["hosts"].size() == 1U);
       CHECK(parsed["hosts"][0]["host_key"] == "host:group:g1");
+      CHECK(parsed["hosts"][0]["scheduler"] == "dedicated per module");
+      const auto& details = parsed["hosts"][0].at("member_details");
+      REQUIRE(details.size() == 2U);
+      CHECK(details[0].get<std::string>().find("cpus=[3,1] pin_workers=true") != std::string::npos);
+      CHECK(details[1].get<std::string>().find("cpus=[2]") != std::string::npos);
       CHECK(parsed["hosts"][0]["policy"].get<std::string>().find("on_failure") != std::string::npos);
+      CHECK(parsed["hosts"][0]["policy"].get<std::string>().find("watchdog=300ms") != std::string::npos);
+      CHECK(parsed["hosts"][0]["policy_source"] == "mixed");
       CHECK(parsed["hosts"][0]["limits"].get<std::string>().find("mem=256M") != std::string::npos);
 
       Process ps_bad;
@@ -7027,7 +8335,6 @@ delay_ms = 3000
       CHECK(ps_bad.get_exit_code() != 0);
     }
 
-    // 5. GraphTask::execute() remains compatible with copyable std::function<void()> custom executors.
     {
       struct CopyableExecutor final {
         int runs{0};
@@ -7046,7 +8353,6 @@ delay_ms = 3000
       CHECK(ran);
     }
 
-    // 6. LauncherComponentBase on_component_start failure / subscriber failure invokes on_component_stop cleanly.
     {
       class RollbackProbeComponent final : public LauncherComponent<std::string> {
        public:
@@ -7078,20 +8384,31 @@ delay_ms = 3000
       init.scheduler = &sched;
       LauncherContext ctx(std::move(init));
 
-      // Case A: on_component_start returns false -> caller rollback on_stop must NOT call on_component_stop.
+      LauncherContext::InitData bad_init;
+      bad_init.name = "mixed-channels";
+      bad_init.scheduler = &sched;
+      bad_init.params_json = R"({"channels":["intra://comp_rb_ok",false]})";
+      LauncherContext bad_ctx(std::move(bad_init));
+      RollbackProbeComponent bad_channels(false, "intra://comp_rb_default");
+      CHECK_FALSE(bad_channels.on_init(bad_ctx));
+
       RollbackProbeComponent comp_a(true, "intra://comp_rb_ok");
       REQUIRE(comp_a.on_init(ctx));
+      static_assert(std::is_same_v<decltype(comp_a.resolved_channels()), const std::array<std::string, 1U>&>);
+      static_assert(noexcept(comp_a.resolved_channels()));
+      CHECK(comp_a.resolved_channels()[0] == "intra://comp_rb_ok");
       CHECK_FALSE(comp_a.on_start(ctx));
       comp_a.on_stop(ctx);
       CHECK(comp_a.start_calls == 1);
       CHECK(comp_a.stop_calls == 0);
 
-      // Case B: on_component_start succeeds, subscriber setup fails -> on_component_stop called ONCE even after caller
-      // rollback on_stop.
       RollbackProbeComponent comp_b(false, "invalid_scheme_xyz://comp_rb_bad");
       REQUIRE(comp_b.on_init(ctx));
       CHECK_FALSE(comp_b.on_start(ctx));
+      CHECK(comp_b.stop_calls == 0);
       comp_b.on_stop(ctx);
+      CHECK_FALSE(ctx.exec(Schedule::Config{}, Schedule::Callback{}).dispatch());
+      CHECK_FALSE(ctx.exec(Schedule::Config{}, Schedule::RetCallback{}).dispatch());
       CHECK(comp_b.start_calls == 1);
       CHECK(comp_b.stop_calls == 1);
 
@@ -7133,7 +8450,7 @@ delay_ms = 3000
 
     SUBCASE("empty_intermediate_group_depends_on_preserves_after_ordering") {
       const std::string toml =
-          "[launcher]\nname = \"empty-mid-after\"\n"
+          "[launcher]\nurl_prefix = \"dds://\"\nname = \"empty-mid-after\"\n"
           "[[group]]\nname = \"mid\"\nafter = [\"first\"]\n"
           "[[process]]\nname = \"first\"\ncmd = \"/bin/sh\"\nargs = [\"-c\", \"exit 0\"]\n"
           "[[process]]\nname = \"second\"\ncmd = \"/bin/sh\"\nargs = [\"-c\", \"exit 0\"]\ndepends_on = "
@@ -7154,6 +8471,7 @@ delay_ms = 3000
       CHECK_FALSE(err.empty());
     }
 
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("pending_restart_blocks_upstream_hard_dep_stop_and_affected_units_pure_names") {
       const std::string long_up(250U, 'u');
       const std::string toml =
@@ -7183,7 +8501,7 @@ delay_ms = 3000
 
       REQUIRE(wait_for_condition(
           [&l]() {
-            const auto st = find_unit_status(l, "flappy_child");
+            const auto st = l.unit_status("flappy_child");
             return st.has_value() && st->next_restart_ms >= 0;
           },
           3000));
@@ -7243,13 +8561,14 @@ delay_ms = 3000
       std::string stop_err;
       ElapsedTimer timer;
       timer.start();
-      CHECK(Launcher::stop_instance("busy-fast-stop", 5000U, &stop_err, tr));
+      REQUIRE_MESSAGE(Launcher::stop_instance("busy-fast-stop", 5000U, &stop_err, tr), stop_err);
       CHECK(timer.get() < 4000);
       if (srv.joinable()) {
         srv.join();
       }
       CHECK(serve_rc.load(std::memory_order_acquire) != -1);
     }
+#endif
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "comprehensive_edge_cases_security_codec_teardown_and_isolation") {
@@ -7262,6 +8581,7 @@ delay_ms = 3000
         for (const size_t n : {180U, 12U, 220U}) {
           CodecReuseSample src;
           src.label = std::string(n, 'x');
+          src.samples = {1U, 2U};
           src.items = {"alpha", std::string(n / 2U + 1U, 'y')};
           REQUIRE(bitsery_codec::encode_to_bytes(src, reused));
           CHECK(reused.is_owner());
@@ -7270,7 +8590,28 @@ delay_ms = 3000
           CodecReuseSample decoded;
           REQUIRE(bitsery_codec::decode_from_bytes(reused, decoded));
           CHECK(decoded.label == src.label);
+          CHECK(decoded.samples == src.samples);
           CHECK(decoded.items == src.items);
+        }
+
+        CodecReuseSample sample{"abc", {1U, 2U}, {"last"}, 1U, true};
+        REQUIRE(bitsery_codec::encode_to_bytes(sample, reused));
+        const size_t label_end = sizeof(uint32_t) + 1U + sample.label.size();
+        const size_t samples_end = label_end + 1U + sample.samples.size() * sizeof(uint32_t);
+        const size_t count_end = reused.size() - 1U;
+        const size_t items_end = count_end - sizeof(sample.count);
+
+        for (size_t size = reused.size() - 1U; size >= label_end; --size) {
+          REQUIRE(reused.shrink_to(size));
+          const auto length = static_cast<uint32_t>(size);
+          std::memcpy(reused.data(), &length, sizeof(length));
+          CodecReuseSample decoded;
+          const bool complete = size == count_end || size == items_end || size == samples_end || size == label_end;
+          CHECK(bitsery_codec::decode_from_bytes(reused, decoded) == complete);
+          CHECK(decoded.samples.size() == (complete && size >= samples_end ? sample.samples.size() : 0U));
+          CHECK(decoded.items.size() == (complete && size >= items_end ? sample.items.size() : 0U));
+          CHECK(decoded.count == (size == count_end ? sample.count : 0U));
+          CHECK_FALSE(decoded.enabled);
         }
 
         Bytes forged = Bytes::create(16U);
@@ -7398,6 +8739,8 @@ delay_ms = 3000
       init.scheduler = &sched;
       init.remaps = {
           {"intra://sensor", "shm2://hw/sensor"},
+          {"shm://", "dds://robot1"},
+          {"intra://trailing", "shm2://hw/sensor/?domain=2"},
           {"dds://cam/raw", "dds://cam/rect?qos=reliable"},
           {"dds://exact/topic", "dds://target?domain=3"},
       };
@@ -7407,6 +8750,8 @@ delay_ms = 3000
       CHECK(ctx.resolve_url("intra://sensor") == "shm2://hw/sensor");
       CHECK(ctx.resolve_url("intra://sensor#raw") == "shm2://hw/sensor#raw");
       CHECK(ctx.resolve_url("intra://sensor/lidar") == "shm2://hw/sensor/lidar");
+      CHECK(ctx.resolve_url("shm://sensor/imu") == "dds://robot1/sensor/imu");
+      CHECK(ctx.resolve_url("intra://trailing/lidar#raw") == "shm2://hw/sensor/lidar?domain=2#raw");
       CHECK(ctx.resolve_url("intra://sensor?qos=fast") == "shm2://hw/sensor?qos=fast");
 
       CHECK(ctx.resolve_url("dds://cam/raw?domain=7") == "dds://cam/rect?qos=reliable&domain=7");
@@ -7426,7 +8771,7 @@ delay_ms = 3000
       class SlowMultiComponent final : public LauncherComponent<std::string> {
        public:
         SlowMultiComponent(const std::string& url, std::atomic<bool>& entered, std::atomic<bool>& finished)
-            : LauncherComponent({url}), entered_(entered), finished_(finished), canary_(0x123456789ABCDEF0ULL) {}
+            : LauncherComponent({url}), entered_(entered), finished_(finished) {}
 
         ~SlowMultiComponent() override { canary_ = 0ULL; }
 
@@ -7443,7 +8788,7 @@ delay_ms = 3000
        private:
         std::atomic<bool>& entered_;
         std::atomic<bool>& finished_;
-        uint64_t canary_;
+        uint64_t canary_{0x123456789ABCDEF0ULL};
       };
 
       const std::string topic = "intra://comp_slow_multi_" + Uuid::random_hex(6);
@@ -7518,8 +8863,8 @@ delay_ms = 3000
           stop_done.store(true, std::memory_order_release);
         }));
         CHECK(wait_for_condition([&stop_done]() { return stop_done.load(std::memory_order_acquire); }, 1500));
-        one_comp.reset();
         one_sched.stop();
+        one_comp.reset();
       }
 
       {
@@ -7576,7 +8921,7 @@ delay_ms = 3000
       }
     }
 
-    SUBCASE("scheduler_self_stop_immediate_restart_multi_affinity_and_timer_slot_limits") {
+    SUBCASE("scheduler_self_stop_immediate_restart_and_timer_slot_limits") {
       LauncherScheduler::Config scfg;
       scfg.name = "self-stop-race";
       LauncherScheduler sched(scfg);
@@ -7596,37 +8941,11 @@ delay_ms = 3000
       }
 
       LauncherScheduler::Config mcfg;
-      mcfg.name = "multi-worker-tune";
+      mcfg.name = "multi-timers";
       mcfg.mode = LauncherScheduler::Mode::kMulti;
       mcfg.threads = 2U;
-      mcfg.cpu_mask = 1U;
       LauncherScheduler msched(mcfg);
       REQUIRE(msched.start());
-      std::atomic<int> done_workers{0};
-      std::atomic<int> pinned_workers{0};
-      for (int i = 0; i < 4; ++i) {
-        auto worker_fn = [&done_workers, &pinned_workers]() {
-#if defined(__linux__) && !defined(__ANDROID__)
-          cpu_set_t mask;
-          CPU_ZERO(&mask);
-          if (::sched_getaffinity(0, sizeof(cpu_set_t), &mask) == 0 && CPU_COUNT(&mask) == 1 && CPU_ISSET(0, &mask)) {
-            pinned_workers.fetch_add(1, std::memory_order_relaxed);
-          }
-#else
-          (void)pinned_workers;
-#endif
-          std::this_thread::sleep_for(std::chrono::milliseconds(10));
-          done_workers.fetch_add(1, std::memory_order_acq_rel);
-        };
-        REQUIRE(msched.post(std::move(worker_fn)));
-      }
-      REQUIRE(
-          wait_for_condition([&done_workers]() { return done_workers.load(std::memory_order_acquire) == 4; }, 2000));
-#if defined(__linux__) && !defined(__ANDROID__)
-      if (msched.affinity_applied()) {
-        CHECK(pinned_workers.load(std::memory_order_relaxed) == 4);
-      }
-#endif
 
       {
         LauncherContext::InitData cinit;
@@ -7755,10 +9074,10 @@ delay_ms = 3000
         CHECK_FALSE(saw_start);
       }
 
-      {
+      if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
         const std::string toml =
             "[launcher]\nname = \"proc-init-timeout\"\ndomain_id = 184\nsecurity = false\n"
-            "start_timeout_ms = 5000\nstop_timeout_ms = 200\n"
+            "start_timeout_ms = 5000\n"
             "plugin_dirs = [\"" +
             escape_toml_str(plugin_dir_path()) +
             "\"]\n[proxy]\nenabled = false\n"
@@ -7781,6 +9100,7 @@ delay_ms = 3000
       }
     }
 
+#if VLINK_TEST_HAS_CROSS_PROC
     SUBCASE("shared_host_unwatched_sibling_raw_process_stdin_open_and_host_spec_size_limit") {
       {
         const std::string toml =
@@ -7805,15 +9125,19 @@ delay_ms = 3000
         std::thread waiter([&l]() { (void)l.wait(); });
 
         std::this_thread::sleep_for(std::chrono::milliseconds(700));
-        const auto w_st = find_unit_status(l, "watched_peer");
-        const auto u_st = find_unit_status(l, "unwatched_peer");
+        const auto w_st = l.unit_status("watched_peer");
+        const auto u_st = l.unit_status("unwatched_peer");
+        l.request_stop();
+        waiter.join();
         REQUIRE(w_st.has_value());
         REQUIRE(u_st.has_value());
         CHECK(w_st->state == Launcher::UnitState::kRunning);
         CHECK(u_st->state == Launcher::UnitState::kRunning);
         CHECK(w_st->restart_count == 0U);
-        l.request_stop();
-        waiter.join();
+        CHECK(w_st->watchdog_ms == 220U);
+        CHECK(u_st->watchdog_ms == 0U);
+        CHECK(w_st->heartbeat_age_ms == -1);
+        CHECK(u_st->heartbeat_age_ms == -1);
         l.stop();
       }
 
@@ -7828,12 +9152,12 @@ delay_ms = 3000
         REQUIRE(l.load_toml(toml, "", &err));
         REQUIRE(l.start({}, &err));
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        const auto st = find_unit_status(l, "stdin_holder");
+        const auto st = l.unit_status("stdin_holder");
         REQUIRE(st.has_value());
         CHECK(st->state == Launcher::UnitState::kRunning);
         CHECK(st->restart_count == 0U);
         l.stop();
-        const auto stopped_st = find_unit_status(l, "stdin_holder");
+        const auto stopped_st = l.unit_status("stdin_holder");
         REQUIRE(stopped_st.has_value());
         CHECK(stopped_st->state == Launcher::UnitState::kStopped);
       }
@@ -7872,58 +9196,64 @@ delay_ms = 3000
         std::thread waiter([&l]() { (void)l.wait(); });
 
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        const auto st = find_unit_status(l, "fast_sa");
+        const auto st = l.unit_status("fast_sa");
+        l.request_stop();
+        waiter.join();
         REQUIRE(st.has_value());
         CHECK(st->state == Launcher::UnitState::kRunning);
         CHECK(st->restart_count == 0U);
-        l.request_stop();
-        waiter.join();
         l.stop();
       }
     }
+#endif
 
-    SUBCASE("default_dedicated_module_scheduler_and_shared_host_watchdog_isolation_and_required_stop") {
+    SUBCASE("default_dedicated_module_scheduler_from_manifest") {
+      const std::string manifest = make_temp_path("auto_ded", ".toml");
+      ScopedRemoveFile clean_manifest(manifest);
       {
-        const std::string manifest = make_temp_path("auto_ded", ".toml");
-        ScopedRemoveFile clean_manifest(manifest);
-        {
-          std::ofstream ofs(manifest);
-          ofs << "[launcher]\nname = \"auto-ded\"\nplugin_dirs = [\"" << escape_toml_str(plugin_dir_path())
-              << "\"]\n[proxy]\nenabled = false\n"
-              << "[[group]]\nname = \"solo_grp\"\n"
-              << "[[module]]\nname = \"m_auto\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-              << "mode = \"process\"\ngroup = \"solo_grp\"\n"
-              << "[module.scheduler]\nqueue = \"lockfree\"\n";
-        }
-
-        Process insp;
-        insp.set_inherit_environment(true);
-        insp.set_process_mode(Process::kMergedMode);
-        insp.start(launcher_cli_bin(), {"inspect", "--json", manifest});
-        REQUIRE(insp.wait_for_finished(5000));
-        CHECK(insp.get_exit_code() == 0);
-        std::string insp_out;
-        (void)insp.read_all_output(insp_out);
-        const auto jdoc = nlohmann::json::parse(insp_out, nullptr, false);
-        REQUIRE(jdoc.is_object());
-        REQUIRE(jdoc["hosts"].size() == 1U);
-        CHECK(jdoc["hosts"][0]["host_key"] == "host:group:solo_grp");
-
-        Launcher l;
-        std::string err;
-        REQUIRE(l.load_file(manifest, &err));
-        Launcher::Filter as_plugin;
-        as_plugin.mode = Launcher::UnitMode::kPlugin;
-        REQUIRE(l.validate(as_plugin, &err));
-        REQUIRE(l.start(as_plugin, &err));
-        const auto st = find_unit_status(l, "m_auto");
-        REQUIRE(st.has_value());
-        CHECK(st->host_key == "<dedicated:m_auto>");
-        l.stop();
+        std::ofstream ofs(manifest);
+        ofs << "[launcher]\nurl_prefix = \"dds://\"\nname = \"auto-ded\"\nplugin_dirs = [\""
+            << escape_toml_str(plugin_dir_path()) << "\"]\n[proxy]\nenabled = false\n"
+            << "[[group]]\nname = \"solo_grp\"\n"
+            << "[[module]]\nname = \"m_auto\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+            << "mode = \"process\"\ngroup = \"solo_grp\"\n"
+            << "[module.scheduler]\nqueue = \"lockfree\"\n";
       }
 
-      {
-        const std::string toml =
+      Process insp;
+      insp.set_inherit_environment(true);
+      insp.set_process_mode(Process::kMergedMode);
+      insp.start(launcher_cli_bin(), {"inspect", "--json", manifest});
+      REQUIRE(insp.wait_for_finished(5000));
+      CHECK(insp.get_exit_code() == 0);
+      std::string insp_out;
+      (void)insp.read_all_output(insp_out);
+      const auto jdoc = nlohmann::json::parse(insp_out, nullptr, false);
+      REQUIRE(jdoc.is_object());
+      REQUIRE(jdoc["hosts"].size() == 1U);
+      CHECK(jdoc["hosts"][0]["host_key"] == "host:group:solo_grp");
+
+      Launcher l;
+      std::string err;
+      REQUIRE(l.load_file(manifest, &err));
+      Launcher::Filter as_plugin;
+      as_plugin.mode = Launcher::UnitMode::kPlugin;
+      REQUIRE(l.validate(as_plugin, &err));
+      REQUIRE(l.start(as_plugin, &err));
+      const auto st = l.unit_status("m_auto");
+      REQUIRE(st.has_value());
+      CHECK(st->host_key == "<dedicated:m_auto>");
+      l.stop();
+    }
+
+#if VLINK_TEST_HAS_CROSS_PROC
+    SUBCASE("shared_host_watchdog_isolation_and_required_stop") {
+      enum class SlowPhase : uint8_t { kStop, kDrain, kTimer };
+
+      for (const auto phase : {SlowPhase::kStop, SlowPhase::kDrain, SlowPhase::kTimer}) {
+        const std::string trace = make_temp_path("shared_drain", ".log");
+        ScopedRemoveFile cleanup(trace);
+        std::string toml =
             "[launcher]\nname = \"shared-wd-iso\"\ndomain_id = 181\nsecurity = false\n"
             "plugin_dirs = [\"" +
             escape_toml_str(plugin_dir_path()) +
@@ -7932,26 +9262,56 @@ delay_ms = 3000
             "[[module]]\nname = \"req_alive\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             "mode = \"process\"\ngroup = \"g_iso\"\nrequired = true\nperiod_ms = 25\nwatchdog_ms = 800\n"
             "params = { heartbeat = true, status_text = \"healthy\" }\n"
+            "[module.scheduler]\ndedicated = true\n"
             "[[module]]\nname = \"opt_stalled\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_iso\"\nrequired = false\nperiod_ms = 25\nwatchdog_ms = 180\n"
-            "params = { heartbeat = true, heartbeat_limit = 1 }\n";
+            "mode = \"process\"\ngroup = \"g_iso\"\nrequired = false\nperiod_ms = 25\n";
+
+        if (phase == SlowPhase::kDrain) {
+          toml +=
+              "watchdog_ms = 250\nstop_timeout_ms = 1000\n"
+              "params = { post_slow_ms = 1050, stop_delay_ms = 900, trace_file = \"" +
+              escape_toml_str(trace) + "\" }\n";
+        } else if (phase == SlowPhase::kTimer) {
+          toml += "watchdog_ms = 200\nstop_timeout_ms = 100\nparams = { timer_block_ms = 1200, trace_file = \"" +
+                  escape_toml_str(trace) + "\" }\n";
+        } else {
+          toml += "watchdog_ms = 180\nparams = { heartbeat = true, heartbeat_limit = 1, stop_delay_ms = 500 }\n";
+        }
 
         Launcher l;
         std::string err;
         REQUIRE(l.load_toml(toml, "", &err));
         REQUIRE(l.start({}, &err));
+        const auto before = l.unit_status("req_alive");
+        REQUIRE(before.has_value());
+        REQUIRE(before->pid > 0);
+        REQUIRE(before->colocated_units == std::vector<std::string>{"opt_stalled"});
+        int rc = -1;
+        std::thread waiter([&l, &rc]() { rc = l.wait(); });
 
-        REQUIRE(wait_for_condition(
+        CHECK(wait_for_condition(
             [&l]() {
-              const auto opt = find_unit_status(l, "opt_stalled");
+              const auto opt = l.unit_status("opt_stalled");
               return opt.has_value() && opt->state == Launcher::UnitState::kFailed;
             },
             3500));
 
-        const auto req = find_unit_status(l, "req_alive");
+        const auto req = l.unit_status("req_alive");
+        l.request_stop();
+        waiter.join();
+        CHECK(rc == 0);
         REQUIRE(req.has_value());
+        CHECK(req->pid == before->pid);
+        CHECK(req->watchdog_ms == 800U);
         CHECK(req->state == Launcher::UnitState::kRunning);
         CHECK(req->status_text == "healthy");
+
+        if (phase != SlowPhase::kStop) {
+          const auto lines = read_lines(trace);
+          CHECK(has_line_prefix(lines, phase == SlowPhase::kDrain ? "post_end:1050" : "timer_end:1200"));
+          CHECK(has_line_prefix(lines, "stop:opt_stalled"));
+        }
+
         l.stop();
       }
 
@@ -7963,10 +9323,12 @@ delay_ms = 3000
             "\"]\n[proxy]\nenabled = false\n"
             "[[group]]\nname = \"g_stop\"\n"
             "[[module]]\nname = \"req_stopper\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_stop\"\nrequired = true\nperiod_ms = 20\n"
-            "params = { auto_stop_after = 3 }\n"
+            "mode = \"process\"\ngroup = \"g_stop\"\nrequired = true\nperiod_ms = 20\nwatchdog_ms = 250\n"
+            "params = { heartbeat = true, auto_stop_after = 15, stop_delay_ms = 600 }\n"
+            "[module.scheduler]\ndedicated = true\n"
             "[[module]]\nname = \"opt_peer\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_stop\"\nrequired = false\nperiod_ms = 40\n";
+            "mode = \"process\"\ngroup = \"g_stop\"\nrequired = false\nperiod_ms = 40\n"
+            "params = { auto_stop_after = 3, stop_delay_ms = 1000 }\n";
 
         Launcher l;
         std::string err;
@@ -7976,6 +9338,7 @@ delay_ms = 3000
         CHECK(rc == 0);
       }
     }
+#endif
 
 #ifdef VLINK_ENABLE_COROUTINE
     SUBCASE("coroutine_delay_ms_wakes_immediately_on_module_and_scheduler_cancellation") {
@@ -8004,6 +9367,11 @@ delay_ms = 3000
 
       std::atomic<bool> entered{false};
       std::atomic<bool> coro_stopped{false};
+      std::atomic<bool> delayed_ran{false};
+      std::atomic<bool> sched_coro_entered{false};
+      std::atomic<bool> sched_resumed_on_loop{false};
+      std::atomic<bool> done{false};
+      std::atomic<bool> stopping{false};
       LauncherScheduler sched;
       REQUIRE(sched.start());
 
@@ -8017,12 +9385,15 @@ delay_ms = 3000
       SleepingCoroModule mod(entered, coro_stopped);
       REQUIRE(mod.on_init(ctx));
       REQUIRE(mod.on_start(ctx));
+      REQUIRE(ctx.co_spawn(ctx.co_exec(Schedule::Config(15000U),
+                                       [&delayed_ran]() { delayed_ran.store(true, std::memory_order_release); })));
       REQUIRE(wait_for_condition([&entered]() { return entered.load(std::memory_order_acquire); }, 1500));
 
       ElapsedTimer timer;
       timer.start();
       csrc.request_cancel();
       REQUIRE(wait_for_condition([&ctx]() { return ctx.active_coroutines() == 0U; }, 1000));
+      CHECK_FALSE(delayed_ran.load(std::memory_order_acquire));
       mod.on_stop(ctx);
       CHECK(timer.get() < 1000);
       CHECK(coro_stopped.load(std::memory_order_acquire));
@@ -8035,8 +9406,6 @@ delay_ms = 3000
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
       }
 
-      std::atomic<bool> sched_coro_entered{false};
-      std::atomic<bool> sched_resumed_on_loop{false};
       REQUIRE(sched.co_spawn(wait_sched_delay_coro(&sched, &sched_coro_entered, &sched_resumed_on_loop)));
       REQUIRE(wait_for_condition([&sched_coro_entered]() { return sched_coro_entered.load(std::memory_order_acquire); },
                                  1000));
@@ -8047,6 +9416,30 @@ delay_ms = 3000
       CHECK(stop_timer.get() < 1000);
       CHECK(sched.active_coroutines() == 0U);
       CHECK(sched_resumed_on_loop.load(std::memory_order_acquire));
+
+      coro_stopped.store(false, std::memory_order_release);
+      CHECK_FALSE(mod.on_start(ctx));
+      CHECK_FALSE(coro_stopped.load(std::memory_order_acquire));
+      mod.on_stop(ctx);
+      CHECK(coro_stopped.load(std::memory_order_acquire));
+
+      sched_coro_entered.store(false, std::memory_order_release);
+      REQUIRE(sched.start());
+      REQUIRE(sched.co_spawn(wait_sched_delay_coro(&sched, &sched_coro_entered, &sched_resumed_on_loop),
+                             [&done](std::exception_ptr) {
+                               std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                               done.store(true, std::memory_order_release);
+                             }));
+      REQUIRE(
+          wait_for_condition([&sched_coro_entered]() { return sched_coro_entered.load(std::memory_order_acquire); }));
+      REQUIRE(sched.post([&sched, &stopping]() {
+        sched.stop();
+        stopping.store(true, std::memory_order_release);
+      }));
+      REQUIRE(wait_for_condition([&stopping]() { return stopping.load(std::memory_order_acquire); }));
+      sched.stop();
+      CHECK(done.load(std::memory_order_acquire));
+      CHECK(sched.active_coroutines() == 0U);
     }
 #endif
 
@@ -8081,7 +9474,7 @@ delay_ms = 3000
       }
 
 #ifndef _WIN32
-      {
+      if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
         const std::string status_wd_toml =
             "[launcher]\nname = \"status-no-hb-mask\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
             "\"]\nstop_timeout_ms = 400\n[proxy]\nenabled = false\n"
@@ -8100,14 +9493,14 @@ delay_ms = 3000
         const int wd_rc = wd_l.wait();
         CHECK(wd_rc == 1);
         CHECK(wd_timer.get() < 3500);
-        const auto st = find_unit_status(wd_l, "status_spammer");
+        const auto st = wd_l.unit_status("status_spammer");
         REQUIRE(st.has_value());
         CHECK(st->state == Launcher::UnitState::kFailed);
         CHECK(st->last_error.find("Watchdog") != std::string::npos);
         wd_l.stop();
       }
 
-      {
+      if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
         const std::string delay_trace = make_temp_path("colocated_delay", ".log");
         ScopedRemoveFile clean_delay(delay_trace);
         const std::string delay_toml =
@@ -8149,6 +9542,7 @@ delay_ms = 3000
       {
         const std::filesystem::path tmp_cwd =
             std::filesystem::temp_directory_path() / ("vlink_path_check_" + Uuid::random_hex(8));
+        ScopedRemoveDir cleanup_dir{tmp_cwd};
         std::filesystem::create_directories(tmp_cwd);
         const std::filesystem::path local_bin = tmp_cwd / "local_probe_tool";
         {
@@ -8162,6 +9556,7 @@ delay_ms = 3000
 
         Launcher::Config dep_cfg;
         dep_cfg.name = "posix-path-check";
+        dep_cfg.transport.url_prefix = "dds://";
         dep_cfg.proxy.enabled = false;
 
         Launcher::ProcessSpec empty_path_proc;
@@ -8195,9 +9590,6 @@ delay_ms = 3000
         dep_cfg.processes.push_back(colon_proc);
         REQUIRE(dep_l.set_config(dep_cfg, &dep_err));
         CHECK(dep_l.validate_deployment({}, items, &dep_err));
-
-        std::error_code ec;
-        std::filesystem::remove_all(tmp_cwd, ec);
       }
 #endif
 
@@ -8213,7 +9605,7 @@ delay_ms = 3000
       }
 
 #ifdef VLINK_SUPPORT_DDS
-      {
+      for (const auto& name : {std::string("987654"), std::to_string(Utils::get_pid())}) {
         const std::string uid = Uuid::random_hex(6);
         Launcher::TransportConfig tr;
         tr.domain_id = 186;
@@ -8223,7 +9615,7 @@ delay_ms = 3000
         tr.control_url = "dds://vlink_num_" + uid + "/ctl";
 
         Launcher::Config num_cfg;
-        num_cfg.name = "987654";
+        num_cfg.name = name;
         num_cfg.proxy.enabled = false;
         num_cfg.transport = tr;
         num_cfg.plugin_dirs = {plugin_dir_path()};
@@ -8249,11 +9641,18 @@ delay_ms = 3000
           }
         } guard{num_srv, srv_th};
 
-        REQUIRE(Launcher::wait_instance_ready("987654", "m_num", 5000U, nullptr, &num_err, tr));
+        REQUIRE(Launcher::wait_instance_ready(name, "m_num", 5000U, nullptr, &num_err, tr));
         Launcher::InstanceInfo num_info;
-        REQUIRE(Launcher::query_instance("987654", num_info, &num_err, tr));
-        CHECK(num_info.name == "987654");
-        const bool stopped_num = Launcher::stop_instance("987654", 2500U, &num_err, tr);
+        REQUIRE(Launcher::query_instance(name, num_info, &num_err, tr));
+        CHECK(num_info.name == name);
+
+        LauncherClient short_client(name, tr);
+        REQUIRE(wait_for_condition([&short_client, &num_info]() { return short_client.query(num_info, 590); }, 3000));
+        Launcher::ControlResult ctl;
+        CHECK_FALSE(short_client.control(Launcher::ControlOp::kRestartUnit, "m_num", ctl, 590, &num_err));
+        CHECK(ctl.code == "INSTANCE_NOT_FOUND");
+
+        const bool stopped_num = Launcher::stop_instance(name, 2500U, &num_err, tr);
         CHECK(stopped_num);
         if (!stopped_num) {
           num_srv.request_stop();
@@ -8284,18 +9683,20 @@ delay_ms = 3000
         std::atomic<int> arm_rc{-99};
         std::thread arm_waiter([&arm_l, &arm_rc]() { arm_rc.store(arm_l.wait(), std::memory_order_release); });
         std::this_thread::sleep_for(std::chrono::milliseconds(260));
-        const auto early_st = find_unit_status(arm_l, "early_dag");
-        REQUIRE(early_st.has_value());
-        CHECK(early_st->state == Launcher::UnitState::kRunning);
+        const auto early_st = arm_l.unit_status("early_dag");
         arm_l.request_stop();
         arm_waiter.join();
+        REQUIRE(early_st.has_value());
+        CHECK(early_st->state == Launcher::UnitState::kRunning);
         CHECK(arm_rc.load(std::memory_order_acquire) == 0);
         arm_l.stop();
         CHECK(has_line_prefix(read_lines(arm_trace), "tick:early_dag:3"));
       }
 
-#ifndef _WIN32
+#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
       {
+        const std::string trace = make_temp_path("shared_host_stop", ".log");
+        ScopedRemoveFile cleanup(trace);
         const std::string host_to_toml =
             "[launcher]\nname = \"shared-host-member-timeout\"\nstart_timeout_ms = 5000\n"
             "plugin_dirs = [\"" +
@@ -8303,10 +9704,11 @@ delay_ms = 3000
             "\"]\n[proxy]\nenabled = false\n"
             "[[group]]\nname = \"g_mixed_to\"\n"
             "[[module]]\nname = \"fast_member\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-            "mode = \"process\"\ngroup = \"g_mixed_to\"\nstart_timeout_ms = 220\n"
+            "mode = \"process\"\ngroup = \"g_mixed_to\"\nstart_timeout_ms = 220\nstop_timeout_ms = 150\n"
             "[[module]]\nname = \"default_member\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
             "mode = \"process\"\ngroup = \"g_mixed_to\"\ndepends_on = [\"fast_member\"]\n"
-            "params = { init_wait_ms = 380, init_respect_cancel = true }\n";
+            "params = { init_wait_ms = 380, init_respect_cancel = true, stop_delay_ms = 450, trace_file = \"" +
+            escape_toml_str(trace) + "\" }\n";
 
         Launcher hto_l;
         std::string hto_err;
@@ -8314,11 +9716,23 @@ delay_ms = 3000
         Launcher::Config hto_cfg = hto_l.config();
         hto_cfg.host_bin = launcher_server_bin();
         REQUIRE(hto_l.set_config(std::move(hto_cfg), &hto_err));
+        ScopedEnvGuard stale_prefix("VLINK_LAUNCHER_URL_PREFIX", "invalid");
         REQUIRE(hto_l.start({}, &hto_err));
-        const auto def_st = find_unit_status(hto_l, "default_member");
+        const auto def_st = hto_l.unit_status("default_member");
         REQUIRE(def_st.has_value());
         CHECK(def_st->state == Launcher::UnitState::kRunning);
         hto_l.stop();
+        CHECK(has_line_prefix(read_lines(trace), "stop:default_member"));
+
+        auto cfg = hto_l.config();
+        cfg.stop_timeout_ms = 1000U;
+        cfg.modules.front().policy.stop_timeout_ms = 800U;
+        cfg.modules.front().params_json = nlohmann::json{{"stop_delay_ms", 550}, {"trace_file", trace}}.dump();
+        cfg.modules.back().params_json = nlohmann::json{{"stop_delay_ms", 750}, {"trace_file", trace}}.dump();
+        REQUIRE(hto_l.set_config(std::move(cfg), &hto_err));
+        REQUIRE(hto_l.start({}, &hto_err));
+        hto_l.stop();
+        CHECK(has_line_prefix(read_lines(trace), "stop:fast_member"));
       }
 #endif
     }
@@ -8393,7 +9807,5 @@ delay_ms = 3000
 #endif
   }
 }
-
-#endif
 
 // NOLINTEND

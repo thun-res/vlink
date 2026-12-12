@@ -37,12 +37,19 @@ namespace vlink {
 static_assert(sizeof(Launcher::UnitMode) == 1, "wire format: Launcher::UnitMode must remain 1 byte");
 static_assert(sizeof(Launcher::UnitState) == 1, "wire format: Launcher::UnitState must remain 1 byte");
 static_assert(sizeof(Launcher::ControlOp) == 1, "wire format: Launcher::ControlOp must remain 1 byte");
+static_assert(sizeof(LauncherScheduler::Mode) == 1, "wire format: LauncherScheduler::Mode must remain 1 byte");
+static_assert(sizeof(LauncherScheduler::QueueType) == 1,
+              "wire format: LauncherScheduler::QueueType must remain 1 byte");
+static_assert(sizeof(LauncherScheduler::QueueStrategy) == 1,
+              "wire format: LauncherScheduler::QueueStrategy must remain 1 byte");
+static_assert(sizeof(LauncherScheduler::OsPolicy) == 1, "wire format: LauncherScheduler::OsPolicy must remain 1 byte");
 
 namespace launcher {
 
 [[maybe_unused]] static constexpr size_t kMaxUnitListSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxEventListSize = 256U;
 [[maybe_unused]] static constexpr size_t kMaxDagListSize = 512U;
+[[maybe_unused]] static constexpr size_t kMaxCpuListSize = 65536U;
 [[maybe_unused]] static constexpr size_t kMaxAffectedListSize = 1024U;
 
 }  // namespace launcher
@@ -52,9 +59,8 @@ inline void serialize(SerializerT& s, Launcher::UnitStatus& u) {
   s(launcher::bounded(s, u.name, launcher::kMaxNameSize), launcher::bounded(s, u.group, launcher::kMaxNameSize),
     u.is_module, u.required, u.ready, u.notify_ready, u.manually_stopped, u.mode, u.state, u.pid, u.exit_code,
     u.restart_count, u.max_restarts, u.watchdog_ms, u.heartbeat_age_ms, u.next_restart_ms,
-    launcher::bounded(s, u.host_key, launcher::kMaxTextSize));
-  bitsery_codec::serialize_str_list(s, u.colocated_units, launcher::kMaxUnitListSize, launcher::kMaxNameSize);
-  s(launcher::bounded(s, u.status_text, launcher::kMaxTextSize),
+    launcher::bounded(s, u.host_key, launcher::kMaxTextSize),
+    launcher::bounded(s, u.status_text, launcher::kMaxTextSize),
     launcher::bounded(s, u.last_error, launcher::kMaxDetailSize),
     launcher::bounded(s, u.limit_status, launcher::kMaxNameSize),
     launcher::bounded(s, u.cgroup_path, launcher::kMaxPathSize));
@@ -65,6 +71,18 @@ inline void serialize(SerializerT& s, Launcher::LifecycleEvent& e) {
   s(e.seq, e.timestamp_ns, launcher::bounded(s, e.unit, launcher::kMaxNameSize),
     launcher::bounded(s, e.group, launcher::kMaxNameSize), launcher::bounded(s, e.event, launcher::kMaxShortSize),
     launcher::bounded(s, e.detail, launcher::kMaxDetailSize));
+}
+
+template <typename SerializerT>
+inline void serialize(SerializerT& s, Launcher::SchedulerDiag& d) {
+  auto& cfg = d.config;
+  auto& st = d.stats;
+  s(launcher::bounded(s, cfg.name, launcher::kMaxNameSize), cfg.mode, cfg.queue, cfg.strategy, cfg.threads,
+    cfg.os_policy, cfg.os_priority, launcher::bounded(s, cfg.cpus, launcher::kMaxCpuListSize), cfg.pin_workers,
+    cfg.tick_ms, cfg.wheel_slots, cfg.wheel_tick_ms);
+  s(st.running, st.policy_applied, st.affinity_applied, st.dispatcher_busy, st.stepping, st.queued, st.worker_pending,
+    st.steps, st.last_step_us, st.max_step_us, st.current_step_us, st.overruns);
+  s(launcher::bounded(s, d.unit_indices, launcher::kMaxUnitListSize));
 }
 
 template <typename SerializerT>
@@ -90,7 +108,8 @@ inline void serialize(SerializerT& s, Launcher::InstanceInfo& info) {
     launcher::bounded(s, info.phase, launcher::kMaxShortSize),
     launcher::bounded(s, info.units, launcher::kMaxUnitListSize),
     launcher::bounded(s, info.events, launcher::kMaxEventListSize),
-    launcher::bounded(s, info.dag_tasks, launcher::kMaxDagListSize));
+    launcher::bounded(s, info.dag_tasks, launcher::kMaxDagListSize),
+    launcher::bounded(s, info.schedulers, launcher::kMaxUnitListSize));
 }
 
 namespace launcher {
@@ -146,10 +165,25 @@ struct StatusRespPacket final {
   }
 
   bool operator>>(Bytes& des) const noexcept {
-    const size_t est = 256U + (info.units.size() * 256U) + (info.events.size() * 128U) + (info.dag_tasks.size() * 96U);
+    const size_t est = 256U + (info.units.size() * 256U) + (info.events.size() * 128U) + (info.dag_tasks.size() * 96U) +
+                       (info.schedulers.size() * 128U);
     return encode_to_bytes(*this, des, est);
   }
-  bool operator<<(const Bytes& src) noexcept { return decode_from_bytes(src, *this); }
+  bool operator<<(const Bytes& src) noexcept {
+    if VUNLIKELY (!decode_from_bytes(src, *this)) {
+      return false;
+    }
+
+    for (const auto& diag : info.schedulers) {
+      for (const auto index : diag.unit_indices) {
+        if VUNLIKELY (index >= info.units.size()) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
 };
 
 struct ControlReqPacket final {

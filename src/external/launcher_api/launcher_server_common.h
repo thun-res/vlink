@@ -25,28 +25,77 @@
 
 #include <vlink/external/launcher/launcher.h>
 //
+#include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "./launcher_common.h"
 
 namespace vlink {
 
+[[maybe_unused]] static constexpr uint32_t kLauncherMaxLifecycleEvents = 128U;
 [[maybe_unused]] static constexpr std::string_view kLauncherGroupPrefix = "group:";
 [[maybe_unused]] static constexpr std::string_view kLauncherUnitPrefix = "unit:";
+
+inline bool launcher_parse_decimal_pid(std::string_view text, int32_t& out_pid) noexcept {
+  if (text.empty() || text.size() > 10U || text.front() < '0' || text.front() > '9') {
+    return false;
+  }
+
+  int32_t val = 0;
+  const char* begin = text.data();
+  const char* end = text.data() + text.size();
+  const auto res = std::from_chars(begin, end, val);
+
+  if (res.ec != std::errc() || res.ptr != end || val <= 0) {
+    return false;
+  }
+
+  out_pid = val;
+  return true;
+}
+
+inline uint32_t launcher_query_timeout_ms(std::string_view target) noexcept {
+  int32_t pid = 0;
+  return launcher_parse_decimal_pid(target, pid) ? 6800U : 4000U;
+}
 
 inline bool launcher_has_reserved_prefix(std::string_view name) noexcept {
   return Helpers::has_startwith(name, kLauncherGroupPrefix) || Helpers::has_startwith(name, kLauncherUnitPrefix);
 }
 
+inline void launcher_fill_colocated_units(std::vector<Launcher::UnitStatus>& units) {
+  std::unordered_map<std::string_view, std::vector<Launcher::UnitStatus*>> hosts;
+
+  for (auto& unit : units) {
+    if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess && !unit.group.empty() && !unit.host_key.empty()) {
+      hosts[unit.host_key].push_back(&unit);
+    }
+  }
+
+  for (const auto& [key, members] : hosts) {
+    for (auto* unit : members) {
+      unit->colocated_units.reserve(members.size() - 1U);
+
+      for (const auto* peer : members) {
+        if (peer != unit) {
+          unit->colocated_units.push_back(peer->name);
+        }
+      }
+    }
+  }
+}
+
 inline bool launcher_same_resource_limit(const Launcher::ResourceLimit& lhs,
                                          const Launcher::ResourceLimit& rhs) noexcept {
   return lhs.cpu_quota_pct == rhs.cpu_quota_pct && lhs.memory_mb == rhs.memory_mb && lhs.max_pids == rhs.max_pids &&
-         lhs.cpu_mask == rhs.cpu_mask;
+         std::is_permutation(lhs.cpus.begin(), lhs.cpus.end(), rhs.cpus.begin(), rhs.cpus.end());
 }
 
 inline std::string launcher_format_limits_summary(const Launcher::ResourceLimit& lim) {
@@ -76,12 +125,12 @@ inline std::string launcher_format_limits_summary(const Launcher::ResourceLimit&
     out += "pids=" + std::to_string(lim.max_pids);
   }
 
-  if (lim.cpu_mask > 0U) {
+  if (!lim.cpus.empty()) {
     if (!out.empty()) {
       out.push_back(',');
     }
 
-    out += "mask=" + Helpers::format_hex_number(static_cast<uint64_t>(lim.cpu_mask));
+    out += "cpus=[" + launcher_format_cpus(lim.cpus) + "]";
   }
 
   return out;
@@ -234,8 +283,6 @@ inline void launcher_apply_env_defaults(Launcher::Config& out_config) {
     }
   }
 
-  launcher_apply_transport_env_defaults(out_config.transport);
-
   const auto proxy_env = launcher_parse_bool_str(Utils::get_env("VLINK_LAUNCHER_PROXY"));
 
   if (proxy_env.has_value()) {
@@ -249,57 +296,49 @@ inline void launcher_apply_env_defaults(Launcher::Config& out_config) {
   }
 }
 
+[[nodiscard]] inline const LauncherScheduler::Config* launcher_find_scheduler_group(const Launcher::Config& config,
+                                                                                    std::string_view name) noexcept {
+  for (const auto& group : config.scheduler_groups) {
+    if (group.name == name) {
+      return &group;
+    }
+  }
+
+  return nullptr;
+}
+
 [[nodiscard]] inline LauncherScheduler::Config launcher_resolve_scheduler_config(
     const LauncherScheduler::Config& base, const std::optional<Launcher::SchedulerOverride>& override_cfg,
-    const std::string& fallback_name) {
+    const std::string& fallback_name, const Launcher::GroupSpec* group = nullptr) {
   LauncherScheduler::Config resolved = base;
 
   if (!fallback_name.empty()) {
     resolved.name = fallback_name;
   }
 
-  if (!override_cfg.has_value()) {
-    return resolved;
+  auto apply = [&resolved](const Launcher::SchedulerOverride& cfg) {
+    resolved.mode = cfg.mode.value_or(resolved.mode);
+    resolved.queue = cfg.queue.value_or(resolved.queue);
+    resolved.strategy = cfg.strategy.value_or(resolved.strategy);
+    resolved.threads = cfg.threads.value_or(resolved.threads);
+    resolved.os_policy = cfg.os_policy.value_or(resolved.os_policy);
+    resolved.os_priority = cfg.os_priority.value_or(resolved.os_priority);
+    resolved.pin_workers = cfg.pin_workers.value_or(resolved.pin_workers);
+    resolved.tick_ms = cfg.tick_ms.value_or(resolved.tick_ms);
+    resolved.wheel_slots = cfg.wheel_slots.value_or(resolved.wheel_slots);
+    resolved.wheel_tick_ms = cfg.wheel_tick_ms.value_or(resolved.wheel_tick_ms);
+
+    if (cfg.cpus) {
+      resolved.cpus = *cfg.cpus;
+    }
+  };
+
+  if (group != nullptr && group->scheduler) {
+    apply(*group->scheduler);
   }
 
-  if (override_cfg->mode.has_value()) {
-    resolved.mode = *override_cfg->mode;
-  }
-
-  if (override_cfg->queue.has_value()) {
-    resolved.queue = *override_cfg->queue;
-  }
-
-  if (override_cfg->strategy.has_value()) {
-    resolved.strategy = *override_cfg->strategy;
-  }
-
-  if (override_cfg->threads.has_value()) {
-    resolved.threads = *override_cfg->threads;
-  }
-
-  if (override_cfg->os_policy.has_value()) {
-    resolved.os_policy = *override_cfg->os_policy;
-  }
-
-  if (override_cfg->os_priority.has_value()) {
-    resolved.os_priority = *override_cfg->os_priority;
-  }
-
-  if (override_cfg->cpu_mask.has_value()) {
-    resolved.cpu_mask = *override_cfg->cpu_mask;
-  }
-
-  if (override_cfg->tick_ms.has_value()) {
-    resolved.tick_ms = *override_cfg->tick_ms;
-  }
-
-  if (override_cfg->wheel_slots.has_value()) {
-    resolved.wheel_slots = *override_cfg->wheel_slots;
-  }
-
-  if (override_cfg->wheel_tick_ms.has_value()) {
-    resolved.wheel_tick_ms = *override_cfg->wheel_tick_ms;
+  if (override_cfg) {
+    apply(*override_cfg);
   }
 
   return resolved;
@@ -307,16 +346,22 @@ inline void launcher_apply_env_defaults(Launcher::Config& out_config) {
 
 inline void launcher_merge_shared_host_policy(Launcher::ProcessPolicy& host_pol,
                                               const Launcher::ProcessPolicy& member_pol,
-                                              std::string* restart_source = nullptr,
+                                              std::string* policy_source = nullptr,
                                               std::string* limits_source = nullptr, std::string_view member_name = {}) {
-  if (host_pol.restart == Launcher::RestartPolicy::kNo && member_pol.restart != Launcher::RestartPolicy::kNo) {
+  const bool use_watchdog =
+      member_pol.watchdog_ms > 0U && (host_pol.watchdog_ms == 0U || member_pol.watchdog_ms < host_pol.watchdog_ms);
+  const bool use_restart =
+      host_pol.restart == Launcher::RestartPolicy::kNo && member_pol.restart != Launcher::RestartPolicy::kNo;
+
+  if (policy_source != nullptr && !member_name.empty() && (use_restart || use_watchdog)) {
+    const bool mixed = host_pol.restart != Launcher::RestartPolicy::kNo || (host_pol.watchdog_ms > 0U && !use_watchdog);
+    *policy_source = mixed ? "mixed" : "unit '" + std::string(member_name) + "'";
+  }
+
+  if (use_restart) {
     host_pol.restart = member_pol.restart;
     host_pol.max_restarts = member_pol.max_restarts;
     host_pol.restart_delay_ms = member_pol.restart_delay_ms;
-
-    if (restart_source != nullptr && !member_name.empty()) {
-      *restart_source = "unit '" + std::string(member_name) + "'";
-    }
   }
 
   if (!host_pol.limits.enabled() && member_pol.limits.enabled()) {
@@ -327,13 +372,8 @@ inline void launcher_merge_shared_host_policy(Launcher::ProcessPolicy& host_pol,
     }
   }
 
-  if (member_pol.watchdog_ms > 0U) {
-    host_pol.watchdog_ms =
-        (host_pol.watchdog_ms == 0U) ? member_pol.watchdog_ms : std::min(host_pol.watchdog_ms, member_pol.watchdog_ms);
-  }
-
-  if (member_pol.stop_timeout_ms > host_pol.stop_timeout_ms) {
-    host_pol.stop_timeout_ms = member_pol.stop_timeout_ms;
+  if (use_watchdog) {
+    host_pol.watchdog_ms = member_pol.watchdog_ms;
   }
 
   if (member_pol.start_timeout_ms > host_pol.start_timeout_ms) {
@@ -381,6 +421,22 @@ struct LauncherInspectHost final {
   std::vector<std::string> member_details;
 };
 
+template <typename JsonT>
+inline void to_json(JsonT& out, const LauncherScheduler::Config& cfg) {
+  out = {{"name", cfg.name},
+         {"mode", launcher_to_string(cfg.mode)},
+         {"queue", launcher_to_string(cfg.queue)},
+         {"strategy", launcher_to_string(cfg.strategy)},
+         {"threads", cfg.threads},
+         {"os_policy", launcher_to_string(cfg.os_policy)},
+         {"os_priority", cfg.os_priority},
+         {"cpus", cfg.cpus},
+         {"pin_workers", cfg.pin_workers},
+         {"tick_ms", cfg.tick_ms},
+         {"wheel_slots", cfg.wheel_slots},
+         {"wheel_tick_ms", cfg.wheel_tick_ms}};
+}
+
 [[nodiscard]] inline std::string launcher_format_scheduler_summary(const LauncherScheduler::Config& sched) {
   std::string out = std::string(launcher_to_string(sched.mode)) + "/" + std::string(launcher_to_string(sched.queue));
 
@@ -388,6 +444,20 @@ struct LauncherInspectHost final {
     out += " (" + std::to_string(sched.threads) + " threads)";
   } else if (sched.mode == LauncherScheduler::Mode::kDeterministic && sched.tick_ms > 0U) {
     out += " (tick=" + std::to_string(sched.tick_ms) + "ms)";
+  }
+
+  if (sched.os_policy != LauncherScheduler::OsPolicy::kDefault || sched.os_priority != 0) {
+    out += " os_policy=";
+    out += launcher_to_string(sched.os_policy);
+    out += " os_priority=" + std::to_string(sched.os_priority);
+  }
+
+  if (!sched.cpus.empty()) {
+    out += " cpus=[" + launcher_format_cpus(sched.cpus) + "]";
+  }
+
+  if (sched.pin_workers) {
+    out += " pin_workers=true";
   }
 
   return out;

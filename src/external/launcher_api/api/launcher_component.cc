@@ -40,6 +40,7 @@ namespace vlink {
 
 static constexpr size_t kComponentMaxDrainBatch = 8U;
 
+// LauncherComponentBase::StrandState
 struct LauncherComponentBase::StrandState final {
   LauncherComponentBase* owner{nullptr};
   LauncherContext* ctx{nullptr};
@@ -63,6 +64,7 @@ struct LauncherComponentBase::StrandState final {
   size_t count{0U};
 };
 
+// LauncherComponentBase::Impl
 struct LauncherComponentBase::Impl final {
   std::vector<std::string> default_channels;
   std::vector<std::string> resolved_channels;
@@ -125,14 +127,16 @@ struct ComponentDrainRunner final {
   }
 };
 
+// LauncherComponentBase
 LauncherComponentBase::~LauncherComponentBase() = default;
 
 bool LauncherComponentBase::on_init(LauncherContext& ctx) {
   impl_->ctx = &ctx;
   const size_t n = impl_->channel_count;
-  const auto cfg_channels = ctx.get_strings("channels");
 
-  if (!cfg_channels.empty()) {
+  if (ctx.has_param("channels")) {
+    const auto cfg_channels = ctx.get_strings("channels");
+
     if VUNLIKELY (cfg_channels.size() != n) {
       VLOG_E("LauncherComponent[", ctx.name(), "]: Expected ", n, " channels, got ", cfg_channels.size());
       return false;
@@ -201,29 +205,17 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
   }
 
   impl_->component_started = true;
-  bool sub_ok = false;
 
   try {
-    sub_ok = setup_subscribers(st);
+    if (setup_subscribers(st)) {
+      return true;
+    }
   } catch (const std::exception& ex) {
     VLOG_E("LauncherComponent[", ctx.name(), "]: setup_subscribers threw: ", ex.what());
-    sub_ok = false;
   }
 
-  if (!sub_ok) {
-    teardown_strand();
-    impl_->component_started = false;
-
-    try {
-      on_component_stop(ctx);
-    } catch (const std::exception& ex) {
-      VLOG_E("LauncherComponent[", ctx.name(), "]: rollback on_component_stop threw: ", ex.what());
-    }
-
-    return false;
-  }
-
-  return true;
+  teardown_strand();
+  return false;
 }
 
 void LauncherComponentBase::on_stop(LauncherContext& ctx) {
@@ -307,9 +299,11 @@ void LauncherComponentBase::store_aux_sample(const std::shared_ptr<StrandState>&
     }
 
     old_snap = std::exchange(st->aux_latest[aux_idx], std::move(sample));
-  }
 
-  (void)st->aux_ready_mask.fetch_or(uint32_t{1} << aux_idx, std::memory_order_release);
+    if VUNLIKELY (!old_snap) {
+      (void)st->aux_ready_mask.fetch_or(uint32_t{1} << aux_idx, std::memory_order_release);
+    }
+  }
 }
 
 bool LauncherComponentBase::capture_aux_samples(const std::shared_ptr<StrandState>& st, uint32_t required_mask,

@@ -50,18 +50,6 @@ namespace launcher {
 [[maybe_unused]] static constexpr std::string_view kSocketBufStr = "4194304";
 [[maybe_unused]] static constexpr std::string_view kSocketMtuStr = "65500";
 
-enum NotifyKind : uint8_t {
-  kNotifyAttach = 1,
-  kNotifyReady = 2,
-  kNotifyHeartbeat = 3,
-  kNotifyStatus = 4,
-  kNotifyStopping = 5,
-  kNotifyHostOk = 6,
-  kNotifyHostErr = 7,
-  kNotifyUnitStopped = 8,
-  kNotifyUnitFailed = 9,
-};
-
 using bitsery_codec::bounded;
 
 template <typename T>
@@ -123,11 +111,10 @@ inline std::string resolve_channel_scheme(std::string_view url, const TransportO
 }
 
 template <typename NodeT>
-inline void apply_channel_options(NodeT& node, std::string_view url, const TransportOpts& opts) {
+inline void apply_channel_options(NodeT& node, std::string_view eff_scheme, const TransportOpts& opts) {
   node.set_discovery_enabled(false);
   node.set_safety_quit(true);
 
-  const std::string eff_scheme = resolve_channel_scheme(url, opts);
   const bool is_zenoh = (eff_scheme == "zenoh");
   const bool is_dds = (eff_scheme == "dds" || eff_scheme == "ddsc" || eff_scheme == "ddsr");
 
@@ -176,7 +163,7 @@ class DualChannel final {
       }
 
       auto& node = node_.template emplace<SecureT>(url, sec_cfg, InitType::kWithoutInit);
-      apply_channel_options(node, url, opts);
+      apply_channel_options(node, eff_scheme, opts);
       return;
     }
 #else
@@ -188,7 +175,7 @@ class DualChannel final {
     }
 #endif
     auto& node = node_.template emplace<PlainT>(url, InitType::kWithoutInit);
-    apply_channel_options(node, url, opts);
+    apply_channel_options(node, eff_scheme, opts);
   }
 
   ~DualChannel() = default;

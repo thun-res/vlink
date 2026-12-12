@@ -38,6 +38,7 @@
 
 namespace vlink {
 
+// Launcher::Impl
 bool Launcher::Impl::group_exists_locked(std::string_view group) const noexcept {
   if (find_group_spec(group) != nullptr) {
     return true;
@@ -57,14 +58,18 @@ void Launcher::Impl::fill_control_result(ControlResult* res, bool ok, std::strin
   if (res != nullptr) {
     res->ok = ok;
     res->code = launcher_truncate_utf8(code, launcher::kMaxShortSize);
-    res->message = launcher_truncate_utf8(message, launcher::kMaxDetailSize);
-    res->hint = launcher_truncate_utf8(hint, launcher::kMaxTextSize);
-    res->affected_units.clear();
-    res->affected_units.reserve(affected.size());
+    message.resize(launcher_utf8_safe_prefix_len(message, launcher::kMaxDetailSize));
+    hint.resize(launcher_utf8_safe_prefix_len(hint, launcher::kMaxTextSize));
+    res->message = std::move(message);
+    res->hint = std::move(hint);
 
-    for (const auto& item : affected) {
-      res->affected_units.push_back(launcher_truncate_utf8(item, launcher::kMaxNameSize));
+    for (auto& item : affected) {
+      if VUNLIKELY (item.size() > launcher::kMaxNameSize) {
+        item.resize(launcher_utf8_safe_prefix_len(item, launcher::kMaxNameSize));
+      }
     }
+
+    res->affected_units = std::move(affected);
   }
 }
 
@@ -125,12 +130,17 @@ bool Launcher::Impl::check_upstream_hard_deps_locked(const std::unordered_set<st
         continue;
       }
 
-      auto dit = unit_index_by_name.find(dep);
+      const auto dit = unit_index_by_name.find(dep);
 
-      if (dit != unit_index_by_name.end() && units[dit->second]->state != UnitState::kRunning &&
-          seen.insert(dep).second) {
+      if (dit == unit_index_by_name.end()) {
+        continue;
+      }
+
+      const UnitState state = units[dit->second]->effective_state();
+
+      if (state != UnitState::kRunning && seen.insert(dep).second) {
         missing_names.push_back(dep);
-        missing_display.push_back(dep + " (" + std::string(launcher_to_string(units[dit->second]->state)) + ")");
+        missing_display.push_back(dep + " (" + std::string(launcher_to_string(state)) + ")");
       }
     }
   }
@@ -252,6 +262,10 @@ bool Launcher::Impl::start_group_locked(std::string_view group, std::string* err
           continue;
         }
 
+        if VUNLIKELY (unit.effective_state() == UnitState::kStopping) {
+          return fail_control(res, error_msg, "START_FAILED", "Unit '" + unit.name + "' is stopping.");
+        }
+
         member_names.push_back(unit.name);
         group_member_set.insert(unit.name);
       }
@@ -269,15 +283,7 @@ bool Launcher::Impl::start_group_locked(std::string_view group, std::string* err
   }
 
   for (const auto& uname : targets) {
-    ControlResult member_res;
-
-    if VUNLIKELY (!start_unit_locked(uname, error_msg, true, true, &member_res)) {
-      if (res != nullptr) {
-        const std::string kept_rid = res->request_id;
-        *res = std::move(member_res);
-        res->request_id = kept_rid;
-      }
-
+    if VUNLIKELY (!start_unit_locked(uname, error_msg, true, true, res)) {
       return false;
     }
   }
@@ -327,33 +333,16 @@ bool Launcher::Impl::stop_group_locked(std::string_view group, std::string* erro
   }
 
   bool all_ok = true;
-  ControlResult first_err;
-  std::string first_err_msg;
 
   for (const auto& uname : targets) {
-    ControlResult member_res;
-    std::string member_err;
-
-    if VUNLIKELY (!stop_unit_locked(uname, &member_err, true, true, &member_res, manual_stop)) {
-      if (all_ok) {
-        all_ok = false;
-        first_err = std::move(member_res);
-        first_err_msg = std::move(member_err);
-      }
+    if VUNLIKELY (!stop_unit_locked(uname, all_ok ? error_msg : nullptr, true, true, all_ok ? res : nullptr,
+                                    manual_stop)) {
+      all_ok = false;
     }
   }
 
   if (all_ok) {
     fill_control_result(res, true, "OK", "Stopped group '" + std::string(group) + "'.", {}, std::move(member_names));
-  } else {
-    launcher_set_error(error_msg, first_err_msg.empty() ? first_err.message : first_err_msg);
-
-    if (res != nullptr) {
-      const std::string kept_rid = res->request_id;
-      *res = std::move(first_err);
-      res->ok = false;
-      res->request_id = kept_rid;
-    }
   }
 
   return all_ok;
@@ -391,7 +380,13 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
       return false;
     }
 
-    bool already_running = (units[uidx]->state == UnitState::kRunning);
+    const UnitState state = units[uidx]->effective_state();
+
+    if VUNLIKELY (state == UnitState::kStopping) {
+      return fail_control(res, error_msg, "START_FAILED", "Unit '" + std::string(name) + "' is stopping.");
+    }
+
+    bool already_running = (state == UnitState::kRunning);
 
     if (allow_colocated && units[uidx]->runner_index != kLauncherInvalidIndex) {
       const auto& shared_runner = *runners[units[uidx]->runner_index];
@@ -438,20 +433,6 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
       return false;
     }
 
-    std::lock_guard lock(mtx);
-    bool already_recorded = false;
-
-    for (const auto& step : started_steps) {
-      if (step.kind == ContainerKind::kPluginModule && step.unit_index == uidx) {
-        already_recorded = true;
-        break;
-      }
-    }
-
-    if (!already_recorded) {
-      started_steps.push_back(StartupStep{ContainerKind::kPluginModule, uidx, 0});
-    }
-
     fill_control_result(res, true, "OK", "Started unit '" + unit.name + "'.", {}, {unit.name});
     return true;
   }
@@ -466,7 +447,7 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
     }
 
     if (needs_graceful_stop) {
-      stop_process_runner(unit.runner_index, false);
+      stop_process_runner(unit.runner_index);
     }
 
     if (!start_process_runner(unit.runner_index, false, error_msg)) {
@@ -484,19 +465,6 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
       launcher_set_error(error_msg, msg);
       fill_control_result(res, false, "START_FAILED", msg, {}, {unit.name});
       return false;
-    }
-
-    bool already_recorded = false;
-
-    for (const auto& step : started_steps) {
-      if (step.kind != ContainerKind::kPluginModule && step.runner_index == unit.runner_index) {
-        already_recorded = true;
-        break;
-      }
-    }
-
-    if (!already_recorded) {
-      started_steps.push_back(StartupStep{runners[unit.runner_index]->kind, uidx, unit.runner_index});
     }
 
     fill_control_result(res, true, "OK", "Started unit '" + unit.name + "'.", {}, {unit.name});
@@ -549,27 +517,15 @@ bool Launcher::Impl::stop_unit_locked(std::string_view name, std::string* error_
   if (unit.is_module && unit.mode == UnitMode::kPlugin) {
     const bool stopped_ok = stop_plugin_unit_phase1(uidx, error_msg);
 
-    if (unit.is_dedicated) {
-      std::shared_ptr<LauncherScheduler> ded_to_stop;
-
-      {
-        std::lock_guard lock(mtx);
-        ded_to_stop = std::move(unit.dedicated_scheduler);
+    if (unit.is_dedicated && unit.scheduler) {
+      if VLIKELY (stopped_ok) {
+        unit.scheduler->stop();
+      } else {
+        unit.scheduler->loop().quit(true);
       }
+    }
 
-      if (ded_to_stop) {
-        if VLIKELY (stopped_ok) {
-          ded_to_stop->stop();
-        } else {
-          ded_to_stop->loop().quit(true);
-        }
-
-        release_plugin_unit(unit_sp, ded_to_stop);
-        ded_to_stop.reset();
-      } else if (stopped_ok && unit.module) {
-        release_plugin_unit(unit_sp);
-      }
-    } else if (stopped_ok && unit.module) {
+    if (stopped_ok && unit.module) {
       release_plugin_unit(unit_sp);
     }
 
@@ -592,7 +548,7 @@ bool Launcher::Impl::stop_unit_locked(std::string_view name, std::string* error_
   }
 
   if (unit.runner_index != kLauncherInvalidIndex) {
-    stop_process_runner(unit.runner_index, manual_stop);
+    stop_process_runner(unit.runner_index, manual_stop ? ProcessStop::kManual : ProcessStop::kNormal);
     fill_control_result(res, true, "OK", "Stopped unit '" + unit.name + "'.", {}, {unit.name});
     return true;
   }
@@ -688,6 +644,7 @@ bool Launcher::Impl::restart_group_locked(std::string_view group, std::string* e
   return true;
 }
 
+// Launcher
 bool Launcher::start_unit(std::string_view name, std::string* error_msg) {
   std::lock_guard ctrl_lock(impl_->control_mtx);
   return impl_->start_unit_locked(name, error_msg);

@@ -292,7 +292,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    *
    * @details
    * When @p config.priority is @c MessageLoop::kNoPriority, it inherits @c priority().
-   * Skips invoking @p callback if this module's @c cancellation_token() has already been cancelled.
+   * Cancellation before execution skips the entire chain, including timeout callbacks.
    * For delayed callbacks that must be synchronously cancelled and drained before module teardown,
    * prefer @c post_delayed().
    *
@@ -410,7 +410,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @tparam CallbackT  Callable returning @c void.
    * @param config    Scheduling envelope.
    * @param callback  Callable to execute on this module's loop.
-   * @return Coroutine forwarding to @c vlink::Co::exec().
+   * @return Coroutine forwarding to @c vlink::Co::exec().  Cancellation during the delay skips the callback.
    */
   template <typename CallbackT>
   [[nodiscard]] auto co_exec(const Schedule::Config& config, CallbackT&& callback);
@@ -437,7 +437,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
 
   bool drain_tasks(uint32_t timeout_ms) noexcept;
 
-  bool cancel_timers() noexcept;
+  void cancel_timers() noexcept;
 
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -576,7 +576,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherCoroutineModule : public LauncherModule 
   bool on_start(LauncherContext& ctx) final;
 
   /**
-   * @brief Invokes @c on_coro_stop() once if @c on_start() succeeded.
+   * @brief Invokes @c on_coro_stop() once if @c on_coro_start() succeeded, including startup rollback.
    *
    * @param ctx  Module execution context.
    */
@@ -699,7 +699,11 @@ inline auto LauncherContext::co_exec(const Schedule::Config& config, CallbackT&&
     eff.priority = priority();
   }
 
-  return Co::exec(loop(), eff, std::forward<CallbackT>(callback));
+  if (eff.delay_ms == 0U) {
+    return Co::exec(loop(), eff, std::forward<CallbackT>(callback));
+  }
+
+  return LauncherScheduler::exec_delayed(loop(), eff, std::forward<CallbackT>(callback), cancellation_token());
 }
 #endif
 

@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -41,12 +42,14 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace vlink {
 
 [[maybe_unused]] static constexpr size_t kLauncherMaxStatusLen = 191U;
+[[maybe_unused]] static constexpr uint32_t kLauncherTimerDrainMs = 2000U;
 
 inline std::string launcher_to_lower_ascii(std::string_view text) {
   std::string out(text);
@@ -79,7 +82,8 @@ inline void launcher_set_error(std::string* error_msg, std::string_view msg) {
   }
 }
 
-inline std::string launcher_join_strings(const std::vector<std::string>& items, std::string_view sep = ", ") {
+template <typename StringT>
+inline std::string launcher_join_strings(const std::vector<StringT>& items, std::string_view sep = ", ") {
   if (items.empty()) {
     return {};
   }
@@ -179,6 +183,18 @@ inline std::string launcher_sanitize_token(std::string_view text) {
 
 namespace launcher {
 
+enum NotifyKind : uint8_t {
+  kNotifyAttach = 1,
+  kNotifyReady = 2,
+  kNotifyHeartbeat = 3,
+  kNotifyStatus = 4,
+  kNotifyStopping = 5,
+  kNotifyHostOk = 6,
+  kNotifyHostErr = 7,
+  kNotifyUnitStopped = 8,
+  kNotifyUnitFailed = 9,
+};
+
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyUrl = "VLINK_LAUNCHER_NOTIFY_URL";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyKey = "VLINK_LAUNCHER_NOTIFY_KEY";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyGen = "VLINK_LAUNCHER_NOTIFY_GEN";
@@ -196,6 +212,7 @@ namespace launcher {
 [[maybe_unused]] static constexpr size_t kMaxDetailSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxPathSize = 2048U;
 [[maybe_unused]] static constexpr size_t kMaxChannelUrlLen = 120U;
+[[maybe_unused]] static constexpr size_t kMaxShmNameSize = 80U;
 
 [[maybe_unused]] static constexpr std::string_view kAnnounceUrlPath = "launcher/announce/v1";
 [[maybe_unused]] static constexpr std::string_view kStatusUrlPrefix = "launcher/status/";
@@ -217,27 +234,41 @@ inline std::string extract_url_scheme(std::string_view url) {
   return launcher_to_lower_ascii(url.substr(0U, sep));
 }
 
+inline std::string resolve_effective_scheme(std::string_view scheme) {
+  std::string lower = launcher_to_lower_ascii(scheme);
+
+  if (lower == "intra") {
+    const std::string bound = launcher_to_lower_ascii(Helpers::trim_string(Utils::get_env("VLINK_INTRA_BIND", "")));
+
+    if (!bound.empty() && bound != "intra" && is_valid_transport_scheme(bound)) {
+      return bound;
+    }
+  }
+
+  return lower;
+}
+
 inline bool validate_full_channel_url(std::string_view raw, std::string_view field_name, std::string* error_msg) {
-  const std::string trimmed = Helpers::trim_string(std::string(raw));
+  const std::string_view trimmed = Helpers::trim_string_view(raw);
 
   if (trimmed.empty()) {
     return true;
   }
 
   if VUNLIKELY (trimmed.size() > kMaxChannelUrlLen) {
-    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' exceeds maximum URL length (" +
+    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' URL exceeds maximum length (" +
                                       std::to_string(kMaxChannelUrlLen) + ").");
     return false;
   }
 
   const size_t sep = trimmed.find("://");
 
-  if VUNLIKELY (sep == std::string::npos || sep == 0U || sep + 3U >= trimmed.size()) {
+  if VUNLIKELY (sep == std::string_view::npos || sep == 0U || sep + 3U >= trimmed.size()) {
     launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' must be a full VLink URL (scheme://path).");
     return false;
   }
 
-  const std::string_view after_scheme = std::string_view(trimmed).substr(sep + 3U);
+  const std::string_view after_scheme = trimmed.substr(sep + 3U);
   const size_t qpos = after_scheme.find('?');
   std::string_view path_part = (qpos == std::string_view::npos) ? after_scheme : after_scheme.substr(0U, qpos);
 
@@ -250,7 +281,7 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
     return false;
   }
 
-  const std::string scheme = launcher_to_lower_ascii(trimmed.substr(0U, sep));
+  const std::string scheme = resolve_effective_scheme(trimmed.substr(0U, sep));
 
   if VUNLIKELY (!is_valid_transport_scheme(scheme)) {
     launcher_set_error(error_msg,
@@ -258,7 +289,7 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
     return false;
   }
 
-  if VUNLIKELY (trimmed.find('#') != std::string::npos) {
+  if VUNLIKELY (trimmed.find('#') != std::string_view::npos) {
     launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' cannot contain URL fragment '#'.");
     return false;
   }
@@ -272,21 +303,31 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
     }
   }
 
-  return true;
-}
+  if (scheme == "shm" || scheme == "shm2") {
+    if (path_part.find('/') == path_part.size() - 1U) {
+      path_part.remove_suffix(1U);
+    }
 
-inline std::string resolve_effective_scheme(std::string_view scheme) {
-  std::string lower = launcher_to_lower_ascii(scheme);
+    if VUNLIKELY (path_part.size() > kMaxShmNameSize) {
+      launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' exceeds the SHM address limit of " +
+                                        std::to_string(kMaxShmNameSize) + " bytes.");
+      return false;
+    }
 
-  if (lower == "intra") {
-    const std::string bound = launcher_to_lower_ascii(Helpers::trim_string(Utils::get_env("VLINK_INTRA_BIND", "")));
+    if (qpos != std::string_view::npos && after_scheme.size() - qpos > kMaxShmNameSize) {
+      static constexpr std::string_view kEvent = "event=";
 
-    if (!bound.empty() && bound != "intra" && is_valid_transport_scheme(bound)) {
-      return bound;
+      for (const auto param : Helpers::split_view(after_scheme.substr(qpos + 1U), '&')) {
+        if VUNLIKELY (param.size() > kEvent.size() + kMaxShmNameSize && Helpers::has_startwith(param, kEvent)) {
+          launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' exceeds the SHM event limit of " +
+                                            std::to_string(kMaxShmNameSize) + " bytes.");
+          return false;
+        }
+      }
     }
   }
 
-  return lower;
+  return true;
 }
 
 inline bool scheme_supports_qos(std::string_view scheme) noexcept {
@@ -321,7 +362,7 @@ struct ParsedUrlPrefix final {
 
 inline ParsedUrlPrefix parse_url_prefix(std::string_view raw) {
   ParsedUrlPrefix parsed;
-  const std::string trimmed = Helpers::trim_string(std::string(raw));
+  const std::string_view trimmed = Helpers::trim_string_view(raw);
 
   if (trimmed.empty()) {
     parsed.scheme = std::string(default_transport_scheme());
@@ -329,17 +370,17 @@ inline ParsedUrlPrefix parse_url_prefix(std::string_view raw) {
     return parsed;
   }
 
-  if (trimmed.find('?') != std::string::npos || trimmed.find('#') != std::string::npos) {
+  if (trimmed.find('?') != std::string_view::npos || trimmed.find('#') != std::string_view::npos) {
     return parsed;
   }
 
   const size_t sep = trimmed.find("://");
 
-  if (sep == std::string::npos) {
+  if (sep == std::string_view::npos) {
     parsed.scheme = launcher_to_lower_ascii(trimmed);
   } else {
     parsed.scheme = launcher_to_lower_ascii(trimmed.substr(0U, sep));
-    std::string_view rest = std::string_view(trimmed).substr(sep + 3U);
+    std::string_view rest = trimmed.substr(sep + 3U);
 
     while (!rest.empty() && rest.front() == '/') {
       rest.remove_prefix(1U);
@@ -560,32 +601,25 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
     }
   }
 #endif
-  auto check_len = [error_msg](const std::string& url, std::string_view label, std::string_view hint) -> bool {
-    if VUNLIKELY (url.size() > kMaxChannelUrlLen) {
-      launcher_set_error(error_msg, "Launcher " + std::string(label) + " URL exceeds maximum length (" +
-                                        std::to_string(kMaxChannelUrlLen) + "); " + std::string(hint));
-      return false;
-    }
 
-    return true;
+  const auto check_generated = [error_msg](std::string_view url, std::string_view field_name) {
+    return url.size() <= kMaxShmNameSize || validate_full_channel_url(url, field_name, error_msg);
   };
 
-  if (norm.announce_url.empty() && !check_len(make_announce_url(norm), "announce", "shorten url_prefix.")) {
+  if (norm.announce_url.empty() && !check_generated(make_announce_url(norm), "launcher.announce_url")) {
     return false;
   }
 
-  if (norm.notify_url.empty() && !check_len(make_notify_url(norm, "9999999_ffffff"), "notify", "shorten url_prefix.")) {
+  if (norm.notify_url.empty() && !check_generated(make_notify_url(norm, "9999999_ffffff"), "launcher.notify_url")) {
     return false;
   }
 
   if (!instance_name.empty()) {
-    const std::string hint = "shorten instance name or url_prefix.";
-
-    if (norm.status_url.empty() && !check_len(make_status_url(norm, instance_name), "status", hint)) {
+    if (norm.status_url.empty() && !check_generated(make_status_url(norm, instance_name), "launcher.status_url")) {
       return false;
     }
 
-    if (norm.control_url.empty() && !check_len(make_control_url(norm, instance_name), "control", hint)) {
+    if (norm.control_url.empty() && !check_generated(make_control_url(norm, instance_name), "launcher.control_url")) {
       return false;
     }
   }
@@ -595,15 +629,14 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
 
 }  // namespace launcher
 
+VLINK_LAUNCHER_API_EXPORT bool launcher_notify_startup_stop(std::string_view unit_name = {}) noexcept;
+
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_handshake(bool ok, std::string_view err_msg,
                                                               uint32_t timeout_ms = 0U) noexcept;
 
-VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit_state(std::string_view unit_name, bool failed,
-                                                               std::string_view reason = {},
-                                                               uint32_t timeout_ms = 1500U) noexcept;
-
-VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit_status(std::string_view unit_name, std::string_view text,
-                                                                uint32_t timeout_ms = 1000U) noexcept;
+VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit(std::string_view unit_name, launcher::NotifyKind kind,
+                                                         std::string_view text = {},
+                                                         uint32_t timeout_ms = 1500U) noexcept;
 
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_set_status_timed(std::string_view text, uint32_t timeout_ms) noexcept;
 
@@ -639,6 +672,8 @@ struct LauncherInFlightTracker final {
       cv.notify_all();
     }
   }
+
+  [[nodiscard]] bool is_closed() const noexcept { return (state.load(std::memory_order_acquire) & kClosedBit) != 0U; }
 
   void stop_accepting() noexcept { (void)state.fetch_or(kClosedBit, std::memory_order_acq_rel); }
 
@@ -787,9 +822,9 @@ inline LauncherDagResult launcher_compute_topological_order(const std::vector<La
   }
 
   struct ReadyEntry final {
-    uint16_t priority;
-    size_t order;
-    size_t index;
+    uint16_t priority{0U};
+    size_t order{0U};
+    size_t index{0U};
 
     bool operator<(const ReadyEntry& rhs) const noexcept {
       if (priority != rhs.priority) {
@@ -897,6 +932,68 @@ inline std::string launcher_format_dot_graph(const std::string& graph_name, cons
 
   out += "}\n";
   return out;
+}
+
+inline bool launcher_parse_cpus(std::string_view text, std::vector<uint32_t>& out) {
+  std::vector<uint32_t> cpus;
+
+  while (!text.empty()) {
+    uint32_t cpu = 0U;
+    const auto* end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, cpu);
+
+    if (result.ec != std::errc{}) {
+      return false;
+    }
+
+    cpus.push_back(cpu);
+
+    if (result.ptr == end) {
+      out = std::move(cpus);
+      return true;
+    }
+
+    if (*result.ptr != ',') {
+      return false;
+    }
+
+    text.remove_prefix(static_cast<size_t>(result.ptr - text.data()) + 1U);
+  }
+
+  return false;
+}
+
+inline std::string launcher_format_cpus(const std::vector<uint32_t>& cpus) {
+  std::string text;
+
+  for (const auto cpu : cpus) {
+    if (!text.empty()) {
+      text += ',';
+    }
+
+    text += std::to_string(cpu);
+  }
+
+  return text;
+}
+
+inline bool launcher_validate_cpus(const std::vector<uint32_t>& cpus, std::string* error_msg) {
+  if (cpus.size() > 1U && std::unordered_set<uint32_t>(cpus.begin(), cpus.end()).size() != cpus.size()) {
+    launcher_set_error(error_msg, "Field 'cpus' must contain distinct CPU IDs.");
+    return false;
+  }
+
+  return true;
+}
+
+inline bool launcher_validate_scheduler_cpus(const LauncherScheduler::Config& cfg, std::string* error_msg) {
+  if (cfg.pin_workers &&
+      (cfg.mode != LauncherScheduler::Mode::kMulti || cfg.cpus.empty() || cfg.cpus.size() != cfg.threads)) {
+    launcher_set_error(error_msg, "Field 'pin_workers' requires multi mode and one CPU ID per worker.");
+    return false;
+  }
+
+  return launcher_validate_cpus(cfg.cpus, error_msg);
 }
 
 inline bool launcher_parse_scheduler_mode(std::string_view text, LauncherScheduler::Mode& out) noexcept {

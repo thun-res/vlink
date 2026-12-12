@@ -26,10 +26,10 @@
 #include <vlink/base/condition_variable.h>
 #include <vlink/base/deadline_timer.h>
 #include <vlink/base/elapsed_timer.h>
+#include <vlink/base/exception.h>
 #include <vlink/base/uuid.h>
 //
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -46,26 +46,11 @@
 
 namespace vlink {
 
-[[maybe_unused]] static constexpr uint32_t kClientMaxLifecycleEvents = 128U;
-
+// Launcher::TransportConfig
 Launcher::TransportConfig::TransportConfig() { launcher_apply_transport_env_defaults(*this); }
 
-static bool parse_decimal_pid(std::string_view text, int32_t& out_pid) noexcept {
-  if (text.empty() || text.size() > 10U || text.front() < '0' || text.front() > '9') {
-    return false;
-  }
-
-  int32_t val = 0;
-  const char* begin = text.data();
-  const char* end = text.data() + text.size();
-  const auto res = std::from_chars(begin, end, val);
-
-  if (res.ec != std::errc() || res.ptr != end || val <= 0) {
-    return false;
-  }
-
-  out_pid = val;
-  return true;
+static void wait_for_next_poll(const DeadlineTimer& deadline) {
+  std::this_thread::sleep_for(std::chrono::milliseconds(std::min<int64_t>(deadline.remaining_time(), 30)));
 }
 
 static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launcher::TransportOpts& tr_opts,
@@ -74,9 +59,10 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
                                                                     int32_t match_pid = 0,
                                                                     bool* out_settled = nullptr) {
   if (out_settled != nullptr) {
-    *out_settled = true;
+    *out_settled = false;
   }
 
+  DeadlineTimer deadline(std::min<uint32_t>(discover_ms, 10000U));
   const std::string url = launcher::make_announce_url(tr_opts);
   auto sub = std::make_shared<LauncherAnnounceSub>(url, tr_opts);
   (void)sub->init();
@@ -142,24 +128,22 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
     return {};
   }
 
-  const uint32_t wait_ms = std::clamp<uint32_t>(discover_ms, 100U, 10000U);
-
   if (match_name.empty() && match_pid <= 0) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+    std::this_thread::sleep_for(std::chrono::milliseconds(deadline.remaining_time()));
   } else {
-    DeadlineTimer dl(static_cast<int64_t>(wait_ms));
     bool saw_match = false;
 
     {
       std::unique_lock wlock(map_mtx);
-      saw_match = map_cv.wait_for(wlock, std::chrono::milliseconds(wait_ms), [&matched]() { return matched; });
+      saw_match = map_cv.wait_for(wlock, std::chrono::milliseconds(deadline.remaining_time()),
+                                  [&matched]() { return matched; });
     }
 
     if (saw_match) {
-      const int64_t rem_dl = std::max<int64_t>(dl.remaining_time(), 0);
+      const int64_t rem_dl = deadline.remaining_time();
 
-      if (out_settled != nullptr && rem_dl < 300) {
-        *out_settled = false;
+      if (out_settled != nullptr) {
+        *out_settled = rem_dl >= 300;
       }
 
       const int64_t settle_ms = std::min<int64_t>(rem_dl, 320);
@@ -195,16 +179,18 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
   return result;
 }
 
+// LauncherClient::Impl
 struct LauncherClient::Impl final {
   std::string raw_target;
+  int32_t target_pid{0};
   launcher::TransportOpts tr_opts;
-  bool transport_valid{true};
-  std::string transport_error;
+  std::string init_error;
 
   std::mutex token_mtx;
   std::string resolved_token;
   std::string resolved_name;
   int32_t expected_pid{0};
+  bool needs_settle{false};
 
   std::mutex status_mtx;
   std::shared_ptr<LauncherStatusCli> status_cli;
@@ -216,30 +202,14 @@ struct LauncherClient::Impl final {
                     bool require_full_settle, std::string* error_msg) {
     std::lock_guard lock(token_mtx);
 
-    if VUNLIKELY (!transport_valid) {
-      launcher_set_error(error_msg, transport_error);
-      return false;
-    }
-
-    if (!resolved_token.empty()) {
+    if (!resolved_token.empty() && !(require_full_settle && needs_settle)) {
       out_token = resolved_token;
       out_name = resolved_name;
       out_expected_pid = expected_pid;
       return true;
     }
 
-    if VUNLIKELY (raw_target.empty()) {
-      launcher_set_error(error_msg, "Target instance name or PID cannot be empty.");
-      return false;
-    }
-
-    int32_t parsed_pid = 0;
-
-    if (!parse_decimal_pid(raw_target, parsed_pid)) {
-      if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, raw_target, error_msg)) {
-        return false;
-      }
-
+    if (target_pid == 0) {
       resolved_token = launcher_sanitize_token(raw_target);
       resolved_name = raw_target;
       out_token = resolved_token;
@@ -248,9 +218,9 @@ struct LauncherClient::Impl final {
       return true;
     }
 
-    const uint32_t discover_ms = std::clamp<uint32_t>(budget_ms / 2U, 150U, 3300U);
-    bool settled = true;
-    const auto instances = list_instances_with_opts(tr_opts, discover_ms, raw_target, parsed_pid, &settled);
+    const uint32_t discover_ms = std::min<uint32_t>(budget_ms / 2U, 3300U);
+    bool settled = false;
+    const auto instances = list_instances_with_opts(tr_opts, discover_ms, raw_target, target_pid, &settled);
     const Launcher::InstanceInfo* name_matched = nullptr;
     const Launcher::InstanceInfo* pid_matched = nullptr;
     size_t name_match_count = 0U;
@@ -262,7 +232,7 @@ struct LauncherClient::Impl final {
         ++name_match_count;
       }
 
-      if (inst.pid == parsed_pid) {
+      if (inst.pid == target_pid) {
         pid_matched = &inst;
         ++pid_match_count;
       }
@@ -275,31 +245,10 @@ struct LauncherClient::Impl final {
       return false;
     }
 
-    if VUNLIKELY (require_full_settle && !settled && (name_matched != nullptr || pid_matched != nullptr) &&
-                  name_matched != pid_matched) {
+    if VUNLIKELY (name_match_count > 1U) {
       launcher_set_error(
-          error_msg, "Insufficient timeout budget to disambiguate numeric target '" + raw_target + "' before control.");
+          error_msg, "Ambiguous instance name '" + raw_target + "': multiple launcher instances match across hosts.");
       return false;
-    }
-
-    if (name_matched != nullptr) {
-      if VUNLIKELY (name_match_count > 1U) {
-        launcher_set_error(
-            error_msg, "Ambiguous instance name '" + raw_target + "': multiple launcher instances match across hosts.");
-        return false;
-      }
-
-      if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, name_matched->name, error_msg)) {
-        return false;
-      }
-
-      resolved_token = launcher_sanitize_token(name_matched->name);
-      resolved_name = name_matched->name;
-      expected_pid = name_matched->pid;
-      out_token = resolved_token;
-      out_name = resolved_name;
-      out_expected_pid = expected_pid;
-      return true;
     }
 
     if VUNLIKELY (pid_match_count > 1U) {
@@ -308,28 +257,47 @@ struct LauncherClient::Impl final {
       return false;
     }
 
-    if (pid_matched != nullptr) {
-      if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, pid_matched->name, error_msg)) {
-        return false;
-      }
+    const auto* matched = (name_matched != nullptr) ? name_matched : pid_matched;
 
-      resolved_token = launcher_sanitize_token(pid_matched->name);
-      resolved_name = pid_matched->name;
-      expected_pid = parsed_pid;
-      out_token = resolved_token;
-      out_name = resolved_name;
-      out_expected_pid = expected_pid;
-      return true;
+    if VUNLIKELY (matched == nullptr) {
+      launcher_set_error(error_msg, "Launcher instance '" + raw_target + "' not found.");
+      return false;
     }
 
-    launcher_set_error(error_msg, "Launcher instance '" + raw_target + "' not found.");
-    return false;
+    if VUNLIKELY (require_full_settle && !settled) {
+      launcher_set_error(
+          error_msg, "Insufficient timeout budget to disambiguate numeric target '" + raw_target + "' before control.");
+      return false;
+    }
+
+    if VUNLIKELY (needs_settle && (resolved_name != matched->name || expected_pid != matched->pid)) {
+      launcher_set_error(error_msg, "Launcher target '" + raw_target + "' changed before control.");
+      return false;
+    }
+
+    if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, matched->name, error_msg)) {
+      return false;
+    }
+
+    needs_settle = !settled;
+    resolved_token = launcher_sanitize_token(matched->name);
+    resolved_name = matched->name;
+    expected_pid = matched->pid;
+    out_token = resolved_token;
+    out_name = resolved_name;
+    out_expected_pid = expected_pid;
+    return true;
   }
 
   template <typename CliT, typename UrlFnT>
   bool ensure_rpc_client(std::shared_ptr<CliT>& slot, UrlFnT&& make_url, const DeadlineTimer& deadline,
-                         uint32_t max_connect_ms, bool require_full_settle, std::string& out_name,
-                         int32_t& out_expected_pid, std::string* error_msg) {
+                         bool require_full_settle, std::string& out_name, int32_t& out_expected_pid,
+                         std::string* error_msg) {
+    if VUNLIKELY (!init_error.empty()) {
+      launcher_set_error(error_msg, init_error);
+      return false;
+    }
+
     const int64_t rem_before = deadline.remaining_time();
 
     if VUNLIKELY (rem_before <= 0) {
@@ -337,24 +305,29 @@ struct LauncherClient::Impl final {
       return false;
     }
 
-    std::string tok;
+    try {
+      std::string tok;
 
-    if (!ensure_token(tok, out_name, out_expected_pid, static_cast<uint32_t>(rem_before), require_full_settle,
-                      error_msg)) {
-      return false;
-    }
-
-    if (!slot) {
-      const std::string target_url = make_url(tr_opts, tok);
-      auto cli = std::make_shared<CliT>(target_url, tr_opts);
-      (void)cli->init();
-
-      if VUNLIKELY (!cli->has_inited()) {
-        launcher_set_error(error_msg, "Failed to initialize VLink RPC client for '" + raw_target + "'.");
+      if (!ensure_token(tok, out_name, out_expected_pid, static_cast<uint32_t>(rem_before), require_full_settle,
+                        error_msg)) {
         return false;
       }
 
-      slot = std::move(cli);
+      if (!slot) {
+        const std::string target_url = make_url(tr_opts, tok);
+        auto cli = std::make_shared<CliT>(target_url, tr_opts);
+        (void)cli->init();
+
+        if VUNLIKELY (!cli->has_inited()) {
+          launcher_set_error(error_msg, "Failed to initialize VLink RPC client for '" + raw_target + "'.");
+          return false;
+        }
+
+        slot = std::move(cli);
+      }
+    } catch (const Exception::RuntimeError& ex) {
+      launcher_set_error(error_msg, ex.what());
+      return false;
     }
 
     if (!slot->is_connected()) {
@@ -365,9 +338,9 @@ struct LauncherClient::Impl final {
         return false;
       }
 
-      const uint32_t connect_ms = static_cast<uint32_t>(std::min<int64_t>(rem_connect, max_connect_ms));
+      const int64_t connect_ms = std::min(rem_connect, std::clamp<int64_t>(rem_connect - 250, 300, 4000));
 
-      if (!slot->wait_for_connected(std::chrono::milliseconds(std::max<uint32_t>(connect_ms, 50U)))) {
+      if (!slot->wait_for_connected(std::chrono::milliseconds(connect_ms))) {
         launcher_set_error(error_msg, "Launcher instance '" + raw_target + "' not found.");
         return false;
       }
@@ -383,11 +356,8 @@ struct LauncherClient::Impl final {
     std::string exp_name;
     int32_t exp_pid = 0;
 
-    const uint32_t max_conn =
-        (timeout_ms > 550U) ? std::min<uint32_t>(timeout_ms - 250U, 4000U) : std::min<uint32_t>(timeout_ms, 300U);
-
-    if VUNLIKELY (!ensure_rpc_client(status_cli, launcher::make_status_url, deadline, max_conn, false, exp_name,
-                                     exp_pid, error_msg)) {
+    if VUNLIKELY (!ensure_rpc_client(status_cli, launcher::make_status_url, deadline, false, exp_name, exp_pid,
+                                     error_msg)) {
       return false;
     }
 
@@ -424,6 +394,72 @@ struct LauncherClient::Impl final {
     return true;
   }
 
+  bool control_internal(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
+                        const DeadlineTimer& deadline, uint32_t probe_ms) {
+    out = Launcher::ControlResult{};
+    out.request_id = Uuid::random_hex(12);
+
+    if (op == Launcher::ControlOp::kStopInstance) {
+      unit_or_group = {};
+    }
+
+    if VUNLIKELY (unit_or_group.size() > launcher::kMaxNameSize) {
+      out.code = "INVALID_ARGUMENT";
+      out.message =
+          "Unit or group name exceeds maximum length of " + std::to_string(launcher::kMaxNameSize) + " bytes.";
+      return false;
+    }
+
+    std::lock_guard lock(control_mtx);
+    std::string exp_name;
+    int32_t exp_pid = 0;
+
+    if VUNLIKELY (!ensure_rpc_client(control_cli, launcher::make_control_url, deadline, true, exp_name, exp_pid,
+                                     &out.message)) {
+      out.code = init_error.empty() ? "INSTANCE_NOT_FOUND" : "INVALID_ARGUMENT";
+      return false;
+    }
+
+    const int64_t rem = deadline.remaining_time();
+
+    if VUNLIKELY (rem <= 0) {
+      out.code = "TIMEOUT";
+      out.message = "Timed out before dispatching control request to '" + raw_target + "'.";
+      return false;
+    }
+
+    launcher::ControlReqPacket req;
+    req.request_id = out.request_id;
+    req.op = static_cast<uint8_t>(op);
+    req.target = unit_or_group;
+    req.timeout_ms = static_cast<uint32_t>(probe_ms == 0U ? rem : std::min<int64_t>(rem - rem / 3, probe_ms));
+    req.expected_pid = exp_pid;
+    req.target_name = std::move(exp_name);
+
+    launcher::ControlRespPacket resp;
+
+    if VUNLIKELY (!control_cli->invoke(req, resp, std::chrono::milliseconds(req.timeout_ms))) {
+      out.code = "TIMEOUT";
+      out.message = "Timed out after " + std::to_string(req.timeout_ms) + "ms waiting for control reply from '" +
+                    raw_target + "' (request_id=" + out.request_id + ").";
+      out.hint =
+          "Check final outcome with: vlink-launcher events " + raw_target + " (look for [req=" + out.request_id + "])";
+      return false;
+    }
+
+    out = std::move(resp.result);
+
+    if (out.request_id.empty()) {
+      out.request_id = std::move(req.request_id);
+    }
+
+    if (out.code.empty()) {
+      out.code = out.ok ? "OK" : "ERROR";
+    }
+
+    return out.ok;
+  }
+
   [[nodiscard]] bool has_resolved_token() {
     std::lock_guard lock(token_mtx);
     return !resolved_token.empty();
@@ -440,6 +476,7 @@ struct LauncherClient::Impl final {
   }
 };
 
+// Launcher
 std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConfig& transport, uint32_t discover_ms) {
   const launcher::TransportOpts raw_opts = launcher::to_raw_transport_opts(transport);
 
@@ -447,15 +484,13 @@ std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConf
     return {};
   }
 
-  return list_instances_with_opts(launcher::to_transport_opts(transport), discover_ms);
+  return list_instances_with_opts(launcher::normalize_transport_opts(raw_opts), discover_ms);
 }
 
 bool Launcher::query_instance(std::string_view target, InstanceInfo& out, std::string* error_msg,
                               const TransportConfig& transport) {
   LauncherClient client(target, transport);
-  int32_t parsed_pid = 0;
-  const uint32_t budget_ms = parse_decimal_pid(target, parsed_pid) ? 6800U : 4000U;
-  return client.query(out, budget_ms, error_msg);
+  return client.query(out, launcher_query_timeout_ms(target), error_msg);
 }
 
 bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::string* error_msg,
@@ -463,23 +498,18 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
   DeadlineTimer total_deadline(static_cast<int64_t>(timeout_ms));
   LauncherClient client(target, transport);
   ControlResult ctl_res;
-  std::string ctl_err;
-  const uint32_t ctl_timeout = std::min<uint32_t>(
-      timeout_ms, (timeout_ms > 2000U) ? std::max<uint32_t>(2000U, (timeout_ms * 2U) / 3U) : timeout_ms);
-  bool stopped_disconnected = false;
+  constexpr uint32_t kProbeTimeoutMs = 250U;
 
-  if VUNLIKELY (!client.control(ControlOp::kStopInstance, "", ctl_res, ctl_timeout, &ctl_err)) {
-    if (ctl_res.code != "TIMEOUT" || client.impl_->is_control_connected()) {
-      launcher_set_error(error_msg, ctl_err.empty() ? ctl_res.message : ctl_err);
-      return false;
-    }
-
-    stopped_disconnected = true;
+  if VUNLIKELY (!client.impl_->control_internal(ControlOp::kStopInstance, "", ctl_res, total_deadline,
+                                                kProbeTimeoutMs) &&
+                ctl_res.code != "TIMEOUT") {
+    launcher_set_error(error_msg, ctl_res.message);
+    return false;
   }
 
   bool saw_status = false;
 
-  while (total_deadline.remaining_time() > 0) {
+  while (true) {
     const int64_t rem = total_deadline.remaining_time();
 
     if (rem <= 0) {
@@ -487,9 +517,9 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
     }
 
     InstanceInfo probe;
-    const uint32_t probe_ms = static_cast<uint32_t>(std::min<int64_t>(rem, 250));
+    const uint32_t probe_ms = static_cast<uint32_t>(std::min<int64_t>(rem, kProbeTimeoutMs));
 
-    if (!client.query(probe, 0U, false, probe_ms, nullptr)) {
+    if (!client.impl_->query_internal(probe, probe_ms, 0U, false, nullptr)) {
       if (!client.impl_->is_status_connected() && !client.impl_->is_control_connected()) {
         return true;
       }
@@ -497,20 +527,11 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
       saw_status = true;
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    wait_for_next_poll(total_deadline);
   }
 
-  if (saw_status && !client.impl_->is_status_connected() && !client.impl_->is_control_connected()) {
+  if ((ctl_res.ok || saw_status) && !client.impl_->is_status_connected() && !client.impl_->is_control_connected()) {
     return true;
-  }
-
-  if (stopped_disconnected && !client.impl_->is_status_connected() && !client.impl_->is_control_connected()) {
-    InstanceInfo probe;
-
-    if (!client.query(probe, 0U, false, 150U, nullptr) && !client.impl_->is_status_connected() &&
-        !client.impl_->is_control_connected()) {
-      return true;
-    }
   }
 
   launcher_set_error(error_msg, "Timed out waiting for '" + std::string(target) + "' to exit.");
@@ -531,12 +552,13 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
   elapsed.start();
   LauncherClient client(target, transport);
 
-  if VUNLIKELY (!client.impl_->transport_valid) {
-    launcher_set_error(error_msg, client.impl_->transport_error);
+  if VUNLIKELY (!client.impl_->init_error.empty()) {
+    launcher_set_error(error_msg, client.impl_->init_error);
     return false;
   }
 
   bool ever_seen = false;
+  const int32_t target_pid = client.impl_->target_pid;
   int consecutive_query_fails = 0;
   std::string last_detail;
 
@@ -558,49 +580,43 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
 
     InstanceInfo info;
     std::string qerr;
-    int32_t target_pid = 0;
-    const bool numeric_target = parse_decimal_pid(target, target_pid);
     int64_t slice_cap = 600;
 
     if (!client.impl_->has_resolved_token()) {
-      slice_cap = numeric_target ? 3600 : 1200;
+      slice_cap = target_pid > 0 ? 3600 : 1200;
     }
 
     const auto q_timeout = static_cast<uint32_t>(std::min<int64_t>(rem, slice_cap));
 
-    if (!client.query(info, 0U, false, q_timeout, &qerr)) {
+    if (!client.impl_->query_internal(info, q_timeout, 0U, false, &qerr)) {
       if (!qerr.empty()) {
-        last_detail = qerr;
+        last_detail = std::move(qerr);
       }
 
       ++consecutive_query_fails;
 
-      if (ever_seen && consecutive_query_fails >= 3) {
-        bool still_present = false;
-        const int64_t check_rem = deadline.remaining_time();
-        const uint32_t probe_ms = static_cast<uint32_t>(std::min<int64_t>(std::max<int64_t>(check_rem, 1), 350));
-        const auto live = list_instances(transport, probe_ms);
+      constexpr uint32_t kProbeMs = 350U;
 
-        for (const auto& inst : live) {
-          if (inst.name == target || std::to_string(inst.pid) == target) {
-            still_present = true;
-            break;
-          }
+      if (ever_seen && consecutive_query_fails >= 3 && deadline.remaining_time() >= kProbeMs) {
+        bool still_present = false;
+
+        try {
+          const auto live = list_instances_with_opts(client.impl_->tr_opts, kProbeMs);
+          still_present = std::any_of(live.begin(), live.end(), [target, target_pid](const InstanceInfo& inst) {
+            return inst.name == target || (target_pid > 0 && inst.pid == target_pid);
+          });
+        } catch (const Exception::RuntimeError& ex) {
+          launcher_set_error(error_msg, ex.what());
+          return false;
         }
 
-        if (!still_present) {
+        if (!still_present && deadline.remaining_time() > 0) {
           launcher_set_error(error_msg, "Launcher instance '" + std::string(target) + "' exited before ready.");
           return false;
         }
       }
 
-      if (deadline.remaining_time() <= 0) {
-        launcher_set_error(error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms waiting for '" +
-                                          std::string(target) + "' readiness (" + qerr + ").");
-        return false;
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      wait_for_next_poll(deadline);
       continue;
     }
 
@@ -614,14 +630,7 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
 
     if (info.phase == "starting" && info.units.empty()) {
       last_detail = "instance initializing";
-
-      if (deadline.remaining_time() <= 0) {
-        launcher_set_error(error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms while instance '" +
-                                          info.name + "' is still initializing.");
-        return false;
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      wait_for_next_poll(deadline);
       continue;
     }
 
@@ -711,103 +720,59 @@ bool Launcher::wait_instance_ready(std::string_view target, std::string_view uni
     }
 
     last_detail = pending_desc.empty() ? "instance finalizing startup" : launcher_join_strings(pending_desc);
-
-    if (deadline.remaining_time() <= 0) {
-      launcher_set_error(error_msg, "Timed out after " + std::to_string(timeout_ms) + "ms waiting for readiness (" +
-                                        last_detail + ").");
-      return false;
-    }
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    wait_for_next_poll(deadline);
   }
 }
 
+// LauncherClient
 LauncherClient::LauncherClient(std::string_view target, const Launcher::TransportConfig& transport)
     : impl_(std::make_unique<Impl>()) {
-  impl_->raw_target.assign(target.data(), target.size());
-  const launcher::TransportOpts raw_opts = launcher::to_raw_transport_opts(transport);
-  impl_->transport_valid = launcher::validate_transport_opts(raw_opts, "", &impl_->transport_error);
+  if VUNLIKELY (target.empty()) {
+    impl_->init_error = "Target instance name or PID cannot be empty.";
+    return;
+  }
 
-  if (impl_->transport_valid) {
-    impl_->tr_opts = launcher::to_transport_opts(transport);
+  if VUNLIKELY (target.size() > launcher::kMaxNameSize) {
+    impl_->init_error =
+        "Launcher instance name exceeds maximum length of " + std::to_string(launcher::kMaxNameSize) + " bytes.";
+    return;
+  }
+
+  const bool numeric = launcher_parse_decimal_pid(target, impl_->target_pid);
+  const launcher::TransportOpts raw_opts = launcher::to_raw_transport_opts(transport);
+
+  if (launcher::validate_transport_opts(raw_opts, numeric ? std::string_view{} : target, &impl_->init_error)) {
+    impl_->raw_target = target;
+    impl_->tr_opts = launcher::normalize_transport_opts(raw_opts);
   }
 }
 
 LauncherClient::~LauncherClient() = default;
 
 bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t timeout_ms, std::string* error_msg) {
-  return impl_->query_internal(out, timeout_ms, kClientMaxLifecycleEvents, true, error_msg);
+  return query(out, kLauncherMaxLifecycleEvents, true, timeout_ms, error_msg);
 }
 
 bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t max_events, bool include_dag, uint32_t timeout_ms,
                            std::string* error_msg) {
-  return impl_->query_internal(out, timeout_ms, max_events, include_dag, error_msg);
+  if (!impl_->query_internal(out, timeout_ms, max_events, include_dag, error_msg)) {
+    return false;
+  }
+
+  launcher_fill_colocated_units(out.units);
+  return true;
 }
 
 bool LauncherClient::control(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
                              uint32_t timeout_ms, std::string* error_msg) {
-  out = Launcher::ControlResult{};
-  const std::string req_id = Uuid::random_hex(12);
-  out.request_id = req_id;
-
-  std::lock_guard lock(impl_->control_mtx);
   DeadlineTimer deadline(static_cast<int64_t>(timeout_ms));
-  std::string exp_name;
-  int32_t exp_pid = 0;
 
-  const uint32_t max_conn = std::clamp<uint32_t>(timeout_ms / 2U, 1500U, 4000U);
-
-  if VUNLIKELY (!impl_->ensure_rpc_client(impl_->control_cli, launcher::make_control_url, deadline, max_conn, true,
-                                          exp_name, exp_pid, error_msg)) {
-    out.code = "INSTANCE_NOT_FOUND";
-    out.message = (error_msg != nullptr) ? *error_msg : "Launcher instance not found.";
-    return false;
-  }
-
-  const int64_t rem = deadline.remaining_time();
-
-  if VUNLIKELY (rem <= 0) {
-    out.code = "TIMEOUT";
-    out.message = "Timed out before dispatching control request to '" + impl_->raw_target + "'.";
+  if (!impl_->control_internal(op, unit_or_group, out, deadline, 0U)) {
     launcher_set_error(error_msg, out.message);
     return false;
   }
 
-  launcher::ControlReqPacket req;
-  req.request_id = req_id;
-  req.op = static_cast<uint8_t>(op);
-  req.target.assign(unit_or_group.data(), unit_or_group.size());
-  req.timeout_ms = static_cast<uint32_t>(rem);
-  req.expected_pid = exp_pid;
-  req.target_name = std::move(exp_name);
-
-  launcher::ControlRespPacket resp;
-
-  if VUNLIKELY (!impl_->control_cli->invoke(req, resp, std::chrono::milliseconds(rem))) {
-    out.code = "TIMEOUT";
-    out.message = "Timed out after " + std::to_string(timeout_ms) + "ms waiting for control reply from '" +
-                  impl_->raw_target + "' (request_id=" + req_id + ").";
-    out.hint =
-        "Check final outcome with: vlink-launcher events " + impl_->raw_target + " (look for [req=" + req_id + "])";
-    launcher_set_error(error_msg, out.message);
-    return false;
-  }
-
-  out = std::move(resp.result);
-
-  if (out.request_id.empty()) {
-    out.request_id = req_id;
-  }
-
-  if (out.code.empty()) {
-    out.code = out.ok ? "OK" : "ERROR";
-  }
-
-  if (!out.ok) {
-    launcher_set_error(error_msg, out.message);
-  }
-
-  return out.ok;
+  return true;
 }
 
 }  // namespace vlink

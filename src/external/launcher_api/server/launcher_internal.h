@@ -74,6 +74,10 @@ class LauncherLimitGuard final {
     return *this;
   }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+  static void prepare_cgroup(const Launcher::ResourceLimit& limits);
+#endif
+
   bool apply(int64_t pid, std::string_view unit_key, const Launcher::ResourceLimit& limits);
 
   void kill_remaining() noexcept;

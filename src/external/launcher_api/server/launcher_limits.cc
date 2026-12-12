@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -77,50 +78,16 @@ static bool read_text_file(const std::string& path, std::string& out) {
   return true;
 }
 
-static bool write_text_file(const std::string& path, std::string_view content, int* out_errno = nullptr) {
-  if (out_errno != nullptr) {
-    *out_errno = 0;
-  }
-
+static bool write_text_file(const std::string& path, std::string_view content) {
   const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
 
   if VUNLIKELY (fd < 0) {
-    if (out_errno != nullptr) {
-      *out_errno = errno;
-    }
-
     return false;
   }
 
   const ssize_t n = ::write(fd, content.data(), content.size());
-  const int write_err = (n < 0) ? errno : 0;
   (void)::close(fd);
-
-  if VUNLIKELY (n != static_cast<ssize_t>(content.size())) {
-    if (out_errno != nullptr) {
-      *out_errno = (write_err != 0) ? write_err : EIO;
-    }
-
-    return false;
-  }
-
-  return true;
-}
-
-static std::string format_cpuset_list(uint32_t cpu_mask) {
-  std::string out;
-
-  for (uint32_t cpu = 0; cpu < 32U; ++cpu) {
-    if ((cpu_mask & (1U << cpu)) != 0U) {
-      if (!out.empty()) {
-        out.push_back(',');
-      }
-
-      out.append(std::to_string(cpu));
-    }
-  }
-
-  return out;
+  return n == static_cast<ssize_t>(content.size());
 }
 
 static constexpr std::string_view kSupervisorLeafSuffix = "/vlink-supervisor";
@@ -180,11 +147,12 @@ static bool has_controller(const std::string& controllers_text, std::string_view
   return false;
 }
 
-static void try_enable_parent_controllers(const std::string& parent_dir, const Launcher::ResourceLimit& limits,
-                                          int64_t child_pid) {
+// LauncherLimitGuard
+void LauncherLimitGuard::prepare_cgroup(const Launcher::ResourceLimit& limits) {
+  const std::string parent_dir = detect_cgroup_v2_parent();
   std::string available;
 
-  if (!read_text_file(parent_dir + "/cgroup.controllers", available)) {
+  if (parent_dir.empty() || !read_text_file(parent_dir + "/cgroup.controllers", available)) {
     return;
   }
 
@@ -205,7 +173,7 @@ static void try_enable_parent_controllers(const std::string& parent_dir, const L
     needed.emplace_back("pids");
   }
 
-  if (limits.cpu_mask > 0U && has_controller(available, "cpuset") && !has_controller(enabled, "cpuset")) {
+  if (!limits.cpus.empty() && has_controller(available, "cpuset") && !has_controller(enabled, "cpuset")) {
     needed.emplace_back("cpuset");
   }
 
@@ -213,116 +181,95 @@ static void try_enable_parent_controllers(const std::string& parent_dir, const L
     return;
   }
 
-  bool any_ebusy = false;
+  std::error_code ec;
 
-  for (const std::string_view ctrl : needed) {
-    int write_err = 0;
+  if (std::filesystem::exists(parent_dir + "/cgroup.type", ec)) {
+    std::string procs;
 
-    if (!write_text_file(parent_dir + "/cgroup.subtree_control", "+" + std::string(ctrl) + "\n", &write_err) &&
-        write_err == EBUSY) {
-      any_ebusy = true;
+    if (!read_text_file(parent_dir + "/cgroup.procs", procs)) {
+      return;
+    }
+
+    if (!procs.empty()) {
+      const std::string pid = Utils::get_pid_str();
+
+      if (Helpers::trim_string(procs) != pid) {
+        return;
+      }
+
+      const std::string supervisor = parent_dir + std::string(kSupervisorLeafSuffix);
+      (void)std::filesystem::create_directory(supervisor, ec);
+
+      if (ec || !write_text_file(supervisor + "/cgroup.procs", pid + "\n")) {
+        return;
+      }
     }
   }
 
-  if (any_ebusy) {
-    std::string procs_text;
-
-    if (read_text_file(parent_dir + "/cgroup.procs", procs_text)) {
-      const std::string self_pid_str = Utils::get_pid_str();
-      const std::string child_pid_str = (child_pid > 0) ? std::to_string(child_pid) : std::string{};
-      bool has_self = false;
-      bool has_child = false;
-      bool has_foreign = false;
-
-      for (const auto pid_tok : Helpers::split_any_view(procs_text, " \t\r\n")) {
-        if (pid_tok.empty()) {
-          continue;
-        }
-
-        if (pid_tok == self_pid_str) {
-          has_self = true;
-        } else if (!child_pid_str.empty() && pid_tok == child_pid_str) {
-          has_child = true;
-        } else {
-          has_foreign = true;
-          break;
-        }
-      }
-
-      if ((has_self || has_child) && !has_foreign) {
-        const std::string sup_dir = parent_dir + std::string(kSupervisorLeafSuffix);
-        std::error_code ec;
-        (void)std::filesystem::create_directory(sup_dir, ec);
-        bool evacuated = true;
-
-        if (has_self && !write_text_file(sup_dir + "/cgroup.procs", self_pid_str + "\n")) {
-          evacuated = false;
-        }
-
-        if (evacuated && has_child && !write_text_file(sup_dir + "/cgroup.procs", child_pid_str + "\n")) {
-          evacuated = false;
-        }
-
-        if (evacuated) {
-          for (const std::string_view ctrl : needed) {
-            (void)write_text_file(parent_dir + "/cgroup.subtree_control", "+" + std::string(ctrl) + "\n");
-          }
-        }
-      }
-    }
+  for (const auto ctrl : needed) {
+    (void)write_text_file(parent_dir + "/cgroup.subtree_control", "+" + std::string(ctrl) + "\n");
   }
 }
 
-static bool apply_linux_affinity_fallback(int64_t pid, uint32_t cpu_mask) noexcept {
-  if (pid <= 0 || cpu_mask == 0U) {
-    return false;
-  }
-
+static bool apply_linux_affinity_fallback(int64_t pid, const std::vector<uint32_t>& cpus) {
   cpu_set_t cpuset;
   CPU_ZERO(&cpuset);
-  bool has_cpu = false;
 
-  for (uint32_t cpu = 0; cpu < 32U && cpu < CPU_SETSIZE; ++cpu) {
-    if ((cpu_mask & (1U << cpu)) != 0U) {
-      CPU_SET(cpu, &cpuset);
-      has_cpu = true;
+  for (const uint32_t cpu : cpus) {
+    if VUNLIKELY (cpu >= CPU_SETSIZE) {
+      return false;
     }
+
+    CPU_SET(cpu, &cpuset);
   }
 
-  if VUNLIKELY (!has_cpu) {
-    return false;
-  }
+  auto apply_thread = [&cpuset](pid_t tid) {
+    cpu_set_t previous;
+    cpu_set_t effective;
+
+    if VUNLIKELY (::sched_getaffinity(tid, sizeof(previous), &previous) != 0 ||
+                  ::sched_setaffinity(tid, sizeof(cpuset), &cpuset) != 0) {
+      return errno;
+    }
+
+    const int rc = ::sched_getaffinity(tid, sizeof(effective), &effective);
+
+    if (rc == 0 && CPU_EQUAL(&cpuset, &effective)) {
+      return 0;
+    }
+
+    const int err = rc == 0 ? EINVAL : errno;
+    (void)::sched_setaffinity(tid, sizeof(previous), &previous);
+    return err;
+  };
 
   bool any_applied = false;
   bool all_ok = true;
   std::error_code ec;
   const std::filesystem::path task_dir("/proc/" + std::to_string(pid) + "/task");
+  std::filesystem::directory_iterator it(task_dir, ec);
 
-  if (std::filesystem::is_directory(task_dir, ec)) {
-    for (const auto& entry : std::filesystem::directory_iterator(task_dir, ec)) {
-      if (ec) {
-        break;
-      }
+  if VUNLIKELY (ec) {
+    return apply_thread(static_cast<pid_t>(pid)) == 0;
+  }
 
-      const int64_t tid = Helpers::to_long(Helpers::path_to_string(entry.path().filename()), 0);
+  for (; !ec && it != std::filesystem::directory_iterator{}; it.increment(ec)) {
+    const int64_t tid = Helpers::to_long(Helpers::path_to_string(it->path().filename()), 0);
 
-      if (tid <= 0) {
-        continue;
-      }
+    if (tid <= 0) {
+      continue;
+    }
 
-      if (::sched_setaffinity(static_cast<pid_t>(tid), sizeof(cpu_set_t), &cpuset) == 0) {
-        any_applied = true;
-      } else if (errno != ESRCH) {
-        all_ok = false;
-      }
+    const int err = apply_thread(static_cast<pid_t>(tid));
+
+    if (err == 0) {
+      any_applied = true;
+    } else if (err != ESRCH) {
+      all_ok = false;
     }
   }
 
-  if (!any_applied) {
-    return ::sched_setaffinity(static_cast<pid_t>(pid), sizeof(cpu_set_t), &cpuset) == 0;
-  }
-
-  return all_ok;
+  return !ec && any_applied && all_ok;
 }
 
 #endif
@@ -337,10 +284,10 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
 #if defined(__linux__) && !defined(__ANDROID__)
   std::vector<std::string> applied_tags;
   bool cgroup_attached = false;
+  bool use_affinity = !limits.cpus.empty();
   const std::string parent_dir = detect_cgroup_v2_parent();
 
   if (!parent_dir.empty()) {
-    try_enable_parent_controllers(parent_dir, limits, pid);
     const uint64_t seq = g_cgroup_seq.fetch_add(1, std::memory_order_relaxed) + 1U;
     const std::string cg_dir = parent_dir + "/vlink-launcher-" + Utils::get_pid_str() + "-" +
                                launcher_sanitize_token(unit_key) + "-" + std::to_string(seq);
@@ -368,7 +315,7 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
         applied_tags.emplace_back("pids");
       }
 
-      if (limits.cpu_mask > 0U) {
+      if (!limits.cpus.empty()) {
         std::string mems;
 
         if (read_text_file(parent_dir + "/cpuset.mems.effective", mems) ||
@@ -380,10 +327,19 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
           }
         }
 
-        const std::string cpu_list = format_cpuset_list(limits.cpu_mask);
+        std::string requested;
+        std::string effective;
 
-        if (!cpu_list.empty() && write_text_file(cg_dir + "/cpuset.cpus", cpu_list + "\n")) {
-          applied_tags.emplace_back("cpuset");
+        if (write_text_file(cg_dir + "/cpuset.cpus", launcher_format_cpus(limits.cpus) + "\n")) {
+          if (read_text_file(cg_dir + "/cpuset.cpus", requested) && !requested.empty() &&
+              read_text_file(cg_dir + "/cpuset.cpus.effective", effective) && requested == effective) {
+            applied_tags.emplace_back("cpuset");
+          } else {
+            use_affinity = false;
+            const bool cleared = write_text_file(cg_dir + "/cpuset.cpus", "\n");
+            VLOG_W("Launcher: CPU set for '", unit_key, "' could not be fully applied; ",
+                   cleared ? "inheriting parent CPU set." : "failed to reset cpuset.cpus.");
+          }
         }
       }
 
@@ -397,12 +353,19 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
     }
   }
 
-  if (cgroup_attached) {
-    if (limits.cpu_mask > 0U && std::find(applied_tags.begin(), applied_tags.end(), "cpuset") == applied_tags.end() &&
-        apply_linux_affinity_fallback(pid, limits.cpu_mask)) {
-      applied_tags.emplace_back("affinity");
+  if (use_affinity && std::find(applied_tags.begin(), applied_tags.end(), "cpuset") == applied_tags.end()) {
+    if (apply_linux_affinity_fallback(pid, limits.cpus)) {
+      if (cgroup_attached) {
+        applied_tags.emplace_back("affinity");
+      } else {
+        limit_status_ = "affinity";
+      }
+    } else {
+      VLOG_W("Launcher: Failed to apply CPU affinity for '", unit_key, "' (pid=", pid, ").");
     }
+  }
 
+  if (cgroup_attached) {
     std::vector<std::string> missing_tags;
 
     if (limits.cpu_quota_pct > 0U && std::find(applied_tags.begin(), applied_tags.end(), "cpu") == applied_tags.end()) {
@@ -426,10 +389,6 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
     return true;
   }
 
-  if (limits.cpu_mask > 0U && apply_linux_affinity_fallback(pid, limits.cpu_mask)) {
-    limit_status_ = "affinity";
-  }
-
   if (limits.cpu_quota_pct > 0U || limits.memory_mb > 0U || limits.max_pids > 0U) {
     VLOG_W("Launcher: cgroup v2 unavailable or unwritable for '", unit_key,
            "'; cpu/memory/pids quotas degraded gracefully.");
@@ -437,7 +396,6 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
 
   return !limit_status_.empty();
 #elif defined(_WIN32)
-  (void)unit_key;
   HANDLE proc_handle = ::OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
                                      static_cast<DWORD>(pid));
 
@@ -469,18 +427,28 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
     applied_tags.emplace_back("pids");
   }
 
-  if (limits.cpu_mask > 0U) {
+  if (!limits.cpus.empty()) {
+    DWORD_PTR requested = 0;
+
+    for (const uint32_t cpu : limits.cpus) {
+      if VUNLIKELY (cpu >= std::numeric_limits<DWORD_PTR>::digits) {
+        requested = 0;
+        break;
+      }
+
+      requested |= DWORD_PTR{1} << cpu;
+    }
+
     DWORD_PTR proc_mask = 0;
     DWORD_PTR sys_mask = 0;
 
-    if (::GetProcessAffinityMask(::GetCurrentProcess(), &proc_mask, &sys_mask) != FALSE) {
-      const DWORD_PTR effective = static_cast<DWORD_PTR>(limits.cpu_mask) & proc_mask & sys_mask;
-
-      if (effective != 0U) {
-        ext_info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY;
-        ext_info.BasicLimitInformation.Affinity = effective;
-        applied_tags.emplace_back("affinity");
-      }
+    if (requested != 0 && ::GetProcessAffinityMask(proc_handle, &proc_mask, &sys_mask) != FALSE &&
+        (requested & proc_mask & sys_mask) == requested) {
+      ext_info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY;
+      ext_info.BasicLimitInformation.Affinity = requested;
+      applied_tags.emplace_back("affinity");
+    } else {
+      VLOG_W("Launcher: Failed to apply CPU affinity for '", unit_key, "' (pid=", pid, ").");
     }
   }
 

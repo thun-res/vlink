@@ -59,11 +59,14 @@ namespace vlink {
 
 [[maybe_unused]] static constexpr uint32_t kLauncherMaxRestartBackoffMs = 30000U;
 [[maybe_unused]] static constexpr size_t kLauncherInvalidIndex = std::numeric_limits<size_t>::max();
-[[maybe_unused]] static constexpr size_t kLauncherMaxLifecycleEvents = 128U;
 
 [[nodiscard]] inline int launcher_clamp_timeout_ms(uint32_t timeout_ms) noexcept {
   static constexpr auto kMaxIntMs = static_cast<uint32_t>(std::numeric_limits<int>::max());
   return static_cast<int>(std::min(timeout_ms, kMaxIntMs));
+}
+
+[[nodiscard]] inline bool launcher_watchdog_expired(uint64_t now_ms, uint64_t last_ms, uint32_t watchdog_ms) noexcept {
+  return watchdog_ms > 0U && last_ms > 0U && now_ms > last_ms && now_ms - last_ms > watchdog_ms;
 }
 
 [[nodiscard]] inline uint32_t launcher_compute_backoff_ms(uint32_t base_ms, uint32_t attempt) noexcept {
@@ -80,12 +83,39 @@ namespace vlink {
   return static_cast<uint32_t>(std::min<uint64_t>(delay, kLauncherMaxRestartBackoffMs));
 }
 
+template <typename ChannelT>
+[[nodiscard]] bool launcher_open_channel(std::shared_ptr<ChannelT>& out, const std::string& url,
+                                         const launcher::TransportOpts& opts, std::string* error_msg) {
+  try {
+    auto channel = std::make_shared<ChannelT>(url, opts);
+    (void)channel->init();
+
+    if VUNLIKELY (!channel->has_inited()) {
+      launcher_set_error(error_msg, "Failed to initialize VLink launcher channel '" + url + "'.");
+      return false;
+    }
+
+    out = std::move(channel);
+    return true;
+  } catch (const Exception::RuntimeError& ex) {
+    launcher_set_error(error_msg, ex.what());
+    return false;
+  }
+}
+
+// Launcher::Impl
 // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
 struct Launcher::Impl final {
   enum class ContainerKind : uint8_t {
     kPluginModule = 0,
     kProcessHost = 1,
     kRawProcess = 2,
+  };
+
+  enum class ProcessStop : uint8_t {
+    kNormal,
+    kManual,
+    kWatchdog,
   };
 
   struct UnitRuntime final {
@@ -108,20 +138,17 @@ struct Launcher::Impl final {
     bool has_user_status{false};
     uint64_t status_seq{0};
     std::string last_error;
-    std::string limit_status;
-    std::string cgroup_path;
     std::string cached_host_key;
-    std::vector<std::string> cached_colocated_units;
 
     std::shared_ptr<LauncherModuleFactory> factory;
-    std::shared_ptr<LauncherScheduler> dedicated_scheduler;
+    std::shared_ptr<LauncherScheduler> scheduler;
     std::unique_ptr<LauncherContext> ctx;
     std::unique_ptr<LauncherModule> module;
     CancellationSource cancel_source;
     std::unique_ptr<Timer> tick_timer;
 
     std::atomic<bool> active{false};
-    std::shared_ptr<LauncherInFlightTracker> tick_tracker{std::make_shared<LauncherInFlightTracker>()};
+    std::shared_ptr<LauncherInFlightTracker> tick_tracker;
     std::atomic<uint64_t> last_heartbeat_ms{0};
     uint64_t generation{0};
     bool self_stop_requested{false};
@@ -129,11 +156,14 @@ struct Launcher::Impl final {
     bool stopped_phase1{false};
     bool orphaned{false};
     std::vector<std::string> hard_deps;
-  };
 
-  struct OrphanHolder final {
-    std::shared_ptr<LauncherScheduler> scheduler;
-    std::shared_ptr<UnitRuntime> unit;
+    [[nodiscard]] UnitState effective_state() const noexcept {
+      if (state == UnitState::kRunning && mode == UnitMode::kPlugin && !active.load(std::memory_order_acquire)) {
+        return UnitState::kStopping;
+      }
+
+      return state;
+    }
   };
 
   struct ProcessRunner final {
@@ -144,7 +174,7 @@ struct Launcher::Impl final {
     bool required{false};
     uint32_t delay_ms{0};
 
-    std::string host_spec_json;
+    std::string host_spec_line;
 
     std::shared_ptr<Process> process;
     LauncherLimitGuard limit_guard;
@@ -154,7 +184,6 @@ struct Launcher::Impl final {
     bool exit_handled{false};
     bool manually_stopped{false};
     bool pending_restart{false};
-    bool restart_immediate{false};
     DeadlineTimer next_restart_deadline;
 
     int32_t notify_owner_pid{0};
@@ -204,9 +233,9 @@ struct Launcher::Impl final {
   bool proxy_use_iox_active{false};
   std::unordered_map<std::string, std::shared_ptr<LauncherModuleFactory>> factory_cache;
   std::unordered_set<std::string> pinned_libs;
-  std::vector<OrphanHolder> orphans;
+  std::vector<std::shared_ptr<UnitRuntime>> orphans;
 
-  std::shared_ptr<LauncherScheduler> shared_scheduler;
+  std::map<std::string, std::shared_ptr<LauncherScheduler>, std::less<>> shared_schedulers;
   std::vector<std::shared_ptr<UnitRuntime>> units;
   std::map<std::string, size_t, std::less<>> unit_index_by_name;
   std::vector<std::unique_ptr<ProcessRunner>> runners;
@@ -216,19 +245,17 @@ struct Launcher::Impl final {
   std::vector<std::string> container_order;
 
   void record_event_locked(std::string_view unit_name, std::string_view group_name, std::string_view kind,
-                           std::string detail);
+                           std::string_view detail);
 
   void fail_unit(UnitRuntime& unit, const std::string& err, std::string* error_msg);
 
-  void fail_runner(const ProcessRunner& runner, const std::string& err, std::string* error_msg);
+  void fail_runner(ProcessRunner& runner, bool is_restart, const std::string& err, std::string* error_msg);
 
-  void schedule_runner_restart_locked(ProcessRunner& runner, const std::string& reason);
+  bool finish_runner_locked(ProcessRunner& runner, bool failed, const std::string& reason);
 
-  bool set_config_impl(Config&& cfg, std::string* error_msg, bool apply_group_defaults, bool preserve_source = false);
+  bool set_config_impl(Config&& cfg, std::string* error_msg, bool apply_group_defaults);
 
   bool wait_interruptible(uint32_t delay_ms);
-
-  [[nodiscard]] LauncherScheduler* unit_scheduler(const UnitRuntime& unit) const noexcept;
 
   [[nodiscard]] uint32_t effective_stop_timeout(const ProcessPolicy& policy) const noexcept;
 
@@ -238,6 +265,11 @@ struct Launcher::Impl final {
 
   void shutdown_all_four_phases();
 
+  [[nodiscard]] std::vector<std::shared_ptr<LauncherScheduler>> capture_schedulers_locked(
+      std::vector<SchedulerDiag>* diagnostics = nullptr) const;
+
+  void capture_unit_locked(const UnitRuntime& unit, uint64_t now_ms, UnitStatus& st) const;
+
   [[nodiscard]] std::vector<UnitStatus> capture_units_locked() const;
 
   [[nodiscard]] std::vector<LifecycleEvent> capture_events_locked(size_t max_count) const;
@@ -246,14 +278,17 @@ struct Launcher::Impl final {
 
   void stop_embedded_proxy();
 
+  void begin_run_locked();
+
   bool start_locked(const Filter& filter, std::string* error_msg);
 
-  static void invoke_unit_tick(const std::weak_ptr<UnitRuntime>& weak_unit);
+  static void invoke_unit_tick(const std::weak_ptr<UnitRuntime>& weak_unit, bool periodic = false);
 
-  void release_plugin_unit(const std::shared_ptr<UnitRuntime>& unit,
-                           const std::shared_ptr<LauncherScheduler>& preserved_shared = nullptr);
+  void release_plugin_unit(const std::shared_ptr<UnitRuntime>& unit);
 
   std::shared_ptr<LauncherModuleFactory> load_factory(const std::string& lib_name, std::string* error_msg);
+
+  [[nodiscard]] bool stops_launcher_on_exit(const UnitRuntime& unit) const noexcept;
 
   bool start_notify_rpc_server(std::string* error_msg);
 
@@ -268,9 +303,11 @@ struct Launcher::Impl final {
 
   void on_runner_exited(size_t runner_idx, uint64_t expected_gen, int exit_code, Process::ExitStatus exit_status);
 
+  bool check_runner_deps_locked(const ProcessRunner& runner, std::string* error_msg) const;
+
   bool start_process_runner(size_t runner_idx, bool is_restart, std::string* error_msg);
 
-  void stop_process_runner(size_t runner_idx, bool manual_stop = false);
+  void stop_process_runner(size_t runner_idx, ProcessStop reason = ProcessStop::kNormal);
 
   [[nodiscard]] bool group_exists_locked(std::string_view group) const noexcept;
 

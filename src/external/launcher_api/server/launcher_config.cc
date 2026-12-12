@@ -43,8 +43,8 @@
 
 namespace vlink {
 
-static void inherit_group_policy_defaults(Launcher::ProcessPolicy& dst, const Launcher::ProcessPolicy& grp) noexcept {
-  static constexpr Launcher::ProcessPolicy kDefaultPolicy{};
+static void inherit_group_policy_defaults(Launcher::ProcessPolicy& dst, const Launcher::ProcessPolicy& grp) {
+  static const Launcher::ProcessPolicy kDefaultPolicy{};
 
   if (dst.restart == Launcher::RestartPolicy::kNo && grp.restart != Launcher::RestartPolicy::kNo) {
     dst.restart = grp.restart;
@@ -83,8 +83,8 @@ static void inherit_group_policy_defaults(Launcher::ProcessPolicy& dst, const La
     dst.limits.max_pids = grp.limits.max_pids;
   }
 
-  if (dst.limits.cpu_mask == 0U && grp.limits.cpu_mask > 0U) {
-    dst.limits.cpu_mask = grp.limits.cpu_mask;
+  if (dst.limits.cpus.empty() && !grp.limits.cpus.empty()) {
+    dst.limits.cpus = grp.limits.cpus;
   }
 }
 
@@ -135,27 +135,18 @@ void launcher_apply_group_defaults(Launcher::Config& cfg) {
   }
 }
 
-static std::string expand_this_dir(std::string_view input, const std::string& base_dir) {
+static void expand_this_dir(std::string& input, const std::string& base_dir) {
   static constexpr std::string_view kToken = "${this_dir}";
 
   if (input.find(kToken) == std::string_view::npos) {
-    return std::string(input);
+    return;
   }
 
-  std::string norm_base = base_dir;
-
-  while (norm_base.size() > 1U && (norm_base.back() == '/' || norm_base.back() == '\\')) {
-    norm_base.pop_back();
+  if (base_dir == "/") {
+    Helpers::replace_string(input, "${this_dir}/", "/");
   }
 
-  std::string result(input);
-
-  if (norm_base == "/") {
-    Helpers::replace_string(result, "${this_dir}/", "/");
-  }
-
-  Helpers::replace_string(result, std::string(kToken), norm_base);
-  return result;
+  Helpers::replace_string(input, std::string(kToken), base_dir);
 }
 
 template <size_t N>
@@ -408,9 +399,35 @@ static bool toml_node_to_json(const toml::node& node, const std::string& key_pat
   return false;
 }
 
+static bool parse_cpus(const toml::node& node, const std::string& scope, std::vector<uint32_t>& out,
+                       std::string* error_msg) {
+  const auto* arr = node.as_array();
+
+  if VUNLIKELY (arr == nullptr) {
+    launcher_set_error(error_msg, "Field '" + scope + ".cpus' must be an array of CPU IDs.");
+    return false;
+  }
+
+  out.clear();
+  out.reserve(arr->size());
+
+  for (size_t i = 0; i < arr->size(); ++i) {
+    const auto cpu = (*arr)[i].value_exact<int64_t>();
+
+    if VUNLIKELY (!cpu || *cpu < 0 || *cpu > std::numeric_limits<uint32_t>::max()) {
+      launcher_set_error(error_msg, "Element " + std::to_string(i) + " of '" + scope + ".cpus' must be a uint32.");
+      return false;
+    }
+
+    out.push_back(static_cast<uint32_t>(*cpu));
+  }
+
+  return true;
+}
+
 static bool parse_resource_limit_table(const toml::table& tbl, const std::string& scope, Launcher::ResourceLimit& out,
                                        std::string* error_msg) {
-  static constexpr std::array<std::string_view, 4> kAllowed = {"cpu_quota_pct", "memory_mb", "max_pids", "cpu_mask"};
+  static constexpr std::array<std::string_view, 4> kAllowed = {"cpu_quota_pct", "memory_mb", "max_pids", "cpus"};
 
   if (!check_allowed_keys(tbl, kAllowed, scope, error_msg)) {
     return false;
@@ -420,25 +437,25 @@ static bool parse_resource_limit_table(const toml::table& tbl, const std::string
 
   if (!parse_integer_field(tbl, "cpu_quota_pct", scope, out.cpu_quota_pct, present, error_msg) ||
       !parse_integer_field(tbl, "memory_mb", scope, out.memory_mb, present, error_msg) ||
-      !parse_integer_field(tbl, "max_pids", scope, out.max_pids, present, error_msg) ||
-      !parse_integer_field(tbl, "cpu_mask", scope, out.cpu_mask, present, error_msg)) {
+      !parse_integer_field(tbl, "max_pids", scope, out.max_pids, present, error_msg)) {
     return false;
   }
 
-  return true;
+  const auto* cpus = tbl.get("cpus");
+  return cpus == nullptr || parse_cpus(*cpus, scope, out.cpus, error_msg);
 }
 
 static bool parse_scheduler_override_table(const toml::table& tbl, const std::string& scope, bool allow_dedicated,
                                            bool allow_name, Launcher::SchedulerOverride& out, std::string* error_msg) {
-  static constexpr std::array<std::string_view, 11> kGlobalAllowed = {
-      "name",        "mode",     "queue",   "strategy",    "threads",      "os_policy",
-      "os_priority", "cpu_mask", "tick_ms", "wheel_slots", "wheel_tick_ms"};
-  static constexpr std::array<std::string_view, 11> kModAllowed = {
-      "dedicated",   "mode",     "queue",   "strategy",    "threads",      "os_policy",
-      "os_priority", "cpu_mask", "tick_ms", "wheel_slots", "wheel_tick_ms"};
-  static constexpr std::array<std::string_view, 10> kGroupAllowed = {
-      "mode",        "queue",    "strategy", "threads",     "os_policy",
-      "os_priority", "cpu_mask", "tick_ms",  "wheel_slots", "wheel_tick_ms"};
+  static constexpr std::array<std::string_view, 12> kGlobalAllowed = {
+      "name",        "mode", "queue",       "strategy", "threads",     "os_policy",
+      "os_priority", "cpus", "pin_workers", "tick_ms",  "wheel_slots", "wheel_tick_ms"};
+  static constexpr std::array<std::string_view, 12> kModAllowed = {
+      "dedicated",   "mode", "queue",       "strategy", "threads",     "os_policy",
+      "os_priority", "cpus", "pin_workers", "tick_ms",  "wheel_slots", "wheel_tick_ms"};
+  static constexpr std::array<std::string_view, 11> kGroupAllowed = {
+      "mode", "queue",       "strategy", "threads",     "os_policy",    "os_priority",
+      "cpus", "pin_workers", "tick_ms",  "wheel_slots", "wheel_tick_ms"};
 
   if (allow_dedicated) {
     if (!check_allowed_keys(tbl, kModAllowed, scope, error_msg)) {
@@ -558,12 +575,20 @@ static bool parse_scheduler_override_table(const toml::table& tbl, const std::st
     out.os_priority = i32;
   }
 
-  if (!parse_integer_field(tbl, "cpu_mask", scope, u32, present, error_msg)) {
+  const auto* cpus = tbl.get("cpus");
+
+  if (cpus != nullptr && !parse_cpus(*cpus, scope, out.cpus.emplace(), error_msg)) {
+    return false;
+  }
+
+  bool pin_workers = false;
+
+  if (!parse_bool_field(tbl, "pin_workers", scope, pin_workers, present, error_msg)) {
     return false;
   }
 
   if (present) {
-    out.cpu_mask = u32;
+    out.pin_workers = pin_workers;
   }
 
   if (!parse_integer_field(tbl, "tick_ms", scope, u32, present, error_msg)) {
@@ -654,6 +679,10 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
     resolved_base = Helpers::path_to_string(std::filesystem::current_path(ec));
   }
 
+  while (resolved_base.size() > 1U && (resolved_base.back() == '/' || resolved_base.back() == '\\')) {
+    resolved_base.pop_back();
+  }
+
   toml::table root;
 
   try {
@@ -665,7 +694,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
     return false;
   }
 
-  static constexpr std::array<std::string_view, 6> kTopAllowed = {"launcher", "proxy",  "scheduler",
+  static constexpr std::array<std::string_view, 7> kTopAllowed = {"launcher", "proxy",  "scheduler", "scheduler_group",
                                                                   "group",    "module", "process"};
 
   if (!check_allowed_keys(root, kTopAllowed, "root", error_msg)) {
@@ -710,8 +739,8 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
       return false;
     }
 
-    for (auto& dir : out_config.plugin_dirs) {
-      dir = expand_this_dir(dir, resolved_base);
+    for (auto& path : out_config.plugin_dirs) {
+      expand_this_dir(path, resolved_base);
     }
 
     uint32_t u32 = 0;
@@ -900,7 +929,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
     }
 
     if (present && !out_config.proxy.iox_config.empty()) {
-      out_config.proxy.iox_config = expand_this_dir(out_config.proxy.iox_config, resolved_base);
+      expand_this_dir(out_config.proxy.iox_config, resolved_base);
     }
 
     if (!parse_integer_field(tbl, "runnable_version_major", "[proxy]", out_config.proxy.runnable_version_major, present,
@@ -975,7 +1004,27 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
     }
   }
 
-  const toml::node* sched_node = root.get("scheduler");
+  auto parse_scheduler = [error_msg](const toml::table& tbl, const std::string& scope, bool require_name,
+                                     LauncherScheduler::Config& cfg) {
+    Launcher::SchedulerOverride ov;
+    std::string name;
+    bool present = false;
+
+    if (!parse_scheduler_override_table(tbl, scope, false, true, ov, error_msg) ||
+        !parse_string_field(tbl, "name", scope, name, present, error_msg)) {
+      return false;
+    }
+
+    if VUNLIKELY (require_name && name.empty()) {
+      launcher_set_error(error_msg, scope + ".name must be a non-empty string.");
+      return false;
+    }
+
+    cfg = launcher_resolve_scheduler_config(cfg, std::move(ov), name);
+    return true;
+  };
+
+  const auto* sched_node = root.get("scheduler");
 
   if (sched_node != nullptr) {
     if VUNLIKELY (!sched_node->is_table()) {
@@ -983,21 +1032,29 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
       return false;
     }
 
-    const auto& tbl = *sched_node->as_table();
-    Launcher::SchedulerOverride sched_ov;
+    if (!parse_scheduler(*sched_node->as_table(), "[scheduler]", false, out_config.scheduler)) {
+      return false;
+    }
+  }
 
-    if (!parse_scheduler_override_table(tbl, "[scheduler]", false, true, sched_ov, error_msg)) {
+  const auto* sched_groups_node = root.get("scheduler_group");
+
+  if (sched_groups_node != nullptr) {
+    if VUNLIKELY (!sched_groups_node->is_array_of_tables()) {
+      launcher_set_error(error_msg, "[[scheduler_group]] must be an array of tables.");
       return false;
     }
 
-    bool present = false;
-    std::string sched_name = out_config.scheduler.name;
+    const auto* arr = sched_groups_node->as_array();
+    out_config.scheduler_groups.reserve(arr->size());
 
-    if (!parse_string_field(tbl, "name", "[scheduler]", sched_name, present, error_msg)) {
-      return false;
+    for (size_t i = 0; i < arr->size(); ++i) {
+      const std::string scope = "scheduler_group[" + std::to_string(i) + "]";
+
+      if (!parse_scheduler(*arr->get(i)->as_table(), scope, true, out_config.scheduler_groups.emplace_back())) {
+        return false;
+      }
     }
-
-    out_config.scheduler = launcher_resolve_scheduler_config(out_config.scheduler, sched_ov, sched_name);
   }
 
   std::unordered_map<std::string, size_t> group_index;
@@ -1075,7 +1132,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
           return false;
         }
 
-        gspec.scheduler = ov;
+        gspec.scheduler = std::move(ov);
       }
 
       if VUNLIKELY (!group_index.emplace(gspec.name, out_config.groups.size()).second) {
@@ -1095,7 +1152,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
       return false;
     }
 
-    static constexpr std::array<std::string_view, 22> kModKeys = {"name",
+    static constexpr std::array<std::string_view, 23> kModKeys = {"name",
                                                                   "lib",
                                                                   "class",
                                                                   "mode",
@@ -1114,6 +1171,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
                                                                   "start_timeout_ms",
                                                                   "watchdog_ms",
                                                                   "limits",
+                                                                  "scheduler_group",
                                                                   "scheduler",
                                                                   "params",
                                                                   "remaps"};
@@ -1154,7 +1212,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
         return false;
       }
 
-      spec.lib = expand_this_dir(spec.lib, resolved_base);
+      expand_this_dir(spec.lib, resolved_base);
 
       if (!parse_string_field(tbl, "class", scope, spec.class_name, present, error_msg)) {
         return false;
@@ -1218,6 +1276,15 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
         return false;
       }
 
+      if (!parse_string_field(tbl, "scheduler_group", scope, spec.scheduler_group, present, error_msg)) {
+        return false;
+      }
+
+      if VUNLIKELY (present && spec.scheduler_group.empty()) {
+        launcher_set_error(error_msg, scope + ".scheduler_group must be a non-empty string.");
+        return false;
+      }
+
       const toml::node* mod_sched_node = tbl.get("scheduler");
 
       if (mod_sched_node != nullptr) {
@@ -1233,7 +1300,7 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
           return false;
         }
 
-        spec.scheduler = ov;
+        spec.scheduler = std::move(ov);
       }
 
       const toml::node* params_node = tbl.get("params");
@@ -1325,28 +1392,28 @@ bool launcher_parse_toml_config(std::string_view toml_content, std::string_view 
         return false;
       }
 
-      spec.cmd = expand_this_dir(spec.cmd, resolved_base);
+      expand_this_dir(spec.cmd, resolved_base);
 
       if (!parse_string_array_field(tbl, "args", scope, spec.args, error_msg)) {
         return false;
       }
 
       for (auto& arg : spec.args) {
-        arg = expand_this_dir(arg, resolved_base);
+        expand_this_dir(arg, resolved_base);
       }
 
       if (!parse_string_field(tbl, "cwd", scope, spec.cwd, present, error_msg)) {
         return false;
       }
 
-      spec.cwd = expand_this_dir(spec.cwd, resolved_base);
+      expand_this_dir(spec.cwd, resolved_base);
 
       if (!parse_string_map_field(tbl, "env", scope, spec.env, error_msg)) {
         return false;
       }
 
       for (auto& kv : spec.env) {
-        kv.second = expand_this_dir(kv.second, resolved_base);
+        expand_this_dir(kv.second, resolved_base);
       }
 
       if (!parse_bool_field(tbl, "enabled", scope, spec.enabled, present, error_msg)) {
@@ -1431,6 +1498,67 @@ bool launcher_parse_toml_file(std::string_view path, Launcher::Config& out_confi
   return launcher_parse_toml_config(content, base_dir, out_config, error_msg);
 }
 
+static bool validate_proxy_config(const Launcher::ProxyConfig& proxy, std::string* error_msg) {
+  if (proxy.domain_id < 0 || proxy.domain_id > 255) {
+    launcher_set_error(error_msg, "proxy.domain_id must be in [0, 255].");
+    return false;
+  }
+
+  const auto valid_dds_impl = [](std::string_view name) {
+    const std::string impl = launcher_to_lower_ascii(name);
+    return impl.empty() || impl == "dds" || impl == "ddsc" || impl == "ddsr";
+  };
+
+  if (!valid_dds_impl(proxy.dds_impl)) {
+    launcher_set_error(error_msg, "proxy.dds_impl must be 'dds', 'ddsc', or 'ddsr'.");
+    return false;
+  }
+
+  if (proxy.bridge.has_value()) {
+    const auto& br = *proxy.bridge;
+
+    if (br.domain_id < 0 || br.domain_id > 255) {
+      launcher_set_error(error_msg, "proxy.bridge.domain_id must be in [0, 255].");
+      return false;
+    }
+
+    if (proxy.direct) {
+      launcher_set_error(error_msg, "proxy.bridge cannot be enabled when proxy.direct is true.");
+      return false;
+    }
+
+    if (br.domain_id == proxy.domain_id) {
+      launcher_set_error(error_msg, "proxy.bridge.domain_id cannot equal proxy.domain_id (loop risk).");
+      return false;
+    }
+
+    if (!valid_dds_impl(br.dds_impl)) {
+      launcher_set_error(error_msg, "proxy.bridge.dds_impl must be 'dds', 'ddsc', or 'ddsr'.");
+      return false;
+    }
+
+    if (br.buf_size < 0 || br.mtu_size < 0) {
+      launcher_set_error(error_msg, "proxy.bridge.buf_size and mtu_size must be >= 0.");
+      return false;
+    }
+  }
+
+  if (proxy.iox_strategy < 1 || proxy.iox_strategy > 4) {
+    launcher_set_error(error_msg, "proxy.iox_strategy must be in [1, 4].");
+    return false;
+  }
+
+  const double max_packet_bytes = proxy.max_packet_size * 1024.0 * 1024.0;
+
+  if (!std::isfinite(max_packet_bytes) || max_packet_bytes < 0.0 ||
+      max_packet_bytes >= std::ldexp(1.0, std::numeric_limits<size_t>::digits)) {
+    launcher_set_error(error_msg, "proxy.max_packet_size must be a finite value in valid MiB range.");
+    return false;
+  }
+
+  return true;
+}
+
 bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter,
                               std::vector<std::string>* out_order, std::string* error_msg,
                               std::vector<std::string>* out_container_order,
@@ -1446,106 +1574,91 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     return false;
   }
 
-  const launcher::TransportOpts raw_tr_opts = launcher::to_raw_transport_opts(config.transport);
+  bool native_intra = false;
 
-  if (!launcher::validate_transport_opts(raw_tr_opts, is_managed_host ? std::string_view{} : config.name, error_msg)) {
-    return false;
-  }
+  if (!is_managed_host) {
+    const auto raw = launcher::to_raw_transport_opts(config.transport);
 
-  const launcher::TransportOpts norm_tr = launcher::normalize_transport_opts(raw_tr_opts);
-  const std::string notify_raw_scheme =
-      norm_tr.notify_url.empty() ? norm_tr.scheme : launcher::extract_url_scheme(norm_tr.notify_url);
-  const std::string eff_scheme = launcher::resolve_effective_scheme(notify_raw_scheme);
-
-  if (config.proxy.domain_id < 0 || config.proxy.domain_id > 255) {
-    launcher_set_error(error_msg, "proxy.domain_id must be in [0, 255].");
-    return false;
-  }
-
-  if (!config.proxy.dds_impl.empty()) {
-    const std::string impl = launcher_to_lower_ascii(config.proxy.dds_impl);
-
-    if (impl != "dds" && impl != "ddsc" && impl != "ddsr") {
-      launcher_set_error(error_msg, "proxy.dds_impl must be 'dds', 'ddsc', or 'ddsr'.");
-      return false;
-    }
-  }
-
-  if (config.proxy.bridge.has_value()) {
-    const auto& br = *config.proxy.bridge;
-
-    if (br.domain_id < 0 || br.domain_id > 255) {
-      launcher_set_error(error_msg, "proxy.bridge.domain_id must be in [0, 255].");
+    if (!launcher::validate_transport_opts(raw, config.name, error_msg)) {
       return false;
     }
 
-    if (config.proxy.direct) {
-      launcher_set_error(error_msg, "proxy.bridge cannot be enabled when proxy.direct is true.");
-      return false;
-    }
-
-    if (br.domain_id == config.proxy.domain_id) {
-      launcher_set_error(error_msg, "proxy.bridge.domain_id cannot equal proxy.domain_id (loop risk).");
-      return false;
-    }
-
-    if (!br.dds_impl.empty()) {
-      const std::string bimpl = launcher_to_lower_ascii(br.dds_impl);
-
-      if (bimpl != "dds" && bimpl != "ddsc" && bimpl != "ddsr") {
-        launcher_set_error(error_msg, "proxy.bridge.dds_impl must be 'dds', 'ddsc', or 'ddsr'.");
-        return false;
-      }
-    }
-
-    if (br.buf_size < 0 || br.mtu_size < 0) {
-      launcher_set_error(error_msg, "proxy.bridge.buf_size and mtu_size must be >= 0.");
-      return false;
-    }
+    const auto tr = launcher::normalize_transport_opts(raw);
+    const auto scheme = tr.notify_url.empty() ? tr.scheme : launcher::extract_url_scheme(tr.notify_url);
+    native_intra = launcher::resolve_effective_scheme(scheme) == "intra";
   }
 
-  if (config.proxy.iox_strategy < 1 || config.proxy.iox_strategy > 4) {
-    launcher_set_error(error_msg, "proxy.iox_strategy must be in [1, 4].");
-    return false;
-  }
-
-  static constexpr double kMaxPacketMiB = static_cast<double>(std::numeric_limits<size_t>::max()) / (1024.0 * 1024.0);
-
-  if (!std::isfinite(config.proxy.max_packet_size) || config.proxy.max_packet_size < 0.0 ||
-      config.proxy.max_packet_size > kMaxPacketMiB) {
-    launcher_set_error(error_msg, "proxy.max_packet_size must be a finite value in valid MiB range.");
+  if (!validate_proxy_config(config.proxy, error_msg)) {
     return false;
   }
 
   static constexpr uint64_t kMaxMemoryMiB =
       static_cast<uint64_t>(std::numeric_limits<size_t>::max()) / (1024ULL * 1024ULL);
 
-  for (const auto& grp : config.groups) {
-    if VUNLIKELY (grp.policy.limits.memory_mb > kMaxMemoryMiB) {
-      launcher_set_error(error_msg, "Group '" + grp.name + "' limits.memory_mb overflows host memory byte limit.");
-      return false;
-    }
-  }
+  auto validate_limits = [error_msg](const auto& spec, const char* kind) {
+    const auto& limits = spec.policy.limits;
 
-  for (const auto& mod : config.modules) {
-    if VUNLIKELY (mod.policy.limits.memory_mb > kMaxMemoryMiB) {
-      launcher_set_error(error_msg, "Module '" + mod.name + "' limits.memory_mb overflows host memory byte limit.");
+    if VUNLIKELY (limits.memory_mb > kMaxMemoryMiB) {
+      launcher_set_error(error_msg,
+                         std::string(kind) + " '" + spec.name + "' limits.memory_mb overflows host memory byte limit.");
       return false;
     }
-  }
 
-  for (const auto& proc : config.processes) {
-    if VUNLIKELY (proc.policy.limits.memory_mb > kMaxMemoryMiB) {
-      launcher_set_error(error_msg, "Process '" + proc.name + "' limits.memory_mb overflows host memory byte limit.");
-      return false;
-    }
-  }
+    return launcher_validate_cpus(limits.cpus, error_msg);
+  };
 
   if (config.scheduler.threads < 1U || config.scheduler.threads > 64U) {
     launcher_set_error(error_msg, "scheduler.threads must be in [1, 64].");
     return false;
   }
 
+  if (!launcher_validate_scheduler_cpus(config.scheduler, error_msg)) {
+    return false;
+  }
+
+  std::unordered_map<std::string_view, const LauncherScheduler::Config*> scheduler_groups;
+  scheduler_groups.reserve(config.scheduler_groups.size());
+
+  for (const auto& sched : config.scheduler_groups) {
+    if VUNLIKELY (sched.name.empty() || sched.name.size() > launcher::kMaxNameSize) {
+      launcher_set_error(
+          error_msg, "Scheduler group name must contain 1 to " + std::to_string(launcher::kMaxNameSize) + " bytes.");
+      return false;
+    }
+
+    if VUNLIKELY (!scheduler_groups.emplace(sched.name, &sched).second) {
+      launcher_set_error(error_msg, "Duplicate scheduler group name: " + sched.name);
+      return false;
+    }
+
+    if VUNLIKELY (sched.threads < 1U || sched.threads > 64U) {
+      launcher_set_error(error_msg, "Scheduler group '" + sched.name + "' threads must be in [1, 64].");
+      return false;
+    }
+
+    if (!launcher_validate_scheduler_cpus(sched, error_msg)) {
+      return false;
+    }
+  }
+
+  struct ProcessGroup final {
+    size_t enabled_count{0};
+    size_t active_count{0};
+    const Launcher::ModuleSpec* first{nullptr};
+    const Launcher::ResourceLimit* limits{nullptr};
+    std::optional<LauncherScheduler::Config> scheduler;
+  };
+
+  auto base_scheduler = [&config, &scheduler_groups](const Launcher::ModuleSpec& mod,
+                                                     const ProcessGroup* group) -> const LauncherScheduler::Config& {
+    if (!mod.scheduler_group.empty()) {
+      return *scheduler_groups.at(mod.scheduler_group);
+    }
+
+    return group != nullptr && group->scheduler ? *group->scheduler : config.scheduler;
+  };
+
+  std::unordered_map<std::string, ProcessGroup> process_groups;
   std::unordered_map<std::string, const Launcher::GroupSpec*> declared_groups;
   declared_groups.reserve(config.groups.size());
 
@@ -1573,27 +1686,39 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    if (grp.scheduler.has_value()) {
-      const LauncherScheduler::Config grp_sched =
-          launcher_resolve_scheduler_config(config.scheduler, grp.scheduler, grp.name);
+    if (!validate_limits(grp, "Group")) {
+      return false;
+    }
 
-      if VUNLIKELY (grp_sched.threads < 1U || grp_sched.threads > 64U) {
+    if (grp.policy.limits.enabled()) {
+      process_groups[grp.name].limits = &grp.policy.limits;
+    }
+
+    if (grp.scheduler.has_value()) {
+      auto& grp_sched = process_groups[grp.name].scheduler;
+      grp_sched = launcher_resolve_scheduler_config(config.scheduler, grp.scheduler, grp.name);
+
+      if VUNLIKELY (grp_sched->threads < 1U || grp_sched->threads > 64U) {
         launcher_set_error(error_msg, "Group '" + grp.name + "' scheduler.threads must be in [1, 64].");
+        return false;
+      }
+
+      if (!launcher_validate_scheduler_cpus(*grp_sched, error_msg)) {
         return false;
       }
     }
   }
 
   struct UnitMeta final {
-    std::string name;
-    std::string group;
+    const std::string& name;
+    const std::string& group;
     bool enabled{true};
     bool is_module{true};
     Launcher::UnitMode mode{Launcher::UnitMode::kPlugin};
     uint16_t priority{MessageLoop::kNormalPriority};
     size_t order{0};
-    std::vector<std::string> raw_deps;
-    std::vector<std::string> raw_after;
+    const std::vector<std::string>& raw_deps;
+    const std::vector<std::string>& raw_after;
     std::vector<std::string> deps;
     std::vector<std::string> soft_deps;
   };
@@ -1601,8 +1726,6 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   std::vector<UnitMeta> all_units;
   all_units.reserve(config.modules.size() + config.processes.size());
   std::unordered_map<std::string, size_t> unit_index;
-  std::unordered_map<std::string, const Launcher::ModuleSpec*> group_first_proc_module;
-  std::unordered_map<std::string, size_t> group_proc_module_counts;
   std::unordered_set<std::string> known_groups;
 
   for (const auto& grp : config.groups) {
@@ -1630,7 +1753,12 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       const bool grp_enabled = (dgit == declared_groups.end()) || dgit->second->enabled;
 
       if (mod.enabled && grp_enabled && eff_mode == Launcher::UnitMode::kProcess) {
-        ++group_proc_module_counts[mod.group];
+        auto& group = process_groups[mod.group];
+        ++group.enabled_count;
+
+        if (group.first == nullptr) {
+          group.first = &mod;
+        }
       }
     }
   }
@@ -1687,38 +1815,55 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
     const Launcher::UnitMode eff_mode = filter.mode.value_or(mod.mode);
 
+    if (!mod.scheduler_group.empty()) {
+      if VUNLIKELY (mod.scheduler.has_value()) {
+        launcher_set_error(error_msg, "Module '" + mod.name + "' cannot specify both scheduler_group and scheduler.");
+        return false;
+      }
+
+      if VUNLIKELY (scheduler_groups.find(mod.scheduler_group) == scheduler_groups.end()) {
+        launcher_set_error(
+            error_msg, "Module '" + mod.name + "' references unknown scheduler_group '" + mod.scheduler_group + "'.");
+        return false;
+      }
+    }
+
     if VUNLIKELY (eff_mode == Launcher::UnitMode::kPlugin && mod.scheduler.has_value() && !mod.scheduler->dedicated) {
       launcher_set_error(error_msg, "Plugin module '" + mod.name +
                                         "' specifies a per-module scheduler table without dedicated = true.");
       return false;
     }
 
-    if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty() &&
-                  group_proc_module_counts[mod.group] > 1U && mod.scheduler.has_value() && !mod.scheduler->dedicated) {
+    const auto* group =
+        eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty() ? &process_groups[mod.group] : nullptr;
+
+    if VUNLIKELY (group != nullptr && group->enabled_count > 1U && mod.scheduler && !mod.scheduler->dedicated) {
       launcher_set_error(error_msg, "Grouped module '" + mod.name + "' in group '" + mod.group +
                                         "' specifies a per-module scheduler table without dedicated = true.");
       return false;
     }
 
-    LauncherScheduler::Config base_sched = config.scheduler;
+    if (!validate_limits(mod, "Module")) {
+      return false;
+    }
 
-    if (eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty()) {
-      auto dgit = declared_groups.find(mod.group);
+    const auto& base_sched = base_scheduler(mod, group);
+    std::optional<LauncherScheduler::Config> resolved;
 
-      if (dgit != declared_groups.end() && dgit->second->scheduler.has_value()) {
-        base_sched = launcher_resolve_scheduler_config(config.scheduler, dgit->second->scheduler, mod.group);
+    if (mod.scheduler) {
+      resolved = launcher_resolve_scheduler_config(base_sched, mod.scheduler, mod.name);
+
+      if VUNLIKELY (resolved->threads < 1U || resolved->threads > 64U) {
+        launcher_set_error(error_msg, "Module '" + mod.name + "' scheduler.threads must be in [1, 64].");
+        return false;
+      }
+
+      if (!launcher_validate_scheduler_cpus(*resolved, error_msg)) {
+        return false;
       }
     }
 
-    const LauncherScheduler::Config eff_sched =
-        (eff_mode == Launcher::UnitMode::kPlugin && (!mod.scheduler.has_value() || !mod.scheduler->dedicated))
-            ? config.scheduler
-            : launcher_resolve_scheduler_config(base_sched, mod.scheduler, mod.name);
-
-    if VUNLIKELY (eff_sched.threads < 1U || eff_sched.threads > 64U) {
-      launcher_set_error(error_msg, "Module '" + mod.name + "' scheduler.threads must be in [1, 64].");
-      return false;
-    }
+    const auto& eff_sched = resolved ? *resolved : base_sched;
 
     if VUNLIKELY (eff_sched.mode == LauncherScheduler::Mode::kDeterministic && mod.period_ms > 0U) {
       launcher_set_error(error_msg,
@@ -1742,24 +1887,16 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    auto dgit = declared_groups.find(mod.group);
+    const auto dgit = declared_groups.find(mod.group);
     const bool grp_enabled = (dgit == declared_groups.end()) || dgit->second->enabled;
 
-    if (mod.enabled && grp_enabled && eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty() &&
-        dgit == declared_groups.end()) {
-      auto git = group_first_proc_module.find(mod.group);
+    if (mod.enabled && group != nullptr && dgit == declared_groups.end()) {
+      const auto* first = group->first;
 
-      if (git == group_first_proc_module.end()) {
-        group_first_proc_module.emplace(mod.group, &mod);
-      } else {
-        const Launcher::ModuleSpec* first = git->second;
-
-        if VUNLIKELY (mod.policy.restart != first->policy.restart) {
-          launcher_set_error(error_msg,
-                             "Modules '" + first->name + "' and '" + mod.name + "' in group '" + mod.group +
-                                 "' declare conflicting restart policies (use [[group]] for shared policy).");
-          return false;
-        }
+      if VUNLIKELY (mod.policy.restart != first->policy.restart) {
+        launcher_set_error(error_msg, "Modules '" + first->name + "' and '" + mod.name + "' in group '" + mod.group +
+                                          "' declare conflicting restart policies (use [[group]] for shared policy).");
+        return false;
       }
     }
 
@@ -1779,6 +1916,10 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   for (const auto& proc : config.processes) {
     if VUNLIKELY (proc.name.empty()) {
       launcher_set_error(error_msg, "Process name cannot be empty.");
+      return false;
+    }
+
+    if (!validate_limits(proc, "Process")) {
       return false;
     }
 
@@ -2247,7 +2388,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     return false;
   }
 
-  if (eff_scheme == "intra") {
+  if (native_intra) {
     for (const auto& u : all_units) {
       if (selected.find(u.name) != selected.end() && (!u.is_module || u.mode == Launcher::UnitMode::kProcess)) {
         launcher_set_error(error_msg, "Native 'intra://' url_prefix cannot supervise cross-process unit '" + u.name +
@@ -2260,7 +2401,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   std::vector<LauncherDagNode> active_nodes;
   active_nodes.reserve(selected.size());
 
-  for (const auto& u : all_units) {
+  for (auto& u : all_units) {
     if (selected.find(u.name) == selected.end()) {
       continue;
     }
@@ -2273,16 +2414,12 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       }
     }
 
-    std::vector<std::string> active_soft;
-    active_soft.reserve(u.soft_deps.size());
+    auto& soft = u.soft_deps;
+    soft.erase(std::remove_if(soft.begin(), soft.end(),
+                              [&selected](const std::string& dep) { return selected.find(dep) == selected.end(); }),
+               soft.end());
 
-    for (const auto& dep : u.soft_deps) {
-      if (selected.find(dep) != selected.end()) {
-        active_soft.push_back(dep);
-      }
-    }
-
-    active_nodes.push_back(LauncherDagNode{u.name, u.group, u.priority, u.order, u.deps, std::move(active_soft)});
+    active_nodes.push_back({u.name, u.group, u.priority, u.order, std::move(u.deps), std::move(soft)});
   }
 
   const auto unit_dag = launcher_compute_topological_order(active_nodes, "unit");
@@ -2292,15 +2429,25 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     return false;
   }
 
-  std::vector<std::string> topo_order;
-  topo_order.reserve(unit_dag.topo_indices.size());
-
   for (const size_t idx : unit_dag.topo_indices) {
-    topo_order.push_back(active_nodes[idx].name);
+    const auto& node = active_nodes[idx];
+    const auto& unit = all_units[node.order];
+
+    if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess && !unit.group.empty()) {
+      auto& group = process_groups[unit.group];
+      ++group.active_count;
+
+      const auto& limits = config.modules[node.order].policy.limits;
+
+      if (group.limits == nullptr && limits.enabled()) {
+        group.limits = &limits;
+      }
+    }
   }
 
-  std::unordered_map<std::string, LauncherDagNode> collapsed_map;
-  std::vector<std::string> collapsed_keys;
+  std::unordered_map<std::string, size_t> container_index;
+  std::vector<LauncherDagNode> collapsed_nodes;
+  collapsed_nodes.reserve(active_nodes.size());
 
   auto unit_container_key = [&all_units, &unit_index](const std::string& unit_name) -> std::string {
     const auto& meta = all_units[unit_index[unit_name]];
@@ -2313,38 +2460,52 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   };
 
   for (const auto& node : active_nodes) {
-    const std::string ckey = unit_container_key(node.name);
-    auto it = collapsed_map.find(ckey);
+    const auto& unit = all_units[node.order];
 
-    if (it == collapsed_map.end()) {
-      collapsed_keys.push_back(ckey);
-      it = collapsed_map.emplace(ckey, LauncherDagNode{ckey, {}, node.priority, node.order, {}, {}}).first;
-    } else if (node.priority > it->second.priority) {
-      it->second.priority = node.priority;
+    if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess) {
+      const auto& mod = config.modules[node.order];
+      const auto* group = mod.group.empty() ? nullptr : &process_groups.at(mod.group);
+      const auto* limits = group != nullptr && group->active_count > 1U ? group->limits : &mod.policy.limits;
+
+      if (limits != nullptr && !limits->cpus.empty()) {
+        const auto& base_sched = base_scheduler(mod, group);
+        const auto& cpus = mod.scheduler && mod.scheduler->cpus ? *mod.scheduler->cpus : base_sched.cpus;
+
+        for (const uint32_t cpu : cpus) {
+          if VUNLIKELY (std::find(limits->cpus.begin(), limits->cpus.end(), cpu) == limits->cpus.end()) {
+            launcher_set_error(error_msg, "Module '" + mod.name + "' scheduler.cpus contains CPU " +
+                                              std::to_string(cpu) + " outside host limits.cpus.");
+            return false;
+          }
+        }
+      }
     }
 
-    for (const auto& dep : node.deps) {
-      const std::string dep_ckey = unit_container_key(dep);
+    auto key = unit_container_key(node.name);
+    const auto [it, inserted] = container_index.try_emplace(key, collapsed_nodes.size());
 
-      if (dep_ckey != ckey) {
-        it->second.deps.push_back(dep_ckey);
+    if (inserted) {
+      collapsed_nodes.push_back({std::move(key), {}, node.priority, node.order, {}, {}});
+    }
+
+    auto& container = collapsed_nodes[it->second];
+    container.priority = std::max(container.priority, node.priority);
+
+    for (const auto& dep : node.deps) {
+      auto dep_key = unit_container_key(dep);
+
+      if (dep_key != container.name) {
+        container.deps.push_back(std::move(dep_key));
       }
     }
 
     for (const auto& dep : node.soft_deps) {
-      const std::string dep_ckey = unit_container_key(dep);
+      auto dep_key = unit_container_key(dep);
 
-      if (dep_ckey != ckey) {
-        it->second.soft_deps.push_back(dep_ckey);
+      if (dep_key != container.name) {
+        container.soft_deps.push_back(std::move(dep_key));
       }
     }
-  }
-
-  std::vector<LauncherDagNode> collapsed_nodes;
-  collapsed_nodes.reserve(collapsed_keys.size());
-
-  for (const auto& ckey : collapsed_keys) {
-    collapsed_nodes.push_back(std::move(collapsed_map[ckey]));
   }
 
   const auto collapsed_dag = launcher_compute_topological_order(collapsed_nodes, "container");
@@ -2354,19 +2515,22 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     return false;
   }
 
-  std::vector<std::string> collapsed_order;
-  collapsed_order.reserve(collapsed_dag.topo_indices.size());
-
-  for (const size_t idx : collapsed_dag.topo_indices) {
-    collapsed_order.push_back(collapsed_nodes[idx].name);
-  }
-
   if (out_order != nullptr) {
-    *out_order = std::move(topo_order);
+    out_order->clear();
+    out_order->reserve(unit_dag.topo_indices.size());
+
+    for (const size_t idx : unit_dag.topo_indices) {
+      out_order->push_back(active_nodes[idx].name);
+    }
   }
 
   if (out_container_order != nullptr) {
-    *out_container_order = std::move(collapsed_order);
+    out_container_order->clear();
+    out_container_order->reserve(collapsed_dag.topo_indices.size());
+
+    for (const size_t idx : collapsed_dag.topo_indices) {
+      out_container_order->push_back(std::move(collapsed_nodes[idx].name));
+    }
   }
 
   if (out_active_nodes != nullptr) {
@@ -2374,20 +2538,6 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   }
 
   return true;
-}
-
-static nlohmann::json scheduler_config_to_json(const LauncherScheduler::Config& cfg) {
-  return nlohmann::json{{"name", cfg.name},
-                        {"mode", std::string(launcher_to_string(cfg.mode))},
-                        {"queue", std::string(launcher_to_string(cfg.queue))},
-                        {"strategy", std::string(launcher_to_string(cfg.strategy))},
-                        {"threads", cfg.threads},
-                        {"os_policy", std::string(launcher_to_string(cfg.os_policy))},
-                        {"os_priority", cfg.os_priority},
-                        {"cpu_mask", cfg.cpu_mask},
-                        {"tick_ms", cfg.tick_ms},
-                        {"wheel_slots", cfg.wheel_slots},
-                        {"wheel_tick_ms", cfg.wheel_tick_ms}};
 }
 
 static bool scheduler_config_from_json(const nlohmann::json& obj, LauncherScheduler::Config& out,
@@ -2400,10 +2550,30 @@ static bool scheduler_config_from_json(const nlohmann::json& obj, LauncherSchedu
   out.name = obj.value("name", out.name);
   out.threads = obj.value("threads", out.threads);
   out.os_priority = obj.value("os_priority", out.os_priority);
-  out.cpu_mask = obj.value("cpu_mask", out.cpu_mask);
+  out.pin_workers = obj.value("pin_workers", out.pin_workers);
   out.tick_ms = obj.value("tick_ms", out.tick_ms);
   out.wheel_slots = obj.value("wheel_slots", out.wheel_slots);
   out.wheel_tick_ms = obj.value("wheel_tick_ms", out.wheel_tick_ms);
+
+  const auto cpus = obj.find("cpus");
+
+  if (cpus != obj.end()) {
+    if VUNLIKELY (!cpus->is_array()) {
+      launcher_set_error(error_msg, "Host spec scheduler.cpus must be an array of CPU IDs.");
+      return false;
+    }
+
+    out.cpus.reserve(cpus->size());
+
+    for (const auto& cpu : *cpus) {
+      if VUNLIKELY (!cpu.is_number_unsigned() || cpu.get<uint64_t>() > std::numeric_limits<uint32_t>::max()) {
+        launcher_set_error(error_msg, "Host spec scheduler.cpus must contain uint32 values.");
+        return false;
+      }
+
+      out.cpus.push_back(cpu.get<uint32_t>());
+    }
+  }
 
   if VUNLIKELY (!launcher_parse_scheduler_mode(obj.value("mode", std::string("single")), out.mode) ||
                 !launcher_parse_queue_type(obj.value("queue", std::string("normal")), out.queue) ||
@@ -2422,7 +2592,11 @@ std::string launcher_serialize_host_spec(const Launcher::Config& host_config) {
   root["plugin_dirs"] = host_config.plugin_dirs;
   root["stop_timeout_ms"] = host_config.stop_timeout_ms;
   root["start_timeout_ms"] = host_config.start_timeout_ms;
-  root["scheduler"] = scheduler_config_to_json(host_config.scheduler);
+  root["scheduler"] = host_config.scheduler;
+
+  if (!host_config.scheduler_groups.empty()) {
+    root["scheduler_groups"] = host_config.scheduler_groups;
+  }
 
   nlohmann::json mods = nlohmann::json::array();
 
@@ -2444,10 +2618,12 @@ std::string launcher_serialize_host_spec(const Launcher::Config& host_config) {
     m["params_json"] = mod.params_json;
     m["remaps"] = mod.remaps;
 
-    if (mod.scheduler.has_value() && mod.scheduler->dedicated) {
+    if (!mod.scheduler_group.empty()) {
+      m["scheduler_group"] = mod.scheduler_group;
+    } else if (mod.scheduler.has_value() && mod.scheduler->dedicated) {
       const LauncherScheduler::Config eff =
           launcher_resolve_scheduler_config(host_config.scheduler, mod.scheduler, mod.name);
-      nlohmann::json s = scheduler_config_to_json(eff);
+      nlohmann::json s = eff;
       s["dedicated"] = true;
       m["scheduler"] = std::move(s);
     }
@@ -2487,6 +2663,28 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
       return false;
     }
 
+    const auto groups = root.find("scheduler_groups");
+
+    if (groups != root.end()) {
+      if VUNLIKELY (!groups->is_array()) {
+        launcher_set_error(error_msg, "Host spec scheduler_groups must be an array.");
+        return false;
+      }
+
+      out_config.scheduler_groups.reserve(groups->size());
+
+      for (const auto& group : *groups) {
+        if VUNLIKELY (!group.contains("name")) {
+          launcher_set_error(error_msg, "Host spec scheduler group requires a name.");
+          return false;
+        }
+
+        if (!scheduler_config_from_json(group, out_config.scheduler_groups.emplace_back(), error_msg)) {
+          return false;
+        }
+      }
+    }
+
     if VUNLIKELY (!root.contains("modules") || !root["modules"].is_array()) {
       launcher_set_error(error_msg, "Host spec requires 'modules' array.");
       return false;
@@ -2503,6 +2701,7 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
       spec.lib = item.value("lib", std::string{});
       spec.class_name = item.value("class", std::string{});
       spec.group = item.value("group", std::string{});
+      spec.scheduler_group = item.value("scheduler_group", std::string{});
       spec.required = item.value("required", false);
       spec.priority = item.value("priority", static_cast<uint16_t>(MessageLoop::kNormalPriority));
       spec.period_ms = item.value("period_ms", 0U);
@@ -2551,11 +2750,12 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
         ov.threads = dedicated_cfg.threads;
         ov.os_policy = dedicated_cfg.os_policy;
         ov.os_priority = dedicated_cfg.os_priority;
-        ov.cpu_mask = dedicated_cfg.cpu_mask;
+        ov.cpus = std::move(dedicated_cfg.cpus);
+        ov.pin_workers = dedicated_cfg.pin_workers;
         ov.tick_ms = dedicated_cfg.tick_ms;
         ov.wheel_slots = dedicated_cfg.wheel_slots;
         ov.wheel_tick_ms = dedicated_cfg.wheel_tick_ms;
-        spec.scheduler = ov;
+        spec.scheduler = std::move(ov);
       }
 
       out_config.modules.push_back(std::move(spec));

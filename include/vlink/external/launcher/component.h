@@ -71,6 +71,7 @@
 
 #include "../../base/bytes.h"
 #include "../../base/macros.h"
+#include "../../base/memory_resource.h"
 #include "../../subscriber.h"
 #include "./module.h"
 
@@ -250,7 +251,7 @@ class LauncherComponent : public LauncherComponentBase {
    *
    * @return Const reference to the resolved URL array.
    */
-  [[nodiscard]] const std::array<std::string, kChannelCount>& resolved_channels() const noexcept;
+  [[nodiscard]] const auto& resolved_channels() const noexcept;
 
  protected:
   /**
@@ -274,7 +275,7 @@ class LauncherComponent : public LauncherComponentBase {
   };
 
   struct PrimaryWriteArgs final {
-    LauncherComponent* self;
+    LauncherComponent* self{nullptr};
     PendingItem incoming;
     PendingItem evicted;
   };
@@ -342,8 +343,7 @@ inline LauncherComponent<Msg0T, AuxMsgT...>::~LauncherComponent() {
 }
 
 template <typename Msg0T, typename... AuxMsgT>
-inline const std::array<std::string, LauncherComponent<Msg0T, AuxMsgT...>::kChannelCount>&
-LauncherComponent<Msg0T, AuxMsgT...>::resolved_channels() const noexcept {
+inline const auto& LauncherComponent<Msg0T, AuxMsgT...>::resolved_channels() const noexcept {
   return resolved_channels_;
 }
 
@@ -361,9 +361,9 @@ template <typename Msg0T, typename... AuxMsgT>
 template <typename T>
 inline std::shared_ptr<const void> LauncherComponent<Msg0T, AuxMsgT...>::make_aux_snapshot(const T& msg) {
   if constexpr (std::is_same_v<T, Bytes>) {
-    return std::make_shared<const Bytes>(Bytes::deep_copy(msg.data(), msg.size()));
+    return MemoryResource::make_shared<Bytes>(Bytes::deep_copy(msg.data(), msg.size()));
   } else {
-    return std::make_shared<const T>(msg);
+    return MemoryResource::make_shared<T>(msg);
   }
 }
 

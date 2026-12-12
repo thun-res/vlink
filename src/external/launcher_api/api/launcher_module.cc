@@ -48,66 +48,17 @@
 
 namespace vlink {
 
-static std::atomic<uint64_t> g_next_ctx_owner_id{1};
-
+template <typename CallbackT>
 struct TrackedCallbackRunner final {
   LauncherInFlightToken token;
-  LauncherScheduler::TaskCallback cb;
-
-  TrackedCallbackRunner(LauncherInFlightToken tok, LauncherScheduler::TaskCallback&& fn)
-      : token(std::move(tok)), cb(std::move(fn)) {}
-
-  TrackedCallbackRunner(TrackedCallbackRunner&&) noexcept = default;
-  TrackedCallbackRunner& operator=(TrackedCallbackRunner&&) noexcept = default;
-  TrackedCallbackRunner(const TrackedCallbackRunner&) = delete;
-  TrackedCallbackRunner& operator=(const TrackedCallbackRunner&) = delete;
-
-  ~TrackedCallbackRunner() {
-    cb = nullptr;
-    token.release();
-  }
-
-  void operator()() {
-    if (cb) {
-      cb();
-    }
-  }
-};
-
-template <typename CallbackT>
-struct TrackedExecRunner final {
-  LauncherInFlightToken token;
-  CancellationToken cancel_token;
   CallbackT cb;
 
-  TrackedExecRunner(LauncherInFlightToken tok, CancellationToken cancel, CallbackT&& fn)
-      : token(std::move(tok)), cancel_token(std::move(cancel)), cb(std::move(fn)) {}
+  TrackedCallbackRunner(LauncherInFlightToken tok, CallbackT&& fn) : token(std::move(tok)), cb(std::move(fn)) {}
 
-  TrackedExecRunner(TrackedExecRunner&&) noexcept = default;
-  TrackedExecRunner& operator=(TrackedExecRunner&&) noexcept = default;
-  TrackedExecRunner(const TrackedExecRunner&) = delete;
-  TrackedExecRunner& operator=(const TrackedExecRunner&) = delete;
-
-  ~TrackedExecRunner() {
-    cb = nullptr;
-    token.release();
-  }
-
-  auto operator()() {
-    using RetT = decltype(cb());
-
-    if VUNLIKELY (!cb || (cancel_token.valid() && cancel_token.is_cancellation_requested())) {
-      if constexpr (!std::is_void_v<RetT>) {
-        return RetT{};
-      } else {
-        return;
-      }
-    }
-
-    return cb();
-  }
+  auto operator()() { return cb(); }
 };
 
+// LauncherContext::Impl
 struct LauncherContext::Impl final {
   std::string name;
   std::string group;
@@ -115,7 +66,6 @@ struct LauncherContext::Impl final {
   nlohmann::json params_doc;
   std::unordered_map<std::string, std::string> remaps;
   LauncherScheduler* scheduler{nullptr};
-  uint64_t timer_owner_id{0};
   uint16_t priority{MessageLoop::kNormalPriority};
   uint32_t watchdog_ms{0};
   std::atomic<uint64_t> last_hb_forward_ms{0};
@@ -132,7 +82,6 @@ struct LauncherContext::Impl final {
         params_json(data.params_json.empty() ? std::string("{}") : std::move(data.params_json)),
         remaps(std::move(data.remaps)),
         scheduler(data.scheduler),
-        timer_owner_id(g_next_ctx_owner_id.fetch_add(1U, std::memory_order_relaxed)),
         priority(data.priority),
         watchdog_ms(data.watchdog_ms),
         cancel_token(std::move(data.cancellation_token)),
@@ -150,22 +99,18 @@ struct LauncherContext::Impl final {
   }
 
   [[nodiscard]] const nlohmann::json* find_param(std::string_view key) const {
-    if (!params_doc.is_object()) {
-      return nullptr;
-    }
-
-    const auto it = params_doc.find(std::string(key));
+    const auto it = params_doc.find(key);
     return (it == params_doc.end()) ? nullptr : &(*it);
   }
 };
 
+// LauncherContext
 LauncherContext::LauncherContext(InitData&& data) : impl_(std::make_unique<Impl>(std::move(data))) {}
 
 LauncherContext::~LauncherContext() {
   if (impl_) {
-    impl_->task_tracker->stop_accepting();
     impl_->coro_tracker->stop_accepting();
-    (void)cancel_timers();
+    cancel_timers();
   }
 }
 
@@ -227,9 +172,11 @@ std::vector<std::string> LauncherContext::get_strings(std::string_view key) cons
   out.reserve(val->size());
 
   for (const auto& item : *val) {
-    if (item.is_string()) {
-      out.push_back(item.get<std::string>());
+    if VUNLIKELY (!item.is_string()) {
+      return {};
     }
+
+    out.push_back(item.get<std::string>());
   }
 
   return out;
@@ -273,7 +220,17 @@ static std::string merge_remapped_url(std::string_view target, std::string_view 
   const SplitUrlParts suffix_parts = split_url_parts(suffix);
 
   std::string out(target_parts.base);
-  out.append(suffix_parts.base.data(), suffix_parts.base.size());
+  auto path = suffix_parts.base;
+
+  if (!out.empty() && !path.empty()) {
+    if (out.back() == '/' && path.front() == '/') {
+      path.remove_prefix(1U);
+    } else if (out.back() != '/' && path.front() != '/') {
+      out.push_back('/');
+    }
+  }
+
+  out.append(path);
 
   std::vector<std::string_view> seen_keys;
   bool first_param = true;
@@ -412,7 +369,7 @@ LauncherScheduler::TimerId LauncherContext::add_timer(uint32_t interval_ms, Laun
 
   const uint16_t prio = (priority == MessageLoop::kNoPriority) ? impl_->priority : priority;
   TrackedCallbackRunner runner(LauncherInFlightToken(impl_->task_tracker), std::move(callback));
-  return impl_->scheduler->add_timer_owned(impl_->timer_owner_id, interval_ms, std::move(runner), repeat, prio,
+  return impl_->scheduler->add_timer_owned(impl_->task_tracker.get(), interval_ms, std::move(runner), repeat, prio,
                                            backend);
 }
 
@@ -428,7 +385,7 @@ bool LauncherContext::cancel_timer(LauncherScheduler::TimerId id) {
 uint32_t LauncherContext::watchdog_ms() const noexcept { return impl_->watchdog_ms; }
 
 bool LauncherContext::heartbeat() noexcept {
-  if (impl_->heartbeat_callback) {
+  if VLIKELY (impl_->heartbeat_callback) {
     try {
       impl_->heartbeat_callback();
       return true;
@@ -524,7 +481,9 @@ size_t LauncherContext::active_coroutines() const noexcept { return impl_->coro_
 
 Schedule::Status LauncherContext::exec_void(const Schedule::Config& config, Schedule::Callback&& callback) {
   if VUNLIKELY (!callback || impl_->scheduler == nullptr || !impl_->task_tracker->acquire()) {
-    return {};
+    Schedule::Status status;
+    status.set_valid(false);
+    return status;
   }
 
   Schedule::Config eff = config;
@@ -533,14 +492,15 @@ Schedule::Status LauncherContext::exec_void(const Schedule::Config& config, Sche
     eff.priority = impl_->priority;
   }
 
-  TrackedExecRunner<Schedule::Callback> runner(LauncherInFlightToken(impl_->task_tracker), impl_->cancel_token,
-                                               std::move(callback));
-  return loop().exec_task(eff, std::move(runner));
+  TrackedCallbackRunner runner(LauncherInFlightToken(impl_->task_tracker), std::move(callback));
+  return loop().exec_task(eff, std::move(runner), impl_->cancel_token);
 }
 
 Schedule::RetStatus LauncherContext::exec_bool(const Schedule::Config& config, Schedule::RetCallback&& callback) {
   if VUNLIKELY (!callback || impl_->scheduler == nullptr || !impl_->task_tracker->acquire()) {
-    return {};
+    Schedule::RetStatus status;
+    status.set_valid(false);
+    return status;
   }
 
   Schedule::Config eff = config;
@@ -549,20 +509,23 @@ Schedule::RetStatus LauncherContext::exec_bool(const Schedule::Config& config, S
     eff.priority = impl_->priority;
   }
 
-  TrackedExecRunner<Schedule::RetCallback> runner(LauncherInFlightToken(impl_->task_tracker), impl_->cancel_token,
-                                                  std::move(callback));
-  return loop().exec_task(eff, std::move(runner));
+  TrackedCallbackRunner runner(LauncherInFlightToken(impl_->task_tracker), std::move(callback));
+  return loop().exec_task(eff, std::move(runner), impl_->cancel_token);
 }
 
 bool LauncherContext::drain_coroutines(uint32_t timeout_ms) noexcept { return impl_->coro_tracker->drain(timeout_ms); }
 
 bool LauncherContext::drain_tasks(uint32_t timeout_ms) noexcept { return impl_->task_tracker->drain(timeout_ms); }
 
-bool LauncherContext::cancel_timers() noexcept {
+void LauncherContext::cancel_timers() noexcept {
   impl_->task_tracker->stop_accepting();
-  return (impl_->scheduler == nullptr) || impl_->scheduler->cancel_timers_by_owner(impl_->timer_owner_id);
+
+  if (impl_->scheduler != nullptr) {
+    impl_->scheduler->cancel_timers_by_owner(*impl_->task_tracker);
+  }
 }
 
+// LauncherModule
 LauncherModule::~LauncherModule() = default;
 
 bool LauncherModule::on_init(LauncherContext& ctx) {
@@ -580,6 +543,7 @@ void LauncherModule::on_tick(LauncherContext& ctx) { (void)ctx; }
 void LauncherModule::on_stop(LauncherContext& ctx) { (void)ctx; }
 
 #ifdef VLINK_ENABLE_COROUTINE
+// LauncherCoroutineModule
 LauncherCoroutineModule::~LauncherCoroutineModule() = default;
 
 bool LauncherCoroutineModule::on_start(LauncherContext& ctx) {
@@ -589,11 +553,7 @@ bool LauncherCoroutineModule::on_start(LauncherContext& ctx) {
 
   started_ = true;
 
-  if VUNLIKELY (!ctx.co_spawn(on_run(ctx))) {
-    return false;
-  }
-
-  return true;
+  return ctx.co_spawn(on_run(ctx));
 }
 
 void LauncherCoroutineModule::on_stop(LauncherContext& ctx) {
@@ -626,12 +586,12 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   std::string mode_str = "single";
   std::string queue_str = "normal";
   std::string os_policy_str = "default";
+  std::string cpus_str;
   uint32_t period_ms = 0U;
   uint32_t stop_timeout_ms = 3000U;
   uint32_t threads = 2U;
   uint32_t prio_raw = MessageLoop::kNormalPriority;
   int os_priority = 0;
-  uint32_t cpu_mask = 0U;
   uint32_t tick_ms = 0U;
 
   argparse::ArgumentParser parser(unit_name, "1.0", argparse::default_arguments::none);
@@ -646,7 +606,8 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   parser.add_argument("--priority").scan<'u', uint32_t>().store_into(prio_raw);
   parser.add_argument("--os-policy").store_into(os_policy_str);
   parser.add_argument("--os-priority").scan<'i', int>().store_into(os_priority);
-  parser.add_argument("--cpu-mask").scan<'u', uint32_t>().store_into(cpu_mask);
+  parser.add_argument("--cpus").store_into(cpus_str);
+  parser.add_argument("--pin-workers").flag();
   parser.add_argument("--tick-ms").scan<'u', uint32_t>().store_into(tick_ms);
   parser.add_argument("--stop-timeout-ms").scan<'u', uint32_t>().store_into(stop_timeout_ms);
 
@@ -661,8 +622,8 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     VLINK_TERM_OUT << "Usage: " << ((argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : unit_name.c_str())
                    << " [--name NAME] [--params JSON] [--remaps JSON] [--period-ms MS] [--mode "
                       "single|multi|deterministic] [--threads N] [--queue normal|lockfree|priority] [--priority N] "
-                      "[--os-policy default|fifo|rr] [--os-priority N] [--cpu-mask MASK] [--tick-ms MS] "
-                      "[--stop-timeout-ms MS]\n"
+                      "[--os-policy default|fifo|rr] [--os-priority N] [--cpus ID,...] [--pin-workers] "
+                      "[--tick-ms MS] [--stop-timeout-ms MS]\n"
                    << TerminalStream::flush_manip;
     return 0;
   }
@@ -671,13 +632,15 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   sched_cfg.name = unit_name + "-sched";
   sched_cfg.threads = threads;
   sched_cfg.os_priority = os_priority;
-  sched_cfg.cpu_mask = cpu_mask;
+  sched_cfg.pin_workers = parser.get<bool>("--pin-workers");
   sched_cfg.tick_ms = tick_ms;
 
-  if VUNLIKELY (threads == 0U || prio_raw == 0U || prio_raw > 65535U ||
+  if VUNLIKELY (threads == 0U || threads > 64U || prio_raw == 0U || prio_raw > 65535U ||
                 !launcher_parse_scheduler_mode(mode_str, sched_cfg.mode) ||
                 !launcher_parse_queue_type(queue_str, sched_cfg.queue) ||
-                !launcher_parse_os_policy(os_policy_str, sched_cfg.os_policy)) {
+                !launcher_parse_os_policy(os_policy_str, sched_cfg.os_policy) ||
+                (parser.is_used("--cpus") && !launcher_parse_cpus(cpus_str, sched_cfg.cpus)) ||
+                !launcher_validate_scheduler_cpus(sched_cfg, nullptr)) {
     VLOG_E("Launcher: Invalid standalone scheduler option.");
     return 1;
   }
@@ -820,7 +783,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     return 1;
   }
 
-  auto wait_startup_future = [&stop_requested, &module_cancel](std::future<bool>& fut) -> bool {
+  auto wait_startup_future = [&module_cancel](std::future<bool>& fut) -> bool {
     if VUNLIKELY (!fut.valid()) {
       return false;
     }
@@ -828,14 +791,13 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     bool cancel_sent = false;
 
     while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-      if (!cancel_sent &&
-          (stop_requested.load(std::memory_order_acquire) || g_standalone_stop_flag.load(std::memory_order_acquire))) {
+      if (!cancel_sent && g_standalone_stop_flag.load(std::memory_order_acquire)) {
         module_cancel.request_cancel();
         cancel_sent = true;
       }
     }
 
-    if (stop_requested.load(std::memory_order_acquire) || g_standalone_stop_flag.load(std::memory_order_acquire)) {
+    if (g_standalone_stop_flag.load(std::memory_order_acquire)) {
       module_cancel.request_cancel();
       return false;
     }
@@ -862,7 +824,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
   if (!wait_startup_future(init_fut)) {
     module_cancel.request_cancel();
-    (void)ctx.cancel_timers();
+    ctx.cancel_timers();
     (void)ctx.drain_coroutines(stop_timeout_ms);
     (void)ctx.drain_tasks(stop_timeout_ms);
     scheduler.stop();
@@ -884,11 +846,11 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
   auto shutdown_started = [&module, &ctx, &module_cancel, &scheduler, &unit_name, stop_timeout_ms]() {
     module_cancel.request_cancel();
-    const bool timers_drained = ctx.cancel_timers();
+    ctx.cancel_timers();
     const bool coros_drained = ctx.drain_coroutines(stop_timeout_ms);
     const bool tasks_drained = ctx.drain_tasks(stop_timeout_ms);
 
-    if VLIKELY (timers_drained && coros_drained && tasks_drained) {
+    if VLIKELY (coros_drained && tasks_drained) {
       auto stop_fut = scheduler.loop().invoke_task([&module, &ctx]() {
         try {
           module->on_stop(ctx);
@@ -912,6 +874,15 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   if (!wait_startup_future(start_fut)) {
     shutdown_started();
     return 1;
+  }
+
+  if (stop_requested.load(std::memory_order_acquire)) {
+    if (notify_supervised && !launcher_notify_startup_stop()) {
+      VLOG_W("Launcher: Failed to report startup stop for module '", unit_name, "'.");
+    }
+
+    shutdown_started();
+    return 0;
   }
 
   module_ready.store(true, std::memory_order_release);

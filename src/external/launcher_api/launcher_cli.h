@@ -36,6 +36,8 @@
 
 namespace vlink {
 
+static constexpr uint32_t kCliRecentEventCount = 5U;
+
 [[maybe_unused]] static constexpr std::string_view kCliAnsiReset = "\033[0m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiBold = "\033[1m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiUnderline = "\033[4m";
@@ -64,15 +66,19 @@ class CliProgressGuard final {
 
 bool cli_use_color(bool json_mode, bool plain_mode) noexcept;
 
-int cli_panel_width(bool colorize) noexcept;
+size_t cli_panel_width(bool colorize) noexcept;
 
 std::string cli_sanitize_text(std::string_view input);
 
+size_t cli_display_width(std::string_view text) noexcept;
+
 std::string cli_clip_plain(std::string_view input, size_t max_cols);
+
+std::string cli_clip_ansi(std::string_view text, size_t max_cols);
 
 std::string cli_pad_right(std::string_view text, size_t width);
 
-void cli_print_box_header(std::string& out, std::string_view title, const std::vector<std::string>& lines, int width,
+void cli_print_box_header(std::string& out, std::string_view title, const std::vector<std::string>& lines, size_t width,
                           bool colorize);
 
 void cli_write_stdout(std::string_view text);
@@ -81,20 +87,23 @@ void cli_print_error(std::string_view msg, bool allow_color = true);
 
 nlohmann::json cli_lifecycle_event_to_json(const Launcher::LifecycleEvent& ev);
 
-nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter = {},
-                                         bool include_events = true);
+nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter,
+                                         bool include_events, bool schedulers = false);
 
 void cli_print_action_ok(std::string_view msg, bool colorize);
 
 void cli_print_action_err(const Launcher::ControlResult& res, bool colorize);
 
-std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter, bool colorize);
+bool cli_validate_unit_filter(const Launcher::InstanceInfo& info, std::string_view unit_filter, std::string& error_msg);
+
+std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter, bool colorize,
+                                       bool schedulers = false);
 
 std::string cli_render_events_table(const Launcher::InstanceInfo& info, std::string_view unit_filter, size_t last_n,
                                     bool colorize);
 
 int cli_run_interactive_status_tui(const std::string& target, std::string_view initial_unit_filter,
                                    uint32_t initial_interval_ms, bool plain_mode, bool json_mode,
-                                   const Launcher::TransportConfig& transport = Launcher::TransportConfig{});
+                                   const Launcher::TransportConfig& transport, bool schedulers = false);
 
 }  // namespace vlink

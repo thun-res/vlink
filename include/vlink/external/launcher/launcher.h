@@ -143,13 +143,13 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Optional per-process resource quota applied via Linux cgroup v2 or OS-native mechanisms.
    */
   struct ResourceLimit final {
-    uint32_t cpu_quota_pct{0};  ///< CPU quota percentage (100 = 1 core, 200 = 2 cores; @c 0 = unlimited).
-    uint64_t memory_mb{0};      ///< Memory ceiling in MiB (@c 0 = unlimited).
-    uint32_t max_pids{0};       ///< Maximum processes/threads (@c 0 = unlimited).
-    uint32_t cpu_mask{0};       ///< Process-level CPU affinity bitmask (@c 0 = unconstrained).
+    uint32_t cpu_quota_pct{0};   ///< CPU quota percentage (100 = 1 core, 200 = 2 cores; @c 0 = unlimited).
+    uint64_t memory_mb{0};       ///< Memory ceiling in MiB (@c 0 = unlimited).
+    uint32_t max_pids{0};        ///< Maximum processes/threads (@c 0 = unlimited).
+    std::vector<uint32_t> cpus;  ///< Allowed CPU IDs for the process (empty inherits group limits).
 
     /**
-     * @brief Reports whether any resource limit field is non-zero.
+     * @brief Reports whether any process resource constraint is configured.
      *
      * @return @c true when at least one constraint is configured.
      */
@@ -182,7 +182,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::optional<uint32_t> threads;                           ///< Optional worker thread count override.
     std::optional<LauncherScheduler::OsPolicy> os_policy;      ///< Optional OS thread scheduling policy override.
     std::optional<int> os_priority;                            ///< Optional OS thread priority override.
-    std::optional<uint32_t> cpu_mask;                          ///< Optional CPU affinity mask override (@c 0 off).
+    std::optional<std::vector<uint32_t>> cpus;                 ///< Ordered CPU IDs (empty clears inherited affinity).
+    std::optional<bool> pin_workers;                           ///< Pin each multi-mode worker to its CPU by index.
     std::optional<uint32_t> tick_ms;                           ///< Optional deterministic auto-tick period override.
     std::optional<uint32_t> wheel_slots;                       ///< Optional timing wheel bucket count override.
     std::optional<uint32_t> wheel_tick_ms;                     ///< Optional timing wheel resolution override (ms).
@@ -208,21 +209,22 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Declarative specification of one @c [[module]] entry.
    */
   struct ModuleSpec final {
-    std::string name;                                     ///< Unique unit name.
-    std::string lib;                                      ///< Shared library stem or path.
-    std::string class_name;                               ///< Exported module class; empty for single-class.
-    UnitMode mode{UnitMode::kPlugin};                     ///< Plugin vs managed process mode.
-    std::string group;                                    ///< Optional functional / process group name.
-    bool enabled{true};                                   ///< Whether this unit participates in launch.
-    bool required{false};                                 ///< Fatal failure triggers launcher shutdown.
-    uint16_t priority{MessageLoop::kNormalPriority};      ///< Task / deterministic ordering priority.
-    uint32_t period_ms{0};                                ///< Periodic @c on_tick() interval in ms.
-    uint32_t delay_ms{0};                                 ///< Startup delay after dependencies are ready.
-    std::vector<std::string> depends_on;                  ///< Hard upstream units or groups (@c Requires + @c After).
-    std::vector<std::string> after;                       ///< Soft ordering upstream units or groups (@c After only).
-    ProcessPolicy policy;                                 ///< Process restart & timeout settings.
-    std::optional<SchedulerOverride> scheduler;           ///< Optional local scheduler settings.
-    std::string params_json{"{}"};                        ///< Module parameters serialized as JSON object.
+    std::string name;                                 ///< Unique unit name.
+    std::string lib;                                  ///< Shared library stem or path.
+    std::string class_name;                           ///< Exported module class; empty for single-class.
+    UnitMode mode{UnitMode::kPlugin};                 ///< Plugin vs managed process mode.
+    std::string group;                                ///< Optional functional / process group name.
+    bool enabled{true};                               ///< Whether this unit participates in launch.
+    bool required{false};                             ///< Fatal failure triggers launcher shutdown.
+    uint16_t priority{MessageLoop::kNormalPriority};  ///< Task / deterministic ordering priority.
+    uint32_t period_ms{0};                            ///< Periodic @c on_tick() interval in ms.
+    uint32_t delay_ms{0};                             ///< Startup delay after dependencies are ready.
+    std::vector<std::string> depends_on;              ///< Hard upstream units or groups (@c Requires + @c After).
+    std::vector<std::string> after;                   ///< Soft ordering upstream units or groups (@c After only).
+    ProcessPolicy policy;                             ///< Process restart & timeout settings.
+    std::string scheduler_group;                 ///< Named in-process scheduler, mutually exclusive with @c scheduler.
+    std::optional<SchedulerOverride> scheduler;  ///< Optional local scheduler settings.
+    std::string params_json{"{}"};               ///< Module parameters serialized as JSON object.
     std::unordered_map<std::string, std::string> remaps;  ///< Explicit URL remap rules.
   };
 
@@ -318,7 +320,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string security_key;                ///< Proxy security key (empty = default slot).
     std::string allow_ip;                    ///< Proxy bind IP (empty = any interface).
     std::string peer_ip;                     ///< Proxy unicast peer IP (empty = multicast).
-    std::string dds_impl{"dds"};             ///< Proxy DDS implementation (@c "dds", @c "ddsc", @c "ddsr").
+    std::string dds_impl;                    ///< Proxy DDS backend (@c "dds", @c "ddsc", @c "ddsr"; empty = auto).
     bool use_iox{false};                     ///< Start embedded Iceoryx RouDi before launching units.
     bool iox_monitoring{true};               ///< Enable Iceoryx introspection.
     int iox_strategy{3};                     ///< Iceoryx memory strategy (@c 1 mini, @c 2 low, @c 3 middle, @c 4 high).
@@ -346,9 +348,10 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     TransportConfig transport;             ///< Internal VLink transport configuration (default @c dds or fallback).
     ProxyConfig proxy;                     ///< Embedded @c ProxyServer / Iceoryx RouDi configuration.
     LauncherScheduler::Config scheduler;   ///< Default in-process scheduler configuration.
-    std::vector<GroupSpec> groups;         ///< Declared functional / process groups.
-    std::vector<ModuleSpec> modules;       ///< Declared module units.
-    std::vector<ProcessSpec> processes;    ///< Declared external process units.
+    std::vector<LauncherScheduler::Config> scheduler_groups;  ///< Named shared schedulers, instantiated per process.
+    std::vector<GroupSpec> groups;                            ///< Declared functional / process groups.
+    std::vector<ModuleSpec> modules;                          ///< Declared module units.
+    std::vector<ProcessSpec> processes;                       ///< Declared external process units.
   };
 
   /**
@@ -369,8 +372,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string limit_status;              ///< Summary of applied OS/cgroup resource limits (empty if none).
     std::string cgroup_path;               ///< Active Linux cgroup v2 directory path (Linux only, else empty).
     bool required{false};                  ///< Whether failure triggers launcher-wide shutdown.
-    bool ready{false};                     ///< Whether the unit is running and ready (handshake complete).
-    bool notify_ready{false};              ///< Whether an external @c [[process]] uses @c LauncherNotify::ready().
+    bool ready{false};                     ///< Whether the unit is running, including any required handshake.
+    bool notify_ready{false};              ///< Whether the process or module host uses a ready handshake.
     bool manually_stopped{false};          ///< Whether stopped explicitly by operator control (suppresses restart).
     uint32_t watchdog_ms{0};               ///< Effective watchdog timeout in ms (@c 0 when disabled).
     uint32_t max_restarts{0};              ///< Configured restart limit (@c 0 = unlimited).
@@ -391,6 +394,16 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string group;         ///< Group name (if any).
     std::string event;         ///< Event kind (e.g. @c "ready", @c "stopped", @c "restart_scheduled", @c "failed").
     std::string detail;        ///< Human-readable diagnostic detail.
+  };
+
+  /**
+   * @struct SchedulerDiag
+   * @brief One in-process scheduler and its assigned plugin modules.
+   */
+  struct SchedulerDiag final {
+    LauncherScheduler::Config config;    ///< Effective scheduler configuration.
+    LauncherScheduler::Stats stats;      ///< Runtime sample taken at query time.
+    std::vector<uint32_t> unit_indices;  ///< Indices into InstanceInfo::units or status() for the same launch.
   };
 
   /**
@@ -426,22 +439,23 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Live runtime snapshot of a running @c Launcher server discovered over VLink.
    */
   struct InstanceInfo final {
-    std::string name;                    ///< Launcher instance name.
-    int32_t pid{0};                      ///< Process ID of the running launcher server.
-    uint64_t start_time{0};              ///< OS process start-time token.
-    std::string hostname;                ///< Hostname reported by the launcher server.
-    std::string config_path;             ///< Source TOML manifest path (empty when configured programmatically).
-    bool running{false};                 ///< Whether the instance reported itself as running.
-    bool proxy_enabled{false};           ///< Whether the embedded @c ProxyServer is active.
-    bool proxy_use_iox{false};           ///< Whether embedded Iceoryx RouDi is active.
-    std::string phase;                   ///< Lifecycle phase (@c "starting", @c "running", or @c "stopping").
-    uint64_t uptime_ms{0};               ///< Elapsed server uptime in milliseconds.
-    uint32_t unit_count{0};              ///< Total managed unit count (available even in @c list_instances()).
-    uint32_t running_count{0};           ///< Currently running unit count.
-    uint32_t failed_count{0};            ///< Currently failed unit count.
-    std::vector<UnitStatus> units;       ///< Latest published unit status table.
-    std::vector<LifecycleEvent> events;  ///< Bounded recent lifecycle event history.
-    std::vector<DagTaskDiag> dag_tasks;  ///< Optional DAG task latency & budget snapshots (empty when unused).
+    std::string name;                       ///< Launcher instance name.
+    int32_t pid{0};                         ///< Process ID of the running launcher server.
+    uint64_t start_time{0};                 ///< OS process start-time token.
+    std::string hostname;                   ///< Hostname reported by the launcher server.
+    std::string config_path;                ///< Source TOML manifest path (empty when configured programmatically).
+    bool running{false};                    ///< Whether the instance reported itself as running.
+    bool proxy_enabled{false};              ///< Whether the embedded @c ProxyServer is active.
+    bool proxy_use_iox{false};              ///< Whether embedded Iceoryx RouDi is active.
+    std::string phase;                      ///< Lifecycle phase (@c "starting", @c "running", or @c "stopping").
+    uint64_t uptime_ms{0};                  ///< Elapsed server uptime in milliseconds.
+    uint32_t unit_count{0};                 ///< Total managed unit count (available even in @c list_instances()).
+    uint32_t running_count{0};              ///< Currently running unit count.
+    uint32_t failed_count{0};               ///< Currently failed unit count.
+    std::vector<UnitStatus> units;          ///< Latest published unit status table.
+    std::vector<LifecycleEvent> events;     ///< Bounded recent lifecycle event history.
+    std::vector<DagTaskDiag> dag_tasks;     ///< Optional DAG task latency & budget snapshots (empty when unused).
+    std::vector<SchedulerDiag> schedulers;  ///< In-process scheduler diagnostics when requested.
   };
 
   /**
@@ -614,13 +628,15 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   [[nodiscard]] int serve(const Filter& filter = {}, bool register_state = true, std::string* error_msg = nullptr);
 
   /**
-   * @brief Executes one deterministic frame pass on the shared in-process scheduler.
+   * @brief Executes one frame on a shared in-process scheduler.
+   *
+   * @param scheduler_group Name from @c [[scheduler_group]], or empty for the default scheduler.
    *
    * @return @c true when the pass succeeded.
    *
    * @note Thread-safe against concurrent @c stop(); drives shared in-process plugin DAG tasks only.
    */
-  [[nodiscard]] bool step();
+  [[nodiscard]] bool step(std::string_view scheduler_group = {});
 
   /**
    * @brief Reports whether the launcher is currently active.
@@ -707,12 +723,27 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   [[nodiscard]] std::vector<UnitStatus> status() const;
 
   /**
+   * @brief Returns a snapshot of one selected unit.
+   *
+   * @param name  Unit name.
+   * @return The same record as in @c status(), or @c std::nullopt if the unit is unknown or unselected.
+   */
+  [[nodiscard]] std::optional<UnitStatus> unit_status(std::string_view name) const;
+
+  /**
    * @brief Returns recent bounded lifecycle events recorded by this launcher instance.
    *
    * @param max_count  Maximum number of trailing events to return (@c 0 returns all retained events).
    * @return Chronologically ordered vector of @c LifecycleEvent records.
    */
   [[nodiscard]] std::vector<LifecycleEvent> events(size_t max_count = 0U) const;
+
+  /**
+   * @brief Samples the shared and dedicated schedulers owned by this process.
+   *
+   * @return One record per scheduler, excluding schedulers in child processes.
+   */
+  [[nodiscard]] std::vector<SchedulerDiag> scheduler_diagnostics() const;
 
   /**
    * @brief Returns per-task latency and frame-budget diagnostics from active in-process DAG schedulers.
@@ -858,7 +889,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    *
    * @param out          Output snapshot.
    * @param max_events   Maximum recent lifecycle events to include (@c 0 skips event transfer).
-   * @param include_dag  Whether to include per-task DAG timing diagnostics.
+   * @param include_dag  Whether to include scheduler and per-task DAG diagnostics.
    * @param timeout_ms   RPC timeout in milliseconds.
    * @param error_msg    Optional output receiving a diagnostic message on failure.
    * @return @c true on success.

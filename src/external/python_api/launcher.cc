@@ -24,6 +24,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 #include <vlink/base/logger.h>
@@ -36,6 +37,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -155,16 +157,8 @@ struct PythonLauncher final {
   PythonLauncher& operator=(const PythonLauncher&) = delete;
 
   ~PythonLauncher() {
-    if (!launcher) {
-      return;
-    }
-
     if (is_python_runtime_available() && PyGILState_Check()) {
       nb::gil_scoped_release release;
-      launcher->stop();
-      launcher.reset();
-    } else {
-      launcher->stop();
       launcher.reset();
     }
   }
@@ -215,14 +209,8 @@ struct PythonLauncherClient final {
   PythonLauncherClient& operator=(const PythonLauncherClient&) = delete;
 
   ~PythonLauncherClient() {
-    if (!client) {
-      return;
-    }
-
     if (is_python_runtime_available() && PyGILState_Check()) {
       nb::gil_scoped_release release;
-      client.reset();
-    } else {
       client.reset();
     }
   }
@@ -296,9 +284,25 @@ void bind_launcher(nb::module_& m) {
       .def_rw("tick_ms", &LauncherScheduler::Config::tick_ms)
       .def_rw("os_policy", &LauncherScheduler::Config::os_policy)
       .def_rw("os_priority", &LauncherScheduler::Config::os_priority)
-      .def_rw("cpu_mask", &LauncherScheduler::Config::cpu_mask)
+      .def_rw("cpus", &LauncherScheduler::Config::cpus)
+      .def_rw("pin_workers", &LauncherScheduler::Config::pin_workers)
       .def_rw("wheel_slots", &LauncherScheduler::Config::wheel_slots)
       .def_rw("wheel_tick_ms", &LauncherScheduler::Config::wheel_tick_ms);
+
+  nb::class_<LauncherScheduler::Stats>(sched, "Stats")
+      .def(nb::init<>())
+      .def_ro("running", &LauncherScheduler::Stats::running)
+      .def_ro("policy_applied", &LauncherScheduler::Stats::policy_applied)
+      .def_ro("affinity_applied", &LauncherScheduler::Stats::affinity_applied)
+      .def_ro("dispatcher_busy", &LauncherScheduler::Stats::dispatcher_busy)
+      .def_ro("stepping", &LauncherScheduler::Stats::stepping)
+      .def_ro("queued", &LauncherScheduler::Stats::queued)
+      .def_ro("worker_pending", &LauncherScheduler::Stats::worker_pending)
+      .def_ro("steps", &LauncherScheduler::Stats::steps)
+      .def_ro("last_step_us", &LauncherScheduler::Stats::last_step_us)
+      .def_ro("max_step_us", &LauncherScheduler::Stats::max_step_us)
+      .def_ro("current_step_us", &LauncherScheduler::Stats::current_step_us)
+      .def_ro("overruns", &LauncherScheduler::Stats::overruns);
 
   nb::class_<LauncherScheduler::TaskStats>(sched, "TaskStats")
       .def(nb::init<>())
@@ -331,6 +335,11 @@ void bind_launcher(nb::module_& m) {
       .def("config", [](const PythonLauncherScheduler& self) { return self->config(); })
       .def("policy_applied", [](const PythonLauncherScheduler& self) { return self->policy_applied(); })
       .def("affinity_applied", [](const PythonLauncherScheduler& self) { return self->affinity_applied(); })
+      .def("stats",
+           [](const PythonLauncherScheduler& self) {
+             nb::gil_scoped_release release;
+             return self->stats();
+           })
       .def("pending_tasks", [](const PythonLauncherScheduler& self) { return self->pending_tasks(); })
       .def("is_busy", [](const PythonLauncherScheduler& self) { return self->is_busy(); })
       .def(
@@ -573,6 +582,12 @@ void bind_launcher(nb::module_& m) {
       .def_ro("affected_units", &Launcher::ControlResult::affected_units)
       .def_ro("hint", &Launcher::ControlResult::hint);
 
+  nb::class_<Launcher::SchedulerDiag>(launcher, "SchedulerDiag")
+      .def(nb::init<>())
+      .def_ro("config", &Launcher::SchedulerDiag::config)
+      .def_ro("stats", &Launcher::SchedulerDiag::stats)
+      .def_ro("unit_indices", &Launcher::SchedulerDiag::unit_indices);
+
   nb::class_<Launcher::DagTaskDiag>(launcher, "DagTaskDiag")
       .def(nb::init<>())
       .def_ro("scheduler", &Launcher::DagTaskDiag::scheduler)
@@ -610,6 +625,7 @@ void bind_launcher(nb::module_& m) {
       .def_ro("phase", &Launcher::InstanceInfo::phase)
       .def_ro("units", &Launcher::InstanceInfo::units)
       .def_ro("events", &Launcher::InstanceInfo::events)
+      .def_ro("schedulers", &Launcher::InstanceInfo::schedulers)
       .def_ro("dag_tasks", &Launcher::InstanceInfo::dag_tasks);
 
   launcher.def(nb::init<>())
@@ -684,11 +700,13 @@ void bind_launcher(nb::module_& m) {
              self->stop();
            })
       .def("is_running", [](const PythonLauncher& self) { return self->is_running(); })
-      .def("step",
-           [](PythonLauncher& self) {
-             nb::gil_scoped_release release;
-             return self->step();
-           })
+      .def(
+          "step",
+          [](PythonLauncher& self, const std::string& scheduler_group) {
+            nb::gil_scoped_release release;
+            return self->step(scheduler_group);
+          },
+          "scheduler_group"_a = "")
       .def(
           "start_unit",
           [](PythonLauncher& self, const std::string& name) {
@@ -737,6 +755,11 @@ void bind_launcher(nb::module_& m) {
             return self->events(max_count);
           },
           "max_count"_a = 0U)
+      .def("scheduler_diagnostics",
+           [](const PythonLauncher& self) {
+             nb::gil_scoped_release release;
+             return self->scheduler_diagnostics();
+           })
       .def("dag_diagnostics",
            [](const PythonLauncher& self) {
              nb::gil_scoped_release release;
@@ -744,17 +767,9 @@ void bind_launcher(nb::module_& m) {
            })
       .def(
           "unit_status",
-          [](const PythonLauncher& self, const std::string& name) -> std::optional<Launcher::UnitStatus> {
+          [](const PythonLauncher& self, std::string_view name) {
             nb::gil_scoped_release release;
-            auto statuses = self->status();
-
-            for (auto& st : statuses) {
-              if (st.name == name) {
-                return std::move(st);
-              }
-            }
-
-            return std::nullopt;
+            return self->unit_status(name);
           },
           "name"_a)
       .def(
@@ -849,15 +864,10 @@ void bind_launcher(nb::module_& m) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
             Launcher::ControlResult out;
-            std::string err;
 
             {
               nb::gil_scoped_release release;
-              (void)Launcher::control_instance(name_or_pid, op, target, out, timeout_ms, &err, effective);
-            }
-
-            if (!out.ok && out.message.empty()) {
-              out.message = std::move(err);
+              (void)Launcher::control_instance(name_or_pid, op, target, out, timeout_ms, nullptr, effective);
             }
 
             return out;
@@ -920,12 +930,7 @@ void bind_launcher(nb::module_& m) {
 
             {
               nb::gil_scoped_release release;
-
-              if (max_events.has_value() || !include_dag) {
-                ok = self->query(out, max_events.value_or(128U), include_dag, timeout_ms, nullptr);
-              } else {
-                ok = self->query(out, timeout_ms, nullptr);
-              }
+              ok = self->query(out, max_events.value_or(kLauncherMaxLifecycleEvents), include_dag, timeout_ms);
             }
 
             if (!ok) {
@@ -939,15 +944,10 @@ void bind_launcher(nb::module_& m) {
           "control",
           [](PythonLauncherClient& self, Launcher::ControlOp op, const std::string& target, uint32_t timeout_ms) {
             Launcher::ControlResult out;
-            std::string err;
 
             {
               nb::gil_scoped_release release;
-              (void)self->control(op, target, out, timeout_ms, &err);
-            }
-
-            if (!out.ok && out.message.empty()) {
-              out.message = std::move(err);
+              (void)self->control(op, target, out, timeout_ms);
             }
 
             return out;

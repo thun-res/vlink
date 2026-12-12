@@ -30,7 +30,6 @@
 //
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <string>
@@ -276,8 +275,7 @@ static bool resolve_executable_path(std::string_view cmd, std::string_view cwd,
   }
 
   if (!has_env_path) {
-    const char* parent_path = std::getenv("PATH");  // NOLINT(concurrency-mt-unsafe)
-    path_env = (parent_path != nullptr) ? std::string(parent_path) : std::string("/bin:/usr/bin");
+    path_env = Utils::get_env("PATH", "/bin:/usr/bin");
   }
 #endif
 
@@ -517,6 +515,7 @@ std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const La
   return out_items;
 }
 
+// Launcher
 std::vector<std::string> Launcher::list_modules(std::string_view lib_name, const std::vector<std::string>& plugin_dirs,
                                                 std::string* error_msg) {
   Plugin plugin;

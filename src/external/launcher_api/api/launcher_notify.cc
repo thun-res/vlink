@@ -403,6 +403,7 @@ static NotifyClientState& notify_client() {
   return *state;
 }
 
+// LauncherNotify
 bool LauncherNotify::is_active() noexcept {
   try {
     auto& st = notify_client();
@@ -423,20 +424,8 @@ uint32_t LauncherNotify::watchdog_ms() noexcept {
       return cached;
     }
 
-    {
-      std::lock_guard lock(st.mtx);
-
-      if (st.load_env_locked()) {
-        const uint32_t env_wd = st.watchdog_ms.load(std::memory_order_relaxed);
-
-        if (env_wd > 0U) {
-          return env_wd;
-        }
-      }
-    }
-
-    DeadlineTimer dl(800);
-    (void)st.acquire_client(dl);
+    std::lock_guard lock(st.mtx);
+    (void)st.load_env_locked();
     return st.watchdog_ms.load(std::memory_order_relaxed);
   } catch (const std::exception&) {
     return 0U;
@@ -470,17 +459,28 @@ bool LauncherNotify::set_status(std::string_view text) noexcept {
 
 bool LauncherNotify::stopping() noexcept {
   try {
+    return notify_client().send(launcher::kNotifyStopping, {}, 1000U);
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+bool launcher_notify_startup_stop(std::string_view unit_name) noexcept {
+  try {
     auto& st = notify_client();
+    const uint32_t budget_ms = st.ready_budget_ms();
+    DeadlineTimer deadline(budget_ms);
 
-    {
-      std::lock_guard lock(st.mtx);
-
-      if (!st.attached) {
-        return false;
-      }
+    if (!st.send(launcher::kNotifyStopping, {}, budget_ms, unit_name)) {
+      return false;
     }
 
-    return st.send(launcher::kNotifyStopping, {}, 1000U);
+    if (!unit_name.empty()) {
+      return true;
+    }
+
+    const int64_t rem = deadline.remaining_time();
+    return rem > 0 && st.send(launcher::kNotifyReady, {}, static_cast<uint32_t>(rem));
   } catch (const std::exception&) {
     return false;
   }
@@ -497,23 +497,10 @@ bool launcher_notify_host_handshake(bool ok, std::string_view err_msg, uint32_t 
   }
 }
 
-bool launcher_notify_host_unit_state(std::string_view unit_name, bool failed, std::string_view reason,
-                                     uint32_t timeout_ms) noexcept {
+bool launcher_notify_host_unit(std::string_view unit_name, launcher::NotifyKind kind, std::string_view text,
+                               uint32_t timeout_ms) noexcept {
   try {
-    if VUNLIKELY (unit_name.empty()) {
-      return false;
-    }
-
-    const launcher::NotifyKind kind = failed ? launcher::kNotifyUnitFailed : launcher::kNotifyUnitStopped;
-    return notify_client().send(kind, reason, timeout_ms, unit_name);
-  } catch (const std::exception&) {
-    return false;
-  }
-}
-
-bool launcher_notify_host_unit_status(std::string_view unit_name, std::string_view text, uint32_t timeout_ms) noexcept {
-  try {
-    return notify_client().send(launcher::kNotifyStatus, text, timeout_ms, unit_name);
+    return !unit_name.empty() && notify_client().send(kind, text, timeout_ms, unit_name);
   } catch (const std::exception&) {
     return false;
   }

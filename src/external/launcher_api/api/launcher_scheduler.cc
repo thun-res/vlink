@@ -42,9 +42,11 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -77,86 +79,12 @@ static bool apply_os_thread_policy(LauncherScheduler::OsPolicy policy, int prior
     return false;
   }
 
-  return Utils::set_thread_priority(std::clamp(priority, min_p, max_p), posix_policy);
+  const int requested = priority == 0 ? min_p : priority;
+  return requested >= min_p && requested <= max_p && Utils::set_thread_priority(requested, posix_policy);
 #else
-  return Utils::set_thread_priority(priority);
+  return false;
 #endif
 }
-
-static bool apply_os_thread_affinity(uint32_t cpu_mask) noexcept {
-  if (cpu_mask == 0U) {
-    return true;
-  }
-
-  return Utils::set_thread_stick(cpu_mask);
-}
-
-static std::atomic<uint64_t> g_next_multi_tune_epoch{1U};
-
-class SchedulerMultiLoop final : public MultiLoop {
- public:
-  SchedulerMultiLoop(size_t thread_num, Type type, LauncherScheduler::OsPolicy os_policy, int os_priority,
-                     uint32_t cpu_mask, std::atomic<bool>* policy_ok, std::atomic<bool>* affinity_ok)
-      : MultiLoop(thread_num, type),
-        worker_count_(std::max<size_t>(thread_num, 1U)),
-        os_policy_(os_policy),
-        os_priority_(os_priority),
-        cpu_mask_(cpu_mask),
-        needs_tuning_(os_policy != LauncherScheduler::OsPolicy::kDefault || os_priority != 0 || cpu_mask != 0U),
-        policy_ok_(policy_ok),
-        affinity_ok_(affinity_ok) {}
-
-  void bump_tuning_epoch() noexcept {
-    tuned_count_.store(0U, std::memory_order_release);
-    tune_epoch_.store(g_next_multi_tune_epoch.fetch_add(1U, std::memory_order_relaxed), std::memory_order_release);
-  }
-
- protected:
-  void on_task_changed(Callback&& callback, uint32_t start_time) override {
-    if (!needs_tuning_ || tuned_count_.load(std::memory_order_acquire) >= worker_count_) {
-      MultiLoop::on_task_changed(std::move(callback), start_time);
-      return;
-    }
-
-    MultiLoop::on_task_changed(
-        [this, fn = std::move(callback)]() mutable {
-          if (is_in_same_thread()) {
-            thread_local uint64_t s_applied_epoch = 0U;
-            const uint64_t epoch = tune_epoch_.load(std::memory_order_acquire);
-
-            if VUNLIKELY (s_applied_epoch != epoch) {
-              s_applied_epoch = epoch;
-
-              if (!apply_os_thread_policy(os_policy_, os_priority_) && policy_ok_ != nullptr) {
-                policy_ok_->store(false, std::memory_order_release);
-              }
-
-              if (!apply_os_thread_affinity(cpu_mask_) && affinity_ok_ != nullptr) {
-                affinity_ok_->store(false, std::memory_order_release);
-              }
-
-              tuned_count_.fetch_add(1U, std::memory_order_acq_rel);
-            }
-          }
-
-          if VLIKELY (fn) {
-            fn();
-          }
-        },
-        start_time);
-  }
-
- private:
-  size_t worker_count_;
-  LauncherScheduler::OsPolicy os_policy_;
-  int os_priority_;
-  uint32_t cpu_mask_;
-  bool needs_tuning_;
-  std::atomic<uint64_t> tune_epoch_{0U};
-  std::atomic<size_t> tuned_count_{0U};
-  std::atomic<bool>* policy_ok_;
-  std::atomic<bool>* affinity_ok_;
-};
 
 struct SchedulerTaskEntry final {
   std::string name;
@@ -199,7 +127,7 @@ static bool is_coroutine_entry(const SchedulerTaskEntry& entry) noexcept {
 
 struct TimerSlot final {
   LauncherScheduler::TimerId id{0};
-  uint64_t owner_id{0};
+  const LauncherInFlightTracker* owner{nullptr};
   LauncherScheduler::TimerBackend backend{LauncherScheduler::TimerBackend::kEvent};
   LauncherScheduler::TaskCallback callback;
   std::unique_ptr<Timer> event_timer;
@@ -256,6 +184,14 @@ struct TimerSlot final {
       }
     }
   };
+
+  void start_event_timer(bool repeat) const {
+    if (repeat) {
+      event_timer->start();
+    } else {
+      event_timer->start_once();
+    }
+  }
 
   void clear_callback_if_idle() {
     LauncherScheduler::TaskCallback dropped_cb;
@@ -327,7 +263,6 @@ struct CoroTaskHolder final {
   ~CoroTaskHolder() {
     inner = {};
     auto cb = std::move(on_done);
-    token.release();
 
     if (cb) {
       try {
@@ -367,13 +302,57 @@ static Co::Task<void> run_held_coroutine(CoroTaskHolder holder) {
 #endif
 
 struct StepSyncState final {
+  std::string scheduler_name;
   std::mutex mtx;
   ConditionVariable cv;
-  bool finished{false};
-  bool succeeded{false};
+  std::atomic<size_t> pending{0U};
+  bool finished{true};
+  bool succeeded{true};
   std::shared_ptr<std::promise<bool>> coro_promise;
+
+  void begin(std::shared_ptr<std::promise<bool>> promise = {}) {
+    std::lock_guard lock(mtx);
+    finished = false;
+    succeeded = false;
+    coro_promise = std::move(promise);
+    pending.store(1U, std::memory_order_release);
+  }
+
+  [[nodiscard]] bool enter_task() noexcept {
+    size_t count = pending.load(std::memory_order_acquire);
+
+    while (count != 0U) {
+      if VLIKELY (pending.compare_exchange_weak(count, count + 1U, std::memory_order_acq_rel,
+                                                std::memory_order_acquire)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  void release(bool sink_completed = false) {
+    if (pending.fetch_sub(1U, std::memory_order_acq_rel) != 1U) {
+      return;
+    }
+
+    std::shared_ptr<std::promise<bool>> prom;
+
+    {
+      std::lock_guard lock(mtx);
+      succeeded = sink_completed;
+      finished = true;
+      prom = std::move(coro_promise);
+      cv.notify_all();
+    }
+
+    if (prom) {
+      prom->set_value(sink_completed);
+    }
+  }
 };
 
+// LauncherScheduler::Impl
 struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherScheduler::Impl> {
   enum class RunState : uint8_t { kStopped = 0, kStarting = 1, kRunning = 2, kStopping = 3 };
 
@@ -393,6 +372,10 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   bool step_in_progress{false};
   bool self_stop_requested{false};
   std::thread::id stopping_thread;
+  uint64_t step_start_us{0};
+  uint64_t last_step_us{0};
+  uint64_t max_step_us{0};
+  uint64_t overruns{0};
 
   CancellationSource cancel_source;
   std::atomic<bool> cancelled{false};
@@ -418,20 +401,18 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
   std::mutex timer_mtx;
   bool accepting_timers{false};
-  std::unordered_set<uint64_t> closed_timer_owners;
   std::unordered_map<TimerId, std::shared_ptr<TimerSlot>> timers;
   std::vector<RetiredTimer> retired_timers;
   std::atomic<bool> reap_scheduled{false};
 
   std::unique_ptr<Timer> auto_tick_timer;
   std::unique_ptr<WheelTimer> wheel_timer;
-  SchedulerMultiLoop* multi_loop_ptr{nullptr};
   std::unique_ptr<MessageLoop> loop;
 
-  explicit Impl(Config cfg)
-      : config(std::move(cfg)),
+  explicit Impl(const Config& cfg)
+      : config(cfg),
         policy_ok(config.os_policy == OsPolicy::kDefault && config.os_priority == 0),
-        affinity_ok(config.cpu_mask == 0U) {
+        affinity_ok(config.cpus.empty()) {
     if (config.name.empty()) {
       config.name = "launcher-sched";
     }
@@ -449,10 +430,13 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     if (config.mode == Mode::kMulti) {
-      auto ml = std::make_unique<SchedulerMultiLoop>(config.threads, config.queue, config.os_policy, config.os_priority,
-                                                     config.cpu_mask, &policy_ok, &affinity_ok);
-      multi_loop_ptr = ml.get();
-      loop = std::move(ml);
+      ThreadPool::WorkerInit worker_init;
+
+      if (config.os_policy != OsPolicy::kDefault || config.os_priority != 0 || !config.cpus.empty()) {
+        worker_init = [this](size_t index) noexcept { apply_thread_config(index); };
+      }
+
+      loop = std::make_unique<MultiLoop>(config.threads, config.queue, std::move(worker_init));
     } else {
       loop = std::make_unique<MessageLoop>(config.queue);
     }
@@ -468,6 +452,22 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     retired_timers.clear();
     cached_sync_graph.reset();
     loop.reset();
+  }
+
+  void apply_thread_config(std::optional<size_t> worker = std::nullopt) noexcept {
+    const auto& cpus = config.cpus;
+
+    if (config.pin_workers && worker) {
+      if (*worker >= cpus.size() || !Utils::set_thread_affinity(&cpus[*worker], 1U)) {
+        affinity_ok.store(false, std::memory_order_release);
+      }
+    } else if (!cpus.empty() && !Utils::set_thread_affinity(cpus.data(), cpus.size())) {
+      affinity_ok.store(false, std::memory_order_release);
+    }
+
+    if (!apply_os_thread_policy(config.os_policy, config.os_priority)) {
+      policy_ok.store(false, std::memory_order_release);
+    }
   }
 
   [[nodiscard]] uint16_t normalize_priority(uint16_t priority) const noexcept {
@@ -595,7 +595,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
         }
       }
 
-      if (self_cancel || wait_ms == 0U) {
+      if (self_cancel) {
         slot->clear_callback_if_idle();
         return true;
       }
@@ -678,7 +678,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     for (auto& slot : drained) {
-      (void)dispose_timer_slot(std::move(slot), 2000U);
+      (void)dispose_timer_slot(std::move(slot), kLauncherTimerDrainMs);
     }
   }
 
@@ -695,9 +695,9 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
   }
 
-  void start_auto_tick_timer() {
+  bool start_auto_tick_timer() {
     if (config.mode != Mode::kDeterministic || config.tick_ms == 0U) {
-      return;
+      return true;
     }
 
     std::weak_ptr<Impl> weak_self = weak_from_this();
@@ -715,20 +715,20 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       self->run_step_on_loop_thread();
     });
 
-    std::lock_guard lock(timer_mtx);
-
-    if VUNLIKELY (!accepting_timers || cancelled.load(std::memory_order_acquire)) {
-      return;
+    if VUNLIKELY (timer->get_message_loop() == nullptr) {
+      return false;
     }
 
+    std::lock_guard lock(timer_mtx);
     auto_tick_timer = std::move(timer);
     auto_tick_timer->start();
+    return true;
   }
 
-  static bool invoke_sync_entry(const std::shared_ptr<SchedulerTaskEntry>& entry,
+  static void invoke_sync_entry(const std::shared_ptr<SchedulerTaskEntry>& entry,
                                 std::string_view sched_name) noexcept {
     if VUNLIKELY (!entry->enabled.load(std::memory_order_acquire)) {
-      return true;
+      return;
     }
 
     ElapsedTimer clock(ElapsedTimer::kMicro);
@@ -745,17 +745,41 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     entry->record_run(static_cast<uint64_t>(std::max<int64_t>(0, clock.get())), failed);
-    return !failed;
   }
 
-  bool begin_step_guard(uint64_t* out_epoch = nullptr) {
+  bool begin_step_guard(uint64_t* out_epoch = nullptr, std::shared_ptr<SyncGraph>* out_graph = nullptr) {
     std::lock_guard lock(state_mtx);
 
     if VUNLIKELY (run_state.load(std::memory_order_acquire) != RunState::kRunning || step_in_progress) {
       return false;
     }
 
+    if (config.mode == Mode::kMulti && !graph_has_coro && !tasks.empty()) {
+      std::lock_guard glock(graph_mtx);
+      bool succeeded = false;
+
+      {
+        auto& sync = *cached_sync_graph->sync_state;
+        std::lock_guard sync_lock(sync.mtx);
+
+        if VUNLIKELY (!sync.finished) {
+          return false;
+        }
+
+        succeeded = sync.succeeded;
+      }
+
+      if VUNLIKELY (!succeeded) {
+        cached_sync_graph = build_sync_graph_locked();
+      }
+
+      if (out_graph != nullptr) {
+        *out_graph = cached_sync_graph;
+      }
+    }
+
     step_in_progress = true;
+    step_start_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
 
     if (out_epoch != nullptr) {
       *out_epoch = run_epoch.load(std::memory_order_acquire);
@@ -765,35 +789,38 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   }
 
   void end_step_guard(bool count_step) {
-    if (count_step) {
+    std::lock_guard lock(state_mtx);
+
+    if VLIKELY (count_step) {
+      last_step_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false) - step_start_us;
+      max_step_us = std::max(max_step_us, last_step_us);
+
+      if VUNLIKELY (config.mode == Mode::kDeterministic && config.tick_ms > 0U &&
+                    last_step_us > static_cast<uint64_t>(config.tick_ms) * 1000U) {
+        ++overruns;
+      }
+
       steps.fetch_add(1U, std::memory_order_relaxed);
     }
 
-    std::lock_guard lock(state_mtx);
     step_in_progress = false;
     state_cv.notify_all();
   }
 
-  bool execute_sync_range(size_t begin_pos, size_t end_pos) {
-    bool ok = true;
-
+  void execute_sync_range(size_t begin_pos, size_t end_pos) {
     for (size_t pos = begin_pos; pos < end_pos; ++pos) {
       if VUNLIKELY (cancelled.load(std::memory_order_acquire)) {
-        return false;
+        return;
       }
 
-      if VUNLIKELY (!invoke_sync_entry(tasks[cached_topo[pos]], config.name)) {
-        ok = false;
-      }
+      invoke_sync_entry(tasks[cached_topo[pos]], config.name);
     }
-
-    return ok;
   }
 
 #ifdef VLINK_ENABLE_COROUTINE
-  bool execute_coro_entry_blocking(const std::shared_ptr<SchedulerTaskEntry>& entry) {
+  void execute_coro_entry_blocking(const std::shared_ptr<SchedulerTaskEntry>& entry) {
     if VUNLIKELY (!entry->enabled.load(std::memory_order_acquire)) {
-      return true;
+      return;
     }
 
     ElapsedTimer clock(ElapsedTimer::kMicro);
@@ -806,7 +833,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
       if (!task.valid()) {
         entry->record_run(0U, false);
-        return true;
+        return;
       }
 
       if (!spawn_tracked_coro(
@@ -845,14 +872,13 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     entry->record_run(static_cast<uint64_t>(std::max<int64_t>(0, clock.get())), failed);
-    return !failed;
   }
 #endif
 
   std::shared_ptr<SyncGraph> build_sync_graph_locked() {
     auto graph = std::make_shared<SyncGraph>();
-    graph->root = GraphTask::create(config.name + "-step-root", []() {});
-    graph->sink = GraphTask::create(config.name + "-step-sink", []() {});
+    graph->root = GraphTask::create("step-root", []() {});
+    graph->sink = GraphTask::create("step-sink", []() {});
     graph->sink->set_policy(GraphTask::kPolicyWaitAll);
     graph->sync_state = std::make_shared<StepSyncState>();
 
@@ -861,23 +887,12 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       graph->sink->set_priority(normalize_priority(MessageLoop::kHighestPriority));
     }
 
-    auto sync_state = graph->sync_state;
+    const auto& sync_state = graph->sync_state;
+    sync_state->scheduler_name = config.name;
+
     (void)graph->sink->register_status_callback([sync_state](const std::string&, GraphTask::Status status) {
       if (status == GraphTask::kStatusDone || status == GraphTask::kStatusInActive) {
-        std::shared_ptr<std::promise<bool>> prom;
-        const bool ok = (status == GraphTask::kStatusDone);
-
-        {
-          std::lock_guard lock(sync_state->mtx);
-          sync_state->succeeded = ok;
-          sync_state->finished = true;
-          prom = std::move(sync_state->coro_promise);
-          sync_state->cv.notify_all();
-        }
-
-        if (prom) {
-          prom->set_value(ok);
-        }
+        sync_state->release(status == GraphTask::kStatusDone);
       }
     });
 
@@ -887,12 +902,14 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     std::unordered_set<std::string_view> has_outgoing;
     has_outgoing.reserve(tasks.size());
 
-    const std::string sched_name = config.name;
-
     for (const size_t idx : cached_topo) {
       const auto& entry = tasks[idx];
-      auto gnode =
-          GraphTask::create(entry->name, [entry, sched_name]() { (void)invoke_sync_entry(entry, sched_name); });
+      auto gnode = GraphTask::create(entry->name, [entry, sync_state]() {
+        if VLIKELY (sync_state->enter_task()) {
+          invoke_sync_entry(entry, sync_state->scheduler_name);
+          sync_state->release();
+        }
+      });
       gnode->set_policy(GraphTask::kPolicyWaitAll);
 
       if (config.queue == MessageLoop::kPriorityType) {
@@ -997,7 +1014,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
           }
         }
       } else {
-        (void)invoke_sync_entry(entry, self->config.name);
+        invoke_sync_entry(entry, self->config.name);
       }
     }
 
@@ -1006,8 +1023,9 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
   static Co::Task<bool> co_step_impl(std::shared_ptr<Impl> self) {
     uint64_t step_epoch = 0U;
+    std::shared_ptr<SyncGraph> graph;
 
-    if (!self || !self->begin_step_guard(&step_epoch)) {
+    if (!self || !self->begin_step_guard(&step_epoch, &graph)) {
       co_return false;
     }
 
@@ -1028,52 +1046,23 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       co_return true;
     }
 
-    if (self->config.mode == Mode::kMulti && !self->graph_has_coro) {
-      std::shared_ptr<SyncGraph> graph;
+    if (graph) {
+      auto& sync_state = *graph->sync_state;
+      auto prom = std::make_shared<std::promise<bool>>();
+      auto fut = prom->get_future();
 
-      {
-        std::lock_guard glock(self->graph_mtx);
-        graph = self->cached_sync_graph;
+      sync_state.begin(std::move(prom));
+      graph->root->execute(self->loop.get());
+
+      try {
+        const bool graph_ok = co_await Co::await_future(*self->loop, std::move(fut));
+        release.ok = graph_ok && !self->cancelled.load(std::memory_order_acquire) &&
+                     self->run_epoch.load(std::memory_order_acquire) == step_epoch;
+      } catch (const std::exception&) {
+        release.ok = false;
       }
 
-      if (graph && graph->root && graph->sync_state) {
-        auto& sync_state = *graph->sync_state;
-        auto prom = std::make_shared<std::promise<bool>>();
-        auto fut = prom->get_future();
-
-        {
-          std::lock_guard lock(sync_state.mtx);
-          sync_state.finished = false;
-          sync_state.succeeded = false;
-          sync_state.coro_promise = std::move(prom);
-        }
-
-        graph->root->execute(self->loop.get());
-
-        try {
-          const bool graph_ok = co_await Co::await_future(*self->loop, std::move(fut));
-          release.ok = graph_ok && !self->cancelled.load(std::memory_order_acquire) &&
-                       self->run_epoch.load(std::memory_order_acquire) == step_epoch;
-        } catch (const std::exception&) {
-          release.ok = false;
-        }
-
-        {
-          std::lock_guard lock(sync_state.mtx);
-          sync_state.coro_promise.reset();
-        }
-
-        if VUNLIKELY (!release.ok && !self->cancelled.load(std::memory_order_acquire) &&
-                      self->run_epoch.load(std::memory_order_acquire) == step_epoch) {
-          std::lock_guard glock(self->graph_mtx);
-
-          if (self->cached_sync_graph == graph) {
-            self->cached_sync_graph = self->build_sync_graph_locked();
-          }
-        }
-
-        co_return release.ok;
-      }
+      co_return release.ok;
     }
 
     LauncherInFlightToken cross_tok;
@@ -1123,47 +1112,6 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     return true;
   }
 
-  static void invoke_timer_slot(const std::weak_ptr<Impl>& weak_impl, const std::shared_ptr<TimerSlot>& slot,
-                                bool repeat, std::string_view tag) {
-    auto self = weak_impl.lock();
-
-    if VUNLIKELY (!self || self->cancelled.load(std::memory_order_acquire)) {
-      return;
-    }
-
-    TimerSlot::CallbackGuard guard(*slot);
-
-    if VUNLIKELY (!guard.entered) {
-      return;
-    }
-
-    try {
-      if VLIKELY (slot->callback) {
-        slot->callback();
-      }
-    } catch (const std::exception& ex) {
-      VLOG_E("LauncherScheduler[", self->config.name, "]: ", tag, " timer callback threw: ", ex.what());
-    }
-
-    if (!repeat) {
-      std::shared_ptr<TimerSlot> finished_slot;
-
-      {
-        std::lock_guard lock(self->timer_mtx);
-        auto it = self->timers.find(slot->id);
-
-        if (it != self->timers.end()) {
-          finished_slot = std::move(it->second);
-          self->timers.erase(it);
-        }
-      }
-
-      if (finished_slot) {
-        (void)self->dispose_timer_slot(std::move(finished_slot), 0U);
-      }
-    }
-  }
-
   void run_step_on_loop_thread() {
     uint64_t step_epoch = 0U;
 
@@ -1187,10 +1135,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
         AutoStepRelease(const AutoStepRelease&) = delete;
         AutoStepRelease& operator=(const AutoStepRelease&) = delete;
 
-        AutoStepRelease(AutoStepRelease&& other) noexcept
-            : weak_impl(std::move(other.weak_impl)), epoch(other.epoch), ok(other.ok) {
-          other.weak_impl.reset();
-        }
+        AutoStepRelease(AutoStepRelease&&) noexcept = default;
 
         AutoStepRelease& operator=(AutoStepRelease&&) = delete;
 
@@ -1213,7 +1158,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 #endif
 
-    (void)execute_sync_range(0U, cached_topo.size());
+    execute_sync_range(0U, cached_topo.size());
     end_step_guard(!cancelled.load(std::memory_order_acquire));
   }
 
@@ -1248,6 +1193,18 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
   }
 
+  void begin_stop(std::unique_lock<std::mutex>& lock, bool on_loop_thread) {
+    run_state.store(RunState::kStopping, std::memory_order_release);
+    self_stop_requested = on_loop_thread;
+    stopping_thread = std::this_thread::get_id();
+    cancelled.store(true, std::memory_order_release);
+    const auto source = cancel_source;
+    lock.unlock();
+
+    source.request_cancel();
+    coro_tracker->stop_accepting();
+  }
+
   void finish_stop_on_end() {
     {
       std::lock_guard lock(state_mtx);
@@ -1259,12 +1216,18 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
     stop_auto_tick_timer();
     stop_all_timers();
+    finish_stop();
+  }
+
+  void finish_stop() {
     reap_retired_timers(true);
+    (void)coro_tracker->drain(1500U);
 
     std::shared_ptr<SyncGraph> old_graph;
 
     {
-      std::lock_guard lock(state_mtx);
+      std::unique_lock lock(state_mtx);
+      (void)state_cv.wait_for(lock, std::chrono::milliseconds(2000), [this]() { return !step_in_progress; });
       self_stop_requested = false;
       stopping_thread = std::thread::id{};
 
@@ -1281,6 +1244,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   }
 };
 
+// LauncherScheduler
 LauncherScheduler::LauncherScheduler() : impl_(std::make_shared<Impl>(Config{})) {}
 
 LauncherScheduler::LauncherScheduler(const Config& config) : impl_(std::make_shared<Impl>(config)) {}
@@ -1294,8 +1258,16 @@ LauncherScheduler::~LauncherScheduler() {
 }
 
 bool LauncherScheduler::start() {
+  std::string error;
+
+  if VUNLIKELY (!launcher_validate_scheduler_cpus(impl_->config, &error)) {
+    VLOG_E("LauncherScheduler[", impl_->config.name, "]: ", error);
+    return false;
+  }
+
   std::vector<size_t> computed_topo;
   bool has_coro = false;
+  uint64_t epoch = 0U;
 
   {
     std::unique_lock lock(impl_->state_mtx);
@@ -1328,12 +1300,51 @@ bool LauncherScheduler::start() {
       }
     }
 
-    (void)impl_->run_epoch.fetch_add(1U, std::memory_order_acq_rel);
-    impl_->run_state.store(Impl::RunState::kStarting, std::memory_order_release);
-    impl_->self_stop_requested = false;
-    impl_->cancel_source = CancellationSource();
+    if (impl_->cancel_source.is_cancellation_requested()) {
+      impl_->cancel_source = CancellationSource();
+    }
+
     impl_->cancelled.store(false, std::memory_order_release);
+    impl_->self_stop_requested = false;
+    epoch = impl_->run_epoch.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+    impl_->run_state.store(Impl::RunState::kStarting, std::memory_order_release);
   }
+
+  struct StartRollbackGuard final {
+    Impl* self{nullptr};
+    uint64_t epoch{0U};
+    bool loop_started{false};
+
+    bool owns_start_locked() const {
+      return self->run_epoch.load(std::memory_order_acquire) == epoch &&
+             self->run_state.load(std::memory_order_acquire) == Impl::RunState::kStarting;
+    }
+
+    ~StartRollbackGuard() {
+      if (self == nullptr) {
+        return;
+      }
+
+      std::unique_lock lock(self->state_mtx);
+
+      if (!owns_start_locked()) {
+        return;
+      }
+
+      self->begin_stop(lock, false);
+
+      if (loop_started) {
+        self->loop->quit(true);
+        self->loop->wait_for_quit();
+      }
+
+      self->stop_all_timers();
+      self->policy_ok.store(self->config.os_policy == OsPolicy::kDefault && self->config.os_priority == 0,
+                            std::memory_order_relaxed);
+      self->affinity_ok.store(self->config.cpus.empty(), std::memory_order_relaxed);
+      self->finish_stop();
+    }
+  } start_rollback{impl_.get(), epoch};
 
   {
     std::lock_guard glock(impl_->graph_mtx);
@@ -1352,43 +1363,37 @@ bool LauncherScheduler::start() {
   }
 
   impl_->coro_tracker->reset_accepting();
-  impl_->policy_ok.store(impl_->config.os_policy == OsPolicy::kDefault && impl_->config.os_priority == 0,
-                         std::memory_order_relaxed);
-  impl_->affinity_ok.store(impl_->config.cpu_mask == 0U, std::memory_order_relaxed);
-
-  if (impl_->multi_loop_ptr != nullptr) {
-    impl_->multi_loop_ptr->bump_tuning_epoch();
-  }
+  impl_->policy_ok.store(true, std::memory_order_relaxed);
+  impl_->affinity_ok.store(true, std::memory_order_relaxed);
 
   {
     std::lock_guard tlock(impl_->timer_mtx);
-    impl_->closed_timer_owners.clear();
     impl_->accepting_timers = true;
   }
 
-  auto begin_promise = std::make_shared<std::promise<void>>();
-  auto begin_future = begin_promise->get_future();
+  std::promise<bool> begin_promise;
+  auto begin_future = begin_promise.get_future();
   std::weak_ptr<Impl> weak_impl = impl_;
 
-  impl_->loop->register_begin_handler([weak_impl, begin_promise]() {
+  impl_->loop->register_begin_handler([weak_impl, ready = std::move(begin_promise)]() mutable {
     auto self = weak_impl.lock();
 
-    if (self) {
-      const bool p_ok = apply_os_thread_policy(self->config.os_policy, self->config.os_priority);
-      const bool a_ok = apply_os_thread_affinity(self->config.cpu_mask);
-      self->policy_ok.store(p_ok, std::memory_order_release);
-      self->affinity_ok.store(a_ok, std::memory_order_release);
-
-      if (!p_ok) {
-        VLOG_W("LauncherScheduler[", self->config.name, "]: OS policy degraded (insufficient privileges).");
-      }
-
-      if (!a_ok) {
-        VLOG_W("LauncherScheduler[", self->config.name, "]: CPU affinity mask degraded.");
-      }
+    if VUNLIKELY (!self || self->loop->is_ready_to_quit()) {
+      ready.set_value(false);
+      return;
     }
 
-    begin_promise->set_value();
+    self->apply_thread_config();
+
+    if (!self->policy_ok.load(std::memory_order_acquire)) {
+      VLOG_W("LauncherScheduler[", self->config.name, "]: OS policy or priority not fully applied.");
+    }
+
+    if (!self->affinity_ok.load(std::memory_order_acquire)) {
+      VLOG_W("LauncherScheduler[", self->config.name, "]: CPU affinity not fully applied.");
+    }
+
+    ready.set_value(true);
   });
 
   impl_->loop->register_end_handler([weak_impl]() {
@@ -1399,62 +1404,59 @@ bool LauncherScheduler::start() {
     }
   });
 
-  struct StartRollbackGuard final {
-    Impl* self{nullptr};
-    bool armed{true};
-
-    ~StartRollbackGuard() {
-      if (!armed || self == nullptr) {
-        return;
-      }
-
-      {
-        std::lock_guard tlock(self->timer_mtx);
-        self->accepting_timers = false;
-      }
-
-      std::lock_guard lock(self->state_mtx);
-      self->run_state.store(Impl::RunState::kStopped, std::memory_order_release);
-      self->state_cv.notify_all();
-    }
-  } start_rollback{impl_.get(), true};
-
-  if VUNLIKELY (!impl_->loop->async_run()) {
+  try {
+    start_rollback.loop_started = impl_->loop->async_run();
+  } catch (const std::system_error& ex) {
+    VLOG_E("LauncherScheduler[", impl_->config.name, "]: Failed to start loop: ", ex.what());
     return false;
   }
 
-  (void)begin_future.wait_for(std::chrono::seconds(3));
-  impl_->start_auto_tick_timer();
-  bool started_ok = false;
-
-  {
-    std::lock_guard lock(impl_->state_mtx);
-
-    if (impl_->run_state.load(std::memory_order_acquire) == Impl::RunState::kStarting) {
-      impl_->run_state.store(Impl::RunState::kRunning, std::memory_order_release);
-      started_ok = true;
-    }
-
-    start_rollback.armed = false;
-    impl_->state_cv.notify_all();
-  }
-
-  if VUNLIKELY (!started_ok) {
-    impl_->stop_auto_tick_timer();
+  if VUNLIKELY (!start_rollback.loop_started) {
     return false;
   }
 
+  if VUNLIKELY (begin_future.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+    VLOG_E("LauncherScheduler[", impl_->config.name, "]: Thread initialization timed out.");
+    return false;
+  }
+
+  std::lock_guard lock(impl_->state_mtx);
+
+  if VUNLIKELY (!begin_future.get() || !start_rollback.owns_start_locked() || !impl_->start_auto_tick_timer()) {
+    return false;
+  }
+
+  impl_->run_state.store(Impl::RunState::kRunning, std::memory_order_release);
+  start_rollback.self = nullptr;
+  impl_->state_cv.notify_all();
   return true;
 }
 
 void LauncherScheduler::stop() {
   const bool on_loop_thread = impl_->loop && impl_->loop->is_in_same_thread();
-  CancellationSource cancel_copy;
-  bool self_stop_during_start = false;
 
   {
     std::unique_lock lock(impl_->state_mtx);
     auto st = impl_->run_state.load(std::memory_order_acquire);
+
+    if (st == Impl::RunState::kStopping && (on_loop_thread || impl_->stopping_thread == std::this_thread::get_id())) {
+      return;
+    }
+
+    if (!on_loop_thread && (st == Impl::RunState::kStarting || st == Impl::RunState::kStopping)) {
+      const uint64_t epoch = impl_->run_epoch.load(std::memory_order_acquire);
+      impl_->state_cv.wait(lock, [this, epoch]() {
+        const auto current = impl_->run_state.load(std::memory_order_acquire);
+        return current == Impl::RunState::kStopped || current == Impl::RunState::kRunning ||
+               impl_->run_epoch.load(std::memory_order_acquire) != epoch;
+      });
+
+      if (impl_->run_epoch.load(std::memory_order_acquire) != epoch) {
+        return;
+      }
+
+      st = impl_->run_state.load(std::memory_order_acquire);
+    }
 
     if (st == Impl::RunState::kStopped) {
       if (!on_loop_thread && impl_->loop && impl_->loop->is_running()) {
@@ -1464,96 +1466,21 @@ void LauncherScheduler::stop() {
       return;
     }
 
-    if (st == Impl::RunState::kStarting) {
-      if (on_loop_thread) {
-        impl_->run_state.store(Impl::RunState::kStopping, std::memory_order_release);
-        impl_->self_stop_requested = true;
-        impl_->stopping_thread = std::this_thread::get_id();
-        impl_->cancelled.store(true, std::memory_order_release);
-        cancel_copy = impl_->cancel_source;
-        self_stop_during_start = true;
-      } else {
-        impl_->state_cv.wait(
-            lock, [this]() { return impl_->run_state.load(std::memory_order_acquire) != Impl::RunState::kStarting; });
-        st = impl_->run_state.load(std::memory_order_acquire);
-
-        if (st == Impl::RunState::kStopped) {
-          if (impl_->loop && impl_->loop->is_running()) {
-            impl_->loop->wait_for_quit();
-          }
-
-          return;
-        }
-      }
-    }
-
-    if (!self_stop_during_start) {
-      if (st == Impl::RunState::kStopping) {
-        if (!on_loop_thread && impl_->stopping_thread != std::this_thread::get_id()) {
-          impl_->state_cv.wait(
-              lock, [this]() { return impl_->run_state.load(std::memory_order_acquire) == Impl::RunState::kStopped; });
-
-          if (impl_->loop && impl_->loop->is_running()) {
-            impl_->loop->wait_for_quit();
-          }
-        }
-
-        return;
-      }
-
-      impl_->run_state.store(Impl::RunState::kStopping, std::memory_order_release);
-      (void)impl_->run_epoch.fetch_add(1U, std::memory_order_acq_rel);
-      impl_->self_stop_requested = on_loop_thread;
-      impl_->stopping_thread = std::this_thread::get_id();
-      impl_->cancelled.store(true, std::memory_order_release);
-      cancel_copy = impl_->cancel_source;
-    }
-  }
-
-  cancel_copy.request_cancel();
-  impl_->coro_tracker->stop_accepting();
-
-  if (self_stop_during_start) {
-    impl_->loop->quit(true);
-    return;
+    impl_->begin_stop(lock, on_loop_thread);
   }
 
   if (on_loop_thread) {
     impl_->loop->quit(true);
-    impl_->stop_all_timers();
     return;
   }
-
-  impl_->stop_auto_tick_timer();
 
   (void)impl_->coro_tracker->drain(500U);
 
   impl_->loop->quit(true);
+  impl_->stop_auto_tick_timer();
   impl_->stop_all_timers();
   impl_->loop->wait_for_quit();
-  impl_->reap_retired_timers(true);
-
-  (void)impl_->coro_tracker->drain(1500U);
-
-  std::shared_ptr<Impl::SyncGraph> old_graph;
-
-  {
-    std::unique_lock lock(impl_->state_mtx);
-    (void)impl_->state_cv.wait_for(lock, std::chrono::milliseconds(2000),
-                                   [this]() { return !impl_->step_in_progress; });
-    impl_->self_stop_requested = false;
-    impl_->stopping_thread = std::thread::id{};
-
-    {
-      std::lock_guard glock(impl_->graph_mtx);
-      old_graph = std::move(impl_->cached_sync_graph);
-    }
-
-    impl_->run_state.store(Impl::RunState::kStopped, std::memory_order_release);
-    impl_->state_cv.notify_all();
-  }
-
-  old_graph.reset();
+  impl_->finish_stop();
 }
 
 bool LauncherScheduler::is_running() const noexcept {
@@ -1566,6 +1493,32 @@ bool LauncherScheduler::policy_applied() const noexcept { return impl_->policy_o
 
 bool LauncherScheduler::affinity_applied() const noexcept { return impl_->affinity_ok.load(std::memory_order_acquire); }
 
+LauncherScheduler::Stats LauncherScheduler::stats() const {
+  Stats out;
+  out.queued = pending_tasks();
+  out.dispatcher_busy = is_busy();
+
+  if (impl_->config.mode == Mode::kMulti) {
+    out.worker_pending = static_cast<const MultiLoop&>(*impl_->loop).get_pending_worker_tasks();
+  }
+
+  std::lock_guard lock(impl_->state_mtx);
+  out.running = is_running();
+  out.policy_applied = policy_applied();
+  out.affinity_applied = affinity_applied();
+  out.stepping = impl_->step_in_progress;
+  out.steps = step_count();
+  out.last_step_us = impl_->last_step_us;
+  out.max_step_us = impl_->max_step_us;
+  out.overruns = impl_->overruns;
+
+  if (out.stepping) {
+    out.current_step_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false) - impl_->step_start_us;
+  }
+
+  return out;
+}
+
 MessageLoop& LauncherScheduler::loop() noexcept { return *impl_->loop; }
 
 CancellationToken LauncherScheduler::cancellation_token() const noexcept {
@@ -1577,13 +1530,7 @@ size_t LauncherScheduler::pending_tasks() const noexcept { return impl_->loop->g
 
 bool LauncherScheduler::is_busy() const noexcept { return impl_->loop->is_busy(); }
 
-bool LauncherScheduler::wait_for_idle(int timeout_ms) {
-  if (!is_running()) {
-    return true;
-  }
-
-  return impl_->loop->wait_for_idle(timeout_ms);
-}
+bool LauncherScheduler::wait_for_idle(int timeout_ms) { return impl_->loop->wait_for_idle(timeout_ms); }
 
 bool LauncherScheduler::post(TaskCallback&& task, uint16_t priority) {
   if VUNLIKELY (!task || !is_running()) {
@@ -1609,12 +1556,12 @@ TaskHandle LauncherScheduler::post_handle(TaskCallback&& task, uint16_t priority
 
 LauncherScheduler::TimerId LauncherScheduler::add_timer(uint32_t interval_ms, TaskCallback&& callback, bool repeat,
                                                         uint16_t priority, TimerBackend backend) {
-  return add_timer_owned(0U, interval_ms, std::move(callback), repeat, priority, backend);
+  return add_timer_owned(nullptr, interval_ms, std::move(callback), repeat, priority, backend);
 }
 
 LauncherScheduler::TimerId LauncherScheduler::post_delayed(uint32_t delay_ms, TaskCallback&& task, uint16_t priority,
                                                            TimerBackend backend) {
-  return add_timer_owned(0U, delay_ms, std::move(task), false, priority, backend);
+  return add_timer_owned(nullptr, delay_ms, std::move(task), false, priority, backend);
 }
 
 bool LauncherScheduler::cancel_timer(TimerId id) {
@@ -1637,7 +1584,7 @@ bool LauncherScheduler::cancel_timer(TimerId id) {
   }
 
   impl_->reap_retired_timers();
-  return impl_->dispose_timer_slot(std::move(slot), 2000U);
+  return impl_->dispose_timer_slot(std::move(slot), kLauncherTimerDrainMs);
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
@@ -1779,14 +1726,13 @@ std::vector<LauncherScheduler::TaskStats> LauncherScheduler::task_stats() const 
   out.reserve(impl_->tasks.size());
 
   for (const auto& entry : impl_->tasks) {
-    TaskStats st;
+    auto& st = out.emplace_back();
     st.name = entry->name;
     st.runs = entry->runs.load(std::memory_order_relaxed);
     st.failures = entry->failures.load(std::memory_order_relaxed);
     st.last_us = entry->last_us.load(std::memory_order_relaxed);
     st.max_us = entry->max_us.load(std::memory_order_relaxed);
     st.enabled = entry->enabled.load(std::memory_order_acquire);
-    out.push_back(std::move(st));
   }
 
   return out;
@@ -1857,15 +1803,18 @@ std::string LauncherScheduler::export_dot() const {
 }
 
 bool LauncherScheduler::step() {
-  if (!impl_->begin_step_guard()) {
+  std::shared_ptr<Impl::SyncGraph> graph;
+
+  if (!impl_->begin_step_guard(nullptr, &graph)) {
     return false;
   }
 
   struct StepScopeGuard final {
-    Impl* impl_ptr;
+    Impl& impl;
     bool count_step{false};
-    ~StepScopeGuard() { impl_ptr->end_step_guard(count_step); }
-  } step_guard{impl_.get(), false};
+
+    ~StepScopeGuard() { impl.end_step_guard(count_step); }
+  } step_guard{*impl_};
 
   if (impl_->tasks.empty()) {
     step_guard.count_step = true;
@@ -1879,68 +1828,43 @@ bool LauncherScheduler::step() {
       return false;
     }
 
-    (void)impl_->execute_sync_range(0U, impl_->cached_topo.size());
+    impl_->execute_sync_range(0U, impl_->cached_topo.size());
     const bool ok = !impl_->cancelled.load(std::memory_order_acquire);
     step_guard.count_step = ok;
     return ok;
   }
 
-  if (impl_->config.mode == Mode::kMulti && !impl_->graph_has_coro) {
-    std::shared_ptr<Impl::SyncGraph> graph;
+  if (graph) {
+    auto& sync_state = *graph->sync_state;
+
+    sync_state.begin();
+    graph->root->execute(impl_->loop.get());
+    bool ok = false;
 
     {
-      std::lock_guard glock(impl_->graph_mtx);
-      graph = impl_->cached_sync_graph;
-    }
+      std::unique_lock lock(sync_state.mtx);
+      DeadlineTimer cancel_wait;
 
-    if (graph && graph->root && graph->sync_state) {
-      auto& sync_state = *graph->sync_state;
-
-      {
-        std::lock_guard lock(sync_state.mtx);
-        sync_state.finished = false;
-        sync_state.succeeded = false;
-        sync_state.coro_promise.reset();
-      }
-
-      graph->root->execute(impl_->loop.get());
-      bool ok = false;
-
-      {
-        std::unique_lock lock(sync_state.mtx);
-        DeadlineTimer cancel_wait(2000);
-        bool cancel_wait_armed = false;
-
-        while (!sync_state.finished) {
-          if VUNLIKELY (impl_->cancelled.load(std::memory_order_acquire)) {
-            if (!cancel_wait_armed) {
-              cancel_wait.set_deadline(2000);
-              cancel_wait_armed = true;
-            }
-
-            if (cancel_wait.remaining_time() <= 0 || !impl_->loop || !impl_->loop->is_running()) {
-              break;
-            }
+      while (!sync_state.finished) {
+        if VUNLIKELY (impl_->cancelled.load(std::memory_order_acquire)) {
+          if (!cancel_wait.is_valid()) {
+            cancel_wait.set_deadline(2000);
           }
 
-          (void)sync_state.cv.wait_for(lock, std::chrono::milliseconds(50),
-                                       [&sync_state]() { return sync_state.finished; });
+          if (cancel_wait.has_expired() || !impl_->loop || !impl_->loop->is_running()) {
+            break;
+          }
         }
 
-        ok = sync_state.finished && sync_state.succeeded && !impl_->cancelled.load(std::memory_order_acquire);
+        (void)sync_state.cv.wait_for(lock, std::chrono::milliseconds(50),
+                                     [&sync_state]() { return sync_state.finished; });
       }
 
-      if VUNLIKELY (!ok && !impl_->cancelled.load(std::memory_order_acquire)) {
-        std::lock_guard glock(impl_->graph_mtx);
-
-        if (impl_->cached_sync_graph == graph) {
-          impl_->cached_sync_graph = impl_->build_sync_graph_locked();
-        }
-      }
-
-      step_guard.count_step = ok;
-      return ok;
+      ok = sync_state.finished && sync_state.succeeded && !impl_->cancelled.load(std::memory_order_acquire);
     }
+
+    step_guard.count_step = ok;
+    return ok;
   }
 
   bool ok = true;
@@ -1957,7 +1881,7 @@ bool LauncherScheduler::step() {
     const auto& entry = impl_->tasks[impl_->cached_topo[pos]];
 
     if (is_coroutine_entry(*entry)) {
-      (void)impl_->execute_coro_entry_blocking(entry);
+      impl_->execute_coro_entry_blocking(entry);
 
       if VUNLIKELY (impl_->cancelled.load(std::memory_order_acquire)) {
         ok = false;
@@ -1976,7 +1900,7 @@ bool LauncherScheduler::step() {
 
     const size_t seg_end = pos;
     auto fut = impl_->loop->invoke_task([this, seg_begin, seg_end]() -> bool {
-      (void)impl_->execute_sync_range(seg_begin, seg_end);
+      impl_->execute_sync_range(seg_begin, seg_end);
       return !impl_->cancelled.load(std::memory_order_acquire);
     });
 
@@ -2009,9 +1933,9 @@ void LauncherScheduler::set_auto_tick_armed(bool armed) noexcept {
   impl_->auto_tick_armed.store(armed, std::memory_order_release);
 }
 
-LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(uint64_t owner_id, uint32_t interval_ms,
-                                                              TaskCallback&& callback, bool repeat, uint16_t priority,
-                                                              TimerBackend backend) {
+LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(const LauncherInFlightTracker* owner,
+                                                              uint32_t interval_ms, TaskCallback&& callback,
+                                                              bool repeat, uint16_t priority, TimerBackend backend) {
   if VUNLIKELY (!callback || !is_running()) {
     return 0;
   }
@@ -2020,90 +1944,82 @@ LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(uint64_t owner_id,
   const TimerId tid = impl_->next_timer_id.fetch_add(1, std::memory_order_relaxed);
   auto slot = MemoryResource::make_shared<TimerSlot>();
   slot->id = tid;
-  slot->owner_id = owner_id;
+  slot->owner = owner;
   slot->backend = backend;
   slot->callback = std::move(callback);
 
   const uint16_t prio = impl_->normalize_priority(priority);
   std::weak_ptr<Impl> weak_impl = impl_;
 
+  struct TimerFireRunner final {
+    std::weak_ptr<Impl> weak_owner;
+    std::weak_ptr<TimerSlot> weak_slot;
+    bool is_repeat{false};
+
+    TimerFireRunner(const std::weak_ptr<Impl>& w, const std::shared_ptr<TimerSlot>& s, bool rep) noexcept
+        : weak_owner(w), weak_slot(s), is_repeat(rep) {}
+
+    TimerFireRunner(TimerFireRunner&&) noexcept = default;
+    TimerFireRunner& operator=(TimerFireRunner&&) = delete;
+
+    ~TimerFireRunner() {
+      if (is_repeat) {
+        return;
+      }
+
+      auto slot = weak_slot.lock();
+
+      if (!slot) {
+        return;
+      }
+
+      auto self = weak_owner.lock();
+
+      if (self) {
+        std::lock_guard lock(self->timer_mtx);
+        self->timers.erase(slot->id);
+      }
+
+      slot->clear_callback_if_idle();
+    }
+
+    void operator()() const {
+      auto self = weak_owner.lock();
+      auto slot = weak_slot.lock();
+
+      if VUNLIKELY (!self || !slot || self->cancelled.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      TimerSlot::CallbackGuard guard(*slot);
+
+      if VUNLIKELY (!guard.entered) {
+        return;
+      }
+
+      try {
+        if VLIKELY (slot->callback) {
+          slot->callback();
+        }
+      } catch (const std::exception& ex) {
+        const char* tag = slot->backend == TimerBackend::kWheel ? "Wheel" : "Event";
+        VLOG_E("LauncherScheduler[", self->config.name, "]: ", tag, " timer callback threw: ", ex.what());
+      }
+    }
+  };
+
   if (backend == TimerBackend::kWheel) {
     const uint32_t wheel_interval = (interval_ms == 0U) ? 1U : interval_ms;
     std::lock_guard lock(impl_->timer_mtx);
 
-    if VUNLIKELY (!impl_->accepting_timers || !is_running() ||
-                  (owner_id != 0U && impl_->closed_timer_owners.find(owner_id) != impl_->closed_timer_owners.end())) {
+    if VUNLIKELY (!impl_->accepting_timers || !is_running() || (owner != nullptr && owner->is_closed())) {
       return 0;
     }
 
     impl_->ensure_wheel_timer_locked();
 
-    auto fire_cb = [weak_impl, slot, prio, repeat, tid](WheelTimer::Key) {
-      struct WheelFireRunner final {
-        std::weak_ptr<Impl> weak_owner;
-        std::shared_ptr<TimerSlot> timer_slot;
-        TimerId timer_id{0};
-        bool is_repeat{false};
-        bool ran{false};
-
-        WheelFireRunner(std::weak_ptr<Impl> w, std::shared_ptr<TimerSlot> s, TimerId id, bool rep) noexcept
-            : weak_owner(std::move(w)), timer_slot(std::move(s)), timer_id(id), is_repeat(rep) {}
-
-        WheelFireRunner(WheelFireRunner&& other) noexcept
-            : weak_owner(std::move(other.weak_owner)),
-              timer_slot(std::move(other.timer_slot)),
-              timer_id(other.timer_id),
-              is_repeat(other.is_repeat),
-              ran(other.ran) {
-          other.ran = true;
-        }
-
-        WheelFireRunner& operator=(WheelFireRunner&& other) noexcept {
-          if (this != &other) {
-            retire_if_dropped();
-            weak_owner = std::move(other.weak_owner);
-            timer_slot = std::move(other.timer_slot);
-            timer_id = other.timer_id;
-            is_repeat = other.is_repeat;
-            ran = other.ran;
-            other.ran = true;
-          }
-
-          return *this;
-        }
-
-        WheelFireRunner(const WheelFireRunner&) = delete;
-        WheelFireRunner& operator=(const WheelFireRunner&) = delete;
-
-        void retire_if_dropped() noexcept {
-          if (ran || is_repeat || !timer_slot) {
-            return;
-          }
-
-          ran = true;
-          auto owner = weak_owner.lock();
-
-          if (owner) {
-            std::lock_guard tlock(owner->timer_mtx);
-            auto it = owner->timers.find(timer_id);
-
-            if (it != owner->timers.end()) {
-              owner->timers.erase(it);
-            }
-          }
-
-          timer_slot->clear_callback_if_idle();
-        }
-
-        ~WheelFireRunner() { retire_if_dropped(); }
-
-        void operator()() {
-          ran = true;
-          Impl::invoke_timer_slot(weak_owner, timer_slot, is_repeat, "Wheel");
-        }
-      };
-
-      WheelFireRunner runner(weak_impl, slot, tid, repeat);
+    auto fire_cb = [weak_impl, slot, prio, repeat](WheelTimer::Key) {
+      TimerFireRunner runner(weak_impl, slot, repeat);
 
       if VUNLIKELY (slot->is_cancelled()) {
         return;
@@ -2130,47 +2046,40 @@ LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(uint64_t owner_id,
     return tid;
   }
 
-  auto ev_timer = std::make_unique<Timer>(
-      impl_->loop.get(), interval_ms, repeat ? Timer::kInfinite : 1,
-      [weak_impl, slot, repeat]() { Impl::invoke_timer_slot(weak_impl, slot, repeat, "Event"); });
+  slot->event_timer = std::make_unique<Timer>(impl_->loop.get(), interval_ms, repeat ? Timer::kInfinite : 1,
+                                              TimerFireRunner(weak_impl, slot, repeat));
 
-  if VUNLIKELY (ev_timer->get_message_loop() == nullptr) {
+  if VUNLIKELY (slot->event_timer->get_message_loop() == nullptr) {
     return 0;
   }
 
   if (impl_->config.queue == MessageLoop::kPriorityType) {
-    ev_timer->set_priority(prio);
+    slot->event_timer->set_priority(prio);
   }
 
   {
     std::lock_guard lock(impl_->timer_mtx);
 
-    if VUNLIKELY (!impl_->accepting_timers || !is_running() ||
-                  (owner_id != 0U && impl_->closed_timer_owners.find(owner_id) != impl_->closed_timer_owners.end())) {
+    if VUNLIKELY (!impl_->accepting_timers || !is_running() || (owner != nullptr && owner->is_closed())) {
       return 0;
     }
 
-    ev_timer->start();
-    slot->event_timer = std::move(ev_timer);
+    slot->start_event_timer(repeat);
     impl_->timers.emplace(tid, std::move(slot));
   }
 
   return tid;
 }
 
-bool LauncherScheduler::cancel_timers_by_owner(uint64_t owner_id) {
-  if (owner_id == 0U) {
-    return true;
-  }
-
+void LauncherScheduler::cancel_timers_by_owner(const LauncherInFlightTracker& owner) {
   std::vector<std::shared_ptr<TimerSlot>> owned;
 
   {
     std::lock_guard lock(impl_->timer_mtx);
-    impl_->closed_timer_owners.insert(owner_id);
 
     for (auto it = impl_->timers.begin(); it != impl_->timers.end();) {
-      if (it->second->owner_id == owner_id) {
+      if (it->second->owner == &owner) {
+        it->second->mark_cancelled();
         owned.push_back(std::move(it->second));
         it = impl_->timers.erase(it);
       } else {
@@ -2179,16 +2088,13 @@ bool LauncherScheduler::cancel_timers_by_owner(uint64_t owner_id) {
     }
   }
 
-  bool all_drained = true;
+  DeadlineTimer deadline(kLauncherTimerDrainMs);
 
   for (auto& slot : owned) {
-    if (!impl_->dispose_timer_slot(std::move(slot), 2000U)) {
-      all_drained = false;
-    }
+    (void)impl_->dispose_timer_slot(std::move(slot), static_cast<uint32_t>(deadline.remaining_time()));
   }
 
   impl_->reap_retired_timers();
-  return all_drained;
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
@@ -2294,9 +2200,9 @@ struct CancellableDelayAwaiter final {
     auto loop_alive = alive_state;
     auto resume_state = state;
     const uint16_t resume_priority = priority;
-    CancellationToken tok = token;
+    CancellationToken tok = std::move(token);
 
-    if (ms == 0U || (tok.valid() && tok.is_cancellation_requested())) {
+    if (ms == 0U || tok.is_cancellation_requested()) {
       const auto immediate = post_delay_resume(loop_ptr, loop_alive, resume_state, resume_priority);
 
       if VLIKELY (immediate != Co::detail::ResumePostResult::kRetry) {
@@ -2326,7 +2232,7 @@ struct CancellableDelayAwaiter final {
             }
           }
 
-          const bool cancelled = tok.valid() && tok.is_cancellation_requested();
+          const bool cancelled = tok.is_cancellation_requested();
 
           if VLIKELY (!cancelled && std::chrono::steady_clock::now() < deadline) {
             return false;
@@ -2347,17 +2253,8 @@ struct CancellableDelayAwaiter final {
         }));
   }
 
-  // NOLINTNEXTLINE(readability-make-member-function-const)
-  void await_resume() {
-    bool failed = false;
-
-    if VLIKELY (state) {
-      failed = state->failed.load(std::memory_order_acquire);
-      state->abandoned.store(true, std::memory_order_release);
-      state->clear_handle();
-    }
-
-    if VUNLIKELY (failed) {
+  void await_resume() const {
+    if VUNLIKELY (state->failed.load(std::memory_order_acquire)) {
       throw std::runtime_error("vlink::LauncherScheduler::delay_ms: post_task to loop failed");
     }
   }
@@ -2375,6 +2272,42 @@ Co::Task<void> LauncherScheduler::delay_ms_with_token(uint32_t ms, uint16_t prio
   auto alive = (loop_ptr != nullptr) ? loop_ptr->get_alive_state() : nullptr;
   return make_cancellable_delay_task(loop_ptr, std::move(alive), ms, impl_->normalize_priority(priority),
                                      std::move(token));
+}
+
+Co::Task<void> LauncherScheduler::exec_delayed(MessageLoop& loop, Schedule::Config config, TaskCallback callback,
+                                               CancellationToken token) {
+  const uint16_t priority = (config.priority == MessageLoop::kNoPriority)
+                                ? static_cast<uint16_t>(MessageLoop::kNormalPriority)
+                                : config.priority;
+  const int64_t timeout_ms =
+      config.schedule_timeout_ms > 0U ? static_cast<int64_t>(config.delay_ms) + config.schedule_timeout_ms : 0;
+  const auto submitted = timeout_ms > 0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+
+  co_await CancellableDelayAwaiter{&loop, loop.get_alive_state(), config.delay_ms, priority, token};
+
+  if VUNLIKELY (token.is_cancellation_requested()) {
+    co_return;
+  }
+
+  auto invoke = [submitted, timeout_ms, token = std::move(token), callback = std::move(callback)]() mutable {
+    if VUNLIKELY (token.is_cancellation_requested()) {
+      return;
+    }
+
+    if (timeout_ms > 0) {
+      const auto elapsed = std::chrono::steady_clock::now() - submitted;
+
+      if VUNLIKELY (std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() > timeout_ms) {
+        throw std::runtime_error("Coroutine::exec: schedule timeout");
+      }
+    }
+
+    callback();
+  };
+
+  config.delay_ms = 0U;
+  config.schedule_timeout_ms = 0U;
+  co_await Co::exec(loop, config, std::move(invoke));
 }
 #endif
 
