@@ -30,7 +30,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <queue>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -55,6 +54,8 @@ namespace vlink {
 
 static constexpr size_t kMaxTaskSize = 10000U;
 static constexpr size_t kMaxTimerSize = 100U;
+static constexpr size_t kMaxPriorityBurst = 8U;
+static constexpr uint32_t kEmptyRank = std::numeric_limits<uint16_t>::max();
 static constexpr uint32_t kMaxElapsedTime = 0U;
 static constexpr int kMaxLockfreePushRetry = 32;
 static constexpr int kResetDrainTimeoutMs = 1000;
@@ -82,50 +83,38 @@ struct MessageLoopGlobal final {
   MessageLoopGlobal() = default;
 };
 
+template <typename TaskT>
+static uint64_t priority_key(const TaskT& task) {
+  return (static_cast<uint64_t>(std::get<0>(task)) << 32) | std::get<1>(task);
+}
+
+static constexpr auto kPriorityCompare = [](const auto& lhs, const auto& rhs) {
+  return priority_key(lhs) > priority_key(rhs);
+};
+
+template <typename QueueT>
+static QueueT& next_queue(QueueT& droppable, QueueT& protected_queue) {
+  if (droppable.empty() || (!protected_queue.empty() && kPriorityCompare(droppable.front(), protected_queue.front()))) {
+    return protected_queue;
+  }
+
+  return droppable;
+}
+
 // MessageLoop::Impl
 struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   using NormalTaskTuple = std::tuple<uint32_t, bool, MessageLoop::Callback>;
   using LockfreeTaskTuple = std::tuple<uint32_t, MessageLoop::Callback>;
   using PriorityTaskTuple = std::tuple<uint32_t, uint32_t, uint32_t, bool, MessageLoop::Callback>;
 
-  struct RestoreDropPolicy final {
-    bool& value;
-    bool previous;
-
-    ~RestoreDropPolicy() { value = previous; }
-  };
-
-  struct PriorityCompare final {
-    bool operator()(const PriorityTaskTuple& lhs, const PriorityTaskTuple& rhs) const {
-      return priority_key(lhs) > priority_key(rhs);
-    }
-  };
-
+  using LockfreeQueue = MpmcQueue<LockfreeTaskTuple>;
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
   using NormalQueue = std::pmr::deque<NormalTaskTuple>;
-  using LockfreeQueue = MpmcQueue<LockfreeTaskTuple>;
-  using PriorityContainer = std::pmr::vector<PriorityTaskTuple>;
+  using PriorityQueue = std::pmr::vector<PriorityTaskTuple>;
 #else
   using NormalQueue = std::deque<NormalTaskTuple>;
-  using LockfreeQueue = MpmcQueue<LockfreeTaskTuple>;
-  using PriorityContainer = std::vector<PriorityTaskTuple>;
+  using PriorityQueue = std::vector<PriorityTaskTuple>;
 #endif
-
-  struct PriorityQueue final : std::priority_queue<PriorityTaskTuple, PriorityContainer, PriorityCompare> {
-    using Base = std::priority_queue<PriorityTaskTuple, PriorityContainer, PriorityCompare>;
-
-    using Base::Base;
-
-    [[nodiscard]] PriorityContainer& container() noexcept { return this->c; }
-  };
-
-  static uint64_t priority_key(const PriorityTaskTuple& task) {
-    return (static_cast<uint64_t>(std::get<0>(task)) << 32) | std::get<1>(task);
-  }
-
-  static bool priority_before(const PriorityTaskTuple& lhs, const PriorityTaskTuple& rhs) {
-    return priority_key(lhs) < priority_key(rhs);
-  }
 
   std::atomic_bool is_running{false};
   std::atomic<uint8_t> consumer_state{0U};
@@ -142,7 +131,7 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::atomic_size_t idle_waiter_atomic{0U};
 
   std::shared_ptr<MessageLoop::AliveState> alive_state{MemoryResource::make_shared<MessageLoop::AliveState>()};
-  std::atomic<std::thread::id> thread_id;
+  std::atomic<std::thread::id> thread_id{std::thread::id{}};
 
 #ifdef _WIN32
   std::atomic<HANDLE> thread_handle{nullptr};
@@ -154,6 +143,7 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::atomic<MessageLoop::Strategy> strategy{MessageLoop::kOptimizationStrategy};
 
   uint32_t task_seq{0};
+  std::atomic<uint32_t> pending_rank{kEmptyRank};
   size_t idle_waiter_count{0U};
   std::atomic_size_t block_waiter_count{0U};
   std::optional<NormalQueue> normal_queue;
@@ -179,24 +169,7 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   ConditionVariable capacity_cv;
   std::mutex* quit_mtx{nullptr};
   ConditionVariable* quit_cv{nullptr};
-  bool current_task_droppable{true};
   bool normal_sleeping{false};
-  bool allow_lockfree_burst{false};
-};
-
-struct ManualSpinGuard final {
-  std::atomic<uint8_t>& consumer_state;
-  bool active{false};
-
-  explicit ManualSpinGuard(std::atomic<uint8_t>& state) noexcept : consumer_state(state) {}
-  ManualSpinGuard(const ManualSpinGuard&) = delete;
-  ManualSpinGuard& operator=(const ManualSpinGuard&) = delete;
-
-  ~ManualSpinGuard() {
-    if (active) {
-      consumer_state.store(0U, std::memory_order_release);
-    }
-  }
 };
 
 // MessageLoop
@@ -506,11 +479,24 @@ bool MessageLoop::spin_once(bool block) {
     return false;
   }
 
-  const bool same_thread = MessageLoop::is_in_same_thread();
+  struct ManualSpinGuard final {
+    MessageLoop* owner{nullptr};
 
-  ManualSpinGuard manual_spin_guard(impl_->consumer_state);
+    ~ManualSpinGuard() {
+      if (owner == nullptr) {
+        return;
+      }
 
-  if (!same_thread) {
+      if VUNLIKELY (owner->impl_->is_busy.load(std::memory_order_acquire)) {
+        std::lock_guard lock(owner->impl_->mtx);
+        owner->finish_batch(false);
+      }
+
+      owner->impl_->consumer_state.store(0U, std::memory_order_release);
+    }
+  } guard;
+
+  if (!MessageLoop::is_in_same_thread()) {
     uint8_t expected = 0U;
 
     if VUNLIKELY (!impl_->consumer_state.compare_exchange_strong(expected, 2U, std::memory_order_acq_rel,
@@ -525,16 +511,13 @@ bool MessageLoop::spin_once(bool block) {
       return false;
     }
 
-    manual_spin_guard.active = true;
+    guard.owner = this;
   }
 
   if (impl_->type == kNormalType) {
     return process_normal_task(block, false);
   } else if (impl_->type == kLockfreeType) {
-    const bool prev_burst = std::exchange(impl_->allow_lockfree_burst, false);
-    const bool result = process_lockfree_task(block);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    impl_->allow_lockfree_burst = prev_burst;
-    return result;
+    return process_lockfree_task(block, false);
   } else if (impl_->type == kPriorityType) {
     return process_priority_task(block, false);
   } else {
@@ -754,19 +737,7 @@ bool MessageLoop::wait_for_idle(int ms, bool check) {
 
   std::unique_lock lock(impl_->mtx);
 
-  auto predicate = [this]() -> bool {
-    if (impl_->type == kNormalType) {
-      return !impl_->is_busy.load(std::memory_order_acquire) && impl_->normal_queue->empty();
-    } else if (impl_->type == kLockfreeType) {
-      const bool empty = impl_->lockfree_task_count.load(std::memory_order_acquire) == 0U;
-      return !impl_->is_busy.load(std::memory_order_acquire) && empty;
-    } else if (impl_->type == kPriorityType) {
-      const bool empty = impl_->priority_droppable_queue->empty() && impl_->priority_protected_queue->empty();
-      return !impl_->is_busy.load(std::memory_order_acquire) && empty;
-    }
-
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  };
+  auto predicate = [this]() { return is_idle_locked(); };
 
   struct IdleWaiterGuard final {
     size_t& count;
@@ -834,7 +805,9 @@ void MessageLoop::on_idle() {
   }
 }
 
-void MessageLoop::on_task_changed(Callback&& callback, uint32_t start_time) {
+void MessageLoop::on_task_changed(Callback&& callback, TaskInfo info) {
+  const auto start_time = info.start_time;
+
   if (start_time > 0 && get_max_elapsed_time() > 0) {
     uint32_t elapsed_time =
         get_current_time<std::chrono::steady_clock, std::chrono::milliseconds, uint32_t>() - start_time;
@@ -896,7 +869,41 @@ bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
   return true;
 }
 
-bool MessageLoop::is_current_task_droppable() const { return impl_->current_task_droppable; }
+void MessageLoop::update_pending_rank() {
+  const auto& queue = next_queue(*impl_->priority_droppable_queue, *impl_->priority_protected_queue);
+  impl_->pending_rank.store(queue.empty() ? kEmptyRank : std::get<0>(queue.front()), std::memory_order_release);
+}
+
+bool MessageLoop::is_idle_locked() const {
+  if (impl_->type == kNormalType) {
+    return impl_->normal_queue->empty() && !impl_->is_busy.load(std::memory_order_acquire);
+  } else if (impl_->type == kLockfreeType) {
+    return impl_->lockfree_task_count.load(std::memory_order_acquire) == 0U &&
+           !impl_->is_busy.load(std::memory_order_acquire);
+  } else if (impl_->type == kPriorityType) {
+    return impl_->priority_droppable_queue->empty() && impl_->priority_protected_queue->empty() &&
+           !impl_->is_busy.load(std::memory_order_acquire);
+  }
+
+  return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+}
+
+void MessageLoop::finish_batch(bool continuous) {
+  if (!continuous && impl_->is_running.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  impl_->is_busy.store(false, std::memory_order_release);
+
+  if VUNLIKELY (impl_->idle_waiter_count != 0U) {
+    impl_->state_cv.notify_all();
+  }
+}
+
+bool MessageLoop::is_idle_with_workers(const std::atomic_size_t& pending_tasks) const {
+  std::lock_guard lock(impl_->mtx);
+  return pending_tasks.load(std::memory_order_acquire) == 0U && is_idle_locked();
+}
 
 bool MessageLoop::add_timer(Timer* timer) {
   std::lock_guard lock(impl_->mtx);
@@ -1353,7 +1360,7 @@ bool MessageLoop::drop_one_lockfree_task(std::vector<Callback>& dropped, bool ke
 }
 
 bool MessageLoop::drop_one_priority_task(std::vector<Callback>& dropped) {
-  auto& container = impl_->priority_droppable_queue->container();
+  auto& container = *impl_->priority_droppable_queue;
 
   if (container.empty()) {
     return false;
@@ -1373,7 +1380,8 @@ bool MessageLoop::drop_one_priority_task(std::vector<Callback>& dropped) {
   dropped.emplace_back(std::move(std::get<4>(*victim)));
   container.erase(victim);
 
-  std::make_heap(container.begin(), container.end(), Impl::PriorityCompare{});
+  std::make_heap(container.begin(), container.end(), kPriorityCompare);
+  update_pending_rank();
 
   return true;
 }
@@ -1447,9 +1455,14 @@ void MessageLoop::push_priority_task(Callback&& callback, uint16_t priority, boo
 
   auto& queue = droppable ? impl_->priority_droppable_queue : impl_->priority_protected_queue;
   const uint16_t effective_priority = priority == kNoPriority ? static_cast<uint16_t>(kNormalPriority) : priority;
-  queue->emplace(std::numeric_limits<uint16_t>::max() - effective_priority, impl_->task_seq, start_time, droppable,
-                 std::move(callback));
+  const uint32_t rank = kEmptyRank - effective_priority;
+  queue->emplace_back(rank, impl_->task_seq, start_time, droppable, std::move(callback));
+  std::push_heap(queue->begin(), queue->end(), kPriorityCompare);
   ++impl_->task_seq;
+
+  if (rank < impl_->pending_rank.load(std::memory_order_relaxed)) {
+    impl_->pending_rank.store(rank, std::memory_order_release);
+  }
 }
 
 void MessageLoop::do_consume() {
@@ -1506,13 +1519,8 @@ void MessageLoop::do_consume() {
     while (process_normal_task(true, true)) {
     }
   } else if (impl_->type == kLockfreeType) {
-    impl_->allow_lockfree_burst = true;
-
-    while (process_lockfree_task(true)) {
-      impl_->allow_lockfree_burst = true;
+    while (process_lockfree_task(true, true)) {
     }
-
-    impl_->allow_lockfree_burst = false;
   } else if (impl_->type == kPriorityType) {
     if (!impl_->priority_droppable_staging_queue.has_value()) {
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
@@ -1571,14 +1579,8 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
     }
 
     while (!temp_queue.empty() && !impl_->force_quit_flag.load(std::memory_order_acquire)) {
-      auto&& [start_time, droppable, task] = std::move(const_cast<Impl::NormalTaskTuple&>(temp_queue.front()));
-
-      {
-        Impl::RestoreDropPolicy restore{impl_->current_task_droppable,
-                                        std::exchange(impl_->current_task_droppable, droppable)};
-        on_task_changed(std::move(task), start_time);
-      }
-
+      auto& [start_time, droppable, task] = temp_queue.front();
+      on_task_changed(std::move(task), {start_time, kNoPriority, droppable});
       temp_queue.pop_front();
     }
 
@@ -1624,16 +1626,12 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
       process_timer_task(sleep_time, dropped_tasks);
     }
 
-    impl_->is_busy.store(false, std::memory_order_release);
-
-    if VUNLIKELY (impl_->idle_waiter_count != 0U) {
-      impl_->state_cv.notify_all();
-    }
+    finish_batch(reuse_queue);
 
     if (block && (reuse_queue || !had_work)) {
       auto predicate = [this]() -> bool {
-        return impl_->quit_flag.load(std::memory_order_acquire) || impl_->is_busy.load(std::memory_order_acquire) ||
-               !impl_->normal_queue->empty() || impl_->wakeup_pending.load(std::memory_order_acquire);
+        return impl_->quit_flag.load(std::memory_order_acquire) || !impl_->normal_queue->empty() ||
+               impl_->wakeup_pending.load(std::memory_order_acquire);
       };
 
       if (!predicate()) {
@@ -1661,19 +1659,19 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
   }
 }
 
-bool MessageLoop::process_lockfree_task(bool block) {
+bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
   impl_->is_busy.store(true, std::memory_order_release);
 
   [[maybe_unused]] bool is_timeout = true;
 
   std::vector<Callback> dropped_tasks;
-  const bool allow_burst = impl_->allow_lockfree_burst;
   bool had_work = false;
   uint32_t busy_spins = 0U;
   static constexpr uint32_t kMaxLockfreePopYields = 64U;
 
   for (;;) {
-    bool spin_exhausted = false;
+    bool end_batch = false;
+    uint32_t dispatched = 0U;
 
     while (!impl_->force_quit_flag.load(std::memory_order_acquire)) {
       Impl::LockfreeTaskTuple temp_task;
@@ -1691,7 +1689,7 @@ bool MessageLoop::process_lockfree_task(bool block) {
             continue;
           }
 
-          spin_exhausted = true;
+          end_batch = true;
         }
 
         break;
@@ -1703,10 +1701,15 @@ bool MessageLoop::process_lockfree_task(bool block) {
 
       auto&& [start_time, task] = std::move(temp_task);
 
-      on_task_changed(std::move(task), start_time);
+      on_task_changed(std::move(task), {start_time});
+
+      if VUNLIKELY (++dispatched % kTimerCheckBatchStride == 0U && impl_->has_timers.load(std::memory_order_acquire)) {
+        end_batch = impl_->lockfree_task_count.load(std::memory_order_acquire) != 0U;
+        break;
+      }
     }
 
-    if VUNLIKELY (spin_exhausted) {
+    if VUNLIKELY (end_batch) {
       break;
     }
 
@@ -1744,6 +1747,11 @@ bool MessageLoop::process_lockfree_task(bool block) {
   impl_->next_timer_deadline.reset();
 
   if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
+    if (!impl_->force_quit_flag.load(std::memory_order_acquire) &&
+        impl_->lockfree_task_count.load(std::memory_order_acquire) != 0U) {
+      return true;
+    }
+
     lock.unlock();
     drop_pending_tasks();
     return false;
@@ -1757,15 +1765,11 @@ bool MessageLoop::process_lockfree_task(bool block) {
     process_timer_task(sleep_time, dropped_tasks);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  impl_->is_busy.store(false, std::memory_order_release);
-
-  if VUNLIKELY (impl_->idle_waiter_count != 0U) {
-    impl_->state_cv.notify_all();
-  }
+  finish_batch(allow_burst);
 
   if (block && (allow_burst || !had_work)) {
     auto predicate = [this]() -> bool {
-      return impl_->quit_flag.load(std::memory_order_acquire) || impl_->is_busy.load(std::memory_order_acquire) ||
+      return impl_->quit_flag.load(std::memory_order_acquire) ||
              impl_->lockfree_task_count.load(std::memory_order_seq_cst) != 0U ||
              impl_->wakeup_pending.load(std::memory_order_acquire);
     };
@@ -1821,6 +1825,7 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
     impl_->task_seq = 0;
     temp_queue.swap(impl_->priority_droppable_queue.value());
     temp_protected_queue.swap(impl_->priority_protected_queue.value());
+    impl_->pending_rank.store(kEmptyRank, std::memory_order_release);
     const bool notify_producers = impl_->block_waiter_count.load(std::memory_order_relaxed) != 0U;
 
     lock.unlock();
@@ -1833,24 +1838,52 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
       impl_->capacity_cv.notify_all();
     }
 
-    const bool had_work = !temp_queue.empty() || !temp_protected_queue.empty();
+    const auto dispatch = [this](Impl::PriorityTaskTuple& entry) {
+      auto& [rank, seq, start_time, droppable, task] = entry;
+      on_task_changed(std::move(task), {start_time, static_cast<uint16_t>(kEmptyRank - rank), droppable});
+    };
+
+    const size_t batch_size = temp_queue.size() + temp_protected_queue.size();
+    const bool had_work = batch_size != 0U;
+
+    size_t budget = reuse_queue ? std::min(batch_size, kMaxPriorityBurst) : 0U;
 
     while ((!temp_queue.empty() || !temp_protected_queue.empty()) &&
            !impl_->force_quit_flag.load(std::memory_order_acquire)) {
-      const bool drain_protected =
-          temp_queue.empty() ||
-          (!temp_protected_queue.empty() && !Impl::priority_before(temp_queue.top(), temp_protected_queue.top()));
-      auto& selected_queue = drain_protected ? temp_protected_queue : temp_queue;
-      auto&& [priority, seq, start_time, droppable, task] =
-          std::move(const_cast<Impl::PriorityTaskTuple&>(selected_queue.top()));
+      auto& selected = next_queue(temp_queue, temp_protected_queue);
+      const auto rank = std::get<0>(selected.front());
 
-      {
-        Impl::RestoreDropPolicy restore{impl_->current_task_droppable,
-                                        std::exchange(impl_->current_task_droppable, droppable)};
-        on_task_changed(std::move(task), start_time);
+      if VUNLIKELY (budget != 0U && impl_->pending_rank.load(std::memory_order_acquire) < rank) {
+        lock.lock();
+
+        if (!impl_->quit_flag.load(std::memory_order_acquire) &&
+            impl_->pending_rank.load(std::memory_order_relaxed) < rank) {
+          auto& incoming = next_queue(*impl_->priority_droppable_queue, *impl_->priority_protected_queue);
+          auto entry = std::move(incoming.front());
+          std::pop_heap(incoming.begin(), incoming.end(), kPriorityCompare);
+          incoming.pop_back();
+          update_pending_rank();
+          lock.unlock();
+
+          if VUNLIKELY (impl_->block_waiter_count.load(std::memory_order_relaxed) != 0U) {
+            impl_->capacity_cv.notify_all();
+          }
+
+          --budget;
+          dispatch(entry);
+          continue;
+        }
+
+        lock.unlock();
+
+        if (impl_->force_quit_flag.load(std::memory_order_acquire)) {
+          break;
+        }
       }
 
-      selected_queue.pop();
+      dispatch(selected.front());
+      std::pop_heap(selected.begin(), selected.end(), kPriorityCompare);
+      selected.pop_back();
     }
 
     on_idle();
@@ -1860,8 +1893,8 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
     if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire)) {
       lock.unlock();
       drop_pending_tasks();
-      temp_queue.container().clear();
-      temp_protected_queue.container().clear();
+      temp_queue.clear();
+      temp_protected_queue.clear();
       return false;
     }
 
@@ -1876,17 +1909,12 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
       process_timer_task(sleep_time, dropped_tasks);
     }
 
-    impl_->is_busy.store(false, std::memory_order_release);
-
-    if VUNLIKELY (impl_->idle_waiter_count != 0U) {
-      impl_->state_cv.notify_all();
-    }
+    finish_batch(reuse_queue);
 
     if (block && (reuse_queue || !had_work)) {
       auto predicate = [this]() -> bool {
-        return impl_->quit_flag.load(std::memory_order_acquire) || impl_->is_busy.load(std::memory_order_acquire) ||
-               !impl_->priority_droppable_queue->empty() || !impl_->priority_protected_queue->empty() ||
-               impl_->wakeup_pending.load(std::memory_order_acquire);
+        return impl_->quit_flag.load(std::memory_order_acquire) || !impl_->priority_droppable_queue->empty() ||
+               !impl_->priority_protected_queue->empty() || impl_->wakeup_pending.load(std::memory_order_acquire);
       };
 
       if (!predicate()) {
@@ -1994,9 +2022,9 @@ bool MessageLoop::process_timer_task(int64_t& next_sleep_time, std::vector<Callb
       has_erase = false;
       bool capacity_blocked = false;
 
-      const bool is_once = timer->is_once_type();
-      const auto make_timer_task = [this, timer, timer_generation, is_once]() -> Callback {
-        if (is_once) {
+      const bool transfer = timer->transfers_callback();
+      const auto make_timer_task = [this, timer, timer_generation, transfer]() -> Callback {
+        if (transfer) {
           return timer->take_callback();
         }
 
@@ -2017,9 +2045,10 @@ bool MessageLoop::process_timer_task(int64_t& next_sleep_time, std::vector<Callb
           }
 
           struct InFlightGuard final {
-            Timer* timer;
-            ~InFlightGuard() { timer->end_in_flight(); }
-          } guard{timer};
+            Timer& timer;
+
+            ~InFlightGuard() { timer.end_in_flight(); }
+          } guard{*timer};
 
           timer->run_callback();
         };
@@ -2055,8 +2084,15 @@ bool MessageLoop::process_timer_task(int64_t& next_sleep_time, std::vector<Callb
             CLOG_W("MessageLoop: Timer task is full, removed top data (%s).", impl_->name.c_str());
           }
 
-          if VUNLIKELY (!push_lockfree_task(make_timer_task())) {
+          auto task = make_timer_task();
+
+          if VUNLIKELY (!push_lockfree_task(std::move(task))) {
             release_lockfree_task();
+
+            if (transfer) {
+              timer->set_callback(std::move(task));
+            }
+
             capacity_blocked = true;
             break;
           }
@@ -2084,7 +2120,7 @@ bool MessageLoop::process_timer_task(int64_t& next_sleep_time, std::vector<Callb
           has_processed = true;
         }
 
-        if (is_once) {
+        if (transfer && timer->is_once_type()) {
           iter = impl_->timer_set.erase(iter);
           impl_->has_timers.store(!impl_->timer_set.empty(), std::memory_order_release);
           timer->~Timer();
@@ -2164,6 +2200,7 @@ void MessageLoop::drop_pending_tasks() {
     } else if (impl_->type == kPriorityType) {
       priority_droppable_queue.swap(impl_->priority_droppable_queue.value());
       priority_protected_queue.swap(impl_->priority_protected_queue.value());
+      impl_->pending_rank.store(kEmptyRank, std::memory_order_release);
     }
   }
 }

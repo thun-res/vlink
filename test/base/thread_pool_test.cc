@@ -153,6 +153,24 @@ TEST_SUITE("base-ThreadPool") {
     }
   }
 
+  TEST_CASE("worker initializers run once per index before construction returns") {
+    for (auto type : {ThreadPool::kNormalType, ThreadPool::kLockfreeType}) {
+      std::atomic<unsigned> seen{0U};
+      std::atomic<unsigned> calls{0U};
+      const auto parent = std::this_thread::get_id();
+      ThreadPool pool(3, type, [&](size_t index) noexcept {
+        if (index < 3U && std::this_thread::get_id() != parent) {
+          seen.fetch_or(1U << index);
+        }
+
+        ++calls;
+      });
+
+      CHECK(seen.load() == 7U);
+      CHECK(calls.load() == 3U);
+    }
+  }
+
   TEST_CASE("default constructor creates normal-type pool that executes tasks") {
     ThreadPool pool;
 

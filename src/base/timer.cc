@@ -55,6 +55,7 @@ struct Timer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic_bool has_callback{false};
 
   bool is_once_type{false};
+  bool transfer_once{false};
   bool has_pending_callback{false};
 
   Timer::Callback callback{nullptr};
@@ -383,6 +384,11 @@ void Timer::stop(bool invalidate_pending) {
 
 void Timer::clear() { impl_->message_loop.store(nullptr, std::memory_order_release); }
 
+void Timer::start_once() {
+  impl_->transfer_once = true;
+  start();
+}
+
 void Timer::force_to_start(bool reset_loop_count) {
   if VUNLIKELY (!has_callback()) {
     if (reset_loop_count) {
@@ -442,6 +448,8 @@ uint64_t Timer::get_start_time() const { return impl_->start_time.load(std::memo
 uint64_t Timer::get_generation() const { return impl_->generation.load(std::memory_order_acquire); }
 
 bool Timer::is_once_type() const { return impl_->is_once_type; }
+
+bool Timer::transfers_callback() const { return impl_->is_once_type || impl_->transfer_once; }
 
 bool Timer::has_callback() const { return impl_->has_callback.load(std::memory_order_acquire); }
 

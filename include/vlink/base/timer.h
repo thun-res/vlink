@@ -311,6 +311,8 @@ class VLINK_EXPORT Timer final {
 
   void clear();
 
+  void start_once();
+
   void force_to_start(bool reset_loop_count = false);
 
   void set_remain_loop_count(int32_t loop_count) const;
@@ -325,6 +327,8 @@ class VLINK_EXPORT Timer final {
 
   bool is_once_type() const;
 
+  bool transfers_callback() const;
+
   bool has_callback() const;
 
   Callback take_callback();
@@ -332,6 +336,7 @@ class VLINK_EXPORT Timer final {
   std::shared_ptr<std::atomic_bool> get_alive_flag() const;
 
   friend class MessageLoop;
+  friend struct TimerSlot;
   struct Impl;
   std::unique_ptr<Impl> impl_;
   static constexpr uint32_t kMinInterval{10'000U};

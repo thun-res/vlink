@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <climits>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -89,7 +90,6 @@
 #include <sys/types.h>
 #include <termios.h>
 
-#include <climits>
 #include <cstdlib>
 
 #if defined(__linux__)
@@ -1389,64 +1389,64 @@ bool set_thread_priority(int priority_level, int policy, std::thread* thread) no
 #endif
 }
 
-bool set_thread_stick(uint32_t core_mask, std::thread* thread) noexcept {
-  std::thread::native_handle_type native_handle;
-
-#ifdef _MSC_VER
-
-  if (thread) {
-    native_handle = thread->native_handle();
-  } else {
-    native_handle = ::GetCurrentThread();
-  }
-
-  return ::SetThreadAffinityMask(native_handle, core_mask) != 0;
-#elif defined(__linux__) && !defined(__ANDROID__)
-
-  if VUNLIKELY (core_mask == 0) {
+bool set_thread_affinity(const uint32_t* cpus, size_t count, std::thread* thread) noexcept {
+  if VUNLIKELY (cpus == nullptr || count == 0U) {
     return false;
   }
 
-  cpu_set_t cpuset;
-  CPU_ZERO(&cpuset);
+#if defined(__linux__) && !defined(__ANDROID__)
+  cpu_set_t requested;
+  CPU_ZERO(&requested);
 
-  bool has_cpu = false;
-  for (uint32_t cpu = 0; cpu < 32 && cpu < CPU_SETSIZE; ++cpu) {
-    if ((core_mask & (1U << cpu)) != 0) {
-      CPU_SET(cpu, &cpuset);
-      has_cpu = true;
+  for (size_t i = 0; i < count; ++i) {
+    if VUNLIKELY (cpus[i] >= CPU_SETSIZE) {
+      return false;
+    }
+
+    CPU_SET(cpus[i], &requested);
+  }
+
+  const auto handle = thread ? thread->native_handle() : ::pthread_self();
+  cpu_set_t effective;
+
+  return ::pthread_setaffinity_np(handle, sizeof(requested), &requested) == 0 &&
+         ::pthread_getaffinity_np(handle, sizeof(effective), &effective) == 0 && CPU_EQUAL(&requested, &effective);
+#elif defined(_WIN32) || defined(__QNX__)
+  uintptr_t mask = 0U;
+
+  for (size_t i = 0; i < count; ++i) {
+    if VUNLIKELY (cpus[i] >= sizeof(mask) * CHAR_BIT) {
+      return false;
+    }
+
+    mask |= uintptr_t{1} << cpus[i];
+  }
+
+#ifdef _MSC_VER
+  const auto handle = thread ? thread->native_handle() : ::GetCurrentThread();
+  return ::SetThreadAffinityMask(handle, mask) != 0;
+#elif defined(_WIN32)
+  return thread == nullptr && ::SetThreadAffinityMask(::GetCurrentThread(), mask) != 0;
+#else
+  return thread == nullptr && mask <= UINT32_MAX && ::ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(mask)) == 0;
+#endif
+#else
+  (void)thread;
+  return false;
+#endif
+}
+
+bool set_thread_stick(uint32_t core_mask, std::thread* thread) noexcept {
+  std::array<uint32_t, 32> cpus;
+  size_t count = 0U;
+
+  for (uint32_t cpu = 0; cpu < cpus.size(); ++cpu) {
+    if ((core_mask & (1U << cpu)) != 0U) {
+      cpus[count++] = cpu;
     }
   }
 
-  if VUNLIKELY (!has_cpu) {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if (thread) {
-    native_handle = thread->native_handle();
-  } else {
-    native_handle = ::pthread_self();
-  }
-
-  return ::pthread_setaffinity_np(native_handle, sizeof(cpu_set_t), &cpuset) == 0;
-#elif defined(__QNX__)
-  (void)native_handle;
-
-  if VUNLIKELY (core_mask == 0U || thread != nullptr) {
-    return false;
-  }
-
-  const auto runmask = static_cast<unsigned>(core_mask);
-  return ::ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(static_cast<uintptr_t>(runmask))) == 0;
-#else
-  (void)core_mask;
-  (void)thread;
-  (void)native_handle;
-  // ::fprintf(stderr, "Not support pthread_setaffinity_np.\n");
-  // ::fflush(stderr);
-
-  return false;
-#endif
+  return set_thread_affinity(cpus.data(), count, thread);
 }
 
 uint64_t get_native_thread_id() noexcept {
@@ -1498,8 +1498,9 @@ bool is_terminating() noexcept {
   auto proc = rtl_dll_shutdown_in_progress.load(std::memory_order_relaxed);
 
   if VUNLIKELY (proc == nullptr) {
-    proc = reinterpret_cast<RtlDllShutdownInProgressT>(
-        ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
+    const auto symbol = ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress");
+    static_assert(sizeof(proc) == sizeof(symbol));
+    std::memcpy(&proc, &symbol, sizeof(proc));
     rtl_dll_shutdown_in_progress.store(proc, std::memory_order_relaxed);
   }
 

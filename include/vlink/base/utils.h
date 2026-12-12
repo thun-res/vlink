@@ -329,6 +329,19 @@ VLINK_EXPORT bool set_thread_name(const std::string& name, std::thread* thread =
 VLINK_EXPORT bool set_thread_priority(int priority_level, int policy = -1, std::thread* thread = nullptr) noexcept;
 
 /**
+ * @brief Sets the CPU affinity of a thread from a non-empty array of logical CPU IDs.
+ *
+ * @details Linux can restrict the requested set to a subset even when this function returns
+ * @c false.  Windows uses the current processor group.  QNX supports only the calling thread.
+ *
+ * @param cpus    Array of CPU IDs.
+ * @param count   Number of entries.
+ * @param thread  Target thread, or @c nullptr for the calling thread.
+ * @return @c false for unsupported IDs or if the full set could not be applied.
+ */
+VLINK_EXPORT bool set_thread_affinity(const uint32_t* cpus, size_t count, std::thread* thread = nullptr) noexcept;
+
+/**
  * @brief Pins a thread to a set of CPU cores expressed as a bitmask.
  *
  * @details

@@ -373,6 +373,8 @@ sub.listen([&](const MyMsg& msg) {
 
 优先级循环用 `post_task_with_priority(cb, priority)`，priority 为必填参数（无默认值），取值自 `kLowestPriority` 至 `kHighestPriority`，常规任务约定使用优先级常量 `kNormalPriority`；普通和无锁循环调用此方法返回 `false`。QoS 扩展中的 `Qos::Additions::Priority` 是独立于 MessageLoop 优先级的另一套配置，见 [QoS 配置](05-qos.md)。
 
+同一批任务按优先级从高到低分发，同级按入队顺序分发。`run()` 和 `async_run()` 在两次回调之间检查新任务。若新任务的优先级高于下一项，可提前分发。每批最多提前分发 `min(本批任务数, 8)` 项，避免持续投递拖延原批次和定时器。`spin_once()` 只处理本批快照。
+
 单次提交显式指定 `TaskOverflowPolicy::kBlock` 时不响应 dispatcher 策略切换，仅在容量
 释放、任务取消或 loop 退出时结束等待。
 普通和优先级 MessageLoop 的阻塞提交可以一直等待通知。派生类单独调高
@@ -390,7 +392,7 @@ loop.exec_task(vlink::Schedule::Config{/*delay_ms=*/100, 0, /*sched_to=*/0, /*ex
     .on_execution_timeout([] { VLOG_W("connect timed out"); });
 ```
 
-任务延迟到句柄提交时投递（临时句柄在表达式结束析构即提交），保证延续回调先于任务执行注册；存入具名变量的句柄须调用 `dispatch()` 立即投递。
+任务延迟到句柄提交时投递（临时句柄在表达式结束析构即提交），保证延续回调先于任务执行注册；存入具名变量的句柄须调用 `dispatch()` 立即投递。可在第三个参数传入 `CancellationToken`。任务开始前已取消时，跳过整条回调链，包括超时回调。已开始的任务仍由业务代码协作取消。
 
 ### 8.6.6 线程安全约束
 
@@ -490,6 +492,8 @@ while (!dt.has_expired()) { process_events(); }
 
 并行执行任务时使用 `ThreadPool`（纯计算并行）或 `MultiLoop`（兼需定时器与并行）。
 
+两者均可在构造时传入第三个参数 `worker_init`。每个工作线程启动时调用一次，参数为从 0 开始的线程编号。回调并发执行，只用于初始化当前线程，不得抛出异常或等待所属循环。所有回调结束后，`ThreadPool` 才完成构造，`MultiLoop` 才调用启动回调。
+
 ### 8.8.1 ThreadPool
 
 `vlink::ThreadPool` 维护固定数量工作线程并行执行任务，不含定时器，适合 CPU 密集型工作。
@@ -534,6 +538,8 @@ compute_pool.post_task([&] {
 
 `vlink::MultiLoop` 继承 `MessageLoop`，保持相同的 `post_task` / `invoke_task` / `exec_task` 接口，但任务被转发到内部线程池并行执行，适合既需定时器又需多线程吞吐的场景（如传感器流水线）。
 
+`get_task_count()` 查看分发队列中的等待任务数，`get_pending_worker_tasks()` 查看已转交线程池的未完成任务数，包含正在执行的任务。
+
 ```cpp
 #include <vlink/base/multi_loop.h>
 
@@ -549,7 +555,7 @@ loop.quit();
 loop.wait_for_quit(2000);
 ```
 
-- N 个工作线程共享同一任务队列，任务执行顺序无保证。
+- N 个工作线程共享同一任务队列。`kPriorityType` 下，空闲线程优先领取队列中优先级最高的任务，同级按分发顺序领取。并行回调的开始和完成顺序无保证。
 - 共享状态需调用方自行保护（`SpinLock` / `mutex`）。
 - 同 `ThreadPool`，不在任务回调内对 `invoke_task` 的 future 同步等待，否则可能因线程池耗尽死锁。
 
@@ -558,7 +564,7 @@ loop.wait_for_quit(2000);
 | 特性 | MessageLoop | ThreadPool | MultiLoop |
 | --- | --- | --- | --- |
 | 执行模型 | 单线程串行 | 固定线程池并行 | 事件循环 + 线程池并行 |
-| 任务顺序 | `kNormalType` 为 FIFO；`kPriorityType` 按优先级、同优先级按序 | 无保证 | 无保证 |
+| 任务顺序 | `kNormalType` 为 FIFO；`kPriorityType` 按优先级、同优先级按序 | 无保证 | `kPriorityType` 按优先级领取，执行顺序无保证 |
 | 定时器 | 支持 | 不支持 | 支持（继承） |
 | 适用场景 | 有序任务派发 | 纯计算并行 | 兼需定时器与并行 |
 

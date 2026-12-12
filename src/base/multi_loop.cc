@@ -27,6 +27,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <utility>
 
 #include "./base/condition_variable.h"
@@ -64,20 +65,19 @@ struct MultiLoop::Impl final {
 
   std::shared_ptr<SharedState> state{MemoryResource::make_shared<SharedState>()};
   size_t thread_num{0};
+  ThreadPool::WorkerInit worker_init;
 };
 
+// MultiLoop::PendingTask
 struct MultiLoop::PendingTask final {
-  MultiLoop* loop;
+  MultiLoop* loop{nullptr};
   std::shared_ptr<MultiLoop::Impl::SharedState> state;
   MultiLoop::Callback callback;
-  uint32_t start_time;
+  TaskInfo info;
 
   PendingTask(MultiLoop* target_loop, std::shared_ptr<MultiLoop::Impl::SharedState> target_state,
-              MultiLoop::Callback&& target_callback, uint32_t target_start_time) noexcept
-      : loop(target_loop),
-        state(std::move(target_state)),
-        callback(std::move(target_callback)),
-        start_time(target_start_time) {
+              MultiLoop::Callback&& target_callback, TaskInfo target_info) noexcept
+      : loop(target_loop), state(std::move(target_state)), callback(std::move(target_callback)), info(target_info) {
     state->pending_tasks.fetch_add(1U, std::memory_order_acq_rel);
   }
 
@@ -101,22 +101,13 @@ struct MultiLoop::PendingTask final {
 };
 
 // MultiLoop
-MultiLoop::MultiLoop(size_t thread_num) : impl_(std::make_unique<Impl>()) {
+MultiLoop::MultiLoop(size_t thread_num, Type type, ThreadPool::WorkerInit&& worker_init)
+    : MessageLoop(type), impl_(std::make_unique<Impl>()) {
   impl_->thread_num = thread_num;
+  impl_->worker_init = std::move(worker_init);
 
   set_name("MultiLoop_" +
            std::to_string(MultiLoopGlobal::get().instance_index.fetch_add(1, std::memory_order_relaxed)));
-}
-
-MultiLoop::MultiLoop(size_t thread_num, Type type) : MessageLoop(type), impl_(std::make_unique<Impl>()) {
-  impl_->thread_num = thread_num;
-
-  set_name("MultiLoop_" +
-           std::to_string(MultiLoopGlobal::get().instance_index.fetch_add(1, std::memory_order_relaxed)));
-
-  // if VUNLIKELY (type == MultiLoop::kPriorityType) {
-  //   CLOG_F("MultiLoop not support priority type(%s).", get_name().c_str());
-  // }
 }
 
 MultiLoop::~MultiLoop() {
@@ -193,6 +184,10 @@ bool MultiLoop::is_in_same_thread() const {
   return thread_pool->is_in_work_thread();
 }
 
+size_t MultiLoop::get_pending_worker_tasks() const noexcept {
+  return impl_->state->pending_tasks.load(std::memory_order_relaxed);
+}
+
 bool MultiLoop::wait_for_idle(int ms, bool check) {
   const auto start_time = std::chrono::steady_clock::now();
   auto state = impl_->state;
@@ -231,45 +226,34 @@ bool MultiLoop::wait_for_idle(int ms, bool check) {
 
     if (ms == Timer::kInfinite) {
       state->idle_cv.wait(lock, idle_predicate);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    } else {
-      const int worker_wait_ms = remaining_ms();
-
-      if (worker_wait_ms <= 0) {
-        const bool worker_idle = idle_predicate();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        lock.unlock();                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return worker_idle && (!state->alive.load(std::memory_order_acquire) ||
-                               MessageLoop::wait_for_idle(0, false));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
-      if (!state->idle_cv.wait_for(lock, std::chrono::milliseconds(worker_wait_ms),
-                                   idle_predicate)) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return false;                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
+    } else if (!state->idle_cv.wait_for(lock, std::chrono::milliseconds(remaining_ms()), idle_predicate)) {
+      return false;
     }
 
     lock.unlock();
 
-    if (!state->alive.load(std::memory_order_acquire) || MessageLoop::wait_for_idle(0, false)) {
+    if (!state->alive.load(std::memory_order_acquire) || is_idle_with_workers(state->pending_tasks)) {
       return true;
+    }
+
+    if (remaining_ms() == 0) {
+      return false;
     }
   }
 }
 
 void MultiLoop::on_begin() {
-  std::shared_ptr<ThreadPool> thread_pool;
+  const auto type = get_type() == kLockfreeType ? ThreadPool::kLockfreeType : ThreadPool::kNormalType;
 
-  if (get_type() == MultiLoop::kNormalType) {
-    thread_pool = MemoryResource::make_shared<ThreadPool>(impl_->thread_num, ThreadPool::kNormalType);
-  } else if (get_type() == MultiLoop::kLockfreeType) {
-    thread_pool = MemoryResource::make_shared<ThreadPool>(impl_->thread_num, ThreadPool::kLockfreeType);
-  } else if (get_type() == MultiLoop::kPriorityType) {
-    thread_pool = MemoryResource::make_shared<ThreadPool>(impl_->thread_num, ThreadPool::kNormalType);
-  }
+  try {
+    auto thread_pool = MemoryResource::make_shared<ThreadPool>(impl_->thread_num, type, impl_->worker_init);
 
-  {
     std::lock_guard lock(impl_->state->pool_mtx);
     impl_->state->shutdown_by_destructor = false;
     impl_->state->thread_pool = std::move(thread_pool);
+  } catch (const std::system_error& ex) {
+    CLOG_E("MultiLoop: Failed to start workers (%s).", ex.what());
+    quit(true);
   }
 
   MessageLoop::on_begin();
@@ -297,7 +281,7 @@ void MultiLoop::on_end() {
   MessageLoop::on_end();
 }
 
-void MultiLoop::on_task_changed(Callback&& callback, uint32_t start_time) {
+void MultiLoop::on_task_changed(Callback&& callback, TaskInfo info) {
   std::shared_ptr<ThreadPool> thread_pool;
 
   {
@@ -313,24 +297,24 @@ void MultiLoop::on_task_changed(Callback&& callback, uint32_t start_time) {
   bool posted = false;
 
   if VLIKELY (thread_pool) {
-    task = MemoryResource::make_shared<PendingTask>(this, impl_->state, std::move(callback), start_time);
+    task = MemoryResource::make_shared<PendingTask>(this, impl_->state, std::move(callback), info);
 
     posted = thread_pool->push_task(
         [task]() mutable {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           if VLIKELY (task->callback && task->state->alive.load(std::memory_order_acquire)) {
-            task->loop->MessageLoop::on_task_changed(std::move(task->callback), task->start_time);
+            task->loop->MessageLoop::on_task_changed(std::move(task->callback), task->info);
           }
         },
-        is_current_task_droppable(), TaskOverflowPolicy::kUseDispatcherStrategy, nullptr, &dropped_task);
+        info.droppable, TaskOverflowPolicy::kUseDispatcherStrategy, nullptr, &dropped_task, info.priority);
   }
 
   if VUNLIKELY (!posted) {
     if (task) {
       if (task->callback) {
-        MessageLoop::on_task_changed(std::move(task->callback), task->start_time);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        MessageLoop::on_task_changed(std::move(task->callback), task->info);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     } else if (callback) {
-      MessageLoop::on_task_changed(std::move(callback), start_time);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      MessageLoop::on_task_changed(std::move(callback), info);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   }
 }

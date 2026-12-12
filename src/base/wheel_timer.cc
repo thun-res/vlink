@@ -41,19 +41,18 @@
 
 namespace vlink {
 
+struct WheelTimerHandler final {
+  WheelTimer::Key key{-1};
+  uint32_t remaining_rounds{0U};
+  WheelTimer::Callback callback;
+  uint32_t repeat_interval_ms{0U};
+
+  WheelTimerHandler(WheelTimer::Key id, uint32_t rounds, WheelTimer::Callback&& cb, uint32_t repeat_ms)
+      : key(id), remaining_rounds(rounds), callback(std::move(cb)), repeat_interval_ms(repeat_ms) {}
+};
+
 // WheelTimer::Impl
 struct WheelTimer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  // Handler
-  struct Handler final {
-    WheelTimer::Key key{-1};
-    uint32_t remaining_rounds{0};
-    WheelTimer::Callback callback;
-    uint32_t repeat_interval_ms{0};
-
-    Handler(WheelTimer::Key _key, uint32_t _rounds, WheelTimer::Callback&& _callback, uint32_t _repeat_ms = 0)
-        : key(_key), remaining_rounds(_rounds), callback(std::move(_callback)), repeat_interval_ms(_repeat_ms) {}
-  };
-
   std::atomic_bool stop_flag{false};
   std::atomic_bool paused_flag{false};
   std::atomic_bool is_running{false};
@@ -65,9 +64,11 @@ struct WheelTimer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   uint32_t interval_ms{5};
 
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
-  std::optional<std::pmr::vector<std::pmr::list<Handler>>> wheels;
+  using Slot = std::pmr::list<WheelTimerHandler>;
+  std::optional<std::pmr::vector<Slot>> wheels;
 #else
-  std::optional<std::vector<std::list<Handler>>> wheels;
+  using Slot = std::list<WheelTimerHandler>;
+  std::optional<std::vector<Slot>> wheels;
 #endif
 
   uint32_t current_slot{0};
@@ -79,9 +80,7 @@ struct WheelTimer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::mutex lifecycle_mtx;
   ConditionVariable cv;
 
-  std::unordered_map<WheelTimer::Key, std::pair<uint32_t, std::list<Handler>::iterator>> timer_index;
-
-  void run();
+  std::unordered_map<WheelTimer::Key, std::pair<uint32_t, Slot::iterator>> timer_index;
 };
 
 thread_local const WheelTimer::Impl* WheelTimer::Impl::current_worker_ = nullptr;
@@ -133,7 +132,7 @@ void WheelTimer::start() {
   }
 
   try {
-    impl_->worker_thread = std::thread([impl_copy = impl_]() { impl_copy->run(); });
+    impl_->worker_thread = std::thread([impl_copy = impl_]() { run(*impl_copy); });
   } catch (std::exception&) {
     // LCOV_EXCL_START GCOVR_EXCL_START
     {
@@ -312,9 +311,8 @@ void WheelTimer::set_catchup_limit(uint32_t max_slots_to_catch_up) {
   impl_->catchup_limit.store(max_slots_to_catch_up, std::memory_order_relaxed);
 }
 
-// WheelTimer::Impl
-void WheelTimer::Impl::run() {
-  current_worker_ = this;
+void WheelTimer::run(Impl& impl) {
+  Impl::current_worker_ = &impl;
 
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
   std::pmr::vector<std::pair<WheelTimer::Key, WheelTimer::Callback>> callbacks_to_execute(
@@ -323,33 +321,33 @@ void WheelTimer::Impl::run() {
   std::vector<std::pair<WheelTimer::Key, WheelTimer::Callback>> callbacks_to_execute;
 #endif
 
-  auto interval = std::chrono::milliseconds(interval_ms);
+  auto interval = std::chrono::milliseconds(impl.interval_ms);
 
   auto next_tick = std::chrono::steady_clock::now();
 
   for (;;) {
-    std::unique_lock lock(mtx);
+    std::unique_lock lock(impl.mtx);
 
-    if VUNLIKELY (stop_flag.load(std::memory_order_acquire)) {
+    if VUNLIKELY (impl.stop_flag.load(std::memory_order_acquire)) {
       break;
     }
 
-    while (paused_flag.load(std::memory_order_acquire) && !stop_flag.load(std::memory_order_acquire)) {
-      cv.wait(lock);
+    while (impl.paused_flag.load(std::memory_order_acquire) && !impl.stop_flag.load(std::memory_order_acquire)) {
+      impl.cv.wait(lock);
     }
 
-    if VUNLIKELY (stop_flag.load(std::memory_order_acquire)) {
+    if VUNLIKELY (impl.stop_flag.load(std::memory_order_acquire)) {
       break;
     }
 
     auto now = std::chrono::steady_clock::now();
 
     if (now < next_tick) {
-      cv.wait_until(lock, next_tick, [this]() -> bool {
-        return stop_flag.load(std::memory_order_acquire) || paused_flag.load(std::memory_order_acquire);
+      impl.cv.wait_until(lock, next_tick, [&impl]() -> bool {
+        return impl.stop_flag.load(std::memory_order_acquire) || impl.paused_flag.load(std::memory_order_acquire);
       });
 
-      if VUNLIKELY (stop_flag.load(std::memory_order_acquire)) {
+      if VUNLIKELY (impl.stop_flag.load(std::memory_order_acquire)) {
         break;
       }
 
@@ -363,11 +361,11 @@ void WheelTimer::Impl::run() {
     }
 
     uint32_t advanced = 0;
-    uint32_t catchup_limit_snapshot = catchup_limit.load(std::memory_order_relaxed);
+    uint32_t catchup_limit_snapshot = impl.catchup_limit.load(std::memory_order_relaxed);
 
-    while (now >= next_tick && !stop_flag.load(std::memory_order_acquire) &&
-           !paused_flag.load(std::memory_order_acquire)) {
-      auto& timers = (*wheels)[current_slot];
+    while (now >= next_tick && !impl.stop_flag.load(std::memory_order_acquire) &&
+           !impl.paused_flag.load(std::memory_order_acquire)) {
+      auto& timers = (*impl.wheels)[impl.current_slot];
 
       for (auto it = timers.begin(); it != timers.end();) {
         if VLIKELY (it->remaining_rounds > 0) {
@@ -377,29 +375,30 @@ void WheelTimer::Impl::run() {
           if (it->repeat_interval_ms > 0) {
             callbacks_to_execute.emplace_back(it->key, Callback{});
 
-            uint64_t repeat_ticks = (static_cast<uint64_t>(it->repeat_interval_ms) + interval_ms - 1) / interval_ms;
+            uint64_t repeat_ticks =
+                (static_cast<uint64_t>(it->repeat_interval_ms) + impl.interval_ms - 1) / impl.interval_ms;
 
-            auto repeat_ticks_mod = static_cast<uint32_t>(repeat_ticks % slots);
-            auto new_rounds = static_cast<uint32_t>((repeat_ticks - 1U) / slots);
-            auto new_slot = (current_slot + repeat_ticks_mod) % slots;
+            auto repeat_ticks_mod = static_cast<uint32_t>(repeat_ticks % impl.slots);
+            auto new_rounds = static_cast<uint32_t>((repeat_ticks - 1U) / impl.slots);
+            auto new_slot = (impl.current_slot + repeat_ticks_mod) % impl.slots;
 
             it->remaining_rounds = new_rounds;
-            timer_index[it->key].first = new_slot;
+            impl.timer_index[it->key].first = new_slot;
             auto due = it++;
 
-            if (new_slot != current_slot) {
-              auto& new_list = (*wheels)[new_slot];
+            if (new_slot != impl.current_slot) {
+              auto& new_list = (*impl.wheels)[new_slot];
               new_list.splice(new_list.end(), timers, due);
             }
           } else {
             callbacks_to_execute.emplace_back(it->key, std::move(it->callback));
-            timer_index.erase(it->key);
+            impl.timer_index.erase(it->key);
             it = timers.erase(it);
           }
         }
       }
 
-      current_slot = (current_slot + 1) % slots;
+      impl.current_slot = (impl.current_slot + 1) % impl.slots;
 
       next_tick += interval;
 
@@ -420,10 +419,10 @@ void WheelTimer::Impl::run() {
       const bool repeating = !callback;
 
       if (repeating) {
-        std::lock_guard callback_lock(mtx);
-        auto entry = timer_index.find(key);
+        std::lock_guard callback_lock(impl.mtx);
+        auto entry = impl.timer_index.find(key);
 
-        if (entry == timer_index.end()) {
+        if (entry == impl.timer_index.end()) {
           continue;
         }
 
@@ -438,15 +437,15 @@ void WheelTimer::Impl::run() {
         CLOG_E("WheelTimer: callback threw a non-std exception.");
       }
 
-      if VUNLIKELY (stop_flag.load(std::memory_order_acquire)) {
+      if VUNLIKELY (impl.stop_flag.load(std::memory_order_acquire)) {
         break;
       }
 
       if (repeating) {
-        std::lock_guard callback_lock(mtx);
-        auto entry = timer_index.find(key);
+        std::lock_guard callback_lock(impl.mtx);
+        auto entry = impl.timer_index.find(key);
 
-        if (entry != timer_index.end()) {
+        if (entry != impl.timer_index.end()) {
           entry->second.second->callback = std::move(callback);
         }
       }
@@ -455,34 +454,34 @@ void WheelTimer::Impl::run() {
     callbacks_to_execute.clear();
   }
 
-  decltype(wheels) removed_wheels;
+  decltype(impl.wheels) removed_wheels;
 
   {
-    std::lock_guard lock(mtx);
-    removed_wheels = std::move(wheels);
-    paused_flag.store(false, std::memory_order_release);
-    current_slot = 0;
+    std::lock_guard lock(impl.mtx);
+    removed_wheels = std::move(impl.wheels);
+    impl.paused_flag.store(false, std::memory_order_release);
+    impl.current_slot = 0;
 
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
-    wheels.emplace(&MemoryResource::global_instance());
+    impl.wheels.emplace(&MemoryResource::global_instance());
 #else
-    wheels.emplace();
+    impl.wheels.emplace();
 #endif
 
-    wheels->resize(slots);
+    impl.wheels->resize(impl.slots);
 
-    timer_index.clear();
+    impl.timer_index.clear();
   }
 
   removed_wheels.reset();
-  current_worker_ = nullptr;
+  Impl::current_worker_ = nullptr;
 
   {
-    std::lock_guard lock(mtx);
-    is_running.store(false, std::memory_order_release);
+    std::lock_guard lock(impl.mtx);
+    impl.is_running.store(false, std::memory_order_release);
   }
 
-  cv.notify_all();
+  impl.cv.notify_all();
 }
 
 }  // namespace vlink

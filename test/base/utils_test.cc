@@ -657,8 +657,8 @@ TEST_SUITE("base-Utils") {
 
   TEST_CASE("is_ignored_iface_name filters virtual and tunnel interface prefixes") {
     struct Sample final {
-      const char* name;
-      bool ignored;
+      const char* name{nullptr};
+      bool ignored{false};
     };
 
     const Sample samples[] = {
@@ -857,6 +857,13 @@ TEST_SUITE("base-Utils") {
     worker.join();
   }
 
+  TEST_CASE("set_thread_affinity rejects empty and out-of-range CPU lists") {
+    const uint32_t cpus[] = {0U, UINT32_MAX};
+    CHECK_FALSE(Utils::set_thread_affinity(nullptr, 1U));
+    CHECK_FALSE(Utils::set_thread_affinity(cpus, 0U));
+    CHECK_FALSE(Utils::set_thread_affinity(cpus, 2U));
+  }
+
   TEST_CASE("set_thread_stick with zero mask returns false") {
     bool ok = Utils::set_thread_stick(0);
 
@@ -864,8 +871,8 @@ TEST_SUITE("base-Utils") {
   }
 
   TEST_CASE("set_thread_stick with core zero mask does not crash") {
-    bool ok = Utils::set_thread_stick(0x1);
-    (void)ok;
+    std::thread worker([]() { (void)Utils::set_thread_stick(0x1); });
+    worker.join();
   }
 
   TEST_CASE("set_thread_stick with explicit thread object does not crash") {
