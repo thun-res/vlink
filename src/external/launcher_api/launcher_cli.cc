@@ -888,9 +888,16 @@ static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo&
 
 static constexpr std::string_view kNoSchedulerData = "No local scheduler data. Process hosts are excluded.";
 
+static size_t cli_scheduler_name_width(size_t cols) noexcept { return cols < 92U ? 12U : 18U; }
+
 static std::string cli_scheduler_header(size_t cols) {
-  return "  " + cli_pad_right("SCHEDULER", cols < 92U ? 12U : 18U) +
-         "STATE          QUEUED  PENDING  STEP/BUDGET        OVER   MODE";
+  static constexpr std::string_view kColumns = "STATE          QUEUED  PENDING  STEP/BUDGET        OVER   MODE";
+  const size_t prefix_width = 2U + cli_scheduler_name_width(cols);
+  std::string header = "  SCHEDULER";
+  header.reserve(prefix_width + kColumns.size());
+  header.resize(prefix_width, ' ');
+  header += kColumns;
+  return header;
 }
 
 static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, size_t cols, bool colorize, bool selected,
@@ -900,7 +907,7 @@ static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, size_t
   const uint64_t step_us = st.stepping ? st.current_step_us : st.last_step_us;
   const uint64_t budget_us = cfg.mode == LauncherScheduler::Mode::kDeterministic ? cfg.tick_ms * 1000ULL : 0U;
   const bool over = budget_us > 0U && step_us > budget_us;
-  const size_t name_w = cols < 92U ? 12U : 18U;
+  const size_t name_w = cli_scheduler_name_width(cols);
   std::string line = selected ? "▶ " : "  ";
   line += cli_pad_right(cli_highlight_match(cli_clip_plain(cfg.name, name_w - 1U), lower_filter, !selected), name_w);
   std::string state;

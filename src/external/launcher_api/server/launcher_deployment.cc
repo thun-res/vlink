@@ -471,8 +471,8 @@ std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const La
       item.detail = "module library exports no LauncherModule classes";
     } else {
       item.ok = false;
-      item.detail = "ambiguous module library (" + std::to_string(rec.exported.size()) +
-                    " classes exported); specify class = \"...\"";
+      item.detail = "ambiguous module library (";
+      item.detail.append(std::to_string(rec.exported.size())).append(" classes exported); specify class = \"...\"");
     }
 
     out_items.push_back(std::move(item));
@@ -525,7 +525,10 @@ std::vector<std::string> Launcher::list_modules(std::string_view lib_name, const
       plugin.load<LauncherModuleFactory>(lib_str, kLauncherModuleAbiMajor, kLauncherModuleAbiMinor, "", search_paths);
 
   if (!factory) {
-    launcher_set_error(error_msg, "Failed to load module plugin library '" + lib_str + "'.");
+    if (error_msg != nullptr) {
+      error_msg->assign("Failed to load module plugin library '").append(lib_str).append("'.");
+    }
+
     return {};
   }
 
