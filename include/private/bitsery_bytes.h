@@ -124,7 +124,62 @@ namespace vlink {
 namespace bitsery_codec {
 
 using OutputAdapter = bitsery::OutputBufferAdapter<Bytes>;
-using InputAdapter = bitsery::InputBufferAdapter<const uint8_t*>;
+
+struct InputAdapter final : bitsery::InputBufferAdapter<const uint8_t*> {
+  using InputBufferAdapter::InputBufferAdapter;
+
+  template <size_t SizeT, typename T>
+  void readBytes(T& value) {
+    if constexpr (SizeT > 1U) {
+      const size_t end = currentReadEndPos();
+      const size_t pos = currentReadPos();
+
+      if VUNLIKELY (pos < end && end - pos < SizeT) {
+        error(bitsery::ReaderError::DataOverflow);
+      }
+    }
+
+    InputBufferAdapter::readBytes<SizeT>(value);
+  }
+};
+
+template <typename T>
+struct BoundedRead final : bitsery::brief_syntax::ModFnc {
+  T& value;
+  size_t limit{0U};
+  size_t string_limit{0U};
+
+  template <typename SerializerT>
+  void serialize(SerializerT& s) {
+    auto& reader = s.adapter();
+    const size_t end = reader.currentReadEndPos();
+    const size_t pos = reader.currentReadPos();
+
+    if (end != 0U) {
+      if (pos == end) {
+        value.clear();
+        return;
+      }
+
+      limit = std::min(limit, end - pos - 1U);
+      reader.currentReadEndPos(0U);
+    }
+
+    if constexpr (std::is_same_v<T, std::vector<std::string>>) {
+      s.container(value, limit, [this](auto& item, auto& str) { item(bitsery::maxSize(str, string_limit)); });
+    } else {
+      s(bitsery::maxSize(value, limit));
+    }
+
+    if (end != 0U) {
+      if VUNLIKELY (reader.currentReadPos() > end) {
+        reader.error(bitsery::ReaderError::DataOverflow);
+      }
+
+      reader.currentReadEndPos(end);
+    }
+  }
+};
 
 template <typename SerializerT, typename T>
 inline auto bounded(SerializerT& s, T& value, size_t limit) {
@@ -137,24 +192,18 @@ inline auto bounded(SerializerT& s, T& value, size_t limit) {
 
     return bitsery::maxSize(std::as_const(value), limit);
   } else {
-    const auto& reader = s.adapter();
-    const size_t end_pos = reader.currentReadEndPos();
-    size_t eff_limit = limit;
-
-    if (end_pos > 0U) {
-      const size_t cur_pos = reader.currentReadPos();
-      const size_t max_possible = (end_pos > cur_pos + 1U) ? (end_pos - cur_pos - 1U) : 0U;
-      eff_limit = std::min(limit, max_possible);
-    }
-
-    return bitsery::maxSize(value, eff_limit);
+    return BoundedRead<T>{{}, value, limit};
   }
 }
 
 template <typename SerializerT>
 inline void serialize_str_list(SerializerT& s, std::vector<std::string>& items, size_t max_items, size_t max_str) {
-  const auto list = bounded(s, items, max_items);
-  s.container(list.data, list.maxSize, [max_str](auto& item, auto& str) { item(bounded(item, str, max_str)); });
+  if constexpr (std::is_same_v<SerializerT, bitsery::Serializer<OutputAdapter, bool>>) {
+    const auto list = bounded(s, items, max_items);
+    s.container(list.data, list.maxSize, [max_str](auto& item, auto& str) { item(bounded(item, str, max_str)); });
+  } else {
+    s(BoundedRead<std::vector<std::string>>{{}, items, max_items, max_str});
+  }
 }
 
 template <typename T>
