@@ -955,7 +955,11 @@ def test_launcher_bindings():
     py_exe = sys.executable.replace("\\", "/")
     notify_code = (
         "import time, vlink\\n"
-        "assert vlink.LauncherNotify.is_active()\\n"
+        "deadline = time.monotonic() + 5.0\\n"
+        "while not vlink.LauncherNotify.is_active():\\n"
+        "    if time.monotonic() >= deadline:\\n"
+        "        raise TimeoutError('Launcher supervision channel did not connect')\\n"
+        "    time.sleep(0.01)\\n"
         "vlink.LauncherNotify.set_status('py-ready')\\n"
         "vlink.LauncherNotify.ready()\\n"
         "for _ in range(200):\\n"
@@ -1002,6 +1006,7 @@ def test_launcher_bindings():
         assert launcher.start_group("workers"), launcher.last_error()
         st3 = launcher.unit_status("py_worker")
         assert st3 is not None and st3.state == _vlink.Launcher.UnitState.Running
+        assert st3.status_text == "py-ready"
         assert launcher.stop_unit("py_worker"), launcher.last_error()
 
     # Live background Launcher.serve() + LauncherClient (name & PID) + control_instance + wait_instance_ready + security toggle
