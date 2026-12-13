@@ -25,7 +25,7 @@
 
 #include "./base/sys_sharemem.h"
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__QNX__)
 
 #include <doctest/doctest.h>
 #include <unistd.h>
@@ -71,6 +71,34 @@ TEST_SUITE("base-SysSharemem") {
     CHECK_EQ(static_cast<int>(SysSharemem::kReadWrite), 1);
   }
 
+  TEST_CASE("detach when not attached returns false") {
+    SysSharemem shm;
+
+    CHECK_FALSE(shm.detach(true));
+    CHECK_FALSE(shm.detach(false));
+  }
+
+  TEST_CASE("attach to non-existent name fails gracefully") {
+    SysSharemem shm;
+    const std::string name = make_shm_name("noexist_zzz");
+
+    bool ok = shm.attach(name);
+
+    CHECK_FALSE(ok);
+    CHECK_FALSE(shm.is_attached());
+    CHECK(shm.data() == nullptr);
+    CHECK_EQ(shm.size(), 0u);
+  }
+
+#ifdef __ANDROID__
+  TEST_CASE("Android rejects named shared memory without leaving a mapping") {
+    SysSharemem shm;
+    CHECK_FALSE(shm.create(make_shm_name("create"), 256));
+    CHECK_FALSE(shm.is_attached());
+    CHECK(shm.data() == nullptr);
+    CHECK_EQ(shm.size(), 0u);
+  }
+#else
   TEST_CASE("create returns true and produces mapped region with requested size") {
     const std::string name = make_shm_name("create");
     SysSharemem shm;
@@ -169,25 +197,6 @@ TEST_SUITE("base-SysSharemem") {
     }
 
     creator.detach(true);
-  }
-
-  TEST_CASE("detach when not attached returns false") {
-    SysSharemem shm;
-
-    CHECK_FALSE(shm.detach(true));
-    CHECK_FALSE(shm.detach(false));
-  }
-
-  TEST_CASE("attach to non-existent name fails gracefully") {
-    SysSharemem shm;
-    const std::string name = make_shm_name("noexist_zzz");
-
-    bool ok = shm.attach(name);
-
-    CHECK_FALSE(ok);
-    CHECK_FALSE(shm.is_attached());
-    CHECK(shm.data() == nullptr);
-    CHECK_EQ(shm.size(), 0u);
   }
 
   TEST_CASE("create fails when name already exists in namespace") {
@@ -343,8 +352,9 @@ TEST_SUITE("base-SysSharemem") {
     reader.detach(false);
     creator.detach(true);
   }
+#endif
 }
 
-#endif  // __linux__
+#endif
 
 // NOLINTEND
