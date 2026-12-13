@@ -250,6 +250,22 @@ void DdsClientImpl::init() {
       ser_type = topic_req_->get_type_name() + "|" + topic_resp_->get_type_name();
     }
 
+    // Advertise the reply reader before the server discovers the request writer.
+    subscriber_ = DdsFactory::create_subscriber(kClient, transport_, participant_.get());
+
+    if VUNLIKELY (!subscriber_) {
+      VLOG_F("Create subscriber failed.");
+    }
+
+    reader_listener_.emplace(this);
+
+    reader_ = DdsFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
+                                            &reader_listener_.value(), is_cdr_type);
+
+    if VUNLIKELY (!reader_) {
+      VLOG_F("Create datareader failed.");
+    }
+
     publisher_ = DdsFactory::create_publisher(kClient, transport_, participant_.get());
 
     if VUNLIKELY (!publisher_) {
@@ -267,21 +283,6 @@ void DdsClientImpl::init() {
       writer_guid_hash_ = DdsFactory::get_guid_hash(writer_->guid());
       std::lock_guard lock(param_mtx_);
       callbacks_.reserve(16U);
-    }
-
-    subscriber_ = DdsFactory::create_subscriber(kClient, transport_, participant_.get());
-
-    if VUNLIKELY (!subscriber_) {
-      VLOG_F("Create subscriber failed.");
-    }
-
-    reader_listener_.emplace(this);
-
-    reader_ = DdsFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
-                                            &reader_listener_.value(), is_cdr_type);
-
-    if VUNLIKELY (!reader_) {
-      VLOG_F("Create datareader failed.");
     }
   } else {
     topic_req_ = DdsFactory::create_topic(kServer | kClient, transport_, participant_.get(), is_cdr_type, {}, ser_type);

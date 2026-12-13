@@ -178,6 +178,22 @@ void DdscClientImpl::init() {
       VLOG_F("Create method topic failed: ", transport_.topic, ".");
     }
 
+    // Advertise the reply reader before the server discovers the request writer.
+    subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get());
+
+    if VUNLIKELY (!subscriber_) {
+      VLOG_F("Create subscriber failed.");
+    }
+
+    reader_listener_.emplace(this);
+
+    reader_ = DdscFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
+                                             reader_listener_->get_ptr());
+
+    if VUNLIKELY (!reader_) {
+      VLOG_F("Create datareader failed.");
+    }
+
     publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
 
     if VUNLIKELY (!publisher_) {
@@ -197,21 +213,6 @@ void DdscClientImpl::init() {
       writer_guid_hash_ = DdscFactory::get_guid_hash(&writer_guid);
       std::lock_guard lock(param_mtx_);
       callbacks_.reserve(16U);
-    }
-
-    subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get());
-
-    if VUNLIKELY (!subscriber_) {
-      VLOG_F("Create subscriber failed.");
-    }
-
-    reader_listener_.emplace(this);
-
-    reader_ = DdscFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
-                                             reader_listener_->get_ptr());
-
-    if VUNLIKELY (!reader_) {
-      VLOG_F("Create datareader failed.");
     }
   } else {
     topic_req_ = DdscFactory::create_topic(kServer | kClient, transport_, participant_.get());
