@@ -735,7 +735,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
   proxy_->register_info_callback([this](const std::vector<vlink::ProxyAPI::Info>& info_list) {
     {
-      std::shared_lock lock(data_mutex_);
+      std::shared_lock lock(data_mtx_);
 
       if (info_callback_) {
         info_callback_(info_list);
@@ -753,7 +753,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
   proxy_->register_data_callback([this, proxy_ptr = proxy_.get()](const vlink::ProxyAPI::Data& proxy_data) {
     {
-      std::shared_lock lock(data_mutex_);
+      std::shared_lock lock(data_mtx_);
 
       if (data_callback_) {
         data_callback_(proxy_data);
@@ -804,7 +804,7 @@ MainWindow::~MainWindow() {
   proxy_.reset();
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
     info_callback_ = nullptr;
     data_callback_ = nullptr;
     data_callback2_ = nullptr;

@@ -85,17 +85,17 @@ static int field_rw(bool server) {
   const vlink::SomeipTransport get_method(0x5241, 1, 4);
   const vlink::SomeipTransport set_method(0x5241, 1, 5);
   if (server) {
-    std::mutex mutex;
+    std::mutex mtx;
     auto reading = sample<Payload>(false);
     vlink::Server<vlink::Bytes, Payload> getter(get_method);
     vlink::Server<Payload, Payload> setter(set_method);
     if (!getter.listen([&](const vlink::Bytes& request, Payload& response) {
           if (request.size() == 0) {
-            std::lock_guard lock(mutex);
+            std::lock_guard lock(mtx);
             response = reading;
           }
         }) || !setter.listen([&](const Payload& request, Payload& response) {
-          std::lock_guard lock(mutex);
+          std::lock_guard lock(mtx);
           reading = request;
           response = reading;
         })) {

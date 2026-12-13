@@ -176,7 +176,7 @@ class VLINK_EXPORT ObjectPoolBase {
   Policy policy_{kPolicyNone};
   size_t max_size_{0};
 
-  mutable std::mutex mutex_;
+  mutable std::mutex mtx_;
 
   size_t borrowed_{0};
   size_t live_count_{0};
@@ -436,13 +436,13 @@ inline void ObjectPool<T>::give_back(T* ptr) {
 
 template <typename T>
 inline ObjectPoolBase::Stats ObjectPool<T>::stats() const {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   return {pool_.size(), borrowed_, total_created_, max_size_};
 }
 
 template <typename T>
 inline size_t ObjectPool<T>::size() const {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   return pool_.size();
 }
 
@@ -453,7 +453,7 @@ inline typename ObjectPool<T>::FactoryCallback ObjectPool<T>::get_default_factor
 
 template <typename T>
 inline std::unique_ptr<T> ObjectPool<T>::acquire() {
-  std::unique_lock lock(mutex_);
+  std::unique_lock lock(mtx_);
 
   if VLIKELY (!pool_.empty()) {
     std::unique_ptr<T> obj = std::move(pool_.back());
@@ -506,7 +506,7 @@ inline void ObjectPool<T>::release(std::unique_ptr<T> obj) noexcept {
   }
 
   {
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(mtx_);
 
     if VLIKELY (borrowed_ > 0) {
       --borrowed_;

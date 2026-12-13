@@ -825,7 +825,7 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
   google::protobuf::Descriptor* target_desc = nullptr;
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     select_urls_.clear();
 
@@ -906,7 +906,7 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
   const auto register_data_callback = [this, parent]() {
     auto data_callback = [this](const vlink::ProxyAPI::Data& proxy_data) {
       if (select_urls_.count(proxy_data.url) == 0) {
-        std::lock_guard lock(data_mutex_);
+        std::lock_guard lock(data_mtx_);
 
         if (data_callback_) {
           data_callback_(proxy_data);
@@ -951,11 +951,11 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
       auto parent_dialog = qobject_cast<CameraDialog*>(parent);
 
       if (parent_dialog) {
-        std::lock_guard plock(parent_dialog->data_mutex_);
+        std::lock_guard plock(parent_dialog->data_mtx_);
         parent_dialog->data_callback_ = std::move(data_callback);
       }
     } else {
-      std::lock_guard lock(window_->data_mutex_);
+      std::lock_guard lock(window_->data_mtx_);
       window_->data_callback_ = std::move(data_callback);
     }
   };
@@ -1370,7 +1370,7 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
     check_box->setChecked(true);
     check_box->setFocusPolicy(Qt::NoFocus);
     connect(check_box, &CustomCheckBox::clicked, this, [this, check_box](bool checked) {
-      std::lock_guard lock(window_->data_mutex_);
+      std::lock_guard lock(window_->data_mtx_);
 
       std::string url = check_box->text().toStdString();
 
@@ -1518,15 +1518,15 @@ Point3DDialog::~Point3DDialog() {
   auto* parent_dialog = qobject_cast<CameraDialog*>(parent());
 
   if (parent_dialog != nullptr) {
-    std::lock_guard lock(parent_dialog->data_mutex_);
+    std::lock_guard lock(parent_dialog->data_mtx_);
     parent_dialog->data_callback_ = nullptr;
   } else if (!parent() && window_) {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = nullptr;
   }
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
 
     data_callback_ = nullptr;
   }

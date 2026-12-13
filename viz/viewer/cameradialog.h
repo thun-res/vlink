@@ -218,7 +218,7 @@ class CameraDialog : public QDialog {
 
   class Point3DDialog* point3d_dialog_{nullptr};
   vlink::ProxyAPI::DataCallback data_callback_;
-  std::mutex data_mutex_;
+  std::mutex data_mtx_;
 
   ProjectionDialog* projection_dialog_{nullptr};
   ProjectionDialog::Params proj_params_;

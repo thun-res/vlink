@@ -181,7 +181,7 @@ double FieldExpression::evaluate(const FieldReader& fields) const {
     return 0.0;
   }
 
-  const std::lock_guard lock(mutex_);
+  const std::lock_guard lock(mtx_);
 
   for (size_t i = 0; i < paths_.size(); ++i) {
     const auto& path = paths_[i].path;

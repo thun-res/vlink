@@ -181,7 +181,7 @@ const SourceSchema* SchemaRegistry::find(const std::string& name, SchemaType typ
     return nullptr;
   }
 
-  const std::lock_guard lock(mutex_);
+  const std::lock_guard lock(mtx_);
   auto& entries = type == SchemaType::kProtobuf ? proto_schemas_ : fbs_schemas_;
   auto found = entries.find(name);
 

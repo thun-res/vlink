@@ -80,7 +80,7 @@ RecordDialog::RecordDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Record
   connect(label_timer_, &QTimer::timeout, this, [this]() { update_time_label(); });
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     window_->data_callback_ = [this](const vlink::ProxyAPI::Data& proxy_data) {
       std::shared_ptr<vlink::BagWriter> recorder;
@@ -236,7 +236,7 @@ RecordDialog::RecordDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Record
 
 RecordDialog::~RecordDialog() {
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     window_->data_callback_ = nullptr;
   }

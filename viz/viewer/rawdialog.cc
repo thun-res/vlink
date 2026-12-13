@@ -76,7 +76,7 @@ RawDialog::RawDialog(QWidget* parent) : QDialog(parent), ui(new Ui::RawDialog) {
   });
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     const auto& selected_items = window_->ui->treeWidget_url->selectedItems();
 
@@ -130,7 +130,7 @@ RawDialog::~RawDialog() {
   timer_->stop();
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     window_->data_callback_ = nullptr;
   }
