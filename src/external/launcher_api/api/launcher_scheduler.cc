@@ -136,8 +136,6 @@ struct TimerSlot final {
   std::mutex cb_mtx;
   ConditionVariable cb_cv;
   bool cancelled{false};
-  uint32_t in_flight{0};
-  uint32_t waiters{0};
   std::thread::id active_tid;
 
   struct CallbackGuard final {
@@ -147,11 +145,10 @@ struct TimerSlot final {
     explicit CallbackGuard(TimerSlot& s) : slot(s) {
       std::lock_guard lock(slot.cb_mtx);
 
-      if VUNLIKELY (slot.cancelled || slot.in_flight > 0U) {
+      if VUNLIKELY (slot.cancelled || slot.active_tid != std::thread::id{}) {
         return;
       }
 
-      ++slot.in_flight;
       slot.active_tid = std::this_thread::get_id();
       entered = true;
     }
@@ -161,27 +158,16 @@ struct TimerSlot final {
         return;
       }
 
-      LauncherScheduler::TaskCallback dropped_cb;
+      std::unique_lock lock(slot.cb_mtx);
 
-      {
-        std::lock_guard lock(slot.cb_mtx);
-
-        if (slot.in_flight > 0U) {
-          --slot.in_flight;
-        }
-
-        if (slot.in_flight == 0U) {
-          slot.active_tid = std::thread::id{};
-
-          if VUNLIKELY (slot.cancelled) {
-            dropped_cb = std::move(slot.callback);
-          }
-
-          if VUNLIKELY (slot.waiters > 0U) {
-            slot.cb_cv.notify_all();
-          }
-        }
+      if VUNLIKELY (slot.cancelled) {
+        lock.unlock();
+        slot.callback = nullptr;
+        lock.lock();
+        slot.cb_cv.notify_one();
       }
+
+      slot.active_tid = std::thread::id{};
     }
   };
 
@@ -193,16 +179,18 @@ struct TimerSlot final {
     }
   }
 
-  void clear_callback_if_idle() {
+  [[nodiscard]] bool clear_callback_when_idle(uint32_t timeout_ms) {
     LauncherScheduler::TaskCallback dropped_cb;
+    std::unique_lock lock(cb_mtx);
 
-    {
-      std::lock_guard lock(cb_mtx);
+    const auto idle = [this]() { return active_tid == std::thread::id{}; };
 
-      if (in_flight == 0U) {
-        dropped_cb = std::move(callback);
-      }
+    if (!idle() && (timeout_ms == 0U || !cb_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), idle))) {
+      return false;
     }
+
+    dropped_cb = std::move(callback);
+    return true;
   }
 
   void mark_cancelled() {
@@ -217,29 +205,12 @@ struct TimerSlot final {
 
   [[nodiscard]] bool is_idle() {
     std::lock_guard lock(cb_mtx);
-    return in_flight == 0U;
+    return active_tid == std::thread::id{};
   }
 
   [[nodiscard]] bool is_active_on_current_thread() {
     std::lock_guard lock(cb_mtx);
-    return in_flight > 0U && active_tid == std::this_thread::get_id();
-  }
-
-  [[nodiscard]] bool wait_idle(uint32_t timeout_ms) {
-    std::unique_lock lock(cb_mtx);
-
-    if (in_flight == 0U || active_tid == std::this_thread::get_id()) {
-      return true;
-    }
-
-    if (timeout_ms == 0U) {
-      return false;
-    }
-
-    ++waiters;
-    const bool ok = cb_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this]() { return in_flight == 0U; });
-    --waiters;
-    return ok;
+    return active_tid == std::this_thread::get_id();
   }
 };
 
@@ -578,11 +549,6 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   }
 
   bool dispose_timer_slot(std::shared_ptr<TimerSlot> slot, uint32_t wait_ms) {
-    if (!slot) {
-      return true;
-    }
-
-    slot->mark_cancelled();
     const bool self_cancel = slot->is_active_on_current_thread();
 
     if (slot->backend == TimerBackend::kWheel) {
@@ -595,64 +561,32 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
         }
       }
 
-      if (self_cancel) {
-        slot->clear_callback_if_idle();
-        return true;
-      }
-
-      const bool idle = slot->wait_idle(wait_ms);
-
-      if (idle) {
-        slot->clear_callback_if_idle();
-      }
-
-      return idle;
+      return self_cancel || slot->clear_callback_when_idle(wait_ms);
     }
 
     std::unique_ptr<Timer> ev_timer = std::move(slot->event_timer);
-
-    if (!ev_timer) {
-      slot->clear_callback_if_idle();
-      return true;
-    }
-
     ev_timer->stop();
     (void)ev_timer->detach();
 
-    if (self_cancel) {
-      {
-        std::lock_guard lock(timer_mtx);
-        retired_timers.push_back(RetiredTimer{std::move(ev_timer), std::move(slot)});
-      }
+    const bool cancelled = self_cancel || slot->clear_callback_when_idle(wait_ms);
 
-      schedule_retired_reap();
-      return true;
-    }
-
-    const bool idle = slot->wait_idle(wait_ms);
-
-    if VUNLIKELY (!idle) {
+    if VUNLIKELY (!cancelled) {
       VLOG_W("LauncherScheduler[", config.name, "]: Event timer ", slot->id, " callback exceeded ", wait_ms,
              "ms cancel wait; deferring cleanup.");
-      std::lock_guard lock(timer_mtx);
-      retired_timers.push_back(RetiredTimer{std::move(ev_timer), std::move(slot)});
-      return false;
     }
 
-    slot->clear_callback_if_idle();
-
-    if (loop != nullptr && loop->is_in_same_thread()) {
+    if (!cancelled || self_cancel || loop->is_in_same_thread()) {
       {
         std::lock_guard lock(timer_mtx);
         retired_timers.push_back(RetiredTimer{std::move(ev_timer), std::move(slot)});
       }
 
-      schedule_retired_reap();
-      return true;
+      if (cancelled) {
+        schedule_retired_reap();
+      }
     }
 
-    ev_timer.reset();
-    return true;
+    return cancelled;
   }
 
   void stop_all_timers() {
@@ -838,7 +772,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
       if (!spawn_tracked_coro(
               std::move(task),
-              [done](std::exception_ptr ep) {
+              [done, keep_alive = entry](std::exception_ptr ep) {
                 std::lock_guard lock(done->mtx);
 
                 if (ep) {
@@ -1579,6 +1513,7 @@ bool LauncherScheduler::cancel_timer(TimerId id) {
       return false;
     }
 
+    it->second->mark_cancelled();
     slot = std::move(it->second);
     impl_->timers.erase(it);
   }
@@ -1980,7 +1915,7 @@ LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(const LauncherInFl
         self->timers.erase(slot->id);
       }
 
-      slot->clear_callback_if_idle();
+      (void)slot->clear_callback_when_idle(0U);
     }
 
     void operator()() const {

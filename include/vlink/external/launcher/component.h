@@ -53,6 +53,9 @@
  * | @c latest_only=on  | Keeps only the newest primary sample; older unread samples drop O(1) |
  * | @c latest_only=off | Fixed FIFO ring of @c max_queue samples; overflows evict oldest      |
  *
+ * A full blocking scheduler queue rejects the strand wakeup instead of blocking the subscriber.
+ * @c dropped_count() includes the pending samples discarded in this case.
+ *
  * @see module.h, scheduler.h, launcher.h, ../launcher_api.h
  */
 
@@ -62,6 +65,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -76,8 +80,6 @@
 #include "./module.h"
 
 namespace vlink {
-
-struct ComponentDrainRunner;
 
 /**
  * @class LauncherComponentBase
@@ -174,13 +176,9 @@ class VLINK_LAUNCHER_API_EXPORT LauncherComponentBase : public LauncherModule {
 
   virtual void reset_subscribers() = 0;
 
-  virtual void take_slot_locked(size_t slot) = 0;
+  virtual void process_slot(LauncherContext& ctx, size_t slot, std::unique_lock<std::mutex>& lock) = 0;
 
-  virtual void invoke_active_slot(LauncherContext& ctx) = 0;
-
-  virtual void reset_active_slot() = 0;
-
-  virtual std::shared_ptr<void> detach_ring_locked(size_t head, size_t count, size_t capacity) = 0;
+  virtual void discard_slots(size_t head, size_t count, std::unique_lock<std::mutex>& lock) = 0;
 
   [[nodiscard]] LauncherContext* context_ptr() const noexcept;
 
@@ -199,8 +197,6 @@ class VLINK_LAUNCHER_API_EXPORT LauncherComponentBase : public LauncherModule {
   void teardown_strand();
 
  private:
-  friend struct ComponentDrainRunner;
-
   static void drop_pending_in_strand(const std::shared_ptr<StrandState>& st) noexcept;
 
   static void drain_batch(const std::shared_ptr<StrandState>& st);
@@ -294,16 +290,16 @@ class LauncherComponent : public LauncherComponentBase {
 
   void reset_subscribers() final;
 
-  void take_slot_locked(size_t slot) final;
+  void process_slot(LauncherContext& ctx, size_t slot, std::unique_lock<std::mutex>& lock) final;
 
-  void invoke_active_slot(LauncherContext& ctx) final;
-
-  void reset_active_slot() final;
-
-  std::shared_ptr<void> detach_ring_locked(size_t head, size_t count, size_t capacity) final;
+  void discard_slots(size_t head, size_t count, std::unique_lock<std::mutex>& lock) final;
 
   template <size_t... IndicesT>
-  void dispatch_tuple(LauncherContext& ctx, const Msg0T& msg0, const AuxArray& aux, std::index_sequence<IndicesT...>);
+  void dispatch_tuple(LauncherContext& ctx, const PendingItem& item, std::index_sequence<IndicesT...>);
+
+  template <typename T>
+  bool setup_subscriber(std::unique_ptr<Subscriber<T>>& target, const std::string& url,
+                        typename Subscriber<T>::MsgCallback&& callback);
 
   template <size_t IdxT, typename AuxT>
   bool setup_one_aux(const std::shared_ptr<StrandState>& st);
@@ -320,7 +316,6 @@ class LauncherComponent : public LauncherComponentBase {
 
   std::array<std::string, kChannelCount> resolved_channels_;
   std::vector<PendingItem> ring_;
-  PendingItem active_item_{};
   std::unique_ptr<Subscriber<Msg0T>> primary_sub_;
   std::tuple<std::unique_ptr<Subscriber<AuxMsgT>>...> aux_subs_;
 };
@@ -376,7 +371,6 @@ inline void LauncherComponent<Msg0T, AuxMsgT...>::on_channels_resolved(const std
 
 template <typename Msg0T, typename... AuxMsgT>
 inline void LauncherComponent<Msg0T, AuxMsgT...>::init_ring(size_t capacity) {
-  ring_.clear();
   ring_.resize(capacity);
 }
 
@@ -389,74 +383,82 @@ template <typename Msg0T, typename... AuxMsgT>
 inline void LauncherComponent<Msg0T, AuxMsgT...>::reset_subscribers() {
   primary_sub_.reset();
   reset_aux_subs(std::index_sequence_for<AuxMsgT...>{});
+  ring_.clear();
 }
 
 template <typename Msg0T, typename... AuxMsgT>
-inline void LauncherComponent<Msg0T, AuxMsgT...>::take_slot_locked(size_t slot) {
-  active_item_ = std::move(ring_[slot]);
-  ring_[slot] = PendingItem{};
+inline void LauncherComponent<Msg0T, AuxMsgT...>::process_slot(LauncherContext& ctx, size_t slot,
+                                                               std::unique_lock<std::mutex>& lock) {
+  auto item = std::exchange(ring_[slot], PendingItem{});
+  lock.unlock();
+  dispatch_tuple(ctx, item, std::index_sequence_for<AuxMsgT...>{});
 }
 
 template <typename Msg0T, typename... AuxMsgT>
-inline void LauncherComponent<Msg0T, AuxMsgT...>::invoke_active_slot(LauncherContext& ctx) {
-  dispatch_tuple(ctx, active_item_.primary, active_item_.aux, std::index_sequence_for<AuxMsgT...>{});
-}
-
-template <typename Msg0T, typename... AuxMsgT>
-inline void LauncherComponent<Msg0T, AuxMsgT...>::reset_active_slot() {
-  active_item_ = PendingItem{};
-}
-
-template <typename Msg0T, typename... AuxMsgT>
-inline std::shared_ptr<void> LauncherComponent<Msg0T, AuxMsgT...>::detach_ring_locked(size_t head, size_t count,
-                                                                                      size_t capacity) {
-  auto discarded = std::make_shared<std::vector<PendingItem>>();
-  discarded->reserve(count);
-
-  for (size_t i = 0; i < count; ++i) {
-    const size_t pos = (head + i) % capacity;
-    discarded->push_back(std::move(ring_[pos]));
-    ring_[pos] = PendingItem{};
+inline void LauncherComponent<Msg0T, AuxMsgT...>::discard_slots(size_t head, size_t count,
+                                                                std::unique_lock<std::mutex>& lock) {
+  if (count == 1U) {
+    [[maybe_unused]] auto item = std::exchange(ring_[head], PendingItem{});
+    lock.unlock();
+    return;
   }
 
-  return discarded;
+  std::vector<PendingItem> discarded;
+  discarded.reserve(count);
+
+  for (size_t i = 0; i < count; ++i) {
+    auto& item = ring_[(head + i) % ring_.size()];
+    discarded.push_back(std::move(item));
+    item = PendingItem{};
+  }
+
+  lock.unlock();
 }
 
 template <typename Msg0T, typename... AuxMsgT>
 template <size_t... IndicesT>
-inline void LauncherComponent<Msg0T, AuxMsgT...>::dispatch_tuple(LauncherContext& ctx, const Msg0T& msg0,
-                                                                 const AuxArray& aux,
+inline void LauncherComponent<Msg0T, AuxMsgT...>::dispatch_tuple(LauncherContext& ctx, const PendingItem& item,
                                                                  std::index_sequence<IndicesT...>) {
-  on_proc(ctx, msg0, (*static_cast<const AuxMsgT*>(aux[IndicesT].get()))...);
+  on_proc(ctx, item.primary, (*static_cast<const AuxMsgT*>(item.aux[IndicesT].get()))...);
+}
+
+template <typename Msg0T, typename... AuxMsgT>
+template <typename T>
+inline bool LauncherComponent<Msg0T, AuxMsgT...>::setup_subscriber(std::unique_ptr<Subscriber<T>>& target,
+                                                                   const std::string& url,
+                                                                   typename Subscriber<T>::MsgCallback&& callback) {
+  auto sub = std::make_unique<Subscriber<T>>(url);
+
+  if VUNLIKELY (!sub->has_inited()) {
+    log_subscriber_error("Failed to init subscriber", url);
+    return false;
+  }
+
+  sub->set_safety_quit(true);
+#ifdef __QNX__
+  // A transport thread can outlive this plugin and invoke its receive slot destructor after dlclose.
+  sub->set_reuse_enabled(false);
+#endif
+
+  if VUNLIKELY (!sub->listen(std::move(callback))) {
+    log_subscriber_error("Failed to listen on channel", url);
+    return false;
+  }
+
+  target = std::move(sub);
+  return true;
 }
 
 template <typename Msg0T, typename... AuxMsgT>
 template <size_t IdxT, typename AuxT>
 inline bool LauncherComponent<Msg0T, AuxMsgT...>::setup_one_aux(const std::shared_ptr<StrandState>& st) {
-  const std::string& url = resolved_channels_[1U + IdxT];
-  auto sub = std::make_unique<Subscriber<AuxT>>(url);
-
-  if VUNLIKELY (!sub->has_inited()) {
-    log_subscriber_error("Failed to init aux subscriber", url);
-    return false;
-  }
-
-  sub->set_safety_quit(true);
-  const bool ok = sub->listen([st](const AuxT& msg) {
+  return setup_subscriber(std::get<IdxT>(aux_subs_), resolved_channels_[1U + IdxT], [st](const AuxT& msg) {
     if VUNLIKELY (!is_strand_active(st)) {
       return;
     }
 
     store_aux_sample(st, IdxT, make_aux_snapshot(msg));
   });
-
-  if VUNLIKELY (!ok) {
-    log_subscriber_error("Failed to listen on aux channel", url);
-    return false;
-  }
-
-  std::get<IdxT>(aux_subs_) = std::move(sub);
-  return true;
 }
 
 template <typename Msg0T, typename... AuxMsgT>
@@ -479,16 +481,7 @@ inline void LauncherComponent<Msg0T, AuxMsgT...>::write_primary_slot(void* raw_a
 
 template <typename Msg0T, typename... AuxMsgT>
 inline bool LauncherComponent<Msg0T, AuxMsgT...>::setup_primary_subscriber(const std::shared_ptr<StrandState>& st) {
-  const std::string& url = resolved_channels_[0U];
-  auto sub = std::make_unique<Subscriber<Msg0T>>(url);
-
-  if VUNLIKELY (!sub->has_inited()) {
-    log_subscriber_error("Failed to init primary subscriber", url);
-    return false;
-  }
-
-  sub->set_safety_quit(true);
-  const bool ok = sub->listen([this, st](const Msg0T& msg) {
+  return setup_subscriber(primary_sub_, resolved_channels_[0U], [this, st](const Msg0T& msg) {
     if VUNLIKELY (!is_strand_active(st)) {
       return;
     }
@@ -504,14 +497,6 @@ inline bool LauncherComponent<Msg0T, AuxMsgT...>::setup_primary_subscriber(const
     PrimaryWriteArgs args{this, PendingItem{copy_owned(msg), std::move(aux_copy)}, PendingItem{}};
     enqueue_primary(st, &args, &LauncherComponent::write_primary_slot);
   });
-
-  if VUNLIKELY (!ok) {
-    log_subscriber_error("Failed to listen on primary channel", url);
-    return false;
-  }
-
-  primary_sub_ = std::move(sub);
-  return true;
 }
 
 template <typename Msg0T, typename... AuxMsgT>
