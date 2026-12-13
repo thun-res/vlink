@@ -733,6 +733,59 @@ TEST_SUITE("base-Timer") {
     loop.wait_for_quit();
   }
 
+  TEST_CASE("overlapping ticks of a non-strict infinite timer leave other MultiLoop workers available") {
+    MultiLoop loop(2);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<int> calls{0};
+    Timer timer(&loop, 5, Timer::kInfinite, [&calls, released] {
+      ++calls;
+      released.wait();
+    });
+
+    REQUIRE(loop.async_run());
+    timer.start();
+    CHECK(common_test::wait_until([&timer, &calls] { return calls == 1 && timer.get_invoke_count() >= 3U; }, 2s));
+    timer.set_interval(5000);
+
+    std::promise<void> probe;
+    auto done = probe.get_future();
+    CHECK(loop.post_task([&probe] { probe.set_value(); }));
+    CHECK(done.wait_for(2s) == std::future_status::ready);
+    CHECK_EQ(calls.load(), 1);
+
+    timer.set_loop_count(1);
+    timer.set_interval(5);
+    CHECK(common_test::wait_until([&timer] { return !timer.is_active(); }, 2s));
+    release.set_value();
+    CHECK(loop.wait_for_idle(2000));
+    CHECK_EQ(calls.load(), 2);
+    loop.quit();
+    loop.wait_for_quit();
+  }
+
+  TEST_CASE("queued finite ticks retain their count when the next run is configured as infinite") {
+    MultiLoop loop(2);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<int> calls{0};
+    Timer timer(&loop, 5, 4, [&calls, released] {
+      ++calls;
+      released.wait();
+    });
+
+    REQUIRE(loop.async_run());
+    timer.start();
+    CHECK(common_test::wait_until([&timer, &calls] { return calls == 1 && !timer.is_active(); }, 2s));
+    timer.set_loop_count(Timer::kInfinite);
+    release.set_value();
+
+    CHECK(loop.wait_for_idle(2000));
+    CHECK_EQ(calls.load(), 4);
+    loop.quit();
+    loop.wait_for_quit();
+  }
+
   TEST_CASE("destroying a timer from another MultiLoop thread waits for its running callback") {
     bool destroy_on_dispatcher = false;
 

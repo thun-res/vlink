@@ -26,9 +26,9 @@
  * @brief MessageLoop-driven periodic or one-shot timer with priority support.
  *
  * @details
- * @c vlink::Timer dispatches its callback on a @c MessageLoop thread, so the callback
- * runs serially with every other task posted to the same loop and no additional
- * synchronisation is required inside the callback body.
+ * @c vlink::Timer dispatches its callback on a @c MessageLoop. On a @c MultiLoop,
+ * other tasks can run concurrently. A non-strict infinite timer skips ticks that
+ * reach a worker while its previous callback is still in flight.
  *
  * Timer modes determined by @c loop_count:
  *
@@ -191,9 +191,9 @@ class VLINK_EXPORT Timer final {
   [[nodiscard]] int32_t get_remain_loop_count() const;
 
   /**
-   * @brief Returns the number of ticks dispatched since the last @c start() or @c restart().
+   * @brief Returns the number of ticks counted since the last @c start() or @c restart().
    *
-   * @return Dispatched tick count.
+   * @return Tick count including ticks skipped in non-strict mode.
    */
   [[nodiscard]] uint64_t get_invoke_count() const;
 
@@ -299,9 +299,12 @@ class VLINK_EXPORT Timer final {
   void set_priority(uint16_t priority);
 
  private:
+  static bool post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
+                        const class CancellationToken& token);
+
   void run_callback();
 
-  void begin_in_flight();
+  [[nodiscard]] bool try_begin_in_flight(bool skip_overlap);
 
   void end_in_flight();
 
@@ -326,6 +329,8 @@ class VLINK_EXPORT Timer final {
   uint64_t get_generation() const;
 
   bool is_once_type() const;
+
+  bool is_cancelled() const;
 
   bool transfers_callback() const;
 

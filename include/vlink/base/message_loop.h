@@ -186,6 +186,7 @@ class VLINK_EXPORT MessageLoop {
   struct AliveState final {
     std::shared_mutex mtx;
     std::atomic_bool alive{true};
+    std::atomic<uint64_t> generation{0U};
   };
 
   /**
@@ -432,6 +433,11 @@ class VLINK_EXPORT MessageLoop {
                                 const CancellationToken& token = {});
 
   /**
+   * @brief Releases cancelled @c exec_task() callbacks still waiting on their delay timers.
+   */
+  void release_cancelled_timers();
+
+  /**
    * @brief Wakes the loop thread if it is suspended in its idle wait.
    *
    * @details
@@ -648,7 +654,11 @@ class VLINK_EXPORT MessageLoop {
  private:
   static uint64_t get_current_nano_time();
 
+  bool do_run(bool asynchronous);
+
   bool do_quit(bool force, ConditionVariable* quit_cv);
+
+  void release_timers(bool destroying);
 
   void update_pending_rank();
 
@@ -665,9 +675,16 @@ class VLINK_EXPORT MessageLoop {
 
   bool remove_timer(Timer* timer);
 
+  struct Submission final {
+    const TaskHandle* handle{nullptr};
+    const CancellationToken* token{nullptr};
+    uint64_t generation{0U};
+    std::vector<Callback>* dropped{nullptr};
+  };
+
   bool push_task(Callback&& callback, uint16_t priority, bool droppable = true,
                  TaskOverflowPolicy overflow_policy = TaskOverflowPolicy::kUseDispatcherStrategy,
-                 const TaskHandle* submit_handle = nullptr, bool poll_cancellation = false);
+                 const Submission* submission = nullptr);
 
   bool drop_one_normal_task(std::vector<Callback>& dropped);
 
@@ -693,12 +710,15 @@ class VLINK_EXPORT MessageLoop {
 
   bool process_priority_task(bool block, bool reuse_queue);
 
-  bool process_timer_task(int64_t& next_sleep_time, std::vector<Callback>& dropped_tasks);
+  int64_t process_timer_task(std::vector<Callback>& dropped_tasks);
 
   void drop_pending_tasks();
 
   std::unique_lock<std::mutex> lock_timers();
 
+  void register_delay_wakeup(Callback&& wakeup);
+
+  friend struct CoroutineTarget;
   friend Timer;
   friend class MultiLoop;
   struct Impl;
@@ -829,7 +849,7 @@ inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& con
     }
 
     if (config.delay_ms > 0) {
-      post_ret = Timer::call_once(this, config.delay_ms, std::move(wrapper), config.priority);
+      post_ret = Timer::post_once(this, config.delay_ms, std::move(wrapper), config.priority, impl->cancellation_token);
     } else if (get_type() == kPriorityType && config.priority != kNoPriority) {
       post_ret = post_task_with_priority(std::move(wrapper), config.priority);
     } else {

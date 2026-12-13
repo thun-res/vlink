@@ -444,11 +444,12 @@ TEST_SUITE("base-MessageLoop") {
 
   TEST_CASE("wait_for_quit with timeout returns false while loop runs") {
     MessageLoop loop;
-    loop.async_run();
+    REQUIRE(loop.async_run());
+    CHECK_FALSE(loop.wait_for_quit(0));
     CHECK_FALSE(loop.wait_for_quit(50));
 
     loop.quit();
-    loop.wait_for_quit();
+    CHECK(loop.wait_for_quit());
   }
 
   TEST_CASE("wait helpers reject being called from the loop thread when check is enabled") {
@@ -1611,13 +1612,55 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(protected_task.state(), TaskExecutionState::kDropped);
 
     loop.register_idle_handler([] { throw std::runtime_error("idle failed"); });
-    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+    std::thread runner([&loop] { CHECK_THROWS_AS(loop.run(), std::runtime_error); });
+    runner.join();
     REQUIRE_FALSE(loop.is_running());
     CHECK_FALSE(loop.is_busy());
 
     loop.register_idle_handler(nullptr);
     REQUIRE(loop.post_task([&loop] { loop.quit(); }));
+    CHECK_FALSE(loop.wait_for_idle(0));
     CHECK(loop.run());
+  }
+
+  TEST_CASE("a failed run drains lockfree tasks behind an unfinished publication") {
+    struct Gate final {
+      std::promise<void> entered;
+      std::promise<void> release;
+      bool armed{false};
+    } gate;
+
+    struct Callback final {
+      Gate& gate;
+
+      explicit Callback(Gate& state) : gate(state) {}
+
+      Callback(Callback&& other) noexcept : gate(other.gate) {
+        if (std::exchange(gate.armed, false)) {
+          gate.entered.set_value();
+          (void)gate.release.get_future().wait_for(std::chrono::seconds(5));
+        }
+      }
+
+      void operator()() const {}
+    };
+
+    MessageLoop loop(MessageLoop::kLockfreeType);
+    REQUIRE(loop.post_task([] { throw std::runtime_error("task failed"); }));
+    MessageLoop::Callback callback{Callback(gate)};
+    gate.armed = true;
+    auto post = std::async(std::launch::async, [&loop, &callback] { return loop.post_task(std::move(callback)); });
+    REQUIRE(gate.entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    const auto queued = loop.post_task_handle([] {});
+    auto run = std::async(std::launch::async, [&loop] { return loop.run(); });
+    CHECK(common_test::wait_until([&loop, &run] {
+      return loop.is_ready_to_quit() || run.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }));
+    gate.release.set_value();
+    CHECK(post.get());
+    CHECK_THROWS_AS(run.get(), std::runtime_error);
+    CHECK_EQ(queued.state(), TaskExecutionState::kDropped);
+    CHECK_EQ(loop.get_task_count(), 0U);
   }
 
   TEST_CASE("quit force=true drops remaining queued tasks") {
@@ -1680,6 +1723,21 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(pending.state(), TaskExecutionState::kCompleted);
   }
 
+  TEST_CASE("cancelled delayed work cannot displace a queued task when it falls due") {
+    SmallQueueLoop loop(MessageLoop::kNormalType);
+    loop.set_strategy(MessageLoop::kPopStrategy);
+    CancellationSource source;
+    REQUIRE(loop.exec_task(Schedule::Config{1}, [] { FAIL("cancelled task ran"); }, source.token()).dispatch());
+    source.request_cancel();
+
+    TaskHandle pending;
+    REQUIRE(loop.post_task([&] { pending = loop.post_task_handle([] {}); }));
+    std::this_thread::sleep_for(5ms);
+    REQUIRE(loop.spin_once(false));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(pending.state(), TaskExecutionState::kCompleted);
+  }
+
   TEST_CASE("exec_task skips the entire chain when cancelled after dispatch") {
     MessageLoop loop;
     CancellationSource source;
@@ -1688,6 +1746,21 @@ TEST_SUITE("base-MessageLoop") {
     REQUIRE(task.dispatch());
     source.request_cancel();
     CHECK(loop.spin_once(false));
+  }
+
+  TEST_CASE("release_cancelled_timers releases only cancelled delayed work") {
+    MessageLoop loop;
+    CancellationSource source;
+    auto cancelled = std::make_shared<int>(0);
+    auto active = std::make_shared<int>(0);
+    const Schedule::Config delay(60000);
+    REQUIRE(loop.exec_task(delay, [cancelled] { ++*cancelled; }, source.token()).dispatch());
+    REQUIRE(loop.exec_task(delay, [active] { ++*active; }).dispatch());
+
+    source.request_cancel();
+    loop.release_cancelled_timers();
+    CHECK_EQ(cancelled.use_count(), 1);
+    CHECK_EQ(active.use_count(), 2);
   }
 
   TEST_CASE("exec_task void callback is valid and runs") {

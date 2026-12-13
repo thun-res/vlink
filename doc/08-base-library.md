@@ -392,7 +392,7 @@ loop.exec_task(vlink::Schedule::Config{/*delay_ms=*/100, 0, /*sched_to=*/0, /*ex
     .on_execution_timeout([] { VLOG_W("connect timed out"); });
 ```
 
-任务延迟到句柄提交时投递（临时句柄在表达式结束析构即提交），保证延续回调先于任务执行注册；存入具名变量的句柄须调用 `dispatch()` 立即投递。可在第三个参数传入 `CancellationToken`。任务开始前已取消时，跳过整条回调链，包括超时回调。已开始的任务仍由业务代码协作取消。
+任务在句柄提交时投递。临时句柄在表达式结束时自动提交，具名句柄可调用 `dispatch()` 立即投递。第三个参数可传入 `CancellationToken`。任务开始前取消会跳过整条回调链，包括超时回调。调用 `release_cancelled_timers()` 可提前释放仍在等待延迟到期的已取消任务。已开始的任务仍由业务代码协作取消。
 
 ### 8.6.6 线程安全约束
 
@@ -450,12 +450,12 @@ loop.run();
 | `set_interval(ms)` / `set_loop_count(n)` | 修改间隔 / 触发次数，对活跃定时器立即生效 |
 | `set_callback(cb)` | 替换回调 |
 | `set_strict(true)` | 严格模式：错过的 tick 立即补发 |
-| `is_active()` / `get_invoke_count()` | 是否运行 / 已触发次数 |
+| `is_active()` / `get_invoke_count()` | 是否运行 / 已推进的周期数（含跳过的周期） |
 | `Timer::call_once(loop, ms, cb)` | 静态方法，单次触发 |
 
-`kInfinite`(-1) 表示无限重复。`interval_ms` 为 0 时被钳至最小保护间隔，避免空转。完整示例见 [`examples/base/timer/`](../examples/base/timer/)。
+`kInfinite`(-1) 表示无限重复。在 `MultiLoop` 中，非严格的无限重复定时器在工作线程领取任务时若上次回调仍在执行，会跳过本次触发。有限次数和严格模式保留串行执行。`interval_ms` 为 0 时被钳至最小保护间隔，避免空转。完整示例见 [`examples/base/timer/`](../examples/base/timer/)。
 
-`Timer` 有限次数自动结束后保留自上次启动的派发计数。外部线程先 `detach()` 再销毁时，析构仍等待正在执行的回调结束。
+`Timer` 有限次数自动结束后保留自上次启动的周期计数。外部线程先 `detach()` 再销毁时，析构仍等待正在执行的回调结束。
 
 ### 8.7.2 其余定时器
 

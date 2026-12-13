@@ -29,6 +29,7 @@
 #include <new>
 #include <utility>
 
+#include "./base/cancellation.h"
 #include "./base/condition_variable.h"
 #include "./base/logger.h"
 #include "./base/memory_pool.h"
@@ -58,6 +59,7 @@ struct Timer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool transfer_once{false};
   bool has_pending_callback{false};
 
+  CancellationToken cancellation_token;
   Timer::Callback callback{nullptr};
   Timer::Callback pending_callback{nullptr};
 
@@ -116,38 +118,7 @@ Timer::~Timer() {
 }
 
 bool Timer::call_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority) {
-  if VUNLIKELY (!callback) {
-    VLOG_E("Timer: Callback is null for call_once.");
-    return false;
-  }
-
-  auto& pool = MemoryPool::global_instance();
-  void* mem = pool.allocate(sizeof(Timer), alignof(Timer));
-
-  if VUNLIKELY (!mem) {
-    VLOG_E("Timer: MemoryPool allocate failed for call_once.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return false;                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  auto* timer = new (mem) Timer(interval_ms, 1, std::move(callback));
-
-  timer->impl_->is_once_type = true;
-
-  if (priority > 0) {
-    timer->set_priority(priority);
-  }
-
-  if (timer->attach(message_loop)) {
-    timer->start();
-    return true;
-  }
-
-  // LCOV_EXCL_START GCOVR_EXCL_START
-  timer->~Timer();
-  pool.deallocate(mem, sizeof(Timer), alignof(Timer));
-
-  return false;
-  // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+  return post_once(message_loop, interval_ms, std::move(callback), priority, {});
 }
 
 bool Timer::is_active() const { return impl_->start_time.load(std::memory_order_acquire) != 0; }
@@ -288,20 +259,24 @@ void Timer::set_interval(uint32_t interval_ms) {
 }
 
 void Timer::set_loop_count(int32_t loop_count) {
-  int32_t old_loop_count = impl_->loop_count.exchange(loop_count, std::memory_order_acq_rel);
+  MessageLoop* message_loop = get_message_loop();
 
-  if (old_loop_count == loop_count) {
-    return;
-  }
-
-  impl_->remain_loop_count.store(loop_count, std::memory_order_relaxed);
-
-  if (is_active()) {
-    MessageLoop* message_loop = impl_->message_loop.load(std::memory_order_acquire);
+  {
+    std::unique_lock<std::mutex> lock;
 
     if (message_loop) {
-      message_loop->wakeup();
+      lock = message_loop->lock_timers();
     }
+
+    if (impl_->loop_count.exchange(loop_count, std::memory_order_relaxed) == loop_count) {
+      return;
+    }
+
+    set_remain_loop_count(loop_count);
+  }
+
+  if (message_loop && is_active()) {
+    message_loop->wakeup();
   }
 }
 
@@ -322,6 +297,46 @@ void Timer::set_callback(Callback&& callback) {
 }
 
 void Timer::set_priority(uint16_t priority) { impl_->priority.store(priority, std::memory_order_relaxed); }
+
+bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
+                      const CancellationToken& token) {
+  if VUNLIKELY (!callback) {
+    VLOG_E("Timer: Callback is null for call_once.");
+    return false;
+  }
+
+  if VUNLIKELY (!message_loop) {
+    VLOG_F("Timer: MessageLoop is null.");
+    return false;
+  }
+
+  auto& pool = MemoryPool::global_instance();
+  void* mem = pool.allocate(sizeof(Timer), alignof(Timer));
+
+  if VUNLIKELY (!mem) {
+    VLOG_E("Timer: MemoryPool allocate failed for call_once.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  auto* timer = new (mem) Timer(interval_ms, 1, std::move(callback));
+  timer->impl_->is_once_type = true;
+  timer->impl_->cancellation_token = token;
+
+  if (priority > 0) {
+    timer->set_priority(priority);
+  }
+
+  timer->impl_->start_time.store(MessageLoop::get_current_nano_time(), std::memory_order_relaxed);
+
+  if (message_loop->add_timer(timer)) {
+    message_loop->wakeup();
+    return true;
+  }
+
+  timer->~Timer();
+  pool.deallocate(mem, sizeof(Timer), alignof(Timer));
+  return false;
+}
 
 void Timer::run_callback() {
   Callback previous;
@@ -355,7 +370,15 @@ void Timer::run_callback() {
   }
 }
 
-void Timer::begin_in_flight() { impl_->in_flight_count.fetch_add(1, std::memory_order_acq_rel); }
+bool Timer::try_begin_in_flight(bool skip_overlap) {
+  if (skip_overlap) {
+    uint32_t expected = 0U;
+    return impl_->in_flight_count.compare_exchange_strong(expected, 1U, std::memory_order_acq_rel);
+  }
+
+  impl_->in_flight_count.fetch_add(1U, std::memory_order_acq_rel);
+  return true;
+}
 
 void Timer::end_in_flight() {
   std::lock_guard lock(impl_->mtx);
@@ -448,6 +471,8 @@ uint64_t Timer::get_start_time() const { return impl_->start_time.load(std::memo
 uint64_t Timer::get_generation() const { return impl_->generation.load(std::memory_order_acquire); }
 
 bool Timer::is_once_type() const { return impl_->is_once_type; }
+
+bool Timer::is_cancelled() const { return impl_->cancellation_token.is_cancellation_requested(); }
 
 bool Timer::transfers_callback() const { return impl_->is_once_type || impl_->transfer_once; }
 
