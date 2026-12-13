@@ -1214,6 +1214,21 @@ ZenohSessionPtr ZenohFactory::get_session(int32_t domain, int32_t depth, const s
   const bool use_tls = fragment_is_tls || ssl_cfg_valid;
 #endif
 
+  const auto local_ip = properties.find("zenoh.local_ip");
+
+  if (local_ip != properties.end()) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+    prop_ip = local_ip->second;
+#else
+    const auto& ip = local_ip->second;
+    const bool ipv6 = ip.find(':') != std::string::npos;
+    prop_ip.clear();
+    prop_mcast_if = ip;
+    prop_listen = use_tls ? "tls/" : "tcp/";
+    prop_listen.append(ipv6 ? "[" : "").append(ip).append(ipv6 ? "]:0" : ":0");
+#endif
+  }
+
   if (!fragment.empty() && fragment != "tcp" && fragment != "tls" && fragment != "udp" && fragment != "unix" &&
       fragment != "shm") {
     if (fragment_is_tcp || fragment_is_udp) {
