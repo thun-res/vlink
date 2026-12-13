@@ -1180,7 +1180,13 @@ void Logger::write_to_console(Level level, std::string_view log, bool formatted)
 
 void Logger::write_to_console_line(Level level, std::string_view log) noexcept {
   static auto& global_instance = LoggerGlobal::get();
+  static const bool kColorize = Utils::get_env("NO_COLOR").empty() && Utils::get_env("TERM") != "dumb";
   const bool console_in_order = global_instance.console_in_order.load(std::memory_order_acquire);
+
+  if (!kColorize && level >= kInfo && level <= kFatal) {
+    print_with_color("", log, "\n", level == kInfo ? stdout : stderr, console_in_order, true);
+    return;
+  }
 
   switch (level) {
     case kTrace:

@@ -1037,6 +1037,7 @@ CMake 在桌面/Linux 默认启用自研后端，在 Android/QNX 默认关闭；
 | `VLINK_LOG_PID_ENABLE` | `1`/`0` | `=1` 在应用名目录下再按 `<PID>` 隔离，供同名多实例并存 |
 | `VLINK_LOG_CONSOLE_UNORDER` | `1`/`0` | 非同步控制台输出，吞吐更高 |
 | `VLINK_LOG_CONSOLE_FMT` | `1`/`0` | 启用扩展控制台格式 |
+| `NO_COLOR` | 非空字符串 | 关闭控制台日志着色（`TERM=dumb` 时也关闭） |
 | `VLINK_LOG_UTC_ENABLE` | `1`/`0` | 使用 UTC 时间戳 |
 | `VLINK_LOG_MAX_SIZE` | 数字 | 单文件最大字节数，超过后轮转（默认 10 MiB） |
 | `VLINK_LOG_MAX_COUNT` | 数字 | 时间戳策略文件保留目标（1..10000）；固定文件名策略备份数（0..200000，另有一个活动文件） |
