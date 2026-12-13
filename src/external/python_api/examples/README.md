@@ -16,7 +16,7 @@
 |---|---|---|
 | `demo_vlink_communication.py` | 三种通信模型完整演示 | ~1100 |
 | `demo_vlink_bag.py`    | bag 记录与回放（数据闭环）| ~700 |
-| `launcher_demo.py`     | Launcher 调度器、TOML 编排与进程监督演示 | ~120 |
+| `launcher_demo.py`     | Launcher 调度器、配置对象与进程监督演示 | ~110 |
 
 ---
 

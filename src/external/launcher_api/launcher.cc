@@ -22,7 +22,6 @@
  */
 
 #include <vlink/base/elapsed_timer.h>
-#include <vlink/base/exception.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/terminal_stream.h>
@@ -35,8 +34,10 @@
 //
 #include <algorithm>
 #include <cctype>
+#include <csignal>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -48,34 +49,37 @@
 #include "./launcher_cli.h"
 #include "./launcher_server_common.h"
 
-static void add_filter_args(argparse::ArgumentParser& cmd) {
-  cmd.add_argument("--only").default_value(std::string{}).help("Comma-separated unit names to include with deps");
-  cmd.add_argument("--skip").default_value(std::string{}).help("Comma-separated unit names to skip");
-  cmd.add_argument("--group").default_value(std::string{}).help("Comma-separated group names to include with deps");
-  cmd.add_argument("--unit-mode").default_value(std::string{}).help("Override module deployment mode: plugin|process");
+static void add_manifest_args(argparse::ArgumentParser& cmd) {
+  cmd.add_argument("config").help("Path to TOML launch manifest");
+  cmd.add_argument("--env").append().help("Set KEY=VALUE before loading");
+  cmd.add_argument("--overlay").append().help("Apply a TOML overlay last");
+  cmd.add_argument("--only")
+      .default_value(std::string{})
+      .nargs(1)
+      .help("Comma-separated unit names to include with deps");
+  cmd.add_argument("--skip").default_value(std::string{}).nargs(1).help("Comma-separated unit names to skip");
+  cmd.add_argument("--group")
+      .default_value(std::string{})
+      .nargs(1)
+      .help("Comma-separated group names to include with deps");
+  cmd.add_argument("--unit-mode").help("Override module deployment mode: plugin|process");
 }
 
 static void add_transport_args(argparse::ArgumentParser& cmd) {
   cmd.add_argument("-u", "--url-prefix")
-      .default_value(std::string{})
       .help("Internal VLink URL prefix (e.g. dds://, shm://, shm2://, zenoh://, shm://robot1/)");
-  cmd.add_argument("--announce-url")
-      .default_value(std::string{})
-      .help("Optional full URL override for announce channel");
-  cmd.add_argument("--status-url").default_value(std::string{}).help("Optional full URL override for status RPC");
-  cmd.add_argument("--control-url").default_value(std::string{}).help("Optional full URL override for control RPC");
-  cmd.add_argument("--notify-url")
-      .default_value(std::string{})
-      .help("Optional full URL override for host/watchdog notify RPC");
+  cmd.add_argument("--announce-url").help("Optional full URL override for announce channel");
+  cmd.add_argument("--status-url").help("Optional full URL override for status RPC");
+  cmd.add_argument("--control-url").help("Optional full URL override for control RPC");
+  cmd.add_argument("--notify-url").help("Optional full URL override for host/watchdog notify RPC");
   cmd.add_argument("-d", "--domain-id")
       .scan<'i', int>()
-      .default_value(0)
       .help("Launcher control domain ID (0..255), independent of [proxy].domain_id");
   cmd.add_argument("--remote").flag().help("Allow non-loopback LAN transport instead of loopback native_mode");
   cmd.add_argument("--no-security").flag().help("Disable VLink AEAD encryption on internal launcher channels");
-  cmd.add_argument("-k", "--key").default_value(std::string{}).help("Optional VLink security key");
-  cmd.add_argument("--allow-ip").default_value(std::string{}).help("Explicit bind IP for DDS/Zenoh transport");
-  cmd.add_argument("--peer-ip").default_value(std::string{}).help("Explicit unicast peer IP for DDS/Zenoh transport");
+  cmd.add_argument("-k", "--key").help("VLink key required for encrypted remote control");
+  cmd.add_argument("--allow-ip").help("Explicit bind IP for DDS/Zenoh transport");
+  cmd.add_argument("--peer-ip").help("Peer IP or comma-separated Zenoh endpoints (default TCP port 7447)");
 }
 
 static void apply_transport_args(const argparse::ArgumentParser& cmd, vlink::Launcher::TransportConfig& cfg) {
@@ -136,6 +140,7 @@ static void add_control_args(argparse::ArgumentParser& cmd, const char* item_arg
   cmd.add_argument("--timeout-ms")
       .scan<'u', uint32_t>()
       .default_value(15000U)
+      .nargs(1)
       .help("Maximum wait time for control operation (ms)");
   add_transport_args(cmd);
   cmd.add_argument("--json").flag().help("Output control result as JSON");
@@ -162,9 +167,8 @@ static bool extract_filter(const argparse::ArgumentParser& cmd, vlink::Launcher:
     return false;
   }
 
-  const auto mode_str = cmd.get<std::string>("--unit-mode");
-
-  if (!mode_str.empty()) {
+  if (cmd.is_used("--unit-mode")) {
+    const auto mode_str = cmd.get<std::string>("--unit-mode");
     vlink::Launcher::UnitMode umode = vlink::Launcher::UnitMode::kPlugin;
 
     if (!vlink::launcher_parse_unit_mode(mode_str, umode)) {
@@ -179,34 +183,50 @@ static bool extract_filter(const argparse::ArgumentParser& cmd, vlink::Launcher:
 }
 
 static bool load_and_validate_manifest(const argparse::ArgumentParser& cmd, vlink::Launcher& launcher,
-                                       vlink::Launcher::Filter& filter, std::string& err) {
+                                       vlink::Launcher::Filter& filter, std::string& err,
+                                       const vlink::LauncherPlan& plan, bool run = false) {
   if (!extract_filter(cmd, filter, err)) {
     return false;
   }
 
-  return vlink::launcher_load_file_with_overrides(launcher, cmd.get<std::string>("config"), {}, filter, &err);
-}
+  auto env_keys = cmd.get<std::vector<std::string>>("--env");
 
-static bool parse_cli_env_overrides(const std::vector<std::string>& env_pairs,
-                                    std::vector<std::pair<std::string, std::string>>& out_pairs, std::string& err) {
-  out_pairs.clear();
-  out_pairs.reserve(env_pairs.size());
-
-  for (const auto& pair : env_pairs) {
-    const size_t eq = pair.find('=');
+  for (auto& entry : env_keys) {
+    const auto eq = entry.find('=');
 
     if (eq == std::string::npos || eq == 0U) {
-      err = "Invalid --env entry '" + pair + "' (expected KEY=VALUE).";
+      err = "Invalid --env entry (expected KEY=VALUE).";
       return false;
     }
 
-    std::string key = pair.substr(0, eq);
-    std::string val = pair.substr(eq + 1U);
-    (void)vlink::Utils::set_env(key, val, true);
-    out_pairs.emplace_back(std::move(key), std::move(val));
+    const auto value = entry.substr(eq + 1U);
+    entry.resize(eq);
+
+    if (!vlink::Utils::set_env(entry, value, true)) {
+      err = "Failed to set --env variable '" + entry + "'.";
+      return false;
+    }
   }
 
-  return true;
+  auto apply = [&cmd, run](vlink::Launcher::Config& cfg) {
+    if (run) {
+      apply_transport_args(cmd, cfg.transport);
+
+      if (cmd.get<bool>("--no-proxy")) {
+        cfg.proxy.enabled = false;
+      }
+
+      if (cmd.get<bool>("--use-iox")) {
+        cfg.proxy.enabled = true;
+        cfg.proxy.use_iox = true;
+      }
+    }
+  };
+
+  return vlink::launcher_load_manifest(
+      launcher,
+      {cmd.get<std::string>("config"), cmd.get<std::vector<std::string>>("--overlay"), std::nullopt, env_keys},
+      std::move(apply), filter, &err, plan);
 }
 
 static bool is_server_subcommand(std::string_view cmd) noexcept {
@@ -224,12 +244,8 @@ static std::string format_transport_summary(const vlink::launcher::TransportOpts
   const char* security = "off";
 #ifdef VLINK_ENABLE_SECURITY
   if (tr.security) {
-    auto chan_encrypted = [&eff_scheme](std::string_view full_url) -> bool {
-      if (full_url.empty()) {
-        return eff_scheme != "intra";
-      }
-
-      return vlink::launcher::resolve_effective_scheme(vlink::launcher::extract_url_scheme(full_url)) != "intra";
+    const auto chan_encrypted = [&tr](std::string_view url) {
+      return vlink::launcher::resolve_channel_scheme(url, tr) != "intra";
     };
     const bool a_enc = chan_encrypted(tr.announce_url);
     const bool s_enc = chan_encrypted(tr.status_url);
@@ -245,7 +261,7 @@ static std::string format_transport_summary(const vlink::launcher::TransportOpts
 #endif
   return "Control:   " + eff_scheme + "://" + vlink::cli_sanitize_text(tr.path_prefix) +
          " (domain=" + std::to_string(tr.domain_id) + ", security=" + security +
-         ", mode=" + (tr.native_mode ? "loopback" : "remote") + ")";
+         ", mode=" + (tr.native_mode ? "native" : "remote") + ")";
 }
 
 static std::string format_proxy_summary(const vlink::Launcher::ProxyConfig& proxy) {
@@ -308,28 +324,43 @@ static std::string format_monitor_command(const std::string& name, const vlink::
   return cmd;
 }
 
-static void print_server_startup_banner(const vlink::Launcher& launcher, const vlink::Launcher::Filter& filter,
-                                        bool state_enabled, bool colorize) {
-  if (!colorize) {
-    return;
-  }
-
+static int serve_launcher(vlink::Launcher& launcher, const vlink::Launcher::Filter& filter,
+                          const std::vector<std::string>& order, bool state_enabled, bool plain_mode) {
+  const bool colorize = vlink::cli_use_color(false, plain_mode);
   const auto& cfg = launcher.config();
   const std::string clean_name = vlink::cli_sanitize_text(cfg.name);
-  const auto order = launcher.startup_order(filter);
-  const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order);
+  const size_t host_count = vlink::launcher_resolve_inspect_hosts(cfg, filter, order).size();
   const auto tr = vlink::launcher::to_transport_opts(cfg.transport);
   const std::string line1 = "Instance:  " + clean_name + " (pid=" + std::to_string(vlink::Utils::get_pid()) +
                             ")   Active Units: " + std::to_string(order.size()) +
-                            "   Contexts: " + std::to_string(hosts.size());
+                            "   Contexts: " + std::to_string(host_count);
 
   std::string out;
-  vlink::cli_print_box_header(out, "VLink Launcher Server (Ctrl+C to stop)",
-                              {line1, format_transport_summary(tr), format_proxy_summary(cfg.proxy)},
-                              vlink::cli_panel_width(true), true);
+  if (colorize) {
+    vlink::cli_print_box_header(out, "VLink Launcher Server (Ctrl+C to stop)",
+                                {line1, format_transport_summary(tr), format_proxy_summary(cfg.proxy)},
+                                vlink::cli_panel_width(true), true);
+  } else {
+    if (vlink::Utils::get_env("NO_COLOR").empty()) {
+      vlink::Utils::set_env("NO_COLOR", "1");
+    }
+
+    out = line1 + "\n";
+  }
+
   out += state_enabled ? "Monitor:   " + format_monitor_command(cfg.name, tr) + "\n"
                        : "Monitor:   disabled (--no-state)\n";
   vlink::cli_write_stdout(out);
+
+  std::string err;
+  vlink::Logger::init(cfg.name);
+  const int rc = launcher.serve(filter, state_enabled, &err);
+
+  if (rc != 0 && !err.empty()) {
+    vlink::cli_print_error(err, !plain_mode);
+  }
+
+  return rc;
 }
 
 static int run_control_command(const argparse::ArgumentParser& cmd, vlink::Launcher::ControlOp op, const char* item_arg,
@@ -369,7 +400,7 @@ static int run_control_command(const argparse::ArgumentParser& cmd, vlink::Launc
                        {"affected_units", res.affected_units},
                        {"hint", res.hint},
                        {"elapsed_ms", elapsed_ms}};
-    vlink::cli_write_stdout(out.dump(2) + "\n");
+    vlink::cli_write_json(out);
     return ok ? 0 : 1;
   }
 
@@ -389,11 +420,12 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   const bool plain_mode = inspect_cmd.get<bool>("--plain");
   vlink::Launcher launcher;
   vlink::Launcher::Filter filter;
+  std::vector<std::string> order;
   std::string err;
 
-  if (!load_and_validate_manifest(inspect_cmd, launcher, filter, err)) {
+  if (!load_and_validate_manifest(inspect_cmd, launcher, filter, err, {&order})) {
     if (json_mode) {
-      vlink::cli_write_stdout(nlohmann::json{{"ok", false}, {"error", err}}.dump(2) + "\n");
+      vlink::cli_write_json({{"ok", false}, {"error", err}});
     } else {
       vlink::cli_print_error(err, !plain_mode);
     }
@@ -402,7 +434,6 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   }
 
   const auto& cfg = launcher.config();
-  const auto order = launcher.startup_order(filter);
   const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
   const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order);
 
@@ -467,7 +498,7 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
     nlohmann::json out{{"name", cfg.name}, {"scheduler", cfg.scheduler},     {"scheduler_groups", cfg.scheduler_groups},
                        {"order", order},   {"hosts", std::move(hosts_json)}, {"units", std::move(units)}};
     add_transport_summary(out, cfg);
-    vlink::cli_write_stdout(out.dump(2) + "\n");
+    vlink::cli_write_json(out);
     return 0;
   }
 
@@ -530,6 +561,57 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   return 0;
 }
 
+static int handle_graph_command(const argparse::ArgumentParser& cmd) {
+  const bool schedulers = cmd.get<bool>("--schedulers");
+  const bool text = cmd.get<bool>("--text");
+  const bool dot = cmd.get<bool>("--dot");
+  const bool json = cmd.get<bool>("--json");
+  vlink::Launcher launcher;
+  vlink::Launcher::Filter filter;
+  std::vector<vlink::LauncherDagNode> nodes;
+  std::string err;
+
+  if ((text && dot) || (json && (text || dot))) {
+    err = "Choose only one graph format (--text, --dot or --json).";
+  }
+
+  if (!err.empty() || !load_and_validate_manifest(cmd, launcher, filter, err, {nullptr, nullptr, &nodes, schedulers})) {
+    if (json) {
+      vlink::cli_write_json({{"ok", false}, {"error", err}});
+    } else {
+      vlink::cli_print_error(err, !text);
+    }
+    return 1;
+  }
+
+  const auto& cfg = launcher.config();
+
+  if (json) {
+    auto items = nlohmann::json::array();
+
+    for (const auto& node : nodes) {
+      items.push_back({{"name", node.name},
+                       {schedulers ? "host" : "group", node.group},
+                       {"depends_on", node.deps},
+                       {"after", node.soft_deps}});
+
+      if (schedulers) {
+        items.back()["scheduler"] = node.scheduler;
+      }
+    }
+
+    nlohmann::json out{
+        {"name", cfg.name}, {"graph", schedulers ? "schedulers" : "startup"}, {"nodes", std::move(items)}};
+    vlink::cli_write_json(out);
+  } else if (text || (!dot && VLINK_TERM_OUT.is_tty())) {
+    vlink::cli_write_stdout(vlink::cli_render_graph(cfg.name, nodes, schedulers, vlink::cli_use_color(false, text)));
+  } else {
+    vlink::cli_write_stdout(vlink::launcher_format_dot_graph(cfg.name, nodes));
+  }
+
+  return 0;
+}
+
 int main(int argc, char* argv[]) {
   vlink::Utils::set_console_utf8_output();
   VLINK_TERM_OUT.init();
@@ -539,6 +621,24 @@ int main(int argc, char* argv[]) {
   if (vlink::try_run_launcher_host(argc, argv, host_exit)) {
     return host_exit;
   }
+
+  const auto argument_error = [argc, argv](std::string_view message, const argparse::ArgumentParser* usage = nullptr) {
+    const auto has_flag = [argc, argv](std::string_view flag) {
+      return std::find(argv + 1, argv + argc, flag) != argv + argc;
+    };
+
+    if (has_flag("--json")) {
+      vlink::cli_write_json({{"ok", false}, {"error", message}}, -1);
+    } else {
+      vlink::cli_print_error(message, !has_flag("--plain") && !has_flag("--text"));
+
+      if (usage != nullptr) {
+        std::cerr << *usage;
+      }
+    }
+
+    return 1;
+  };
 
   enum class RoleFilter : uint8_t { kAll = 0, kServer = 1, kCli = 2 };
   RoleFilter role_filter = RoleFilter::kAll;
@@ -566,13 +666,11 @@ int main(int argc, char* argv[]) {
     const bool is_flag = (!token.empty() && token[0] == '-');
 
     if (role_filter == RoleFilter::kServer && is_cli_subcommand(token)) {
-      vlink::cli_print_error("'" + std::string(token) + "' is a CLI command; omit --server or use --cli.");
-      return 1;
+      return argument_error("'" + std::string(token) + "' is a CLI command; omit --server or use --cli.");
     }
 
     if (role_filter == RoleFilter::kCli && is_server_subcommand(token)) {
-      vlink::cli_print_error("'" + std::string(token) + "' is a server command; omit --cli or use --server.");
-      return 1;
+      return argument_error("'" + std::string(token) + "' is a server command; omit --cli or use --server.");
     }
 
     if (role_filter != RoleFilter::kCli && !is_server_subcommand(token) && !is_cli_subcommand(token) && !is_flag &&
@@ -594,6 +692,8 @@ int main(int argc, char* argv[]) {
       "Examples:\n"
       "  vlink-launcher run robot.toml                   Start and supervise a TOML manifest\n"
       "  vlink-launcher inspect robot.toml               Inspect resolved process hosts and limits\n"
+      "  vlink-launcher graph robot.toml --schedulers    View scheduler tasks and dependencies\n"
+      "  vlink-launcher graph robot.toml > startup.dot   Export the startup DAG for Graphviz\n"
       "  vlink-launcher status robot --watch             Interactive keyboard TUI dashboard\n"
       "  vlink-launcher restart-unit robot camera        Restart a single isolated unit\n"
       "  vlink-launcher stop-group robot perception      Stop a co-located process group\n"
@@ -601,9 +701,7 @@ int main(int argc, char* argv[]) {
 
   argparse::ArgumentParser run_cmd("run", VLINK_VERSION, argparse::default_arguments::help);
   run_cmd.add_description("[server] Start and supervise a TOML launch manifest");
-  run_cmd.add_argument("config").help("Path to TOML launch manifest");
-  add_filter_args(run_cmd);
-  run_cmd.add_argument("--env").append().default_value(std::vector<std::string>{}).help("Inject env var KEY=VALUE");
+  add_manifest_args(run_cmd);
   run_cmd.add_argument("--dry-run").flag().help("Validate and print startup plan without executing units");
   run_cmd.add_argument("--json").flag().help("Output --dry-run plan as JSON");
   run_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
@@ -615,37 +713,51 @@ int main(int argc, char* argv[]) {
   argparse::ArgumentParser exec_cmd("exec", VLINK_VERSION, argparse::default_arguments::help);
   exec_cmd.add_description("[server] Run a single module plugin directly without a TOML manifest");
   exec_cmd.add_argument("lib").help("Shared library name or path");
-  exec_cmd.add_argument("--class").default_value(std::string{}).help("Exported module class name");
-  exec_cmd.add_argument("--name").default_value(std::string{}).help("Instance unit name");
-  exec_cmd.add_argument("--plugin-dir").append().default_value(std::vector<std::string>{}).help("Plugin search dir");
-  exec_cmd.add_argument("--params").default_value(std::string("{}")).help("JSON object of module parameters");
-  exec_cmd.add_argument("--remaps").default_value(std::string("{}")).help("JSON object of URL remap rules");
-  exec_cmd.add_argument("--period-ms").scan<'u', uint32_t>().default_value(0U).help("Periodic on_tick interval (ms)");
+  exec_cmd.add_argument("--class").default_value(std::string{}).nargs(1).help("Exported module class name");
+  exec_cmd.add_argument("--name").default_value(std::string{}).nargs(1).help("Instance unit name");
+  exec_cmd.add_argument("--plugin-dir").append().help("Plugin search dir");
+  exec_cmd.add_argument("--params").default_value(std::string("{}")).nargs(1).help("JSON object of module parameters");
+  exec_cmd.add_argument("--remaps").default_value(std::string("{}")).nargs(1).help("JSON object of URL remap rules");
+  exec_cmd.add_argument("--period-ms")
+      .scan<'u', uint32_t>()
+      .default_value(0U)
+      .nargs(1)
+      .help("Periodic on_tick interval (ms)");
   exec_cmd.add_argument("--mode")
       .default_value(std::string("single"))
+      .nargs(1)
       .help("Scheduler mode: single|multi|deterministic");
-  exec_cmd.add_argument("--threads").scan<'u', uint32_t>().default_value(0U).help("Worker threads for --mode multi");
-  exec_cmd.add_argument("--queue").default_value(std::string("normal")).help("Queue: normal|lockfree|priority");
+  exec_cmd.add_argument("--threads").scan<'u', uint32_t>().help("Worker threads for --mode multi");
+  exec_cmd.add_argument("--queue")
+      .default_value(std::string("normal"))
+      .nargs(1)
+      .help("Queue: normal|lockfree|priority");
   exec_cmd.add_argument("--priority")
       .scan<'u', uint16_t>()
       .default_value(static_cast<uint16_t>(vlink::MessageLoop::kNormalPriority))
+      .nargs(1)
       .help("Module task priority");
-  exec_cmd.add_argument("--os-policy").default_value(std::string("default")).help("OS policy: default|fifo|rr");
-  exec_cmd.add_argument("--os-priority").scan<'i', int>().default_value(0).help("OS thread priority");
+  exec_cmd.add_argument("--os-policy")
+      .default_value(std::string("default"))
+      .nargs(1)
+      .help("OS policy: default|fifo|rr");
+  exec_cmd.add_argument("--os-priority").scan<'i', int>().default_value(0).nargs(1).help("OS thread priority");
   exec_cmd.add_argument("--cpus").help("Comma-separated CPU IDs, e.g. 2,3,4");
   exec_cmd.add_argument("--pin-workers").flag().help("Pin one multi-mode worker per CPU in --cpus order");
   exec_cmd.add_argument("--tick-ms")
       .scan<'u', uint32_t>()
       .default_value(0U)
+      .nargs(1)
       .help("Deterministic scheduler auto-tick interval (ms)");
   exec_cmd.add_argument("--stop-timeout-ms")
       .scan<'u', uint32_t>()
       .default_value(3000U)
+      .nargs(1)
       .help("Graceful stop timeout (ms)");
   exec_cmd.add_argument("--no-state").flag().help("Disable VLink control/announce server channels");
   exec_cmd.add_argument("--no-proxy").flag().help("Disable embedded ProxyServer");
   exec_cmd.add_argument("--use-iox").flag().help("Enable embedded Iceoryx RouDi via ProxyServer");
-  exec_cmd.add_argument("--plain").flag().help("Disable ANSI colors and startup banner");
+  exec_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
   add_transport_args(exec_cmd);
 
   argparse::ArgumentParser host_cmd("host", VLINK_VERSION, argparse::default_arguments::help);
@@ -653,8 +765,7 @@ int main(int argc, char* argv[]) {
 
   argparse::ArgumentParser validate_cmd("validate", VLINK_VERSION, argparse::default_arguments::help);
   validate_cmd.add_description("[cli] Validate a TOML launch manifest and optionally check host deployment");
-  validate_cmd.add_argument("config").help("Path to TOML launch manifest");
-  add_filter_args(validate_cmd);
+  add_manifest_args(validate_cmd);
   validate_cmd.add_argument("--deployment")
       .flag()
       .help("Verify host binary, plugin libs/classes, commands, and cwds on this machine");
@@ -663,35 +774,53 @@ int main(int argc, char* argv[]) {
 
   argparse::ArgumentParser inspect_cmd("inspect", VLINK_VERSION, argparse::default_arguments::help);
   inspect_cmd.add_description("[cli] Inspect control and proxy settings, process hosts, groups, policies, and limits");
-  inspect_cmd.add_argument("config").help("Path to TOML launch manifest");
-  add_filter_args(inspect_cmd);
+  add_manifest_args(inspect_cmd);
   inspect_cmd.add_argument("--json").flag().help("Output inspection details as JSON");
   inspect_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
 
   argparse::ArgumentParser graph_cmd("graph", VLINK_VERSION, argparse::default_arguments::help);
-  graph_cmd.add_description("[cli] Export unit startup dependency DAG in Graphviz DOT format");
-  graph_cmd.add_argument("config").help("Path to TOML launch manifest");
-  add_filter_args(graph_cmd);
+  graph_cmd.add_description("[cli] Show the startup or scheduler DAGs (text in a terminal, DOT when redirected)");
+  add_manifest_args(graph_cmd);
+  graph_cmd.add_argument("--schedulers").flag().help("Show task dependencies within each scheduler");
+  graph_cmd.add_argument("--text").flag().help("List nodes and predecessors in plain text");
+  graph_cmd.add_argument("--dot").flag().help("Output Graphviz DOT, including in a terminal");
+  graph_cmd.add_argument("--json").flag().help("Output graph nodes and dependencies as JSON");
 
   argparse::ArgumentParser ps_cmd("ps", VLINK_VERSION, argparse::default_arguments::help);
   ps_cmd.add_description("[cli] Discover running vlink-launcher server instances over VLink");
   ps_cmd.add_argument("--timeout-ms")
       .scan<'u', uint32_t>()
       .default_value(550U)
+      .nargs(1)
       .help("Instance discovery window in ms (maximum 10000)");
   add_transport_args(ps_cmd);
   ps_cmd.add_argument("--json").flag().help("Output instance list as JSON");
   ps_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
 
+  std::string unit_filter;
+  std::string group_filter;
+  const char* empty_filter = nullptr;
+  const auto add_filter = [&empty_filter](argparse::ArgumentParser& cmd, const char* option,
+                                          std::string& filter) -> argparse::Argument& {
+    return cmd.add_argument(option).action([&filter, &empty_filter, option](const std::string& value) {
+      if (value.empty()) {
+        empty_filter = option;
+      }
+
+      filter = value;
+    });
+  };
+
   argparse::ArgumentParser status_cmd("status", VLINK_VERSION, argparse::default_arguments::help);
   status_cmd.add_description("[cli] Show unit status, failure reasons, and optional interactive TUI (--watch)");
   status_cmd.add_argument("target").help("Launcher instance name or PID");
-  status_cmd.add_argument("--unit").default_value(std::string{}).help("Show detailed view for a single unit");
+  add_filter(status_cmd, "--unit", unit_filter).help("Show detailed view for a single unit");
   status_cmd.add_argument("--schedulers").flag().help("Show in-process scheduler queues, policies and frame timings");
   status_cmd.add_argument("--watch").flag().help("Live auto-refresh view; interactive keyboard TUI on TTY");
   status_cmd.add_argument("--interval-ms")
       .scan<'u', uint32_t>()
       .default_value(500U)
+      .nargs(1)
       .help("Refresh interval for --watch (ms)");
   add_transport_args(status_cmd);
   status_cmd.add_argument("--json").flag().help("Output status snapshot (or NDJSON stream with --watch)");
@@ -700,9 +829,13 @@ int main(int argc, char* argv[]) {
   argparse::ArgumentParser top_cmd("top", VLINK_VERSION, argparse::default_arguments::help);
   top_cmd.add_description("[cli] Launch interactive keyboard TUI dashboard for a running instance");
   top_cmd.add_argument("target").help("Launcher instance name or PID");
-  top_cmd.add_argument("--unit").default_value(std::string{}).help("Initial unit filter");
+  add_filter(top_cmd, "--unit", unit_filter).help("Initial unit filter");
   top_cmd.add_argument("--schedulers").flag().help("Open the in-process scheduler view");
-  top_cmd.add_argument("--interval-ms").scan<'u', uint32_t>().default_value(500U).help("Refresh interval (ms)");
+  top_cmd.add_argument("--interval-ms")
+      .scan<'u', uint32_t>()
+      .default_value(500U)
+      .nargs(1)
+      .help("Refresh interval (ms)");
   add_transport_args(top_cmd);
   top_cmd.add_argument("--plain").flag().help("Disable interactive TUI and emit plain snapshots");
 
@@ -712,7 +845,8 @@ int main(int argc, char* argv[]) {
   stop_cmd.add_argument("--timeout-ms")
       .scan<'u', uint32_t>()
       .default_value(5000U)
-      .help("Maximum wait time for process exit (ms)");
+      .nargs(1)
+      .help("Maximum wait time for instance shutdown (ms)");
   add_transport_args(stop_cmd);
   stop_cmd.add_argument("--json").flag().help("Output stop result as JSON");
   stop_cmd.add_argument("--plain").flag().help("Disable ANSI colors");
@@ -744,10 +878,11 @@ int main(int argc, char* argv[]) {
   argparse::ArgumentParser wait_ready_cmd("wait-ready", VLINK_VERSION, argparse::default_arguments::help);
   wait_ready_cmd.add_description("[cli] Wait until a running instance (or one unit) reports ready");
   wait_ready_cmd.add_argument("target").help("Launcher instance name or PID");
-  wait_ready_cmd.add_argument("--unit").default_value(std::string{}).help("Wait for a single unit");
+  add_filter(wait_ready_cmd, "--unit", unit_filter).help("Wait for a single unit");
   wait_ready_cmd.add_argument("--timeout-ms")
       .scan<'u', uint32_t>()
       .default_value(10000U)
+      .nargs(1)
       .help("Maximum readiness wait time (ms)");
   add_transport_args(wait_ready_cmd);
   wait_ready_cmd.add_argument("--json").flag().help("Output readiness result as JSON");
@@ -756,9 +891,10 @@ int main(int argc, char* argv[]) {
   argparse::ArgumentParser events_cmd("events", VLINK_VERSION, argparse::default_arguments::help);
   events_cmd.add_description("[cli] Show recent bounded lifecycle events of a running instance");
   events_cmd.add_argument("target").help("Launcher instance name or PID");
-  events_cmd.add_argument("--unit").default_value(std::string{}).help("Filter events by recorded unit name");
-  events_cmd.add_argument("--last").scan<'u', uint32_t>().default_value(20U).help(
-      "Number of most recent events to show (0 = all)");
+  add_filter(events_cmd, "--unit", unit_filter).help("Filter events by recorded unit name");
+  add_filter(events_cmd, "--group", group_filter).help("Filter events by recorded group name");
+  events_cmd.add_argument("--last").scan<'u', uint32_t>().default_value(20U).nargs(1).help(
+      "Number of most recent matching events to show (0 = all)");
   add_transport_args(events_cmd);
   events_cmd.add_argument("--json").flag().help("Output events as JSON");
   events_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
@@ -766,7 +902,7 @@ int main(int argc, char* argv[]) {
   argparse::ArgumentParser list_cmd("list", VLINK_VERSION, argparse::default_arguments::help);
   list_cmd.add_description("[cli] List exported module class names from a shared library plugin");
   list_cmd.add_argument("lib").help("Shared library name or path");
-  list_cmd.add_argument("--plugin-dir").append().default_value(std::vector<std::string>{}).help("Plugin search dir");
+  list_cmd.add_argument("--plugin-dir").append().help("Plugin search dir");
   list_cmd.add_argument("--json").flag().help("Output module list as JSON");
 
   std::vector<argparse::ArgumentParser*> registered_subparsers;
@@ -790,94 +926,60 @@ int main(int argc, char* argv[]) {
   try {
     program.parse_args(effective_args);
   } catch (const std::exception& ex) {
-    vlink::cli_print_error(ex.what());
-
     for (const auto* sp : registered_subparsers) {
       if (program.is_subcommand_used(*sp)) {
-        std::cerr << *sp;
-        return 1;
+        return argument_error(ex.what(), sp);
       }
     }
 
-    std::cerr << program;
-    return 1;
+    return argument_error(ex.what(), &program);
+  }
+
+  if (empty_filter != nullptr) {
+    return argument_error(std::string(empty_filter) + " requires a non-empty name.");
   }
 
   if (role_filter != RoleFilter::kCli && program.is_subcommand_used(run_cmd)) {
     const bool plain_mode = run_cmd.get<bool>("--plain");
     const bool json_mode = run_cmd.get<bool>("--json");
     const bool dry_run = run_cmd.get<bool>("--dry-run");
-    const bool no_proxy = run_cmd.get<bool>("--no-proxy");
-    const bool use_iox = run_cmd.get<bool>("--use-iox");
 
-    if (json_mode && !dry_run) {
-      vlink::cli_print_error("--json is only supported with --dry-run.", false);
-      return 1;
-    }
-
-    auto emit_run_err = [plain_mode, json_mode](const std::string& message) {
+    auto emit_run_err = [plain_mode, json_mode, dry_run](const std::string& message) {
       if (json_mode) {
-        vlink::cli_write_stdout(nlohmann::json{{"ok", false}, {"dry_run", true}, {"error", message}}.dump(2) + "\n");
+        vlink::cli_write_json({{"ok", false}, {"dry_run", dry_run}, {"error", message}});
       } else {
         vlink::cli_print_error(message, !plain_mode);
       }
     };
 
-    if (no_proxy && use_iox) {
+    if (json_mode && !dry_run) {
+      emit_run_err("--json is only supported with --dry-run.");
+      return 1;
+    }
+
+    if (run_cmd.get<bool>("--no-proxy") && run_cmd.get<bool>("--use-iox")) {
       emit_run_err("--no-proxy and --use-iox cannot be used together.");
       return 1;
     }
 
     vlink::Launcher launcher;
     vlink::Launcher::Filter filter;
+    std::vector<std::string> order;
     std::string err;
-    std::vector<std::pair<std::string, std::string>> parsed_env;
-    const auto env_pairs = run_cmd.get<std::vector<std::string>>("--env");
 
-    if (!env_pairs.empty() && !parse_cli_env_overrides(env_pairs, parsed_env, err)) {
-      emit_run_err(err);
-      return 1;
-    }
-
-    if (!extract_filter(run_cmd, filter, err)) {
-      emit_run_err(err);
-      return 1;
-    }
-
-    auto apply_overrides = [&parsed_env, &run_cmd, no_proxy, use_iox](vlink::Launcher::Config& cfg) {
-      for (auto& proc : cfg.processes) {
-        for (const auto& kv : parsed_env) {
-          proc.env[kv.first] = kv.second;
-        }
-      }
-
-      apply_transport_args(run_cmd, cfg.transport);
-
-      if (no_proxy) {
-        cfg.proxy.enabled = false;
-      }
-
-      if (use_iox) {
-        cfg.proxy.enabled = true;
-        cfg.proxy.use_iox = true;
-      }
-    };
-
-    if (!vlink::launcher_load_file_with_overrides(launcher, run_cmd.get<std::string>("config"),
-                                                  std::move(apply_overrides), filter, &err)) {
+    if (!load_and_validate_manifest(run_cmd, launcher, filter, err, {&order}, true)) {
       emit_run_err(err);
       return 1;
     }
 
     if (dry_run) {
       const auto& cfg = launcher.config();
-      const auto order = launcher.startup_order(filter);
       const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
 
       if (json_mode) {
         nlohmann::json out{{"dry_run", true}, {"name", cfg.name}, {"order", order}};
         add_transport_summary(out, cfg);
-        vlink::cli_write_stdout(out.dump(2) + "\n");
+        vlink::cli_write_json(out);
       } else {
         const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order);
         const std::string clean_name = vlink::cli_sanitize_text(cfg.name);
@@ -899,17 +1001,7 @@ int main(int argc, char* argv[]) {
       return 0;
     }
 
-    const bool state_enabled = !run_cmd.get<bool>("--no-state");
-    const bool colorize = vlink::cli_use_color(false, plain_mode);
-    print_server_startup_banner(launcher, filter, state_enabled, colorize);
-    vlink::Logger::init(launcher.config().name);
-    const int rc = launcher.serve(filter, state_enabled, &err);
-
-    if (rc != 0 && !err.empty()) {
-      vlink::cli_print_error(err, !plain_mode);
-    }
-
-    return rc;
+    return serve_launcher(launcher, filter, order, !run_cmd.get<bool>("--no-state"), plain_mode);
   }
 
   if (role_filter != RoleFilter::kCli && program.is_subcommand_used(exec_cmd)) {
@@ -988,32 +1080,22 @@ int main(int argc, char* argv[]) {
     cfg.name = mod.name;
     cfg.scheduler.name = mod.name;
 
-    try {
-      const auto params_json = nlohmann::json::parse(mod.params_json);
-
-      if (!params_json.is_object()) {
-        vlink::cli_print_error("--params must be a JSON object.", !plain_mode);
-        return 1;
-      }
-
-      const auto remap_json = nlohmann::json::parse(exec_cmd.get<std::string>("--remaps"));
+    {
+      const auto remap_json = nlohmann::json::parse(exec_cmd.get<std::string>("--remaps"), nullptr, false);
 
       if (!remap_json.is_object()) {
-        vlink::cli_print_error("--remaps must be a JSON object.", !plain_mode);
+        vlink::cli_print_error("--remaps must be a valid JSON object.", !plain_mode);
         return 1;
       }
 
-      for (auto it = remap_json.begin(); it != remap_json.end(); ++it) {
-        if (!it.value().is_string()) {
+      for (const auto& item : remap_json.items()) {
+        if (!item.value().is_string()) {
           vlink::cli_print_error("--remaps values must be strings.", !plain_mode);
           return 1;
         }
 
-        mod.remaps.emplace(it.key(), it.value().get<std::string>());
+        mod.remaps.emplace(item.key(), item.value().get<std::string>());
       }
-    } catch (const std::exception& ex) {
-      vlink::cli_print_error(std::string("Invalid JSON argument: ") + ex.what(), !plain_mode);
-      return 1;
     }
 
     cfg.modules.push_back(std::move(mod));
@@ -1026,29 +1108,23 @@ int main(int argc, char* argv[]) {
       return 1;
     }
 
-    const bool state_enabled = !exec_cmd.get<bool>("--no-state");
-    print_server_startup_banner(launcher, {}, state_enabled, vlink::cli_use_color(false, plain_mode));
-    vlink::Logger::init(launcher.config().name);
-    const int rc = launcher.serve({}, state_enabled, &err);
-
-    if (rc != 0 && !err.empty()) {
-      vlink::cli_print_error(err, !plain_mode);
-    }
-
-    return rc;
+    return serve_launcher(launcher, {}, {launcher.config().modules.front().name}, !exec_cmd.get<bool>("--no-state"),
+                          plain_mode);
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(validate_cmd)) {
     const bool json_mode = validate_cmd.get<bool>("--json");
     const bool plain_mode = validate_cmd.get<bool>("--plain");
-    const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
     vlink::Launcher launcher;
     vlink::Launcher::Filter filter;
+    std::vector<std::string> order;
     std::string err;
+    vlink::LauncherPlan plan{&order};
+    plan.deployment = validate_cmd.get<bool>("--deployment");
 
-    if (!load_and_validate_manifest(validate_cmd, launcher, filter, err)) {
+    if (!load_and_validate_manifest(validate_cmd, launcher, filter, err, plan)) {
       if (json_mode) {
-        vlink::cli_write_stdout(nlohmann::json{{"valid", false}, {"error", err}}.dump(2) + "\n");
+        vlink::cli_write_json({{"valid", false}, {"error", err}});
       } else {
         vlink::cli_print_error(err, !plain_mode);
       }
@@ -1056,14 +1132,14 @@ int main(int argc, char* argv[]) {
       return 1;
     }
 
-    const auto order = launcher.startup_order(filter);
-    const bool check_deploy = validate_cmd.get<bool>("--deployment");
+    const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
 
-    if (check_deploy) {
+    if (plan.deployment) {
       vlink::Logger::set_console_level(json_mode ? vlink::Logger::kOff : vlink::Logger::kError);
       std::vector<vlink::Launcher::DeploymentCheckItem> items;
       std::string deploy_err;
-      const bool deploy_ok = launcher.validate_deployment(filter, items, &deploy_err);
+      const size_t failed_n = vlink::launcher_check_deployment(launcher.config(), filter, order, items, &deploy_err);
+      const bool deploy_ok = failed_n == 0U;
 
       if (json_mode) {
         nlohmann::json checks = nlohmann::json::array();
@@ -1079,21 +1155,14 @@ int main(int argc, char* argv[]) {
 
         nlohmann::json out{{"valid", deploy_ok}, {"deployment_ok", deploy_ok}, {"name", launcher.config().name},
                            {"order", order},     {"error", deploy_err},        {"checks", std::move(checks)}};
-        vlink::cli_write_stdout(out.dump(2) + "\n");
+        vlink::cli_write_json(out);
         return deploy_ok ? 0 : 1;
       }
 
-      size_t passed_n = 0U;
-      size_t failed_n = 0U;
+      const size_t passed_n = items.size() - failed_n;
       size_t w_unit = 14U;
 
       for (const auto& it : items) {
-        if (it.ok) {
-          ++passed_n;
-        } else {
-          ++failed_n;
-        }
-
         const size_t unit_w = vlink::cli_display_width(vlink::cli_sanitize_text(it.unit));
         w_unit = std::max(w_unit, std::min<size_t>(28U, unit_w + 2U));
       }
@@ -1155,7 +1224,7 @@ int main(int argc, char* argv[]) {
 
     if (json_mode) {
       nlohmann::json out{{"valid", true}, {"name", launcher.config().name}, {"order", order}};
-      vlink::cli_write_stdout(out.dump(2) + "\n");
+      vlink::cli_write_json(out);
     } else {
       const auto hosts = vlink::launcher_resolve_inspect_hosts(launcher.config(), filter, order);
       vlink::cli_print_action_ok("Manifest '" + launcher.config().name + "' valid (" + std::to_string(order.size()) +
@@ -1178,17 +1247,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(graph_cmd)) {
-    vlink::Launcher launcher;
-    vlink::Launcher::Filter filter;
-    std::string err;
-
-    if (!load_and_validate_manifest(graph_cmd, launcher, filter, err)) {
-      vlink::cli_print_error(err);
-      return 1;
-    }
-
-    vlink::cli_write_stdout(launcher.export_dot(filter));
-    return 0;
+    return handle_graph_command(graph_cmd);
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(ps_cmd)) {
@@ -1203,18 +1262,14 @@ int main(int argc, char* argv[]) {
       vlink::Logger::set_console_level(vlink::Logger::kOff);
     }
 
-    if (vlink::launcher::validate_transport_opts(vlink::launcher::to_raw_transport_opts(transport), "", &tr_err)) {
-      try {
-        vlink::CliProgressGuard progress("Discovering running launcher instances", colorize);
-        instances = vlink::Launcher::list_instances(transport, ps_cmd.get<uint32_t>("--timeout-ms"));
-      } catch (const vlink::Exception::RuntimeError& ex) {
-        tr_err = ex.what();
-      }
+    {
+      vlink::CliProgressGuard progress("Discovering running launcher instances", colorize);
+      instances = vlink::Launcher::list_instances(transport, ps_cmd.get<uint32_t>("--timeout-ms"), &tr_err);
     }
 
     if (!tr_err.empty()) {
       if (json_mode) {
-        vlink::cli_write_stdout(nlohmann::json{{"ok", false}, {"error", tr_err}}.dump(2) + "\n");
+        vlink::cli_write_json({{"ok", false}, {"error", tr_err}});
       } else {
         vlink::cli_print_error(tr_err, !plain_mode);
       }
@@ -1240,7 +1295,7 @@ int main(int argc, char* argv[]) {
                                      {"config_path", inst.config_path}});
       }
 
-      vlink::cli_write_stdout(arr.dump(2) + "\n");
+      vlink::cli_write_json(arr);
       return 0;
     }
 
@@ -1336,7 +1391,6 @@ int main(int argc, char* argv[]) {
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(status_cmd)) {
     const auto target = status_cmd.get<std::string>("target");
-    const auto unit_filter = status_cmd.get<std::string>("--unit");
     const bool schedulers = status_cmd.get<bool>("--schedulers");
     const bool watch = status_cmd.get<bool>("--watch");
     const auto interval_ms = status_cmd.get<uint32_t>("--interval-ms");
@@ -1368,7 +1422,7 @@ int main(int argc, char* argv[]) {
 
     if (!queried || !vlink::cli_validate_unit_filter(info, unit_filter, err)) {
       if (json_mode) {
-        vlink::cli_write_stdout(nlohmann::json{{"ok", false}, {"error", err}}.dump(2) + "\n");
+        vlink::cli_write_json({{"ok", false}, {"error", err}});
       } else {
         vlink::cli_print_error(err, !plain_mode);
       }
@@ -1377,7 +1431,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (json_mode) {
-      vlink::cli_write_stdout(vlink::cli_instance_info_to_json(info, unit_filter, true, schedulers).dump(2) + "\n");
+      vlink::cli_write_json(vlink::cli_instance_info_to_json(info, unit_filter, true, schedulers));
       return 0;
     }
 
@@ -1387,7 +1441,7 @@ int main(int argc, char* argv[]) {
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(top_cmd)) {
     const auto transport = extract_transport_args(top_cmd);
-    return vlink::cli_run_interactive_status_tui(top_cmd.get<std::string>("target"), top_cmd.get<std::string>("--unit"),
+    return vlink::cli_run_interactive_status_tui(top_cmd.get<std::string>("target"), unit_filter,
                                                  top_cmd.get<uint32_t>("--interval-ms"), top_cmd.get<bool>("--plain"),
                                                  false, transport, top_cmd.get<bool>("--schedulers"));
   }
@@ -1404,6 +1458,19 @@ int main(int argc, char* argv[]) {
       vlink::Logger::set_console_level(vlink::Logger::kOff);
     }
 
+#if defined(VLINK_SUPPORT_SHM) && !defined(_WIN32)
+    const auto tr = vlink::launcher::to_transport_opts(transport);
+    int32_t pid{0};
+
+    // Embedded RouDi sends SIGTERM to registered clients while stop waits for disconnection.
+    if (vlink::launcher::resolve_channel_scheme(tr.status_url, tr) == "shm" ||
+        vlink::launcher::resolve_channel_scheme(tr.control_url, tr) == "shm" ||
+        (vlink::launcher_parse_decimal_pid(target, pid) &&
+         vlink::launcher::resolve_channel_scheme(tr.announce_url, tr) == "shm")) {
+      std::signal(SIGTERM, SIG_IGN);
+    }
+#endif
+
     vlink::ElapsedTimer elapsed;
     elapsed.start();
     std::string err;
@@ -1418,7 +1485,7 @@ int main(int argc, char* argv[]) {
 
     if (json_mode) {
       nlohmann::json out{{"ok", ok}, {"instance", target}, {"elapsed_ms", elapsed_ms}, {"error", err}};
-      vlink::cli_write_stdout(out.dump(2) + "\n");
+      vlink::cli_write_json(out);
       return ok ? 0 : 1;
     }
 
@@ -1463,7 +1530,6 @@ int main(int argc, char* argv[]) {
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(wait_ready_cmd)) {
     const auto target = wait_ready_cmd.get<std::string>("target");
-    const auto unit_filter = wait_ready_cmd.get<std::string>("--unit");
     const auto timeout_ms = wait_ready_cmd.get<uint32_t>("--timeout-ms");
     const bool json_mode = wait_ready_cmd.get<bool>("--json");
     const bool plain_mode = wait_ready_cmd.get<bool>("--plain");
@@ -1476,48 +1542,31 @@ int main(int argc, char* argv[]) {
 
     vlink::ElapsedTimer elapsed;
     elapsed.start();
-    std::string detail;
-    std::string err;
-    bool ok = false;
-
-    {
-      const std::string label = unit_filter.empty() ? ("Waiting for '" + target + "' readiness")
-                                                    : ("Waiting for '" + target + ":" + unit_filter + "' readiness");
-      vlink::CliProgressGuard progress(label, colorize);
-      ok = vlink::Launcher::wait_instance_ready(target, unit_filter, timeout_ms, &detail, &err, transport);
-    }
-
-    const uint64_t elapsed_ms = elapsed.get();
-    const bool timed_out = (!ok && vlink::Helpers::has_startwith(err, "Timed out"));
-    int exit_rc = 0;
-
-    if (!ok) {
-      exit_rc = timed_out ? 2 : 1;
-    }
+    const std::string label = unit_filter.empty() ? ("Waiting for '" + target + "' readiness")
+                                                  : ("Waiting for '" + target + ":" + unit_filter + "' readiness");
+    vlink::CliProgressGuard progress(label, colorize);
+    const auto result = vlink::Launcher::wait_instance_ready(target, unit_filter, timeout_ms, transport);
+    progress.clear();
 
     if (json_mode) {
-      nlohmann::json out{{"ready", ok},
-                         {"instance", target},
-                         {"unit", unit_filter},
-                         {"timed_out", timed_out},
-                         {"elapsed_ms", elapsed_ms},
-                         {"detail", ok ? detail : err}};
-      vlink::cli_write_stdout(out.dump(2) + "\n");
-      return exit_rc;
+      nlohmann::json out{{"ready", result.ready},         {"instance", target},          {"unit", unit_filter},
+                         {"timed_out", result.timed_out}, {"elapsed_ms", elapsed.get()}, {"detail", result.detail}};
+      vlink::cli_write_json(out);
+    } else if (result.ready) {
+      vlink::cli_print_action_ok(result.detail, colorize);
+    } else {
+      vlink::cli_print_error(result.detail, !plain_mode);
     }
 
-    if (!ok) {
-      vlink::cli_print_error(err, !plain_mode);
-      return exit_rc;
+    if (result.ready) {
+      return 0;
     }
 
-    vlink::cli_print_action_ok(detail, colorize);
-    return 0;
+    return result.timed_out ? 2 : 1;
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(events_cmd)) {
     const auto target = events_cmd.get<std::string>("target");
-    const auto unit_filter = events_cmd.get<std::string>("--unit");
     const auto last_n = events_cmd.get<uint32_t>("--last");
     const bool json_mode = events_cmd.get<bool>("--json");
     const bool plain_mode = events_cmd.get<bool>("--plain");
@@ -1535,7 +1584,7 @@ int main(int argc, char* argv[]) {
     {
       vlink::CliProgressGuard progress("Fetching events from '" + target + "'", colorize);
       vlink::LauncherClient client(target, transport);
-      const uint32_t max_events = json_mode && unit_filter.empty() && last_n > 0U
+      const uint32_t max_events = json_mode && unit_filter.empty() && group_filter.empty() && last_n > 0U
                                       ? std::min(last_n, vlink::kLauncherMaxLifecycleEvents)
                                       : vlink::kLauncherMaxLifecycleEvents;
       queried = client.query(info, max_events, false, vlink::launcher_query_timeout_ms(target), &err);
@@ -1543,7 +1592,7 @@ int main(int argc, char* argv[]) {
 
     if (!queried) {
       if (json_mode) {
-        vlink::cli_write_stdout(nlohmann::json{{"ok", false}, {"error", err}}.dump(2) + "\n");
+        vlink::cli_write_json({{"ok", false}, {"error", err}});
       } else {
         vlink::cli_print_error(err, !plain_mode);
       }
@@ -1551,33 +1600,7 @@ int main(int argc, char* argv[]) {
       return 1;
     }
 
-    if (json_mode) {
-      std::vector<const vlink::Launcher::LifecycleEvent*> matched;
-
-      for (const auto& ev : info.events) {
-        if (unit_filter.empty() || ev.unit == unit_filter) {
-          matched.push_back(&ev);
-        }
-      }
-
-      const size_t total = matched.size();
-      const size_t take = (last_n == 0U || static_cast<size_t>(last_n) >= total) ? total : static_cast<size_t>(last_n);
-      nlohmann::json arr = nlohmann::json::array();
-
-      for (size_t i = total - take; i < total; ++i) {
-        arr.push_back(vlink::cli_lifecycle_event_to_json(*matched[i]));
-      }
-
-      nlohmann::json out{{"name", info.name}, {"pid", info.pid}, {"events", std::move(arr)}};
-      vlink::cli_write_stdout(out.dump(2) + "\n");
-      return 0;
-    }
-
-    const std::string rendered =
-        vlink::cli_render_events_table(info, unit_filter, static_cast<size_t>(last_n), colorize);
-
-    vlink::cli_write_stdout(rendered);
-
+    vlink::cli_print_events(info, {unit_filter, group_filter}, last_n, json_mode, colorize);
     return 0;
   }
 
@@ -1595,7 +1618,7 @@ int main(int argc, char* argv[]) {
 
     if (!err.empty()) {
       if (json_mode) {
-        vlink::cli_write_stdout(nlohmann::json{{"ok", false}, {"lib", lib_name}, {"error", err}}.dump(2) + "\n");
+        vlink::cli_write_json({{"ok", false}, {"lib", lib_name}, {"error", err}});
       } else {
         vlink::cli_print_error(err);
       }
@@ -1605,7 +1628,7 @@ int main(int argc, char* argv[]) {
 
     if (json_mode) {
       nlohmann::json out{{"lib", lib_name}, {"modules", names}};
-      vlink::cli_write_stdout(out.dump(2) + "\n");
+      vlink::cli_write_json(out);
       return 0;
     }
 

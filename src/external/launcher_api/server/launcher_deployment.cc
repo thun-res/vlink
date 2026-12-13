@@ -29,9 +29,9 @@
 #include <vlink/base/utils.h>
 //
 #include <algorithm>
-#include <array>
 #include <deque>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -59,15 +59,12 @@
 
 namespace vlink {
 
-std::deque<std::string> launcher_build_plugin_search_paths(const std::vector<std::string>& extra_dirs) {
-  std::deque<std::string> paths = Plugin::default_search_path();
-  const auto env_dirs = Helpers::split_any(Utils::get_env("VLINK_LAUNCHER_PLUGIN_DIR"));
+std::deque<std::string> launcher_build_plugin_search_paths(const std::vector<std::string>& extra_dirs,
+                                                           const std::string& app_dir) {
+  std::deque<std::string> paths = Plugin::default_search_path(app_dir);
+  auto env_dirs = Helpers::split_any(Utils::get_env("VLINK_LAUNCHER_PLUGIN_DIR"), ",");
 
-  for (size_t i = env_dirs.size(); i > 0U; --i) {
-    if (!env_dirs[i - 1U].empty()) {
-      paths.push_front(env_dirs[i - 1U]);
-    }
-  }
+  paths.insert(paths.begin(), std::make_move_iterator(env_dirs.begin()), std::make_move_iterator(env_dirs.end()));
 
   for (size_t i = extra_dirs.size(); i > 0U; --i) {
     if (!extra_dirs[i - 1U].empty()) {
@@ -188,212 +185,112 @@ static bool resolve_executable_path(std::string_view cmd, std::string_view cwd,
     return false;
   }
 
-#ifdef _WIN32
-  static constexpr std::array<std::string_view, 2> kWinDirectExts{".exe", ".com"};
-
-  auto has_win_exec_ext = [](const std::filesystem::path& p) -> bool {
-    const std::string ext = launcher_to_lower_ascii(Helpers::path_to_string(p.extension()));
-
-    if (ext.empty()) {
-      return false;
-    }
-
-    return std::find(kWinDirectExts.begin(), kWinDirectExts.end(), ext) != kWinDirectExts.end();
-  };
-#endif
-
-  auto is_exec_file = [
-#ifdef _WIN32
-                          &has_win_exec_ext
-#endif
-  ](const std::filesystem::path& p) -> bool {
+  auto try_candidate = [&resolved_out](const std::filesystem::path& p) {
     std::error_code ec;
 
     if (!std::filesystem::is_regular_file(p, ec) || ec) {
       return false;
     }
 
-#ifdef _WIN32
-    return has_win_exec_ext(p);
-#else
-    return ::access(Helpers::path_to_string(p).c_str(), X_OK) == 0;
-#endif
-  };
-
-  auto try_candidate = [&is_exec_file, &resolved_out](const std::filesystem::path& cand) -> bool {
-    if (is_exec_file(cand)) {
-      resolved_out = safe_canonical_string(cand);
-      return true;
-    }
-
-#ifdef _WIN32
-    if (cand.extension().empty()) {
-      const std::string base = Helpers::path_to_string(cand);
-
-      for (const auto ext : kWinDirectExts) {
-        const std::filesystem::path with_ext = launcher_utf8_path(base + std::string(ext));
-
-        if (is_exec_file(with_ext)) {
-          resolved_out = safe_canonical_string(with_ext);
-          return true;
-        }
-      }
-    }
-#endif
-    return false;
-  };
-
-  const std::filesystem::path cwd_path = cwd.empty() ? std::filesystem::path{} : launcher_utf8_path(cwd);
-  const bool has_sep = (cmd.find('/') != std::string_view::npos || cmd.find('\\') != std::string_view::npos);
-
-  if (has_sep) {
-    std::filesystem::path direct = launcher_utf8_path(cmd);
-
 #ifndef _WIN32
-    if (direct.is_relative() && !cwd_path.empty()) {
-      direct = cwd_path / direct;
+    if (::access(p.c_str(), X_OK) != 0) {
+      return false;
     }
 #endif
 
-    return try_candidate(direct);
-  }
-
-  std::string path_env;
-
-#ifdef _WIN32
-  (void)env;
-  path_env = Utils::get_env("PATH");
-#else
-  bool has_env_path = false;
-
-  for (const auto& kv : env) {
-    if (kv.first == "PATH") {
-      path_env = kv.second;
-      has_env_path = true;
-      break;
-    }
-  }
-
-  if (!has_env_path) {
-    path_env = Utils::get_env("PATH", "/bin:/usr/bin");
-  }
-#endif
-
-  std::vector<std::filesystem::path> search_dirs;
-
-  auto append_path_dir = [&search_dirs, &cwd_path](std::string_view raw_dir) {
-    if (raw_dir.empty()) {
-      return;
-    }
-
-    std::filesystem::path dp = launcher_utf8_path(raw_dir);
-
-    if (dp.is_relative() && !cwd_path.empty()) {
-      dp = cwd_path / dp;
-    }
-
-    search_dirs.push_back(std::move(dp));
+    resolved_out = safe_canonical_string(p);
+    return true;
   };
 
+  auto cmd_path = launcher_utf8_path(cmd);
+
 #ifdef _WIN32
-  const std::string self_dir = Utils::get_app_dir();
+  (void)cwd;
+  (void)env;
+  const std::string ext = launcher_to_lower_ascii(Helpers::path_to_string(cmd_path.extension()));
 
-  if (!self_dir.empty()) {
-    search_dirs.push_back(launcher_utf8_path(self_dir));
-  }
-
-  for (const auto d : Helpers::split_any_view(path_env, ";")) {
-    append_path_dir(d);
-  }
-#else
-  size_t start = 0U;
-
-  while (start <= path_env.size()) {
-    const size_t end = path_env.find(':', start);
-    const std::string_view seg = (end == std::string::npos) ? std::string_view(path_env).substr(start)
-                                                            : std::string_view(path_env).substr(start, end - start);
-    append_path_dir(seg.empty() ? std::string_view(".") : seg);
-
-    if (end == std::string::npos) {
-      break;
-    }
-
-    start = end + 1U;
-  }
-#endif
-
-  const std::filesystem::path cmd_path = launcher_utf8_path(cmd);
-
-  for (const auto& dir : search_dirs) {
-    if (try_candidate(dir / cmd_path)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-static bool resolve_plugin_library_path(std::string_view lib_name, const std::vector<std::string>& plugin_dirs,
-                                        std::string& resolved_out) {
-  resolved_out.clear();
-
-  if (lib_name.empty()) {
+  if (!ext.empty() && ext != ".exe" && ext != ".com") {
     return false;
   }
 
-#ifdef _WIN32
-  static constexpr std::string_view kPrefix = "";
-  static constexpr std::string_view kSuffix = ".dll";
-  const bool has_suffix = Helpers::has_endwith(launcher_to_lower_ascii(lib_name), kSuffix);
-#elif defined(__APPLE__)
-  static constexpr std::string_view kPrefix = "lib";
-  static constexpr std::string_view kSuffix = ".dylib";
-  const bool has_suffix = Helpers::has_endwith(lib_name, kSuffix);
+  if (cmd_path.has_parent_path()) {
+    return try_candidate(cmd_path);
+  }
+
+  if (ext.empty()) {
+    cmd_path += L".exe";
+  }
+
+  std::wstring search = Helpers::string_to_wstring(Utils::get_app_dir());
+
+  if (::NeedCurrentDirectoryForExePathW(cmd_path.c_str())) {
+    search.append(L";.");
+  }
+
+  wchar_t buf[MAX_PATH];
+  const UINT sys_len = ::GetSystemDirectoryW(buf, MAX_PATH);
+
+  if (sys_len > 0U && sys_len < MAX_PATH) {
+    search.append(L";").append(buf, sys_len);
+  }
+
+  const UINT win_len = ::GetWindowsDirectoryW(buf, MAX_PATH);
+
+  if (win_len > 0U && win_len < MAX_PATH) {
+    search.append(L";").append(buf, win_len).append(L"\\System;").append(buf, win_len);
+  }
+
+  search.append(L";").append(Helpers::string_to_wstring(Utils::get_env("PATH")));
+  const DWORD len = ::SearchPathW(search.c_str(), cmd_path.c_str(), nullptr, MAX_PATH, buf, nullptr);
+  return len > 0U && len < MAX_PATH && try_candidate(buf);
 #else
-  static constexpr std::string_view kPrefix = "lib";
-  static constexpr std::string_view kSuffix = ".so";
-  const bool has_suffix = Helpers::has_endwith(lib_name, kSuffix);
+  const auto cwd_path = launcher_utf8_path(cwd);
+
+  if (cmd_path.has_parent_path()) {
+    return try_candidate(cwd_path / cmd_path);
+  }
+
+  const auto it = env.find("PATH");
+  const std::string inherited = it == env.end() ? Utils::get_env("PATH", "/bin:/usr/bin") : std::string{};
+  std::string_view path = it == env.end() ? inherited : it->second;
+
+  while (true) {
+    const size_t end = path.find(':');
+
+    if (try_candidate(cwd_path / launcher_utf8_path(path.substr(0U, end)) / cmd_path)) {
+      return true;
+    }
+
+    if (end == std::string_view::npos) {
+      return false;
+    }
+
+    path.remove_prefix(end + 1U);
+  }
 #endif
-
-  const bool has_sep = (lib_name.find('/') != std::string_view::npos || lib_name.find('\\') != std::string_view::npos);
-  const bool path_like = has_sep || has_suffix;
-
-  std::error_code ec;
-
-  if (path_like) {
-    const std::filesystem::path direct = launcher_utf8_path(lib_name);
-
-    if (std::filesystem::is_regular_file(direct, ec) && !ec) {
-      resolved_out = safe_canonical_string(direct);
-      return true;
-    }
-
-    return false;
-  }
-
-  const std::string fname = std::string(kPrefix) + std::string(lib_name) + std::string(kSuffix);
-  const auto search_paths = launcher_build_plugin_search_paths(plugin_dirs);
-
-  for (const auto& dir : search_paths) {
-    if (dir.empty()) {
-      continue;
-    }
-
-    const std::filesystem::path cand = launcher_utf8_path(dir) / launcher_utf8_path(fname);
-
-    if (std::filesystem::is_regular_file(cand, ec) && !ec) {
-      resolved_out = safe_canonical_string(cand);
-      return true;
-    }
-  }
-
-  return false;
 }
 
-std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const Launcher::Config& cfg,
-                                                                        const Launcher::Filter& filter,
-                                                                        const std::vector<std::string>& active_order) {
-  std::vector<Launcher::DeploymentCheckItem> out_items;
+static std::vector<std::string> list_module_names(const std::string& lib_name,
+                                                  const std::deque<std::string>& search_paths, std::string* error_msg,
+                                                  std::string* resolved_path = nullptr) {
+  Plugin plugin;
+  auto factory = plugin.load<LauncherModuleFactory>(lib_name, kLauncherModuleAbiMajor, kLauncherModuleAbiMinor, "",
+                                                    search_paths, resolved_path);
+
+  if (!factory) {
+    if (error_msg != nullptr) {
+      error_msg->assign("Failed to load module plugin library '").append(lib_name).append("'.");
+    }
+
+    return {};
+  }
+
+  return factory->module_names();
+}
+
+size_t launcher_check_deployment(const Launcher::Config& cfg, const Launcher::Filter& filter,
+                                 const std::vector<std::string>& active_order,
+                                 std::vector<Launcher::DeploymentCheckItem>& out_items, std::string* error_msg) {
   const std::unordered_set<std::string> active_set(active_order.begin(), active_order.end());
   bool needs_host = false;
 
@@ -406,6 +303,8 @@ std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const La
   }
 
   static const std::unordered_map<std::string, std::string> kEmptyEnv;
+  const std::string app_dir = Utils::get_app_dir();
+  std::string host_dir;
 
   if (needs_host) {
     Launcher::DeploymentCheckItem item;
@@ -413,19 +312,24 @@ std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const La
     item.kind = "host";
     item.target = launcher_resolve_host_binary(cfg.host_bin);
     item.ok = resolve_executable_path(item.target, {}, kEmptyEnv, item.resolved_path);
+
+    if (item.ok) {
+      host_dir = Helpers::path_to_string(launcher_utf8_path(item.resolved_path).parent_path());
+    }
+
     item.detail = item.ok ? "host binary executable"
                           : "host binary not found or not executable (set VLINK_LAUNCHER_HOST_BIN or add to PATH)";
     out_items.push_back(std::move(item));
   }
 
   struct LibCheckRecord final {
-    bool loaded_ok{false};
     std::string resolved_path;
     std::string error;
     std::vector<std::string> exported;
   };
 
-  std::unordered_map<std::string, LibCheckRecord> lib_cache;
+  std::unordered_map<std::string_view, LibCheckRecord> local_cache;
+  std::unordered_map<std::string_view, LibCheckRecord> host_cache;
 
   for (const auto& mod : cfg.modules) {
     if (active_set.find(mod.name) == active_set.end()) {
@@ -437,24 +341,24 @@ std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const La
     item.kind = "plugin";
     item.target = mod.class_name.empty() ? mod.lib : (mod.lib + "::" + mod.class_name);
 
-    auto cache_it = lib_cache.find(mod.lib);
+    const bool use_host =
+        !host_dir.empty() && host_dir != app_dir && filter.mode.value_or(mod.mode) == Launcher::UnitMode::kProcess;
+    auto& lib_cache = use_host ? host_cache : local_cache;
+    auto [cache_it, inserted] = lib_cache.try_emplace(mod.lib);
+    auto& rec = cache_it->second;
 
-    if (cache_it == lib_cache.end()) {
-      LibCheckRecord rec;
-      rec.exported = Launcher::list_modules(mod.lib, cfg.plugin_dirs, &rec.error);
-      rec.loaded_ok = rec.error.empty();
+    if (inserted) {
+      const auto search_paths = launcher_build_plugin_search_paths(cfg.plugin_dirs, use_host ? host_dir : app_dir);
+      rec.exported = list_module_names(mod.lib, search_paths, &rec.error, &rec.resolved_path);
 
-      if (rec.loaded_ok) {
-        (void)resolve_plugin_library_path(mod.lib, cfg.plugin_dirs, rec.resolved_path);
+      if (!rec.resolved_path.empty()) {
+        rec.resolved_path = safe_canonical_string(launcher_utf8_path(rec.resolved_path));
       }
-
-      cache_it = lib_cache.emplace(mod.lib, std::move(rec)).first;
     }
 
-    const LibCheckRecord& rec = cache_it->second;
     item.resolved_path = rec.resolved_path;
 
-    if (!rec.loaded_ok) {
+    if (!rec.error.empty()) {
       item.ok = false;
       item.detail = rec.error;
     } else if (!mod.class_name.empty()) {
@@ -512,30 +416,20 @@ std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(const La
     }
   }
 
-  return out_items;
+  const auto failures = std::count_if(out_items.begin(), out_items.end(), [](const auto& item) { return !item.ok; });
+
+  if VUNLIKELY (failures > 0) {
+    launcher_set_error(error_msg, "Deployment check failed (" + std::to_string(failures) + " issue(s) across " +
+                                      std::to_string(out_items.size()) + " check(s)).");
+  }
+
+  return static_cast<size_t>(failures);
 }
 
 // Launcher
 std::vector<std::string> Launcher::list_modules(std::string_view lib_name, const std::vector<std::string>& plugin_dirs,
                                                 std::string* error_msg) {
-  Plugin plugin;
-  const std::string lib_str(lib_name);
-  const auto search_paths = launcher_build_plugin_search_paths(plugin_dirs);
-  auto factory =
-      plugin.load<LauncherModuleFactory>(lib_str, kLauncherModuleAbiMajor, kLauncherModuleAbiMinor, "", search_paths);
-
-  if (!factory) {
-    if (error_msg != nullptr) {
-      error_msg->assign("Failed to load module plugin library '").append(lib_str).append("'.");
-    }
-
-    return {};
-  }
-
-  auto names = factory->module_names();
-  factory.reset();
-  plugin.clear();
-  return names;
+  return list_module_names(std::string(lib_name), launcher_build_plugin_search_paths(plugin_dirs), error_msg);
 }
 
 }  // namespace vlink

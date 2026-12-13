@@ -92,9 +92,9 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
+#include "../../base/functional.h"
 #include "../../base/macros.h"
 #include "./scheduler.h"
 
@@ -135,7 +135,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     kRunning = 2,   ///< Running normally.
     kStopping = 3,  ///< Shutting down.
     kStopped = 4,   ///< Stopped cleanly.
-    kFailed = 5,    ///< Startup failed or process terminated unsuccessfully.
+    kFailed = 5,    ///< The unit failed during startup, execution or shutdown.
   };
 
   /**
@@ -143,9 +143,9 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Optional per-process resource quota applied via Linux cgroup v2 or OS-native mechanisms.
    */
   struct ResourceLimit final {
-    uint32_t cpu_quota_pct{0};   ///< CPU quota percentage (100 = 1 core, 200 = 2 cores; @c 0 = unlimited).
-    uint64_t memory_mb{0};       ///< Memory ceiling in MiB (@c 0 = unlimited).
-    uint32_t max_pids{0};        ///< Maximum processes/threads (@c 0 = unlimited).
+    uint32_t cpu_quota_pct{0U};  ///< CPU quota percentage (100 = 1 core, 200 = 2 cores; @c 0 = unlimited).
+    uint64_t memory_mb{0U};      ///< Memory ceiling in MiB (@c 0 = unlimited).
+    uint32_t max_pids{0U};       ///< Maximum processes/threads (@c 0 = unlimited).
     std::vector<uint32_t> cpus;  ///< Allowed CPU IDs for the process (empty inherits group limits).
 
     /**
@@ -162,11 +162,11 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    */
   struct ProcessPolicy final {
     RestartPolicy restart{RestartPolicy::kNo};  ///< Restart policy on exit or watchdog expiry.
-    uint32_t restart_delay_ms{500};             ///< Base backoff delay before restart (ms).
-    uint32_t max_restarts{5};                   ///< Maximum restart attempts; @c 0 means unlimited.
-    uint32_t stop_timeout_ms{0};                ///< Graceful stop timeout; @c 0 inherits global default.
-    uint32_t start_timeout_ms{0};               ///< Startup ready handshake timeout; @c 0 inherits default.
-    uint32_t watchdog_ms{0};                    ///< Watchdog heartbeat timeout; @c 0 disables watchdog.
+    uint32_t restart_delay_ms{500U};            ///< Base backoff delay before restart (ms).
+    uint32_t max_restarts{5U};                  ///< Maximum restart attempts; @c 0 means unlimited.
+    uint32_t stop_timeout_ms{0U};               ///< Graceful stop timeout; @c 0 inherits global default.
+    uint32_t start_timeout_ms{0U};              ///< Startup ready handshake timeout; @c 0 inherits default.
+    uint32_t watchdog_ms{0U};                   ///< Watchdog heartbeat timeout; @c 0 disables watchdog.
     ResourceLimit limits;                       ///< Optional per-process resource limits (Linux cgroup v2 / Win Job).
   };
 
@@ -196,8 +196,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   struct GroupSpec final {
     std::string name;                            ///< Unique group name.
     bool enabled{true};                          ///< When @c false, disables all units belonging to this group.
-    bool required{false};                        ///< Failure of this group triggers shutdown.
-    uint32_t delay_ms{0};                        ///< Default startup delay for container (ms).
+    bool required{false};                        ///< Default required flag for member units.
+    uint32_t delay_ms{0U};                       ///< Default startup delay for container (ms).
     std::vector<std::string> depends_on;         ///< Hard deps (units or groups; systemd @c Requires + @c After).
     std::vector<std::string> after;              ///< Soft ordering dependencies (units or groups; systemd @c After).
     std::optional<SchedulerOverride> scheduler;  ///< Shared scheduler override for process group.
@@ -217,8 +217,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     bool enabled{true};                               ///< Whether this unit participates in launch.
     bool required{false};                             ///< Fatal failure triggers launcher shutdown.
     uint16_t priority{MessageLoop::kNormalPriority};  ///< Task / deterministic ordering priority.
-    uint32_t period_ms{0};                            ///< Periodic @c on_tick() interval in ms.
-    uint32_t delay_ms{0};                             ///< Startup delay after dependencies are ready.
+    uint32_t period_ms{0U};                           ///< Periodic @c on_tick() interval in ms.
+    uint32_t delay_ms{0U};                            ///< Startup delay after dependencies are ready.
     std::vector<std::string> depends_on;              ///< Hard upstream units or groups (@c Requires + @c After).
     std::vector<std::string> after;                   ///< Soft ordering upstream units or groups (@c After only).
     ProcessPolicy policy;                             ///< Process restart & timeout settings.
@@ -242,7 +242,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     bool enabled{true};                                ///< Whether this unit participates in launch.
     bool required{false};                              ///< Fatal failure triggers launcher shutdown.
     bool notify_ready{false};                          ///< Wait for @c LauncherNotify::ready() before downstream.
-    uint32_t delay_ms{0};                              ///< Startup delay after dependencies are ready (ms).
+    uint32_t delay_ms{0U};                             ///< Startup delay after dependencies are ready (ms).
     std::vector<std::string> depends_on;               ///< Hard upstream units or groups (@c Requires + @c After).
     std::vector<std::string> after;                    ///< Soft ordering upstream units or groups (@c After only).
     ProcessPolicy policy;                              ///< Process restart & timeout settings.
@@ -260,7 +260,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * -> @c "ddsr://" -> @c "zenoh://" -> @c "shm2://" -> @c "shm://" -> @c "intra://").  QoS query parameters are only
    * attached on transports that support them (@c dds/@c ddsc/@c ddsr/@c zenoh).  Optional @c announce_url /
    * @c status_url / @c control_url / @c notify_url override individual channels with full explicit VLink URLs (empty
-   * by default).
+   * by default). On @c intra, @c shm and @c shm2, instance stop uses a separate event on @c control_url
+   * (@c stop or the configured event followed by @c .stop).
    */
   struct TransportConfig final {
     VLINK_LAUNCHER_SERVER_EXPORT TransportConfig();
@@ -273,10 +274,9 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     int domain_id{0};          ///< Transport domain ID (@c 0..255).
     bool native_mode{true};    ///< Bind internal channels to local loopback by default (@c false allows LAN control).
     bool security{true};       ///< Enable VLink AEAD encryption on internal channels (default @c true).
-    std::string
-        security_key;      ///< Optional security key when @c security is @c true and @c VLINK_ENABLE_SECURITY is on.
-    std::string allow_ip;  ///< Optional explicit bind IP (overrides @c native_mode loopback IP).
-    std::string peer_ip;   ///< Optional unicast peer IP for remote discovery.
+    std::string security_key;  ///< Required for encrypted remote mode and non-loopback network addresses.
+    std::string allow_ip;      ///< Optional explicit bind IP (overrides @c native_mode loopback IP).
+    std::string peer_ip;       ///< Peer IP or comma-separated Zenoh endpoints (default TCP port 7447).
   };
 
   /**
@@ -314,8 +314,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     bool direct{false};                      ///< Use direct local SHM channels for proxy data.
     bool native_mode{false};                 ///< Loopback-only DDS binding for proxy (@c false allows LAN Viewer).
     int domain_id{0};                        ///< Proxy DDS domain ID (@c 0..255).
-    uint32_t buf_size{0};                    ///< Proxy DDS socket buffer size in bytes (@c 0 = built-in default).
-    uint32_t mtu_size{0};                    ///< Proxy DDS fragment MTU in bytes (@c 0 = built-in default).
+    uint32_t buf_size{0U};                   ///< Proxy DDS socket buffer size in bytes (@c 0 = built-in default).
+    uint32_t mtu_size{0U};                   ///< Proxy DDS fragment MTU in bytes (@c 0 = built-in default).
     double max_packet_size{4.0};             ///< Maximum relayed payload in MiB (@c 0 disables limit).
     std::string security_key;                ///< Proxy security key (empty = default slot).
     std::string allow_ip;                    ///< Proxy bind IP (empty = any interface).
@@ -325,8 +325,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     bool iox_monitoring{true};               ///< Enable Iceoryx introspection.
     int iox_strategy{3};                     ///< Iceoryx memory strategy (@c 1 mini, @c 2 low, @c 3 middle, @c 4 high).
     std::string iox_config;                  ///< Optional custom Iceoryx RouDi TOML path (supports @c ${this_dir}).
-    uint16_t runnable_version_major{1};      ///< Required major ABI version for proxy runnable plugins.
-    uint16_t runnable_version_minor{0};      ///< Required minor ABI version for proxy runnable plugins.
+    uint16_t runnable_version_major{1U};     ///< Required major ABI version for proxy runnable plugins.
+    uint16_t runnable_version_minor{0U};     ///< Required minor ABI version for proxy runnable plugins.
     std::string runnable_prefix;             ///< Library filename prefix for proxy runnable plugin discovery.
     std::vector<std::string> runnable_list;  ///< Ordered @c RunablePluginInterface plugins loaded by embedded proxy.
     std::optional<BridgeConfig> bridge;      ///< Optional Controller bridge to a remote proxy domain.
@@ -343,8 +343,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string name{"vlink-launcher"};    ///< Launcher instance name.
     std::vector<std::string> plugin_dirs;  ///< Extra directories prepended to plugin search paths.
     std::string host_bin;                  ///< Optional explicit host binary path (programmatic override).
-    uint32_t stop_timeout_ms{3000};        ///< Default graceful shutdown timeout (ms).
-    uint32_t start_timeout_ms{10000};      ///< Default managed host startup ready timeout (ms).
+    uint32_t stop_timeout_ms{3000U};       ///< Default graceful shutdown timeout (ms).
+    uint32_t start_timeout_ms{10000U};     ///< Default startup budget (ms). Zero leaves no time for readiness.
     TransportConfig transport;             ///< Internal VLink transport configuration (default @c dds or fallback).
     ProxyConfig proxy;                     ///< Embedded @c ProxyServer / Iceoryx RouDi configuration.
     LauncherScheduler::Config scheduler;   ///< Default in-process scheduler configuration.
@@ -366,7 +366,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     UnitState state{UnitState::kPending};  ///< Current lifecycle state.
     int64_t pid{-1};                       ///< Child OS PID when process-backed and running, else @c -1.
     int exit_code{0};                      ///< Last recorded exit code.
-    uint32_t restart_count{0};             ///< Number of restarts performed so far.
+    uint32_t restart_count{0U};            ///< Number of restarts performed so far.
     std::string status_text;               ///< Latest status text reported via @c LauncherNotify / @c LauncherContext.
     std::string last_error;                ///< Diagnostic message for the most recent failure.
     std::string limit_status;              ///< Summary of applied OS/cgroup resource limits (empty if none).
@@ -375,12 +375,22 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     bool ready{false};                     ///< Whether the unit is running, including any required handshake.
     bool notify_ready{false};              ///< Whether the process or module host uses a ready handshake.
     bool manually_stopped{false};          ///< Whether stopped explicitly by operator control (suppresses restart).
-    uint32_t watchdog_ms{0};               ///< Effective watchdog timeout in ms (@c 0 when disabled).
-    uint32_t max_restarts{0};              ///< Configured restart limit (@c 0 = unlimited).
+    uint32_t watchdog_ms{0U};              ///< Effective watchdog timeout in ms (@c 0 when disabled).
+    uint32_t max_restarts{0U};             ///< Configured restart limit (@c 0 = unlimited).
     int64_t heartbeat_age_ms{-1};          ///< Milliseconds since last heartbeat, or @c -1 if unavailable.
     int64_t next_restart_ms{-1};           ///< Remaining backoff countdown in ms when restarting, else @c -1.
     std::string host_key;                  ///< Execution container key (e.g. @c "<in-process>", @c "group:foo").
-    std::vector<std::string> colocated_units;  ///< Sibling units sharing the same process host (empty if isolated).
+    std::shared_ptr<const std::vector<std::string>> host_members;  ///< Shared process members, including this unit.
+
+    /**
+     * @brief Counts other modules sharing this process host.
+     */
+    [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT size_t colocated_count() const noexcept;
+
+    /**
+     * @brief Returns the names of other modules on this host in declaration order.
+     */
+    [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<std::string> colocated_units() const;
   };
 
   /**
@@ -388,12 +398,12 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Bounded diagnostic record of a unit or group lifecycle transition.
    */
   struct LifecycleEvent final {
-    uint64_t seq{0};           ///< Monotonic event sequence number within the launcher run.
-    uint64_t timestamp_ns{0};  ///< Wall-clock UTC timestamp in nanoseconds.
-    std::string unit;          ///< Unit name (or empty for launcher-wide events).
-    std::string group;         ///< Group name (if any).
-    std::string event;         ///< Event kind (e.g. @c "ready", @c "stopped", @c "restart_scheduled", @c "failed").
-    std::string detail;        ///< Human-readable diagnostic detail.
+    uint64_t seq{0U};           ///< Monotonic event sequence number within the launcher run.
+    uint64_t timestamp_ns{0U};  ///< Wall-clock UTC timestamp in nanoseconds.
+    std::string unit;           ///< Unit name (or empty for launcher-wide events).
+    std::string group;          ///< Group name (if any).
+    std::string event;          ///< Event kind (e.g. @c "ready", @c "stopped", @c "restart_scheduled", @c "failed").
+    std::string detail;         ///< Human-readable diagnostic detail.
   };
 
   /**
@@ -411,14 +421,14 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Lightweight per-task execution latency and frame-budget snapshot from deterministic/DAG schedulers.
    */
   struct DagTaskDiag final {
-    std::string scheduler;  ///< Owning scheduler name.
-    uint32_t budget_ms{0};  ///< Configured frame budget (@c tick_ms; @c 0 when manual step / unconstrained).
-    std::string name;       ///< DAG task name.
-    uint64_t runs{0};       ///< Successful execution count.
-    uint64_t failures{0};   ///< Failed execution count.
-    uint64_t last_us{0};    ///< Most recent execution duration in microseconds.
-    uint64_t max_us{0};     ///< Maximum observed execution duration in microseconds.
-    bool enabled{true};     ///< Whether the task is currently enabled.
+    std::string scheduler;   ///< Owning scheduler name.
+    uint32_t budget_ms{0U};  ///< Configured frame budget (@c tick_ms; @c 0 when manual step / unconstrained).
+    std::string name;        ///< DAG task name.
+    uint64_t runs{0U};       ///< Successful execution count.
+    uint64_t failures{0U};   ///< Failed execution count.
+    uint64_t last_us{0U};    ///< Most recent execution duration in microseconds.
+    uint64_t max_us{0U};     ///< Maximum observed execution duration in microseconds.
+    bool enabled{true};      ///< Whether the task is currently enabled.
   };
 
   /**
@@ -441,17 +451,17 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   struct InstanceInfo final {
     std::string name;                       ///< Launcher instance name.
     int32_t pid{0};                         ///< Process ID of the running launcher server.
-    uint64_t start_time{0};                 ///< OS process start-time token.
+    uint64_t start_time{0U};                ///< OS process start-time token.
     std::string hostname;                   ///< Hostname reported by the launcher server.
     std::string config_path;                ///< Source TOML manifest path (empty when configured programmatically).
     bool running{false};                    ///< Whether the instance reported itself as running.
     bool proxy_enabled{false};              ///< Whether the embedded @c ProxyServer is active.
     bool proxy_use_iox{false};              ///< Whether embedded Iceoryx RouDi is active.
     std::string phase;                      ///< Lifecycle phase (@c "starting", @c "running", or @c "stopping").
-    uint64_t uptime_ms{0};                  ///< Elapsed server uptime in milliseconds.
-    uint32_t unit_count{0};                 ///< Total managed unit count (available even in @c list_instances()).
-    uint32_t running_count{0};              ///< Currently running unit count.
-    uint32_t failed_count{0};               ///< Currently failed unit count.
+    uint64_t uptime_ms{0U};                 ///< Elapsed server uptime in milliseconds.
+    uint32_t unit_count{0U};                ///< Total managed unit count (available even in @c list_instances()).
+    uint32_t running_count{0U};             ///< Currently running unit count.
+    uint32_t failed_count{0U};              ///< Currently failed unit count.
     std::vector<UnitStatus> units;          ///< Latest published unit status table.
     std::vector<LifecycleEvent> events;     ///< Bounded recent lifecycle event history.
     std::vector<DagTaskDiag> dag_tasks;     ///< Optional DAG task latency & budget snapshots (empty when unused).
@@ -478,11 +488,21 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    */
   struct ControlResult final {
     bool ok{false};                           ///< @c true when the operation succeeded.
-    std::string request_id;                   ///< Unique control request identifier for correlating with @c events().
+    std::string request_id;                   ///< Correlates with @c events(). Empty before dispatch.
     std::string code;                         ///< Machine-readable status code (e.g. @c "OK", @c "COLOCATED_UNIT").
     std::string message;                      ///< Human-readable result or error summary.
     std::string hint;                         ///< Optional actionable operator hint on refusal.
     std::vector<std::string> affected_units;  ///< Affected or blocking unit names (if applicable).
+  };
+
+  /**
+   * @struct ReadyResult
+   * @brief Outcome of @c Launcher::wait_instance_ready().
+   */
+  struct ReadyResult final {
+    bool ready{false};      ///< All requested units are ready.
+    bool timed_out{false};  ///< The wait budget expired before readiness.
+    std::string detail;     ///< Readiness summary or reason for failure.
   };
 
   /**
@@ -507,24 +527,27 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   ~Launcher();
 
   /**
-   * @brief Parses and loads a TOML manifest file.
+   * @brief Loads the composed TOML manifest, resolving includes and overlays relative to each declaring file.
    *
    * @param path       Path to the TOML manifest file.
    * @param error_msg  Optional output receiving a parse or validation error.
+   * @param overlays   Additional overlay files, applied in order relative to the working directory.
    * @return @c true on success.
    */
-  [[nodiscard]] bool load_file(std::string_view path, std::string* error_msg = nullptr);
+  [[nodiscard]] bool load_file(std::string_view path, std::string* error_msg = nullptr,
+                               const std::vector<std::string>& overlays = {});
 
   /**
    * @brief Parses and loads a TOML manifest from an in-memory string.
    *
    * @param toml_content  TOML document text.
-   * @param base_dir      Base directory used for @c ${this_dir} expansion (empty uses cwd).
+   * @param base_dir      Base directory for manifest paths and @c ${this_dir} (empty uses cwd).
    * @param error_msg     Optional output receiving a parse or validation error.
+   * @param overlays      Additional overlay files, applied in order relative to the working directory.
    * @return @c true on success.
    */
   [[nodiscard]] bool load_toml(std::string_view toml_content, std::string_view base_dir = {},
-                               std::string* error_msg = nullptr);
+                               std::string* error_msg = nullptr, const std::vector<std::string>& overlays = {});
 
   /**
    * @brief Replaces the active configuration programmatically.
@@ -555,9 +578,17 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   /**
    * @brief Returns the currently loaded configuration.
    *
-   * @return Immutable reference to the active @c Config.
+   * @return Borrowed reference valid until the next configuration change. Use @c config_snapshot() if another
+   *         thread can replace the configuration.
    */
   [[nodiscard]] const Config& config() const noexcept;
+
+  /**
+   * @brief Copies the loaded configuration under the state lock.
+   *
+   * @return An independent snapshot of the active @c Config.
+   */
+  [[nodiscard]] Config config_snapshot() const;
 
   /**
    * @brief Validates the loaded configuration and optional selection filter.
@@ -605,7 +636,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   /**
    * @brief Blocks until @c request_stop() / @c stop() is called or a @c required unit fails.
    *
-   * @return @c 0 on clean shutdown, non-zero if stopped due to a @c required unit failure.
+   * @return @c 0 on clean shutdown, non-zero on a required unit failure, including during shutdown.
    */
   [[nodiscard]] int wait();
 
@@ -708,12 +739,13 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   [[nodiscard]] std::vector<std::string> startup_order(const Filter& filter = {}) const;
 
   /**
-   * @brief Exports the unit startup dependency graph in Graphviz DOT format.
+   * @brief Exports a dependency graph in Graphviz DOT format.
    *
-   * @param filter  Optional selection filter.
-   * @return DOT graph description.
+   * @param filter      Optional selection filter.
+   * @param schedulers  Export per-scheduler task graphs instead of the startup graph.
+   * @return DOT graph description, or an empty string for an invalid selection.
    */
-  [[nodiscard]] std::string export_dot(const Filter& filter = {}) const;
+  [[nodiscard]] std::string export_dot(const Filter& filter = {}, bool schedulers = false) const;
 
   /**
    * @brief Returns a thread-safe snapshot of all managed unit statuses.
@@ -769,10 +801,12 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    *
    * @param transport    Optional VLink transport/domain override (defaults to env or compiled default loopback).
    * @param discover_ms  Discovery listen window in milliseconds.
-   * @return Vector of live @c InstanceInfo summaries.
+   * @param error_msg    Optional diagnostic, cleared on success even when no instances were found.
+   * @return Vector of live @c InstanceInfo summaries, or empty on failure.
    */
   [[nodiscard]] static std::vector<InstanceInfo> list_instances(const TransportConfig& transport = TransportConfig{},
-                                                                uint32_t discover_ms = 550);
+                                                                uint32_t discover_ms = 550U,
+                                                                std::string* error_msg = nullptr);
 
   /**
    * @brief Queries a single live launcher server instance over VLink RPC by instance name or numeric PID.
@@ -793,9 +827,9 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @param timeout_ms  Maximum wait time for shutdown completion in milliseconds.
    * @param error_msg   Optional output receiving an error on lookup, RPC, or timeout failure.
    * @param transport   Optional VLink transport/domain override.
-   * @return @c true when the target instance stopped within @p timeout_ms.
+   * @return @c true when the original instance disappears or is replaced within @p timeout_ms.
    */
-  [[nodiscard]] static bool stop_instance(std::string_view target, uint32_t timeout_ms = 5000,
+  [[nodiscard]] static bool stop_instance(std::string_view target, uint32_t timeout_ms = 5000U,
                                           std::string* error_msg = nullptr,
                                           const TransportConfig& transport = TransportConfig{});
 
@@ -812,25 +846,22 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @return @c true when the operation succeeded on the target instance.
    */
   [[nodiscard]] static bool control_instance(std::string_view target, ControlOp op, std::string_view unit_or_group,
-                                             ControlResult& out, uint32_t timeout_ms = 15000,
+                                             ControlResult& out, uint32_t timeout_ms = 15000U,
                                              std::string* error_msg = nullptr,
                                              const TransportConfig& transport = TransportConfig{});
 
   /**
-   * @brief Waits until all active units (or one named unit) in a running instance are ready.
+   * @brief Waits until the instance or one named unit is ready, including restarts during the wait.
    *
    * @param target       Instance name or decimal PID string.
    * @param unit_filter  Optional single unit name to wait on (empty waits on all units).
    * @param timeout_ms   Maximum wait duration in milliseconds.
-   * @param detail_msg   Optional output receiving a human-readable readiness note or progress summary.
-   * @param error_msg    Optional output receiving a diagnostic message on failure or timeout.
    * @param transport    Optional VLink transport/domain override.
-   * @return @c true when ready within @p timeout_ms.
+   * @return Readiness, timeout indication, and a diagnostic message.
    */
-  [[nodiscard]] static bool wait_instance_ready(std::string_view target, std::string_view unit_filter = {},
-                                                uint32_t timeout_ms = 10000, std::string* detail_msg = nullptr,
-                                                std::string* error_msg = nullptr,
-                                                const TransportConfig& transport = TransportConfig{});
+  [[nodiscard]] static ReadyResult wait_instance_ready(std::string_view target, std::string_view unit_filter = {},
+                                                       uint32_t timeout_ms = 10000U,
+                                                       const TransportConfig& transport = TransportConfig{});
 
  private:
   VLINK_LAUNCHER_SERVER_EXPORT friend int run_launcher_host();
@@ -843,9 +874,9 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
                                                                   MoveFunction<void(Launcher::Config&)>&& mutator,
                                                                   std::string* error_msg);
 
-  VLINK_LAUNCHER_SERVER_EXPORT friend bool launcher_load_file_with_overrides(
-      Launcher& launcher, std::string_view path, MoveFunction<void(Launcher::Config&)>&& mutator,
-      const Launcher::Filter& filter, std::string* error_msg);
+  VLINK_LAUNCHER_SERVER_EXPORT friend bool launcher_load_manifest(
+      Launcher& launcher, const struct LauncherManifestSource& source, MoveFunction<void(Launcher::Config&)>&& mutator,
+      const Launcher::Filter& filter, std::string* error_msg, const struct LauncherPlan& plan);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -857,6 +888,9 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
  * @class LauncherClient
  * @brief Persistent VLink RPC client for querying and controlling a live @c Launcher server without per-call
  *        reconnection overhead (ideal for @c top / @c status --watch and embedded dashboards).
+ *
+ * @note The first successful status exchange binds this client to one @c serve() invocation. Create a new
+ *       client after the instance restarts, even if the name and PID are unchanged.
  */
 class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
  public:
@@ -882,7 +916,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    * @param error_msg   Optional output receiving a diagnostic message on failure.
    * @return @c true on success.
    */
-  [[nodiscard]] bool query(Launcher::InstanceInfo& out, uint32_t timeout_ms = 2000, std::string* error_msg = nullptr);
+  [[nodiscard]] bool query(Launcher::InstanceInfo& out, uint32_t timeout_ms = 2000U, std::string* error_msg = nullptr);
 
   /**
    * @brief Queries a lightweight @c Launcher::InstanceInfo snapshot with explicit event/DAG limits.
@@ -895,7 +929,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    * @return @c true on success.
    */
   [[nodiscard]] bool query(Launcher::InstanceInfo& out, uint32_t max_events, bool include_dag,
-                           uint32_t timeout_ms = 2000, std::string* error_msg = nullptr);
+                           uint32_t timeout_ms = 2000U, std::string* error_msg = nullptr);
 
   /**
    * @brief Invokes a runtime control operation over the persistent VLink RPC channel.
@@ -908,7 +942,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    * @return @c true when the operation succeeded.
    */
   [[nodiscard]] bool control(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
-                             uint32_t timeout_ms = 15000, std::string* error_msg = nullptr);
+                             uint32_t timeout_ms = 15000U, std::string* error_msg = nullptr);
 
  private:
   friend class Launcher;

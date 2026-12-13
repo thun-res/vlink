@@ -35,6 +35,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -152,14 +153,14 @@ inline std::string launcher_truncate_utf8(std::string_view text, size_t max_byte
 }
 
 inline std::string launcher_sanitize_status_text(std::string_view text) {
-  const size_t limit = launcher_utf8_safe_prefix_len(text, kLauncherMaxStatusLen);
-  std::string clean;
-  clean.reserve(limit);
+  std::string clean(text.substr(0U, launcher_utf8_safe_prefix_len(text, kLauncherMaxStatusLen)));
 
-  for (size_t i = 0; i < limit; ++i) {
-    const char ch = text[i];
+  for (char& ch : clean) {
     const auto uch = static_cast<unsigned char>(ch);
-    clean.push_back((uch < 0x20U || uch == 0x7FU) ? ' ' : ch);
+
+    if VUNLIKELY (uch < 0x20U || uch == 0x7FU) {
+      ch = ' ';
+    }
   }
 
   return clean;
@@ -193,9 +194,10 @@ enum NotifyKind : uint8_t {
   kNotifyHostErr = 7,
   kNotifyUnitStopped = 8,
   kNotifyUnitFailed = 9,
+  kNotifyHostSelfStop = 10,
 };
 
-[[maybe_unused]] static constexpr std::string_view kEnvNotifyUrl = "VLINK_LAUNCHER_NOTIFY_URL";
+[[maybe_unused]] static constexpr std::string_view kEnvNotifyUrl = "VLINK_LAUNCHER_PARENT_NOTIFY_URL";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyKey = "VLINK_LAUNCHER_NOTIFY_KEY";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyGen = "VLINK_LAUNCHER_NOTIFY_GEN";
 [[maybe_unused]] static constexpr std::string_view kEnvWatchdogMs = "VLINK_LAUNCHER_WATCHDOG_MS";
@@ -211,6 +213,7 @@ enum NotifyKind : uint8_t {
 [[maybe_unused]] static constexpr size_t kMaxTextSize = 512U;
 [[maybe_unused]] static constexpr size_t kMaxDetailSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxPathSize = 2048U;
+[[maybe_unused]] static constexpr size_t kMaxUnitListSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxChannelUrlLen = 120U;
 [[maybe_unused]] static constexpr size_t kMaxShmNameSize = 80U;
 
@@ -218,6 +221,7 @@ enum NotifyKind : uint8_t {
 [[maybe_unused]] static constexpr std::string_view kStatusUrlPrefix = "launcher/status/";
 [[maybe_unused]] static constexpr std::string_view kControlUrlPrefix = "launcher/control/";
 [[maybe_unused]] static constexpr std::string_view kNotifyUrlPrefix = "launcher/notify/";
+[[maybe_unused]] static constexpr size_t kNotifySessionBytes = 8U;
 
 inline bool is_valid_transport_scheme(std::string_view scheme) noexcept {
   return scheme == "dds" || scheme == "ddsc" || scheme == "ddsr" || scheme == "zenoh" || scheme == "shm" ||
@@ -238,9 +242,19 @@ inline std::string resolve_effective_scheme(std::string_view scheme) {
   std::string lower = launcher_to_lower_ascii(scheme);
 
   if (lower == "intra") {
-    const std::string bound = launcher_to_lower_ascii(Helpers::trim_string(Utils::get_env("VLINK_INTRA_BIND", "")));
+    auto bound = Utils::get_env("VLINK_INTRA_BIND");
 
-    if (!bound.empty() && bound != "intra" && is_valid_transport_scheme(bound)) {
+    if (bound == "ddsf") {
+      return "dds";
+    }
+
+#ifdef __ANDROID__
+    if (bound == "shm" || bound == "shm2") {
+      return lower;
+    }
+#endif
+
+    if (is_valid_transport_scheme(bound)) {
       return bound;
     }
   }
@@ -304,6 +318,11 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
   }
 
   if (scheme == "shm" || scheme == "shm2") {
+    if VUNLIKELY (after_scheme.front() == '/') {
+      launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' requires a non-empty SHM host.");
+      return false;
+    }
+
     if (path_part.find('/') == path_part.size() - 1U) {
       path_part.remove_suffix(1U);
     }
@@ -425,45 +444,12 @@ struct TransportOpts final {
   std::string peer_ip;
 };
 
-inline TransportOpts load_transport_opts_from_env() {
-  TransportOpts opts;
-  const std::string env_prefix = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_URL_PREFIX"));
-
-  if (!env_prefix.empty()) {
-    opts.url_prefix = env_prefix;
+inline std::string resolve_channel_scheme(std::string_view url, const TransportOpts& opts) {
+  if (!url.empty()) {
+    return resolve_effective_scheme(extract_url_scheme(url));
   }
 
-  opts.announce_url = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_ANNOUNCE_URL"));
-  opts.status_url = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_STATUS_URL"));
-  opts.control_url = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_CONTROL_URL"));
-  opts.notify_url = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_NOTIFY_URL"));
-
-  const std::string env_dom = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_DOMAIN"));
-
-  if (!env_dom.empty()) {
-    const int parsed = Helpers::to_int(env_dom, -1);
-
-    if (parsed >= 0 && parsed <= 255) {
-      opts.domain_id = parsed;
-    }
-  }
-
-  const auto parsed_native = launcher_parse_bool_str(Utils::get_env("VLINK_LAUNCHER_NATIVE"));
-
-  if (parsed_native.has_value()) {
-    opts.native_mode = *parsed_native;
-  }
-
-  const auto parsed_sec = launcher_parse_bool_str(Utils::get_env("VLINK_LAUNCHER_SECURITY"));
-
-  if (parsed_sec.has_value()) {
-    opts.security = *parsed_sec;
-  }
-
-  opts.security_key = Utils::get_env("VLINK_LAUNCHER_KEY");
-  opts.allow_ip = Utils::get_env("VLINK_LAUNCHER_ALLOW_IP");
-  opts.peer_ip = Utils::get_env("VLINK_LAUNCHER_PEER_IP");
-  return opts;
+  return resolve_effective_scheme(opts.scheme.empty() ? default_transport_scheme() : std::string_view(opts.scheme));
 }
 
 inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts) {
@@ -488,6 +474,14 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
   opts.status_url = Helpers::trim_string(opts.status_url);
   opts.control_url = Helpers::trim_string(opts.control_url);
   opts.notify_url = Helpers::trim_string(opts.notify_url);
+  opts.allow_ip = Helpers::trim_string(opts.allow_ip);
+
+  if (opts.allow_ip.size() > 2U && opts.allow_ip.front() == '[' && opts.allow_ip.back() == ']') {
+    opts.allow_ip.pop_back();
+    opts.allow_ip.erase(0U, 1U);
+  }
+
+  opts.peer_ip = Helpers::trim_string(opts.peer_ip);
   opts.domain_id = std::clamp(opts.domain_id, 0, 255);
   return opts;
 }
@@ -539,13 +533,32 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
   return build_channel_url(opts, kAnnounceUrlPath, "poor");
 }
 
+[[nodiscard]] inline std::string instance_path(std::string_view prefix, std::string_view name) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string path;
+  path.reserve(prefix.size() + name.size() + 3U);
+  path.append(prefix);
+
+  for (const unsigned char ch : name) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
+      path.push_back(static_cast<char>(ch));
+    } else {
+      path.push_back('.');
+      path.push_back(kHex[ch >> 4U]);
+      path.push_back(kHex[ch & 0x0FU]);
+    }
+  }
+
+  path.append("/v1");
+  return path;
+}
+
 [[nodiscard]] inline std::string make_status_url(const TransportOpts& opts, std::string_view instance_name) {
   if (!opts.status_url.empty()) {
     return opts.status_url;
   }
 
-  return build_channel_url(opts, std::string(kStatusUrlPrefix) + launcher_sanitize_token(instance_name) + "/v1",
-                           "method");
+  return build_channel_url(opts, instance_path(kStatusUrlPrefix, instance_name), "method");
 }
 
 [[nodiscard]] inline std::string make_control_url(const TransportOpts& opts, std::string_view instance_name) {
@@ -553,16 +566,95 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
     return opts.control_url;
   }
 
-  return build_channel_url(opts, std::string(kControlUrlPrefix) + launcher_sanitize_token(instance_name) + "/v1",
-                           "method");
+  return build_channel_url(opts, instance_path(kControlUrlPrefix, instance_name), "method");
+}
+
+[[nodiscard]] inline std::string make_stop_url(const TransportOpts& opts, std::string_view instance_name) {
+  std::string url = make_control_url(opts, instance_name);
+  const std::string scheme = resolve_effective_scheme(extract_url_scheme(url));
+
+  if (scheme != "intra" && scheme != "shm" && scheme != "shm2") {
+    return url;
+  }
+
+  const size_t query = url.find('?');
+  size_t pos = query;
+
+  while (pos != std::string::npos) {
+    const size_t key = pos + 1U;
+    pos = url.find('&', key);
+    const auto param = std::string_view(url).substr(key, pos - key);
+
+    if (param == "event" || param == "event=") {
+      url.replace(key, param.size(), "event=stop");
+      return url;
+    }
+
+    if (Helpers::has_startwith(param, "event=")) {
+      url.insert(key + param.size(), ".stop");
+      return url;
+    }
+  }
+
+  if (query == std::string::npos) {
+    url.push_back('?');
+  } else if (url.back() != '?' && url.back() != '&') {
+    url.push_back('&');
+  }
+
+  url.append("event=stop");
+  return url;
 }
 
 [[nodiscard]] inline std::string make_notify_url(const TransportOpts& opts, std::string_view session_id) {
-  if (!opts.notify_url.empty()) {
-    return opts.notify_url;
+  return build_channel_url(opts, std::string(kNotifyUrlPrefix).append(session_id).append("/v1"), "method");
+}
+
+inline bool is_loopback_address(std::string_view address) noexcept {
+  const auto slash = address.find('/');
+
+  if (slash != std::string_view::npos) {
+    address.remove_prefix(slash + 1U);
   }
 
-  return build_channel_url(opts, std::string(kNotifyUrlPrefix) + launcher_sanitize_token(session_id) + "/v1", "method");
+  if (address == "127.0.0.1" || address == "::1" || address == "[::1]") {
+    return true;
+  }
+
+  const auto port = address.rfind(':');
+  const auto host = address.substr(0U, port);
+  return (host == "127.0.0.1" || host == "[::1]") && port != std::string_view::npos &&
+         address.find_first_not_of("0123456789", port + 1U) == std::string_view::npos;
+}
+
+inline std::string_view channel_security_error(const TransportOpts& opts, std::string_view scheme) {
+  if (!opts.security || scheme == "intra") {
+    return {};
+  }
+
+  if (opts.native_mode && opts.security_key.empty()) {
+    if (scheme == "shm" || scheme == "shm2") {
+      return {};
+    }
+
+    const auto peers = Helpers::split_any_view(opts.peer_ip);
+
+    if ((opts.allow_ip.empty() ? is_loopback_address(Utils::get_native_ip()) : is_loopback_address(opts.allow_ip)) &&
+        std::all_of(peers.begin(), peers.end(), is_loopback_address)) {
+      return {};
+    }
+  }
+
+#ifdef VLINK_ENABLE_SECURITY
+  if (Helpers::trim_string_view(opts.security_key).empty()) {
+    return "Encrypted remote control requires launcher.security_key or VLINK_LAUNCHER_KEY.";
+  }
+
+  return {};
+#else
+  return "Launcher security is required (remote mode or security_key set), "
+         "but VLink was built without ENABLE_SECURITY (OpenSSL).";
+#endif
 }
 
 [[nodiscard]] inline bool validate_transport_opts(const TransportOpts& opts, std::string_view instance_name,
@@ -585,22 +677,16 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
   }
 
   const TransportOpts norm = normalize_transport_opts(opts);
-#ifndef VLINK_ENABLE_SECURITY
-  if VUNLIKELY (norm.security && (!norm.native_mode || !norm.security_key.empty())) {
-    auto is_non_intra_url = [&norm](std::string_view url) -> bool {
-      const std::string raw = url.empty() ? norm.scheme : extract_url_scheme(url);
-      return resolve_effective_scheme(raw) != "intra";
-    };
 
-    if (is_non_intra_url(norm.announce_url) || is_non_intra_url(norm.status_url) ||
-        is_non_intra_url(norm.control_url) || is_non_intra_url(norm.notify_url)) {
-      launcher_set_error(error_msg,
-                         "Launcher security is required (remote mode or security_key set), "
-                         "but VLink was built without ENABLE_SECURITY (OpenSSL).");
+  for (const auto* url : {&norm.announce_url, &norm.status_url, &norm.control_url, &norm.notify_url}) {
+    const auto scheme = resolve_channel_scheme(*url, norm);
+    const auto error = channel_security_error(norm, scheme);
+
+    if VUNLIKELY (!error.empty()) {
+      launcher_set_error(error_msg, error);
       return false;
     }
   }
-#endif
 
   const auto check_generated = [error_msg](std::string_view url, std::string_view field_name) {
     return url.size() <= kMaxShmNameSize || validate_full_channel_url(url, field_name, error_msg);
@@ -610,24 +696,25 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
     return false;
   }
 
-  if (norm.notify_url.empty() && !check_generated(make_notify_url(norm, "9999999_ffffff"), "launcher.notify_url")) {
+  if (norm.notify_url.empty() &&
+      !check_generated(make_notify_url(norm, std::string(kNotifySessionBytes * 2U, '0')), "launcher.notify_url")) {
     return false;
   }
 
-  if (!instance_name.empty()) {
-    if (norm.status_url.empty() && !check_generated(make_status_url(norm, instance_name), "launcher.status_url")) {
-      return false;
-    }
-
-    if (norm.control_url.empty() && !check_generated(make_control_url(norm, instance_name), "launcher.control_url")) {
-      return false;
-    }
+  if (!instance_name.empty() && norm.status_url.empty() &&
+      !check_generated(make_status_url(norm, instance_name), "launcher.status_url")) {
+    return false;
   }
 
-  return true;
+  return (instance_name.empty() && norm.control_url.empty()) ||
+         check_generated(make_stop_url(norm, instance_name), "launcher.control_url");
 }
 
 }  // namespace launcher
+
+[[nodiscard]] inline uint32_t launcher_heartbeat_interval_ms(uint32_t watchdog_ms) noexcept {
+  return watchdog_ms > 0U ? std::clamp<uint32_t>(watchdog_ms / 3U, 1U, 200U) : 0U;
+}
 
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_startup_stop(std::string_view unit_name = {}) noexcept;
 
@@ -640,7 +727,8 @@ VLINK_LAUNCHER_API_EXPORT bool launcher_notify_host_unit(std::string_view unit_n
 
 VLINK_LAUNCHER_API_EXPORT bool launcher_notify_heartbeat_timed(uint32_t timeout_ms) noexcept;
 
-VLINK_LAUNCHER_API_EXPORT bool launcher_notify_set_status_timed(std::string_view text, uint32_t timeout_ms) noexcept;
+VLINK_LAUNCHER_API_EXPORT bool launcher_forward_status(std::string_view unit_name, std::string_view text,
+                                                       uint32_t watchdog_ms, uint64_t last_heartbeat_ms) noexcept;
 
 VLINK_LAUNCHER_API_EXPORT void launcher_notify_shutdown() noexcept;
 
@@ -738,9 +826,10 @@ struct LauncherDagNode final {
   std::string name;
   std::string group;
   uint16_t priority{MessageLoop::kNormalPriority};
-  size_t order{0};
+  size_t order{0U};
   std::vector<std::string> deps;
   std::vector<std::string> soft_deps;
+  std::string scheduler;
 };
 
 struct LauncherDagResult final {
@@ -791,10 +880,9 @@ inline LauncherDagResult launcher_compute_topological_order(const std::vector<La
       auto it = name_to_idx.find(dep);
 
       if (it == name_to_idx.end()) {
-        if (required_dep) {
+        if (required_dep && res.error.empty()) {
           res.error =
               "Unknown dependency '" + dep + "' referenced by " + std::string(item_kind) + " '" + nodes[i].name + "'.";
-          return false;
         }
 
         return true;
@@ -877,7 +965,12 @@ inline LauncherDagResult launcher_compute_topological_order(const std::vector<La
     return res;
   }
 
-  res.ok = true;
+  res.ok = res.error.empty();
+
+  if (!res.ok) {
+    res.topo_indices.clear();
+  }
+
   return res;
 }
 
@@ -886,6 +979,11 @@ inline std::string launcher_escape_dot_label(std::string_view text) {
   out.reserve(text.size() + 4U);
 
   for (const char ch : text) {
+    if (ch == '\n' || ch == '\r') {
+      out.append(ch == '\n' ? "\\n" : "\\r");
+      continue;
+    }
+
     if (ch == '"' || ch == '\\') {
       out.push_back('\\');
     }
@@ -896,39 +994,66 @@ inline std::string launcher_escape_dot_label(std::string_view text) {
   return out;
 }
 
-inline std::string launcher_format_dot_graph(const std::string& graph_name, const std::vector<LauncherDagNode>& nodes) {
-  std::string out = "digraph \"" + launcher_escape_dot_label(graph_name) + "\" {\n  rankdir=LR;\n";
-  std::unordered_map<std::string, std::vector<size_t>> grouped;
+inline auto launcher_group_dag_nodes(const std::vector<LauncherDagNode>& nodes) {
+  std::map<std::pair<std::string_view, std::string_view>, std::vector<const LauncherDagNode*>> grouped;
 
-  for (size_t i = 0; i < nodes.size(); ++i) {
-    if (nodes[i].group.empty()) {
-      out += "  \"" + launcher_escape_dot_label(nodes[i].name) + "\";\n";
-    } else {
-      grouped[nodes[i].group].push_back(i);
-    }
+  for (const auto& node : nodes) {
+    grouped[{node.group, node.scheduler}].push_back(&node);
   }
 
-  for (const auto& kv : grouped) {
-    out += "  subgraph \"cluster_" + launcher_escape_dot_label(kv.first) +
-           "\" {\n    label=\"group: " + launcher_escape_dot_label(kv.first) + "\";\n";
+  return grouped;
+}
 
-    for (const size_t idx : kv.second) {
-      out += "    \"" + launcher_escape_dot_label(nodes[idx].name) + "\";\n";
+inline std::string launcher_format_dot_graph(const std::string& graph_name, const std::vector<LauncherDagNode>& nodes) {
+  std::string out =
+      "digraph \"" + launcher_escape_dot_label(graph_name) +
+      "\" {\n"
+      "  rankdir=LR;\n"
+      "  graph [fontname=\"sans-serif\", fontcolor=\"#334155\", color=\"#94a3b8\", labeljust=l, pad=0.15];\n"
+      "  node [shape=box, style=\"rounded,filled\", fontname=\"sans-serif\", color=\"#4682a9\", "
+      "fillcolor=\"#edf6fc\"];\n"
+      "  edge [color=\"#486581\", arrowsize=0.75];\n";
+
+  for (const auto& [key, members] : launcher_group_dag_nodes(nodes)) {
+    const auto& [group, scheduler] = key;
+
+    if (!group.empty()) {
+      const auto label = launcher_escape_dot_label(group);
+      out.append("  subgraph \"cluster_")
+          .append(scheduler.empty() ? label : launcher_escape_dot_label(members.front()->name))
+          .append("\" {\n    label=\"");
+
+      if (scheduler.empty()) {
+        out.append("group: ").append(label);
+      } else {
+        out.append(label).append(" / ").append(launcher_escape_dot_label(scheduler));
+      }
+
+      out.append("\";\n");
     }
 
-    out += "  }\n";
+    for (const auto* node : members) {
+      out.append(group.empty() ? "  \"" : "    \"").append(launcher_escape_dot_label(node->name)).append("\";\n");
+    }
+
+    if (!group.empty()) {
+      out += "  }\n";
+    }
   }
 
   for (const auto& node : nodes) {
+    const auto name = launcher_escape_dot_label(node.name);
+
     for (const auto& dep : node.deps) {
-      out += "  \"" + launcher_escape_dot_label(dep) + "\" -> \"" + launcher_escape_dot_label(node.name) + "\";\n";
+      out.append("  \"").append(launcher_escape_dot_label(dep)).append("\" -> \"").append(name).append("\";\n");
     }
 
-    for (const auto& sdep : node.soft_deps) {
-      if (std::find(node.deps.begin(), node.deps.end(), sdep) == node.deps.end()) {
-        out += "  \"" + launcher_escape_dot_label(sdep) + "\" -> \"" + launcher_escape_dot_label(node.name) +
-               "\" [style=dashed];\n";
-      }
+    for (const auto& dep : node.soft_deps) {
+      out.append("  \"")
+          .append(launcher_escape_dot_label(dep))
+          .append("\" -> \"")
+          .append(name)
+          .append("\" [style=dashed];\n");
     }
   }
 
@@ -988,7 +1113,32 @@ inline bool launcher_validate_cpus(const std::vector<uint32_t>& cpus, std::strin
   return true;
 }
 
-inline bool launcher_validate_scheduler_cpus(const LauncherScheduler::Config& cfg, std::string* error_msg) {
+inline bool launcher_valid_scheduler_enums(const LauncherScheduler::Config& cfg) noexcept {
+  return cfg.mode <= LauncherScheduler::Mode::kDeterministic && cfg.queue <= MessageLoop::kPriorityType &&
+         cfg.strategy <= MessageLoop::kBlockStrategy && cfg.os_policy <= LauncherScheduler::OsPolicy::kRoundRobin;
+}
+
+inline bool launcher_validate_scheduler_config(const LauncherScheduler::Config& cfg, std::string* error_msg) {
+  if VUNLIKELY (!launcher_valid_scheduler_enums(cfg)) {
+    launcher_set_error(error_msg, "Scheduler '" + cfg.name + "' has an invalid mode, queue, strategy or OS policy.");
+    return false;
+  }
+
+  if VUNLIKELY (cfg.threads < 1U || cfg.threads > 64U) {
+    launcher_set_error(error_msg, "Scheduler '" + cfg.name + "' threads must be in [1, 64].");
+    return false;
+  }
+
+  if VUNLIKELY (cfg.wheel_slots < 8U || cfg.wheel_slots > 4096U) {
+    launcher_set_error(error_msg, "Scheduler '" + cfg.name + "' wheel_slots must be in [8, 4096].");
+    return false;
+  }
+
+  if VUNLIKELY (cfg.wheel_tick_ms < 1U || cfg.wheel_tick_ms > 1000U) {
+    launcher_set_error(error_msg, "Scheduler '" + cfg.name + "' wheel_tick_ms must be in [1, 1000].");
+    return false;
+  }
+
   if (cfg.pin_workers &&
       (cfg.mode != LauncherScheduler::Mode::kMulti || cfg.cpus.empty() || cfg.cpus.size() != cfg.threads)) {
     launcher_set_error(error_msg, "Field 'pin_workers' requires multi mode and one CPU ID per worker.");

@@ -1126,7 +1126,9 @@ std::string token = vlink::Uuid::random_hex();
 
 ## 🧬 8.16 Coroutine 协程
 
-`vlink::Coroutine`（别名 `vlink::Co`）基于 C++20 stackless 协程。成功路径上的 `schedule` / `yield` / `delay_ms` / `await_future` / `await_graph` 会把恢复投递回目标 `MessageLoop`；若 loop 已关闭或恢复投递重试耗尽，失败恢复会在进程级 `FutureWaitLoop` helper thread 上执行，并由 `await_resume()` 抛出异常。因此正常业务段可依赖目标 loop 的串行性，但异常处理、析构清理若访问跨线程共享状态仍须同步。头文件 `<vlink/base/coroutine.h>`；构建需 `ENABLE_CXX_STD_20=ON` 且工具链同时声明 `__cpp_impl_coroutine` 与 `__cpp_lib_coroutine`（GCC 10+ / Clang 14+ / MSVC 19.x+），满足后框架自动启用协程支持。
+`vlink::Coroutine`（别名 `vlink::Co`）基于 C++20 stackless 协程。包含 `<vlink/base/coroutine.h>`，开启 `ENABLE_CXX_STD_20=ON` 且工具链同时声明 `__cpp_impl_coroutine` 与 `__cpp_lib_coroutine`（GCC 10+ / Clang 14+ / MSVC 19.x+）后即可使用。
+
+挂起后的恢复投递绑定目标 `MessageLoop` 的本轮运行。延时等待按到期、取消或退出唤醒，普通 future 未就绪和满队列重试时按约 1 ms 的间隔轮询。循环关闭或重启时，挂起的操作通过 `Exception::OperationCancelled` 报告取消。错误恢复可能发生在共享辅助线程上。
 
 ### 8.16.1 任务定义与启动
 
@@ -1154,7 +1156,7 @@ vlink::Co::co_spawn(loop, std::move(t), [](int v) { VLOG_I("done v=", v); });
 | --- | --- |
 | `vlink::Co::schedule(loop)` | 切到指定 loop 线程继续执行 |
 | `vlink::Co::yield(loop)` | 协作让出（等价同 loop 的 schedule） |
-| `vlink::Co::delay_ms(loop, ms)` | 非阻塞睡眠 ms 毫秒 |
+| `vlink::Co::delay_ms(loop, ms, priority, token)` | 非阻塞等待，优先级和取消令牌可省略。取消会提前恢复，恢复后检查令牌 |
 | `vlink::Co::await_future(loop, fut)` | 等待 `std::future<T>`，不在 loop 线程阻塞 `.get()` |
 | `vlink::Co::await_graph(loop, graph)` | 等待指定 `GraphTask` 节点完成 |
 
@@ -1166,11 +1168,11 @@ vlink::Co::Task<void> orchestrate(vlink::MessageLoop& loop) {
 }
 ```
 
-`await_future` 接收 `std::launch::deferred` 产生的 future 时，由共享工作线程池启动延迟计算，目标 loop 与 future 轮询线程继续处理其他任务。计算完成后按通常路径恢复协程；工作队列拒绝接收时抛出 `std::runtime_error`。
+`await_future` 遇到已就绪的 future 直接取值，`std::launch::deferred` 计算由共享工作线程池执行。外部 future 需要生产者完成。`when_all`、`when_any` 和 `sequence` 由子任务完成通知驱动。`when_any` 记录首个成功结果，等待所有子任务结束再返回。
 
-`Co::exec` 按值持有配置和回调，可保存返回的 Task 后再启动。已接受的任务在执行前被丢弃时，其 promise 随任务释放，等待不会因协程自身保留生产者而悬挂。
+`Co::exec(loop, config, callback, token)` 按值持有配置和回调，令牌可省略。延时属于当前轮次，执行前取消会跳过回调。调度超时从约定延时结束后起算。
 
-协程内异常沿 `co_await` 链向外传播，`co_spawn` 在顶层捕获并记日志。future 已就绪但目标 `MessageLoop` 已关闭时，恢复进入取消分支；外部提供的未就绪 future 仍须由其生产者完成。
+协程内异常沿 `co_await` 链向外传播，`co_spawn` 在顶层捕获并记日志。完成回调运行在任务实际完成的线程。
 
 ---
 

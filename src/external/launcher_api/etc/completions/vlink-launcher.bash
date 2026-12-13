@@ -13,7 +13,7 @@ _vlink_launcher_is_value_opt() {
     case "$1" in
         -u | --url-prefix | --announce-url | --status-url | --control-url | --notify-url | \
         -d | --domain-id | -k | --key | --allow-ip | --peer-ip | --unit-mode | --mode | \
-        --queue | --os-policy | --plugin-dir | --only | --skip | --group | --unit | --env | \
+        --queue | --os-policy | --plugin-dir | --only | --skip | --group | --unit | --env | --overlay | \
         --class | --name | --params | --remaps | --period-ms | --threads | --priority | \
         --os-priority | --cpus | --tick-ms | --stop-timeout-ms | --interval-ms | \
         --timeout-ms | --last)
@@ -83,6 +83,7 @@ _vlink_launcher() {
     local cmd=""
     local cli_subcmds="validate inspect graph ps status top stop start-unit stop-unit restart-unit start-group stop-group restart-group wait-ready events list"
     local net_opts="-u --url-prefix --announce-url --status-url --control-url --notify-url -d --domain-id --remote --no-security -k --key --allow-ip --peer-ip"
+    local manifest_opts="--only --skip --group --unit-mode --env --overlay"
 
     COMPREPLY=()
 
@@ -149,6 +150,10 @@ _vlink_launcher() {
             _vlink_bash_complete_words "default fifo rr" "$val_word"
             return
             ;;
+        --overlay)
+            _vlink_bash_complete_files_ext "$val_word" "toml"
+            return
+            ;;
         --plugin-dir)
             _vlink_bash_complete_dirs "$val_word"
             return
@@ -165,40 +170,41 @@ _vlink_launcher() {
         if _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-2]}" || \
            ( (( COMP_CWORD >= 3 )) && [[ "${COMP_WORDS[COMP_CWORD-2]}" == "=" ]] && _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-3]}" ); then
             _vlink_launcher_complete_url "$cur" "$prev"
-            return
         fi
-    elif [[ "$prev" == ":" ]] && (( COMP_CWORD >= 3 )); then
-        if _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-3]}" || \
-           ( (( COMP_CWORD >= 4 )) && [[ "${COMP_WORDS[COMP_CWORD-3]}" == "=" ]] && _vlink_launcher_is_url_opt "${COMP_WORDS[COMP_CWORD-4]}" ); then
-            return
-        fi
+        return
+    elif [[ "$prev" == ":" || "$prev" == "=" || "$cur" == "=" ]]; then
+        return
     fi
 
     case "$cmd" in
         run | *.toml)
             if [[ "$cmd" == *.toml || "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
-                _vlink_bash_complete_words "--only --skip --group --unit-mode --env --dry-run --json --plain --no-state --no-proxy --use-iox ${net_opts} -h --help" "$cur"
+                _vlink_bash_complete_words "${manifest_opts} --dry-run --json --plain --no-state --no-proxy --use-iox ${net_opts} -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         validate)
             if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
-                _vlink_bash_complete_words "--only --skip --group --unit-mode --deployment --json --plain -h --help" "$cur"
+                _vlink_bash_complete_words "${manifest_opts} --deployment --json --plain -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         inspect)
             if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
-                _vlink_bash_complete_words "--only --skip --group --unit-mode --json --plain -h --help" "$cur"
+                _vlink_bash_complete_words "${manifest_opts} --json --plain -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
             ;;
         graph)
             if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then
-                _vlink_bash_complete_words "--only --skip --group --unit-mode -h --help" "$cur"
+                local formats="--text --dot --json"
+                case " ${COMP_WORDS[*]:0:COMP_CWORD} " in
+                    *" --text "* | *" --dot "* | *" --json "*) formats="" ;;
+                esac
+                _vlink_bash_complete_words "${manifest_opts} --schedulers ${formats} -h --help" "$cur"
                 return
             fi
             _vlink_bash_complete_files_ext "$cur" "toml"
@@ -222,7 +228,7 @@ _vlink_launcher() {
             _vlink_bash_complete_words "--unit --timeout-ms --json --plain ${net_opts} -h --help" "$cur"
             ;;
         events)
-            _vlink_bash_complete_words "--unit --last --json --plain ${net_opts} -h --help" "$cur"
+            _vlink_bash_complete_words "--unit --group --last --json --plain ${net_opts} -h --help" "$cur"
             ;;
         list)
             if [[ "$cur" == -* ]] || _vlink_launcher_has_positional_after "$((idx + 1))"; then

@@ -25,6 +25,7 @@
 //
 #include <vlink/base/condition_variable.h>
 #include <vlink/base/deadline_timer.h>
+#include <vlink/base/elapsed_timer.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/utils.h>
 //
@@ -36,6 +37,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "../launcher_channel.h"
 
@@ -43,11 +45,37 @@ namespace vlink {
 
 using NotifyRpcClient = launcher::DualClient<launcher::NotifyReqPacket, launcher::NotifyRespPacket>;
 
+static constexpr uint32_t kNotifyIntervalMs = 15U;
+
+static bool invoke_until(NotifyRpcClient& client, const launcher::NotifyReqPacket& req,
+                         launcher::NotifyRespPacket& resp, const DeadlineTimer& deadline) {
+  if (req.kind == launcher::kNotifyHeartbeat || req.kind == launcher::kNotifyStatus) {
+    const auto rem = deadline.remaining_time();
+    return rem > 0 && client.invoke(req, resp, std::chrono::milliseconds(rem));
+  }
+
+  for (auto rem = deadline.remaining_time(); rem > 0; rem = deadline.remaining_time()) {
+    const auto retry_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(kNotifyIntervalMs);
+
+    if (client.invoke(req, resp, std::chrono::milliseconds(std::min<int64_t>(rem, 1500)))) {
+      return true;
+    }
+
+    if (rem <= kNotifyIntervalMs) {
+      break;
+    }
+
+    std::this_thread::sleep_until(retry_at);
+  }
+
+  return false;
+}
+
 struct NotifyClientState final {
   struct Identity final {
     std::shared_ptr<NotifyRpcClient> client;
     std::string runner_key;
-    uint64_t generation{0};
+    uint64_t generation{0U};
     int32_t self_pid{0};
   };
 
@@ -60,9 +88,9 @@ struct NotifyClientState final {
   bool rejected_by_owner{false};
   std::string url;
   std::string runner_key;
-  uint64_t generation{0};
-  std::atomic<uint32_t> watchdog_ms{0};
-  std::atomic<uint32_t> start_timeout_ms{0};
+  uint64_t generation{0U};
+  std::atomic<uint32_t> watchdog_ms{0U};
+  std::atomic<uint32_t> start_timeout_ms{0U};
   std::atomic<bool> ready_pending{false};
   int32_t self_pid{0};
   launcher::TransportOpts transport_opts;
@@ -123,9 +151,39 @@ struct NotifyClientState final {
     return true;
   }
 
+  bool accept_reply(const Identity& id, launcher::NotifyKind kind, const launcher::NotifyRespPacket& resp,
+                    bool* out_permanent_reject = nullptr) {
+    std::lock_guard lock(mtx);
+
+    if VUNLIKELY (client != id.client || !resp.ok) {
+      if (client == id.client) {
+        rejected_by_owner = true;
+        attached = false;
+        ready_pending.store(false, std::memory_order_release);
+      }
+
+      if (out_permanent_reject != nullptr) {
+        *out_permanent_reject = true;
+      }
+
+      return false;
+    }
+
+    if (kind == launcher::kNotifyAttach) {
+      attached = true;
+    } else if (kind == launcher::kNotifyReady) {
+      ready_pending.store(false, std::memory_order_release);
+    }
+
+    if (resp.watchdog_ms > 0U && watchdog_ms.load(std::memory_order_relaxed) != resp.watchdog_ms) {
+      watchdog_ms.store(resp.watchdog_ms, std::memory_order_relaxed);
+    }
+
+    return true;
+  }
+
   Identity acquire_client(const DeadlineTimer& total_dl) {
     Identity id;
-    bool need_attach = false;
 
     {
       std::unique_lock lock(mtx);
@@ -139,100 +197,61 @@ struct NotifyClientState final {
         }
       }
 
-      if VLIKELY (attached && client != nullptr && client->has_inited()) {
-        id.client = client;
-        id.runner_key = runner_key;
-        id.generation = generation;
-        id.self_pid = self_pid;
-        return id;
-      }
-
       if (rejected_by_owner || !load_env_locked()) {
         return id;
-      }
-
-      if (!client) {
-        auto created = std::make_shared<NotifyRpcClient>(url, transport_opts);
-        (void)created->init();
-
-        if VUNLIKELY (!created->has_inited()) {
-          return id;
-        }
-
-        client = std::move(created);
       }
 
       id.client = client;
       id.runner_key = runner_key;
       id.generation = generation;
       id.self_pid = self_pid;
-      need_attach = !attached;
 
-      if (need_attach) {
-        attaching = true;
+      if VLIKELY (attached) {
+        return id;
       }
+
+      attaching = true;
     }
 
     struct AttachGuard final {
       NotifyClientState& st;
-      bool active{false};
+
       ~AttachGuard() {
-        if (active) {
-          std::lock_guard lock(st.mtx);
-          st.attaching = false;
-          st.cv.notify_all();
-        }
+        std::lock_guard lock(st.mtx);
+        st.attaching = false;
+        st.cv.notify_all();
       }
-    } attach_guard{*this, need_attach};
+    } attach_guard{*this};
+
+    if (!id.client) {
+      id.client = std::make_shared<NotifyRpcClient>(url, transport_opts);
+      (void)id.client->init();
+
+      if VUNLIKELY (!id.client->has_inited()) {
+        return {};
+      }
+
+      std::lock_guard lock(mtx);
+      client = id.client;
+    }
 
     if (!id.client->is_connected()) {
       const int64_t conn_rem = total_dl.remaining_time();
 
       if (conn_rem <= 0 || !id.client->wait_for_connected(std::chrono::milliseconds(conn_rem))) {
-        id.client.reset();
-        return id;
+        return {};
       }
     }
 
-    if (need_attach) {
-      launcher::NotifyReqPacket attach_req;
-      attach_req.runner_key = id.runner_key;
-      attach_req.generation = id.generation;
-      attach_req.pid = id.self_pid;
-      attach_req.kind = launcher::kNotifyAttach;
+    launcher::NotifyReqPacket req;
+    req.runner_key = id.runner_key;
+    req.generation = id.generation;
+    req.pid = id.self_pid;
+    req.kind = launcher::kNotifyAttach;
+    launcher::NotifyRespPacket resp;
 
-      launcher::NotifyRespPacket attach_resp;
-      bool attach_ok = false;
-
-      while (!attach_ok) {
-        const int64_t rem = total_dl.remaining_time();
-
-        if (rem <= 0) {
-          break;
-        }
-
-        const int64_t slice_ms = std::min<int64_t>(rem, 1500);
-        attach_ok = id.client->invoke(attach_req, attach_resp, std::chrono::milliseconds(slice_ms));
-      }
-
-      if (!attach_ok) {
-        id.client.reset();
-        return id;
-      }
-
-      std::lock_guard lock(mtx);
-
-      if VUNLIKELY (!attach_resp.ok) {
-        rejected_by_owner = true;
-        id.client.reset();
-        return id;
-      }
-
-      if (attach_resp.watchdog_ms > 0U) {
-        watchdog_ms.store(attach_resp.watchdog_ms, std::memory_order_relaxed);
-      }
-
-      attached = true;
+    if (!invoke_until(*id.client, req, resp, total_dl) || !accept_reply(id, req.kind, resp)) {
+      return {};
     }
 
     return id;
@@ -247,7 +266,7 @@ struct NotifyClientState final {
       env_ms = start_timeout_ms.load(std::memory_order_relaxed);
     }
 
-    return std::clamp<uint32_t>(std::max<uint32_t>(env_ms, 2500U), 2500U, 300000U);
+    return std::clamp<uint32_t>(env_ms, 2500U, 300000U);
   }
 
   bool send(launcher::NotifyKind kind, std::string_view text, uint32_t timeout_ms, std::string_view unit_name = {},
@@ -260,8 +279,7 @@ struct NotifyClientState final {
       ready_pending.store(true, std::memory_order_release);
     }
 
-    const uint32_t eff_ms = std::max<uint32_t>(timeout_ms, 15U);
-    DeadlineTimer total_dl(static_cast<int64_t>(eff_ms));
+    DeadlineTimer total_dl(timeout_ms);
     Identity id = acquire_client(total_dl);
 
     if VUNLIKELY (!id.client) {
@@ -273,43 +291,23 @@ struct NotifyClientState final {
       return false;
     }
 
-    if ((kind == launcher::kNotifyHeartbeat || kind == launcher::kNotifyStatus) &&
-        ready_pending.load(std::memory_order_acquire)) {
-      const int64_t ready_rem = total_dl.remaining_time();
-
-      if (ready_rem > 0) {
-        launcher::NotifyReqPacket ready_req;
-        ready_req.runner_key = id.runner_key;
-        ready_req.generation = id.generation;
-        ready_req.pid = id.self_pid;
-        ready_req.kind = launcher::kNotifyReady;
-
-        launcher::NotifyRespPacket ready_resp;
-        const int64_t ready_slice = std::min<int64_t>(ready_rem, 1500);
-
-        if (id.client->invoke(ready_req, ready_resp, std::chrono::milliseconds(ready_slice))) {
-          if VUNLIKELY (!ready_resp.ok) {
-            std::lock_guard lock(mtx);
-            rejected_by_owner = true;
-            attached = false;
-            ready_pending.store(false, std::memory_order_release);
-
-            if (out_permanent_reject != nullptr) {
-              *out_permanent_reject = true;
-            }
-
-            return false;
-          }
-
-          ready_pending.store(false, std::memory_order_release);
-        }
-      }
-    }
-
     launcher::NotifyReqPacket req;
     req.runner_key = std::move(id.runner_key);
     req.generation = id.generation;
     req.pid = id.self_pid;
+
+    if ((kind == launcher::kNotifyHeartbeat || kind == launcher::kNotifyStatus) &&
+        ready_pending.load(std::memory_order_acquire)) {
+      const int64_t ready_slice = std::min<int64_t>(total_dl.remaining_time(), 1500);
+      req.kind = launcher::kNotifyReady;
+      launcher::NotifyRespPacket ready_resp;
+
+      if (ready_slice > 0 && id.client->invoke(req, ready_resp, std::chrono::milliseconds(ready_slice)) &&
+          !accept_reply(id, req.kind, ready_resp, out_permanent_reject)) {
+        return false;
+      }
+    }
+
     req.kind = kind;
 
     if (!text.empty()) {
@@ -322,55 +320,8 @@ struct NotifyClientState final {
     }
 
     launcher::NotifyRespPacket resp;
-    const int64_t rem_after_attach = total_dl.remaining_time();
 
-    if VUNLIKELY (rem_after_attach <= 0) {
-      return false;
-    }
-
-    bool sent_ok = false;
-
-    if (kind == launcher::kNotifyHeartbeat || kind == launcher::kNotifyStatus) {
-      sent_ok = id.client->invoke(req, resp, std::chrono::milliseconds(rem_after_attach));
-    } else {
-      while (!sent_ok) {
-        const int64_t rem = total_dl.remaining_time();
-
-        if (rem <= 0) {
-          break;
-        }
-
-        const int64_t slice_ms = std::min<int64_t>(rem, 1500);
-        sent_ok = id.client->invoke(req, resp, std::chrono::milliseconds(slice_ms));
-      }
-    }
-
-    if VUNLIKELY (!sent_ok) {
-      return false;
-    }
-
-    if VUNLIKELY (!resp.ok) {
-      std::lock_guard lock(mtx);
-      rejected_by_owner = true;
-      attached = false;
-      ready_pending.store(false, std::memory_order_release);
-
-      if (out_permanent_reject != nullptr) {
-        *out_permanent_reject = true;
-      }
-
-      return false;
-    }
-
-    if (kind == launcher::kNotifyReady) {
-      ready_pending.store(false, std::memory_order_release);
-    }
-
-    if (resp.watchdog_ms > 0U && watchdog_ms.load(std::memory_order_relaxed) != resp.watchdog_ms) {
-      watchdog_ms.store(resp.watchdog_ms, std::memory_order_relaxed);
-    }
-
-    return true;
+    return invoke_until(*id.client, req, resp, total_dl) && accept_reply(id, kind, resp, out_permanent_reject);
   }
 
   void shutdown() {
@@ -508,14 +459,32 @@ bool launcher_notify_heartbeat_timed(uint32_t timeout_ms) noexcept {
   }
 }
 
-bool launcher_notify_set_status_timed(std::string_view text, uint32_t timeout_ms) noexcept {
-  try {
-    bool permanent_reject = false;
-    const bool ok = notify_client().send(launcher::kNotifyStatus, text, timeout_ms, {}, &permanent_reject);
-    return ok || permanent_reject;
-  } catch (const std::exception&) {
-    return false;
+bool launcher_forward_status(std::string_view unit_name, std::string_view text, uint32_t watchdog_ms,
+                             uint64_t last_heartbeat_ms) noexcept {
+  uint32_t budget_ms = 1000U;
+
+  if (watchdog_ms > 0U) {
+    const uint64_t now = ElapsedTimer::get_cpu_timestamp();
+    const uint64_t elapsed = last_heartbeat_ms > 0U && now > last_heartbeat_ms ? now - last_heartbeat_ms : 0U;
+    const uint64_t half = watchdog_ms / 2U;
+    budget_ms = static_cast<uint32_t>(std::clamp<uint64_t>(half > elapsed ? half - elapsed : 0U, 1U, 1000U));
   }
+
+  const auto retry_at =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min(kNotifyIntervalMs, budget_ms));
+
+  try {
+    bool rejected = false;
+
+    if (notify_client().send(launcher::kNotifyStatus, text, budget_ms, unit_name, &rejected) || rejected) {
+      return true;
+    }
+  } catch (const std::exception& ex) {
+    VLOG_W("Launcher: Failed to forward status: ", ex.what());
+  }
+
+  std::this_thread::sleep_until(retry_at);
+  return false;
 }
 
 void launcher_notify_shutdown() noexcept {

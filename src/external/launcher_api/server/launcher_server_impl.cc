@@ -44,7 +44,12 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-#include <vector>
+
+#ifdef VLINK_ENABLE_SECURITY
+#include <vlink/extension/security.h>
+//
+#include <openssl/rand.h>
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -77,6 +82,7 @@ static bool is_valid_notify_kind(launcher::NotifyKind kind) noexcept {
     case launcher::kNotifyHostErr:
     case launcher::kNotifyUnitStopped:
     case launcher::kNotifyUnitFailed:
+    case launcher::kNotifyHostSelfStop:
       return true;
   }
 
@@ -104,27 +110,31 @@ static bool run_stop_hook(LauncherScheduler* sched, LauncherModule& module, Laun
     return false;
   }
 
-  auto stop = [&module, &ctx]() {
+  if (sched->loop().is_in_same_thread()) {
     try {
       module.on_stop(ctx);
     } catch (const std::exception& ex) {
-      VLOG_E("Launcher: Module '", ctx.name(), "' threw in on_stop(): ", ex.what());
+      error_msg = "Module '" + ctx.name() + "' threw in on_stop(): " + ex.what();
     }
-  };
 
-  if (sched->loop().is_in_same_thread()) {
-    stop();
     return true;
   }
 
-  auto handle = post_nonblocking_hook(*sched, std::move(stop));
+  auto handle = post_nonblocking_hook(*sched, [&module, &ctx]() { module.on_stop(ctx); });
   const bool done = handle.wait(launcher_clamp_timeout_ms(stop_ms));
 
   if (!done) {
     (void)handle.cancel();
   }
 
-  if VLIKELY (handle.state() == TaskExecutionState::kCompleted) {
+  const auto state = handle.state();
+
+  if VLIKELY (state == TaskExecutionState::kCompleted) {
+    return true;
+  }
+
+  if (state == TaskExecutionState::kFailed) {
+    error_msg = "Module '" + ctx.name() + "' threw in on_stop().";
     return true;
   }
 
@@ -137,7 +147,7 @@ static void refresh_heartbeat(std::atomic<uint64_t>& last_ms, uint32_t watchdog_
   const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
   uint64_t prev_ms = last_ms.load(std::memory_order_acquire);
 
-  while (now_ms > prev_ms && !launcher_watchdog_expired(now_ms, prev_ms, watchdog_ms)) {
+  while (now_ms > prev_ms && launcher_watchdog_remaining(now_ms, prev_ms, watchdog_ms) != 0) {
     if VLIKELY (last_ms.compare_exchange_weak(prev_ms, now_ms, std::memory_order_acq_rel, std::memory_order_acquire)) {
       break;
     }
@@ -175,13 +185,13 @@ void Launcher::Impl::invoke_unit_tick(const std::weak_ptr<UnitRuntime>& weak_uni
 
 void Launcher::Impl::release_plugin_unit(const std::shared_ptr<UnitRuntime>& unit) {
   if VUNLIKELY (unit->orphaned) {
-    pinned_libs.insert(unit->module_spec.lib);
     return;
   }
 
   unit->tick_timer.reset();
   unit->module.reset();
   unit->ctx.reset();
+  unit->cancel_source.reset();
 
   std::shared_ptr<LauncherScheduler> dedicated;
 
@@ -224,11 +234,31 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
     return true;
   }
 
-  const std::string session_id = Utils::get_pid_str() + "_" + Uuid::random_hex(6);
-  const std::string nurl = launcher::make_notify_url(active_transport, session_id);
+  auto transport = launcher::to_transport_opts(config.transport);
+
+  if (transport.notify_url.empty()) {
+    transport.notify_url = launcher::make_notify_url(transport, Uuid::random_hex(launcher::kNotifySessionBytes));
+  }
+
+  transport.security_key.clear();
+
+#ifdef VLINK_ENABLE_SECURITY
+  if (transport.security && launcher::resolve_channel_scheme(transport.notify_url, transport) != "intra") {
+    Security::init_openssl_crypto();
+    auto key = Bytes::create(32U);
+
+    if VUNLIKELY (RAND_bytes(key.data(), static_cast<int>(key.size())) != 1) {
+      launcher_set_error(error_msg, "Failed to initialize launcher notification channel key.");
+      return false;
+    }
+
+    transport.security_key = Bytes::encode_to_base64(key);
+  }
+#endif
+
   std::shared_ptr<LauncherNotifySrv> nsrv;
 
-  if VUNLIKELY (!launcher_open_channel(nsrv, nurl, active_transport, error_msg)) {
+  if VUNLIKELY (!launcher_open_channel(nsrv, transport.notify_url, transport, error_msg)) {
     return false;
   }
 
@@ -259,8 +289,11 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
             return;
           }
 
-          if ((req.kind == launcher::kNotifyHostOk || req.kind == launcher::kNotifyHostErr ||
-               req.kind == launcher::kNotifyUnitStopped || req.kind == launcher::kNotifyUnitFailed) &&
+          const bool self_stop = req.kind == launcher::kNotifyHostSelfStop;
+          const bool unit_failed = req.kind == launcher::kNotifyUnitFailed;
+
+          if ((req.kind == launcher::kNotifyHostOk || req.kind == launcher::kNotifyHostErr || self_stop ||
+               req.kind == launcher::kNotifyUnitStopped || unit_failed) &&
               runner_ptr->kind != ContainerKind::kProcessHost) {
             return;
           }
@@ -271,14 +304,18 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
             return;
           }
 
+          resp.ok = true;
+          resp.watchdog_ms = runner_ptr->policy.watchdog_ms;
+
+          if (!runner_ptr->process && !runner_ptr->handshake_in_progress && !unit_failed) {
+            return;
+          }
+
           if (req.kind == launcher::kNotifyAttach || req.kind == launcher::kNotifyReady ||
               req.kind == launcher::kNotifyHeartbeat || req.kind == launcher::kNotifyHostOk) {
             const bool armed = runner_ptr->process && !impl_ptr->starting.load(std::memory_order_acquire);
             refresh_heartbeat(runner_ptr->notify_last_heartbeat_ms, armed ? runner_ptr->policy.watchdog_ms : 0U);
           }
-
-          resp.ok = true;
-          resp.watchdog_ms = runner_ptr->policy.watchdog_ms;
 
           if (req.kind == launcher::kNotifyReady) {
             runner_ptr->notify_ready_flag = true;
@@ -294,8 +331,6 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
               impl_ptr->units[uidx]->status_text = clean;
               impl_ptr->units[uidx]->has_user_status = !clean.empty();
             }
-
-            impl_ptr->state_dirty.store(true, std::memory_order_release);
           } else if (req.kind == launcher::kNotifyHostOk) {
             runner_ptr->host_handshake_done = true;
             runner_ptr->host_handshake_ok = true;
@@ -306,10 +341,9 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
             runner_ptr->host_handshake_ok = false;
             runner_ptr->host_handshake_err = req.text;
             wake_notify = true;
-          } else if (req.kind == launcher::kNotifyUnitStopped || req.kind == launcher::kNotifyUnitFailed) {
+          } else if (req.kind == launcher::kNotifyUnitStopped || unit_failed) {
             const std::string_view target_unit = req.unit_name;
             const std::string detail = launcher_sanitize_status_text(req.text);
-            const bool is_failed = (req.kind == launcher::kNotifyUnitFailed);
 
             for (const size_t uidx : runner_ptr->member_indices) {
               auto& unit = *impl_ptr->units[uidx];
@@ -318,61 +352,65 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
                 continue;
               }
 
-              if (is_failed) {
+              if (unit_failed) {
                 unit.last_error = detail.empty() ? "Co-located unit failed in host process." : detail;
-                const auto& members = runner_ptr->member_indices;
-                const bool host_stopping =
-                    unit.required || std::none_of(members.begin(), members.end(), [impl_ptr, uidx](size_t idx) {
-                      const auto state = impl_ptr->units[idx]->state;
-                      return idx != uidx && (state == UnitState::kStarting || state == UnitState::kRunning);
-                    });
-
-                if (host_stopping) {
-                  unit.state = UnitState::kStopping;
-                  impl_ptr->state_dirty.store(true, std::memory_order_release);
-                  break;
-                }
               }
 
-              unit.state = is_failed ? UnitState::kFailed : UnitState::kStopped;
+              const auto& members = runner_ptr->member_indices;
+              const bool stop_launcher = impl_ptr->stops_launcher_on_exit(unit);
+              const bool host_stopping =
+                  stop_launcher ||
+                  (unit_failed && std::none_of(members.begin(), members.end(), [impl_ptr, uidx](size_t idx) {
+                     const auto state = impl_ptr->units[idx]->state;
+                     return idx != uidx && (state == UnitState::kStarting || state == UnitState::kRunning);
+                   }));
+
+              if (host_stopping) {
+                unit.state = UnitState::kStopping;
+                unit.self_stop_requested |= !unit_failed && stop_launcher;
+                impl_ptr->state_dirty.store(true, std::memory_order_release);
+                break;
+              }
+
+              unit.state = unit_failed ? UnitState::kFailed : UnitState::kStopped;
               unit.pid = -1;
 
               if (!unit.has_user_status) {
                 unit.status_text.clear();
               }
 
-              const std::string fallback_detail = is_failed ? "failed in host process" : "stopped in host process";
-              impl_ptr->record_event_locked(unit.name, unit.group, is_failed ? "failed" : "stopped",
+              const std::string fallback_detail = unit_failed ? "failed in host process" : "requested self stop";
+              impl_ptr->record_event_locked(unit.name, unit.group, unit_failed ? "failed" : "stopped",
                                             detail.empty() ? fallback_detail : detail);
               impl_ptr->state_dirty.store(true, std::memory_order_release);
-
-              if (!is_failed && !runner_ptr->manually_stopped && impl_ptr->stops_launcher_on_exit(unit)) {
-                const bool will_always_restart = (runner_ptr->policy.restart == RestartPolicy::kAlways) &&
-                                                 (runner_ptr->policy.max_restarts == 0U ||
-                                                  runner_ptr->restart_count < runner_ptr->policy.max_restarts);
-
-                if (!will_always_restart) {
-                  if (impl_ptr->starting.load(std::memory_order_acquire)) {
-                    unit.self_stop_requested = true;
-                    ++impl_ptr->wait_wakeup_gen;
-                  } else {
-                    impl_ptr->stop_requested.store(true, std::memory_order_release);
-                    wake_notify = true;
-                  }
-
-                  wake_main = true;
-                }
-              }
-
               break;
             }
-          } else if (req.kind == launcher::kNotifyStopping) {
+          } else if (req.kind == launcher::kNotifyStopping || self_stop) {
+            if ((self_stop || req.unit_name.empty()) && runner_ptr->policy.watchdog_ms > 0U &&
+                !runner_ptr->stop_deadline.is_valid()) {
+              const bool armed = runner_ptr->process && !impl_ptr->starting.load(std::memory_order_acquire);
+              const uint64_t now = ElapsedTimer::get_cpu_timestamp();
+
+              if (!armed || runner_ptr->watchdog_remaining(now) != 0) {
+                const uint32_t timeout = impl_ptr->effective_stop_timeout(runner_ptr->policy);
+                runner_ptr->stop_deadline.set_deadline_abs(now + std::max(1U, timeout));
+              }
+
+              wake_notify = true;
+              ++impl_ptr->wait_wakeup_gen;
+              wake_main = true;
+            }
+
             for (const size_t uidx : runner_ptr->member_indices) {
               auto& unit = *impl_ptr->units[uidx];
 
-              if (!req.unit_name.empty() &&
+              if (!self_stop && !req.unit_name.empty() &&
                   (unit.name != req.unit_name || runner_ptr->kind != ContainerKind::kProcessHost)) {
                 continue;
+              }
+
+              if (self_stop && unit.name == req.unit_name && impl_ptr->stops_launcher_on_exit(unit)) {
+                unit.self_stop_requested = true;
               }
 
               if (unit.state != UnitState::kStarting && unit.state != UnitState::kRunning) {
@@ -400,164 +438,67 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
       });
 
   if VUNLIKELY (!listening) {
-    launcher_set_error(error_msg, "Failed to listen on VLink notify server '" + nurl + "'.");
+    launcher_set_error(error_msg, "Failed to listen on VLink notify server '" + transport.notify_url + "'.");
     return false;
   }
 
   std::lock_guard lock(mtx);
-  notify_url = nurl;
+  notify_transport = std::move(transport);
   notify_srv = std::move(nsrv);
   return true;
 }
 
-bool Launcher::Impl::build_host_specs(
-    const std::unordered_map<std::string_view, const LauncherDagNode*>& active_node_by_name, std::string* error_msg) {
-  for (auto& runner : runners) {
-    if (runner->kind != ContainerKind::kProcessHost || runner->member_indices.empty()) {
-      continue;
-    }
+Launcher::ProcessPolicy Launcher::Impl::resolve_process_policy(const ProcessRunner& runner) const {
+  const auto& first = *units[runner.member_indices.front()];
 
-    Config host_cfg;
-    host_cfg.name = runner->key;
-    host_cfg.plugin_dirs = config.plugin_dirs;
-
-    std::unordered_set<std::string_view> member_names;
-    std::unordered_set<std::string_view> scheduler_names;
-
-    for (const size_t uidx : runner->member_indices) {
-      const auto& member = *units[uidx];
-      member_names.insert(member.name);
-
-      if (!member.module_spec.scheduler_group.empty()) {
-        scheduler_names.insert(member.module_spec.scheduler_group);
-      }
-    }
-
-    if (!scheduler_names.empty()) {
-      host_cfg.scheduler_groups.reserve(scheduler_names.size());
-
-      for (const auto& sched : config.scheduler_groups) {
-        if (scheduler_names.find(sched.name) != scheduler_names.end()) {
-          host_cfg.scheduler_groups.push_back(sched);
-        }
-      }
-    }
-
-    const std::string& first_group = units[runner->member_indices[0]]->group;
-    const GroupSpec* gspec = first_group.empty() ? nullptr : find_group_spec(first_group);
-
-    if (runner->member_indices.size() == 1U) {
-      const auto& only_mod = units[runner->member_indices[0]]->module_spec;
-
-      {
-        std::lock_guard lock(mtx);
-        runner->policy = only_mod.policy;
-        runner->required = only_mod.required;
-        runner->delay_ms = only_mod.delay_ms;
-      }
-
-      host_cfg.stop_timeout_ms = effective_stop_timeout(runner->policy);
-      host_cfg.start_timeout_ms = effective_start_timeout(runner->policy);
-      host_cfg.scheduler =
-          launcher_resolve_scheduler_config(config.scheduler, only_mod.scheduler, only_mod.name, gspec);
-    } else {
-      {
-        std::lock_guard lock(mtx);
-
-        uint64_t stop_budget_ms = 0U;
-
-        for (const size_t uidx : runner->member_indices) {
-          auto& mpol = units[uidx]->module_spec.policy;
-          stop_budget_ms += effective_stop_timeout(mpol);
-          mpol.start_timeout_ms = effective_start_timeout(mpol);
-
-          if (runner->policy.restart != RestartPolicy::kNo && mpol.restart != RestartPolicy::kNo &&
-              mpol.restart != runner->policy.restart) {
-            VLOG_W("Launcher: Conflicting restart policy on shared process host '", runner->key, "' member '",
-                   units[uidx]->name, "'; keeping host policy '", launcher_to_string(runner->policy.restart), "'.");
-          }
-
-          if (runner->policy.limits.enabled() && mpol.limits.enabled() &&
-              !launcher_same_resource_limit(runner->policy.limits, mpol.limits)) {
-            VLOG_W("Launcher: Conflicting resource limits on shared process host '", runner->key, "' member '",
-                   units[uidx]->name, "'; keeping host limits '", launcher_format_limits_summary(runner->policy.limits),
-                   "'.");
-          }
-
-          launcher_merge_shared_host_policy(runner->policy, mpol);
-        }
-
-        runner->policy.stop_timeout_ms = static_cast<uint32_t>(
-            std::clamp<uint64_t>(stop_budget_ms, runner->policy.stop_timeout_ms, std::numeric_limits<uint32_t>::max()));
-      }
-
-      host_cfg.stop_timeout_ms = config.stop_timeout_ms;
-      host_cfg.start_timeout_ms = config.start_timeout_ms;
-      host_cfg.scheduler = launcher_resolve_scheduler_config(config.scheduler, std::nullopt, runner->key, gspec);
-    }
-
-    for (const size_t uidx : runner->member_indices) {
-      ModuleSpec mspec = units[uidx]->module_spec;
-      mspec.mode = UnitMode::kPlugin;
-
-      if (runner->member_indices.size() == 1U) {
-        mspec.delay_ms = 0U;
-        mspec.scheduler.reset();
-      }
-
-      std::vector<std::string> intra_deps;
-      std::vector<std::string> intra_after;
-      auto nit = active_node_by_name.find(mspec.name);
-
-      if VLIKELY (nit != active_node_by_name.end()) {
-        for (const auto& dep : nit->second->deps) {
-          if (member_names.find(dep) != member_names.end()) {
-            intra_deps.push_back(dep);
-          }
-        }
-
-        for (const auto& dep : nit->second->soft_deps) {
-          if (member_names.find(dep) != member_names.end()) {
-            intra_after.push_back(dep);
-          }
-        }
-      }
-
-      mspec.depends_on = std::move(intra_deps);
-      mspec.after = std::move(intra_after);
-      host_cfg.modules.push_back(std::move(mspec));
-    }
-
-    runner->host_spec_line = launcher_serialize_host_spec(host_cfg);
-
-    if VUNLIKELY (runner->host_spec_line.size() > kLauncherMaxHostSpecBytes) {
-      launcher_set_error(error_msg, "Serialized host specification for '" + runner->key + "' exceeds 4 MiB limit.");
-      return false;
-    }
-
-    runner->host_spec_line.push_back('\n');
+  if (runner.kind == ContainerKind::kRawProcess) {
+    return config.processes[first.spec_index].policy;
   }
 
-  return true;
+  if (runner.member_indices.size() == 1U) {
+    return config.modules[first.spec_index].policy;
+  }
+
+  const auto* group = find_group_spec(first.group);
+  ProcessPolicy policy = group ? group->policy : ProcessPolicy{};
+  uint64_t stop_budget_ms = 0U;
+
+  for (const size_t uidx : runner.member_indices) {
+    const auto& mpol = config.modules[units[uidx]->spec_index].policy;
+    stop_budget_ms += effective_stop_timeout(mpol);
+    policy.start_timeout_ms = std::max(policy.start_timeout_ms, effective_start_timeout(mpol));
+    launcher_merge_shared_host_policy(policy, mpol);
+  }
+
+  policy.stop_timeout_ms = static_cast<uint32_t>(
+      std::clamp<uint64_t>(stop_budget_ms, policy.stop_timeout_ms, std::numeric_limits<uint32_t>::max()));
+  return policy;
 }
 
 bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) {
   auto unit_sp = units[unit_idx];
   UnitRuntime& unit = *unit_sp;
   std::weak_ptr<UnitRuntime> weak_unit = unit_sp;
+  const auto& spec = config.modules[unit.spec_index];
+  const uint32_t start_ms = effective_start_timeout(spec.policy);
 
-  if (unit.module_spec.delay_ms > 0U) {
+  if VUNLIKELY (start_ms == 0U) {
+    fail_unit(unit, "Module '" + unit.name + "' has no startup time (start_timeout_ms = 0).", error_msg);
+    return false;
+  }
+
+  if (spec.delay_ms > 0U) {
     {
       std::lock_guard lock(mtx);
       unit.state = UnitState::kStarting;
       unit.manually_stopped = false;
-      unit.status_text = "waiting delay (" + std::to_string(unit.module_spec.delay_ms) + "ms)";
+      unit.status_text = "waiting delay (" + std::to_string(spec.delay_ms) + "ms)";
       unit.has_user_status = false;
       unit.last_error.clear();
       state_dirty.store(true, std::memory_order_release);
     }
 
-    if VUNLIKELY (!wait_interruptible(unit.module_spec.delay_ms)) {
+    if VUNLIKELY (!wait_interruptible(spec.delay_ms)) {
       std::lock_guard lock(mtx);
       unit.state = UnitState::kStopped;
       unit.status_text.clear();
@@ -572,22 +513,21 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
     unit.manually_stopped = false;
     std::string dep_err;
 
-    if VUNLIKELY (!unit.hard_deps.empty() &&
-                  !check_upstream_hard_deps_locked({unit.name}, unit.name, nullptr, &dep_err)) {
+    if VUNLIKELY (!unit.hard_deps.empty() && !check_start_targets_locked({unit.name}, unit.name, nullptr, &dep_err)) {
       lock.unlock();
       fail_unit(unit, dep_err, error_msg);
       return false;
     }
 
     unit.state = UnitState::kStarting;
-    unit.status_text = launcher_sanitize_status_text("loading plugin '" + unit.module_spec.lib + "'");
+    unit.status_text = launcher_sanitize_status_text("loading plugin '" + spec.lib + "'");
     unit.has_user_status = false;
     unit.last_error.clear();
     state_dirty.store(true, std::memory_order_release);
   }
 
   std::string load_err;
-  auto factory = load_factory(unit.module_spec.lib, &load_err);
+  auto factory = load_factory(spec.lib, &load_err);
 
   if VUNLIKELY (!factory) {
     fail_unit(unit, load_err, error_msg);
@@ -597,27 +537,25 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
   std::unique_ptr<LauncherModule> mod;
 
   try {
-    mod = factory->create(unit.module_spec.class_name);
+    mod = factory->create(spec.class_name);
   } catch (const std::exception& ex) {
-    fail_unit(unit, "Module class '" + unit.module_spec.class_name + "' constructor threw: " + std::string(ex.what()),
-              error_msg);
+    fail_unit(unit, "Module class '" + spec.class_name + "' constructor threw: " + std::string(ex.what()), error_msg);
     return false;
   }
 
   if VUNLIKELY (!mod) {
-    fail_unit(unit,
-              "Module class '" + unit.module_spec.class_name + "' not found in library '" + unit.module_spec.lib + "'.",
-              error_msg);
+    fail_unit(unit, "Module class '" + spec.class_name + "' not found in library '" + spec.lib + "'.", error_msg);
     return false;
   }
 
   if (unit.is_dedicated) {
     const LauncherScheduler::Config ded_cfg =
-        launcher_resolve_scheduler_config(config.scheduler, unit.module_spec.scheduler, unit.name);
+        launcher_resolve_scheduler_config(config.scheduler, spec.scheduler, unit.name);
     auto new_ded = std::make_shared<LauncherScheduler>(ded_cfg);
 
     if (ded_cfg.mode == LauncherScheduler::Mode::kDeterministic) {
-      (void)new_ded->add_task(unit.name, [weak_unit]() { invoke_unit_tick(weak_unit); }, {}, unit.module_spec.priority);
+      new_ded->set_auto_tick_armed(false);
+      (void)new_ded->add_task(unit.name, [weak_unit]() { invoke_unit_tick(weak_unit); }, {}, spec.priority);
     }
 
     bool ded_started = false;
@@ -652,12 +590,12 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
 
   std::unique_ptr<Timer> prepared_tick_timer;
 
-  if (unit.module_spec.period_ms > 0U && sched->config().mode != LauncherScheduler::Mode::kDeterministic) {
-    prepared_tick_timer = std::make_unique<Timer>(unit.module_spec.period_ms, Timer::kInfinite,
-                                                  [weak_unit]() { invoke_unit_tick(weak_unit, true); });
+  if (spec.period_ms > 0U && sched->config().mode != LauncherScheduler::Mode::kDeterministic) {
+    prepared_tick_timer =
+        std::make_unique<Timer>(spec.period_ms, Timer::kInfinite, [weak_unit]() { invoke_unit_tick(weak_unit, true); });
 
     if (sched->loop().get_type() == MessageLoop::kPriorityType) {
-      prepared_tick_timer->set_priority(unit.module_spec.priority);
+      prepared_tick_timer->set_priority(spec.priority);
     }
 
     if VUNLIKELY (!prepared_tick_timer->attach(&sched->loop())) {
@@ -673,15 +611,14 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
     }
   }
 
-  uint64_t expected_epoch = 0U;
-  CancellationSource local_cancel;
+  std::shared_ptr<RunState> expected_run;
+  auto& local_cancel = unit.cancel_source.emplace();
 
   {
     std::lock_guard lock(mtx);
-    expected_epoch = run_epoch;
-    unit.cancel_source = local_cancel;
+    expected_run = current_run;
 
-    if (stop_requested.load(std::memory_order_acquire)) {
+    if (stop_requested()) {
       local_cancel.request_cancel();
     }
   }
@@ -691,20 +628,19 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
   LauncherContext::InitData init_data;
   init_data.name = unit.name;
   init_data.group = unit.group;
-  init_data.params_json = unit.module_spec.params_json;
-  init_data.remaps = unit.module_spec.remaps;
-  init_data.watchdog_ms = unit.module_spec.policy.watchdog_ms;
-  init_data.priority = unit.module_spec.priority;
-  init_data.scheduler = sched;
+  init_data.params_json = spec.params_json;
+  init_data.remaps = spec.remaps;
+  init_data.watchdog_ms = unit.watchdog_ms;
+  init_data.priority = spec.priority;
   init_data.cancellation_token = local_cancel.token();
   init_data.heartbeat_callback = [weak_unit]() {
     auto locked_unit = weak_unit.lock();
 
     if VLIKELY (locked_unit) {
-      refresh_heartbeat(locked_unit->last_heartbeat_ms, locked_unit->module_spec.policy.watchdog_ms);
+      refresh_heartbeat(locked_unit->last_heartbeat_ms, locked_unit->watchdog_ms);
     }
   };
-  init_data.status_callback = [this, weak_unit, expected_epoch](std::string_view text) {
+  init_data.status_callback = [this, weak_unit, expected_run](std::string&& text) {
     auto locked_unit = weak_unit.lock();
 
     if VUNLIKELY (!locked_unit) {
@@ -716,14 +652,12 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
     {
       std::lock_guard lock(mtx);
 
-      if VLIKELY (run_epoch == expected_epoch) {
+      if VLIKELY (current_run == expected_run) {
         locked_unit->has_user_status = !text.empty();
-        locked_unit->status_text.assign(text.data(), text.size());
-        ++locked_unit->status_seq;
-        state_dirty.store(true, std::memory_order_release);
+        locked_unit->status_text = std::move(text);
 
-        if (is_managed_host) {
-          dirty_status_units.insert(locked_unit->name);
+        if (is_managed_host && !locked_unit->status_dirty) {
+          locked_unit->status_dirty = true;
           ++wait_wakeup_gen;
           wake_host = true;
         }
@@ -734,7 +668,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
       cv.notify_all();
     }
   };
-  init_data.stop_callback = [this, weak_unit, expected_epoch]() {
+  init_data.stop_callback = [this, weak_unit, expected_run]() {
     auto locked_unit = weak_unit.lock();
 
     if VUNLIKELY (!locked_unit) {
@@ -746,16 +680,21 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
     {
       std::lock_guard lock(mtx);
 
-      if VUNLIKELY (run_epoch != expected_epoch) {
+      if VUNLIKELY (current_run != expected_run) {
         return;
       }
 
       locked_unit->active.store(false, std::memory_order_release);
-      stop_all = locked_unit->state == UnitState::kRunning && stops_launcher_on_exit(*locked_unit) &&
-                 !starting.load(std::memory_order_acquire);
+      const bool armed = locked_unit->state == UnitState::kRunning && !starting.load(std::memory_order_acquire);
+
+      if (armed && locked_unit->watchdog_remaining(ElapsedTimer::get_cpu_timestamp()) == 0) {
+        return;
+      }
+
+      stop_all = armed && stops_launcher_on_exit(*locked_unit);
 
       if (stop_all) {
-        stop_requested.store(true, std::memory_order_release);
+        mark_stop_requested();
       } else {
         locked_unit->self_stop_requested = true;
         ++wait_wakeup_gen;
@@ -770,7 +709,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
   };
 
   unit.factory = std::move(factory);
-  unit.ctx = std::make_unique<LauncherContext>(std::move(init_data));
+  unit.ctx = std::make_unique<LauncherContext>(*sched, std::move(init_data));
   unit.module = std::move(mod);
   unit.tick_timer = std::move(prepared_tick_timer);
 
@@ -790,7 +729,6 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
   auto on_start_entered = std::make_shared<std::atomic<bool>>(false);
   auto hook_result = std::make_shared<std::atomic<bool>>(false);
   std::string init_err;
-  const uint32_t start_ms = effective_start_timeout(unit.module_spec.policy);
 
   try {
     DeadlineTimer start_dl(static_cast<int64_t>(start_ms));
@@ -803,12 +741,10 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
         *sched, [mod_ptr, ctx_ptr, unit_name, on_start_entered, hook_result, init_err_shared, cancel_tok]() {
           try {
             if VUNLIKELY (cancel_tok.is_cancellation_requested() || !mod_ptr->on_init(*ctx_ptr)) {
-              ctx_ptr->cancel_timers();
               return;
             }
 
             if VUNLIKELY (cancel_tok.is_cancellation_requested()) {
-              ctx_ptr->cancel_timers();
               return;
             }
 
@@ -834,24 +770,27 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
       bool ready = false;
 
       while (!ready) {
-        if (stop_requested.load(std::memory_order_acquire)) {
+        if (stop_requested()) {
           local_cancel.request_cancel();
           init_err = "Startup interrupted while initializing module '" + unit.name + "'.";
           break;
         }
 
-        if (start_ms > 0U && start_dl.remaining_time() <= 0) {
+        int64_t slice_ms = std::min<int64_t>(start_dl.remaining_time(), 50);
+
+        if (slice_ms == 0) {
           local_cancel.request_cancel();
           init_err =
               "Module '" + unit.name + "' timed out in on_init/on_start after " + std::to_string(start_ms) + "ms.";
           break;
         }
 
-        const int64_t slice_ms = (start_ms > 0U) ? std::clamp<int64_t>(start_dl.remaining_time(), 1, 50) : int64_t{50};
-
-        if (handle.wait(static_cast<int>(slice_ms))) {
-          ready = true;
+        if (!runners.empty()) {
+          std::unique_lock lock(mtx);
+          slice_ms = limit_start_wait(lock, slice_ms);
         }
+
+        ready = slice_ms > 0 && handle.wait(static_cast<int>(slice_ms));
       }
 
       if (ready) {
@@ -862,7 +801,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
         init_ok = hook_result->load(std::memory_order_acquire);
       } else {
         (void)handle.cancel();
-        const uint32_t grace_ms = effective_stop_timeout(unit.module_spec.policy);
+        const uint32_t grace_ms = effective_stop_timeout(spec.policy);
         const TaskExecutionState cur_st = handle.state();
 
         if (cur_st == TaskExecutionState::kCancelled || cur_st == TaskExecutionState::kCompleted ||
@@ -884,11 +823,9 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
     const std::string err = init_err.empty() ? ("Module '" + unit.name + "' failed on_init/on_start.") : init_err;
     local_cancel.request_cancel();
 
-    if (init_finished) {
-      unit.ctx->cancel_timers();
-    }
+    unit.ctx->cancel_timers();
 
-    const uint32_t stop_ms = effective_stop_timeout(unit.module_spec.policy);
+    const uint32_t stop_ms = effective_stop_timeout(spec.policy);
     const bool tasks_drained = init_finished && unit.ctx->drain_tasks(stop_ms);
     const bool coros_drained = init_finished && unit.ctx->drain_coroutines(stop_ms);
     bool drained = tasks_drained && coros_drained;
@@ -897,7 +834,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
       std::string stop_err;
       drained = run_stop_hook(sched, *unit.module, *unit.ctx, stop_ms, stop_err);
 
-      if VUNLIKELY (!drained) {
+      if VUNLIKELY (!stop_err.empty()) {
         VLOG_W("Launcher: ", stop_err);
       }
     }
@@ -922,7 +859,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
   {
     std::lock_guard lock(mtx);
     unit.last_heartbeat_ms.store(ElapsedTimer::get_cpu_timestamp(), std::memory_order_release);
-    const bool active = !unit.self_stop_requested && !stop_requested.load(std::memory_order_acquire);
+    const bool active = !unit.self_stop_requested && !stop_requested();
     unit.active.store(active, std::memory_order_release);
     unit.state = UnitState::kRunning;
 
@@ -936,7 +873,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
       record_event_locked(unit.name, unit.group, "ready", "plugin started");
     }
 
-    if (unit.self_stop_requested || unit.module_spec.policy.watchdog_ms > 0U) {
+    if (unit.self_stop_requested || unit.watchdog_ms > 0U) {
       ++wait_wakeup_gen;
       notify_wait = true;
     }
@@ -950,7 +887,9 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
     return true;
   }
 
-  if (!unit.is_dedicated && unit.scheduler->config().mode != LauncherScheduler::Mode::kSingle) {
+  if (unit.is_dedicated) {
+    unit.scheduler->set_auto_tick_armed(true);
+  } else if (unit.scheduler->config().mode != LauncherScheduler::Mode::kSingle) {
     (void)unit.scheduler->set_task_enabled(unit.name, true);
   }
 
@@ -961,7 +900,7 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
   return true;
 }
 
-bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error_msg) {
+bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error_msg, StopReason reason) {
   auto unit_sp = units[unit_idx];
   UnitRuntime& unit = *unit_sp;
 
@@ -975,18 +914,21 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
   }
 
   unit.stopped_phase1 = true;
-  CancellationSource local_cancel;
+  bool watchdog = reason == StopReason::kWatchdog;
 
   {
     std::lock_guard lock(mtx);
+    watchdog = watchdog || (unit.state == UnitState::kRunning && !unit.self_stop_requested &&
+                            unit.watchdog_remaining(shutdown_time_ms()) == 0);
     unit.state = UnitState::kStopping;
-    local_cancel = unit.cancel_source;
   }
 
   unit.active.store(false, std::memory_order_release);
-  local_cancel.request_cancel();
+  unit.cancel_source->request_cancel();
 
-  if (!unit.is_dedicated && unit.scheduler->config().mode != LauncherScheduler::Mode::kSingle) {
+  if (unit.is_dedicated) {
+    unit.scheduler->set_auto_tick_armed(false);
+  } else if (unit.scheduler->config().mode != LauncherScheduler::Mode::kSingle) {
     (void)unit.scheduler->set_task_enabled(unit.name, false);
   }
 
@@ -998,24 +940,34 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
     unit.tick_timer->stop();
   }
 
-  const uint32_t stop_ms = effective_stop_timeout(unit.module_spec.policy);
+  const uint32_t stop_ms = effective_stop_timeout(config.modules[unit.spec_index].policy);
   const bool ticks_drained = unit.tick_tracker->drain(stop_ms);
   const bool tasks_drained = unit.ctx ? unit.ctx->drain_tasks(stop_ms) : true;
   const bool coros_drained = unit.ctx ? unit.ctx->drain_coroutines(stop_ms) : true;
 
   std::string stop_err;
-  const bool clean = ticks_drained && tasks_drained && coros_drained &&
-                     run_stop_hook(unit.scheduler.get(), *unit.module, *unit.ctx, stop_ms, stop_err);
+  const bool drained = ticks_drained && tasks_drained && coros_drained &&
+                       run_stop_hook(unit.scheduler.get(), *unit.module, *unit.ctx, stop_ms, stop_err);
+
+  if (!drained && stop_err.empty()) {
+    stop_err = "Module '" + unit.name + "' failed to drain in-flight tasks/timers/coroutines within " +
+               std::to_string(stop_ms) + "ms.";
+  }
+
+  if VUNLIKELY (watchdog) {
+    stop_err.insert(0, stop_err.empty() ? "Watchdog timeout." : "Watchdog timeout. ");
+  }
+
+  const bool clean = stop_err.empty();
 
   if VUNLIKELY (!clean) {
-    if (stop_err.empty()) {
-      stop_err = "Module '" + unit.name + "' failed to drain in-flight tasks/timers/coroutines within " +
-                 std::to_string(stop_ms) + "ms.";
+    unit.orphaned = !drained;
+    if (watchdog) {
+      VLOG_E("Launcher: Plugin '", unit.name, "' (", unit.watchdog_ms, "ms): ", stop_err,
+             unit.orphaned ? " Pinning library." : "");
+    } else {
+      VLOG_E("Launcher: ", stop_err, unit.orphaned ? " Pinning library." : "");
     }
-
-    VLOG_E("Launcher: ", stop_err, " Pinning library.");
-    unit.orphaned = true;
-    pinned_libs.insert(unit.module_spec.lib);
     launcher_set_error(error_msg, stop_err);
   }
 
@@ -1025,48 +977,81 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
 
     if VUNLIKELY (!clean) {
       unit.last_error = stop_err;
+      current_run->failed |= unit.required && stop_requested();
+
+      if (watchdog) {
+        record_event_locked(unit.name, unit.group, "watchdog_timeout", unit.last_error);
+      }
     }
   }
 
   return clean;
 }
 
-bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_code, Process::ExitStatus exit_status) {
+const std::string* Launcher::Impl::reported_failure_locked(const ProcessRunner& runner) const {
+  for (const size_t uidx : runner.member_indices) {
+    const auto& unit = *units[uidx];
+
+    if (unit.state == UnitState::kStopping && !unit.last_error.empty()) {
+      return &unit.last_error;
+    }
+  }
+
+  return nullptr;
+}
+
+bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_code, Process::ExitStatus exit_status,
+                                               uint64_t observed_ms) {
   if (runner.exit_handled) {
     return false;
   }
 
   runner.exit_handled = true;
-  const bool clean_exit = (exit_status == Process::kNormalExitStatus && exit_code == 0);
+  const bool stop_expired = runner.stop_deadline.is_valid() && observed_ms >= runner.stop_deadline.deadline();
+  const auto stop_ms = stop_requested_ms.load(std::memory_order_acquire);
+  const bool watchdog_expired =
+      !runner.stop_deadline.is_valid() && !starting.load(std::memory_order_acquire) &&
+      runner.watchdog_remaining(stop_ms == 0U ? observed_ms : std::min(observed_ms, stop_ms)) == 0;
+  const bool timed_out = stop_expired || watchdog_expired;
+  const bool clean_exit = !timed_out && exit_status == Process::kNormalExitStatus && exit_code == 0;
+
+  const bool reported =
+      !timed_out && exit_status == Process::kNormalExitStatus && reported_failure_locked(runner) != nullptr;
+  const bool process_failed = !clean_exit && !reported;
 
   for (const size_t uidx : runner.member_indices) {
-    units[uidx]->pid = -1;
-    units[uidx]->exit_code = exit_code;
-  }
+    auto& unit = *units[uidx];
+    unit.pid = -1;
+    unit.exit_code = exit_code;
 
-  const UnitState final_state = (clean_exit || runner.manually_stopped) ? UnitState::kStopped : UnitState::kFailed;
-
-  for (const size_t uidx : runner.member_indices) {
-    if (units[uidx]->state == UnitState::kStopped || units[uidx]->state == UnitState::kFailed) {
+    if (unit.state == UnitState::kStopped || unit.state == UnitState::kFailed) {
       continue;
     }
 
-    units[uidx]->state = final_state;
-
-    if (!units[uidx]->has_user_status) {
-      units[uidx]->status_text.clear();
+    if (!unit.has_user_status) {
+      unit.status_text.clear();
     }
 
-    if (!clean_exit && !runner.manually_stopped) {
-      if (units[uidx]->last_error.empty()) {
-        units[uidx]->last_error = "Process exited with code " + std::to_string(exit_code) + ".";
+    if (process_failed || !unit.last_error.empty()) {
+      unit.state = UnitState::kFailed;
+
+      if (timed_out) {
+        unit.last_error = stop_expired ? "Stop timeout." : "Watchdog timeout.";
+        record_event_locked(unit.name, unit.group, stop_expired ? "stop_timeout" : "watchdog_timeout", unit.last_error);
+      } else if (unit.last_error.empty()) {
+        unit.last_error = "Process exited with code " + std::to_string(exit_code) + ".";
       }
 
-      record_event_locked(units[uidx]->name, units[uidx]->group, "failed", units[uidx]->last_error);
+      record_event_locked(unit.name, unit.group, "failed", unit.last_error);
     } else {
-      record_event_locked(units[uidx]->name, units[uidx]->group, "stopped",
-                          "exited with code " + std::to_string(exit_code));
+      unit.state = UnitState::kStopped;
+      record_event_locked(unit.name, unit.group, "stopped", "exited with code " + std::to_string(exit_code));
     }
+  }
+
+  if (timed_out) {
+    return finish_runner_locked(
+        runner, true, stop_expired ? "Stop timeout; scheduling restart." : "Watchdog timeout; scheduling restart.");
   }
 
   return finish_runner_locked(runner, !clean_exit,
@@ -1075,6 +1060,7 @@ bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_c
 
 void Launcher::Impl::on_runner_exited(size_t runner_idx, uint64_t expected_gen, int exit_code,
                                       Process::ExitStatus exit_status) {
+  const uint64_t observed_ms = ElapsedTimer::get_cpu_timestamp();
   bool notify = false;
   std::shared_ptr<Process> exited_proc;
   LauncherLimitGuard exited_limit;
@@ -1088,7 +1074,7 @@ void Launcher::Impl::on_runner_exited(size_t runner_idx, uint64_t expected_gen, 
 
     ProcessRunner& runner = *runners[runner_idx];
 
-    if (runner.generation != expected_gen) {
+    if (runner.generation != expected_gen || (!runner.process && !runner.handshake_in_progress)) {
       return;
     }
 
@@ -1102,7 +1088,7 @@ void Launcher::Impl::on_runner_exited(size_t runner_idx, uint64_t expected_gen, 
 
       notify = false;
     } else {
-      notify = handle_runner_exit_locked(runner, exit_code, exit_status);
+      notify = handle_runner_exit_locked(runner, exit_code, exit_status, observed_ms);
       exited_limit = std::move(runner.limit_guard);
     }
   }
@@ -1126,19 +1112,27 @@ bool Launcher::Impl::check_runner_deps_locked(const ProcessRunner& runner, std::
     members.insert(units[uidx]->name);
   }
 
-  return check_upstream_hard_deps_locked(members, runner.key, nullptr, error_msg);
+  return check_start_targets_locked(members, runner.key, nullptr, error_msg);
 }
 
 bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, std::string* error_msg) {
   ProcessRunner& runner = *runners[runner_idx];
+  const bool is_host = runner.kind == ContainerKind::kProcessHost;
+  const size_t first = units[runner.member_indices.front()]->spec_index;
+  const auto* raw_spec = is_host ? nullptr : &config.processes[first];
+  uint32_t delay_ms = 0U;
 
-  if (!is_restart && runner.delay_ms > 0U) {
+  if (!is_restart && runner.member_indices.size() == 1U) {
+    delay_ms = raw_spec ? raw_spec->delay_ms : config.modules[first].delay_ms;
+  }
+
+  if (delay_ms > 0U) {
     {
       std::lock_guard lock(mtx);
 
       for (const size_t uidx : runner.member_indices) {
         units[uidx]->state = UnitState::kStarting;
-        units[uidx]->status_text = "waiting delay (" + std::to_string(runner.delay_ms) + "ms)";
+        units[uidx]->status_text = "waiting delay (" + std::to_string(delay_ms) + "ms)";
         units[uidx]->has_user_status = false;
         units[uidx]->last_error.clear();
       }
@@ -1146,18 +1140,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
       state_dirty.store(true, std::memory_order_release);
     }
 
-    if VUNLIKELY (!wait_interruptible(runner.delay_ms)) {
-      std::lock_guard lock(mtx);
-
-      for (const size_t uidx : runner.member_indices) {
-        units[uidx]->state = UnitState::kStopped;
-        units[uidx]->status_text.clear();
-      }
-
-      state_dirty.store(true, std::memory_order_release);
-      launcher_set_error(error_msg, "Startup cancelled before starting process '" + runner.key + "'.");
-      return false;
-    }
+    (void)wait_interruptible(delay_ms);
   }
 
   uint64_t gen = 0;
@@ -1167,6 +1150,19 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   {
     std::unique_lock lock(mtx);
     std::string dep_err;
+
+    if VUNLIKELY (stop_requested()) {
+      for (const size_t uidx : runner.member_indices) {
+        if (units[uidx]->state == UnitState::kStarting) {
+          units[uidx]->state = UnitState::kStopped;
+          units[uidx]->status_text.clear();
+        }
+      }
+
+      state_dirty.store(true, std::memory_order_release);
+      launcher_set_error(error_msg, "Startup cancelled before starting process '" + runner.key + "'.");
+      return false;
+    }
 
     if VUNLIKELY (!is_restart && !check_runner_deps_locked(runner, &dep_err)) {
       lock.unlock();
@@ -1182,6 +1178,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     runner.pending_restart = false;
     runner.notify_owner_pid = 0;
     runner.notify_ready_flag = false;
+    runner.stop_deadline.reset();
     runner.host_handshake_done = false;
     runner.host_handshake_ok = false;
     runner.host_handshake_err.clear();
@@ -1230,25 +1227,14 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   proc->set_create_group(true);
   proc->set_process_mode(Process::kForwardedMode);
 
-  Process::EnvironmentMap env_map;
-
-  const ProcessSpec* raw_spec = (runner.kind == ContainerKind::kRawProcess && !runner.member_indices.empty())
-                                    ? &units[runner.member_indices.front()]->process_spec
-                                    : nullptr;
-
-  if (raw_spec != nullptr) {
-    for (const auto& kv : raw_spec->env) {
-      env_map.emplace(kv.first, kv.second);
-    }
-  }
-
+  const bool wait_ready = is_host || raw_spec->notify_ready;
   const uint32_t start_timeout_ms = effective_start_timeout(runner.policy);
 
   int64_t host_handshake_ms = 0;
 
-  if (runner.kind == ContainerKind::kProcessHost && start_timeout_ms > 0U) {
+  if (is_host && start_timeout_ms > 0U) {
     for (const size_t uidx : runner.member_indices) {
-      const auto& mspec = units[uidx]->module_spec;
+      const auto& mspec = config.modules[units[uidx]->spec_index];
       host_handshake_ms += static_cast<int64_t>(effective_start_timeout(mspec.policy));
 
       if (runner.member_indices.size() > 1U) {
@@ -1259,34 +1245,21 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     host_handshake_ms += static_cast<int64_t>(effective_stop_timeout(runner.policy)) + 1000;
   }
 
-  if (!notify_url.empty()) {
-    const uint64_t child_start_budget_ms = (runner.kind == ContainerKind::kProcessHost && host_handshake_ms > 0)
-                                               ? static_cast<uint64_t>(host_handshake_ms)
-                                               : static_cast<uint64_t>(start_timeout_ms);
-    env_map[std::string(launcher::kEnvNotifyUrl)] = notify_url;
-    env_map[std::string(launcher::kEnvNotifyKey)] = runner.key;
-    env_map[std::string(launcher::kEnvNotifyGen)] = std::to_string(gen);
-    env_map[std::string(launcher::kEnvWatchdogMs)] = std::to_string(runner.policy.watchdog_ms);
-    env_map[std::string(launcher::kEnvNotifyStartMs)] = std::to_string(child_start_budget_ms);
-    env_map[std::string(launcher::kEnvNotifyNative)] = active_transport.native_mode ? "1" : "0";
-    env_map[std::string(launcher::kEnvNotifySecurity)] = active_transport.security ? "1" : "0";
-
-    if (!active_transport.allow_ip.empty()) {
-      env_map[std::string(launcher::kEnvNotifyAllowIp)] = active_transport.allow_ip;
-    }
-
-    if (!active_transport.peer_ip.empty()) {
-      env_map[std::string(launcher::kEnvNotifyPeerIp)] = active_transport.peer_ip;
-    }
-
-    if (!active_transport.security_key.empty()) {
-      env_map[std::string(launcher::kEnvNotifySecKey)] = active_transport.security_key;
-    }
-  }
-
-  if (!env_map.empty()) {
-    proc->set_environment(env_map);
-  }
+  const auto child_start_budget_ms = is_host ? host_handshake_ms : start_timeout_ms;
+  Process::EnvironmentMap env_map = is_host ? Process::EnvironmentMap{} : raw_spec->env;
+  env_map.try_emplace("VLINK_LAUNCHER_KEY");
+  env_map.try_emplace("VLINK_LAUNCHER_NOTIFY_URL");
+  env_map[std::string(launcher::kEnvNotifyUrl)] = notify_transport.notify_url;
+  env_map[std::string(launcher::kEnvNotifyKey)] = runner.key;
+  env_map[std::string(launcher::kEnvNotifyGen)] = std::to_string(gen);
+  env_map[std::string(launcher::kEnvWatchdogMs)] = std::to_string(runner.policy.watchdog_ms);
+  env_map[std::string(launcher::kEnvNotifyStartMs)] = std::to_string(child_start_budget_ms);
+  env_map[std::string(launcher::kEnvNotifyNative)] = notify_transport.native_mode ? "1" : "0";
+  env_map[std::string(launcher::kEnvNotifySecurity)] = notify_transport.security ? "1" : "0";
+  env_map[std::string(launcher::kEnvNotifyAllowIp)] = notify_transport.allow_ip;
+  env_map[std::string(launcher::kEnvNotifyPeerIp)] = notify_transport.peer_ip;
+  env_map[std::string(launcher::kEnvNotifySecKey)] = notify_transport.security_key;
+  proc->set_environment(env_map);
 
   proc->register_finished_callback([this, runner_idx, gen](int code, Process::ExitStatus status) {
     on_runner_exited(runner_idx, gen, code, status);
@@ -1294,123 +1267,49 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   });
 
   LauncherLimitGuard new_limit;
-
-  if (runner.kind == ContainerKind::kProcessHost) {
-    const std::string host_bin = launcher_resolve_host_binary(config.host_bin);
-    std::vector<std::string> args = {"host"};
-    proc->start(host_bin, args);
-
-    if VUNLIKELY (!proc->wait_for_started(launcher_clamp_timeout_ms(start_timeout_ms))) {
-      {
-        std::lock_guard lock(mtx);
-        ++runner.generation;
-        runner.handshake_in_progress = false;
-        runner.pending_restart = false;
-      }
-
-      proc->close(true);
-      fail_runner(runner, is_restart, "Failed to spawn host binary '" + host_bin + "' for '" + runner.key + "'.",
-                  error_msg);
-      return false;
-    }
-
-    if (runner.policy.limits.enabled()) {
-      (void)new_limit.apply(proc->get_process_id(), runner.key, runner.policy.limits);
-    }
-
-    if VUNLIKELY (start_timeout_ms == 0U ||
-                  proc->write(runner.host_spec_line, launcher_clamp_timeout_ms(start_timeout_ms)) !=
-                      runner.host_spec_line.size()) {
-      {
-        std::lock_guard lock(mtx);
-        ++runner.generation;
-        runner.handshake_in_progress = false;
-        runner.pending_restart = false;
-      }
-
-      proc->kill();
-      new_limit.kill_remaining();
-      proc->close(true);
-      new_limit.release();
-      fail_runner(runner, is_restart, "Failed to send host specification to '" + runner.key + "'.", error_msg);
-      return false;
-    }
-
+  auto fail_start = [this, &runner, is_restart, &proc, &new_limit, is_host, error_msg](const std::string& error,
+                                                                                       bool graceful = false) {
     {
       std::lock_guard lock(mtx);
-
-      for (const size_t uidx : runner.member_indices) {
-        auto& unit = *units[uidx];
-
-        if (unit.state == UnitState::kStarting || unit.state == UnitState::kStopping) {
-          unit.pid = proc->get_process_id();
-        }
-
-        if (unit.state == UnitState::kStarting && !unit.has_user_status) {
-          unit.status_text = "waiting host ready handshake";
-        }
-      }
-
-      state_dirty.store(true, std::memory_order_release);
+      ++runner.generation;
+      runner.handshake_in_progress = false;
+      runner.pending_restart = false;
     }
 
-    DeadlineTimer deadline(host_handshake_ms);
-    bool got_handshake = false;
-    bool handshake_ok = false;
-    std::string handshake_err;
-
-    {
-      std::unique_lock lock(mtx);
-      auto handshake_pred = [&runner, &proc, this]() {
-        return runner.host_handshake_done || !proc->is_running() || stop_requested.load(std::memory_order_acquire);
-      };
-
-      if (!handshake_pred() && host_handshake_ms > 0) {
-        const int64_t rem = deadline.remaining_time();
-
-        if (rem > 0) {
-          (void)notify_cv.wait_for(lock, std::chrono::milliseconds(rem), handshake_pred);
-        }
-      }
-
-      if (runner.host_handshake_done) {
-        got_handshake = true;
-        handshake_ok = runner.host_handshake_ok;
-        handshake_err = runner.host_handshake_err;
-      }
-    }
-
-    if VUNLIKELY ((!got_handshake || !handshake_ok) &&
-                  !(is_restart && stop_requested.load(std::memory_order_acquire))) {
-      std::string err;
-
-      if (!handshake_err.empty()) {
-        err = handshake_err;
-      } else if (stop_requested.load(std::memory_order_acquire)) {
-        err = "Startup interrupted while waiting for host '" + runner.key + "'.";
-      } else if (!proc->is_running()) {
-        err = "Host process '" + runner.key + "' exited early (code=" + std::to_string(proc->get_exit_code()) + ").";
-      } else {
-        err = "Timed out waiting for host '" + runner.key + "' ready handshake.";
-      }
-
-      {
-        std::lock_guard lock(mtx);
-        ++runner.generation;
-        runner.handshake_in_progress = false;
-        runner.pending_restart = false;
-      }
-
+    if (graceful) {
       proc->close_write_channel();
-      (void)proc->wait_for_finished(200);
-      proc->kill();
-      new_limit.kill_remaining();
-      (void)proc->wait_for_finished(1000);
-      proc->close(true);
-      new_limit.release();
-      fail_runner(runner, is_restart, err, error_msg);
-      return false;
+
+      if (is_host) {
+        (void)proc->wait_for_finished(200);
+      } else {
+        proc->terminate();
+        (void)proc->wait_for_finished(300);
+      }
     }
+
+    proc->kill();
+    new_limit.kill_remaining();
+    (void)proc->wait_for_finished(1000);
+    proc->close(true);
+    new_limit.release();
+    fail_runner(runner, is_restart, error, error_msg);
+    return false;
+  };
+
+  if VUNLIKELY (wait_ready && start_timeout_ms == 0U) {
+    return fail_start("Process '" + runner.key + "' has no startup time (start_timeout_ms = 0).");
+  }
+
+  if (is_host) {
+    const std::string host_bin = launcher_resolve_host_binary(config.host_bin);
+    proc->start(host_bin, {"host"});
+
+    if VUNLIKELY (!proc->wait_for_started(launcher_clamp_timeout_ms(start_timeout_ms))) {
+      return fail_start("Failed to spawn host binary '" + host_bin + "' for '" + runner.key + "'.");
+    }
+
+    std::lock_guard lock(mtx);
+    runner.notify_owner_pid = static_cast<int32_t>(proc->get_process_id());
   } else {
     if (!raw_spec->cwd.empty()) {
       proc->set_working_directory(raw_spec->cwd);
@@ -1419,80 +1318,85 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     proc->start(raw_spec->cmd, raw_spec->args);
 
     if VUNLIKELY (!proc->wait_for_started(launcher_clamp_timeout_ms(start_timeout_ms))) {
-      {
-        std::lock_guard lock(mtx);
-        ++runner.generation;
-        runner.handshake_in_progress = false;
-        runner.pending_restart = false;
+      return fail_start("Failed to start process '" + runner.key + "' (" + raw_spec->cmd + ").");
+    }
+  }
+
+  if (runner.policy.limits.enabled()) {
+    (void)new_limit.apply(proc->get_process_id(), runner.key, runner.policy.limits);
+  }
+
+  if VUNLIKELY (is_host && proc->write(runner.host_spec_line, launcher_clamp_timeout_ms(start_timeout_ms)) !=
+                               runner.host_spec_line.size()) {
+    return fail_start("Failed to send host specification to '" + runner.key + "'.");
+  }
+
+  bool stop_expired = false;
+  std::string handshake_error;
+
+  if (wait_ready) {
+    std::unique_lock lock(mtx);
+    const int64_t pid = proc->get_process_id();
+
+    for (const size_t uidx : runner.member_indices) {
+      auto& unit = *units[uidx];
+
+      if (unit.state == UnitState::kStarting || unit.state == UnitState::kStopping) {
+        unit.pid = pid;
       }
 
-      proc->close(true);
-      fail_runner(runner, is_restart, "Failed to start process '" + runner.key + "' (" + raw_spec->cmd + ").",
-                  error_msg);
-      return false;
+      if (unit.state == UnitState::kStarting && !unit.has_user_status) {
+        unit.status_text = is_host ? "waiting host ready handshake" : "waiting LauncherNotify::ready()";
+      }
     }
 
-    if (runner.policy.limits.enabled()) {
-      (void)new_limit.apply(proc->get_process_id(), runner.key, runner.policy.limits);
-    }
+    state_dirty.store(true, std::memory_order_release);
+    const bool& ready = is_host ? runner.host_handshake_done : runner.notify_ready_flag;
+    const DeadlineTimer deadline(is_host ? host_handshake_ms : start_timeout_ms);
 
-    if (raw_spec->notify_ready && !notify_url.empty()) {
-      {
-        std::lock_guard lock(mtx);
+    while (!ready && proc->is_running() && !stop_requested()) {
+      int64_t remaining = deadline.remaining_time();
 
-        for (const size_t uidx : runner.member_indices) {
-          units[uidx]->pid = proc->get_process_id();
+      if (runner.stop_deadline.is_valid()) {
+        const auto stop_ms = runner.stop_deadline.remaining_time();
 
-          if (units[uidx]->state == UnitState::kStarting && !units[uidx]->has_user_status) {
-            units[uidx]->status_text = "waiting LauncherNotify::ready()";
-          }
+        if (stop_ms == 0) {
+          stop_expired = true;
+          break;
         }
 
-        state_dirty.store(true, std::memory_order_release);
+        remaining = std::min(remaining, stop_ms);
       }
 
-      DeadlineTimer ready_deadline(static_cast<int64_t>(start_timeout_ms));
-      bool ready_ok = false;
-
-      {
-        std::unique_lock lock(mtx);
-        auto ready_pred = [&runner, &proc, this]() {
-          return runner.notify_ready_flag || !proc->is_running() || stop_requested.load(std::memory_order_acquire);
-        };
-
-        if (!ready_pred() && start_timeout_ms > 0U) {
-          const int64_t rem = ready_deadline.remaining_time();
-
-          if (rem > 0) {
-            (void)notify_cv.wait_for(lock, std::chrono::milliseconds(rem), ready_pred);
-          }
-        }
-
-        ready_ok = runner.notify_ready_flag;
+      if (remaining <= 0) {
+        break;
       }
 
-      if VUNLIKELY (!ready_ok && !(is_restart && stop_requested.load(std::memory_order_acquire))) {
-        {
-          std::lock_guard lock(mtx);
-          ++runner.generation;
-          runner.handshake_in_progress = false;
-          runner.pending_restart = false;
-        }
+      remaining = limit_start_wait(lock, remaining);
 
-        proc->close_write_channel();
-        proc->terminate();
-        (void)proc->wait_for_finished(300);
-        proc->kill();
-        new_limit.kill_remaining();
-        (void)proc->wait_for_finished(1000);
-        proc->close(true);
-        new_limit.release();
-        fail_runner(runner, is_restart,
-                    "Process '" + runner.key + "' did not signal LauncherNotify::ready() before timeout/exit.",
-                    error_msg);
-        return false;
+      if (remaining > 0) {
+        (void)notify_cv.wait_for(lock, std::chrono::milliseconds(remaining));
       }
     }
+
+    if (!stop_expired && (!ready || (is_host && !runner.host_handshake_ok))) {
+      if (!runner.host_handshake_err.empty()) {
+        handshake_error = runner.host_handshake_err;
+      } else if (stop_requested()) {
+        handshake_error = "Startup interrupted while waiting for '" + runner.key + "'.";
+      } else if (!proc->is_running()) {
+        handshake_error = std::string(is_host ? "Host process '" : "Process '") + runner.key +
+                          "' exited before ready (code=" + std::to_string(proc->get_exit_code()) + ").";
+      } else if (!is_host) {
+        handshake_error = "Timed out waiting for process '" + runner.key + "' to signal LauncherNotify::ready().";
+      } else {
+        handshake_error = "Timed out waiting for host '" + runner.key + "' ready handshake.";
+      }
+    }
+  }
+
+  if VUNLIKELY ((stop_expired || !handshake_error.empty()) && !(is_restart && stop_requested())) {
+    return fail_start(stop_expired ? "Stop timeout." : handshake_error, !stop_expired);
   }
 
   const int64_t child_pid = proc->get_process_id();
@@ -1505,7 +1409,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     std::lock_guard lock(mtx);
     runner.handshake_in_progress = false;
 
-    if VUNLIKELY (stop_requested.load(std::memory_order_acquire) || runner.generation != gen) {
+    if VUNLIKELY (stop_requested() || runner.generation != gen) {
       if (runner.generation == gen) {
         ++runner.generation;
 
@@ -1529,9 +1433,9 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
       runner.process = std::move(proc);
       runner.limit_guard = std::move(new_limit);
 
-      if (runner.process->is_running()) {
-        runner.notify_last_heartbeat_ms.store(ElapsedTimer::get_cpu_timestamp(), std::memory_order_release);
+      runner.notify_last_heartbeat_ms.store(ElapsedTimer::get_cpu_timestamp(), std::memory_order_release);
 
+      if (runner.process->is_running()) {
         for (const size_t uidx : runner.member_indices) {
           if (units[uidx]->state != UnitState::kStarting) {
             continue;
@@ -1559,7 +1463,8 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
         early_exit_proc = runner.process;
         early_exit_limit = std::move(runner.limit_guard);
         early_exit_notify =
-            handle_runner_exit_locked(runner, runner.process->get_exit_code(), runner.process->get_exit_status());
+            handle_runner_exit_locked(runner, runner.process->get_exit_code(), runner.process->get_exit_status(),
+                                      ElapsedTimer::get_cpu_timestamp());
       }
     }
   }
@@ -1588,45 +1493,73 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   return true;
 }
 
-void Launcher::Impl::stop_process_runner(size_t runner_idx, ProcessStop reason) {
-  const bool manual_stop = reason == ProcessStop::kManual;
-  const bool watchdog = reason == ProcessStop::kWatchdog;
+bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, std::string* error_msg) {
+  const bool manual_stop = reason == StopReason::kManual;
+  bool watchdog = reason == StopReason::kWatchdog;
   std::shared_ptr<Process> proc;
   LauncherLimitGuard limit_guard;
-  ContainerKind kind = ContainerKind::kRawProcess;
+  bool stopping_host = false;
+  bool stopping_raw = false;
   uint32_t stop_timeout_ms = 0;
+  bool already_stopping = false;
+  std::string stop_error;
+  DeadlineTimer deadline;
 
   {
     std::lock_guard lock(mtx);
 
     if VUNLIKELY (runner_idx >= runners.size()) {
-      return;
+      return true;
     }
 
     ProcessRunner& runner = *runners[runner_idx];
 
-    if (watchdog && runner.exit_handled) {
-      return;
+    if (runner.manually_stopped) {
+      return true;
     }
 
-    ++runner.generation;
+    if (!runner.exit_handled) {
+      stopping_host = runner.kind == ContainerKind::kProcessHost;
+      stopping_raw = runner.kind == ContainerKind::kRawProcess;
+      deadline = runner.stop_deadline;
+
+      if (runner.process && !deadline.is_valid() && runner.watchdog_remaining(shutdown_time_ms()) == 0) {
+        watchdog = true;
+      }
+
+      already_stopping = deadline.is_valid() || (!watchdog && stopping_raw &&
+                                                 units[runner.member_indices.front()]->state == UnitState::kStopping);
+    }
+
+    if (reason == StopReason::kWatchdog && (runner.exit_handled || !runner.process || !runner.process->is_running() ||
+                                            (already_stopping && !deadline.has_expired()))) {
+      return true;
+    }
+
     runner.pending_restart = false;
 
     if (manual_stop) {
       runner.manually_stopped = true;
     }
 
-    kind = runner.kind;
     stop_timeout_ms = effective_stop_timeout(runner.policy);
     proc = std::move(runner.process);
     limit_guard = std::move(runner.limit_guard);
+
+    if (watchdog) {
+      stop_error = already_stopping ? "Stop timeout." : "Watchdog timeout.";
+    }
 
     for (const size_t uidx : runner.member_indices) {
       auto& unit = *units[uidx];
 
       if (manual_stop) {
+        unit.self_stop_requested = false;
         unit.manually_stopped = true;
-        unit.last_error.clear();
+
+        if (unit.state != UnitState::kStopping) {
+          unit.last_error.clear();
+        }
       }
 
       if (unit.state == UnitState::kRunning || unit.state == UnitState::kStarting) {
@@ -1634,35 +1567,36 @@ void Launcher::Impl::stop_process_runner(size_t runner_idx, ProcessStop reason) 
       }
 
       if (watchdog && unit.state == UnitState::kStopping) {
-        unit.last_error = "Watchdog timeout.";
-        record_event_locked(unit.name, unit.group, "watchdog_timeout",
-                            "watchdog timeout (" + std::to_string(runner.policy.watchdog_ms) + "ms)");
+        unit.last_error = stop_error;
+        record_event_locked(unit.name, unit.group, already_stopping ? "stop_timeout" : "watchdog_timeout",
+                            unit.last_error);
       }
     }
   }
 
   if (watchdog) {
     const auto& runner = *runners[runner_idx];
-    VLOG_E("Launcher: Watchdog timeout (", runner.policy.watchdog_ms, "ms) on '", runner.key, "'; terminating.");
+    VLOG_E("Launcher: ", already_stopping ? "Stop" : "Watchdog", " timeout (",
+           already_stopping ? stop_timeout_ms : runner.policy.watchdog_ms, "ms) on '", runner.key, "'; terminating.");
   }
 
+  int exit_code = 0;
+  bool normal_host_exit = false;
+
   if (proc) {
-    DeadlineTimer deadline(launcher_clamp_timeout_ms(stop_timeout_ms));
+    if (!deadline.is_valid()) {
+      deadline.set_deadline(launcher_clamp_timeout_ms(stop_timeout_ms));
+    }
+
     bool finished = !proc->is_running();
     proc->close_write_channel();
 
-    if (!finished && kind == ContainerKind::kProcessHost) {
-#ifdef _WIN32
-      const int grace_ms = static_cast<int>(deadline.remaining_time());
-#else
-      const int grace_ms = static_cast<int>(std::min<int64_t>(deadline.remaining_time(), 200));
-#endif
-      finished = proc->wait_for_finished(grace_ms);
-    }
+    if (!finished) {
+      if (!stopping_host && !already_stopping && !deadline.has_expired()) {
+        proc->terminate();
+      }
 
-    if (!finished && !deadline.has_expired()) {
-      proc->terminate();
-      finished = proc->wait_for_finished(static_cast<int>(deadline.remaining_time()));
+      finished = proc->wait_for_finished(launcher_clamp_timeout_ms(deadline.remaining_time()));
     }
 
     proc->kill();
@@ -1672,36 +1606,98 @@ void Launcher::Impl::stop_process_runner(size_t runner_idx, ProcessStop reason) 
       (void)proc->wait_for_finished(1000);
     }
 
+    exit_code = proc->get_exit_code();
+
+    if (!watchdog) {
+      const bool normal_exit = finished && proc->get_exit_status() == Process::kNormalExitStatus;
+      normal_host_exit = stopping_host && normal_exit;
+
+      if (already_stopping && !finished) {
+        stop_error = "Stop timeout.";
+      } else if (stopping_host && !normal_exit) {
+        stop_error = "Module host '" + runners[runner_idx]->key + "'";
+        stop_error.append(finished ? " crashed during shutdown." : " timed out during shutdown.");
+      } else if (stopping_raw && (normal_exit ? exit_code != 0 : already_stopping)) {
+        stop_error = "Process exited with code " + std::to_string(exit_code) + ".";
+      }
+    }
+
     proc->close(true);
   }
 
   limit_guard.release();
+  bool wake_main = false;
 
   {
     std::lock_guard lock(mtx);
     auto& runner = *runners[runner_idx];
+    ++runner.generation;
+
+    const auto* reported = normal_host_exit ? reported_failure_locked(runner) : nullptr;
+
+    if (normal_host_exit && exit_code != 0) {
+      stop_error =
+          reported ? *reported : "Module host '" + runner.key + "' exited with code " + std::to_string(exit_code) + ".";
+    }
+
+    if (runner.required && !stop_error.empty() && stop_requested()) {
+      current_run->failed = true;
+    }
+
+    if (manual_stop && reported) {
+      stop_error = *reported;
+    }
 
     for (const size_t uidx : runner.member_indices) {
       auto& unit = *units[uidx];
       unit.pid = -1;
 
-      if (unit.state == UnitState::kStopping || manual_stop) {
-        unit.state = watchdog ? UnitState::kFailed : UnitState::kStopped;
-
-        if (!unit.has_user_status) {
-          unit.status_text.clear();
-        }
+      if (unit.state != UnitState::kStopping && !manual_stop) {
+        continue;
       }
 
-      if (manual_stop) {
-        record_event_locked(unit.name, unit.group, "manual_stop", "stopped by operator");
+      if (proc) {
+        unit.exit_code = exit_code;
+      }
+
+      if (!unit.has_user_status) {
+        unit.status_text.clear();
+      }
+
+      if (!reported && !stop_error.empty()) {
+        unit.last_error = stop_error;
+      }
+
+      if (!unit.last_error.empty()) {
+        unit.state = UnitState::kFailed;
+        record_event_locked(unit.name, unit.group, "failed", unit.last_error);
+      } else {
+        unit.state = UnitState::kStopped;
+
+        if (manual_stop) {
+          record_event_locked(unit.name, unit.group, "manual_stop", "stopped by operator");
+        }
       }
     }
 
     if (watchdog) {
-      finish_runner_locked(runner, true, "Watchdog timeout; scheduling restart.");
+      runner.exit_handled = true;
+      wake_main = finish_runner_locked(
+          runner, true,
+          already_stopping ? "Stop timeout; scheduling restart." : "Watchdog timeout; scheduling restart.");
     }
   }
+
+  if (wake_main) {
+    cv.notify_all();
+  }
+
+  if VUNLIKELY (!stop_error.empty()) {
+    launcher_set_error(error_msg, stop_error);
+    return false;
+  }
+
+  return true;
 }
 
 static std::atomic<bool> g_host_signal_stop{false};
@@ -1939,9 +1935,7 @@ int run_launcher_host() {
     launcher.request_stop();
   }
 
-  const int exit_code = launcher.wait();
-  (void)LauncherNotify::stopping();
-  return exit_code;
+  return launcher.wait();
 }
 
 bool try_run_launcher_host(int argc, char** argv, int& exit_code) {

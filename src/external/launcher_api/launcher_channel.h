@@ -64,7 +64,7 @@ inline bool decode_from_bytes(const Bytes& src, T& des) noexcept {
 
 struct NotifyReqPacket final {
   std::string runner_key;
-  uint64_t generation{0};
+  uint64_t generation{0U};
   int32_t pid{0};
   NotifyKind kind{kNotifyAttach};
   std::string text;
@@ -84,7 +84,7 @@ struct NotifyReqPacket final {
 
 struct NotifyRespPacket final {
   bool ok{false};
-  uint32_t watchdog_ms{0};
+  uint32_t watchdog_ms{0U};
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
@@ -96,18 +96,34 @@ struct NotifyRespPacket final {
   bool operator<<(const Bytes& src) noexcept { return decode_from_bytes(src, *this); }
 };
 
-inline std::string resolve_channel_scheme(std::string_view url, const TransportOpts& opts) {
-  const std::string raw_scheme = extract_url_scheme(url);
+inline std::string zenoh_peer_endpoints(std::string_view peers) {
+  std::string endpoints;
 
-  if (!raw_scheme.empty()) {
-    return resolve_effective_scheme(raw_scheme);
+  for (const auto peer : Helpers::split_any_view(peers)) {
+    if (!endpoints.empty()) {
+      endpoints += ',';
+    }
+
+    if (peer.find('/') != std::string_view::npos) {
+      endpoints.append(peer);
+      continue;
+    }
+
+    endpoints += "tcp/";
+    const auto colon = peer.find(':');
+
+    if (peer.front() != '[' && colon != peer.rfind(':')) {
+      endpoints.append("[").append(peer).append("]:7447");
+    } else {
+      endpoints.append(peer);
+
+      if (colon == std::string_view::npos || peer.back() == ']') {
+        endpoints += ":7447";
+      }
+    }
   }
 
-  if (!opts.scheme.empty()) {
-    return resolve_effective_scheme(opts.scheme);
-  }
-
-  return std::string(default_transport_scheme());
+  return endpoints;
 }
 
 template <typename NodeT>
@@ -120,13 +136,13 @@ inline void apply_channel_options(NodeT& node, std::string_view eff_scheme, cons
 
   if (is_zenoh) {
     if (!opts.allow_ip.empty()) {
-      node.set_property("zenoh.ip", opts.allow_ip);
+      node.set_property("zenoh.local_ip", opts.allow_ip);
     } else if (opts.native_mode) {
-      node.set_property("zenoh.ip", Utils::get_native_ip());
+      node.set_property("zenoh.local_ip", Utils::get_native_ip());
     }
 
     if (!opts.peer_ip.empty()) {
-      node.set_property("zenoh.peer", opts.peer_ip);
+      node.set_property("zenoh.peer", zenoh_peer_endpoints(opts.peer_ip));
     }
 
     return;
@@ -153,9 +169,15 @@ class DualChannel final {
  public:
   DualChannel(const std::string& url, const TransportOpts& opts) {
     const std::string eff_scheme = resolve_channel_scheme(url, opts);
-    const bool use_security = opts.security && (eff_scheme != "intra");
+    const auto error = channel_security_error(opts, eff_scheme);
+
+    if VUNLIKELY (!error.empty()) {
+      VLOG_E("Launcher: ", error);
+      return;
+    }
+
 #ifdef VLINK_ENABLE_SECURITY
-    if (use_security) {
+    if (opts.security && eff_scheme != "intra") {
       Security::Config sec_cfg;
 
       if (!opts.security_key.empty()) {
@@ -164,13 +186,6 @@ class DualChannel final {
 
       auto& node = node_.template emplace<SecureT>(url, sec_cfg, InitType::kWithoutInit);
       apply_channel_options(node, eff_scheme, opts);
-      return;
-    }
-#else
-    if VUNLIKELY (use_security && (!opts.native_mode || !opts.security_key.empty())) {
-      VLOG_E(
-          "Launcher: Refusing cleartext fallback when remote mode or security_key is requested without "
-          "VLINK_ENABLE_SECURITY.");
       return;
     }
 #endif

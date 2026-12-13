@@ -57,16 +57,17 @@ def main() -> int:
 
     restart = bool(args.restart_unit or args.restart_group)
     if not restart:
-        ok, detail = vlink.Launcher.wait_instance_ready(args.target, "", 5000, tr)
-        if not ok:
-            print(f"wait_instance_ready failed: {detail}", file=sys.stderr)
+        result = vlink.Launcher.wait_instance_ready(args.target, "", 5000, tr)
+        if not result.ready:
+            print(f"wait_instance_ready failed: {result.detail}", file=sys.stderr)
             return 1
-        print(f"=== 2. Ready ===\n  {detail}")
+        print(f"=== 2. Ready ===\n  {result.detail}")
 
     client = vlink.LauncherClient(args.target, tr)
-    info = client.query(2000, max_events=0 if restart else 10)
-    if info is None:
-        print(f"Failed to query instance '{args.target}'", file=sys.stderr)
+    try:
+        info = client.query(4000, max_events=0 if restart else 10)
+    except RuntimeError as exc:
+        print(f"Failed to query instance '{args.target}': {exc}", file=sys.stderr)
         return 1
 
     print("=== 3. Units & DAG Diagnostics ===")
@@ -91,9 +92,10 @@ def main() -> int:
             return 1
 
     if restart:
-        info = client.query(2000, max_events=10, include_dag=False)
-        if info is None:
-            print(f"Post-restart query failed for '{args.target}'", file=sys.stderr)
+        try:
+            info = client.query(2000, max_events=10, include_dag=False)
+        except RuntimeError as exc:
+            print(f"Post-restart query failed for '{args.target}': {exc}", file=sys.stderr)
             return 1
 
     print("=== 5. Recent Lifecycle Events ===")

@@ -28,7 +28,7 @@ _vlink-launcher() {
   local -a cli_cmds=(
     'validate:[cli] Validate a TOML launch manifest'
     'inspect:[cli] Inspect control and proxy settings, process hosts, groups, policies, and limits'
-    'graph:[cli] Export dependency graph in DOT format'
+    'graph:[cli] Export startup or scheduler DAGs'
     'ps:[cli] List running vlink-launcher instances'
     'status:[cli] Show live unit statuses, failures, and optional interactive TUI (--watch)'
     'top:[cli] Launch interactive keyboard TUI dashboard for a running instance'
@@ -46,7 +46,9 @@ _vlink-launcher() {
   local -a help_arg=(
     '(-h --help)'{-h,--help}'[Show help]'
   )
-  local -a filter_args=(
+  local -a manifest_args=(
+    '*--env=[Set environment variable KEY=VALUE]:env:'
+    '*--overlay=[Apply a TOML overlay]:overlay:_files -g "*.toml"'
     '--only=[Comma-separated unit names]:units:'
     '--skip=[Comma-separated unit names]:units:'
     '--group=[Comma-separated group names]:groups:'
@@ -62,8 +64,8 @@ _vlink-launcher() {
     '--remote[Allow LAN/remote Launcher control (native_mode=false)]'
     '--no-security[Disable VLink channel encryption on internal Launcher channels]'
     '(-k --key)'{-k,--key=}'[Security key for internal Launcher channels]:key:'
-    '--allow-ip=[Local bind IPv4 for internal Launcher channels]:ip:'
-    '--peer-ip=[Unicast peer IPv4 for remote Launcher control]:ip:'
+    '--allow-ip=[Local bind IP for internal Launcher channels]:ip:'
+    '--peer-ip=[Peer IP or comma-separated Zenoh endpoints]:peer:'
   )
 
   _arguments -C \
@@ -93,8 +95,7 @@ _vlink-launcher() {
           local -a manifest_arg=()
           [[ "$line[1]" == run ]] && manifest_arg=('1:manifest:_files -g "*.toml"')
           _arguments \
-            "${filter_args[@]}" \
-            '*--env=[Environment override KEY=VALUE]:env:' \
+            "${manifest_args[@]}" \
             '--dry-run[Print startup order and exit]' \
             '--json[Output JSON (with --dry-run)]' \
             '--plain[Disable ANSI colors and box drawing]' \
@@ -107,7 +108,7 @@ _vlink-launcher() {
           ;;
         validate)
           _arguments \
-            "${filter_args[@]}" \
+            "${manifest_args[@]}" \
             '--deployment[Verify host binary, plugins, commands, and cwds on this host]' \
             '--json[Output JSON]' \
             '--plain[Disable ANSI colors and box drawing]' \
@@ -116,7 +117,7 @@ _vlink-launcher() {
           ;;
         inspect)
           _arguments \
-            "${filter_args[@]}" \
+            "${manifest_args[@]}" \
             '--json[Output JSON]' \
             '--plain[Output plain text]' \
             "${help_arg[@]}" \
@@ -124,7 +125,11 @@ _vlink-launcher() {
           ;;
         graph)
           _arguments \
-            "${filter_args[@]}" \
+            "${manifest_args[@]}" \
+            '--schedulers[Show task dependencies within each scheduler]' \
+            '(--json --dot)--text[Show nodes and predecessors as plain text]' \
+            '(--text --json)--dot[Export a Graphviz DOT graph]' \
+            '(--text --dot)--json[Output graph nodes and dependencies as JSON]' \
             "${help_arg[@]}" \
             '1:manifest:_files -g "*.toml"'
           ;;
@@ -197,6 +202,7 @@ _vlink-launcher() {
         events)
           _arguments \
             '--unit=[Filter events by unit]:unit:' \
+            '--group=[Filter events by group]:group:' \
             '--last=[Number of recent events to show]:count:' \
             '--json[Output JSON]' \
             '--plain[Disable ANSI colors]' \
@@ -232,7 +238,7 @@ _vlink-launcher() {
             '--no-state[Disable VLink control/status RPC service]' \
             '--no-proxy[Disable embedded ProxyServer]' \
             '--use-iox[Enable embedded Iceoryx RouDi in ProxyServer]' \
-            '--plain[Disable ANSI colors and startup banner]' \
+            '--plain[Disable ANSI colors and box drawing]' \
             "${net_args[@]}" \
             "${help_arg[@]}" \
             '1:lib:_vlink-launcher_complete_plugin'

@@ -65,7 +65,7 @@ namespace vlink {
 
 #if defined(__linux__) && !defined(__ANDROID__)
 
-static std::atomic<uint64_t> g_cgroup_seq{0};
+static std::atomic<uint64_t> g_cgroup_seq{0U};
 
 static bool read_text_file(const std::string& path, std::string& out) {
   std::ifstream ifs(path);
@@ -407,6 +407,7 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
   HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
 
   if VUNLIKELY (job == nullptr) {
+    VLOG_W("Launcher: Failed to create Windows Job Object for '", unit_key, "' (pid=", pid, ").");
     ::CloseHandle(proc_handle);
     return false;
   }
@@ -477,6 +478,10 @@ bool LauncherLimitGuard::apply(int64_t pid, std::string_view unit_key, const Lau
 #endif
 
   if (ok && !applied_tags.empty() && ::AssignProcessToJobObject(job, proc_handle) != FALSE) {
+    if (limits.cpu_quota_pct > 0U && std::find(applied_tags.begin(), applied_tags.end(), "cpu") == applied_tags.end()) {
+      VLOG_W("Launcher: Failed to apply CPU quota for '", unit_key, "' (pid=", pid, ").");
+    }
+
     job_handle_ = job;
     limit_status_ = "job(" + launcher_join_strings(applied_tags, ",") + ")";
     ::CloseHandle(proc_handle);
@@ -550,12 +555,18 @@ void LauncherLimitGuard::release() noexcept {
     if (!cgroup_path_.empty()) {
       std::error_code ec;
 
-      for (int i = 0; i < 10; ++i) {
-        if (std::filesystem::remove(cgroup_path_, ec) || !std::filesystem::exists(cgroup_path_, ec)) {
+      for (int i = 0;; ++i) {
+        std::filesystem::remove(cgroup_path_, ec);
+
+        if (ec != std::errc::device_or_resource_busy || i == 10) {
           break;
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+
+      if (ec) {
+        VLOG_W("Launcher: Failed to remove cgroup '", cgroup_path_, "': ", ec.message());
       }
 
       cgroup_path_.clear();

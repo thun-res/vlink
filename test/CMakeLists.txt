@@ -13,7 +13,7 @@ file(
 )
 list(FILTER PROJECT_SRCS EXCLUDE REGEX "^launcher/")
 if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
-  list(APPEND PROJECT_SRCS launcher/launcher_test.cc)
+  list(APPEND PROJECT_SRCS launcher/launcher_test.cc launcher/launcher_cli_test.cc launcher/launcher_manifest_test.cc)
 endif()
 add_executable(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/idl)
@@ -72,9 +72,6 @@ if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
     vlink_launcher_test_standalone
   )
   target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server thirdparty::bitsery)
-  if(ENABLE_PROXY AND TARGET vlink::proxy_api)
-    target_link_libraries(${PROJECT_NAME} PRIVATE vlink::proxy_api)
-  endif()
   target_compile_definitions(
     ${PROJECT_NAME}
     PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\""

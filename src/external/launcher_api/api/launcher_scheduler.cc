@@ -43,7 +43,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -94,12 +93,12 @@ struct SchedulerTaskEntry final {
 #endif
   std::vector<std::string> deps;
   uint16_t priority{MessageLoop::kNormalPriority};
-  size_t order{0};
+  size_t order{0U};
   std::atomic<bool> enabled{true};
-  std::atomic<uint64_t> runs{0};
-  std::atomic<uint64_t> failures{0};
-  std::atomic<uint64_t> last_us{0};
-  std::atomic<uint64_t> max_us{0};
+  std::atomic<uint64_t> runs{0U};
+  std::atomic<uint64_t> failures{0U};
+  std::atomic<uint64_t> last_us{0U};
+  std::atomic<uint64_t> max_us{0U};
 
   void record_run(uint64_t dur_us, bool failed) noexcept {
     if VUNLIKELY (failed) {
@@ -216,31 +215,65 @@ struct TimerSlot final {
 
 #ifdef VLINK_ENABLE_COROUTINE
 struct CoroTaskHolder final {
-  Co::Task<void> inner;
+  LauncherInFlightToken owner;
   LauncherInFlightToken token;
+  Co::Task<void> inner;
   LauncherScheduler::CoDoneCallback on_done;
 
-  CoroTaskHolder(Co::Task<void> t, LauncherInFlightToken tok, LauncherScheduler::CoDoneCallback done)
-      : inner(std::move(t)), token(std::move(tok)), on_done(std::move(done)) {}
+  CoroTaskHolder(Co::Task<void>&& task, const std::shared_ptr<LauncherInFlightTracker>& tracker)
+      : owner(tracker), inner(std::move(task)) {}
 
-  CoroTaskHolder(CoroTaskHolder&&) noexcept = default;
+  struct Pending final {
+    CoroutineTarget target;
+    Co::Task<void>::Handle handle{nullptr};
 
-  CoroTaskHolder& operator=(CoroTaskHolder&&) noexcept = default;
+    Pending(const CoroutineTarget& loop, Co::Task<void>::Handle task) noexcept : target(loop), handle(task) {}
 
-  CoroTaskHolder(const CoroTaskHolder&) = delete;
+    Pending(Pending&& other) noexcept : target(std::move(other.target)), handle(std::exchange(other.handle, {})) {}
 
-  CoroTaskHolder& operator=(const CoroTaskHolder&) = delete;
-
-  ~CoroTaskHolder() {
-    inner = {};
-    auto cb = std::move(on_done);
-
-    if (cb) {
-      try {
-        cb(std::make_exception_ptr(std::runtime_error("LauncherScheduler: Coroutine dropped before completion.")));
-      } catch (const std::exception&) {
+    ~Pending() {
+      if VUNLIKELY (handle) {
+        std::exchange(handle.promise().continuation, {}).resume();
       }
     }
+
+    void operator()() {
+      if VLIKELY (target.current()) {
+        const auto task = std::exchange(handle, {});
+
+        if VUNLIKELY (task.done()) {
+          task.promise().continuation.resume();
+        } else {
+          task.resume();
+        }
+      }
+    }
+  };
+
+  static Co::DetachedTask finish(CoroTaskHolder holder) {
+    auto& promise = holder.inner.native_handle().promise();
+    const bool dropped = !promise.continuation;
+    auto exception = std::move(promise.exception);
+    holder.inner = {};
+
+    if (holder.on_done) {
+      if VUNLIKELY (dropped) {
+        exception =
+            std::make_exception_ptr(std::runtime_error("LauncherScheduler: Coroutine dropped before completion."));
+      }
+
+      holder.on_done(std::move(exception));
+    } else if VUNLIKELY (exception) {
+      std::rethrow_exception(exception);
+    }
+
+    co_return;
+  }
+
+  void post(const CoroutineTarget& target, uint16_t priority) && {
+    const auto task = inner.native_handle();
+    task.promise().continuation = finish(std::move(*this)).release();
+    target.post(Pending(target, task), priority);
   }
 };
 
@@ -250,30 +283,11 @@ struct CoroDoneState final {
   bool finished{false};
   bool failed{false};
 };
-
-static Co::Task<void> run_held_coroutine(CoroTaskHolder holder) {
-  std::exception_ptr ep;
-
-  try {
-    if (holder.inner.valid()) {
-      co_await std::move(holder.inner);
-    }
-  } catch (const std::exception& ex) {
-    ep = std::current_exception();
-    VLOG_E("LauncherScheduler: Unhandled coroutine exception: ", ex.what());
-  }
-
-  holder.inner = {};
-
-  if (holder.on_done) {
-    auto cb = std::move(holder.on_done);
-    cb(ep);
-  }
-}
 #endif
 
 struct StepSyncState final {
   std::string scheduler_name;
+  CancellationToken cancellation;
   std::mutex mtx;
   ConditionVariable cv;
   std::atomic<size_t> pending{0U};
@@ -343,17 +357,17 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   bool step_in_progress{false};
   bool self_stop_requested{false};
   std::thread::id stopping_thread;
-  uint64_t step_start_us{0};
-  uint64_t last_step_us{0};
-  uint64_t max_step_us{0};
-  uint64_t overruns{0};
+  uint64_t step_start_us{0U};
+  uint64_t last_step_us{0U};
+  uint64_t max_step_us{0U};
+  uint64_t overruns{0U};
 
   CancellationSource cancel_source;
   std::atomic<bool> cancelled{false};
   std::atomic<bool> policy_ok{false};
   std::atomic<bool> affinity_ok{false};
   std::atomic<bool> auto_tick_armed{true};
-  alignas(64) std::atomic<uint64_t> steps{0};
+  alignas(64) std::atomic<uint64_t> steps{0U};
   std::atomic<int64_t> next_timer_id{1};
 
   std::shared_ptr<LauncherInFlightTracker> coro_tracker{std::make_shared<LauncherInFlightTracker>()};
@@ -361,7 +375,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   mutable std::mutex graph_mtx;
   std::vector<std::shared_ptr<SchedulerTaskEntry>> tasks;
   std::vector<size_t> cached_topo;
-  size_t next_task_order{0};
+  size_t next_task_order{0U};
   bool graph_has_coro{false};
   std::shared_ptr<SyncGraph> cached_sync_graph;
 
@@ -386,18 +400,6 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
         affinity_ok(config.cpus.empty()) {
     if (config.name.empty()) {
       config.name = "launcher-sched";
-    }
-
-    if (config.threads == 0U) {
-      config.threads = 1U;
-    }
-
-    if (config.wheel_slots < 8U) {
-      config.wheel_slots = 64U;
-    }
-
-    if (config.wheel_tick_ms == 0U) {
-      config.wheel_tick_ms = 10U;
     }
 
     if (config.mode == Mode::kMulti) {
@@ -823,6 +825,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
     const auto& sync_state = graph->sync_state;
     sync_state->scheduler_name = config.name;
+    sync_state->cancellation = cancel_source.token();
 
     (void)graph->sink->register_status_callback([sync_state](const std::string&, GraphTask::Status status) {
       if (status == GraphTask::kStatusDone || status == GraphTask::kStatusInActive) {
@@ -839,7 +842,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     for (const size_t idx : cached_topo) {
       const auto& entry = tasks[idx];
       auto gnode = GraphTask::create(entry->name, [entry, sync_state]() {
-        if VLIKELY (sync_state->enter_task()) {
+        if VLIKELY (!sync_state->cancellation.is_cancellation_requested() && sync_state->enter_task()) {
           invoke_sync_entry(entry, sync_state->scheduler_name);
           sync_state->release();
         }
@@ -861,14 +864,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       if (entry->deps.empty()) {
         graph->root->precede(cur);
       } else {
-        std::unordered_set<std::string_view> added_deps;
-        added_deps.reserve(entry->deps.size());
-
         for (const auto& dep : entry->deps) {
-          if (!added_deps.insert(dep).second) {
-            continue;
-          }
-
           auto dit = node_map.find(dep);
 
           if (dit != node_map.end()) {
@@ -1025,6 +1021,13 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 #endif
 
   bool register_task_entry(std::shared_ptr<SchedulerTaskEntry> entry, uint16_t priority) {
+    auto& deps = entry->deps;
+
+    if (deps.size() > 1U) {
+      std::sort(deps.begin(), deps.end());
+      deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+    }
+
     std::unique_lock slock(state_mtx);
     wait_self_stop_locked(slock);
 
@@ -1097,24 +1100,27 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   }
 
 #ifdef VLINK_ENABLE_COROUTINE
-  bool spawn_tracked_coro(Co::Task<void> task, LauncherScheduler::CoDoneCallback on_done, uint16_t priority) {
-    if VUNLIKELY (!task.valid() || !coro_tracker->acquire()) {
+  bool spawn_tracked_coro(Co::Task<void> task, LauncherScheduler::CoDoneCallback&& on_done, uint16_t priority,
+                          const std::shared_ptr<LauncherInFlightTracker>& owner = {}) {
+    if VUNLIKELY (!task.valid() || (owner && !owner->acquire())) {
       return false;
     }
+
+    CoroTaskHolder holder(std::move(task), owner);
+
+    if VUNLIKELY (!coro_tracker->acquire()) {
+      return false;
+    }
+
+    holder.token = LauncherInFlightToken(coro_tracker);
+    const CoroutineTarget target(*loop);
 
     if VUNLIKELY (run_state.load(std::memory_order_acquire) != RunState::kRunning) {
-      coro_tracker->release();
       return false;
     }
 
-    LauncherInFlightToken token(coro_tracker);
-    CoroTaskHolder holder(std::move(task), std::move(token), std::move(on_done));
-
-    if (config.queue == MessageLoop::kPriorityType) {
-      Co::co_spawn_with_priority(*loop, run_held_coroutine(std::move(holder)), normalize_priority(priority));
-    } else {
-      Co::co_spawn(*loop, run_held_coroutine(std::move(holder)));
-    }
+    holder.on_done = std::move(on_done);
+    std::move(holder).post(target, priority);
 
     return true;
   }
@@ -1194,7 +1200,7 @@ LauncherScheduler::~LauncherScheduler() {
 bool LauncherScheduler::start() {
   std::string error;
 
-  if VUNLIKELY (!launcher_validate_scheduler_cpus(impl_->config, &error)) {
+  if VUNLIKELY (!launcher_validate_scheduler_config(impl_->config, &error)) {
     VLOG_E("LauncherScheduler[", impl_->config.name, "]: ", error);
     return false;
   }
@@ -1213,12 +1219,14 @@ bool LauncherScheduler::start() {
     }
 
     {
-      std::lock_guard glock(impl_->graph_mtx);
+      std::unique_lock glock(impl_->graph_mtx);
 
       if (!impl_->tasks.empty()) {
         auto dag = launcher_compute_topological_order(impl_->build_dag_nodes_locked(), "task");
 
         if VUNLIKELY (!dag.ok) {
+          glock.unlock();
+          lock.unlock();
           VLOG_E("LauncherScheduler[", impl_->config.name, "]: Invalid DAG: ", dag.error);
           return false;
         }
@@ -1545,10 +1553,6 @@ bool LauncherScheduler::add_co_task(std::string name, CoTaskFactory&& factory, s
 }
 
 Co::Task<bool> LauncherScheduler::co_step() { return Impl::co_step_impl(impl_); }
-
-Co::Task<void> LauncherScheduler::delay_ms(uint32_t ms, uint16_t priority) {
-  return delay_ms_with_token(ms, priority, cancellation_token());
-}
 
 Co::Task<void> LauncherScheduler::co_sequence(std::vector<Co::Task<void>> tasks) {
   return Co::sequence(loop(), std::move(tasks));
@@ -2009,7 +2013,7 @@ LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(const LauncherInFl
 void LauncherScheduler::cancel_timers_by_owner(const LauncherInFlightTracker& owner) {
   std::vector<std::shared_ptr<TimerSlot>> owned;
 
-  {
+  if (owner.count() != 0U) {
     std::lock_guard lock(impl_->timer_mtx);
 
     for (auto it = impl_->timers.begin(); it != impl_->timers.end();) {
@@ -2033,216 +2037,9 @@ void LauncherScheduler::cancel_timers_by_owner(const LauncherInFlightTracker& ow
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
-struct CancellableDelayResumeState final {
-  void set_handle(std::coroutine_handle<> h) {
-    std::lock_guard lock(mtx);
-
-    if VLIKELY (!abandoned.load(std::memory_order_acquire)) {
-      handle = h;
-    }
-  }
-
-  std::coroutine_handle<> take_handle() {
-    std::lock_guard lock(mtx);
-    return std::exchange(handle, {});
-  }
-
-  void clear_handle() {
-    std::lock_guard lock(mtx);
-    handle = {};
-  }
-
-  void resume_ready() {
-    auto h = take_handle();
-
-    if VLIKELY (h) {
-      h.resume();
-    }
-  }
-
-  void fail_and_resume() {
-    failed.store(true, std::memory_order_release);
-    auto h = take_handle();
-
-    if VLIKELY (h) {
-      h.resume();
-    }
-  }
-
-  std::mutex mtx;
-  std::coroutine_handle<> handle;
-  std::atomic<bool> abandoned{false};
-  std::atomic<bool> failed{false};
-};
-
-static void resume_delay_failed_later(std::shared_ptr<CancellableDelayResumeState> state) {
-  Co::detail::register_future_wait(MoveFunction<bool()>([state = std::move(state)]() {
-    if VLIKELY (!state->abandoned.load(std::memory_order_acquire)) {
-      state->fail_and_resume();
-    }
-
-    return true;
-  }));
-}
-
-static Co::detail::ResumePostResult post_delay_resume(MessageLoop* loop,
-                                                      const std::shared_ptr<MessageLoop::AliveState>& alive_state,
-                                                      const std::shared_ptr<CancellableDelayResumeState>& state,
-                                                      uint16_t priority) {
-  return Co::detail::post_callback_if_alive(
-      loop, alive_state, MoveFunction<void()>([state]() { state->resume_ready(); }),
-      MoveFunction<void()>([state]() mutable { resume_delay_failed_later(std::move(state)); }), priority);
-}
-
-struct CancellableDelayAwaiter final {
-  MessageLoop* loop{nullptr};
-  std::shared_ptr<MessageLoop::AliveState> alive_state;
-  std::shared_ptr<CancellableDelayResumeState> state;
-  uint32_t ms{0U};
-  uint16_t priority{MessageLoop::kNormalPriority};
-  CancellationToken token;
-
-  CancellableDelayAwaiter(MessageLoop* l, std::shared_ptr<MessageLoop::AliveState> alive, uint32_t delay_ms,
-                          uint16_t prio, CancellationToken tok)
-      : loop(l),
-        alive_state(std::move(alive)),
-        state(MemoryResource::make_shared<CancellableDelayResumeState>()),
-        ms(delay_ms),
-        priority(prio),
-        token(std::move(tok)) {}
-
-  CancellableDelayAwaiter(CancellableDelayAwaiter&&) noexcept = default;
-  CancellableDelayAwaiter& operator=(CancellableDelayAwaiter&&) noexcept = default;
-
-  ~CancellableDelayAwaiter() {
-    if VLIKELY (state) {
-      state->abandoned.store(true, std::memory_order_release);
-      state->clear_handle();
-    }
-  }
-
-  // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-  bool await_ready() const noexcept { return false; }
-
-  void await_suspend(std::coroutine_handle<> handle) {
-    if VUNLIKELY (!state) {
-      state = MemoryResource::make_shared<CancellableDelayResumeState>();
-    }
-
-    state->set_handle(handle);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    MessageLoop* loop_ptr = loop;
-    auto loop_alive = alive_state;
-    auto resume_state = state;
-    const uint16_t resume_priority = priority;
-    CancellationToken tok = std::move(token);
-
-    if (ms == 0U || tok.is_cancellation_requested()) {
-      const auto immediate = post_delay_resume(loop_ptr, loop_alive, resume_state, resume_priority);
-
-      if VLIKELY (immediate != Co::detail::ResumePostResult::kRetry) {
-        return;
-      }
-    }
-
-    Co::detail::register_future_wait(
-        MoveFunction<bool()>([loop_ptr, loop_alive = std::move(loop_alive), resume_state = std::move(resume_state),
-                              resume_priority, tok = std::move(tok), deadline, retry_count = 0U]() mutable -> bool {
-          if VUNLIKELY (resume_state->abandoned.load(std::memory_order_acquire)) {
-            return true;
-          }
-
-          if VUNLIKELY (loop_ptr == nullptr || !loop_alive) {
-            resume_delay_failed_later(std::move(resume_state));
-            return true;
-          }
-
-          {
-            std::shared_lock lock(loop_alive->mtx);
-
-            if VUNLIKELY (!loop_alive->alive.load(std::memory_order_acquire) || loop_ptr->is_ready_to_quit()) {
-              lock.unlock();
-              resume_delay_failed_later(std::move(resume_state));
-              return true;
-            }
-          }
-
-          const bool cancelled = tok.is_cancellation_requested();
-
-          if VLIKELY (!cancelled && std::chrono::steady_clock::now() < deadline) {
-            return false;
-          }
-
-          const auto result = post_delay_resume(loop_ptr, loop_alive, resume_state, resume_priority);
-
-          if VLIKELY (result != Co::detail::ResumePostResult::kRetry) {
-            return true;
-          }
-
-          if VUNLIKELY (++retry_count >= Co::detail::kMaxResumePostRetry) {
-            resume_delay_failed_later(std::move(resume_state));
-            return true;
-          }
-
-          return false;
-        }));
-  }
-
-  void await_resume() const {
-    if VUNLIKELY (state->failed.load(std::memory_order_acquire)) {
-      throw std::runtime_error("vlink::LauncherScheduler::delay_ms: post_task to loop failed");
-    }
-  }
-
-  VLINK_DISALLOW_COPY_AND_ASSIGN(CancellableDelayAwaiter)
-};
-
-static Co::Task<void> make_cancellable_delay_task(MessageLoop* loop, std::shared_ptr<MessageLoop::AliveState> alive,
-                                                  uint32_t ms, uint16_t prio, CancellationToken token) {
-  co_await CancellableDelayAwaiter{loop, std::move(alive), ms, prio, std::move(token)};
-}
-
-Co::Task<void> LauncherScheduler::delay_ms_with_token(uint32_t ms, uint16_t priority, CancellationToken token) {
-  MessageLoop* loop_ptr = impl_->loop.get();
-  auto alive = (loop_ptr != nullptr) ? loop_ptr->get_alive_state() : nullptr;
-  return make_cancellable_delay_task(loop_ptr, std::move(alive), ms, impl_->normalize_priority(priority),
-                                     std::move(token));
-}
-
-Co::Task<void> LauncherScheduler::exec_delayed(MessageLoop& loop, Schedule::Config config, TaskCallback callback,
-                                               CancellationToken token) {
-  const uint16_t priority = (config.priority == MessageLoop::kNoPriority)
-                                ? static_cast<uint16_t>(MessageLoop::kNormalPriority)
-                                : config.priority;
-  const int64_t timeout_ms =
-      config.schedule_timeout_ms > 0U ? static_cast<int64_t>(config.delay_ms) + config.schedule_timeout_ms : 0;
-  const auto submitted = timeout_ms > 0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-
-  co_await CancellableDelayAwaiter{&loop, loop.get_alive_state(), config.delay_ms, priority, token};
-
-  if VUNLIKELY (token.is_cancellation_requested()) {
-    co_return;
-  }
-
-  auto invoke = [submitted, timeout_ms, token = std::move(token), callback = std::move(callback)]() mutable {
-    if VUNLIKELY (token.is_cancellation_requested()) {
-      return;
-    }
-
-    if (timeout_ms > 0) {
-      const auto elapsed = std::chrono::steady_clock::now() - submitted;
-
-      if VUNLIKELY (std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() > timeout_ms) {
-        throw std::runtime_error("Coroutine::exec: schedule timeout");
-      }
-    }
-
-    callback();
-  };
-
-  config.delay_ms = 0U;
-  config.schedule_timeout_ms = 0U;
-  co_await Co::exec(loop, config, std::move(invoke));
+bool LauncherScheduler::co_spawn_owned(const std::shared_ptr<LauncherInFlightTracker>& owner, Co::Task<void> task,
+                                       uint16_t priority) {
+  return impl_->spawn_tracked_coro(std::move(task), {}, priority, owner);
 }
 #endif
 

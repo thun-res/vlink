@@ -160,6 +160,29 @@ vlink-launcher examples/launcher/seamless_switch/plugin_mode.toml
 vlink-launcher examples/launcher/seamless_switch/process_group_mode.toml  # Ctrl+C 停止
 ```
 
+### 16.2.4 清单拆分与机型覆盖
+
+多机型共用模块定义时，可以按子系统拆分清单，在入口文件顶部列出基础文件与机型差异。以下路径相对声明它们的文件，未设置 `MODEL` 时使用 `sim.toml`。
+
+```toml
+include = ["common/sensors.toml", "common/control.toml"]
+overlay = ["models/${MODEL:-sim}.toml"]
+```
+
+加载顺序为 `include` 列表、本文件、`overlay` 列表，最后按顺序应用各个 `--overlay`。同一层内多处 `include` 同一文件只加载一次，循环引用报错。每个覆盖文件独立组合，同一引用链最多嵌套 64 个文件，TOML 文本和文件累计读取上限为 16 MiB。命令行和 API 额外传入的覆盖文件相对当前工作目录。
+
+- **具名项**。普通清单的 `[[module]]`、`[[process]]`、`[[group]]`、`[[scheduler_group]]` 追加合并，重名报错。覆盖层按类型与 `name` 更新原项，未匹配的项追加到末尾。
+- **字段**。表按键递归合并，标量和普通数组以后写为准。例如 `params = { step = 2 }` 保留其他参数，`depends_on = []` 清除已有硬依赖。
+- **条件**。组、模块和外部进程可写 `when = { MODEL = "pro", LIDAR = "on" }`。所有环境变量都与给定的非空字符串相等，并且自身及所属组均启用时才生效。覆盖层中的 `when` 替换整组条件，`when = {}` 清除限制。可选上游用 `after` 排序，硬依赖不能指向禁用单元。
+
+[轻量机型示例](../examples/launcher/seamless_switch/README.md#切换到轻量机型) 通过同一份覆盖文件选择是否启用融合。预检和运行可使用相同的 `--env` 与 `--overlay` 参数。
+
+```bash
+demo=examples/launcher/seamless_switch
+vlink-launcher inspect "$demo/plugin_mode.toml" --overlay "$demo/lite.toml"
+vlink-launcher run "$demo/plugin_mode.toml" --overlay "$demo/lite.toml" --env SWITCH_FUSION=on
+```
+
 ---
 
 ## 🗂️ 16.3 功能组、依赖关系与运行期控制
@@ -218,8 +241,8 @@ vlink-launcher run "$stack" --group perception --dry-run
 vlink-launcher run "$stack"                          # 启动完整实例
 ```
 
-- **清单校验**。`validate` 检查字段、重名、缺失依赖与环。`--deployment` 进一步检查宿主程序、插件库、导出类、外部命令与工作目录。
-- **拓扑与策略**。`inspect` 列出宿主划分、守护策略与配额来源，`graph` 导出 DOT 依赖图。
+- **清单校验**。`validate` 检查字段、重名、缺失依赖与环。`--deployment` 进一步检查宿主程序、插件库、导出类、外部命令与工作目录，并确认筛选后每个托管宿主的序列化配置不超过 4 MiB。进程模式按目标宿主目录搜索插件，由预检进程加载验证。
+- **拓扑与策略**。`inspect` 列出宿主划分、守护策略与配额来源。`graph` 展示启动依赖，加 `--schedulers` 切换为调度任务图。终端默认列出节点和前驱，重定向或管道默认导出 Graphviz DOT。也可指定 `--text`、`--dot` 或 `--json`。
 - **启动预览**。`run --dry-run` 在应用命令行覆盖后输出单元的依赖顺序。共置模块随宿主一起启动，实际就绪顺序可通过 `events` 查看。`inspect` 与 `run --dry-run` 的 JSON 输出分别以 `transport`、`proxy` 表示管控与代理配置。
 
 对照以下命令，可观察硬依赖与软顺序在筛选时的区别。
@@ -229,13 +252,19 @@ vlink-launcher run "$stack" --only sensor_fusion --dry-run
 vlink-launcher run "$stack" --only control_rt --dry-run
 vlink-launcher run "$stack" --skip lidar_imu_driver --dry-run
 vlink-launcher graph "$stack" > robot.dot
+pipeline=examples/launcher/deterministic_pipeline/pipeline.toml
+vlink-launcher graph "$pipeline" --schedulers
+vlink-launcher graph "$pipeline" --schedulers > tasks.dot
+dot -Tsvg tasks.dot -o tasks.svg
 ```
 
 第一条同时选中 `lidar_imu_driver`，第二条仅选中 `control_rt`，第三条将 `sensor_fusion` 一并跳过。单独启动 `control_rt` 时，若没有其他进程发布雷达数据，单元可处于 `running` 状态而没有 `on_proc()` 回调。
 
+调度图按宿主和调度器分组，只列出注册到任务图的模块以及同一调度器内的依赖。示例中 5 个模块有 4 个进入共享任务图，独立单线程的 `control` 仅出现在启动图。图中不包含周期定时器或消息传递路径。启动图用实线表示 `depends_on`，虚线表示 `after`。进入调度图后，两者都成为任务前驱，统一用实线表示。运行期帧耗时用 `status --schedulers` 查看（§16.6.1）。
+
 ### 16.3.3 在线运维与交互式 TUI
 
-实例在启动阶段即对外通告（`phase = "starting"`）。自动化脚本通过 `wait-ready` 等待实例或指定单元就绪，`status --json` 获取结构化快照。以下命令在另一终端执行。
+实例在启动阶段即对外通告（`phase = "starting"`）。`ps --json` 在未发现实例时输出 `[]`，发现通道初始化或监听失败时返回非零退出码。自动化脚本通过 `wait-ready` 等待实例或指定单元就绪，`status --json` 获取结构化快照。等待期间遇到手动停止的单元会继续等待其启动，发现目标身份不匹配时立即失败。`wait-ready` 就绪时返回 0，超时返回 2，其他错误返回 1。以下命令在另一终端执行。
 
 ```bash
 vlink-launcher wait-ready robot-stack-demo --timeout-ms 10000
@@ -243,10 +272,10 @@ vlink-launcher status robot-stack-demo --unit health_daemon
 vlink-launcher top robot-stack-demo                  # q 退出界面，实例继续运行
 vlink-launcher restart-unit robot-stack-demo health_daemon
 vlink-launcher restart-group robot-stack-demo perception
-vlink-launcher events robot-stack-demo --last 10
+vlink-launcher events robot-stack-demo --group perception --last 10
 ```
 
-`start-unit` / `stop-unit` / `restart-unit` 操作单个单元，`start-group` / `stop-group` / `restart-group` 操作整组。控制请求以 `request_id` 关联生命周期事件，客户端超时后可通过 `events` 核对执行结果。`events --unit` 按事件中记录的名称筛选，也能查到目标不存在时的失败记录。没有匹配项时返回空列表。
+`start-unit` / `stop-unit` / `restart-unit` 操作单个单元，`start-group` / `stop-group` / `restart-group` 操作本次启动选中的组成员。成员全部被过滤时返回 `EXCLUDED`。控制请求以 `request_id` 关联生命周期事件。服务端跳过排队期间已过期的请求并记录 `control_expired`。客户端超时不会撤销已开始的操作，可通过 `events` 核对执行结果。`events` 按记录中的 `--unit` 和 `--group` 取交集，再用 `--last` 选最近的事件。组操作以 `@组名` 标识。
 
 例如维护传感器驱动时，先停止依赖它的感知组，恢复时先启动传感器组。以下命令在完整实例运行期间执行。
 
@@ -264,7 +293,9 @@ vlink-launcher stop robot-stack-demo
 - **共置宿主**。多个模块共享宿主时，启停与重启以组为单位。成员正在停止时不能启动该组。部分成员自行停止后，`start-group` 会重建宿主，其他共置成员也会重启。最后一个成员停止时，宿主退出。所有成员均正常停止时，`on_failure` 不触发重启。
 - **手动停机**。手动停止抑制自动重启并取消待执行的退避，显式启动或重启可恢复运行。
 
-`top` 与 `status --watch` 在交互终端下启用 TUI。管道输出或设置 `NO_COLOR` 时使用纯文本。
+`top` 与 `status --watch` 在交互终端下启用 TUI，退出时恢复原屏幕。查询失败时保留最后一次快照并标记 `[STALE]`，直至查询成功。`--plain`、管道输出或 `NO_COLOR` 非空时使用纯文本。`run` 与 `exec` 的纯文本启动信息包含实例名、PID 和监控命令。`NO_COLOR` 为空时，子进程会继承 `NO_COLOR=1`。
+
+`status --json` 用 `host_key` 标识宿主，`colocated_count` 表示同宿主的其他模块数。指定 `--unit` 时还会列出 `colocated_units`。`status --watch --json` 每行输出一帧快照（NDJSON）。`status --schedulers --json` 的 `dag_tasks` 最多包含 1024 个任务。使用 `--json` 时，参数解析失败会返回含 `"ok": false` 和 `error` 的对象。
 
 | 操作 | 按键 |
 | --- | --- |
@@ -348,13 +379,13 @@ example_launcher_watchdog_demo
 
 | 策略 | 作用 |
 | --- | --- |
-| `start_timeout_ms` / `stop_timeout_ms` | 全局默认分别为 10000 和 3000 毫秒。单元配置为 0 时继承默认超时 |
-| `watchdog_ms` | 默认 0，关闭心跳超时检查。启用时，父进程和托管宿主分别在各自的启动流程完成后开始计时 |
+| `start_timeout_ms` / `stop_timeout_ms` | 全局默认分别为 10000 和 3000 毫秒。单元设为 0 时继承默认值。最终启动预算为 0 时，插件和需要就绪握手的进程无法启动 |
+| `watchdog_ms` | 默认 0，关闭心跳超时检查。启用时，父进程和托管宿主分别在各自的启动流程完成后开始计时。全局停机以首次请求时刻为界，保留此前已发生的心跳超时 |
 | `restart` | 进程退出后，`no`（默认）不重启，`on_failure` 在失败时重启，`always` 在正常退出后也重启 |
 | `restart_delay_ms` / `max_restarts` | 默认从 500 毫秒开始指数退避，上限 30 秒。默认最多重启 5 次，0 表示不限次数 |
 | `required` | 必需单元失败且无法再重启时，实例进入停机流程 |
 
-自动重启与强制回收的边界是进程。进程内插件需协作响应取消，独立宿主可在超时后强制回收，共置模块随宿主一并重启。共置宿主按启动顺序的逆序逐个停止模块，父进程以各成员生效的 `stop_timeout_ms` 之和与组级停机超时中的较大值作为等待上限。
+自动重启与强制回收的边界是进程。共置宿主的重启策略和资源配额分别按整套配置选取。组启用的配置优先，否则取成员启用的配置。多个成员提供同一套配置时必须一致。进程内插件的回调、任务、协程排空和停止钩子各自使用停机超时，定时器取消另有等待时间。启用看门狗后，父进程在心跳期限内收到整进程停机通知时改用停机超时，重复通知不续期。父进程在期限内未观察到退出，即使最终退出码为 0 也按失败处理。共置宿主按启动顺序的逆序逐个停止模块，父进程以各成员生效的 `stop_timeout_ms` 之和与组级停机超时中的较大值作为等待上限。
 
 以 `restart_delay_ms = 200`、`max_restarts = 3` 为例，连续失败时依次等待 200、400、800 ms。初次启动不计入重启次数。排查异常退出时，可结合 `status --json` 中的 `exit_code`、`restart_count`、`next_restart_ms` 和 `last_error` 与 `events` 的时间顺序定位失败阶段。
 
@@ -394,9 +425,9 @@ vlink-launcher status demo -d 7
 vlink-launcher stop demo -d 7
 ```
 
-已有独立代理时，可用 `--no-proxy` 关闭本实例的内嵌代理。`[launcher].domain_id` 不会改写模块通过 `Publisher`、`Subscriber` 创建的业务端点。对于未绑定其他传输的 `intra://`，代理只能采集同进程内可序列化的消息。发现端点后，进程内共享的裸对象仍无法直接镜像。
+已有独立代理时，可用 `--no-proxy` 关闭本实例的内嵌代理。`[launcher].domain_id` 不会改写模块通过 `Publisher`、`Subscriber` 创建的业务端点。发现同进程 `intra://` 端点不保证代理已订阅。纯进程内通道还需配置传输绑定、代理内的业务接口或对应的桥接发布端。进程内共享的裸对象无法直接镜像。
 
-跨机管控需在两端配置 `--remote`，按需指定 `--allow-ip`、`--peer-ip`。实例不可见时，核对 `--no-state`、`--url-prefix`、域、加密设置及自定义通道 URL。
+跨机管控需在两端配置 `--remote`，按需指定 `--allow-ip`、`--peer-ip`。启用加密时，跨机模式或显式指定非回环网络地址都需要两端配置相同的非空 `security_key` 或 `VLINK_LAUNCHER_KEY`。父子进程通知使用独立的会话密钥。实例不可见时，核对 `--no-state`、`--url-prefix`、域、加密设置及自定义通道 URL。
 
 ---
 
@@ -413,7 +444,7 @@ vlink-launcher stop demo -d 7
 | `on_tick(ctx)` | `single` 和 `multi` 按 `period_ms` 周期触发，共享 `multi` 和 `deterministic` 也可由 `step()` 推进 | `multi` 下周期回调与手动单步可能并发，手动驱动时设 `period_ms = 0` |
 | `on_stop(ctx)` | 停机阶段，在途任务排空后 | 释放通信端点等循环绑定资源 |
 
-模块通过 `ctx.request_stop()` 异步请求正常停止。在 `on_init()` 中发出请求并返回 `true` 时，仍会进入 `on_start()`，随后正常停机。若该模块为必需单元或本次只启动了这一个单元，实例也会退出。进程模式下，`restart = "always"` 仍按重启策略执行。
+模块通过 `ctx.request_stop()` 异步请求正常停止。在 `on_init()` 中发出请求并返回 `true` 时，仍会进入 `on_start()`，随后正常停机。若该模块为必需单元或本次只启动了这一个单元，实例也会退出。进程模式下先按重启策略处理，无后续重启时实例才退出。唯一的可选模块自停时若停止钩子抛出异常，模块保留失败状态，实例正常退出。
 
 以下周期模块（`sensor_module.cc`）在每次 `on_tick()` 时发布递增序号。`period_ms` 由清单指定，`params` 提供业务参数。涉及通信端点时，需在构造端点前完成 URL 重映射。
 
@@ -452,13 +483,13 @@ VLINK_LAUNCHER_MODULE(SensorModule)
 | --- | --- |
 | `VLINK_LAUNCHER_MODULE(T)` | 单模块动态库 |
 | `VLINK_LAUNCHER_MODULE_BEGIN()` / `VLINK_LAUNCHER_MODULE_CLASS(T)` / `VLINK_LAUNCHER_MODULE_END()` | 同一动态库注册多个类，见 [plugin.cc](../examples/launcher/seamless_switch/plugin.cc) |
-| `VLINK_LAUNCHER_MAIN(T)` | 生成独立可执行程序入口，支持 `--params` / `--remaps` / `--period-ms` |
+| `VLINK_LAUNCHER_MAIN(T)` | 生成独立入口。确定性模式用 `--tick-ms` 驱动，其他模式可用 `--period-ms`。排空或停止钩子失败时返回非零退出码 |
 
 ### 16.5.2 多通道融合组件（`LauncherComponent`）
 
 `LauncherComponent<PrimaryT, AuxT...>` 订阅 1 个主通道和最多 31 个辅通道。**各辅通道至少收到一条样本后**，后续主消息才触发 `on_proc()`，并携带各辅通道的最新样本。同一组件的 `on_proc()` 串行执行。
 
-[seamless_switch/modules.h](../examples/launcher/seamless_switch/modules.h) 给出雷达与 IMU 双路发布、融合的完整实现。`params.channels` 按主通道、辅通道的顺序配置 URL。`latest_only = true` 仅保留最新一条待处理主消息，关闭时使用有界 FIFO 队列，`max_queue` 默认 64，满时淘汰最旧消息。
+[seamless_switch/modules.h](../examples/launcher/seamless_switch/modules.h) 给出雷达与 IMU 双路发布、融合的完整实现。`params.channels` 按主通道、辅通道的顺序配置 URL。`latest_only = true` 仅保留最新一条待处理主消息，关闭时使用有界 FIFO 队列，`max_queue` 默认 64，满时淘汰最旧消息。调度器采用阻塞策略且队列已满时，组件放弃本次投递并丢弃待处理样本，避免阻塞订阅线程。可用 `dropped_count()` 查看累计丢弃数。
 
 组件异步处理消息，需要保留 `Bytes` 的独立副本。大帧只在进程内传递时，可用 [`VLINK_INTRA_DATA_DECLARE`](04-transport.md#-461-intra--进程内通信) 声明共享消息类型，发布后不要再修改数据。
 
@@ -627,9 +658,9 @@ int main() {
 | 入口 | 语义 |
 | --- | --- |
 | `post` / `post_handle` | 异步投递任务，后者返回可跟踪的任务句柄 |
-| `exec(Schedule::Config, cb)` | 任务开始前，`ctx.exec` 随模块取消，`sched.exec` 随本轮调度器停止而取消，均跳过整条回调链。执行超时在回调返回后报告，不抢占正在执行的任务 |
+| `exec(Schedule::Config, cb)` | `ctx.exec` 随模块停止、`sched.exec` 随本轮调度器停止而取消，未开始的任务跳过整条回调链，仍在等待延迟到期的任务提前回收。执行超时在回调返回后报告，不抢占正在执行的任务 |
 | `add_timer` / `post_delayed` / `cancel_timer` | 周期与延迟任务，支持事件定时器（`kEvent`）和时间轮（`kWheel`） |
-| `co_exec(Schedule::Config, cb)` | 以协程等待任务完成。在延迟期间收到取消请求时，跳过尚未投递的回调 |
+| `co_exec(Schedule::Config, cb)` | 以协程等待任务完成。收到取消请求时跳过尚未开始执行的回调 |
 | `co_spawn` / `add_co_task` / `co_step` | 托管协程、注册协程 DAG 节点、异步推进一轮任务 |
 | `co_when_all` / `co_sequence` | 并发聚合或顺序执行多个协程 |
 
@@ -644,7 +675,7 @@ bool on_start(vlink::LauncherContext& ctx) override {
 }
 ```
 
-每个 `MessageLoop` 默认最多同时注册 100 个事件定时器，共享调度器上的模块共用该额度。大量延迟任务可选 `kWheel`，时间粒度由 `wheel_tick_ms` 决定。
+每个 `MessageLoop` 默认最多同时注册 100 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。大量延迟任务可选 `kWheel`，时间粒度由 `wheel_tick_ms` 决定。
 
 通过 `ctx` 创建的定时器随模块停机一并取消。需要提前结束时保留返回的 ID，调用 `ctx.cancel_timer(id)`。切换到 `multi` 后，不同任务可能并发读写模块成员，需为共享状态提供同步。
 
@@ -719,6 +750,8 @@ vlink-launcher exec "$PWD/out/libsensor_module.so" --name imu --period-ms 100 \
 | 持续监督 | `start()` 成功后调用 `wait()` 驱动看门狗与自动重启，其他线程通过 `request_stop()` 请求退出 |
 | 常驻服务 | `serve()` 统一处理启动、信号、管控与停机 |
 
+`load_file()`、`load_toml()` 与 `set_config()` 先校验基础配置。`config()` 借用当前配置，若其他线程可能更换配置，使用 `config_snapshot()` 获取副本。`export_dot()` 导出启动图，`export_dot({}, true)` 导出调度图。两种图都能通过首个参数 `Filter` 选择单元。
+
 以下服务端（`main.cc`）从命令行接收清单路径，校验通过后进入监督循环。
 
 ```cpp
@@ -777,9 +810,11 @@ vlink-launcher status imu-demo
 vlink-launcher stop imu-demo
 ```
 
-`serve()` 阻塞至服务退出。运行期由另一进程通过实例名或 PID 连接服务端。`Launcher::wait_instance_ready()` 等待就绪，`LauncherClient::query()` 查询快照，`control()` 执行单元或组操作，`Launcher::stop_instance()` 请求实例停机。完整调用见 [ops_client.cc](../examples/launcher/robot_stack/ops_client.cc)。
+`serve()` 阻塞至服务退出。运行期由另一进程通过实例名或 PID 连接服务端。`Launcher::wait_instance_ready()` 返回 `ReadyResult`，通过 `ready`、`timed_out` 和 `detail` 判断结果。`LauncherClient::query()` 查询快照，`control()` 执行单元或组操作，`Launcher::stop_instance()` 请求实例停机。完整调用见 [ops_client.cc](../examples/launcher/robot_stack/ops_client.cc)。
 
-以下函数在客户端进程中调用，复用一个 `LauncherClient` 查询状态并重启指定单元。查询超时与控制超时分别以毫秒指定，重启超时需覆盖停机和重新启动所需的时间。
+`LauncherClient` 首次成功查询后绑定本轮 `serve()`。直接调用 `control()` 时，客户端先在控制超时内查询实例标识。实例重启后，即使名称和 PID 不变，也需重新创建客户端或重开 `top`。等待过程中发现同名实例已替换时，`stop` 结束对原实例的等待，`wait-ready` 报告实例已变更。同一管控域内应使用唯一实例名。
+
+以下函数复用一个 `LauncherClient` 查询状态并重启指定单元。查询超时与控制超时分别以毫秒指定，重启超时需覆盖停机和重新启动所需的时间。
 
 ```cpp
 bool restart_imu() {
@@ -815,17 +850,19 @@ with vlink.Launcher() as launcher:
         raise RuntimeError(launcher.last_error())
 ```
 
-`with` 退出时自动停止实例。使用 §16.6.1 的手动帧调度配置时，调用 `launcher.step(scheduler_group="sensors")` 推进指定调度组。跨进程管理已有实例使用 `vlink.LauncherClient`，见 [ops_client.py](../examples/launcher/robot_stack/ops_client.py)。独立调度器与进程监督示例见 [launcher_demo.py](../src/external/python_api/examples/launcher_demo.py)。
+`Launcher` 退出 `with` 时自动停机。`launcher.config()` 返回当前配置的独立副本。`load_file(path, overlays=[...])` 和 `load_toml(text, base_dir, overlays=[...])` 按 §16.2.4 组合清单。使用 §16.6.1 的手动帧调度配置时，调用 `launcher.step(scheduler_group="sensors")` 推进指定调度组。
 
-若 §16.3 的 `robot-stack-demo` 已经运行，可直接连接，读取每个单元的状态及重启次数。
+也可直接构造 `vlink.Launcher.Config()`，将 `ModuleSpec` 或 `ProcessSpec` 列表赋给 `cfg.modules` 或 `cfg.processes`，调用 `launcher.set_config(cfg)` 安装。列表、映射、可选的 `scheduler` 和 `bridge` 读取时返回副本，修改后需整体赋回。与 C++ 相同，程序化配置中保留默认值的成员策略继承组设置。要显式覆盖为 `required = false` 或 `restart = "no"`，请使用 TOML。`launcher.export_dot(schedulers=True)` 返回调度图的 DOT 文本。
+
+跨进程管理示例见 [ops_client.py](../examples/launcher/robot_stack/ops_client.py) 和 [launcher_demo.py](../src/external/python_api/examples/launcher_demo.py)。`wait_instance_ready()` 返回与 C++ 相同的 `ReadyResult`。`LauncherClient.query()`、`query_instance()`、`list_instances()`、`list_modules()` 和 `stop_instance()` 失败时抛出 `RuntimeError`，`stop_instance()` 成功时返回 `None`。
+
+连接 §16.3 的 `robot-stack-demo` 可读取单元状态及重启次数。`LauncherClient` 退出 `with` 时自动调用 `close()`，已发起的操作可继续完成。
 
 ```python
 import vlink
 
-client = vlink.LauncherClient("robot-stack-demo")
-info = client.query(2000)
-if info is None:
-    raise RuntimeError("Failed to query robot-stack-demo")
+with vlink.LauncherClient("robot-stack-demo") as client:
+    info = client.query(2000)
 
 for unit in info.units:
     print(unit.name, unit.state, unit.pid, unit.restart_count, unit.status_text)
@@ -833,11 +870,11 @@ for unit in info.units:
 
 ### 16.7.4 四阶段安全停机
 
-`Launcher::stop()` 按逆拓扑序停止单元。插件回调结束前，模块对象、上下文及其动态库均需保持有效。
+`Launcher::stop()` 按逆拓扑序停止单元。外部进程在停机期间主动返回非零退出码会被标记为失败。必需单元停机失败时，`wait()` 和 `serve()` 返回非零值。共置宿主会上报失败的成员，手动停止或重启该组会返回失败。插件回调结束前，模块对象、上下文及其动态库均需保持有效。
 
 ![模块生命周期与四阶段安全停机](images/launcher-lifecycle.png)
 
-1. **逻辑停机**。发出取消请求，停止定时器，等待在途回调、任务与协程排空。排空成功后才调用 `on_stop()`。托管宿主通过标准输入关闭接收停机通知，超时后强制回收。
+1. **逻辑停机**。发出取消请求，停止定时器，等待在途回调、任务与协程排空。排空成功后才调用 `on_stop()`。进程内插件的停止钩子抛出标准异常时，停止操作报告失败，已排空的模块仍可释放。托管宿主通过标准输入关闭接收停机通知，超时后强制回收。
 2. **停止调度器**。停止独立与共享调度器，限时等待托管协程退出。在调度器回调中调用 `LauncherScheduler::stop()` 仅发起退出请求，最后一个持有者应在调度器线程之外释放。模块回调使用 `ctx.request_stop()` 请求停机。
 3. **逆序析构**。按逆拓扑序析构模块与上下文，保留未排空的对象及其动态库。
 4. **卸载插件**。释放工厂句柄，卸载不再被引用的动态库。
@@ -850,6 +887,8 @@ for unit in info.units:
 
 完整清单可对照 [robot_stack.toml](../examples/launcher/robot_stack/robot_stack.toml) 和[随工具提供的示例清单](../src/external/launcher_api/etc/launcher_example.toml)。
 
+实例名、单元名和功能组名不能为空或以 `-` 开头。实例名和单元名最多 256 字节，功能组名最多 250 字节。单元名和功能组名不能含逗号或首尾空白，`group:` 和 `unit:` 是保留前缀。
+
 | 配置 | 常用字段与作用 |
 | --- | --- |
 | `[launcher]` | `name` 指定实例名，`plugin_dirs` 指定优先搜索的插件目录。路径可用 `${this_dir}` 表示清单所在目录。`start_timeout_ms`、`stop_timeout_ms` 配置全局超时 |
@@ -860,7 +899,7 @@ for unit in info.units:
 | `[[module]]` | `lib` 和 `class` 选择模块，`mode` 决定部署位置。`params` 传递业务参数，不能包含 NaN、Inf 或日期时间。`remaps` 配置地址映射 |
 | `[[process]]` | `cmd`、`args` 指定外部程序与参数，`notify_ready` 决定是否等待显式就绪。`[process.limits]` 配置进程限额 |
 
-`vlink-launcher` 按子命令选择启动或运维功能，可显式使用 `--server` / `--cli` 前缀。`host` 由 Launcher 自动调用。`run --env KEY=VALUE` 向运行环境注入变量，完整参数见 `vlink-launcher <子命令> --help`。
+`vlink-launcher` 可显式使用 `--server` / `--cli` 前缀，`host` 由 Launcher 自动调用。`run`、`validate`、`inspect` 和 `graph` 都接受可重复的 `--env KEY=VALUE` 和 `--overlay FILE`。前者在读取清单前设置变量，外部进程直接继承该值，清单中被覆盖的同名 `env` 项不再展开。
 
 若只有某个外部程序需要特定的工作目录和环境变量，可在对应的 `[[process]]` 下设置。以下假定部署目录包含 `bin/` 和 `conf/`，清单位于 `conf/` 下。
 
@@ -874,7 +913,9 @@ env = { LOG_LEVEL = "info", DATA_DIR = "${this_dir}/../data" }
 after = ["group:sensors"]
 ```
 
-`cmd` 只写程序名或路径，`args` 中每个元素为一个参数，`"front camera"` 会作为单个参数传入。`env` 的值须为字符串。`${this_dir}` 在解析清单时展开，可用于 `plugin_dirs`、`lib`、`cmd`、`args`、`cwd`、`env` 的值及 `iox_config`。`params` 中的业务路径由模块自行解释。
+`cmd` 只写程序名或路径，`args` 中每个元素为一个参数，`"front camera"` 会作为单个参数传入。`env` 的值须为字符串。
+
+清单字符串值（包括 `params` 和 `remaps` 的值）支持 `${this_dir}`、`${VAR}` 和 `${VAR:-默认值}`，只展开一次。`${this_dir}` 取声明该字段的文件所在目录，内存清单使用 `base_dir`。变量未设置或为空时使用默认值，启用项引用无默认值的缺失变量会报错。禁用项仍检查结构和枚举值，具名项的 `name` 在合并前展开。默认值不支持嵌套引用，`$${VAR}` 表示字面量 `${VAR}`。`when` 的匹配值按字面比较。
 
 ### 16.8.2 调度器参数
 
@@ -903,11 +944,15 @@ after = ["group:sensors"]
 | `launcher/control/<实例>/v1` | 启停、重启与整实例停机 | `control_url` |
 | `launcher/notify/<会话>/v1` | 宿主握手、就绪通知与心跳 | `notify_url` |
 
-DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`，其余使用 `method`。`shm` 和 `shm2` 只附加 `domain`。`intra` 在非零域使用路径前缀 `d<域号>/`。
+默认路径中的实例名保留 ASCII 字母、数字、下划线和连字符，其他字节转义为 `.HH`（两位十六进制）。长度限制按转义后的地址计算。
+
+DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`，其余使用 `method`。`shm` 和 `shm2` 附加 `domain`，`intra` 在非零域使用路径前缀 `d<域号>/`。这三种同步传输通过 `control_url` 的独立 `event=stop` 处理整实例停机，避免等待单元或组重启。已有 `event` 值时追加 `.stop`，派生地址也受长度限制。
+
+使用 zenoh-c 时，管控通道默认在回环地址上监听并进行组播发现，无需本机运行 `zenohd`。`allow_ip` 指定本机地址。本机模式或指定 `allow_ip` 时，各管控会话使用系统分配的端口，避免多个会话或子进程争用 `VLINK_ZENOH_LISTEN` 中的固定端口。`peer_ip` 可用逗号分隔多个地址，例如 `192.0.2.1:7448,[::1]:7449`。省略协议和端口时使用 TCP 和 7447，`tcp/192.0.2.1:7447` 这样的完整端点原样传递。zenoh-pico 使用连接地址，不提供相同的本机监听约束。
 
 ### 16.8.4 环境变量
 
-同一配置项的优先级为命令行或 API 显式设置 > TOML 显式字段 > 环境变量 > 内置默认值。插件目录按搜索顺序叠加。
+加载 TOML 时，命令行显式参数优先于清单字段，未指定的字段依次采用环境变量和内置默认值。直接调用 `set_config()` 时，调度模式、队列、启动与停机超时及代理开关取自 `Config`。插件目录按搜索顺序叠加。
 
 | 环境变量 | 作用 |
 | --- | --- |
@@ -916,7 +961,7 @@ DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`�
 | `VLINK_LAUNCHER_NATIVE` / `VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP` | 本机模式、绑定地址与单播对端地址 |
 | `VLINK_LAUNCHER_SECURITY` / `VLINK_LAUNCHER_KEY` | 管控通道加密开关与自定义密钥。启用安全支持时默认开启加密，`intra://` 除外 |
 | `VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX` | 内嵌代理与 Iceoryx RouDi 开关 |
-| `VLINK_LAUNCHER_PLUGIN_DIR` | 插件搜索目录，位于 `plugin_dirs` 之后、`VLINK_PLUGIN_DIR` 之前 |
+| `VLINK_LAUNCHER_PLUGIN_DIR` | 以逗号分隔插件搜索目录，保留目录内的空格。优先级位于 `plugin_dirs` 之后、`VLINK_PLUGIN_DIR` 之前 |
 | `VLINK_LAUNCHER_HOST_BIN` | 指定托管宿主程序 `vlink-launcher` 的路径 |
 | `VLINK_LAUNCHER_CGROUP_ROOT` | Linux cgroup v2 父目录 |
 | `VLINK_LAUNCHER_STOP_TIMEOUT_MS` / `VLINK_LAUNCHER_START_TIMEOUT_MS` | 默认停机与启动超时（ms） |
@@ -924,12 +969,12 @@ DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`�
 
 ### 16.8.5 进程配额与平台差异
 
-`cpu_quota_pct`、`memory_mb`、`max_pids` 和 `cpus` 限制进程资源。检查 `UnitStatus::limit_status` 可确认实际生效的限额，Linux 下还可查看 `cgroup_path`。若同时配置宿主的 `limits.cpus` 和调度器的 `cpus`，线程使用的 CPU 必须在宿主允许的集合内。
+`cpu_quota_pct`、`memory_mb`、`max_pids` 和 `cpus` 在进程启动后应用，生效前已派生的子进程可能不受限。`max_pids` 在 Linux 上计入线程，在 Windows 上只计算进程。检查 `UnitStatus::limit_status` 可确认实际生效的限额，Linux 下还可查看 `cgroup_path`。若同时配置宿主的 `limits.cpus` 和调度器的 `cpus`，线程使用的 CPU 必须在宿主允许的集合内。
 
-| 能力 | Linux（非 Android） | Windows | macOS | QNX |
+| 能力 | Linux（非 Android） | Windows | macOS | Android / QNX |
 | ---- | ------------------- | ------- | ----- | --- |
 | 进程组 / 子树回收 | `setpgid` + `-pgid` + cgroup v2 `cgroup.kill` | `CREATE_SUSPENDED` + Job Object (`KILL_ON_JOB_CLOSE`) | `setpgid` + `-pgid` | `setpgid` + `-pgid` |
-| 进程资源限额（`[*.limits]`） | 原生 **cgroup v2**（`cpu.max` / `memory.max` / `pids.max` / `cpuset.cpus`+`mems`）；无权限时 `cpus` 回退 `sched_setaffinity`，其余告警降级 | 嵌套 Job Object（`JOB_MEMORY` / `ACTIVE_PROCESS` / `AFFINITY` / `CPU_RATE_CONTROL_HARD_CAP`） | 告警降级（不误用虚拟内存限额） | 告警降级（不误用进程外线程接口） |
+| 进程资源限额（`[*.limits]`） | 原生 **cgroup v2**（`cpu.max` / `memory.max` / `pids.max` / `cpuset.cpus`+`mems`）；无权限时 `cpus` 回退 `sched_setaffinity`，其余告警降级 | 嵌套 Job Object（`JOB_MEMORY` / `ACTIVE_PROCESS` / `AFFINITY` / `CPU_RATE_CONTROL_HARD_CAP`） | 告警降级（不误用虚拟内存限额） | 告警降级 |
 
 Linux 下建议为 Launcher 单独委托 cgroup v2 目录。若父目录中还有其他进程，Launcher 不会迁移它们，未启用的控制器可能无法生效。`limits.cpus` 只能部分生效时，Launcher 会告警并尝试恢复原有 CPU 范围，其他配额仍独立生效。
 

@@ -27,6 +27,7 @@
 #include <vlink/base/macros.h>
 #include <vlink/external/launcher/launcher.h>
 //
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -106,30 +107,37 @@ class LauncherLimitGuard final {
 #endif
 }
 
-void launcher_apply_group_defaults(Launcher::Config& cfg);
+[[nodiscard]] bool launcher_prepare_programmatic_config(Launcher::Config& cfg, std::string* error_msg);
 
-[[nodiscard]] bool launcher_parse_toml_config(std::string_view toml_content, std::string_view base_dir,
-                                              Launcher::Config& out_config, std::string* error_msg);
+[[nodiscard]] bool launcher_parse_manifest(const LauncherManifestSource& source, Launcher::Config& out_config,
+                                           std::string* error_msg);
 
-[[nodiscard]] bool launcher_parse_toml_file(std::string_view path, Launcher::Config& out_config,
-                                            std::string* error_msg);
+template <typename SameSchedulerT>
+inline void launcher_filter_task_deps(LauncherDagNode& node, const SameSchedulerT& same_scheduler) {
+  auto& deps = node.deps;
+  deps.erase(std::remove_if(deps.begin(), deps.end(),
+                            [&same_scheduler](const std::string& dep) { return !same_scheduler(dep); }),
+             deps.end());
+
+  for (auto& dep : node.soft_deps) {
+    if (same_scheduler(dep)) {
+      deps.push_back(std::move(dep));
+    }
+  }
+
+  node.soft_deps.clear();
+}
 
 [[nodiscard]] bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter,
-                                            std::vector<std::string>* out_order, std::string* error_msg,
-                                            std::vector<std::string>* out_container_order = nullptr,
-                                            std::vector<LauncherDagNode>* out_active_nodes = nullptr,
-                                            bool is_managed_host = false);
-
-[[nodiscard]] std::string launcher_serialize_host_spec(const Launcher::Config& host_config);
+                                            std::string* error_msg, bool is_managed_host,
+                                            const LauncherPlan& plan = {});
 
 [[nodiscard]] bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config& out_config,
                                                   std::string* error_msg);
 
-[[nodiscard]] std::deque<std::string> launcher_build_plugin_search_paths(const std::vector<std::string>& extra_dirs);
+[[nodiscard]] std::deque<std::string> launcher_build_plugin_search_paths(const std::vector<std::string>& extra_dirs,
+                                                                         const std::string& app_dir = {});
 
 [[nodiscard]] std::string launcher_resolve_host_binary(const std::string& explicit_path);
-
-[[nodiscard]] std::vector<Launcher::DeploymentCheckItem> launcher_validate_deployment(
-    const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& active_order);
 
 }  // namespace vlink

@@ -39,18 +39,26 @@
 namespace vlink {
 
 // Launcher::Impl
-bool Launcher::Impl::group_exists_locked(std::string_view group) const noexcept {
-  if (find_group_spec(group) != nullptr) {
-    return true;
-  }
-
+bool Launcher::Impl::check_empty_group_locked(std::string_view group, ControlResult* res,
+                                              std::string* error_msg) const {
   for (const auto& unit : units) {
     if (unit->group == group) {
-      return true;
+      return fail_control(res, error_msg, "EXCLUDED",
+                          "All members of group '" + std::string(group) + "' are excluded by the active filter.");
     }
   }
 
-  return false;
+  const auto* spec = find_group_spec(group);
+
+  if (spec == nullptr) {
+    return fail_control(res, error_msg, "NOT_FOUND", "Unknown group: " + std::string(group));
+  }
+
+  if (!spec->enabled) {
+    return fail_control(res, error_msg, "EXCLUDED", "Group '" + std::string(group) + "' is disabled.");
+  }
+
+  return true;
 }
 
 void Launcher::Impl::fill_control_result(ControlResult* res, bool ok, std::string_view code, std::string message,
@@ -78,6 +86,18 @@ bool Launcher::Impl::fail_control(ControlResult* res, std::string* error_msg, st
   launcher_set_error(error_msg, hint.empty() ? message : (message + " " + hint));
   fill_control_result(res, false, code, std::move(message), std::move(hint), std::move(affected));
   return false;
+}
+
+bool Launcher::Impl::check_start_allowed(ControlResult* res, std::string* error_msg) const {
+  if VUNLIKELY (!running.load(std::memory_order_acquire)) {
+    return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
+  }
+
+  if VUNLIKELY (stop_requested()) {
+    return fail_control(res, error_msg, "SHUTTING_DOWN", "Launcher is shutting down.");
+  }
+
+  return true;
 }
 
 bool Launcher::Impl::check_colocated_refusal_locked(const UnitRuntime& unit, std::string_view action,
@@ -109,9 +129,9 @@ bool Launcher::Impl::check_colocated_refusal_locked(const UnitRuntime& unit, std
   return true;
 }
 
-bool Launcher::Impl::check_upstream_hard_deps_locked(const std::unordered_set<std::string>& starting_set,
-                                                     std::string_view target, ControlResult* res,
-                                                     std::string* error_msg) const {
+bool Launcher::Impl::check_start_targets_locked(const std::unordered_set<std::string>& starting_set,
+                                                std::string_view target, ControlResult* res,
+                                                std::string* error_msg) const {
   std::vector<std::string> missing_names;
   std::vector<std::string> missing_display;
   std::unordered_set<std::string> seen;
@@ -124,6 +144,11 @@ bool Launcher::Impl::check_upstream_hard_deps_locked(const std::unordered_set<st
     }
 
     const UnitRuntime& unit = *units[uit->second];
+
+    if VUNLIKELY (unit.orphaned) {
+      return fail_control(res, error_msg, "ORPHANED",
+                          "Unit '" + unit.name + "' is orphaned after a stop timeout and cannot be restarted.");
+    }
 
     for (const auto& dep : unit.hard_deps) {
       if (starting_set.find(dep) != starting_set.end()) {
@@ -231,55 +256,51 @@ std::vector<std::string> Launcher::Impl::collect_group_container_targets_locked(
 }
 
 bool Launcher::Impl::start_group_locked(std::string_view group, std::string* error_msg, ControlResult* res) {
-  if VUNLIKELY (!running.load(std::memory_order_acquire)) {
-    return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
+  if VUNLIKELY (!check_start_allowed(res, error_msg)) {
+    return false;
   }
 
   if VUNLIKELY (group.empty()) {
     return fail_control(res, error_msg, "INVALID_ARGUMENT", "Group name must not be empty.");
   }
 
-  bool group_exists = false;
   std::vector<std::string> targets;
   std::vector<std::string> member_names;
   std::unordered_set<std::string> group_member_set;
 
   {
     std::lock_guard lock(mtx);
-    group_exists = group_exists_locked(group);
 
-    if (group_exists) {
-      for (const auto& uname : active_unit_order) {
-        auto it = unit_index_by_name.find(uname);
+    for (const auto& uname : active_unit_order) {
+      auto it = unit_index_by_name.find(uname);
 
-        if (it == unit_index_by_name.end()) {
-          continue;
-        }
-
-        const auto& unit = *units[it->second];
-
-        if (!unit.selected || unit.group != group) {
-          continue;
-        }
-
-        if VUNLIKELY (unit.effective_state() == UnitState::kStopping) {
-          return fail_control(res, error_msg, "START_FAILED", "Unit '" + unit.name + "' is stopping.");
-        }
-
-        member_names.push_back(unit.name);
-        group_member_set.insert(unit.name);
+      if (it == unit_index_by_name.end()) {
+        continue;
       }
 
-      if (!check_upstream_hard_deps_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
-        return false;
+      const auto& unit = *units[it->second];
+
+      if (!unit.selected || unit.group != group) {
+        continue;
       }
 
-      targets = collect_group_container_targets_locked(group, false);
+      if VUNLIKELY (unit.effective_state() == UnitState::kStopping) {
+        return fail_control(res, error_msg, "START_FAILED", "Unit '" + unit.name + "' is stopping.");
+      }
+
+      member_names.push_back(unit.name);
+      group_member_set.insert(unit.name);
     }
-  }
 
-  if VUNLIKELY (!group_exists) {
-    return fail_control(res, error_msg, "NOT_FOUND", "Unknown group: " + std::string(group));
+    if VUNLIKELY (member_names.empty() && !check_empty_group_locked(group, res, error_msg)) {
+      return false;
+    }
+
+    if (!check_start_targets_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
+      return false;
+    }
+
+    targets = collect_group_container_targets_locked(group, false);
   }
 
   for (const auto& uname : targets) {
@@ -293,7 +314,7 @@ bool Launcher::Impl::start_group_locked(std::string_view group, std::string* err
 }
 
 bool Launcher::Impl::stop_group_locked(std::string_view group, std::string* error_msg, bool skip_dep_check,
-                                       ControlResult* res, bool manual_stop) {
+                                       ControlResult* res) {
   if VUNLIKELY (!running.load(std::memory_order_acquire)) {
     return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
   }
@@ -302,41 +323,39 @@ bool Launcher::Impl::stop_group_locked(std::string_view group, std::string* erro
     return fail_control(res, error_msg, "INVALID_ARGUMENT", "Group name must not be empty.");
   }
 
-  bool group_exists = false;
   std::vector<std::string> targets;
   std::vector<std::string> member_names;
   std::unordered_set<std::string> group_member_set;
 
   {
     std::lock_guard lock(mtx);
-    group_exists = group_exists_locked(group);
 
-    if (group_exists) {
-      for (const auto& unit : units) {
-        if (unit->selected && unit->group == group) {
-          member_names.push_back(unit->name);
+    for (const auto& unit : units) {
+      if (unit->selected && unit->group == group) {
+        member_names.push_back(unit->name);
+
+        if (!skip_dep_check) {
           group_member_set.insert(unit->name);
         }
       }
-
-      if (!skip_dep_check &&
-          !check_downstream_hard_deps_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
-        return false;
-      }
-
-      targets = collect_group_container_targets_locked(group, true);
     }
-  }
 
-  if VUNLIKELY (!group_exists) {
-    return fail_control(res, error_msg, "NOT_FOUND", "Unknown group: " + std::string(group));
+    if VUNLIKELY (member_names.empty() && !check_empty_group_locked(group, res, error_msg)) {
+      return false;
+    }
+
+    if (!skip_dep_check &&
+        !check_downstream_hard_deps_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
+      return false;
+    }
+
+    targets = collect_group_container_targets_locked(group, true);
   }
 
   bool all_ok = true;
 
   for (const auto& uname : targets) {
-    if VUNLIKELY (!stop_unit_locked(uname, all_ok ? error_msg : nullptr, true, true, all_ok ? res : nullptr,
-                                    manual_stop)) {
+    if VUNLIKELY (!stop_unit_locked(uname, all_ok ? error_msg : nullptr, true, true, all_ok ? res : nullptr)) {
       all_ok = false;
     }
   }
@@ -350,8 +369,8 @@ bool Launcher::Impl::stop_group_locked(std::string_view group, std::string* erro
 
 bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error_msg, bool allow_colocated,
                                        bool skip_dep_check, ControlResult* res) {
-  if VUNLIKELY (!running.load(std::memory_order_acquire)) {
-    return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
+  if VUNLIKELY (!check_start_allowed(res, error_msg)) {
+    return false;
   }
 
   size_t uidx = 0;
@@ -369,11 +388,6 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
     if VUNLIKELY (!units[uidx]->selected) {
       return fail_control(res, error_msg, "EXCLUDED",
                           "Unit '" + std::string(name) + "' is disabled or excluded by the active filter.");
-    }
-
-    if VUNLIKELY (units[uidx]->orphaned) {
-      return fail_control(res, error_msg, "ORPHANED",
-                          "Unit '" + std::string(name) + "' is orphaned after a stop timeout and cannot be restarted.");
     }
 
     if (!allow_colocated && check_colocated_refusal_locked(*units[uidx], "start", res, error_msg)) {
@@ -412,7 +426,7 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
     if (!skip_dep_check) {
       std::unordered_set<std::string> starting_set{units[uidx]->name};
 
-      if (!check_upstream_hard_deps_locked(starting_set, units[uidx]->name, res, error_msg)) {
+      if (!check_start_targets_locked(starting_set, units[uidx]->name, res, error_msg)) {
         return false;
       }
     }
@@ -446,8 +460,8 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
       needs_graceful_stop = (runner.process && runner.process->is_running());
     }
 
-    if (needs_graceful_stop) {
-      stop_process_runner(unit.runner_index);
+    if (needs_graceful_stop && !stop_unit_locked(name, error_msg, true, true, res)) {
+      return false;
     }
 
     if (!start_process_runner(unit.runner_index, false, error_msg)) {
@@ -476,7 +490,7 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
 }
 
 bool Launcher::Impl::stop_unit_locked(std::string_view name, std::string* error_msg, bool allow_colocated,
-                                      bool skip_dep_check, ControlResult* res, bool manual_stop) {
+                                      bool skip_dep_check, ControlResult* res, StopReason reason) {
   if VUNLIKELY (!running.load(std::memory_order_acquire)) {
     return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
   }
@@ -513,53 +527,49 @@ bool Launcher::Impl::stop_unit_locked(std::string_view name, std::string* error_
 
   auto unit_sp = units[uidx];
   UnitRuntime& unit = *unit_sp;
+  bool stopped_ok = false;
 
   if (unit.is_module && unit.mode == UnitMode::kPlugin) {
-    const bool stopped_ok = stop_plugin_unit_phase1(uidx, error_msg);
+    stopped_ok = stop_plugin_unit_phase1(uidx, error_msg, reason);
 
     if (unit.is_dedicated && unit.scheduler) {
-      if VLIKELY (stopped_ok) {
+      if VLIKELY (!unit.orphaned) {
         unit.scheduler->stop();
       } else {
         unit.scheduler->loop().quit(true);
       }
     }
 
-    if (stopped_ok && unit.module) {
+    if (unit.module) {
       release_plugin_unit(unit_sp);
     }
 
-    if (stopped_ok) {
+    if (stopped_ok && reason == StopReason::kManual) {
       std::lock_guard lock(mtx);
-
-      if (manual_stop) {
-        unit.manually_stopped = true;
-        record_event_locked(unit.name, unit.group, "manual_stop", "stopped by operator");
-      }
-
-      fill_control_result(res, true, "OK", "Stopped unit '" + unit.name + "'.", {}, {unit.name});
-    } else {
-      fill_control_result(
-          res, false, "STOP_FAILED",
-          (error_msg != nullptr && !error_msg->empty()) ? *error_msg : ("Failed to stop unit '" + unit.name + "'."));
+      unit.manually_stopped = true;
+      record_event_locked(unit.name, unit.group, "manual_stop", "stopped by operator");
     }
-
-    return stopped_ok;
+  } else if (unit.runner_index != kLauncherInvalidIndex) {
+    stopped_ok = stop_process_runner(unit.runner_index, reason, error_msg);
+  } else {
+    return fail_control(res, error_msg, "INTERNAL_ERROR",
+                        "No process runner associated with unit '" + std::string(name) + "'.");
   }
 
-  if (unit.runner_index != kLauncherInvalidIndex) {
-    stop_process_runner(unit.runner_index, manual_stop ? ProcessStop::kManual : ProcessStop::kNormal);
+  if (stopped_ok) {
     fill_control_result(res, true, "OK", "Stopped unit '" + unit.name + "'.", {}, {unit.name});
-    return true;
+  } else {
+    fill_control_result(
+        res, false, "STOP_FAILED",
+        (error_msg != nullptr && !error_msg->empty()) ? *error_msg : ("Failed to stop unit '" + unit.name + "'."));
   }
 
-  return fail_control(res, error_msg, "INTERNAL_ERROR",
-                      "No process runner associated with unit '" + std::string(name) + "'.");
+  return stopped_ok;
 }
 
 bool Launcher::Impl::restart_unit_locked(std::string_view name, std::string* error_msg, ControlResult* res) {
-  if VUNLIKELY (!running.load(std::memory_order_acquire)) {
-    return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
+  if VUNLIKELY (!check_start_allowed(res, error_msg)) {
+    return false;
   }
 
   {
@@ -583,12 +593,12 @@ bool Launcher::Impl::restart_unit_locked(std::string_view name, std::string* err
 
     std::unordered_set<std::string> starting_set{unit.name};
 
-    if VUNLIKELY (!check_upstream_hard_deps_locked(starting_set, unit.name, res, error_msg)) {
+    if VUNLIKELY (!check_start_targets_locked(starting_set, unit.name, res, error_msg)) {
       return false;
     }
   }
 
-  if (!stop_unit_locked(name, error_msg, false, true, res, true)) {
+  if (!stop_unit_locked(name, error_msg, false, true, res)) {
     return false;
   }
 
@@ -601,8 +611,8 @@ bool Launcher::Impl::restart_unit_locked(std::string_view name, std::string* err
 }
 
 bool Launcher::Impl::restart_group_locked(std::string_view group, std::string* error_msg, ControlResult* res) {
-  if VUNLIKELY (!running.load(std::memory_order_acquire)) {
-    return fail_control(res, error_msg, "NOT_RUNNING", "Launcher is not running.");
+  if VUNLIKELY (!check_start_allowed(res, error_msg)) {
+    return false;
   }
 
   if VUNLIKELY (group.empty()) {
@@ -612,10 +622,6 @@ bool Launcher::Impl::restart_group_locked(std::string_view group, std::string* e
   {
     std::lock_guard lock(mtx);
 
-    if VUNLIKELY (!group_exists_locked(group)) {
-      return fail_control(res, error_msg, "NOT_FOUND", "Unknown group: " + std::string(group));
-    }
-
     std::unordered_set<std::string> group_member_set;
 
     for (const auto& unit : units) {
@@ -624,12 +630,12 @@ bool Launcher::Impl::restart_group_locked(std::string_view group, std::string* e
       }
     }
 
-    if VUNLIKELY (!check_upstream_hard_deps_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
+    if VUNLIKELY (!check_start_targets_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
       return false;
     }
   }
 
-  if (!stop_group_locked(group, error_msg, true, res, true)) {
+  if (!stop_group_locked(group, error_msg, true, res)) {
     return false;
   }
 
@@ -652,7 +658,7 @@ bool Launcher::start_unit(std::string_view name, std::string* error_msg) {
 
 bool Launcher::stop_unit(std::string_view name, std::string* error_msg) {
   std::lock_guard ctrl_lock(impl_->control_mtx);
-  return impl_->stop_unit_locked(name, error_msg, false, false, nullptr, true);
+  return impl_->stop_unit_locked(name, error_msg);
 }
 
 bool Launcher::restart_unit(std::string_view name, std::string* error_msg) {
@@ -667,7 +673,7 @@ bool Launcher::start_group(std::string_view group, std::string* error_msg) {
 
 bool Launcher::stop_group(std::string_view group, std::string* error_msg) {
   std::lock_guard ctrl_lock(impl_->control_mtx);
-  return impl_->stop_group_locked(group, error_msg, false, nullptr, true);
+  return impl_->stop_group_locked(group, error_msg);
 }
 
 bool Launcher::restart_group(std::string_view group, std::string* error_msg) {

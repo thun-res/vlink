@@ -115,30 +115,32 @@ class LauncherModule;
  */
 class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
  public:
+  using TaskCallback = MoveFunction<void(), 32U>;  ///< Leaves room for the in-flight token in the scheduler task.
+
   /**
    * @struct InitData
    * @brief Construction parameters used by the launcher runtime to initialize a context.
    */
   struct InitData final {
-    std::string name;                                      ///< Unique unit name.
-    std::string group;                                     ///< Optional process group name.
-    std::string params_json{"{}"};                         ///< JSON object of module parameters.
-    std::unordered_map<std::string, std::string> remaps;   ///< Explicit URL remap rules.
-    uint32_t watchdog_ms{0};                               ///< Watchdog interval in ms (@c 0 disables).
-    uint16_t priority{MessageLoop::kNormalPriority};       ///< Configured unit priority.
-    LauncherScheduler* scheduler{nullptr};                 ///< Owning scheduler (must outlive context).
-    CancellationToken cancellation_token;                  ///< Cooperative cancellation token.
-    MoveFunction<void()> stop_callback;                    ///< Non-blocking stop request callback.
-    MoveFunction<void()> heartbeat_callback;               ///< Lock-free watchdog heartbeat callback.
-    MoveFunction<void(std::string_view)> status_callback;  ///< Optional status text update callback.
+    std::string name;                                     ///< Unique unit name.
+    std::string group;                                    ///< Optional process group name.
+    std::string params_json{"{}"};                        ///< JSON object of module parameters.
+    std::unordered_map<std::string, std::string> remaps;  ///< Explicit URL remap rules.
+    uint32_t watchdog_ms{0U};                             ///< Watchdog interval in ms (@c 0 disables).
+    uint16_t priority{MessageLoop::kNormalPriority};      ///< Configured unit priority.
+    CancellationToken cancellation_token;                 ///< Cooperative cancellation token.
+    MoveFunction<void()> stop_callback;                   ///< Non-blocking stop request callback.
+    MoveFunction<void()> heartbeat_callback;              ///< Watchdog heartbeat callback.
+    MoveFunction<void(std::string&&)> status_callback;    ///< Optional status text update callback.
   };
 
   /**
    * @brief Constructs a context from runtime initialization data.
    *
-   * @param data  Initialization payload.
+   * @param scheduler  Owning scheduler. Must outlive the context.
+   * @param data       Initialization payload.
    */
-  explicit LauncherContext(InitData&& data);
+  LauncherContext(LauncherScheduler& scheduler, InitData&& data);
 
   /**
    * @brief Destroys the context, cancelling any remaining module-scoped timers.
@@ -269,7 +271,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @param priority  Dispatch priority (@c kNoPriority inherits @c priority()).
    * @return @c true when accepted by the queue.
    */
-  bool post(LauncherScheduler::TaskCallback&& task, uint16_t priority = MessageLoop::kNoPriority);
+  bool post(TaskCallback&& task, uint16_t priority = MessageLoop::kNoPriority);
 
   /**
    * @brief Posts a tracked task onto this module's scheduler loop.
@@ -283,8 +285,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @param options   Cancellation, overflow, and drop policy.
    * @return Handle tracking the queued task state.
    */
-  [[nodiscard]] TaskHandle post_handle(LauncherScheduler::TaskCallback&& task,
-                                       uint16_t priority = MessageLoop::kNoPriority,
+  [[nodiscard]] TaskHandle post_handle(TaskCallback&& task, uint16_t priority = MessageLoop::kNoPriority,
                                        const PostTaskOptions& options = {});
 
   /**
@@ -293,8 +294,8 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @details
    * When @p config.priority is @c MessageLoop::kNoPriority, it inherits @c priority().
    * Cancellation before execution skips the entire chain, including timeout callbacks.
-   * For delayed callbacks that must be synchronously cancelled and drained before module teardown,
-   * prefer @c post_delayed().
+   * Dispatch or release named status handles before shutdown so that their tasks can drain.
+   * Module shutdown releases cancelled delay timers before draining in-flight tasks.
    *
    * @tparam CallbackT  Callable returning @c void or @c bool.
    * @param config    Scheduling envelope.
@@ -315,8 +316,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @return Positive @c TimerId on success, or @c 0 on failure.
    */
   [[nodiscard]] LauncherScheduler::TimerId add_timer(
-      uint32_t interval_ms, LauncherScheduler::TaskCallback&& callback, bool repeat = true,
-      uint16_t priority = MessageLoop::kNoPriority,
+      uint32_t interval_ms, TaskCallback&& callback, bool repeat = true, uint16_t priority = MessageLoop::kNoPriority,
       LauncherScheduler::TimerBackend backend = LauncherScheduler::TimerBackend::kEvent);
 
   /**
@@ -329,7 +329,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @return Positive @c TimerId on success, or @c 0 on failure.
    */
   [[nodiscard]] LauncherScheduler::TimerId post_delayed(
-      uint32_t delay_ms, LauncherScheduler::TaskCallback&& task, uint16_t priority = MessageLoop::kNoPriority,
+      uint32_t delay_ms, TaskCallback&& task, uint16_t priority = MessageLoop::kNoPriority,
       LauncherScheduler::TimerBackend backend = LauncherScheduler::TimerBackend::kEvent);
 
   /**
@@ -382,7 +382,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @param priority  Resume priority (@c kNoPriority inherits @c priority()).
    * @return Awaiter forwarding to @c vlink::Co::schedule().
    */
-  [[nodiscard]] Co::ScheduleAwaiter schedule(uint16_t priority = MessageLoop::kNoPriority);
+  [[nodiscard]] Co::LoopAwaiter schedule(uint16_t priority = MessageLoop::kNoPriority);
 
   /**
    * @brief Returns an awaiter yielding to the tail of this module's queue.
@@ -390,16 +390,16 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @param priority  Resume priority (@c kNoPriority inherits @c priority()).
    * @return Awaiter forwarding to @c vlink::Co::yield().
    */
-  [[nodiscard]] Co::YieldAwaiter yield(uint16_t priority = MessageLoop::kNoPriority);
+  [[nodiscard]] Co::LoopAwaiter yield(uint16_t priority = MessageLoop::kNoPriority);
 
   /**
-   * @brief Returns a cancellation-aware coroutine delaying non-blockingly for @p ms milliseconds on this module's loop.
+   * @brief Returns a cancellation-aware awaiter that suspends for @p ms milliseconds on this module's loop.
    *
    * @param ms        Delay duration in milliseconds.
    * @param priority  Resume priority (@c kNoPriority inherits @c priority()).
-   * @return Coroutine resuming after @p ms or immediately when @c cancellation_token() is signalled.
+   * @return Awaiter resuming after @p ms or immediately when @c cancellation_token() is signalled.
    */
-  [[nodiscard]] Co::Task<void> delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNoPriority);
+  [[nodiscard]] Co::LoopAwaiter delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNoPriority);
 
   /**
    * @brief Executes @p callback under a @c Schedule::Config timeout/delay envelope as a coroutine.
@@ -410,7 +410,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
    * @tparam CallbackT  Callable returning @c void.
    * @param config    Scheduling envelope.
    * @param callback  Callable to execute on this module's loop.
-   * @return Coroutine forwarding to @c vlink::Co::exec().  Cancellation during the delay skips the callback.
+   * @return Coroutine forwarding to @c vlink::Co::exec().  Cancellation before execution skips the callback.
    */
   template <typename CallbackT>
   [[nodiscard]] auto co_exec(const Schedule::Config& config, CallbackT&& callback);
@@ -429,9 +429,11 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
                                                            MoveFunction<std::unique_ptr<LauncherModule>()>&& creator,
                                                            std::string_view default_name);
 
-  Schedule::Status exec_void(const Schedule::Config& config, Schedule::Callback&& callback);
+  using ResultCallback = MoveFunction<bool(), TaskCallback::kSboSize>;
 
-  Schedule::RetStatus exec_bool(const Schedule::Config& config, Schedule::RetCallback&& callback);
+  Schedule::Status exec_void(const Schedule::Config& config, TaskCallback&& callback);
+
+  Schedule::RetStatus exec_bool(const Schedule::Config& config, ResultCallback&& callback);
 
   bool drain_coroutines(uint32_t timeout_ms) noexcept;
 
@@ -675,20 +677,25 @@ int run_launcher_main(int argc, char** argv);
 
 template <typename CallbackT>
 inline decltype(auto) LauncherContext::exec(const Schedule::Config& config, CallbackT&& callback) {
-  if constexpr (std::is_convertible_v<CallbackT, Schedule::RetCallback>) {
-    return exec_bool(config, Schedule::RetCallback(std::forward<CallbackT>(callback)));
+  if constexpr (std::is_convertible_v<CallbackT, ResultCallback>) {
+    return exec_bool(config, std::forward<CallbackT>(callback));
   } else {
-    return exec_void(config, Schedule::Callback(std::forward<CallbackT>(callback)));
+    return exec_void(config, std::forward<CallbackT>(callback));
   }
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
-inline Co::ScheduleAwaiter LauncherContext::schedule(uint16_t priority) {
+inline Co::LoopAwaiter LauncherContext::schedule(uint16_t priority) {
   return Co::schedule(loop(), (priority == MessageLoop::kNoPriority) ? this->priority() : priority);
 }
 
-inline Co::YieldAwaiter LauncherContext::yield(uint16_t priority) {
+inline Co::LoopAwaiter LauncherContext::yield(uint16_t priority) {
   return Co::yield(loop(), (priority == MessageLoop::kNoPriority) ? this->priority() : priority);
+}
+
+inline Co::LoopAwaiter LauncherContext::delay_ms(uint32_t ms, uint16_t priority) {
+  return Co::delay_ms(loop(), ms, (priority == MessageLoop::kNoPriority) ? this->priority() : priority,
+                      cancellation_token());
 }
 
 template <typename CallbackT>
@@ -699,11 +706,7 @@ inline auto LauncherContext::co_exec(const Schedule::Config& config, CallbackT&&
     eff.priority = priority();
   }
 
-  if (eff.delay_ms == 0U) {
-    return Co::exec(loop(), eff, std::forward<CallbackT>(callback));
-  }
-
-  return LauncherScheduler::exec_delayed(loop(), eff, std::forward<CallbackT>(callback), cancellation_token());
+  return Co::exec(loop(), eff, std::forward<CallbackT>(callback), cancellation_token());
 }
 #endif
 

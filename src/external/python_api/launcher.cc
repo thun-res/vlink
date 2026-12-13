@@ -26,6 +26,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 #include <nanobind/stl/tuple.h>
+#include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/vector.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/timer.h>
@@ -130,6 +131,13 @@ struct PythonLauncherScheduler final {
     };
   }
 
+  void check_blocking_call(const char* method) const {
+    if VUNLIKELY (is_in_python_callback(activity.get()) || scheduler->loop().is_in_same_thread()) {
+      throw std::runtime_error(std::string("LauncherScheduler.") + method +
+                               "() cannot be called from its own callback");
+    }
+  }
+
   void ensure_exit_hook() {
     ensure_python_finalizer(
         nb::find(this),
@@ -203,22 +211,46 @@ struct PythonLauncher final {
 
 struct PythonLauncherClient final {
   explicit PythonLauncherClient(const std::string& target, const Launcher::TransportConfig& transport)
-      : client(std::make_unique<LauncherClient>(target, transport)) {}
+      : client(std::make_shared<LauncherClient>(target, transport)) {}
 
   PythonLauncherClient(const PythonLauncherClient&) = delete;
   PythonLauncherClient& operator=(const PythonLauncherClient&) = delete;
 
-  ~PythonLauncherClient() {
-    if (is_python_runtime_available() && PyGILState_Check()) {
+  ~PythonLauncherClient() { close(); }
+
+  void close() {
+    auto current = std::move(client);
+
+    if (current && is_python_runtime_available() && PyGILState_Check()) {
       nb::gil_scoped_release release;
-      client.reset();
+      current.reset();
     }
   }
 
-  LauncherClient* operator->() const { return client.get(); }
+  [[nodiscard]] std::shared_ptr<LauncherClient> acquire() const {
+    if VUNLIKELY (!client) {
+      throw std::runtime_error("LauncherClient is closed");
+    }
 
-  std::unique_ptr<LauncherClient> client;
+    return client;
+  }
+
+  std::shared_ptr<LauncherClient> client;
 };
+
+template <typename QueryT>
+static Launcher::InstanceInfo query_launcher(QueryT&& callback) {
+  nb::gil_scoped_release release;
+  auto query = std::forward<QueryT>(callback);
+  std::string error;
+  Launcher::InstanceInfo out;
+
+  if VUNLIKELY (!query(out, &error)) {
+    throw std::runtime_error(error);
+  }
+
+  return out;
+}
 
 struct PythonLauncherNotify final {};
 
@@ -323,10 +355,7 @@ void bind_launcher(nb::module_& m) {
            })
       .def("stop",
            [](PythonLauncherScheduler& self) {
-             if VUNLIKELY (is_in_python_callback(self.activity.get())) {
-               throw std::runtime_error("LauncherScheduler.stop() cannot be called from its own callback");
-             }
-
+             self.check_blocking_call("stop");
              PythonCallbackScope call(self.activity);
              nb::gil_scoped_release release;
              self->stop();
@@ -345,10 +374,7 @@ void bind_launcher(nb::module_& m) {
       .def(
           "wait_for_idle",
           [](PythonLauncherScheduler& self, int timeout_ms) {
-            if VUNLIKELY (is_in_python_callback(self.activity.get())) {
-              throw std::runtime_error("LauncherScheduler.wait_for_idle() cannot be called from its own callback");
-            }
-
+            self.check_blocking_call("wait_for_idle");
             PythonCallbackScope call(self.activity);
             nb::gil_scoped_release release;
             return self->wait_for_idle(timeout_ms);
@@ -442,22 +468,23 @@ void bind_launcher(nb::module_& m) {
       .def(
           "__exit__",
           [](PythonLauncherScheduler& self, nb::handle, nb::handle, nb::handle) {
-            if VUNLIKELY (is_in_python_callback(self.activity.get())) {
-              throw std::runtime_error("LauncherScheduler.__exit__() cannot be called from its own callback");
-            }
-
+            self.check_blocking_call("__exit__");
             PythonCallbackScope call(self.activity);
             nb::gil_scoped_release release;
             self->stop();
           },
           "exc_type"_a.none(), "exc_value"_a.none(), "traceback"_a.none());
 
-  nb::class_<PythonLauncher> launcher(m, "Launcher", "Declarative TOML plugin and process orchestrator",
+  nb::class_<PythonLauncher> launcher(m, "Launcher", "Plugin and process orchestrator configured with TOML or Config",
                                       nb::is_weak_referenceable());
 
   nb::enum_<Launcher::UnitMode>(launcher, "UnitMode")
       .value("Plugin", Launcher::UnitMode::kPlugin)
       .value("Process", Launcher::UnitMode::kProcess);
+  nb::enum_<Launcher::RestartPolicy>(launcher, "RestartPolicy")
+      .value("No", Launcher::RestartPolicy::kNo)
+      .value("OnFailure", Launcher::RestartPolicy::kOnFailure)
+      .value("Always", Launcher::RestartPolicy::kAlways);
   nb::enum_<Launcher::UnitState>(launcher, "UnitState")
       .value("Pending", Launcher::UnitState::kPending)
       .value("Starting", Launcher::UnitState::kStarting)
@@ -481,6 +508,86 @@ void bind_launcher(nb::module_& m) {
       .def_rw("skip", &Launcher::Filter::skip)
       .def_rw("groups", &Launcher::Filter::groups)
       .def_rw("mode", &Launcher::Filter::mode);
+
+  nb::class_<Launcher::ResourceLimit>(launcher, "ResourceLimit")
+      .def(nb::init<>())
+      .def_rw("cpu_quota_pct", &Launcher::ResourceLimit::cpu_quota_pct)
+      .def_rw("memory_mb", &Launcher::ResourceLimit::memory_mb)
+      .def_rw("max_pids", &Launcher::ResourceLimit::max_pids)
+      .def_rw("cpus", &Launcher::ResourceLimit::cpus)
+      .def("enabled", &Launcher::ResourceLimit::enabled);
+
+  nb::class_<Launcher::ProcessPolicy>(launcher, "ProcessPolicy")
+      .def(nb::init<>())
+      .def_rw("restart", &Launcher::ProcessPolicy::restart)
+      .def_rw("restart_delay_ms", &Launcher::ProcessPolicy::restart_delay_ms)
+      .def_rw("max_restarts", &Launcher::ProcessPolicy::max_restarts)
+      .def_rw("stop_timeout_ms", &Launcher::ProcessPolicy::stop_timeout_ms)
+      .def_rw("start_timeout_ms", &Launcher::ProcessPolicy::start_timeout_ms)
+      .def_rw("watchdog_ms", &Launcher::ProcessPolicy::watchdog_ms)
+      .def_rw("limits", &Launcher::ProcessPolicy::limits);
+
+  nb::class_<Launcher::SchedulerOverride>(launcher, "SchedulerOverride")
+      .def(nb::init<>())
+      .def_rw("dedicated", &Launcher::SchedulerOverride::dedicated)
+      .def_rw("mode", &Launcher::SchedulerOverride::mode)
+      .def_rw("queue", &Launcher::SchedulerOverride::queue)
+      .def_rw("strategy", &Launcher::SchedulerOverride::strategy)
+      .def_rw("threads", &Launcher::SchedulerOverride::threads)
+      .def_rw("os_policy", &Launcher::SchedulerOverride::os_policy)
+      .def_rw("os_priority", &Launcher::SchedulerOverride::os_priority)
+      .def_rw("cpus", &Launcher::SchedulerOverride::cpus)
+      .def_rw("pin_workers", &Launcher::SchedulerOverride::pin_workers)
+      .def_rw("tick_ms", &Launcher::SchedulerOverride::tick_ms)
+      .def_rw("wheel_slots", &Launcher::SchedulerOverride::wheel_slots)
+      .def_rw("wheel_tick_ms", &Launcher::SchedulerOverride::wheel_tick_ms);
+
+  nb::class_<Launcher::GroupSpec>(launcher, "GroupSpec")
+      .def(nb::init<>())
+      .def_rw("name", &Launcher::GroupSpec::name)
+      .def_rw("enabled", &Launcher::GroupSpec::enabled)
+      .def_rw("required", &Launcher::GroupSpec::required)
+      .def_rw("delay_ms", &Launcher::GroupSpec::delay_ms)
+      .def_rw("depends_on", &Launcher::GroupSpec::depends_on)
+      .def_rw("after", &Launcher::GroupSpec::after)
+      .def_rw("scheduler", &Launcher::GroupSpec::scheduler, nb::rv_policy::copy)
+      .def_rw("policy", &Launcher::GroupSpec::policy);
+
+  nb::class_<Launcher::ModuleSpec>(launcher, "ModuleSpec")
+      .def(nb::init<>())
+      .def_rw("name", &Launcher::ModuleSpec::name)
+      .def_rw("lib", &Launcher::ModuleSpec::lib)
+      .def_rw("class_name", &Launcher::ModuleSpec::class_name)
+      .def_rw("mode", &Launcher::ModuleSpec::mode)
+      .def_rw("group", &Launcher::ModuleSpec::group)
+      .def_rw("enabled", &Launcher::ModuleSpec::enabled)
+      .def_rw("required", &Launcher::ModuleSpec::required)
+      .def_rw("priority", &Launcher::ModuleSpec::priority)
+      .def_rw("period_ms", &Launcher::ModuleSpec::period_ms)
+      .def_rw("delay_ms", &Launcher::ModuleSpec::delay_ms)
+      .def_rw("depends_on", &Launcher::ModuleSpec::depends_on)
+      .def_rw("after", &Launcher::ModuleSpec::after)
+      .def_rw("policy", &Launcher::ModuleSpec::policy)
+      .def_rw("scheduler_group", &Launcher::ModuleSpec::scheduler_group)
+      .def_rw("scheduler", &Launcher::ModuleSpec::scheduler, nb::rv_policy::copy)
+      .def_rw("params_json", &Launcher::ModuleSpec::params_json)
+      .def_rw("remaps", &Launcher::ModuleSpec::remaps);
+
+  nb::class_<Launcher::ProcessSpec>(launcher, "ProcessSpec")
+      .def(nb::init<>())
+      .def_rw("name", &Launcher::ProcessSpec::name)
+      .def_rw("cmd", &Launcher::ProcessSpec::cmd)
+      .def_rw("args", &Launcher::ProcessSpec::args)
+      .def_rw("cwd", &Launcher::ProcessSpec::cwd)
+      .def_rw("group", &Launcher::ProcessSpec::group)
+      .def_rw("env", &Launcher::ProcessSpec::env)
+      .def_rw("enabled", &Launcher::ProcessSpec::enabled)
+      .def_rw("required", &Launcher::ProcessSpec::required)
+      .def_rw("notify_ready", &Launcher::ProcessSpec::notify_ready)
+      .def_rw("delay_ms", &Launcher::ProcessSpec::delay_ms)
+      .def_rw("depends_on", &Launcher::ProcessSpec::depends_on)
+      .def_rw("after", &Launcher::ProcessSpec::after)
+      .def_rw("policy", &Launcher::ProcessSpec::policy);
 
   nb::class_<Launcher::TransportConfig>(launcher, "TransportConfig")
       .def(nb::init<>())
@@ -534,10 +641,25 @@ void bind_launcher(nb::module_& m) {
       .def_rw("runnable_version_minor", &Launcher::ProxyConfig::runnable_version_minor)
       .def_rw("runnable_prefix", &Launcher::ProxyConfig::runnable_prefix)
       .def_rw("runnable_list", &Launcher::ProxyConfig::runnable_list)
-      .def_rw("bridge", &Launcher::ProxyConfig::bridge)
+      .def_rw("bridge", &Launcher::ProxyConfig::bridge, nb::rv_policy::copy)
       .def_rw("bridge_filter", &Launcher::ProxyConfig::bridge_filter)
       .def_rw("bridge_subscribe", &Launcher::ProxyConfig::bridge_subscribe)
       .def_rw("callback_mode", &Launcher::ProxyConfig::callback_mode);
+
+  nb::class_<Launcher::Config>(launcher, "Config", "Launch configuration. Assign lists and dictionaries as a whole.")
+      .def(nb::init<>())
+      .def_rw("name", &Launcher::Config::name)
+      .def_rw("plugin_dirs", &Launcher::Config::plugin_dirs)
+      .def_rw("host_bin", &Launcher::Config::host_bin)
+      .def_rw("stop_timeout_ms", &Launcher::Config::stop_timeout_ms)
+      .def_rw("start_timeout_ms", &Launcher::Config::start_timeout_ms)
+      .def_rw("transport", &Launcher::Config::transport)
+      .def_rw("proxy", &Launcher::Config::proxy)
+      .def_rw("scheduler", &Launcher::Config::scheduler)
+      .def_rw("scheduler_groups", &Launcher::Config::scheduler_groups, nb::rv_policy::copy)
+      .def_rw("groups", &Launcher::Config::groups, nb::rv_policy::copy)
+      .def_rw("modules", &Launcher::Config::modules, nb::rv_policy::copy)
+      .def_rw("processes", &Launcher::Config::processes, nb::rv_policy::copy);
 
   nb::class_<Launcher::UnitStatus>(launcher, "UnitStatus")
       .def(nb::init<>())
@@ -558,7 +680,8 @@ void bind_launcher(nb::module_& m) {
       .def_ro("heartbeat_age_ms", &Launcher::UnitStatus::heartbeat_age_ms)
       .def_ro("next_restart_ms", &Launcher::UnitStatus::next_restart_ms)
       .def_ro("host_key", &Launcher::UnitStatus::host_key)
-      .def_ro("colocated_units", &Launcher::UnitStatus::colocated_units)
+      .def_prop_ro("colocated_count", &Launcher::UnitStatus::colocated_count)
+      .def_prop_ro("colocated_units", &Launcher::UnitStatus::colocated_units)
       .def_ro("status_text", &Launcher::UnitStatus::status_text)
       .def_ro("last_error", &Launcher::UnitStatus::last_error)
       .def_ro("limit_status", &Launcher::UnitStatus::limit_status)
@@ -581,6 +704,11 @@ void bind_launcher(nb::module_& m) {
       .def_ro("message", &Launcher::ControlResult::message)
       .def_ro("affected_units", &Launcher::ControlResult::affected_units)
       .def_ro("hint", &Launcher::ControlResult::hint);
+
+  nb::class_<Launcher::ReadyResult>(launcher, "ReadyResult")
+      .def_ro("ready", &Launcher::ReadyResult::ready)
+      .def_ro("timed_out", &Launcher::ReadyResult::timed_out)
+      .def_ro("detail", &Launcher::ReadyResult::detail);
 
   nb::class_<Launcher::SchedulerDiag>(launcher, "SchedulerDiag")
       .def(nb::init<>())
@@ -631,18 +759,32 @@ void bind_launcher(nb::module_& m) {
   launcher.def(nb::init<>())
       .def(
           "load_file",
-          [](PythonLauncher& self, const std::string& path) {
-            return self.run_with_error([&self, &path](std::string* err) { return self->load_file(path, err); });
+          [](PythonLauncher& self, const std::string& path, const std::vector<std::string>& overlays) {
+            return self.run_with_error(
+                [&self, &path, &overlays](std::string* err) { return self->load_file(path, err, overlays); });
           },
-          "path"_a)
+          "path"_a, "overlays"_a = std::vector<std::string>{})
       .def(
           "load_toml",
-          [](PythonLauncher& self, const std::string& toml_content, const std::string& base_dir) {
-            return self.run_with_error([&self, &toml_content, &base_dir](std::string* err) {
-              return self->load_toml(toml_content, base_dir, err);
+          [](PythonLauncher& self, const std::string& toml_content, const std::string& base_dir,
+             const std::vector<std::string>& overlays) {
+            return self.run_with_error([&self, &toml_content, &base_dir, &overlays](std::string* err) {
+              return self->load_toml(toml_content, base_dir, err, overlays);
             });
           },
-          "toml_content"_a, "base_dir"_a = "")
+          "toml_content"_a, "base_dir"_a = "", "overlays"_a = std::vector<std::string>{})
+      .def(
+          "set_config",
+          [](PythonLauncher& self, Launcher::Config config) {
+            return self.run_with_error(
+                [&self, &config](std::string* err) { return self->set_config(std::move(config), err); });
+          },
+          "config"_a,
+          "Validate and install a configuration while stopped. Default policy fields inherit group settings. "
+          "On failure, see last_error().")
+      .def(
+          "config", [](const PythonLauncher& self) { return self->config_snapshot(); },
+          nb::call_guard<nb::gil_scoped_release>(), "Return an independent snapshot of the loaded configuration.")
       .def(
           "validate",
           [](const PythonLauncher& self, Launcher::Filter filter) {
@@ -781,11 +923,11 @@ void bind_launcher(nb::module_& m) {
           "filter"_a = Launcher::Filter{})
       .def(
           "export_dot",
-          [](const PythonLauncher& self, Launcher::Filter filter) {
+          [](const PythonLauncher& self, Launcher::Filter filter, bool schedulers) {
             nb::gil_scoped_release release;
-            return self->export_dot(filter);
+            return self->export_dot(filter, schedulers);
           },
-          "filter"_a = Launcher::Filter{})
+          "filter"_a = Launcher::Filter{}, "schedulers"_a = false)
       .def("proxy_config",
            [](const PythonLauncher& self) {
              nb::gil_scoped_release release;
@@ -794,10 +936,9 @@ void bind_launcher(nb::module_& m) {
       .def(
           "set_proxy_config",
           [](PythonLauncher& self, Launcher::ProxyConfig proxy) {
-            return self.run_with_error([&self, proxy = std::move(proxy)](std::string* err) mutable {
+            return self.run_with_error([&self, &proxy](std::string* err) {
               return launcher_mutate_config(
-                  *self.launcher,
-                  [proxy = std::move(proxy)](Launcher::Config& cfg) mutable { cfg.proxy = std::move(proxy); }, err);
+                  *self.launcher, [&proxy](Launcher::Config& cfg) { cfg.proxy = std::move(proxy); }, err);
             });
           },
           "proxy"_a)
@@ -809,13 +950,9 @@ void bind_launcher(nb::module_& m) {
       .def(
           "set_transport_config",
           [](PythonLauncher& self, Launcher::TransportConfig transport) {
-            return self.run_with_error([&self, transport = std::move(transport)](std::string* err) mutable {
+            return self.run_with_error([&self, &transport](std::string* err) {
               return launcher_mutate_config(
-                  *self.launcher,
-                  [transport = std::move(transport)](Launcher::Config& cfg) mutable {
-                    cfg.transport = std::move(transport);
-                  },
-                  err);
+                  *self.launcher, [&transport](Launcher::Config& cfg) { cfg.transport = std::move(transport); }, err);
             });
           },
           "transport"_a)
@@ -824,39 +961,43 @@ void bind_launcher(nb::module_& m) {
           "list_modules",
           [](const std::string& lib_name, const std::vector<std::string>& plugin_dirs) {
             nb::gil_scoped_release release;
-            return Launcher::list_modules(lib_name, plugin_dirs, nullptr);
+            std::string error;
+            auto modules = Launcher::list_modules(lib_name, plugin_dirs, &error);
+
+            if VUNLIKELY (!error.empty()) {
+              throw std::runtime_error(error);
+            }
+
+            return modules;
           },
-          "lib_name"_a, "plugin_dirs"_a = std::vector<std::string>{})
+          "lib_name"_a, "plugin_dirs"_a = std::vector<std::string>{},
+          "List exported modules. Raise RuntimeError if the plugin cannot be loaded.")
       .def_static(
           "list_instances",
           [](std::optional<Launcher::TransportConfig> transport, uint32_t discover_ms) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
             nb::gil_scoped_release release;
-            return Launcher::list_instances(effective, discover_ms);
+            std::string error;
+            auto instances = Launcher::list_instances(effective, discover_ms, &error);
+
+            if VUNLIKELY (!error.empty()) {
+              throw std::runtime_error(error);
+            }
+
+            return instances;
           },
           "transport"_a = nb::none(), "discover_ms"_a = 550U)
       .def_static(
           "query_instance",
-          [](const std::string& name_or_pid,
-             std::optional<Launcher::TransportConfig> transport) -> std::optional<Launcher::InstanceInfo> {
+          [](const std::string& name_or_pid, std::optional<Launcher::TransportConfig> transport) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
-            Launcher::InstanceInfo out;
-            bool ok = false;
-
-            {
-              nb::gil_scoped_release release;
-              ok = Launcher::query_instance(name_or_pid, out, nullptr, effective);
-            }
-
-            if (!ok) {
-              return std::nullopt;
-            }
-
-            return out;
+            return query_launcher([&name_or_pid, &effective](Launcher::InstanceInfo& out, std::string* error) {
+              return Launcher::query_instance(name_or_pid, out, error, effective);
+            });
           },
-          "name_or_pid"_a, "transport"_a = nb::none())
+          "name_or_pid"_a, "transport"_a = nb::none(), "Return an instance snapshot or raise RuntimeError on failure.")
       .def_static(
           "control_instance",
           [](const std::string& name_or_pid, Launcher::ControlOp op, const std::string& target, uint32_t timeout_ms,
@@ -879,16 +1020,8 @@ void bind_launcher(nb::module_& m) {
              std::optional<Launcher::TransportConfig> transport) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
-            std::string detail;
-            std::string err;
-            bool ok = false;
-
-            {
-              nb::gil_scoped_release release;
-              ok = Launcher::wait_instance_ready(name_or_pid, unit_filter, timeout_ms, &detail, &err, effective);
-            }
-
-            return std::make_pair(ok, ok ? std::move(detail) : std::move(err));
+            nb::gil_scoped_release release;
+            return Launcher::wait_instance_ready(name_or_pid, unit_filter, timeout_ms, effective);
           },
           "name_or_pid"_a, "unit_filter"_a = "", "timeout_ms"_a = 10000U, "transport"_a = nb::none())
       .def_static(
@@ -897,9 +1030,14 @@ void bind_launcher(nb::module_& m) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
             nb::gil_scoped_release release;
-            return Launcher::stop_instance(name_or_pid, timeout_ms, nullptr, effective);
+            std::string error;
+
+            if VUNLIKELY (!Launcher::stop_instance(name_or_pid, timeout_ms, &error, effective)) {
+              throw std::runtime_error(error);
+            }
           },
-          "name_or_pid"_a, "timeout_ms"_a = 5000U, "transport"_a = nb::none())
+          "name_or_pid"_a, "timeout_ms"_a = 5000U, "transport"_a = nb::none(),
+          "Wait for the instance to stop. Raise RuntimeError on failure.")
       .def(
           "__enter__", [](PythonLauncher& self) -> PythonLauncher& { return self; }, nb::rv_policy::reference)
       .def(
@@ -911,7 +1049,7 @@ void bind_launcher(nb::module_& m) {
           "exc_type"_a.none(), "exc_value"_a.none(), "traceback"_a.none());
 
   nb::class_<PythonLauncherClient>(m, "LauncherClient",
-                                   "Persistent VLink RPC client for querying and controlling a live Launcher instance")
+                                   "Persistent client bound to one Launcher run. Recreate it after a restart.")
       .def(
           "__init__",
           [](PythonLauncherClient* self, const std::string& target,
@@ -921,38 +1059,35 @@ void bind_launcher(nb::module_& m) {
             new (self) PythonLauncherClient(target, effective);
           },
           "target"_a, "transport"_a = nb::none())
+      .def("close", &PythonLauncherClient::close, "Release the client after any in-flight calls finish.")
       .def(
           "query",
-          [](PythonLauncherClient& self, uint32_t timeout_ms, std::optional<uint32_t> max_events,
-             bool include_dag) -> std::optional<Launcher::InstanceInfo> {
-            Launcher::InstanceInfo out;
-            bool ok = false;
-
-            {
-              nb::gil_scoped_release release;
-              ok = self->query(out, max_events.value_or(kLauncherMaxLifecycleEvents), include_dag, timeout_ms);
-            }
-
-            if (!ok) {
-              return std::nullopt;
-            }
-
-            return out;
+          [](PythonLauncherClient& self, uint32_t timeout_ms, std::optional<uint32_t> max_events, bool include_dag) {
+            const uint32_t limit = max_events.value_or(kLauncherMaxLifecycleEvents);
+            return query_launcher([client = self.acquire(), timeout_ms, limit, include_dag](Launcher::InstanceInfo& out,
+                                                                                            std::string* error) {
+              return client->query(out, limit, include_dag, timeout_ms, error);
+            });
           },
-          "timeout_ms"_a = 2000U, "max_events"_a = nb::none(), "include_dag"_a = true)
+          "timeout_ms"_a = 2000U, "max_events"_a = nb::none(), "include_dag"_a = true,
+          "Return an instance snapshot or raise RuntimeError on failure.")
       .def(
           "control",
           [](PythonLauncherClient& self, Launcher::ControlOp op, const std::string& target, uint32_t timeout_ms) {
+            auto current = self.acquire();
             Launcher::ControlResult out;
-
-            {
-              nb::gil_scoped_release release;
-              (void)self->control(op, target, out, timeout_ms);
-            }
-
+            nb::gil_scoped_release release;
+            const auto client = std::move(current);
+            (void)client->control(op, target, out, timeout_ms);
             return out;
           },
-          "op"_a, "target"_a = "", "timeout_ms"_a = 15000U);
+          "op"_a, "target"_a = "", "timeout_ms"_a = 15000U)
+      .def(
+          "__enter__", [](PythonLauncherClient& self) -> PythonLauncherClient& { return self; },
+          nb::rv_policy::reference)
+      .def(
+          "__exit__", [](PythonLauncherClient& self, nb::handle, nb::handle, nb::handle) { self.close(); },
+          "exc_type"_a.none(), "exc_value"_a.none(), "traceback"_a.none());
 }
 
 }  // namespace vlink::python

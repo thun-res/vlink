@@ -187,14 +187,14 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
     Mode mode{Mode::kSingle};                                    ///< Execution engine mode.
     QueueType queue{MessageLoop::kNormalType};                   ///< Task queue backend.
     QueueStrategy strategy{MessageLoop::kOptimizationStrategy};  ///< Queue overflow strategy.
-    uint32_t threads{2};                                         ///< Worker count when @c mode == @c kMulti.
+    uint32_t threads{2U};                                        ///< Worker count when @c mode == @c kMulti.
     OsPolicy os_policy{OsPolicy::kDefault};                      ///< OS thread scheduling policy.
     int os_priority{0};                                          ///< OS priority (0 selects the FIFO/RR minimum).
     std::vector<uint32_t> cpus;                                  ///< Allowed CPU IDs. Empty inherits OS affinity.
     bool pin_workers{false};                                     ///< Pin multi worker i to cpus[i].
-    uint32_t tick_ms{0};                                         ///< Auto-tick period in ms for deterministic.
-    uint32_t wheel_slots{64};                                    ///< Timing wheel bucket count (lazy init).
-    uint32_t wheel_tick_ms{10};                                  ///< Timing wheel resolution in ms.
+    uint32_t tick_ms{0U};                                        ///< Auto-tick period in ms for deterministic.
+    uint32_t wheel_slots{64U};                                   ///< Timing wheel bucket count (lazy init).
+    uint32_t wheel_tick_ms{10U};                                 ///< Timing wheel resolution in ms.
   };
 
   /**
@@ -207,13 +207,13 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
     bool affinity_applied{false};  ///< Result of @c affinity_applied().
     bool dispatcher_busy{false};   ///< Dispatcher activity, independent of the worker pool.
     bool stepping{false};          ///< A frame is in progress.
-    uint64_t queued{0};            ///< Tasks waiting in the dispatcher queue.
-    uint64_t worker_pending{0};    ///< Unfinished @c kMulti worker tasks, including running callbacks.
-    uint64_t steps{0};             ///< Completed frames, as reported by @c step_count().
-    uint64_t last_step_us{0};      ///< Duration of the last completed frame in microseconds.
-    uint64_t max_step_us{0};       ///< Longest completed frame in microseconds.
-    uint64_t current_step_us{0};   ///< Elapsed microseconds in the current frame, zero between frames.
-    uint64_t overruns{0};          ///< Completed deterministic frames exceeding a positive @c tick_ms period.
+    uint64_t queued{0U};           ///< Tasks waiting in the dispatcher queue.
+    uint64_t worker_pending{0U};   ///< Unfinished @c kMulti worker tasks, including running callbacks.
+    uint64_t steps{0U};            ///< Completed frames, as reported by @c step_count().
+    uint64_t last_step_us{0U};     ///< Duration of the last completed frame in microseconds.
+    uint64_t max_step_us{0U};      ///< Longest completed frame in microseconds.
+    uint64_t current_step_us{0U};  ///< Elapsed microseconds in the current frame, zero between frames.
+    uint64_t overruns{0U};         ///< Completed deterministic frames exceeding a positive @c tick_ms period.
   };
 
   /**
@@ -221,12 +221,12 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @brief Execution metrics for one registered DAG task node.
    */
   struct TaskStats final {
-    std::string name;      ///< Task node name.
-    uint64_t runs{0};      ///< Completed execution count.
-    uint64_t failures{0};  ///< Exception count caught during execution.
-    uint64_t last_us{0};   ///< Duration of the most recent run in microseconds.
-    uint64_t max_us{0};    ///< Peak observed duration in microseconds.
-    bool enabled{true};    ///< Current dynamic enable state.
+    std::string name;       ///< Task node name.
+    uint64_t runs{0U};      ///< Completed execution count.
+    uint64_t failures{0U};  ///< Exception count caught during execution.
+    uint64_t last_us{0U};   ///< Duration of the most recent run in microseconds.
+    uint64_t max_us{0U};    ///< Peak observed duration in microseconds.
+    bool enabled{true};     ///< Current dynamic enable state.
   };
 
   /**
@@ -444,7 +444,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @brief Spawns a tracked C++20 coroutine with an explicit completion/exception callback.
    *
    * @param task      Valid coroutine task.
-   * @param on_done   Callback invoked after @p task finishes and its frame has been destroyed.
+   * @param on_done   Invoked after frame destruction on the completing or dropping thread.
    * @param priority  Resume priority (honoured on @c kPriorityType loops).
    * @return @c true if accepted for execution.
    */
@@ -475,7 +475,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @param priority  Resume priority.
    * @return Awaiter forwarding to @c vlink::Co::schedule().
    */
-  [[nodiscard]] Co::ScheduleAwaiter schedule(uint16_t priority = MessageLoop::kNormalPriority);
+  [[nodiscard]] Co::LoopAwaiter schedule(uint16_t priority = MessageLoop::kNormalPriority);
 
   /**
    * @brief Returns an awaiter that yields to the tail of this scheduler's queue.
@@ -483,17 +483,16 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @param priority  Resume priority.
    * @return Awaiter forwarding to @c vlink::Co::yield().
    */
-  [[nodiscard]] Co::YieldAwaiter yield(uint16_t priority = MessageLoop::kNormalPriority);
+  [[nodiscard]] Co::LoopAwaiter yield(uint16_t priority = MessageLoop::kNormalPriority);
 
   /**
-   * @brief Returns a cancellation-aware coroutine that suspends non-blockingly for @p ms milliseconds on this
-   *        scheduler.
+   * @brief Returns a cancellation-aware awaiter that suspends for @p ms milliseconds on this scheduler.
    *
    * @param ms        Delay duration in milliseconds.
    * @param priority  Resume priority.
-   * @return Coroutine resuming after @p ms or early upon @c stop() cancellation.
+   * @return Awaiter resuming after @p ms or early upon @c stop() cancellation.
    */
-  [[nodiscard]] Co::Task<void> delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNormalPriority);
+  [[nodiscard]] Co::LoopAwaiter delay_ms(uint32_t ms, uint16_t priority = MessageLoop::kNormalPriority);
 
   /**
    * @brief Executes @p callback under a @c Schedule::Config timeout/delay envelope as a coroutine.
@@ -501,7 +500,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @tparam CallbackT  Callable returning @c void.
    * @param config    Scheduling envelope (delay, priority, schedule/execution timeouts).
    * @param callback  Callable to execute on this scheduler's loop.
-   * @return Coroutine forwarding to @c vlink::Co::exec().  Cancellation during the delay skips the callback.
+   * @return Coroutine forwarding to @c vlink::Co::exec().  Cancellation before execution skips the callback.
    */
   template <typename CallbackT>
   [[nodiscard]] auto co_exec(const Schedule::Config& config, CallbackT&& callback);
@@ -642,10 +641,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
   void cancel_timers_by_owner(const LauncherInFlightTracker& owner);
 
 #ifdef VLINK_ENABLE_COROUTINE
-  [[nodiscard]] Co::Task<void> delay_ms_with_token(uint32_t ms, uint16_t priority, CancellationToken token);
-
-  [[nodiscard]] static Co::Task<void> exec_delayed(MessageLoop& loop, Schedule::Config config, TaskCallback callback,
-                                                   CancellationToken token);
+  bool co_spawn_owned(const std::shared_ptr<LauncherInFlightTracker>& owner, Co::Task<void> task, uint16_t priority);
 #endif
 
   struct Impl;
@@ -664,17 +660,17 @@ inline decltype(auto) LauncherScheduler::exec(const Schedule::Config& config, Ca
 }
 
 #ifdef VLINK_ENABLE_COROUTINE
-inline Co::ScheduleAwaiter LauncherScheduler::schedule(uint16_t priority) { return Co::schedule(loop(), priority); }
+inline Co::LoopAwaiter LauncherScheduler::schedule(uint16_t priority) { return Co::schedule(loop(), priority); }
 
-inline Co::YieldAwaiter LauncherScheduler::yield(uint16_t priority) { return Co::yield(loop(), priority); }
+inline Co::LoopAwaiter LauncherScheduler::yield(uint16_t priority) { return Co::yield(loop(), priority); }
+
+inline Co::LoopAwaiter LauncherScheduler::delay_ms(uint32_t ms, uint16_t priority) {
+  return Co::delay_ms(loop(), ms, priority, cancellation_token());
+}
 
 template <typename CallbackT>
 inline auto LauncherScheduler::co_exec(const Schedule::Config& config, CallbackT&& callback) {
-  if (config.delay_ms == 0U) {
-    return Co::exec(loop(), config, std::forward<CallbackT>(callback));
-  }
-
-  return exec_delayed(loop(), config, std::forward<CallbackT>(callback), cancellation_token());
+  return Co::exec(loop(), config, std::forward<CallbackT>(callback), cancellation_token());
 }
 
 template <typename TypeT>

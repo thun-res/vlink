@@ -26,7 +26,7 @@
 #include <vlink/base/macros.h>
 #include <vlink/external/launcher/launcher.h>
 //
-#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 //
 #include <cstddef>
 #include <cstdint>
@@ -64,46 +64,55 @@ class CliProgressGuard final {
   VLINK_DISALLOW_COPY_AND_ASSIGN(CliProgressGuard)
 };
 
-bool cli_use_color(bool json_mode, bool plain_mode) noexcept;
+[[nodiscard]] bool cli_use_color(bool json_mode, bool plain_mode) noexcept;
 
-size_t cli_panel_width(bool colorize) noexcept;
+[[nodiscard]] size_t cli_panel_width(bool colorize) noexcept;
 
-std::string cli_sanitize_text(std::string_view input);
+[[nodiscard]] std::string cli_sanitize_text(std::string_view input);
 
-size_t cli_display_width(std::string_view text) noexcept;
+[[nodiscard]] size_t cli_display_width(std::string_view text) noexcept;
 
-std::string cli_clip_plain(std::string_view input, size_t max_cols);
+[[nodiscard]] std::string cli_clip_plain(std::string_view input, size_t max_cols);
 
-std::string cli_clip_ansi(std::string_view text, size_t max_cols);
+[[nodiscard]] std::string cli_clip_ansi(std::string_view text, size_t max_cols);
 
-std::string cli_pad_right(std::string_view text, size_t width);
+[[nodiscard]] std::string cli_pad_right(std::string_view text, size_t width);
 
 void cli_print_box_header(std::string& out, std::string_view title, const std::vector<std::string>& lines, size_t width,
                           bool colorize);
 
 void cli_write_stdout(std::string_view text);
 
+void cli_write_json(const nlohmann::json& value, int indent = 2);
+
 void cli_print_error(std::string_view msg, bool allow_color = true);
 
-nlohmann::json cli_lifecycle_event_to_json(const Launcher::LifecycleEvent& ev);
+[[nodiscard]] std::string cli_render_graph(std::string_view name, const std::vector<struct LauncherDagNode>& nodes,
+                                           bool schedulers, bool colorize);
 
-nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter,
-                                         bool include_events, bool schedulers = false);
+[[nodiscard]] nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter,
+                                                       bool include_events, bool schedulers = false);
 
 void cli_print_action_ok(std::string_view msg, bool colorize);
 
 void cli_print_action_err(const Launcher::ControlResult& res, bool colorize);
 
-bool cli_validate_unit_filter(const Launcher::InstanceInfo& info, std::string_view unit_filter, std::string& error_msg);
+[[nodiscard]] bool cli_validate_unit_filter(const Launcher::InstanceInfo& info, std::string_view unit_filter,
+                                            std::string& error_msg);
 
-std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter, bool colorize,
-                                       bool schedulers = false);
+[[nodiscard]] std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter,
+                                                     bool colorize, bool schedulers = false);
 
-std::string cli_render_events_table(const Launcher::InstanceInfo& info, std::string_view unit_filter, size_t last_n,
-                                    bool colorize);
+struct CliEventFilter final {
+  std::string_view unit;
+  std::string_view group;
+};
 
-int cli_run_interactive_status_tui(const std::string& target, std::string_view initial_unit_filter,
-                                   uint32_t initial_interval_ms, bool plain_mode, bool json_mode,
-                                   const Launcher::TransportConfig& transport, bool schedulers = false);
+void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& filter, size_t last_n, bool json_mode,
+                      bool colorize);
+
+[[nodiscard]] int cli_run_interactive_status_tui(const std::string& target, std::string_view initial_unit_filter,
+                                                 uint32_t initial_interval_ms, bool plain_mode, bool json_mode,
+                                                 const Launcher::TransportConfig& transport, bool schedulers = false);
 
 }  // namespace vlink

@@ -29,6 +29,7 @@
 #include <charconv>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -70,26 +71,28 @@ inline bool launcher_has_reserved_prefix(std::string_view name) noexcept {
   return Helpers::has_startwith(name, kLauncherGroupPrefix) || Helpers::has_startwith(name, kLauncherUnitPrefix);
 }
 
-inline void launcher_fill_colocated_units(std::vector<Launcher::UnitStatus>& units) {
-  std::unordered_map<std::string_view, std::vector<Launcher::UnitStatus*>> hosts;
+inline void launcher_link_host_members(std::vector<Launcher::UnitStatus>& units) {
+  std::unordered_map<std::string_view, std::shared_ptr<std::vector<std::string>>> hosts;
 
   for (auto& unit : units) {
     if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess && !unit.group.empty() && !unit.host_key.empty()) {
-      hosts[unit.host_key].push_back(&unit);
-    }
-  }
+      auto& members = hosts[unit.host_key];
 
-  for (const auto& [key, members] : hosts) {
-    for (auto* unit : members) {
-      unit->colocated_units.reserve(members.size() - 1U);
-
-      for (const auto* peer : members) {
-        if (peer != unit) {
-          unit->colocated_units.push_back(peer->name);
-        }
+      if (!members) {
+        members = std::make_shared<std::vector<std::string>>();
       }
+
+      members->push_back(unit.name);
+      unit.host_members = members;
     }
   }
+}
+
+inline bool launcher_same_restart_policy(const Launcher::ProcessPolicy& lhs,
+                                         const Launcher::ProcessPolicy& rhs) noexcept {
+  return lhs.restart == rhs.restart &&
+         (lhs.restart == Launcher::RestartPolicy::kNo ||
+          (lhs.max_restarts == rhs.max_restarts && lhs.restart_delay_ms == rhs.restart_delay_ms));
 }
 
 inline bool launcher_same_resource_limit(const Launcher::ResourceLimit& lhs,
@@ -226,21 +229,6 @@ inline std::string_view launcher_to_string(Launcher::ControlOp op) noexcept {
   return "unknown";
 }
 
-inline void launcher_apply_transport_env_defaults(Launcher::TransportConfig& transport) {
-  const auto env_tr = launcher::load_transport_opts_from_env();
-  transport.url_prefix = env_tr.url_prefix;
-  transport.announce_url = env_tr.announce_url;
-  transport.status_url = env_tr.status_url;
-  transport.control_url = env_tr.control_url;
-  transport.notify_url = env_tr.notify_url;
-  transport.domain_id = env_tr.domain_id;
-  transport.native_mode = env_tr.native_mode;
-  transport.security = env_tr.security;
-  transport.security_key = env_tr.security_key;
-  transport.allow_ip = env_tr.allow_ip;
-  transport.peer_ip = env_tr.peer_ip;
-}
-
 inline void launcher_apply_env_defaults(Launcher::Config& out_config) {
   static constexpr auto kMaxTimeoutMs = static_cast<int64_t>(std::numeric_limits<int>::max());
   const std::string stop_ms_env = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_STOP_TIMEOUT_MS"));
@@ -365,7 +353,7 @@ inline void launcher_merge_shared_host_policy(Launcher::ProcessPolicy& host_pol,
   }
 
   if (!host_pol.limits.enabled() && member_pol.limits.enabled()) {
-    host_pol.limits = member_pol.limits;
+    host_pol.limits = Launcher::ResourceLimit(member_pol.limits);
 
     if (limits_source != nullptr && !member_name.empty()) {
       *limits_source = "unit '" + std::string(member_name) + "'";
@@ -374,10 +362,6 @@ inline void launcher_merge_shared_host_policy(Launcher::ProcessPolicy& host_pol,
 
   if (use_watchdog) {
     host_pol.watchdog_ms = member_pol.watchdog_ms;
-  }
-
-  if (member_pol.start_timeout_ms > host_pol.start_timeout_ms) {
-    host_pol.start_timeout_ms = member_pol.start_timeout_ms;
   }
 }
 
@@ -463,20 +447,40 @@ inline void to_json(JsonT& out, const LauncherScheduler::Config& cfg) {
   return out;
 }
 
-VLINK_LAUNCHER_SERVER_EXPORT Launcher::ProxyConfig launcher_get_proxy_config(const Launcher& launcher);
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::ProxyConfig launcher_get_proxy_config(const Launcher& launcher);
 
-VLINK_LAUNCHER_SERVER_EXPORT Launcher::TransportConfig launcher_get_transport_config(const Launcher& launcher);
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::TransportConfig launcher_get_transport_config(
+    const Launcher& launcher);
 
-VLINK_LAUNCHER_SERVER_EXPORT bool launcher_mutate_config(Launcher& launcher,
-                                                         MoveFunction<void(Launcher::Config&)>&& mutator,
-                                                         std::string* error_msg);
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT bool launcher_mutate_config(Launcher& launcher,
+                                                                       MoveFunction<void(Launcher::Config&)>&& mutator,
+                                                                       std::string* error_msg);
 
-VLINK_LAUNCHER_SERVER_EXPORT bool launcher_load_file_with_overrides(Launcher& launcher, std::string_view path,
-                                                                    MoveFunction<void(Launcher::Config&)>&& mutator,
-                                                                    const Launcher::Filter& filter,
-                                                                    std::string* error_msg);
+struct LauncherPlan final {
+  std::vector<std::string>* order{nullptr};
+  std::vector<std::string>* containers{nullptr};
+  std::vector<LauncherDagNode>* nodes{nullptr};
+  bool schedulers{false};
+  bool deployment{false};
+  std::unordered_map<std::string, std::string>* host_specs{nullptr};
+};
 
-VLINK_LAUNCHER_SERVER_EXPORT std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(
+struct LauncherManifestSource final {
+  std::string_view location;
+  const std::vector<std::string>& overlays;
+  std::optional<std::string_view> text;
+  const std::vector<std::string>& inherited_env;
+};
+
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT bool launcher_load_manifest(
+    Launcher& launcher, const LauncherManifestSource& source, MoveFunction<void(Launcher::Config&)>&& mutator,
+    const Launcher::Filter& filter, std::string* error_msg, const LauncherPlan& plan = {});
+
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT size_t launcher_check_deployment(
+    const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& active_order,
+    std::vector<Launcher::DeploymentCheckItem>& out_items, std::string* error_msg);
+
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(
     const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& order);
 
 }  // namespace vlink

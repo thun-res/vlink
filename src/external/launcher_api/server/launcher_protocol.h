@@ -25,6 +25,7 @@
 
 #include <vlink/external/launcher/launcher.h>
 //
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -46,9 +47,7 @@ static_assert(sizeof(LauncherScheduler::OsPolicy) == 1, "wire format: LauncherSc
 
 namespace launcher {
 
-[[maybe_unused]] static constexpr size_t kMaxUnitListSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxEventListSize = 256U;
-[[maybe_unused]] static constexpr size_t kMaxDagListSize = 512U;
 [[maybe_unused]] static constexpr size_t kMaxCpuListSize = 65536U;
 [[maybe_unused]] static constexpr size_t kMaxAffectedListSize = 1024U;
 
@@ -108,7 +107,7 @@ inline void serialize(SerializerT& s, Launcher::InstanceInfo& info) {
     launcher::bounded(s, info.phase, launcher::kMaxShortSize),
     launcher::bounded(s, info.units, launcher::kMaxUnitListSize),
     launcher::bounded(s, info.events, launcher::kMaxEventListSize),
-    launcher::bounded(s, info.dag_tasks, launcher::kMaxDagListSize),
+    launcher::bounded(s, info.dag_tasks, launcher::kMaxUnitListSize),
     launcher::bounded(s, info.schedulers, launcher::kMaxUnitListSize));
 }
 
@@ -118,16 +117,16 @@ struct InstanceAnnouncePacket final {
   std::string name;
   std::string hostname;
   int32_t pid{0};
-  uint64_t start_time{0};
-  uint64_t uptime_ms{0};
+  uint64_t start_time{0U};
+  uint64_t uptime_ms{0U};
   std::string config_path;
   std::string phase;
   bool running{false};
   bool proxy_enabled{false};
   bool proxy_use_iox{false};
-  uint32_t unit_count{0};
-  uint32_t running_count{0};
-  uint32_t failed_count{0};
+  uint32_t unit_count{0U};
+  uint32_t running_count{0U};
+  uint32_t failed_count{0U};
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
@@ -143,13 +142,14 @@ struct InstanceAnnouncePacket final {
 };
 
 struct StatusReqPacket final {
-  uint32_t max_events{64};
+  uint32_t max_events{64U};
   bool include_dag{true};
+  bool identity_only{false};
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
     s.ext(*this, bitsery::ext::Growable{},
-          [](SerializerT& sub, StatusReqPacket& obj) { sub(obj.max_events, obj.include_dag); });
+          [](SerializerT& sub, StatusReqPacket& obj) { sub(obj.max_events, obj.include_dag, obj.identity_only); });
   }
 
   bool operator>>(Bytes& des) const noexcept { return encode_to_bytes(*this, des, 64U); }
@@ -158,10 +158,12 @@ struct StatusReqPacket final {
 
 struct StatusRespPacket final {
   Launcher::InstanceInfo info;
+  std::string instance_id;
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
-    s.ext(*this, bitsery::ext::Growable{}, [](SerializerT& sub, StatusRespPacket& obj) { sub(obj.info); });
+    s.ext(*this, bitsery::ext::Growable{},
+          [](SerializerT& sub, StatusRespPacket& obj) { sub(obj.info, bounded(sub, obj.instance_id, kMaxShortSize)); });
   }
 
   bool operator>>(Bytes& des) const noexcept {
@@ -174,11 +176,19 @@ struct StatusRespPacket final {
       return false;
     }
 
+    for (const auto& unit : info.units) {
+      if VUNLIKELY (unit.mode > Launcher::UnitMode::kProcess || unit.state > Launcher::UnitState::kFailed) {
+        *this = {};
+        return false;
+      }
+    }
+
     for (const auto& diag : info.schedulers) {
-      for (const auto index : diag.unit_indices) {
-        if VUNLIKELY (index >= info.units.size()) {
-          return false;
-        }
+      if VUNLIKELY (!launcher_valid_scheduler_enums(diag.config) ||
+                    std::any_of(diag.unit_indices.begin(), diag.unit_indices.end(),
+                                [this](uint32_t index) { return index >= info.units.size(); })) {
+        *this = {};
+        return false;
       }
     }
 
@@ -188,17 +198,20 @@ struct StatusRespPacket final {
 
 struct ControlReqPacket final {
   std::string request_id;
-  uint8_t op{0};
+  uint8_t op{0U};
   std::string target;
-  uint32_t timeout_ms{15000};
+  uint32_t timeout_ms{0U};
+  uint64_t local_deadline_ms{0U};
   int32_t expected_pid{0};
   std::string target_name;
+  std::string instance_id;
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
     s.ext(*this, bitsery::ext::Growable{}, [](SerializerT& sub, ControlReqPacket& obj) {
       sub(bounded(sub, obj.request_id, kMaxShortSize), obj.op, bounded(sub, obj.target, kMaxNameSize), obj.timeout_ms,
-          obj.expected_pid, bounded(sub, obj.target_name, kMaxNameSize));
+          obj.local_deadline_ms, obj.expected_pid, bounded(sub, obj.target_name, kMaxNameSize),
+          bounded(sub, obj.instance_id, kMaxShortSize));
     });
   }
 

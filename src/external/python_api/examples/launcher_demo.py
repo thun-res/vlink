@@ -2,14 +2,13 @@
 """
 Typical VLink Python Launcher example:
 1. Deterministic DAG orchestration + WheelTimer + per-task latency stats via vlink.LauncherScheduler
-2. Declarative TOML process supervision + VLink RPC LauncherNotify ready/heartbeat + events()
+2. Programmatic process supervision with Launcher.Config and LauncherNotify ready/heartbeat
 3. Live Launcher.serve() + TransportConfig (domain_id / security) + ProxyConfig + LauncherClient ops
 """
 
 import os
 import sys
 import threading
-import time
 
 import vlink
 
@@ -40,78 +39,73 @@ def demo_deterministic_scheduler():
                 raise RuntimeError(f"scheduler.step() failed on frame {frame}")
             print(f"Frame #{frame}: {' -> '.join(trace)}")
 
-        fired = []
-        sched.post_delayed(20, lambda: fired.append("wheel-ok"), 100, vlink.LauncherScheduler.TimerBackend.Wheel)
-        deadline = time.monotonic() + 1.0
-        while not fired and time.monotonic() < deadline:
-            time.sleep(0.01)
+        fired = threading.Event()
+        if not sched.post_delayed(20, fired.set, 100, vlink.LauncherScheduler.TimerBackend.Wheel):
+            raise RuntimeError("scheduler.post_delayed() failed")
+        if not fired.wait(timeout=1.0):
+            raise RuntimeError("WheelTimer callback timed out")
         if not sched.wait_for_idle(1000):
             raise RuntimeError("scheduler.wait_for_idle() timed out")
-        print("WheelTimer callback:", fired, "task_stats:", [(s.name, s.runs, s.max_us) for s in sched.task_stats()])
+        print("WheelTimer fired, task_stats:", [(s.name, s.runs, s.max_us) for s in sched.task_stats()])
 
 
 def demo_supervised_process_and_live_client():
-    py_exe = sys.executable.replace("\\", "/")
     child_code = (
-        "import time, vlink\\n"
-        "vlink.LauncherNotify.set_status('warming-up')\\n"
-        "vlink.LauncherNotify.ready()\\n"
-        "for i in range(1, 200):\\n"
-        "    vlink.LauncherNotify.set_status(f'healthy #{i}')\\n"
-        "    vlink.LauncherNotify.heartbeat()\\n"
-        "    time.sleep(0.05)\\n"
+        "import time, vlink\n"
+        "vlink.LauncherNotify.set_status('warming-up')\n"
+        "vlink.LauncherNotify.ready()\n"
+        "for i in range(1, 200):\n"
+        "    vlink.LauncherNotify.set_status(f'healthy #{i}')\n"
+        "    vlink.LauncherNotify.heartbeat()\n"
+        "    time.sleep(0.05)\n"
     )
-    inst_name = f"py-supervisor-demo-{os.getpid()}"
-    manifest = (
-        f'[launcher]\nname = "{inst_name}"\nstop_timeout_ms = 2000\n'
-        'domain_id = 186\nsecurity = false\n\n'
-        '[proxy]\nenabled = false\n\n'
-        '[[process]]\nname = "py_sensor"\n'
-        f'cmd = "{py_exe}"\n'
-        f'args = ["-c", "{child_code}"]\n'
-        'notify_ready = true\nwatchdog_ms = 1000\n'
-    )
+    sensor = vlink.Launcher.ProcessSpec()
+    sensor.name = "py_sensor"
+    sensor.cmd = sys.executable
+    sensor.args = ["-c", child_code]
+    sensor.notify_ready = True
+    sensor.policy.watchdog_ms = 1000
 
-    tr = vlink.Launcher.TransportConfig()
-    tr.domain_id = 186
-    tr.security = False
-
-    proxy_cfg = vlink.Launcher.ProxyConfig()
-    proxy_cfg.enabled = False
-    proxy_cfg.async_ = False
+    cfg = vlink.Launcher.Config()
+    cfg.name = f"py-supervisor-demo-{os.getpid()}"
+    cfg.stop_timeout_ms = 2000
+    cfg.transport.domain_id = 186
+    cfg.transport.security = False
+    cfg.proxy.enabled = False
+    cfg.processes = [sensor]
 
     launcher = vlink.Launcher()
-    if not launcher.load_toml(manifest):
-        raise RuntimeError(launcher.last_error())
-    if not launcher.set_proxy_config(proxy_cfg):
+    if not launcher.set_config(cfg):
+        if "Native 'intra://' url_prefix cannot supervise cross-process unit" in launcher.last_error():
+            print("[SKIP] Process supervision requires a non-intra transport")
+            return
         raise RuntimeError(launcher.last_error())
 
     rc_box = []
     srv_thread = threading.Thread(target=lambda: rc_box.append(launcher.serve(register_state=True)))
     srv_thread.start()
     try:
-        ok, detail = vlink.Launcher.wait_instance_ready(inst_name, "", 5000, tr)
-        if not ok:
-            raise RuntimeError(detail)
-        print("Ready:", detail)
+        result = vlink.Launcher.wait_instance_ready(cfg.name, "", 5000, cfg.transport)
+        if not result.ready:
+            raise RuntimeError(result.detail)
+        print("Ready:", result.detail)
 
-        cli = vlink.LauncherClient(inst_name, tr)
-        snap = cli.query(2000, max_events=0, include_dag=False)
-        if snap is None or not snap.running or snap.pid != os.getpid():
-            raise RuntimeError("Expected the local demo instance to be running")
-        u = snap.units[0]
-        print(f"Remote query: unit={u.name} pid={u.pid} state={u.state} status={u.status_text!r}")
+        with vlink.LauncherClient(cfg.name, cfg.transport) as cli:
+            snap = cli.query(2000, max_events=0, include_dag=False)
+            if not snap.running or snap.pid != os.getpid():
+                raise RuntimeError("Expected the local demo instance to be running")
+            u = snap.units[0]
+            print(f"Remote query: unit={u.name} pid={u.pid} state={u.state} status={u.status_text!r}")
 
-        res = cli.control(vlink.Launcher.ControlOp.RestartUnit, "py_sensor", 8000)
-        if not res.ok:
-            raise RuntimeError(res.message)
-        snap2 = cli.query(2000, max_events=0, include_dag=False)
-        if snap2 is None or snap2.units[0].pid == u.pid:
-            raise RuntimeError("Expected a new PID after RestartUnit")
-        print(f"Hot-restarted py_sensor: old_pid={u.pid} -> new_pid={snap2.units[0].pid} req={res.request_id}")
+            res = cli.control(vlink.Launcher.ControlOp.RestartUnit, sensor.name, 8000)
+            if not res.ok:
+                raise RuntimeError(res.message)
+            snap2 = cli.query(2000, max_events=0, include_dag=False)
+            if snap2.units[0].pid == u.pid:
+                raise RuntimeError("Expected a new PID after RestartUnit")
+            print(f"Hot-restarted {sensor.name}: old_pid={u.pid} -> new_pid={snap2.units[0].pid} req={res.request_id}")
 
-        if not vlink.Launcher.stop_instance(inst_name, 5000, tr):
-            raise RuntimeError("Launcher.stop_instance() failed")
+        vlink.Launcher.stop_instance(cfg.name, 5000, cfg.transport)
     finally:
         launcher.request_stop()
         srv_thread.join(timeout=8.0)
@@ -121,6 +115,9 @@ def demo_supervised_process_and_live_client():
 
 
 if __name__ == "__main__":
+    if not hasattr(vlink, "Launcher"):
+        print("[SKIP] Launcher bindings disabled in build")
+        sys.exit(0)
     vlink.Logger.init("py_launcher_demo")
     demo_deterministic_scheduler()
     demo_supervised_process_and_live_client()

@@ -21,7 +21,6 @@
  * limitations under the License.
  */
 
-#include <vlink/base/exception.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/utils.h>
@@ -98,37 +97,37 @@ int main(int argc, char** argv) {
 
   std::cout << "=== 1. Discover Live Instances ===\n";
 
-  try {
-    const auto instances = vlink::Launcher::list_instances(transport, 800U);
+  std::string err;
+  const auto instances = vlink::Launcher::list_instances(transport, 800U, &err);
 
-    for (const auto& inst : instances) {
-      std::cout << "  instance=" << inst.name << " pid=" << inst.pid << " phase=" << inst.phase
-                << " proxy=" << (inst.proxy_enabled ? "on" : "off") << " units=" << inst.running_count << "/"
-                << inst.unit_count << "\n";
-    }
-  } catch (const vlink::Exception::RuntimeError& ex) {
-    std::cerr << "Discovery failed: " << ex.what() << "\n";
+  if (!err.empty()) {
+    std::cerr << "Discovery failed: " << err << "\n";
     return 1;
   }
 
-  std::string err;
+  for (const auto& inst : instances) {
+    std::cout << "  instance=" << inst.name << " pid=" << inst.pid << " phase=" << inst.phase
+              << " proxy=" << (inst.proxy_enabled ? "on" : "off") << " units=" << inst.running_count << "/"
+              << inst.unit_count << "\n";
+  }
+
   const bool restart = !restart_unit.empty() || !restart_group.empty();
 
   if (!restart) {
-    std::string detail;
+    const auto result = vlink::Launcher::wait_instance_ready(target, "", 5000U, transport);
 
-    if (!vlink::Launcher::wait_instance_ready(target, "", 5000U, &detail, &err, transport)) {
-      std::cerr << "wait_instance_ready failed: " << err << "\n";
+    if (!result.ready) {
+      std::cerr << "wait_instance_ready failed: " << result.detail << "\n";
       return 1;
     }
 
-    std::cout << "=== 2. Ready ===\n  " << detail << "\n";
+    std::cout << "=== 2. Ready ===\n  " << result.detail << "\n";
   }
 
   vlink::LauncherClient client(target, transport);
   vlink::Launcher::InstanceInfo info;
 
-  if (!client.query(info, restart ? 0U : 10U, true, 2000U, &err)) {
+  if (!client.query(info, restart ? 0U : 10U, true, 4000U, &err)) {
     std::cerr << "query failed: " << err << "\n";
     return 1;
   }
