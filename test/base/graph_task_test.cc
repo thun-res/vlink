@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
@@ -1171,6 +1172,48 @@ TEST_SUITE("base-GraphTask") {
     CHECK_EQ(subA->load(), subB->load());
   }
 
+  TEST_CASE("reentrant cancellation supersedes pending notifications") {
+    ManualGraphEngine engine;
+    std::vector<GraphTask::Status> statuses;
+    auto root = GraphTask::create([] {});
+    auto child = GraphTask::create([] { FAIL("cancelled child ran"); });
+    root->precede(child);
+    root->register_status_callback([child](const std::string&, GraphTask::Status status) {
+      if (status == GraphTask::kStatusPending) {
+        child->cancel();
+      }
+    });
+    child->register_status_callback(
+        [&statuses](const std::string&, GraphTask::Status status) { statuses.push_back(status); });
+
+    root->execute(&engine);
+    engine.drain();
+
+    CHECK_EQ(child->get_status(), GraphTask::kStatusInActive);
+    CHECK(statuses == std::vector<GraphTask::Status>{GraphTask::kStatusInActive});
+  }
+
+  TEST_CASE("reentrant execution supersedes cancellation notifications") {
+    ManualGraphEngine engine;
+    std::vector<GraphTask::Status> statuses;
+    auto root = GraphTask::create([] {});
+    auto child = GraphTask::create([] {});
+    root->precede(child);
+    root->register_status_callback([&root, &engine](const std::string&, GraphTask::Status status) {
+      if (status == GraphTask::kStatusInActive) {
+        root->execute(&engine);
+      }
+    });
+    child->register_status_callback(
+        [&statuses](const std::string&, GraphTask::Status status) { statuses.push_back(status); });
+
+    root->execute(&engine);
+    root->cancel();
+    CHECK(statuses == std::vector<GraphTask::Status>{GraphTask::kStatusPending, GraphTask::kStatusPending});
+    engine.drain();
+    CHECK_EQ(child->get_status(), GraphTask::kStatusDone);
+  }
+
   TEST_CASE("status callback snapshots survive reentrant subscription changes") {
     ManualGraphEngine engine;
     auto task = GraphTask::create("snapshot", [] {});
@@ -1272,6 +1315,31 @@ TEST_SUITE("base-GraphTask") {
     task->execute(&engine);
 
     CHECK_EQ(task->get_status(), GraphTask::kStatusInActive);
+  }
+
+  TEST_CASE("a copied graph callback stays pending until execution or the last copy is dropped") {
+    struct CopyingEngine final {
+      std::function<void()> pending;
+
+      void post_task(std::function<void()>&& callback) { pending = std::move(callback); }
+    } engine;
+
+    auto task = GraphTask::create("copied", [] {});
+    task->execute(&engine);
+    auto copy = engine.pending;
+    engine.pending = nullptr;
+    CHECK_EQ(task->get_status(), GraphTask::kStatusPending);
+
+    SUBCASE("executed") {
+      copy();
+      copy = nullptr;
+      CHECK_EQ(task->get_status(), GraphTask::kStatusDone);
+    }
+
+    SUBCASE("discarded") {
+      copy = nullptr;
+      CHECK_EQ(task->get_status(), GraphTask::kStatusInActive);
+    }
   }
 
   TEST_CASE("cancel cascades to reachable successors") {
@@ -1543,20 +1611,23 @@ TEST_SUITE("base-GraphTask") {
       cond->precede(b0);
       cond->precede(b1);
 
-      bool triggered_reentry = false;
-      (void)cond->register_status_callback([&](const std::string&, GraphTask::Status st) {
-        if (st == GraphTask::kStatusDone && !triggered_reentry) {
-          triggered_reentry = true;
+      int done_calls = 0;
+      auto restart = [&cond, &engine2, &done_calls](const std::string&, GraphTask::Status st) {
+        if (st == GraphTask::kStatusDone && ++done_calls == 1) {
           cond->execute(&engine2);
         }
-      });
+      };
+      (void)cond->register_status_callback(restart);
+      (void)cond->register_status_callback(std::move(restart));
 
       cond->execute(&engine1);
       engine1.drain();
       CHECK(engine1.pending.empty());
       CHECK_EQ(b0_runs, 0);
+      CHECK_EQ(done_calls, 2);
 
       engine2.drain();
+      CHECK_EQ(done_calls, 4);
       CHECK_EQ(b0_runs, 0);
       CHECK_EQ(b1_runs, 1);
       CHECK_EQ(b0->get_status(), GraphTask::kStatusInActive);

@@ -63,7 +63,7 @@
  *
  * | Policy             | Behaviour                                                          |
  * | ------------------ | ------------------------------------------------------------------ |
- * | @c kPolicyOnce     | Runs exactly once per @c execute pass (default)                    |
+ * | @c kPolicyOnce     | Runs at most once per @c execute pass (default)                    |
  * | @c kPolicyMultiple | Runs on every matching input, possibly concurrently                |
  * | @c kPolicyWaitAll  | Waits for all invocations of every predecessor in the pass         |
  *
@@ -143,7 +143,7 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
    * @brief Policy controlling how many times the task may run within a pass.
    */
   enum Policy : uint8_t {
-    kPolicyOnce = 0,      ///< Run exactly once per @c execute pass (default).
+    kPolicyOnce = 0,      ///< Run at most once per @c execute pass (default).
     kPolicyMultiple = 1,  ///< Run on each matching input, possibly concurrently.
     kPolicyWaitAll = 2,   ///< Wait for all invocations of every predecessor in the pass.
   };
@@ -313,9 +313,10 @@ class VLINK_EXPORT GraphTask final : public std::enable_shared_from_this<GraphTa
    * @brief Subscribes a callback to status transitions on this node.
    *
    * @details
-   * Each call appends a new subscriber.  On every status change the node snapshots the current
-   * subscriber set under @c status_callbacks_mtx, releases the lock, then invokes the snapshot
-   * in unspecified order.  Because callbacks fire without the mutex held they may freely
+   * Each call appends a new subscriber.  Restarting skips queued Pending and InActive
+   * notifications from the previous execution.  Cancellation also skips a queued Pending
+   * notification.  Each notification snapshots the subscriber set under @c status_callbacks_mtx,
+   * releases the lock, then invokes the snapshot in unspecified order.  Callbacks may freely
    * register / unregister callbacks on the same node; such mutations apply on the next
    * transition.  Exceptions are caught and logged; remaining subscribers still fire.
    *
@@ -571,33 +572,21 @@ inline void GraphTask::execute(GraphEngineT* graph_engine) {
         uint64_t epoch{0U};
         std::atomic<bool> executed{false};
 
-        GraphNodeCancelState(std::shared_ptr<TaskList> t, GraphTask* n, uint64_t ep) noexcept
+        GraphNodeCancelState(std::shared_ptr<TaskList>&& t, GraphTask* n, uint64_t ep) noexcept
             : keep_tasks(std::move(t)), target(n), epoch(ep) {}
 
         ~GraphNodeCancelState() {
-          if VUNLIKELY (!executed.load(std::memory_order_acquire) && target != nullptr) {
+          if VUNLIKELY (!executed.load(std::memory_order_acquire)) {
             target->cancel_dropped(epoch);
           }
         }
       };
 
-      struct GraphNodeRunner final {
-        std::shared_ptr<GraphNodeCancelState> state;
-
-        explicit GraphNodeRunner(std::shared_ptr<GraphNodeCancelState> st) noexcept : state(std::move(st)) {}
-
-        void operator()() const {
-          if VUNLIKELY (!state || state->target == nullptr) {
-            return;
-          }
-
-          state->executed.store(true, std::memory_order_release);
-          state->target->invoke(true, state->epoch);
-        }
-      };
-
       auto cancel_state = MemoryResource::make_shared<GraphNodeCancelState>(std::move(tasks), node, exec_epoch);
-      GraphNodeRunner task_func(cancel_state);
+      auto task_func = [cancel_state]() {
+        cancel_state->executed.store(true, std::memory_order_release);
+        cancel_state->target->invoke(true, cancel_state->epoch);
+      };
 
       auto post_task = [graph_engine](auto&& func) -> bool {
         using Ret = decltype(graph_engine->post_task(std::forward<decltype(func)>(func)));
