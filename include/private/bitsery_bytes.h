@@ -74,10 +74,10 @@ struct BufferAdapterTraits<vlink::Bytes> {
   using TValue = uint8_t;
 
   // NOLINTNEXTLINE(readability-identifier-naming)
-  static void increaseBufferSize(vlink::Bytes& c, size_t currSize, size_t minSize) {
+  static void increaseBufferSize(vlink::Bytes& c, size_t curr_size, size_t min_size) {
     static constexpr size_t kMaxTarget = std::numeric_limits<size_t>::max() - 63U;
 
-    if VUNLIKELY (minSize > kMaxTarget) {
+    if VUNLIKELY (min_size > kMaxTarget) {
       throw std::bad_alloc{};
     }
 
@@ -85,15 +85,15 @@ struct BufferAdapterTraits<vlink::Bytes> {
     size_t target = 0U;
 
     if (cap == 0U) {
-      target = std::max<size_t>(minSize, vlink::Bytes::stack_size());
+      target = std::max<size_t>(min_size, vlink::Bytes::stack_size());
     } else if (cap > (kMaxTarget - 64U) / 2U) {
-      target = (minSize + 63U) & ~size_t{63U};
+      target = (min_size + 63U) & ~size_t{63U};
     } else {
       target = cap + (cap >> 1U) + 64U;
       target -= target % 64U;
 
-      if (target < minSize) {
-        target = (minSize + 63U) & ~size_t{63U};
+      if (target < min_size) {
+        target = (min_size + 63U) & ~size_t{63U};
       }
     }
 
@@ -104,8 +104,8 @@ struct BufferAdapterTraits<vlink::Bytes> {
         throw std::bad_alloc{};
       }
 
-      if (currSize > 0 && c.data() != nullptr) {
-        std::memcpy(new_buf.data(), c.data(), currSize);
+      if (curr_size > 0 && c.data() != nullptr) {
+        std::memcpy(new_buf.data(), c.data(), curr_size);
       }
 
       c = std::move(new_buf);
@@ -127,6 +127,8 @@ using OutputAdapter = bitsery::OutputBufferAdapter<Bytes>;
 
 struct InputAdapter final : bitsery::InputBufferAdapter<const uint8_t*> {
   using InputBufferAdapter::InputBufferAdapter;
+
+  size_t container_end{0U};
 
   template <size_t SizeT, typename T>
   void readBytes(T& value) {
@@ -152,31 +154,41 @@ struct BoundedRead final : bitsery::brief_syntax::ModFnc {
   template <typename SerializerT>
   void serialize(SerializerT& s) {
     auto& reader = s.adapter();
-    const size_t end = reader.currentReadEndPos();
+    const size_t frame_end = reader.currentReadEndPos();
     const size_t pos = reader.currentReadPos();
+    const size_t parent_end = reader.container_end;
 
-    if (end != 0U) {
-      if (pos == end) {
+    if (frame_end != 0U) {
+      if (pos == frame_end) {
         value.clear();
         return;
       }
 
-      limit = std::min(limit, end - pos - 1U);
+      reader.container_end = frame_end;
       reader.currentReadEndPos(0U);
     }
 
+    if (reader.container_end != 0U) {
+      using ItemT = typename T::value_type;
+      static constexpr size_t kItemBytes = std::is_integral_v<ItemT> ? sizeof(ItemT) : 1U;
+      const size_t remaining = pos < reader.container_end ? reader.container_end - pos - 1U : 0U;
+      limit = std::min(limit, remaining / kItemBytes);
+    }
+
     if constexpr (std::is_same_v<T, std::vector<std::string>>) {
-      s.container(value, limit, [this](auto& item, auto& str) { item(bitsery::maxSize(str, string_limit)); });
+      s.container(value, limit,
+                  [this](auto& item, auto& str) { item(BoundedRead<std::string>{{}, str, string_limit}); });
     } else {
       s(bitsery::maxSize(value, limit));
     }
 
-    if (end != 0U) {
-      if VUNLIKELY (reader.currentReadPos() > end) {
+    if (frame_end != 0U) {
+      if VUNLIKELY (reader.currentReadPos() > frame_end) {
         reader.error(bitsery::ReaderError::DataOverflow);
       }
 
-      reader.currentReadEndPos(end);
+      reader.currentReadEndPos(frame_end);
+      reader.container_end = parent_end;
     }
   }
 };
