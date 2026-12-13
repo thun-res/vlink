@@ -685,18 +685,18 @@ if (some_global_failure) {
 | --- | --- |
 | `start(program, args)` | 异步启动子进程 |
 | `start_command(cmdline)` | 解析命令行并启动，保留空引号参数 |
-| `wait_for_started/finished/ready_read(ms)` | 阻塞等待（默认 3000ms，`kInfinite` 为无限） |
+| `wait_for_started/finished/ready_read(ms)` | 阻塞等待（默认 3000ms，`kInfinite` 为无限）。退出和读就绪等待仅针对当前子进程 |
 | `read_all_output(str)` / `read_all_error(str)` | 读取全部 stdout / stderr |
 | `read_line_stdout(line)` / `can_read_line_stdout()` | 按行读取 stdout |
 | `write(str)` / `close_write_channel()` | 写入 stdin / 关闭写通道 |
-| `set_create_group(bool)` / `get_create_group()` | 进程组（POSIX）或 Job 对象（Windows）隔离，终止时连带回收子孙进程 |
-| `terminate()` / `kill()` / `close(force)` | 优雅终止 / 强制结束 / 关闭 |
+| `set_create_group(bool)` / `get_create_group()` | 使用 POSIX 进程组或 Windows Job 隔离。POSIX 下 `close(true)` 会在直接子进程退出后清理同组残留进程 |
+| `terminate()` / `kill()` / `close(force)` | 优雅终止 / 强制结束 / 关闭当前子进程，保留退出回调中新启动的子进程 |
 | `get_state()` / `is_running()` / `get_exit_code()` | 状态查询 |
 | `register_finished_callback(cb)` 等 | 注册异步回调（建议在 `start()` 前完成以避免竞态） |
 | `Process::execute(prog, args, ms)` | 静态：同步执行并返回退出码 |
 | `Process::start_detached(prog, args)` | 静态：启动完全分离的子进程 |
 
-I/O 通道模式（`set_process_mode`）共五种：默认 `kSeparateMode`（stdout/stderr 各自缓冲）、`kMergedMode`（stderr 并入 stdout 管道）、`kForwardedMode`（stdout/stderr 均继承父进程，不捕获）、`kForwardedOutputMode`（stdout 继承父进程、stderr 捕获）、`kForwardedErrorMode`（stdout 捕获、stderr 继承父进程）。回调由内部监控线程或当前操作同步触发，访问共享数据须注意线程安全。在读就绪回调中等待新数据或子进程退出时，同一线程会继续缓冲输出，待当前回调返回后再通知尚未读取的新数据。若在回调内重启，先发送上一轮的退出通知，再清空未读输出并启动新进程。`Process` 不可拷贝、不可移动。
+I/O 通道模式（`set_process_mode`）共五种：默认 `kSeparateMode`（stdout/stderr 各自缓冲）、`kMergedMode`（stderr 并入 stdout 管道）、`kForwardedMode`（stdout/stderr 均继承父进程，不捕获）、`kForwardedOutputMode`（stdout 继承父进程、stderr 捕获）、`kForwardedErrorMode`（stdout 捕获、stderr 继承父进程）。回调由内部监控线程或当前操作同步触发，访问共享数据须注意线程安全。在读就绪回调中等待新数据或子进程退出时，同一线程会继续缓冲输出，待当前回调返回后再通知尚未读取的新数据。在该回调内重启时，先派发本线程暂缓的退出通知，再清空未读输出并启动新进程。其他线程的退出通知可能晚于重启，仍交给退出时注册的回调。`Process` 不可拷贝、不可移动。
 
 ### 8.10.2 捕获子进程输出
 

@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -43,9 +44,8 @@
 #ifdef _WIN32
 #include <Windows.h>
 #include <processthreadsapi.h>
-#if defined(__MINGW32__) && defined(_GLIBCXX_GCC_GTHR_POSIX_H)
-#include <pthread.h>
-#endif
+
+#include "./private/windows_thread.h"
 #undef min
 #undef max
 #else
@@ -63,6 +63,8 @@
 
 #ifdef __linux__
 #include <sys/syscall.h>
+#elif defined(__QNX__)
+#include <sys/neutrino.h>
 #endif
 
 #ifdef __APPLE__
@@ -115,15 +117,6 @@ static constexpr int kMonitorLoopDelayMs{10};
   }
 }
 
-[[maybe_unused]] static Process::ExitStatus normalize_windows_exit_status(Process::ExitStatus status,
-                                                                          bool forced_termination) {
-  if VUNLIKELY (forced_termination || status == Process::kCrashExitStatus) {
-    return Process::kCrashExitStatus;
-  }
-
-  return status;
-}
-
 struct WindowsWriteResult final {
   bool ok{false};
   bool timed_out{false};
@@ -172,12 +165,7 @@ static void run_windows_write(WindowsWriteContext* context) {
   WindowsWriteContext ctx{handle, data, size};
 
   std::thread writer(run_windows_write, &ctx);
-
-#if defined(__MINGW32__) && defined(_GLIBCXX_GCC_GTHR_POSIX_H)
-  HANDLE writer_handle = pthread_gethandle(writer.native_handle());
-#else
-  HANDLE writer_handle = static_cast<HANDLE>(writer.native_handle());
-#endif
+  HANDLE writer_handle = windows_thread_handle(&writer);
 
   const DWORD wait_result = ::WaitForSingleObject(writer_handle, static_cast<DWORD>(timeout_ms));
   const DWORD wait_error = (wait_result == WAIT_FAILED) ? ::GetLastError() : ERROR_SUCCESS;
@@ -226,7 +214,7 @@ static void run_windows_write(WindowsWriteContext* context) {
   return result;
 }
 
-[[maybe_unused]] static std::wstring escape_argument(const std::wstring& arg) {
+[[maybe_unused]] static std::wstring escape_argument(std::wstring&& arg) {
   if VUNLIKELY (arg.empty()) {
     return L"\"\"";
   }
@@ -241,7 +229,7 @@ static void run_windows_write(WindowsWriteContext* context) {
   }
 
   if VLIKELY (!needs_quotes) {
-    return arg;
+    return std::move(arg);
   }
 
   std::wstring result = L"\"";
@@ -273,31 +261,48 @@ static void run_windows_write(WindowsWriteContext* context) {
   return result;
 }
 
-[[maybe_unused]] static std::wstring build_command_line(const std::wstring& program,
-                                                        const std::vector<std::wstring>& arguments) {
-  std::wstring cmd_line = escape_argument(program);
+[[maybe_unused]] static std::wstring build_command_line(const std::string& program,
+                                                        const std::vector<std::string>& arguments) {
+  std::wstring cmd_line = escape_argument(Helpers::string_to_wstring(program));
 
   for (const auto& arg : arguments) {
     cmd_line += L' ';
-    cmd_line += escape_argument(arg);
+    cmd_line += escape_argument(Helpers::string_to_wstring(arg));
   }
 
   return cmd_line;
 }
 
-[[maybe_unused]] static std::vector<wchar_t> build_environment_block(const Process::EnvironmentMap& env_map) {
+static std::vector<wchar_t> build_environment_block(const Process::EnvironmentMap& env_map, bool inherit) {
   if (env_map.empty()) {
-    return std::vector<wchar_t>{L'\0', L'\0'};
+    return inherit ? std::vector<wchar_t>{} : std::vector<wchar_t>{L'\0', L'\0'};
   }
 
-  std::vector<std::pair<std::wstring, std::wstring>> sorted_env;
-  sorted_env.reserve(env_map.size());
+  const auto less = [](const std::wstring& lhs, const std::wstring& rhs) {
+    return ::CompareStringOrdinal(lhs.c_str(), -1, rhs.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+  };
+  std::map<std::wstring, std::wstring, decltype(less)> sorted_env(less);
+
+  if (inherit) {
+    std::unique_ptr<wchar_t, decltype(&::FreeEnvironmentStringsW)> parent(::GetEnvironmentStringsW(),
+                                                                          ::FreeEnvironmentStringsW);
+    const auto* entry = parent.get();
+
+    while (entry && *entry) {
+      const std::wstring_view pair(entry);
+      const auto eq = pair.find(L'=', 1U);
+
+      if (eq != std::wstring_view::npos) {
+        sorted_env.emplace(pair.substr(0, eq), pair.substr(eq + 1U));
+      }
+
+      entry += pair.size() + 1U;
+    }
+  }
 
   for (const auto& [key, value] : env_map) {
-    sorted_env.emplace_back(Helpers::string_to_wstring(key), Helpers::string_to_wstring(value));
+    sorted_env.insert_or_assign(Helpers::string_to_wstring(key), Helpers::string_to_wstring(value));
   }
-
-  std::sort(sorted_env.begin(), sorted_env.end());
 
   std::vector<wchar_t> env_block;
 
@@ -316,6 +321,64 @@ static void run_windows_write(WindowsWriteContext* context) {
 #endif
 
 #ifndef _WIN32
+static std::vector<char*> build_arguments(const std::string& program, const std::vector<std::string>& arguments) {
+  std::vector<char*> args;
+  args.reserve(arguments.size() + 2U);
+  args.push_back(const_cast<char*>(program.c_str()));
+
+  for (const auto& arg : arguments) {
+    args.push_back(const_cast<char*>(arg.c_str()));
+  }
+
+  args.push_back(nullptr);
+  return args;
+}
+
+// Keep internal descriptors clear of stdio redirection when the parent closed a standard stream.
+static bool move_above_stdio(int& fd) {
+  if (fd > STDERR_FILENO) {
+    return true;
+  }
+
+  const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+
+  if VUNLIKELY (moved < 0) {
+    return false;
+  }
+
+  ::close(fd);
+  fd = moved;
+  return true;
+}
+
+static int create_process_pipe(int (&fds)[2]) {
+#if defined(__linux__) || defined(__QNX__)
+  if (::pipe2(fds, O_CLOEXEC) != 0) {
+    return -1;
+  }
+#else
+  if (::pipe(fds) != 0) {
+    return -1;
+  }
+
+  ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+  ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+#endif
+
+  for (int& fd : fds) {
+    if VUNLIKELY (!move_above_stdio(fd)) {
+      const int err = errno;
+      ::close(fds[0]);
+      ::close(fds[1]);
+      fds[0] = fds[1] = -1;
+      errno = err;
+      return -1;
+    }
+  }
+
+  return 0;
+}
+
 static void close_child_descriptors(int keep_fd) {
 #if defined(__linux__) && defined(SYS_close_range)
   const bool closed_before =
@@ -486,27 +549,36 @@ static std::string_view buffer_view(const std::vector<uint8_t>& buffer, size_t o
   return {reinterpret_cast<const char*>(buffer.data() + offset), buffer.size() - offset};
 }
 
-// ProcessReadDispatch
-struct ProcessReadDispatch final {
-  inline static thread_local ProcessReadDispatch* current_{nullptr};
+// Process::ExitResult
+struct Process::ExitResult final {
+  int code{-1};
+  ExitStatus status{kNormalExitStatus};
+  StateChangedCallback state_cb;
+  FinishedCallback finished_cb;
+};
+
+// Process::ReadDispatch
+struct Process::ReadDispatch final {
+  inline static thread_local ReadDispatch* current_{nullptr};
 
   const Process* process{nullptr};
-  ProcessReadDispatch* previous{nullptr};
-  bool finish_pending{false};
+  uint64_t run_id{0U};
+  ReadDispatch* previous{nullptr};
+  std::optional<ExitResult> finished;
   bool stdout_pending{false};
   bool stderr_pending{false};
 
-  ~ProcessReadDispatch();
+  ~ReadDispatch();
 
-  static ProcessReadDispatch* find(const Process* process);
+  static ReadDispatch* find(const Process* process, uint64_t run_id);
 };
 
-ProcessReadDispatch::~ProcessReadDispatch() { current_ = previous; }
+Process::ReadDispatch::~ReadDispatch() { current_ = previous; }
 
-ProcessReadDispatch* ProcessReadDispatch::find(const Process* process) {
+Process::ReadDispatch* Process::ReadDispatch::find(const Process* process, uint64_t run_id) {
   auto* active = current_;
 
-  while (active != nullptr && active->process != process) {
+  while (active != nullptr && (active->process != process || active->run_id != run_id)) {
     active = active->previous;
   }
 
@@ -528,13 +600,13 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
   std::atomic<bool> inherit_environment{false};
   std::atomic<bool> create_process_group{false};
   std::atomic<bool> is_being_destroyed{false};
-  std::atomic<bool> forced_termination{false};
   std::atomic<size_t> max_buffer_size{kDefaultMaxBufferSize};
-  std::atomic<uint64_t> finished_count{0U};
+  std::atomic<uint64_t> run_id{0U};
   std::atomic<bool> monitor_running{false};
   inline static thread_local const Process* current_monitor_{nullptr};
 
 #ifdef _WIN32
+  bool forced_termination{false};
   HANDLE process{INVALID_HANDLE_VALUE};
   HANDLE thread{INVALID_HANDLE_VALUE};
   HANDLE job_object{INVALID_HANDLE_VALUE};
@@ -546,8 +618,10 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
   HANDLE stderr_read{INVALID_HANDLE_VALUE};
   DWORD process_id{0};
 #else
+  bool kill_group_on_exit{false};
   std::atomic<int64_t> process_id{-1};
   std::atomic<int64_t> process_group_id{-1};
+  int process_fd{-1};
   int stdin_pipe[2]{-1, -1};
   int stdout_pipe[2]{-1, -1};
   int stderr_pipe[2]{-1, -1};
@@ -562,7 +636,7 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
   std::mutex state_mtx;
   ConditionVariable state_cv;
 
-  std::unique_ptr<std::thread> monitor_thread;
+  std::thread monitor_thread;
 
   Process::ErrorCallback error_callback;
   Process::FinishedCallback finished_callback;
@@ -573,7 +647,33 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
 
   Process::EnvironmentMap environment_map;
   std::string working_directory;
+
+#ifndef _WIN32
+  pid_t reap_locked(int& status);
+#endif
 };
+
+#ifndef _WIN32
+pid_t Process::Impl::reap_locked(int& status) {
+  const auto pid = static_cast<pid_t>(process_id.load(std::memory_order_acquire));
+
+  if (pid <= 0) {
+    return -1;
+  }
+
+  pid_t result;
+
+  do {
+    result = ::waitpid(pid, &status, WNOHANG);
+  } while (result < 0 && errno == EINTR);
+
+  if (result > 0) {
+    process_id.store(-1, std::memory_order_release);
+  }
+
+  return result;
+}
+#endif
 
 // Process
 Process::Process() : impl_(std::make_unique<Impl>()) {}
@@ -591,7 +691,7 @@ Process::~Process() {
 
     terminate();
 
-    read_from_pipes_with_lock();
+    read_from_pipes_with_lock(impl_->run_id.load(std::memory_order_acquire));
 
     wait_for_finished(kDestructorWaitTimeoutMs);
 
@@ -606,7 +706,7 @@ Process::~Process() {
 
       kill();
 
-      read_from_pipes_with_lock();
+      read_from_pipes_with_lock(impl_->run_id.load(std::memory_order_acquire));
 
       wait_for_finished(1000);
       // LCOV_EXCL_STOP GCOVR_EXCL_STOP
@@ -720,31 +820,34 @@ void Process::register_state_changed_callback(StateChangedCallback&& callback) {
 }
 
 void Process::start(const std::string& program, const std::vector<std::string>& arguments) {
-  auto* dispatch = ProcessReadDispatch::find(this);
+  auto* dispatch = ReadDispatch::find(this, impl_->run_id.load(std::memory_order_acquire));
 
-  if VUNLIKELY (dispatch != nullptr && dispatch->finish_pending) {
-    dispatch->process = nullptr;
-    invoke_callbacks_outside_lock(kNoError, true, get_exit_code(), get_exit_status(), kNotRunningState, true, false,
-                                  false);
+  if VUNLIKELY (dispatch != nullptr && dispatch->finished) {
+    invoke_exit_callbacks(*dispatch);
   }
 
-  State expected = kNotRunningState;
+  uint64_t run_id = 0U;
 
-  if VUNLIKELY (!impl_->state.compare_exchange_strong(expected, kStartingState, std::memory_order_acq_rel)) {
-    set_error(kStartError);
-    return;
+  {
+    std::lock_guard lock(impl_->state_mtx);
+
+    if VUNLIKELY (get_state() != kNotRunningState) {
+      set_error(kStartError);
+      return;
+    }
+
+    run_id = impl_->run_id.fetch_add(1U, std::memory_order_release) + 1U;
+#ifdef _WIN32
+    impl_->forced_termination = false;
+#endif
+    impl_->state.store(kStartingState, std::memory_order_release);
   }
 
   cleanup();
 
   impl_->error.store(kNoError, std::memory_order_release);
-  impl_->exit_processed.store(false, std::memory_order_release);
-  impl_->error_reported.store(false, std::memory_order_release);
   impl_->exit_code.store(-1, std::memory_order_release);
   impl_->exit_status.store(kNormalExitStatus, std::memory_order_release);
-  impl_->stdout_closed.store(false, std::memory_order_release);
-  impl_->stderr_closed.store(false, std::memory_order_release);
-  impl_->forced_termination.store(false, std::memory_order_release);
 
   {
     std::lock_guard lock(impl_->buffer_mtx);
@@ -756,7 +859,7 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
 
   impl_->state_cv.notify_all();
 
-  invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, kStartingState, true, false, false);
+  invoke_callbacks_outside_lock(kNoError, kStartingState);
 
   if VUNLIKELY (!setup_pipes()) {
     // LCOV_EXCL_START GCOVR_EXCL_START
@@ -764,32 +867,26 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
 
     mark_finished();
 
-    invoke_callbacks_outside_lock(kStartError, false, -1, kNormalExitStatus,
-                                  impl_->state.load(std::memory_order_acquire), true, false, false);
+    invoke_callbacks_outside_lock(kStartError, kNotRunningState);
     return;
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
   if VLIKELY (start_program(program, arguments)) {
-    bool running_published = false;
-
     {
       std::lock_guard lock(impl_->state_mtx);
-
-      if VLIKELY (!impl_->exit_processed.load(std::memory_order_acquire)) {
-        impl_->state.store(kRunningState, std::memory_order_release);
-        running_published = true;
-      }
+      impl_->state.store(kRunningState, std::memory_order_release);
     }
 
     impl_->state_cv.notify_all();
+    invoke_callbacks_outside_lock(kNoError, kRunningState);
 
-    if VLIKELY (running_published) {
-      invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, kRunningState, true, false, false);
+    std::lock_guard lock(impl_->state_mtx);
 
-      if (is_running() && !impl_->monitor_running.load(std::memory_order_acquire)) {
-        start_monitor_thread();
-      }
+    if (impl_->run_id.load(std::memory_order_relaxed) == run_id && is_running() &&
+        !impl_->monitor_running.load(std::memory_order_acquire)) {
+      impl_->monitor_running.store(true, std::memory_order_release);
+      impl_->monitor_thread = std::thread([this]() { monitor_thread(); });
     }
   } else {
     cleanup();
@@ -797,8 +894,7 @@ void Process::start(const std::string& program, const std::vector<std::string>& 
 
     mark_finished();
 
-    invoke_callbacks_outside_lock(kStartError, false, -1, kNormalExitStatus,
-                                  impl_->state.load(std::memory_order_acquire), true, false, false);
+    invoke_callbacks_outside_lock(kStartError, kNotRunningState);
   }
 }
 
@@ -931,426 +1027,146 @@ bool Process::wait_for_started(int msecs) {
 }
 
 bool Process::wait_for_finished(int msecs) {
-  const auto finished = [this, count = impl_->finished_count.load(std::memory_order_acquire)] {
-    return get_state() == kNotRunningState || impl_->finished_count.load(std::memory_order_acquire) != count;
+  return wait_for_exit(impl_->run_id.load(std::memory_order_acquire), msecs);
+}
+
+bool Process::wait_for_ready_read(int msecs) {
+  const auto run_id = impl_->run_id.load(std::memory_order_acquire);
+  const auto start_time = std::chrono::steady_clock::now();
+  const auto buffered_size = [this]() {
+    return impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset;
   };
+  std::unique_lock lock(impl_->buffer_mtx);
+  const auto initial_size = buffered_size();
 
-  if VUNLIKELY (finished()) {
-    return true;
-  }
+#ifdef _WIN32
+  lock.unlock();
+  read_from_pipes_with_lock(run_id);
+  lock.lock();
+#endif
 
-  const auto deadline = msecs < 0 ? std::chrono::steady_clock::time_point::max()
-                                  : std::chrono::steady_clock::now() + std::chrono::milliseconds(msecs);
-  const bool monitored =
-      !is_running() || (impl_->monitor_running.load(std::memory_order_acquire) && Impl::current_monitor_ != this);
-
-  if (monitored) {
-    std::unique_lock lock(impl_->state_mtx);
-
-    if (msecs < 0) {
-      impl_->state_cv.wait(lock, finished);
-      return true;
-    }
-
-    if (impl_->state_cv.wait_until(lock, deadline, finished)) {
+  while (impl_->run_id.load(std::memory_order_acquire) == run_id) {
+    if (buffered_size() > initial_size) {
       return true;
     }
 
     if (!is_running()) {
-      return finished();
-    }
-  }
-
-#ifndef _WIN32
-  const auto pid = static_cast<pid_t>(impl_->process_id.load(std::memory_order_acquire));
-#endif
-
-  while (is_running() && !impl_->exit_processed.load(std::memory_order_acquire)) {
-#ifdef _WIN32
-    const DWORD result = ::WaitForSingleObject(impl_->process, 0);
-
-    if (result == WAIT_OBJECT_0) {
-      DWORD exit_code;
-
-      if VUNLIKELY (!::GetExitCodeProcess(impl_->process, &exit_code)) {
-        return false;
-      }
-
-      handle_process_exit(static_cast<int>(exit_code), kNormalExitStatus);
-      return true;
-    }
-
-    if VUNLIKELY (result != WAIT_TIMEOUT) {
-      return false;
-    }
-#else
-    if (pid <= 0) {
-      break;
-    }
-
-    int status = 0;
-    pid_t result;
-
-    do {
-      result = waitpid(pid, &status, WNOHANG);
-    } while (result < 0 && errno == EINTR);
-
-    if (result == pid) {
-      if (WIFEXITED(status)) {
-        handle_process_exit(WEXITSTATUS(status), kNormalExitStatus);
-      } else {
-        handle_process_exit(WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1, kCrashExitStatus);
-      }
-
-      return true;
-    }
-
-    if (result < 0) {
-      break;
-    }
-#endif
-
-    if (monitored || std::chrono::steady_clock::now() >= deadline) {
-      break;
-    }
-
-    read_from_pipes_with_lock();
-
-    if (finished()) {
-      return true;
-    }
-
-    std::this_thread::sleep_until(
-        std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(kMonitorLoopDelayMs)));
-  }
-
-  return finished();
-}
-
-bool Process::wait_for_ready_read(int msecs) {
-  auto start_time = std::chrono::steady_clock::now();
-  size_t initial_size;
-
-  {
-    std::lock_guard lock(impl_->buffer_mtx);
-    initial_size =
-        impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset;
-  }
-
-#ifdef _WIN32
-  while (true) {
-    read_from_pipes_with_lock();
-
-    {
-      std::lock_guard lock(impl_->buffer_mtx);
-      size_t current_size =
-          impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset;
-
-      if VLIKELY (current_size > initial_size) {
-        return true;
-      }
-    }
-
-    auto elapsed =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count();
-
-    if (msecs >= 0 && elapsed >= msecs) {
       return false;
     }
 
-    if VUNLIKELY (impl_->state.load(std::memory_order_acquire) == kNotRunningState) {
-      std::lock_guard lock2(impl_->buffer_mtx);
-      return (impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset) >
-             initial_size;
-    }
-
-    DWORD wait_slice = 50;
+    int timeout_ms = msecs;
 
     if (msecs >= 0) {
-      wait_slice = static_cast<DWORD>(std::min<int64_t>(msecs - elapsed, 50));
-    }
-
-    if (impl_->process != INVALID_HANDLE_VALUE) {
-      DWORD wait_result = ::WaitForSingleObject(impl_->process, wait_slice);
-
-      if (wait_result == WAIT_OBJECT_0) {
-        DWORD exit_code = 0;
-
-        if (::GetExitCodeProcess(impl_->process, &exit_code)) {
-          handle_process_exit(static_cast<int>(exit_code), kNormalExitStatus);
-        }
-      }
-    } else if (wait_slice > 0) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(wait_slice));
-    }
-  }
-#else
-  while (true) {
-    struct pollfd fds[2];
-    int nfds = 0;
-
-    {
-      if (impl_->stdout_pipe[0] >= 0 && !impl_->stdout_closed.load(std::memory_order_acquire)) {
-        fds[nfds].fd = impl_->stdout_pipe[0];
-        fds[nfds].events = POLLIN;
-        fds[nfds].revents = 0;
-        ++nfds;
-      }
-
-      if (impl_->stderr_pipe[0] >= 0 && !impl_->stderr_closed.load(std::memory_order_acquire)) {
-        fds[nfds].fd = impl_->stderr_pipe[0];
-        fds[nfds].events = POLLIN;
-        fds[nfds].revents = 0;
-        ++nfds;
-      }
-    }
-
-    int timeout_ms = -1;
-
-    if (msecs >= 0) {
-      auto elapsed =
+      const auto elapsed =
           std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count();
 
       if (elapsed >= msecs) {
-        std::lock_guard lock(impl_->buffer_mtx);
-        return (impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() -
-                impl_->stderr_offset) > initial_size;
-      }
-
-      timeout_ms = static_cast<int>(msecs - elapsed);
-    }
-
-    int pr = 0;
-
-    if (nfds > 0) {
-      pr = ::poll(fds, nfds, timeout_ms < 0 ? 50 : std::min(timeout_ms, 50));
-    } else {
-      pr = 0;
-
-      if (timeout_ms > 0) {
-        {
-          std::lock_guard lock(impl_->buffer_mtx);
-
-          if (impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset >
-              initial_size) {
-            return true;
-          }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
-      } else if (impl_->state.load(std::memory_order_acquire) != kNotRunningState) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      }
-    }
-
-    (void)pr;
-
-    read_from_pipes_with_lock();
-
-    {
-      std::lock_guard lock(impl_->buffer_mtx);
-      size_t cur =
-          impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset;
-
-      if (cur > initial_size) {
-        return true;
-      }
-    }
-
-    if VUNLIKELY (impl_->state.load(std::memory_order_acquire) == kNotRunningState) {
-      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    if (msecs >= 0) {
-      auto elapsed =
-          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count();
-
-      if VUNLIKELY (elapsed >= msecs) {
         return false;
       }
+
+      timeout_ms -= static_cast<int>(elapsed);
     }
-  }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+    const int wait_slice = timeout_ms < 0 ? 50 : std::min(timeout_ms, 50);
+
+#ifdef _WIN32
+    lock.unlock();
+    (void)wait_for_exit(run_id, wait_slice);
+#else
+    struct pollfd fds[2];
+    int nfds = 0;
+
+    if (impl_->stdout_pipe[0] >= 0 && !impl_->stdout_closed.load(std::memory_order_acquire)) {
+      fds[nfds++] = {impl_->stdout_pipe[0], POLLIN, 0};
+    }
+
+    if (impl_->stderr_pipe[0] >= 0 && !impl_->stderr_closed.load(std::memory_order_acquire)) {
+      fds[nfds++] = {impl_->stderr_pipe[0], POLLIN, 0};
+    }
+
+    lock.unlock();
+
+    if (nfds == 0) {
+      (void)wait_for_exit(run_id, timeout_ms);
+      return false;
+    }
+
+    (void)::poll(fds, nfds, wait_slice);
 #endif
+
+    read_from_pipes_with_lock(run_id);
+    lock.lock();
+  }
+
+  return false;
 }
 
 void Process::terminate() {
+  std::unique_lock lock(impl_->state_mtx);
+  signal_process_locked(false);
+
 #ifdef _WIN32
-
-  if VLIKELY (impl_->process != INVALID_HANDLE_VALUE) {
-    if (::WaitForSingleObject(impl_->process, 0) == WAIT_OBJECT_0) {
-      if (impl_->job_object != INVALID_HANDLE_VALUE) {
-        (void)::TerminateJobObject(impl_->job_object, 1);
-      }
-
-      DWORD exit_code_win = 0;
-
-      if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
-      }
-
-      return;
-    }
-
-    impl_->forced_termination.store(true, std::memory_order_release);
-
-    if (impl_->job_object != INVALID_HANDLE_VALUE) {
-      if (!::TerminateJobObject(impl_->job_object, 1)) {
-        if (!::TerminateProcess(impl_->process, 1)) {
-          impl_->forced_termination.store(false, std::memory_order_release);
-          return;
-        }
-      }
-    } else if (!::TerminateProcess(impl_->process, 1)) {
-      impl_->forced_termination.store(false, std::memory_order_release);
-      return;
-    }
-
-    DWORD wait_ret = ::WaitForSingleObject(impl_->process, 100);
-
-    if (wait_ret == WAIT_OBJECT_0) {
-      DWORD exit_code_win;
-
-      if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        handle_process_exit(static_cast<int>(exit_code_win), kCrashExitStatus);
-      }
-    }
-  }
-#else
-
-  const int64_t pid = impl_->process_id.load(std::memory_order_acquire);
-  const int64_t pgid = impl_->process_group_id.load(std::memory_order_acquire);
-
-  if (pgid > 0) {
-    if (::kill(-static_cast<pid_t>(pgid), SIGTERM) != 0 && errno == ESRCH) {
-      impl_->process_group_id.store(-1, std::memory_order_release);
-
-      if (pid > 0) {
-        ::kill(static_cast<pid_t>(pid), SIGTERM);
-      }
-    }
-  } else if VLIKELY (pid > 0) {
-    ::kill(static_cast<pid_t>(pid), SIGTERM);
-  }
+  const auto run_id = impl_->run_id.load(std::memory_order_acquire);
+  lock.unlock();
+  (void)wait_for_exit(run_id, 100);
 #endif
 }
 
 void Process::kill() {
-#ifdef _WIN32
-
-  if VLIKELY (impl_->process != INVALID_HANDLE_VALUE) {
-    if (::WaitForSingleObject(impl_->process, 0) == WAIT_OBJECT_0) {
-      if (impl_->job_object != INVALID_HANDLE_VALUE) {
-        (void)::TerminateJobObject(impl_->job_object, 9);
-      }
-
-      DWORD exit_code_win = 0;
-
-      if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
-      }
-
-      return;
-    }
-
-    impl_->forced_termination.store(true, std::memory_order_release);
-
-    if (impl_->job_object != INVALID_HANDLE_VALUE) {
-      if (!::TerminateJobObject(impl_->job_object, 9)) {
-        if (!::TerminateProcess(impl_->process, 9)) {
-          impl_->forced_termination.store(false, std::memory_order_release);
-          return;
-        }
-      }
-    } else if (!::TerminateProcess(impl_->process, 9)) {
-      impl_->forced_termination.store(false, std::memory_order_release);
-      return;
-    }
-
-    DWORD wait_ret = ::WaitForSingleObject(impl_->process, 100);
-
-    if (wait_ret == WAIT_OBJECT_0) {
-      DWORD exit_code_win;
-
-      if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        handle_process_exit(static_cast<int>(exit_code_win), kCrashExitStatus);
-      }
-    }
-  }
-#else
-
-  const int64_t pid = impl_->process_id.load(std::memory_order_acquire);
-  const int64_t pgid = impl_->process_group_id.exchange(-1, std::memory_order_acq_rel);
-
-  if (pgid > 0) {
-    if (::kill(-static_cast<pid_t>(pgid), SIGKILL) != 0 && errno == ESRCH && pid > 0) {
-      ::kill(static_cast<pid_t>(pid), SIGKILL);
-    }
-  } else if VLIKELY (pid > 0) {
-    ::kill(static_cast<pid_t>(pid), SIGKILL);
-  }
-
-  if VLIKELY (pid > 0 && !impl_->exit_processed.load(std::memory_order_acquire)) {
-    for (int i = 0; i < 20; ++i) {
-      int status;
-      pid_t result = waitpid(static_cast<pid_t>(pid), &status, WNOHANG);
-
-      if (result == static_cast<pid_t>(pid)) {
-        int exit_code = -1;
-        ExitStatus exit_status = kCrashExitStatus;
-
-        if (WIFEXITED(status)) {
-          exit_code = WEXITSTATUS(status);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          exit_status = kNormalExitStatus;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        } else if (WIFSIGNALED(status)) {
-          int sig = WTERMSIG(status);
-          exit_code = 128 + sig;
-          exit_status = kCrashExitStatus;
-        }
-
-        handle_process_exit(exit_code, exit_status);
-
-        break;
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-  }
-#endif
+  std::unique_lock lock(impl_->state_mtx);
+  const auto run_id = impl_->run_id.load(std::memory_order_acquire);
+  signal_process_locked(true);
+  lock.unlock();
+  (void)wait_for_exit(run_id, 100);
 }
 
 void Process::close(bool force_kill_on_timeout) {
+  std::unique_lock lock(impl_->state_mtx);
+  const auto run_id = impl_->run_id.load(std::memory_order_acquire);
+
   if (is_running()) {
-    terminate();
-    read_from_pipes_with_lock();
+#ifndef _WIN32
+    impl_->kill_group_on_exit |= force_kill_on_timeout;
+#endif
+    signal_process_locked(false);
+    lock.unlock();
 
-    bool finished = wait_for_finished(kDefaultWaitTimeoutMs);
+    if VUNLIKELY (!wait_for_exit(run_id, kDefaultWaitTimeoutMs)) {
+      if (!force_kill_on_timeout) {
+        return;
+      }
 
-    if VUNLIKELY (!finished && !force_kill_on_timeout) {
-      return;
-    }
+      lock.lock();
 
-    if VUNLIKELY (!finished && force_kill_on_timeout) {
-      kill();
-      read_from_pipes_with_lock();
-      finished = wait_for_finished(1000);
+      if (impl_->run_id.load(std::memory_order_acquire) != run_id) {
+        return;
+      }
 
-      if VUNLIKELY (!finished) {
+      signal_process_locked(true);
+      lock.unlock();
+
+      if VUNLIKELY (!wait_for_exit(run_id, 1000)) {
         return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     }
+
+    lock.lock();
+  } else if (get_state() != kNotRunningState) {
+    return;
+  } else if (force_kill_on_timeout) {
+    signal_process_locked(true);
   }
 
-#ifndef _WIN32
-  if (force_kill_on_timeout) {
-    const int64_t raw_pgid = impl_->process_group_id.exchange(-1, std::memory_order_acq_rel);
-
-    if (raw_pgid > 0) {
-      (void)::kill(-static_cast<pid_t>(raw_pgid), SIGKILL);
-    }
+  if (Impl::current_monitor_ != this) {
+    impl_->state_cv.wait(lock, [this, run_id]() {
+      return !impl_->monitor_running.load(std::memory_order_acquire) ||
+             impl_->run_id.load(std::memory_order_acquire) != run_id;
+    });
   }
-#endif
 
-  cleanup();
+  if (impl_->run_id.load(std::memory_order_acquire) == run_id) {
+    cleanup();
+  }
 }
 
 size_t Process::bytes_available_stdout() const {
@@ -1375,7 +1191,7 @@ bool Process::can_read_line_stderr() const {
 
 bool Process::read_line_stdout(std::string& line) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStdout);
 
   if (impl_->stdout_buffer.empty()) {
     line.clear();
@@ -1395,7 +1211,7 @@ bool Process::read_line_stdout(std::string& line) {
 
 bool Process::read_line_stderr(std::string& line) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStderr);
 
   if (impl_->stderr_buffer.empty()) {
     line.clear();
@@ -1415,7 +1231,7 @@ bool Process::read_line_stderr(std::string& line) {
 
 size_t Process::read_stdout(std::vector<uint8_t>& buffer, size_t max_size) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStdout);
   const size_t to_read = std::min(max_size, impl_->stdout_buffer.size() - impl_->stdout_offset);
   const auto begin = impl_->stdout_buffer.begin() + impl_->stdout_offset;
   buffer.assign(begin, begin + to_read);
@@ -1428,7 +1244,7 @@ size_t Process::read_stdout(std::vector<uint8_t>& buffer, size_t max_size) {
 
 size_t Process::read_stderr(std::vector<uint8_t>& buffer, size_t max_size) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStderr);
   const size_t to_read = std::min(max_size, impl_->stderr_buffer.size() - impl_->stderr_offset);
   const auto begin = impl_->stderr_buffer.begin() + impl_->stderr_offset;
   buffer.assign(begin, begin + to_read);
@@ -1441,7 +1257,7 @@ size_t Process::read_stderr(std::vector<uint8_t>& buffer, size_t max_size) {
 
 bool Process::read_all_output(std::vector<uint8_t>& buffer) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStdout);
 
   compact_buffer(impl_->stdout_buffer, impl_->stdout_offset);
   buffer = std::move(impl_->stdout_buffer);
@@ -1455,7 +1271,7 @@ bool Process::read_all_output(std::vector<uint8_t>& buffer) {
 
 bool Process::read_all_error(std::vector<uint8_t>& buffer) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStderr);
 
   compact_buffer(impl_->stderr_buffer, impl_->stderr_offset);
   buffer = std::move(impl_->stderr_buffer);
@@ -1487,7 +1303,7 @@ bool Process::read_all(std::vector<uint8_t>& buffer) {
 
 bool Process::read_all_output(std::string& str) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStdout);
 
   str.assign(buffer_view(impl_->stdout_buffer, impl_->stdout_offset));
 
@@ -1502,7 +1318,7 @@ bool Process::read_all_output(std::string& str) {
 
 bool Process::read_all_error(std::string& str) {
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto result = read_from_pipes();
+  const auto result = read_from_pipes(ReadChannel::kStderr);
 
   str.assign(buffer_view(impl_->stderr_buffer, impl_->stderr_offset));
 
@@ -1588,19 +1404,9 @@ bool Process::start_detached(const std::string& program, const std::vector<std::
   si.cb = sizeof(si);
   ::ZeroMemory(&pi, sizeof(pi));
 
-  std::wstring program_wide = Helpers::string_to_wstring(program);
-  std::vector<std::wstring> arguments_wide;
-  arguments_wide.reserve(arguments.size());
+  auto cmd_line = build_command_line(program, arguments);
 
-  for (const auto& arg : arguments) {
-    arguments_wide.emplace_back(Helpers::string_to_wstring(arg));
-  }
-
-  std::wstring cmd_line = build_command_line(program_wide, arguments_wide);
-  std::vector<wchar_t> cmd_line_buf(cmd_line.begin(), cmd_line.end());
-  cmd_line_buf.emplace_back(L'\0');
-
-  BOOL result = ::CreateProcessW(nullptr, cmd_line_buf.data(), nullptr, nullptr, FALSE,
+  BOOL result = ::CreateProcessW(nullptr, cmd_line.data(), nullptr, nullptr, FALSE,
                                  DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT, nullptr,
                                  nullptr, &si, &pi);
 
@@ -1613,29 +1419,15 @@ bool Process::start_detached(const std::string& program, const std::vector<std::
 
   return false;
 #else
-  std::vector<std::string> args_storage;
-  args_storage.reserve(arguments.size() + 2);
-  args_storage.emplace_back(program);
-  args_storage.insert(args_storage.end(), arguments.begin(), arguments.end());
-
-  std::vector<char*> args;
-  args.reserve(args_storage.size() + 1);
-
-  for (auto& arg : args_storage) {
-    args.emplace_back(const_cast<char*>(arg.c_str()));
-  }
-
-  args.emplace_back(nullptr);
+  const auto args = build_arguments(program, arguments);
 
   int exec_status_pipe[2];
 
   ssize_t written;
 
-  if (pipe(exec_status_pipe) != 0) {
+  if (create_process_pipe(exec_status_pipe) != 0) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
-
-  fcntl(exec_status_pipe[1], F_SETFD, FD_CLOEXEC);
 
   pid_t pid = fork();
 
@@ -1757,8 +1549,7 @@ size_t Process::write_buffer(const uint8_t* data, size_t size, int timeout_ms) {
 
       if VUNLIKELY ((timeout_ms > 0 || attempted) && elapsed >= timeout_ms) {
         set_error(kTimedOutError);
-        invoke_callbacks_outside_lock(kTimedOutError, false, -1, kNormalExitStatus,
-                                      impl_->state.load(std::memory_order_acquire), false, false, false);
+        invoke_callbacks_outside_lock(kTimedOutError);
         break;
       }
 
@@ -1782,8 +1573,7 @@ size_t Process::write_buffer(const uint8_t* data, size_t size, int timeout_ms) {
 
     set_error(write_result.timed_out ? kTimedOutError : kWriteError);
 
-    invoke_callbacks_outside_lock(write_result.timed_out ? kTimedOutError : kWriteError, false, -1, kNormalExitStatus,
-                                  impl_->state.load(std::memory_order_acquire), false, false, false);
+    invoke_callbacks_outside_lock(write_result.timed_out ? kTimedOutError : kWriteError);
     break;
 #else
     ssize_t written = write_no_sigpipe(impl_->stdin_pipe[1], data, left);
@@ -1809,8 +1599,7 @@ size_t Process::write_buffer(const uint8_t* data, size_t size, int timeout_ms) {
       }
 
       set_error(kWriteError);
-      invoke_callbacks_outside_lock(kWriteError, false, -1, kNormalExitStatus,
-                                    impl_->state.load(std::memory_order_acquire), false, false, false);
+      invoke_callbacks_outside_lock(kWriteError);
       break;
     }
 #endif
@@ -1819,10 +1608,142 @@ size_t Process::write_buffer(const uint8_t* data, size_t size, int timeout_ms) {
   return total;
 }
 
+void Process::signal_process_locked(bool force) {
+  if (get_state() == kStartingState) {
+    return;
+  }
+
+#ifdef _WIN32
+  if (impl_->process == INVALID_HANDLE_VALUE) {
+    return;
+  }
+
+  const UINT code = force ? 9U : 1U;
+
+  if (::WaitForSingleObject(impl_->process, 0) == WAIT_OBJECT_0) {
+    if (impl_->job_object != INVALID_HANDLE_VALUE) {
+      (void)::TerminateJobObject(impl_->job_object, code);
+    }
+
+    return;
+  }
+
+  if ((impl_->job_object != INVALID_HANDLE_VALUE && ::TerminateJobObject(impl_->job_object, code)) ||
+      ::TerminateProcess(impl_->process, code)) {
+    impl_->forced_termination = true;
+  }
+#else
+  const auto pid = static_cast<pid_t>(impl_->process_id.load(std::memory_order_acquire));
+  const auto pgid = static_cast<pid_t>(force ? impl_->process_group_id.exchange(-1, std::memory_order_acq_rel)
+                                             : impl_->process_group_id.load(std::memory_order_acquire));
+  const int sig = force ? SIGKILL : SIGTERM;
+
+  if (pgid > 0) {
+    if (::kill(-pgid, sig) != 0 && errno == ESRCH) {
+      impl_->process_group_id.store(-1, std::memory_order_release);
+    } else {
+      const auto current = pid > 0 ? ::getpgid(pid) : -1;
+
+      if (current <= 0 || current == pgid) {
+        return;
+      }
+    }
+  }
+
+  if (pid > 0) {
+    (void)::kill(pid, sig);
+  }
+#endif
+}
+
+bool Process::wait_for_exit(uint64_t run_id, int msecs) {
+  const auto finished = [this, run_id]() {
+    return get_state() == kNotRunningState || impl_->run_id.load(std::memory_order_acquire) != run_id;
+  };
+
+  if VUNLIKELY (finished()) {
+    return true;
+  }
+
+  const auto deadline = msecs < 0 ? std::chrono::steady_clock::time_point::max()
+                                  : std::chrono::steady_clock::now() + std::chrono::milliseconds(msecs);
+  const bool monitored =
+      !is_running() || (impl_->monitor_running.load(std::memory_order_acquire) && Impl::current_monitor_ != this);
+
+  std::unique_lock lock(impl_->state_mtx);
+
+  if (monitored) {
+    if (msecs < 0) {
+      impl_->state_cv.wait(lock, finished);
+      return true;
+    }
+
+    if (impl_->state_cv.wait_until(lock, deadline, finished)) {
+      return true;
+    }
+  }
+
+  while (is_running() && !finished() && !impl_->exit_processed.load(std::memory_order_acquire)) {
+#ifdef _WIN32
+    const DWORD result = ::WaitForSingleObject(impl_->process, 0);
+
+    if (result == WAIT_OBJECT_0) {
+      DWORD exit_code;
+
+      if VUNLIKELY (!::GetExitCodeProcess(impl_->process, &exit_code)) {
+        return false;
+      }
+
+      lock.unlock();
+      handle_process_exit(run_id, static_cast<int>(exit_code));
+      return finished();
+    }
+
+    if VUNLIKELY (result != WAIT_TIMEOUT) {
+      return false;
+    }
+#else
+    int status = 0;
+    const auto result = impl_->reap_locked(status);
+
+    if (result > 0) {
+      lock.unlock();
+      handle_process_exit(run_id, status);
+      return true;
+    }
+
+    if (result < 0) {
+      break;
+    }
+#endif
+
+    if (monitored || std::chrono::steady_clock::now() >= deadline) {
+      break;
+    }
+
+    lock.unlock();
+    read_from_pipes_with_lock(run_id);
+
+    if (finished()) {
+      return true;
+    }
+
+    std::this_thread::sleep_until(
+        std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(kMonitorLoopDelayMs)));
+    lock.lock();
+  }
+
+  return finished();
+}
+
 void Process::mark_finished() {
   {
     std::lock_guard lock(impl_->state_mtx);
-    impl_->finished_count.fetch_add(1U, std::memory_order_release);
+#ifndef _WIN32
+    if (std::exchange(impl_->kill_group_on_exit, false)) {
+      signal_process_locked(true);
+    }
+#endif
     impl_->state.store(kNotRunningState, std::memory_order_release);
   }
 
@@ -1833,21 +1754,9 @@ void Process::set_error(Error error) { impl_->error.store(error, std::memory_ord
 
 void Process::cleanup() {
   stop_monitor_thread();
+  std::lock_guard lock(impl_->buffer_mtx);
 
 #ifdef _WIN32
-
-  if (impl_->process != INVALID_HANDLE_VALUE && !impl_->exit_processed.load(std::memory_order_acquire)) {
-    DWORD wait_ret = ::WaitForSingleObject(impl_->process, 0);
-
-    if (wait_ret == WAIT_OBJECT_0) {
-      DWORD exit_code_win;
-
-      if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
-      }
-    }
-  }
-
   if (impl_->process != INVALID_HANDLE_VALUE) {
     ::CloseHandle(impl_->process);
     impl_->process = INVALID_HANDLE_VALUE;
@@ -1877,18 +1786,13 @@ void Process::cleanup() {
 
   impl_->process_id = 0;
 #else
+  int status = 0;
+  (void)impl_->reap_locked(status);
 
-  const int64_t pid = impl_->process_id.load(std::memory_order_acquire);
-
-  if (pid > 0 && !impl_->exit_processed.load(std::memory_order_acquire)) {
-    int status;
-    pid_t r;
-
-    do {
-      r = waitpid(static_cast<pid_t>(pid), &status, WNOHANG);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    } while (r < 0 && errno == EINTR);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if (impl_->process_fd >= 0) {
+    ::close(impl_->process_fd);
+    impl_->process_fd = -1;
   }
-
   if (impl_->stdin_pipe[0] >= 0) {
     ::close(impl_->stdin_pipe[0]);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     impl_->stdin_pipe[0] = -1;      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1936,8 +1840,8 @@ void Process::cleanup() {
   impl_->stderr_closed.store(false, std::memory_order_release);
 }
 
-Process::ReadResult Process::read_from_pipes() {
-  ReadResult result;
+Process::ReadResult Process::read_from_pipes(ReadChannel channel) {
+  ReadResult result{impl_->run_id.load(std::memory_order_acquire)};
   size_t max_buffer_size = impl_->max_buffer_size.load(std::memory_order_acquire);
 
   auto append_to_buffer = [&result, max_buffer_size](std::vector<uint8_t>& target, size_t& offset, const char* data,
@@ -1970,8 +1874,10 @@ Process::ReadResult Process::read_from_pipes() {
     }
   };
 
-#ifdef _WIN32
   char buffer[8192];
+#ifdef _WIN32
+  const auto stdout_read = impl_->stdout_read;
+  const auto stderr_read = impl_->stderr_read;
   auto drain_pipe = [this, &buffer, &result, &append_to_buffer](HANDLE handle, std::vector<uint8_t>& target,
                                                                 size_t& offset, std::atomic<bool>& closed,
                                                                 bool& has_data) {
@@ -2019,126 +1925,111 @@ Process::ReadResult Process::read_from_pipes() {
       append_to_buffer(target, offset, buffer, bytes_read, has_data);
     }
   };
-
-  drain_pipe(impl_->stdout_read, impl_->stdout_buffer, impl_->stdout_offset, impl_->stdout_closed,
-             result.has_stdout_data);
-  drain_pipe(impl_->stderr_read, impl_->stderr_buffer, impl_->stderr_offset, impl_->stderr_closed,
-             result.has_stderr_data);
 #else
-  char buffer[8192];
-  ssize_t bytes_read;
+  const int stdout_read = impl_->stdout_pipe[0];
+  const int stderr_read = impl_->stderr_pipe[0];
+  auto drain_pipe = [this, &buffer, &result, &append_to_buffer](int fd, std::vector<uint8_t>& target, size_t& offset,
+                                                                std::atomic<bool>& closed, bool& has_data) {
+    if (fd < 0 || closed.load(std::memory_order_acquire)) {
+      return;
+    }
 
-  if (impl_->stdout_pipe[0] >= 0 && !impl_->stdout_closed.load(std::memory_order_acquire)) {
     while (true) {
-      bytes_read =
-          ::read(impl_->stdout_pipe[0], buffer, sizeof(buffer));  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+      const ssize_t bytes_read =
+          ::read(fd, buffer, sizeof(buffer));  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
 
       if VLIKELY (bytes_read > 0) {
-        append_to_buffer(impl_->stdout_buffer, impl_->stdout_offset, buffer, static_cast<size_t>(bytes_read),
-                         result.has_stdout_data);
+        append_to_buffer(target, offset, buffer, static_cast<size_t>(bytes_read), has_data);
       } else if (bytes_read == 0) {
-        impl_->stdout_closed.store(true, std::memory_order_release);
+        closed.store(true, std::memory_order_release);
         break;
-      } else {
-        if VLIKELY (errno == EAGAIN || errno == EWOULDBLOCK) {
-          break;
-        } else if VLIKELY (errno == EINTR) {
-          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        } else {
-          set_error(kReadError);
-          result.read_error = true;
-          break;
-        }
+      } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        break;
+      } else if (errno != EINTR) {
+        set_error(kReadError);
+        result.read_error = true;
+        break;
       }
     }
-  }
-
-  if (impl_->stderr_pipe[0] >= 0 && !impl_->stderr_closed.load(std::memory_order_acquire)) {
-    while (true) {
-      bytes_read =
-          ::read(impl_->stderr_pipe[0], buffer, sizeof(buffer));  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
-
-      if VLIKELY (bytes_read > 0) {
-        append_to_buffer(impl_->stderr_buffer, impl_->stderr_offset, buffer, static_cast<size_t>(bytes_read),
-                         result.has_stderr_data);
-      } else if (bytes_read == 0) {
-        impl_->stderr_closed.store(true, std::memory_order_release);
-        break;
-      } else {
-        if VLIKELY (errno == EAGAIN || errno == EWOULDBLOCK) {
-          break;
-        } else if VLIKELY (errno == EINTR) {
-          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        } else {
-          set_error(kReadError);
-          result.read_error = true;
-          break;
-        }
-      }
-    }
-  }
+  };
 #endif
 
-  return result;
-}
-
-void Process::report_read_result(const ReadResult& result, bool notify_data, bool finished) {
-  const bool out = notify_data && result.has_stdout_data;
-  const bool err = notify_data && result.has_stderr_data;
-
-  if (!out && !err && !finished && !result.read_error && !result.truncated) {
-    return;
+  if (channel != ReadChannel::kStderr) {
+    drain_pipe(stdout_read, impl_->stdout_buffer, impl_->stdout_offset, impl_->stdout_closed, result.has_stdout_data);
   }
 
-  auto* active = ProcessReadDispatch::find(this);
-  ProcessReadDispatch dispatch{this, ProcessReadDispatch::current_, finished};
-
-  if VUNLIKELY (active != nullptr) {
-    active->stdout_pending |= out;
-    active->stderr_pending |= err;
-    active->finish_pending |= finished;
-  } else {
-    ProcessReadDispatch::current_ = &dispatch;
-    bool send_out = out;
-    bool send_err = err;
-
-    while (send_out || send_err) {
-      invoke_callbacks_outside_lock(kNoError, false, -1, kNormalExitStatus, get_state(), false, send_out, send_err);
-
-      if VUNLIKELY (dispatch.process == nullptr) {
-        return;
-      }
-
-      send_out = std::exchange(dispatch.stdout_pending, false) && bytes_available_stdout() > 0U;
-      send_err = std::exchange(dispatch.stderr_pending, false) && bytes_available_stderr() > 0U;
-    }
-  }
-
-  if VUNLIKELY (result.read_error) {
-    invoke_callbacks_outside_lock(kReadError, false, -1, kNormalExitStatus,  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                  impl_->state.load(std::memory_order_acquire), false,
-                                  false,   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                  false);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if (channel != ReadChannel::kStdout) {
+    drain_pipe(stderr_read, impl_->stderr_buffer, impl_->stderr_offset, impl_->stderr_closed, result.has_stderr_data);
   }
 
   if VUNLIKELY (result.truncated) {
     set_error(kBufferOverflowError);
-    invoke_callbacks_outside_lock(kBufferOverflowError, false, -1, kNormalExitStatus,
-                                  impl_->state.load(std::memory_order_acquire), false, false, false);
   }
 
-  if (active == nullptr && dispatch.process != nullptr && dispatch.finish_pending) {
-    dispatch.process = nullptr;
-    invoke_callbacks_outside_lock(kNoError, true, get_exit_code(), get_exit_status(), kNotRunningState, true, false,
-                                  false);
+  return result;
+}
+
+void Process::report_read_result(ReadResult result, bool notify_data, ExitResult* finished) {
+  if (!notify_data) {
+    result.has_stdout_data = false;
+    result.has_stderr_data = false;
+  }
+
+  if (!result.has_stdout_data && !result.has_stderr_data && !finished && !result.read_error && !result.truncated) {
+    return;
+  }
+
+  auto* active = ReadDispatch::find(this, result.run_id);
+  ReadDispatch dispatch{this, result.run_id, ReadDispatch::current_, {}};
+
+  if (finished) {
+    (active ? active : &dispatch)->finished.emplace(std::move(*finished));
+  }
+
+  if VUNLIKELY (active != nullptr) {
+    active->stdout_pending |= result.has_stdout_data;
+    active->stderr_pending |= result.has_stderr_data;
+    result.has_stdout_data = false;
+    result.has_stderr_data = false;
+  } else {
+    ReadDispatch::current_ = &dispatch;
+  }
+
+  Error error = kNoError;
+
+  if VUNLIKELY (result.read_error) {
+    error = kReadError;
+  } else if VUNLIKELY (result.truncated) {
+    error = kBufferOverflowError;
+  }
+
+  while (error != kNoError || result.has_stdout_data || result.has_stderr_data) {
+    invoke_callbacks_outside_lock(error, {}, &result);
+
+    if VUNLIKELY (active != nullptr || dispatch.process == nullptr) {
+      return;
+    }
+
+    error = kNoError;
+    result.has_stdout_data = std::exchange(dispatch.stdout_pending, false) && bytes_available_stdout() > 0U;
+    result.has_stderr_data = std::exchange(dispatch.stderr_pending, false) && bytes_available_stderr() > 0U;
+  }
+
+  if (dispatch.finished) {
+    invoke_exit_callbacks(dispatch);
   }
 }
 
-void Process::read_from_pipes_with_lock() {
+void Process::read_from_pipes_with_lock(uint64_t run_id) {
   ReadResult result;
 
   {
     std::lock_guard lock(impl_->buffer_mtx);
+
+    if (impl_->run_id.load(std::memory_order_acquire) != run_id || !is_running()) {
+      return;
+    }
+
     result = read_from_pipes();
   }
 
@@ -2217,7 +2108,7 @@ bool Process::setup_pipes() {
     }
 #else
 
-    if VUNLIKELY (pipe(impl_->stdin_pipe) != 0) {
+    if VUNLIKELY (create_process_pipe(impl_->stdin_pipe) != 0) {
       set_error(kStartError);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return false;            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -2228,7 +2119,7 @@ bool Process::setup_pipes() {
     bool capture_stderr = mode != kForwardedMode && mode != kForwardedErrorMode;
 
     if (capture_stdout) {
-      if VUNLIKELY (pipe(impl_->stdout_pipe) != 0) {
+      if VUNLIKELY (create_process_pipe(impl_->stdout_pipe) != 0) {
         // LCOV_EXCL_START GCOVR_EXCL_START
         ::close(impl_->stdin_pipe[0]);
         ::close(impl_->stdin_pipe[1]);
@@ -2245,7 +2136,7 @@ bool Process::setup_pipes() {
     }
 
     if (capture_stderr) {
-      if VUNLIKELY (pipe(impl_->stderr_pipe) != 0) {
+      if VUNLIKELY (create_process_pipe(impl_->stderr_pipe) != 0) {
         // LCOV_EXCL_START GCOVR_EXCL_START
         ::close(impl_->stdin_pipe[0]);
         ::close(impl_->stdin_pipe[1]);
@@ -2352,13 +2243,13 @@ bool Process::setup_pipes() {
   return true;
 #else
 
-  if VUNLIKELY (pipe(impl_->stdin_pipe) != 0) {
+  if VUNLIKELY (create_process_pipe(impl_->stdin_pipe) != 0) {
     set_error(kStartError);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  if VUNLIKELY (pipe(impl_->stdout_pipe) != 0) {
+  if VUNLIKELY (create_process_pipe(impl_->stdout_pipe) != 0) {
     // LCOV_EXCL_START GCOVR_EXCL_START
     ::close(impl_->stdin_pipe[0]);
     ::close(impl_->stdin_pipe[1]);
@@ -2377,7 +2268,7 @@ bool Process::setup_pipes() {
     impl_->stderr_pipe[1] = impl_->stdout_pipe[1];
     impl_->stderr_closed.store(true, std::memory_order_release);
   } else {
-    if VUNLIKELY (pipe(impl_->stderr_pipe) != 0) {
+    if VUNLIKELY (create_process_pipe(impl_->stderr_pipe) != 0) {
       // LCOV_EXCL_START GCOVR_EXCL_START
       ::close(impl_->stdin_pipe[0]);
       ::close(impl_->stdin_pipe[1]);
@@ -2509,74 +2400,18 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
 
   ::ZeroMemory(&pi, sizeof(pi));
 
-  std::wstring program_wide = Helpers::string_to_wstring(program);
-  std::vector<std::wstring> arguments_wide;
-  arguments_wide.reserve(arguments.size());
-
-  for (const auto& arg : arguments) {
-    arguments_wide.emplace_back(Helpers::string_to_wstring(arg));
-  }
-
-  std::wstring cmd_line = build_command_line(program_wide, arguments_wide);
-  std::vector<wchar_t> cmd_line_buf(cmd_line.begin(), cmd_line.end());
-  cmd_line_buf.emplace_back(L'\0');
+  auto cmd_line = build_command_line(program, arguments);
 
   std::vector<wchar_t> env_block;
-
-  {
-    std::shared_lock lock(impl_->shared_mtx);
-
-    if (impl_->inherit_environment.load(std::memory_order_acquire)) {
-      wchar_t* parent_env = ::GetEnvironmentStringsW();
-
-      if (parent_env) {
-        EnvironmentMap merged_env;
-
-        wchar_t* env_ptr = parent_env;
-
-        while (*env_ptr) {
-          std::wstring env_str(env_ptr);
-          size_t eq_pos = env_str.find(L'=');
-
-          if (eq_pos != std::wstring::npos && eq_pos > 0) {
-            std::wstring key = env_str.substr(0, eq_pos);
-            std::wstring value = env_str.substr(eq_pos + 1);
-
-            std::string key_utf8 = Helpers::wstring_to_string(key);
-            std::string val_utf8 = Helpers::wstring_to_string(value);
-
-            if (!key_utf8.empty()) {
-              merged_env[key_utf8] = val_utf8;
-            }
-          }
-
-          env_ptr += env_str.length() + 1;
-        }
-
-        ::FreeEnvironmentStringsW(parent_env);
-
-        for (const auto& [key, value] : impl_->environment_map) {
-          merged_env[key] = value;
-        }
-
-        env_block = build_environment_block(merged_env);
-      }
-    } else {
-      env_block = build_environment_block(impl_->environment_map);
-    }
-  }
-
-  void* env_ptr = env_block.empty() ? nullptr : env_block.data();
-
   std::wstring work_dir_wide;
-  const wchar_t* work_dir = nullptr;
 
   {
     std::shared_lock lock(impl_->shared_mtx);
+    env_block =
+        build_environment_block(impl_->environment_map, impl_->inherit_environment.load(std::memory_order_acquire));
 
     if (!impl_->working_directory.empty()) {
       work_dir_wide = Helpers::string_to_wstring(impl_->working_directory);
-      work_dir = work_dir_wide.c_str();
     }
   }
 
@@ -2587,8 +2422,9 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
     creation_flags |= CREATE_SUSPENDED;
   }
 
-  BOOL result = ::CreateProcessW(nullptr, cmd_line_buf.data(), nullptr, nullptr, TRUE, creation_flags, env_ptr,
-                                 work_dir, &si.StartupInfo, &pi);
+  BOOL result = ::CreateProcessW(nullptr, cmd_line.data(), nullptr, nullptr, TRUE, creation_flags,
+                                 env_block.empty() ? nullptr : env_block.data(),
+                                 work_dir_wide.empty() ? nullptr : work_dir_wide.c_str(), &si.StartupInfo, &pi);
 
   ::DeleteProcThreadAttributeList(si.lpAttributeList);
 
@@ -2670,19 +2506,7 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
     working_directory_copy = impl_->working_directory;
   }
 
-  std::vector<std::string> args_storage;
-  args_storage.reserve(arguments.size() + 2);
-  args_storage.emplace_back(program);
-  args_storage.insert(args_storage.end(), arguments.begin(), arguments.end());
-
-  std::vector<char*> args;
-  args.reserve(args_storage.size() + 1);
-
-  for (auto& arg : args_storage) {
-    args.emplace_back(const_cast<char*>(arg.c_str()));
-  }
-
-  args.emplace_back(nullptr);
+  const auto args = build_arguments(program, arguments);
 
   const bool use_custom_env = !inherit_env || !env_map_copy.empty();
   std::vector<std::string> envp_storage;
@@ -2696,8 +2520,6 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
 #endif
 
   if (use_custom_env) {
-    EnvironmentMap final_env;
-
     if (inherit_env) {
       if (current_env != nullptr) {
         for (char** env_iter = current_env; *env_iter != nullptr; ++env_iter) {
@@ -2705,13 +2527,9 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
           const size_t eq_pos = entry.find('=');
 
           if (eq_pos != std::string_view::npos) {
-            final_env.emplace(std::string(entry.substr(0U, eq_pos)), std::string(entry.substr(eq_pos + 1U)));
+            env_map_copy.try_emplace(std::string(entry.substr(0U, eq_pos)), entry.substr(eq_pos + 1U));
           }
         }
-      }
-
-      for (const auto& [key, value] : env_map_copy) {
-        final_env[key] = value;
       }
     } else {
       program_paths = get_program_paths(program, env_map_copy);
@@ -2720,13 +2538,11 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
         errno = ENOENT;
         return false;
       }
-
-      final_env = std::move(env_map_copy);
     }
 
-    envp_storage.reserve(final_env.size());
+    envp_storage.reserve(env_map_copy.size());
 
-    for (const auto& [key, value] : final_env) {
+    for (const auto& [key, value] : env_map_copy) {
       std::string tmp_envp;
       tmp_envp.reserve(key.size() + 1U + value.size());
       tmp_envp.append(key);
@@ -2746,13 +2562,11 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
 
   int exec_failure_pipe[2];
 
-  if VUNLIKELY (pipe(exec_failure_pipe) != 0) {
+  if VUNLIKELY (create_process_pipe(exec_failure_pipe) != 0) {
     int err = errno;                                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     CLOG_E("Process: Failed to create exec failure pipe: %s.", strerror(err));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
-
-  fcntl(exec_failure_pipe[1], F_SETFD, FD_CLOEXEC);
 
   const bool create_pg = impl_->create_process_group.load(std::memory_order_acquire);
   const pid_t fork_pid = fork();
@@ -2776,19 +2590,19 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
 
     ::close(exec_failure_pipe[0]);
 
-    dup2(impl_->stdin_pipe[0], STDIN_FILENO);
+    ::dup2(impl_->stdin_pipe[0], STDIN_FILENO);
 
     if (mode == kForwardedMode) {
     } else if (mode == kForwardedOutputMode) {
-      dup2(impl_->stderr_pipe[1], STDERR_FILENO);
+      ::dup2(impl_->stderr_pipe[1], STDERR_FILENO);
     } else if (mode == kForwardedErrorMode) {
-      dup2(impl_->stdout_pipe[1], STDOUT_FILENO);
+      ::dup2(impl_->stdout_pipe[1], STDOUT_FILENO);
     } else if (mode == kMergedMode) {
-      dup2(impl_->stdout_pipe[1], STDOUT_FILENO);
-      dup2(impl_->stdout_pipe[1], STDERR_FILENO);
+      ::dup2(impl_->stdout_pipe[1], STDOUT_FILENO);
+      ::dup2(impl_->stdout_pipe[1], STDERR_FILENO);
     } else {
-      dup2(impl_->stdout_pipe[1], STDOUT_FILENO);
-      dup2(impl_->stderr_pipe[1], STDERR_FILENO);
+      ::dup2(impl_->stdout_pipe[1], STDOUT_FILENO);
+      ::dup2(impl_->stderr_pipe[1], STDERR_FILENO);
     }
 
     close_child_descriptors(exec_failure_pipe[1]);
@@ -2887,6 +2701,14 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
     return false;
   }
 
+#if defined(__linux__) && defined(SYS_pidfd_open)
+  impl_->process_fd = static_cast<int>(::syscall(SYS_pidfd_open, fork_pid, 0U));
+
+  if VUNLIKELY (impl_->process_fd >= 0 && !move_above_stdio(impl_->process_fd)) {
+    ::close(impl_->process_fd);
+    impl_->process_fd = -1;
+  }
+#endif
   return true;
 #endif
 }
@@ -2894,159 +2716,168 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
 void Process::monitor_thread() {
   Impl::current_monitor_ = this;
 
+  while (impl_->monitor_running.load(std::memory_order_acquire) && is_running() &&
+         !impl_->exit_processed.load(std::memory_order_acquire)) {
+    const auto run_id = impl_->run_id.load(std::memory_order_acquire);
 #ifdef _WIN32
-  while (impl_->monitor_running.load(std::memory_order_acquire) &&
-         impl_->state.load(std::memory_order_acquire) == kRunningState) {
-    if (impl_->exit_processed.load(std::memory_order_acquire)) {
-      break;
-    }
+    if (::WaitForSingleObject(impl_->process, kMonitorLoopDelayMs) == WAIT_OBJECT_0) {
+      DWORD exit_code = 0;
 
-    DWORD wait_ret = ::WaitForSingleObject(impl_->process, kMonitorLoopDelayMs);
-
-    if (wait_ret == WAIT_OBJECT_0) {
-      DWORD exit_code_win = 0;
-
-      if (::GetExitCodeProcess(impl_->process, &exit_code_win)) {
-        handle_process_exit(static_cast<int>(exit_code_win), kNormalExitStatus);
-        continue;
+      if VUNLIKELY (!::GetExitCodeProcess(impl_->process, &exit_code)) {
+        break;
       }
 
-      break;
-    }
-
-    read_from_pipes_with_lock();
-  }
-#else
-  struct pollfd fds[3];
-  int nfds = 0;
-
-  while (impl_->monitor_running.load(std::memory_order_acquire) &&
-         impl_->state.load(std::memory_order_acquire) == kRunningState) {
-    if (impl_->exit_processed.load(std::memory_order_acquire)) {
-      break;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    int status;
-
-    const auto pid = static_cast<pid_t>(impl_->process_id.load(std::memory_order_acquire));
-
-    if VUNLIKELY (pid <= 0) {
-      break;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    auto result = waitpid(pid, &status, WNOHANG);
-
-    if (result == pid) {
-      int exit_code = -1;
-      ExitStatus exit_status = kCrashExitStatus;
-
-      if VLIKELY (WIFEXITED(status)) {
-        exit_code = WEXITSTATUS(status);
-        exit_status = kNormalExitStatus;
-      } else if (WIFSIGNALED(status)) {
-        int sig = WTERMSIG(status);
-        exit_code = 128 + sig;
-        exit_status = kCrashExitStatus;
-      }
-
-      handle_process_exit(exit_code, exit_status);
+      handle_process_exit(run_id, static_cast<int>(exit_code));
       continue;
-    } else if (result < 0) {
-      if VUNLIKELY (errno != EINTR && errno != ECHILD) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        break;                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
+    }
+#else
+    int status = 0;
+    pid_t result;
+
+    {
+      std::lock_guard lock(impl_->state_mtx);
+      result = impl_->reap_locked(status);
     }
 
-    nfds = 0;
+    if (result > 0) {
+      handle_process_exit(run_id, status);
+      continue;
+    }
+
+    if VUNLIKELY (result < 0) {
+      break;
+    }
+
+    struct pollfd fds[3];
+    int nfds = 0;
+
+    if (impl_->process_fd >= 0) {
+      fds[nfds++] = {impl_->process_fd, POLLIN, 0};
+    }
 
     if (impl_->stdout_pipe[0] >= 0 && !impl_->stdout_closed.load(std::memory_order_acquire)) {
-      fds[nfds].fd = impl_->stdout_pipe[0];
-      fds[nfds].events = POLLIN;
-      fds[nfds].revents = 0;
-      ++nfds;
+      fds[nfds++] = {impl_->stdout_pipe[0], POLLIN, 0};
     }
 
     if (impl_->stderr_pipe[0] >= 0 && !impl_->stderr_closed.load(std::memory_order_acquire)) {
-      fds[nfds].fd = impl_->stderr_pipe[0];
-      fds[nfds].events = POLLIN;
-      fds[nfds].revents = 0;
-      ++nfds;
+      fds[nfds++] = {impl_->stderr_pipe[0], POLLIN, 0};
     }
 
-    if (nfds > 0) {
-      int poll_ret = ::poll(fds, nfds, 50);
-      (void)poll_ret;
-    } else {
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    constexpr int kPollTimeoutMs{50};
+#ifdef __QNX__
+    if (nfds == 0) {
+      // Wake on child exit without reaping outside state_mtx. Keep stop_monitor_thread() bounded.
+      const auto pid = impl_->process_id.load(std::memory_order_acquire);
+      constexpr uint64_t kTimeoutNs{kPollTimeoutMs * 1000000ULL};
+      siginfo_t info{};
 
-    read_from_pipes_with_lock();
-  }
+      if (pid > 0 &&
+          ::TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, nullptr, &kTimeoutNs, nullptr) >= 0) {
+        (void)::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOWAIT);
+        continue;
+      }
+    }
 #endif
-}
+    if (::poll(fds, nfds, kPollTimeoutMs) <= 0) {
+      continue;
+    }
+#endif
 
-void Process::start_monitor_thread() {
-  impl_->monitor_running.store(true, std::memory_order_release);
-
-  if (Impl::current_monitor_ != this) {
-    impl_->monitor_thread = std::make_unique<std::thread>([this]() { monitor_thread(); });
+    read_from_pipes_with_lock(run_id);
   }
+
+  {
+    std::lock_guard lock(impl_->state_mtx);
+    impl_->monitor_running.store(false, std::memory_order_release);
+  }
+
+  impl_->state_cv.notify_all();
 }
 
 void Process::stop_monitor_thread() {
-  impl_->monitor_running.store(false, std::memory_order_release);
-
   if (Impl::current_monitor_ == this) {
     return;
   }
 
-  if (impl_->monitor_thread && impl_->monitor_thread->joinable()) {
-    impl_->monitor_thread->join();
-  }
+  impl_->monitor_running.store(false, std::memory_order_release);
 
-  impl_->monitor_thread.reset();
+  if (impl_->monitor_thread.joinable()) {
+    impl_->monitor_thread.join();
+  }
 }
 
-void Process::handle_process_exit(int exit_code, ExitStatus status) {
-  bool expected = false;
+void Process::handle_process_exit(uint64_t run_id, int raw_status) {
+  int exit_code = raw_status;
+  ExitStatus status = kNormalExitStatus;
 
-  if (impl_->exit_processed.compare_exchange_strong(expected, true,
-                                                    std::memory_order_acq_rel)) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  {
+    std::lock_guard lock(impl_->state_mtx);
+
+    if (impl_->run_id.load(std::memory_order_acquire) != run_id || !is_running() ||
+        impl_->exit_processed.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+
 #ifdef _WIN32
-    status =
-        normalize_windows_exit_status(status, impl_->forced_termination.exchange(false, std::memory_order_acq_rel));
+    if (impl_->forced_termination) {
+      status = kCrashExitStatus;
+    }
 #else
-    impl_->process_id.store(-1, std::memory_order_release);
+    if (WIFEXITED(raw_status)) {
+      exit_code = WEXITSTATUS(raw_status);
+    } else {
+      exit_code = WIFSIGNALED(raw_status) ? 128 + WTERMSIG(raw_status) : -1;
+      status = kCrashExitStatus;
+    }
+
     const int64_t raw_pgid = impl_->process_group_id.load(std::memory_order_acquire);
 
     if (raw_pgid > 0 && ::kill(-static_cast<pid_t>(raw_pgid), 0) == -1 && errno == ESRCH) {
       impl_->process_group_id.store(-1, std::memory_order_release);
     }
 #endif
-    impl_->exit_code.store(exit_code, std::memory_order_release);
-    impl_->exit_status.store(status, std::memory_order_release);
+  }
 
-    ReadResult result;
+  impl_->exit_code.store(exit_code, std::memory_order_release);
+  impl_->exit_status.store(status, std::memory_order_release);
+  ReadResult result;
 
-    {
-      std::lock_guard lock(impl_->buffer_mtx);
-      result = read_from_pipes();
-    }
+  {
+    std::lock_guard lock(impl_->buffer_mtx);
+    result = read_from_pipes();
+  }
 
-    mark_finished();
-    report_read_result(result, true, true);
+  ExitResult finished{exit_code, status, {}, {}};
+
+  {
+    std::shared_lock lock(impl_->shared_mtx);
+    finished.state_cb = impl_->state_changed_callback;
+    finished.finished_cb = impl_->finished_callback;
+  }
+
+  mark_finished();
+  report_read_result(result, true, &finished);
+}
+
+void Process::invoke_exit_callbacks(ReadDispatch& dispatch) {
+  dispatch.process = nullptr;
+  const auto& exit = *dispatch.finished;
+
+  if (exit.state_cb && !impl_->is_being_destroyed.load(std::memory_order_acquire)) {
+    exit.state_cb(kNotRunningState);
+  }
+
+  if (exit.finished_cb && !impl_->is_being_destroyed.load(std::memory_order_acquire)) {
+    exit.finished_cb(exit.code, exit.status);
   }
 }
 
-void Process::invoke_callbacks_outside_lock(Error error_to_report, bool has_finished, int exit_code_to_report,
-                                            ExitStatus exit_status_to_report, State state_to_report,
-                                            bool has_state_changed, bool has_stdout_data, bool has_stderr_data) {
+void Process::invoke_callbacks_outside_lock(Error error_to_report, std::optional<State> state, const ReadResult* read) {
   if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
     return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   ErrorCallback error_cb;
-  FinishedCallback finished_cb;
   ReadyReadCallback stdout_cb;
   ReadyReadCallback stderr_cb;
   StateChangedCallback state_cb;
@@ -3054,69 +2885,50 @@ void Process::invoke_callbacks_outside_lock(Error error_to_report, bool has_fini
   {
     std::shared_lock lock(impl_->shared_mtx);
 
+    if VUNLIKELY (read && impl_->run_id.load(std::memory_order_acquire) != read->run_id) {
+      return;
+    }
+
     if (error_to_report != kNoError && !impl_->error_reported.exchange(true, std::memory_order_acq_rel)) {
       error_cb = impl_->error_callback;
     }
 
-    if (has_finished) {
-      finished_cb = impl_->finished_callback;
-    }
-
-    if (has_stdout_data) {
+    if (read && read->has_stdout_data) {
       stdout_cb = impl_->ready_read_stdout_callback;
     }
 
-    if (has_stderr_data) {
+    if (read && read->has_stderr_data) {
       stderr_cb = impl_->ready_read_stderr_callback;
     }
 
-    if (has_state_changed) {
+    if (state) {
       state_cb = impl_->state_changed_callback;
     }
   }
 
-  if (stdout_cb) {
-    if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+  if (state_cb && !impl_->is_being_destroyed.load(std::memory_order_acquire)) {
+    state_cb(*state);
+  }
 
+  if (error_cb && !impl_->is_being_destroyed.load(std::memory_order_acquire)) {
+    error_cb(error_to_report);
+  }
+
+  if (!read) {
+    return;
+  }
+
+  auto readable = [this, read]() {
+    return !impl_->is_being_destroyed.load(std::memory_order_acquire) &&
+           impl_->run_id.load(std::memory_order_acquire) == read->run_id;
+  };
+
+  if (stdout_cb && readable()) {
     stdout_cb();
   }
 
-  if (stderr_cb) {
-    if VUNLIKELY (has_stdout_data && ProcessReadDispatch::find(this) == nullptr) {
-      return;
-    }
-
-    if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
+  if (stderr_cb && readable()) {
     stderr_cb();
-  }
-
-  if (state_cb) {
-    if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    state_cb(state_to_report);
-  }
-
-  if (finished_cb) {
-    if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    finished_cb(exit_code_to_report, exit_status_to_report);
-  }
-
-  if (error_cb) {
-    if (impl_->is_being_destroyed.load(std::memory_order_acquire)) {
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    error_cb(error_to_report);
   }
 }
 
