@@ -152,8 +152,8 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
     ImplType type{kPublisher};
   };
 
-  std::atomic<uint32_t> control_id{0};
-  std::atomic<uint64_t> control_generation{0};
+  std::atomic<uint32_t> control_id{0U};
+  std::atomic<uint64_t> control_generation{0U};
   std::atomic<ProxyAPI::Mode> mode{ProxyAPI::kOffline};
 
   std::string current_host_name;
@@ -162,7 +162,7 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::string native_ip;
   std::string token;
 
-  size_t real_max_packet_size{0};
+  size_t real_max_packet_size{0U};
 
   ProxyServer::Config config;
 
@@ -182,7 +182,7 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
 
   bool filter_by_process{false};
   std::vector<std::string> filter_list;
-  uint32_t filter_type{0};
+  uint32_t filter_type{0U};
 
   std::unordered_map<std::string, PubEntry> pub_ptr_map;
   std::unordered_map<std::string, ProxySubEntry> sub_ptr_map;

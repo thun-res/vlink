@@ -99,7 +99,7 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
   std::string name;
   size_t thread_count{0};
-  size_t initialized_workers{0};
+  size_t initialized_workers{0U};
   ThreadPool::Type type{ThreadPool::kNormalType};
   std::atomic<ThreadPool::Strategy> strategy{ThreadPool::kOptimizationStrategy};
   std::vector<std::thread> threads;
