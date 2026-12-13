@@ -3420,6 +3420,7 @@ TEST_SUITE("someip-vsomeip-interop") {
 
       Getter<int> fld_getter("someip://0x4106/1?groups=1&event=0x8002&field=1#tcp", InitType::kWithoutInit);
       apply_someip_sd_props(fld_getter, "10.200.0.2", 0, kInteropSdPort);
+      fld_getter.set_property("someip.sd.ttl", "3");
       REQUIRE(fld_getter.init());
 
       REQUIRE(common_test::wait_until([&] { return std::ifstream("/run/vlink_interop_p1_done").good(); }, 5s));
