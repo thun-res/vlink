@@ -1420,20 +1420,23 @@ std::string format_decimal(double value, int precision = 2) {
   return stream.str();
 }
 
-struct LatencyStats final {
-  double avg{0.0};
-  double p50{0.0};
-  double p90{0.0};
-  double p95{0.0};
-  double p99{0.0};
-  double p999{0.0};
-  double p9999{0.0};
-  double max{0.0};
-  double stddev{0.0};
-};
+struct PublisherStats final {
+  template <typename MsgT>
+  void publish(Publisher<MsgT>& publisher, const MsgT& message, bool measured) {
+    if (!measured) {
+      (void)publisher.publish(message);
+      return;
+    }
 
-struct SendBlockStats final {
-  void add(double value) {
+    const auto before = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+    const bool published = publisher.publish(message);
+    const auto after = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+    const double value = static_cast<double>(after - before) / 1000.0;
+
+    if (published) {
+      ++sent;
+    }
+
     ++count;
     total_us += value;
     max_us = std::max(max_us, value);
@@ -1449,6 +1452,7 @@ struct SendBlockStats final {
     }
   }
 
+  uint64_t sent{0U};
   uint64_t count{0};
   double total_us{0.0};
   double max_us{0.0};
@@ -1480,32 +1484,29 @@ void set_send_block_percentiles(Bench::ScenarioResult& result, std::vector<doubl
   result.p99_send_block_us = get_percentile(samples, 99.0);
 }
 
-LatencyStats calculate_latency_stats(std::vector<double> values) {
-  LatencyStats stats;
-
+void set_latency_stats(Bench::ScenarioResult& result, std::vector<double>& values) {
   if (values.empty()) {
-    return stats;
+    return;
   }
 
   std::sort(values.begin(), values.end());
-  stats.max = values.back();
-  stats.avg = std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
-  stats.p50 = get_percentile(values, 50.0);
-  stats.p90 = get_percentile(values, 90.0);
-  stats.p95 = get_percentile(values, 95.0);
-  stats.p99 = get_percentile(values, 99.0);
-  stats.p999 = get_percentile(values, 99.9);
-  stats.p9999 = get_percentile(values, 99.99);
+  result.max_latency_us = values.back();
+  result.avg_latency_us = std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+  result.p50_latency_us = get_percentile(values, 50.0);
+  result.p90_latency_us = get_percentile(values, 90.0);
+  result.p95_latency_us = get_percentile(values, 95.0);
+  result.p99_latency_us = get_percentile(values, 99.0);
+  result.p999_latency_us = get_percentile(values, 99.9);
+  result.p9999_latency_us = get_percentile(values, 99.99);
 
   double variance = 0.0;
 
   for (const auto value : values) {
-    double diff = value - stats.avg;
+    const double diff = value - result.avg_latency_us;
     variance += diff * diff;
   }
 
-  stats.stddev = std::sqrt(variance / static_cast<double>(values.size()));
-  return stats;
+  result.latency_stddev_us = std::sqrt(variance / static_cast<double>(values.size()));
 }
 
 template <typename MsgT>
@@ -1655,37 +1656,32 @@ size_t scenario_wire_size(const Bench::Scenario& scenario) {
 
 struct Collector final {
   uint64_t start_ns{0};
-  std::atomic<uint64_t> measure_begin_ns{0};
+  std::atomic<uint64_t> measure_begin_ns{std::numeric_limits<uint64_t>::max()};
   std::atomic<uint64_t> measure_end_ns{0};
-  size_t wire_size{0};
   bool enable_latency{false};
 
   std::atomic<uint64_t> first_receive_ns{0};
-  std::atomic<uint64_t> received{0};
   std::atomic<uint64_t> measured_received{0};
-  std::atomic<uint64_t> measured_bytes{0};
-  std::atomic<uint64_t> latency_samples_dropped{0};
-
   std::mutex latency_mtx;
   std::vector<double> latencies_us;
+  uint64_t latency_samples_dropped{0U};
 
   void on_message(uint64_t send_ns) {
-    uint64_t now_ns = steady_time_ns();
-    const uint64_t begin_ns = this->measure_begin_ns.load(std::memory_order_relaxed);
-    const uint64_t end_ns = this->measure_end_ns.load(std::memory_order_relaxed);
-    received.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t now_ns = steady_time_ns();
+    const uint64_t begin_ns = measure_begin_ns.load(std::memory_order_relaxed);
+    const uint64_t end_ns = measure_end_ns.load(std::memory_order_relaxed);
 
-    uint64_t expected = 0;
-    first_receive_ns.compare_exchange_strong(expected, now_ns, std::memory_order_relaxed);
+    if VUNLIKELY (first_receive_ns.load(std::memory_order_relaxed) == 0U) {
+      uint64_t expected = 0;
+      first_receive_ns.compare_exchange_strong(expected, now_ns, std::memory_order_relaxed);
+    }
 
     if (send_ns < begin_ns || send_ns > end_ns || send_ns > now_ns) {
       return;
     }
 
-    measured_received.fetch_add(1, std::memory_order_relaxed);
-    measured_bytes.fetch_add(static_cast<uint64_t>(wire_size), std::memory_order_relaxed);
-
     if (!enable_latency) {
+      measured_received.fetch_add(1, std::memory_order_relaxed);
       return;
     }
 
@@ -1694,8 +1690,25 @@ struct Collector final {
     if (latencies_us.size() < kMaxLatencySamples) {
       latencies_us.push_back(static_cast<double>(now_ns - send_ns) / 1000.0);
     } else {
-      latency_samples_dropped.fetch_add(1, std::memory_order_relaxed);
+      ++latency_samples_dropped;
     }
+  }
+
+  void finish(Bench::ScenarioResult& result, double duration_sec, std::vector<double>& samples) {
+    if (enable_latency) {
+      std::lock_guard lock(latency_mtx);
+      samples = std::move(latencies_us);
+      result.latency_samples_dropped = latency_samples_dropped;
+      result.received = samples.size() + latency_samples_dropped;
+    } else {
+      result.received = measured_received.load(std::memory_order_relaxed);
+    }
+
+    const auto first_ns = first_receive_ns.load(std::memory_order_relaxed);
+    result.first_message_ms = first_ns >= start_ns ? static_cast<double>(first_ns - start_ns) / 1000000.0 : 0.0;
+    result.recv_msgs_per_sec = static_cast<double>(result.received) / duration_sec;
+    result.recv_mb_per_sec = result.recv_msgs_per_sec * static_cast<double>(result.wire_size) / (1024.0 * 1024.0);
+    set_latency_stats(result, samples);
   }
 };
 
@@ -2078,11 +2091,9 @@ template <typename MsgT>
 bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResult& result, std::string& error) {
   Collector collector;
   collector.start_ns = steady_time_ns();
-  collector.measure_begin_ns.store(std::numeric_limits<uint64_t>::max(), std::memory_order_relaxed);
-  collector.measure_end_ns.store(std::numeric_limits<uint64_t>::max(), std::memory_order_relaxed);
-  collector.wire_size = BenchCodec<MsgT>::wire_size(scenario.payload_size);
   collector.enable_latency = scenario.suite == Bench::kLatencySuite;
-  const auto runtime_url = make_runtime_url(scenario, collector.wire_size);
+  result.wire_size = BenchCodec<MsgT>::wire_size(scenario.payload_size);
+  const auto runtime_url = make_runtime_url(scenario, result.wire_size);
 
   std::vector<std::unique_ptr<MessageLoop>> subscriber_loops;
 
@@ -2191,24 +2202,19 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
 
   ResourceSampler resource_sampler;
   bool sampler_started = false;
-  std::atomic<uint64_t> measured_sent{0};
-  std::atomic<uint64_t> measured_bytes{0};
   std::atomic_bool start_flag{false};
   std::atomic_bool publisher_thread_failed{false};
-  std::vector<SendBlockStats> publisher_send_block(static_cast<size_t>(scenario.publishers));
+  std::vector<PublisherStats> publisher_stats(static_cast<size_t>(scenario.publishers));
   std::vector<std::thread> publisher_threads;
   publisher_threads.reserve(static_cast<size_t>(scenario.publishers));
   uint64_t publish_begin_ns = 0;
   uint64_t publish_end_ns = 0;
-  uint64_t baseline_time_ns = 0;
-  std::atomic<uint64_t> publish_measure_begin_ns{std::numeric_limits<uint64_t>::max()};
-  std::atomic<uint64_t> publish_measure_end_ns{0};
+  uint64_t measure_begin_ns = 0;
   ElapsedTimer publisher_cpu(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kMicro);
 
   for (int i = 0; i < scenario.publishers; ++i) {
-    publisher_threads.emplace_back([&scenario, &start_flag, &publish_begin_ns, &publish_end_ns, &publisher_send_block,
-                                    &publish_measure_begin_ns, &publish_measure_end_ns, &publishers, &measured_sent,
-                                    &measured_bytes, &collector, &publisher_thread_failed, index = i]() {
+    publisher_threads.emplace_back([&scenario, &start_flag, &publish_begin_ns, &publish_end_ns, &measure_begin_ns,
+                                    &publisher_stats, &publishers, &publisher_thread_failed, index = i]() {
       try {
         MsgT message_template = BenchCodec<MsgT>::create_template(scenario.payload_size);
 
@@ -2236,7 +2242,8 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
         }
 
         uint64_t next_time_ns = publish_begin_ns;
-        auto& send_block = publisher_send_block.at(static_cast<size_t>(index));
+        auto& publisher = *publishers.at(static_cast<size_t>(index));
+        auto& stats = publisher_stats.at(static_cast<size_t>(index));
 
         while (!Bench::stop_requested() && ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano) < publish_end_ns) {
           const uint64_t now_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
@@ -2257,24 +2264,7 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
 
             BenchCodec<MsgT>::stamp(message_template, scenario.payload_size, seq++, static_cast<uint32_t>(index),
                                     send_ns);
-
-            const bool in_measure_window = send_ns >= publish_measure_begin_ns.load(std::memory_order_relaxed) &&
-                                           send_ns <= publish_measure_end_ns.load(std::memory_order_relaxed);
-            bool published = false;
-
-            if (in_measure_window) {
-              const uint64_t before_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-              published = publishers.at(static_cast<size_t>(index))->publish(message_template);
-              const uint64_t after_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-              send_block.add(static_cast<double>(after_publish_ns - before_publish_ns) / 1000.0);
-            } else {
-              published = publishers.at(static_cast<size_t>(index))->publish(message_template);
-            }
-
-            if (published && in_measure_window) {
-              measured_sent.fetch_add(1, std::memory_order_relaxed);
-              measured_bytes.fetch_add(static_cast<uint64_t>(collector.wire_size), std::memory_order_relaxed);
-            }
+            stats.publish(publisher, message_template, send_ns >= measure_begin_ns);
           }
 
           if (scenario.rate_pattern != Bench::kMaxRatePattern && rate_hz > 0) {
@@ -2293,19 +2283,15 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
   }
 
   publish_begin_ns = steady_time_ns();
-  baseline_time_ns = publish_begin_ns + static_cast<uint64_t>(scenario.warmup_ms) * 1000000ULL;
-  const uint64_t measure_end_ns =
-      baseline_time_ns + static_cast<uint64_t>(std::max(scenario.duration_ms, 1)) * 1000000ULL;
-  publish_end_ns = measure_end_ns;
-  collector.measure_begin_ns.store(baseline_time_ns, std::memory_order_relaxed);
-  collector.measure_end_ns.store(measure_end_ns, std::memory_order_relaxed);
-  publish_measure_begin_ns.store(baseline_time_ns, std::memory_order_relaxed);
-  publish_measure_end_ns.store(measure_end_ns, std::memory_order_relaxed);
+  measure_begin_ns = publish_begin_ns + static_cast<uint64_t>(scenario.warmup_ms) * 1000000ULL;
+  publish_end_ns = measure_begin_ns + static_cast<uint64_t>(std::max(scenario.duration_ms, 1)) * 1000000ULL;
+  collector.measure_begin_ns.store(measure_begin_ns, std::memory_order_relaxed);
+  collector.measure_end_ns.store(publish_end_ns, std::memory_order_relaxed);
   publisher_cpu.start();
   start_flag.store(true, std::memory_order_release);
 
   if (scenario.warmup_ms > 0) {
-    sleep_until_or_stop_unchecked(baseline_time_ns);
+    sleep_until_or_stop_unchecked(measure_begin_ns);
     resource_sampler.start();
     sampler_started = true;
   }
@@ -2338,10 +2324,22 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
   }
 
   result.transport = get_transport_from_url(scenario.url);
-  result.wire_size = collector.wire_size;
-  result.sent = measured_sent.load(std::memory_order_relaxed);
-  result.received = collector.measured_received.load(std::memory_order_relaxed);
   result.pub_cpu_ms = publisher_cpu_ms;
+  const double duration_sec = static_cast<double>(std::max(scenario.duration_ms, 1)) / 1000.0;
+  std::vector<double> latency_samples;
+  collector.finish(result, duration_sec, latency_samples);
+
+  size_t retained_count = 0;
+  double total_us = 0.0;
+
+  for (const auto& worker : publisher_stats) {
+    result.sent += worker.sent;
+    retained_count += worker.samples.size();
+    result.send_block_samples += worker.count;
+    total_us += worker.total_us;
+    result.max_send_block_us = std::max(result.max_send_block_us, worker.max_us);
+  }
+
   const auto subscriber_count = static_cast<uint64_t>(scenario.subscribers);
   result.expected = subscriber_count != 0 && result.sent > std::numeric_limits<uint64_t>::max() / subscriber_count
                         ? std::numeric_limits<uint64_t>::max()
@@ -2353,56 +2351,23 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
     return false;
   }
 
-  auto first_ns = collector.first_receive_ns.load(std::memory_order_relaxed);
-
-  if (first_ns != 0) {
-    result.first_message_ms =
-        first_ns >= collector.start_ns ? static_cast<double>(first_ns - collector.start_ns) / 1000000.0 : 0.0;
-  }
-
-  double duration_sec = static_cast<double>(std::max(scenario.duration_ms, 1)) / 1000.0;
   result.send_msgs_per_sec = static_cast<double>(result.sent) / duration_sec;
-  result.recv_msgs_per_sec = static_cast<double>(result.received) / duration_sec;
-  result.send_mb_per_sec =
-      static_cast<double>(measured_bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0) / duration_sec;
-  result.recv_mb_per_sec =
-      static_cast<double>(collector.measured_bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0) / duration_sec;
+  result.send_mb_per_sec = result.send_msgs_per_sec * static_cast<double>(result.wire_size) / (1024.0 * 1024.0);
 
-  {
-    std::lock_guard lock(collector.latency_mtx);
-    auto stats = calculate_latency_stats(collector.latencies_us);
-    result.avg_latency_us = stats.avg;
-    result.p50_latency_us = stats.p50;
-    result.p90_latency_us = stats.p90;
-    result.p95_latency_us = stats.p95;
-    result.p99_latency_us = stats.p99;
-    result.p999_latency_us = stats.p999;
-    result.p9999_latency_us = stats.p9999;
-    result.max_latency_us = stats.max;
-    result.latency_stddev_us = stats.stddev;
-    result.latency_samples_dropped = collector.latency_samples_dropped.load(std::memory_order_relaxed);
-  }
+  if (!publisher_stats.empty()) {
+    auto& samples = publisher_stats.front().samples;
+    samples.reserve(retained_count);
 
-  {
-    std::vector<double> all_send_block_us;
-    size_t retained_count = 0;
-    double total_us = 0.0;
-    for (const auto& worker : publisher_send_block) {
-      retained_count += worker.samples.size();
-      result.send_block_samples += worker.count;
-      total_us += worker.total_us;
-      result.max_send_block_us = std::max(result.max_send_block_us, worker.max_us);
+    for (size_t i = 1; i < publisher_stats.size(); ++i) {
+      const auto& next = publisher_stats[i].samples;
+      samples.insert(samples.end(), next.begin(), next.end());
     }
 
-    all_send_block_us.reserve(retained_count);
-    for (const auto& worker : publisher_send_block) {
-      all_send_block_us.insert(all_send_block_us.end(), worker.samples.begin(), worker.samples.end());
-    }
-
-    set_send_block_percentiles(result, all_send_block_us);
-    result.avg_send_block_us =
-        result.send_block_samples ? total_us / static_cast<double>(result.send_block_samples) : 0.0;
+    set_send_block_percentiles(result, samples);
   }
+
+  result.avg_send_block_us =
+      result.send_block_samples ? total_us / static_cast<double>(result.send_block_samples) : 0.0;
 
   result.success = true;
 
@@ -2445,8 +2410,6 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   ResourceSampler resource_sampler;
   bool sampler_started = false;
 
-  uint64_t measured_sent = 0;
-  uint64_t measured_bytes = 0;
   ElapsedTimer pub_cpu(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kMicro);
   pub_cpu.start();
   MsgT message_template = BenchCodec<MsgT>::create_template(options.payload_size);
@@ -2454,9 +2417,8 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   const uint64_t publish_begin_ns =
       options.wait_start ? shared_start_ns : ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
   const uint64_t measure_begin_ns = publish_begin_ns + static_cast<uint64_t>(options.warmup_ms) * 1000000ULL;
-  const uint64_t measure_end_ns =
+  const uint64_t publish_end_ns =
       measure_begin_ns + static_cast<uint64_t>(std::max(options.duration_ms, 1)) * 1000000ULL;
-  const uint64_t publish_end_ns = measure_end_ns;
   const bool idle_worker = (options.rate_pattern == Bench::kFixedRatePattern && options.rate_hz <= 0) ||
                            (options.rate_pattern == Bench::kBurstRatePattern && options.burst_messages <= 0);
 
@@ -2471,7 +2433,7 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
 
   uint64_t next_time_ns = publish_begin_ns;
   uint64_t seq = 1;
-  SendBlockStats send_block;
+  PublisherStats stats;
 
   if (idle_worker && !sampler_started) {
     if (!sleep_until_or_stop(measure_begin_ns, error)) {
@@ -2510,24 +2472,7 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
 
       BenchCodec<MsgT>::stamp(message_template, options.payload_size, seq,
                               static_cast<uint32_t>(options.publisher_index), send_ns);
-
-      const bool in_measure_window = send_ns >= measure_begin_ns && send_ns <= measure_end_ns;
-      bool published = false;
-
-      if (in_measure_window) {
-        const uint64_t before_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-        published = publisher.publish(message_template);
-        const uint64_t after_publish_ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-        send_block.add(static_cast<double>(after_publish_ns - before_publish_ns) / 1000.0);
-      } else {
-        published = publisher.publish(message_template);
-      }
-
-      if (published && in_measure_window) {
-        ++measured_sent;
-        measured_bytes += result.wire_size;
-      }
-
+      stats.publish(publisher, message_template, send_ns >= measure_begin_ns);
       ++seq;
     }
 
@@ -2548,19 +2493,17 @@ bool run_pub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
     resource_sampler.stop(result.cpu_usage, result.memory_usage);
   }
 
-  result.sent = measured_sent;
+  result.sent = stats.sent;
   result.pub_cpu_ms = static_cast<double>(pub_cpu.get()) / 1000.0;
-  double duration_sec = static_cast<double>(std::max(options.duration_ms, 1)) / 1000.0;
-  result.send_msgs_per_sec = static_cast<double>(measured_sent) / duration_sec;
-  result.send_mb_per_sec = static_cast<double>(measured_bytes) / (1024.0 * 1024.0) / duration_sec;
+  const double duration_sec = static_cast<double>(std::max(options.duration_ms, 1)) / 1000.0;
+  result.send_msgs_per_sec = static_cast<double>(result.sent) / duration_sec;
+  result.send_mb_per_sec = result.send_msgs_per_sec * static_cast<double>(result.wire_size) / (1024.0 * 1024.0);
 
-  {
-    set_send_block_percentiles(result, send_block.samples);
-    result.avg_send_block_us = send_block.count ? send_block.total_us / static_cast<double>(send_block.count) : 0.0;
-    result.max_send_block_us = send_block.max_us;
-    result.send_block_samples = send_block.count;
-    send_block_samples_out = std::move(send_block.samples);
-  }
+  set_send_block_percentiles(result, stats.samples);
+  result.avg_send_block_us = stats.count ? stats.total_us / static_cast<double>(stats.count) : 0.0;
+  result.max_send_block_us = stats.max_us;
+  result.send_block_samples = stats.count;
+  send_block_samples_out = std::move(stats.samples);
 
   result.success = true;
   return true;
@@ -2570,10 +2513,6 @@ template <typename MsgT>
 bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioResult& result,
                          std::vector<double>& latency_samples, std::string& error) {
   Collector collector;
-  collector.start_ns = 0;
-  collector.measure_begin_ns.store(std::numeric_limits<uint64_t>::max(), std::memory_order_relaxed);
-  collector.measure_end_ns.store(std::numeric_limits<uint64_t>::max(), std::memory_order_relaxed);
-  collector.wire_size = BenchCodec<MsgT>::wire_size(options.payload_size);
   collector.enable_latency = options.enable_latency;
 
   Subscriber<MsgT> subscriber(apply_qos_profile_to_url(options.url, options.qos_profile), InitType::kWithoutInit);
@@ -2654,37 +2593,10 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   }
 
   result.transport = get_transport_from_url(options.url);
-  result.wire_size = collector.wire_size;
-  result.received = collector.measured_received.load(std::memory_order_relaxed);
+  result.wire_size = BenchCodec<MsgT>::wire_size(options.payload_size);
   result.sub_cpu_ms = static_cast<double>(sub_cpu.get()) / 1000.0;
-
-  auto first_ns = collector.first_receive_ns.load(std::memory_order_relaxed);
-
-  if (first_ns != 0) {
-    result.first_message_ms =
-        first_ns >= collector.start_ns ? static_cast<double>(first_ns - collector.start_ns) / 1000000.0 : 0.0;
-  }
-
-  double duration_sec = static_cast<double>(std::max(options.duration_ms, 1)) / 1000.0;
-  result.recv_msgs_per_sec = static_cast<double>(result.received) / duration_sec;
-  result.recv_mb_per_sec =
-      static_cast<double>(collector.measured_bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0) / duration_sec;
-
-  {
-    std::lock_guard lock(collector.latency_mtx);
-    latency_samples = collector.latencies_us;
-    auto stats = calculate_latency_stats(collector.latencies_us);
-    result.avg_latency_us = stats.avg;
-    result.p50_latency_us = stats.p50;
-    result.p90_latency_us = stats.p90;
-    result.p95_latency_us = stats.p95;
-    result.p99_latency_us = stats.p99;
-    result.p999_latency_us = stats.p999;
-    result.p9999_latency_us = stats.p9999;
-    result.max_latency_us = stats.max;
-    result.latency_stddev_us = stats.stddev;
-    result.latency_samples_dropped = collector.latency_samples_dropped.load(std::memory_order_relaxed);
-  }
+  const double duration_sec = static_cast<double>(std::max(options.duration_ms, 1)) / 1000.0;
+  collector.finish(result, duration_sec, latency_samples);
 
   result.success = true;
   return true;
@@ -3305,6 +3217,14 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
   pub_results.reserve(pub_result_paths.size());
   sub_results.reserve(sub_result_paths.size());
 
+  const auto append_samples = [](std::vector<double>& dest, std::vector<double>&& samples) {
+    if (dest.empty()) {
+      dest = std::move(samples);
+    } else {
+      dest.insert(dest.end(), samples.begin(), samples.end());
+    }
+  };
+
   for (const auto& path : pub_result_paths) {
     Bench::ScenarioResult worker_result;
     std::vector<double> latency_samples;
@@ -3315,10 +3235,7 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
       return false;
     }
 
-    if (!send_block_samples.empty()) {
-      all_send_block_samples.insert(all_send_block_samples.end(), send_block_samples.begin(), send_block_samples.end());
-    }
-
+    append_samples(all_send_block_samples, std::move(send_block_samples));
     pub_results.emplace_back(std::move(worker_result));
   }
 
@@ -3332,10 +3249,7 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
       return false;
     }
 
-    if (!latency_samples.empty()) {
-      all_latency_samples.insert(all_latency_samples.end(), latency_samples.begin(), latency_samples.end());
-    }
-
+    append_samples(all_latency_samples, std::move(latency_samples));
     sub_results.emplace_back(std::move(worker_result));
   }
 
@@ -3405,28 +3319,7 @@ bool run_process_pubsub_case(const Bench::RunOptions& options, const Bench::Scen
     error = "received more messages than the measured delivery cohort";
   }
 
-  if (!all_latency_samples.empty()) {
-    auto stats = calculate_latency_stats(std::move(all_latency_samples));
-    result.avg_latency_us = stats.avg;
-    result.p50_latency_us = stats.p50;
-    result.p90_latency_us = stats.p90;
-    result.p95_latency_us = stats.p95;
-    result.p99_latency_us = stats.p99;
-    result.p999_latency_us = stats.p999;
-    result.p9999_latency_us = stats.p9999;
-    result.max_latency_us = stats.max;
-    result.latency_stddev_us = stats.stddev;
-  } else if (!sub_results.empty()) {
-    result.avg_latency_us = 0.0;
-    result.p50_latency_us = 0.0;
-    result.p90_latency_us = 0.0;
-    result.p95_latency_us = 0.0;
-    result.p99_latency_us = 0.0;
-    result.p999_latency_us = 0.0;
-    result.p9999_latency_us = 0.0;
-    result.max_latency_us = 0.0;
-    result.latency_stddev_us = 0.0;
-  }
+  set_latency_stats(result, all_latency_samples);
 
   if (!all_send_block_samples.empty()) {
     set_send_block_percentiles(result, all_send_block_samples);
@@ -4213,7 +4106,8 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
 
       if VUNLIKELY (ok && scenario.suite != kSerializationSuite &&
                     (scenario_result.sent == 0 || scenario_result.received == 0)) {
-        scenario_error = scenario_result.sent == 0 ? "benchmark sent no messages" : "benchmark received no messages";
+        scenario_error = scenario_result.sent == 0 ? "no messages sent during the measurement window"
+                                                   : "no measured messages received by the end of the drain period";
         ok = false;
       }
 
