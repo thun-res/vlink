@@ -644,16 +644,17 @@ decoded << wire;
 | --- | --- | --- | --- |
 | Linux | `lib` | `.so` | `libmy_plugin.so` |
 | macOS | `lib` | `.dylib` | `libmy_plugin.dylib` |
-| Windows | 无 | `.dll` | `my_plugin.dll` |
+| Windows (MSVC) | 无 | `.dll` | `my_plugin.dll` |
+| Windows (MinGW) | `lib` | `.dll` | `libmy_plugin.dll` |
 
 默认搜索顺序：
 
 - 环境变量 `VLINK_PLUGIN_DIR` 列出的目录（逗号或空格分隔，最高优先级）
 - 当前工作目录
-- 可执行文件所在目录及其 `../lib64`、`../lib`、`./lib64`、`./lib`
+- 应用目录及其 `../lib64`、`../lib`、`./lib64`、`./lib`。应用目录默认为可执行文件所在目录，可通过 `Plugin::default_search_path(app_dir)` 指定
 - 系统目录 `/lib64`、`/lib`
 
-`load()` 的 `search_paths` 参数可替换默认搜索路径；`dir_name` 是追加在每个 search path 下的可选子目录，并不是独立或优先搜索的绝对目录。例如 `dir_name="plugins"` 会依次检查 `<search_path>/plugins/<library>`。`VLINK_PLUGIN_DIR` 的运行期定义见 13.20。
+`load()` 的 `search_paths` 可替换默认搜索路径，`dir_name` 指定每个搜索目录下的子目录。例如 `dir_name="plugins"` 会依次检查 `<search_path>/plugins/<library>`。传入 `resolved_path` 可在加载成功后获取实际选中的路径。`VLINK_PLUGIN_DIR` 的运行期定义见 13.20。
 
 #### 13.12.3 用法
 

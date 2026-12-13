@@ -90,6 +90,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 #include "./logger.h"
 #include "./macros.h"
@@ -160,9 +162,10 @@ class VLINK_EXPORT Plugin final {
    * (comma or whitespace separated), the current working directory, the executable
    * directory, and the system library directories appropriate for the platform.
    *
+   * @param local_app_dir  Executable directory to search from (defaults to the current application).
    * @return Deque of directory paths searched left to right.
    */
-  [[nodiscard]] static std::deque<std::string> default_search_path();
+  [[nodiscard]] static std::deque<std::string> default_search_path(const std::string& local_app_dir = {});
 
   /**
    * @brief Loads a shared library that implements interface @c T and returns a tracked handle.
@@ -181,13 +184,14 @@ class VLINK_EXPORT Plugin final {
    * @param version_minor  Required interface minor version.
    * @param dir_name       Optional subdirectory tried under each entry of @p search_paths.
    * @param search_paths   Ordered fallback search list.  Default: @c default_search_path().
+   * @param resolved_path  Optional output receiving the selected library path on success.
    * @param function_name  Symbol name of the construction entry point.
    * @return @c shared_ptr<T> owning the plugin instance, or @c nullptr on failure.
    */
   template <class T>
   [[nodiscard]] std::shared_ptr<T> load(
       const std::string& lib_name, uint16_t version_major, uint16_t version_minor, const std::string& dir_name = "",
-      const std::deque<std::string>& search_paths = default_search_path(),
+      const std::deque<std::string>& search_paths = default_search_path(), std::string* resolved_path = nullptr,
       const std::string& function_name = VLINK_MACRO_STRING_GET(VLINK_PLUGIN_CREATE_FUNC_NAME));
 
   /**
@@ -273,7 +277,7 @@ class VLINK_EXPORT Plugin final {
   Handle load_and_create(const std::string& plugin_id, const std::string& lib_name, uint16_t version_major,
                          uint16_t version_minor, const std::string& dir_name,
                          const std::deque<std::string>& search_paths, const std::string& function_name,
-                         std::shared_ptr<PluginEntry>* plugin_entry);
+                         std::shared_ptr<PluginEntry>& plugin_entry, std::string* resolved_path);
 
   bool unload(const std::string& plugin_complex_id);
 
@@ -295,20 +299,21 @@ class VLINK_EXPORT Plugin final {
 template <class T>
 inline std::shared_ptr<T> Plugin::load(const std::string& lib_name, uint16_t version_major, uint16_t version_minor,
                                        const std::string& dir_name, const std::deque<std::string>& search_paths,
-                                       const std::string& function_name) {
+                                       std::string* resolved_path, const std::string& function_name) {
   static_assert(!T::get_plugin_id().empty(), "Plugin id can not be empty.");
 
   std::shared_ptr<PluginEntry> plugin_entry;
   auto* handle = load_and_create(T::get_plugin_id().data(), lib_name, version_major, version_minor, dir_name,
-                                 search_paths, function_name, &plugin_entry);
+                                 search_paths, function_name, plugin_entry, resolved_path);
 
   if VUNLIKELY (!handle) {
     return nullptr;
   }
 
-  return std::shared_ptr<T>(static_cast<T*>(handle), [plugin_entry = std::move(plugin_entry)](T* interface_ptr) {
-    destroy(std::move(plugin_entry), interface_ptr);
-  });
+  return std::shared_ptr<T>(static_cast<T*>(handle),
+                            [plugin_entry = std::move(plugin_entry)](T* interface_ptr) mutable {
+                              destroy(std::move(plugin_entry), interface_ptr);
+                            });
 }
 
 template <class T>

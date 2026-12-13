@@ -46,17 +46,16 @@ namespace {
 
 std::string plugin_library_filename(const std::string& lib_name) {
 #if defined(_WIN32) || defined(_WIN64)
+#ifdef __MINGW32__
+  return "lib" + lib_name + ".dll";
+#else
   return lib_name + ".dll";
+#endif
 #elif defined(__APPLE__)
   return "lib" + lib_name + ".dylib";
 #else
   return "lib" + lib_name + ".so";
 #endif
-}
-
-std::deque<std::string> plugin_runtime_search_paths() {
-  const auto app_dir = std::filesystem::path(Utils::get_app_dir());
-  return {app_dir.string(), (app_dir / ".." / "lib").lexically_normal().string()};
 }
 
 bool has_runtime_plugin(const std::string& lib_name, const std::deque<std::string>& paths) {
@@ -265,12 +264,18 @@ TEST_SUITE("base-Plugin") {
     std::filesystem::create_directories(third_dir);
     const ScopedPluginEnv env("VLINK_PLUGIN_DIR", " " + first + ", " + second + " " + third + " ");
 
-    auto paths = Plugin::default_search_path();
+    const auto app_dir = base_dir.generic_string();
+    const auto paths = Plugin::default_search_path(app_dir);
 
-    REQUIRE(paths.size() >= 3u);
+    REQUIRE(paths.size() >= 9u);
     CHECK_EQ(paths[0], first);
     CHECK_EQ(paths[1], second);
     CHECK_EQ(paths[2], third);
+    CHECK_EQ(paths[4], app_dir);
+    CHECK_EQ(paths[5], app_dir + "/../lib64");
+    CHECK_EQ(paths[6], app_dir + "/../lib");
+    CHECK_EQ(paths[7], app_dir + "/lib64");
+    CHECK_EQ(paths[8], app_dir + "/lib");
   }
 
   TEST_CASE("all entries in default_search_path are non-empty strings") {
@@ -338,7 +343,7 @@ TEST_SUITE("base-Plugin") {
   TEST_CASE("load returns nullptr when the create symbol name is missing") {
     Plugin plugin;
     auto result = plugin.load<MyTestInterface>("__definitely_does_not_exist__", 1, 0, "", {vlink::Utils::get_tmp_dir()},
-                                               "missing_create");
+                                               nullptr, "missing_create");
     CHECK_EQ(result, nullptr);
   }
 
@@ -365,7 +370,7 @@ TEST_SUITE("base-Plugin") {
 
 #ifdef VLINK_SUPPORT_INTRA
   TEST_CASE("load unload and destroy succeed for an installed transport plugin") {
-    const auto search_paths = plugin_runtime_search_paths();
+    const auto search_paths = Plugin::default_search_path();
 
     if (!has_runtime_plugin("vlink-intra", search_paths)) {
       return;
@@ -374,8 +379,11 @@ TEST_SUITE("base-Plugin") {
     Plugin plugin;
     plugin.set_log_level(Logger::Level::kWarn);
 
-    auto first = plugin.load<TransportPluginInterface>("vlink-intra", 1, 0, "", search_paths);
+    std::string resolved_path;
+    auto first = plugin.load<TransportPluginInterface>("vlink-intra", 1, 0, "", search_paths, &resolved_path);
     REQUIRE(first != nullptr);
+    CHECK(std::filesystem::is_regular_file(resolved_path));
+    CHECK_EQ(std::filesystem::path(resolved_path).filename().string(), plugin_library_filename("vlink-intra"));
     CHECK(plugin.has_loaded<TransportPluginInterface>("vlink-intra"));
     CHECK_EQ(first->get_transport_type(), TransportType::kIntra);
 
@@ -389,11 +397,12 @@ TEST_SUITE("base-Plugin") {
     CHECK(plugin.unload<TransportPluginInterface>("vlink-intra"));
     CHECK_FALSE(plugin.has_loaded<TransportPluginInterface>("vlink-intra"));
 
+    transport.reset();
     first.reset();
   }
 
   TEST_CASE("load returns nullptr when the plugin factory rejects the requested interface") {
-    const auto search_paths = plugin_runtime_search_paths();
+    const auto search_paths = Plugin::default_search_path();
 
     if (!has_runtime_plugin("vlink-intra", search_paths)) {
       return;
@@ -406,7 +415,7 @@ TEST_SUITE("base-Plugin") {
   }
 
   TEST_CASE("concurrent unload reports exactly one removal") {
-    const auto search_paths = plugin_runtime_search_paths();
+    const auto search_paths = Plugin::default_search_path();
 
     if (!has_runtime_plugin("vlink-intra", search_paths)) {
       return;
