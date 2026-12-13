@@ -13,6 +13,7 @@ cc_defaults {
         "-Wno-unused-parameter",
         "-fvisibility=hidden",
     ],
+    rtti: true,
     cpp_std: "c++17",
 }
 
@@ -80,10 +81,16 @@ cc_library_shared {
 }
 
 // libvlink-dds
-cc_defaults {
-    name: "libvlink-dds-defaults",
+cc_library_shared {
+    name: "libvlink-dds",
     defaults: [
         "libvlink-defaults",
+    ],
+    // vendor_available: true,
+    srcs: [
+        "src/transports/dds/*.cc",
+        "src/transports/dds/builtin/2_x/BuiltInRaw.cxx",
+        "src/transports/dds/builtin/2_x/BuiltInRawPubSubTypes.cxx",
     ],
     local_include_dirs: [
         "src/transports/dds",
@@ -99,30 +106,6 @@ cc_defaults {
         "libfastrtps",
         "libfastcdr",
     ],
-}
-
-// Fast DDS uses dynamic_cast when registering these TopicDataType subclasses.
-cc_library_static {
-    name: "libvlink-dds-types",
-    defaults: ["libvlink-dds-defaults"],
-    // vendor_available: true,
-    rtti: true,
-    srcs: [
-        "src/transports/dds/dds_topic.cc",
-        "src/transports/dds/builtin/2_x/BuiltInRawPubSubTypes.cxx",
-    ],
-}
-
-cc_library_shared {
-    name: "libvlink-dds",
-    defaults: ["libvlink-dds-defaults"],
-    // vendor_available: true,
-    srcs: [
-        "src/transports/dds/*.cc",
-        "src/transports/dds/builtin/2_x/BuiltInRaw.cxx",
-    ],
-    exclude_srcs: ["src/transports/dds/dds_topic.cc"],
-    static_libs: ["libvlink-dds-types"],
 }
 
 // libvlink-ddsc
@@ -330,6 +313,7 @@ cc_library_shared {
         "-DVLINK_SUPPORT_DDSC",
     ],
     shared_libs: [
+        "libcrypto",
         "libvlink",
         "libvlink-intra",
         "libvlink-dds",
@@ -471,6 +455,8 @@ cc_binary {
     defaults: [
         "libvlink-defaults",
     ],
+    // AOSP builds the protobuf printer base classes without RTTI.
+    rtti: false,
     srcs: [
         "cli/eproto/*.cc",
     ],
@@ -604,38 +590,109 @@ cc_binary {
 }
 
 // vlink-test
-cc_binary {
-    name: "vlink-test",
-    defaults: [
-        "libvlink-defaults",
-    ],
-    srcs: [
-        "test/*.cc",
-        "test/base/*.cc",
-        "test/idl/*.proto",
-    ],
-    local_include_dirs: [
-        "test",
-        "include/vlink",
-        "thirdparty/doctest/include",
-    ],
+cc_defaults {
+    name: "vlink-test-defaults",
+    defaults: ["libvlink-defaults"],
+    local_include_dirs: ["include/vlink"],
     cppflags: [
+        "-DVLINK_ENABLE_LAUNCHER",
         "-DVLINK_ENABLE_SECURITY",
-        "-DVLINK_ENABLE_SQLITE",
         "-DVLINK_SUPPORT_INTRA",
         "-DVLINK_SUPPORT_DDS",
         "-DVLINK_SUPPORT_DDSC",
-        "-DVLINK_TEST_SUPPORT_SECURITY",
-        "-DVLINK_TEST_SUPPORT_PROTOBUF",
     ],
     shared_libs: [
         "libvlink",
         "libvlink-intra",
         "libvlink-dds",
         "libvlink-ddsc",
+        "libvlink-launcher_api",
+    ],
+}
+
+cc_library_shared {
+    name: "libvlink_launcher_test_plugin",
+    defaults: ["vlink-test-defaults"],
+    srcs: ["test/launcher/launcher_test_plugin.cc"],
+}
+
+cc_library_shared {
+    name: "libvlink_launcher_test_single_plugin",
+    defaults: ["vlink-test-defaults"],
+    srcs: ["test/launcher/launcher_test_single_plugin.cc"],
+}
+
+cc_binary {
+    name: "vlink_launcher_test_standalone",
+    defaults: ["vlink-test-defaults"],
+    srcs: ["test/launcher/launcher_test_standalone.cc"],
+}
+
+cc_library_static {
+    name: "libvlink-test-proto",
+    srcs: ["test/idl/*.proto"],
+    proto: {
+        type: "full",
+        export_proto_headers: true,
+    },
+}
+
+cc_binary {
+    name: "vlink-test",
+    defaults: ["vlink-test-defaults"],
+    required: [
+        "vlink-launcher",
+        "libvlink_launcher_test_plugin",
+        "libvlink_launcher_test_single_plugin",
+        "vlink_launcher_test_standalone",
+    ],
+    srcs: [
+        "test/*.cc",
+        "test/base/*.cc",
+        "test/extension/*.cc",
+        "test/impl/*.cc",
+        "test/launcher/*_test.cc",
+        "test/transports/*.cc",
+        "test/zerocopy/*.cc",
+    ],
+    local_include_dirs: [
+        "test",
+        "thirdparty/bitsery/include",
+        "thirdparty/doctest/include",
+        "thirdparty/json/include",
+    ],
+    cppflags: [
+        "-DVLINK_ENABLE_SQLITE",
+        "-DVLINK_TEST_SUPPORT_SQLITE",
+        "-DVLINK_TEST_SUPPORT_SECURITY",
+        "-DVLINK_TEST_SUPPORT_PROTOBUF",
+        "-DVLINK_LAUNCHER_BIN=\"/system/bin/vlink-launcher\"",
+        "-DVLINK_LAUNCHER_TEST_STANDALONE_BIN=\"/system/bin/vlink_launcher_test_standalone\"",
+    ],
+    multilib: {
+        lib32: {cppflags: ["-DVLINK_LAUNCHER_TEST_PLUGIN_DIR=\"/system/lib\""]},
+        lib64: {cppflags: ["-DVLINK_LAUNCHER_TEST_PLUGIN_DIR=\"/system/lib64\""]},
+    },
+    shared_libs: [
+        "libvlink-launcher_server",
         "libcrypto",
         "libfastrtps",
-        "libprotobuf-cpp-lite",
+        "libsqlite",
+        "libprotobuf-cpp-full",
     ],
-    proto: {type: "lite"},
+    static_libs: ["libvlink-test-proto"],
+}
+
+cc_binary {
+    name: "vlink-c-test",
+    defaults: ["libvlink-defaults"],
+    srcs: [
+        "src/external/c_api/test/c_api_test.c",
+        "src/external/c_api/test/c_api_schema_test.cc",
+    ],
+    cflags: ["-DVLINK_ENABLE_SECURITY"],
+    shared_libs: [
+        "libvlink-c_api",
+        "libvlink",
+    ],
 }

@@ -12,6 +12,7 @@ cc_defaults {
         "-Wno-implicit-fallthrough",
         "-Wno-unused-parameter",
     ],
+    rtti: true,
     cpp_std: "c++17",
 }
 
@@ -221,6 +222,7 @@ cc_prebuilt_library_shared {
         "include",
     ],
     shared_libs: [
+        "libcrypto",
         "libvlink",
         "libvlink-intra",
         "libvlink-dds",
@@ -282,6 +284,16 @@ cc_prebuilt_binary {
     owner: "vlink",
     vendor_available: true,
     srcs: ["bin/vlink-launcher"],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+        "libvlink-proxy_api",
+        "libvlink-proxy_server",
+        "libvlink-launcher_api",
+        "libvlink-launcher_server",
+    ],
     check_elf_files: false,
     strip: {
         none: true,
