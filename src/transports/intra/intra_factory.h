@@ -74,6 +74,8 @@ class IntraFactory final : public AbstractFactory<IntraID> {
 // IntraNode
 class IntraNode final : public AbstractObject<IntraID>, public std::enable_shared_from_this<IntraNode> {
  public:
+  using AbstractObject<IntraID>::extract_req_resp_callback;
+
   explicit IntraNode(const IntraID&);
 
   ~IntraNode() override;

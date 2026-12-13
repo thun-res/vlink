@@ -1763,8 +1763,8 @@ TEST_SUITE("ddsc-qos") {
     CHECK_EQ(pub.get_property("ssl.verify"), "0");
     CHECK_THROWS_AS(pub.init(), Exception::RuntimeError);
     CHECK_FALSE(pub.publish(Bytes{0x01}, true));
-    CHECK(pub.deinit());
     CHECK_FALSE(pub.has_inited());
+    CHECK_FALSE(pub.deinit());
   }
 
   TEST_CASE("latency and lost tracking can be enabled and disabled") {

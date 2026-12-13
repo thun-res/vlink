@@ -452,6 +452,8 @@ class AbstractObject : public AbstractNode {
  protected:
   [[nodiscard]] std::recursive_mutex& object_mutex() const noexcept { return mtx_; }
 
+  [[nodiscard]] typename ReqRespCallbackMap::node_type extract_req_resp_callback(NodeImpl* impl);
+
  private:
   void apply_deferred_removals();
 
@@ -938,6 +940,13 @@ inline void AbstractObject<FilterT>::erase_impl_callbacks(NodeImpl* impl) {
   msg_callback_map_.erase(impl);
   intra_msg_callback_map_.erase(impl);
   status_callback_map_.erase(impl);
+}
+
+template <typename FilterT>
+inline typename AbstractObject<FilterT>::ReqRespCallbackMap::node_type
+AbstractObject<FilterT>::extract_req_resp_callback(NodeImpl* impl) {
+  std::lock_guard lock(mtx_);
+  return req_resp_callback_map_.extract(impl);
 }
 
 template <typename FilterT>

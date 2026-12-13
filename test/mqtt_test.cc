@@ -344,9 +344,9 @@ TEST_SUITE("mqtt-init") {
       prop_dom_wildcard.set_property("mqtt.auto_reconnect", "false");
       prop_dom_wildcard.set_property("mqtt.connect_timeout", "1");
       CHECK_THROWS_AS((void)prop_dom_wildcard.init(), std::exception);
-      CHECK_FALSE(prop_dom_wildcard.listen([](const int&) {}));
-      REQUIRE(prop_dom_wildcard.deinit());
+      CHECK_THROWS_AS((void)prop_dom_wildcard.listen([](const int&) {}), std::exception);
       CHECK_FALSE(prop_dom_wildcard.has_inited());
+      CHECK_FALSE(prop_dom_wildcard.deinit());
 
       prop_dom_wildcard.set_property("mqtt.domain", "0");
       REQUIRE(prop_dom_wildcard.init());

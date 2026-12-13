@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
@@ -199,7 +200,7 @@ inline bool Getter<ValueT, SecT>::init() {
     return false;
   }
 
-  const bool listened = listen_bytes([this](const Bytes& data) {
+  auto on_message = [this](const Bytes& data) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -380,14 +381,19 @@ inline bool Getter<ValueT, SecT>::init() {
 
       deliver(value, std::move(lock));
     }
-  });
+  };
 
-  if VUNLIKELY (!listened) {
-    Node<GetterImpl, SecT>::deinit();
-    return false;
+  try {
+    if VLIKELY (listen_bytes(std::move(on_message))) {
+      return true;
+    }
+  } catch (const std::exception&) {
+    (void)Node<GetterImpl, SecT>::deinit();
+    throw;
   }
 
-  return true;
+  (void)Node<GetterImpl, SecT>::deinit();
+  return false;
 }
 
 template <typename ValueT, SecurityType SecT>

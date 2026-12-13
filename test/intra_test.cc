@@ -31,6 +31,7 @@
 #include <future>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -1514,6 +1515,43 @@ TEST_SUITE("intra-method") {
     });
 
     CHECK(common_test::wait_until([&connected_event] { return connected_event.load(std::memory_order_acquire); }, 1s));
+  }
+
+  TEST_CASE("server listen retries with a new handler after a connection callback throws") {
+    const std::string url = "intra://server_listen_retry?event=e#direct";
+    int connections = 0;
+    int disconnections = 0;
+    auto on_connection = [&connections, &disconnections](bool connected) {
+      if (connected) {
+        if (++connections == 2) {
+          throw std::runtime_error("reject connection");
+        }
+      } else if (++disconnections == 1) {
+        throw std::logic_error("reject disconnection");
+      }
+    };
+    Client<int, int> client(url);
+    Client<int, int> peer(url);
+    client.detect_connected(on_connection);
+    peer.detect_connected(on_connection);
+
+    Server<int, int> server(url);
+    Subscriber<int> subscriber(url);
+    REQUIRE(subscriber.listen([&server](const int&) {
+      CHECK_THROWS_AS(server.listen([](const int&, int& reply) { reply = 1; }), std::runtime_error);
+    }));
+    REQUIRE(Publisher<int>(url).publish(1));
+    CHECK_FALSE(client.is_connected());
+    CHECK_EQ(disconnections, 2);
+    REQUIRE(server.listen([](const int&, int& reply) { reply = 2; }));
+    CHECK_EQ(connections, 4);
+
+    int reply = 0;
+    REQUIRE(client.invoke(0, reply, 1s));
+    CHECK_EQ(reply, 2);
+    REQUIRE(server.deinit());
+    CHECK_FALSE(client.is_connected());
+    CHECK_EQ(disconnections, 4);
   }
 
   TEST_CASE("client without a server reports connection state and rpc failure") {
@@ -3156,6 +3194,23 @@ TEST_SUITE("intra-field") {
     auto val = getter.get();
     REQUIRE(val.has_value());
     CHECK_EQ(*val, 5678);
+  }
+
+  TEST_CASE("getter init retries with the same listener after the initial callback throws") {
+    int calls = 0;
+    Setter<Bytes> setter("intra://getter_init_retry#direct");
+    setter.set(Bytes{1});
+    Getter<Bytes> getter("intra://getter_init_retry#direct", InitType::kWithoutInit);
+    REQUIRE(getter.listen([&calls](const Bytes&) {
+      if (++calls == 1) {
+        throw std::runtime_error("reject initial value");
+      }
+    }));
+
+    CHECK_THROWS_AS(getter.init(), std::runtime_error);
+    CHECK_FALSE(getter.has_inited());
+    REQUIRE(getter.init());
+    CHECK_EQ(calls, 2);
   }
 
   TEST_CASE("getter listen callback fires on setter write") {
