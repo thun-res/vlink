@@ -48,6 +48,23 @@ TEST_SUITE("extension-SomeipSerializer") {
     CHECK(writer.position() == 5U);
   }
 
+  TEST_CASE("padding advances both writers and leaves the destination intact on overflow") {
+    std::array<uint8_t, 300> storage;
+    storage.fill(0xff);
+    vlink::SomeipSerializer::Writer writer(storage.data(), storage.size());
+    auto measure = writer.size_only();
+
+    REQUIRE(writer.pad(299U));
+    REQUIRE(measure.pad(299U));
+    CHECK_FALSE(writer.pad(2U));
+    CHECK_FALSE(measure.pad(2U));
+    CHECK(writer.position() == 299U);
+    CHECK(measure.position() == writer.position());
+    CHECK(storage.front() == 0U);
+    CHECK(storage[298] == 0U);
+    CHECK(storage.back() == 0xff);
+  }
+
   TEST_CASE("writer backfills a byte-count length without moving its cursor") {
     std::array<uint8_t, 8> storage{};
     vlink::SomeipSerializer::Writer writer(storage.data(), storage.size());

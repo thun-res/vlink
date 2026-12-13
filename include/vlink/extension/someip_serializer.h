@@ -157,6 +157,14 @@ class VLINK_EXPORT Writer final {
   [[nodiscard]] bool append(const uint8_t* data, size_t size) noexcept;
 
   /**
+   * @brief Appends zero-filled padding, or just advances a size-only cursor.
+   *
+   * @param size  Number of padding bytes.
+   * @return @c false if the padding does not fit, leaving the cursor unchanged.
+   */
+  [[nodiscard]] bool pad(size_t size) noexcept;
+
+  /**
    * @brief Appends the low @p width bytes of @p value in the configured byte order.
    *
    * @param value  Unsigned value containing the bits to encode.
@@ -2218,8 +2226,7 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
 
     if constexpr (DynamicT) {
       if (writer.is_size_only()) {
-        return writer.append(nullptr, body_size) &&
-               writer.end_length_delimited(length_position, data_position, length_width);
+        return writer.pad(body_size) && writer.end_length_delimited(length_position, data_position, length_width);
       }
     }
 
