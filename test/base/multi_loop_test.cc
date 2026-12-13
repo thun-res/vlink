@@ -619,6 +619,34 @@ TEST_SUITE("base-MultiLoop") {
     }
   }
 
+  TEST_CASE("restart after a synchronous exception joins the previous workers outside the pool lock") {
+    std::promise<void> entered;
+    std::promise<void> armed;
+    std::promise<void> retiring;
+    std::promise<bool> returned;
+    MultiLoop loop(2);
+
+    REQUIRE(loop.post_task([&entered, &returned, gate = retiring.get_future()] {
+      entered.set_value();
+      returned.set_value(gate.wait_for(3s) == std::future_status::ready);
+    }));
+    REQUIRE(loop.post_task([&armed, &retiring] {
+      retiring.set_value_at_thread_exit();
+      armed.set_value();
+    }));
+
+    loop.register_idle_handler([&entered, &armed] {
+      entered.get_future().wait();
+      armed.get_future().wait();
+      throw std::runtime_error("idle failed");
+    });
+    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+
+    loop.register_idle_handler([&loop] { loop.quit(); });
+    REQUIRE(loop.run());
+    CHECK(returned.get_future().get());
+  }
+
   TEST_CASE("worker initializers finish before the begin handler on every start") {
     std::atomic<unsigned> initialized{0U};
     unsigned begin_count = 0U;

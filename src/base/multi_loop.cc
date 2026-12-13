@@ -250,7 +250,7 @@ void MultiLoop::on_begin() {
 
     std::lock_guard lock(impl_->state->pool_mtx);
     impl_->state->shutdown_by_destructor = false;
-    impl_->state->thread_pool = std::move(thread_pool);
+    impl_->state->thread_pool.swap(thread_pool);
   } catch (const std::system_error& ex) {
     CLOG_E("MultiLoop: Failed to start workers (%s).", ex.what());
     quit(true);
