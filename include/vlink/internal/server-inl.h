@@ -313,7 +313,7 @@ template <typename ReqT, typename RespT, SecurityType SecT>
 template <bool HasPtrT>
 inline bool Server<ReqT, RespT, SecT>::reply_bytes(uint64_t req_id, const Bytes& resp_data, bool is_sync,
                                                    [[maybe_unused]] Bytes* resp_data_ptr) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire) && !(is_sync && this->get_safety_quit())) {
     if constexpr (HasPtrT) {
       if constexpr (SecT == SecurityType::kWithoutSecurity) {
         if (resp_data_ptr->is_loaned()) {

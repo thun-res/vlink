@@ -309,6 +309,26 @@ TEST_SUITE("intra-init") {
     CHECK_EQ(optional_response.value(), "pong:ok");
   }
 
+  TEST_CASE("safety quit finishes an active synchronous reply before deinit") {
+    Server<std::string, std::string> server(IntraTransport("finish_reply", "null"));
+    Client<std::string, std::string> client("intra://finish_reply?event=null");
+    std::promise<void> entered;
+    server.set_safety_quit(true);
+    REQUIRE(server.listen([&server, &entered](const std::string& req, std::string& resp) {
+      entered.set_value();
+      CHECK(common_test::wait_until([&server] { return !server.has_inited(); }, 2s));
+      resp = req;
+    }));
+    REQUIRE(client.wait_for_connected(1s));
+
+    std::string response;
+    std::thread caller([&client, &response] { CHECK(client.invoke(std::string("ping"), response, 3s)); });
+    CHECK(entered.get_future().wait_for(2s) == std::future_status::ready);
+    CHECK(server.deinit());
+    caller.join();
+    CHECK_EQ(response, "ping");
+  }
+
   TEST_CASE("set ser type keeps schema family in sync") {
     MESSAGE("[intra-init] set ser type keeps schema family in sync");
 
