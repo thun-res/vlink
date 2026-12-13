@@ -28,40 +28,6 @@
 namespace vlink {
 namespace webviz {
 
-namespace detail {
-
-static constexpr size_t kMaxFlatbufferDepth = 64U;
-
-template <typename VisitorT>
-bool scalar_type(reflection::BaseType type, const VisitorT& visit) {
-  switch (type) {
-    case reflection::Bool:
-      return visit(bool{});
-    case reflection::Byte:
-      return visit(int8_t{});
-    case reflection::UByte:
-      return visit(uint8_t{});
-    case reflection::Short:
-      return visit(int16_t{});
-    case reflection::UShort:
-      return visit(uint16_t{});
-    case reflection::Int:
-      return visit(int32_t{});
-    case reflection::UInt:
-      return visit(uint32_t{});
-    case reflection::Long:
-      return visit(int64_t{});
-    case reflection::ULong:
-      return visit(uint64_t{});
-    case reflection::Float:
-      return visit(float{});
-    case reflection::Double:
-      return visit(double{});
-    default:
-      return false;
-  }
-}
-
 class FlatbufferWriter final {
  public:
   FlatbufferWriter(const reflection::Schema& schema, flatbuffers::FlatBufferBuilder& builder)
@@ -182,6 +148,38 @@ class FlatbufferWriter final {
   }
 
  private:
+  static constexpr size_t kMaxFlatbufferDepth = 64U;
+
+  template <typename VisitorT>
+  static bool scalar_type(reflection::BaseType type, const VisitorT& visit) {
+    switch (type) {
+      case reflection::Bool:
+        return visit(bool{});
+      case reflection::Byte:
+        return visit(int8_t{});
+      case reflection::UByte:
+        return visit(uint8_t{});
+      case reflection::Short:
+        return visit(int16_t{});
+      case reflection::UShort:
+        return visit(uint16_t{});
+      case reflection::Int:
+        return visit(int32_t{});
+      case reflection::UInt:
+        return visit(uint32_t{});
+      case reflection::Long:
+        return visit(int64_t{});
+      case reflection::ULong:
+        return visit(uint64_t{});
+      case reflection::Float:
+        return visit(float{});
+      case reflection::Double:
+        return visit(double{});
+      default:
+        return false;
+    }
+  }
+
   const reflection::Object& object_type(const reflection::Type& type) const {
     return *schema_.objects()->Get(type.index());
   }
@@ -438,8 +436,6 @@ class FlatbufferWriter final {
   flatbuffers::FlatBufferBuilder& builder_;
 };
 
-}  // namespace detail
-
 bool write_flatbuffer_mapping(const reflection::Schema& schema, const FieldReader& fields,
                               flatbuffers::FlatBufferBuilder& builder) {
   if VUNLIKELY (!schema.root_table()) {
@@ -448,8 +444,7 @@ bool write_flatbuffer_mapping(const reflection::Schema& schema, const FieldReade
 
   flatbuffers::uoffset_t root = 0;
 
-  if VUNLIKELY (!detail::FlatbufferWriter(schema, builder)
-                     .table(*schema.root_table(), fields, fields.view(""), {}, root)) {
+  if VUNLIKELY (!FlatbufferWriter(schema, builder).table(*schema.root_table(), fields, fields.view(""), {}, root)) {
     return false;
   }
 
