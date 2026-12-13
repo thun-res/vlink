@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "./base/condition_variable.h"
+#include "./base/helpers.h"
 #include "./base/memory_pool.h"
 
 #if __has_include(<unistd.h>)
@@ -70,8 +71,7 @@
 // #pragma comment(lib, "Iphlpapi.lib")
 // #pragma comment(lib, "ws2_32.lib")
 
-#include <codecvt>
-#include <locale>
+#include "./private/windows_thread.h"
 
 #else
 
@@ -430,47 +430,22 @@ std::string get_tmp_dir() noexcept {
 
 std::string get_env(const std::string& key, const std::string& default_value) noexcept {
 #ifdef _WIN32
-  int wlen = MultiByteToWideChar(CP_UTF8, 0, key.c_str(), -1, nullptr, 0);
+  const auto name = Helpers::string_to_wstring(key);
+  const DWORD size = ::GetEnvironmentVariableW(name.c_str(), nullptr, 0);
 
-  if (wlen == 0) {
+  if (size == 0U) {
     return default_value;
   }
 
-  std::wstring wname(wlen, L'\0');
+  std::wstring value(size, L'\0');
+  const DWORD length = ::GetEnvironmentVariableW(name.c_str(), value.data(), size);
 
-  if (MultiByteToWideChar(CP_UTF8, 0, key.c_str(), -1, wname.data(), wlen) == 0) {
+  if VUNLIKELY (length >= size) {
     return default_value;
   }
 
-  DWORD size = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
-
-  if (size == 0) {
-    return default_value;
-  }
-
-  std::wstring wvalue(size, L'\0');
-
-  if (GetEnvironmentVariableW(wname.c_str(), wvalue.data(), size) == 0) {
-    return default_value;
-  }
-
-  int len = WideCharToMultiByte(CP_UTF8, 0, wvalue.c_str(), -1, nullptr, 0, nullptr, nullptr);
-
-  if (len == 0) {
-    return default_value;
-  }
-
-  std::string value(len, '\0');
-
-  if (WideCharToMultiByte(CP_UTF8, 0, wvalue.c_str(), -1, value.data(), len, nullptr, nullptr) == 0) {
-    return default_value;
-  }
-
-  if (!value.empty() && value.back() == '\0') {
-    value.pop_back();
-  }
-
-  return value;
+  value.resize(length);
+  return Helpers::wstring_to_string(value);
 #else
   const char* value = std::getenv(key.c_str());
 
@@ -484,9 +459,17 @@ std::string get_env(const std::string& key, const std::string& default_value) no
 
 bool set_env(const std::string& key, const std::string& value, bool force) noexcept {
 #ifdef _WIN32
-  (void)force;
+  const auto name = Helpers::string_to_wstring(key);
 
-  return ::_putenv_s(key.c_str(), value.c_str()) == 0;
+  if (!force && ::GetEnvironmentVariableW(name.c_str(), nullptr, 0) != 0U) {
+    return true;
+  }
+
+  if VUNLIKELY (::_wputenv_s(name.c_str(), Helpers::string_to_wstring(value).c_str()) != 0) {
+    return false;
+  }
+
+  return !value.empty() || ::SetEnvironmentVariableW(name.c_str(), L"") != FALSE;
 #else
   return ::setenv(key.c_str(), value.c_str(), static_cast<int>(force)) == 0;
 #endif
@@ -494,7 +477,13 @@ bool set_env(const std::string& key, const std::string& value, bool force) noexc
 
 bool unset_env(const std::string& key) noexcept {
 #ifdef _WIN32
-  return ::SetEnvironmentVariable(key.c_str(), nullptr);  // NOLINT(readability-implicit-bool-conversion)
+  const auto name = Helpers::string_to_wstring(key);
+
+  if (::GetEnvironmentVariableW(name.c_str(), nullptr, 0) == 1U) {
+    return ::SetEnvironmentVariableW(name.c_str(), nullptr) != FALSE;
+  }
+
+  return ::_wputenv_s(name.c_str(), L"") == 0;
 #else
   return ::unsetenv(key.c_str()) == 0;
 #endif
@@ -1313,78 +1302,37 @@ void set_console_utf8_output() noexcept {
 }
 
 bool set_thread_name(const std::string& name, std::thread* thread) noexcept {
-  std::thread::native_handle_type native_handle;
-#ifdef _MSC_VER
-  std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;
-  std::wstring wname = converter.from_bytes(name);
-
-  if (thread) {
-    native_handle = thread->native_handle();
-  } else {
-    native_handle = ::GetCurrentThread();
-  }
-
-  return SUCCEEDED(::SetThreadDescription(native_handle, wname.c_str()));
+#ifdef _WIN32
+  const auto wname = Helpers::string_to_wstring(name);
+  return SUCCEEDED(::SetThreadDescription(windows_thread_handle(thread), wname.c_str()));
 #elif defined(__linux__) || defined(__QNX__)
-
-  if (thread) {
-    native_handle = thread->native_handle();
-  } else {
-    native_handle = ::pthread_self();
-  }
-
-  return ::pthread_setname_np(native_handle, name.c_str()) == 0;
+  const auto handle = thread ? thread->native_handle() : ::pthread_self();
+  return ::pthread_setname_np(handle, name.c_str()) == 0;
 #else
   (void)name;
   (void)thread;
-  (void)native_handle;
-  // ::fprintf(stderr, "Not support pthread_setname_np.\n");
-  // ::fflush(stderr);
-
   return false;
 #endif
 }
 
 bool set_thread_priority(int priority_level, int policy, std::thread* thread) noexcept {
-  std::thread::native_handle_type native_handle;
-#ifdef _MSC_VER
+#ifdef _WIN32
   (void)policy;
-
-  if (thread) {
-    native_handle = thread->native_handle();
-  } else {
-    native_handle = ::GetCurrentThread();
-  }
-
-  return ::SetThreadPriority(native_handle, priority_level) != FALSE;
+  return ::SetThreadPriority(windows_thread_handle(thread), priority_level) != FALSE;
 #elif defined(__linux__) || defined(__QNX__) || defined(__APPLE__)
+  const auto handle = thread ? thread->native_handle() : ::pthread_self();
+  sched_param sch{};
 
-  if (thread) {
-    native_handle = thread->native_handle();
-  } else {
-    native_handle = ::pthread_self();
-  }
-
-  sched_param sch;
-  int default_policy = 0;
-
-  ::pthread_getschedparam(native_handle, &default_policy, &sch);
-
-  if (policy < 0) {
-    policy = default_policy;
+  if (policy < 0 && ::pthread_getschedparam(handle, &policy, &sch) != 0) {
+    return false;
   }
 
   sch.sched_priority = priority_level;
-
-  return ::pthread_setschedparam(native_handle, policy, &sch) == 0;
+  return ::pthread_setschedparam(handle, policy, &sch) == 0;
 #else
   (void)priority_level;
   (void)policy;
   (void)thread;
-  (void)native_handle;
-  // ::fprintf(stderr, "Not support pthread_setschedparam.\n");
-  // ::fflush(stderr);
-
   return false;
 #endif
 }
@@ -1394,7 +1342,7 @@ bool set_thread_affinity(const uint32_t* cpus, size_t count, std::thread* thread
     return false;
   }
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
   cpu_set_t requested;
   CPU_ZERO(&requested);
 
@@ -1406,11 +1354,16 @@ bool set_thread_affinity(const uint32_t* cpus, size_t count, std::thread* thread
     CPU_SET(cpus[i], &requested);
   }
 
-  const auto handle = thread ? thread->native_handle() : ::pthread_self();
   cpu_set_t effective;
-
+#ifdef __ANDROID__
+  const pid_t tid = thread ? ::pthread_gettid_np(thread->native_handle()) : 0;
+  return ::sched_setaffinity(tid, sizeof(requested), &requested) == 0 &&
+         ::sched_getaffinity(tid, sizeof(effective), &effective) == 0 && CPU_EQUAL(&requested, &effective);
+#else
+  const auto handle = thread ? thread->native_handle() : ::pthread_self();
   return ::pthread_setaffinity_np(handle, sizeof(requested), &requested) == 0 &&
          ::pthread_getaffinity_np(handle, sizeof(effective), &effective) == 0 && CPU_EQUAL(&requested, &effective);
+#endif
 #elif defined(_WIN32) || defined(__QNX__)
   uintptr_t mask = 0U;
 
@@ -1422,11 +1375,8 @@ bool set_thread_affinity(const uint32_t* cpus, size_t count, std::thread* thread
     mask |= uintptr_t{1} << cpus[i];
   }
 
-#ifdef _MSC_VER
-  const auto handle = thread ? thread->native_handle() : ::GetCurrentThread();
-  return ::SetThreadAffinityMask(handle, mask) != 0;
-#elif defined(_WIN32)
-  return thread == nullptr && ::SetThreadAffinityMask(::GetCurrentThread(), mask) != 0;
+#ifdef _WIN32
+  return ::SetThreadAffinityMask(windows_thread_handle(thread), mask) != 0;
 #else
   return thread == nullptr && mask <= UINT32_MAX && ::ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(mask)) == 0;
 #endif

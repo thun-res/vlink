@@ -318,8 +318,8 @@ VLINK_EXPORT bool set_thread_name(const std::string& name, std::thread* thread =
  * @details
  * On Linux wraps @c pthread_setschedparam.  Real-time policies require @c CAP_SYS_NICE
  * or an adequate @c RLIMIT_RTPRIO.  POSIX policy constants (@c SCHED_FIFO, @c SCHED_RR,
- * @c SCHED_OTHER) come from @c <sched.h>, which callers must include.  On Windows the
- * value is mapped to a thread priority class or silently ignored.
+ * @c SCHED_OTHER) come from @c <sched.h>, which callers must include.  Windows passes
+ * @p priority_level to @c SetThreadPriority and ignores @p policy.
  *
  * @param priority_level  Policy-dependent priority value.
  * @param policy          Scheduling policy; @c -1 leaves the existing policy untouched.
@@ -346,9 +346,9 @@ VLINK_EXPORT bool set_thread_affinity(const uint32_t* cpus, size_t count, std::t
  *
  * @details
  * Bit @c i of @p core_mask corresponds to core @c i, so @c 0b0101 pins to cores @c 0 and
- * @c 2.  Uses @c pthread_setaffinity_np on Linux, @c SetThreadAffinityMask on Windows,
- * and @c ThreadCtl(@c _NTO_TCTL_RUNMASK) on QNX (calling thread only; returns @c false
- * when @p thread targets a different thread on QNX).
+ * @c 2.  Uses @c pthread_setaffinity_np on Linux, @c sched_setaffinity on Android,
+ * @c SetThreadAffinityMask on Windows and @c ThreadCtl(@c _NTO_TCTL_RUNMASK) on QNX
+ * (calling thread only on QNX).
  *
  * @param core_mask  Bitmask of CPU cores.
  * @param thread     Thread to pin, or @c nullptr for the calling thread.  Default: @c nullptr.
