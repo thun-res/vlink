@@ -130,7 +130,7 @@ namespace format {
 
 namespace detail {
 
-using Traits::detail::RemoveCvref;
+using Traits::RemoveCvref;
 
 template <typename TypeT, typename = void>
 struct IsOutputIteratorImpl final : std::false_type {};

@@ -44,6 +44,7 @@
  * | @c GreaterComparable    | @c OT supports both @c operator< and @c operator> with @c T.     |
  * | @c Operatorable<OT,T>   | @c OT supports stream insertion and extraction with @c T.        |
  * | @c IsAtomic<T>          | @c T is a @c std::atomic specialisation.                         |
+ * | @c RemoveCvref<T>       | Removes reference and top-level cv-qualifiers from @c T.         |
  * | @c IsSharedPtr<T>       | @c T is a @c std::shared_ptr (or derived) specialisation.        |
  * | @c RemoveSharedPtr<T>   | Removes a single @c std::shared_ptr wrapper from @c T.           |
  * | @c has_member<T>(f)     | Compile-time member-access probe used by @c VLINK_HAS_MEMBER.    |
@@ -69,6 +70,7 @@
 #include <atomic>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 namespace vlink {
 
@@ -183,8 +185,11 @@ struct IsAtomic : std::false_type {};
 template <typename T>
 struct IsAtomic<std::atomic<T>> : std::true_type {};
 
-namespace detail {
-
+/**
+ * @brief Removes references and top-level cv-qualifiers from @p T.
+ *
+ * @tparam T  Source type.
+ */
 template <typename T>
 #if defined(__cpp_lib_remove_cvref) && __cpp_lib_remove_cvref >= 201711L
 using RemoveCvref = std::remove_cvref_t<T>;
@@ -193,12 +198,12 @@ using RemoveCvref = std::remove_cv_t<std::remove_reference_t<T>>;
 #endif
 
 template <typename T, typename WeakT>
-struct IsSharedPtrBase : std::false_type {};
+struct SharedPtrBase : std::false_type {};
 
 template <typename T, typename ElementT>
-struct IsSharedPtrBase<T, std::weak_ptr<ElementT>> : std::is_base_of<std::shared_ptr<ElementT>, T> {};
-
-}  // namespace detail
+struct SharedPtrBase<T, std::weak_ptr<ElementT>> : std::is_base_of<std::shared_ptr<ElementT>, T> {
+  using Pointee = ElementT;
+};
 
 /**
  * @struct IsSharedPtr
@@ -210,7 +215,7 @@ template <typename T, typename = void>
 struct IsSharedPtr : std::false_type {};
 
 template <typename T>
-struct IsSharedPtr<T, std::void_t<typename T::weak_type>> : detail::IsSharedPtrBase<T, typename T::weak_type> {};
+struct IsSharedPtr<T, std::void_t<typename T::weak_type>> : SharedPtrBase<T, typename T::weak_type> {};
 
 /**
  * @struct RemoveSharedPtr
@@ -229,7 +234,7 @@ struct RemoveSharedPtr {
 
 template <typename T>
 struct RemoveSharedPtr<T, true> {
-  using Type = typename T::element_type;  ///< Element type unwrapped from the shared_ptr.
+  using Type = std::remove_extent_t<typename IsSharedPtr<T>::Pointee>;  ///< Element type of the shared_ptr.
 };
 
 /**

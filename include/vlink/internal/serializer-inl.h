@@ -107,7 +107,7 @@ inline const message_type_support_callbacks_t* get_ros2_msg_callbacks() noexcept
 template <typename T>
 inline constexpr Type get_type_of() noexcept {
   if constexpr (Traits::IsSharedPtr<T>::value) {
-    if constexpr (!std::is_same_v<typename T::weak_type, std::weak_ptr<typename T::element_type>>) {
+    if constexpr (std::is_array_v<typename Traits::IsSharedPtr<T>::Pointee>) {
       return kUnknownType;
     }
   }
