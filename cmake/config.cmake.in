@@ -12,6 +12,12 @@ endif()
 
 if(NOT TARGET @PROJECT_NAMESPACE@@PROJECT_NAME@)
   find_package(Threads ${@PROJECT_NAME@_FIND_ARGS})
+  if(NOT @BUILD_SHARED_LIBS@
+     AND @ENABLE_SECURITY@
+     AND NOT TARGET OpenSSL::Crypto
+  )
+    find_package(OpenSSL ${@PROJECT_NAME@_FIND_ARGS} COMPONENTS Crypto)
+  endif()
   include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@-targets.cmake")
 endif()
 
