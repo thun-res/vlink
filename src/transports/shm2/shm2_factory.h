@@ -315,6 +315,8 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
   bool reply(uint64_t channel, const Bytes& resp_data);
 
  private:
+  [[nodiscard]] bool can_receive_locked();
+
   alignas(64) std::atomic<uint64_t> seq_{0};
   std::atomic_bool quit_flag_{false};
 
@@ -334,7 +336,6 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
   iox2_notifier_h notifier_{nullptr};
 
   std::mutex mtx_;
-  std::mutex receive_mtx_;
 
   struct ServerLoanEntry {
     std::unique_ptr<iox2_response_mut_t> storage;

@@ -923,12 +923,10 @@ Shm2Server::Shm2Server(const ShmID2& id) {
   Shm2Factory::PollCallback poll_cb = [this, ctx]() {
     drain_listener_events(&ctx->listener, "server req-listener");
 
-    bool has_requests = false;
-
     {
-      std::lock_guard receive_lock(receive_mtx_);
+      std::lock_guard lock(mtx_);
 
-      if (iox2_server_has_requests(&server_, &has_requests) != IOX2_OK || !has_requests) {
+      if (!can_receive_locked()) {
         return;
       }
     }
@@ -1069,20 +1067,10 @@ void Shm2Server::process_message() {
     iox2_active_request_h active_req_handle{nullptr};
 
     {
-      std::lock_guard receive_lock(receive_mtx_);
+      std::lock_guard lock(mtx_);
 
-      bool has_requests = false;
-
-      if (iox2_server_has_requests(&server_, &has_requests) != IOX2_OK || !has_requests) {
+      if (!can_receive_locked()) {
         break;
-      }
-
-      {
-        std::lock_guard lock(mtx_);
-
-        if VUNLIKELY (active_req_ != nullptr) {
-          break;
-        }
       }
 
       if VUNLIKELY (iox2_server_receive(&server_, &active_req_storage, &active_req_handle) != IOX2_OK ||
@@ -1303,6 +1291,11 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
   }
 
   return true;
+}
+
+bool Shm2Server::can_receive_locked() {
+  bool has_requests = false;
+  return active_req_ == nullptr && iox2_server_has_requests(&server_, &has_requests) == IOX2_OK && has_requests;
 }
 
 // Shm2Client
