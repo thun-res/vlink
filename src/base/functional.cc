@@ -28,11 +28,11 @@
 #include <functional>
 
 namespace vlink {
-namespace detail {
 
-[[noreturn]] void throw_bad_function_call() { throw std::bad_function_call(); }
+// FunctionTarget
 
-}  // namespace detail
+[[noreturn]] void FunctionTarget::throw_bad_function_call() { throw std::bad_function_call(); }
+
 }  // namespace vlink
 
 #endif
