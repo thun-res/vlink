@@ -1,0 +1,14 @@
+[[module]]
+name = "consumer"
+mode = "process"
+group = "perception"
+remaps = { "shm://" = "shm2://" }
+
+[[module]]
+name = "sensor"
+mode = "process"
+group = "sensors"
+required = false
+depends_on = []
+params = { max_samples = 0 }
+remaps = { "shm://" = "shm2://" }

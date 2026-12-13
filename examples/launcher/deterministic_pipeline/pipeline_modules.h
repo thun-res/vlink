@@ -63,7 +63,7 @@ class CameraDriverModule final : public vlink::LauncherModule {
 
  private:
   std::string payload_;
-  std::atomic<uint64_t> frame_id_{0};
+  std::atomic<uint64_t> frame_id_{0U};
   std::unique_ptr<vlink::Publisher<vlink::Bytes>> pub_;
 };
 
@@ -131,8 +131,8 @@ class PerceptionModule final : public vlink::LauncherComponent<vlink::Bytes> {
 #endif
 
   std::string out_buf_;
-  std::atomic<uint64_t> wheel_ticks_{0};
-  std::atomic<uint64_t> budget_checks_{0};
+  std::atomic<uint64_t> wheel_ticks_{0U};
+  std::atomic<uint64_t> budget_checks_{0U};
   std::unique_ptr<vlink::Publisher<vlink::Bytes>> pub_;
 };
 

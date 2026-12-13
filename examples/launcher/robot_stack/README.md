@@ -1,6 +1,6 @@
 # 多进程组编排与跨终端运维
 
-按[示例首页](../README.md)构建并加载环境。[清单](robot_stack.toml) 使用 DDS 管控通道、`shm2://` 业务通信和内嵌代理（`ENABLE_PROXY=ON`）。启用安全支持时，内部管控通道默认加密。
+按[示例首页](../README.md)构建全部示例并加载环境。运行完整实例需要 `seamless_switch` 和 `deterministic_pipeline` 的插件，以及 `watchdog_daemon` 的服务程序。[清单](robot_stack.toml) 使用 DDS 管控通道、`shm2://` 业务通信和内嵌代理（`ENABLE_PROXY=ON`）。启用安全支持时，内部管控通道默认加密。
 
 终端 A 先检查部署依赖与宿主划分，再启动实例。
 
