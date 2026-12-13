@@ -8,7 +8,8 @@
 - 框架:**doctest**(不是 gtest)。入口 `test/main.cc`,公共设施
   `test/common_test.h`,安全相关辅助 `test/security_test_helpers.h`。
 - 单一可执行 `vlink-test`(`test/CMakeLists.txt` 递归收集 `launcher/` 以外的测试源文件,
-  启用 `ENABLE_LAUNCHER` 时追加 `test/launcher/launcher_test.cc`),CTest 按
+  启用 `ENABLE_LAUNCHER` 且有 `vlink::launcher_server` 目标时追加 `test/launcher/` 下的 `launcher_test.cc`、
+  `launcher_cli_test.cc` 和 `launcher_manifest_test.cc`),CTest 按
   test-suite 拆分注册:每个 suite 一条 `add_test`,运行时传
   `--test-suite=<名>`。
 - 组织方式:
