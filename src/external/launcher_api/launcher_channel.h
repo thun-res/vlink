@@ -78,7 +78,10 @@ struct NotifyReqPacket final {
     });
   }
 
-  bool operator>>(Bytes& des) const noexcept { return encode_to_bytes(*this, des, 128U); }
+  bool operator>>(Bytes& des) const noexcept {
+    return encode_to_bytes(*this, des, 24U + runner_key.size() + text.size() + unit_name.size());
+  }
+
   bool operator<<(const Bytes& src) noexcept { return decode_from_bytes(src, *this); }
 };
 

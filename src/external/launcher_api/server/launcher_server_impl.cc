@@ -322,15 +322,23 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
             runner_ptr->notify_ready_flag = true;
             wake_notify = true;
           } else if (req.kind == launcher::kNotifyStatus) {
-            const std::string clean = launcher_sanitize_status_text(req.text);
+            auto clean = launcher_sanitize_status_text(req.text);
 
-            for (const size_t uidx : runner_ptr->member_indices) {
-              if (!req.unit_name.empty() && impl_ptr->units[uidx]->name != req.unit_name) {
-                continue;
+            if (req.unit_name.empty()) {
+              for (const size_t uidx : runner_ptr->member_indices) {
+                auto& unit = *impl_ptr->units[uidx];
+                unit.status_text = clean;
+                unit.has_user_status = !clean.empty();
               }
+            } else {
+              const auto& index = impl_ptr->unit_index_by_name;
+              const auto it = index.find(req.unit_name);
 
-              impl_ptr->units[uidx]->status_text = clean;
-              impl_ptr->units[uidx]->has_user_status = !clean.empty();
+              if (it != index.end() && impl_ptr->units[it->second]->runner_index == rit->second) {
+                auto& unit = *impl_ptr->units[it->second];
+                unit.has_user_status = !clean.empty();
+                unit.status_text = std::move(clean);
+              }
             }
           } else if (req.kind == launcher::kNotifyHostOk) {
             runner_ptr->host_handshake_done = true;

@@ -960,16 +960,11 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     struct StepRelease final {
-      std::weak_ptr<Impl> weak_impl;
+      Impl& impl;
       bool ok{false};
-      ~StepRelease() {
-        auto locked = weak_impl.lock();
 
-        if (locked) {
-          locked->end_step_guard(ok);
-        }
-      }
-    } release{self, false};
+      ~StepRelease() { impl.end_step_guard(ok); }
+    } release{*self};
 
     if (self->tasks.empty()) {
       release.ok = true;
@@ -1814,8 +1809,12 @@ bool LauncherScheduler::step() {
 #endif
     const size_t seg_begin = pos;
 
-    while (pos < total && !is_coroutine_entry(*impl_->tasks[impl_->cached_topo[pos]])) {
-      ++pos;
+    if (impl_->graph_has_coro) {
+      do {
+        ++pos;
+      } while (pos < total && !is_coroutine_entry(*impl_->tasks[impl_->cached_topo[pos]]));
+    } else {
+      pos = total;
     }
 
     const size_t seg_end = pos;
