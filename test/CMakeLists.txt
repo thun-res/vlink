@@ -67,12 +67,6 @@ if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
   target_link_libraries(vlink_launcher_test_standalone PRIVATE vlink::launcher_api vlink::all)
   set_target_properties(vlink_launcher_test_standalone PROPERTIES CXX_CLANG_TIDY "")
 
-  add_executable(vlink-launcher-bench EXCLUDE_FROM_ALL main.cc launcher/launcher_benchmark.cc)
-  target_link_libraries(
-    vlink-launcher-bench PRIVATE vlink::launcher_api vlink::all thirdparty::doctest thirdparty::json
-  )
-  target_compile_definitions(vlink-launcher-bench PRIVATE ${VLINK_APP_DEFINES} DOCTEST_CONFIG_USE_STD_HEADERS)
-
   add_dependencies(
     ${PROJECT_NAME} vlink-launcher vlink_launcher_test_plugin vlink_launcher_test_single_plugin
     vlink_launcher_test_standalone

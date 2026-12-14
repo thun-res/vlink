@@ -758,19 +758,6 @@ VLINK_LAUNCHER_MODULE(PollModule)
 #endif
 ```
 
-如需测量调度性能，启用 `ENABLE_TEST` 和 `ENABLE_LAUNCHER` 后可单独构建[进程内基准](../test/launcher/launcher_benchmark.cc)，不加入默认构建或 CTest。建议用 Release 构建，启用 C++20 可对比同一张同步任务图的 `step()` 和 `co_step()`。运行[跨进程基准](../test/launcher/launcher_benchmark.py) 还需启用 `ENABLE_PYTHON_API` 和所选传输。
-
-```bash
-cmake --build build --target vlink-launcher-bench
-source build/output/vlink-setup.sh
-vlink-launcher-bench
-
-cmake --build build --target vlink-launcher vlink_launcher_test_plugin _vlink_nanobind
-python3 test/launcher/launcher_benchmark.py build/output --transport dds --samples 500
-```
-
-每组测量输出一行 JSON。DAG 基准的 `process_cpu_percent` 由 `CpuProfiler` 统计预热结束后测量帧期间整个进程的平均 CPU 占用，单核满载为 100%。融合延迟只统计实际处理的消息，需同时看 `dropped` 与 `sent`。跨进程基准分别测启动就绪、首次查询、持续查询、重启和停机。持续查询默认连续发送，`--samples` 指每客户端每组请求数，`--gap-ms` 可设置请求间歇。
-
 ---
 
 ## 🔌 16.7 编排器集成与生命周期
