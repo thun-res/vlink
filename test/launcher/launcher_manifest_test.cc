@@ -123,6 +123,20 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
 #endif
   }
 
+  TEST_CASE("programmatic module modes must be valid") {
+    Launcher launcher;
+    Launcher::Filter filter;
+    filter.mode = static_cast<Launcher::UnitMode>(255);
+    CHECK_FALSE(launcher.validate(filter));
+
+    Launcher::Config cfg;
+    auto& mod = cfg.modules.emplace_back();
+    mod.name = "worker";
+    mod.lib = "m";
+    mod.mode = *filter.mode;
+    CHECK_FALSE(launcher.set_config(std::move(cfg)));
+  }
+
   TEST_CASE("disabled_units_and_soft_groups") {
     Launcher launcher;
     std::string err;
@@ -158,6 +172,8 @@ module = [
     Launcher::Filter filter;
     filter.skip = {"sensor"};
     CHECK(launcher.startup_order(filter) == std::vector<std::string>{"consumer", "source"});
+    filter.only = {"sensor"};
+    CHECK_FALSE(launcher.validate(filter));
 
     const std::string groups =
         "group=[{name='a',after=['group:b']},{name='b',after=['group:a']}]\n"

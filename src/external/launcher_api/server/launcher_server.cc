@@ -728,9 +728,9 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
           auto& sched = shared_schedulers[mod.scheduler_group];
 
           if (!sched) {
-            const auto& cfg = mod.scheduler_group.empty() ? config.scheduler
-                                                          : *launcher_find_scheduler_group(config, mod.scheduler_group);
-            sched = std::make_shared<LauncherScheduler>(cfg);
+            const auto* named =
+                mod.scheduler_group.empty() ? nullptr : launcher_find_scheduler_group(config, mod.scheduler_group);
+            sched = std::make_shared<LauncherScheduler>(named ? *named : config.scheduler);
             sched->set_auto_tick_armed(false);
           }
 

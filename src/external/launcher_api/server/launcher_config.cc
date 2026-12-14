@@ -185,6 +185,34 @@ static std::string serialize_host_spec(
   return root.dump();
 }
 
+static bool validate_name(const std::string& name, const char* kind, size_t max_size, std::string* error_msg) {
+  if VUNLIKELY (name.empty()) {
+    launcher_set_error(error_msg, std::string(kind) + " name cannot be empty.");
+    return false;
+  }
+
+  if VUNLIKELY (name.size() > max_size) {
+    launcher_set_error(error_msg, std::string(kind) + " name '" + name + "' exceeds maximum length of " +
+                                      std::to_string(max_size) + " bytes.");
+    return false;
+  }
+
+  if VUNLIKELY (launcher_has_reserved_prefix(name)) {
+    launcher_set_error(error_msg,
+                       std::string(kind) + " name '" + name + "' cannot use reserved prefix 'group:' or 'unit:'.");
+    return false;
+  }
+
+  if VUNLIKELY (name.front() == '-' || name.find(',') != std::string::npos ||
+                Helpers::trim_string_view(name).size() != name.size()) {
+    launcher_set_error(error_msg, std::string(kind) + " name '" + name +
+                                      "' cannot start with '-', contain ',' or have surrounding whitespace.");
+    return false;
+  }
+
+  return true;
+}
+
 bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter, std::string* error_msg,
                               bool is_managed_host, const LauncherPlan& plan) {
   if VUNLIKELY (config.name.empty()) {
@@ -283,36 +311,8 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
   static constexpr size_t kMaxGroupNameSize = launcher::kMaxNameSize - kLauncherGroupPrefix.size();
 
-  auto validate_name = [error_msg](const std::string& name, const char* kind, size_t max_size) {
-    if VUNLIKELY (name.empty()) {
-      launcher_set_error(error_msg, std::string(kind) + " name cannot be empty.");
-      return false;
-    }
-
-    if VUNLIKELY (name.size() > max_size) {
-      launcher_set_error(error_msg, std::string(kind) + " name '" + name + "' exceeds maximum length of " +
-                                        std::to_string(max_size) + " bytes.");
-      return false;
-    }
-
-    if VUNLIKELY (launcher_has_reserved_prefix(name)) {
-      launcher_set_error(error_msg,
-                         std::string(kind) + " name '" + name + "' cannot use reserved prefix 'group:' or 'unit:'.");
-      return false;
-    }
-
-    if VUNLIKELY (name.front() == '-' || name.find(',') != std::string::npos ||
-                  Helpers::trim_string_view(name).size() != name.size()) {
-      launcher_set_error(error_msg, std::string(kind) + " name '" + name +
-                                        "' cannot start with '-', contain ',' or have surrounding whitespace.");
-      return false;
-    }
-
-    return true;
-  };
-
   for (const auto& grp : config.groups) {
-    if (!validate_name(grp.name, "Group", kMaxGroupNameSize)) {
+    if (!validate_name(grp.name, "Group", kMaxGroupNameSize, error_msg)) {
       return false;
     }
 
@@ -362,11 +362,25 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     known_groups.insert(grp.name);
   }
 
+  const auto valid_mode = [](Launcher::UnitMode mode) {
+    return mode == Launcher::UnitMode::kPlugin || mode == Launcher::UnitMode::kProcess;
+  };
+
+  if VUNLIKELY (filter.mode && !valid_mode(*filter.mode)) {
+    launcher_set_error(error_msg, "Invalid module mode in filter.");
+    return false;
+  }
+
   for (const auto& mod : config.modules) {
+    if VUNLIKELY (!valid_mode(mod.mode)) {
+      launcher_set_error(error_msg, "Invalid mode for module '" + mod.name + "'.");
+      return false;
+    }
+
     const Launcher::UnitMode eff_mode = filter.mode.value_or(mod.mode);
 
     if (!mod.group.empty()) {
-      if (!validate_name(mod.group, "Group", kMaxGroupNameSize)) {
+      if (!validate_name(mod.group, "Group", kMaxGroupNameSize, error_msg)) {
         return false;
       }
 
@@ -383,7 +397,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
   for (const auto& proc : config.processes) {
     if (!proc.group.empty()) {
-      if (!validate_name(proc.group, "Group", kMaxGroupNameSize)) {
+      if (!validate_name(proc.group, "Group", kMaxGroupNameSize, error_msg)) {
         return false;
       }
 
@@ -392,7 +406,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   }
 
   for (const auto& mod : config.modules) {
-    if (!validate_name(mod.name, "Module", launcher::kMaxNameSize)) {
+    if (!validate_name(mod.name, "Module", launcher::kMaxNameSize, error_msg)) {
       return false;
     }
 
@@ -497,7 +511,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   }
 
   for (const auto& proc : config.processes) {
-    if (!validate_name(proc.name, "Process", launcher::kMaxNameSize) || !validate_limits(proc, "Process")) {
+    if (!validate_name(proc.name, "Process", launcher::kMaxNameSize, error_msg) || !validate_limits(proc, "Process")) {
       return false;
     }
 
@@ -919,6 +933,11 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
         }
       }
     }
+  }
+
+  if VUNLIKELY (selected.empty() && (!filter.only.empty() || !filter.skip.empty() || !filter.groups.empty())) {
+    launcher_set_error(error_msg, "No active units remain after applying the selection filters.");
+    return false;
   }
 
   if VUNLIKELY (selected.size() > launcher::kMaxUnitListSize) {

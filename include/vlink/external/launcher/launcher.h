@@ -437,8 +437,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Single deployment pre-flight check entry produced by @c Launcher::validate_deployment().
    */
   struct DeploymentCheckItem final {
-    std::string unit;           ///< Unit name (or @c "<host>" for shared process host loader).
-    std::string kind;           ///< Check kind (@c "host", @c "plugin", @c "command", @c "cwd").
+    std::string unit;           ///< Unit name, @c "<host>" for the loader or @c "<proxy>" for the embedded proxy.
+    std::string kind;           ///< Check kind (@c "host", @c "plugin", @c "command", @c "cwd", @c "proxy").
     std::string target;         ///< Configured target name/path (e.g. library name, command, directory).
     bool ok{false};             ///< @c true when the resource was resolved and verified on this host.
     std::string resolved_path;  ///< Resolved filesystem path when found.
@@ -600,7 +600,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Validates manifest deployment readiness on this host using runtime path resolution rules.
    *
    * @details
-   * Runs @c validate() first, then verifies that every active unit's host binary, plugin shared library
+   * Checks build support for the requested embedded RouDi and verifies that each active unit's host, plugin
    * (and exported module class), external executable command, and working directory resolve on this machine.
    *
    * @param filter     Optional selection filter restricting the checked active units.

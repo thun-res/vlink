@@ -291,6 +291,13 @@ static std::vector<std::string> list_module_names(const std::string& lib_name,
 size_t launcher_check_deployment(const Launcher::Config& cfg, const Launcher::Filter& filter,
                                  const std::vector<std::string>& active_order,
                                  std::vector<Launcher::DeploymentCheckItem>& out_items, std::string* error_msg) {
+#if !defined(VLINK_ENABLE_PROXY) || !defined(VLINK_SUPPORT_SHM)
+  if (cfg.proxy.enabled && cfg.proxy.use_iox) {
+    out_items.push_back(
+        {"<proxy>", "proxy", "use_iox", false, {}, "Embedded Iceoryx RouDi requires both Proxy and SHM support."});
+  }
+#endif
+
   const std::unordered_set<std::string> active_set(active_order.begin(), active_order.end());
   bool needs_host = false;
 
