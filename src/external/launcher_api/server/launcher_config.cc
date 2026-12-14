@@ -214,7 +214,8 @@ static bool validate_name(const std::string& name, const char* kind, size_t max_
   return true;
 }
 
-static bool validate_start_groups(const Launcher::Config& config, std::string* error_msg) {
+static bool validate_start_groups(const Launcher::Config& config, const launcher::TransportOpts& tr,
+                                  std::string* error_msg) {
   if (config.start_groups.empty()) {
     return true;
   }
@@ -239,9 +240,18 @@ static bool validate_start_groups(const Launcher::Config& config, std::string* e
 
     int32_t pid = 0;
 
-    if (instance == config.name || launcher_parse_decimal_pid(instance, pid)) {
+    if (launcher_parse_decimal_pid(instance, pid)) {
+      launcher_set_error(error_msg, "launcher.start_groups requires an instance name, not a PID: " + instance);
+      return false;
+    }
+
+    if (instance == config.name) {
       launcher_set_error(error_msg,
                          "launcher.start_groups requires a different instance name, got '" + instance + "'.");
+      return false;
+    }
+
+    if (!launcher::validate_instance_urls(tr, instance, error_msg)) {
       return false;
     }
   }
@@ -405,6 +415,11 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
 
     const auto tr = launcher::normalize_transport_opts(raw);
+
+    if (!validate_start_groups(config, tr, error_msg)) {
+      return false;
+    }
+
     const auto notify_url = tr.notify_url.empty()
                                 ? launcher::make_notify_url(tr, std::string(launcher::kNotifySessionBytes * 2U, '0'))
                                 : tr.notify_url;
@@ -412,7 +427,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
                    inspect_url_transport(notify_url, tr.scheme).scheme == "intra";
   }
 
-  if (!validate_proxy_config(config.proxy, error_msg) || !validate_start_groups(config, error_msg)) {
+  if (!validate_proxy_config(config.proxy, error_msg)) {
     return false;
   }
 

@@ -664,6 +664,20 @@ inline std::string_view channel_security_error(const TransportOpts& opts, std::s
 #endif
 }
 
+inline bool validate_generated_url(std::string_view url, std::string_view field_name, std::string* error_msg) {
+  return url.size() <= kMaxShmNameSize || validate_full_channel_url(url, field_name, error_msg);
+}
+
+inline bool validate_instance_urls(const TransportOpts& opts, std::string_view instance_name, std::string* error_msg) {
+  if (!instance_name.empty() && opts.status_url.empty() &&
+      !validate_generated_url(make_status_url(opts, instance_name), "launcher.status_url", error_msg)) {
+    return false;
+  }
+
+  return (instance_name.empty() && opts.control_url.empty()) ||
+         validate_generated_url(make_stop_url(opts, instance_name), "launcher.control_url", error_msg);
+}
+
 [[nodiscard]] inline bool validate_transport_opts(const TransportOpts& opts, std::string_view instance_name,
                                                   std::string* error_msg) {
   if (!opts.url_prefix.empty() && !parse_url_prefix(opts.url_prefix).valid) {
@@ -695,26 +709,18 @@ inline std::string_view channel_security_error(const TransportOpts& opts, std::s
     }
   }
 
-  const auto check_generated = [error_msg](std::string_view url, std::string_view field_name) {
-    return url.size() <= kMaxShmNameSize || validate_full_channel_url(url, field_name, error_msg);
-  };
-
-  if (norm.announce_url.empty() && !check_generated(make_announce_url(norm), "launcher.announce_url")) {
+  if (norm.announce_url.empty() &&
+      !validate_generated_url(make_announce_url(norm), "launcher.announce_url", error_msg)) {
     return false;
   }
 
   if (norm.notify_url.empty() &&
-      !check_generated(make_notify_url(norm, std::string(kNotifySessionBytes * 2U, '0')), "launcher.notify_url")) {
+      !validate_generated_url(make_notify_url(norm, std::string(kNotifySessionBytes * 2U, '0')), "launcher.notify_url",
+                              error_msg)) {
     return false;
   }
 
-  if (!instance_name.empty() && norm.status_url.empty() &&
-      !check_generated(make_status_url(norm, instance_name), "launcher.status_url")) {
-    return false;
-  }
-
-  return (instance_name.empty() && norm.control_url.empty()) ||
-         check_generated(make_stop_url(norm, instance_name), "launcher.control_url");
+  return validate_instance_urls(norm, instance_name, error_msg);
 }
 
 }  // namespace launcher

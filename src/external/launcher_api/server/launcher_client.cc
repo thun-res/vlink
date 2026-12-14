@@ -394,6 +394,12 @@ struct LauncherClient::Impl final {
           return false;
         }
 
+        auto lock = lock_until(target_mtx, deadline, error_msg, error_code);
+
+        if VUNLIKELY (!lock) {
+          return false;
+        }
+
         slot = std::move(cli);
       }
     } catch (const Exception::RuntimeError& ex) {
@@ -691,14 +697,19 @@ struct LauncherClient::Impl final {
 
 bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
   const DeadlineTimer deadline(config.start_timeout_ms);
-  const auto start = [this, &deadline](LauncherClient& client, const std::string& group, bool preview) -> std::string {
+  std::atomic<bool> preflight_failed{false};
+  const auto cancelled = [this, &preflight_failed]() {
+    return stop_requested() || preflight_failed.load(std::memory_order_acquire);
+  };
+  const auto start = [&cancelled, &deadline](LauncherClient& client, const std::string& group,
+                                             bool preview) -> std::string {
     const auto remaining = [&deadline]() { return static_cast<uint32_t>(deadline.remaining_time()); };
-    const auto query = [this, &client, &group, &deadline, &remaining, preview]() -> std::string {
+    const auto query = [&cancelled, &client, &group, &deadline, &remaining, preview]() -> std::string {
       InstanceInfo info;
       std::string error;
 
       while (true) {
-        if (stop_requested() || deadline.has_expired()) {
+        if (cancelled() || deadline.has_expired()) {
           return error.empty() ? "Startup cancelled or timed out." : error;
         }
 
@@ -744,7 +755,7 @@ bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
       }
     }
 
-    if (stop_requested() || deadline.has_expired()) {
+    if (cancelled() || deadline.has_expired()) {
       return "Startup cancelled or timed out.";
     }
 
@@ -782,13 +793,45 @@ bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
 
     for (const bool preview : {true, false}) {
       for (auto& target : targets) {
-        target.result =
-            pool.invoke_task([&start, &target, preview]() { return start(target.client, target.group_name, preview); });
+        target.result = pool.invoke_task([&start, &target, &preflight_failed, preview]() {
+          auto error = start(target.client, target.group_name, preview);
+
+          if (preview && !error.empty() && preflight_failed.exchange(true, std::memory_order_acq_rel)) {
+            return std::string{};
+          }
+
+          return error;
+        });
       }
 
       std::vector<std::string> failures;
 
       for (auto& target : targets) {
+        while (target.result.wait_for(std::chrono::milliseconds(kPollIntervalMs)) != std::future_status::ready) {
+          if (!cancelled()) {
+            continue;
+          }
+
+          for (auto& pending : targets) {
+            if (!pending.result.valid() ||
+                pending.result.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+              continue;
+            }
+
+            auto& client = *pending.client.impl_;
+            std::lock_guard lock(client.target_mtx);
+            const auto interrupt = [](auto& node) { node.interrupt(); };
+
+            if (client.status_cli) {
+              client.status_cli->visit(interrupt);
+            }
+
+            if (client.control_cli) {
+              client.control_cli->visit(interrupt);
+            }
+          }
+        }
+
         const auto error = target.result.get();
 
         if (!error.empty()) {
@@ -799,15 +842,16 @@ bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
         }
       }
 
+      if (stop_requested()) {
+        launcher_set_error(error_msg, preview ? "Remote group preflight cancelled."
+                                              : "Remote group startup cancelled. Check remote group status.");
+        return false;
+      }
+
       if (!failures.empty()) {
         launcher_set_error(error_msg,
                            std::string(preview ? "Remote group preflight failed: " : "Remote group startup failed: ") +
                                launcher_join_strings(failures, "; "));
-        return false;
-      }
-
-      if (stop_requested()) {
-        launcher_set_error(error_msg, "Remote group startup cancelled.");
         return false;
       }
     }
