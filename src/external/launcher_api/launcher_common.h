@@ -457,7 +457,7 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
   const ParsedUrlPrefix parsed = parse_url_prefix(opts.url_prefix);
 
   if (parsed.valid) {
-    opts.scheme = parsed.scheme;
+    opts.scheme = resolve_effective_scheme(parsed.scheme);
     opts.path_prefix = parsed.path_prefix;
   } else {
     opts.scheme = std::string(default_transport_scheme());

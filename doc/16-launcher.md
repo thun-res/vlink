@@ -439,6 +439,8 @@ vlink-launcher stop demo -d 7
 
 同一进程只运行一个 `ProxyServer`。已有代理时，设置 `[proxy].enabled = false` 或使用 `--no-proxy`。已有外部 RouDi 时，保持 `use_iox = false`。`callback_mode = true` 会关闭代理的 Viewer 通道，Launcher 不提供回调接入。`[launcher].domain_id` 不会改写模块通过 `Publisher`、`Subscriber` 创建的业务端点。发现同进程 `intra://` 端点不保证代理已订阅。纯进程内通道还需配置传输绑定、代理内的业务接口或对应的桥接发布端。进程内共享的裸对象无法直接镜像。
 
+使用 `VLINK_INTRA_BIND` 绑定管控后端时，Launcher 按生效的后端生成通道地址、域和 QoS。显式指定的完整通道地址应在两端保持一致。
+
 跨机管控需在两端配置 `--remote`，按需指定 `--allow-ip`、`--peer-ip`。启用加密时，跨机模式或显式指定非回环网络地址都需要两端配置相同的非空 `security_key` 或 `VLINK_LAUNCHER_KEY`。父子进程通知使用独立的会话密钥。实例不可见时，核对 `--no-state`、`--url-prefix`、域、加密设置及自定义通道 URL。
 
 ---
