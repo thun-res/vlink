@@ -77,7 +77,7 @@ class LauncherLog final : public LoggerPluginInterface {
       std::string error;
 
       if (!validate_full_channel_url(url, "VLINK_LAUNCHER_LOG_URL", &error) ||
-          !open_log_channel(publisher_, url, opts, &error)) {
+          !open_log_channel(publisher_, url, normalize_transport_opts(opts), &error)) {
         CLOG_E("LauncherLog: %s", error.c_str());
         return false;
       }
