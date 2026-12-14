@@ -275,10 +275,10 @@ bool Launcher::Impl::start_log_center(std::string* error_msg) {
     return true;
   }
 
-  const auto plugin = launcher_to_lower_ascii(Logger::extract_filename(Utils::get_env("VLINK_LOG_PLUGIN")));
+  const auto log_plugin = launcher_to_lower_ascii(Logger::extract_filename(Utils::get_env("VLINK_LOG_PLUGIN")));
 
-  if (plugin == "launcher_log" || plugin == "liblauncher_log.so" || plugin == "liblauncher_log.dylib" ||
-      plugin == "launcher_log.dll" || plugin == "liblauncher_log.dll") {
+  if (log_plugin == "launcher_log" || log_plugin == "liblauncher_log.so" || log_plugin == "liblauncher_log.dylib" ||
+      log_plugin == "launcher_log.dll" || log_plugin == "liblauncher_log.dll") {
     launcher_set_error(error_msg, "The log center cannot forward its own logs through launcher_log.");
     return false;
   }
