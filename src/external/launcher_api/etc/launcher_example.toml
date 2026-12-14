@@ -50,6 +50,7 @@ mode = "single"
 
 [[group]]
 name = "perception"
+colocate = true
 required = true
 restart = "on_failure"
 restart_delay_ms = 500

@@ -464,33 +464,6 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
   return true;
 }
 
-Launcher::ProcessPolicy Launcher::Impl::resolve_process_policy(const ProcessRunner& runner) const {
-  const auto& first = *units[runner.member_indices.front()];
-
-  if (runner.kind == ContainerKind::kRawProcess) {
-    return config.processes[first.spec_index].policy;
-  }
-
-  if (runner.member_indices.size() == 1U) {
-    return config.modules[first.spec_index].policy;
-  }
-
-  const auto* group = find_group_spec(first.group);
-  ProcessPolicy policy = group ? group->policy : ProcessPolicy{};
-  uint64_t stop_budget_ms = 0U;
-
-  for (const size_t uidx : runner.member_indices) {
-    const auto& mpol = config.modules[units[uidx]->spec_index].policy;
-    stop_budget_ms += effective_stop_timeout(mpol);
-    policy.start_timeout_ms = std::max(policy.start_timeout_ms, effective_start_timeout(mpol));
-    launcher_merge_shared_host_policy(policy, mpol);
-  }
-
-  policy.stop_timeout_ms = static_cast<uint32_t>(
-      std::clamp<uint64_t>(stop_budget_ms, policy.stop_timeout_ms, std::numeric_limits<uint32_t>::max()));
-  return policy;
-}
-
 bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) {
   auto unit_sp = units[unit_idx];
   UnitRuntime& unit = *unit_sp;

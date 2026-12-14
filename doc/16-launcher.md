@@ -189,7 +189,7 @@ vlink-launcher run "$demo/plugin_mode.toml" --overlay "$demo/lite.toml" --env SW
 
 ### 16.3.1 功能组与启停顺序
 
-`[[group]]` 按功能组织单元，统一配置启用状态、守护策略与资源限额。同组的 `mode = "process"` 模块共用一个宿主进程。`[[process]]` 成员仍以独立进程运行。
+`[[group]]` 按功能组织单元，统一配置启用状态、守护策略与资源限额。同组的 `mode = "process"` 模块默认各自运行在独立宿主中。在 `[[group]]` 中设置 `colocate = true` 后，这些模块共用一个宿主进程，筛选后仅剩一个成员时仍按组的共置策略运行。`[[process]]` 成员仍以独立进程运行。
 
 TOML 在加载时展开组默认值，成员显式设置的字段优先。C++ 和 Python 的 `set_config()` 保留成员的 `required`、`delay_ms` 和 `policy` 原值。程序化创建成员时可先赋值 `worker.policy = group.policy`，再修改个别字段。共置宿主仍按 §16.4.2 选取进程策略。
 
@@ -228,7 +228,7 @@ params = { channels = ["shm://robot/lidar", "shm://robot/imu"], latest_only = tr
 remaps = { "shm://" = "shm2://" }
 ```
 
-若在 `perception` 组中再加入一个进程模式的模块，两者共享宿主 PID 和进程配额。组配置了 `restart = "on_failure"` 时，单个成员设置 `restart = "no"` 不会取消宿主的重启策略。需要分别重启、限制内存或隔离故障的模块，应分配到不同宿主。可通过 `inspect` 核对实际划分。
+若在 `perception` 组中设置 `colocate = true` 并再加入一个进程模式的模块，两者共享宿主 PID 和进程配额。组配置了 `restart = "on_failure"` 时，单个成员设置 `restart = "no"` 不会取消宿主的重启策略。需要分别重启、限制内存或隔离故障的模块，应分配到不同宿主。可通过 `inspect` 核对实际划分。
 
 ### 16.3.2 部署预检与实例启动
 
@@ -567,7 +567,7 @@ name = "sensors"
 mode = "single"
 ```
 
-`group` 决定功能分组与进程部署，`scheduler_group` 选择进程内的共享调度器。`[group.scheduler]` 只设置进程宿主的默认调度器。`plugin` 和 `process` 模块均可引用调度组。同一进程内的同名组共用一个调度器，不同进程各自创建。
+`group` 决定功能分组，`colocate` 控制组内托管模块是否共用进程，`scheduler_group` 选择进程内的共享调度器。`[group.scheduler]` 只设置进程宿主的默认调度器。`plugin` 和 `process` 模块均可引用调度组。同一进程内的同名组共用一个调度器，不同进程各自创建。
 
 若将上述调度组改为 `mode = "deterministic"` 并删除 `period_ms`，默认 `tick_ms = 0`。在应用中启动这两个插件后，调用 `launcher.step("sensors")` 推进一帧。`launcher.step()` 只推进本进程的默认共享调度器。指定的调度组在本进程中未启动时，`step()` 返回 `false`。
 
@@ -925,7 +925,7 @@ for unit in info.units:
 | `[proxy]` | `enabled` 控制内嵌代理，`use_iox` 控制 RouDi。`dds_impl`、`domain_id`、`native_mode` 配置代理网络，`[proxy.bridge]` 配置跨域桥接 |
 | `[scheduler]` | 配置默认共享调度器。`[group.scheduler]` 覆盖组内托管宿主的默认配置。声明 `[module.scheduler]` 时默认 `dedicated = true` |
 | `[[scheduler_group]]` | `name` 必填且唯一。调度参数使用 §16.8.2 的默认值，不继承 `[scheduler]` 或 `[group.scheduler]`。模块通过 `scheduler_group` 引用，与 `[module.scheduler]` 互斥 |
-| `[[group]]` | `enabled` 控制整组。`required`、`delay_ms`、`restart`、`watchdog_ms` 和 `[group.limits]` 为成员提供默认值。多个模块共用宿主时，宿主策略由组和成员共同决定 |
+| `[[group]]` | `enabled` 控制整组。`colocate` 默认为 `false`，只影响托管模块。`required`、`delay_ms`、`restart`、`watchdog_ms` 和 `[group.limits]` 为成员提供默认值。多个模块共用宿主时，宿主策略由组和成员共同决定 |
 | `[[module]]` | `lib` 和 `class` 选择模块，`mode` 决定部署位置。`params` 传递业务参数，不能包含 NaN、Inf 或日期时间。`remaps` 配置地址映射 |
 | `[[process]]` | `cmd`、`args` 指定外部程序与参数，`notify_ready` 决定是否等待显式就绪。`[process.limits]` 配置进程限额 |
 

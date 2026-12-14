@@ -75,7 +75,8 @@ inline void launcher_link_host_members(std::vector<Launcher::UnitStatus>& units)
   std::unordered_map<std::string_view, std::shared_ptr<std::vector<std::string>>> hosts;
 
   for (auto& unit : units) {
-    if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess && !unit.group.empty() && !unit.host_key.empty()) {
+    if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess &&
+        Helpers::has_startwith(unit.host_key, kLauncherGroupPrefix)) {
       auto& members = hosts[unit.host_key];
 
       if (!members) {
@@ -332,39 +333,6 @@ inline void launcher_apply_env_defaults(Launcher::Config& out_config) {
   return resolved;
 }
 
-inline void launcher_merge_shared_host_policy(Launcher::ProcessPolicy& host_pol,
-                                              const Launcher::ProcessPolicy& member_pol,
-                                              std::string* policy_source = nullptr,
-                                              std::string* limits_source = nullptr, std::string_view member_name = {}) {
-  const bool use_watchdog =
-      member_pol.watchdog_ms > 0U && (host_pol.watchdog_ms == 0U || member_pol.watchdog_ms < host_pol.watchdog_ms);
-  const bool use_restart =
-      host_pol.restart == Launcher::RestartPolicy::kNo && member_pol.restart != Launcher::RestartPolicy::kNo;
-
-  if (policy_source != nullptr && !member_name.empty() && (use_restart || use_watchdog)) {
-    const bool mixed = host_pol.restart != Launcher::RestartPolicy::kNo || (host_pol.watchdog_ms > 0U && !use_watchdog);
-    *policy_source = mixed ? "mixed" : "unit '" + std::string(member_name) + "'";
-  }
-
-  if (use_restart) {
-    host_pol.restart = member_pol.restart;
-    host_pol.max_restarts = member_pol.max_restarts;
-    host_pol.restart_delay_ms = member_pol.restart_delay_ms;
-  }
-
-  if (!host_pol.limits.enabled() && member_pol.limits.enabled()) {
-    host_pol.limits = Launcher::ResourceLimit(member_pol.limits);
-
-    if (limits_source != nullptr && !member_name.empty()) {
-      *limits_source = "unit '" + std::string(member_name) + "'";
-    }
-  }
-
-  if (use_watchdog) {
-    host_pol.watchdog_ms = member_pol.watchdog_ms;
-  }
-}
-
 namespace launcher {
 
 inline TransportOpts to_raw_transport_opts(const Launcher::TransportConfig& cfg) {
@@ -458,6 +426,25 @@ VLINK_LAUNCHER_SERVER_EXPORT void launcher_watch_roudi(LauncherClient& client, s
                                                                        MoveFunction<void(Launcher::Config&)>&& mutator,
                                                                        std::string* error_msg);
 
+struct LauncherSelection final {
+  std::string name;
+  std::string_view reason;
+  std::string source;
+  bool selected{false};
+};
+
+struct LauncherSharedHost final {
+  std::string key;
+  Launcher::ProcessPolicy policy;
+  std::string policy_source;
+  std::string limits_source;
+  size_t members{0U};
+  bool uses_default{false};
+  bool uses_named{false};
+};
+
+using LauncherSharedHosts = std::unordered_map<std::string, LauncherSharedHost>;
+
 struct LauncherPlan final {
   std::vector<std::string>* order{nullptr};
   std::vector<std::string>* containers{nullptr};
@@ -465,6 +452,8 @@ struct LauncherPlan final {
   bool schedulers{false};
   bool deployment{false};
   std::unordered_map<std::string, std::string>* host_specs{nullptr};
+  std::vector<LauncherSelection>* selection{nullptr};
+  LauncherSharedHosts* shared_hosts{nullptr};
 };
 
 struct LauncherManifestSource final {
@@ -484,6 +473,6 @@ struct LauncherManifestSource final {
 
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(
     const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& order,
-    const std::vector<LauncherDagNode>& nodes = {});
+    const LauncherSharedHosts& shared_hosts, const std::vector<LauncherDagNode>& nodes = {});
 
 }  // namespace vlink

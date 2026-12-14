@@ -84,11 +84,11 @@ def run_server(args, directory, placement, count):
     lines = ["[launcher]", f'name = "{name}"', f"plugin_dirs = {plugins}", "[proxy]", "enabled = false", "[scheduler]",
              'mode = "deterministic"', "tick_ms = 10"]
     if placement == "shared":
-        lines.extend(["[[group]]", 'name = "host"'])
+        lines.extend(["[[group]]", 'name = "host"', "colocate = true"])
     for i in range(count):
         lines.extend(["[[module]]", f'name = "sensor{i}"', 'lib = "vlink_launcher_test_plugin"',
                       'class = "ProbeModule"', f'mode = "{mode}"'])
-        if placement == "shared":
+        if mode == "process":
             lines.append('group = "host"')
     manifest.write_text("\n".join(lines), encoding="utf-8")
 

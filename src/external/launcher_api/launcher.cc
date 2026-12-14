@@ -330,15 +330,14 @@ static std::string format_monitor_command(const std::string& name, const vlink::
   return cmd;
 }
 
-static int serve_launcher(vlink::Launcher& launcher, const vlink::Launcher::Filter& filter,
-                          const std::vector<std::string>& order, bool state_enabled, bool plain_mode) {
+static int serve_launcher(vlink::Launcher& launcher, const vlink::Launcher::Filter& filter, size_t unit_count,
+                          size_t host_count, bool state_enabled, bool plain_mode) {
   const bool colorize = vlink::cli_use_color(false, plain_mode);
   const auto& cfg = launcher.config();
   const std::string clean_name = vlink::cli_sanitize_text(cfg.name);
-  const size_t host_count = vlink::launcher_resolve_inspect_hosts(cfg, filter, order).size();
   const auto tr = vlink::launcher::to_transport_opts(cfg.transport);
   const std::string line1 = "Instance:  " + clean_name + " (pid=" + std::to_string(vlink::Utils::get_pid()) +
-                            ")   Active Units: " + std::to_string(order.size()) +
+                            ")   Active Units: " + std::to_string(unit_count) +
                             "   Contexts: " + std::to_string(host_count);
 
   std::string out;
@@ -424,9 +423,12 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   vlink::Launcher::Filter filter;
   std::vector<std::string> order;
   std::vector<vlink::LauncherDagNode> nodes;
+  vlink::LauncherSharedHosts shared_hosts;
+  vlink::LauncherPlan plan{&order, nullptr, &nodes};
+  plan.shared_hosts = &shared_hosts;
   std::string err;
 
-  if (!load_and_validate_manifest(inspect_cmd, launcher, filter, err, {&order, nullptr, &nodes})) {
+  if (!load_and_validate_manifest(inspect_cmd, launcher, filter, err, plan)) {
     if (json_mode) {
       vlink::cli_write_json({{"ok", false}, {"error", err}});
     } else {
@@ -438,7 +440,7 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
 
   const auto& cfg = launcher.config();
   const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-  const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order, nodes);
+  const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order, shared_hosts, nodes);
 
   if (json_mode) {
     nlohmann::json units = nlohmann::json::array();
@@ -970,13 +972,19 @@ int main(int argc, char* argv[]) {
     std::vector<std::string> order;
     std::string err;
 
-    if (!load_and_validate_manifest(run_cmd, launcher, filter, err, {&order}, true)) {
+    vlink::LauncherSharedHosts shared_hosts;
+    vlink::LauncherPlan plan{&order};
+    plan.shared_hosts = &shared_hosts;
+
+    if (!load_and_validate_manifest(run_cmd, launcher, filter, err, plan, true)) {
       emit_run_err(err);
       return 1;
     }
 
+    const auto& cfg = launcher.config();
+    const size_t host_count = vlink::launcher_resolve_inspect_hosts(cfg, filter, order, shared_hosts).size();
+
     if (dry_run) {
-      const auto& cfg = launcher.config();
       const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
 
       if (json_mode) {
@@ -984,12 +992,11 @@ int main(int argc, char* argv[]) {
         add_transport_summary(out, cfg);
         vlink::cli_write_json(out);
       } else {
-        const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order);
         const std::string clean_name = vlink::cli_sanitize_text(cfg.name);
         std::string out;
         vlink::cli_print_box_header(out, "VLink Launcher Dry-Run Plan",
                                     {"Manifest:  " + clean_name + "   Active Units: " + std::to_string(order.size()) +
-                                         "   Execution Contexts: " + std::to_string(hosts.size()),
+                                         "   Execution Contexts: " + std::to_string(host_count),
                                      format_transport_summary(vlink::launcher::to_transport_opts(cfg.transport)),
                                      format_proxy_summary(cfg.proxy)},
                                     vlink::cli_panel_width(colorize), colorize);
@@ -1004,7 +1011,7 @@ int main(int argc, char* argv[]) {
       return 0;
     }
 
-    return serve_launcher(launcher, filter, order, !run_cmd.get<bool>("--no-state"), plain_mode);
+    return serve_launcher(launcher, filter, order.size(), host_count, !run_cmd.get<bool>("--no-state"), plain_mode);
   }
 
   if (role_filter != RoleFilter::kCli && program.is_subcommand_used(exec_cmd)) {
@@ -1117,7 +1124,7 @@ int main(int argc, char* argv[]) {
       vlink::cli_write_stdout("Scheduler: tick=manual. Use a positive --tick-ms to drive on_tick() automatically.\n");
     }
 
-    return serve_launcher(launcher, {}, {config.modules.front().name}, !exec_cmd.get<bool>("--no-state"), plain_mode);
+    return serve_launcher(launcher, {}, 1U, 1U, !exec_cmd.get<bool>("--no-state"), plain_mode);
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(validate_cmd)) {
@@ -1129,6 +1136,9 @@ int main(int argc, char* argv[]) {
     std::string err;
     vlink::LauncherPlan plan{&order};
     plan.deployment = validate_cmd.get<bool>("--deployment");
+
+    vlink::LauncherSharedHosts shared_hosts;
+    plan.shared_hosts = &shared_hosts;
 
     if (!load_and_validate_manifest(validate_cmd, launcher, filter, err, plan)) {
       if (json_mode) {
@@ -1234,7 +1244,7 @@ int main(int argc, char* argv[]) {
       nlohmann::json out{{"valid", true}, {"name", launcher.config().name}, {"order", order}};
       vlink::cli_write_json(out);
     } else {
-      const auto hosts = vlink::launcher_resolve_inspect_hosts(launcher.config(), filter, order);
+      const auto hosts = vlink::launcher_resolve_inspect_hosts(launcher.config(), filter, order, shared_hosts);
       vlink::cli_print_action_ok("Manifest '" + launcher.config().name + "' valid (" + std::to_string(order.size()) +
                                      " active units, " + std::to_string(hosts.size()) + " execution contexts).",
                                  colorize);

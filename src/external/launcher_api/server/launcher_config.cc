@@ -213,6 +213,130 @@ static bool validate_name(const std::string& name, const char* kind, size_t max_
   return true;
 }
 
+struct LauncherUnitMeta final {
+  const std::string& name;
+  const std::string& group;
+  bool enabled{true};
+  bool is_module{true};
+  Launcher::UnitMode mode{Launcher::UnitMode::kPlugin};
+  uint16_t priority{MessageLoop::kNormalPriority};
+  size_t order{0U};
+  const std::vector<std::string>& raw_deps;
+  const std::vector<std::string>& raw_after;
+  std::vector<std::string> deps;
+  std::vector<std::string> soft_deps;
+};
+
+static void apply_unit_exclusions(const std::vector<LauncherUnitMeta>& units,
+                                  const std::unordered_map<std::string, size_t>& indices,
+                                  const std::vector<std::string>& excluded, std::unordered_set<std::string>& selected,
+                                  std::vector<LauncherSelection>* selection) {
+  std::vector<std::vector<size_t>> dependents(units.size());
+
+  for (const auto& unit : units) {
+    for (const auto& dep : unit.deps) {
+      dependents[indices.at(dep)].push_back(unit.order);
+    }
+  }
+
+  std::queue<size_t> pending;
+  auto skip = [&pending, &selected, &units, selection](size_t index, std::string_view source) {
+    if (selected.erase(units[index].name) == 0U) {
+      return;
+    }
+
+    pending.push(index);
+
+    if (selection) {
+      auto& item = (*selection)[index];
+      item.reason = source.empty() ? "skip" : "skipped_dependency";
+      item.source = source;
+    }
+  };
+
+  for (const auto& name : excluded) {
+    skip(indices.at(name), {});
+  }
+
+  while (!pending.empty()) {
+    const auto index = pending.front();
+    pending.pop();
+
+    for (const auto child : dependents[index]) {
+      skip(child, units[index].name);
+    }
+  }
+}
+
+static bool add_shared_member(LauncherSharedHost& host, const Launcher::Config& config,
+                              const Launcher::GroupSpec& group, const Launcher::ModuleSpec& mod,
+                              std::string* error_msg) {
+  const auto& defaults = group.policy;
+  const auto& policy = mod.policy;
+
+  if (host.members == 0U) {
+    host.key = "group:" + group.name;
+    host.policy = defaults;
+    host.policy.stop_timeout_ms = 0U;
+    host.policy_source = defaults.restart != Launcher::RestartPolicy::kNo || defaults.watchdog_ms > 0U
+                             ? "group '" + group.name + "'"
+                             : "default";
+    host.limits_source = defaults.limits.enabled() ? "group '" + group.name + "'" : "none";
+  }
+
+  if VUNLIKELY (defaults.restart == Launcher::RestartPolicy::kNo &&
+                host.policy.restart != Launcher::RestartPolicy::kNo && policy.restart != Launcher::RestartPolicy::kNo &&
+                !launcher_same_restart_policy(host.policy, policy)) {
+    launcher_set_error(error_msg, "Conflicting restart policies in group '" + group.name +
+                                      "'. Set restart, max_restarts and restart_delay_ms on [[group]].");
+    return false;
+  }
+
+  if VUNLIKELY (!defaults.limits.enabled() && host.policy.limits.enabled() && policy.limits.enabled() &&
+                !launcher_same_resource_limit(host.policy.limits, policy.limits)) {
+    launcher_set_error(
+        error_msg, "Conflicting resource limits in group '" + group.name + "'. Set shared limits on [group.limits].");
+    return false;
+  }
+
+  ++host.members;
+  host.uses_named |= !mod.scheduler_group.empty();
+  host.uses_default |= mod.scheduler_group.empty() && (!mod.scheduler || !mod.scheduler->dedicated);
+  const uint64_t stop_ms = policy.stop_timeout_ms > 0U ? policy.stop_timeout_ms : config.stop_timeout_ms;
+  host.policy.stop_timeout_ms = static_cast<uint32_t>(
+      std::min<uint64_t>(host.policy.stop_timeout_ms + stop_ms, std::numeric_limits<uint32_t>::max()));
+  host.policy.start_timeout_ms = std::max(
+      host.policy.start_timeout_ms, policy.start_timeout_ms > 0U ? policy.start_timeout_ms : config.start_timeout_ms);
+
+  const bool use_watchdog =
+      policy.watchdog_ms > 0U && (host.policy.watchdog_ms == 0U || policy.watchdog_ms < host.policy.watchdog_ms);
+  const bool use_restart =
+      host.policy.restart == Launcher::RestartPolicy::kNo && policy.restart != Launcher::RestartPolicy::kNo;
+
+  if (use_restart || use_watchdog) {
+    const bool mixed =
+        host.policy.restart != Launcher::RestartPolicy::kNo || (host.policy.watchdog_ms > 0U && !use_watchdog);
+    host.policy_source = mixed ? "mixed" : "unit '" + mod.name + "'";
+  }
+
+  if (use_restart) {
+    host.policy.restart = policy.restart;
+    host.policy.max_restarts = policy.max_restarts;
+    host.policy.restart_delay_ms = policy.restart_delay_ms;
+  }
+
+  if (!host.policy.limits.enabled() && policy.limits.enabled()) {
+    host.policy.limits = policy.limits;
+    host.limits_source = "unit '" + mod.name + "'";
+  }
+
+  if (use_watchdog) {
+    host.policy.watchdog_ms = policy.watchdog_ms;
+  }
+
+  return true;
+}
+
 bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter, std::string* error_msg,
                               bool is_managed_host, const LauncherPlan& plan) {
   if VUNLIKELY (config.name.empty()) {
@@ -288,24 +412,23 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
   }
 
-  struct ProcessGroup final {
-    size_t enabled_count{0U};
-    size_t active_count{0U};
-    const Launcher::ProcessPolicy* restart{nullptr};
-    const Launcher::ResourceLimit* limits{nullptr};
-    std::optional<LauncherScheduler::Config> scheduler;
-  };
-
-  auto base_scheduler = [&config, &scheduler_groups](const Launcher::ModuleSpec& mod,
-                                                     const ProcessGroup* group) -> const LauncherScheduler::Config& {
+  std::unordered_map<std::string_view, LauncherScheduler::Config> group_schedulers;
+  auto base_scheduler = [&config, &scheduler_groups, &group_schedulers](const Launcher::ModuleSpec& mod,
+                                                                        bool host) -> const LauncherScheduler::Config& {
     if (!mod.scheduler_group.empty()) {
       return *scheduler_groups.at(mod.scheduler_group);
     }
 
-    return group != nullptr && group->scheduler ? *group->scheduler : config.scheduler;
+    if (host) {
+      const auto it = group_schedulers.find(mod.group);
+      if (it != group_schedulers.end()) {
+        return it->second;
+      }
+    }
+
+    return config.scheduler;
   };
 
-  std::unordered_map<std::string, ProcessGroup> process_groups;
   std::unordered_map<std::string_view, const Launcher::GroupSpec*> declared_groups;
   declared_groups.reserve(config.groups.size());
 
@@ -325,35 +448,17 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    if (grp.policy.limits.enabled()) {
-      process_groups[grp.name].limits = &grp.policy.limits;
-    }
-
     if (grp.scheduler.has_value()) {
-      auto& grp_sched = process_groups[grp.name].scheduler;
+      auto& grp_sched = group_schedulers[grp.name];
       grp_sched = launcher_resolve_scheduler_config(config.scheduler, grp.scheduler, grp.name);
 
-      if (!launcher_validate_scheduler_config(*grp_sched, error_msg)) {
+      if (!launcher_validate_scheduler_config(grp_sched, error_msg)) {
         return false;
       }
     }
   }
 
-  struct UnitMeta final {
-    const std::string& name;
-    const std::string& group;
-    bool enabled{true};
-    bool is_module{true};
-    Launcher::UnitMode mode{Launcher::UnitMode::kPlugin};
-    uint16_t priority{MessageLoop::kNormalPriority};
-    size_t order{0U};
-    const std::vector<std::string>& raw_deps;
-    const std::vector<std::string>& raw_after;
-    std::vector<std::string> deps;
-    std::vector<std::string> soft_deps;
-  };
-
-  std::vector<UnitMeta> all_units;
+  std::vector<LauncherUnitMeta> all_units;
   all_units.reserve(config.modules.size() + config.processes.size());
   std::unordered_map<std::string, size_t> unit_index;
   std::unordered_set<std::string> known_groups;
@@ -377,21 +482,12 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    const Launcher::UnitMode eff_mode = filter.mode.value_or(mod.mode);
-
     if (!mod.group.empty()) {
       if (!validate_name(mod.group, "Group", kMaxGroupNameSize, error_msg)) {
         return false;
       }
 
       known_groups.insert(mod.group);
-
-      auto dgit = declared_groups.find(mod.group);
-      const bool grp_enabled = (dgit == declared_groups.end()) || dgit->second->enabled;
-
-      if (mod.enabled && grp_enabled && eff_mode == Launcher::UnitMode::kProcess) {
-        ++process_groups[mod.group].enabled_count;
-      }
     }
   }
 
@@ -446,20 +542,11 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
-    const auto* group =
-        eff_mode == Launcher::UnitMode::kProcess && !mod.group.empty() ? &process_groups[mod.group] : nullptr;
-
-    if VUNLIKELY (group != nullptr && group->enabled_count > 1U && mod.scheduler && !mod.scheduler->dedicated) {
-      launcher_set_error(error_msg, "Grouped module '" + mod.name + "' in group '" + mod.group +
-                                        "' specifies a per-module scheduler table without dedicated = true.");
-      return false;
-    }
-
     if (!validate_limits(mod, "Module")) {
       return false;
     }
 
-    const auto& base_sched = base_scheduler(mod, group);
+    const auto& base_sched = base_scheduler(mod, eff_mode == Launcher::UnitMode::kProcess);
     std::optional<LauncherScheduler::Config> resolved;
 
     if (mod.scheduler) {
@@ -506,7 +593,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
     const bool eff_enabled = mod.enabled && grp_enabled;
 
-    all_units.push_back(UnitMeta{
+    all_units.push_back(LauncherUnitMeta{
         mod.name, mod.group, eff_enabled, true, eff_mode, mod.priority, idx, mod.depends_on, mod.after, {}, {}});
   }
 
@@ -542,17 +629,17 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       }
     }
 
-    all_units.push_back(UnitMeta{proc.name,
-                                 proc.group,
-                                 eff_enabled,
-                                 false,
-                                 Launcher::UnitMode::kProcess,
-                                 MessageLoop::kNormalPriority,
-                                 idx,
-                                 proc.depends_on,
-                                 proc.after,
-                                 {},
-                                 {}});
+    all_units.push_back(LauncherUnitMeta{proc.name,
+                                         proc.group,
+                                         eff_enabled,
+                                         false,
+                                         Launcher::UnitMode::kProcess,
+                                         MessageLoop::kNormalPriority,
+                                         idx,
+                                         proc.depends_on,
+                                         proc.after,
+                                         {},
+                                         {}});
   }
 
   std::unordered_map<std::string_view, std::vector<size_t>> group_members;
@@ -852,8 +939,31 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   }
 
   std::unordered_set<std::string> selected;
+  const bool select_all = filter.only.empty() && filter.groups.empty();
+  auto* selection = plan.selection;
 
-  if (filter.only.empty() && filter.groups.empty()) {
+  if (selection) {
+    selection->clear();
+    selection->reserve(all_units.size());
+
+    for (const auto& u : all_units) {
+      auto& item = selection->emplace_back();
+      item.name = u.name;
+      item.reason = select_all ? "default" : "filtered";
+
+      if (!u.enabled) {
+        const auto* group = declared_group(u.group);
+        item.reason = "disabled";
+
+        if (group && !group->enabled) {
+          item.reason = "disabled_group";
+          item.source = u.group;
+        }
+      }
+    }
+  }
+
+  if (select_all) {
     for (const auto& u : all_units) {
       if (u.enabled) {
         selected.insert(u.name);
@@ -862,14 +972,26 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   } else {
     std::queue<std::string> bfs;
 
-    auto select = [&selected, &bfs](const std::string& name) {
-      if (selected.insert(name).second) {
+    auto select = [&selected, &bfs, selection, &unit_index](const std::string& name, std::string_view reason,
+                                                            std::string_view source) {
+      const bool added = selected.insert(name).second;
+
+      if (added) {
         bfs.push(name);
+      }
+
+      if (selection && (added || reason == "group")) {
+        auto& item = (*selection)[unit_index.at(name)];
+
+        if (added || item.reason == "group_dependency") {
+          item.reason = reason;
+          item.source = source;
+        }
       }
     };
 
     for (const auto& name : filter.only) {
-      select(name);
+      select(name, "only", {});
     }
 
     for (const auto& gname : filter.groups) {
@@ -880,7 +1002,8 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       }
 
       for (const size_t index : targets) {
-        select(all_units[index].name);
+        const auto& unit = all_units[index];
+        select(unit.name, unit.group == gname ? "group" : "group_dependency", gname);
       }
     }
 
@@ -895,44 +1018,13 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       }
 
       for (const auto& dep : meta.deps) {
-        select(dep);
+        select(dep, "dependency", cur);
       }
     }
   }
 
   if (!filter.skip.empty()) {
-    std::unordered_map<std::string, std::vector<std::string>> dependents;
-
-    for (const auto& u : all_units) {
-      for (const auto& dep : u.deps) {
-        dependents[dep].push_back(u.name);
-      }
-    }
-
-    std::queue<std::string> skip_q;
-    std::unordered_set<std::string> skipped;
-
-    for (const auto& name : filter.skip) {
-      if (skipped.insert(name).second) {
-        skip_q.push(name);
-      }
-    }
-
-    while (!skip_q.empty()) {
-      const std::string cur = std::move(skip_q.front());
-      skip_q.pop();
-      selected.erase(cur);
-
-      auto dit = dependents.find(cur);
-
-      if (dit != dependents.end()) {
-        for (const auto& child : dit->second) {
-          if (skipped.insert(child).second) {
-            skip_q.push(child);
-          }
-        }
-      }
-    }
+    apply_unit_exclusions(all_units, unit_index, filter.skip, selected, selection);
   }
 
   if VUNLIKELY (selected.empty() && (!filter.only.empty() || !filter.skip.empty() || !filter.groups.empty())) {
@@ -964,6 +1056,10 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       continue;
     }
 
+    if (selection) {
+      (*selection)[u.order].selected = true;
+    }
+
     for (const auto& dep : u.deps) {
       if VUNLIKELY (selected.find(dep) == selected.end()) {
         launcher_set_error(error_msg,
@@ -987,6 +1083,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     return false;
   }
 
+  LauncherSharedHosts shared_hosts;
   std::unordered_map<std::string, std::vector<const LauncherDagNode*>> hosts;
 
   for (const size_t idx : unit_dag.topo_indices) {
@@ -997,52 +1094,42 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       continue;
     }
 
+    const auto* group = declared_group(unit.group);
+    const std::string* key = &unit.name;
+
+    if (group && group->colocate) {
+      auto& host = shared_hosts[unit.group];
+
+      if (!add_shared_member(host, config, *group, config.modules[node.order], error_msg)) {
+        return false;
+      }
+
+      key = &host.key;
+    }
+
     if (plan.deployment || plan.host_specs != nullptr) {
-      hosts[unit.group.empty() ? unit.name : "group:" + unit.group].push_back(&node);
+      hosts[*key].push_back(&node);
     }
+  }
 
-    if (unit.group.empty()) {
-      continue;
-    }
-
-    auto& group = process_groups.at(unit.group);
-    ++group.active_count;
-
-    const auto& policy = config.modules[node.order].policy;
-    const auto it = declared_groups.find(unit.group);
-    const auto* defaults = it == declared_groups.end() ? nullptr : &it->second->policy;
-
-    if (policy.restart != Launcher::RestartPolicy::kNo &&
-        (!defaults || defaults->restart == Launcher::RestartPolicy::kNo)) {
-      if VUNLIKELY (group.restart && !launcher_same_restart_policy(*group.restart, policy)) {
-        launcher_set_error(error_msg, "Conflicting restart policies in group '" + unit.group +
-                                          "'. Set restart, max_restarts and restart_delay_ms on [[group]].");
-        return false;
-      }
-
-      group.restart = &policy;
-    }
-
-    if (policy.limits.enabled() && (!defaults || !defaults->limits.enabled())) {
-      if VUNLIKELY (group.limits && !launcher_same_resource_limit(*group.limits, policy.limits)) {
-        launcher_set_error(error_msg, "Conflicting resource limits in group '" + unit.group +
-                                          "'. Set shared limits on [group.limits].");
-        return false;
-      }
-
-      group.limits = &policy.limits;
-    }
+  for (auto& [name, host] : shared_hosts) {
+    host.policy.stop_timeout_ms =
+        std::max(host.policy.stop_timeout_ms, declared_groups.at(name)->policy.stop_timeout_ms);
   }
 
   std::unordered_map<std::string, size_t> container_index;
   std::vector<LauncherDagNode> collapsed_nodes;
   collapsed_nodes.reserve(active_nodes.size());
 
-  auto unit_container_key = [&all_units, &unit_index](const std::string& unit_name) -> std::string {
-    const auto& meta = all_units[unit_index[unit_name]];
+  auto unit_container_key = [&all_units, &unit_index, &shared_hosts](const std::string& unit_name) -> std::string {
+    const auto& meta = all_units[unit_index.at(unit_name)];
 
-    if (meta.is_module && meta.mode == Launcher::UnitMode::kProcess && !meta.group.empty()) {
-      return "group:" + meta.group;
+    if (meta.is_module && meta.mode == Launcher::UnitMode::kProcess) {
+      const auto it = shared_hosts.find(meta.group);
+
+      if (it != shared_hosts.end()) {
+        return it->second.key;
+      }
     }
 
     return "unit:" + unit_name;
@@ -1053,15 +1140,23 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
     if (unit.is_module && unit.mode == Launcher::UnitMode::kProcess) {
       const auto& mod = config.modules[node.order];
-      const auto* group = mod.group.empty() ? nullptr : &process_groups.at(mod.group);
-      const auto* limits = group != nullptr && group->active_count > 1U ? group->limits : &mod.policy.limits;
+      const auto it = shared_hosts.find(mod.group);
+      const bool shared = it != shared_hosts.end();
 
-      if (limits != nullptr && !limits->cpus.empty()) {
-        const auto& base_sched = base_scheduler(mod, group);
+      if VUNLIKELY (shared && it->second.members > 1U && mod.scheduler && !mod.scheduler->dedicated) {
+        launcher_set_error(error_msg, "Grouped module '" + mod.name + "' in group '" + mod.group +
+                                          "' specifies a per-module scheduler table without dedicated = true.");
+        return false;
+      }
+
+      const auto& limits = shared ? it->second.policy.limits : mod.policy.limits;
+
+      if (!limits.cpus.empty()) {
+        const auto& base_sched = base_scheduler(mod, true);
         const auto& cpus = mod.scheduler && mod.scheduler->cpus ? *mod.scheduler->cpus : base_sched.cpus;
 
         for (const uint32_t cpu : cpus) {
-          if VUNLIKELY (std::find(limits->cpus.begin(), limits->cpus.end(), cpu) == limits->cpus.end()) {
+          if VUNLIKELY (std::find(limits.cpus.begin(), limits.cpus.end(), cpu) == limits.cpus.end()) {
             launcher_set_error(error_msg, "Module '" + mod.name + "' scheduler.cpus contains CPU " +
                                               std::to_string(cpu) + " outside host limits.cpus.");
             return false;
@@ -1148,7 +1243,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   }
 
   if (plan.nodes != nullptr && plan.schedulers) {
-    std::vector<std::pair<const ProcessGroup*, const LauncherScheduler::Config*>> shared(all_units.size());
+    std::vector<std::pair<const LauncherSharedHost*, const LauncherScheduler::Config*>> shared(all_units.size());
     plan.nodes->clear();
     plan.nodes->reserve(active_nodes.size());
 
@@ -1162,10 +1257,11 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
 
       const auto& mod = config.modules[node.order];
       const bool host = unit.mode == Launcher::UnitMode::kProcess;
-      const auto* group = host && !mod.group.empty() ? &process_groups.at(mod.group) : nullptr;
-      const bool isolated = host && (group == nullptr || group->active_count == 1U);
+      const auto it = host ? shared_hosts.find(mod.group) : shared_hosts.end();
+      const auto* group = it == shared_hosts.end() ? nullptr : &it->second;
+      const bool isolated = host && (group == nullptr || group->members == 1U);
       const bool dedicated = !isolated && mod.scheduler && mod.scheduler->dedicated;
-      const auto& base = base_scheduler(mod, group);
+      const auto& base = base_scheduler(mod, host);
       const auto mode = mod.scheduler ? mod.scheduler->mode.value_or(base.mode) : base.mode;
 
       if (mode == LauncherScheduler::Mode::kSingle || (dedicated && mode != LauncherScheduler::Mode::kDeterministic)) {
@@ -1206,6 +1302,10 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
   } else if (plan.nodes != nullptr) {
     *plan.nodes = std::move(active_nodes);
+  }
+
+  if (plan.shared_hosts) {
+    *plan.shared_hosts = std::move(shared_hosts);
   }
 
   return true;

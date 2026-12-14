@@ -42,7 +42,7 @@ TEST_SUITE("launcher-cli") {
     const ScopedRemoveFile overlay(make_temp_path("cli_overlay", ".toml"));
     std::ofstream(manifest.path) << R"(
 launcher = {name="base", url_prefix="dds://"}
-group = [{name="agg", depends_on=["src"]}]
+group = [{name="agg", depends_on=["src"]}, {name="A", colocate=true}, {name="B", colocate=true}]
 scheduler_group = [{name='p"\x', mode="multi"}]
 module = [
   {name="fuse", lib="m", mode="process", group="A", scheduler_group='p"\x', depends_on=["src","agg"], after=["src"]},

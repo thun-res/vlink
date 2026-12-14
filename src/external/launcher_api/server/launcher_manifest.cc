@@ -1342,7 +1342,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
   const toml::node* groups_node = root.get("group");
 
   if (groups_node != nullptr) {
-    static constexpr std::array<std::string_view, 1> kGroupKeys = {"scheduler"};
+    static constexpr std::array<std::string_view, 2> kGroupKeys = {"colocate", "scheduler"};
     const auto* arr = groups_node->as_array();
     out_config.groups.reserve(arr->size());
 
@@ -1355,8 +1355,10 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       }
 
       Launcher::GroupSpec gspec;
+      bool present = false;
 
-      if (!parse_unit(tbl, scope, gspec)) {
+      if (!parse_unit(tbl, scope, gspec) ||
+          !parse_bool_field(tbl, "colocate", scope, gspec.colocate, present, error_msg)) {
         return false;
       }
 

@@ -985,6 +985,7 @@ def test_launcher_bindings():
     tr.security = False
 
     group = _vlink.Launcher.GroupSpec()
+    assert not group.colocate
     group.name = "typed_workers"
     group.required = True
     group.policy.restart = _vlink.Launcher.RestartPolicy.OnFailure

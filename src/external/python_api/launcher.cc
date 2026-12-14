@@ -585,6 +585,7 @@ void bind_launcher(nb::module_& m) {
       .def_rw("name", &Launcher::GroupSpec::name)
       .def_rw("enabled", &Launcher::GroupSpec::enabled)
       .def_rw("required", &Launcher::GroupSpec::required)
+      .def_rw("colocate", &Launcher::GroupSpec::colocate)
       .def_rw("delay_ms", &Launcher::GroupSpec::delay_ms)
       .def_rw("depends_on", &Launcher::GroupSpec::depends_on)
       .def_rw("after", &Launcher::GroupSpec::after)

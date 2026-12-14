@@ -954,10 +954,13 @@ TEST_SUITE("launcher") {
     Launcher::Config cfg;
     cfg.plugin_dirs = {plugin_dir_path()};
     cfg.proxy.enabled = false;
+    auto& group = cfg.groups.emplace_back();
+    group.name = "host";
+    group.colocate = true;
     cfg.modules.resize(2);
 
     for (auto& mod : cfg.modules) {
-      mod.group = "host";
+      mod.group = group.name;
       mod.mode = Launcher::UnitMode::kProcess;
       mod.lib = "vlink_launcher_test_plugin";
       mod.class_name = "ProbeModule";
@@ -1089,13 +1092,17 @@ TEST_SUITE("launcher") {
     cfg.host_bin = VLINK_LAUNCHER_BIN;
     cfg.plugin_dirs = {plugin_dir_path()};
 
+    auto& group = cfg.groups.emplace_back();
+    group.name = "shared";
+    group.colocate = true;
+
     for (const auto* name : {"left", "right"}) {
       auto& module = cfg.modules.emplace_back();
       module.name = name;
       module.lib = "vlink_launcher_test_plugin";
       module.class_name = "ProbeModule";
       module.mode = Launcher::UnitMode::kProcess;
-      module.group = "shared";
+      module.group = group.name;
     }
 
     std::string_view expected;

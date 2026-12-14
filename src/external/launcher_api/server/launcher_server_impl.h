@@ -343,8 +343,6 @@ struct Launcher::Impl final {
 
   bool start_notify_rpc_server(std::string* error_msg);
 
-  [[nodiscard]] ProcessPolicy resolve_process_policy(const ProcessRunner& runner) const;
-
   bool start_plugin_unit(size_t unit_idx, std::string* error_msg);
 
   bool stop_plugin_unit_phase1(size_t unit_idx, std::string* error_msg, StopReason reason = StopReason::kNormal);

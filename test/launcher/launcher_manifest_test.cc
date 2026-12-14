@@ -307,12 +307,15 @@ module = [
     SUBCASE("restart_delay") { a.policy.restart_delay_ms = 0U; }
     SUBCASE("memory_limit") { a.policy.limits.memory_mb = 100U; }
 
+    auto& group = cfg.groups.emplace_back();
+    group.name = "host";
+    REQUIRE_MESSAGE(launcher.set_config(cfg, &err), err);
+
+    group.colocate = true;
     CHECK_FALSE(launcher.set_config(cfg, &err));
     CHECK(err.find("Conflicting") != std::string::npos);
     a.priority = 1U;
     CHECK_FALSE(launcher.set_config(cfg, &err));
-    auto& group = cfg.groups.emplace_back();
-    group.name = "host";
     group.policy = a.policy;
     REQUIRE_MESSAGE(launcher.set_config(cfg, &err), err);
   }

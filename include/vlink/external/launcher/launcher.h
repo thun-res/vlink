@@ -192,12 +192,13 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
 
   /**
    * @struct GroupSpec
-   * @brief Declarative specification of a functional / process group (@c [[group]]).
+   * @brief Functional group whose process-mode modules may share a host (@c [[group]]).
    */
   struct GroupSpec final {
     std::string name;                            ///< Unique group name.
     bool enabled{true};                          ///< When @c false, disables all units belonging to this group.
     bool required{false};                        ///< TOML default for member required flags.
+    bool colocate{false};                        ///< Run process-mode modules together in one host.
     uint32_t delay_ms{0U};                       ///< TOML default for member startup delays (ms).
     std::vector<std::string> depends_on;         ///< Hard deps (units or groups; systemd @c Requires + @c After).
     std::vector<std::string> after;              ///< Soft ordering dependencies (units or groups; systemd @c After).

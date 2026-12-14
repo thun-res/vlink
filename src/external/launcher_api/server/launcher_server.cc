@@ -678,6 +678,8 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
   std::unordered_map<std::string, std::string> host_specs;
 
   LauncherPlan plan{&unit_order, &ordered_containers, &active_nodes};
+  LauncherSharedHosts shared_hosts;
+  plan.shared_hosts = &shared_hosts;
   plan.host_specs = &host_specs;
 
   if VUNLIKELY (!launcher_validate_config(config, filter, error_msg, is_managed_host, plan)) {
@@ -785,13 +787,22 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
         continue;
       }
 
-      unit.cached_host_key = unit.is_module && !unit.group.empty() ? "group:" + unit.group : unit.name;
+      const auto host = unit.is_module ? shared_hosts.find(unit.group) : shared_hosts.end();
+      unit.cached_host_key = host == shared_hosts.end() ? unit.name : host->second.key;
       const auto [it, inserted] = runner_index_by_key.try_emplace(unit.cached_host_key, runners.size());
 
       if (inserted) {
         auto runner = std::make_unique<ProcessRunner>();
         runner->key = unit.cached_host_key;
         runner->kind = unit.is_module ? ContainerKind::kProcessHost : ContainerKind::kRawProcess;
+        if (unit.is_module) {
+          runner->host_spec_line = std::move(host_specs.at(runner->key));
+          runner->policy =
+              host == shared_hosts.end() ? config.modules[unit.spec_index].policy : std::move(host->second.policy);
+        } else {
+          runner->policy = config.processes[unit.spec_index].policy;
+        }
+
         runners.push_back(std::move(runner));
       }
 
@@ -799,14 +810,6 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
       auto& runner = *runners[unit.runner_index];
       runner.member_indices.push_back(uidx);
       runner.required = runner.required || unit.required;
-    }
-
-    for (auto& runner : runners) {
-      if (runner->kind == ContainerKind::kProcessHost) {
-        runner->host_spec_line = std::move(host_specs.at(runner->key));
-      }
-
-      runner->policy = resolve_process_policy(*runner);
     }
   }
 
@@ -2283,9 +2286,10 @@ std::optional<Launcher::UnitStatus> Launcher::unit_status(std::string_view name)
   std::optional<UnitStatus> result(std::in_place);
   impl_->capture_unit_locked(unit, ElapsedTimer::get_cpu_timestamp(), *result);
 
-  if (unit.is_module && !unit.group.empty() && unit.runner_index < impl_->runners.size()) {
+  if (unit.runner_index < impl_->runners.size() && Helpers::has_startwith(unit.cached_host_key, kLauncherGroupPrefix)) {
+    const auto& indices = impl_->runners[unit.runner_index]->member_indices;
     auto members = std::make_shared<std::vector<std::string>>();
-    members->reserve(impl_->runners[unit.runner_index]->member_indices.size());
+    members->reserve(indices.size());
 
     for (const auto& peer : impl_->units) {
       if (peer->runner_index == unit.runner_index) {
@@ -2427,6 +2431,7 @@ static std::string inspect_format_policy_brief(const Launcher::ProcessPolicy& p)
 std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::Config& cfg,
                                                                 const Launcher::Filter& filter,
                                                                 const std::vector<std::string>& order,
+                                                                const LauncherSharedHosts& shared_hosts,
                                                                 const std::vector<LauncherDagNode>& nodes) {
   std::unordered_map<std::string_view, const LauncherDagNode*> by_name;
   by_name.reserve(nodes.size());
@@ -2438,7 +2443,6 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
   std::unordered_map<std::string_view, const Launcher::GroupSpec*> group_map;
   std::unordered_map<std::string_view, const Launcher::ModuleSpec*> mod_map;
   std::unordered_map<std::string_view, const Launcher::ProcessSpec*> proc_map;
-  std::unordered_map<std::string_view, std::vector<const Launcher::ModuleSpec*>> group_members;
 
   for (const auto& g : cfg.groups) {
     group_map.emplace(g.name, &g);
@@ -2446,15 +2450,6 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
 
   for (const auto& m : cfg.modules) {
     mod_map.emplace(m.name, &m);
-  }
-
-  for (const auto& name : order) {
-    const auto it = mod_map.find(name);
-
-    if (it != mod_map.end() && !it->second->group.empty() &&
-        filter.mode.value_or(it->second->mode) == Launcher::UnitMode::kProcess) {
-      group_members[it->second->group].push_back(it->second);
-    }
   }
 
   for (const auto& p : cfg.processes) {
@@ -2558,8 +2553,10 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
         detail += deps_note;
         h.member_details.push_back(std::move(detail));
       } else {
-        const bool shared_group_host = (!m.group.empty() && group_members.at(m.group).size() > 1U);
-        const std::string hkey = !m.group.empty() ? ("host:group:" + m.group) : ("host:unit:" + m.name);
+        const auto host_it = shared_hosts.find(m.group);
+        const auto* host = host_it == shared_hosts.end() ? nullptr : &host_it->second;
+        const bool shared_group_host = host != nullptr && host->members > 1U;
+        const std::string hkey = host ? "host:" + host->key : "host:unit:" + m.name;
         auto& h = get_or_add_host(hkey);
 
         if (h.kind.empty()) {
@@ -2568,39 +2565,15 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
           if (shared_group_host) {
             h.kind = "shared_process_host";
             h.title = "SHARED PROCESS HOST (group '" + m.group + "', 1 PID)";
-            Launcher::ProcessPolicy eff_pol = (grp != nullptr) ? grp->policy : Launcher::ProcessPolicy{};
-            std::string pol_src = (eff_pol.restart != Launcher::RestartPolicy::kNo || eff_pol.watchdog_ms > 0U)
-                                      ? ("group '" + m.group + "'")
-                                      : "default";
-            std::string lim_src =
-                (grp != nullptr && grp->policy.limits.enabled()) ? ("group '" + grp->name + "'") : "none";
-
-            bool uses_default = false;
-            bool uses_named = false;
-
-            for (const auto* member : group_members.at(m.group)) {
-              if (!member->scheduler_group.empty()) {
-                uses_named = true;
-              } else if (!member->scheduler || !member->scheduler->dedicated) {
-                uses_default = true;
-              }
-
-              launcher_merge_shared_host_policy(eff_pol, member->policy, &pol_src, &lim_src, member->name);
-            }
-
-            if (uses_default) {
+            if (host->uses_default) {
               h.scheduler_desc = launcher_format_scheduler_summary(
                   launcher_resolve_scheduler_config(cfg.scheduler, std::nullopt, m.group, grp));
               h.scheduler_source = (grp != nullptr && grp->scheduler) ? ("group '" + grp->name + "'") : "launcher";
             } else {
-              h.scheduler_desc = uses_named ? "see module schedulers" : "dedicated per module";
+              h.scheduler_desc = host->uses_named ? "see module schedulers" : "dedicated per module";
               h.scheduler_source = "n/a";
             }
 
-            h.policy_desc = inspect_format_policy_brief(eff_pol);
-            h.policy_source = std::move(pol_src);
-            h.limits_desc = launcher_format_limits_summary(eff_pol.limits);
-            h.limits_source = std::move(lim_src);
             h.note = "Co-located modules share 1 host PID; use start-group/stop-group/restart-group.";
           } else {
             h.kind = "isolated_process_host";
@@ -2622,12 +2595,13 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
                 h.scheduler_source = "launcher";
               }
             }
-
-            h.policy_desc = inspect_format_policy_brief(m.policy);
-            h.policy_source = inspect_policy_source(m.policy, grp, m.name);
-            h.limits_desc = launcher_format_limits_summary(m.policy.limits);
-            h.limits_source = inspect_limits_source(m.policy.limits, grp, m.name);
           }
+
+          const auto& policy = host ? host->policy : m.policy;
+          h.policy_desc = inspect_format_policy_brief(policy);
+          h.policy_source = host ? host->policy_source : inspect_policy_source(m.policy, grp, m.name);
+          h.limits_desc = launcher_format_limits_summary(policy.limits);
+          h.limits_source = host ? host->limits_source : inspect_limits_source(m.policy.limits, grp, m.name);
         }
 
         h.members.push_back(m.name);
