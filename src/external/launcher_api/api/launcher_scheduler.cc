@@ -1168,19 +1168,22 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     {
       std::unique_lock lock(state_mtx);
       (void)state_cv.wait_for(lock, std::chrono::milliseconds(2000), [this]() { return !step_in_progress; });
-      self_stop_requested = false;
-      stopping_thread = std::thread::id{};
 
       {
         std::lock_guard glock(graph_mtx);
         old_graph = std::move(cached_sync_graph);
       }
-
-      run_state.store(RunState::kStopped, std::memory_order_release);
-      state_cv.notify_all();
     }
 
     old_graph.reset();
+
+    {
+      std::lock_guard lock(state_mtx);
+      self_stop_requested = false;
+      stopping_thread = std::thread::id{};
+      run_state.store(RunState::kStopped, std::memory_order_release);
+      state_cv.notify_all();
+    }
   }
 };
 
@@ -1506,29 +1509,7 @@ LauncherScheduler::TimerId LauncherScheduler::post_delayed(uint32_t delay_ms, Ta
   return add_timer_owned(nullptr, delay_ms, std::move(task), false, priority, backend);
 }
 
-bool LauncherScheduler::cancel_timer(TimerId id) {
-  if (id <= 0) {
-    return false;
-  }
-
-  std::shared_ptr<TimerSlot> slot;
-
-  {
-    std::lock_guard lock(impl_->timer_mtx);
-    auto it = impl_->timers.find(id);
-
-    if (it == impl_->timers.end()) {
-      return false;
-    }
-
-    it->second->mark_cancelled();
-    slot = std::move(it->second);
-    impl_->timers.erase(it);
-  }
-
-  impl_->reap_retired_timers();
-  return impl_->dispose_timer_slot(std::move(slot), kLauncherTimerDrainMs);
-}
+bool LauncherScheduler::cancel_timer(TimerId id) { return cancel_timer_owned(nullptr, id); }
 
 #ifdef VLINK_ENABLE_COROUTINE
 bool LauncherScheduler::co_spawn(Co::Task<void> task, uint16_t priority) {
@@ -2008,6 +1989,30 @@ LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(const LauncherInFl
   }
 
   return tid;
+}
+
+bool LauncherScheduler::cancel_timer_owned(const LauncherInFlightTracker* owner, TimerId id) {
+  if (id <= 0) {
+    return false;
+  }
+
+  std::shared_ptr<TimerSlot> slot;
+
+  {
+    std::lock_guard lock(impl_->timer_mtx);
+    auto it = impl_->timers.find(id);
+
+    if (it == impl_->timers.end() || (owner != nullptr && it->second->owner != owner)) {
+      return false;
+    }
+
+    it->second->mark_cancelled();
+    slot = std::move(it->second);
+    impl_->timers.erase(it);
+  }
+
+  impl_->reap_retired_timers();
+  return impl_->dispose_timer_slot(std::move(slot), kLauncherTimerDrainMs);
 }
 
 void LauncherScheduler::cancel_timers_by_owner(const LauncherInFlightTracker& owner) {

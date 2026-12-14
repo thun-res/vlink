@@ -679,9 +679,9 @@ bool on_start(vlink::LauncherContext& ctx) override {
 
 每个 `MessageLoop` 默认最多同时注册 100 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。大量延迟任务可选 `kWheel`，时间粒度由 `wheel_tick_ms` 决定。
 
-通过 `ctx` 创建的定时器随模块停机一并取消。需要提前结束时保留返回的 ID，调用 `ctx.cancel_timer(id)`。切换到 `multi` 后，不同任务可能并发读写模块成员，需为共享状态提供同步。
+通过 `ctx` 创建的定时器随模块停机一并取消。`ctx.cancel_timer(id)` 只能取消当前上下文创建的定时器。切换到 `multi` 后，不同任务可能并发读写模块成员，需为共享状态提供同步。
 
-Launcher 以 C++17 为基线。启用 `ENABLE_CXX_STD_20` 且工具链支持协程时，`VLINK_ENABLE_COROUTINE` 生效。协程模块继承 `LauncherCoroutineModule`，在 `on_run(ctx)` 中通过 `ctx.cancellation_token()` 响应停机请求，排空后执行 `on_coro_stop(ctx)`。普通组件也可以通过 `ctx.co_spawn()` 启动协程，见 [pipeline_modules.h](../examples/launcher/deterministic_pipeline/pipeline_modules.h)。
+Launcher 以 C++17 为基线。启用 `ENABLE_CXX_STD_20` 且工具链支持协程时，`VLINK_ENABLE_COROUTINE` 生效。协程模块继承 `LauncherCoroutineModule`，在 `on_run(ctx)` 中通过 `ctx.cancellation_token()` 响应停机请求，排空后执行 `on_coro_stop(ctx)`。普通模块也可以通过 `ctx.co_spawn()` 启动协程，见 [pipeline_modules.h](../examples/launcher/deterministic_pipeline/pipeline_modules.h)。
 
 下面的协程模块每隔 200 ms 恢复一次。`co_await ctx.delay_ms()` 挂起当前协程，所属线程可继续处理其他任务。取消请求也可唤醒等待中的协程，恢复后需检查取消状态。
 

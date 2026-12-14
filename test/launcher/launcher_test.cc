@@ -262,6 +262,11 @@ TEST_SUITE("launcher") {
         LauncherContext ctx(sched, std::move(init));
         owned = ctx.post_delayed(5000U, []() {}, MessageLoop::kNormalPriority, backend);
         REQUIRE(owned > 0);
+
+        LauncherContext peer(sched, {});
+        CHECK_FALSE(peer.cancel_timer(owned));
+        CHECK_FALSE(ctx.cancel_timer(timer));
+        CHECK(peer.cancel_timer(peer.post_delayed(5000U, []() {}, MessageLoop::kNormalPriority, backend)));
       }
 
       CHECK_FALSE(sched.cancel_timer(owned));

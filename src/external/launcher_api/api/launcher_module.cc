@@ -375,7 +375,9 @@ LauncherScheduler::TimerId LauncherContext::post_delayed(uint32_t delay_ms, Task
   return add_timer(delay_ms, std::move(task), false, priority, backend);
 }
 
-bool LauncherContext::cancel_timer(LauncherScheduler::TimerId id) { return impl_->scheduler.cancel_timer(id); }
+bool LauncherContext::cancel_timer(LauncherScheduler::TimerId id) {
+  return impl_->scheduler.cancel_timer_owned(impl_->task_tracker.get(), id);
+}
 
 uint32_t LauncherContext::watchdog_ms() const noexcept { return impl_->watchdog_ms; }
 
@@ -715,10 +717,11 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     (void)scheduler.add_task(
         unit_name,
         [&module, &ctx, &state]() {
-          if VUNLIKELY (!state.module_ready.load(std::memory_order_acquire)) {
+          if VUNLIKELY (!state.module_ready.load(std::memory_order_acquire) || !ctx.impl_->task_tracker->acquire()) {
             return;
           }
 
+          LauncherInFlightToken guard(ctx.impl_->task_tracker);
           module->on_tick(ctx);
           (void)ctx.heartbeat();
         },

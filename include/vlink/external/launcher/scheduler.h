@@ -638,6 +638,8 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
   [[nodiscard]] TimerId add_timer_owned(const LauncherInFlightTracker* owner, uint32_t interval_ms,
                                         TaskCallback&& callback, bool repeat, uint16_t priority, TimerBackend backend);
 
+  bool cancel_timer_owned(const LauncherInFlightTracker* owner, TimerId id);
+
   void cancel_timers_by_owner(const LauncherInFlightTracker& owner);
 
 #ifdef VLINK_ENABLE_COROUTINE
