@@ -328,7 +328,7 @@ static bool add_shared_member(LauncherSharedHost& host, const Launcher::Config& 
 
   if (host.members == 0U) {
     host.key = "group:" + group.name;
-    host.policy = defaults;
+    host.policy = Launcher::ProcessPolicy{defaults};
     host.policy.stop_timeout_ms = 0U;
     host.policy_source = defaults.restart != Launcher::RestartPolicy::kNo || defaults.watchdog_ms > 0U
                              ? "group '" + group.name + "'"
@@ -387,7 +387,7 @@ static bool add_shared_member(LauncherSharedHost& host, const Launcher::Config& 
   }
 
   if (!host.policy.limits.enabled() && policy.limits.enabled()) {
-    host.policy.limits = policy.limits;
+    host.policy.limits = Launcher::ResourceLimit{policy.limits};
     host.limits_source = "unit '" + mod.name + "'";
   }
 

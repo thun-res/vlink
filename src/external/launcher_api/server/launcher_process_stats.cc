@@ -55,6 +55,8 @@
 
 namespace vlink {
 
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
+
 #ifdef _WIN32
 static uint64_t file_time_ticks(const FILETIME& time) noexcept {
   return (static_cast<uint64_t>(time.dwHighDateTime) << 32U) | time.dwLowDateTime;
@@ -181,8 +183,6 @@ static bool read_process(Launcher::ProcessDiag& diag, uint64_t now_ms, uint64_t&
 
   return !zombie || diag.threads > 1;
 }
-#else
-static bool read_process(Launcher::ProcessDiag&, uint64_t, uint64_t&, double&) { return false; }
 #endif
 
 static uint64_t process_clock_ms() {
@@ -275,5 +275,11 @@ void LauncherProcessSampler::sample(std::vector<Launcher::ProcessDiag>& processe
     process.uptime_ms = diag.uptime_ms;
   }
 }
+
+#else
+
+void LauncherProcessSampler::sample(std::vector<Launcher::ProcessDiag>&) {}
+
+#endif
 
 }  // namespace vlink
