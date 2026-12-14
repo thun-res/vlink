@@ -1777,10 +1777,10 @@ void start_detect_keyboard(MoveFunction<void(const std::string& key)>&& callback
                   key = "backspace";
                   break;
                 default: {
-                  char ascii_char = event.uChar.AsciiChar;
+                  const auto ascii_char = static_cast<unsigned char>(event.uChar.AsciiChar);
 
                   if (std::isprint(ascii_char)) {
-                    key = std::string(1, std::tolower(ascii_char));
+                    key = std::string(1, static_cast<char>(std::tolower(ascii_char)));
                   } else if (ascii_char == '\n' || ascii_char == '\r') {
                     key = "enter";
                   }
