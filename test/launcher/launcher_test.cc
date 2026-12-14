@@ -1270,7 +1270,7 @@ TEST_SUITE("launcher") {
       };
 
       REQUIRE(wait_for_text("1/1"));
-      REQUIRE(wait_for_text("Query"));
+      REQUIRE(wait_for_text("[UNIT]"));
       REQUIRE(::write(terminal.fd, " ", 1) == 1);
       REQUIRE(wait_for_text("(Paused)"));
       REQUIRE(::write(terminal.fd, "t", 1) == 1);

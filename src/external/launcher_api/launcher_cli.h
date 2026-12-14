@@ -118,7 +118,7 @@ void cli_print_action_err(const Launcher::ControlResult& res, bool colorize);
                                             std::string& error_msg);
 
 [[nodiscard]] std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter,
-                                                     uint64_t query_us, bool colorize, const CliStatusOptions& options);
+                                                     bool colorize, const CliStatusOptions& options);
 
 struct CliEventFilter final {
   std::string_view unit;

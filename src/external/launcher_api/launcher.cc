@@ -733,7 +733,7 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
 }
 
 static void add_doctor_args(argparse::ArgumentParser& cmd) {
-  cmd.add_description("[cli] Check local capabilities, a trusted deployment, or a running instance");
+  cmd.add_description("[cli]    Check local capabilities, a trusted deployment, or a running instance");
   add_manifest_args(cmd);
   cmd["config"]
       .default_value(std::string{})
@@ -1127,7 +1127,8 @@ static int handle_events_command(const argparse::ArgumentParser& cmd, const vlin
   const auto target = cmd.get<std::string>("target");
   const bool follow = cmd.get<bool>("--follow");
   const bool json_mode = cmd.get<bool>("--json");
-  const bool colorize = vlink::cli_use_color(json_mode, cmd.get<bool>("--plain"));
+  const bool plain_mode = cmd.get<bool>("--plain");
+  const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
   const auto interval = cmd.get<uint32_t>("--interval-ms");
   const bool resume = cmd.is_used("--since-seq");
   const uint32_t last = resume && !cmd.is_used("--last") ? 0U : cmd.get<uint32_t>("--last");
@@ -1174,7 +1175,7 @@ static int handle_events_command(const argparse::ArgumentParser& cmd, const vlin
       if (json_mode) {
         vlink::cli_write_json({{"ok", false}, {"error", err}, {"oldest_seq", info.oldest_event_seq}}, -1);
       } else {
-        vlink::cli_print_error(err, colorize);
+        vlink::cli_print_error(err, !plain_mode);
       }
 
       return 1;
@@ -1357,7 +1358,7 @@ int main(int argc, char* argv[]) {
   host_cmd.add_description("[server] Internal managed process-host loader mode");
 
   argparse::ArgumentParser validate_cmd("validate", VLINK_VERSION, argparse::default_arguments::help);
-  validate_cmd.add_description("[cli] Validate a TOML launch manifest and optionally check host deployment");
+  validate_cmd.add_description("[cli]    Validate a TOML launch manifest and optionally check host deployment");
   add_manifest_args(validate_cmd);
   validate_cmd.add_argument("--deployment")
       .flag()
@@ -1366,7 +1367,8 @@ int main(int argc, char* argv[]) {
   validate_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
 
   argparse::ArgumentParser inspect_cmd("inspect", VLINK_VERSION, argparse::default_arguments::help);
-  inspect_cmd.add_description("[cli] Inspect control and proxy settings, process hosts, groups, policies, and limits");
+  inspect_cmd.add_description(
+      "[cli]    Inspect control and proxy settings, process hosts, groups, policies, and limits");
   add_manifest_args(inspect_cmd);
   inspect_cmd.add_argument("--explain")
       .flag()
@@ -1378,7 +1380,7 @@ int main(int argc, char* argv[]) {
   add_doctor_args(doctor_cmd);
 
   argparse::ArgumentParser graph_cmd("graph", VLINK_VERSION, argparse::default_arguments::help);
-  graph_cmd.add_description("[cli] Show the startup or scheduler DAGs (text in a terminal, DOT when redirected)");
+  graph_cmd.add_description("[cli]    Show the startup or scheduler DAGs (text in a terminal, DOT when redirected)");
   add_manifest_args(graph_cmd);
   graph_cmd.add_argument("--schedulers").flag().help("Show task dependencies within each scheduler");
   graph_cmd.add_argument("--text").flag().help("List nodes and predecessors in plain text");
@@ -1410,7 +1412,7 @@ int main(int argc, char* argv[]) {
   };
 
   argparse::ArgumentParser status_cmd("status", VLINK_VERSION, argparse::default_arguments::help);
-  status_cmd.add_description("[cli] Show unit status, failure reasons, and optional interactive TUI (--watch)");
+  status_cmd.add_description("[cli]    Show unit status, failure reasons, and optional interactive TUI (--watch)");
   status_cmd.add_argument("target").help("Launcher instance name or PID");
   add_filter(status_cmd, "--unit", unit_filter).help("Show detailed view for a single unit");
   add_filter(status_cmd, "--group", group_filter).help("Show only members of this group");
@@ -1427,7 +1429,7 @@ int main(int argc, char* argv[]) {
   status_cmd.add_argument("--plain").flag().help("Disable ANSI colors and interactive TUI");
 
   argparse::ArgumentParser top_cmd("top", VLINK_VERSION, argparse::default_arguments::help);
-  top_cmd.add_description("[cli] Launch interactive keyboard TUI dashboard for a running instance");
+  top_cmd.add_description("[cli]    Launch interactive keyboard TUI dashboard for a running instance");
   top_cmd.add_argument("target").help("Launcher instance name or PID");
   add_filter(top_cmd, "--unit", unit_filter).help("Initial unit filter");
   for (auto* cmd : {&status_cmd, &top_cmd}) {
@@ -1444,7 +1446,7 @@ int main(int argc, char* argv[]) {
   top_cmd.add_argument("--plain").flag().help("Disable interactive TUI and emit plain snapshots");
 
   argparse::ArgumentParser stop_cmd("stop", VLINK_VERSION, argparse::default_arguments::help);
-  stop_cmd.add_description("[cli] Gracefully stop a running vlink-launcher server instance");
+  stop_cmd.add_description("[cli]    Gracefully stop a running vlink-launcher server instance");
   stop_cmd.add_argument("target").help("Launcher instance name or PID");
   stop_cmd.add_argument("--timeout-ms")
       .scan<'u', uint32_t>()
@@ -1456,31 +1458,31 @@ int main(int argc, char* argv[]) {
   stop_cmd.add_argument("--plain").flag().help("Disable ANSI colors");
 
   argparse::ArgumentParser start_unit_cmd("start-unit", VLINK_VERSION, argparse::default_arguments::help);
-  start_unit_cmd.add_description("[cli] Start a stopped unit in a running launcher instance");
+  start_unit_cmd.add_description("[cli]    Start a stopped unit in a running launcher instance");
   add_control_args(start_unit_cmd, "unit", "Target unit name");
 
   argparse::ArgumentParser stop_unit_cmd("stop-unit", VLINK_VERSION, argparse::default_arguments::help);
-  stop_unit_cmd.add_description("[cli] Stop a unit (suppresses auto-restart until start-unit)");
+  stop_unit_cmd.add_description("[cli]    Stop a unit (suppresses auto-restart until start-unit)");
   add_control_args(stop_unit_cmd, "unit", "Target unit name");
 
   argparse::ArgumentParser restart_unit_cmd("restart-unit", VLINK_VERSION, argparse::default_arguments::help);
-  restart_unit_cmd.add_description("[cli] Restart a single unit in place");
+  restart_unit_cmd.add_description("[cli]    Restart a single unit in place");
   add_control_args(restart_unit_cmd, "unit", "Target unit name");
 
   argparse::ArgumentParser start_group_cmd("start-group", VLINK_VERSION, argparse::default_arguments::help);
-  start_group_cmd.add_description("[cli] Start all units in a functional group");
+  start_group_cmd.add_description("[cli]    Start all units in a functional group");
   add_control_args(start_group_cmd, "group", "Target group name");
 
   argparse::ArgumentParser stop_group_cmd("stop-group", VLINK_VERSION, argparse::default_arguments::help);
-  stop_group_cmd.add_description("[cli] Stop all units in a functional group");
+  stop_group_cmd.add_description("[cli]    Stop all units in a functional group");
   add_control_args(stop_group_cmd, "group", "Target group name");
 
   argparse::ArgumentParser restart_group_cmd("restart-group", VLINK_VERSION, argparse::default_arguments::help);
-  restart_group_cmd.add_description("[cli] Restart all units in a functional group");
+  restart_group_cmd.add_description("[cli]    Restart all units in a functional group");
   add_control_args(restart_group_cmd, "group", "Target group name");
 
   argparse::ArgumentParser wait_ready_cmd("wait-ready", VLINK_VERSION, argparse::default_arguments::help);
-  wait_ready_cmd.add_description("[cli] Wait until a running instance (or one unit) reports ready");
+  wait_ready_cmd.add_description("[cli]    Wait until a running instance (or one unit) reports ready");
   wait_ready_cmd.add_argument("target").help("Launcher instance name or PID");
   add_filter(wait_ready_cmd, "--unit", unit_filter).help("Wait for a single unit");
   add_filter(wait_ready_cmd, "--group", group_filter).help("Wait for all active units of a group");
@@ -1499,7 +1501,7 @@ int main(int argc, char* argv[]) {
   wait_ready_cmd.add_argument("--plain").flag().help("Disable ANSI colors");
 
   argparse::ArgumentParser events_cmd("events", VLINK_VERSION, argparse::default_arguments::help);
-  events_cmd.add_description("[cli] Show recent bounded lifecycle events of a running instance");
+  events_cmd.add_description("[cli]    Show recent bounded lifecycle events of a running instance");
   events_cmd.add_argument("target").help("Launcher instance name or PID");
   add_filter(events_cmd, "--unit", unit_filter).help("Filter events by recorded unit name");
   add_filter(events_cmd, "--group", group_filter).help("Filter events by recorded group name");
@@ -1521,7 +1523,7 @@ int main(int argc, char* argv[]) {
   events_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
 
   argparse::ArgumentParser list_cmd("list", VLINK_VERSION, argparse::default_arguments::help);
-  list_cmd.add_description("[cli] List exported module class names from a shared library plugin");
+  list_cmd.add_description("[cli]    List exported module class names from a shared library plugin");
   list_cmd.add_argument("lib").help("Shared library name or path");
   list_cmd.add_argument("--plugin-dir").append().help("Plugin search dir");
   list_cmd.add_argument("--json").flag().help("Output module list as JSON");
@@ -2100,7 +2102,7 @@ int main(int argc, char* argv[]) {
       return 0;
     }
 
-    vlink::cli_write_stdout(vlink::cli_render_status_snapshot(info, unit_filter, query_us, colorize, options));
+    vlink::cli_write_stdout(vlink::cli_render_status_snapshot(info, unit_filter, colorize, options));
     return 0;
   }
 
