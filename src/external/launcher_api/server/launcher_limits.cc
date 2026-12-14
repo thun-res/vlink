@@ -79,13 +79,22 @@ static bool read_text_file(const std::string& path, std::string& out) {
 }
 
 static bool write_text_file(const std::string& path, std::string_view content) {
-  const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+  int fd = -1;
+
+  do {
+    fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
 
   if VUNLIKELY (fd < 0) {
     return false;
   }
 
-  const ssize_t n = ::write(fd, content.data(), content.size());
+  ssize_t n = 0;
+
+  do {
+    n = ::write(fd, content.data(), content.size());
+  } while (n < 0 && errno == EINTR);
+
   (void)::close(fd);
   return n == static_cast<ssize_t>(content.size());
 }
