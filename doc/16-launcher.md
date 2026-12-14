@@ -24,7 +24,7 @@ vlink-launcher list launcher_switch_module
 vlink-launcher exec launcher_switch_module --class SensorModule --name sensor --period-ms 100 --no-proxy
 ```
 
-`--name` 指定实例与单元名，`--period-ms 100` 使调度器每 100 ms 调用一次 `on_tick()`。`--no-proxy` 关闭内嵌代理，实例管控仍可用。使用支持跨进程通信的管控后端时，可在另一终端通过实例名查询状态并请求停机。
+`exec` 用 `--name` 指定实例与单元名。省略时取 `--class`，两者都省略时使用传入的库名或路径末尾的文件名，保留原扩展名。`--period-ms 100` 使调度器每 100 ms 调用一次 `on_tick()`。`--no-proxy` 关闭内嵌代理，实例管控仍可用。使用支持跨进程通信的管控后端时，可在另一终端通过实例名查询状态并请求停机。
 
 ```bash
 source build/output/vlink-setup.sh

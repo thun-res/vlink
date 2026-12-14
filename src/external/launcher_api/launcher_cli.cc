@@ -3115,7 +3115,9 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         prev_frame.swap(frame);
       }
 
-      wait_for_update();
+      if (query == QueryState::kIdle || query == QueryState::kPending) {
+        wait_for_update();
+      }
     }
   } catch (const std::exception& ex) {
     connect_progress.clear();

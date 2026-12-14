@@ -717,7 +717,10 @@ int main(int argc, char* argv[]) {
   exec_cmd.add_description("[server] Run a single module plugin directly without a TOML manifest");
   exec_cmd.add_argument("lib").help("Shared library name or path");
   exec_cmd.add_argument("--class").default_value(std::string{}).nargs(1).help("Exported module class name");
-  exec_cmd.add_argument("--name").default_value(std::string{}).nargs(1).help("Instance unit name");
+  exec_cmd.add_argument("--name")
+      .default_value(std::string{})
+      .nargs(1)
+      .help("Instance and unit name (defaults to the class name or library filename)");
   exec_cmd.add_argument("--plugin-dir").append().help("Plugin search dir");
   exec_cmd.add_argument("--params").default_value(std::string("{}")).nargs(1).help("JSON object of module parameters");
   exec_cmd.add_argument("--remaps").default_value(std::string("{}")).nargs(1).help("JSON object of URL remap rules");
@@ -1077,7 +1080,7 @@ int main(int argc, char* argv[]) {
     mod.params_json = exec_cmd.get<std::string>("--params");
 
     if (mod.name.empty()) {
-      mod.name = mod.class_name.empty() ? mod.lib : mod.class_name;
+      mod.name = mod.class_name.empty() ? vlink::Logger::extract_filename(mod.lib) : mod.class_name;
     }
 
     cfg.name = mod.name;
