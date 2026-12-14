@@ -9,7 +9,8 @@
 
 ### 改进
 
-- **任务调度**：`MessageLoop` 优先级队列支持在批次内提前分发新到的高优先级任务，`MultiLoop` 将优先级保留到工作线程取任务时。覆写 `on_task_changed` 时通过 `TaskInfo` 一并传递入队时间、优先级和淘汰策略。协程恢复绑定目标循环的运行轮次，延时按期限或取消通知唤醒，任务组通过完成通知恢复。
+- **任务调度**：`MessageLoop` 优先级队列支持在批次内提前分发新到的高优先级任务，`MultiLoop` 将优先级保留到工作线程取任务时。覆写 `on_task_changed` 时，第二个参数从 `uint32_t` 改为 `TaskInfo`。协程恢复绑定目标循环的运行轮次，`schedule`、`yield` 与 `delay_ms` 因循环关闭或重启而取消时抛出 `Exception::OperationCancelled`，需单独捕获。
+- **插件加载**：`Plugin::load` 在 `function_name` 前新增 `resolved_path` 输出参数。按位置指定工厂符号时，不需要路径可传 `nullptr`。
 - **ARXML 生成器**：支持为显式选择的非结构服务原型生成单成员载荷。
 - **SOME/IP URL 与配置**：支持三段式简写 `someip://<service>/<instance>/<id>[?groups=...]`（按节点类型自动推导 Method / Event / Field 与默认 Eventgroup，兼容既有查询参数写法）；`SomeipTransport` / `VSomeipTransport` 移除冗余 `event` 成员并统一复用 `method`（C++ 结构体布局变化，直接访问 `.event` 的代码须改为 `.method`）；数值 ID 仅按 16 位十进制或 `0x` 十六进制解析，不再将前导零按八进制处理。
 - **CLI 与打包**：`vlink-bench`、`vlink-check`、Shell 补全与构建脚本同步支持 `someip://` 与 `vsomeip://`。
