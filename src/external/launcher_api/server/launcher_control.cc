@@ -25,6 +25,7 @@
 //
 #include <vlink/base/helpers.h>
 //
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -273,78 +274,74 @@ bool Launcher::Impl::start_group_locked(std::string_view group, std::string* err
     return fail_control(res, error_msg, "INVALID_ARGUMENT", "Group name must not be empty.");
   }
 
-  const bool preview_restart = res != nullptr && res->dry_run && !res->stop_order.empty();
+  const bool preview = res != nullptr && res->dry_run;
+  const bool restart = preview && !res->stop_order.empty();
   std::vector<std::string> targets;
   std::vector<std::string> member_names;
-  std::unordered_set<std::string> group_member_set;
 
   {
     std::lock_guard lock(mtx);
+    auto candidates = collect_group_container_targets_locked(group, false);
 
-    for (const auto& uname : active_unit_order) {
-      auto it = unit_index_by_name.find(uname);
-
-      if (it == unit_index_by_name.end()) {
-        continue;
-      }
-
-      const auto& unit = *units[it->second];
-
-      if (!unit.selected || unit.group != group) {
-        continue;
-      }
-
-      if VUNLIKELY (!preview_restart && unit.effective_state() == UnitState::kStopping) {
-        return fail_control(res, error_msg, "START_FAILED", "Unit '" + unit.name + "' is stopping.");
-      }
-
-      member_names.push_back(unit.name);
-      group_member_set.insert(unit.name);
-    }
-
-    if VUNLIKELY (member_names.empty() && !check_empty_group_locked(group, res, error_msg)) {
+    if VUNLIKELY (candidates.empty() && !check_empty_group_locked(group, res, error_msg)) {
       return false;
     }
 
-    if (!check_start_targets_locked(group_member_set, "group:" + std::string(group), res, error_msg)) {
-      return false;
-    }
+    const auto running_member = [this](size_t index) { return units[index]->effective_state() == UnitState::kRunning; };
 
-    targets = collect_group_container_targets_locked(group, false);
+    for (auto& target : candidates) {
+      const size_t index = unit_index_by_name.at(target);
+      const auto& unit = *units[index];
 
-    if (res != nullptr && res->dry_run) {
-      std::vector<std::string> affected;
+      if (unit.runner_index == kLauncherInvalidIndex) {
+        if (!restart && running_member(index)) {
+          continue;
+        }
 
-      for (const auto& target : targets) {
-        const auto& unit = *units[unit_index_by_name.at(target)];
+        member_names.push_back(unit.name);
+      } else {
+        const auto& members = runners[unit.runner_index]->member_indices;
 
-        if (unit.runner_index != kLauncherInvalidIndex) {
-          const auto& runner = *runners[unit.runner_index];
-          const auto& members = runner.member_indices;
-          const auto ready = std::count_if(members.begin(), members.end(), [this](size_t idx) {
-            return units[idx]->effective_state() == UnitState::kRunning;
-          });
+        if (!restart && std::all_of(members.begin(), members.end(), running_member)) {
+          continue;
+        }
 
-          if (!preview_restart && static_cast<size_t>(ready) == members.size()) {
-            continue;
-          }
+        const auto& process = runners[unit.runner_index]->process;
 
-          if (!preview_restart && runner.process && runner.process->is_running()) {
-            res->stop_order.push_back(runner.key);
-          }
+        if VUNLIKELY (!restart && members.size() > 1U && process && process->is_running()) {
+          return fail_control(res, error_msg, "HOST_RUNNING", "Host '" + unit.control_target() + "' is still running.",
+                              "Use restart-group to restart all co-located modules.");
+        }
 
-          for (const size_t idx : members) {
-            affected.push_back(units[idx]->name);
-          }
-
-          res->start_order.push_back(runner.key);
-        } else if (preview_restart || unit.effective_state() != UnitState::kRunning) {
-          affected.push_back(target);
-          res->start_order.push_back(target);
+        for (const size_t member : members) {
+          member_names.push_back(units[member]->name);
         }
       }
 
-      fill_control_result(res, true, "OK", "Group start preview.", {}, std::move(affected));
+      targets.push_back(std::move(target));
+    }
+
+    if (!restart) {
+      for (const auto& name : member_names) {
+        if VUNLIKELY (units[unit_index_by_name.at(name)]->effective_state() == UnitState::kStopping) {
+          return fail_control(res, error_msg, "START_FAILED", "Unit '" + name + "' is stopping.");
+        }
+      }
+    }
+
+    if (!check_start_targets_locked({member_names.begin(), member_names.end()}, "group:" + std::string(group), res,
+                                    error_msg)) {
+      return false;
+    }
+
+    if (preview) {
+      for (const auto& target : targets) {
+        const auto& unit = *units[unit_index_by_name.at(target)];
+
+        res->start_order.push_back(unit.control_target());
+      }
+
+      fill_control_result(res, true, "OK", "Group start preview.", {}, std::move(member_names));
       return true;
     }
   }
@@ -456,27 +453,8 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
       return fail_control(res, error_msg, "START_FAILED", "Unit '" + std::string(name) + "' is stopping.");
     }
 
-    bool already_running = (state == UnitState::kRunning);
-
-    if (allow_colocated && units[uidx]->runner_index != kLauncherInvalidIndex) {
-      const auto& shared_runner = *runners[units[uidx]->runner_index];
-
-      if (shared_runner.member_indices.size() > 1U) {
-        already_running = true;
-
-        for (const size_t midx : shared_runner.member_indices) {
-          if (units[midx]->state != UnitState::kRunning) {
-            already_running = false;
-            break;
-          }
-        }
-      }
-    }
-
-    if (already_running) {
-      fill_control_result(
-          res, true, "OK", "Unit '" + std::string(name) + "' is already running.", {},
-          res != nullptr && res->dry_run ? std::vector<std::string>{} : std::vector<std::string>{std::string(name)});
+    if (state == UnitState::kRunning) {
+      fill_control_result(res, true, "OK", "Unit '" + std::string(name) + "' is already running.");
       return true;
     }
 
@@ -515,18 +493,6 @@ bool Launcher::Impl::start_unit_locked(std::string_view name, std::string* error
   }
 
   if (unit.runner_index != kLauncherInvalidIndex) {
-    bool needs_graceful_stop = false;
-
-    {
-      std::lock_guard lock(mtx);
-      const auto& runner = *runners[unit.runner_index];
-      needs_graceful_stop = (runner.process && runner.process->is_running());
-    }
-
-    if (needs_graceful_stop && !stop_unit_locked(name, error_msg, true, true, res)) {
-      return false;
-    }
-
     if (!start_process_runner(unit.runner_index, false, error_msg)) {
       fill_control_result(
           res, false, "START_FAILED",

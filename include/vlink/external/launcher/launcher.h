@@ -729,7 +729,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   [[nodiscard]] bool restart_unit(std::string_view name, std::string* error_msg = nullptr);
 
   /**
-   * @brief Starts all stopped units belonging to a functional / process group in topological order.
+   * @brief Starts stopped members in topological order. A partially running host requires restart_group().
    *
    * @param group      Group name.
    * @param error_msg  Optional output receiving an error message if the group does not exist or fails to start.
