@@ -1022,8 +1022,7 @@ Launcher::Config Launcher::config_snapshot() const {
 }
 
 bool Launcher::validate(const Filter& filter, std::string* error_msg) const {
-  std::lock_guard ctrl_lock(impl_->control_mtx);
-  return launcher_validate_config(impl_->config, filter, error_msg, impl_->is_managed_host);
+  return launcher_validate_config(config_snapshot(), filter, error_msg, impl_->is_managed_host);
 }
 
 bool Launcher::validate_deployment(const Filter& filter, std::vector<DeploymentCheckItem>& out_items,
@@ -1033,14 +1032,11 @@ bool Launcher::validate_deployment(const Filter& filter, std::vector<DeploymentC
   LauncherPlan plan{&active_order};
   plan.deployment = true;
 
-  std::unique_lock ctrl_lock(impl_->control_mtx);
+  const auto cfg_copy = config_snapshot();
 
-  if VUNLIKELY (!launcher_validate_config(impl_->config, filter, error_msg, impl_->is_managed_host, plan)) {
+  if VUNLIKELY (!launcher_validate_config(cfg_copy, filter, error_msg, impl_->is_managed_host, plan)) {
     return false;
   }
-
-  const auto cfg_copy = impl_->config;
-  ctrl_lock.unlock();
 
   return launcher_check_deployment(cfg_copy, filter, active_order, out_items, error_msg) == 0U;
 }
@@ -2219,22 +2215,21 @@ bool Launcher::is_running() const noexcept {
 }
 
 std::vector<std::string> Launcher::startup_order(const Filter& filter) const {
-  std::lock_guard ctrl_lock(impl_->control_mtx);
   std::vector<std::string> order;
-  (void)launcher_validate_config(impl_->config, filter, nullptr, impl_->is_managed_host, {&order});
+  (void)launcher_validate_config(config_snapshot(), filter, nullptr, impl_->is_managed_host, {&order});
   return order;
 }
 
 std::string Launcher::export_dot(const Filter& filter, bool schedulers) const {
-  std::lock_guard ctrl_lock(impl_->control_mtx);
+  const auto cfg = config_snapshot();
   std::vector<LauncherDagNode> nodes;
 
-  if VUNLIKELY (!launcher_validate_config(impl_->config, filter, nullptr, impl_->is_managed_host,
+  if VUNLIKELY (!launcher_validate_config(cfg, filter, nullptr, impl_->is_managed_host,
                                           {nullptr, nullptr, &nodes, schedulers})) {
     return "";
   }
 
-  return launcher_format_dot_graph(impl_->config.name, nodes);
+  return launcher_format_dot_graph(cfg.name, nodes);
 }
 
 std::vector<Launcher::UnitStatus> Launcher::status() const {

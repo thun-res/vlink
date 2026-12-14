@@ -387,6 +387,7 @@ struct LauncherClient::Impl final {
         (void)cli->init();
 
         if VUNLIKELY (!cli->has_inited()) {
+          launcher_set_error(error_code, "INIT_FAILED");
           launcher_set_error(error_msg, "Failed to initialize VLink RPC client for '" + raw_target + "'.");
           return false;
         }
@@ -394,6 +395,7 @@ struct LauncherClient::Impl final {
         slot = std::move(cli);
       }
     } catch (const Exception::RuntimeError& ex) {
+      launcher_set_error(error_code, "INIT_FAILED");
       launcher_set_error(error_msg, ex.what());
       return false;
     }

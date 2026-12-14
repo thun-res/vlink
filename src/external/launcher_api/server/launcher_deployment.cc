@@ -412,11 +412,16 @@ size_t launcher_check_deployment(const Launcher::Config& cfg, const Launcher::Fi
       const std::filesystem::path cwd_p = launcher_utf8_path(proc.cwd);
       cwd_item.ok = std::filesystem::is_directory(cwd_p, ec) && !ec;
 
-      if (cwd_item.ok) {
+      if (!cwd_item.ok) {
+        cwd_item.detail = "working directory does not exist";
+#ifndef _WIN32
+      } else if (::access(cwd_p.c_str(), X_OK) != 0) {
+        cwd_item.ok = false;
+        cwd_item.detail = "working directory is not searchable";
+#endif
+      } else {
         cwd_item.resolved_path = safe_canonical_string(cwd_p);
         cwd_item.detail = "working directory exists";
-      } else {
-        cwd_item.detail = "working directory does not exist";
       }
 
       out_items.push_back(std::move(cwd_item));

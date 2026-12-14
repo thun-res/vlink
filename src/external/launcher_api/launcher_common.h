@@ -660,7 +660,7 @@ inline std::string_view channel_security_error(const TransportOpts& opts, std::s
 [[nodiscard]] inline bool validate_transport_opts(const TransportOpts& opts, std::string_view instance_name,
                                                   std::string* error_msg) {
   if (!opts.url_prefix.empty() && !parse_url_prefix(opts.url_prefix).valid) {
-    launcher_set_error(error_msg, "Invalid launcher url_prefix '" + opts.url_prefix + "'.");
+    launcher_set_error(error_msg, "Invalid launcher url_prefix. Expected a supported scheme and optional topic path.");
     return false;
   }
 
@@ -961,8 +961,8 @@ inline LauncherDagResult launcher_compute_topological_order(const std::vector<La
     }
 
     res.has_cycle = true;
-    res.error =
-        "Dependency cycle detected among " + std::string(item_kind) + "s: " + launcher_join_strings(cycle_nodes);
+    res.error = "Dependency cycle detected. Cyclic or blocked " + std::string(item_kind) +
+                "s: " + launcher_join_strings(cycle_nodes);
     res.topo_indices.clear();
     return res;
   }
