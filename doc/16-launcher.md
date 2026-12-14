@@ -143,7 +143,7 @@ vlink-launcher run pair.toml
 
 **子表归属。** `[module.params]` 和 `[module.remaps]` 均归属最近一个 `[[module]]`。`period_ms`、`depends_on` 等模块字段应写在子表之前。将 `period_ms` 误写到 `[module.params]` 中时，它只会作为业务参数传入模块。
 
-`resolve_url()` 优先匹配完整 URL，其次匹配最长路径前缀。以下三行分别给出不同映射下的解析结果。
+`resolve_url()` 优先匹配完整 URL，其次匹配最长路径前缀。前缀映射时，目标 URL 的同名查询参数优先。单个 URL 内的重复键由 URL 解析器拒绝。
 
 | 匹配项 | 目标 | 原始 URL | 解析结果 |
 | --- | --- | --- | --- |

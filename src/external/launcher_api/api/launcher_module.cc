@@ -231,10 +231,10 @@ static std::string merge_remapped_url(std::string_view target, std::string_view 
 
   out.append(path);
 
-  std::vector<std::string_view> seen_keys;
+  std::vector<std::string_view> target_keys;
   bool first_param = true;
 
-  auto append_query = [&out, &seen_keys, &first_param](std::string_view query_str) {
+  auto append_query = [&out, &target_keys, &first_param](std::string_view query_str, bool is_target) {
     size_t pos = 0U;
 
     while (pos < query_str.size()) {
@@ -246,8 +246,11 @@ static std::string merge_remapped_url(std::string_view target, std::string_view 
         const size_t eq = item.find('=');
         const std::string_view key = (eq == std::string_view::npos) ? item : item.substr(0U, eq);
 
-        if (std::find(seen_keys.begin(), seen_keys.end(), key) == seen_keys.end()) {
-          seen_keys.push_back(key);
+        if (is_target || std::find(target_keys.begin(), target_keys.end(), key) == target_keys.end()) {
+          if (is_target) {
+            target_keys.push_back(key);
+          }
+
           out.push_back(first_param ? '?' : '&');
           out.append(item.data(), item.size());
           first_param = false;
@@ -263,11 +266,11 @@ static std::string merge_remapped_url(std::string_view target, std::string_view 
   };
 
   if (!target_parts.query.empty()) {
-    append_query(target_parts.query);
+    append_query(target_parts.query, true);
   }
 
   if (!suffix_parts.query.empty()) {
-    append_query(suffix_parts.query);
+    append_query(suffix_parts.query, false);
   }
 
   if (target_parts.has_fragment) {

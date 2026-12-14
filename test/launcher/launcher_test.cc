@@ -593,8 +593,9 @@ TEST_SUITE("launcher") {
                              "class = \"ProbeModule\"\nmode = \"plugin\"\nperiod_ms = 20\n"
                              "params = { trace_file = \"" +
                              escape_toml_str(trace_path) +
-                             "\", tag = \"one\", num = 7, flag = true, ratio = 2.5, url = \"shm://cam/0\" }\n"
-                             "remaps = { \"shm://\" = \"intra://\" }\n"
+                             "\", tag = \"one\", num = 7, flag = true, ratio = 2.5, "
+                             "url = \"shm://cam/0?x=0&y=1&y=2\" }\n"
+                             "remaps = { \"shm://\" = \"intra://?x=1&x=2\" }\n"
                              "[[module]]\nname = \"p2\"\nlib = \"vlink_launcher_test_plugin\"\n"
                              "class = \"ProbeModule\"\nmode = \"plugin\"\ndepends_on = [\"p1\"]\nperiod_ms = 20\n"
                              "params = { trace_file = \"" +
@@ -629,7 +630,7 @@ TEST_SUITE("launcher") {
     REQUIRE(init_p1 >= 0);
     REQUIRE(init_p2 > init_p1);
     CHECK(init_single > init_p2);
-    CHECK(lines[static_cast<size_t>(init_p1)].find("url=intra://cam/0") != std::string::npos);
+    CHECK(lines[static_cast<size_t>(init_p1)].find("url=intra://cam/0?x=1&x=2&y=1&y=2") != std::string::npos);
     CHECK(lines[static_cast<size_t>(init_p1)].find("tag=one:num=7:flag=1:ratio=25") != std::string::npos);
     CHECK(lines[static_cast<size_t>(init_p2)].find("url=intra://cam/remapped") != std::string::npos);
   }
