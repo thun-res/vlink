@@ -1366,12 +1366,11 @@ int main(int argc, char* argv[]) {
   graph_cmd.add_argument("--json").flag().help("Output graph nodes and dependencies as JSON");
 
   argparse::ArgumentParser ps_cmd("ps", VLINK_VERSION, argparse::default_arguments::help);
-  ps_cmd.add_description("[cli] Discover running vlink-launcher server instances over VLink");
+  ps_cmd.add_description("[cli]    Discover running vlink-launcher server instances over VLink");
   ps_cmd.add_argument("--timeout-ms")
       .scan<'u', uint32_t>()
-      .default_value(550U)
       .nargs(1)
-      .help("Instance discovery window in ms (maximum 10000)");
+      .help("Fixed window in ms (max 10000). Defaults to 3500 ms total, up to 550 ms after first match");
   add_transport_args(ps_cmd);
   ps_cmd.add_argument("--json").flag().help("Output instance list as JSON");
   ps_cmd.add_argument("--plain").flag().help("Disable ANSI colors and box drawing");
@@ -1889,7 +1888,7 @@ int main(int argc, char* argv[]) {
 
     {
       vlink::CliProgressGuard progress("Discovering running launcher instances", colorize);
-      instances = vlink::Launcher::list_instances(transport, ps_cmd.get<uint32_t>("--timeout-ms"), &tr_err);
+      instances = vlink::launcher_list_instances(transport, ps_cmd.present<uint32_t>("--timeout-ms"), &tr_err);
     }
 
     if (!tr_err.empty()) {

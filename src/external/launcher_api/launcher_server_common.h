@@ -426,6 +426,9 @@ VLINK_LAUNCHER_SERVER_EXPORT void launcher_watch_roudi(LauncherClient& client, s
                                                                        const Launcher::TransportConfig& transport,
                                                                        void (*on_shm)());
 
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<Launcher::InstanceInfo> launcher_list_instances(
+    const Launcher::TransportConfig& transport, std::optional<uint32_t> discover_ms, std::string* error_msg);
+
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::TransportConfig launcher_get_transport_config(
     const Launcher& launcher);
 

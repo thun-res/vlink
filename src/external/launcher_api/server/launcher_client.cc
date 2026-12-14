@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -80,16 +81,15 @@ static void wait_for_next_poll(const DeadlineTimer& deadline) {
   std::this_thread::sleep_for(std::chrono::milliseconds(std::min(deadline.remaining_time(), kPollIntervalMs)));
 }
 
-static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launcher::TransportOpts& tr_opts,
-                                                                    uint32_t discover_ms, std::string* error_msg,
-                                                                    std::string_view match_name = {},
-                                                                    int32_t match_pid = 0,
-                                                                    bool* out_settled = nullptr) {
+static std::vector<Launcher::InstanceInfo> list_instances_with_opts(
+    const launcher::TransportOpts& tr_opts, std::optional<uint32_t> discover_ms, std::string* error_msg,
+    std::string_view match_name = {}, int32_t match_pid = 0, bool* out_settled = nullptr) {
   if (out_settled != nullptr) {
     *out_settled = false;
   }
 
-  DeadlineTimer deadline(std::min<uint32_t>(discover_ms, 10000U));
+  const bool adaptive = !discover_ms.has_value();
+  DeadlineTimer deadline(std::min<uint32_t>(discover_ms.value_or(0U), 10000U));
   const std::string url = launcher::make_announce_url(tr_opts);
   auto sub = std::make_shared<LauncherAnnounceSub>(url, tr_opts);
   (void)sub->init();
@@ -104,7 +104,7 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
   bool matched = false;
   std::map<std::string, Launcher::InstanceInfo> found;
 
-  const bool listening = sub->listen([&map_mtx, &map_cv, &matched, &found, match_name,
+  const bool listening = sub->listen([&map_mtx, &map_cv, &matched, &found, adaptive, match_name,
                                       match_pid](const launcher::InstanceAnnouncePacket& pkt) {
     if (pkt.name.empty()) {
       return;
@@ -140,7 +140,7 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
       std::lock_guard lock(map_mtx);
       found[key] = std::move(info);
 
-      if (!matched && ((!match_name.empty() && pkt.name == match_name) || (match_pid > 0 && pkt.pid == match_pid))) {
+      if (!matched && (adaptive || pkt.name == match_name || (match_pid > 0 && pkt.pid == match_pid))) {
         matched = true;
         wake = true;
       }
@@ -157,9 +157,13 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
     return {};
   }
 
-  if (match_name.empty() && match_pid <= 0) {
+  if (!adaptive && match_name.empty() && match_pid <= 0) {
     std::this_thread::sleep_for(std::chrono::milliseconds(deadline.remaining_time()));
   } else {
+    if (adaptive) {
+      deadline.set_deadline(3500);
+    }
+
     bool saw_match = false;
 
     {
@@ -175,7 +179,7 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
         *out_settled = rem_dl >= kNumericTargetSettleMs;
       }
 
-      const int64_t settle_ms = std::min<int64_t>(rem_dl, kNumericTargetSettleMs);
+      const int64_t settle_ms = std::min<int64_t>(rem_dl, adaptive ? 550U : kNumericTargetSettleMs);
 
       if (settle_ms > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(settle_ms));
@@ -883,9 +887,9 @@ bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
   return true;
 }
 
-// Launcher
-std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConfig& transport, uint32_t discover_ms,
-                                                             std::string* error_msg) {
+std::vector<Launcher::InstanceInfo> launcher_list_instances(const Launcher::TransportConfig& transport,
+                                                            std::optional<uint32_t> discover_ms,
+                                                            std::string* error_msg) {
   if (error_msg != nullptr) {
     error_msg->clear();
   }
@@ -902,6 +906,12 @@ std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConf
     launcher_set_error(error_msg, ex.what());
     return {};
   }
+}
+
+// Launcher
+std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConfig& transport, uint32_t discover_ms,
+                                                             std::string* error_msg) {
+  return launcher_list_instances(transport, discover_ms, error_msg);
 }
 
 bool Launcher::query_instance(std::string_view target, InstanceInfo& out, std::string* error_msg,

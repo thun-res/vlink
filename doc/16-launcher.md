@@ -33,7 +33,7 @@ vlink-launcher status sensor
 vlink-launcher stop sensor
 ```
 
-`ps` 只列出监听窗口内收到通告的实例，默认等待 550 毫秒。首次发现较慢时，可用 `vlink-launcher ps --timeout-ms 3500` 延长窗口（最长 10 秒）。`status` 中的 `running` 表示单元生命周期状态，`streaming` 为模块通过 `ctx.set_status()` 上报的业务状态。
+`ps` 默认从订阅就绪起最多监听 3500 毫秒，收到首个有效通告后在剩余时间内再收集最多 550 毫秒。指定 `--timeout-ms` 时按固定窗口监听（最长 10 秒）。`status` 中的 `running` 表示单元生命周期状态，`streaming` 为模块通过 `ctx.set_status()` 上报的业务状态。
 
 调试单个模块时，可直接用 `--params` 传入 JSON 对象。下面将采样周期改为 200 ms，`SensorModule` 发布 5 组数据后调用 `ctx.request_stop()`，命令随之退出。
 

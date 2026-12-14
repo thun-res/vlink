@@ -2373,7 +2373,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       }
 
       if (!channels.watch_done && channels.announce_pub && channels.announce_pub->has_inited() &&
-          (impl_->state_dirty.exchange(false, std::memory_order_acq_rel) || announce_elapsed.get() >= 250)) {
+          (impl_->state_dirty.exchange(false, std::memory_order_acq_rel) || announce_elapsed.get() >= 200)) {
         lock.unlock();
         (void)channels.announce_pub->publish(build_announce_pkt(), true);
         (void)announce_elapsed.restart();
