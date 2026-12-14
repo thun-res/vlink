@@ -581,13 +581,14 @@ bool Launcher::Impl::stop_unit_locked(std::string_view name, std::string* error_
 
     if (stopped_ok && reason == StopReason::kManual) {
       std::lock_guard lock(mtx);
-      unit.manually_stopped = true;
 
-      if (unit.state == UnitState::kStandby) {
+      if (unit.state != UnitState::kFailed || !stop_requested()) {
+        unit.manually_stopped = true;
+        unit.self_stop_requested = false;
+        unit.last_error.clear();
         unit.state = UnitState::kStopped;
+        record_event_locked(unit.name, unit.group, "manual_stop", "stopped by operator");
       }
-
-      record_event_locked(unit.name, unit.group, "manual_stop", "stopped by operator");
     }
   } else if (unit.runner_index != kLauncherInvalidIndex) {
     stopped_ok = stop_process_runner(unit.runner_index, reason, error_msg);

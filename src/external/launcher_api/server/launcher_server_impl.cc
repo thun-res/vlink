@@ -1113,11 +1113,10 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
       if (watchdog) {
         record_event_locked(unit.name, unit.group, "watchdog_timeout", unit.last_error);
       }
-    }
 
-    if (reason == StopReason::kNormal && unit.self_stop_requested && running.load(std::memory_order_acquire)) {
-      record_event_locked(unit.name, unit.group, clean ? "stopped" : "failed",
-                          clean ? "requested self stop" : std::string_view(unit.last_error));
+      record_event_locked(unit.name, unit.group, "failed", unit.last_error);
+    } else if (reason == StopReason::kNormal && unit.self_stop_requested && running.load(std::memory_order_acquire)) {
+      record_event_locked(unit.name, unit.group, "stopped", "requested self stop");
     }
   }
 
