@@ -1847,7 +1847,11 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       return res;
     }
 
-    std::lock_guard ctrl_lock(impl_->control_mtx);
+    std::unique_lock ctrl_lock(impl_->control_mtx, std::defer_lock);
+
+    if (!impl_->stop_requested()) {
+      ctrl_lock.lock();
+    }
 
     if VUNLIKELY (req_deadline.remaining_time() <= 0) {
       res.ok = false;
@@ -1857,6 +1861,12 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       impl_->record_event_locked(
           is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_expired",
           "[req=" + rid + "] " + std::string(launcher_to_string(op)) + " expired waiting for lock");
+      return res;
+    }
+
+    if VUNLIKELY (!ctrl_lock || impl_->stop_requested()) {
+      res.code = "SHUTTING_DOWN";
+      res.message = "Launcher instance is shutting down.";
       return res;
     }
 
@@ -1941,7 +1951,11 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       }
 
       if (control_srv) {
-        control_srv->visit([](auto& srv) { (void)srv.detach(); });
+        if (stop_srv) {
+          control_srv->visit([](auto& srv) { (void)srv.detach(); });
+        } else {
+          ctl_loop.wait_for_idle();
+        }
       }
 
       if (ctl_loop_started) {
@@ -2040,17 +2054,18 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
               return;
             }
 
-            std::string rid_copy = rid;
+            MessageLoop::Callback task = [&channels, &execute_control_req, rpc_id, req, req_deadline, rid]() {
+              launcher::ControlRespPacket pkt{execute_control_req(req, req_deadline, rid)};
+              (void)channels.control_srv->reply(rpc_id, pkt);
+            };
 
-            const bool posted = channels.ctl_loop.post_task(
-                [&channels, &execute_control_req, rpc_id, req, req_deadline, rid = std::move(rid)]() {
-                  launcher::ControlRespPacket pkt{execute_control_req(req, req_deadline, rid)};
-                  (void)channels.control_srv->reply(rpc_id, pkt);
-                });
+            std::unique_lock lock(channels.watch_mtx);
+            const bool posted = !channels.watch_done && channels.ctl_loop.post_task(std::move(task));
+            lock.unlock();
 
             if VUNLIKELY (!posted) {
               launcher::ControlRespPacket pkt;
-              pkt.result.request_id = std::move(rid_copy);
+              pkt.result.request_id = std::move(rid);
               pkt.result.code = "SHUTTING_DOWN";
               pkt.result.message = "Launcher instance is shutting down.";
               (void)channels.control_srv->reply(rpc_id, pkt);
