@@ -295,6 +295,8 @@ class VLINK_EXPORT MessageLoop {
   /**
    * @brief Starts the loop on a new background thread.
    *
+   * @details The default task dispatcher logs unhandled @c std::exception errors and continues processing tasks.
+   *
    * @return @c true when the thread was started; @c false when the loop is already running or a manual @c spin_once is
    *         active.
    */

@@ -197,6 +197,32 @@ TEST_SUITE("launcher") {
     }
   }
 
+  TEST_CASE("posted exceptions are isolated and tracked tasks still report failure") {
+    for (const auto mode : {LauncherScheduler::Mode::kSingle, LauncherScheduler::Mode::kMulti}) {
+      LauncherScheduler::Config cfg;
+      cfg.mode = mode;
+      std::atomic<int> attempts{0};
+      LauncherScheduler sched(cfg);
+      LauncherContext ctx(sched, {});
+      const auto fail = [&attempts]() {
+        attempts.fetch_add(1, std::memory_order_relaxed);
+        throw std::runtime_error("posted task failed");
+      };
+      REQUIRE(sched.start());
+      REQUIRE(ctx.post(fail));
+      REQUIRE(sched.post(fail));
+      REQUIRE(sched.wait_for_idle(2000));
+      CHECK(attempts.load(std::memory_order_relaxed) == 2);
+      auto failed = ctx.post_handle(fail);
+      REQUIRE(failed.wait(2000));
+      CHECK(failed.state() == TaskExecutionState::kFailed);
+      auto next = ctx.post_handle([]() {});
+      REQUIRE(next.wait(2000));
+      CHECK(next.state() == TaskExecutionState::kCompleted);
+      sched.stop();
+    }
+  }
+
   TEST_CASE("deterministic DAG retains tasks and renews cancellation on restart") {
     LauncherScheduler::Config cfg;
     cfg.mode = LauncherScheduler::Mode::kDeterministic;

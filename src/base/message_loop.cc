@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
+#include <exception>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -105,6 +106,7 @@ static QueueT& next_queue(QueueT& droppable, QueueT& protected_queue) {
 
 // MessageLoop::Impl
 struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
+  enum ConsumerState : uint8_t { kIdle = 0, kRunning, kAsyncRunning, kSpinning };
   enum QuitMode : uint8_t { kOpen = 0, kQuit, kForceQuit, kUnwinding };
 
   using NormalTaskTuple = std::tuple<uint32_t, bool, MessageLoop::Callback>;
@@ -148,21 +150,26 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   bool thread_exited() {
     std::lock_guard lock(thread_handle_mtx);
 
-    if (!thread_handle || ::WaitForSingleObject(thread_handle.get(), 0) != WAIT_OBJECT_0 ||
-        consumer_state.load(std::memory_order_acquire) != 1U) {
+    if (!thread_handle || ::WaitForSingleObject(thread_handle.get(), 0) != WAIT_OBJECT_0) {
+      return false;
+    }
+
+    const auto state = consumer_state.load(std::memory_order_acquire);
+
+    if (state != kRunning && state != kAsyncRunning) {
       return false;
     }
 
     is_running.store(false, std::memory_order_release);
     is_busy.store(false, std::memory_order_release);
-    consumer_state.store(0U, std::memory_order_release);
+    consumer_state.store(kIdle, std::memory_order_release);
     state_cv.notify_all();
     return true;
   }
 #endif
 
   std::atomic_bool is_running{false};
-  std::atomic<uint8_t> consumer_state{0U};
+  std::atomic<ConsumerState> consumer_state{kIdle};
   std::atomic<QuitMode> quit_mode{kOpen};
   alignas(64) std::atomic_bool is_busy{false};
   alignas(64) std::atomic_bool wakeup_pending{false};
@@ -375,21 +382,21 @@ bool MessageLoop::spin_once(bool block) {
         owner->finish_batch(false);
       }
 
-      owner->impl_->consumer_state.store(0U, std::memory_order_release);
+      owner->impl_->consumer_state.store(Impl::kIdle, std::memory_order_release);
     }
   } guard;
 
   if (!MessageLoop::is_in_same_thread()) {
-    uint8_t expected = 0U;
+    auto expected = Impl::kIdle;
 
-    if VUNLIKELY (!impl_->consumer_state.compare_exchange_strong(expected, 2U, std::memory_order_acq_rel,
+    if VUNLIKELY (!impl_->consumer_state.compare_exchange_strong(expected, Impl::kSpinning, std::memory_order_acq_rel,
                                                                  std::memory_order_acquire)) {
       CLOG_E("MessageLoop spin_once called from different thread than run/async_run (%s).", impl_->name.c_str());
       return false;
     }
 
     if VUNLIKELY (impl_->thread_id.load(std::memory_order_acquire) != std::thread::id()) {
-      impl_->consumer_state.store(0U, std::memory_order_release);
+      impl_->consumer_state.store(Impl::kIdle, std::memory_order_release);
       CLOG_E("MessageLoop spin_once called from different thread than run/async_run (%s).", impl_->name.c_str());
       return false;
     }
@@ -669,19 +676,26 @@ void MessageLoop::on_idle() {
 }
 
 void MessageLoop::on_task_changed(Callback&& callback, TaskInfo info) {
-  const auto start_time = info.start_time;
+  try {
+    const auto start_time = info.start_time;
 
-  if (start_time > 0 && get_max_elapsed_time() > 0) {
-    uint32_t elapsed_time =
-        get_current_time<std::chrono::steady_clock, std::chrono::milliseconds, uint32_t>() - start_time;
+    if (start_time > 0 && get_max_elapsed_time() > 0) {
+      uint32_t elapsed_time =
+          get_current_time<std::chrono::steady_clock, std::chrono::milliseconds, uint32_t>() - start_time;
 
-    if VUNLIKELY (elapsed_time > get_max_elapsed_time()) {
-      on_task_timeout(std::move(callback), elapsed_time);
-    } else {
-      callback();
+      if VUNLIKELY (elapsed_time > get_max_elapsed_time()) {
+        on_task_timeout(std::move(callback), elapsed_time);
+        return;
+      }
     }
-  } else {
+
     callback();
+  } catch (const std::exception& ex) {
+    if (impl_->consumer_state.load(std::memory_order_acquire) != Impl::kAsyncRunning) {
+      throw;
+    }
+
+    CLOG_E("MessageLoop[%s]: task threw: %s.", impl_->name.c_str(), ex.what());
   }
 }
 
@@ -701,9 +715,10 @@ bool MessageLoop::do_run(bool asynchronous) {
   std::unique_lock thread_handle_lock(impl_->thread_handle_mtx);
 #endif
 
-  uint8_t expected = 0U;
+  auto expected = Impl::kIdle;
+  const auto state = asynchronous ? Impl::kAsyncRunning : Impl::kRunning;
 
-  if VUNLIKELY (!impl_->consumer_state.compare_exchange_strong(expected, 1U, std::memory_order_acq_rel,
+  if VUNLIKELY (!impl_->consumer_state.compare_exchange_strong(expected, state, std::memory_order_acq_rel,
                                                                std::memory_order_acquire)) {
 #ifdef _WIN32
     thread_handle_lock.unlock();
@@ -739,7 +754,7 @@ bool MessageLoop::do_run(bool asynchronous) {
         std::unique_lock lock(impl_->mtx);
         impl_->quit_mode.store(Impl::kQuit, std::memory_order_release);
         impl_->is_running.store(false, std::memory_order_release);
-        impl_->consumer_state.store(0U, std::memory_order_release);
+        impl_->consumer_state.store(Impl::kIdle, std::memory_order_release);
         impl_->unlock_and_wake_delays(lock);
       }
 
@@ -1473,7 +1488,7 @@ void MessageLoop::do_consume() {
       impl.thread_id.store(std::thread::id(), std::memory_order_release);
       impl.is_running.store(false, std::memory_order_release);
       impl.is_busy.store(false, std::memory_order_release);
-      impl.consumer_state.store(0U, std::memory_order_release);
+      impl.consumer_state.store(Impl::kIdle, std::memory_order_release);
       impl.state_cv.notify_all();
 
       if VUNLIKELY (!batches_drained) {

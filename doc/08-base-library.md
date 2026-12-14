@@ -290,7 +290,7 @@ vlink::LargeFunction<void()> jumbo = [arr = std::array<int, 50>{}]() { use(arr);
 | `quit(force=false)` / `wait_for_quit()` | 请求退出 / 等待退出完成 |
 | `is_in_same_thread()` | 判断当前是否在 loop 线程，防止 `invoke_task` 死锁 |
 
-`quit()` 会丢弃尚未取出的任务。普通和优先级循环会执行完当前批次，`quit(true)` 还会丢弃批次中尚未开始的任务，包括 `kProtected` 任务。同步 `run()` 中，若 `post_task` 的回调或空闲回调抛出未捕获的异常，循环丢弃当前批次的剩余任务并向调用方传播异常，随后可再次启动。
+`quit()` 会丢弃尚未取出的任务。普通和优先级循环会执行完当前批次，`quit(true)` 还会丢弃批次中尚未开始的任务，包括 `kProtected` 任务。同步 `run()` 中，若 `post_task` 的回调或空闲回调抛出未捕获的异常，循环丢弃当前批次的剩余任务并向调用方传播异常，随后可再次启动。`async_run()` 的默认任务分派捕获并记录任务抛出的 `std::exception`，随后继续处理其他任务。
 
 ```cpp
 #include <vlink/base/message_loop.h>
