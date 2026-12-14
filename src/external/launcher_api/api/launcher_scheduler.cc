@@ -375,13 +375,6 @@ struct CoroTaskHolder final {
     target.post(Pending(target, task), priority);
   }
 };
-
-struct CoroDoneState final {
-  std::mutex mtx;
-  ConditionVariable cv;
-  bool finished{false};
-  bool failed{false};
-};
 #endif
 
 struct StepSyncState final {
@@ -860,63 +853,6 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       invoke_sync_entry(tasks[cached_topo[pos]], config.name);
     }
   }
-
-#ifdef VLINK_ENABLE_COROUTINE
-  void execute_coro_entry_blocking(const std::shared_ptr<SchedulerTaskEntry>& entry) {
-    if VUNLIKELY (!entry->enabled.load(std::memory_order_acquire)) {
-      return;
-    }
-
-    const auto start_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
-    auto done = MemoryResource::make_shared<CoroDoneState>();
-    bool failed = false;
-
-    try {
-      Co::Task<void> task = entry->co_factory();
-
-      if (!task.valid()) {
-        entry->record_run(start_us, false);
-        return;
-      }
-
-      if (!spawn_tracked_coro(
-              std::move(task),
-              [done, keep_alive = entry](std::exception_ptr ep) {
-                std::lock_guard lock(done->mtx);
-
-                if (ep) {
-                  done->failed = true;
-                }
-
-                done->finished = true;
-                done->cv.notify_all();
-              },
-              entry->priority)) {
-        failed = true;
-      } else {
-        std::unique_lock lock(done->mtx);
-
-        while (!done->finished) {
-          if (cancelled.load(std::memory_order_acquire)) {
-            failed = true;
-            break;
-          }
-
-          (void)done->cv.wait_for(lock, std::chrono::milliseconds(20), [&done]() { return done->finished; });
-        }
-
-        if (done->failed) {
-          failed = true;
-        }
-      }
-    } catch (const std::exception& ex) {
-      failed = true;
-      VLOG_E("LauncherScheduler[", config.name, "]: Coroutine DAG task '", entry->name, "' threw: ", ex.what());
-    }
-
-    entry->record_run(start_us, failed);
-  }
-#endif
 
   std::shared_ptr<SyncGraph> build_sync_graph_locked() {
     auto graph = std::make_shared<SyncGraph>();
@@ -1880,7 +1816,9 @@ std::string LauncherScheduler::export_dot() const {
 bool LauncherScheduler::step() {
   std::shared_ptr<Impl::SyncGraph> graph;
 
-  if (!impl_->begin_step_guard(nullptr, &graph)) {
+  uint64_t step_epoch = 0U;
+
+  if (!impl_->begin_step_guard(&step_epoch, &graph)) {
     return false;
   }
 
@@ -1942,68 +1880,46 @@ bool LauncherScheduler::step() {
     return ok;
   }
 
-  bool ok = true;
-  const size_t total = impl_->cached_topo.size();
-  size_t pos = 0U;
-
-  while (pos < total) {
-    if VUNLIKELY (impl_->cancelled.load(std::memory_order_acquire)) {
-      ok = false;
-      break;
-    }
+  std::future<bool> result;
 
 #ifdef VLINK_ENABLE_COROUTINE
-    const auto& entry = impl_->tasks[impl_->cached_topo[pos]];
+  if (impl_->graph_has_coro) {
+    auto run = [](std::weak_ptr<Impl> impl, uint64_t epoch, std::promise<bool> done) -> Co::Task<void> {
+      done.set_value(co_await Impl::co_execute_sequential_step(std::move(impl), epoch));
+    };
 
-    if (is_coroutine_entry(*entry)) {
-      impl_->execute_coro_entry_blocking(entry);
+    std::promise<bool> done;
+    result = done.get_future();
 
-      if VUNLIKELY (impl_->cancelled.load(std::memory_order_acquire)) {
-        ok = false;
-        break;
+    if (!impl_->spawn_tracked_coro(run(impl_, step_epoch, std::move(done)), {}, MessageLoop::kHighestPriority)) {
+      return false;
+    }
+
+    while (result.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
+      if (impl_->cancelled.load(std::memory_order_acquire)) {
+        return false;
       }
-
-      ++pos;
-      continue;
     }
+  } else
 #endif
-    const size_t seg_begin = pos;
-
-    if (impl_->graph_has_coro) {
-      do {
-        ++pos;
-      } while (pos < total && !is_coroutine_entry(*impl_->tasks[impl_->cached_topo[pos]]));
-    } else {
-      pos = total;
-    }
-
-    const size_t seg_end = pos;
-    auto fut = impl_->loop->invoke_task([this, seg_begin, seg_end]() -> bool {
-      impl_->execute_sync_range(seg_begin, seg_end);
+  {
+    result = impl_->loop->invoke_task([this]() {
+      impl_->execute_sync_range(0U, impl_->cached_topo.size());
       return !impl_->cancelled.load(std::memory_order_acquire);
     });
-
-    if VUNLIKELY (!fut.valid()) {
-      ok = false;
-      break;
-    }
-
-    bool seg_ok = false;
-
-    try {
-      seg_ok = fut.get();
-    } catch (const std::future_error&) {
-      seg_ok = false;
-    }
-
-    if VUNLIKELY (!seg_ok) {
-      ok = false;
-      break;
-    }
   }
 
-  step_guard.count_step = ok;
-  return ok;
+  if VUNLIKELY (!result.valid()) {
+    return false;
+  }
+
+  try {
+    step_guard.count_step = result.get();
+  } catch (const std::future_error&) {
+    return false;
+  }
+
+  return step_guard.count_step;
 }
 
 uint64_t LauncherScheduler::step_count() const noexcept { return impl_->steps.load(std::memory_order_relaxed); }
