@@ -92,6 +92,7 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
     CHECK(fuse.at("depends_on") == json::array({"src"}));
     CHECK(fuse.at("after").empty());
 
+    constexpr char kSchedulerName[] = "p\"\\x";
     const auto graph = plan("graph");
     CHECK(graph.at("graph") == "schedulers");
     const auto& tasks = graph.at("nodes");
@@ -99,7 +100,7 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
     CHECK(tasks[0].at("name") == "src");
     CHECK(tasks[0].at("host") != tasks[2].at("host"));
     CHECK(tasks[0].at("scheduler") == tasks[2].at("scheduler"));
-    CHECK(tasks[0].at("scheduler").get_ref<const std::string&>().find(R"(p"\x)") != std::string::npos);
+    CHECK(tasks[0].at("scheduler").get_ref<const std::string&>().find(kSchedulerName) != std::string::npos);
     CHECK(tasks[1].at("depends_on") == json::array({"src"}));
     CHECK(tasks[2].at("depends_on").empty());
     CHECK(tasks[3].at("depends_on") == json::array({"peer"}));
@@ -113,7 +114,7 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
     CHECK(dot.find(R"("fuse" -> "peer")") == std::string::npos);
     CHECK(dot.find(R"(p\"\\x)") != std::string::npos);
     const auto text = run_launcher_cli({"graph", manifest.path, "--schedulers", "--text", "--only", "fuse,sink"});
-    CHECK(text.find(R"(p"\x)") != std::string::npos);
+    CHECK(text.find(kSchedulerName) != std::string::npos);
     CHECK(text.find("fuse <- src") != std::string::npos);
     CHECK(text.find("peer") == std::string::npos);
     CHECK_FALSE(json::parse(run_launcher_cli({"graph", manifest.path, "--json", "--dot"}, 1)).at("ok").get<bool>());
