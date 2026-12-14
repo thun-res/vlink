@@ -55,6 +55,8 @@ def demo_supervised_process_and_live_client():
         "vlink.LauncherNotify.set_status('warming-up')\n"
         "vlink.LauncherNotify.ready()\n"
         "for i in range(1, 200):\n"
+        "    if vlink.LauncherNotify.stop_requested():\n"
+        "        break\n"
         "    vlink.LauncherNotify.set_status(f'healthy #{i}')\n"
         "    vlink.LauncherNotify.heartbeat()\n"
         "    time.sleep(0.05)\n"

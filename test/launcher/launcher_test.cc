@@ -815,16 +815,26 @@ TEST_SUITE("launcher") {
 
 #if VLINK_TEST_HAS_CROSS_PROC
 #ifndef _WIN32
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "required process exceeds its graceful stop deadline") {
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "required process fails during graceful shutdown") {
     const ScopedRemoveFile ready(make_temp_path("ignore_term", ".txt"));
     Launcher::Config cfg;
     cfg.proxy.enabled = false;
     auto& proc = cfg.processes.emplace_back();
     proc.name = "worker";
     proc.cmd = "sh";
-    proc.args = {"-c", R"(trap '' TERM; echo ready > "$1"; exec sleep 30)", "sh", ready.path};
     proc.required = true;
-    proc.policy.stop_timeout_ms = 100U;
+    std::string expected;
+
+    SUBCASE("ignores termination") {
+      proc.args = {"-c", R"(trap '' TERM; echo ready > "$1"; exec sleep 30)", "sh", ready.path};
+      proc.policy.stop_timeout_ms = 100U;
+      expected = "Stop timeout.";
+    }
+
+    SUBCASE("crashes while handling termination") {
+      proc.args = {"-c", R"(trap 'kill -KILL $$' TERM; echo ready > "$1"; sleep 30)", "sh", ready.path};
+      expected = "Process exited with code " + std::to_string(128 + SIGKILL) + ".";
+    }
 
     Launcher launcher;
     std::string err;
@@ -836,7 +846,7 @@ TEST_SUITE("launcher") {
     const auto worker = launcher.unit_status("worker");
     REQUIRE(worker.has_value());
     CHECK(worker->state == Launcher::UnitState::kFailed);
-    CHECK(worker->last_error == "Stop timeout.");
+    CHECK(worker->last_error == expected);
   }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "downstream restart waits for a signalled host to recover") {

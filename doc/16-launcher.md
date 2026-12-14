@@ -341,7 +341,7 @@ max_pids = 16
 | 当前业务进度 | `LauncherNotify::set_status(...)` | `ctx.set_status(...)` |
 | 停机 | 退出前调用 `LauncherNotify::stopping()` | 响应取消请求，排空后执行 `on_stop()` |
 
-`LauncherNotify::is_active()` 首次连接和握手共用 800 ms 超时，适合在初始化时调用。
+`LauncherNotify::is_active()` 首次连接和握手共用 800 ms 超时，适合在初始化时调用。`LauncherNotify::stop_requested()`（Python 同名方法）检查父进程是否已关闭标准输入管道，不读取数据或发送 RPC。
 
 **状态上报不刷新心跳。** 启用看门狗后，心跳间隔需小于 `watchdog_ms`。[服务进程](../examples/launcher/watchdog_daemon/daemon_service.cc) 通过 `LauncherNotify::watchdog_ms()` 读取超时值，在业务循环中发送心跳。
 
@@ -356,7 +356,7 @@ const uint32_t interval_ms = watchdog_ms > 0U ? std::max(30U, watchdog_ms / 3U) 
 (void)LauncherNotify::set_status("initialized");
 (void)LauncherNotify::ready();
 
-while (!g_stop_service.load(std::memory_order_acquire)) {
+while (!g_stop_service.load(std::memory_order_acquire) && !LauncherNotify::stop_requested()) {
   // Run one iteration of the service.
   if (watchdog_ms > 0U) {
     (void)LauncherNotify::heartbeat();
@@ -1008,4 +1008,4 @@ DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`�
 
 Linux 下建议为 Launcher 单独委托 cgroup v2 目录。若父目录中还有其他进程，Launcher 不会迁移它们，未启用的控制器可能无法生效。`limits.cpus` 只能部分生效时，Launcher 会告警并尝试恢复原有 CPU 范围，其他配额仍独立生效。
 
-Linux 下主进程被 `SIGKILL` 终止时，外部进程可能成为孤儿进程。Windows 下不响应标准输入关闭的外部进程需要通过 `TerminateProcess` 或 Job 回收。
+Linux 下主进程被 `SIGKILL` 终止时，外部进程可能成为孤儿进程。停机时 Launcher 关闭外部进程的标准输入。POSIX 下，外部进程尚未通知停机且期限未到时，Launcher 还会发送 `SIGTERM`，外部进程应处理该信号以执行清理。正常返回非零或因其他信号退出均视为失败。Windows 下外部进程应响应输入管道关闭，超过 `stop_timeout_ms` 后强制回收并报告超时。

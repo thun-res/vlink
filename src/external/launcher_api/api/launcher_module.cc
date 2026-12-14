@@ -675,18 +675,18 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
       state.cv.notify_all();
     }
   };
-  ctx_init.status_callback = [notify_supervised, &state](std::string&& text) {
-    if (!notify_supervised) {
-      return;
-    }
 
-    {
-      std::lock_guard lock(state.mtx);
-      state.pending_status.emplace(std::move(text));
-    }
+  if (notify_supervised) {
+    ctx_init.status_callback = [&state](std::string&& text) {
+      {
+        std::lock_guard lock(state.mtx);
+        state.pending_status.emplace(std::move(text));
+      }
 
-    state.cv.notify_all();
-  };
+      state.cv.notify_all();
+    };
+  }
+
   auto& ctx = state.context.emplace(scheduler, std::move(ctx_init));
 #ifdef VLINK_ENABLE_COROUTINE
   ctx.impl_->standalone_owner = std::shared_ptr<LauncherInFlightTracker>(run, ctx.impl_->coro_tracker.get());
@@ -863,6 +863,12 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
   while (!state.stop_requested.load(std::memory_order_acquire) &&
          !g_standalone_stop_flag.load(std::memory_order_acquire)) {
+#ifdef _WIN32
+    if (notify_supervised && LauncherNotify::stop_requested()) {
+      break;
+    }
+#endif
+
     std::optional<std::string> status_to_send;
 
     {

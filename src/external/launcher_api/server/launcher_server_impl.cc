@@ -1376,10 +1376,13 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   });
 
   LauncherLimitGuard new_limit;
-  auto fail_start = [this, &runner, is_restart, &proc, &new_limit, is_host, error_msg](const std::string& error,
-                                                                                       bool graceful = false) {
+  auto fail_start = [this, &runner, is_restart, &proc, &new_limit, error_msg](const std::string& error,
+                                                                              bool graceful = false) {
+    DeadlineTimer deadline;
+
     {
       std::lock_guard lock(mtx);
+      deadline = runner.stop_deadline;
       ++runner.generation;
       runner.handshake_in_progress = false;
       runner.exit_handled = true;
@@ -1389,12 +1392,13 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     if (graceful) {
       proc->close_write_channel();
 
-      if (!is_host && !runner.stop_deadline.is_valid()) {
+#ifndef _WIN32
+      if (runner.kind == ContainerKind::kRawProcess && !deadline.is_valid()) {
         proc->terminate();
       }
+#endif
 
-      const auto remaining = runner.stop_deadline.is_valid() ? runner.stop_deadline.remaining_time()
-                                                             : effective_stop_timeout(runner.policy);
+      const auto remaining = deadline.is_valid() ? deadline.remaining_time() : effective_stop_timeout(runner.policy);
       (void)proc->wait_for_finished(launcher_clamp_timeout_ms(remaining));
     }
 
@@ -1685,11 +1689,15 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
     bool finished = !proc->is_running();
     proc->close_write_channel();
 
-    if (!finished) {
-      if (!stopping_host && !already_stopping && !deadline.has_expired()) {
-        proc->terminate();
-      }
+#ifndef _WIN32
+    const bool terminate_requested = !finished && stopping_raw && !already_stopping && !deadline.has_expired();
 
+    if (terminate_requested) {
+      proc->terminate();
+    }
+#endif
+
+    if (!finished) {
       finished = proc->wait_for_finished(launcher_clamp_timeout_ms(deadline.remaining_time()));
     }
 
@@ -1706,12 +1714,19 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
       const bool normal_exit = finished && proc->get_exit_status() == Process::kNormalExitStatus;
       normal_host_exit = stopping_host && normal_exit;
 
+      bool raw_failed = !normal_exit || exit_code != 0;
+#ifndef _WIN32
+      if (terminate_requested && !normal_exit && exit_code == 128 + SIGTERM) {
+        raw_failed = false;
+      }
+#endif
+
       if (!finished && (already_stopping || stopping_raw)) {
         stop_error = "Stop timeout.";
       } else if (stopping_host && !normal_exit) {
         stop_error = "Module host '" + runners[runner_idx]->key + "'";
         stop_error.append(finished ? " crashed during shutdown." : " timed out during shutdown.");
-      } else if (stopping_raw && (normal_exit ? exit_code != 0 : already_stopping)) {
+      } else if (stopping_raw && raw_failed) {
         stop_error = "Process exited with code " + std::to_string(exit_code) + ".";
       }
     }

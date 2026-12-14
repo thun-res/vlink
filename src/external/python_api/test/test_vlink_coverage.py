@@ -747,6 +747,7 @@ def test_launcher_bindings():
         return
 
     assert not _vlink.LauncherNotify.is_active()
+    assert not _vlink.LauncherNotify.stop_requested()
     assert _vlink.LauncherNotify.watchdog_ms() == 0
 
     def expect_launcher_error(request, *args, match):
@@ -982,10 +983,12 @@ def test_launcher_bindings():
     env_value = 'value "quoted" ${HOME}'
     worker.args = [
         "-c",
-        "import os, sys, vlink\n"
+        "import os, signal, sys, time, vlink\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "vlink.LauncherNotify.set_status(sys.argv[1] + '|' + os.environ['PY_WORKER_VALUE'])\n"
         "vlink.LauncherNotify.ready()\n"
-        "sys.stdin.read()\n",
+        "while not vlink.LauncherNotify.stop_requested():\n"
+        "    time.sleep(0.01)\n",
         argument,
     ]
     worker.env = {"PY_WORKER_VALUE": env_value}

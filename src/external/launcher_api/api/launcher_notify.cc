@@ -33,11 +33,28 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#undef min
+#undef max
+#undef GetMessage
+#else
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 #include "../launcher_channel.h"
 
@@ -123,7 +140,8 @@ struct NotifyClientState final {
       const int64_t parsed_wd = Helpers::to_long(wd_str, 0);
 
       if (parsed_wd > 0) {
-        watchdog_ms.store(static_cast<uint32_t>(std::min<int64_t>(parsed_wd, 86400000)), std::memory_order_relaxed);
+        watchdog_ms.store(static_cast<uint32_t>(std::min<int64_t>(parsed_wd, std::numeric_limits<uint32_t>::max())),
+                          std::memory_order_relaxed);
       }
     }
 
@@ -364,6 +382,34 @@ bool LauncherNotify::is_active() noexcept {
   } catch (const std::exception&) {
     return false;
   }
+}
+
+bool LauncherNotify::stop_requested() noexcept {
+  try {
+    auto& st = notify_client();
+    std::lock_guard lock(st.mtx);
+
+    if (!st.load_env_locked()) {
+      return false;
+    }
+  } catch (const std::exception&) {
+    return false;
+  }
+
+#ifdef _WIN32
+  const HANDLE input = ::GetStdHandle(STD_INPUT_HANDLE);
+
+  if (input == nullptr || input == INVALID_HANDLE_VALUE ||
+      ::PeekNamedPipe(input, nullptr, 0, nullptr, nullptr, nullptr)) {
+    return false;
+  }
+
+  const DWORD error = ::GetLastError();
+  return error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED;
+#else
+  struct pollfd input{STDIN_FILENO, 0, 0};
+  return ::poll(&input, 1, 0) > 0 && (input.revents & POLLHUP) != 0;
+#endif
 }
 
 uint32_t LauncherNotify::watchdog_ms() noexcept {

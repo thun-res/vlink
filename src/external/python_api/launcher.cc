@@ -264,6 +264,13 @@ void bind_launcher(nb::module_& m) {
             return LauncherNotify::is_active();
           },
           "Check the supervision channel. Initial connection and attachment share an 800 ms timeout.")
+      .def_static(
+          "stop_requested",
+          []() {
+            nb::gil_scoped_release release;
+            return LauncherNotify::stop_requested();
+          },
+          "Check for supervisor stdin closure without reading data or sending an RPC.")
       .def_static("watchdog_ms",
                   []() {
                     nb::gil_scoped_release release;

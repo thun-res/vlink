@@ -29,8 +29,9 @@
  * Author a node once by deriving from @c vlink::LauncherModule (or @c vlink::LauncherCoroutineModule
  * / @c vlink::LauncherComponent\<Msg0T, AuxMsgT...\>) and exporting it with
  * @c VLINK_LAUNCHER_MODULE(MyModule).  The compiled shared library runs unchanged as an in-process
- * plugin (@c mode = "plugin"), inside a managed child host process (@c mode = "process" or
- * @c [[group]] container), or as a standalone executable (@c VLINK_LAUNCHER_MAIN).
+ * plugin (@c mode = "plugin") or inside a managed child host process (@c mode = "process" or
+ * @c [[group]] container).  To build a standalone executable, compile the same module implementation
+ * with @c VLINK_LAUNCHER_MAIN(MyModule) as its entry point.
  *
  * @par Seamless Deployment Topology
  * @code
@@ -465,6 +466,14 @@ class VLINK_LAUNCHER_API_EXPORT LauncherNotify final {
    * @note Initial connection and attachment may block with a shared 800 ms timeout.
    */
   [[nodiscard]] static bool is_active() noexcept;
+
+  /**
+   * @brief Checks whether the supervising launcher closed the standard input pipe.
+   *
+   * @return @c true on pipe hangup.  No input is consumed and no RPC is sent.
+   * @note POSIX processes must also handle @c SIGTERM for graceful shutdown.
+   */
+  [[nodiscard]] static bool stop_requested() noexcept;
 
   /**
    * @brief Returns the configured watchdog timeout in milliseconds for this process.

@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
 
   int64_t beat = 0;
 
-  while (!g_stop_service.load(std::memory_order_acquire)) {
+  while (!g_stop_service.load(std::memory_order_acquire) && !vlink::LauncherNotify::stop_requested()) {
     ++beat;
 
     if (hang_after <= 0 || beat <= hang_after) {
