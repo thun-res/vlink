@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "vlink/base/cpu_profiler.h"
 #include "vlink/base/elapsed_timer.h"
 #include "vlink/base/terminal_stream.h"
 #include "vlink/base/uuid.h"
@@ -68,8 +69,12 @@ static void emit(const json& result) { VLINK_TERM_OUT << result.dump() << "\n" <
 static constexpr size_t kWarmup = 64U;
 
 #ifdef VLINK_ENABLE_COROUTINE
-static Co::Task<void> drive_frames(LauncherScheduler& sched, Samples& frames, Samples& tail, const uint64_t& last) {
+static Co::Task<void> drive_frames(LauncherScheduler& sched, Samples& frames, Samples& tail, const uint64_t& last,
+                                   CpuProfiler& profiler) {
   for (size_t i = 0; i < kWarmup + frames.size(); ++i) {
+    if (i == kWarmup) {
+      profiler.begin();
+    }
     const auto start = now_ns();
     if (!co_await sched.co_step()) {
       co_return;
@@ -88,9 +93,9 @@ static uint64_t measure_graph(Mode mode, uint32_t workers, size_t width, uint32_
   LauncherScheduler::Config cfg;
   cfg.mode = mode;
   cfg.threads = workers;
-  constexpr size_t kFrames = 1000U;
-  Samples frames(kFrames);
-  Samples tail(kFrames);
+  const size_t frame_count = iterations == 0U ? 10000U : 1000U;
+  Samples frames(frame_count);
+  Samples tail(frame_count);
   std::vector<uint64_t> values(width);
   uint64_t last = 0U;
   uint64_t checksum = 0U;
@@ -124,11 +129,13 @@ static uint64_t measure_graph(Mode mode, uint32_t workers, size_t width, uint32_
       std::move(deps)));
   REQUIRE(sched.start());
 
+  CpuProfiler profiler;
+
   if (coroutine) {
 #ifdef VLINK_ENABLE_COROUTINE
     std::promise<std::exception_ptr> completion;
     auto done = completion.get_future();
-    REQUIRE(sched.co_spawn(drive_frames(sched, frames, tail, last),
+    REQUIRE(sched.co_spawn(drive_frames(sched, frames, tail, last, profiler),
                            [completion = std::move(completion)](std::exception_ptr error) mutable {
                              completion.set_value(std::move(error));
                            }));
@@ -136,7 +143,10 @@ static uint64_t measure_graph(Mode mode, uint32_t workers, size_t width, uint32_
     REQUIRE_FALSE(done.get());
 #endif
   } else {
-    for (size_t i = 0; i < kWarmup + kFrames; ++i) {
+    for (size_t i = 0; i < kWarmup + frame_count; ++i) {
+      if (i == kWarmup) {
+        profiler.begin();
+      }
       const auto start = now_ns();
       const bool ok = sched.step();
       const auto end = now_ns();
@@ -150,12 +160,14 @@ static uint64_t measure_graph(Mode mode, uint32_t workers, size_t width, uint32_
     }
   }
 
+  profiler.end();
+  const double cpu_percent = profiler.get();
   sched.stop();
-  REQUIRE(sched.step_count() == kWarmup + kFrames);
+  REQUIRE(sched.step_count() == kWarmup + frame_count);
   const auto stats = sched.task_stats();
   REQUIRE(stats.size() == width + 1U);
   for (const auto& task : stats) {
-    REQUIRE(task.runs == kWarmup + kFrames);
+    REQUIRE(task.runs == kWarmup + frame_count);
     REQUIRE(task.failures == 0U);
   }
   emit({{"case", coroutine ? "co_step" : "step"},
@@ -165,6 +177,7 @@ static uint64_t measure_graph(Mode mode, uint32_t workers, size_t width, uint32_
         {"chain", chain},
         {"iterations", iterations},
         {"checksum", checksum},
+        {"process_cpu_percent", cpu_percent},
         {"frame", summary(frames)},
         {"after_join", summary(tail)}});
   return checksum;
