@@ -39,6 +39,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <signal.h>
+#endif
+
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -766,6 +770,51 @@ TEST_SUITE("launcher") {
   }
 
 #if VLINK_TEST_HAS_CROSS_PROC
+#ifndef _WIN32
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "downstream restart waits for a signalled host to recover") {
+    const std::string toml =
+        "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
+        "\"]\n[[module]]\nname = \"source\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
+        "mode = \"process\"\nrestart = \"on_failure\"\nrestart_delay_ms = 500\n"
+        "[[process]]\nname = \"sink\"\ncmd = \"sleep\"\nargs = [\"30\"]\ndepends_on = [\"source\"]\n"
+        "restart = \"on_failure\"\nrestart_delay_ms = 0\n";
+    Launcher launcher;
+    std::string err;
+    REQUIRE_MESSAGE(launcher.load_toml(toml, {}, &err), err);
+    REQUIRE_MESSAGE(launcher.start({}, &err), err);
+
+    for (const auto& unit : launcher.status()) {
+      REQUIRE(unit.pid > 0);
+      REQUIRE(::kill(static_cast<pid_t>(unit.pid), unit.is_module ? SIGTERM : SIGKILL) == 0);
+    }
+
+    REQUIRE(wait_for_condition([&launcher]() {
+      const auto source = launcher.unit_status("source");
+      const auto sink = launcher.unit_status("sink");
+      return source && sink && source->next_restart_ms > 0 && sink->next_restart_ms == 0;
+    }));
+
+    std::thread worker([&launcher]() { (void)launcher.wait(); });
+    LauncherJoinGuard guard{launcher, worker};
+    REQUIRE(wait_for_condition([&launcher]() {
+      const auto sink = launcher.unit_status("sink");
+      return sink && sink->ready && sink->restart_count == 1U;
+    }));
+
+    const auto source = launcher.unit_status("source");
+    REQUIRE(source.has_value());
+    CHECK(source->ready);
+    CHECK(source->restart_count == 1U);
+
+    const auto events = launcher.events(3U);
+    REQUIRE(events.size() == 3U);
+    CHECK(events[0].unit == "source");
+    CHECK(events[0].event == "ready");
+    CHECK(events[1].unit == "sink");
+    CHECK(events[1].event == "restarting");
+  }
+#endif
+
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "stop deadlines apply during initial startup") {
     const auto bin = escape_toml_str(standalone_test_bin());
     const std::string toml = "[launcher]\nname = \"early-stop\"\nstart_timeout_ms = 5000\n";
@@ -775,7 +824,7 @@ TEST_SUITE("launcher") {
     SUBCASE("current process announces stopping before ready") {
       REQUIRE(launcher.load_toml(toml + "[[process]]\nname = \"early\"\ncmd = \"" + bin +
                                      "\"\nargs = [\"--params\", '{\"notify_stopping\":true,\"init_wait_ms\":1500}']\n"
-                                     "notify_ready = true\nwatchdog_ms = 500\nstop_timeout_ms = 100\n",
+                                     "notify_ready = true\nstop_timeout_ms = 100\n",
                                  "", &err));
       CHECK_FALSE(launcher.start({}, &err));
       CHECK(err == "Stop timeout.");
@@ -872,7 +921,7 @@ TEST_SUITE("launcher") {
     CHECK(failed->last_error.find("threw in on_stop") != std::string::npos);
   }
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "managed self-stop follows the host exit and restart policy") {
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "self-stop follows the process exit and restart policy") {
     std::string toml = "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
                        "\"]\n[proxy]\nenabled = false\n[scheduler]\nmode = \"multi\"\nthreads = 2\n"
                        "[[module]]\nname = \"worker\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
@@ -892,6 +941,14 @@ TEST_SUITE("launcher") {
       toml +=
           "period_ms = 25\nrestart = \"always\"\nmax_restarts = 1\nrestart_delay_ms = 50\n"
           "params = { auto_stop_after = 4 }\n";
+      restarts = 1U;
+    }
+
+    SUBCASE("nonzero exit exhausts the required process restart budget") {
+      toml = "[[process]]\nname = \"worker\"\ncmd = \"" + escape_toml_str(standalone_test_bin()) +
+             "\"\nargs = ['--period-ms', '25', '--params', '{\"auto_stop_after\":4,\"throw_on_stop\":true}']\n"
+             "notify_ready = true\nrestart = 'on_failure'\nmax_restarts = 1\nrestart_delay_ms = 50\n";
+      failure = "Process exited with code 1.";
       restarts = 1U;
     }
 

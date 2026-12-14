@@ -205,6 +205,11 @@ struct Launcher::Impl final {
     std::string host_handshake_err;
     std::atomic<uint64_t> notify_last_heartbeat_ms{0U};
 
+    [[nodiscard]] bool can_restart(bool failed) const noexcept {
+      return (policy.restart == RestartPolicy::kAlways || (failed && policy.restart == RestartPolicy::kOnFailure)) &&
+             (policy.max_restarts == 0U || restart_count < policy.max_restarts);
+    }
+
     [[nodiscard]] int64_t watchdog_remaining(uint64_t now_ms) const noexcept {
       return launcher_watchdog_remaining(now_ms, notify_last_heartbeat_ms.load(std::memory_order_acquire),
                                          policy.watchdog_ms);
@@ -224,6 +229,7 @@ struct Launcher::Impl final {
   Config config;
   std::string source_config_path;
   bool is_managed_host{false};
+  bool host_start_cancelled{false};
   bool defer_proxy_stop{false};
 
   mutable std::mutex mtx;
@@ -338,7 +344,11 @@ struct Launcher::Impl final {
 
   void on_runner_exited(size_t runner_idx, uint64_t expected_gen, int exit_code, Process::ExitStatus exit_status);
 
+  [[nodiscard]] bool waiting_for_upstream_locked(const ProcessRunner& runner) const;
+
   bool check_runner_deps_locked(const ProcessRunner& runner, std::string* error_msg) const;
+
+  void clear_pending_restart_locked(ProcessRunner& runner);
 
   bool start_process_runner(size_t runner_idx, bool is_restart, std::string* error_msg);
 

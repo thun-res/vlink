@@ -298,7 +298,7 @@ struct NotifyClientState final {
 
     if ((kind == launcher::kNotifyHeartbeat || kind == launcher::kNotifyStatus) &&
         ready_pending.load(std::memory_order_acquire)) {
-      const int64_t ready_slice = std::min<int64_t>(total_dl.remaining_time(), 1500);
+      const int64_t ready_slice = total_dl.remaining_time() / 2;
       req.kind = launcher::kNotifyReady;
       launcher::NotifyRespPacket ready_resp;
 

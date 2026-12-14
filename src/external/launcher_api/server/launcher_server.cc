@@ -134,16 +134,15 @@ bool Launcher::Impl::finish_runner_locked(ProcessRunner& runner, bool failed, co
     return false;
   }
 
-  const bool restart =
-      runner.policy.restart == RestartPolicy::kAlways || (failed && runner.policy.restart == RestartPolicy::kOnFailure);
+  ++wait_wakeup_gen;
 
-  if (!restart || (runner.policy.max_restarts > 0U && runner.restart_count >= runner.policy.max_restarts)) {
+  if (!runner.can_restart(failed)) {
     if (failed && runner.required) {
       current_run->failed = true;
     } else if (starting.load(std::memory_order_acquire) ||
                std::none_of(runner.member_indices.begin(), runner.member_indices.end(),
                             [this](size_t i) { return units[i]->self_stop_requested; })) {
-      return false;
+      return true;
     }
 
     mark_stop_requested();
@@ -153,7 +152,6 @@ bool Launcher::Impl::finish_runner_locked(ProcessRunner& runner, bool failed, co
   const uint32_t delay = launcher_compute_backoff_ms(runner.policy.restart_delay_ms, runner.restart_count);
   runner.pending_restart = true;
   runner.next_restart_deadline.set_deadline(delay);
-  ++wait_wakeup_gen;
 
   const std::string detail = reason + " (backoff " + std::to_string(delay) + "ms)";
 
@@ -418,6 +416,10 @@ void Launcher::Impl::capture_unit_locked(const UnitRuntime& unit, uint64_t now_m
   st.max_restarts = unit.max_restarts;
 
   if (unit.is_module && unit.mode == Launcher::UnitMode::kPlugin) {
+    if (!st.ready) {
+      return;
+    }
+
     const uint64_t last_hb = unit.last_heartbeat_ms.load(std::memory_order_acquire);
 
     if (last_hb > 0U && now_ms >= last_hb) {
@@ -437,7 +439,7 @@ void Launcher::Impl::capture_unit_locked(const UnitRuntime& unit, uint64_t now_m
       st.next_restart_ms = runner.next_restart_deadline.remaining_time();
     }
 
-    if (runner.member_indices.size() == 1U && notify_srv) {
+    if (st.ready && runner.member_indices.size() == 1U && notify_srv) {
       const uint64_t last_hb = runner.notify_last_heartbeat_ms.load(std::memory_order_acquire);
 
       if (last_hb > 0U && now_ms >= last_hb) {
@@ -643,6 +645,7 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
   }
 
   if VUNLIKELY (stop_requested()) {
+    host_start_cancelled = is_managed_host;
     launcher_set_error(error_msg, "Startup interrupted by stop request.");
     return false;
   }
@@ -806,6 +809,7 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
 
   for (const auto& [name, sched] : shared_schedulers) {
     if VUNLIKELY (stop_requested()) {
+      host_start_cancelled = is_managed_host;
       launcher_set_error(error_msg, "Startup interrupted by stop request.");
       shutdown_all_four_phases();
       return false;
@@ -822,6 +826,7 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
 
   for (const auto& ckey : container_order) {
     if VUNLIKELY (stop_requested()) {
+      host_start_cancelled = is_managed_host;
       launcher_set_error(error_msg, "Startup interrupted by stop request.");
       running.store(false, std::memory_order_release);
       shutdown_all_four_phases();
@@ -1039,6 +1044,7 @@ int Launcher::wait() {
   std::shared_ptr<Impl::RunState> run;
 
   {
+    std::lock_guard ctrl_lock(impl_->control_mtx);
     std::lock_guard lock(impl_->mtx);
     run = impl_->current_run;
 
@@ -1104,12 +1110,13 @@ int Launcher::wait() {
           if (runner.pending_restart && !runner.manually_stopped) {
             const int64_t rem = runner.next_restart_deadline.remaining_time();
 
-            if (rem == 0) {
-              due_runners.emplace_back(i, runner.generation);
-            } else {
+            if (rem > 0) {
               clamp_wait(rem);
+            } else if (!due_runners.empty() || !impl_->waiting_for_upstream_locked(runner)) {
+              due_runners.emplace_back(i, runner.generation);
             }
-          } else if (runner.process && runner.process->is_running() && runner.policy.watchdog_ms > 0U) {
+          } else if (runner.process && (runner.policy.watchdog_ms > 0U || runner.stop_deadline.is_valid()) &&
+                     runner.process->is_running()) {
             const auto rem = runner.stop_deadline.is_valid() ? runner.stop_deadline.remaining_time()
                                                              : runner.watchdog_remaining(now_ms);
 
@@ -1312,7 +1319,7 @@ int Launcher::wait() {
       const auto& unit = *impl_->units[uidx];
       const bool stop_ok = stop_plugin(unit, Impl::StopReason::kNormal);
 
-      if (impl_->is_managed_host && !stop_ok && (unit.required || unit.orphaned)) {
+      if (!stop_ok && (unit.orphaned || (impl_->is_managed_host && unit.required))) {
         std::lock_guard lock(impl_->mtx);
         run->failed = true;
         impl_->mark_stop_requested();
@@ -1425,26 +1432,6 @@ int Launcher::wait() {
         auto& runner = *impl_->runners[ridx];
 
         if (!runner.pending_restart || runner.manually_stopped || runner.generation != expected_gen) {
-          continue;
-        }
-
-        std::string dep_err;
-
-        if VUNLIKELY (!impl_->check_runner_deps_locked(runner, &dep_err)) {
-          runner.pending_restart = false;
-          const std::string bounded_err = launcher_truncate_utf8(dep_err, launcher::kMaxDetailSize);
-
-          for (const size_t uidx : runner.member_indices) {
-            impl_->units[uidx]->last_error = bounded_err;
-            impl_->record_event_locked(impl_->units[uidx]->name, impl_->units[uidx]->group, "restart_skipped",
-                                       bounded_err);
-          }
-
-          if (runner.required) {
-            run->failed = true;
-            impl_->mark_stop_requested();
-          }
-
           continue;
         }
       }

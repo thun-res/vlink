@@ -257,11 +257,13 @@ struct PythonLauncherNotify final {};
 void bind_launcher(nb::module_& m) {
   nb::class_<PythonLauncherNotify>(m, "LauncherNotify",
                                    "VLink RPC systemd-style readiness and watchdog heartbeat client API")
-      .def_static("is_active",
-                  []() {
-                    nb::gil_scoped_release release;
-                    return LauncherNotify::is_active();
-                  })
+      .def_static(
+          "is_active",
+          []() {
+            nb::gil_scoped_release release;
+            return LauncherNotify::is_active();
+          },
+          "Check the supervision channel. Initial connection and attachment share an 800 ms timeout.")
       .def_static("watchdog_ms",
                   []() {
                     nb::gil_scoped_release release;

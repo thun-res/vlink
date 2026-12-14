@@ -461,7 +461,8 @@ class VLINK_LAUNCHER_API_EXPORT LauncherNotify final {
   /**
    * @brief Reports whether this process is attached to an active launcher supervision channel.
    *
-   * @return @c true when launched under a supervising @c Launcher.
+   * @return @c true when attached and connected to the supervising @c Launcher.
+   * @note Initial connection and attachment may block with a shared 800 ms timeout.
    */
   [[nodiscard]] static bool is_active() noexcept;
 
@@ -496,6 +497,8 @@ class VLINK_LAUNCHER_API_EXPORT LauncherNotify final {
 
   /**
    * @brief Signals that the supervised process has begun graceful shutdown (@c STOPPING=1).
+   *
+   * The first process-wide notification starts the stop timeout even when the heartbeat watchdog is disabled.
    *
    * @return @c true when acknowledged by the supervising @c Launcher.
    */
