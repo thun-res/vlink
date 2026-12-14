@@ -452,6 +452,8 @@ class AbstractObject : public AbstractNode {
  protected:
   [[nodiscard]] std::recursive_mutex& object_mutex() const noexcept { return mtx_; }
 
+  [[nodiscard]] typename ReqRespCallbackMap::node_type extract_req_resp_callback(NodeImpl* impl);
+
  private:
   void apply_deferred_removals();
 
@@ -730,27 +732,6 @@ inline void AbstractObject<FilterT>::traverse_status_callback(const FindStatusCa
 }
 
 template <typename FilterT>
-template <typename CallbackMapT, typename CallbackT>
-inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
-                                                              const CallbackT& callback) {
-  std::lock_guard lock(mtx_);
-
-  auto iter = map.find(owner);
-
-  if VUNLIKELY (iter == map.end() || is_deferred_removed(owner)) {
-    return false;
-  }
-
-  ++traverse_depth_;
-
-  TraverseGuard guard{*this};
-
-  callback(iter->second);
-
-  return true;
-}
-
-template <typename FilterT>
 inline bool AbstractObject<FilterT>::invoke_msg_callback(NodeImpl* owner, const Bytes& bytes) {
   return invoke_internal_callback(msg_callback_map_, owner, [&bytes](const auto& callback) { callback(bytes); });
 }
@@ -881,9 +862,9 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
 
   struct CallStateGuard final {
     AbstractObject& object;
-    bool prev_has_called;
-    bool prev_ignore_called;
-    bool restore;
+    bool prev_has_called{false};
+    bool prev_ignore_called{false};
+    bool restore{false};
 
     ~CallStateGuard() {
       --object.callback_traverse_depth_;
@@ -920,6 +901,27 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
 }
 
 template <typename FilterT>
+template <typename CallbackMapT, typename CallbackT>
+inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
+                                                              const CallbackT& callback) {
+  std::lock_guard lock(mtx_);
+
+  auto iter = map.find(owner);
+
+  if VUNLIKELY (iter == map.end() || is_deferred_removed(owner)) {
+    return false;
+  }
+
+  ++traverse_depth_;
+
+  TraverseGuard guard{*this};
+
+  callback(iter->second);
+
+  return true;
+}
+
+template <typename FilterT>
 inline bool AbstractObject<FilterT>::is_deferred_removed(NodeImpl* impl) const {
   for (auto* target : deferred_remove_list_) {
     if (target == impl) {
@@ -938,6 +940,13 @@ inline void AbstractObject<FilterT>::erase_impl_callbacks(NodeImpl* impl) {
   msg_callback_map_.erase(impl);
   intra_msg_callback_map_.erase(impl);
   status_callback_map_.erase(impl);
+}
+
+template <typename FilterT>
+inline typename AbstractObject<FilterT>::ReqRespCallbackMap::node_type
+AbstractObject<FilterT>::extract_req_resp_callback(NodeImpl* impl) {
+  std::lock_guard lock(mtx_);
+  return req_resp_callback_map_.extract(impl);
 }
 
 template <typename FilterT>

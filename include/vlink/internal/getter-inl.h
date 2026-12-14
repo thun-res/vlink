@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
@@ -90,30 +91,6 @@ template <typename ValueT, SecurityType SecT>
 inline Getter<ValueT, SecT>::~Getter() {
   // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
   this->deinit();
-}
-
-template <typename ValueT, SecurityType SecT>
-inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
-                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
-    : head(head), lock(lock), data(data), previous(head) {
-  head = this;
-}
-
-template <typename ValueT, SecurityType SecT>
-inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
-  if (!lock.owns_lock()) {
-    lock.lock();
-  }
-
-  auto** link = &head;
-
-  while (*link && *link != this) {
-    link = &(*link)->previous;
-  }
-
-  if (*link) {
-    *link = committed ? nullptr : previous;
-  }
 }
 
 template <typename ValueT, SecurityType SecT>
@@ -223,7 +200,7 @@ inline bool Getter<ValueT, SecT>::init() {
     return false;
   }
 
-  const bool listened = listen_bytes([this](const Bytes& data) {
+  auto on_message = [this](const Bytes& data) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -404,14 +381,19 @@ inline bool Getter<ValueT, SecT>::init() {
 
       deliver(value, std::move(lock));
     }
-  });
+  };
 
-  if VUNLIKELY (!listened) {
-    Node<GetterImpl, SecT>::deinit();
-    return false;
+  try {
+    if VLIKELY (listen_bytes(std::move(on_message))) {
+      return true;
+    }
+  } catch (const std::exception&) {
+    (void)Node<GetterImpl, SecT>::deinit();
+    throw;
   }
 
-  return true;
+  (void)Node<GetterImpl, SecT>::deinit();
+  return false;
 }
 
 template <typename ValueT, SecurityType SecT>
@@ -474,6 +456,30 @@ inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback)
       this->invoke_callback(callback, data);
     }
   });
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
+                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
+    : head(head), lock(lock), data(data), previous(head) {
+  head = this;
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
+  if (!lock.owns_lock()) {
+    lock.lock();
+  }
+
+  auto** link = &head;
+
+  while (*link && *link != this) {
+    link = &(*link)->previous;
+  }
+
+  if (*link) {
+    *link = committed ? nullptr : previous;
+  }
 }
 
 template <typename ValueT>

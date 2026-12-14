@@ -197,42 +197,6 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
       });
 }
 
-void VSomeipServer::process_request(NodeImpl* impl, const std::shared_ptr<someip::message>& request,
-                                    const NodeImpl::ReqRespCallback& callback) {
-  auto payload = request->get_payload();
-  Bytes req_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
-
-  if (static_cast<ServerImpl*>(impl)->is_resp_type &&
-      request->get_message_type() == someip::message_type_e::MT_REQUEST) {
-    Bytes resp_data;
-
-    callback(0, req_data, &resp_data);
-
-    if VUNLIKELY (resp_data.size() > SomeipSerializer::kMaxPayloadSize) {
-      VLOG_E(*impl->get_target_transport<VSomeipTransport>(), "SOME/IP response payload exceeds the protocol limit.");
-
-      if (request->get_return_code() == someip::return_code_e::E_OK) {
-        auto error_resp = runtime_->create_response(request);
-        error_resp->set_message_type(someip::message_type_e::MT_ERROR);
-        error_resp->set_return_code(someip::return_code_e::E_NOT_OK);
-        app_->send(error_resp);
-      }
-
-      return;
-    }
-
-    auto response = runtime_->create_response(request);
-
-    response->set_payload(resp_data.empty()
-                              ? runtime_->create_payload()
-                              : runtime_->create_payload(resp_data.data(), static_cast<uint32_t>(resp_data.size())));
-
-    app_->send(response);
-  } else {
-    callback(0, req_data, nullptr);
-  }
-}
-
 VSomeipServer::~VSomeipServer() {
   if (app_ && initialized_.load(std::memory_order_acquire)) {
     app_->stop_offer_service(service_id_, instance_id_);
@@ -420,6 +384,42 @@ void VSomeipServer::release_event(someip::event_t event, const std::set<someip::
         current_app->stop_offer_event(service_id_, instance_id_, event);
       }
     }
+  }
+}
+
+void VSomeipServer::process_request(NodeImpl* impl, const std::shared_ptr<someip::message>& request,
+                                    const NodeImpl::ReqRespCallback& callback) {
+  auto payload = request->get_payload();
+  Bytes req_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
+
+  if (static_cast<ServerImpl*>(impl)->is_resp_type &&
+      request->get_message_type() == someip::message_type_e::MT_REQUEST) {
+    Bytes resp_data;
+
+    callback(0, req_data, &resp_data);
+
+    if VUNLIKELY (resp_data.size() > SomeipSerializer::kMaxPayloadSize) {
+      VLOG_E(*impl->get_target_transport<VSomeipTransport>(), "SOME/IP response payload exceeds the protocol limit.");
+
+      if (request->get_return_code() == someip::return_code_e::E_OK) {
+        auto error_resp = runtime_->create_response(request);
+        error_resp->set_message_type(someip::message_type_e::MT_ERROR);
+        error_resp->set_return_code(someip::return_code_e::E_NOT_OK);
+        app_->send(error_resp);
+      }
+
+      return;
+    }
+
+    auto response = runtime_->create_response(request);
+
+    response->set_payload(resp_data.empty()
+                              ? runtime_->create_payload()
+                              : runtime_->create_payload(resp_data.data(), static_cast<uint32_t>(resp_data.size())));
+
+    app_->send(response);
+  } else {
+    callback(0, req_data, nullptr);
   }
 }
 

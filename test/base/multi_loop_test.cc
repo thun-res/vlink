@@ -165,7 +165,7 @@ TEST_SUITE("base-MultiLoop") {
       bool throw_nested{false};
 
      protected:
-      void on_task_changed(Callback&& callback, uint32_t start_time) override {
+      void on_task_changed(Callback&& callback, TaskInfo info) override {
         if (in_nested_dispatch_ && throw_nested) {
           throw std::runtime_error("nested dispatch");
         }
@@ -183,7 +183,7 @@ TEST_SUITE("base-MultiLoop") {
           in_nested_dispatch_ = false;
         }
 
-        MultiLoop::on_task_changed(std::move(callback), start_time);
+        MultiLoop::on_task_changed(std::move(callback), info);
         forwarded.fetch_add(1U, std::memory_order_release);
       }
 
@@ -244,10 +244,17 @@ TEST_SUITE("base-MultiLoop") {
     const size_t nested_count = nested && !throw_nested ? 1U : 0U;
     CHECK(common_test::wait_until([&] { return loop.forwarded.load(std::memory_order_acquire) == 2U + nested_count; },
                                   5s));
+    CHECK_EQ(loop.get_pending_worker_tasks(), 2U + nested_count);
+
+    TaskHandle lowest;
 
     for (size_t i = 1U + nested_count; i < kWorkerCapacity; ++i) {
       if (protect_all) {
         (void)loop.post_task_handle([&] { executed.fetch_add(1U, std::memory_order_relaxed); }, options);
+      } else if (type == MessageLoop::kPriorityType && i == 2U) {
+        lowest = loop.post_task_with_priority_handle([&] { executed.fetch_add(1U, std::memory_order_relaxed); },
+                                                     MessageLoop::kLowestPriority);
+        CHECK(loop.MessageLoop::wait_for_idle(2000));
       } else if (reenter_on_drop && i == 1U) {
         auto probe = std::unique_ptr<QueryOnDestroy>(
             new QueryOnDestroy{loop, queried, queried_future, query_thread, retired_without_pool_lock});
@@ -275,8 +282,13 @@ TEST_SUITE("base-MultiLoop") {
 
     release_worker.set_value();
     CHECK(loop.wait_for_idle(5000));
+    CHECK_EQ(loop.get_pending_worker_tasks(), 0U);
     CHECK_EQ(protected_task.state(), TaskExecutionState::kCompleted);
     CHECK_EQ(executed.load(std::memory_order_relaxed), kWorkerCapacity + (full && protect_all ? 1U : 0U));
+
+    if (full && type == MessageLoop::kPriorityType && !protect_all) {
+      CHECK_EQ(lowest.state(), TaskExecutionState::kDropped);
+    }
 
     if (!protect_all) {
       CHECK_FALSE(extra_on_dispatcher.load(std::memory_order_relaxed));
@@ -340,6 +352,25 @@ TEST_SUITE("base-MultiLoop") {
 
     loop.quit();
     loop.wait_for_quit(2000);
+  }
+
+  TEST_CASE("wait_for_idle drains work posted by the last active worker") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      std::atomic<int> remaining{256};
+      MultiLoop loop(1, type);
+      const auto relay = [&loop, &remaining](const auto& self) -> void {
+        if (remaining.fetch_sub(1, std::memory_order_relaxed) > 1) {
+          CHECK(loop.post_task([self] { self(self); }));
+        }
+      };
+
+      REQUIRE(loop.async_run());
+      REQUIRE(loop.post_task([relay] { relay(relay); }));
+      REQUIRE(loop.wait_for_idle(5000));
+      CHECK_EQ(remaining.load(std::memory_order_relaxed), 0);
+      loop.quit();
+      REQUIRE(loop.wait_for_quit(2000));
+    }
   }
 
   TEST_CASE("quit stops the loop") {
@@ -537,19 +568,37 @@ TEST_SUITE("base-MultiLoop") {
     CHECK(counter.load() <= 50);
   }
 
-  TEST_CASE("post_task_with_priority on priority loop executes task") {
-    MultiLoop loop(2, MessageLoop::kPriorityType);
-    loop.async_run();
+  TEST_CASE("priority workers choose the most urgent pending task and preserve equal-priority FIFO") {
+    std::vector<int> order;
+    std::promise<void> started;
+    MultiLoop loop(1, MessageLoop::kPriorityType);
+    std::promise<void> release;
 
-    std::atomic<int> ran{0};
-    loop.post_task_with_priority([&ran]() { ran.store(1); }, MessageLoop::kNormalPriority);
+    REQUIRE(loop.async_run());
+    REQUIRE(loop.post_task([&started, gate = release.get_future()] {
+      started.set_value();
+      gate.wait();
+    }));
+    REQUIRE_EQ(started.get_future().wait_for(2s), std::future_status::ready);
 
-    loop.wait_for_idle(2000);
-    CHECK(common_test::wait_until([&ran] { return ran.load() != 0; }, 2s));
-    CHECK_EQ(ran.load(), 1);
+    PostTaskOptions options;
+    options.drop_policy = TaskDropPolicy::kProtected;
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(5); }, 10));
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(2); }, 100));
+    auto second = loop.post_task_with_priority_handle([&] { order.push_back(3); }, 100, options);
+    REQUIRE(loop.MessageLoop::wait_for_idle(2000));
 
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(4); }, 100));
+    auto urgent = loop.post_task_with_priority_handle([&] { order.push_back(1); }, 200, options);
+    REQUIRE(loop.MessageLoop::wait_for_idle(2000));
+
+    release.set_value();
+    REQUIRE(loop.wait_for_idle(2000));
     loop.quit();
-    loop.wait_for_quit(2000);
+    REQUIRE(loop.wait_for_quit(2000));
+    CHECK_EQ(second.state(), TaskExecutionState::kCompleted);
+    CHECK_EQ(urgent.state(), TaskExecutionState::kCompleted);
+    CHECK((order == std::vector<int>{1, 2, 3, 4, 5}));
   }
 
   TEST_CASE("destructor auto-quits without deadlock") {
@@ -570,17 +619,51 @@ TEST_SUITE("base-MultiLoop") {
     }
   }
 
-  TEST_CASE("register_begin_handler fires once on start") {
-    std::atomic<int> begin_count{0};
-    MultiLoop loop(3);
-    loop.register_begin_handler([&begin_count]() { begin_count.fetch_add(1, std::memory_order_relaxed); });
+  TEST_CASE("restart after a synchronous exception joins the previous workers outside the pool lock") {
+    std::promise<void> entered;
+    std::promise<void> armed;
+    std::promise<void> retiring;
+    std::promise<bool> returned;
+    MultiLoop loop(2);
 
-    loop.async_run();
-    std::this_thread::sleep_for(50ms);
-    CHECK_EQ(begin_count.load(), 1);
+    REQUIRE(loop.post_task([&entered, &returned, gate = retiring.get_future()] {
+      entered.set_value();
+      returned.set_value(gate.wait_for(3s) == std::future_status::ready);
+    }));
+    REQUIRE(loop.post_task([&armed, &retiring] {
+      retiring.set_value_at_thread_exit();
+      armed.set_value();
+    }));
 
-    loop.quit();
-    loop.wait_for_quit(2000);
+    loop.register_idle_handler([&entered, &armed] {
+      entered.get_future().wait();
+      armed.get_future().wait();
+      throw std::runtime_error("idle failed");
+    });
+    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+
+    loop.register_idle_handler([&loop] { loop.quit(); });
+    REQUIRE(loop.run());
+    CHECK(returned.get_future().get());
+  }
+
+  TEST_CASE("worker initializers finish before the begin handler on every start") {
+    std::atomic<unsigned> initialized{0U};
+    unsigned begin_count = 0U;
+    MultiLoop loop(3, MessageLoop::kNormalType,
+                   [&initialized](size_t index) { initialized.fetch_or(1U << index, std::memory_order_relaxed); });
+    loop.register_begin_handler([&]() {
+      CHECK_EQ(initialized.load(std::memory_order_relaxed), 7U);
+      ++begin_count;
+      loop.quit();
+    });
+
+    for (unsigned pass = 1U; pass <= 2U; ++pass) {
+      initialized.store(0U, std::memory_order_relaxed);
+      REQUIRE(loop.async_run());
+      REQUIRE(loop.wait_for_quit(2000));
+      CHECK_EQ(begin_count, pass);
+    }
   }
 
   TEST_CASE("register_end_handler fires once on exit") {

@@ -77,7 +77,7 @@
  *
  * @par Example
  * @code
- *   vlink::MessageLoop loop;
+ *   vlink::MessageLoop loop(vlink::MessageLoop::kPriorityType);
  *   loop.async_run();
  *
  *   loop.post_task([] { do_work(); });
@@ -186,6 +186,7 @@ class VLINK_EXPORT MessageLoop {
   struct AliveState final {
     std::shared_mutex mtx;
     std::atomic_bool alive{true};
+    std::atomic<uint64_t> generation{0U};
   };
 
   /**
@@ -275,7 +276,7 @@ class VLINK_EXPORT MessageLoop {
   void register_end_handler(Callback&& callback);
 
   /**
-   * @brief Registers a callback fired every time the queue becomes empty.
+   * @brief Registers a callback for @c on_idle(), which may run with new tasks pending.
    *
    * @details
    * Must be registered before @c run / @c async_run; later calls are ignored.
@@ -293,6 +294,8 @@ class VLINK_EXPORT MessageLoop {
 
   /**
    * @brief Starts the loop on a new background thread.
+   *
+   * @details The default task dispatcher logs unhandled @c std::exception errors and continues processing tasks.
    *
    * @return @c true when the thread was started; @c false when the loop is already running or a manual @c spin_once is
    *         active.
@@ -369,8 +372,9 @@ class VLINK_EXPORT MessageLoop {
    * @brief Posts a task with an explicit priority on a @c kPriorityType loop.
    *
    * @details
-   * Higher @p priority values dispatch first.  Non-priority loops reject the call and return
-   * @c false.
+   * Higher values dispatch first, with FIFO ordering among ties.  During continuous execution,
+   * a bounded number of higher-priority arrivals may overtake the current batch between callbacks.
+   * @c spin_once keeps its initial snapshot.  Non-priority loops reject the call and return @c false.
    *
    * @param callback  Task to post.
    * @param priority  Dispatch priority in @c [kLowestPriority, @c kHighestPriority].
@@ -403,11 +407,12 @@ class VLINK_EXPORT MessageLoop {
    * @tparam CallbackT  Callable returning @c void.
    * @param config    Scheduling envelope.
    * @param callback  Callable to schedule.
+   * @param token     Cancellation before dispatch rejects the task.  Before execution it skips the entire chain.
    * @return Chainable status object.
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
   template <typename CallbackT, typename = std::enable_if_t<!std::is_convertible_v<CallbackT, Schedule::RetCallback>>>
-  Schedule::Status exec_task(const Schedule::Config& config, CallbackT&& callback);
+  Schedule::Status exec_task(const Schedule::Config& config, CallbackT&& callback, const CancellationToken& token = {});
 
   /**
    * @brief Schedules a @c bool-returning callable and returns a chainable @c Schedule::RetStatus.
@@ -421,11 +426,18 @@ class VLINK_EXPORT MessageLoop {
    * @tparam CallbackT  Callable returning @c bool.
    * @param config    Scheduling envelope.
    * @param callback  Callable to schedule.
+   * @param token     Cancellation before dispatch rejects the task.  Before execution it skips the entire chain.
    * @return Chainable status object.
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
   template <typename CallbackT, typename = std::enable_if_t<std::is_convertible_v<CallbackT, Schedule::RetCallback>>>
-  Schedule::RetStatus exec_task(const Schedule::Config& config, CallbackT&& callback);
+  Schedule::RetStatus exec_task(const Schedule::Config& config, CallbackT&& callback,
+                                const CancellationToken& token = {});
+
+  /**
+   * @brief Releases cancelled @c exec_task() callbacks still waiting on their delay timers.
+   */
+  void release_cancelled_timers();
 
   /**
    * @brief Wakes the loop thread if it is suspended in its idle wait.
@@ -605,26 +617,33 @@ class VLINK_EXPORT MessageLoop {
   virtual void on_end();
 
   /**
-   * @brief Hook invoked on the loop thread each time the queue becomes empty.
+   * @brief Hook invoked on the loop thread between dispatch batches.
    *
    * @details
-   * Subclasses override to perform idle bookkeeping.
+   * A lock-free loop may check timers between callbacks without invoking this hook.
    */
   virtual void on_idle();
+
+  /**
+   * @brief Scheduling metadata carried with a ready task.
+   */
+  struct TaskInfo final {
+    uint32_t start_time{0U};         ///< Enqueue time in steady-clock milliseconds, or zero if tracking is disabled.
+    uint16_t priority{kNoPriority};  ///< Effective queue priority, or @c kNoPriority for FIFO dispatch.
+    bool droppable{true};            ///< Whether the worker queue may evict the task.
+  };
 
   /**
    * @brief Dispatches a ready task on the loop thread.
    *
    * @details
-   * The default implementation invokes @p callback inline.  Subclasses such as @c MultiLoop
-   * override to redirect the call to a worker pool; overrides that do not forward must invoke
-   * @p callback themselves or the task is silently dropped.
+   * The default implementation invokes @p callback inline. Subclasses that redirect the task
+   * to a worker pool must forward @p info along with the callback.
    *
-   * @param callback    Task to dispatch.
-   * @param start_time  Millisecond @c steady_clock timestamp captured at enqueue time, or @c 0
-   *                    when elapsed tracking is disabled.
+   * @param callback  Task to dispatch.
+   * @param info      Scheduling metadata for this task.
    */
-  virtual void on_task_changed(Callback&& callback, uint32_t start_time);
+  virtual void on_task_changed(Callback&& callback, TaskInfo info);
 
   /**
    * @brief Hook invoked when a task exceeds @c get_max_elapsed_time().
@@ -637,9 +656,19 @@ class VLINK_EXPORT MessageLoop {
  private:
   static uint64_t get_current_nano_time();
 
+  bool do_run(bool asynchronous);
+
   bool do_quit(bool force, ConditionVariable* quit_cv);
 
-  bool is_current_task_droppable() const;
+  void release_timers(bool destroying);
+
+  void update_pending_rank();
+
+  bool is_idle_locked() const;
+
+  void finish_batch(bool continuous);
+
+  bool is_idle_with_workers(const std::atomic_size_t& pending_tasks) const;
 
   Schedule::Callback make_launcher(const Schedule::Config& config, Schedule::Callback&& wrapper,
                                    std::shared_ptr<Schedule::Status::Impl> impl);
@@ -648,9 +677,16 @@ class VLINK_EXPORT MessageLoop {
 
   bool remove_timer(Timer* timer);
 
+  struct Submission final {
+    const TaskHandle* handle{nullptr};
+    const CancellationToken* token{nullptr};
+    uint64_t generation{0U};
+    std::vector<Callback>* dropped{nullptr};
+  };
+
   bool push_task(Callback&& callback, uint16_t priority, bool droppable = true,
                  TaskOverflowPolicy overflow_policy = TaskOverflowPolicy::kUseDispatcherStrategy,
-                 const TaskHandle* submit_handle = nullptr, bool poll_cancellation = false);
+                 const Submission* submission = nullptr);
 
   bool drop_one_normal_task(std::vector<Callback>& dropped);
 
@@ -672,16 +708,19 @@ class VLINK_EXPORT MessageLoop {
 
   bool process_normal_task(bool block, bool reuse_queue);
 
-  bool process_lockfree_task(bool block);
+  bool process_lockfree_task(bool block, bool allow_burst);
 
   bool process_priority_task(bool block, bool reuse_queue);
 
-  bool process_timer_task(int64_t& next_sleep_time, std::vector<Callback>& dropped_tasks);
+  int64_t process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks);
 
   void drop_pending_tasks();
 
   std::unique_lock<std::mutex> lock_timers();
 
+  void register_delay_wakeup(Callback&& wakeup);
+
+  friend struct CoroutineTarget;
   friend Timer;
   friend class MultiLoop;
   struct Impl;
@@ -695,24 +734,28 @@ class VLINK_EXPORT MessageLoop {
 ////////////////////////////////////////////////////////////////
 
 template <typename CallbackT, typename>
-Schedule::Status MessageLoop::exec_task(const Schedule::Config& config, CallbackT&& callback) {
+Schedule::Status MessageLoop::exec_task(const Schedule::Config& config, CallbackT&& callback,
+                                        const CancellationToken& token) {
   Schedule::Callback wrapper_callback;
 
   // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
   auto status = Schedule::process(config, std::move(callback), wrapper_callback);
 
+  status.impl_->cancellation_token = token;
   status.launcher_ = make_launcher(config, std::move(wrapper_callback), status.impl_);
 
   return status;
 }
 
 template <typename CallbackT, typename>
-Schedule::RetStatus MessageLoop::exec_task(const Schedule::Config& config, CallbackT&& callback) {
+Schedule::RetStatus MessageLoop::exec_task(const Schedule::Config& config, CallbackT&& callback,
+                                           const CancellationToken& token) {
   Schedule::Callback wrapper_callback;
 
   // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
   auto status = Schedule::process_with_ret(config, std::move(callback), wrapper_callback);
 
+  status.impl_->cancellation_token = token;
   status.launcher_ = make_launcher(config, std::move(wrapper_callback), status.impl_);
 
   return status;
@@ -794,9 +837,10 @@ inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& con
           wrapper = std::move(wrapper)]() mutable {
     std::shared_lock alive_lock(alive_state->mtx);
 
-    if VUNLIKELY (!alive_state->alive.load(std::memory_order_acquire)) {
-      impl->is_valid.store(false, std::memory_order_relaxed);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      return;                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if VUNLIKELY (!alive_state->alive.load(std::memory_order_acquire) ||
+                  impl->cancellation_token.is_cancellation_requested()) {
+      impl->is_valid.store(false, std::memory_order_relaxed);
+      return;
     }
 
     bool post_ret = false;
@@ -807,7 +851,7 @@ inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& con
     }
 
     if (config.delay_ms > 0) {
-      post_ret = Timer::call_once(this, config.delay_ms, std::move(wrapper), config.priority);
+      post_ret = Timer::post_once(this, config.delay_ms, std::move(wrapper), config.priority, impl->cancellation_token);
     } else if (get_type() == kPriorityType && config.priority != kNoPriority) {
       post_ret = post_task_with_priority(std::move(wrapper), config.priority);
     } else {

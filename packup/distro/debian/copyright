@@ -42,6 +42,7 @@ The upstream source archive also includes these separately licensed works:
   thirdparty/exprtk        Arash Partow, MIT
   thirdparty/eigen3        Eigen authors, primarily MPL-2.0. See COPYING.README
                            and COPYING.* in that directory for file exceptions.
+  thirdparty/tomlplusplus  Mark Gillard, MIT
   thirdparty/websocketpp   Peter Thorson and contributors, BSD-3-Clause.
                            Its COPYING also covers the bundled base64, SHA1,
                            MD5 and UTF-8 implementations.

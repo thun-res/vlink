@@ -2609,6 +2609,20 @@ TEST_SUITE("ser-bytes") {
     CHECK(result == original);
   }
 
+  TEST_CASE("bytes serialization copies only the payload when source and destination overlap") {
+    Bytes data = Bytes::create(Bytes::stack_size() + 32U, 4U);
+    std::memset(data.data(), 0xA5, data.size());
+    Bytes view;
+    view.shallow_copy(data);
+
+    REQUIRE(Serializer::serialize(view, data));
+    CHECK(data.is_owner());
+    CHECK_EQ(data.offset(), 0U);
+    REQUIRE_EQ(data.size(), Bytes::stack_size() + 32U);
+    CHECK_EQ(data[0], 0xA5U);
+    CHECK_EQ(data[data.size() - 1U], 0xA5U);
+  }
+
   TEST_CASE("bytes created from string round trips correctly") {
     auto original = Bytes::from_string("test data");
 
@@ -2813,6 +2827,27 @@ TEST_SUITE("ser-pod") {
     CHECK(result.x == original.x);
     CHECK(result.y == doctest::Approx(original.y));
     CHECK(result.z == doctest::Approx(original.z));
+  }
+
+  TEST_CASE("pod serialization reuses owned storage and keeps an independent snapshot") {
+    std::array<uint8_t, Bytes::stack_size() + 1U> source{};
+    Bytes data;
+    REQUIRE(Serializer::serialize(source, data));
+    auto* storage = data.data();
+    REQUIRE(storage != nullptr);
+
+    source.back() = 42U;
+    REQUIRE(Serializer::serialize(source, data));
+    source.back() = 0U;
+    CHECK(data.is_owner());
+    CHECK(data.data() == storage);
+    REQUIRE_EQ(data.size(), source.size());
+    CHECK_EQ(data[source.size() - 1U], 42U);
+
+    REQUIRE(Serializer::serialize<Serializer::kStandardType>(source, data, TransportType::kUnknown, 4U));
+    CHECK_EQ(data.offset(), 4U);
+    REQUIRE_EQ(data.size(), source.size());
+    CHECK_EQ(std::memcmp(data.data(), source.data(), source.size()), 0);
   }
 
   TEST_CASE("zero value pod struct round trips correctly") {

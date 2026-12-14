@@ -561,7 +561,8 @@ void bind_runtime(nb::module_& m) {
 
   nb::class_<vlink::MultiLoop, vlink::MessageLoop>(m, "MultiLoop", "Thread-pool backed MessageLoop")
       .def(nb::init<size_t>(), "thread_num"_a = static_cast<size_t>(4))
-      .def(nb::init<size_t, vlink::MessageLoop::Type>(), "thread_num"_a, "type"_a);
+      .def(nb::init<size_t, vlink::MessageLoop::Type>(), "thread_num"_a, "type"_a)
+      .def("get_pending_worker_tasks", &vlink::MultiLoop::get_pending_worker_tasks);
 
   nb::class_<PythonWheelTimer>(m, "WheelTimer", "Hierarchical timing wheel", nb::is_weak_referenceable())
       .def(nb::init<uint32_t, uint32_t>(), "slots"_a, "interval_ms"_a)

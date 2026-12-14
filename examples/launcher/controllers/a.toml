@@ -1,0 +1,5 @@
+include = ["../seamless_switch/plugin_mode.toml"]
+overlay = ["business.toml"]
+
+[launcher]
+name = "controller-a"

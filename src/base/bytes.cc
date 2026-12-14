@@ -142,10 +142,6 @@ Bytes Bytes::create(size_t size, uint8_t offset) noexcept {
   return Bytes(kCreate, nullptr, size, offset, false);
 }
 
-void Bytes::report_shallow_copy_null() noexcept {
-  VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
-}
-
 Bytes Bytes::deep_copy(uint8_t* data, size_t size, uint8_t offset) noexcept {
   if VUNLIKELY (!data && size > 0) {
     VLOG_E("Bytes: Cannot deep copy null data with a non-zero size.");
@@ -508,14 +504,18 @@ Bytes& Bytes::operator=(const Bytes& target) noexcept {
   }
 
   if (target.offset_ > 0 && target.data_) {
-    Bytes tmp;
-    tmp.process_type(kCreate, nullptr, target.size_, target.offset_, false);
-
-    if VLIKELY (tmp.data_) {
-      std::memcpy(tmp.data_, target.data_, target.size_ + target.offset_);
+    if (is_owner_ && offset_ == target.offset_ && capacity_ == target.size_) {
+      size_ = target.size_;
+    } else if (data_ != target.data_) {
+      process_type(kCreate, nullptr, target.size_, target.offset_, false);
+    } else {
+      *this = Bytes(target);
+      return *this;
     }
 
-    *this = std::move(tmp);
+    if VLIKELY (data_) {
+      std::memmove(data_, target.data_, target.real_size());
+    }
   } else {
     process_type(kDeepCopy, target.data_, target.size_, target.offset_, false);
   }
@@ -912,6 +912,10 @@ Bytes& Bytes::deep_copy_self() noexcept {
 
 Bytes::Bytes(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned) noexcept {
   process_type(type, data, size, offset, loaned);
+}
+
+void Bytes::report_shallow_copy_null() noexcept {
+  VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
 }
 
 void Bytes::process_type(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned, Bytes* tmp) noexcept {

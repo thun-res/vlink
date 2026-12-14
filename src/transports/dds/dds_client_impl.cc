@@ -250,6 +250,22 @@ void DdsClientImpl::init() {
       ser_type = topic_req_->get_type_name() + "|" + topic_resp_->get_type_name();
     }
 
+    // Advertise the reply reader before the server discovers the request writer.
+    subscriber_ = DdsFactory::create_subscriber(kClient, transport_, participant_.get());
+
+    if VUNLIKELY (!subscriber_) {
+      VLOG_F("Create subscriber failed.");
+    }
+
+    reader_listener_.emplace(this);
+
+    reader_ = DdsFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
+                                            &reader_listener_.value(), is_cdr_type);
+
+    if VUNLIKELY (!reader_) {
+      VLOG_F("Create datareader failed.");
+    }
+
     publisher_ = DdsFactory::create_publisher(kClient, transport_, participant_.get());
 
     if VUNLIKELY (!publisher_) {
@@ -267,21 +283,6 @@ void DdsClientImpl::init() {
       writer_guid_hash_ = DdsFactory::get_guid_hash(writer_->guid());
       std::lock_guard lock(param_mtx_);
       callbacks_.reserve(16U);
-    }
-
-    subscriber_ = DdsFactory::create_subscriber(kClient, transport_, participant_.get());
-
-    if VUNLIKELY (!subscriber_) {
-      VLOG_F("Create subscriber failed.");
-    }
-
-    reader_listener_.emplace(this);
-
-    reader_ = DdsFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
-                                            &reader_listener_.value(), is_cdr_type);
-
-    if VUNLIKELY (!reader_) {
-      VLOG_F("Create datareader failed.");
     }
   } else {
     topic_req_ = DdsFactory::create_topic(kServer | kClient, transport_, participant_.get(), is_cdr_type, {}, ser_type);
@@ -378,20 +379,6 @@ bool DdsClientImpl::is_connected() const {
            read_session_count_.load(std::memory_order_acquire) > 0;
   } else {
     return write_session_count_.load(std::memory_order_acquire) > 0;
-  }
-}
-
-void DdsClientImpl::update_fast_pending_id() noexcept {
-  const size_t count = callbacks_.size();
-
-  if (count == 0U) {
-    fast_pending_id_.store(0U, std::memory_order_release);
-  } else if VLIKELY (count == 1U) {
-    const uint64_t only_id = callbacks_.begin()->first;
-    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
-                           std::memory_order_release);
-  } else {
-    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
   }
 }
 
@@ -533,6 +520,20 @@ bool DdsClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
   }
 
   return result;
+}
+
+void DdsClientImpl::update_fast_pending_id() noexcept {
+  const size_t count = callbacks_.size();
+
+  if (count == 0U) {
+    fast_pending_id_.store(0U, std::memory_order_release);
+  } else if VLIKELY (count == 1U) {
+    const uint64_t only_id = callbacks_.begin()->first;
+    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
+                           std::memory_order_release);
+  } else {
+    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
+  }
 }
 
 }  // namespace vlink

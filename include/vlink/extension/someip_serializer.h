@@ -157,6 +157,14 @@ class VLINK_EXPORT Writer final {
   [[nodiscard]] bool append(const uint8_t* data, size_t size) noexcept;
 
   /**
+   * @brief Appends zero-filled padding, or just advances a size-only cursor.
+   *
+   * @param size  Number of padding bytes.
+   * @return @c false if the padding does not fit, leaving the cursor unchanged.
+   */
+  [[nodiscard]] bool pad(size_t size) noexcept;
+
+  /**
    * @brief Appends the low @p width bytes of @p value in the configured byte order.
    *
    * @param value  Unsigned value containing the bits to encode.
@@ -1177,13 +1185,6 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] constexpr bool is_variable_size() noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
-
-  return is_variable_size(static_cast<const ValueType*>(nullptr));
-}
-
-template <typename T>
 inline bool write_value(Writer& writer, const T& value) noexcept {
   using ValueType = std::remove_cv_t<T>;
 
@@ -1472,6 +1473,13 @@ inline bool deserialize(const Bytes& src, T& des) noexcept {
   Reader reader(src.data(), src.size(), get_alignment<T>(), get_endian<T>());
 
   return read_value(reader, des, reader.size());
+}
+
+template <typename T>
+[[nodiscard]] constexpr bool is_variable_size() noexcept {
+  using ValueType = Traits::RemoveCvref<T>;
+
+  return is_variable_size(static_cast<const ValueType*>(nullptr));
 }
 
 template <size_t LenT, typename T, size_t MaxT>
@@ -1772,7 +1780,7 @@ inline bool read_tlv_value(Reader& reader, T& value, uint8_t wire_type, size_t e
 template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t MaxT>
 inline bool read_tlv_field(Reader& reader, TlvField<DataIdT, LenT, DynamicT, T, MaxT>& field, uint8_t wire_type,
                            size_t end) noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
+  using ValueType = Traits::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     if (!field.value.has_value()) {
@@ -1830,7 +1838,7 @@ inline bool read_tlv_field(Reader& reader, TlvArrayField<DataIdT, LenT, DynamicT
 
 template <typename T>
 inline bool finish_missing_tlv_value(T& value) noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
+  using ValueType = Traits::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     value.reset();
@@ -2218,8 +2226,7 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
 
     if constexpr (DynamicT) {
       if (writer.is_size_only()) {
-        return writer.append(nullptr, body_size) &&
-               writer.end_length_delimited(length_position, data_position, length_width);
+        return writer.pad(body_size) && writer.end_length_delimited(length_position, data_position, length_width);
       }
     }
 
@@ -2229,7 +2236,7 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
 
 template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t MaxT>
 inline bool write_tlv_field(Writer& writer, const TlvField<DataIdT, LenT, DynamicT, T, MaxT>& field) noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
+  using ValueType = Traits::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     if (!field.value.has_value()) {

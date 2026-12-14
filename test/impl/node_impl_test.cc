@@ -31,6 +31,7 @@
 #include <atomic>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -57,13 +58,19 @@ class SafeQuitTestImpl final : public NodeImpl {
  public:
   SafeQuitTestImpl() : NodeImpl(kSubscriber) {}
 
-  void init() override {}
+  void init() override {
+    if (on_init) {
+      on_init();
+    }
+  }
+
   void deinit() override {
     if (on_deinit) {
       on_deinit();
     }
   }
 
+  Function<void()> on_init;
   Function<void()> on_deinit;
 };
 
@@ -94,6 +101,21 @@ TEST_SUITE("impl-AbstractNode") {
 }
 
 TEST_SUITE("impl-NodeImpl") {
+  TEST_CASE("failed initialization releases the backend and allows retry") {
+    int releases = 0;
+    SafeQuitTestNode node;
+    node.implementation().on_init = []() { throw std::runtime_error("init"); };
+    node.implementation().on_deinit = [&releases]() { ++releases; };
+    CHECK_THROWS_AS(node.init(), std::runtime_error);
+    CHECK_FALSE(node.has_inited());
+    CHECK_EQ(releases, 1);
+
+    node.implementation().on_init = nullptr;
+    REQUIRE(node.init());
+    CHECK(node.deinit());
+    CHECK_EQ(releases, 2);
+  }
+
   TEST_CASE("safe quit drains active callbacks before releasing backend resources") {
     SafeQuitTestNode node;
     node.set_safety_quit(true);

@@ -119,7 +119,7 @@ struct HasFloatToChars<FloatT, std::void_t<decltype(std::to_chars(std::declval<c
                                                                   std::declval<FloatT>(), CharsFormat::general, 6))>>
     final : std::true_type {};
 
-#ifdef __QNX__
+#if defined(__QNX__) || defined(__ANDROID__)
 template <typename FloatT>
 constexpr bool kUseFloatToChars = HasFloatToChars<FloatT>::value && !std::is_same_v<FloatT, long double>;
 #else
@@ -456,25 +456,14 @@ std::string_view trim_string_view(std::string_view str) noexcept {
 
 std::wstring string_to_wstring(const std::string& input) noexcept {
 #ifdef _WIN32
-  std::wstring dest;
-  int length = ::MultiByteToWideChar(CP_UTF8, 0, input.c_str(), input.size(), nullptr, 0);
+  const int length = ::MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
 
   if VUNLIKELY (length <= 0) {
-    return dest;
+    return {};
   }
 
-  auto* buffer = new (std::nothrow) WCHAR[length + 1];
-
-  if VUNLIKELY (!buffer) {
-    return dest;
-  }
-
-  ::MultiByteToWideChar(CP_UTF8, 0, input.c_str(), input.size(), buffer, length);
-
-  buffer[length] = '\0';
-  dest.append(buffer, length);
-  delete[] buffer;
-
+  std::wstring dest(static_cast<size_t>(length), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), dest.data(), length);
   return dest;
 #else
   std::wstring dest(input.size(), L'\0');
@@ -500,25 +489,16 @@ std::wstring string_to_wstring(const std::string& input) noexcept {
 
 std::string wstring_to_string(const std::wstring& input) noexcept {
 #ifdef _WIN32
-  std::string dest;
-  int length = ::WideCharToMultiByte(CP_UTF8, 0, input.c_str(), input.size(), nullptr, 0, nullptr, nullptr);
+  const int length =
+      ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr);
 
   if VUNLIKELY (length <= 0) {
-    return dest;
+    return {};
   }
 
-  auto* buffer = new (std::nothrow) char[length + 1];
-
-  if VUNLIKELY (!buffer) {
-    return dest;
-  }
-
-  ::WideCharToMultiByte(CP_UTF8, 0, input.c_str(), input.size(), buffer, length, nullptr, nullptr);
-
-  buffer[length] = '\0';
-  dest.append(buffer, length);
-  delete[] buffer;
-
+  std::string dest(static_cast<size_t>(length), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), dest.data(), length, nullptr,
+                        nullptr);
   return dest;
 #else
   std::string dest;

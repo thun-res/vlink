@@ -251,6 +251,7 @@ class Publisher : public Node<PublisherImpl, SecT> {
    * @param force  @c true to publish even when no subscribers are connected.
    * @return       @c true if the transport accepted the message.
    */
+  // NOLINTNEXTLINE(modernize-use-constraints)
   template <typename T, typename = std::enable_if_t<std::is_same_v<T, Bytes> && std::is_same_v<MsgT, Bytes>>>
   bool publish(T&& msg, bool force = false);
 

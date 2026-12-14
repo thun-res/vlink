@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import tempfile
+from pathlib import Path
 
 os.environ["VLINK_DISCOVERY_DISABLE"] = "1"
 
@@ -258,6 +259,7 @@ def test_multi_loop():
     assert isinstance(loop, _vlink.MessageLoop)
     loop.set_name("py_multi")
     assert loop.get_name() == "py_multi"
+    assert loop.get_pending_worker_tasks() == 0
 
     done = threading.Event()
     counter = [0]
@@ -380,8 +382,16 @@ def test_utils_leftover():
     _vlink.utils.set_console_utf8_output()
 
     # Best-effort: these may return False without permissions or on unsupported platforms.
-    assert isinstance(_vlink.utils.set_thread_priority(0), bool)
-    assert isinstance(_vlink.utils.set_thread_stick(0x1), bool)
+    thread_results = []
+
+    def configure_thread():
+        thread_results.append(_vlink.utils.set_thread_priority(0))
+        thread_results.append(_vlink.utils.set_thread_stick(0x1))
+
+    worker = threading.Thread(target=configure_thread)
+    worker.start()
+    worker.join()
+    assert len(thread_results) == 2 and all(isinstance(result, bool) for result in thread_results)
 
     addrs6 = _vlink.utils.get_all_ipv6_address()
     assert isinstance(addrs6, list)
@@ -723,6 +733,357 @@ def test_url_remap_reload_and_errors():
     print("[PASS] UrlRemap reload + load-error path")
 
 
+def test_launcher_bindings():
+    import gc
+    import weakref
+
+    proc = _vlink.Process()
+    assert not proc.get_create_group()
+    proc.set_create_group(True)
+    assert proc.get_create_group()
+
+    if not hasattr(_vlink, "Launcher"):
+        print("[SKIP] Launcher bindings disabled in build")
+        return
+
+    assert not _vlink.LauncherNotify.is_active()
+    assert not _vlink.LauncherNotify.stop_requested()
+    assert _vlink.LauncherNotify.watchdog_ms() == 0
+
+    def expect_launcher_error(request, *args, match):
+        try:
+            request(*args)
+        except RuntimeError as exc:
+            assert match in str(exc), exc
+        else:
+            raise AssertionError(f"{request.__name__} should have raised RuntimeError")
+
+    plugin_dir = Path(_vlink.__file__).resolve().parents[1]
+    if os.name == "nt":
+        plugin_dir = plugin_dir.parent / "bin"
+    manifest = (
+        '[launcher]\nname = "py-step"\nplugin_dirs = ["${this_dir}"]\n'
+        '[proxy]\nenabled = false\n'
+        '[scheduler]\nmode = "deterministic"\n'
+        '[[scheduler_group]]\nname = "control"\nmode = "deterministic"\n'
+        '[[module]]\nname = "sensor"\nlib = "vlink_launcher_test_plugin"\nclass = "ProbeModule"\n'
+    )
+    motor = (
+        '[[module]]\nname = "motor"\nlib = "vlink_launcher_test_plugin"\nclass = "ProbeModule"\n'
+        'scheduler_group = "control"\n'
+    )
+    with _vlink.Launcher() as launcher:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "stack.toml"
+            layer = Path(directory) / "model.toml"
+            root.write_text(manifest, encoding="utf-8")
+            layer.write_text(motor, encoding="utf-8")
+            assert launcher.load_file(str(root), overlays=[str(layer)]), launcher.last_error()
+            assert launcher.startup_order() == ["sensor", "motor"]
+            assert launcher.load_toml(manifest, plugin_dir.as_posix(), overlays=[str(layer)]), launcher.last_error()
+
+        tasks = launcher.export_dot(schedulers=True)
+        assert "sensor" in tasks and "motor" in tasks and "scheduler_group" in tasks
+        assert "scheduler_group" not in launcher.export_dot()
+        assert launcher.validate() == (True, "")
+        if any(plugin_dir.glob("*vlink_launcher_test_plugin.*")):
+            modules = _vlink.Launcher.list_modules("vlink_launcher_test_plugin", [plugin_dir.as_posix()])
+            assert "ProbeModule" in modules
+            assert launcher.start(), launcher.last_error()
+            assert not launcher.step("missing")
+            assert launcher.step(scheduler_group="control")
+            schedulers = launcher.scheduler_diagnostics()
+            control = next(d for d in schedulers if d.config.name == "control")
+            units = launcher.status()
+            assert launcher.unit_status("missing") is None
+            assert [units[i].name for i in control.unit_indices] == ["motor"]
+            assert control.stats.running and control.stats.steps == 1
+            assert {t.name: t.runs for t in launcher.dag_diagnostics()} == {"sensor": 0, "motor": 1}
+            assert launcher.step()
+            assert {t.name: t.runs for t in launcher.dag_diagnostics()} == {"sensor": 1, "motor": 1}
+        else:
+            print("[SKIP] Launcher.step execution requires the C++ test plugin")
+
+    config = _vlink.Launcher.Config()
+    config.proxy.enabled = False
+    bridge = _vlink.Launcher.ProxyConfig.BridgeConfig()
+    bridge.domain_id = 42
+    config.proxy.bridge = bridge
+    saved_bridge = config.proxy.bridge
+    config.proxy.bridge = None
+    assert saved_bridge.domain_id == 42
+
+    module = _vlink.Launcher.ModuleSpec()
+    module.name = "planner"
+    module.lib = "vlink_launcher_test_plugin"
+    module.class_name = "ProbeModule"
+    override = _vlink.Launcher.SchedulerOverride()
+    override.mode = _vlink.LauncherScheduler.Mode.Deterministic
+    module.scheduler = override
+    config.modules = [module]
+    config.start_groups = {"controller-b": "business"}
+    config.log_center_url = "dds://launcher/log"
+    with _vlink.Launcher() as launcher:
+        assert launcher.set_config(config), launcher.last_error()
+        assert launcher.startup_order() == ["planner"]
+        tasks = launcher.export_dot(schedulers=True)
+        assert "planner" in tasks and "dedicated" in tasks
+        snapshot = launcher.config()
+        assert snapshot.start_groups == config.start_groups and snapshot.log_center_url == config.log_center_url
+        saved = snapshot.modules[0]
+        snapshot.modules = []
+        assert launcher.config().modules[0].name == "planner"
+        module.params_json = "[]"
+        config.modules = [module]
+        assert saved.params_json == "{}"
+        assert not launcher.set_config(config)
+        assert "params_json" in launcher.last_error()
+        assert launcher.export_dot(schedulers=True) == tasks
+
+    cfg = _vlink.LauncherScheduler.Config()
+    cfg.name = "py-det-sched"
+    cfg.mode = _vlink.LauncherScheduler.Mode.Deterministic
+    cfg.queue = _vlink.MessageLoopType.Priority
+
+    order = []
+    with _vlink.LauncherScheduler(cfg) as sched:
+        assert sched.add_task("sense", lambda: order.append("sense"), [], 300)
+        assert sched.add_task("plan", lambda: order.append("plan"), ["sense"], 200)
+        assert sched.validate_graph() == (True, "")
+        assert sched.start()
+        assert sched.step()
+        assert sched.step_count() == 1
+        assert order == ["sense", "plan"]
+        assert sched.stats().steps == 1
+        assert sched.task_stats(perf=True)[0].sample_count == 0
+        for _ in range(4):
+            assert sched.step()
+        sample = sched.task_stats(perf=True)[0]
+        assert sample.sample_count == 4 and sample.p50_us <= sample.p95_us <= sample.p99_us
+        assert sched.task_stats()[0].sample_count == 0
+        assert sched.set_task_enabled("sense", False)
+        assert sched.set_task_enabled("sense", True)
+        assert sched.task_stats(perf=True)[0].sample_count == 0
+
+        done = threading.Event()
+
+        def on_delayed():
+            expect_launcher_error(sched.stop, match="own callback")
+            expect_launcher_error(sched.wait_for_idle, 100, match="own callback")
+            done.set()
+
+        timer_id = sched.post_delayed(15, on_delayed, 100, _vlink.LauncherScheduler.TimerBackend.Wheel)
+        assert timer_id > 0
+        assert done.wait(timeout=2.0)
+        assert sched.wait_for_idle(2000)
+
+    # Error logging may re-enter the scheduler from Python.
+    with _vlink.LauncherScheduler(cfg) as err_sched:
+        def _boom():
+            raise ValueError("expected task failure")
+
+        invalid_sched = _vlink.LauncherScheduler()
+        assert invalid_sched.add_task("blocked", lambda: None, ["missing"])
+        graph_errors = []
+        rejected = []
+        capacity = []
+
+        def on_scheduler_error(level, message):
+            if "Timer is full" in message:
+                capacity.append(err_sched.stats().running)
+            elif "Invalid DAG" in message:
+                graph_errors.append(len(invalid_sched.task_stats()))
+            elif "DAG task" in message:
+                expect_launcher_error(err_sched.stop, match="own callback")
+                rejected.append("stop")
+
+        assert err_sched.add_task("boom", _boom, [], 100)
+        assert err_sched.start()
+        console_level = _vlink.Logger.get_console_level()
+        _vlink.Logger.set_console_level(_vlink.LogLevel.Error)
+        _vlink.Logger.register_console_handler(on_scheduler_error)
+        try:
+            assert not invalid_sched.start()
+            assert graph_errors == [1]
+            assert err_sched.step()
+            assert rejected == ["stop"]
+            _vlink.Logger.set_console_level(_vlink.LogLevel.Warn)
+            timers = [err_sched.add_timer(60000, lambda: None) for _ in range(100)]
+            assert all(timers) and not err_sched.add_timer(60000, lambda: None)
+            assert capacity == [True]
+            assert all(err_sched.cancel_timer(timer) for timer in timers)
+        finally:
+            _vlink.Logger.register_console_handler(None)
+            _vlink.Logger.set_console_level(console_level)
+
+        err_stats = err_sched.task_stats()
+        assert len(err_stats) == 1
+        assert err_stats[0].runs == 0 and err_stats[0].failures == 1
+
+    # remove_task must release the callable outside the graph lock.
+    reentrant_sched = _vlink.LauncherScheduler()
+    del_called = []
+
+    class ReentrantTask:
+        def __call__(self):
+            pass
+
+        def __del__(self):
+            del_called.append(len(reentrant_sched.task_stats()))
+
+    assert reentrant_sched.add_task("temp", ReentrantTask(), [], 100)
+    assert reentrant_sched.remove_task("temp")
+    assert del_called == [0]
+
+    # Clearing the DAG releases the callable even if it refers back to the scheduler.
+    def cyclic_task():
+        return reentrant_sched.step_count()
+
+    task_ref = weakref.ref(cyclic_task)
+    assert reentrant_sched.add_task("self_ref", cyclic_task)
+    del cyclic_task
+    assert task_ref() is not None
+    assert reentrant_sched.clear_tasks()
+    assert task_ref() is None
+
+    # A callback can release the last Python owner of its own worker.
+    gate = threading.Event()
+    dropped = threading.Event()
+    holder = [_vlink.LauncherScheduler()]
+    scheduler_ref = weakref.ref(holder[0])
+    assert holder[0].start()
+
+    def drop_self():
+        assert gate.wait(timeout=3.0)
+        holder[0] = None
+        dropped.set()
+
+    callback_ref = weakref.ref(drop_self)
+    assert holder[0].post(drop_self)
+    del drop_self
+    gate.set()
+    assert dropped.wait(timeout=3.0)
+    for _ in range(40):
+        gc.collect()
+        if scheduler_ref() is None and callback_ref() is None:
+            break
+        time.sleep(0.02)
+    assert scheduler_ref() is None and callback_ref() is None
+
+    invalid_transport = _vlink.Launcher.TransportConfig()
+    invalid_transport.announce_url = "intra://"
+    target = "nonexistent-py-inst"
+    expect_launcher_error(_vlink.Launcher.list_instances, invalid_transport, match="announce_url")
+    expect_launcher_error(_vlink.Launcher.query_instance, target, invalid_transport, match="announce_url")
+    expect_launcher_error(_vlink.Launcher.stop_instance, target, 5000, invalid_transport, match="announce_url")
+    with _vlink.LauncherClient(target, invalid_transport) as invalid_client:
+        expect_launcher_error(invalid_client.query, match="announce_url")
+
+    missing_plugin = f"missing_launcher_plugin_{os.getpid()}"
+    expect_launcher_error(_vlink.Launcher.list_modules, missing_plugin, match=missing_plugin)
+
+    tr = _vlink.Launcher.TransportConfig()
+    tr.domain_id = 193
+    tr.native_mode = True
+    tr.security = False
+
+    group = _vlink.Launcher.GroupSpec()
+    assert group.autostart and not group.colocate
+    group.name = "typed_workers"
+    group.required = True
+    group.policy.restart = _vlink.Launcher.RestartPolicy.OnFailure
+    group.policy.max_restarts = 2
+
+    worker = _vlink.Launcher.ProcessSpec()
+    worker.name = "typed_worker"
+    worker.group = group.name
+    worker.policy = group.policy
+    worker.cmd = sys.executable
+    worker.notify_ready = True
+    argument = 'say "hello" ${this_dir}'
+    env_value = 'value "quoted" ${HOME}'
+    worker.args = [
+        "-c",
+        "import os, signal, sys, time, vlink\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "vlink.LauncherNotify.set_status(sys.argv[1] + '|' + os.environ['PY_WORKER_VALUE'])\n"
+        "vlink.LauncherNotify.ready()\n"
+        "while not vlink.LauncherNotify.stop_requested():\n"
+        "    time.sleep(0.01)\n",
+        argument,
+    ]
+    worker.env = {"PY_WORKER_VALUE": env_value}
+
+    config = _vlink.Launcher.Config()
+    config.name = f"py-typed-{os.getpid()}"
+    config.proxy.enabled = False
+    config.transport = tr
+    config.groups = [group]
+    config.processes = [worker]
+    with _vlink.Launcher() as launcher:
+        if not launcher.set_config(config):
+            err = launcher.last_error()
+            assert "Effective 'intra://' notify channel cannot supervise cross-process unit" in err, err
+            print("[SKIP] Cross-process Launcher tests require a non-intra transport")
+            return
+
+        assert not config.processes[0].required
+        assert not launcher.config().processes[0].required
+        ok, items, err = launcher.validate_deployment()
+        assert ok and items and items[0].ok, err
+
+        results = []
+        server = threading.Thread(target=lambda: results.append(launcher.serve()), daemon=True)
+        server.start()
+        try:
+            ready = _vlink.Launcher.wait_instance_ready(config.name, worker.name, 6000, tr)
+            assert ready.ready and not ready.timed_out, ready.detail
+            assert not launcher.set_config(config)
+            assert "running" in launcher.last_error()
+
+            with _vlink.LauncherClient(config.name, tr) as client:
+                snapshot = client.query()
+                assert snapshot.running and snapshot.pid == os.getpid()
+                status = snapshot.units[0]
+                assert status.ready and not status.required and status.max_restarts == 2
+                assert status.colocated_count == 0 and status.colocated_units == []
+                assert status.status_text == f"{argument}|{env_value}"
+                assert not client.query(max_events=0, include_dag=False).events
+                processes = client.query(processes=True).processes
+                assert {p.pid for p in processes} == {snapshot.pid, status.pid}
+                assert _vlink.Launcher.wait_instance_ready(
+                    config.name, timeout_ms=4000, transport=tr, group_filter=group.name, stable_ms=50
+                ).ready
+                cursor = snapshot.events[-1].seq
+                plan = client.control(_vlink.Launcher.ControlOp.RestartGroup, group.name, dry_run=True)
+                assert plan.ok and plan.dry_run and plan.start_order == plan.stop_order == [worker.name]
+                assert not client.query(events_only=True, since_seq=cursor).events
+                assert client.query().units[0].pid == status.pid
+                failed = client.control(_vlink.Launcher.ControlOp.StopUnit, "missing", 3000)
+                assert not failed.ok and failed.code == "NOT_FOUND" and failed.message
+
+            expect_launcher_error(client.query, match="closed")
+            client.close()
+            expect_launcher_error(client.control, _vlink.Launcher.ControlOp.StopInstance, match="closed")
+
+            with _vlink.LauncherClient(str(os.getpid()), tr) as by_pid:
+                assert by_pid.query().name == config.name
+
+            stopped = _vlink.Launcher.control_instance(
+                config.name, _vlink.Launcher.ControlOp.StopGroup, group.name, 6000, tr
+            )
+            assert stopped.ok and stopped.request_id, stopped.message
+            assert _vlink.Launcher.query_instance(config.name, tr).units[0].manually_stopped
+            assert _vlink.Launcher.stop_instance(config.name, 5000, tr) is None
+        finally:
+            launcher.request_stop()
+            server.join(timeout=8.0)
+            assert not server.is_alive(), "Launcher.serve() thread did not exit"
+        assert results == [0], launcher.last_error()
+
+    print("[PASS] Launcher, LauncherNotify, LauncherClient, LauncherScheduler & Process.set_create_group")
+
+
 if __name__ == "__main__":
     _vlink.Logger.init("py_coverage")
     print(f"VLink Coverage Test - v{_vlink.VERSION}")
@@ -755,6 +1116,7 @@ if __name__ == "__main__":
     test_message_loop_post_task_failure_after_quit()
     test_bytes_buffer_protocol_roundtrip()
     test_url_remap_reload_and_errors()
+    test_launcher_bindings()
 
     print("=" * 60)
     print("ALL COVERAGE TESTS PASSED!")

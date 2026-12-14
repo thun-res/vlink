@@ -14,7 +14,7 @@
 |---|---|---|
 | `test_vlink.py`           | 基础烟雾测试，每条 API 一个 happy-path 用例 | 25 |
 | `test_vlink_full.py`      | 完整覆盖测试，含错误路径 / 复杂场景       | 56 |
-| `test_vlink_coverage.py`  | 绑定覆盖率回归，确保关键 attr / method 仍可见 | 27 |
+| `test_vlink_coverage.py`  | 绑定覆盖率回归，确保关键 attr / method 仍可见 | 28 |
 
 三个文件相互独立，可以单独运行。三层覆盖的设计意图：
 
@@ -111,6 +111,7 @@ python3 test_vlink_coverage.py
 - `SchemaData.is_valid_type` / `is_real_type` / `convert_type`
 - `quantize` 子模块的 int16 线性量化辅助函数
 - `MemoryPool.Config.batch_size` / `lazy_scale` 的默认值、可写绑定及构造传递
+- `Launcher` / `LauncherClient` / `LauncherNotify` / `LauncherScheduler` 的配置、DAG 调度、同进程发现与控制、跨进程监督与通知。构建 C++ 测试插件后还会验证 `Launcher.step()` 与调度组诊断
 - 各零拷贝类型的 enum 值齐全
 
 ---

@@ -217,8 +217,7 @@ bool ShmFactory::has_runtime_inited() { return ShmGlobal::get().has_runtime_init
 
 bool ShmFactory::has_roudi_running() {
 #if ICEORYX_VERSION_MAJOR == 2 && ICEORYX_VERSION_MINOR == 0
-  shm::runtime::IpcInterfaceUser roudi_ipc(
-      shm::RuntimeName_t(shm::cxx::TruncateToCapacity, shm::roudi::IPC_CHANNEL_ROUDI_NAME));
+  shm::runtime::IpcInterfaceUser roudi_ipc(shm::roudi::IPC_CHANNEL_ROUDI_NAME);
 
   return roudi_ipc.isInitialized();
 #else

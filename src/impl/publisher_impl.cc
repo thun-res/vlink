@@ -43,8 +43,6 @@ struct PublisherImplHelper final {
 };
 
 // PublisherImpl
-PublisherImpl::PublisherImpl() : NodeImpl(kPublisher), helper_(std::make_unique<PublisherImplHelper>()) {}
-
 PublisherImpl::~PublisherImpl() = default;
 
 void PublisherImpl::interrupt() {
@@ -123,8 +121,6 @@ bool PublisherImpl::wait_for_subscribers(std::chrono::milliseconds timeout) {
   }
 }
 
-bool PublisherImpl::write(Bytes&& msg_data) { return write(msg_data); }
-
 bool PublisherImpl::write(const IntraData& intra_data) {
   (void)intra_data;
 
@@ -132,6 +128,8 @@ bool PublisherImpl::write(const IntraData& intra_data) {
 
   return false;
 }
+
+bool PublisherImpl::write(Bytes&& msg_data) { return write(msg_data); }
 
 void PublisherImpl::update_subscribers() {
   Utils::yield_cpu();
@@ -155,5 +153,7 @@ void PublisherImpl::update_subscribers() {
     callback_copy(has_subscribers_now);
   }
 }
+
+PublisherImpl::PublisherImpl() : NodeImpl(kPublisher), helper_(std::make_unique<PublisherImplHelper>()) {}
 
 }  // namespace vlink

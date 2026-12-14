@@ -406,66 +406,6 @@ bool FastBuffer::synchronize() const noexcept {
   return is_valid() && manager.get_interface()->synchronize(FastBufferManager::native_buffer(buffer_));
 }
 
-FastBuffer::MetadataBuffer* FastBuffer::copy_metadata(const Bytes& bytes) noexcept {
-  // NOLINTNEXTLINE(readability-container-size-empty)
-  if (bytes.size() == 0) {
-    return nullptr;
-  }
-
-  auto metadata = std::unique_ptr<MetadataBuffer>(new (std::nothrow) MetadataBuffer);
-
-  if VUNLIKELY (!metadata) {
-    return nullptr;
-  }
-
-  metadata->bytes = Bytes::deep_copy(bytes.data(), bytes.size());
-  return metadata->bytes.empty() ? nullptr : metadata.release();
-}
-
-void FastBuffer::clear_metadata() noexcept {
-  if (metadata_ && metadata_->references.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-    delete metadata_;
-  }
-
-  metadata_ = nullptr;
-}
-
-bool FastBuffer::set_metadata(const Bytes& bytes) noexcept {
-  MetadataBuffer* metadata = copy_metadata(bytes);
-
-  // NOLINTNEXTLINE(readability-container-size-empty)
-  if VUNLIKELY (bytes.size() != 0 && !metadata) {
-    return false;
-  }
-
-  clear_metadata();
-  metadata_ = metadata;
-  return true;
-}
-
-bool FastBuffer::set_metadata(Bytes&& bytes) noexcept {
-  // NOLINTNEXTLINE(readability-container-size-empty)
-  if (bytes.size() == 0 || !bytes.is_owner()) {
-    return set_metadata(static_cast<const Bytes&>(bytes));
-  }
-
-  auto* metadata = new (std::nothrow) MetadataBuffer;
-
-  if VUNLIKELY (!metadata) {
-    return false;
-  }
-
-  metadata->bytes = std::move(bytes);
-  clear_metadata();
-  metadata_ = metadata;
-  return true;
-}
-
-const Bytes& FastBuffer::get_metadata() const noexcept {
-  static const Bytes kEmpty;
-  return metadata_ ? metadata_->bytes : kEmpty;
-}
-
 bool FastBuffer::copy_to_host(Bytes& bytes) const noexcept {
   auto& manager = FastBufferManager::get();
 
@@ -541,6 +481,66 @@ bool FastBuffer::import_native(const void* handle) noexcept {
   buffer_ = buffer;
 
   return true;
+}
+
+bool FastBuffer::set_metadata(const Bytes& bytes) noexcept {
+  MetadataBuffer* metadata = copy_metadata(bytes);
+
+  // NOLINTNEXTLINE(readability-container-size-empty)
+  if VUNLIKELY (bytes.size() != 0 && !metadata) {
+    return false;
+  }
+
+  clear_metadata();
+  metadata_ = metadata;
+  return true;
+}
+
+bool FastBuffer::set_metadata(Bytes&& bytes) noexcept {
+  // NOLINTNEXTLINE(readability-container-size-empty)
+  if (bytes.size() == 0 || !bytes.is_owner()) {
+    return set_metadata(static_cast<const Bytes&>(bytes));
+  }
+
+  auto* metadata = new (std::nothrow) MetadataBuffer;
+
+  if VUNLIKELY (!metadata) {
+    return false;
+  }
+
+  metadata->bytes = std::move(bytes);
+  clear_metadata();
+  metadata_ = metadata;
+  return true;
+}
+
+const Bytes& FastBuffer::get_metadata() const noexcept {
+  static const Bytes kEmpty;
+  return metadata_ ? metadata_->bytes : kEmpty;
+}
+
+FastBuffer::MetadataBuffer* FastBuffer::copy_metadata(const Bytes& bytes) noexcept {
+  // NOLINTNEXTLINE(readability-container-size-empty)
+  if (bytes.size() == 0) {
+    return nullptr;
+  }
+
+  auto metadata = std::unique_ptr<MetadataBuffer>(new (std::nothrow) MetadataBuffer);
+
+  if VUNLIKELY (!metadata) {
+    return nullptr;
+  }
+
+  metadata->bytes = Bytes::deep_copy(bytes.data(), bytes.size());
+  return metadata->bytes.empty() ? nullptr : metadata.release();
+}
+
+void FastBuffer::clear_metadata() noexcept {
+  if (metadata_ && metadata_->references.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    delete metadata_;
+  }
+
+  metadata_ = nullptr;
 }
 
 }  // namespace zerocopy

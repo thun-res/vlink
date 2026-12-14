@@ -91,7 +91,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | MessageLoop 消息循环 | `include/vlink/base/` | `doc/08` §8.6 |
 | 定时器 Timer | `include/vlink/base/` | `doc/08` §8.7 |
 | ThreadPool 与 MultiLoop 并行 | `include/vlink/base/` | `doc/08` §8.8 |
-| 可追踪任务与协作取消 | `include/vlink/base/graph_task.h` 等 | `doc/08` §8.9 |
+| 可追踪任务与协作取消 | `include/vlink/base/task_handle.h`、`cancellation.h` | `doc/08` §8.9 |
 | Process 子进程管理 | `include/vlink/base/` | `doc/08` §8.10 |
 | 并发工具 / 跨进程 IPC / 任务调度 | `include/vlink/base/condition_variable.h` 等 | `doc/08` §8.11–§8.13 |
 | CPU 利用率、Uuid、Coroutine | `include/vlink/base/coroutine.h` 等 | `doc/08` §8.14–§8.16 |
@@ -172,3 +172,15 @@ API §14.22、Bag/C API/安全排障 §14.23、错误文本反查 §14.24。
 §15.8–§15.12(分支/Commit/PR 规范);代码风格与静态检查 §15.13/§15.14;
 文档同步规则 §15.16(配套 `/sync-review` skill);API/ABI 兼容与 SemVer
 §15.17;评审与禁止事项 §15.19。
+
+## 16. Launcher 编排与调度器(`doc/16`)
+
+| 功能 | 代码入口 | 文档小节 |
+| ---- | -------- | -------- |
+| 统一模块接口(`LauncherModule`/`LauncherComponent`/`LauncherCoroutineModule`)与插件/进程无感切换 | `include/vlink/external/launcher_api.h`、`launcher/{module,component}.h`、`src/external/launcher_api/api/` | `doc/16` §16.2/§16.5/§16.6 |
+| TOML 清单拆分、机型覆盖与条件启用 | `src/external/launcher_api/server/launcher_manifest.cc`、`server/launcher_config.cc` | `doc/16` §16.2.4/§16.8.1 |
+| 具名调度组(`[[scheduler_group]]`)、调度器与任务编排(`LauncherScheduler`: 队列/双后端定时器/`exec`/DAG/OS 策略与 CPU 亲和性/协程) | `include/vlink/external/launcher/scheduler.h`、`src/external/launcher_api/api/launcher_scheduler.cc` | `doc/16` §16.6/§16.8 |
+| 功能组(`[[group]]`)、类 systemd `depends_on`/`after` 依赖、编排器控制面与四阶段停机 | `include/vlink/external/launcher_server.h`、`launcher/launcher.h`、`src/external/launcher_api/server/` | `doc/16` §16.3/§16.7 |
+| 多控制器协同启动与日志中心 | `src/external/launcher_api/server/launcher_client.cc`、`src/external/launcher_api/log/launcher_log.cc` | `doc/16` §16.3.4、§16.4.4 |
+| 类 systemd 心跳守护(`LauncherNotify`)、Linux cgroup v2 / Windows Job 资源配额 | `src/external/launcher_api/api/launcher_notify.cc`、`server/launcher_limits.cc` | `doc/16` §16.4/§16.8 |
+| 统一 CLI(`vlink-launcher`/`launcher`，含 `inspect --explain`、`doctor`、`events --follow`、`graph --schedulers` 与 `status`/`top` 调度器和进程诊断)、环境变量(`VLINK_LAUNCHER_*`)与 Python API | `src/external/launcher_api/launcher.cc`、`src/external/python_api/launcher.cc`、`examples/launcher/` | `doc/16` §16.1–§16.4/§16.6–§16.8 |

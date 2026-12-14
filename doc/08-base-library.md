@@ -290,7 +290,7 @@ vlink::LargeFunction<void()> jumbo = [arr = std::array<int, 50>{}]() { use(arr);
 | `quit(force=false)` / `wait_for_quit()` | 请求退出 / 等待退出完成 |
 | `is_in_same_thread()` | 判断当前是否在 loop 线程，防止 `invoke_task` 死锁 |
 
-`quit()` 会丢弃尚未取出的任务。普通和优先级循环会执行完当前批次，`quit(true)` 还会丢弃批次中尚未开始的任务，包括 `kProtected` 任务。同步 `run()` 中，若 `post_task` 的回调或空闲回调抛出未捕获的异常，循环丢弃当前批次的剩余任务并向调用方传播异常，随后可再次启动。
+`quit()` 会丢弃尚未取出的任务。普通和优先级循环会执行完当前批次，`quit(true)` 还会丢弃批次中尚未开始的任务，包括 `kProtected` 任务。同步 `run()` 中，若 `post_task` 的回调或空闲回调抛出未捕获的异常，循环丢弃当前批次的剩余任务并向调用方传播异常，随后可再次启动。`async_run()` 的默认任务分派捕获并记录任务抛出的 `std::exception`，随后继续处理其他任务。
 
 ```cpp
 #include <vlink/base/message_loop.h>
@@ -373,6 +373,8 @@ sub.listen([&](const MyMsg& msg) {
 
 优先级循环用 `post_task_with_priority(cb, priority)`，priority 为必填参数（无默认值），取值自 `kLowestPriority` 至 `kHighestPriority`，常规任务约定使用优先级常量 `kNormalPriority`；普通和无锁循环调用此方法返回 `false`。QoS 扩展中的 `Qos::Additions::Priority` 是独立于 MessageLoop 优先级的另一套配置，见 [QoS 配置](05-qos.md)。
 
+同一批任务按优先级从高到低分发，同级按入队顺序分发。`run()` 和 `async_run()` 在两次回调之间检查新任务。若新任务的优先级高于下一项，可提前分发。每批最多提前分发 `min(本批任务数, 8)` 项，避免持续投递拖延原批次和定时器。`spin_once()` 只处理本批快照。
+
 单次提交显式指定 `TaskOverflowPolicy::kBlock` 时不响应 dispatcher 策略切换，仅在容量
 释放、任务取消或 loop 退出时结束等待。
 普通和优先级 MessageLoop 的阻塞提交可以一直等待通知。派生类单独调高
@@ -390,7 +392,7 @@ loop.exec_task(vlink::Schedule::Config{/*delay_ms=*/100, 0, /*sched_to=*/0, /*ex
     .on_execution_timeout([] { VLOG_W("connect timed out"); });
 ```
 
-任务延迟到句柄提交时投递（临时句柄在表达式结束析构即提交），保证延续回调先于任务执行注册；存入具名变量的句柄须调用 `dispatch()` 立即投递。
+任务在句柄提交时投递。临时句柄在表达式结束时自动提交，具名句柄可调用 `dispatch()` 立即投递。第三个参数可传入 `CancellationToken`。任务开始前取消会跳过整条回调链，包括超时回调。调用 `release_cancelled_timers()` 可提前释放仍在等待延迟到期的已取消任务。已开始的任务仍由业务代码协作取消。
 
 ### 8.6.6 线程安全约束
 
@@ -448,12 +450,12 @@ loop.run();
 | `set_interval(ms)` / `set_loop_count(n)` | 修改间隔 / 触发次数，对活跃定时器立即生效 |
 | `set_callback(cb)` | 替换回调 |
 | `set_strict(true)` | 严格模式：错过的 tick 立即补发 |
-| `is_active()` / `get_invoke_count()` | 是否运行 / 已触发次数 |
+| `is_active()` / `get_invoke_count()` | 是否运行 / 已推进的周期数（含跳过的周期） |
 | `Timer::call_once(loop, ms, cb)` | 静态方法，单次触发 |
 
-`kInfinite`(-1) 表示无限重复。`interval_ms` 为 0 时被钳至最小保护间隔，避免空转。完整示例见 [`examples/base/timer/`](../examples/base/timer/)。
+`kInfinite`(-1) 表示无限重复。在 `MultiLoop` 中，非严格的无限重复定时器在工作线程领取任务时若上次回调仍在执行，会跳过本次触发。有限次数和严格模式保留串行执行。`interval_ms` 为 0 时被钳至最小保护间隔，避免空转。完整示例见 [`examples/base/timer/`](../examples/base/timer/)。
 
-`Timer` 有限次数自动结束后保留自上次启动的派发计数。外部线程先 `detach()` 再销毁时，析构仍等待正在执行的回调结束。
+`Timer` 有限次数自动结束后保留自上次启动的周期计数。外部线程先 `detach()` 再销毁时，析构仍等待正在执行的回调结束。
 
 ### 8.7.2 其余定时器
 
@@ -489,6 +491,8 @@ while (!dt.has_expired()) { process_events(); }
 ![线程池架构](images/thread-pool-architecture.png)
 
 并行执行任务时使用 `ThreadPool`（纯计算并行）或 `MultiLoop`（兼需定时器与并行）。
+
+两者均可在构造时传入第三个参数 `worker_init`。每个工作线程启动时调用一次，参数为从 0 开始的线程编号。回调并发执行，只用于初始化当前线程，不得抛出异常或等待所属循环。所有回调结束后，`ThreadPool` 才完成构造，`MultiLoop` 才调用启动回调。
 
 ### 8.8.1 ThreadPool
 
@@ -534,6 +538,8 @@ compute_pool.post_task([&] {
 
 `vlink::MultiLoop` 继承 `MessageLoop`，保持相同的 `post_task` / `invoke_task` / `exec_task` 接口，但任务被转发到内部线程池并行执行，适合既需定时器又需多线程吞吐的场景（如传感器流水线）。
 
+`get_task_count()` 查看分发队列中的等待任务数，`get_pending_worker_tasks()` 查看已转交线程池的未完成任务数，包含正在执行的任务。
+
 ```cpp
 #include <vlink/base/multi_loop.h>
 
@@ -549,7 +555,7 @@ loop.quit();
 loop.wait_for_quit(2000);
 ```
 
-- N 个工作线程共享同一任务队列，任务执行顺序无保证。
+- N 个工作线程共享同一任务队列。`kPriorityType` 下，空闲线程优先领取队列中优先级最高的任务，同级按分发顺序领取。并行回调的开始和完成顺序无保证。
 - 共享状态需调用方自行保护（`SpinLock` / `mutex`）。
 - 同 `ThreadPool`，不在任务回调内对 `invoke_task` 的 future 同步等待，否则可能因线程池耗尽死锁。
 
@@ -558,7 +564,7 @@ loop.wait_for_quit(2000);
 | 特性 | MessageLoop | ThreadPool | MultiLoop |
 | --- | --- | --- | --- |
 | 执行模型 | 单线程串行 | 固定线程池并行 | 事件循环 + 线程池并行 |
-| 任务顺序 | `kNormalType` 为 FIFO；`kPriorityType` 按优先级、同优先级按序 | 无保证 | 无保证 |
+| 任务顺序 | `kNormalType` 为 FIFO；`kPriorityType` 按优先级、同优先级按序 | 无保证 | `kPriorityType` 按优先级领取，执行顺序无保证 |
 | 定时器 | 支持 | 不支持 | 支持（继承） |
 | 适用场景 | 有序任务派发 | 纯计算并行 | 兼需定时器与并行 |
 
@@ -679,17 +685,18 @@ if (some_global_failure) {
 | --- | --- |
 | `start(program, args)` | 异步启动子进程 |
 | `start_command(cmdline)` | 解析命令行并启动，保留空引号参数 |
-| `wait_for_started/finished/ready_read(ms)` | 阻塞等待（默认 3000ms，`kInfinite` 为无限） |
+| `wait_for_started/finished/ready_read(ms)` | 阻塞等待（默认 3000ms，`kInfinite` 为无限）。退出和读就绪等待仅针对当前子进程 |
 | `read_all_output(str)` / `read_all_error(str)` | 读取全部 stdout / stderr |
 | `read_line_stdout(line)` / `can_read_line_stdout()` | 按行读取 stdout |
 | `write(str)` / `close_write_channel()` | 写入 stdin / 关闭写通道 |
-| `terminate()` / `kill()` / `close(force)` | 优雅终止 / 强制结束 / 关闭 |
+| `set_create_group(bool)` / `get_create_group()` | 使用 POSIX 进程组或 Windows Job 隔离。POSIX 下 `close(true)` 会在直接子进程退出后清理同组残留进程 |
+| `terminate()` / `kill()` / `close(force)` | 优雅终止 / 强制结束 / 关闭当前子进程，保留退出回调中新启动的子进程 |
 | `get_state()` / `is_running()` / `get_exit_code()` | 状态查询 |
 | `register_finished_callback(cb)` 等 | 注册异步回调（建议在 `start()` 前完成以避免竞态） |
 | `Process::execute(prog, args, ms)` | 静态：同步执行并返回退出码 |
 | `Process::start_detached(prog, args)` | 静态：启动完全分离的子进程 |
 
-I/O 通道模式（`set_process_mode`）共五种：默认 `kSeparateMode`（stdout/stderr 各自缓冲）、`kMergedMode`（stderr 并入 stdout 管道）、`kForwardedMode`（stdout/stderr 均继承父进程，不捕获）、`kForwardedOutputMode`（stdout 继承父进程、stderr 捕获）、`kForwardedErrorMode`（stdout 捕获、stderr 继承父进程）。回调由内部监控线程或当前操作同步触发，访问共享数据须注意线程安全。`Process` 不可拷贝、不可移动。
+I/O 通道模式（`set_process_mode`）共五种：默认 `kSeparateMode`（stdout/stderr 各自缓冲）、`kMergedMode`（stderr 并入 stdout 管道）、`kForwardedMode`（stdout/stderr 均继承父进程，不捕获）、`kForwardedOutputMode`（stdout 继承父进程、stderr 捕获）、`kForwardedErrorMode`（stdout 捕获、stderr 继承父进程）。回调由内部监控线程或当前操作同步触发，访问共享数据须注意线程安全。在读就绪回调中等待新数据或子进程退出时，同一线程会继续缓冲输出，待当前回调返回后再通知尚未读取的新数据。在该回调内重启时，先派发本线程暂缓的退出通知，再清空未读输出并启动新进程。其他线程的退出通知可能晚于重启，仍交给退出时注册的回调。`Process` 不可拷贝、不可移动。
 
 ### 8.10.2 捕获子进程输出
 
@@ -1042,7 +1049,11 @@ load->execute(&engine);
 std::string dot = load->export_to_dot();
 ```
 
-执行必须从根节点（无前驱）发起。执行策略：`kPolicyOnce`（默认，每次 execute 最多执行一次）、`kPolicyMultiple`、`kPolicyWaitAll`（等待所有前驱完成）。依赖满足时才投递就绪节点；支持优先级的引擎按节点优先级调度就绪任务，工作线程不会占位等待前驱。`kPolicyMultiple` 后继在前驱完成的线程内直接执行并继续向下游传播，不经引擎投递。条件返回值没有匹配分支时，包括负数，传播跳过状态。
+执行必须从根节点（无前驱）发起。依赖满足时才投递就绪节点，支持优先级的引擎按节点优先级调度就绪任务，工作线程不会占位等待前驱。普通节点的空回调按空操作完成。条件节点的回调为空或返回值没有匹配分支时，向后继传播跳过状态。
+
+- `kPolicyOnce`（默认）每次 `execute` 最多执行一次。
+- `kPolicyMultiple` 每次匹配都在前驱完成的线程内直接执行并向下游传播。多个前驱并发完成时，回调可能并发执行，最后一个在途调用结束后才标记为 `kStatusDone`。
+- `kPolicyWaitAll` 等待本轮所有前驱完成。即使某个前驱按 `kPolicyMultiple` 执行多次，也要等它的全部调用结束后才调度一次。
 
 ---
 
@@ -1115,7 +1126,9 @@ std::string token = vlink::Uuid::random_hex();
 
 ## 🧬 8.16 Coroutine 协程
 
-`vlink::Coroutine`（别名 `vlink::Co`）基于 C++20 stackless 协程。成功路径上的 `schedule` / `yield` / `delay_ms` / `await_future` / `await_graph` 会把恢复投递回目标 `MessageLoop`；若 loop 已关闭或恢复投递重试耗尽，失败恢复会在进程级 `FutureWaitLoop` helper thread 上执行，并由 `await_resume()` 抛出异常。因此正常业务段可依赖目标 loop 的串行性，但异常处理、析构清理若访问跨线程共享状态仍须同步。头文件 `<vlink/base/coroutine.h>`；构建需 `ENABLE_CXX_STD_20=ON` 且工具链同时声明 `__cpp_impl_coroutine` 与 `__cpp_lib_coroutine`（GCC 10+ / Clang 14+ / MSVC 19.x+），满足后框架自动启用协程支持。
+`vlink::Coroutine`（别名 `vlink::Co`）基于 C++20 stackless 协程。包含 `<vlink/base/coroutine.h>`，开启 `ENABLE_CXX_STD_20=ON` 且工具链同时声明 `__cpp_impl_coroutine` 与 `__cpp_lib_coroutine`（GCC 10+ / Clang 14+ / MSVC 19.x+）后即可使用。
+
+挂起后的恢复投递绑定目标 `MessageLoop` 的本轮运行。延时等待按到期、取消或退出唤醒，普通 future 未就绪和满队列重试时按约 1 ms 的间隔轮询。循环关闭或重启时，挂起的操作通过 `Exception::OperationCancelled` 报告取消。错误恢复可能发生在共享辅助线程上。
 
 ### 8.16.1 任务定义与启动
 
@@ -1143,7 +1156,7 @@ vlink::Co::co_spawn(loop, std::move(t), [](int v) { VLOG_I("done v=", v); });
 | --- | --- |
 | `vlink::Co::schedule(loop)` | 切到指定 loop 线程继续执行 |
 | `vlink::Co::yield(loop)` | 协作让出（等价同 loop 的 schedule） |
-| `vlink::Co::delay_ms(loop, ms)` | 非阻塞睡眠 ms 毫秒 |
+| `vlink::Co::delay_ms(loop, ms, priority, token)` | 非阻塞等待，优先级和取消令牌可省略。取消会提前恢复，恢复后检查令牌 |
 | `vlink::Co::await_future(loop, fut)` | 等待 `std::future<T>`，不在 loop 线程阻塞 `.get()` |
 | `vlink::Co::await_graph(loop, graph)` | 等待指定 `GraphTask` 节点完成 |
 
@@ -1155,11 +1168,11 @@ vlink::Co::Task<void> orchestrate(vlink::MessageLoop& loop) {
 }
 ```
 
-`await_future` 接收 `std::launch::deferred` 产生的 future 时，由共享工作线程池启动延迟计算，目标 loop 与 future 轮询线程继续处理其他任务。计算完成后按通常路径恢复协程；工作队列拒绝接收时抛出 `std::runtime_error`。
+`await_future` 遇到已就绪的 future 直接取值，`std::launch::deferred` 计算由共享工作线程池执行。外部 future 需要生产者完成。`when_all`、`when_any` 和 `sequence` 由子任务完成通知驱动。`when_any` 记录首个成功结果，等待所有子任务结束再返回。
 
-`Co::exec` 按值持有配置和回调，可保存返回的 Task 后再启动。已接受的任务在执行前被丢弃时，其 promise 随任务释放，等待不会因协程自身保留生产者而悬挂。
+`Co::exec(loop, config, callback, token)` 按值持有配置和回调，令牌可省略。延时属于当前轮次，执行前取消会跳过回调。调度超时从约定延时结束后起算。
 
-协程内异常沿 `co_await` 链向外传播，`co_spawn` 在顶层捕获并记日志。future 已就绪但目标 `MessageLoop` 已关闭时，恢复进入取消分支；外部提供的未就绪 future 仍须由其生产者完成。
+协程内异常沿 `co_await` 链向外传播，`co_spawn` 在顶层捕获并记日志。完成回调运行在任务实际完成的线程。
 
 ---
 

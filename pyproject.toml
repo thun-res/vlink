@@ -59,6 +59,7 @@ vlink-check = "_vlink_cli:main_check"
 vlink-bench = "_vlink_cli:main_bench"
 vlink-trigger = "_vlink_cli:main_trigger"
 vlink-proxy = "_vlink_cli:main_proxy"
+vlink-launcher = "_vlink_cli:main_launcher"
 vlink-foxglove = "_vlink_cli:main_foxglove"
 vlink-bag2mcap = "_vlink_cli:main_bag2mcap"
 
@@ -130,6 +131,7 @@ ENABLE_SECURITY = "ON"
 ENABLE_SQLITE = "ON"
 ENABLE_ZSTD = "ON"
 ENABLE_PROXY = "ON"
+ENABLE_LAUNCHER = "ON"
 ENABLE_IOX_ROUDI = "OFF"
 SKIP_SHM2 = "ON"
 SKIP_ZENOH = "ON"
@@ -185,7 +187,7 @@ environment-pass = [
   "SCCACHE_IDLE_TIMEOUT",
   "SCCACHE_GHA_VERSION",
 ]
-test-command = "vlink-info -v && vlink-info -l && vlink-bag -h && vlink-bench -h && vlink-check -h && vlink-efbs -h && vlink-eproto -h && vlink-list -h && vlink-monitor -h && vlink-parse -h && vlink-proxy -h && vlink-trigger -h && vlink-foxglove -h && vlink-bag2mcap -h && python \"{package}/src/external/python_api/test/test_vlink.py\" && python \"{package}/src/external/python_api/test/test_vlink_coverage.py\" && python \"{package}/src/external/python_api/test/test_vlink_full.py\""
+test-command = "vlink-info -v && vlink-info -l && vlink-bag -h && vlink-bench -h && vlink-check -h && vlink-efbs -h && vlink-eproto -h && vlink-list -h && vlink-monitor -h && vlink-parse -h && vlink-proxy -h && vlink-launcher -h && vlink-trigger -h && vlink-foxglove -h && vlink-bag2mcap -h && python \"{package}/src/external/python_api/test/test_vlink.py\" && python \"{package}/src/external/python_api/test/test_vlink_coverage.py\" && python \"{package}/src/external/python_api/test/test_vlink_full.py\""
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"

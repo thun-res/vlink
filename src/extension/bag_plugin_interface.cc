@@ -63,6 +63,34 @@ struct BagPluginInterface::Binding final {
 // BagPluginInterface
 BagPluginInterface::BagPluginInterface() = default;
 
+void BagPluginInterface::register_callback(Callback&& callback) {
+  BindingPtr previous;
+  replace_callback(std::move(callback), previous);
+}
+
+void BagPluginInterface::do_callback(const Frame& frame) {
+  BindingPtr snapshot;
+  {
+    std::lock_guard lock(binding_mtx_);
+    snapshot = binding_;
+  }
+
+  if VUNLIKELY (!snapshot) {
+    return;
+  }
+
+  if (!snapshot->gate) {
+    snapshot->callback(frame);
+    return;
+  }
+
+  Gate::Call call(*snapshot);
+
+  if VLIKELY (call.entered) {
+    snapshot->callback(frame);
+  }
+}
+
 // Call
 thread_local BagPluginInterface::Gate::Call* BagPluginInterface::Gate::Call::current_ = nullptr;
 
@@ -152,34 +180,6 @@ void BagPluginInterface::retire_callback(const BindingPtr& binding) {
   }
 
   binding->close();
-}
-
-void BagPluginInterface::register_callback(Callback&& callback) {
-  BindingPtr previous;
-  replace_callback(std::move(callback), previous);
-}
-
-void BagPluginInterface::do_callback(const Frame& frame) {
-  BindingPtr snapshot;
-  {
-    std::lock_guard lock(binding_mtx_);
-    snapshot = binding_;
-  }
-
-  if VUNLIKELY (!snapshot) {
-    return;
-  }
-
-  if (!snapshot->gate) {
-    snapshot->callback(frame);
-    return;
-  }
-
-  Gate::Call call(*snapshot);
-
-  if VLIKELY (call.entered) {
-    snapshot->callback(frame);
-  }
 }
 
 void BagPluginInterface::flush_binding(const BindingPtr& binding) {

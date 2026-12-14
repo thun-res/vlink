@@ -419,7 +419,7 @@ PerceptionDialog::PerceptionDialog(QWidget* parent) : QDialog(parent), ui(new Ui
 
   auto data_callback = [this](const vlink::ProxyAPI::Data& proxy_data) {
     {
-      std::lock_guard lock(data_mutex_);
+      std::lock_guard lock(data_mtx_);
 
       if (data_callback_) {
         data_callback_(proxy_data);
@@ -455,19 +455,19 @@ PerceptionDialog::PerceptionDialog(QWidget* parent) : QDialog(parent), ui(new Ui
   };
 
   if (window_) {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = std::move(data_callback);
   }
 }
 
 PerceptionDialog::~PerceptionDialog() {
   if (window_) {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = nullptr;
   }
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
     data_callback_ = nullptr;
   }
 
@@ -908,7 +908,7 @@ std::unordered_map<std::string, PerceptionDialog::UrlContext> PerceptionDialog::
 
   const auto& selected_items = window_->ui->treeWidget_url->selectedItems();
 
-  std::lock_guard lock(window_->data_mutex_);
+  std::lock_guard lock(window_->data_mtx_);
 
   for (const auto& item : selected_items) {
     const QString url = item->text(1);

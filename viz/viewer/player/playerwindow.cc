@@ -1060,116 +1060,6 @@ void PlayerWindow::on_toolButton_play_clicked() {
   start_playback(std::move(filter_list), is_black_mode);
 }
 
-void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool is_black_mode) {
-  bool is_native_mode = ui->checkBox_native->isChecked();
-  std::string native_ip = is_native_mode ? vlink::Utils::get_native_ip() : std::string();
-
-  play_timer_->stop();
-
-  wait_widget_->start_wait();
-
-  std::weak_ptr<vlink::BagReader> weak_player = player_;
-
-  player_->post_task([is_black_mode, is_native_mode, filter_list = std::move(filter_list),
-                      native_ip = std::move(native_ip), weak_player, this]() {
-    auto player = weak_player.lock();
-
-    if (!player || quit_flag_) {
-      return;
-    }
-
-    has_played_ = false;
-
-    {
-      std::lock_guard lock(urls_mtx_);
-      pub_urls_map_.clear();
-      filter_urls_.clear();
-    }
-
-    vlink::Utils::yield_cpu();
-
-    QString error_log;
-    const auto& url_metas = player->get_info().url_metas;
-    std::vector<std::pair<size_t, std::string>> resolved_urls;
-    resolved_urls.reserve(url_metas.size());
-
-    {
-      std::lock_guard remap_lock(remap_mtx_);
-
-      for (size_t i = 0; i < url_metas.size(); ++i) {
-        const auto& url_meta = url_metas[i];
-
-        if (url_meta.url_type == "Method") {
-          continue;
-        }
-
-        if (should_skip_url(url_meta.url, filter_list, is_black_mode)) {
-          continue;
-        }
-
-        resolved_urls.emplace_back(i, remap_.is_valid() ? remap_.convert(url_meta.url) : url_meta.url);
-      }
-    }
-
-    for (const auto& [meta_idx, real_url] : resolved_urls) {
-      const auto& url_meta = url_metas[meta_idx];
-      RawPubPtr ptr;
-
-      if (url_uses_shm(real_url)) {
-#if defined(VLINK_SUPPORT_SHM)
-        if (!vlink::ShmTransport::has_runtime_inited()) {
-          has_block_shm_ = true;
-          vlink::ShmTransport::init_runtime();
-          has_block_shm_ = false;
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-
-        vlink::ShmTransport::global_init();
-#endif
-      }
-
-      try {
-        ptr = std::make_shared<RawPub>(real_url, vlink::InitType::kWithoutInit);
-      } catch (vlink::Exception::RuntimeError& e) {
-        if (!error_log.isEmpty()) {
-          error_log += "\n";
-        }
-
-        error_log += e.what();
-
-        continue;
-      }
-
-      if (url_meta.url_type == "Field") {
-        ptr->mark_as_setter();
-      }
-
-      ptr->set_ser_type(url_meta.ser_type, url_meta.schema_type);
-
-      if (is_native_mode) {
-        ptr->set_property("dds.ip", native_ip);
-        ptr->set_property("discovery.native", "1");
-      }
-
-      ptr->init();
-
-      {
-        std::lock_guard lock(urls_mtx_);
-        pub_urls_map_.emplace(url_meta.url, std::move(ptr));
-        filter_urls_.emplace(url_meta.url);
-      }
-    }
-
-    if (quit_flag_) {
-      return;
-    }
-
-    QMetaObject::invokeMethod(this, "ready_to_play", Qt::QueuedConnection, Q_ARG(QString, error_log));
-  });
-
-  play_timer_->start();
-}
-
 void PlayerWindow::on_toolButton_pause_clicked() {
   if (wait_widget_->is_working()) {
     return;
@@ -2203,6 +2093,116 @@ void PlayerWindow::reload() {
   int times = ui->checkBox_loop->isChecked() ? 0 : 1;
 
   player_->jump(player_->get_timestamp(), rate, times, false);
+}
+
+void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool is_black_mode) {
+  bool is_native_mode = ui->checkBox_native->isChecked();
+  std::string native_ip = is_native_mode ? vlink::Utils::get_native_ip() : std::string();
+
+  play_timer_->stop();
+
+  wait_widget_->start_wait();
+
+  std::weak_ptr<vlink::BagReader> weak_player = player_;
+
+  player_->post_task([is_black_mode, is_native_mode, filter_list = std::move(filter_list),
+                      native_ip = std::move(native_ip), weak_player, this]() {
+    auto player = weak_player.lock();
+
+    if (!player || quit_flag_) {
+      return;
+    }
+
+    has_played_ = false;
+
+    {
+      std::lock_guard lock(urls_mtx_);
+      pub_urls_map_.clear();
+      filter_urls_.clear();
+    }
+
+    vlink::Utils::yield_cpu();
+
+    QString error_log;
+    const auto& url_metas = player->get_info().url_metas;
+    std::vector<std::pair<size_t, std::string>> resolved_urls;
+    resolved_urls.reserve(url_metas.size());
+
+    {
+      std::lock_guard remap_lock(remap_mtx_);
+
+      for (size_t i = 0; i < url_metas.size(); ++i) {
+        const auto& url_meta = url_metas[i];
+
+        if (url_meta.url_type == "Method") {
+          continue;
+        }
+
+        if (should_skip_url(url_meta.url, filter_list, is_black_mode)) {
+          continue;
+        }
+
+        resolved_urls.emplace_back(i, remap_.is_valid() ? remap_.convert(url_meta.url) : url_meta.url);
+      }
+    }
+
+    for (const auto& [meta_idx, real_url] : resolved_urls) {
+      const auto& url_meta = url_metas[meta_idx];
+      RawPubPtr ptr;
+
+      if (url_uses_shm(real_url)) {
+#if defined(VLINK_SUPPORT_SHM)
+        if (!vlink::ShmTransport::has_runtime_inited()) {
+          has_block_shm_ = true;
+          vlink::ShmTransport::init_runtime();
+          has_block_shm_ = false;
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        vlink::ShmTransport::global_init();
+#endif
+      }
+
+      try {
+        ptr = std::make_shared<RawPub>(real_url, vlink::InitType::kWithoutInit);
+      } catch (vlink::Exception::RuntimeError& e) {
+        if (!error_log.isEmpty()) {
+          error_log += "\n";
+        }
+
+        error_log += e.what();
+
+        continue;
+      }
+
+      if (url_meta.url_type == "Field") {
+        ptr->mark_as_setter();
+      }
+
+      ptr->set_ser_type(url_meta.ser_type, url_meta.schema_type);
+
+      if (is_native_mode) {
+        ptr->set_property("dds.ip", native_ip);
+        ptr->set_property("discovery.native", "1");
+      }
+
+      ptr->init();
+
+      {
+        std::lock_guard lock(urls_mtx_);
+        pub_urls_map_.emplace(url_meta.url, std::move(ptr));
+        filter_urls_.emplace(url_meta.url);
+      }
+    }
+
+    if (quit_flag_) {
+      return;
+    }
+
+    QMetaObject::invokeMethod(this, "ready_to_play", Qt::QueuedConnection, Q_ARG(QString, error_log));
+  });
+
+  play_timer_->start();
 }
 
 bool PlayerWindow::check_has_shm(const std::vector<std::string>& filter_list, bool is_black_mode) {

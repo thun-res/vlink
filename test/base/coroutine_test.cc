@@ -61,12 +61,8 @@ using vlink::Co::when_all;
 using vlink::Co::when_any;
 using vlink::Co::yield;
 
-static_assert(!std::is_copy_constructible_v<vlink::Co::ScheduleAwaiter>);
-static_assert(!std::is_copy_constructible_v<vlink::Co::YieldAwaiter>);
-static_assert(!std::is_copy_constructible_v<vlink::Co::DelayAwaiter>);
-static_assert(std::is_move_constructible_v<vlink::Co::ScheduleAwaiter>);
-static_assert(std::is_move_constructible_v<vlink::Co::YieldAwaiter>);
-static_assert(std::is_move_constructible_v<vlink::Co::DelayAwaiter>);
+static_assert(!std::is_copy_constructible_v<vlink::Co::LoopAwaiter>);
+static_assert(std::is_move_constructible_v<vlink::Co::LoopAwaiter>);
 
 namespace {
 
@@ -137,10 +133,9 @@ Task<> body_delay_measured(MessageLoop* loop, std::chrono::steady_clock::time_po
   co_return;
 }
 
-Task<> body_delay_zero(MessageLoop* loop, std::promise<std::thread::id>* done) {
-  co_await delay_ms(*loop, 0);
-  done->set_value(std::this_thread::get_id());
-  co_return;
+Task<> body_delay_on_loop(MessageLoop& loop, vlink::Co::LoopAwaiter delay, std::promise<bool>& done) {
+  co_await std::move(delay);
+  done.set_value(loop.is_in_same_thread());
 }
 
 Task<> body_schedule(MessageLoop* loop, std::promise<std::thread::id>* done) {
@@ -581,34 +576,46 @@ Task<> body_when_any_void_empty_throws(MessageLoop* loop, std::atomic<bool>* cau
   co_return;
 }
 
-Task<int> body_throws_runtime_error_with(const char* msg) {
-  throw std::runtime_error(msg);
+struct ResumeOnDestruction final {
+  std::coroutine_handle<> suspended{nullptr};
+
+  ~ResumeOnDestruction() {
+    if (suspended) {
+      suspended.resume();
+    }
+  }
+};
+
+Task<int> body_throws_on_resume(ResumeOnDestruction& trigger) {
+  struct Suspend final : std::suspend_always {
+    ResumeOnDestruction& trigger;
+
+    void await_suspend(std::coroutine_handle<> handle) const { trigger.suspended = handle; }
+  };
+
+  co_await Suspend{{}, trigger};
+  throw std::runtime_error("second");
+}
+
+Task<int> body_throws_first(std::unique_ptr<ResumeOnDestruction>) {
+  throw std::runtime_error("first");
   co_return 0;
 }
 
-Task<> body_when_any_all_throw(MessageLoop* loop, std::atomic<bool>* caught_runtime_error,
-                               std::atomic<bool>* caught_future_error, std::atomic<bool>* what_in_set,
-                               std::atomic<bool>* caught_other, std::promise<void>* done) {
+Task<> body_when_any_all_throw(MessageLoop* loop, std::promise<bool> done) {
+  auto trigger = std::make_unique<ResumeOnDestruction>();
   std::vector<Task<int>> tasks;
-  tasks.emplace_back(body_throws_runtime_error_with("first"));
-  tasks.emplace_back(body_throws_runtime_error_with("second"));
+  tasks.emplace_back(body_throws_on_resume(*trigger));
+  tasks.emplace_back(body_throws_first(std::move(trigger)));
 
   try {
     (void)co_await when_any<int>(*loop, std::move(tasks));
-  } catch (const std::future_error&) {
-    caught_future_error->store(true, std::memory_order_release);
-  } catch (const std::runtime_error& e) {
-    caught_runtime_error->store(true, std::memory_order_release);
-
-    if (std::strcmp(e.what(), "first") == 0 || std::strcmp(e.what(), "second") == 0) {
-      what_in_set->store(true, std::memory_order_release);
-    }
-  } catch (...) {
-    caught_other->store(true, std::memory_order_release);
+  } catch (const std::runtime_error& ex) {
+    done.set_value(std::strcmp(ex.what(), "first") == 0);
+    co_return;
   }
 
-  done->set_value();
-  co_return;
+  done.set_value(false);
 }
 
 Task<> body_when_any_partial_fail(MessageLoop* loop, std::promise<std::pair<size_t, int>>* done) {
@@ -621,15 +628,14 @@ Task<> body_when_any_partial_fail(MessageLoop* loop, std::promise<std::pair<size
   co_return;
 }
 
-Task<> body_schedule_throws_on_post_fail(MessageLoop* target, std::atomic<bool>* caught, std::promise<void>* done) {
+template <typename AwaiterT>
+Task<> body_expect_closed_loop(AwaiterT operation, std::promise<bool> done) {
   try {
-    co_await vlink::Coroutine::schedule(*target);
-  } catch (const std::runtime_error&) {
-    caught->store(true, std::memory_order_release);
+    co_await std::move(operation);
+    done.set_value(false);
+  } catch (const Exception::OperationCancelled&) {
+    done.set_value(true);
   }
-
-  done->set_value();
-  co_return;
 }
 
 Task<> body_three_priority_awaits(MessageLoop* loop, std::promise<void>* done) {
@@ -693,15 +699,85 @@ TEST_SUITE("base-Coroutine") {
     CHECK(wait_until([&] { return retained.expired(); }));
   }
 
-  TEST_CASE("exec releases its waiter when an accepted delayed task is destroyed") {
-    auto loop = std::make_unique<MessageLoop>();
+  TEST_CASE("failed runs release queued coroutine work before restart") {
+    auto type = MessageLoop::kNormalType;
+    SUBCASE("normal queue") {}
+    SUBCASE("priority queue") { type = MessageLoop::kPriorityType; }
+    SUBCASE("lockfree queue") { type = MessageLoop::kLockfreeType; }
+
+    MessageLoop loop(type);
+    std::promise<bool> exec_cancelled;
+    std::promise<bool> yield_cancelled;
+    auto exec_result = exec_cancelled.get_future();
+    auto yield_result = yield_cancelled.get_future();
+    bool ran = false;
+    auto task = exec(loop, vlink::Schedule::Config(0), [&ran] { ran = true; });
+    co_spawn(loop, body_expect_closed_loop(std::move(task), std::move(exec_cancelled)));
+    co_spawn(loop, body_expect_closed_loop(yield(loop), std::move(yield_cancelled)));
+    REQUIRE(loop.post_task([] { throw std::runtime_error("task failed"); }));
+    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+    REQUIRE(exec_result.wait_for(2s) == std::future_status::ready);
+    CHECK(exec_result.get());
+    REQUIRE(yield_result.wait_for(2s) == std::future_status::ready);
+    CHECK(yield_result.get());
+    REQUIRE(loop.post_task([&loop] { loop.quit(); }));
+    CHECK(loop.run());
+    CHECK_FALSE(ran);
+  }
+
+  TEST_CASE("exec blocked on a full queue is cancelled when the target run fails") {
+    struct BlockingLoop final : MessageLoop {
+      using MessageLoop::MessageLoop;
+
+      [[nodiscard]] size_t get_max_task_count() const override {
+        if (is_running() && !is_in_same_thread() && ++checks == 2U) {
+          waiting.set_value();
+        }
+
+        return 1U;
+      }
+
+      mutable size_t checks{0U};
+      mutable std::promise<void> waiting;
+    };
+
+    auto type = MessageLoop::kNormalType;
+    SUBCASE("normal queue") {}
+    SUBCASE("priority queue") { type = MessageLoop::kPriorityType; }
+
+    BlockingLoop target(type);
+    target.set_strategy(MessageLoop::kBlockStrategy);
+    MessageLoop driver;
+    std::promise<bool> cancelled;
+    auto result = cancelled.get_future();
+    auto waiting = target.waiting.get_future();
+    auto task = exec(target, vlink::Schedule::Config(0, MessageLoop::kHighestPriority), []() {});
+    co_spawn(driver, body_expect_closed_loop(std::move(task), std::move(cancelled)));
+
+    REQUIRE(target.post_task([&target, &driver, &waiting]() {
+      CHECK(target.post_task([]() {}));
+      CHECK(driver.async_run());
+      CHECK(waiting.wait_for(2s) == std::future_status::ready);
+      throw std::runtime_error("task failed");
+    }));
+    CHECK_THROWS_AS(target.run(), std::runtime_error);
+    const bool ready = result.wait_for(2s) == std::future_status::ready;
+    CHECK_EQ(target.get_task_count(), 0U);
+    target.quit(true);
+    driver.quit();
+    driver.wait_for_quit();
+    REQUIRE(ready);
+    CHECK(result.get());
+  }
+
+  TEST_CASE("exec cancels a delay when the loop exits") {
+    MessageLoop loop;
     auto done = std::make_shared<std::promise<bool>>();
     auto future = done->get_future();
     std::weak_ptr<std::promise<bool>> retained = done;
-    co_spawn(*loop, body_exec_dropped(loop.get(), std::move(done)));
-    loop->async_run();
-    loop->wait_for_quit();
-    loop.reset();
+    co_spawn(loop, body_exec_dropped(&loop, std::move(done)));
+    REQUIRE(loop.async_run());
+    loop.wait_for_quit();
 
     REQUIRE(future.wait_for(2s) == std::future_status::ready);
     CHECK(future.get());
@@ -838,22 +914,31 @@ TEST_SUITE("base-Coroutine") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("delay_ms with zero ms still routes through the loop thread") {
+  TEST_CASE("zero and cancelled delays resume on the target loop") {
     MessageLoop loop;
-    loop.set_name("Coroutine-zero-delay-loop");
+    vlink::CancellationSource source;
+    std::promise<bool> done;
+    auto future = done.get_future();
+    uint32_t ms = 60000U;
+
+    SUBCASE("zero delay") { ms = 0U; }
+    SUBCASE("cancel before suspension") { source.request_cancel(); }
+    SUBCASE("cancel after suspension") {}
+
     loop.async_run();
+    auto task = body_delay_on_loop(loop, delay_ms(loop, ms, MessageLoop::kNoPriority, source.token()), done);
+    task.native_handle().resume();
 
-    auto caller_id = std::this_thread::get_id();
-    std::promise<std::thread::id> done;
-    auto fut = done.get_future();
+    if (ms != 0U) {
+      source.request_cancel();
+    }
 
-    co_spawn(loop, body_delay_zero(&loop, &done));
-
-    std::thread::id ran_on = fut.get();
-    CHECK(ran_on != caller_id);
-
+    const bool ready = future.wait_for(2s) == std::future_status::ready;
     loop.quit();
     loop.wait_for_quit();
+
+    REQUIRE(ready);
+    CHECK(future.get());
   }
 
   TEST_CASE("schedule hops execution onto the loop thread") {
@@ -1328,6 +1413,48 @@ TEST_SUITE("base-Coroutine") {
 
     loop.quit();
     loop.wait_for_quit();
+  }
+
+  TEST_CASE("task groups release pending children when the parent or target closes") {
+    auto counter = std::make_shared<std::atomic<int>>(0);
+    SmallQueueMessageLoop target(MessageLoop::kNormalType);
+    std::vector<Task<>> tasks;
+    tasks.push_back(body_inc_shared(counter));
+
+    SUBCASE("parent destroyed before its children run") {
+      auto parent = when_all(target, std::move(tasks));
+      parent.native_handle().resume();
+      REQUIRE_FALSE(parent.done());
+      parent = {};
+      REQUIRE(target.spin_once(false));
+      CHECK(counter->load() == 1);
+      CHECK(target.get_task_count() == 0U);
+    }
+
+    SUBCASE("target closed with queued children") {
+      MessageLoop driver;
+      std::promise<bool> cancelled;
+      auto result = cancelled.get_future();
+      REQUIRE(driver.async_run());
+      SUBCASE("all") {
+        co_spawn(driver, body_expect_closed_loop(when_all(target, std::move(tasks)), std::move(cancelled)));
+      }
+      SUBCASE("any") {
+        co_spawn(driver, body_expect_closed_loop(when_any(target, std::move(tasks)), std::move(cancelled)));
+      }
+      SUBCASE("sequence") {
+        co_spawn(driver, body_expect_closed_loop(sequence(target, std::move(tasks)), std::move(cancelled)));
+      }
+      REQUIRE(driver.post_task_handle([] {}).wait(2000));
+      REQUIRE(target.quit(true));
+      driver.quit();
+      driver.wait_for_quit();
+      REQUIRE(result.wait_for(2s) == std::future_status::ready);
+      CHECK(result.get());
+      CHECK(counter->load() == 0);
+    }
+
+    CHECK(wait_until([&counter]() { return counter.use_count() == 1; }));
   }
 
   TEST_CASE("when_all on empty vector resolves immediately") {
@@ -1912,22 +2039,11 @@ TEST_SUITE("base-Coroutine") {
     MessageLoop loop;
     loop.async_run();
 
-    std::atomic<bool> caught_runtime_error{false};
-    std::atomic<bool> caught_future_error{false};
-    std::atomic<bool> what_in_set{false};
-    std::atomic<bool> caught_other{false};
-    std::promise<void> done;
+    std::promise<bool> done;
     auto fut = done.get_future();
-
-    co_spawn(loop, body_when_any_all_throw(&loop, &caught_runtime_error, &caught_future_error, &what_in_set,
-                                           &caught_other, &done));
-
-    auto status = fut.wait_for(std::chrono::seconds(2));
-    CHECK(status == std::future_status::ready);
-    CHECK(caught_runtime_error.load(std::memory_order_acquire));
-    CHECK(what_in_set.load(std::memory_order_acquire));
-    CHECK_FALSE(caught_future_error.load(std::memory_order_acquire));
-    CHECK_FALSE(caught_other.load(std::memory_order_acquire));
+    co_spawn(loop, body_when_any_all_throw(&loop, std::move(done)));
+    REQUIRE(fut.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(fut.get());
 
     loop.quit();
     loop.wait_for_quit();
@@ -2035,26 +2151,60 @@ TEST_SUITE("base-Coroutine") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("schedule awaiter throws std::runtime_error when loop is quitting") {
-    MessageLoop loop;
-    loop.async_run();
-    loop.quit();
-    loop.wait_for_quit();
-
+  TEST_CASE("loop awaiters fail when the original run closes") {
+    SmallQueueMessageLoop target(MessageLoop::kNormalType);
     MessageLoop driver;
-    driver.async_run();
+    std::promise<bool> done;
+    auto result = done.get_future();
+    std::promise<void> release;
+    vlink::Co::Continuation::register_future_wait([gate = release.get_future()] {
+      gate.wait();
+      return true;
+    });
 
-    std::atomic<bool> caught_runtime{false};
-    std::promise<void> done;
-    auto fut = done.get_future();
+    REQUIRE(driver.async_run());
 
-    co_spawn(driver, body_schedule_throws_on_post_fail(&loop, &caught_runtime, &done));
+    SUBCASE("already closed") {
+      REQUIRE(target.quit(true));
+      co_spawn(driver, body_expect_closed_loop(schedule(target), std::move(done)));
+    }
 
-    fut.get();
-    CHECK(caught_runtime.load(std::memory_order_acquire));
+    SUBCASE("restart before the helper can resume the task") {
+      bool exceptional = false;
+      uint32_t delay = 60000U;
 
+      SUBCASE("pending delay") { REQUIRE(target.async_run()); }
+      SUBCASE("full queue retry") {
+        REQUIRE(target.post_task([] {}));
+        delay = 0U;
+      }
+      SUBCASE("exceptional exit") {
+        REQUIRE(target.post_task([] { throw std::runtime_error("task failed"); }));
+        exceptional = true;
+      }
+
+      co_spawn(driver, body_expect_closed_loop(delay_ms(target, delay), std::move(done)));
+      REQUIRE(driver.post_task_handle([] {}).wait(2000));
+
+      if (exceptional) {
+        CHECK_THROWS_AS(target.run(), std::runtime_error);
+      } else {
+        REQUIRE(target.quit(true));
+        REQUIRE(target.wait_for_quit(2000));
+      }
+
+      REQUIRE(target.async_run());
+    }
+
+    release.set_value();
+    const bool ready = result.wait_for(2s) == std::future_status::ready;
+    target.quit(true);
+    target.wait_for_quit();
     driver.quit();
     driver.wait_for_quit();
+
+    REQUIRE(ready);
+    CHECK(result.get());
   }
 
   TEST_CASE("Co alias namespace exposes the same types as Coroutine") {

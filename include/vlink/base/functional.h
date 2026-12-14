@@ -146,38 +146,6 @@ using function = Function<SignatureT>;
 template <typename SignatureT>
 using move_only_function = MoveFunction<SignatureT>;
 
-namespace detail {
-
-template <typename TypeT>
-struct IsStdFunction : std::false_type {};
-
-template <typename SignatureT>
-struct IsStdFunction<std::function<SignatureT>> : std::true_type {};
-
-template <typename TypeT>
-struct IsVlinkFunction : std::false_type {};
-
-template <typename SignatureT, size_t SboSizeT>
-struct IsVlinkFunction<Function<SignatureT, SboSizeT>> : std::true_type {};
-
-template <typename TypeT>
-struct IsVlinkMoveFunction : std::false_type {};
-
-template <typename SignatureT, size_t SboSizeT>
-struct IsVlinkMoveFunction<MoveFunction<SignatureT, SboSizeT>> : std::true_type {};
-
-#if defined(__cpp_lib_move_only_function) && __cpp_lib_move_only_function >= 202110L
-template <typename TypeT>
-struct IsStdMoveOnlyFunction : std::false_type {};
-
-template <typename SignatureT>
-struct IsStdMoveOnlyFunction<std::move_only_function<SignatureT>> : std::true_type {};
-#endif
-
-[[noreturn]] VLINK_EXPORT void throw_bad_function_call();
-
-}  // namespace detail
-
 /**
  * @class Function
  * @brief Copyable type-erased callable analogue of @c std::function with a tunable SBO and pool spill.
@@ -327,32 +295,24 @@ class Function<ReturnT(ArgsT...), SboSizeT> {
 
  private:
   template <typename FunctorT>
-  static constexpr bool kIsPointerLike = std::is_pointer_v<FunctorT> || std::is_member_pointer_v<FunctorT> ||
-                                         std::is_function_v<std::remove_pointer_t<FunctorT>>;
-
-  template <typename FunctorT>
-  static constexpr bool kIsFunctionWrapper =
-      detail::IsStdFunction<FunctorT>::value || detail::IsVlinkFunction<FunctorT>::value;
-
-  template <typename FunctorT>
   static constexpr bool kIsInline = sizeof(FunctorT) <= kSboSize && alignof(FunctorT) <= alignof(std::max_align_t) &&
                                     std::is_nothrow_move_constructible_v<FunctorT>;
 
   struct VTable final {
-    ReturnT (*invoke)(const void* storage, ArgsT&&... args);
+    ReturnT (*invoke)(const void* storage, ArgsT&&... args){nullptr};
 
-    void (*copy_construct)(void* dst, const void* src);
+    void (*copy_construct)(void* dst, const void* src){nullptr};
 
-    void (*move_construct)(void* dst, void* src) noexcept;
+    void (*move_construct)(void* dst, void* src) noexcept {nullptr};
 
-    void (*destroy)(void* storage) noexcept;
+    void (*destroy)(void* storage) noexcept {nullptr};
 
 #if defined(__cpp_rtti)
-    const std::type_info& (*target_type)() noexcept;
+    const std::type_info& (*target_type)() noexcept {nullptr};
 
-    void* (*target)(void* storage) noexcept;
+    void* (*target)(void* storage) noexcept {nullptr};
 
-    const void* (*target_const)(const void* storage) noexcept;
+    const void* (*target_const)(const void* storage) noexcept {nullptr};
 #endif
   };
 
@@ -583,35 +543,22 @@ class MoveFunction<ReturnT(ArgsT...), SboSizeT> {
 
  private:
   template <typename FunctorT>
-  static constexpr bool kIsPointerLike = std::is_pointer_v<FunctorT> || std::is_member_pointer_v<FunctorT> ||
-                                         std::is_function_v<std::remove_pointer_t<FunctorT>>;
-
-  template <typename FunctorT>
-  static constexpr bool kIsFunctionWrapper =
-      detail::IsStdFunction<FunctorT>::value || detail::IsVlinkFunction<FunctorT>::value ||
-#if defined(__cpp_lib_move_only_function) && __cpp_lib_move_only_function >= 202110L
-      detail::IsVlinkMoveFunction<FunctorT>::value || detail::IsStdMoveOnlyFunction<FunctorT>::value;
-#else
-      detail::IsVlinkMoveFunction<FunctorT>::value;
-#endif
-
-  template <typename FunctorT>
   static constexpr bool kIsInline = sizeof(FunctorT) <= kSboSize && alignof(FunctorT) <= alignof(std::max_align_t) &&
                                     std::is_nothrow_move_constructible_v<FunctorT>;
 
   struct VTable final {
-    ReturnT (*invoke)(void* storage, ArgsT&&... args);
+    ReturnT (*invoke)(void* storage, ArgsT&&... args){nullptr};
 
-    void (*move_construct)(void* dst, void* src) noexcept;
+    void (*move_construct)(void* dst, void* src) noexcept {nullptr};
 
-    void (*destroy)(void* storage) noexcept;
+    void (*destroy)(void* storage) noexcept {nullptr};
 
 #if defined(__cpp_rtti)
-    const std::type_info& (*target_type)() noexcept;
+    const std::type_info& (*target_type)() noexcept {nullptr};
 
-    void* (*target)(void* storage) noexcept;
+    void* (*target)(void* storage) noexcept {nullptr};
 
-    const void* (*target_const)(const void* storage) noexcept;
+    const void* (*target_const)(const void* storage) noexcept {nullptr};
 #endif
   };
 
@@ -698,6 +645,44 @@ bool operator!=(std::nullptr_t, const MoveFunction<ReturnT(ArgsT...), SboSizeT>&
 /// Details
 ////////////////////////////////////////////////////////////////
 
+/// @cond INTERNAL
+class FunctionTarget final {
+ public:
+  FunctionTarget() = delete;
+
+ private:
+  template <typename SignatureT, size_t SboSizeT>
+  friend class Function;
+
+  template <typename SignatureT, size_t SboSizeT>
+  friend class MoveFunction;
+
+  template <typename TypeT>
+  struct IsWrapper : std::false_type {};
+
+  template <typename FunctorT>
+  static constexpr bool kIsNullable =
+      std::is_pointer_v<std::remove_reference_t<FunctorT>> ||
+      std::is_member_pointer_v<std::remove_reference_t<FunctorT>> || IsWrapper<std::decay_t<FunctorT>>::value;
+
+  [[noreturn]] VLINK_EXPORT static void throw_bad_function_call();
+};
+
+template <typename SignatureT>
+struct FunctionTarget::IsWrapper<std::function<SignatureT>> : std::true_type {};
+
+template <typename SignatureT, size_t SboSizeT>
+struct FunctionTarget::IsWrapper<Function<SignatureT, SboSizeT>> : std::true_type {};
+
+template <typename SignatureT, size_t SboSizeT>
+struct FunctionTarget::IsWrapper<MoveFunction<SignatureT, SboSizeT>> : std::true_type {};
+
+#if defined(__cpp_lib_move_only_function) && __cpp_lib_move_only_function >= 202110L
+template <typename SignatureT>
+struct FunctionTarget::IsWrapper<std::move_only_function<SignatureT>> : std::true_type {};
+#endif
+/// @endcond
+
 template <typename ReturnT, typename... ArgsT, size_t SboSizeT>
 inline Function<ReturnT(ArgsT...), SboSizeT>::Function(std::nullptr_t) noexcept {}
 
@@ -714,16 +699,9 @@ inline Function<ReturnT(ArgsT...), SboSizeT>::Function(Function&& other) noexcep
 template <typename ReturnT, typename... ArgsT, size_t SboSizeT>
 template <typename FunctorT, typename DecayFunctorT, typename>
 inline Function<ReturnT(ArgsT...), SboSizeT>::Function(FunctorT&& f) {
-  if constexpr (kIsFunctionWrapper<DecayFunctorT>) {
+  if constexpr (FunctionTarget::kIsNullable<FunctorT>) {
     if VUNLIKELY (!f) {
       return;
-    }
-  } else if constexpr (kIsPointerLike<DecayFunctorT>) {
-    if constexpr (std::is_pointer_v<std::remove_reference_t<FunctorT>> ||
-                  std::is_member_pointer_v<std::remove_reference_t<FunctorT>>) {
-      if VUNLIKELY (f == nullptr) {
-        return;
-      }
     }
   }
 
@@ -777,7 +755,7 @@ inline Function<ReturnT(ArgsT...), SboSizeT>::~Function() {
 template <typename ReturnT, typename... ArgsT, size_t SboSizeT>
 inline ReturnT Function<ReturnT(ArgsT...), SboSizeT>::operator()(ArgsT... args) const {
   if VUNLIKELY (vtable_ == nullptr) {
-    detail::throw_bad_function_call();
+    FunctionTarget::throw_bad_function_call();
   }
 
   return vtable_->invoke(&storage_, std::forward<ArgsT>(args)...);
@@ -1084,16 +1062,9 @@ inline MoveFunction<ReturnT(ArgsT...), SboSizeT>::MoveFunction(MoveFunction&& ot
 template <typename ReturnT, typename... ArgsT, size_t SboSizeT>
 template <typename FunctorT, typename DecayFunctorT, typename>
 inline MoveFunction<ReturnT(ArgsT...), SboSizeT>::MoveFunction(FunctorT&& f) {
-  if constexpr (kIsFunctionWrapper<DecayFunctorT>) {
+  if constexpr (FunctionTarget::kIsNullable<FunctorT>) {
     if VUNLIKELY (!f) {
       return;
-    }
-  } else if constexpr (kIsPointerLike<DecayFunctorT>) {
-    if constexpr (std::is_pointer_v<std::remove_reference_t<FunctorT>> ||
-                  std::is_member_pointer_v<std::remove_reference_t<FunctorT>>) {
-      if VUNLIKELY (f == nullptr) {
-        return;
-      }
     }
   }
 
@@ -1135,7 +1106,7 @@ inline MoveFunction<ReturnT(ArgsT...), SboSizeT>::~MoveFunction() {
 template <typename ReturnT, typename... ArgsT, size_t SboSizeT>
 inline ReturnT MoveFunction<ReturnT(ArgsT...), SboSizeT>::operator()(ArgsT... args) {
   if VUNLIKELY (vtable_ == nullptr) {
-    detail::throw_bad_function_call();
+    FunctionTarget::throw_bad_function_call();
   }
 
   return vtable_->invoke(&storage_, std::forward<ArgsT>(args)...);

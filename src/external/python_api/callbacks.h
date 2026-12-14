@@ -127,9 +127,9 @@ struct PythonCallbackScope final {
   ~PythonCallbackScope();
 
   std::shared_ptr<PythonCallbackActivity> activity;
-  const void* owner;
-  const void* kind;
-  PythonCallbackScope* previous;
+  const void* owner{nullptr};
+  const void* kind{nullptr};
+  PythonCallbackScope* previous{nullptr};
 };
 
 void report_current_exception(const char* context) noexcept;

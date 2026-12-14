@@ -46,7 +46,8 @@ struct PythonProcess final {
   void ensure_exit_hook() {
     ensure_python_finalizer(
         nb::find(this),
-        [this] {
+        [this]() {
+          activity->stopping.store(true, std::memory_order_release);
           nb::gil_scoped_release release;
           process->close(true);
         },
@@ -104,6 +105,9 @@ void bind_process(nb::module_& m) {
           "inherit"_a)
       .def("get_inherit_environment", [](const PythonProcess& self) { return self->get_inherit_environment(); })
       .def(
+          "set_create_group", [](PythonProcess& self, bool enable) { self->set_create_group(enable); }, "enable"_a)
+      .def("get_create_group", [](const PythonProcess& self) { return self->get_create_group(); })
+      .def(
           "set_working_directory",
           [](PythonProcess& self, const std::string& dir) { self->set_working_directory(dir); }, "dir"_a)
       .def("get_working_directory", [](const PythonProcess& self) { return self->get_working_directory(); })
@@ -117,7 +121,7 @@ void bind_process(nb::module_& m) {
           [](PythonProcess& self, nb::callable callback) {
             auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
             self->register_error_callback([activity = self.activity, cb = std::move(cb)](vlink::Process::Error error) {
-              if VUNLIKELY (!is_python_runtime_available()) {
+              if VUNLIKELY (activity->stopping.load(std::memory_order_acquire) || !is_python_runtime_available()) {
                 return;
               }
 
@@ -137,7 +141,7 @@ void bind_process(nb::module_& m) {
             auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
             self->register_finished_callback(
                 [activity = self.activity, cb = std::move(cb)](int code, vlink::Process::ExitStatus status) {
-                  if VUNLIKELY (!is_python_runtime_available()) {
+                  if VUNLIKELY (activity->stopping.load(std::memory_order_acquire) || !is_python_runtime_available()) {
                     return;
                   }
 
@@ -157,7 +161,7 @@ void bind_process(nb::module_& m) {
             auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
             self->register_state_changed_callback(
                 [activity = self.activity, cb = std::move(cb)](vlink::Process::State state) {
-                  if VUNLIKELY (!is_python_runtime_available()) {
+                  if VUNLIKELY (activity->stopping.load(std::memory_order_acquire) || !is_python_runtime_available()) {
                     return;
                   }
 

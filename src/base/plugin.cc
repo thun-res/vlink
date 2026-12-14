@@ -91,18 +91,20 @@ namespace vlink {
 // DynamicLibrary
 class DynamicLibrary final {
  public:
-#if defined(_WIN32) || defined(_WIN64)
+#if defined(_WIN32) && !defined(__MINGW32__)
   static constexpr const char* kFilenamePrefix = "";
+#else
+  static constexpr const char* kFilenamePrefix = "lib";
+#endif
+#if defined(_WIN32) || defined(_WIN64)
   static constexpr const char* kFilenameSuffix = ".dll";
   using NativeHandle = HINSTANCE;
   using NativeSymbol = FARPROC;
 #elif defined(__APPLE__)
-  static constexpr const char* kFilenamePrefix = "lib";
   static constexpr const char* kFilenameSuffix = ".dylib";
   using NativeHandle = void*;
   using NativeSymbol = void*;
 #else
-  static constexpr const char* kFilenamePrefix = "lib";
   static constexpr const char* kFilenameSuffix = ".so";
   using NativeHandle = void*;
   using NativeSymbol = void*;
@@ -275,27 +277,21 @@ void Plugin::set_log_level(Logger::Level level) { impl_->log_level.store(level, 
 
 Logger::Level Plugin::get_log_level() const { return impl_->log_level.load(std::memory_order_acquire); }
 
-std::deque<std::string> Plugin::default_search_path() {
-  const std::string current_dir = get_current_dir();
-  const std::string plugin_dir_env = Utils::get_env("VLINK_PLUGIN_DIR");
-  const std::string local_app_dir = Utils::get_app_dir();
+std::deque<std::string> Plugin::default_search_path(const std::string& local_app_dir) {
+  std::deque<std::string> search_path;
 
-  std::deque<std::string> search_path{
-      current_dir,
-      local_app_dir,
-      local_app_dir + "/../lib64",
-      local_app_dir + "/../lib",
-      local_app_dir + "/lib64",
-      local_app_dir + "/lib",
-      "/lib64",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      "/lib",
-  };
-
-  const auto plugin_dirs = Helpers::split_any(plugin_dir_env);
-
-  if (!plugin_dirs.empty()) {
-    search_path.insert(search_path.begin(), plugin_dirs.begin(), plugin_dirs.end());
+  for (auto& dir : Helpers::split_any(Utils::get_env("VLINK_PLUGIN_DIR"))) {
+    search_path.emplace_back(std::move(dir));
   }
+
+  search_path.emplace_back(get_current_dir());
+  const auto& app_dir = search_path.emplace_back(local_app_dir.empty() ? Utils::get_app_dir() : local_app_dir);
+  search_path.emplace_back(app_dir + "/../lib64");
+  search_path.emplace_back(app_dir + "/../lib");
+  search_path.emplace_back(app_dir + "/lib64");
+  search_path.emplace_back(app_dir + "/lib");
+  search_path.emplace_back("/lib64");
+  search_path.emplace_back("/lib");
 
   return search_path;
 }
@@ -336,7 +332,7 @@ bool Plugin::process_plugin_internal(const std::string& lib_name, const std::str
 Plugin::Handle Plugin::load_and_create(const std::string& plugin_id, const std::string& lib_name,
                                        uint16_t version_major, uint16_t version_minor, const std::string& dir_name,
                                        const std::deque<std::string>& search_paths, const std::string& function_name,
-                                       std::shared_ptr<PluginEntry>* plugin_entry) {
+                                       std::shared_ptr<PluginEntry>& plugin_entry, std::string* resolved_path) {
   const auto log_level = impl_->log_level.load(std::memory_order_acquire);
 
   if VUNLIKELY (plugin_id.empty()) {
@@ -428,7 +424,7 @@ Plugin::Handle Plugin::load_and_create(const std::string& plugin_id, const std::
 
   try {
     auto entry = std::make_shared<PluginEntry>();
-    entry->loader = std::make_unique<DynamicLibrary>(std::move(plugin_path));
+    entry->loader = std::make_unique<DynamicLibrary>(plugin_path);
     entry->plugin_complex_id = plugin_complex_id;
     entry->log_level = log_level;
 
@@ -463,18 +459,18 @@ Plugin::Handle Plugin::load_and_create(const std::string& plugin_id, const std::
 
     {
       std::unique_lock load_lock(impl_->mtx);
-      auto [iter, emplaced] = impl_->plugin_map.emplace(plugin_complex_id, entry);
-      (void)iter;
-      inserted = emplaced;
+      inserted = impl_->plugin_map.emplace(std::move(plugin_complex_id), entry).second;
     }
 
     if VUNLIKELY (!inserted) {
-      destroy(entry, handle);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      return nullptr;          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      destroy(std::move(entry), handle);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return nullptr;                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    if (plugin_entry) {
-      *plugin_entry = std::move(entry);
+    plugin_entry = std::move(entry);
+
+    if (resolved_path) {
+      *resolved_path = std::move(plugin_path);
     }
 
     return handle;

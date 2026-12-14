@@ -29,6 +29,8 @@
 #include <limits>
 #include <utility>
 
+#include "./private/utf8.h"
+
 namespace vlink {
 
 namespace SomeipSerializer {  // NOLINT(readability-identifier-naming)
@@ -61,6 +63,20 @@ bool Writer::append(const uint8_t* data, size_t size) noexcept {
 
   if (data_ && size > 0U) {
     std::memcpy(data_ + position_, data, size);
+  }
+
+  position_ += size;
+
+  return true;
+}
+
+bool Writer::pad(size_t size) noexcept {
+  if VUNLIKELY (size > capacity_ - position_) {
+    return false;
+  }
+
+  if (data_ && size > 0U) {
+    std::memset(data_ + position_, 0, size);
   }
 
   position_ += size;
@@ -134,19 +150,7 @@ bool Writer::align() noexcept {
 
   const size_t mask = alignment_ - 1U;
   const size_t remainder = ((position_ & mask) + (kHeaderSize & mask)) & mask;
-  const size_t padding = (alignment_ - remainder) & mask;
-
-  if VUNLIKELY (padding > capacity_ - position_) {
-    return false;
-  }
-
-  if (data_ && padding > 0U) {
-    std::memset(data_ + position_, 0, padding);
-  }
-
-  position_ += padding;
-
-  return true;
+  return pad((alignment_ - remainder) & mask);
 }
 
 // Reader
@@ -242,77 +246,6 @@ bool Reader::align(size_t end) noexcept {
 // detail
 namespace detail {
 
-static bool is_valid_utf8(const uint8_t* data, size_t size, size_t maximum) noexcept {
-  size_t position = 0;
-  size_t count = 0;
-
-  while (position < size) {
-    const uint8_t first = data[position];
-
-    if VLIKELY (first <= 0x7FU) {
-      ++position;
-
-      if (maximum != std::numeric_limits<size_t>::max()) {
-        ++count;
-
-        if VUNLIKELY (count > maximum) {
-          return false;
-        }
-      }
-
-      continue;
-    }
-
-    size_t continuation_count = 0;
-    uint8_t second_min = 0x80U;
-    uint8_t second_max = 0xBFU;
-
-    if (first >= 0xC2U && first <= 0xDFU) {
-      continuation_count = 1U;
-    } else if (first >= 0xE0U && first <= 0xEFU) {
-      continuation_count = 2U;
-      second_min = first == 0xE0U ? 0xA0U : 0x80U;
-      second_max = first == 0xEDU ? 0x9FU : 0xBFU;
-    } else if (first >= 0xF0U && first <= 0xF4U) {
-      continuation_count = 3U;
-      second_min = first == 0xF0U ? 0x90U : 0x80U;
-      second_max = first == 0xF4U ? 0x8FU : 0xBFU;
-    } else {
-      return false;
-    }
-
-    if VUNLIKELY (continuation_count > size - position - 1U) {
-      return false;
-    }
-
-    const uint8_t second = data[position + 1U];
-
-    if VUNLIKELY (second < second_min || second > second_max) {
-      return false;
-    }
-
-    for (size_t index = 2U; index <= continuation_count; ++index) {
-      const uint8_t continuation = data[position + index];
-
-      if VUNLIKELY (continuation < 0x80U || continuation > 0xBFU) {
-        return false;
-      }
-    }
-
-    position += continuation_count + 1U;
-
-    if (maximum != std::numeric_limits<size_t>::max()) {
-      ++count;
-
-      if VUNLIKELY (count > maximum) {
-        return false;
-      }
-    }
-  }
-
-  return true;
-}
-
 static bool is_valid_utf16(const char16_t* data, size_t size, size_t maximum) noexcept {
   size_t position = 0;
   size_t count = 0;
@@ -358,24 +291,6 @@ static bool is_valid_utf16(const char16_t* data, size_t size, size_t maximum) no
   return true;
 }
 
-static bool write_zeroes(Writer& writer, size_t size) noexcept {
-  if (writer.is_size_only()) {
-    return writer.append(nullptr, size);
-  }
-
-  static constexpr uint8_t kZeroes[256] = {};
-
-  while (size > sizeof(kZeroes)) {
-    if VUNLIKELY (!writer.append(kZeroes, sizeof(kZeroes))) {
-      return false;
-    }
-
-    size -= sizeof(kZeroes);
-  }
-
-  return writer.append(kZeroes, size);
-}
-
 static bool write_utf8_body(Writer& writer, const std::string& value, size_t maximum, bool strip_leading_bom) noexcept {
   const auto* data = reinterpret_cast<const uint8_t*>(value.data());
   const size_t offset =
@@ -401,15 +316,14 @@ static bool write_utf16_body(Writer& writer, const std::u16string& value, Endian
     return false;
   }
 
-  if (writer.is_size_only()) {
-    return writer.append(nullptr, kUtf16UnitSize) && writer.append(nullptr, (value.size() - offset) * kUtf16UnitSize) &&
-           writer.append(nullptr, kUtf16UnitSize);
-  }
-
   const uint8_t* bom = encoding == Endian::kBig ? kUtf16BomBig : kUtf16BomLittle;
 
   if VUNLIKELY (!writer.append(bom, kUtf16UnitSize)) {
     return false;
+  }
+
+  if (writer.is_size_only()) {
+    return writer.pad((value.size() - offset + 1U) * kUtf16UnitSize);
   }
 
   uint8_t chunk[256];
@@ -523,7 +437,7 @@ bool write_fixed_value(Writer& writer, const std::string& value, size_t size, si
   }
 
   if VUNLIKELY (!write_utf8_body(writer, value, maximum, false) ||
-                !write_zeroes(writer, size - sizeof(kUtf8Bom) - value.size() - 1U)) {
+                !writer.pad(size - sizeof(kUtf8Bom) - value.size() - 1U)) {
     return false;
   }
 
@@ -546,8 +460,7 @@ bool write_fixed_value(Writer& writer, const std::u16string& value, size_t size,
 
   const size_t encoded_size = (value.size() + 2U) * kUtf16UnitSize;
 
-  if VUNLIKELY (!write_utf16_body(writer, value, encoding, maximum, false) ||
-                !write_zeroes(writer, size - encoded_size)) {
+  if VUNLIKELY (!write_utf16_body(writer, value, encoding, maximum, false) || !writer.pad(size - encoded_size)) {
     return false;
   }
 

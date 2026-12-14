@@ -152,6 +152,11 @@ TEST_SUITE("base-Traits") {
     CHECK_FALSE(Traits::IsAtomic<WithBar>::value);
   }
 
+  TEST_CASE("RemoveCvref strips top-level qualifiers without decaying arrays or pointers") {
+    CHECK((std::is_same_v<Traits::RemoveCvref<const volatile int (&)[3]>, int[3]>));
+    CHECK((std::is_same_v<Traits::RemoveCvref<const int* const&&>, const int*>));
+  }
+
   TEST_CASE("IsSharedPtr detects std::shared_ptr specializations") {
     CHECK(Traits::IsSharedPtr<std::shared_ptr<int>>::value);
     CHECK(Traits::IsSharedPtr<std::shared_ptr<WithBar>>::value);
@@ -181,6 +186,7 @@ TEST_SUITE("base-Traits") {
     CHECK_FALSE(Traits::IsSharedPtr<Unrelated>::value);
     CHECK((std::is_same_v<Traits::RemoveSharedPtr<std::shared_ptr<int[]>>::Type, int>));
     CHECK((std::is_same_v<Traits::RemoveSharedPtr<DerivedBoundedArray>::Type, int>));
+    CHECK((std::is_same_v<Traits::RemoveSharedPtr<std::shared_ptr<int[][3]>>::Type, int[3]>));
   }
 
   TEST_CASE("RemoveSharedPtr unwraps element type from shared_ptr") {

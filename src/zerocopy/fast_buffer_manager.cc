@@ -554,7 +554,7 @@ struct FastBufferManager::Impl final {
   uint64_t identity{0};
   uint64_t pid_namespace{0};
   uint64_t time_namespace{0};
-  std::mutex mutex;
+  std::mutex mtx;
   std::unordered_map<uint64_t, FastBufferResource*, std::hash<uint64_t>, std::equal_to<>,
                      PoolAllocator<std::pair<const uint64_t, FastBufferResource*>>>
       resources;
@@ -603,7 +603,7 @@ void FastBufferManager::Impl::retire_owner(FastBufferResource* resource) noexcep
     return;
   }
 
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(mtx);
   resource->next = retired.load(std::memory_order_relaxed);
   retired.store(resource, std::memory_order_relaxed);
 }
@@ -616,7 +616,7 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
   FastBufferResource* pending = nullptr;
 
   {
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(mtx);
     pending = retired.exchange(nullptr, std::memory_order_relaxed);
   }
 
@@ -642,7 +642,7 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
       tail = tail->next;
     }
 
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(mtx);
     tail->next = retired.load(std::memory_order_relaxed);
     retired.store(busy, std::memory_order_relaxed);
   }
@@ -650,7 +650,7 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
 
 LocalImport FastBufferManager::Impl::import_local(uint64_t id, uint64_t generation,
                                                   zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(mtx);
   const auto iter = resources.find(id);
 
   if (iter == resources.end()) {
@@ -691,11 +691,6 @@ bool FastBufferManager::is_valid() const { return impl_->interface != nullptr; }
 
 FastBufferPluginInterface* FastBufferManager::get_interface() const { return impl_->interface.get(); }
 
-const zerocopy::FastBuffer::Buffer& FastBufferManager::native_buffer(
-    const zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  return static_cast<const FastBufferResource*>(buffer.handle)->native;
-}
-
 bool FastBufferManager::create(size_t size, const zerocopy::FastBuffer::Config& config,
                                zerocopy::FastBuffer::Buffer& buffer) noexcept {
   impl_->reclaim_retired();
@@ -734,7 +729,7 @@ void FastBufferManager::release(zerocopy::FastBuffer::Buffer& buffer) noexcept {
 
   auto* share = resource->share.load(std::memory_order_acquire);
   std::unique_lock stripe(share ? impl_->stripe_of(share->id) : impl_->stripes[0], std::defer_lock);
-  std::unique_lock registry(impl_->mutex, std::defer_lock);
+  std::unique_lock registry(impl_->mtx, std::defer_lock);
 
   if (share) {
     if (!share->owner) {
@@ -802,7 +797,7 @@ bool FastBufferManager::reclaim(const zerocopy::FastBuffer::Buffer& buffer) noex
   }
 
   {
-    std::lock_guard lock(impl_->mutex);
+    std::lock_guard lock(impl_->mtx);
 
     if VUNLIKELY (resource->references.load(std::memory_order_acquire) != 1) {
       return false;
@@ -895,7 +890,7 @@ bool FastBufferManager::export_handle(const zerocopy::FastBuffer::Buffer& buffer
       std::memcpy(reinterpret_cast<uint8_t*>(created->control + 1), native_descriptor.data(), size);
 
       {
-        std::lock_guard registry(impl_->mutex);
+        std::lock_guard registry(impl_->mtx);
 
         try {
           impl_->resources.emplace(created->id, resource);
@@ -1044,7 +1039,7 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   bool registered = false;
 
   {
-    std::lock_guard registry(impl_->mutex);
+    std::lock_guard registry(impl_->mtx);
 
     try {
       impl_->resources.emplace(id, resource.get());
@@ -1068,6 +1063,11 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   buffer.handle = resource.release();
   return true;
 #endif
+}
+
+const zerocopy::FastBuffer::Buffer& FastBufferManager::native_buffer(
+    const zerocopy::FastBuffer::Buffer& buffer) noexcept {
+  return static_cast<const FastBufferResource*>(buffer.handle)->native;
 }
 
 FastBufferManager::FastBufferManager() : impl_(std::make_unique<Impl>()) {

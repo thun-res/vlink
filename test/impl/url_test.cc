@@ -818,8 +818,13 @@ TEST_SUITE("impl-Url") {
 
   TEST_CASE("get_sort_index maps each scheme to its transport index") {
     CHECK_EQ(Url::get_sort_index("intra://t"), static_cast<int>(TransportType::kIntra));
+#ifdef __ANDROID__
+    CHECK_EQ(Url::get_sort_index("shm://t"), 0);
+    CHECK_EQ(Url::get_sort_index("shm2://t"), 0);
+#else
     CHECK_EQ(Url::get_sort_index("shm://t"), static_cast<int>(TransportType::kShm));
     CHECK_EQ(Url::get_sort_index("shm2://t"), static_cast<int>(TransportType::kShm2));
+#endif
     CHECK_EQ(Url::get_sort_index("zenoh://t"), static_cast<int>(TransportType::kZenoh));
     CHECK_EQ(Url::get_sort_index("dds://t"), static_cast<int>(TransportType::kDds));
     CHECK_EQ(Url::get_sort_index("ddsf://t"), static_cast<int>(TransportType::kDds));

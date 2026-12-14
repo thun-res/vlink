@@ -105,29 +105,92 @@ IntraNode::~IntraNode() = default;
 
 std::any IntraNode::get_native_handle() const { return this; }
 
-template <typename DataT>
-void IntraNode::deliver_data(MessageLoop* target_loop, uint32_t channel, const DataT& data) {
-  (void)channel;
+bool IntraNode::publish(IntraType type, uint32_t channel, const Bytes& msg_data) {
+  return publish_data(type, channel, msg_data);
+}
 
-  auto deliver = [this, target_loop, &data](NodeImpl* impl, const auto& callback) {
-    auto* loop = impl->get_message_loop();
+bool IntraNode::publish(IntraType type, uint32_t channel, Bytes&& msg_data) {
+  return publish_data(type, channel, std::move(msg_data));
+}
 
-    if (!loop) {
-      loop = pipeline_;
+bool IntraNode::publish(IntraType type, uint32_t channel, const IntraData& intra_data) {
+  return publish_data(type, channel, intra_data);
+}
+
+bool IntraNode::call(NodeImpl* requester, IntraType type, uint32_t channel, const Bytes& req_data,
+                     NodeImpl::MsgCallback&& callback, bool inline_if_same_thread, AckManager::RequestPtr ack_request) {
+  bool found = false;
+  bool result = false;
+  NodeImpl* server = nullptr;
+  NodeImpl::LoopGatePtr server_loop_gate;
+  MessageLoop* attached_loop = nullptr;
+  MessageLoop* target_loop = nullptr;
+
+  traverse_req_resp_callback(
+      [this, &found, &server, &attached_loop, &server_loop_gate, &target_loop](NodeImpl* impl, const auto&) {
+        if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
+          return;
+        }
+
+        if VUNLIKELY (found) {
+          const auto* transport = impl->get_target_transport<IntraTransport>();
+          VLOG_F(*transport, "Two identical service requests.");
+          return;
+        }
+
+        found = true;
+        server = impl;
+        attached_loop = impl->get_message_loop();
+
+        if (attached_loop) {
+          server_loop_gate = impl->get_loop_gate();
+          target_loop = attached_loop;
+        } else {
+          target_loop = pipeline_;
+        }
+      });
+
+  if (server) {
+    const bool in_same_thread = inline_if_same_thread && target_loop != nullptr &&
+                                (attached_loop ? NodeImpl::is_loop_gate_in_same_thread(server_loop_gate, attached_loop)
+                                               : target_loop->is_in_same_thread());
+
+    if (!target_loop || in_same_thread) {
+      result = deliver_request(server, requester, target_loop, req_data, std::move(callback), std::move(ack_request));
+    } else {
+      auto task = [weak_self = weak_from_this(), server, requester, target_loop, req_data = req_data,
+                   callback = std::move(callback), ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {
+        auto self = weak_self.lock();
+
+        if VUNLIKELY (!self) {
+          return;
+        }
+
+        static_cast<void>(self->deliver_request(server, requester, target_loop, req_data, std::move(callback),
+                                                std::move(ack_guard.request)));
+      };
+
+      result = attached_loop ? NodeImpl::post_to_loop_gate(server_loop_gate, attached_loop, std::move(task))
+                             : target_loop->post_task(std::move(task));
     }
-
-    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire) || loop != target_loop) {
-      return;
-    }
-
-    callback(data);
-  };
-
-  if constexpr (std::is_same_v<DataT, Bytes>) {
-    traverse_msg_callback(deliver);
-  } else {
-    traverse_intra_msg_callback(deliver);
   }
+
+  if (!found && type == IntraType::kQueue) {
+    return pipeline_->post_task([weak_self = weak_from_this(), requester, channel, req_data = req_data,
+                                 callback = std::move(callback),
+                                 ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {
+      auto self = weak_self.lock();
+
+      if (self && self->is_contains_impl(requester)) {
+        if VLIKELY (self->call(requester, IntraType::kDirect, channel, req_data, std::move(callback), true,
+                               ack_guard.request)) {
+          ack_guard.request.reset();
+        }
+      }
+    });
+  }
+
+  return result;
 }
 
 template <typename DataT>
@@ -288,16 +351,29 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
   }
 }
 
-bool IntraNode::publish(IntraType type, uint32_t channel, const Bytes& msg_data) {
-  return publish_data(type, channel, msg_data);
-}
+template <typename DataT>
+void IntraNode::deliver_data(MessageLoop* target_loop, uint32_t channel, const DataT& data) {
+  (void)channel;
 
-bool IntraNode::publish(IntraType type, uint32_t channel, Bytes&& msg_data) {
-  return publish_data(type, channel, std::move(msg_data));
-}
+  auto deliver = [this, target_loop, &data](NodeImpl* impl, const auto& callback) {
+    auto* loop = impl->get_message_loop();
 
-bool IntraNode::publish(IntraType type, uint32_t channel, const IntraData& intra_data) {
-  return publish_data(type, channel, intra_data);
+    if (!loop) {
+      loop = pipeline_;
+    }
+
+    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire) || loop != target_loop) {
+      return;
+    }
+
+    callback(data);
+  };
+
+  if constexpr (std::is_same_v<DataT, Bytes>) {
+    traverse_msg_callback(deliver);
+  } else {
+    traverse_intra_msg_callback(deliver);
+  }
 }
 
 bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLoop* target_loop, const Bytes& request,
@@ -389,82 +465,6 @@ bool IntraNode::deliver_request(NodeImpl* server, NodeImpl* requester, MessageLo
   }
 
   return true;
-}
-
-bool IntraNode::call(NodeImpl* requester, IntraType type, uint32_t channel, const Bytes& req_data,
-                     NodeImpl::MsgCallback&& callback, bool inline_if_same_thread, AckManager::RequestPtr ack_request) {
-  bool found = false;
-  bool result = false;
-  NodeImpl* server = nullptr;
-  NodeImpl::LoopGatePtr server_loop_gate;
-  MessageLoop* attached_loop = nullptr;
-  MessageLoop* target_loop = nullptr;
-
-  traverse_req_resp_callback(
-      [this, &found, &server, &attached_loop, &server_loop_gate, &target_loop](NodeImpl* impl, const auto&) {
-        if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
-          return;
-        }
-
-        if VUNLIKELY (found) {
-          const auto* transport = impl->get_target_transport<IntraTransport>();
-          VLOG_F(*transport, "Two identical service requests.");
-          return;
-        }
-
-        found = true;
-        server = impl;
-        attached_loop = impl->get_message_loop();
-
-        if (attached_loop) {
-          server_loop_gate = impl->get_loop_gate();
-          target_loop = attached_loop;
-        } else {
-          target_loop = pipeline_;
-        }
-      });
-
-  if (server) {
-    const bool in_same_thread = inline_if_same_thread && target_loop != nullptr &&
-                                (attached_loop ? NodeImpl::is_loop_gate_in_same_thread(server_loop_gate, attached_loop)
-                                               : target_loop->is_in_same_thread());
-
-    if (!target_loop || in_same_thread) {
-      result = deliver_request(server, requester, target_loop, req_data, std::move(callback), std::move(ack_request));
-    } else {
-      auto task = [weak_self = weak_from_this(), server, requester, target_loop, req_data = req_data,
-                   callback = std::move(callback), ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {
-        auto self = weak_self.lock();
-
-        if VUNLIKELY (!self) {
-          return;
-        }
-
-        static_cast<void>(self->deliver_request(server, requester, target_loop, req_data, std::move(callback),
-                                                std::move(ack_guard.request)));
-      };
-
-      result = attached_loop ? NodeImpl::post_to_loop_gate(server_loop_gate, attached_loop, std::move(task))
-                             : target_loop->post_task(std::move(task));
-    }
-  }
-
-  if (!found && type == IntraType::kQueue) {
-    return pipeline_->post_task([weak_self = weak_from_this(), requester, channel, req_data = req_data,
-                                 callback = std::move(callback),
-                                 ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {
-      auto self = weak_self.lock();
-
-      if (self && self->is_contains_impl(requester)) {
-        if VLIKELY (self->call(requester, IntraType::kDirect, channel, req_data, std::move(callback), true,
-                               ack_guard.request)) {
-          ack_guard.request.reset();
-        }
-      }
-    });
-  }
-
-  return result;
 }
 
 }  // namespace vlink

@@ -67,7 +67,7 @@
 
 // export
 #undef VLINK_EXPORT
-#ifdef VLINK_LIBRARY_STATIC
+#if defined(VLINK_LIBRARY_STATIC) || (defined(__MINGW32__) && !defined(VLINK_LIBRARY))
 #define VLINK_EXPORT
 #elif defined(_WIN32) || defined(__CYGWIN__)
 #ifdef VLINK_LIBRARY

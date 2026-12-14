@@ -1,0 +1,14 @@
+include = ["plugin_mode.toml"]
+overlay = ["process_hosts.toml"]
+
+[launcher]
+name = "seamless-process-group-demo"
+
+[[group]]
+name = "sensors"
+restart = "on_failure"
+
+[[group]]
+name = "perception"
+depends_on = ["group:sensors"]
+restart = "on_failure"

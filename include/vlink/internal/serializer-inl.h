@@ -107,7 +107,7 @@ inline const message_type_support_callbacks_t* get_ros2_msg_callbacks() noexcept
 template <typename T>
 inline constexpr Type get_type_of() noexcept {
   if constexpr (Traits::IsSharedPtr<T>::value) {
-    if constexpr (!std::is_same_v<typename T::weak_type, std::weak_ptr<typename T::element_type>>) {
+    if constexpr (std::is_array_v<typename Traits::IsSharedPtr<T>::Pointee>) {
       return kUnknownType;
     }
   }
@@ -553,9 +553,7 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
     }
   }
 
-  if constexpr (TypeT == kBytesType) {
-    des = Bytes::deep_copy(src.data(), src.size(), offset);
-  } else if constexpr (TypeT == kDynamicType) {
+  if constexpr (TypeT == kDynamicType) {
     using ReturnT = decltype(deref(src) >> des);
 
     if constexpr (std::is_convertible_v<ReturnT, bool>) {
@@ -621,12 +619,17 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
     if VUNLIKELY (offset > 0) {
       des = Bytes::deep_copy(des.data(), des.size(), offset);
     }
-  } else if constexpr (TypeT == kStringType) {
-    des = Bytes::deep_copy(reinterpret_cast<const uint8_t*>(deref(src).data()), deref(src).size(), offset);
-  } else if constexpr (TypeT == kCharsType) {
+  } else if constexpr (TypeT == kBytesType || TypeT == kStringType || TypeT == kCharsType || TypeT == kStandardType) {
+    const uint8_t* src_ptr = nullptr;
     size_t size = 0;
 
-    if constexpr (std::is_array_v<T>) {
+    if constexpr (TypeT == kBytesType || TypeT == kStringType) {
+      src_ptr = reinterpret_cast<const uint8_t*>(deref(src).data());
+      size = deref(src).size();
+    } else if constexpr (TypeT == kStandardType) {
+      src_ptr = reinterpret_cast<const uint8_t*>(&deref(src));
+      size = sizeof(RealType);
+    } else if constexpr (std::is_array_v<T>) {
       constexpr size_t kExtent = std::extent_v<T>;
       const auto* terminator = static_cast<const char*>(std::memchr(src, '\0', kExtent));
 
@@ -635,6 +638,7 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
         return false;
       }
 
+      src_ptr = reinterpret_cast<const uint8_t*>(src);
       size = static_cast<size_t>(terminator - src);
     } else {
       if VUNLIKELY (!src) {
@@ -642,10 +646,16 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
         return false;
       }
 
+      src_ptr = reinterpret_cast<const uint8_t*>(src);
       size = std::strlen(src);
     }
 
-    des = Bytes::deep_copy(reinterpret_cast<const uint8_t*>(src), size, offset);
+    if VLIKELY (offset == 0U) {
+      const auto view = Bytes::shallow_copy(src_ptr, size);
+      des = view;
+    } else {
+      des = Bytes::deep_copy(src_ptr, size, offset);
+    }
   } else if constexpr (TypeT == kStreamType) {
     std::stringstream ss;
     ss << deref(src);
@@ -657,9 +667,6 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
 
     const std::string str = ss.str();
     des = Bytes::deep_copy(reinterpret_cast<const uint8_t*>(str.data()), str.size(), offset);
-  } else if constexpr (TypeT == kStandardType) {
-    const auto* src_ptr = reinterpret_cast<const uint8_t*>(&deref(src));
-    des = Bytes::deep_copy(src_ptr, sizeof(RealType), offset);
   } else if constexpr (TypeT == kStandardPtrType) {
     if VUNLIKELY (!src) {
       VLOG_T("Serializer: Standard ptr source is null.");

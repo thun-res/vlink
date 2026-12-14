@@ -144,7 +144,7 @@ class PerceptionDialog : public QDialog {
   class MainWindow* window_{nullptr};
 
   vlink::ProxyAPI::DataCallback data_callback_;
-  std::mutex data_mutex_;
+  std::mutex data_mtx_;
   class CameraDialog* camera_dialog_{nullptr};
 
   std::unordered_map<std::string, UrlContext> url_ctx_;

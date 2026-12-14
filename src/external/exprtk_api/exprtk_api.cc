@@ -28,10 +28,12 @@
 
 namespace vlink {
 
+// ExprtkSymbolTable::Impl
 struct ExprtkSymbolTable::Impl final {
   exprtk::symbol_table<double> symbol_table;
 };
 
+// ExprtkExpression::Impl
 struct ExprtkExpression::Impl final {
   exprtk::expression<double> expression;
   bool compiled{false};

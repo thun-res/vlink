@@ -109,11 +109,11 @@ struct ProxyAPI::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
     std::shared_ptr<SubGate> gate;
   };
 
-  std::atomic<uint32_t> control_error_count{0};
+  std::atomic<uint32_t> control_error_count{0U};
   std::atomic<ProxyAPI::Mode> mode{ProxyAPI::kOffline};
   std::atomic<ProxyAPI::Error> error{ProxyAPI::kNoError};
-  std::atomic<uint64_t> sys_time{0};
-  std::atomic<uint64_t> boot_time{0};
+  std::atomic<uint64_t> sys_time{0U};
+  std::atomic<uint64_t> boot_time{0U};
   std::atomic<double> cpu_usage{0};
   std::atomic<double> memory_usage{0};
   std::atomic_bool is_connected{false};
@@ -122,7 +122,7 @@ struct ProxyAPI::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
 
   ProxyAPI::Config config;
   std::string native_ip;
-  uint32_t control_id{0};
+  uint32_t control_id{0U};
 #if VLINK_PROXY_ENABLE_HANDSHAKE
   std::string token;
   std::shared_mutex token_mtx;
@@ -151,8 +151,8 @@ struct ProxyAPI::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
   std::shared_mutex direct_mtx;
   std::mutex direct_sync_mtx;
   bool direct_stopped{false};
-  std::atomic<uint64_t> direct_sync_gen{0};
-  std::atomic<uint64_t> direct_synced_gen{0};
+  std::atomic<uint64_t> direct_sync_gen{0U};
+  std::atomic<uint64_t> direct_synced_gen{0U};
   std::deque<ProxyAPI::Control> pending_async_controls;
 
   std::shared_ptr<ProxyAPI::ConnectCallback> connect_callback;
@@ -652,14 +652,6 @@ std::string ProxyAPI::get_current_machine_id() const {
   return impl_->machine_id;
 }
 
-bool ProxyAPI::is_same_machine(const std::string& hostname, const std::string& machine_id,
-                               const std::vector<std::string>& ip_list) const {
-  std::shared_lock lock(impl_->version_mtx);
-  return !hostname.empty() && !ip_list.empty() && impl_->hostname == hostname &&
-         (machine_id.empty() || impl_->machine_id.empty() || impl_->machine_id == machine_id) &&
-         std::is_permutation(impl_->ip_list.begin(), impl_->ip_list.end(), ip_list.begin(), ip_list.end());
-}
-
 uint64_t ProxyAPI::get_current_sys_time() const {
   std::shared_lock time_state_lock(impl_->time_state_mtx);
 
@@ -861,6 +853,14 @@ void ProxyAPI::on_end() {
   deferred_retired_pubs.clear();
 
   MessageLoop::on_end();
+}
+
+bool ProxyAPI::is_same_machine(const std::string& hostname, const std::string& machine_id,
+                               const std::vector<std::string>& ip_list) const {
+  std::shared_lock lock(impl_->version_mtx);
+  return !hostname.empty() && !ip_list.empty() && impl_->hostname == hostname &&
+         (machine_id.empty() || impl_->machine_id.empty() || impl_->machine_id == machine_id) &&
+         std::is_permutation(impl_->ip_list.begin(), impl_->ip_list.end(), ip_list.begin(), ip_list.end());
 }
 
 bool ProxyAPI::send_control_sync(const Control& control) {

@@ -110,8 +110,8 @@ TEST_SUITE("impl-AbstractFactory") {
 
   TEST_CASE("deferred removal callback teardown re-entering remove_impl preserves has_impl") {
     struct RemoveOnDestroy final {
-      FactoryTestObject* obj;
-      FactoryTestNode* peer;
+      FactoryTestObject* obj{nullptr};
+      FactoryTestNode* peer{nullptr};
       RemoveOnDestroy(FactoryTestObject* o, FactoryTestNode* p) : obj(o), peer(p) {}
       ~RemoveOnDestroy() { obj->remove_impl(peer); }
       RemoveOnDestroy(const RemoveOnDestroy&) = delete;
@@ -156,8 +156,8 @@ TEST_SUITE("impl-AbstractFactory") {
 
     {
       struct DispatchOnDestroy final {
-        FactoryTestObject* obj;
-        FactoryTestNode* peer;
+        FactoryTestObject* obj{nullptr};
+        FactoryTestNode* peer{nullptr};
         DispatchOnDestroy(FactoryTestObject* o, FactoryTestNode* p) : obj(o), peer(p) {}
         ~DispatchOnDestroy() { static_cast<void>(obj->invoke_msg_callback(peer, Bytes{})); }
         DispatchOnDestroy(const DispatchOnDestroy&) = delete;

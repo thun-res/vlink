@@ -326,7 +326,7 @@ class MainWindow : public QMainWindow {
   vlink::ProxyAPI::DataCallback data_callback_;
   vlink::ProxyAPI::DataCallback data_callback2_;
   vlink::ProxyAPI::InfoCallback info_callback_;
-  std::shared_mutex data_mutex_;
+  std::shared_mutex data_mtx_;
 
   std::unordered_map<std::string, QTreeWidgetItem*> zerocopy_item_map_;
 

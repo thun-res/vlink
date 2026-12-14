@@ -1185,7 +1185,7 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
   google::protobuf::Descriptor* target_desc = nullptr;
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     select_urls_.clear();
 
@@ -1696,7 +1696,7 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
 
   auto data_callback = [this](const vlink::ProxyAPI::Data& proxy_data) {
     if (select_urls_.count(proxy_data.url) == 0) {
-      std::lock_guard lock(data_mutex_);
+      std::lock_guard lock(data_mtx_);
 
       if (data_callback_) {
         data_callback_(proxy_data);
@@ -1738,18 +1738,18 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
     auto* parent_dialog = qobject_cast<Point3DDialog*>(parent);
 
     if (parent_dialog != nullptr) {
-      std::lock_guard plock(parent_dialog->data_mutex_);
+      std::lock_guard plock(parent_dialog->data_mtx_);
       parent_dialog->data_callback_ = std::move(data_callback);
     } else {
       auto* perception_dialog = qobject_cast<PerceptionDialog*>(parent);
 
       if (perception_dialog != nullptr) {
-        std::lock_guard plock(perception_dialog->data_mutex_);
+        std::lock_guard plock(perception_dialog->data_mtx_);
         perception_dialog->data_callback_ = std::move(data_callback);
       }
     }
   } else {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = std::move(data_callback);
   }
 }
@@ -1779,22 +1779,22 @@ CameraDialog::~CameraDialog() {
   auto* parent_dialog = qobject_cast<Point3DDialog*>(parent());
 
   if (parent_dialog != nullptr) {
-    std::lock_guard lock(parent_dialog->data_mutex_);
+    std::lock_guard lock(parent_dialog->data_mtx_);
     parent_dialog->data_callback_ = nullptr;
   } else {
     auto* perception_dialog = qobject_cast<PerceptionDialog*>(parent());
 
     if (perception_dialog != nullptr) {
-      std::lock_guard lock(perception_dialog->data_mutex_);
+      std::lock_guard lock(perception_dialog->data_mtx_);
       perception_dialog->data_callback_ = nullptr;
     } else if (!parent() && window_) {
-      std::lock_guard lock(window_->data_mutex_);
+      std::lock_guard lock(window_->data_mtx_);
       window_->data_callback_ = nullptr;
     }
   }
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
 
     data_callback_ = nullptr;
   }

@@ -152,8 +152,8 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
     ImplType type{kPublisher};
   };
 
-  std::atomic<uint32_t> control_id{0};
-  std::atomic<uint64_t> control_generation{0};
+  std::atomic<uint32_t> control_id{0U};
+  std::atomic<uint64_t> control_generation{0U};
   std::atomic<ProxyAPI::Mode> mode{ProxyAPI::kOffline};
 
   std::string current_host_name;
@@ -162,7 +162,7 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::string native_ip;
   std::string token;
 
-  size_t real_max_packet_size{0};
+  size_t real_max_packet_size{0U};
 
   ProxyServer::Config config;
 
@@ -182,7 +182,7 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
 
   bool filter_by_process{false};
   std::vector<std::string> filter_list;
-  uint32_t filter_type{0};
+  uint32_t filter_type{0U};
 
   std::unordered_map<std::string, PubEntry> pub_ptr_map;
   std::unordered_map<std::string, ProxySubEntry> sub_ptr_map;
@@ -267,18 +267,72 @@ ProxyServer::ProxyServer(const Config& config) : impl_(std::make_unique<Impl>())
     }
   }
 
-  if VUNLIKELY (ProxyServerGlobal::get().has_init.load(std::memory_order_acquire)) {
+  bool expected_init = false;
+
+  if VUNLIKELY (!ProxyServerGlobal::get().has_init.compare_exchange_strong(expected_init, true,
+                                                                           std::memory_order_acq_rel)) {
     VLOG_F("ProxyServer: Already initialized.");
     return;
   }
+
+  ProxyServerGlobal::get().has_quit.store(false, std::memory_order_release);
+
+  struct ProxyInitRollback final {
+    ProxyServer& self;
+    bool committed{false};
+    ~ProxyInitRollback() {
+      if (!committed) {
+        ProxyServerGlobal::get().has_quit.store(true, std::memory_order_release);
+        self.quit(true);
+        self.wait_for_quit();
+
+        if (self.impl_) {
+          if (self.impl_->bridge_api) {
+            self.impl_->bridge_api->quit(true);
+            self.impl_->bridge_api->wait_for_quit();
+            self.impl_->bridge_api->register_data_callback({});
+            self.impl_->bridge_api->register_info_callback({});
+            self.impl_->bridge_api->register_connect_callback({});
+            self.impl_->bridge_api->register_error_callback({});
+            self.impl_->bridge_pubs.clear();
+          }
+
+          self.impl_->forward_loop.quit(true);
+          self.impl_->forward_loop.wait_for_quit();
+          self.impl_->runnable_interface_list.clear();
+          self.impl_->time_timer.stop();
+          self.impl_->info_timer.stop();
+
+          if (self.impl_->discovery_viewer) {
+            self.impl_->discovery_viewer->quit(true);
+            self.impl_->discovery_viewer->wait_for_quit();
+          }
+
+#if VLINK_PROXY_ENABLE_HANDSHAKE
+          self.impl_->handshake_srv.reset();
+#endif
+          self.impl_->data_sub.reset();
+          self.impl_->bridge_api.reset();
+          self.impl_->data_pub.reset();
+          self.impl_->time_pub.reset();
+          self.impl_->info_pub.reset();
+          self.impl_->control_sub.reset();
+          self.impl_->discovery_viewer.reset();
+          self.impl_->runnable_plugin.clear();
+        }
+
+        ProxyServerGlobal::get().has_quit.store(false, std::memory_order_release);
+        ProxyServerGlobal::get().has_init.store(false, std::memory_order_release);
+      }
+    }
+  } rollback_guard{*this};
 
 #if VLINK_PROXY_ENABLE_HANDSHAKE
   impl_->token = Uuid::random_hex();
   // CLOG_I("ProxyServer: Auth token issued (prefix=%.8s..., length=%zu).", impl_->token.c_str(), impl_->token.size());
 #endif
 
-  // intra_bind
-  static std::string intra_bind = Utils::get_env("VLINK_INTRA_BIND");
+  const std::string intra_bind = Utils::get_env("VLINK_INTRA_BIND");
 
   if (!intra_bind.empty()) {
     impl_->has_intra_bind = true;
@@ -292,7 +346,7 @@ ProxyServer::ProxyServer(const Config& config) : impl_(std::make_unique<Impl>())
   init_runnable();
   init_bridge();
 
-  ProxyServerGlobal::get().has_init.store(true, std::memory_order_release);
+  rollback_guard.committed = true;
 }
 
 ProxyServer::~ProxyServer() {
@@ -362,6 +416,9 @@ ProxyServer::~ProxyServer() {
   impl_->discovery_viewer.reset();
 
   impl_->runnable_plugin.clear();
+
+  ProxyServerGlobal::get().has_quit.store(false, std::memory_order_release);
+  ProxyServerGlobal::get().has_init.store(false, std::memory_order_release);
 }
 
 std::string ProxyServer::get_token() const { return impl_->token; }
@@ -521,8 +578,10 @@ void ProxyServer::on_task_timeout(MessageLoop::Callback&& callback, uint32_t ela
 void ProxyServer::init_shm_roudi() {
 #ifdef VLINK_SUPPORT_SHM
 
-  if (impl_->config.use_iox) {
-    // VLOG_I("IOX Strategy: ", iox_strategy);
+  if (impl_->config.use_iox && !ShmTransport::has_roudi_inited()) {
+    if VUNLIKELY (ShmTransport::has_roudi_running()) {
+      VLOG_F("ProxyServer: RouDi is already running. Disable the embedded RouDi to use the existing instance.");
+    }
 
     std::string shm_roudi_name = Utils::get_app_name() + "_" + Utils::get_pid_str();
 
@@ -857,6 +916,21 @@ void ProxyServer::init_server() {
   impl_->discovery_viewer->async_run();
 }
 
+void ProxyServer::init_runnable() {
+  for (const auto& runnable_name : impl_->config.runnable_list) {
+    CLOG_I("ProxyServer: Load runnable plugin [%s].", runnable_name.c_str());
+    const std::string plugin_name = impl_->config.runnable_prefix + runnable_name;
+    auto runnable = impl_->runnable_plugin.load<RunablePluginInterface>(
+        plugin_name, impl_->config.runnable_version_major, impl_->config.runnable_version_minor);
+
+    if (runnable) {
+      auto plugin_complex_id = impl_->runnable_plugin.get_plugin_complex_id<RunablePluginInterface>(plugin_name);
+      runnable->set_name(plugin_complex_id);
+      impl_->runnable_interface_list.emplace_back(std::move(runnable));
+    }
+  }
+}
+
 void ProxyServer::init_bridge() {
   if (!impl_->config.bridge) {
     return;
@@ -1174,21 +1248,6 @@ bool ProxyServer::forward_bridge_data(const void* data) {
   }
 
   return mirrored || shared_shm;
-}
-
-void ProxyServer::init_runnable() {
-  for (const auto& runnable_name : impl_->config.runnable_list) {
-    CLOG_I("ProxyServer: Load runnable plugin [%s].", runnable_name.c_str());
-    const std::string plugin_name = impl_->config.runnable_prefix + runnable_name;
-    auto runnable = impl_->runnable_plugin.load<RunablePluginInterface>(
-        plugin_name, impl_->config.runnable_version_major, impl_->config.runnable_version_minor);
-
-    if (runnable) {
-      auto plugin_complex_id = impl_->runnable_plugin.get_plugin_complex_id<RunablePluginInterface>(plugin_name);
-      runnable->set_name(plugin_complex_id);
-      impl_->runnable_interface_list.emplace_back(std::move(runnable));
-    }
-  }
 }
 
 void ProxyServer::send_time() {

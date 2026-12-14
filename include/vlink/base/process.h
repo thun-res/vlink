@@ -28,8 +28,7 @@
  * @details
  * @c vlink::Process spawns a single child program at a time and exposes a QProcess-style
  * surface for inspecting its lifecycle, reading captured output, writing to its standard
- * input, and triggering termination.  Output capture, exit notification, and timer-driven
- * polling all run on an internal monitor thread.
+ * input, and triggering termination.  An internal thread monitors output and child exit.
  *
  * Capability groups exposed by the class:
  *
@@ -57,6 +56,10 @@
  *
  * @note
  * - Callbacks run on the monitor thread or synchronously in the calling operation; protect shared state accordingly.
+ * - Nested waits in a ready-read callback defer further read notifications on that thread. Restarting there
+ *   delivers any exit deferred on the same thread before the new start and discards unread output and pending read
+ * notifications.
+ * - Exit notifications on another thread may finish after a restart. They use the callbacks registered at exit.
  * - The destructor first sends @c SIGTERM, drains pending I/O, then optionally escalates to
  *   @c SIGKILL after @c kDestructorWaitTimeoutMs (5000 ms) before joining.
  * - The class is non-copyable and non-movable.
@@ -91,6 +94,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -346,6 +350,28 @@ class VLINK_EXPORT Process {
   [[nodiscard]] bool get_inherit_environment() const;
 
   /**
+   * @brief Controls whether child processes are placed into an isolated process group / job.
+   *
+   * @details
+   * On POSIX, both the child (before @c exec*) and parent call @c setpgid(pid, pid), and
+   * @c terminate() / @c kill() signal the negative process group ID so descendant processes in
+   * the group are terminated together even if the direct child exits early (call @c kill()
+   * explicitly to sweep lingering descendants; @c close() without force only clears tracking).
+   * On Windows, the child is assigned to a @c JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE Job Object, so
+   * closing or destroying the @c Process handle terminates any remaining processes in the job.
+   *
+   * @param enabled  @c true to isolate the child into its own process group / job.
+   */
+  void set_create_group(bool enabled);
+
+  /**
+   * @brief Reports whether process-group / job isolation is enabled for the next @c start() call.
+   *
+   * @return @c true when isolation is enabled.
+   */
+  [[nodiscard]] bool get_create_group() const;
+
+  /**
    * @brief Sets the working directory used at the next @c start() call.
    *
    * @param dir  Absolute path the child should @c chdir to before executing the program.
@@ -360,7 +386,7 @@ class VLINK_EXPORT Process {
   [[nodiscard]] std::string get_working_directory() const;
 
   /**
-   * @brief Installs a callback fired when the @c Error state changes.
+   * @brief Installs a callback fired on the first error of each run.
    *
    * @param callback  Callback invoked on the monitor thread or by the calling operation.
    */
@@ -430,7 +456,7 @@ class VLINK_EXPORT Process {
   bool wait_for_started(int msecs = kDefaultWaitTimeoutMs);
 
   /**
-   * @brief Blocks until the child terminates or the timeout elapses.
+   * @brief Blocks until the current child terminates or the timeout elapses.
    *
    * @param msecs  Maximum wait in milliseconds.  Default: @c kDefaultWaitTimeoutMs.
    * @return @c true when the child has exited within the timeout.
@@ -441,7 +467,7 @@ class VLINK_EXPORT Process {
    * @brief Blocks until new pipe data becomes available or the timeout elapses.
    *
    * @param msecs  Maximum wait in milliseconds.  Default: @c kDefaultWaitTimeoutMs.
-   * @return @c true when data is now available on stdout or stderr.
+   * @return @c true for new stdout or stderr data from the current child. A restart ends the wait.
    */
   bool wait_for_ready_read(int msecs = kDefaultWaitTimeoutMs);
 
@@ -461,6 +487,9 @@ class VLINK_EXPORT Process {
 
   /**
    * @brief Sends @c SIGTERM and optionally escalates to @c kill() after the wait timeout.
+   *
+   * @details A new child started by an exit callback is left running. With POSIX process groups
+   * enabled, @c close(true) also kills remaining group members after the direct child exits.
    *
    * @param force_kill_on_timeout  When @c true and the child has not exited within
    *                               @c kDefaultWaitTimeoutMs, @c kill() is invoked.  On
@@ -636,7 +665,13 @@ class VLINK_EXPORT Process {
   static bool start_detached(const std::string& program, const std::vector<std::string>& arguments = {});
 
  private:
+  struct ExitResult;
+  struct ReadDispatch;
+
+  enum class ReadChannel : uint8_t { kBoth, kStdout, kStderr };
+
   struct ReadResult final {
+    uint64_t run_id{0U};
     bool has_stdout_data{false};
     bool has_stderr_data{false};
     bool truncated{false};
@@ -645,17 +680,21 @@ class VLINK_EXPORT Process {
 
   size_t write_buffer(const uint8_t* data, size_t size, int timeout_ms);
 
-  void set_state(State state);
+  void signal_process_locked(bool force);
+
+  bool wait_for_exit(uint64_t run_id, int msecs);
+
+  void mark_finished();
 
   void set_error(Error error);
 
   void cleanup();
 
-  ReadResult read_from_pipes();
+  ReadResult read_from_pipes(ReadChannel channel = ReadChannel::kBoth);
 
-  void report_read_result(const ReadResult& result, bool notify_data = true);
+  void report_read_result(ReadResult result, bool notify_data = true, ExitResult* finished = nullptr);
 
-  void read_from_pipes_with_lock();
+  void read_from_pipes_with_lock(uint64_t run_id);
 
   bool setup_pipes();
 
@@ -663,15 +702,14 @@ class VLINK_EXPORT Process {
 
   void monitor_thread();
 
-  void start_monitor_thread();
-
   void stop_monitor_thread();
 
-  void handle_process_exit(int exit_code, ExitStatus status);
+  void handle_process_exit(uint64_t run_id, int raw_status);
 
-  void invoke_callbacks_outside_lock(Error error_to_report, bool has_finished, int exit_code_to_report,
-                                     ExitStatus exit_status_to_report, State state_to_report, bool has_state_changed,
-                                     bool has_stdout_data, bool has_stderr_data);
+  void invoke_exit_callbacks(ReadDispatch& dispatch);
+
+  void invoke_callbacks_outside_lock(Error error_to_report, std::optional<State> state = {},
+                                     const ReadResult* read = nullptr);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

@@ -1119,6 +1119,7 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
 
   const std::vector<ProcessCheck> process_checks = {
       {"* Check proxy running...", "proxy", "vlink-proxy", "vlink-proxy.exe", true, "Proxy"},
+      {"* Check launcher running...", "launcher", "vlink-launcher", "vlink-launcher.exe", false, "Launcher"},
       {"* Check bag running...", "bag", "vlink-bag", "vlink-bag.exe", false, "Bag"},
       {"* Check trigger running...", "trigger", "vlink-trigger", "vlink-trigger.exe", false, "Trigger"},
       {"* Check parse running...", "parse", "vlink-parse", "vlink-parse.exe", false, "Parse"},
@@ -1241,6 +1242,12 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
     check_flag(ctx, "- Check proxy enabled...", "VLINK_ENABLE_PROXY", true);
 #else
     check_flag(ctx, "- Check proxy enabled...", "VLINK_ENABLE_PROXY", false);
+#endif
+
+#ifdef VLINK_ENABLE_LAUNCHER
+    check_flag(ctx, "- Check launcher enabled...", "VLINK_ENABLE_LAUNCHER", true);
+#else
+    check_flag(ctx, "- Check launcher enabled...", "VLINK_ENABLE_LAUNCHER", false);
 #endif
 
 #ifdef VLINK_ENABLE_VIEWER

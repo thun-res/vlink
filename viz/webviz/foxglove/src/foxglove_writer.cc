@@ -68,80 +68,6 @@ static flatbuffers::Offset<fg::Quaternion> euler_quaternion(Builder& b, double r
                               cr * cp * cy + sr * sp * sy);
 }
 
-bool validate_foxglove_mapping(const MessageMapping& mapping) {
-  if (!mapping.entity_path.empty() || mapping.is_static) {
-    return false;
-  }
-
-  if (!mapping.converter.empty()) {
-    return mapping.fields.empty() && (mapping.converter == "send_time" || mapping.converter == "passthrough" ||
-                                      !native_ser(mapping.converter).empty());
-  }
-
-  const auto bfbs = foxglove_schema(mapping.target);
-
-  if (bfbs.empty() || mapping.schema_encoding != "flatbuffer") {
-    return false;
-  }
-
-  const auto* schema = reflection::GetSchema(bfbs.data());
-
-  for (const auto& field : mapping.fields) {
-    FieldPath path;
-
-    if (!parse_field_path(field.target, path, true) || path.empty()) {
-      return false;
-    }
-
-    const auto* object = schema->root_table();
-    const reflection::Type* type = nullptr;
-    auto base = reflection::Obj;
-
-    for (const auto& step : path) {
-      if (!step.name.empty()) {
-        if (base != reflection::Obj || !object) {
-          return false;
-        }
-
-        const auto* member = object->fields()->LookupByKey(step.name.c_str());
-
-        if (!member) {
-          return false;
-        }
-
-        type = member->type();
-        base = type->base_type();
-      }
-
-      if (step.indexed) {
-        if (!type || base != reflection::Vector) {
-          return false;
-        }
-
-        base = type->element();
-      }
-
-      object = type && base == reflection::Obj ? schema->objects()->Get(type->index()) : nullptr;
-    }
-
-    if (field.time_scale &&
-        (!object || !object->is_struct() ||
-         (object->name()->string_view() != "foxglove.Time" && object->name()->string_view() != "foxglove.Duration"))) {
-      return false;
-    }
-
-    if (field.expression && !flatbuffers::IsScalar(base) && !field.time_scale) {
-      return false;
-    }
-
-    if (field.time_scale != 0U && FieldReader({}, &mapping).has_descendant(field.target)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 bool write_foxglove_mapping(std::string_view schema, const FieldReader& fields, Builder& builder) {
   const auto bfbs = foxglove_schema(schema);
 
@@ -586,6 +512,80 @@ bool write_foxglove_native(const std::string& ser, const Bytes& raw, Builder& b,
     schema = "foxglove.Log";
   } else {
     return false;
+  }
+
+  return true;
+}
+
+bool validate_foxglove_mapping(const MessageMapping& mapping) {
+  if (!mapping.entity_path.empty() || mapping.is_static) {
+    return false;
+  }
+
+  if (!mapping.converter.empty()) {
+    return mapping.fields.empty() && (mapping.converter == "send_time" || mapping.converter == "passthrough" ||
+                                      !native_ser(mapping.converter).empty());
+  }
+
+  const auto bfbs = foxglove_schema(mapping.target);
+
+  if (bfbs.empty() || mapping.schema_encoding != "flatbuffer") {
+    return false;
+  }
+
+  const auto* schema = reflection::GetSchema(bfbs.data());
+
+  for (const auto& field : mapping.fields) {
+    FieldPath path;
+
+    if (!parse_field_path(field.target, path, true) || path.empty()) {
+      return false;
+    }
+
+    const auto* object = schema->root_table();
+    const reflection::Type* type = nullptr;
+    auto base = reflection::Obj;
+
+    for (const auto& step : path) {
+      if (!step.name.empty()) {
+        if (base != reflection::Obj || !object) {
+          return false;
+        }
+
+        const auto* member = object->fields()->LookupByKey(step.name.c_str());
+
+        if (!member) {
+          return false;
+        }
+
+        type = member->type();
+        base = type->base_type();
+      }
+
+      if (step.indexed) {
+        if (!type || base != reflection::Vector) {
+          return false;
+        }
+
+        base = type->element();
+      }
+
+      object = type && base == reflection::Obj ? schema->objects()->Get(type->index()) : nullptr;
+    }
+
+    if (field.time_scale &&
+        (!object || !object->is_struct() ||
+         (object->name()->string_view() != "foxglove.Time" && object->name()->string_view() != "foxglove.Duration"))) {
+      return false;
+    }
+
+    if (field.expression && !flatbuffers::IsScalar(base) && !field.time_scale) {
+      return false;
+    }
+
+    if (field.time_scale != 0U && FieldReader({}, &mapping).has_descendant(field.target)) {
+      return false;
+    }
   }
 
   return true;

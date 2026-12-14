@@ -176,7 +176,7 @@ class VLINK_EXPORT ObjectPoolBase {
   Policy policy_{kPolicyNone};
   size_t max_size_{0};
 
-  mutable std::mutex mutex_;
+  mutable std::mutex mtx_;
 
   size_t borrowed_{0};
   size_t live_count_{0};
@@ -324,6 +324,22 @@ class ObjectPool : public ObjectPoolBase, public std::enable_shared_from_this<Ob
 ////////////////////////////////////////////////////////////////
 
 template <typename T>
+inline void ObjectPool<T>::PoolDeleter::operator()(T* ptr) const noexcept {
+  if VUNLIKELY (!ptr) {
+    return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  auto sp = weak_pool.lock();
+
+  if (sp) {
+    std::unique_ptr<T> u(ptr);
+    sp->release(std::move(u));
+  } else {
+    delete ptr;
+  }
+}
+
+template <typename T>
 inline ObjectPool<T>::ObjectPool(FactoryCallback factory_callback, size_t initial_size, size_t max_size,
                                  ResetCallback reset_callback, Policy policy)
     : ObjectPoolBase(max_size, initial_size, policy),
@@ -420,13 +436,13 @@ inline void ObjectPool<T>::give_back(T* ptr) {
 
 template <typename T>
 inline ObjectPoolBase::Stats ObjectPool<T>::stats() const {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   return {pool_.size(), borrowed_, total_created_, max_size_};
 }
 
 template <typename T>
 inline size_t ObjectPool<T>::size() const {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   return pool_.size();
 }
 
@@ -437,7 +453,7 @@ inline typename ObjectPool<T>::FactoryCallback ObjectPool<T>::get_default_factor
 
 template <typename T>
 inline std::unique_ptr<T> ObjectPool<T>::acquire() {
-  std::unique_lock lock(mutex_);
+  std::unique_lock lock(mtx_);
 
   if VLIKELY (!pool_.empty()) {
     std::unique_ptr<T> obj = std::move(pool_.back());
@@ -490,7 +506,7 @@ inline void ObjectPool<T>::release(std::unique_ptr<T> obj) noexcept {
   }
 
   {
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(mtx_);
 
     if VLIKELY (borrowed_ > 0) {
       --borrowed_;
@@ -503,22 +519,6 @@ inline void ObjectPool<T>::release(std::unique_ptr<T> obj) noexcept {
         --live_count_;        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     }
-  }
-}
-
-template <typename T>
-inline void ObjectPool<T>::PoolDeleter::operator()(T* ptr) const noexcept {
-  if VUNLIKELY (!ptr) {
-    return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  auto sp = weak_pool.lock();
-
-  if (sp) {
-    std::unique_ptr<T> u(ptr);
-    sp->release(std::move(u));
-  } else {
-    delete ptr;
   }
 }
 

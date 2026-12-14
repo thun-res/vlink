@@ -138,7 +138,8 @@ class DdscFactory final {
 
   static std::shared_ptr<ddsc::DataWriter> create_datawriter(uint8_t type, const DdscTransport& transport,
                                                              ddsc::Publisher* publisher, ddsc::Topic* topic,
-                                                             dds_listener_t* listener = nullptr);
+                                                             dds_listener_t* listener = nullptr,
+                                                             bool rpc_request = false);
 
   static std::shared_ptr<ddsc::DataReader> create_datareader(uint8_t type, const DdscTransport& transport,
                                                              ddsc::Subscriber* subscriber, ddsc::Topic* topic,

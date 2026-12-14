@@ -83,140 +83,6 @@ static void compute_box_corners(const ObjectData& obj, osg::Vec3d corners[8], do
   }
 }
 
-uint32_t get_class_color(uint32_t class_id) { return kClassColors[class_id % kClassColorCount]; }
-
-const char* get_class_name(uint32_t class_id) {
-  static constexpr const char* kClassNames[] = {
-      "unknown",
-      "car",
-      "truck",
-      "bus",
-      "trailer",
-      "motorcycle",
-      "bicycle",
-      "pedestrian",
-      "animal",
-      "cone",
-      "barrier",
-      "debris",
-      "vehicle",
-      "large_vehicle",
-      "train",
-      "emergency",
-      "construction",
-      "tractor",
-      "van",
-      "pickup",
-      "minibus",
-      "suv",
-      "tricycle",
-      "moped",
-      "stroller",
-      "wheelchair",
-      "cart",
-      "dog",
-      "cat",
-      "bird",
-      "dummy",
-      "other",
-      "sedan",
-      "hatchback",
-      "coupe",
-      "convertible",
-      "sports_car",
-      "wagon",
-      "mpv",
-      "crossover",
-      "rv",
-      "ambulance",
-      "fire_truck",
-      "police",
-      "taxi",
-      "school_bus",
-      "concrete_mixer",
-      "dump_truck",
-      "tanker",
-      "flatbed",
-      "semi_trailer",
-      "forklift",
-      "excavator",
-      "bulldozer",
-      "crane",
-      "road_roller",
-      "sweeper",
-      "sprinkler",
-      "garbage_truck",
-      "delivery",
-      "scooter",
-      "skateboard",
-      "segway",
-      "e_bike",
-      "e_scooter",
-      "child",
-      "adult",
-      "cyclist",
-      "rider",
-      "runner",
-      "crowd",
-      "sitting",
-      "lying",
-      "standing",
-      "crouching",
-      "horse",
-      "cow",
-      "sheep",
-      "deer",
-      "rabbit",
-      "squirrel",
-      "traffic_cone",
-      "bollard",
-      "water_barrier",
-      "jersey_wall",
-      "guardrail",
-      "curb",
-      "fence",
-      "wall",
-      "pole",
-      "sign",
-      "signal",
-      "light",
-      "fire_hydrant",
-      "mailbox",
-      "trash_can",
-      "bench",
-      "vegetation",
-      "tree",
-      "bush",
-      "rock",
-      "pothole",
-      "speed_bump",
-      "manhole",
-      "puddle",
-      "road_crack",
-      "tire",
-      "box",
-      "pallet",
-      "container",
-      "noise_barrier",
-      "overpass",
-      "bridge",
-      "tunnel",
-      "building",
-      "parking_lot",
-      "crosswalk",
-      "stop_line",
-      "arrow",
-      "zebra",
-  };
-  static constexpr size_t kClassNameCount = sizeof(kClassNames) / sizeof(kClassNames[0]);
-
-  if (class_id < kClassNameCount) {
-    return kClassNames[class_id];
-  }
-
-  return "obj";
-}
-
 static std::string normalize_class_str(const std::string& input) {
   std::string result;
   result.reserve(input.size());
@@ -241,65 +107,6 @@ static std::string normalize_class_str(const std::string& input) {
   }
 
   return result;
-}
-
-uint32_t find_class_id(const std::string& name) {
-  if (name.empty()) {
-    return 0;
-  }
-
-  std::string norm = normalize_class_str(name);
-
-  for (uint32_t i = 0; i < 120; ++i) {
-    const char* cn = get_class_name(i);
-
-    if (!cn) {
-      break;
-    }
-
-    if (normalize_class_str(cn) == norm) {
-      return i;
-    }
-  }
-
-  if (norm.find("car") != std::string::npos || norm.find("sedan") != std::string::npos) {
-    return 1;
-  }
-
-  if (norm.find("truck") != std::string::npos) {
-    return 2;
-  }
-
-  if (norm.find("bus") != std::string::npos) {
-    return 3;
-  }
-
-  if (norm.find("motor") != std::string::npos || norm.find("moto") != std::string::npos) {
-    return 5;
-  }
-
-  if (norm.find("bike") != std::string::npos || norm.find("cycl") != std::string::npos) {
-    return 6;
-  }
-
-  if (norm.find("ped") != std::string::npos || norm.find("person") != std::string::npos ||
-      norm.find("human") != std::string::npos || norm.find("people") != std::string::npos) {
-    return 7;
-  }
-
-  if (norm.find("animal") != std::string::npos) {
-    return 8;
-  }
-
-  if (norm.find("cone") != std::string::npos) {
-    return 9;
-  }
-
-  if (norm.find("barrier") != std::string::npos) {
-    return 10;
-  }
-
-  return 0;
 }
 
 osg::ref_ptr<osg::Geode> create() {
@@ -710,6 +517,199 @@ void update_labels(osg::Geode* geode, const std::vector<ObjectData>& objects, os
 
     ++text_idx;
   }
+}
+
+uint32_t get_class_color(uint32_t class_id) { return kClassColors[class_id % kClassColorCount]; }
+
+const char* get_class_name(uint32_t class_id) {
+  static constexpr const char* kClassNames[] = {
+      "unknown",
+      "car",
+      "truck",
+      "bus",
+      "trailer",
+      "motorcycle",
+      "bicycle",
+      "pedestrian",
+      "animal",
+      "cone",
+      "barrier",
+      "debris",
+      "vehicle",
+      "large_vehicle",
+      "train",
+      "emergency",
+      "construction",
+      "tractor",
+      "van",
+      "pickup",
+      "minibus",
+      "suv",
+      "tricycle",
+      "moped",
+      "stroller",
+      "wheelchair",
+      "cart",
+      "dog",
+      "cat",
+      "bird",
+      "dummy",
+      "other",
+      "sedan",
+      "hatchback",
+      "coupe",
+      "convertible",
+      "sports_car",
+      "wagon",
+      "mpv",
+      "crossover",
+      "rv",
+      "ambulance",
+      "fire_truck",
+      "police",
+      "taxi",
+      "school_bus",
+      "concrete_mixer",
+      "dump_truck",
+      "tanker",
+      "flatbed",
+      "semi_trailer",
+      "forklift",
+      "excavator",
+      "bulldozer",
+      "crane",
+      "road_roller",
+      "sweeper",
+      "sprinkler",
+      "garbage_truck",
+      "delivery",
+      "scooter",
+      "skateboard",
+      "segway",
+      "e_bike",
+      "e_scooter",
+      "child",
+      "adult",
+      "cyclist",
+      "rider",
+      "runner",
+      "crowd",
+      "sitting",
+      "lying",
+      "standing",
+      "crouching",
+      "horse",
+      "cow",
+      "sheep",
+      "deer",
+      "rabbit",
+      "squirrel",
+      "traffic_cone",
+      "bollard",
+      "water_barrier",
+      "jersey_wall",
+      "guardrail",
+      "curb",
+      "fence",
+      "wall",
+      "pole",
+      "sign",
+      "signal",
+      "light",
+      "fire_hydrant",
+      "mailbox",
+      "trash_can",
+      "bench",
+      "vegetation",
+      "tree",
+      "bush",
+      "rock",
+      "pothole",
+      "speed_bump",
+      "manhole",
+      "puddle",
+      "road_crack",
+      "tire",
+      "box",
+      "pallet",
+      "container",
+      "noise_barrier",
+      "overpass",
+      "bridge",
+      "tunnel",
+      "building",
+      "parking_lot",
+      "crosswalk",
+      "stop_line",
+      "arrow",
+      "zebra",
+  };
+  static constexpr size_t kClassNameCount = sizeof(kClassNames) / sizeof(kClassNames[0]);
+
+  if (class_id < kClassNameCount) {
+    return kClassNames[class_id];
+  }
+
+  return "obj";
+}
+
+uint32_t find_class_id(const std::string& name) {
+  if (name.empty()) {
+    return 0;
+  }
+
+  std::string norm = normalize_class_str(name);
+
+  for (uint32_t i = 0; i < 120; ++i) {
+    const char* cn = get_class_name(i);
+
+    if (!cn) {
+      break;
+    }
+
+    if (normalize_class_str(cn) == norm) {
+      return i;
+    }
+  }
+
+  if (norm.find("car") != std::string::npos || norm.find("sedan") != std::string::npos) {
+    return 1;
+  }
+
+  if (norm.find("truck") != std::string::npos) {
+    return 2;
+  }
+
+  if (norm.find("bus") != std::string::npos) {
+    return 3;
+  }
+
+  if (norm.find("motor") != std::string::npos || norm.find("moto") != std::string::npos) {
+    return 5;
+  }
+
+  if (norm.find("bike") != std::string::npos || norm.find("cycl") != std::string::npos) {
+    return 6;
+  }
+
+  if (norm.find("ped") != std::string::npos || norm.find("person") != std::string::npos ||
+      norm.find("human") != std::string::npos || norm.find("people") != std::string::npos) {
+    return 7;
+  }
+
+  if (norm.find("animal") != std::string::npos) {
+    return 8;
+  }
+
+  if (norm.find("cone") != std::string::npos) {
+    return 9;
+  }
+
+  if (norm.find("barrier") != std::string::npos) {
+    return 10;
+  }
+
+  return 0;
 }
 
 }  // namespace OsgObjectArray

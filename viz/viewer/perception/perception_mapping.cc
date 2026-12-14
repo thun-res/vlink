@@ -2749,30 +2749,6 @@ void fill_hud(const ReaderT& reader, const PerceptionConfig::MappingRule& rule, 
   }
 }
 
-void decode_proto(const google::protobuf::Message& root, const PerceptionConfig::MappingRule& rule, Layer& out) {
-  const ProtoReader reader(root);
-  decode_with_reader(reader, rule, out);
-}
-
-void decode_hud_proto(const google::protobuf::Message& root, const PerceptionConfig::MappingRule& rule,
-                      std::vector<HudField>& out) {
-  const ProtoReader reader(root);
-  fill_hud(reader, rule, out);
-}
-
-void decode_hud_fbs(const flatbuffers::Table& root, const reflection::Schema& schema,
-                    const reflection::Object& root_obj, const PerceptionConfig::MappingRule& rule,
-                    std::vector<HudField>& out) {
-  const FbsReader reader(root, schema, root_obj);
-  fill_hud(reader, rule, out);
-}
-
-void decode_fbs(const flatbuffers::Table& root, const reflection::Schema& schema, const reflection::Object& root_obj,
-                const PerceptionConfig::MappingRule& rule, Layer& out) {
-  const FbsReader reader(root, schema, root_obj);
-  decode_with_reader(reader, rule, out);
-}
-
 bool decode_zerocopy(const vlink::Bytes& raw, const std::string& ser, const PerceptionConfig::MappingRule& rule,
                      Layer& out) {
   ZerocopyReader reader;
@@ -2822,6 +2798,30 @@ bool decode_zerocopy_batch(const vlink::Bytes& raw, const std::string& ser,
   }
 
   return true;
+}
+
+void decode_proto(const google::protobuf::Message& root, const PerceptionConfig::MappingRule& rule, Layer& out) {
+  const ProtoReader reader(root);
+  decode_with_reader(reader, rule, out);
+}
+
+void decode_fbs(const flatbuffers::Table& root, const reflection::Schema& schema, const reflection::Object& root_obj,
+                const PerceptionConfig::MappingRule& rule, Layer& out) {
+  const FbsReader reader(root, schema, root_obj);
+  decode_with_reader(reader, rule, out);
+}
+
+void decode_hud_proto(const google::protobuf::Message& root, const PerceptionConfig::MappingRule& rule,
+                      std::vector<HudField>& out) {
+  const ProtoReader reader(root);
+  fill_hud(reader, rule, out);
+}
+
+void decode_hud_fbs(const flatbuffers::Table& root, const reflection::Schema& schema,
+                    const reflection::Object& root_obj, const PerceptionConfig::MappingRule& rule,
+                    std::vector<HudField>& out) {
+  const FbsReader reader(root, schema, root_obj);
+  fill_hud(reader, rule, out);
 }
 
 }  // namespace mapping

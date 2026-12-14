@@ -22,6 +22,7 @@ VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlin
 | 命令行 | `vlink-monitor` | 实时监控话题的频率、速率、丢包率与时延 |
 | 命令行 | `vlink-bag` | 录制、回放与运维消息数据包 |
 | 命令行 | `vlink-trigger` | 内存触发录制（EDR）：后台滚动缓冲，事件触发落盘触发点前后窗口 |
+| 命令行 | `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`），支持服务模式（`--server`/`run`/`exec`/`host`）与运维 CLI/TUI（`--cli`/`validate`/`inspect`/`doctor`/`graph`/`list`/`ps`/`status`/`top`/`start\|stop\|restart-unit`/`start\|stop\|restart-group`/`wait-ready`/`events`/`stop`） |
 | 命令行 | `vlink-parse` | 从话题或 bag 提取字段，导出 CSV/JSON/图像/点云 |
 | 命令行 | `vlink-eproto` / `vlink-efbs` | 订阅/发布 Protobuf / FlatBuffers 消息并在终端解析显示 |
 | 命令行 | `vlink-bench` | 发布/订阅性能基准测试与报告 |
@@ -48,7 +49,7 @@ VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlin
 
 ## 🖥️ 10.2 命令行工具
 
-全部命令行工具遵循一致的接口约定：均支持 `-h` / `--help` 与 `-v` / `--version`；除本地诊断类命令外，多数工具默认经服务发现感知远端节点，因此跨机使用要求组播/广播在链路上可达。是否将某工具编入由对应的 `ENABLE_CLI_*` 构建选项控制。
+命令行工具支持 `-h` / `--help` 与 `-v` / `--version`。多数观测工具默认通过服务发现感知远端节点，跨机使用时需要组播或广播可达。Launcher 与 Proxy 分别由 `ENABLE_LAUNCHER` 和 `ENABLE_PROXY` 控制，其他命令行工具使用对应的 `ENABLE_CLI_*` 选项。
 
 ### 📦 10.2.1 安装与通用约定
 
@@ -73,6 +74,7 @@ export PATH=/usr/local/bin:$PATH
 | 任务 | 工具 |
 | --- | --- |
 | 确认运行环境是否就绪 | `vlink-check diag` |
+| 检查[编排清单](16-launcher.md)的部署依赖、预览启动顺序、查看运行状态 | `vlink-launcher validate --deployment app.toml` / `vlink-launcher run app.toml --dry-run` / `vlink-launcher top <实例名>` / `vlink-launcher status <实例名> --schedulers --json` |
 | 枚举当前节点与话题 | `vlink-list` |
 | 量化话题频率与丢包 | `vlink-monitor` |
 | 检视话题消息内容 | `vlink-eproto sub` / `vlink-efbs sub` |
@@ -681,6 +683,8 @@ vlink-bench plot /tmp/bench-full.json --report html,terminal
 
 预设差异：`showcase` 与 `quick` 为保守默认（`throughput` + `latency`、`process` 模式、`1:1` 拓扑、`bytes` payload，分钟级耗时）；`full` 默认展开 `throughput` / `latency` / `topology` / `serialization` 四个套件、三种执行模式（`local-direct` / `local-loop` / `process`）、更大的 payload 阶梯与拓扑/QoS 扫描，适合正式报告与横向对比。`fanout` 与 `backpressure` 套件不在任何预设的默认集中，需经 `--suite fanout` / `--suite backpressure` 显式启用。
 
+`first_message_ms` 表示等到首条消息的耗时，首条消息可能来自预热期。`sent` 和 `received` 只统计测量期内发出的消息。排空结束时，预期接收数与实际接收数的差额记为 `lost`，其中可能包含仍在排队的消息。
+
 报告结构：HTML 报告以"结论—定位—细节"为序组织，顶部为推荐传输配置与综合评分，往下依次为测试概览、传输健康、按消息大小的延迟/吞吐对比、分项结果与完整明细表，并提供可缩放/拖拽/悬浮的趋势折线图；评分以延迟与吞吐为主、辅以资源占用与丢包等维度。终端视图（`--report terminal`）为可翻页/搜索/排序/导出的聚合表格，`q` / `Esc` 退出。发送阻塞的均值和最大值统计整个测量期；分位数由各发布者在测量期均匀抽取的样本合并估算，每个发布者最多保留 20 万个。报告中的 `ssl.key_password` 属性值会脱敏；JSON 的命令行元数据含此属性时整行遮蔽，实际运行参数不受影响。
 
 ### 🔗 10.2.12 命令行工具组合工作流
@@ -730,4 +734,5 @@ vlink-bag record /tmp/test.vdb -d 30
 - [录制与回放](09-recording.md)：bag 文件格式与录制/回放 C++ API
 - [可视化工具](11-visualization.md)：桌面 Viewer 套件与 Web 可视化（Foxglove / Rerun）
 - [可观测性](12-observability.md)：服务发现与代理监控（`vlink-proxy`）
+- [Launcher 编排与调度器](16-launcher.md)：模块与进程编排工具（`vlink-launcher`，快捷 `launcher`）
 - [集成与环境变量](13-integration.md)：完整 `VLINK_*` 环境变量清单与 C API

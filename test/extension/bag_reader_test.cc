@@ -35,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -855,7 +856,7 @@ void mutate_manifest_header_field(const std::filesystem::path& path, const std::
   out << root.dump(2);
 }
 
-void remove_manifest_header_fields(const std::filesystem::path& path, const std::vector<std::string>& fields) {
+void remove_manifest_header_fields(const std::filesystem::path& path, std::initializer_list<const char*> fields) {
   nlohmann::ordered_json root;
 
   {
@@ -874,7 +875,7 @@ void remove_manifest_header_fields(const std::filesystem::path& path, const std:
   out << root.dump(2);
 }
 
-void remove_manifest_url_fields(const std::filesystem::path& path, const std::vector<std::string>& fields) {
+void remove_manifest_url_fields(const std::filesystem::path& path, std::initializer_list<const char*> fields) {
   nlohmann::ordered_json root;
 
   {
@@ -3237,7 +3238,7 @@ class CursorStubBagReader final : public StubBagReader {
 
  private:
   std::vector<Frame> frames_;
-  bool open_succeeds_;
+  bool open_succeeds_{true};
   size_t cursor_index_{0};
   int64_t begin_us_{0};
 };

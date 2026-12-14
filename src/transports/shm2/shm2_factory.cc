@@ -608,45 +608,6 @@ void Shm2Factory::unregister_poll(void* handle) {
   }
 }
 
-void Shm2Factory::flush_deferred_waitset_ops() {
-  if VUNLIKELY (!deferred_guard_drops_.empty()) {
-    std::vector<DeferredGuardDrop> drops;
-    drops.swap(deferred_guard_drops_);
-
-    for (auto& item : drops) {
-      if (item.guard) {
-        iox2_waitset_guard_drop(item.guard);
-        item.guard = nullptr;
-      }
-    }
-
-    drops.clear();
-  }
-
-  if VUNLIKELY (!deferred_attaches_.empty()) {
-    std::vector<DeferredAttach> attaches;
-    attaches.swap(deferred_attaches_);
-
-    if VUNLIKELY (poll_quit_.load(std::memory_order_acquire) || !waitset_) {
-      attaches.clear();
-      return;
-    }
-
-    for (auto& item : attaches) {
-      auto guard_storage = std::make_unique<iox2_waitset_guard_t>();
-      iox2_waitset_guard_h guard = nullptr;
-      int ret = iox2_waitset_attach_notification(&waitset_, item.fd, guard_storage.get(), &guard);
-
-      if VUNLIKELY (ret != IOX2_OK) {
-        VLOG_E("Shm2Factory: Failed to attach deferred listener fd to waitset, error: ", ret, ".");
-        continue;
-      }
-
-      poll_entries_.push_back(PollEntry{item.handle, std::move(item.callback), std::move(guard_storage), guard});
-    }
-  }
-}
-
 void Shm2Factory::poll_thread_func() {
   auto drain_commands = [this]() {
     std::vector<MoveFunction<void()>> pending;
@@ -832,6 +793,45 @@ void Shm2Factory::stop_blocking_waiter(BlockingWaiter* waiter) {
   }
 }
 
+void Shm2Factory::flush_deferred_waitset_ops() {
+  if VUNLIKELY (!deferred_guard_drops_.empty()) {
+    std::vector<DeferredGuardDrop> drops;
+    drops.swap(deferred_guard_drops_);
+
+    for (auto& item : drops) {
+      if (item.guard) {
+        iox2_waitset_guard_drop(item.guard);
+        item.guard = nullptr;
+      }
+    }
+
+    drops.clear();
+  }
+
+  if VUNLIKELY (!deferred_attaches_.empty()) {
+    std::vector<DeferredAttach> attaches;
+    attaches.swap(deferred_attaches_);
+
+    if VUNLIKELY (poll_quit_.load(std::memory_order_acquire) || !waitset_) {
+      attaches.clear();
+      return;
+    }
+
+    for (auto& item : attaches) {
+      auto guard_storage = std::make_unique<iox2_waitset_guard_t>();
+      iox2_waitset_guard_h guard = nullptr;
+      int ret = iox2_waitset_attach_notification(&waitset_, item.fd, guard_storage.get(), &guard);
+
+      if VUNLIKELY (ret != IOX2_OK) {
+        VLOG_E("Shm2Factory: Failed to attach deferred listener fd to waitset, error: ", ret, ".");
+        continue;
+      }
+
+      poll_entries_.push_back(PollEntry{item.handle, std::move(item.callback), std::move(guard_storage), guard});
+    }
+  }
+}
+
 // Shm2Server
 Shm2Server::Shm2Server(const ShmID2& id) {
   static auto& factory = Shm2Factory::get();
@@ -923,12 +923,10 @@ Shm2Server::Shm2Server(const ShmID2& id) {
   Shm2Factory::PollCallback poll_cb = [this, ctx]() {
     drain_listener_events(&ctx->listener, "server req-listener");
 
-    bool has_requests = false;
-
     {
-      std::lock_guard receive_lock(receive_mtx_);
+      std::lock_guard lock(mtx_);
 
-      if (iox2_server_has_requests(&server_, &has_requests) != IOX2_OK || !has_requests) {
+      if (!can_receive_locked()) {
         return;
       }
     }
@@ -1069,20 +1067,10 @@ void Shm2Server::process_message() {
     iox2_active_request_h active_req_handle{nullptr};
 
     {
-      std::lock_guard receive_lock(receive_mtx_);
+      std::lock_guard lock(mtx_);
 
-      bool has_requests = false;
-
-      if (iox2_server_has_requests(&server_, &has_requests) != IOX2_OK || !has_requests) {
+      if (!can_receive_locked()) {
         break;
-      }
-
-      {
-        std::lock_guard lock(mtx_);
-
-        if VUNLIKELY (active_req_ != nullptr) {
-          break;
-        }
       }
 
       if VUNLIKELY (iox2_server_receive(&server_, &active_req_storage, &active_req_handle) != IOX2_OK ||
@@ -1303,6 +1291,11 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
   }
 
   return true;
+}
+
+bool Shm2Server::can_receive_locked() {
+  bool has_requests = false;
+  return active_req_ == nullptr && iox2_server_has_requests(&server_, &has_requests) == IOX2_OK && has_requests;
 }
 
 // Shm2Client

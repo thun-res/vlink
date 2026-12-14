@@ -89,6 +89,7 @@
 #include <mutex>
 #include <vector>
 
+#include "./cancellation.h"
 #include "./functional.h"
 #include "./macros.h"
 
@@ -272,6 +273,7 @@ struct VLINK_EXPORT Schedule final {
       std::atomic_bool dispatched{false};
       std::recursive_mutex mtx;
       std::chrono::steady_clock::time_point submit_time{std::chrono::steady_clock::now()};
+      CancellationToken cancellation_token;
       Callback schedule_timeout_callback;
       Callback execution_timeout_callback;
       CatchCallback catch_callback;

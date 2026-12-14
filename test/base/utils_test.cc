@@ -100,9 +100,6 @@ class ScopedUtilsEnv {
 
   ~ScopedUtilsEnv() {
     if (old_value_.empty()) {
-#ifdef _WIN32
-      Utils::set_env(key_, "");
-#endif
       Utils::unset_env(key_);
     } else {
       Utils::set_env(key_, old_value_, true);
@@ -528,11 +525,17 @@ TEST_SUITE("base-Utils") {
     std::string val = Utils::get_env("VLINK_TEST_ROUNDTRIP");
     CHECK(val == "test_value");
 
-    Utils::unset_env("VLINK_TEST_ROUNDTRIP");
+    CHECK(Utils::set_env("VLINK_TEST_ROUNDTRIP", ""));
+    CHECK(Utils::set_env("VLINK_TEST_ROUNDTRIP", "ignored", false));
+    CHECK(Utils::get_env("VLINK_TEST_ROUNDTRIP", "missing").empty());
+    CHECK(Utils::unset_env("VLINK_TEST_ROUNDTRIP"));
+    CHECK_EQ(Utils::get_env("VLINK_TEST_ROUNDTRIP", "missing"), "missing");
   }
 
-  TEST_CASE("environment values preserve literal backslashes") {
-    const std::string value = R"(domain\user\literal\n)";
+  TEST_CASE("environment values preserve UTF-8 and literal backslashes") {
+    const std::string value =
+        "caf\xc3\xa9"
+        R"(\user\literal\n)";
     ScopedUtilsEnv environment("VLINK_TEST_LITERAL_ENV", value);
     CHECK_EQ(Utils::get_env("VLINK_TEST_LITERAL_ENV"), value);
   }
@@ -577,16 +580,12 @@ TEST_SUITE("base-Utils") {
     Utils::unset_env("VLINK_TEST_FORCE");
   }
 
-  TEST_CASE("set_env with force false preserves existing value on POSIX") {
+  TEST_CASE("set_env with force false preserves existing value") {
     Utils::set_env("VLINK_TEST_NO_FORCE", "first", true);
     bool ok = Utils::set_env("VLINK_TEST_NO_FORCE", "second", false);
     CHECK(ok);
 
-#if defined(_WIN32)
-    CHECK_EQ(Utils::get_env("VLINK_TEST_NO_FORCE"), "second");
-#else
     CHECK_EQ(Utils::get_env("VLINK_TEST_NO_FORCE"), "first");
-#endif
 
     Utils::unset_env("VLINK_TEST_NO_FORCE");
   }
@@ -657,8 +656,8 @@ TEST_SUITE("base-Utils") {
 
   TEST_CASE("is_ignored_iface_name filters virtual and tunnel interface prefixes") {
     struct Sample final {
-      const char* name;
-      bool ignored;
+      const char* name{nullptr};
+      bool ignored{false};
     };
 
     const Sample samples[] = {
@@ -851,10 +850,21 @@ TEST_SUITE("base-Utils") {
     });
 
     bool ok = Utils::set_thread_priority(0, 0, &worker);
+#ifdef _WIN32
+    CHECK(ok);
+#else
     (void)ok;
+#endif
 
     keep_running.store(false, std::memory_order_release);
     worker.join();
+  }
+
+  TEST_CASE("set_thread_affinity rejects empty and out-of-range CPU lists") {
+    const uint32_t cpus[] = {0U, UINT32_MAX};
+    CHECK_FALSE(Utils::set_thread_affinity(nullptr, 1U));
+    CHECK_FALSE(Utils::set_thread_affinity(cpus, 0U));
+    CHECK_FALSE(Utils::set_thread_affinity(cpus, 2U));
   }
 
   TEST_CASE("set_thread_stick with zero mask returns false") {
@@ -864,8 +874,8 @@ TEST_SUITE("base-Utils") {
   }
 
   TEST_CASE("set_thread_stick with core zero mask does not crash") {
-    bool ok = Utils::set_thread_stick(0x1);
-    (void)ok;
+    std::thread worker([]() { (void)Utils::set_thread_stick(0x1); });
+    worker.join();
   }
 
   TEST_CASE("set_thread_stick with explicit thread object does not crash") {

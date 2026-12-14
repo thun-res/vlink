@@ -33,7 +33,7 @@ loop.quit();
 loop.wait_for_quit();                              // 干净退出
 ```
 
-`async_run()` 在后台线程跑、`run()` 让当前线程变成 loop 线程（此时 `quit()` 必须从别的线程调）。生命周期 hook 用来做线程初始化（设 CPU 亲和性、注册信号、绑定 logger context），`register_idle_handler` 每次队列清空都触发，回调务必短小。
+`async_run()` 在后台线程跑、`run()` 让当前线程变成 loop 线程（可从回调或其他线程调用 `quit()`）。生命周期 hook 用来做线程初始化（设 CPU 亲和性、注册信号、绑定 logger context），`register_idle_handler` 注册的回调在分发批次之间运行，触发时可能已有新任务，回调务必短小。
 
 ```cpp
 loop.register_begin_handler([]() { VLOG_I("thread started"); });

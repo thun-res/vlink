@@ -251,8 +251,9 @@ VLink 自带命令行工具与可视化套件，覆盖发现、监控、录制�
 | `vlink-parse`    | 以多种格式打印消息             |
 | `vlink-eproto` / `vlink-efbs` | 终端内解析显示 Protobuf / FlatBuffers 消息 |
 | `vlink-bench`   | 延迟与吞吐基准测试             |
+| `vlink-launcher` | 节点编排、确定性调度与进程守护 |
 
-上表共十个命令行工具，详见 [CLI 工具](10-cli-tools.md)。
+上表共十一个命令行工具，详见 [CLI 工具](10-cli-tools.md) 与 [Launcher 模块编排](16-launcher.md)。
 
 桌面可视化套件包含 `vlink-viewer`（实时监控）、`vlink-player`（回放）、`vlink-analyzer`（数据分析），支持相机图像与三维点云。桌面 Viewer 与 Web 可视化（`vlink-foxglove`/`vlink-rerun`，将实时数据桥接至 Foxglove Studio 与 Rerun）均见 [可视化](11-visualization.md)。
 
@@ -338,6 +339,7 @@ vmsgs 以 Protobuf 与 FlatBuffers schema 提供上述领域的标准消息定�
 | 13   | [集成与扩展](13-integration.md)         | C API、扩展机制、环境变量                              |
 | 14   | [速查与故障排查](14-reference.md)        | API 索引、速查表、故障排查                            |
 | 15   | [测试与贡献](15-contributing.md)        | 测试与基准、PR 规范                                    |
+| 16   | [Launcher 编排与调度器](16-launcher.md) | 模块/进程编排、插件与进程无感切换、确定性调度与协程    |
 
 ---
 

@@ -316,11 +316,12 @@ vlink_create_publisher_with_ssl_options("mqtt://sensor/data", &schema, &pub, &op
 
 vlink 为 Python 提供两条路径，**首选原生绑定**：
 
-- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc`/`someip` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer` 及命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`）；从当前仓库根执行 `pip install .` 还会安装 `vlink-foxglove` 和 `vlink-bag2mcap`。源码构建需 CMake ≥ 3.20、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
+- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc`/`someip` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer`、`Launcher`/`LauncherClient`/`LauncherScheduler`/`LauncherNotify` 及命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`、`vlink-launcher`）；从当前仓库根执行 `pip install .` 还会安装 `vlink-foxglove` 和 `vlink-bag2mcap`。源码构建需 CMake ≥ 3.20、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
   - 收发端点：`Publisher`、`Subscriber`、`Server`、`Client`、`Setter`、`Getter`、`FireForgetServer`、`FireForgetClient`；
   - 安全版端点：`Security`、`SecurityConfig`、`SecurityConfigAdvanced`、`SecurityPublisher`、`SecuritySubscriber`、`SecurityServer`、`SecurityClient`、`SecuritySetter`、`SecurityGetter`、`SecurityFireForgetServer`、`SecurityFireForgetClient`、`SslOptions`；
   - 录制/回放与发现：`BagWriter`、`BagReader`、`TriggerRecorder`、`DiscoveryViewer`；
   - Proxy（同时启用 `ENABLE_PROXY`）：`ProxyAPI`、`ProxyServer`，含各自的 `Config`、控制/发现/数据类型、服务端回调模式及桥接配置；
+  - Launcher（同时启用 `ENABLE_LAUNCHER`）：`Launcher`、`LauncherClient`、`LauncherScheduler`、`LauncherNotify`，支持 TOML 清单加载/校验/启停、单步确定性 DAG 调度、内嵌 `ProxyServer`（`ProxyConfig` / `BridgeConfig`）、跨进程实例发现/状态与 DAG 诊断查询、单单元/功能组热重启与 VLink 原生 RPC 看门狗通知；
   - QoS 与杂项：`Qos`、`QosProfile`、`UrlRemap`、`Logger`（含 `log_trace`/`log_debug`/`log_info`/`log_warn`/`log_error`/`log_fatal`）、`Status`；
   - 基础类型与工具：`Bytes`、`Frame`、`Uuid`、`Version`、`SchemaData`、`SampleLostInfo`、`ElapsedTimer`、`DeadlineTimer`、`Timer`、`WheelTimer`、`MessageLoop`、`MultiLoop`、`ThreadPool`、`SpinLock`、`CpuProfiler`、`CpuProfilerGuard`、`MemoryPool`、`Process`、`utils`、`helpers`、`quantize`；
   - 各类枚举：`ImplType`、`TransportType`、`InitType`、`SecurityType`、`ActionType`、`SchemaType`、`LogLevel`、`StatusType` 等。
@@ -338,6 +339,7 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
   | `communication.cc` | 六种通信原语及安全版本 |
   | `discovery.cc`、`bag.cc` | 发现与 URL 重映射、录制回放与插件 |
   | `proxy.cc` | Proxy 客户端、服务端及跨域桥接配置（`ENABLE_PROXY`） |
+  | `launcher.cc` | Launcher 编排器、`LauncherClient` 跨进程控制、调度器与看门狗通知（`ENABLE_LAUNCHER`） |
   | `callbacks.h/.cc`、`ownership.h/.cc` | 共用 GIL、回调生命周期与 Python 对象所有权管理 |
   | `bindings.h`、`buffer.h`、`strings.h` | 注册声明、buffer 转换与 UTF-8 辅助 |
 
@@ -642,16 +644,17 @@ decoded << wire;
 | --- | --- | --- | --- |
 | Linux | `lib` | `.so` | `libmy_plugin.so` |
 | macOS | `lib` | `.dylib` | `libmy_plugin.dylib` |
-| Windows | 无 | `.dll` | `my_plugin.dll` |
+| Windows (MSVC) | 无 | `.dll` | `my_plugin.dll` |
+| Windows (MinGW) | `lib` | `.dll` | `libmy_plugin.dll` |
 
 默认搜索顺序：
 
 - 环境变量 `VLINK_PLUGIN_DIR` 列出的目录（逗号或空格分隔，最高优先级）
 - 当前工作目录
-- 可执行文件所在目录及其 `../lib64`、`../lib`、`./lib64`、`./lib`
+- 应用目录及其 `../lib64`、`../lib`、`./lib64`、`./lib`。应用目录默认为可执行文件所在目录，可通过 `Plugin::default_search_path(app_dir)` 指定
 - 系统目录 `/lib64`、`/lib`
 
-`load()` 的 `search_paths` 参数可替换默认搜索路径；`dir_name` 是追加在每个 search path 下的可选子目录，并不是独立或优先搜索的绝对目录。例如 `dir_name="plugins"` 会依次检查 `<search_path>/plugins/<library>`。`VLINK_PLUGIN_DIR` 的运行期定义见 13.20。
+`load()` 的 `search_paths` 可替换默认搜索路径，`dir_name` 指定每个搜索目录下的子目录。例如 `dir_name="plugins"` 会依次检查 `<search_path>/plugins/<library>`。传入 `resolved_path` 可在加载成功后获取实际选中的路径。`VLINK_PLUGIN_DIR` 的运行期定义见 13.20。
 
 #### 13.12.3 用法
 
@@ -740,7 +743,7 @@ monitor->shutdown();
 
 ### 📝 13.14 LoggerPluginInterface：自定义日志后端
 
-实现 `LoggerPluginInterface` 可将 VLink 文件通道转发至自定义滚动日志、远程日志服务等外部系统。接口包含三个钩子。
+实现 `LoggerPluginInterface` 可将 VLink 文件通道转发至自定义滚动日志、远程日志服务等外部系统。内置的 `launcher_log` 转发插件及其配置见 [Launcher 集中日志](16-launcher.md#1644-集中接收-logger-日志)。接口包含三个钩子。
 
 | 方法 | 语义 |
 | --- | --- |
@@ -1034,6 +1037,7 @@ CMake 在桌面/Linux 默认启用自研后端，在 Android/QNX 默认关闭；
 | `VLINK_LOG_PID_ENABLE` | `1`/`0` | `=1` 在应用名目录下再按 `<PID>` 隔离，供同名多实例并存 |
 | `VLINK_LOG_CONSOLE_UNORDER` | `1`/`0` | 非同步控制台输出，吞吐更高 |
 | `VLINK_LOG_CONSOLE_FMT` | `1`/`0` | 启用扩展控制台格式 |
+| `NO_COLOR` | 非空字符串 | 关闭控制台日志着色（`TERM=dumb` 时也关闭） |
 | `VLINK_LOG_UTC_ENABLE` | `1`/`0` | 使用 UTC 时间戳 |
 | `VLINK_LOG_MAX_SIZE` | 数字 | 单文件最大字节数，超过后轮转（默认 10 MiB） |
 | `VLINK_LOG_MAX_COUNT` | 数字 | 时间戳策略文件保留目标（1..10000）；固定文件名策略备份数（0..200000，另有一个活动文件） |
@@ -1350,6 +1354,8 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 底层 DDS、SOME/IP 等中间件仍尊重各自原生环境变量，VLink 不予拦截。常见者包括 `FASTDDS_DEFAULT_PROFILES_FILE`、`FASTDDS_BUILTIN_TRANSPORTS`、`FASTDDS_STATISTICS`、`CYCLONEDDS_URI`、`VSOMEIP_CONFIGURATION`、`VSOMEIP_APPLICATION_NAME`，以及 Iceoryx 的 `IOX_ROUDI_CONFIG`、`IOX_RUNTIME_PATH`、`IOX_LOG_LEVEL`。其语义与默认值以各上游中间件文档为准。
 
 **Bag 录制**（API 见 [录制与回放](09-recording.md)）：`VLINK_BAG_PATH`（文件路径，设置后启用全局录制，按后缀选择写入器——`.vdb`/`.vdbx` 数据库或 `.vcap`/`.vcapx` MCAP，后缀不支持则不启用）、`VLINK_BAG_TAG`（录制会话标签名）。
+
+**Launcher**（详见 [Launcher 模块编排](16-launcher.md)）：`VLINK_LAUNCHER_URL_PREFIX`（内部管控与心跳通道 URL 前缀，默认 `dds://`，编译裁剪 DDS 时自动回退可用后端，支持 `shm://`/`shm2://`/`zenoh://` 及自定义路径前缀）、`VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL`（4 条内部通道可选完整 URL 覆盖，默认为空）、`VLINK_LAUNCHER_DOMAIN`（内部通道域 ID `0..255`）、`VLINK_LAUNCHER_NATIVE`（回环绑定开关，默认 `1`）、`VLINK_LAUNCHER_SECURITY`（内部通道加密开关，启用 `VLINK_ENABLE_SECURITY` 时默认 `1`）、`VLINK_LAUNCHER_KEY`（内部安全通道密钥）、`VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP`（本机绑定与单播对端 IP）、`VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX`（内嵌 `ProxyServer` 与 Iceoryx RouDi 开关）、`VLINK_LAUNCHER_PLUGIN_DIR`（额外模块插件搜索目录）、`VLINK_LAUNCHER_HOST_BIN`（覆写宿主程序 `vlink-launcher` 路径）、`VLINK_LAUNCHER_CGROUP_ROOT`（Linux 委托 cgroup v2 根目录）、`VLINK_LAUNCHER_MODE`（默认调度模式 `single`/`multi`/`deterministic`）、`VLINK_LAUNCHER_QUEUE`（默认调度队列 `normal`/`lockfree`/`priority`）、`VLINK_LAUNCHER_START_TIMEOUT_MS`（默认启动握手超时，单位 ms）、`VLINK_LAUNCHER_STOP_TIMEOUT_MS`（默认优雅停机超时，单位 ms）。
 
 **基准**　仅 `vlink-bench` 的 `process` 模式生效，用于覆盖子进程协调超时，单位毫秒：`VLINK_BENCH_READY_TIMEOUT_MS`（默认 30000）、`VLINK_BENCH_START_TIMEOUT_MS`（15000）、`VLINK_BENCH_MEASURE_BUFFER_MS`（10000）、`VLINK_BENCH_CLEANUP_TIMEOUT_MS`（3000）。
 

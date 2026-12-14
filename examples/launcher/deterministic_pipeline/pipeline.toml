@@ -1,0 +1,58 @@
+[launcher]
+name = "ad-deterministic-pipeline"
+stop_timeout_ms = 2000
+
+[proxy]
+enabled = false
+
+[scheduler]
+mode = "deterministic"
+queue = "priority"
+strategy = "optimization"
+os_policy = "default"
+tick_ms = 100
+
+[[module]]
+name = "control"
+lib = "launcher_pipeline_module"
+class = "ControlRtModule"
+mode = "plugin"
+params = { channels = ["intra://ad/planner/trajectory"], latest_only = true }
+
+[module.scheduler]
+dedicated = true
+mode = "single"
+queue = "lockfree"
+os_policy = "default"
+
+[[module]]
+name = "camera"
+lib = "launcher_pipeline_module"
+class = "CameraDriverModule"
+mode = "plugin"
+priority = 300
+
+[[module]]
+name = "perception"
+lib = "launcher_pipeline_module"
+class = "PerceptionModule"
+mode = "plugin"
+depends_on = ["camera"]
+priority = 250
+params = { enable_coro = true }
+
+[[module]]
+name = "localization"
+lib = "launcher_pipeline_module"
+class = "LocalizationModule"
+mode = "plugin"
+depends_on = ["camera"]
+priority = 260
+
+[[module]]
+name = "planner"
+lib = "launcher_pipeline_module"
+class = "PlannerModule"
+mode = "plugin"
+depends_on = ["perception", "localization", "control"]
+priority = 200

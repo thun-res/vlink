@@ -91,6 +91,7 @@
 #include <memory>
 
 #include "./message_loop.h"
+#include "./thread_pool.h"
 
 namespace vlink {
 
@@ -99,27 +100,21 @@ namespace vlink {
  * @brief @c MessageLoop subclass that forwards every task to an internal @c ThreadPool.
  *
  * @details
- * Inherits every posting API from @c MessageLoop.  The dispatcher pulls tasks from the queue in
- * FIFO order; the worker pool runs them concurrently so execution order is not guaranteed even
- * though enqueue order is.
+ * Inherits every posting API from @c MessageLoop.  The dispatcher dequeues tasks in batches according to
+ * the selected queue type.  With @c kPriorityType, workers also take the highest-priority pending task,
+ * breaking ties in dispatch order.  Concurrent callbacks may start and finish in any order.
  */
 class VLINK_EXPORT MultiLoop : public MessageLoop {
  public:
   /**
-   * @brief Constructs a @c MultiLoop with the default @c kNormalType queue and @p thread_num workers.
+   * @brief Constructs a dispatcher with a fixed worker pool.
    *
-   * @param thread_num  Worker count.  Default: @c 4.  A zero-worker pool rejects forwarded posts,
-   *                    so tasks fall back to inline execution on the dispatcher.
+   * @param thread_num   Worker count.  Zero runs callbacks inline on the dispatcher.
+   * @param type         Queue implementation type from @c MessageLoop::Type.
+   * @param worker_init  Runs on each worker before the begin handler on each start.  Initialize only
+   *                     the calling thread without waiting on this loop.
    */
-  explicit MultiLoop(size_t thread_num = 4U);
-
-  /**
-   * @brief Constructs a @c MultiLoop with a specific queue type.
-   *
-   * @param thread_num  Worker count.
-   * @param type        Queue implementation type from @c MessageLoop::Type.
-   */
-  explicit MultiLoop(size_t thread_num, Type type);
+  explicit MultiLoop(size_t thread_num = 4U, Type type = kNormalType, ThreadPool::WorkerInit&& worker_init = {});
 
   /**
    * @brief Stops the dispatcher, then tears the loop down.
@@ -138,6 +133,13 @@ class VLINK_EXPORT MultiLoop : public MessageLoop {
    * @return @c true on the dispatcher or any worker thread of the internal pool.
    */
   [[nodiscard]] bool is_in_same_thread() const override;
+
+  /**
+   * @brief Counts unfinished tasks handed off by the dispatcher.
+   *
+   * @return Tasks queued for workers or executing, excluding the dispatcher queue.
+   */
+  [[nodiscard]] size_t get_pending_worker_tasks() const noexcept;
 
   /**
    * @brief Waits until both the dispatcher queue and the worker pool reach idle.
@@ -163,10 +165,10 @@ class VLINK_EXPORT MultiLoop : public MessageLoop {
    * @brief Forwards a task to the internal pool, falling back to the inline base implementation
    *        when the pool rejects the post.
    *
-   * @param callback    Task to dispatch.
-   * @param start_time  Millisecond @c steady_clock timestamp captured at enqueue time.
+   * @param callback  Task to dispatch.
+   * @param info      Scheduling metadata for this task.
    */
-  void on_task_changed(Callback&& callback, uint32_t start_time) override;
+  void on_task_changed(Callback&& callback, TaskInfo info) override;
 
  private:
   struct Impl;

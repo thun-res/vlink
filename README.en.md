@@ -154,7 +154,7 @@ VLink comprises three coordinated repositories:
 
 > 📄 **[VLink Whitepaper](doc/00-whitepaper.md)** — a full academic treatment of industry background, technical argumentation, comparison, and performance analysis.
 
-The following is a 16-part learning path, best read in order.
+The following is a 17-part learning path, best read in order.
 
 **Introduction**
 
@@ -185,7 +185,7 @@ The following is a 16-part learning path, best read in order.
 
 | Document | Content |
 | --- | --- |
-| [10. CLI Tools](doc/10-cli-tools.md) | 10 command-line tools |
+| [10. CLI Tools](doc/10-cli-tools.md) | 11 command-line tools |
 | [11. Visualization (Viewer / WebViz)](doc/11-visualization.md) | desktop Viewer and Foxglove / Rerun bridges |
 | [12. Discovery and Proxy Monitoring](doc/12-observability.md) | topology discovery and cross-segment observation |
 
@@ -196,6 +196,7 @@ The following is a 16-part learning path, best read in order.
 | [13. Integration and Extension](doc/13-integration.md) | C API, plugin system, environment variables |
 | [14. Cheatsheet and Troubleshooting](doc/14-reference.md) | single-page API/URL/QoS/CLI reference and symptom index |
 | [15. Testing and Contributing](doc/15-contributing.md) | test framework and contribution workflow |
+| [16. Launcher and Scheduler](doc/16-launcher.md) | lightweight module/process orchestration, seamless plugin/process switching, deterministic scheduling, and watchdog supervision |
 
 ---
 
@@ -206,7 +207,7 @@ VLink automatically runs benchmarks and coverage analysis on every release and p
 | Report | Online report | Wiki summary |
 | --- | --- | --- |
 | 🚀 Benchmarks (vlink-bench) | [View online](https://thun-res.github.io/vlink/bench/) | [Benchmarks](https://github.com/thun-res/vlink/wiki/Benchmarks) |
-| VLink 2.4.0 vs ROS 2 Humble benchmarks | [View online](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
+| VLink 2.5.0 vs ROS 2 Humble benchmarks | [View online](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
 | 🧪 Code coverage | [View online](https://thun-res.github.io/vlink/coverage/) | [Coverage](https://github.com/thun-res/vlink/wiki/Coverage) |
 
 ---

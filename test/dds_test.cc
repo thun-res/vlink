@@ -25,6 +25,10 @@
 
 #ifdef VLINK_SUPPORT_DDS
 
+#if __has_include(<fastrtps/config.h>)
+#include <fastrtps/config.h>
+#endif
+
 #include <atomic>
 #include <charconv>
 #include <filesystem>
@@ -344,11 +348,11 @@ TEST_SUITE("dds-init") {
       CHECK_THROWS_AS(server.init(), std::runtime_error);
       auto lifetime = std::make_shared<int>(0);
       std::weak_ptr<int> weak_lifetime = lifetime;
-      CHECK_FALSE(server.listen([lifetime](const Bytes&, Bytes&) {}));
+      CHECK_THROWS(server.listen([lifetime](const Bytes&, Bytes&) {}));
       lifetime.reset();
       CHECK(weak_lifetime.expired());
-      CHECK_FALSE(server.listen([](const Bytes&, Bytes&) {}));
-      CHECK_FALSE(server.listen_for_reply([](uint64_t, const Bytes&) {}));
+      CHECK_THROWS(server.listen([](const Bytes&, Bytes&) {}));
+      CHECK_THROWS(server.listen_for_reply([](uint64_t, const Bytes&) {}));
     }
 
     SUBCASE("fire and forget server does not require a writer") {
@@ -362,8 +366,8 @@ TEST_SUITE("dds-init") {
     const std::string missing_profile = "__vlink_missing_fastdds_profile__";
     auto check_lifecycle = [](auto& node) {
       CHECK_THROWS_AS(node.init(), std::runtime_error);
-      CHECK(node.deinit());
       CHECK_FALSE(node.has_inited());
+      CHECK_FALSE(node.deinit());
     };
 
     SUBCASE("participant profile") {
@@ -2058,8 +2062,16 @@ TEST_SUITE("dds-qos") {
   }
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
-  TEST_CASE("participant ssl options force tcp transport during initialization") {
-    MESSAGE("[dds-qos] participant ssl options force tcp transport during initialization");
+  TEST_CASE("participant ssl options require Fast DDS TLS support") {
+    const auto check_init = [](Publisher<Bytes>& pub) {
+#if defined(TLS_FOUND) && !TLS_FOUND
+      CHECK_THROWS_AS(pub.init(), Exception::RuntimeError);
+      CHECK_FALSE(pub.has_inited());
+#else
+      CHECK(pub.init());
+      CHECK(pub.has_inited());
+#endif
+    };
 
     auto ca_path = make_dds_tmp_file("ca", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
     auto cert_path = make_dds_tmp_file("cert", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
@@ -2081,8 +2093,7 @@ TEST_SUITE("dds-qos") {
     no_verify.verify_peer = false;
     no_verify_pub.set_ssl_options(no_verify);
 
-    CHECK(no_verify_pub.init());
-    CHECK(no_verify_pub.has_inited());
+    check_init(no_verify_pub);
     CHECK_EQ(no_verify_pub.get_property("ssl.verify"), "0");
     CHECK_EQ(no_verify_pub.get_property("ssl.server_name"), "localhost");
 
@@ -2092,8 +2103,7 @@ TEST_SUITE("dds-qos") {
     verify_pub.set_property("dds.tcp", "0");
     verify_pub.set_property("ssl.ca", ca_path.string());
 
-    CHECK(verify_pub.init());
-    CHECK(verify_pub.has_inited());
+    check_init(verify_pub);
     CHECK_EQ(verify_pub.get_property("ssl.ca"), ca_path.string());
   }
 #endif

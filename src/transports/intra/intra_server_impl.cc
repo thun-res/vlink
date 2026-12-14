@@ -23,11 +23,27 @@
 
 #include "./intra_server_impl.h"
 
+#include <exception>
 #include <utility>
 
 #include "./base/helpers.h"
+#include "./base/logger.h"
 
 namespace vlink {
+
+static void notify_server_removed(IntraNode& node) {
+  node.update_server_state();
+
+  if (!node.has_servers()) {
+    node.traverse_server_connect_callback([](NodeImpl*, const auto& callback) {
+      try {
+        callback(false);
+      } catch (const std::exception& e) {
+        VLOG_E("IntraServerImpl: Disconnect callback failed: ", e.what());
+      }
+    });
+  }
+}
 
 // IntraServerImpl
 IntraServerImpl::IntraServerImpl(const IntraTransport& transport) : transport_(transport) {
@@ -49,11 +65,7 @@ void IntraServerImpl::init() {
 void IntraServerImpl::deinit() {
   if (object_) {
     object_->remove_impl(this);
-    object_->update_server_state();
-
-    if (!object_->has_servers()) {
-      object_->traverse_server_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
-    }
+    notify_server_removed(*object_);
   }
 }
 
@@ -78,10 +90,21 @@ const AbstractNode* IntraServerImpl::get_abstract_node() const { return object_.
 bool IntraServerImpl::has_clients() const { return !object_->server_connect_map_is_empty(); }
 
 bool IntraServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
+  if VUNLIKELY (!object_->register_req_resp_callback(this, std::move(callback))) {
+    return false;
+  }
+
   object_->update_server_state();
 
-  object_->traverse_server_connect_callback([](NodeImpl*, const auto& target_callback) { target_callback(true); });
+  try {
+    object_->traverse_server_connect_callback([](NodeImpl*, const auto& target_callback) { target_callback(true); });
+  } catch (const std::exception&) {
+    if (const auto removed = object_->extract_req_resp_callback(this)) {
+      notify_server_removed(*object_);
+    }
+
+    throw;
+  }
 
   return true;
 }

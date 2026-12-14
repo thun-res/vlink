@@ -178,27 +178,7 @@ void DdscClientImpl::init() {
       VLOG_F("Create method topic failed: ", transport_.topic, ".");
     }
 
-    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
-
-    if VUNLIKELY (!publisher_) {
-      VLOG_F("Create publisher failed.");
-    }
-
-    writer_listener_.emplace(this);
-
-    writer_ = DdscFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
-
-    if VUNLIKELY (!writer_) {
-      VLOG_F("Create datawriter failed.");
-    } else {
-      dds_guid_t writer_guid{};
-      dds_get_guid(writer_->entity, &writer_guid);
-      writer_guid_hash_ = DdscFactory::get_guid_hash(&writer_guid);
-      std::lock_guard lock(param_mtx_);
-      callbacks_.reserve(16U);
-    }
-
+    // Advertise the reply reader before the server discovers the request writer.
     subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get());
 
     if VUNLIKELY (!subscriber_) {
@@ -212,6 +192,27 @@ void DdscClientImpl::init() {
 
     if VUNLIKELY (!reader_) {
       VLOG_F("Create datareader failed.");
+    }
+
+    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
+
+    if VUNLIKELY (!publisher_) {
+      VLOG_F("Create publisher failed.");
+    }
+
+    writer_listener_.emplace(this);
+
+    writer_ = DdscFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
+                                             writer_listener_->get_ptr(), is_resp_type);
+
+    if VUNLIKELY (!writer_) {
+      VLOG_F("Create datawriter failed.");
+    } else {
+      dds_guid_t writer_guid{};
+      dds_get_guid(writer_->entity, &writer_guid);
+      writer_guid_hash_ = DdscFactory::get_guid_hash(&writer_guid);
+      std::lock_guard lock(param_mtx_);
+      callbacks_.reserve(16U);
     }
   } else {
     topic_req_ = DdscFactory::create_topic(kServer | kClient, transport_, participant_.get());
@@ -306,20 +307,6 @@ bool DdscClientImpl::is_connected() const {
   }
 }
 
-void DdscClientImpl::update_fast_pending_id() noexcept {
-  const size_t count = callbacks_.size();
-
-  if (count == 0U) {
-    fast_pending_id_.store(0U, std::memory_order_release);
-  } else if VLIKELY (count == 1U) {
-    const uint64_t only_id = callbacks_.begin()->first;
-    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
-                           std::memory_order_release);
-  } else {
-    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
-  }
-}
-
 bool DdscClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) {
   if VUNLIKELY (!writer_ || (callback && !reader_)) {
     return false;
@@ -393,6 +380,20 @@ bool DdscClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
   }
 
   return result;
+}
+
+void DdscClientImpl::update_fast_pending_id() noexcept {
+  const size_t count = callbacks_.size();
+
+  if (count == 0U) {
+    fast_pending_id_.store(0U, std::memory_order_release);
+  } else if VLIKELY (count == 1U) {
+    const uint64_t only_id = callbacks_.begin()->first;
+    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
+                           std::memory_order_release);
+  } else {
+    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
+  }
 }
 
 }  // namespace vlink

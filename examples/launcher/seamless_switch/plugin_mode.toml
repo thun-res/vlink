@@ -1,0 +1,33 @@
+[launcher]
+name = "seamless-plugin-demo"
+stop_timeout_ms = 2000
+
+[launcher.remaps]
+"sensor://" = "intra://launcher/"
+
+[proxy]
+enabled = false
+
+[scheduler]
+mode = "deterministic"
+queue = "priority"
+strategy = "optimization"
+tick_ms = 120
+
+[[module]]
+name = "consumer"
+lib = "launcher_switch_module"
+class = "ConsumerModule"
+mode = "plugin"
+priority = 200
+params = { channels = ["sensor://lidar", "sensor://imu"], latest_only = true }
+
+[[module]]
+name = "sensor"
+lib = "launcher_switch_module"
+class = "SensorModule"
+mode = "plugin"
+required = true
+depends_on = ["consumer"]
+priority = 100
+params = { lidar_topic = "sensor://lidar", imu_topic = "sensor://imu", step = 1, max_samples = 5 }
