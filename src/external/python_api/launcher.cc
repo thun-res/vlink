@@ -370,7 +370,12 @@ void bind_launcher(nb::module_& m) {
       .def_ro("failures", &LauncherScheduler::TaskStats::failures)
       .def_ro("last_us", &LauncherScheduler::TaskStats::last_us)
       .def_ro("max_us", &LauncherScheduler::TaskStats::max_us)
-      .def_ro("enabled", &LauncherScheduler::TaskStats::enabled);
+      .def_ro("enabled", &LauncherScheduler::TaskStats::enabled)
+      .def_ro("sample_count", &LauncherScheduler::TaskStats::sample_count)
+      .def_ro("p50_us", &LauncherScheduler::TaskStats::p50_us)
+      .def_ro("p95_us", &LauncherScheduler::TaskStats::p95_us)
+      .def_ro("p99_us", &LauncherScheduler::TaskStats::p99_us)
+      .def_ro("rate_hz", &LauncherScheduler::TaskStats::rate_hz);
 
   sched.def(nb::init<const LauncherScheduler::Config&>(), "config"_a = LauncherScheduler::Config{})
       .def("start",
@@ -472,7 +477,13 @@ void bind_launcher(nb::module_& m) {
           },
           "name"_a, "enabled"_a)
       .def("clear_tasks", [](PythonLauncherScheduler& self) { return self->clear_tasks(); })
-      .def("task_stats", [](const PythonLauncherScheduler& self) { return self->task_stats(); })
+      .def(
+          "task_stats",
+          [](const PythonLauncherScheduler& self, bool perf) {
+            nb::gil_scoped_release release;
+            return self->task_stats(perf);
+          },
+          "perf"_a = false, "Request perf to sample up to 256 completions per task for five seconds after each query.")
       .def("validate_graph",
            [](const PythonLauncherScheduler& self) {
              std::string err;

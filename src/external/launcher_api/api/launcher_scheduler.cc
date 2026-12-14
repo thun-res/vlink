@@ -36,6 +36,7 @@
 #include <vlink/base/wheel_timer.h>
 //
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -85,6 +86,70 @@ static bool apply_os_thread_policy(LauncherScheduler::OsPolicy policy, int prior
 #endif
 }
 
+struct SchedulerTaskSamples final {
+  static constexpr size_t kSampleLimit = 256U;
+  static constexpr uint64_t kSampleWindowUs = launcher::kSampleWindowMs * 1000U;
+
+  struct Sample final {
+    uint64_t end_us{0U};
+    uint64_t duration_us{0U};
+  };
+
+  std::mutex mtx;
+  uint64_t start_us{0U};
+  size_t count{0U};
+  size_t next{0U};
+  std::array<Sample, kSampleLimit> ring{};
+
+  void record(uint64_t end_us, uint64_t duration_us) {
+    std::lock_guard lock(mtx);
+
+    if VUNLIKELY (end_us < start_us) {
+      return;
+    }
+
+    if (count == kSampleLimit) {
+      start_us = ring[next].end_us;
+    } else {
+      ++count;
+    }
+
+    ring[next] = {end_us, duration_us};
+    next = (next + 1U) % kSampleLimit;
+  }
+
+  void collect(LauncherScheduler::TaskStats& out) {
+    std::array<uint64_t, kSampleLimit> durations{};
+
+    {
+      std::lock_guard lock(mtx);
+      const auto now_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
+
+      for (size_t i = 0U; i < count; ++i) {
+        if (now_us - ring[i].end_us < kSampleWindowUs) {
+          durations[out.sample_count++] = ring[i].duration_us;
+        }
+      }
+
+      const auto elapsed_us = std::min(now_us - start_us, kSampleWindowUs);
+
+      if (elapsed_us > 0U) {
+        out.rate_hz = out.sample_count * 1.0e6 / elapsed_us;
+      }
+    }
+
+    if (out.sample_count > 0U) {
+      std::sort(durations.begin(), durations.begin() + out.sample_count);
+      const auto percentile = [&durations, &out](uint32_t p) {
+        return durations[(out.sample_count * p + 99U) / 100U - 1U];
+      };
+      out.p50_us = percentile(50U);
+      out.p95_us = percentile(95U);
+      out.p99_us = percentile(99U);
+    }
+  }
+};
+
 struct SchedulerTaskEntry final {
   std::string name;
   LauncherScheduler::TaskCallback callback;
@@ -99,8 +164,13 @@ struct SchedulerTaskEntry final {
   std::atomic<uint64_t> failures{0U};
   std::atomic<uint64_t> last_us{0U};
   std::atomic<uint64_t> max_us{0U};
+  std::atomic<uint64_t> sample_until_us{0U};
+  std::shared_ptr<SchedulerTaskSamples> samples;
 
-  void record_run(uint64_t dur_us, bool failed) noexcept {
+  void record_run(uint64_t start_us, bool failed) noexcept {
+    const auto end_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
+    const auto dur_us = end_us >= start_us ? end_us - start_us : 0U;
+
     if VUNLIKELY (failed) {
       failures.fetch_add(1U, std::memory_order_relaxed);
     } else {
@@ -112,6 +182,35 @@ struct SchedulerTaskEntry final {
 
     while (dur_us > prev && !max_us.compare_exchange_weak(prev, dur_us, std::memory_order_relaxed)) {
     }
+
+    if VUNLIKELY (end_us < sample_until_us.load(std::memory_order_acquire)) {
+      samples->record(end_us, dur_us);
+    }
+  }
+
+  std::shared_ptr<SchedulerTaskSamples> request_samples(uint64_t now_us) {
+    if (!samples) {
+      samples = std::make_shared<SchedulerTaskSamples>();
+    }
+
+    const auto until = sample_until_us.load(std::memory_order_relaxed);
+    bool reset = false;
+
+    if (now_us >= until) {
+      std::lock_guard lock(samples->mtx);
+      const size_t last = (samples->next + samples->ring.size() - 1U) % samples->ring.size();
+      reset = until == 0U || samples->count == 0U ||
+              now_us - samples->ring[last].end_us >= SchedulerTaskSamples::kSampleWindowUs;
+
+      if (reset) {
+        samples->start_us = now_us;
+        samples->count = 0U;
+        samples->next = 0U;
+      }
+    }
+
+    sample_until_us.store(now_us + SchedulerTaskSamples::kSampleWindowUs, std::memory_order_release);
+    return reset ? nullptr : samples;
   }
 };
 
@@ -677,8 +776,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       return;
     }
 
-    ElapsedTimer clock(ElapsedTimer::kMicro);
-    clock.start();
+    const auto start_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
     bool failed = false;
 
     try {
@@ -690,7 +788,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       VLOG_E("LauncherScheduler[", sched_name, "]: DAG task '", entry->name, "' threw exception: ", ex.what());
     }
 
-    entry->record_run(static_cast<uint64_t>(std::max<int64_t>(0, clock.get())), failed);
+    entry->record_run(start_us, failed);
   }
 
   bool begin_step_guard(uint64_t* out_epoch = nullptr, std::shared_ptr<SyncGraph>* out_graph = nullptr) {
@@ -769,8 +867,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       return;
     }
 
-    ElapsedTimer clock(ElapsedTimer::kMicro);
-    clock.start();
+    const auto start_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
     auto done = MemoryResource::make_shared<CoroDoneState>();
     bool failed = false;
 
@@ -778,7 +875,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       Co::Task<void> task = entry->co_factory();
 
       if (!task.valid()) {
-        entry->record_run(0U, false);
+        entry->record_run(start_us, false);
         return;
       }
 
@@ -817,7 +914,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       VLOG_E("LauncherScheduler[", config.name, "]: Coroutine DAG task '", entry->name, "' threw: ", ex.what());
     }
 
-    entry->record_run(static_cast<uint64_t>(std::max<int64_t>(0, clock.get())), failed);
+    entry->record_run(start_us, failed);
   }
 #endif
 
@@ -934,8 +1031,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       }
 
       if (is_coroutine_entry(*entry)) {
-        ElapsedTimer clock(ElapsedTimer::kMicro);
-        clock.start();
+        const auto start_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
         bool failed = false;
 
         try {
@@ -950,7 +1046,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
                  "' threw: ", ex.what());
         }
 
-        entry->record_run(static_cast<uint64_t>(std::max<int64_t>(0, clock.get())), failed);
+        entry->record_run(start_us, failed);
 
         if VUNLIKELY (self->cancelled.load(std::memory_order_acquire) ||
                       self->run_epoch.load(std::memory_order_acquire) != expected_epoch) {
@@ -1307,6 +1403,10 @@ bool LauncherScheduler::start() {
     impl_->graph_has_coro = has_coro;
     impl_->graph_has_parallel_tasks = dag.has_parallel_tasks;
 
+    for (const auto& entry : impl_->tasks) {
+      entry->sample_until_us.store(0U, std::memory_order_relaxed);
+    }
+
     if (impl_->config.mode == Mode::kMulti && !has_coro && !impl_->tasks.empty()) {
       impl_->cached_sync_graph = impl_->build_sync_graph_locked();
     } else {
@@ -1662,6 +1762,11 @@ bool LauncherScheduler::set_task_enabled(std::string_view name, bool enabled) {
   for (const auto& entry : impl_->tasks) {
     if (entry->name == name) {
       entry->enabled.store(enabled, std::memory_order_release);
+
+      if (!enabled) {
+        entry->sample_until_us.store(0U, std::memory_order_relaxed);
+      }
+
       return true;
     }
   }
@@ -1669,8 +1774,16 @@ bool LauncherScheduler::set_task_enabled(std::string_view name, bool enabled) {
   return false;
 }
 
-std::vector<LauncherScheduler::TaskStats> LauncherScheduler::task_stats() const {
-  std::lock_guard glock(impl_->graph_mtx);
+std::vector<LauncherScheduler::TaskStats> LauncherScheduler::task_stats(bool perf) const {
+  std::unique_lock glock(impl_->graph_mtx);
+  const bool sampling = perf && is_running();
+  const auto now_us = sampling ? ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false) : 0U;
+  std::vector<std::shared_ptr<SchedulerTaskSamples>> windows;
+
+  if (sampling) {
+    windows.resize(impl_->tasks.size());
+  }
+
   std::vector<TaskStats> out;
   out.reserve(impl_->tasks.size());
 
@@ -1682,6 +1795,18 @@ std::vector<LauncherScheduler::TaskStats> LauncherScheduler::task_stats() const 
     st.last_us = entry->last_us.load(std::memory_order_relaxed);
     st.max_us = entry->max_us.load(std::memory_order_relaxed);
     st.enabled = entry->enabled.load(std::memory_order_acquire);
+
+    if (sampling && st.enabled) {
+      windows[out.size() - 1U] = entry->request_samples(now_us);
+    }
+  }
+
+  glock.unlock();
+
+  for (size_t i = 0U; i < windows.size(); ++i) {
+    if (windows[i]) {
+      windows[i]->collect(out[i]);
+    }
   }
 
   return out;

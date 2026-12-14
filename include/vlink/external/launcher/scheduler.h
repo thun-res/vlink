@@ -222,12 +222,17 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @brief Execution metrics for one registered DAG task node.
    */
   struct TaskStats final {
-    std::string name;       ///< Task node name.
-    uint64_t runs{0U};      ///< Completed execution count.
-    uint64_t failures{0U};  ///< Exception count caught during execution.
-    uint64_t last_us{0U};   ///< Duration of the most recent run in microseconds.
-    uint64_t max_us{0U};    ///< Peak observed duration in microseconds.
-    bool enabled{true};     ///< Current dynamic enable state.
+    std::string name;           ///< Task node name.
+    uint64_t runs{0U};          ///< Successful execution count.
+    uint64_t failures{0U};      ///< Failed execution count.
+    uint64_t last_us{0U};       ///< Duration of the most recent run in microseconds.
+    uint64_t max_us{0U};        ///< Peak observed duration in microseconds.
+    bool enabled{true};         ///< Current dynamic enable state.
+    uint32_t sample_count{0U};  ///< Number of timed executions in the requested sample window.
+    uint64_t p50_us{0U};        ///< Median sampled duration in microseconds.
+    uint64_t p95_us{0U};        ///< 95th percentile sampled duration in microseconds.
+    uint64_t p99_us{0U};        ///< 99th percentile sampled duration in microseconds.
+    double rate_hz{0.0};        ///< Sampled completions per second, including failures.
   };
 
   /**
@@ -573,9 +578,16 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
   /**
    * @brief Returns per-task execution statistics for all registered DAG nodes.
    *
+   * @details
+   * Sampling begins with the first performance query on a running scheduler.  Each such query renews
+   * sampling for five seconds.  Disabling a task or restarting the scheduler resets its window.
+   * Percentiles use nearest ranks over the latest 256 completions within five seconds.  The rate
+   * uses the same interval, starting after the last evicted sample when the buffer wraps.
+   *
+   * @param perf  Request window metrics.  Otherwise sample fields remain zero.
    * @return Snapshot of @c TaskStats in registration order.
    */
-  [[nodiscard]] std::vector<TaskStats> task_stats() const;
+  [[nodiscard]] std::vector<TaskStats> task_stats(bool perf = false) const;
 
   /**
    * @brief Removes all registered DAG tasks when the scheduler is stopped and idle.

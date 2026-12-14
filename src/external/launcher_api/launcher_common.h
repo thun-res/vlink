@@ -212,6 +212,7 @@ enum NotifyKind : uint8_t {
 [[maybe_unused]] static constexpr size_t kMaxNameSize = 256U;
 [[maybe_unused]] static constexpr size_t kMaxTextSize = 512U;
 [[maybe_unused]] static constexpr size_t kMaxDetailSize = 1024U;
+[[maybe_unused]] static constexpr uint64_t kSampleWindowMs = 5000U;
 [[maybe_unused]] static constexpr size_t kMaxPathSize = 2048U;
 [[maybe_unused]] static constexpr size_t kMaxUnitListSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxChannelUrlLen = 120U;

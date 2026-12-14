@@ -852,6 +852,15 @@ def test_launcher_bindings():
         assert sched.step_count() == 1
         assert order == ["sense", "plan"]
         assert sched.stats().steps == 1
+        assert sched.task_stats(perf=True)[0].sample_count == 0
+        for _ in range(4):
+            assert sched.step()
+        sample = sched.task_stats(perf=True)[0]
+        assert sample.sample_count == 4 and sample.p50_us <= sample.p95_us <= sample.p99_us
+        assert sched.task_stats()[0].sample_count == 0
+        assert sched.set_task_enabled("sense", False)
+        assert sched.set_task_enabled("sense", True)
+        assert sched.task_stats(perf=True)[0].sample_count == 0
 
         done = threading.Event()
 
