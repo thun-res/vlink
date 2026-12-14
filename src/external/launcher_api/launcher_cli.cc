@@ -480,6 +480,8 @@ static std::string cli_format_state_label(const Launcher::UnitStatus& st, bool c
       return std::string(kCliAnsiRed) + "✖ failed" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kStopped:
       return std::string(kCliAnsiDim) + "○ stopped" + std::string(kCliAnsiReset);
+    case Launcher::UnitState::kStandby:
+      return std::string(kCliAnsiCyan) + "○ standby" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kPending:
       return std::string(kCliAnsiDim) + "○ pending" + std::string(kCliAnsiReset);
   }
@@ -535,7 +537,7 @@ static std::string cli_format_event_badge(std::string_view kind, bool colorize) 
     return std::string(kind);
   }
 
-  if (kind == "ready" || kind == "started" || kind == "control_ok") {
+  if (kind == "ready" || kind == "remote_group_ready" || kind == "started" || kind == "control_ok") {
     return std::string(kCliAnsiGreen) + "● " + std::string(kind) + std::string(kCliAnsiReset);
   }
 
@@ -841,6 +843,7 @@ struct CliUnitCounts final {
   size_t starting{0U};
   size_t stopping{0U};
   size_t stopped{0U};
+  size_t standby{0U};
   size_t backoff{0U};
   size_t failed{0U};
 
@@ -853,6 +856,8 @@ struct CliUnitCounts final {
       ++starting;
     } else if (st.state == Launcher::UnitState::kStopping) {
       ++stopping;
+    } else if (st.state == Launcher::UnitState::kStandby) {
+      ++standby;
     } else if (st.state == Launcher::UnitState::kFailed) {
       ++failed;
     } else {
@@ -1053,7 +1058,8 @@ nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std
 
   if (options.summary) {
     doc["summary"] = {{"running", counts.running}, {"starting", counts.starting}, {"stopping", counts.stopping},
-                      {"stopped", counts.stopped}, {"backoff", counts.backoff},   {"failed", counts.failed}};
+                      {"stopped", counts.stopped}, {"standby", counts.standby},   {"backoff", counts.backoff},
+                      {"failed", counts.failed}};
     return doc;
   }
 
@@ -1584,6 +1590,10 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
 
   header3 += std::to_string(counts.running) + " running";
 
+  if (counts.standby > 0U) {
+    header3 += ", " + std::to_string(counts.standby) + " standby";
+  }
+
   if (counts.starting > 0U) {
     header3 += ", " + std::to_string(counts.starting) + " starting";
   }
@@ -2083,7 +2093,8 @@ static void cli_append_tui_group_table(std::string& frame, const std::vector<Cli
     const bool selected = (i == selected_idx);
     const std::string summary = std::to_string(g.counts.running) + "/" + std::to_string(g.members.size()) + " run" +
                                 (g.counts.failed > 0U ? (", " + std::to_string(g.counts.failed) + " fail") : "") +
-                                (g.counts.backoff > 0U ? (", " + std::to_string(g.counts.backoff) + " backoff") : "");
+                                (g.counts.backoff > 0U ? (", " + std::to_string(g.counts.backoff) + " backoff") : "") +
+                                (g.counts.standby > 0U ? (", " + std::to_string(g.counts.standby) + " standby") : "");
     const std::string grp_cell = cli_highlight_match(cli_clip_plain(g.name, w_grp - 2U), lower_filter, !selected);
 
     std::string line = selected ? "▶ " : "  ";
@@ -2277,7 +2288,8 @@ static std::vector<const Launcher::UnitStatus*> cli_tui_unit_rows(const Launcher
     } else if (state_filter == CliTuiStateFilter::kRunning) {
       state_ok = (st.state == Launcher::UnitState::kRunning);
     } else if (state_filter == CliTuiStateFilter::kStopped) {
-      state_ok = (st.state == Launcher::UnitState::kStopped && !is_backoff);
+      state_ok =
+          (st.state == Launcher::UnitState::kStopped || st.state == Launcher::UnitState::kStandby) && !is_backoff;
     }
 
     if (!state_ok) {
@@ -2374,7 +2386,7 @@ static std::vector<CliTuiGroupRow> cli_tui_group_rows(const Launcher::InstanceIn
   const auto exclude = [state_filter, locked_unit, lower_filter](const CliTuiGroupRow& g) {
     if ((state_filter == CliTuiStateFilter::kUnhealthy && g.counts.failed == 0U && g.counts.backoff == 0U) ||
         (state_filter == CliTuiStateFilter::kRunning && g.counts.running == 0U) ||
-        (state_filter == CliTuiStateFilter::kStopped && g.counts.stopped != g.members.size())) {
+        (state_filter == CliTuiStateFilter::kStopped && g.counts.stopped == 0U && g.counts.standby == 0U)) {
       return true;
     }
 
@@ -2541,7 +2553,7 @@ struct CliTuiState final {
 
 static std::string cli_tui_header(const CliTuiState& tui, const Launcher::InstanceInfo& info, size_t cols, bool stale,
                                   uint64_t query_us) {
-  static constexpr std::string_view kStateFilters[] = {"all", "unhealthy", "running", "stopped"};
+  static constexpr std::string_view kStateFilters[] = {"all", "unhealthy", "running", "stopped+standby"};
   static constexpr std::string_view kSortModes[] = {"manifest", "state", "name", "restarts"};
   static constexpr std::string_view kProcessSorts[] = {"CPU", "RSS", "PID"};
 
@@ -2715,6 +2727,7 @@ static std::string cli_tui_summary(const CliTuiState& tui, const Launcher::Insta
     add_count(counts.starting, "starting", kCliAnsiYellow);
     add_count(counts.stopping, "stopping", kCliAnsiYellow);
     add_count(counts.running, "running", kCliAnsiGreen);
+    add_count(counts.standby, "standby", kCliAnsiCyan);
     add_count(counts.stopped, "stopped", kCliAnsiDim);
   }
 

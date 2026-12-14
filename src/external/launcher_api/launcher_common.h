@@ -837,6 +837,7 @@ struct LauncherDagNode final {
   std::vector<std::string> deps;
   std::vector<std::string> soft_deps;
   std::string scheduler;
+  bool autostart{true};
 };
 
 struct LauncherDagResult final {

@@ -21,6 +21,7 @@
  * limitations under the License.
  */
 
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
@@ -529,7 +530,8 @@ void bind_launcher(nb::module_& m) {
       .value("Running", Launcher::UnitState::kRunning)
       .value("Stopping", Launcher::UnitState::kStopping)
       .value("Stopped", Launcher::UnitState::kStopped)
-      .value("Failed", Launcher::UnitState::kFailed);
+      .value("Failed", Launcher::UnitState::kFailed)
+      .value("Standby", Launcher::UnitState::kStandby);
 
   nb::enum_<Launcher::ControlOp>(launcher, "ControlOp")
       .value("StartUnit", Launcher::ControlOp::kStartUnit)
@@ -584,6 +586,7 @@ void bind_launcher(nb::module_& m) {
       .def(nb::init<>())
       .def_rw("name", &Launcher::GroupSpec::name)
       .def_rw("enabled", &Launcher::GroupSpec::enabled)
+      .def_rw("autostart", &Launcher::GroupSpec::autostart)
       .def_rw("required", &Launcher::GroupSpec::required)
       .def_rw("colocate", &Launcher::GroupSpec::colocate)
       .def_rw("delay_ms", &Launcher::GroupSpec::delay_ms)
@@ -698,6 +701,7 @@ void bind_launcher(nb::module_& m) {
       .def_rw("scheduler", &Launcher::Config::scheduler)
       .def_rw("scheduler_groups", &Launcher::Config::scheduler_groups, nb::rv_policy::copy)
       .def_rw("groups", &Launcher::Config::groups, nb::rv_policy::copy)
+      .def_rw("start_groups", &Launcher::Config::start_groups, nb::rv_policy::copy)
       .def_rw("modules", &Launcher::Config::modules, nb::rv_policy::copy)
       .def_rw("processes", &Launcher::Config::processes, nb::rv_policy::copy);
 

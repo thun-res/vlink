@@ -28,12 +28,15 @@
 #include <vlink/base/elapsed_timer.h>
 #include <vlink/base/exception.h>
 #include <vlink/base/helpers.h>
+#include <vlink/base/thread_pool.h>
 #include <vlink/base/utils.h>
 #include <vlink/base/uuid.h>
 //
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -43,8 +46,7 @@
 #include <utility>
 #include <vector>
 
-#include "./launcher_internal.h"
-#include "./launcher_protocol.h"
+#include "./launcher_server_impl.h"
 
 namespace vlink {
 
@@ -687,6 +689,136 @@ struct LauncherClient::Impl final {
   }
 };
 
+bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
+  const DeadlineTimer deadline(config.start_timeout_ms);
+  const auto start = [this, &deadline](LauncherClient& client, const std::string& group, bool preview) -> std::string {
+    const auto remaining = [&deadline]() { return static_cast<uint32_t>(deadline.remaining_time()); };
+    const auto query = [this, &client, &group, &deadline, &remaining, preview]() -> std::string {
+      InstanceInfo info;
+      std::string error;
+
+      while (true) {
+        if (stop_requested() || deadline.has_expired()) {
+          return error.empty() ? "Startup cancelled or timed out." : error;
+        }
+
+        std::string code;
+        const DeadlineTimer slice(std::min(remaining(), 1200U));
+
+        if (client.impl_->query_internal(&info, slice, {}, &error, &code)) {
+          if (!preview || info.phase != "starting") {
+            break;
+          }
+          error = "Controller is still starting.";
+        } else if (!client.impl_->init_error.empty() || (!code.empty() && code != "TIMEOUT")) {
+          return error;
+        }
+
+        wait_for_next_poll(deadline);
+      }
+
+      if (!info.running || info.phase != "running") {
+        return "Controller is not running.";
+      }
+
+      bool found = false;
+
+      for (const auto& unit : info.units) {
+        if (unit.group == group) {
+          found = true;
+
+          if (!preview && !unit.ready) {
+            return "Unit '" + unit.name + "' is not ready.";
+          }
+        }
+      }
+
+      return found ? std::string{} : "No selected units in this group.";
+    };
+
+    if (preview) {
+      auto error = query();
+
+      if (!error.empty()) {
+        return error;
+      }
+    }
+
+    if (stop_requested() || deadline.has_expired()) {
+      return "Startup cancelled or timed out.";
+    }
+
+    ControlResult result;
+
+    if (!client.control(ControlOp::kStartGroup, group, result, remaining(), nullptr, preview)) {
+      if (!result.hint.empty()) {
+        result.message += " " + result.hint;
+      }
+
+      return result.message.empty() ? result.code : result.message;
+    }
+
+    return preview ? std::string{} : query();
+  };
+
+  struct Target final {
+    Target(const std::string& instance, const std::string& group, const TransportConfig& transport)
+        : name(instance + "/" + group), group_name(group), client(instance, transport) {}
+
+    std::string name;
+    const std::string& group_name;
+    LauncherClient client;
+    std::future<std::string> result;
+  };
+
+  std::deque<Target> targets;
+
+  for (const auto& [instance, group] : config.start_groups) {
+    targets.emplace_back(instance, group, config.transport);
+  }
+
+  try {
+    ThreadPool pool(std::min<size_t>(targets.size(), 4U));
+
+    for (const bool preview : {true, false}) {
+      for (auto& target : targets) {
+        target.result =
+            pool.invoke_task([&start, &target, preview]() { return start(target.client, target.group_name, preview); });
+      }
+
+      std::vector<std::string> failures;
+
+      for (auto& target : targets) {
+        const auto error = target.result.get();
+
+        if (!error.empty()) {
+          failures.push_back(target.name + ": " + error);
+        } else if (!preview) {
+          std::lock_guard lock(mtx);
+          record_event_locked({}, {}, "remote_group_ready", target.name);
+        }
+      }
+
+      if (!failures.empty()) {
+        launcher_set_error(error_msg,
+                           std::string(preview ? "Remote group preflight failed: " : "Remote group startup failed: ") +
+                               launcher_join_strings(failures, "; "));
+        return false;
+      }
+
+      if (stop_requested()) {
+        launcher_set_error(error_msg, "Remote group startup cancelled.");
+        return false;
+      }
+    }
+  } catch (const std::exception& ex) {
+    launcher_set_error(error_msg, "Remote group startup failed: " + std::string(ex.what()));
+    return false;
+  }
+
+  return true;
+}
+
 // Launcher
 std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConfig& transport, uint32_t discover_ms,
                                                              std::string* error_msg) {
@@ -944,6 +1076,8 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
 
     if (!group_filter.empty()) {
       note = "All " + std::to_string(matched) + " units in group '" + std::string(group_filter) + "' are ready";
+    } else if (info.units.empty()) {
+      note = "Launcher instance '" + info.name + "' is running";
     } else if (unit_filter.empty()) {
       note = "All " + std::to_string(info.units.size()) + " units in '" + info.name + "' are ready";
     } else {

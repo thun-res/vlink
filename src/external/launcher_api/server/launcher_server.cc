@@ -790,6 +790,10 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
       const size_t uidx = unit_index_by_name.at(name);
       UnitRuntime& unit = *units[uidx];
 
+      if (!active_node_by_name.at(name)->autostart) {
+        unit.state = UnitState::kStandby;
+      }
+
       if (unit.mode == UnitMode::kPlugin) {
         unit.cached_host_key = unit.is_dedicated ? ("<dedicated:" + unit.name + ">") : "<in-process>";
         continue;
@@ -850,7 +854,8 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
 
     if VUNLIKELY (!sched->add_task(
                       name, [weak_unit]() { invoke_unit_tick(weak_unit); }, std::move(node.deps),
-                      config.modules[unit->spec_index].priority)) {
+                      config.modules[unit->spec_index].priority) ||
+                  (!node.autostart && !sched->set_task_enabled(name, false))) {
       launcher_set_error(error_msg, "Failed to register scheduler task '" + name + "'.");
       shutdown_all_four_phases();
       return false;
@@ -880,6 +885,11 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
     }
   }
 
+  if VUNLIKELY (!config.start_groups.empty() && !start_remote_groups(error_msg)) {
+    shutdown_all_four_phases();
+    return false;
+  }
+
   running.store(true, std::memory_order_release);
 
   for (const auto& ckey : container_order) {
@@ -891,57 +901,27 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
       return false;
     }
 
-    const std::string_view ckey_view(ckey);
+    const std::string_view key(ckey);
+    const size_t uidx = Helpers::has_startwith(key, kLauncherGroupPrefix)
+                            ? runners[runner_index_by_key.at(ckey)]->member_indices.front()
+                            : unit_index_by_name.find(key.substr(kLauncherUnitPrefix.size()))->second;
+    const auto& unit = *units[uidx];
+    const size_t ridx = unit.runner_index;
+    const auto kind = ridx == kLauncherInvalidIndex ? ContainerKind::kPluginModule : runners[ridx]->kind;
 
-    if (Helpers::has_startwith(ckey_view, kLauncherGroupPrefix)) {
-      const auto git = runner_index_by_key.find(ckey);
+    if (active_node_by_name.at(unit.name)->autostart) {
+      const bool started = kind == ContainerKind::kPluginModule ? start_plugin_unit(uidx, error_msg)
+                                                                : start_process_runner(ridx, false, error_msg);
 
-      if (git == runner_index_by_key.end()) {
-        continue;
-      }
-
-      const size_t ridx = git->second;
-
-      if VUNLIKELY (!start_process_runner(ridx, false, error_msg)) {
+      if VUNLIKELY (!started) {
         running.store(false, std::memory_order_release);
         shutdown_all_four_phases();
         return false;
       }
-
-      std::lock_guard lock(mtx);
-      started_steps.push_back(StartupStep{ContainerKind::kProcessHost, 0, ridx});
-    } else if (Helpers::has_startwith(ckey_view, kLauncherUnitPrefix)) {
-      const auto uit = unit_index_by_name.find(ckey_view.substr(kLauncherUnitPrefix.size()));
-
-      if VUNLIKELY (uit == unit_index_by_name.end()) {
-        continue;
-      }
-
-      const size_t uidx = uit->second;
-      UnitRuntime& unit = *units[uidx];
-
-      if (unit.is_module && unit.mode == UnitMode::kPlugin) {
-        if VUNLIKELY (!start_plugin_unit(uidx, error_msg)) {
-          running.store(false, std::memory_order_release);
-          shutdown_all_four_phases();
-          return false;
-        }
-
-        std::lock_guard lock(mtx);
-        started_steps.push_back(StartupStep{ContainerKind::kPluginModule, uidx, 0});
-      } else {
-        const size_t ridx = unit.runner_index;
-
-        if VUNLIKELY (!start_process_runner(ridx, false, error_msg)) {
-          running.store(false, std::memory_order_release);
-          shutdown_all_four_phases();
-          return false;
-        }
-
-        std::lock_guard lock(mtx);
-        started_steps.push_back(StartupStep{runners[ridx]->kind, uidx, ridx});
-      }
     }
+
+    std::lock_guard lock(mtx);
+    started_steps.push_back({kind, uidx, ridx});
   }
 
   {

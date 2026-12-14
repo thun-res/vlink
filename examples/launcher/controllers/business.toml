@@ -1,0 +1,19 @@
+[launcher]
+url_prefix = "dds://"
+
+[[group]]
+name = "business"
+autostart = false
+colocate = true
+
+[[module]]
+name = "consumer"
+mode = "process"
+group = "business"
+
+[[module]]
+name = "sensor"
+mode = "process"
+group = "business"
+required = false
+params = { max_samples = 0 }

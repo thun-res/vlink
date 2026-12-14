@@ -352,6 +352,8 @@ struct Launcher::Impl final {
 
   bool start_locked(const Filter& filter, std::string* error_msg);
 
+  bool start_remote_groups(std::string* error_msg);
+
   static void invoke_unit_tick(const std::weak_ptr<UnitRuntime>& weak_unit, bool periodic = false);
 
   void release_plugin_unit(const std::shared_ptr<UnitRuntime>& unit);

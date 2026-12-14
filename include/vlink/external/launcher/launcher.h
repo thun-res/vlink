@@ -57,6 +57,7 @@
  * | @c kStopping |   3   | Graceful shutdown in progress                                  |
  * | @c kStopped  |   4   | Stopped cleanly                                                |
  * | @c kFailed   |   5   | Startup failure, abnormal exit, or watchdog timeout exhaustion |
+ * | @c kStandby  |   6   | Selected but waiting for an explicit start command             |
  *
  * @par Example
  * @code
@@ -88,6 +89,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -137,6 +139,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     kStopping = 3,  ///< Shutting down.
     kStopped = 4,   ///< Stopped cleanly.
     kFailed = 5,    ///< The unit failed during startup, execution or shutdown.
+    kStandby = 6,   ///< Selected for on-demand startup, waiting for a start command.
   };
 
   /**
@@ -197,6 +200,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   struct GroupSpec final {
     std::string name;                            ///< Unique group name.
     bool enabled{true};                          ///< When @c false, disables all units belonging to this group.
+    bool autostart{true};                        ///< When @c false, selected members wait for an explicit start.
     bool required{false};                        ///< TOML default for member required flags.
     bool colocate{false};                        ///< Run process-mode modules together in one host.
     uint32_t delay_ms{0U};                       ///< TOML default for member startup delays (ms).
@@ -353,6 +357,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     LauncherScheduler::Config scheduler;   ///< Default in-process scheduler configuration.
     std::vector<LauncherScheduler::Config> scheduler_groups;  ///< Named shared schedulers, instantiated per process.
     std::vector<GroupSpec> groups;                            ///< Declared functional / process groups.
+    std::map<std::string, std::string> start_groups;          ///< Peer instance names mapped to groups to start.
     std::vector<ModuleSpec> modules;                          ///< Declared module units.
     std::vector<ProcessSpec> processes;                       ///< Declared external process units.
   };
@@ -641,16 +646,16 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
                                          std::string* error_msg = nullptr) const;
 
   /**
-   * @brief Starts all selected enabled units in deterministic topological order.
+   * @brief Starts the configured peer groups, then starts local automatic units in topological order.
    *
    * @param filter     Optional selection filter.
    * @param error_msg  Optional output receiving a diagnostic message on failure.
-   * @return @c true if all selected units started cleanly.
+   * @return @c true if peer groups are ready and all selected local automatic units started cleanly.
    */
   [[nodiscard]] bool start(const Filter& filter = {}, std::string* error_msg = nullptr);
 
   /**
-   * @brief Gracefully stops all running units in strict reverse topological order.
+   * @brief Stops local units in reverse topological order. Peer groups keep running.
    */
   void stop();
 

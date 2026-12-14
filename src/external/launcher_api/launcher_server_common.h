@@ -192,6 +192,8 @@ inline std::string_view launcher_to_string(Launcher::RestartPolicy policy) noexc
 
 inline std::string_view launcher_to_string(Launcher::UnitState state) noexcept {
   switch (state) {
+    case Launcher::UnitState::kStandby:
+      return "standby";
     case Launcher::UnitState::kPending:
       return "pending";
     case Launcher::UnitState::kStarting:

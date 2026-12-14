@@ -1351,6 +1351,43 @@ TEST_SUITE("launcher") {
     CHECK(received.info.schedulers.empty());
   }
 
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture,
+                    "a controller keeps its business group on standby until the master starts") {
+    Launcher::Config cfg;
+    cfg.name = "controller-" + Uuid::random_hex(6);
+    cfg.transport.url_prefix = "intra://" + cfg.name + "/";
+    cfg.proxy.enabled = false;
+    cfg.plugin_dirs = {plugin_dir_path()};
+    auto& group = cfg.groups.emplace_back();
+    group.name = "business";
+    group.autostart = false;
+    auto& mod = cfg.modules.emplace_back();
+    mod.name = "sensor";
+    mod.lib = "vlink_launcher_test_plugin";
+    mod.class_name = "ProbeModule";
+    mod.group = group.name;
+
+    Launcher peer;
+    REQUIRE(peer.set_config(cfg));
+    std::thread worker([&peer]() { (void)peer.serve(); });
+    LauncherJoinGuard guard{peer, worker};
+    REQUIRE(wait_for_condition([&peer]() {
+      const auto unit = peer.unit_status("sensor");
+      return peer.is_running() && unit && unit->state == Launcher::UnitState::kStandby;
+    }));
+
+    Launcher::Config master_cfg;
+    master_cfg.transport = cfg.transport;
+    master_cfg.proxy.enabled = false;
+    master_cfg.start_groups.emplace(cfg.name, group.name);
+    Launcher master;
+    std::string err;
+    REQUIRE_MESSAGE(master.set_config(master_cfg, &err), err);
+    REQUIRE_MESSAGE(master.start({}, &err), err);
+    master.stop();
+    CHECK(peer.unit_status("sensor")->ready);
+  }
+
   TEST_CASE("launcher control deadlines and instance identity") {
     SUBCASE("first control shares its deadline with the identity query") {
       Launcher::TransportConfig tr;

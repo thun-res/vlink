@@ -52,6 +52,8 @@ TEST_SUITE("launcher-manifest") {
     std::ofstream(root / "base" / "sensor.toml") << R"(
 group = [{name="vision"}]
 scheduler_group = [{name="frames", mode="multi", threads=2}]
+[launcher.start_groups]
+domain-b = "preview"
 [launcher.remaps]
 "sensor://" = "intra://base/"
 "calibration" = "intra://calibration?path=${this_dir}/lens"
@@ -73,8 +75,10 @@ when = {VLINK_UT_MODEL="sim"}
 )";
     std::ofstream(root / "common.toml") << "include=['base/sensor.toml']\n";
     std::ofstream(root / "pro.toml") << R"(
-group = [{name="vision", delay_ms=10, required=true, restart="on_failure"}]
+group = [{name="vision", autostart=false, delay_ms=10, required=true, restart="on_failure"}]
 scheduler_group = [{name="frames", threads=4}]
+[launcher.start_groups]
+domain-b = "vision-${VLINK_UT_MODEL}"
 [launcher.remaps]
 "sensor://" = "shm2://${VLINK_UT_MODEL}/"
 "sensor://raw" = "shm2://public"
@@ -104,6 +108,8 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
 
     const auto& cfg = launcher.config();
     CHECK(cfg.name == "rig-pro");
+    CHECK_FALSE(cfg.groups.at(0).autostart);
+    CHECK(cfg.start_groups.at("domain-b") == "vision-pro");
     CHECK(cfg.scheduler_groups.at(0).threads == 4U);
     const auto& camera = cfg.modules.at(0);
     CHECK(camera.enabled);
@@ -183,6 +189,8 @@ module = [
 ]
 )";
     REQUIRE_MESSAGE(launcher.load_toml(ordered, {}, &err), err);
+    CHECK(launcher.config().start_groups.empty());
+    CHECK(launcher.config().groups.at(0).autostart);
     CHECK(launcher.startup_order() == std::vector<std::string>{"source", "sensor", "consumer"});
     Launcher::Filter filter;
     filter.skip = {"sensor"};
@@ -225,6 +233,14 @@ module = [
     reject("module=[{name='a',lib='${VLINK_UT_UNDEFINED_LIB}'}]");
     reject("module=[{name='a',lib='${DRIVER:-${this_dir}/lib}'}]");
     reject("launcher={name='-instance'}");
+    reject("launcher={name='domain-a',start_groups={domain-a='vision'}}");
+    reject("launcher.start_groups={'123'='vision'}");
+    reject("launcher.start_groups={domain-b=true}");
+    reject("launcher.log_center_url='invalid'");
+    reject(
+        "group=[{name='later',autostart=false}]\n"
+        "module=[{name='a',lib='m',group='later'},{name='b',lib='m',depends_on=['a']}]");
+    reject("group=[{name='vision',autostart='false'}]");
     reject("launcher.remaps={'sensor://'=42}");
     reject("module=[{name='a,b',lib='m'}]");
     reject("group=[{name='-group'}]");

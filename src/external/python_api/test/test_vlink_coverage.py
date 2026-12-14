@@ -821,6 +821,7 @@ def test_launcher_bindings():
     override.mode = _vlink.LauncherScheduler.Mode.Deterministic
     module.scheduler = override
     config.modules = [module]
+    config.start_groups = {"controller-b": "business"}
     config.log_center_url = "dds://launcher/log"
     with _vlink.Launcher() as launcher:
         assert launcher.set_config(config), launcher.last_error()
@@ -828,7 +829,7 @@ def test_launcher_bindings():
         tasks = launcher.export_dot(schedulers=True)
         assert "planner" in tasks and "dedicated" in tasks
         snapshot = launcher.config()
-        assert snapshot.log_center_url == config.log_center_url
+        assert snapshot.start_groups == config.start_groups and snapshot.log_center_url == config.log_center_url
         saved = snapshot.modules[0]
         snapshot.modules = []
         assert launcher.config().modules[0].name == "planner"
@@ -987,7 +988,7 @@ def test_launcher_bindings():
     tr.security = False
 
     group = _vlink.Launcher.GroupSpec()
-    assert not group.colocate
+    assert group.autostart and not group.colocate
     group.name = "typed_workers"
     group.required = True
     group.policy.restart = _vlink.Launcher.RestartPolicy.OnFailure

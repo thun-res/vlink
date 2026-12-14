@@ -215,7 +215,7 @@ struct StatusRespPacket final {
     }
 
     for (const auto& unit : info.units) {
-      if VUNLIKELY (unit.mode > Launcher::UnitMode::kProcess || unit.state > Launcher::UnitState::kFailed) {
+      if VUNLIKELY (unit.mode > Launcher::UnitMode::kProcess || unit.state > Launcher::UnitState::kStandby) {
         *this = {};
         return false;
       }

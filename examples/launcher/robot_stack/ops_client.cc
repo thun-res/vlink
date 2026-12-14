@@ -32,6 +32,8 @@
 
 static const char* unit_state_name(vlink::Launcher::UnitState state) noexcept {
   switch (state) {
+    case vlink::Launcher::UnitState::kStandby:
+      return "standby";
     case vlink::Launcher::UnitState::kPending:
       return "pending";
     case vlink::Launcher::UnitState::kStarting:

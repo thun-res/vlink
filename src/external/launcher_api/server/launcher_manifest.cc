@@ -202,8 +202,9 @@ static bool parse_string_array_field(const toml::table& tbl, const char* key, co
   return true;
 }
 
-static bool parse_string_map_field(const toml::table& tbl, const char* key, const std::string& scope,
-                                   std::unordered_map<std::string, std::string>& out, std::string* error_msg) {
+template <typename MapT>
+static bool parse_string_map_field(const toml::table& tbl, const char* key, const std::string& scope, MapT& out,
+                                   std::string* error_msg) {
   const toml::node* node = tbl.get(key);
 
   if (node == nullptr) {
@@ -1003,10 +1004,10 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       return manifest_error(error_msg, *launcher_node, "[launcher] must be a table.");
     }
 
-    static constexpr std::array<std::string_view, 17> kLauncherAllowed = {
+    static constexpr std::array<std::string_view, 18> kLauncherAllowed = {
         "name",         "plugin_dirs", "stop_timeout_ms", "start_timeout_ms", "url_prefix",   "announce_url",
         "status_url",   "control_url", "notify_url",      "domain_id",        "native_mode",  "security",
-        "security_key", "allow_ip",    "peer_ip",         "remaps",           "log_center_url"};
+        "security_key", "allow_ip",    "peer_ip",         "remaps",           "start_groups", "log_center_url"};
     const auto& tbl = *launcher_node->as_table();
 
     if (!check_allowed_keys(tbl, kLauncherAllowed, "[launcher]", error_msg)) {
@@ -1025,6 +1026,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
     }
 
     if (!parse_string_array_field(tbl, "plugin_dirs", "[launcher]", out_config.plugin_dirs, error_msg) ||
+        !parse_string_map_field(tbl, "start_groups", "[launcher]", out_config.start_groups, error_msg) ||
         !parse_string_map_field(tbl, "remaps", "[launcher]", shared_remaps, error_msg)) {
       return false;
     }
@@ -1343,7 +1345,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
   const toml::node* groups_node = root.get("group");
 
   if (groups_node != nullptr) {
-    static constexpr std::array<std::string_view, 2> kGroupKeys = {"colocate", "scheduler"};
+    static constexpr std::array<std::string_view, 3> kGroupKeys = {"autostart", "colocate", "scheduler"};
     const auto* arr = groups_node->as_array();
     out_config.groups.reserve(arr->size());
 
@@ -1359,6 +1361,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       bool present = false;
 
       if (!parse_unit(tbl, scope, gspec) ||
+          !parse_bool_field(tbl, "autostart", scope, gspec.autostart, present, error_msg) ||
           !parse_bool_field(tbl, "colocate", scope, gspec.colocate, present, error_msg)) {
         return false;
       }

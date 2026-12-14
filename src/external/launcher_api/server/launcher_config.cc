@@ -214,6 +214,41 @@ static bool validate_name(const std::string& name, const char* kind, size_t max_
   return true;
 }
 
+static bool validate_start_groups(const Launcher::Config& config, std::string* error_msg) {
+  if (config.start_groups.empty()) {
+    return true;
+  }
+
+  if (config.start_timeout_ms == 0U || config.start_groups.size() > launcher::kMaxUnitListSize) {
+    launcher_set_error(error_msg, "launcher.start_groups requires a positive startup timeout and at most " +
+                                      std::to_string(launcher::kMaxUnitListSize) + " targets.");
+    return false;
+  }
+
+  if (!config.transport.status_url.empty() || !config.transport.control_url.empty()) {
+    launcher_set_error(error_msg,
+                       "Use url_prefix instead of fixed status_url or control_url with launcher.start_groups.");
+    return false;
+  }
+
+  for (const auto& [instance, group] : config.start_groups) {
+    if (!validate_name(instance, "Target instance", launcher::kMaxNameSize, error_msg) ||
+        !validate_name(group, "Target group", launcher::kMaxNameSize - kLauncherGroupPrefix.size(), error_msg)) {
+      return false;
+    }
+
+    int32_t pid = 0;
+
+    if (instance == config.name || launcher_parse_decimal_pid(instance, pid)) {
+      launcher_set_error(error_msg,
+                         "launcher.start_groups requires a different instance name, got '" + instance + "'.");
+      return false;
+    }
+  }
+
+  return true;
+}
+
 struct LauncherUnitMeta final {
   const std::string& name;
   const std::string& group;
@@ -377,7 +412,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
                    inspect_url_transport(notify_url, tr.scheme).scheme == "intra";
   }
 
-  if (!validate_proxy_config(config.proxy, error_msg)) {
+  if (!validate_proxy_config(config.proxy, error_msg) || !validate_start_groups(config, error_msg)) {
     return false;
   }
 
@@ -1056,6 +1091,10 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
   }
 
+  const auto autostart = [&declared_group](const LauncherUnitMeta& unit) {
+    const auto* group = declared_group(unit.group);
+    return group == nullptr || group->autostart;
+  };
   std::vector<LauncherDagNode> active_nodes;
   active_nodes.reserve(selected.size());
 
@@ -1068,10 +1107,17 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       (*selection)[u.order].selected = true;
     }
 
+    const bool start = autostart(u);
+
     for (const auto& dep : u.deps) {
       if VUNLIKELY (selected.find(dep) == selected.end()) {
         launcher_set_error(error_msg,
                            "Active unit '" + u.name + "' depends on disabled or unknown unit '" + dep + "'.");
+        return false;
+      }
+
+      if VUNLIKELY (start && !autostart(all_units[unit_index.at(dep)])) {
+        launcher_set_error(error_msg, "Automatic unit '" + u.name + "' depends on standby unit '" + dep + "'.");
         return false;
       }
     }
@@ -1081,7 +1127,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
                               [&selected](const std::string& dep) { return selected.find(dep) == selected.end(); }),
                soft.end());
 
-    active_nodes.push_back({u.name, u.group, u.priority, u.order, std::move(u.deps), std::move(soft), {}});
+    active_nodes.push_back({u.name, u.group, u.priority, u.order, std::move(u.deps), std::move(soft), {}, start});
   }
 
   const auto unit_dag = launcher_compute_topological_order(active_nodes, "unit");

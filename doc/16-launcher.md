@@ -330,6 +330,32 @@ vlink-launcher stop robot-stack-demo
 | 启动、停止、重启 | `s`、`x`、`r` |
 | 调节刷新间隔、暂停、立即刷新、帮助、退出 | `+/-`、`Space`、`.`、`?`、`q` |
 
+### 16.3.4 多控制器协同启动
+
+[控制器示例](../examples/launcher/controllers/README.md)中，A、B 各自运行 Launcher，持有本地清单。两端的 `[[group]]` 设 `autostart = false`，业务组进入 `standby`，可以用 `status` 或 `doctor --instance` 确认控制器在线。`wait-ready` 仍等待业务实际就绪。自动启动的单元不能硬依赖待命单元。
+
+主控用 `vlink-launcher run master.toml` 启动，按实例名指定每台控制器要启动的组。
+
+```toml
+[launcher]
+name = "master"
+url_prefix = "dds://"
+start_timeout_ms = 10000
+
+[launcher.start_groups]
+controller-a = "business"
+controller-b = "business"
+
+[proxy]
+enabled = false
+```
+
+主控复用当前管控配置，按实例名生成地址。不要指定固定的 `status_url` 或 `control_url`。跨机配置见 §16.4.3。各实例必须使用唯一名称。`--only`、`--skip` 和 `--group` 只筛选本地单元。
+
+主控先并发查询和预演所有目标组，全部通过后才发出启动指令。两阶段绑定同一批实例并共用启动超时，最多同时处理 4 个目标。各端按自己的依赖顺序启动，主控核对就绪后再启动本地业务。已就绪成员不重复启动。并发发令不保证首帧时刻一致。
+
+`events master` 中的 `remote_group_ready` 记录本次核对结果。实际发令后若部分失败，主控返回失败，其他控制器保留当前状态。超时不代表指令未执行，应先查询各端状态。停止主控不会停止从端，后续启停、看门狗和恢复仍由各自的 Launcher 负责。
+
 ---
 
 ## 🛡️ 16.4 进程守护与内嵌代理
@@ -910,6 +936,8 @@ with vlink.Launcher() as launcher:
 
 也可直接构造 `vlink.Launcher.Config()`，将 `ModuleSpec` 或 `ProcessSpec` 列表赋给 `cfg.modules` 或 `cfg.processes`，调用 `launcher.set_config(cfg)` 安装。列表、映射、可选的 `scheduler` 和 `bridge` 读取时返回副本，修改后需整体赋回。`launcher.export_dot(schedulers=True)` 返回调度图的 DOT 文本。
 
+Python 可整体赋值 `cfg.start_groups = {"controller-a": "business", "controller-b": "business"}`，`cfg.log_center_url` 指定日志接收地址。待命状态为 `Launcher.UnitState.Standby`。
+
 C++ 的 `LauncherClient::QueryOptions` 和 Python 的 `LauncherClient.query()` 可按需指定 `processes`、`include_hosts`、`perf`、`events_only` 和 `since_seq`。直接调用时首次只建立采样基线，后续查询再读取数据。Python 的 `control(..., dry_run=True)` 返回预演结果，`wait_instance_ready()` 支持 `group_filter` 和 `stable_ms`。
 
 跨进程管理示例见 [ops_client.py](../examples/launcher/robot_stack/ops_client.py) 和 [launcher_demo.py](../src/external/python_api/examples/launcher_demo.py)。后者的 `--sensor` 入口可直接用作 `[[process]]` 的 Python 子进程示例，包含就绪通知、业务心跳与停止处理。`wait_instance_ready()` 返回与 C++ 相同的 `ReadyResult`。`LauncherClient.query()`、`query_instance()`、`list_instances()`、`list_modules()` 和 `stop_instance()` 失败时抛出 `RuntimeError`，`stop_instance()` 成功时返回 `None`。
@@ -951,9 +979,10 @@ for unit in info.units:
 | --- | --- |
 | `[launcher]` | `name` 指定实例名，`plugin_dirs` 指定优先搜索的插件目录。路径可用 `${this_dir}` 表示清单所在目录。`start_timeout_ms`、`stop_timeout_ms` 配置全局超时 |
 | `[proxy]` | `enabled` 控制内嵌代理，`use_iox` 控制 RouDi。`dds_impl`、`domain_id`、`native_mode` 配置代理网络，`[proxy.bridge]` 配置跨域桥接 |
+| `[launcher.start_groups]` | 主控启动时按实例名启动远端组，见 §16.3.4 |
 | `[scheduler]` | 配置默认共享调度器。`[group.scheduler]` 覆盖组内托管宿主的默认配置。声明 `[module.scheduler]` 时默认 `dedicated = true` |
 | `[[scheduler_group]]` | `name` 必填且唯一。调度参数使用 §16.8.2 的默认值，不继承 `[scheduler]` 或 `[group.scheduler]`。模块通过 `scheduler_group` 引用，与 `[module.scheduler]` 互斥 |
-| `[[group]]` | `enabled` 控制整组。`colocate` 默认为 `false`，只影响托管模块。`required`、`delay_ms`、`restart`、`watchdog_ms` 和 `[group.limits]` 为成员提供默认值。多个模块共用宿主时，宿主策略由组和成员共同决定 |
+| `[[group]]` | `enabled` 控制整组是否入选。`autostart` 默认为 `true`，设为 `false` 使入选成员等待启动指令。`colocate` 默认为 `false`，只影响托管模块。`required`、`delay_ms`、`restart`、`watchdog_ms` 和 `[group.limits]` 为成员提供默认值。多个模块共用宿主时，宿主策略由组和成员共同决定 |
 | `[[module]]` | `lib` 和 `class` 选择模块，`mode` 决定部署位置。`params` 传递业务参数，不能包含 NaN、Inf 或日期时间。`remaps` 配置地址映射 |
 | `[[process]]` | `cmd`、`args` 指定外部程序与参数，`notify_ready` 决定是否等待显式就绪。`[process.limits]` 配置进程限额 |
 
