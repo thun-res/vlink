@@ -995,6 +995,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
     return false;
   }
 
+  std::unordered_map<std::string, std::string> shared_remaps;
   const toml::node* launcher_node = root.get("launcher");
 
   if (launcher_node != nullptr) {
@@ -1002,10 +1003,10 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       return manifest_error(error_msg, *launcher_node, "[launcher] must be a table.");
     }
 
-    static constexpr std::array<std::string_view, 15> kLauncherAllowed = {
-        "name",         "plugin_dirs", "stop_timeout_ms", "start_timeout_ms", "url_prefix",
-        "announce_url", "status_url",  "control_url",     "notify_url",       "domain_id",
-        "native_mode",  "security",    "security_key",    "allow_ip",         "peer_ip"};
+    static constexpr std::array<std::string_view, 16> kLauncherAllowed = {
+        "name",        "plugin_dirs", "stop_timeout_ms", "start_timeout_ms", "url_prefix", "announce_url", "status_url",
+        "control_url", "notify_url",  "domain_id",       "native_mode",      "security",   "security_key", "allow_ip",
+        "peer_ip",     "remaps"};
     const auto& tbl = *launcher_node->as_table();
 
     if (!check_allowed_keys(tbl, kLauncherAllowed, "[launcher]", error_msg)) {
@@ -1023,7 +1024,8 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       return false;
     }
 
-    if (!parse_string_array_field(tbl, "plugin_dirs", "[launcher]", out_config.plugin_dirs, error_msg)) {
+    if (!parse_string_array_field(tbl, "plugin_dirs", "[launcher]", out_config.plugin_dirs, error_msg) ||
+        !parse_string_map_field(tbl, "remaps", "[launcher]", shared_remaps, error_msg)) {
       return false;
     }
 
@@ -1488,6 +1490,16 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
 
       if (!parse_string_map_field(tbl, "remaps", scope, spec.remaps, error_msg)) {
         return false;
+      }
+
+      if (spec.enabled && !shared_remaps.empty()) {
+        const auto group = group_index.find(spec.group);
+
+        if (group == group_index.end() || group->second->enabled) {
+          for (const auto& [source, target] : shared_remaps) {
+            spec.remaps.try_emplace(source, target);
+          }
+        }
       }
 
       out_config.modules.push_back(std::move(spec));

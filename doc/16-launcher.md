@@ -92,7 +92,7 @@ vlink-launcher run sensor.toml --unit-mode process
 
 ### 16.2.3 业务参数与 URL 重映射
 
-模块通过 `LauncherContext` 读取 `params`，创建通信端点前调用 `ctx.resolve_url()` 应用 `remaps`。例如 `remaps = { "shm://" = "intra://" }` 将共享内存地址映射为进程内地址。**切换部署方式不会自动改变业务 URL**。
+模块通过 `LauncherContext` 读取 `params`，创建通信端点前调用 `ctx.resolve_url()` 应用 `remaps`。在 `[launcher.remaps]` 中声明所有启用模块共用的映射，`[module.remaps]` 的同名键优先。加载 TOML 时将结果展开到模块，程序化配置直接设置 `ModuleSpec::remaps`。**切换部署方式不会自动改变业务 URL**。
 
 在 `sensor.toml` 的基础上增加订阅端，另存为 `pair.toml`。两个模块使用同一个动态库。`consumer` 先建立订阅，`sensor` 再按 100 ms 的周期发布雷达与 IMU 数据。
 
@@ -153,7 +153,7 @@ vlink-launcher run pair.toml
 
 发布端与订阅端需分别配置映射。将两个模块拆到不同进程时，`intra://` 无法跨进程传输，应同步更换两端的通信后端。
 
-[seamless_switch](../examples/launcher/seamless_switch) 的两份清单复用同一组传感器与融合模块。`plugin_mode.toml` 将 `shm://` 映射为 `intra://`，发布 5 组样本后自动退出。`process_group_mode.toml` 将两个模块分置于独立宿主，映射为 `shm2://`，需启用 Iceoryx2 后端。
+[seamless_switch](../examples/launcher/seamless_switch) 的两份清单复用同一组传感器与融合模块。`plugin_mode.toml` 将逻辑前缀 `sensor://` 映射为 `intra://launcher/`，发布 5 组样本后自动退出。`process_group_mode.toml` 将两个模块分置于独立宿主，将同一前缀映射为 `shm2://launcher/`，需启用 Iceoryx2 后端。
 
 ```bash
 vlink-launcher examples/launcher/seamless_switch/plugin_mode.toml

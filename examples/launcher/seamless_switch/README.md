@@ -16,7 +16,9 @@ vlink-launcher exec launcher_switch_module --class SensorModule --params '{"max_
 example_launcher_switch_standalone --params '{"max_samples":5}' --period-ms 100
 ```
 
-[进程清单](process_group_mode.toml) 用 `include` 引入[插件清单](plugin_mode.toml)，再用 `overlay` 加载[宿主配置](process_hosts.toml)。两个模块沿用原有类和通道，切换部署方式与 URL 映射。`sensor` 用 `depends_on = []` 清除对 `consumer` 的依赖，由组配置指定先启动 `sensors`，再启动 `perception`。
+[插件清单](plugin_mode.toml) 在 `[launcher.remaps]` 中统一将逻辑前缀 `sensor://` 映射到 `intra://launcher/`。发布端和订阅端都使用 `sensor://lidar` 和 `sensor://imu`，创建端点前由 `ctx.resolve_url()` 解析。模块可用自己的 `remaps` 覆盖同名映射。
+
+[进程清单](process_group_mode.toml) 用 `include` 引入插件清单，再用 `overlay` 加载[宿主配置](process_hosts.toml)，将公共映射改为 `shm2://launcher/`。`sensor` 用 `depends_on = []` 清除对 `consumer` 的依赖，由组配置指定先启动 `sensors`，再启动 `perception`。
 
 ## 切换到轻量机型
 

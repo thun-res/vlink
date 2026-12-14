@@ -52,12 +52,16 @@ TEST_SUITE("launcher-manifest") {
     std::ofstream(root / "base" / "sensor.toml") << R"(
 group = [{name="vision"}]
 scheduler_group = [{name="frames", mode="multi", threads=2}]
+[launcher.remaps]
+"sensor://" = "intra://base/"
+"calibration" = "intra://calibration?path=${this_dir}/lens"
 [[module]]
 name = "camera"
 lib = "${this_dir}/driver"
 group = "vision"
 scheduler_group = "frames"
 when = {VLINK_UT_MODEL="sim"}
+remaps = {"sensor://raw"="intra://private"}
 params = {lens={focal=8, roi=[1, 2]}, label="${VLINK_UT_REPLACED}"}
 [[process]]
 name = "log"
@@ -71,6 +75,9 @@ when = {VLINK_UT_MODEL="sim"}
     std::ofstream(root / "pro.toml") << R"(
 group = [{name="vision", delay_ms=10, required=true, restart="on_failure"}]
 scheduler_group = [{name="frames", threads=4}]
+[launcher.remaps]
+"sensor://" = "shm2://${VLINK_UT_MODEL}/"
+"sensor://raw" = "shm2://public"
 [[module]]
 name = "camera"
 when = {}
@@ -104,6 +111,10 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     CHECK_FALSE(camera.required);
     CHECK(camera.policy.restart == Launcher::RestartPolicy::kNo);
     CHECK(camera.lib == Helpers::path_to_string(root / "base") + "/driver");
+    CHECK(camera.remaps.at("sensor://") == "shm2://pro/");
+    CHECK(camera.remaps.at("sensor://raw") == "intra://private");
+    CHECK(camera.remaps.at("calibration") ==
+          "intra://calibration?path=" + Helpers::path_to_string(root / "base") + "/lens");
     const auto params = nlohmann::json::parse(camera.params_json);
     CHECK(params.at("lens").at("focal") == 8);
     CHECK(params.at("lens").at("roi").empty());
@@ -142,10 +153,14 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     std::string err;
     const ScopedEnvGuard model("VLINK_UT_MODEL", "sim");
     const std::string inactive =
+        "launcher.remaps={'sensor://'='intra://'}\n"
         "group=[{name='hardware',when={VLINK_UT_MODEL='pro'}}]\n"
         "process=[{name='driver',cmd='${VLINK_UT_INACTIVE_DRIVER}',group='hardware'}]\n"
+        "[[module]]\nname='camera'\nlib='mock'\ngroup='hardware'\n"
         "[[module]]\nname='simulator'\nlib='mock'\nafter=['driver']\n";
     REQUIRE_MESSAGE(launcher.load_toml(inactive, {}, &err), err);
+    CHECK(launcher.config().modules.front().remaps.empty());
+    CHECK(launcher.config().modules.back().remaps.at("sensor://") == "intra://");
     CHECK_FALSE(launcher.load_toml(inactive + "depends_on=['driver']", {}, &err));
     CHECK(err.find("disabled") != std::string::npos);
     CHECK(launcher.startup_order() == std::vector<std::string>{"simulator"});
@@ -210,6 +225,7 @@ module = [
     reject("module=[{name='a',lib='${VLINK_UT_UNDEFINED_LIB}'}]");
     reject("module=[{name='a',lib='${DRIVER:-${this_dir}/lib}'}]");
     reject("launcher={name='-instance'}");
+    reject("launcher.remaps={'sensor://'=42}");
     reject("module=[{name='a,b',lib='m'}]");
     reject("group=[{name='-group'}]");
     reject("module=[{name='x',lib='m',group='a,b'}]");
