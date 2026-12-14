@@ -893,7 +893,7 @@ TEST_SUITE("launcher") {
   }
 #endif
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "stop deadlines apply during initial startup") {
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "startup waits respect peer deadlines") {
     const auto bin = escape_toml_str(standalone_test_bin());
     const std::string toml = "[launcher]\nname = \"early-stop\"\nstart_timeout_ms = 5000\n";
     Launcher launcher;
@@ -906,6 +906,24 @@ TEST_SUITE("launcher") {
                                  "", &err));
       CHECK_FALSE(launcher.start({}, &err));
       CHECK(err == "Stop timeout.");
+    }
+
+    SUBCASE("a running peer loses its heartbeat during restart") {
+      REQUIRE_MESSAGE(
+          launcher.load_toml(toml + "[[process]]\nname='peer'\ncmd=\"" + bin +
+                                 "\"\nnotify_ready=true\nwatchdog_ms=500\n"
+                                 "[[process]]\nname='slow'\ncmd=\"" +
+                                 bin + "\"\nnotify_ready=true\nargs=['--params', '{\"init_wait_ms\":1200}']\n",
+                             "", &err),
+          err);
+      REQUIRE_MESSAGE(launcher.start({}, &err), err);
+      const auto initial = launcher.unit_status("peer");
+      REQUIRE(initial.has_value());
+      CHECK(initial->ready);
+      REQUIRE_MESSAGE(launcher.restart_unit("slow", &err), err);
+      const auto peer = launcher.unit_status("peer");
+      REQUIRE(peer.has_value());
+      CHECK(peer->last_error == "Watchdog timeout.");
     }
 
     SUBCASE("peer stops during another handshake") {

@@ -802,12 +802,12 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
           break;
         }
 
-        if (!runners.empty()) {
+        if (!runners.empty() || !starting.load(std::memory_order_acquire)) {
           std::unique_lock lock(mtx);
-          slice_ms = limit_start_wait(lock, slice_ms);
+          slice_ms = limit_start_wait(lock, slice_ms, unit.scheduler.get());
         }
 
-        ready = slice_ms > 0 && handle.wait(static_cast<int>(slice_ms));
+        ready = slice_ms > 0 ? handle.wait(static_cast<int>(slice_ms)) : (!stop_requested() && handle.is_done());
       }
 
       if (ready) {
@@ -1012,6 +1012,11 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
       if (watchdog) {
         record_event_locked(unit.name, unit.group, "watchdog_timeout", unit.last_error);
       }
+    }
+
+    if (reason == StopReason::kNormal && unit.self_stop_requested && running.load(std::memory_order_acquire)) {
+      record_event_locked(unit.name, unit.group, clean ? "stopped" : "failed",
+                          clean ? "requested self stop" : std::string_view(unit.last_error));
     }
   }
 

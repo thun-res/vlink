@@ -215,6 +215,10 @@ struct Launcher::Impl final {
       return launcher_watchdog_remaining(now_ms, notify_last_heartbeat_ms.load(std::memory_order_acquire),
                                          policy.watchdog_ms);
     }
+
+    [[nodiscard]] int64_t supervision_remaining(uint64_t now_ms) const noexcept {
+      return stop_deadline.is_valid() ? stop_deadline.remaining_time() : watchdog_remaining(now_ms);
+    }
   };
 
   struct RunState final {
@@ -293,7 +297,8 @@ struct Launcher::Impl final {
   bool set_config_impl(Config&& cfg, std::optional<std::string_view> path, std::string* error_msg,
                        const Filter& filter = {}, const LauncherPlan& plan = {});
 
-  [[nodiscard]] int64_t limit_start_wait(std::unique_lock<std::mutex>& lock, int64_t remaining);
+  [[nodiscard]] int64_t limit_start_wait(std::unique_lock<std::mutex>& lock, int64_t remaining,
+                                         const LauncherScheduler* busy_scheduler = nullptr);
 
   bool wait_interruptible(uint32_t delay_ms);
 

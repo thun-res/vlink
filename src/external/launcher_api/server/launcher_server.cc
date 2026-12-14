@@ -191,21 +191,60 @@ bool Launcher::Impl::set_config_impl(Config&& cfg, std::optional<std::string_vie
   return true;
 }
 
-int64_t Launcher::Impl::limit_start_wait(std::unique_lock<std::mutex>& lock, int64_t remaining) {
+int64_t Launcher::Impl::limit_start_wait(std::unique_lock<std::mutex>& lock, int64_t remaining,
+                                         const LauncherScheduler* busy_scheduler) {
+  const bool armed = !starting.load(std::memory_order_acquire) && !stop_requested();
+  const uint64_t now_ms = armed ? ElapsedTimer::get_cpu_timestamp() : 0U;
+
   for (size_t i = 0; i < runners.size(); ++i) {
     const auto& peer = *runners[i];
 
-    if (!peer.stop_deadline.is_valid() || peer.exit_handled || !peer.process || !peer.process->is_running()) {
+    if (peer.exit_handled || !peer.process || (!armed && !peer.stop_deadline.is_valid())) {
       continue;
     }
 
-    remaining = std::min(remaining, peer.stop_deadline.remaining_time());
+    const auto rem = peer.supervision_remaining(now_ms);
 
-    if (remaining == 0) {
+    if (rem < 0 || !peer.process->is_running()) {
+      continue;
+    }
+
+    if (rem == 0) {
       lock.unlock();
       stop_process_runner(i, StopReason::kWatchdog);
       lock.lock();
-      break;
+      return 0;
+    }
+
+    remaining = std::min(remaining, rem);
+  }
+
+  if (armed && !is_managed_host) {
+    for (const auto& unit : units) {
+      if (!unit->is_module || unit->mode != UnitMode::kPlugin || unit->state != UnitState::kRunning ||
+          unit->self_stop_requested || unit->watchdog_ms == 0U || unit->scheduler.get() == busy_scheduler) {
+        continue;
+      }
+
+      const auto rem = unit->watchdog_remaining(now_ms);
+
+      if (rem == 0) {
+        lock.unlock();
+        (void)stop_unit_locked(unit->name, nullptr, true, true, nullptr, StopReason::kWatchdog);
+        lock.lock();
+
+        if (unit->required || unit->orphaned) {
+          current_run->failed = true;
+          mark_stop_requested();
+          cv.notify_all();
+        }
+
+        return 0;
+      }
+
+      if (rem > 0) {
+        remaining = std::min(remaining, rem);
+      }
     }
   }
 
@@ -1118,8 +1157,7 @@ int Launcher::wait() {
             }
           } else if (runner.process && (runner.policy.watchdog_ms > 0U || runner.stop_deadline.is_valid()) &&
                      runner.process->is_running()) {
-            const auto rem = runner.stop_deadline.is_valid() ? runner.stop_deadline.remaining_time()
-                                                             : runner.watchdog_remaining(now_ms);
+            const auto rem = runner.supervision_remaining(now_ms);
 
             if VUNLIKELY (rem == 0) {
               timed_out_runners.emplace_back(i, runner.generation);
