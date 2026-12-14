@@ -1695,7 +1695,7 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
       const bool normal_exit = finished && proc->get_exit_status() == Process::kNormalExitStatus;
       normal_host_exit = stopping_host && normal_exit;
 
-      if (already_stopping && !finished) {
+      if (!finished && (already_stopping || stopping_raw)) {
         stop_error = "Stop timeout.";
       } else if (stopping_host && !normal_exit) {
         stop_error = "Module host '" + runners[runner_idx]->key + "'";

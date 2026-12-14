@@ -768,6 +768,30 @@ TEST_SUITE("launcher") {
 
 #if VLINK_TEST_HAS_CROSS_PROC
 #ifndef _WIN32
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "required process exceeds its graceful stop deadline") {
+    const ScopedRemoveFile ready(make_temp_path("ignore_term", ".txt"));
+    Launcher::Config cfg;
+    cfg.proxy.enabled = false;
+    auto& proc = cfg.processes.emplace_back();
+    proc.name = "worker";
+    proc.cmd = "sh";
+    proc.args = {"-c", R"(trap '' TERM; echo ready > "$1"; exec sleep 30)", "sh", ready.path};
+    proc.required = true;
+    proc.policy.stop_timeout_ms = 100U;
+
+    Launcher launcher;
+    std::string err;
+    REQUIRE_MESSAGE(launcher.set_config(std::move(cfg), &err), err);
+    REQUIRE_MESSAGE(launcher.start({}, &err), err);
+    REQUIRE(wait_for_condition([&ready]() { return has_line_prefix(read_lines(ready.path), "ready"); }));
+    launcher.stop();
+    CHECK(launcher.wait() == 1);
+    const auto worker = launcher.unit_status("worker");
+    REQUIRE(worker.has_value());
+    CHECK(worker->state == Launcher::UnitState::kFailed);
+    CHECK(worker->last_error == "Stop timeout.");
+  }
+
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "downstream restart waits for a signalled host to recover") {
     const std::string toml =
         "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
