@@ -34,4 +34,4 @@ vlink-launcher stop controller-b
 
 在不同机器上运行 A、B 和主控时，启用安全支持，为三端及运维终端配置相同的 `VLINK_LAUNCHER_KEY`，在上述命令末尾都加 `--remote`。按网络配置指定 `--allow-ip` 和 `--peer-ip`。
 
-可选的 DDS 日志中心需要在 [master.toml](master.toml) 中取消 `log_center_url` 的注释。共享构建中执行 `cmake --build build --target launcher_log`，将插件所在目录加入 `VLINK_PLUGIN_DIR`。仅在 A、B 启动前设置 `VLINK_LOG_PLUGIN=launcher_log` 和 `VLINK_LAUNCHER_LOG_URL=dds://launcher/log`。跨机时，发送端还需设置 `VLINK_LAUNCHER_NATIVE=0`。日志走明文通道，请在可信网络中使用。
+可选的 DDS 日志中心需要在 [master.toml](master.toml) 中取消 `log_center_url` 的注释。共享构建中执行 `cmake --build build --target vlink-launcher_log`，将插件所在目录加入 `VLINK_PLUGIN_DIR`。仅在 A、B 启动前设置 `VLINK_LOG_PLUGIN=vlink-launcher_log` 和 `VLINK_LAUNCHER_LOG_URL=dds://launcher/log`。跨机时，发送端还需设置 `VLINK_LAUNCHER_NATIVE=0`。日志走明文通道，请在可信网络中使用。

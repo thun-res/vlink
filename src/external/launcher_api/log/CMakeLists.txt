@@ -2,7 +2,7 @@
 # Copyright (C) 2026 by Thun Lu. All rights reserved.
 #
 
-project(launcher_log LANGUAGES CXX)
+project(vlink-launcher_log LANGUAGES CXX)
 
 add_library(${PROJECT_NAME} SHARED launcher_log.cc ../launcher_log.h)
 target_link_libraries(${PROJECT_NAME} PRIVATE vlink::vlink vlink::all thirdparty::bitsery)

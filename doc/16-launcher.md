@@ -496,13 +496,13 @@ vlink-launcher stop demo -d 7
 
 同进程的模块直接使用所在进程的 Logger。要汇聚其他进程的日志，在接收端的 `[launcher]` 中设置 `log_center_url`，默认关闭。日志通道与管控通道地址独立。同机可用 `shm://launcher/log?depth=64`，需运行 RouDi。跨机可用 `dds://launcher/log?domain=42&depth=64`。
 
-[示例清单](../src/external/launcher_api/etc/launcher_example.toml)给出了配对配置。共享库构建时编译 `launcher_log` 和 `example_launcher_watchdog_service`。取消一条 `log_center_url` 的注释，再启用 `health_service` 下的 `[process.env]`、`VLINK_LOG_PLUGIN` 和对应的 `VLINK_LAUNCHER_LOG_URL`。两端的完整地址要一致。SHM 还可通过 `[proxy]` 的 `use_iox = true` 启动内嵌 RouDi。
+[示例清单](../src/external/launcher_api/etc/launcher_example.toml)给出了配对配置。共享库构建时编译 `vlink-launcher_log` 和 `example_launcher_watchdog_service`。取消一条 `log_center_url` 的注释，再启用 `health_service` 下的 `[process.env]`、`VLINK_LOG_PLUGIN` 和对应的 `VLINK_LAUNCHER_LOG_URL`。两端的完整地址要一致。SHM 还可通过 `[proxy]` 的 `use_iox = true` 启动内嵌 RouDi。
 
 独立启动的发送端也可直接设置以下环境变量。业务代码仍调用 Logger。
 
 ```bash
 export VLINK_PLUGIN_DIR="$VLINK_ROOT_DIR/lib"
-export VLINK_LOG_PLUGIN=launcher_log
+export VLINK_LOG_PLUGIN=vlink-launcher_log
 export VLINK_LAUNCHER_LOG_URL='shm://launcher/log?depth=64'
 ```
 
@@ -1049,7 +1049,7 @@ DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`�
 | `VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL` | 分别指定 4 条管控通道的完整 URL，最长 120 字节。`shm://` 和 `shm2://` 的地址与 `event` 各限 80 字节 |
 | `VLINK_LAUNCHER_NATIVE` / `VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP` | 本机模式、绑定地址与单播对端地址 |
 | `VLINK_LAUNCHER_SECURITY` / `VLINK_LAUNCHER_KEY` | 管控通道加密开关与自定义密钥。启用安全支持时默认开启加密，`intra://` 除外 |
-| `VLINK_LAUNCHER_LOG_URL` | `launcher_log` 明文发送地址，见 §16.4.4 |
+| `VLINK_LAUNCHER_LOG_URL` | `vlink-launcher_log` 明文发送地址，见 §16.4.4 |
 | `VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX` | 内嵌代理与 Iceoryx RouDi 开关 |
 | `VLINK_LAUNCHER_PLUGIN_DIR` | 以逗号分隔插件搜索目录，保留目录内的空格。优先级位于 `plugin_dirs` 之后、`VLINK_PLUGIN_DIR` 之前 |
 | `VLINK_LAUNCHER_HOST_BIN` | 指定托管宿主程序 `vlink-launcher` 的路径 |

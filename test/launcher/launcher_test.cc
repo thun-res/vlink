@@ -157,6 +157,21 @@ struct LauncherTestEnvFixture {
 };
 
 TEST_SUITE("launcher") {
+  TEST_CASE("log center rejects its own forwarding plugin") {
+    for (const auto* name : {"vlink-launcher_log", "/plugins/libvlink-launcher_log.so", "libvlink-launcher_log.dylib",
+                             "vlink-launcher_log.dll", "libvlink-launcher_log.dll"}) {
+      const ScopedEnvGuard plugin("VLINK_LOG_PLUGIN", name);
+      Launcher::Config cfg;
+      cfg.proxy.enabled = false;
+      cfg.log_center_url = "dds://launcher/log";
+      Launcher launcher;
+      std::string err;
+      REQUIRE_MESSAGE(launcher.set_config(std::move(cfg), &err), err);
+      CHECK_FALSE(launcher.start({}, &err));
+      CHECK(err.find("vlink-launcher_log") != std::string::npos);
+    }
+  }
+
   TEST_CASE("Zenoh peer lists preserve endpoints and explicit ports") {
     CHECK(launcher::zenoh_peer_endpoints("192.0.2.1,192.0.2.2:7448,::1,[::1]:7449,tcp/192.0.2.3:7450") ==
           "tcp/192.0.2.1:7447,tcp/192.0.2.2:7448,tcp/[::1]:7447,tcp/[::1]:7449,tcp/192.0.2.3:7450");

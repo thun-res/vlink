@@ -106,9 +106,9 @@ restart = "on_failure"
 restart_delay_ms = 500
 max_restarts = 3
 
-# Forward this process's Logger output to the center. Build the launcher_log shared plugin first.
+# Forward this process's Logger output to the center. Build the vlink-launcher_log shared plugin first.
 # [process.env]
-# VLINK_LOG_PLUGIN = "launcher_log"
+# VLINK_LOG_PLUGIN = "vlink-launcher_log"
 # VLINK_LAUNCHER_LOG_URL = "shm://launcher/log?depth=64"
 # VLINK_LAUNCHER_LOG_URL = "dds://launcher/log?domain=0&depth=64"
 

@@ -190,7 +190,7 @@ for f in "$INSTALL_DIR"/bin/*;do
     case "$target" in vlink-*) cp -a "$f" "$PACKUP_DIR/bin/" ;; esac
 done
 
-for f in "$INSTALL_DIR"/lib/libvlink* "$INSTALL_DIR"/lib/liblauncher_log.*;do
+for f in "$INSTALL_DIR"/lib/libvlink*;do
     case "$f" in *.a) continue;; esac
     [ -f "$f" ] || [ -L "$f" ] && cp -a "$f" "$PACKUP_DIR/lib/"
 done

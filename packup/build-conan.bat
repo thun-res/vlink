@@ -170,7 +170,6 @@ cmake -E make_directory "%PACKUP_DIR%/etc"
 
 for /f "delims=" %%f in ('dir /b "%INSTALL_DIR%\bin\vlink-*.exe" 2^>nul') do cmake -E copy "%INSTALL_DIR%/bin/%%f" "%PACKUP_DIR%/bin/"
 for /f "delims=" %%f in ('dir /b "%INSTALL_DIR%\bin\vlink*.dll" 2^>nul') do cmake -E copy "%INSTALL_DIR%/bin/%%f" "%PACKUP_DIR%/bin/"
-if exist "%INSTALL_DIR%\bin\launcher_log.dll" cmake -E copy "%INSTALL_DIR%/bin/launcher_log.dll" "%PACKUP_DIR%/bin/"
 for /f "delims=" %%f in ('dir /b "%INSTALL_DIR%\lib\vlink*.lib" 2^>nul') do cmake -E copy "%INSTALL_DIR%/lib/%%f" "%PACKUP_DIR%/lib/"
 for /f "delims=" %%d in ('dir /b /ad "%INSTALL_DIR%\lib\cmake\vlink*" 2^>nul') do cmake -E copy_directory "%INSTALL_DIR%/lib/cmake/%%d" "%PACKUP_DIR%/lib/cmake/%%d"
 

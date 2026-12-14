@@ -286,9 +286,9 @@ cc_library_shared {
     ],
 }
 
-// liblauncher_log
+// libvlink-launcher_log
 cc_library_shared {
-    name: "liblauncher_log",
+    name: "libvlink-launcher_log",
     defaults: ["libvlink-defaults"],
     srcs: ["src/external/launcher_api/log/*.cc"],
     local_include_dirs: [

@@ -743,7 +743,7 @@ monitor->shutdown();
 
 ### 📝 13.14 LoggerPluginInterface：自定义日志后端
 
-实现 `LoggerPluginInterface` 可将 VLink 文件通道转发至自定义滚动日志、远程日志服务等外部系统。内置的 `launcher_log` 转发插件及其配置见 [Launcher 集中日志](16-launcher.md#1644-集中接收-logger-日志)。接口包含三个钩子。
+实现 `LoggerPluginInterface` 可将 VLink 文件通道转发至自定义滚动日志、远程日志服务等外部系统。内置的 `vlink-launcher_log` 转发插件及其配置见 [Launcher 集中日志](16-launcher.md#1644-集中接收-logger-日志)。接口包含三个钩子。
 
 | 方法 | 语义 |
 | --- | --- |
