@@ -362,7 +362,7 @@ enabled = false
 
 ### 16.4.1 就绪通知与心跳看门狗
 
-外部进程默认在创建成功后即视为就绪。若下游依赖服务完成初始化，需设置 `notify_ready = true`，由服务通过 `LauncherNotify` 显式通知就绪。以下为 [watchdog.toml](../examples/launcher/watchdog_daemon/watchdog.toml) 的核心配置。
+外部进程默认使用 `notify_ready = false`，创建成功即视为就绪。若首次启动交接时已发现进程异常退出且没有安排重启，即使是可选单元也会启动失败并回滚。交接成功后的退出按 `restart` 和 `required` 处理。若下游依赖服务完成初始化，需设置 `notify_ready = true`，由服务通过 `LauncherNotify` 显式通知就绪。以下为 [watchdog.toml](../examples/launcher/watchdog_daemon/watchdog.toml) 的核心配置。
 
 ```toml
 [[process]]

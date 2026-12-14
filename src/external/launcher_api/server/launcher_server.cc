@@ -130,7 +130,8 @@ void Launcher::Impl::fail_runner(ProcessRunner& runner, bool is_restart, const s
   launcher_set_error(error_msg, err);
 }
 
-bool Launcher::Impl::finish_runner_locked(ProcessRunner& runner, bool failed, const std::string& reason) {
+bool Launcher::Impl::finish_runner_locked(ProcessRunner& runner, bool failed, const std::string& reason,
+                                          size_t failed_unit) {
   if (runner.manually_stopped) {
     return false;
   }
@@ -145,6 +146,10 @@ bool Launcher::Impl::finish_runner_locked(ProcessRunner& runner, bool failed, co
   if (!runner.can_restart(failed)) {
     if (failed && runner.required) {
       current_run->failed = true;
+
+      if (starting.load(std::memory_order_acquire)) {
+        current_run->startup_failure = failed_unit;
+      }
     } else if (starting.load(std::memory_order_acquire) ||
                std::none_of(runner.member_indices.begin(), runner.member_indices.end(),
                             [this](size_t i) { return units[i]->self_stop_requested; })) {
@@ -896,9 +901,7 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
     if VUNLIKELY (stop_requested()) {
       host_start_cancelled = is_managed_host;
       launcher_set_error(error_msg, "Startup interrupted by stop request.");
-      running.store(false, std::memory_order_release);
-      shutdown_all_four_phases();
-      return false;
+      break;
     }
 
     const std::string_view key(ckey);
@@ -914,9 +917,7 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
                                                                 : start_process_runner(ridx, false, error_msg);
 
       if VUNLIKELY (!started) {
-        running.store(false, std::memory_order_release);
-        shutdown_all_four_phases();
-        return false;
+        break;
       }
     }
 
@@ -925,7 +926,20 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
   }
 
   {
-    std::lock_guard lock(mtx);
+    std::unique_lock lock(mtx);
+
+    if VUNLIKELY (current_run->failed || started_steps.size() != container_order.size()) {
+      if (current_run->startup_failure != kLauncherInvalidIndex) {
+        const auto& unit = *units[current_run->startup_failure];
+        launcher_set_error(error_msg, "Unit '" + unit.name + "': " + unit.last_error);
+      }
+
+      lock.unlock();
+      running.store(false, std::memory_order_release);
+      shutdown_all_four_phases();
+      return false;
+    }
+
     const uint64_t armed_ms = ElapsedTimer::get_cpu_timestamp();
 
     for (const auto& unit_ptr : units) {

@@ -1169,6 +1169,7 @@ bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_c
   const bool reported =
       !timed_out && exit_status == Process::kNormalExitStatus && reported_failure_locked(runner, exit_code) != nullptr;
   const bool process_failed = !clean_exit && !reported;
+  size_t failed_unit = kLauncherInvalidIndex;
 
   for (const size_t uidx : runner.member_indices) {
     auto& unit = *units[uidx];
@@ -1185,6 +1186,10 @@ bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_c
 
     if (process_failed || !unit.last_error.empty()) {
       unit.state = UnitState::kFailed;
+
+      if (failed_unit == kLauncherInvalidIndex) {
+        failed_unit = uidx;
+      }
 
       if (timed_out) {
         unit.last_error = stop_expired ? "Stop timeout." : "Watchdog timeout.";
@@ -1203,12 +1208,12 @@ bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_c
   }
 
   if (timed_out) {
-    return finish_runner_locked(
-        runner, true, stop_expired ? "Stop timeout; scheduling restart." : "Watchdog timeout; scheduling restart.");
+    const char* reason = stop_expired ? "Stop timeout; scheduling restart." : "Watchdog timeout; scheduling restart.";
+    return finish_runner_locked(runner, true, reason, failed_unit);
   }
 
   return finish_runner_locked(runner, !clean_exit,
-                              "Exited with code " + std::to_string(exit_code) + ", scheduling restart.");
+                              "Exited with code " + std::to_string(exit_code) + ", scheduling restart.", failed_unit);
 }
 
 void Launcher::Impl::on_runner_exited(size_t runner_idx, uint64_t expected_gen, int exit_code,
@@ -1627,6 +1632,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   const int64_t child_pid = proc->get_process_id();
   bool aborted_handoff = false;
   bool early_exit_notify = false;
+  bool startup_failed = false;
   std::shared_ptr<Process> early_exit_proc;
   LauncherLimitGuard early_exit_limit;
 
@@ -1676,6 +1682,15 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
         early_exit_notify =
             handle_runner_exit_locked(runner, early_exit_proc->get_exit_code(), early_exit_proc->get_exit_status(),
                                       ElapsedTimer::get_cpu_timestamp());
+
+        if (!wait_ready && !is_restart && !runner.pending_restart) {
+          const auto& unit = *units[runner.member_indices.front()];
+          startup_failed = unit.state == UnitState::kFailed;
+
+          if (startup_failed) {
+            launcher_set_error(error_msg, "Unit '" + unit.name + "': " + unit.last_error);
+          }
+        }
       }
     }
   }
@@ -1704,7 +1719,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     return false;
   }
 
-  return true;
+  return !startup_failed;
 }
 
 bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, std::string* error_msg) {

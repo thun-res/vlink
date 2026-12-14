@@ -233,6 +233,7 @@ struct Launcher::Impl final {
 
   struct RunState final {
     bool failed{false};
+    size_t startup_failure{kLauncherInvalidIndex};
   };
 
   struct StartupStep final {
@@ -309,7 +310,8 @@ struct Launcher::Impl final {
 
   void fail_runner(ProcessRunner& runner, bool is_restart, const std::string& err, std::string* error_msg);
 
-  bool finish_runner_locked(ProcessRunner& runner, bool failed, const std::string& reason);
+  bool finish_runner_locked(ProcessRunner& runner, bool failed, const std::string& reason,
+                            size_t failed_unit = kLauncherInvalidIndex);
 
   [[nodiscard]] bool can_modify_config(std::string* error_msg) const;
 
