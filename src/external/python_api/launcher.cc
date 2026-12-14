@@ -780,7 +780,7 @@ void bind_launcher(nb::module_& m) {
                 [&self, &config](std::string* err) { return self->set_config(std::move(config), err); });
           },
           "config"_a,
-          "Validate and install a configuration while stopped. Default policy fields inherit group settings. "
+          "Validate and install a configuration while stopped. Member settings are used as supplied. "
           "On failure, see last_error().")
       .def(
           "config", [](const PythonLauncher& self) { return self->config_snapshot(); },

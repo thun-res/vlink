@@ -191,6 +191,8 @@ vlink-launcher run "$demo/plugin_mode.toml" --overlay "$demo/lite.toml" --env SW
 
 `[[group]]` 按功能组织单元，统一配置启用状态、守护策略与资源限额。同组的 `mode = "process"` 模块共用一个宿主进程。`[[process]]` 成员仍以独立进程运行。
 
+TOML 在加载时展开组默认值，成员显式设置的字段优先。C++ 和 Python 的 `set_config()` 保留成员的 `required`、`delay_ms` 和 `policy` 原值。程序化创建成员时可先赋值 `worker.policy = group.policy`，再修改个别字段。共置宿主仍按 §16.4.2 选取进程策略。
+
 | 依赖 | 启动语义 | 筛选行为 | DOT 图 |
 | --- | --- | --- | --- |
 | `depends_on`（硬依赖） | 上游就绪后启动下游 | `--only` / `--group` 递归纳入上游，`--skip` 跳过上游时级联跳过下游 | 实线 |
@@ -553,7 +555,7 @@ name = "sensors"
 mode = "single"
 ```
 
-`group` 决定功能分组与进程部署，`scheduler_group` 选择进程内的共享调度器。`plugin` 和 `process` 模块均可引用调度组。同一进程内的同名组共用一个调度器，不同进程各自创建。
+`group` 决定功能分组与进程部署，`scheduler_group` 选择进程内的共享调度器。`[group.scheduler]` 只设置进程宿主的默认调度器。`plugin` 和 `process` 模块均可引用调度组。同一进程内的同名组共用一个调度器，不同进程各自创建。
 
 若将上述调度组改为 `mode = "deterministic"` 并删除 `period_ms`，默认 `tick_ms = 0`。在应用中启动这两个插件后，调用 `launcher.step("sensors")` 推进一帧。`launcher.step()` 只推进本进程的默认共享调度器。指定的调度组在本进程中未启动时，`step()` 返回 `false`。
 
@@ -850,9 +852,9 @@ with vlink.Launcher() as launcher:
         raise RuntimeError(launcher.last_error())
 ```
 
-`Launcher` 退出 `with` 时自动停机。`launcher.config()` 返回当前配置的独立副本。`load_file(path, overlays=[...])` 和 `load_toml(text, base_dir, overlays=[...])` 按 §16.2.4 组合清单。使用 §16.6.1 的手动帧调度配置时，调用 `launcher.step(scheduler_group="sensors")` 推进指定调度组。
+`Launcher` 退出 `with` 时自动停机。加载、配置或启动返回 `False` 时用 `last_error()` 查看原因。`validate()` 返回 `(ok, error)`，`validate_deployment()` 返回 `(ok, items, error)`。`launcher.config()` 返回当前配置的独立副本。`load_file(path, overlays=[...])` 和 `load_toml(text, base_dir, overlays=[...])` 按 §16.2.4 组合清单。使用 §16.6.1 的手动帧调度配置时，调用 `launcher.step(scheduler_group="sensors")` 推进指定调度组。
 
-也可直接构造 `vlink.Launcher.Config()`，将 `ModuleSpec` 或 `ProcessSpec` 列表赋给 `cfg.modules` 或 `cfg.processes`，调用 `launcher.set_config(cfg)` 安装。列表、映射、可选的 `scheduler` 和 `bridge` 读取时返回副本，修改后需整体赋回。与 C++ 相同，程序化配置中保留默认值的成员策略继承组设置。要显式覆盖为 `required = false` 或 `restart = "no"`，请使用 TOML。`launcher.export_dot(schedulers=True)` 返回调度图的 DOT 文本。
+也可直接构造 `vlink.Launcher.Config()`，将 `ModuleSpec` 或 `ProcessSpec` 列表赋给 `cfg.modules` 或 `cfg.processes`，调用 `launcher.set_config(cfg)` 安装。列表、映射、可选的 `scheduler` 和 `bridge` 读取时返回副本，修改后需整体赋回。`launcher.export_dot(schedulers=True)` 返回调度图的 DOT 文本。
 
 跨进程管理示例见 [ops_client.py](../examples/launcher/robot_stack/ops_client.py) 和 [launcher_demo.py](../src/external/python_api/examples/launcher_demo.py)。`wait_instance_ready()` 返回与 C++ 相同的 `ReadyResult`。`LauncherClient.query()`、`query_instance()`、`list_instances()`、`list_modules()` 和 `stop_instance()` 失败时抛出 `RuntimeError`，`stop_instance()` 成功时返回 `None`。
 

@@ -69,11 +69,13 @@ when = {VLINK_UT_MODEL="sim"}
 )";
     std::ofstream(root / "common.toml") << "include=['base/sensor.toml']\n";
     std::ofstream(root / "pro.toml") << R"(
-group = [{name="vision", delay_ms=10}]
+group = [{name="vision", delay_ms=10, required=true, restart="on_failure"}]
 scheduler_group = [{name="frames", threads=4}]
 [[module]]
 name = "camera"
 when = {}
+required = false
+restart = "no"
 params = {lens={roi=[]}, label="${VLINK_UT_LABEL}", path="${this_dir}/pro"}
 [[process]]
 name = "log"
@@ -91,6 +93,7 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     Launcher launcher;
     std::string err;
     REQUIRE_MESSAGE(launcher.load_toml(manifest, path, &err, layers), err);
+    REQUIRE_MESSAGE(launcher.set_config(launcher.config_snapshot(), &err), err);
 
     const auto& cfg = launcher.config();
     CHECK(cfg.name == "rig-pro");
@@ -98,6 +101,8 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     const auto& camera = cfg.modules.at(0);
     CHECK(camera.enabled);
     CHECK(camera.delay_ms == 10U);
+    CHECK_FALSE(camera.required);
+    CHECK(camera.policy.restart == Launcher::RestartPolicy::kNo);
     CHECK(camera.lib == Helpers::path_to_string(root / "base") + "/driver");
     const auto params = nlohmann::json::parse(camera.params_json);
     CHECK(params.at("lens").at("focal") == 8);

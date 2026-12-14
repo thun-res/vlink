@@ -146,7 +146,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     uint32_t cpu_quota_pct{0U};  ///< CPU quota percentage (100 = 1 core, 200 = 2 cores; @c 0 = unlimited).
     uint64_t memory_mb{0U};      ///< Memory ceiling in MiB (@c 0 = unlimited).
     uint32_t max_pids{0U};       ///< Maximum processes/threads (@c 0 = unlimited).
-    std::vector<uint32_t> cpus;  ///< Allowed CPU IDs for the process (empty inherits group limits).
+    std::vector<uint32_t> cpus;  ///< Allowed CPU IDs for the process (empty sets no affinity limit).
 
     /**
      * @brief Reports whether any process resource constraint is configured.
@@ -196,12 +196,12 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   struct GroupSpec final {
     std::string name;                            ///< Unique group name.
     bool enabled{true};                          ///< When @c false, disables all units belonging to this group.
-    bool required{false};                        ///< Default required flag for member units.
-    uint32_t delay_ms{0U};                       ///< Default startup delay for container (ms).
+    bool required{false};                        ///< TOML default for member required flags.
+    uint32_t delay_ms{0U};                       ///< TOML default for member startup delays (ms).
     std::vector<std::string> depends_on;         ///< Hard deps (units or groups; systemd @c Requires + @c After).
     std::vector<std::string> after;              ///< Soft ordering dependencies (units or groups; systemd @c After).
     std::optional<SchedulerOverride> scheduler;  ///< Shared scheduler override for process group.
-    ProcessPolicy policy;                        ///< Default supervision policy and limits.
+    ProcessPolicy policy;                        ///< Shared host policy and TOML defaults for members.
   };
 
   /**
@@ -553,9 +553,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Replaces the active configuration programmatically.
    *
    * @details
-   * Group-level policy defaults are inherited into member units whose corresponding fields remain at default values.
-   * For explicit per-unit overrides that must suppress group defaults (such as @c restart = "no" or
-   * @c required = false), prefer @c load_file() / @c load_toml().
+   * Member settings are used as supplied.  TOML loading resolves group defaults before installation.
+   * Co-located modules still share the host's restart policy and resource limits.
    *
    * @param config     Configuration to validate and install.
    * @param error_msg  Optional output receiving a validation error.
@@ -565,9 +564,6 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
 
   /**
    * @brief Replaces the active configuration by move, avoiding deep copies.
-   *
-   * @details
-   * Applies the same group-default inheritance rules as the const-reference overload.
    *
    * @param config     Configuration to validate and install.
    * @param error_msg  Optional output receiving a validation error.

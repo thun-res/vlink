@@ -975,6 +975,7 @@ def test_launcher_bindings():
     worker = _vlink.Launcher.ProcessSpec()
     worker.name = "typed_worker"
     worker.group = group.name
+    worker.policy = group.policy
     worker.cmd = sys.executable
     worker.notify_ready = True
     argument = 'say "hello" ${this_dir}'
@@ -1003,7 +1004,7 @@ def test_launcher_bindings():
             return
 
         assert not config.processes[0].required
-        assert launcher.config().processes[0].required
+        assert not launcher.config().processes[0].required
         ok, items, err = launcher.validate_deployment()
         assert ok and items and items[0].ok, err
 
@@ -1020,7 +1021,7 @@ def test_launcher_bindings():
                 snapshot = client.query()
                 assert snapshot.running and snapshot.pid == os.getpid()
                 status = snapshot.units[0]
-                assert status.ready and status.required and status.max_restarts == 2
+                assert status.ready and not status.required and status.max_restarts == 2
                 assert status.colocated_count == 0 and status.colocated_units == []
                 assert status.status_text == f"{argument}|{env_value}"
                 assert not client.query(max_events=0, include_dag=False).events

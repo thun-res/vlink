@@ -107,7 +107,7 @@ class LauncherLimitGuard final {
 #endif
 }
 
-[[nodiscard]] bool launcher_prepare_programmatic_config(Launcher::Config& cfg, std::string* error_msg);
+[[nodiscard]] bool launcher_validate_module_params(const Launcher::Config& cfg, std::string* error_msg);
 
 [[nodiscard]] bool launcher_parse_manifest(const LauncherManifestSource& source, Launcher::Config& out_config,
                                            std::string* error_msg);

@@ -38,102 +38,12 @@
 
 namespace vlink {
 
-static void inherit_group_policy_defaults(Launcher::ProcessPolicy& dst, const Launcher::ProcessPolicy& grp) {
-  static const Launcher::ProcessPolicy kDefaultPolicy{};
-
-  if (dst.restart == Launcher::RestartPolicy::kNo && grp.restart != Launcher::RestartPolicy::kNo) {
-    dst.restart = grp.restart;
-  }
-
-  if (dst.max_restarts == kDefaultPolicy.max_restarts && grp.max_restarts != kDefaultPolicy.max_restarts) {
-    dst.max_restarts = grp.max_restarts;
-  }
-
-  if (dst.restart_delay_ms == kDefaultPolicy.restart_delay_ms &&
-      grp.restart_delay_ms != kDefaultPolicy.restart_delay_ms) {
-    dst.restart_delay_ms = grp.restart_delay_ms;
-  }
-
-  if (dst.stop_timeout_ms == 0U && grp.stop_timeout_ms > 0U) {
-    dst.stop_timeout_ms = grp.stop_timeout_ms;
-  }
-
-  if (dst.start_timeout_ms == 0U && grp.start_timeout_ms > 0U) {
-    dst.start_timeout_ms = grp.start_timeout_ms;
-  }
-
-  if (dst.watchdog_ms == 0U && grp.watchdog_ms > 0U) {
-    dst.watchdog_ms = grp.watchdog_ms;
-  }
-
-  if (dst.limits.cpu_quota_pct == 0U && grp.limits.cpu_quota_pct > 0U) {
-    dst.limits.cpu_quota_pct = grp.limits.cpu_quota_pct;
-  }
-
-  if (dst.limits.memory_mb == 0U && grp.limits.memory_mb > 0U) {
-    dst.limits.memory_mb = grp.limits.memory_mb;
-  }
-
-  if (dst.limits.max_pids == 0U && grp.limits.max_pids > 0U) {
-    dst.limits.max_pids = grp.limits.max_pids;
-  }
-
-  if (dst.limits.cpus.empty() && !grp.limits.cpus.empty()) {
-    dst.limits.cpus = grp.limits.cpus;
-  }
-}
-
-bool launcher_prepare_programmatic_config(Launcher::Config& cfg, std::string* error_msg) {
+bool launcher_validate_module_params(const Launcher::Config& cfg, std::string* error_msg) {
   for (const auto& mod : cfg.modules) {
     if VUNLIKELY (mod.params_json != "{}" && !nlohmann::json::parse(mod.params_json, nullptr, false).is_object()) {
       launcher_set_error(error_msg, "Module '" + mod.name + "' params_json must be a valid JSON object.");
       return false;
     }
-  }
-
-  if (cfg.groups.empty()) {
-    return true;
-  }
-
-  std::unordered_map<std::string_view, const Launcher::GroupSpec*> group_map;
-  group_map.reserve(cfg.groups.size());
-
-  for (const auto& grp : cfg.groups) {
-    if (!grp.name.empty()) {
-      group_map.emplace(grp.name, &grp);
-    }
-  }
-
-  auto apply_unit = [&group_map](auto& unit) {
-    if (unit.group.empty()) {
-      return;
-    }
-
-    auto it = group_map.find(unit.group);
-
-    if (it == group_map.end()) {
-      return;
-    }
-
-    const Launcher::GroupSpec& grp = *it->second;
-
-    if (!unit.required && grp.required) {
-      unit.required = true;
-    }
-
-    if (unit.delay_ms == 0U && grp.delay_ms > 0U) {
-      unit.delay_ms = grp.delay_ms;
-    }
-
-    inherit_group_policy_defaults(unit.policy, grp.policy);
-  };
-
-  for (auto& mod : cfg.modules) {
-    apply_unit(mod);
-  }
-
-  for (auto& proc : cfg.processes) {
-    apply_unit(proc);
   }
 
   return true;
