@@ -499,7 +499,7 @@ VLINK_LAUNCHER_MODULE(SensorModule)
 
 ### 16.5.2 多通道融合组件（`LauncherComponent`）
 
-`LauncherComponent<PrimaryT, AuxT...>` 订阅 1 个主通道和最多 31 个辅通道。**各辅通道至少收到一条样本后**，后续主消息才触发 `on_proc()`，并携带各辅通道的最新样本。同一组件的 `on_proc()` 串行执行。
+`LauncherComponent<PrimaryT, AuxT...>` 订阅 1 个主通道和最多 31 个辅通道。**各辅通道至少收到一条样本后**，后续主消息才触发 `on_proc()`，并携带各辅通道的最新样本。此前的主消息不计入 `dropped_count()`。同一组件的 `on_proc()` 串行执行。
 
 [seamless_switch/modules.h](../examples/launcher/seamless_switch/modules.h) 给出雷达与 IMU 双路发布、融合的完整实现。`params.channels` 按主通道、辅通道的顺序配置 URL。`latest_only = true` 仅保留最新一条待处理主消息，关闭时使用有界 FIFO 队列，`max_queue` 默认 64，满时淘汰最旧消息。调度器采用阻塞策略且队列已满时，组件放弃本次投递并丢弃待处理样本，避免阻塞订阅线程。可用 `dropped_count()` 查看累计丢弃数。
 

@@ -560,22 +560,19 @@ TEST_SUITE("launcher") {
     REQUIRE(
         wait_for_condition([&trace_path]() { return has_line_prefix(read_lines(trace_path), "fusion_init:fusion:"); }));
 
-    (void)primary_pub.publish("before-aux");
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
-    CHECK_FALSE(has_line_prefix(read_lines(trace_path), "fusion_proc:fusion:before-aux"));
-
-    (void)aux_pub.publish(42);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    (void)primary_pub.publish("frame-1");
-    (void)primary_pub.publish("frame-2");
+    REQUIRE(primary_pub.publish("before-aux"));
+    REQUIRE(aux_pub.publish(42));
+    REQUIRE(primary_pub.publish("frame-1"));
+    REQUIRE(primary_pub.publish("frame-2"));
 
     CHECK(wait_for_condition([&trace_path]() {
       return has_line_prefix(read_lines(trace_path), "fusion_proc:fusion:frame-2:42:same_loop=1");
     }));
-    CHECK(has_line_prefix(read_lines(trace_path), "fusion_proc:fusion:frame-1:42:same_loop=1"));
 
     launcher.stop();
     const auto lines = read_lines(trace_path);
+    CHECK_FALSE(has_line_prefix(lines, "fusion_proc:fusion:before-aux"));
+    CHECK(has_line_prefix(lines, "fusion_proc:fusion:frame-1:42:same_loop=1"));
     CHECK(has_line_prefix(lines, "fusion_stop:fusion:1"));
     CHECK_FALSE(has_line_prefix(lines, "fusion_stop:fusion:2"));
   }
