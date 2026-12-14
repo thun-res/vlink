@@ -570,25 +570,25 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     ev_timer->stop();
     (void)ev_timer->detach();
 
-    const bool cancelled = self_cancel || slot->clear_callback_when_idle(wait_ms);
+    const bool cleared = self_cancel || slot->clear_callback_when_idle(wait_ms);
 
-    if VUNLIKELY (!cancelled) {
+    if VUNLIKELY (!cleared) {
       VLOG_W("LauncherScheduler[", config.name, "]: Event timer ", slot->id, " callback exceeded ", wait_ms,
              "ms cancel wait; deferring cleanup.");
     }
 
-    if (!cancelled || self_cancel || loop->is_in_same_thread()) {
+    if (!cleared || self_cancel || loop->is_in_same_thread()) {
       {
         std::lock_guard lock(timer_mtx);
         retired_timers.push_back(RetiredTimer{std::move(ev_timer), std::move(slot)});
       }
 
-      if (cancelled) {
+      if (cleared) {
         schedule_retired_reap();
       }
     }
 
-    return cancelled;
+    return cleared;
   }
 
   void stop_all_timers() {
