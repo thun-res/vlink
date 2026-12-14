@@ -651,17 +651,12 @@ TEST_SUITE("base-Timer") {
     Timer t(&loop, 10, 1, [&count] { count.fetch_add(1); });
 
     t.start();
-    std::this_thread::sleep_for(200ms);
-
-    CHECK_EQ(count.load(), 1);
+    CHECK(common_test::wait_until([&t, &count] { return !t.is_active() && count.load() == 1; }));
 
     count.store(0);
     t.set_loop_count(3);
     t.restart();
-
-    std::this_thread::sleep_for(200ms);
-
-    CHECK_EQ(count.load(), 3);
+    CHECK(common_test::wait_until([&t, &count] { return !t.is_active() && count.load() == 3; }));
 
     loop.quit();
     loop.wait_for_quit();
