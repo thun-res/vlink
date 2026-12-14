@@ -12,7 +12,7 @@ vlink-launcher run "$demo/plugin_mode.toml"
 vlink-launcher run "$demo/process_group_mode.toml"
 
 # 只运行传感器，分别使用插件入口与 VLINK_LAUNCHER_MAIN 独立入口
-vlink-launcher exec launcher_switch_module --class SensorModule --params '{"max_samples":5}' --period-ms 100
+vlink-launcher exec launcher_switch_module --class SensorModule --params '{"max_samples":5}' --period-ms 100 --no-proxy
 example_launcher_switch_standalone --params '{"max_samples":5}' --period-ms 100
 ```
 

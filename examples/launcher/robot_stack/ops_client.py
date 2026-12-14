@@ -63,40 +63,40 @@ def main() -> int:
             return 1
         print(f"=== 2. Ready ===\n  {result.detail}")
 
-    client = vlink.LauncherClient(args.target, tr)
-    try:
-        info = client.query(4000, max_events=0 if restart else 10)
-    except RuntimeError as exc:
-        print(f"Failed to query instance '{args.target}': {exc}", file=sys.stderr)
-        return 1
-
-    print("=== 3. Units & DAG Diagnostics ===")
-    for u in info.units:
-        print(
-            f"  unit={u.name} group={u.group or '-'} state={u.state} "
-            f"pid={u.pid} limits={u.limit_status or '-'} status={u.status_text!r}"
-        )
-    for d in info.dag_tasks:
-        print(f"  dag[{d.scheduler}] {d.name} runs={d.runs} last={d.last_us}us max={d.max_us}us")
-
-    if args.restart_unit:
-        res = client.control(vlink.Launcher.ControlOp.RestartUnit, args.restart_unit, 10000)
-        print(f"=== 4. Restart Unit '{args.restart_unit}' ===\n  ok={res.ok} code={res.code} req={res.request_id} msg={res.message}")
-        if not res.ok:
-            return 1
-
-    if args.restart_group:
-        res = client.control(vlink.Launcher.ControlOp.RestartGroup, args.restart_group, 10000)
-        print(f"=== 4. Restart Group '{args.restart_group}' ===\n  ok={res.ok} code={res.code} req={res.request_id} msg={res.message}")
-        if not res.ok:
-            return 1
-
-    if restart:
+    with vlink.LauncherClient(args.target, tr) as client:
         try:
-            info = client.query(2000, max_events=10, include_dag=False)
+            info = client.query(4000, max_events=0 if restart else 10)
         except RuntimeError as exc:
-            print(f"Post-restart query failed for '{args.target}': {exc}", file=sys.stderr)
+            print(f"Failed to query instance '{args.target}': {exc}", file=sys.stderr)
             return 1
+
+        print("=== 3. Units & DAG Diagnostics ===")
+        for u in info.units:
+            print(
+                f"  unit={u.name} group={u.group or '-'} state={u.state} "
+                f"pid={u.pid} limits={u.limit_status or '-'} status={u.status_text!r}"
+            )
+        for d in info.dag_tasks:
+            print(f"  dag[{d.scheduler}] {d.name} runs={d.runs} last={d.last_us}us max={d.max_us}us")
+
+        if args.restart_unit:
+            res = client.control(vlink.Launcher.ControlOp.RestartUnit, args.restart_unit, 10000)
+            print(f"=== 4. Restart Unit '{args.restart_unit}' ===\n  ok={res.ok} code={res.code} req={res.request_id} msg={res.message}")
+            if not res.ok:
+                return 1
+
+        if args.restart_group:
+            res = client.control(vlink.Launcher.ControlOp.RestartGroup, args.restart_group, 10000)
+            print(f"=== 4. Restart Group '{args.restart_group}' ===\n  ok={res.ok} code={res.code} req={res.request_id} msg={res.message}")
+            if not res.ok:
+                return 1
+
+        if restart:
+            try:
+                info = client.query(2000, max_events=10, include_dag=False)
+            except RuntimeError as exc:
+                print(f"Post-restart query failed for '{args.target}': {exc}", file=sys.stderr)
+                return 1
 
     print("=== 5. Recent Lifecycle Events ===")
     for ev in info.events:

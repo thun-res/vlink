@@ -11,7 +11,7 @@ start_timeout_ms = 10000
 domain_id = 0
 native_mode = true
 security = true
-# security_key = ""  # Empty uses VLink's default security key slot (same as [proxy].security_key)
+# security_key = ""  # Encrypted remote control requires a non-empty key on both ends.
 # allow_ip = ""
 # peer_ip = ""
 
