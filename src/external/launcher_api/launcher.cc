@@ -2093,17 +2093,9 @@ int main(int argc, char* argv[]) {
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
     const auto transport = client_transport(stop_cmd, json_mode);
 
+    void (*on_shm)() = nullptr;
 #if defined(VLINK_SUPPORT_SHM) && !defined(_WIN32)
-    const auto tr = vlink::launcher::to_transport_opts(transport);
-    int32_t pid{0};
-
-    // Embedded RouDi sends SIGTERM to registered clients while stop waits for disconnection.
-    if (vlink::launcher::resolve_channel_scheme(tr.status_url, tr) == "shm" ||
-        vlink::launcher::resolve_channel_scheme(tr.control_url, tr) == "shm" ||
-        (vlink::launcher_parse_decimal_pid(target, pid) &&
-         vlink::launcher::resolve_channel_scheme(tr.announce_url, tr) == "shm")) {
-      std::signal(SIGTERM, SIG_IGN);
-    }
+    on_shm = []() { std::signal(SIGTERM, SIG_IGN); };
 #endif
 
     vlink::ElapsedTimer elapsed;
@@ -2113,7 +2105,7 @@ int main(int argc, char* argv[]) {
 
     {
       vlink::CliProgressGuard progress("Stopping '" + target + "'", colorize);
-      ok = vlink::Launcher::stop_instance(target, timeout_ms, &err, transport);
+      ok = vlink::launcher_stop_instance(target, timeout_ms, &err, transport, on_shm);
     }
 
     const uint64_t elapsed_ms = elapsed.get();

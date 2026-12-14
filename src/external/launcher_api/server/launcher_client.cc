@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "./launcher_server_impl.h"
+#include "private/url_resolution.h"
 
 namespace vlink {
 
@@ -213,6 +214,9 @@ struct LauncherClient::Impl final {
     int32_t local_pid{0};
     uint64_t start_time{0U};
     bool stopping{false};
+    bool shm_status{false};
+    bool shm_stop{false};
+    void (*on_shm)(){nullptr};
 
     [[nodiscard]] bool exited() const {
       if (local_pid <= 0) {
@@ -616,6 +620,22 @@ struct LauncherClient::Impl final {
       req.instance_id = instance_id;
     }
 
+    if (stop && probe && proxy_use_iox) {
+      const auto uses_shm = [](const auto& node) { return node.get_transport_type() == TransportType::kShm; };
+      probe->shm_status = status_cli->visit(uses_shm);
+      probe->shm_stop = cli->visit(uses_shm);
+
+      if (probe->on_shm != nullptr) {
+        const bool shm_announce =
+            target_pid > 0 &&
+            inspect_url_transport(launcher::make_announce_url(tr_opts), tr_opts.scheme).scheme == "shm";
+
+        if (probe->shm_status || probe->shm_stop || shm_announce) {
+          probe->on_shm();
+        }
+      }
+    }
+
     if VUNLIKELY (!watch_roudi(cli)) {
       out.code = "INSTANCE_NOT_FOUND";
       out.message = "Launcher instance '" + raw_target + "' disconnected before control request.";
@@ -892,22 +912,28 @@ bool Launcher::query_instance(std::string_view target, InstanceInfo& out, std::s
 
 bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::string* error_msg,
                              const TransportConfig& transport) {
+  return launcher_stop_instance(target, timeout_ms, error_msg, transport, nullptr);
+}
+
+bool launcher_stop_instance(std::string_view target, uint32_t timeout_ms, std::string* error_msg,
+                            const Launcher::TransportConfig& transport, void (*on_shm)()) {
   DeadlineTimer total_deadline(static_cast<int64_t>(timeout_ms));
   LauncherClient client(target, transport);
-  ControlResult ctl_res;
+  Launcher::ControlResult ctl_res;
   LauncherClient::Impl::InstanceProbe probe;
+  probe.on_shm = on_shm;
 
-  if VUNLIKELY (!client.impl_->control_internal(ControlOp::kStopInstance, "", ctl_res, total_deadline, &probe) &&
-                (ctl_res.request_id.empty() ||
-                 (ctl_res.code != "TIMEOUT" && ctl_res.code != "RPC_FAILED" && ctl_res.code != "INSTANCE_MISMATCH"))) {
+  const bool sent =
+      client.impl_->control_internal(Launcher::ControlOp::kStopInstance, "", ctl_res, total_deadline, &probe);
+
+  if VUNLIKELY (!sent && (ctl_res.request_id.empty() || (ctl_res.code != "TIMEOUT" && ctl_res.code != "RPC_FAILED" &&
+                                                         ctl_res.code != "INSTANCE_MISMATCH"))) {
     launcher_set_error(error_msg, ctl_res.message);
     return false;
   }
 
-  const bool embedded = client.impl_->proxy_use_iox && ctl_res.code != "INSTANCE_MISMATCH";
-  const auto uses_shm = [](const auto& node) { return node.get_transport_type() == TransportType::kShm; };
-  const bool shm_status = embedded && client.impl_->status_cli->visit(uses_shm);
-  const bool shm_stop = embedded && client.impl_->stop_cli->visit(uses_shm);
+  const bool shm_status = probe.shm_status && ctl_res.code != "INSTANCE_MISMATCH";
+  const bool shm_stop = probe.shm_stop && ctl_res.code != "INSTANCE_MISMATCH";
 
   while (true) {
     if (shm_status && !client.impl_->is_status_connected()) {

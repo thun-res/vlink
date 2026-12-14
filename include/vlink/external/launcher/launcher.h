@@ -1011,6 +1011,10 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
  private:
   friend class Launcher;
   VLINK_LAUNCHER_SERVER_EXPORT friend void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop);
+  VLINK_LAUNCHER_SERVER_EXPORT friend bool launcher_stop_instance(std::string_view target, uint32_t timeout_ms,
+                                                                  std::string* error_msg,
+                                                                  const Launcher::TransportConfig& transport,
+                                                                  void (*on_shm)());
 
   struct Impl;
   std::unique_ptr<Impl> impl_;
