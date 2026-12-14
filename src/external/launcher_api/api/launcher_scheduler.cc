@@ -573,8 +573,8 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     const bool cleared = self_cancel || slot->clear_callback_when_idle(wait_ms);
 
     if VUNLIKELY (!cleared) {
-      VLOG_W("LauncherScheduler[", config.name, "]: Event timer ", slot->id, " callback exceeded ", wait_ms,
-             "ms cancel wait; deferring cleanup.");
+      CLOG_W("LauncherScheduler[%s]: Event timer %jd callback exceeded %ums cancel wait; deferring cleanup.",
+             config.name.c_str(), static_cast<intmax_t>(slot->id), wait_ms);
     }
 
     if (!cleared || self_cancel || loop->is_in_same_thread()) {

@@ -805,7 +805,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
       auto stop_fut = scheduler.loop().invoke_task([&module, &ctx]() { module->on_stop(ctx); });
 
       if VUNLIKELY (stop_fut.wait_for(std::chrono::milliseconds(stop_timeout_ms)) != std::future_status::ready) {
-        VLOG_W("Launcher: Standalone module '", unit_name, "' on_stop timed out after ", stop_timeout_ms, "ms.");
+        CLOG_W("Launcher: Standalone module '%s' on_stop timed out after %ums.", unit_name.c_str(), stop_timeout_ms);
       } else {
         try {
           stop_fut.get();
@@ -815,8 +815,8 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
         }
       }
     } else {
-      VLOG_E("Launcher: Standalone module '", unit_name, "' failed to drain in-flight work within ", stop_timeout_ms,
-             "ms; skipping blocking on_stop.");
+      CLOG_E("Launcher: Standalone module '%s' failed to drain in-flight work within %ums; skipping blocking on_stop.",
+             unit_name.c_str(), stop_timeout_ms);
     }
 
     scheduler.stop();

@@ -993,7 +993,7 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
   if VUNLIKELY (!clean) {
     unit.orphaned = !drained;
     if (watchdog) {
-      VLOG_E("Launcher: Plugin '", unit.name, "' (", unit.watchdog_ms, "ms): ", stop_err,
+      CLOG_E("Launcher: Plugin '%s' (%ums): %s%s", unit.name.c_str(), unit.watchdog_ms, stop_err.c_str(),
              unit.orphaned ? " Pinning library." : "");
     } else {
       VLOG_E("Launcher: ", stop_err, unit.orphaned ? " Pinning library." : "");
@@ -1670,8 +1670,8 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
 
   if (watchdog) {
     const auto& runner = *runners[runner_idx];
-    VLOG_E("Launcher: ", already_stopping ? "Stop" : "Watchdog", " timeout (",
-           already_stopping ? stop_timeout_ms : runner.policy.watchdog_ms, "ms) on '", runner.key, "'; terminating.");
+    CLOG_E("Launcher: %s timeout (%ums) on '%s'; terminating.", already_stopping ? "Stop" : "Watchdog",
+           already_stopping ? stop_timeout_ms : runner.policy.watchdog_ms, runner.key.c_str());
   }
 
   int exit_code = 0;

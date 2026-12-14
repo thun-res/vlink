@@ -636,6 +636,8 @@ vlink-launcher status pair --schedulers --unit sensor --json
 #include <vlink/base/logger.h>
 #include <vlink/external/launcher_api.h>
 
+#include <cstdint>
+
 int main() {
   vlink::LauncherScheduler::Config cfg;
   cfg.mode = vlink::LauncherScheduler::Mode::kDeterministic;
@@ -653,7 +655,8 @@ int main() {
   const bool ok = sched.step();
 
   for (const auto& task : sched.task_stats()) {
-    VLOG_I(task.name, " runs=", task.runs, " last_us=", task.last_us);
+    CLOG_I("%s runs=%ju last_us=%ju", task.name.c_str(),
+           static_cast<uintmax_t>(task.runs), static_cast<uintmax_t>(task.last_us));
   }
 
   sched.stop();

@@ -122,7 +122,7 @@ bool LauncherComponentBase::on_init(LauncherContext& ctx) {
     const auto cfg_channels = ctx.get_strings("channels");
 
     if VUNLIKELY (cfg_channels.size() != n) {
-      VLOG_E("LauncherComponent[", ctx.name(), "]: Expected ", n, " channels, got ", cfg_channels.size());
+      CLOG_E("LauncherComponent[%s]: Expected %zu channels, got %zu", ctx.name().c_str(), n, cfg_channels.size());
       return false;
     }
 
@@ -140,7 +140,7 @@ bool LauncherComponentBase::on_init(LauncherContext& ctx) {
 
   for (size_t i = 0; i < n; ++i) {
     if VUNLIKELY (impl_->resolved_channels[i].empty()) {
-      VLOG_E("LauncherComponent[", ctx.name(), "]: Channel[", i, "] URL is empty.");
+      CLOG_E("LauncherComponent[%s]: Channel[%zu] URL is empty.", ctx.name().c_str(), i);
       return false;
     }
   }

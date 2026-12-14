@@ -49,8 +49,8 @@ class SensorModule final : public vlink::LauncherModule {
 
   bool on_start(vlink::LauncherContext& ctx) override {
     (void)ctx.set_status("streaming");
-    VLOG_I("SensorModule[", ctx.name(), "] started in pid=", vlink::Utils::get_pid(), " lidar=", lidar_topic_,
-           " imu=", imu_topic_);
+    CLOG_I("SensorModule[%s] started in pid=%d lidar=%s imu=%s", ctx.name().c_str(), vlink::Utils::get_pid(),
+           lidar_topic_.c_str(), imu_topic_.c_str());
     return true;
   }
 
@@ -119,7 +119,8 @@ class ConsumerModule final : public vlink::LauncherComponent<vlink::Bytes, std::
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("ConsumerModule[", ctx.name(), "] stopped: processed=", processed_count(), " dropped=", dropped_count());
+    CLOG_I("ConsumerModule[%s] stopped: processed=%ju dropped=%ju", ctx.name().c_str(),
+           static_cast<uintmax_t>(processed_count()), static_cast<uintmax_t>(dropped_count()));
   }
 
  private:

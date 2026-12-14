@@ -108,8 +108,9 @@ class PerceptionModule final : public vlink::LauncherModule {
   }
 
   void on_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("[Perception] stopped: wheel_ticks=", wheel_ticks_.load(std::memory_order_relaxed),
-           " checks=", budget_checks_.load(std::memory_order_relaxed), " unit=", ctx.name());
+    CLOG_I("[Perception] stopped: wheel_ticks=%ju checks=%ju unit=%s",
+           static_cast<uintmax_t>(wheel_ticks_.load(std::memory_order_relaxed)),
+           static_cast<uintmax_t>(budget_checks_.load(std::memory_order_relaxed)), ctx.name().c_str());
   }
 
  private:
@@ -215,6 +216,6 @@ class ControlRtModule final : public vlink::LauncherComponent<vlink::Bytes> {
   }
 
   void on_component_stop(vlink::LauncherContext& ctx) override {
-    VLOG_I("[ControlRT] stopped: cmds=", processed_count(), " unit=", ctx.name());
+    CLOG_I("[ControlRT] stopped: cmds=%ju unit=%s", static_cast<uintmax_t>(processed_count()), ctx.name().c_str());
   }
 };
