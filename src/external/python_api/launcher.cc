@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -71,8 +72,25 @@ struct PythonLauncherScheduler final {
           (void)deferred->clear_tasks();
           delete deferred;
         }).detach();
-      } catch (const std::exception& ex) {
-        VLOG_E("PythonLauncherScheduler: Failed to spawn deferred teardown thread: ", ex.what());
+      } catch (const std::system_error&) {
+        struct OnThreadExit final {
+          LauncherScheduler* owner{nullptr};
+
+          ~OnThreadExit() {
+            const auto release = [](void* ptr) -> int {
+              nb::gil_scoped_release unlock;
+              delete static_cast<LauncherScheduler*>(ptr);
+              return 0;
+            };
+
+            if (!is_python_runtime_available() || Py_AddPendingCall(release, owner) != 0) {
+              VLOG_E("PythonLauncherScheduler: Cannot defer scheduler deletion.");
+            }
+          }
+        };
+
+        static thread_local const OnThreadExit kCleanup{deferred};
+        deferred->stop();
       }
 
       return;
