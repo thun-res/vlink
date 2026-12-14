@@ -22,7 +22,7 @@
 
 ROS 2 在科研原型和开源算法库（Nav2、MoveIt2、TF2 及海量传感器驱动）上的积累无可否认，但把它直接塞进量产域控、QNX 安全核或者高频人形机器人本体时，结构性短板会立刻暴露：单个 Fast-DDS 示例二进制接近 1 MB 并拖带 **102 个动态库**；30 个 FastDDS UDP 节点空载拉起就要吃掉 **816 MB 内存和 300 条线程**、全网收敛耗时 **679 ms**；哪怕底层加载物理完全相同的 Eclipse Iceoryx 2.0.5 共享内存库（ROS 2 CycloneDDS + Iceoryx），因为上层序列化与 `rmw` 抽象没有打通，跨进程传递 1 MiB 数据依然要花 **1,028.8 µs**，16 MiB 原始帧更是飙到 **6.41 ms**。此外，ROS 2 既无法在同一份代码里统一调度 SHM、DDS、SOME/IP、FDBus 与 Zenoh，也缺乏跨进程 GPU/DMA-BUF 显存共享以及车端可配恒定内存触发黑匣子。
 
-**VLink** 正是为解决这一整套量产工程难题而生。它是一套全自研通信内核与全栈工程底座，覆盖统一通信原语、多种传输后端、两层零拷贝与跨进程显存共享、无依赖基础库、编译期裁剪的应用层加密、内存触发黑匣子、防回环观测代理、终端 CLI 工具链以及 Qt / Foxglove / Rerun 双模可视化。
+**VLink** 正是为解决这一整套量产工程难题而生。它是一套全自研通信内核与全栈工程底座，覆盖统一通信原语、多种传输后端、两层零拷贝与跨进程显存共享、无依赖基础库、编译期裁剪的应用层加密、内存触发黑匣子、Launcher 模块编排、防回环观测代理、终端 CLI 工具链以及 Qt / Foxglove / Rerun 双模可视化。
 
 ### 与 ROS 2 的全方位架构与能力对照
 
@@ -234,29 +234,80 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 
 跨网段观测与双域桥接由 **`vlink-proxy`（`ProxyServer`）** 承担，客户端 `ProxyAPI::Mode` 覆盖完整 8 态（`kOffline`、`kObserveOne`、`kObserveAll`、`kRecord`、`kPlay`、`kEdit`、`kAuto`、`kAutoAndObserveAll`）。控制面走加密 Bitsery 通道与 128-bit 会话 Token（5 秒无心跳判定断线，重连自动恢复 `last_control`）；数据面按部署场景在 `ProxyData`（固定结构 80 B 另附头尾与变长载荷）中继、本机直连 SHM 与进程内回调之间切换。针对双代理跨网双向桥接极易引发的发布风暴，VLink 从协议层焊死四道防线：镜像发布端打上 `proxy.bridge="1"` 属性，`DiscoveryReporter` 在端点记录中写入可选标记 `bridge=1`（其后可附 `native=1`），`ProxyServer::update_all()` 汇总快照时对带标记进程记录清除 `kPublisher` 位保留其余角色，同时反向订阅关闭自身发现并在同机跳过 SHM 镜像。
 
-终端侧按 Unix 哲学拆出 **11 个独立可裁剪 CLI 工具**：零图形界面下敲 `vlink-monitor -x --dot`，右侧用 Braille 盲文双倍密度点阵绘制四路实时曲线，盯上异常话题**按回车直接拉起 `vlink-eproto` 或 `vlink-efbs` 免编译动态解码实时字段**；`vlink-parse` 支持 **11 类输出**与内嵌 ExprTk 表达式，配合 `--event` 一条命令即可从几十 GB 录包中按跨话题条件自动切包；上车前执行 `vlink-check diag`，一次性跨五平台体检网卡 MTU、组播路由、内核缓冲、`/dev/shm` 与守护进程等 35+ 项环境指标；配合 `vlink-launcher`（TOML 声明式编排、DAG 依赖、看门狗、跨终端热启停与交互 TUI）、`vlink-bag`（9 子命令断电修复与格式互转）、`vlink-bench`、`vlink-trigger`、`vlink-list` 与 `vlink-info`，覆盖车机终端全生命周期排障与运维。
+终端侧按 Unix 哲学拆出 **11 个独立可裁剪 CLI 工具**：零图形界面下敲 `vlink-monitor -x --dot`，右侧用 Braille 盲文双倍密度点阵绘制四路实时曲线，盯上异常话题**按回车直接拉起 `vlink-eproto` 或 `vlink-efbs` 免编译动态解码实时字段**；`vlink-parse` 支持 **11 类输出**与内嵌 ExprTk 表达式，配合 `--event` 一条命令即可从几十 GB 录包中按跨话题条件自动切包；上车前执行 `vlink-check diag`，一次性跨五平台体检网卡 MTU、组播路由、内核缓冲、`/dev/shm` 与守护进程等 35+ 项环境指标；配合 `vlink-launcher`、`vlink-bag`（9 子命令断电修复与格式互转）、`vlink-bench`、`vlink-trigger`、`vlink-list` 与 `vlink-info`，覆盖车机终端全生命周期排障与运维。
 
-### 4.2 桌面 Qt 三件套与 WebViz 同源双引擎（对比 RViz2）
+### 4.2 Launcher 模块编排、分布式启动与确定性调度
+
+回到地下车库，`vlink-monitor` 上的雷达帧率正常，融合模块日志里的处理计数却不再增长。**怎样单独重启融合模块，让采集进程继续发帧？** [VLink Launcher](../16-launcher.md) 用一份 TOML 清单统一编排业务模块与外部进程，切换部署方式无需改动业务代码。
+
+开发时，采集与融合模块以 `mode = "plugin"` 在同一进程内通过 `intra://` 联调。上车时，将各自 `[[module]]` 中的 `mode` 改为 `"process"`，再用 `remaps` 将业务 URL 映射到 `shm2://`，两个独立的宿主进程就能通过共享内存交换数据。已有的可执行程序可通过 `[[process]]` 纳入守护。以下节选感知组与融合模块的配置。
+
+```toml
+[[group]]
+name = "perception"
+depends_on = ["group:sensors"]
+watchdog_ms = 2000
+restart = "on_failure"
+max_restarts = 3
+
+[[module]]
+name = "sensor_fusion"
+group = "perception"
+lib = "launcher_switch_module"
+class = "ConsumerModule"
+mode = "process"
+params.channels = ["shm://robot/lidar", "shm://robot/imu"]
+params.latest_only = true
+remaps = { "shm://" = "shm2://" }
+```
+
+感知组通过 `depends_on` 等待传感器组就绪。融合模块在 `on_proc()` 中更新心跳，连续 **2 秒** 未更新即触发看门狗超时。Launcher 按退避策略单独重启融合宿主，最多重启 3 次。图 12 中，`after` 只约束控制模块与感知组共同启动时的先后顺序。控制模块直接订阅雷达数据，融合模块重启期间仍能收到新帧。
+
+![VLink Launcher 模块启动依赖、车端感知数据流与分布式启动](assets/diagrams/12-launcher-orchestration-and-data-flow.png)
+
+> **图 12**：VLink Launcher 的模块启动依赖、激光雷达与 IMU 数据流，以及多控制器协同启动流程（源文件：[12-launcher-orchestration-and-data-flow.drawio](assets/diagrams/12-launcher-orchestration-and-data-flow.drawio)）。
+
+**分布式启动**时，一台主控要协调两台上电时间不同的域控。与其在脚本里预估等待时间，主控可以直接核对业务组的就绪状态。两台域控分别运行 Launcher，在本地 `[[group]]` 中为 `business` 组设置 `autostart = false`，让业务先待命。主控在清单中按实例名指定目标组。
+
+```toml
+[launcher]
+name = "master"
+url_prefix = "dds://"
+
+[launcher.start_groups]
+controller-a = "business"
+controller-b = "business"
+```
+
+跨机时三端均启用 `--remote`，加密管控使用相同的非空 `VLINK_LAUNCHER_KEY`。执行 `vlink-launcher run master.toml --remote` 后，主控通过 DDS 并发预检两台域控，全部通过后再下发启动指令。若主控也配置了本地业务，则等两个远端业务组都就绪后再启动。**各域控独立守护本地业务**，停止主控不影响已启动的远端业务组。
+
+回到单台域控，感知与定位即便都按 100 ms 周期运行，规划仍可能读到上一帧的定位。让相机、感知、定位和规划共用进程内的**确定性调度器**，在 `[scheduler]` 中设置 `mode = "deterministic"` 与 `tick_ms = 100`，用 `depends_on` 声明帧内任务依赖。调度器按有向无环图（DAG）推进 `on_tick()`，相机先写入帧号，感知与定位分别处理该帧，通过 `intra://…#direct` 同步传递结果。规划模块最后核对两路帧号，一致才发布轨迹。
+
+感知模块还要定期巡检。直接休眠 120 ms 就可能耽误下一帧。启用 **C++20 协程**后，感知模块用 `ctx.co_spawn()` 托管巡检任务，`co_await ctx.delay_ms(120)` 仅挂起当前协程，调度线程仍可处理下一帧。
+
+现场联调时，执行 `vlink-launcher top <实例名>`，可在调度器视图查看超周期帧数，切到组视图单独重启异常业务组。离线回放时，进程内插件可将 `tick_ms` 设为 0，应用每读到一条相机帧号记录就调用一次 `step()`，逐帧核对规划输出。
+
+### 4.3 桌面 Qt 三件套与 WebViz 同源双引擎（对比 RViz2）
 
 桌面与远程可视化均通过 `ProxyAPI` 旁路接入，前端崩溃绝不影响实车总线：
 
 ![桌面 Qt 三件套：vlink-viewer、vlink-player、vlink-analyzer 与 14 类 OSG 3D 感知](assets/diagrams/09-desktop-qt-viewer-3d-perception.png)
 
-> **图 12**：桌面 Qt 三件套布局、FFmpeg 解码与 Eigen 本地外参投影、14 类 OpenSceneGraph 3D 感知渲染器及三窗 `IpcChannel` 联动（源文件：[09-desktop-qt-viewer-3d-perception.drawio](assets/diagrams/09-desktop-qt-viewer-3d-perception.drawio)）。
+> **图 13**：桌面 Qt 三件套布局、FFmpeg 解码与 Eigen 本地外参投影、14 类 OpenSceneGraph 3D 感知渲染器及三窗 `IpcChannel` 联动（源文件：[09-desktop-qt-viewer-3d-perception.drawio](assets/diagrams/09-desktop-qt-viewer-3d-perception.drawio)）。
 
 - **桌面 Qt 三件套（`viz/viewer/`，兼容 Qt5 / Qt6）**：面向外场重度本地调试与标定验证。`vlink-viewer` 基于 OpenSceneGraph 原生实现 **14 类自动驾驶 3D 感知渲染器**（`PointCloud`、`ObjectArray`、`OccupancyGrid` 免配置零拷贝直渲，其余通过 `vmsgs_config.json` 与 ExprTk 映射），支持树形改字段定时注包回总线；标定外参时，`ProjectionDialog` 提供 Eigen 3×4 内外参与 5 参数畸变、`Point3DDialog` 提供点云数据，双路直接汇入 `CameraDialog::process_projection()`（独立线程 FFmpeg 软硬解）在本地实时投影叠画，不向总线回发任何冗余包。搭配 `vlink-player`（自动检测 `shm://` 按需托管 proxy / viewer / analyzer）与 `vlink-analyzer`（简单算术快路径 + ExprTk），三个独立进程经 `IpcChannel` 双向绑定时间轴游标，拖动一处、三窗齐动。
 
 ![WebViz 双引擎：vlink-webviz-common 同源转换架构](assets/diagrams/10-webviz-foxglove-and-rerun.png)
 
-> **图 13**：`vlink-webviz-common` 共享转换核驱动 `vlink-foxglove` / `vlink-bag2mcap` 与 `vlink-rerun` / `vlink-bag2rrd` 的同源架构（源文件：[10-webviz-foxglove-and-rerun.drawio](assets/diagrams/10-webviz-foxglove-and-rerun.drawio)）。
+> **图 14**：`vlink-webviz-common` 共享转换核驱动 `vlink-foxglove` / `vlink-bag2mcap` 与 `vlink-rerun` / `vlink-bag2rrd` 的同源架构（源文件：[10-webviz-foxglove-and-rerun.drawio](assets/diagrams/10-webviz-foxglove-and-rerun.drawio)）。
 
 - **WebViz 同源双引擎（`viz/webviz/`）**：将 Schema 注册、消息解码与映射规则全部收归 **`vlink-webviz-common`**，同一消息多映射只解一次码，实时桥接与离线转码工具（`vlink-bag2mcap` / `vlink-bag2rrd`）跑的是 100% 同一份转换核，彻底杜绝实时与离线口径漂移。**`vlink-foxglove`（WS `:8765`）** 在构建期嵌入全套官方 Foxglove BFBS Schema，原生 Proto/FBS 走 `shallow_copy` 透传，完整支持 7 项双向能力与单连接 64 MiB 慢端防 OOM；**`vlink-rerun`（gRPC `:9876`）** 在构建期通过 `generate_registry.py` 自动扫描 `rerun_sdk` 头文件生成全量 Arrow 注册表，对齐内存经 `rr::Collection<T>::borrow()` 零拷贝移交，NV12 / YUV 直接走原生 `PixelFormat`。
 
-### 4.3 Python 零拷贝绑定、纯 C ABI、8 类动态插件与五平台极简交付
+### 4.4 Python 零拷贝绑定、纯 C ABI、8 类动态插件与五平台极简交付
 
 ![多语言零拷贝绑定、8 大动态插件契约与五平台交付](assets/diagrams/11-bindings-plugins-and-delivery.png)
 
-> **图 14**：Python `nanobind` 零拷贝绑定、纯 C ABI、8 类动态插件契约与五平台交付矩阵（源文件：[11-bindings-plugins-and-delivery.drawio](assets/diagrams/11-bindings-plugins-and-delivery.drawio)）。
+> **图 15**：Python `nanobind` 零拷贝绑定、纯 C ABI、8 类动态插件契约与五平台交付矩阵（源文件：[11-bindings-plugins-and-delivery.drawio](assets/diagrams/11-bindings-plugins-and-delivery.drawio)）。
 
 针对具身智能中 C++ 实时控制与 Python VLA 推理协同的刚需，VLink Python 绑定基于 **nanobind** 重写：`Bytes` 完整接入 PEP 3118 Buffer Protocol，零拷贝直通 `memoryview`、NumPy 与 PyTorch，并用 `bytes_export_counts` 引用计数锁住底层内存防悬垂；Python 侧同样可直接调用传输层 `loan()`（`with memoryview(loan):` 原地写共享内存）与 `FastBufferPool`，配合全路径释放 GIL、超 64 KiB 无订阅者短路及 `weakref.finalize` 退出防护，彻底摆脱 `rclpy` 的序列化拷贝瓶颈。纯 C ABI `vlink_c_api` 以不透明 POD 句柄和 `vlink_ret_t` 共 **7 个返回值（1 个成功、6 个错误）** 将 C++ 异常完全隔离在边界之内，供 Rust、Go、C# 与嵌入式 C 安全接入。
 
@@ -270,15 +321,15 @@ Security v2 固定信封头占 34 字节（小端序，不含 `KeyId`），对�
 
 ![跨进程延迟、大帧感知、持续吞吐与同步 RPC 实测对比](assets/charts/chart-01-ipc-latency-and-throughput.png)
 
-> **图 15**：6/6 物理同库跨进程通信实测。(a) 64 B – 1 MiB 定频 P50 延迟曲线；(b) 4 – 16 MiB 大载荷帧延迟（上限参照）；(c) 1 MiB 饱和吞吐量（含 CycloneDDS UDP 斜线落后柱）；(d) 同步 RPC 吞吐与 P50 RTT。
+> **图 16**：6/6 物理同库跨进程通信实测。(a) 64 B – 1 MiB 定频 P50 延迟曲线；(b) 4 – 16 MiB 大载荷帧延迟（上限参照）；(c) 1 MiB 饱和吞吐量（含 CycloneDDS UDP 斜线落后柱）；(d) 同步 RPC 吞吐与 P50 RTT。
 
 ![周边子系统同库对照：传感器反序列化、异步日志与 Bag 录放](assets/charts/chart-02-serialization-logging-bag.png)
 
-> **图 16**：周边引擎同库对照。(a) 传感器反序列化（区分同库 FastCDR 蓝柱与扩展零拷贝绿柱）；(b) 异步日志 vs `rclcpp` 写盘吞吐；(c) 同库 Zstd / SQLite 下的 Bag 录放吞吐。
+> **图 17**：周边引擎同库对照。(a) 传感器反序列化（区分同库 FastCDR 蓝柱与扩展零拷贝绿柱）；(b) 异步日志 vs `rclcpp` 写盘吞吐；(c) 同库 Zstd / SQLite 下的 Bag 录放吞吐。
 
 ![七维量化评分、30 节点规模收敛与单后端部署体积](assets/charts/chart-03-footprint-scale30-radar.png)
 
-> **图 17**：(a) 七维量化雷达图（VLink 84.0 vs ROS 2 Humble 66.6）；(b) 30 节点 FastDDS UDP 并发冷启动与资源开销；(c) 单后端示例部署体量相对 ROS 2 归一化对照。
+> **图 18**：(a) 七维量化雷达图（VLink 84.0 vs ROS 2 Humble 66.6）；(b) 30 节点 FastDDS UDP 并发冷启动与资源开销；(c) 单后端示例部署体量相对 ROS 2 归一化对照。
 
 | 实测项目（6/6 物理相同 `.so` 对齐） | VLink（`v2.4.0 @ 9d880ba`） | ROS 2 Humble | 实测优势 |
 | :--- | :---: | :---: | :--- |
@@ -333,5 +384,5 @@ VLink 以商业友好的 **Apache 2.0** 协议完整开源。欢迎直接拉取�
 - 项目主页与开源仓库：<https://vlink.work> ｜ <https://github.com/thun-res/vlink>
 - 完整中文架构手册：仓库 `doc/` 目录（00–16 章，含 `doc/04-transport.md`、`doc/06-zerocopy.md`、`doc/11-visualization.md`、`doc/12-observability.md`、`doc/16-launcher.md`）
 - 6/6 同库实测原始归档：仓库 `.github/perf/vlink_vs_ros2_report.html`
-- 分主题参考工程：仓库 `examples/`（`quickstart` / `communication` / `zerocopy` / `fastbuffer` / `security` / `recording` / `proxy` 等）
+- 分主题参考工程：仓库 `examples/`（`quickstart` / `communication` / `zerocopy` / `fastbuffer` / `security` / `recording` / `proxy` / `launcher` 等）
 - 相关标准与文献：OMG DDS 1.4 & DDS-Security 1.1 · AUTOSAR Foundation R25-11 · Eclipse Iceoryx / Iceoryx2 / Zenoh · eProsima Fast-DDS / Fast-CDR · Foxglove MCAP Specification · Macenski et al., *Robot Operating System 2*, Science Robotics (2022)

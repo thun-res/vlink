@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mxfile host="app.diagrams.net" modified="2026-11-26T14:25:00.000Z" agent="VLink" version="24.7.17">
-  <diagram id="vlink-proxy-cli-08" name="轻发现、ProxyServer 防回环与 10 个 CLI">
+  <diagram id="vlink-proxy-cli-08" name="轻发现、ProxyServer 防回环与 11 个 CLI">
     <mxGraphModel dx="1180" dy="720" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1180" pageHeight="720" background="#FFFFFF">
       <root>
         <mxCell id="0" />
@@ -8,7 +8,7 @@
         <mxCell id="2" value="" style="rounded=0;whiteSpace=wrap;html=1;arcSize=0;fillColor=#FFFFFF;strokeColor=none;strokeWidth=0;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
           <mxGeometry x="0" y="0" width="1180" height="720" as="geometry" />
         </mxCell>
-        <mxCell id="3" value="轻发现协议、vlink-proxy 四层防回环与 10 个 CLI 工具" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0D47A1;fontSize=19;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+        <mxCell id="3" value="轻发现协议、vlink-proxy 四层防回环与 11 个 CLI 工具" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0D47A1;fontSize=19;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
           <mxGeometry x="24" y="14" width="1132" height="30" as="geometry" />
         </mxCell>
         <mxCell id="4" value="UDP 1450 B 批打包发现 · Bitsery 安全控制面 · bridge=1 断环机制" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10.5;fontStyle=2;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
@@ -116,7 +116,7 @@
         <mxCell id="34" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=4;fillColor=#F5F7FA;strokeColor=#607D8B;strokeWidth=1.4;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
           <mxGeometry x="32" y="444" width="1116" height="252" as="geometry" />
         </mxCell>
-        <mxCell id="35" value="10 个独立可裁剪 CLI 工具 (cli/&amp;lt;name&amp;gt;/)" style="rounded=1;whiteSpace=wrap;html=1;arcSize=23;fillColor=#546E7A;strokeColor=#546E7A;strokeWidth=1;fontColor=#FFFFFF;fontSize=10.8;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
+        <mxCell id="35" value="11 个独立可裁剪 CLI 工具" style="rounded=1;whiteSpace=wrap;html=1;arcSize=23;fillColor=#546E7A;strokeColor=#546E7A;strokeWidth=1;fontColor=#FFFFFF;fontSize=10.8;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
           <mxGeometry x="44" y="454" width="320" height="26" as="geometry" />
         </mxCell>
         <mxCell id="36" value="零图形依赖 · 面向 SSH 终端快速定界" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=right;verticalAlign=middle;fontColor=#546E7A;fontSize=9.5;fontStyle=2;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
@@ -152,35 +152,41 @@
         <mxCell id="46" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#1B5E20;'&gt;vlink-bag&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;9 子命令全生命周期&lt;br&gt;录/放/合并/断电修复&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
           <mxGeometry x="920" y="492" width="206" height="86" as="geometry" />
         </mxCell>
+        <mxCell id="57" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFE0B2;strokeColor=#F57C00;strokeWidth=1.3;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
+          <mxGeometry x="48" y="592" width="168" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="58" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#BF360C;'&gt;vlink-launcher&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;TOML 编排与进程守护&lt;br&gt;分组启停与交互式 TUI&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
+          <mxGeometry x="48" y="592" width="168" height="86" as="geometry" />
+        </mxCell>
         <mxCell id="47" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFE0B2;strokeColor=#F57C00;strokeWidth=1.3;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="48" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="230" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="48" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#BF360C;'&gt;vlink-trigger&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;EDR 守护与 RPC 触发&lt;br&gt;per-URL 滑窗与限速&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="48" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="230" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="49" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFE0B2;strokeColor=#F57C00;strokeWidth=1.3;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="266" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="412" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="50" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#BF360C;'&gt;vlink-check&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;35+ 项系统诊断 diag&lt;br&gt;env 审计 + 三模型冒烟&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="266" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="412" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="51" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFFFFF;strokeColor=#1976D2;strokeWidth=1.3;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="484" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="594" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="52" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#0D47A1;'&gt;vlink-bench&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;5 套件压测 + 评分&lt;br&gt;输出无外链 HTML 报告&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="484" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="594" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="53" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFFFFF;strokeColor=#607D8B;strokeWidth=1.3;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="702" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="776" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="54" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#37474F;'&gt;vlink-list&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;进程级拓扑快照&lt;br&gt;-c 返回存活进程数&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="702" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="776" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="55" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFFFFF;strokeColor=#607D8B;strokeWidth=1.3;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="920" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="958" y="592" width="168" height="86" as="geometry" />
         </mxCell>
         <mxCell id="56" value="&lt;div style='line-height:1.32;'&gt;&lt;b style='font-size:9.8px;color:#37474F;'&gt;vlink-info&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:8.2px;color:#546E7A;'&gt;版本 / Commit 审计&lt;br&gt;-l 输出全量编译开关&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
-          <mxGeometry x="920" y="592" width="206" height="86" as="geometry" />
+          <mxGeometry x="958" y="592" width="168" height="86" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>
