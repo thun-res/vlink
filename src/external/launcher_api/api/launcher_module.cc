@@ -726,7 +726,6 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
           LauncherInFlightToken guard(ctx.impl_->task_tracker);
           module->on_tick(ctx);
-          (void)ctx.heartbeat();
         },
         {}, priority);
   }
@@ -842,7 +841,6 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     const auto tick_id = ctx.add_timer(period_ms, [&module, &ctx]() {
       try {
         module->on_tick(ctx);
-        (void)ctx.heartbeat();
       } catch (const std::exception& ex) {
         VLOG_E("Launcher: Module '", ctx.name(), "' on_tick threw: ", ex.what());
       }

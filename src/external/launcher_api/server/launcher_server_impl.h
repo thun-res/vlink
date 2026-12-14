@@ -200,8 +200,7 @@ struct Launcher::Impl final {
     DeadlineTimer stop_deadline;
 
     int32_t notify_owner_pid{0};
-    bool notify_ready_flag{false};
-    bool host_handshake_done{false};
+    uint64_t handshake_ms{0U};
     bool host_handshake_ok{false};
     std::string host_handshake_err;
     std::atomic<uint64_t> notify_last_heartbeat_ms{0U};
@@ -239,6 +238,7 @@ struct Launcher::Impl final {
 
   mutable std::mutex mtx;
   mutable std::mutex control_mtx;
+  std::mutex process_io_mtx;
   ConditionVariable cv;
   std::atomic<bool> running{false};
   std::atomic<bool> starting{false};
@@ -277,6 +277,12 @@ struct Launcher::Impl final {
   void mark_stop_requested() noexcept {
     uint64_t expected = 0U;
     stop_requested_ms.compare_exchange_strong(expected, ElapsedTimer::get_cpu_timestamp(), std::memory_order_release);
+  }
+
+  void fail_run_locked() {
+    current_run->failed = true;
+    mark_stop_requested();
+    cv.notify_all();
   }
 
   [[nodiscard]] uint64_t shutdown_time_ms() const noexcept {

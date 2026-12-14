@@ -343,7 +343,7 @@ max_pids = 16
 
 `LauncherNotify::is_active()` 首次连接和握手共用 800 ms 超时，适合在初始化时调用。`LauncherNotify::stop_requested()`（Python 同名方法）检查父进程是否已关闭标准输入管道，不读取数据或发送 RPC。
 
-**状态上报不刷新心跳。** 启用看门狗后，心跳间隔需小于 `watchdog_ms`。[服务进程](../examples/launcher/watchdog_daemon/daemon_service.cc) 通过 `LauncherNotify::watchdog_ms()` 读取超时值，在业务循环中发送心跳。
+**首次连接和状态上报不刷新心跳。** 独立入口与托管模块均由业务代码显式发送心跳，`on_tick()` 返回不会自动续期。启用看门狗后，心跳间隔需小于 `watchdog_ms`。[服务进程](../examples/launcher/watchdog_daemon/daemon_service.cc) 通过 `LauncherNotify::watchdog_ms()` 读取超时值，在业务循环中发送心跳。
 
 下面是简化后的服务循环。`g_stop_service` 为退出信号置位的原子变量。服务完成初始化后才报告就绪，在每轮工作完成后发送心跳。按上述配置，心跳间隔约为 166 ms。
 
@@ -900,7 +900,7 @@ for unit in info.units:
 
 ### 16.7.4 四阶段安全停机
 
-`Launcher::stop()` 按逆拓扑序停止单元。外部进程主动返回非零退出码或超过停机期限才被强制回收时，标记为失败。必需单元停机失败时，`wait()` 和 `serve()` 返回非零值。共置宿主会上报失败的成员，手动停止或重启该组会返回失败。插件回调结束前，模块对象、上下文及其动态库均需保持有效。
+`Launcher::stop()` 按逆拓扑序停止单元。外部进程主动返回非零退出码或超过停机期限才被强制回收时，标记为失败。必需单元停机失败（含手动停止或重启时的清理失败）会触发实例停机，`wait()` 和 `serve()` 返回非零值。共置宿主会上报失败的成员，手动停止或重启该组会返回失败。插件回调结束前，模块对象、上下文及其动态库均需保持有效。
 
 ![模块生命周期与四阶段安全停机](images/launcher-lifecycle.png)
 
