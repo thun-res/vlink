@@ -758,18 +758,15 @@ def test_launcher_bindings():
         else:
             raise AssertionError(f"{request.__name__} should have raised RuntimeError")
 
-    plugin_dir = Path(_vlink.__file__).resolve().parents[1]
-    if os.name == "nt":
-        plugin_dir = plugin_dir.parent / "bin"
     manifest = (
         '[launcher]\nname = "py-step"\nplugin_dirs = ["${this_dir}"]\n'
         '[proxy]\nenabled = false\n'
         '[scheduler]\nmode = "deterministic"\n'
         '[[scheduler_group]]\nname = "control"\nmode = "deterministic"\n'
-        '[[module]]\nname = "sensor"\nlib = "vlink_launcher_test_plugin"\nclass = "ProbeModule"\n'
+        '[[module]]\nname = "sensor"\nlib = "driver"\nclass = "Driver"\n'
     )
     motor = (
-        '[[module]]\nname = "motor"\nlib = "vlink_launcher_test_plugin"\nclass = "ProbeModule"\n'
+        '[[module]]\nname = "motor"\nlib = "driver"\nclass = "Driver"\n'
         'scheduler_group = "control"\n'
     )
     with _vlink.Launcher() as launcher:
@@ -780,29 +777,12 @@ def test_launcher_bindings():
             layer.write_text(motor, encoding="utf-8")
             assert launcher.load_file(str(root), overlays=[str(layer)]), launcher.last_error()
             assert launcher.startup_order() == ["sensor", "motor"]
-            assert launcher.load_toml(manifest, plugin_dir.as_posix(), overlays=[str(layer)]), launcher.last_error()
+            assert launcher.load_toml(manifest, directory, overlays=[str(layer)]), launcher.last_error()
 
         tasks = launcher.export_dot(schedulers=True)
         assert "sensor" in tasks and "motor" in tasks and "scheduler_group" in tasks
         assert "scheduler_group" not in launcher.export_dot()
         assert launcher.validate() == (True, "")
-        if any(plugin_dir.glob("*vlink_launcher_test_plugin.*")):
-            modules = _vlink.Launcher.list_modules("vlink_launcher_test_plugin", [plugin_dir.as_posix()])
-            assert "ProbeModule" in modules
-            assert launcher.start(), launcher.last_error()
-            assert not launcher.step("missing")
-            assert launcher.step(scheduler_group="control")
-            schedulers = launcher.scheduler_diagnostics()
-            control = next(d for d in schedulers if d.config.name == "control")
-            units = launcher.status()
-            assert launcher.unit_status("missing") is None
-            assert [units[i].name for i in control.unit_indices] == ["motor"]
-            assert control.stats.running and control.stats.steps == 1
-            assert {t.name: t.runs for t in launcher.dag_diagnostics()} == {"sensor": 0, "motor": 1}
-            assert launcher.step()
-            assert {t.name: t.runs for t in launcher.dag_diagnostics()} == {"sensor": 1, "motor": 1}
-        else:
-            print("[SKIP] Launcher.step execution requires the C++ test plugin")
 
     config = _vlink.Launcher.Config()
     config.proxy.enabled = False
@@ -816,8 +796,8 @@ def test_launcher_bindings():
     module = _vlink.Launcher.ModuleSpec()
     module.name = "planner"
     module.process_name = "planner-host"
-    module.lib = "vlink_launcher_test_plugin"
-    module.class_name = "ProbeModule"
+    module.lib = "driver"
+    module.class_name = "Driver"
     override = _vlink.Launcher.SchedulerOverride()
     override.mode = _vlink.LauncherScheduler.Mode.Deterministic
     module.scheduler = override

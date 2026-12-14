@@ -613,44 +613,6 @@ cc_binary {
 }
 
 // vlink-test
-cc_defaults {
-    name: "vlink-test-defaults",
-    defaults: ["libvlink-defaults"],
-    local_include_dirs: ["include/vlink"],
-    cppflags: [
-        "-DVLINK_ENABLE_LAUNCHER",
-        "-DVLINK_ENABLE_SECURITY",
-        "-DVLINK_SUPPORT_INTRA",
-        "-DVLINK_SUPPORT_DDS",
-        "-DVLINK_SUPPORT_DDSC",
-    ],
-    shared_libs: [
-        "libvlink",
-        "libvlink-intra",
-        "libvlink-dds",
-        "libvlink-ddsc",
-        "libvlink-launcher_api",
-    ],
-}
-
-cc_library_shared {
-    name: "libvlink_launcher_test_plugin",
-    defaults: ["vlink-test-defaults"],
-    srcs: ["test/launcher/launcher_test_plugin.cc"],
-}
-
-cc_library_shared {
-    name: "libvlink_launcher_test_single_plugin",
-    defaults: ["vlink-test-defaults"],
-    srcs: ["test/launcher/launcher_test_single_plugin.cc"],
-}
-
-cc_binary {
-    name: "vlink_launcher_test_standalone",
-    defaults: ["vlink-test-defaults"],
-    srcs: ["test/launcher/launcher_test_standalone.cc"],
-}
-
 cc_library_static {
     name: "libvlink-test-proto",
     srcs: ["test/idl/*.proto"],
@@ -662,13 +624,8 @@ cc_library_static {
 
 cc_binary {
     name: "vlink-test",
-    defaults: ["vlink-test-defaults"],
-    required: [
-        "vlink-launcher",
-        "libvlink_launcher_test_plugin",
-        "libvlink_launcher_test_single_plugin",
-        "vlink_launcher_test_standalone",
-    ],
+    defaults: ["libvlink-defaults"],
+    required: ["vlink-launcher"],
     srcs: [
         "test/*.cc",
         "test/base/*.cc",
@@ -679,24 +636,30 @@ cc_binary {
         "test/zerocopy/*.cc",
     ],
     local_include_dirs: [
+        "include/vlink",
         "test",
         "thirdparty/bitsery/include",
         "thirdparty/doctest/include",
         "thirdparty/json/include",
     ],
     cppflags: [
+        "-DVLINK_ENABLE_LAUNCHER",
+        "-DVLINK_ENABLE_SECURITY",
+        "-DVLINK_SUPPORT_INTRA",
+        "-DVLINK_SUPPORT_DDS",
+        "-DVLINK_SUPPORT_DDSC",
         "-DVLINK_ENABLE_SQLITE",
         "-DVLINK_TEST_SUPPORT_SQLITE",
         "-DVLINK_TEST_SUPPORT_SECURITY",
         "-DVLINK_TEST_SUPPORT_PROTOBUF",
         "-DVLINK_LAUNCHER_BIN=\"/system/bin/vlink-launcher\"",
-        "-DVLINK_LAUNCHER_TEST_STANDALONE_BIN=\"/system/bin/vlink_launcher_test_standalone\"",
     ],
-    multilib: {
-        lib32: {cppflags: ["-DVLINK_LAUNCHER_TEST_PLUGIN_DIR=\"/system/lib\""]},
-        lib64: {cppflags: ["-DVLINK_LAUNCHER_TEST_PLUGIN_DIR=\"/system/lib64\""]},
-    },
     shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+        "libvlink-launcher_api",
         "libvlink-launcher_server",
         "libcrypto",
         "libfastrtps",

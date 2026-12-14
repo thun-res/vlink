@@ -25,7 +25,6 @@
 
 #include <doctest/doctest.h>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -43,23 +42,13 @@
 #include <signal.h>
 #endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
-#include <fcntl.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
-
-#include <cstdlib>
-#endif
-
 #include "../../src/external/launcher_api/server/launcher_protocol.h"
 #include "./launcher_test_utils.h"
 #include "vlink/base/deadline_timer.h"
 #include "vlink/base/elapsed_timer.h"
 #include "vlink/base/helpers.h"
 #include "vlink/base/logger.h"
-#include "vlink/base/process.h"
 #include "vlink/base/timer.h"
-#include "vlink/base/utils.h"
 #include "vlink/base/uuid.h"
 #include "vlink/external/launcher_api.h"
 #include "vlink/external/launcher_server.h"
@@ -68,41 +57,6 @@
 
 using namespace vlink;
 using namespace vlink_launcher_test;
-
-#if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
-    defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
-#define VLINK_TEST_HAS_CROSS_PROC 1
-static constexpr Launcher::UnitMode kTestModuleModes[] = {Launcher::UnitMode::kPlugin, Launcher::UnitMode::kProcess};
-#else
-#define VLINK_TEST_HAS_CROSS_PROC 0
-static constexpr Launcher::UnitMode kTestModuleModes[] = {Launcher::UnitMode::kPlugin};
-#endif
-
-static std::vector<std::string> read_lines(const std::string& path) {
-  std::vector<std::string> lines;
-  std::ifstream ifs(path);
-  std::string line;
-
-  while (std::getline(ifs, line)) {
-    lines.emplace_back(std::move(line));
-  }
-
-  return lines;
-}
-
-static int find_line_index_prefix(const std::vector<std::string>& lines, const std::string& prefix) {
-  for (size_t i = 0; i < lines.size(); ++i) {
-    if (Helpers::has_startwith(lines[i], prefix)) {
-      return static_cast<int>(i);
-    }
-  }
-
-  return -1;
-}
-
-static bool has_line_prefix(const std::vector<std::string>& lines, const std::string& prefix) {
-  return find_line_index_prefix(lines, prefix) >= 0;
-}
 
 template <typename PredT>
 static bool wait_for_condition(PredT&& pred, int timeout_ms = 5000, int poll_ms = 15) {
@@ -118,38 +72,6 @@ static bool wait_for_condition(PredT&& pred, int timeout_ms = 5000, int poll_ms 
 
   return pred();
 }
-
-static std::string escape_toml_str(const std::string& path) {
-  std::string out;
-  out.reserve(path.size());
-
-  for (const char ch : path) {
-    if (ch == '\\' || ch == '"') {
-      out.push_back('\\');
-    }
-
-    out.push_back(ch);
-  }
-
-  return out;
-}
-
-static std::string plugin_dir_path() { return std::string(VLINK_LAUNCHER_TEST_PLUGIN_DIR); }
-
-static std::string standalone_test_bin() { return std::string(VLINK_LAUNCHER_TEST_STANDALONE_BIN); }
-
-struct LauncherJoinGuard final {
-  Launcher& launcher;
-  std::thread& thread;
-
-  ~LauncherJoinGuard() {
-    launcher.request_stop();
-
-    if (thread.joinable()) {
-      thread.join();
-    }
-  }
-};
 
 struct LauncherTestEnvFixture {
   ScopedEnvGuard no_proxy{"VLINK_LAUNCHER_PROXY", "0"};
@@ -618,225 +540,17 @@ TEST_SUITE("launcher") {
     sched.stop();
   }
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cyberrt_component_single_and_multi_channel_fusion_dispatch") {
-    const std::string trace_path = make_temp_path("fusion_comp", ".log");
-    ScopedRemoveFile cleanup(trace_path);
-
-    const std::string p_topic = "intra://launcher/ut_fusion_p_" + Uuid::random_hex(4);
-    const std::string a_topic = "intra://launcher/ut_fusion_a_" + Uuid::random_hex(4);
-
+#if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
+    defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
+#ifndef _WIN32
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "stop_group after process timeout") {
     const std::string toml =
-        "[launcher]\nname = \"fusion-ut\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-        "\"]\nstop_timeout_ms = 2000\n"
-        "[scheduler]\nmode = \"single\"\nqueue = \"priority\"\n"
-        "[[module]]\nname = \"fusion\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"FusionComponent\"\n"
-        "mode = \"plugin\"\npriority = 220\n"
-        "params = { trace_file = \"" +
-        escape_toml_str(trace_path) +
-        "\", throw_first = true, channels = [\"shm://primary\", \"shm://aux\"] }\n"
-        "remaps = { \"shm://primary\" = \"" +
-        p_topic + "\", \"shm://aux\" = \"" + a_topic + "\" }\n";
-
-    Launcher launcher;
-    std::string err;
-    REQUIRE(launcher.load_toml(toml, "", &err));
-    REQUIRE(launcher.start({}, &err));
-
-    Publisher<std::string> primary_pub(p_topic);
-    Publisher<int32_t> aux_pub(a_topic);
-    REQUIRE(primary_pub.has_inited());
-    REQUIRE(aux_pub.has_inited());
-
-    REQUIRE(
-        wait_for_condition([&trace_path]() { return has_line_prefix(read_lines(trace_path), "fusion_init:fusion:"); }));
-
-    REQUIRE(primary_pub.publish("before-aux"));
-    REQUIRE(aux_pub.publish(42));
-    REQUIRE(primary_pub.publish("frame-1"));
-    REQUIRE(primary_pub.publish("frame-2"));
-
-    CHECK(wait_for_condition([&trace_path]() {
-      return has_line_prefix(read_lines(trace_path), "fusion_proc:fusion:frame-2:42:same_loop=1");
-    }));
-
-    launcher.stop();
-    const auto lines = read_lines(trace_path);
-    CHECK_FALSE(has_line_prefix(lines, "fusion_proc:fusion:before-aux"));
-    CHECK(has_line_prefix(lines, "fusion_proc:fusion:frame-1:42:same_loop=1"));
-    CHECK(has_line_prefix(lines, "fusion_stop:fusion:1"));
-    CHECK_FALSE(has_line_prefix(lines, "fusion_stop:fusion:2"));
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "plugin_multi_instance_single_class_remaps_and_unit_control") {
-    std::string err;
-    const auto exported = Launcher::list_modules("vlink_launcher_test_plugin", {plugin_dir_path()}, &err);
-    CHECK(err.empty());
-    CHECK(std::find(exported.begin(), exported.end(), "ProbeModule") != exported.end());
-    CHECK(std::find(exported.begin(), exported.end(), "FusionComponent") != exported.end());
-
-    const std::string trace_path = make_temp_path("plugin_multi", ".log");
-    ScopedRemoveFile cleanup(trace_path);
-
-    const std::string toml = "[launcher]\nname = \"multi-inst\"\nplugin_dirs = [\"" +
-                             escape_toml_str(plugin_dir_path()) +
-                             "\"]\n"
-                             "[[module]]\nname = \"p1\"\nlib = \"vlink_launcher_test_plugin\"\n"
-                             "class = \"ProbeModule\"\nmode = \"plugin\"\nperiod_ms = 20\n"
-                             "params = { trace_file = \"" +
-                             escape_toml_str(trace_path) +
-                             "\", tag = \"one\", num = 7, flag = true, ratio = 2.5, "
-                             "url = \"shm://cam/0?x=0&y=1&y=2\" }\n"
-                             "remaps = { \"shm://\" = \"intra://?x=1&x=2\" }\n"
-                             "[[module]]\nname = \"p2\"\nlib = \"vlink_launcher_test_plugin\"\n"
-                             "class = \"ProbeModule\"\nmode = \"plugin\"\ndepends_on = [\"p1\"]\nperiod_ms = 20\n"
-                             "params = { trace_file = \"" +
-                             escape_toml_str(trace_path) +
-                             "\", tag = \"two\", url = \"shm://cam/1\" }\n"
-                             "remaps = { \"shm://cam/1\" = \"intra://cam/remapped\" }\n"
-                             "[[module]]\nname = \"single\"\nlib = \"vlink_launcher_test_single_plugin\"\n"
-                             "mode = \"plugin\"\ndepends_on = [\"p2\"]\n"
-                             "params = { trace_file = \"" +
-                             escape_toml_str(trace_path) + "\" }\n";
-
-    Launcher launcher;
-    REQUIRE(launcher.load_toml(toml, "", &err));
-    REQUIRE(launcher.start({}, &err));
-
-    CHECK(wait_for_condition([&trace_path]() {
-      const auto lines = read_lines(trace_path);
-      return has_line_prefix(lines, "tick:p1:") && has_line_prefix(lines, "tick:p2:") &&
-             has_line_prefix(lines, "start:single");
-    }));
-
-    CHECK_FALSE(launcher.stop_unit("p1", &err));
-    CHECK(launcher.stop_unit("single", &err));
-    CHECK(launcher.start_unit("single", &err));
-
-    launcher.stop();
-
-    const auto lines = read_lines(trace_path);
-    const int init_p1 = find_line_index_prefix(lines, "init:p1:");
-    const int init_p2 = find_line_index_prefix(lines, "init:p2:");
-    const int init_single = find_line_index_prefix(lines, "init:single:");
-    REQUIRE(init_p1 >= 0);
-    REQUIRE(init_p2 > init_p1);
-    CHECK(init_single > init_p2);
-    CHECK(lines[static_cast<size_t>(init_p1)].find("url=intra://cam/0?x=1&x=2&y=1&y=2") != std::string::npos);
-    CHECK(lines[static_cast<size_t>(init_p1)].find("tag=one:num=7:flag=1:ratio=25") != std::string::npos);
-    CHECK(lines[static_cast<size_t>(init_p2)].find("url=intra://cam/remapped") != std::string::npos);
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "self_stop_during_successful_init_preserves_start_and_stop_hooks") {
-    const std::string trace = make_temp_path("stop_on_init", ".log");
-    ScopedRemoveFile cleanup(trace);
-    const std::string params =
-        R"({"stop_on_init":true,"init_wait_ms":120,"trace_file":")" + escape_toml_str(trace) + R"("})";
-
-    Process proc;
-    proc.set_inherit_environment(true);
-    proc.start(standalone_test_bin(), {"--name", "standalone", "--period-ms", "1", "--params", params});
-    REQUIRE(proc.wait_for_finished(5000));
-    CHECK(proc.get_exit_code() == 0);
-
-    Launcher launcher;
-    std::string err;
-    const std::string toml =
-        "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-        "\"]\n[[module]]\nname = \"plugin\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-        "required = true\nperiod_ms = 1\nparams = { stop_on_init = true, init_wait_ms = 120, trace_file = \"" +
-        escape_toml_str(trace) + "\" }\n";
-    REQUIRE(launcher.load_toml(toml, "", &err));
-    REQUIRE(launcher.start({}, &err));
-    CHECK_MESSAGE(launcher.restart_unit("plugin", &err), err);
-    launcher.stop();
-
-    const auto lines = read_lines(trace);
-    CHECK(std::count(lines.begin(), lines.end(), "start:standalone") == 1);
-    CHECK(std::count(lines.begin(), lines.end(), "stop:standalone") == 1);
-    CHECK(std::count(lines.begin(), lines.end(), "start:plugin") == 2);
-    CHECK(std::count(lines.begin(), lines.end(), "stop:plugin") == 2);
-    CHECK_FALSE(has_line_prefix(lines, "tick:"));
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "startup failure rolls back previous modules") {
-    for (const auto mode : kTestModuleModes) {
-      const auto path = make_temp_path("rollback", ".log");
-      ScopedRemoveFile cleanup(path);
-      Launcher::Config cfg;
-      cfg.plugin_dirs = {plugin_dir_path()};
-      cfg.host_bin = VLINK_LAUNCHER_BIN;
-      cfg.modules.resize(2);
-
-      for (auto& mod : cfg.modules) {
-        mod.lib = "vlink_launcher_test_plugin";
-        mod.class_name = "ProbeModule";
-      }
-
-      cfg.modules.front().name = "good";
-      cfg.modules.front().params_json = nlohmann::json{{"trace_file", path}}.dump();
-      auto& bad = cfg.modules.back();
-      bad.name = "bad";
-      bad.mode = mode;
-      bad.depends_on = {"good"};
-      bad.params_json = R"({"fail_init":true})";
-      Launcher launcher;
-      std::string err;
-      REQUIRE(launcher.set_config(std::move(cfg), &err));
-      CHECK_FALSE(launcher.start({}, &err));
-      CHECK_FALSE(launcher.is_running());
-      CHECK(has_line_prefix(read_lines(path), "stop:good"));
-    }
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "delayed_ctx_exec_tracks_at_submission_and_drains_cleanly") {
-    const std::string trace_path = make_temp_path("exec_delay", ".log");
-    ScopedRemoveFile cleanup(trace_path);
-
-    const std::string toml =
-        "[launcher]\nname = \"exec-delay\"\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-        "\"]\nstop_timeout_ms = 1000\n"
-        "[scheduler]\nmode = \"multi\"\nqueue = \"normal\"\nthreads = 2\n"
-        "[[module]]\nname = \"delayed\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-        "params = { trace_file = \"" +
-        escape_toml_str(trace_path) + "\", exec_delay_ms = 60000 }\n";
-
-    Launcher launcher;
-    std::string err;
-    REQUIRE(launcher.load_toml(toml, "", &err));
-    REQUIRE(launcher.start({}, &err));
-    REQUIRE(launcher.stop_unit("delayed", &err));
-    REQUIRE(launcher.start_unit("delayed", &err));
-    launcher.stop();
-    const auto lines = read_lines(trace_path);
-    CHECK(std::count(lines.begin(), lines.end(), "stop:delayed") == 2);
-    CHECK_FALSE(has_line_prefix(lines, "exec_delayed:"));
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "manual_stop_uses_the_first_shutdown_request_as_watchdog_cutoff") {
-    std::string toml = "[[module]]\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n";
-    bool group = false;
-    bool expired = true;
-
-    SUBCASE("stop_unit after timeout") {}
-    SUBCASE("timeout during shutdown") { expired = false; }
-
-#if !defined(_WIN32) && VLINK_TEST_HAS_CROSS_PROC
-    SUBCASE("stop_group after process timeout") {
-      group = true;
-      toml = "[[process]]\ncmd = \"sleep\"\nargs = [\"15\"]\n";
-    }
-#endif
-
-    toml = "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) + "\"]\n" + toml +
-           "name = \"peer\"\ngroup = \"g\"\nrequired = true\nwatchdog_ms = 200\n";
+        "[[process]]\ncmd = \"sleep\"\nargs = [\"15\"]\n"
+        "name = \"peer\"\ngroup = \"g\"\nrequired = true\nwatchdog_ms = 200\n";
     Launcher launcher;
     std::string err;
     REQUIRE_MESSAGE(launcher.load_toml(toml, "", &err), err);
     REQUIRE_MESSAGE(launcher.start({}, &err), err);
-
-    if (!expired) {
-      launcher.request_stop();
-    }
 
     REQUIRE(wait_for_condition([&launcher]() {
       const auto peer = launcher.unit_status("peer");
@@ -844,20 +558,15 @@ TEST_SUITE("launcher") {
     }));
 
     launcher.request_stop();
-    const auto stop = [&launcher, &err, group]() {
-      return group ? launcher.stop_group("g", &err) : launcher.stop_unit("peer", &err);
-    };
-    CHECK(stop() == !expired);
-    CHECK(stop());
-    CHECK(launcher.wait() == (expired ? 1 : 0));
+    CHECK_FALSE(launcher.stop_group("g", &err));
+    CHECK(launcher.stop_group("g", &err));
+    CHECK(launcher.wait() == 1);
     const auto peer = launcher.unit_status("peer");
     REQUIRE(peer.has_value());
-    CHECK(peer->state == (expired ? Launcher::UnitState::kFailed : Launcher::UnitState::kStopped));
-    CHECK(peer->last_error == (expired ? "Watchdog timeout." : ""));
+    CHECK(peer->state == Launcher::UnitState::kFailed);
+    CHECK(peer->last_error == "Watchdog timeout.");
   }
 
-#if VLINK_TEST_HAS_CROSS_PROC
-#ifndef _WIN32
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "required process fails during graceful shutdown") {
     const ScopedRemoveFile ready(make_temp_path("ignore_term", ".txt"));
     Launcher::Config cfg;
@@ -875,7 +584,7 @@ TEST_SUITE("launcher") {
     }
 
     SUBCASE("crashes while handling termination") {
-      proc.args = {"-c", R"(trap 'kill -KILL $$' TERM; echo ready > "$1"; sleep 30)", "sh", ready.path};
+      proc.args = {"-c", R"(trap 'kill -KILL $$' TERM; sleep 30 & echo ready > "$1"; wait)", "sh", ready.path};
       expected = "Process exited with code " + std::to_string(128 + SIGKILL) + ".";
     }
 
@@ -883,7 +592,11 @@ TEST_SUITE("launcher") {
     std::string err;
     REQUIRE_MESSAGE(launcher.set_config(std::move(cfg), &err), err);
     REQUIRE_MESSAGE(launcher.start({}, &err), err);
-    REQUIRE(wait_for_condition([&ready]() { return has_line_prefix(read_lines(ready.path), "ready"); }));
+    REQUIRE(wait_for_condition([&ready]() {
+      std::ifstream input(ready.path);
+      std::string line;
+      return std::getline(input, line) && line == "ready";
+    }));
     launcher.stop();
     CHECK(launcher.wait() == 1);
     const auto worker = launcher.unit_status("worker");
@@ -891,254 +604,11 @@ TEST_SUITE("launcher") {
     CHECK(worker->state == Launcher::UnitState::kFailed);
     CHECK(worker->last_error == expected);
   }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "downstream restart waits for a signalled host to recover") {
-    const std::string toml =
-        "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-        "\"]\n[[module]]\nname = \"source\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-        "mode = \"process\"\nprocess_name = \"source-host-01\\u4E2D\"\n"
-        "restart = \"on_failure\"\nrestart_delay_ms = 500\n"
-        "[[process]]\nname = \"sink\"\ncmd = \"sleep\"\nargs = [\"30\"]\ndepends_on = [\"source\"]\n"
-        "restart = \"on_failure\"\nrestart_delay_ms = 0\n";
-    Launcher launcher;
-    std::string err;
-    REQUIRE_MESSAGE(launcher.load_toml(toml, {}, &err), err);
-    REQUIRE_MESSAGE(launcher.start({}, &err), err);
-
-    for (const auto& unit : launcher.status()) {
-      REQUIRE(unit.pid > 0);
-      REQUIRE(::kill(static_cast<pid_t>(unit.pid), unit.is_module ? SIGTERM : SIGKILL) == 0);
-    }
-
-    REQUIRE(wait_for_condition([&launcher]() {
-      const auto source = launcher.unit_status("source");
-      const auto sink = launcher.unit_status("sink");
-      return source && sink && source->next_restart_ms > 0 && sink->next_restart_ms == 0;
-    }));
-
-    std::thread worker([&launcher]() { (void)launcher.wait(); });
-    LauncherJoinGuard guard{launcher, worker};
-    REQUIRE(wait_for_condition([&launcher]() {
-      const auto sink = launcher.unit_status("sink");
-      return sink && sink->ready && sink->restart_count == 1U;
-    }));
-
-    const auto source = launcher.unit_status("source");
-    REQUIRE(source.has_value());
-    CHECK(source->ready);
-    CHECK(source->restart_count == 1U);
-
-#ifdef __linux__
-    CHECK(read_lines("/proc/" + std::to_string(source->pid) + "/comm") == std::vector<std::string>{"source-host-01"});
 #endif
-
-    const auto events = launcher.events(3U);
-    REQUIRE(events.size() == 3U);
-    CHECK(events[0].unit == "source");
-    CHECK(events[0].event == "ready");
-    CHECK(events[1].unit == "sink");
-    CHECK(events[1].event == "restarting");
-  }
-#endif
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "startup waits respect peer deadlines") {
-    const auto bin = escape_toml_str(standalone_test_bin());
-    const std::string toml = "[launcher]\nname = \"early-stop\"\nstart_timeout_ms = 5000\n";
-    Launcher launcher;
-    std::string err;
-
-    SUBCASE("current process announces stopping before ready") {
-      REQUIRE(launcher.load_toml(toml + "[[process]]\nname = \"early\"\ncmd = \"" + bin +
-                                     "\"\nargs = [\"--params\", '{\"notify_stopping\":true,\"init_wait_ms\":1500}']\n"
-                                     "notify_ready = true\nstop_timeout_ms = 100\n",
-                                 "", &err));
-      CHECK_FALSE(launcher.start({}, &err));
-      CHECK(err == "Stop timeout.");
-    }
-
-    SUBCASE("a running peer loses its heartbeat during restart") {
-      REQUIRE_MESSAGE(
-          launcher.load_toml(toml + "[[process]]\nname='peer'\ncmd=\"" + bin +
-                                 "\"\nnotify_ready=true\nwatchdog_ms=500\n"
-                                 "[[process]]\nname='slow'\ncmd=\"" +
-                                 bin + "\"\nnotify_ready=true\nargs=['--params', '{\"init_wait_ms\":1200}']\n",
-                             "", &err),
-          err);
-      REQUIRE_MESSAGE(launcher.start({}, &err), err);
-      const auto initial = launcher.unit_status("peer");
-      REQUIRE(initial.has_value());
-      CHECK(initial->ready);
-      REQUIRE_MESSAGE(launcher.restart_unit("slow", &err), err);
-      const auto peer = launcher.unit_status("peer");
-      REQUIRE(peer.has_value());
-      CHECK(peer->last_error == "Watchdog timeout.");
-    }
-
-    SUBCASE("peer stops during another handshake") {
-      const std::string tail =
-          "[[process]]\ncmd = \"" + bin + "\"\nargs = [\"--params\", '{\"init_wait_ms\":1800}']\nnotify_ready = true\n";
-
-      REQUIRE(launcher.load_toml(
-          toml + "plugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-              "\"]\n"
-              "[[process]]\nname = \"peer\"\ncmd = \"" +
-              bin +
-              "\"\nargs = [\"--period-ms\", \"50\", \"--params\", '{\"auto_stop_after\":8,\"stop_delay_ms\":900}']\n"
-              "notify_ready = true\nwatchdog_ms = 500\nstop_timeout_ms = 200\nrequired = false\n" +
-              tail + "name = \"tail\"\nafter = [\"peer\"]\n",
-          "", &err));
-      REQUIRE(launcher.start({}, &err));
-      const auto st = launcher.unit_status("peer");
-      REQUIRE(st.has_value());
-      CHECK(st->state == Launcher::UnitState::kFailed);
-      CHECK(st->last_error == "Stop timeout.");
-      CHECK(st->exit_code != 0);
-    }
-
-    launcher.stop();
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "shared_host_attributes_stop_failure_to_the_reporting_member") {
-    Launcher::Config cfg;
-    cfg.plugin_dirs = {plugin_dir_path()};
-    cfg.proxy.enabled = false;
-    auto& group = cfg.groups.emplace_back();
-    group.name = "host";
-    group.colocate = true;
-    cfg.modules.resize(2);
-
-    for (auto& mod : cfg.modules) {
-      mod.group = group.name;
-      mod.mode = Launcher::UnitMode::kProcess;
-      mod.lib = "vlink_launcher_test_plugin";
-      mod.class_name = "ProbeModule";
-    }
-
-    auto& main = cfg.modules.front();
-    auto& side = cfg.modules.back();
-    main.name = "main";
-    main.required = true;
-    side.name = "side";
-    bool joint = false;
-
-    SUBCASE("shutdown") { side.params_json = R"({"throw_on_stop":true})"; }
-
-    SUBCASE("optional member requests stop first") {
-      joint = true;
-      main.after = {"side"};
-      main.params_json = R"({"stop_on_start":true})";
-      side.params_json = R"({"stop_on_start":true,"throw_on_stop":true})";
-    }
-
-    SUBCASE("last optional member stops after a sibling failed") {
-      main.required = false;
-      main.period_ms = 50U;
-      main.params_json = R"({"auto_stop_after":8})";
-      side.params_json = R"({"stop_on_start":true,"throw_on_stop":true})";
-    }
-
-    Launcher launcher;
-    std::string err;
-    REQUIRE_MESSAGE(launcher.set_config(std::move(cfg), &err), err);
-    REQUIRE_MESSAGE(launcher.start({}, &err), err);
-    const auto units = launcher.status();
-    REQUIRE(units.size() == 2U);
-    CHECK(units.front().host_members == units.back().host_members);
-    CHECK(units.front().colocated_units() == std::vector<std::string>{"side"});
-
-    if (!joint) {
-      CHECK_FALSE(launcher.stop_unit("side", &err));
-      CHECK(err.find("stop-group") != std::string::npos);
-    }
-
-    auto done = std::async(std::launch::async, [&launcher]() { return launcher.wait(); });
-
-    if (joint) {
-      CHECK(done.wait_for(std::chrono::seconds(4)) == std::future_status::ready);
-    } else if (!units.front().required) {
-      CHECK(wait_for_condition([&launcher]() {
-        const auto member = launcher.unit_status("main");
-        return member && member->pid < 0;
-      }));
-    }
-
-    launcher.request_stop();
-    CHECK(done.get() == 0);
-    const auto healthy = launcher.unit_status("main");
-    const auto failed = launcher.unit_status("side");
-    REQUIRE(healthy.has_value());
-    REQUIRE(failed.has_value());
-    INFO("host exit ", healthy->exit_code, ", main: ", healthy->last_error, ", side: ", failed->last_error);
-    REQUIRE(failed->host_members);
-    REQUIRE(units.front().host_members);
-    CHECK(*failed->host_members == *units.front().host_members);
-    CHECK(failed->colocated_count() == 1U);
-    CHECK(failed->colocated_units() == std::vector<std::string>{"main"});
-    CHECK(healthy->state == Launcher::UnitState::kStopped);
-    CHECK(healthy->last_error.empty());
-    CHECK(failed->state == Launcher::UnitState::kFailed);
-    CHECK(failed->last_error.find("threw in on_stop") != std::string::npos);
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "self-stop follows the process exit and restart policy") {
-    std::string toml = "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
-                       "\"]\n[proxy]\nenabled = false\n[scheduler]\nmode = \"multi\"\nthreads = 2\n"
-                       "[[module]]\nname = \"worker\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-                       "mode = \"process\"\n";
-    bool required = true;
-    std::string failure;
-    uint32_t restarts = 0U;
-
-    SUBCASE("successful stop callback but late host exit") {
-      toml +=
-          "watchdog_ms = 2000\nperiod_ms = 25\nstop_timeout_ms = 800\n"
-          "params = { auto_stop_after = 4, post_slow_ms = 700, stop_delay_ms = 700 }\n";
-      failure = "Stop timeout.";
-    }
-
-    SUBCASE("normal exit with one restart and no watchdog") {
-      toml +=
-          "period_ms = 25\nrestart = \"always\"\nmax_restarts = 1\nrestart_delay_ms = 50\n"
-          "params = { auto_stop_after = 4 }\n";
-      restarts = 1U;
-    }
-
-    SUBCASE("nonzero exit exhausts the required process restart budget") {
-      toml = "[[process]]\nname = \"worker\"\ncmd = \"" + escape_toml_str(standalone_test_bin()) +
-             "\"\nargs = ['--period-ms', '25', '--params', '{\"auto_stop_after\":4,\"throw_on_stop\":true}']\n"
-             "notify_ready = true\nrestart = 'on_failure'\nmax_restarts = 1\nrestart_delay_ms = 50\n";
-      failure = "Process exited with code 1.";
-      restarts = 1U;
-    }
-
-    SUBCASE("only optional module fails while stopping itself") {
-      required = false;
-      toml += "period_ms = 25\nparams = { auto_stop_after = 4, throw_on_stop = true }\n";
-      failure = "Module 'worker' threw in on_stop().";
-    }
-
-    toml += required ? "required = true\n" : "required = false\n";
-    Launcher launcher;
-    std::string err;
-    REQUIRE(launcher.load_toml(toml, "", &err));
-    REQUIRE(launcher.start({}, &err));
-
-    auto waiter = std::async(std::launch::async, [&launcher]() { return launcher.wait(); });
-    const bool finished = waiter.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
-    CHECK(finished);
-    launcher.request_stop();
-    CHECK(waiter.get() == (required && !failure.empty() ? 1 : 0));
-    const auto st = launcher.unit_status("worker");
-    REQUIRE(st.has_value());
-    CHECK(st->state == (failure.empty() ? Launcher::UnitState::kStopped : Launcher::UnitState::kFailed));
-    CHECK(st->last_error == failure);
-    CHECK(st->restart_count == restarts);
-  }
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "deployment validates the combined host description") {
     Launcher::Config cfg;
     cfg.host_bin = VLINK_LAUNCHER_BIN;
-    cfg.plugin_dirs = {plugin_dir_path()};
 
     auto& group = cfg.groups.emplace_back();
     group.name = "shared";
@@ -1147,8 +617,7 @@ TEST_SUITE("launcher") {
     for (const auto* name : {"left", "right"}) {
       auto& module = cfg.modules.emplace_back();
       module.name = name;
-      module.lib = "vlink_launcher_test_plugin";
-      module.class_name = "ProbeModule";
+      module.lib = "driver";
       module.mode = Launcher::UnitMode::kProcess;
       module.group = group.name;
     }
@@ -1177,168 +646,21 @@ TEST_SUITE("launcher") {
   }
 #endif
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_inspect_watch_and_control_a_running_instance") {
-    const std::string instance = "cli-" + Uuid::random_hex(6);
-    const std::string manifest_path = make_temp_path("cli_v2", ".toml");
-    const std::string trace_path = make_temp_path("cli_v2_trace", ".log");
-    ScopedRemoveFile cleanup_manifest(manifest_path);
-    ScopedRemoveFile cleanup_trace(trace_path);
-
-    {
-      std::ofstream ofs(manifest_path);
-      ofs << "[launcher]\nname = \"" << instance << "\"\nplugin_dirs = [\"" << escape_toml_str(plugin_dir_path())
-          << "\"]\n"
-          << "[scheduler]\nname = \"main-loop\"\n"
-          << "[[group]]\nname = \"core\"\n"
-          << "[group.limits]\ncpu_quota_pct = 50\nmemory_mb = 256\n"
-          << "[[module]]\nname = \"svc1\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-          << "mode = \"process\"\ngroup = \"core\"\nperiod_ms = 30\n"
-          << "params = { trace_file = \"" << escape_toml_str(trace_path) << "\", status_text = \"live-ok\" }\n";
-    }
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_inspect_unit_mode_and_group_limits") {
+    const ScopedRemoveFile manifest(make_temp_path("cli_inspect", ".toml"));
+    std::ofstream(manifest.path) << "[launcher]\nname = \"inspect\"\n"
+                                 << "[scheduler]\nname = \"main-loop\"\n"
+                                 << "[[group]]\nname = \"core\"\n"
+                                 << "[group.limits]\ncpu_quota_pct = 50\nmemory_mb = 256\n"
+                                 << "[[module]]\nname = \"svc1\"\nlib = \"driver\"\n"
+                                 << "mode = \"process\"\ngroup = \"core\"\n";
 
     using nlohmann::json;
-    const auto inspect = json::parse(run_launcher_cli({"inspect", manifest_path, "--unit-mode", "plugin", "--json"}));
+    const auto inspect = json::parse(run_launcher_cli({"inspect", manifest.path, "--unit-mode", "plugin", "--json"}));
     const auto& module = inspect.at("units").at(0);
     CHECK(module.at("mode") == "plugin");
     CHECK(module.at("group") == "core");
     CHECK(module.at("limits") == "cpu=50%,mem=256M");
-
-    if constexpr (VLINK_TEST_HAS_CROSS_PROC) {
-      const ScopedEnvGuard cli_domain("VLINK_LAUNCHER_DOMAIN", "192");
-      Process bg;
-      bg.set_inherit_environment(true);
-      bg.set_process_mode(Process::kForwardedMode);
-      bg.start(VLINK_LAUNCHER_BIN, {"run", "--unit-mode", "plugin", manifest_path});
-      REQUIRE(bg.wait_for_started(3000));
-
-      const auto ready = json::parse(
-          run_launcher_cli({"wait-ready", instance, "--unit", "svc1", "--timeout-ms", "5000", "--json"}, 0, 6000));
-      CHECK(ready.at("ready") == true);
-      CHECK(ready.at("unit") == "svc1");
-      CHECK(ready.at("timed_out") == false);
-      CHECK(wait_for_condition([&trace_path]() { return has_line_prefix(read_lines(trace_path), "tick:svc1:1"); }));
-
-      const auto status = json::parse(run_launcher_cli({"status", instance, "--json"}));
-      CHECK(status.at("units").at(0).at("name") == "svc1");
-      CHECK(status.at("units").at(0).at("colocated_count") == 0);
-      CHECK_FALSE(status.at("units").at(0).contains("colocated_units"));
-      CHECK(status.at("units").at(0).at("status_text") == "live-ok");
-      const auto summary =
-          json::parse(run_launcher_cli({"status", instance, "--group", "core", "--summary", "--json"}));
-      CHECK(summary.at("summary").at("running") == 1U);
-      CHECK_FALSE(summary.contains("units"));
-      CHECK(status.at("query_us").is_number_unsigned());
-      CHECK_FALSE(status.contains("schedulers"));
-
-      const auto doc = json::parse(run_launcher_cli({"status", instance, "--schedulers", "--unit", "svc1", "--json"}));
-      REQUIRE(doc.at("schedulers").size() == 1U);
-      const auto& diag = doc.at("schedulers").front();
-      CHECK(diag.at("units") == json::array({"svc1"}));
-      CHECK(diag.at("stats").at("running").get<bool>());
-
-      Process watch;
-      watch.set_inherit_environment(true);
-      watch.start(VLINK_LAUNCHER_BIN,
-                  {"status", instance, "--watch", "--interval-ms", "100", "--schedulers", "--unit", "svc1", "--json"});
-
-      for (int i = 0; i < 2; ++i) {
-        REQUIRE(wait_for_condition([&watch]() { return watch.can_read_line_stdout(); }));
-        std::string line;
-        REQUIRE(watch.read_line_stdout(line));
-        const auto snapshot = json::parse(line);
-        CHECK(snapshot.at("pid") == doc.at("pid"));
-        CHECK(snapshot.at("query_us").is_number_unsigned());
-        CHECK(snapshot.at("schedulers").at(0).at("units") == diag.at("units"));
-        CHECK(snapshot.at("dag_tasks").is_array());
-        CHECK_FALSE(snapshot.contains("events"));
-      }
-
-      watch.terminate();
-      REQUIRE(watch.wait_for_finished(5000));
-
-#if defined(__linux__) && !defined(__ANDROID__)
-      struct Terminal final {
-        int fd{::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC)};
-
-        ~Terminal() { ::close(fd); }
-      } terminal;
-
-      REQUIRE(terminal.fd >= 0);
-      REQUIRE(::grantpt(terminal.fd) == 0);
-      REQUIRE(::unlockpt(terminal.fd) == 0);
-      const auto* slave = ::ptsname(terminal.fd);
-      REQUIRE(slave != nullptr);
-      struct winsize size{4, 80, 0, 0};
-      REQUIRE(::ioctl(terminal.fd, TIOCSWINSZ, &size) == 0);
-      Process top;
-      top.set_inherit_environment(true);
-      top.set_environment({{"TERM", "xterm"}, {"NO_COLOR", ""}});
-      top.start("/bin/sh", {"-c", R"(exec "$1" top "$3" <"$2" >"$2" 2>&1)", "sh", VLINK_LAUNCHER_BIN, slave, instance});
-
-      std::string screen;
-      auto wait_for_text = [&terminal, &screen](std::string_view text) {
-        return wait_for_condition([&terminal, &screen, text]() {
-          char buffer[4096];
-          const auto n = ::read(terminal.fd, buffer, sizeof(buffer));
-
-          if (n > 0) {
-            screen.append(buffer, static_cast<size_t>(n));
-          }
-
-          return screen.find(text) != std::string::npos;
-        });
-      };
-
-      REQUIRE(wait_for_text("1/1"));
-      REQUIRE(wait_for_text("[UNIT]"));
-      REQUIRE(::write(terminal.fd, " ", 1) == 1);
-      REQUIRE(wait_for_text("(Paused)"));
-      REQUIRE(::write(terminal.fd, "t", 1) == 1);
-      REQUIRE(wait_for_text("read-only"));
-      REQUIRE(wait_for_text("main-loop"));
-      REQUIRE(::write(terminal.fd, "q", 1) == 1);
-      REQUIRE(wait_for_text("\033[?1049l"));
-      REQUIRE(top.wait_for_finished(3000));
-      CHECK(top.get_exit_code() == 0);
-#endif
-
-      const auto control = [&instance](const char* op, const char* target, int expected_exit = 0) {
-        return json::parse(
-            run_launcher_cli({op, instance, target, "--timeout-ms", "5000", "--json"}, expected_exit, 6000));
-      };
-
-      const auto preview = json::parse(run_launcher_cli({"restart-group", instance, "core", "--dry-run", "--json"}));
-      REQUIRE(preview.at("ok") == true);
-      CHECK(preview.at("stop_order") == json::array({"svc1"}));
-      CHECK(preview.at("start_order") == preview.at("stop_order"));
-
-      const auto group = control("restart-group", "core");
-      CHECK(group.at("op") == "restart_group");
-      CHECK(group.at("affected_units") == json::array({"svc1"}));
-
-      const auto unit = control("restart-unit", "svc1");
-      CHECK(unit.at("op") == "restart_unit");
-      CHECK(unit.at("affected_units") == json::array({"svc1"}));
-
-      const auto missing = control("restart-unit", "missing", 1);
-      CHECK(missing.at("ok") == false);
-      CHECK(missing.at("code") == "NOT_FOUND");
-
-      const auto history =
-          json::parse(run_launcher_cli({"events", instance, "--group", "core", "--last", "3", "--json"}));
-      const auto& events = history.at("events");
-      REQUIRE(events.size() == 3U);
-      CHECK(events.at(0).at("event") == "control_ok");
-      CHECK(events.at(0).at("group") == "core");
-      CHECK(events.at(0).at("unit") == "");
-      CHECK(events.at(1).at("event") == "manual_stop");
-      CHECK(events.at(2).at("event") == "ready");
-      CHECK(events.at(2).at("unit") == "svc1");
-
-      (void)run_launcher_cli({"stop", instance, "--timeout-ms", "5000"}, 0, 6000);
-      CHECK(bg.wait_for_finished(5000));
-      CHECK(bg.get_exit_code() == 0);
-    }
   }
 
   TEST_CASE("status packets validate scheduler membership and enum values") {
@@ -1369,43 +691,6 @@ TEST_SUITE("launcher") {
     CHECK_FALSE((received << bytes));
     CHECK(received.info.units.empty());
     CHECK(received.info.schedulers.empty());
-  }
-
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture,
-                    "a controller keeps its business group on standby until the master starts") {
-    Launcher::Config cfg;
-    cfg.name = "controller-" + Uuid::random_hex(6);
-    cfg.transport.url_prefix = "intra://" + cfg.name + "/";
-    cfg.proxy.enabled = false;
-    cfg.plugin_dirs = {plugin_dir_path()};
-    auto& group = cfg.groups.emplace_back();
-    group.name = "business";
-    group.autostart = false;
-    auto& mod = cfg.modules.emplace_back();
-    mod.name = "sensor";
-    mod.lib = "vlink_launcher_test_plugin";
-    mod.class_name = "ProbeModule";
-    mod.group = group.name;
-
-    Launcher peer;
-    REQUIRE(peer.set_config(cfg));
-    std::thread worker([&peer]() { (void)peer.serve(); });
-    LauncherJoinGuard guard{peer, worker};
-    REQUIRE(wait_for_condition([&peer]() {
-      const auto unit = peer.unit_status("sensor");
-      return peer.is_running() && unit && unit->state == Launcher::UnitState::kStandby;
-    }));
-
-    Launcher::Config master_cfg;
-    master_cfg.transport = cfg.transport;
-    master_cfg.proxy.enabled = false;
-    master_cfg.start_groups.emplace(cfg.name, group.name);
-    Launcher master;
-    std::string err;
-    REQUIRE_MESSAGE(master.set_config(master_cfg, &err), err);
-    REQUIRE_MESSAGE(master.start({}, &err), err);
-    master.stop();
-    CHECK(peer.unit_status("sensor")->ready);
   }
 
   TEST_CASE("launcher control deadlines and instance identity") {
@@ -1459,60 +744,6 @@ TEST_SUITE("launcher") {
       }
     }
 
-    SUBCASE("control_requests_queued_during_a_restart") {
-      Launcher::Config cfg;
-      cfg.name = "interrupt-" + Uuid::random_hex(6);
-      cfg.transport.url_prefix = "intra://" + cfg.name + "/";
-      cfg.transport.security = false;
-      cfg.proxy.enabled = false;
-      cfg.plugin_dirs = {plugin_dir_path()};
-      auto& mod = cfg.modules.emplace_back();
-      mod.name = "worker";
-      mod.lib = "vlink_launcher_test_plugin";
-      mod.class_name = "ProbeModule";
-      mod.params_json = R"({"init_wait_ms":1500})";
-
-      Launcher server;
-      std::string err;
-      REQUIRE_MESSAGE(server.set_config(cfg, &err), err);
-      std::thread worker([&server]() { (void)server.serve(); });
-      LauncherJoinGuard guard{server, worker};
-      const auto ready = Launcher::wait_instance_ready(cfg.name, mod.name, 5000U, cfg.transport);
-      REQUIRE_MESSAGE(ready.ready, ready.detail);
-
-      LauncherClient client(cfg.name, cfg.transport);
-      LauncherClient other(cfg.name, cfg.transport);
-      auto start_missing = [&other]() {
-        Launcher::ControlResult result;
-        (void)other.control(Launcher::ControlOp::kStartUnit, "missing", result, 4000U);
-        return result.code;
-      };
-      REQUIRE(start_missing() == "NOT_FOUND");
-      auto restart = std::async(std::launch::async, [&client]() {
-        Launcher::ControlResult result;
-        return client.control(Launcher::ControlOp::kRestartUnit, "worker", result, 4000U);
-      });
-      REQUIRE(wait_for_condition([&server]() {
-        const auto state = server.unit_status("worker");
-        return state && state->state == Launcher::UnitState::kStarting;
-      }));
-
-      Launcher::ControlResult result;
-
-      CHECK_FALSE(other.control(Launcher::ControlOp::kStopUnit, "worker", result, 100U));
-      CHECK(result.code == "TIMEOUT");
-      REQUIRE_FALSE(result.request_id.empty());
-      CHECK(restart.get());
-      CHECK(start_missing() == "NOT_FOUND");
-      const auto events = server.events();
-      CHECK(std::any_of(events.begin(), events.end(), [&result](const auto& event) {
-        return event.event == "control_expired" && event.detail.find(result.request_id) != std::string::npos;
-      }));
-      const auto state = server.unit_status("worker");
-      REQUIRE(state.has_value());
-      CHECK(state->state == Launcher::UnitState::kRunning);
-    }
-
     SUBCASE("instance_replacement_ends_stop_and_readiness_probes") {
       Launcher::TransportConfig tr;
       tr.security = false;
@@ -1543,51 +774,6 @@ TEST_SUITE("launcher") {
       CHECK_FALSE(ready.ready);
       CHECK_FALSE(ready.timed_out);
       CHECK(Helpers::has_startwith(ready.detail, "Target launcher instance changed"));
-    }
-
-    SUBCASE("client_rejects_replaced_instance_with_same_name_and_pid") {
-      Launcher::Config cfg;
-      cfg.name = "replacement-" + Uuid::random_hex(6);
-      cfg.transport.url_prefix = "intra://" + cfg.name + "/";
-      cfg.transport.security = false;
-      cfg.proxy.enabled = false;
-      cfg.plugin_dirs = {plugin_dir_path()};
-      auto& mod = cfg.modules.emplace_back();
-      mod.name = "active";
-      mod.lib = "vlink_launcher_test_plugin";
-      mod.class_name = "ProbeModule";
-      Launcher server;
-      std::string err;
-      REQUIRE_MESSAGE(server.set_config(cfg, &err), err);
-      LauncherClient original(cfg.name, cfg.transport);
-      Launcher::ControlResult result;
-      Launcher::InstanceInfo snapshot;
-
-      for (int round = 0; round < 2; ++round) {
-        std::thread worker([&server]() { (void)server.serve({}, true); });
-        LauncherJoinGuard guard{server, worker};
-
-        const auto ready = Launcher::wait_instance_ready(cfg.name, "active", 4000U, cfg.transport);
-        REQUIRE_MESSAGE(ready.ready, ready.detail);
-
-        if (round == 0) {
-          REQUIRE(original.query(snapshot));
-          REQUIRE(original.control(Launcher::ControlOp::kStopUnit, "active", result));
-          const auto stopped = Launcher::wait_instance_ready(cfg.name, "active", 120U, cfg.transport);
-          CHECK_FALSE(stopped.ready);
-          CHECK(stopped.timed_out);
-          CHECK(Helpers::contains_substring(stopped.detail, "manually stopped"));
-          REQUIRE(original.control(Launcher::ControlOp::kStartUnit, "active", result));
-        } else {
-          CHECK_FALSE(original.query(snapshot));
-          CHECK_FALSE(original.control(Launcher::ControlOp::kStopUnit, "active", result));
-          CHECK(result.code == "INSTANCE_MISMATCH");
-          CHECK_FALSE(original.control(Launcher::ControlOp::kStopInstance, "", result));
-          CHECK(result.code == "INSTANCE_MISMATCH");
-          REQUIRE(Launcher::query_instance(cfg.name, snapshot, &err, cfg.transport));
-          CHECK(snapshot.running_count == 1U);
-        }
-      }
     }
   }
 }

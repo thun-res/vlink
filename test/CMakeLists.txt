@@ -55,29 +55,9 @@ if(ENABLE_SECURITY)
 endif()
 
 if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
-  add_library(vlink_launcher_test_plugin SHARED ${PROJECT_SOURCE_DIR}/launcher/launcher_test_plugin.cc)
-  target_link_libraries(vlink_launcher_test_plugin PRIVATE vlink::launcher_api vlink::all)
-  set_target_properties(vlink_launcher_test_plugin PROPERTIES CXX_CLANG_TIDY "")
-
-  add_library(vlink_launcher_test_single_plugin SHARED ${PROJECT_SOURCE_DIR}/launcher/launcher_test_single_plugin.cc)
-  target_link_libraries(vlink_launcher_test_single_plugin PRIVATE vlink::launcher_api vlink::all)
-  set_target_properties(vlink_launcher_test_single_plugin PROPERTIES CXX_CLANG_TIDY "")
-
-  add_executable(vlink_launcher_test_standalone ${PROJECT_SOURCE_DIR}/launcher/launcher_test_standalone.cc)
-  target_link_libraries(vlink_launcher_test_standalone PRIVATE vlink::launcher_api vlink::all)
-  set_target_properties(vlink_launcher_test_standalone PROPERTIES CXX_CLANG_TIDY "")
-
-  add_dependencies(
-    ${PROJECT_NAME} vlink-launcher vlink_launcher_test_plugin vlink_launcher_test_single_plugin
-    vlink_launcher_test_standalone
-  )
+  add_dependencies(${PROJECT_NAME} vlink-launcher)
   target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server thirdparty::bitsery)
-  target_compile_definitions(
-    ${PROJECT_NAME}
-    PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\""
-            "VLINK_LAUNCHER_TEST_PLUGIN_DIR=\"$<TARGET_FILE_DIR:vlink_launcher_test_plugin>\""
-            "VLINK_LAUNCHER_TEST_STANDALONE_BIN=\"$<TARGET_FILE:vlink_launcher_test_standalone>\""
-  )
+  target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\"")
 endif()
 
 # test

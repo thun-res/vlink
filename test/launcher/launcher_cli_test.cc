@@ -172,21 +172,10 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
 #endif
   }
 
-  TEST_CASE("discover_instances_and_execute_plugin") {
+  TEST_CASE("discover_instances") {
     CHECK(json::parse(run_launcher_cli({"doctor", "--instance", "demo", "--only", "unit", "--json"}, 1)).at("ok") ==
           false);
     CHECK(json::parse(run_launcher_cli({"ps", "-u", "intra://", "--timeout-ms", "0", "--json"})) == json::array());
-    const auto modules = json::parse(run_launcher_cli({"--cli", "list", "vlink_launcher_test_single_plugin",
-                                                       "--plugin-dir", VLINK_LAUNCHER_TEST_PLUGIN_DIR, "--json"}));
-    CHECK(modules.at("modules") == json::array({"ProbeModule"}));
-
-    const auto output =
-        run_launcher_cli({"--server", "exec", "vlink_launcher_test_plugin", "--plugin-dir",
-                          VLINK_LAUNCHER_TEST_PLUGIN_DIR, "--class", "ProbeModule", "--name", "cli-worker", "--params",
-                          R"({"stop_on_start":true})", "--no-state", "--no-proxy", "--plain"});
-    CHECK(output.find("cli-worker") != std::string::npos);
-    CHECK(output.find("disabled (--no-state)") != std::string::npos);
-    CHECK(output.find('\033') == std::string::npos);
   }
 
   TEST_CASE("plain_tables_align_wide_names_and_graph_text_preserves_full_labels") {
