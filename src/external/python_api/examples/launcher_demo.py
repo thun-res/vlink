@@ -7,8 +7,10 @@ Typical VLink Python Launcher example:
 """
 
 import os
+import signal
 import sys
 import threading
+import time
 
 import vlink
 
@@ -49,22 +51,33 @@ def demo_deterministic_scheduler():
         print("WheelTimer fired, task_stats:", [(s.name, s.runs, s.max_us) for s in sched.task_stats()])
 
 
+def run_sensor():
+    stopping = False
+
+    def request_stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    notify = vlink.LauncherNotify
+    notify.set_status("warming-up")
+    if not notify.ready():
+        raise RuntimeError("Unable to report sensor readiness")
+
+    frame = 0
+    while not stopping and not notify.stop_requested():
+        frame += 1
+        notify.set_status(f"healthy #{frame}")
+        notify.heartbeat()
+        time.sleep(0.05)
+    notify.stopping()
+
+
 def demo_supervised_process_and_live_client():
-    child_code = (
-        "import time, vlink\n"
-        "vlink.LauncherNotify.set_status('warming-up')\n"
-        "vlink.LauncherNotify.ready()\n"
-        "for i in range(1, 200):\n"
-        "    if vlink.LauncherNotify.stop_requested():\n"
-        "        break\n"
-        "    vlink.LauncherNotify.set_status(f'healthy #{i}')\n"
-        "    vlink.LauncherNotify.heartbeat()\n"
-        "    time.sleep(0.05)\n"
-    )
     sensor = vlink.Launcher.ProcessSpec()
     sensor.name = "py_sensor"
     sensor.cmd = sys.executable
-    sensor.args = ["-c", child_code]
+    sensor.args = [os.path.abspath(__file__), "--sensor"]
     sensor.notify_ready = True
     sensor.policy.watchdog_ms = 1000
 
@@ -119,6 +132,9 @@ def demo_supervised_process_and_live_client():
 if __name__ == "__main__":
     if not hasattr(vlink, "Launcher"):
         print("[SKIP] Launcher bindings disabled in build")
+        sys.exit(0)
+    if sys.argv[1:] == ["--sensor"]:
+        run_sensor()
         sys.exit(0)
     vlink.Logger.init("py_launcher_demo")
     demo_deterministic_scheduler()
