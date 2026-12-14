@@ -758,14 +758,14 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
   std::string out;
   auto checks = nlohmann::json::array();
   nlohmann::json report;
+  const size_t cols = vlink::cli_panel_width(colorize);
 
   if (!json_mode) {
-    vlink::cli_print_box_header(out, "VLink Launcher Doctor", {"Version " VLINK_VERSION},
-                                vlink::cli_panel_width(colorize), colorize);
+    vlink::cli_print_box_header(out, "VLink Launcher Doctor", {"Version " VLINK_VERSION}, cols, colorize);
   }
 
-  const auto check = [json_mode, colorize, &ok, &out, &checks](std::string_view name, std::string_view status,
-                                                               std::string_view detail) {
+  const auto check = [json_mode, colorize, cols, &ok, &out, &checks](std::string_view name, std::string_view status,
+                                                                     std::string_view detail) {
     if (status == "fail") {
       ok = false;
     }
@@ -788,8 +788,17 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
       out += vlink::kCliAnsiReset;
     }
 
-    out += "  " + vlink::cli_pad_right(vlink::cli_sanitize_text(name), 14U) + "  " + vlink::cli_sanitize_text(detail) +
-           "\n";
+    const auto text = vlink::cli_sanitize_text(detail);
+    out += "  ";
+
+    if (colorize && 24U + vlink::cli_display_width(text) > cols) {
+      out += vlink::cli_sanitize_text(name) + "\n  ";
+    } else {
+      out += vlink::cli_pad_right(vlink::cli_sanitize_text(name), 14U) + "  ";
+    }
+
+    out += text;
+    out += '\n';
   };
 
   if (online && manifest) {
@@ -980,7 +989,11 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
       vlink::Launcher::InstanceInfo info;
       uint64_t query_us = 0U;
 
-      if (!vlink::cli_query_status(client, info, 0U, true, timeout, query_us, err)) {
+      vlink::CliStatusOptions options;
+      options.schedulers = true;
+      options.warmup = true;
+
+      if (!vlink::cli_query_status(client, info, 0U, true, timeout, query_us, err, options)) {
         check("instance", "fail", err);
       } else {
         if (resolve_status) {
@@ -992,9 +1005,8 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
         }
 
         check("instance", info.running ? "pass" : "fail",
-              info.name + "  pid=" + std::to_string(info.pid) + "  " + info.phase +
-                  "  query=" + std::to_string(query_us) + "us  running=" + std::to_string(info.running_count) + "/" +
-                  std::to_string(info.unit_count));
+              info.name + "  pid=" + std::to_string(info.pid) + "  " + info.phase + "  " +
+                  std::to_string(info.running_count) + "/" + std::to_string(info.unit_count));
 
         size_t standby = 0U;
 
@@ -1017,9 +1029,17 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
           check("standby", "pass", std::to_string(standby) + " waiting for an explicit start");
         }
 
+        if (info.pending_hosts > 0U) {
+          check("scheduler", "warn", "Pending hosts: " + std::to_string(info.pending_hosts));
+        }
+
         for (const auto& sched : info.schedulers) {
-          if (!sched.stats.policy_applied || !sched.stats.affinity_applied) {
-            check("scheduler", "warn", sched.config.name + "  OS policy or CPU affinity not applied");
+          if (!sched.stats.policy_applied) {
+            check("scheduler", "warn", sched.config.name + "  OS policy not applied");
+          }
+
+          if (!sched.stats.affinity_applied) {
+            check("scheduler", "warn", sched.config.name + "  CPU affinity not applied");
           }
 
           if (sched.stats.overruns > 0U) {

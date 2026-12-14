@@ -805,6 +805,7 @@ bool cli_query_status(LauncherClient& client, Launcher::InstanceInfo& info, uint
     query_us = static_cast<uint64_t>(timer.get());
     return ok;
   };
+  const DeadlineTimer deadline(timeout_ms);
   bool ok = fetch(timeout_ms);
 
   if (ok && options.warmup) {
@@ -819,12 +820,14 @@ bool cli_query_status(LauncherClient& client, Launcher::InstanceInfo& info, uint
           options.perf && std::any_of(info.dag_tasks.begin(), info.dag_tasks.end(),
                                       [](const auto& task) { return task.enabled && task.sample_count == 0U; });
 
-      if ((!need_cpu && !need_perf && info.pending_hosts == 0U) ||
-          !wait_for_refresh(options.perf ? 500U : 250U, stop_flag)) {
+      const auto delay_ms = options.perf ? 500U : 250U;
+
+      if ((!need_cpu && !need_perf && info.pending_hosts == 0U) || deadline.remaining_time() <= delay_ms ||
+          !wait_for_refresh(delay_ms, stop_flag) || deadline.has_expired()) {
         break;
       }
 
-      ok = fetch(2000U);
+      ok = fetch(static_cast<uint32_t>(std::min<int64_t>(2000, deadline.remaining_time())));
     }
   }
 
