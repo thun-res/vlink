@@ -384,7 +384,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   std::atomic<uint64_t> run_epoch{0U};
   bool step_in_progress{false};
   bool self_stop_requested{false};
-  std::thread::id stopping_thread;
+  std::thread::id transition_thread;
   uint64_t step_start_us{0U};
   uint64_t last_step_us{0U};
   uint64_t max_step_us{0U};
@@ -512,13 +512,12 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     return nodes;
   }
 
-  void ensure_wheel_timer_locked() {
-    if (wheel_timer) {
-      return;
-    }
+  void cancel_timer_locked(TimerSlot& slot) const {
+    slot.mark_cancelled();
 
-    wheel_timer = std::make_unique<WheelTimer>(config.wheel_slots, config.wheel_tick_ms);
-    wheel_timer->start();
+    if (slot.backend == TimerBackend::kWheel && slot.wheel_key >= 0) {
+      (void)wheel_timer->remove(slot.wheel_key);
+    }
   }
 
   void reap_retired_timers(bool force_all = false) {
@@ -583,15 +582,6 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     const bool self_cancel = slot->is_active_on_current_thread();
 
     if (slot->backend == TimerBackend::kWheel) {
-      {
-        std::lock_guard lock(timer_mtx);
-
-        if (wheel_timer && slot->wheel_key >= 0) {
-          (void)wheel_timer->remove(slot->wheel_key);
-          slot->wheel_key = -1;
-        }
-      }
-
       return self_cancel || slot->clear_callback_when_idle(wait_ms);
     }
 
@@ -660,13 +650,13 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
   }
 
-  bool start_auto_tick_timer() {
+  std::unique_ptr<Timer> make_auto_tick_timer() {
     if (config.mode != Mode::kDeterministic || config.tick_ms == 0U) {
-      return true;
+      return nullptr;
     }
 
     std::weak_ptr<Impl> weak_self = weak_from_this();
-    auto timer = std::make_unique<Timer>(loop.get(), config.tick_ms, Timer::kInfinite, [weak_self]() {
+    return std::make_unique<Timer>(loop.get(), config.tick_ms, Timer::kInfinite, [weak_self]() {
       auto self = weak_self.lock();
 
       if VUNLIKELY (!self || !self->auto_tick_armed.load(std::memory_order_acquire)) {
@@ -679,15 +669,6 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
       self->run_step_on_loop_thread();
     });
-
-    if VUNLIKELY (timer->get_message_loop() == nullptr) {
-      return false;
-    }
-
-    std::lock_guard lock(timer_mtx);
-    auto_tick_timer = std::move(timer);
-    auto_tick_timer->start();
-    return true;
   }
 
   static void invoke_sync_entry(const std::shared_ptr<SchedulerTaskEntry>& entry,
@@ -1166,7 +1147,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   void begin_stop(std::unique_lock<std::mutex>& lock, bool on_loop_thread) {
     run_state.store(RunState::kStopping, std::memory_order_release);
     self_stop_requested = on_loop_thread;
-    stopping_thread = std::this_thread::get_id();
+    transition_thread = std::this_thread::get_id();
     cancelled.store(true, std::memory_order_release);
     const auto source = cancel_source;
     lock.unlock();
@@ -1210,7 +1191,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     {
       std::lock_guard lock(state_mtx);
       self_stop_requested = false;
-      stopping_thread = std::thread::id{};
+      transition_thread = std::thread::id{};
       run_state.store(RunState::kStopped, std::memory_order_release);
       state_cv.notify_all();
     }
@@ -1279,6 +1260,7 @@ bool LauncherScheduler::start() {
 
     impl_->cancelled.store(false, std::memory_order_release);
     impl_->self_stop_requested = false;
+    impl_->transition_thread = std::this_thread::get_id();
     epoch = impl_->run_epoch.fetch_add(1U, std::memory_order_acq_rel) + 1U;
     impl_->run_state.store(Impl::RunState::kStarting, std::memory_order_release);
   }
@@ -1394,12 +1376,25 @@ bool LauncherScheduler::start() {
     return false;
   }
 
-  std::lock_guard lock(impl_->state_mtx);
-
-  if VUNLIKELY (!begin_future.get() || !start_rollback.owns_start_locked() || !impl_->start_auto_tick_timer()) {
+  if VUNLIKELY (!begin_future.get()) {
     return false;
   }
 
+  auto timer = impl_->make_auto_tick_timer();
+  std::lock_guard lock(impl_->state_mtx);
+
+  if VUNLIKELY (!start_rollback.owns_start_locked() || impl_->cancelled.load(std::memory_order_acquire) ||
+                (timer && !timer->get_message_loop())) {
+    return false;
+  }
+
+  if (timer) {
+    std::lock_guard timer_lock(impl_->timer_mtx);
+    impl_->auto_tick_timer = std::move(timer);
+    impl_->auto_tick_timer->start();
+  }
+
+  impl_->transition_thread = std::thread::id{};
   impl_->run_state.store(Impl::RunState::kRunning, std::memory_order_release);
   start_rollback.self = nullptr;
   impl_->state_cv.notify_all();
@@ -1413,7 +1408,12 @@ void LauncherScheduler::stop() {
     std::unique_lock lock(impl_->state_mtx);
     auto st = impl_->run_state.load(std::memory_order_acquire);
 
-    if (st == Impl::RunState::kStopping && (on_loop_thread || impl_->stopping_thread == std::this_thread::get_id())) {
+    if (st == Impl::RunState::kStarting && impl_->transition_thread == std::this_thread::get_id()) {
+      impl_->cancelled.store(true, std::memory_order_release);
+      return;
+    }
+
+    if (st == Impl::RunState::kStopping && (on_loop_thread || impl_->transition_thread == std::this_thread::get_id())) {
       return;
     }
 
@@ -1964,13 +1964,25 @@ LauncherScheduler::TimerId LauncherScheduler::add_timer_owned(const LauncherInFl
 
   if (backend == TimerBackend::kWheel) {
     const uint32_t wheel_interval = (interval_ms == 0U) ? 1U : interval_ms;
-    std::lock_guard lock(impl_->timer_mtx);
+    std::unique_lock lock(impl_->timer_mtx);
 
     if VUNLIKELY (!impl_->accepting_timers || !is_running() || (owner != nullptr && owner->is_closed())) {
       return 0;
     }
 
-    impl_->ensure_wheel_timer_locked();
+    if (!impl_->wheel_timer) {
+      auto wheel = std::make_unique<WheelTimer>(impl_->config.wheel_slots, impl_->config.wheel_tick_ms);
+
+      try {
+        wheel->start();
+      } catch (const std::system_error& ex) {
+        lock.unlock();
+        VLOG_E("LauncherScheduler[", impl_->config.name, "]: Failed to start wheel timer: ", ex.what());
+        return 0;
+      }
+
+      impl_->wheel_timer = std::move(wheel);
+    }
 
     auto fire_cb = [weak_impl, slot, prio, repeat](WheelTimer::Key) {
       TimerFireRunner runner(weak_impl, slot, repeat);
@@ -2040,7 +2052,7 @@ bool LauncherScheduler::cancel_timer_owned(const LauncherInFlightTracker* owner,
       return false;
     }
 
-    it->second->mark_cancelled();
+    impl_->cancel_timer_locked(*it->second);
     slot = std::move(it->second);
     impl_->timers.erase(it);
   }
@@ -2057,7 +2069,7 @@ void LauncherScheduler::cancel_timers_by_owner(const LauncherInFlightTracker& ow
 
     for (auto it = impl_->timers.begin(); it != impl_->timers.end();) {
       if (it->second->owner == &owner) {
-        it->second->mark_cancelled();
+        impl_->cancel_timer_locked(*it->second);
         owned.push_back(std::move(it->second));
         it = impl_->timers.erase(it);
       } else {
