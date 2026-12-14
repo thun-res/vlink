@@ -128,7 +128,14 @@ static void apply_transport_args(const argparse::ArgumentParser& cmd, vlink::Lau
   }
 }
 
-static vlink::Launcher::TransportConfig extract_transport_args(const argparse::ArgumentParser& cmd) {
+static vlink::Launcher::TransportConfig client_transport(const argparse::ArgumentParser& cmd, bool quiet) {
+  if (quiet) {
+    vlink::Logger::set_console_level(vlink::Logger::kOff);
+#ifdef VLINK_SUPPORT_ZENOH
+    vlink::Utils::set_env("RUST_LOG", "off");
+#endif
+  }
+
   vlink::Launcher::TransportConfig cfg;
   apply_transport_args(cmd, cfg);
   return cfg;
@@ -371,11 +378,7 @@ static int run_control_command(const argparse::ArgumentParser& cmd, vlink::Launc
   const bool json_mode = cmd.get<bool>("--json");
   const bool plain_mode = cmd.get<bool>("--plain");
   const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-  const auto transport = extract_transport_args(cmd);
-
-  if (json_mode) {
-    vlink::Logger::set_console_level(vlink::Logger::kOff);
-  }
+  const auto transport = client_transport(cmd, json_mode);
 
   vlink::ElapsedTimer elapsed;
   elapsed.start();
@@ -1254,13 +1257,9 @@ int main(int argc, char* argv[]) {
     const bool json_mode = ps_cmd.get<bool>("--json");
     const bool plain_mode = ps_cmd.get<bool>("--plain");
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-    const auto transport = extract_transport_args(ps_cmd);
+    const auto transport = client_transport(ps_cmd, json_mode);
     std::string tr_err;
     std::vector<vlink::Launcher::InstanceInfo> instances;
-
-    if (json_mode) {
-      vlink::Logger::set_console_level(vlink::Logger::kOff);
-    }
 
     {
       vlink::CliProgressGuard progress("Discovering running launcher instances", colorize);
@@ -1396,11 +1395,7 @@ int main(int argc, char* argv[]) {
     const auto interval_ms = status_cmd.get<uint32_t>("--interval-ms");
     const bool json_mode = status_cmd.get<bool>("--json");
     const bool plain_mode = status_cmd.get<bool>("--plain");
-    const auto transport = extract_transport_args(status_cmd);
-
-    if (json_mode) {
-      vlink::Logger::set_console_level(vlink::Logger::kOff);
-    }
+    const auto transport = client_transport(status_cmd, json_mode || watch);
 
     if (watch) {
       return vlink::cli_run_interactive_status_tui(target, unit_filter, interval_ms, plain_mode, json_mode, transport,
@@ -1410,6 +1405,7 @@ int main(int argc, char* argv[]) {
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
     vlink::Launcher::InstanceInfo info;
     std::string err;
+    uint64_t query_us = 0U;
     bool queried = false;
 
     {
@@ -1417,7 +1413,8 @@ int main(int argc, char* argv[]) {
       vlink::LauncherClient client(target, transport);
       const uint32_t events =
           !json_mode && unit_filter.empty() ? vlink::kCliRecentEventCount : vlink::kLauncherMaxLifecycleEvents;
-      queried = client.query(info, schedulers ? 0U : events, true, vlink::launcher_query_timeout_ms(target), &err);
+      queried = vlink::cli_query_status(client, info, schedulers ? 0U : events, true,
+                                        vlink::launcher_query_timeout_ms(target), query_us, err);
     }
 
     if (!queried || !vlink::cli_validate_unit_filter(info, unit_filter, err)) {
@@ -1431,16 +1428,16 @@ int main(int argc, char* argv[]) {
     }
 
     if (json_mode) {
-      vlink::cli_write_json(vlink::cli_instance_info_to_json(info, unit_filter, true, schedulers));
+      vlink::cli_write_json(vlink::cli_instance_info_to_json(info, unit_filter, query_us, true, schedulers));
       return 0;
     }
 
-    vlink::cli_write_stdout(vlink::cli_render_status_snapshot(info, unit_filter, colorize, schedulers));
+    vlink::cli_write_stdout(vlink::cli_render_status_snapshot(info, unit_filter, query_us, colorize, schedulers));
     return 0;
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(top_cmd)) {
-    const auto transport = extract_transport_args(top_cmd);
+    const auto transport = client_transport(top_cmd, true);
     return vlink::cli_run_interactive_status_tui(top_cmd.get<std::string>("target"), unit_filter,
                                                  top_cmd.get<uint32_t>("--interval-ms"), top_cmd.get<bool>("--plain"),
                                                  false, transport, top_cmd.get<bool>("--schedulers"));
@@ -1452,11 +1449,7 @@ int main(int argc, char* argv[]) {
     const bool json_mode = stop_cmd.get<bool>("--json");
     const bool plain_mode = stop_cmd.get<bool>("--plain");
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-    const auto transport = extract_transport_args(stop_cmd);
-
-    if (json_mode) {
-      vlink::Logger::set_console_level(vlink::Logger::kOff);
-    }
+    const auto transport = client_transport(stop_cmd, json_mode);
 
 #if defined(VLINK_SUPPORT_SHM) && !defined(_WIN32)
     const auto tr = vlink::launcher::to_transport_opts(transport);
@@ -1534,11 +1527,7 @@ int main(int argc, char* argv[]) {
     const bool json_mode = wait_ready_cmd.get<bool>("--json");
     const bool plain_mode = wait_ready_cmd.get<bool>("--plain");
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-    const auto transport = extract_transport_args(wait_ready_cmd);
-
-    if (json_mode) {
-      vlink::Logger::set_console_level(vlink::Logger::kOff);
-    }
+    const auto transport = client_transport(wait_ready_cmd, json_mode);
 
     vlink::ElapsedTimer elapsed;
     elapsed.start();
@@ -1571,11 +1560,7 @@ int main(int argc, char* argv[]) {
     const bool json_mode = events_cmd.get<bool>("--json");
     const bool plain_mode = events_cmd.get<bool>("--plain");
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-    const auto transport = extract_transport_args(events_cmd);
-
-    if (json_mode) {
-      vlink::Logger::set_console_level(vlink::Logger::kOff);
-    }
+    const auto transport = client_transport(events_cmd, json_mode);
 
     vlink::Launcher::InstanceInfo info;
     std::string err;

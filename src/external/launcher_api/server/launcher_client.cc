@@ -49,6 +49,7 @@
 namespace vlink {
 
 static constexpr uint32_t kNumericTargetSettleMs = 300U;
+static constexpr int64_t kPollIntervalMs = 30;
 
 // Launcher::TransportConfig
 Launcher::TransportConfig::TransportConfig() {
@@ -72,7 +73,7 @@ Launcher::TransportConfig::TransportConfig() {
 }
 
 static void wait_for_next_poll(const DeadlineTimer& deadline) {
-  std::this_thread::sleep_for(std::chrono::milliseconds(std::min<int64_t>(deadline.remaining_time(), 30)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(std::min(deadline.remaining_time(), kPollIntervalMs)));
 }
 
 static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launcher::TransportOpts& tr_opts,
@@ -215,6 +216,8 @@ struct LauncherClient::Impl final {
   std::string instance_id;
   int32_t expected_pid{0};
   bool needs_settle{false};
+  bool proxy_use_iox{false};
+  std::atomic<bool>* watch_stop{nullptr};
 
   std::timed_mutex status_mtx;
   std::shared_ptr<LauncherStatusCli> status_cli;
@@ -399,6 +402,37 @@ struct LauncherClient::Impl final {
     return true;
   }
 
+  template <typename CliT>
+  bool watch_roudi(const std::shared_ptr<CliT>& channel) const {
+    if (!watch_stop || !proxy_use_iox) {
+      return true;
+    }
+
+    return channel->visit([stop = watch_stop, &channel](auto& node) {
+      if (node.get_transport_type() != TransportType::kShm) {
+        return true;
+      }
+
+      node.detect_connected([stop, weak = std::weak_ptr<CliT>(channel)](bool connected) {
+        if (!connected) {
+          stop->store(true, std::memory_order_release);
+          auto bound = weak.lock();
+
+          if (bound) {
+            bound->visit([](auto& cli) { cli.interrupt(); });
+          }
+        }
+      });
+
+      if (!node.is_connected()) {
+        stop->store(true, std::memory_order_release);
+        return false;
+      }
+
+      return true;
+    });
+  }
+
   bool query_internal(Launcher::InstanceInfo* out, const DeadlineTimer& deadline, uint32_t max_events, bool include_dag,
                       std::string* error_msg, std::string* error_code = nullptr) {
     auto lock = lock_until(status_mtx, deadline, error_msg, error_code);
@@ -465,6 +499,9 @@ struct LauncherClient::Impl final {
       }
 
       instance_id = std::move(resp.instance_id);
+      proxy_use_iox = resp.info.proxy_use_iox;
+      target_lock.unlock();
+      (void)watch_roudi(status_cli);
     }
 
     if (out != nullptr) {
@@ -528,6 +565,12 @@ struct LauncherClient::Impl final {
       }
 
       req.instance_id = instance_id;
+    }
+
+    if VUNLIKELY (!watch_roudi(cli)) {
+      out.code = "INSTANCE_NOT_FOUND";
+      out.message = "Launcher instance '" + raw_target + "' disconnected before control request.";
+      return false;
     }
 
     const int64_t rem = deadline.remaining_time();
@@ -628,16 +671,29 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
     return false;
   }
 
+  const auto& opts = client.impl_->tr_opts;
+  const bool embedded = client.impl_->proxy_use_iox && ctl_res.code != "INSTANCE_MISMATCH";
+  const bool shm_status = embedded && launcher::resolve_channel_scheme(opts.status_url, opts) == "shm";
+  const bool shm_stop = embedded && launcher::resolve_channel_scheme(opts.control_url, opts) == "shm";
   bool saw_status = false;
 
   while (true) {
+    if (shm_status && !client.impl_->is_status_connected()) {
+      return true;
+    }
+
     const int64_t rem = total_deadline.remaining_time();
 
     if (rem <= 0) {
       break;
     }
 
-    const DeadlineTimer probe_deadline(std::min<int64_t>(rem, kProbeTimeoutMs));
+    if (shm_stop && !shm_status && client.impl_->stop_cli && !client.impl_->is_stop_connected()) {
+      client.impl_->stop_cli.reset();
+    }
+
+    const auto probe_ms = shm_status || (shm_stop && client.impl_->stop_cli) ? kPollIntervalMs : kProbeTimeoutMs;
+    const DeadlineTimer probe_deadline(std::min(rem, probe_ms));
 
     std::string code;
 
@@ -654,7 +710,9 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
       saw_status = true;
     }
 
-    wait_for_next_poll(total_deadline);
+    if (!probe_deadline.has_expired()) {
+      wait_for_next_poll(total_deadline);
+    }
   }
 
   if ((ctl_res.ok || saw_status) && !client.impl_->is_status_connected() && !client.impl_->is_stop_connected()) {
@@ -871,6 +929,8 @@ LauncherClient::LauncherClient(std::string_view target, const Launcher::Transpor
 }
 
 LauncherClient::~LauncherClient() = default;
+
+void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop) { client.impl_->watch_stop = &stop; }
 
 bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t timeout_ms, std::string* error_msg) {
   return query(out, kLauncherMaxLifecycleEvents, true, timeout_ms, error_msg);

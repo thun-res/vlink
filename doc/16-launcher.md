@@ -295,7 +295,9 @@ vlink-launcher stop robot-stack-demo
 - **共置宿主**。多个模块共享宿主时，启停与重启以组为单位。成员正在停止时不能启动该组。部分成员自行停止后，`start-group` 会重建宿主，其他共置成员也会重启。最后一个成员停止时，宿主退出。所有成员均正常停止时，`on_failure` 不触发重启。
 - **手动停机**。手动停止抑制自动重启并取消待执行的退避，显式启动或重启可恢复运行。
 
-`top` 与 `status --watch` 在交互终端下启用 TUI，退出时恢复原屏幕。查询失败时保留最后一次快照并标记 `[STALE]`，直至查询成功。`--plain`、管道输出或 `NO_COLOR` 非空时使用纯文本。`run` 与 `exec` 的纯文本启动信息包含实例名、PID 和监控命令。`NO_COLOR` 为空时，子进程会继承 `NO_COLOR=1`。
+`top` 与 `status --watch` 在交互终端下启用 TUI，查询期间可操作界面。刷新失败时保留上次快照并标记 `[STALE]`。使用内嵌 RouDi 的 `shm://` 管控连接断开时，监视客户端随之退出。退出时先恢复终端，再等待在途请求结束。`--plain`、管道输出或 `NO_COLOR` 非空时使用纯文本。`run` 与 `exec` 的纯文本启动信息包含实例名、PID 和监控命令。纯文本模式下，若 `NO_COLOR` 为空，子进程会继承 `NO_COLOR=1`。
+
+`Poll` 是上次查询结束到下次自动查询的设定间隔。`Query` 是客户端查询一次状态的耗时，包含连接等待、请求往返和解码，JSON 中以微秒记录为 `query_us`。首次查询可能包含实例发现耗时。调度器的帧耗时见 §16.6.1。
 
 `status --json` 用 `host_key` 标识宿主，`colocated_count` 表示同宿主的其他模块数。指定 `--unit` 时还会列出 `colocated_units`。`status --watch --json` 每行输出一帧快照（NDJSON）。`status --schedulers --json` 的 `dag_tasks` 最多包含 1024 个任务。使用 `--json` 时，参数解析失败会返回含 `"ok": false` 和 `error` 的对象。
 

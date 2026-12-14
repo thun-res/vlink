@@ -449,6 +449,8 @@ inline void to_json(JsonT& out, const LauncherScheduler::Config& cfg) {
 
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::ProxyConfig launcher_get_proxy_config(const Launcher& launcher);
 
+VLINK_LAUNCHER_SERVER_EXPORT void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop);
+
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::TransportConfig launcher_get_transport_config(
     const Launcher& launcher);
 

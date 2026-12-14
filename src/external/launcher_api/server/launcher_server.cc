@@ -1720,13 +1720,14 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     return pkt;
   };
 
-  auto build_status_resp = [this, &bounded_cfg_name, &bounded_cfg_path, &self_host, self_pid,
-                            self_start](const launcher::StatusReqPacket& req) -> InstanceInfo {
+  auto build_status_resp = [this, &bounded_cfg_name, &bounded_cfg_path, &self_host, self_pid, self_start,
+                            prestart_shm_proxy](const launcher::StatusReqPacket& req) -> InstanceInfo {
     InstanceInfo resp;
     resp.name = bounded_cfg_name;
     resp.pid = self_pid;
 
     if (req.identity_only) {
+      resp.proxy_use_iox = prestart_shm_proxy;
       return resp;
     }
 

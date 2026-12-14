@@ -86,6 +86,7 @@
 #define VLINK_LAUNCHER_SERVER_EXPORT __attribute__((visibility("default")))
 #endif
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -942,6 +943,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
 
  private:
   friend class Launcher;
+  VLINK_LAUNCHER_SERVER_EXPORT friend void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

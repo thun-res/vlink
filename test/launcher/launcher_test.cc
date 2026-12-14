@@ -1023,6 +1023,7 @@ TEST_SUITE("launcher") {
     {
       std::ofstream ofs(manifest_path);
       ofs << "[launcher]\nname = \"cli-v2-inst\"\nplugin_dirs = [\"" << escape_toml_str(plugin_dir_path()) << "\"]\n"
+          << "[scheduler]\nname = \"main-loop\"\n"
           << "[[group]]\nname = \"core\"\n"
           << "[group.limits]\ncpu_quota_pct = 50\nmemory_mb = 256\n"
           << "[[module]]\nname = \"svc1\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
@@ -1057,6 +1058,7 @@ TEST_SUITE("launcher") {
       CHECK(status.at("units").at(0).at("colocated_count") == 0);
       CHECK_FALSE(status.at("units").at(0).contains("colocated_units"));
       CHECK(status.at("units").at(0).at("status_text") == "live-ok");
+      CHECK(status.at("query_us").is_number_unsigned());
       CHECK_FALSE(status.contains("schedulers"));
 
       const auto doc =
@@ -1077,6 +1079,7 @@ TEST_SUITE("launcher") {
         REQUIRE(watch.read_line_stdout(line));
         const auto snapshot = json::parse(line);
         CHECK(snapshot.at("pid") == doc.at("pid"));
+        CHECK(snapshot.at("query_us").is_number_unsigned());
         CHECK(snapshot.at("schedulers").at(0).at("units") == diag.at("units"));
         CHECK(snapshot.at("dag_tasks").is_array());
         CHECK_FALSE(snapshot.contains("events"));
@@ -1119,8 +1122,12 @@ TEST_SUITE("launcher") {
       };
 
       REQUIRE(wait_for_text("1/1"));
+      REQUIRE(wait_for_text("Query"));
+      REQUIRE(::write(terminal.fd, " ", 1) == 1);
+      REQUIRE(wait_for_text("(Paused)"));
       REQUIRE(::write(terminal.fd, "t", 1) == 1);
       REQUIRE(wait_for_text("read-only"));
+      REQUIRE(wait_for_text("main-loop"));
       REQUIRE(::write(terminal.fd, "q", 1) == 1);
       REQUIRE(wait_for_text("\033[?1049l"));
       REQUIRE(top.wait_for_finished(3000));
