@@ -46,7 +46,7 @@ group = [{name="agg", depends_on=["src"]}, {name="A", colocate=true}, {name="B",
 scheduler_group = [{name='p"\x', mode="multi"}]
 module = [
   {name="fuse", lib="m", mode="process", group="A", scheduler_group='p"\x', depends_on=["src","agg"], after=["src"]},
-  {name="src", lib="m", mode="process", group="A", scheduler_group='p"\x'},
+  {name="src", lib="m", mode="process", process_name="camera", group="A", scheduler_group='p"\x'},
   {name="peer", lib="m", mode="process", group="B", scheduler_group='p"\x', depends_on=["fuse"]},
   {name="sink", lib="m", mode="process", group="B", scheduler_group='p"\x', after=["peer"]},
   {name="solo", lib="m", mode="process", scheduler_group='p"\x', depends_on=["sink"]},
@@ -105,6 +105,7 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
     const auto& units = inspect.at("units");
     CHECK(units.at(0).at("depends_on") == fuse.at("depends_on"));
     CHECK(units.at(0).at("after").empty());
+    CHECK(units.at(1).at("process_name") == "camera");
     CHECK(units.back().at("after").empty());
 
     constexpr char kSchedulerName[] = "p\"\\x";

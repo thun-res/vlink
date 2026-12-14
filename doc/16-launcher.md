@@ -83,6 +83,8 @@ vlink-launcher sensor.toml                           # 等价于 vlink-launcher 
 | `[[module]]`，`mode = "process"` | `vlink-launcher host` 子进程 | 故障隔离、自动重启与进程资源限额 |
 | `[[process]]`，`cmd` 与 `args` | 外部进程 | 已有可执行程序的启停与守护 |
 
+在 `[[module]]` 中设置 `process_name = "camera"`，可在 Linux 和 Android 上指定托管宿主的进程名（`comm`），按 UTF-8 字符边界截取前 15 字节。共享宿主的模块可只指定一次，多个非空值须一致。省略、留空或使用插件模式时保留原名。
+
 `--unit-mode` 临时覆盖清单中所有模块的部署方式，不影响外部进程。模式校验先于单元筛选，即使指定 `--only`，其他模块也要满足该模式的要求。停止前一实例后，以进程模式启动同一清单，`status` 中即可查看宿主 PID。
 
 ```bash

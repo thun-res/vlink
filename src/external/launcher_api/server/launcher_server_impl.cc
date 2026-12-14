@@ -2108,13 +2108,24 @@ int run_launcher_host() {
   }
 
   Launcher::Config host_cfg;
+  std::string process_name;
 
-  if VUNLIKELY (!launcher_deserialize_host_spec(spec_line, host_cfg, &err)) {
+  if VUNLIKELY (!launcher_deserialize_host_spec(spec_line, host_cfg, process_name, &err)) {
     (void)launcher_notify_host_handshake(false, err);
     return 1;
   }
 
   Logger::init(host_cfg.name);
+
+#ifdef __linux__
+  if (!process_name.empty()) {
+    process_name.resize(launcher_utf8_safe_prefix_len(process_name, 15U));
+
+    if VUNLIKELY (!Utils::set_thread_name(process_name)) {
+      VLOG_W("Launcher: Failed to set host process name '", process_name, "'.");
+    }
+  }
+#endif
 
   Launcher launcher;
   launcher.impl_->is_managed_host = true;

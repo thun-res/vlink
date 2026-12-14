@@ -5,7 +5,7 @@
 ### 新增功能
 
 - **SOME/IP 双后端**：`someip://`（别名 `osomeip://`）默认切换为基于 OpenSOMEIP 的无守护进程后端，支持 UDP/TCP、SD 服务发现、E2E 保护与 `VLINK_SOMEIP_CFG`；原 vsomeip 后端独立为 `vsomeip://`（`VSomeipTransport`、`VLINK_VSOMEIP_CFG`），可通过 `VLINK_SOMEIP_BIND=vsomeip` 重绑定。`TransportType` 新增 `kVSomeip` 区分并同步 Python 枚举，C++ 应用与后端插件须重新编译。
-- **Launcher 模块与进程编排**：新增 `vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）、统一命令行工具 `vlink-launcher`（快捷 `launcher`，默认 `ENABLE_LAUNCHER=ON`）与 Python 绑定（`vlink.Launcher` / `vlink.LauncherClient` / `vlink.LauncherScheduler` / `vlink.LauncherNotify`），支持同一份 `LauncherModule` / `LauncherComponent` / 可选 C++20 `LauncherCoroutineModule` 源码在插件、托管进程组与独立入口间无感切换。支持 C++ 与 Python 配置对象、TOML 清单拆分、机型覆盖、环境变量与条件启用，提供功能组（`[[group]]` 类 systemd `depends_on`/`after` 依赖与分组启停）、事件/时间轮定时器、确定性/多线程 DAG 调度、启动图与调度图查看和导出、进程内具名共享调度器、线程调度策略与逐工作线程绑核、按名称查询单元状态、调度器队列与帧耗时诊断、心跳看门狗自动重启、Linux cgroup v2 / Windows Job 资源限额与跨进程状态管控，并为 `Process` 新增 `set_create_group` 进程组/Job 隔离。
+- **Launcher 模块与进程编排**：新增 `vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）、统一命令行工具 `vlink-launcher`（快捷 `launcher`，默认 `ENABLE_LAUNCHER=ON`）与 Python 绑定（`vlink.Launcher` / `vlink.LauncherClient` / `vlink.LauncherScheduler` / `vlink.LauncherNotify`），支持同一份 `LauncherModule` / `LauncherComponent` / 可选 C++20 `LauncherCoroutineModule` 源码在插件、托管进程组与独立入口间无感切换。支持 C++ 与 Python 配置对象、TOML 清单拆分、机型覆盖、环境变量与条件启用、Linux 和 Android 托管进程命名（`process_name`），提供功能组（`[[group]]` 类 systemd `depends_on`/`after` 依赖与分组启停）、事件/时间轮定时器、确定性/多线程 DAG 调度、启动图与调度图查看和导出、进程内具名共享调度器、线程调度策略与逐工作线程绑核、按名称查询单元状态、调度器队列与帧耗时诊断、心跳看门狗自动重启、Linux cgroup v2 / Windows Job 资源限额与跨进程状态管控，并为 `Process` 新增 `set_create_group` 进程组/Job 隔离。
 
 ### 改进
 

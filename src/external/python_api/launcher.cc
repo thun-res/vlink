@@ -601,6 +601,7 @@ void bind_launcher(nb::module_& m) {
       .def_rw("lib", &Launcher::ModuleSpec::lib)
       .def_rw("class_name", &Launcher::ModuleSpec::class_name)
       .def_rw("mode", &Launcher::ModuleSpec::mode)
+      .def_rw("process_name", &Launcher::ModuleSpec::process_name)
       .def_rw("group", &Launcher::ModuleSpec::group)
       .def_rw("enabled", &Launcher::ModuleSpec::enabled)
       .def_rw("required", &Launcher::ModuleSpec::required)

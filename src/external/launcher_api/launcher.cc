@@ -579,6 +579,7 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
         units.push_back(nlohmann::json{{"name", m.name},
                                        {"kind", "module"},
                                        {"mode", vlink::launcher_to_string(eff_mode)},
+                                       {"process_name", m.process_name},
                                        {"group", m.group},
                                        {"scheduler_group", m.scheduler_group},
                                        {"lib", m.lib},

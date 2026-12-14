@@ -881,7 +881,8 @@ TEST_SUITE("launcher") {
     const std::string toml =
         "[launcher]\nplugin_dirs = [\"" + escape_toml_str(plugin_dir_path()) +
         "\"]\n[[module]]\nname = \"source\"\nlib = \"vlink_launcher_test_plugin\"\nclass = \"ProbeModule\"\n"
-        "mode = \"process\"\nrestart = \"on_failure\"\nrestart_delay_ms = 500\n"
+        "mode = \"process\"\nprocess_name = \"source-host-01\\u4E2D\"\n"
+        "restart = \"on_failure\"\nrestart_delay_ms = 500\n"
         "[[process]]\nname = \"sink\"\ncmd = \"sleep\"\nargs = [\"30\"]\ndepends_on = [\"source\"]\n"
         "restart = \"on_failure\"\nrestart_delay_ms = 0\n";
     Launcher launcher;
@@ -911,6 +912,10 @@ TEST_SUITE("launcher") {
     REQUIRE(source.has_value());
     CHECK(source->ready);
     CHECK(source->restart_count == 1U);
+
+#ifdef __linux__
+    CHECK(read_lines("/proc/" + std::to_string(source->pid) + "/comm") == std::vector<std::string>{"source-host-01"});
+#endif
 
     const auto events = launcher.events(3U);
     REQUIRE(events.size() == 3U);

@@ -219,6 +219,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string lib;                                  ///< Shared library stem or path.
     std::string class_name;                           ///< Exported module class; empty for single-class.
     UnitMode mode{UnitMode::kPlugin};                 ///< Plugin vs managed process mode.
+    std::string process_name;                         ///< Optional Linux/Android host @c comm (up to 15 bytes).
     std::string group;                                ///< Optional functional / process group name.
     bool enabled{true};                               ///< Whether this unit participates in launch.
     bool required{false};                             ///< Fatal failure triggers launcher shutdown.

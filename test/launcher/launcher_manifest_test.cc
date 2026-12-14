@@ -245,6 +245,7 @@ module = [
     reject("module=[{name='a,b',lib='m'}]");
     reject("group=[{name='-group'}]");
     reject("module=[{name='x',lib='m',group='a,b'}]");
+    reject("module=[{name='x',lib='m',process_name=42}]");
     reject("process=[{name='-tool',cmd='tool'}]");
     reject("process=[{name='x',cmd='tool',group='a '}]");
     REQUIRE(launcher.load_toml("module=[{name='front camera',lib='m',group='front-end'}]", {}, &err));
@@ -303,6 +304,31 @@ module = [
     CHECK(std::filesystem::equivalent(items.front().resolved_path, dir.path / (tool + ".exe")));
   }
 #endif
+
+  TEST_CASE("shared_host_process_names_must_agree") {
+    const std::string host = R"(
+launcher = {url_prefix="dds://"}
+group = [{name="host", colocate=true}]
+module = [
+  {name="a", lib="m", mode="process", group="host"},
+  {name="b", lib="m", mode="process", group="host", process_name="camera"},
+]
+)";
+    Launcher launcher;
+    std::string err;
+    REQUIRE_MESSAGE(launcher.load_toml(host, {}, &err), err);
+    auto cfg = launcher.config();
+    CHECK(cfg.modules.at(0).process_name.empty());
+    CHECK(cfg.modules.at(1).process_name == "camera");
+    cfg.modules.at(0).process_name = "camera";
+    REQUIRE_MESSAGE(launcher.set_config(cfg, &err), err);
+    cfg.modules.at(0).process_name = "other";
+    CHECK_FALSE(launcher.set_config(cfg, &err));
+    CHECK(err.find("process_name") != std::string::npos);
+    cfg.modules.at(0).process_name = std::string("a\0b", 3U);
+    CHECK_FALSE(launcher.set_config(cfg, &err));
+    CHECK(err.find("null byte") != std::string::npos);
+  }
 
   TEST_CASE("shared_host_policy_is_independent_of_member_priority") {
     const std::string host = R"(

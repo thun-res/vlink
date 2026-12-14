@@ -1400,8 +1400,9 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
   const toml::node* modules_node = root.get("module");
 
   if (modules_node != nullptr) {
-    static constexpr std::array<std::string_view, 10> kModKeys = {
-        "lib", "class", "mode", "group", "priority", "period_ms", "scheduler_group", "scheduler", "params", "remaps"};
+    static constexpr std::array<std::string_view, 11> kModKeys = {
+        "lib",       "class",           "mode",      "process_name", "group", "priority",
+        "period_ms", "scheduler_group", "scheduler", "params",       "remaps"};
     const auto* arr = modules_node->as_array();
     out_config.modules.reserve(arr->size());
 
@@ -1417,7 +1418,8 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       bool present = false;
 
       if (!parse_unit(tbl, scope, spec) || !parse_string_field(tbl, "lib", scope, spec.lib, present, error_msg) ||
-          !parse_string_field(tbl, "class", scope, spec.class_name, present, error_msg)) {
+          !parse_string_field(tbl, "class", scope, spec.class_name, present, error_msg) ||
+          !parse_string_field(tbl, "process_name", scope, spec.process_name, present, error_msg)) {
         return false;
       }
 

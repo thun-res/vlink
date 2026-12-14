@@ -133,7 +133,7 @@ inline void launcher_filter_task_deps(LauncherDagNode& node, const SameScheduler
                                             const LauncherPlan& plan = {});
 
 [[nodiscard]] bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config& out_config,
-                                                  std::string* error_msg);
+                                                  std::string& out_process_name, std::string* error_msg);
 
 [[nodiscard]] std::deque<std::string> launcher_build_plugin_search_paths(const std::vector<std::string>& extra_dirs,
                                                                          const std::string& app_dir = {});

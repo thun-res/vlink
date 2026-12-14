@@ -113,7 +113,7 @@ static bool validate_proxy_config(const Launcher::ProxyConfig& proxy, std::strin
 
 static std::string serialize_host_spec(
     const Launcher::Config& config, const std::string& key, const std::vector<const LauncherDagNode*>& members,
-    const Launcher::GroupSpec* group,
+    const Launcher::GroupSpec* group, const LauncherSharedHosts& shared_hosts,
     const std::unordered_map<std::string_view, const LauncherScheduler::Config*>& scheduler_groups) {
   const auto& first = config.modules[members.front()->order];
   const bool single = members.size() == 1U;
@@ -128,6 +128,12 @@ static std::string serialize_host_spec(
   root["start_timeout_ms"] =
       single && first.policy.start_timeout_ms > 0U ? first.policy.start_timeout_ms : config.start_timeout_ms;
   root["scheduler"] = scheduler;
+
+  const auto& process_name = single ? first.process_name : shared_hosts.at(first.group).process_name;
+
+  if (!process_name.empty()) {
+    root["process_name"] = process_name;
+  }
 
   std::unordered_set<std::string_view> names;
   std::unordered_set<std::string_view> scheduler_names;
@@ -328,6 +334,15 @@ static bool add_shared_member(LauncherSharedHost& host, const Launcher::Config& 
                              ? "group '" + group.name + "'"
                              : "default";
     host.limits_source = defaults.limits.enabled() ? "group '" + group.name + "'" : "none";
+  }
+
+  if (!mod.process_name.empty()) {
+    if (host.process_name.empty()) {
+      host.process_name = mod.process_name;
+    } else if VUNLIKELY (host.process_name != mod.process_name) {
+      launcher_set_error(error_msg, "Conflicting process_name values in group '" + group.name + "'.");
+      return false;
+    }
   }
 
   if VUNLIKELY (defaults.restart == Launcher::RestartPolicy::kNo &&
@@ -580,6 +595,11 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
 
     const Launcher::UnitMode eff_mode = filter.mode.value_or(mod.mode);
+
+    if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess && mod.process_name.find('\0') != std::string::npos) {
+      launcher_set_error(error_msg, "Module '" + mod.name + "' process_name cannot contain a null byte.");
+      return false;
+    }
 
     if (!mod.scheduler_group.empty()) {
       if VUNLIKELY (mod.scheduler.has_value()) {
@@ -1272,7 +1292,8 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     std::string spec;
 
     try {
-      spec = serialize_host_spec(config, key, members, declared_group(members.front()->group), scheduler_groups);
+      spec = serialize_host_spec(config, key, members, declared_group(members.front()->group), shared_hosts,
+                                 scheduler_groups);
     } catch (const nlohmann::json::type_error& e) {
       launcher_set_error(error_msg, "Failed to serialize host specification for '" + key + "': " + e.what());
       return false;
@@ -1426,7 +1447,8 @@ static bool scheduler_config_from_json(const nlohmann::json& obj, LauncherSchedu
   return true;
 }
 
-bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config& out_config, std::string* error_msg) {
+bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config& out_config,
+                                    std::string& out_process_name, std::string* error_msg) {
   out_config = Launcher::Config{};
   out_config.proxy.enabled = false;
 
@@ -1439,6 +1461,7 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
     }
 
     out_config.name = root.value("name", std::string("vlink-launcher-host"));
+    out_process_name = root.value("process_name", std::string{});
     out_config.stop_timeout_ms = root.value("stop_timeout_ms", 3000U);
     out_config.start_timeout_ms = root.value("start_timeout_ms", 10000U);
 

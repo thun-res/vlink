@@ -815,6 +815,7 @@ def test_launcher_bindings():
 
     module = _vlink.Launcher.ModuleSpec()
     module.name = "planner"
+    module.process_name = "planner-host"
     module.lib = "vlink_launcher_test_plugin"
     module.class_name = "ProbeModule"
     override = _vlink.Launcher.SchedulerOverride()
@@ -831,6 +832,7 @@ def test_launcher_bindings():
         snapshot = launcher.config()
         assert snapshot.start_groups == config.start_groups and snapshot.log_center_url == config.log_center_url
         saved = snapshot.modules[0]
+        assert saved.process_name == "planner-host"
         snapshot.modules = []
         assert launcher.config().modules[0].name == "planner"
         module.params_json = "[]"

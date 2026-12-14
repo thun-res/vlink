@@ -445,6 +445,7 @@ struct LauncherSelection final {
 
 struct LauncherSharedHost final {
   std::string key;
+  std::string process_name;
   Launcher::ProcessPolicy policy;
   std::string policy_source;
   std::string limits_source;

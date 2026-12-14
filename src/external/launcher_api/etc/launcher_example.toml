@@ -76,6 +76,7 @@ name = "consumer"
 lib = "launcher_switch_module"
 class = "ConsumerModule"
 mode = "process"
+# process_name = "perception"
 group = "perception"
 scheduler_group = "fusion"
 priority = 200
