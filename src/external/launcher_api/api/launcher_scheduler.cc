@@ -293,13 +293,14 @@ struct StepSyncState final {
   std::atomic<size_t> pending{0U};
   bool finished{true};
   bool succeeded{true};
-  std::shared_ptr<std::promise<bool>> coro_promise;
+#ifdef VLINK_ENABLE_COROUTINE
+  std::shared_ptr<Co::Continuation> continuation;
+#endif
 
-  void begin(std::shared_ptr<std::promise<bool>> promise = {}) {
+  void begin() {
     std::lock_guard lock(mtx);
     finished = false;
     succeeded = false;
-    coro_promise = std::move(promise);
     pending.store(1U, std::memory_order_release);
   }
 
@@ -321,21 +322,48 @@ struct StepSyncState final {
       return;
     }
 
-    std::shared_ptr<std::promise<bool>> prom;
+    std::unique_lock lock(mtx);
+    succeeded = sink_completed;
+    finished = true;
 
-    {
-      std::lock_guard lock(mtx);
-      succeeded = sink_completed;
-      finished = true;
-      prom = std::move(coro_promise);
-      cv.notify_all();
+#ifdef VLINK_ENABLE_COROUTINE
+    if (continuation) {
+      auto ready = std::move(continuation);
+      lock.unlock();
+      Co::Continuation::dispatch(std::move(ready));
+      return;
     }
+#endif
 
-    if (prom) {
-      prom->set_value(sink_completed);
-    }
+    cv.notify_one();
   }
 };
+
+#ifdef VLINK_ENABLE_COROUTINE
+struct StepAwaiter final : std::suspend_always {
+  StepAwaiter(StepSyncState& state, MessageLoop& loop)
+      : sync(state), continuation(MemoryResource::make_shared<Co::Continuation>(loop)) {}
+
+  ~StepAwaiter() { continuation->handle.store(nullptr, std::memory_order_release); }
+
+  bool await_suspend(std::coroutine_handle<> handle) const {
+    std::lock_guard lock(sync.mtx);
+
+    if (sync.finished) {
+      return false;
+    }
+
+    continuation->handle.store(handle, std::memory_order_release);
+    sync.continuation = continuation;
+    return true;
+  }
+
+  bool await_resume() const noexcept { return !continuation->failed && sync.succeeded; }
+
+  StepSyncState& sync;
+  std::shared_ptr<Co::Continuation> continuation;
+};
+#endif
 
 // LauncherScheduler::Impl
 struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherScheduler::Impl> {
@@ -377,6 +405,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   std::vector<size_t> cached_topo;
   size_t next_task_order{0U};
   bool graph_has_coro{false};
+  bool graph_has_parallel_tasks{false};
   std::shared_ptr<SyncGraph> cached_sync_graph;
 
   struct RetiredTimer final {
@@ -813,25 +842,38 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
   std::shared_ptr<SyncGraph> build_sync_graph_locked() {
     auto graph = std::make_shared<SyncGraph>();
+    graph->sync_state = std::make_shared<StepSyncState>();
+    const auto& sync_state = graph->sync_state;
+    auto on_complete = [sync_state](const std::string&, GraphTask::Status status) {
+      if (status == GraphTask::kStatusDone || status == GraphTask::kStatusInActive) {
+        sync_state->release(status == GraphTask::kStatusDone);
+      }
+    };
+
+    if (!graph_has_parallel_tasks && config.queue != MessageLoop::kPriorityType) {
+      graph->root = GraphTask::create("step-chain", [weak_self = weak_from_this()]() {
+        auto self = weak_self.lock();
+
+        if (self) {
+          self->execute_sync_range(0U, self->cached_topo.size());
+        }
+      });
+      (void)graph->root->register_status_callback(std::move(on_complete));
+      return graph;
+    }
+
     graph->root = GraphTask::create("step-root", []() {});
     graph->sink = GraphTask::create("step-sink", []() {});
     graph->sink->set_policy(GraphTask::kPolicyWaitAll);
-    graph->sync_state = std::make_shared<StepSyncState>();
+    (void)graph->sink->register_status_callback(std::move(on_complete));
 
     if (config.queue == MessageLoop::kPriorityType) {
       graph->root->set_priority(normalize_priority(MessageLoop::kHighestPriority));
       graph->sink->set_priority(normalize_priority(MessageLoop::kHighestPriority));
     }
 
-    const auto& sync_state = graph->sync_state;
     sync_state->scheduler_name = config.name;
     sync_state->cancellation = cancel_source.token();
-
-    (void)graph->sink->register_status_callback([sync_state](const std::string&, GraphTask::Status status) {
-      if (status == GraphTask::kStatusDone || status == GraphTask::kStatusInActive) {
-        sync_state->release(status == GraphTask::kStatusDone);
-      }
-    });
 
     std::unordered_map<std::string_view, GraphTaskPtr> node_map;
     node_map.reserve(tasks.size());
@@ -973,20 +1015,12 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
     if (graph) {
       auto& sync_state = *graph->sync_state;
-      auto prom = std::make_shared<std::promise<bool>>();
-      auto fut = prom->get_future();
-
-      sync_state.begin(std::move(prom));
+      sync_state.begin();
       graph->root->execute(self->loop.get());
 
-      try {
-        const bool graph_ok = co_await Co::await_future(*self->loop, std::move(fut));
-        release.ok = graph_ok && !self->cancelled.load(std::memory_order_acquire) &&
-                     self->run_epoch.load(std::memory_order_acquire) == step_epoch;
-      } catch (const std::exception&) {
-        release.ok = false;
-      }
-
+      const bool graph_ok = co_await StepAwaiter(sync_state, *self->loop);
+      release.ok = graph_ok && !self->cancelled.load(std::memory_order_acquire) &&
+                   self->run_epoch.load(std::memory_order_acquire) == step_epoch;
       co_return release.ok;
     }
 
@@ -1203,7 +1237,7 @@ bool LauncherScheduler::start() {
     return false;
   }
 
-  std::vector<size_t> computed_topo;
+  LauncherDagResult dag;
   bool has_coro = false;
   uint64_t epoch = 0U;
 
@@ -1220,7 +1254,7 @@ bool LauncherScheduler::start() {
       std::unique_lock glock(impl_->graph_mtx);
 
       if (!impl_->tasks.empty()) {
-        auto dag = launcher_compute_topological_order(impl_->build_dag_nodes_locked(), "task");
+        dag = launcher_compute_topological_order(impl_->build_dag_nodes_locked(), "task");
 
         if VUNLIKELY (!dag.ok) {
           glock.unlock();
@@ -1228,8 +1262,6 @@ bool LauncherScheduler::start() {
           VLOG_E("LauncherScheduler[", impl_->config.name, "]: Invalid DAG: ", dag.error);
           return false;
         }
-
-        computed_topo = std::move(dag.topo_indices);
 
         for (const auto& entry : impl_->tasks) {
           if (is_coroutine_entry(*entry)) {
@@ -1288,8 +1320,9 @@ bool LauncherScheduler::start() {
 
   {
     std::lock_guard glock(impl_->graph_mtx);
-    impl_->cached_topo = std::move(computed_topo);
+    impl_->cached_topo = std::move(dag.topo_indices);
     impl_->graph_has_coro = has_coro;
+    impl_->graph_has_parallel_tasks = dag.has_parallel_tasks;
 
     if (impl_->config.mode == Mode::kMulti && !has_coro && !impl_->tasks.empty()) {
       impl_->cached_sync_graph = impl_->build_sync_graph_locked();
@@ -1669,6 +1702,7 @@ bool LauncherScheduler::clear_tasks() {
     cleared = std::move(impl_->tasks);
     impl_->cached_topo.clear();
     impl_->graph_has_coro = false;
+    impl_->graph_has_parallel_tasks = false;
     impl_->cached_sync_graph.reset();
   }
 

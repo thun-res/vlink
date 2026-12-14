@@ -384,6 +384,27 @@ TEST_SUITE("launcher") {
     loop.wait_for_quit();
   }
 
+  TEST_CASE("co_step completes when a parallel graph stops its only worker") {
+    LauncherScheduler::Config cfg;
+    cfg.mode = LauncherScheduler::Mode::kMulti;
+    cfg.threads = 1U;
+    LauncherScheduler sched(cfg);
+    REQUIRE(sched.add_task("stop", [&sched]() { sched.stop(); }));
+    REQUIRE(sched.add_task("peer", []() {}));
+    REQUIRE(sched.start());
+
+    std::promise<bool> result;
+    auto completed = result.get_future();
+    auto run = [](LauncherScheduler& scheduler, std::promise<bool> done) -> Co::Task<void> {
+      done.set_value(co_await scheduler.co_step());
+    };
+    REQUIRE(sched.co_spawn(run(sched, std::move(result))));
+    REQUIRE(completed.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    CHECK_FALSE(completed.get());
+    sched.stop();
+    CHECK(sched.step_count() == 0U);
+  }
+
   TEST_CASE("mixed DAG runs synchronously and via co_step") {
     std::string trace;
     std::promise<bool> result;

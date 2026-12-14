@@ -125,6 +125,7 @@ struct LauncherInFlightTracker;
  * @c Mode::kDeterministic runs enabled tasks in topological order, breaking ties by descending
  * priority and then registration order.  A suspended coroutine may yield to other loop work.
  * @c Mode::kMulti uses a cached @c GraphTask for synchronous DAGs stepped from outside the loop.
+ * A fully ordered synchronous DAG runs as one task unless the queue uses priorities.
  * A DAG containing coroutine tasks advances in topological order.
  */
 class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {

@@ -835,6 +835,7 @@ struct LauncherDagNode final {
 struct LauncherDagResult final {
   bool ok{false};
   bool has_cycle{false};
+  bool has_parallel_tasks{false};
   std::vector<size_t> topo_indices;
   std::string error;
 };
@@ -936,6 +937,7 @@ inline LauncherDagResult launcher_compute_topological_order(const std::vector<La
   res.topo_indices.reserve(n);
 
   while (!ready.empty()) {
+    res.has_parallel_tasks = res.has_parallel_tasks || ready.size() > 1U;
     const ReadyEntry cur = ready.top();
     ready.pop();
     res.topo_indices.push_back(cur.index);
