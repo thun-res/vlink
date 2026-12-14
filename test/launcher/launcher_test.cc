@@ -56,7 +56,9 @@
 #include "vlink/base/deadline_timer.h"
 #include "vlink/base/elapsed_timer.h"
 #include "vlink/base/helpers.h"
+#include "vlink/base/logger.h"
 #include "vlink/base/process.h"
+#include "vlink/base/timer.h"
 #include "vlink/base/utils.h"
 #include "vlink/base/uuid.h"
 #include "vlink/external/launcher_api.h"
@@ -266,6 +268,32 @@ TEST_SUITE("launcher") {
     REQUIRE(sched.add_edge("C", "A"));
     CHECK(sched.has_cycle());
     CHECK_FALSE(sched.start());
+
+    cfg.tick_ms = 100U;
+    LauncherScheduler ticking(cfg);
+    std::vector<Timer> timers(ticking.loop().get_max_timer_count());
+
+    for (auto& timer : timers) {
+      REQUIRE(timer.attach(&ticking.loop()));
+    }
+
+    bool reentered = false;
+    const auto level = Logger::get_console_level();
+    Logger::set_console_level(Logger::kWarn);
+    Logger::register_console_handler([&ticking, &reentered](Logger::Level, std::string_view text) {
+      if (text.find("Timer is full") != std::string_view::npos) {
+        reentered = !ticking.stats().running;
+        ticking.stop();
+      }
+    });
+    const bool started = ticking.start();
+    Logger::register_console_handler(nullptr);
+    Logger::set_console_level(level);
+    CHECK_FALSE(started);
+    CHECK(reentered);
+    timers.pop_back();
+    REQUIRE(ticking.start());
+    ticking.stop();
   }
 
   TEST_CASE("event and wheel timers respect the loop and context lifetime") {

@@ -1467,6 +1467,10 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("due timer reuses a full queue's droppable slot") {
+    bool quit = false;
+    SUBCASE("dispatch the timer on the next spin") {}
+    SUBCASE("quit from the timer warning") { quit = true; }
+
     for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType}) {
       SmallQueueLoop loop(type);
       int timer_calls = 0;
@@ -1480,13 +1484,21 @@ TEST_SUITE("base-MessageLoop") {
 
       const auto level = Logger::get_console_level();
       Logger::set_console_level(Logger::kWarn);
-      Logger::register_console_handler([&loop](Logger::Level, std::string_view) { (void)loop.get_task_count(); });
-      CHECK(loop.spin_once(false));
+      Logger::register_console_handler([&loop, quit](Logger::Level, std::string_view) {
+        (void)loop.get_task_count();
+        if (quit) {
+          loop.quit(true);
+        }
+      });
+      const bool spun = loop.spin_once(false);
       Logger::register_console_handler(nullptr);
       Logger::set_console_level(level);
-      CHECK_EQ(loop.get_task_count(), 1U);
-      CHECK(loop.spin_once(false));
-      CHECK_EQ(timer_calls, 1);
+      CHECK_EQ(spun, !quit);
+      CHECK_EQ(loop.get_task_count(), quit ? 0U : 1U);
+      if (!quit) {
+        CHECK(loop.spin_once(false));
+      }
+      CHECK_EQ(timer_calls, quit ? 0 : 1);
       CHECK_EQ(task_calls, 0);
     }
   }
