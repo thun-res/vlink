@@ -107,6 +107,19 @@ static constexpr int kMonitorLoopDelayMs{10};
   return true;
 }
 
+static bool prepare_forwarded_handle(DWORD stream, HANDLE& child) {
+  const HANDLE source = ::GetStdHandle(stream);
+
+  if (source != nullptr) {
+    return duplicate_inheritable_handle(source, child);
+  }
+
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  child = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+  return is_valid_handle(child);
+}
+
 [[maybe_unused]] static void append_unique_handle(std::vector<HANDLE>& handles, HANDLE handle) {
   if VUNLIKELY (!is_valid_handle(handle)) {
     return;
@@ -2315,15 +2328,15 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
   }
 
   if (mode == kForwardedMode) {
-    if VUNLIKELY (!duplicate_inheritable_handle(::GetStdHandle(STD_OUTPUT_HANDLE), child_stdout) ||
-                  !duplicate_inheritable_handle(::GetStdHandle(STD_ERROR_HANDLE), child_stderr)) {
+    if VUNLIKELY (!prepare_forwarded_handle(STD_OUTPUT_HANDLE, child_stdout) ||
+                  !prepare_forwarded_handle(STD_ERROR_HANDLE, child_stderr)) {
       close_handle_if_valid(child_stdin);
       close_handle_if_valid(child_stdout);
       close_handle_if_valid(child_stderr);
       return false;
     }
   } else if (mode == kForwardedOutputMode) {
-    if VUNLIKELY (!duplicate_inheritable_handle(::GetStdHandle(STD_OUTPUT_HANDLE), child_stdout) ||
+    if VUNLIKELY (!prepare_forwarded_handle(STD_OUTPUT_HANDLE, child_stdout) ||
                   !duplicate_inheritable_handle(impl_->stderr_write, child_stderr)) {
       close_handle_if_valid(child_stdin);
       close_handle_if_valid(child_stdout);
@@ -2332,7 +2345,7 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
     }
   } else if (mode == kForwardedErrorMode) {
     if VUNLIKELY (!duplicate_inheritable_handle(impl_->stdout_write, child_stdout) ||
-                  !duplicate_inheritable_handle(::GetStdHandle(STD_ERROR_HANDLE), child_stderr)) {
+                  !prepare_forwarded_handle(STD_ERROR_HANDLE, child_stderr)) {
       close_handle_if_valid(child_stdin);
       close_handle_if_valid(child_stdout);
       close_handle_if_valid(child_stderr);
@@ -2419,7 +2432,7 @@ bool Process::start_program(const std::string& program, const std::vector<std::s
   DWORD creation_flags = CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
 
   if (create_pg) {
-    creation_flags |= CREATE_SUSPENDED;
+    creation_flags |= CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
   }
 
   BOOL result = ::CreateProcessW(nullptr, cmd_line.data(), nullptr, nullptr, TRUE, creation_flags,
