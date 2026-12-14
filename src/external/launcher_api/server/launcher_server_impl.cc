@@ -308,7 +308,8 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
           resp.ok = true;
           resp.watchdog_ms = runner_ptr->policy.watchdog_ms;
 
-          if (!runner_ptr->process && !runner_ptr->handshake_in_progress && !unit_failed) {
+          if (!runner_ptr->process && !runner_ptr->handshake_in_progress && !unit_failed &&
+              req.kind != launcher::kNotifyHostErr) {
             return;
           }
 
@@ -848,8 +849,12 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
       drained = run_stop_hook(sched, *unit.module, *unit.ctx, stop_ms, stop_err);
 
       if VUNLIKELY (!stop_err.empty()) {
-        interrupted = false;
-        VLOG_W("Launcher: ", stop_err);
+        if (interrupted) {
+          init_err = std::move(stop_err);
+          interrupted = false;
+        } else {
+          VLOG_W("Launcher: ", stop_err);
+        }
       }
     }
 
@@ -1079,7 +1084,9 @@ bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_c
         unit.last_error = stop_expired ? "Stop timeout." : "Watchdog timeout.";
         record_event_locked(unit.name, unit.group, stop_expired ? "stop_timeout" : "watchdog_timeout", unit.last_error);
       } else if (unit.last_error.empty()) {
-        unit.last_error = "Process exited with code " + std::to_string(exit_code) + ".";
+        unit.last_error = runner.host_handshake_err.empty()
+                              ? "Process exited with code " + std::to_string(exit_code) + "."
+                              : runner.host_handshake_err;
       }
 
       record_event_locked(unit.name, unit.group, "failed", unit.last_error);
@@ -1375,18 +1382,20 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
       std::lock_guard lock(mtx);
       ++runner.generation;
       runner.handshake_in_progress = false;
+      runner.exit_handled = true;
       runner.pending_restart = false;
     }
 
     if (graceful) {
       proc->close_write_channel();
 
-      if (is_host) {
-        (void)proc->wait_for_finished(200);
-      } else {
+      if (!is_host && !runner.stop_deadline.is_valid()) {
         proc->terminate();
-        (void)proc->wait_for_finished(300);
       }
+
+      const auto remaining = runner.stop_deadline.is_valid() ? runner.stop_deadline.remaining_time()
+                                                             : effective_stop_timeout(runner.policy);
+      (void)proc->wait_for_finished(launcher_clamp_timeout_ms(remaining));
     }
 
     proc->kill();
@@ -1481,11 +1490,9 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
       }
     }
 
-    if (!stop_expired && (!ready || (is_host && !runner.host_handshake_ok))) {
+    if (!stop_expired && !stop_requested() && (!ready || (is_host && !runner.host_handshake_ok))) {
       if (!runner.host_handshake_err.empty()) {
         handshake_error = runner.host_handshake_err;
-      } else if (stop_requested()) {
-        handshake_error = "Startup interrupted while waiting for '" + runner.key + "'.";
       } else if (!proc->is_running()) {
         handshake_error = std::string(is_host ? "Host process '" : "Process '") + runner.key +
                           "' exited before ready (code=" + std::to_string(proc->get_exit_code()) + ").";
@@ -1497,7 +1504,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     }
   }
 
-  if VUNLIKELY ((stop_expired || !handshake_error.empty()) && !(is_restart && stop_requested())) {
+  if VUNLIKELY (stop_expired || !handshake_error.empty()) {
     return fail_start(stop_expired ? "Stop timeout." : handshake_error, !stop_expired);
   }
 
@@ -1867,11 +1874,11 @@ static bool poll_stdin_eof_or_stop(const std::atomic<bool>& stop_watch) {
 #endif
 }
 
-static bool read_stdin_line_unbuffered(std::string& out_line) {
+static bool read_stdin_line_unbuffered(std::string& out_line, std::string& error) {
   out_line.clear();
   out_line.reserve(512U);
-  bool overflowed = false;
-  auto append_chunk = [&out_line, &overflowed](const char* data, size_t len) -> bool {
+
+  auto append_chunk = [&out_line, &error](const char* data, size_t len) -> bool {
     const std::string_view chunk(data, len);
     const size_t nl = chunk.find('\n');
     const std::string_view piece = (nl == std::string_view::npos) ? chunk : chunk.substr(0U, nl);
@@ -1879,7 +1886,7 @@ static bool read_stdin_line_unbuffered(std::string& out_line) {
     for (const char ch : piece) {
       if (ch != '\r') {
         if VUNLIKELY (out_line.size() >= kLauncherMaxHostSpecBytes) {
-          overflowed = true;
+          error = "Host specification on stdin exceeds 4 MiB.";
           return true;
         }
 
@@ -1889,6 +1896,9 @@ static bool read_stdin_line_unbuffered(std::string& out_line) {
 
     return nl != std::string_view::npos;
   };
+
+  char buf[4096];
+
 #ifdef _WIN32
   HANDLE stdin_handle = ::GetStdHandle(STD_INPUT_HANDLE);
 
@@ -1896,7 +1906,6 @@ static bool read_stdin_line_unbuffered(std::string& out_line) {
     return false;
   }
 
-  char buf[4096];
   DWORD read_bytes = 0;
 
   while (::ReadFile(stdin_handle, buf, sizeof(buf), &read_bytes, nullptr) && read_bytes > 0U) {
@@ -1904,11 +1913,7 @@ static bool read_stdin_line_unbuffered(std::string& out_line) {
       break;
     }
   }
-
-  return !overflowed && !out_line.empty();
 #else
-  char buf[4096];
-
   while (true) {
     const ssize_t n = ::read(STDIN_FILENO, buf, sizeof(buf));
 
@@ -1924,9 +1929,9 @@ static bool read_stdin_line_unbuffered(std::string& out_line) {
       break;
     }
   }
-
-  return !overflowed && !out_line.empty();
 #endif
+
+  return error.empty() && !out_line.empty();
 }
 
 int run_launcher_host() {
@@ -1937,14 +1942,14 @@ int run_launcher_host() {
   } notify_guard;
 
   std::string spec_line;
+  std::string err;
 
-  if VUNLIKELY (!read_stdin_line_unbuffered(spec_line)) {
-    (void)launcher_notify_host_handshake(false, "Empty host specification on stdin.");
+  if VUNLIKELY (!read_stdin_line_unbuffered(spec_line, err)) {
+    (void)launcher_notify_host_handshake(false, err.empty() ? "Empty host specification on stdin." : err);
     return 1;
   }
 
   Launcher::Config host_cfg;
-  std::string err;
 
   if VUNLIKELY (!launcher_deserialize_host_spec(spec_line, host_cfg, &err)) {
     (void)launcher_notify_host_handshake(false, err);
@@ -2032,6 +2037,7 @@ int run_launcher_host() {
   for (const auto& unit : launcher.impl_->units) {
     if (!unit->active.load(std::memory_order_acquire) && !launcher_notify_startup_stop(unit->name)) {
       (void)launcher_notify_host_handshake(false, "Failed to report stopping unit '" + unit->name + "'.");
+      launcher.stop();
       return 1;
     }
   }
