@@ -59,6 +59,7 @@
 namespace vlink {
 
 [[maybe_unused]] static constexpr uint32_t kLauncherMaxRestartBackoffMs = 30000U;
+[[maybe_unused]] static constexpr int kLauncherHostMemberFailureExit = 2;
 [[maybe_unused]] static constexpr size_t kLauncherInvalidIndex = std::numeric_limits<size_t>::max();
 
 [[nodiscard]] inline int launcher_clamp_timeout_ms(int64_t timeout_ms) noexcept {
@@ -337,7 +338,7 @@ struct Launcher::Impl final {
 
   bool stop_plugin_unit_phase1(size_t unit_idx, std::string* error_msg, StopReason reason = StopReason::kNormal);
 
-  const std::string* reported_failure_locked(const ProcessRunner& runner) const;
+  const std::string* reported_failure_locked(const ProcessRunner& runner, int exit_code) const;
 
   bool handle_runner_exit_locked(ProcessRunner& runner, int exit_code, Process::ExitStatus exit_status,
                                  uint64_t observed_ms);

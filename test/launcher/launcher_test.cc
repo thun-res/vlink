@@ -904,6 +904,13 @@ TEST_SUITE("launcher") {
       side.params_json = R"({"stop_on_start":true,"throw_on_stop":true})";
     }
 
+    SUBCASE("last optional member stops after a sibling failed") {
+      main.required = false;
+      main.period_ms = 50U;
+      main.params_json = R"({"auto_stop_after":8})";
+      side.params_json = R"({"stop_on_start":true,"throw_on_stop":true})";
+    }
+
     Launcher launcher;
     std::string err;
     REQUIRE_MESSAGE(launcher.set_config(std::move(cfg), &err), err);
@@ -922,6 +929,11 @@ TEST_SUITE("launcher") {
 
     if (joint) {
       CHECK(done.wait_for(std::chrono::seconds(4)) == std::future_status::ready);
+    } else if (!units.front().required) {
+      CHECK(wait_for_condition([&launcher]() {
+        const auto member = launcher.unit_status("main");
+        return member && member->pid < 0;
+      }));
     }
 
     launcher.request_stop();

@@ -1013,11 +1013,15 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
   return clean;
 }
 
-const std::string* Launcher::Impl::reported_failure_locked(const ProcessRunner& runner) const {
+const std::string* Launcher::Impl::reported_failure_locked(const ProcessRunner& runner, int exit_code) const {
+  const bool member_failure = runner.kind == ContainerKind::kProcessHost && runner.stop_deadline.is_valid() &&
+                              exit_code == kLauncherHostMemberFailureExit;
+
   for (const size_t uidx : runner.member_indices) {
     const auto& unit = *units[uidx];
 
-    if (unit.state == UnitState::kStopping && !unit.last_error.empty()) {
+    if ((unit.state == UnitState::kStopping || (member_failure && unit.state == UnitState::kFailed)) &&
+        !unit.last_error.empty()) {
       return &unit.last_error;
     }
   }
@@ -1052,7 +1056,7 @@ bool Launcher::Impl::handle_runner_exit_locked(ProcessRunner& runner, int exit_c
   const bool clean_exit = !timed_out && exit_status == Process::kNormalExitStatus && (exit_code == 0 || interrupted);
 
   const bool reported =
-      !timed_out && exit_status == Process::kNormalExitStatus && reported_failure_locked(runner) != nullptr;
+      !timed_out && exit_status == Process::kNormalExitStatus && reported_failure_locked(runner, exit_code) != nullptr;
   const bool process_failed = !clean_exit && !reported;
 
   for (const size_t uidx : runner.member_indices) {
@@ -1640,7 +1644,7 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
         unit.self_stop_requested = false;
         unit.manually_stopped = true;
 
-        if (unit.state != UnitState::kStopping) {
+        if (unit.state != UnitState::kStopping && !(already_stopping && unit.state == UnitState::kFailed)) {
           unit.last_error.clear();
         }
       }
@@ -1716,11 +1720,16 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
     auto& runner = *runners[runner_idx];
     ++runner.generation;
 
-    const auto* reported = normal_host_exit ? reported_failure_locked(runner) : nullptr;
+    const auto* reported = normal_host_exit ? reported_failure_locked(runner, exit_code) : nullptr;
 
     if (normal_host_exit && exit_code != 0 && !is_host_signal_exit(exit_code)) {
-      stop_error =
-          reported ? *reported : "Module host '" + runner.key + "' exited with code " + std::to_string(exit_code) + ".";
+      if (reported) {
+        stop_error = *reported;
+      } else if (!runner.host_handshake_err.empty()) {
+        stop_error = runner.host_handshake_err;
+      } else {
+        stop_error = "Module host '" + runner.key + "' exited with code " + std::to_string(exit_code) + ".";
+      }
     }
 
     if (runner.required && !stop_error.empty() && stop_requested()) {

@@ -1056,6 +1056,7 @@ int Launcher::wait() {
   const uint32_t host_wd_ms = impl_->is_managed_host ? LauncherNotify::watchdog_ms() : 0U;
   const uint32_t host_hb_interval = launcher_heartbeat_interval_ms(host_wd_ms);
   bool host_stopping = false;
+  int host_exit_code = 0;
   uint64_t last_host_hb_ms = 0U;
   auto host_hb_remaining = [&last_host_hb_ms, host_hb_interval](uint64_t now_ms) -> int64_t {
     if (last_host_hb_ms == 0U || now_ms < last_host_hb_ms || now_ms - last_host_hb_ms >= host_hb_interval) {
@@ -1408,7 +1409,7 @@ int Launcher::wait() {
 
       if (done) {
         if (failed) {
-          run->failed = true;
+          host_exit_code = impl_->units.size() > 1U ? kLauncherHostMemberFailureExit : 1;
         }
 
         break;
@@ -1453,7 +1454,7 @@ int Launcher::wait() {
   }
 
   std::lock_guard lock(impl_->mtx);
-  return run->failed ? 1 : 0;
+  return run->failed ? 1 : host_exit_code;
 }
 
 static void sample_schedulers(const std::vector<std::shared_ptr<LauncherScheduler>>& scheds,
