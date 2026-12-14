@@ -613,7 +613,7 @@ cc_binary {
 }
 
 // vlink-test
-cc_library_static {
+cc_library_shared {
     name: "libvlink-test-proto",
     srcs: ["test/idl/*.proto"],
     proto: {
@@ -661,12 +661,12 @@ cc_binary {
         "libvlink-ddsc",
         "libvlink-launcher_api",
         "libvlink-launcher_server",
+        "libvlink-test-proto",
         "libcrypto",
         "libfastrtps",
         "libsqlite",
         "libprotobuf-cpp-full",
     ],
-    static_libs: ["libvlink-test-proto"],
 }
 
 cc_binary {
