@@ -504,14 +504,18 @@ Bytes& Bytes::operator=(const Bytes& target) noexcept {
   }
 
   if (target.offset_ > 0 && target.data_) {
-    Bytes tmp;
-    tmp.process_type(kCreate, nullptr, target.size_, target.offset_, false);
-
-    if VLIKELY (tmp.data_) {
-      std::memcpy(tmp.data_, target.data_, target.size_ + target.offset_);
+    if (is_owner_ && offset_ == target.offset_ && capacity_ == target.size_) {
+      size_ = target.size_;
+    } else if (data_ != target.data_) {
+      process_type(kCreate, nullptr, target.size_, target.offset_, false);
+    } else {
+      *this = Bytes(target);
+      return *this;
     }
 
-    *this = std::move(tmp);
+    if VLIKELY (data_) {
+      std::memmove(data_, target.data_, target.real_size());
+    }
   } else {
     process_type(kDeepCopy, target.data_, target.size_, target.offset_, false);
   }
