@@ -203,7 +203,7 @@ void DdscClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdscFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
+                                             writer_listener_->get_ptr(), is_resp_type);
 
     if VUNLIKELY (!writer_) {
       VLOG_F("Create datawriter failed.");

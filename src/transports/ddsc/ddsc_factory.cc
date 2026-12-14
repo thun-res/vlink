@@ -549,7 +549,7 @@ std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, c
 
 std::shared_ptr<ddsc::DataWriter> DdscFactory::create_datawriter(uint8_t type, const DdscTransport& transport,
                                                                  ddsc::Publisher* publisher, ddsc::Topic* topic,
-                                                                 dds_listener_t* listener) {
+                                                                 dds_listener_t* listener, bool rpc_request) {
   static auto& factory = DdscFactory::get();
 
   if VUNLIKELY (!publisher || !topic) {
@@ -569,6 +569,11 @@ std::shared_ptr<ddsc::DataWriter> DdscFactory::create_datawriter(uint8_t type, c
     }
   } else {
     convert_qos(dds_qos, DdscTransport::find_qos(transport.qos), transport.depth);
+  }
+
+  if (rpc_request) {
+    static constexpr int32_t kAsyncDeliveryPriority = -1;
+    dds_qset_transport_priority(dds_qos, kAsyncDeliveryPriority);
   }
 
   auto writer = std::make_shared<ddsc::DataWriter>(publisher->entity, topic->entity, dds_qos, listener);
