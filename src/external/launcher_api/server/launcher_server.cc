@@ -1669,29 +1669,27 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     impl_->begin_run_locked();
   }
 
-  auto build_announce_pkt = [this, &bounded_cfg_name, &bounded_cfg_path, &self_host, self_pid,
-                             self_start](std::string_view phase_override = {}) -> launcher::InstanceAnnouncePacket {
-    launcher::InstanceAnnouncePacket pkt;
-    pkt.name = bounded_cfg_name;
-    pkt.pid = self_pid;
-    pkt.start_time = self_start;
-    pkt.hostname = self_host;
-    pkt.config_path = bounded_cfg_path;
+  const auto fill_identity = [this, &bounded_cfg_name, &self_host, self_pid, self_start](auto& info,
+                                                                                         bool stopping = false) {
+    info.name = bounded_cfg_name;
+    info.pid = self_pid;
+    info.start_time = self_start;
+    info.hostname = self_host;
 
-    const bool is_starting_now = impl_->starting.load(std::memory_order_acquire);
-    const bool is_running_now = !is_starting_now && is_running();
+    const bool active = !stopping && !impl_->stop_requested();
 
-    if (!phase_override.empty()) {
-      pkt.phase = std::string(phase_override);
-    } else if (is_starting_now) {
-      pkt.phase = "starting";
-    } else if (is_running_now) {
-      pkt.phase = "running";
+    if (active && impl_->starting.load(std::memory_order_acquire)) {
+      info.phase = "starting";
     } else {
-      pkt.phase = "stopping";
+      info.running = active && is_running();
+      info.phase = info.running ? "running" : "stopping";
     }
+  };
 
-    pkt.running = phase_override.empty() ? is_running_now : false;
+  auto build_announce_pkt = [this, &fill_identity, &bounded_cfg_path](bool stopping = false) {
+    launcher::InstanceAnnouncePacket pkt;
+    fill_identity(pkt, stopping);
+    pkt.config_path = bounded_cfg_path;
 
     std::lock_guard lock(impl_->mtx);
     pkt.proxy_enabled = impl_->proxy_active;
@@ -1721,33 +1719,17 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     return pkt;
   };
 
-  auto build_status_resp = [this, &bounded_cfg_name, &bounded_cfg_path, &self_host, self_pid, self_start,
-                            prestart_shm_proxy](const launcher::StatusReqPacket& req) -> InstanceInfo {
+  auto build_status_resp = [this, &fill_identity, &bounded_cfg_path,
+                            prestart_shm_proxy](const launcher::StatusReqPacket& req) {
     InstanceInfo resp;
-    resp.name = bounded_cfg_name;
-    resp.pid = self_pid;
+    fill_identity(resp);
 
     if (req.identity_only) {
       resp.proxy_use_iox = prestart_shm_proxy;
       return resp;
     }
 
-    resp.start_time = self_start;
-    resp.hostname = self_host;
     resp.config_path = bounded_cfg_path;
-
-    const bool is_starting_now = impl_->starting.load(std::memory_order_acquire);
-    const bool is_running_now = !is_starting_now && is_running();
-
-    if (is_starting_now) {
-      resp.phase = "starting";
-    } else if (is_running_now) {
-      resp.phase = "running";
-    } else {
-      resp.phase = "stopping";
-    }
-
-    resp.running = is_running_now;
 
     std::vector<std::shared_ptr<LauncherScheduler>> scheds;
 
@@ -1976,7 +1958,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
   } channels;
 
   if (register_state) {
-    channels.final_stopping_pkt = [&build_announce_pkt]() { return build_announce_pkt("stopping"); };
+    channels.final_stopping_pkt = [&build_announce_pkt]() { return build_announce_pkt(true); };
     channels.ctl_loop.set_name("launcher-ctl");
     channels.ctl_loop_started = channels.ctl_loop.async_run();
 

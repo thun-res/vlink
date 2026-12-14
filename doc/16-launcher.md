@@ -277,7 +277,7 @@ vlink-launcher restart-group robot-stack-demo perception
 vlink-launcher events robot-stack-demo --group perception --last 10
 ```
 
-`start-unit` / `stop-unit` / `restart-unit` 操作单个单元，`start-group` / `stop-group` / `restart-group` 操作本次启动选中的组成员。成员全部被过滤时返回 `EXCLUDED`。控制请求以 `request_id` 关联生命周期事件。服务端跳过排队期间已过期的请求并记录 `control_expired`。客户端超时不会撤销已开始的操作，可通过 `events` 核对执行结果。`events` 按记录中的 `--unit` 和 `--group` 取交集，再用 `--last` 选最近的事件。组操作以 `@组名` 标识。
+`start-unit` / `stop-unit` / `restart-unit` 操作单个单元，`start-group` / `stop-group` / `restart-group` 操作本次启动选中的组成员。成员全部被过滤时返回 `EXCLUDED`。控制请求以 `request_id` 关联生命周期事件。服务端跳过排队期间已过期的请求并记录 `control_expired`。`TIMEOUT` 表示等待超时，`RPC_FAILED` 表示控制调用提前失败。两者都不能证明操作未执行，可通过 `events` 核对。`events` 按记录中的 `--unit` 和 `--group` 取交集，再用 `--last` 选最近的事件。组操作以 `@组名` 标识。
 
 例如维护传感器驱动时，先停止依赖它的感知组，恢复时先启动传感器组。以下命令在完整实例运行期间执行。
 
@@ -826,7 +826,7 @@ vlink-launcher stop imu-demo
 
 `serve()` 阻塞至服务退出。运行期由另一进程通过实例名或 PID 连接服务端。`Launcher::wait_instance_ready()` 返回 `ReadyResult`，通过 `ready`、`timed_out` 和 `detail` 判断结果。`LauncherClient::query()` 查询快照，`control()` 执行单元或组操作，`Launcher::stop_instance()` 请求实例停机。完整调用见 [ops_client.cc](../examples/launcher/robot_stack/ops_client.cc)。
 
-`LauncherClient` 首次成功查询后绑定本轮 `serve()`。直接调用 `control()` 时，客户端先在控制超时内查询实例标识。实例重启后，即使名称和 PID 不变，也需重新创建客户端或重开 `top`。等待过程中发现同名实例已替换时，`stop` 结束对原实例的等待，`wait-ready` 报告实例已变更。同一管控域内应使用唯一实例名。
+`LauncherClient` 首次成功查询后绑定本轮 `serve()`。直接调用 `control()` 时，客户端先在控制超时内查询实例标识。实例重启后，即使名称和 PID 不变，也需重新创建客户端或重开 `top`。等待过程中发现同名实例已替换时，`stop` 结束对原实例的等待，`wait-ready` 报告实例已变更。未收到停机回执时，仅网络断开不足以确认实例已退出。`wait-ready` 遇到短暂失联会在剩余期限内继续查询。同一管控域内应使用唯一实例名。
 
 以下函数复用一个 `LauncherClient` 查询状态并重启指定单元。查询超时与控制超时分别以毫秒指定，重启超时需覆盖停机和重新启动所需的时间。
 

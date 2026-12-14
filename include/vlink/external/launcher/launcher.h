@@ -824,7 +824,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @param timeout_ms  Maximum wait time for shutdown completion in milliseconds.
    * @param error_msg   Optional output receiving an error on lookup, RPC, or timeout failure.
    * @param transport   Optional VLink transport/domain override.
-   * @return @c true when the original instance disappears or is replaced within @p timeout_ms.
+   * @return @c true on confirmed shutdown or replacement of the original instance. Network loss alone
+   *         does not confirm shutdown when the stop request was not acknowledged.
    */
   [[nodiscard]] static bool stop_instance(std::string_view target, uint32_t timeout_ms = 5000U,
                                           std::string* error_msg = nullptr,

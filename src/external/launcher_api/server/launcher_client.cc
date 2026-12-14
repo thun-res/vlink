@@ -49,6 +49,7 @@
 namespace vlink {
 
 static constexpr uint32_t kNumericTargetSettleMs = 300U;
+static constexpr uint32_t kStopProbeTimeoutMs = 250U;
 static constexpr int64_t kPollIntervalMs = 30;
 
 // Launcher::TransportConfig
@@ -206,6 +207,21 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(const launch
 
 // LauncherClient::Impl
 struct LauncherClient::Impl final {
+  struct InstanceProbe final {
+    int32_t local_pid{0};
+    uint64_t start_time{0U};
+    bool stopping{false};
+
+    [[nodiscard]] bool exited() const {
+      if (local_pid <= 0) {
+        return false;
+      }
+
+      const auto current = Utils::get_process_start_time(local_pid);
+      return current != Utils::kUnknownProcessStartTime && current != start_time;
+    }
+  };
+
   std::string raw_target;
   int32_t target_pid{0};
   launcher::TransportOpts tr_opts;
@@ -434,7 +450,7 @@ struct LauncherClient::Impl final {
   }
 
   bool query_internal(Launcher::InstanceInfo* out, const DeadlineTimer& deadline, uint32_t max_events, bool include_dag,
-                      std::string* error_msg, std::string* error_code = nullptr) {
+                      std::string* error_msg, std::string* error_code = nullptr, InstanceProbe* probe = nullptr) {
     auto lock = lock_until(status_mtx, deadline, error_msg, error_code);
     std::string exp_name;
     int32_t exp_pid = 0;
@@ -502,6 +518,17 @@ struct LauncherClient::Impl final {
       proxy_use_iox = resp.info.proxy_use_iox;
       target_lock.unlock();
       (void)watch_roudi(status_cli);
+
+      if (probe && tr_opts.native_mode && !resp.info.hostname.empty() && resp.info.start_time != 0U &&
+          resp.info.start_time != Utils::kUnknownProcessStartTime && resp.info.hostname == Utils::get_host_name() &&
+          Utils::get_process_start_time(resp.info.pid) == resp.info.start_time) {
+        probe->local_pid = resp.info.pid;
+        probe->start_time = resp.info.start_time;
+      }
+    }
+
+    if (probe) {
+      probe->stopping = resp.info.phase == "stopping";
     }
 
     if (out != nullptr) {
@@ -512,7 +539,7 @@ struct LauncherClient::Impl final {
   }
 
   bool control_internal(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
-                        const DeadlineTimer& deadline, uint32_t probe_ms) {
+                        const DeadlineTimer& deadline, InstanceProbe* probe = nullptr) {
     out = Launcher::ControlResult{};
 
     const bool stop = op == Launcher::ControlOp::kStopInstance;
@@ -556,7 +583,7 @@ struct LauncherClient::Impl final {
     }
 
     if (req.instance_id.empty()) {
-      if (!query_internal(nullptr, deadline, 0U, false, &out.message, &out.code)) {
+      if (!query_internal(nullptr, deadline, 0U, false, &out.message, &out.code, probe)) {
         if (out.code.empty()) {
           out.code = "INSTANCE_NOT_FOUND";
         }
@@ -584,18 +611,26 @@ struct LauncherClient::Impl final {
     req.request_id = Uuid::random_hex(12);
     req.op = static_cast<uint8_t>(op);
     req.target = unit_or_group;
-    req.timeout_ms = static_cast<uint32_t>(probe_ms == 0U ? rem : std::min<int64_t>(rem - rem / 3, probe_ms));
+    req.timeout_ms = static_cast<uint32_t>(probe ? std::min<int64_t>(rem - rem / 3, kStopProbeTimeoutMs) : rem);
     req.local_deadline_ms = deadline.deadline();
     req.expected_pid = exp_pid;
     req.target_name = std::move(exp_name);
 
     launcher::ControlRespPacket resp;
+    const DeadlineTimer reply_deadline(req.timeout_ms);
 
     if VUNLIKELY (!cli->invoke(req, resp, std::chrono::milliseconds(req.timeout_ms))) {
       out.request_id = std::move(req.request_id);
-      out.code = "TIMEOUT";
-      out.message = "Timed out after " + std::to_string(req.timeout_ms) + "ms waiting for control reply from '" +
-                    raw_target + "' (request_id=" + out.request_id + ").";
+
+      if (reply_deadline.has_expired()) {
+        out.code = "TIMEOUT";
+        out.message = "Timed out after " + std::to_string(req.timeout_ms) + "ms waiting for control reply from '" +
+                      raw_target + "' (request_id=" + out.request_id + ").";
+      } else {
+        out.code = "RPC_FAILED";
+        out.message = "Control RPC failed for '" + raw_target + "' (request_id=" + out.request_id + ").";
+      }
+
       out.hint =
           "Check final outcome with: vlink-launcher events " + raw_target + " (look for [req=" + out.request_id + "])";
       return false;
@@ -662,52 +697,56 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
   DeadlineTimer total_deadline(static_cast<int64_t>(timeout_ms));
   LauncherClient client(target, transport);
   ControlResult ctl_res;
-  constexpr uint32_t kProbeTimeoutMs = 250U;
+  LauncherClient::Impl::InstanceProbe probe;
 
-  if VUNLIKELY (!client.impl_->control_internal(ControlOp::kStopInstance, "", ctl_res, total_deadline,
-                                                kProbeTimeoutMs) &&
-                (ctl_res.request_id.empty() || (ctl_res.code != "TIMEOUT" && ctl_res.code != "INSTANCE_MISMATCH"))) {
+  if VUNLIKELY (!client.impl_->control_internal(ControlOp::kStopInstance, "", ctl_res, total_deadline, &probe) &&
+                (ctl_res.request_id.empty() ||
+                 (ctl_res.code != "TIMEOUT" && ctl_res.code != "RPC_FAILED" && ctl_res.code != "INSTANCE_MISMATCH"))) {
     launcher_set_error(error_msg, ctl_res.message);
     return false;
   }
 
-  const auto& opts = client.impl_->tr_opts;
   const bool embedded = client.impl_->proxy_use_iox && ctl_res.code != "INSTANCE_MISMATCH";
-  const bool shm_status = embedded && launcher::resolve_channel_scheme(opts.status_url, opts) == "shm";
-  const bool shm_stop = embedded && launcher::resolve_channel_scheme(opts.control_url, opts) == "shm";
-  bool saw_status = false;
+  const auto uses_shm = [](const auto& node) { return node.get_transport_type() == TransportType::kShm; };
+  const bool shm_status = embedded && client.impl_->status_cli->visit(uses_shm);
+  const bool shm_stop = embedded && client.impl_->stop_cli->visit(uses_shm);
 
   while (true) {
     if (shm_status && !client.impl_->is_status_connected()) {
       return true;
     }
 
-    const int64_t rem = total_deadline.remaining_time();
-
-    if (rem <= 0) {
-      break;
-    }
-
     if (shm_stop && !shm_status && client.impl_->stop_cli && !client.impl_->is_stop_connected()) {
       client.impl_->stop_cli.reset();
     }
 
-    const auto probe_ms = shm_status || (shm_stop && client.impl_->stop_cli) ? kPollIntervalMs : kProbeTimeoutMs;
+    const int64_t rem = total_deadline.remaining_time();
+    const auto probe_ms = shm_status || (shm_stop && client.impl_->stop_cli) ? kPollIntervalMs : kStopProbeTimeoutMs;
     const DeadlineTimer probe_deadline(std::min(rem, probe_ms));
 
     std::string code;
 
-    if (!client.impl_->query_internal(nullptr, probe_deadline, 0U, false, nullptr, &code)) {
-      if (code == "INSTANCE_REPLACED" || (!client.impl_->is_status_connected() && !client.impl_->is_stop_connected())) {
+    if (rem <= 0 || !client.impl_->query_internal(nullptr, probe_deadline, 0U, false, nullptr, &code, &probe)) {
+      if (code == "INSTANCE_REPLACED" || probe.exited()) {
         return true;
       }
-    } else {
-      if (ctl_res.code == "INSTANCE_MISMATCH") {
-        launcher_set_error(error_msg, ctl_res.message);
-        return false;
-      }
 
-      saw_status = true;
+      if (!client.impl_->is_status_connected() && (shm_status || !client.impl_->is_stop_connected())) {
+        if (ctl_res.ok || probe.stopping || shm_status || shm_stop) {
+          return true;
+        }
+
+        if (probe.local_pid == 0) {
+          break;
+        }
+      }
+    } else if (ctl_res.code == "INSTANCE_MISMATCH" || (ctl_res.code == "RPC_FAILED" && !probe.stopping)) {
+      launcher_set_error(error_msg, ctl_res.message);
+      return false;
+    }
+
+    if (rem <= 0 || (!probe.stopping && probe.local_pid == 0 && ctl_res.code == "RPC_FAILED")) {
+      break;
     }
 
     if (!probe_deadline.has_expired()) {
@@ -715,8 +754,9 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
     }
   }
 
-  if ((ctl_res.ok || saw_status) && !client.impl_->is_status_connected() && !client.impl_->is_stop_connected()) {
-    return true;
+  if (!ctl_res.ok && !probe.stopping) {
+    launcher_set_error(error_msg, ctl_res.message);
+    return false;
   }
 
   launcher_set_error(error_msg, "Timed out waiting for '" + std::string(target) + "' to exit.");
@@ -741,9 +781,8 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
     return {false, false, std::move(client.impl_->init_error)};
   }
 
-  bool ever_seen = false;
   const int32_t target_pid = client.impl_->target_pid;
-  int consecutive_query_fails = 0;
+  LauncherClient::Impl::InstanceProbe probe;
   std::string last_detail;
 
   while (true) {
@@ -773,50 +812,24 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
 
     std::string code;
 
-    if (!client.impl_->query_internal(&info, query_deadline, 0U, false, &qerr, &code)) {
+    if (!client.impl_->query_internal(&info, query_deadline, 0U, false, &qerr, &code, &probe)) {
       if VUNLIKELY (!code.empty() && code != "TIMEOUT") {
         return {false, false, std::move(qerr)};
+      }
+
+      if (probe.exited()) {
+        return {false, false, "Launcher instance '" + std::string(target) + "' exited before ready."};
       }
 
       if (!qerr.empty()) {
         last_detail = std::move(qerr);
       }
 
-      ++consecutive_query_fails;
-
-      constexpr uint32_t kProbeMs = 350U;
-
-      if (ever_seen && consecutive_query_fails >= 3 && deadline.remaining_time() >= kProbeMs) {
-        bool still_present = false;
-
-        try {
-          std::string discovery_error;
-          const auto live = list_instances_with_opts(client.impl_->tr_opts, kProbeMs, &discovery_error);
-
-          if VUNLIKELY (!discovery_error.empty()) {
-            return {false, false, std::move(discovery_error)};
-          }
-
-          still_present = std::any_of(live.begin(), live.end(), [target, target_pid](const InstanceInfo& inst) {
-            return inst.name == target || (target_pid > 0 && inst.pid == target_pid);
-          });
-        } catch (const Exception::RuntimeError& ex) {
-          return {false, false, ex.what()};
-        }
-
-        if (!still_present && deadline.remaining_time() > 0) {
-          return {false, false, "Launcher instance '" + std::string(target) + "' exited before ready."};
-        }
-      }
-
       wait_for_next_poll(deadline);
       continue;
     }
 
-    ever_seen = true;
-    consecutive_query_fails = 0;
-
-    if VUNLIKELY (info.phase == "stopping" || (!info.running && info.phase != "starting")) {
+    if VUNLIKELY (probe.stopping || (!info.running && info.phase != "starting")) {
       return {false, false, "Launcher instance '" + info.name + "' is stopping or failed during startup."};
     }
 
@@ -950,7 +963,7 @@ bool LauncherClient::control(Launcher::ControlOp op, std::string_view unit_or_gr
                              uint32_t timeout_ms, std::string* error_msg) {
   DeadlineTimer deadline(static_cast<int64_t>(timeout_ms));
 
-  if (!impl_->control_internal(op, unit_or_group, out, deadline, 0U)) {
+  if (!impl_->control_internal(op, unit_or_group, out, deadline)) {
     launcher_set_error(error_msg, out.message);
     return false;
   }
