@@ -1209,6 +1209,9 @@ TEST_SUITE("launcher") {
     diag.config.cpus = {0U, 2U};
     Bytes bytes;
     launcher::StatusRespPacket received;
+    CHECK_FALSE((received << bytes));
+    launcher::NotifyRespPacket notify;
+    CHECK_FALSE((notify << bytes));
     REQUIRE((packet >> bytes));
     REQUIRE((received << bytes));
     CHECK(received.info.schedulers.at(0).config.cpus == diag.config.cpus);

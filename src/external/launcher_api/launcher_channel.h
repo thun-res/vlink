@@ -59,6 +59,11 @@ inline bool encode_to_bytes(const T& src, Bytes& des, size_t initial_capacity = 
 
 template <typename T>
 inline bool decode_from_bytes(const Bytes& src, T& des) noexcept {
+  if VUNLIKELY (src.begin() == src.end()) {
+    des = T{};
+    return false;
+  }
+
   return bitsery_codec::decode_from_bytes(src, des, "LauncherProtocol");
 }
 

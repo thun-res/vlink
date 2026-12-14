@@ -171,7 +171,7 @@ struct NotifyClientState final {
 
     if (kind == launcher::kNotifyAttach) {
       attached = true;
-    } else if (kind == launcher::kNotifyReady) {
+    } else if (kind == launcher::kNotifyReady || kind == launcher::kNotifyStopping) {
       ready_pending.store(false, std::memory_order_release);
     }
 
