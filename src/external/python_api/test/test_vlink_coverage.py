@@ -874,9 +874,12 @@ def test_launcher_bindings():
         assert invalid_sched.add_task("blocked", lambda: None, ["missing"])
         graph_errors = []
         rejected = []
+        capacity = []
 
         def on_scheduler_error(level, message):
-            if "Invalid DAG" in message:
+            if "Timer is full" in message:
+                capacity.append(err_sched.stats().running)
+            elif "Invalid DAG" in message:
                 graph_errors.append(len(invalid_sched.task_stats()))
             elif "DAG task" in message:
                 expect_launcher_error(err_sched.stop, match="own callback")
@@ -892,6 +895,11 @@ def test_launcher_bindings():
             assert graph_errors == [1]
             assert err_sched.step()
             assert rejected == ["stop"]
+            _vlink.Logger.set_console_level(_vlink.LogLevel.Warn)
+            timers = [err_sched.add_timer(60000, lambda: None) for _ in range(100)]
+            assert all(timers) and not err_sched.add_timer(60000, lambda: None)
+            assert capacity == [True]
+            assert all(err_sched.cancel_timer(timer) for timer in timers)
         finally:
             _vlink.Logger.register_console_handler(None)
             _vlink.Logger.set_console_level(console_level)

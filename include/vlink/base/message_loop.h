@@ -712,7 +712,7 @@ class VLINK_EXPORT MessageLoop {
 
   bool process_priority_task(bool block, bool reuse_queue);
 
-  int64_t process_timer_task(std::vector<Callback>& dropped_tasks);
+  int64_t process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks);
 
   void drop_pending_tasks();
 

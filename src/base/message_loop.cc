@@ -404,15 +404,17 @@ bool MessageLoop::spin_once(bool block) {
     guard.owner = this;
   }
 
+  bool processed = false;
+
   if (impl_->type == kNormalType) {
-    return process_normal_task(block, false);
+    processed = process_normal_task(block, false);
   } else if (impl_->type == kLockfreeType) {
-    return process_lockfree_task(block, false);
+    processed = process_lockfree_task(block, false);
   } else if (impl_->type == kPriorityType) {
-    return process_priority_task(block, false);
-  } else {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    processed = process_priority_task(block, false);
   }
+
+  return processed && !impl_->is_quitting();
 }
 
 bool MessageLoop::quit(bool force) { return do_quit(force, impl_->quit_cv); }
@@ -545,6 +547,7 @@ void MessageLoop::reset_lockfree_capacity() {
   std::unique_lock lock(impl_->mtx);
 
   if VUNLIKELY (impl_->is_running.load(std::memory_order_acquire)) {
+    lock.unlock();
     CLOG_E("MessageLoop: reset_lockfree_capacity called while running (%s).", impl_->name.c_str());
     return;
   }
@@ -554,6 +557,7 @@ void MessageLoop::reset_lockfree_capacity() {
   });
 
   if VUNLIKELY (!drained) {
+    lock.unlock();
     CLOG_E("MessageLoop: reset_lockfree_capacity skipped, producers still in flight (%s).", impl_->name.c_str());
     return;
   }
@@ -882,13 +886,14 @@ bool MessageLoop::is_idle_with_workers(const std::atomic_size_t& pending_tasks) 
 }
 
 bool MessageLoop::add_timer(Timer* timer) {
-  std::lock_guard lock(impl_->mtx);
+  std::unique_lock lock(impl_->mtx);
 
   if VUNLIKELY (impl_->is_quitting() || timer->is_cancelled()) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   if VUNLIKELY (impl_->timer_set.size() >= get_max_timer_count()) {
+    lock.unlock();
     CLOG_W("MessageLoop: Timer is full (%s).", impl_->name.c_str());
     return false;
   }
@@ -933,14 +938,14 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
   };
 
   auto blocks_loop_thread = [this, overflow_policy]() -> bool {
-    if ((overflow_policy == TaskOverflowPolicy::kBlock ||
-         impl_->strategy.load(std::memory_order_acquire) == kBlockStrategy) &&
-        MessageLoop::is_in_same_thread()) {
-      CLOG_E("MessageLoop: blocking post from the loop thread would deadlock (%s).", impl_->name.c_str());
-      return true;
-    }
+    return (overflow_policy == TaskOverflowPolicy::kBlock ||
+            impl_->strategy.load(std::memory_order_acquire) == kBlockStrategy) &&
+           MessageLoop::is_in_same_thread();
+  };
 
-    return false;
+  auto reject_blocking_post = [this, &reject]() {
+    CLOG_E("MessageLoop: blocking post from the loop thread would deadlock (%s).", impl_->name.c_str());
+    return reject();
   };
 
   auto wait_for_capacity = [this, &is_cancelled, overflow_policy, submission](auto&& has_capacity) {
@@ -1018,7 +1023,7 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
 
       if VUNLIKELY (is_full) {
         if VUNLIKELY (blocks_loop_thread()) {
-          return reject();
+          return reject_blocking_post();
         }
 
         if (impl_->strategy.load(std::memory_order_acquire) == kOptimizationStrategy &&
@@ -1096,7 +1101,8 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
       MessageLoop& loop;
       Impl& impl_ref;
       bool pushed{false};
-    } producer_guard(*this);
+    };
+    std::optional<ProducerGuard> producer_guard(std::in_place, *this);
 
     auto rollback_lockfree_task = [this]() {
       const size_t prev = impl_->lockfree_task_count.fetch_sub(1U, std::memory_order_acq_rel);
@@ -1127,11 +1133,14 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
       }
 
       if VUNLIKELY (!push_lockfree_task(std::move(callback))) {
-        rollback_lockfree_task();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return reject();           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        rollback_lockfree_task();
+        producer_guard.reset();
+        CLOG_E("MessageLoop: Failed to push lockfree task after %d retries (%s).", kMaxLockfreePushRetry,
+               impl_->name.c_str());
+        return reject();
       }
 
-      producer_guard.pushed = true;
+      producer_guard->pushed = true;
       return true;
     };
 
@@ -1175,7 +1184,8 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
 
       if VUNLIKELY (is_full) {
         if VUNLIKELY (blocks_loop_thread()) {
-          return reject();
+          producer_guard.reset();
+          return reject_blocking_post();
         }
 
         if (impl_->strategy.load(std::memory_order_acquire) == kOptimizationStrategy &&
@@ -1197,6 +1207,7 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
           }
 
           is_full = false;
+          producer_guard.reset();
           CLOG_W("MessageLoop: Task is full, removed top data (%s).", impl_->name.c_str());
           break;
         }
@@ -1253,7 +1264,7 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
 
       if VUNLIKELY (is_full) {
         if VUNLIKELY (blocks_loop_thread()) {
-          return reject();
+          return reject_blocking_post();
         }
 
         if (impl_->strategy.load(std::memory_order_acquire) == kOptimizationStrategy &&
@@ -1423,11 +1434,7 @@ bool MessageLoop::push_lockfree_task(Callback&& callback) {
     Utils::yield_cpu();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  // LCOV_EXCL_START GCOVR_EXCL_START
-  CLOG_E("MessageLoop: Failed to push lockfree task after %d retries (%s).", kMaxLockfreePushRetry,
-         impl_->name.c_str());
   return false;
-  // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 }
 
 void MessageLoop::push_priority_task(Callback&& callback, uint16_t priority, bool droppable) {
@@ -1609,7 +1616,7 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
       impl_->manual_spin_waiting.store(!impl_->is_running.load(std::memory_order_acquire), std::memory_order_release);
     }
 
-    const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(dropped_tasks);
+    const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(lock, dropped_tasks);
 
     finish_batch(reuse_queue);
 
@@ -1731,7 +1738,7 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
     impl_->manual_spin_waiting.store(!impl_->is_running.load(std::memory_order_acquire), std::memory_order_release);
   }
 
-  const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(dropped_tasks);
+  const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(lock, dropped_tasks);
 
   finish_batch(allow_burst);
 
@@ -1860,7 +1867,7 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
       impl_->manual_spin_waiting.store(!impl_->is_running.load(std::memory_order_acquire), std::memory_order_release);
     }
 
-    const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(dropped_tasks);
+    const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(lock, dropped_tasks);
 
     finish_batch(reuse_queue);
 
@@ -1888,7 +1895,10 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
   }
 }
 
-int64_t MessageLoop::process_timer_task(std::vector<Callback>& dropped_tasks) {
+int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks) {
+  bool dropped = false;
+  bool blocked = false;
+  bool push_failed = false;
   int64_t invoke_count = 0;
   int64_t remain_loop_count = 0;
   int64_t interval_time = 0;
@@ -1994,12 +2004,12 @@ int64_t MessageLoop::process_timer_task(std::vector<Callback>& dropped_tasks) {
           if VUNLIKELY (impl_->normal_queue->size() >= get_max_task_count()) {
             // LCOV_EXCL_START GCOVR_EXCL_START
             if (!drop_one_normal_task(dropped_tasks)) {
-              CLOG_W("MessageLoop: Timer task is full and no task can be dropped (%s).", impl_->name.c_str());
+              blocked = true;
               capacity_blocked = true;
               break;
             }
 
-            CLOG_W("MessageLoop: Timer task is full, removed top data (%s).", impl_->name.c_str());
+            dropped = true;
             // LCOV_EXCL_STOP GCOVR_EXCL_STOP
           }
 
@@ -2010,18 +2020,19 @@ int64_t MessageLoop::process_timer_task(std::vector<Callback>& dropped_tasks) {
           // LCOV_EXCL_START GCOVR_EXCL_START
           if VUNLIKELY (!reserve_lockfree_task()) {
             if (!drop_one_lockfree_task(dropped_tasks, true)) {
-              CLOG_W("MessageLoop: Timer task is full and no task can be dropped (%s).", impl_->name.c_str());
+              blocked = true;
               capacity_blocked = true;
               break;
             }
 
-            CLOG_W("MessageLoop: Timer task is full, removed top data (%s).", impl_->name.c_str());
+            dropped = true;
           }
 
           auto task = make_timer_task();
 
           if VUNLIKELY (!push_lockfree_task(std::move(task))) {
             release_lockfree_task();
+            push_failed = true;
 
             if (transfer) {
               timer->set_callback(std::move(task));
@@ -2038,12 +2049,12 @@ int64_t MessageLoop::process_timer_task(std::vector<Callback>& dropped_tasks) {
                         get_max_task_count()) {
             // LCOV_EXCL_START GCOVR_EXCL_START
             if (!drop_one_priority_task(dropped_tasks)) {
-              CLOG_W("MessageLoop: Timer task is full and no droppable task exists (%s).", impl_->name.c_str());
+              blocked = true;
               capacity_blocked = true;
               break;
             }
 
-            CLOG_W("MessageLoop: Timer task is full, removed top data (%s).", impl_->name.c_str());
+            dropped = true;
             // LCOV_EXCL_STOP GCOVR_EXCL_STOP
           }
 
@@ -2093,6 +2104,25 @@ int64_t MessageLoop::process_timer_task(std::vector<Callback>& dropped_tasks) {
     }
 
     ++iter;
+  }
+
+  if VUNLIKELY (dropped || blocked || push_failed) {
+    lock.unlock();
+
+    if (dropped) {
+      CLOG_W("MessageLoop: Timer task is full, removed top data (%s).", impl_->name.c_str());
+    }
+
+    if (blocked) {
+      CLOG_W("MessageLoop: Timer task is full and no task can be dropped (%s).", impl_->name.c_str());
+    }
+
+    if (push_failed) {
+      CLOG_E("MessageLoop: Failed to push lockfree task after %d retries (%s).", kMaxLockfreePushRetry,
+             impl_->name.c_str());
+    }
+
+    lock.lock();
   }
 
   return next_deadline_ns;

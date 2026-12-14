@@ -35,11 +35,13 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/logger.h"
 #include "./base/timer.h"
 
 namespace {
@@ -1476,7 +1478,12 @@ TEST_SUITE("base-MessageLoop") {
         timer.start();
       }));
 
+      const auto level = Logger::get_console_level();
+      Logger::set_console_level(Logger::kWarn);
+      Logger::register_console_handler([&loop](Logger::Level, std::string_view) { (void)loop.get_task_count(); });
       CHECK(loop.spin_once(false));
+      Logger::register_console_handler(nullptr);
+      Logger::set_console_level(level);
       CHECK_EQ(loop.get_task_count(), 1U);
       CHECK(loop.spin_once(false));
       CHECK_EQ(timer_calls, 1);
