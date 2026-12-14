@@ -347,6 +347,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string host_bin;                  ///< Optional explicit host binary path (programmatic override).
     uint32_t stop_timeout_ms{3000U};       ///< Default graceful shutdown timeout (ms).
     uint32_t start_timeout_ms{10000U};     ///< Default startup budget (ms). Zero leaves no time for readiness.
+    std::string log_center_url;            ///< Receive launcher_log records on this URL. Empty disables collection.
     TransportConfig transport;             ///< Internal VLink transport configuration (default @c dds or fallback).
     ProxyConfig proxy;                     ///< Embedded @c ProxyServer / Iceoryx RouDi configuration.
     LauncherScheduler::Config scheduler;   ///< Default in-process scheduler configuration.

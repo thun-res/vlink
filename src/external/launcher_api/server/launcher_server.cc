@@ -181,6 +181,8 @@ bool Launcher::Impl::can_modify_config(std::string* error_msg) const {
 
 bool Launcher::Impl::set_config_impl(Config&& cfg, std::optional<std::string_view> path, std::string* error_msg,
                                      const Filter& filter, const LauncherPlan& plan) {
+  cfg.log_center_url = Helpers::trim_string(cfg.log_center_url);
+
   if VUNLIKELY (!launcher_validate_config(cfg, filter, error_msg, is_managed_host, plan)) {
     return false;
   }
@@ -385,6 +387,7 @@ void Launcher::Impl::shutdown_all_four_phases() {
   }
 
   notify_to_close.reset();
+  log_center.reset();
 
   if (!defer_proxy_stop) {
     stop_embedded_proxy();
@@ -823,7 +826,7 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
     return false;
   }
 
-  if VUNLIKELY (!start_notify_rpc_server(error_msg)) {
+  if VUNLIKELY (!start_log_center(error_msg) || !start_notify_rpc_server(error_msg)) {
     shutdown_all_four_phases();
     return false;
   }

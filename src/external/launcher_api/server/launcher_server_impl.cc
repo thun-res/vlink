@@ -232,6 +232,70 @@ bool Launcher::Impl::stops_launcher_on_exit(const UnitRuntime& unit) const noexc
   return !is_managed_host && (unit.required || active_unit_order.size() == 1U);
 }
 
+static void receive_log(const launcher::LogPacket& packet) {
+  const auto level = packet.level == Logger::kFatal ? Logger::kError : static_cast<Logger::Level>(packet.level);
+
+  if (!Logger::is_writable(level)) {
+    return;
+  }
+
+  const auto timestamp = Helpers::format_date(static_cast<int64_t>(packet.timestamp_ns));
+  std::string line;
+  line.reserve(timestamp.size() + packet.hostname.size() + packet.app.size() + packet.text.size() + 32U);
+  line.append("[").append(timestamp).append(" ").append(packet.hostname).append("/").append(packet.app);
+  line.append("#").append(std::to_string(packet.pid)).append("] ");
+  if (packet.level == Logger::kFatal) {
+    line += "[FATAL] ";
+  }
+
+  line += packet.text;
+  launcher_sanitize_line(line);
+
+  switch (level) {
+    case Logger::kTrace:
+      Logger::print<Logger::kTrace>(line);
+      break;
+    case Logger::kDebug:
+      Logger::print<Logger::kDebug>(line);
+      break;
+    case Logger::kInfo:
+      Logger::print<Logger::kInfo>(line);
+      break;
+    case Logger::kWarn:
+      Logger::print<Logger::kWarn>(line);
+      break;
+    default:
+      Logger::print<Logger::kError>(line);
+      break;
+  }
+}
+
+bool Launcher::Impl::start_log_center(std::string* error_msg) {
+  if (config.log_center_url.empty()) {
+    return true;
+  }
+
+  const auto plugin = launcher_to_lower_ascii(Logger::extract_filename(Utils::get_env("VLINK_LOG_PLUGIN")));
+
+  if (plugin == "launcher_log" || plugin == "liblauncher_log.so" || plugin == "liblauncher_log.dylib" ||
+      plugin == "launcher_log.dll" || plugin == "liblauncher_log.dll") {
+    launcher_set_error(error_msg, "The log center cannot forward its own logs through launcher_log.");
+    return false;
+  }
+
+  if (!launcher::open_log_channel(log_center, config.log_center_url, launcher::to_transport_opts(config.transport),
+                                  error_msg)) {
+    return false;
+  }
+
+  if (!log_center->listen(receive_log)) {
+    launcher_set_error(error_msg, "Failed to subscribe to launcher logs.");
+    return false;
+  }
+
+  return true;
+}
+
 bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
   if (runners.empty()) {
     return true;
@@ -1404,6 +1468,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   Process::EnvironmentMap env_map = is_host ? Process::EnvironmentMap{} : raw_spec->env;
   env_map.try_emplace("VLINK_LAUNCHER_KEY");
   env_map.try_emplace("VLINK_LAUNCHER_NOTIFY_URL");
+  env_map[std::string(launcher::kEnvParentName)] = config.name;
   env_map[std::string(launcher::kEnvNotifyUrl)] = notify_transport.notify_url;
   env_map[std::string(launcher::kEnvNotifyKey)] = runner.key;
   env_map[std::string(launcher::kEnvNotifyGen)] = std::to_string(gen);

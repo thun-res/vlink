@@ -1003,10 +1003,10 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
       return manifest_error(error_msg, *launcher_node, "[launcher] must be a table.");
     }
 
-    static constexpr std::array<std::string_view, 16> kLauncherAllowed = {
-        "name",        "plugin_dirs", "stop_timeout_ms", "start_timeout_ms", "url_prefix", "announce_url", "status_url",
-        "control_url", "notify_url",  "domain_id",       "native_mode",      "security",   "security_key", "allow_ip",
-        "peer_ip",     "remaps"};
+    static constexpr std::array<std::string_view, 17> kLauncherAllowed = {
+        "name",         "plugin_dirs", "stop_timeout_ms", "start_timeout_ms", "url_prefix",   "announce_url",
+        "status_url",   "control_url", "notify_url",      "domain_id",        "native_mode",  "security",
+        "security_key", "allow_ip",    "peer_ip",         "remaps",           "log_center_url"};
     const auto& tbl = *launcher_node->as_table();
 
     if (!check_allowed_keys(tbl, kLauncherAllowed, "[launcher]", error_msg)) {
@@ -1031,6 +1031,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
 
     if (!parse_integer_field(tbl, "stop_timeout_ms", "[launcher]", out_config.stop_timeout_ms, present, error_msg) ||
         !parse_integer_field(tbl, "start_timeout_ms", "[launcher]", out_config.start_timeout_ms, present, error_msg) ||
+        !parse_string_field(tbl, "log_center_url", "[launcher]", out_config.log_center_url, present, error_msg) ||
         !parse_string_field(tbl, "url_prefix", "[launcher]", out_config.transport.url_prefix, present, error_msg) ||
         !parse_string_field(tbl, "announce_url", "[launcher]", out_config.transport.announce_url, present, error_msg) ||
         !parse_string_field(tbl, "status_url", "[launcher]", out_config.transport.status_url, present, error_msg) ||

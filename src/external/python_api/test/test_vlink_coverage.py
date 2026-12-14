@@ -821,12 +821,14 @@ def test_launcher_bindings():
     override.mode = _vlink.LauncherScheduler.Mode.Deterministic
     module.scheduler = override
     config.modules = [module]
+    config.log_center_url = "dds://launcher/log"
     with _vlink.Launcher() as launcher:
         assert launcher.set_config(config), launcher.last_error()
         assert launcher.startup_order() == ["planner"]
         tasks = launcher.export_dot(schedulers=True)
         assert "planner" in tasks and "dedicated" in tasks
         snapshot = launcher.config()
+        assert snapshot.log_center_url == config.log_center_url
         saved = snapshot.modules[0]
         snapshot.modules = []
         assert launcher.config().modules[0].name == "planner"

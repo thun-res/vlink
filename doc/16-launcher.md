@@ -464,6 +464,24 @@ vlink-launcher stop demo -d 7
 
 跨机管控需在两端配置 `--remote`，按需指定 `--allow-ip`、`--peer-ip`。启用加密时，跨机模式或显式指定非回环网络地址都需要两端配置相同的非空 `security_key` 或 `VLINK_LAUNCHER_KEY`。父子进程通知使用独立的会话密钥。实例不可见时，核对 `--no-state`、`--url-prefix`、域、加密设置及自定义通道 URL。
 
+### 16.4.4 集中接收 Logger 日志
+
+同进程的模块直接使用所在进程的 Logger。要汇聚其他进程的日志，在接收端的 `[launcher]` 中设置 `log_center_url`，默认关闭。日志通道与管控通道地址独立。同机可用 `shm://launcher/log?depth=64`，需运行 RouDi。跨机可用 `dds://launcher/log?domain=42&depth=64`。
+
+[示例清单](../src/external/launcher_api/etc/launcher_example.toml)给出了配对配置。共享库构建时编译 `launcher_log` 和 `example_launcher_watchdog_service`。取消一条 `log_center_url` 的注释，再启用 `health_service` 下的 `[process.env]`、`VLINK_LOG_PLUGIN` 和对应的 `VLINK_LAUNCHER_LOG_URL`。两端的完整地址要一致。SHM 还可通过 `[proxy]` 的 `use_iox = true` 启动内嵌 RouDi。
+
+独立启动的发送端也可直接设置以下环境变量。业务代码仍调用 Logger。
+
+```bash
+export VLINK_PLUGIN_DIR="$VLINK_ROOT_DIR/lib"
+export VLINK_LOG_PLUGIN=launcher_log
+export VLINK_LAUNCHER_LOG_URL='shm://launcher/log?depth=64'
+```
+
+跨机时，发送端设置 `VLINK_LAUNCHER_NATIVE=0`，接收端使用 `--remote`。日志使用普通发布订阅，以明文发送，请部署在可信网络内并避免记录敏感内容。管控通道的加密设置独立生效。接收端不要启用转发插件。
+
+发送沿用 Logger 文件通道的级别过滤。队列最多保留 256 条待发送记录，满时拒绝新记录。单条正文最多 16 KiB。接收端按来源时间、主机、所属 Launcher 实例、应用和 PID 标记日志，远端 Fatal 按 Error 输出并保留 Fatal 标记。日志转发不保证持久送达，连接建立前的历史记录不补发。
+
 ---
 
 ## 🧩 16.5 统一模块接口与 C++ 插件开发
@@ -1013,6 +1031,7 @@ DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`�
 | `VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL` | 分别指定 4 条管控通道的完整 URL，最长 120 字节。`shm://` 和 `shm2://` 的地址与 `event` 各限 80 字节 |
 | `VLINK_LAUNCHER_NATIVE` / `VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP` | 本机模式、绑定地址与单播对端地址 |
 | `VLINK_LAUNCHER_SECURITY` / `VLINK_LAUNCHER_KEY` | 管控通道加密开关与自定义密钥。启用安全支持时默认开启加密，`intra://` 除外 |
+| `VLINK_LAUNCHER_LOG_URL` | `launcher_log` 明文发送地址，见 §16.4.4 |
 | `VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX` | 内嵌代理与 Iceoryx RouDi 开关 |
 | `VLINK_LAUNCHER_PLUGIN_DIR` | 以逗号分隔插件搜索目录，保留目录内的空格。优先级位于 `plugin_dirs` 之后、`VLINK_PLUGIN_DIR` 之前 |
 | `VLINK_LAUNCHER_HOST_BIN` | 指定托管宿主程序 `vlink-launcher` 的路径 |

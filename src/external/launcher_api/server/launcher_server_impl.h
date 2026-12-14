@@ -53,6 +53,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../launcher_log.h"
 #include "./launcher_internal.h"
 #include "./launcher_process_stats.h"
 #include "./launcher_protocol.h"
@@ -265,6 +266,7 @@ struct Launcher::Impl final {
   Plugin plugin;
   launcher::TransportOpts notify_transport;
   std::shared_ptr<LauncherNotifySrv> notify_srv;
+  std::unique_ptr<Subscriber<launcher::LogPacket>> log_center;
   ConditionVariable notify_cv;
 #ifdef VLINK_ENABLE_PROXY
   std::unique_ptr<ProxyServer> embedded_proxy;
@@ -359,6 +361,8 @@ struct Launcher::Impl final {
   [[nodiscard]] bool stops_launcher_on_exit(const UnitRuntime& unit) const noexcept;
 
   bool start_notify_rpc_server(std::string* error_msg);
+
+  bool start_log_center(std::string* error_msg);
 
   bool start_plugin_unit(size_t unit_idx, std::string* error_msg);
 

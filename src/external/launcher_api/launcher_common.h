@@ -152,17 +152,19 @@ inline std::string launcher_truncate_utf8(std::string_view text, size_t max_byte
   return std::string(text.substr(0U, launcher_utf8_safe_prefix_len(text, max_bytes)));
 }
 
-inline std::string launcher_sanitize_status_text(std::string_view text) {
-  std::string clean(text.substr(0U, launcher_utf8_safe_prefix_len(text, kLauncherMaxStatusLen)));
-
-  for (char& ch : clean) {
+inline void launcher_sanitize_line(std::string& text) {
+  for (char& ch : text) {
     const auto uch = static_cast<unsigned char>(ch);
 
     if VUNLIKELY (uch < 0x20U || uch == 0x7FU) {
       ch = ' ';
     }
   }
+}
 
+inline std::string launcher_sanitize_status_text(std::string_view text) {
+  std::string clean(text.substr(0U, launcher_utf8_safe_prefix_len(text, kLauncherMaxStatusLen)));
+  launcher_sanitize_line(clean);
   return clean;
 }
 
@@ -198,6 +200,7 @@ enum NotifyKind : uint8_t {
   kNotifyDiagnostics = 11,
 };
 
+[[maybe_unused]] static constexpr std::string_view kEnvParentName = "VLINK_LAUNCHER_PARENT_NAME";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyUrl = "VLINK_LAUNCHER_PARENT_NOTIFY_URL";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyKey = "VLINK_LAUNCHER_NOTIFY_KEY";
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyGen = "VLINK_LAUNCHER_NOTIFY_GEN";

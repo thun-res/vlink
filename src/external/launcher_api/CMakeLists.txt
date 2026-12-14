@@ -10,6 +10,11 @@ add_subdirectory(api)
 # launcher_server
 add_subdirectory(server)
 
+# launcher_log
+if(BUILD_SHARED_LIBS)
+  add_subdirectory(log)
+endif()
+
 # launcher_app
 file(GLOB PROJECT_HDRS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.h)
 file(GLOB PROJECT_SRCS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.cc)

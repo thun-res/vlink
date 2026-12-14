@@ -22,6 +22,7 @@
  */
 
 #include <vlink/base/helpers.h>
+#include <vlink/base/logger.h>
 #include <vlink/base/utils.h>
 #include <vlink/external/launcher_api.h>
 
@@ -29,7 +30,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <iostream>
 #include <string>
 #include <thread>
 
@@ -53,13 +53,13 @@ int main(int argc, char** argv) {
       },
       false, false);
 
+  vlink::Logger::init("health_service");
   const bool supervised = vlink::LauncherNotify::is_active();
   const uint32_t wd_ms = vlink::LauncherNotify::watchdog_ms();
   const uint32_t interval_ms = (wd_ms > 0U) ? std::max<uint32_t>(30U, wd_ms / 3U) : 100U;
 
-  std::cout << "[Service pid=" << vlink::Utils::get_pid() << "] supervised=" << (supervised ? "true" : "false")
-            << " watchdog_ms=" << wd_ms << " hang_after=" << hang_after << "\n"
-            << std::flush;
+  CLOG_I("[Service pid=%d] supervised=%s watchdog_ms=%u hang_after=%jd", vlink::Utils::get_pid(),
+         supervised ? "true" : "false", wd_ms, static_cast<intmax_t>(hang_after));
 
   std::this_thread::sleep_for(std::chrono::milliseconds(80));
   (void)vlink::LauncherNotify::set_status("initialized");
@@ -77,14 +77,14 @@ int main(int argc, char** argv) {
 
       (void)vlink::LauncherNotify::heartbeat();
     } else if (beat == hang_after + 1) {
-      std::cout << "[Service pid=" << vlink::Utils::get_pid() << "] simulating hang (stopping heartbeats)...\n"
-                << std::flush;
+      CLOG_W("[Service pid=%d] simulating hang (stopping heartbeats)...", vlink::Utils::get_pid());
       (void)vlink::LauncherNotify::set_status("stalled");
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
   }
 
+  CLOG_I("[Service pid=%d] stopping", vlink::Utils::get_pid());
   (void)vlink::LauncherNotify::stopping();
   vlink::Utils::register_terminate_signal(nullptr, false, false);
   return 0;

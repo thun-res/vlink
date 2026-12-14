@@ -365,6 +365,10 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
       return false;
     }
 
+    if (!launcher::validate_full_channel_url(config.log_center_url, "launcher.log_center_url", error_msg)) {
+      return false;
+    }
+
     const auto tr = launcher::normalize_transport_opts(raw);
     const auto notify_url = tr.notify_url.empty()
                                 ? launcher::make_notify_url(tr, std::string(launcher::kNotifySessionBytes * 2U, '0'))

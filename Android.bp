@@ -286,6 +286,29 @@ cc_library_shared {
     ],
 }
 
+// liblauncher_log
+cc_library_shared {
+    name: "liblauncher_log",
+    defaults: ["libvlink-defaults"],
+    srcs: ["src/external/launcher_api/log/*.cc"],
+    local_include_dirs: [
+        "include/vlink",
+        "thirdparty/bitsery/include",
+    ],
+    cppflags: [
+        "-DVLINK_ENABLE_SECURITY",
+        "-DVLINK_SUPPORT_INTRA",
+        "-DVLINK_SUPPORT_DDS",
+        "-DVLINK_SUPPORT_DDSC",
+    ],
+    shared_libs: [
+        "libvlink",
+        "libvlink-intra",
+        "libvlink-dds",
+        "libvlink-ddsc",
+    ],
+}
+
 // libvlink-launcher_server
 cc_library_shared {
     name: "libvlink-launcher_server",

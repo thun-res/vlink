@@ -8,6 +8,9 @@ start_timeout_ms = 10000
 # status_url = "dds://launcher/status/vlink-robot-stack/v1?qos=method&domain=0"
 # control_url = "dds://launcher/control/vlink-robot-stack/v1?qos=method&domain=0"
 # notify_url = "dds://launcher/notify/custom/v1?qos=method&domain=0"
+# Log center (plaintext). Pick one URL and use the same URL in [process.env] below.
+# log_center_url = "shm://launcher/log?depth=64"  # Requires RouDi (external or proxy.use_iox = true).
+# log_center_url = "dds://launcher/log?domain=0&depth=64"
 domain_id = 0
 native_mode = true
 security = true
@@ -101,6 +104,12 @@ watchdog_ms = 1000
 restart = "on_failure"
 restart_delay_ms = 500
 max_restarts = 3
+
+# Forward this process's Logger output to the center. Build the launcher_log shared plugin first.
+# [process.env]
+# VLINK_LOG_PLUGIN = "launcher_log"
+# VLINK_LAUNCHER_LOG_URL = "shm://launcher/log?depth=64"
+# VLINK_LAUNCHER_LOG_URL = "dds://launcher/log?domain=0&depth=64"
 
 [process.limits]
 cpu_quota_pct = 50

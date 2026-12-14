@@ -690,6 +690,7 @@ void bind_launcher(nb::module_& m) {
       .def_rw("name", &Launcher::Config::name)
       .def_rw("plugin_dirs", &Launcher::Config::plugin_dirs)
       .def_rw("host_bin", &Launcher::Config::host_bin)
+      .def_rw("log_center_url", &Launcher::Config::log_center_url)
       .def_rw("stop_timeout_ms", &Launcher::Config::stop_timeout_ms)
       .def_rw("start_timeout_ms", &Launcher::Config::start_timeout_ms)
       .def_rw("transport", &Launcher::Config::transport)
