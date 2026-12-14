@@ -579,6 +579,10 @@ void ProxyServer::init_shm_roudi() {
 #ifdef VLINK_SUPPORT_SHM
 
   if (impl_->config.use_iox && !ShmTransport::has_roudi_inited()) {
+    if VUNLIKELY (ShmTransport::has_roudi_running()) {
+      VLOG_F("ProxyServer: RouDi is already running. Disable the embedded RouDi to use the existing instance.");
+    }
+
     std::string shm_roudi_name = Utils::get_app_name() + "_" + Utils::get_pid_str();
 
     ShmTransport::init_roudi(impl_->config.iox_config, impl_->config.iox_strategy, impl_->config.iox_monitoring);

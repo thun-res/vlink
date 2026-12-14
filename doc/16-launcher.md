@@ -399,7 +399,7 @@ Launcher 通过 VLink 原生通信实现实例通告、状态查询、启停控�
 | `[proxy]` | 业务代理，`dds_impl` / `domain_id` / `native_mode` | 构建启用 `ENABLE_PROXY` 时默认开启，可用 `--no-proxy` 关闭 |
 | `[proxy].use_iox` | 为 `shm://` 启动 Iceoryx RouDi | 默认关闭。`--use-iox` 同时开启代理，与 `--no-proxy` 互斥。`shm2://` 无需 RouDi |
 
-代理先于业务单元启动，晚于业务单元关闭。托管宿主不重复启动代理。省略 `dds_impl` 时优先使用 Fast DDS，仅编译 Cyclone DDS 时自动选用 `ddsc`。启动时指定 `-d 7`，运维端需使用相同管控域，如 `vlink-launcher status demo -d 7`，观测端仍使用 `[proxy].domain_id`。
+代理先于业务单元启动，晚于业务单元关闭。托管宿主不重复启动代理。省略 `dds_impl` 时按 `dds`、`ddsc`、`ddsr` 的顺序选择已编译的 DDS 后端。启动时指定 `-d 7`，运维端需使用相同管控域，如 `vlink-launcher status demo -d 7`，观测端仍使用 `[proxy].domain_id`。
 
 例如将 §16.2 的 `sensor.toml` 中的 `[launcher]` 与 `[proxy]` 替换为以下配置，保留原有 `[[module]]`。管控端使用域 7，业务代理使用域 0，均限制在本机。
 
@@ -425,7 +425,7 @@ vlink-launcher status demo -d 7
 vlink-launcher stop demo -d 7
 ```
 
-已有独立代理时，可用 `--no-proxy` 关闭本实例的内嵌代理。`[launcher].domain_id` 不会改写模块通过 `Publisher`、`Subscriber` 创建的业务端点。发现同进程 `intra://` 端点不保证代理已订阅。纯进程内通道还需配置传输绑定、代理内的业务接口或对应的桥接发布端。进程内共享的裸对象无法直接镜像。
+同一进程只运行一个 `ProxyServer`。已有代理时，设置 `[proxy].enabled = false` 或使用 `--no-proxy`。已有外部 RouDi 时，保持 `use_iox = false`。`callback_mode = true` 会关闭代理的 Viewer 通道，Launcher 不提供回调接入。`[launcher].domain_id` 不会改写模块通过 `Publisher`、`Subscriber` 创建的业务端点。发现同进程 `intra://` 端点不保证代理已订阅。纯进程内通道还需配置传输绑定、代理内的业务接口或对应的桥接发布端。进程内共享的裸对象无法直接镜像。
 
 跨机管控需在两端配置 `--remote`，按需指定 `--allow-ip`、`--peer-ip`。启用加密时，跨机模式或显式指定非回环网络地址都需要两端配置相同的非空 `security_key` 或 `VLINK_LAUNCHER_KEY`。父子进程通知使用独立的会话密钥。实例不可见时，核对 `--no-state`、`--url-prefix`、域、加密设置及自定义通道 URL。
 
