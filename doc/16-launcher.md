@@ -546,7 +546,7 @@ max_queue = 16
 
 ### 16.6.1 调度模式与确定性单步
 
-`single` 通过单个 `MessageLoop` 串行执行任务，`multi` 通过 `MultiLoop` 并行执行独立任务。含协程的任务图按拓扑顺序逐个执行。`deterministic` 将本轮任务组织为有向无环图（DAG），按依赖关系推进。在同一共享调度器的 DAG 帧内，`depends_on` 和 `after` 约束 `on_tick()` 的先后关系，独立的 `period_ms` 定时回调不受此约束。跨调度器的依赖仍约束启动顺序，帧间同步与异步消息到达时序由应用协调。
+`single` 通过单个 `MessageLoop` 串行执行任务，`multi` 通过 `MultiLoop` 并行执行独立任务。含协程的任务图按拓扑顺序逐个执行。`deterministic` 将本轮任务组织为有向无环图（DAG），按依赖关系推进。`step()` 成功表示调度完成，节点的业务异常仍需检查 `TaskStats::failures` 或输出帧号。在同一共享调度器的 DAG 帧内，`depends_on` 和 `after` 约束 `on_tick()` 的先后关系，独立的 `period_ms` 定时回调不受此约束。跨调度器的依赖仍约束启动顺序，帧间同步与异步消息到达时序由应用协调。
 
 确定性调度以 `tick_ms` 指定帧周期，模块不得再指定正的 `period_ms`。`tick_ms = 0` 时由应用调用 `step()` 或 `co_step()` 手动推进，托管进程的确定性调度器要求 `tick_ms > 0`。
 

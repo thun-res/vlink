@@ -863,6 +863,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     graph->root = GraphTask::create("step-root", []() {});
+    graph->root->set_max_recursion_depth(static_cast<uint32_t>(tasks.size() + 2U));
     graph->sink = GraphTask::create("step-sink", []() {});
     graph->sink->set_policy(GraphTask::kPolicyWaitAll);
     (void)graph->sink->register_status_callback(std::move(on_complete));
