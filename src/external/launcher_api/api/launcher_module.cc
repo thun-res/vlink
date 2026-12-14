@@ -735,62 +735,45 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     return 1;
   }
 
-  auto wait_startup_future = [&module_cancel](std::future<bool>& fut) -> bool {
-    bool cancel_sent = false;
+  const auto external_stop = [notify_supervised]() {
+    return g_standalone_stop_flag.load(std::memory_order_acquire) ||
+           (notify_supervised && LauncherNotify::stop_requested());
+  };
+
+  bool startup_cancelled = false;
+
+  const auto run_startup_hook = [&scheduler, &module, &ctx, &startup_cancelled, &external_stop, &module_cancel](
+                                    auto hook, const char* phase) {
+    auto fut = scheduler.loop().invoke_task([&module, &ctx, hook]() {
+      return !ctx.cancellation_token().is_cancellation_requested() && ((*module).*hook)(ctx);
+    });
 
     while (fut.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-      if (!cancel_sent && g_standalone_stop_flag.load(std::memory_order_acquire)) {
+      if (!startup_cancelled && external_stop()) {
         module_cancel.request_cancel();
-        cancel_sent = true;
+        startup_cancelled = true;
       }
     }
 
-    if (g_standalone_stop_flag.load(std::memory_order_acquire)) {
-      module_cancel.request_cancel();
-      return false;
-    }
-
     try {
-      return fut.get();
-    } catch (const std::future_error&) {
+      const bool ok = fut.get();
+      startup_cancelled = startup_cancelled || (ok && external_stop());
+      return ok && !startup_cancelled;
+    } catch (const std::exception& ex) {
+      VLOG_E("Launcher: Module '", ctx.name(), "' ", phase, " threw: ", ex.what());
+      startup_cancelled = false;
       return false;
     }
   };
 
-  auto init_fut = scheduler.loop().invoke_task([&module, &ctx]() -> bool {
-    if VUNLIKELY (ctx.cancellation_token().is_cancellation_requested()) {
-      return false;
-    }
-
-    try {
-      return module->on_init(ctx);
-    } catch (const std::exception& ex) {
-      VLOG_E("Launcher: Module '", ctx.name(), "' on_init threw: ", ex.what());
-      return false;
-    }
-  });
-
-  if (!wait_startup_future(init_fut)) {
+  if (!run_startup_hook(&LauncherModule::on_init, "on_init")) {
     module_cancel.request_cancel();
     ctx.cancel_timers();
-    (void)ctx.drain_coroutines(stop_timeout_ms);
-    (void)ctx.drain_tasks(stop_timeout_ms);
+    const bool coros_drained = ctx.drain_coroutines(stop_timeout_ms);
+    const bool tasks_drained = ctx.drain_tasks(stop_timeout_ms);
     scheduler.stop();
-    return 1;
+    return startup_cancelled && coros_drained && tasks_drained ? 0 : 1;
   }
-
-  auto start_fut = scheduler.loop().invoke_task([&module, &ctx]() -> bool {
-    if VUNLIKELY (ctx.cancellation_token().is_cancellation_requested()) {
-      return false;
-    }
-
-    try {
-      return module->on_start(ctx);
-    } catch (const std::exception& ex) {
-      VLOG_E("Launcher: Module '", ctx.name(), "' on_start threw: ", ex.what());
-      return false;
-    }
-  });
 
   auto shutdown_started = [&module, &ctx, &module_cancel, &scheduler, &unit_name, stop_timeout_ms]() {
     module_cancel.request_cancel();
@@ -822,9 +805,8 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     return clean;
   };
 
-  if (!wait_startup_future(start_fut)) {
-    shutdown_started();
-    return 1;
+  if (!run_startup_hook(&LauncherModule::on_start, "on_start")) {
+    return shutdown_started() && startup_cancelled ? 0 : 1;
   }
 
   if (state.stop_requested.load(std::memory_order_acquire)) {
@@ -854,24 +836,18 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     }
   }
 
-  (void)LauncherNotify::ready();
-
+  const auto ready_ms = ElapsedTimer::get_cpu_timestamp();
+  uint64_t last_hb_ack_ms = LauncherNotify::ready() ? ready_ms : 0U;
   uint64_t last_hb_sent_ms = 0U;
+  bool retry_heartbeat = false;
   const uint32_t hb_min_interval = launcher_heartbeat_interval_ms(supervised_wd_ms);
 
-  while (!state.stop_requested.load(std::memory_order_acquire) &&
-         !g_standalone_stop_flag.load(std::memory_order_acquire)) {
-#ifdef _WIN32
-    if (notify_supervised && LauncherNotify::stop_requested()) {
-      break;
-    }
-#endif
-
+  while (!state.stop_requested.load(std::memory_order_acquire) && !external_stop()) {
     std::optional<std::string> status_to_send;
 
     {
       std::unique_lock lock(state.mtx);
-      const bool dirty_before = state.hb_dirty.load(std::memory_order_acquire);
+      const bool dirty_before = retry_heartbeat || state.hb_dirty.load(std::memory_order_acquire);
       int64_t wait_slice_ms = 50;
       bool throttling_hb = false;
 
@@ -901,17 +877,22 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
       status_to_send.swap(state.pending_status);
     }
 
-    if (hb_min_interval > 0U && state.hb_dirty.load(std::memory_order_acquire)) {
+    if (hb_min_interval > 0U && (retry_heartbeat || state.hb_dirty.load(std::memory_order_acquire))) {
       const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
 
       if (last_hb_sent_ms == 0U || now_ms < last_hb_sent_ms || (now_ms - last_hb_sent_ms) >= hb_min_interval) {
-        state.hb_dirty.store(false, std::memory_order_release);
+        const bool fresh = state.hb_dirty.exchange(false, std::memory_order_acq_rel);
         last_hb_sent_ms = now_ms;
-        (void)launcher_notify_heartbeat_timed(hb_min_interval);
+        const bool sent = launcher_notify_heartbeat_timed(hb_min_interval);
+        retry_heartbeat = fresh && !sent;
+
+        if (sent) {
+          last_hb_ack_ms = now_ms;
+        }
       }
     }
 
-    if (status_to_send && !launcher_forward_status({}, *status_to_send, supervised_wd_ms, last_hb_sent_ms)) {
+    if (status_to_send && !launcher_forward_status({}, *status_to_send, supervised_wd_ms, last_hb_ack_ms)) {
       std::lock_guard lock(state.mtx);
 
       if (!state.pending_status) {

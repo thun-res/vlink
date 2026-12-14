@@ -1092,6 +1092,7 @@ int Launcher::wait() {
   bool host_stopping = false;
   int host_exit_code = 0;
   uint64_t last_host_hb_ms = 0U;
+  uint64_t last_host_hb_ack_ms = 0U;
   auto host_hb_remaining = [&last_host_hb_ms, host_hb_interval](uint64_t now_ms) -> int64_t {
     if (last_host_hb_ms == 0U || now_ms < last_host_hb_ms || now_ms - last_host_hb_ms >= host_hb_interval) {
       return 0;
@@ -1238,13 +1239,17 @@ int Launcher::wait() {
       exited_processes.clear();
     }
 
-    auto maybe_send_host_hb = [&last_host_hb_ms, host_hb_interval, &host_hb_remaining, &all_host_units_healthy]() {
+    auto maybe_send_host_hb = [&last_host_hb_ms, &last_host_hb_ack_ms, host_hb_interval, &host_hb_remaining,
+                               &all_host_units_healthy]() {
       if (host_hb_interval > 0U && all_host_units_healthy) {
         const uint64_t now_ms = ElapsedTimer::get_cpu_timestamp();
 
         if (host_hb_remaining(now_ms) == 0) {
           last_host_hb_ms = now_ms;
-          (void)launcher_notify_heartbeat_timed(host_hb_interval);
+
+          if (launcher_notify_heartbeat_timed(host_hb_interval)) {
+            last_host_hb_ack_ms = now_ms;
+          }
         }
       }
     };
@@ -1254,7 +1259,7 @@ int Launcher::wait() {
     for (const auto& [unit, text] : dirty_host_statuses) {
       maybe_send_host_hb();
 
-      if (!launcher_forward_status(unit->name, text, host_wd_ms, last_host_hb_ms)) {
+      if (!launcher_forward_status(unit->name, text, host_wd_ms, last_host_hb_ack_ms)) {
         std::lock_guard lock(impl_->mtx);
 
         if (impl_->current_run == run && unit->state == UnitState::kRunning) {

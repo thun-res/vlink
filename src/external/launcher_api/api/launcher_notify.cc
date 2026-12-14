@@ -519,7 +519,7 @@ bool launcher_forward_status(std::string_view unit_name, std::string_view text, 
 
   if (watchdog_ms > 0U) {
     const uint64_t now = ElapsedTimer::get_cpu_timestamp();
-    const uint64_t elapsed = last_heartbeat_ms > 0U && now > last_heartbeat_ms ? now - last_heartbeat_ms : 0U;
+    const uint64_t elapsed = now > last_heartbeat_ms ? now - last_heartbeat_ms : 0U;
     const uint64_t half = watchdog_ms / 2U;
     budget_ms = static_cast<uint32_t>(std::clamp<uint64_t>(half > elapsed ? half - elapsed : 0U, 1U, 1000U));
   }
