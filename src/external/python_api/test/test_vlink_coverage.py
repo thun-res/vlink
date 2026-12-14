@@ -1020,7 +1020,7 @@ def test_launcher_bindings():
     with _vlink.Launcher() as launcher:
         if not launcher.set_config(config):
             err = launcher.last_error()
-            assert "Native 'intra://' url_prefix cannot supervise cross-process unit" in err, err
+            assert "Effective 'intra://' notify channel cannot supervise cross-process unit" in err, err
             print("[SKIP] Cross-process Launcher tests require a non-intra transport")
             return
 

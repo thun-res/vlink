@@ -69,6 +69,7 @@
 #endif
 
 #include "./launcher_server_impl.h"
+#include "private/url_resolution.h"
 
 namespace vlink {
 
@@ -242,10 +243,15 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
     transport.notify_url = launcher::make_notify_url(transport, Uuid::random_hex(launcher::kNotifySessionBytes));
   }
 
+  if VUNLIKELY (inspect_url_transport(transport.notify_url, transport.scheme).scheme == "intra") {
+    launcher_set_error(error_msg, "The resolved launcher notification URL cannot use intra:// across processes.");
+    return false;
+  }
+
   transport.security_key.clear();
 
 #ifdef VLINK_ENABLE_SECURITY
-  if (transport.security && launcher::resolve_channel_scheme(transport.notify_url, transport) != "intra") {
+  if (transport.security) {
     Security::init_openssl_crypto();
     auto key = Bytes::create(32U);
 

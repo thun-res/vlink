@@ -91,7 +91,7 @@ def demo_supervised_process_and_live_client():
 
     launcher = vlink.Launcher()
     if not launcher.set_config(cfg):
-        if "Native 'intra://' url_prefix cannot supervise cross-process unit" in launcher.last_error():
+        if "Effective 'intra://' notify channel cannot supervise cross-process unit" in launcher.last_error():
             print("[SKIP] Process supervision requires a non-intra transport")
             return
         raise RuntimeError(launcher.last_error())

@@ -35,6 +35,7 @@
 #include <unordered_set>
 
 #include "./launcher_internal.h"
+#include "private/url_resolution.h"
 
 namespace vlink {
 
@@ -365,8 +366,11 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
 
     const auto tr = launcher::normalize_transport_opts(raw);
-    const auto scheme = tr.notify_url.empty() ? tr.scheme : launcher::extract_url_scheme(tr.notify_url);
-    native_intra = launcher::resolve_effective_scheme(scheme) == "intra";
+    const auto notify_url = tr.notify_url.empty()
+                                ? launcher::make_notify_url(tr, std::string(launcher::kNotifySessionBytes * 2U, '0'))
+                                : tr.notify_url;
+    native_intra = launcher::resolve_channel_scheme(notify_url, tr) == "intra" ||
+                   inspect_url_transport(notify_url, tr.scheme).scheme == "intra";
   }
 
   if (!validate_proxy_config(config.proxy, error_msg)) {
@@ -1041,8 +1045,8 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   if (native_intra) {
     for (const auto& u : all_units) {
       if (selected.find(u.name) != selected.end() && (!u.is_module || u.mode == Launcher::UnitMode::kProcess)) {
-        launcher_set_error(error_msg, "Native 'intra://' url_prefix cannot supervise cross-process unit '" + u.name +
-                                          "'; use a cross-process prefix such as 'dds://' or 'shm2://'.");
+        launcher_set_error(error_msg, "Effective 'intra://' notify channel cannot supervise cross-process unit '" +
+                                          u.name + "'; use a cross-process prefix such as 'dds://' or 'shm2://'.");
         return false;
       }
     }
