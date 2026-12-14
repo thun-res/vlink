@@ -26,6 +26,7 @@
 #include <vlink/external/launcher/launcher.h>
 //
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -47,6 +48,7 @@ static_assert(sizeof(LauncherScheduler::OsPolicy) == 1, "wire format: LauncherSc
 
 namespace launcher {
 
+[[maybe_unused]] static constexpr uint8_t kPreviewControl = 0x80U;
 [[maybe_unused]] static constexpr size_t kMaxEventListSize = 256U;
 [[maybe_unused]] static constexpr size_t kMaxCpuListSize = 65536U;
 [[maybe_unused]] static constexpr size_t kMaxAffectedListSize = 1024U;
@@ -57,7 +59,7 @@ template <typename SerializerT>
 inline void serialize(SerializerT& s, Launcher::UnitStatus& u) {
   s(launcher::bounded(s, u.name, launcher::kMaxNameSize), launcher::bounded(s, u.group, launcher::kMaxNameSize),
     u.is_module, u.required, u.ready, u.notify_ready, u.manually_stopped, u.mode, u.state, u.pid, u.exit_code,
-    u.restart_count, u.max_restarts, u.watchdog_ms, u.heartbeat_age_ms, u.next_restart_ms,
+    u.restart_count, u.max_restarts, u.watchdog_ms, u.heartbeat_age_ms, u.next_restart_ms, u.ready_age_ms,
     launcher::bounded(s, u.host_key, launcher::kMaxTextSize),
     launcher::bounded(s, u.status_text, launcher::kMaxTextSize),
     launcher::bounded(s, u.last_error, launcher::kMaxDetailSize),
@@ -86,8 +88,17 @@ inline void serialize(SerializerT& s, Launcher::SchedulerDiag& d) {
 
 template <typename SerializerT>
 inline void serialize(SerializerT& s, Launcher::DagTaskDiag& d) {
-  s(launcher::bounded(s, d.scheduler, launcher::kMaxNameSize), d.budget_ms,
-    launcher::bounded(s, d.name, launcher::kMaxNameSize), d.runs, d.failures, d.last_us, d.max_us, d.enabled);
+  s(d.scheduler_index, d.budget_ms, launcher::bounded(s, d.name, launcher::kMaxNameSize), d.runs, d.failures, d.last_us,
+    d.max_us, d.enabled, d.sample_count);
+
+  if (d.sample_count > 0U) {
+    s(d.p50_us, d.p95_us, d.p99_us, d.rate_hz);
+  }
+}
+
+template <typename SerializerT>
+inline void serialize(SerializerT& s, Launcher::ProcessDiag& d) {
+  s(d.pid, d.cpu_percent, d.rss_bytes, d.threads, d.uptime_ms, d.memory_limit_bytes, d.cpu_quota_pct);
 }
 
 template <typename SerializerT>
@@ -95,7 +106,9 @@ inline void serialize(SerializerT& s, Launcher::ControlResult& r) {
   s(r.ok, launcher::bounded(s, r.request_id, launcher::kMaxShortSize),
     launcher::bounded(s, r.code, launcher::kMaxShortSize), launcher::bounded(s, r.message, launcher::kMaxDetailSize));
   bitsery_codec::serialize_str_list(s, r.affected_units, launcher::kMaxAffectedListSize, launcher::kMaxNameSize);
-  s(launcher::bounded(s, r.hint, launcher::kMaxTextSize));
+  s(launcher::bounded(s, r.hint, launcher::kMaxTextSize), r.dry_run);
+  bitsery_codec::serialize_str_list(s, r.stop_order, launcher::kMaxAffectedListSize, launcher::kMaxNameSize);
+  bitsery_codec::serialize_str_list(s, r.start_order, launcher::kMaxAffectedListSize, launcher::kMaxNameSize);
 }
 
 template <typename SerializerT>
@@ -108,7 +121,8 @@ inline void serialize(SerializerT& s, Launcher::InstanceInfo& info) {
     launcher::bounded(s, info.units, launcher::kMaxUnitListSize),
     launcher::bounded(s, info.events, launcher::kMaxEventListSize),
     launcher::bounded(s, info.dag_tasks, launcher::kMaxUnitListSize),
-    launcher::bounded(s, info.schedulers, launcher::kMaxUnitListSize));
+    launcher::bounded(s, info.schedulers, launcher::kMaxUnitListSize), info.oldest_event_seq, info.pending_hosts,
+    launcher::bounded(s, info.processes, launcher::kMaxUnitListSize + 1U));
 }
 
 namespace launcher {
@@ -145,11 +159,18 @@ struct StatusReqPacket final {
   uint32_t max_events{64U};
   bool include_dag{true};
   bool identity_only{false};
+  bool processes{false};
+  bool perf{false};
+  bool include_hosts{false};
+  bool events_only{false};
+  uint64_t since_seq{0U};
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
-    s.ext(*this, bitsery::ext::Growable{},
-          [](SerializerT& sub, StatusReqPacket& obj) { sub(obj.max_events, obj.include_dag, obj.identity_only); });
+    s.ext(*this, bitsery::ext::Growable{}, [](SerializerT& sub, StatusReqPacket& obj) {
+      sub(obj.max_events, obj.include_dag, obj.identity_only, obj.processes, obj.perf, obj.include_hosts,
+          obj.events_only, obj.since_seq);
+    });
   }
 
   bool operator>>(Bytes& des) const noexcept { return encode_to_bytes(*this, des, 64U); }
@@ -168,12 +189,29 @@ struct StatusRespPacket final {
 
   bool operator>>(Bytes& des) const noexcept {
     const size_t est = 256U + (info.units.size() * 256U) + (info.events.size() * 128U) + (info.dag_tasks.size() * 96U) +
-                       (info.schedulers.size() * 128U);
+                       (info.schedulers.size() * 128U) + (info.processes.size() * 48U);
     return encode_to_bytes(*this, des, est);
   }
   bool operator<<(const Bytes& src) noexcept {
     if VUNLIKELY (!decode_from_bytes(src, *this)) {
       return false;
+    }
+
+    for (auto& task : info.dag_tasks) {
+      if VUNLIKELY (task.scheduler_index >= info.schedulers.size() || !std::isfinite(task.rate_hz) ||
+                    task.rate_hz < 0.0) {
+        *this = {};
+        return false;
+      }
+
+      task.scheduler = info.schedulers[task.scheduler_index].config.name;
+    }
+
+    for (const auto& process : info.processes) {
+      if VUNLIKELY (process.pid <= 0 || !std::isfinite(process.cpu_percent)) {
+        *this = {};
+        return false;
+      }
     }
 
     for (const auto& unit : info.units) {

@@ -451,8 +451,9 @@ struct LauncherClient::Impl final {
     });
   }
 
-  bool query_internal(Launcher::InstanceInfo* out, const DeadlineTimer& deadline, uint32_t max_events, bool include_dag,
-                      std::string* error_msg, std::string* error_code = nullptr, InstanceProbe* probe = nullptr) {
+  bool query_internal(Launcher::InstanceInfo* out, const DeadlineTimer& deadline,
+                      const LauncherClient::QueryOptions& options, std::string* error_msg,
+                      std::string* error_code = nullptr, InstanceProbe* probe = nullptr) {
     auto lock = lock_until(status_mtx, deadline, error_msg, error_code);
     std::string exp_name;
     int32_t exp_pid = 0;
@@ -471,8 +472,13 @@ struct LauncherClient::Impl final {
     }
 
     launcher::StatusReqPacket req;
-    req.max_events = max_events;
-    req.include_dag = include_dag;
+    req.max_events = options.max_events;
+    req.include_dag = options.include_dag || options.perf || options.include_hosts;
+    req.processes = options.processes;
+    req.perf = options.perf;
+    req.include_hosts = options.include_hosts || options.perf;
+    req.events_only = options.events_only;
+    req.since_seq = options.since_seq;
     req.identity_only = out == nullptr;
     launcher::StatusRespPacket resp;
 
@@ -541,10 +547,16 @@ struct LauncherClient::Impl final {
   }
 
   bool control_internal(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
-                        const DeadlineTimer& deadline, InstanceProbe* probe = nullptr) {
+                        const DeadlineTimer& deadline, InstanceProbe* probe = nullptr, bool dry_run = false) {
     out = Launcher::ControlResult{};
 
     const bool stop = op == Launcher::ControlOp::kStopInstance;
+
+    if VUNLIKELY (dry_run && stop) {
+      out.code = "UNSUPPORTED_OP";
+      out.message = "Preview is only available for unit and group operations.";
+      return false;
+    }
 
     if (stop) {
       unit_or_group = {};
@@ -585,7 +597,7 @@ struct LauncherClient::Impl final {
     }
 
     if (req.instance_id.empty()) {
-      if (!query_internal(nullptr, deadline, 0U, false, &out.message, &out.code, probe)) {
+      if (!query_internal(nullptr, deadline, {}, &out.message, &out.code, probe)) {
         if (out.code.empty()) {
           out.code = "INSTANCE_NOT_FOUND";
         }
@@ -612,6 +624,11 @@ struct LauncherClient::Impl final {
 
     req.request_id = Uuid::random_hex(12);
     req.op = static_cast<uint8_t>(op);
+
+    if (dry_run) {
+      req.op |= launcher::kPreviewControl;
+    }
+
     req.target = unit_or_group;
     req.timeout_ms = static_cast<uint32_t>(probe ? std::min<int64_t>(rem - rem / 3, kStopProbeTimeoutMs) : rem);
     req.local_deadline_ms = deadline.deadline();
@@ -633,8 +650,11 @@ struct LauncherClient::Impl final {
         out.message = "Control RPC failed for '" + raw_target + "' (request_id=" + out.request_id + ").";
       }
 
-      out.hint =
-          "Check final outcome with: vlink-launcher events " + raw_target + " (look for [req=" + out.request_id + "])";
+      if (!dry_run) {
+        out.hint = "Check final outcome with: vlink-launcher events " + raw_target +
+                   " (look for [req=" + out.request_id + "])";
+      }
+
       return false;
     }
 
@@ -728,7 +748,7 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
 
     std::string code;
 
-    if (rem <= 0 || !client.impl_->query_internal(nullptr, probe_deadline, 0U, false, nullptr, &code, &probe)) {
+    if (rem <= 0 || !client.impl_->query_internal(nullptr, probe_deadline, {}, nullptr, &code, &probe)) {
       if (code == "INSTANCE_REPLACED" || probe.exited()) {
         return true;
       }
@@ -767,13 +787,18 @@ bool Launcher::stop_instance(std::string_view target, uint32_t timeout_ms, std::
 
 bool Launcher::control_instance(std::string_view target, ControlOp op, std::string_view unit_or_group,
                                 ControlResult& out, uint32_t timeout_ms, std::string* error_msg,
-                                const TransportConfig& transport) {
+                                const TransportConfig& transport, bool dry_run) {
   LauncherClient client(target, transport);
-  return client.control(op, unit_or_group, out, timeout_ms, error_msg);
+  return client.control(op, unit_or_group, out, timeout_ms, error_msg, dry_run);
 }
 
 Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std::string_view unit_filter,
-                                                    uint32_t timeout_ms, const TransportConfig& transport) {
+                                                    uint32_t timeout_ms, const TransportConfig& transport,
+                                                    std::string_view group_filter, uint32_t stable_ms) {
+  if VUNLIKELY (!unit_filter.empty() && !group_filter.empty()) {
+    return {false, false, "Cannot combine --unit and --group."};
+  }
+
   DeadlineTimer deadline(static_cast<int64_t>(timeout_ms));
   ElapsedTimer elapsed;
   elapsed.start();
@@ -814,7 +839,7 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
 
     std::string code;
 
-    if (!client.impl_->query_internal(&info, query_deadline, 0U, false, &qerr, &code, &probe)) {
+    if (!client.impl_->query_internal(&info, query_deadline, {}, &qerr, &code, &probe)) {
       if VUNLIKELY (!code.empty() && code != "TIMEOUT") {
         return {false, false, std::move(qerr)};
       }
@@ -854,10 +879,19 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
       last = first + 1;
     }
 
+    size_t matched = 0U;
+    uint64_t min_age_ms = stable_ms;
     bool any_without_handshake = false;
     last_detail.clear();
 
     for (auto st = first; st != last; ++st) {
+      if (!group_filter.empty() && st->group != group_filter) {
+        continue;
+      }
+
+      ++matched;
+      min_age_ms = std::min(min_age_ms, st->ready_age_ms);
+
       if (st->state == UnitState::kFailed && st->next_restart_ms < 0) {
         std::string msg = "Unit '" + st->name + "' entered terminal state 'failed'";
 
@@ -889,8 +923,16 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
       }
     }
 
-    if (last_detail.empty() && unit_filter.empty() && info.phase != "running") {
-      last_detail = "instance finalizing startup";
+    if (!group_filter.empty() && matched == 0U) {
+      return {false, false, "No active units in group '" + std::string(group_filter) + "'."};
+    }
+
+    if (last_detail.empty()) {
+      if (unit_filter.empty() && group_filter.empty() && info.phase != "running") {
+        last_detail = "instance finalizing startup";
+      } else if (min_age_ms < stable_ms) {
+        last_detail = "ready for " + std::to_string(min_age_ms) + "/" + std::to_string(stable_ms) + "ms";
+      }
     }
 
     if (!last_detail.empty()) {
@@ -900,7 +942,9 @@ Launcher::ReadyResult Launcher::wait_instance_ready(std::string_view target, std
 
     std::string note;
 
-    if (unit_filter.empty()) {
+    if (!group_filter.empty()) {
+      note = "All " + std::to_string(matched) + " units in group '" + std::string(group_filter) + "' are ready";
+    } else if (unit_filter.empty()) {
       note = "All " + std::to_string(info.units.size()) + " units in '" + info.name + "' are ready";
     } else {
       note = "Unit '" + first->name + "' is ready";
@@ -953,7 +997,12 @@ bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t timeout_ms, std
 
 bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t max_events, bool include_dag, uint32_t timeout_ms,
                            std::string* error_msg) {
-  if (!impl_->query_internal(&out, DeadlineTimer(timeout_ms), max_events, include_dag, error_msg)) {
+  return query(out, QueryOptions{max_events, include_dag}, timeout_ms, error_msg);
+}
+
+bool LauncherClient::query(Launcher::InstanceInfo& out, const QueryOptions& options, uint32_t timeout_ms,
+                           std::string* error_msg) {
+  if (!impl_->query_internal(&out, DeadlineTimer(timeout_ms), options, error_msg)) {
     return false;
   }
 
@@ -962,10 +1011,10 @@ bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t max_events, boo
 }
 
 bool LauncherClient::control(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
-                             uint32_t timeout_ms, std::string* error_msg) {
+                             uint32_t timeout_ms, std::string* error_msg, bool dry_run) {
   DeadlineTimer deadline(static_cast<int64_t>(timeout_ms));
 
-  if (!impl_->control_internal(op, unit_or_group, out, deadline)) {
+  if (!impl_->control_internal(op, unit_or_group, out, deadline, nullptr, dry_run)) {
     launcher_set_error(error_msg, out.message);
     return false;
   }

@@ -28,6 +28,7 @@ _vlink-launcher() {
   local -a cli_cmds=(
     'validate:[cli] Validate a TOML launch manifest'
     'inspect:[cli] Inspect control and proxy settings, process hosts, groups, policies, and limits'
+    'doctor:[cli] Check local capabilities, a deployment, or a running instance'
     'graph:[cli] Export startup or scheduler DAGs'
     'ps:[cli] List running vlink-launcher instances'
     'status:[cli] Show live unit statuses, failures, and optional interactive TUI (--watch)'
@@ -39,7 +40,7 @@ _vlink-launcher() {
     'start-group:[cli] Start all units in a functional group'
     'stop-group:[cli] Stop all units in a functional group'
     'restart-group:[cli] Restart all units in a functional group'
-    'wait-ready:[cli] Wait until an instance or single unit reports ready'
+    'wait-ready:[cli] Wait until an instance, unit or group reports ready'
     'events:[cli] Show recent lifecycle events of a running instance'
     'list:[cli] List module classes in a plugin library'
   )
@@ -118,10 +119,24 @@ _vlink-launcher() {
         inspect)
           _arguments \
             "${manifest_args[@]}" \
+            '--explain[Explain unit selection and exclusions]' \
             '--json[Output JSON]' \
             '--plain[Output plain text]' \
             "${help_arg[@]}" \
             '1:manifest:_files -g "*.toml"'
+          ;;
+        doctor)
+          _arguments \
+            '(1 --env --overlay --only --skip --group --unit-mode --no-proxy --use-iox)--instance=[Check a running launcher]:name or PID:' \
+            '(1)--timeout-ms=[Instance query timeout in ms]:ms:' \
+            '(--use-iox --instance)--no-proxy[Check without embedded ProxyServer]' \
+            '(--no-proxy --instance)--use-iox[Check with embedded Iceoryx RouDi]' \
+            "${(@)manifest_args/#/(--instance --timeout-ms)}" \
+            '--json[Output diagnostic checks as JSON]' \
+            '--plain[Disable ANSI colors and box drawing]' \
+            "${net_args[@]}" \
+            "${help_arg[@]}" \
+            '(--instance --timeout-ms)1::manifest:_files -g "*.toml"'
           ;;
         graph)
           _arguments \
@@ -140,8 +155,13 @@ _vlink-launcher() {
           ;;
         status)
           _arguments \
-            '--unit=[Filter to a single unit]:unit:' \
-            '--schedulers[Show scheduler diagnostics]' \
+            '(--group --failed --summary)--unit=[Filter to a single unit]:unit:' \
+            '(--unit --schedulers --processes --perf)--group=[Filter to a group]:group:' \
+            '(--unit --schedulers --processes --perf)--failed[Show failed units]' \
+            '(--unit --schedulers --processes --perf)--summary[Show a compact summary]' \
+            '(--group --failed --summary --processes)--schedulers[Show scheduler diagnostics]' \
+            '(--group --failed --summary --schedulers --perf)--processes[Show process resource usage]' \
+            '(--group --failed --summary --processes)--perf[Show DAG performance statistics]' \
             '--watch[Live refresh / interactive TUI on TTY]' \
             '--interval-ms=[Refresh interval in ms]:ms:' \
             '--json[Output JSON / NDJSON stream]' \
@@ -153,7 +173,9 @@ _vlink-launcher() {
         top)
           _arguments \
             '--unit=[Initial unit filter]:unit:' \
-            '--schedulers[Open the scheduler view]' \
+            '(--processes)--schedulers[Open the scheduler view]' \
+            '(--schedulers --perf)--processes[Open the process view]' \
+            '(--processes)--perf[Show DAG performance statistics]' \
             '--interval-ms=[Refresh interval in ms]:ms:' \
             '--plain[Disable interactive TUI]' \
             "${net_args[@]}" \
@@ -171,6 +193,7 @@ _vlink-launcher() {
           ;;
         start-unit | stop-unit | restart-unit)
           _arguments \
+            '--dry-run[Preview the operation without changing the instance]' \
             '--timeout-ms=[Control wait timeout in ms]:ms:' \
             '--json[Output JSON]' \
             '--plain[Disable ANSI colors]' \
@@ -181,6 +204,7 @@ _vlink-launcher() {
           ;;
         start-group | stop-group | restart-group)
           _arguments \
+            '--dry-run[Preview the operation without changing the instance]' \
             '--timeout-ms=[Control wait timeout in ms]:ms:' \
             '--json[Output JSON]' \
             '--plain[Disable ANSI colors]' \
@@ -191,7 +215,9 @@ _vlink-launcher() {
           ;;
         wait-ready)
           _arguments \
-            '--unit=[Wait for a single unit]:unit:' \
+            '(--group)--unit=[Wait for a single unit]:unit:' \
+            '(--unit)--group=[Wait for a group]:group:' \
+            '--stable-ms=[Required continuous readiness in ms]:ms:' \
             '--timeout-ms=[Readiness timeout in ms]:ms:' \
             '--json[Output JSON]' \
             '--plain[Disable ANSI colors]' \
@@ -204,6 +230,9 @@ _vlink-launcher() {
             '--unit=[Filter events by unit]:unit:' \
             '--group=[Filter events by group]:group:' \
             '--last=[Number of recent events to show]:count:' \
+            '--since-seq=[Only events after this sequence number]:sequence:' \
+            '--follow[Follow new lifecycle events]' \
+            '--interval-ms=[Polling interval in ms]:ms:' \
             '--json[Output JSON]' \
             '--plain[Disable ANSI colors]' \
             "${net_args[@]}" \

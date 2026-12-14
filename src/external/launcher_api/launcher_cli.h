@@ -28,6 +28,7 @@
 //
 #include <nlohmann/json_fwd.hpp>
 //
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -42,12 +43,12 @@ static constexpr uint32_t kCliRecentEventCount = 5U;
 [[maybe_unused]] static constexpr std::string_view kCliAnsiReset = "\033[0m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiBold = "\033[1m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiUnderline = "\033[4m";
-[[maybe_unused]] static constexpr std::string_view kCliAnsiDim = "\033[90m";
+[[maybe_unused]] static constexpr std::string_view kCliAnsiDim = "\033[38;5;245m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiGreen = "\033[32m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiYellow = "\033[33m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiRed = "\033[31m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiCyan = "\033[36m";
-[[maybe_unused]] static constexpr std::string_view kCliAnsiHeaderBar = "\033[44;37;1m";
+[[maybe_unused]] static constexpr std::string_view kCliAnsiHeaderBar = "\033[44;97;1m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiSelectRow = "\033[47;30;1m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiModal = "\033[44;1;37m";
 
@@ -91,11 +92,23 @@ void cli_print_error(std::string_view msg, bool allow_color = true);
 [[nodiscard]] std::string cli_render_graph(std::string_view name, const std::vector<struct LauncherDagNode>& nodes,
                                            bool schedulers, bool colorize);
 
+struct CliStatusOptions final {
+  bool schedulers{false};
+  bool processes{false};
+  bool perf{false};
+  std::string_view group;
+  bool failed{false};
+  bool summary{false};
+  bool warmup{false};
+};
+
 [[nodiscard]] bool cli_query_status(LauncherClient& client, Launcher::InstanceInfo& info, uint32_t max_events,
-                                    bool include_dag, uint32_t timeout_ms, uint64_t& query_us, std::string& error_msg);
+                                    bool include_dag, uint32_t timeout_ms, uint64_t& query_us, std::string& error_msg,
+                                    const CliStatusOptions& options = {}, const std::atomic<bool>* stop_flag = nullptr);
 
 [[nodiscard]] nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter,
-                                                       uint64_t query_us, bool include_events, bool schedulers);
+                                                       uint64_t query_us, bool include_events,
+                                                       const CliStatusOptions& options);
 
 void cli_print_action_ok(std::string_view msg, bool colorize);
 
@@ -105,7 +118,7 @@ void cli_print_action_err(const Launcher::ControlResult& res, bool colorize);
                                             std::string& error_msg);
 
 [[nodiscard]] std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter,
-                                                     uint64_t query_us, bool colorize, bool schedulers);
+                                                     uint64_t query_us, bool colorize, const CliStatusOptions& options);
 
 struct CliEventFilter final {
   std::string_view unit;
@@ -113,10 +126,11 @@ struct CliEventFilter final {
 };
 
 void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& filter, size_t last_n, bool json_mode,
-                      bool colorize);
+                      bool colorize, bool follow = false);
 
 [[nodiscard]] int cli_run_interactive_status_tui(const std::string& target, std::string_view initial_unit_filter,
                                                  uint32_t initial_interval_ms, bool plain_mode, bool json_mode,
-                                                 const Launcher::TransportConfig& transport, bool schedulers = false);
+                                                 const Launcher::TransportConfig& transport,
+                                                 const CliStatusOptions& options);
 
 }  // namespace vlink

@@ -84,6 +84,7 @@ static bool is_valid_notify_kind(launcher::NotifyKind kind) noexcept {
     case launcher::kNotifyUnitStopped:
     case launcher::kNotifyUnitFailed:
     case launcher::kNotifyHostSelfStop:
+    case launcher::kNotifyDiagnostics:
       return true;
   }
 
@@ -273,6 +274,26 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
           return;
         }
 
+        std::shared_ptr<const InstanceInfo> diagnostics;
+
+        if (req.kind == launcher::kNotifyDiagnostics) {
+          launcher::StatusRespPacket packet;
+          const auto bytes = Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(req.text.data()), req.text.size());
+
+          if VUNLIKELY (!(packet << bytes)) {
+            return;
+          }
+
+          packet.info.pid = req.pid;
+          const auto prefix = std::to_string(req.pid) + "/";
+
+          for (auto& diag : packet.info.schedulers) {
+            diag.config.name = launcher_truncate_utf8(prefix + diag.config.name, launcher::kMaxNameSize);
+          }
+
+          diagnostics = std::make_shared<InstanceInfo>(std::move(packet.info));
+        }
+
         bool wake_notify = false;
         bool wake_main = false;
 
@@ -294,7 +315,7 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
           const bool unit_failed = req.kind == launcher::kNotifyUnitFailed;
 
           if ((req.kind == launcher::kNotifyHostOk || req.kind == launcher::kNotifyHostErr || self_stop ||
-               req.kind == launcher::kNotifyUnitStopped || unit_failed) &&
+               req.kind == launcher::kNotifyUnitStopped || unit_failed || diagnostics) &&
               runner_ptr->kind != ContainerKind::kProcessHost) {
             return;
           }
@@ -310,6 +331,22 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
 
           if (!runner_ptr->process && !runner_ptr->handshake_in_progress && !unit_failed &&
               req.kind != launcher::kNotifyHostErr) {
+            return;
+          }
+
+          if (diagnostics) {
+            if (runner_ptr->process && diagnostics->units.size() == runner_ptr->member_indices.size() &&
+                diagnostics->schedulers.size() <= diagnostics->units.size() &&
+                diagnostics->dag_tasks.size() <= diagnostics->units.size() &&
+                std::all_of(diagnostics->units.begin(), diagnostics->units.end(), [impl_ptr, &rit](const auto& unit) {
+                  const auto it = impl_ptr->unit_index_by_name.find(unit.name);
+                  return it != impl_ptr->unit_index_by_name.end() &&
+                         impl_ptr->units[it->second]->runner_index == rit->second;
+                })) {
+              runner_ptr->diagnostics.swap(diagnostics);
+              runner_ptr->diagnostics_received_ms = ElapsedTimer::get_cpu_timestamp();
+            }
+
             return;
           }
 
@@ -879,7 +916,8 @@ bool Launcher::Impl::start_plugin_unit(size_t unit_idx, std::string* error_msg) 
 
   {
     std::lock_guard lock(mtx);
-    unit.last_heartbeat_ms.store(ElapsedTimer::get_cpu_timestamp(), std::memory_order_release);
+    unit.ready_since_ms = ElapsedTimer::get_cpu_timestamp();
+    unit.last_heartbeat_ms.store(unit.ready_since_ms, std::memory_order_release);
     const bool active = !unit.self_stop_requested && !stop_requested();
     unit.active.store(active, std::memory_order_release);
     unit.state = UnitState::kRunning;
@@ -1283,6 +1321,9 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     gen = runner.generation;
     runner.handshake_in_progress = true;
     runner.exit_handled = false;
+    runner.diagnostics.reset();
+    runner.diagnostics_requested_ms = 0U;
+    runner.perf_until_ms = 0U;
     runner.notify_owner_pid = 0;
     runner.stop_deadline.reset();
     runner.handshake_ms = 0U;
@@ -1521,11 +1562,13 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   {
     std::lock_guard lock(mtx);
 
+    const uint64_t ready_ms = ElapsedTimer::get_cpu_timestamp();
+
     if (runner.generation == gen) {
       runner.handshake_in_progress = false;
       runner.process = std::move(proc);
       runner.limit_guard = std::move(new_limit);
-      runner.notify_last_heartbeat_ms.store(ElapsedTimer::get_cpu_timestamp(), std::memory_order_release);
+      runner.notify_last_heartbeat_ms.store(ready_ms, std::memory_order_release);
     }
 
     aborted_handoff = runner.generation != gen || stop_requested();
@@ -1537,6 +1580,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
             continue;
           }
 
+          units[uidx]->ready_since_ms = ready_ms;
           units[uidx]->state = UnitState::kRunning;
           units[uidx]->pid = child_pid;
 
@@ -1825,7 +1869,8 @@ bool Launcher::Impl::stop_process_runner(size_t runner_idx, StopReason reason, s
 
 static std::atomic<int> g_host_stop_signal{0};
 
-static bool poll_stdin_eof_or_stop(const std::atomic<bool>& stop_watch) {
+template <typename SampleT>
+static bool poll_stdin_eof_or_stop(const std::atomic<bool>& stop_watch, const SampleT& sample) {
 #ifdef _WIN32
   HANDLE stdin_handle = ::GetStdHandle(STD_INPUT_HANDLE);
 
@@ -1854,6 +1899,8 @@ static bool poll_stdin_eof_or_stop(const std::atomic<bool>& stop_watch) {
       if (!::ReadFile(stdin_handle, buf, sizeof(buf), &read_bytes, nullptr) || read_bytes == 0) {
         return true;
       }
+
+      sample(std::string_view(buf, read_bytes));
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
@@ -1891,6 +1938,8 @@ static bool poll_stdin_eof_or_stop(const std::atomic<bool>& stop_watch) {
       if (n <= 0) {
         return true;
       }
+
+      sample(std::string_view(buf, static_cast<size_t>(n)));
     }
   }
 
@@ -1998,7 +2047,13 @@ int run_launcher_host() {
   std::atomic<bool> watch_stop{false};
   std::atomic<int> exit_signal{0};
   std::thread watcher([&watch_stop, &exit_signal, &launcher]() {
-    if (poll_stdin_eof_or_stop(watch_stop)) {
+    const auto sample = [&launcher](std::string_view commands) {
+      if (launcher.is_running() && commands.find_first_of("DP") != std::string_view::npos) {
+        launcher.impl_->send_host_diagnostics(commands.find('P') != std::string_view::npos);
+      }
+    };
+
+    if (poll_stdin_eof_or_stop(watch_stop, sample)) {
       launcher.request_stop();
       return;
     }

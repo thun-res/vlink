@@ -1130,6 +1130,7 @@ TEST_SUITE("launcher") {
 #endif
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_inspect_watch_and_control_a_running_instance") {
+    const std::string instance = "cli-" + Uuid::random_hex(6);
     const std::string manifest_path = make_temp_path("cli_v2", ".toml");
     const std::string trace_path = make_temp_path("cli_v2_trace", ".log");
     ScopedRemoveFile cleanup_manifest(manifest_path);
@@ -1137,7 +1138,8 @@ TEST_SUITE("launcher") {
 
     {
       std::ofstream ofs(manifest_path);
-      ofs << "[launcher]\nname = \"cli-v2-inst\"\nplugin_dirs = [\"" << escape_toml_str(plugin_dir_path()) << "\"]\n"
+      ofs << "[launcher]\nname = \"" << instance << "\"\nplugin_dirs = [\"" << escape_toml_str(plugin_dir_path())
+          << "\"]\n"
           << "[scheduler]\nname = \"main-loop\"\n"
           << "[[group]]\nname = \"core\"\n"
           << "[group.limits]\ncpu_quota_pct = 50\nmemory_mb = 256\n"
@@ -1162,22 +1164,25 @@ TEST_SUITE("launcher") {
       REQUIRE(bg.wait_for_started(3000));
 
       const auto ready = json::parse(
-          run_launcher_cli({"wait-ready", "cli-v2-inst", "--unit", "svc1", "--timeout-ms", "5000", "--json"}, 0, 6000));
+          run_launcher_cli({"wait-ready", instance, "--unit", "svc1", "--timeout-ms", "5000", "--json"}, 0, 6000));
       CHECK(ready.at("ready") == true);
       CHECK(ready.at("unit") == "svc1");
       CHECK(ready.at("timed_out") == false);
       CHECK(wait_for_condition([&trace_path]() { return has_line_prefix(read_lines(trace_path), "tick:svc1:1"); }));
 
-      const auto status = json::parse(run_launcher_cli({"status", "cli-v2-inst", "--json"}));
+      const auto status = json::parse(run_launcher_cli({"status", instance, "--json"}));
       CHECK(status.at("units").at(0).at("name") == "svc1");
       CHECK(status.at("units").at(0).at("colocated_count") == 0);
       CHECK_FALSE(status.at("units").at(0).contains("colocated_units"));
       CHECK(status.at("units").at(0).at("status_text") == "live-ok");
+      const auto summary =
+          json::parse(run_launcher_cli({"status", instance, "--group", "core", "--summary", "--json"}));
+      CHECK(summary.at("summary").at("running") == 1U);
+      CHECK_FALSE(summary.contains("units"));
       CHECK(status.at("query_us").is_number_unsigned());
       CHECK_FALSE(status.contains("schedulers"));
 
-      const auto doc =
-          json::parse(run_launcher_cli({"status", "cli-v2-inst", "--schedulers", "--unit", "svc1", "--json"}));
+      const auto doc = json::parse(run_launcher_cli({"status", instance, "--schedulers", "--unit", "svc1", "--json"}));
       REQUIRE(doc.at("schedulers").size() == 1U);
       const auto& diag = doc.at("schedulers").front();
       CHECK(diag.at("units") == json::array({"svc1"}));
@@ -1185,8 +1190,8 @@ TEST_SUITE("launcher") {
 
       Process watch;
       watch.set_inherit_environment(true);
-      watch.start(VLINK_LAUNCHER_BIN, {"status", "cli-v2-inst", "--watch", "--interval-ms", "100", "--schedulers",
-                                       "--unit", "svc1", "--json"});
+      watch.start(VLINK_LAUNCHER_BIN,
+                  {"status", instance, "--watch", "--interval-ms", "100", "--schedulers", "--unit", "svc1", "--json"});
 
       for (int i = 0; i < 2; ++i) {
         REQUIRE(wait_for_condition([&watch]() { return watch.can_read_line_stdout(); }));
@@ -1220,7 +1225,7 @@ TEST_SUITE("launcher") {
       Process top;
       top.set_inherit_environment(true);
       top.set_environment({{"TERM", "xterm"}, {"NO_COLOR", ""}});
-      top.start("/bin/sh", {"-c", R"(exec "$1" top cli-v2-inst <"$2" >"$2" 2>&1)", "sh", VLINK_LAUNCHER_BIN, slave});
+      top.start("/bin/sh", {"-c", R"(exec "$1" top "$3" <"$2" >"$2" 2>&1)", "sh", VLINK_LAUNCHER_BIN, slave, instance});
 
       std::string screen;
       auto wait_for_text = [&terminal, &screen](std::string_view text) {
@@ -1249,10 +1254,15 @@ TEST_SUITE("launcher") {
       CHECK(top.get_exit_code() == 0);
 #endif
 
-      const auto control = [](const char* op, const char* target, int expected_exit = 0) {
+      const auto control = [&instance](const char* op, const char* target, int expected_exit = 0) {
         return json::parse(
-            run_launcher_cli({op, "cli-v2-inst", target, "--timeout-ms", "5000", "--json"}, expected_exit, 6000));
+            run_launcher_cli({op, instance, target, "--timeout-ms", "5000", "--json"}, expected_exit, 6000));
       };
+
+      const auto preview = json::parse(run_launcher_cli({"restart-group", instance, "core", "--dry-run", "--json"}));
+      REQUIRE(preview.at("ok") == true);
+      CHECK(preview.at("stop_order") == json::array({"svc1"}));
+      CHECK(preview.at("start_order") == preview.at("stop_order"));
 
       const auto group = control("restart-group", "core");
       CHECK(group.at("op") == "restart_group");
@@ -1267,7 +1277,7 @@ TEST_SUITE("launcher") {
       CHECK(missing.at("code") == "NOT_FOUND");
 
       const auto history =
-          json::parse(run_launcher_cli({"events", "cli-v2-inst", "--group", "core", "--last", "3", "--json"}));
+          json::parse(run_launcher_cli({"events", instance, "--group", "core", "--last", "3", "--json"}));
       const auto& events = history.at("events");
       REQUIRE(events.size() == 3U);
       CHECK(events.at(0).at("event") == "control_ok");
@@ -1277,7 +1287,7 @@ TEST_SUITE("launcher") {
       CHECK(events.at(2).at("event") == "ready");
       CHECK(events.at(2).at("unit") == "svc1");
 
-      (void)run_launcher_cli({"stop", "cli-v2-inst", "--timeout-ms", "5000"}, 0, 6000);
+      (void)run_launcher_cli({"stop", instance, "--timeout-ms", "5000"}, 0, 6000);
       CHECK(bg.wait_for_finished(5000));
       CHECK(bg.get_exit_code() == 0);
     }
@@ -1286,9 +1296,12 @@ TEST_SUITE("launcher") {
   TEST_CASE("status packets validate scheduler membership and enum values") {
     launcher::StatusRespPacket packet;
     packet.info.units.emplace_back().name = "unit";
+    packet.info.schedulers.emplace_back();
     auto& diag = packet.info.schedulers.emplace_back();
     diag.unit_indices = {0U};
     diag.config.cpus = {0U, 2U};
+    diag.config.name = "worker";
+    packet.info.dag_tasks.emplace_back().scheduler_index = 1U;
     Bytes bytes;
     launcher::StatusRespPacket received;
     CHECK_FALSE((received << bytes));
@@ -1296,9 +1309,12 @@ TEST_SUITE("launcher") {
     CHECK_FALSE((notify << bytes));
     REQUIRE((packet >> bytes));
     REQUIRE((received << bytes));
-    CHECK(received.info.schedulers.at(0).config.cpus == diag.config.cpus);
+    CHECK(received.info.schedulers.at(1).config.cpus == diag.config.cpus);
+    CHECK(received.info.dag_tasks.at(0).scheduler_index == 1U);
+    CHECK(received.info.dag_tasks.at(0).scheduler == diag.config.name);
 
     SUBCASE("invalid index") { diag.unit_indices.front() = 1U; }
+    SUBCASE("invalid scheduler index") { packet.info.dag_tasks.front().scheduler_index = 2U; }
     SUBCASE("invalid mode") { diag.config.mode = static_cast<LauncherScheduler::Mode>(255); }
 
     REQUIRE((packet >> bytes));

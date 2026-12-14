@@ -376,6 +376,7 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     bool required{false};                  ///< Whether failure triggers launcher-wide shutdown.
     bool ready{false};                     ///< Whether the unit is running, including any required handshake.
     bool notify_ready{false};              ///< Whether the process or module host uses a ready handshake.
+    uint64_t ready_age_ms{0U};             ///< Continuous time in the current ready state.
     bool manually_stopped{false};          ///< Whether stopped explicitly by operator control (suppresses restart).
     uint32_t watchdog_ms{0U};              ///< Effective watchdog timeout in ms (@c 0 when disabled).
     uint32_t max_restarts{0U};             ///< Configured restart limit (@c 0 = unlimited).
@@ -423,14 +424,34 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @brief Lightweight per-task execution latency and frame-budget snapshot from deterministic/DAG schedulers.
    */
   struct DagTaskDiag final {
-    std::string scheduler;   ///< Owning scheduler name.
-    uint32_t budget_ms{0U};  ///< Configured frame budget (@c tick_ms; @c 0 when manual step / unconstrained).
-    std::string name;        ///< DAG task name.
-    uint64_t runs{0U};       ///< Successful execution count.
-    uint64_t failures{0U};   ///< Failed execution count.
-    uint64_t last_us{0U};    ///< Most recent execution duration in microseconds.
-    uint64_t max_us{0U};     ///< Maximum observed execution duration in microseconds.
-    bool enabled{true};      ///< Whether the task is currently enabled.
+    std::string scheduler;         ///< Scheduler display name, which need not be unique.
+    uint32_t scheduler_index{0U};  ///< Zero-based index into @c InstanceInfo::schedulers in this snapshot.
+    uint32_t budget_ms{0U};        ///< Configured frame budget (@c tick_ms; @c 0 when manual step / unconstrained).
+    std::string name;              ///< DAG task name.
+    uint64_t runs{0U};             ///< Successful execution count.
+    uint64_t failures{0U};         ///< Failed execution count.
+    uint64_t last_us{0U};          ///< Most recent execution duration in microseconds.
+    uint64_t max_us{0U};           ///< Maximum observed execution duration in microseconds.
+    bool enabled{true};            ///< Whether the task is currently enabled.
+    uint32_t sample_count{0U};     ///< Executions in the requested performance window.
+    uint64_t p50_us{0U};           ///< Median duration in microseconds.
+    uint64_t p95_us{0U};           ///< 95th percentile duration in microseconds.
+    uint64_t p99_us{0U};           ///< 99th percentile duration in microseconds.
+    double rate_hz{0.0};           ///< Observed execution rate in Hz.
+  };
+
+  /**
+   * @struct ProcessDiag
+   * @brief Snapshot of one live process. Negative measurements indicate unavailable data.
+   */
+  struct ProcessDiag final {
+    int64_t pid{-1};                  ///< OS process identifier.
+    double cpu_percent{-1.0};         ///< CPU usage since the last sample. One busy core is 100 percent.
+    int64_t rss_bytes{-1};            ///< Resident memory or working set, in bytes.
+    int32_t threads{-1};              ///< Number of threads.
+    int64_t uptime_ms{-1};            ///< Time since process creation.
+    uint64_t memory_limit_bytes{0U};  ///< Configured memory limit, zero if unspecified.
+    uint32_t cpu_quota_pct{0U};       ///< Configured CPU quota, zero if unspecified.
   };
 
   /**
@@ -465,9 +486,12 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     uint32_t running_count{0U};             ///< Currently running unit count.
     uint32_t failed_count{0U};              ///< Currently failed unit count.
     std::vector<UnitStatus> units;          ///< Latest published unit status table.
+    uint32_t pending_hosts{0U};             ///< Active hosts awaiting a recent scheduler snapshot.
+    uint64_t oldest_event_seq{0U};          ///< First retained sequence number, or zero for an empty event log.
+    std::vector<ProcessDiag> processes;     ///< Optional process samples, including the parent launcher.
     std::vector<LifecycleEvent> events;     ///< Bounded recent lifecycle event history.
     std::vector<DagTaskDiag> dag_tasks;     ///< Optional DAG task latency & budget snapshots (empty when unused).
-    std::vector<SchedulerDiag> schedulers;  ///< In-process scheduler diagnostics when requested.
+    std::vector<SchedulerDiag> schedulers;  ///< Local and optionally managed host scheduler diagnostics.
   };
 
   /**
@@ -494,6 +518,9 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
     std::string code;                         ///< Machine-readable status code (e.g. @c "OK", @c "COLOCATED_UNIT").
     std::string message;                      ///< Human-readable result or error summary.
     std::string hint;                         ///< Optional actionable operator hint on refusal.
+    bool dry_run{false};                      ///< True for non-mutating control previews.
+    std::vector<std::string> stop_order;      ///< Stop targets in execution order for a preview.
+    std::vector<std::string> start_order;     ///< Start targets in execution order for a preview.
     std::vector<std::string> affected_units;  ///< Affected or blocking unit names (if applicable).
   };
 
@@ -778,6 +805,8 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   /**
    * @brief Returns per-task latency and frame-budget diagnostics from active in-process DAG schedulers.
    *
+   * @details Task indices refer to the order of @c scheduler_diagnostics() while scheduler membership is unchanged.
+   *
    * @return Vector of @c DagTaskDiag records (empty when no DAG tasks are registered).
    */
   [[nodiscard]] std::vector<DagTaskDiag> dag_diagnostics() const;
@@ -842,12 +871,14 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @param timeout_ms      Maximum wait time for completion in milliseconds.
    * @param error_msg       Optional output receiving an error summary on failure.
    * @param transport       Optional VLink transport/domain override.
+   * @param dry_run         Preview a unit or group operation without executing it.
    * @return @c true when the operation succeeded on the target instance.
    */
   [[nodiscard]] static bool control_instance(std::string_view target, ControlOp op, std::string_view unit_or_group,
                                              ControlResult& out, uint32_t timeout_ms = 15000U,
                                              std::string* error_msg = nullptr,
-                                             const TransportConfig& transport = TransportConfig{});
+                                             const TransportConfig& transport = TransportConfig{},
+                                             bool dry_run = false);
 
   /**
    * @brief Waits until the instance or one named unit is ready, including restarts during the wait.
@@ -856,11 +887,14 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
    * @param unit_filter  Optional single unit name to wait on (empty waits on all units).
    * @param timeout_ms   Maximum wait duration in milliseconds.
    * @param transport    Optional VLink transport/domain override.
+   * @param group_filter  Optional group name, mutually exclusive with @p unit_filter.
+   * @param stable_ms     Minimum continuous ready duration required of every matching unit.
    * @return Readiness, timeout indication, and a diagnostic message.
    */
   [[nodiscard]] static ReadyResult wait_instance_ready(std::string_view target, std::string_view unit_filter = {},
                                                        uint32_t timeout_ms = 10000U,
-                                                       const TransportConfig& transport = TransportConfig{});
+                                                       const TransportConfig& transport = TransportConfig{},
+                                                       std::string_view group_filter = {}, uint32_t stable_ms = 0U);
 
  private:
   VLINK_LAUNCHER_SERVER_EXPORT friend int run_launcher_host();
@@ -918,6 +952,30 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
   [[nodiscard]] bool query(Launcher::InstanceInfo& out, uint32_t timeout_ms = 2000U, std::string* error_msg = nullptr);
 
   /**
+   * @brief Optional payloads for a status query.
+   */
+  struct QueryOptions final {
+    uint32_t max_events{0U};    ///< Maximum number of events, zero disables event transfer.
+    bool include_dag{false};    ///< Include local scheduler and DAG snapshots.
+    bool processes{false};      ///< Sample process resources on the server.
+    bool perf{false};           ///< Request rolling task timings and execution rates.
+    bool include_hosts{false};  ///< Request managed host scheduler snapshots.
+    bool events_only{false};    ///< Omit units and diagnostics when following events.
+    uint64_t since_seq{0U};     ///< Exclude events up to and including this sequence.
+  };
+
+  /**
+   * @brief Queries a status snapshot with explicit diagnostic and cursor options.
+   * @param out Output snapshot.
+   * @param options Requested payloads.
+   * @param timeout_ms Maximum RPC duration in milliseconds.
+   * @param error_msg Optional failure diagnostic.
+   * @return @c true on success.
+   */
+  [[nodiscard]] bool query(Launcher::InstanceInfo& out, const QueryOptions& options, uint32_t timeout_ms = 2000U,
+                           std::string* error_msg = nullptr);
+
+  /**
    * @brief Queries a lightweight @c Launcher::InstanceInfo snapshot with explicit event/DAG limits.
    *
    * @param out          Output snapshot.
@@ -938,10 +996,11 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    * @param out            Structured control response.
    * @param timeout_ms     RPC timeout in milliseconds.
    * @param error_msg      Optional output receiving a diagnostic message on failure.
+   * @param dry_run        Validate and preview a unit or group action without executing it.
    * @return @c true when the operation succeeded.
    */
   [[nodiscard]] bool control(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,
-                             uint32_t timeout_ms = 15000U, std::string* error_msg = nullptr);
+                             uint32_t timeout_ms = 15000U, std::string* error_msg = nullptr, bool dry_run = false);
 
  private:
   friend class Launcher;

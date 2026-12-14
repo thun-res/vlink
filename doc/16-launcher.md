@@ -238,7 +238,8 @@ remaps = { "shm://" = "shm2://" }
 cmake --build build
 stack=examples/launcher/robot_stack/robot_stack.toml
 vlink-launcher validate --deployment "$stack"
-vlink-launcher inspect "$stack"
+vlink-launcher inspect "$stack" --only sensor_fusion --explain
+vlink-launcher doctor "$stack"
 vlink-launcher run "$stack" --group perception --dry-run
 vlink-launcher run "$stack"                          # 启动完整实例
 ```
@@ -246,6 +247,10 @@ vlink-launcher run "$stack"                          # 启动完整实例
 - **清单校验**。`validate` 检查字段、重名、缺失依赖与环。显式指定 `--only`、`--group` 或 `--skip` 后若无活动单元，校验失败。未指定筛选条件时允许空实例。`--deployment` 进一步检查内嵌 RouDi 所需的 Proxy 和 SHM 构建支持、宿主程序、插件库、导出类、外部命令与工作目录，并确认筛选后每个托管宿主的序列化配置不超过 4 MiB。进程模式按目标宿主目录搜索插件，由预检进程加载验证。
 - **拓扑与策略**。`inspect` 列出宿主划分、守护策略与配额来源。其 `depends_on` 和 `after` 与 `graph` 一致，反映组依赖展开和筛选后的启动顺序。`inspect` 的 `host_key` 区分调度上下文，`status` 的 `host_key` 表示运行宿主，跨命令关联使用单元名。`graph` 展示启动依赖，加 `--schedulers` 切换为调度任务图。终端默认列出节点和前驱，重定向或管道默认导出 Graphviz DOT。也可指定 `--text`、`--dot` 或 `--json`。
 - **启动预览**。`run --dry-run` 在应用命令行覆盖后输出单元的依赖顺序。共置模块随宿主一起启动，实际就绪顺序可通过 `events` 查看。`inspect` 与 `run --dry-run` 的 JSON 输出分别以 `transport`、`proxy` 表示管控与代理配置。
+
+加 `--explain` 后，`inspect` 的 `selection` 列出每个单元是否选中、原因和直接来源。例如 `dependency` 指明哪个单元需要该上游，`skipped_dependency` 指明哪个依赖被跳过。条件禁用与所属组禁用分开显示。解释模式省略外部命令参数。
+
+`doctor` 检查本机构建和管控后端，指定清单时还执行部署预检，会加载插件库，请仅检查可信清单。用 `doctor --instance <实例名或 PID>` 查询运行状态、心跳、故障和本进程调度器。检查结果分为 `pass`、`warn`、`fail`，有失败项返回 1。动态插件未验证时只给出提示。
 
 对照以下命令，可观察硬依赖与软顺序在筛选时的区别。
 
@@ -269,7 +274,13 @@ dot -Tsvg tasks.dot -o tasks.svg
 实例在启动阶段即对外通告（`phase = "starting"`）。`ps --json` 在未发现实例时输出 `[]`，发现通道初始化或监听失败时返回非零退出码。自动化脚本通过 `wait-ready` 等待实例或指定单元就绪，`status --json` 获取结构化快照。等待期间遇到手动停止的单元会继续等待其启动，发现目标身份不匹配时立即失败。`wait-ready` 就绪时返回 0，超时返回 2，其他错误返回 1。以下命令在另一终端执行。
 
 ```bash
-vlink-launcher wait-ready robot-stack-demo --timeout-ms 10000
+vlink-launcher wait-ready robot-stack-demo --group perception --stable-ms 2000 --timeout-ms 10000
+vlink-launcher status robot-stack-demo --group perception --summary
+vlink-launcher status robot-stack-demo --failed --json
+vlink-launcher status robot-stack-demo --perf --watch --json
+vlink-launcher top robot-stack-demo --processes
+vlink-launcher restart-group robot-stack-demo perception --dry-run
+vlink-launcher events robot-stack-demo --follow --json
 vlink-launcher status robot-stack-demo --unit health_daemon
 vlink-launcher top robot-stack-demo                  # q 退出界面，实例继续运行
 vlink-launcher restart-unit robot-stack-demo health_daemon
@@ -278,6 +289,8 @@ vlink-launcher events robot-stack-demo --group perception --last 10
 ```
 
 `start-unit` / `stop-unit` / `restart-unit` 操作单个单元，`start-group` / `stop-group` / `restart-group` 操作本次启动选中的组成员。成员全部被过滤时返回 `EXCLUDED`。控制请求以 `request_id` 关联生命周期事件。服务端跳过排队期间已过期的请求并记录 `control_expired`。`TIMEOUT` 表示等待超时，`RPC_FAILED` 表示控制调用提前失败。两者都不能证明操作未执行，可通过 `events` 核对。`events` 按记录中的 `--unit` 和 `--group` 取交集，再用 `--last` 选最近的事件。组操作以 `@组名` 标识。
+
+六个单元和组控制命令支持 `--dry-run`。预演检查当前状态、共置约束与依赖，给出影响单元和容器的启停顺序，不执行控制或写入生命周期事件。预演不锁定后续执行状态，也无法预测业务钩子失败。
 
 例如维护传感器驱动时，先停止依赖它的感知组，恢复时先启动传感器组。以下命令在完整实例运行期间执行。
 
@@ -295,6 +308,12 @@ vlink-launcher stop robot-stack-demo
 - **共置宿主**。多个模块共享宿主时，启停与重启以组为单位。成员正在停止时不能启动该组。部分成员自行停止后，`start-group` 会重建宿主，其他共置成员也会重启。最后一个成员停止时，宿主退出。所有成员均正常停止时，`on_failure` 不触发重启。
 - **手动停机**。手动停止抑制自动重启并取消待执行的退避，显式启动或重启可恢复运行。
 
+- `wait-ready --group` 等待组内所有活动单元，与 `--unit` 互斥。`--stable-ms` 要求每个匹配单元连续就绪指定时长，重启后重新计时，已经持续就绪的时间计入。就绪持续时间与业务心跳分开统计。
+- `status --group` 选择功能组，`--failed` 仅列失败单元，`--summary` 汇总筛选结果。这些筛选可组合，搭配 `--watch` 输出连续快照。单元详情的 `ready_source` 区分插件钩子、宿主握手、进程创建和显式通知。
+- `events --follow` 增量轮询，`--interval-ms` 为 100 至 60000 毫秒，默认 500。加 `--json` 每行输出一条事件。`--since-seq N` 只取序号大于 N 的事件，未指定 `--last` 时取全部匹配项。游标只在本次实例运行中有效，早于保留窗口会报告缺口并返回 1。
+- `status` 和 `top` 的 `--processes` 按 PID 聚合父进程、托管宿主和外部进程。显示 CPU、RSS、线程数和运行时长，限额为配置值。CPU 以一核为 100%，首次采样或平台不支持时显示 `-`，JSON 值为 -1。采样按需触发，同一实例约 200 毫秒内复用结果。
+- `--schedulers` 含托管宿主按需回传的调度器快照，名称带 PID 前缀。`scheduler_index` 指向同一快照的 `schedulers` 数组，不能跨快照复用。`pending_hosts` 表示尚未收到近期快照的活动宿主数。`--perf` 额外显示每个 DAG 任务最近 5 秒、最多 256 次执行的频率和 P50、P95、P99，含失败执行和协程等待。调度器收到最后一次性能查询后 5 秒暂停采样，未采集期间不补记。无样本时以 `sample_count=0` 表示，不能解释为耗时为零。单次查询及低频刷新会短暂等待采样。
+
 `top` 与 `status --watch` 在交互终端下启用 TUI，查询期间可操作界面。刷新失败时保留上次快照并标记 `[STALE]`。使用内嵌 RouDi 的 `shm://` 管控连接断开时，监视客户端随之退出。退出时先恢复终端，再等待在途请求结束。`--plain`、管道输出或 `NO_COLOR` 非空时使用纯文本。`run` 与 `exec` 的纯文本启动信息包含实例名、PID 和监控命令。纯文本模式下，若 `NO_COLOR` 为空，子进程会继承 `NO_COLOR=1`。
 
 `Poll` 是上次查询结束到下次自动查询的设定间隔。`Query` 是客户端查询一次状态的耗时，包含连接等待、请求往返和解码，JSON 中以微秒记录为 `query_us`。首次查询可能包含实例发现耗时。调度器的帧耗时见 §16.6.1。
@@ -304,7 +323,9 @@ vlink-launcher stop robot-stack-demo
 | 操作 | 按键 |
 | --- | --- |
 | 选择单元、切换单元与组、查看详情与事件 | `↑/↓` 或 `j/k`、`g`、`Enter` 或 `d`、`e` |
-| 切换至本进程调度器、搜索调度器或成员、展开详情 | `t`、`/`、`Enter` 或 `d` |
+| 切换至调度器、搜索调度器或成员、展开详情 | `t`、`/`、`Enter` 或 `d` |
+| 直达单元、组、调度器、进程视图 | `1`、`2`、`3`、`4` |
+| 切换进程视图、轮换 CPU / RSS / PID 排序 | `p`、`o` |
 | 搜索、状态筛选、排序、紧凑布局 | `/`、`f`、`o`、`c` |
 | 启动、停止、重启 | `s`、`x`、`r` |
 | 调节刷新间隔、暂停、立即刷新、帮助、退出 | `+/-`、`Space`、`.`、`?`、`q` |
@@ -616,7 +637,7 @@ vlink-launcher top pair --schedulers
 vlink-launcher status pair --schedulers --unit sensor --json
 ```
 
-`top` 中按 `t` 可来回切换。调度视图只读，列出目标 Launcher 进程内的调度器，不含子进程。`--unit` 选中模块所在的调度器，队列与帧统计由同一调度器的所有成员共享。
+`top` 中按 `t` 可来回切换。调度视图只读，列出目标 Launcher 及托管宿主的调度器。`--unit` 选中模块所在的调度器，队列与帧统计由同一调度器的所有成员共享。
 
 | 观察项 | 含义 |
 | --- | --- |
@@ -668,7 +689,7 @@ int main() {
 
 上例中 `camera` 完成后，`localization` 和 `perception` 同时就绪，优先级较高的 `localization` 先执行。`planner` 等待两者完成。执行顺序为 `capture` → `locate` → `detect` → `plan`。
 
-[deterministic_pipeline](../examples/launcher/deterministic_pipeline) 中 `Launcher::step()` 推进共享调度器上的 4 个节点。`example_launcher_pipeline --bag frames.vcap` 每读取一条相机 `Set` 记录就推进一帧并核对规划输出。帧内数据通过 `intra://...#direct` 的 `Setter` / `Getter` 同步传递。`step()` 不等待异步消息回调 `on_proc()` 或独立调度器上的 `control` 完成。同一调度器中的其他任务仍可能增加排队时间。`dag_diagnostics()`、`status` 与 `top` 不汇总托管子进程的任务统计。
+[deterministic_pipeline](../examples/launcher/deterministic_pipeline) 中 `Launcher::step()` 推进共享调度器上的 4 个节点。`example_launcher_pipeline --bag frames.vcap` 每读取一条相机 `Set` 记录就推进一帧并核对规划输出。帧内数据通过 `intra://...#direct` 的 `Setter` / `Getter` 同步传递。`step()` 不等待异步消息回调 `on_proc()` 或独立调度器上的 `control` 完成。同一调度器中的其他任务仍可能增加排队时间。`Launcher::dag_diagnostics()` 只返回本进程的任务统计。查看托管宿主的任务统计可用 `status --schedulers` 或 `top --perf`。
 
 ### 16.6.2 任务时限、定时器与协程
 
@@ -884,7 +905,9 @@ with vlink.Launcher() as launcher:
 
 也可直接构造 `vlink.Launcher.Config()`，将 `ModuleSpec` 或 `ProcessSpec` 列表赋给 `cfg.modules` 或 `cfg.processes`，调用 `launcher.set_config(cfg)` 安装。列表、映射、可选的 `scheduler` 和 `bridge` 读取时返回副本，修改后需整体赋回。`launcher.export_dot(schedulers=True)` 返回调度图的 DOT 文本。
 
-跨进程管理示例见 [ops_client.py](../examples/launcher/robot_stack/ops_client.py) 和 [launcher_demo.py](../src/external/python_api/examples/launcher_demo.py)。`wait_instance_ready()` 返回与 C++ 相同的 `ReadyResult`。`LauncherClient.query()`、`query_instance()`、`list_instances()`、`list_modules()` 和 `stop_instance()` 失败时抛出 `RuntimeError`，`stop_instance()` 成功时返回 `None`。
+C++ 的 `LauncherClient::QueryOptions` 和 Python 的 `LauncherClient.query()` 可按需指定 `processes`、`include_hosts`、`perf`、`events_only` 和 `since_seq`。直接调用时首次只建立采样基线，后续查询再读取数据。Python 的 `control(..., dry_run=True)` 返回预演结果，`wait_instance_ready()` 支持 `group_filter` 和 `stable_ms`。
+
+跨进程管理示例见 [ops_client.py](../examples/launcher/robot_stack/ops_client.py) 和 [launcher_demo.py](../src/external/python_api/examples/launcher_demo.py)。后者的 `--sensor` 入口可直接用作 `[[process]]` 的 Python 子进程示例，包含就绪通知、业务心跳与停止处理。`wait_instance_ready()` 返回与 C++ 相同的 `ReadyResult`。`LauncherClient.query()`、`query_instance()`、`list_instances()`、`list_modules()` 和 `stop_instance()` 失败时抛出 `RuntimeError`，`stop_instance()` 成功时返回 `None`。
 
 连接 §16.3 的 `robot-stack-demo` 可读取单元状态及重启次数。`LauncherClient` 退出 `with` 时自动调用 `close()`，已发起的操作可继续完成。
 

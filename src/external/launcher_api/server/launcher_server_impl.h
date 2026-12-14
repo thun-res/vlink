@@ -54,6 +54,7 @@
 #include <vector>
 
 #include "./launcher_internal.h"
+#include "./launcher_process_stats.h"
 #include "./launcher_protocol.h"
 
 namespace vlink {
@@ -158,6 +159,7 @@ struct Launcher::Impl final {
 
     std::atomic<bool> active{false};
     std::shared_ptr<LauncherInFlightTracker> tick_tracker;
+    uint64_t ready_since_ms{0U};
     std::atomic<uint64_t> last_heartbeat_ms{0U};
     uint64_t generation{0U};
     bool self_stop_requested{false};
@@ -168,6 +170,10 @@ struct Launcher::Impl final {
 
     [[nodiscard]] int64_t watchdog_remaining(uint64_t now_ms) const noexcept {
       return launcher_watchdog_remaining(now_ms, last_heartbeat_ms.load(std::memory_order_acquire), watchdog_ms);
+    }
+
+    [[nodiscard]] const std::string& control_target() const noexcept {
+      return runner_index == kLauncherInvalidIndex ? name : cached_host_key;
     }
 
     [[nodiscard]] UnitState effective_state() const noexcept {
@@ -198,6 +204,10 @@ struct Launcher::Impl final {
     bool pending_restart{false};
     DeadlineTimer next_restart_deadline;
     DeadlineTimer stop_deadline;
+    uint64_t diagnostics_requested_ms{0U};
+    uint64_t diagnostics_received_ms{0U};
+    uint64_t perf_until_ms{0U};
+    std::shared_ptr<const InstanceInfo> diagnostics;
 
     int32_t notify_owner_pid{0};
     uint64_t handshake_ms{0U};
@@ -250,6 +260,7 @@ struct Launcher::Impl final {
   ElapsedTimer uptime_timer;
   uint64_t next_event_seq{0U};
   std::deque<LifecycleEvent> event_log;
+  LauncherProcessSampler process_sampler;
 
   Plugin plugin;
   launcher::TransportOpts notify_transport;
@@ -319,11 +330,17 @@ struct Launcher::Impl final {
   [[nodiscard]] std::vector<std::shared_ptr<LauncherScheduler>> capture_schedulers_locked(
       std::vector<SchedulerDiag>* diagnostics = nullptr) const;
 
+  void capture_processes_locked(InstanceInfo& info) const;
+
+  void request_host_diagnostics(InstanceInfo& info, bool perf);
+
+  void send_host_diagnostics(bool perf) const;
+
   void capture_unit_locked(const UnitRuntime& unit, uint64_t now_ms, UnitStatus& st) const;
 
   [[nodiscard]] std::vector<UnitStatus> capture_units_locked() const;
 
-  [[nodiscard]] std::vector<LifecycleEvent> capture_events_locked(size_t max_count) const;
+  [[nodiscard]] std::vector<LifecycleEvent> capture_events_locked(size_t max_count, uint64_t since_seq = 0U) const;
 
   bool ensure_embedded_proxy_started(std::string* error_msg);
 
@@ -381,8 +398,8 @@ struct Launcher::Impl final {
   bool check_start_targets_locked(const std::unordered_set<std::string>& starting_set, std::string_view target,
                                   ControlResult* res, std::string* error_msg) const;
 
-  bool check_downstream_hard_deps_locked(const std::unordered_set<std::string>& stopping_set, std::string_view target,
-                                         ControlResult* res, std::string* error_msg) const;
+  bool check_stop_targets_locked(const std::unordered_set<std::string>& stopping_set, std::string_view target,
+                                 ControlResult* res, std::string* error_msg) const;
 
   [[nodiscard]] std::vector<std::string> collect_group_container_targets_locked(std::string_view group,
                                                                                 bool reverse) const;

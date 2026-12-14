@@ -328,6 +328,13 @@ struct NotifyClientState final {
 
     req.kind = kind;
 
+    if (kind == launcher::kNotifyDiagnostics) {
+      req.text.assign(text);
+      launcher::NotifyRespPacket reply;
+      const auto remaining = total_dl.remaining_time();
+      return remaining > 0 && id.client->invoke(req, reply, std::chrono::milliseconds(remaining)) && reply.ok;
+    }
+
     if (!text.empty()) {
       req.text = (kind == launcher::kNotifyStatus) ? launcher_sanitize_status_text(text)
                                                    : launcher_truncate_utf8(text, launcher::kMaxDetailSize);
@@ -491,7 +498,8 @@ bool launcher_notify_host_handshake(bool ok, std::string_view err_msg, uint32_t 
 bool launcher_notify_host_unit(std::string_view unit_name, launcher::NotifyKind kind, std::string_view text,
                                uint32_t timeout_ms) noexcept {
   try {
-    return !unit_name.empty() && notify_client().send(kind, text, timeout_ms, unit_name);
+    return (!unit_name.empty() || kind == launcher::kNotifyDiagnostics) &&
+           notify_client().send(kind, text, timeout_ms, unit_name);
   } catch (const std::exception&) {
     return false;
   }

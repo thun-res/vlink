@@ -716,6 +716,7 @@ void bind_launcher(nb::module_& m) {
       .def_ro("restart_count", &Launcher::UnitStatus::restart_count)
       .def_ro("max_restarts", &Launcher::UnitStatus::max_restarts)
       .def_ro("watchdog_ms", &Launcher::UnitStatus::watchdog_ms)
+      .def_ro("ready_age_ms", &Launcher::UnitStatus::ready_age_ms)
       .def_ro("heartbeat_age_ms", &Launcher::UnitStatus::heartbeat_age_ms)
       .def_ro("next_restart_ms", &Launcher::UnitStatus::next_restart_ms)
       .def_ro("host_key", &Launcher::UnitStatus::host_key)
@@ -742,6 +743,9 @@ void bind_launcher(nb::module_& m) {
       .def_ro("code", &Launcher::ControlResult::code)
       .def_ro("message", &Launcher::ControlResult::message)
       .def_ro("affected_units", &Launcher::ControlResult::affected_units)
+      .def_ro("dry_run", &Launcher::ControlResult::dry_run)
+      .def_ro("stop_order", &Launcher::ControlResult::stop_order)
+      .def_ro("start_order", &Launcher::ControlResult::start_order)
       .def_ro("hint", &Launcher::ControlResult::hint);
 
   nb::class_<Launcher::ReadyResult>(launcher, "ReadyResult")
@@ -758,13 +762,29 @@ void bind_launcher(nb::module_& m) {
   nb::class_<Launcher::DagTaskDiag>(launcher, "DagTaskDiag")
       .def(nb::init<>())
       .def_ro("scheduler", &Launcher::DagTaskDiag::scheduler)
+      .def_ro("scheduler_index", &Launcher::DagTaskDiag::scheduler_index)
       .def_ro("budget_ms", &Launcher::DagTaskDiag::budget_ms)
       .def_ro("name", &Launcher::DagTaskDiag::name)
       .def_ro("runs", &Launcher::DagTaskDiag::runs)
       .def_ro("failures", &Launcher::DagTaskDiag::failures)
       .def_ro("last_us", &Launcher::DagTaskDiag::last_us)
       .def_ro("max_us", &Launcher::DagTaskDiag::max_us)
-      .def_ro("enabled", &Launcher::DagTaskDiag::enabled);
+      .def_ro("enabled", &Launcher::DagTaskDiag::enabled)
+      .def_ro("sample_count", &Launcher::DagTaskDiag::sample_count)
+      .def_ro("p50_us", &Launcher::DagTaskDiag::p50_us)
+      .def_ro("p95_us", &Launcher::DagTaskDiag::p95_us)
+      .def_ro("p99_us", &Launcher::DagTaskDiag::p99_us)
+      .def_ro("rate_hz", &Launcher::DagTaskDiag::rate_hz);
+
+  nb::class_<Launcher::ProcessDiag>(launcher, "ProcessDiag")
+      .def(nb::init<>())
+      .def_ro("pid", &Launcher::ProcessDiag::pid)
+      .def_ro("cpu_percent", &Launcher::ProcessDiag::cpu_percent)
+      .def_ro("rss_bytes", &Launcher::ProcessDiag::rss_bytes)
+      .def_ro("threads", &Launcher::ProcessDiag::threads)
+      .def_ro("uptime_ms", &Launcher::ProcessDiag::uptime_ms)
+      .def_ro("memory_limit_bytes", &Launcher::ProcessDiag::memory_limit_bytes)
+      .def_ro("cpu_quota_pct", &Launcher::ProcessDiag::cpu_quota_pct);
 
   nb::class_<Launcher::DeploymentCheckItem>(launcher, "DeploymentCheckItem")
       .def(nb::init<>())
@@ -791,6 +811,9 @@ void bind_launcher(nb::module_& m) {
       .def_ro("failed_count", &Launcher::InstanceInfo::failed_count)
       .def_ro("phase", &Launcher::InstanceInfo::phase)
       .def_ro("units", &Launcher::InstanceInfo::units)
+      .def_ro("oldest_event_seq", &Launcher::InstanceInfo::oldest_event_seq)
+      .def_ro("pending_hosts", &Launcher::InstanceInfo::pending_hosts)
+      .def_ro("processes", &Launcher::InstanceInfo::processes)
       .def_ro("events", &Launcher::InstanceInfo::events)
       .def_ro("schedulers", &Launcher::InstanceInfo::schedulers)
       .def_ro("dag_tasks", &Launcher::InstanceInfo::dag_tasks);
@@ -1040,29 +1063,32 @@ void bind_launcher(nb::module_& m) {
       .def_static(
           "control_instance",
           [](const std::string& name_or_pid, Launcher::ControlOp op, const std::string& target, uint32_t timeout_ms,
-             std::optional<Launcher::TransportConfig> transport) {
+             std::optional<Launcher::TransportConfig> transport, bool dry_run) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
             Launcher::ControlResult out;
 
             {
               nb::gil_scoped_release release;
-              (void)Launcher::control_instance(name_or_pid, op, target, out, timeout_ms, nullptr, effective);
+              (void)Launcher::control_instance(name_or_pid, op, target, out, timeout_ms, nullptr, effective, dry_run);
             }
 
             return out;
           },
-          "name_or_pid"_a, "op"_a, "target"_a = "", "timeout_ms"_a = 15000U, "transport"_a = nb::none())
+          "name_or_pid"_a, "op"_a, "target"_a = "", "timeout_ms"_a = 15000U, "transport"_a = nb::none(),
+          "dry_run"_a = false)
       .def_static(
           "wait_instance_ready",
           [](const std::string& name_or_pid, const std::string& unit_filter, uint32_t timeout_ms,
-             std::optional<Launcher::TransportConfig> transport) {
+             std::optional<Launcher::TransportConfig> transport, const std::string& group_filter, uint32_t stable_ms) {
             const Launcher::TransportConfig effective =
                 transport.has_value() ? std::move(*transport) : Launcher::TransportConfig{};
             nb::gil_scoped_release release;
-            return Launcher::wait_instance_ready(name_or_pid, unit_filter, timeout_ms, effective);
+            return Launcher::wait_instance_ready(name_or_pid, unit_filter, timeout_ms, effective, group_filter,
+                                                 stable_ms);
           },
-          "name_or_pid"_a, "unit_filter"_a = "", "timeout_ms"_a = 10000U, "transport"_a = nb::none())
+          "name_or_pid"_a, "unit_filter"_a = "", "timeout_ms"_a = 10000U, "transport"_a = nb::none(),
+          "group_filter"_a = "", "stable_ms"_a = 0U)
       .def_static(
           "stop_instance",
           [](const std::string& name_or_pid, uint32_t timeout_ms, std::optional<Launcher::TransportConfig> transport) {
@@ -1101,26 +1127,36 @@ void bind_launcher(nb::module_& m) {
       .def("close", &PythonLauncherClient::close, "Release the client after any in-flight calls finish.")
       .def(
           "query",
-          [](PythonLauncherClient& self, uint32_t timeout_ms, std::optional<uint32_t> max_events, bool include_dag) {
-            const uint32_t limit = max_events.value_or(kLauncherMaxLifecycleEvents);
-            return query_launcher([client = self.acquire(), timeout_ms, limit, include_dag](Launcher::InstanceInfo& out,
-                                                                                            std::string* error) {
-              return client->query(out, limit, include_dag, timeout_ms, error);
-            });
+          [](PythonLauncherClient& self, uint32_t timeout_ms, std::optional<uint32_t> max_events, bool include_dag,
+             bool processes, bool perf, bool include_hosts, bool events_only, uint64_t since_seq) {
+            LauncherClient::QueryOptions opts;
+            opts.max_events = max_events.value_or(kLauncherMaxLifecycleEvents);
+            opts.include_dag = include_dag;
+            opts.processes = processes;
+            opts.perf = perf;
+            opts.include_hosts = include_hosts;
+            opts.events_only = events_only;
+            opts.since_seq = since_seq;
+            return query_launcher(
+                [client = self.acquire(), timeout_ms, &opts](Launcher::InstanceInfo& out, std::string* error) {
+                  return client->query(out, opts, timeout_ms, error);
+                });
           },
-          "timeout_ms"_a = 2000U, "max_events"_a = nb::none(), "include_dag"_a = true,
+          "timeout_ms"_a = 2000U, "max_events"_a = nb::none(), "include_dag"_a = true, "processes"_a = false,
+          "perf"_a = false, "include_hosts"_a = false, "events_only"_a = false, "since_seq"_a = 0U,
           "Return an instance snapshot or raise RuntimeError on failure.")
       .def(
           "control",
-          [](PythonLauncherClient& self, Launcher::ControlOp op, const std::string& target, uint32_t timeout_ms) {
+          [](PythonLauncherClient& self, Launcher::ControlOp op, const std::string& target, uint32_t timeout_ms,
+             bool dry_run) {
             auto current = self.acquire();
             Launcher::ControlResult out;
             nb::gil_scoped_release release;
             const auto client = std::move(current);
-            (void)client->control(op, target, out, timeout_ms);
+            (void)client->control(op, target, out, timeout_ms, nullptr, dry_run);
             return out;
           },
-          "op"_a, "target"_a = "", "timeout_ms"_a = 15000U)
+          "op"_a, "target"_a = "", "timeout_ms"_a = 15000U, "dry_run"_a = false)
       .def(
           "__enter__", [](PythonLauncherClient& self) -> PythonLauncherClient& { return self; },
           nb::rv_policy::reference)

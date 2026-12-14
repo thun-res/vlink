@@ -1046,6 +1046,16 @@ def test_launcher_bindings():
                 assert status.colocated_count == 0 and status.colocated_units == []
                 assert status.status_text == f"{argument}|{env_value}"
                 assert not client.query(max_events=0, include_dag=False).events
+                processes = client.query(processes=True).processes
+                assert {p.pid for p in processes} == {snapshot.pid, status.pid}
+                assert _vlink.Launcher.wait_instance_ready(
+                    config.name, timeout_ms=4000, transport=tr, group_filter=group.name, stable_ms=50
+                ).ready
+                cursor = snapshot.events[-1].seq
+                plan = client.control(_vlink.Launcher.ControlOp.RestartGroup, group.name, dry_run=True)
+                assert plan.ok and plan.dry_run and plan.start_order == plan.stop_order == [worker.name]
+                assert not client.query(events_only=True, since_seq=cursor).events
+                assert client.query().units[0].pid == status.pid
                 failed = client.control(_vlink.Launcher.ControlOp.StopUnit, "missing", 3000)
                 assert not failed.ok and failed.code == "NOT_FOUND" and failed.message
 

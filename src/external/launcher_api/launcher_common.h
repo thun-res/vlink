@@ -195,6 +195,7 @@ enum NotifyKind : uint8_t {
   kNotifyUnitStopped = 8,
   kNotifyUnitFailed = 9,
   kNotifyHostSelfStop = 10,
+  kNotifyDiagnostics = 11,
 };
 
 [[maybe_unused]] static constexpr std::string_view kEnvNotifyUrl = "VLINK_LAUNCHER_PARENT_NOTIFY_URL";
@@ -213,6 +214,7 @@ enum NotifyKind : uint8_t {
 [[maybe_unused]] static constexpr size_t kMaxTextSize = 512U;
 [[maybe_unused]] static constexpr size_t kMaxDetailSize = 1024U;
 [[maybe_unused]] static constexpr uint64_t kSampleWindowMs = 5000U;
+[[maybe_unused]] static constexpr size_t kMaxDiagnosticsBytes = 2U * 1024U * 1024U;
 [[maybe_unused]] static constexpr size_t kMaxPathSize = 2048U;
 [[maybe_unused]] static constexpr size_t kMaxUnitListSize = 1024U;
 [[maybe_unused]] static constexpr size_t kMaxChannelUrlLen = 120U;
@@ -224,9 +226,12 @@ enum NotifyKind : uint8_t {
 [[maybe_unused]] static constexpr std::string_view kNotifyUrlPrefix = "launcher/notify/";
 [[maybe_unused]] static constexpr size_t kNotifySessionBytes = 8U;
 
+inline bool is_dds_scheme(std::string_view scheme) noexcept {
+  return scheme == "dds" || scheme == "ddsc" || scheme == "ddsr";
+}
+
 inline bool is_valid_transport_scheme(std::string_view scheme) noexcept {
-  return scheme == "dds" || scheme == "ddsc" || scheme == "ddsr" || scheme == "zenoh" || scheme == "shm" ||
-         scheme == "shm2" || scheme == "intra";
+  return is_dds_scheme(scheme) || scheme == "zenoh" || scheme == "shm" || scheme == "shm2" || scheme == "intra";
 }
 
 inline std::string extract_url_scheme(std::string_view url) {
@@ -350,9 +355,7 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
   return true;
 }
 
-inline bool scheme_supports_qos(std::string_view scheme) noexcept {
-  return scheme == "dds" || scheme == "ddsc" || scheme == "ddsr" || scheme == "zenoh";
-}
+inline bool scheme_supports_qos(std::string_view scheme) noexcept { return is_dds_scheme(scheme) || scheme == "zenoh"; }
 
 inline bool scheme_supports_domain(std::string_view scheme) noexcept { return scheme != "intra"; }
 

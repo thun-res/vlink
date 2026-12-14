@@ -279,7 +279,7 @@ if (pub.is_support_loan()) {
 | `vlink-efbs` | FlatBuffers 动态 pub/sub | `pub` / `sub` / `import` |
 | `vlink-bench` | 基准测试与报告 | `run` / `plot` / `pub` / `sub` |
 | `vlink-proxy` | 远程监控守护进程（可内嵌 iox-roudi） | — |
-| `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`） | `[--server] run/exec/host` · `[--cli] validate/inspect/graph/list/ps/status/top/start\|stop\|restart-unit/start\|stop\|restart-group/wait-ready/events/stop` |
+| `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`） | `[--server] run/exec/host` · `[--cli] validate/inspect/doctor/graph/list/ps/status/top/start\|stop\|restart-unit/start\|stop\|restart-group/wait-ready/events/stop` |
 
 各工具完整参数见 [命令行工具](10-cli-tools.md)；`vlink-proxy` 见 [可观测性](12-observability.md)；`vlink-launcher` 见 [Launcher 编排与调度器](16-launcher.md)。
 

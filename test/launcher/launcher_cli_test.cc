@@ -83,6 +83,14 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
       return result;
     };
 
+    const auto explained =
+        json::parse(run_launcher_cli({"inspect", manifest.path, "--only", "fuse", "--explain", "--json"}));
+    const auto& selection = explained.at("selection");
+    CHECK(selection.at(0).at("reason") == "only");
+    CHECK(selection.at(1).at("reason") == "dependency");
+    CHECK(selection.at(1).at("source") == "fuse");
+    CHECK(selection.at(2).at("reason") == "filtered");
+
     const auto inspect = plan("inspect");
     CHECK(inspect.at("order") == json::array({"src", "fuse", "peer", "sink", "solo", "ded", "child"}));
 
@@ -164,6 +172,8 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
   }
 
   TEST_CASE("discover_instances_and_execute_plugin") {
+    CHECK(json::parse(run_launcher_cli({"doctor", "--instance", "demo", "--only", "unit", "--json"}, 1)).at("ok") ==
+          false);
     CHECK(json::parse(run_launcher_cli({"ps", "-u", "intra://", "--timeout-ms", "0", "--json"})) == json::array());
     const auto modules = json::parse(run_launcher_cli({"--cli", "list", "vlink_launcher_test_single_plugin",
                                                        "--plugin-dir", VLINK_LAUNCHER_TEST_PLUGIN_DIR, "--json"}));

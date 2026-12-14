@@ -78,8 +78,9 @@ struct NotifyReqPacket final {
   template <typename SerializerT>
   void serialize(SerializerT& s) {
     s.ext(*this, bitsery::ext::Growable{}, [](SerializerT& sub, NotifyReqPacket& obj) {
-      sub(bounded(sub, obj.runner_key, kMaxNameSize), obj.generation, obj.pid, obj.kind,
-          bounded(sub, obj.text, kMaxDetailSize), bounded(sub, obj.unit_name, kMaxNameSize));
+      sub(bounded(sub, obj.runner_key, kMaxNameSize), obj.generation, obj.pid, obj.kind);
+      sub(bounded(sub, obj.text, obj.kind == kNotifyDiagnostics ? kMaxDiagnosticsBytes : kMaxDetailSize),
+          bounded(sub, obj.unit_name, kMaxNameSize));
     });
   }
 

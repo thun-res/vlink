@@ -455,6 +455,7 @@ void Launcher::Impl::capture_unit_locked(const UnitRuntime& unit, uint64_t now_m
   st.last_error = launcher_truncate_utf8(unit.last_error, launcher::kMaxDetailSize);
   st.required = unit.required;
   st.ready = (st.state == Launcher::UnitState::kRunning);
+  st.ready_age_ms = st.ready && now_ms >= unit.ready_since_ms ? now_ms - unit.ready_since_ms : 0U;
   st.manually_stopped = unit.manually_stopped;
   st.host_key = launcher_truncate_utf8(unit.cached_host_key, launcher::kMaxTextSize);
 
@@ -510,18 +511,22 @@ std::vector<Launcher::UnitStatus> Launcher::Impl::capture_units_locked() const {
   return result;
 }
 
-std::vector<Launcher::LifecycleEvent> Launcher::Impl::capture_events_locked(size_t max_count) const {
+std::vector<Launcher::LifecycleEvent> Launcher::Impl::capture_events_locked(size_t max_count,
+                                                                            uint64_t since_seq) const {
   std::vector<Launcher::LifecycleEvent> out;
 
-  if (event_log.empty()) {
+  if (event_log.empty() || since_seq >= event_log.back().seq) {
     return out;
   }
 
   const size_t total = event_log.size();
   const size_t take = (max_count == 0U || max_count >= total) ? total : max_count;
-  out.reserve(take);
+  const size_t begin =
+      std::max(total - take,
+               static_cast<size_t>(since_seq < event_log.front().seq ? 0U : since_seq - event_log.front().seq + 1U));
+  out.reserve(total - begin);
 
-  for (size_t i = total - take; i < total; ++i) {
+  for (size_t i = begin; i < total; ++i) {
     out.push_back(event_log[i]);
   }
 
@@ -1526,15 +1531,22 @@ static void sample_schedulers(const std::vector<std::shared_ptr<LauncherSchedule
   for (size_t i = 0; i < scheds.size(); ++i) {
     auto& diag = diagnostics[i];
     diag = {scheds[i]->config(), scheds[i]->stats(), std::move(diag.unit_indices)};
+    auto& cfg = diag.config;
+    cfg.name.resize(launcher_utf8_safe_prefix_len(cfg.name, launcher::kMaxNameSize));
+
+    if VUNLIKELY (cfg.cpus.size() > launcher::kMaxCpuListSize) {
+      cfg.cpus.resize(launcher::kMaxCpuListSize);
+    }
   }
 }
 
 static std::vector<Launcher::DagTaskDiag> collect_dag_diagnostics(
-    const std::vector<std::shared_ptr<LauncherScheduler>>& scheds) {
+    const std::vector<std::shared_ptr<LauncherScheduler>>& scheds, bool perf = false) {
   std::vector<Launcher::DagTaskDiag> out;
 
-  for (const auto& sched : scheds) {
-    auto stats = sched->task_stats();
+  for (size_t i = 0U; i < scheds.size(); ++i) {
+    const auto& sched = scheds[i];
+    auto stats = sched->task_stats(perf);
 
     if (stats.empty()) {
       continue;
@@ -1549,6 +1561,7 @@ static std::vector<Launcher::DagTaskDiag> collect_dag_diagnostics(
 
     for (auto& ts : stats) {
       auto& d = out.emplace_back();
+      d.scheduler_index = static_cast<uint32_t>(i);
       d.scheduler = launcher_truncate_utf8(scfg.name, launcher::kMaxNameSize);
       d.budget_ms = budget_ms;
       d.name = ts.name.size() <= launcher::kMaxNameSize ? std::move(ts.name)
@@ -1558,10 +1571,168 @@ static std::vector<Launcher::DagTaskDiag> collect_dag_diagnostics(
       d.last_us = ts.last_us;
       d.max_us = ts.max_us;
       d.enabled = ts.enabled;
+      d.sample_count = ts.sample_count;
+      d.p50_us = ts.p50_us;
+      d.p95_us = ts.p95_us;
+      d.p99_us = ts.p99_us;
+      d.rate_hz = ts.rate_hz;
     }
   }
 
   return out;
+}
+
+void Launcher::Impl::capture_processes_locked(InstanceInfo& info) const {
+  info.processes.reserve(runners.size() + 1U);
+  info.processes.emplace_back().pid = info.pid;
+
+  for (const auto& runner : runners) {
+    if (!runner->process || runner->exit_handled || !runner->process->is_running()) {
+      continue;
+    }
+
+    const auto pid = runner->process->get_process_id();
+
+    if (pid > 0) {
+      auto& diag = info.processes.emplace_back();
+      diag.pid = pid;
+      diag.cpu_quota_pct = runner->policy.limits.cpu_quota_pct;
+      diag.memory_limit_bytes = runner->policy.limits.memory_mb * 1024ULL * 1024ULL;
+    }
+  }
+}
+
+void Launcher::Impl::send_host_diagnostics(bool perf) const {
+  launcher::StatusRespPacket packet;
+  auto& info = packet.info;
+  std::vector<std::shared_ptr<LauncherScheduler>> scheds;
+
+  {
+    std::lock_guard lock(mtx);
+
+    if (stop_requested()) {
+      return;
+    }
+
+    scheds = capture_schedulers_locked(&info.schedulers);
+    info.units.reserve(units.size());
+
+    for (const auto& unit : units) {
+      if (unit->selected) {
+        info.units.emplace_back().name = unit->name;
+      }
+    }
+  }
+
+  sample_schedulers(scheds, info.schedulers);
+  info.dag_tasks = collect_dag_diagnostics(scheds, perf);
+  Bytes bytes;
+
+  if ((packet >> bytes) && bytes.size() <= launcher::kMaxDiagnosticsBytes) {
+    (void)launcher_notify_host_unit({}, launcher::kNotifyDiagnostics, bytes.to_string_view(), 100U);
+  }
+}
+
+void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, bool perf) {
+  static constexpr uint64_t kRefreshMs = 200U;
+  static constexpr uint64_t kMaxAgeMs = 2000U;
+  std::vector<std::shared_ptr<const InstanceInfo>> samples;
+  std::vector<std::pair<std::shared_ptr<Process>, bool>> requests;
+
+  {
+    std::unique_lock control(control_mtx, std::try_to_lock);
+
+    {
+      std::lock_guard lock(mtx);
+      const auto now = ElapsedTimer::get_cpu_timestamp();
+
+      for (auto& runner : runners) {
+        if (runner->kind != ContainerKind::kProcessHost || !runner->process || runner->exit_handled ||
+            !runner->process->is_running()) {
+          continue;
+        }
+
+        if (runner->diagnostics && now - runner->diagnostics_received_ms <= kMaxAgeMs) {
+          samples.push_back(runner->diagnostics);
+        } else {
+          ++info.pending_hosts;
+        }
+
+        const bool upgrade = perf && now >= runner->perf_until_ms;
+
+        if (perf && control) {
+          runner->perf_until_ms = now + launcher::kSampleWindowMs;
+        }
+
+        if (control && !stop_requested() && (upgrade || now - runner->diagnostics_requested_ms >= kRefreshMs)) {
+          requests.emplace_back(runner->process, now < runner->perf_until_ms);
+          runner->diagnostics_requested_ms = now;
+        }
+      }
+    }
+
+    for (const auto& [process, measure] : requests) {
+      std::lock_guard lock(process_io_mtx);
+      (void)process->write(measure ? "P" : "D", 0);
+    }
+  }
+
+  if (samples.empty()) {
+    return;
+  }
+
+  std::unordered_map<std::string_view, uint32_t> indices;
+  indices.reserve(info.units.size());
+
+  for (size_t i = 0; i < info.units.size(); ++i) {
+    indices.emplace(info.units[i].name, static_cast<uint32_t>(i));
+  }
+
+  for (const auto& sample : samples) {
+    std::vector<uint32_t> mapped;
+    mapped.reserve(sample->units.size());
+    bool current = false;
+
+    for (const auto& unit : sample->units) {
+      const auto it = indices.find(unit.name);
+
+      if (it == indices.end()) {
+        break;
+      }
+
+      const auto pid = info.units[it->second].pid;
+
+      if (pid > 0 && pid != sample->pid) {
+        break;
+      }
+
+      current = current || pid == sample->pid;
+      mapped.push_back(it->second);
+    }
+
+    if (!current || mapped.size() != sample->units.size()) {
+      continue;
+    }
+
+    const auto scheduler_offset = static_cast<uint32_t>(info.schedulers.size());
+
+    for (const auto& scheduler : sample->schedulers) {
+      auto& diag = info.schedulers.emplace_back(scheduler);
+
+      for (auto& index : diag.unit_indices) {
+        index = mapped[index];
+      }
+    }
+
+    for (const auto& task : sample->dag_tasks) {
+      auto& diag = info.dag_tasks.emplace_back(task);
+      diag.scheduler_index += scheduler_offset;
+
+      if (!perf) {
+        diag.sample_count = 0U;
+      }
+    }
+  }
 }
 
 static std::atomic<int> g_serve_signal_seq{0};
@@ -1807,15 +1978,28 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
         resp.uptime_ms = (up > 0) ? static_cast<uint64_t>(up) : 0U;
       }
 
+      if (req.max_events > 0U) {
+        resp.oldest_event_seq = impl_->event_log.empty() ? 0U : impl_->event_log.front().seq;
+        resp.events = impl_->capture_events_locked(req.max_events, req.since_seq);
+      }
+
+      if (req.events_only) {
+        return resp;
+      }
+
       resp.units = impl_->capture_units_locked();
 
-      if (req.max_events > 0U) {
-        resp.events = impl_->capture_events_locked(static_cast<size_t>(req.max_events));
+      if (req.processes) {
+        impl_->capture_processes_locked(resp);
       }
 
       if (req.include_dag) {
         scheds = impl_->capture_schedulers_locked(&resp.schedulers);
       }
+    }
+
+    if (req.processes) {
+      impl_->process_sampler.sample(resp.processes);
     }
 
     resp.unit_count = static_cast<uint32_t>(resp.units.size());
@@ -1831,16 +2015,11 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     if (req.include_dag) {
       sample_schedulers(scheds, resp.schedulers);
 
-      for (auto& diag : resp.schedulers) {
-        auto& cfg = diag.config;
-        cfg.name.resize(launcher_utf8_safe_prefix_len(cfg.name, launcher::kMaxNameSize));
+      resp.dag_tasks = collect_dag_diagnostics(scheds, req.perf);
 
-        if VUNLIKELY (cfg.cpus.size() > launcher::kMaxCpuListSize) {
-          cfg.cpus.resize(launcher::kMaxCpuListSize);
-        }
+      if (req.include_hosts) {
+        impl_->request_host_diagnostics(resp, req.perf);
       }
-
-      resp.dag_tasks = collect_dag_diagnostics(scheds);
     }
 
     return resp;
@@ -1851,14 +2030,16 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     ControlResult res;
     res.request_id = rid;
 
-    if VUNLIKELY (req.op > static_cast<uint8_t>(ControlOp::kStopInstance)) {
+    res.dry_run = (req.op & launcher::kPreviewControl) != 0U;
+    const auto op = static_cast<ControlOp>(req.op & ~launcher::kPreviewControl);
+
+    if VUNLIKELY (op > ControlOp::kStopInstance || (res.dry_run && op == ControlOp::kStopInstance)) {
       res.ok = false;
       res.code = "UNSUPPORTED_OP";
       res.message = "Unsupported control operation code.";
       return res;
     }
 
-    const auto op = static_cast<ControlOp>(req.op);
     const std::string& target_name = req.target;
     const bool is_group_op =
         (op == ControlOp::kStartGroup || op == ControlOp::kStopGroup || op == ControlOp::kRestartGroup);
@@ -1868,9 +2049,13 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       res.code = "TIMEOUT";
       res.message = "Control request expired before execution.";
 
-      std::lock_guard lock(impl_->mtx);
-      impl_->record_event_locked(is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_expired",
-                                 "[req=" + rid + "] " + std::string(launcher_to_string(op)) + " skipped after timeout");
+      if (!res.dry_run) {
+        std::lock_guard lock(impl_->mtx);
+        impl_->record_event_locked(
+            is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_expired",
+            "[req=" + rid + "] " + std::string(launcher_to_string(op)) + " skipped after timeout");
+      }
+
       return res;
     }
 
@@ -1889,9 +2074,12 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       res.message = "Launcher instance is still starting; retry after startup completes.";
       res.hint = "Inspect live progress with 'vlink-launcher status' or wait with 'wait-ready'.";
 
-      std::lock_guard lock(impl_->mtx);
-      impl_->record_event_locked(is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_failed",
-                                 "[req=" + rid + "] " + std::string(launcher_to_string(op)) + ": STARTING");
+      if (!res.dry_run) {
+        std::lock_guard lock(impl_->mtx);
+        impl_->record_event_locked(is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_failed",
+                                   "[req=" + rid + "] " + std::string(launcher_to_string(op)) + ": STARTING");
+      }
+
       return res;
     }
 
@@ -1905,10 +2093,13 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       res.ok = false;
       res.code = "TIMEOUT";
       res.message = "Control request expired while waiting for control lock.";
-      std::lock_guard lock(impl_->mtx);
-      impl_->record_event_locked(
-          is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_expired",
-          "[req=" + rid + "] " + std::string(launcher_to_string(op)) + " expired waiting for lock");
+      if (!res.dry_run) {
+        std::lock_guard lock(impl_->mtx);
+        impl_->record_event_locked(
+            is_group_op ? "" : target_name, is_group_op ? target_name : "", "control_expired",
+            "[req=" + rid + "] " + std::string(launcher_to_string(op)) + " expired waiting for lock");
+      }
+
       return res;
     }
 
@@ -1957,7 +2148,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       }
     }
 
-    {
+    if (!res.dry_run) {
       std::lock_guard lock(impl_->mtx);
       impl_->record_event_locked(is_group_op ? "" : target_name, is_group_op ? target_name : "",
                                  res.ok ? "control_ok" : "control_failed",
