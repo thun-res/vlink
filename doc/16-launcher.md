@@ -663,7 +663,7 @@ int main() {
 
 上例中 `camera` 完成后，`localization` 和 `perception` 同时就绪，优先级较高的 `localization` 先执行。`planner` 等待两者完成。执行顺序为 `capture` → `locate` → `detect` → `plan`。
 
-[deterministic_pipeline](../examples/launcher/deterministic_pipeline) 中 `Launcher::step()` 仅推进本进程共享调度器上的 4 个节点。`step()` 不等待异步消息回调 `on_proc()` 或独立调度器上的 `control` 完成。同一调度器中的其他任务仍可能增加排队时间。`dag_diagnostics()`、`status` 与 `top` 不汇总托管子进程的任务统计。
+[deterministic_pipeline](../examples/launcher/deterministic_pipeline) 中 `Launcher::step()` 推进共享调度器上的 4 个节点。`example_launcher_pipeline --bag frames.vcap` 每读取一条相机 `Set` 记录就推进一帧并核对规划输出。帧内数据通过 `intra://...#direct` 的 `Setter` / `Getter` 同步传递。`step()` 不等待异步消息回调 `on_proc()` 或独立调度器上的 `control` 完成。同一调度器中的其他任务仍可能增加排队时间。`dag_diagnostics()`、`status` 与 `top` 不汇总托管子进程的任务统计。
 
 ### 16.6.2 任务时限、定时器与协程
 

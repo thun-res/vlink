@@ -33,7 +33,7 @@ vlink-launcher stop sensor
 | 示例 | 适合了解 |
 | ---- | -------- |
 | [seamless_switch](seamless_switch) | 同一模块如何在插件、托管进程与独立程序之间切换 |
-| [deterministic_pipeline](deterministic_pipeline) | 如何手动推进一帧并查看 DAG 节点耗时 |
+| [deterministic_pipeline](deterministic_pipeline) | 手动推进 DAG、按录包逐帧回放并检查节点耗时 |
 | [watchdog_daemon](watchdog_daemon) | 外部服务如何上报就绪、发送心跳并在超时后重启 |
 | [robot_stack](robot_stack) | 如何编排多个进程组，用 CLI、C++ 或 Python 从另一终端运维 |
 

@@ -26,37 +26,33 @@ queue = "lockfree"
 os_policy = "default"
 
 [[module]]
-name = "planner"
+name = "camera"
 lib = "launcher_pipeline_module"
-class = "PlannerModule"
+class = "CameraDriverModule"
 mode = "plugin"
-depends_on = ["control"]
-priority = 200
-params = { channels = ["intra://ad/perception/obstacles", "intra://ad/localization/pose"], latest_only = true }
+priority = 300
 
 [[module]]
 name = "perception"
 lib = "launcher_pipeline_module"
 class = "PerceptionModule"
 mode = "plugin"
-depends_on = ["planner"]
+depends_on = ["camera"]
 priority = 250
-params = { channels = ["intra://ad/camera/front"], enable_coro = true, latest_only = true }
+params = { enable_coro = true }
 
 [[module]]
 name = "localization"
 lib = "launcher_pipeline_module"
 class = "LocalizationModule"
 mode = "plugin"
-depends_on = ["planner"]
+depends_on = ["camera"]
 priority = 260
-params = { channels = ["intra://ad/camera/front"], latest_only = true }
 
 [[module]]
-name = "camera"
+name = "planner"
 lib = "launcher_pipeline_module"
-class = "CameraDriverModule"
+class = "PlannerModule"
 mode = "plugin"
-depends_on = ["perception", "localization"]
-priority = 300
-params = { camera_topic = "intra://ad/camera/front" }
+depends_on = ["perception", "localization", "control"]
+priority = 200
