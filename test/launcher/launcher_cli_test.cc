@@ -59,6 +59,7 @@ launcher = {name="${VLINK_LAUNCHER_TEST_NAME}"}
 name = "child"
 cmd = "tool"
 depends_on = ["ded"]
+after = ["ded"]
 env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
 )";
 #ifdef _WIN32
@@ -82,15 +83,21 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
       return result;
     };
 
-    for (const auto* command : {"run", "validate", "inspect"}) {
-      const auto result = plan(command);
-      CHECK(result.at("order") == json::array({"src", "fuse", "peer", "sink", "solo", "ded", "child"}));
+    const auto inspect = plan("inspect");
+    CHECK(inspect.at("order") == json::array({"src", "fuse", "peer", "sink", "solo", "ded", "child"}));
+
+    for (const auto* command : {"run", "validate"}) {
+      CHECK(plan(command).at("order") == inspect.at("order"));
     }
 
     const auto startup = json::parse(run_launcher_cli({"graph", manifest.path, "--json"}));
     const auto& fuse = startup.at("nodes").at(0);
     CHECK(fuse.at("depends_on") == json::array({"src"}));
     CHECK(fuse.at("after").empty());
+    const auto& units = inspect.at("units");
+    CHECK(units.at(0).at("depends_on") == fuse.at("depends_on"));
+    CHECK(units.at(0).at("after").empty());
+    CHECK(units.back().at("after").empty());
 
     constexpr char kSchedulerName[] = "p\"\\x";
     const auto graph = plan("graph");

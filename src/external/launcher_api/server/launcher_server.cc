@@ -2404,7 +2404,15 @@ static std::string inspect_format_policy_brief(const Launcher::ProcessPolicy& p)
 
 std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::Config& cfg,
                                                                 const Launcher::Filter& filter,
-                                                                const std::vector<std::string>& order) {
+                                                                const std::vector<std::string>& order,
+                                                                const std::vector<LauncherDagNode>& nodes) {
+  std::unordered_map<std::string_view, const LauncherDagNode*> by_name;
+  by_name.reserve(nodes.size());
+
+  for (const auto& node : nodes) {
+    by_name.emplace(node.name, &node);
+  }
+
   std::unordered_map<std::string_view, const Launcher::GroupSpec*> group_map;
   std::unordered_map<std::string_view, const Launcher::ModuleSpec*> mod_map;
   std::unordered_map<std::string_view, const Launcher::ProcessSpec*> proc_map;
@@ -2448,6 +2456,21 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
   };
 
   for (const auto& name : order) {
+    std::string deps_note;
+    const auto it = by_name.find(name);
+
+    if (it != by_name.end()) {
+      const auto& node = *it->second;
+
+      if (!node.deps.empty()) {
+        deps_note += " depends_on=[" + launcher_join_strings(node.deps, ",") + "]";
+      }
+
+      if (!node.soft_deps.empty()) {
+        deps_note += " after=[" + launcher_join_strings(node.soft_deps, ",") + "]";
+      }
+    }
+
     const auto mit = mod_map.find(name);
 
     if (mit != mod_map.end()) {
@@ -2456,16 +2479,6 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
       const auto git = group_map.find(m.group);
       const Launcher::GroupSpec* grp = (git != group_map.end()) ? git->second : nullptr;
       const auto* named = m.scheduler_group.empty() ? nullptr : launcher_find_scheduler_group(cfg, m.scheduler_group);
-
-      std::string deps_note;
-
-      if (!m.depends_on.empty()) {
-        deps_note += " depends_on=[" + launcher_join_strings(m.depends_on, ",") + "]";
-      }
-
-      if (!m.after.empty()) {
-        deps_note += " after=[" + launcher_join_strings(m.after, ",") + "]";
-      }
 
       if (eff_mode == Launcher::UnitMode::kPlugin) {
         const bool is_ded = (m.scheduler.has_value() && m.scheduler->dedicated);
@@ -2652,6 +2665,7 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
         detail += "  optional";
       }
 
+      detail += deps_note;
       h.member_details.push_back(std::move(detail));
     }
   }

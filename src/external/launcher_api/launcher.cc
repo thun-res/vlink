@@ -42,7 +42,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -424,9 +423,10 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   vlink::Launcher launcher;
   vlink::Launcher::Filter filter;
   std::vector<std::string> order;
+  std::vector<vlink::LauncherDagNode> nodes;
   std::string err;
 
-  if (!load_and_validate_manifest(inspect_cmd, launcher, filter, err, {&order})) {
+  if (!load_and_validate_manifest(inspect_cmd, launcher, filter, err, {&order, nullptr, &nodes})) {
     if (json_mode) {
       vlink::cli_write_json({{"ok", false}, {"error", err}});
     } else {
@@ -438,14 +438,14 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
 
   const auto& cfg = launcher.config();
   const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-  const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order);
+  const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order, nodes);
 
   if (json_mode) {
-    const std::unordered_set<std::string_view> active_set(order.begin(), order.end());
     nlohmann::json units = nlohmann::json::array();
 
-    for (const auto& m : cfg.modules) {
-      if (active_set.find(m.name) != active_set.end()) {
+    for (const auto& node : nodes) {
+      if (node.order < cfg.modules.size()) {
+        const auto& m = cfg.modules[node.order];
         const vlink::Launcher::UnitMode eff_mode = filter.mode.value_or(m.mode);
         units.push_back(nlohmann::json{{"name", m.name},
                                        {"kind", "module"},
@@ -459,13 +459,10 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
                                        {"restart", vlink::launcher_to_string(m.policy.restart)},
                                        {"watchdog_ms", m.policy.watchdog_ms},
                                        {"limits", vlink::launcher_format_limits_summary(m.policy.limits)},
-                                       {"depends_on", m.depends_on},
-                                       {"after", m.after}});
-      }
-    }
-
-    for (const auto& p : cfg.processes) {
-      if (active_set.find(p.name) != active_set.end()) {
+                                       {"depends_on", node.deps},
+                                       {"after", node.soft_deps}});
+      } else {
+        const auto& p = cfg.processes[node.order - cfg.modules.size()];
         units.push_back(nlohmann::json{{"name", p.name},
                                        {"kind", "process"},
                                        {"mode", "process"},
@@ -476,8 +473,8 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
                                        {"restart", vlink::launcher_to_string(p.policy.restart)},
                                        {"watchdog_ms", p.policy.watchdog_ms},
                                        {"limits", vlink::launcher_format_limits_summary(p.policy.limits)},
-                                       {"depends_on", p.depends_on},
-                                       {"after", p.after}});
+                                       {"depends_on", node.deps},
+                                       {"after", node.soft_deps}});
       }
     }
 
@@ -1114,8 +1111,13 @@ int main(int argc, char* argv[]) {
       return 1;
     }
 
-    return serve_launcher(launcher, {}, {launcher.config().modules.front().name}, !exec_cmd.get<bool>("--no-state"),
-                          plain_mode);
+    const auto& config = launcher.config();
+
+    if (config.scheduler.mode == vlink::LauncherScheduler::Mode::kDeterministic && config.scheduler.tick_ms == 0U) {
+      vlink::cli_write_stdout("Scheduler: tick=manual. Use a positive --tick-ms to drive on_tick() automatically.\n");
+    }
+
+    return serve_launcher(launcher, {}, {config.modules.front().name}, !exec_cmd.get<bool>("--no-state"), plain_mode);
   }
 
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(validate_cmd)) {

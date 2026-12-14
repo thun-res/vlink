@@ -426,8 +426,8 @@ inline void to_json(JsonT& out, const LauncherScheduler::Config& cfg) {
 
   if (sched.mode == LauncherScheduler::Mode::kMulti && sched.threads > 0U) {
     out += " (" + std::to_string(sched.threads) + " threads)";
-  } else if (sched.mode == LauncherScheduler::Mode::kDeterministic && sched.tick_ms > 0U) {
-    out += " (tick=" + std::to_string(sched.tick_ms) + "ms)";
+  } else if (sched.mode == LauncherScheduler::Mode::kDeterministic) {
+    out += sched.tick_ms > 0U ? " (tick=" + std::to_string(sched.tick_ms) + "ms)" : " (tick=manual)";
   }
 
   if (sched.os_policy != LauncherScheduler::OsPolicy::kDefault || sched.os_priority != 0) {
@@ -483,6 +483,7 @@ struct LauncherManifestSource final {
     std::vector<Launcher::DeploymentCheckItem>& out_items, std::string* error_msg);
 
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(
-    const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& order);
+    const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& order,
+    const std::vector<LauncherDagNode>& nodes = {});
 
 }  // namespace vlink

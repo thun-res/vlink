@@ -243,8 +243,8 @@ vlink-launcher run "$stack" --group perception --dry-run
 vlink-launcher run "$stack"                          # 启动完整实例
 ```
 
-- **清单校验**。`validate` 检查字段、重名、缺失依赖与环。`--deployment` 进一步检查宿主程序、插件库、导出类、外部命令与工作目录，并确认筛选后每个托管宿主的序列化配置不超过 4 MiB。进程模式按目标宿主目录搜索插件，由预检进程加载验证。
-- **拓扑与策略**。`inspect` 列出宿主划分、守护策略与配额来源。`graph` 展示启动依赖，加 `--schedulers` 切换为调度任务图。终端默认列出节点和前驱，重定向或管道默认导出 Graphviz DOT。也可指定 `--text`、`--dot` 或 `--json`。
+- **清单校验**。`validate` 检查字段、重名、缺失依赖与环。显式指定 `--only`、`--group` 或 `--skip` 后若无活动单元，校验失败。未指定筛选条件时允许空实例。`--deployment` 进一步检查内嵌 RouDi 所需的 Proxy 和 SHM 构建支持、宿主程序、插件库、导出类、外部命令与工作目录，并确认筛选后每个托管宿主的序列化配置不超过 4 MiB。进程模式按目标宿主目录搜索插件，由预检进程加载验证。
+- **拓扑与策略**。`inspect` 列出宿主划分、守护策略与配额来源。其 `depends_on` 和 `after` 与 `graph` 一致，反映组依赖展开和筛选后的启动顺序。`inspect` 的 `host_key` 区分调度上下文，`status` 的 `host_key` 表示运行宿主，跨命令关联使用单元名。`graph` 展示启动依赖，加 `--schedulers` 切换为调度任务图。终端默认列出节点和前驱，重定向或管道默认导出 Graphviz DOT。也可指定 `--text`、`--dot` 或 `--json`。
 - **启动预览**。`run --dry-run` 在应用命令行覆盖后输出单元的依赖顺序。共置模块随宿主一起启动，实际就绪顺序可通过 `events` 查看。`inspect` 与 `run --dry-run` 的 JSON 输出分别以 `transport`、`proxy` 表示管控与代理配置。
 
 对照以下命令，可观察硬依赖与软顺序在筛选时的区别。
