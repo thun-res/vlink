@@ -357,24 +357,23 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("get_task_count returns pending count") {
+    std::promise<void> started;
     MessageLoop loop;
+    std::promise<void> release;
     CHECK_EQ(loop.get_task_count(), 0u);
-    loop.async_run();
+    REQUIRE(loop.async_run());
 
-    std::atomic<bool> gate{false};
-    loop.post_task([&gate] {
-      while (!gate.load()) {
-        std::this_thread::yield();
-      }
-    });
-    std::this_thread::sleep_for(10ms);
+    REQUIRE(loop.post_task([&started, gate = release.get_future()] {
+      started.set_value();
+      gate.wait();
+    }));
+    REQUIRE(started.get_future().wait_for(2s) == std::future_status::ready);
 
-    loop.post_task([] {});
-    loop.post_task([] {});
-    std::this_thread::sleep_for(5ms);
-    CHECK(loop.get_task_count() >= 2u);
+    CHECK(loop.post_task([] {}));
+    CHECK(loop.post_task([] {}));
+    CHECK_EQ(loop.get_task_count(), 2u);
 
-    gate.store(true);
+    release.set_value();
     loop.wait_for_idle();
     loop.quit();
     loop.wait_for_quit();
@@ -1596,19 +1595,22 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("quit force=false waits for current task to finish") {
+    std::promise<void> started;
     MessageLoop loop;
-    loop.async_run();
+    std::promise<void> release;
+    REQUIRE(loop.async_run());
 
-    std::atomic<bool> done{false};
-    loop.post_task([&done] {
-      std::this_thread::sleep_for(60ms);
-      done.store(true, std::memory_order_release);
+    auto task = loop.post_task_handle([&started, gate = release.get_future()] {
+      started.set_value();
+      gate.wait();
     });
-    std::this_thread::sleep_for(20ms);
+    REQUIRE(started.get_future().wait_for(2s) == std::future_status::ready);
 
-    loop.quit(false);
-    loop.wait_for_quit();
-    CHECK(done.load());
+    CHECK(loop.quit(false));
+    CHECK_EQ(task.state(), TaskExecutionState::kRunning);
+    release.set_value();
+    CHECK(loop.wait_for_quit(2000));
+    CHECK_EQ(task.state(), TaskExecutionState::kCompleted);
   }
 
   TEST_CASE("synchronous run drops the remaining batch and can restart after an exception") {
@@ -1865,23 +1867,15 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("on_task_timeout override fires for slow dispatched tasks") {
-    TimeoutLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> gate{false};
-    loop.post_task([&gate] {
-      std::this_thread::sleep_for(30ms);
-      gate.store(true, std::memory_order_release);
-    });
-    std::this_thread::sleep_for(2ms);
-
     std::atomic<bool> late_ran{false};
-    loop.post_task([&late_ran] { late_ran.store(true, std::memory_order_release); });
+    TimeoutLoop loop;
+    REQUIRE(loop.post_task([&late_ran] { late_ran.store(true); }));
+    std::this_thread::sleep_for(10ms);
 
-    loop.wait_for_idle(1000);
-    CHECK(gate.load());
-    CHECK(loop.timeout_count.load() >= 1);
-    CHECK(loop.last_elapsed.load() >= 5U);
+    REQUIRE(loop.async_run());
+    CHECK(loop.wait_for_idle(1000));
+    CHECK_EQ(loop.timeout_count.load(), 1);
+    CHECK(loop.last_elapsed.load() > loop.get_max_elapsed_time());
     CHECK_FALSE(late_ran.load());
 
     loop.quit();
