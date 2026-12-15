@@ -31,6 +31,7 @@
 
 #include "./base/condition_variable.h"
 #include "./base/memory_resource.h"
+#include "private/task_callback.h"
 
 namespace vlink {
 
@@ -97,14 +98,26 @@ class TrackedTask final {
       return;
     }
 
+    (void)invoke(callback_, &handle_);
+  }
+
+  static bool invoke(MoveFunction<void()>& callback, const TaskHandle* handle) noexcept {
     try {
-      if VLIKELY (callback_) {
-        callback_();
+      if VLIKELY (callback) {
+        callback();
       }
 
-      TaskHandle::complete_task_execution(handle_);
+      if (handle) {
+        TaskHandle::complete_task_execution(*handle);
+      }
+
+      return true;
     } catch (...) {
-      TaskHandle::fail_task_execution(handle_);
+      if (handle) {
+        TaskHandle::fail_task_execution(*handle);
+      }
+
+      return false;
     }
   }
 
@@ -115,6 +128,8 @@ class TrackedTask final {
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(TrackedTask)
 };
+
+bool invoke_task_callback(MoveFunction<void()>&& callback) noexcept { return TrackedTask::invoke(callback, nullptr); }
 
 // TaskHandle
 TaskHandle::TaskHandle() noexcept = default;
