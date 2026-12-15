@@ -15,6 +15,8 @@ vlink-launcher run "$pipeline"
 
 每帧由 `camera` 写入帧号，`localization` 和 `perception` 分别计算位置和车辆数，`planner` 只融合帧号相同的结果。四个模块通过 `intra://...#direct` 的 `Setter` / `Getter` 同步传递数值。`control` 先于 `planner` 启动，在独立调度器上异步接收轨迹。
 
+启用 C++20 协程且 `enable_coro = true` 时，`perception` 在 `on_tick()` 中通知常驻协程，后者按模块优先级恢复并上报最新帧号。连续通知可合并，`step()` 不等待状态上报。
+
 [main.cc](main.cc) 将 `tick_ms` 设为 0，默认合成 8 帧，每次调用 `Launcher::step()` 后核对 `planner` 的输出帧号。`dag_diagnostics()` 统计 `graph --schedulers` 列出的 4 个节点的 `on_tick()` 耗时。异步消息回调 `on_proc()` 和独立调度器上的 `control` 不计入这组数据。
 
 从其他目录运行时，可用 `example_launcher_pipeline <插件目录> <清单路径>` 显式指定路径。

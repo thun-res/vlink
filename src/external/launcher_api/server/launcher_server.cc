@@ -1023,7 +1023,7 @@ bool Launcher::set_config(const Config& config, std::string* error_msg) {
 bool Launcher::set_config(Config&& config, std::string* error_msg) {
   std::lock_guard ctrl_lock(impl_->control_mtx);
 
-  return impl_->can_modify_config(error_msg) && launcher_validate_module_params(config, error_msg) &&
+  return impl_->can_modify_config(error_msg) &&
          impl_->set_config_impl(std::move(config), std::string_view{}, error_msg);
 }
 

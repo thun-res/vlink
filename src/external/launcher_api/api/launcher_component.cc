@@ -33,8 +33,11 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
+
+#include "private/task_callback.h"
 
 namespace vlink {
 
@@ -44,6 +47,11 @@ static constexpr size_t kComponentMaxDrainBatch = 8U;
 struct LauncherComponentBase::StrandState final {
   LauncherComponentBase* owner{nullptr};
   LauncherContext* ctx{nullptr};
+  CancellationToken token;
+#ifdef VLINK_ENABLE_COROUTINE
+  std::optional<LauncherRoutine> routine;
+  std::shared_ptr<StrandState> successor;
+#endif
   uint16_t priority{MessageLoop::kNormalPriority};
   bool latest_only{false};
   size_t capacity{64U};
@@ -63,6 +71,33 @@ struct LauncherComponentBase::StrandState final {
   std::thread::id running_tid;
   size_t head{0U};
   size_t count{0U};
+
+  [[nodiscard]] bool pending() const noexcept {
+    return count > 0U && active.load(std::memory_order_acquire) && !token.is_cancellation_requested();
+  }
+
+  void process_batch() {
+    std::unique_lock lock(mtx);
+
+    for (size_t batch = 0; batch < kComponentMaxDrainBatch && pending(); ++batch) {
+      const size_t slot = head;
+      head = (head + 1U) % capacity;
+      --count;
+
+      try {
+        owner->process_slot(*ctx, slot, lock);
+        processed_count.fetch_add(1U, std::memory_order_relaxed);
+      } catch (const std::exception& ex) {
+        if (lock.owns_lock()) {
+          lock.unlock();
+        }
+
+        VLOG_E("LauncherComponent[", ctx ? ctx->name() : "", "]: on_proc threw exception: ", ex.what());
+      }
+
+      lock.lock();
+    }
+  }
 };
 
 // LauncherComponentBase::Impl
@@ -87,6 +122,16 @@ struct LauncherComponentBase::Impl final {
     }
 
     void post(LauncherContext& ctx) && {
+#ifdef VLINK_ENABLE_COROUTINE
+      if (state->routine) {
+        if VLIKELY (state->routine->notify()) {
+          state.reset();
+        }
+
+        return;
+      }
+#endif
+
       const auto priority = state->priority;
 
       if VUNLIKELY (ctx.loop().get_strategy() == MessageLoop::kBlockStrategy) {
@@ -169,24 +214,65 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
   auto st = MemoryResource::make_shared<StrandState>();
   st->owner = this;
   st->ctx = &ctx;
+  st->token = ctx.cancellation_token();
   st->priority = eff_prio;
   st->latest_only = impl_->latest_only;
   st->capacity = impl_->latest_only ? 1U : impl_->max_queue_size;
   st->aux_latest.resize(impl_->default_channels.size() - 1U);
 
   init_ring(st->capacity);
+  std::shared_ptr<StrandState> previous;
 
   {
     std::lock_guard lock(impl_->state_mtx);
-    impl_->strand = st;
+    previous = std::exchange(impl_->strand, st);
   }
 
   if (!on_component_start(ctx)) {
-    teardown_strand();
+    teardown_strand(&ctx);
     return false;
   }
 
   impl_->component_started = true;
+
+#ifdef VLINK_ENABLE_COROUTINE
+  if (previous && previous->routine && !previous->active.load(std::memory_order_acquire)) {
+    std::lock_guard lock(previous->mtx);
+
+    if (previous->running_tid == std::this_thread::get_id() && previous->ctx == &ctx &&
+        !previous->routine->cancellation_token().is_cancellation_requested()) {
+      st->running_tid = previous->running_tid;
+      st->routine = previous->routine;
+      previous->successor = st;
+    }
+  }
+
+  if (!st->routine && ctx.has_routine_config("on_proc")) {
+    st->routine = ctx.spawn_routine(
+        "on_proc",
+        [runner = Impl::DrainRunner(st)](const LauncherRoutine::Context& self) mutable -> Co::Task<void> {
+          while (co_await self.wait()) {
+            drain_batch(runner.state);
+
+            while (!runner.state->active.load(std::memory_order_acquire)) {
+              auto next = std::move(runner.state->successor);
+
+              if (!next) {
+                co_return;
+              }
+
+              runner.state = std::move(next);
+            }
+          }
+        },
+        eff_prio);
+
+    if VUNLIKELY (st->routine->state() == LauncherRoutine::State::kInvalid) {
+      teardown_strand(&ctx);
+      return false;
+    }
+  }
+#endif
 
   try {
     if (setup_subscribers(st)) {
@@ -196,12 +282,12 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
     VLOG_E("LauncherComponent[", ctx.name(), "]: setup_subscribers threw: ", ex.what());
   }
 
-  teardown_strand();
+  teardown_strand(&ctx);
   return false;
 }
 
 void LauncherComponentBase::on_stop(LauncherContext& ctx) {
-  teardown_strand();
+  teardown_strand(&ctx);
 
   if (impl_->component_started) {
     impl_->component_started = false;
@@ -371,7 +457,9 @@ void LauncherComponentBase::enqueue_primary(const std::shared_ptr<StrandState>& 
   }
 }
 
-void LauncherComponentBase::teardown_strand() {
+void LauncherComponentBase::teardown_strand() { teardown_strand(nullptr); }
+
+void LauncherComponentBase::teardown_strand([[maybe_unused]] LauncherContext* ctx) {
   std::shared_ptr<StrandState> st;
 
   {
@@ -400,7 +488,25 @@ void LauncherComponentBase::teardown_strand() {
   });
 
   st->owner = nullptr;
+
+#ifdef VLINK_ENABLE_COROUTINE
+  if (st->routine && st->running_tid == std::this_thread::get_id()) {
+    return;
+  }
+#endif
+
   st->ctx = nullptr;
+  lock.unlock();
+
+#ifdef VLINK_ENABLE_COROUTINE
+  if (st->routine) {
+    if (ctx) {
+      ctx->scheduler().stop_component_routine(*st->routine);
+    } else {
+      (void)st->routine->cancel();
+    }
+  }
+#endif
 }
 
 void LauncherComponentBase::drop_pending_in_strand(const std::shared_ptr<StrandState>& st) noexcept {
@@ -425,11 +531,6 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
     return;
   }
 
-  const auto token = st->ctx->cancellation_token();
-  const auto pending = [&st, &token]() {
-    return st->count > 0U && st->active.load(std::memory_order_acquire) && !token.is_cancellation_requested();
-  };
-
   struct DrainGuard final {
     StrandState& state;
     std::unique_lock<std::mutex>& lock;
@@ -449,32 +550,33 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
 
       if VUNLIKELY (!state.active.load(std::memory_order_acquire)) {
         state.cv.notify_all();
+#ifdef VLINK_ENABLE_COROUTINE
+        auto* next = state.successor.get();
+        lock.unlock();
+
+        while (next != nullptr) {
+          std::lock_guard guard(next->mtx);
+          next->running_tid = {};
+          next->cv.notify_all();
+          next = next->successor.get();
+        }
+#endif
       }
     }
   } guard{*st, lock};
 
   st->running_tid = std::this_thread::get_id();
+  lock.unlock();
 
-  for (size_t batch = 0; batch < kComponentMaxDrainBatch && pending(); ++batch) {
-    const size_t slot = st->head;
-    st->head = (st->head + 1U) % st->capacity;
-    --st->count;
+  const bool completed = invoke_task_callback([&st]() { st->process_batch(); });
 
-    try {
-      st->owner->process_slot(*st->ctx, slot, lock);
-      st->processed_count.fetch_add(1U, std::memory_order_relaxed);
-    } catch (const std::exception& ex) {
-      if (lock.owns_lock()) {
-        lock.unlock();
-      }
-
-      VLOG_E("LauncherComponent[", st->ctx ? st->ctx->name() : "", "]: on_proc threw exception: ", ex.what());
-    }
-
-    lock.lock();
+  if VUNLIKELY (!completed) {
+    VLOG_E("LauncherComponent[", st->ctx ? st->ctx->name() : "", "]: on_proc threw a non-std exception.");
   }
 
-  if (pending()) {
+  lock.lock();
+
+  if (st->pending()) {
     st->running_tid = {};
     ++st->reposting;
     guard.reposting = true;

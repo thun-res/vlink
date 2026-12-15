@@ -140,6 +140,36 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
 #endif
   }
 
+  TEST_CASE("routine configuration uses the effective scheduler and rejects invalid placement") {
+    Launcher::Config cfg;
+    auto& mod = cfg.modules.emplace_back();
+    mod.name = "vision";
+    mod.lib = "m";
+    mod.params_json = R"({"launcher_routines":{"on_proc":{"worker":1,"priority":350}}})";
+    Launcher launcher;
+    CHECK_FALSE(launcher.set_config(cfg));
+    cfg.scheduler.mode = LauncherScheduler::Mode::kMulti;
+    cfg.scheduler.threads = 2U;
+#ifdef VLINK_ENABLE_COROUTINE
+    CHECK(launcher.set_config(cfg));
+#else
+    CHECK_FALSE(launcher.set_config(cfg));
+#endif
+    cfg.scheduler.queue = MessageLoop::kLockfreeType;
+    CHECK_FALSE(launcher.set_config(cfg));
+    mod.params_json = R"({"launcher_routines":{"on_proc":{}}})";
+    CHECK_FALSE(launcher.set_config(cfg));
+    cfg.scheduler.queue = MessageLoop::kPriorityType;
+    mod.params_json = R"({"launcher_routines":{"on_proc":{"worker":2}}})";
+    CHECK_FALSE(launcher.set_config(cfg));
+    mod.params_json = R"({"launcher_routines":{"on_proc":{"priority":65536}}})";
+    CHECK_FALSE(launcher.set_config(cfg));
+    mod.params_json = "[]";
+    CHECK_FALSE(launcher.set_config(cfg));
+    mod.params_json = "{";
+    CHECK_FALSE(launcher.set_config(cfg));
+  }
+
   TEST_CASE("programmatic module modes must be valid") {
     Launcher launcher;
     Launcher::Filter filter;

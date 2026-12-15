@@ -12,6 +12,11 @@ endif()
 
 if(TARGET vlink::launcher_api)
   add_subdirectory(seamless_switch)
+
+  if(ENABLE_CXX_STD_20)
+    add_executable(example_launcher_routine_bench routine_bench.cc)
+    target_link_libraries(example_launcher_routine_bench PRIVATE vlink::launcher_api vlink::all)
+  endif()
 endif()
 
 if(TARGET vlink::launcher_server)

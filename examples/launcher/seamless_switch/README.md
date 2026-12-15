@@ -20,6 +20,20 @@ example_launcher_switch_standalone --params '{"max_samples":5}' --period-ms 100
 
 [进程清单](process_group_mode.toml) 用 `include` 引入插件清单，再用 `overlay` 加载[宿主配置](process_hosts.toml)，将公共映射改为 `shm2://launcher/`。`sensor` 用 `depends_on = []` 清除对 `consumer` 的依赖，由组配置指定先启动 `sensors`，再启动 `perception`。
 
+## 100 Hz 消息驱动的融合协程
+
+配置时增加 `-DENABLE_CXX_STD_20=ON`。[覆盖配置](routines.toml) 让传感器每 10 ms 发布一组数据，将 `consumer/on_proc` 绑定到工作线程 1，优先级为 350。按 Ctrl+C 停止并查看处理和丢弃计数。
+
+```bash
+demo=examples/launcher/seamless_switch
+vlink-launcher run "$demo/plugin_mode.toml" --overlay "$demo/routines.toml"
+
+# 在另一终端查看协程的状态、唤醒次数、等待时间和线程迁移次数
+vlink-launcher status seamless-routines --unit consumer --schedulers --json
+```
+
+在启动命令后加 `--unit-mode process` 可切换到托管进程。两个模块共用同一宿主，仍通过 `intra://` 通信。
+
 ## 切换到轻量机型
 
 [轻量机型配置](lite.toml) 将采样周期从 120 ms 改为 240 ms，序号步长改为 2。插件模式仍发布 5 组样本。`consumer` 仅在 `SWITCH_FUSION=on` 时启用。插件模式按优先级先启动订阅端，进程模式沿用宿主组的启动顺序。

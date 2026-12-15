@@ -39,3 +39,18 @@ vlink-launcher stop sensor
 | [robot_stack](robot_stack) | 如何编排多个进程组，用 CLI、C++ 或 Python 从另一终端运维 |
 
 跨进程的 `shm2://` 示例需要构建 Iceoryx2 后端（`iceoryx2-c`，`SKIP_SHM2=OFF`），无需启动 RouDi。更多配置见[第 16 章](../../doc/16-launcher.md)。
+
+## 常驻协程唤醒基准
+
+配置时增加 `-DENABLE_CXX_STD_20=ON`。在支持协程的工具链上运行以下命令。
+
+```bash
+cmake --build build --target example_launcher_routine_bench
+example_launcher_routine_bench
+```
+
+[基准程序](routine_bench.cc) 输出吞吐量与投递到开始执行的 P50、P99、P99.9 和最大延迟（微秒）。协程从调用 `notify()` 开始计时，普通任务从调用 `post()` 开始计时。
+
+- 单个发送线程分别唤醒 1,000 和 10,000 个协程，对照 FIFO 和同优先级的优先队列下的共享分发、匿名绑定和具名绑定。
+- 4 个发送线程并发投递 8,000 个任务，分别使用 2、4、8、16 个工作线程。`post` 和 `post_after_bind` 对比普通任务在启用定向队列前后的开销，`mixed` 各投递一半普通任务和定向协程，`named` 测量具名协程。
+- `saturated` 阻塞工作线程 0 并填满它的定向队列，测量工作线程 1 上 1,000 个协程的恢复延迟。

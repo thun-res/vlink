@@ -1,0 +1,22 @@
+[launcher]
+name = "seamless-routines"
+
+[scheduler]
+mode = "multi"
+threads = 2
+tick_ms = 0
+
+[[group]]
+name = "fusion"
+colocate = true
+
+[[module]]
+name = "consumer"
+group = "fusion"
+params = { launcher_routines = { on_proc = { worker = 1, priority = 350 } } }
+
+[[module]]
+name = "sensor"
+group = "fusion"
+period_ms = 10
+params = { max_samples = 0 }

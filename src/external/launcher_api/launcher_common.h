@@ -1134,6 +1134,59 @@ inline bool launcher_valid_scheduler_enums(const LauncherScheduler::Config& cfg)
          cfg.strategy <= MessageLoop::kBlockStrategy && cfg.os_policy <= LauncherScheduler::OsPolicy::kRoundRobin;
 }
 
+inline bool launcher_valid_routine_worker(const LauncherScheduler::Config& cfg, int worker) noexcept {
+  return cfg.queue != MessageLoop::kLockfreeType &&
+         (worker == -1 ||
+          (worker >= 0 && cfg.mode == LauncherScheduler::Mode::kMulti && static_cast<uint32_t>(worker) < cfg.threads));
+}
+
+template <typename JsonT>
+inline bool launcher_valid_routines(const JsonT& params, const LauncherScheduler::Config& cfg) {
+  const auto routines = params.find("launcher_routines");
+
+  if (routines == params.end()) {
+    return true;
+  }
+
+  if (!routines->is_object() || (!routines->empty() && cfg.queue == MessageLoop::kLockfreeType)) {
+    return false;
+  }
+
+#ifndef VLINK_ENABLE_COROUTINE
+  if (!routines->empty()) {
+    return false;
+  }
+#endif
+
+  for (const auto& entry : routines->items()) {
+    if (entry.key().empty() || entry.key().size() > launcher::kMaxNameSize || !entry.value().is_object()) {
+      return false;
+    }
+
+    for (const auto& field : entry.value().items()) {
+      const auto& value = field.value();
+
+      if (!value.is_number_integer()) {
+        return false;
+      }
+
+      if (field.key() == "priority") {
+        if (value < 1 || value > 65535) {
+          return false;
+        }
+      } else if (field.key() == "worker") {
+        if (value < 0 || value >= cfg.threads || !launcher_valid_routine_worker(cfg, value.template get<int>())) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 inline bool launcher_validate_scheduler_config(const LauncherScheduler::Config& cfg, std::string* error_msg) {
   if VUNLIKELY (!launcher_valid_scheduler_enums(cfg)) {
     launcher_set_error(error_msg, "Scheduler '" + cfg.name + "' has an invalid mode, queue, strategy or OS policy.");
@@ -1184,7 +1237,7 @@ inline bool launcher_parse_scheduler_mode(std::string_view text, LauncherSchedul
 }
 
 inline bool launcher_parse_queue_type(std::string_view text, LauncherScheduler::QueueType& out) noexcept {
-  if (text == "normal") {
+  if (text == "normal" || text == "fifo") {
     out = MessageLoop::kNormalType;
     return true;
   }
@@ -1239,6 +1292,31 @@ inline bool launcher_parse_os_policy(std::string_view text, LauncherScheduler::O
 
   return false;
 }
+
+#ifdef VLINK_ENABLE_COROUTINE
+inline std::string_view launcher_to_string(LauncherRoutine::State state) noexcept {
+  switch (state) {
+    case LauncherRoutine::State::kInvalid:
+      return "invalid";
+    case LauncherRoutine::State::kReady:
+      return "ready";
+    case LauncherRoutine::State::kRunning:
+      return "running";
+    case LauncherRoutine::State::kWaiting:
+      return "waiting";
+    case LauncherRoutine::State::kSleeping:
+      return "sleeping";
+    case LauncherRoutine::State::kCompleted:
+      return "completed";
+    case LauncherRoutine::State::kCancelled:
+      return "cancelled";
+    case LauncherRoutine::State::kFailed:
+      return "failed";
+  }
+
+  return "invalid";
+}
+#endif
 
 inline std::string_view launcher_to_string(LauncherScheduler::Mode mode) noexcept {
   switch (mode) {

@@ -39,17 +39,6 @@
 
 namespace vlink {
 
-bool launcher_validate_module_params(const Launcher::Config& cfg, std::string* error_msg) {
-  for (const auto& mod : cfg.modules) {
-    if VUNLIKELY (mod.params_json != "{}" && !nlohmann::json::parse(mod.params_json, nullptr, false).is_object()) {
-      launcher_set_error(error_msg, "Module '" + mod.name + "' params_json must be a valid JSON object.");
-      return false;
-    }
-  }
-
-  return true;
-}
-
 static bool validate_proxy_config(const Launcher::ProxyConfig& proxy, std::string* error_msg) {
   if (proxy.domain_id < 0 || proxy.domain_id > 255) {
     launcher_set_error(error_msg, "proxy.domain_id must be in [0, 255].");
@@ -398,6 +387,64 @@ static bool add_shared_member(LauncherSharedHost& host, const Launcher::Config& 
   return true;
 }
 
+static bool validate_module_runtime(const Launcher::ModuleSpec& mod, Launcher::UnitMode eff_mode,
+                                    const LauncherScheduler::Config& base_sched, std::string* error_msg) {
+  std::optional<LauncherScheduler::Config> resolved;
+
+  if (mod.scheduler) {
+    resolved = launcher_resolve_scheduler_config(base_sched, mod.scheduler, mod.name);
+
+    if (!launcher_validate_scheduler_config(*resolved, error_msg)) {
+      return false;
+    }
+  }
+
+  const auto& eff_sched = resolved ? *resolved : base_sched;
+
+  if VUNLIKELY (eff_sched.mode == LauncherScheduler::Mode::kDeterministic && mod.period_ms > 0U) {
+    launcher_set_error(error_msg,
+                       "Module '" + mod.name +
+                           "' cannot set period_ms > 0 under deterministic scheduler (use scheduler.tick_ms or "
+                           "step()).");
+    return false;
+  }
+
+  if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess && eff_sched.mode == LauncherScheduler::Mode::kDeterministic &&
+                eff_sched.tick_ms == 0U) {
+    launcher_set_error(error_msg,
+                       "Process-mode module '" + mod.name +
+                           "' uses deterministic scheduler with tick_ms = 0; set tick_ms > 0 for remote process "
+                           "execution.");
+    return false;
+  }
+
+  if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess && mod.params_json.size() >= kLauncherMaxHostSpecBytes) {
+    launcher_set_error(error_msg, "Module '" + mod.name + "' params_json exceeds 4 MiB host specification limit.");
+    return false;
+  }
+
+  if (mod.params_json == "{}") {
+    return true;
+  }
+
+  const auto params = nlohmann::json::parse(mod.params_json, nullptr, false);
+
+  if VUNLIKELY (!params.is_object()) {
+    launcher_set_error(error_msg, "Module '" + mod.name + "' params_json must be a valid JSON object.");
+    return false;
+  }
+
+  if VUNLIKELY (!launcher_valid_routines(params, eff_sched)) {
+    launcher_set_error(error_msg, "Module '" + mod.name +
+                                      "' has invalid params.launcher_routines. "
+                                      "Requires C++20 coroutines, a FIFO or priority queue, priority 1..65535 "
+                                      "and a valid multi worker when binding.");
+    return false;
+  }
+
+  return true;
+}
+
 bool launcher_validate_config(const Launcher::Config& config, const Launcher::Filter& filter, std::string* error_msg,
                               bool is_managed_host, const LauncherPlan& plan) {
   if VUNLIKELY (config.name.empty()) {
@@ -625,37 +672,8 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     }
 
     const auto& base_sched = base_scheduler(mod, eff_mode == Launcher::UnitMode::kProcess);
-    std::optional<LauncherScheduler::Config> resolved;
 
-    if (mod.scheduler) {
-      resolved = launcher_resolve_scheduler_config(base_sched, mod.scheduler, mod.name);
-
-      if (!launcher_validate_scheduler_config(*resolved, error_msg)) {
-        return false;
-      }
-    }
-
-    const auto& eff_sched = resolved ? *resolved : base_sched;
-
-    if VUNLIKELY (eff_sched.mode == LauncherScheduler::Mode::kDeterministic && mod.period_ms > 0U) {
-      launcher_set_error(error_msg,
-                         "Module '" + mod.name +
-                             "' cannot set period_ms > 0 under deterministic scheduler (use scheduler.tick_ms or "
-                             "step()).");
-      return false;
-    }
-
-    if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess &&
-                  eff_sched.mode == LauncherScheduler::Mode::kDeterministic && eff_sched.tick_ms == 0U) {
-      launcher_set_error(error_msg,
-                         "Process-mode module '" + mod.name +
-                             "' uses deterministic scheduler with tick_ms = 0; set tick_ms > 0 for remote process "
-                             "execution.");
-      return false;
-    }
-
-    if VUNLIKELY (eff_mode == Launcher::UnitMode::kProcess && mod.params_json.size() >= kLauncherMaxHostSpecBytes) {
-      launcher_set_error(error_msg, "Module '" + mod.name + "' params_json exceeds 4 MiB host specification limit.");
+    if (!validate_module_runtime(mod, eff_mode, base_sched, error_msg)) {
       return false;
     }
 

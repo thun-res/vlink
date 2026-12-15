@@ -378,6 +378,33 @@ class VLINK_LAUNCHER_API_EXPORT LauncherContext final {
   bool co_spawn(Co::Task<void> task, uint16_t priority = MessageLoop::kNoPriority);
 
   /**
+   * @brief Starts a routine cancelled and drained with this module.
+   *
+   * @param callback  Coroutine body receiving its own routine context.
+   * @param priority  Persistent priority (@c kNoPriority inherits the module priority).
+   * @return Routine handle, or an empty handle on rejection.
+   */
+  [[nodiscard]] LauncherRoutine spawn_routine(LauncherRoutine::Callback&& callback,
+                                              uint16_t priority = MessageLoop::kNoPriority);
+
+  /**
+   * @brief Starts a named routine using overrides from @c params.launcher_routines.
+   *
+   * @param name      Active name scoped to this module.
+   * @param callback  Coroutine body.
+   * @param priority  Default priority, inheriting the module priority if unspecified.
+   * @param worker    Default worker index or -1 for shared dispatch.
+   * @return Empty handle on invalid configuration, duplicate name or rejection.
+   */
+  [[nodiscard]] LauncherRoutine spawn_routine(std::string_view name, LauncherRoutine::Callback&& callback,
+                                              uint16_t priority = MessageLoop::kNoPriority, int worker = -1);
+
+  /**
+   * @brief Returns whether the module declares a scheduling entry for this routine.
+   */
+  [[nodiscard]] bool has_routine_config(std::string_view name) const;
+
+  /**
    * @brief Returns an awaiter hopping onto this module's @c MessageLoop.
    *
    * @param priority  Resume priority (@c kNoPriority inherits @c priority()).

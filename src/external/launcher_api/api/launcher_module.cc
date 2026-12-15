@@ -77,6 +77,7 @@ struct LauncherContext::Impl final {
   std::shared_ptr<LauncherInFlightTracker> coro_tracker{std::make_shared<LauncherInFlightTracker>()};
 #ifdef VLINK_ENABLE_COROUTINE
   std::weak_ptr<LauncherInFlightTracker> standalone_owner;
+  bool routines_valid{true};
 #endif
 
   Impl(LauncherScheduler& owner, InitData&& data)
@@ -95,6 +96,9 @@ struct LauncherContext::Impl final {
 
     if (parsed.is_object()) {
       params_doc = std::move(parsed);
+#ifdef VLINK_ENABLE_COROUTINE
+      routines_valid = launcher_valid_routines(params_doc, scheduler.config());
+#endif
     } else {
       params_doc = nlohmann::json::object();
       params_json = "{}";
@@ -419,6 +423,33 @@ bool LauncherContext::co_spawn(Co::Task<void> task, uint16_t priority) {
   return impl_->scheduler.co_spawn_owned(owner ? owner : impl_->coro_tracker, std::move(task), prio);
 }
 
+LauncherRoutine LauncherContext::spawn_routine(LauncherRoutine::Callback&& callback, uint16_t priority) {
+  return spawn_routine({}, std::move(callback), priority);
+}
+
+LauncherRoutine LauncherContext::spawn_routine(std::string_view name, LauncherRoutine::Callback&& callback,
+                                               uint16_t priority, int worker) {
+  if VUNLIKELY (!impl_->routines_valid) {
+    return {};
+  }
+
+  if (has_routine_config(name)) {
+    const auto& entry = impl_->params_doc.at("launcher_routines").at(name);
+    priority = entry.value("priority", priority);
+    worker = entry.value("worker", worker);
+  }
+
+  const uint16_t prio = (priority == MessageLoop::kNoPriority) ? impl_->priority : priority;
+  const auto owner = impl_->standalone_owner.lock();
+  return impl_->scheduler.spawn_routine_owned(owner ? owner : impl_->coro_tracker, impl_->cancel_token, impl_->name,
+                                              name, std::move(callback), prio, worker);
+}
+
+bool LauncherContext::has_routine_config(std::string_view name) const {
+  const auto* routines = impl_->find_param("launcher_routines");
+  return routines != nullptr && routines->contains(name);
+}
+
 size_t LauncherContext::active_coroutines() const noexcept { return impl_->coro_tracker->count(); }
 #endif
 
@@ -567,8 +598,8 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   if (parser.get<bool>("--help")) {
     VLINK_TERM_OUT << "Usage: " << ((argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : unit_name.c_str())
                    << " [--name NAME] [--params JSON] [--remaps JSON] [--period-ms MS] [--mode "
-                      "single|multi|deterministic] [--threads N] [--queue normal|lockfree|priority] [--priority N] "
-                      "[--os-policy default|fifo|rr] [--os-priority N] [--cpus ID,...] [--pin-workers] "
+                      "single|multi|deterministic] [--threads N] [--queue normal|fifo|lockfree|priority] "
+                      "[--priority N] [--os-policy default|fifo|rr] [--os-priority N] [--cpus ID,...] [--pin-workers] "
                       "[--tick-ms MS] [--stop-timeout-ms MS]\n"
                    << TerminalStream::flush_manip;
     return 0;
@@ -600,9 +631,13 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
     return 1;
   }
 
-  if VUNLIKELY (!nlohmann::json::parse(params_raw, nullptr, false).is_object()) {
-    VLOG_E("Launcher: --params must be a valid JSON object.");
-    return 1;
+  {
+    const auto params = nlohmann::json::parse(params_raw, nullptr, false);
+
+    if VUNLIKELY (!params.is_object() || !launcher_valid_routines(params, sched_cfg)) {
+      VLOG_E("Launcher: Invalid --params JSON object or launcher_routines configuration.");
+      return 1;
+    }
   }
 
   std::unordered_map<std::string, std::string> remaps;

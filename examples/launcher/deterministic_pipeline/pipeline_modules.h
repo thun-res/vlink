@@ -92,9 +92,17 @@ class PerceptionModule final : public vlink::LauncherModule {
 
 #ifdef VLINK_ENABLE_COROUTINE
     if (ctx.get_bool("enable_coro", false)) {
-      (void)ctx.co_spawn(run_health_coro(ctx));
+      report_ = ctx.spawn_routine("report",
+                                  [this, &ctx](const vlink::LauncherRoutine::Context& self) -> vlink::Co::Task<void> {
+                                    while (co_await self.wait()) {
+                                      const auto frame = latest_frame_.load(std::memory_order_acquire);
+                                      (void)ctx.set_status("perception:frame#" + std::to_string(frame));
+                                    }
+                                  });
+      return report_.state() != vlink::LauncherRoutine::State::kInvalid;
     }
 #endif
+
     return true;
   }
 
@@ -104,6 +112,11 @@ class PerceptionModule final : public vlink::LauncherModule {
     if (frame) {
       obstacles_->set({*frame, *frame % 3U});
       (void)ctx.heartbeat();
+
+#ifdef VLINK_ENABLE_COROUTINE
+      latest_frame_.store(*frame, std::memory_order_release);
+      (void)report_.notify();
+#endif
     }
   }
 
@@ -115,20 +128,8 @@ class PerceptionModule final : public vlink::LauncherModule {
 
  private:
 #ifdef VLINK_ENABLE_COROUTINE
-  static vlink::Co::Task<void> run_health_coro(vlink::LauncherContext& ctx) {
-    uint64_t beat = 0;
-
-    while (!ctx.cancellation_token().is_cancellation_requested()) {
-      ++beat;
-
-      if (beat == 1U || (beat % 5U) == 0U) {
-        co_await ctx.co_exec(vlink::Schedule::Config(0U, vlink::MessageLoop::kNoPriority, 0U, 50U),
-                             [&ctx, beat]() { (void)ctx.set_status("perception:coro#" + std::to_string(beat)); });
-      }
-
-      co_await ctx.delay_ms(120);
-    }
-  }
+  vlink::LauncherRoutine report_;
+  std::atomic<uint64_t> latest_frame_{0U};
 #endif
 
   vlink::Getter<uint64_t>::UniquePtr camera_;

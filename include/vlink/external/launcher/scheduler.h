@@ -99,6 +99,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -116,6 +117,149 @@ namespace vlink {
 
 class Launcher;
 struct LauncherInFlightTracker;
+
+#ifdef VLINK_ENABLE_COROUTINE
+/**
+ * @class LauncherRoutine
+ * @brief Shared handle to one cooperative routine on a launcher scheduler.
+ *
+ * @details
+ * The routine body awaits @c wait(), @c yield() and @c delay_ms() at its configured priority.
+ * Other threads may notify or cancel it.  Dropping a handle does not cancel the routine.
+ */
+class VLINK_LAUNCHER_API_EXPORT LauncherRoutine final {
+  struct Impl;
+
+ public:
+  /**
+   * @enum State
+   * @brief Routine state at its own suspension points.
+   */
+  enum class State : uint8_t {
+    kInvalid = 0,    ///< Empty handle.
+    kReady = 1,      ///< Scheduled for execution.
+    kRunning = 2,    ///< In the body, including waits on unrelated awaiters.
+    kWaiting = 3,    ///< Suspended until notified or cancelled.
+    kSleeping = 4,   ///< Suspended for a delay.
+    kCompleted = 5,  ///< Returned normally.
+    kCancelled = 6,  ///< Stopped after cancellation.
+    kFailed = 7,     ///< Failed to run or threw an exception.
+  };
+
+  class Context;
+
+  /**
+   * @class Awaiter
+   * @brief Suspends a routine until its next scheduled resumption.
+   *
+   * @note Loop shutdown can throw @c OperationCancelled.
+   */
+  class VLINK_LAUNCHER_API_EXPORT Awaiter final : private std::suspend_always {
+   public:
+    using std::suspend_always::await_ready;
+
+    /**
+     * @brief Suspends the owning routine and arranges its next dispatch.
+     */
+    void await_suspend(std::coroutine_handle<> handle);
+
+    /**
+     * @brief Returns @c false on cooperative cancellation, or @c true to continue.
+     */
+    bool await_resume() const;
+
+   private:
+    friend class Context;
+
+    Awaiter(const std::shared_ptr<Impl>& impl, State state, uint32_t ms = 0U);
+
+    const std::shared_ptr<Impl>& impl_;
+    State state_{State::kReady};
+    uint32_t delay_ms_{0U};
+    std::optional<Co::LoopAwaiter> delay_;
+  };
+
+  /**
+   * @class Context
+   * @brief Suspension operations for the owning coroutine only, valid until its body returns.
+   */
+  class VLINK_LAUNCHER_API_EXPORT Context final {
+   public:
+    /**
+     * @brief Awaits a notification, including one received before the wait.
+     */
+    [[nodiscard]] Awaiter wait() const;
+
+    /**
+     * @brief Requeues the routine at its own priority.
+     */
+    [[nodiscard]] Awaiter yield() const;
+
+    /**
+     * @brief Suspends the routine for @p ms milliseconds or until cancelled.
+     */
+    [[nodiscard]] Awaiter delay_ms(uint32_t ms) const;
+
+    /**
+     * @brief Returns the routine's cancellation token.
+     */
+    [[nodiscard]] CancellationToken cancellation_token() const noexcept;
+
+   private:
+    friend struct Impl;
+
+    explicit Context(const std::shared_ptr<Impl>& impl) noexcept;
+
+    const std::shared_ptr<Impl>& impl_;
+
+    VLINK_DISALLOW_COPY_AND_ASSIGN(Context)
+  };
+
+  /**
+   * @brief Routine body signature: @c Co::Task\<void\>(const Context&).
+   */
+  using Callback = MoveFunction<Co::Task<void>(const Context&)>;
+
+  /**
+   * @brief Returns the last observed state, or @c kInvalid for an empty handle.
+   */
+  [[nodiscard]] State state() const noexcept;
+
+  /**
+   * @brief Returns the priority used for initial dispatch and subsequent resumptions.
+   */
+  [[nodiscard]] uint16_t priority() const noexcept;
+
+  /**
+   * @brief Assigned worker index, or -1 for shared dispatch.
+   */
+  [[nodiscard]] int worker() const noexcept;
+
+  /**
+   * @brief Returns the routine's cancellation token.
+   */
+  [[nodiscard]] CancellationToken cancellation_token() const noexcept;
+
+  /**
+   * @brief Requests cooperative cancellation and wakes a waiting or sleeping routine.
+   *
+   * @return @c true for the first cancellation request on an active routine.
+   */
+  bool cancel() const;
+
+  /**
+   * @brief Signals a wakeup, coalescing notifications until the next wait resumes.
+   *
+   * @return @c true if the routine accepted the notification.
+   */
+  bool notify() const;
+
+ private:
+  friend class LauncherScheduler;
+
+  std::shared_ptr<Impl> impl_;
+};
+#endif
 
 /**
  * @class LauncherScheduler
@@ -215,6 +359,24 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
     uint64_t max_step_us{0U};      ///< Longest completed frame in microseconds.
     uint64_t current_step_us{0U};  ///< Elapsed microseconds in the current frame, zero between frames.
     uint64_t overruns{0U};         ///< Completed deterministic frames exceeding a positive @c tick_ms period.
+  };
+
+  /**
+   * @struct RoutineStats
+   * @brief Live measurements at the suspension points of a named routine.
+   */
+  struct RoutineStats final {
+    std::string unit;           ///< Owning module, empty for scheduler-owned routines.
+    std::string name;           ///< Routine name within its module.
+    std::string state;          ///< Current execution or suspension state.
+    uint16_t priority{0U};      ///< Configured priority.
+    int32_t worker{-1};         ///< Assigned worker, or -1 for shared dispatch.
+    uint64_t resumes{0U};       ///< Entries including initial dispatch.
+    uint64_t last_wait_us{0U};  ///< Most recent ready-to-run delay, excluding sleep.
+    uint64_t max_wait_us{0U};   ///< Longest ready-to-run delay.
+    uint64_t last_run_us{0U};   ///< Last interval between resume and suspension.
+    uint64_t max_run_us{0U};    ///< Longest completed interval.
+    uint64_t migrations{0U};    ///< Resumptions on a different thread.
   };
 
   /**
@@ -426,6 +588,13 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    */
   bool cancel_timer(TimerId id);
 
+  /**
+   * @brief Returns live named routines, empty when coroutine support is disabled.
+   *
+   * @param limit  Maximum number of routines to collect.
+   */
+  [[nodiscard]] std::vector<RoutineStats> routine_stats(size_t limit = SIZE_MAX) const;
+
 #ifdef VLINK_ENABLE_COROUTINE
   /**
    * @brief Factory callback signature producing a C++20 coroutine task for one DAG step: @c Co::Task\<void\>().
@@ -455,6 +624,30 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
    * @return @c true if accepted for execution.
    */
   bool co_spawn(Co::Task<void> task, CoDoneCallback&& on_done, uint16_t priority = MessageLoop::kNormalPriority);
+
+  /**
+   * @brief Starts a cooperative routine on a FIFO or priority queue.
+   *
+   * A full queue rejects the initial dispatch. Once started, routine wakeups retry until accepted or closed.
+   *
+   * @param callback  Body retained until its coroutine frame is destroyed.
+   * @param priority  Dispatch and resume priority on priority queues.
+   * @return Handle for notification, cancellation and state queries, or an empty handle on rejection.
+   */
+  [[nodiscard]] LauncherRoutine spawn_routine(LauncherRoutine::Callback&& callback,
+                                              uint16_t priority = MessageLoop::kNormalPriority);
+
+  /**
+   * @brief Starts a routine on a FIFO or priority queue with optional worker placement.
+   *
+   * @param name      Unique active name within the scheduler, or empty to omit diagnostics.
+   * @param callback  Coroutine body.
+   * @param priority  Priority for initial dispatch and routine suspension points.
+   * @param worker    Zero-based multi worker for FIFO or priority queues, or -1 for shared dispatch.
+   * @return Empty handle on invalid placement, duplicate active name or a rejected initial dispatch.
+   */
+  [[nodiscard]] LauncherRoutine spawn_routine(std::string_view name, LauncherRoutine::Callback&& callback,
+                                              uint16_t priority = MessageLoop::kNormalPriority, int worker = -1);
 
   /**
    * @brief Registers a coroutine task node in the scheduler's DAG.
@@ -644,6 +837,7 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
 
  private:
   friend class Launcher;
+  friend class LauncherComponentBase;
   friend class LauncherContext;
 
   void set_auto_tick_armed(bool armed) noexcept;
@@ -657,6 +851,12 @@ class VLINK_LAUNCHER_API_EXPORT LauncherScheduler final {
 
 #ifdef VLINK_ENABLE_COROUTINE
   bool co_spawn_owned(const std::shared_ptr<LauncherInFlightTracker>& owner, Co::Task<void> task, uint16_t priority);
+
+  LauncherRoutine spawn_routine_owned(const std::shared_ptr<LauncherInFlightTracker>& owner,
+                                      const CancellationToken& token, std::string_view unit, std::string_view name,
+                                      LauncherRoutine::Callback&& callback, uint16_t priority, int worker);
+
+  void stop_component_routine(const LauncherRoutine& routine);
 #endif
 
   struct Impl;

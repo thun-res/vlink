@@ -53,8 +53,9 @@
  * | @c latest_only=on  | Keeps only the newest primary sample; older unread samples drop O(1) |
  * | @c latest_only=off | Fixed FIFO ring of @c max_queue samples; overflows evict oldest      |
  *
- * A full blocking scheduler queue rejects the strand wakeup instead of blocking the subscriber.
- * @c dropped_count() includes the pending samples discarded in this case.
+ * By default, a full blocking scheduler queue rejects the strand wakeup and discards pending
+ * samples. With C++20, @c params.launcher_routines.on_proc selects a persistent consumer that
+ * retries the wakeup asynchronously. Both modes use the same sample buffer and drop counters.
  *
  * @see module.h, scheduler.h, launcher.h, ../launcher_api.h
  */
@@ -197,6 +198,8 @@ class VLINK_LAUNCHER_API_EXPORT LauncherComponentBase : public LauncherModule {
   void teardown_strand();
 
  private:
+  void teardown_strand(LauncherContext* ctx);
+
   static void drop_pending_in_strand(const std::shared_ptr<StrandState>& st) noexcept;
 
   static void drain_batch(const std::shared_ptr<StrandState>& st);
