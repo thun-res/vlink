@@ -1590,11 +1590,20 @@ void Launcher::Impl::capture_processes_locked(InstanceInfo& info) const {
   info.processes.emplace_back().pid = info.pid;
 
   for (const auto& runner : runners) {
-    if (!runner->process || runner->exit_handled || !runner->process->is_running()) {
+    if (runner->process && (runner->exit_handled || !runner->process->is_running())) {
       continue;
     }
 
-    const auto pid = runner->process->get_process_id();
+    int64_t pid = runner->process ? runner->process->get_process_id() : -1;
+
+    if (!runner->process) {
+      for (const size_t idx : runner->member_indices) {
+        if (units[idx]->pid > 0) {
+          pid = units[idx]->pid;
+          break;
+        }
+      }
+    }
 
     if (pid > 0) {
       auto& diag = info.processes.emplace_back();
