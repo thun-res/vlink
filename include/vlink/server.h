@@ -73,7 +73,7 @@
  * @code
  * vlink::Server<Req, Resp> svr("dds://compute/sum");
  * uint64_t pending = 0;
- * svr.listen_for_reply([&](uint64_t id, const Req& q) {
+ * svr.listen_for_reply([&pending](uint64_t id, const Req& q) {
  *   pending = id;
  *   schedule_async_work(q);
  * });

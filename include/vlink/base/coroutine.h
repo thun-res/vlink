@@ -119,7 +119,7 @@
  *          co_spawn(loop, []() -> Task<> { co_await ... ; }());
  *          @endcode
  *          destroys the lambda object at the end of the full-expression -- long before the
- *          coroutine body runs.  Any captured state (including @c [&] and @c [=]) becomes a
+ *          coroutine body runs.  Any state captured by reference or by value becomes a
  *          dangling reference.  Always thread captures through function parameters so the
  *          compiler copies them into the coroutine frame.
  */

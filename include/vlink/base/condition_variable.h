@@ -70,7 +70,7 @@
  *   // Consumer:
  *   {
  *     std::unique_lock lock(mtx);
- *     cv.wait_for(lock, std::chrono::milliseconds(200), [&] { return ready; });
+ *     cv.wait_for(lock, std::chrono::milliseconds(200), [&ready]() { return ready; });
  *   }
  *
  *   // Producer:

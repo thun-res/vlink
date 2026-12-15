@@ -642,7 +642,7 @@ server.listen([](const Req& req, Resp& resp) {
 ```cpp
 vlink::Server<Req, Resp> server("dds://task/process");
 
-server.listen_for_reply([&](uint64_t req_id, const Req& req) {
+server.listen_for_reply([](uint64_t req_id, const Req& req) {
   enqueue(req_id, req);
 });
 ```
@@ -719,7 +719,7 @@ vlink::Server<Req, Resp> server("dds://my_service");
 std::mutex mtx;
 int32_t counter = 0;
 
-server.listen([&](const Req& req, Resp& resp) {
+server.listen([&mtx, &counter](const Req& req, Resp& resp) {
   std::lock_guard lock(mtx);
   resp.set_count(++counter);
 });

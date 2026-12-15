@@ -52,7 +52,7 @@
  * @code
  * vlink::Semaphore sem(0);
  *
- * std::thread producer([&] {
+ * std::thread producer([&sem]() {
  *   do_work();
  *   sem.release();
  * });

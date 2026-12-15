@@ -60,12 +60,12 @@
  * vlink::AckManager mgr;
  * auto req = mgr.create_request();
  *
- * bool ok = mgr.process(req, 200, [&]() {
+ * bool ok = mgr.process(req, 200, [&transport, &req_bytes]() {
  *   return transport.send(req_bytes);  // returning false aborts the wait
  * });
  *
  * // Transport thread, upon receiving a matching reply:
- * vlink::AckManager::notify(req, [&]() {
+ * vlink::AckManager::notify(req, [&response_bytes, &reply_payload]() {
  *   response_bytes = std::move(reply_payload);
  * });
  * @endcode

@@ -320,7 +320,7 @@ auto writer = vlink::BagWriter::create("/data/lidar.vdb");
 writer->async_run();
 
 vlink::Subscriber<LidarPoint> sub("dds://sensors/lidar");
-sub.listen([&](const LidarPoint& msg) {
+sub.listen([&writer](const LidarPoint& msg) {
     vlink::Bytes bytes;
     vlink::Serializer::serialize(msg, bytes);
 
@@ -341,7 +341,7 @@ sub.listen([&](const LidarPoint& msg) {
 auto reader = vlink::BagReader::create("/data/lidar.vdb");
 vlink::Publisher<LidarPoint> pub("dds://sensors/lidar");
 
-reader->register_output_callback([&](const vlink::Frame& frame) {
+reader->register_output_callback([&pub](const vlink::Frame& frame) {
     if (frame.url == "dds://sensors/lidar") {
         LidarPoint msg;
 
@@ -403,14 +403,14 @@ int main() {
     vlink::BagProcessor processor;
 
     processor.register_output_callback(
-        [&](const vlink::Frame& f) { pub.publish(f.data); });
+        [&pub](const vlink::Frame& f) { pub.publish(f.data); });
 
     std::vector<std::shared_ptr<vlink::BagReader>> readers;
 
     for (const auto& file : {"/data/drive_0.vdb", "/data/drive_1.vdb", "/data/drive_2.vdb"}) {
         auto reader = vlink::BagReader::create(file);
         reader->register_output_callback(
-            [&](const vlink::Frame& frame) {
+            [&processor](const vlink::Frame& frame) {
                 const int64_t data_timestamp = extract_data_timestamp(frame.data);
                 processor.push(data_timestamp, frame);
             });
@@ -547,7 +547,7 @@ int main() {
     writer->async_run();
 
     std::atomic_bool running{true};
-    vlink::Utils::register_terminate_signal([&](int) { running.store(false); });
+    vlink::Utils::register_terminate_signal([&running](int) { running.store(false); });
 
     int seq = 0;
     while (running.load()) {

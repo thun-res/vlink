@@ -330,12 +330,12 @@ if (!loop.is_in_same_thread()) {
 vlink::MessageLoop loop;
 loop.async_run();
 
-vlink::Timer heartbeat(&loop, 1000, vlink::Timer::kInfinite, [&] {
+vlink::Timer heartbeat(&loop, 1000, vlink::Timer::kInfinite, []() {
     VLOG_I("heartbeat tick");
 });
 heartbeat.start();
 
-vlink::Timer::call_once(&loop, 500, [] { VLOG_I("delayed init"); });
+vlink::Timer::call_once(&loop, 500, []() { VLOG_I("delayed init"); });
 ```
 
 ### 8.6.3 串行化通信回调
@@ -347,7 +347,7 @@ vlink::MessageLoop my_loop;
 my_loop.async_run();
 
 vlink::Subscriber<MyMsg> sub("dds://my/topic");
-sub.listen([&](const MyMsg& msg) {
+sub.listen([&my_loop](const MyMsg& msg) {
     auto copy = msg;
     my_loop.post_task([copy = std::move(copy)]() { process_message(copy); });
 });
@@ -528,7 +528,7 @@ vlink::MessageLoop ui_loop;
 vlink::ThreadPool  compute_pool(4);
 ui_loop.async_run();
 
-compute_pool.post_task([&] {
+compute_pool.post_task([&ui_loop]() {
     auto result = heavy_compute();
     ui_loop.post_task([result]() { update_ui(result); });
 });
@@ -870,7 +870,7 @@ bool ready = false;
 
 {
     std::unique_lock lock(mtx);
-    cv.wait_for(lock, std::chrono::milliseconds(200), [&] { return ready; });
+    cv.wait_for(lock, std::chrono::milliseconds(200), [&ready]() { return ready; });
 }
 
 {
