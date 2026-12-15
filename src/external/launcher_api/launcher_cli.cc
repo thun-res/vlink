@@ -1339,8 +1339,8 @@ static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo&
       }
 
       if (show_scheduler) {
-        const auto used = cli_display_width(row_line);
-        row_line += colorize ? cli_clip_plain(d->scheduler, panel_cols > used ? panel_cols - used : 0U)
+        const auto row_width = cli_display_width(row_line);
+        row_line += colorize ? cli_clip_plain(d->scheduler, panel_cols > row_width ? panel_cols - row_width : 0U)
                              : cli_sanitize_text(d->scheduler);
       }
 

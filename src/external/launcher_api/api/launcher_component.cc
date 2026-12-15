@@ -121,7 +121,7 @@ struct LauncherComponentBase::Impl final {
       drain_batch(st);
     }
 
-    void post(LauncherContext& ctx) && {
+    void post(LauncherContext& post_ctx) && {
 #ifdef VLINK_ENABLE_COROUTINE
       if (state->routine) {
         if VLIKELY (state->routine->notify()) {
@@ -134,12 +134,12 @@ struct LauncherComponentBase::Impl final {
 
       const auto priority = state->priority;
 
-      if VUNLIKELY (ctx.loop().get_strategy() == MessageLoop::kBlockStrategy) {
+      if VUNLIKELY (post_ctx.loop().get_strategy() == MessageLoop::kBlockStrategy) {
         PostTaskOptions options;
         options.overflow_policy = TaskOverflowPolicy::kReject;
-        (void)ctx.post_handle(std::move(*this), priority, options);
+        (void)post_ctx.post_handle(std::move(*this), priority, options);
       } else {
-        (void)ctx.post(std::move(*this), priority);
+        (void)post_ctx.post(std::move(*this), priority);
       }
     }
   };
