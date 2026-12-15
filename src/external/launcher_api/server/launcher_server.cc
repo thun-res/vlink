@@ -1503,7 +1503,8 @@ int Launcher::wait() {
 
         auto& runner = *impl_->runners[ridx];
 
-        if (!runner.pending_restart || runner.manually_stopped || runner.generation != expected_gen) {
+        if (!runner.pending_restart || runner.manually_stopped || runner.generation != expected_gen ||
+            runner.next_restart_deadline.remaining_time() > 0) {
           continue;
         }
       }

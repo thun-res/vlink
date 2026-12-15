@@ -1328,9 +1328,12 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   if (delay_ms > 0U) {
     {
       std::lock_guard lock(mtx);
+      clear_pending_restart_locked(runner);
+      runner.manually_stopped = false;
 
       for (const size_t uidx : runner.member_indices) {
         units[uidx]->state = UnitState::kStarting;
+        units[uidx]->manually_stopped = false;
         units[uidx]->status_text = "waiting delay (" + std::to_string(delay_ms) + "ms)";
         units[uidx]->has_user_status = false;
         units[uidx]->last_error.clear();
