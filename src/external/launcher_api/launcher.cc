@@ -1864,17 +1864,27 @@ int main(int argc, char* argv[]) {
           badge = colorize ? (std::string(vlink::kCliAnsiRed) + "✖ FAIL" + std::string(vlink::kCliAnsiReset)) : "FAIL";
         }
 
-        std::string info_cell = it.resolved_path.empty() ? it.target : it.resolved_path;
-
-        if (!it.detail.empty()) {
-          info_cell += " (" + it.detail + ")";
-        }
-
         std::string row_line = vlink::cli_pad_right(vlink::cli_clip_plain(it.unit, w_unit - 2U), w_unit);
         row_line += vlink::cli_pad_right(vlink::cli_sanitize_text(it.kind), 10U);
         row_line += vlink::cli_pad_right(badge, 10U);
-        row_line += vlink::cli_sanitize_text(info_cell);
-        out += colorize ? vlink::cli_clip_ansi(row_line, panel_cols) : row_line;
+        const auto path = vlink::cli_sanitize_text(it.resolved_path.empty() ? it.target : it.resolved_path);
+        const auto detail = vlink::cli_sanitize_text(it.detail);
+        const bool wrap = colorize && vlink::cli_display_width(row_line) + vlink::cli_display_width(path) +
+                                              vlink::cli_display_width(detail) + 3U >
+                                          panel_cols;
+        out += row_line;
+
+        if (wrap) {
+          out += "\n  ";
+        }
+
+        out += path;
+
+        if (!detail.empty()) {
+          out += wrap ? "\n  " : " ";
+          out.append("(").append(detail).append(")");
+        }
+
         out += '\n';
       }
 
@@ -1998,7 +2008,7 @@ int main(int argc, char* argv[]) {
     const size_t panel_cols = vlink::cli_panel_width(colorize);
     vlink::cli_print_box_header(out, "VLink Launcher Instances",
                                 {"Active Instances: " + std::to_string(instances.size())}, panel_cols, colorize);
-    const std::string hdr = vlink::cli_pad_right("NAME", w_name) + vlink::cli_pad_right("PID", 9U) +
+    const std::string hdr = vlink::cli_pad_right("NAME", w_name) + vlink::cli_pad_right("PID", 11U) +
                             vlink::cli_pad_right("HEALTH", w_health) + vlink::cli_pad_right("PROXY", 10U) +
                             vlink::cli_pad_right("UPTIME", 12U) + "CONFIG";
 
@@ -2040,7 +2050,7 @@ int main(int argc, char* argv[]) {
                                  ? vlink::Helpers::format_milliseconds(static_cast<int64_t>(inst.uptime_ms), false)
                                  : "-";
       std::string row_line = vlink::cli_pad_right(vlink::cli_clip_plain(inst.name, w_name - 2U), w_name);
-      row_line += vlink::cli_pad_right(std::to_string(inst.pid), 9U);
+      row_line += vlink::cli_pad_right(std::to_string(inst.pid), 11U);
       row_line += vlink::cli_pad_right(health, w_health);
       row_line += vlink::cli_pad_right(proxy_col, 10U);
       row_line += vlink::cli_pad_right(up, 12U);

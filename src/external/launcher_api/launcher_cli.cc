@@ -550,11 +550,17 @@ static std::string cli_format_event_badge(std::string_view kind, bool colorize) 
 
 void cli_print_box_header(std::string& out, std::string_view title, std::initializer_list<std::string_view> lines,
                           size_t width, bool colorize) {
-  if (width <= 14U) {
-    out += cli_clip_plain(title, width) + "\n";
+  if (!colorize && VLINK_TERM_OUT.is_tty()) {
+    width = std::min(width, cli_panel_width(true));
+  }
+
+  if (width <= 14U || (!colorize && width < title.size() + 14U)) {
+    out += colorize ? cli_clip_plain(title, width) : title;
+    out += '\n';
 
     for (const auto& line : lines) {
-      out += cli_clip_ansi(line, width) + "\n";
+      out += colorize ? cli_clip_ansi(line, width) : line;
+      out += '\n';
     }
 
     return;
@@ -1083,8 +1089,7 @@ void cli_print_action_ok(std::string_view msg, bool colorize) {
   const std::string clean = cli_sanitize_text(msg);
 
   if (colorize) {
-    const std::string line = std::string(kCliAnsiGreen) + "[OK]  " + std::string(kCliAnsiReset) + clean;
-    VLINK_TERM_OUT << cli_clip_ansi(line, cli_panel_width(true)) << TerminalStream::endl;
+    VLINK_TERM_OUT << kCliAnsiGreen << "[OK]  " << kCliAnsiReset << clean << TerminalStream::endl;
   } else {
     VLINK_TERM_OUT << "[OK]  " << clean << TerminalStream::endl;
   }
@@ -1146,10 +1151,10 @@ bool cli_validate_unit_filter(const Launcher::InstanceInfo& info, std::string_vi
 }
 
 static std::string cli_process_header(size_t cols, bool interactive = false) {
-  std::string header = interactive ? "[PID]      [CPU%]   [RSS MiB]   " : "  PID        CPU%     RSS MiB     ";
+  std::string header = interactive ? "[PID]      [CPU%]   [RSS MiB]   " : "  PID        CPU%    RSS MiB   ";
 
   if (cols >= 66U) {
-    header += interactive ? "[THREADS]  [UPTIME]     " : "THREADS  UPTIME       ";
+    header += interactive ? "[THREADS]  [UPTIME]     " : "THREADS UPTIME    ";
   }
 
   return header + (interactive ? "[UNITS]" : "UNITS");
@@ -1160,16 +1165,18 @@ static std::string cli_process_line(const CliProcessRow& row, int64_t launcher_p
   const auto& p = *row.diag;
   std::string line = interactive ? "" : "  ";
   line += cli_pad_right(std::to_string(p.pid), 11U);
-  line += cli_pad_right(p.cpu_percent < 0 ? "-" : Helpers::double_to_string(p.cpu_percent, 1), 9U);
-  line += cli_pad_right(p.rss_bytes < 0 ? "-" : Helpers::double_to_string(p.rss_bytes / 1048576.0, 1), 12U);
+  line += cli_pad_right(p.cpu_percent < 0 ? "-" : Helpers::double_to_string(p.cpu_percent, 1), interactive ? 9U : 8U);
+  line += cli_pad_right(p.rss_bytes < 0 ? "-" : Helpers::double_to_string(p.rss_bytes / 1048576.0, 1),
+                        interactive ? 12U : 10U);
 
   if (cols >= 66U) {
-    line += cli_pad_right(p.threads < 0 ? "-" : std::to_string(p.threads), interactive ? 11U : 9U);
-    line += cli_pad_right(cli_format_duration_compact(p.uptime_ms), 13U);
+    line += cli_pad_right(p.threads < 0 ? "-" : std::to_string(p.threads), interactive ? 11U : 8U);
+    line += cli_pad_right(cli_format_duration_compact(p.uptime_ms), interactive ? 12U : 9U);
+    line += ' ';
   }
 
   if (p.pid == launcher_pid) {
-    line += "[launcher] ";
+    line += row.units.empty() ? "[launcher]" : "[launcher] ";
   }
 
   line += cli_highlight_match(cli_sanitize_text(launcher_join_strings(row.units)), lower_filter, !selected);
@@ -1462,7 +1469,8 @@ static std::string cli_event_target(const Launcher::LifecycleEvent& ev, size_t w
   return cli_pad_right(ev.group.empty() ? "-" : "@" + cli_clip_plain(ev.group, width - 3U), width);
 }
 
-static std::string cli_recent_event_line(const Launcher::LifecycleEvent& ev, size_t cols, bool colorize) {
+static std::string cli_recent_event_line(const Launcher::LifecycleEvent& ev, size_t cols, bool colorize,
+                                         bool follow = false) {
   std::string line = "  ";
 
   if (!colorize || cols >= 84U) {
@@ -1473,7 +1481,14 @@ static std::string cli_recent_event_line(const Launcher::LifecycleEvent& ev, siz
   line += cli_event_target(ev, narrow ? 10U : 18U);
   const auto badge = cli_format_event_badge(ev.event, colorize);
   line += narrow ? badge + "  " : cli_pad_right(badge, 21U);
-  line += cli_sanitize_text(ev.detail);
+
+  if (colorize && !follow) {
+    const size_t used = cli_display_width(line);
+    line += cli_clip_plain(ev.detail, cols > used ? cols - used : 0U);
+  } else {
+    line += cli_sanitize_text(ev.detail);
+  }
+
   return line;
 }
 
@@ -1645,7 +1660,7 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
     const size_t name_w = cli_display_width(cli_sanitize_text(st->name));
     const size_t grp_w = st->group.empty() ? 1U : cli_display_width(cli_sanitize_text(st->group));
     const size_t lim_w = st->limit_status.empty() ? 1U : cli_display_width(cli_sanitize_text(st->limit_status));
-    w_unit = std::max(w_unit, std::min<size_t>(compact_cols ? 20U : 26U, name_w + 2U));
+    w_unit = std::max(w_unit, std::min<size_t>(colorize && panel_cols < 90U ? 20U : 26U, name_w + 2U));
     w_grp = std::max(w_grp, std::min<size_t>(16U, grp_w + 2U));
     w_pid = std::max(w_pid, (st->pid > 0 ? std::to_string(st->pid).size() : 1U) + 2U);
     w_rst = std::max(w_rst, cli_format_restarts_cell(*st).size() + 2U);
@@ -1823,7 +1838,7 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
       if (json_mode) {
         cli_write_json(cli_lifecycle_event_to_json(ev), -1);
       } else {
-        cli_write_stdout(std::to_string(ev.seq) + cli_recent_event_line(ev, cols, colorize) + "\n");
+        cli_write_stdout(std::to_string(ev.seq) + cli_recent_event_line(ev, cols, colorize, true) + "\n");
       }
     }
 
@@ -1863,7 +1878,12 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
 
   const bool compact = colorize && panel_cols < 108U;
   const bool wrap_detail = colorize && panel_cols < 64U;
-  const size_t w_target = wrap_detail ? 10U : 18U;
+  size_t w_target = wrap_detail ? 10U : 18U;
+
+  if (compact && panel_cols >= 90U) {
+    w_target = 26U;
+  }
+
   const std::string hdr = cli_pad_right("SEQ", 6U) + (compact ? "" : cli_pad_right("TIMESTAMP (UTC)", 25U)) +
                           cli_pad_right(compact ? "TARGET" : "UNIT", w_target) +
                           (compact ? "" : cli_pad_right("GROUP", 14U)) + cli_pad_right("EVENT", 21U) +
@@ -1893,14 +1913,17 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
 
     row_line += cli_pad_right(cli_format_event_badge(ev.event, colorize), 21U);
 
-    if (wrap_detail && !ev.detail.empty()) {
+    const auto detail = cli_sanitize_text(ev.detail);
+
+    if (colorize && !detail.empty() &&
+        (wrap_detail || cli_display_width(row_line) + cli_display_width(detail) > panel_cols)) {
       out += cli_clip_ansi(row_line, panel_cols);
       out += '\n';
       row_line = "  ";
     }
 
-    row_line += cli_sanitize_text(ev.detail);
-    out += colorize ? cli_clip_ansi(row_line, panel_cols) : row_line;
+    out += row_line;
+    out += detail;
     out += '\n';
   }
 
@@ -1991,6 +2014,8 @@ static void cli_append_tui_unit_table(std::string& frame, const std::vector<cons
   } else if (cols >= 127U) {
     max_unit_cap = 26U;
     max_grp_cap = 17U;
+  } else if (use_compact && cols >= 90U) {
+    max_unit_cap = 26U;
   }
 
   const bool narrow = cols < 71U;
@@ -2031,7 +2056,7 @@ static void cli_append_tui_unit_table(std::string& frame, const std::vector<cons
     }
 
     if (!narrow) {
-      header += cli_pad_right("[PID]", 9U) + cli_pad_right("[RESTARTS]", 11U);
+      header += cli_pad_right("[PID]", 11U) + cli_pad_right("[RESTARTS]", 11U);
     }
 
     if (heartbeat) {
@@ -2068,7 +2093,7 @@ static void cli_append_tui_unit_table(std::string& frame, const std::vector<cons
     }
 
     if (!narrow) {
-      line += cli_pad_right(st.pid > 0 ? cli_clip_plain(std::to_string(st.pid), 7U) : "-", 9U);
+      line += cli_pad_right(st.pid > 0 ? std::to_string(st.pid) : "-", 11U);
       line += cli_pad_right(cli_clip_plain(cli_format_restarts_cell(st), 9U), 11U);
     }
 
@@ -2112,7 +2137,7 @@ static void cli_append_tui_group_table(std::string& frame, const std::vector<Cli
     std::string header = cli_pad_right("[GROUP]", w_grp) + cli_pad_right("[SUMMARY]", 22U);
 
     if (!narrow) {
-      header += cli_pad_right("[HOST]", w_host) + cli_pad_right("[PID]", 9U);
+      header += cli_pad_right("[HOST]", w_host) + cli_pad_right("[PID]", 11U);
     }
 
     if (limits) {
@@ -2137,7 +2162,7 @@ static void cli_append_tui_group_table(std::string& frame, const std::vector<Cli
 
     if (!narrow) {
       line += cli_pad_right(cli_clip_plain(g.host_key.empty() ? "-" : g.host_key, w_host - 2U), w_host);
-      line += cli_pad_right(g.pid > 0 ? cli_clip_plain(std::to_string(g.pid), 7U) : "-", 9U);
+      line += cli_pad_right(g.pid > 0 ? std::to_string(g.pid) : "-", 11U);
     }
 
     if (limits) {
