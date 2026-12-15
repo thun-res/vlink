@@ -25,6 +25,7 @@
 
 #include <ndds/ndds_c.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -95,6 +96,8 @@ class DdsrFactory final {
   static bool take_data(DDS_DataReader* reader, ReadMessage& msg);
 
   static bool release_data(DDS_DataReader* reader, ReadMessage& msg);
+
+  static void discard_data(DDS_DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag);
 
   static uint64_t get_guid_hash(const DDS_GUID_t* guid) noexcept;
 

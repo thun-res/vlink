@@ -564,6 +564,15 @@ bool DdsrFactory::release_data(DDS_DataReader* reader, ReadMessage& msg) {
   return ret == DDS_RETCODE_OK;
 }
 
+void DdsrFactory::discard_data(DDS_DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag) {
+  ReadMessage msg;
+
+  while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+         take_data(reader, msg)) {
+    release_data(reader, msg);
+  }
+}
+
 uint64_t DdsrFactory::get_guid_hash(const DDS_GUID_t* guid) noexcept {
   uint64_t result = 14695981039346656037ULL;
 

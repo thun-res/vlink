@@ -29,6 +29,7 @@
 #include <future>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "./common_test.h"
 #include "./transports/ddsr_transport.h"
@@ -127,6 +128,31 @@ TEST_SUITE("ddsr-init") {
 }
 
 TEST_SUITE("ddsr-pubsub") {
+  TEST_CASE("suspended subscriber drops queued samples then receives after resume") {
+    MESSAGE("[ddsr-pubsub] suspended subscriber drops queued samples then receives after resume");
+
+    MessageLoop loop;
+    std::vector<int> received;
+    Publisher<int> pub(DdsrTransport("ddsr/evt/suspend_drop1"));
+    Subscriber<int> sub(DdsrTransport("ddsr/evt/suspend_drop1"));
+    REQUIRE(sub.attach(&loop));
+    REQUIRE(sub.listen([&](const int& value) { received.push_back(value); }));
+    REQUIRE(pub.wait_for_subscribers(kDdsrDiscoveryTimeout));
+
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsrDiscoveryTimeout));
+    REQUIRE(sub.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
+
+    REQUIRE(sub.resume());
+    REQUIRE(pub.publish(2));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsrDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), 2);
+  }
+
   TEST_CASE("bytes payload is received intact") {
     MESSAGE("[ddsr-pubsub] bytes payload is received intact");
 
@@ -271,6 +297,32 @@ TEST_SUITE("ddsr-pubsub") {
 }
 
 TEST_SUITE("ddsr-method") {
+  TEST_CASE("suspended fire server drains requests until resumed") {
+    MESSAGE("[ddsr-method] suspended fire server drains requests until resumed");
+
+    MessageLoop loop;
+    std::vector<std::string> received;
+    Server<std::string> server(DdsrTransport("ddsr/mth/suspend_drain1"));
+    REQUIRE(server.attach(&loop));
+    REQUIRE(server.listen([&](const std::string& req) { received.push_back(req); }));
+
+    Client<std::string> client("ddsr://ddsr/mth/suspend_drain1");
+    REQUIRE(client.wait_for_connected(kDdsrDiscoveryTimeout));
+
+    REQUIRE(client.send("drop"));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsrDiscoveryTimeout));
+    REQUIRE(server.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
+
+    REQUIRE(server.resume());
+    REQUIRE(client.send("take"));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsrDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), "take");
+  }
+
   TEST_CASE("fire and forget send increments server receive counter") {
     MESSAGE("[ddsr-method] fire and forget send increments server receive counter");
 
@@ -415,6 +467,31 @@ TEST_SUITE("ddsr-method") {
 }
 
 TEST_SUITE("ddsr-field") {
+  TEST_CASE("suspended getter drains values until resumed") {
+    MESSAGE("[ddsr-field] suspended getter drains values until resumed");
+
+    MessageLoop loop;
+    std::vector<int> received;
+    Setter<int> setter(DdsrTransport("ddsr/fld/suspend_drain1"));
+    Getter<int> getter("ddsr://ddsr/fld/suspend_drain1?depth=2");
+    REQUIRE(getter.attach(&loop));
+    REQUIRE(getter.listen([&](const int& value) { received.push_back(value); }));
+
+    setter.set(1);
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsrDiscoveryTimeout));
+    REQUIRE(getter.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
+    CHECK_FALSE(getter.get().has_value());
+
+    REQUIRE(getter.resume());
+    setter.set(2);
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsrDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), 2);
+  }
+
   TEST_CASE("a publisher marked as a setter reaches late getters") {
     const std::string topic = "ddsr://ddsr/review/marked_publisher";
     Publisher<int> publisher(topic, InitType::kWithoutInit);

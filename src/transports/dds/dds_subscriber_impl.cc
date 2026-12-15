@@ -39,29 +39,7 @@ void DdsSubscriberImpl::ReaderListener::on_data_available(dds::DataReader* reade
   auto* message_loop = instance->get_message_loop();
 
   if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
-    if (instance->is_cdr_type) {
-      DdsFactory::ReadCdrMessage msg;
-
-      while (DdsFactory::take_cdr_data(reader, msg) > 0) {
-        const bool should_quit = instance->quit_flag_.load(std::memory_order_acquire);
-        DdsFactory::return_cdr_loan(reader, msg);
-
-        if VUNLIKELY (should_quit) {
-          break;
-        }
-      }
-    } else {
-      DdsFactory::ReadMessage msg;
-
-      while (DdsFactory::take_data(reader, msg) > 0) {
-        DdsFactory::return_data_loan(reader, msg);
-
-        if VUNLIKELY (instance->quit_flag_.load(std::memory_order_acquire)) {
-          break;
-        }
-      }
-    }
-
+    DdsFactory::discard_data(reader, *instance, instance->quit_flag_);
     return;
   }
 
@@ -72,6 +50,11 @@ void DdsSubscriberImpl::ReaderListener::on_data_available(dds::DataReader* reade
   if (message_loop) {
     instance->post_to_message_loop([instance, reader]() {
       if VUNLIKELY (!instance->get_message_loop()) {
+        return;
+      }
+
+      if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
+        DdsFactory::discard_data(reader, *instance, instance->quit_flag_);
         return;
       }
 

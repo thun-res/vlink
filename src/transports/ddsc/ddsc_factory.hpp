@@ -27,6 +27,7 @@
 #include <dds/ddsi/ddsi_config.h>
 #include <dds/version.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -150,6 +151,8 @@ class DdscFactory final {
   static bool take_data(dds_entity_t entity, ReadMessage& msg);
 
   static bool release_data(dds_entity_t entity, ReadMessage& msg);
+
+  static void discard_data(dds_entity_t reader, const NodeImpl& instance, const std::atomic_bool& quit_flag);
 
   static uint64_t get_guid_hash(const dds_guid_t* guid) noexcept;
 

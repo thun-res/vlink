@@ -61,6 +61,7 @@
 #include "./builtin/2_x/BuiltInRawPubSubTypes.hpp"
 #endif
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -173,6 +174,8 @@ class DdsFactory final {
   static int32_t take_cdr_data(dds::DataReader* reader, ReadCdrMessage& msg);
 
   static void return_cdr_loan(dds::DataReader* reader, ReadCdrMessage& msg);
+
+  static void discard_data(dds::DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag);
 
   static uint64_t get_guid_hash(const rtps::GUID_t& guid) noexcept;
 

@@ -644,28 +644,26 @@ TEST_SUITE("ddsc-pubsub") {
   TEST_CASE("suspended subscriber drops queued samples then receives after resume") {
     MESSAGE("[ddsc-pubsub] suspended subscriber drops queued samples then receives after resume");
 
-    std::atomic<int> resumed_value{0};
-
+    MessageLoop loop;
+    std::vector<int> received;
     Publisher<int> pub(DdscTransport("ddsc/evt/suspend_drop1"));
     Subscriber<int> sub(DdscTransport("ddsc/evt/suspend_drop1"));
+    REQUIRE(sub.attach(&loop));
+    REQUIRE(sub.listen([&](const int& value) { received.push_back(value); }));
+    REQUIRE(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
 
-    CHECK(sub.listen([&](const int& value) {
-      if (value == 2) {
-        resumed_value.store(value, std::memory_order_release);
-      }
-    }));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdscDiscoveryTimeout));
+    REQUIRE(sub.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
 
-    CHECK(sub.suspend());
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-    CHECK(pub.publish(1));
-
-    std::this_thread::sleep_for(300ms);
-    CHECK_EQ(resumed_value.load(std::memory_order_acquire), 0);
-
-    CHECK(sub.resume());
-    CHECK(pub.publish(2));
-    CHECK(common_test::wait_until([&] { return resumed_value.load(std::memory_order_acquire) == 2; },
-                                  kDdscDiscoveryTimeout));
+    REQUIRE(sub.resume());
+    REQUIRE(pub.publish(2));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdscDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), 2);
   }
 
   TEST_CASE("subscriber connect and disconnect events are detected") {
@@ -1091,27 +1089,27 @@ TEST_SUITE("ddsc-method") {
   TEST_CASE("suspended fire server drains requests until resumed") {
     MESSAGE("[ddsc-method] suspended fire server drains requests until resumed");
 
-    std::atomic<int> count{0};
-
+    MessageLoop loop;
+    std::vector<std::string> received;
     Server<std::string> server(DdscTransport("ddsc/mth/suspend_drain1"));
-    CHECK(server.listen([&](const std::string& req) {
-      if (req == "take") {
-        count.fetch_add(1, std::memory_order_relaxed);
-      }
-    }));
+    REQUIRE(server.attach(&loop));
+    REQUIRE(server.listen([&](const std::string& req) { received.push_back(req); }));
 
     Client<std::string> client("ddsc://ddsc/mth/suspend_drain1");
-    CHECK(client.wait_for_connected(kDdscDiscoveryTimeout));
+    REQUIRE(client.wait_for_connected(kDdscDiscoveryTimeout));
 
-    CHECK(server.suspend());
-    CHECK(client.send("drop"));
-    std::this_thread::sleep_for(300ms);
-    CHECK_EQ(count.load(std::memory_order_acquire), 0);
+    REQUIRE(client.send("drop"));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdscDiscoveryTimeout));
+    REQUIRE(server.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
 
-    CHECK(server.resume());
-    CHECK(client.send("take"));
-    CHECK(common_test::wait_until([&count] { return count.load(std::memory_order_acquire) == 1; },
-                                  kDdscDiscoveryTimeout));
+    REQUIRE(server.resume());
+    REQUIRE(client.send("take"));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdscDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), "take");
   }
 
   TEST_CASE("detect connected callback fires when client connects to server") {
@@ -1658,25 +1656,26 @@ TEST_SUITE("ddsc-field") {
   TEST_CASE("suspended getter drains values until resumed") {
     MESSAGE("[ddsc-field] suspended getter drains values until resumed");
 
-    std::atomic<int> observed{0};
-
+    MessageLoop loop;
+    std::vector<int> received;
     Setter<int> setter(DdscTransport("ddsc/fld/suspend_drain1"));
-    Getter<int> getter("ddsc://ddsc/fld/suspend_drain1");
-    getter.listen([&](const int& value) {
-      if (value == 2) {
-        observed.store(value, std::memory_order_release);
-      }
-    });
+    Getter<int> getter("ddsc://ddsc/fld/suspend_drain1?depth=2");
+    REQUIRE(getter.attach(&loop));
+    REQUIRE(getter.listen([&](const int& value) { received.push_back(value); }));
 
-    CHECK(getter.suspend());
     setter.set(1);
-    std::this_thread::sleep_for(300ms);
-    CHECK_EQ(observed.load(std::memory_order_acquire), 0);
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdscDiscoveryTimeout));
+    REQUIRE(getter.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
+    CHECK_FALSE(getter.get().has_value());
 
-    CHECK(getter.resume());
+    REQUIRE(getter.resume());
     setter.set(2);
-    CHECK(common_test::wait_until([&observed] { return observed.load(std::memory_order_acquire) == 2; },
-                                  kDdscDiscoveryTimeout));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdscDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), 2);
   }
 }
 

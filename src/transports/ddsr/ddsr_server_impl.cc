@@ -50,16 +50,7 @@ void DdsrServerImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   auto* message_loop = instance->get_message_loop();
 
   if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
-    DdsrFactory::ReadMessage msg;
-
-    while (DdsrFactory::take_data(reader, msg)) {
-      DdsrFactory::release_data(reader, msg);
-
-      if VUNLIKELY (instance->quit_flag_.load(std::memory_order_acquire)) {
-        break;
-      }
-    }
-
+    DdsrFactory::discard_data(reader, *instance, instance->quit_flag_);
     return;
   }
 
@@ -70,6 +61,11 @@ void DdsrServerImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   if (message_loop) {
     instance->post_to_message_loop([instance, reader]() {
       if VUNLIKELY (!instance->get_message_loop()) {
+        return;
+      }
+
+      if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
+        DdsrFactory::discard_data(reader, *instance, instance->quit_flag_);
         return;
       }
 

@@ -39,16 +39,7 @@ void DdscSubscriberImpl::ReaderListener::on_data_available(NodeImpl* impl, dds_e
   auto* message_loop = instance->get_message_loop();
 
   if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
-    DdscFactory::ReadMessage msg;
-
-    while (DdscFactory::take_data(reader, msg)) {
-      DdscFactory::release_data(reader, msg);
-
-      if VUNLIKELY (instance->quit_flag_.load(std::memory_order_acquire)) {
-        break;
-      }
-    }
-
+    DdscFactory::discard_data(reader, *instance, instance->quit_flag_);
     return;
   }
 

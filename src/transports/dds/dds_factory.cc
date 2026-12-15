@@ -840,6 +840,24 @@ void DdsFactory::return_cdr_loan(dds::DataReader* reader, ReadCdrMessage& msg) {
 #endif
 }
 
+void DdsFactory::discard_data(dds::DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag) {
+  if (instance.is_cdr_type) {
+    ReadCdrMessage msg;
+
+    while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+           take_cdr_data(reader, msg) > 0) {
+      return_cdr_loan(reader, msg);
+    }
+  } else {
+    ReadMessage msg;
+
+    while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+           take_data(reader, msg) > 0) {
+      return_data_loan(reader, msg);
+    }
+  }
+}
+
 uint64_t DdsFactory::get_guid_hash(const rtps::GUID_t& guid) noexcept {
   const auto& handle = static_cast<const rtps::InstanceHandle_t&>(guid);
   uint64_t result = 14695981039346656037ULL;

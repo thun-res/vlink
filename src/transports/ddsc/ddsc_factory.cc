@@ -820,6 +820,15 @@ bool DdscFactory::release_data(dds_entity_t entity, ReadMessage& msg) {
 #endif
 }
 
+void DdscFactory::discard_data(dds_entity_t reader, const NodeImpl& instance, const std::atomic_bool& quit_flag) {
+  ReadMessage msg;
+
+  while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+         take_data(reader, msg)) {
+    release_data(reader, msg);
+  }
+}
+
 uint64_t DdscFactory::get_guid_hash(const dds_guid_t* guid) noexcept {
   uint64_t result = 14695981039346656037ULL;
 
