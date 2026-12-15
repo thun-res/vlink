@@ -73,19 +73,19 @@ struct MultiLoop::PendingTask final {
   MultiLoop* loop{nullptr};
   std::shared_ptr<MultiLoop::Impl::SharedState> state;
   MultiLoop::Callback callback;
-  TaskInfo info;
+  TaskInfo info{};
 
-  PendingTask(MultiLoop* target_loop, std::shared_ptr<MultiLoop::Impl::SharedState> target_state,
-              MultiLoop::Callback&& target_callback, TaskInfo target_info) noexcept
-      : loop(target_loop), state(std::move(target_state)), callback(std::move(target_callback)), info(target_info) {
-    state->pending_tasks.fetch_add(1U, std::memory_order_acq_rel);
-  }
+  explicit PendingTask(MultiLoop::Callback&& target_callback) noexcept : callback(std::move(target_callback)) {}
 
   PendingTask(const PendingTask&) = delete;
 
   PendingTask& operator=(const PendingTask&) = delete;
 
   ~PendingTask() {
+    if (!state) {
+      return;
+    }
+
     callback = nullptr;
 
     if VLIKELY (state->pending_tasks.fetch_sub(1U, std::memory_order_acq_rel) != 1U) {
@@ -97,6 +97,19 @@ struct MultiLoop::PendingTask final {
     }
 
     state->idle_cv.notify_all();
+  }
+
+  void bind(MultiLoop* target, TaskInfo task_info) noexcept {
+    loop = target;
+    state = target->impl_->state;
+    info = task_info;
+    state->pending_tasks.fetch_add(1U, std::memory_order_acq_rel);
+  }
+
+  void run() {
+    if VLIKELY (callback && state->alive.load(std::memory_order_acquire)) {
+      loop->MessageLoop::on_task_changed(std::move(callback), info);
+    }
   }
 };
 
@@ -297,15 +310,11 @@ void MultiLoop::on_task_changed(Callback&& callback, TaskInfo info) {
   bool posted = false;
 
   if VLIKELY (thread_pool) {
-    task = MemoryResource::make_shared<PendingTask>(this, impl_->state, std::move(callback), info);
+    task = prepare_worker_task(std::move(callback));
+    task->bind(this, info);
 
-    posted = thread_pool->push_task(
-        [task]() mutable {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          if VLIKELY (task->callback && task->state->alive.load(std::memory_order_acquire)) {
-            task->loop->MessageLoop::on_task_changed(std::move(task->callback), task->info);
-          }
-        },
-        info.droppable, TaskOverflowPolicy::kUseDispatcherStrategy, nullptr, &dropped_task, info.priority);
+    posted = thread_pool->push_task([task]() { task->run(); }, info.droppable,
+                                    TaskOverflowPolicy::kUseDispatcherStrategy, nullptr, &dropped_task, info.priority);
   }
 
   if VUNLIKELY (!posted) {
@@ -317,6 +326,28 @@ void MultiLoop::on_task_changed(Callback&& callback, TaskInfo info) {
       MessageLoop::on_task_changed(std::move(callback), info);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   }
+}
+
+std::shared_ptr<MultiLoop::PendingTask> MultiLoop::prepare_worker_task(Callback&& callback) {
+  return MemoryResource::make_shared<PendingTask>(std::move(callback));
+}
+
+bool MultiLoop::try_post_worker(size_t worker, std::shared_ptr<PendingTask>& task, uint16_t priority) {
+  const auto& state = impl_->state;
+  std::lock_guard lock(state->pool_mtx);
+
+  if VUNLIKELY (!state->thread_pool || state->shutdown_by_destructor) {
+    return false;
+  }
+
+  const TaskInfo info{0U, get_type() == kPriorityType ? priority : static_cast<uint16_t>(kNoPriority), false};
+  return state->thread_pool->try_push_worker(
+      worker,
+      [this, &task, info]() {
+        task->bind(this, info);
+        return [task = std::move(task)]() { task->run(); };
+      },
+      info.priority);
 }
 
 }  // namespace vlink

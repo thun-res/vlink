@@ -300,9 +300,11 @@ class VLINK_EXPORT ThreadPool {
                  TaskOverflowPolicy overflow_policy = TaskOverflowPolicy::kUseDispatcherStrategy,
                  const TaskHandle* submit_handle = nullptr, Callback* dropped_out = nullptr, uint16_t priority = 0U);
 
+  bool try_push_worker(size_t worker, MoveFunction<Callback()>&& make_task, uint16_t priority);
+
   void push_normal_task(Callback&& callback, bool droppable, uint16_t priority);
 
-  static void pop_normal_task(Impl& impl, Callback& task);
+  static void pop_normal_task(Impl& impl, size_t worker, Callback& task);
 
   bool drop_one_normal_task(Callback& dropped);
 

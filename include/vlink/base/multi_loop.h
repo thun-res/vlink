@@ -33,10 +33,8 @@
  *
  * @par Dispatch behaviour (delegated to the underlying @c ThreadPool)
  *
- * Forwarded tasks are submitted to the pool's single shared queue.  Whichever worker is
- * idle dequeues the next task, woken by the pool's condition variable.  There is no
- * round-robin, least-loaded, or hash-based worker selection: cross-worker ordering and
- * thread affinity are not guaranteed.
+ * Dispatcher tasks use the shared queue.  Each worker also considers coroutine resumptions
+ * assigned to that worker, choosing by priority and then pool enqueue order.
  *
  * @par Worker diagram
  *
@@ -135,7 +133,7 @@ class VLINK_EXPORT MultiLoop : public MessageLoop {
   [[nodiscard]] bool is_in_same_thread() const override;
 
   /**
-   * @brief Counts unfinished tasks handed off by the dispatcher.
+   * @brief Counts unfinished worker tasks, including direct posts to a specific worker.
    *
    * @return Tasks queued for workers or executing, excluding the dispatcher queue.
    */
@@ -171,9 +169,15 @@ class VLINK_EXPORT MultiLoop : public MessageLoop {
   void on_task_changed(Callback&& callback, TaskInfo info) override;
 
  private:
-  struct Impl;
+  friend struct CoroutineTarget;
 
+  struct Impl;
   struct PendingTask;
+
+  static std::shared_ptr<PendingTask> prepare_worker_task(Callback&& callback);
+
+  bool try_post_worker(size_t worker, std::shared_ptr<PendingTask>& task, uint16_t priority);
+
   std::unique_ptr<Impl> impl_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(MultiLoop)

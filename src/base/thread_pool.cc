@@ -75,6 +75,9 @@ struct ThreadPoolTask final {
   ThreadPoolTask(uint64_t seq, uint16_t priority, bool droppable, ThreadPool::Callback&& callback)
       : seq(seq), priority(priority), droppable(droppable), callback(std::move(callback)) {}
 
+  ThreadPoolTask(uint64_t seq, uint16_t priority, MoveFunction<ThreadPool::Callback()>&& make_task)
+      : seq(seq), priority(priority), droppable(false), callback(make_task()) {}
+
   bool operator<(const ThreadPoolTask& rhs) const noexcept {
     return priority != rhs.priority ? priority < rhs.priority : seq > rhs.seq;
   }
@@ -104,15 +107,65 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::atomic<ThreadPool::Strategy> strategy{ThreadPool::kOptimizationStrategy};
   std::vector<std::thread> threads;
 
+  struct Worker final {
+    std::vector<ThreadPoolTask> queue;
+    ConditionVariable cv;
+    size_t idle_index{SIZE_MAX};
+  };
+
   uint64_t task_seq{0U};
   bool heap_order{false};
   std::optional<NormalQueue> normal_queue;
+  std::unique_ptr<Worker[]> workers;
+  std::vector<Worker*> idle;
+  size_t worker_tasks{0U};
+  size_t reserved_slots{0U};
+  size_t worker_quota{0U};
+  size_t spare_worker_slots{0U};
   std::optional<LockfreeQueue> lockfree_queue;
 
   std::atomic_size_t capacity_waiter_count{0U};
   ConditionVariable capacity_cv;
   ConditionVariable cv;
   std::mutex mtx;
+
+  [[nodiscard]] size_t queued() const noexcept { return normal_queue->size() + worker_tasks; }
+
+  [[nodiscard]] bool ready(size_t worker) const noexcept {
+    return !normal_queue->empty() || (worker_tasks != 0U && !workers[worker].queue.empty());
+  }
+
+  ConditionVariable* take_idle(Worker& worker) {
+    if (worker.idle_index == SIZE_MAX) {
+      return nullptr;
+    }
+
+    idle.back()->idle_index = worker.idle_index;
+    idle[worker.idle_index] = idle.back();
+    idle.pop_back();
+    worker.idle_index = SIZE_MAX;
+    return &worker.cv;
+  }
+
+  void wake_one() {
+    if (!idle.empty()) {
+      take_idle(*idle.back())->notify_one();
+    }
+  }
+
+  void wait_for_task(std::unique_lock<std::mutex>& lock, size_t index) {
+    while (!ready(index) && !quit_flag.load(std::memory_order_acquire)) {
+      if (!workers) {
+        cv.wait(lock);
+        continue;
+      }
+
+      auto& worker = workers[index];
+      worker.idle_index = idle.size();
+      idle.push_back(&worker);
+      worker.cv.wait(lock, [&worker]() { return worker.idle_index == SIZE_MAX; });
+    }
+  }
 };
 
 thread_local const ThreadPool::Impl* ThreadPool::Impl::current_thread_pool_impl_ = nullptr;
@@ -179,6 +232,10 @@ bool ThreadPool::shutdown() {
     }
 
     impl_->quit_flag.store(true, std::memory_order_seq_cst);
+
+    while (!impl_->idle.empty()) {
+      impl_->wake_one();
+    }
   }
 
   impl_->capacity_cv.notify_all();
@@ -235,7 +292,7 @@ TaskHandle ThreadPool::post_task_handle(Callback&& callback, const PostTaskOptio
 size_t ThreadPool::get_task_count() const {
   if (impl_->type == kNormalType) {
     std::lock_guard lock(impl_->mtx);
-    return impl_->normal_queue->size();
+    return impl_->queued();
   } else if (impl_->type == kLockfreeType) {
     return impl_->lockfree_task_count.load(std::memory_order_acquire);
   } else {
@@ -292,15 +349,13 @@ void ThreadPool::init(const WorkerInit& worker_init) {
 
           {
             std::unique_lock lock(impl->mtx);
-            impl->cv.wait(lock, [&impl] {
-              return !impl->normal_queue->empty() || impl->quit_flag.load(std::memory_order_acquire);
-            });
+            impl->wait_for_task(lock, i);
 
-            if VUNLIKELY (impl->normal_queue->empty() && impl->quit_flag.load(std::memory_order_acquire)) {
+            if VUNLIKELY (!impl->ready(i)) {
               break;
             }
 
-            pop_normal_task(*impl, task);
+            pop_normal_task(*impl, i, task);
 
             if VUNLIKELY (impl->capacity_waiter_count.load(std::memory_order_relaxed) != 0U) {
               impl->capacity_cv.notify_all();
@@ -472,9 +527,20 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
   }
 
   bool is_full = false;
+  ConditionVariable* wake = nullptr;
   int retry_cnt = 0;
 
   if (impl_->type == kNormalType) {
+    const auto enqueue = [this, &callback, &wake, droppable, priority]() {
+      push_normal_task(std::move(callback), droppable, priority);
+
+      if (!impl_->workers) {
+        wake = &impl_->cv;
+      } else if (!impl_->idle.empty()) {
+        wake = impl_->take_idle(*impl_->idle.back());
+      }
+    };
+
     do {
       {
         std::lock_guard lock(impl_->mtx);
@@ -487,10 +553,10 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
           return false;
         }
 
-        is_full = impl_->normal_queue->size() >= get_max_task_count();
+        is_full = impl_->queued() + impl_->reserved_slots >= get_max_task_count();
 
         if VLIKELY (!is_full) {
-          push_normal_task(std::move(callback), droppable, priority);
+          enqueue();
         } else if (overflow_policy == TaskOverflowPolicy::kReject) {
           return reject();
         } else if (impl_->strategy.load(std::memory_order_acquire) == kPopStrategy &&
@@ -499,7 +565,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
             return reject();
           }
 
-          push_normal_task(std::move(callback), droppable, priority);
+          enqueue();
           is_full = false;
 
           break;
@@ -521,7 +587,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
               return false;
             }
 
-            if VUNLIKELY (impl_->normal_queue->size() < get_max_task_count() ||
+            if VUNLIKELY (impl_->queued() + impl_->reserved_slots < get_max_task_count() ||
                           impl_->strategy.load(std::memory_order_acquire) != kOptimizationStrategy) {
               continue;
             }
@@ -530,7 +596,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
               return reject();
             }
 
-            push_normal_task(std::move(callback), droppable, priority);
+            enqueue();
             is_full = false;
           }
 
@@ -543,7 +609,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
           return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        wait_for_capacity([this] { return impl_->normal_queue->size() < get_max_task_count(); });
+        wait_for_capacity([this] { return impl_->queued() + impl_->reserved_slots < get_max_task_count(); });
       }
     } while (is_full);
   } else if (impl_->type == kLockfreeType) {
@@ -683,11 +749,51 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
     } while (is_full);
   }
 
-  if (impl_->type != kLockfreeType) {
-    impl_->cv.notify_one();
+  if (wake) {
+    wake->notify_one();
   }
 
   return !is_full;
+}
+
+bool ThreadPool::try_push_worker(size_t worker, MoveFunction<Callback()>&& make_task, uint16_t priority) {
+  std::unique_lock lock(impl_->mtx);
+  const auto capacity = get_max_task_count();
+
+  if VUNLIKELY (impl_->quit_flag.load(std::memory_order_acquire) || !impl_->normal_queue ||
+                worker >= impl_->thread_count || impl_->queued() >= capacity) {
+    return false;
+  }
+
+  if VUNLIKELY (!impl_->workers) {
+    impl_->idle.reserve(impl_->thread_count);
+    impl_->workers = std::make_unique<Impl::Worker[]>(impl_->thread_count);
+    impl_->reserved_slots = impl_->thread_count;
+    impl_->worker_quota = capacity / (2U * impl_->thread_count);
+    impl_->spare_worker_slots = capacity - 1U - impl_->worker_quota * impl_->thread_count;
+    impl_->cv.notify_all();
+  }
+
+  auto& target = impl_->workers[worker];
+
+  if VUNLIKELY ((target.queue.size() >= impl_->worker_quota && impl_->spare_worker_slots == 0U) ||
+                (!target.queue.empty() && impl_->queued() + impl_->reserved_slots >= capacity)) {
+    return false;
+  }
+
+  target.queue.emplace_back(impl_->task_seq++, priority, std::move(make_task));
+  impl_->reserved_slots -= target.queue.size() == 1U ? 1U : 0U;
+  impl_->spare_worker_slots -= target.queue.size() > impl_->worker_quota ? 1U : 0U;
+  std::push_heap(target.queue.begin(), target.queue.end());
+  ++impl_->worker_tasks;
+  auto* wake = impl_->take_idle(target);
+  lock.unlock();
+
+  if (wake) {
+    wake->notify_one();
+  }
+
+  return true;
 }
 
 void ThreadPool::push_normal_task(Callback&& callback, bool droppable, uint16_t priority) {
@@ -697,15 +803,34 @@ void ThreadPool::push_normal_task(Callback&& callback, bool droppable, uint16_t 
     impl_->heap_order = true;
   }
 
-  queue.emplace_back(priority != 0U ? impl_->task_seq++ : 0U, priority, droppable, std::move(callback));
+  queue.emplace_back(impl_->task_seq++, priority, droppable, std::move(callback));
 
   if (impl_->heap_order) {
     std::push_heap(queue.begin(), queue.end());
   }
 }
 
-void ThreadPool::pop_normal_task(Impl& impl, Callback& task) {
+void ThreadPool::pop_normal_task(Impl& impl, size_t worker, Callback& task) {
   auto& queue = *impl.normal_queue;
+
+  if (impl.worker_tasks != 0U) {
+    auto& local = impl.workers[worker].queue;
+
+    if (!local.empty() && (queue.empty() || queue.front() < local.front())) {
+      std::pop_heap(local.begin(), local.end());
+      task = std::move(local.back().callback);
+      local.pop_back();
+      impl.reserved_slots += local.empty() ? 1U : 0U;
+      impl.spare_worker_slots += local.size() >= impl.worker_quota ? 1U : 0U;
+      --impl.worker_tasks;
+
+      if (!queue.empty()) {
+        impl.wake_one();
+      }
+
+      return;
+    }
+  }
 
   if (!impl.heap_order) {
     task = std::move(queue.front().callback);

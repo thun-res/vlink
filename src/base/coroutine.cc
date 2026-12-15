@@ -30,6 +30,7 @@
 #include <mutex>
 #include <new>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -39,6 +40,7 @@
 #include "./base/memory_pool.h"
 #include "./base/memory_resource.h"
 #include "./base/message_loop.h"
+#include "./base/multi_loop.h"
 #include "./base/thread_pool.h"
 #include "./base/utils.h"
 
@@ -77,23 +79,56 @@ bool CoroutineTarget::submit(MessageLoop::Callback&& callback, uint16_t priority
          loop_->push_task(std::move(callback), priority, true, TaskOverflowPolicy::kUseDispatcherStrategy, &submission);
 }
 
+bool CoroutineTarget::try_post(MessageLoop::Callback&& callback, uint16_t priority, int worker) const {
+  if (worker < 0) {
+    return try_submit(callback, priority, worker);
+  }
+
+  auto task = MultiLoop::prepare_worker_task(std::move(callback));
+  return try_submit(task, priority, worker);
+}
+
 void CoroutineTarget::post(MessageLoop::Callback&& callback, uint16_t priority,
                            const std::atomic<std::coroutine_handle<>>* handle) const {
+  post(std::move(callback), priority, handle, -1, false);
+}
+
+void CoroutineTarget::post(MessageLoop::Callback&& callback, uint16_t priority,
+                           const std::atomic<std::coroutine_handle<>>* handle, int worker, bool persistent) const {
   static constexpr uint32_t kMaxResumePostRetry = 30000U;
 
-  auto attempt = [priority](const CoroutineTarget& target, MessageLoop::Callback& task) {
-    std::shared_lock lock(target.alive_->mtx);
-    const MessageLoop::Submission submission{nullptr, nullptr, target.generation_};
-    return !target.open_locked() ||
-           target.loop_->push_task(std::move(task), priority, false, TaskOverflowPolicy::kReject, &submission);
+  const auto submit = [this, priority, handle, worker, persistent](auto& task) {
+    if VUNLIKELY (!try_submit(task, priority, worker) && open()) {
+      Coroutine::Continuation::register_future_wait(
+          [target = *this, task = std::move(task), handle, priority, worker, persistent, retry_count = 0U]() mutable {
+            return (handle && !handle->load(std::memory_order_acquire)) || target.try_submit(task, priority, worker) ||
+                   !target.open() || (!persistent && ++retry_count >= kMaxResumePostRetry);
+          });
+    }
   };
 
-  if VUNLIKELY (!attempt(*this, callback)) {
-    Coroutine::Continuation::register_future_wait(
-        [target = *this, attempt, callback = std::move(callback), handle, retry_count = 0U]() mutable {
-          return (handle && !handle->load(std::memory_order_acquire)) || attempt(target, callback) ||
-                 ++retry_count >= kMaxResumePostRetry;
-        });
+  if (worker < 0) {
+    submit(callback);
+  } else {
+    auto task = MultiLoop::prepare_worker_task(std::move(callback));
+    submit(task);
+  }
+}
+
+template <typename TaskT>
+bool CoroutineTarget::try_submit(TaskT& task, uint16_t priority, int worker) const {
+  std::shared_lock lock(alive_->mtx);
+
+  if VUNLIKELY (!open_locked()) {
+    return false;
+  }
+
+  if constexpr (std::is_same_v<TaskT, MessageLoop::Callback>) {
+    const MessageLoop::Submission submission{nullptr, nullptr, generation_};
+    return loop_->push_task(std::move(task), priority, false, TaskOverflowPolicy::kReject, &submission);
+  } else {
+    auto* multi = dynamic_cast<MultiLoop*>(loop_);
+    return multi != nullptr && multi->try_post_worker(static_cast<size_t>(worker), task, priority);
   }
 }
 
@@ -300,12 +335,19 @@ struct GraphAwaiter::State final : Continuation {
 
 // LoopAwaiter::State
 struct LoopAwaiter::State final : Continuation {
-  State(MessageLoop& loop, uint16_t prio, CancellationToken&& cancel) noexcept
-      : Continuation(loop), token(std::move(cancel)), priority(prio) {}
+  State(CoroutineTarget&& owner, uint16_t prio, CancellationToken&& cancel, int index) noexcept
+      : Continuation(std::move(owner)), token(std::move(cancel)), priority(prio), worker(index) {}
 
   CancellationToken token;
   std::shared_ptr<FutureWaitLoop::Signal> signal;
   uint16_t priority{0U};
+  int worker{-1};
+  bool persistent{false};
+
+  static void post(std::shared_ptr<State> state) {
+    const auto& options = *state;
+    Continuation::dispatch(std::move(state), options.priority, options.worker, options.persistent);
+  }
 };
 
 // PromiseBase
@@ -376,6 +418,8 @@ DetachedTask DetachedTask::run(Task<void> task) { co_await std::move(task); }
 // Continuation
 Continuation::Continuation(MessageLoop& loop) noexcept : target(loop) {}
 
+Continuation::Continuation(CoroutineTarget&& owner) noexcept : target(std::move(owner)) {}
+
 void Continuation::resume(bool success) {
   const auto continuation = handle.exchange(nullptr, std::memory_order_acq_rel);
 
@@ -386,8 +430,12 @@ void Continuation::resume(bool success) {
 }
 
 void Continuation::dispatch(std::shared_ptr<Continuation> state, uint16_t priority) {
+  dispatch(std::move(state), priority, -1, false);
+}
+
+void Continuation::dispatch(std::shared_ptr<Continuation> state, uint16_t priority, int worker, bool persistent) {
   if VLIKELY (state->handle.load(std::memory_order_acquire)) {
-    state->target.post(PendingResume(state), priority, &state->handle);
+    state->target.post(PendingResume(state), priority, &state->handle, worker, persistent);
   }
 }
 
@@ -407,7 +455,13 @@ bool Continuation::run_deferred_future(MoveFunction<void()>&& callback) {
 
 // LoopAwaiter
 LoopAwaiter::LoopAwaiter(MessageLoop& loop, uint16_t priority, uint32_t ms, CancellationToken token) noexcept
-    : state_(MemoryResource::make_shared<State>(loop, priority, std::move(token))), ms_(ms) {}
+    : state_(MemoryResource::make_shared<State>(CoroutineTarget(loop), priority, std::move(token), -1)), ms_(ms) {}
+
+LoopAwaiter::LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token,
+                         int worker) noexcept
+    : state_(MemoryResource::make_shared<State>(std::move(target), priority, std::move(token), worker)), ms_(ms) {
+  state_->persistent = true;
+}
 
 LoopAwaiter::LoopAwaiter(LoopAwaiter&&) noexcept = default;
 
@@ -421,10 +475,8 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
   auto state = state_;
   state->handle.store(handle, std::memory_order_release);
 
-  const uint16_t priority = state->priority;
-
   if (ms_ == 0U || state->token.is_cancellation_requested()) {
-    Continuation::dispatch(std::move(state), priority);
+    State::post(std::move(state));
     return;
   }
 
@@ -436,7 +488,7 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
   auto cancelled = state->token.register_callback(std::move(wake));
 
   worker.enqueue(
-      [state = std::move(state), cancelled = std::move(cancelled), deadline, priority]() mutable {
+      [state = std::move(state), cancelled = std::move(cancelled), deadline]() mutable {
         if VUNLIKELY (!state->handle.load(std::memory_order_acquire)) {
           return true;
         }
@@ -450,7 +502,7 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
           return true;
         }
 
-        Continuation::dispatch(std::move(state), priority);
+        State::post(std::move(state));
         return true;
       },
       deadline);

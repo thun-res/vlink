@@ -181,11 +181,20 @@ struct VLINK_EXPORT CoroutineTarget final {
 
   [[nodiscard]] bool submit(MessageLoop::Callback&& callback, uint16_t priority, const CancellationToken& token) const;
 
+  [[nodiscard]] bool try_post(MessageLoop::Callback&& callback, uint16_t priority, int worker) const;
+
   /// The callback owns the optional handle state throughout queue retries.
   void post(MessageLoop::Callback&& callback, uint16_t priority,
             const std::atomic<std::coroutine_handle<>>* handle = nullptr) const;
 
+  /// Persistent wakeups, including cancellation, stay pending until accepted or the target closes.
+  void post(MessageLoop::Callback&& callback, uint16_t priority, const std::atomic<std::coroutine_handle<>>* handle,
+            int worker, bool persistent) const;
+
  private:
+  template <typename TaskT>
+  [[nodiscard]] bool try_submit(TaskT& task, uint16_t priority, int worker) const;
+
   [[nodiscard]] bool open_locked() const;
 
   MessageLoop* loop_{nullptr};
@@ -285,9 +294,13 @@ struct VLINK_EXPORT DetachedTask final {
 struct VLINK_EXPORT Continuation {
   explicit Continuation(MessageLoop& loop) noexcept;
 
+  explicit Continuation(CoroutineTarget&& owner) noexcept;
+
   void resume(bool success);
 
   static void dispatch(std::shared_ptr<Continuation> state, uint16_t priority = 0U);
+
+  static void dispatch(std::shared_ptr<Continuation> state, uint16_t priority, int worker, bool persistent);
 
   static void register_future_wait(MoveFunction<bool()>&& poll);
 
@@ -429,6 +442,10 @@ class VLINK_EXPORT LoopAwaiter final : private std::suspend_always {
    * @param token     Optional token for ending the delay early.
    */
   LoopAwaiter(MessageLoop& loop, uint16_t priority, uint32_t ms = 0U, CancellationToken token = {}) noexcept;
+
+  /// @cond INTERNAL
+  LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token, int worker) noexcept;
+  /// @endcond
 
   /**
    * @brief Move-constructs the awaiter.
