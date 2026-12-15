@@ -39,17 +39,22 @@ bridge_subscribe = false
 
 [scheduler]
 mode = "deterministic"
-queue = "priority"
+queue = "priority"  # normal (alias: fifo), lockfree or priority
 strategy = "optimization"
 os_policy = "default"
 os_priority = 0
 cpus = []
 pin_workers = false  # With mode = "multi", use true for one CPU per worker (threads = 3, cpus = [2, 3, 4])
 tick_ms = 100
+# TimerBackend::kWheel for add_timer/post_delayed. Does not affect coroutine delay_ms().
+wheel_slots = 64
+wheel_tick_ms = 10
 
 [[scheduler_group]]
 name = "fusion"
-mode = "single"
+mode = "single"  # Change to "multi" for the worker binding below.
+queue = "fifo"   # Use "priority" to order ready routines by priority.
+threads = 2
 
 [[group]]
 name = "perception"
@@ -80,7 +85,10 @@ mode = "process"
 group = "perception"
 scheduler_group = "fusion"
 priority = 200
-params = { channels = ["shm://demo/lidar", "shm://demo/imu"], latest_only = true }
+params.channels = ["shm://demo/lidar", "shm://demo/imu"]
+params.latest_only = true
+# C++20 coroutines, fusion.mode = "multi". Inspect with status --schedulers --unit consumer.
+# params.launcher_routines.on_proc = { priority = 350, worker = 1 }
 remaps = { "shm://" = "intra://" }
 
 [[module]]

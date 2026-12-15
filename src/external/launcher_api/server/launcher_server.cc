@@ -2780,6 +2780,8 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
           detail += " class=" + m.class_name;
         }
 
+        detail += " priority=" + std::to_string(m.priority);
+
         if (m.period_ms > 0U) {
           detail += " period=" + std::to_string(m.period_ms) + "ms";
         }
@@ -2855,6 +2857,8 @@ std::vector<LauncherInspectHost> launcher_resolve_inspect_hosts(const Launcher::
         if (!m.class_name.empty()) {
           detail += " class=" + m.class_name;
         }
+
+        detail += " priority=" + std::to_string(m.priority);
 
         if (m.period_ms > 0U) {
           detail += " period=" + std::to_string(m.period_ms) + "ms";

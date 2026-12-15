@@ -67,7 +67,12 @@ static bool cli_stdin_is_tty() noexcept {
 #ifdef _WIN32
   return ::_isatty(::_fileno(stdin)) != 0;
 #else
-  return ::isatty(STDIN_FILENO) != 0;
+  if (!::isatty(STDIN_FILENO)) {
+    return false;
+  }
+
+  const pid_t fg_pgrp = ::tcgetpgrp(STDIN_FILENO);
+  return fg_pgrp == -1 || fg_pgrp == ::getpgrp();
 #endif
 }
 
@@ -92,13 +97,13 @@ CliProgressGuard::CliProgressGuard(std::string_view text, bool enabled) : active
   if (active_) {
     const auto sz = Utils::get_terminal_size();
 
-    if (sz.first <= 6) {
+    if (sz.first <= 4) {
       active_ = false;
       return;
     }
 
-    const auto max_w = static_cast<size_t>(sz.first - 6);
-    VLINK_TERM_OUT << kCliAnsiYellow << "◐ " << kCliAnsiReset << cli_clip_plain(text, max_w) << "..."
+    const auto max_w = static_cast<size_t>(sz.first - 1);
+    VLINK_TERM_OUT << kCliAnsiYellow << cli_clip_plain(std::string(text) + "...", max_w) << kCliAnsiReset
                    << TerminalStream::flush_manip;
   }
 }
@@ -337,7 +342,7 @@ std::string cli_clip_plain(std::string_view input, size_t max_cols) {
   }
 
   const bool with_ellipsis = (max_cols > 3U);
-  const size_t limit = with_ellipsis ? (max_cols - 1U) : max_cols;
+  const size_t limit = with_ellipsis ? (max_cols - 3U) : max_cols;
   size_t cols = 0U;
   size_t byte_pos = 0U;
 
@@ -353,7 +358,13 @@ std::string cli_clip_plain(std::string_view input, size_t max_cols) {
     byte_pos = next_pos;
   }
 
-  return with_ellipsis ? (clean.substr(0U, byte_pos) + "…") : clean.substr(0U, byte_pos);
+  clean.resize(byte_pos);
+
+  if (with_ellipsis) {
+    clean += "...";
+  }
+
+  return clean;
 }
 
 static void cli_append_clipped_ansi(std::string& out, std::string_view text, size_t max_cols) {
@@ -407,18 +418,6 @@ std::string cli_pad_right(std::string_view text, size_t width) {
   return out;
 }
 
-static std::string cli_repeat_rule(size_t count, bool unicode_box) {
-  std::string out;
-  const std::string_view ch = unicode_box ? std::string_view("─") : std::string_view("-");
-  out.reserve(count * ch.size());
-
-  for (size_t i = 0; i < count; ++i) {
-    out.append(ch);
-  }
-
-  return out;
-}
-
 static std::string cli_format_duration_compact(int64_t ms) {
   if (ms < 0) {
     return "-";
@@ -462,24 +461,24 @@ static std::string cli_format_state_label(const Launcher::UnitStatus& st, bool c
   }
 
   if (in_backoff) {
-    return std::string(kCliAnsiYellow) + "◐ backoff" + std::string(kCliAnsiReset);
+    return std::string(kCliAnsiYellow) + "backoff" + std::string(kCliAnsiReset);
   }
 
   switch (st.state) {
     case Launcher::UnitState::kRunning:
-      return std::string(kCliAnsiGreen) + "● running" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiGreen) + "running" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kStarting:
-      return std::string(kCliAnsiYellow) + "◐ starting" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiYellow) + "starting" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kStopping:
-      return std::string(kCliAnsiYellow) + "◐ stopping" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiYellow) + "stopping" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kFailed:
-      return std::string(kCliAnsiRed) + "✖ failed" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiRed) + "failed" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kStopped:
-      return std::string(kCliAnsiDim) + "○ stopped" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiDim) + "stopped" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kStandby:
-      return std::string(kCliAnsiCyan) + "○ standby" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiCyan) + "standby" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kPending:
-      return std::string(kCliAnsiDim) + "○ pending" + std::string(kCliAnsiReset);
+      return std::string(kCliAnsiDim) + "pending" + std::string(kCliAnsiReset);
   }
 
   return std::string(raw);
@@ -530,22 +529,22 @@ static std::string cli_format_us_compact(uint64_t us) {
 
 static std::string cli_format_event_badge(std::string_view kind, bool colorize) {
   if (!colorize) {
-    return std::string(kind);
+    return cli_sanitize_text(kind);
   }
 
   if (kind == "ready" || kind == "remote_group_ready" || kind == "started" || kind == "control_ok") {
-    return std::string(kCliAnsiGreen) + "● " + std::string(kind) + std::string(kCliAnsiReset);
+    return std::string(kCliAnsiGreen) + cli_sanitize_text(kind) + std::string(kCliAnsiReset);
   }
 
   if (kind == "failed" || kind == "watchdog_timeout" || kind == "control_failed") {
-    return std::string(kCliAnsiRed) + "✖ " + std::string(kind) + std::string(kCliAnsiReset);
+    return std::string(kCliAnsiRed) + cli_sanitize_text(kind) + std::string(kCliAnsiReset);
   }
 
   if (kind == "backoff" || kind == "restart_scheduled" || kind == "restarting" || kind == "control_expired") {
-    return std::string(kCliAnsiYellow) + "◐ " + std::string(kind) + std::string(kCliAnsiReset);
+    return std::string(kCliAnsiYellow) + cli_sanitize_text(kind) + std::string(kCliAnsiReset);
   }
 
-  return std::string(kCliAnsiDim) + "○ " + std::string(kind) + std::string(kCliAnsiReset);
+  return std::string(kCliAnsiDim) + cli_sanitize_text(kind) + std::string(kCliAnsiReset);
 }
 
 void cli_print_box_header(std::string& out, std::string_view title, std::initializer_list<std::string_view> lines,
@@ -566,57 +565,29 @@ void cli_print_box_header(std::string& out, std::string_view title, std::initial
     return;
   }
 
-  const std::string lead = colorize ? "┌──────── " : "+-------- ";
-  const std::string clean_title = cli_clip_plain(title, width - 14U);
-  const size_t title_w = cli_display_width(clean_title);
-  const size_t prefix_w = 10U + title_w + 1U;
-  const size_t tail_len = (width > prefix_w) ? (width - prefix_w) : 1U;
-  const size_t body_w = width - 2U;
-
-  if (colorize) {
-    out += kCliAnsiCyan;
-    out += lead;
-    out += kCliAnsiBold;
-    out += clean_title;
-    out += kCliAnsiReset;
-    out += kCliAnsiCyan;
-    out += ' ';
-    out += cli_repeat_rule(tail_len, true);
-    out += kCliAnsiReset;
-    out += '\n';
-  } else {
-    out += lead;
-    out += clean_title;
-    out += ' ';
-    out += cli_repeat_rule(tail_len, false);
-    out += '\n';
-  }
+  const auto accent = colorize ? kCliAnsiCyan : std::string_view{};
+  const auto bold = colorize ? kCliAnsiBold : std::string_view{};
+  const auto reset = colorize ? kCliAnsiReset : std::string_view{};
+  const auto clean_title = cli_clip_plain(title, width - 14U);
+  const auto prefix_w = 11U + cli_display_width(clean_title);
+  out.append(accent).append("+-------- ").append(bold).append(clean_title).append(reset);
+  out.append(accent).append(" ").append(width - prefix_w, '-').append(reset).push_back('\n');
 
   for (const auto& line : lines) {
-    if (colorize) {
-      out += kCliAnsiCyan;
-      out += "│ ";
-      out += kCliAnsiReset;
-      out += cli_clip_ansi(line, body_w);
-    } else {
-      out += "| ";
+    out.append(accent).append("| ").append(reset);
+
+    if (!colorize || line.size() <= width - 2U) {
       out += line;
+    } else if (line.find('\033') == std::string_view::npos) {
+      out += cli_clip_plain(line, width - 2U);
+    } else {
+      out += cli_clip_ansi(line, width - 2U);
     }
 
     out += '\n';
   }
 
-  if (colorize) {
-    out += kCliAnsiCyan;
-    out += "└";
-    out += cli_repeat_rule(width - 1U, true);
-    out += kCliAnsiReset;
-    out += '\n';
-  } else {
-    out += '+';
-    out += cli_repeat_rule(width - 1U, false);
-    out += '\n';
-  }
+  out.append(accent).append("+").append(width - 1U, '-').append(reset).push_back('\n');
 }
 
 void cli_write_stdout(std::string_view text) { VLINK_TERM_OUT << text << TerminalStream::flush_manip; }
@@ -689,7 +660,7 @@ std::string cli_render_graph(std::string_view name, const std::vector<LauncherDa
         }
       };
 
-      append_deps(node->deps, colorize ? " ←" : " <-");
+      append_deps(node->deps, " <-");
 
       if (!node->soft_deps.empty()) {
         append_deps(node->soft_deps, "  (after");
@@ -789,7 +760,7 @@ static bool wait_for_refresh(uint32_t interval_ms, const std::atomic<bool>* stop
   return false;
 }
 
-bool cli_query_status(LauncherClient& client, Launcher::InstanceInfo& info, uint32_t max_events, bool include_dag,
+bool cli_query_status(LauncherClient& client, Launcher::StatusSnapshot& snapshot, uint32_t max_events, bool include_dag,
                       uint32_t timeout_ms, uint64_t& query_us, std::string& error_msg, const CliStatusOptions& options,
                       const std::atomic<bool>* stop_flag) {
   const bool brief = options.summary || options.failed || !options.group.empty() || options.processes;
@@ -800,10 +771,16 @@ bool cli_query_status(LauncherClient& client, Launcher::InstanceInfo& info, uint
   query.perf = options.perf;
   query.include_hosts = options.schedulers && query.include_dag;
 
-  const auto fetch = [&client, &info, &query, &error_msg, &query_us](uint32_t timeout) {
+  if (!options.routines) {
+    snapshot.routines.clear();
+  }
+
+  const auto& info = snapshot.info;
+  const auto fetch = [&client, &snapshot, &query, &error_msg, &query_us, &options](uint32_t timeout) {
     ElapsedTimer timer(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro);
     timer.start();
-    const bool ok = client.query(info, query, timeout, &error_msg);
+    const bool ok = options.routines ? client.query(snapshot, query, timeout, &error_msg)
+                                     : client.query(snapshot.info, query, timeout, &error_msg);
     query_us = static_cast<uint64_t>(timer.get());
     return ok;
   };
@@ -896,7 +873,11 @@ static bool cli_contains_ci_lower(std::string_view haystack, std::string_view lo
   return std::string_view(lower.data(), haystack.size()).find(lower_needle) != std::string_view::npos;
 }
 
-enum class CliProcessSort : uint8_t { kCpu, kMemory, kPid };
+enum class CliProcessSort : uint8_t {
+  kCpu = 0,
+  kMemory = 1,
+  kPid = 2,
+};
 
 struct CliProcessRow final {
   const Launcher::ProcessDiag* diag{nullptr};
@@ -961,8 +942,9 @@ static std::vector<CliProcessRow> cli_process_rows(const Launcher::InstanceInfo&
   return rows;
 }
 
-nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter,
+nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot, std::string_view unit_filter,
                                          uint64_t query_us, bool include_events, const CliStatusOptions& options) {
+  const auto& info = snapshot.info;
   nlohmann::json dag_json = nlohmann::json::array();
 
   for (const auto& d : info.dag_tasks) {
@@ -1039,6 +1021,32 @@ nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std
                         {"last_step_us", st.last_step_us},
                         {"max_step_us", st.max_step_us},
                         {"overruns", st.overruns}}}});
+    }
+
+    if (options.routines) {
+      auto routines = nlohmann::json::array();
+
+      for (const auto& routine : snapshot.routines) {
+        const auto& st = routine.stats;
+
+        if (unit_filter.empty() || unit_filter == st.unit) {
+          routines.push_back({{"scheduler_index", unit_filter.empty() ? routine.scheduler_index : 0U},
+                              {"unit", st.unit},
+                              {"name", st.name},
+                              {"state", st.state},
+                              {"priority", st.priority},
+                              {"worker", st.worker},
+                              {"resumes", st.resumes},
+                              {"last_wait_us", st.last_wait_us},
+                              {"max_wait_us", st.max_wait_us},
+                              {"last_run_us", st.last_run_us},
+                              {"max_run_us", st.max_run_us},
+                              {"migrations", st.migrations}});
+        }
+      }
+
+      doc["routines"] = std::move(routines);
+      doc["routine_limit_reached"] = snapshot.routines.size() >= launcher::kMaxUnitListSize;
     }
 
     doc["pending_hosts"] = info.pending_hosts;
@@ -1154,7 +1162,7 @@ static std::string cli_process_header(size_t cols, bool interactive = false) {
   std::string header = interactive ? "[PID]      [CPU%]   [RSS MiB]   " : "  PID        CPU%    RSS MiB   ";
 
   if (cols >= 66U) {
-    header += interactive ? "[THREADS]  [UPTIME]     " : "THREADS UPTIME    ";
+    header += interactive ? "[THREADS]  [UPTIME]     " : "THREADS UPTIME      ";
   }
 
   return header + (interactive ? "[UNITS]" : "UNITS");
@@ -1171,15 +1179,17 @@ static std::string cli_process_line(const CliProcessRow& row, int64_t launcher_p
 
   if (cols >= 66U) {
     line += cli_pad_right(p.threads < 0 ? "-" : std::to_string(p.threads), interactive ? 11U : 8U);
-    line += cli_pad_right(cli_format_duration_compact(p.uptime_ms), interactive ? 12U : 9U);
-    line += ' ';
+    line += cli_pad_right(cli_format_duration_compact(p.uptime_ms), interactive ? 13U : 12U);
   }
 
   if (p.pid == launcher_pid) {
     line += row.units.empty() ? "[launcher]" : "[launcher] ";
   }
 
-  line += cli_highlight_match(cli_sanitize_text(launcher_join_strings(row.units)), lower_filter, !selected);
+  const auto units = launcher_join_strings(row.units);
+  const size_t remaining = cols > line.size() ? cols - line.size() : 0U;
+  line += cli_highlight_match(interactive ? cli_clip_plain(units, remaining) : cli_sanitize_text(units), lower_filter,
+                              !selected);
   return line;
 }
 
@@ -1233,10 +1243,21 @@ static std::string cli_perf_line(const Launcher::InstanceInfo& info, size_t sche
 static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo& info, std::string_view unit_filter,
                                  size_t panel_cols, bool colorize, bool perf) {
   std::vector<const Launcher::DagTaskDiag*> dag_rows;
+  uint64_t max_runs = 0U;
+  uint64_t max_failures = 0U;
 
   for (const auto& d : info.dag_tasks) {
-    if (unit_filter.empty() || d.name == unit_filter) {
+    if (!unit_filter.empty() && d.name != unit_filter) {
+      continue;
+    }
+
+    const bool timed = d.scheduler_index < info.schedulers.size() &&
+                       info.schedulers[d.scheduler_index].config.mode == LauncherScheduler::Mode::kDeterministic;
+
+    if (perf || !colorize || timed || d.budget_ms > 0U || d.runs > 0U || d.failures > 0U) {
       dag_rows.push_back(&d);
+      max_runs = std::max(max_runs, d.runs);
+      max_failures = std::max(max_failures, d.failures);
     }
   }
 
@@ -1245,11 +1266,38 @@ static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo&
     out += colorize ? std::string(kCliAnsiBold) + cli_clip_plain("DAG Frame Diagnostics:", panel_cols) +
                           std::string(kCliAnsiReset) + "\n"
                     : "DAG Frame Diagnostics:\n";
-    const std::string dag_hdr =
-        perf ? "  " + cli_pad_right("TASK", 18U) + cli_pad_right("N", 8U) + cli_pad_right("HZ", 10U) +
-                   cli_pad_right("P50", 10U) + cli_pad_right("P95", 10U) + cli_pad_right("P99", 10U) + "SCHEDULER"
-             : "  " + cli_pad_right("TASK", 18U) + cli_pad_right("BUDGET", 16U) + cli_pad_right("RUNS", 8U) +
-                   cli_pad_right("FAILS", 7U) + cli_pad_right("LAST", 10U) + cli_pad_right("MAX", 10U) + "SCHEDULER";
+    const size_t w_runs = std::max<size_t>(8U, std::to_string(max_runs).size() + 2U);
+    const size_t w_fails = std::max<size_t>(7U, std::to_string(max_failures).size() + 2U);
+    const size_t fixed = 2U + (perf ? 28U : 16U + w_runs + w_fails);
+    const bool show_times = !colorize || panel_cols >= fixed + 28U;
+    const size_t used = fixed + (show_times ? 20U : 0U);
+    const size_t task_width =
+        colorize ? std::clamp<size_t>(panel_cols > used ? panel_cols - used : 0U, 8U, panel_cols < 92U ? 12U : 18U)
+                 : 18U;
+    std::string dag_hdr = "  " + cli_pad_right("TASK", task_width);
+
+    if (perf) {
+      dag_hdr += cli_pad_right("N", 8U) + cli_pad_right("HZ", 10U);
+
+      if (show_times) {
+        dag_hdr += cli_pad_right("P50", 10U) + cli_pad_right("P95", 10U);
+      }
+
+      dag_hdr += cli_pad_right("P99", 10U);
+    } else {
+      dag_hdr += cli_pad_right("BUDGET", 16U) + cli_pad_right("RUNS", w_runs) + cli_pad_right("FAILS", w_fails);
+
+      if (show_times) {
+        dag_hdr += cli_pad_right("LAST", 10U) + cli_pad_right("MAX", 10U);
+      }
+    }
+
+    const bool show_scheduler = !colorize || (show_times && panel_cols >= dag_hdr.size() + 9U);
+
+    if (show_scheduler) {
+      dag_hdr += "SCHEDULER";
+    }
+
     out += colorize ? cli_clip_plain(dag_hdr, panel_cols) : dag_hdr;
     out += '\n';
 
@@ -1257,15 +1305,19 @@ static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo&
 
     for (const auto* d : dag_rows) {
       std::string row_line = "  ";
-      row_line += cli_pad_right(cli_clip_plain(d->name, 16U), 18U);
+      row_line += cli_pad_right(cli_clip_plain(d->name, task_width - 2U), task_width);
 
       if (perf) {
         const bool sampled = d->sample_count != 0U;
         warming = warming || (!sampled && d->enabled);
         row_line += cli_pad_right(d->enabled ? std::to_string(d->sample_count) : "off", 8U);
         row_line += cli_pad_right(sampled ? Helpers::double_to_string(d->rate_hz, 1) : "-", 10U);
-        row_line += cli_pad_right(sampled ? cli_format_us_compact(d->p50_us) : "-", 10U);
-        row_line += cli_pad_right(sampled ? cli_format_us_compact(d->p95_us) : "-", 10U);
+
+        if (show_times) {
+          row_line += cli_pad_right(sampled ? cli_format_us_compact(d->p50_us) : "-", 10U);
+          row_line += cli_pad_right(sampled ? cli_format_us_compact(d->p95_us) : "-", 10U);
+        }
+
         row_line += cli_pad_right(sampled ? cli_format_us_compact(d->p99_us) : "-", 10U);
       } else {
         const uint64_t budget_us = static_cast<uint64_t>(d->budget_ms) * 1000U;
@@ -1277,13 +1329,21 @@ static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo&
         }
 
         row_line += cli_pad_right(budget_str, 16U);
-        row_line += cli_pad_right(std::to_string(d->runs), 8U);
-        row_line += cli_pad_right(std::to_string(d->failures), 7U);
-        row_line += cli_pad_right(cli_format_us_compact(d->last_us), 10U);
-        row_line += cli_pad_right(cli_format_us_compact(d->max_us), 10U);
+        row_line += cli_pad_right(std::to_string(d->runs), w_runs);
+        row_line += cli_pad_right(std::to_string(d->failures), w_fails);
+
+        if (show_times) {
+          row_line += cli_pad_right(cli_format_us_compact(d->last_us), 10U);
+          row_line += cli_pad_right(cli_format_us_compact(d->max_us), 10U);
+        }
       }
 
-      row_line += cli_sanitize_text(d->scheduler);
+      if (show_scheduler) {
+        const auto used = cli_display_width(row_line);
+        row_line += colorize ? cli_clip_plain(d->scheduler, panel_cols > used ? panel_cols - used : 0U)
+                             : cli_sanitize_text(d->scheduler);
+      }
+
       out += colorize ? cli_clip_ansi(row_line, panel_cols) : row_line;
       out += '\n';
     }
@@ -1297,43 +1357,95 @@ static void cli_append_dag_table(std::string& out, const Launcher::InstanceInfo&
 
 static constexpr std::string_view kNoSchedulerData = "No scheduler data available.";
 
-static size_t cli_scheduler_name_width(size_t cols) noexcept { return cols < 92U ? 12U : 18U; }
+static bool cli_scheduler_timed(const Launcher::SchedulerDiag& diag) {
+  return diag.config.mode == LauncherScheduler::Mode::kDeterministic || diag.stats.stepping || diag.stats.steps > 0U;
+}
 
-static std::string cli_scheduler_header(size_t cols, bool interactive = false) {
-  const size_t prefix_width = cli_scheduler_name_width(cols) + (interactive ? 0U : 2U);
-  std::string header = interactive ? "[SCHEDULER]" : "  SCHEDULER";
-  header.reserve(prefix_width + 66U);
-  header.resize(prefix_width, ' ');
+struct CliSchedulerColumns final {
+  size_t name{12U};
+  size_t over{7U};
+  bool interactive{false};
+  bool pending{false};
+  bool steps{false};
+  bool mode{false};
+  bool queue{false};
 
-  if (interactive || cols >= 52U) {
-    header += interactive ? "[STATE]        " : "STATE          ";
+  void measure(const Launcher::SchedulerDiag& diag) {
+    steps = steps || cli_scheduler_timed(diag);
+
+    if (diag.stats.overruns >= 1000000U) {
+      over = std::max(over, std::to_string(diag.stats.overruns).size() + 1U);
+    }
   }
 
-  if (cols >= (interactive ? 78U : 72U)) {
+  void layout(size_t cols, bool tui) {
+    interactive = tui;
+    const bool timed = steps;
+    size_t used = name + 15U + (tui ? 0U : 2U);
+
+    steps = timed && cols >= used + 19U + over;
+
+    if (steps) {
+      used += 19U + over;
+    }
+
+    const size_t counts = tui ? 19U : 17U;
+
+    if (cols >= used + counts + 6U) {
+      pending = true;
+      used += counts;
+    }
+
+    const size_t full_mode = timed ? 22U : 15U;
+
+    if (cols >= used + full_mode + 8U) {
+      mode = true;
+      queue = true;
+      used += full_mode;
+    } else if (cols >= used + 6U) {
+      mode = true;
+      used += 6U;
+    }
+
+    if (cols > used) {
+      name = std::min<size_t>(name + cols - used, 34U);
+    }
+  }
+};
+
+static std::string cli_scheduler_header(const CliSchedulerColumns& columns) {
+  const bool interactive = columns.interactive;
+  std::string header = interactive ? "[SCHEDULER]" : "  SCHEDULER";
+  header.resize(columns.name + (interactive ? 0U : 2U), ' ');
+  header += interactive ? "[STATE]        " : "STATE          ";
+
+  if (columns.pending) {
     header += interactive ? "[QUEUED] [PENDING] " : "QUEUED  PENDING  ";
   }
 
-  if (interactive && cols < 40U) {
-    return header;
+  if (columns.steps) {
+    header += interactive ? "[STEP/BUDGET]      " : "STEP/BUDGET        ";
+    header += cli_pad_right(interactive ? "[OVER]" : "OVER", columns.over);
   }
 
-  if (cols < (interactive ? 59U : 40U)) {
-    header += interactive ? "[STEP/BUDGET]" : "STEP/BUDGET";
-  } else {
-    header += interactive ? "[STEP/BUDGET]      [OVER] [MODE]" : "STEP/BUDGET        OVER   MODE";
+  if (columns.queue) {
+    header += interactive ? "[MODE/QUEUE]" : "MODE/QUEUE";
+  } else if (columns.mode) {
+    header += interactive ? "[MODE]" : "MODE";
   }
 
   return header;
 }
 
-static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, size_t cols, bool colorize, bool selected,
-                                     std::string_view lower_filter, bool interactive = false) {
+static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, const CliSchedulerColumns& columns,
+                                     bool colorize, bool selected, std::string_view lower_filter) {
+  const bool interactive = columns.interactive;
   const auto& cfg = diag.config;
   const auto& st = diag.stats;
   const uint64_t step_us = st.stepping ? st.current_step_us : st.last_step_us;
   const uint64_t budget_us = cfg.mode == LauncherScheduler::Mode::kDeterministic ? cfg.tick_ms * 1000ULL : 0U;
   const bool over = budget_us > 0U && step_us > budget_us;
-  const size_t name_w = cli_scheduler_name_width(cols);
+  const size_t name_w = columns.name;
   std::string line = interactive ? "" : "  ";
   line += cli_pad_right(cli_highlight_match(cli_clip_plain(cfg.name, name_w - 1U), lower_filter, !selected), name_w);
   std::string state;
@@ -1364,33 +1476,31 @@ static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, size_t
     line += over ? kCliAnsiRed : color;
   }
 
-  if (interactive || cols >= 52U) {
-    line += cli_pad_right(state, 15U);
-  }
+  line += cli_pad_right(state, 15U);
 
-  if (cols >= (interactive ? 78U : 72U)) {
+  if (columns.pending) {
     line += cli_pad_right(std::to_string(st.queued), interactive ? 9U : 8U);
     line += cli_pad_right(std::to_string(st.worker_pending), interactive ? 10U : 9U);
   }
 
-  std::string step = "-";
+  if (columns.steps) {
+    std::string step = "-";
 
-  if (budget_us > 0U || st.stepping || st.steps > 0U) {
-    step = cli_format_us_compact(step_us) + "/" + (budget_us > 0U ? std::to_string(cfg.tick_ms) + "ms" : "manual");
-  }
-
-  if (cols < (interactive ? 59U : 40U)) {
-    if (!interactive || cols >= 40U) {
-      line += step;
+    if (cli_scheduler_timed(diag)) {
+      step = cli_format_us_compact(step_us) + "/" + (budget_us > 0U ? std::to_string(cfg.tick_ms) + "ms" : "manual");
     }
-  } else {
-    line += cli_pad_right(step, 19U) + cli_pad_right(std::to_string(st.overruns), 7U);
-    line += (cols < 92U && cfg.mode == LauncherScheduler::Mode::kDeterministic) ? "det" : launcher_to_string(cfg.mode);
+
+    line += cli_pad_right(cli_clip_plain(step, 18U), 19U) + cli_pad_right(std::to_string(st.overruns), columns.over);
   }
 
-  if (budget_us > 0U && cols >= 104U) {
-    const auto filled = static_cast<size_t>(std::min(step_us, budget_us) * 8U / budget_us);
-    line += " [" + std::string(filled, '#') + std::string(8U - filled, '-') + "]";
+  if (columns.mode) {
+    line +=
+        (!columns.queue && cfg.mode == LauncherScheduler::Mode::kDeterministic) ? "det" : launcher_to_string(cfg.mode);
+
+    if (columns.queue) {
+      line += '/';
+      line += launcher_to_string(cfg.queue);
+    }
   }
 
   if (colorize && !selected) {
@@ -1400,8 +1510,8 @@ static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, size_t
   return line;
 }
 
-static std::array<std::string, 4> cli_scheduler_detail(const Launcher::InstanceInfo& info,
-                                                       const Launcher::SchedulerDiag& diag) {
+static std::vector<std::string> cli_scheduler_detail(const Launcher::InstanceInfo& info,
+                                                     const Launcher::SchedulerDiag& diag, size_t cols) {
   std::string units;
 
   for (const auto i : diag.unit_indices) {
@@ -1414,26 +1524,40 @@ static std::array<std::string, 4> cli_scheduler_detail(const Launcher::InstanceI
 
   const auto& st = diag.stats;
   const auto applied = [](bool configured, bool ok) {
-    if (!configured) {
+    if (!configured && ok) {
       return "inherit";
     }
 
     return ok ? "ok" : "NOT APPLIED";
   };
-  const auto* affinity = applied(!diag.config.cpus.empty(), st.affinity_applied);
-  const auto* policy =
-      applied(diag.config.os_policy != LauncherScheduler::OsPolicy::kDefault || diag.config.os_priority != 0,
-              st.policy_applied);
+  const bool affinity = !diag.config.cpus.empty();
+  const bool policy = diag.config.os_policy != LauncherScheduler::OsPolicy::kDefault || diag.config.os_priority != 0;
 
-  return {"  " + cli_sanitize_text(diag.config.name) + "  dispatcher=" + (st.dispatcher_busy ? "busy" : "idle") +
-              "  units=" + cli_sanitize_text(units),
-          "  " + launcher_format_scheduler_summary(diag.config) +
-              "  strategy=" + std::string(launcher_to_string(diag.config.strategy)),
-          "  affinity=" + std::string(affinity) + "  policy=" + policy + "  queued=" + std::to_string(st.queued) +
-              "  worker_pending=" + std::to_string(st.worker_pending),
-          "  steps=" + std::to_string(st.steps) + "  last=" + cli_format_us_compact(st.last_step_us) +
-              "  max=" + cli_format_us_compact(st.max_step_us) + "  overruns=" + std::to_string(st.overruns) +
-              (st.stepping ? "  current=" + cli_format_us_compact(st.current_step_us) : "")};
+  std::vector<std::string> detail;
+  detail.reserve(4U);
+  const bool compact = cols < 64U;
+  const auto* dispatcher = st.dispatcher_busy ? "  dispatcher=busy" : "  dispatcher=idle";
+  detail.push_back("  " + cli_sanitize_text(diag.config.name) + (compact ? "" : dispatcher) +
+                   "  units=" + cli_sanitize_text(units));
+  detail.push_back("  " + launcher_format_scheduler_summary(diag.config));
+
+  if (!compact) {
+    detail.back() += "  strategy=";
+    detail.back() += launcher_to_string(diag.config.strategy);
+  }
+
+  if (affinity || policy || !st.affinity_applied || !st.policy_applied) {
+    detail.push_back("  affinity=" + std::string(applied(affinity, st.affinity_applied)) +
+                     "  policy=" + applied(policy, st.policy_applied));
+  }
+
+  if (cli_scheduler_timed(diag)) {
+    detail.push_back("  steps=" + std::to_string(st.steps) + "  last=" + cli_format_us_compact(st.last_step_us) +
+                     "  max=" + cli_format_us_compact(st.max_step_us) + "  overruns=" + std::to_string(st.overruns) +
+                     (st.stepping ? "  current=" + cli_format_us_compact(st.current_step_us) : ""));
+  }
+
+  return detail;
 }
 
 template <size_t N>
@@ -1492,8 +1616,36 @@ static std::string cli_recent_event_line(const Launcher::LifecycleEvent& ev, siz
   return line;
 }
 
-std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter, bool colorize,
-                                       const CliStatusOptions& options) {
+static std::array<std::string, 2> cli_routine_detail(const LauncherScheduler::RoutineStats& st, size_t cols) {
+  const bool compact = cols < 64U;
+  const auto worker = st.worker < 0 ? "shared" : std::to_string(st.worker);
+  const auto placement = "  " + cli_sanitize_text(st.state) +
+                         (compact ? "" : "  priority=" + std::to_string(st.priority)) + "  worker=" + worker;
+  static constexpr std::string_view kPrefix = "  routine=";
+  const auto used = kPrefix.size() + cli_display_width(placement);
+  const auto width = std::max<size_t>(cols > used ? cols - used : 0U, 8U);
+  const auto name = st.unit.empty() ? cli_clip_plain(st.name, width) : cli_clip_plain(st.unit + "/" + st.name, width);
+  std::string metrics =
+      "  max_wait=" + cli_format_us_compact(st.max_wait_us) + "  max_run=" + cli_format_us_compact(st.max_run_us);
+
+  if (!compact) {
+    metrics += "  resumes=" + std::to_string(st.resumes);
+
+    if (st.migrations > 0U || st.worker < 0 || cols == SIZE_MAX) {
+      const auto migrations = "  migrations=" + std::to_string(st.migrations);
+
+      if (metrics.size() + migrations.size() <= cols) {
+        metrics += migrations;
+      }
+    }
+  }
+
+  return {std::string(kPrefix) + name + placement, std::move(metrics)};
+}
+
+std::string cli_render_status_snapshot(const Launcher::StatusSnapshot& snapshot, std::string_view unit_filter,
+                                       bool colorize, const CliStatusOptions& options) {
+  const auto& info = snapshot.info;
   std::string out;
   const size_t panel_cols = cli_panel_width(colorize);
 
@@ -1501,11 +1653,11 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
   const bool is_starting_phase = (info.phase == "starting");
 
   if (is_starting_phase) {
-    state_badge = colorize ? (std::string(kCliAnsiYellow) + "◐ starting" + std::string(kCliAnsiReset)) : "starting";
+    state_badge = colorize ? (std::string(kCliAnsiYellow) + "starting" + std::string(kCliAnsiReset)) : "starting";
   } else if (info.running) {
-    state_badge = colorize ? (std::string(kCliAnsiGreen) + "● running" + std::string(kCliAnsiReset)) : "running";
+    state_badge = colorize ? (std::string(kCliAnsiGreen) + "running" + std::string(kCliAnsiReset)) : "running";
   } else {
-    state_badge = colorize ? (std::string(kCliAnsiDim) + "○ stopping" + std::string(kCliAnsiReset)) : "stopping";
+    state_badge = colorize ? (std::string(kCliAnsiDim) + "stopping" + std::string(kCliAnsiReset)) : "stopping";
   }
 
   const std::string instance = "Instance: " + cli_sanitize_text(info.name) + " (pid=" + std::to_string(info.pid) + ")";
@@ -1519,8 +1671,9 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
     state += info.proxy_use_iox ? "   Proxy: ON (RouDi)" : "   Proxy: ON";
   }
 
-  const std::string config =
-      "Config:   " + (info.config_path.empty() ? std::string("<programmatic>") : cli_sanitize_text(info.config_path));
+  const auto path_width = colorize && panel_cols > 12U ? panel_cols - 12U : SIZE_MAX;
+  const std::string config = "Config:   " + (info.config_path.empty() ? std::string("<programmatic>")
+                                                                      : cli_clip_plain(info.config_path, path_width));
 
   if (options.processes) {
     cli_print_box_header(out, "VLink Launcher Processes", {instance, state, config}, panel_cols, colorize);
@@ -1556,33 +1709,74 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
 
   if (options.schedulers) {
     cli_print_box_header(out, "VLink Launcher Schedulers", {instance, state, config}, panel_cols, colorize);
+    const auto matches = [&info, unit_filter](const Launcher::SchedulerDiag& diag) {
+      return cli_scheduler_matches(info, diag, unit_filter);
+    };
+    CliSchedulerColumns columns;
+
+    for (const auto& diag : info.schedulers) {
+      if (matches(diag)) {
+        columns.measure(diag);
+      }
+    }
+
+    columns.layout(panel_cols, false);
     bool first = true;
 
     for (const auto& diag : info.schedulers) {
-      if (!cli_scheduler_matches(info, diag, unit_filter)) {
+      if (!matches(diag)) {
         continue;
       }
 
       if (first) {
-        const auto header = cli_scheduler_header(panel_cols);
+        const auto header = cli_scheduler_header(columns);
         out += colorize ? cli_clip_plain(header, panel_cols) : header;
         out += '\n';
         first = false;
       }
 
-      const auto line = cli_scheduler_row(diag, panel_cols, colorize, false, {});
+      const auto line = cli_scheduler_row(diag, columns, colorize, false, {});
       out += colorize ? cli_clip_ansi(line, panel_cols) : line;
       out += '\n';
+    }
 
-      for (const auto& detail : cli_scheduler_detail(info, diag)) {
+    auto routine = snapshot.routines.begin();
+
+    for (size_t i = 0U; i < info.schedulers.size(); ++i) {
+      const auto& diag = info.schedulers[i];
+
+      if (!matches(diag)) {
+        continue;
+      }
+
+      for (const auto& detail : cli_scheduler_detail(info, diag, panel_cols)) {
         out += colorize ? cli_clip_plain(detail, panel_cols) : detail;
         out += '\n';
       }
+
+      for (; routine != snapshot.routines.end() && routine->scheduler_index <= i; ++routine) {
+        if (routine->scheduler_index == i && (unit_filter.empty() || unit_filter == routine->stats.unit)) {
+          const auto detail = cli_routine_detail(routine->stats, colorize ? panel_cols : SIZE_MAX);
+          out += colorize ? cli_clip_plain(detail[0], panel_cols) : detail[0];
+
+          if (colorize) {
+            out += '\n';
+            out += cli_clip_plain(detail[1], panel_cols);
+          } else {
+            out += detail[1];
+          }
+
+          out += '\n';
+        }
+      }
+    }
+
+    if (snapshot.routines.size() >= launcher::kMaxUnitListSize) {
+      out += "Routine snapshot limit reached. Some routines may be omitted.\n";
     }
 
     if (info.pending_hosts > 0U) {
-      out += "Collecting scheduler data from " + std::to_string(info.pending_hosts) +
-             " host(s). Use --watch or query again.\n";
+      out += "Pending hosts: " + std::to_string(info.pending_hosts) + ". Use --watch or query again.\n";
     } else if (first) {
       out += colorize ? cli_clip_plain(kNoSchedulerData, panel_cols) : kNoSchedulerData;
       out += '\n';
@@ -1646,45 +1840,72 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
     return out;
   }
 
-  const bool compact_cols = colorize && (panel_cols < 104U);
   size_t w_unit = 12U;
-  size_t w_mode = 9U;
-  size_t w_grp = 8U;
-  size_t w_state = 11U;
+  const size_t w_mode = 9U;
+  size_t w_grp = colorize ? 0U : 8U;
+  const size_t w_state = 11U;
   size_t w_pid = 7U;
   size_t w_rst = 9U;
-  size_t w_hb = 11U;
-  size_t w_lim = 10U;
+  size_t w_hb = colorize ? 0U : 11U;
+  size_t w_lim = colorize ? 0U : 10U;
 
   for (const auto* st : rows) {
     const size_t name_w = cli_display_width(cli_sanitize_text(st->name));
-    const size_t grp_w = st->group.empty() ? 1U : cli_display_width(cli_sanitize_text(st->group));
-    const size_t lim_w = st->limit_status.empty() ? 1U : cli_display_width(cli_sanitize_text(st->limit_status));
-    w_unit = std::max(w_unit, std::min<size_t>(colorize && panel_cols < 90U ? 20U : 26U, name_w + 2U));
-    w_grp = std::max(w_grp, std::min<size_t>(16U, grp_w + 2U));
+    w_unit = std::max(w_unit, std::min<size_t>(27U, name_w + 2U));
     w_pid = std::max(w_pid, (st->pid > 0 ? std::to_string(st->pid).size() : 1U) + 2U);
     w_rst = std::max(w_rst, cli_format_restarts_cell(*st).size() + 2U);
-    w_hb = std::max(w_hb, cli_format_heartbeat_cell(*st).size() + 2U);
-    w_lim = std::max(w_lim, std::min<size_t>(22U, lim_w + 2U));
+
+    if (!st->group.empty()) {
+      w_grp = std::max(w_grp, std::clamp<size_t>(cli_display_width(cli_sanitize_text(st->group)) + 2U, 8U, 16U));
+    }
+
+    if (st->watchdog_ms > 0U) {
+      w_hb = std::max<size_t>({w_hb, 11U, cli_format_heartbeat_cell(*st).size() + 2U});
+    }
+
+    if (!st->limit_status.empty()) {
+      const size_t width = cli_display_width(cli_sanitize_text(st->limit_status));
+      w_lim = std::max(w_lim, std::clamp<size_t>(width + 2U, 10U, 22U));
+    }
   }
 
-  std::string hdr_row = cli_pad_right("UNIT", w_unit) + cli_pad_right("MODE", w_mode);
+  const size_t fixed = w_state + w_pid + 10U;
 
-  if (!compact_cols) {
+  if (colorize) {
+    w_unit = std::clamp<size_t>(panel_cols > fixed ? panel_cols - fixed : 0U, 8U, w_unit);
+  }
+
+  const size_t used = fixed + w_unit + w_mode;
+  const bool show_mode = !colorize || used <= panel_cols;
+  const bool show_restarts = !colorize || used + w_rst <= panel_cols;
+  const bool show_group = w_grp > 0U && (!colorize || used + w_rst + w_grp <= panel_cols);
+  const bool show_heartbeat = w_hb > 0U && (!colorize || used + w_rst + w_grp + w_hb <= panel_cols);
+  const bool show_limits = w_lim > 0U && (!colorize || used + w_rst + w_grp + w_hb + w_lim <= panel_cols);
+  std::string hdr_row = cli_pad_right("UNIT", w_unit);
+
+  if (show_mode) {
+    hdr_row += cli_pad_right("MODE", w_mode);
+  }
+
+  if (show_group) {
     hdr_row += cli_pad_right("GROUP", w_grp);
   }
 
-  const bool show_restarts = !compact_cols || w_unit + w_mode + w_state + w_pid + w_rst + 6U <= panel_cols;
   hdr_row += cli_pad_right("STATE", w_state) + cli_pad_right("PID", w_pid);
 
   if (show_restarts) {
     hdr_row += cli_pad_right("RESTARTS", w_rst);
   }
 
-  if (!compact_cols) {
-    hdr_row += cli_pad_right("HEARTBEAT", w_hb) + cli_pad_right("LIMITS", w_lim);
+  if (show_heartbeat) {
+    hdr_row += cli_pad_right("HEARTBEAT", w_hb);
   }
 
+  if (show_limits) {
+    hdr_row += cli_pad_right("LIMITS", w_lim);
+  }
+
+  const size_t w_status = panel_cols > hdr_row.size() ? panel_cols - hdr_row.size() : 0U;
   hdr_row += "STATUS";
 
   if (colorize) {
@@ -1703,9 +1924,12 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
     const std::string pid_str = (st->pid > 0) ? std::to_string(st->pid) : "-";
     const std::string status_str = cli_format_status_cell(*st);
     std::string row_line = cli_pad_right(cli_clip_plain(st->name, w_unit - 2U), w_unit);
-    row_line += cli_pad_right(launcher_to_string(st->mode), w_mode);
 
-    if (!compact_cols) {
+    if (show_mode) {
+      row_line += cli_pad_right(launcher_to_string(st->mode), w_mode);
+    }
+
+    if (show_group) {
       const std::string grp_str = st->group.empty() ? "-" : cli_clip_plain(st->group, w_grp - 2U);
       row_line += cli_pad_right(grp_str, w_grp);
     }
@@ -1717,13 +1941,16 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
       row_line += cli_pad_right(cli_format_restarts_cell(*st), w_rst);
     }
 
-    if (!compact_cols) {
-      const std::string lim_str = st->limit_status.empty() ? "-" : cli_clip_plain(st->limit_status, w_lim - 2U);
+    if (show_heartbeat) {
       row_line += cli_pad_right(cli_format_heartbeat_cell(*st), w_hb);
+    }
+
+    if (show_limits) {
+      const std::string lim_str = st->limit_status.empty() ? "-" : cli_clip_plain(st->limit_status, w_lim - 2U);
       row_line += cli_pad_right(lim_str, w_lim);
     }
 
-    row_line += status_str;
+    row_line += colorize ? cli_clip_plain(status_str, w_status) : status_str;
     out += colorize ? cli_clip_ansi(row_line, panel_cols) : row_line;
     out += '\n';
 
@@ -1771,9 +1998,9 @@ std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::
       std::string mark;
 
       if (st->state == Launcher::UnitState::kFailed) {
-        mark = colorize ? (std::string(kCliAnsiRed) + "✖" + std::string(kCliAnsiReset)) : "!";
+        mark = colorize ? (std::string(kCliAnsiRed) + "!" + std::string(kCliAnsiReset)) : "!";
       } else {
-        mark = colorize ? (std::string(kCliAnsiYellow) + "◐" + std::string(kCliAnsiReset)) : "~";
+        mark = colorize ? (std::string(kCliAnsiYellow) + "~" + std::string(kCliAnsiReset)) : "~";
       }
 
       out += "  " + mark + " [" + cli_sanitize_text(st->name) + "] ";
@@ -1858,20 +2085,18 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
 
   std::string out;
   const size_t panel_cols = cli_panel_width(colorize);
-  auto label = cli_event_filter_label(filter);
+  const auto label = cli_event_filter_label(filter);
+  const auto instance = "Instance: " + cli_sanitize_text(info.name) + " (pid=" + std::to_string(info.pid) + ")";
+  std::string showing = "Showing:  last " + std::to_string(take) + " of " + std::to_string(total) + " events";
 
-  if (label.empty()) {
-    label = "all";
+  if (!label.empty()) {
+    showing += " (filter: " + label + ")";
   }
 
-  cli_print_box_header(
-      out, "VLink Launcher Events",
-      {"Instance: " + cli_sanitize_text(info.name) + " (pid=" + std::to_string(info.pid) + ")   Showing: last " +
-       std::to_string(take) + " of " + std::to_string(total) + " events (filter: " + label + ")"},
-      panel_cols, colorize);
+  cli_print_box_header(out, "VLink Launcher Events", {instance, showing}, panel_cols, colorize);
 
   if (take == 0U) {
-    out += info.events.empty() ? "No lifecycle events recorded yet.\n" : "No matching lifecycle events.\n";
+    out += info.oldest_event_seq == 0U ? "No lifecycle events recorded yet.\n" : "No matching lifecycle events.\n";
     cli_write_stdout(out);
     return;
   }
@@ -1884,7 +2109,8 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
     w_target = 26U;
   }
 
-  const std::string hdr = cli_pad_right("SEQ", 6U) + (compact ? "" : cli_pad_right("TIMESTAMP (UTC)", 25U)) +
+  const size_t w_seq = std::max<size_t>(6U, std::to_string(recent[0]->seq).size() + 2U);
+  const std::string hdr = cli_pad_right("SEQ", w_seq) + (compact ? "" : cli_pad_right("TIMESTAMP (UTC)", 25U)) +
                           cli_pad_right(compact ? "TARGET" : "UNIT", w_target) +
                           (compact ? "" : cli_pad_right("GROUP", 14U)) + cli_pad_right("EVENT", 21U) +
                           (wrap_detail ? "" : "DETAIL");
@@ -1901,7 +2127,7 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
 
   for (size_t i = take; i > 0U; --i) {
     const auto& ev = *recent[i - 1U];
-    std::string row_line = cli_pad_right(std::to_string(ev.seq), 6U);
+    std::string row_line = cli_pad_right(std::to_string(ev.seq), w_seq);
 
     if (compact) {
       row_line += cli_event_target(ev, w_target);
@@ -1937,18 +2163,18 @@ static int cli_run_noninteractive_watch(LauncherClient& client, std::string_view
   uint64_t snapshot_seq = 0U;
 
   while (!stop_flag.load(std::memory_order_acquire)) {
-    Launcher::InstanceInfo info;
+    Launcher::StatusSnapshot snapshot;
     std::string err;
 
     uint64_t query_us = 0U;
     const uint32_t timeout_ms = snapshot_seq == 0U ? first_timeout_ms : 2000U;
-    const bool ok = cli_query_status(client, info, 0U, true, timeout_ms, query_us, err, options, &stop_flag);
+    const bool ok = cli_query_status(client, snapshot, 0U, true, timeout_ms, query_us, err, options, &stop_flag);
 
     if (stop_flag.load(std::memory_order_acquire)) {
       break;
     }
 
-    if (!ok || !cli_validate_unit_filter(info, initial_unit_filter, err)) {
+    if (!ok || !cli_validate_unit_filter(snapshot.info, initial_unit_filter, err)) {
       if (json_mode) {
         cli_write_json({{"ok", false}, {"error", err}}, -1);
       } else {
@@ -1961,11 +2187,11 @@ static int cli_run_noninteractive_watch(LauncherClient& client, std::string_view
     ++snapshot_seq;
 
     if (json_mode) {
-      cli_write_json(cli_instance_info_to_json(info, initial_unit_filter, query_us, false, options), -1);
+      cli_write_json(cli_instance_info_to_json(snapshot, initial_unit_filter, query_us, false, options), -1);
     } else {
       const std::string ts = Helpers::format_date(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano));
       std::string snap = "***** Update " + std::to_string(snapshot_seq) + " at " + ts + " (UTC) *****\n";
-      snap += cli_render_status_snapshot(info, initial_unit_filter, false, options);
+      snap += cli_render_status_snapshot(snapshot, initial_unit_filter, false, options);
       cli_write_stdout(snap);
     }
 
@@ -1988,6 +2214,7 @@ struct CliTuiGroupRow final {
 
 static constexpr std::string_view kTuiHeaderBar = "\033[44;37;1m";
 static constexpr int kTuiMinRows = 4;  // Instance, table header, one row and footer.
+static constexpr int kTuiMinModalCols = 15;
 
 static void cli_append_tui_ansi_line(std::string& frame, std::string_view line, size_t cols,
                                      std::string_view style = {}) {
@@ -2002,47 +2229,45 @@ static void cli_append_tui_ansi_line(std::string& frame, std::string_view line, 
   frame += "\033[K\n";
 }
 
-static void cli_append_tui_unit_table(std::string& frame, const std::vector<const Launcher::UnitStatus*>& unit_rows,
-                                      int start_idx, int end_idx, int selected_idx, std::string_view lower_filter,
-                                      bool use_compact, size_t cols, bool emit_header) {
-  size_t max_unit_cap = 18U;
+static size_t cli_append_tui_unit_table(std::string& frame, const std::vector<const Launcher::UnitStatus*>& unit_rows,
+                                        int start_idx, int end_idx, int selected_idx, std::string_view lower_filter,
+                                        bool use_compact, size_t cols, bool emit_header) {
+  size_t max_unit_cap = 27U;
   size_t max_grp_cap = 13U;
 
   if (cols >= 148U) {
     max_unit_cap = 34U;
     max_grp_cap = 22U;
   } else if (cols >= 127U) {
-    max_unit_cap = 26U;
     max_grp_cap = 17U;
-  } else if (use_compact && cols >= 90U) {
-    max_unit_cap = 26U;
   }
 
   const bool narrow = cols < 71U;
-  size_t w_unit = std::clamp<size_t>(cols > 20U ? cols - 20U : 0U, 8U, 18U);
+  size_t w_unit = 10U;
   size_t w_grp = 0U;
   bool heartbeat = false;
   bool limits = false;
 
-  if (!use_compact || max_unit_cap > 18U) {
-    for (const auto* st : unit_rows) {
-      if (w_unit < max_unit_cap) {
-        w_unit = std::max(w_unit, std::min(max_unit_cap, cli_display_width(cli_sanitize_text(st->name)) + 2U));
-      }
+  for (const auto* st : unit_rows) {
+    if (w_unit < max_unit_cap) {
+      w_unit = std::max(w_unit, std::min(max_unit_cap, cli_display_width(cli_sanitize_text(st->name)) + 2U));
+    }
 
-      if (use_compact) {
-        continue;
-      }
+    if (use_compact) {
+      continue;
+    }
 
-      heartbeat = heartbeat || st->watchdog_ms > 0U;
-      limits = limits || !st->limit_status.empty();
+    heartbeat = heartbeat || st->watchdog_ms > 0U;
+    limits = limits || !st->limit_status.empty();
 
-      if (!st->group.empty() && w_grp < max_grp_cap) {
-        w_grp =
-            std::clamp(cli_display_width(cli_sanitize_text(st->group)) + 2U, std::max<size_t>(w_grp, 9U), max_grp_cap);
-      }
+    if (!st->group.empty() && w_grp < max_grp_cap) {
+      w_grp =
+          std::clamp(cli_display_width(cli_sanitize_text(st->group)) + 2U, std::max<size_t>(w_grp, 9U), max_grp_cap);
     }
   }
+
+  const size_t fixed = (narrow ? 12U : 43U) + w_grp + (heartbeat ? 13U : 0U) + (limits ? 18U : 0U) + 12U;
+  w_unit = std::clamp<size_t>(cols > fixed ? cols - fixed : 0U, 8U, w_unit);
 
   if (emit_header) {
     std::string header = cli_pad_right("[UNIT]", w_unit) + cli_pad_right("[STATE]", 12U);
@@ -2076,11 +2301,7 @@ static void cli_append_tui_unit_table(std::string& frame, const std::vector<cons
     const bool selected = (i == selected_idx);
     const std::string unit_cell = cli_highlight_match(cli_clip_plain(st.name, w_unit - 2U), lower_filter, !selected);
     std::string line = cli_pad_right(unit_cell, w_unit);
-    if (selected) {
-      line += "  ";
-    }
-
-    line += cli_pad_right(cli_format_state_label(st, !selected), selected ? 10U : 12U);
+    line += cli_pad_right(cli_format_state_label(st, !selected), 12U);
 
     if (!narrow) {
       line += cli_pad_right(launcher_to_string(st.mode), 9U);
@@ -2113,28 +2334,37 @@ static void cli_append_tui_unit_table(std::string& frame, const std::vector<cons
 
     cli_append_tui_ansi_line(frame, line, cols, selected ? kCliAnsiSelectRow : std::string_view{});
   }
+
+  return std::min(cols, w_unit - 2U);
 }
 
-static void cli_append_tui_group_table(std::string& frame, const std::vector<CliTuiGroupRow>& group_rows, int start_idx,
-                                       int end_idx, int selected_idx, std::string_view lower_filter, bool use_compact,
-                                       size_t cols, bool emit_header) {
+static size_t cli_append_tui_group_table(std::string& frame, const std::vector<CliTuiGroupRow>& group_rows,
+                                         int start_idx, int end_idx, int selected_idx, std::string_view lower_filter,
+                                         bool use_compact, size_t cols, bool emit_header) {
   const size_t max_grp_cap = (cols >= 140U) ? 28U : 18U;
   const size_t max_host_cap = (cols >= 140U) ? 30U : 20U;
   const bool narrow = cols < 78U;
   const bool limits = !use_compact && std::any_of(group_rows.begin(), group_rows.end(),
                                                   [](const auto& group) { return !group.limit_status.empty(); });
-  size_t w_grp = std::clamp<size_t>(cols > 31U ? cols - 31U : 0U, 8U, 18U);
+  const size_t w_summary = std::clamp<size_t>(cols > 18U ? cols - 18U : 0U, 11U, 22U);
+  size_t w_grp = 9U;
   size_t w_host = 20U;
 
-  if (cols >= 140U) {
-    for (const auto& g : group_rows) {
+  for (const auto& g : group_rows) {
+    if (w_grp < max_grp_cap) {
       w_grp = std::max(w_grp, std::min(max_grp_cap, cli_display_width(cli_sanitize_text(g.name)) + 2U));
+    }
+
+    if (w_host < max_host_cap) {
       w_host = std::max(w_host, std::min(max_host_cap, cli_display_width(cli_sanitize_text(g.host_key)) + 2U));
     }
   }
 
+  const size_t fixed = w_summary + (narrow ? 0U : w_host + 11U) + (limits ? 18U : 0U) + 9U;
+  w_grp = std::clamp<size_t>(cols > fixed ? cols - fixed : 0U, 9U, w_grp);
+
   if (emit_header) {
-    std::string header = cli_pad_right("[GROUP]", w_grp) + cli_pad_right("[SUMMARY]", 22U);
+    std::string header = cli_pad_right("[GROUP]", w_grp) + cli_pad_right("[SUMMARY]", w_summary);
 
     if (!narrow) {
       header += cli_pad_right("[HOST]", w_host) + cli_pad_right("[PID]", 11U);
@@ -2158,7 +2388,7 @@ static void cli_append_tui_group_table(std::string& frame, const std::vector<Cli
     const std::string grp_cell = cli_highlight_match(cli_clip_plain(g.name, w_grp - 2U), lower_filter, !selected);
 
     std::string line = cli_pad_right(grp_cell, w_grp);
-    line += cli_pad_right(cli_clip_plain(summary, 20U), 22U);
+    line += cli_pad_right(cli_clip_plain(summary, w_summary - 2U), w_summary);
 
     if (!narrow) {
       line += cli_pad_right(cli_clip_plain(g.host_key.empty() ? "-" : g.host_key, w_host - 2U), w_host);
@@ -2177,6 +2407,8 @@ static void cli_append_tui_group_table(std::string& frame, const std::vector<Cli
 
     cli_append_tui_ansi_line(frame, line, cols, selected ? kCliAnsiSelectRow : std::string_view{});
   }
+
+  return std::min(cols, w_grp - 2U);
 }
 
 static void cli_append_tui_detail_section(std::string& frame, const Launcher::InstanceInfo& info, bool group_view,
@@ -2241,7 +2473,7 @@ static void cli_append_tui_detail_section(std::string& frame, const Launcher::In
         frame, cli_clip_plain("  Press [s] Start Group  [x] Stop Group  [r] Restart Group  [g] Back to Units", cols),
         cols);
   } else {
-    cli_append_tui_ansi_line(frame, "Detail: (select a row with ↑/↓)", cols);
+    cli_append_tui_ansi_line(frame, "Detail: (select a row with Up/Down)", cols);
     cli_append_tui_ansi_line(frame, "", cols);
   }
 }
@@ -2290,13 +2522,14 @@ static std::string cli_format_tui_filter_row(std::string_view keyword, size_t it
     return "> \033[93m" + clean_kw + suffix;
   }
 
+  const std::string_view prefix = budget > 3U ? "..." : "";
   size_t off = 0U;
 
   while (off < clean_kw.size()) {
     size_t next = off;
     const size_t width = cli_utf8_step_width(clean_kw, next);
 
-    if (width > 0U && remaining < budget) {
+    if (width > 0U && remaining + prefix.size() <= budget) {
       break;
     }
 
@@ -2304,46 +2537,50 @@ static std::string cli_format_tui_filter_row(std::string_view keyword, size_t it
     off = next;
   }
 
-  return "> \033[93m…" + clean_kw.substr(off) + suffix;
+  return std::string("> \033[93m").append(prefix).append(clean_kw, off).append(suffix);
 }
 
 static void cli_append_tui_modal_box(std::string& frame, std::string_view title, const std::vector<std::string>& rows,
                                      size_t cols, size_t box_w) {
   const std::string lead((cols - box_w) / 2U, ' ');
   const size_t inner_w = (box_w > 4U) ? (box_w - 4U) : 1U;
-  const std::string clean_title = (box_w > 10U) ? cli_clip_plain(title, box_w - 9U) : cli_clip_plain(title, inner_w);
-  const std::string top_b = "┌──[ " + clean_title + " ]";
-  const size_t top_w = cli_display_width(top_b);
-  const size_t fill_b = (box_w > top_w + 1U) ? (box_w - top_w - 1U) : 1U;
-  cli_append_tui_ansi_line(
-      frame,
-      lead + std::string(kCliAnsiModal) + top_b + cli_repeat_rule(fill_b, true) + "┐" + std::string(kCliAnsiReset),
-      cols);
+  const std::string clean_title = cli_clip_plain(title, box_w - 9U);
+  const auto start = lead + std::string(kCliAnsiModal);
+  const auto border = start + "+" + std::string(box_w - 2U, '-') + "+" + std::string(kCliAnsiReset);
+  const auto top = "+--[ " + clean_title + " ]";
+  const auto used = cli_display_width(top) + 1U;
+  const auto fill = box_w > used ? box_w - used : 0U;
+  cli_append_tui_ansi_line(frame, start + top + std::string(fill, '-') + "+" + std::string(kCliAnsiReset), cols);
 
-  for (const auto& m_row : rows) {
-    if (m_row.empty()) {
-      cli_append_tui_ansi_line(frame,
-                               lead + std::string(kCliAnsiModal) + "├" + cli_repeat_rule(box_w - 2U, true) + "┤" +
-                                   std::string(kCliAnsiReset),
-                               cols);
+  std::string line;
+
+  for (const auto& row : rows) {
+    if (row.empty()) {
+      cli_append_tui_ansi_line(frame, border, cols);
       continue;
     }
 
-    cli_append_tui_ansi_line(frame,
-                             lead + std::string(kCliAnsiModal) + "│ " +
-                                 cli_pad_right(cli_clip_ansi(m_row, inner_w), inner_w) + " │" +
-                                 std::string(kCliAnsiReset),
-                             cols);
+    const auto text = cli_pad_right(cli_clip_ansi(row, inner_w), inner_w);
+    line.assign(start).append("| ").append(text).append(" |").append(kCliAnsiReset);
+    cli_append_tui_ansi_line(frame, line, cols);
   }
 
-  cli_append_tui_ansi_line(frame,
-                           lead + std::string(kCliAnsiModal) + "└" +
-                               cli_repeat_rule(box_w > 2U ? (box_w - 2U) : 1U, true) + "┘" + std::string(kCliAnsiReset),
-                           cols);
+  cli_append_tui_ansi_line(frame, border, cols);
 }
 
-enum class CliTuiStateFilter : uint8_t { kAll = 0, kUnhealthy = 1, kRunning = 2, kStopped = 3 };
-enum class CliTuiSortMode : uint8_t { kManifest = 0, kState = 1, kName = 2, kRestarts = 3 };
+enum class CliTuiStateFilter : uint8_t {
+  kAll = 0,
+  kUnhealthy = 1,
+  kRunning = 2,
+  kStopped = 3,
+};
+
+enum class CliTuiSortMode : uint8_t {
+  kManifest = 0,
+  kState = 1,
+  kName = 2,
+  kRestarts = 3,
+};
 
 static std::vector<const Launcher::UnitStatus*> cli_tui_unit_rows(const Launcher::InstanceInfo& info,
                                                                   CliTuiStateFilter state_filter,
@@ -2526,10 +2763,25 @@ struct CliTuiBar final {
   std::string text;
 };
 
-enum class CliTuiPanel : uint8_t { kNone, kSchedulers, kProcesses };
+enum class CliTuiPanel : uint8_t {
+  kNone = 0,
+  kSchedulers = 1,
+  kProcesses = 2,
+};
 
-enum class CliTuiModal : uint8_t { kNone = 0, kConfirm = 1, kFilter = 2, kHelp = 3 };
-enum class CliTuiQuery : uint8_t { kIdle = 0, kPending, kReady, kFailed };
+enum class CliTuiModal : uint8_t {
+  kNone = 0,
+  kConfirm = 1,
+  kFilter = 2,
+  kHelp = 3,
+};
+
+enum class CliTuiQuery : uint8_t {
+  kIdle = 0,
+  kPending = 1,
+  kReady = 2,
+  kFailed = 3,
+};
 
 struct CliTuiRow final {
   std::string name;
@@ -2547,6 +2799,7 @@ struct CliTuiState final {
   CliTuiPanel panel{CliTuiPanel::kNone};
   CliProcessSort process_sort{CliProcessSort::kCpu};
   bool perf{false};
+  bool routines{false};
   bool show_detail{false};
   bool show_events{false};
   bool compact{false};
@@ -2563,11 +2816,12 @@ struct CliTuiState final {
   bool unselect_manual{false};
   int selected_idx{0};
   int page{0};
+  size_t name_width{0U};
   int last_page_size{10};
   int last_rows_total{0};
   uint32_t interval_ms{500U};
   CliTuiQuery query_state{CliTuiQuery::kIdle};
-  Launcher::InstanceInfo snapshot;
+  Launcher::StatusSnapshot snapshot;
   std::string query_error;
   bool action_in_flight{false};
   std::string toast_text;
@@ -2584,13 +2838,13 @@ struct CliTuiState final {
     page = 0;
   }
 
-  [[nodiscard]] int drawer_height() const noexcept {
+  [[nodiscard]] int drawer_height(size_t scheduler_lines = 0U) const noexcept {
     if (panel != CliTuiPanel::kNone) {
       if (!show_detail || selected_idx < 0) {
         return 0;
       }
 
-      return panel == CliTuiPanel::kProcesses ? 3 : 5 + static_cast<int>(perf);
+      return panel == CliTuiPanel::kProcesses ? 3 : 1 + static_cast<int>(scheduler_lines);
     }
 
     return (show_detail || show_events) ? (1 + (show_detail ? 2 : 0) + (show_events ? 4 : 0)) : 0;
@@ -2709,28 +2963,28 @@ static std::string cli_append_tui_modal(std::string& frame, CliTuiState& tui, si
         m_rows.emplace_back(inner_w >= 36U ? "Backspace: edit   Enter/Esc: close" : "Enter/Esc: close");
       }
     } else if (inline_modal) {
-      inline_modal_hint = cols < 12U ? "Esc Close" : "Esc Close  Help needs 10 rows";
+      inline_modal_hint = cols < kTuiMinModalCols ? "Esc Close" : "Esc Close  Help needs 10 rows";
     } else if (tui.panel == CliTuiPanel::kNone && inner_w >= 39U && inner_w < 70U) {
       m_title = "Controls";
       m_rows.emplace_back("1 Units  2 Groups  3 Sched  4 Processes");
       m_rows.emplace_back("s Start  x Stop  r Restart  d Detail");
       m_rows.emplace_back("Shared host actions affect the group.");
       m_rows.emplace_back("i Filter  f State  o Sort  e Events");
-    } else if (inner_w < 39U || (tui.panel != CliTuiPanel::kNone && inner_w < 76U)) {
+    } else if (inner_w < 39U || (tui.panel != CliTuiPanel::kNone && inner_w < 70U)) {
       m_title = "Views";
       m_rows.emplace_back("1 Units  2 Groups");
       m_rows.emplace_back("3 Schedulers  4 Processes");
-      m_rows.emplace_back("↑↓ Row  Enter Detail  i Filter");
+      m_rows.emplace_back("Up/Down Row  Enter Detail  i Filter");
       m_rows.emplace_back(process_view ? "o Sort CPU/RSS/PID" : "Space Pause  . Refresh");
     } else if (process_view) {
       m_title = "Processes (read-only)";
-      m_rows.emplace_back("1 Units   2 Groups   3 Schedulers   p Back   ↑↓ Select   Enter/d Detail");
+      m_rows.emplace_back("1 Units   2 Groups   3 Schedulers   p Back  Up/Down Select  d Detail");
       m_rows.emplace_back("o Sort by CPU, RSS or PID   i Filter PID or unit   One row per process");
-      m_rows.emplace_back("100% = one core. CPU requires two samples. RSS is resident memory in MiB.");
+      m_rows.emplace_back("100% = one core. CPU needs two samples. RSS is resident memory in MiB.");
       m_rows.emplace_back("Space Pause   . Refresh   +/- Rate   q Quit   - Unavailable");
     } else if (tui.panel == CliTuiPanel::kSchedulers) {
       m_title = "Schedulers (read-only)";
-      m_rows.emplace_back("1 Units   2 Groups   4 Processes   t Back   ↑↓ Select   Enter/d Detail");
+      m_rows.emplace_back("1 Units   2 Groups   4 Processes   t Back  Up/Down Select  d Detail");
       m_rows.emplace_back("QUEUED waits for dispatch. PENDING includes running worker tasks.");
       m_rows.emplace_back("CPU! / OS! unapplied   OVER budget exceeded   STEP current or last");
       m_rows.emplace_back(tui.perf ? "Detail shows the task with highest p99. n = samples in the window."
@@ -2738,7 +2992,7 @@ static std::string cli_append_tui_modal(std::string& frame, CliTuiState& tui, si
     } else {
       m_title = "VLink Launcher TUI Help";
       m_rows.emplace_back("1 Units  2/g Groups  3/t Schedulers  4/p Processes");
-      m_rows.emplace_back("↑↓ Select  ←→ Page  Enter/d Detail  e Events  q Quit");
+      m_rows.emplace_back("Up/Down Select  Left/Right Page  Enter/d Detail  e Events  q Quit");
       m_rows.emplace_back("s Start  x Stop  r Restart  (shared host affects the group)");
       m_rows.emplace_back("i Filter  f State  o Sort  c Compact  Space Pause  . Refresh  +/- Rate");
     }
@@ -2751,12 +3005,32 @@ static std::string cli_append_tui_modal(std::string& frame, CliTuiState& tui, si
   return inline_modal_hint;
 }
 
-static std::string cli_tui_summary(const CliTuiState& tui, const Launcher::InstanceInfo& info,
+static std::string cli_tui_summary(const CliTuiState& tui, const Launcher::StatusSnapshot& snapshot,
                                    const CliUnitCounts& counts, const std::vector<CliProcessRow>& process_rows,
                                    size_t cols, int item_count, int total_pages) {
   CliTuiBar summary(cols);
+  const auto& info = snapshot.info;
   const bool units = tui.panel == CliTuiPanel::kNone;
   summary.add("<" + std::to_string(tui.page + 1) + "/" + std::to_string(total_pages) + ">", {}, kTuiHeaderBar);
+
+  if (tui.panel == CliTuiPanel::kSchedulers) {
+    static constexpr std::string_view kLimit = "| Routine limit reached";
+    static constexpr std::string_view kPending = "| Pending hosts:";
+    const bool limited = snapshot.routines.size() >= launcher::kMaxUnitListSize;
+    const auto pending = info.pending_hosts > 0U ? std::to_string(info.pending_hosts) : std::string{};
+
+    if (limited && !pending.empty() && summary.remaining < kLimit.size() + kPending.size() + pending.size() + 3U) {
+      summary.add("| Limit | Pending", {}, kCliAnsiYellow);
+    } else {
+      if (limited) {
+        summary.add(summary.remaining > kLimit.size() ? kLimit : "| Routine limit", {}, kCliAnsiYellow);
+      }
+
+      if (!pending.empty()) {
+        summary.add(kPending, pending, kCliAnsiYellow);
+      }
+    }
+  }
 
   const bool filtered = units && !tui.group_view && static_cast<size_t>(item_count) != info.units.size();
 
@@ -2809,8 +3083,6 @@ static std::string cli_tui_summary(const CliTuiState& tui, const Launcher::Insta
     add_count(counts.running, "| Running:", kCliAnsiGreen);
     add_count(counts.standby, "| Standby:", kCliAnsiCyan);
     add_count(counts.stopped, "| Stopped:", kCliAnsiDim);
-  } else if (tui.panel == CliTuiPanel::kSchedulers && info.pending_hosts > 0U) {
-    summary.add("| Pending hosts:", std::to_string(info.pending_hosts), kCliAnsiYellow);
   } else if (!process_rows.empty()) {
     const bool available =
         std::any_of(process_rows.begin(), process_rows.end(), [](const auto& row) { return row.has_metrics(); });
@@ -2857,6 +3129,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
   static constexpr uint32_t kIntervalSteps[] = {100U, 200U, 500U, 1000U, 2000U, 5000U, 10000U, 30000U, 60000U};
   tui.interval_ms = clamped_interval;
   tui.perf = options.perf;
+  tui.routines = options.routines || !options.perf;
 
   if (options.processes) {
     tui.panel = CliTuiPanel::kProcesses;
@@ -2887,7 +3160,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
     tui.has_toast = true;
     (void)tui.toast_timer.restart();
     tui.toast_color = std::string(kCliAnsiYellow);
-    tui.toast_text = "◐ " + label + " '" + name + "'...";
+    tui.toast_text = label + " '" + name + "'...";
 
     if VUNLIKELY (!rpc_pool.post_task([&client, &tui, op, name = std::move(name)]() {
                     ElapsedTimer elapsed;
@@ -2919,7 +3192,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
                           tui.toast_text = "[ERR] " + res.message;
 
                           if (!res.hint.empty()) {
-                            tui.toast_text += " · " + res.hint;
+                            tui.toast_text += "  " + res.hint;
                           }
                         }
                       }
@@ -3038,7 +3311,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
             if (key == "q") {
               g_tui_stop.store(true, std::memory_order_release);
             } else if (key == "esc") {
-              if (tui.show_detail || tui.show_events) {
+              if (tui.drawer_height() > 0) {
                 tui.show_detail = false;
                 tui.show_events = false;
               } else if (tui.has_toast) {
@@ -3137,10 +3410,10 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
                 const bool next = !(tui.show_detail && tui.show_events);
                 tui.show_detail = next;
                 tui.show_events = next;
-              } else if (key != "e") {
-                tui.show_detail = !tui.show_detail;
-              } else {
+              } else if (key == "e") {
                 tui.show_events = !tui.show_events;
+              } else if (tui.panel == CliTuiPanel::kNone || tui.selected_idx >= 0) {
+                tui.show_detail = !tui.show_detail;
               }
             } else if (key == "/" || key == "i") {
               tui.modal = CliTuiModal::kFilter;
@@ -3154,18 +3427,27 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
               tui.sort_mode = static_cast<CliTuiSortMode>((static_cast<uint8_t>(tui.sort_mode) + 1U) % 4U);
             } else if (tui.panel == CliTuiPanel::kNone && key == "c") {
               tui.compact = !tui.compact;
-            } else if (key == "+" || key == "=") {
-              const auto* it = std::lower_bound(std::begin(kIntervalSteps), std::end(kIntervalSteps), tui.interval_ms);
+            } else if (key == "+" || key == "=" || key == "-") {
+              if (key == "-") {
+                const auto* it =
+                    std::upper_bound(std::begin(kIntervalSteps), std::end(kIntervalSteps), tui.interval_ms);
 
-              if (it != std::begin(kIntervalSteps)) {
-                tui.interval_ms = *(it - 1);
-              }
-            } else if (key == "-") {
-              const auto* it = std::upper_bound(std::begin(kIntervalSteps), std::end(kIntervalSteps), tui.interval_ms);
+                if (it != std::end(kIntervalSteps)) {
+                  tui.interval_ms = *it;
+                }
+              } else {
+                const auto* it =
+                    std::lower_bound(std::begin(kIntervalSteps), std::end(kIntervalSteps), tui.interval_ms);
 
-              if (it != std::end(kIntervalSteps)) {
-                tui.interval_ms = *it;
+                if (it != std::begin(kIntervalSteps)) {
+                  tui.interval_ms = *(it - 1);
+                }
               }
+
+              tui.has_toast = true;
+              (void)tui.toast_timer.restart();
+              tui.toast_color = std::string(kCliAnsiCyan);
+              tui.toast_text = "Refresh interval: " + std::to_string(tui.interval_ms) + " ms";
             } else if (key == " ") {
               tui.paused = !tui.paused;
             } else if (key == "." || key == "u") {
@@ -3177,7 +3459,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
                 tui.has_toast = true;
                 (void)tui.toast_timer.restart();
                 tui.toast_color = std::string(kCliAnsiYellow);
-                tui.toast_text = "Select a row with ↑/↓ first.";
+                tui.toast_text = "Select a row with Up/Down first.";
               } else {
                 const auto& sel = tui.visible_rows[static_cast<size_t>(tui.selected_idx)];
                 const bool shared = !tui.group_view && sel.colocated_count > 0U && !sel.group.empty();
@@ -3188,7 +3470,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
                   (void)tui.toast_timer.restart();
                   tui.toast_color = std::string(kCliAnsiYellow);
                   tui.toast_text = "Cannot display the exact target name. Use the CLI.";
-                } else if (key == "s" && !shared) {
+                } else if (key == "s" && !shared && cli_display_width(target) <= tui.name_width) {
                   const Launcher::ControlOp op =
                       tui.group_view ? Launcher::ControlOp::kStartGroup : Launcher::ControlOp::kStartUnit;
                   dispatch_action(op, sel.name, tui.group_view ? "Starting group" : "Starting unit");
@@ -3197,7 +3479,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
                   std::string verb = "Restart";
 
                   if (key == "s") {
-                    tui.confirm_op = Launcher::ControlOp::kStartGroup;
+                    tui.confirm_op = group ? Launcher::ControlOp::kStartGroup : Launcher::ControlOp::kStartUnit;
                     verb = "Start";
                   } else if (key == "x") {
                     tui.confirm_op = group ? Launcher::ControlOp::kStopGroup : Launcher::ControlOp::kStopUnit;
@@ -3227,7 +3509,8 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
       },
       20);
 
-  Launcher::InstanceInfo info;
+  Launcher::StatusSnapshot snapshot;
+  const auto& info = snapshot.info;
   std::string query_error;
   bool validated_initial_unit = initial_unit_filter.empty();
   bool first_frame = true;
@@ -3305,6 +3588,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
           }
         } else if (query != CliTuiQuery::kPending) {
           if (query == CliTuiQuery::kReady) {
+            validated_initial_unit = validated_initial_unit || tui.locked_unit.empty();
             snapshot_events = requested_events;
             has_dag_snapshot = wanted_dag;
             snapshot_panel = requested_panel;
@@ -3329,6 +3613,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
               request.schedulers = requested_panel == CliTuiPanel::kSchedulers;
               request.processes = requested_panel == CliTuiPanel::kProcesses;
               request.perf = request.schedulers && tui.perf;
+              request.routines = request.schedulers && tui.routines;
               request.warmup = warmup;
               uint64_t query_us = 0U;
               bool ok = false;
@@ -3362,7 +3647,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         query_error = std::move(tui.query_error);
 
         if (query == CliTuiQuery::kReady) {
-          info = std::move(tui.snapshot);
+          snapshot = std::move(tui.snapshot);
 
           if (!validated_initial_unit) {
             if (!cli_validate_unit_filter(info, initial_unit_filter, query_error)) {
@@ -3459,8 +3744,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
           }
 
           scheduler_rows.push_back(i);
-          const auto& id = diag.unit_indices.empty() ? diag.config.name : info.units[diag.unit_indices.front()].name;
-          tui.visible_rows.push_back(CliTuiRow{id, {}, 0U});
+          tui.visible_rows.push_back(CliTuiRow{diag.config.name, {}, 0U});
         }
       } else if (!tui.group_view) {
         for (const auto& unit : info.units) {
@@ -3524,9 +3808,39 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         raw_modal_lines = 4;
       }
 
-      const bool inline_modal = raw_modal_lines > 0 && (rows_total < kTuiMinRows + raw_modal_lines || cols < 12);
+      const bool inline_modal =
+          raw_modal_lines > 0 && (rows_total < kTuiMinRows + raw_modal_lines || cols < kTuiMinModalCols);
       const int modal_lines = inline_modal ? 0 : raw_modal_lines;
-      const int cand_drawer = tui.drawer_height();
+      std::vector<std::string> scheduler_detail;
+
+      if (scheduler_view && tui.show_detail && tui.selected_idx >= 0) {
+        const auto index = scheduler_rows[static_cast<size_t>(tui.selected_idx)];
+        scheduler_detail = cli_scheduler_detail(info, info.schedulers[index], static_cast<size_t>(cols));
+
+        if (tui.routines) {
+          const LauncherScheduler::RoutineStats* slowest = nullptr;
+
+          for (const auto& routine : snapshot.routines) {
+            if (routine.scheduler_index == index &&
+                (tui.locked_unit.empty() || tui.locked_unit == routine.stats.unit) &&
+                (!slowest || routine.stats.max_wait_us > slowest->max_wait_us)) {
+              slowest = &routine.stats;
+            }
+          }
+
+          if (slowest) {
+            for (auto& line : cli_routine_detail(*slowest, static_cast<size_t>(cols))) {
+              scheduler_detail.push_back(std::move(line));
+            }
+          }
+        }
+
+        if (tui.perf) {
+          scheduler_detail.push_back(cli_perf_line(info, index, tui.locked_unit, static_cast<size_t>(cols)));
+        }
+      }
+
+      const int cand_drawer = tui.drawer_height(scheduler_detail.size());
       const bool allow_drawer = (cand_drawer > 0) && (rows_total >= kTuiMinRows + cand_drawer + modal_lines);
       const int drawer_lines = allow_drawer ? cand_drawer : 0;
       const bool emit_tbl_hdr = (rows_total >= 4);
@@ -3554,27 +3868,36 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
       if (emit_tbl_hdr || end_idx > start_idx) {
         if (scheduler_view || process_view) {
           const auto width = static_cast<size_t>(cols);
+          CliSchedulerColumns columns;
+
+          for (const auto index : scheduler_rows) {
+            columns.measure(info.schedulers[index]);
+          }
+
+          columns.layout(width, true);
 
           if (emit_tbl_hdr) {
-            const auto header = process_view ? cli_process_header(width, true) : cli_scheduler_header(width, true);
+            const auto header = process_view ? cli_process_header(width, true) : cli_scheduler_header(columns);
             cli_append_tui_ansi_line(frame, header, width, kTuiHeaderBar);
           }
 
           for (int i = start_idx; i < end_idx; ++i) {
             const bool selected = (i == tui.selected_idx);
             const auto index = static_cast<size_t>(i);
-            const auto line = process_view
-                                  ? cli_process_line(process_rows[index], info.pid, width, selected, lower_filter, true)
-                                  : cli_scheduler_row(info.schedulers[scheduler_rows[index]], width, true, selected,
-                                                      lower_filter, true);
+            const auto line =
+                process_view
+                    ? cli_process_line(process_rows[index], info.pid, width, selected, lower_filter, true)
+                    : cli_scheduler_row(info.schedulers[scheduler_rows[index]], columns, true, selected, lower_filter);
             cli_append_tui_ansi_line(frame, line, width, selected ? kCliAnsiSelectRow : std::string_view{});
           }
         } else if (!tui.group_view) {
-          cli_append_tui_unit_table(frame, unit_rows, start_idx, end_idx, tui.selected_idx, lower_filter, use_compact,
-                                    static_cast<size_t>(cols), emit_tbl_hdr);
+          tui.name_width =
+              cli_append_tui_unit_table(frame, unit_rows, start_idx, end_idx, tui.selected_idx, lower_filter,
+                                        use_compact, static_cast<size_t>(cols), emit_tbl_hdr);
         } else {
-          cli_append_tui_group_table(frame, group_rows, start_idx, end_idx, tui.selected_idx, lower_filter, use_compact,
-                                     static_cast<size_t>(cols), emit_tbl_hdr);
+          tui.name_width =
+              cli_append_tui_group_table(frame, group_rows, start_idx, end_idx, tui.selected_idx, lower_filter,
+                                         use_compact, static_cast<size_t>(cols), emit_tbl_hdr);
         }
       }
 
@@ -3596,23 +3919,15 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
       }
 
       if (allow_drawer) {
-        emit_line(std::string(kCliAnsiDim) + cli_repeat_rule(static_cast<size_t>(cols), true) +
-                  std::string(kCliAnsiReset));
+        emit_line(std::string(kCliAnsiDim) + std::string(static_cast<size_t>(cols), '-') + std::string(kCliAnsiReset));
 
         if (process_view) {
           for (const auto& line : cli_process_detail(process_rows[static_cast<size_t>(tui.selected_idx)])) {
             emit_line(cli_clip_plain(line, static_cast<size_t>(cols)));
           }
         } else if (scheduler_view) {
-          const auto index = scheduler_rows[static_cast<size_t>(tui.selected_idx)];
-
-          for (const auto& line : cli_scheduler_detail(info, info.schedulers[index])) {
+          for (const auto& line : scheduler_detail) {
             emit_line(cli_clip_plain(line, static_cast<size_t>(cols)));
-          }
-
-          if (tui.perf) {
-            emit_line(cli_clip_plain(cli_perf_line(info, index, tui.locked_unit, static_cast<size_t>(cols)),
-                                     static_cast<size_t>(cols)));
           }
         } else if (tui.show_detail) {
           cli_append_tui_detail_section(frame, info, tui.group_view, tui.selected_idx, unit_rows, group_rows,
@@ -3658,7 +3973,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         footer_bar.append(std::to_string(kTuiMinRows + cand_drawer)).append(" rows.").append(kCliAnsiReset);
       } else {
         footer_bar =
-            cli_tui_summary(tui, info, counts, process_rows, static_cast<size_t>(cols), item_count, total_pages);
+            cli_tui_summary(tui, snapshot, counts, process_rows, static_cast<size_t>(cols), item_count, total_pages);
       }
 
       cli_append_clipped_ansi(frame, footer_bar, static_cast<size_t>(cols));

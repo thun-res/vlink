@@ -94,6 +94,7 @@ void cli_print_error(std::string_view msg, bool allow_color = true);
 
 struct CliStatusOptions final {
   bool schedulers{false};
+  bool routines{false};
   bool processes{false};
   bool perf{false};
   std::string_view group;
@@ -102,13 +103,13 @@ struct CliStatusOptions final {
   bool warmup{false};
 };
 
-[[nodiscard]] bool cli_query_status(LauncherClient& client, Launcher::InstanceInfo& info, uint32_t max_events,
+[[nodiscard]] bool cli_query_status(LauncherClient& client, Launcher::StatusSnapshot& snapshot, uint32_t max_events,
                                     bool include_dag, uint32_t timeout_ms, uint64_t& query_us, std::string& error_msg,
                                     const CliStatusOptions& options = {}, const std::atomic<bool>* stop_flag = nullptr);
 
-[[nodiscard]] nlohmann::json cli_instance_info_to_json(const Launcher::InstanceInfo& info, std::string_view unit_filter,
-                                                       uint64_t query_us, bool include_events,
-                                                       const CliStatusOptions& options);
+[[nodiscard]] nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot,
+                                                       std::string_view unit_filter, uint64_t query_us,
+                                                       bool include_events, const CliStatusOptions& options);
 
 void cli_print_action_ok(std::string_view msg, bool colorize);
 
@@ -117,8 +118,9 @@ void cli_print_action_err(const Launcher::ControlResult& res, bool colorize);
 [[nodiscard]] bool cli_validate_unit_filter(const Launcher::InstanceInfo& info, std::string_view unit_filter,
                                             std::string& error_msg);
 
-[[nodiscard]] std::string cli_render_status_snapshot(const Launcher::InstanceInfo& info, std::string_view unit_filter,
-                                                     bool colorize, const CliStatusOptions& options);
+[[nodiscard]] std::string cli_render_status_snapshot(const Launcher::StatusSnapshot& snapshot,
+                                                     std::string_view unit_filter, bool colorize,
+                                                     const CliStatusOptions& options);
 
 struct CliEventFilter final {
   std::string_view unit;

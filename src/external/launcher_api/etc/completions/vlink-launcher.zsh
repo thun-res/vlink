@@ -159,7 +159,7 @@ _vlink-launcher() {
             '(--unit --schedulers --processes --perf)--group=[Filter to a group]:group:' \
             '(--unit --schedulers --processes --perf)--failed[Show failed units]' \
             '(--unit --schedulers --processes --perf)--summary[Show a compact summary]' \
-            '(--group --failed --summary --processes)--schedulers[Show scheduler diagnostics]' \
+            '(--group --failed --summary --processes)--schedulers[Show scheduler and named routine diagnostics]' \
             '(--group --failed --summary --schedulers --perf)--processes[Show process resource usage]' \
             '(--group --failed --summary --processes)--perf[Show DAG performance statistics]' \
             '--watch[Live refresh / interactive TUI on TTY]' \
@@ -256,8 +256,8 @@ _vlink-launcher() {
             '--period-ms=[Tick period in ms]:ms:' \
             '--mode=[Scheduler mode]:mode:(single multi deterministic)' \
             '--threads=[Worker thread count for multi mode]:threads:' \
-            '--queue=[Queue type]:queue:(normal lockfree priority)' \
-            '--priority=[Task priority]:prio:' \
+            '--queue=[Queue type]:queue:(normal fifo lockfree priority)' \
+            '--priority=[Task and routine priority]:prio:' \
             '--os-policy=[OS policy]:policy:(default fifo rr)' \
             '--os-priority=[OS priority]:prio:' \
             '--cpus=[Comma-separated CPU IDs]:cpus:' \

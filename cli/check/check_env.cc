@@ -212,7 +212,7 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_LAUNCHER_HOST_BIN", "", "Override path to the vlink-launcher host binary.", false},
       {"VLINK_LAUNCHER_CGROUP_ROOT", "", "Delegated Linux cgroup v2 root directory for process limits.", false},
       {"VLINK_LAUNCHER_MODE", "", "Default Launcher scheduler mode (single / multi / deterministic).", false},
-      {"VLINK_LAUNCHER_QUEUE", "", "Default Launcher scheduler queue (normal / lockfree / priority).", false},
+      {"VLINK_LAUNCHER_QUEUE", "", "Default Launcher scheduler queue (normal / fifo / lockfree / priority).", false},
       {"VLINK_LAUNCHER_START_TIMEOUT_MS", "", "Default Launcher startup handshake timeout in ms.", false},
       {"VLINK_LAUNCHER_STOP_TIMEOUT_MS", "", "Default Launcher graceful stop timeout in ms.", false},
       {"VLINK_LAUNCHER_URL_PREFIX", "",

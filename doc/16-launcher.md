@@ -314,7 +314,7 @@ vlink-launcher stop robot-stack-demo
 - `status --group` 选择功能组，`--failed` 仅列失败单元，`--summary` 汇总筛选结果。这些筛选可组合，搭配 `--watch` 输出连续快照。单元详情的 `ready_source` 区分插件钩子、宿主握手、进程创建和显式通知。
 - `events --follow` 增量轮询，`--interval-ms` 为 100 至 60000 毫秒，默认 500。加 `--json` 每行输出一条事件。`--since-seq N` 只取序号大于 N 的事件，未指定 `--last` 时取全部匹配项。游标只在本次实例运行中有效，早于保留窗口会报告缺口并返回 1。
 - `status` 和 `top` 的 `--processes` 按 PID 聚合父进程、托管宿主和外部进程。显示 CPU、RSS、线程数和运行时长，限额为配置值。CPU 以一核为 100%，首次采样或平台不支持时显示 `-`，JSON 值为 -1。采样按需触发，同一实例约 200 毫秒内复用结果。
-- `--schedulers` 含托管宿主按需回传的调度器快照，名称带 PID 前缀。`scheduler_index` 指向同一快照的 `schedulers` 数组，不能跨快照复用。`pending_hosts` 表示尚未收到近期快照的活动宿主数。`--perf` 额外显示每个 DAG 任务最近 5 秒、最多 256 次执行的频率和 P50、P95、P99，含失败执行和协程等待。调度器收到最后一次性能查询后 5 秒暂停采样，未采集期间不补记。无样本时以 `sample_count=0` 表示，不能解释为耗时为零。单次查询及低频刷新会短暂等待采样。
+- `--schedulers` 含托管宿主按需回传的调度器快照，名称带 PID 前缀。`scheduler_index` 指向同一快照的 `schedulers` 数组，不能跨快照复用。`pending_hosts` 表示尚未收到近期快照的活动宿主数。单独使用 `--perf` 时省去具名协程，联用 `--schedulers --perf` 可同时查看两类数据。`--perf` 显示每个 DAG 任务最近 5 秒、最多 256 次执行的频率和 P50、P95、P99，含失败执行和协程等待。调度器收到最后一次性能查询后 5 秒暂停采样，未采集期间不补记。无样本时以 `sample_count=0` 表示，不能解释为耗时为零。单次查询及低频刷新会短暂等待采样。
 
 `top` 与 `status --watch` 在交互终端下启用 TUI，查询期间可操作界面。刷新失败时保留上次快照并标记 `[STALE]`。使用内嵌 RouDi 的 `shm://` 管控连接断开时，监视客户端随之退出。退出时先恢复终端，再等待在途请求结束。`--plain`、管道输出或 `NO_COLOR` 非空时使用纯文本。`run` 与 `exec` 的纯文本启动信息包含实例名、PID 和监控命令。纯文本模式下，若 `NO_COLOR` 为空，子进程会继承 `NO_COLOR=1`。
 
@@ -330,7 +330,7 @@ vlink-launcher stop robot-stack-demo
 | 切换进程视图、轮换 CPU / RSS / PID 排序 | `p`、`o` |
 | 搜索、状态筛选、排序、紧凑布局 | `i` 或 `/`、`f`、`o`、`c` |
 | 关闭搜索框并保留筛选 | `Enter` 或 `Esc` |
-| 启动、停止、重启 | `s`、`x`、`r` |
+| 启动、停止、重启 | `s`、`x`、`r`。启动时若目标名称被截断，或从共享宿主的单元行启动整组，需确认完整目标 |
 | 调节刷新间隔、暂停、立即刷新、帮助、退出 | `+/-`、`Space`、`.`、`?`、`q` |
 
 ### 16.3.4 多控制器协同启动
@@ -522,7 +522,7 @@ export VLINK_LAUNCHER_LOG_URL='shm://launcher/log?depth=64'
 | 钩子 | 调用时机 | 约束与说明 |
 | ---- | -------- | ---------- |
 | `on_init(ctx)` | 初始化阶段（运行于所属 `MessageLoop`） | 返回 `false` 中止启动并逆拓扑序回滚 |
-| `on_start(ctx)` | 初始化成功后激活阶段 | 可调用 `ctx.add_timer(...)` / `ctx.exec(...)` / `ctx.co_spawn(...)` |
+| `on_start(ctx)` | 初始化成功后激活阶段 | 可调用 `ctx.add_timer(...)` / `ctx.exec(...)` / `ctx.co_spawn(...)` / `ctx.spawn_routine(...)` |
 | `on_tick(ctx)` | `single` 和 `multi` 按 `period_ms` 周期触发，共享 `multi` 和 `deterministic` 也可由 `step()` 推进 | `multi` 下周期回调与手动单步可能并发，手动驱动时设 `period_ms = 0` |
 | `on_stop(ctx)` | 停机阶段，在途任务排空后 | 释放通信端点等循环绑定资源 |
 
@@ -571,7 +571,9 @@ VLINK_LAUNCHER_MODULE(SensorModule)
 
 `LauncherComponent<PrimaryT, AuxT...>` 订阅 1 个主通道和最多 31 个辅通道。**各辅通道至少收到一条样本后**，后续主消息才触发 `on_proc()`，并携带各辅通道的最新样本。此前的主消息不计入 `dropped_count()`。同一组件的 `on_proc()` 串行执行。
 
-[seamless_switch/modules.h](../examples/launcher/seamless_switch/modules.h) 给出雷达与 IMU 双路发布、融合的完整实现。`params.channels` 按主通道、辅通道的顺序配置 URL。`latest_only = true` 仅保留最新一条待处理主消息，关闭时使用有界 FIFO 队列，`max_queue` 默认 64，满时淘汰最旧消息。调度器采用阻塞策略且队列已满时，组件放弃本次投递并丢弃待处理样本，避免阻塞订阅线程。可用 `dropped_count()` 查看累计丢弃数。
+[seamless_switch/modules.h](../examples/launcher/seamless_switch/modules.h) 给出雷达与 IMU 双路发布、融合的完整实现。`params.channels` 按主通道、辅通道的顺序配置 URL。`latest_only = true` 仅保留最新一条待处理主消息，关闭时使用有界 FIFO 队列，`max_queue` 默认 64，满时淘汰最旧消息。可用 `dropped_count()` 查看累计丢弃数。
+
+默认使用普通任务分批处理，阻塞策略下队列已满时会丢弃待处理样本，避免阻塞订阅线程。启用 C++20 协程后，可设置 `params.launcher_routines.on_proc`，由常驻协程读取同一缓冲区。队列满时异步等待投递，样本仍按 `latest_only` 和 `max_queue` 规则保留。见 [100 Hz 融合示例](../examples/launcher/seamless_switch/README.md)。
 
 组件异步处理消息，需要保留 `Bytes` 的独立副本。大帧只在进程内传递时，可用 [`VLINK_INTRA_DATA_DECLARE`](04-transport.md#-461-intra--进程内通信) 声明共享消息类型，发布后不要再修改数据。
 
@@ -667,11 +669,13 @@ cpus = [3, 1]
 pin_workers = true
 ```
 
-`pin_workers = false` 时，各线程共享整个 CPU 集合。逐线程绑核时，任务仍由空闲工作线程领取。若上级配置已开启逐线程绑核，独立调度器切换为 `single` 时应显式关闭。
+`pin_workers = false` 时，各线程共享整个 CPU 集合。逐线程绑核后，普通任务仍由空闲线程领取。固定常驻协程的执行位置还需指定 `worker`（§16.6.2）。若上级配置已开启逐线程绑核，独立调度器切换为 `single` 时应显式关闭。
 
 使用 `vlink-launcher exec` 或独立模块入口时，对应参数为 `--mode multi --threads 2 --cpus 3,1 --pin-workers`。
 
-`queue = "priority"` 时，`priority` 越大，任务越优先。新到的高优先级任务可以在当前批次内提前分发。`multi` 模式下，工作线程领取待执行任务时也按优先级选择。队列优先级不会抢占正在执行的回调，也不会改变操作系统的线程优先级，详见 [MessageLoop](08-base-library.md#-86-messageloop-消息循环)。
+`queue = "fifo"` 是默认队列 `normal` 的别名，按入队顺序分发。`queue = "priority"` 时，`priority` 越大越优先，同优先级按入队顺序分发。新到的高优先级任务可以在当前批次内提前分发。`multi` 模式下，工作线程领取待执行任务时也按优先级选择。队列优先级不会抢占正在执行的回调，也不会改变操作系统的线程优先级，详见 [MessageLoop](08-base-library.md#-86-messageloop-消息循环)。
+
+`vlink-launcher exec` 可用 `--queue fifo` 或 `--queue priority --priority 350`。`vlink-launcher inspect` 显示模块优先级，队列名统一输出为 `normal`、`lockfree` 或 `priority`。`--os-policy fifo` 单独控制系统线程策略。
 
 线程调度策略由 `os_policy`、`os_priority` 指定。系统权限或 CPU 集合受限时，调度器会告警并继续运行。可在 `start()` 成功后通过 `policy_applied()`、`affinity_applied()` 检查分发线程和所有工作线程是否均已应用配置。
 
@@ -684,7 +688,7 @@ vlink-launcher top pair --schedulers
 vlink-launcher status pair --schedulers --unit sensor --json
 ```
 
-`top` 中按 `t` 可来回切换。调度视图只读，列出目标 Launcher 及托管宿主的调度器。`--unit` 选中模块所在的调度器，队列与帧统计由同一调度器的所有成员共享。
+`top` 中按 `t` 可来回切换。调度视图只读，列出目标 Launcher 及托管宿主的调度器。宽屏下 `MODE/QUEUE` 同时显示调度模式和队列类型。`--unit` 选中模块所在的调度器，队列与帧统计由同一调度器的所有成员共享。
 
 | 观察项 | 含义 |
 | --- | --- |
@@ -697,6 +701,8 @@ vlink-launcher status pair --schedulers --unit sensor --json
 按名称查询单个单元可用 `launcher.unit_status("sensor")`。名称不存在或未选中时，C++ 返回 `std::nullopt`，Python 返回 `None`。
 
 `launcher.scheduler_diagnostics()` 返回各调度器的配置与统计。`unit_indices` 对应本次启动的 `launcher.status()` 下标。通过 `LauncherClient` 查询时，用同一快照的 `info.units` 解析这些下标。只需单元状态时，调用 `client.query(info, 0U, false, 2000)` 可省去事件和调度诊断。
+
+C++ 用 `Launcher::StatusSnapshot` 接收 `client.query(snapshot, options)` 的结果。设置 `options.include_dag = true` 后，`snapshot.routines` 包含具名协程，`scheduler_index` 指向 `snapshot.info.schedulers`。查询托管进程时再打开 `include_hosts`，若 `pending_hosts` 非零，可稍后重查。Python 的 `query()` 仍返回 `InstanceInfo`。
 
 在仿真或离线回放中，可直接使用 `LauncherScheduler` 注册任务，由应用决定何时推进下一帧。
 
@@ -747,6 +753,7 @@ int main() {
 | `add_timer` / `post_delayed` / `cancel_timer` | 周期与延迟任务，支持事件定时器（`kEvent`）和时间轮（`kWheel`） |
 | `co_exec(Schedule::Config, cb)` | 以协程等待任务完成。收到取消请求时跳过尚未开始执行的回调 |
 | `co_spawn` / `add_co_task` / `co_step` | 托管协程、注册协程 DAG 节点、异步推进一轮任务 |
+| `spawn_routine` | 启动可通知、取消和查询状态的常驻协程，返回 `LauncherRoutine` |
 | `co_when_all` / `co_sequence` | 并发聚合或顺序执行多个协程 |
 
 周期任务也可由模块自行注册。例如在 §16.5.1 的 `SensorModule` 中增加以下方法，每秒上报一次当前序号。此例在默认的 `single` 模式下运行，定时器与 `on_tick()` 串行访问 `seq_`。
@@ -760,11 +767,29 @@ bool on_start(vlink::LauncherContext& ctx) override {
 }
 ```
 
-每个 `MessageLoop` 默认最多同时注册 100 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。大量延迟任务可选 `kWheel`，时间粒度由 `wheel_tick_ms` 决定。
+每个 `MessageLoop` 默认最多同时注册 100 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。
+
+`add_timer()` 和 `post_delayed()` 可选 `TimerBackend::kWheel`。时间轮按 `wheel_tick_ms` 推进，到期后将回调投递给调度器。协程的 `delay_ms()` 独立等待截止时间。需要周期唤醒常驻协程时，可在时间轮回调里调用 `notify()`，由协程用 `self.wait()` 等待，未消费的通知会合并。
 
 通过 `ctx` 创建的定时器随模块停机一并取消。`ctx.cancel_timer(id)` 只能取消当前上下文创建的定时器。切换到 `multi` 后，不同任务可能并发读写模块成员，需为共享状态提供同步。
 
-Launcher 以 C++17 为基线。启用 `ENABLE_CXX_STD_20` 且工具链支持协程时，`VLINK_ENABLE_COROUTINE` 生效。协程模块继承 `LauncherCoroutineModule`，在 `on_run(ctx)` 中通过 `ctx.cancellation_token()` 响应停机请求，排空后执行 `on_coro_stop(ctx)`。普通模块也可以通过 `ctx.co_spawn()` 启动协程，见 [pipeline_modules.h](../examples/launcher/deterministic_pipeline/pipeline_modules.h)。
+Launcher 以 C++17 为基线。启用 `ENABLE_CXX_STD_20` 且工具链支持协程时，`VLINK_ENABLE_COROUTINE` 生效。协程模块继承 `LauncherCoroutineModule`，在 `on_run(ctx)` 中通过 `ctx.cancellation_token()` 响应停机请求，排空后执行 `on_coro_stop(ctx)`。普通模块可用 `ctx.co_spawn()` 启动一次性任务，或用 `ctx.spawn_routine()` 启动等待消息的常驻协程，见 [pipeline_modules.h](../examples/launcher/deterministic_pipeline/pipeline_modules.h)。
+
+常驻协程支持 `fifo`（`normal`）和 `priority`。`ctx.spawn_routine()` 默认继承模块的调度器和优先级，`sched.spawn_routine()` 默认使用普通优先级。首次投递遇到队满会立即返回 `kInvalid` 句柄。已启动协程的唤醒会重试，直到投递成功或目标循环关闭。协程通过自身的 `self.yield()` 重新排队、`self.delay_ms(ms)` 延时或 `self.wait()` 等待通知，这三种恢复都沿用启动优先级和工作线程设置。其他等待操作遵循各自的调度规则。
+
+具名协程可按模块单独配置。以下参数用于 `[[module]]`，对应的调度器须为 `multi` 且至少有两个工作线程。
+
+```toml
+params = { launcher_routines = { report = { priority = 350, worker = 1 } } }
+```
+
+调用 `ctx.spawn_routine("report", body, 200, 0)` 时，上述配置将优先级改为 350，指定编号为 1 的工作线程。未配置的字段沿用调用参数。优先级范围为 1–65535，`worker` 从 0 开始，C++ 默认值 -1 表示共享调度。工作线程编号属于模块所在的调度器，调度器分组仍由模块的 `scheduler_group` 决定。同一模块内，具名协程在退出前一直占用名称，包括收到取消请求后的清理阶段。未启用协程的构建会拒绝非空的 `launcher_routines`。
+
+`inspect` 显示配置覆盖项。`status --schedulers --json` 按需采集 `routines`，本地调度器与所有托管宿主共用 1024 条具名协程记录的上限。`routine_limit_reached` 为 `true` 表示快照已达上限，可能有遗漏。`--unit` 在采集后筛选。`top --schedulers` 达到上限时显示 `Routine limit reached`，按 `d` 查看快照中所选调度器历史等待最长的活动协程。
+
+`routine_stats()` 中 `resumes` 包含首次执行，`migrations` 统计恢复线程变化。等待耗时从就绪算到恢复执行，扣除主动休眠时间。运行耗时从恢复算到下一次协作挂起。两者均提供最近值和最大值，单位为微秒。
+
+消息回调先保存数据，再调用句柄的 `notify()`。提前到达的通知会保留，直到 `wait()` 恢复前的多次通知合并为一次。需要逐条处理时由应用维护消息队列。调用 `cancel()` 或停止所属模块、调度器会请求取消，以上三个等待操作在协作取消时返回 `false`。若在调度器内部调用 `stop()` 或排空超时，循环关闭导致恢复失败时会抛出 `Exception::OperationCancelled`。取消尚未开始的协程会释放业务回调和在途计数，已入队的启动任务仍占用队列槽位直到出队。模块排空会等待正在执行的协程取消回调返回。丢弃句柄不会取消协程。
 
 下面的协程模块每隔 200 ms 恢复一次。`co_await ctx.delay_ms()` 挂起当前协程，所属线程可继续处理其他任务。取消请求也可唤醒等待中的协程，恢复后需检查取消状态。
 
@@ -1012,7 +1037,7 @@ after = ["group:sensors"]
 | 配置项 | 可选值 | 默认值 | 说明 |
 | ------ | ------ | ------ | ---- |
 | `mode` | `single` \| `multi` \| `deterministic` | `single` | 单 `MessageLoop` / `MultiLoop` 并行池 / 确定性单轮帧调度 |
-| `queue` | `normal` \| `lockfree` \| `priority` | `normal` | 对应 `MessageLoop::kNormalType` / `kLockfreeType` (`MpmcQueue`) / `kPriorityType` |
+| `queue` | `normal` \| `lockfree` \| `priority` | `normal` | `fifo` 是 `normal` 的别名。对应 `MessageLoop::kNormalType` / `kLockfreeType` (`MpmcQueue`) / `kPriorityType` |
 | `strategy` | `optimization` \| `pop` \| `block` | `optimization` | 分发队列满时的背压策略。`multi` 的工作线程池有独立队列，分发端设为 `block` 仍可能淘汰工作队列中的可丢弃任务 |
 | `threads` | `1..64` | `2` | `mode = "multi"` 时的工作线程数 |
 | `os_policy` | `default` \| `fifo` \| `rr` | `default` | 默认继承线程策略，POSIX 可选 `SCHED_FIFO` / `SCHED_RR` |

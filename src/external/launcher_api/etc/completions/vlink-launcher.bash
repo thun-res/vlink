@@ -143,7 +143,7 @@ _vlink_launcher() {
             return
             ;;
         --queue)
-            _vlink_bash_complete_words "normal lockfree priority" "$val_word"
+            _vlink_bash_complete_words "normal fifo lockfree priority" "$val_word"
             return
             ;;
         --os-policy)

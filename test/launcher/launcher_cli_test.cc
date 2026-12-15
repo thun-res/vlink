@@ -37,6 +37,50 @@ using namespace vlink_launcher_test;
 using nlohmann::json;
 
 TEST_SUITE("launcher-cli") {
+  TEST_CASE("FIFO and priority queues are independent of OS scheduling") {
+    const ScopedRemoveFile manifest(make_temp_path("cli_routines", ".toml"));
+    std::ofstream(manifest.path) << R"(
+launcher = {url_prefix="dds://"}
+scheduler = {queue="fifo"}
+scheduler_group = [{name="fusion", queue="priority"}]
+module = [
+  {name="sensor", lib="m", priority=120},
+  {name="consumer", lib="m", mode="process", scheduler_group="fusion", priority=350}
+]
+)";
+    const auto plan = json::parse(run_launcher_cli({"inspect", manifest.path, "--json"}));
+    CHECK(plan.at("scheduler").at("queue") == "normal");
+    CHECK(plan.at("scheduler").at("os_policy") == "default");
+    CHECK(plan.at("scheduler_groups").at(0).at("queue") == "priority");
+    CHECK(plan.at("units").at(1).at("priority") == 350);
+    const auto text = run_launcher_cli({"inspect", manifest.path});
+    CHECK(text.find("priority=120") != std::string::npos);
+    CHECK(text.find("priority=350") != std::string::npos);
+  }
+
+#ifdef VLINK_ENABLE_COROUTINE
+  TEST_CASE("inspect shows routine placement without exposing application parameters") {
+    const ScopedRemoveFile manifest(make_temp_path("cli_placement", ".toml"));
+    std::ofstream(manifest.path) << R"(
+scheduler = {mode="multi", threads=2, queue="priority"}
+[[module]]
+name = "fusion"
+lib = "m"
+params = {private_value=17, launcher_routines={on_proc={worker=1, priority=350}, "log\u007Fre\u009Bport"={priority=5}}}
+)";
+    const auto plan = json::parse(run_launcher_cli({"inspect", manifest.path, "--json"}));
+    const auto& routines = plan.at("units").at(0).at("launcher_routines");
+    CHECK(routines.at("on_proc").at("worker") == 1);
+    CHECK(routines.at("on_proc").at("priority") == 350);
+    CHECK(routines.at("log\x7Fre\xC2\x9Bport").at("priority") == 5);
+    CHECK(plan.dump().find("private_value") == std::string::npos);
+    const auto text = run_launcher_cli({"inspect", manifest.path});
+    CHECK(text.find("fusion launcher_routines=") != std::string::npos);
+    CHECK(text.find("log re port") != std::string::npos);
+    CHECK(text.find("private_value") == std::string::npos);
+  }
+#endif
+
   TEST_CASE("manifest_overrides_and_scheduler_graph") {
     const ScopedRemoveFile manifest(make_temp_path("cli_graph", ".toml"));
     const ScopedRemoveFile overlay(make_temp_path("cli_overlay", ".toml"));
@@ -179,6 +223,25 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
     CHECK(json::parse(run_launcher_cli({"ps", "-u", "intra://", "--timeout-ms", "0", "--json"})) == json::array());
   }
 
+  TEST_CASE("startup_order_aligns_standby_and_numbered_units") {
+    const ScopedRemoveFile manifest(make_temp_path("cli_order", ".toml"));
+    std::ofstream file(manifest.path);
+    file << "launcher = {url_prefix='dds://'}\n"
+            "group = [{name='later', autostart=false}]\n";
+
+    for (int i = 0; i < 10; ++i) {
+      file << "[[module]]\nname='sensor" << i << "'\nlib='m'\n";
+    }
+
+    file << "[[module]]\nname='backup'\nlib='m'\ngroup='later'\nmode='process'\n";
+    file.close();
+
+    const auto text = run_launcher_cli({"inspect", manifest.path});
+    CHECK(text.find("  1.  sensor") != std::string::npos);
+    CHECK(text.find("  10. sensor") != std::string::npos);
+    CHECK(text.find("  -   backup  [standby group: later]") != std::string::npos);
+  }
+
   TEST_CASE("plain_tables_align_wide_names_and_graph_text_preserves_full_labels") {
     const ScopedRemoveFile manifest(make_temp_path("cli_width", ".toml"));
     const ScopedEnvGuard cmd("VLINK_LAUNCHER_TEST_CMD", VLINK_LAUNCHER_BIN);
@@ -204,7 +267,7 @@ depends_on = ["相\u001b[31m机\u001b[0m"]
       CHECK(table.find("command", pos) == pos + label.size() + width - cols);
     };
     check_row("相机", 4U);
-    check_row("视觉感知数据预处理与融合…", 25U);
+    check_row("视觉感知数据预处理与融...", 25U);
 
     const auto text = run_launcher_cli({"graph", manifest.path, "--text"});
     CHECK(text.find('\033') == std::string::npos);
