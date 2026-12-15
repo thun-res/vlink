@@ -469,7 +469,8 @@ struct LauncherClient::Impl final {
 
   bool query_internal(Launcher::InstanceInfo* out, const DeadlineTimer& deadline,
                       const LauncherClient::QueryOptions& options, std::string* error_msg,
-                      std::string* error_code = nullptr, InstanceProbe* probe = nullptr) {
+                      std::string* error_code = nullptr, InstanceProbe* probe = nullptr,
+                      std::vector<Launcher::RoutineDiag>* routines = nullptr) {
     auto lock = lock_until(status_mtx, deadline, error_msg, error_code);
     std::string exp_name;
     int32_t exp_pid = 0;
@@ -495,6 +496,7 @@ struct LauncherClient::Impl final {
     req.include_hosts = options.include_hosts || options.perf;
     req.events_only = options.events_only;
     req.since_seq = options.since_seq;
+    req.include_routines = routines != nullptr && req.include_dag;
     req.identity_only = out == nullptr;
     launcher::StatusRespPacket resp;
 
@@ -557,6 +559,10 @@ struct LauncherClient::Impl final {
 
     if (out != nullptr) {
       *out = std::move(resp.info);
+    }
+
+    if (routines) {
+      *routines = std::move(resp.routines);
     }
 
     return true;
@@ -908,6 +914,8 @@ std::vector<Launcher::InstanceInfo> launcher_list_instances(const Launcher::Tran
   }
 }
 
+void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop) { client.impl_->watch_stop = &stop; }
+
 // Launcher
 std::vector<Launcher::InstanceInfo> Launcher::list_instances(const TransportConfig& transport, uint32_t discover_ms,
                                                              std::string* error_msg) {
@@ -1203,15 +1211,8 @@ LauncherClient::LauncherClient(std::string_view target, const Launcher::Transpor
 
 LauncherClient::~LauncherClient() = default;
 
-void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop) { client.impl_->watch_stop = &stop; }
-
 bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t timeout_ms, std::string* error_msg) {
   return query(out, kLauncherMaxLifecycleEvents, true, timeout_ms, error_msg);
-}
-
-bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t max_events, bool include_dag, uint32_t timeout_ms,
-                           std::string* error_msg) {
-  return query(out, QueryOptions{max_events, include_dag}, timeout_ms, error_msg);
 }
 
 bool LauncherClient::query(Launcher::InstanceInfo& out, const QueryOptions& options, uint32_t timeout_ms,
@@ -1222,6 +1223,23 @@ bool LauncherClient::query(Launcher::InstanceInfo& out, const QueryOptions& opti
 
   launcher_link_host_members(out.units);
   return true;
+}
+
+bool LauncherClient::query(Launcher::StatusSnapshot& out, const QueryOptions& options, uint32_t timeout_ms,
+                           std::string* error_msg) {
+  const DeadlineTimer deadline(timeout_ms);
+
+  if (!impl_->query_internal(&out.info, deadline, options, error_msg, nullptr, nullptr, &out.routines)) {
+    return false;
+  }
+
+  launcher_link_host_members(out.info.units);
+  return true;
+}
+
+bool LauncherClient::query(Launcher::InstanceInfo& out, uint32_t max_events, bool include_dag, uint32_t timeout_ms,
+                           std::string* error_msg) {
+  return query(out, QueryOptions{max_events, include_dag}, timeout_ms, error_msg);
 }
 
 bool LauncherClient::control(Launcher::ControlOp op, std::string_view unit_or_group, Launcher::ControlResult& out,

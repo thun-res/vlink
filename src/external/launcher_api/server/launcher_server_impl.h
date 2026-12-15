@@ -208,7 +208,8 @@ struct Launcher::Impl final {
     uint64_t diagnostics_requested_ms{0U};
     uint64_t diagnostics_received_ms{0U};
     uint64_t perf_until_ms{0U};
-    std::shared_ptr<const InstanceInfo> diagnostics;
+    uint64_t routines_until_ms{0U};
+    std::shared_ptr<const launcher::StatusRespPacket> diagnostics;
 
     int32_t notify_owner_pid{0};
     uint64_t handshake_ms{0U};
@@ -334,12 +335,6 @@ struct Launcher::Impl final {
   [[nodiscard]] std::vector<std::shared_ptr<LauncherScheduler>> capture_schedulers_locked(
       std::vector<SchedulerDiag>* diagnostics = nullptr) const;
 
-  void capture_processes_locked(InstanceInfo& info) const;
-
-  void request_host_diagnostics(InstanceInfo& info, bool perf);
-
-  void send_host_diagnostics(bool perf) const;
-
   void capture_unit_locked(const UnitRuntime& unit, uint64_t now_ms, UnitStatus& st) const;
 
   [[nodiscard]] std::vector<UnitStatus> capture_units_locked() const;
@@ -354,6 +349,12 @@ struct Launcher::Impl final {
 
   bool start_locked(const Filter& filter, std::string* error_msg);
 
+  void capture_processes_locked(InstanceInfo& info) const;
+
+  void send_host_diagnostics(bool perf, bool include_routines) const;
+
+  void request_host_diagnostics(InstanceInfo& info, std::vector<RoutineDiag>* routines, bool perf);
+
   bool start_remote_groups(std::string* error_msg);
 
   static void invoke_unit_tick(const std::weak_ptr<UnitRuntime>& weak_unit, bool periodic = false);
@@ -364,9 +365,9 @@ struct Launcher::Impl final {
 
   [[nodiscard]] bool stops_launcher_on_exit(const UnitRuntime& unit) const noexcept;
 
-  bool start_notify_rpc_server(std::string* error_msg);
-
   bool start_log_center(std::string* error_msg);
+
+  bool start_notify_rpc_server(std::string* error_msg);
 
   bool start_plugin_unit(size_t unit_idx, std::string* error_msg);
 

@@ -1416,6 +1416,12 @@ TEST_SUITE("launcher") {
     diag.config.cpus = {0U, 2U};
     diag.config.name = "worker";
     packet.info.dag_tasks.emplace_back().scheduler_index = 1U;
+    auto& routine = packet.routines.emplace_back();
+    routine.scheduler_index = 1U;
+    routine.stats.unit = "unit";
+    routine.stats.name = "on_proc";
+    routine.stats.max_wait_us = 432U;
+    packet.routines_sampled = true;
     Bytes bytes;
     launcher::StatusRespPacket received;
     CHECK_FALSE((received << bytes));
@@ -1426,7 +1432,13 @@ TEST_SUITE("launcher") {
     CHECK(received.info.schedulers.at(1).config.cpus == diag.config.cpus);
     CHECK(received.info.dag_tasks.at(0).scheduler_index == 1U);
     CHECK(received.info.dag_tasks.at(0).scheduler == diag.config.name);
+    REQUIRE(received.routines.size() == 1U);
+    CHECK(received.routines_sampled);
+    CHECK(received.routines.front().stats.max_wait_us == 432U);
+    CHECK(received.routines.front().stats.unit == "unit");
 
+    SUBCASE("routine on unrelated scheduler") { routine.scheduler_index = 0U; }
+    SUBCASE("routine on missing worker") { routine.stats.worker = 0; }
     SUBCASE("invalid index") { diag.unit_indices.front() = 1U; }
     SUBCASE("invalid scheduler index") { packet.info.dag_tasks.front().scheduler_index = 2U; }
     SUBCASE("invalid mode") { diag.config.mode = static_cast<LauncherScheduler::Mode>(255); }
@@ -1435,6 +1447,36 @@ TEST_SUITE("launcher") {
     CHECK_FALSE((received << bytes));
     CHECK(received.info.units.empty());
     CHECK(received.info.schedulers.empty());
+  }
+
+  TEST_CASE("routine diagnostics are requested only for scheduler snapshots") {
+    Launcher::TransportConfig tr;
+    tr.security = false;
+    tr.url_prefix = "intra://routines_" + Uuid::random_hex(6) + "/";
+    tr.status_url = tr.url_prefix + "status";
+    std::atomic<unsigned> samples{0U};
+    Server<launcher::StatusReqPacket, launcher::StatusRespPacket> status(tr.status_url);
+    REQUIRE(status.listen([&samples](const launcher::StatusReqPacket& req, launcher::StatusRespPacket& resp) {
+      resp.info.name = "fusion";
+      resp.instance_id = "id";
+
+      if (req.include_routines) {
+        ++samples;
+        resp.info.schedulers.emplace_back();
+        resp.routines.emplace_back().stats.name = "worker";
+      }
+    }));
+    LauncherClient client("fusion", tr);
+    Launcher::StatusSnapshot snapshot;
+    LauncherClient::QueryOptions options;
+    REQUIRE(client.query(snapshot, options));
+    options.include_dag = true;
+    REQUIRE(client.query(snapshot.info, options));
+    CHECK(samples.load() == 0U);
+    REQUIRE(client.query(snapshot, options));
+    CHECK(samples.load() == 1U);
+    REQUIRE(snapshot.routines.size() == 1U);
+    CHECK(snapshot.routines.front().stats.name == "worker");
   }
 
   TEST_CASE("launcher control deadlines and instance identity") {

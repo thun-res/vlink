@@ -502,6 +502,26 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   };
 
   /**
+   * @struct RoutineDiag
+   * @brief A named routine and its owning scheduler in the same snapshot.
+   */
+  struct RoutineDiag final {
+    uint32_t scheduler_index{0U};           ///< Index into @c InstanceInfo::schedulers.
+    LauncherScheduler::RoutineStats stats;  ///< Routine state and timing.
+  };
+
+  /**
+   * @struct StatusSnapshot
+   * @brief Status and optional coroutine diagnostics from one query.
+   * @details Local schedulers and managed hosts share a limit of 1024 named routines.
+   *          At the limit, additional routines may be missing from the snapshot.
+   */
+  struct StatusSnapshot final {
+    InstanceInfo info;                  ///< Instance and scheduler state.
+    std::vector<RoutineDiag> routines;  ///< Live named routines when DAG diagnostics were requested.
+  };
+
+  /**
    * @enum ControlOp
    * @brief Cross-process runtime control operation dispatched to a live @c Launcher server.
    */
@@ -980,6 +1000,18 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    * @return @c true on success.
    */
   [[nodiscard]] bool query(Launcher::InstanceInfo& out, const QueryOptions& options, uint32_t timeout_ms = 2000U,
+                           std::string* error_msg = nullptr);
+
+  /**
+   * @brief Queries status including named routines when @c include_dag, @c perf or @c include_hosts is enabled.
+   *
+   * @param out         Status snapshot and named routine diagnostics.
+   * @param options     Requested payloads.
+   * @param timeout_ms  Maximum RPC duration in milliseconds.
+   * @param error_msg   Optional failure diagnostic.
+   * @return @c true on success.
+   */
+  [[nodiscard]] bool query(Launcher::StatusSnapshot& out, const QueryOptions& options, uint32_t timeout_ms = 2000U,
                            std::string* error_msg = nullptr);
 
   /**

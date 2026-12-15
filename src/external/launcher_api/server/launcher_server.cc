@@ -1530,7 +1530,8 @@ int Launcher::wait() {
 }
 
 static void sample_schedulers(const std::vector<std::shared_ptr<LauncherScheduler>>& scheds,
-                              std::vector<Launcher::SchedulerDiag>& diagnostics) {
+                              std::vector<Launcher::SchedulerDiag>& diagnostics,
+                              std::vector<Launcher::RoutineDiag>* routines = nullptr) {
   for (size_t i = 0; i < scheds.size(); ++i) {
     auto& diag = diagnostics[i];
     diag = {scheds[i]->config(), scheds[i]->stats(), std::move(diag.unit_indices)};
@@ -1539,6 +1540,12 @@ static void sample_schedulers(const std::vector<std::shared_ptr<LauncherSchedule
 
     if VUNLIKELY (cfg.cpus.size() > launcher::kMaxCpuListSize) {
       cfg.cpus.resize(launcher::kMaxCpuListSize);
+    }
+
+    if (routines && routines->size() < launcher::kMaxUnitListSize) {
+      for (auto& stats : scheds[i]->routine_stats(launcher::kMaxUnitListSize - routines->size())) {
+        routines->push_back({static_cast<uint32_t>(i), std::move(stats)});
+      }
     }
   }
 }
@@ -1614,7 +1621,7 @@ void Launcher::Impl::capture_processes_locked(InstanceInfo& info) const {
   }
 }
 
-void Launcher::Impl::send_host_diagnostics(bool perf) const {
+void Launcher::Impl::send_host_diagnostics(bool perf, bool include_routines) const {
   launcher::StatusRespPacket packet;
   auto& info = packet.info;
   std::vector<std::shared_ptr<LauncherScheduler>> scheds;
@@ -1636,7 +1643,8 @@ void Launcher::Impl::send_host_diagnostics(bool perf) const {
     }
   }
 
-  sample_schedulers(scheds, info.schedulers);
+  packet.routines_sampled = include_routines;
+  sample_schedulers(scheds, info.schedulers, include_routines ? &packet.routines : nullptr);
   info.dag_tasks = collect_dag_diagnostics(scheds, perf);
   Bytes bytes;
 
@@ -1645,11 +1653,11 @@ void Launcher::Impl::send_host_diagnostics(bool perf) const {
   }
 }
 
-void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, bool perf) {
+void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, std::vector<RoutineDiag>* routines, bool perf) {
   static constexpr uint64_t kRefreshMs = 200U;
   static constexpr uint64_t kMaxAgeMs = 2000U;
-  std::vector<std::shared_ptr<const InstanceInfo>> samples;
-  std::vector<std::pair<std::shared_ptr<Process>, bool>> requests;
+  std::vector<std::shared_ptr<const launcher::StatusRespPacket>> samples;
+  std::vector<std::pair<std::shared_ptr<Process>, const char*>> requests;
 
   {
     std::unique_lock control(control_mtx, std::try_to_lock);
@@ -1664,28 +1672,46 @@ void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, bool perf) {
           continue;
         }
 
+        const bool need_routines = routines != nullptr && now >= runner->routines_until_ms;
+
         if (runner->diagnostics && now - runner->diagnostics_received_ms <= kMaxAgeMs) {
           samples.push_back(runner->diagnostics);
+
+          if (routines && !runner->diagnostics->routines_sampled) {
+            ++info.pending_hosts;
+          }
         } else {
           ++info.pending_hosts;
         }
 
-        const bool upgrade = perf && now >= runner->perf_until_ms;
+        const bool upgrade = need_routines || (perf && now >= runner->perf_until_ms);
 
         if (perf && control) {
           runner->perf_until_ms = now + launcher::kSampleWindowMs;
         }
 
+        if (routines && control) {
+          runner->routines_until_ms = now + kMaxAgeMs;
+        }
+
         if (control && !stop_requested() && (upgrade || now - runner->diagnostics_requested_ms >= kRefreshMs)) {
-          requests.emplace_back(runner->process, now < runner->perf_until_ms);
+          const bool measure = now < runner->perf_until_ms;
+          const bool sample = now < runner->routines_until_ms;
+
+          if (measure) {
+            requests.emplace_back(runner->process, sample ? "B" : "P");
+          } else {
+            requests.emplace_back(runner->process, sample ? "R" : "D");
+          }
+
           runner->diagnostics_requested_ms = now;
         }
       }
     }
 
-    for (const auto& [process, measure] : requests) {
+    for (const auto& [process, command] : requests) {
       std::lock_guard lock(process_io_mtx);
-      (void)process->write(measure ? "P" : "D", 0);
+      (void)process->write(command, 0);
     }
   }
 
@@ -1700,12 +1726,13 @@ void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, bool perf) {
     indices.emplace(info.units[i].name, static_cast<uint32_t>(i));
   }
 
-  for (const auto& sample : samples) {
+  for (const auto& snapshot : samples) {
+    const auto& sample = snapshot->info;
     std::vector<uint32_t> mapped;
-    mapped.reserve(sample->units.size());
+    mapped.reserve(sample.units.size());
     bool current = false;
 
-    for (const auto& unit : sample->units) {
+    for (const auto& unit : sample.units) {
       const auto it = indices.find(unit.name);
 
       if (it == indices.end()) {
@@ -1714,21 +1741,21 @@ void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, bool perf) {
 
       const auto pid = info.units[it->second].pid;
 
-      if (pid > 0 && pid != sample->pid) {
+      if (pid > 0 && pid != sample.pid) {
         break;
       }
 
-      current = current || pid == sample->pid;
+      current = current || pid == sample.pid;
       mapped.push_back(it->second);
     }
 
-    if (!current || mapped.size() != sample->units.size()) {
+    if (!current || mapped.size() != sample.units.size()) {
       continue;
     }
 
     const auto scheduler_offset = static_cast<uint32_t>(info.schedulers.size());
 
-    for (const auto& scheduler : sample->schedulers) {
+    for (const auto& scheduler : sample.schedulers) {
       auto& diag = info.schedulers.emplace_back(scheduler);
 
       for (auto& index : diag.unit_indices) {
@@ -1736,7 +1763,15 @@ void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, bool perf) {
       }
     }
 
-    for (const auto& task : sample->dag_tasks) {
+    for (const auto& routine : snapshot->routines) {
+      if (!routines || routines->size() >= launcher::kMaxUnitListSize) {
+        break;
+      }
+
+      routines->emplace_back(routine).scheduler_index += scheduler_offset;
+    }
+
+    for (const auto& task : sample.dag_tasks) {
       auto& diag = info.dag_tasks.emplace_back(task);
       diag.scheduler_index += scheduler_offset;
 
@@ -1966,14 +2001,14 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     return pkt;
   };
 
-  auto build_status_resp = [this, &fill_identity, &bounded_cfg_path,
-                            prestart_shm_proxy](const launcher::StatusReqPacket& req) {
-    InstanceInfo resp;
+  auto build_status_resp = [this, &fill_identity, &bounded_cfg_path, prestart_shm_proxy](
+                               const launcher::StatusReqPacket& req, launcher::StatusRespPacket& packet) {
+    auto& resp = packet.info;
     fill_identity(resp);
 
     if (req.identity_only) {
       resp.proxy_use_iox = prestart_shm_proxy;
-      return resp;
+      return;
     }
 
     resp.config_path = bounded_cfg_path;
@@ -1996,7 +2031,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       }
 
       if (req.events_only) {
-        return resp;
+        return;
       }
 
       resp.units = impl_->capture_units_locked();
@@ -2025,16 +2060,16 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     }
 
     if (req.include_dag) {
-      sample_schedulers(scheds, resp.schedulers);
+      packet.routines_sampled = req.include_routines;
+      auto* requested = req.include_routines ? &packet.routines : nullptr;
+      sample_schedulers(scheds, resp.schedulers, requested);
 
       resp.dag_tasks = collect_dag_diagnostics(scheds, req.perf);
 
       if (req.include_hosts) {
-        impl_->request_host_diagnostics(resp, req.perf);
+        impl_->request_host_diagnostics(resp, requested, req.perf);
       }
     }
-
-    return resp;
   };
 
   auto execute_control_req = [this](const launcher::ControlReqPacket& req, const DeadlineTimer& req_deadline,
@@ -2246,7 +2281,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
 
     const bool status_listening = channels.status_srv->listen(
         [&build_status_resp, &instance_id](const launcher::StatusReqPacket& req, launcher::StatusRespPacket& resp) {
-          resp.info = build_status_resp(req);
+          build_status_resp(req, resp);
           resp.instance_id = instance_id;
         });
 

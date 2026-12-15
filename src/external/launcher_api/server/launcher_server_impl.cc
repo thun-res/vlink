@@ -345,7 +345,7 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
           return;
         }
 
-        std::shared_ptr<const InstanceInfo> diagnostics;
+        std::shared_ptr<const launcher::StatusRespPacket> diagnostics;
 
         if (req.kind == launcher::kNotifyDiagnostics) {
           launcher::StatusRespPacket packet;
@@ -362,7 +362,7 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
             diag.config.name = launcher_truncate_utf8(prefix + diag.config.name, launcher::kMaxNameSize);
           }
 
-          diagnostics = std::make_shared<InstanceInfo>(std::move(packet.info));
+          diagnostics = std::make_shared<launcher::StatusRespPacket>(std::move(packet));
         }
 
         bool wake_notify = false;
@@ -406,10 +406,11 @@ bool Launcher::Impl::start_notify_rpc_server(std::string* error_msg) {
           }
 
           if (diagnostics) {
-            if (runner_ptr->process && diagnostics->units.size() == runner_ptr->member_indices.size() &&
-                diagnostics->schedulers.size() <= diagnostics->units.size() &&
-                diagnostics->dag_tasks.size() <= diagnostics->units.size() &&
-                std::all_of(diagnostics->units.begin(), diagnostics->units.end(), [impl_ptr, &rit](const auto& unit) {
+            const auto& info = diagnostics->info;
+
+            if (runner_ptr->process && info.units.size() == runner_ptr->member_indices.size() &&
+                info.schedulers.size() <= info.units.size() && info.dag_tasks.size() <= info.units.size() &&
+                std::all_of(info.units.begin(), info.units.end(), [impl_ptr, &rit](const auto& unit) {
                   const auto it = impl_ptr->unit_index_by_name.find(unit.name);
                   return it != impl_ptr->unit_index_by_name.end() &&
                          impl_ptr->units[it->second]->runner_index == rit->second;
@@ -1402,6 +1403,7 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
     runner.diagnostics.reset();
     runner.diagnostics_requested_ms = 0U;
     runner.perf_until_ms = 0U;
+    runner.routines_until_ms = 0U;
     runner.notify_owner_pid = 0;
     runner.stop_deadline.reset();
     runner.handshake_ms = 0U;
@@ -2148,8 +2150,9 @@ int run_launcher_host() {
   std::atomic<int> exit_signal{0};
   std::thread watcher([&watch_stop, &exit_signal, &launcher]() {
     const auto sample = [&launcher](std::string_view commands) {
-      if (launcher.is_running() && commands.find_first_of("DP") != std::string_view::npos) {
-        launcher.impl_->send_host_diagnostics(commands.find('P') != std::string_view::npos);
+      if (launcher.is_running() && commands.find_first_of("DPRB") != std::string_view::npos) {
+        launcher.impl_->send_host_diagnostics(commands.find_first_of("PB") != std::string_view::npos,
+                                              commands.find_first_of("RB") != std::string_view::npos);
       }
     };
 
