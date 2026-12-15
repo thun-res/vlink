@@ -151,6 +151,7 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
     error({"validate", manifest.path, "--env", "K=ok", "--env", "--json"}, "--env");
     error({"graph", manifest.path, "--json", "--overlay", "--overlay", manifest.path}, "--overlay");
     error({"--server", "graph", manifest.path, "--json"}, "--server");
+    CHECK(error({"--server", "host", "--bad", "--json"}, "--bad").at("ok") == false);
     error({"--cli", "run", manifest.path, "--dry-run", "--json"}, "--cli");
     error({"validate", manifest.path, "--group", ", ,", "--json"}, "--group");
     error({"status", "--json", "--unit"}, "--unit");
