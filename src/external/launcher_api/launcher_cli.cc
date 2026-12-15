@@ -2273,7 +2273,8 @@ static void cli_append_tui_events_section(std::string& frame, const Launcher::In
 
 static std::string cli_format_tui_filter_row(std::string_view keyword, size_t item_count, size_t inner_w) {
   const std::string cnt = std::to_string(item_count);
-  const std::string suffix = (inner_w >= 28U) ? ("_   (" + cnt + " matched)") : ("_ (" + cnt + ")");
+  const std::string suffix =
+      "\033[7m \033[27m\033[37m" + (inner_w >= 28U ? "   (" + cnt + " matched)" : " (" + cnt + ")");
   const std::string clean_kw = cli_sanitize_text(keyword);
   const size_t suffix_w = cli_display_width(suffix);
 
@@ -2286,7 +2287,7 @@ static std::string cli_format_tui_filter_row(std::string_view keyword, size_t it
   size_t remaining = cli_display_width(clean_kw);
 
   if (remaining <= budget) {
-    return "> " + clean_kw + suffix;
+    return "> \033[93m" + clean_kw + suffix;
   }
 
   size_t off = 0U;
@@ -2303,16 +2304,11 @@ static std::string cli_format_tui_filter_row(std::string_view keyword, size_t it
     off = next;
   }
 
-  return "> …" + clean_kw.substr(off) + suffix;
-}
-
-static size_t cli_tui_modal_box_width(size_t cols) noexcept {
-  return (cols > 8U) ? std::min<size_t>(cols - 2U, 100U) : std::min<size_t>(cols, 6U);
+  return "> \033[93m…" + clean_kw.substr(off) + suffix;
 }
 
 static void cli_append_tui_modal_box(std::string& frame, std::string_view title, const std::vector<std::string>& rows,
-                                     size_t cols) {
-  const size_t box_w = cli_tui_modal_box_width(cols);
+                                     size_t cols, size_t box_w) {
   const std::string lead((cols - box_w) / 2U, ' ');
   const size_t inner_w = (box_w > 4U) ? (box_w - 4U) : 1U;
   const std::string clean_title = (box_w > 10U) ? cli_clip_plain(title, box_w - 9U) : cli_clip_plain(title, inner_w);
@@ -2325,9 +2321,17 @@ static void cli_append_tui_modal_box(std::string& frame, std::string_view title,
       cols);
 
   for (const auto& m_row : rows) {
+    if (m_row.empty()) {
+      cli_append_tui_ansi_line(frame,
+                               lead + std::string(kCliAnsiModal) + "├" + cli_repeat_rule(box_w - 2U, true) + "┤" +
+                                   std::string(kCliAnsiReset),
+                               cols);
+      continue;
+    }
+
     cli_append_tui_ansi_line(frame,
                              lead + std::string(kCliAnsiModal) + "│ " +
-                                 cli_pad_right(cli_clip_plain(m_row, inner_w), inner_w) + " │" +
+                                 cli_pad_right(cli_clip_ansi(m_row, inner_w), inner_w) + " │" +
                                  std::string(kCliAnsiReset),
                              cols);
   }
@@ -2552,6 +2556,7 @@ struct CliTuiState final {
   Launcher::ControlOp confirm_op{Launcher::ControlOp::kStopUnit};
   std::string confirm_target;
   std::string confirm_prompt;
+  std::pair<int, int> confirm_size;
   std::string locked_unit;
   std::string filter_keyword;
   std::string selected_name;
@@ -2643,7 +2648,7 @@ static std::string cli_tui_header(const CliTuiState& tui, const Launcher::Instan
   return std::move(top.text);
 }
 
-static std::string cli_append_tui_modal(std::string& frame, const CliTuiState& tui, size_t cols, int item_count,
+static std::string cli_append_tui_modal(std::string& frame, CliTuiState& tui, size_t cols, int item_count,
                                         bool inline_modal) {
   std::string inline_modal_hint;
 
@@ -2651,44 +2656,76 @@ static std::string cli_append_tui_modal(std::string& frame, const CliTuiState& t
     const bool process_view = tui.panel == CliTuiPanel::kProcesses;
     std::string m_title;
     std::vector<std::string> m_rows;
-    const size_t box_w = cli_tui_modal_box_width(cols);
+    size_t max_width = 60U;
+
+    if (tui.modal == CliTuiModal::kHelp) {
+      max_width = 100U;
+    } else if (tui.modal == CliTuiModal::kConfirm) {
+      max_width = std::max(max_width, cli_display_width(tui.confirm_target) + 4U);
+    }
+
+    const size_t box_w = std::min(cols > 4U ? cols - 4U : cols, max_width);
     const size_t inner_w = (box_w > 4U) ? (box_w - 4U) : 1U;
 
     if (tui.modal == CliTuiModal::kConfirm) {
+      const auto& target = tui.confirm_target;
+      bool fits = false;
+
       if (inline_modal) {
-        inline_modal_hint = "[y/n] " + tui.confirm_prompt;
+        inline_modal_hint = tui.confirm_prompt + " " + target + " (Y/N)";
+        fits = !target.empty() && cli_display_width(inline_modal_hint) <= cols;
+
+        if (!fits) {
+          inline_modal_hint = "Esc Cancel  Widen terminal";
+        }
       } else {
-        m_title = "Confirm action";
-        m_rows.push_back(tui.confirm_prompt);
-        m_rows.emplace_back(inner_w >= 38U ? "[y / Enter] Confirm   [n / Esc] Cancel" : "y Confirm   n Cancel");
+        m_title = tui.confirm_prompt;
+        m_rows.push_back(cli_clip_plain(target, inner_w));
+        fits = !target.empty() && box_w >= m_title.size() + 9U && m_rows.front() == target;
+
+        if (fits) {
+          m_rows.emplace_back(inner_w >= 38U ? "[y / Enter] Confirm   [n / Esc] Cancel" : "Y/N");
+        } else {
+          m_rows.emplace_back(inner_w >= 26U ? "Esc Cancel  Widen terminal" : "Esc Cancel");
+        }
       }
+
+      tui.confirm_size =
+          fits ? std::make_pair(static_cast<int>(cols + 1U), tui.last_rows_total) : std::pair<int, int>{};
     } else if (tui.modal == CliTuiModal::kFilter) {
       if (inline_modal) {
         inline_modal_hint = cli_format_tui_filter_row(tui.filter_keyword, static_cast<size_t>(item_count), cols);
       } else {
-        m_title = "Live Filter";
+        if (process_view) {
+          m_title = "Filter Processes";
+        } else if (tui.panel == CliTuiPanel::kSchedulers) {
+          m_title = "Filter Schedulers";
+        } else {
+          m_title = tui.group_view ? "Filter Groups" : "Filter Units";
+        }
+
         m_rows.push_back(cli_format_tui_filter_row(tui.filter_keyword, static_cast<size_t>(item_count), inner_w));
-        m_rows.emplace_back(inner_w >= 52U ? "[Enter] Keep Filter   [Backspace] Edit   [Esc] Clear"
-                                           : "Enter Keep  Esc Clear");
+        m_rows.emplace_back();
+        m_rows.emplace_back(inner_w >= 36U ? "Backspace: edit   Enter/Esc: close" : "Enter/Esc: close");
       }
     } else if (inline_modal) {
-      inline_modal_hint = cols < 34 ? "Esc Close" : "Esc Close  ↑↓ Nav  / Search";
+      inline_modal_hint = cols < 12U ? "Esc Close" : "Esc Close  Help needs 10 rows";
     } else if (tui.panel == CliTuiPanel::kNone && inner_w >= 39U && inner_w < 70U) {
       m_title = "Controls";
       m_rows.emplace_back("1 Units  2 Groups  3 Sched  4 Processes");
       m_rows.emplace_back("s Start  x Stop  r Restart  d Detail");
       m_rows.emplace_back("Shared host actions affect the group.");
-      m_rows.emplace_back("/ Search  f State  o Sort  e Events");
+      m_rows.emplace_back("i Filter  f State  o Sort  e Events");
     } else if (inner_w < 39U || (tui.panel != CliTuiPanel::kNone && inner_w < 76U)) {
       m_title = "Views";
       m_rows.emplace_back("1 Units  2 Groups");
       m_rows.emplace_back("3 Schedulers  4 Processes");
-      m_rows.emplace_back("↑↓ Row  Enter Detail  / Search");
+      m_rows.emplace_back("↑↓ Row  Enter Detail  i Filter");
       m_rows.emplace_back(process_view ? "o Sort CPU/RSS/PID" : "Space Pause  . Refresh");
     } else if (process_view) {
       m_title = "Processes (read-only)";
       m_rows.emplace_back("1 Units   2 Groups   3 Schedulers   p Back   ↑↓ Select   Enter/d Detail");
-      m_rows.emplace_back("o Sort by CPU, RSS or PID   / Search PID or unit   One row per process");
+      m_rows.emplace_back("o Sort by CPU, RSS or PID   i Filter PID or unit   One row per process");
       m_rows.emplace_back("100% = one core. CPU requires two samples. RSS is resident memory in MiB.");
       m_rows.emplace_back("Space Pause   . Refresh   +/- Rate   q Quit   - Unavailable");
     } else if (tui.panel == CliTuiPanel::kSchedulers) {
@@ -2697,17 +2734,17 @@ static std::string cli_append_tui_modal(std::string& frame, const CliTuiState& t
       m_rows.emplace_back("QUEUED waits for dispatch. PENDING includes running worker tasks.");
       m_rows.emplace_back("CPU! / OS! unapplied   OVER budget exceeded   STEP current or last");
       m_rows.emplace_back(tui.perf ? "Detail shows the task with highest p99. n = samples in the window."
-                                   : "Space Pause   . Refresh   +/- Rate   / Search name or unit   q Quit");
+                                   : "Space Pause   . Refresh   +/- Rate   i Filter name or unit   q Quit");
     } else {
       m_title = "VLink Launcher TUI Help";
       m_rows.emplace_back("1 Units  2/g Groups  3/t Schedulers  4/p Processes");
       m_rows.emplace_back("↑↓ Select  ←→ Page  Enter/d Detail  e Events  q Quit");
       m_rows.emplace_back("s Start  x Stop  r Restart  (shared host affects the group)");
-      m_rows.emplace_back("/ Search  f State  o Sort  c Compact  Space Pause  . Refresh  +/- Rate");
+      m_rows.emplace_back("i Filter  f State  o Sort  c Compact  Space Pause  . Refresh  +/- Rate");
     }
 
     if (!inline_modal) {
-      cli_append_tui_modal_box(frame, m_title, m_rows, cols);
+      cli_append_tui_modal_box(frame, m_title, m_rows, cols, box_w);
     }
   }
 
@@ -2748,7 +2785,7 @@ static std::string cli_tui_summary(const CliTuiState& tui, const Launcher::Insta
       key('e', tui.show_events);
     }
 
-    key('/', !tui.filter_keyword.empty());
+    key('i', !tui.filter_keyword.empty());
     keys += "? q ]";
     summary.add(keys, {}, {});
   }
@@ -2935,6 +2972,8 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
 
   Utils::start_detect_keyboard(
       [&tui, &dispatch_action](const std::string& key) {
+        const auto confirm_size = (key == "y" || key == "enter") ? Utils::get_terminal_size() : std::pair<int, int>{};
+
         {
           std::lock_guard lock(tui.mtx);
 
@@ -2943,11 +2982,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
           }
 
           if (tui.modal == CliTuiModal::kFilter) {
-            if (key == "esc") {
-              tui.filter_keyword.clear();
-              tui.reset_selection();
-              tui.modal = CliTuiModal::kNone;
-            } else if (key == "enter") {
+            if (key == "enter" || key == "esc") {
               tui.modal = CliTuiModal::kNone;
             } else if (key == "backspace") {
               while (!tui.filter_keyword.empty() &&
@@ -2970,7 +3005,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
 
             tui.dirty = true;
           } else if (tui.modal == CliTuiModal::kConfirm) {
-            if (key == "y" || key == "enter") {
+            if (confirm_size.first > 0 && tui.confirm_size == confirm_size) {
               const Launcher::ControlOp op = tui.confirm_op;
               tui.modal = CliTuiModal::kNone;
               tui.confirm_prompt.clear();
@@ -3146,8 +3181,14 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
               } else {
                 const auto& sel = tui.visible_rows[static_cast<size_t>(tui.selected_idx)];
                 const bool shared = !tui.group_view && sel.colocated_count > 0U && !sel.group.empty();
+                const auto& target = shared ? sel.group : sel.name;
 
-                if (key == "s" && !shared) {
+                if (cli_sanitize_text(target) != target) {
+                  tui.has_toast = true;
+                  (void)tui.toast_timer.restart();
+                  tui.toast_color = std::string(kCliAnsiYellow);
+                  tui.toast_text = "Cannot display the exact target name. Use the CLI.";
+                } else if (key == "s" && !shared) {
                   const Launcher::ControlOp op =
                       tui.group_view ? Launcher::ControlOp::kStartGroup : Launcher::ControlOp::kStartUnit;
                   dispatch_action(op, sel.name, tui.group_view ? "Starting group" : "Starting unit");
@@ -3165,13 +3206,14 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
                     tui.confirm_op = group ? Launcher::ControlOp::kRestartGroup : Launcher::ControlOp::kRestartUnit;
                   }
 
-                  tui.confirm_target = shared ? sel.group : sel.name;
-                  tui.confirm_prompt = verb + (group ? " group '" : " unit '") + tui.confirm_target + "'?";
+                  tui.confirm_target = target;
+                  tui.confirm_prompt = verb + (group ? " group?" : " unit?");
 
                   if (shared) {
-                    tui.confirm_prompt += " Unit '" + sel.name + "' shares its host.";
+                    tui.confirm_prompt += " (shared host)";
                   }
 
+                  tui.confirm_size = {};
                   tui.modal = CliTuiModal::kConfirm;
                 }
               }
@@ -3238,7 +3280,8 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         const bool drawer_fits = (req_drawer > 0) && (tui.last_rows_total >= kTuiMinRows + req_drawer);
 
         if (tui.show_events && drawer_fits) {
-          max_events = tui.selected_idx >= 0 ? kLauncherMaxLifecycleEvents : kTuiRecentEventCount;
+          max_events =
+              tui.selected_idx >= 0 || !tui.locked_unit.empty() ? kLauncherMaxLifecycleEvents : kTuiRecentEventCount;
         }
 
         want_dag = tui.panel == CliTuiPanel::kSchedulers || (tui.panel == CliTuiPanel::kNone && !tui.group_view &&
@@ -3475,11 +3518,13 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
 
       if (tui.modal == CliTuiModal::kHelp) {
         raw_modal_lines = 6;
+      } else if (tui.modal == CliTuiModal::kFilter) {
+        raw_modal_lines = 5;
       } else if (tui.modal != CliTuiModal::kNone) {
         raw_modal_lines = 4;
       }
 
-      const bool inline_modal = (raw_modal_lines > 0) && (rows_total < kTuiMinRows + raw_modal_lines);
+      const bool inline_modal = raw_modal_lines > 0 && (rows_total < kTuiMinRows + raw_modal_lines || cols < 12);
       const int modal_lines = inline_modal ? 0 : raw_modal_lines;
       const int cand_drawer = tui.drawer_height();
       const bool allow_drawer = (cand_drawer > 0) && (rows_total >= kTuiMinRows + cand_drawer + modal_lines);
@@ -3577,12 +3622,12 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         if (tui.show_events) {
           CliEventFilter filter;
 
-          if (tui.selected_idx >= 0) {
-            if (tui.group_view) {
-              filter.group = tui.selected_name;
-            } else {
-              filter.unit = tui.selected_name;
-            }
+          if (tui.selected_idx < 0) {
+            filter.unit = tui.locked_unit;
+          } else if (tui.group_view) {
+            filter.group = tui.selected_name;
+          } else {
+            filter.unit = tui.selected_name;
           }
 
           cli_append_tui_events_section(frame, info, filter, static_cast<size_t>(cols));
@@ -3598,7 +3643,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
       if (!inline_modal_hint.empty()) {
         footer_bar =
             std::string(kCliAnsiModal) +
-            cli_pad_right(cli_clip_plain(inline_modal_hint, static_cast<size_t>(cols)), static_cast<size_t>(cols)) +
+            cli_pad_right(cli_clip_ansi(inline_modal_hint, static_cast<size_t>(cols)), static_cast<size_t>(cols)) +
             std::string(kCliAnsiReset);
       } else if (tui.modal == CliTuiModal::kHelp) {
         footer_bar.append(kCliAnsiDim).append("Esc Close Help").append(kCliAnsiReset);
@@ -3619,6 +3664,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
       cli_append_clipped_ansi(frame, footer_bar, static_cast<size_t>(cols));
       frame += "\033[K\033[J";
 
+      const auto confirm_size = std::exchange(tui.confirm_size, {});
       tui.dirty = false;
       lock.unlock();
 
@@ -3635,6 +3681,14 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
 
         cli_write_stdout(update);
         prev_frame.swap(frame);
+      }
+
+      if (confirm_size.first > 0) {
+        std::lock_guard guard(tui.mtx);
+
+        if (!tui.dirty && tui.modal == CliTuiModal::kConfirm) {
+          tui.confirm_size = confirm_size;
+        }
       }
 
       if (query == CliTuiQuery::kIdle || query == CliTuiQuery::kPending) {
