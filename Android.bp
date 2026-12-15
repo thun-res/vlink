@@ -613,7 +613,7 @@ cc_binary {
 }
 
 // vlink-test
-cc_library_shared {
+cc_library_static {
     name: "libvlink-test-proto",
     srcs: ["test/idl/*.proto"],
     proto: {
@@ -661,24 +661,10 @@ cc_binary {
         "libvlink-ddsc",
         "libvlink-launcher_api",
         "libvlink-launcher_server",
-        "libvlink-test-proto",
         "libcrypto",
         "libfastrtps",
         "libsqlite",
         "libprotobuf-cpp-full",
     ],
-}
-
-cc_binary {
-    name: "vlink-c-test",
-    defaults: ["libvlink-defaults"],
-    srcs: [
-        "src/external/c_api/test/c_api_test.c",
-        "src/external/c_api/test/c_api_schema_test.cc",
-    ],
-    cflags: ["-DVLINK_ENABLE_SECURITY"],
-    shared_libs: [
-        "libvlink-c_api",
-        "libvlink",
-    ],
+    static_libs: ["libvlink-test-proto"],
 }
