@@ -27,6 +27,12 @@
 
 #include <doctest/doctest.h>
 
+#ifdef __ANDROID__
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -46,6 +52,36 @@
 #include "./base/utils.h"
 
 namespace {
+
+#ifdef __ANDROID__
+struct LogPipe final {
+  int fds[2]{-1, -1};
+
+  explicit LogPipe(const std::filesystem::path& path) {
+    REQUIRE(::pipe(fds) == 0);
+    std::filesystem::create_symlink("/proc/self/fd/" + std::to_string(fds[1]), path);
+  }
+
+  void disconnect(vlink::LoggerBackend& backend) {
+    auto blocked = backend.invoke_task([] {
+      sigset_t signals;
+      ::sigemptyset(&signals);
+      ::sigaddset(&signals, SIGPIPE);
+      return ::pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+    });
+    REQUIRE(blocked.get() == 0);
+    ::close(fds[0]);
+    fds[0] = -1;
+  }
+
+  ~LogPipe() {
+    if (fds[0] >= 0) {
+      ::close(fds[0]);
+    }
+    ::close(fds[1]);
+  }
+};
+#endif
 
 std::filesystem::path backend_test_dir(const std::string& name) {
   auto path = std::filesystem::path(vlink::Utils::get_tmp_dir()) / "vlink-logger-backend-tests" / name;
@@ -915,7 +951,11 @@ TEST_SUITE("base-LoggerBackend") {
   TEST_CASE("write failure notifies once and isolates a throwing error handler") {
     const auto directory = backend_test_dir("write-failure");
     const auto file = directory / "logger_backend_test.log";
+#ifdef __ANDROID__
+    LogPipe pipe(file);
+#else
     std::filesystem::create_symlink("/dev/full", file);
+#endif
     auto config = backend_config(directory);
     config.append = true;
     std::atomic_size_t errors{0U};
@@ -924,6 +964,9 @@ TEST_SUITE("base-LoggerBackend") {
       throw std::runtime_error("test error handler failure");
     });
 
+#ifdef __ANDROID__
+    pipe.disconnect(backend);
+#endif
     REQUIRE(backend.log(vlink::Logger::kInfo, "record rejected by full device"));
     backend.flush();
 
@@ -1144,11 +1187,18 @@ TEST_SUITE("base-LoggerBackend") {
 #if defined(__linux__)
   TEST_CASE("disk full permanently rejects writes but permits backtrace salvage") {
     const auto path = backend_test_dir("disk-full");
+#ifdef __ANDROID__
+    LogPipe pipe(path / "logger_backend_test.log");
+#else
     std::filesystem::create_symlink("/dev/full", path / "logger_backend_test.log");
+#endif
     auto config = backend_config(path);
     config.append = true;
     std::atomic<int> errors{0};
     LoggerBackend backend(std::move(config), [&](std::string_view) { errors.fetch_add(1, std::memory_order_relaxed); });
+#ifdef __ANDROID__
+    pipe.disconnect(backend);
+#endif
     backend.enable_backtrace(4);
     REQUIRE(backend.log(Logger::kInfo, "retained-before-full"));
     REQUIRE(backend.log(Logger::kError, "disk-full-trigger"));
