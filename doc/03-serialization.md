@@ -231,6 +231,8 @@ static_assert(vlink::Serializer::get_type_of<SomeipMessage>() == vlink::Serializ
 
 支持标量、无符号定宽枚举、UTF-8/UTF-16 字符串、`vlink::Bytes`、`vector`、`array`、map、variant、
 宏声明的嵌套结构和多维容器；`std::optional` 仅用于 TLV 成员。
+定宽标量数组按配置的字节序批量读写。直接使用 `Writer::append_array` 或 `Reader::read_array` 时，
+传入元素个数和单个元素的字节数（2、4 或 8）。
 
 AUTOSAR R25-11 部署规则如下：
 

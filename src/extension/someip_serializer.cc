@@ -23,6 +23,12 @@
 
 #include "./extension/someip_serializer.h"
 
+#include "./version.h"
+
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -40,6 +46,63 @@ static constexpr uint8_t kUtf16BomBig[] = {0xFE, 0xFF};
 static constexpr uint8_t kUtf16BomLittle[] = {0xFF, 0xFE};
 static constexpr size_t kUtf16UnitSize = 2U;
 static constexpr size_t kHeaderSize = 16U;
+
+template <size_t WidthT>
+static void swap_array(uint8_t* dest, const uint8_t* data, size_t size) noexcept {
+  size_t i = 0U;
+
+#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_SSSE3
+  using Batch = xsimd::batch<uint8_t>;
+
+  struct Reverse {
+    static constexpr uint8_t get(size_t index, size_t) noexcept { return static_cast<uint8_t>(index ^ (WidthT - 1U)); }
+  };
+
+#if defined(__clang__) && XSIMD_WITH_AVX2
+  constexpr size_t kMinWidth = 4U;
+#else
+  constexpr size_t kMinWidth = 2U;
+#endif
+  constexpr auto kMask = xsimd::make_batch_constant<uint8_t, Reverse>();
+
+  for (; WidthT >= kMinWidth && size - i >= Batch::size; i += Batch::size) {
+    xsimd::swizzle(Batch::load_unaligned(data + i), kMask).store_unaligned(dest + i);
+  }
+#elif defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+  using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
+
+  for (; size - i >= Batch::size; i += Batch::size) {
+    const auto words = xsimd::bitwise_cast<uint16_t>(Batch::load_unaligned(data + i));
+    auto swapped = (words << 8) | (words >> 8);
+
+    if constexpr (WidthT == 4U) {
+      using Mask = xsimd::batch_constant<uint16_t, Batch::arch_type, 1, 0, 3, 2, 5, 4, 7, 6>;
+      swapped = xsimd::swizzle(swapped, Mask{});
+    } else if constexpr (WidthT == 8U) {
+      using Mask = xsimd::batch_constant<uint16_t, Batch::arch_type, 3, 2, 1, 0, 7, 6, 5, 4>;
+      swapped = xsimd::swizzle(swapped, Mask{});
+    }
+
+    xsimd::bitwise_cast<uint8_t>(swapped).store_unaligned(dest + i);
+  }
+#endif
+
+  for (; i < size; i += WidthT) {
+    std::reverse_copy(data + i, data + i + WidthT, dest + i);
+  }
+}
+
+static void copy_array(uint8_t* dest, const uint8_t* data, size_t size, size_t width, Endian endian) noexcept {
+  if ((endian == Endian::kBig) == Bytes::is_big_endian()) {
+    std::memcpy(dest, data, size);
+  } else if (width == 2U) {
+    swap_array<2U>(dest, data, size);
+  } else if (width == 4U) {
+    swap_array<4U>(dest, data, size);
+  } else {
+    swap_array<8U>(dest, data, size);
+  }
+}
 
 // Writer
 Writer::Writer(uint8_t* data, size_t capacity, size_t alignment, Endian endian) noexcept
@@ -63,6 +126,22 @@ bool Writer::append(const uint8_t* data, size_t size) noexcept {
 
   if (data_ && size > 0U) {
     std::memcpy(data_ + position_, data, size);
+  }
+
+  position_ += size;
+
+  return true;
+}
+
+bool Writer::append_array(const void* data, size_t count, size_t width) noexcept {
+  if VUNLIKELY ((width != 2U && width != 4U && width != 8U) || count > (capacity_ - position_) / width) {
+    return false;
+  }
+
+  const size_t size = count * width;
+
+  if (data_ && size > 0U) {
+    copy_array(data_ + position_, static_cast<const uint8_t*>(data), size, width, endian_);
   }
 
   position_ += size;
@@ -170,6 +249,23 @@ bool Reader::read(uint8_t* data, size_t size, size_t end) noexcept {
 
   if (size > 0U) {
     std::memcpy(data, data_ + position_, size);
+  }
+
+  position_ += size;
+
+  return true;
+}
+
+bool Reader::read_array(void* data, size_t count, size_t width, size_t end) noexcept {
+  if VUNLIKELY ((width != 2U && width != 4U && width != 8U) || end > size_ || position_ > end ||
+                count > (end - position_) / width) {
+    return false;
+  }
+
+  const size_t size = count * width;
+
+  if (size > 0U) {
+    copy_array(static_cast<uint8_t*>(data), data_ + position_, size, width, endian_);
   }
 
   position_ += size;

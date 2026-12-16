@@ -157,6 +157,16 @@ class VLINK_EXPORT Writer final {
   [[nodiscard]] bool append(const uint8_t* data, size_t size) noexcept;
 
   /**
+   * @brief Appends scalar elements in the configured byte order.
+   *
+   * @param data   Source elements outside the output buffer, ignored in size-only mode.
+   * @param count  Number of elements to append.
+   * @param width  Element width in bytes, either 2, 4, or 8.
+   * @return @c true on success; @c false for an invalid width or insufficient capacity.
+   */
+  [[nodiscard]] bool append_array(const void* data, size_t count, size_t width) noexcept;
+
+  /**
    * @brief Appends zero-filled padding, or just advances a size-only cursor.
    *
    * @param size  Number of padding bytes.
@@ -289,6 +299,17 @@ class VLINK_EXPORT Reader final {
    * @return @c true on success; @c false when the requested range is invalid.
    */
   [[nodiscard]] bool read(uint8_t* data, size_t size, size_t end) noexcept;
+
+  /**
+   * @brief Reads scalar elements in the configured byte order.
+   *
+   * @param data   Destination for @p count elements outside the input buffer.
+   * @param count  Number of elements to read.
+   * @param width  Element width in bytes, either 2, 4, or 8.
+   * @param end    Exclusive enclosing boundary, not greater than @c size().
+   * @return @c true on success; @c false for an invalid width or range.
+   */
+  [[nodiscard]] bool read_array(void* data, size_t count, size_t width, size_t end) noexcept;
 
   /**
    * @brief Advances by @p size bytes without exceeding @p end.
@@ -758,6 +779,18 @@ template <typename T>
   }
 
   return 0U;
+}
+
+template <typename T>
+[[nodiscard]] constexpr bool is_array_scalar() noexcept {
+  if constexpr (std::is_enum_v<T>) {
+    using UnderlyingType = std::underlying_type_t<T>;
+    return !std::is_volatile_v<T> && std::is_unsigned_v<UnderlyingType> && is_array_scalar<UnderlyingType>();
+  }
+
+  return std::is_same_v<T, uint16_t> || std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t> ||
+         std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t> ||
+         std::is_same_v<T, float> || std::is_same_v<T, double>;
 }
 
 template <typename T>
@@ -1578,11 +1611,22 @@ inline bool read_value_body(Reader& reader, std::vector<T, AllocatorT>& value, s
   if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
     static constexpr size_t kElementSize = sizeof(T);
 
+    if VUNLIKELY (end > reader.size() || reader.position() > end) {
+      return false;
+    }
+
     const size_t byte_length = end - reader.position();
     const size_t element_count = byte_length / kElementSize;
 
     if VUNLIKELY (byte_length % kElementSize != 0U && element_count < MaxT) {
       return false;
+    }
+
+    if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+      value.resize(element_count < MaxT ? element_count : MaxT);
+
+      return reader.read_array(value.data(), value.size(), kElementSize, end) &&
+             reader.skip(end - reader.position(), end);
     }
 
     value.reserve(element_count < MaxT ? element_count : MaxT);
@@ -1644,6 +1688,10 @@ inline bool read_value_body(Reader& reader, std::array<T, SizeT>& value, size_t 
                             std::index_sequence<InnerLenT...> = {}) noexcept {
   if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
     return reader.read(value.data(), SizeT, end);
+  }
+
+  if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+    return reader.read_array(value.data(), SizeT, sizeof(T), end);
   }
 
   for (size_t index = 0U; index < SizeT; ++index) {
@@ -2008,6 +2056,10 @@ inline bool write_value_body(Writer& writer, const std::vector<T, AllocatorT>& v
     return writer.append(value.data(), value.size());
   }
 
+  if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+    return writer.append_array(value.data(), value.size(), sizeof(T));
+  }
+
   for (size_t index = 0U; index < value.size(); ++index) {
     const size_t element_position = writer.position();
 
@@ -2044,6 +2096,10 @@ inline bool write_value_body(Writer& writer, const std::array<T, SizeT>& value,
                              std::index_sequence<InnerLenT...> = {}) noexcept {
   if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
     return writer.append(value.data(), SizeT);
+  }
+
+  if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+    return writer.append_array(value.data(), SizeT, sizeof(T));
   }
 
   for (size_t index = 0U; index < SizeT; ++index) {
