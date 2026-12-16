@@ -525,12 +525,19 @@ TEST_SUITE("impl-Url") {
 
 #ifdef VLINK_SUPPORT_DDSC
     if (child_case == "dds-bind") {
+      const auto resolution = Url::inspect_transport("dds://bind/topic", "intra");
+      CHECK_EQ(resolution.scheme, "ddsc");
+      CHECK_EQ(resolution.binding, "VLINK_DDS_BIND");
+      CHECK_FALSE(resolution.remapped);
       Url url("dds://bind/topic");
       CHECK_EQ(url.get_transport_type(), TransportType::kDdsc);
       return;
     }
 
     if (child_case == "intra-bind") {
+      const auto resolution = Url::inspect_transport("", "intra");
+      CHECK_EQ(resolution.scheme, "ddsc");
+      CHECK_EQ(resolution.binding, "VLINK_INTRA_BIND");
       Url url("intra://bind/topic");
       CHECK_EQ(url.get_transport_type(), TransportType::kDdsc);
       return;

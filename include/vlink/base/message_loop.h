@@ -43,8 +43,7 @@
  * immediately, and @c kBlockStrategy waits for capacity on lock-based queues or retries indefinitely
  * on the lock-free queue.  Idle dispatch may briefly spin before sleeping on a condition
  * variable and is independent of @c Strategy.  A blocking post issued from the
- * @c run() / @c async_run() thread into its own full queue is rejected instead of waiting on
- * itself; a thread driving @c spin_once() is not recognised, so it must not issue such a post.
+ * @c run(), @c async_run() or @c spin_once() thread into its own full queue is rejected.
  *
  * @par Lifecycle diagram
  *
@@ -288,7 +287,7 @@ class VLINK_EXPORT MessageLoop {
   /**
    * @brief Runs the loop on the calling thread until @c quit is requested.
    *
-   * @return @c true after a normal exit; @c false when the loop is already running or a manual @c spin_once is active.
+   * @return @c true after a normal exit; @c false while another run, manual spin or shutdown is active.
    */
   bool run();
 
@@ -297,8 +296,7 @@ class VLINK_EXPORT MessageLoop {
    *
    * @details The default task dispatcher logs unhandled @c std::exception errors and continues processing tasks.
    *
-   * @return @c true when the thread was started; @c false when the loop is already running or a manual @c spin_once is
-   *         active.
+   * @return @c true when the thread was started; @c false while another run, manual spin or shutdown is active.
    */
   bool async_run();
 
@@ -682,6 +680,9 @@ class VLINK_EXPORT MessageLoop {
     const CancellationToken* token{nullptr};
     uint64_t generation{0U};
     std::vector<Callback>* dropped{nullptr};
+    const std::atomic<uint32_t>* attachment_state{nullptr};
+    uint32_t detaching_bit{0U};
+    bool* detached{nullptr};
   };
 
   bool push_task(Callback&& callback, uint16_t priority, bool droppable = true,
@@ -723,6 +724,7 @@ class VLINK_EXPORT MessageLoop {
   friend struct CoroutineTarget;
   friend Timer;
   friend class MultiLoop;
+  friend class NodeImpl;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 

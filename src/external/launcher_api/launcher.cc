@@ -52,7 +52,6 @@
 
 #include "./launcher_cli.h"
 #include "./launcher_server_common.h"
-#include "private/url_resolution.h"
 
 static void add_manifest_args(argparse::ArgumentParser& cmd) {
   cmd.add_argument("config").help("Path to TOML launch manifest");
@@ -927,7 +926,7 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
     const auto channel = [&tr, &check, &linked, &enabled, &prefix, &checks, autoload, json_mode](
                              std::string_view name, const std::string& url, bool custom) {
       const auto requested = custom ? vlink::launcher::extract_url_scheme(url) : prefix;
-      const auto resolution = vlink::inspect_url_transport(url, tr.scheme);
+      const auto resolution = vlink::Url::inspect_transport(url, tr.scheme);
       const auto effective = resolution.scheme;
 
       if (!vlink::launcher::is_valid_transport_scheme(effective)) {

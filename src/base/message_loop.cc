@@ -47,8 +47,6 @@
 
 #ifdef _WIN32
 #include <Windows.h>
-
-#include "./private/windows_thread.h"
 #undef min
 #undef max
 #endif
@@ -171,6 +169,7 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::atomic_bool is_running{false};
   std::atomic<ConsumerState> consumer_state{kIdle};
   std::atomic<QuitMode> quit_mode{kOpen};
+  size_t pending_quits{0U};
   alignas(64) std::atomic_bool is_busy{false};
   alignas(64) std::atomic_bool wakeup_pending{false};
   alignas(64) std::atomic_bool lockfree_sleeping{false};
@@ -382,6 +381,7 @@ bool MessageLoop::spin_once(bool block) {
         owner->finish_batch(false);
       }
 
+      owner->impl_->thread_id.store({}, std::memory_order_release);
       owner->impl_->consumer_state.store(Impl::kIdle, std::memory_order_release);
     }
   } guard;
@@ -402,6 +402,7 @@ bool MessageLoop::spin_once(bool block) {
     }
 
     guard.owner = this;
+    impl_->thread_id.store(std::this_thread::get_id(), std::memory_order_release);
   }
 
   bool processed = false;
@@ -731,24 +732,31 @@ bool MessageLoop::do_run(bool asynchronous) {
     return false;
   }
 
-  impl_->is_running.store(true, std::memory_order_release);
-
   if (asynchronous && impl_->thread.joinable()) {
     impl_->thread.join();
   }
 
-  if (impl_->type == kLockfreeType && impl_->lockfree_needs_reset.exchange(false, std::memory_order_acq_rel)) {
+  {
     std::lock_guard lock(impl_->mtx);
-    const auto max_task_count = get_max_task_count();
-    impl_->lockfree_queue.emplace(max_task_count);
-    impl_->lockfree_task_count.store(0U, std::memory_order_release);
-  }
 
-  if (impl_->is_quitting()) {
-    impl_->alive_state->generation.fetch_add(1U, std::memory_order_release);
-  }
+    if VUNLIKELY (impl_->pending_quits != 0U) {
+      impl_->consumer_state.store(Impl::kIdle, std::memory_order_release);
+      return false;
+    }
 
-  impl_->quit_mode.store(Impl::kOpen, std::memory_order_release);
+    if (impl_->type == kLockfreeType && impl_->lockfree_needs_reset.exchange(false, std::memory_order_acq_rel)) {
+      const auto max_task_count = get_max_task_count();
+      impl_->lockfree_queue.emplace(max_task_count);
+      impl_->lockfree_task_count.store(0U, std::memory_order_release);
+    }
+
+    if (impl_->is_quitting()) {
+      impl_->alive_state->generation.fetch_add(1U, std::memory_order_release);
+    }
+
+    impl_->quit_mode.store(Impl::kOpen, std::memory_order_release);
+    impl_->is_running.store(true, std::memory_order_release);
+  }
 
   if (asynchronous) {
     try {
@@ -771,7 +779,7 @@ bool MessageLoop::do_run(bool asynchronous) {
 
 #ifdef _WIN32
   HANDLE handle = nullptr;
-  const auto source = windows_thread_handle(asynchronous ? &impl_->thread : nullptr);
+  const auto source = Utils::windows_thread_handle(asynchronous ? &impl_->thread : nullptr);
   const BOOL ok =
       ::DuplicateHandle(::GetCurrentProcess(), source, ::GetCurrentProcess(), &handle, SYNCHRONIZE, FALSE, 0);
   impl_->thread_handle.reset(ok != FALSE ? handle : nullptr);
@@ -795,6 +803,7 @@ bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
       return false;
     }
 
+    ++impl_->pending_quits;
     impl_->quit_mode.store(force ? Impl::kForceQuit : Impl::kQuit, std::memory_order_seq_cst);
     impl_->unlock_and_wake_delays(lock);
   }
@@ -810,6 +819,11 @@ bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
   if (impl_->type == kLockfreeType) {
     impl_->lockfree_queue->notify_to_quit();
     impl_->lockfree_needs_reset.store(true, std::memory_order_release);
+  }
+
+  {
+    std::lock_guard lock(impl_->mtx);
+    --impl_->pending_quits;
   }
 
   impl_->cv.notify_all();
@@ -916,7 +930,7 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
   std::vector<Callback> local_drops;
   auto& dropped_tasks = submission && submission->dropped ? *submission->dropped : local_drops;
 
-  auto is_cancelled = [this, submission]() -> bool {
+  auto is_cancelled = [this, submission](bool report_detach = true) -> bool {
     if (submission == nullptr) {
       return false;
     }
@@ -925,8 +939,18 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
       return submission->handle->state() == TaskExecutionState::kCancelled;
     }
 
-    return impl_->alive_state->generation.load(std::memory_order_acquire) != submission->generation ||
-           (submission->token && submission->token->is_cancellation_requested());
+    if (impl_->alive_state->generation.load(std::memory_order_acquire) != submission->generation ||
+        (submission->token && submission->token->is_cancellation_requested())) {
+      return true;
+    }
+
+    if (submission->attachment_state &&
+        (submission->attachment_state->load(std::memory_order_acquire) & submission->detaching_bit) != 0U) {
+      *submission->detached = report_detach;
+      return true;
+    }
+
+    return false;
   };
 
   auto reject = [submission]() -> bool {
@@ -958,14 +982,17 @@ bool MessageLoop::push_task(Callback&& callback, uint16_t priority, bool droppab
     }
 
     auto capacity_available = [this, &is_cancelled, &has_capacity, overflow_policy, strategy]() {
-      return impl_->is_quitting() || is_cancelled() || has_capacity() ||
+      return impl_->is_quitting() || is_cancelled(false) || has_capacity() ||
              (overflow_policy != TaskOverflowPolicy::kBlock &&
               (strategy == kPopStrategy || impl_->strategy.load(std::memory_order_acquire) != strategy));
     };
 
     impl_->block_waiter_count.fetch_add(1U, std::memory_order_relaxed);
 
-    if (block && !(submission && submission->token && submission->token->valid()) && impl_->type != kLockfreeType) {
+    const bool cancellable =
+        submission && (submission->attachment_state || (submission->token && submission->token->valid()));
+
+    if (block && !cancellable && impl_->type != kLockfreeType) {
       impl_->capacity_cv.wait(lock, capacity_available);
     } else {
       (void)impl_->capacity_cv.wait_for(lock, std::chrono::milliseconds(1), capacity_available);
@@ -1557,7 +1584,7 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
   std::unique_lock lock(impl_->mtx);
   uint32_t burst_batches = 0U;
 
-  for (;;) {
+  while (!impl_->is_quitting()) {
     impl_->is_busy.store(true, std::memory_order_release);
     impl_->task_seq = 0;
     temp_queue.swap(impl_->normal_queue.value());
@@ -1599,10 +1626,7 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
     lock.lock();
 
     if VUNLIKELY (impl_->is_quitting()) {
-      lock.unlock();
-      drop_pending_tasks();
-      temp_queue.clear();
-      return false;
+      break;
     }
 
     if (block && reuse_queue && impl_->timer_set.empty() && !impl_->normal_queue->empty() &&
@@ -1642,6 +1666,11 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
       return true;
     }
   }
+
+  lock.unlock();
+  drop_pending_tasks();
+  temp_queue.clear();
+  return false;
 }
 
 bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
@@ -1652,11 +1681,11 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
   uint32_t busy_spins = 0U;
   static constexpr uint32_t kMaxLockfreePopYields = 64U;
 
-  for (;;) {
+  while (!impl_->is_quitting()) {
     bool end_batch = false;
     uint32_t dispatched = 0U;
 
-    while (impl_->quit_mode.load(std::memory_order_acquire) != Impl::kForceQuit) {
+    for (;;) {
       Impl::LockfreeTaskTuple temp_task;
 
       if (!impl_->lockfree_queue->try_pop<Impl::LockfreeQueue::kNoBehavior>(temp_task)) {
@@ -1680,6 +1709,11 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
       busy_spins = 0U;
       had_work = true;
       release_lockfree_task();
+
+      if VUNLIKELY (impl_->is_quitting()) {
+        end_batch = true;
+        break;
+      }
 
       auto&& [start_time, task] = std::move(temp_task);
 
@@ -1722,13 +1756,7 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
 
   std::unique_lock lock(impl_->mtx);
 
-  const auto quit_mode = impl_->quit_mode.load(std::memory_order_acquire);
-
-  if VUNLIKELY (quit_mode != Impl::kOpen) {
-    if (quit_mode != Impl::kForceQuit && impl_->lockfree_task_count.load(std::memory_order_acquire) != 0U) {
-      return true;
-    }
-
+  if VUNLIKELY (impl_->is_quitting()) {
     lock.unlock();
     drop_pending_tasks();
     return false;
@@ -1786,7 +1814,7 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
 
   std::unique_lock lock(impl_->mtx);
 
-  for (;;) {
+  while (!impl_->is_quitting()) {
     impl_->is_busy.store(true, std::memory_order_release);
     impl_->task_seq = 0;
     temp_queue.swap(impl_->priority_droppable_queue.value());
@@ -1856,11 +1884,7 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
     lock.lock();
 
     if VUNLIKELY (impl_->is_quitting()) {
-      lock.unlock();
-      drop_pending_tasks();
-      temp_queue.clear();
-      temp_protected_queue.clear();
-      return false;
+      break;
     }
 
     if (block) {
@@ -1893,6 +1917,12 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
       return true;
     }
   }
+
+  lock.unlock();
+  drop_pending_tasks();
+  temp_queue.clear();
+  temp_protected_queue.clear();
+  return false;
 }
 
 int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks) {

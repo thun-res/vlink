@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <system_error>
@@ -108,7 +109,11 @@ struct MultiLoop::PendingTask final {
 
   void run() {
     if VLIKELY (callback && state->alive.load(std::memory_order_acquire)) {
-      loop->MessageLoop::on_task_changed(std::move(callback), info);
+      try {
+        loop->MessageLoop::on_task_changed(std::move(callback), info);
+      } catch (const std::exception& ex) {
+        CLOG_E("MultiLoop[%s]: task threw: %s.", loop->get_name().c_str(), ex.what());
+      }
     }
   }
 };

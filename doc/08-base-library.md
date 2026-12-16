@@ -536,7 +536,7 @@ compute_pool.post_task([&ui_loop]() {
 
 ### 8.8.2 MultiLoop
 
-`vlink::MultiLoop` 继承 `MessageLoop`，保持相同的 `post_task` / `invoke_task` / `exec_task` 接口，但任务被转发到内部线程池并行执行，适合既需定时器又需多线程吞吐的场景（如传感器流水线）。
+`vlink::MultiLoop` 继承 `MessageLoop`，保持相同的 `post_task` / `invoke_task` / `exec_task` 接口，但任务被转发到内部线程池并行执行，适合既需定时器又需多线程吞吐的场景（如传感器流水线）。即使由 `run()` 启动，工作线程也会记录普通任务抛出的 `std::exception` 并继续处理后续任务。
 
 `get_task_count()` 查看分发队列中的等待任务数，`get_pending_worker_tasks()` 查看已转交线程池的未完成任务数，包含正在执行的任务。
 
@@ -919,7 +919,7 @@ cv.notify_one();
 
 ### 8.12.1 SysSemaphore
 
-命名的跨进程计数信号量，多个进程以相同名称访问同一内核对象。
+多个进程可通过同名 `SysSemaphore` 访问同一内核对象。macOS 使用独立的进程内信号量，忽略名称，§8.12.3 的同名配对示例不适用。
 
 ```cpp
 class SysSemaphore final {
@@ -954,7 +954,7 @@ class SysSharemem final {
 };
 ```
 
-`kReadOnly` 映射上写入未定义（`data()` 在只读模式返回 `nullptr`）。共享内存本身不带同步语义，须配合 `SysSemaphore` 使用。受支持的 POSIX/Windows 后端会对 `create()` 新建区域零初始化。
+`kReadOnly` 映射上写入未定义（`data()` 在只读模式返回 `nullptr`）。共享内存本身不带同步语义，跨进程读写须另行同步。受支持的 POSIX/Windows 后端会对 `create()` 新建区域零初始化。
 
 ### 8.12.3 配对示例
 

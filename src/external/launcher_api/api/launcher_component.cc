@@ -27,6 +27,7 @@
 #include <vlink/base/logger.h>
 #include <vlink/base/macros.h>
 #include <vlink/base/memory_resource.h>
+#include <vlink/base/task_handle.h>
 //
 #include <atomic>
 #include <chrono>
@@ -36,8 +37,6 @@
 #include <optional>
 #include <thread>
 #include <utility>
-
-#include "private/task_callback.h"
 
 namespace vlink {
 
@@ -50,8 +49,8 @@ struct LauncherComponentBase::StrandState final {
   CancellationToken token;
 #ifdef VLINK_ENABLE_COROUTINE
   std::optional<LauncherRoutine> routine;
-  std::shared_ptr<StrandState> successor;
 #endif
+  std::shared_ptr<StrandState> successor;
   uint16_t priority{MessageLoop::kNormalPriority};
   bool latest_only{false};
   size_t capacity{64U};
@@ -228,6 +227,19 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
     previous = std::exchange(impl_->strand, st);
   }
 
+  if (previous && !previous->active.load(std::memory_order_acquire)) {
+    std::lock_guard lock(previous->mtx);
+
+    if (previous->running_tid == std::this_thread::get_id() && previous->ctx == &ctx) {
+      st->armed = true;
+      st->running_tid = previous->running_tid;
+      previous->successor = st;
+#ifdef VLINK_ENABLE_COROUTINE
+      st->routine = previous->routine;
+#endif
+    }
+  }
+
   if (!on_component_start(ctx)) {
     teardown_strand(&ctx);
     return false;
@@ -236,15 +248,9 @@ bool LauncherComponentBase::on_start(LauncherContext& ctx) {
   impl_->component_started = true;
 
 #ifdef VLINK_ENABLE_COROUTINE
-  if (previous && previous->routine && !previous->active.load(std::memory_order_acquire)) {
-    std::lock_guard lock(previous->mtx);
-
-    if (previous->running_tid == std::this_thread::get_id() && previous->ctx == &ctx &&
-        !previous->routine->cancellation_token().is_cancellation_requested()) {
-      st->running_tid = previous->running_tid;
-      st->routine = previous->routine;
-      previous->successor = st;
-    }
+  if (st->routine && st->routine->cancellation_token().is_cancellation_requested()) {
+    teardown_strand(&ctx);
+    return false;
   }
 
   if (!st->routine && ctx.has_routine_config("on_proc")) {
@@ -489,11 +495,9 @@ void LauncherComponentBase::teardown_strand([[maybe_unused]] LauncherContext* ct
 
   st->owner = nullptr;
 
-#ifdef VLINK_ENABLE_COROUTINE
-  if (st->routine && st->running_tid == std::this_thread::get_id()) {
+  if (st->running_tid == std::this_thread::get_id()) {
     return;
   }
-#endif
 
   st->ctx = nullptr;
   lock.unlock();
@@ -532,7 +536,7 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
   }
 
   struct DrainGuard final {
-    StrandState& state;
+    const std::shared_ptr<StrandState>* current{nullptr};
     std::unique_lock<std::mutex>& lock;
     bool reposting{false};
 
@@ -540,6 +544,8 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
       if VUNLIKELY (!lock.owns_lock()) {
         lock.lock();
       }
+
+      auto& state = **current;
 
       if (reposting) {
         --state.reposting;
@@ -550,25 +556,14 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
 
       if VUNLIKELY (!state.active.load(std::memory_order_acquire)) {
         state.cv.notify_all();
-#ifdef VLINK_ENABLE_COROUTINE
-        auto* next = state.successor.get();
-        lock.unlock();
-
-        while (next != nullptr) {
-          std::lock_guard guard(next->mtx);
-          next->running_tid = {};
-          next->cv.notify_all();
-          next = next->successor.get();
-        }
-#endif
       }
     }
-  } guard{*st, lock};
+  } guard{&st, lock};
 
   st->running_tid = std::this_thread::get_id();
   lock.unlock();
 
-  const bool completed = invoke_task_callback([&st]() { st->process_batch(); });
+  const bool completed = TaskHandle::invoke_task_callback([&st]() { st->process_batch(); });
 
   if VUNLIKELY (!completed) {
     VLOG_E("LauncherComponent[", st->ctx ? st->ctx->name() : "", "]: on_proc threw a non-std exception.");
@@ -576,12 +571,23 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
 
   lock.lock();
 
-  if (st->pending()) {
-    st->running_tid = {};
-    ++st->reposting;
+  while ((*guard.current)->successor) {
+    auto& previous = **guard.current;
+    previous.running_tid = {};
+    previous.cv.notify_all();
+    guard.current = &previous.successor;
+    lock.unlock();
+    lock = std::unique_lock(previous.successor->mtx);
+  }
+
+  const auto& current = *guard.current;
+
+  if (current->pending()) {
+    current->running_tid = {};
+    ++current->reposting;
     guard.reposting = true;
     lock.unlock();
-    Impl::DrainRunner(st).post(*st->ctx);
+    Impl::DrainRunner(current).post(*current->ctx);
   }
 }
 

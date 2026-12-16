@@ -29,7 +29,7 @@
 #include <limits>
 #include <utility>
 
-#include "./private/utf8.h"
+#include "./base/helpers.h"
 
 namespace vlink {
 
@@ -298,7 +298,7 @@ static bool write_utf8_body(Writer& writer, const std::string& value, size_t max
           ? sizeof(kUtf8Bom)
           : 0U;
 
-  if VUNLIKELY (!is_valid_utf8(data + offset, value.size() - offset, maximum)) {
+  if VUNLIKELY (!Helpers::is_valid_utf8(data + offset, value.size() - offset, maximum)) {
     return false;
   }
 
@@ -634,7 +634,7 @@ bool read_fixed_value(Reader& reader, std::string& value, size_t end, size_t siz
   }
 
   return maximum == std::numeric_limits<size_t>::max() ||
-         is_valid_utf8(reinterpret_cast<const uint8_t*>(value.data()), value.size(), maximum);
+         Helpers::is_valid_utf8(reinterpret_cast<const uint8_t*>(value.data()), value.size(), maximum);
 }
 
 bool read_fixed_value(Reader& reader, std::u16string& value, size_t end, size_t size, size_t len, Endian encoding,
@@ -673,7 +673,7 @@ bool read_value_body(Reader& reader, std::string& value, size_t end, size_t maxi
   const size_t value_size = length - sizeof(kUtf8Bom) - 1U;
 
   if VUNLIKELY (!data || std::memcmp(data, kUtf8Bom, sizeof(kUtf8Bom)) != 0 || data[length - 1U] != 0U ||
-                !is_valid_utf8(data + sizeof(kUtf8Bom), value_size, maximum)) {
+                !Helpers::is_valid_utf8(data + sizeof(kUtf8Bom), value_size, maximum)) {
     return false;
   }
 

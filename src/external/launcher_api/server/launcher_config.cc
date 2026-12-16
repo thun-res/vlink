@@ -24,6 +24,7 @@
 #include <vlink/external/launcher/launcher.h>
 //
 #include <vlink/base/helpers.h>
+#include <vlink/impl/url.h>
 //
 #include <nlohmann/json.hpp>
 //
@@ -35,7 +36,6 @@
 #include <unordered_set>
 
 #include "./launcher_internal.h"
-#include "private/url_resolution.h"
 
 namespace vlink {
 
@@ -486,7 +486,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
                                 ? launcher::make_notify_url(tr, std::string(launcher::kNotifySessionBytes * 2U, '0'))
                                 : tr.notify_url;
     native_intra = launcher::resolve_channel_scheme(notify_url, tr) == "intra" ||
-                   inspect_url_transport(notify_url, tr.scheme).scheme == "intra";
+                   Url::inspect_transport(notify_url, tr.scheme).scheme == "intra";
   }
 
   if (!validate_proxy_config(config.proxy, error_msg)) {

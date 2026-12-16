@@ -1235,7 +1235,8 @@ Security::Config Security::from_key_paths(const std::string& public_key_path, co
 
 void Security::init_openssl_crypto() noexcept {
 #ifdef VLINK_ENABLE_SECURITY
-  [[maybe_unused]] static const int kOpenSslInitialized = OPENSSL_init_crypto(0, nullptr);
+  [[maybe_unused]] static const int kOpenSslInitialized =
+      OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CRYPTO_STRINGS, nullptr);
 #endif
 }
 

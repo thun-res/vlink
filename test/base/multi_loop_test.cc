@@ -619,6 +619,18 @@ TEST_SUITE("base-MultiLoop") {
     }
   }
 
+  TEST_CASE("synchronous run keeps the worker alive after a task throws") {
+    MultiLoop loop(1);
+    bool entered = false;
+    REQUIRE(loop.post_task([&entered] {
+      entered = true;
+      throw std::runtime_error("worker task failed");
+    }));
+    REQUIRE(loop.post_task([&loop] { loop.quit(); }));
+    CHECK(loop.run());
+    CHECK(entered);
+  }
+
   TEST_CASE("restart after a synchronous exception joins the previous workers outside the pool lock") {
     std::promise<void> entered;
     std::promise<void> armed;

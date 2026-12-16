@@ -645,11 +645,23 @@ TEST_SUITE("base-MessageLoop") {
 
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!loop.is_running() && std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(1ms);
+      std::this_thread::yield();
     }
 
-    CHECK(loop.is_running());
-    loop.quit();
+    if (!loop.is_running()) {
+      CHECK(loop.post_task([&loop]() { loop.quit(); }));
+      t.join();
+      FAIL("MessageLoop did not start within the deadline");
+    }
+
+    CHECK(loop.quit());
+    const bool exited = loop.wait_for_quit(2000);
+    CHECK(exited);
+
+    if (!exited) {
+      loop.quit(true);
+    }
+
     t.join();
     CHECK_FALSE(loop.is_running());
   }
@@ -1591,6 +1603,38 @@ TEST_SUITE("base-MessageLoop") {
       release.store(true, std::memory_order_release);
       spinner.join();
       CHECK(loop.wait_for_idle(100, false));
+    }
+  }
+
+  TEST_CASE("quit does not claim queued tasks while notifying a subclass") {
+    struct QuitLoop final : MessageLoop {
+      std::mutex mtx;
+      ConditionVariable cv;
+
+      explicit QuitLoop(Type type) : MessageLoop(type) { register_quit_condition(mtx, cv); }
+    };
+
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      QuitLoop loop(type);
+      int idle_calls = 0;
+      loop.register_idle_handler([&idle_calls] { ++idle_calls; });
+      const auto task = loop.post_task_handle([] {});
+      loop.register_begin_handler(
+          [&loop] { CHECK(common_test::wait_until([&loop] { return loop.is_ready_to_quit(); }, 2s)); });
+
+      std::unique_lock lock(loop.mtx);
+      REQUIRE(loop.async_run());
+      auto quit = std::async(std::launch::async, [&loop] { return loop.quit(); });
+      CHECK(loop.wait_for_quit(3000));
+      CHECK_FALSE(loop.async_run());
+      lock.unlock();
+      CHECK(quit.get());
+      CHECK_EQ(task.state(), TaskExecutionState::kDropped);
+      CHECK_EQ(idle_calls, 0);
+      loop.register_begin_handler([] {});
+      REQUIRE(loop.async_run());
+      CHECK(loop.quit());
+      CHECK(loop.wait_for_quit(3000));
     }
   }
 

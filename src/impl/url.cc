@@ -43,7 +43,6 @@
 #include "./extension/url_remap.h"
 #include "./impl/transport_plugin_interface.h"
 #include "./impl/url_parser.h"
-#include "private/url_resolution.h"
 
 #define VLINK_URL_USE_REMAP 1
 #define VLINK_URL_USE_PLUGIN 1
@@ -496,37 +495,6 @@ static TransportType resolve_transport(const std::string& scheme, std::string_vi
   return transport;
 }
 
-UrlResolution inspect_url_transport(const std::string& address, const std::string& scheme) {
-  UrlResolution result;
-  TransportType type = TransportType::kUnknown;
-
-  if (address.empty()) {
-    type = resolve_transport(scheme, &result.binding);
-  } else if (address.size() <= kMaxUrlLength) {
-#if VLINK_URL_USE_REMAP
-    const auto real_address = GlobalUrlRemap::get().convert_thread_safe(address, true);
-    result.remapped = real_address != address;
-#else
-    const auto& real_address = address;
-#endif
-
-    try {
-      const UrlParser parser(real_address);
-      type = resolve_transport(parser.get_transport(), &result.binding);
-    } catch (const Exception::RuntimeError&) {
-      return result;
-    }
-  }
-
-  const auto* name = get_transport_name(type);
-
-  if (name != nullptr) {
-    result.scheme = name;
-  }
-
-  return result;
-}
-
 // Protocol
 Protocol::Protocol(const std::string& address) {
   if VUNLIKELY (address.length() > kMaxUrlLength) {
@@ -583,6 +551,37 @@ std::unique_ptr<Transport> Url::load_for_plugin(TransportType type) {
 
   return nullptr;
 #endif
+}
+
+Url::Resolution Url::inspect_transport(const std::string& address, const std::string& scheme) {
+  Resolution result;
+  TransportType type = TransportType::kUnknown;
+
+  if (address.empty()) {
+    type = resolve_transport(scheme, &result.binding);
+  } else if (address.size() <= kMaxUrlLength) {
+#if VLINK_URL_USE_REMAP
+    const auto real_address = GlobalUrlRemap::get().convert_thread_safe(address, true);
+    result.remapped = real_address != address;
+#else
+    const auto& real_address = address;
+#endif
+
+    try {
+      const UrlParser parser(real_address);
+      type = resolve_transport(parser.get_transport(), &result.binding);
+    } catch (const Exception::RuntimeError&) {
+      return result;
+    }
+  }
+
+  const auto* name = get_transport_name(type);
+
+  if (name != nullptr) {
+    result.scheme = name;
+  }
+
+  return result;
 }
 
 int Url::get_sort_index(std::string_view url) { return get_sort_index_for_url(url); }

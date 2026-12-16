@@ -47,7 +47,6 @@
 #endif
 
 #include "./launcher_internal.h"
-#include "private/utf8.h"
 
 namespace vlink {
 
@@ -392,7 +391,7 @@ static bool expand_string(toml::value<std::string>& str, const std::filesystem::
 
   out.append(text, start);
 
-  if VUNLIKELY (!is_valid_utf8(reinterpret_cast<const uint8_t*>(out.data()), out.size())) {
+  if VUNLIKELY (!Helpers::is_valid_utf8(reinterpret_cast<const uint8_t*>(out.data()), out.size())) {
     return manifest_error(error_msg, str, "Invalid UTF-8 after variable expansion");
   }
 

@@ -40,12 +40,11 @@
 #include "./base/condition_variable.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./base/utils.h"
 
 #ifdef _WIN32
 #include <Windows.h>
 #include <processthreadsapi.h>
-
-#include "./private/windows_thread.h"
 #undef min
 #undef max
 #else
@@ -178,7 +177,7 @@ static void run_windows_write(WindowsWriteContext* context) {
   WindowsWriteContext ctx{handle, data, size};
 
   std::thread writer(run_windows_write, &ctx);
-  HANDLE writer_handle = windows_thread_handle(&writer);
+  HANDLE writer_handle = Utils::windows_thread_handle(&writer);
 
   const DWORD wait_result = ::WaitForSingleObject(writer_handle, static_cast<DWORD>(timeout_ms));
   const DWORD wait_error = (wait_result == WAIT_FAILED) ? ::GetLastError() : ERROR_SUCCESS;

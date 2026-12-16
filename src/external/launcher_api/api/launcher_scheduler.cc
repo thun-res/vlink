@@ -1884,6 +1884,7 @@ LauncherScheduler::TimerId LauncherScheduler::post_delayed(uint32_t delay_ms, Ta
 
 bool LauncherScheduler::cancel_timer(TimerId id) { return cancel_timer_owned(nullptr, id); }
 
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 std::vector<LauncherScheduler::RoutineStats> LauncherScheduler::routine_stats([[maybe_unused]] size_t limit) const {
   std::vector<RoutineStats> result;
 

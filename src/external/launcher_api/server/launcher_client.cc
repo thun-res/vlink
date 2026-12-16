@@ -31,6 +31,7 @@
 #include <vlink/base/thread_pool.h>
 #include <vlink/base/utils.h>
 #include <vlink/base/uuid.h>
+#include <vlink/impl/url.h>
 //
 #include <algorithm>
 #include <chrono>
@@ -48,7 +49,6 @@
 #include <vector>
 
 #include "./launcher_server_impl.h"
-#include "private/url_resolution.h"
 
 namespace vlink {
 
@@ -638,7 +638,7 @@ struct LauncherClient::Impl final {
       if (probe->on_shm != nullptr) {
         const bool shm_announce =
             target_pid > 0 &&
-            inspect_url_transport(launcher::make_announce_url(tr_opts), tr_opts.scheme).scheme == "shm";
+            Url::inspect_transport(launcher::make_announce_url(tr_opts), tr_opts.scheme).scheme == "shm";
 
         if (probe->shm_status || probe->shm_stop || shm_announce) {
           probe->on_shm();

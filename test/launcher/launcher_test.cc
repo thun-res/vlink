@@ -754,9 +754,20 @@ TEST_SUITE("launcher") {
     CHECK(sched.routine_stats().empty());
   }
 
-  TEST_CASE("routine component serializes a new burst across an on_proc restart on a multi scheduler") {
+#endif
+
+  TEST_CASE("component serializes a new burst across an on_proc restart on a multi scheduler") {
     struct Sink final : LauncherComponent<uint64_t> {
       Sink() : LauncherComponent({"intra://launcher/routine/restart#direct"}) {}
+
+      bool on_component_start(LauncherContext&) override {
+        if (cancel_on_restart && started) {
+          (void)source.request_cancel();
+        }
+
+        started = true;
+        return true;
+      }
 
       void on_proc(LauncherContext& ctx, const uint64_t& frame) override {
         if (frame == 1U) {
@@ -779,6 +790,8 @@ TEST_SUITE("launcher") {
 
       CancellationSource source;
       bool cancel{false};
+      bool cancel_on_restart{false};
+      bool started{false};
       bool fail{false};
       std::promise<bool> restarted;
       std::promise<void> release;
@@ -791,28 +804,39 @@ TEST_SUITE("launcher") {
     LauncherScheduler sched(cfg);
     Sink sink;
     LauncherContext::InitData init;
-    init.params_json = R"({"launcher_routines":{"on_proc":{"priority":320}}})";
+    bool stop = false;
+    SUBCASE("task dispatch") {
+      SUBCASE("external stop waits for the old callback") { stop = true; }
+      SUBCASE("exception during handover still delivers the next frame") { sink.fail = true; }
+      SUBCASE("deliver the pending frame after the old callback returns") { stop = false; }
+    }
+#ifdef VLINK_ENABLE_COROUTINE
+    SUBCASE("routine dispatch") {
+      init.params_json = R"({"launcher_routines":{"on_proc":{"priority":320}}})";
+      SUBCASE("module cancellation prevents handover") { sink.cancel = true; }
+      SUBCASE("cancellation during the start hook prevents handover") { sink.cancel_on_restart = true; }
+      SUBCASE("external stop waits for the old callback") { stop = true; }
+      SUBCASE("exception during handover still delivers the next frame") { sink.fail = true; }
+      SUBCASE("exception during handover releases the new strand") {
+        stop = true;
+        sink.fail = true;
+      }
+      SUBCASE("deliver the pending frame after the old callback returns") { stop = false; }
+    }
+#endif
+
     init.cancellation_token = sink.source.token();
     LauncherContext ctx(sched, std::move(init));
     REQUIRE(sched.start());
     REQUIRE(sink.on_init(ctx));
     REQUIRE(sink.on_start(ctx));
     Publisher<uint64_t> camera("intra://launcher/routine/restart#direct");
-    bool stop = false;
-    SUBCASE("module cancellation prevents handover") { sink.cancel = true; }
-    SUBCASE("external stop waits for the old callback") { stop = true; }
-    SUBCASE("exception during handover still delivers the next frame") { sink.fail = true; }
-    SUBCASE("exception during handover releases the new strand") {
-      stop = true;
-      sink.fail = true;
-    }
-    SUBCASE("deliver the pending frame after the old callback returns") { stop = false; }
 
     REQUIRE(camera.publish(1U));
     auto restarted = sink.restarted.get_future();
     REQUIRE(restarted.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
 
-    if (sink.cancel) {
+    if (sink.cancel || sink.cancel_on_restart) {
       CHECK_FALSE(restarted.get());
       sink.release.set_value();
       sched.stop();
@@ -822,7 +846,9 @@ TEST_SUITE("launcher") {
     REQUIRE(restarted.get());
     REQUIRE(camera.publish(2U));
     auto received = sink.received.get_future();
-    CHECK(ctx.active_coroutines() == 1U);
+#ifdef VLINK_ENABLE_COROUTINE
+    CHECK(ctx.active_coroutines() == (ctx.has_routine_config("on_proc") ? 1U : 0U));
+#endif
     CHECK(received.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
 
     if (stop) {
@@ -840,6 +866,7 @@ TEST_SUITE("launcher") {
     sched.stop();
   }
 
+#ifdef VLINK_ENABLE_COROUTINE
   TEST_CASE("routine component destruction after scheduler shutdown does not require a live context") {
     struct Sink final : LauncherComponent<uint64_t> {
       Sink() : LauncherComponent({"intra://launcher/routine/lifetime#direct"}) {}

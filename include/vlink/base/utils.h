@@ -303,6 +303,16 @@ VLINK_EXPORT void yield_cpu() noexcept;
  */
 VLINK_EXPORT void set_console_utf8_output() noexcept;
 
+#if defined(_WIN32) && (defined(VLINK_LIBRARY) || defined(VLINK_LIBRARY_STATIC))
+/**
+ * @brief Returns the Windows handle for a thread.
+ *
+ * @param thread  Target thread, or @c nullptr for the calling thread.
+ * @return Borrowed @c HANDLE.  The caller must not close it.
+ */
+[[nodiscard]] void* windows_thread_handle(std::thread* thread) noexcept;
+#endif
+
 /**
  * @brief Sets the OS-visible name of a thread so debug tools display it.
  *

@@ -24,6 +24,7 @@
 #pragma once
 
 #include <vlink/base/logger.h>
+#include <vlink/impl/url.h>
 #ifdef VLINK_SUPPORT_SHM
 #include <vlink/transports/shm_transport.h>
 #endif
@@ -33,7 +34,6 @@
 #include <string>
 
 #include "./launcher_channel.h"
-#include "private/url_resolution.h"
 
 namespace vlink {
 
@@ -69,7 +69,7 @@ struct LogPacket final {
 template <typename NodeT>
 bool open_log_channel(std::unique_ptr<NodeT>& out, const std::string& url, const TransportOpts& opts,
                       std::string* error_msg) {
-  const auto scheme = inspect_url_transport(url, opts.scheme).scheme;
+  const auto scheme = Url::inspect_transport(url, opts.scheme).scheme;
 #ifdef VLINK_SUPPORT_SHM
   if (scheme == "shm" && !ShmTransport::has_roudi_inited() && !ShmTransport::has_roudi_running()) {
     launcher_set_error(error_msg, "Launcher logging over shm:// requires a running RouDi.");

@@ -135,6 +135,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "../base/logger.h"
@@ -255,6 +256,16 @@ struct Url final : public Transport {
     kEnableMqtt = 0b0000'0000'0100'0000,     ///< Enable the @c mqtt:// transport.
     kEnableFdbus = 0b0000'0000'0010'0000,    ///< Enable the @c fdbus:// transport.
     kEnableAll = 0b1111'1111'1111'1111,      ///< Enable every transport.
+  };
+
+  /**
+   * @struct Resolution
+   * @brief Transport selected after URL remapping and environment binding.
+   */
+  struct Resolution final {
+    std::string_view scheme;   ///< Resolved scheme, empty for an unsupported URL.
+    std::string_view binding;  ///< Environment variable that selected the transport, if any.
+    bool remapped{false};      ///< Whether a remap rule changed the URL.
   };
 
   /**
@@ -413,6 +424,15 @@ struct Url final : public Transport {
    *         disabled or failed on-demand load, or when no plugin matches.
    */
   [[nodiscard]] VLINK_EXPORT static std::unique_ptr<Transport> load_for_plugin(TransportType type);
+
+  /**
+   * @brief Resolves a URL without creating a transport.
+   *
+   * @param address  URL to resolve.
+   * @param scheme   Transport scheme to use when @p address is empty.
+   * @return Effective scheme and binding information, with an empty scheme on failure.
+   */
+  [[nodiscard]] VLINK_EXPORT static Resolution inspect_transport(const std::string& address, const std::string& scheme);
 
   /**
    * @brief Returns a numeric sort index for the transport backend of @p url.

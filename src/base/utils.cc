@@ -71,7 +71,9 @@
 // #pragma comment(lib, "Iphlpapi.lib")
 // #pragma comment(lib, "ws2_32.lib")
 
-#include "./private/windows_thread.h"
+#if defined(__MINGW32__) && defined(_GLIBCXX_GCC_GTHR_POSIX_H)
+#include <pthread.h>
+#endif
 
 #else
 
@@ -1300,6 +1302,20 @@ void set_console_utf8_output() noexcept {
   // SetThreadLocale(MAKELCID(MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT), SORT_DEFAULT));
 #endif
 }
+
+#ifdef _WIN32
+void* windows_thread_handle(std::thread* thread) noexcept {
+  if (!thread) {
+    return ::GetCurrentThread();
+  }
+
+#if defined(__MINGW32__) && defined(_GLIBCXX_GCC_GTHR_POSIX_H)
+  return ::pthread_gethandle(thread->native_handle());
+#else
+  return thread->native_handle();
+#endif
+}
+#endif
 
 bool set_thread_name(const std::string& name, std::thread* thread) noexcept {
 #ifdef _WIN32
