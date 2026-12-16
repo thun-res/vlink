@@ -446,8 +446,8 @@ bool DdsClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
 
     if (early_reply.second) {
       const auto gate = get_loop_gate();
-      MoveFunction<void()> dispatch = [this, weak = std::weak_ptr{early_reply.second}, id = params.sample_identity(),
-                                       data = std::move(early_reply.first)]() {
+      MoveFunction<void()> dispatch = [this, weak = std::weak_ptr<Attachment>{early_reply.second},
+                                       id = params.sample_identity(), data = std::move(early_reply.first)]() {
         if (!is_attached(weak)) {
           return;
         }

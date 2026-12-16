@@ -758,7 +758,7 @@ inline bool NodeImpl::post_to_message_loop(TaskT&& task) {
     return false;
   }
 
-  dispatch = [weak = std::weak_ptr{guard.attachment}, task = std::forward<TaskT>(task)]() mutable {
+  dispatch = [weak = std::weak_ptr<Attachment>{guard.attachment}, task = std::forward<TaskT>(task)]() mutable {
     if VLIKELY (is_attached(weak)) {
       task();
     }

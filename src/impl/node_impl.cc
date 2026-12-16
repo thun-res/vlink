@@ -706,7 +706,8 @@ void NodeImpl::post_connection(const std::shared_ptr<Attachment>& attachment,
   ActivePostGuard guard(*gate, nullptr);
 
   if (guard.attachment == attachment) {
-    guard.post([binding = std::weak_ptr{attachment}, weak = std::weak_ptr{handler}, connected]() {
+    guard.post([binding = std::weak_ptr<Attachment>{attachment}, weak = std::weak_ptr<ConnectionHandler>{handler},
+                connected]() {
       auto current = weak.lock();
 
       if (current && current->active.load(std::memory_order_acquire) && is_attached(binding)) {
