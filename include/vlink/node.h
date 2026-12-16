@@ -136,7 +136,6 @@
 
 #pragma once
 
-#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -293,6 +292,7 @@ class Node {
    *
    * @details
    * After detachment the callback returns to the transport delivery thread.
+   * DDS clients cancel pending calls on successful detachment.
    * Detaching from a loop worker skips the wait for queued and active tasks.
    * Keep the node alive until those tasks finish, or deinitialise it from outside the loop.
    *
@@ -590,12 +590,15 @@ class Node {
   void* proto_arena_{nullptr};
   bool is_support_loan_{false};
 
-  std::atomic_bool has_inited_{false};
   std::optional<std::mutex> quit_mtx_;
 
   std::unique_ptr<ImplT> impl_;
 
  private:
+  using InitState = NodeImpl::InitState;
+
+  void deinit_impl();
+
   VLINK_DISALLOW_COPY_AND_ASSIGN(Node)
 };
 

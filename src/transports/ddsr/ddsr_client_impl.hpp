@@ -67,6 +67,8 @@ class DdsrClientImpl final : public ClientImpl, public AbstractNode {
 
   void interrupt() override;
 
+  bool detach() override;
+
   const Transport* get_transport() const override;
 
   const AbstractNode* get_abstract_node() const override;

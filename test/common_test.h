@@ -120,6 +120,31 @@ bool wait_until(PredicateT&& predicate, std::chrono::milliseconds timeout = std:
   return predicate();
 }
 
+template <typename TransportT>
+void check_client_restart(const TransportT& transport) {
+  MessageLoop loop;
+  int received = 0;
+  Server<int, int> server(transport);
+  Client<int, int> client(transport);
+  REQUIRE(server.listen([](const int& request, int& response) { response = request; }));
+  REQUIRE(client.attach(&loop));
+  REQUIRE(client.wait_for_connected(3s));
+  REQUIRE(client.invoke(1, [&](const int& value) { received += value; }));
+  REQUIRE(wait_until([&]() { return loop.get_task_count() != 0U; }, 3s));
+
+  REQUIRE(client.deinit());
+  REQUIRE(client.init());
+  REQUIRE(client.attach(&loop));
+  REQUIRE(loop.spin_once(false));
+  CHECK_EQ(received, 0);
+
+  REQUIRE(client.wait_for_connected(3s));
+  REQUIRE(client.invoke(2, [&](const int& value) { received += value; }));
+  REQUIRE(wait_until([&]() { return loop.get_task_count() != 0U; }, 3s));
+  REQUIRE(loop.spin_once(false));
+  CHECK_EQ(received, 2);
+}
+
 }  // namespace common_test
 
 // NOLINTEND

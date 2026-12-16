@@ -791,6 +791,19 @@ TEST_SUITE("ddsc-method") {
       CHECK(fut.get() == "cyclone:async");
     }
 
+    SUBCASE("detach cancels an unread reply without another request") {
+      MessageLoop loop;
+      REQUIRE(client.attach(&loop));
+      auto fut = client.async_invoke("async");
+      REQUIRE(common_test::wait_until([&loop] { return loop.get_task_count() != 0U; }, kDdscDiscoveryTimeout));
+      REQUIRE(client.detach());
+      REQUIRE(fut.wait_for(0ms) == std::future_status::ready);
+      CHECK_THROWS_AS(fut.get(), std::future_error);
+      REQUIRE(client.attach(&loop));
+      REQUIRE(loop.spin_once(false));
+      REQUIRE(client.detach());
+    }
+
     SUBCASE("multiple sequential invocations succeed") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));

@@ -63,6 +63,7 @@
  * @par Example
  * @code
  *   vlink::Qos qos;
+ *   qos.valid = true;
  *   qos.reliability.kind = vlink::Qos::Reliability::kReliable;
  *   vlink::DdsrTransport::register_qos("rtps_reliable", qos);
  *

@@ -366,7 +366,8 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void remove_response_callback(uint64_t seq);
 
@@ -398,6 +399,7 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
     iox2_pending_response_t storage{};
     iox2_pending_response_h handle{nullptr};
     NodeImpl* owner{nullptr};
+    uint64_t token{0U};
     NodeImpl::MsgCallback callback;
     AckManager::RequestPtr ack;
     bool dispatch{true};

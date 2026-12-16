@@ -969,7 +969,7 @@ void ShmClient::process_message() {
     if (!callback.dispatch) {
       AckManager::notify(std::move(callback.ack), [&callback, &resp_bytes]() { callback.callback(resp_bytes); });
     } else {
-      invoke_callback(callback.owner, [&message_loop, &callback, &resp_bytes, &loop_gate]() {
+      invoke_callback(callback.owner, callback.token, [&message_loop, &callback, &resp_bytes, &loop_gate]() {
         message_loop = callback.owner->get_message_loop();
 
         if (!message_loop) {
@@ -993,9 +993,10 @@ void ShmClient::process_message() {
                                   [this, message_loop, response = std::move(response),
                                    resp_bytes = std::move(resp_bytes), callback = std::move(callback)]() {
                                     bool attached = false;
-                                    invoke_callback(callback.owner, [&attached, &callback, message_loop]() {
-                                      attached = callback.owner->get_message_loop() == message_loop;
-                                    });
+                                    invoke_callback(callback.owner, callback.token,
+                                                    [&attached, &callback, message_loop]() {
+                                                      attached = callback.owner->get_message_loop() == message_loop;
+                                                    });
 
                                     if VLIKELY (attached) {
                                       callback.callback(resp_bytes);
@@ -1064,8 +1065,8 @@ bool ShmClient::release(const Bytes& bytes) {
 }
 
 bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                     uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
-  if VUNLIKELY (!is_connected()) {
+                     uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  if VUNLIKELY (!is_connected() || (callback && dispatch && impl_token == 0U)) {
     release(req_data);
     return false;
   }
@@ -1081,7 +1082,8 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
     if VLIKELY (callback) {
       response_seq = seq_.load(std::memory_order_relaxed);
       has_response_callback = true;
-      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback), std::move(ack_request)};
+      callbacks_[response_seq] =
+          ResponseCallback{owner, impl_token, dispatch, std::move(callback), std::move(ack_request)};
       write_header->setSequenceId(response_seq);
 
       if (seq_out) {
@@ -1126,7 +1128,8 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
       response_seq = seq_.fetch_add(1, std::memory_order_relaxed);
       req_seq = response_seq + 1;
       has_response_callback = true;
-      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback), std::move(ack_request)};
+      callbacks_[response_seq] =
+          ResponseCallback{owner, impl_token, dispatch, std::move(callback), std::move(ack_request)};
       write_header->setSequenceId(response_seq);
 
       if (seq_out) {

@@ -259,6 +259,68 @@ TEST_SUITE("intra-init") {
     CHECK_FALSE(getter->deinit());
   }
 
+  TEST_CASE("inactive nodes reject sends and loans") {
+    const std::string url = "intra://inactive_nodes#direct";
+    Publisher<int> pub(url, InitType::kWithoutInit);
+    Client<int> sender(url, InitType::kWithoutInit);
+    Client<int, int> client(url, InitType::kWithoutInit);
+    int reply = 0;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      CHECK_FALSE(pub.publish(1));
+      CHECK_FALSE(pub.publish(1, true));
+      CHECK_FALSE(pub.is_support_loan());
+      CHECK(pub.loan(4).empty());
+      CHECK_FALSE(pub.return_loan(Bytes{}));
+      CHECK_FALSE(sender.send(1));
+      CHECK_FALSE(client.invoke(1, reply, 1ms));
+      CHECK_FALSE(client.invoke(1, [](const int&) {}));
+      REQUIRE(pub.init());
+      REQUIRE(sender.init());
+      REQUIRE(client.init());
+      REQUIRE(pub.deinit());
+      REQUIRE(sender.deinit());
+      REQUIRE(client.deinit());
+    }
+  }
+
+  TEST_CASE("initial peer notifications see ready clients and publishers") {
+    const std::string url = "intra://initial_peer";
+    Server<int, int> server(url);
+    Subscriber<int> sub(url);
+    REQUIRE(server.listen([](const int& req, int& resp) { resp = req; }));
+    REQUIRE(sub.listen([](const int&) {}));
+
+    int connections = 0;
+    int subscriptions = 0;
+    Client<int, int> client(url, InitType::kWithoutInit);
+    Publisher<int> pub(url, InitType::kWithoutInit);
+    CHECK_FALSE(client.is_connected());
+    CHECK_FALSE(client.wait_for_connected(1ms));
+    CHECK_FALSE(pub.has_subscribers());
+    CHECK_FALSE(pub.wait_for_subscribers(1ms));
+
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      client.detect_connected([&](bool ready) {
+        CHECK(ready);
+        CHECK(client.is_connected());
+        ++connections;
+      });
+      pub.detect_subscribers([&](bool ready) {
+        CHECK(ready);
+        CHECK(pub.has_subscribers());
+        ++subscriptions;
+      });
+      CHECK_EQ(connections, cycle);
+      CHECK_EQ(subscriptions, cycle);
+      REQUIRE(client.init());
+      REQUIRE(pub.init());
+      CHECK_EQ(connections, cycle + 1);
+      CHECK_EQ(subscriptions, cycle + 1);
+      REQUIRE(client.deinit());
+      REQUIRE(pub.deinit());
+    }
+  }
+
   TEST_CASE("public listeners reject calls before init and duplicate registrations") {
     MESSAGE("[intra-init] public listeners reject calls before init and duplicate registrations");
 
@@ -353,6 +415,30 @@ TEST_SUITE("intra-init") {
 }
 
 TEST_SUITE("intra-pubsub") {
+  TEST_CASE("publisher restart during subscriber destruction fails until the callback returns") {
+    const std::string url = "intra://publisher_pending_removal#direct";
+    Publisher<int> first(url);
+    Publisher<int> second(url);
+    bool disconnected = false;
+    first.detect_subscribers([&](bool connected) {
+      if (!connected) {
+        disconnected = true;
+        CHECK(second.deinit());
+        CHECK_FALSE(second.init());
+        CHECK_FALSE(second.has_inited());
+      }
+    });
+
+    {
+      Subscriber<int> sub(url);
+      REQUIRE(sub.listen([](const int&) {}));
+    }
+
+    CHECK(disconnected);
+    REQUIRE(second.init());
+    CHECK(second.has_inited());
+  }
+
   TEST_CASE("queued byte fanout preserves the source on each subscriber loop") {
     MessageLoop first_loop;
     MessageLoop second_loop;
@@ -1264,6 +1350,81 @@ TEST_SUITE("intra-method") {
     REQUIRE(client.invoke("outer", [&](const std::string&) { response.set_value(client.invoke("inner", 2s)); }));
     REQUIRE(result.wait_for(3s) == std::future_status::ready);
     CHECK(result.get() == std::optional<std::string>("inner"));
+  }
+
+  TEST_CASE("a client cannot restart until its pending removal completes") {
+    const std::string url = "intra://method_client_remove#direct";
+    Server<int, int> server(url);
+    Client<int, int> first(url);
+    Client<int, int> second(url);
+    REQUIRE(server.listen([&](const int& request, int& response) {
+      if (request == 1) {
+        CHECK(second.deinit());
+        CHECK_FALSE(second.init());
+        CHECK_FALSE(second.has_inited());
+      }
+      response = request;
+    }));
+
+    REQUIRE(first.invoke(1, 1s) == 1);
+    REQUIRE(second.init());
+    CHECK(second.invoke(2, 1s) == 2);
+  }
+
+  TEST_CASE("queued requests cannot cross a server restart") {
+    MessageLoop loop;
+    const std::string url = "intra://method_server_restart#direct";
+    Server<int, int> server(url);
+    Client<int, int> client(url);
+    int handled = 0;
+    int received = 0;
+    auto handler = [&](const int& request, int& response) {
+      handled += request;
+      response = request;
+    };
+    REQUIRE(server.attach(&loop));
+    REQUIRE(server.listen(handler));
+    auto pending = client.async_invoke(1);
+    REQUIRE(client.invoke(1, [&](const int& value) { received += value; }));
+    REQUIRE_EQ(loop.get_task_count(), 2U);
+    REQUIRE(server.deinit());
+    REQUIRE(server.init());
+    REQUIRE(server.listen(handler));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(handled, 0);
+    CHECK_EQ(received, 0);
+    REQUIRE(pending.wait_for(0ms) == std::future_status::ready);
+    CHECK_THROWS_AS(pending.get(), std::future_error);
+    REQUIRE(client.invoke(2, [&](const int& value) { received += value; }));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(handled, 2);
+    CHECK_EQ(received, 2);
+  }
+
+  TEST_CASE("queued replies cannot cross a client restart") {
+    MessageLoop loop;
+    const std::string url = "intra://method_client_restart#direct";
+    int received = 0;
+    Server<int, int> server(url);
+    Client<int, int> client(url);
+    SUBCASE("request is queued on the server") { REQUIRE(server.attach(&loop)); }
+    SUBCASE("response is queued on the client") { REQUIRE(client.attach(&loop)); }
+    REQUIRE(server.listen([](const int& request, int& response) { response = request; }));
+
+    REQUIRE(client.invoke(1, [&](const int& value) { received += value; }));
+    REQUIRE(loop.get_task_count() == 1U);
+    const bool attached = client.get_message_loop() == &loop;
+    REQUIRE(client.deinit());
+    REQUIRE(client.init());
+    if (attached) {
+      REQUIRE(client.attach(&loop));
+    }
+    REQUIRE(loop.spin_once(false));
+    CHECK(received == 0);
+
+    REQUIRE(client.invoke(2, [&](const int& value) { received += value; }));
+    REQUIRE(loop.spin_once(false));
+    CHECK(received == 2);
   }
 
   TEST_CASE("server and asynchronous client retain different attached loops") {

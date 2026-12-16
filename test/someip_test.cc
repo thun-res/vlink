@@ -1810,6 +1810,10 @@ TEST_SUITE("someip-serializer") {
 }
 
 TEST_SUITE("someip-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    common_test::check_client_restart(SomeipTransport(0x2087, 1, 1));
+  }
+
   TEST_CASE("fire and forget send increments server counter") {
     MESSAGE("[someip-method] fire and forget send increments server counter");
 

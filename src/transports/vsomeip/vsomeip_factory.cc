@@ -531,7 +531,7 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           MessageLoop* message_loop = nullptr;
           NodeImpl::LoopGatePtr loop_gate;
 
-          invoke_callback(response.owner, [&message_loop, &response, &resp_data, &loop_gate]() {
+          invoke_callback(response.owner, response.token, [&message_loop, &response, &resp_data, &loop_gate]() {
             message_loop = response.owner->get_message_loop();
 
             if (!message_loop) {
@@ -545,8 +545,8 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
           if (message_loop) {
             NodeImpl::post_to_loop_gate(
                 loop_gate, message_loop,
-                [weak = weak_from_this(), owner = response.owner, message_loop, callback = std::move(response.callback),
-                 message = message]() {
+                [weak = weak_from_this(), owner = response.owner, token = response.token, message_loop,
+                 callback = std::move(response.callback), message = message]() {
                   auto self = weak.lock();
 
                   if VUNLIKELY (!self) {
@@ -554,7 +554,7 @@ VSomeipClient::VSomeipClient(const VSomeipID& id) {
                   }
 
                   bool attached = false;
-                  self->invoke_callback(owner, [&attached, owner, message_loop]() {
+                  self->invoke_callback(owner, token, [&attached, owner, message_loop]() {
                     attached = owner->get_message_loop() == message_loop;
                   });
 
@@ -641,8 +641,8 @@ void VSomeipClient::start() {
 
 bool VSomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& req_data,
                          NodeImpl::MsgCallback&& callback, uint64_t* seq_out, bool dispatch,
-                         AckManager::RequestPtr ack_request) {
-  if VUNLIKELY (!initialized_.load(std::memory_order_acquire)) {
+                         AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  if VUNLIKELY (!initialized_.load(std::memory_order_acquire) || (callback && dispatch && impl_token == 0U)) {
     return false;
   }
 
@@ -674,7 +674,8 @@ bool VSomeipClient::call(NodeImpl* owner, someip::method_t method, const Bytes& 
       *seq_out = seq;
     }
 
-    resp_callbacks_[seq] = ResponseCallback{owner, method, dispatch, std::move(callback), std::move(ack_request)};
+    resp_callbacks_[seq] =
+        ResponseCallback{owner, impl_token, method, dispatch, std::move(callback), std::move(ack_request)};
     return true;
   }
 

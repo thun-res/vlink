@@ -223,7 +223,8 @@ class Server : public Node<ServerImpl, SecT> {
    * Only available when @c kHasResp is @c true.  The handler receives an
    * opaque @c req_id and the deserialised request.  The handler must
    * eventually invoke @c reply(req_id, resp) -- from any thread -- to send
-   * the response back to the waiting client.
+   * the response back to the waiting client.  Deferred replies require backend support
+   * (DDS, DDSC, DDSR, MQTT or Zenoh).
    *
    * @param callback  @c void(uint64_t, const ReqT&) handler.
    * @return          @c true if registration succeeded.

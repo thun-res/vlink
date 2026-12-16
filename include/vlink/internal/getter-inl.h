@@ -425,7 +425,7 @@ inline void Getter<ValueT, SecT>::interrupt() {
 
 template <typename ValueT, SecurityType SecT>
 inline void Getter<ValueT, SecT>::mark_as_subscriber() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (this->has_inited()) {
     this->impl_->deinit_ext();
     this->impl_->impl_type = kSubscriber;
     this->impl_->init_ext();
@@ -436,7 +436,7 @@ inline void Getter<ValueT, SecT>::mark_as_subscriber() {
 
 template <typename ValueT, SecurityType SecT>
 inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     return false;
   }
 

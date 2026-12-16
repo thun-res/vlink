@@ -109,6 +109,12 @@ TEST_SUITE("shm2-flatbuilder") {
     };
 
     check_loan_capacity();
+    auto loan = pub.loan(32);
+    REQUIRE(loan.is_loaned());
+    REQUIRE(pub.deinit());
+    CHECK(pub.loan(32).empty());
+    REQUIRE(pub.return_loan(loan));
+    REQUIRE(pub.init());
     check_loan_capacity();
   }
 }
@@ -483,7 +489,7 @@ TEST_SUITE("shm2-pubsub") {
 
     std::atomic<int> connected_count{0};
 
-    Publisher<Bytes> pub(Shm2Transport("shm2/evt/detect1", "data", 0, 0, 0, 0, 256));
+    Publisher<Bytes> pub(Shm2Transport("shm2/evt/detect1", "data", 0, 0, 0, 0, 256), InitType::kWithoutInit);
 
     pub.detect_subscribers([&](bool connected) {
       if (connected) {
@@ -491,20 +497,25 @@ TEST_SUITE("shm2-pubsub") {
       }
     });
 
+    REQUIRE(pub.init());
+
     {
       Subscriber<Bytes> sub("shm2://shm2/evt/detect1?event=data#256");
       sub.listen([](const Bytes& d) { (void)d; });
 
-      std::this_thread::sleep_for(300ms);
+      REQUIRE(common_test::wait_until([&] { return connected_count.load(std::memory_order_relaxed) > 0; }, 3s));
       CHECK(pub.has_subscribers());
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&] { return !pub.has_subscribers(); }, 3s));
   }
 }
 
 TEST_SUITE("shm2-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    common_test::check_client_restart(Shm2Transport("shm2/mth/client_restart", "call", 0, 8));
+  }
+
   TEST_CASE("server processes the next request after a callback throws") {
     const Shm2Transport transport("shm2/mth/throwing_callback", "call", 0, 8);
     std::promise<void> entered;
@@ -761,7 +772,11 @@ TEST_SUITE("shm2-method") {
       counter.fetch_add(1, std::memory_order_relaxed);
     });
 
-    Client<std::string> client("shm2://shm2/mth/send1?event=req#512");
+    std::atomic_bool connected{false};
+    Client<std::string> client("shm2://shm2/mth/send1?event=req#512", InitType::kWithoutInit);
+    client.detect_connected([&connected](bool ready) { connected.store(ready, std::memory_order_release); });
+    REQUIRE(client.init());
+    REQUIRE(common_test::wait_until([&connected] { return connected.load(std::memory_order_acquire); }, 3s));
     CHECK(client.wait_for_connected(1s));
     CHECK(client.is_connected());
 

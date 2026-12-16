@@ -65,6 +65,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "./node_impl.h"
 
 namespace vlink {
@@ -151,7 +153,7 @@ class VLINK_EXPORT SubscriberImpl : public NodeImpl {
    */
   [[nodiscard]] virtual SampleLostInfo get_lost() const;
 
-  bool is_listened{false};  ///< @c true once @c listen() has been registered successfully.
+  std::atomic_bool is_listened{false};  ///< @c true once @c listen() has been registered successfully.
 
  protected:
   /**

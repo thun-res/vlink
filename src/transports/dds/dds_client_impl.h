@@ -70,6 +70,8 @@ class DdsClientImpl final : public ClientImpl, public AbstractNode {
 
   void interrupt() override;
 
+  bool detach() override;
+
   const Transport* get_transport() const override;
 
   const AbstractNode* get_abstract_node() const override;
@@ -115,7 +117,7 @@ class DdsClientImpl final : public ClientImpl, public AbstractNode {
   std::recursive_mutex param_mtx_;
   std::unordered_map<uint64_t, PendingCall> callbacks_;
   std::map<rtps::SampleIdentity, PendingCall> cdr_callbacks_;
-  std::map<rtps::SampleIdentity, std::pair<Bytes, MessageLoop*>> early_cdr_replies_;
+  std::map<rtps::SampleIdentity, std::pair<Bytes, std::shared_ptr<Attachment>>> early_cdr_replies_;
   size_t cdr_writes_{0};
   AckManager ack_manager_;
 

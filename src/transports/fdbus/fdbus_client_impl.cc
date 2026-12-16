@@ -42,8 +42,7 @@ void FdbusClientImpl::init() {
 
   object_ = factory.get_object<Object>({kImplType, transport_.mode, transport_.address});
 
-  object_->add_impl(this);
-  impl_token_.store(object_->get_impl_token(this), std::memory_order_release);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->start_timer();
 

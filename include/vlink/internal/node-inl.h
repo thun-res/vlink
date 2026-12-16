@@ -39,7 +39,9 @@
 
 namespace vlink {
 
+class ClientImpl;
 class GetterImpl;
+class PublisherImpl;
 
 template <typename ImplT, SecurityType SecT>
 inline bool Node<ImplT, SecT>::init() {
@@ -49,10 +51,10 @@ inline bool Node<ImplT, SecT>::init() {
     }
   }
 
-  bool expected = false;
+  auto expected = InitState::kIdle;
 
-  if VUNLIKELY (!has_inited_.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                                     std::memory_order_relaxed)) {
+  if VUNLIKELY (!impl_->init_state.compare_exchange_strong(expected, InitState::kInitializing,
+                                                           std::memory_order_acq_rel, std::memory_order_relaxed)) {
     return false;
   }
 
@@ -61,11 +63,29 @@ inline bool Node<ImplT, SecT>::init() {
 
     impl_->init_impl_type = impl_->impl_type;
     impl_->init();
+
+    if VUNLIKELY (impl_->init_state.load(std::memory_order_acquire) == InitState::kFailed) {
+      deinit_impl();
+      impl_->init_state.store(InitState::kIdle, std::memory_order_release);
+      return false;
+    }
+
     impl_->init_ext();
 
     is_support_loan_ = impl_->is_support_loan();
+
+    if (impl_->init_state.exchange(InitState::kReady, std::memory_order_acq_rel) == InitState::kNotifyPending) {
+      if constexpr (std::is_same_v<ImplT, ClientImpl>) {
+        impl_->update_connected(true);
+      } else if constexpr (std::is_same_v<ImplT, PublisherImpl>) {
+        impl_->update_subscribers(true);
+      }
+    }
   } catch (const std::exception&) {
-    (void)Node::deinit();
+    if (impl_->init_state.exchange(InitState::kIdle, std::memory_order_acq_rel) != InitState::kIdle) {
+      deinit_impl();
+    }
+
     throw;
   }
 
@@ -74,30 +94,14 @@ inline bool Node<ImplT, SecT>::init() {
 
 template <typename ImplT, SecurityType SecT>
 inline bool Node<ImplT, SecT>::deinit() {
-  bool expected = true;
+  auto expected = InitState::kReady;
 
-  if VUNLIKELY (!has_inited_.compare_exchange_strong(expected, false, std::memory_order_acq_rel,
-                                                     std::memory_order_relaxed)) {
+  if VUNLIKELY (!impl_ || !impl_->init_state.compare_exchange_strong(
+                              expected, InitState::kIdle, std::memory_order_acq_rel, std::memory_order_relaxed)) {
     return false;
   }
 
-  interrupt();  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
-
-  if (quit_mtx_.has_value()) {
-    std::lock_guard quit_lock(quit_mtx_.value());
-  }
-
-  impl_->deinit();
-  impl_->deinit_ext();
-
-  if constexpr (VLINK_HAS_MEMBER(ImplT, is_listened) && !std::is_same_v<ImplT, GetterImpl>) {
-    if constexpr (std::is_same_v<decltype(impl_->is_listened), std::atomic_bool>) {
-      impl_->is_listened.store(false, std::memory_order_release);
-    } else {
-      impl_->is_listened = false;
-    }
-  }
-
+  deinit_impl();
   return true;
 }
 
@@ -108,24 +112,22 @@ inline void Node<ImplT, SecT>::interrupt() {
 
 template <typename ImplT, SecurityType SecT>
 inline bool Node<ImplT, SecT>::has_inited() const {
-  return has_inited_.load(std::memory_order_acquire);
+  return impl_ && impl_->init_state.load(std::memory_order_acquire) == InitState::kReady;
 }
 
 template <typename ImplT, SecurityType SecT>
 inline bool Node<ImplT, SecT>::is_support_loan() const {
-  return impl_->is_support_loan();
+  return has_inited() && impl_->is_support_loan();
 }
 
 template <typename ImplT, SecurityType SecT>
 inline Bytes Node<ImplT, SecT>::loan(int64_t size) {
-  Bytes bytes = impl_->loan(size);
-
-  return bytes;
+  return has_inited() ? impl_->loan(size) : Bytes{};
 }
 
 template <typename ImplT, SecurityType SecT>
 inline bool Node<ImplT, SecT>::return_loan(const Bytes& bytes) {
-  return impl_->return_loan(bytes);
+  return is_support_loan_ && impl_->return_loan(bytes);
 }
 
 template <typename ImplT, SecurityType SecT>
@@ -229,7 +231,7 @@ inline void Node<ImplT, SecT>::set_ser_type(const std::string& ser_type, SchemaT
     return;
   }
 
-  const bool has_inited = has_inited_.load(std::memory_order_acquire);
+  const bool has_inited = this->has_inited();
 
   if VUNLIKELY (has_inited && impl_->transport_type == TransportType::kDds &&
                 (impl_->is_cdr_type != next_is_cdr_type || (impl_->is_cdr_type && ser_changed))) {
@@ -281,7 +283,7 @@ inline SchemaType Node<ImplT, SecT>::get_schema_type() const {
 
 template <typename ImplT, SecurityType SecT>
 inline void Node<ImplT, SecT>::set_discovery_enabled(bool enable) {
-  if VUNLIKELY (has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (has_inited()) {
     impl_->deinit_ext();
     impl_->set_discovery_enabled(enable);
     impl_->init_ext();
@@ -359,7 +361,7 @@ inline bool Node<ImplT, SecT>::enable_security(Security::Config&& cfg) {
     return false;
   }
 
-  if VUNLIKELY (has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (impl_->init_state.load(std::memory_order_acquire) != InitState::kIdle) {
     VLOG_W("Node::enable_security(): must run before init(); rejected to avoid live-traffic race.");
     return false;
   }
@@ -403,7 +405,7 @@ inline void Node<ImplT, SecT>::invoke_callback(const CallbackT& callback, ArgsT&
   if VUNLIKELY (quit_mtx_.has_value()) {
     std::lock_guard quit_lock(quit_mtx_.value());
 
-    if VUNLIKELY (!has_inited_.load(std::memory_order_acquire)) {
+    if VUNLIKELY (!has_inited()) {
       return;
     }
 
@@ -434,6 +436,30 @@ inline TypeT Node<ImplT, SecT>::get_default_value() {
   } else {
     static_assert(Traits::ExpectFalse<TypeT>(), "TypeT is not default constructible.");
     return {};
+  }
+}
+
+template <typename ImplT, SecurityType SecT>
+inline void Node<ImplT, SecT>::deinit_impl() {
+  interrupt();  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+
+  if (quit_mtx_.has_value()) {
+    std::lock_guard quit_lock(quit_mtx_.value());
+  }
+
+  impl_->deinit();
+  impl_->deinit_ext();
+
+  if constexpr (std::is_same_v<ImplT, ClientImpl>) {
+    impl_->reset_connected();
+  } else if constexpr (std::is_same_v<ImplT, PublisherImpl>) {
+    impl_->reset_subscribers();
+  } else if constexpr (VLINK_HAS_MEMBER(ImplT, is_listened) && !std::is_same_v<ImplT, GetterImpl>) {
+    if constexpr (std::is_same_v<decltype(impl_->is_listened), std::atomic_bool>) {
+      impl_->is_listened.store(false, std::memory_order_release);
+    } else {
+      impl_->is_listened = false;
+    }
   }
 }
 

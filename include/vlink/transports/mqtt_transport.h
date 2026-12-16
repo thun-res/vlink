@@ -109,6 +109,8 @@
  * @note URL parsing uses @c MqttFactory::get_default_domain_id() and
  *       @c MqttFactory::get_default_qos() when @c domain or @c qos are omitted;
  *       direct construction defaults remain @c domain=0 and @c qos=1.
+ * @note Framed messages carry the effective domain in the upper 32 bits of the channel.
+ *       Upgrade all peers using non-zero domains together. Raw payloads do not carry a domain.
  * @note @c is_valid() returns @c false when @c address is empty, @c domain is
  *       negative, @c qos is outside @c [0, 2], or a @c Publisher/@c Setter/
  *       @c Server/@c Client address contains MQTT wildcards (@c + / @c #).

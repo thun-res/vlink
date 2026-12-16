@@ -65,6 +65,7 @@
  * A typical reliable + transient-local profile for late-joining subscribers looks like:
  * @code
  *   vlink::Qos late_joiner;
+ *   late_joiner.valid = true;
  *   late_joiner.reliability.kind = vlink::Qos::Reliability::kReliable;
  *   late_joiner.durability.kind  = vlink::Qos::Durability::kTransientLocal;
  *   late_joiner.history.kind     = vlink::Qos::History::kKeepLast;
@@ -89,6 +90,7 @@
  *   vlink::DdsTransport::load_global_qos_file("/etc/vlink/dds_profile.xml");
  *
  *   vlink::Qos qos;
+ *   qos.valid = true;
  *   qos.reliability.kind = vlink::Qos::Reliability::kReliable;
  *   qos.durability.kind  = vlink::Qos::Durability::kTransientLocal;
  *   vlink::DdsTransport::register_qos("reliable_tl", qos);

@@ -194,7 +194,7 @@ loop.run();
 | Client 异步响应回调（DDS 系列以外的后端） | 后端 delivery context | Client 自己绑定的 MessageLoop 线程 |
 | `Publisher::publish()` / `Client::invoke()` | 调用者线程 | 调用者线程 |
 
-边界条件：仅在后端支持 attach 时，`attach()` 须在 `listen()` 之前调用——`listen()` 一旦激活回调分发，节点需先绑定 loop 才能确定回调投递到哪个线程。从与 loop 不同的线程调用 `detach()` 时，会先解除绑定，再等待原 loop 空闲；已在该 loop 执行的回调返回前，`detach()` 不会返回。在 loop 自身线程调用 `detach()` 会跳过等待。`MultiLoop` 可在多个工作线程并发执行回调；从中解绑后，节点须存活至已投递任务结束。调用方必须检查 attach 的布尔返回值；`MessageLoop` 完整接口见 [基础库](08-base-library.md)。
+边界条件：仅在后端支持 attach 时，`attach()` 须在 `listen()` 之前调用——`listen()` 一旦激活回调分发，节点需先绑定 loop 才能确定回调投递到哪个线程。从与 loop 不同的线程调用 `detach()` 时，会先解除绑定，再等待原 loop 空闲；已在该 loop 执行的回调返回前，`detach()` 不会返回。在 loop 自身线程调用 `detach()` 会跳过等待。DDS 系列解绑后，旧绑定下排队的通知失效，重新绑定同一 loop 也不会恢复。DDS 系列 Client 成功解绑时取消待处理的 RPC，同步调用返回失败，尚未完成的 C++ future 以 `broken_promise` 就绪，Python future 被取消。`MultiLoop` 可在多个工作线程并发执行回调；从中解绑后，节点须存活至已投递任务结束。调用方必须检查 attach 的布尔返回值；`MessageLoop` 完整接口见 [基础库](08-base-library.md)。
 
 DDS 系列以外的后端，其同步 RPC ACK 直接完成等待，不排入 Client 的回调 loop。DDS 系列仍在绑定 loop 中接收响应，不应在该 loop 内阻塞等待自身完成的请求。连接检测回调的执行线程随后端而异。
 
@@ -637,7 +637,7 @@ server.listen([](const Req& req, Resp& resp) {
 });
 ```
 
-**延迟异步响应**　适合耗时处理或异步 I/O：在回调内保存 `req_id` 并将请求入队，由工作线程处理完成后回复。`reply()` 可从任意线程调用，须与发起请求时框架分配的 `req_id` 匹配。
+**延迟异步响应**　DDS 系列、MQTT 和 Zenoh 支持延迟回复。适合耗时处理或异步 I/O，在回调内保存 `req_id` 并将请求入队，由工作线程处理完成后调用 `reply(req_id, resp)`。
 
 ```cpp
 vlink::Server<Req, Resp> server("dds://task/process");

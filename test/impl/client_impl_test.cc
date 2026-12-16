@@ -40,7 +40,7 @@ namespace {
 
 class TestClientImpl : public ClientImpl {
  public:
-  TestClientImpl() = default;
+  explicit TestClientImpl(InitState state = InitState::kReady) { init_state.store(state, std::memory_order_relaxed); }
   ~TestClientImpl() override = default;
 
   void init() override {}
@@ -76,13 +76,19 @@ struct ReplyTransport final : Transport {
 
   std::unique_ptr<ClientImpl> create_client() const override {
     struct Writer final : TestClientImpl {
+      Writer() : TestClientImpl(InitState::kIdle) {}
+
       bool call(const Bytes& request, MsgCallback&& reply, std::chrono::milliseconds) override {
         if constexpr (ReplyT) {
           reply(request);
+        } else {
+          pending = std::move(reply);
         }
 
         return CallResultT;
       }
+
+      MsgCallback pending;
     };
 
     return std::make_unique<Writer>();
@@ -190,6 +196,23 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(called == false);
   }
 
+  TEST_CASE("an idle client ignores cached connections and late updates") {
+    TestClientImpl client;
+    client.set_connected(true);
+    client.update_connected();
+
+    client.init_state.store(NodeImpl::InitState::kIdle, std::memory_order_release);
+    int calls = 0;
+    client.detect_connected([&](bool) { ++calls; });
+    client.reset_connected();
+    client.update_connected();
+    CHECK_EQ(calls, 0);
+
+    client.init_state.store(NodeImpl::InitState::kReady, std::memory_order_release);
+    client.update_connected();
+    CHECK_EQ(calls, 1);
+  }
+
   TEST_CASE("detect_connected callback fires immediately when already connected") {
     TestClientImpl client;
     client.set_connected(true);
@@ -277,7 +300,8 @@ TEST_SUITE("impl-ClientImpl") {
     client.set_connected(true);
     client.update_connected();
 
-    client.detect_connected([&](bool v) {
+    client.detect_connected([&count, &last, calls = 0](bool v) mutable {
+      CHECK_EQ(++calls, 1);
       ++count;
       last = v;
     });
@@ -396,6 +420,38 @@ TEST_SUITE("impl-ClientImpl") {
 
     CHECK(done == true);
     CHECK(client.is_interrupted() == true);
+  }
+
+  TEST_CASE("DDS detach during a connection update does not fall back to the listener thread") {
+    struct ClientWithPausedQuery : TestClientImpl {
+      mutable std::promise<void> entered;
+      mutable std::promise<void> resume;
+
+      bool is_connected() const override {
+        entered.set_value();
+        resume.get_future().wait();
+        return true;
+      }
+    } client;
+
+    MessageLoop loop;
+    client.transport_type = TransportType::kDds;
+    REQUIRE(client.attach(&loop));
+    int calls = 0;
+    client.detect_connected([&](bool) { ++calls; });
+
+    auto entered = client.entered.get_future();
+    auto update = std::async(std::launch::async, [&client] { client.update_connected(); });
+    const auto status = entered.wait_for(2s);
+    CHECK(client.detach());
+    client.resume.set_value();
+    update.get();
+
+    REQUIRE(status == std::future_status::ready);
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(loop.get_task_count(), 0U);
+    client.detect_connected([&](bool connected) { calls += connected ? 1 : -1; });
+    CHECK_EQ(calls, 1);
   }
 
   TEST_CASE("a new connection wait cannot clear an older waiter's interrupt") {

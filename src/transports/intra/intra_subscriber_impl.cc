@@ -47,7 +47,7 @@ void IntraSubscriberImpl::init() {
 }
 
 void IntraSubscriberImpl::deinit() {
-  const bool was_listened = is_listened;
+  const bool was_listened = is_listened.load(std::memory_order_acquire);
 
   if (object_) {
     object_->remove_impl(this);

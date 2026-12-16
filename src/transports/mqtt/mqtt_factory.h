@@ -123,9 +123,9 @@ class MqttFactory final : public AbstractFactory<MqttID> {
   struct SessionEntry;
   using SessionPtr = std::shared_ptr<SessionEntry>;
 
-  static void encode_header(const MqttHeader& header, uint8_t* buf);
+  static void encode_header(const MqttHeader& header, int32_t domain, uint8_t* buf);
 
-  static bool decode_header(MqttHeader& header, const uint8_t* data, size_t size);
+  static bool decode_header(MqttHeader& header, int32_t domain, const Bytes& packet);
 
   static int get_default_domain_id();
 

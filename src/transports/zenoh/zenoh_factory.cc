@@ -2548,8 +2548,8 @@ bool ZenohClient::release(const Bytes& bytes) {
 }
 
 bool ZenohClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                       int timeout_ms, bool dispatch, AckManager::RequestPtr ack_request) {
-  if VUNLIKELY (!is_connected()) {
+                       int timeout_ms, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  if VUNLIKELY (!is_connected() || (callback && dispatch && impl_token == 0U)) {
     release(req_data);
     return false;
   }
@@ -2600,7 +2600,8 @@ bool ZenohClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data,
                     new ZenohReplyContext{weak_from_this(), seq_guid});
 
     std::lock_guard lock(mtx_);
-    callbacks_[seq_guid] = PendingCall{owner, channel, std::move(callback), std::move(ack_request), dispatch};
+    callbacks_[seq_guid] =
+        PendingCall{owner, impl_token, channel, std::move(callback), std::move(ack_request), dispatch};
   } else {
     z_closure_reply(&reply_closure, nullptr, nullptr, nullptr);
   }
@@ -2694,38 +2695,40 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
     NodeImpl::LoopGatePtr loop_gate;
     std::shared_ptr<ZenohPayloadView> retained;
 
-    instance->invoke_callback(pending.owner, [&pending, &target_loop, &loop_gate, &retained, &payload, &resp_bytes]() {
-      auto* message_loop = pending.owner->get_message_loop();
+    instance->invoke_callback(pending.owner, pending.token,
+                              [&pending, &target_loop, &loop_gate, &retained, &payload, &resp_bytes]() {
+                                auto* message_loop = pending.owner->get_message_loop();
 
-      if (message_loop) {
-        target_loop = message_loop;
-        loop_gate = pending.owner->get_loop_gate();
-        retained = payload.retain();
-      } else {
-        pending.callback(resp_bytes);
-      }
-    });
+                                if (message_loop) {
+                                  target_loop = message_loop;
+                                  loop_gate = pending.owner->get_loop_gate();
+                                  retained = payload.retain();
+                                } else {
+                                  pending.callback(resp_bytes);
+                                }
+                              });
 
     if (target_loop) {
-      NodeImpl::post_to_loop_gate(loop_gate, target_loop,
-                                  [weak_self = instance->weak_from_this(), owner = pending.owner, target_loop,
-                                   callback = std::move(pending.callback), payload = std::move(retained)]() {
-                                    auto self = weak_self.lock();
+      NodeImpl::post_to_loop_gate(
+          loop_gate, target_loop,
+          [weak_self = instance->weak_from_this(), owner = pending.owner, token = pending.token, target_loop,
+           callback = std::move(pending.callback), payload = std::move(retained)]() {
+            auto self = weak_self.lock();
 
-                                    if VUNLIKELY (!self) {
-                                      return;
-                                    }
+            if VUNLIKELY (!self) {
+              return;
+            }
 
-                                    bool attached = false;
+            bool attached = false;
 
-                                    self->invoke_callback(owner, [&attached, owner, target_loop]() {
-                                      attached = owner->get_message_loop() == target_loop;
-                                    });
+            self->invoke_callback(owner, token, [&attached, owner, target_loop]() {
+              attached = owner->get_message_loop() == target_loop;
+            });
 
-                                    if VLIKELY (attached) {
-                                      callback(Bytes::shallow_copy(payload->data, payload->size));
-                                    }
-                                  });
+            if VLIKELY (attached) {
+              callback(Bytes::shallow_copy(payload->data, payload->size));
+            }
+          });
     }
   }
 }

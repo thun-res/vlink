@@ -41,8 +41,7 @@ void SomeipClientImpl::init() {
 
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
-  object_->add_impl(this);
-  impl_token_.store(object_->get_impl_token(this), std::memory_order_release);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
 

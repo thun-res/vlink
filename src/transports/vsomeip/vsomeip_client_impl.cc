@@ -41,7 +41,7 @@ void VSomeipClientImpl::init() {
 
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
 
@@ -51,6 +51,8 @@ void VSomeipClientImpl::init() {
 }
 
 void VSomeipClientImpl::deinit() {
+  impl_token_.store(0U, std::memory_order_release);
+
   if (object_) {
     object_->cancel_calls(this);
   }
@@ -133,7 +135,8 @@ bool VSomeipClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std:
     return result;
   }
 
-  return object_->call(this, transport_.method, req_data, std::move(callback));
+  return object_->call(this, transport_.method, req_data, std::move(callback), nullptr, true, nullptr,
+                       impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

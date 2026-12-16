@@ -168,10 +168,9 @@ class AbstractObject : public AbstractNode {
    * other mutating and mutex-guarded methods.
    *
    * @param impl  Non-owning peer pointer to track.
-   * @return @c true when the pointer was newly inserted; @c false when it was
-   *         already present.
+   * @return The new registration token, or @c 0 if already registered or pending removal.
    */
-  bool add_impl(NodeImpl* impl);
+  uint64_t add_impl(NodeImpl* impl);
 
   /**
    * @brief Removes @p impl from the peer set and forgets every associated callback.
@@ -550,23 +549,24 @@ class AbstractFactory {
 ////////////////////////////////////////////////////////////////
 
 template <typename FilterT>
-inline bool AbstractObject<FilterT>::add_impl(NodeImpl* impl) {
+inline uint64_t AbstractObject<FilterT>::add_impl(NodeImpl* impl) {
   std::lock_guard lock(mtx_);
 
   if VUNLIKELY (is_deferred_removed(impl)) {
-    return false;
+    impl->init_state.store(NodeImpl::InitState::kFailed, std::memory_order_release);
+    return 0U;
   }
 
   first_impl_ = impl;
 
-  const bool inserted = impl_list_.try_emplace(impl, next_impl_token_).second;
+  const auto [iter, inserted] = impl_list_.try_emplace(impl, next_impl_token_);
 
   if (inserted) {
     ++next_impl_token_;
     active_impl_count_.fetch_add(1U, std::memory_order_release);
   }
 
-  return inserted;
+  return inserted ? iter->second : 0U;
 }
 
 template <typename FilterT>

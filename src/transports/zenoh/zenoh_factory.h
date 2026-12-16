@@ -279,7 +279,8 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            int timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
+            int timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void cancel_calls(NodeImpl* owner);
 
@@ -318,6 +319,7 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
 
   struct PendingCall final {
     NodeImpl* owner{nullptr};
+    uint64_t token{0U};
     uint64_t channel{0};
     NodeImpl::MsgCallback callback;
     AckManager::RequestPtr ack;

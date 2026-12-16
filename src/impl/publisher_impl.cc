@@ -36,10 +36,10 @@ namespace vlink {
 // PublisherImplHelper
 struct PublisherImplHelper final {
   std::atomic_bool has_subscribers{false};
-  NodeImpl::ConnectCallback connected_callback;
+  std::shared_ptr<NodeImpl::ConnectionHandler> connected_callback;
   ConditionVariable connected_cv;
   std::mutex mtx;
-  std::recursive_mutex callback_mtx;
+  std::recursive_mutex update_mtx;
 };
 
 // PublisherImpl
@@ -55,12 +55,24 @@ void PublisherImpl::interrupt() {
 }
 
 void PublisherImpl::detect_subscribers(ConnectCallback&& callback) {
-  std::unique_lock lock(helper_->callback_mtx);
-  helper_->connected_callback = std::move(callback);
+  auto next = callback ? std::make_shared<ConnectionHandler>(std::move(callback)) : nullptr;
+  std::unique_lock lock(helper_->mtx);
+  helper_->connected_callback.swap(next);
 
-  if (helper_->connected_callback && helper_->has_subscribers.load(std::memory_order_acquire)) {
-    auto callback_copy = helper_->connected_callback;
+  if (next) {
+    next->active.store(false, std::memory_order_release);
+  }
+
+  if (!helper_->connected_callback || init_state.load(std::memory_order_acquire) != InitState::kReady) {
+    return;
+  }
+
+  enable_detect_timer();
+
+  if (helper_->has_subscribers.load(std::memory_order_acquire)) {
+    auto handler = helper_->connected_callback;
     lock.unlock();
+    auto callback_copy = handler->callback;
     callback_copy(true);
   }
 }
@@ -131,29 +143,53 @@ bool PublisherImpl::write(const IntraData& intra_data) {
 
 bool PublisherImpl::write(Bytes&& msg_data) { return write(msg_data); }
 
-void PublisherImpl::update_subscribers() {
+void PublisherImpl::update_subscribers(bool initial) {
+  const auto attachment = get_dds_attachment();
   Utils::yield_cpu();
 
-  std::unique_lock lock(helper_->callback_mtx);
-  const bool has_subscribers_now = has_subscribers();
+  std::unique_lock lock(helper_->update_mtx);
 
-  if (helper_->has_subscribers.exchange(has_subscribers_now, std::memory_order_acq_rel) == has_subscribers_now) {
+  if (defer_connection_update()) {
     return;
   }
 
+  const bool has_subscribers_now = has_subscribers();
+  std::shared_ptr<ConnectionHandler> handler;
+
   {
     std::lock_guard sync_lock(helper_->mtx);
+
+    if (initial && helper_->connected_callback) {
+      enable_detect_timer();
+    }
+
+    if (helper_->has_subscribers.exchange(has_subscribers_now, std::memory_order_acq_rel) == has_subscribers_now) {
+      return;
+    }
+
+    handler = helper_->connected_callback;
   }
 
   helper_->connected_cv.notify_all();
 
-  if (helper_->connected_callback) {
-    auto callback_copy = helper_->connected_callback;
-    lock.unlock();
-    callback_copy(has_subscribers_now);
+  if (handler && init_state.load(std::memory_order_acquire) == InitState::kReady) {
+    if (attachment) {
+      post_connection(attachment, handler, has_subscribers_now);
+    } else {
+      lock.unlock();
+      auto callback_copy = handler->callback;
+      callback_copy(has_subscribers_now);
+    }
   }
 }
 
+void PublisherImpl::reset_subscribers() {
+  std::lock_guard lock(helper_->update_mtx);
+  helper_->has_subscribers.store(false, std::memory_order_release);
+}
+
 PublisherImpl::PublisherImpl() : NodeImpl(kPublisher), helper_(std::make_unique<PublisherImplHelper>()) {}
+
+void PublisherImpl::enable_detect_timer() {}
 
 }  // namespace vlink

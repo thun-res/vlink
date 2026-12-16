@@ -88,7 +88,7 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
   bool publish(IntraType type, uint32_t channel, const IntraData& intra_data);
 
-  bool call(NodeImpl* requester, IntraType type, uint32_t channel, const Bytes& req_data,
+  bool call(NodeImpl* requester, IntraType type, uint64_t token, const Bytes& req_data,
             NodeImpl::MsgCallback&& callback = nullptr, bool inline_if_same_thread = false,
             AckManager::RequestPtr ack_request = nullptr);
 
@@ -116,8 +116,9 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
   template <typename DataT>
   void deliver_data(MessageLoop* target_loop, uint32_t channel, const DataT& data);
 
-  bool deliver_request(NodeImpl* server, NodeImpl* requester, MessageLoop* target_loop, const Bytes& request,
-                       NodeImpl::MsgCallback&& callback, AckManager::RequestPtr&& ack_request);
+  bool deliver_request(NodeImpl* server, uint64_t server_token, NodeImpl* requester, uint64_t token,
+                       MessageLoop* target_loop, const Bytes& request, NodeImpl::MsgCallback&& callback,
+                       AckManager::RequestPtr&& ack_request);
 
   IntraPipeline* pipeline_{nullptr};
   std::atomic_bool has_subscribers_{false};

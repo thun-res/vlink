@@ -36,6 +36,7 @@
 #include <string>
 #include <thread>
 
+#include "./base/helpers.h"
 #include "./base/uuid.h"
 #include "./transports/mqtt_transport.h"
 
@@ -449,6 +450,39 @@ TEST_SUITE("mqtt-pubsub") {
     CHECK(second_result.get() == second_thread);
   }
 
+  TEST_CASE("framed messages isolate domains even when broker topics coincide") {
+    MQTT_REQUIRE_BROKER();
+
+    const std::string prefix = "mqtt/domain/" + Uuid::generate_random().to_compact_string() + "/";
+    std::atomic<int> local{0};
+    std::atomic<int> remote{0};
+    std::atomic<bool> crossed{false};
+    Subscriber<int> wildcard(MqttTransport(prefix + "+", "data", 0));
+    Subscriber<int> exact(MqttTransport(prefix + "temp", "data", 7));
+    REQUIRE(wildcard.listen([&](const int& value) {
+      if (value != 1) {
+        crossed = true;
+      }
+      local = value;
+    }));
+    REQUIRE(exact.listen([&](const int& value) {
+      if (value != 2 && value != 3) {
+        crossed = true;
+      }
+      remote = value;
+    }));
+
+    Publisher<int> pub7(MqttTransport(prefix + "temp", "data", 7));
+    Publisher<int> pub0(MqttTransport(prefix + "temp_7", "data", 0));
+    REQUIRE(pub7.publish(2));
+    REQUIRE(common_test::wait_until([&] { return remote == 2; }, 3s));
+    REQUIRE(pub0.publish(1));
+    REQUIRE(common_test::wait_until([&] { return local == 1; }, 3s));
+    REQUIRE(pub7.publish(3));
+    REQUIRE(common_test::wait_until([&] { return remote == 3; }, 3s));
+    CHECK_FALSE(crossed.load());
+  }
+
   TEST_CASE("bytes payload is delivered to subscriber") {
     MESSAGE("[mqtt-pubsub] bytes payload is delivered to subscriber");
 
@@ -601,6 +635,11 @@ TEST_SUITE("mqtt-pubsub") {
 }
 
 TEST_SUITE("mqtt-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    MQTT_REQUIRE_BROKER();
+    common_test::check_client_restart(MqttTransport("mqtt/mth/client_restart", "call"));
+  }
+
   TEST_CASE("shared methods preserve server and client callback loops") {
     MQTT_REQUIRE_BROKER();
     MessageLoop first_loop;
@@ -1480,13 +1519,20 @@ TEST_SUITE("mqtt-pubsub") {
         wire_promise.set_value(data);
       }
     }));
-    Publisher<Bytes> normal_wire_pub("mqtt://" + topic + "_wire?domain=0&qos=1");
+    Publisher<Bytes> normal_wire_pub("mqtt://" + topic + "_wire?domain=0&qos=1&event=data");
     REQUIRE(normal_wire_pub.wait_for_subscribers(2s));
     const Bytes wire_payload = Bytes::from_string("vlink_wire");
     REQUIRE(normal_wire_pub.publish(wire_payload, true));
     REQUIRE(wire_future.wait_for(5s) == std::future_status::ready);
     const Bytes raw_wire_bytes = wire_future.get();
     REQUIRE_EQ(raw_wire_bytes.size(), 32U + wire_payload.size());
+    uint64_t channel = 0;
+
+    for (size_t i = 16; i < 24; ++i) {
+      channel = (channel << 8U) | raw_wire_bytes[i];
+    }
+
+    CHECK_EQ(channel, Helpers::get_hash_code("data"));
     CHECK(std::memcmp(raw_wire_bytes.data() + 32U, wire_payload.data(), wire_payload.size()) == 0);
 
     std::atomic<bool> dom_done{false};

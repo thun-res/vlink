@@ -56,7 +56,7 @@ class ShmPublisherImpl final : public PublisherImpl {
 
   bool has_subscribers() const override;
 
-  void detect_subscribers(ConnectCallback&& callback) override;
+  void enable_detect_timer() override;
 
   bool wait_for_subscribers(std::chrono::milliseconds timeout) override;
 

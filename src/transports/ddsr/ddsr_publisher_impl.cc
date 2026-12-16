@@ -23,8 +23,6 @@
 
 #include "./ddsr_publisher_impl.hpp"
 
-#include "./base/message_loop.h"
-
 namespace vlink {
 
 // WriterListener
@@ -33,21 +31,9 @@ DdsrPublisherImpl::WriterListener::WriterListener(NodeImpl* impl) : DdsrWriterLi
 void DdsrPublisherImpl::WriterListener::on_publication_matched(NodeImpl* impl,
                                                                const DDS_PublicationMatchedStatus& status) {
   auto* instance = static_cast<DdsrPublisherImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_subscribers();
-    });
-  } else {
-    instance->update_subscribers();
-  }
+  instance->update_subscribers();
 
   DdsrWriterListener::on_publication_matched(impl, status);
 }

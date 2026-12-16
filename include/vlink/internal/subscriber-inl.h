@@ -98,13 +98,8 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
     }
   }
 
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     VLOG_F("Subscriber::listen() called before init().");
-    return false;
-  }
-
-  if VUNLIKELY (this->impl_->is_listened) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
     return false;
   }
 
@@ -150,11 +145,15 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
     }
   };
 
-  this->impl_->is_listened = true;
+  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
   bool ret = this->impl_->listen(std::move(wrapped));
 
   if VUNLIKELY (!ret) {
-    this->impl_->is_listened = false;
+    this->impl_->is_listened.store(false, std::memory_order_release);
   }
 
   return ret;
@@ -187,7 +186,7 @@ inline SampleLostInfo Subscriber<MsgT, SecT>::get_lost() const {
 
 template <typename MsgT, SecurityType SecT>
 inline void Subscriber<MsgT, SecT>::mark_as_getter() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (this->has_inited()) {
     this->impl_->deinit_ext();
     this->impl_->impl_type = kGetter;
     this->impl_->init_ext();
@@ -241,13 +240,8 @@ inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const Callbac
 
 template <typename MsgT, SecurityType SecT>
 inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     VLOG_F("Subscriber::listen_bytes() called before init().");
-    return false;
-  }
-
-  if VUNLIKELY (this->impl_->is_listened) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
     return false;
   }
 
@@ -270,11 +264,15 @@ inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callbac
     }
   };
 
-  this->impl_->is_listened = true;
+  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
   bool ret = this->impl_->listen(std::move(wrapped));
 
   if VUNLIKELY (!ret) {
-    this->impl_->is_listened = false;
+    this->impl_->is_listened.store(false, std::memory_order_release);
   }
 
   return ret;
@@ -282,13 +280,8 @@ inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callbac
 
 template <typename MsgT, SecurityType SecT>
 inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     VLOG_F("Subscriber::listen_intra() called before init().");
-    return false;
-  }
-
-  if VUNLIKELY (this->impl_->is_listened) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
     return false;
   }
 
@@ -313,11 +306,15 @@ inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
     }
   };
 
-  this->impl_->is_listened = true;
+  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
   bool ret = this->impl_->listen(std::move(wrapped));
 
   if VUNLIKELY (!ret) {
-    this->impl_->is_listened = false;
+    this->impl_->is_listened.store(false, std::memory_order_release);
   }
 
   return ret;

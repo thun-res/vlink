@@ -159,10 +159,16 @@ class VLINK_EXPORT ClientImpl : public NodeImpl {
    * @details
    * Compares @c is_connected() against the helper cache; when the value flips
    * the condition variable is signalled and any registered @c ConnectCallback
-   * is delivered.  Intended to run on the transport's discovery / listener
-   * thread, not on the application thread.
+   * is delivered.
+   *
+   * @param initial  Flush a connection update deferred during @c init().
    */
-  void update_connected();
+  void update_connected(bool initial = false);
+
+  /**
+   * @brief Clears the cached connection state without notifying the registered callback.
+   */
+  void reset_connected();
 
   bool is_resp_type{false};      ///< @c true when the public @c Client expects a response payload.
   bool is_resp_cdr_type{false};  ///< @c true when the response payload uses native DDS CDR.
@@ -172,6 +178,11 @@ class VLINK_EXPORT ClientImpl : public NodeImpl {
    * @brief Stamps the node as @c kClient and prepares the helper state.
    */
   ClientImpl();
+
+  /**
+   * @brief Starts server detection on polling backends.  The default implementation does nothing.
+   */
+  virtual void enable_detect_timer();
 
  private:
   std::unique_ptr<struct ClientImplHelper> helper_;

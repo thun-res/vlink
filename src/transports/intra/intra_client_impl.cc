@@ -47,7 +47,7 @@ void IntraClientImpl::init() {
   object_ =
       factory.get_object<Object>({kImplType, transport_.address, transport_.pipeline, type_, transport_.hash_code});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
 
@@ -55,6 +55,7 @@ void IntraClientImpl::init() {
 }
 
 void IntraClientImpl::deinit() {
+  impl_token_.store(0U, std::memory_order_release);
   ack_manager_.clear();
 
   if (object_) {
@@ -77,8 +78,14 @@ const AbstractNode* IntraClientImpl::get_abstract_node() const { return object_.
 bool IntraClientImpl::is_connected() const { return object_->has_servers(); }
 
 bool IntraClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) {
+  const auto token = impl_token_.load(std::memory_order_acquire);
+
+  if VUNLIKELY (token == 0U) {
+    return false;
+  }
+
   if VUNLIKELY (!callback) {
-    return object_->call(this, type_, transport_.hash_code, req_data);
+    return object_->call(this, type_, token, req_data);
   }
 
   if (timeout.count() != 0) {
@@ -109,13 +116,12 @@ bool IntraClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
 
     auto ack_request = ack_manager_.create_request();
 
-    return ack_manager_.process(ack_request, remaining_ms, [this, &req_data, &callback, &ack_request]() {
-      return object_->call(this, type_, transport_.hash_code, req_data, std::move(callback), true,
-                           std::move(ack_request));
+    return ack_manager_.process(ack_request, remaining_ms, [this, token, &req_data, &callback, &ack_request]() {
+      return object_->call(this, type_, token, req_data, std::move(callback), true, std::move(ack_request));
     });
   }
 
-  return object_->call(this, type_, transport_.hash_code, req_data, std::move(callback));
+  return object_->call(this, type_, token, req_data, std::move(callback));
 }
 
 }  // namespace vlink

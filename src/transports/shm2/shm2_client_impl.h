@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 
 #include "./impl/ack_manager.h"
@@ -58,7 +60,7 @@ class Shm2ClientImpl final : public ClientImpl {
 
   bool is_connected() const override;
 
-  void detect_connected(ConnectCallback&& callback) override;
+  void enable_detect_timer() override;
 
   bool wait_for_connected(std::chrono::milliseconds timeout) override;
 
@@ -67,6 +69,7 @@ class Shm2ClientImpl final : public ClientImpl {
   Shm2Transport transport_;
   std::shared_ptr<Object> object_;
   AckManager ack_manager_;
+  std::atomic<uint64_t> impl_token_{0U};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(Shm2ClientImpl)
 };

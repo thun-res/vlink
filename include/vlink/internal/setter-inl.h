@@ -105,7 +105,7 @@ inline bool Setter<ValueT, SecT>::init() {
     {
       std::lock_guard lock(mtx_);
 
-      if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire) || !value_.has_value()) {
+      if VUNLIKELY (!this->has_inited() || !value_.has_value()) {
         return;
       }
 
@@ -118,7 +118,7 @@ inline bool Setter<ValueT, SecT>::init() {
     {
       std::lock_guard lock(mtx_);
 
-      if VLIKELY (version_ == snapshot_version || !this->has_inited_.load(std::memory_order_acquire) || !value_) {
+      if VLIKELY (version_ == snapshot_version || !this->has_inited() || !value_) {
         return;
       }
 
@@ -158,7 +158,7 @@ inline void Setter<ValueT, SecT>::set(const ValueT& value) {
     ++version_;
   }
 
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     return;
   }
 
@@ -167,7 +167,7 @@ inline void Setter<ValueT, SecT>::set(const ValueT& value) {
 
 template <typename ValueT, SecurityType SecT>
 inline void Setter<ValueT, SecT>::mark_as_publisher() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (this->has_inited()) {
     this->impl_->deinit_ext();
     this->impl_->impl_type = kPublisher;
     this->impl_->init_ext();

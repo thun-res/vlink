@@ -49,8 +49,7 @@ void MqttClientImpl::init() {
   object_ =
       factory.get_object<Object>({kImplType, transport_.address, config.qos, std::move(config.session), false, false});
 
-  object_->add_impl(this);
-  impl_token_.store(object_->get_impl_token(this), std::memory_order_release);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->start_listening();
   object_->enable_connection_notifications();

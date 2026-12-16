@@ -60,10 +60,6 @@ void DdsServerImpl::ReaderListener::on_data_available(dds::DataReader* reader) {
 
   if (message_loop) {
     instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
       if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
         DdsFactory::discard_data(reader, *instance, instance->quit_flag_);
         return;

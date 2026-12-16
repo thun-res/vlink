@@ -549,6 +549,10 @@ TEST_SUITE("zenoh-pubsub") {
 }
 
 TEST_SUITE("zenoh-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    common_test::check_client_restart(ZenohTransport("zenoh/mth/client_restart", "call"));
+  }
+
   TEST_CASE("attached client invocation observes a server that joins later") {
     MessageLoop loop;
     REQUIRE(loop.async_run());

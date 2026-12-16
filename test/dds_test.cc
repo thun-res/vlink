@@ -466,6 +466,65 @@ TEST_SUITE("dds-init") {
     CHECK(getter.get_transport_type() == TransportType::kDds);
   }
 
+  TEST_CASE("DDS detach discards queued callbacks but keeps current peer state") {
+    MessageLoop loop;
+    int calls = 0;
+    auto detect = [&calls](bool connected) { calls += connected ? 1 : -1; };
+    Publisher<int> pub("dds://dds/init/detach_pub");
+    Client<int> client("dds://dds/init/detach_client");
+    REQUIRE(pub.attach(&loop));
+    REQUIRE(client.attach(&loop));
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+
+    Subscriber<int> sub("dds://dds/init/detach_pub");
+    Server<int> server("dds://dds/init/detach_client");
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(server.listen([](const int&) {}));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() == 2U; }, kDdsDiscoveryTimeout));
+    CHECK_EQ(calls, 0);
+
+    REQUIRE(pub.detach());
+    REQUIRE(pub.attach(&loop));
+    REQUIRE(client.detach());
+    REQUIRE(client.attach(&loop));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(calls, 0);
+
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+    CHECK_EQ(calls, 2);
+  }
+
+  TEST_CASE("DDS reinitialization forgets previous subscribers and servers") {
+    std::atomic<int> notifications{0};
+    auto detect = [&notifications](bool) { notifications.fetch_add(1, std::memory_order_relaxed); };
+    Publisher<int> pub("dds://dds/init/restart_pub");
+    Client<int> client("dds://dds/init/restart_client");
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+
+    {
+      Subscriber<int> sub("dds://dds/init/restart_pub");
+      Server<int> server("dds://dds/init/restart_client");
+      REQUIRE(sub.listen([](const int&) {}));
+      REQUIRE(server.listen([](const int&) {}));
+      REQUIRE(common_test::wait_until([&] { return notifications.load(std::memory_order_relaxed) == 2; },
+                                      kDdsDiscoveryTimeout));
+      REQUIRE(pub.deinit());
+      REQUIRE(client.deinit());
+      CHECK_EQ(notifications.load(std::memory_order_relaxed), 2);
+    }
+
+    REQUIRE(pub.init());
+    REQUIRE(client.init());
+    CHECK_FALSE(pub.has_subscribers());
+    CHECK_FALSE(client.is_connected());
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+    CHECK_EQ(notifications.load(std::memory_order_relaxed), 2);
+  }
+
   TEST_CASE("factory helpers support explicit init and deinit for every dds role") {
     auto pub = Publisher<int>::create_unique("dds://dds/init/factory_pub?domain=73", InitType::kWithoutInit);
     auto sub = Subscriber<int>::create_shared("dds://dds/init/factory_sub?domain=74", InitType::kWithoutInit);
@@ -1008,6 +1067,45 @@ TEST_SUITE("dds-method") {
       CHECK(fut.get() == "echo:async");
     }
 
+    SUBCASE("detach cancels an unread reply without another request") {
+      MessageLoop loop;
+      REQUIRE(client.attach(&loop));
+      auto fut = client.async_invoke("async");
+      REQUIRE(common_test::wait_until([&loop] { return loop.get_task_count() != 0U; }, kDdsDiscoveryTimeout));
+      REQUIRE(client.detach());
+      REQUIRE(fut.wait_for(0ms) == std::future_status::ready);
+      CHECK_THROWS_AS(fut.get(), std::future_error);
+      REQUIRE(client.attach(&loop));
+      REQUIRE(loop.spin_once(false));
+      REQUIRE(client.detach());
+    }
+
+    SUBCASE("a waiting detach leaves requests on the next loop intact") {
+      std::promise<void> entered;
+      std::promise<void> resume;
+      MessageLoop previous;
+      MessageLoop next;
+      REQUIRE(client.attach(&previous));
+      REQUIRE(previous.post_task([&entered, ready = resume.get_future()]() {
+        entered.set_value();
+        ready.wait_for(kDdsDiscoveryTimeout);
+      }));
+      REQUIRE(previous.async_run());
+      REQUIRE(entered.get_future().wait_for(kDdsDiscoveryTimeout) == std::future_status::ready);
+      auto detach = std::async(std::launch::async, [&client] { return client.detach(); });
+      REQUIRE(common_test::wait_until([&client] { return !client.get_message_loop(); }, kDdsDiscoveryTimeout));
+      REQUIRE(client.attach(&next));
+      auto reply = client.async_invoke("next");
+      CHECK(detach.wait_for(0ms) == std::future_status::timeout);
+      resume.set_value();
+      REQUIRE(detach.get());
+      REQUIRE(common_test::wait_until([&next] { return next.get_task_count() != 0U; }, kDdsDiscoveryTimeout));
+      REQUIRE(next.spin_once(false));
+      REQUIRE(reply.wait_for(kDdsDiscoveryTimeout) == std::future_status::ready);
+      CHECK(reply.get() == "echo:next");
+      REQUIRE(client.detach());
+    }
+
     SUBCASE("multiple sequential invocations succeed") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));
@@ -1015,6 +1113,28 @@ TEST_SUITE("dds-method") {
         CHECK(*resp == "echo:r" + std::to_string(i));
       }
     }
+  }
+
+  TEST_CASE("synchronous response decoding can detach the client") {
+    struct Response {
+      Client<int, Response>* client{nullptr};
+
+      void operator>>(Bytes& out) const { out = Bytes{42}; }
+
+      bool operator<<(const Bytes&) { return client->detach(); }
+    };
+
+    MessageLoop loop;
+    const std::string url = "dds://dds/mth/detach_decoder";
+    Server<int, Response> server(url);
+    Client<int, Response> client(url);
+    REQUIRE(server.listen([](const int&, Response&) {}));
+    REQUIRE(client.attach(&loop));
+    REQUIRE(loop.async_run());
+    REQUIRE(client.wait_for_connected(kDdsDiscoveryTimeout));
+    Response response{&client};
+    CHECK(client.invoke(42, response, kDdsDiscoveryTimeout));
+    CHECK(client.get_message_loop() == nullptr);
   }
 
   TEST_CASE("deferred async reply is delivered to future") {

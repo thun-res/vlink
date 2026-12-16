@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 
 #include "./impl/ack_manager.h"
@@ -57,6 +59,7 @@ class VSomeipClientImpl final : public ClientImpl {
   VSomeipTransport transport_;
   std::shared_ptr<Object> object_;
   AckManager ack_manager_;
+  std::atomic<uint64_t> impl_token_{0U};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(VSomeipClientImpl)
 };

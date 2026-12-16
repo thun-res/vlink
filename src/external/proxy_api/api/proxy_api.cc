@@ -170,19 +170,6 @@ struct ProxyAPI::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
   std::shared_ptr<HandshakeCli> handshake_cli;
 #endif
 
-  void clear_handles() {
-    std::unique_lock handle_lock(handle_mtx);
-    auto old_data_sub = std::move(data_sub);
-    auto old_data_pub = std::move(data_pub);
-    auto old_time_sub = std::move(time_sub);
-    auto old_info_sub = std::move(info_sub);
-    auto old_control_pub = std::move(control_pub);
-#if VLINK_PROXY_ENABLE_HANDSHAKE
-    auto old_handshake_cli = std::move(handshake_cli);
-#endif
-    handle_lock.unlock();
-  }
-
   std::vector<ProxyAPI::Info> direct_info_list;
 
   std::unordered_map<std::string, PubEntry> pub_map;
@@ -351,7 +338,7 @@ ProxyAPI::~ProxyAPI() {
 
   this->wait_for_quit();
 
-  impl_->clear_handles();
+  clear_handles();
 }
 
 void ProxyAPI::register_connect_callback(ConnectCallback&& callback) {
@@ -814,7 +801,9 @@ void ProxyAPI::on_end() {
     send_control(control, false);
   }
 
-  impl_->clear_handles();
+  clear_handles();
+  impl_->is_connected.store(false, std::memory_order_release);
+  clear_current_peer();
 
   decltype(impl_->sub_map) subscribers;
   decltype(impl_->pub_map) publishers;
@@ -1581,9 +1570,22 @@ bool ProxyAPI::do_handshake(Error& out_err) {
   return true;
 }
 
+void ProxyAPI::clear_handles() {
+  std::unique_lock handle_lock(impl_->handle_mtx);
+  auto old_data_sub = std::move(impl_->data_sub);
+  auto old_data_pub = std::move(impl_->data_pub);
+  auto old_time_sub = std::move(impl_->time_sub);
+  auto old_info_sub = std::move(impl_->info_sub);
+  auto old_control_pub = std::move(impl_->control_pub);
+#if VLINK_PROXY_ENABLE_HANDSHAKE
+  auto old_handshake_cli = std::move(impl_->handshake_cli);
+#endif
+  handle_lock.unlock();
+}
+
 void ProxyAPI::reset_handle() {
   impl_->resetting.store(true, std::memory_order_relaxed);
-  impl_->clear_handles();
+  clear_handles();
 
   std::unique_lock handle_lock(impl_->handle_mtx);
 
@@ -2189,20 +2191,21 @@ void ProxyAPI::reset_handle() {
   impl_->resetting.store(false, std::memory_order_relaxed);
 }
 
+void ProxyAPI::clear_current_peer() {
+  impl_->cpu_usage.store(0, std::memory_order_relaxed);
+  impl_->memory_usage.store(0, std::memory_order_relaxed);
+
+  std::lock_guard version_lock(impl_->version_mtx);
+  impl_->hostname.clear();
+  impl_->machine_id.clear();
+  impl_->ip_list.clear();
+}
+
 void ProxyAPI::process_connected(bool connected) {
   if VUNLIKELY (impl_->is_connected.load(std::memory_order_relaxed) != connected &&
                 impl_->is_connected.exchange(connected, std::memory_order_acq_rel) != connected) {
     if (!connected) {
-      impl_->cpu_usage.store(0, std::memory_order_relaxed);
-      impl_->memory_usage.store(0, std::memory_order_relaxed);
-
-      std::lock_guard version_lock(impl_->version_mtx);
-      impl_->hostname.clear();
-      // impl_->hostname_set.clear();
-
-      impl_->machine_id.clear();
-      impl_->ip_list.clear();
-      // impl_->machine_id_set.clear();
+      clear_current_peer();
     }
 
     {

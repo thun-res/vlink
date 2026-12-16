@@ -44,7 +44,7 @@ void Shm2ClientImpl::init() {
       factory.get_object<Object>({kImplType, transport_.address, transport_.domain, transport_.depth,
                                   transport_.history, transport_.wait, transport_.size, transport_.event, nullptr});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
 
@@ -52,6 +52,8 @@ void Shm2ClientImpl::init() {
 }
 
 void Shm2ClientImpl::deinit() {
+  impl_token_.store(0U, std::memory_order_release);
+
   if (object_) {
     object_->cancel_calls(this);
   }
@@ -87,11 +89,7 @@ const AbstractNode* Shm2ClientImpl::get_abstract_node() const { return object_.g
 
 bool Shm2ClientImpl::is_connected() const { return object_->is_connected(); }
 
-void Shm2ClientImpl::detect_connected(ConnectCallback&& callback) {
-  object_->enable_detect_timer();
-
-  ClientImpl::detect_connected(std::move(callback));
-}
+void Shm2ClientImpl::enable_detect_timer() { object_->enable_detect_timer(); }
 
 bool Shm2ClientImpl::wait_for_connected(std::chrono::milliseconds timeout) {
   object_->enable_detect_timer();
@@ -157,7 +155,8 @@ bool Shm2ClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
     return result;
   }
 
-  return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback));
+  return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback), nullptr, true,
+                       nullptr, impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

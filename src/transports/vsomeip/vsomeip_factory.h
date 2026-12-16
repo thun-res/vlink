@@ -130,7 +130,8 @@ class VSomeipClient final : public AbstractObject<VSomeipID>, public std::enable
   void start();
 
   bool call(NodeImpl* owner, someip::method_t method, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void remove_response_callback(uint64_t seq);
 
@@ -155,6 +156,7 @@ class VSomeipClient final : public AbstractObject<VSomeipID>, public std::enable
   std::recursive_mutex mtx_;
   struct ResponseCallback final {
     NodeImpl* owner{nullptr};
+    uint64_t token{0U};
     someip::method_t method{0};
     bool dispatch{true};
     NodeImpl::MsgCallback callback;

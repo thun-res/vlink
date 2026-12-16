@@ -1517,6 +1517,7 @@ void Shm2Client::process_message() {
         iox2_response_payload(&resp_handle, &payload_ptr, &num_elements);
 
         NodeImpl* owner = entry.owner;
+        const uint64_t token = entry.token;
         const bool dispatch = entry.dispatch;
         NodeImpl::MsgCallback callback = std::move(entry.callback);
         AckManager::RequestPtr ack = std::move(entry.ack);
@@ -1540,7 +1541,7 @@ void Shm2Client::process_message() {
           if (!dispatch) {
             AckManager::notify(std::move(ack), [&callback, &resp_bytes]() { callback(resp_bytes); });
           } else {
-            invoke_callback(owner, [&message_loop, owner, &loop_gate, &callback, &resp_bytes]() {
+            invoke_callback(owner, token, [&message_loop, owner, &loop_gate, &callback, &resp_bytes]() {
               message_loop = owner->get_message_loop();
 
               if (message_loop) {
@@ -1561,10 +1562,10 @@ void Shm2Client::process_message() {
                                                                                  std::move(drop_response));
 
             NodeImpl::post_to_loop_gate(loop_gate, message_loop,
-                                        [this, owner, message_loop, response = std::move(retained),
+                                        [this, owner, token, message_loop, response = std::move(retained),
                                          bytes = std::move(resp_bytes), cb = std::move(callback)]() {
                                           bool attached = false;
-                                          invoke_callback(owner, [&attached, owner, message_loop]() {
+                                          invoke_callback(owner, token, [&attached, owner, message_loop]() {
                                             attached = owner->get_message_loop() == message_loop;
                                           });
 
@@ -1691,8 +1692,8 @@ bool Shm2Client::release(const Bytes& bytes) {
 }
 
 bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request) {
-  if VUNLIKELY (!is_connected()) {
+                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  if VUNLIKELY (!is_connected() || (callback && dispatch && impl_token == 0U)) {
     release(req_data);
     return false;
   }
@@ -1753,6 +1754,7 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
       entry_iter = pending_calls_.emplace(seq, PendingCall{}).first;
       auto& entry = entry_iter->second;
       entry.owner = owner;
+      entry.token = impl_token;
       entry.callback = std::move(callback);
       entry.ack = std::move(ack_request);
       entry.dispatch = dispatch;

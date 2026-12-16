@@ -27,9 +27,11 @@
 
 #include <doctest/doctest.h>
 
+#include <future>
 #include <memory>
 
 #include "../common_test.h"
+#include "./impl/calculate_sample.h"
 
 namespace {
 
@@ -50,6 +52,27 @@ class FactoryTestObject final : public AbstractObject<int> {
 }  // namespace
 
 TEST_SUITE("impl-AbstractFactory") {
+  TEST_CASE("tracking can change while a subscriber callback is running") {
+    FactoryTestObject receiver;
+    CalculateSample sample(false);
+    CalculateSample::Tracking tracking;
+    FactoryTestNode owner;
+    REQUIRE(receiver.add_impl(&owner));
+    tracking.set_receiver(&sample);
+
+    std::future<void> change;
+    REQUIRE(receiver.register_msg_callback(&owner, [&](const Bytes&) {
+      change = std::async(std::launch::async, [&tracking] { tracking.set_enabled(true); });
+      CHECK(change.wait_for(1s) == std::future_status::ready);
+    }));
+    REQUIRE(receiver.invoke_msg_callback(&owner, Bytes{}));
+    change.get();
+    CHECK(tracking.is_enabled());
+    CHECK(sample.is_enabled());
+    tracking.set_receiver(nullptr);
+    CHECK_FALSE(sample.is_enabled());
+  }
+
   TEST_CASE("owner dispatch preserves mutable callback state and cancels after removal") {
     FactoryTestObject object;
     FactoryTestNode owner;
@@ -188,9 +211,10 @@ TEST_SUITE("impl-AbstractFactory") {
     FactoryTestObject object;
     FactoryTestNode owner;
     CHECK_EQ(object.get_impl_token(&owner), 0U);
-    REQUIRE(object.add_impl(&owner));
-    const uint64_t first_token = object.get_impl_token(&owner);
-    CHECK_NE(first_token, 0U);
+    const uint64_t first_token = object.add_impl(&owner);
+    REQUIRE_NE(first_token, 0U);
+    CHECK_EQ(object.get_impl_token(&owner), first_token);
+    CHECK_EQ(object.add_impl(&owner), 0U);
 
     int calls = 0;
     CHECK(object.invoke_callback(&owner, first_token, [&calls]() { ++calls; }));
@@ -200,8 +224,7 @@ TEST_SUITE("impl-AbstractFactory") {
     CHECK_EQ(object.get_impl_token(&owner), 0U);
     CHECK_FALSE(object.invoke_callback(&owner, first_token, [&calls]() { ++calls; }));
 
-    REQUIRE(object.add_impl(&owner));
-    const uint64_t second_token = object.get_impl_token(&owner);
+    const uint64_t second_token = object.add_impl(&owner);
     CHECK_NE(second_token, 0U);
     CHECK_NE(second_token, first_token);
 
@@ -212,8 +235,7 @@ TEST_SUITE("impl-AbstractFactory") {
     uint64_t third_token = 0U;
     CHECK(object.invoke_callback(&owner, second_token, [&object, &owner, &third_token]() {
       REQUIRE(object.remove_impl(&owner));
-      REQUIRE(object.add_impl(&owner));
-      third_token = object.get_impl_token(&owner);
+      third_token = object.add_impl(&owner);
     }));
     CHECK_NE(third_token, 0U);
     CHECK_NE(third_token, second_token);

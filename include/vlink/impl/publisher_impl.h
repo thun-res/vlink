@@ -178,15 +178,27 @@ class VLINK_EXPORT PublisherImpl : public NodeImpl {
    * @details
    * Compares @c has_subscribers() against the helper cache; on a transition
    * the condition variable is signalled and the stored @c ConnectCallback is
-   * invoked.  Intended for use from transport discovery threads.
+   * invoked.
+   *
+   * @param initial  Flush a subscriber update deferred during @c init().
    */
-  void update_subscribers();
+  void update_subscribers(bool initial = false);
+
+  /**
+   * @brief Clears the cached subscriber state without notifying the registered callback.
+   */
+  void reset_subscribers();
 
  protected:
   /**
    * @brief Stamps the node as @c kPublisher and primes the helper state.
    */
   PublisherImpl();
+
+  /**
+   * @brief Starts subscriber detection on polling backends.  The default implementation does nothing.
+   */
+  virtual void enable_detect_timer();
 
  private:
   std::unique_ptr<struct PublisherImplHelper> helper_;

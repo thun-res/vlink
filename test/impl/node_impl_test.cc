@@ -110,8 +110,12 @@ TEST_SUITE("impl-NodeImpl") {
     CHECK_FALSE(node.has_inited());
     CHECK_EQ(releases, 1);
 
-    node.implementation().on_init = nullptr;
+    node.implementation().on_init = [&node]() {
+      CHECK_FALSE(node.has_inited());
+      CHECK_FALSE(node.init());
+    };
     REQUIRE(node.init());
+    CHECK(node.has_inited());
     CHECK(node.deinit());
     CHECK_EQ(releases, 2);
   }
@@ -409,6 +413,113 @@ TEST_SUITE("impl-NodeImpl") {
 
     node.detach();
     loop.quit();
+  }
+
+  TEST_CASE("DDS status queued before detach is ignored after reattaching the same loop") {
+    MessageLoop loop;
+    TestNodeImpl node;
+    node.transport_type = TransportType::kDds;
+    int calls = 0;
+    int notifications = 0;
+    node.register_status_handler([&](const Status::BasePtr&) { ++calls; });
+
+    REQUIRE(node.attach(&loop));
+    REQUIRE(node.post_to_message_loop([&]() { ++notifications; }));
+    node.call_status(std::make_shared<Status::PublicationMatched>());
+    REQUIRE(node.detach());
+    REQUIRE(node.attach(&loop));
+    REQUIRE(node.post_to_message_loop([&]() { ++notifications; }));
+    node.call_status(std::make_shared<Status::PublicationMatched>());
+
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(notifications, 1);
+  }
+
+  TEST_CASE("manual spin recognizes the consumer thread during detach") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      MessageLoop loop(type);
+      TestNodeImpl node;
+      REQUIRE(node.attach(&loop));
+      REQUIRE(node.post_to_message_loop([&] {
+        REQUIRE(loop.is_in_same_thread());
+        CHECK(node.detach());
+      }));
+      REQUIRE(loop.spin_once(false));
+      CHECK_FALSE(loop.is_in_same_thread());
+      CHECK(node.get_message_loop() == nullptr);
+    }
+  }
+
+  TEST_CASE("a rejected task can detach its node during cleanup") {
+    MessageLoop loop;
+    TestNodeImpl node;
+    REQUIRE(node.attach(&loop));
+    REQUIRE(loop.quit(true));
+
+    auto detach = [](TestNodeImpl* owner) { owner->detach(); };
+    std::unique_ptr<TestNodeImpl, decltype(detach)> binding(&node, detach);
+    CHECK_FALSE(node.post_to_message_loop([binding = std::move(binding)]() {}));
+    CHECK(node.get_message_loop() == nullptr);
+  }
+
+  TEST_CASE("an evicted task can detach its node during cleanup") {
+    struct Loop final : MessageLoop {
+      size_t get_max_task_count() const override { return 1U; }
+    } loop;
+    loop.set_strategy(MessageLoop::kPopStrategy);
+    TestNodeImpl node;
+    REQUIRE(node.attach(&loop));
+
+    auto detach = [](TestNodeImpl* owner) { owner->detach(); };
+    std::unique_ptr<TestNodeImpl, decltype(detach)> binding(&node, detach);
+    REQUIRE(node.post_to_message_loop([binding = std::move(binding)]() {}));
+    REQUIRE(node.post_to_message_loop([]() {}));
+    CHECK(node.get_message_loop() == nullptr);
+  }
+
+  TEST_CASE("detach cancels a post waiting for capacity on a stopped loop") {
+    struct Loop final : MessageLoop {
+      using MessageLoop::MessageLoop;
+
+      mutable std::atomic_bool pause{false};
+      mutable std::promise<void> checked;
+      mutable std::promise<void> resume;
+
+      size_t get_max_task_count() const override {
+        if (pause.exchange(false)) {
+          checked.set_value();
+          resume.get_future().wait_for(3s);
+        }
+
+        return 1U;
+      }
+    };
+
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      Loop loop(type);
+      loop.set_strategy(MessageLoop::kBlockStrategy);
+      TestNodeImpl node;
+      REQUIRE(node.attach(&loop));
+      REQUIRE(loop.post_task([] {}));
+      loop.pause.store(true);
+
+      MessageLoop::Callback task = [] {};
+      auto post = std::async(std::launch::async, [&] {
+        return NodeImpl::post_to_loop_gate_status(node.get_loop_gate(), &loop, std::move(task));
+      });
+      CHECK_EQ(loop.checked.get_future().wait_for(2s), std::future_status::ready);
+      auto detach = std::async(std::launch::async, [&node] { return node.detach(); });
+      CHECK(common_test::wait_until([&node] { return node.get_message_loop() == nullptr; }, 2s));
+      CHECK(node.attach(&loop));
+      loop.resume.set_value();
+      const auto status = detach.wait_for(2s);
+      loop.quit(true);
+      CHECK_EQ(status, std::future_status::ready);
+      CHECK(detach.get());
+      CHECK_EQ(post.get(), 0);
+      CHECK(task);
+    }
   }
 
   TEST_CASE("get_transport returns nullptr by default") {

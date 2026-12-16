@@ -36,10 +36,10 @@ namespace vlink {
 // ClientImplHelper
 struct ClientImplHelper final {
   std::atomic_bool connected{false};
-  NodeImpl::ConnectCallback connected_callback;
+  std::shared_ptr<NodeImpl::ConnectionHandler> connected_callback;
   ConditionVariable connected_cv;
   std::mutex mtx;
-  std::recursive_mutex callback_mtx;
+  std::recursive_mutex update_mtx;
 };
 
 // ClientImpl
@@ -55,12 +55,24 @@ void ClientImpl::interrupt() {
 }
 
 void ClientImpl::detect_connected(ConnectCallback&& callback) {
-  std::unique_lock lock(helper_->callback_mtx);
-  helper_->connected_callback = std::move(callback);
+  auto next = callback ? std::make_shared<ConnectionHandler>(std::move(callback)) : nullptr;
+  std::unique_lock lock(helper_->mtx);
+  helper_->connected_callback.swap(next);
 
-  if (helper_->connected_callback && helper_->connected.load(std::memory_order_acquire)) {
-    auto callback_copy = helper_->connected_callback;
+  if (next) {
+    next->active.store(false, std::memory_order_release);
+  }
+
+  if (!helper_->connected_callback || init_state.load(std::memory_order_acquire) != InitState::kReady) {
+    return;
+  }
+
+  enable_detect_timer();
+
+  if (helper_->connected.load(std::memory_order_acquire)) {
+    auto handler = helper_->connected_callback;
     lock.unlock();
+    auto callback_copy = handler->callback;
     callback_copy(true);
   }
 }
@@ -119,29 +131,53 @@ bool ClientImpl::wait_for_connected(std::chrono::milliseconds timeout) {
   }
 }
 
-void ClientImpl::update_connected() {
+void ClientImpl::update_connected(bool initial) {
+  const auto attachment = get_dds_attachment();
   Utils::yield_cpu();
 
-  std::unique_lock lock(helper_->callback_mtx);
-  const bool connected_now = is_connected();
+  std::unique_lock lock(helper_->update_mtx);
 
-  if (helper_->connected.exchange(connected_now, std::memory_order_acq_rel) == connected_now) {
+  if (defer_connection_update()) {
     return;
   }
 
+  const bool connected_now = is_connected();
+  std::shared_ptr<ConnectionHandler> handler;
+
   {
     std::lock_guard sync_lock(helper_->mtx);
+
+    if (initial && helper_->connected_callback) {
+      enable_detect_timer();
+    }
+
+    if (helper_->connected.exchange(connected_now, std::memory_order_acq_rel) == connected_now) {
+      return;
+    }
+
+    handler = helper_->connected_callback;
   }
 
   helper_->connected_cv.notify_all();
 
-  if (helper_->connected_callback) {
-    auto callback_copy = helper_->connected_callback;
-    lock.unlock();
-    callback_copy(connected_now);
+  if (handler && init_state.load(std::memory_order_acquire) == InitState::kReady) {
+    if (attachment) {
+      post_connection(attachment, handler, connected_now);
+    } else {
+      lock.unlock();
+      auto callback_copy = handler->callback;
+      callback_copy(connected_now);
+    }
   }
 }
 
+void ClientImpl::reset_connected() {
+  std::lock_guard lock(helper_->update_mtx);
+  helper_->connected.store(false, std::memory_order_release);
+}
+
 ClientImpl::ClientImpl() : NodeImpl(kClient), helper_(std::make_unique<ClientImplHelper>()) {}
+
+void ClientImpl::enable_detect_timer() {}
 
 }  // namespace vlink

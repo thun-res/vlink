@@ -44,7 +44,7 @@ void ZenohClientImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.address, transport_.event, transport_.domain,
                                         transport_.depth, transport_.qos, transport_.fragment, properties});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
   object_->start_liveliness();
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
@@ -53,6 +53,8 @@ void ZenohClientImpl::init() {
 }
 
 void ZenohClientImpl::deinit() {
+  impl_token_.store(0U, std::memory_order_release);
+
   if (object_) {
     object_->cancel_calls(this);
   }
@@ -141,7 +143,7 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   }
 
   return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
-                       timeout.count());
+                       timeout.count(), true, nullptr, impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

@@ -55,6 +55,7 @@
  * @code
  * // Custom QoS: best-effort, keep last 10, volatile
  * vlink::Qos qos;
+ * qos.valid = true;
  * qos.reliability.kind  = vlink::Qos::Reliability::kBestEffort;
  * qos.history.kind      = vlink::Qos::History::kKeepLast;
  * qos.history.depth     = 10;

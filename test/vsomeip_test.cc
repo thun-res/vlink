@@ -574,6 +574,10 @@ TEST_SUITE("vsomeip-serializer") {
 }
 
 TEST_SUITE("vsomeip-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    common_test::check_client_restart(VSomeipTransport(0x2405, 1, 1));
+  }
+
   TEST_CASE("response callbacks can wait for another client on a different loop") {
     MessageLoop first_loop;
     MessageLoop second_loop;
@@ -1186,8 +1190,8 @@ TEST_SUITE("vsomeip-method") {
     CHECK_FALSE(ok);
   }
 
-  TEST_CASE("deferred async reply is delivered to future") {
-    MESSAGE("[vsomeip-method] deferred async reply is delivered to future");
+  TEST_CASE("deferred reply mode is explicitly unsupported") {
+    MESSAGE("[vsomeip-method] deferred reply mode is explicitly unsupported");
 
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
@@ -1203,15 +1207,11 @@ TEST_SUITE("vsomeip-method") {
     Client<std::string, std::string> client("vsomeip://8198/1?method=1");
     CHECK(client.wait_for_connected(1s));
 
-    auto fut = client.async_invoke("deferred");
+    REQUIRE(client.async_invoke("deferred").valid());
 
     REQUIRE(common_test::wait_until([&req_received] { return req_received.load(std::memory_order_acquire); }, 5s));
 
-    if (server.reply(saved_id.load(), std::string("deferred_someip"))) {
-      if (fut.wait_for(2s) == std::future_status::ready) {
-        CHECK_EQ(fut.get(), "deferred_someip");
-      }
-    }
+    CHECK_FALSE(server.reply(saved_id.load(), std::string("deferred_someip")));
   }
 
   TEST_CASE("multiple sequential invocations all succeed") {

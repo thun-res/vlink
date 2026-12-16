@@ -262,7 +262,8 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void remove_response_callback(uint64_t seq);
 
@@ -287,6 +288,7 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
   std::mutex callback_mtx_;
   struct ResponseCallback final {
     NodeImpl* owner{nullptr};
+    uint64_t token{0U};
     bool dispatch{true};
     NodeImpl::MsgCallback callback;
     AckManager::RequestPtr ack;

@@ -53,21 +53,9 @@ DdsrClientImpl::WriterListener::WriterListener(NodeImpl* impl) : DdsrWriterListe
 void DdsrClientImpl::WriterListener::on_publication_matched(NodeImpl* impl,
                                                             const DDS_PublicationMatchedStatus& status) {
   auto* instance = static_cast<DdsrClientImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->write_session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_connected();
-    });
-  } else {
-    instance->update_connected();
-  }
+  instance->update_connected();
 
   DdsrWriterListener::on_publication_matched(impl, status);
 }
@@ -78,21 +66,9 @@ DdsrClientImpl::ReaderListener::ReaderListener(NodeImpl* impl) : DdsrReaderListe
 void DdsrClientImpl::ReaderListener::on_subscription_matched(NodeImpl* impl,
                                                              const DDS_SubscriptionMatchedStatus& status) {
   auto* instance = static_cast<DdsrClientImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->read_session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_connected();
-    });
-  } else {
-    instance->update_connected();
-  }
+  instance->update_connected();
 
   DdsrReaderListener::on_subscription_matched(impl, status);
 }
@@ -102,13 +78,7 @@ void DdsrClientImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   auto* message_loop = instance->get_message_loop();
 
   if (message_loop) {
-    instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->process_message(reader);
-    });
+    instance->post_to_message_loop([instance, reader]() { instance->process_message(reader); });
   } else {
     instance->process_message(reader);
   }
@@ -122,9 +92,11 @@ void DdsrClientImpl::process_message(DDS_DataReader* reader) {
     return;
   }
 
+  auto* message_loop = get_message_loop();
+
   DdsrFactory::ReadMessage msg;
 
-  while (DdsrFactory::take_data(reader, msg)) {
+  while (get_message_loop() == message_loop && DdsrFactory::take_data(reader, msg)) {
     if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
       DdsrFactory::release_data(reader, msg);
       break;
@@ -246,6 +218,21 @@ void DdsrClientImpl::interrupt() {
   ClientImpl::interrupt();
 
   ack_manager_.clear();
+}
+
+bool DdsrClientImpl::detach() {
+  decltype(callbacks_) pending;
+  const bool detached = detach_impl([this, &pending]() {
+    std::lock_guard lock(param_mtx_);
+    callbacks_.swap(pending);
+    fast_pending_id_.store(0U, std::memory_order_release);
+  });
+
+  for (const auto& item : pending) {
+    AckManager::cancel(item.second.ack);
+  }
+
+  return detached;
 }
 
 const Transport* DdsrClientImpl::get_transport() const { return &transport_; }

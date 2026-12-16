@@ -350,7 +350,7 @@ static bool publish_mqtt_payload(const MqttFactory::SessionPtr& session, const s
     return false;
   }
 
-  MqttFactory::encode_header(header, payload.data());
+  MqttFactory::encode_header(header, session->config.domain, payload.data());
 
   if (!bytes.empty()) {
     std::memcpy(payload.data() + kMqttHeaderSize, bytes.data(), bytes.size());
@@ -504,21 +504,29 @@ void MqttFactory::cleanup() {
   }
 }
 
-void MqttFactory::encode_header(const MqttHeader& header, uint8_t* buf) {
+void MqttFactory::encode_header(const MqttHeader& header, int32_t domain, uint8_t* buf) {
   encode_u64be(buf + 0, header.guid);
   encode_u64be(buf + 8, header.timestamp);
-  encode_u64be(buf + 16, header.channel);
+  encode_u64be(buf + 16, (static_cast<uint64_t>(domain) << 32U) | static_cast<uint32_t>(header.channel));
   encode_u64be(buf + 24, header.seq);
 }
 
-bool MqttFactory::decode_header(MqttHeader& header, const uint8_t* data, size_t size) {
-  if VUNLIKELY (size < kMqttHeaderSize) {
+bool MqttFactory::decode_header(MqttHeader& header, int32_t domain, const Bytes& packet) {
+  if VUNLIKELY (packet.size() < kMqttHeaderSize) {
+    VLOG_E("MqttFactory: Failed to decode message header.");
+    return false;
+  }
+
+  const auto* data = packet.data();
+  const auto channel = decode_u64be(data + 16);
+
+  if VUNLIKELY ((channel >> 32U) != static_cast<uint32_t>(domain)) {
     return false;
   }
 
   header.guid = decode_u64be(data + 0);
   header.timestamp = decode_u64be(data + 8);
-  header.channel = decode_u64be(data + 16);
+  header.channel = static_cast<uint32_t>(channel);
   header.seq = decode_u64be(data + 24);
 
   return true;
@@ -1912,8 +1920,7 @@ void MqttSubscriber::subscribe() {
 
         MqttHeader header;
 
-        if VUNLIKELY (!MqttFactory::decode_header(header, packet.bytes.data(), packet.bytes.size())) {
-          VLOG_E("MqttFactory: Failed to decode subscriber header.");
+        if VUNLIKELY (!MqttFactory::decode_header(header, self->session_->config.domain, packet.bytes)) {
           return;
         }
 
@@ -2071,8 +2078,7 @@ void MqttServer::start_listening() {
 
         MqttHeader header;
 
-        if VUNLIKELY (!MqttFactory::decode_header(header, packet.bytes.data(), packet.bytes.size())) {
-          VLOG_E("MqttFactory: Failed to decode server header.");
+        if VUNLIKELY (!MqttFactory::decode_header(header, self->session_->config.domain, packet.bytes)) {
           return;
         }
 
@@ -2205,8 +2211,7 @@ void MqttClient::start_listening() {
 
         MqttHeader header;
 
-        if VUNLIKELY (!MqttFactory::decode_header(header, packet.bytes.data(), packet.bytes.size())) {
-          VLOG_E("MqttFactory: Failed to decode client response header.");
+        if VUNLIKELY (!MqttFactory::decode_header(header, self->session_->config.domain, packet.bytes)) {
           return;
         }
 
