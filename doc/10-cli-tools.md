@@ -529,7 +529,7 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 | --- | --- |
 | `url` | 目标话题 URL（parse/导出模式必填具体 URL，不可省；`slice` / `scan` 可省，默认 `*` 匹配全部话题） |
 | `-t` / `--type <type>` | 输出类型：`console`（别名 `text`）/`csv`/`json`/`bin`/`jpg`（别名 `jpeg`）/`h264`/`h265`/`raw`/`pcd`/`slice`/`scan`（默认 `csv`） |
-| `-c` / `--condition <fields>` | 提取字段，逗号/空格分隔（CSV/JSON 必填），如 `header.seq,pose.x` |
+| `-c` / `--condition <fields>` | 提取字段，逗号/空格分隔（CSV/JSON 必填），如 `header.seq,pose.x`。选取顶层 `timestamp` 时，帧时间列改名为 `timestamp (s)` |
 | `-f` / `--bag_file <path>` | 从 bag 提取（缺省则从实时通信） |
 | `-b` / `--begin_time` / `-e` / `--end_time` | 时间范围（秒，仅对 `-f` 有效） |
 | `-n` / `--count <n>` / `--hz <hz>` | 最大样本数 / 最大输出频率 |
@@ -610,7 +610,7 @@ vlink-eproto sub dds://sensor/imu -d /home/protos/ -s pb.ImuData -j
 
 未指定 `-s` 时，工具等待一轮服务发现自动推断类型，并在话题属于字段模型时自动切到 Getter 接收。标题行实时显示 URL、活动指示点与帧率，颜色策略与 `vlink-monitor` 一致。各类订阅内容按终端显示宽度主动换行；终端尺寸变化后会重新分页，暂停状态下也同步重排。交互热键：`q` / `Esc` 退出、`Space` 暂停、方向键翻页，以及 `E` / `R` / `T` / `Y` / `U` / `O` / `P` 切换枚举/数组/字符串/时间/十六进制/默认值/repeated 等显示选项。
 
-`pub <url>` 用于发布消息，内容可经 `-c` 直接给出或 `-f` 从文件读取：
+`pub <url>` 用于发布消息，内容可经 `-c` 直接给出或 `-f` 从文件读取。有限次发布正常结束时，若所有提交均失败，工具返回非零退出码。
 
 ```bash
 vlink-eproto pub shm://control/cmd -d /home/protos/ -s pb.ControlCmd \

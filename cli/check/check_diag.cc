@@ -903,7 +903,7 @@ void check_mqtt_broker(DiagContext& ctx) {
     return;
   }
 
-  end_diag(ctx, DiagType::kWarning, "VLINK_MQTT_BROKER not set (mqtt:// needs it)");
+  end_diag(ctx, DiagType::kWarning, "VLINK_MQTT_BROKER not set (default tcp://localhost:1883)");
 }
 #endif
 

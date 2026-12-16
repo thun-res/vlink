@@ -58,7 +58,15 @@ else
 fi
 
 vlink_progress_start "Write badge endpoint"
-if write_bench_badge "passing" "brightgreen"; then
+if [ "$status" -eq 2 ]; then
+    badge_message="failing"
+    badge_color="red"
+else
+    badge_message="passing"
+    badge_color="brightgreen"
+fi
+
+if write_bench_badge "$badge_message" "$badge_color"; then
     vlink_progress_complete "Write badge endpoint"
 else
     status=$?
