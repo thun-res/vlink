@@ -1405,6 +1405,44 @@ class ArxmlToVlinkSomeipTest(unittest.TestCase):
             compiled = self.compile_cpp(compiler, source, directory, self.repo_root / "include")
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
 
+    def test_member_does_not_hide_referenced_type(self) -> None:
+        arxml = package_xml(
+            "Types",
+            """
+            <IMPLEMENTATION-DATA-TYPE>
+              <SHORT-NAME>Track</SHORT-NAME><CATEGORY>STRUCTURE</CATEGORY><SUB-ELEMENTS>
+                <IMPLEMENTATION-DATA-TYPE-ELEMENT>
+                  <SHORT-NAME>Position</SHORT-NAME><CATEGORY>TYPE_REFERENCE</CATEGORY>
+                  <IMPLEMENTATION-DATA-TYPE-REF>/VLink/ImplementationTypes/Position</IMPLEMENTATION-DATA-TYPE-REF>
+                </IMPLEMENTATION-DATA-TYPE-ELEMENT>
+                <IMPLEMENTATION-DATA-TYPE-ELEMENT>
+                  <SHORT-NAME>PreviousPosition</SHORT-NAME><CATEGORY>TYPE_REFERENCE</CATEGORY>
+                  <IMPLEMENTATION-DATA-TYPE-REF>/VLink/ImplementationTypes/Position</IMPLEMENTATION-DATA-TYPE-REF>
+                </IMPLEMENTATION-DATA-TYPE-ELEMENT>
+                <IMPLEMENTATION-DATA-TYPE-ELEMENT>
+                  <SHORT-NAME>Mode</SHORT-NAME><CATEGORY>TYPE_REFERENCE</CATEGORY>
+                  <IMPLEMENTATION-DATA-TYPE-REF>/VLink/ImplementationTypes/make_default</IMPLEMENTATION-DATA-TYPE-REF>
+                </IMPLEMENTATION-DATA-TYPE-ELEMENT>
+              </SUB-ELEMENTS>
+            </IMPLEMENTATION-DATA-TYPE>
+            """,
+        )
+        result, directory = self.run_tool(
+            {"track.arxml": arxml, "types.arxml": self.fixture.read_text(encoding="utf-8").replace("GearMode", "make_default")},
+            "--type", "/Types/Track", "--namespace", "models::test", "--strict",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::models::test::Position Position{};", result.stdout)
+        self.assertIn("::models::test::Position PreviousPosition{};", result.stdout)
+        self.assertIn("::models::test::make_default Mode", result.stdout)
+        compiler = self.find_cpp_compiler()
+        if compiler:
+            source = directory / "track.cc"
+            (directory / "track.h").write_text(result.stdout, encoding="utf-8")
+            source.write_text('#include "track.h"\n', encoding="utf-8")
+            compiled = self.compile_cpp(compiler, source, self.repo_root / "include")
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+
     def test_receive_reuse_marker_preserves_model_names(self) -> None:
         fixture = self.fixture.read_text(encoding="utf-8")
         marker = "kEnableReceiveReuse"

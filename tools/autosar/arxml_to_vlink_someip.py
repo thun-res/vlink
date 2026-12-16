@@ -2503,7 +2503,7 @@ class SomeipGenerator:
         return lines
 
     def _render_initial_expr(
-        self, expression: TypeExpr, value_spec: ET.Element, context: str, reuse_type: str = RECEIVE_REUSE_MEMBER
+        self, expression: TypeExpr, value_spec: ET.Element, context: str, qualified: Optional[Dict[str, str]] = None
     ) -> str:
         value_spec = self._resolve_constant_value(value_spec, context)
         if expression.kind == "ref":
@@ -2511,8 +2511,8 @@ class SomeipGenerator:
             if declaration is None:
                 raise GeneratorError(f"{context}: initial value references an unbuilt type '{expression.value}'")
             if declaration.kind == "alias":
-                return self._render_initial_expr(declaration.alias, value_spec, context, reuse_type)
-            type_name = self._render_expr(expression, reuse_type)
+                return self._render_initial_expr(declaration.alias, value_spec, context, qualified)
+            type_name = self._render_expr(expression, qualified)
             if declaration.kind == "enum":
                 return self._render_enum_initial(declaration, value_spec, context, type_name)
 
@@ -2522,7 +2522,7 @@ class SomeipGenerator:
                     f"{context}: record initial value has {len(fields)} field(s), expected {len(declaration.fields)}"
                 )
             values = [
-                self._render_initial_expr(member.type_expr, field_spec, f"{context}/{member.name}", reuse_type)
+                self._render_initial_expr(member.type_expr, field_spec, f"{context}/{member.name}", qualified)
                 for member, field_spec in zip(declaration.fields, fields)
             ]
             return self._render_braced_initial(type_name, values)
@@ -2541,10 +2541,10 @@ class SomeipGenerator:
             if expression.kind == "bytes":
                 return self._render_bytes_initial(elements, context)
             values = [
-                self._render_initial_expr(expression.element, element, f"{context}[{index}]", reuse_type)
+                self._render_initial_expr(expression.element, element, f"{context}[{index}]", qualified)
                 for index, element in enumerate(elements)
             ]
-            return self._render_braced_initial(self._render_expr(expression, reuse_type), values)
+            return self._render_braced_initial(self._render_expr(expression, qualified), values)
         if expression.kind in {"string", "fixed_string"}:
             value = self._scalar_value_text(value_spec, context, allow_empty=True)
             if expression.maximum is not None and len(value) > expression.maximum:
@@ -3019,11 +3019,11 @@ class SomeipGenerator:
             f"// SOME/IP structure deployment: {length}; {alignment}-byte alignment; {endian_text}.",
             f"struct {declaration.name} final {{",
         ]
-        reuse_type = "::".join(("", *namespace_parts, RECEIVE_REUSE_MEMBER))
-        if declaration.name != RECEIVE_REUSE_MEMBER and all(
-            field.name != RECEIVE_REUSE_MEMBER for field in declaration.fields
-        ):
+        member_names = VLINK_SOMEIP_MEMBER_NAMES | {field.name for field in declaration.fields}
+        if declaration.name != RECEIVE_REUSE_MEMBER and RECEIVE_REUSE_MEMBER not in member_names:
             lines.extend((f"  static constexpr bool {RECEIVE_REUSE_MEMBER}{{true}};", ""))
+            member_names.add(RECEIVE_REUSE_MEMBER)
+        qualified = {name: "::".join(("", *namespace_parts, name)) for name in member_names}
 
         nested_optional = next(
             (member for member in declaration.fields if self._contains_nested_optional(member.type_expr)), None
@@ -3050,7 +3050,7 @@ class SomeipGenerator:
             deployment = self._deployment_comment(member)
             if deployment:
                 lines.append(f"  // SOME/IP deployment: {deployment}.")
-            lines.append(f"  {self._render_expr(member.type_expr, reuse_type)} {member.name}{{}};")
+            lines.append(f"  {self._render_expr(member.type_expr, qualified)} {member.name}{{}};")
             lines.append("")
         constrained = [
             (member, self._maximum_size(member.type_expr)) for member in declaration.fields
@@ -3082,15 +3082,15 @@ class SomeipGenerator:
                 lines.append(f"      {self._render_field(member)}{comma}")
             lines.append("  )")
         if initial is not None:
-            type_name = self._render_expr(TypeExpr("ref", declaration.ref), reuse_type)
+            type_name = self._render_expr(TypeExpr("ref", declaration.ref), qualified)
             if initial.ref == declaration.ref:
                 value = self._render_initial_expr(
-                    declaration.fields[0].type_expr, initial.value_spec, initial.ref, reuse_type
+                    declaration.fields[0].type_expr, initial.value_spec, initial.ref, qualified
                 )
                 initializer = self._render_braced_initial(type_name, [value])
             else:
                 initializer = self._render_initial_expr(
-                    TypeExpr("ref", initial.type_ref), initial.value_spec, initial.ref, reuse_type
+                    TypeExpr("ref", initial.type_ref), initial.value_spec, initial.ref, qualified
                 )
             lines.append("")
             lines.append(f"  // AUTOSAR INIT-VALUE source: {initial.ref}.")
@@ -3271,7 +3271,7 @@ class SomeipGenerator:
             return f"VLINK_SOMEIP_ARRAY_LENGTH({member.name}, {widths})"
         return f"VLINK_SOMEIP_LENGTH({member.name}, {member.length_width}U)"
 
-    def _render_expr(self, expression: Optional[TypeExpr], reuse_type: str = RECEIVE_REUSE_MEMBER) -> str:
+    def _render_expr(self, expression: Optional[TypeExpr], qualified: Optional[Dict[str, str]] = None) -> str:
         if expression is None:
             raise GeneratorError("internal error: missing type expression")
         if expression.kind == "scalar":
@@ -3290,19 +3290,19 @@ class SomeipGenerator:
             if expression.value not in self.symbols:
                 raise GeneratorError(f"internal error: missing C++ symbol for '{expression.value}'")
             name = self.symbols[expression.value]
-            return reuse_type if name == RECEIVE_REUSE_MEMBER else name
+            return qualified.get(name, name) if qualified else name
         if expression.kind == "vector":
-            return f"std::vector<{self._render_expr(expression.element, reuse_type)}>"
+            return f"std::vector<{self._render_expr(expression.element, qualified)}>"
         if expression.kind == "array":
-            return f"std::array<{self._render_expr(expression.element, reuse_type)}, {expression.size}>"
+            return f"std::array<{self._render_expr(expression.element, qualified)}, {expression.size}>"
         if expression.kind == "map":
-            key = self._render_expr(expression.elements[0], reuse_type)
-            value = self._render_expr(expression.elements[1], reuse_type)
+            key = self._render_expr(expression.elements[0], qualified)
+            value = self._render_expr(expression.elements[1], qualified)
             return f"std::map<{key}, {value}>"
         if expression.kind == "optional":
-            return f"std::optional<{self._render_expr(expression.element, reuse_type)}>"
+            return f"std::optional<{self._render_expr(expression.element, qualified)}>"
         if expression.kind == "variant":
-            alternatives = ", ".join(self._render_expr(element, reuse_type) for element in expression.elements)
+            alternatives = ", ".join(self._render_expr(element, qualified) for element in expression.elements)
             return f"std::variant<{alternatives}>"
         raise GeneratorError(f"internal error: unknown type expression '{expression.kind}'")
 
