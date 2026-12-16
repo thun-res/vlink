@@ -23,6 +23,7 @@
 
 #include "./message_view.h"
 
+#include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 
 #include <charconv>
@@ -237,7 +238,7 @@ bool MessageView::valid() const {
       const auto suffix = zero_path_.substr(end + 2);
 
       for (const auto& field : zero_->element_fields(collection)) {
-        if (field.name.size() > suffix.size() && field.name.compare(0, suffix.size(), suffix) == 0 &&
+        if (field.name.size() > suffix.size() && Helpers::has_startwith(field.name, suffix) &&
             (field.name[suffix.size()] == '.' || field.name[suffix.size()] == '[')) {
           return true;
         }
@@ -245,7 +246,7 @@ bool MessageView::valid() const {
     }
 
     for (const auto& field : zero_->fields()) {
-      if (field.name.size() > zero_path_.size() && field.name.compare(0, zero_path_.size(), zero_path_) == 0 &&
+      if (field.name.size() > zero_path_.size() && Helpers::has_startwith(field.name, zero_path_) &&
           (field.name[zero_path_.size()] == '.' || field.name[zero_path_.size()] == '[')) {
         return true;
       }
@@ -304,7 +305,11 @@ MessageView MessageView::member(std::string_view name) const {
         return result;
       }
 
+#if GOOGLE_PROTOBUF_VERSION >= 6030000
+      const auto* field = message->GetDescriptor()->FindFieldByName(name);
+#else
       const auto* field = message->GetDescriptor()->FindFieldByName(std::string(name));
+#endif
 
       if (!field) {
         return result;

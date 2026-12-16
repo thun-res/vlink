@@ -33,7 +33,7 @@ namespace webviz {
 [[nodiscard]] bool write_rerun(::rerun::RecordingStream& recording, const std::string& path, std::string_view archetype,
                                const FieldReader& fields, bool is_static = false);
 [[nodiscard]] bool write_rerun_native(::rerun::RecordingStream& recording, const std::string& path,
-                                      const std::string& ser, const Bytes& raw, std::string_view timeline = {});
+                                      std::string_view ser, const Bytes& raw, std::string_view timeline = {});
 [[nodiscard]] bool validate_rerun_mapping(const MessageMapping& mapping);
 
 }  // namespace webviz

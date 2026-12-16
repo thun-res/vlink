@@ -1334,7 +1334,7 @@ void ProxyBridge::register_data_callback(DataCallback&& callback) {
   std::unique_lock lock(impl_->data_callback_mtx);
 
   if VUNLIKELY (!callback) {
-    impl_->data_callback.reset();
+    impl_->data_callback = nullptr;
     return;
   }
 

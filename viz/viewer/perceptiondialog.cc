@@ -1397,6 +1397,7 @@ void PerceptionDialog::render_layer(const std::string& geode_key, const std::str
         grid.origin_x = layer.grid.origin_x;
         grid.origin_y = layer.grid.origin_y;
         grid.origin_z = layer.grid.origin_z;
+        grid.origin_yaw = layer.grid.origin_yaw;
         grid.resolution = layer.grid.resolution;
         grid.width = layer.grid.width;
         grid.height = layer.grid.height;

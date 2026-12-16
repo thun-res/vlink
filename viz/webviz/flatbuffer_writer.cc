@@ -306,24 +306,24 @@ class FlatbufferWriter final {
     }
 
     const bool generated = !source.valid() && !indices.empty();
-    auto size = source.size();
+    auto count = source.size();
 
     if (binary) {
-      size = bytes.size();
+      count = bytes.size();
     } else if (generated) {
-      size = indices.size();
+      count = indices.size();
     }
 
-    if VUNLIKELY ((!source.is_array() && !generated && !binary) || (!indices.empty() && indices.back() >= size)) {
+    if VUNLIKELY ((!source.is_array() && !generated && !binary) || (!indices.empty() && indices.back() >= count)) {
       return false;
     }
 
     if (flatbuffers::IsScalar(type.element())) {
-      return scalar_type(type.element(), [this, size, &path, &fields, binary, &bytes, &source, generated, &type,
+      return scalar_type(type.element(), [this, count, &path, &fields, binary, &bytes, &source, generated, &type,
                                           &output](auto scalar) {
-        builder_.StartVector(size, sizeof(scalar), alignof(decltype(scalar)));
+        builder_.StartVector(count, sizeof(scalar), alignof(decltype(scalar)));
 
-        for (size_t i = size; i > 0; --i) {
+        for (size_t i = count; i > 0; --i) {
           const auto indexed = path + "[" + std::to_string(i - 1) + "]";
           const auto target = fields.field(indexed) ? indexed : path + "[]";
           const nlohmann::json byte = binary ? nlohmann::json(bytes.data()[i - 1]) : nlohmann::json{};
@@ -338,7 +338,7 @@ class FlatbufferWriter final {
           builder_.PushElement(scalar);
         }
 
-        output = builder_.EndVector(size);
+        output = builder_.EndVector(count);
         return true;
       });
     }
@@ -347,9 +347,9 @@ class FlatbufferWriter final {
       const auto& structure = object_type(type);
       const auto elem_size = static_cast<size_t>(structure.bytesize());
       const auto elem_align = static_cast<size_t>(structure.minalign());
-      builder_.StartVector(size, elem_size, elem_align);
+      builder_.StartVector(count, elem_size, elem_align);
 
-      for (size_t i = size; i > 0; --i) {
+      for (size_t i = count; i > 0; --i) {
         const size_t idx = i - 1;
         const auto indexed_path = path + "[" + std::to_string(idx) + "]";
         const auto wildcard = path + "[]";
@@ -377,14 +377,14 @@ class FlatbufferWriter final {
         }
       }
 
-      output = builder_.EndVector(size);
+      output = builder_.EndVector(count);
       return true;
     }
 
     std::vector<flatbuffers::Offset<void>> offsets;
-    offsets.reserve(size);
+    offsets.reserve(count);
 
-    for (size_t i = 0; i < size; ++i) {
+    for (size_t i = 0; i < count; ++i) {
       const auto indexed_path = path + "[" + std::to_string(i) + "]";
       const auto wildcard = path + "[]";
       auto target = path;

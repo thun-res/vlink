@@ -69,7 +69,7 @@ static re::TensorBuffer tensor_buffer(const Bytes& data) {
 
 static bool tensor(rr::RecordingStream& rec, const std::string& path, const Bytes& data,
                    const std::vector<uint64_t>& shape, const std::vector<std::string>& names, uint64_t type) {
-  using Tensor = zerocopy::Tensor;
+  using zerocopy::Tensor;
   const size_t widths[] = {0, 1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 2, 4, 8};
 
   if VUNLIKELY (type >= std::size(widths) || !widths[type] || shape.empty()) {
@@ -620,7 +620,7 @@ static bool points(rr::RecordingStream& rec, const std::string& path, const zero
       .is_ok();
 }
 
-bool write_rerun_native(rr::RecordingStream& rec, const std::string& path, const std::string& ser, const Bytes& raw,
+bool write_rerun_native(rr::RecordingStream& rec, const std::string& path, std::string_view ser, const Bytes& raw,
                         std::string_view timeline) {
   using Parser = zerocopy::MessageParser;
   const auto type = Parser::detect_type(ser);

@@ -1828,6 +1828,7 @@ void fill_grid(const ReaderT& reader, const std::string& collection, const SlotM
   grid.origin_x = 0.0;
   grid.origin_y = 0.0;
   grid.origin_z = 0.0;
+  grid.origin_yaw = 0.0;
   grid.resolution = 0.1;
   grid.width = 0;
   grid.height = 0;
@@ -1845,6 +1846,7 @@ void fill_grid(const ReaderT& reader, const std::string& collection, const SlotM
   read_double(reader, elem, slot_map, "origin_x", grid.origin_x, true);
   read_double(reader, elem, slot_map, "origin_y", grid.origin_y, true);
   read_double(reader, elem, slot_map, "origin_z", grid.origin_z, true);
+  read_double(reader, elem, slot_map, "origin_yaw", grid.origin_yaw, true);
   read_double(reader, elem, slot_map, "resolution", grid.resolution, true);
   read_uint32(reader, elem, slot_map, "width", grid.width);
   read_uint32(reader, elem, slot_map, "height", grid.height);
@@ -1871,8 +1873,8 @@ void fill_grid(const ReaderT& reader, const std::string& collection, const SlotM
       grid.width > 0 && grid.height > 0 && grid.width <= std::numeric_limits<size_t>::max() / grid.height;
   const size_t expected_cells = valid_dimensions ? static_cast<size_t>(grid.width) * grid.height : 0;
   out.grid_valid = valid_dimensions && std::isfinite(grid.origin_x) && std::isfinite(grid.origin_y) &&
-                   std::isfinite(grid.origin_z) && std::isfinite(grid.resolution) && grid.resolution > 0.0 &&
-                   grid.cells.size() == expected_cells;
+                   std::isfinite(grid.origin_z) && std::isfinite(grid.origin_yaw) && std::isfinite(grid.resolution) &&
+                   grid.resolution > 0.0 && grid.cells.size() == expected_cells;
 }
 
 template <typename ReaderT>

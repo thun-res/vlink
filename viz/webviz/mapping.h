@@ -37,7 +37,7 @@
 namespace vlink {
 namespace webviz {
 
-[[nodiscard]] std::string native_ser(std::string_view converter);
+[[nodiscard]] std::string_view native_ser(std::string_view converter);
 
 class FieldReader;
 

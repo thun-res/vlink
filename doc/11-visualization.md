@@ -115,7 +115,7 @@ vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 | 停止线（`stop_line`） | 停止线折线 |
 | 交通标志（`traffic_sign`） | 标志位置与类型 |
 | 可行驶区域（`freespace`） | 多边形区域填充 |
-| 占据栅格（`occupancy_grid`） | 栅格地图单元格着色 |
+| 占据栅格（`occupancy_grid`） | 栅格地图单元格着色，绕原点旋转。可选映射 `origin_yaw`（弧度，默认 0） |
 | 停车位（`parking_slot`） | 停车位多边形 |
 | 自车轨迹（`ego_trajectory`） | 自车历史/规划轨迹 |
 | 高精地图（`hdmap`） | 高精地图要素 |
@@ -140,7 +140,7 @@ vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 | --- | --- |
 | Open / Close File | 选择或拖入 bag 文件（`.vdb` / `.vdbx` / `.vcap` / `.vcapx`） |
 | Play / Pause | 开始、恢复或暂停回放 |
-| 进度条 | 拖动跳转，拖动时自动暂停，松开恢复 |
+| 进度条 | 拖动跳转，拖动时自动暂停，松开恢复。最右端对应包尾 |
 | 速率（Rate） | 调节回放倍率，默认 `1.0` |
 | Loop | 循环回放 |
 | Native | DDS 发布节点使用本地模式地址；这些节点的发现公告仅经回环发送，不修改进程发现配置 |
@@ -553,7 +553,7 @@ vlink-bag2rrd recording.vdb -o recording.rrd --proto_dir ./protos
 | `--vlink_msgs` | 自定义消息映射文件，可多次指定 | 空 |
 | `--compression` | `none` / `zstd`，仅 `vlink-bag2mcap`；保留的 `lz4` 参数因 VLink 未启用 LZ4 而提示并写出无压缩文件；未启用 Zstd 的构建同样提示并回退无压缩写出 | `zstd` |
 
-转换中途按 Ctrl+C 时，两工具会关闭输出、保留已转换的帧并返回非零退出码。两工具均支持 `--schema_plugin` / `--convert_plugin` / `--convert_plugin_config` 插件参数（见 §11.2.10）。`vlink-bag2rrd` 另有 `--name`（Rerun 应用 ID，默认 `vlink-bag2rrd`）。
+转换中途按 Ctrl+C 或读取输入包失败时，两工具会关闭输出、保留已转换的帧并返回非零退出码。两工具均支持 `--schema_plugin` / `--convert_plugin` / `--convert_plugin_config` 插件参数（见 §11.2.10）。`vlink-bag2rrd` 另有 `--name`（Rerun 应用 ID，默认 `vlink-bag2rrd`）。
 
 `vlink-bag2rrd` 另支持三个时间轴命名参数：`--sequence_timeline`（默认 `seq`，每 URL 递增序号）、`--time_timeline`（默认 `vlink_time`，回放相对时间轴，写入帧录制时间戳）、`--timestamp_timeline`（默认 `timestamp`，消息级时间戳轴），并可通过 `--disable_sequence_timeline` / `--disable_time_timeline` / `--disable_timestamp_timeline` 关闭对应时间轴。各时间轴按帧原始时间戳逐帧写入，不做整体归零。Bag 录制与 MCAP 格式见 [录制与回放](09-recording.md)。
 

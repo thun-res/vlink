@@ -1224,8 +1224,7 @@ void PlayerWindow::on_toolButton_skip_clicked(bool checked) {
     ui->toolButton_skip->setIcon(QIcon(":/resource/skip_down.png"));
 
     if (player_) {
-      ui->horizontalSlider_progress->setRange(player_->get_info().blank_duration / 100,
-                                              (player_->get_info().total_duration + 50) / 100);
+      ui->horizontalSlider_progress->setMinimum(player_->get_info().blank_duration / 100);
 
       update_windows_title(true);
     }
@@ -1233,7 +1232,7 @@ void PlayerWindow::on_toolButton_skip_clicked(bool checked) {
     ui->toolButton_skip->setIcon(QIcon(":/resource/skip.png"));
 
     if (player_) {
-      ui->horizontalSlider_progress->setRange(0, (player_->get_info().total_duration + 50) / 100);
+      ui->horizontalSlider_progress->setMinimum(0);
 
       update_windows_title(true);
     }
@@ -1397,9 +1396,8 @@ void PlayerWindow::on_horizontalSlider_progress_sliderReleased() {
     return;
   }
 
-  auto timestamp = static_cast<int64_t>(ui->horizontalSlider_progress->value()) * 100;
-
-  update_timestamp(timestamp);
+  update_timestamp(static_cast<int64_t>(ui->horizontalSlider_progress->value()) * 100);
+  const int64_t timestamp = curent_timestamp_;
 
   if (status_ != vlink::BagReader::kPlaying && status_ != vlink::BagReader::kPaused) {
     press_and_paused_ = false;
@@ -1524,7 +1522,8 @@ void PlayerWindow::update_timestamp(int64_t timestamp) {
     constexpr int64_t kDayMs = 24LL * 60 * 60 * 1000;
     return ((ms % kDayMs) + kDayMs) % kDayMs;
   };
-  const int64_t total_duration = player_->get_info().total_duration;
+  const int64_t total_duration = std::max<int64_t>(0, player_->get_info().total_duration);
+  timestamp = std::clamp<int64_t>(timestamp, 0, total_duration);
   const int64_t date_day_ms = wrap_day_ms(date_timestamp_.load());
   const int64_t offset_day_ms = wrap_day_ms(timeoffset);
 
@@ -1551,8 +1550,7 @@ void PlayerWindow::update_timestamp(int64_t timestamp) {
       break;
   }
 
-  const int64_t slider_pos = std::clamp<int64_t>(timestamp / 100, ui->horizontalSlider_progress->minimum(),
-                                                 ui->horizontalSlider_progress->maximum());
+  const int64_t slider_pos = timestamp == total_duration ? ui->horizontalSlider_progress->maximum() : timestamp / 100;
   ui->horizontalSlider_progress->setValue(static_cast<int>(slider_pos));
 
   update_windows_title(true);
@@ -1894,14 +1892,12 @@ bool PlayerWindow::load_bag(const QString& path) {
     return false;
   }
 
-  if (ui->toolButton_skip->isChecked()) {
-    ui->horizontalSlider_progress->setRange(player_->get_info().blank_duration / 100,
-                                            (player_->get_info().total_duration + 50) / 100);
-  } else {
-    ui->horizontalSlider_progress->setRange(0, (player_->get_info().total_duration + 50) / 100);
-  }
+  const auto& info = player_->get_info();
+  const int64_t total_duration = std::max<int64_t>(0, info.total_duration);
+  ui->horizontalSlider_progress->setRange(ui->toolButton_skip->isChecked() ? info.blank_duration / 100 : 0,
+                                          total_duration / 100 + (total_duration % 100 != 0));
 
-  date_timestamp_ = player_->get_info().start_timestamp % (24ULL * 60 * 60 * 1000);
+  date_timestamp_ = info.start_timestamp % (24ULL * 60 * 60 * 1000);
 
   has_error_ = false;
 

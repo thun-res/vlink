@@ -340,7 +340,7 @@ static bool write_points(const Bytes& raw, Builder& b, int64_t& timestamp) {
   return true;
 }
 
-bool write_foxglove_native(const std::string& ser, const Bytes& raw, Builder& b, std::string& schema,
+bool write_foxglove_native(std::string_view ser, const Bytes& raw, Builder& b, std::string& schema,
                            int64_t& timestamp) {
   b.Clear();
 

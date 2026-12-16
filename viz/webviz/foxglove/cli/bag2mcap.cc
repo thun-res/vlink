@@ -434,6 +434,11 @@ int main(int argc, char* argv[]) {
 
   std::cerr << std::endl;
 
+  if VUNLIKELY (reader->fail()) {
+    std::cerr << "Failed to read input bag: " << input_path << std::endl;
+    return 1;
+  }
+
   if (interrupted) {
     std::cerr << "Conversion interrupted:" << std::endl;
   } else {

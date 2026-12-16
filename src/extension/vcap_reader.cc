@@ -2234,24 +2234,11 @@ void VCAPReader::read(const Config& config) {
       }
     }
 
-    if VUNLIKELY (read_failed()) {
-      is_interrupted = true;
+    is_interrupted = read_failed();
+
+    if VUNLIKELY (is_interrupted || start_index < 0 || static_cast<size_t>(start_index) >= impl_->file_list.size()) {
       update_status(kStopped);
       break;
-    }
-
-    if VUNLIKELY (start_index < 0 || start_index > static_cast<int>(impl_->file_list.size()) - 1) {
-      // LCOV_EXCL_START GCOVR_EXCL_START
-      VLOG_W("VCAPReader: Cannot find any data for play.");
-
-      update_status(kStopped);
-
-      if (config.auto_quit) {
-        quit();
-      }
-
-      return;
-      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
 
     {

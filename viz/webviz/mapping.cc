@@ -39,7 +39,7 @@
 namespace vlink {
 namespace webviz {
 
-std::string native_ser(std::string_view converter) {
+std::string_view native_ser(std::string_view converter) {
   if (converter == "camera_frame") {
     return "CameraFrame";
   }

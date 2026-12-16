@@ -40,7 +40,7 @@ static std::string wire_encoding(std::string_view encoding) {
              : std::string(encoding);
 }
 
-static std::string native_schema(const std::string& ser) {
+static std::string_view native_schema(std::string_view ser) {
   using Parser = zerocopy::MessageParser;
 
   switch (Parser::detect_type(ser)) {
@@ -141,7 +141,7 @@ std::vector<FoxgloveMessage> FoxgloveConverter::convert(const FoxgloveRoute& rou
       return *builder;
     };
     bool written = false;
-    const auto native = mapping ? native_ser(mapping->converter) : std::string{};
+    const auto native = mapping ? native_ser(mapping->converter) : std::string_view{};
 
     if (mapping && (mapping->converter == "send_time" || mapping->converter == "passthrough")) {
       result.success = true;

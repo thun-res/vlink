@@ -354,6 +354,12 @@ int main(int argc, char* argv[]) {
   }
 
   std::cerr << std::endl;
+
+  if VUNLIKELY (reader->fail()) {
+    std::cerr << "Failed to read input bag: " << input_path << std::endl;
+    return 1;
+  }
+
   std::cerr << (interrupted ? "Conversion interrupted:" : "Conversion complete:") << std::endl;
   std::cerr << "  Output: " << output_path << std::endl;
   std::cerr << "  Input messages: " << msg_processed.load() << std::endl;

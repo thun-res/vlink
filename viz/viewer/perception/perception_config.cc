@@ -945,7 +945,8 @@ const QStringList& PerceptionConfig::target_slots_for(perception::RenderType typ
   static const QStringList kCameraFrustum{"x",  "y",     "z",     "qx",   "qy",  "qz",
                                           "qw", "fov_h", "fov_v", "near", "far", "color"};
   static const QStringList kCovariance{"x", "y", "z", "cov_xx", "cov_xy", "cov_yy", "color"};
-  static const QStringList kGrid{"origin_x", "origin_y", "origin_z", "resolution", "width", "height", "cells"};
+  static const QStringList kGrid{"origin_x",   "origin_y", "origin_z", "origin_yaw",
+                                 "resolution", "width",    "height",   "cells"};
   static const QStringList kPointCloud{"x", "y", "z", "intensity"};
   static const QStringList kEmpty;
 

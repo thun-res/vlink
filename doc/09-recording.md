@@ -200,7 +200,7 @@ reader->wait_for_quit();
 | `register_output_callback(cb)` | 每回放一帧 | `const Frame&` |
 | `register_status_callback(cb)` | 状态变迁 | `Status`（`kStopped` / `kPaused` / `kPlaying`） |
 | `register_ready_callback(cb)` | 文件打开并索引完成 | 无 |
-| `register_finish_callback(cb)` | 回放会话结束 | `bool is_interrupted` |
+| `register_finish_callback(cb)` | 回放会话结束，包括起点晚于包尾的空时间窗 | `bool is_interrupted` |
 
 ---
 

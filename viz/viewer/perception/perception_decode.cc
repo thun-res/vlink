@@ -134,9 +134,10 @@ bool decode_zerocopy_occupancy_grid(const vlink::Bytes& raw, Layer& out) {
 
   if (!parser.numeric("width", width) || !parser.numeric("height", height) ||
       !parser.numeric("resolution", grid.resolution) || !parser.numeric("origin_x", grid.origin_x) ||
-      !parser.numeric("origin_y", grid.origin_y) || !parser.numeric("origin_z", grid.origin_z) || width < 1.0 ||
-      height < 1.0 || !std::isfinite(grid.resolution) || grid.resolution <= 0.0 || !std::isfinite(grid.origin_x) ||
-      !std::isfinite(grid.origin_y) || !std::isfinite(grid.origin_z)) {
+      !parser.numeric("origin_y", grid.origin_y) || !parser.numeric("origin_z", grid.origin_z) ||
+      !parser.numeric("origin_yaw", grid.origin_yaw) || width < 1.0 || height < 1.0 ||
+      !std::isfinite(grid.resolution) || grid.resolution <= 0.0 || !std::isfinite(grid.origin_x) ||
+      !std::isfinite(grid.origin_y) || !std::isfinite(grid.origin_z) || !std::isfinite(grid.origin_yaw)) {
     return false;
   }
 
