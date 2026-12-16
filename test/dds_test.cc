@@ -1135,6 +1135,8 @@ TEST_SUITE("dds-method") {
     Response response{&client};
     CHECK(client.invoke(42, response, kDdsDiscoveryTimeout));
     CHECK(client.get_message_loop() == nullptr);
+    loop.quit();
+    loop.wait_for_quit();
   }
 
   TEST_CASE("deferred async reply is delivered to future") {
