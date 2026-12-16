@@ -641,12 +641,9 @@ bool MessageParser::value(std::string_view collection, size_t index, std::string
 bool MessageParser::value(std::string_view collection, size_t index, const Field& field, Value& out) const {
   collection = normalize_collection(collection);
 
-  if VUNLIKELY (index >= collection_size(collection)) {
-    return false;
-  }
-
   if (type_ == Type::kPointCloud) {
-    if VUNLIKELY (collection != "data" || field.element_index >= point_fields_.size()) {
+    if VUNLIKELY (collection != "data" || index >= get<PointCloud>()->size() ||
+                  field.element_index >= point_fields_.size()) {
       return false;
     }
 
@@ -847,14 +844,34 @@ size_t MessageParser::collection_size(std::string_view collection) const noexcep
 
   if (type_ == Type::kTensor) {
     const auto& message = *get<Tensor>();
+    const auto rank = message.rank();
 
     if (collection == "shape" || collection == "strides") {
-      return message.rank();
+      return rank;
     }
 
-    if (collection == "data" && message.element_size() != 0) {
-      const uint64_t payload_count = message.size() / message.element_size();
-      return static_cast<size_t>(std::min(message.num_elements(), payload_count));
+    if (collection == "data" && rank != 0 && message.element_size() != 0) {
+      size_t count = 1;
+      size_t available = message.size() / message.element_size();
+      const auto* shape = message.shape();
+      const auto* strides = message.strides();
+
+      for (uint8_t dim = 0; dim < rank; ++dim) {
+        if VUNLIKELY (shape[dim] == 0U || count > std::numeric_limits<size_t>::max() / shape[dim]) {
+          return 0;
+        }
+
+        const uint64_t span = static_cast<uint64_t>(shape[dim] - 1U) * strides[dim];
+
+        if VUNLIKELY (span >= available) {
+          return 0;
+        }
+
+        count *= shape[dim];
+        available -= static_cast<size_t>(span);
+      }
+
+      return count;
     }
   }
 
@@ -2019,7 +2036,17 @@ bool MessageParser::element_value(std::string_view collection, size_t index, std
       return false;
     }
 
-    const uint8_t* data = message.data() + index * message.element_size();
+    const auto* shape = message.shape();
+    const auto* strides = message.strides();
+    size_t offset = 0;
+
+    for (auto dim = message.rank(); dim > 0 && index != 0; --dim) {
+      const size_t extent = shape[dim - 1];
+      offset += (index % extent) * strides[dim - 1];
+      index /= extent;
+    }
+
+    const uint8_t* data = message.data() + offset * message.element_size();
     switch (message.dtype()) {
       case Tensor::kBool:
         return store_number(read_unaligned<uint8_t>(data) != 0, out);

@@ -554,15 +554,22 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
   }
 
   if constexpr (TypeT == kDynamicType) {
-    using ReturnT = decltype(deref(src) >> des);
+    const bool copy_payload = des.is_loaned() || offset > 0;
+    Bytes view;
+    auto& output = copy_payload ? view : des;
+    using ReturnT = decltype(deref(src) >> output);
 
     if constexpr (std::is_convertible_v<ReturnT, bool>) {
-      if VUNLIKELY (!(deref(src) >> des)) {
+      if VUNLIKELY (!(deref(src) >> output)) {
         VLOG_T("Serializer: Dynamic serialize failed.");
         return false;
       }
     } else {
-      deref(src) >> des;
+      deref(src) >> output;
+    }
+
+    if VUNLIKELY (copy_payload) {
+      return serialize<kBytesType>(view, des, transport, offset);
     }
 #ifdef VLINK_HAS_CDR
   } else if constexpr (TypeT == kCdrType) {
@@ -605,15 +612,27 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
       return false;
     }
   } else if constexpr (TypeT == kCustomType) {
-    using ReturnT = decltype(const_cast<RealType&>(deref(src)) >> des);
+    const bool loaned = des.is_loaned();
+
+    if VUNLIKELY (loaned && des.offset() != offset) {
+      return false;
+    }
+
+    auto view = loaned ? Bytes::loan_internal(des.data(), des.size()) : Bytes{};
+    auto& output = loaned ? view : des;
+    using ReturnT = decltype(const_cast<RealType&>(deref(src)) >> output);
 
     if constexpr (std::is_convertible_v<ReturnT, bool>) {
-      if VUNLIKELY (!(const_cast<RealType&>(deref(src)) >> des)) {
+      if VUNLIKELY (!(const_cast<RealType&>(deref(src)) >> output)) {
         VLOG_T("Serializer: Custom serialize failed.");
         return false;
       }
     } else {
-      const_cast<RealType&>(deref(src)) >> des;
+      const_cast<RealType&>(deref(src)) >> output;
+    }
+
+    if (loaned) {
+      return view.is_loaned() && view.data() == des.data() && view.size() == des.size();
     }
 
     if VUNLIKELY (offset > 0) {
@@ -650,6 +669,18 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
       size = std::strlen(src);
     }
 
+    if VUNLIKELY (des.is_loaned()) {
+      if VUNLIKELY (des.size() != size || des.offset() != offset) {
+        return false;
+      }
+
+      if (size != 0U && des.data() != src_ptr) {
+        std::memmove(des.data(), src_ptr, size);
+      }
+
+      return true;
+    }
+
     if VLIKELY (offset == 0U) {
       const auto view = Bytes::shallow_copy(src_ptr, size);
       des = view;
@@ -666,7 +697,7 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
     }
 
     const std::string str = ss.str();
-    des = Bytes::deep_copy(reinterpret_cast<const uint8_t*>(str.data()), str.size(), offset);
+    return serialize<kStringType>(str, des, transport, offset);
   } else if constexpr (TypeT == kStandardPtrType) {
     if VUNLIKELY (!src) {
       VLOG_T("Serializer: Standard ptr source is null.");
@@ -770,7 +801,7 @@ inline bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
       }
     }
 
-    const bool had_loan = des.is_loaned();
+    const bool had_loan = TypeT != kCustomType && des.is_loaned();
     auto* loan_data = des.data();
     const size_t loan_size = des.size();
     const bool ret = serialize<TypeT>(src, des, transport);

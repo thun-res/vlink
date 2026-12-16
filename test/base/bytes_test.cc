@@ -167,6 +167,23 @@ TEST_SUITE("base-Bytes") {
     CHECK_EQ(b.data()[2], 0x03u);
   }
 
+  TEST_CASE("copies of zero-sized owned buffers never become pointer carriers") {
+    for (const auto size : {4U, 4096U}) {
+      Bytes owner = Bytes::create(size);
+      REQUIRE((size == 4U ? owner.shrink_to(0) : owner.resize(0)));
+
+      Bytes copy(owner);
+      Bytes assigned{1U};
+      assigned = owner;
+      Bytes view;
+      view.shallow_copy(owner);
+      CHECK(copy.empty());
+      CHECK(assigned.empty());
+      CHECK(view.empty());
+      CHECK_EQ(owner.capacity(), size);
+    }
+  }
+
   TEST_CASE("copy-assigning an empty view of the owned storage leaves no dangling pointer") {
     Bytes owner = Bytes::create(4096u);
     REQUIRE(owner.is_owner());
@@ -188,6 +205,7 @@ TEST_SUITE("base-Bytes") {
     CHECK_EQ(b.offset(), 0u);
     CHECK_FALSE(b.is_owner());
     CHECK(b.to_ptr<int>() == &sentinel);
+    CHECK(Bytes(b).to_ptr<int>() == &sentinel);
   }
 
   TEST_CASE("deep_copy produces independent owned copy") {

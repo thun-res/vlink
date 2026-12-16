@@ -457,21 +457,7 @@ uint64_t Bytes::get_crc_64(const Bytes& target) noexcept {
   return crc ^ 0x0000000000000000ULL;
 }
 
-Bytes::Bytes(const Bytes& target) noexcept {
-  if VUNLIKELY (this == &target) {
-    return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if (target.offset_ > 0 && target.data_) {
-    process_type(kCreate, nullptr, target.size_, target.offset_, false);
-
-    if VLIKELY (data_) {
-      std::memcpy(data_, target.data_, target.size_ + target.offset_);
-    }
-  } else {
-    process_type(kDeepCopy, target.data_, target.size_, target.offset_, false);
-  }
-}
+Bytes::Bytes(const Bytes& target) noexcept { *this = target; }
 
 Bytes::Bytes(Bytes&& target) noexcept {
   if VUNLIKELY (this == &target) {
@@ -517,7 +503,8 @@ Bytes& Bytes::operator=(const Bytes& target) noexcept {
       std::memmove(data_, target.data_, target.real_size());
     }
   } else {
-    process_type(kDeepCopy, target.data_, target.size_, target.offset_, false);
+    auto* data = target.size_ == 0 && target.is_owner_ ? nullptr : target.data_;
+    process_type(kDeepCopy, data, target.size_, target.offset_, false);
   }
 
   return *this;
@@ -871,7 +858,8 @@ bool Bytes::resize(size_t size) noexcept {
 }
 
 Bytes& Bytes::shallow_copy(const Bytes& bytes) noexcept {
-  process_type(kShallowCopy, bytes.data_, bytes.size_, bytes.offset_, false);
+  auto* data = bytes.real_size() == 0 && bytes.is_owner_ && this != &bytes ? nullptr : bytes.data_;
+  process_type(kShallowCopy, data, bytes.size_, bytes.offset_, false);
 
   return *this;
 }

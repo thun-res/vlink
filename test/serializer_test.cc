@@ -2551,6 +2551,46 @@ TEST_SUITE("ser-predicates") {
 }
 
 TEST_SUITE("ser-bytes") {
+  TEST_CASE("explicit loans retain their storage across value codecs") {
+    std::array<uint8_t, 4> storage{};
+    auto loan = Bytes::loan_internal(storage.data(), storage.size());
+    const uint32_t number = 42;
+    REQUIRE(Serializer::serialize(number, loan));
+    CHECK_EQ(std::memcmp(storage.data(), &number, sizeof(number)), 0);
+    REQUIRE(Serializer::serialize(std::string("data"), loan));
+    CHECK_EQ(std::memcmp(storage.data(), "data", 4), 0);
+    REQUIRE(Serializer::serialize("text", loan));
+    CHECK_EQ(std::memcmp(storage.data(), "text", 4), 0);
+    REQUIRE(Serializer::serialize(Bytes{1, 2, 3, 4}, loan));
+    CHECK_EQ(storage[3], 4U);
+    REQUIRE(Serializer::serialize(StreamMsg{1234}, loan));
+    CHECK_EQ(std::memcmp(storage.data(), "1234", 4), 0);
+    CHECK_FALSE(Serializer::serialize(std::string("bad"), loan));
+    CHECK_FALSE(Serializer::serialize<Serializer::kStandardType>(number, loan, TransportType::kShm, 1));
+    CHECK_EQ(std::memcmp(storage.data(), "1234", 4), 0);
+    CHECK(loan.is_loaned());
+    CHECK_EQ(loan.data(), storage.data());
+  }
+
+  TEST_CASE("dynamic data reserves an outer prefix without changing the wire payload") {
+    DynamicData source;
+    source.load("int", 42);
+    Bytes wire;
+    REQUIRE(Serializer::serialize<Serializer::kDynamicType>(source, wire, TransportType::kUnknown, 4));
+    REQUIRE_EQ(wire.offset(), 4U);
+    REQUIRE(wire.is_owner());
+    DynamicData decoded;
+    REQUIRE(Serializer::deserialize(wire, decoded));
+    CHECK(decoded == source);
+
+    auto storage = Bytes::create(wire.size());
+    auto loan = Bytes::loan_internal(storage.data(), storage.size());
+    REQUIRE(Serializer::serialize(source, loan));
+    CHECK(loan.is_loaned());
+    CHECK_EQ(loan.data(), storage.data());
+    CHECK(storage == wire);
+  }
+
   TEST_CASE("bytes round trips through serialize and deserialize") {
     Bytes original{0x01, 0x02, 0x03, 0x04, 0x05};
 
@@ -3075,14 +3115,37 @@ TEST_SUITE("ser-custom") {
     CHECK_EQ(serialized.size(), storage.size());
   }
 
-  TEST_CASE("sized custom codec cannot replace a transport loan") {
+  TEST_CASE("custom codec rejects a mismatched loan offset before writing") {
+    zerocopy::RawData raw;
+    uint8_t data[] = {42};
+    REQUIRE(raw.fill_data(data, sizeof(data)));
+    auto storage = Bytes::create(raw.get_serialized_size());
+    std::memset(storage.data(), 0, storage.size());
+    auto loan = Bytes::loan_internal(storage.data(), storage.size());
+
+    CHECK_FALSE(Serializer::serialize<Serializer::kCustomType>(raw, loan, TransportType::kUnknown, 4));
+    CHECK_EQ(storage[0], 0U);
+    REQUIRE(loan.is_loaned());
+    REQUIRE_EQ(loan.data(), storage.data());
+    REQUIRE(Serializer::serialize(raw, loan));
+    CHECK(zerocopy::RawData::check_valid(storage));
+  }
+
+  TEST_CASE("sized custom codec cannot replace a loan") {
     SizedCustom original{42, true};
     std::array<uint8_t, sizeof(int32_t)> storage{};
     Bytes serialized;
 
-    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCustomType>(
-        original, serialized, TransportType::kShm2, true,
-        [&storage](size_t size) { return Bytes::loan_internal(storage.data(), size); }));
+    SUBCASE("explicit loan") {
+      serialized = Bytes::loan_internal(storage.data(), storage.size());
+      CHECK_FALSE(Serializer::serialize(original, serialized));
+    }
+    SUBCASE("transport loan") {
+      CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCustomType>(
+          original, serialized, TransportType::kShm2, true,
+          [&storage](size_t size) { return Bytes::loan_internal(storage.data(), size); }));
+    }
+
     CHECK(serialized.is_loaned());
     CHECK_EQ(serialized.data(), storage.data());
     CHECK_EQ(serialized.size(), storage.size());
