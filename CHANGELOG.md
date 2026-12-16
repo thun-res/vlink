@@ -4,24 +4,29 @@
 
 ### 新增功能
 
-- **SOME/IP 双后端**：`someip://`（别名 `osomeip://`）默认切换为基于 OpenSOMEIP 的无守护进程后端，支持 UDP/TCP、SD 服务发现、E2E 保护与 `VLINK_SOMEIP_CFG`；原 vsomeip 后端独立为 `vsomeip://`（`VSomeipTransport`、`VLINK_VSOMEIP_CFG`），可通过 `VLINK_SOMEIP_BIND=vsomeip` 重绑定。`TransportType` 新增 `kVSomeip` 区分并同步 Python 枚举，C++ 应用与后端插件须重新编译。
-- **Launcher 模块与进程编排**：新增 `vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）、统一命令行工具 `vlink-launcher`（快捷 `launcher`，默认 `ENABLE_LAUNCHER=ON`）与 Python 绑定（`vlink.Launcher` / `vlink.LauncherClient` / `vlink.LauncherScheduler` / `vlink.LauncherNotify`），支持同一份 `LauncherModule` / `LauncherComponent` / 可选 C++20 `LauncherCoroutineModule` 源码在插件、托管进程组与独立入口间无感切换。支持 C++ 与 Python 配置对象、TOML 清单拆分、机型覆盖、环境变量与条件启用、Linux 和 Android 托管进程命名（`process_name`），提供功能组（`[[group]]` 类 systemd `depends_on`/`after` 依赖与分组启停）、事件/时间轮定时器、确定性/多线程 DAG 调度、启动图与调度图查看和导出、进程内具名共享调度器、线程调度策略与逐工作线程绑核、按名称查询单元状态、调度器队列与帧耗时诊断、心跳看门狗自动重启、Linux cgroup v2 / Windows Job 资源限额与跨进程状态管控，并为 `Process` 新增 `set_create_group` 进程组/Job 隔离。
+- **SOME/IP** 默认使用无需守护进程的 OpenSOMEIP（`someip://`、`osomeip://`）。原后端改用 `vsomeip://`，也可设 `VLINK_SOMEIP_BIND=vsomeip` 沿用原 URL。`TransportType` 新增 `kVSomeip`，C++ 应用和后端插件须重新编译。
+- **Launcher** 默认启用，提供 `vlink-launcher`、C++ 和 Python 接口。同一模块可作为插件、托管进程或独立程序运行，支持 TOML 配置、按依赖分组启停、DAG 调度、状态诊断、看门狗重启和资源限额。
 
 ### 改进
 
-- **任务调度**：`MessageLoop` 优先级队列支持在批次内提前分发新到的高优先级任务，`MultiLoop` 将优先级保留到工作线程取任务时。Launcher 新增 `fifo` 队列别名与 C++20 `LauncherRoutine`，支持优先级、工作线程绑定、让出、延时、消息唤醒与协作取消。组件可用常驻协程处理 `on_proc`，`status` 和 `top` 可查看具名协程的等待与执行耗时。覆写 `on_task_changed` 时，第二个参数从 `uint32_t` 改为 `TaskInfo`。协程恢复绑定目标循环的运行轮次，`schedule`、`yield` 与 `delay_ms` 因循环关闭或重启而取消时抛出 `Exception::OperationCancelled`，需单独捕获。
-- **插件加载**：`Plugin::load` 在 `function_name` 前新增 `resolved_path` 输出参数。按位置指定工厂符号时，不需要路径可传 `nullptr`。
-- **ARXML 生成器**：支持为显式选择的非结构服务原型生成单成员载荷。
-- **SOME/IP URL 与配置**：支持三段式简写 `someip://<service>/<instance>/<id>[?groups=...]`（按节点类型自动推导 Method / Event / Field 与默认 Eventgroup，兼容既有查询参数写法）；`SomeipTransport` / `VSomeipTransport` 移除冗余 `event` 成员并统一复用 `method`（C++ 结构体布局变化，直接访问 `.event` 的代码须改为 `.method`）；数值 ID 仅按 16 位十进制或 `0x` 十六进制解析，不再将前导零按八进制处理。
-- **CLI 与打包**：`vlink-bench`、`vlink-check`、Shell 补全与构建脚本同步支持 `someip://` 与 `vsomeip://`。
-- **SOME/IP 传输**：OpenSOMEIP 支持通过节点属性 `someip.cfg`（等价 `osomeip.cfg`）按句柄指定独立 JSON 配置文件，并在 `mappings[]` 中直接配置所有根节点原生参数（示例见 `src/transports/someip/etc/someip_config.json` 与 `someip_mappings_config.json`），两种后端继续支持独立 `VLINK_SOMEIP_REMAP` 及 `#tcp` / `#udp` 协议选择；支持 E2E 基础参数配置，客户端监控与异步清理收敛为工厂级共享池；修复开启 SD 时同机多进程晚接入订阅者单播投递丢包问题；OpenSOMEIP 补丁将 UDP-TP 与 TCP 单条载荷上限提升至 16 MiB 并优化分段重组。
-- **MQTT 传输**：补齐 `mqtt.*` / `VLINK_MQTT_*` 配置与断线指数退避重连，支持认证、`clean_session`、遗嘱消息（LWT）、`retained`、URL `#raw` 裸载荷透传、`MqttTransport::current_message_info()` 原生收包元数据及接收端大载荷零拷贝；`VLINK_MQTT_CLIENT_ID` 由前缀调整为精确客户端 ID（多进程共用环境配置须留空或分别指定），`vlink-check env` 同步支持并脱敏 `VLINK_MQTT_PASSWORD`。普通报文在原有头部携带域 ID，避免通配订阅跨域误收。非零域的收发端须同步升级并重新发布保留消息，域 0 与 `#raw` 的报文格式保持不变。
+- **`MessageLoop`** 可在批次内优先分发新到的高优先级任务，`MultiLoop` 按优先级取任务。覆写 `on_task_changed` 时，第二个参数须从 `uint32_t` 改为 `TaskInfo`。
+- **Launcher** 新增 `fifo` 队列别名和 C++20 常驻协程 `LauncherRoutine`，可在 `status` 和 `top` 查看协程耗时。`Process::set_create_group` 支持进程组或 Job 隔离。
+- **协程** 在循环关闭或重启时取消待恢复的 `schedule`、`yield` 和 `delay_ms`，调用方须单独捕获 `Exception::OperationCancelled`。
+- **`Plugin::load`** 在 `function_name` 前新增 `resolved_path`，无需路径时传 `nullptr`。
+- **ARXML 生成器** 可为显式选择的非结构服务原型生成单成员载荷。
+- **SOME/IP** 支持 `someip://<service>/<instance>/<id>[?groups=...]`。16 位 ID 仅按十进制或 `0x` 十六进制解析。`SomeipTransport` 和 `VSomeipTransport` 的 `.event` 须改为 `.method`。
+- **OpenSOMEIP** 支持 SD 发现、E2E 保护和按句柄指定 `someip.cfg`。UDP-TP 和 TCP 单条载荷上限提升至 16 MiB。
+- **`vlink-bench` 和 `vlink-check`** 支持两种 SOME/IP 后端，Shell 补全和构建脚本同步更新。
+- **MQTT** 支持退避重连、认证、遗嘱和保留消息、`#raw` 透传及大载荷零拷贝接收。`VLINK_MQTT_CLIENT_ID` 改为完整 ID，多进程须留空或分别指定。
+- **MQTT 域隔离** 防止通配订阅跨域误收。非零域收发端须同步升级并重新发布保留消息，域 0 和 `#raw` 格式不变。
 
 ### 修复
 
-- **节点生命周期**：修复 DDS 系列解绑后仍触发旧通知、节点重启后残留连接状态、客户端重启后收到旧应答、共享订阅端统计开关相互干扰的问题。
-- **调度**：修复退出时领取新任务、`MultiLoop` 普通任务抛出 `std::exception` 导致进程退出，以及 `LauncherComponent` 在回调内重启后重叠执行的问题。
-- **DDS / CycloneDDS 互通**：修复 Fast DDS 3.x 非 4 字节对齐大载荷分片（`DATA_FRAG`）的 XCDR 尾部填充与长度不匹配问题，移除强制 `ignore_non_matching_locators=true` 并支持 UDP 静态 `VLINK_DDS_PEER` 使用 `IPv4:端口`（纯 TCP 模式跳过裸 IPv6）；修复 CycloneDDS 0.11 接口组播与 peer 剪枝默认初始化缺失、静态 peer 未启用自动 `participantIndex`、多网卡/SHM 超过接口上限导致回落及自定义 `VLINK_DDS_MTU` 未预留 RTPS 头开销与 4 字节分片对齐的问题。
+- **节点** 重启后清除旧连接状态和应答，DDS 解绑后停止旧通知。共享订阅的统计开关互不干扰。
+- **调度器** 退出时停止领取新任务。修复 `MultiLoop` 任务抛出 `std::exception` 导致进程退出、`LauncherComponent` 重启后回调重叠的问题。
+- **RPC** 连接检查跨毫秒边界时不再多扣 1 ms。
+- **OpenSOMEIP** 启用 SD 后，同机晚接入的订阅者也能收到单播消息。
+- **DDS** 修复 Fast DDS 3.x 分片填充与长度不符，以及 CycloneDDS 0.11 的组播、静态 peer、多网卡和 MTU 适配问题。UDP 静态 `VLINK_DDS_PEER` 支持 `IPv4:端口`。
 
 ## v2.4.0 (2026/11/30)
 
