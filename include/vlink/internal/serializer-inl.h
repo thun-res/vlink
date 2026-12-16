@@ -801,7 +801,11 @@ inline bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
       }
     }
 
-    const bool had_loan = TypeT != kCustomType && des.is_loaned();
+    if constexpr (TypeT == kCustomType) {
+      return serialize<TypeT>(src, des, transport);
+    }
+
+    const bool had_loan = des.is_loaned();
     auto* loan_data = des.data();
     const size_t loan_size = des.size();
     const bool ret = serialize<TypeT>(src, des, transport);
