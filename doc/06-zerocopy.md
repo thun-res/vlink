@@ -128,6 +128,7 @@ frame.header.time_pub  = now_ns();
 
 - 像素格式 `Format`：原始格式 `kFormatYuv420`、`kFormatNv12`、`kFormatNv21`、`kFormatYuyv`、`kFormatBgr888Packed`、`kFormatRgb888Packed`、`kFormatRgb888Planar`、`kFormatMono8`、`kFormatMono16`、`kFormatRgba8888Packed`、`kFormatBgra8888Packed`，通用 OpenCV/ROS 数值格式 `kFormatUint8C1` 到 `kFormatFloat64C4`，Bayer 格式 `kFormatBayerRggb8` 到 `kFormatBayerGrbg16`；编码格式 `kFormatJpeg`、`kFormatPng`、`kFormatMjpeg`、`kFormatH264`、`kFormatH265`、`kFormatH266`、`kFormatAv1`、`kFormatWebp`。
 - 编码名转换：`CameraFrame::format_from_encoding("32FC1")` 可从 ROS/OpenCV/codec 名称得到 `Format`；`encoding_from_format(fmt)` 返回规范编码名。
+- 原始图像转换用 `convert_to_rgb888(output, stride)` 或 `convert_to_gray8(output, stride)`，直接写入调用方缓冲区。行步长按字节计，默认紧密排列。
 - 视频流帧类型 `Stream`（编码视频）：`kStreamI`（关键帧）、`kStreamP`（前向预测帧）、`kStreamB`（双向预测帧）。
 
 ```cpp
@@ -234,6 +235,7 @@ sub.listen([](const vlink::zerocopy::PointCloud& pc) {
 常用 setter：`set_width(w)`、`set_height(h)`、`set_resolution(米/格)`、`set_origin_x/y/z/yaw(...)`、`set_cell_type(t)`、`set_default_value(v)`、`set_occupied_threshold(t)` / `set_free_threshold(t)`、`set_map_id("name")`。
 
 - 单元格类型 `CellType`：`kCellInt8`（ROS 风格 `-1 / 0..100`）、`kCellUint8`（0..254 代价图，255 表示 unknown）、`kCellUint16`（高分辨率代价图）、`kCellFloat32`（概率 / 对数几率 / SDF）。`cell_size()` 返回单元格字节数。
+- `to_occupancy` 将原始栅格转换为有符号占用值，`count_above` 一次统计超过两个阈值的格数。`to_grayscale` 将浮点栅格映射为灰度图。
 - `(origin_x, origin_y)` 为第 0 行 0 列单元格的左下角，地图绕原点旋转 `origin_yaw` 弧度（遵循 REP-103）。
 
 ```cpp
@@ -266,6 +268,7 @@ pub.publish(og);
 常用 setter：`set_shape(shape, rank)`（同步推导 `strides` 与 `num_elements`）、`set_dtype(t)`、`set_layout("NCHW")`、`set_device(d)`、`set_name(sv)`、`set_model_id(sv)`。量化张量另填 `set_quant_scale` / `set_quant_zero_point`。
 
 - 元素类型 `DataType`：`kInt8`、`kUint8`、`kInt32`、`kInt64`、`kFloat16`、`kBfloat16`、`kFloat32`、`kFloat64` 等。`element_size()` 返回单元素字节数。
+- `Tensor::check_bool_data(data, count)` 检查连续布尔张量的每个字节是否为 0 或 1。
 - 设备提示 `Device`：`kDeviceCpu`、`kDeviceGpu`、`kDeviceNpu`、`kDeviceDsp`。
 
 ```cpp

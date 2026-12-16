@@ -26,12 +26,14 @@
 #include "./perception_decode.h"
 
 #include <vlink/zerocopy/message_parser.h>
+#include <vlink/zerocopy/occupancy_grid.h>
 #include <vlink/zerocopy/point_cloud.h>
 
-#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string_view>
+#include <utility>
+#include <variant>
 
 #include "./perception_mapping.h"
 
@@ -96,28 +98,6 @@ bool decode_zerocopy_object_array(const vlink::Bytes& raw, Layer& out) {
   return true;
 }
 
-static int8_t occupancy_cell_to_int8(uint8_t cell_type, double value) {
-  switch (cell_type) {
-    case vlink::zerocopy::OccupancyGrid::kCellUint8:
-      if (value >= 255.0) {
-        return -1;
-      }
-
-      return static_cast<int8_t>(std::clamp<int64_t>(std::llround(value * 100.0 / 254.0), 0, 100));
-    case vlink::zerocopy::OccupancyGrid::kCellUint16:
-      if (value >= 65535.0) {
-        return -1;
-      }
-
-      return static_cast<int8_t>(std::clamp<int64_t>(std::llround(value * 100.0 / 65534.0), 0, 100));
-    case vlink::zerocopy::OccupancyGrid::kCellFloat32:
-      return std::isfinite(value) ? static_cast<int8_t>(std::clamp(value * 100.0, -128.0, 127.0))
-                                  : static_cast<int8_t>(-1);
-    default:
-      return std::isfinite(value) ? static_cast<int8_t>(std::clamp(value, -128.0, 127.0)) : static_cast<int8_t>(-1);
-  }
-}
-
 bool decode_zerocopy_occupancy_grid(const vlink::Bytes& raw, Layer& out) {
   vlink::zerocopy::MessageParser parser;
 
@@ -157,20 +137,22 @@ bool decode_zerocopy_occupancy_grid(const vlink::Bytes& raw, Layer& out) {
     return false;
   }
 
-  const auto cell_type = static_cast<uint8_t>(value);
+  const auto cell_type = static_cast<vlink::zerocopy::OccupancyGrid::CellType>(value);
+  vlink::zerocopy::MessageParser::Value payload;
 
-  grid.cells.clear();
-  grid.cells.reserve(cell_count);
-
-  for (size_t i = 0; i < cell_count; ++i) {
-    if VUNLIKELY (!parser.numeric("cells", i, "value", value)) {
-      continue;
-    }
-
-    grid.cells.push_back(occupancy_cell_to_int8(cell_type, value));
+  if VUNLIKELY (!parser.value("data", payload)) {
+    return false;
   }
 
-  out.grid_valid = grid.cells.size() == cell_count;
+  const auto* data = std::get_if<vlink::Bytes>(&payload);
+
+  if VUNLIKELY (data == nullptr) {
+    return false;
+  }
+
+  grid.cells.resize(cell_count);
+
+  out.grid_valid = vlink::zerocopy::OccupancyGrid::to_occupancy(data->data(), grid.cells.data(), cell_count, cell_type);
   return out.grid_valid;
 }
 

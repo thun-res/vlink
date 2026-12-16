@@ -9,6 +9,7 @@
 
 ### 改进
 
+- **SIMD** 默认启用，优化点云垂直排布、批量量化、字节转换和可视化处理。仅含 XYZ 的点云可用 `fill_v3f` 或 `fill_v3d` 批量写入。可用 `-DENABLE_SIMD=OFF` 关闭。
 - **`MessageLoop`** 可在批次内优先分发新到的高优先级任务，`MultiLoop` 按优先级取任务。覆写 `on_task_changed` 时，第二个参数须从 `uint32_t` 改为 `TaskInfo`。
 - **Launcher** 新增 `fifo` 队列别名和 C++20 常驻协程 `LauncherRoutine`，可在 `status` 和 `top` 查看协程耗时。`Process::set_create_group` 支持进程组或 Job 隔离。
 - **协程** 在循环关闭或重启时取消待恢复的 `schedule`、`yield` 和 `delay_ms`，调用方须单独捕获 `Exception::OperationCancelled`。

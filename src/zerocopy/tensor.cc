@@ -23,6 +23,11 @@
 
 #include "./zerocopy/tensor.h"
 
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 
@@ -714,6 +719,36 @@ uint8_t Tensor::element_size_of(DataType dtype) noexcept {
   }
 
   return target_size;
+}
+
+bool Tensor::check_bool_data(const uint8_t* data, size_t count) noexcept {
+  if VUNLIKELY (!data) {
+    return count == 0;
+  }
+
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && !defined(XSIMD_NO_SUPPORTED_ARCHITECTURE) && (!XSIMD_WITH_AVX2 || defined(__clang__))
+  using Batch = xsimd::batch<uint8_t>;
+
+  for (; count - i >= 2 * Batch::size; i += 2 * Batch::size) {
+    const auto values = Batch::load_unaligned(data + i) | Batch::load_unaligned(data + i + Batch::size);
+
+    if VUNLIKELY (xsimd::any(values > 1U)) {
+      return false;
+    }
+  }
+
+  if (count - i >= Batch::size) {
+    if VUNLIKELY (xsimd::any(Batch::load_unaligned(data + i) > 1U)) {
+      return false;
+    }
+
+    i += Batch::size;
+  }
+#endif
+
+  return std::all_of(data + i, data + count, [](uint8_t value) { return value <= 1; });
 }
 
 }  // namespace zerocopy

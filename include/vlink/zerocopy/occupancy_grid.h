@@ -131,6 +131,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 #include "../base/bytes.h"
 #include "./header.h"
@@ -594,6 +595,45 @@ struct VLINK_EXPORT_AND_ALIGNED(8) OccupancyGrid final {
    * @return Cell stride in bytes (0 for @c kCellUnknown).
    */
   [[nodiscard]] static uint8_t cell_size_of(CellType type) noexcept;
+
+  /**
+   * @brief Converts packed cells to signed occupancy values.
+   *
+   * @details Signed bytes pass through.  Unsigned cells map to 0..100 with the maximum reserved for unknown.
+   * Float cells are multiplied by 100 and clipped to the signed byte range.  Unknown or non-finite cells map to -1.
+   *
+   * @param data Packed cell bytes.
+   * @param output Destination for @p count signed bytes.
+   * @param count Number of cells.
+   * @param type Source cell type.
+   * @return @c false for an unsupported cell type or a missing non-empty buffer.
+   */
+  [[nodiscard]] static bool to_occupancy(const uint8_t* data, int8_t* output, size_t count, CellType type) noexcept;
+
+  /**
+   * @brief Maps float cells to 0..255, with 127 for non-finite values.
+   *
+   * @pre Both buffers must be valid when @p count is non-zero.
+   * @param data Packed @c kCellFloat32 bytes.
+   * @param output Destination for @p count grayscale bytes.
+   * @param count Number of cells.
+   * @param minimum Value mapped to black.
+   * @param maximum Value mapped to white.
+   * @note An invalid range defaults to [0, 1].
+   */
+  static void to_grayscale(const uint8_t* data, uint8_t* output, size_t count, double minimum, double maximum) noexcept;
+
+  /**
+   * @brief Counts signed cells above two thresholds in one pass.
+   *
+   * @param data Signed occupancy values, required when @p count is non-zero.
+   * @param count Number of cells.
+   * @param first First exclusive threshold.
+   * @param second Second exclusive threshold.
+   * @return Counts in threshold order.
+   */
+  [[nodiscard]] static std::pair<size_t, size_t> count_above(const int8_t* data, size_t count, int8_t first,
+                                                             int8_t second) noexcept;
 
   /**
    * @brief Mutable accessor for the first wire-locked reserved field (@c uint16_t).

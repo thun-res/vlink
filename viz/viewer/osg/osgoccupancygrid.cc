@@ -27,6 +27,8 @@
 
 #ifdef VLINK_ENABLE_VIEWER_OSG
 
+#include <vlink/zerocopy/occupancy_grid.h>
+
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverloaded-virtual"
@@ -213,20 +215,8 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
   const size_t total_grid_cells = static_cast<size_t>(grid.width) * grid.height;
   const size_t cell_count = std::min(grid.cells.size(), total_grid_cells);
 
-  size_t active_cells = 0;
-  size_t border_cells = 0;
-
-  for (size_t i = 0; i < cell_count; ++i) {
-    int8_t val = grid.cells[i];
-
-    if (val > 20) {
-      ++active_cells;
-
-      if (val > 50) {
-        ++border_cells;
-      }
-    }
-  }
+  const auto [active_cells, border_cells] =
+      vlink::zerocopy::OccupancyGrid::count_above(grid.cells.data(), cell_count, 20, 50);
 
   if (active_cells > std::numeric_limits<size_t>::max() / 6 || border_cells > std::numeric_limits<size_t>::max() / 8) {
     clear_geometry();

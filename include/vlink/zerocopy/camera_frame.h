@@ -336,6 +336,26 @@ struct VLINK_EXPORT_AND_ALIGNED(8) CameraFrame final {
   [[nodiscard]] bool is_valid() const noexcept;
 
   /**
+   * @brief Converts packed RGB/BGR, planar RGB or YUV444, packed YUV422 or Bayer samples to packed RGB888.
+   *
+   * @param output Non-overlapping destination with space for @c height() rows.
+   * @param stride Destination bytes per row, or zero for @c width()*3.
+   * @return @c false for unsupported formats, invalid dimensions, short input or an invalid destination.
+   */
+  bool convert_to_rgb888(uint8_t* output, size_t stride = 0) const noexcept;
+
+  /**
+   * @brief Converts mono or numeric frames to 8-bit grayscale using the first channel.
+   *
+   * @details Mono8 and Uint8C1 are copied directly. Other formats map the finite sample range to
+   * [0,255], constant samples to 128 and non-finite samples to zero.
+   * @param output Non-overlapping destination with space for @c height() rows.
+   * @param stride Destination bytes per row, or zero for @c width().
+   * @return @c false for unsupported formats, invalid buffers or dimensions, or no finite samples.
+   */
+  bool convert_to_gray8(uint8_t* output, size_t stride = 0) const noexcept;
+
+  /**
    * @brief Borrows @p target's pixel buffer without copying.
    *
    * @param target Source frame whose buffer must outlive @c *this.

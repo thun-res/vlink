@@ -606,6 +606,15 @@ struct VLINK_EXPORT_AND_ALIGNED(8) Tensor final {
   [[nodiscard]] static uint8_t element_size_of(DataType dtype) noexcept;
 
   /**
+   * @brief Checks a contiguous @c kBool payload for canonical boolean values.
+   *
+   * @param data Packed boolean bytes, required when @p count is non-zero.
+   * @param count Number of elements.
+   * @return @c true if every byte is 0 or 1.
+   */
+  [[nodiscard]] static bool check_bool_data(const uint8_t* data, size_t count) noexcept;
+
+  /**
    * @brief Mutable accessor for the first wire-locked reserved field (@c uint8_t).
    *
    * @return Reference to @c reserved_buf_.
