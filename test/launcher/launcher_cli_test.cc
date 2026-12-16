@@ -244,7 +244,7 @@ env = { VLINK_LAUNCHER_TEST_NAME = "${VLINK_LAUNCHER_TEST_MISSING_ROOT}/child" }
 
   TEST_CASE("plain_tables_align_wide_names_and_graph_text_preserves_full_labels") {
     const ScopedRemoveFile manifest(make_temp_path("cli_width", ".toml"));
-    const ScopedEnvGuard cmd("VLINK_LAUNCHER_TEST_CMD", VLINK_LAUNCHER_BIN);
+    const ScopedEnvGuard cmd("VLINK_LAUNCHER_TEST_CMD", launcher_bin());
     std::ofstream(manifest.path) << R"(
 [launcher]
 url_prefix = "dds://"

@@ -57,7 +57,7 @@ endif()
 if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
   add_dependencies(${PROJECT_NAME} vlink-launcher)
   target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server thirdparty::bitsery)
-  target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE:vlink-launcher>\"")
+  target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE_NAME:vlink-launcher>\"")
 endif()
 
 # test

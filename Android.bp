@@ -654,7 +654,7 @@ cc_binary {
         "-DVLINK_TEST_SUPPORT_SQLITE",
         "-DVLINK_TEST_SUPPORT_SECURITY",
         "-DVLINK_TEST_SUPPORT_PROTOBUF",
-        "-DVLINK_LAUNCHER_BIN=\"/system/bin/vlink-launcher\"",
+        "-DVLINK_LAUNCHER_BIN=\"vlink-launcher\"",
     ],
     shared_libs: [
         "libvlink",

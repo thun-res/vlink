@@ -307,7 +307,7 @@ module = [
     ScopedRemoveDir dir{make_temp_path("win_cmd", "")};
     REQUIRE(std::filesystem::create_directories(dir.path / "child"));
     const std::string tool = "launcher_test_" + Uuid::random_hex(6);
-    REQUIRE(std::filesystem::copy_file(VLINK_LAUNCHER_BIN, dir.path / (tool + ".com")));
+    REQUIRE(std::filesystem::copy_file(launcher_bin(), dir.path / (tool + ".com")));
     const ScopedEnvGuard path("PATH", Helpers::path_to_string(dir.path));
     Launcher::Config cfg;
     cfg.transport.url_prefix = "dds://";

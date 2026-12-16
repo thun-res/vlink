@@ -1379,7 +1379,7 @@ TEST_SUITE("launcher") {
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "deployment validates the combined host description") {
     Launcher::Config cfg;
-    cfg.host_bin = VLINK_LAUNCHER_BIN;
+    cfg.host_bin = launcher_bin();
 
     auto& group = cfg.groups.emplace_back();
     group.name = "shared";

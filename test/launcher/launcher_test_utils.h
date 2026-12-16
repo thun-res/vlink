@@ -38,6 +38,8 @@
 
 namespace vlink_launcher_test {
 
+inline std::string launcher_bin() { return vlink::Utils::get_app_dir() + "/" VLINK_LAUNCHER_BIN; }
+
 inline std::string make_temp_path(const std::string& tag, const std::string& ext) {
   return vlink::Utils::get_tmp_dir() + "/vlink_launcher_ut_" + tag + "_" + vlink::Utils::get_pid_str() + "_" +
          vlink::Uuid::random_hex(6) + ext;
@@ -48,7 +50,7 @@ inline std::string run_launcher_cli(const std::vector<std::string>& args, int ex
   CAPTURE(args.front());
   vlink::Process proc;
   proc.set_inherit_environment(true);
-  proc.start(VLINK_LAUNCHER_BIN, args);
+  proc.start(launcher_bin(), args);
   REQUIRE(proc.wait_for_finished(timeout_ms));
 
   std::string out;
