@@ -67,6 +67,17 @@ static ReturnT get_current_time() noexcept {
   return static_cast<ReturnT>(std::chrono::duration_cast<TimeT>(TypeT::now().time_since_epoch()).count());
 }
 
+static int64_t calculate(int64_t start, int64_t end, ElapsedTimer::Method method,
+                         ElapsedTimer::Accuracy accuracy) noexcept {
+  const int64_t elapsed = end >= start ? end - start : 0;
+
+  if (method == ElapsedTimer::kCpuActiveTime || accuracy == ElapsedTimer::kNano) {
+    return elapsed;
+  }
+
+  return accuracy == ElapsedTimer::kMilli ? elapsed / 1000'000 : elapsed / 1000;
+}
+
 // ElapsedTimer
 ElapsedTimer::ElapsedTimer() noexcept = default;
 
@@ -258,7 +269,7 @@ void ElapsedTimer::start() noexcept {
   int64_t expected = -1;
 
   if (method_ == kCpuTimestamp) {
-    new_value = get_cpu_timestamp(accuracy_, false);
+    new_value = get_cpu_timestamp(kNano, false);
   } else {
     new_value = get_cpu_active_time(accuracy_);
   }
@@ -272,7 +283,7 @@ int64_t ElapsedTimer::restart() noexcept {
   int64_t new_time;
 
   if (method_ == kCpuTimestamp) {
-    new_time = get_cpu_timestamp(accuracy_, false);
+    new_time = get_cpu_timestamp(kNano, false);
   } else {
     new_time = get_cpu_active_time(accuracy_);
   }
@@ -282,7 +293,7 @@ int64_t ElapsedTimer::restart() noexcept {
   if (old_time < 0) {
     return old_time;
   } else {
-    return new_time >= old_time ? new_time - old_time : 0;
+    return calculate(old_time, new_time, method_, accuracy_);
   }
 }
 
@@ -298,12 +309,12 @@ int64_t ElapsedTimer::get() const noexcept {
   int64_t now_time;
 
   if (method_ == kCpuTimestamp) {
-    now_time = static_cast<int64_t>(get_cpu_timestamp(accuracy_, false));
+    now_time = static_cast<int64_t>(get_cpu_timestamp(kNano, false));
   } else {
     now_time = static_cast<int64_t>(get_cpu_active_time(accuracy_));
   }
 
-  return now_time >= start_time ? now_time - start_time : 0;
+  return calculate(start_time, now_time, method_, accuracy_);
 }
 
 }  // namespace vlink

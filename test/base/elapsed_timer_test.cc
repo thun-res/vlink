@@ -222,6 +222,23 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK(t.get() >= first_read);
   }
 
+  TEST_CASE("crossing a millisecond boundary only counts whole elapsed milliseconds") {
+    ElapsedTimer timer;
+    const auto start = std::chrono::steady_clock::now();
+    timer.start();
+
+    const auto boundary = std::chrono::floor<std::chrono::milliseconds>(start) + 1ms;
+    while (std::chrono::steady_clock::now() < boundary) {
+      std::this_thread::yield();
+    }
+
+    const auto elapsed = timer.get();
+    const auto restarted = timer.restart();
+    const auto interval = std::chrono::steady_clock::now() - start;
+    CHECK(std::chrono::milliseconds(elapsed) <= interval);
+    CHECK(std::chrono::milliseconds(restarted) <= interval);
+  }
+
   TEST_CASE("elapsed time increases while timer is running") {
     ElapsedTimer t(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMilli);
     t.start();
