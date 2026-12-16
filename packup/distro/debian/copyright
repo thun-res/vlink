@@ -34,6 +34,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
+When SIMD is enabled, the runtime includes xsimd. See thirdparty/xsimd/LICENSE
+for the copyright notices and license terms distributed with the library.
+
 The upstream source archive also includes these separately licensed works:
 
   thirdparty/asio          Christopher M. Kohlhoff, Boost Software License 1.0

@@ -51,6 +51,10 @@
 #cmakedefine VLINK_ENABLE_ZSTD
 #endif
 
+#ifndef VLINK_ENABLE_SIMD
+#cmakedefine VLINK_ENABLE_SIMD
+#endif
+
 #ifndef VLINK_ENABLE_LOG_BACKEND
 #cmakedefine VLINK_ENABLE_LOG_BACKEND
 #endif

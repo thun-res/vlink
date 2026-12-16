@@ -19,6 +19,7 @@ Provides:       bundled(lzav) = 7.2
 Provides:       bundled(mcap) = 2.2.0
 Provides:       bundled(nlohmann-json) = 3.12.0
 Provides:       bundled(robin-map) = 1.4.1
+Provides:       bundled(xsimd) = 14.3.0
 
 %description
 VLink provides publish/subscribe, request/reply and field APIs for C++

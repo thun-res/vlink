@@ -206,6 +206,7 @@ output/
 | `ENABLE_SECURITY` | `ON` | 消息加密（AES，需 OpenSSL）；缺失时自动关闭 |
 | `ENABLE_SQLITE` | `ON` | SQLite 录制/存储；缺失时自动关闭 |
 | `ENABLE_ZSTD` | `ON` | Zstandard 压缩；缺失时自动关闭 |
+| `ENABLE_SIMD` | `ON` | 使用内置 xsimd 加速批量处理，按编译目标选择指令集，不支持时使用标量实现 |
 | `ENABLE_LOG_BACKEND` | `ON`（Android/QNX 为 `OFF`） | 自研日志后端；Android/QNX/Linux 可设为 `OFF` 使用平台日志 |
 | `ENABLE_C_API` | `ON` | 编译纯 C API 封装层 |
 | `ENABLE_PYTHON_API` | `OFF` | 编译 Python 绑定（需 Python + nanobind） |

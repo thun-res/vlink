@@ -111,8 +111,13 @@ if(ENABLE_PROXY OR ENABLE_LAUNCHER)
 endif()
 
 set(_vlink_optional_thirdparty
-    argparse:_VLINK_USE_ARGPARSE bitsery:_VLINK_USE_BITSERY exprtk:_VLINK_USE_EXPRTK tomlplusplus:ENABLE_LAUNCHER
-    websocketpp:_VLINK_USE_WEBVIZ_FOXGLOVE asio:_VLINK_USE_WEBVIZ_FOXGLOVE
+    argparse:_VLINK_USE_ARGPARSE
+    bitsery:_VLINK_USE_BITSERY
+    exprtk:_VLINK_USE_EXPRTK
+    tomlplusplus:ENABLE_LAUNCHER
+    websocketpp:_VLINK_USE_WEBVIZ_FOXGLOVE
+    asio:_VLINK_USE_WEBVIZ_FOXGLOVE
+    xsimd:ENABLE_SIMD
 )
 foreach(_entry IN LISTS _vlink_optional_thirdparty)
   string(REPLACE ":" ";" _pair "${_entry}")

@@ -38,6 +38,7 @@ cc_library_shared {
         "thirdparty/json/include",
         "thirdparty/mcap/include",
         "thirdparty/robin-map/include",
+        "thirdparty/xsimd/include",
     ],
     export_include_dirs: [
         "include",
@@ -54,6 +55,7 @@ cc_library_shared {
         "-DVLINK_LIBRARY",
         "-DVLINK_ENABLE_SECURITY",
         "-DVLINK_ENABLE_SQLITE",
+        "-DVLINK_ENABLE_SIMD",
     ],
 }
 

@@ -337,6 +337,7 @@ target_link_libraries(app PRIVATE gen)
 | `ENABLE_SECURITY` | ON | OpenSSL 加密 |
 | `ENABLE_SQLITE` | ON | VDB bag 支持 |
 | `ENABLE_ZSTD` | ON | bag Zstd 压缩 |
+| `ENABLE_SIMD` | ON | 启用 SIMD 优化，生成 `VLINK_ENABLE_SIMD` 宏 |
 | `ENABLE_LOG_BACKEND` | ON（Android/QNX 为 OFF） | 自研日志后端；Android/QNX/Linux 可设为 OFF 使用平台日志 |
 | `ENABLE_C_API` | ON | C ABI 库 |
 | `ENABLE_PROXY` | ON | proxy / vlink-proxy |

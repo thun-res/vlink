@@ -32,6 +32,7 @@ class VLinkConan(ConanFile):
         "enable_security": [True, False],
         "enable_sqlite": [True, False],
         "enable_zstd": [True, False],
+        "enable_simd": [True, False],
         "enable_log_backend": [True, False],
         "enable_cli_info": [True, False],
         "enable_cli_bag": [True, False],
@@ -73,6 +74,7 @@ class VLinkConan(ConanFile):
         "enable_security": True,
         "enable_sqlite": True,
         "enable_zstd": True,
+        "enable_simd": True,
         "enable_log_backend": True,
         "enable_cli_info": True,
         "enable_cli_bag": True,
@@ -219,6 +221,7 @@ class VLinkConan(ConanFile):
         tc.variables["ENABLE_SECURITY"]        = "ON" if self.options.enable_security else "OFF"
         tc.variables["ENABLE_SQLITE"]          = "ON" if self.options.enable_sqlite else "OFF"
         tc.variables["ENABLE_ZSTD"]            = "ON" if self.options.enable_zstd else "OFF"
+        tc.variables["ENABLE_SIMD"]            = "ON" if self.options.enable_simd else "OFF"
         tc.variables["ENABLE_LOG_BACKEND"]     = "ON" if self.options.enable_log_backend else "OFF"
         tc.variables["ENABLE_CLI_INFO"]        = "ON" if self.options.enable_cli_info else "OFF"
         tc.variables["ENABLE_CLI_BAG"]         = "ON" if self.options.enable_cli_bag else "OFF"

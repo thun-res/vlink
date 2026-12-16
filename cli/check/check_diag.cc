@@ -1172,6 +1172,12 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
     check_flag(ctx, "- Check zstd enabled...", "VLINK_ENABLE_ZSTD", false);
 #endif
 
+#ifdef VLINK_ENABLE_SIMD
+    check_flag(ctx, "- Check simd enabled...", "VLINK_ENABLE_SIMD", true);
+#else
+    check_flag(ctx, "- Check simd enabled...", "VLINK_ENABLE_SIMD", false);
+#endif
+
 #ifdef VLINK_ENABLE_LOG_BACKEND
     check_flag(ctx, "- Check logger backend...", "VLINK_ENABLE_LOG_BACKEND", true);
 #else
