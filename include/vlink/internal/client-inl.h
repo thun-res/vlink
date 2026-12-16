@@ -341,6 +341,8 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
     }
 
     if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
+      (void)this;
+
       target_pro.set_value(*resp_data);
     } else {
       try {
