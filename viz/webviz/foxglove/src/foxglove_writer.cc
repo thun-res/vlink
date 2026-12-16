@@ -24,7 +24,6 @@
 #include "./foxglove_writer.h"
 
 #include <vlink/base/name_detector.h>
-#include <vlink/base/quantize.h>
 #include <vlink/zerocopy/camera_frame.h>
 #include <vlink/zerocopy/point_cloud.h>
 #include <vlink/zerocopy/tensor.h>
@@ -313,17 +312,8 @@ static bool write_points(const Bytes& raw, Builder& b, int64_t& timestamp) {
     uint8_t* output = nullptr;
     data = b.CreateUninitializedVector(cloud.size() * stride, &output);
 
-    for (size_t i = 0; i < cloud.size(); ++i) {
-      const auto* source = cloud.get_internal_data() + i * cloud.pack_size();
-
-      for (size_t axis = 0; axis < 3; ++axis) {
-        int16_t packed = 0;
-        std::memcpy(&packed, source + axis * 2, sizeof(packed));
-        const auto value = static_cast<float>(Quantize::decode<double>(extent, packed));
-        std::memcpy(output + i * stride + axis * 4, &value, sizeof(value));
-      }
-
-      std::memcpy(output + i * stride + 12, source + 6, cloud.pack_size() - 6);
+    if VUNLIKELY (!cloud.unpack_xyz(output, 0, cloud.size())) {
+      return false;
     }
   } else {
     data = b.CreateVector(cloud.get_internal_data(), cloud.size() * stride);

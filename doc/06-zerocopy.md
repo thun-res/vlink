@@ -207,13 +207,19 @@ sub.listen([](const vlink::zerocopy::PointCloud& pc) {
 });
 ```
 
-海量点云可按需启用三种带宽优化，三者互不依赖：
+仅含 XYZ 的点云可用 `fill_v3f` 或 `fill_v3d` 从对应的 `Vector3f` 或 `Vector3d` 数组批量覆盖。
+输入点数须在预留容量内，量化时跳过越界点，实际写入数由 `size()` 返回。
+量化点云可用 `unpack_xyz(dst, offset, count)` 将 XYZ 展开为 `float` 并保留后续字段，输出每点占 `pack_size() + 6` 字节。
+
+海量点云可按需启用以下带宽优化：
 
 | 优化 | 接口 | 效果 |
 | --- | --- | --- |
 | 精度量化 | `create_v3f(count, names, extent)` | 传入坐标绝对值上界 `extent`，XYZ 按 `int16_t` 量化存储（约省一半带宽），`get_value_v3f` 读取时自动反量化；坐标落在 `(-extent, +extent)` 之外的点在 `push_value_v3f` 时被直接丢弃（非饱和） |
 | 垂直排布 | `set_vertical(true)` | 序列化负载按字段成列（SoA），更利于下游熵编码；内存布局不变 |
-| 体素降采样 | `downsample(level)`（`level` 取 `1..255`） | 在已量化（`extent>0`）且拥有缓冲区（owned）的点云上将空间相近点折叠为每体素一个，原地缩减点数；借用/反序列化得到的点云无法降采样 |
+| 体素降采样 | `downsample(level)`（`level` 取 `1..255`） | 已量化（`extent>0`）且拥有缓冲区的点云原地保留每体素的首个点。借用缓冲区时无法降采样，非空垂直排布点云反序列化后拥有缓冲区 |
+
+启用 `ENABLE_SIMD` 后，批量量化和常见垂直布局按目标指令集加速。体素降采样的 SIMD 路径适用于小端平台上每点 8 字节、量化体素宽度为 2 的幂的布局，其他情况沿用标量实现。
 
 垂直序列化复用输出 `Bytes` 时，若会覆盖或释放源点数据，则返回 `false` 且不修改输出；可改用独立输出缓冲区。
 
