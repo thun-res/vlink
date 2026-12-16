@@ -86,8 +86,7 @@ class DdscSubscriberImpl final : public SubscriberImpl, public AbstractNode {
   std::optional<ReaderListener> listener_;
   std::shared_ptr<ddsc::DataReader> reader_;
   MsgCallback callback_;
-  CalculateSample calc_sample_;
-  std::atomic_bool is_latency_and_lost_enabled_{false};
+  CalculateSample calc_sample_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(DdscSubscriberImpl)
 };

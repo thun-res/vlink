@@ -950,6 +950,18 @@ TEST_SUITE("mqtt-qos") {
     Subscriber<int> sub("mqtt://mqtt/lat/sub1?event=data");
 
     sub.set_latency_and_lost_enabled(true);
+    Subscriber<int> peer(sub.get_url());
+    REQUIRE(peer.get_abstract_node() == sub.get_abstract_node());
+    CHECK(sub.is_latency_and_lost_enabled());
+    CHECK_FALSE(peer.is_latency_and_lost_enabled());
+    peer.set_latency_and_lost_enabled(true);
+    peer.set_latency_and_lost_enabled(false);
+    Getter<int> getter(sub.get_url());
+    REQUIRE(getter.get_abstract_node() == sub.get_abstract_node());
+    getter.set_latency_and_lost_enabled(true);
+    REQUIRE(getter.deinit());
+    getter.set_latency_and_lost_enabled(false);
+    REQUIRE(getter.init());
     CHECK(sub.is_latency_and_lost_enabled());
 
     std::atomic<int> count{0};
@@ -971,6 +983,11 @@ TEST_SUITE("mqtt-qos") {
     CHECK(count.load() > 0);
     CHECK(sub.get_latency() >= 0);
     const auto lost = sub.get_lost();
+    CHECK(lost.total > 0U);
+    CHECK(peer.get_latency() == 0);
+    CHECK(peer.get_lost().total == 0U);
+    CHECK(getter.get_latency() == 0);
+    CHECK(getter.get_lost().total == 0U);
     CHECK(lost.total >= lost.lost);
 
     sub.set_latency_and_lost_enabled(false);

@@ -1871,6 +1871,32 @@ TEST_SUITE("dds-qos") {
     CHECK(!sub.is_latency_and_lost_enabled());
   }
 
+  TEST_CASE("subscriber restart ignores samples published while stopped") {
+    const std::string url = "dds://dds/qos/restart_tracking";
+    std::atomic<int> received{0};
+    Publisher<int> pub(url);
+    Subscriber<int> sub(url);
+    sub.set_latency_and_lost_enabled(true);
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&] { return sub.get_lost().total == 1U; }, kDdsDiscoveryTimeout));
+
+    REQUIRE(sub.deinit());
+    REQUIRE(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, kDdsDiscoveryTimeout));
+    CHECK_EQ(sub.get_lost().total, 0U);
+    CHECK_EQ(sub.get_latency(), 0);
+    REQUIRE(pub.publish(2, true));
+    REQUIRE(sub.init());
+    REQUIRE(sub.listen([&received](const int& value) { received.store(value, std::memory_order_release); }));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(3));
+    REQUIRE(common_test::wait_until([&received] { return received.load() == 3; }, kDdsDiscoveryTimeout));
+    const auto lost = sub.get_lost();
+    CHECK_EQ(lost.total, 2U);
+    CHECK_EQ(lost.lost, 0U);
+  }
+
   TEST_CASE("getter latency and lost tracking can be toggled") {
     MESSAGE("[dds-qos] getter latency and lost tracking can be toggled");
 

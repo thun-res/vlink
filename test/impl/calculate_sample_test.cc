@@ -35,15 +35,17 @@
 TEST_SUITE("impl-CalculateSample") {
   TEST_CASE("default constructed state is zero") {
     CalculateSample cs;
-    CHECK_EQ(cs.get_total(), 0u);
-    CHECK_EQ(cs.get_lost(), 0u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 0u);
+    CHECK_EQ(info.lost, 0u);
   }
 
   TEST_CASE("first message initialises state with no loss") {
     CalculateSample cs;
     cs.update(1, 0);
-    CHECK_EQ(cs.get_total(), 1u);
-    CHECK_EQ(cs.get_lost(), 0u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 1u);
+    CHECK_EQ(info.lost, 0u);
   }
 
   TEST_CASE("consecutive messages produce no loss") {
@@ -51,23 +53,25 @@ TEST_SUITE("impl-CalculateSample") {
     cs.update(1, 0);
     cs.update(2, 0);
     cs.update(3, 0);
-    CHECK_EQ(cs.get_total(), 3u);
-    CHECK_EQ(cs.get_lost(), 0u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 3u);
+    CHECK_EQ(info.lost, 0u);
   }
 
   TEST_CASE("single gap of one is detected") {
     CalculateSample cs;
     cs.update(1, 0);
     cs.update(3, 0);
-    CHECK_EQ(cs.get_total(), 3u);
-    CHECK_EQ(cs.get_lost(), 1u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 3u);
+    CHECK_EQ(info.lost, 1u);
   }
 
   TEST_CASE("single gap of five is detected") {
     CalculateSample cs;
     cs.update(1, 0);
     cs.update(7, 0);
-    CHECK_EQ(cs.get_lost(), 5u);
+    CHECK_EQ(cs.get_info().lost, 5u);
   }
 
   TEST_CASE("multiple gaps accumulate correctly") {
@@ -76,7 +80,7 @@ TEST_SUITE("impl-CalculateSample") {
     cs.update(3, 0);
     cs.update(6, 0);
     cs.update(10, 0);
-    CHECK_EQ(cs.get_lost(), 6u);
+    CHECK_EQ(cs.get_info().lost, 6u);
   }
 
   TEST_CASE("update with default guid argument equals guid zero") {
@@ -84,15 +88,63 @@ TEST_SUITE("impl-CalculateSample") {
     cs.update(5);
     cs.update(6);
     cs.update(7);
-    CHECK_EQ(cs.get_total(), 3u);
-    CHECK_EQ(cs.get_lost(), 0u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 3u);
+    CHECK_EQ(info.lost, 0u);
+  }
+
+  TEST_CASE("only the last tracking user pauses the shared sequence") {
+    CalculateSample cs(false);
+    CalculateSample::Tracking first;
+    CalculateSample::Tracking second;
+    first.set_enabled(true);
+    first.set_receiver(&cs);
+    second.set_receiver(&cs);
+    second.set_enabled(true);
+    cs.update(1);
+    first.set_enabled(false);
+    cs.update(3);
+    second.set_receiver(nullptr);
+    CHECK_FALSE(cs.is_enabled());
+    first.set_enabled(true);
+    cs.update(7);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 4u);
+    CHECK_EQ(info.lost, 1u);
+  }
+
+  TEST_CASE("disabling direct tracking preserves a shared user's count") {
+    CalculateSample cs;
+    CalculateSample::Tracking tracking;
+    tracking.set_receiver(&cs);
+    tracking.set_enabled(true);
+    cs.set_enabled(false);
+    cs.set_enabled(false);
+    CHECK(cs.is_enabled());
+    tracking.set_receiver(nullptr);
+    CHECK_FALSE(cs.is_enabled());
+  }
+
+  TEST_CASE("resuming tracking skips unobserved sequence numbers for every sender") {
+    CalculateSample cs;
+    cs.update(1, 1);
+    cs.update(3, 1);
+    cs.update(1, 2);
+    cs.set_enabled(false);
+    cs.update(5, 1);
+    cs.set_enabled(true);
+    cs.update(8, 1);
+    cs.update(4, 2);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 6u);
+    CHECK_EQ(info.lost, 1u);
   }
 
   TEST_CASE("wrap-around sequence treated as reset rather than massive loss") {
     CalculateSample cs;
     cs.update(100, 0);
     cs.update(0, 0);
-    CHECK_EQ(cs.get_lost(), 0u);
+    CHECK_EQ(cs.get_info().lost, 0u);
   }
 
   TEST_CASE("two senders are tracked independently") {
@@ -101,8 +153,9 @@ TEST_SUITE("impl-CalculateSample") {
     cs.update(2, 100);
     cs.update(1, 200);
     cs.update(3, 200);
-    CHECK_EQ(cs.get_lost(), 1u);
-    CHECK_EQ(cs.get_total(), 5u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.lost, 1u);
+    CHECK_EQ(info.total, 5u);
   }
 
   TEST_CASE("three senders with gaps accumulate total loss") {
@@ -113,7 +166,7 @@ TEST_SUITE("impl-CalculateSample") {
     cs.update(4, 2);
     cs.update(1, 3);
     cs.update(6, 3);
-    CHECK_EQ(cs.get_lost(), 7u);
+    CHECK_EQ(cs.get_info().lost, 7u);
   }
 
   TEST_CASE("clean sender does not interfere with gapped sender total") {
@@ -123,18 +176,20 @@ TEST_SUITE("impl-CalculateSample") {
     cs.update(3, 1);
     cs.update(10, 2);
     cs.update(15, 2);
-    CHECK_EQ(cs.get_lost(), 4u);
-    CHECK_EQ(cs.get_total(), 9u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.lost, 4u);
+    CHECK_EQ(info.total, 9u);
   }
 
-  TEST_CASE("get_total sums contributions from all guids") {
+  TEST_CASE("get_info sums contributions from all guids") {
     CalculateSample cs;
     cs.update(1, 10);
     cs.update(2, 10);
     cs.update(1, 20);
     cs.update(2, 20);
-    CHECK_EQ(cs.get_total(), 4u);
-    CHECK_EQ(cs.get_lost(), 0u);
+    const auto info = cs.get_info();
+    CHECK_EQ(info.total, 4u);
+    CHECK_EQ(info.lost, 0u);
   }
 
   TEST_CASE("concurrent updates from multiple threads do not crash or lose count") {
@@ -159,8 +214,9 @@ TEST_SUITE("impl-CalculateSample") {
       th.join();
     }
 
-    CHECK_EQ(cs.get_lost(), 0u);
-    CHECK_EQ(cs.get_total(), static_cast<uint64_t>(kThreads * kUpdates));
+    const auto info = cs.get_info();
+    CHECK_EQ(info.lost, 0u);
+    CHECK_EQ(info.total, static_cast<uint64_t>(kThreads * kUpdates));
   }
 
   TEST_CASE("concurrent reads and writes do not deadlock") {
@@ -168,21 +224,21 @@ TEST_SUITE("impl-CalculateSample") {
 
     std::thread writer([&cs]() {
       for (int i = 1; i <= 50; ++i) {
-        cs.update(static_cast<uint64_t>(i), 0);
+        cs.update(static_cast<uint64_t>(i * 2), 0);
       }
     });
 
     std::thread reader([&cs]() {
       for (int i = 0; i < 50; ++i) {
-        (void)cs.get_total();
-        (void)cs.get_lost();
+        const auto info = cs.get_info();
+        CHECK_EQ(info.lost, info.total / 2U);
       }
     });
 
     writer.join();
     reader.join();
 
-    CHECK(cs.get_total() <= 50u);
+    CHECK_EQ(cs.get_info().total, 99u);
   }
 }
 

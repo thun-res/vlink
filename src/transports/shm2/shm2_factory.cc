@@ -2436,7 +2436,7 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
     Bytes msg_bytes;
     Shm2Factory::read_data(read_msg, static_cast<uint64_t>(num_elements), channel, seq, msg_bytes);
 
-    if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire) && seq > 0) {
+    if VUNLIKELY (calc_sample.is_enabled() && seq > 0) {
       iox2_publish_subscribe_header_t header_storage{};
       iox2_publish_subscribe_header_h header{nullptr};
       iox2_sample_header(&sample_handle, &header_storage, &header);
@@ -2445,7 +2445,7 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
       iox2_publish_subscribe_header_publisher_id(&header, &id_storage, &id);
       uint64_t value[2]{};
       iox2_unique_publisher_id_value(id, reinterpret_cast<uint8_t*>(value), sizeof(value));
-      calc_sample_.update(seq, Helpers::hash_combine(value[0], value[1]));
+      calc_sample.update(seq, Helpers::hash_combine(value[0], value[1]));
       iox2_unique_publisher_id_drop(id);
       iox2_publish_subscribe_header_drop(header);
     }
@@ -2720,15 +2720,5 @@ void Shm2Subscriber::unsubscribe() {
     subscriber_ = nullptr;
   }
 }
-
-void Shm2Subscriber::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
-
-bool Shm2Subscriber::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
-
-const CalculateSample& Shm2Subscriber::get_calculate_sample() const { return calc_sample_; }
 
 }  // namespace vlink

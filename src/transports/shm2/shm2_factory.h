@@ -498,11 +498,7 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
-  const CalculateSample& get_calculate_sample() const;
+  CalculateSample calc_sample{false};
 
  private:
   std::atomic_bool is_subscribed_{false};
@@ -522,9 +518,6 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
   std::shared_ptr<Shm2ListenerContext> listener_ctx_;
 
   std::optional<SysSemaphore> sem_;
-
-  std::atomic_bool is_latency_and_lost_enabled_{false};
-  CalculateSample calc_sample_;
 };
 
 }  // namespace vlink

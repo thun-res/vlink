@@ -67,7 +67,7 @@ class ShmSubscriberImpl final : public SubscriberImpl {
   ShmTransport transport_;
   std::shared_ptr<Object> object_;
 
-  std::atomic_bool is_latency_and_lost_enabled_{false};
+  CalculateSample::Tracking tracking_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(ShmSubscriberImpl)
 };

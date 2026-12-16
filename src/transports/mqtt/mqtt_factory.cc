@@ -1939,28 +1939,12 @@ void MqttSubscriber::unsubscribe() {
   MqttFactory::get().unsubscribe_topic(this, session_, topic_);
 }
 
-void MqttSubscriber::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
-
-bool MqttSubscriber::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
-
-int64_t MqttSubscriber::get_latency() const {
-  if (!is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
-    return 0;
-  }
-
-  return last_latency_.load(std::memory_order_relaxed);
-}
-
-const CalculateSample& MqttSubscriber::get_calculate_sample() const { return calc_sample_; }
+int64_t MqttSubscriber::get_latency() const { return last_latency_.load(std::memory_order_relaxed); }
 
 void MqttSubscriber::process_message(uint64_t channel, uint64_t seq, uint64_t guid, uint64_t timestamp,
                                      MqttReceivedPacket& packet) {
-  if VUNLIKELY (!raw_ && is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
-    calc_sample_.update(seq, guid);
+  if VUNLIKELY (!raw_ && calc_sample.is_enabled()) {
+    calc_sample.update(seq, guid);
     last_latency_.store(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano, false) - timestamp,
                         std::memory_order_relaxed);
   }

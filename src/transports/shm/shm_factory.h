@@ -349,11 +349,7 @@ class ShmSubscriber final : public AbstractObject<ShmID>, public std::enable_sha
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
-  const CalculateSample& get_calculate_sample() const;
+  CalculateSample calc_sample{false};
 
  private:
   static void on_msg_received(shm::popo::UntypedSubscriber* sub, ShmSubscriber* target);
@@ -366,10 +362,6 @@ class ShmSubscriber final : public AbstractObject<ShmID>, public std::enable_sha
   std::optional<shm::popo::UntypedSubscriber> sub_;
 
   std::optional<SysSemaphore> sem_;
-
-  std::atomic_bool is_latency_and_lost_enabled_{false};
-
-  CalculateSample calc_sample_;
 
   std::atomic_bool quit_flag_{false};
 

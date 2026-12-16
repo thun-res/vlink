@@ -1262,6 +1262,12 @@ TEST_SUITE("zenoh-qos") {
     Subscriber<int> sub("zenoh://zenoh/lat/sub1?event=data");
 
     sub.set_latency_and_lost_enabled(true);
+    Subscriber<int> peer(sub.get_url());
+    REQUIRE(peer.get_abstract_node() == sub.get_abstract_node());
+    CHECK(sub.is_latency_and_lost_enabled());
+    CHECK_FALSE(peer.is_latency_and_lost_enabled());
+    peer.set_latency_and_lost_enabled(true);
+    peer.set_latency_and_lost_enabled(false);
     CHECK(sub.is_latency_and_lost_enabled());
 
     std::atomic<int> count{0};
@@ -1283,6 +1289,9 @@ TEST_SUITE("zenoh-qos") {
     CHECK(count.load() > 0);
     CHECK(sub.get_latency() >= 0);
     const auto lost = sub.get_lost();
+    CHECK(lost.total > 0U);
+    CHECK(peer.get_latency() == 0);
+    CHECK(peer.get_lost().total == 0U);
     CHECK(lost.total >= lost.lost);
 
     sub.set_latency_and_lost_enabled(false);

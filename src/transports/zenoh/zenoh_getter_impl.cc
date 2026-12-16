@@ -40,14 +40,15 @@ void ZenohGetterImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.address, transport_.event, transport_.domain,
                                         transport_.depth, transport_.qos, transport_.fragment, properties});
 
-  object_->add_impl(this);
-
-  object_->set_latency_and_lost_enabled(is_latency_and_lost_enabled_.load(std::memory_order_acquire));
+  if (object_->add_impl(this)) {
+    tracking_.set_receiver(&object_->calc_sample);
+  }
 }
 
 void ZenohGetterImpl::deinit() {
   if (object_) {
     object_->undeclare_getter(&token_);
+    tracking_.set_receiver(nullptr);
     object_->remove_impl(this);
   }
 
@@ -79,36 +80,20 @@ bool ZenohGetterImpl::listen(MsgCallback&& callback) {
   return object_->declare_getter(&token_);
 }
 
-void ZenohGetterImpl::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
+void ZenohGetterImpl::set_latency_and_lost_enabled(bool enable) { tracking_.set_enabled(enable); }
 
-  if (object_) {
-    object_->set_latency_and_lost_enabled(enable);
-  }
-}
-
-bool ZenohGetterImpl::is_latency_and_lost_enabled() const {
-  if (object_) {
-    return object_->is_latency_and_lost_enabled();
-  }
-
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
+bool ZenohGetterImpl::is_latency_and_lost_enabled() const { return tracking_.is_enabled(); }
 
 int64_t ZenohGetterImpl::get_latency() const {
-  if (object_) {
-    return object_->get_latency();
-  }
-
-  return 0;
+  return init_state.load(std::memory_order_acquire) == InitState::kReady && is_latency_and_lost_enabled()
+             ? object_->get_latency()
+             : 0;
 }
 
 SampleLostInfo ZenohGetterImpl::get_lost() const {
-  if (object_ && object_->is_latency_and_lost_enabled()) {
-    return SampleLostInfo{object_->get_calculate_sample().get_total(), object_->get_calculate_sample().get_lost()};
-  }
-
-  return SampleLostInfo();
+  return init_state.load(std::memory_order_acquire) == InitState::kReady && is_latency_and_lost_enabled()
+             ? object_->calc_sample.get_info()
+             : SampleLostInfo{};
 }
 
 }  // namespace vlink

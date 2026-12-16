@@ -271,15 +271,11 @@ class MqttSubscriber final : public AbstractObject<MqttID>, public std::enable_s
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
   int64_t get_latency() const;
 
-  const CalculateSample& get_calculate_sample() const;
-
   void process_message(uint64_t channel, uint64_t seq, uint64_t guid, uint64_t timestamp, MqttReceivedPacket& packet);
+
+  CalculateSample calc_sample{false};
 
  private:
   void deliver_message(MessageLoop* loop, uint64_t channel, const Bytes& bytes);
@@ -293,8 +289,6 @@ class MqttSubscriber final : public AbstractObject<MqttID>, public std::enable_s
   int32_t qos_{1};
   bool raw_{false};
   MqttFactory::SessionPtr session_;
-  CalculateSample calc_sample_;
-  std::atomic_bool is_latency_and_lost_enabled_{false};
 };
 
 // MqttServer

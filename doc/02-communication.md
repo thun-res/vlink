@@ -375,7 +375,7 @@ sub.listen([](const MyMsg& msg) { handle(msg); });
 - 回调参数引用仅在回调体内有效：支持的消息值默认使用[线程内复用](03-serialization.md#-32-类型族编码与选型)，指针视图类型和 `Bytes` 可能引用外部 arena 或会在回调返回后自动归还的 transport buffer。带出回调前须复制到明确拥有的存储；复制 `Bytes` 会生成独立存储，`shared_ptr<IntraDataType>` 则可通过复制 shared_ptr 延长对象生命周期。
 - `listen()` 仅可调用一次，重复调用为致命错误。
 
-回调默认由后端 delivery context 执行。后端支持时可先 `attach(MessageLoop*)` 并入自有线程串行处理，限制见 2.2.6。性能分析时可开启统计：
+回调默认由后端 delivery context 执行。后端支持时可先 `attach(MessageLoop*)` 并入自有线程串行处理，限制见 2.2.6。统计开关按节点生效。共享接收端的节点共用累积统计，关闭本节点的统计不会停止其他节点的采集。
 
 ```cpp
 sub.set_latency_and_lost_enabled(true);

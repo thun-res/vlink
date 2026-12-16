@@ -1489,9 +1489,8 @@ void ShmSubscriber::process_message(MessageLoop* dispatched_loop) {
     Bytes msg_bytes;
     ShmFactory::read_data(read_msg, read_header->userPayloadSize(), channel, seq, msg_bytes);
 
-    if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
-      calc_sample_.update(seq > 0 ? seq : read_header->sequenceNumber(),
-                          static_cast<uint64_t>(read_header->originId()));
+    if VUNLIKELY (calc_sample.is_enabled()) {
+      calc_sample.update(seq > 0 ? seq : read_header->sequenceNumber(), static_cast<uint64_t>(read_header->originId()));
     }
 
     lock.unlock();
@@ -1566,16 +1565,6 @@ void ShmSubscriber::unsubscribe() {
   std::lock_guard lock(receive_mtx_);
   sub_->unsubscribe();
 }
-
-void ShmSubscriber::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
-
-bool ShmSubscriber::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
-
-const CalculateSample& ShmSubscriber::get_calculate_sample() const { return calc_sample_; }
 
 void ShmSubscriber::on_msg_received(shm::popo::UntypedSubscriber*, ShmSubscriber* target) {
   std::lock_guard callback_lock(target->callback_mtx_);

@@ -28,8 +28,35 @@
 
 namespace vlink {
 
+// CalculateSample::Tracking
+void CalculateSample::Tracking::set_enabled(bool enable) {
+  std::lock_guard lock(mtx_);
+
+  if (enabled_.exchange(enable, std::memory_order_release) != enable && receiver_) {
+    receiver_->update_users(enable);
+  }
+}
+
+bool CalculateSample::Tracking::is_enabled() const noexcept { return enabled_.load(std::memory_order_acquire); }
+
+void CalculateSample::Tracking::set_receiver(CalculateSample* receiver) {
+  std::lock_guard lock(mtx_);
+
+  if (is_enabled() && receiver_ != receiver) {
+    if (receiver_) {
+      receiver_->update_users(false);
+    }
+
+    if (receiver) {
+      receiver->update_users(true);
+    }
+  }
+
+  receiver_ = receiver;
+}
+
 // CalculateSample
-CalculateSample::CalculateSample() noexcept = default;
+CalculateSample::CalculateSample(bool enabled) noexcept : users_(enabled ? 1U : 0U), direct_enabled_(enabled) {}
 
 CalculateSample::~CalculateSample() noexcept = default;
 
@@ -38,46 +65,72 @@ void CalculateSample::update(uint64_t seq, uint64_t guid) noexcept {
 
   std::lock_guard lock(mtx_);
 
-  auto& number = number_map_[guid];
-
-  if VUNLIKELY (number.expected == 0 || seq < number.expected || (seq - number.expected) > kMaxLossDiff) {
-    number.first = seq;
-    number.expected = seq + 1;
-    number.lost = 0;
-
+  if VUNLIKELY (!is_enabled()) {
     return;
   }
 
-  number.lost += seq - number.expected;
+  auto& number = number_map_[guid];
+
+  if VUNLIKELY (number.expected == 0) {
+    ++number.total;
+  } else if VUNLIKELY (seq < number.expected || seq - number.expected > kMaxLossDiff) {
+    number.total = 1;
+    number.lost = 0;
+  } else {
+    const auto gap = seq - number.expected;
+    number.total += gap + 1;
+    number.lost += gap;
+  }
+
   number.expected = seq + 1;
 }
 
-uint64_t CalculateSample::get_total() const noexcept {
-  std::shared_lock lock(mtx_);
-
-  int64_t all_total = 0;
-
-  for (const auto& [guid, number] : number_map_) {
-    all_total += (number.expected - number.first);
-  }
-
-  if VUNLIKELY (all_total < 0) {
-    return 0;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  return all_total;
+void CalculateSample::reset_sequence() noexcept {
+  std::lock_guard lock(mtx_);
+  reset_sequence_locked();
 }
 
-uint64_t CalculateSample::get_lost() const noexcept {
-  std::shared_lock lock(mtx_);
+void CalculateSample::set_enabled(bool enable) noexcept {
+  std::lock_guard lock(mtx_);
 
-  uint64_t all_lost = 0;
+  if (direct_enabled_ != enable) {
+    direct_enabled_ = enable;
+    update_users_locked(enable);
+  }
+}
+
+bool CalculateSample::is_enabled() const noexcept { return users_.load(std::memory_order_acquire) != 0U; }
+
+SampleLostInfo CalculateSample::get_info() const noexcept {
+  std::shared_lock lock(mtx_);
+  SampleLostInfo info;
 
   for (const auto& [guid, number] : number_map_) {
-    all_lost += number.lost;
+    info.total += number.total;
+    info.lost += number.lost;
   }
 
-  return all_lost;
+  return info;
+}
+
+void CalculateSample::update_users(bool enable) noexcept {
+  std::lock_guard lock(mtx_);
+  update_users_locked(enable);
+}
+
+void CalculateSample::update_users_locked(bool enable) noexcept {
+  const auto users = users_.load(std::memory_order_relaxed);
+  users_.store(enable ? users + 1U : users - 1U, std::memory_order_release);
+
+  if (!enable && users == 1U) {
+    reset_sequence_locked();
+  }
+}
+
+void CalculateSample::reset_sequence_locked() noexcept {
+  for (auto& [guid, number] : number_map_) {
+    number.expected = 0;
+  }
 }
 
 }  // namespace vlink

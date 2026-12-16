@@ -416,19 +416,15 @@ class ZenohSubscriber final : public AbstractObject<ZenohID>, public std::enable
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
   int64_t get_latency() const;
-
-  const CalculateSample& get_calculate_sample() const;
 
   void process_message(uint64_t channel, uint64_t seq, uint64_t guid, uint64_t timestamp, ZenohPayloadView& payload);
 
   static void on_data_callback(z_loaned_sample_t* sample, void* context);
 
   static void on_callback_drop(void* context);
+
+  CalculateSample calc_sample{false};
 
  private:
   std::atomic<int64_t> last_latency_{0};
@@ -447,8 +443,6 @@ class ZenohSubscriber final : public AbstractObject<ZenohID>, public std::enable
 #endif
   z_view_keyexpr_t keyexpr_;
   z_subscriber_options_t options_;
-  CalculateSample calc_sample_;
-  std::atomic_bool is_latency_and_lost_enabled_{false};
 };
 
 }  // namespace vlink
