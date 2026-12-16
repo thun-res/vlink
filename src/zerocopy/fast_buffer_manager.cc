@@ -498,8 +498,6 @@ struct FastBufferSystemDescriptor final {
   uint64_t generation{0};
 };
 
-static constexpr size_t kFastBufferHandleSize = sizeof(FastBufferSystemDescriptor);
-
 static_assert(std::atomic<uint64_t>::is_always_lock_free, "Shared control blocks require lock-free atomics.");
 
 // FastBufferShare
@@ -833,7 +831,7 @@ size_t FastBufferManager::get_handle_size(const zerocopy::FastBuffer::Buffer& bu
   return 0;
 #else
   const size_t size = impl_->interface->get_handle_size(native_buffer(buffer));
-  return size == 0 || impl_->identity == 0 ? 0 : kFastBufferHandleSize;
+  return size == 0 || impl_->identity == 0 ? 0 : sizeof(FastBufferSystemDescriptor);
 #endif
 }
 
@@ -918,7 +916,7 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   (void)buffer;
   return false;
 #else
-  if VUNLIKELY (descriptor.size() != kFastBufferHandleSize || impl_->identity == 0) {
+  if VUNLIKELY (descriptor.size() != sizeof(FastBufferSystemDescriptor) || impl_->identity == 0) {
     return false;
   }
 
