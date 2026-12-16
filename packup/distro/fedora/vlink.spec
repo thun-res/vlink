@@ -54,6 +54,8 @@ test -f %{_vpath_builddir}/output/lib/libvlink-mqtt.so
 %files
 %{_bindir}/vlink-*
 %{_libdir}/libvlink*.so.*
+%{_libdir}/libvlink-intra.so
+%{_libdir}/libvlink-mqtt.so
 %{_datadir}/bash-completion/completions/vlink-*
 %{_datadir}/zsh/site-functions/_vlink-*
 %dir %{_datadir}/vlink
@@ -68,7 +70,8 @@ test -f %{_vpath_builddir}/output/lib/libvlink-mqtt.so
 %files devel
 %{_includedir}/vlink/
 %{_libdir}/cmake/vlink*/
-%{_libdir}/libvlink*.so
+%{_libdir}/libvlink.so
+%{_libdir}/libvlink-c_api.so
 
 %changelog
 * Tue Dec 01 2026 Thun Lu <thun.lu@zohomail.cn> - 2.5.0-1

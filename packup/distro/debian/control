@@ -10,6 +10,8 @@ Rules-Requires-Root: no
 Package: libvlink2.5
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
+Breaks: libvlink-dev (<< 2.5.0-1~)
+Replaces: libvlink-dev (<< 2.5.0-1~)
 Description: C++ communication middleware runtime
  Shared libraries for the C and C++ APIs, intra-process messaging and MQTT.
 

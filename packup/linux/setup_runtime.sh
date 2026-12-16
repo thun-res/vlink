@@ -39,7 +39,7 @@ echo -e ""
 
 export VLINK_DIR="$VLINK_ROOT_DIR"
 export vlink_DIR="$VLINK_ROOT_DIR/lib/cmake/vlink"
-[[ ";$CMAKE_PREFIX_PATH;" != *";$VLINK_ROOT_DIR;"* ]] && export CMAKE_PREFIX_PATH="$VLINK_ROOT_DIR${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}"
+[[ ":$CMAKE_PREFIX_PATH:" != *":$VLINK_ROOT_DIR:"* ]] && export CMAKE_PREFIX_PATH="$VLINK_ROOT_DIR${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 if [ "$XDG_SESSION_TYPE" = "wayland" ]; then
     export QT_QPA_PLATFORM="wayland;xcb"

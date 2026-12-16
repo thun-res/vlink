@@ -1,1 +1,3 @@
 usr/lib/*/libvlink*.so.*
+usr/lib/*/libvlink-intra.so
+usr/lib/*/libvlink-mqtt.so
