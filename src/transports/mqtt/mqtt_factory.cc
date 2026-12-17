@@ -232,10 +232,10 @@ static void apply_mqtt_ssl_verify(SslOptsT& ssl_opts, bool verify_peer) {
 static std::string sanitize_broker_uri(std::string_view uri) {
   const size_t scheme_end = uri.find("://");
   const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);
-  const size_t path_start = uri.find('/', authority_start);
-  const std::string_view authority_and_rest = (path_start == std::string_view::npos)
+  const size_t authority_end = uri.find_first_of("/?#", authority_start);
+  const std::string_view authority_and_rest = (authority_end == std::string_view::npos)
                                                   ? uri.substr(authority_start)
-                                                  : uri.substr(authority_start, path_start - authority_start);
+                                                  : uri.substr(authority_start, authority_end - authority_start);
   const size_t at_pos = authority_and_rest.rfind('@');
   const size_t host_start = (at_pos == std::string_view::npos) ? authority_start : (authority_start + at_pos + 1U);
   const size_t query_pos = uri.find_first_of("?#", host_start);
