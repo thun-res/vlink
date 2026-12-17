@@ -236,11 +236,17 @@ std::string join_strings(const std::vector<std::string>& values, std::string_vie
 }
 
 std::string_view redact_property(std::string_view value) {
-  static constexpr std::string_view kPasswordKey = "ssl.key_password=";
+  static constexpr std::string_view kSslPasswordKey = "ssl.key_password=";
+  static constexpr std::string_view kMqttPasswordKey = "mqtt.password=";
 
   // NOLINTNEXTLINE(modernize-use-starts-ends-with)
-  if (value.substr(0, kPasswordKey.size()) == kPasswordKey) {
+  if (value.substr(0, kSslPasswordKey.size()) == kSslPasswordKey) {
     return "ssl.key_password=<redacted>";
+  }
+
+  // NOLINTNEXTLINE(modernize-use-starts-ends-with)
+  if (value.substr(0, kMqttPasswordKey.size()) == kMqttPasswordKey) {
+    return "mqtt.password=<redacted>";
   }
 
   return value;
