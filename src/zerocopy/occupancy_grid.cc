@@ -706,7 +706,7 @@ std::pair<size_t, size_t> OccupancyGrid::count_above(const int8_t* data, size_t 
   size_t second_count = 0;
   size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_AVX2
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
   using Batch = xsimd::batch<int8_t>;
 
   for (; count - i >= Batch::size; i += Batch::size) {

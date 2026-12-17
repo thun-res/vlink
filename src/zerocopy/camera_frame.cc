@@ -267,39 +267,46 @@ static void yuv422_to_rgb(const uint8_t* src, uint8_t* dst, size_t count, Camera
 }
 
 static void yuv444_to_rgb(const uint8_t* src, uint8_t* dst, size_t count, size_t pixels) noexcept {
+  static constexpr int kShift = 22;
+  static constexpr int kScale = 1 << kShift;
+  static constexpr int kRound = kScale / 2 + 64;
+  static constexpr int kRedV = (1402LL * kScale + 500) / 1000;
+  static constexpr int kGreenU = (344136LL * kScale + 500000) / 1000000;
+  static constexpr int kGreenV = (714136LL * kScale + 500000) / 1000000;
+  static constexpr int kBlueU = (1772LL * kScale + 500) / 1000;
+
   size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64) && \
-    !(defined(__clang__) && (defined(__FMA__) || XSIMD_WITH_NEON64))
-  using Batch = xsimd::batch<double>;
+#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_AVX2 && !defined(__clang__)
+  using Batch = xsimd::make_sized_batch_t<int32_t, 8>;
+  using Pack = xsimd::batch_constant<uint8_t, Batch::arch_type, 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0, 16,
+                                     17, 18, 20, 21, 22, 24, 25, 26, 28, 29, 30, 16, 16, 16, 16>;
+  const auto channel = [](const Batch& value) { return xsimd::clip(value >> kShift, Batch(0), Batch(255)); };
 
   for (; count - i >= Batch::size; i += Batch::size) {
-    const auto y = Batch::load_unaligned(src + i);
-    const auto u = Batch::load_unaligned(src + pixels + i) - 128.0;
-    const auto v = Batch::load_unaligned(src + 2 * pixels + i) - 128.0;
-    const auto channel = [](Batch value) { return xsimd::min(xsimd::max(value + 0.5, Batch(0.0)), Batch(255.0)); };
-    const auto r = channel(y + 1.402 * v);
-    const auto g = channel(y - 0.344136 * u - 0.714136 * v);
-    const auto b = channel(y + 1.772 * u);
+    const auto y = Batch::load_unaligned(src + i) * kScale + kRound;
+    const auto u = Batch::load_unaligned(src + pixels + i) - 128;
+    const auto v = Batch::load_unaligned(src + 2 * pixels + i) - 128;
+    const auto r = channel(y + kRedV * v);
+    const auto g = channel(y - kGreenU * u - kGreenV * v);
+    const auto b = channel(y + kBlueU * u);
 
-    for (size_t j = 0; j < Batch::size; ++j) {
-      dst[(i + j) * 3] = static_cast<uint8_t>(r.get(j));
-      dst[(i + j) * 3 + 1] = static_cast<uint8_t>(g.get(j));
-      dst[(i + j) * 3 + 2] = static_cast<uint8_t>(b.get(j));
-    }
+    const auto rgb = xsimd::bitwise_cast<uint8_t>(r | (g << 8) | (b << 16));
+    uint8_t bytes[32];
+    xsimd::swizzle(rgb, Pack{}).store_unaligned(bytes);
+    std::memcpy(dst + 3 * i, bytes, 12);
+    std::memcpy(dst + 3 * i + 12, bytes + 16, 12);
   }
 #endif
 
-  const auto channel = [](double value) { return static_cast<uint8_t>(std::clamp(std::round(value), 0.0, 255.0)); };
-
   for (; i < count; ++i) {
-    const double y = src[i];
-    const double u = src[pixels + i] - 128.0;
-    const double v = src[2 * pixels + i] - 128.0;
+    const int y = src[i] * kScale + kRound;
+    const int u = src[pixels + i] - 128;
+    const int v = src[2 * pixels + i] - 128;
 
-    dst[3 * i] = channel(y + 1.402 * v);
-    dst[3 * i + 1] = channel(y - 0.344136 * u - 0.714136 * v);
-    dst[3 * i + 2] = channel(y + 1.772 * u);
+    dst[3 * i] = clamp_u8((y + kRedV * v) >> kShift);
+    dst[3 * i + 1] = clamp_u8((y - kGreenU * u - kGreenV * v) >> kShift);
+    dst[3 * i + 2] = clamp_u8((y + kBlueU * u) >> kShift);
   }
 }
 
@@ -361,9 +368,9 @@ static bool normalize_gray(const CameraFrame& frame, uint8_t* output, size_t str
       const auto values = Batch::load_unaligned(samples);
 
       if constexpr (std::is_floating_point_v<T>) {
-        const auto finite = xsimd::isfinite(values);
-        low = xsimd::select(finite, xsimd::min(low, values), low);
-        high = xsimd::select(finite, xsimd::max(high, values), high);
+        const auto finite = xsimd::abs(values) <= std::numeric_limits<T>::max();
+        low = xsimd::min(low, xsimd::select(finite, values, Batch(std::numeric_limits<T>::max())));
+        high = xsimd::max(high, xsimd::select(finite, values, Batch(std::numeric_limits<T>::lowest())));
       } else {
         low = xsimd::min(low, values);
         high = xsimd::max(high, values);
