@@ -142,7 +142,7 @@ using IntraData = std::shared_ptr<IntraDataType>;
  */
 #define VLINK_INTRA_DATA_DECLARE(target_type, declare_name)                                                         \
   struct declare_name##Type : public vlink::IntraDataType {                                                         \
-    target_type value;                                                                                              \
+    target_type value{};                                                                                            \
                                                                                                                     \
     static constexpr vlink::Serializer::Type kValueType = vlink::Serializer::get_type_of<target_type>();            \
                                                                                                                     \

@@ -446,7 +446,7 @@ inline static bool serialize_cdr(const T& src, Bytes& des, uint8_t offset, [[may
     }
   }
 
-  if (des.size() != target_size || des.offset() != offset) {
+  if (des.size() != target_size || des.offset() != offset || (!des.is_owner() && !des.is_loaned())) {
     if VUNLIKELY (des.is_loaned()) {
       return false;
     }
@@ -542,7 +542,7 @@ inline static bool serialize_protobuf(const T& src, Bytes& des, uint8_t offset, 
     }
   }
 
-  if (des.size() != size || des.offset() != offset) {
+  if (des.size() != size || des.offset() != offset || (size > 0U && !des.is_owner() && !des.is_loaned())) {
     if VUNLIKELY (des.is_loaned()) {
       return false;
     }
@@ -1041,7 +1041,7 @@ inline bool deserialize(const Bytes& src, T& des, [[maybe_unused]] TransportType
     VLOG_E("Serializer: Chars deserialization is not supported; use std::string.");
     return false;
   } else if constexpr (TypeT == kStreamType) {
-    std::stringstream ss(std::string(reinterpret_cast<const char*>(src.data()), src.size()));
+    std::stringstream ss(src.to_string());
 
     ss >> deref(des);
 

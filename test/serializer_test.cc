@@ -3435,6 +3435,27 @@ TEST_SUITE("ser-cdr") {
                                                                          }));
     CHECK_EQ(null_loan_calls, 0U);
   }
+
+  TEST_CASE("cdr serialize reallocates instead of overwriting equal-size shallow destination") {
+    struct Message {
+      uint8_t value{0};
+
+      static size_t getCdrSerializedSize(const Message&) { return 1U; }
+      void serialize(eprosima::fastcdr::Cdr& cdr) const { cdr << value; }
+      void deserialize(eprosima::fastcdr::Cdr& cdr) { cdr >> value; }
+    };
+
+    const Message msg{77};
+    const size_t expected_size = Serializer::get_serialized_size<Serializer::kCdrType>(msg);
+    REQUIRE(expected_size > 0U);
+
+    std::vector<uint8_t> backing(expected_size, 0x5AU);
+    Bytes dest = Bytes::shallow_copy(backing.data(), backing.size());
+    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, dest));
+    CHECK(dest.is_owner());
+    CHECK_NE(dest.data(), backing.data());
+    CHECK(std::all_of(backing.begin(), backing.end(), [](uint8_t byte) { return byte == 0x5AU; }));
+  }
 }
 #endif
 
@@ -3483,6 +3504,22 @@ TEST_SUITE("ser-proto") {
     bool dok = Serializer::deserialize(serialized, result);
     CHECK(dok);
     CHECK(result.value().empty());
+  }
+
+  TEST_CASE("protobuf serialize reallocates instead of overwriting equal-size shallow destination") {
+    pb::Message original;
+    original.set_value("proto_shallow");
+    original.set_type(99);
+
+    const size_t expected_size = Serializer::get_serialized_size(original);
+    REQUIRE(expected_size > 0U);
+
+    std::vector<uint8_t> backing(expected_size, 0xA5U);
+    Bytes dest = Bytes::shallow_copy(backing.data(), backing.size());
+    REQUIRE(Serializer::serialize(original, dest));
+    CHECK(dest.is_owner());
+    CHECK_NE(dest.data(), backing.data());
+    CHECK(std::all_of(backing.begin(), backing.end(), [](uint8_t byte) { return byte == 0xA5U; }));
   }
 }
 

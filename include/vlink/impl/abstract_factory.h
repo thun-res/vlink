@@ -543,7 +543,7 @@ class AbstractFactory {
     std::mutex mtx;
   };
 
-  const std::shared_ptr<Registry> registry_{std::make_shared<Registry>()};
+  std::shared_ptr<Registry> registry_{std::make_shared<Registry>()};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(AbstractFactory)
 };

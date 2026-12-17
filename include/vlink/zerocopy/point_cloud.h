@@ -262,7 +262,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
      * @param v3f Vector to format.
      * @return Reference to @p ostream.
      */
-    friend std::ostream& operator<<(std::ostream& ostream, const Vector3f& v3f) noexcept;
+    VLINK_EXPORT friend std::ostream& operator<<(std::ostream& ostream, const Vector3f& v3f) noexcept;
   };
 
   /**
@@ -295,7 +295,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
      * @param v3d Vector to format.
      * @return Reference to @p ostream.
      */
-    friend std::ostream& operator<<(std::ostream& ostream, const Vector3d& v3d) noexcept;
+    VLINK_EXPORT friend std::ostream& operator<<(std::ostream& ostream, const Vector3d& v3d) noexcept;
   };
 
   /**
