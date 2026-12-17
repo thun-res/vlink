@@ -379,6 +379,14 @@ ProxyServer::~ProxyServer() {
   impl_->control_id.store(0, std::memory_order_relaxed);
   impl_->mode.store(ProxyAPI::kOffline, std::memory_order_relaxed);
 
+#if VLINK_PROXY_ENABLE_HANDSHAKE
+  impl_->handshake_srv.reset();
+#endif
+
+  impl_->data_sub.reset();
+  impl_->control_sub.reset();
+  impl_->bridge_api.reset();
+
   {
     std::lock_guard control_lock(impl_->control_mtx);
     impl_->sub_urls.clear();
@@ -402,16 +410,9 @@ ProxyServer::~ProxyServer() {
   impl_->sub_seq_buffer_map.clear();
   impl_->sub_size_buffer_map.clear();
 
-#if VLINK_PROXY_ENABLE_HANDSHAKE
-  impl_->handshake_srv.reset();
-#endif
-
-  impl_->data_sub.reset();
-  impl_->bridge_api.reset();
   impl_->data_pub.reset();
   impl_->time_pub.reset();
   impl_->info_pub.reset();
-  impl_->control_sub.reset();
 
   impl_->discovery_viewer.reset();
 
@@ -630,12 +631,12 @@ void ProxyServer::init_server() {
     return;
   }
 
-  if (impl_->config.direct) {
-    impl_->data_pub =
-        std::make_shared<DataPub>(proxy::make_url("shm", proxy::kDataShmUrlCtx, domain_id_str), InitType::kWithoutInit);
-    impl_->data_sub = std::make_shared<DataSub>(proxy::make_url("shm", proxy::kViewerDataShmUrlCtx, domain_id_str),
-                                                InitType::kWithoutInit);
-  } else {
+  const std::string buf_str =
+      impl_->config.buf_size > 0 ? std::to_string(impl_->config.buf_size) : std::string(proxy::kSocketBufStr);
+  const std::string mtu_str =
+      impl_->config.mtu_size > 0 ? std::to_string(impl_->config.mtu_size) : std::string(proxy::kSocketMtuStr);
+
+  if (!impl_->config.direct) {
     if (impl_->config.reliable) {
       impl_->data_pub = std::make_shared<DataPub>(
           proxy::make_url(impl_->config.dds_impl, proxy::kDataReliableUrlCtx, domain_id_str), InitType::kWithoutInit);
@@ -647,6 +648,34 @@ void ProxyServer::init_server() {
           proxy::make_url(impl_->config.dds_impl, proxy::kDataUrlCtx, domain_id_str), InitType::kWithoutInit);
       impl_->data_sub = std::make_shared<DataSub>(
           proxy::make_url(impl_->config.dds_impl, proxy::kViewerDataUrlCtx, domain_id_str), InitType::kWithoutInit);
+    }
+
+    impl_->data_pub->set_discovery_enabled(false);
+    impl_->data_sub->set_discovery_enabled(false);
+    impl_->data_sub->set_safety_quit(true);
+
+    if (!impl_->config.allow_ip.empty()) {
+      impl_->data_pub->set_property("dds.ip", impl_->config.allow_ip);
+      impl_->data_sub->set_property("dds.ip", impl_->config.allow_ip);
+    }
+
+    if (!impl_->config.peer_ip.empty()) {
+      impl_->data_pub->set_property("dds.peer", impl_->config.peer_ip);
+      impl_->data_sub->set_property("dds.peer", impl_->config.peer_ip);
+    }
+
+    impl_->data_pub->set_property("dds.buf", buf_str);
+    impl_->data_sub->set_property("dds.buf", buf_str);
+    impl_->data_pub->set_property("dds.mtu", mtu_str);
+    impl_->data_sub->set_property("dds.mtu", mtu_str);
+
+    const char* tcp_flag = impl_->config.enable_tcp ? "1" : "0";
+    impl_->data_pub->set_property("dds.tcp", tcp_flag);
+    impl_->data_sub->set_property("dds.tcp", tcp_flag);
+
+    if (impl_->config.native_mode) {
+      impl_->data_pub->set_property("dds.ip", impl_->native_ip);
+      impl_->data_sub->set_property("dds.ip", impl_->native_ip);
     }
   }
 
@@ -686,18 +715,16 @@ void ProxyServer::init_server() {
 #endif
 #endif
 
-  impl_->data_pub->set_discovery_enabled(false);
-  impl_->data_sub->set_discovery_enabled(false);
   impl_->time_pub->set_discovery_enabled(false);
   impl_->info_pub->set_discovery_enabled(false);
   impl_->control_sub->set_discovery_enabled(false);
+  impl_->control_sub->set_safety_quit(true);
 #if VLINK_PROXY_ENABLE_HANDSHAKE
   impl_->handshake_srv->set_discovery_enabled(false);
+  impl_->handshake_srv->set_safety_quit(true);
 #endif
 
   if (!impl_->config.allow_ip.empty()) {
-    impl_->data_pub->set_property("dds.ip", impl_->config.allow_ip);
-    impl_->data_sub->set_property("dds.ip", impl_->config.allow_ip);
     impl_->time_pub->set_property("dds.ip", impl_->config.allow_ip);
     impl_->info_pub->set_property("dds.ip", impl_->config.allow_ip);
     impl_->control_sub->set_property("dds.ip", impl_->config.allow_ip);
@@ -707,8 +734,6 @@ void ProxyServer::init_server() {
   }
 
   if (!impl_->config.peer_ip.empty()) {
-    impl_->data_pub->set_property("dds.peer", impl_->config.peer_ip);
-    impl_->data_sub->set_property("dds.peer", impl_->config.peer_ip);
     impl_->time_pub->set_property("dds.peer", impl_->config.peer_ip);
     impl_->info_pub->set_property("dds.peer", impl_->config.peer_ip);
     impl_->control_sub->set_property("dds.peer", impl_->config.peer_ip);
@@ -717,59 +742,21 @@ void ProxyServer::init_server() {
 #endif
   }
 
-  if (impl_->config.buf_size > 0) {
-    std::string buf_str = std::to_string(impl_->config.buf_size);
-    impl_->data_pub->set_property("dds.buf", buf_str);
-    impl_->data_sub->set_property("dds.buf", buf_str);
-    impl_->time_pub->set_property("dds.buf", buf_str);
-    impl_->info_pub->set_property("dds.buf", buf_str);
-    impl_->control_sub->set_property("dds.buf", buf_str);
+  impl_->time_pub->set_property("dds.buf", buf_str);
+  impl_->info_pub->set_property("dds.buf", buf_str);
+  impl_->control_sub->set_property("dds.buf", buf_str);
 #if VLINK_PROXY_ENABLE_HANDSHAKE
-    impl_->handshake_srv->set_property("dds.buf", buf_str);
+  impl_->handshake_srv->set_property("dds.buf", buf_str);
 #endif
-  } else {
-    impl_->data_pub->set_property("dds.buf", std::string(proxy::kSocketBufStr));
-    impl_->data_sub->set_property("dds.buf", std::string(proxy::kSocketBufStr));
-    impl_->time_pub->set_property("dds.buf", std::string(proxy::kSocketBufStr));
-    impl_->info_pub->set_property("dds.buf", std::string(proxy::kSocketBufStr));
-    impl_->control_sub->set_property("dds.buf", std::string(proxy::kSocketBufStr));
-#if VLINK_PROXY_ENABLE_HANDSHAKE
-    impl_->handshake_srv->set_property("dds.buf", std::string(proxy::kSocketBufStr));
-#endif
-  }
 
-  if (impl_->config.mtu_size > 0) {
-    std::string mtu_str = std::to_string(impl_->config.mtu_size);
-    impl_->data_pub->set_property("dds.mtu", mtu_str);
-    impl_->data_sub->set_property("dds.mtu", mtu_str);
-    impl_->time_pub->set_property("dds.mtu", mtu_str);
-    impl_->info_pub->set_property("dds.mtu", mtu_str);
-    impl_->control_sub->set_property("dds.mtu", mtu_str);
+  impl_->time_pub->set_property("dds.mtu", mtu_str);
+  impl_->info_pub->set_property("dds.mtu", mtu_str);
+  impl_->control_sub->set_property("dds.mtu", mtu_str);
 #if VLINK_PROXY_ENABLE_HANDSHAKE
-    impl_->handshake_srv->set_property("dds.mtu", mtu_str);
+  impl_->handshake_srv->set_property("dds.mtu", mtu_str);
 #endif
-  } else {
-    impl_->data_pub->set_property("dds.mtu", std::string(proxy::kSocketMtuStr));
-    impl_->data_sub->set_property("dds.mtu", std::string(proxy::kSocketMtuStr));
-    impl_->time_pub->set_property("dds.mtu", std::string(proxy::kSocketMtuStr));
-    impl_->info_pub->set_property("dds.mtu", std::string(proxy::kSocketMtuStr));
-    impl_->control_sub->set_property("dds.mtu", std::string(proxy::kSocketMtuStr));
-#if VLINK_PROXY_ENABLE_HANDSHAKE
-    impl_->handshake_srv->set_property("dds.mtu", std::string(proxy::kSocketMtuStr));
-#endif
-  }
-
-  if (impl_->config.enable_tcp) {
-    impl_->data_pub->set_property("dds.tcp", "1");
-    impl_->data_sub->set_property("dds.tcp", "1");
-  } else {
-    impl_->data_pub->set_property("dds.tcp", "0");
-    impl_->data_sub->set_property("dds.tcp", "0");
-  }
 
   if (impl_->config.native_mode) {
-    impl_->data_pub->set_property("dds.ip", impl_->native_ip);
-    impl_->data_sub->set_property("dds.ip", impl_->native_ip);
     impl_->time_pub->set_property("dds.ip", impl_->native_ip);
     impl_->info_pub->set_property("dds.ip", impl_->native_ip);
     impl_->control_sub->set_property("dds.ip", impl_->native_ip);
@@ -798,7 +785,7 @@ void ProxyServer::init_server() {
   });
 #endif
 
-  if (!impl_->config.direct) {
+  if (impl_->data_pub && impl_->data_sub) {
     impl_->data_pub->init();
     impl_->data_sub->init();
   }
@@ -840,7 +827,7 @@ void ProxyServer::init_server() {
     }
   });
 
-  if (impl_->data_sub->has_inited()) {
+  if (impl_->data_sub && impl_->data_sub->has_inited()) {
     impl_->data_sub->listen([this](const zerocopy::ProxyData& t_data) {
       if VUNLIKELY (is_ready_to_quit() || ProxyServerGlobal::get().has_quit.load(std::memory_order_acquire)) {
         return;
@@ -1341,7 +1328,7 @@ void ProxyServer::send_control(const void* control_data) {
         continue;
       }
 
-      const auto schema = SchemaData::is_valid_type(url_meta.schema) ? url_meta.schema : SchemaType::kUnknown;
+      const auto schema = SchemaData::resolve_type(url_meta.schema, url_meta.ser);
 
       if (url_meta.type == kSubscriber) {
         next_sub_urls.emplace(url_meta.url);
@@ -1441,11 +1428,9 @@ void ProxyServer::send_control(const void* control_data) {
 
         if (pub_iter != impl_->pub_ptr_map.end()) {
           auto* pub = pub_iter->second.node.get();
-          const auto normalized_schema =
-              meta.schema == SchemaType::kUnknown ? SchemaData::infer_ser_type(meta.ser) : meta.schema;
 
           if (pub != nullptr && pub_iter->second.type == meta.type && pub->get_ser_type() == meta.ser &&
-              pub->get_schema_type() == normalized_schema &&
+              pub->get_schema_type() == meta.schema &&
               (pub->get_property("proxy.bridge") == "1") == (body.bridge && meta.type == kPublisher)) {
             continue;
           }

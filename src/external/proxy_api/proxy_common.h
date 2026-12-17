@@ -61,9 +61,6 @@ namespace proxy {
 [[maybe_unused]] static constexpr std::string_view kControlUrlCtx = "://proxy/control/v3?qos=best&domain=";
 [[maybe_unused]] static constexpr std::string_view kHandshakeUrlCtx = "://proxy/handshake/v3?qos=method&domain=";
 
-[[maybe_unused]] static constexpr std::string_view kDataShmUrlCtx = "://proxy/proxy_data/v3?domain=";
-[[maybe_unused]] static constexpr std::string_view kViewerDataShmUrlCtx = "://proxy/viewer_data/v3?domain=";
-
 [[maybe_unused]] static constexpr uint32_t kHandshakeWaitMs = 800;
 [[maybe_unused]] static constexpr uint32_t kHandshakeInvokeMs = 800;
 
