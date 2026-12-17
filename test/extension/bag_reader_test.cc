@@ -2489,7 +2489,8 @@ void verify_empty_bag(const char* suffix) {
   CHECK_FALSE(reader->fail());
 
   reader->tag("empty-retag");
-  REQUIRE(reader->wait_for_idle(3000));
+  REQUIRE(reader->wait_for_idle());
+  CHECK_EQ(info.tag_name, std::strcmp(suffix, ".vdb") == 0 ? "empty-retag" : "empty");
 
   reader->quit();
   REQUIRE(reader->wait_for_quit(3000));
