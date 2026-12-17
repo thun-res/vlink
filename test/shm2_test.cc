@@ -1081,6 +1081,58 @@ TEST_SUITE("shm2-qos") {
     REQUIRE(publishing.wait_for(2s) == std::future_status::ready);
     CHECK(publishing.get());
   }
+
+  TEST_CASE("publisher with history delivers cached messages to a late subscriber and replacement subscriber") {
+    Publisher<int> pub(Shm2Transport("shm2/review/pub_history", "data", 0, 8, 2, 0, 256));
+    REQUIRE(pub.publish(101, true));
+    REQUIRE(pub.publish(202, true));
+
+    {
+      std::vector<int> received;
+      std::mutex mtx;
+      Subscriber<int> sub(Shm2Transport("shm2/review/pub_history", "data", 0, 8, 2, 0, 256));
+      REQUIRE(sub.listen([&](const int& value) {
+        std::lock_guard lock(mtx);
+        received.push_back(value);
+      }));
+
+      REQUIRE(common_test::wait_until(
+          [&]() {
+            std::lock_guard lock(mtx);
+            return received.size() >= 2U;
+          },
+          3s));
+      {
+        std::lock_guard lock(mtx);
+        REQUIRE_EQ(received.size(), 2U);
+        CHECK_EQ(received[0], 101);
+        CHECK_EQ(received[1], 202);
+      }
+    }
+
+    {
+      std::vector<int> received;
+      std::mutex mtx;
+      Subscriber<int> replacement(Shm2Transport("shm2/review/pub_history", "data", 0, 8, 2, 0, 256));
+      REQUIRE(replacement.listen([&](const int& value) {
+        std::lock_guard lock(mtx);
+        received.push_back(value);
+      }));
+
+      REQUIRE(common_test::wait_until(
+          [&]() {
+            std::lock_guard lock(mtx);
+            return received.size() >= 2U;
+          },
+          3s));
+      {
+        std::lock_guard lock(mtx);
+        REQUIRE_EQ(received.size(), 2U);
+        CHECK_EQ(received[0], 101);
+        CHECK_EQ(received[1], 202);
+      }
+    }
+  }
 #endif
 
   TEST_CASE("latency and loss tracking can be enabled and disabled") {

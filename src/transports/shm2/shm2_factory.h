@@ -159,15 +159,11 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   }
 
   static void write_data(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq, const Bytes& data) {
-#if VLINK_SHM2_USE_CUSTOM_SEQ
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t) + sizeof(uint64_t), data.data(), data.size());
-#else
-    (void)seq;
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), data.data(), data.size());
-#endif
+    write_header(loaned_ptr, channel, seq);
+
+    if VLIKELY (!data.empty()) {
+      std::memcpy(loaned_ptr + get_loaned_offset(), data.data(), data.size());
+    }
   }
 
   static void read_data(const uint8_t* loaned_ptr, uint64_t payload_size, uint64_t& channel, uint64_t& seq,
@@ -443,7 +439,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
  private:
   void detect_subscribers();
 
-  void discovery_subscribers(size_t count);
+  void discovery_subscribers(size_t count, uint64_t hash);
 
   void notify_and_wait(size_t recipients);
 
@@ -451,6 +447,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
   std::atomic_bool has_detect_timer_{false};
   std::atomic_bool last_has_subscribers_{false};
   size_t last_subscriber_count_{0};
+  uint64_t last_subscriber_hash_{0};
   std::atomic_bool quit_flag_{false};
 
   iox2_port_factory_pub_sub_t pf_storage_{};
@@ -471,6 +468,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
 
   uint32_t notify_every_{1};
   std::atomic<uint32_t> notify_counter_{0};
+  std::mutex notifier_mtx_;
   std::mutex connection_mtx_;
 
   std::optional<SysSemaphore> sem_;

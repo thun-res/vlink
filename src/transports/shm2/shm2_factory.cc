@@ -2233,25 +2233,59 @@ void Shm2Publisher::disable_detect_timer() {
 }
 
 void Shm2Publisher::detect_subscribers() {
-  if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (quit_flag_.load(std::memory_order_acquire) || !pf_handle_) {
     return;
   }
 
-  discovery_subscribers(iox2_port_factory_pub_sub_dynamic_config_number_of_subscribers(&pf_handle_));
+  if (history_ > 0) {
+    struct SubscriberScanState final {
+      size_t count{0};
+      uint64_t hash{0};
+    };
+
+    SubscriberScanState scan{};
+    iox2_port_factory_pub_sub_dynamic_config_list_subscribers(
+        &pf_handle_,
+        [](iox2_callback_context ctx, iox2_subscriber_details_ptr details) -> iox2_callback_progression_e {
+          auto* state = static_cast<SubscriberScanState*>(ctx);
+          ++state->count;
+          iox2_unique_subscriber_id_t id_storage{};
+          iox2_unique_subscriber_id_h id_handle{nullptr};
+          iox2_subscriber_details_subscriber_id(details, &id_storage, &id_handle);
+          uint64_t value[2]{};
+          iox2_unique_subscriber_id_value(id_handle, reinterpret_cast<uint8_t*>(value), sizeof(value));
+          iox2_unique_subscriber_id_drop(id_handle);
+          uint64_t id_hash = Helpers::hash_combine(value[0], value[1]);
+          id_hash ^= id_hash >> 30U;
+          id_hash *= 0xbf58476d1ce4e5b9ULL;
+          id_hash ^= id_hash >> 27U;
+          id_hash *= 0x94d049bb133111ebULL;
+          id_hash ^= id_hash >> 31U;
+          state->hash ^= id_hash;
+          return iox2_callback_progression_e_CONTINUE;
+        },
+        &scan);
+    discovery_subscribers(scan.count, scan.hash);
+    return;
+  }
+
+  discovery_subscribers(iox2_port_factory_pub_sub_dynamic_config_number_of_subscribers(&pf_handle_), 0U);
 }
 
-void Shm2Publisher::discovery_subscribers(size_t count) {
+void Shm2Publisher::discovery_subscribers(size_t count, uint64_t hash) {
   const bool has_subs = count > 0;
 
-  if (count != last_subscriber_count_ && has_subs && history_ > 0) {
+  if ((count != last_subscriber_count_ || hash != last_subscriber_hash_) && has_subs && history_ > 0) {
     update_connections();
 
     if (notifier_) {
+      std::lock_guard notify_lock(notifier_mtx_);
       iox2_notifier_notify(&notifier_, nullptr);
     }
   }
 
   last_subscriber_count_ = count;
+  last_subscriber_hash_ = hash;
 
   if (last_has_subscribers_.exchange(has_subs, std::memory_order_relaxed) != has_subs) {
     traverse_sub_connect_callback([has_subs](NodeImpl*, const auto& callback) { callback(has_subs); });
@@ -2262,7 +2296,7 @@ void Shm2Publisher::notify_and_wait(size_t recipients) {
   if (notifier_ && recipients > 0) {
     bool notify = true;
 
-    if VUNLIKELY (notify_every_ > 1U) {
+    if VUNLIKELY (notify_every_ > 1U && wait_ <= 0) {
       auto count = notify_counter_.load(std::memory_order_relaxed);
 
       do {
@@ -2271,6 +2305,7 @@ void Shm2Publisher::notify_and_wait(size_t recipients) {
     }
 
     if (notify) {
+      std::lock_guard notify_lock(notifier_mtx_);
       iox2_notifier_notify(&notifier_, nullptr);
     }
   }

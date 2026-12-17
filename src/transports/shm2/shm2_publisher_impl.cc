@@ -53,7 +53,7 @@ void Shm2PublisherImpl::init() {
 
   object_->register_sub_connect_callback(this, [this](bool) { PublisherImpl::update_subscribers(); });
 
-  if (init_impl_type == kSetter) {
+  if (transport_.history > 0) {
     object_->enable_detect_timer();
   }
 
