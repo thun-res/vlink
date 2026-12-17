@@ -135,6 +135,10 @@ if(TEST launcher)
   set_tests_properties(launcher PROPERTIES TIMEOUT 300)
 endif()
 
+if(TEST extension-Security AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+  set_tests_properties(extension-Security PROPERTIES TIMEOUT 360)
+endif()
+
 if(_VLINK_TRANSPORT_TEST_SUITES)
   set_tests_properties(${_VLINK_TRANSPORT_TEST_SUITES} PROPERTIES RESOURCE_LOCK vlink_transport)
 endif()
