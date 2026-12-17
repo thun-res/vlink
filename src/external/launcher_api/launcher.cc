@@ -1000,7 +1000,11 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
 
       if (!manifest || std::any_of(items.begin(), items.end(),
                                    [](const auto& item) { return item.kind == "host" || item.kind == "command"; })) {
-        channel("notify", tr.notify_url, !tr.notify_url.empty());
+        const std::string notify_probe_url =
+            tr.notify_url.empty()
+                ? vlink::launcher::make_notify_url(tr, std::string(vlink::launcher::kNotifySessionBytes * 2U, '0'))
+                : tr.notify_url;
+        channel("notify", notify_probe_url, !tr.notify_url.empty());
       }
 
       if (!log_center_url.empty()) {

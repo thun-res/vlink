@@ -1755,6 +1755,8 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
         auto result = ptr->get();
 
         if VUNLIKELY (!result.has_value() || !decrypt_getter_value(state.get(), *result, true)) {
+          state->last_cipher.clear();
+          state->last_plain.clear();
           return VLINK_RET_TRANSFER_ERROR;
         }
       } else if VUNLIKELY (state->last_cipher.empty()) {
