@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -127,7 +128,7 @@ class FdbusClient final : public AbstractObject<FdbusID>,
   std::atomic_bool quit_flag_{false};
   std::atomic_bool timer_started_{false};
   std::string url_;
-  Timer timer_;
+  std::optional<Timer> timer_;
 };
 
 }  // namespace vlink

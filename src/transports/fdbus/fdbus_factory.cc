@@ -394,17 +394,20 @@ FdbusClient::FdbusClient(const FdbusID& id) {
   connect(url_.c_str());
 
   if (transport == "ipc") {
-    timer_.set_interval(10);
-    timer_.set_loop_count(Timer::kInfinite);
-    timer_.attach(&FdbusFactory::get_message_loop());
+    timer_.emplace();
+    timer_->set_interval(10);
+    timer_->set_loop_count(Timer::kInfinite);
+    timer_->attach(&FdbusFactory::get_message_loop());
   }
 }
 
 FdbusClient::~FdbusClient() {
   quit_flag_.store(true, std::memory_order_release);
 
-  timer_.stop();
-  timer_.detach();
+  if (timer_) {
+    timer_->detach();
+    timer_.reset();
+  }
 
   prepareDestroy();
 }
@@ -438,7 +441,7 @@ void FdbusClient::remove_subscriber(NodeImpl* owner) {
 }
 
 void FdbusClient::start_timer() {
-  if (!timer_.get_message_loop()) {
+  if (!timer_ || !timer_->get_message_loop()) {
     return;
   }
 
@@ -448,22 +451,16 @@ void FdbusClient::start_timer() {
     return;
   }
 
-  timer_.start([weak_self = weak_from_this()]() {
-    auto self = weak_self.lock();
-
-    if VUNLIKELY (!self) {
+  timer_->start([this]() {
+    if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
       return;
     }
 
-    if VUNLIKELY (self->quit_flag_.load(std::memory_order_acquire)) {
-      return;
-    }
-
-    if (!self->is_connected()) {
-      self->timer_.set_interval(50);
-      self->connect(self->url_.c_str());
+    if (!is_connected()) {
+      timer_->set_interval(50);
+      connect(url_.c_str());
     } else {
-      self->timer_.set_interval(100);
+      timer_->set_interval(100);
     }
   });
 }
