@@ -237,8 +237,10 @@ inline bool Publisher<MsgT, SecT>::write_bytes(T&& data, uint64_t timestamp_ns) 
     if VUNLIKELY (timestamp_ns != 0) {
       const bool ret = this->impl_->write_at(data, timestamp_ns);
 
-      if (!std::is_same_v<MsgT, Bytes> && !ret && data.is_loaned()) {
-        this->impl_->return_loan(data);
+      if constexpr (!std::is_same_v<MsgT, Bytes>) {
+        if (!ret && data.is_loaned()) {
+          this->impl_->return_loan(data);
+        }
       }
 
       return ret;
