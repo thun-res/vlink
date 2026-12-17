@@ -10,4 +10,4 @@ export LD_LIBRARY_PATH="$VLINK_ROOT_DIR/lib:$LD_LIBRARY_PATH"
 export DYLD_LIBRARY_PATH="$VLINK_ROOT_DIR/lib:$DYLD_LIBRARY_PATH"
 export LC_RPATH="$VLINK_ROOT_DIR/lib:$LC_RPATH"
 
-"$VLINK_BIN_DIR/vlink-analyzer"
+"$VLINK_BIN_DIR/vlink-analyzer" "$@"
