@@ -243,7 +243,7 @@ vlink-foxglove
 
 在 Foxglove Studio 中选择 Data Source → Foxglove WebSocket，填入 `ws://localhost:8765`。系统中全部在线 topic 将出现在左侧通道列表，拖入面板即可可视化。
 
-边界条件：Foxglove 客户端须协商 `foxglove.websocket.v1` 子协议。Foxglove Studio 默认满足；自定义客户端须显式声明该子协议，否则握手失败。
+客户端须在 WebSocket 握手时声明 `foxglove.sdk.v1` 或 `foxglove.websocket.v1`，服务端按客户端顺序选择首个支持的子协议。
 
 **接入 Rerun Viewer**　默认 `spawn` 模式自动启动本地 Viewer 并连接：
 

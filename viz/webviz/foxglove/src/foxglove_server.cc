@@ -337,13 +337,13 @@ bool FoxgloveServer::init_websocket() {
     const auto& subprotocols = conn->get_requested_subprotocols();
 
     for (const auto& sp : subprotocols) {
-      if VLIKELY (sp == kSubProtocol) {
-        conn->select_subprotocol(std::string(kSubProtocol));
+      if VLIKELY (sp == kSubProtocol || sp == kSdkSubProtocol) {
+        conn->select_subprotocol(sp);
         return true;
       }
     }
 
-    MLOG_W("Rejecting client without required subprotocol {}", kSubProtocol);
+    MLOG_W("Rejecting client without a supported Foxglove subprotocol");
     return false;
   });
 

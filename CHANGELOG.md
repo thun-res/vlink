@@ -29,6 +29,7 @@
 - **RPC** 连接检查跨毫秒边界时不再多扣 1 ms。
 - **OpenSOMEIP** 启用 SD 后，同机晚接入的订阅者也能收到单播消息。
 - **DDS** 修复 Fast DDS 3.x 分片填充与长度不符，以及 CycloneDDS 0.11 的组播、静态 peer、多网卡和 MTU 适配问题。UDP 静态 `VLINK_DDS_PEER` 支持 `IPv4:端口`。
+- **Foxglove** 修复仅声明 `foxglove.sdk.v1` 的客户端握手失败的问题，保留 `foxglove.websocket.v1` 支持。
 
 ## v2.4.0 (2026/11/30)
 
