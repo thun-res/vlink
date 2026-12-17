@@ -79,8 +79,9 @@
  *   // load -- > proc means load->precede(proc); produces execution order load, proc, save.
  *   load-- > proc-- > save;
  *
- *   assert(!load->has_cycle());
- *   load->execute(&engine);
+ *   if (!load->has_cycle()) {
+ *     load->execute(&engine);
+ *   }
  * @endcode
  */
 

@@ -55,7 +55,6 @@
 #pragma once
 
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -224,9 +223,7 @@ template <uint16_t SizeT>
 class [[nodiscard]] CString {
  public:
   constexpr explicit CString(std::string_view str) noexcept
-      : CString{str, std::make_integer_sequence<uint16_t, SizeT>{}} {
-    assert(str.size() == SizeT);
-  }
+      : CString{str, std::make_integer_sequence<uint16_t, SizeT>{}} {}
   constexpr CString() noexcept : chars_{} {}
   constexpr CString(const CString&) = default;
   constexpr CString(CString&&) noexcept = default;

@@ -589,7 +589,7 @@ loop.async_run();
 
 auto h = loop.post_task_handle([] { heavy(); });
 h.wait();
-assert(h.state() == vlink::TaskExecutionState::kCompleted);
+const bool completed = h.state() == vlink::TaskExecutionState::kCompleted;
 
 vlink::CancellationSource parent;
 vlink::PostTaskOptions opts;
