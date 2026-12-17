@@ -119,33 +119,12 @@ inline bool Publisher<MsgT, SecT>::publish(T&& msg, bool force) {
 
 template <typename MsgT, SecurityType SecT>
 inline bool Publisher<MsgT, SecT>::publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force) {
-  if VUNLIKELY (!this->has_inited() || (!force && !this->impl_->has_subscribers())) {
+  if VUNLIKELY (timestamp_ns == 0) {
+    VLOG_W("Publisher: Timestamp is 0, skipping scheduled publication.");
     return false;
   }
 
-  auto serialize = [this, &msg](Bytes& data) {
-    Bytes msg_data;
-
-    if constexpr (std::is_same_v<MsgT, Bytes>) {
-      msg_data.shallow_copy(msg);
-    } else if VUNLIKELY (!Serializer::serialize<kMsgType>(msg, msg_data, this->impl_->transport_type)) {
-      VLOG_T("Publisher serialize failed, url: ", this->impl_->url, ".");
-      return false;
-    }
-
-    if constexpr (SecT == SecurityType::kWithSecurity) {
-      if VUNLIKELY (!this->impl_->security || !this->impl_->security->encrypt(msg_data, data)) {
-        VLOG_T("Publisher encrypt failed, url: ", this->impl_->url, ".");
-        return false;
-      }
-    } else {
-      data = std::move(msg_data);
-    }
-
-    return true;
-  };
-
-  return this->impl_->write_at(serialize, timestamp_ns);
+  return publish_impl(msg, force, timestamp_ns);
 }
 
 template <typename MsgT, SecurityType SecT>
@@ -188,7 +167,7 @@ inline void Publisher<MsgT, SecT>::mark_as_setter() {
 
 template <typename MsgT, SecurityType SecT>
 template <typename T>
-inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
+inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force, uint64_t timestamp_ns) {
   if VUNLIKELY (!this->has_inited()) {
     return false;
   }
@@ -207,19 +186,19 @@ inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
     if constexpr (std::is_base_of_v<IntraDataType, typename MsgT::element_type>) {
       static_assert(SecT != SecurityType::kWithSecurity, "IntraData must without security.");
 
-      if (this->impl_->transport_type == TransportType::kIntra) {
+      if (timestamp_ns == 0 && this->impl_->transport_type == TransportType::kIntra) {
         return write_intra(msg);
       }
     }
   }
 
   if constexpr (std::is_same_v<MsgT, Bytes>) {
-    return write_bytes(std::forward<T>(msg));
+    return write_bytes(std::forward<T>(msg), timestamp_ns);
   } else {
     if constexpr (SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kMsgType)) {
       const auto transport = this->impl_->transport_type;
 
-      if ((transport == TransportType::kShm || transport == TransportType::kShm2) &&
+      if (timestamp_ns == 0 && (transport == TransportType::kShm || transport == TransportType::kShm2) &&
           !this->impl_->is_record_enabled()) {
         return Serializer::with_serialized_view<kMsgType>(
             msg, [this](const Bytes& view) { return this->impl_->write(view); });
@@ -234,13 +213,13 @@ inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
       return false;
     }
 
-    return write_bytes(std::move(msg_data));
+    return write_bytes(std::move(msg_data), timestamp_ns);
   }
 }
 
 template <typename MsgT, SecurityType SecT>
 template <typename T>
-inline bool Publisher<MsgT, SecT>::write_bytes(T&& data) {
+inline bool Publisher<MsgT, SecT>::write_bytes(T&& data, uint64_t timestamp_ns) {
   if constexpr (SecT == SecurityType::kWithSecurity) {
     Bytes sec_data;
 
@@ -249,8 +228,22 @@ inline bool Publisher<MsgT, SecT>::write_bytes(T&& data) {
       return false;
     }
 
+    if VUNLIKELY (timestamp_ns != 0) {
+      return this->impl_->write_at(sec_data, timestamp_ns);
+    }
+
     return this->impl_->write(std::move(sec_data));
   } else {
+    if VUNLIKELY (timestamp_ns != 0) {
+      const bool ret = this->impl_->write_at(data, timestamp_ns);
+
+      if (!std::is_same_v<MsgT, Bytes> && !ret && data.is_loaned()) {
+        this->impl_->return_loan(data);
+      }
+
+      return ret;
+    }
+
     if VUNLIKELY (this->impl_->is_record_enabled()) {
       this->impl_->record_before_send(ActionType::kPublish, data);
     }

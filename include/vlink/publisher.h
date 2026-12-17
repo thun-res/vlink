@@ -294,10 +294,10 @@ class Publisher : public Node<PublisherImpl, SecT> {
 
  private:
   template <typename T>
-  bool publish_impl(T&& msg, bool force);
+  bool publish_impl(T&& msg, bool force, uint64_t timestamp_ns = 0);
 
   template <typename T>
-  bool write_bytes(T&& data);
+  bool write_bytes(T&& data, uint64_t timestamp_ns = 0);
 
   bool write_intra(const IntraData& intra_data);
 };

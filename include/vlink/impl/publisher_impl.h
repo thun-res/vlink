@@ -176,12 +176,11 @@ class VLINK_EXPORT PublisherImpl : public NodeImpl {
   /**
    * @brief Requests scheduled transmission on a TSN-capable transport.
    *
-   * @param serialize     Fills the payload synchronously.  Do not retain the callback.
-   *                      Check @c is_owner() before retaining the payload.
+   * @param msg_data      Serialised payload bytes.
    * @param timestamp_ns  Absolute TAI timestamp in nanoseconds.
    * @return @c true if accepted.  The default implementation returns @c false.
    */
-  virtual bool write_at(const Function<bool(Bytes&)>& serialize, uint64_t timestamp_ns);
+  virtual bool write_at(const Bytes& msg_data, uint64_t timestamp_ns);
 
   /**
    * @brief Notifies the base class that subscriber presence may have changed.

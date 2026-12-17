@@ -143,8 +143,8 @@ bool PublisherImpl::write(const IntraData& intra_data) {
 
 bool PublisherImpl::write(Bytes&& msg_data) { return write(msg_data); }
 
-bool PublisherImpl::write_at(const Function<bool(Bytes&)>& serialize, uint64_t timestamp_ns) {
-  (void)serialize;
+bool PublisherImpl::write_at(const Bytes& msg_data, uint64_t timestamp_ns) {
+  (void)msg_data;
   (void)timestamp_ns;
 
   VLOG_W("Function [write_at] is not supported.");
