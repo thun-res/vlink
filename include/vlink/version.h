@@ -52,7 +52,7 @@
  * | @c VLINK_ENABLE_C_API       | Pure C wrapper API (see @c external/c_api.h).        |
  * | @c VLINK_ENABLE_SECURITY    | Built-in security backends and @c Security* nodes.   |
  * | @c VLINK_ENABLE_SQLITE      | SQLite-backed bag storage.                           |
- * | @c VLINK_ENABLE_ZSTD        | Zstd compression for bag files (off by default).     |
+ * | @c VLINK_ENABLE_ZSTD        | Zstd compression for bag files (on by default).      |
  * | @c VLINK_ENABLE_SIMD        | SIMD optimizations on supported architectures.       |
  * | @c VLINK_ENABLE_LOG_BACKEND | Built-in asynchronous logging back-end.              |
  * | @c VLINK_ENABLE_PROXY       | Proxy monitoring API (see @c external/proxy_api.h).  |

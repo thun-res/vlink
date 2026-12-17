@@ -131,7 +131,7 @@
  * @tparam SecT   Security mode: @c kWithoutSecurity (default) or @c kWithSecurity.
  *
  * @see publisher.h, subscriber.h, client.h, server.h, getter.h, setter.h,
- *      extension/security.h, extension/ssl_options.h
+ *      extension/security.h, impl/ssl_options.h
  */
 
 #pragma once

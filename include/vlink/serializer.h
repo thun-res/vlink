@@ -73,9 +73,9 @@
  *                                                                    |
  *                                                                    v (no)
  *     Stream   <--(no)--  StandardPtr  <--(no)-- Standard <--(no)--  Chars
- *                                                                    |
- *                                                                    v (no)
- *                                                                kUnknownType
+ *       |
+ *       v (no)
+ *   kUnknownType
  * @endverbatim
  *
  * @par Type Detection Example

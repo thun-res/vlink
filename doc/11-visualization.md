@@ -103,7 +103,7 @@ vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 
 ![Viewer 点云到相机视图的本地投影流程](images/foreword-projection-flow.png)
 
-**3D 场景可视化（Point3D）**　通过菜单或工具栏打开 3D 场景窗口，是自动驾驶场景可视化的核心。`Point3DRenderType` 共定义十四类渲染：
+**3D 场景可视化（Point3D）**　通过菜单或工具栏打开 3D 场景窗口，是自动驾驶场景可视化的核心。当前共支持十四类 3D 渲染：
 
 | 渲染类型（内部名） | 内容 |
 | --- | --- |
