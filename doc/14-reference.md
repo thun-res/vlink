@@ -66,6 +66,7 @@ auto sp = vlink::Publisher<T>::create_shared(url_str);             // shared_ptr
 | 端 | 方法 | 语义 |
 | --- | --- | --- |
 | Publisher | `bool publish(const T& msg, bool force = false)` | 序列化并发出一条消息；`force=false` 时无订阅者则跳过 |
+| Publisher | `bool publish_at(const T& msg, uint64_t timestamp_ns, bool force = false)` | 定时发布需要 TSN 支持，时间为 TAI 绝对时间（纳秒），当前后端均返回 `false` |
 | Publisher | `bool wait_for_subscribers(timeout)` | 阻塞至至少一个订阅者就绪 |
 | Publisher | `bool has_subscribers() const` | 非阻塞查询是否有订阅者在线 |
 | Publisher | `void detect_subscribers(ConnectCallback&&)` | 注册 `void(bool)` 回调，订阅者集合在空与非空间切换时触发（已有订阅者则注册时同步触发一次） |

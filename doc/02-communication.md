@@ -337,6 +337,7 @@ auto sp = vlink::Publisher<MyMsg>::create_shared("dds://sensor/temperature");
 | 方法 | 语义 |
 | --- | --- |
 | `bool publish(const MsgT& msg, bool force = false)` | 序列化并发出一条消息；返回 `true` 表示传输层已接受 |
+| `bool publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force = false)` | 定时发布需要 TSN 支持，时间为 TAI 绝对时间（纳秒）。当前后端均不支持，默认实现记录警告并返回 `false`，不会立即发送 |
 | `bool publish_fbb(const void* fbb, bool force = false)` | 发布已 `Finish()` 的 FlatBufferBuilder（FlatBuffers 专用） |
 | `bool wait_for_subscribers(timeout = 5s)` | 阻塞等待至少一个订阅者出现；超时或被 `interrupt()` 打断返回 `false` |
 | `bool has_subscribers() const` | 非阻塞查询当前是否有订阅者在线 |

@@ -143,6 +143,15 @@ bool PublisherImpl::write(const IntraData& intra_data) {
 
 bool PublisherImpl::write(Bytes&& msg_data) { return write(msg_data); }
 
+bool PublisherImpl::write_at(const Function<bool(Bytes&)>& serialize, uint64_t timestamp_ns) {
+  (void)serialize;
+  (void)timestamp_ns;
+
+  VLOG_W("Function [write_at] is not supported.");
+
+  return false;
+}
+
 void PublisherImpl::update_subscribers(bool initial) {
   const auto attachment = get_dds_attachment();
   Utils::yield_cpu();

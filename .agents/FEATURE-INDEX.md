@@ -10,7 +10,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | ---- | ---- | ---- |
 | 模型总览与三模型选型 | `include/vlink/vlink.h` | `doc/02` §2.1;`doc/00-overview.md` §0.3/§0.9 |
 | 节点基础与生命周期(`Node<ImplT, SecT>`) | `include/vlink/node.h` | `doc/02` §2.2;节点公共方法速查 `doc/14` §14.4 |
-| 事件模型:发布/订阅(1 对多) | `include/vlink/publisher.h`、`include/vlink/subscriber.h` | `doc/02` §2.3 |
+| 事件模型:发布/订阅(1 对多)、`publish_at` | `include/vlink/publisher.h`、`include/vlink/subscriber.h` | `doc/02` §2.3 |
 | 方法模型:RPC 请求/响应 | `include/vlink/client.h`、`include/vlink/server.h` | `doc/02` §2.4 |
 | 字段模型:状态同步(最新值) | `include/vlink/setter.h`、`include/vlink/getter.h` | `doc/02` §2.5 |
 | 原语构造与核心 API 速查 | 六个通信原语头 | `doc/14` §14.3;编程骨架 §14.1 |

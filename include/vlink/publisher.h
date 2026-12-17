@@ -256,6 +256,16 @@ class Publisher : public Node<PublisherImpl, SecT> {
   bool publish(T&& msg, bool force = false);
 
   /**
+   * @brief Requires TSN support.  No transport currently supports scheduled publication.
+   *
+   * @param msg           Message to publish.
+   * @param timestamp_ns  Absolute TAI timestamp in nanoseconds.
+   * @param force         @c true to publish even when no subscribers are connected.
+   * @return              @c true if the transport accepted the request.
+   */
+  bool publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force = false);
+
+  /**
    * @brief Publishes the raw payload of a pre-finished @c flatbuffers::FlatBufferBuilder.
    *
    * @details

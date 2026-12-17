@@ -118,6 +118,37 @@ inline bool Publisher<MsgT, SecT>::publish(T&& msg, bool force) {
 }
 
 template <typename MsgT, SecurityType SecT>
+inline bool Publisher<MsgT, SecT>::publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force) {
+  if VUNLIKELY (!this->has_inited() || (!force && !this->impl_->has_subscribers())) {
+    return false;
+  }
+
+  auto serialize = [this, &msg](Bytes& data) {
+    Bytes msg_data;
+
+    if constexpr (std::is_same_v<MsgT, Bytes>) {
+      msg_data.shallow_copy(msg);
+    } else if VUNLIKELY (!Serializer::serialize<kMsgType>(msg, msg_data, this->impl_->transport_type)) {
+      VLOG_T("Publisher serialize failed, url: ", this->impl_->url, ".");
+      return false;
+    }
+
+    if constexpr (SecT == SecurityType::kWithSecurity) {
+      if VUNLIKELY (!this->impl_->security || !this->impl_->security->encrypt(msg_data, data)) {
+        VLOG_T("Publisher encrypt failed, url: ", this->impl_->url, ".");
+        return false;
+      }
+    } else {
+      data = std::move(msg_data);
+    }
+
+    return true;
+  };
+
+  return this->impl_->write_at(serialize, timestamp_ns);
+}
+
+template <typename MsgT, SecurityType SecT>
 bool Publisher<MsgT, SecT>::publish_fbb(const void* fbb, bool force) {
 #ifdef VLINK_HAS_FLATBUFFERS
   if VUNLIKELY (!this->has_inited()) {

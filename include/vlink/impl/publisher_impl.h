@@ -60,6 +60,7 @@
  * | @c has_subscribers() const            | Pure virtual            | Query transport            |
  * | @c write(const Bytes&)                | Pure virtual            | Publish wire frame         |
  * | @c write(Bytes&&)                     | Calls const overload    | May take owned storage     |
+ * | @c write_at()                         | Warns, returns @c false | Schedule a wire frame      |
  * | @c write(const IntraData&)            | Warns, returns @c false | Only intra:// overrides    |
  * | @c detect_subscribers(cb)             | Stores callback         | Usually inherited          |
  * | @c wait_for_subscribers(timeout)      | Helper CV wait          | Usually inherited          |
@@ -171,6 +172,16 @@ class VLINK_EXPORT PublisherImpl : public NodeImpl {
    * @return @c true when the frame was successfully delivered or queued.
    */
   virtual bool write(Bytes&& msg_data);
+
+  /**
+   * @brief Requests scheduled transmission on a TSN-capable transport.
+   *
+   * @param serialize     Fills the payload synchronously.  Do not retain the callback.
+   *                      Check @c is_owner() before retaining the payload.
+   * @param timestamp_ns  Absolute TAI timestamp in nanoseconds.
+   * @return @c true if accepted.  The default implementation returns @c false.
+   */
+  virtual bool write_at(const Function<bool(Bytes&)>& serialize, uint64_t timestamp_ns);
 
   /**
    * @brief Notifies the base class that subscriber presence may have changed.

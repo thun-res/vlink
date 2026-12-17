@@ -583,6 +583,14 @@ static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
           "timeout_ms"_a = 5000)
       .def("has_subscribers", has_subscribers)
       .def("publish", publish, "data"_a, "force"_a = false)
+      .def(
+          "publish_at",
+          [](PubT& self, nb::handle data, uint64_t timestamp_ns, bool force) {
+            PythonBufferView view(data);
+            return self.publish_at(vlink::Bytes::shallow_copy(view.data(), view.size()), timestamp_ns, force);
+          },
+          "data"_a, "timestamp_ns"_a, "force"_a = false,
+          "Requires TSN support. Scheduled publication is currently unsupported.")
       .def("publish_fbb", publish, "data"_a, "force"_a = false, "Publish a finished FlatBuffers byte buffer.")
       .def("mark_as_setter", &PubT::mark_as_setter)
       .def("__repr__",
