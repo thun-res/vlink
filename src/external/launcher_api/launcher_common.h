@@ -278,17 +278,23 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
     return true;
   }
 
-  if VUNLIKELY (trimmed.size() > kMaxChannelUrlLen) {
-    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' URL exceeds maximum length (" +
-                                      std::to_string(kMaxChannelUrlLen) + ").");
+  const auto fail = [error_msg, field_name](const auto&... parts) {
+    if (error_msg != nullptr) {
+      error_msg->assign(field_name).insert(0U, "Field '").append("' ");
+      (error_msg->append(parts), ...);
+    }
+
     return false;
+  };
+
+  if VUNLIKELY (trimmed.size() > kMaxChannelUrlLen) {
+    return fail("URL exceeds maximum length (", std::to_string(kMaxChannelUrlLen), ").");
   }
 
   const size_t sep = trimmed.find("://");
 
   if VUNLIKELY (sep == std::string_view::npos || sep == 0U || sep + 3U >= trimmed.size()) {
-    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' must be a full VLink URL (scheme://path).");
-    return false;
+    return fail("must be a full VLink URL (scheme://path).");
   }
 
   const std::string_view after_scheme = trimmed.substr(sep + 3U);
@@ -300,36 +306,30 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
   }
 
   if VUNLIKELY (path_part.empty()) {
-    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' must contain a non-empty topic path.");
-    return false;
+    return fail("must contain a non-empty topic path.");
   }
 
   const std::string scheme = resolve_effective_scheme(trimmed.substr(0U, sep));
 
   if VUNLIKELY (!is_valid_transport_scheme(scheme)) {
-    launcher_set_error(error_msg,
-                       "Field '" + std::string(field_name) + "' uses unsupported transport scheme '" + scheme + "'.");
-    return false;
+    return fail("uses unsupported transport scheme '", scheme, "'.");
   }
 
   if VUNLIKELY (trimmed.find('#') != std::string_view::npos) {
-    launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' cannot contain URL fragment '#'.");
-    return false;
+    return fail("cannot contain URL fragment '#'.");
   }
 
   for (const char ch : trimmed) {
     const auto uch = static_cast<unsigned char>(ch);
 
     if VUNLIKELY (uch <= 0x20U || uch == 0x7FU || ch == '\\') {
-      launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' contains invalid URL characters.");
-      return false;
+      return fail("contains invalid URL characters.");
     }
   }
 
   if (scheme == "shm" || scheme == "shm2") {
     if VUNLIKELY (after_scheme.front() == '/') {
-      launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' requires a non-empty SHM host.");
-      return false;
+      return fail("requires a non-empty SHM host.");
     }
 
     if (path_part.find('/') == path_part.size() - 1U) {
@@ -337,9 +337,7 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
     }
 
     if VUNLIKELY (path_part.size() > kMaxShmNameSize) {
-      launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' exceeds the SHM address limit of " +
-                                        std::to_string(kMaxShmNameSize) + " bytes.");
-      return false;
+      return fail("exceeds the SHM address limit of ", std::to_string(kMaxShmNameSize), " bytes.");
     }
 
     if (qpos != std::string_view::npos && after_scheme.size() - qpos > kMaxShmNameSize) {
@@ -347,9 +345,7 @@ inline bool validate_full_channel_url(std::string_view raw, std::string_view fie
 
       for (const auto param : Helpers::split_view(after_scheme.substr(qpos + 1U), '&')) {
         if VUNLIKELY (param.size() > kEvent.size() + kMaxShmNameSize && Helpers::has_startwith(param, kEvent)) {
-          launcher_set_error(error_msg, "Field '" + std::string(field_name) + "' exceeds the SHM event limit of " +
-                                            std::to_string(kMaxShmNameSize) + " bytes.");
-          return false;
+          return fail("exceeds the SHM event limit of ", std::to_string(kMaxShmNameSize), " bytes.");
         }
       }
     }
@@ -888,7 +884,7 @@ inline LauncherDagResult launcher_compute_topological_order(const std::vector<La
                             const std::string& dep, bool required_dep) -> bool {
       if (dep == nodes[i].name) {
         res.has_cycle = true;
-        res.error = "Self-dependency detected on " + std::string(item_kind) + " '" + dep + "'.";
+        res.error.assign("Self-dependency detected on ").append(item_kind).append(" '").append(dep).append("'.");
         return false;
       }
 
