@@ -206,6 +206,8 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   std::any get_native_handle() const override;
 
+  void start();
+
   bool is_support_loan() const;
 
   Bytes loan(uint64_t channel, int64_t size);
@@ -219,6 +221,8 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   static void on_data_callback(z_loaned_query_t* query, void* context);
 
+  static void on_callback_drop(void* context);
+
  private:
   bool build_payload(z_owned_bytes_t* payload, const Bytes& bytes);
 
@@ -228,7 +232,8 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   void cleanup_expired_queries();
 
-  std::atomic_bool quit_flag_{false};
+  std::atomic_bool started_{false};
+  bool keyexpr_ready_{false};
 
   uint64_t guid_{0};
   std::string topic_;
@@ -244,6 +249,7 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
   bool is_express_{false};
   std::unordered_map<uint64_t, z_owned_query_t> query_map_;
   std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> query_deadlines_;
+  std::mutex start_mtx_;
   std::mutex query_mtx_;
   uint32_t deferred_timeout_ms_{60000};
   std::optional<Timer> query_cleanup_timer_;
@@ -290,6 +296,8 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
 
   static void on_liveliness_change(z_loaned_sample_t* sample, void* context);
 
+  static void on_liveliness_drop(void* context);
+
  private:
   bool build_payload(z_owned_bytes_t* payload, const Bytes& bytes);
 
@@ -309,6 +317,7 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
   z_congestion_control_t congestion_control_{Z_CONGESTION_CONTROL_BLOCK};
   z_priority_t priority_{Z_PRIORITY_DATA};
   bool is_express_{false};
+  bool keyexpr_ready_{false};
   std::atomic_bool liveliness_started_{false};
   std::atomic_uint32_t server_count_{0};
 #ifdef VLINK_ENABLE_ZENOH_PICO

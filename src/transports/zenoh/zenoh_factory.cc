@@ -482,7 +482,7 @@ bool ZenohShmSupport::is_support_loan(const ZenohSessionPtr& session) {
 }
 
 Bytes ZenohShmSupport::loan(const ZenohSessionPtr& session, int64_t size) {
-  if VUNLIKELY (size <= 0) {
+  if VUNLIKELY (!enabled_ || size <= 0) {
     return Bytes();
   }
 
@@ -1339,12 +1339,21 @@ ZenohSessionPtr ZenohFactory::get_session(int32_t domain, int32_t depth, const s
         proto = "tcp";
       }
 
+      const bool is_ipv6 = ip.find(':') != std::string::npos && ip.front() != '[';
       std::string endpoint;
-      endpoint.reserve(std::strlen(proto) + 1 + ip.size() + 5);
+      endpoint.reserve(std::strlen(proto) + 1 + ip.size() + (is_ipv6 ? 7 : 5));
 
       endpoint += proto;
       endpoint += '/';
-      endpoint += ip;
+
+      if (is_ipv6) {
+        endpoint += '[';
+        endpoint += ip;
+        endpoint += ']';
+      } else {
+        endpoint += ip;
+      }
+
       endpoint += ":7447";
 
       zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_KEY, endpoint.c_str());
@@ -1584,7 +1593,22 @@ ZenohSessionPtr ZenohFactory::get_session(int32_t domain, int32_t depth, const s
 
       // NOLINTNEXTLINE(readability-avoid-nested-conditional-operator)
       std::string proto = use_tls ? "tls" : (fragment_is_tcp ? "tcp" : "udp");
-      peers_json += json_quote(proto + "/" + ips[i] + ":7447");
+      const bool is_ipv6 = ips[i].find(':') != std::string::npos && ips[i].front() != '[';
+      std::string peer;
+      peer.reserve(proto.size() + 1 + ips[i].size() + (is_ipv6 ? 7 : 5));
+      peer += proto;
+      peer += '/';
+
+      if (is_ipv6) {
+        peer += '[';
+        peer += ips[i];
+        peer += ']';
+      } else {
+        peer += ips[i];
+      }
+
+      peer += ":7447";
+      peers_json += json_quote(peer);
     }
 
     peers_json += ']';
@@ -1973,6 +1997,119 @@ void ZenohFactory::unregister_local_setter(const ZenohSessionPtr& session, const
 }
 #endif
 
+static uint32_t& tls_zenoh_callback_depth() noexcept {
+  thread_local uint32_t depth = 0U;
+  return depth;
+}
+
+struct ZenohCallbackScopeGuard final {
+  uint32_t& depth;
+
+  explicit ZenohCallbackScopeGuard(uint32_t& d) noexcept : depth(d) { ++depth; }
+  ZenohCallbackScopeGuard(const ZenohCallbackScopeGuard&) = delete;
+  ZenohCallbackScopeGuard& operator=(const ZenohCallbackScopeGuard&) = delete;
+  ~ZenohCallbackScopeGuard() noexcept { --depth; }
+};
+
+template <typename DropT>
+struct ZenohDeferredDropTask final {
+  DropT* ptr{nullptr};
+
+  explicit ZenohDeferredDropTask(DropT* p) noexcept : ptr(p) {}
+  ZenohDeferredDropTask(const ZenohDeferredDropTask&) = delete;
+  ZenohDeferredDropTask& operator=(const ZenohDeferredDropTask&) = delete;
+  ZenohDeferredDropTask(ZenohDeferredDropTask&& other) noexcept : ptr(std::exchange(other.ptr, nullptr)) {}
+
+  ZenohDeferredDropTask& operator=(ZenohDeferredDropTask&& other) noexcept {
+    if (this != &other) {
+      release();
+      ptr = std::exchange(other.ptr, nullptr);
+    }
+
+    return *this;
+  }
+
+  ~ZenohDeferredDropTask() { release(); }
+
+  void operator()() noexcept { release(); }
+
+  void release() noexcept {
+    DropT* target = std::exchange(ptr, nullptr);
+
+    if (!target) {
+      return;
+    }
+
+    if VUNLIKELY (tls_zenoh_callback_depth() > 0U) {
+      if VUNLIKELY (Utils::is_terminating()) {
+        return;
+      }
+
+      try {
+        std::thread([target]() { delete target; }).detach();
+      } catch (const std::exception&) {
+        VLOG_W("ZenohFactory: Failed to defer Zenoh drop off callback thread.");
+      }
+
+      return;
+    }
+
+    delete target;
+  }
+};
+
+template <typename DropT>
+static void defer_zenoh_drop(DropT* raw) {
+  ZenohDeferredDropTask<DropT> task(raw);
+
+  ZenohDeferLockGuard defer_lock(zenoh_defer_spinlock());
+
+  if VLIKELY (zenoh_factory_loop_alive().load(std::memory_order_acquire)) {
+    (void)ZenohFactory::get().get_message_loop().post_task(std::move(task));
+  }
+}
+
+#ifdef VLINK_ENABLE_ZENOH_PICO
+template <typename ObjectT>
+struct ZenohPicoWeakContext final {
+  std::weak_ptr<ObjectT> object;
+  std::shared_ptr<std::atomic_bool> dropped;
+};
+#endif
+
+struct ZenohDeferredServerDrop final {
+  std::shared_ptr<z_owned_session_t> session;
+  z_owned_liveliness_token_t liveliness_token{};
+  z_owned_queryable_t server{};
+
+  ZenohDeferredServerDrop() {
+    z_internal_null(&liveliness_token);
+    z_internal_null(&server);
+  }
+  ZenohDeferredServerDrop(const ZenohDeferredServerDrop&) = delete;
+  ZenohDeferredServerDrop& operator=(const ZenohDeferredServerDrop&) = delete;
+  ZenohDeferredServerDrop(ZenohDeferredServerDrop&&) = delete;
+  ZenohDeferredServerDrop& operator=(ZenohDeferredServerDrop&&) = delete;
+
+  ~ZenohDeferredServerDrop() {
+    z_drop(z_move(liveliness_token));
+    z_drop(z_move(server));
+  }
+};
+
+struct ZenohDeferredClientDrop final {
+  std::shared_ptr<z_owned_session_t> session;
+  z_owned_subscriber_t liveliness_sub{};
+
+  ZenohDeferredClientDrop() { z_internal_null(&liveliness_sub); }
+  ZenohDeferredClientDrop(const ZenohDeferredClientDrop&) = delete;
+  ZenohDeferredClientDrop& operator=(const ZenohDeferredClientDrop&) = delete;
+  ZenohDeferredClientDrop(ZenohDeferredClientDrop&&) = delete;
+  ZenohDeferredClientDrop& operator=(ZenohDeferredClientDrop&&) = delete;
+
+  ~ZenohDeferredClientDrop() { z_drop(z_move(liveliness_sub)); }
+};
+
 // ZenohServer
 ZenohServer::ZenohServer(const ZenohID& id) {
   z_internal_null(&liveliness_token_);
@@ -2041,46 +2178,18 @@ ZenohServer::ZenohServer(const ZenohID& id) {
     return;
   }
 
-  z_owned_closure_query_t closure;
-  z_closure_query(&closure, ZenohServer::on_data_callback, nullptr, this);
-
-  ret = z_declare_queryable(z_loan(*session_), &server_, z_loan(keyexpr_), z_move(closure), &options_);
+  liveliness_key_ = topic_ + "/@server";
+  ret = z_view_keyexpr_from_str(&liveliness_keyexpr_, liveliness_key_.c_str());
 
   if VUNLIKELY (ret != Z_OK) {
-    VLOG_F("ZenohFactory: Failed to invoke [z_declare_queryable].");
+    VLOG_F("ZenohFactory: Failed to invoke server liveliness [z_view_keyexpr_from_str].");
     return;
   }
 
-  {
-    liveliness_key_ = topic_ + "/@server";
-
-    ret = z_view_keyexpr_from_str(&liveliness_keyexpr_, liveliness_key_.c_str());
-
-    if VUNLIKELY (ret != Z_OK) {
-      VLOG_F("ZenohFactory: Failed to invoke server liveliness [z_view_keyexpr_from_str].");
-      return;
-    }
-
-    z_liveliness_token_options_t liveliness_opts;
-    z_liveliness_token_options_default(&liveliness_opts);
-
-    ret = z_liveliness_declare_token(z_loan(*session_), &liveliness_token_, z_loan(liveliness_keyexpr_),
-                                     &liveliness_opts);
-
-    if VUNLIKELY (ret != Z_OK) {
-      VLOG_F("ZenohFactory: Failed to invoke [z_liveliness_declare_token].");
-      return;
-    }
-
-#ifdef VLINK_ENABLE_ZENOH_PICO
-    factory.register_local_server(session_, topic_);
-    local_server_registered_ = true;
-#endif
-  }
+  keyexpr_ready_ = true;
 }
 
 ZenohServer::~ZenohServer() {
-  quit_flag_.store(true, std::memory_order_release);
   query_cleanup_timer_.reset();
 #ifdef VLINK_ENABLE_ZENOH_PICO
   if (local_server_registered_) {
@@ -2088,8 +2197,24 @@ ZenohServer::~ZenohServer() {
     local_server_registered_ = false;
   }
 #endif
-  z_drop(z_move(liveliness_token_));
-  z_drop(z_move(server_));
+
+  if VUNLIKELY (tls_zenoh_callback_depth() > 0U && (z_internal_check(liveliness_token_) || z_internal_check(server_))) {
+    if (!Utils::is_terminating()) {
+      auto* raw = new (std::nothrow) ZenohDeferredServerDrop();
+
+      if VLIKELY (raw != nullptr) {
+        raw->session = session_;
+        z_take(&raw->liveliness_token, z_move(liveliness_token_));
+        z_take(&raw->server, z_move(server_));
+        defer_zenoh_drop(raw);
+      } else {
+        VLOG_W("ZenohFactory: Failed to allocate deferred server drop.");
+      }
+    }
+  } else {
+    z_drop(z_move(liveliness_token_));
+    z_drop(z_move(server_));
+  }
 
   {
     std::lock_guard lock(query_mtx_);
@@ -2104,6 +2229,76 @@ ZenohServer::~ZenohServer() {
 }
 
 std::any ZenohServer::get_native_handle() const { return this; }
+
+void ZenohServer::start() {
+  if VUNLIKELY (!keyexpr_ready_ || !session_ || !z_internal_check(*session_) ||
+                started_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  std::unique_lock start_lock(start_mtx_);
+
+  if (started_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  std::shared_ptr<std::atomic_bool> drop_flag;
+  ZenohPicoWeakContext<ZenohServer>* callback_ctx = nullptr;
+
+  try {
+    drop_flag = std::make_shared<std::atomic_bool>(false);
+    callback_ctx = new (std::nothrow) ZenohPicoWeakContext<ZenohServer>{weak_from_this(), drop_flag};
+  } catch (const std::exception&) {
+    callback_ctx = nullptr;
+  }
+#else
+  auto* callback_ctx = new (std::nothrow) std::weak_ptr<ZenohServer>(weak_from_this());
+#endif
+
+  if VUNLIKELY (!callback_ctx) {
+    VLOG_F("ZenohFactory: Failed to allocate server callback context.");
+    return;
+  }
+
+  z_owned_closure_query_t closure;
+  z_closure_query(&closure, ZenohServer::on_data_callback, ZenohServer::on_callback_drop, callback_ctx);
+
+  z_result_t ret = z_declare_queryable(z_loan(*session_), &server_, z_loan(keyexpr_), z_move(closure), &options_);
+
+  if VUNLIKELY (ret != Z_OK) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+    if (!drop_flag->load(std::memory_order_acquire)) {
+      delete callback_ctx;
+    }
+#endif
+    VLOG_F("ZenohFactory: Failed to invoke [z_declare_queryable].");
+    return;
+  }
+
+  z_liveliness_token_options_t liveliness_opts;
+  z_liveliness_token_options_default(&liveliness_opts);
+
+  ret =
+      z_liveliness_declare_token(z_loan(*session_), &liveliness_token_, z_loan(liveliness_keyexpr_), &liveliness_opts);
+
+  if VUNLIKELY (ret != Z_OK) {
+    z_drop(z_move(server_));
+    VLOG_F("ZenohFactory: Failed to invoke [z_liveliness_declare_token].");
+    return;
+  }
+
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  auto self = shared_from_this();
+#endif
+  started_.store(true, std::memory_order_release);
+  start_lock.unlock();
+
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  ZenohFactory::get().register_local_server(session_, topic_);
+  local_server_registered_ = true;
+#endif
+}
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 bool ZenohServer::is_support_loan() const {
@@ -2266,7 +2461,7 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 
     const bool posted = NodeImpl::post_to_loop_gate(
         loop_gate, target_loop,
-        [weak_self = weak_from_this(), owner, target_loop, seq, loop_needs_query, payload = std::move(retained)]() {
+        [weak_self = weak_from_this(), owner, target_loop, seq, payload = std::move(retained)]() {
           auto self = weak_self.lock();
 
           if VUNLIKELY (!self) {
@@ -2284,27 +2479,34 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 
                 const auto bytes = Bytes::shallow_copy(payload->data, payload->size);
                 auto* server = static_cast<ServerImpl*>(target);
+                const bool is_resp = server->is_resp_type;
+                is_deferred = is_resp && !server->is_sync_type.load(std::memory_order_acquire);
                 Bytes response;
 
-                target_callback(seq, bytes, server->is_resp_type ? &response : nullptr);
-                is_deferred = server->is_resp_type && !server->is_sync_type.load(std::memory_order_acquire);
+                target_callback(seq, bytes, is_resp ? &response : nullptr);
               });
 
-          if (loop_needs_query && !is_deferred) {
+          if (!is_deferred) {
             self->drop_query(seq);
           }
         });
 
-    if VUNLIKELY (!posted && loop_needs_query) {
+    if (!posted && loop_needs_query) {
       drop_query(seq);
     }
   }
 }
 
 void ZenohServer::on_data_callback(z_loaned_query_t* query, void* context) {
-  auto* instance = static_cast<ZenohServer*>(context);
+  ZenohCallbackScopeGuard scope_guard(tls_zenoh_callback_depth());
 
-  if VUNLIKELY (!ZenohFactory::get().has_object(instance) || instance->quit_flag_.load(std::memory_order_acquire)) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  auto instance = static_cast<ZenohPicoWeakContext<ZenohServer>*>(context)->object.lock();
+#else
+  auto instance = static_cast<std::weak_ptr<ZenohServer>*>(context)->lock();
+#endif
+
+  if VUNLIKELY (!instance) {
     return;
   }
 
@@ -2323,6 +2525,22 @@ void ZenohServer::on_data_callback(z_loaned_query_t* query, void* context) {
   }
 
   instance->process_message(header.channel, header.seq, header.timestamp, payload, query);
+}
+
+void ZenohServer::on_callback_drop(void* context) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  auto* ctx = static_cast<ZenohPicoWeakContext<ZenohServer>*>(context);
+
+  if (ctx != nullptr) {
+    if (ctx->dropped) {
+      ctx->dropped->store(true, std::memory_order_release);
+    }
+
+    delete ctx;
+  }
+#else
+  delete static_cast<std::weak_ptr<ZenohServer>*>(context);
+#endif
 }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -2459,6 +2677,8 @@ ZenohClient::ZenohClient(const ZenohID& id) {
     VLOG_F("ZenohFactory: Failed to invoke client liveliness [z_view_keyexpr_from_str].");
     return;
   }
+
+  keyexpr_ready_ = true;
 }
 
 ZenohClient::~ZenohClient() {
@@ -2467,6 +2687,23 @@ ZenohClient::~ZenohClient() {
     ZenohFactory::get().unregister_local_client(session_, topic_, this);
   }
 #endif
+
+  if VUNLIKELY (tls_zenoh_callback_depth() > 0U && z_internal_check(liveliness_sub_)) {
+    if (!Utils::is_terminating()) {
+      auto* raw = new (std::nothrow) ZenohDeferredClientDrop();
+
+      if VLIKELY (raw != nullptr) {
+        raw->session = session_;
+        z_take(&raw->liveliness_sub, z_move(liveliness_sub_));
+        defer_zenoh_drop(raw);
+      } else {
+        VLOG_W("ZenohFactory: Failed to allocate deferred client drop.");
+      }
+    }
+
+    return;
+  }
+
   z_drop(z_move(liveliness_sub_));
 }
 
@@ -2475,18 +2712,39 @@ std::any ZenohClient::get_native_handle() const { return this; }
 bool ZenohClient::is_connected() const { return has_connected_.load(std::memory_order_acquire); }
 
 void ZenohClient::start_liveliness() {
-  if VUNLIKELY (!session_ || !z_internal_check(*session_)) {
+  if VUNLIKELY (!keyexpr_ready_ || !session_ || !z_internal_check(*session_)) {
     return;
   }
 
   bool expected = false;
 
-  if (!liveliness_started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+  if (!liveliness_started_.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
+                                                   std::memory_order_relaxed)) {
+    return;
+  }
+
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  std::shared_ptr<std::atomic_bool> drop_flag;
+  ZenohPicoWeakContext<ZenohClient>* callback_ctx = nullptr;
+
+  try {
+    drop_flag = std::make_shared<std::atomic_bool>(false);
+    callback_ctx = new (std::nothrow) ZenohPicoWeakContext<ZenohClient>{weak_from_this(), drop_flag};
+  } catch (const std::exception&) {
+    callback_ctx = nullptr;
+  }
+#else
+  auto* callback_ctx = new (std::nothrow) std::weak_ptr<ZenohClient>(weak_from_this());
+#endif
+
+  if VUNLIKELY (!callback_ctx) {
+    liveliness_started_.store(false, std::memory_order_release);
+    VLOG_F("ZenohFactory: Failed to allocate client liveliness callback context.");
     return;
   }
 
   z_owned_closure_sample_t liveliness_closure;
-  z_closure(&liveliness_closure, ZenohClient::on_liveliness_change, nullptr, this);
+  z_closure(&liveliness_closure, ZenohClient::on_liveliness_change, ZenohClient::on_liveliness_drop, callback_ctx);
 
   z_liveliness_subscriber_options_t liveliness_options;
   z_liveliness_subscriber_options_default(&liveliness_options);
@@ -2497,6 +2755,11 @@ void ZenohClient::start_liveliness() {
                                       z_move(liveliness_closure), &liveliness_options);
 
   if VUNLIKELY (ret != Z_OK) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+    if (!drop_flag->load(std::memory_order_acquire)) {
+      delete callback_ctx;
+    }
+#endif
     liveliness_started_.store(false, std::memory_order_release);
     VLOG_F("ZenohFactory: Failed to invoke [z_liveliness_declare_subscriber].");
     return;
@@ -2637,6 +2900,8 @@ void ZenohClient::cancel_calls(NodeImpl* owner) {
 }
 
 void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
+  ZenohCallbackScopeGuard scope_guard(tls_zenoh_callback_depth());
+
   auto* reply_context = static_cast<ZenohReplyContext*>(context);
   auto instance = reply_context->instance.lock();
 
@@ -2734,6 +2999,7 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
 }
 
 void ZenohClient::on_reply_drop(void* context) {
+  ZenohCallbackScopeGuard scope_guard(tls_zenoh_callback_depth());
   std::unique_ptr<ZenohReplyContext> reply_context(static_cast<ZenohReplyContext*>(context));
 
   if VLIKELY (reply_context->handled.load(std::memory_order_acquire)) {
@@ -2761,9 +3027,15 @@ void ZenohClient::on_reply_drop(void* context) {
 }
 
 void ZenohClient::on_liveliness_change(z_loaned_sample_t* sample, void* context) {
-  auto* instance = static_cast<ZenohClient*>(context);
+  ZenohCallbackScopeGuard scope_guard(tls_zenoh_callback_depth());
 
-  if VUNLIKELY (!ZenohFactory::get().has_object(instance)) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  auto instance = static_cast<ZenohPicoWeakContext<ZenohClient>*>(context)->object.lock();
+#else
+  auto instance = static_cast<std::weak_ptr<ZenohClient>*>(context)->lock();
+#endif
+
+  if VUNLIKELY (!instance) {
     return;
   }
 
@@ -2777,6 +3049,22 @@ void ZenohClient::on_liveliness_change(z_loaned_sample_t* sample, void* context)
   }
 
   instance->update_connection_state();
+}
+
+void ZenohClient::on_liveliness_drop(void* context) {
+#ifdef VLINK_ENABLE_ZENOH_PICO
+  auto* ctx = static_cast<ZenohPicoWeakContext<ZenohClient>*>(context);
+
+  if (ctx != nullptr) {
+    if (ctx->dropped) {
+      ctx->dropped->store(true, std::memory_order_release);
+    }
+
+    delete ctx;
+  }
+#else
+  delete static_cast<std::weak_ptr<ZenohClient>*>(context);
+#endif
 }
 
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
@@ -3267,20 +3555,6 @@ ZenohSubscriber::~ZenohSubscriber() { unsubscribe(); }
 
 std::any ZenohSubscriber::get_native_handle() const { return this; }
 
-static uint32_t& tls_zenoh_callback_depth() noexcept {
-  thread_local uint32_t depth = 0U;
-  return depth;
-}
-
-struct ZenohCallbackScopeGuard final {
-  uint32_t& depth;
-
-  explicit ZenohCallbackScopeGuard(uint32_t& d) noexcept : depth(d) { ++depth; }
-  ZenohCallbackScopeGuard(const ZenohCallbackScopeGuard&) = delete;
-  ZenohCallbackScopeGuard& operator=(const ZenohCallbackScopeGuard&) = delete;
-  ~ZenohCallbackScopeGuard() noexcept { --depth; }
-};
-
 struct ZenohDeferredSubDrop final {
   std::shared_ptr<z_owned_session_t> session;
   z_owned_subscriber_t sub{};
@@ -3288,7 +3562,12 @@ struct ZenohDeferredSubDrop final {
   z_owned_liveliness_token_t matching_token{};
 #endif
 
-  ZenohDeferredSubDrop() = default;
+  ZenohDeferredSubDrop() {
+    z_internal_null(&sub);
+#ifdef VLINK_ENABLE_ZENOH_PICO
+    z_internal_null(&matching_token);
+#endif
+  }
   ZenohDeferredSubDrop(const ZenohDeferredSubDrop&) = delete;
   ZenohDeferredSubDrop& operator=(const ZenohDeferredSubDrop&) = delete;
   ZenohDeferredSubDrop(ZenohDeferredSubDrop&&) = delete;
@@ -3302,59 +3581,6 @@ struct ZenohDeferredSubDrop final {
   }
 };
 
-struct ZenohDeferredSubDropTask final {
-  ZenohDeferredSubDrop* ptr = nullptr;
-
-  explicit ZenohDeferredSubDropTask(ZenohDeferredSubDrop* p) noexcept : ptr(p) {}
-  ZenohDeferredSubDropTask(const ZenohDeferredSubDropTask&) = delete;
-  ZenohDeferredSubDropTask& operator=(const ZenohDeferredSubDropTask&) = delete;
-  ZenohDeferredSubDropTask(ZenohDeferredSubDropTask&& other) noexcept : ptr(std::exchange(other.ptr, nullptr)) {}
-
-  ZenohDeferredSubDropTask& operator=(ZenohDeferredSubDropTask&& other) noexcept {
-    if (this != &other) {
-      release();
-      ptr = std::exchange(other.ptr, nullptr);
-    }
-
-    return *this;
-  }
-
-  ~ZenohDeferredSubDropTask() { release(); }
-
-  void operator()() noexcept { release(); }
-
-  void release() noexcept {
-    ZenohDeferredSubDrop* target = std::exchange(ptr, nullptr);
-
-    if (!target) {
-      return;
-    }
-
-    if VUNLIKELY (tls_zenoh_callback_depth() > 0U) {
-      if VUNLIKELY (Utils::is_terminating()) {
-        return;
-      }
-
-      try {
-        std::thread([target]() { delete target; }).detach();
-      } catch (...) {
-        VLOG_W("ZenohFactory: Failed to defer subscriber drop off callback thread.");
-      }
-
-      return;
-    }
-
-    delete target;
-  }
-};
-
-#ifdef VLINK_ENABLE_ZENOH_PICO
-struct ZenohPicoSubContext final {
-  std::weak_ptr<ZenohSubscriber> subscriber;
-  std::shared_ptr<std::atomic_bool> dropped;
-};
-#endif
-
 void ZenohSubscriber::subscribe() {
   if VUNLIKELY (!session_ || !z_internal_check(*session_) || has_subscribe_.load(std::memory_order_acquire)) {
     return;
@@ -3362,12 +3588,12 @@ void ZenohSubscriber::subscribe() {
 
 #ifdef VLINK_ENABLE_ZENOH_PICO
   std::shared_ptr<std::atomic_bool> drop_flag;
-  ZenohPicoSubContext* callback_ctx = nullptr;
+  ZenohPicoWeakContext<ZenohSubscriber>* callback_ctx = nullptr;
 
   try {
     drop_flag = std::make_shared<std::atomic_bool>(false);
-    callback_ctx = new (std::nothrow) ZenohPicoSubContext{weak_from_this(), drop_flag};
-  } catch (...) {
+    callback_ctx = new (std::nothrow) ZenohPicoWeakContext<ZenohSubscriber>{weak_from_this(), drop_flag};
+  } catch (const std::exception&) {
     callback_ctx = nullptr;
   }
 #else
@@ -3479,15 +3705,7 @@ void ZenohSubscriber::unsubscribe() {
 #ifdef VLINK_ENABLE_ZENOH_PICO
     z_take(&raw->matching_token, z_move(matching_token_));
 #endif
-    ZenohDeferredSubDropTask task(raw);
-
-    {
-      ZenohDeferLockGuard defer_lock(zenoh_defer_spinlock());
-
-      if VLIKELY (zenoh_factory_loop_alive().load(std::memory_order_acquire)) {
-        (void)ZenohFactory::get().get_message_loop().post_task(std::move(task));
-      }
-    }
+    defer_zenoh_drop(raw);
 
     return;
   }
@@ -3574,7 +3792,7 @@ void ZenohSubscriber::on_data_callback(z_loaned_sample_t* sample, void* context)
   ZenohCallbackScopeGuard scope_guard(tls_zenoh_callback_depth());
 
 #ifdef VLINK_ENABLE_ZENOH_PICO
-  auto instance = static_cast<ZenohPicoSubContext*>(context)->subscriber.lock();
+  auto instance = static_cast<ZenohPicoWeakContext<ZenohSubscriber>*>(context)->object.lock();
 #else
   auto instance = static_cast<std::weak_ptr<ZenohSubscriber>*>(context)->lock();
 #endif
@@ -3602,7 +3820,7 @@ void ZenohSubscriber::on_data_callback(z_loaned_sample_t* sample, void* context)
 
 void ZenohSubscriber::on_callback_drop(void* context) {
 #ifdef VLINK_ENABLE_ZENOH_PICO
-  auto* ctx = static_cast<ZenohPicoSubContext*>(context);
+  auto* ctx = static_cast<ZenohPicoWeakContext<ZenohSubscriber>*>(context);
 
   if (ctx != nullptr) {
     if (ctx->dropped) {

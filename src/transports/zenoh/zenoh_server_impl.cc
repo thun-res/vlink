@@ -41,6 +41,7 @@ void ZenohServerImpl::init() {
                                         transport_.depth, transport_.qos, transport_.fragment, properties});
 
   object_->add_impl(this);
+  object_->start();
 }
 
 void ZenohServerImpl::deinit() {
