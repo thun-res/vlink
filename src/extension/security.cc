@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -36,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/helpers.h"
 #include "./base/logger.h"
 
 #ifdef VLINK_ENABLE_SECURITY
@@ -1150,10 +1152,18 @@ struct Security::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
 #endif
 };
 
+static std::filesystem::path make_fs_path(const std::string& path) {
+#ifdef _WIN32
+  return std::filesystem::path(Helpers::string_to_wstring(path));
+#else
+  return std::filesystem::path(path);
+#endif
+}
+
 // Security
 Security::Config Security::from_private_key_path(const std::string& private_key_path) {
   Config config;
-  std::ifstream file(private_key_path, std::ios::binary);
+  std::ifstream file(make_fs_path(private_key_path), std::ios::binary);
 
   if VUNLIKELY (!file) {
     VLOG_W("Security: failed to open private key file: ", private_key_path);
@@ -1176,7 +1186,7 @@ Security::Config Security::from_private_key_path(const std::string& private_key_
 
 Security::Config Security::from_public_key_path(const std::string& public_key_path) {
   Config config;
-  std::ifstream file(public_key_path, std::ios::binary);
+  std::ifstream file(make_fs_path(public_key_path), std::ios::binary);
 
   if VUNLIKELY (!file) {
     VLOG_W("Security: failed to open public key file: ", public_key_path);
@@ -1197,7 +1207,7 @@ Security::Config Security::from_key_paths(const std::string& public_key_path, co
   Config config;
 
   {
-    std::ifstream file(public_key_path, std::ios::binary);
+    std::ifstream file(make_fs_path(public_key_path), std::ios::binary);
 
     if VUNLIKELY (!file) {
       VLOG_W("Security: failed to open public key file: ", public_key_path);
@@ -1212,7 +1222,7 @@ Security::Config Security::from_key_paths(const std::string& public_key_path, co
   }
 
   {
-    std::ifstream file(private_key_path, std::ios::binary);
+    std::ifstream file(make_fs_path(private_key_path), std::ios::binary);
 
     if VUNLIKELY (!file) {
       VLOG_W("Security: failed to open private key file: ", private_key_path);

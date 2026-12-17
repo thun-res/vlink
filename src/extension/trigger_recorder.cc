@@ -54,6 +54,14 @@
 
 namespace vlink {
 
+static inline std::filesystem::path to_fs_path(const std::string& path) {
+#ifdef _WIN32
+  return std::filesystem::path(Helpers::string_to_wstring(path));
+#else
+  return std::filesystem::path(path);
+#endif
+}
+
 // TriggerRecorder::UrlBuffer
 struct TriggerRecorder::UrlBuffer final {
   struct Entry final {
@@ -168,11 +176,12 @@ TriggerRecorder::TriggerRecorder(const Config& config, RawSubFactory&& factory) 
   }
 
   std::error_code ec;
-  std::filesystem::create_directories(impl_->config.dump_dir, ec);
+  const auto dump_dir_path = to_fs_path(impl_->config.dump_dir);
+  std::filesystem::create_directories(dump_dir_path, ec);
 
   std::error_code query_ec;
 
-  if VUNLIKELY (ec && !std::filesystem::is_directory(impl_->config.dump_dir, query_ec)) {
+  if VUNLIKELY (ec && !std::filesystem::is_directory(dump_dir_path, query_ec)) {
     VLOG_F("TriggerRecorder: cannot create dump_dir '",   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
            impl_->config.dump_dir, "': ", ec.message());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -222,7 +231,7 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
     uint64_t suffix = 1;
     std::error_code ec;
 
-    while (std::filesystem::exists(job->path, ec)) {
+    while (std::filesystem::exists(to_fs_path(job->path), ec)) {
       job->path = impl_->config.dump_dir + "/" + base + "_" + std::to_string(suffix++) + file_suffix;
     }
   }
@@ -1031,28 +1040,30 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   }
 
   if (params.out_file.empty() && impl_->config.max_dump_file_count > 0) {
-    const auto file_extension = std::filesystem::path(path).extension();
+    const auto file_extension = to_fs_path(path).extension();
+    const auto dump_dir_path = to_fs_path(impl_->config.dump_dir);
     std::vector<std::string> removed;
     std::error_code ec;
-    std::vector<std::filesystem::directory_entry> files;
-    std::filesystem::directory_iterator iter(impl_->config.dump_dir, ec);
+    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> files;
+    std::filesystem::directory_iterator iter(dump_dir_path, ec);
 
     if (!ec) {
       for (const std::filesystem::directory_iterator end; iter != end; iter.increment(ec)) {
         std::error_code type_ec;
 
         if (iter->is_regular_file(type_ec) && iter->path().extension() == file_extension) {
-          files.push_back(*iter);
+          std::error_code time_ec;
+          files.emplace_back(iter->path(), std::filesystem::last_write_time(*iter, time_ec));
         }
       }
 
-      std::sort(files.begin(), files.end(),
-                [](const std::filesystem::directory_entry& left, const std::filesystem::directory_entry& right) {
-                  std::error_code left_error;
-                  std::error_code right_error;
-                  return std::filesystem::last_write_time(left, left_error) <
-                         std::filesystem::last_write_time(right, right_error);
-                });
+      std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
+        if (left.second != right.second) {
+          return left.second < right.second;
+        }
+
+        return left.first < right.first;
+      });
 
       const auto max_count = static_cast<size_t>(impl_->config.max_dump_file_count);
       const size_t remove_count = files.size() >= max_count ? files.size() - max_count + 1 : 0;
@@ -1060,8 +1071,8 @@ void TriggerRecorder::do_dump(DumpJob& job) {
       for (size_t index = 0; index < remove_count; ++index) {
         std::error_code remove_error;
 
-        if (std::filesystem::remove(files[index].path(), remove_error) && trigger_plugin) {
-          removed.push_back(files[index].path().string());
+        if (std::filesystem::remove(files[index].first, remove_error) && trigger_plugin) {
+          removed.push_back(Helpers::path_to_string(files[index].first));
         }
       }
     }

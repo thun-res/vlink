@@ -2480,6 +2480,8 @@ void VCAPReader::read(const Config& config) {
 
   // clean msg_view
   for (auto& wrapper_file : impl_->file_list) {
+    wrapper_file.msg_view_begin.reset();
+    wrapper_file.msg_view_end.reset();
     wrapper_file.msg_view.reset();
   }
 }
