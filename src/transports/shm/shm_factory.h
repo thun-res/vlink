@@ -116,15 +116,11 @@ class ShmFactory final : public AbstractFactory<ShmID> {
   }
 
   static void write_data(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq, const Bytes& data) {
-#if VLINK_SHM_USE_CUSTOM_SEQ
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t) + sizeof(uint64_t), data.data(), data.size());
-#else
-    (void)seq;
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), data.data(), data.size());
-#endif
+    write_header(loaned_ptr, channel, seq);
+
+    if VLIKELY (!data.empty()) {
+      std::memcpy(loaned_ptr + get_loaned_offset(), data.data(), data.size());
+    }
   }
 
   static void read_data(const uint8_t* loaned_ptr, uint64_t payload_size, uint64_t& channel, uint64_t& seq,

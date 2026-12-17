@@ -65,6 +65,7 @@ struct ShmGlobal final {
   std::atomic_bool has_roudi_inited{false};
   std::atomic_bool has_runtime_inited{false};
   std::atomic_bool has_factory_inited{false};
+  std::mutex roudi_mtx;
   std::mutex runtime_init_mtx;
   bool runtime_same_process{false};
   class ShmRuntime* runtime_instance{nullptr};
@@ -336,10 +337,9 @@ void ShmFactory::init_roudi(const std::string& config_path, int memory_strategy,
   }
 #endif
 
-  bool expected = false;
+  std::lock_guard roudi_lock(ShmGlobal::get().roudi_mtx);
 
-  if VUNLIKELY (!ShmGlobal::get().has_roudi_inited.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                                                           std::memory_order_relaxed)) {
+  if VUNLIKELY (ShmGlobal::get().has_roudi_inited.load(std::memory_order_acquire)) {
     return;
   }
 
@@ -363,7 +363,6 @@ void ShmFactory::init_roudi(const std::string& config_path, int memory_strategy,
 
     if VUNLIKELY (parse_result.has_error()) {
       VLOG_E("ShmFactory: Failed to parse RouDi config file: ", config_path, ".");
-      ShmGlobal::get().has_roudi_inited.store(false, std::memory_order_release);
       return;
     }
 
@@ -425,6 +424,7 @@ void ShmFactory::init_roudi(const std::string& config_path, int memory_strategy,
   ShmGlobal::get().roudi_components.emplace(config);
   ShmGlobal::get().roudi.emplace(ShmGlobal::get().roudi_components.value().rouDiMemoryManager,
                                  ShmGlobal::get().roudi_components.value().portManager, parameters);
+  ShmGlobal::get().has_roudi_inited.store(true, std::memory_order_release);
 #else
   (void)config_path;
   (void)memory_strategy;
@@ -524,11 +524,9 @@ void ShmFactory::deinit_runtime() {
 void ShmFactory::deinit_roudi() {
 #ifdef VLINK_SUPPORT_SHM_ROUDI
   static auto& global_instance = ShmGlobal::get();
+  std::lock_guard roudi_lock(global_instance.roudi_mtx);
 
-  bool expected = true;
-
-  if VLIKELY (global_instance.has_roudi_inited.compare_exchange_strong(expected, false, std::memory_order_acq_rel,
-                                                                       std::memory_order_relaxed)) {
+  if VLIKELY (global_instance.has_roudi_inited.exchange(false, std::memory_order_acq_rel)) {
     global_instance.roudi.reset();
     global_instance.roudi_components.reset();
   }
