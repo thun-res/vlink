@@ -737,6 +737,20 @@ VLINK_EXPORT bool skip_tlv_value(Reader& reader, uint8_t wire_type, size_t confi
 VLINK_EXPORT void report_check_available_failure() noexcept;
 VLINK_EXPORT bool prepare_destination(Bytes& des, size_t size, uint8_t offset) noexcept;
 
+template <typename T>
+inline bool check_struct_available(const T& value) noexcept {
+  if constexpr (VLINK_HAS_MEMBER(T, is_vlink_someip_type()) && VLINK_HAS_MEMBER(T, check_available())) {
+    static_assert(noexcept(value.check_available()), "SOME/IP check_available() must be noexcept.");
+
+    if VUNLIKELY (!value.check_available()) {
+      report_check_available_failure();
+      return false;
+    }
+  }
+
+  return true;
+}
+
 }  // namespace detail
 
 template <typename T>
@@ -1235,14 +1249,8 @@ inline bool write_value(Writer& writer, const T& value) noexcept {
   } else if constexpr (VLINK_HAS_MEMBER(ValueType, is_vlink_someip_type())) {
     static constexpr size_t kStructLength = get_struct_length<ValueType>();
 
-    if constexpr (VLINK_HAS_MEMBER(ValueType, check_available())) {
-      static_assert(noexcept(value.check_available()), "SOME/IP check_available() must be noexcept.");
-
-      if VUNLIKELY (!value.check_available()) {
-        detail::report_check_available_failure();
-
-        return false;
-      }
+    if VUNLIKELY (!detail::check_struct_available(value)) {
+      return false;
     }
 
     size_t length_position = 0U;
@@ -2235,6 +2243,10 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
   if constexpr (kWireType != kComplexWireType) {
     return detail::write_tag(writer, kWireType, DataIdT) && write_value(writer, value);
   } else {
+    if VUNLIKELY (!detail::check_struct_available(value)) {
+      return false;
+    }
+
     const auto write_body = [&value](Writer& target) noexcept {
       if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, Bytes>) {
         return detail::write_value_body(target, value, MaxT);
