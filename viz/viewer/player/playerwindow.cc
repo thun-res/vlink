@@ -2302,14 +2302,14 @@ void PlayerWindow::kill_proxy_clients() {
   kill_monitor.waitForFinished(1000);
 #else
   int ret = 0;
-  ret += std::system(QString("killall -q -9 eproto >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 efbs >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 bag >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 monitor >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-eproto >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-efbs >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-bag >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-monitor >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 eproto >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 efbs >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 bag >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 monitor >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-eproto >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-efbs >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-bag >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-monitor >/dev/null 2>&1").toUtf8());
   (void)ret;
 #endif
 }

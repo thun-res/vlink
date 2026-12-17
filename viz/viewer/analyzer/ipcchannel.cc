@@ -60,7 +60,6 @@ IpcChannel::IpcChannel(QObject* parent) : QObject{parent} {
   }
 
   hstdin_dup_ = duplicated;
-  ::CloseHandle(hstdin);
 
   thread_ = std::thread([this, pipe_handle = duplicated]() {
     char buffer[64];
