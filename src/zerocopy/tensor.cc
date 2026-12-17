@@ -728,24 +728,40 @@ bool Tensor::check_bool_data(const uint8_t* data, size_t count) noexcept {
 
   size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && !defined(XSIMD_NO_SUPPORTED_ARCHITECTURE) && (!XSIMD_WITH_AVX2 || defined(__clang__))
+#if defined(VLINK_ENABLE_SIMD) && !defined(XSIMD_NO_SUPPORTED_ARCHITECTURE)
   using Batch = xsimd::batch<uint8_t>;
 
-  for (; count - i >= 2 * Batch::size; i += 2 * Batch::size) {
-    const auto values = Batch::load_unaligned(data + i) | Batch::load_unaligned(data + i + Batch::size);
+  if VUNLIKELY (count != 0 && data[0] > 1U) {
+    return false;
+  }
 
-    if VUNLIKELY (xsimd::any(values > 1U)) {
+  for (; count - i >= 4 * Batch::size; i += 4 * Batch::size) {
+    const auto a = Batch::load_unaligned(data + i) | Batch::load_unaligned(data + i + Batch::size);
+    const auto b =
+        Batch::load_unaligned(data + i + 2 * Batch::size) | Batch::load_unaligned(data + i + 3 * Batch::size);
+
+    if VUNLIKELY (xsimd::any((a | b) > 1U)) {
       return false;
     }
   }
 
-  if (count - i >= Batch::size) {
+  for (; count - i >= Batch::size; i += Batch::size) {
     if VUNLIKELY (xsimd::any(Batch::load_unaligned(data + i) > 1U)) {
       return false;
     }
-
-    i += Batch::size;
   }
+
+  if (count >= Batch::size) {
+    return i == count || !xsimd::any(Batch::load_unaligned(data + count - Batch::size) > 1U);
+  }
+
+#if XSIMD_WITH_AVX2
+  using Half = xsimd::make_sized_batch_t<uint8_t, 16>;
+
+  if (count >= Half::size && (Batch::size <= 2 * Half::size || count <= 2 * Half::size)) {
+    return !xsimd::any((Half::load_unaligned(data) | Half::load_unaligned(data + count - Half::size)) > 1U);
+  }
+#endif
 #endif
 
   return std::all_of(data + i, data + count, [](uint8_t value) { return value <= 1; });
