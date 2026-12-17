@@ -285,11 +285,16 @@ std::string Bytes::convert_to_hex_str(const uint8_t* value, size_t size) noexcep
 
   size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_SSSE3 && (!defined(__ANDROID__) || XSIMD_WITH_AVX2)
+#if defined(VLINK_ENABLE_SIMD) && \
+    (XSIMD_WITH_NEON64 || (XSIMD_WITH_SSSE3 && (!defined(__ANDROID__) || XSIMD_WITH_AVX2)))
+#if XSIMD_WITH_NEON64
+  using Batch = xsimd::batch<uint8_t, xsimd::neon64>;
+#else
   using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
   using Arch = Batch::arch_type;
   using First = xsimd::batch_constant<uint8_t, Arch, 0, 1, 16, 2, 3, 16, 4, 5, 16, 6, 7, 16, 8, 9, 16, 10>;
   using Last = xsimd::batch_constant<uint8_t, Arch, 16, 6, 7, 16, 8, 9, 16, 10, 11, 16, 12, 13, 16, 14, 15, 16>;
+#endif
 
   static constexpr uint8_t kDigits[] = "0123456789ABCDEF";
   const auto digits = Batch::load_unaligned(kDigits);
@@ -300,11 +305,16 @@ std::string Bytes::convert_to_hex_str(const uint8_t* value, size_t size) noexcep
     const auto low = xsimd::swizzle(digits, bytes & 15U);
     auto* output = reinterpret_cast<uint8_t*>(str.data() + i * kCount);
 
+#if XSIMD_WITH_NEON64
+    const uint8x16x3_t triplets = {{high, low, Batch(' ')}};
+    vst3q_u8(output, triplets);
+#else
     for (const auto& pairs : {xsimd::zip_lo(high, low), xsimd::zip_hi(high, low)}) {
       xsimd::shuffle(pairs, Batch(' '), First{}).store_unaligned(output);
       xsimd::shuffle(pairs, Batch(' '), Last{}).store_unaligned(output + 8);
       output += 24;
     }
+#endif
   }
 #endif
 
@@ -334,13 +344,20 @@ Bytes Bytes::reverse_order(const Bytes& target) noexcept {
 
 #if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
   using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
-  using Reverse = xsimd::batch_constant<uint16_t, Batch::arch_type, 7, 6, 5, 4, 3, 2, 1, 0>;
 
   for (; size - i >= Batch::size; i += Batch::size) {
     const auto bytes = Batch::load_unaligned(target.data() + size - i - Batch::size);
+
+#if XSIMD_WITH_SSSE3
+    using Reverse =
+        xsimd::batch_constant<uint8_t, Batch::arch_type, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0>;
+    xsimd::swizzle(bytes, Reverse{}).store_unaligned(result.data() + i);
+#else
+    using Reverse = xsimd::batch_constant<uint16_t, Batch::arch_type, 7, 6, 5, 4, 3, 2, 1, 0>;
     const auto words = xsimd::bitwise_cast<uint16_t>(bytes);
     const auto reversed = xsimd::swizzle((words << 8) | (words >> 8), Reverse{});
     xsimd::bitwise_cast<uint8_t>(reversed).store_unaligned(result.data() + i);
+#endif
   }
 #endif
 
@@ -356,8 +373,8 @@ std::string Bytes::encode_to_base64(const Bytes& target) noexcept {
     return std::string();
   }
 
-  std::string encoded;
-  encoded.reserve(((target.size() + 2U) / 3U) * 4U);
+  std::string encoded(((target.size() + 2U) / 3U) * 4U, '=');
+  auto* output = reinterpret_cast<uint8_t*>(encoded.data());
 
   const auto* data = target.begin();
   const auto* end = target.end();
@@ -366,10 +383,14 @@ std::string Bytes::encode_to_base64(const Bytes& target) noexcept {
   using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
   using Expand = xsimd::batch_constant<uint8_t, Batch::arch_type, 2, 1, 0, 0, 5, 4, 3, 0, 8, 7, 6, 0, 11, 10, 9, 0>;
 
-  if (is_little_endian() && target.size() >= Batch::size) {
+#if defined(__QNX__) && XSIMD_WITH_SSE2 && !XSIMD_WITH_SSSE3
+  constexpr size_t kMinSize = 2U * Batch::size;
+#else
+  constexpr size_t kMinSize = Batch::size;
+#endif
+
+  if (is_little_endian() && target.size() >= kMinSize) {
     const size_t blocks = (target.size() - 4U) / 12U;
-    encoded.resize(blocks * Batch::size);
-    auto* output = reinterpret_cast<uint8_t*>(encoded.data());
 
     for (size_t i = 0; i < blocks; ++i, data += 12U) {
       const auto bytes = Batch::load_unaligned(data);
@@ -382,28 +403,27 @@ std::string Bytes::encode_to_base64(const Bytes& target) noexcept {
       const auto rest = xsimd::select(index < 62U, index - 52U + '0', symbols);
       xsimd::select(index < 52U, letters, rest).store_unaligned(output + i * Batch::size);
     }
+
+    output += blocks * Batch::size;
   }
 #endif
 
-  uint32_t val = 0;
-  int valb = -6;
+  for (; end - data >= 3; data += 3, output += 4) {
+    output[0] = kBase64Table[data[0] >> 2];
+    output[1] = kBase64Table[((data[0] & 3U) << 4) | (data[1] >> 4)];
+    output[2] = kBase64Table[((data[1] & 15U) << 2) | (data[2] >> 6)];
+    output[3] = kBase64Table[data[2] & 63U];
+  }
 
-  for (; data != end; ++data) {
-    val = (val << 8) + *data;
-    valb += 8;
+  if (data != end) {
+    const uint8_t second = end - data == 2 ? data[1] : 0;
+    output[0] = kBase64Table[data[0] >> 2];
+    output[1] = kBase64Table[((data[0] & 3U) << 4) | (second >> 4)];
 
-    while (valb >= 0) {
-      encoded.push_back(kBase64Table[(val >> valb) & 0x3F]);
-      valb -= 6;
+    if (end - data == 2) {
+      output[2] = kBase64Table[(second & 15U) << 2];
     }
   }
-
-  if (valb > -6) {
-    encoded.push_back(kBase64Table[((val << 8) >> (valb + 8)) & 0x3F]);
-  }
-
-  size_t padding = (4 - (encoded.size() % 4)) % 4;
-  encoded.append(padding, '=');
 
   return encoded;
 }
@@ -456,7 +476,9 @@ Bytes Bytes::decode_from_base64(const std::string& target) noexcept {
   const size_t decode_size = first_padding == std::string::npos ? target.size() : first_padding;
   size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_NEON || XSIMD_WITH_AVX2 || (XSIMD_WITH_SSE2 && !defined(__ANDROID__)))
+#if defined(VLINK_ENABLE_SIMD) &&          \
+    (XSIMD_WITH_NEON || XSIMD_WITH_AVX2 || \
+     (XSIMD_WITH_SSE2 && !defined(__ANDROID__) && (XSIMD_WITH_SSSE3 || defined(__clang__) || !defined(__GNUC__))))
   using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
   using Pack = xsimd::batch_constant<uint8_t, Batch::arch_type, 2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0>;
 
@@ -482,6 +504,21 @@ Bytes Bytes::decode_from_base64(const std::string& target) noexcept {
     }
   }
 #endif
+
+  for (; decode_size - i >= 4U; i += 4U) {
+    const int a = kTable[static_cast<uint8_t>(target[i])];
+    const int b = kTable[static_cast<uint8_t>(target[i + 1U])];
+    const int c = kTable[static_cast<uint8_t>(target[i + 2U])];
+    const int d = kTable[static_cast<uint8_t>(target[i + 3U])];
+
+    if VUNLIKELY ((a | b | c | d) < 0) {
+      return Bytes();
+    }
+
+    output[output_index++] = static_cast<uint8_t>((a << 2) | (b >> 4));
+    output[output_index++] = static_cast<uint8_t>((b << 4) | (c >> 2));
+    output[output_index++] = static_cast<uint8_t>((c << 6) | d);
+  }
 
   for (; i < decode_size; ++i) {
     auto c = target[i];
