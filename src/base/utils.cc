@@ -1321,7 +1321,18 @@ bool set_thread_name(const std::string& name, std::thread* thread) noexcept {
 #ifdef _WIN32
   const auto wname = Helpers::string_to_wstring(name);
   return SUCCEEDED(::SetThreadDescription(windows_thread_handle(thread), wname.c_str()));
-#elif defined(__linux__) || defined(__QNX__)
+#elif defined(__linux__)
+  const auto handle = thread ? thread->native_handle() : ::pthread_self();
+
+  if VUNLIKELY (name.size() > 15U) {
+    char truncated[16];
+    std::memcpy(truncated, name.data(), 15U);
+    truncated[15] = '\0';
+    return ::pthread_setname_np(handle, truncated) == 0;
+  }
+
+  return ::pthread_setname_np(handle, name.c_str()) == 0;
+#elif defined(__QNX__)
   const auto handle = thread ? thread->native_handle() : ::pthread_self();
   return ::pthread_setname_np(handle, name.c_str()) == 0;
 #else
@@ -2471,13 +2482,15 @@ int32_t get_timezone_diff() noexcept {
   return -bias;
 #else
   std::time_t now = std::time(nullptr);
-  std::tm local_tm = *std::localtime(&now);
+  std::tm local_tm{};
+  ::localtime_r(&now, &local_tm);
 #ifdef __APPLE__
   return local_tm.tm_gmtoff / 60;
 #else
-  std::tm gm_tm = *std::gmtime(&now);
+  std::tm gm_tm{};
+  ::gmtime_r(&now, &gm_tm);
   gm_tm.tm_isdst = local_tm.tm_isdst;
-  int diff_seconds = std::mktime(&local_tm) - std::mktime(&gm_tm);
+  int diff_seconds = static_cast<int>(std::mktime(&local_tm) - std::mktime(&gm_tm));
 
   return diff_seconds / 60;
 #endif

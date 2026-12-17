@@ -643,6 +643,7 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
   std::vector<uint8_t> stderr_buffer;
   size_t stdout_offset{0};
   size_t stderr_offset{0};
+  uint64_t read_seq{0};
   std::mutex buffer_mtx;
 
   std::mutex state_mtx;
@@ -1045,11 +1046,8 @@ bool Process::wait_for_finished(int msecs) {
 bool Process::wait_for_ready_read(int msecs) {
   const auto run_id = impl_->run_id.load(std::memory_order_acquire);
   const auto start_time = std::chrono::steady_clock::now();
-  const auto buffered_size = [this]() {
-    return impl_->stdout_buffer.size() - impl_->stdout_offset + impl_->stderr_buffer.size() - impl_->stderr_offset;
-  };
   std::unique_lock lock(impl_->buffer_mtx);
-  const auto initial_size = buffered_size();
+  const auto initial_seq = impl_->read_seq;
 
 #ifdef _WIN32
   lock.unlock();
@@ -1058,7 +1056,7 @@ bool Process::wait_for_ready_read(int msecs) {
 #endif
 
   while (impl_->run_id.load(std::memory_order_acquire) == run_id) {
-    if (buffered_size() > initial_size) {
+    if (impl_->read_seq != initial_seq) {
       return true;
     }
 
@@ -1972,6 +1970,10 @@ Process::ReadResult Process::read_from_pipes(ReadChannel channel) {
 
   if (channel != ReadChannel::kStdout) {
     drain_pipe(stderr_read, impl_->stderr_buffer, impl_->stderr_offset, impl_->stderr_closed, result.has_stderr_data);
+  }
+
+  if (result.has_stdout_data || result.has_stderr_data) {
+    ++impl_->read_seq;
   }
 
   if VUNLIKELY (result.truncated) {

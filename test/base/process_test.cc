@@ -2082,6 +2082,37 @@ TEST_SUITE("base-Process") {
     CHECK_FALSE(proc.is_running());
   }
 
+  TEST_CASE("wait_for_ready_read detects new output even when existing buffered output is consumed") {
+    Process proc;
+    proc.set_process_mode(Process::kSeparateMode);
+    bool second_ready = false;
+    std::mutex consumed_mtx;
+    std::string consumed;
+
+    proc.register_state_changed_callback([&](Process::State state) {
+      if (state == Process::kRunningState) {
+        while (proc.bytes_available_stdout() < 21u) {
+          REQUIRE(proc.wait_for_ready_read(2000));
+        }
+
+        proc.register_ready_read_stdout_callback([&]() {
+          std::string chunk;
+          (void)proc.read_all_output(chunk);
+          std::lock_guard lock(consumed_mtx);
+          consumed += chunk;
+        });
+        REQUIRE_EQ(proc.write("go\n", 2000), 3u);
+        second_ready = proc.wait_for_ready_read(2000);
+      }
+    });
+
+    proc.start("/bin/sh", {"-c", "printf 'initial_buffer_bytes\\n'; read line; printf 'x\\n'"});
+    REQUIRE(proc.wait_for_finished(3000));
+    proc.close();
+    CHECK(second_ready);
+    CHECK_EQ(consumed, "initial_buffer_bytes\nx\n");
+  }
+
 #endif
 }
 

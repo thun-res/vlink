@@ -332,7 +332,10 @@ void WheelTimer::run(Impl& impl) {
       break;
     }
 
+    bool was_paused = false;
+
     while (impl.paused_flag.load(std::memory_order_acquire) && !impl.stop_flag.load(std::memory_order_acquire)) {
+      was_paused = true;
       impl.cv.wait(lock);
     }
 
@@ -341,6 +344,10 @@ void WheelTimer::run(Impl& impl) {
     }
 
     auto now = std::chrono::steady_clock::now();
+
+    if VUNLIKELY (was_paused) {
+      next_tick = now + interval;
+    }
 
     if (now < next_tick) {
       impl.cv.wait_until(lock, next_tick, [&impl]() -> bool {
