@@ -659,6 +659,21 @@ TEST_SUITE("ddsr-field") {
 }
 
 TEST_SUITE("ddsr-qos") {
+  TEST_CASE("network priority can be set before creating readers and writers") {
+    MESSAGE("[ddsr-qos] network priority can be set before creating readers and writers");
+
+    DdsrTransport transport("ddsr/qos/priority");
+    Publisher<int> pub(transport, InitType::kWithoutInit);
+    Subscriber<int> sub(transport, InitType::kWithoutInit);
+
+    REQUIRE(pub.set_network_priority(6));
+    REQUIRE(sub.set_network_priority(0));
+    REQUIRE(pub.init());
+    REQUIRE(sub.init());
+    REQUIRE(sub.listen([](const int&) {}));
+    CHECK(pub.wait_for_subscribers(kDdsrDiscoveryTimeout));
+  }
+
   TEST_CASE("latency and lost tracking can be enabled and disabled") {
     MESSAGE("[ddsr-qos] latency and lost tracking can be enabled and disabled");
 

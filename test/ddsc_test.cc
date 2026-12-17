@@ -1693,6 +1693,31 @@ TEST_SUITE("ddsc-field") {
 }
 
 TEST_SUITE("ddsc-qos") {
+  TEST_CASE("network priority preserves default partition matching") {
+    MESSAGE("[ddsc-qos] network priority preserves default partition matching");
+
+    std::atomic<int> received{0};
+    DdscTransport transport("ddsc/qos/priority");
+    Publisher<int> pub(transport, InitType::kWithoutInit);
+    Subscriber<int> sub(transport, InitType::kWithoutInit);
+    Subscriber<int> other(transport, InitType::kWithoutInit);
+
+    REQUIRE(pub.set_network_priority(6));
+    CHECK_FALSE(pub.set_network_priority(-1));
+    CHECK_FALSE(pub.set_network_priority(8));
+    REQUIRE(sub.set_network_priority(6));
+    REQUIRE(pub.init());
+    REQUIRE(sub.init());
+    REQUIRE(other.init());
+    CHECK_FALSE(pub.set_network_priority(0));
+
+    REQUIRE(sub.listen([&](const int& value) { received.fetch_add(value); }));
+    REQUIRE(other.listen([&](const int& value) { received.fetch_add(value); }));
+    REQUIRE(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    CHECK(common_test::wait_until([&] { return received.load() == 2; }, 3s));
+  }
+
   TEST_CASE("best-effort named qos profile delivers messages") {
     MESSAGE("[ddsc-qos] best-effort named qos profile delivers messages");
 

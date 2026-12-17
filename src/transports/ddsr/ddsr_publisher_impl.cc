@@ -65,8 +65,8 @@ void DdsrPublisherImpl::init() {
 
   listener_.emplace(this);
 
-  writer_ =
-      DdsrFactory::create_datawriter(init_impl_type, transport_, publisher_.get(), topic_.get(), listener_->get_ptr());
+  writer_ = DdsrFactory::create_datawriter(init_impl_type, transport_, publisher_.get(), topic_.get(),
+                                           listener_->get_ptr(), get_network_priority());
 }
 
 void DdsrPublisherImpl::deinit() {

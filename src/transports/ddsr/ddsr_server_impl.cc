@@ -131,7 +131,7 @@ void DdsrServerImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsrFactory::create_datawriter(kServer, transport_, publisher_.get(), topic_resp_.get(),
-                                             writer_listener_->get_ptr());
+                                             writer_listener_->get_ptr(), get_network_priority());
 
     if VUNLIKELY (!writer_) {
       VLOG_E("DdsrServer: Create datawriter failed.");
@@ -231,7 +231,7 @@ bool DdsrServerImpl::listen(ReqRespCallback&& callback) {
   reader_listener_.emplace(this);
 
   reader_ = DdsrFactory::create_datareader(kServer, transport_, subscriber_.get(), topic_req_.get(),
-                                           reader_listener_->get_ptr());
+                                           reader_listener_->get_ptr(), get_network_priority());
 
   if VUNLIKELY (!reader_) {
     reader_listener_.reset();

@@ -119,7 +119,7 @@ void DdscServerImpl::init() {
       VLOG_F("Create method topic failed: ", transport_.topic, ".");
     }
 
-    publisher_ = DdscFactory::create_publisher(kServer, transport_, participant_.get());
+    publisher_ = DdscFactory::create_publisher(kServer, transport_, participant_.get(), get_network_priority());
 
     if VUNLIKELY (!publisher_) {
       VLOG_F("Create publisher failed.");
@@ -141,7 +141,7 @@ void DdscServerImpl::init() {
     }
   }
 
-  subscriber_ = DdscFactory::create_subscriber(kServer, transport_, participant_.get());
+  subscriber_ = DdscFactory::create_subscriber(kServer, transport_, participant_.get(), get_network_priority());
 
   if VUNLIKELY (!subscriber_) {
     VLOG_F("Create subscriber failed.");

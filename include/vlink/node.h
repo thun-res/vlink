@@ -346,6 +346,15 @@ class Node {
   void register_status_handler(StatusCallback&& callback);
 
   /**
+   * @brief Sets the network priority before initialization.
+   *
+   * @param priority  Network priority in the range 0--7.
+   * @return @c false for an invalid priority, an unsupported endpoint or
+   *         a node that is no longer idle.
+   */
+  [[nodiscard]] bool set_network_priority(int32_t priority);
+
+  /**
    * @brief Sets a transport-specific string-keyed property.
    *
    * @details

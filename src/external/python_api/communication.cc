@@ -381,6 +381,8 @@ static void bind_node_common(ClassT& cls) {
            "are immutable; call deinit(), update them, then init().")
       .def("get_schema_type", &NodeT::get_schema_type)
       .def("get_transport_type", &NodeT::get_transport_type)
+      .def("set_network_priority", &NodeT::set_network_priority, "priority"_a,
+           "Set the network priority (0-7) before init().")
       .def("set_property", &NodeT::set_property, "key"_a, "value"_a)
       .def("get_property", &NodeT::get_property, "key"_a)
       .def("set_discovery_enabled", &NodeT::set_discovery_enabled, "enable"_a)

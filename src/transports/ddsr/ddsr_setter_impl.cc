@@ -55,7 +55,8 @@ void DdsrSetterImpl::init() {
 
   listener_.emplace(this);
 
-  writer_ = DdsrFactory::create_datawriter(kSetter, transport_, publisher_.get(), topic_.get(), listener_->get_ptr());
+  writer_ = DdsrFactory::create_datawriter(kSetter, transport_, publisher_.get(), topic_.get(), listener_->get_ptr(),
+                                           get_network_priority());
 }
 
 void DdsrSetterImpl::deinit() {

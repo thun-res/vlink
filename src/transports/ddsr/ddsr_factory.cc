@@ -401,7 +401,7 @@ std::shared_ptr<ddsr::Subscriber> DdsrFactory::create_subscriber(uint8_t type, c
 
 std::shared_ptr<ddsr::DataWriter> DdsrFactory::create_datawriter(uint8_t type, const DdsrTransport& transport,
                                                                  ddsr::Publisher* publisher, ddsr::Topic* topic,
-                                                                 DDS_DataWriterListener* listener) {
+                                                                 DDS_DataWriterListener* listener, int32_t priority) {
   static auto& factory = DdsrFactory::get();
 
   const auto& dds_qos_ext = get_qos_ext(transport.qos_ext, "writer");
@@ -413,12 +413,22 @@ std::shared_ptr<ddsr::DataWriter> DdsrFactory::create_datawriter(uint8_t type, c
 
   std::shared_ptr<ddsr::DataWriter> ptr;
 
-  if (dds_qos_ext.empty()) {
+  if (dds_qos_ext.empty() || priority >= 0) {
     DDS_DataWriterQos dds_qos;
     DDS_DataWriterQos_initialize(&dds_qos);
     DDS_DataWriterQos_get_defaultI(&dds_qos);
 
-    if (transport.qos.empty()) {
+    if (!dds_qos_ext.empty()) {
+      auto ret = DDS_DomainParticipantFactory_get_datawriter_qos_from_profile_w_topic_name(
+          factory.dds_factory_, &dds_qos, DDS_BUILTIN_QOS_LIB, dds_qos_ext.c_str(),
+          DDS_TopicDescription_get_name(DDS_Topic_as_topicdescription(topic->entity)));
+
+      if VUNLIKELY (ret != DDS_RETCODE_OK) {
+        VLOG_E("DdsrFactory: Failed to load writer QoS profile [", dds_qos_ext, "].");
+        DDS_DataWriterQos_finalize(&dds_qos);
+        return nullptr;
+      }
+    } else if (transport.qos.empty()) {
       if ((type & kPublisher) || (type & kSubscriber)) {
         convert_qos(dds_qos, factory.default_event_qos_, transport.depth);
       } else if ((type & kClient) || (type & kServer)) {
@@ -428,6 +438,10 @@ std::shared_ptr<ddsr::DataWriter> DdsrFactory::create_datawriter(uint8_t type, c
       }
     } else {
       convert_qos(dds_qos, DdsrTransport::find_qos(transport.qos), transport.depth);
+    }
+
+    if (priority >= 0) {
+      dds_qos.transport_priority.value = priority;
     }
 
     ptr = std::make_shared<ddsr::DataWriter>(publisher->entity, topic->entity, listener, &dds_qos);
@@ -447,7 +461,7 @@ std::shared_ptr<ddsr::DataWriter> DdsrFactory::create_datawriter(uint8_t type, c
 
 std::shared_ptr<ddsr::DataReader> DdsrFactory::create_datareader(uint8_t type, const DdsrTransport& transport,
                                                                  ddsr::Subscriber* subscriber, ddsr::Topic* topic,
-                                                                 DDS_DataReaderListener* listener) {
+                                                                 DDS_DataReaderListener* listener, int32_t priority) {
   static auto& factory = DdsrFactory::get();
 
   const auto& dds_qos_ext = get_qos_ext(transport.qos_ext, "reader");
@@ -459,12 +473,22 @@ std::shared_ptr<ddsr::DataReader> DdsrFactory::create_datareader(uint8_t type, c
 
   std::shared_ptr<ddsr::DataReader> ptr;
 
-  if (dds_qos_ext.empty()) {
+  if (dds_qos_ext.empty() || priority >= 0) {
     DDS_DataReaderQos dds_qos;
     DDS_DataReaderQos_initialize(&dds_qos);
     DDS_DataReaderQos_get_defaultI(&dds_qos);
 
-    if (transport.qos.empty()) {
+    if (!dds_qos_ext.empty()) {
+      auto ret = DDS_DomainParticipantFactory_get_datareader_qos_from_profile_w_topic_name(
+          factory.dds_factory_, &dds_qos, DDS_BUILTIN_QOS_LIB, dds_qos_ext.c_str(),
+          DDS_TopicDescription_get_name(DDS_Topic_as_topicdescription(topic->entity)));
+
+      if VUNLIKELY (ret != DDS_RETCODE_OK) {
+        VLOG_E("DdsrFactory: Failed to load reader QoS profile [", dds_qos_ext, "].");
+        DDS_DataReaderQos_finalize(&dds_qos);
+        return nullptr;
+      }
+    } else if (transport.qos.empty()) {
       if ((type & kPublisher) || (type & kSubscriber)) {
         convert_qos(dds_qos, factory.default_event_qos_, transport.depth);
       } else if ((type & kClient) || (type & kServer)) {
@@ -474,6 +498,10 @@ std::shared_ptr<ddsr::DataReader> DdsrFactory::create_datareader(uint8_t type, c
       }
     } else {
       convert_qos(dds_qos, DdsrTransport::find_qos(transport.qos), transport.depth);
+    }
+
+    if (priority >= 0) {
+      dds_qos.transport_priority.value = priority;
     }
 
     ptr = std::make_shared<ddsr::DataReader>(subscriber->entity, topic->entity, listener, &dds_qos);

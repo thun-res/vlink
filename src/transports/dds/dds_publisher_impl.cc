@@ -72,7 +72,7 @@ void DdsPublisherImpl::init() {
   listener_.emplace(this);
 
   writer_ = DdsFactory::create_datawriter(init_impl_type, transport_, publisher_.get(), topic_.get(),
-                                          &listener_.value(), is_cdr_type);
+                                          &listener_.value(), is_cdr_type, get_network_priority());
 
   if VUNLIKELY (!writer_) {
     VLOG_F("Create datawriter failed.");

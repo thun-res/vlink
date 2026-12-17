@@ -232,7 +232,7 @@ void DdsServerImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsFactory::create_datawriter(kServer, transport_, publisher_.get(), topic_resp_.get(),
-                                            &writer_listener_.value(), is_cdr_type);
+                                            &writer_listener_.value(), is_cdr_type, get_network_priority());
 
     if VUNLIKELY (!writer_) {
       VLOG_F("Create datawriter failed.");

@@ -154,7 +154,7 @@ void DdsrClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsrFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
+                                             writer_listener_->get_ptr(), get_network_priority());
 
     if VLIKELY (writer_) {
       DDS_GUID_t writer_guid{};
@@ -169,7 +169,7 @@ void DdsrClientImpl::init() {
     reader_listener_.emplace(this);
 
     reader_ = DdsrFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
-                                             reader_listener_->get_ptr());
+                                             reader_listener_->get_ptr(), get_network_priority());
   } else {
     topic_req_ = DdsrFactory::create_topic(kServer | kClient, transport_, participant_.get());
 
@@ -178,7 +178,7 @@ void DdsrClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsrFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
+                                             writer_listener_->get_ptr(), get_network_priority());
   }
 
   quit_flag_.store(false, std::memory_order_release);

@@ -248,7 +248,7 @@ void DdsClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                            &writer_listener_.value(), is_cdr_type);
+                                            &writer_listener_.value(), is_cdr_type, get_network_priority());
 
     if VUNLIKELY (!writer_) {
       VLOG_F("Create datawriter failed.");
@@ -277,7 +277,7 @@ void DdsClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                            &writer_listener_.value(), is_cdr_type);
+                                            &writer_listener_.value(), is_cdr_type, get_network_priority());
 
     if VUNLIKELY (!writer_) {
       VLOG_F("Create datawriter failed.");

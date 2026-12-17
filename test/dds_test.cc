@@ -1840,6 +1840,23 @@ TEST_SUITE("dds-field") {
 }
 
 TEST_SUITE("dds-qos") {
+  TEST_CASE("network priority is accepted only for writers before init") {
+    MESSAGE("[dds-qos] network priority is accepted only for writers before init");
+
+    DdsTransport transport("dds/qos/priority");
+    Publisher<int> pub(transport, InitType::kWithoutInit);
+    Subscriber<int> sub(transport, InitType::kWithoutInit);
+    Server<int> server(transport, InitType::kWithoutInit);
+    Server<int, int> rpc(transport, InitType::kWithoutInit);
+
+    CHECK_FALSE(server.set_network_priority(6));
+    CHECK(rpc.set_network_priority(6));
+    REQUIRE(pub.set_network_priority(6));
+    CHECK_FALSE(sub.set_network_priority(6));
+    REQUIRE(pub.init());
+    CHECK_FALSE(pub.set_network_priority(0));
+  }
+
   TEST_CASE("latency and lost tracking can be enabled and disabled") {
     MESSAGE("[dds-qos] latency and lost tracking can be enabled and disabled");
 

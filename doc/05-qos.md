@@ -138,6 +138,15 @@ vlink::Publisher<MyMsg> pub(transport);
 
 `register_qos` 之外的进阶配置仅限 DDS 家族：在运行期组装每个 endpoint 各自 QoS 的 per-entity 属性映射 `qos_ext`（与命名 profile 的 `qos` 字段互斥，二者同时非空会令 `is_valid()` 为 `false`），以及加载 Fast-DDS XML profile 的 `load_global_qos_file`。这些由对应的 `*Transport` 提供，详见 [传输后端与 URL](04-transport.md) 所述 DDS 系列的扩展 QoS 形式。
 
+**网络优先级**。以 `InitType::kWithoutInit` 创建节点，在 `init()` 前调用 `set_network_priority(0–7)`。Python 对应 `auto_init=False`。未设置时沿用原配置。越界、节点非空闲或端点不支持时返回 `false`，保留原值。
+
+- `dds://` 的 Publisher、Setter、Client 和有回复的 Server 在加载默认或指定的 QoS 后设置 `DataWriterQos::transport_priority().value`。能否打标取决于 Fast DDS 版本和传输实现。
+- `ddsc://` 保留默认空分区，另加数字分区供 Cyclone DDS 的 `PartitionMapping` 选择网络分区。Raw Ethernet 单播数据使用接收端公布的 VLAN 和 PCP，只设发布端无法指定数据帧的 PCP。
+- `ddsr://` 在创建 DataWriter 和 DataReader 时设置 `transport_priority.value`。IP 报文标记还需启用 RTI 传输层的优先级映射。
+- `zenoh://` 的 Publisher、Setter 和 Client 覆盖发布或请求的 `additions.priority`。等级 0–7 依次映射为 Zenoh 优先级 7、6、5、4、3、2、1、1。zenoh-c 可按原生优先级选择带 DSCP 标记的链路。
+
+返回 `true` 表示节点接受设置。实际报文标记依赖[后端配置](../examples/qos/README.md)，接口不配置交换机或时间调度。
+
 ---
 
 ## 🧪 5.7 各模型 QoS 示例

@@ -183,7 +183,8 @@ bool DdsrGetterImpl::listen(MsgCallback&& callback) {
 
   listener_.emplace(this);
 
-  reader_ = DdsrFactory::create_datareader(kGetter, transport_, subscriber_.get(), topic_.get(), listener_->get_ptr());
+  reader_ = DdsrFactory::create_datareader(kGetter, transport_, subscriber_.get(), topic_.get(), listener_->get_ptr(),
+                                           get_network_priority());
 
   if VUNLIKELY (!reader_) {
     listener_.reset();

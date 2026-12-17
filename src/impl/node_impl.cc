@@ -148,6 +148,7 @@ struct NodeImplHelper final {
   std::atomic_bool is_interrupted{false};
   std::atomic_bool reuse_enabled{true};
 
+  int32_t network_priority{-1};
   Transport::PropertiesMap property_map;
   std::shared_mutex mtx;
   std::shared_mutex status_mtx;
@@ -365,6 +366,33 @@ void NodeImpl::call_status(Status::BasePtr ptr) {
   } else {
     notify();
   }
+}
+
+bool NodeImpl::set_network_priority(int32_t priority) {
+  if (priority < 0 || priority > 7) {
+    return false;
+  }
+
+  if (transport_type == TransportType::kDds || transport_type == TransportType::kZenoh) {
+    if (impl_type == kServer) {
+      if (transport_type != TransportType::kDds || !static_cast<const ServerImpl*>(this)->is_resp_type) {
+        return false;
+      }
+    } else if (impl_type != kPublisher && impl_type != kSetter && impl_type != kClient) {
+      return false;
+    }
+  } else if (transport_type != TransportType::kDdsc && transport_type != TransportType::kDdsr) {
+    return false;
+  }
+
+  std::lock_guard lock(helper_->mtx);
+
+  if (init_state.load(std::memory_order_acquire) != InitState::kIdle) {
+    return false;
+  }
+
+  helper_->network_priority = priority;
+  return true;
 }
 
 void NodeImpl::set_property(const std::string& prop, const std::string& value) {
@@ -688,6 +716,11 @@ bool NodeImpl::defer_connection_update() {
   }
 
   return state != InitState::kReady;
+}
+
+int32_t NodeImpl::get_network_priority() const {
+  std::shared_lock lock(helper_->mtx);
+  return helper_->network_priority;
 }
 
 std::shared_ptr<NodeImpl::Attachment> NodeImpl::get_dds_attachment() const {

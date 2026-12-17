@@ -85,11 +85,11 @@ class DdsrFactory final {
 
   static std::shared_ptr<ddsr::DataWriter> create_datawriter(uint8_t type, const DdsrTransport& transport,
                                                              ddsr::Publisher* publisher, ddsr::Topic* topic,
-                                                             DDS_DataWriterListener* listener = nullptr);
+                                                             DDS_DataWriterListener* listener, int32_t priority);
 
   static std::shared_ptr<ddsr::DataReader> create_datareader(uint8_t type, const DdsrTransport& transport,
                                                              ddsr::Subscriber* subscriber, ddsr::Topic* topic,
-                                                             DDS_DataReaderListener* listener = nullptr);
+                                                             DDS_DataReaderListener* listener, int32_t priority);
 
   static bool write_data(DDS_DataWriter* writer, const Bytes& bytes, uint64_t id);
 

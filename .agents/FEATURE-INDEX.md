@@ -48,6 +48,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | 作用域与生效模型 | `include/vlink/extension/qos.h`(Doxygen 范本) | `doc/05` §5.1 |
 | 预定义 Profile 选型 | `include/vlink/extension/qos_profile.h` | `doc/05` §5.3 |
 | 子策略语义 / 自定义 Qos / 设置入口 | `include/vlink/extension/qos.h` | `doc/05` §5.4–§5.6 |
+| 网络优先级 / `set_network_priority` | `include/vlink/node.h`、`src/transports/{dds,ddsc,ddsr,zenoh}/` | `doc/05` §5.6 |
 | 各模型 QoS 示例、DDS 兼容性约束 | `examples/qos/` | `doc/05` §5.7/§5.8;速查 `doc/14` §14.6 |
 
 ## 5. 零拷贝

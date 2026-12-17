@@ -157,7 +157,8 @@ class DdsFactory final {
 
   static std::shared_ptr<dds::DataWriter> create_datawriter(uint8_t type, const DdsTransport& transport,
                                                             dds::Publisher* publisher, dds::Topic* topic,
-                                                            dds::DataWriterListener* listener, bool is_cdr_type);
+                                                            dds::DataWriterListener* listener, bool is_cdr_type,
+                                                            int32_t priority);
 
   static std::shared_ptr<dds::DataReader> create_datareader(uint8_t type, const DdsTransport& transport,
                                                             dds::Subscriber* subscriber, dds::Topic* topic,

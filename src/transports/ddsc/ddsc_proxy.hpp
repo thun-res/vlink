@@ -87,7 +87,7 @@ struct Topic {
 
 // Publisher
 struct Publisher {
-  explicit Publisher(dds_entity_t part);
+  Publisher(dds_entity_t part, int32_t priority);
 
   ~Publisher();
 
@@ -98,7 +98,7 @@ struct Publisher {
 
 // Subscriber
 struct Subscriber {
-  explicit Subscriber(dds_entity_t part);
+  Subscriber(dds_entity_t part, int32_t priority);
 
   ~Subscriber();
 

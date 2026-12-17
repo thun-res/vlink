@@ -1026,6 +1026,10 @@ Transport::PropertiesMap ZenohFactory::resolve_properties(ZenohTransport& transp
   return properties;
 }
 
+static z_priority_t convert_network_priority(int32_t priority) {
+  return static_cast<z_priority_t>(std::max(1, 7 - priority));
+}
+
 z_priority_t ZenohFactory::convert_priority(Qos::Additions::Priority priority) {
   switch (priority) {
     case Qos::Additions::kPriorityRealTime:
@@ -2118,7 +2122,7 @@ ZenohServer::ZenohServer(const ZenohID& id) {
 
   static auto& factory = ZenohFactory::get();
 
-  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties] = id;
+  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties, priority] = id;
 
   auto timeout_iter = properties.find("zenoh.deferred_timeout_ms");
 
@@ -2631,7 +2635,7 @@ ZenohClient::ZenohClient(const ZenohID& id) {
 
   static auto& factory = ZenohFactory::get();
 
-  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties] = id;
+  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties, priority] = id;
 
 #if VLINK_ZENOH_SHM_AVAILABLE
   shm_.configure(zenoh_shm_enabled_from(fragment, properties), zenoh_shm_blocking_from(properties),
@@ -2653,6 +2657,10 @@ ZenohClient::ZenohClient(const ZenohID& id) {
                                                                                      : Z_CONGESTION_CONTROL_DROP;
     priority_ = ZenohFactory::convert_priority(target_qos.additions.priority);
     is_express_ = target_qos.additions.is_express;
+  }
+
+  if (priority >= 0) {
+    priority_ = convert_network_priority(priority);
   }
 
   z_result_t ret = Z_EINVAL;
@@ -3100,7 +3108,7 @@ ZenohPublisher::ZenohPublisher(const ZenohID& id) {
 
   static auto& factory = ZenohFactory::get();
 
-  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties] = id;
+  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties, priority] = id;
 
 #if VLINK_ZENOH_SHM_AVAILABLE
   shm_.configure(zenoh_shm_enabled_from(fragment, properties), zenoh_shm_blocking_from(properties),
@@ -3130,6 +3138,10 @@ ZenohPublisher::ZenohPublisher(const ZenohID& id) {
 #if defined(Z_FEATURE_UNSTABLE_API)
     options_.reliability = ZenohFactory::convert_reliability(target_qos.reliability.kind);
 #endif
+  }
+
+  if (priority >= 0) {
+    options_.priority = convert_network_priority(priority);
   }
 
   session_ = factory.get_session(domain, zenoh_depth_from_qos(depth, target_qos), fragment, properties);
@@ -3493,7 +3505,7 @@ ZenohSubscriber::ZenohSubscriber(const ZenohID& id) {
 
   static auto& factory = ZenohFactory::get();
 
-  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties] = id;
+  const auto& [impl_type, address, event, domain, depth, qos, fragment, properties, priority] = id;
 
   topic_ = ZenohFactory::get_topic(address, event, domain);
 #ifdef VLINK_ENABLE_ZENOH_PICO

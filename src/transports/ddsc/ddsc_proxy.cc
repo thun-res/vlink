@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 
@@ -708,9 +709,23 @@ Topic::~Topic() {
   entity = 0;
 }
 
+static auto create_partition_qos(int32_t priority) {
+  std::unique_ptr<dds_qos_t, decltype(&dds_delete_qos)> qos(nullptr, dds_delete_qos);
+
+  if (priority >= 0) {
+    const auto name = std::to_string(priority);
+    const char* partitions[] = {name.c_str(), ""};
+    qos.reset(dds_create_qos());
+    dds_qset_partition(qos.get(), 2, partitions);
+  }
+
+  return qos;
+}
+
 // Publisher
-Publisher::Publisher(dds_entity_t part) {
-  entity = dds_create_publisher(part, nullptr, nullptr);
+Publisher::Publisher(dds_entity_t part, int32_t priority) {
+  auto qos = create_partition_qos(priority);
+  entity = dds_create_publisher(part, qos.get(), nullptr);
 
   if VUNLIKELY (entity <= 0) {
     CLOG_E("dds_create_publisher: %s.", dds_strretcode(-entity));
@@ -728,8 +743,9 @@ Publisher::~Publisher() {
 }
 
 // Subscriber
-Subscriber::Subscriber(dds_entity_t part) {
-  entity = dds_create_subscriber(part, nullptr, nullptr);
+Subscriber::Subscriber(dds_entity_t part, int32_t priority) {
+  auto qos = create_partition_qos(priority);
+  entity = dds_create_subscriber(part, qos.get(), nullptr);
 
   if VUNLIKELY (entity <= 0) {
     CLOG_E("dds_create_subscriber: %s.", dds_strretcode(-entity));

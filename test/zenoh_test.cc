@@ -1255,6 +1255,23 @@ TEST_SUITE("zenoh-field") {
 }
 
 TEST_SUITE("zenoh-qos") {
+  TEST_CASE("network priority separates publishers on the same key") {
+    MESSAGE("[zenoh-qos] network priority separates publishers on the same key");
+
+    ZenohTransport transport("zenoh/qos/priority", "data");
+    Publisher<int> pub(transport, InitType::kWithoutInit);
+    Publisher<int> other(transport, InitType::kWithoutInit);
+    Subscriber<int> sub(transport, InitType::kWithoutInit);
+
+    REQUIRE(pub.set_network_priority(7));
+    REQUIRE(other.set_network_priority(0));
+    CHECK_FALSE(sub.set_network_priority(6));
+    REQUIRE(pub.init());
+    REQUIRE(other.init());
+    CHECK_FALSE(pub.set_network_priority(0));
+    CHECK(pub.get_abstract_node() != other.get_abstract_node());
+  }
+
   TEST_CASE("latency and loss tracking can be enabled and disabled") {
     MESSAGE("[zenoh-qos] latency and loss tracking can be enabled and disabled");
 

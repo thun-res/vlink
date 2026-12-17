@@ -132,10 +132,10 @@ class DdscFactory final {
       uint8_t type, const DdscTransport& transport, ddsc::DomainParticipant* part);
 
   static std::shared_ptr<ddsc::Publisher> create_publisher(uint8_t type, const DdscTransport& transport,
-                                                           ddsc::DomainParticipant* part);
+                                                           ddsc::DomainParticipant* part, int32_t priority);
 
   static std::shared_ptr<ddsc::Subscriber> create_subscriber(uint8_t type, const DdscTransport& transport,
-                                                             ddsc::DomainParticipant* part);
+                                                             ddsc::DomainParticipant* part, int32_t priority);
 
   static std::shared_ptr<ddsc::DataWriter> create_datawriter(uint8_t type, const DdscTransport& transport,
                                                              ddsc::Publisher* publisher, ddsc::Topic* topic,
@@ -188,8 +188,8 @@ class DdscFactory final {
 
   using PartFilter = std::tuple<uint8_t, int32_t, Transport::PropertiesMap>;
   using TopicFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*>;
-  using PublisherFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*>;
-  using SubscriberFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*>;
+  using PublisherFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*, int32_t>;
+  using SubscriberFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*, int32_t>;
 
   struct DomainEntry final {
     dds_entity_t entity{0};

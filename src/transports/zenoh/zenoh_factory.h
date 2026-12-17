@@ -65,8 +65,8 @@ struct ZenohPayloadView;
 #endif
 
 using SessionID = std::tuple<int32_t, int32_t, std::string, Transport::PropertiesMap>;
-using ZenohID =
-    std::tuple<uint8_t, std::string, std::string, int32_t, int32_t, std::string, std::string, Transport::PropertiesMap>;
+using ZenohID = std::tuple<uint8_t, std::string, std::string, int32_t, int32_t, std::string, std::string,
+                           Transport::PropertiesMap, int32_t>;
 using ZenohSessionPtr = std::shared_ptr<z_owned_session_t>;
 static constexpr size_t kZenohDefaultShmLoanThreshold{8 * 1024};
 

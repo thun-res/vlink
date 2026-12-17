@@ -36,6 +36,51 @@
 | `Reliable + KeepAll + Volatile + Sync` | RPC 调用 |
 | `Reliable + KeepAll + TransientLocal + Sync` | 启用重传的报警，并补送晚加入者 |
 
+## 🚦 网络优先级
+
+```cpp
+vlink::Subscriber<int> sub("ddsc://vehicle/speed", vlink::InitType::kWithoutInit);
+if (sub.set_network_priority(6) && sub.init()) {
+  sub.listen([](const int& speed) { std::cout << speed << std::endl; });
+}
+```
+
+Cyclone DDS 的 Raw Ethernet 单播数据按订阅端公布的地址打标。下例在原生 XML 的 `Domain` 内将分区 `6` 映射到 VLAN 100、PCP 6。两端分别填写本机接口和 MAC，等级 0 可同样配置为 `0.*` 和 `.100.0`。
+
+```xml
+<General>
+  <Transport>raweth</Transport>
+  <Interfaces><NetworkInterface name="eth0"/></Interfaces>
+</General>
+<Partitioning>
+  <NetworkPartitions>
+    <NetworkPartition Name="high" Address="raweth/02:11:22:33:44:01.100.6"/>
+  </NetworkPartitions>
+  <PartitionMappings>
+    <PartitionMapping DCPSPartitionTopic="6.*" NetworkPartition="high"/>
+  </PartitionMappings>
+</Partitioning>
+```
+
+`dds://` 在发送端设置等级，写入 Fast DDS 的 DataWriter QoS。Fast DDS 2.10 不按此值设置报文标记。
+
+`ddsr://` 由 RTI 原生传输配置控制映射。例如将 UDPv4 的 `transport_priority_mask` 设为 7，`transport_priority_mapping_low` 和 `transport_priority_mapping_high` 分别设为 0 和 224，等级 6 对应 DSCP 48。默认掩码 0 不打标。
+
+`zenoh://` 在发布端设置等级。zenoh-c 两端启用多链路和 QoS，关闭 lowlatency，接收端监听 `tcp/192.0.2.20:7447`，发送端配置如下。等级 6 和 0 分别使用 DSCP 46 和 0。链路缺失时 Zenoh 可能回退到其他链路。
+
+```json
+{
+  "mode": "peer",
+  "transport": { "unicast": { "max_links": 2, "qos": { "enabled": true } } },
+  "connect": {
+    "endpoints": [
+      "tcp/192.0.2.20:7447?prio=0-2;rel=1#dscp=0xb8",
+      "tcp/192.0.2.20:7447?prio=3-7;rel=1#dscp=0x00"
+    ]
+  }
+}
+```
+
 ## 🖼️ 配图
 
 ![QoS 配置数据流](qos_basics/images/qos-basic-config.png)

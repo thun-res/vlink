@@ -488,6 +488,14 @@ class VLINK_EXPORT NodeImpl {
   void call_status(Status::BasePtr ptr);
 
   /**
+   * @brief Sets the network priority before initialization.
+   *
+   * @param priority  Network priority in the range 0--7.
+   * @return @c true if the priority was accepted.
+   */
+  [[nodiscard]] bool set_network_priority(int32_t priority);
+
+  /**
    * @brief Sets a named property on this node.
    *
    * @details
@@ -714,6 +722,8 @@ class VLINK_EXPORT NodeImpl {
   bool detach_impl(SyncCallback&& on_detach);
 
   [[nodiscard]] bool defer_connection_update();
+
+  [[nodiscard]] int32_t get_network_priority() const;
 
   struct Attachment;
 

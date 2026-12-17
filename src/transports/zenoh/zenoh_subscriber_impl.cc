@@ -40,7 +40,8 @@ void ZenohSubscriberImpl::init() {
   auto properties = ZenohFactory::resolve_properties(transport_, get_all_properties());
 
   object_ = factory.get_object<Object>({init_impl_type, transport_.address, transport_.event, transport_.domain,
-                                        transport_.depth, transport_.qos, transport_.fragment, properties});
+                                        transport_.depth, transport_.qos, transport_.fragment, std::move(properties),
+                                        get_network_priority()});
 
   if (object_->add_impl(this)) {
     tracking_.set_receiver(&object_->calc_sample);

@@ -430,7 +430,7 @@ std::pair<std::shared_ptr<ddsc::Topic>, std::shared_ptr<ddsc::Topic> > DdscFacto
 }
 
 std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, const DdscTransport& transport,
-                                                               ddsc::DomainParticipant* part) {
+                                                               ddsc::DomainParticipant* part, int32_t priority) {
   static auto& factory = DdscFactory::get();
 
   if VUNLIKELY (!part) {
@@ -438,7 +438,7 @@ std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, con
     return nullptr;
   }
 
-  auto id = std::make_tuple(type, transport.domain, transport.qos, part);
+  auto id = std::make_tuple(type, transport.domain, transport.qos, part, priority);
   std::shared_ptr<ddsc::Publisher> publisher;
   std::unique_lock lock(factory.mtx_);
   publisher = get_shared_ptr(factory.publisher_map_, id);
@@ -448,7 +448,7 @@ std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, con
 
     auto cache_id = id;
 
-    auto* ptr = new ddsc::Publisher(part->entity);
+    auto* ptr = new ddsc::Publisher(part->entity, priority);
 
     if VUNLIKELY (!ptr || ptr->entity <= 0) {
       VLOG_E("DdscFactory: Failed to create publisher.");
@@ -489,7 +489,7 @@ std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, con
 }
 
 std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, const DdscTransport& transport,
-                                                                 ddsc::DomainParticipant* part) {
+                                                                 ddsc::DomainParticipant* part, int32_t priority) {
   static auto& factory = DdscFactory::get();
 
   if VUNLIKELY (!part) {
@@ -497,7 +497,7 @@ std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, c
     return nullptr;
   }
 
-  auto id = std::make_tuple(type, transport.domain, transport.qos, part);
+  auto id = std::make_tuple(type, transport.domain, transport.qos, part, priority);
   std::shared_ptr<ddsc::Subscriber> subscriber;
   std::unique_lock lock(factory.mtx_);
   subscriber = get_shared_ptr(factory.subscriber_map_, id);
@@ -507,7 +507,7 @@ std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, c
 
     auto cache_id = id;
 
-    auto* ptr = new ddsc::Subscriber(part->entity);
+    auto* ptr = new ddsc::Subscriber(part->entity, priority);
 
     if VUNLIKELY (!ptr || ptr->entity <= 0) {
       VLOG_E("DdscFactory: Failed to create subscriber.");

@@ -4,6 +4,7 @@
 
 ### 新增功能
 
+- **网络优先级** 新增 `set_network_priority()`，支持 Fast DDS 和 RTI Connext 传输优先级、Cyclone DDS 网络分区和 Zenoh 发布、请求优先级。
 - **SOME/IP** 默认使用无需守护进程的 OpenSOMEIP（`someip://`、`osomeip://`）。原后端改用 `vsomeip://`，也可设 `VLINK_SOMEIP_BIND=vsomeip` 沿用原 URL。`TransportType` 新增 `kVSomeip`，C++ 应用和后端插件须重新编译。
 - **Launcher** 默认启用，提供 `vlink-launcher`、C++ 和 Python 接口。同一模块可作为插件、托管进程或独立程序运行，支持 TOML 配置、按依赖分组启停、DAG 调度、状态诊断、看门狗重启和资源限额。
 

@@ -176,6 +176,11 @@ inline void Node<ImplT, SecT>::register_status_handler(StatusCallback&& callback
 }
 
 template <typename ImplT, SecurityType SecT>
+inline bool Node<ImplT, SecT>::set_network_priority(int32_t priority) {
+  return impl_->set_network_priority(priority);
+}
+
+template <typename ImplT, SecurityType SecT>
 inline void Node<ImplT, SecT>::set_property(const std::string& prop, const std::string& value) {
   impl_->set_property(prop, value);
 }

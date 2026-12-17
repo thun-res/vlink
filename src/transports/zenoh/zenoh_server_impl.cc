@@ -37,8 +37,9 @@ void ZenohServerImpl::init() {
 
   auto properties = ZenohFactory::resolve_properties(transport_, get_all_properties());
 
-  object_ = factory.get_object<Object>({kImplType, transport_.address, transport_.event, transport_.domain,
-                                        transport_.depth, transport_.qos, transport_.fragment, properties});
+  object_ =
+      factory.get_object<Object>({kImplType, transport_.address, transport_.event, transport_.domain, transport_.depth,
+                                  transport_.qos, transport_.fragment, std::move(properties), get_network_priority()});
 
   object_->add_impl(this);
   object_->start();

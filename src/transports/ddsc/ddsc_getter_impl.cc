@@ -102,7 +102,7 @@ void DdscGetterImpl::init() {
     VLOG_F("Create topic failed: ", transport_.topic, ".");
   }
 
-  subscriber_ = DdscFactory::create_subscriber(kSubscriber, transport_, participant_.get());
+  subscriber_ = DdscFactory::create_subscriber(kSubscriber, transport_, participant_.get(), get_network_priority());
 
   if VUNLIKELY (!subscriber_) {
     VLOG_F("Create subscriber failed.");

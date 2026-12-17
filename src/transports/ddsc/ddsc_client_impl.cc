@@ -151,7 +151,7 @@ void DdscClientImpl::init() {
     }
 
     // Advertise the reply reader before the server discovers the request writer.
-    subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get());
+    subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get(), get_network_priority());
 
     if VUNLIKELY (!subscriber_) {
       VLOG_F("Create subscriber failed.");
@@ -166,7 +166,7 @@ void DdscClientImpl::init() {
       VLOG_F("Create datareader failed.");
     }
 
-    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
+    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get(), get_network_priority());
 
     if VUNLIKELY (!publisher_) {
       VLOG_F("Create publisher failed.");
@@ -193,7 +193,7 @@ void DdscClientImpl::init() {
       VLOG_F("Create topic failed: ", transport_.topic, ".");
     }
 
-    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
+    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get(), get_network_priority());
 
     if VUNLIKELY (!publisher_) {
       VLOG_F("Create publisher failed.");

@@ -581,7 +581,8 @@ std::shared_ptr<dds::Subscriber> DdsFactory::create_subscriber(uint8_t type, con
 
 std::shared_ptr<dds::DataWriter> DdsFactory::create_datawriter(uint8_t type, const DdsTransport& transport,
                                                                dds::Publisher* publisher, dds::Topic* topic,
-                                                               dds::DataWriterListener* listener, bool is_cdr_type) {
+                                                               dds::DataWriterListener* listener, bool is_cdr_type,
+                                                               int32_t priority) {
   (void)is_cdr_type;
 
   static auto& factory = DdsFactory::get();
@@ -593,11 +594,9 @@ std::shared_ptr<dds::DataWriter> DdsFactory::create_datawriter(uint8_t type, con
     return nullptr;
   }
 
-  dds::DataWriter* ptr = nullptr;
+  auto dds_qos = dds::DATAWRITER_QOS_DEFAULT;
 
   if (dds_qos_ext.empty()) {
-    auto dds_qos = dds::DATAWRITER_QOS_DEFAULT;
-
     if (transport.qos.empty()) {
       if ((type & kPublisher) || (type & kSubscriber)) {
         convert_qos(dds_qos, factory.default_event_qos_, transport.depth);
@@ -609,23 +608,25 @@ std::shared_ptr<dds::DataWriter> DdsFactory::create_datawriter(uint8_t type, con
     } else {
       convert_qos(dds_qos, DdsTransport::find_qos(transport.qos), transport.depth);
     }
-
-    dds_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
-
-    ptr = publisher->create_datawriter(topic, dds_qos, listener);
   } else {
-    auto dds_qos = dds::DATAWRITER_QOS_DEFAULT;
     const auto ret = publisher->get_datawriter_qos_from_profile(dds_qos_ext, dds_qos);
 
 #ifdef VLINK_SUPPORT_DDS_V3
-    if VLIKELY (ret == dds::RETCODE_OK) {
+    if VUNLIKELY (ret != dds::RETCODE_OK) {
 #else
-    if VLIKELY (ret == ReturnCode_t::RETCODE_OK) {
+    if VUNLIKELY (ret != ReturnCode_t::RETCODE_OK) {
 #endif
-      dds_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
-      ptr = publisher->create_datawriter(topic, dds_qos, listener);
+      VLOG_E("DdsFactory: Failed to load writer QoS profile [", dds_qos_ext, "].");
+      return nullptr;
     }
   }
+
+  if (priority >= 0) {
+    dds_qos.transport_priority().value = priority;
+  }
+
+  dds_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
+  auto* ptr = publisher->create_datawriter(topic, dds_qos, listener);
 
   if VUNLIKELY (!ptr) {
     VLOG_E("DdsFactory: Failed to create datawriter.");

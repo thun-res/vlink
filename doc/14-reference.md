@@ -119,6 +119,7 @@ auto sp = vlink::Publisher<T>::create_shared(url_str);             // shared_ptr
 | `Bytes loan(int64_t size)` / `bool return_loan(const Bytes&)` | 借用 / 归还共享内存（见 [§14.10](#-1410-零拷贝)） |
 | `const std::string& get_url() const` | URL 构造时返回原串；以具体后端对象构造时为空 |
 | `void set_safety_quit(bool)` | 退出时拒绝新的数据与 RPC 回调，等待已进入的同类回调结束后再释放后端资源 |
+| `bool set_network_priority(int32_t)` | 在 `init()` 前设置 0–7 级网络优先级，适用范围和映射见 [QoS §5.6](05-qos.md) |
 | `void set_ssl_options(const SslOptions&)` | TLS 配置，须在 `init()` 前设置；后端编译能力满足时适用 mqtt/dds/ddsc/ddsr/zenoh |
 
 生命周期状态机与各方法的并发语义见 [通信模型](02-communication.md)。
