@@ -66,7 +66,7 @@ class DdscFactory final {
     dds_entity_t reader{0};
     uint32_t batch_count{0U};
     uint32_t batch_index{0U};
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
     void* sample{nullptr};
     void* batch_samples[kTakeBatchSize]{};
     dds_sample_info_t batch_infos[kTakeBatchSize];
@@ -83,7 +83,7 @@ class DdscFactory final {
 
     // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     [[nodiscard]] bool has_buffered() const noexcept {
-#if VLINK_DDSC_USE_CUSTOM_SERTYPE || DDS_VERSION_MAJOR >= 11
+#if VLINK_DDSC_USE_CUSTOM_SERTYPE || (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
       return batch_index < batch_count;
 #else
       return false;
@@ -107,7 +107,7 @@ class DdscFactory final {
       }
 
       vlink_dds__BuiltInRaw__free(&fallback_sample, DDS_FREE_CONTENTS);
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
       if (batch_count > 0U) {
         (void)dds_return_loan(reader, batch_samples, static_cast<int32_t>(batch_count));
         batch_count = 0U;

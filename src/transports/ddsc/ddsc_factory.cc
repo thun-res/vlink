@@ -716,7 +716,7 @@ bool DdscFactory::take_data(dds_entity_t entity, ReadMessage& msg) {
   msg.timestamp = msg.info.source_timestamp;
   msg.guid = msg.info.publication_handle;
   return true;
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
   if (msg.batch_index >= msg.batch_count || msg.reader != entity) {
     if (msg.batch_count > 0U) {
       (void)dds_return_loan(msg.reader, msg.batch_samples, static_cast<int32_t>(msg.batch_count));
@@ -802,7 +802,7 @@ bool DdscFactory::release_data(dds_entity_t entity, ReadMessage& msg) {
   }
 
   return true;
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
   (void)entity;
 
   if (msg.batch_count > 0U && msg.batch_index >= msg.batch_count) {

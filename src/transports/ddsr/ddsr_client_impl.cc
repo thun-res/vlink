@@ -322,7 +322,8 @@ bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
           return false;
         }
 
-        remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
+        remaining_ms =
+            static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, (std::numeric_limits<int>::max)()));
       }
 
       ack_request = request;

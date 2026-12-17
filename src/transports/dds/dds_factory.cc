@@ -1028,6 +1028,8 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
 
     dds_qos.transport().user_transports.emplace_back(std::move(shm_descriptor));
   }
+#else
+  prop_enable_shm = false;
 #endif
 
   if (prop_enable_udp) {

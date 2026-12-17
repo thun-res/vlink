@@ -50,7 +50,7 @@ add_library(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 add_library(${PROJECT_NAMESPACE}${PROJECT_NAME} ALIAS ${PROJECT_NAME})
 add_library(${PROJECT_NAMESPACE}${VLINK_MODULE_NAME} ALIAS ${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME} PUBLIC vlink::vlink)
-target_link_libraries(${PROJECT_NAME} PUBLIC RTIConnextDDS::core RTIConnextDDS::c_api)
+target_link_libraries(${PROJECT_NAME} PRIVATE RTIConnextDDS::core RTIConnextDDS::c_api)
 target_compile_definitions(
   ${PROJECT_NAME}
   PRIVATE "${VLINK_LIB_DEFINES}"
