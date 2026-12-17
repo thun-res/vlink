@@ -539,7 +539,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
   /**
    * @brief Expands quantised XYZ to @c float and copies the remaining fields unchanged.
    *
-   * @param dst Output buffer with @c pack_size() + 6 bytes per point.
+   * @param dst Non-overlapping output buffer with @c pack_size() + 6 bytes per point.
    * @param offset Zero-based index of the first point.
    * @param count Number of points to unpack.
    * @return @c false for an unquantised cloud, null buffer or invalid range.

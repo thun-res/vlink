@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -92,11 +93,21 @@ static void pc_transpose(uint8_t* dst, const uint8_t* src, size_t count) noexcep
       xsimd::transpose(rows, rows + kBlock);
     }
 
+    if constexpr (ToVerticalT && PackT > kWidth) {
+      auto* extra = dst + kWidth * count + p * (PackT - kWidth);
+      const auto low = xsimd::zip_lo(rows[FieldsT], rows[FieldsT + 1]);
+      const auto high = xsimd::zip_hi(rows[FieldsT], rows[FieldsT + 1]);
+      xsimd::bitwise_cast<uint8_t>(low).store_unaligned(extra);
+      xsimd::bitwise_cast<uint8_t>(high).store_unaligned(extra + ByteBatch::size);
+    }
+
     for (size_t i = 0; i < (ToVerticalT ? FieldsT : kRows); ++i) {
       const size_t offset = ToVerticalT ? (i * count + p) * sizeof(T) : p * PackT + i * kStride;
       xsimd::bitwise_cast<uint8_t>(rows[i]).store_unaligned(dst + offset);
     }
   }
+
+  const size_t extra_begin = ToVerticalT ? p : 0;
 
   for (; p < count; ++p) {
     for (size_t f = 0; f < FieldsT; ++f) {
@@ -107,7 +118,7 @@ static void pc_transpose(uint8_t* dst, const uint8_t* src, size_t count) noexcep
   }
 
   if constexpr (PackT > kWidth) {
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = extra_begin; i < count; ++i) {
       const size_t row = i * PackT + kWidth;
       const size_t column = kWidth * count + i * (PackT - kWidth);
       std::memcpy(dst + (ToVerticalT ? column : row), src + (ToVerticalT ? row : column), PackT - kWidth);
@@ -145,7 +156,7 @@ static void pc_convert_vertical(uint8_t* dst, const uint8_t* src, size_t count, 
       return pc_transpose<ToVerticalT, float, 4, 16>(dst, src, count);
     case 0x444:
       return pc_transpose<ToVerticalT, float, 3, 12>(dst, src, count);
-#if XSIMD_WITH_SSE2
+#if XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64
     case 0x222:
       return pc_transpose<ToVerticalT, int16_t, 3, 6>(dst, src, count);
     case 0x2222:
@@ -1546,30 +1557,59 @@ bool PointCloud::fill_xyz(const VectorT* points, size_t _size) noexcept {
            fill_packed_data(reinterpret_cast<const uint8_t*>(points), _size);
   }
 
+  static constexpr size_t kStride = 3 * sizeof(int16_t);
+  static constexpr T kQuantMax = std::numeric_limits<int16_t>::max();
+
   if VUNLIKELY (!points || _size == 0 || !is_owner_ || !data_ || protocol_.size_num != 0x222 ||
-                _size > get_reserved_size()) {
+                _size > capacity_ / kStride) {
     return false;
   }
 
-  const auto push = [this](const VectorT& point) {
-    if constexpr (std::is_same_v<T, float>) {
-      push_value_v3f(point);
-    } else {
-      push_value_v3d(point);
+  const auto limit = static_cast<T>(extent_);
+  size_t written = 0;
+
+  const auto push = [this, limit, &written](const VectorT& point) {
+    if VUNLIKELY (!(std::abs(point.x) < limit && std::abs(point.y) < limit && std::abs(point.z) < limit)) {
+      return;
     }
+
+#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_AVX2
+    using PointBatch = xsimd::make_sized_batch_t<T, 4>;
+    const PointBatch coords(point.x, point.y, point.z, T{0});
+    const auto scaled = coords * kQuantMax / limit;
+    T values[PointBatch::size];
+    (scaled + xsimd::copysign(PointBatch(0.5F), coords)).store_unaligned(values);
+#else
+    T values[] = {point.x, point.y, point.z};
+
+    for (auto& value : values) {
+      value = value * kQuantMax / limit + std::copysign(T{0.5}, value);
+    }
+#endif
+
+    auto* dst = data_ + written * kStride;
+
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const auto packed = static_cast<int16_t>(values[axis]);
+      std::memcpy(dst + axis * sizeof(packed), &packed, sizeof(packed));
+    }
+
+    ++written;
   };
 
-  size_ = 0;
-  index_ = 0;
   size_t i = 0;
 
 #if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+#if XSIMD_WITH_NEON64
+  using Batch = xsimd::batch<T, xsimd::neon64>;
+#else
   using Batch = xsimd::batch<T>;
-  const Batch extent(static_cast<T>(extent_));
+#endif
+  const Batch extent(limit);
+  static constexpr bool kVectorize = !XSIMD_WITH_NEON64 || std::is_same_v<T, float>;
+  const size_t end = kVectorize ? _size - _size % Batch::size : 0;
 
-  static constexpr bool kExactDivision = !XSIMD_WITH_NEON64 || std::is_same_v<T, double>;
-
-  for (; kExactDivision && _size - i >= Batch::size; i += Batch::size) {
+  for (; i < end; i += Batch::size) {
     T values[3 * Batch::size];
     std::memcpy(values, points + i, sizeof(values));
     const auto a = Batch::load_unaligned(values);
@@ -1581,31 +1621,59 @@ bool PointCloud::fill_xyz(const VectorT* points, size_t _size) noexcept {
         push(points[i + j]);
       }
 
+#if XSIMD_WITH_NEON64
+      if (written <= (i + Batch::size) / 2) {
+        i += Batch::size;
+        break;
+      }
+#endif
+
       continue;
     }
 
     const auto encode = [extent](const Batch& value, uint8_t* dst) {
-      const auto scaled = value * 32767.0F / extent;
-      const auto rounded = xsimd::to_int(scaled + xsimd::copysign(Batch(0.5F), scaled));
+      auto scaled = value * kQuantMax;
+#if XSIMD_WITH_NEON64
+      if constexpr (std::is_same_v<T, float>) {
+        // Avoid reciprocal approximation at quantization boundaries.
+        scaled = vdivq_f32(scaled, extent);
+      } else
+#endif
+      {
+        scaled /= extent;
+      }
+
+      const auto rounded = scaled + xsimd::copysign(Batch(0.5F), value);
+
+      std::conditional_t<std::is_same_v<T, float>, int32_t, double> lanes[Batch::size];
+
+      if constexpr (std::is_same_v<T, float>) {
+        xsimd::to_int(rounded).store_unaligned(lanes);
+      } else {
+        rounded.store_unaligned(lanes);
+      }
 
       for (size_t j = 0; j < Batch::size; ++j) {
-        const auto packed = static_cast<int16_t>(rounded.get(j));
+        const auto packed = static_cast<int16_t>(lanes[j]);
         std::memcpy(dst + j * sizeof(packed), &packed, sizeof(packed));
       }
     };
 
     static constexpr size_t kBytes = Batch::size * sizeof(int16_t);
-    encode(a, data_ + index_);
-    encode(b, data_ + index_ + kBytes);
-    encode(c, data_ + index_ + 2 * kBytes);
-    index_ += 3 * kBytes;
-    size_ += Batch::size;
+    auto* dst = data_ + written * kStride;
+    encode(a, dst);
+    encode(b, dst + kBytes);
+    encode(c, dst + 2 * kBytes);
+    written += Batch::size;
   }
 #endif
 
   for (; i < _size; ++i) {
     push(points[i]);
   }
+
+  size_ = written;
+  index_ = written * kStride;
 
   return true;
 }
