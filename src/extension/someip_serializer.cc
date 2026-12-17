@@ -888,7 +888,11 @@ bool read_value_body(Reader& reader, std::u16string& value, size_t end, Endian e
     }
   }
 
-  value.resize(unit_count);
+  if (unit_count > value.size()) {
+    value.assign(unit_count, u'\0');
+  } else {
+    value.erase(unit_count);
+  }
 
   if (native) {
     std::memcpy(value.data(), units, unit_count * kUtf16UnitSize);
