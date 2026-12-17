@@ -830,6 +830,12 @@ SomeipFactory::~SomeipFactory() {
     monitor_hub_->shutdown();
   }
 
+  if (!SomeipCallbackScope::head()) {
+    std::unique_lock lock(endpoint_registry_->mtx);
+    endpoint_registry_->cv.wait_for(lock, Timeout::kDefaultInterval,
+                                    [this] { return endpoint_registry_->entries.empty(); });
+  }
+
   if (cleanup_pool_) {
     cleanup_pool_->shutdown();
   }
@@ -1138,10 +1144,6 @@ void SomeipFactory::wait_for_endpoint_release(bool use_tcp, const std::string& i
 
 SomeipFactory::EndpointLease SomeipFactory::acquire_endpoint_lease(bool use_tcp, const std::string& ip, uint16_t port,
                                                                    std::weak_ptr<void> owner) {
-  if (port == 0 || !endpoint_registry_) {
-    return {};
-  }
-
   const LocalEndpointKey key{use_tcp, port};
   const uint64_t id = endpoint_registry_->acquire(key, ip, std::move(owner));
   return EndpointLease(endpoint_registry_, key, id);
@@ -2822,11 +2824,7 @@ SomeipClient::~SomeipClient() {
   }
 
   if (defer_sd || defer_transport) {
-    if (defer_transport) {
-      endpoint_lease_.mark_deferred(current_thread);
-    } else {
-      endpoint_lease_.release();
-    }
+    endpoint_lease_.mark_deferred(current_thread);
 
     cleanup_pool_->enqueue([service = service_id_, raw = this, lease = std::move(endpoint_lease_), sd = std::move(sd_),
                             transport = std::move(transport_)]() mutable {
@@ -2886,10 +2884,8 @@ void SomeipClient::start() {
     local_endpoint_ = transport_->get_local_endpoint();
   }
 
-  if (settings_.local_port != 0) {
-    endpoint_lease_ = SomeipFactory::get().acquire_endpoint_lease(settings_.use_tcp, settings_.local_ip,
-                                                                  settings_.local_port, weak_from_this());
-  }
+  endpoint_lease_ = SomeipFactory::get().acquire_endpoint_lease(settings_.use_tcp, settings_.local_ip,
+                                                                settings_.local_port, weak_from_this());
 
   if (settings_.use_tcp) {
     if (!settings_.sd_enabled && transport_->connect(remote_endpoint_) != someip::Result::SUCCESS) {

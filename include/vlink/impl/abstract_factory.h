@@ -532,14 +532,18 @@ class AbstractFactory {
   AbstractFactory();
 
   /**
-   * @brief Destroys the factory and releases the cache.
+   * @brief Releases the factory's ownership of the cache.
    */
   virtual ~AbstractFactory();
 
  private:
-  Set set_;
-  Map map_;
-  mutable std::mutex mtx_;
+  struct Registry final {
+    Set objects;
+    Map entries;
+    std::mutex mtx;
+  };
+
+  const std::shared_ptr<Registry> registry_{std::make_shared<Registry>()};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(AbstractFactory)
 };
@@ -989,8 +993,8 @@ inline void AbstractObject<FilterT>::apply_deferred_removals() {
 
 template <typename FilterT>
 inline bool AbstractFactory<FilterT>::has_object(Object* ptr) const {
-  std::lock_guard lock(mtx_);
-  return set_.count(ptr) > 0;
+  std::lock_guard lock(registry_->mtx);
+  return registry_->objects.count(ptr) > 0;
 }
 
 template <typename FilterT>
@@ -999,10 +1003,10 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
   static_assert(std::is_base_of_v<Object, ObjectT>, "ObjectT must be derived from AbstractObject");
 
   {
-    std::lock_guard lock(mtx_);
-    auto iter = map_.find(filter);
+    std::lock_guard lock(registry_->mtx);
+    auto iter = registry_->entries.find(filter);
 
-    if (iter != map_.end()) {
+    if (iter != registry_->entries.end()) {
       auto obj = std::static_pointer_cast<ObjectT>(iter->second.lock());
 
       if VLIKELY (obj) {
@@ -1011,15 +1015,15 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
     }
   }
 
-  auto deleter = [this, filter = filter](ObjectT* obj) {
+  auto deleter = [registry = registry_, filter = filter](ObjectT* obj) {
     {
-      std::lock_guard lock(mtx_);
-      set_.erase(obj);
+      std::lock_guard lock(registry->mtx);
+      registry->objects.erase(obj);
 
-      auto iter = map_.find(filter);
+      auto iter = registry->entries.find(filter);
 
-      if VUNLIKELY (iter != map_.end() && iter->second.expired()) {
-        map_.erase(iter);
+      if VUNLIKELY (iter != registry->entries.end() && iter->second.expired()) {
+        registry->entries.erase(iter);
       }
     }
 
@@ -1028,8 +1032,8 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
 
   Function<void(ObjectT*), sizeof(deleter)> cleanup(std::move(deleter));
   auto obj = std::shared_ptr<ObjectT>(new ObjectT(filter), std::move(cleanup));
-  std::lock_guard lock(mtx_);
-  auto [iter, inserted] = map_.try_emplace(filter);
+  std::lock_guard lock(registry_->mtx);
+  auto [iter, inserted] = registry_->entries.try_emplace(filter);
 
   if (!inserted) {
     auto existing = std::static_pointer_cast<ObjectT>(iter->second.lock());
@@ -1039,7 +1043,7 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
     }
   }
 
-  set_.emplace(obj.get());
+  registry_->objects.emplace(obj.get());
   iter->second = obj;
   return obj;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
