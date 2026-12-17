@@ -909,6 +909,7 @@ TEST_SUITE("vsomeip-field") {
     Subscriber<int> subscriber(url);
     REQUIRE(subscriber.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
     REQUIRE(publisher.wait_for_subscribers(3s));
+    REQUIRE(wait_for_event_route(publisher, received, -1));
 
     {
       Setter<int> setter(url);

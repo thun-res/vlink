@@ -43,30 +43,47 @@
 
 namespace vlink {
 
+static std::mutex g_vsomeip_cfg_mtx;
+static bool g_vsomeip_global_config_loaded{false};
+
 // VSomeipFactory
 VSomeipFactory::VSomeipFactory() {
   Bytes::init_memory_pool();
 
-  if VUNLIKELY (VSomeipTransport::get_thread_count() == 0) {
+  size_t thread_count = VSomeipTransport::get_thread_count();
+
+  if VUNLIKELY (thread_count == 0) {
     VLOG_W("VSomeipFactory: VSomeip does not support zero thread count.");
 
     VSomeipTransport::set_thread_count(1);
+    thread_count = 1;
   }
 
   // NOLINTNEXTLINE(readability-static-accessed-through-instance)
-  someip::runtime::get()->set_property("threads", std::to_string(VSomeipTransport::get_thread_count()));
+  someip::runtime::get()->set_property("threads", std::to_string(thread_count));
 
-  std::string cfg_env = Utils::get_env("VLINK_VSOMEIP_CFG");
+  std::lock_guard cfg_lock(g_vsomeip_cfg_mtx);
 
-  if (!cfg_env.empty()) {
-    load_global_config_file(cfg_env);
+  if (!g_vsomeip_global_config_loaded) {
+    std::string cfg_env = Utils::get_env("VLINK_VSOMEIP_CFG");
+
+    if (!cfg_env.empty()) {
+      (void)Utils::set_env("VSOMEIP_CONFIGURATION", cfg_env, true);
+    }
   }
 }
 
 VSomeipFactory::~VSomeipFactory() = default;
 
 bool VSomeipFactory::load_global_config_file(const std::string& filepath) {
-  return Utils::set_env("VSOMEIP_CONFIGURATION", filepath, true);
+  std::lock_guard cfg_lock(g_vsomeip_cfg_mtx);
+  const bool loaded = Utils::set_env("VSOMEIP_CONFIGURATION", filepath, true);
+
+  if (loaded) {
+    g_vsomeip_global_config_loaded = true;
+  }
+
+  return loaded;
 }
 
 static someip::reliability_type_e get_reliability(const VSomeipTransport& transport) {
@@ -392,8 +409,22 @@ void VSomeipServer::process_request(NodeImpl* impl, const std::shared_ptr<someip
   auto payload = request->get_payload();
   Bytes req_data = payload ? Bytes::shallow_copy(payload->get_data(), payload->get_length()) : Bytes();
 
-  if (static_cast<ServerImpl*>(impl)->is_resp_type &&
-      request->get_message_type() == someip::message_type_e::MT_REQUEST) {
+  auto* server_impl = static_cast<ServerImpl*>(impl);
+
+  if (server_impl->is_resp_type && request->get_message_type() == someip::message_type_e::MT_REQUEST) {
+    if VUNLIKELY (!server_impl->is_sync_type.load(std::memory_order_acquire)) {
+      callback(0, req_data, nullptr);
+
+      if (request->get_return_code() == someip::return_code_e::E_OK) {
+        auto error_resp = runtime_->create_response(request);
+        error_resp->set_message_type(someip::message_type_e::MT_ERROR);
+        error_resp->set_return_code(someip::return_code_e::E_NOT_OK);
+        app_->send(error_resp);
+      }
+
+      return;
+    }
+
     Bytes resp_data;
 
     callback(0, req_data, &resp_data);
