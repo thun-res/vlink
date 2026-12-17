@@ -185,6 +185,16 @@ inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
   if constexpr (std::is_same_v<MsgT, Bytes>) {
     return write_bytes(std::forward<T>(msg));
   } else {
+    if constexpr (SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kMsgType)) {
+      const auto transport = this->impl_->transport_type;
+
+      if ((transport == TransportType::kShm || transport == TransportType::kShm2) &&
+          !this->impl_->is_record_enabled()) {
+        return Serializer::with_serialized_view<kMsgType>(
+            msg, [this](const Bytes& view) { return this->impl_->write(view); });
+      }
+    }
+
     Bytes msg_data;
 
     if VUNLIKELY (!this->template serialize_to_transport<kMsgType>(msg, msg_data)) {

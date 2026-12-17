@@ -56,7 +56,7 @@
  * | ----------------- | --------------------------------- | ------------------- | ------------------------------ |
  * | Raw bytes         | @c Bytes                          | @c kBytesType       | Pass-through, no codec call.   |
  * | SOME/IP struct    | @c VLINK_SOMEIP_FIELDS structure  | @c kSomeipType      | Field-wise SOME/IP payload.    |
- * | Protobuf value    | @c MyProto                        | @c kProtoType       | Uses SerializeToArray.         |
+ * | Protobuf value    | @c MyProto                        | @c kProtoType       | Supports MessageLite.          |
  * | Protobuf pointer  | @c MyProto*                       | @c kProtoPtrType    | Caller owns lifetime.          |
  * | FlatBuffers obj   | @c MyTableT (NativeTable)         | @c kFlatTableType   | Object API.                    |
  * | FlatBuffers ptr   | @c MyTable* (Table pointer)       | @c kFlatPtrType     | Zero-copy read view.           |
@@ -226,9 +226,9 @@ class Publisher : public Node<PublisherImpl, SecT> {
    * @details
    * Serialisation is dispatched to the codec selected by @c kMsgType.  On
    * loan-capable transports, the backend may provide transport-managed memory
-   * when the final size is available; otherwise serialisation uses owning
-   * storage.  Loans are skipped when @c SecT == @c kWithSecurity because the
-   * ciphertext size is unknown ahead of encryption.
+   * when the final size is available.  Loans are skipped when
+   * @c SecT == @c kWithSecurity because the ciphertext size is unknown
+   * ahead of encryption.
    *
    * When @c force is @c false (the default) the call is skipped and returns
    * @c false if no subscribers are present.  Pass @c force=true to write

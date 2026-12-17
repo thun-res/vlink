@@ -332,13 +332,11 @@ static bool serialize(const T& src, Bytes& des);
  * @brief Serialises into transport-provided storage when available.
  *
  * @details
- * When @p use_loan is true and a non-zero size hint is available, @p loan is
- * called and may return either loaned or owning storage.  A zero hint falls
- * back to normal owning serialisation.  FlatBuilder sources are finished
- * before requesting their exact-size destination, including when that request
- * subsequently fails.  Other codecs use @c get_serialized_size() followed by
- * the normal @c serialize() path.  A non-zero size hint requires storage of
- * exactly that size.  A codec must not replace transport-loaned storage.
+ * When @p use_loan is true, FlatBuffers tables and builders are finished
+ * before requesting storage.  A source builder remains finished even if
+ * the request fails.  Other codecs skip the request when the size hint is
+ * zero.  @p loan may return loaned or owning storage of exactly the requested
+ * size.  A codec must not replace transport-loaned storage.
  * For @c kSomeipType, storage returned by @p loan must not overlap any
  * storage reachable from @p src.
  *

@@ -438,9 +438,15 @@ inline static bool serialize_cdr(const T& src, Bytes& des, uint8_t offset, [[may
     if VUNLIKELY (des.empty() || des.size() != target_size) {
       return false;
     }
+
+    if constexpr (Traits::IsSharedPtr<T>()) {
+      if VUNLIKELY (!src) {
+        return false;
+      }
+    }
   }
 
-  if VUNLIKELY (des.size() != target_size || des.offset() != offset) {
+  if (des.size() != target_size || des.offset() != offset) {
     if VUNLIKELY (des.is_loaned()) {
       return false;
     }
@@ -487,6 +493,16 @@ inline static bool serialize_cdr(const T& src, Bytes& des, uint8_t offset, [[may
 #ifdef VLINK_HAS_ROS2
     }
 #endif
+
+#if FASTCDR_VERSION_MAJOR >= 2
+    const size_t written = cdr.get_serialized_data_length();
+#else
+    const size_t written = cdr.getSerializedDataLength();
+#endif
+
+    if VUNLIKELY (written < target_size) {
+      std::memset(des.data() + written, 0, target_size - written);
+    }
   } catch (const eprosima::fastcdr::exception::Exception& e) {
     VLOG_T("Serializer: FastBuffer serialize failed: ", e.what(), ".");
     return false;
@@ -501,8 +517,9 @@ inline static bool serialize_cdr(const T& src, Bytes& des, uint8_t offset, [[may
 
 #ifdef VLINK_HAS_PROTOBUF
 template <typename T, typename LoanCallbackT>
-inline static bool serialize_protobuf(T& msg, Bytes& des, uint8_t offset, LoanCallbackT&& loan) {
-  const size_t size = get_serialized_size<kProtoType>(msg);
+inline static bool serialize_protobuf(const T& src, Bytes& des, uint8_t offset, LoanCallbackT&& loan) {
+  using RealType = typename Traits::RemoveSharedPtr<T>::Type;
+  const size_t size = get_serialized_size<kProtoType>(deref(src));
 
   if VUNLIKELY (size > static_cast<size_t>(std::numeric_limits<int>::max())) {
     VLOG_T("Serializer: Protobuf serialized size exceeds limit.");
@@ -516,12 +533,16 @@ inline static bool serialize_protobuf(T& msg, Bytes& des, uint8_t offset, LoanCa
       if VUNLIKELY (des.empty() || des.size() != size) {
         return false;
       }
+
+      if VUNLIKELY (get_serialized_size<kProtoType>(src) != size) {
+        return false;
+      }
     } else {
       des = Bytes{};
     }
   }
 
-  if VUNLIKELY (des.size() != size || des.offset() != offset) {
+  if (des.size() != size || des.offset() != offset) {
     if VUNLIKELY (des.is_loaned()) {
       return false;
     }
@@ -533,7 +554,17 @@ inline static bool serialize_protobuf(T& msg, Bytes& des, uint8_t offset, LoanCa
     }
   }
 
-  if VUNLIKELY (!msg.SerializeToArray(des.data(), static_cast<int>(size))) {
+  auto& msg = deref(src);
+  bool ret = false;
+
+  if constexpr (std::is_base_of_v<google::protobuf::MessageLite, RealType>) {
+    auto* data = des.data();
+    ret = msg.IsInitialized() && (size == 0U || msg.SerializeWithCachedSizesToArray(data) == data + size);
+  } else {
+    ret = static_cast<bool>(msg.SerializeToArray(des.data(), static_cast<int>(size)));
+  }
+
+  if VUNLIKELY (!ret) {
     VLOG_T("Serializer: Protobuf serialize failed.");
     return false;
   }
@@ -541,6 +572,53 @@ inline static bool serialize_protobuf(T& msg, Bytes& des, uint8_t offset, LoanCa
   return true;
 }
 #endif
+
+inline static constexpr bool supports_serialized_view(Type type) noexcept {
+  return type == kBytesType || type == kStringType || type == kCharsType || type == kStandardType ||
+         type == kFlatTableType;
+}
+
+template <Type TypeT, typename T, typename CallbackT>
+inline static bool with_serialized_view(const T& src, CallbackT&& callback) {
+  if constexpr (Traits::IsSharedPtr<T>()) {
+    if VUNLIKELY (!src) {
+      return false;
+    }
+  }
+
+  if constexpr (TypeT == kBytesType || TypeT == kStringType) {
+    const auto& value = deref(src);
+    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(value.data()), value.size()));
+  } else if constexpr (TypeT == kStandardType) {
+    const auto& value = deref(src);
+    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(&value), sizeof(value)));
+#ifdef VLINK_HAS_FLATBUFFERS
+  } else if constexpr (TypeT == kFlatTableType) {
+    using RealType = typename Traits::RemoveSharedPtr<T>::Type;
+    flatbuffers::FlatBufferBuilder fbb;
+    fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
+    return callback(Bytes::shallow_copy(fbb.GetBufferPointer(), fbb.GetSize()));
+#endif
+  } else if constexpr (std::is_array_v<T>) {
+    constexpr size_t kExtent = std::extent_v<T>;
+    const auto* terminator = static_cast<const char*>(std::memchr(src, '\0', kExtent));
+
+    if VUNLIKELY (!terminator) {
+      VLOG_T("Serializer: Chars array is not null-terminated.");
+      return false;
+    }
+
+    const auto size = static_cast<size_t>(terminator - src);
+    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(src), size));
+  } else {
+    if VUNLIKELY (!src) {
+      VLOG_T("Serializer: Chars source is null.");
+      return false;
+    }
+
+    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(src), std::strlen(src)));
+  }
+}
 
 template <Type TypeT, typename T>
 inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType transport,
@@ -577,24 +655,11 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
 #endif
 #ifdef VLINK_HAS_PROTOBUF
   } else if constexpr (TypeT == kProtoType) {
-    return serialize_protobuf(deref(src), des, offset, nullptr);
+    return serialize_protobuf(src, des, offset, nullptr);
   } else if constexpr (TypeT == kProtoPtrType) {
     return src && serialize<kProtoType>(*src, des, transport, offset);
 #endif
 #ifdef VLINK_HAS_FLATBUFFERS
-  } else if constexpr (TypeT == kFlatTableType) {
-    flatbuffers::FlatBufferBuilder fbb;
-    fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
-
-    if VUNLIKELY (des.is_loaned()) {
-      if VUNLIKELY (offset > 0 || des.size() != fbb.GetSize()) {
-        return false;
-      }
-
-      std::memcpy(des.data(), fbb.GetBufferPointer(), fbb.GetSize());
-    } else {
-      des = Bytes::deep_copy(fbb.GetBufferPointer(), fbb.GetSize(), offset);
-    }
   } else if constexpr (TypeT == kFlatBuilderType) {
     if VUNLIKELY (des.is_loaned()) {
       return false;
@@ -603,6 +668,7 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
     auto& mutable_src = const_cast<T&>(src);
     mutable_src.fbb_.Finish(mutable_src.Finish());
     des = Bytes::deep_copy(mutable_src.fbb_.GetBufferPointer(), mutable_src.fbb_.GetSize(), offset);
+    return !des.empty();
   } else if constexpr (TypeT == kFlatPtrType) {
     static_assert(Traits::ExpectFalse<T>(), "Not support flat ptr type.");
 #endif
@@ -637,56 +703,30 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
 
     if VUNLIKELY (offset > 0) {
       des = Bytes::deep_copy(des.data(), des.size(), offset);
+      return des.offset() == offset;
     }
-  } else if constexpr (TypeT == kBytesType || TypeT == kStringType || TypeT == kCharsType || TypeT == kStandardType) {
-    const uint8_t* src_ptr = nullptr;
-    size_t size = 0;
+  } else if constexpr (supports_serialized_view(TypeT)) {
+    return with_serialized_view<TypeT>(deref(src), [&des, offset](const Bytes& view) {
+      if VUNLIKELY (des.is_loaned()) {
+        if VUNLIKELY (des.size() != view.size() || des.offset() != offset) {
+          return false;
+        }
 
-    if constexpr (TypeT == kBytesType || TypeT == kStringType) {
-      src_ptr = reinterpret_cast<const uint8_t*>(deref(src).data());
-      size = deref(src).size();
-    } else if constexpr (TypeT == kStandardType) {
-      src_ptr = reinterpret_cast<const uint8_t*>(&deref(src));
-      size = sizeof(RealType);
-    } else if constexpr (std::is_array_v<T>) {
-      constexpr size_t kExtent = std::extent_v<T>;
-      const auto* terminator = static_cast<const char*>(std::memchr(src, '\0', kExtent));
+        if (!view.empty() && des.data() != view.data()) {
+          std::memmove(des.data(), view.data(), view.size());
+        }
 
-      if VUNLIKELY (!terminator) {
-        VLOG_T("Serializer: Chars array is not null-terminated.");
-        return false;
+        return true;
       }
 
-      src_ptr = reinterpret_cast<const uint8_t*>(src);
-      size = static_cast<size_t>(terminator - src);
-    } else {
-      if VUNLIKELY (!src) {
-        VLOG_T("Serializer: Chars source is null.");
-        return false;
+      if VLIKELY (offset == 0U) {
+        des = view;
+      } else {
+        des = Bytes::deep_copy(view.data(), view.size(), offset);
       }
 
-      src_ptr = reinterpret_cast<const uint8_t*>(src);
-      size = std::strlen(src);
-    }
-
-    if VUNLIKELY (des.is_loaned()) {
-      if VUNLIKELY (des.size() != size || des.offset() != offset) {
-        return false;
-      }
-
-      if (size != 0U && des.data() != src_ptr) {
-        std::memmove(des.data(), src_ptr, size);
-      }
-
-      return true;
-    }
-
-    if VLIKELY (offset == 0U) {
-      const auto view = Bytes::shallow_copy(src_ptr, size);
-      des = view;
-    } else {
-      des = Bytes::deep_copy(src_ptr, size, offset);
-    }
+      return des.size() == view.size() && des.offset() == offset;
+    });
   } else if constexpr (TypeT == kStreamType) {
     std::stringstream ss;
     ss << deref(src);
@@ -696,7 +736,7 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
       return false;
     }
 
-    const std::string str = ss.str();
+    const std::string str = std::move(ss).str();
     return serialize<kStringType>(str, des, transport, offset);
   } else if constexpr (TypeT == kStandardPtrType) {
     if VUNLIKELY (!src) {
@@ -717,7 +757,9 @@ inline bool serialize(const T& src, Bytes& des, [[maybe_unused]] TransportType t
         return false;
       }
 
-      std::memcpy(des.data(), src_ptr, kSize);
+      if (des.data() != src_ptr) {
+        std::memmove(des.data(), src_ptr, kSize);
+      }
     } else {
       des = Bytes::shallow_copy(src_ptr, kSize);
     }
@@ -736,12 +778,31 @@ inline bool serialize(const T& src, Bytes& des) {
   return serialize<kType>(src, des, TransportType::kUnknown);
 }
 
+#ifdef VLINK_HAS_FLATBUFFERS
+template <typename BuilderT, typename LoanCallbackT>
+inline static bool copy_flatbuffer_to_loan(BuilderT& fbb, Bytes& des, LoanCallbackT&& loan) {
+  const size_t size = fbb.GetSize();
+  des = std::forward<LoanCallbackT>(loan)(size);
+
+  if VUNLIKELY (des.empty() || des.size() != size) {
+    return false;
+  }
+
+  std::memcpy(des.data(), fbb.GetBufferPointer(), size);
+  return true;
+}
+#endif
+
 template <Type TypeT, typename T, typename LoanCallbackT>
 inline bool serialize_to_transport(const T& src, Bytes& des, TransportType transport, bool use_loan,
                                    LoanCallbackT&& loan) {
 #ifdef VLINK_HAS_PROTOBUF
   if constexpr (TypeT == kProtoPtrType) {
-    return src && serialize_to_transport<kProtoType>(*src, des, transport, use_loan, std::forward<LoanCallbackT>(loan));
+    if VUNLIKELY (!src) {
+      return false;
+    }
+
+    return serialize_to_transport<kProtoType>(*src, des, transport, use_loan, std::forward<LoanCallbackT>(loan));
   } else if constexpr (TypeT == kProtoType) {
     if constexpr (Traits::IsSharedPtr<T>()) {
       if VUNLIKELY (!src) {
@@ -750,10 +811,10 @@ inline bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
     }
 
     if (use_loan) {
-      return serialize_protobuf(deref(src), des, 0, std::forward<LoanCallbackT>(loan));
+      return serialize_protobuf(src, des, 0, std::forward<LoanCallbackT>(loan));
     }
 
-    return serialize_protobuf(deref(src), des, 0, nullptr);
+    return serialize_protobuf(src, des, 0, nullptr);
   }
 #endif
 #ifdef VLINK_HAS_CDR
@@ -766,24 +827,31 @@ inline bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
   }
 #endif
 #ifdef VLINK_HAS_FLATBUFFERS
-  if constexpr (TypeT == kFlatBuilderType) {
+  if constexpr (TypeT == kFlatTableType) {
+    if (!use_loan) {
+      return serialize<TypeT>(src, des, transport);
+    }
+
+    if constexpr (Traits::IsSharedPtr<T>()) {
+      if VUNLIKELY (!src) {
+        return false;
+      }
+    }
+
+    using RealType = typename Traits::RemoveSharedPtr<T>::Type;
+    flatbuffers::FlatBufferBuilder fbb;
+    fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
+
+    return copy_flatbuffer_to_loan(fbb, des, std::forward<LoanCallbackT>(loan));
+  } else if constexpr (TypeT == kFlatBuilderType) {
     auto& mutable_src = const_cast<T&>(src);
     mutable_src.fbb_.Finish(mutable_src.Finish());
 
-    const size_t size = mutable_src.fbb_.GetSize();
-
     if (use_loan) {
-      des = std::forward<LoanCallbackT>(loan)(size);
-
-      if VUNLIKELY (des.empty() || des.size() != size) {
-        return false;
-      }
-
-      std::memcpy(des.data(), mutable_src.fbb_.GetBufferPointer(), size);
-    } else {
-      des = Bytes::shallow_copy(mutable_src.fbb_.GetBufferPointer(), size);
+      return copy_flatbuffer_to_loan(mutable_src.fbb_, des, std::forward<LoanCallbackT>(loan));
     }
 
+    des = Bytes::shallow_copy(mutable_src.fbb_.GetBufferPointer(), mutable_src.fbb_.GetSize());
     return true;
   } else {
 #endif
@@ -797,6 +865,14 @@ inline bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
 
         if VUNLIKELY (des.empty() || des.size() != size) {
           return false;
+        }
+
+        if constexpr (TypeT == kSomeipType) {
+          if (des.is_owner() && des.offset() == 0U) {
+            auto view = Bytes::loan_internal(des.data(), size);
+            return serialize<TypeT>(src, view, transport) && view.is_loaned() && view.data() == des.data() &&
+                   view.size() == size;
+          }
         }
       }
     }

@@ -68,7 +68,7 @@ FlatBuffers NativeTable 在解包前仍恢复默认值，避免缺失字段残�
 
 发送字符指针时，调用方必须保证其可访问到 NUL；字符数组必须在数组边界内包含 NUL。两者都只序列化首个 NUL 之前的字节。接收端不能使用 `char*` 或 `const char*`，因为指针本身不拥有反序列化存储；接收文本必须使用 `std::string`。
 
-传输后端集成可调用公开的 `Serializer::serialize_to_transport<TypeT>()`：`use_loan=true` 且存在非零 size hint 时，回调至多按序列化大小请求一次目标 `Bytes`，返回值既可以是真实 loan，也可以是 owning storage；返回值必须与 hint 大小完全相同，codec 不得替换 transport loan。size hint 为 0 时不请求 loan，直接回退到 owning 序列化。普通应用仍应使用 Publisher、Client、Server 或 Setter，由框架自动选择该路径。builder 类型在进入该路径后会完成构建，即使目标分配失败也应使用新 builder 重试。
+传输后端集成可调用 `Serializer::serialize_to_transport<TypeT>()`。启用 `use_loan` 时，FlatBuffers 对象和 builder 先完成构建，再按实际大小请求目标 `Bytes`。其他类型在 size hint 为 0 时跳过借用。回调至多调用一次，可返回等长的 loan 或自有缓冲，codec 不得替换 transport loan。若分配失败，已完成构建的 builder 需换新后重试。普通应用仍由 Publisher、Client、Server 或 Setter 自动选择该路径。
 
 ---
 
