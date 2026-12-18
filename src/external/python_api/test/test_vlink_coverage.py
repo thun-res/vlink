@@ -988,9 +988,15 @@ def test_launcher_bindings():
         "-c",
         "import os, signal, sys, time, vlink\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        "vlink.LauncherNotify.set_status(sys.argv[1] + '|' + os.environ['PY_WORKER_VALUE'])\n"
-        "vlink.LauncherNotify.ready()\n"
-        "while not vlink.LauncherNotify.stop_requested():\n"
+        "notify = vlink.LauncherNotify\n"
+        "status = sys.argv[1] + '|' + os.environ['PY_WORKER_VALUE']\n"
+        "while not notify.set_status(status):\n"
+        "    if notify.stop_requested():\n"
+        "        sys.exit(0)\n"
+        "    time.sleep(0.01)\n"
+        "if not notify.ready():\n"
+        "    sys.exit('Launcher did not acknowledge readiness')\n"
+        "while not notify.stop_requested():\n"
         "    time.sleep(0.01)\n",
         argument,
     ]
@@ -1029,7 +1035,7 @@ def test_launcher_bindings():
                 status = snapshot.units[0]
                 assert status.ready and not status.required and status.max_restarts == 2
                 assert status.colocated_count == 0 and status.colocated_units == []
-                assert status.status_text == f"{argument}|{env_value}"
+                assert status.status_text == f"{argument}|{env_value}", repr(status.status_text)
                 assert not client.query(max_events=0, include_dag=False).events
                 processes = client.query(processes=True).processes
                 assert {p.pid for p in processes} == {snapshot.pid, status.pid}
