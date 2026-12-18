@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       package_version:
-        description: Optional package revision (X.Y.Z-N matching version.txt)
+        description: Optional package version (X.Y.Z for defaults or X.Y.Z-N for revision N)
         required: false
         type: string
       ubuntu_only:
@@ -39,9 +39,9 @@ jobs:
         run: |
           version=$(cat version.txt)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ -n "$PACKAGE_VERSION" &&
+          if [[ -n "$PACKAGE_VERSION" && "$PACKAGE_VERSION" != "$version" &&
                 ( "${PACKAGE_VERSION%-*}" != "$version" || ! "${PACKAGE_VERSION##*-}" =~ ^[1-9][0-9]*$ ) ]]; then
-            echo "Expected package_version $version-N with a positive revision." >&2
+            echo "Expected package_version $version or $version-N with a positive revision." >&2
             exit 1
           fi
           tag="v$version"
@@ -66,7 +66,7 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           grep -Fxq "pkgver=$VERSION" packup/distro/arch/PKGBUILD.in
-          if [[ -n "$PACKAGE_VERSION" ]]; then
+          if [[ "$PACKAGE_VERSION" == *-* ]]; then
             sed -i "s/^pkgrel=.*/pkgrel=${PACKAGE_VERSION##*-}/" packup/distro/arch/PKGBUILD.in
           fi
           sudo apt-get update -qq
@@ -130,7 +130,7 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/packup/distro/debian" debian
           deb_version=$(dpkg-parsechangelog -SVersion)
           test "${deb_version%-*}" = "$VERSION"
-          if [[ -n "$PACKAGE_VERSION" ]]; then
+          if [[ "$PACKAGE_VERSION" == *-* ]]; then
             deb_version=$PACKAGE_VERSION
             sed -i "1s/([^)]*)/($deb_version)/" debian/changelog
           fi
@@ -154,7 +154,7 @@ jobs:
                 echo 'accepted=true' >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if [[ -n "$PACKAGE_VERSION" ]]; then
+              if [[ "$PACKAGE_VERSION" == *-* ]]; then
                 status=$(curl -sSL -w '%{http_code}' -o "../$archive.ppa" \
                   "https://ppa.launchpadcontent.net/$ppa/ubuntu/pool/main/v/vlink/$archive")
                 case "$status" in

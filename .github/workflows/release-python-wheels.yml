@@ -22,7 +22,7 @@ on:
     inputs:
       run_unit_tests: *run_unit_tests
       package_version:
-        description: Optional package revision (X.Y.Z-N matching version.txt, built as X.Y.Z.postN)
+        description: Optional package version (X.Y.Z or X.Y.Z-N for X.Y.Z.postN)
         required: false
         type: string
       publish_pypi:
@@ -64,8 +64,11 @@ jobs:
         if: inputs.package_version
         run: |
           version=$(cat version.txt)
+          if [[ "$PACKAGE_VERSION" == "$version" ]]; then
+            exit 0
+          fi
           if [[ "${PACKAGE_VERSION%-*}" != "$version" || ! "${PACKAGE_VERSION##*-}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "Expected package_version $version-N with a positive revision." >&2
+            echo "Expected package_version $version or $version-N with a positive revision." >&2
             exit 1
           fi
           sed -i "/^\\[tool.scikit-build.metadata.version\\]$/a result = \"{value}.post${PACKAGE_VERSION##*-}\"" pyproject.toml
@@ -89,7 +92,7 @@ jobs:
         run: |
           python -m pip install -q build
           python -m build --sdist --outdir dist
-          if [[ -n "$PACKAGE_VERSION" ]]; then
+          if [[ "$PACKAGE_VERSION" == *-* ]]; then
             test -f "dist/vlink-${PACKAGE_VERSION%-*}.post${PACKAGE_VERSION##*-}.tar.gz"
           fi
 
