@@ -322,14 +322,18 @@ bool VSomeipServer::acquire_event(const VSomeipTransport& transport, bool regist
       continue;
     }
 
-    current_app->register_subscription_handler(
+    current_app->register_async_subscription_handler(
         service_id_, instance_id_, g,
-        [weak = weak_from_this(), g](someip::client_t client_id, VSOMEIP_SUB_HANDLE_ARG, bool is_reg) {
+        [weak = weak_from_this(), g](someip::client_t client_id, VSOMEIP_SUB_HANDLE_ARG, bool is_reg,
+                                     const auto& accept) {
           auto object = weak.lock();
 
           if VUNLIKELY (!object) {
-            return false;
+            accept(false);
+            return;
           }
+
+          accept(is_reg);
 
           {
             std::lock_guard lock(object->get_client_mtx());
@@ -343,8 +347,6 @@ bool VSomeipServer::acquire_event(const VSomeipTransport& transport, bool regist
           }
 
           object->traverse_sub_connect_callback([is_reg](NodeImpl*, const auto& callback) { callback(is_reg); });
-
-          return is_reg;
         });
   }
 

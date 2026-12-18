@@ -437,6 +437,24 @@ TEST_SUITE("vsomeip-pubsub") {
     CHECK(captured == "hello_someip");
   }
 
+  TEST_CASE("first event published from the subscriber connect callback is delivered") {
+    MESSAGE("[vsomeip-pubsub] first event published from the subscriber connect callback is delivered");
+
+    std::atomic<int> received{0};
+    Subscriber<int> sub("vsomeip://4103/1?groups=1&event=1");
+    REQUIRE(sub.listen([&](const int& value) { received.store(value, std::memory_order_release); }));
+
+    Publisher<int> pub(VSomeipTransport(0x1007, 0x0001, VSomeipTransport::Groups{0x0001}, 0x0001));
+    pub.detect_subscribers([&](bool connected) {
+      if (connected) {
+        pub.publish(42);
+      }
+    });
+
+    REQUIRE(pub.wait_for_subscribers(3s));
+    CHECK(common_test::wait_until([&] { return received.load(std::memory_order_acquire) == 42; }, 3s));
+  }
+
   TEST_CASE("all published messages are received") {
     MESSAGE("[vsomeip-pubsub] all published messages are received");
 
