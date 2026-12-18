@@ -56,6 +56,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef __QNX__
+#include <sys/ioctl.h>
+#endif
+
 #include "../launcher_channel.h"
 
 namespace vlink {
@@ -413,6 +417,16 @@ bool LauncherNotify::stop_requested() noexcept {
 
   const DWORD error = ::GetLastError();
   return error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED;
+#elif defined(__QNX__)
+  struct pollfd input{STDIN_FILENO, POLLIN, 0};
+
+  if VLIKELY (::poll(&input, 1, 0) <= 0) {
+    return false;
+  }
+
+  int available = 0;
+  return (input.revents & POLLHUP) != 0 ||
+         ((input.revents & POLLIN) != 0 && ::ioctl(input.fd, FIONREAD, &available) == 0 && available == 0);
 #else
   struct pollfd input{STDIN_FILENO, 0, 0};
   return ::poll(&input, 1, 0) > 0 && (input.revents & POLLHUP) != 0;
