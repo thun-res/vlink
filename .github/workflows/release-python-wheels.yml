@@ -3,6 +3,11 @@ name: Release Python Wheels
 on:
   workflow_call:
     inputs:
+      run_unit_tests: &run_unit_tests
+        description: Run Python unit tests for each wheel
+        required: false
+        type: boolean
+        default: true
       publish_pypi:
         description: Publish built sdist and wheels to PyPI
         required: false
@@ -15,6 +20,7 @@ on:
         default: false
   workflow_dispatch:
     inputs:
+      run_unit_tests: *run_unit_tests
       package_version:
         description: Optional package revision (X.Y.Z-N matching version.txt, built as X.Y.Z.postN)
         required: false
@@ -39,6 +45,7 @@ concurrency:
 
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: 1
+  CIBW_TEST_ENVIRONMENT: VLINK_RUN_UNIT_TESTS=${{ inputs.run_unit_tests }}
 
 jobs:
   python-sdist:

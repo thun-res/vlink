@@ -631,6 +631,8 @@ VLink 在 `packup/` 下提供面向打包者的发行包脚本。
 
 手动运行上述工作流或 `Release Python Wheels` 时，`package_version` 留空沿用默认版本。补发可填 `X.Y.Z-N`，其中 `X.Y.Z` 必须与 `version.txt` 一致，N 为正整数。例如 `2.5.0-2` 对应 Arch 和 Debian 修订号 2、Ubuntu 22.04 版本 `2.5.0-2~ppa1~ubuntu22.04.1` 和 Python 版本 `2.5.0.post2`。此例发布到 PyPI 时须从标签 `v2.5.0-2` 运行。
 
+`Release Python Wheels` 默认勾选 `run_unit_tests`。取消勾选时跳过 Python 单元测试，保留 wheel 安装和 CLI 检查。
+
 > 需支持更老的发行版时，在更老的系统上构建。CPack 配置集中于 `cmake/package.cmake`。
 
 ---

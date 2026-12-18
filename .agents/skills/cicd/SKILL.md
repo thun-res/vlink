@@ -80,6 +80,7 @@ Publisher 已绑定新工作流文件名 `release-python-wheels.yml` 与 `pypi`
 `release-distro.yml` 和 `release-python-wheels.yml` 手动触发时可选填
 `package_version=X.Y.Z-N`，基础版本须与 `version.txt` 一致，N 为正整数。
 留空沿用原配方。填写后发行版使用修订号 N，Python 使用 `X.Y.Z.postN`。
+`release-python-wheels.yml` 默认启用 `run_unit_tests`，关闭时仅跳过三个 Python 单元测试脚本。
 
 `docker-images.yml` 会向 GHCR 推送镜像并移动
 `vlink-ubuntu20:latest` / `vlink-ubuntu22:latest`;
