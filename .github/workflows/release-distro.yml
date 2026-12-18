@@ -1,10 +1,12 @@
 name: Publish Linux distributions
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
+      package_version:
+        description: Optional package revision (X.Y.Z-N matching version.txt)
+        required: false
+        type: string
       ubuntu_only:
         description: Publish only to the Ubuntu PPA
         type: boolean
@@ -13,15 +15,16 @@ on:
 permissions:
   contents: read
 
+env:
+  PACKAGE_VERSION: ${{ inputs.package_version }}
+
 concurrency:
   group: distro-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: >-
-      (github.event_name == 'release' && !github.event.release.prerelease) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -33,12 +36,15 @@ jobs:
         name: Verify published version
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           version=$(cat version.txt)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -n "$PACKAGE_VERSION" &&
+                ( "${PACKAGE_VERSION%-*}" != "$version" || ! "${PACKAGE_VERSION##*-}" =~ ^[1-9][0-9]*$ ) ]]; then
+            echo "Expected package_version $version-N with a positive revision." >&2
+            exit 1
+          fi
           tag="v$version"
-          [[ "${RELEASE_TAG:-$tag}" == "$tag" ]]
           test "$(gh release view "$tag" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -60,6 +66,9 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
           grep -Fxq "pkgver=$VERSION" packup/distro/arch/PKGBUILD.in
+          if [[ -n "$PACKAGE_VERSION" ]]; then
+            sed -i "s/^pkgrel=.*/pkgrel=${PACKAGE_VERSION##*-}/" packup/distro/arch/PKGBUILD.in
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends makepkg pacman-package-manager
           bash packup/distro/arch/prepare.sh "$RUNNER_TEMP/recipe"
@@ -121,6 +130,11 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/packup/distro/debian" debian
           deb_version=$(dpkg-parsechangelog -SVersion)
           test "${deb_version%-*}" = "$VERSION"
+          if [[ -n "$PACKAGE_VERSION" ]]; then
+            deb_version=$PACKAGE_VERSION
+            sed -i "1s/([^)]*)/($deb_version)/" debian/changelog
+          fi
+          source_options=()
           case "$UPLOAD_TO" in
             ppa:*)
               [[ "$UPLOAD_TO" =~ ^ppa:[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$ ]] || {
@@ -139,6 +153,18 @@ jobs:
                 echo "Launchpad already accepted vlink $ppa_version for $VERSION_CODENAME."
                 echo 'accepted=true' >> "$GITHUB_OUTPUT"
                 exit 0
+              fi
+              if [[ -n "$PACKAGE_VERSION" ]]; then
+                status=$(curl -sSL -w '%{http_code}' -o "../$archive.ppa" \
+                  "https://ppa.launchpadcontent.net/$ppa/ubuntu/pool/main/v/vlink/$archive")
+                case "$status" in
+                  200)
+                    mv "../$archive.ppa" "../$archive"
+                    source_options+=(--source-option=--auto-commit)
+                    ;;
+                  404) rm "../$archive.ppa" ;;
+                  *) echo "Launchpad source archive returned HTTP $status" >&2; exit 1 ;;
+                esac
               fi
               sed -i "1c\\vlink ($ppa_version) $VERSION_CODENAME; urgency=medium" debian/changelog
               ;;
@@ -159,7 +185,7 @@ jobs:
               ;;
             *) echo "Invalid DEBIAN_UPLOAD_TARGET: $UPLOAD_TO" >&2; exit 1 ;;
           esac
-          dpkg-buildpackage -S -sa -d -nc -us -uc
+          dpkg-buildpackage -S -sa -d -nc -us -uc "${source_options[@]}"
       - name: Sign and upload to Debian
         if: env.CONFIGURED == 'true'
         env:

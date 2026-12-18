@@ -428,7 +428,7 @@ bool LauncherNotify::stop_requested() noexcept {
   return (input.revents & POLLHUP) != 0 ||
          ((input.revents & POLLIN) != 0 && ::ioctl(input.fd, FIONREAD, &available) == 0 && available == 0);
 #else
-  struct pollfd input{STDIN_FILENO, 0, 0};
+  struct pollfd input{STDIN_FILENO, POLLIN, 0};
   return ::poll(&input, 1, 0) > 0 && (input.revents & POLLHUP) != 0;
 #endif
 }
