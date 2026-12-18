@@ -128,19 +128,19 @@ TEST_SUITE("someip-init") {
         "mappings": [
           {
             "url": "someip://live/event",
-            "service": "0x1701",
+            "service": "0x16C1",
             "instance": "0x0001",
             "method": "0x8010"
           },
           {
             "url": "someip://live/rpc",
-            "service": "0x1702",
+            "service": "0x16C2",
             "instance": "0x0001",
             "method": "0x0001"
           },
           {
             "url": "someip://live/field",
-            "service": "0x1703",
+            "service": "0x16C3",
             "instance": "0x0001",
             "method": "0x8020",
             "field": true
@@ -238,9 +238,9 @@ TEST_SUITE("someip-init") {
         "e2e": { "enabled": true },
         "services": [
           {
-            "service": "0x1704",
+            "service": "0x16C4",
             "instance": "0x0001",
-            "reliable": { "port": 43188, "enable-magic-cookies": true }
+            "reliable": { "port": 30688, "enable-magic-cookies": true }
           }
         ]
       })";
@@ -255,8 +255,8 @@ TEST_SUITE("someip-init") {
           {
             "service": "0x1705",
             "instance": "0x0001",
-            "unreliable": 43190,
-            "reliable": { "port": 43190, "enable-magic-cookies": true }
+            "unreliable": 30690,
+            "reliable": { "port": 30690, "enable-magic-cookies": true }
           }
         ]
       })";
@@ -264,17 +264,17 @@ TEST_SUITE("someip-init") {
 
     {
       std::atomic<int> received{0};
-      Publisher<int> pub("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      Publisher<int> pub("someip://0x16C4/1/0x8010", InitType::kWithoutInit);
       pub.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
       REQUIRE(pub.init());
 
-      Publisher<int> pub_sibling("someip://0x1704/1/0x8011", InitType::kWithoutInit);
+      Publisher<int> pub_sibling("someip://0x16C4/1/0x8011", InitType::kWithoutInit);
       const auto alias_path = node_cfg.parent_path() / "." / node_cfg.filename();
       pub_sibling.set_property("someip.cfg", Helpers::path_to_string(alias_path));
       REQUIRE(pub_sibling.init());
       CHECK_EQ(pub.get_abstract_node(), pub_sibling.get_abstract_node());
 
-      Subscriber<int> sub("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      Subscriber<int> sub("someip://0x16C4/1/0x8010", InitType::kWithoutInit);
       sub.set_property("osomeip.cfg", Helpers::path_to_string(node_cfg));
       REQUIRE(sub.init());
       sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
@@ -286,19 +286,19 @@ TEST_SUITE("someip-init") {
 
     {
       std::atomic<int> override_received{0};
-      Publisher<int> pub_override("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      Publisher<int> pub_override("someip://0x16C4/1/0x8010", InitType::kWithoutInit);
       pub_override.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
-      pub_override.set_property("someip.local_port", "43189");
+      pub_override.set_property("someip.local_port", "30689");
       REQUIRE(pub_override.init());
 
-      Subscriber<int> sub_default_port("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      Subscriber<int> sub_default_port("someip://0x16C4/1/0x8010", InitType::kWithoutInit);
       sub_default_port.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
       REQUIRE(sub_default_port.init());
       CHECK_FALSE(pub_override.wait_for_subscribers(300ms));
 
-      Subscriber<int> sub_override("someip://0x1704/1/0x8010", InitType::kWithoutInit);
+      Subscriber<int> sub_override("someip://0x16C4/1/0x8010", InitType::kWithoutInit);
       sub_override.set_property("someip.cfg", Helpers::path_to_string(node_cfg));
-      sub_override.set_property("someip.remote_port", "43189");
+      sub_override.set_property("someip.remote_port", "30689");
       REQUIRE(sub_override.init());
       sub_override.listen([&](const int& value) { override_received.store(value, std::memory_order_release); });
 
@@ -309,8 +309,8 @@ TEST_SUITE("someip-init") {
 
     {
       std::atomic<int> sibling_received{0};
-      Publisher<int> sibling_pub("someip://0x1704/1/0x8010");
-      Subscriber<int> explicit_default_sub("someip://0x1704/1/0x8010#udp", InitType::kWithoutInit);
+      Publisher<int> sibling_pub("someip://0x16C4/1/0x8010");
+      Subscriber<int> explicit_default_sub("someip://0x16C4/1/0x8010#udp", InitType::kWithoutInit);
       explicit_default_sub.set_property("someip.interface_version", "6");
       explicit_default_sub.set_property("someip.e2e.enabled", "false");
       REQUIRE(explicit_default_sub.init());
@@ -326,7 +326,7 @@ TEST_SUITE("someip-init") {
       REQUIRE(udp_from_cfg.init());
 
       Publisher<int> udp_direct("someip://0x1705/1/0x8013#udp", InitType::kWithoutInit);
-      udp_direct.set_property("someip.local_port", "43190");
+      udp_direct.set_property("someip.local_port", "30690");
       udp_direct.set_property("someip.interface_version", "0");
       REQUIRE(udp_direct.init());
       CHECK_EQ(udp_from_cfg.get_abstract_node(), udp_direct.get_abstract_node());
@@ -382,9 +382,9 @@ TEST_SUITE("someip-init") {
             "protocol": "tcp",
             "transport": "tcp",
             "local_ip": "127.0.0.1",
-            "local_port": 43191,
+            "local_port": 30691,
             "remote_ip": "127.0.0.1",
-            "remote_port": 43191,
+            "remote_port": 30691,
             "client_id": "0x0202",
             "interface_version": 4,
             "sd": {
@@ -401,14 +401,14 @@ TEST_SUITE("someip-init") {
           },
           {
             "url": "someip://mapped/plain",
-            "service": "0x1709",
+            "service": "0x16C9",
             "instance": "0x0001",
             "method": "0x8015",
             "groups": ["0x0001"]
           },
           {
             "url": "someip://mapped/replaced",
-            "service": "0x170A",
+            "service": "0x16CA",
             "instance": "0x0001",
             "method": "0x8016",
             "groups": ["0x0001"],
@@ -416,7 +416,7 @@ TEST_SUITE("someip-init") {
           },
           {
             "url": "someip://mapped/order_a",
-            "service": "0x170C",
+            "service": "0x16CC",
             "instance": "0x0001",
             "method": "0x8018",
             "groups": ["0x0001"],
@@ -424,7 +424,7 @@ TEST_SUITE("someip-init") {
           },
           {
             "url": "someip://mapped/order_b",
-            "service": "0x170C",
+            "service": "0x16CC",
             "instance": "0x0001",
             "method": "0x8019",
             "groups": ["0x0002"],
@@ -436,14 +436,14 @@ TEST_SUITE("someip-init") {
           "mappings": [
             {
               "url": "someip://mapped/replaced",
-              "service": "0x170B",
+              "service": "0x16CB",
               "instance": "0x0001",
               "method": "0x8017",
               "groups": ["0x0001"]
             },
             {
               "url": "someip://mapped/order_a",
-              "service": "0x170C",
+              "service": "0x16CC",
               "instance": "0x0001",
               "method": "0x8018",
               "groups": ["0x0001"],
@@ -492,8 +492,8 @@ TEST_SUITE("someip-init") {
 
     {
       std::atomic<int> received{0};
-      Publisher<int> pub("someip://0x170A/1/0x8016");
-      Subscriber<int> sub("someip://0x170A/1/0x8016", InitType::kWithoutInit);
+      Publisher<int> pub("someip://0x16CA/1/0x8016");
+      Subscriber<int> sub("someip://0x16CA/1/0x8016", InitType::kWithoutInit);
       sub.set_property("someip.interface_version", "0");
       REQUIRE(sub.init());
       sub.listen([&](const int& value) { received.store(value, std::memory_order_release); });
@@ -643,10 +643,10 @@ TEST_SUITE("someip-init") {
 
     pub.set_property("someip.transport", "udp");
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43101");
+    pub.set_property("someip.local_port", "30601");
     sub.set_property("someip.local_ip", "127.0.0.1");
     sub.set_property("someip.remote_ip", "127.0.0.1");
-    sub.set_property("someip.remote_port", "43101");
+    sub.set_property("someip.remote_port", "30601");
 
     REQUIRE(pub.init());
     REQUIRE(sub.init());
@@ -672,12 +672,12 @@ TEST_SUITE("someip-init") {
     server.set_property("someip.e2e.enabled", "true");
     server.set_property("someip.interface_version", "7");
     server.set_property("someip.local_ip", "127.0.0.1");
-    server.set_property("someip.local_port", "43102");
+    server.set_property("someip.local_port", "30602");
     client.set_property("someip.e2e.enabled", "true");
     client.set_property("someip.interface_version", "7");
     client.set_property("someip.local_ip", "127.0.0.1");
     client.set_property("someip.remote_ip", "127.0.0.1");
-    client.set_property("someip.remote_port", "43102");
+    client.set_property("someip.remote_port", "30602");
 
     REQUIRE(server.init());
     server.listen([](const std::string& request, std::string& response) { response = "tcp:" + request; });
@@ -697,7 +697,7 @@ TEST_SUITE("someip-init") {
     client.set_property("someip.transport", "tcp");
     client.set_property("someip.local_ip", "127.0.0.1");
     client.set_property("someip.remote_ip", "127.0.0.1");
-    client.set_property("someip.remote_port", "43112");
+    client.set_property("someip.remote_port", "30612");
     REQUIRE(client.init());
 
     std::this_thread::sleep_for(150ms);
@@ -705,7 +705,7 @@ TEST_SUITE("someip-init") {
     Server<std::string, std::string> server(SomeipTransport(0x710A, 0x0001, 0x0001), InitType::kWithoutInit);
     server.set_property("someip.transport", "tcp");
     server.set_property("someip.local_ip", "127.0.0.1");
-    server.set_property("someip.local_port", "43112");
+    server.set_property("someip.local_port", "30612");
     REQUIRE(server.init());
     server.listen([](const std::string& request, std::string& response) { response = "late:" + request; });
 
@@ -731,8 +731,8 @@ TEST_SUITE("someip-init") {
     std::atomic<uint64_t> sub_cb_tid{0};
     std::atomic<uint64_t> srv_cb_tid{0};
 
-    Publisher<int> pub(SomeipTransport(0x710B, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-    Subscriber<int> sub("someip://28939/1?groups=1&event=1");
+    Publisher<int> pub(SomeipTransport(0x718B, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<int> sub("someip://29067/1?groups=1&event=1");
     REQUIRE(sub.attach(&loop));
     sub.listen([&](const int& value) {
       if (value == 77) {
@@ -740,13 +740,13 @@ TEST_SUITE("someip-init") {
       }
     });
 
-    Server<int, int> server(SomeipTransport(0x710C, 0x0001, 0x0001));
+    Server<int, int> server(SomeipTransport(0x718C, 0x0001, 0x0001));
     REQUIRE(server.attach(&loop));
     server.listen([&](const int& req, int& resp) {
       srv_cb_tid.store(Utils::get_native_thread_id(), std::memory_order_release);
       resp = req + 1;
     });
-    Client<int, int> client("someip://28940/1?method=1");
+    Client<int, int> client("someip://29068/1?method=1");
 
     REQUIRE(pub.wait_for_subscribers(2s));
     REQUIRE(pub.publish(77));
@@ -770,16 +770,16 @@ TEST_SUITE("someip-init") {
                        InitType::kWithoutInit);
     pub.set_property("someip.sd.enabled", "true");
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43113");
-    pub.set_property("someip.sd.multicast_port", "43490");
+    pub.set_property("someip.local_port", "30613");
+    pub.set_property("someip.sd.multicast_port", "30990");
     REQUIRE(pub.init());
 
     {
       Subscriber<int> sub("someip://28941/1?groups=1&event=1", InitType::kWithoutInit);
       sub.set_property("someip.sd.enabled", "true");
       sub.set_property("someip.local_ip", "127.0.0.1");
-      sub.set_property("someip.local_port", "43114");
-      sub.set_property("someip.sd.multicast_port", "43490");
+      sub.set_property("someip.local_port", "30614");
+      sub.set_property("someip.sd.multicast_port", "30990");
       REQUIRE(sub.init());
 
       std::atomic<int> received{0};
@@ -803,8 +803,8 @@ TEST_SUITE("someip-init") {
     pub.set_property("someip.sd.enabled", "true");
     pub.set_property("someip.sd.ttl", "1");
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43125");
-    pub.set_property("someip.sd.multicast_port", "43492");
+    pub.set_property("someip.local_port", "30625");
+    pub.set_property("someip.sd.multicast_port", "30992");
     pub.detect_subscribers([&](bool connected) {
       if (!connected) {
         disconnect_count.fetch_add(1, std::memory_order_release);
@@ -812,12 +812,12 @@ TEST_SUITE("someip-init") {
     });
     REQUIRE(pub.init());
 
-    // Raw SOME/IP-SD SubscribeEventgroup(service=0x710F, instance=0x0001, group=0x0001, ttl=1, ep=127.0.0.1:43126 UDP)
+    // Raw SOME/IP-SD SubscribeEventgroup(service=0x710F, instance=0x0001, group=0x0001, ttl=1, ep=127.0.0.1:30626 UDP)
     const uint8_t packet[] = {
         0xFF, 0xFF, 0x81, 0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01,
         0x02, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x06, 0x00, 0x00, 0x10,
         0x71, 0x0F, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-        0x00, 0x0C, 0x00, 0x09, 0x04, 0x00, 0x7F, 0x00, 0x00, 0x01, 0x00, 0x11, 0xA8, 0x76,
+        0x00, 0x0C, 0x00, 0x09, 0x04, 0x00, 0x7F, 0x00, 0x00, 0x01, 0x00, 0x11, 0x77, 0xA2,
     };
 
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -825,7 +825,7 @@ TEST_SUITE("someip-init") {
 
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
-    dst.sin_port = htons(43492);
+    dst.sin_port = htons(30992);
     REQUIRE(inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
 
     REQUIRE(sendto(fd, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
@@ -847,8 +847,8 @@ TEST_SUITE("someip-init") {
     pub.set_property("someip.sd.enabled", "true");
     pub.set_property("someip.sd.ttl", "3");
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43129");
-    pub.set_property("someip.sd.multicast_port", "43494");
+    pub.set_property("someip.local_port", "30629");
+    pub.set_property("someip.sd.multicast_port", "30994");
     REQUIRE(pub.init());
 
     // Raw SOME/IP-SD packet with StopSubscribe(ttl=0) followed by Subscribe(ttl=3) for (0x7111, 0x0001, group 1)
@@ -856,7 +856,7 @@ TEST_SUITE("someip-init") {
         0xFF, 0xFF, 0x81, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x02, 0x00, 0xC0, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x06, 0x00, 0x00, 0x10, 0x71, 0x11, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x01, 0x06, 0x00, 0x00, 0x10, 0x71, 0x11, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,
-        0x00, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x09, 0x04, 0x00, 0x7F, 0x00, 0x00, 0x01, 0x00, 0x11, 0xA8, 0x7A,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x09, 0x04, 0x00, 0x7F, 0x00, 0x00, 0x01, 0x00, 0x11, 0x77, 0xA6,
     };
 
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -864,7 +864,7 @@ TEST_SUITE("someip-init") {
 
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
-    dst.sin_port = htons(43494);
+    dst.sin_port = htons(30994);
     REQUIRE(inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr) == 1);
 
     REQUIRE(sendto(fd, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
@@ -884,16 +884,16 @@ TEST_SUITE("someip-init") {
     pub.set_property("someip.sd.enabled", "true");
     pub.set_property("someip.sd.ttl", "1");
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43127");
-    pub.set_property("someip.sd.multicast_port", "43493");
+    pub.set_property("someip.local_port", "30627");
+    pub.set_property("someip.sd.multicast_port", "30993");
     REQUIRE(pub.init());
 
     Subscriber<int> sub("someip://28944/1?groups=1&event=1", InitType::kWithoutInit);
     sub.set_property("someip.sd.enabled", "true");
     sub.set_property("someip.sd.ttl", "6");
     sub.set_property("someip.local_ip", "127.0.0.1");
-    sub.set_property("someip.local_port", "43128");
-    sub.set_property("someip.sd.multicast_port", "43493");
+    sub.set_property("someip.local_port", "30628");
+    sub.set_property("someip.sd.multicast_port", "30993");
     REQUIRE(sub.init());
 
     std::atomic<int> received{0};
@@ -914,30 +914,30 @@ TEST_SUITE("someip-init") {
                          InitType::kWithoutInit);
     pub_a.set_property("someip.sd.enabled", "true");
     pub_a.set_property("someip.local_ip", "127.0.0.1");
-    pub_a.set_property("someip.local_port", "43121");
-    pub_a.set_property("someip.sd.multicast_port", "43491");
+    pub_a.set_property("someip.local_port", "30621");
+    pub_a.set_property("someip.sd.multicast_port", "30991");
     REQUIRE(pub_a.init());
 
     Publisher<int> pub_b(SomeipTransport(0x710F, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
                          InitType::kWithoutInit);
     pub_b.set_property("someip.sd.enabled", "true");
     pub_b.set_property("someip.local_ip", "127.0.0.1");
-    pub_b.set_property("someip.local_port", "43122");
-    pub_b.set_property("someip.sd.multicast_port", "43491");
+    pub_b.set_property("someip.local_port", "30622");
+    pub_b.set_property("someip.sd.multicast_port", "30991");
     REQUIRE(pub_b.init());
 
     Subscriber<int> sub_a("someip://28942/1?groups=1&event=1", InitType::kWithoutInit);
     sub_a.set_property("someip.sd.enabled", "true");
     sub_a.set_property("someip.local_ip", "127.0.0.1");
-    sub_a.set_property("someip.local_port", "43123");
-    sub_a.set_property("someip.sd.multicast_port", "43491");
+    sub_a.set_property("someip.local_port", "30623");
+    sub_a.set_property("someip.sd.multicast_port", "30991");
     REQUIRE(sub_a.init());
 
     Subscriber<int> sub_b("someip://28943/1?groups=1&event=1", InitType::kWithoutInit);
     sub_b.set_property("someip.sd.enabled", "true");
     sub_b.set_property("someip.local_ip", "127.0.0.1");
-    sub_b.set_property("someip.local_port", "43124");
-    sub_b.set_property("someip.sd.multicast_port", "43491");
+    sub_b.set_property("someip.local_port", "30624");
+    sub_b.set_property("someip.sd.multicast_port", "30991");
     REQUIRE(sub_b.init());
 
     std::atomic<int> recv_a{0};
@@ -964,7 +964,7 @@ TEST_SUITE("someip-init") {
     auto entered_result = entered.get_future();
     std::promise<void> release;
     auto released = release.get_future();
-    const SomeipTransport transport(0x710E, 0x0001, 0x0001);
+    const SomeipTransport transport(0x718E, 0x0001, 0x0001);
     Server<std::string, std::string> server(transport);
     REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = req; }));
     auto first = std::make_unique<Client<std::string, std::string>>(transport);
@@ -999,7 +999,7 @@ TEST_SUITE("someip-init") {
     client.set_property("someip.transport", "tcp");
     client.set_property("someip.sd.enabled", "true");
     client.set_property("someip.local_ip", "127.0.0.1");
-    client.set_property("someip.sd.multicast_port", "43491");
+    client.set_property("someip.sd.multicast_port", "30991");
     REQUIRE(client.init());
 
     {
@@ -1007,8 +1007,8 @@ TEST_SUITE("someip-init") {
       server.set_property("someip.transport", "tcp");
       server.set_property("someip.sd.enabled", "true");
       server.set_property("someip.local_ip", "127.0.0.1");
-      server.set_property("someip.local_port", "43115");
-      server.set_property("someip.sd.multicast_port", "43491");
+      server.set_property("someip.local_port", "30615");
+      server.set_property("someip.sd.multicast_port", "30991");
       REQUIRE(server.init());
       server.listen([](const std::string& req, std::string& resp) { resp = "first:" + req; });
 
@@ -1025,8 +1025,8 @@ TEST_SUITE("someip-init") {
       server.set_property("someip.transport", "tcp");
       server.set_property("someip.sd.enabled", "true");
       server.set_property("someip.local_ip", "127.0.0.1");
-      server.set_property("someip.local_port", "43116");
-      server.set_property("someip.sd.multicast_port", "43491");
+      server.set_property("someip.local_port", "30616");
+      server.set_property("someip.sd.multicast_port", "30991");
       REQUIRE(server.init());
       server.listen([](const std::string& req, std::string& resp) { resp = "second:" + req; });
 
@@ -1044,7 +1044,7 @@ TEST_SUITE("someip-init") {
     server.set_property("someip.transport", "TCP");
     server.set_property("someip.e2e.enabled", "TRUE");
     server.set_property("someip.local_ip", "127.0.0.1");
-    server.set_property("someip.local_port", "43117");
+    server.set_property("someip.local_port", "30617");
     server.set_property("someip.client_id", "101");
     REQUIRE(server.init());
     server.listen([](const std::string& req, std::string& resp) { resp = "upper:" + req; });
@@ -1054,7 +1054,7 @@ TEST_SUITE("someip-init") {
     pub.set_property("someip.transport", "tcp");
     pub.set_property("someip.e2e.enabled", "true");
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43117");
+    pub.set_property("someip.local_port", "30617");
     pub.set_property("someip.client_id", "202");
     REQUIRE(pub.init());
 
@@ -1063,7 +1063,7 @@ TEST_SUITE("someip-init") {
     client.set_property("someip.e2e.enabled", "TRUE");
     client.set_property("someip.local_ip", "127.0.0.1");
     client.set_property("someip.remote_ip", "127.0.0.1");
-    client.set_property("someip.remote_port", "43117");
+    client.set_property("someip.remote_port", "30617");
     REQUIRE(client.init());
     REQUIRE(client.wait_for_connected(3s));
 
@@ -1078,7 +1078,7 @@ TEST_SUITE("someip-init") {
     MessageLoop loop;
     REQUIRE(loop.async_run());
 
-    const SomeipTransport transport(0x7111, 0x0001, 0x0001);
+    const SomeipTransport transport(0x7191, 0x0001, 0x0001);
     Server<std::string, std::string> server(transport);
     REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = "echo:" + req; }));
 
@@ -1109,7 +1109,7 @@ TEST_SUITE("someip-init") {
     Server<std::string, std::string> server(SomeipTransport(0x7112, 0x0001, 0x0001), InitType::kWithoutInit);
     server.set_property("someip.e2e.enabled", "true");
     server.set_property("someip.local_ip", "127.0.0.1");
-    server.set_property("someip.local_port", "43118");
+    server.set_property("someip.local_port", "30618");
     REQUIRE(server.init());
     server.listen([](const std::string& req, std::string& resp) { resp = "e2e:" + req; });
 
@@ -1118,7 +1118,7 @@ TEST_SUITE("someip-init") {
     client_a.set_property("someip.client_id", "301");
     client_a.set_property("someip.local_ip", "127.0.0.1");
     client_a.set_property("someip.remote_ip", "127.0.0.1");
-    client_a.set_property("someip.remote_port", "43118");
+    client_a.set_property("someip.remote_port", "30618");
     REQUIRE(client_a.init());
     REQUIRE(client_a.wait_for_connected(2s));
 
@@ -1133,7 +1133,7 @@ TEST_SUITE("someip-init") {
     client_b.set_property("someip.client_id", "302");
     client_b.set_property("someip.local_ip", "127.0.0.1");
     client_b.set_property("someip.remote_ip", "127.0.0.1");
-    client_b.set_property("someip.remote_port", "43118");
+    client_b.set_property("someip.remote_port", "30618");
     REQUIRE(client_b.init());
     REQUIRE(client_b.wait_for_connected(2s));
 
@@ -1147,7 +1147,7 @@ TEST_SUITE("someip-init") {
 
     Server<std::string, std::string> server(SomeipTransport(0x7120, 0x0001, 0x0001), InitType::kWithoutInit);
     server.set_property("someip.local_ip", "127.0.0.1");
-    server.set_property("someip.local_port", "43133");
+    server.set_property("someip.local_port", "30633");
     server.set_property("someip.e2e.enabled", "true");
     server.set_property("someip.e2e.data_id", "0x4242");
     server.set_property("someip.e2e.crc", "true");
@@ -1159,7 +1159,7 @@ TEST_SUITE("someip-init") {
     auto configure_matching = [](Client<std::string, std::string>& client) {
       client.set_property("someip.local_ip", "127.0.0.1");
       client.set_property("someip.remote_ip", "127.0.0.1");
-      client.set_property("someip.remote_port", "43133");
+      client.set_property("someip.remote_port", "30633");
       client.set_property("someip.e2e.enabled", "true");
       client.set_property("someip.e2e.data_id", "0x4242");
       client.set_property("someip.e2e.crc", "true");
@@ -1204,7 +1204,7 @@ TEST_SUITE("someip-init") {
 
     Server<int, int> zero_id_server("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
     zero_id_server.set_property("someip.local_ip", "127.0.0.1");
-    zero_id_server.set_property("someip.local_port", "43134");
+    zero_id_server.set_property("someip.local_port", "30634");
     zero_id_server.set_property("someip.e2e.enabled", "true");
     zero_id_server.set_property("someip.e2e.data_id", "0");
     zero_id_server.set_property("someip.e2e.offset_bits", "68");
@@ -1214,7 +1214,7 @@ TEST_SUITE("someip-init") {
     Client<int, int> zero_id_client("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
     zero_id_client.set_property("someip.local_ip", "127.0.0.1");
     zero_id_client.set_property("someip.remote_ip", "127.0.0.1");
-    zero_id_client.set_property("someip.remote_port", "43134");
+    zero_id_client.set_property("someip.remote_port", "30634");
     zero_id_client.set_property("someip.e2e.enabled", "true");
     zero_id_client.set_property("someip.e2e.data_id", "0");
     zero_id_client.set_property("someip.e2e.offset_bits", "32");
@@ -1228,7 +1228,7 @@ TEST_SUITE("someip-init") {
     Client<int, int> overflow_offset_client("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
     overflow_offset_client.set_property("someip.local_ip", "127.0.0.1");
     overflow_offset_client.set_property("someip.remote_ip", "127.0.0.1");
-    overflow_offset_client.set_property("someip.remote_port", "43134");
+    overflow_offset_client.set_property("someip.remote_port", "30634");
     overflow_offset_client.set_property("someip.e2e.enabled", "true");
     overflow_offset_client.set_property("someip.e2e.data_id", "0");
     overflow_offset_client.set_property("someip.e2e.offset_bits", "12000");
@@ -1241,14 +1241,14 @@ TEST_SUITE("someip-init") {
     Client<int, int> default_id_client("someip://0x7121/0x0001/0x0001", InitType::kWithoutInit);
     default_id_client.set_property("someip.local_ip", "127.0.0.1");
     default_id_client.set_property("someip.remote_ip", "127.0.0.1");
-    default_id_client.set_property("someip.remote_port", "43134");
+    default_id_client.set_property("someip.remote_port", "30634");
     default_id_client.set_property("someip.e2e.enabled", "true");
     REQUIRE(default_id_client.init());
     CHECK_FALSE(default_id_client.wait_for_connected(350ms));
 
     Server<int, int> nocrc_a("someip://0x7122/0x0001/0x0001#tcp", InitType::kWithoutInit);
     nocrc_a.set_property("someip.local_ip", "127.0.0.1");
-    nocrc_a.set_property("someip.local_port", "43135");
+    nocrc_a.set_property("someip.local_port", "30635");
     nocrc_a.set_property("someip.e2e.enabled", "true");
     nocrc_a.set_property("someip.e2e.crc", "false");
     nocrc_a.set_property("someip.e2e.crc_type", "0");
@@ -1257,7 +1257,7 @@ TEST_SUITE("someip-init") {
 
     Server<int, int> nocrc_b("someip://0x7122/0x0001/0x0002#tcp", InitType::kWithoutInit);
     nocrc_b.set_property("someip.local_ip", "127.0.0.1");
-    nocrc_b.set_property("someip.local_port", "43135");
+    nocrc_b.set_property("someip.local_port", "30635");
     nocrc_b.set_property("someip.e2e.enabled", "true");
     nocrc_b.set_property("someip.e2e.crc", "false");
     nocrc_b.set_property("someip.e2e.crc_type", "2");
@@ -1267,7 +1267,7 @@ TEST_SUITE("someip-init") {
     Client<int, int> nocrc_client("someip://0x7122/0x0001/0x0001#tcp", InitType::kWithoutInit);
     nocrc_client.set_property("someip.local_ip", "127.0.0.1");
     nocrc_client.set_property("someip.remote_ip", "127.0.0.1");
-    nocrc_client.set_property("someip.remote_port", "43135");
+    nocrc_client.set_property("someip.remote_port", "30635");
     nocrc_client.set_property("someip.e2e.enabled", "true");
     nocrc_client.set_property("someip.e2e.crc", "false");
     REQUIRE(nocrc_client.init());
@@ -1307,14 +1307,14 @@ TEST_SUITE("someip-init") {
 
     Server<int, int> server("someip://0x7124/0x0001/0x0001", InitType::kWithoutInit);
     server.set_property("someip.cfg", cfg_path);
-    server.set_property("someip.local_port", "43137");
+    server.set_property("someip.local_port", "30637");
     REQUIRE(server.init());
     server.listen([](const int& req, int& resp) { resp = req * 3; });
 
     Client<int, int> client("someip://0x7124/0x0001/0x0001", InitType::kWithoutInit);
     client.set_property("someip.local_ip", "127.0.0.1");
     client.set_property("someip.remote_ip", "127.0.0.1");
-    client.set_property("someip.remote_port", "43137");
+    client.set_property("someip.remote_port", "30637");
     client.set_property("someip.e2e.enabled", "true");
     client.set_property("someip.e2e.data_id", "0x2026");
     client.set_property("someip.e2e.crc", "false");
@@ -1358,7 +1358,7 @@ TEST_SUITE("someip-init") {
           std::make_unique<Client<int, int>>("someip://" + std::to_string(svc) + "/1/1", InitType::kWithoutInit);
       client->set_property("someip.local_ip", "127.0.0.1");
       client->set_property("someip.remote_ip", "127.0.0.1");
-      client->set_property("someip.remote_port", std::to_string(43140 + i));
+      client->set_property("someip.remote_port", std::to_string(30640 + i));
       REQUIRE(client->init());
       clients.push_back(std::move(client));
     }
@@ -1374,13 +1374,13 @@ TEST_SUITE("someip-init") {
     Client<int, int> tcp_client_a("someip://0x7158/1/1#tcp", InitType::kWithoutInit);
     tcp_client_a.set_property("someip.local_ip", "127.0.0.1");
     tcp_client_a.set_property("someip.remote_ip", "127.0.0.1");
-    tcp_client_a.set_property("someip.remote_port", "43158");
+    tcp_client_a.set_property("someip.remote_port", "30658");
     REQUIRE(tcp_client_a.init());
 
     Client<int, int> tcp_client_b("someip://0x7159/1/1#tcp", InitType::kWithoutInit);
     tcp_client_b.set_property("someip.local_ip", "127.0.0.1");
     tcp_client_b.set_property("someip.remote_ip", "127.0.0.1");
-    tcp_client_b.set_property("someip.remote_port", "43159");
+    tcp_client_b.set_property("someip.remote_port", "30659");
     REQUIRE(tcp_client_b.init());
 
     clients.back()->detect_connected([&udp_disconnected](bool connected) {
@@ -1392,7 +1392,7 @@ TEST_SUITE("someip-init") {
     {
       Server<int, int> late_udp_server("someip://0x714F/1/1", InitType::kWithoutInit);
       late_udp_server.set_property("someip.local_ip", "127.0.0.1");
-      late_udp_server.set_property("someip.local_port", std::to_string(43140 + kClientCount - 1));
+      late_udp_server.set_property("someip.local_port", std::to_string(30640 + kClientCount - 1));
       REQUIRE(late_udp_server.init());
       late_udp_server.listen([](const int& req, int& resp) { resp = req + 7; });
 
@@ -1404,13 +1404,13 @@ TEST_SUITE("someip-init") {
 
     Server<int, int> late_tcp_server_a("someip://0x7158/1/1#tcp", InitType::kWithoutInit);
     late_tcp_server_a.set_property("someip.local_ip", "127.0.0.1");
-    late_tcp_server_a.set_property("someip.local_port", "43158");
+    late_tcp_server_a.set_property("someip.local_port", "30658");
     REQUIRE(late_tcp_server_a.init());
     late_tcp_server_a.listen([](const int& req, int& resp) { resp = req * 2; });
 
     Server<int, int> late_tcp_server_b("someip://0x7159/1/1#tcp", InitType::kWithoutInit);
     late_tcp_server_b.set_property("someip.local_ip", "127.0.0.1");
-    late_tcp_server_b.set_property("someip.local_port", "43159");
+    late_tcp_server_b.set_property("someip.local_port", "30659");
     REQUIRE(late_tcp_server_b.init());
     late_tcp_server_b.listen([](const int& req, int& resp) { resp = req + 10; });
 
@@ -1427,13 +1427,13 @@ TEST_SUITE("someip-init") {
 
     Publisher<int> blocked_pub("someip://0x7156/1/0x8010?groups=1", InitType::kWithoutInit);
     blocked_pub.set_property("someip.local_ip", "127.0.0.1");
-    blocked_pub.set_property("someip.local_port", "43156");
+    blocked_pub.set_property("someip.local_port", "30656");
     REQUIRE(blocked_pub.init());
 
     Client<int, int> peer_client("someip://0x7157/1/1", InitType::kWithoutInit);
     peer_client.set_property("someip.local_ip", "127.0.0.1");
     peer_client.set_property("someip.remote_ip", "127.0.0.1");
-    peer_client.set_property("someip.remote_port", "43157");
+    peer_client.set_property("someip.remote_port", "30657");
     REQUIRE(peer_client.init());
 
     std::atomic<bool> in_callback{false};
@@ -1443,7 +1443,7 @@ TEST_SUITE("someip-init") {
     Subscriber<int> blocked_sub("someip://0x7156/1/0x8010?groups=1", InitType::kWithoutInit);
     blocked_sub.set_property("someip.local_ip", "127.0.0.1");
     blocked_sub.set_property("someip.remote_ip", "127.0.0.1");
-    blocked_sub.set_property("someip.remote_port", "43156");
+    blocked_sub.set_property("someip.remote_port", "30656");
     REQUIRE(blocked_sub.init());
     blocked_sub.listen([&](const int&) {
       if (!in_callback.exchange(true, std::memory_order_acq_rel)) {
@@ -1459,7 +1459,7 @@ TEST_SUITE("someip-init") {
 
     Server<int, int> peer_server("someip://0x7157/1/1", InitType::kWithoutInit);
     peer_server.set_property("someip.local_ip", "127.0.0.1");
-    peer_server.set_property("someip.local_port", "43157");
+    peer_server.set_property("someip.local_port", "30657");
     REQUIRE(peer_server.init());
     peer_server.listen([](const int& req, int& resp) { resp = req * 2; });
 
@@ -1478,7 +1478,7 @@ TEST_SUITE("someip-init") {
 
     Publisher<int> pub("someip://0x7160/1/0x8010?groups=1", InitType::kWithoutInit);
     pub.set_property("someip.local_ip", "127.0.0.1");
-    pub.set_property("someip.local_port", "43160");
+    pub.set_property("someip.local_port", "30660");
     REQUIRE(pub.init());
 
     for (int round = 0; round < 6; ++round) {
@@ -1491,9 +1491,9 @@ TEST_SUITE("someip-init") {
       auto state = std::make_shared<SubState>();
       auto sub = std::make_unique<Subscriber<int>>("someip://0x7160/1/0x8010?groups=1", InitType::kWithoutInit);
       sub->set_property("someip.local_ip", "127.0.0.1");
-      sub->set_property("someip.local_port", "43161");
+      sub->set_property("someip.local_port", "30661");
       sub->set_property("someip.remote_ip", "127.0.0.1");
-      sub->set_property("someip.remote_port", "43160");
+      sub->set_property("someip.remote_port", "30660");
       sub->set_property("someip.client_id", std::to_string(1001 + round));
       REQUIRE(sub->init());
       state->sub = std::move(sub);
@@ -1539,7 +1539,7 @@ TEST_SUITE("someip-init") {
       auto state = std::make_shared<ServerState>();
       auto srv = std::make_unique<Server<int>>(url, InitType::kWithoutInit);
       srv->set_property("someip.local_ip", "127.0.0.1");
-      srv->set_property("someip.local_port", "43162");
+      srv->set_property("someip.local_port", "30662");
       REQUIRE(srv->init());
       state->srv = std::move(srv);
 
@@ -1565,7 +1565,7 @@ TEST_SUITE("someip-init") {
       Client<int> client(url, InitType::kWithoutInit);
       client.set_property("someip.local_ip", "127.0.0.1");
       client.set_property("someip.remote_ip", "127.0.0.1");
-      client.set_property("someip.remote_port", "43162");
+      client.set_property("someip.remote_port", "30662");
       client.set_property("someip.client_id", std::to_string(2001 + round));
       REQUIRE(client.init());
       REQUIRE(client.wait_for_connected(2s));
@@ -1581,7 +1581,7 @@ TEST_SUITE("someip-init") {
     MESSAGE("[someip-init] environment configures udp service port");
 
     const auto original_port = Utils::get_env("VLINK_SOMEIP_LOCAL_PORT");
-    REQUIRE(Utils::set_env("VLINK_SOMEIP_LOCAL_PORT", "43103"));
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_LOCAL_PORT", "30603"));
 
     Publisher<int> pub(SomeipTransport(0x7103, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
 
@@ -1595,7 +1595,7 @@ TEST_SUITE("someip-init") {
     int captured = 0;
     Subscriber<int> sub("someip://28931/1?groups=1&event=1", InitType::kWithoutInit);
 
-    sub.set_property("someip.remote_port", "43103");
+    sub.set_property("someip.remote_port", "30603");
     REQUIRE(sub.init());
 
     sub.listen([&](const int& value) {
@@ -1811,7 +1811,7 @@ TEST_SUITE("someip-serializer") {
 
 TEST_SUITE("someip-method") {
   TEST_CASE("queued replies cannot cross a client restart") {
-    common_test::check_client_restart(SomeipTransport(0x2087, 1, 1));
+    common_test::check_client_restart(SomeipTransport(0x2009, 1, 1));
   }
 
   TEST_CASE("fire and forget send increments server counter") {
@@ -1908,8 +1908,8 @@ TEST_SUITE("someip-field") {
     MESSAGE("[someip-field] setter and getter exchange values");
 
     SUBCASE("polling get") {
-      Setter<Bytes> setter(SomeipTransport(0x3001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
-      Getter<Bytes> getter("someip://12289/1?groups=1&event=16&field=1");
+      Setter<Bytes> setter(SomeipTransport(0x2FC1, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+      Getter<Bytes> getter("someip://12225/1?groups=1&event=16&field=1");
 
       setter.set(Bytes{0x13, 0x37});
       std::this_thread::sleep_for(300ms);
@@ -1922,8 +1922,8 @@ TEST_SUITE("someip-field") {
     }
 
     SUBCASE("wait for value") {
-      Setter<Bytes> setter(SomeipTransport(0x3002, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
-      Getter<Bytes> getter("someip://12290/1?groups=1&event=16&field=1");
+      Setter<Bytes> setter(SomeipTransport(0x2FC2, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+      Getter<Bytes> getter("someip://12226/1?groups=1&event=16&field=1");
 
       std::thread writer([&] {
         std::this_thread::sleep_for(100ms);
@@ -1942,8 +1942,8 @@ TEST_SUITE("someip-field") {
     SUBCASE("listen callback is invoked on set") {
       std::atomic<bool> notified{false};
 
-      Setter<Bytes> setter(SomeipTransport(0x3003, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
-      Getter<Bytes> getter("someip://12291/1?groups=1&event=16&field=1");
+      Setter<Bytes> setter(SomeipTransport(0x2FC3, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+      Getter<Bytes> getter("someip://12227/1?groups=1&event=16&field=1");
 
       getter.listen([&](const Bytes& /*val*/) { notified.store(true, std::memory_order_release); });
 
@@ -1956,8 +1956,8 @@ TEST_SUITE("someip-field") {
     SUBCASE("change reporting suppresses duplicate values") {
       std::atomic<int> cb_count{0};
 
-      Setter<Bytes> setter(SomeipTransport(0x3004, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
-      Getter<Bytes> getter("someip://12292/1?groups=1&event=16&field=1");
+      Setter<Bytes> setter(SomeipTransport(0x2FC4, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+      Getter<Bytes> getter("someip://12228/1?groups=1&event=16&field=1");
 
       getter.set_change_reporting(true);
       getter.listen([&](const Bytes& /*v*/) { cb_count.fetch_add(1, std::memory_order_relaxed); });
@@ -1973,11 +1973,11 @@ TEST_SUITE("someip-field") {
     }
 
     SUBCASE("late getter receives cached value") {
-      Setter<Bytes> setter(SomeipTransport(0x3005, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+      Setter<Bytes> setter(SomeipTransport(0x2FC5, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
       setter.set(Bytes{0xC0, 0xDE});
       std::this_thread::sleep_for(200ms);
 
-      Getter<Bytes> late_getter("someip://12293/1?groups=1&event=16&field=1");
+      Getter<Bytes> late_getter("someip://12229/1?groups=1&event=16&field=1");
       CHECK(late_getter.wait_for_value(1s));
       auto v = late_getter.get();
       REQUIRE(v.has_value());
@@ -1987,8 +1987,8 @@ TEST_SUITE("someip-field") {
     SUBCASE("multiple set calls are all received by getter") {
       std::atomic<int> update_count{0};
 
-      Setter<Bytes> setter(SomeipTransport(0x3006, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
-      Getter<Bytes> getter("someip://12294/1?groups=1&event=16&field=1");
+      Setter<Bytes> setter(SomeipTransport(0x2FC6, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+      Getter<Bytes> getter("someip://12230/1?groups=1&event=16&field=1");
 
       getter.listen([&](const Bytes& /*v*/) { update_count.fetch_add(1, std::memory_order_relaxed); });
 
@@ -2111,7 +2111,7 @@ TEST_SUITE("someip-pubsub") {
 
     if (role == "server") {
       REQUIRE_FALSE(dir.empty());
-      Publisher<int> pub("someip://0x102A/1/0x8001", InitType::kWithoutInit);
+      Publisher<int> pub("someip://0x1027/1/0x8001", InitType::kWithoutInit);
       apply_sd_props(pub);
       REQUIRE(pub.init());
 
@@ -2134,7 +2134,7 @@ TEST_SUITE("someip-pubsub") {
     if (role == "sub1" || role == "sub2") {
       REQUIRE_FALSE(dir.empty());
       std::atomic<int> received{0};
-      Subscriber<int> sub("someip://0x102A/1/0x8001", InitType::kWithoutInit);
+      Subscriber<int> sub("someip://0x1027/1/0x8001", InitType::kWithoutInit);
       apply_sd_props(sub);
       REQUIRE(sub.init());
 
@@ -2314,7 +2314,7 @@ TEST_SUITE("someip-method") {
   TEST_CASE("invoke times out when server is absent") {
     MESSAGE("[someip-method] invoke times out when server is absent");
 
-    Client<std::string, std::string> orphan("someip://65000/1?method=1");
+    Client<std::string, std::string> orphan("someip://65040/1?method=1");
 
     std::string out;
     bool ok = orphan.invoke("req", out, 300ms);
@@ -2712,7 +2712,7 @@ TEST_SUITE("someip-field") {
   TEST_CASE("default value is not available before any set") {
     MESSAGE("[someip-field] default value is not available before any set");
 
-    Getter<int> getter("someip://65535/1?groups=1&event=16&field=1");
+    Getter<int> getter("someip://65041/1?groups=1&event=16&field=1");
     auto v = getter.get();
     CHECK_FALSE(v.has_value());
   }
@@ -2720,8 +2720,8 @@ TEST_SUITE("someip-field") {
   TEST_CASE("integer field round trips with correct value") {
     MESSAGE("[someip-field] integer field round trips with correct value");
 
-    Setter<int> setter(SomeipTransport(0x3010, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
-    Getter<int> getter("someip://12304/1?groups=1&event=16&field=1");
+    Setter<int> setter(SomeipTransport(0x2FD0, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true));
+    Getter<int> getter("someip://12240/1?groups=1&event=16&field=1");
 
     setter.set(8888);
     CHECK(getter.wait_for_value(1s));
@@ -2734,8 +2734,8 @@ TEST_SUITE("someip-field") {
   TEST_CASE("late-joining second getter receives cached field value") {
     MESSAGE("[someip-field] late-joining second getter receives cached field value");
 
-    Setter<int> setter(SomeipTransport(0x3011, 0x0001, SomeipTransport::Groups{0x0001}, 0x0011, true));
-    Getter<int> getter_a("someip://12305/1?groups=1&event=17&field=1");
+    Setter<int> setter(SomeipTransport(0x2FD1, 0x0001, SomeipTransport::Groups{0x0001}, 0x0011, true));
+    Getter<int> getter_a("someip://12241/1?groups=1&event=17&field=1");
 
     setter.set(42);
     REQUIRE(getter_a.wait_for_value(2s));
@@ -2743,7 +2743,7 @@ TEST_SUITE("someip-field") {
     REQUIRE(val_a.has_value());
     CHECK_EQ(*val_a, 42);
 
-    Getter<int> getter_b("someip://12305/1?groups=1&event=17&field=1");
+    Getter<int> getter_b("someip://12241/1?groups=1&event=17&field=1");
     REQUIRE(getter_b.wait_for_value(2s));
     auto val_b = getter_b.get();
     REQUIRE(val_b.has_value());
@@ -2751,7 +2751,7 @@ TEST_SUITE("someip-field") {
   }
 
   TEST_CASE("getter joining during a field update replays the current value") {
-    const std::string url = "someip://0x3016/1?groups=1&event=16&field=1#tcp";
+    const std::string url = "someip://0x2FD6/1?groups=1&event=16&field=1#tcp";
     std::atomic<int> replayed{-1};
     Setter<int> setter(url);
     Getter<int> second(url, InitType::kWithoutInit);
@@ -2770,7 +2770,7 @@ TEST_SUITE("someip-field") {
   }
 
   TEST_CASE("tcp field updates keep their order when a getter joins") {
-    const std::string url = "someip://0x3015/1?groups=1&event=16&field=1#tcp";
+    const std::string url = "someip://0x2FD5/1?groups=1&event=16&field=1#tcp";
     std::atomic<int> last{-1};
     std::atomic<bool> regressed{false};
     Setter<int> setter(url);
@@ -2804,12 +2804,12 @@ TEST_SUITE("someip-field") {
   TEST_CASE("recreated getter in shared eventgroup receives updated field value") {
     MESSAGE("[someip-field] recreated getter in shared eventgroup receives updated field value");
 
-    Setter<int> setter_a(SomeipTransport(0x3012, 0x0001, SomeipTransport::Groups{0x0001}, 0x0012, true));
-    Setter<int> setter_b(SomeipTransport(0x3012, 0x0001, SomeipTransport::Groups{0x0001}, 0x0013, true));
-    Getter<int> getter_b("someip://12306/1?groups=1&event=19&field=1");
+    Setter<int> setter_a(SomeipTransport(0x2FD2, 0x0001, SomeipTransport::Groups{0x0001}, 0x0012, true));
+    Setter<int> setter_b(SomeipTransport(0x2FD2, 0x0001, SomeipTransport::Groups{0x0001}, 0x0013, true));
+    Getter<int> getter_b("someip://12242/1?groups=1&event=19&field=1");
 
     {
-      Getter<int> getter_a1("someip://12306/1?groups=1&event=18&field=1");
+      Getter<int> getter_a1("someip://12242/1?groups=1&event=18&field=1");
       setter_a.set(1);
       REQUIRE(getter_a1.wait_for_value(2s));
       auto val1 = getter_a1.get();
@@ -2822,7 +2822,7 @@ TEST_SUITE("someip-field") {
     REQUIRE(getter_b.wait_for_value(2s));
     std::this_thread::sleep_for(50ms);
 
-    Getter<int> getter_a2("someip://12306/1?groups=1&event=18&field=1");
+    Getter<int> getter_a2("someip://12242/1?groups=1&event=18&field=1");
     REQUIRE(getter_a2.wait_for_value(2s));
     auto val2 = getter_a2.get();
     REQUIRE(val2.has_value());
@@ -2832,16 +2832,16 @@ TEST_SUITE("someip-field") {
   TEST_CASE("first-time sibling getter in shared eventgroup receives initial field value") {
     MESSAGE("[someip-field] first-time sibling getter in shared eventgroup receives initial field value");
 
-    Setter<int> setter_a(SomeipTransport(0x3014, 0x0001, SomeipTransport::Groups{0x0001}, 0x0015, true));
-    Setter<int> setter_b(SomeipTransport(0x3014, 0x0001, SomeipTransport::Groups{0x0001}, 0x0016, true));
-    Getter<int> getter_a("someip://12308/1?groups=1&event=21&field=1");
+    Setter<int> setter_a(SomeipTransport(0x2FD4, 0x0001, SomeipTransport::Groups{0x0001}, 0x0015, true));
+    Setter<int> setter_b(SomeipTransport(0x2FD4, 0x0001, SomeipTransport::Groups{0x0001}, 0x0016, true));
+    Getter<int> getter_a("someip://12244/1?groups=1&event=21&field=1");
 
     setter_a.set(11);
     REQUIRE(getter_a.wait_for_value(2s));
     setter_b.set(42);
     std::this_thread::sleep_for(50ms);
 
-    Getter<int> getter_b("someip://12308/1?groups=1&event=22&field=1");
+    Getter<int> getter_b("someip://12244/1?groups=1&event=22&field=1");
     REQUIRE(getter_b.wait_for_value(2s));
     auto val_b = getter_b.get();
     REQUIRE(val_b.has_value());
@@ -2851,12 +2851,12 @@ TEST_SUITE("someip-field") {
   TEST_CASE("delayed init setter syncs pre-set value to getter") {
     MESSAGE("[someip-field] delayed init setter syncs pre-set value to getter");
 
-    Setter<int> setter(SomeipTransport(0x3013, 0x0001, SomeipTransport::Groups{0x0001}, 0x0014, true),
+    Setter<int> setter(SomeipTransport(0x2FD3, 0x0001, SomeipTransport::Groups{0x0001}, 0x0014, true),
                        InitType::kWithoutInit);
     setter.set(777);
     REQUIRE(setter.init());
 
-    Getter<int> getter("someip://12307/1?groups=1&event=20&field=1");
+    Getter<int> getter("someip://12243/1?groups=1&event=20&field=1");
     REQUIRE(getter.wait_for_value(2s));
     auto val = getter.get();
     REQUIRE(val.has_value());
@@ -2869,16 +2869,16 @@ TEST_SUITE("someip-field") {
     Publisher<int> blocker(SomeipTransport(0x3021, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001),
                            InitType::kWithoutInit);
     blocker.set_property("someip.transport", "tcp");
-    blocker.set_property("someip.local_port", "34412");
+    blocker.set_property("someip.local_port", "32428");
     REQUIRE(blocker.init());
 
-    Setter<int> setter(SomeipTransport(0x3020, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true),
+    Setter<int> setter(SomeipTransport(0x2FE0, 0x0001, SomeipTransport::Groups{0x0001}, 0x0010, true),
                        InitType::kWithoutInit);
     setter.set_property("someip.transport", "tcp");
     setter.set_property("someip.sd.enabled", "true");
     REQUIRE(setter.init());
 
-    Getter<int> getter("someip://12320/1?groups=1&event=16&field=1#tcp", InitType::kWithoutInit);
+    Getter<int> getter("someip://12256/1?groups=1&event=16&field=1#tcp", InitType::kWithoutInit);
     getter.set_property("someip.sd.enabled", "true");
     REQUIRE(getter.init());
 
@@ -2893,12 +2893,12 @@ TEST_SUITE("someip-field") {
   TEST_CASE("late getter receives non-empty replay after sibling eventgroup unsubscribes in callback") {
     MESSAGE("[someip-field] late getter receives non-empty replay after sibling eventgroup unsubscribes in callback");
 
-    Setter<Bytes> setter(SomeipTransport(0x3022, 0x0001, SomeipTransport::Groups{0x0001, 0x0002}, 0x8022, true));
+    Setter<Bytes> setter(SomeipTransport(0x2FE2, 0x0001, SomeipTransport::Groups{0x0001, 0x0002}, 0x8022, true));
 
     std::atomic<bool> unsubscribed_first{false};
     std::atomic<int> surviving_group{0};
-    auto getter_a = std::make_unique<Getter<Bytes>>("someip://0x3022/1/0x8022?groups=1");
-    auto getter_b = std::make_unique<Getter<Bytes>>("someip://0x3022/1/0x8022?groups=2");
+    auto getter_a = std::make_unique<Getter<Bytes>>("someip://0x2FE2/1/0x8022?groups=1");
+    auto getter_b = std::make_unique<Getter<Bytes>>("someip://0x2FE2/1/0x8022?groups=2");
 
     auto on_value = [&](Getter<Bytes>* self, int group, const Bytes& data) {
       if (data.size() != 2u || data[0] != 0xCA || data[1] != 0xFE) {
@@ -2923,7 +2923,7 @@ TEST_SUITE("someip-field") {
     REQUIRE(common_test::wait_until([&] { return surviving_group.load(std::memory_order_acquire) != 0; }, 3s));
 
     const std::string survivor_url =
-        "someip://0x3022/1/0x8022?groups=" + std::to_string(surviving_group.load(std::memory_order_acquire));
+        "someip://0x2FE2/1/0x8022?groups=" + std::to_string(surviving_group.load(std::memory_order_acquire));
     Getter<Bytes> late_getter(survivor_url);
     REQUIRE(late_getter.wait_for_value(2s));
     const auto replayed = late_getter.get();
@@ -2941,11 +2941,11 @@ TEST_SUITE("someip-init") {
     std::atomic<int> count_svc1{0};
     std::atomic<int> count_svc2{0};
 
-    Publisher<int> pub1(SomeipTransport(0x6001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-    Publisher<int> pub2(SomeipTransport(0x6002, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Publisher<int> pub1(SomeipTransport(0x5F71, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Publisher<int> pub2(SomeipTransport(0x5F72, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
 
-    Subscriber<int> sub1("someip://24577/1?groups=1&event=1");
-    Subscriber<int> sub2("someip://24578/1?groups=1&event=1");
+    Subscriber<int> sub1("someip://24433/1?groups=1&event=1");
+    Subscriber<int> sub2("someip://24434/1?groups=1&event=1");
 
     sub1.listen([&](const int& /*v*/) { count_svc1.fetch_add(1, std::memory_order_relaxed); });
     sub2.listen([&](const int& /*v*/) { count_svc2.fetch_add(1, std::memory_order_relaxed); });
@@ -2967,9 +2967,9 @@ TEST_SUITE("someip-init") {
   TEST_CASE("each node has a distinct abstract node pointer") {
     MESSAGE("[someip-init] each node has a distinct abstract node pointer");
 
-    Publisher<int> pub1(SomeipTransport(0x5001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-    Publisher<int> pub2(SomeipTransport(0x5002, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-    Subscriber<int> sub("someip://20481/1?groups=1&event=1");
+    Publisher<int> pub1(SomeipTransport(0x4F91, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Publisher<int> pub2(SomeipTransport(0x4F92, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<int> sub("someip://20369/1?groups=1&event=1");
 
     CHECK(pub1.get_abstract_node() != nullptr);
     CHECK(pub2.get_abstract_node() != nullptr);
@@ -3002,8 +3002,8 @@ TEST_SUITE("someip-custom") {
     std::atomic<bool> received{false};
     SomeipCustomMsg captured{};
 
-    Publisher<SomeipCustomMsg> pub(SomeipTransport(0x6001, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
-    Subscriber<SomeipCustomMsg> sub("someip://24577/1?groups=1&event=1");
+    Publisher<SomeipCustomMsg> pub(SomeipTransport(0x5F71, 0x0001, SomeipTransport::Groups{0x0001}, 0x0001));
+    Subscriber<SomeipCustomMsg> sub("someip://24433/1?groups=1&event=1");
 
     sub.listen([&](const SomeipCustomMsg& m) {
       captured = m;
@@ -3140,8 +3140,8 @@ TEST_SUITE("someip-security") {
     Security::Config sub_cfg;
     sub_cfg.private_key_pem = kp.private_pem;
 
-    SecurityPublisher<Bytes> pub("someip://28673/1?groups=1&event=1", std::move(pub_cfg));
-    SecuritySubscriber<Bytes> sub("someip://28673/1?groups=1&event=1", std::move(sub_cfg));
+    SecurityPublisher<Bytes> pub("someip://28497/1?groups=1&event=1", std::move(pub_cfg));
+    SecuritySubscriber<Bytes> sub("someip://28497/1?groups=1&event=1", std::move(sub_cfg));
 
     sub.listen([&](const Bytes& data) {
       captured = data;
@@ -3175,8 +3175,8 @@ TEST_SUITE("someip-security") {
     Security::Config sub_cfg;
     sub_cfg.private_key_pem = kp2.private_pem;
 
-    SecurityPublisher<Bytes> pub("someip://28674/1?groups=1&event=1", std::move(pub_cfg));
-    SecuritySubscriber<Bytes> sub("someip://28674/1?groups=1&event=1", std::move(sub_cfg));
+    SecurityPublisher<Bytes> pub("someip://28498/1?groups=1&event=1", std::move(pub_cfg));
+    SecuritySubscriber<Bytes> sub("someip://28498/1?groups=1&event=1", std::move(sub_cfg));
 
     sub.listen([&](const Bytes& /*data*/) { received.store(true, std::memory_order_release); });
 
@@ -3199,8 +3199,8 @@ TEST_SUITE("someip-pubsub") {
     auto future = promise.get_future();
     std::atomic_bool delivered{false};
 
-    Publisher<Bytes> pub("osomeip://29185/1?groups=1&event=1");
-    Subscriber<Bytes> sub("osomeip://29185/1?groups=1&event=1");
+    Publisher<Bytes> pub("osomeip://29057/1?groups=1&event=1");
+    Subscriber<Bytes> sub("osomeip://29057/1?groups=1&event=1");
 
     sub.listen([&](const Bytes& data) {
       if (!delivered.exchange(true, std::memory_order_acq_rel)) {
