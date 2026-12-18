@@ -102,7 +102,11 @@ fi
 
 [ -d $BUILD_DIR ] && rm -rf $BUILD_DIR
 
-conan install ${POSITIONAL[0]} --output-folder=$BUILD_DIR --build=missing --profile default --profile $WORK_DIR/conan_profile
+CONAN_EXTRA_ARGS=()
+[ "$PLATFORM_OS" = "Linux" ] && CONAN_EXTRA_ARGS+=("--build=nasm/*")
+
+conan install "$SRC_DIR" --output-folder="$BUILD_DIR" --build=missing \
+    --profile default --profile "$WORK_DIR/conan_profile" "${CONAN_EXTRA_ARGS[@]}"
 
 [ $? -ne 0 ] && exit 2
 
