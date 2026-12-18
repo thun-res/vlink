@@ -235,18 +235,20 @@ RUN set -eu; \
 
 WORKDIR /tmp
 
-RUN set -eu; \
+RUN --mount=type=bind,source=qt-ifw-version.py,target=/tmp/qt-ifw-version.py \
+    set -eu; \
     if [ "${TARGETARCH:-}" != "amd64" ]; then exit 0; fi; \
     case "$(dpkg --print-architecture)" in \
-      amd64) ifw_arch=x64; ifw_sha1="47f3199133a347c27a5063cbcdf526753e0d1abe" ;; \
+      amd64) ifw_host=linux_x64 ;; \
       *) echo "Unsupported Qt IFW architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
     esac; \
-    ifw_version=4.11.0; \
-    ifw_build=202603231357; \
-    ifw_package="${ifw_version}-0-${ifw_build}ifw-linux-${ifw_arch}.7z"; \
-    ifw_url="https://download.qt.io/online/qtsdkrepository/linux_${ifw_arch}/ifw/tools_ifw_411/qt.tools.ifw.411/${ifw_package}"; \
+    ifw_info="$(python3 /tmp/qt-ifw-version.py "${ifw_host}")"; \
+    read -r ifw_repo ifw_prefix ifw_archive <<< "${ifw_info}"; \
+    ifw_package="${ifw_prefix}${ifw_archive}"; \
+    ifw_url="${ifw_repo}/${ifw_package}"; \
     qtifw_dir="/opt/Qt/Tools/QtInstallerFramework/current"; \
     curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "${ifw_url}" -o "${ifw_package}"; \
+    ifw_sha1="$(curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 "${ifw_url}.sha1")"; \
     echo "${ifw_sha1}  ${ifw_package}" | sha1sum --status -c -; \
     mkdir -p "${qtifw_dir}"; \
     (cd "${qtifw_dir}" && cmake -E tar xf "/tmp/${ifw_package}"); \

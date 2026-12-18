@@ -17,11 +17,9 @@ $QtRoot = Join-Path $SetupRoot "qt"
 $QtVersion = "6.8.3"
 $DownloadRoot = Join-Path $SetupRoot "downloads"
 $QtDir = Join-Path $QtRoot "$QtVersion\msvc2022_64"
-$IfwDir = Join-Path $QtRoot "Tools\QtInstallerFramework\4.11"
+$IfwDir = Join-Path $QtRoot "Tools\QtInstallerFramework\current"
 $QtRepo = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_msvc2022_64"
-$IfwRepo = "https://download.qt.io/online/qtsdkrepository/windows_x86/ifw/tools_ifw_411/qt.tools.ifw.411"
 $QtPrefix = "6.8.3-0-202503201308"
-$IfwPrefix = "4.11.0-0-202603231357"
 
 function Get-FileWithRetry {
   param([string]$Uri, [string]$Path)
@@ -119,7 +117,12 @@ if (!(Test-Path $BinaryCreator)) {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path $IfwDir
   }
   Invoke-GitHubProgressStep "Install QtIFW archive" {
-    Expand-QtArchive $IfwRepo $IfwPrefix "ifw-win-x64.7z" $IfwDir
+    $IfwInfo = & python (Join-Path $ScriptDir "..\docker\qt-ifw-version.py") "${QtHost}_x86"
+    if ($LASTEXITCODE -ne 0) {
+      throw "Failed to resolve QtIFW package for $QtHost"
+    }
+    $IfwRepo, $IfwPrefix, $IfwArchive = $IfwInfo -split " "
+    Expand-QtArchive $IfwRepo $IfwPrefix $IfwArchive $IfwDir
   }
 } else {
   Invoke-GitHubProgressStep "Use cached QtIFW" {
