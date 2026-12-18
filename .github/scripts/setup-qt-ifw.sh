@@ -17,11 +17,9 @@ setup_root="${VLINK_SETUP_ROOT:-$HOME/.vlink-ci}"
 qt_root="$setup_root/qt"
 download_root="$setup_root/downloads"
 qt_dir="$qt_root/$qt_version/macos"
-ifw_dir="$qt_root/Tools/QtInstallerFramework/4.11"
+ifw_dir="$qt_root/Tools/QtInstallerFramework/current"
 qt_repo="https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/qt.qt6.683.clang_64"
-ifw_repo="https://download.qt.io/online/qtsdkrepository/mac_x64/ifw/tools_ifw_411/qt.tools.ifw.411"
 qt_prefix="6.8.3-0-202503201723"
-ifw_prefix="4.11.0-0-202603311245"
 
 function download() {
     local url="$1"
@@ -52,6 +50,13 @@ function extract_archive() {
     mkdir -p "$destination" || return 1
     (cd "$destination" && cmake -E tar xf "$path") || return 1
     rm -f "$path" "$path.sha1"
+}
+
+function install_ifw() {
+    local ifw_info ifw_repo ifw_prefix ifw_archive
+    ifw_info="$(python3 "$script_dir/../docker/qt-ifw-version.py" "${qt_host}_x64")" || return 1
+    read -r ifw_repo ifw_prefix ifw_archive <<< "$ifw_info" || return 1
+    extract_archive "$ifw_repo" "$ifw_prefix" "$ifw_archive" "$ifw_dir"
 }
 
 progress_steps=("Prepare download cache")
@@ -94,8 +99,7 @@ fi
 
 if [ ! -x "$ifw_dir/bin/binarycreator" ]; then
     vlink_progress_run "Reset QtIFW cache" rm -rf "$ifw_dir"
-    vlink_progress_run "Install QtIFW archive" \
-        extract_archive "$ifw_repo" "$ifw_prefix" "ifw-mac-universal.7z" "$ifw_dir"
+    vlink_progress_run "Install QtIFW archive" install_ifw
 else
     vlink_progress_run "Use cached QtIFW" test -x "$ifw_dir/bin/binarycreator"
 fi
