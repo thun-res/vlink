@@ -72,10 +72,14 @@ gh workflow run release.yml --repo thun-res/vlink --ref master \
 `release.yml` 固定从 `master` 触发;`release-python-wheels.yml` 仅构建
 (`publish_pypi=false`、`verify_release_tag=false`)可从 `master` 或功能
 分支触发,开启 `publish_pypi=true` 或 `verify_release_tag=true` 时必须
-从版本 tag(`--ref v<version.txt>`)触发(工作流强制校验完整引用
-`refs/tags/v<version.txt>`),且首次发布 PyPI 前需确认 PyPI Trusted
+从对应版本 tag 触发（默认 `v<version.txt>`，填写打包版本时为
+`v<package_version>`），且首次发布 PyPI 前需确认 PyPI Trusted
 Publisher 已绑定新工作流文件名 `release-python-wheels.yml` 与 `pypi`
 环境。
+
+`release-distro.yml` 和 `release-python-wheels.yml` 手动触发时可选填
+`package_version=X.Y.Z-N`，基础版本须与 `version.txt` 一致，N 为正整数。
+留空沿用原配方。填写后发行版使用修订号 N，Python 使用 `X.Y.Z.postN`。
 
 `docker-images.yml` 会向 GHCR 推送镜像并移动
 `vlink-ubuntu20:latest` / `vlink-ubuntu22:latest`;

@@ -15,13 +15,17 @@ on:
         default: false
   workflow_dispatch:
     inputs:
+      package_version:
+        description: Optional package revision (X.Y.Z-N matching version.txt, built as X.Y.Z.postN)
+        required: false
+        type: string
       publish_pypi:
         description: Publish built sdist and wheels to PyPI
         required: true
         type: boolean
         default: false
       verify_release_tag:
-        description: Verify that GITHUB_REF matches refs/tags/v<version.txt> (always enforced when publish_pypi=true)
+        description: Verify the version tag including any package revision (always enforced when publish_pypi=true)
         required: true
         type: boolean
         default: false
@@ -41,16 +45,28 @@ jobs:
     name: python-sdist
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      PACKAGE_VERSION: ${{ inputs.package_version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Verify release tag matches version.txt
+      - name: Set Python package revision
+        if: inputs.package_version
+        run: |
+          version=$(cat version.txt)
+          if [[ "${PACKAGE_VERSION%-*}" != "$version" || ! "${PACKAGE_VERSION##*-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Expected package_version $version-N with a positive revision." >&2
+            exit 1
+          fi
+          sed -i "/^\\[tool.scikit-build.metadata.version\\]$/a result = \"{value}.post${PACKAGE_VERSION##*-}\"" pyproject.toml
+
+      - name: Verify release tag
         if: inputs.verify_release_tag || inputs.publish_pypi
         run: |
-          expected="refs/tags/v$(tr -d '[:space:]' < version.txt)"
+          expected="refs/tags/v${PACKAGE_VERSION:-$(cat version.txt)}"
           actual="${GITHUB_REF}"
           if [ "${actual}" != "${expected}" ]; then
             echo "Release ref '${actual}' does not match '${expected}'" >&2
@@ -66,6 +82,9 @@ jobs:
         run: |
           python -m pip install -q build
           python -m build --sdist --outdir dist
+          if [[ -n "$PACKAGE_VERSION" ]]; then
+            test -f "dist/vlink-${PACKAGE_VERSION%-*}.post${PACKAGE_VERSION##*-}.tar.gz"
+          fi
 
       - name: Upload sdist artifact
         uses: actions/upload-artifact@v7
