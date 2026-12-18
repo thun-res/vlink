@@ -618,7 +618,7 @@ VLink 在 `packup/` 下提供面向打包者的发行包脚本。
 
 在项目根目录执行对应脚本（如 `./packup/build-deb.sh .`），产物落于 `build-<type>/packup/`。运行时依赖（OpenSSL / SQLite / zstd）写入包元数据，由系统包管理器自动拉取。
 
-正式 GitHub Release 触发已配置的 Arch、Debian 和 Ubuntu 渠道。发行包提供核心 SDK、基础 CLI 和 intra、MQTT 后端。
+发行包提供核心 SDK、基础 CLI 和 intra、MQTT 后端。
 
 | 发行版 | 首次配置 |
 | --- | --- |
@@ -627,7 +627,7 @@ VLink 在 `packup/` 下提供面向打包者的发行包脚本。
 | [Debian](../packup/distro/debian/control) | 在 `debian` Environment 设置 Secret `DEBIAN_SIGNING_KEY`（可非交互签名的 ASCII-armored 私钥）。默认投递 Mentors，先在该站登记公钥并申请 sponsor。取得 Debian 上传权限后，将环境变量 `DEBIAN_UPLOAD_TARGET` 设为 `ftp-master`。 |
 | [Fedora](../.packit.yaml) | 安装 [Packit GitHub App](https://github.com/apps/packit)。已发布的 Release（含预发布）触发 Copr 构建。通过 Fedora 首包审核并授权后，`vX.Y.Z` 标签可触发下游更新 PR，合并后由 Koji 构建、Bodhi 提交更新。 |
 
-默认分支可手动运行 `Publish Linux distributions` 补发已发布版本，勾选 `ubuntu_only` 仅投递 PPA。
+发布正式 GitHub Release 后，在默认分支手动运行 `Publish Linux distributions`，将 `version.txt` 对应版本投递到已配置的 Arch AUR、Debian 和 Ubuntu PPA。勾选 `ubuntu_only` 可仅投递 PPA。
 
 > 需支持更老的发行版时，在更老的系统上构建。CPack 配置集中于 `cmake/package.cmake`。
 
