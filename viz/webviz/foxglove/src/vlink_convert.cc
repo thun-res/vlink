@@ -42,12 +42,13 @@ static std::string primary_url(const UrlSelector& selector) {
   return is_static_url_selector(selector) && !selector.whitelist_exact.empty() ? selector.whitelist_exact.front() : "";
 }
 
+// VlinkConvert
 VlinkConvert::VlinkConvert(const Config& config) : registry_(config) {
   load_convert_plugin(config.convert_plugin_path, config.convert_plugin_config, plugin_loader_, plugin_);
 
   for (const auto& path : config.foxglove_msgs) {
     std::vector<CommandMapping> loaded;
-    const auto parse = [&](const Json& entry) {
+    const auto parse = [this, &path, &loaded](const Json& entry) {
       try {
         for (const auto* key : {"topic", "vlink_encoding", "payload_encoding", "schema_base64", "converter",
                                 "schema_type", "field_mappings"}) {

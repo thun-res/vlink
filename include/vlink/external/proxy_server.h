@@ -274,7 +274,7 @@ class VLINK_PROXY_SERVER_EXPORT ProxyServer : public MessageLoop {
    * timers, joins the @c DiscoveryViewer, and releases each DDS/SHM handle.  When the
    * loop has been started, runnable plugins receive @c on_deinit(), @c quit(), and
    * @c wait_for_quit() from @c on_end() before the destructor drops them.  The
-   * process-global singleton guard remains set for the rest of the process lifetime.
+   * process-global singleton guard is released once destruction completes.
    */
   ~ProxyServer() override;
 

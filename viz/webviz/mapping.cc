@@ -39,6 +39,39 @@
 namespace vlink {
 namespace webviz {
 
+std::string_view native_ser(std::string_view converter) {
+  if (converter == "camera_frame") {
+    return "CameraFrame";
+  }
+
+  if (converter == "point_cloud") {
+    return "PointCloud";
+  }
+
+  if (converter == "occupancy_grid") {
+    return "OccupancyGrid";
+  }
+
+  if (converter == "object_array") {
+    return "ObjectArray";
+  }
+
+  if (converter == "audio_frame") {
+    return "AudioFrame";
+  }
+
+  if (converter == "tensor") {
+    return "Tensor";
+  }
+
+  if (converter == "raw_data") {
+    return "RawData";
+  }
+
+  return {};
+}
+
+// FieldExpression
 FieldExpression::FieldExpression(const std::string& expression) {
 #ifdef VLINK_ENABLE_EXPRTK
   std::string compiled;
@@ -148,7 +181,7 @@ double FieldExpression::evaluate(const FieldReader& fields) const {
     return 0.0;
   }
 
-  const std::lock_guard lock(mutex_);
+  const std::lock_guard lock(mtx_);
 
   for (size_t i = 0; i < paths_.size(); ++i) {
     const auto& path = paths_[i].path;
@@ -202,6 +235,7 @@ static int64_t time_scale(std::string_view unit) {
   return unit == "us" ? 1000 : 1;
 }
 
+// MappingSet
 MappingSet::MappingSet(const std::vector<std::string>& files, std::string_view target_key) {
   for (const auto& file : files) {
     std::ifstream stream(utf8_to_path(file));
@@ -303,7 +337,7 @@ MappingSet::MappingSet(const std::vector<std::string>& files, std::string_view t
                     (!mapped.expression || mapped.expression->valid()) &&
                     (!mapped.source.empty() || mapped.expression || mapped.has_default) &&
                     std::none_of(mapping.fields.begin(), mapping.fields.end(),
-                                 [&](const MappedField& existing) { return existing.target == mapped.target; });
+                                 [&mapped](const MappedField& existing) { return existing.target == mapped.target; });
 
             if (!valid) {
               MLOG_E("Invalid mapping field: {}", file);
@@ -383,7 +417,7 @@ std::vector<const MessageMapping*> MappingSet::select(std::string_view url, cons
       continue;
     }
 
-    auto slot = std::find_if(selected.begin(), selected.end(), [&](const Selection& item) {
+    auto slot = std::find_if(selected.begin(), selected.end(), [&candidate](const Selection& item) {
       return item.mapping->target == candidate.target && item.mapping->converter == candidate.converter &&
              item.mapping->entity_path == candidate.entity_path;
     });
@@ -427,38 +461,7 @@ bool MappingSet::has_converter(std::string_view converter) const {
   return false;
 }
 
-std::string native_ser(std::string_view converter) {
-  if (converter == "camera_frame") {
-    return "CameraFrame";
-  }
-
-  if (converter == "point_cloud") {
-    return "PointCloud";
-  }
-
-  if (converter == "occupancy_grid") {
-    return "OccupancyGrid";
-  }
-
-  if (converter == "object_array") {
-    return "ObjectArray";
-  }
-
-  if (converter == "audio_frame") {
-    return "AudioFrame";
-  }
-
-  if (converter == "tensor") {
-    return "Tensor";
-  }
-
-  if (converter == "raw_data") {
-    return "RawData";
-  }
-
-  return {};
-}
-
+// FieldReader
 FieldReader::FieldReader(const MessageView& source, const MessageMapping* mapping)
     : source_(source), root_(source), mapping_(mapping) {}
 
@@ -533,16 +536,6 @@ const MappedField* FieldReader::field(std::string_view target) const {
   return result;
 }
 
-FieldValue FieldReader::value(std::string_view target) const {
-  const auto* mapped = field(target);
-
-  if (mapped && mapped->expression) {
-    return mapped->expression->evaluate(*this);
-  }
-
-  return view(target).value();
-}
-
 bool FieldReader::has_descendant(std::string_view target) const {
   if (!mapping_) {
     return false;
@@ -590,6 +583,16 @@ std::vector<size_t> FieldReader::indices(std::string_view target) const {
   std::sort(result.begin(), result.end());
   result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
+}
+
+FieldValue FieldReader::value(std::string_view target) const {
+  const auto* mapped = field(target);
+
+  if (mapped && mapped->expression) {
+    return mapped->expression->evaluate(*this);
+  }
+
+  return view(target).value();
 }
 
 double FieldReader::number(std::string_view target, double fallback) const {

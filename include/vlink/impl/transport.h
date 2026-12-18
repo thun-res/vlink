@@ -39,7 +39,7 @@
  *   +-- Url
  *   +-- IntraTransport, ShmTransport, Shm2Transport
  *   +-- DdsTransport, DdscTransport, DdsrTransport
- *   +-- ZenohTransport, SomeipTransport, FdbusTransport, MqttTransport
+ *   +-- ZenohTransport, SomeipTransport, VSomeipTransport, FdbusTransport, MqttTransport
  * @endcode
  *
  * @par Virtual interface contract

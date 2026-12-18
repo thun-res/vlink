@@ -10,7 +10,7 @@ URL 是业务代码与传输实现之间的契约面：其 `scheme` 决定**用�
 
 VLink 不自研传输协议，而在成熟后端之上提供一致的编程模型。一次通信由「通信模型 + URL + 核心方法」三要素确定，其中 URL 是业务代码与传输实现之间的唯一契约面：
 
-```
+```text
 <transport>://[<host>[:<port>]]/<path>[?<query>][#<fragment>]
 |----------|  |--------------|  |-----|  |-------|  |--------|
    传输后端     主机与端口(可选)   路径     配置参数    传输提示
@@ -24,7 +24,7 @@ VLink 不自研传输协议，而在成熟后端之上提供一致的编程模�
 | `query` | 配置参数，`&` 分隔 | 否 | `domain=1&depth=10&qos=sensor` |
 | `fragment` | 传输提示，部分后端使用 | 否 | `#queue`、`#1M`、`#tcp` |
 
-由此得到一项贯穿全框架的不变量：**统一通信 API 不随后端改变，后端及其地址由 URL 决定。** 对 `intra`、`shm`、DDS、Zenoh 等地址模型兼容的 topic 后端，通常只需改变 `transport` 前缀；SOME/IP、MQTT、FDBUS 等具有专用寻址模型的后端须改写完整 URL 及查询参数，但消息处理和通信原语调用代码仍可保持不变。
+由此得到一项贯穿全框架的不变量：**统一通信 API 不随后端改变，后端及其地址由 URL 决定。** 对 `intra`、`shm`、DDS、Zenoh 等地址模型兼容的 topic 后端，通常只需改变 `transport` 前缀；SOME/IP、MQTT、FDBUS 等后端须使用其支持的地址格式，但消息处理和通信原语调用代码仍可保持不变。
 
 ```cpp
 vlink::Publisher<Imu> pub("intra://sensor/imu");   // 进程内
@@ -52,7 +52,7 @@ pub.wait_for_subscribers(std::chrono::milliseconds(500));
 pub.publish(25.6f);
 ```
 
-对这类 topic 地址，将 scheme 换为 `intra://` 或 `dds://` 时通信 API 与业务处理可保持不变；仍须链接并部署目标后端，按需配置发现、QoS 与网络。`shm://` 还要求运行共享内存守护进程并初始化运行时，见 [§4.6.2](#-462-shm--共享内存零拷贝)。
+对这类 topic 地址，将 scheme 换为 `intra://` 或 `dds://` 时通信 API 与业务处理可保持不变；仍须链接并部署目标后端，按需配置发现、QoS 与网络。`shm://` 还要求先运行共享内存守护进程（运行时默认随首个节点自动初始化，按需显式初始化与清理见 [§4.6.2](#-462-shm--共享内存零拷贝)）。
 
 ---
 
@@ -69,7 +69,7 @@ pub.publish(25.6f);
 | 局域网跨机，DDS 生态 | `dds://` / `ddsc://` | 稳定 |
 | 同机跨进程共享内存、需要 loan 且进程自治（无守护进程） | `shm2://` | Beta |
 | 云边协同、物联网；经可达 router/显式 endpoint 跨 NAT | `zenoh://` | Beta |
-| 车载以太网、AUTOSAR 服务化 | `someip://` | Beta |
+| 车载以太网、AUTOSAR 服务化 | `someip://` / `vsomeip://` | Beta |
 | 带宽受限的物联网消息分发 | `mqtt://` | Beta |
 | 同机标准 IPC，类 D-Bus | `fdbus://` | QNX 稳定，整体 Beta |
 
@@ -88,7 +88,8 @@ pub.publish(25.6f);
 | `shm2://` | 同机跨进程 | 是 | iceoryx2-c | Beta |
 | `ddsr://` | 跨机 / 局域网 | 否 | RTI Connext DDS | Beta |
 | `zenoh://` | 跨机 / 云边 | 条件支持 | zenoh-c / zenoh-pico | Beta |
-| `someip://` | 车载以太网 | 否 | vsomeip | Beta |
+| `someip://` / `osomeip://` | 车载以太网 | 否 | OpenSOMEIP（默认） | Beta |
+| `vsomeip://` | 车载以太网 | 否 | vsomeip | Beta |
 | `mqtt://` | 跨机 / 物联网 | 否 | Paho MQTT C | Beta |
 | `fdbus://` | 同机 | 否 | fdbus | QNX 稳定，整体 Beta |
 
@@ -142,11 +143,11 @@ if (pub.has_subscribers()) {  // 非阻塞查询
 
 ### 🧵 4.6.1 intra:// — 进程内通信
 
-同一进程内各模块间通信，无内核通信与外部依赖。`shared_ptr<IntraDataType>` 走共享对象直传；普通消息仍序列化为 `Bytes` 并在订阅端反序列化。未绑定 `MessageLoop` 时，默认 `#queue` 由 intra pipeline 异步派发，`#direct` 在调用线程内同步执行回调；绑定后直接投递到目标 loop。
+同一进程内各模块间通信，无内核通信与外部依赖。业务代码使用 `VLINK_INTRA_DATA_DECLARE(TargetType, WrapperName)` 声明专用容器后，`shared_ptr<IntraDataType>` 走共享对象直传（零序列化、仅传递引用计数指针，同时保留按需序列化操作符）；普通消息则仍序列化为 `Bytes` 并在订阅端反序列化。未绑定 `MessageLoop` 时，默认 `#queue` 由 intra pipeline 异步派发，`#direct` 在调用线程内同步执行回调；绑定后直接投递到目标 loop。
 
 异步发布自有 `Bytes` 时，`pub.publish(std::move(bytes))` 可将缓冲区移交给队列。多个 loop 共享同一份载荷。传入左值或借用的字节视图时，队列在同步回调结束后保存快照，`publish()` 返回后即可复用源缓冲区。
 
-```
+```text
 intra://<address>[?event=<name>&pipeline=<N>][#queue|#direct]
 ```
 
@@ -166,13 +167,35 @@ sub.listen([](const int& v) { VLOG_I("recv: ", v); });
 pub.publish(42);
 ```
 
-边界条件：未绑定 `MessageLoop` 时，`#direct` 回调在 `publish()` 的调用线程内执行，需避免在回调中重入或持锁等待；仅限同进程，跨进程无效。
+#### 零拷贝对象直传：`VLINK_INTRA_DATA_DECLARE`
+
+普通类型通过 `intra://` 发送时仍会经历一次序列化与反序列化；若要在进程内**完全绕开序列化与深拷贝**，请在**命名空间或全局作用域**（不可放在函数体内）使用 `VLINK_INTRA_DATA_DECLARE(target_type, declare_name)` 声明专用消息包装器：
+
+- **`target_type`**：业务载荷类型，编译期经 `static_assert` 校验须受 `Serializer::is_supported` 支持（如 Protobuf、`Bytes`、`std::string`、`CameraFrame` 等）。
+- **生成类型**：展开后得到继承 `vlink::IntraDataType` 的 `<declare_name>Type`（内含 `target_type value;` 成员及按需序列化所需的 `operator<<` / `operator>>`、`get_serialized_size()`、`get_serialized_type()`、`get_schema_type()`）与继承 `std::shared_ptr<declare_name##Type>` 的句柄 `<declare_name>`（提供 `<declare_name>::create()` 工厂）。
+
+```cpp
+// 在头文件或命名空间作用域声明（不可写在函数内部）
+VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::CameraFrame, CameraIntraFrame)
+
+void run_intra_zerocopy(const vlink::zerocopy::CameraFrame& frame) {
+    vlink::Publisher<CameraIntraFrame> pub("intra://camera/front");
+    vlink::Subscriber<CameraIntraFrame> sub("intra://camera/front");
+    sub.listen([](const CameraIntraFrame& msg) { process(msg->value); });
+
+    auto data = CameraIntraFrame::create();
+    data->value = frame;
+    pub.publish(data);  // 仅传递 shared_ptr 引用，无序列化与 payload 拷贝
+}
+```
+
+边界条件：未绑定 `MessageLoop` 时，`#direct` 回调在 `publish()` 的调用线程内执行，需避免在回调中重入或持锁等待；仅限同进程，跨进程无效。`VLINK_INTRA_DATA_DECLARE` 生成的类型仅可用于 `intra://`（在其他后端写入会打警告并返回 `false`，不接入消息加密且会触发 `Security*` 编译期 `static_assert`，也不被 `set_record_path()` / `VLINK_BAG_PATH` 直通捕获）；多订阅共享同一 `shared_ptr` 实例，发布后不应再原地修改 `->value`。
 
 ### 🗄️ 4.6.2 shm:// — 共享内存零拷贝
 
 同机跨进程的零拷贝 IPC，适用于相机帧、点云等高频大负载传输。受底层限制，地址与事件字符串不超过 80 字符。
 
-```
+```text
 shm://<address>[?event=<name>&domain=<N>&depth=<N>&history=<N>&wait=<ms>]
 ```
 
@@ -196,14 +219,14 @@ vlink-proxy -l 4                            # 按内置高内存策略拉起 Rou
 
 > 代理允许同机不同 DDS 域各运行一个实例，但应共享一个 RouDi；完整参数与服务发现/监控见 [可观测性](12-observability.md) §12.12。
 
-业务进程在创建节点前须完成运行时初始化，进程退出前清理；注册名在连接同一 RouDi 的所有进程间应保持唯一。关闭前先销毁 SHM 节点并归还借出的缓冲区，再从发现回调以外的线程调用 `deinit_runtime()`；它会等待发现任务结束，返回后方可停止 RouDi。运行时初始化、关闭与节点创建须由调用方串行执行：
+外部 RouDi 已运行时，业务代码**一般无需显式调用** `init_runtime()` 与 `deinit_runtime()`——首个 `shm://` 节点构造会自动以 `<app_name>_<pid>` 完成初始化，进程退出时自动清理。仅当需要**自定义固定注册名**，或需在销毁全部 SHM 节点并归还借出缓冲区后**显式等待发现任务结束、再先于静态析构停止同进程 RouDi**时，才按如下方式串行调用（注册名在连接同一 RouDi 的进程间须唯一，且 `deinit_runtime()` 须从发现回调以外的线程调用）：
 
 ```cpp
 #include <vlink/vlink.h>
 #include <vlink/transports/shm_transport.h>
 
 int main() {
-    vlink::ShmTransport::init_runtime("my_process");
+    vlink::ShmTransport::init_runtime("my_process");  // 可选：省略时首个 shm:// 节点会自动初始化
 
     {
         vlink::Publisher<float> pub("shm://sensor/temperature");
@@ -211,7 +234,7 @@ int main() {
         pub.publish(25.6f);
     }
 
-    vlink::ShmTransport::deinit_runtime();
+    vlink::ShmTransport::deinit_runtime();            // 可选：省略时进程退出阶段自动清理
     return 0;
 }
 ```
@@ -226,7 +249,7 @@ RPC 与 Field 按 event 隔离原生服务；每个 Getter 使用独立接收端
 
 Iceoryx2 为下一代实现，进程自治管理共享内存，无需独立守护进程。URL 片段 `#<size>` 设置初始 payload 分配容量，默认 4 KiB，配置上限 32 MiB；底层采用动态 slice 与 BEST_FIT 分配，实际消息可以超过初始容量。
 
-```
+```text
 shm2://<address>[?event=<name>&domain=<N>&depth=<N>&history=<N>&wait=<ms>][#<size>]
 ```
 
@@ -259,7 +282,7 @@ sub.listen([](const vlink::Bytes& data) {
 
 以 `dds://` 为例，其余替换前缀即可：
 
-```
+```text
 dds://<topic>[?domain=<N>&depth=<N>&qos=<name>]
 ```
 
@@ -286,7 +309,7 @@ sub.listen([](const std::string& msg) { VLOG_I("recv: ", msg); });
 
 面向云-边-端统一数据管理的协议，支持 P2P 与经 `zenohd` 路由两种部署，适用于跨多网络域（WiFi/5G/以太网）的物联网与云边协同。
 
-```
+```text
 zenoh://<address>[?event=<name>&domain=<N>&qos=<name>&depth=<N>&shm=<bool>][#<hint>]
 ```
 
@@ -323,40 +346,53 @@ sub.listen([](const std::string& data) { VLOG_I("recv: ", data); });
 
 pico 路径不支持 Zenoh SHM、JSON5 配置文件和 unstable locality 过滤。TLS 仅在 zenoh-pico 以 `Z_FEATURE_LINK_TLS=1` 构建时生效。pico 的 `#tcp`/`#tls` 需显式配置连接端点或 `zenoh.listen`；监听端口必须非零，不自动分配或占用默认端口。zenoh-c 的 SHM/locality 同样取决于对应编译特性。
 
-### 🚗 4.6.6 someip:// — SOME/IP 车载以太网（Beta）
+### 🚗 4.6.6 someip:// / osomeip:// / vsomeip:// — SOME/IP 车载以太网（Beta）
 
-AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。端点以数字 ID 体系标识（Service ID / Instance ID / Method、Event ID），而非字符串 Topic：
+AUTOSAR 标准车载以太网协议，用于 ECU 间通信与 V2X。VLink 提供两套 SOME/IP 传输后端：
 
-```
-# 方法：someip://<service>/<instance>?method=<id>
-# 事件：someip://<service>/<instance>?groups=<g1|g2>&event=<id>
-# 字段：someip://<service>/<instance>?groups=<g1|g2>&event=<id>&field=1
+- `someip://` / `osomeip://`（OpenSOMEIP）：默认后端，由 `vlink::someip`（`SomeipTransport`）提供；内置 UDP/TCP、SOME/IP-SD 与 E2E，无需外部守护进程。
+- `vsomeip://`（vsomeip）：兼容既有 vsomeip3 部署，由 `vlink::vsomeip`（`VSomeipTransport`）提供。
+- 可通过环境变量 `VLINK_SOMEIP_BIND=someip|osomeip|vsomeip` 在运行时重绑 `someip://` / `osomeip://` / `vsomeip://`。
+
+OpenSOMEIP（默认集成 v0.2.2 + VLink 补丁）在关闭 E2E 时，默认 `UDP-TP` 与 `#tcp` 的单条业务载荷上限为 16 MiB（`16 * 1024 * 1024` 字节；UDP 大包同时受系统 `net.core.rmem_max` 接收缓冲区限制，大载荷建议优先选用 `#tcp`）。开启 E2E 时，`#tcp` 单条上限按 12 字节 E2E 头与 `offset_bits` 对应前缀字节扣除（默认 `offset_bits=64` 时为 `16 MiB - 12` 字节）；而默认 `UDP + E2E` 不启用 TP 分片，仅走单报上限 `1,416` 字节（默认配置扣除 16 字节 SOME/IP 头与 12 字节 E2E 头后，实际业务载荷上限为 **`1,388` 字节**）。
+
+URL 末尾可加 `#tcp` 或 `#udp` 选择协议。端点由数字 ID 标识，也可在 OpenSOMEIP 的 JSON 配置（`VLINK_SOMEIP_CFG` / `load_global_config_file()`）`"mappings"` 结构化数组或两后端共用的 `VLINK_SOMEIP_REMAP` 文件中将 `someip://hal/imu`、`vsomeip://hal/imu` 等命名 URL 映射到对应 ID（见[映射格式](13-integration.md#13253-someip--osomeip--vsomeip)）。
+
+```text
+# 推荐三段式写法（由节点类型自动决定 method / event / field）：
+someip://<service>/<instance>/<id>[?groups=<g1|g2>][#tcp|#udp]   # 或 osomeip:// / vsomeip://
+
+# 亦兼容显式查询参数写法（对接 ARXML / 既有配置时可显式指定 groups）：
+someip://<service>/<instance>?method=<id>
+someip://<service>/<instance>?groups=<g1|g2>&event=<id>[&field=1]
 ```
 
 | 参数 | 位置 | 语义 |
 | --- | --- | --- |
 | `service` | `<host>` | Service ID，16 位非零，十进制或 `0x` |
-| `instance` | `<path>` | Instance ID，16 位非零 |
-| `method` | `?method=` | Method ID，仅 Server/Client |
-| `groups` | `?groups=g1\|g2` | Event Group 集合，`\|` 分隔 |
-| `event` | `?event=` | Event ID |
-| `field` | `?field=1` | 字段模式（Setter/Getter） |
+| `instance` | `<path>` 第 1 段 | Instance ID，16 位非零 |
+| `id` | `<path>` 第 2 段（推荐） | 16 位接口 ID，统一存入 `SomeipTransport::method` / `VSomeipTransport::method`：`Server`/`Client` 作为 Method ID（建议 `0x0000–0x7FFF`）；`Publisher`/`Subscriber` 作为 Event ID（建议 `0x8000–0xFFFE`）；`Setter`/`Getter` 作为 Event ID 并自动置 `field=true` |
+| `groups` | `?groups=g1\|g2` | 可选 Event Group 集合，`\|` 分隔；省略时默认以 `method` 独立成组（`{method}`），对接外部 ECU/ARXML 时显式指定 |
+| `method` / `event` / `field` | `?method=` / `?event=` / `?field=` | 兼容显式查询参数：`?method=`（RPC）或 `?event=`（Event/Field）与路径 `<id>` 同时提供且值不一致时解析失败；`?field=0\|1` 控制字段标记 |
 
 ```cpp
 #include <vlink/vlink.h>
 
-vlink::Publisher<float> pub("someip://0x1234/0x5678?groups=0x1&event=0x10");
+vlink::Publisher<float> pub("someip://0x1234/0x5678/0x8010");
 pub.publish(80.5f);
 
-vlink::Subscriber<float> sub("someip://0x1234/0x5678?groups=0x1&event=0x10");
+vlink::Subscriber<float> sub("someip://0x1234/0x5678/0x8010");
 sub.listen([](const float& v) { VLOG_I("recv: ", v); });
+
+// 对接指定 Eventgroup 时追加 ?groups=；Setter/Getter 无需再手写 &field=1
+vlink::Setter<int> gear("someip://0x1234/0x5678/0x8020?groups=0x1");
 ```
 
-边界条件：依赖 vsomeip JSON 配置文件，路径由环境变量 `VSOMEIP_CONFIGURATION` 指定；事件与字段节点须同时设 `groups` 与 `event`，字段还需 `field=1`；vsomeip 可能要求网络权限（root 或 `CAP_NET_RAW`）。建议进程启动时调用 `SomeipTransport::load_global_config_file()` 预加载配置。
+边界条件：`SomeipTransport` 与 `VSomeipTransport` 统一以 `method` 成员承载 Method ID 与 Event ID（无独立 `event` 成员）；三段式写法下，`Setter`/`Getter` 默认自动启用 `field=true`（显式传 `field=0` 会拒绝初始化），Event/Field 省略 `?groups=` 时默认使用 `{method}`（若 `method=0xFFFF` 则回退 `1`）；仍完全兼容旧 `?method=` / `?groups=&event=&field=1` 写法。`someip://` / `osomeip://` 可通过 `SomeipTransport::load_global_config_file()`、`VLINK_SOMEIP_CFG` 或节点属性 `someip.cfg`（等价 `osomeip.cfg`）加载 JSON 配置（含 `"mappings"` 映射数组及其逐服务参数与 `services[]`，示例见 `src/transports/someip/etc/someip_config.json` 与 `src/transports/someip/etc/someip_mappings_config.json`，完整字段与 `vsomeip.json` 兼容说明见 [集成与配置 §13.25.3](13-integration.md#13253-someip--osomeip--vsomeip)）；`vsomeip://` 通过 `VSomeipTransport::load_global_config_file()` 或 `VLINK_VSOMEIP_CFG` / `VSOMEIP_CONFIGURATION` 加载原生 vsomeip 配置（示例见 `src/transports/vsomeip/etc/vsomeip_config.json`）。启用标准 SOME/IP-SD（`someip.sd.enabled=true`）后，`someip://` 与 `vsomeip://` 可跨节点实现 RPC、Event 与 Field 全向互通。
 
 ### 📦 4.6.7 mqtt:// / fdbus://（Beta）
 
-**mqtt://** — 面向物联网的轻量发布/订阅，适用于带宽受限、网络不稳定场景，依赖外部 MQTT Broker（Mosquitto、EMQX 等）。`?event=` 设置次级事件名；`?domain=` 设置隔离域，默认读取 `VLINK_MQTT_DOMAIN`（未设置时为 `0`）；`?qos=` 为 MQTT 自身的 0/1/2 级别，默认读取 `VLINK_MQTT_QOS`（未设置时为 `1`）；`#tcp://ip:1883` 可覆盖 Broker 地址。
+**mqtt://** — 面向物联网的轻量发布/订阅，适用于带宽受限、网络不稳定场景，依赖外部 MQTT Broker（Mosquitto、EMQX 等）。`?event=` 设置次级事件名；`?domain=` 设置隔离域，默认读取全局 `mqtt.domain` / `VLINK_MQTT_DOMAIN`（未设置时为 `0`）；`?qos=` 为 MQTT 自身的 0/1/2 级别，默认读取全局 `mqtt.qos` / `VLINK_MQTT_QOS`（未设置时为 `1`）；`#` 片段支持覆盖 Broker 地址（如 `#tcp://ip:1883` 或裸 `#ip:1883`）及附加 `#raw` 关闭默认 32 字节 `MqttHeader`（如 `mqtt://sensor/data#raw` 或 `mqtt://sensor/data#tcp://ip:1883#raw`，用于与第三方标准 MQTT 客户端直接收发裸载荷；`Publisher`/`Subscriber`/`Setter`/`Getter` 生效，`#raw` 下保持原主题不追加 `_<domain>` 后缀，并忽略 `?event=` 过滤与延迟/丢包统计）。普通模式在 `MqttHeader.channel` 高 32 位携带有效域 ID，低 32 位保留事件哈希。域 0 的报文保持不变。旧版非零域报文没有域标识，混部时仍可能被域 0 通配订阅误收。升级时先停旧发布端，清除受影响的保留消息，同步升级非零域收发端后再恢复发布。普通模式不支持非零 `domain` 搭配末级通配符 `+`/`#`；多级通配符 `#` 与 URL `#fragment` 冲突，需直接构造 `MqttTransport("sensors/#", ...)`。接收回调内可通过 `MqttTransport::current_message_info()` 读取当前报文的实际命中 `topic`（含通配符匹配结果）、`qos`、`retained` 与 `dup` 元数据（仅回调期间有效）。完整的环境变量、`MqttTransport::set_global_property()` 与节点级 `mqtt.*` 属性（认证、`client_id`、会话参数、断线指数退避重连、保留消息、遗嘱消息 LWT 与 TLS）见 [集成与配置 §13.25.2](13-integration.md#13252-mqtt)。
 
 ```cpp
 vlink::Publisher<std::string> pub("mqtt://sensor/data");
@@ -413,13 +449,14 @@ shm_sub.listen([&dds_pub](const vlink::Bytes& frame) {
 | 后端 | 初始化 | 清理 |
 | --- | --- | --- |
 | `intra://` | 无需 | 无需 |
-| `shm://` | `ShmTransport::init_runtime("name")`（守护进程须先运行） | `ShmTransport::deinit_runtime()` |
+| `shm://` | 守护进程须先运行；可选 `ShmTransport::init_runtime("name")`（省略时随首个节点自动初始化） | 进程退出自动（可选 `ShmTransport::deinit_runtime()`） |
 | `shm2://` | 无需（进程自治） | 无需 |
 | `dds://` | 可选 `DdsTransport::register_qos()` / `load_global_qos_file()` | 节点析构自动 |
 | `ddsc://` | 可选 `DdscTransport::register_qos()` | 节点析构自动 |
 | `zenoh://` | 可选 `ZenohTransport::register_qos()` | 节点析构自动 |
-| `someip://` | 推荐 `SomeipTransport::load_global_config_file()` | 节点析构自动 |
-| `mqtt://` | 无需（依赖外部 Broker） | 节点析构自动 |
+| `someip://` / `osomeip://` | 可选 `SomeipTransport::load_global_config_file()` 或节点 `someip.cfg` 属性 | 节点析构自动 |
+| `vsomeip://` | 推荐 `VSomeipTransport::load_global_config_file()` | 节点析构自动 |
+| `mqtt://` | 无需（依赖外部 Broker） | 节点析构注销端点，连接池随进程退出自动清理 |
 | `fdbus://` | 无需（依赖系统级名称服务） | 节点析构自动 |
 
 进程启动时可调用 `vlink::Url::global_init(...)` 预初始化指定的已链接后端；它不控制传输插件发现。插件管理器优先读取 `VLINK_TRANSPORT_PLUGINS`，未设置或为空时读取旧变量 `VLINK_URL_PLUGINS`。最终值选择一种互斥模式：等于 `auto`（大小写不敏感）时，允许未链接的已知后端在对应 URL 首次使用时按固定名称 `vlink-<transport>` 加载；为空或等于 `none`（大小写不敏感）时关闭插件加载；其他非空值仍按逗号或空格分隔的显式预加载列表解析，并在首次 URL 初始化时加载其中列出的已知后端。`auto` / `none` 必须是完整值，不能与后端列表混写。该设置在进程级插件管理器首次初始化时读取一次，此后修改无效。已链接后端始终优先，未知 transport / 自定义 URL scheme 不会通过该机制加载；插件机制只适用于共享库，不会加载静态归档（Unix `.a` / Windows 静态 `.lib`），共享库搜索路径可用 `VLINK_PLUGIN_DIR` 配置。分包安装时，运行时组件已包含这些可加载名称，无需开发组件。
@@ -457,7 +494,7 @@ export VLINK_URL_REMAP="/etc/vlink/remap.json"
 
 vlink::UrlRemap remap;
 remap.load("/etc/vlink/remap.json");
-const std::string& actual = remap.convert("dds://sensor/imu");  // -> "shm://sensor/imu"
+std::string actual = remap.convert("dds://sensor/imu");  // -> "shm://sensor/imu"
 ```
 
 边界条件：`VLINK_URL_REMAP` 的值是文件路径而非映射规则本身；VLink 首次创建 `Url` 时自动加载并对后续 URL 转换。详见 [集成](13-integration.md)。

@@ -60,6 +60,7 @@
  * | @c has_subscribers() const            | Pure virtual            | Query transport            |
  * | @c write(const Bytes&)                | Pure virtual            | Publish wire frame         |
  * | @c write(Bytes&&)                     | Calls const overload    | May take owned storage     |
+ * | @c write_at()                         | Warns, returns @c false | Schedule a wire frame      |
  * | @c write(const IntraData&)            | Warns, returns @c false | Only intra:// overrides    |
  * | @c detect_subscribers(cb)             | Stores callback         | Usually inherited          |
  * | @c wait_for_subscribers(timeout)      | Helper CV wait          | Usually inherited          |
@@ -173,20 +174,41 @@ class VLINK_EXPORT PublisherImpl : public NodeImpl {
   virtual bool write(Bytes&& msg_data);
 
   /**
+   * @brief Requests scheduled transmission on a TSN-capable transport.
+   *
+   * @param msg_data      Serialised payload bytes.
+   * @param timestamp_ns  Absolute TAI timestamp in nanoseconds.
+   * @return @c true if accepted.  The default implementation returns @c false.
+   */
+  virtual bool write_at(const Bytes& msg_data, uint64_t timestamp_ns);
+
+  /**
    * @brief Notifies the base class that subscriber presence may have changed.
    *
    * @details
    * Compares @c has_subscribers() against the helper cache; on a transition
    * the condition variable is signalled and the stored @c ConnectCallback is
-   * invoked.  Intended for use from transport discovery threads.
+   * invoked.
+   *
+   * @param initial  Flush a subscriber update deferred during @c init().
    */
-  void update_subscribers();
+  void update_subscribers(bool initial = false);
+
+  /**
+   * @brief Clears the cached subscriber state without notifying the registered callback.
+   */
+  void reset_subscribers();
 
  protected:
   /**
    * @brief Stamps the node as @c kPublisher and primes the helper state.
    */
   PublisherImpl();
+
+  /**
+   * @brief Starts subscriber detection on polling backends.  The default implementation does nothing.
+   */
+  virtual void enable_detect_timer();
 
  private:
   std::unique_ptr<struct PublisherImplHelper> helper_;

@@ -608,45 +608,6 @@ void Shm2Factory::unregister_poll(void* handle) {
   }
 }
 
-void Shm2Factory::flush_deferred_waitset_ops() {
-  if VUNLIKELY (!deferred_guard_drops_.empty()) {
-    std::vector<DeferredGuardDrop> drops;
-    drops.swap(deferred_guard_drops_);
-
-    for (auto& item : drops) {
-      if (item.guard) {
-        iox2_waitset_guard_drop(item.guard);
-        item.guard = nullptr;
-      }
-    }
-
-    drops.clear();
-  }
-
-  if VUNLIKELY (!deferred_attaches_.empty()) {
-    std::vector<DeferredAttach> attaches;
-    attaches.swap(deferred_attaches_);
-
-    if VUNLIKELY (poll_quit_.load(std::memory_order_acquire) || !waitset_) {
-      attaches.clear();
-      return;
-    }
-
-    for (auto& item : attaches) {
-      auto guard_storage = std::make_unique<iox2_waitset_guard_t>();
-      iox2_waitset_guard_h guard = nullptr;
-      int ret = iox2_waitset_attach_notification(&waitset_, item.fd, guard_storage.get(), &guard);
-
-      if VUNLIKELY (ret != IOX2_OK) {
-        VLOG_E("Shm2Factory: Failed to attach deferred listener fd to waitset, error: ", ret, ".");
-        continue;
-      }
-
-      poll_entries_.push_back(PollEntry{item.handle, std::move(item.callback), std::move(guard_storage), guard});
-    }
-  }
-}
-
 void Shm2Factory::poll_thread_func() {
   auto drain_commands = [this]() {
     std::vector<MoveFunction<void()>> pending;
@@ -832,6 +793,45 @@ void Shm2Factory::stop_blocking_waiter(BlockingWaiter* waiter) {
   }
 }
 
+void Shm2Factory::flush_deferred_waitset_ops() {
+  if VUNLIKELY (!deferred_guard_drops_.empty()) {
+    std::vector<DeferredGuardDrop> drops;
+    drops.swap(deferred_guard_drops_);
+
+    for (auto& item : drops) {
+      if (item.guard) {
+        iox2_waitset_guard_drop(item.guard);
+        item.guard = nullptr;
+      }
+    }
+
+    drops.clear();
+  }
+
+  if VUNLIKELY (!deferred_attaches_.empty()) {
+    std::vector<DeferredAttach> attaches;
+    attaches.swap(deferred_attaches_);
+
+    if VUNLIKELY (poll_quit_.load(std::memory_order_acquire) || !waitset_) {
+      attaches.clear();
+      return;
+    }
+
+    for (auto& item : attaches) {
+      auto guard_storage = std::make_unique<iox2_waitset_guard_t>();
+      iox2_waitset_guard_h guard = nullptr;
+      int ret = iox2_waitset_attach_notification(&waitset_, item.fd, guard_storage.get(), &guard);
+
+      if VUNLIKELY (ret != IOX2_OK) {
+        VLOG_E("Shm2Factory: Failed to attach deferred listener fd to waitset, error: ", ret, ".");
+        continue;
+      }
+
+      poll_entries_.push_back(PollEntry{item.handle, std::move(item.callback), std::move(guard_storage), guard});
+    }
+  }
+}
+
 // Shm2Server
 Shm2Server::Shm2Server(const ShmID2& id) {
   static auto& factory = Shm2Factory::get();
@@ -923,12 +923,10 @@ Shm2Server::Shm2Server(const ShmID2& id) {
   Shm2Factory::PollCallback poll_cb = [this, ctx]() {
     drain_listener_events(&ctx->listener, "server req-listener");
 
-    bool has_requests = false;
-
     {
-      std::lock_guard receive_lock(receive_mtx_);
+      std::lock_guard lock(mtx_);
 
-      if (iox2_server_has_requests(&server_, &has_requests) != IOX2_OK || !has_requests) {
+      if (!can_receive_locked()) {
         return;
       }
     }
@@ -948,7 +946,7 @@ Shm2Server::Shm2Server(const ShmID2& id) {
     MessageLoop* loop = nullptr;
     NodeImpl::LoopGatePtr loop_gate;
 
-    if (!invoke_callback(impl, [&] {
+    if (!invoke_callback(impl, [&loop, impl, &loop_gate]() {
           loop = impl->get_message_loop();
 
           if (loop) {
@@ -969,7 +967,7 @@ Shm2Server::Shm2Server(const ShmID2& id) {
         auto* impl = self->get_first_impl();
 
         bool attached = false;
-        self->invoke_callback(impl, [&] { attached = impl->get_message_loop() == loop; });
+        self->invoke_callback(impl, [&attached, impl, loop]() { attached = impl->get_message_loop() == loop; });
 
         if VUNLIKELY (!attached) {
           return;
@@ -978,7 +976,13 @@ Shm2Server::Shm2Server(const ShmID2& id) {
         self->process_message();
       });
 
-      if (posted || !invoke_callback(impl, [&] { loop = impl->get_message_loop(); }) || loop) {
+      if (posted) {
+        return;
+      }
+
+      const bool attached = invoke_callback(impl, [&loop, impl]() { loop = impl->get_message_loop(); });
+
+      if (!attached || loop) {
         return;
       }
     }
@@ -1011,8 +1015,7 @@ Shm2Server::Shm2Server(const ShmID2& id) {
 }
 
 Shm2Server::~Shm2Server() {
-  is_offering_.store(false, std::memory_order_relaxed);
-  is_suspend_.store(true, std::memory_order_relaxed);
+  quit_flag_.store(true, std::memory_order_release);
 
   Shm2Factory::get().unregister_poll(this);
 
@@ -1052,16 +1055,6 @@ Shm2Server::~Shm2Server() {
 
 std::any Shm2Server::get_native_handle() const { return this; }
 
-bool Shm2Server::suspend() {
-  is_suspend_.store(true, std::memory_order_relaxed);
-  return true;
-}
-bool Shm2Server::resume() {
-  is_suspend_.store(false, std::memory_order_relaxed);
-  return true;
-}
-bool Shm2Server::is_suspend() const { return is_suspend_.load(std::memory_order_relaxed); }
-
 void Shm2Server::process_message() {
   if VUNLIKELY (!server_) {
     return;
@@ -1074,20 +1067,10 @@ void Shm2Server::process_message() {
     iox2_active_request_h active_req_handle{nullptr};
 
     {
-      std::lock_guard receive_lock(receive_mtx_);
+      std::lock_guard lock(mtx_);
 
-      bool has_requests = false;
-
-      if (iox2_server_has_requests(&server_, &has_requests) != IOX2_OK || !has_requests) {
+      if (!can_receive_locked()) {
         break;
-      }
-
-      {
-        std::lock_guard lock(mtx_);
-
-        if VUNLIKELY (active_req_ != nullptr) {
-          break;
-        }
       }
 
       if VUNLIKELY (iox2_server_receive(&server_, &active_req_storage, &active_req_handle) != IOX2_OK ||
@@ -1099,7 +1082,7 @@ void Shm2Server::process_message() {
     std::unique_ptr<iox2_active_request_h_t, decltype(&iox2_active_request_drop)> request(active_req_handle,
                                                                                           &iox2_active_request_drop);
 
-    if (is_suspend_.load(std::memory_order_relaxed)) {
+    if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
       continue;
     }
 
@@ -1123,7 +1106,8 @@ void Shm2Server::process_message() {
       traverse_req_resp_callback([this, channel, &req_bytes, &request](NodeImpl* impl, const auto& callback) {
         const auto* transport_ptr = impl->get_target_transport<Shm2Transport>();
 
-        if (static_cast<uint64_t>(transport_ptr->hash_code) != channel) {
+        if (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+            impl->has_suspend.load(std::memory_order_acquire)) {
           ignore_called();
           return;
         }
@@ -1140,15 +1124,21 @@ void Shm2Server::process_message() {
           }
 
           auto release = [this](iox2_active_request_h handle) {
-            std::lock_guard lock(mtx_);
+            {
+              std::lock_guard lock(mtx_);
 
-            for (auto& [_, entry] : loan_map_) {
-              iox2_response_mut_drop(entry.handle);
+              if VUNLIKELY (!loan_map_.empty()) {
+                for (auto& [_, entry] : loan_map_) {
+                  iox2_response_mut_drop(entry.handle);
+                }
+
+                loan_map_.clear();
+              }
+
+              active_req_ = nullptr;
             }
 
-            loan_map_.clear();
             iox2_active_request_drop(handle);
-            active_req_ = nullptr;
           };
           std::unique_ptr<iox2_active_request_h_t, decltype(release)> active(request.release(), release);
 
@@ -1171,9 +1161,6 @@ void Shm2Server::process_message() {
     std::rethrow_exception(callback_error);
   }
 }
-
-void Shm2Server::start() { is_offering_.store(true, std::memory_order_relaxed); }
-void Shm2Server::stop() { is_offering_.store(false, std::memory_order_relaxed); }
 
 bool Shm2Server::has_clients() const {
   if VUNLIKELY (!pf_handle_) {
@@ -1306,8 +1293,15 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
   return true;
 }
 
+bool Shm2Server::can_receive_locked() {
+  bool has_requests = false;
+  return active_req_ == nullptr && iox2_server_has_requests(&server_, &has_requests) == IOX2_OK && has_requests;
+}
+
 // Shm2Client
 Shm2Client::Shm2Client(const ShmID2& id) {
+  pending_calls_.reserve(16U);
+
   static auto& factory = Shm2Factory::get();
 
   const auto& [impl_type, address, domain, depth, history, wait, size, event, owner] = id;
@@ -1361,33 +1355,7 @@ Shm2Client::Shm2Client(const ShmID2& id) {
   }
 
   const std::string req_notify_svc = service_name_ + "/request";
-
-  struct ReqNotifierCtx final {
-    iox2_port_factory_event_t pf_storage;
-    iox2_port_factory_event_h pf_handle{nullptr};
-    iox2_notifier_t notifier_storage;
-    iox2_notifier_h notifier{nullptr};
-
-    ReqNotifierCtx() = default;
-
-    ReqNotifierCtx(const ReqNotifierCtx&) = delete;
-
-    ReqNotifierCtx& operator=(const ReqNotifierCtx&) = delete;
-
-    ~ReqNotifierCtx() {
-      if (notifier) {
-        iox2_notifier_drop(notifier);
-        notifier = nullptr;
-      }
-
-      if (pf_handle) {
-        iox2_port_factory_event_drop(pf_handle);
-        pf_handle = nullptr;
-      }
-    }
-  };
-
-  auto req_ctx = std::make_shared<ReqNotifierCtx>();
+  auto req_ctx = std::make_shared<Shm2NotifierContext>();
 
   if VUNLIKELY (!open_or_create_event_service(factory.get_node(), req_notify_svc, req_ctx->pf_storage,
                                               req_ctx->pf_handle)) {
@@ -1454,11 +1422,7 @@ Shm2Client::Shm2Client(const ShmID2& id) {
     factory.register_poll(this, std::move(poll_cb), &listener_ctx->listener, false, &listener_ctx->pf_handle);
   }
 
-  req_notifier_fn_ = [req_ctx = std::move(req_ctx)]() {
-    if (req_ctx->notifier) {
-      iox2_notifier_notify(&req_ctx->notifier, nullptr);
-    }
-  };
+  req_notifier_ctx_ = std::move(req_ctx);
 }
 
 Shm2Client::~Shm2Client() {
@@ -1467,9 +1431,9 @@ Shm2Client::~Shm2Client() {
 
   Shm2Factory::get().unregister_poll(this);
 
-  req_notifier_fn_ = nullptr;
-
   std::lock_guard lock(mtx_);
+
+  req_notifier_ctx_.reset();
 
   {
     std::lock_guard loan_lock(loan_mtx_);
@@ -1481,12 +1445,13 @@ Shm2Client::~Shm2Client() {
     loan_map_.clear();
   }
 
-  for (auto& [seq, handle] : pending_map_) {
-    iox2_pending_response_drop(handle);
+  for (auto& [seq, entry] : pending_calls_) {
+    if (entry.handle) {
+      iox2_pending_response_drop(entry.handle);
+    }
   }
 
-  pending_map_.clear();
-  pending_storage_map_.clear();
+  pending_calls_.clear();
 
   listener_ctx_.reset();
 
@@ -1511,7 +1476,7 @@ void Shm2Client::process_message() {
   std::shared_ptr<Shm2Client> self;
   std::unique_lock lock(mtx_);
 
-  if (pending_map_.empty()) {
+  if (pending_calls_.empty()) {
     return;
   }
 
@@ -1523,20 +1488,27 @@ void Shm2Client::process_message() {
 
   bool progressed = true;
 
-  while (progressed) {
+  while (progressed && !pending_calls_.empty()) {
     progressed = false;
 
-    for (auto iter = pending_map_.begin(); iter != pending_map_.end();) {
-      auto seq = iter->first;
-      auto& handle = iter->second;
-      auto cb_iter = callbacks_.find(seq);
-      const bool retain = cb_iter != callbacks_.end() && cb_iter->second.dispatch;
+    for (auto iter = pending_calls_.begin(); iter != pending_calls_.end();) {
+      auto& entry = iter->second;
+      auto& handle = entry.handle;
+      const bool retain = entry.dispatch;
 
-      const bool disconnected = !iox2_pending_response_is_connected(&handle);
       iox2_response_t resp_storage{};
       iox2_response_h resp_handle{nullptr};
 
       auto ret = iox2_pending_response_receive(&handle, retain ? nullptr : &resp_storage, &resp_handle);
+      bool disconnected = false;
+
+      if (ret != IOX2_OK || !resp_handle) {
+        disconnected = !iox2_pending_response_is_connected(&handle);
+
+        if VUNLIKELY (disconnected) {
+          ret = iox2_pending_response_receive(&handle, retain ? nullptr : &resp_storage, &resp_handle);
+        }
+      }
 
       if (ret == IOX2_OK && resp_handle) {
         std::unique_ptr<iox2_response_h_t, decltype(&iox2_response_drop)> response(resp_handle, &iox2_response_drop);
@@ -1544,16 +1516,18 @@ void Shm2Client::process_message() {
         size_t num_elements = 0;
         iox2_response_payload(&resp_handle, &payload_ptr, &num_elements);
 
-        if (cb_iter != callbacks_.end()) {
-          auto callback = std::move(cb_iter->second);
-          callbacks_.erase(cb_iter);
+        NodeImpl* owner = entry.owner;
+        const uint64_t token = entry.token;
+        const bool dispatch = entry.dispatch;
+        NodeImpl::MsgCallback callback = std::move(entry.callback);
+        AckManager::RequestPtr ack = std::move(entry.ack);
 
-          iox2_pending_response_drop(handle);
-          pending_map_.erase(iter);
-          pending_storage_map_.erase(seq);
+        iox2_pending_response_drop(handle);
+        pending_calls_.erase(iter);
 
-          lock.unlock();
+        lock.unlock();
 
+        if VLIKELY (callback) {
           const auto* read_resp = static_cast<const uint8_t*>(payload_ptr);
           uint64_t channel = 0;
           uint64_t resp_seq = 0;
@@ -1564,16 +1538,16 @@ void Shm2Client::process_message() {
           MessageLoop* message_loop = nullptr;
           NodeImpl::LoopGatePtr loop_gate;
 
-          if (!callback.dispatch) {
-            callback.callback(resp_bytes);
+          if (!dispatch) {
+            AckManager::notify(std::move(ack), [&callback, &resp_bytes]() { callback(resp_bytes); });
           } else {
-            invoke_callback(callback.owner, [&]() {
-              message_loop = callback.owner->get_message_loop();
+            invoke_callback(owner, token, [&message_loop, owner, &loop_gate, &callback, &resp_bytes]() {
+              message_loop = owner->get_message_loop();
 
               if (message_loop) {
-                loop_gate = callback.owner->get_loop_gate();
+                loop_gate = owner->get_loop_gate();
               } else {
-                callback.callback(resp_bytes);
+                callback(resp_bytes);
               }
             });
           }
@@ -1588,11 +1562,12 @@ void Shm2Client::process_message() {
                                                                                  std::move(drop_response));
 
             NodeImpl::post_to_loop_gate(loop_gate, message_loop,
-                                        [this, owner = callback.owner, message_loop, response = std::move(retained),
-                                         bytes = std::move(resp_bytes), cb = std::move(callback.callback)]() {
+                                        [this, owner, token, message_loop, response = std::move(retained),
+                                         bytes = std::move(resp_bytes), cb = std::move(callback)]() {
                                           bool attached = false;
-                                          invoke_callback(
-                                              owner, [&]() { attached = owner->get_message_loop() == message_loop; });
+                                          invoke_callback(owner, token, [&attached, owner, message_loop]() {
+                                            attached = owner->get_message_loop() == message_loop;
+                                          });
 
                                           if VLIKELY (attached) {
                                             cb(bytes);
@@ -1600,25 +1575,28 @@ void Shm2Client::process_message() {
                                         });
           }
 
-          callback.callback = {};
+          callback = {};
+        }
 
+        lock.lock();
+
+        response.reset();
+
+        progressed = true;
+        break;
+      } else if VUNLIKELY (disconnected) {
+        AckManager::RequestPtr ack = std::move(entry.ack);
+
+        iox2_pending_response_drop(handle);
+        iter = pending_calls_.erase(iter);
+
+        if (ack) {
+          lock.unlock();
+          AckManager::cancel(ack);
           lock.lock();
-
-          response.reset();
-
           progressed = true;
           break;
         }
-
-        response.reset();
-        iox2_pending_response_drop(handle);
-        iter = pending_map_.erase(iter);
-        pending_storage_map_.erase(seq);
-      } else if (disconnected) {
-        iox2_pending_response_drop(handle);
-        iter = pending_map_.erase(iter);
-        pending_storage_map_.erase(seq);
-        callbacks_.erase(seq);
       } else {
         ++iter;
       }
@@ -1636,8 +1614,7 @@ bool Shm2Client::is_connected() const {
 }
 
 void Shm2Client::enable_detect_timer() {
-  if (!has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(true, std::memory_order_relaxed);
+  if (!has_detect_timer_.exchange(true, std::memory_order_acq_rel)) {
     Shm2Factory::get().add_detect_method_callback(pf_handle_, [weak = weak_from_this()]() {
       auto self = weak.lock();
 
@@ -1649,8 +1626,7 @@ void Shm2Client::enable_detect_timer() {
 }
 
 void Shm2Client::disable_detect_timer() {
-  if (has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(false, std::memory_order_relaxed);
+  if (has_detect_timer_.exchange(false, std::memory_order_acq_rel)) {
     Shm2Factory::get().remove_detect_method_callback(pf_handle_);
   }
 }
@@ -1716,13 +1692,13 @@ bool Shm2Client::release(const Bytes& bytes) {
 }
 
 bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                      uint64_t* seq_out, bool dispatch) {
-  if VUNLIKELY (!is_connected()) {
+                      uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  if VUNLIKELY (!is_connected() || (callback && dispatch && impl_token == 0U)) {
     release(req_data);
     return false;
   }
 
-  std::lock_guard lock(mtx_);
+  std::unique_lock lock(mtx_);
 
   std::unique_ptr<iox2_request_mut_t> loaned_storage;
   iox2_request_mut_t stack_storage{};
@@ -1771,29 +1747,30 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
 
   int ret = 0;
 
-  if (callback) {
-    iox2_pending_response_t* storage;
-    iox2_pending_response_h* pending;
+  if VLIKELY (callback) {
+    decltype(pending_calls_)::iterator entry_iter;
 
     try {
-      storage = &pending_storage_map_[seq];
-      pending = &pending_map_[seq];
-      callbacks_[seq] = ResponseCallback{owner, dispatch, std::move(callback)};
+      entry_iter = pending_calls_.emplace(seq, PendingCall{}).first;
+      auto& entry = entry_iter->second;
+      entry.owner = owner;
+      entry.token = impl_token;
+      entry.callback = std::move(callback);
+      entry.ack = std::move(ack_request);
+      entry.dispatch = dispatch;
     } catch (...) {
       iox2_request_mut_drop(req_handle);
-      pending_storage_map_.erase(seq);
-      pending_map_.erase(seq);
+      pending_calls_.erase(seq);
       throw;
     }
 
-    ret = iox2_request_mut_send(req_handle, storage, pending);
+    auto& entry = entry_iter->second;
+    ret = iox2_request_mut_send(req_handle, &entry.storage, &entry.handle);
 
     if VUNLIKELY (ret != IOX2_OK) {
       VLOG_E("Shm2Factory: Failed to send client request, error: ", ret, ".");
 
-      callbacks_.erase(seq);
-      pending_map_.erase(seq);
-      pending_storage_map_.erase(seq);
+      pending_calls_.erase(entry_iter);
       return false;
     }
 
@@ -1815,8 +1792,12 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
     }
   }
 
-  if (req_notifier_fn_) {
-    req_notifier_fn_();
+  auto req_notifier = req_notifier_ctx_;
+  lock.unlock();
+
+  if VLIKELY (req_notifier) {
+    std::lock_guard notify_lock(req_notifier->mtx);
+    iox2_notifier_notify(&req_notifier->notifier, nullptr);
   }
 
   return true;
@@ -1825,37 +1806,44 @@ bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, 
 void Shm2Client::remove_response_callback(uint64_t seq) {
   std::lock_guard lock(mtx_);
 
-  callbacks_.erase(seq);
+  auto iter = pending_calls_.find(seq);
 
-  auto pending_iter = pending_map_.find(seq);
+  if (iter != pending_calls_.end()) {
+    if (iter->second.handle) {
+      iox2_pending_response_drop(iter->second.handle);
+    }
 
-  if (pending_iter != pending_map_.end()) {
-    iox2_pending_response_drop(pending_iter->second);
-    pending_map_.erase(pending_iter);
+    pending_calls_.erase(iter);
   }
-
-  pending_storage_map_.erase(seq);
 }
 
 void Shm2Client::cancel_calls(NodeImpl* owner) {
-  std::lock_guard lock(mtx_);
+  std::vector<AckManager::RequestPtr> cancelled;
 
-  for (auto iter = callbacks_.begin(); iter != callbacks_.end();) {
-    if (iter->second.owner != owner) {
-      ++iter;
-      continue;
+  {
+    std::lock_guard lock(mtx_);
+
+    for (auto iter = pending_calls_.begin(); iter != pending_calls_.end();) {
+      if (iter->second.owner != owner) {
+        ++iter;
+        continue;
+      }
+
+      if (iter->second.handle) {
+        iox2_pending_response_drop(iter->second.handle);
+        iter->second.handle = nullptr;
+      }
+
+      if (iter->second.ack) {
+        cancelled.emplace_back(std::move(iter->second.ack));
+      }
+
+      iter = pending_calls_.erase(iter);
     }
+  }
 
-    const auto seq = iter->first;
-    auto pending = pending_map_.find(seq);
-
-    if (pending != pending_map_.end()) {
-      iox2_pending_response_drop(pending->second);
-      pending_map_.erase(pending);
-    }
-
-    pending_storage_map_.erase(seq);
-    iter = callbacks_.erase(iter);
+  for (auto& ack : cancelled) {
+    AckManager::cancel(ack);
   }
 }
 
@@ -2227,9 +2215,7 @@ void Shm2Publisher::update_connections() {
 }
 
 void Shm2Publisher::enable_detect_timer() {
-  if (!has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(true, std::memory_order_relaxed);
-
+  if (!has_detect_timer_.exchange(true, std::memory_order_acq_rel)) {
     Shm2Factory::get().add_detect_event_callback(pf_handle_, [weak = weak_from_this()]() {
       auto self = weak.lock();
 
@@ -2241,32 +2227,65 @@ void Shm2Publisher::enable_detect_timer() {
 }
 
 void Shm2Publisher::disable_detect_timer() {
-  if (has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(false, std::memory_order_relaxed);
+  if (has_detect_timer_.exchange(false, std::memory_order_acq_rel)) {
     Shm2Factory::get().remove_detect_event_callback(pf_handle_);
   }
 }
 
 void Shm2Publisher::detect_subscribers() {
-  if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (quit_flag_.load(std::memory_order_acquire) || !pf_handle_) {
     return;
   }
 
-  discovery_subscribers(iox2_port_factory_pub_sub_dynamic_config_number_of_subscribers(&pf_handle_));
+  if (history_ > 0) {
+    struct SubscriberScanState final {
+      size_t count{0};
+      uint64_t hash{0};
+    };
+
+    SubscriberScanState scan{};
+    iox2_port_factory_pub_sub_dynamic_config_list_subscribers(
+        &pf_handle_,
+        [](iox2_callback_context ctx, iox2_subscriber_details_ptr details) -> iox2_callback_progression_e {
+          auto* state = static_cast<SubscriberScanState*>(ctx);
+          ++state->count;
+          iox2_unique_subscriber_id_t id_storage{};
+          iox2_unique_subscriber_id_h id_handle{nullptr};
+          iox2_subscriber_details_subscriber_id(details, &id_storage, &id_handle);
+          uint64_t value[2]{};
+          iox2_unique_subscriber_id_value(id_handle, reinterpret_cast<uint8_t*>(value), sizeof(value));
+          iox2_unique_subscriber_id_drop(id_handle);
+          uint64_t id_hash = Helpers::hash_combine(value[0], value[1]);
+          id_hash ^= id_hash >> 30U;
+          id_hash *= 0xbf58476d1ce4e5b9ULL;
+          id_hash ^= id_hash >> 27U;
+          id_hash *= 0x94d049bb133111ebULL;
+          id_hash ^= id_hash >> 31U;
+          state->hash ^= id_hash;
+          return iox2_callback_progression_e_CONTINUE;
+        },
+        &scan);
+    discovery_subscribers(scan.count, scan.hash);
+    return;
+  }
+
+  discovery_subscribers(iox2_port_factory_pub_sub_dynamic_config_number_of_subscribers(&pf_handle_), 0U);
 }
 
-void Shm2Publisher::discovery_subscribers(size_t count) {
+void Shm2Publisher::discovery_subscribers(size_t count, uint64_t hash) {
   const bool has_subs = count > 0;
 
-  if (count != last_subscriber_count_ && has_subs && history_ > 0) {
+  if ((count != last_subscriber_count_ || hash != last_subscriber_hash_) && has_subs && history_ > 0) {
     update_connections();
 
     if (notifier_) {
+      std::lock_guard notify_lock(notifier_mtx_);
       iox2_notifier_notify(&notifier_, nullptr);
     }
   }
 
   last_subscriber_count_ = count;
+  last_subscriber_hash_ = hash;
 
   if (last_has_subscribers_.exchange(has_subs, std::memory_order_relaxed) != has_subs) {
     traverse_sub_connect_callback([has_subs](NodeImpl*, const auto& callback) { callback(has_subs); });
@@ -2277,7 +2296,7 @@ void Shm2Publisher::notify_and_wait(size_t recipients) {
   if (notifier_ && recipients > 0) {
     bool notify = true;
 
-    if VUNLIKELY (notify_every_ > 1U) {
+    if VUNLIKELY (notify_every_ > 1U && wait_ <= 0) {
       auto count = notify_counter_.load(std::memory_order_relaxed);
 
       do {
@@ -2286,6 +2305,7 @@ void Shm2Publisher::notify_and_wait(size_t recipients) {
     }
 
     if (notify) {
+      std::lock_guard notify_lock(notifier_mtx_);
       iox2_notifier_notify(&notifier_, nullptr);
     }
   }
@@ -2373,16 +2393,6 @@ Shm2Subscriber::~Shm2Subscriber() {
 
 std::any Shm2Subscriber::get_native_handle() const { return this; }
 
-bool Shm2Subscriber::suspend() {
-  is_suspend_.store(true, std::memory_order_relaxed);
-  return true;
-}
-bool Shm2Subscriber::resume() {
-  is_suspend_.store(false, std::memory_order_relaxed);
-  return true;
-}
-bool Shm2Subscriber::is_suspend() const { return is_suspend_.load(std::memory_order_relaxed); }
-
 void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_stack_sample) {
   struct SampleGuard final {
     iox2_sample_h handle;
@@ -2445,11 +2455,6 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
 
     SampleGuard sample_guard{sample_handle, lock, sem_};
 
-    if VUNLIKELY (is_suspend_.load(std::memory_order_relaxed)) {
-      sample_guard.release_now();
-      continue;
-    }
-
     const void* payload_ptr = nullptr;
     size_t num_elements = 0;
     iox2_sample_payload(&sample_handle, &payload_ptr, &num_elements);
@@ -2466,7 +2471,7 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
     Bytes msg_bytes;
     Shm2Factory::read_data(read_msg, static_cast<uint64_t>(num_elements), channel, seq, msg_bytes);
 
-    if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire) && seq > 0) {
+    if VUNLIKELY (calc_sample.is_enabled() && seq > 0) {
       iox2_publish_subscribe_header_t header_storage{};
       iox2_publish_subscribe_header_h header{nullptr};
       iox2_sample_header(&sample_handle, &header_storage, &header);
@@ -2475,7 +2480,7 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
       iox2_publish_subscribe_header_publisher_id(&header, &id_storage, &id);
       uint64_t value[2]{};
       iox2_unique_publisher_id_value(id, reinterpret_cast<uint8_t*>(value), sizeof(value));
-      calc_sample_.update(seq, Helpers::hash_combine(value[0], value[1]));
+      calc_sample.update(seq, Helpers::hash_combine(value[0], value[1]));
       iox2_unique_publisher_id_drop(id);
       iox2_publish_subscribe_header_drop(header);
     }
@@ -2651,7 +2656,7 @@ void Shm2Subscriber::subscribe() {
     bool first = true;
     bool has_any_loop = false;
 
-    self->traverse_msg_callback([&](NodeImpl* target, const auto&) {
+    self->traverse_msg_callback([&has_any_loop, &first, &route](NodeImpl* target, const auto&) {
       auto* loop = target->get_message_loop();
 
       if (loop) {
@@ -2750,15 +2755,5 @@ void Shm2Subscriber::unsubscribe() {
     subscriber_ = nullptr;
   }
 }
-
-void Shm2Subscriber::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
-
-bool Shm2Subscriber::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
-
-const CalculateSample& Shm2Subscriber::get_calculate_sample() const { return calc_sample_; }
 
 }  // namespace vlink

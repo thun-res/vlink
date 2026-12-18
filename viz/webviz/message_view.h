@@ -58,7 +58,7 @@ using FieldValue = std::variant<std::monostate, int64_t, uint64_t, double, bool,
 template <typename T>
 [[nodiscard]] bool field_numeric(const FieldValue& value, T& result) {
   return std::visit(
-      [&](const auto& input) {
+      [&result](const auto& input) {
         using V = std::decay_t<decltype(input)>;
 
         if constexpr (!std::is_arithmetic_v<V>) {

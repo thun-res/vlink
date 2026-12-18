@@ -77,6 +77,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -113,6 +114,14 @@ class VLINK_EXPORT ThreadPool {
   using Callback = MoveFunction<void()>;
 
   /**
+   * @brief Initializes each worker with its zero-based index.
+   *
+   * @details
+   * Invocations may overlap and must not throw.
+   */
+  using WorkerInit = Function<void(size_t)>;
+
+  /**
    * @enum Type
    * @brief Queue implementation backing the pool.
    */
@@ -136,20 +145,13 @@ class VLINK_EXPORT ThreadPool {
   };
 
   /**
-   * @brief Constructs a pool with @p thread_count workers and the default @c kNormalType queue.
-   *
-   * @param thread_count  Worker thread count.  Default: @c 4.  Zero leaves the pool in
-   *                      the shutdown state.
-   */
-  explicit ThreadPool(size_t thread_count = 4U);
-
-  /**
-   * @brief Constructs a pool with a custom queue implementation.
+   * @brief Constructs a pool with a fixed number of workers.
    *
    * @param thread_count  Worker thread count.  Zero leaves the pool in the shutdown state.
    * @param type          Queue implementation type.
+   * @param worker_init   Optional callback run once per worker before construction returns.
    */
-  explicit ThreadPool(size_t thread_count, Type type);
+  explicit ThreadPool(size_t thread_count = 4U, Type type = kNormalType, const WorkerInit& worker_init = {});
 
   /**
    * @brief Destructor.  Calls @c shutdown(); a current worker is detached instead of self-joined.
@@ -290,11 +292,19 @@ class VLINK_EXPORT ThreadPool {
  private:
   friend class MultiLoop;
 
-  void init();
+  struct Impl;
+
+  void init(const WorkerInit& worker_init);
 
   bool push_task(Callback&& callback, bool droppable,
                  TaskOverflowPolicy overflow_policy = TaskOverflowPolicy::kUseDispatcherStrategy,
-                 const TaskHandle* submit_handle = nullptr, Callback* dropped_out = nullptr);
+                 const TaskHandle* submit_handle = nullptr, Callback* dropped_out = nullptr, uint16_t priority = 0U);
+
+  bool try_push_worker(size_t worker, MoveFunction<Callback()>&& make_task, uint16_t priority);
+
+  void push_normal_task(Callback&& callback, bool droppable, uint16_t priority);
+
+  static void pop_normal_task(Impl& impl, size_t worker, Callback& task);
 
   bool drop_one_normal_task(Callback& dropped);
 
@@ -306,7 +316,6 @@ class VLINK_EXPORT ThreadPool {
 
   bool push_lockfree_task(Callback&& callback);
 
-  struct Impl;
   std::shared_ptr<Impl> impl_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(ThreadPool)

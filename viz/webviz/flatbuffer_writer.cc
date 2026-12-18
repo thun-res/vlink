@@ -28,40 +28,6 @@
 namespace vlink {
 namespace webviz {
 
-namespace detail {
-
-static constexpr size_t kMaxFlatbufferDepth = 64U;
-
-template <typename VisitorT>
-bool scalar_type(reflection::BaseType type, const VisitorT& visit) {
-  switch (type) {
-    case reflection::Bool:
-      return visit(bool{});
-    case reflection::Byte:
-      return visit(int8_t{});
-    case reflection::UByte:
-      return visit(uint8_t{});
-    case reflection::Short:
-      return visit(int16_t{});
-    case reflection::UShort:
-      return visit(uint16_t{});
-    case reflection::Int:
-      return visit(int32_t{});
-    case reflection::UInt:
-      return visit(uint32_t{});
-    case reflection::Long:
-      return visit(int64_t{});
-    case reflection::ULong:
-      return visit(uint64_t{});
-    case reflection::Float:
-      return visit(float{});
-    case reflection::Double:
-      return visit(double{});
-    default:
-      return false;
-  }
-}
-
 class FlatbufferWriter final {
  public:
   FlatbufferWriter(const reflection::Schema& schema, flatbuffers::FlatBufferBuilder& builder)
@@ -137,7 +103,7 @@ class FlatbufferWriter final {
           continue;
         }
 
-        if VUNLIKELY (!enum_value(*field.type(), value) || !scalar_type(type, [&](auto scalar) {
+        if VUNLIKELY (!enum_value(*field.type(), value) || !scalar_type(type, [this, &value, &field](auto scalar) {
                         if VUNLIKELY (!field_numeric(value, scalar)) {
                           return false;
                         }
@@ -182,6 +148,38 @@ class FlatbufferWriter final {
   }
 
  private:
+  static constexpr size_t kMaxFlatbufferDepth = 64U;
+
+  template <typename VisitorT>
+  static bool scalar_type(reflection::BaseType type, const VisitorT& visit) {
+    switch (type) {
+      case reflection::Bool:
+        return visit(bool{});
+      case reflection::Byte:
+        return visit(int8_t{});
+      case reflection::UByte:
+        return visit(uint8_t{});
+      case reflection::Short:
+        return visit(int16_t{});
+      case reflection::UShort:
+        return visit(uint16_t{});
+      case reflection::Int:
+        return visit(int32_t{});
+      case reflection::UInt:
+        return visit(uint32_t{});
+      case reflection::Long:
+        return visit(int64_t{});
+      case reflection::ULong:
+        return visit(uint64_t{});
+      case reflection::Float:
+        return visit(float{});
+      case reflection::Double:
+        return visit(double{});
+      default:
+        return false;
+    }
+  }
+
   const reflection::Object& object_type(const reflection::Type& type) const {
     return *schema_.objects()->Get(type.index());
   }
@@ -250,7 +248,7 @@ class FlatbufferWriter final {
                                                                  : FieldValue(field->default_integer());
       }
 
-      if VUNLIKELY (!scalar_type(field->type()->base_type(), [&](auto scalar) {
+      if VUNLIKELY (!scalar_type(field->type()->base_type(), [&value, output, field](auto scalar) {
                       if VUNLIKELY (!field_numeric(value, scalar)) {
                         return false;
                       }
@@ -308,23 +306,24 @@ class FlatbufferWriter final {
     }
 
     const bool generated = !source.valid() && !indices.empty();
-    auto size = source.size();
+    auto count = source.size();
 
     if (binary) {
-      size = bytes.size();
+      count = bytes.size();
     } else if (generated) {
-      size = indices.size();
+      count = indices.size();
     }
 
-    if VUNLIKELY ((!source.is_array() && !generated && !binary) || (!indices.empty() && indices.back() >= size)) {
+    if VUNLIKELY ((!source.is_array() && !generated && !binary) || (!indices.empty() && indices.back() >= count)) {
       return false;
     }
 
     if (flatbuffers::IsScalar(type.element())) {
-      return scalar_type(type.element(), [&](auto scalar) {
-        builder_.StartVector(size, sizeof(scalar), alignof(decltype(scalar)));
+      return scalar_type(type.element(), [this, count, &path, &fields, binary, &bytes, &source, generated, &type,
+                                          &output](auto scalar) {
+        builder_.StartVector(count, sizeof(scalar), alignof(decltype(scalar)));
 
-        for (size_t i = size; i > 0; --i) {
+        for (size_t i = count; i > 0; --i) {
           const auto indexed = path + "[" + std::to_string(i - 1) + "]";
           const auto target = fields.field(indexed) ? indexed : path + "[]";
           const nlohmann::json byte = binary ? nlohmann::json(bytes.data()[i - 1]) : nlohmann::json{};
@@ -339,7 +338,7 @@ class FlatbufferWriter final {
           builder_.PushElement(scalar);
         }
 
-        output = builder_.EndVector(size);
+        output = builder_.EndVector(count);
         return true;
       });
     }
@@ -348,9 +347,9 @@ class FlatbufferWriter final {
       const auto& structure = object_type(type);
       const auto elem_size = static_cast<size_t>(structure.bytesize());
       const auto elem_align = static_cast<size_t>(structure.minalign());
-      builder_.StartVector(size, elem_size, elem_align);
+      builder_.StartVector(count, elem_size, elem_align);
 
-      for (size_t i = size; i > 0; --i) {
+      for (size_t i = count; i > 0; --i) {
         const size_t idx = i - 1;
         const auto indexed_path = path + "[" + std::to_string(idx) + "]";
         const auto wildcard = path + "[]";
@@ -378,14 +377,14 @@ class FlatbufferWriter final {
         }
       }
 
-      output = builder_.EndVector(size);
+      output = builder_.EndVector(count);
       return true;
     }
 
     std::vector<flatbuffers::Offset<void>> offsets;
-    offsets.reserve(size);
+    offsets.reserve(count);
 
-    for (size_t i = 0; i < size; ++i) {
+    for (size_t i = 0; i < count; ++i) {
       const auto indexed_path = path + "[" + std::to_string(i) + "]";
       const auto wildcard = path + "[]";
       auto target = path;
@@ -437,8 +436,6 @@ class FlatbufferWriter final {
   flatbuffers::FlatBufferBuilder& builder_;
 };
 
-}  // namespace detail
-
 bool write_flatbuffer_mapping(const reflection::Schema& schema, const FieldReader& fields,
                               flatbuffers::FlatBufferBuilder& builder) {
   if VUNLIKELY (!schema.root_table()) {
@@ -447,8 +444,7 @@ bool write_flatbuffer_mapping(const reflection::Schema& schema, const FieldReade
 
   flatbuffers::uoffset_t root = 0;
 
-  if VUNLIKELY (!detail::FlatbufferWriter(schema, builder)
-                     .table(*schema.root_table(), fields, fields.view(""), {}, root)) {
+  if VUNLIKELY (!FlatbufferWriter(schema, builder).table(*schema.root_table(), fields, fields.view(""), {}, root)) {
     return false;
   }
 

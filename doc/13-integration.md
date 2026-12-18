@@ -38,7 +38,7 @@ C ABI 无法承载 C++ 模板与异常，因此 C API 对核心能力做了四�
 C API 由构建开关 `ENABLE_C_API` 控制，编译为独立库，导出链接别名 `vlink::c_api`：
 
 ```cmake
-find_package(vlink REQUIRED)
+find_package(vlink REQUIRED COMPONENTS c_api)
 target_link_libraries(my_c_app PRIVATE vlink::c_api)
 ```
 
@@ -293,7 +293,7 @@ vlink_security_destroy(sec);
 
 #### 13.6.3 传输层 TLS
 
-需要信道级 TLS（当前支持 `mqtt://`、`dds://`、`ddsc://`、`ddsr://`、`zenoh://`；`someip://` 不消费 `ssl.*` 配置）时，用 `*_with_ssl_options` 系列创建。配置先经 `vlink_ssl_options_init()` 取默认值（`verify_peer` 默认为 1）：
+需要信道级 TLS（当前支持 `mqtt://`、`dds://`、`ddsc://`、`ddsr://`、`zenoh://`；`someip://` / `vsomeip://` 不消费 `ssl.*` 配置）时，用 `*_with_ssl_options` 系列创建。配置先经 `vlink_ssl_options_init()` 取默认值（`verify_peer` 默认为 1）：
 
 ```c
 vlink_ssl_options_t opt;
@@ -316,11 +316,12 @@ vlink_create_publisher_with_ssl_options("mqtt://sensor/data", &schema, &pub, &op
 
 vlink 为 Python 提供两条路径，**首选原生绑定**：
 
-- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer` 及命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`）；从当前仓库根执行 `pip install .` 还会安装 `vlink-foxglove` 和 `vlink-bag2mcap`。源码构建需 CMake ≥ 3.18、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
+- **原生 nanobind 绑定（首选）**：源码位于 `src/external/python_api/`（`vlink_python.cc` 负责初始化，各功能由独立 `.cc` 注册，`vlink/__init__.py` 负责导出），编译产出 `vlink` 包（含 `_vlink_nanobind` 扩展与 `__init__.py`，由 `from ._vlink_nanobind import *` 再导出；pip wheel 另在 `site-packages/` 顶层提供独立 CLI 入口 `_vlink_cli.py`）。它是一等公民的面向对象 API，无需手写 ABI 声明，并自动管理生命周期。支持通过 `pip install vlink` 安装预编译 wheel（覆盖 Linux `manylinux_2_28` x86_64/aarch64、macOS 15+ arm64、Windows x64，Python 3.9–3.14；默认包含 `intra`/`shm`/`dds`/`ddsc`/`someip` 后端、`security`/`sqlite`/`zstd`、`ProxyAPI`/`ProxyServer`、`Launcher`/`LauncherClient`/`LauncherScheduler`/`LauncherNotify` 及命令行工具：`vlink-info`、`vlink-bag`、`vlink-eproto`、`vlink-efbs`、`vlink-list`、`vlink-monitor`、`vlink-parse`、`vlink-check`、`vlink-bench`、`vlink-trigger`、`vlink-proxy`、`vlink-launcher`）；从当前仓库根执行 `pip install .` 还会安装 `vlink-foxglove` 和 `vlink-bag2mcap`。源码构建需 CMake ≥ 3.20、C++17 编译器与 OpenSSL 开发库（Linux 另需 `patch` 与 `libacl` 开发包，如 Debian/Ubuntu 的 `libacl1-dev` 或 RHEL/AlmaLinux 的 `libacl-devel`；Windows 若使用动态 OpenSSL 须确保其 DLL 可加载，或加 `-C cmake.define.ENABLE_CPM_OPENSSL=ON` 静态构建），CPM 默认联网拉取依赖，可用 `-C cmake.define.<OPT>=<VAL>` 覆盖 CMake 选项；亦可直接通过 CMake 开启 `ENABLE_PYTHON_API=ON` 构建（默认 `OFF`，依赖已安装 `nanobind`）。导出的主要类/接口如下，完整清单以 `src/external/python_api/vlink/__init__.py` 的 `__all__` 为准：
   - 收发端点：`Publisher`、`Subscriber`、`Server`、`Client`、`Setter`、`Getter`、`FireForgetServer`、`FireForgetClient`；
   - 安全版端点：`Security`、`SecurityConfig`、`SecurityConfigAdvanced`、`SecurityPublisher`、`SecuritySubscriber`、`SecurityServer`、`SecurityClient`、`SecuritySetter`、`SecurityGetter`、`SecurityFireForgetServer`、`SecurityFireForgetClient`、`SslOptions`；
   - 录制/回放与发现：`BagWriter`、`BagReader`、`TriggerRecorder`、`DiscoveryViewer`；
   - Proxy（同时启用 `ENABLE_PROXY`）：`ProxyAPI`、`ProxyServer`，含各自的 `Config`、控制/发现/数据类型、服务端回调模式及桥接配置；
+  - Launcher（同时启用 `ENABLE_LAUNCHER`）：`Launcher`、`LauncherClient`、`LauncherScheduler`、`LauncherNotify`，支持 TOML 清单加载/校验/启停、单步确定性 DAG 调度、内嵌 `ProxyServer`（`ProxyConfig` / `BridgeConfig`）、跨进程实例发现/状态与 DAG 诊断查询、单单元/功能组热重启与 VLink 原生 RPC 看门狗通知；
   - QoS 与杂项：`Qos`、`QosProfile`、`UrlRemap`、`Logger`（含 `log_trace`/`log_debug`/`log_info`/`log_warn`/`log_error`/`log_fatal`）、`Status`；
   - 基础类型与工具：`Bytes`、`Frame`、`Uuid`、`Version`、`SchemaData`、`SampleLostInfo`、`ElapsedTimer`、`DeadlineTimer`、`Timer`、`WheelTimer`、`MessageLoop`、`MultiLoop`、`ThreadPool`、`SpinLock`、`CpuProfiler`、`CpuProfilerGuard`、`MemoryPool`、`Process`、`utils`、`helpers`、`quantize`；
   - 各类枚举：`ImplType`、`TransportType`、`InitType`、`SecurityType`、`ActionType`、`SchemaType`、`LogLevel`、`StatusType` 等。
@@ -338,6 +339,7 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
   | `communication.cc` | 六种通信原语及安全版本 |
   | `discovery.cc`、`bag.cc` | 发现与 URL 重映射、录制回放与插件 |
   | `proxy.cc` | Proxy 客户端、服务端及跨域桥接配置（`ENABLE_PROXY`） |
+  | `launcher.cc` | Launcher 编排器、`LauncherClient` 跨进程控制、调度器与看门狗通知（`ENABLE_LAUNCHER`） |
   | `callbacks.h/.cc`、`ownership.h/.cc` | 共用 GIL、回调生命周期与 Python 对象所有权管理 |
   | `bindings.h`、`buffer.h`、`strings.h` | 注册声明、buffer 转换与 UTF-8 辅助 |
 
@@ -347,7 +349,7 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
 
   - 普通通信端点发送真实 loan 时会移动其存储，原 Python `Bytes` 随即清空；发送返回失败也不恢复该对象。无订阅者而提前拒绝发布时保留原 loan，调用方仍须归还；未初始化的 Setter 只保存快照。发送前须释放该 loan 的 `memoryview` 等借用视图，否则抛出 `BufferError`。普通缓冲区继续按快照发送，安全端点仍不支持显式 loan。
   - `Publisher.publish()` 和 `publish_fbb()` 接受 `bytes`、`bytearray`、连续 `memoryview` 和 `vlink.Bytes`。需要复制快照的缓冲区达到 64 KiB 时，默认 `force=False` 会先查询订阅者，没有订阅者就返回 `False`。`SecurityPublisher` 收到其他端点借出的 `Bytes` 时也按此规则复制，原 loan 仍由调用方归还。
-  - `Client.async_invoke(data)` 返回 `concurrent.futures.Future`。`result(timeout=...)` 取得应答字节，或抛出交付应答时的 Python 异常。提交失败或 `SecurityClient` 应答解密失败时，`result()` 抛出 `RuntimeError`；回调接口 `invoke_async()` 跳过解密失败的应答。`interrupt()`、`deinit()` 和客户端析构会取消待应答的 Future。`wait()` 和 `as_completed()` 可立即观察到取消，已发出的请求仍可能在服务端执行。
+  - `Client.async_invoke(data)` 返回 `concurrent.futures.Future`。`result(timeout=...)` 取得应答字节，或抛出交付应答时的 Python 异常。提交失败或 `SecurityClient` 应答解密失败时，`result()` 抛出 `RuntimeError`；回调接口 `invoke_async()` 跳过解密失败的应答。`interrupt()`、`deinit()` 和客户端析构会取消待应答的 Future。DDS 系列客户端成功 `detach()` 时也会取消旧绑定下待应答的 Future。`wait()` 和 `as_completed()` 可立即观察到取消，已发出的请求仍可能在服务端执行。
 
   - `DiscoveryViewer` 继承 `MessageLoop`：注册发现回调后调用 `async_run()`，结束时调用 `quit()` 和 `wait_for_quit(timeout_ms)`；构造本身不启动发现消息处理。
   - `ProxyAPI`、`ProxyServer` 同样通过 `async_run()` 启动、`close()` 停止并等待退出；每进程只构造一个 `ProxyServer`。服务端关闭会停止业务转发，重启后客户端需重新发送 Control。不得从 Python 回调内同步 `close()` 或等待服务端退出，可调用 `quit()` 后由外部等待。`ProxyServer.Config.bridge` 接收远端 `ProxyAPI.Config` 或 `None`，过滤使用 `bridge_filter`，主动采集下发由默认关闭的 `bridge_subscribe` 控制，桥接语义见 [12.12–12.13](12-observability.md)。Python 中异步字段/参数命名为 `async_`。
@@ -642,16 +644,17 @@ decoded << wire;
 | --- | --- | --- | --- |
 | Linux | `lib` | `.so` | `libmy_plugin.so` |
 | macOS | `lib` | `.dylib` | `libmy_plugin.dylib` |
-| Windows | 无 | `.dll` | `my_plugin.dll` |
+| Windows (MSVC) | 无 | `.dll` | `my_plugin.dll` |
+| Windows (MinGW) | `lib` | `.dll` | `libmy_plugin.dll` |
 
 默认搜索顺序：
 
 - 环境变量 `VLINK_PLUGIN_DIR` 列出的目录（逗号或空格分隔，最高优先级）
 - 当前工作目录
-- 可执行文件所在目录及其 `../lib64`、`../lib`、`./lib64`、`./lib`
+- 应用目录及其 `../lib64`、`../lib`、`./lib64`、`./lib`。应用目录默认为可执行文件所在目录，可通过 `Plugin::default_search_path(app_dir)` 指定
 - 系统目录 `/lib64`、`/lib`
 
-`load()` 的 `search_paths` 参数可替换默认搜索路径；`dir_name` 是追加在每个 search path 下的可选子目录，并不是独立或优先搜索的绝对目录。例如 `dir_name="plugins"` 会依次检查 `<search_path>/plugins/<library>`。`VLINK_PLUGIN_DIR` 的运行期定义见 13.20。
+`load()` 的 `search_paths` 可替换默认搜索路径，`dir_name` 指定每个搜索目录下的子目录。例如 `dir_name="plugins"` 会依次检查 `<search_path>/plugins/<library>`。传入 `resolved_path` 可在加载成功后获取实际选中的路径。`VLINK_PLUGIN_DIR` 的运行期定义见 13.20。
 
 #### 13.12.3 用法
 
@@ -740,7 +743,7 @@ monitor->shutdown();
 
 ### 📝 13.14 LoggerPluginInterface：自定义日志后端
 
-实现 `LoggerPluginInterface` 可将 VLink 文件通道转发至自定义滚动日志、远程日志服务等外部系统。接口包含三个钩子。
+实现 `LoggerPluginInterface` 可将 VLink 文件通道转发至自定义滚动日志、远程日志服务等外部系统。内置的 `vlink-launcher_log` 转发插件及其配置见 [Launcher 集中日志](16-launcher.md#1644-集中接收-logger-日志)。接口包含三个钩子。
 
 | 方法 | 语义 |
 | --- | --- |
@@ -898,7 +901,7 @@ Rerun 目标的 JSON payload 约定（节选）：
 { "media_type": "image/jpeg", "blob": {"base64": "<base64>"} }
 ```
 
-JSON 字段采用所链接 SDK 的官方组件结构，完整表示规则见 [§11.2.7](11-visualization.md#🗂️-1127-自定义消息映射)。字节数据放在对应组件字段内；例如 `EncodedImage.blob` 接受 `{"base64":"..."}`，Tensor 使用 `data.shape` 和 `data.buffer` 的带类型 union。
+JSON 字段采用所链接 SDK 的官方组件结构，完整表示规则见 [§11.2.7](11-visualization.md#-1127-自定义消息映射)。字节数据放在对应组件字段内；例如 `EncodedImage.blob` 接受 `{"base64":"..."}`，Tensor 使用 `data.shape` 和 `data.buffer` 的带类型 union。
 
 **边界条件**：匹配的显式映射优先，其次是已识别的原生零拷贝转换，再由插件处理其声明支持的类型。显式映射或插件转换失败均报告失败。`get_timestamp()` 在 `convert()` 成功后读取，动态输出 Schema 也在转换后刷新。`convert()` 可能被多个回调线程并发调用，实现须自行保证线程安全。该插件可经环境变量 `VLINK_CONVERT_PLUGIN` 注入（见 13.20），可视化对接整体见 [数据可视化](11-visualization.md)。
 
@@ -942,7 +945,7 @@ if (mgr.is_valid()) {
 
 ## 🌱 环境变量：运行时配置
 
-VLink 专有环境变量统一以 `VLINK_` 前缀命名。对 domain/QoS/depth 等同一后端参数，它们通常作为 URL/Transport 缺省时的全局兜底；`VLINK_URL_REMAP`、`VLINK_DDS_BIND`、`VLINK_INTRA_BIND` 则是有意覆盖显式 URL 的部署级例外。本节界定这些优先级与作用域，并给出查看当前生效值的方法。
+VLink 专有环境变量统一以 `VLINK_` 前缀命名。对 domain/QoS/depth 等同一后端参数，它们通常作为 URL/Transport 缺省时的全局兜底；`VLINK_URL_REMAP`、`VLINK_DDS_BIND`、`VLINK_SOMEIP_BIND`、`VLINK_INTRA_BIND` 则是有意覆盖显式 URL 的部署级例外。本节界定这些优先级与作用域，并给出查看当前生效值的方法。
 
 ### 🪜 13.18 配置来源与优先级
 
@@ -958,7 +961,7 @@ domain/QoS/depth 等后端参数可由三处声明，遵循就近覆盖原则。
 
 - 切换后端的首选方式仍是修改 URL 前缀（`dds://` → `ddsc://`），其语义最显式、作用域最精确。
 - 环境变量适用于不改动代码的全局重映射或参数兜底，例如将进程内所有 `dds://` 节点整体绑定到 CycloneDDS 实现。
-- URL remap 与 DDS/intra bind 变量会在 URL 解析阶段主动覆盖源码中的 scheme/完整 URL，不遵循上表的“环境变量最低”规则；应只在部署层需要全局改写时启用。
+- URL remap 与 DDS/SOMEIP/intra bind 变量会在 URL 解析阶段主动覆盖源码中的 scheme/完整 URL，不遵循上表的“环境变量最低”规则；应只在部署层需要全局改写时启用。
 
 ### ⭐ 13.19 高频变量概览
 
@@ -968,6 +971,7 @@ domain/QoS/depth 等后端参数可由三处声明，遵循就近覆盖原则。
 | --- | --- |
 | `VLINK_TRANSPORT_PLUGINS` | `auto` 按需加载未链接的已知共享后端，`none` 关闭插件加载，其他非空值为显式预加载列表（模式值大小写不敏感） |
 | `VLINK_DDS_BIND` | 将所有 `dds://` 整体绑定到指定 DDS 实现（`ddsc`/`ddsr`） |
+| `VLINK_SOMEIP_BIND` | 将 `someip://` 整体绑定到指定 SOME/IP 实现（`someip`/`osomeip`/`vsomeip`） |
 | `VLINK_INTRA_BIND` | 将所有 `intra://` 重定向到其他 scheme（`shm`/`dds` 等） |
 | `VLINK_LOG_LEVEL` | 全局日志级别（`0`=TRACE … `6`=OFF，也接受对应英文名称） |
 | `VLINK_DDS_IP` | 指定 DDS 单播 IP，多网卡主机通常必设；未设置时取 `VLINK_DISCOVERY_IP` |
@@ -1033,6 +1037,7 @@ CMake 在桌面/Linux 默认启用自研后端，在 Android/QNX 默认关闭；
 | `VLINK_LOG_PID_ENABLE` | `1`/`0` | `=1` 在应用名目录下再按 `<PID>` 隔离，供同名多实例并存 |
 | `VLINK_LOG_CONSOLE_UNORDER` | `1`/`0` | 非同步控制台输出，吞吐更高 |
 | `VLINK_LOG_CONSOLE_FMT` | `1`/`0` | 启用扩展控制台格式 |
+| `NO_COLOR` | 非空字符串 | 关闭控制台日志着色（`TERM=dumb` 时也关闭） |
 | `VLINK_LOG_UTC_ENABLE` | `1`/`0` | 使用 UTC 时间戳 |
 | `VLINK_LOG_MAX_SIZE` | 数字 | 单文件最大字节数，超过后轮转（默认 10 MiB） |
 | `VLINK_LOG_MAX_COUNT` | 数字 | 时间戳策略文件保留目标（1..10000）；固定文件名策略备份数（0..200000，另有一个活动文件） |
@@ -1086,7 +1091,7 @@ export VLINK_LOG_DIR=/var/log/vlink
 | `VLINK_DDS_NATIVE_IP` | IP | CLI、Proxy、Viewer、Player 与 WebViz 的本地模式 DDS 地址；未设置或为空时依次取 `VLINK_DISCOVERY_NATIVE_IP`、`127.0.0.1`，覆盖该节点的 `VLINK_DDS_IP` 缺省值 |
 | `VLINK_DDS_IP_FILTER` | `1`/`0` | 仅使用当前可用地址 |
 | `VLINK_DDS_MULTICAST_IP` | IP 列表 | DDS 组播 IP |
-| `VLINK_DDS_PEER` | 字符串 | DDS 静态对端列表。Fast DDS 纯 TCP/TLS 可用 `IPv4:端口` 指向对端的 TCP 监听端口，单写 IPv4 时按当前 domain 的 RTPS 单播端口探测 |
+| `VLINK_DDS_PEER` | 字符串 | DDS 静态对端列表。Fast DDS 在 UDP 与纯 TCP/TLS 下均支持 `IPv4:端口`（分别指定对端 RTPS 发现端口或 TCP 监听端口；UDP 与 TCP 同开时静态 peer 走 UDP），单写 IPv4 时按当前 domain 的 RTPS 单播端口探测 |
 | `VLINK_DDS_BUF` | 数字 | DDS 缓冲区大小 |
 | `VLINK_DDS_MTU` | 数字 | 传输层最大消息大小（MTU） |
 | `VLINK_DDS_UDP` / `_TCP` / `_SHM` | 字符串 | 对应传输层配置 |
@@ -1116,7 +1121,7 @@ export VLINK_DDS_IP="192.168.1.100,192.168.1.101"
 | `VLINK_SHM2_DEBUG` | `1`/`0` | 启用 `shm2://`（Iceoryx2）调试日志 |
 | `VLINK_SHM2_DEPTH` | 数字 | `shm2://` 缓冲深度 |
 | `VLINK_SHM2_CONFIG` | 文件路径 | Iceoryx2 配置文件路径 |
-| `VLINK_SHM2_NOTIFY_EVERY` | 数字 | 每 N 条消息通知一次消费者（默认 `1`）；调大可批量唤醒、降低系统调用次数 |
+| `VLINK_SHM2_NOTIFY_EVERY` | 数字 | 每 N 条消息通知一次消费者（默认 `1`）；仅在 `wait <= 0` 时生效，`wait > 0` 时逐条通知以避免等待超时 |
 
 共享内存后端依赖共享内存守护进程，推荐经 `vlink-proxy -l 3` 按默认内存策略内嵌启动，详见 [可观测性](12-observability.md)。
 
@@ -1170,19 +1175,165 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 
 #### 13.25.2 mqtt://
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `VLINK_MQTT_BROKER` | `tcp://localhost:1883` | Broker 连接 URI |
-| `VLINK_MQTT_CLIENT_ID` | `vlink_mqtt` | 客户端 ID 前缀 |
-| `VLINK_MQTT_DOMAIN` | `0` | Domain ID |
-| `VLINK_MQTT_QOS` | `1` | MQTT QoS 级别 |
-| `VLINK_MQTT_KEEPALIVE` | `60` | 心跳保活间隔，秒 |
+解析优先级：`默认值 < 环境变量（VLINK_MQTT_*） < 全局属性（MqttTransport::set_global_property） < URL/显式 MqttTransport（#fragment、?domain=、?qos=） < 节点属性（set_property，配合 InitType::kWithoutInit 在 init() 前设置）`。TLS 证书、主机名校验与加密套件复用通用 `ssl.*` / `VLINK_SSL_*`（支持全局属性与节点属性，Paho 具备 `verify` 字段时 `ssl.verify` 同时控制证书链与主机名校验）；未知 `mqtt.*` 属性会告警并忽略。全局属性空字符串视为未设置（不覆盖环境变量），节点属性空字符串可清除上层 `mqtt.*` 覆盖（`mqtt.domain`/`mqtt.qos` 回退至 URL/构造参数，`ssl.*` 按通用 `SslOptions` 环境变量回退）。密码不输出到日志，MQTT 传输日志与 `MqttTransport` 输出会对 Broker URI 脱敏。
 
-#### 13.25.3 someip://
+| 环境变量 | 节点/全局属性 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `VLINK_MQTT_BROKER` | `mqtt.broker` | `tcp://localhost:1883` | Broker 连接 URI（支持 `tcp://`/`ssl://`/`tls://`/`mqtts://`/`ws://`/`wss://`）；`#fragment` 覆盖全局与环境变量，节点 `mqtt.broker` 优先级最高 |
+| `VLINK_MQTT_CLIENT_ID` | `mqtt.client_id` | 自动生成 | 精确客户端 ID（未设置时自动生成 `vlink_mqtt_<domain>_<12位随机UUID>`；显式设置时原样使用，多进程共用环境配置时应留空或按进程分配不同值；同进程内对同一 Broker 复用同一显式 ID 时会话参数应保持一致） |
+| `VLINK_MQTT_USERNAME` | `mqtt.username` | 空 | Broker 认证用户名 |
+| `VLINK_MQTT_PASSWORD` | `mqtt.password` | 空 | Broker 认证密码 |
+| `VLINK_MQTT_DOMAIN` | `mqtt.domain` | `0` | 非负域 ID，参与会话隔离和普通报文匹配，`#raw` 不按域过滤报文 |
+| `VLINK_MQTT_QOS` | `mqtt.qos` | `1` | MQTT QoS 级别（`0`/`1`/`2`） |
+| `VLINK_MQTT_CLEAN_SESSION` | `mqtt.clean_session` | `true` | 清理会话标志 |
+| `VLINK_MQTT_KEEPALIVE` | `mqtt.keepalive` | `60` | 心跳保活间隔（秒，`0`–`65535`） |
+| `VLINK_MQTT_CONNECT_TIMEOUT` | `mqtt.connect_timeout` | `5` | 建连超时（秒，`> 0`） |
+| `VLINK_MQTT_AUTO_RECONNECT` | `mqtt.auto_reconnect` | `true` | 建连失败或断线后是否自动重连 |
+| `VLINK_MQTT_RECONNECT_INTERVAL_MS` | `mqtt.reconnect_interval_ms` | `1000` | 首次重连与指数退避基准间隔（毫秒，`>= 10`） |
+| `VLINK_MQTT_RECONNECT_MAX_INTERVAL_MS` | `mqtt.reconnect_max_interval_ms` | `30000` | 指数退避最大间隔上限（毫秒，不小于基准间隔） |
+| `VLINK_MQTT_RECONNECT_MAX_RETRIES` | `mqtt.reconnect_max_retries` | `0` | 后台重连连续失败最大次数（`0` 表示无限重试；建连并恢复订阅成功后自动清零） |
+| — | `mqtt.retained` | `false` | 设置 MQTT 发布报文的 RETAIN 标志（仅作用于 `Publisher`/`Setter`，不用于 RPC 请求与响应；Broker 仅对新的底层订阅重放保留消息，未发出新的底层 SUBSCRIBE 时不会重复触发重放） |
+| — | `mqtt.will.topic` | 空 | 遗嘱消息（LWT）主题（非空时启用 LWT） |
+| — | `mqtt.will.payload` | 空 | 遗嘱消息载荷（按长度透传，支持二进制与空载荷，上限 65535 字节） |
+| — | `mqtt.will.qos` | `0` | 遗嘱消息 QoS（`0`/`1`/`2`） |
+| — | `mqtt.will.retained` | `false` | 遗嘱消息保留标志 |
+
+说明：会话按解析后的有效 `domain` 与规范化会话配置在 `MqttFactory` 进程连接池内复用，并在进程退出或工厂清理时统一断开销毁；`mqtt.qos`、`mqtt.retained` 与 URL `#raw` 为端点级属性，不参与会话隔离键，因此同域同会话配置下开启 `mqtt.retained` 或 `#raw` 的端点仍与普通端点复用同一条 TCP 连接。MQTT 载荷默认携带 32 字节 `MqttHeader`；添加 `#raw`（支持与 Broker 片段通过 `#` 或 `,` 组合，如 `#tcp://ip:1883#raw`、`#raw,tcp://ip:1883`、`#127.0.0.1:1883#raw`）时，`Publisher`/`Subscriber`/`Setter`/`Getter` 省略头部以兼容第三方标准 MQTT 客户端（接收端大载荷在多订阅/事件循环派发时复用底层缓冲；`#raw` 保持原主题不追加 `_<domain>` 后缀，并忽略 `?event=` 过滤与延迟/丢包统计；`Server`/`Client` RPC 不支持 `#raw` 并保留 `MqttHeader`）。普通模式（非 `#raw`）下不允许非零 `domain` 搭配末级通配符 `+`/`#`；由于 URL 语法以 `#` 起始片段，订阅多级通配符 `#` 需直接构造 `MqttTransport("sensors/#", ...)`；发布/RPC 主题与 `mqtt.will.topic` 不允许包含 `+`/`#` 通配符。接收回调内（含绑定 `MessageLoop` 的异步回调）可调用 `MqttTransport::current_message_info()` 读取当前消息的原生 `topic`（通配符订阅下为实际命中的完整主题）、`qos`、`retained` 与 `dup`；回调外返回 `nullptr`，其中 `topic` 视图仅在回调执行期间有效。
+
+#### 13.25.3 someip:// / osomeip:// / vsomeip://
 
 | 变量 | 类型 | 说明 |
 | --- | --- | --- |
-| `VLINK_SOMEIP_CFG` | 文件路径 | SOME/IP（vsomeip）配置文件路径 |
+| `VLINK_SOMEIP_BIND` | `someip` / `osomeip` / `vsomeip` | 运行时覆盖 `someip://`、`osomeip://`、`vsomeip://` 的底层后端 |
+| `VLINK_SOMEIP_REMAP` | 文件路径 | 两个后端共用的独立 topic 映射 JSON，如 `{"hal/imu":"0x1234/1/0x8010"}`（亦支持带 `someip://`/`osomeip://`/`vsomeip://` 前缀或 `?groups=&event=` 查询写法）；优先于配置文件中的 `"mappings"` 数组。解析 URL 时按完整 topic 匹配，调用方附带的查询参数与 `#tcp`/`#udp` 片段覆盖映射值 |
+| `VLINK_SOMEIP_CFG` | 文件路径 | OpenSOMEIP JSON 配置文件路径（示例：`src/transports/someip/etc/someip_config.json` 与 `someip_mappings_config.json`），支持内置 `"mappings"` 数组及其逐服务参数 |
+| `VLINK_SOMEIP_TRANSPORT` | `udp` / `tcp` | OpenSOMEIP L4 传输协议 |
+| `VLINK_SOMEIP_LOCAL_IP` | IPv4 地址 | OpenSOMEIP 本地绑定地址 |
+| `VLINK_SOMEIP_LOCAL_PORT` | 端口号 | OpenSOMEIP 本地端口覆盖 |
+| `VLINK_SOMEIP_REMOTE_IP` | IPv4 地址 | OpenSOMEIP 远端对端地址 |
+| `VLINK_SOMEIP_REMOTE_PORT` | 端口号 | OpenSOMEIP 远端对端端口覆盖 |
+| `VLINK_SOMEIP_CLIENT_ID` | 整数 | OpenSOMEIP 客户端 ID 覆盖 |
+| `VLINK_SOMEIP_INTERFACE_VERSION` | 整数 | OpenSOMEIP 接口主版本号 |
+| `VLINK_SOMEIP_SD` | `true` / `false` | 是否启用 OpenSOMEIP 标准服务发现（SD） |
+| `VLINK_SOMEIP_SD_MULTICAST_IP` | IPv4 组播地址 | OpenSOMEIP SD 组播地址（默认 `224.224.224.245`） |
+| `VLINK_SOMEIP_SD_MULTICAST_PORT` | 端口号 | OpenSOMEIP SD UDP 端口（默认 `30490`） |
+| `VLINK_SOMEIP_E2E` | `true` / `false` | 是否启用 OpenSOMEIP E2E 保护 |
+| `VLINK_SOMEIP_E2E_DATA_ID` | `0`–`65535`（支持 `0x`） | E2E Data ID（缺省绑定当前 Service ID） |
+| `VLINK_SOMEIP_E2E_CRC` | `true` / `false` | 是否启用 E2E CRC 校验（默认 `true`，非法值告警并保持默认） |
+| `VLINK_SOMEIP_E2E_CRC_TYPE` | `0`/`1`/`2` 或 `crc8`/`crc16`/`crc32` | OpenSOMEIP Basic Profile CRC 位宽（`0`/8 位、`1`/16 位默认、`2`/32 位） |
+| `VLINK_SOMEIP_E2E_OFFSET_BITS` | 默认构建 `64`–`576`，按 8 位对齐 | E2E 头偏移位（默认 `64`；超出 `64` 位的前缀字节发送端填零、接收端剥离） |
+| `VLINK_VSOMEIP_CFG` | 文件路径或目录 | vsomeip 原生 JSON 配置文件或目录路径（示例：`src/transports/vsomeip/etc/vsomeip_config.json`），设置时优先于 `VSOMEIP_CONFIGURATION` |
+
+生效边界与节点属性（`set_property` / `SomeipTransport::set_global_property`）：
+
+- 配置文件选择（互斥取其一）：`节点 someip.cfg > 进程默认 JSON（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file）`。`someip.cfg`（别名 `osomeip.cfg`）为**节点级属性**（通过句柄 `set_property("someip.cfg", path)` 配合 `InitType::kWithoutInit` 在 `init()` 前设置，仅作用于该节点且不污染其他节点）；进程级配置与命名 URL 映射的 `mappings[]` 解析使用 `VLINK_SOMEIP_CFG` 或 `SomeipTransport::load_global_config_file()`。
+- 字段覆盖优先级：
+  - 未指定节点 `someip.cfg`：`默认值 < 进程默认 JSON < 环境变量（VLINK_SOMEIP_*） < 全局属性 < URL 片段（#tcp / #udp）或全局映射 protocol < 节点属性`；
+  - 指定节点 `someip.cfg`：`默认值 < 节点 someip.cfg < URL 片段（#tcp / #udp）或全局映射 protocol < 同节点其余属性`（隔离全局配置、全局属性与 `VLINK_SOMEIP_*` 环境变量）。
+  属性支持 `someip.*` 与 `osomeip.*` 前缀，布尔与协议值大小写不敏感。
+- topic 映射优先级：`OpenSOMEIP 配置文件 "mappings"（VLINK_SOMEIP_CFG / SomeipTransport::load_global_config_file） < 环境变量文件（VLINK_SOMEIP_REMAP） < 调用方 URL 的 ?query 与 #tcp/#udp 片段`。`vsomeip://` 的命名 URL 映射使用 `VLINK_SOMEIP_REMAP`。
+- `vsomeip` 远端通信需配置对应的 `reliable` 或 `unreliable` 端口。vsomeip3 的事件配置优先（`is_reliable=true` 对应 `#tcp`，`false` 对应 `#udp`）。同一事件组的协议须一致，共享同一事件的节点须使用相同片段并与事件配置一致。
+- `VLINK_SOMEIP_LOCAL_PORT` / `VLINK_SOMEIP_REMOTE_PORT` 为进程级覆盖，仅建议单服务调试使用；多服务端口映射请使用 `VLINK_SOMEIP_CFG` 的 `services[]`、`mappings[]` 或节点 `set_property()`。
+- 节点属性完整键集合：`someip.cfg`（仅节点级）、`someip.transport`、`someip.local_ip`、`someip.local_port`、`someip.remote_ip`、`someip.remote_port`、`someip.client_id`、`someip.interface_version`、`someip.tcp.magic_cookies`、`someip.sd.enabled`、`someip.sd.multicast_ip`、`someip.sd.multicast_port`、`someip.sd.ttl`、`someip.sd.cyclic_offer_delay`、`someip.sd.initial_delay_min`、`someip.sd.initial_delay_max`、`someip.sd.repetitions_base_delay`、`someip.e2e.enabled`、`someip.e2e.data_id`、`someip.e2e.crc`、`someip.e2e.crc_type`、`someip.e2e.offset_bits`。
+
+**OpenSOMEIP JSON 配置文件（`VLINK_SOMEIP_CFG` / 节点 `someip.cfg`）详解**：
+
+通过 `VLINK_SOMEIP_CFG=/path/to/someip_config.json`、代码调用 `SomeipTransport::load_global_config_file(path)` 或节点句柄 `set_property("someip.cfg", path)` 加载（提供两种模板示例：全局+`services[]` 风格见 `src/transports/someip/etc/someip_config.json`，逐映射明细风格见 `src/transports/someip/etc/someip_mappings_config.json`）。配置支持三类写法并按顺序叠加：**vsomeip 兼容字段 < 顶层原生字段 < `opensomeip` 命名空间字段**，适合单配置文件同时管理全局默认参数与多服务端口映射：
+
+1. **顶层原生字段**（也可放入 `"opensomeip": { ... }` 子对象中覆盖顶层同名键）：
+
+| JSON 字段 | 类型 / 单位 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `transport` | `udp` / `tcp`（或 `unreliable` / `reliable`） | `udp` | 默认 L4 传输协议，大小写不敏感 |
+| `local_ip` | IPv4 字符串 | `127.0.0.1` | 本端业务绑定 IP，同时作为 SD 组播出口网卡地址 |
+| `local_port` | `0`–`65535` | Server 按服务哈希推导；Client `0`（临时端口） | 本端固定端口；Server 填 `0` 回退至 `services[]` 或默认端口推导 |
+| `remote_ip` | IPv4 字符串 | `127.0.0.1` | 非 SD 模式下客户端连接的目标 IP |
+| `remote_port` | `0`–`65535` | 同服务端口 | 非 SD 模式下客户端连接的目标端口；SD 模式下由 Offer 覆盖 |
+| `client_id` | `0`–`65535`（支持 `0x` 十六进制） | `0`（自动按 PID 派生非零奇数） | SOME/IP 请求头 Client ID |
+| `interface_version` | `0`–`255` | `0` | SOME/IP 协议接口主版本号（与对端服务一致） |
+| `sd.enabled` | 布尔 | `false` | 是否启用标准 SOME/IP-SD 服务发现（与 `vsomeip` 互通时须为 `true`） |
+| `sd.multicast_ip` | IPv4 组播地址 | `224.224.224.245` | SD 组播地址，须为合法 IPv4 组播段，否则自动回退关闭 SD |
+| `sd.multicast_port` | `1`–`65535` | `30490` | SD UDP 端口（组播与单播共用） |
+| `sd.ttl` | 秒（`1`–`16777215`） | `3600`（样例 JSON 为 `3`） | Offer 与 SubscribeEventgroup 租约时长；客户端按 `max(ttl/2, 500ms)` 自动续约，UDP 服务端按订阅报文实际 TTL 清理静默离线订阅者 |
+| `sd.cyclic_offer_delay` | 毫秒（`0`–`3600000`） | `30000`（样例 JSON 为 `2000`） | 服务端周期发送 OfferService 的间隔 |
+| `sd.initial_delay_min` | 毫秒（`0`–`60000`） | `0`（样例 JSON 为 `10`） | 服务端首次 Offer 随机退避下限 |
+| `sd.initial_delay_max` | 毫秒（`0`–`60000`） | `100` | 服务端首次 Offer 随机退避上限（不小于 `initial_delay_min`） |
+| `sd.repetitions_base_delay` | 毫秒（`0`–`60000`） | `2000`（样例 JSON 为 `200`） | 服务端初始重复阶段 Offer 的指数退避基数 |
+| `e2e.enabled` | 布尔 | `false` | 是否启用 OpenSOMEIP E2E Basic Profile 保护 |
+| `e2e.data_id` | `0`–`65535`（支持 `0x`） | 当前 Service ID | 保护数据标识，可按服务/节点独立指定（共享同一监听端口的节点须保持一致的有效 E2E 参数；JSON 中按服务配置 E2E 请写在 `mappings[]`，`services[]` 不解析 E2E 字段） |
+| `e2e.crc` | 布尔 | `true` | 是否启用 CRC 校验（非空非法值告警并保持默认值） |
+| `e2e.crc_type` | `0`/`1`/`2` 或 `crc8`/`crc16`/`crc32` | `1`（16 位） | OpenSOMEIP Basic Profile CRC 位宽（`0`=8 位、`1`=16 位、`2`=32 位） |
+| `e2e.offset_bits` | 默认构建 `64`–`576`，按 8 位对齐 | `64` | E2E 头偏移位（默认编译期前缀上限 64 字节；发送端填零、接收端剥离） |
+
+2. **`services[]` 逐服务配置**（按 `(service, instance)` 精确匹配，多服务推荐用法）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `service` / `instance` | 整数或 `"0x..."` 字符串 | 必填；Service ID 与 Instance ID |
+| `unicast` | IPv4 字符串 | 可选；覆盖该服务的本端/对端单播 IP |
+| `protocol` | `udp` / `tcp` / `unreliable` / `reliable` | 可选；显式指定该服务协议，缺省时按 `unreliable`/`reliable` 字段推导 |
+| `unreliable` | 端口号或 `{"port": N}` | UDP 服务端口 |
+| `reliable` | 端口号或 `{"port": N, "enable-magic-cookies": bool}` | TCP 服务端口；对象形式支持开启 SOME/IP TCP Magic Cookies |
+
+3. **`mappings[]` 结构化 URL 映射数组**（仅 OpenSOMEIP 配置文件支持；`opensomeip.mappings` 按 `url` 覆盖顶层同名条目并按最终出现顺序合并服务参数，`VLINK_SOMEIP_REMAP` 环境变量优先级更高）：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `url` | 字符串 | 是 | 业务 URL（如 `"someip://hal/imu"`、`"osomeip://hal/imu"` 或 `"hal/imu"`，自动剥离 SOME/IP scheme，不含 `?`/`#`） |
+| `service` / `instance` | 16 位整数或 `"0x..."` 字符串 | 是 | 非零 Service ID 与 Instance ID |
+| `method` | 16 位整数或 `"0x..."` 字符串 | 是 | 统一接口 ID（RPC Method ID 或 Event/Field ID） |
+| `groups` | 16 位整数/字符串数组 | 否 | Event Group ID 列表（如 `["0x0001", "0x0002"]`）；省略或为空数组时按 `{method}` 默认成组（`0xFFFF` 回退 `1`），调用方 `?groups=` 可覆盖 |
+| `field` | 布尔 | 否 | 是否为 SOME/IP Field；省略时由节点角色推导（`Setter`/`Getter` 默认 `true`），调用方 `?field=` 可覆盖 |
+| `protocol` | `udp` / `tcp` | 否 | 该命名 URL 的传输协议，调用方 `#tcp`/`#udp` 片段可覆盖 |
+| 顶层原生参数（`transport`、`local_ip`、`local_port`、`remote_ip`、`remote_port`、`client_id`、`interface_version`、`sd`、`e2e`） | 同上表 1 | 否 | 逐条目覆盖根级与 `services[]` 参数，按该条目的 `(service, instance)` 生效（同 SD 域内 Offer 周期、首次延迟与重复退避由该域首个服务确定） |
+
+4. **兼容 `vsomeip.json` 字段**（可直接复用既有 vsomeip 配置中的核心字段）：
+
+- `unicast` → 映射为 `someip.local_ip`；
+- `applications[]` → 按当前进程名匹配 `name`，将其 `id` 映射为 `someip.client_id`；
+- `service-discovery` 对象中的 `enable` / `multicast` / `port` / `ttl` / `cyclic_offer_delay` / `initial_delay_min` / `initial_delay_max` / `repetitions_base_delay` → 自动映射为对应的 `someip.sd.*` 属性；
+- `e2e.e2e_enabled` → 映射为 `someip.e2e.enabled`。
+
+```json
+{
+  "transport": "udp",
+  "local_ip": "10.200.0.2",
+  "interface_version": 1,
+  "sd": {
+    "enabled": true,
+    "multicast_ip": "224.224.224.245",
+    "multicast_port": 30490,
+    "ttl": 3,
+    "cyclic_offer_delay": 2000,
+    "initial_delay_min": 10,
+    "initial_delay_max": 100,
+    "repetitions_base_delay": 200
+  },
+  "e2e": { "enabled": false },
+  "services": [
+    { "service": "0x1234", "instance": "0x0001", "unreliable": 30509 },
+    { "service": "0x5678", "instance": "0x0001", "reliable": { "port": 30510, "enable-magic-cookies": true } }
+  ],
+  "mappings": [
+    {
+      "url": "someip://hal/imu",
+      "service": "0x1234",
+      "instance": "0x0001",
+      "method": "0x8010",
+      "groups": ["0x0001"],
+      "field": false,
+      "protocol": "udp"
+    },
+    {
+      "url": "someip://chassis/ctrl",
+      "service": "0x5678",
+      "instance": "0x0001",
+      "method": "0x0001",
+      "protocol": "tcp"
+    }
+  ]
+}
+```
 
 #### 13.25.4 SSL / TLS
 
@@ -1204,9 +1355,11 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 
 **Bag 录制**（API 见 [录制与回放](09-recording.md)）：`VLINK_BAG_PATH`（文件路径，设置后启用全局录制，按后缀选择写入器——`.vdb`/`.vdbx` 数据库或 `.vcap`/`.vcapx` MCAP，后缀不支持则不启用）、`VLINK_BAG_TAG`（录制会话标签名）。
 
+**Launcher**（详见 [Launcher 模块编排](16-launcher.md)）：`VLINK_LAUNCHER_URL_PREFIX`（内部管控与心跳通道 URL 前缀，默认 `dds://`，编译裁剪 DDS 时自动回退可用后端，支持 `shm://`/`shm2://`/`zenoh://` 及自定义路径前缀）、`VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL`（4 条内部通道可选完整 URL 覆盖，默认为空）、`VLINK_LAUNCHER_DOMAIN`（内部通道域 ID `0..255`）、`VLINK_LAUNCHER_NATIVE`（回环绑定开关，默认 `1`）、`VLINK_LAUNCHER_SECURITY`（内部通道加密开关，启用 `VLINK_ENABLE_SECURITY` 时默认 `1`）、`VLINK_LAUNCHER_KEY`（内部安全通道密钥）、`VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP`（本机绑定与单播对端 IP）、`VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX`（内嵌 `ProxyServer` 与 Iceoryx RouDi 开关）、`VLINK_LAUNCHER_PLUGIN_DIR`（额外模块插件搜索目录）、`VLINK_LAUNCHER_HOST_BIN`（覆写宿主程序 `vlink-launcher` 路径）、`VLINK_LAUNCHER_CGROUP_ROOT`（Linux 委托 cgroup v2 根目录）、`VLINK_LAUNCHER_MODE`（默认调度模式 `single`/`multi`/`deterministic`）、`VLINK_LAUNCHER_QUEUE`（默认调度队列 `normal`（别名 `fifo`）/`lockfree`/`priority`）、`VLINK_LAUNCHER_START_TIMEOUT_MS`（默认启动握手超时，单位 ms）、`VLINK_LAUNCHER_STOP_TIMEOUT_MS`（默认优雅停机超时，单位 ms）。
+
 **基准**　仅 `vlink-bench` 的 `process` 模式生效，用于覆盖子进程协调超时，单位毫秒：`VLINK_BENCH_READY_TIMEOUT_MS`（默认 30000）、`VLINK_BENCH_START_TIMEOUT_MS`（15000）、`VLINK_BENCH_MEASURE_BUFFER_MS`（10000）、`VLINK_BENCH_CLEANUP_TIMEOUT_MS`（3000）。
 
-**交叉编译**　仅 CMake 配置阶段读取，对运行时无影响：`CROSS_COMPILE_PREFIX`、`CC`/`CXX`、`LINUX_INSTALL_PREFIX`、`SYSROOT`、`ANDROID_NDK`/`ANDROID_INSTALL_PREFIX`、`QNX_HOST`/`QNX_TARGET`/`QNX_INSTALL_PREFIX`、`OE_CMAKE_TOOLCHAIN_FILE`，以及代码生成器路径 `VLINK_DDSGEN_PROGRAM`/`VLINK_PROTOC_PROGRAM`/`VLINK_FLATC_PROGRAM`。
+**交叉编译**　仅 CMake 配置阶段读取，对运行时无影响：`VKIT_HOST_PLATFORM`（宿主平台）/`VKIT_PLATFORM`（目标平台）、`CROSS_COMPILE_PREFIX`、`CC`/`CXX`、`LINUX_INSTALL_PREFIX`、`SYSROOT`、`ANDROID_NDK`/`ANDROID_INSTALL_PREFIX`、`DARWIN_INSTALL_PREFIX`、`QNX_HOST`/`QNX_TARGET`/`QNX_INSTALL_PREFIX`、`WIN32_INSTALL_PREFIX`、`OE_CMAKE_TOOLCHAIN_FILE`，以及代码生成器路径 `VLINK_DDSGEN_PROGRAM`/`VLINK_PROTOC_PROGRAM`/`VLINK_FLATC_PROGRAM`。
 
 **示例自定义变量**　官方示例（helloworld、ping_pong 等）读取各自的 `METHOD_TRANSPORT`/`EVENT_TRANSPORT`/`METHOD_URL` 等变量选择后端。下图描述示例读取环境变量并在缺省时回退默认值的流程。完整清单与运行命令见 [快速开始](01-started.md)。
 

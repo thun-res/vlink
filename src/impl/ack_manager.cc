@@ -115,18 +115,21 @@ bool AckManager::notify(RequestPtr request, NotifyCallback&& notify_callback) no
     return false;
   }
 
-  std::lock_guard lock(request->mtx);
+  std::unique_lock lock(request->mtx);
 
   if VUNLIKELY (request->status != Request::Status::kPending) {
     return false;
   }
 
-  const auto acknowledged_at = std::chrono::steady_clock::now();
+  if VLIKELY (request->deadline != std::chrono::steady_clock::time_point::max()) {
+    const auto acknowledged_at = std::chrono::steady_clock::now();
 
-  if VUNLIKELY (acknowledged_at >= request->deadline) {
-    request->status = Request::Status::kCancelled;
-    request->cv.notify_one();
-    return false;
+    if VUNLIKELY (acknowledged_at >= request->deadline) {
+      request->status = Request::Status::kCancelled;
+      lock.unlock();
+      request->cv.notify_one();
+      return false;
+    }
   }
 
   if VLIKELY (notify_callback) {
@@ -134,6 +137,7 @@ bool AckManager::notify(RequestPtr request, NotifyCallback&& notify_callback) no
   }
 
   request->status = Request::Status::kAcknowledged;
+  lock.unlock();
   request->cv.notify_one();
 
   return true;
@@ -161,7 +165,7 @@ bool AckManager::remove(RequestPtr request) noexcept {
     return false;
   }
 
-  std::lock_guard lock(request->mtx);
+  std::unique_lock lock(request->mtx);
 
   if VUNLIKELY (request->status != Request::Status::kPending) {
     return false;
@@ -176,6 +180,7 @@ bool AckManager::remove(RequestPtr request) noexcept {
   }
 
   request->status = Request::Status::kCancelled;
+  lock.unlock();
   request->cv.notify_one();
 
   return true;
@@ -194,10 +199,18 @@ void AckManager::clear() noexcept {
   }
 
   for (const auto& request : temp_set) {
-    std::lock_guard lock(request->mtx);
+    bool should_notify = false;
 
-    if (request->status == Request::Status::kPending) {
-      request->status = Request::Status::kCancelled;
+    {
+      std::lock_guard lock(request->mtx);
+
+      if (request->status == Request::Status::kPending) {
+        request->status = Request::Status::kCancelled;
+        should_notify = true;
+      }
+    }
+
+    if VLIKELY (should_notify) {
       request->cv.notify_all();
     }
   }

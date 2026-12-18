@@ -1760,7 +1760,8 @@ TEST_SUITE("ser-someip") {
 
   TEST_CASE("serializes every dimension of a dynamic array with its own byte length") {
     SomeipDynamicMatrix source;
-    source.values = {{0x0001, 0x0002}, {0x0003}};
+    source.values.push_back({0x0001, 0x0002});
+    source.values.push_back({0x0003});
 
     vlink::Bytes data;
     REQUIRE((source >> data));
@@ -1777,10 +1778,11 @@ TEST_SUITE("ser-someip") {
 
   TEST_CASE("uses configured length widths for nested array dimensions") {
     SomeipArrayLengths source;
-    source.dynamic = {{0x0001, 0x0002}, {0x0003}};
+    source.dynamic.push_back({0x0001, 0x0002});
+    source.dynamic.push_back({0x0003});
     source.fixed = {{{0x04, 0x05}, {0x06, 0x07}}};
-    source.partial = {{0x08, 0x09}};
-    source.children = {{{0x0A, 0x0B, 0x0C}}};
+    source.partial.push_back({0x08, 0x09});
+    source.children.push_back({{0x0A, 0x0B, 0x0C}});
 
     vlink::Bytes data;
     REQUIRE((source >> data));
@@ -1803,7 +1805,7 @@ TEST_SUITE("ser-someip") {
   TEST_CASE("aligns after a configured multidimensional array") {
     SomeipAlignedArrayLengths source;
     source.prefix = 0xAAU;
-    source.values = {{0x01U, 0x02U}};
+    source.values.push_back({0x01U, 0x02U});
     source.suffix = 0xBBU;
 
     vlink::Bytes data;
@@ -2436,7 +2438,8 @@ TEST_SUITE("ser-someip") {
 
   TEST_CASE("inherits tlv length width in multidimensional arrays") {
     SomeipTlvMatrix source;
-    source.values = {{0xAAU}, {0xBBU, 0xCCU}};
+    source.values.push_back({0xAAU});
+    source.values.push_back({0xBBU, 0xCCU});
 
     vlink::Bytes data;
     REQUIRE((source >> data));
@@ -2450,7 +2453,7 @@ TEST_SUITE("ser-someip") {
     CHECK(target.values == source.values);
     CHECK_FALSE(target.extra.has_value());
 
-    source.extra = std::vector<std::vector<uint8_t>>{{0xDDU}};
+    source.extra.emplace().push_back({0xDDU});
     REQUIRE((source >> data));
     REQUIRE((target << data));
     CHECK(target.extra == source.extra);
@@ -2548,6 +2551,46 @@ TEST_SUITE("ser-predicates") {
 }
 
 TEST_SUITE("ser-bytes") {
+  TEST_CASE("explicit loans retain their storage across value codecs") {
+    std::array<uint8_t, 4> storage{};
+    auto loan = Bytes::loan_internal(storage.data(), storage.size());
+    const uint32_t number = 42;
+    REQUIRE(Serializer::serialize(number, loan));
+    CHECK_EQ(std::memcmp(storage.data(), &number, sizeof(number)), 0);
+    REQUIRE(Serializer::serialize(std::string("data"), loan));
+    CHECK_EQ(std::memcmp(storage.data(), "data", 4), 0);
+    REQUIRE(Serializer::serialize("text", loan));
+    CHECK_EQ(std::memcmp(storage.data(), "text", 4), 0);
+    REQUIRE(Serializer::serialize(Bytes{1, 2, 3, 4}, loan));
+    CHECK_EQ(storage[3], 4U);
+    REQUIRE(Serializer::serialize(StreamMsg{1234}, loan));
+    CHECK_EQ(std::memcmp(storage.data(), "1234", 4), 0);
+    CHECK_FALSE(Serializer::serialize(std::string("bad"), loan));
+    CHECK_FALSE(Serializer::serialize<Serializer::kStandardType>(number, loan, TransportType::kShm, 1));
+    CHECK_EQ(std::memcmp(storage.data(), "1234", 4), 0);
+    CHECK(loan.is_loaned());
+    CHECK_EQ(loan.data(), storage.data());
+  }
+
+  TEST_CASE("dynamic data reserves an outer prefix without changing the wire payload") {
+    DynamicData source;
+    source.load("int", 42);
+    Bytes wire;
+    REQUIRE(Serializer::serialize<Serializer::kDynamicType>(source, wire, TransportType::kUnknown, 4));
+    REQUIRE_EQ(wire.offset(), 4U);
+    REQUIRE(wire.is_owner());
+    DynamicData decoded;
+    REQUIRE(Serializer::deserialize(wire, decoded));
+    CHECK(decoded == source);
+
+    auto storage = Bytes::create(wire.size());
+    auto loan = Bytes::loan_internal(storage.data(), storage.size());
+    REQUIRE(Serializer::serialize(source, loan));
+    CHECK(loan.is_loaned());
+    CHECK_EQ(loan.data(), storage.data());
+    CHECK(storage == wire);
+  }
+
   TEST_CASE("bytes round trips through serialize and deserialize") {
     Bytes original{0x01, 0x02, 0x03, 0x04, 0x05};
 
@@ -2604,6 +2647,20 @@ TEST_SUITE("ser-bytes") {
     Bytes result;
     REQUIRE(Serializer::deserialize(serialized, result));
     CHECK(result == original);
+  }
+
+  TEST_CASE("bytes serialization copies only the payload when source and destination overlap") {
+    Bytes data = Bytes::create(Bytes::stack_size() + 32U, 4U);
+    std::memset(data.data(), 0xA5, data.size());
+    Bytes view;
+    view.shallow_copy(data);
+
+    REQUIRE(Serializer::serialize(view, data));
+    CHECK(data.is_owner());
+    CHECK_EQ(data.offset(), 0U);
+    REQUIRE_EQ(data.size(), Bytes::stack_size() + 32U);
+    CHECK_EQ(data[0], 0xA5U);
+    CHECK_EQ(data[data.size() - 1U], 0xA5U);
   }
 
   TEST_CASE("bytes created from string round trips correctly") {
@@ -2810,6 +2867,27 @@ TEST_SUITE("ser-pod") {
     CHECK(result.x == original.x);
     CHECK(result.y == doctest::Approx(original.y));
     CHECK(result.z == doctest::Approx(original.z));
+  }
+
+  TEST_CASE("pod serialization reuses owned storage and keeps an independent snapshot") {
+    std::array<uint8_t, Bytes::stack_size() + 1U> source{};
+    Bytes data;
+    REQUIRE(Serializer::serialize(source, data));
+    auto* storage = data.data();
+    REQUIRE(storage != nullptr);
+
+    source.back() = 42U;
+    REQUIRE(Serializer::serialize(source, data));
+    source.back() = 0U;
+    CHECK(data.is_owner());
+    CHECK(data.data() == storage);
+    REQUIRE_EQ(data.size(), source.size());
+    CHECK_EQ(data[source.size() - 1U], 42U);
+
+    REQUIRE(Serializer::serialize<Serializer::kStandardType>(source, data, TransportType::kUnknown, 4U));
+    CHECK_EQ(data.offset(), 4U);
+    REQUIRE_EQ(data.size(), source.size());
+    CHECK_EQ(std::memcmp(data.data(), source.data(), source.size()), 0);
   }
 
   TEST_CASE("zero value pod struct round trips correctly") {
@@ -3037,14 +3115,37 @@ TEST_SUITE("ser-custom") {
     CHECK_EQ(serialized.size(), storage.size());
   }
 
-  TEST_CASE("sized custom codec cannot replace a transport loan") {
+  TEST_CASE("custom codec rejects a mismatched loan offset before writing") {
+    zerocopy::RawData raw;
+    uint8_t data[] = {42};
+    REQUIRE(raw.fill_data(data, sizeof(data)));
+    auto storage = Bytes::create(raw.get_serialized_size());
+    std::memset(storage.data(), 0, storage.size());
+    auto loan = Bytes::loan_internal(storage.data(), storage.size());
+
+    CHECK_FALSE(Serializer::serialize<Serializer::kCustomType>(raw, loan, TransportType::kUnknown, 4));
+    CHECK_EQ(storage[0], 0U);
+    REQUIRE(loan.is_loaned());
+    REQUIRE_EQ(loan.data(), storage.data());
+    REQUIRE(Serializer::serialize(raw, loan));
+    CHECK(zerocopy::RawData::check_valid(storage));
+  }
+
+  TEST_CASE("sized custom codec cannot replace a loan") {
     SizedCustom original{42, true};
     std::array<uint8_t, sizeof(int32_t)> storage{};
     Bytes serialized;
 
-    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCustomType>(
-        original, serialized, TransportType::kShm2, true,
-        [&storage](size_t size) { return Bytes::loan_internal(storage.data(), size); }));
+    SUBCASE("explicit loan") {
+      serialized = Bytes::loan_internal(storage.data(), storage.size());
+      CHECK_FALSE(Serializer::serialize(original, serialized));
+    }
+    SUBCASE("transport loan") {
+      CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCustomType>(
+          original, serialized, TransportType::kShm2, true,
+          [&storage](size_t size) { return Bytes::loan_internal(storage.data(), size); }));
+    }
+
     CHECK(serialized.is_loaned());
     CHECK_EQ(serialized.data(), storage.data());
     CHECK_EQ(serialized.size(), storage.size());
@@ -3334,6 +3435,27 @@ TEST_SUITE("ser-cdr") {
                                                                          }));
     CHECK_EQ(null_loan_calls, 0U);
   }
+
+  TEST_CASE("cdr serialize reallocates instead of overwriting equal-size shallow destination") {
+    struct Message {
+      uint8_t value{0};
+
+      static size_t getCdrSerializedSize(const Message&) { return 1U; }
+      void serialize(eprosima::fastcdr::Cdr& cdr) const { cdr << value; }
+      void deserialize(eprosima::fastcdr::Cdr& cdr) { cdr >> value; }
+    };
+
+    const Message msg{77};
+    const size_t expected_size = Serializer::get_serialized_size<Serializer::kCdrType>(msg);
+    REQUIRE(expected_size > 0U);
+
+    std::vector<uint8_t> backing(expected_size, 0x5AU);
+    Bytes dest = Bytes::shallow_copy(backing.data(), backing.size());
+    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, dest));
+    CHECK(dest.is_owner());
+    CHECK_NE(dest.data(), backing.data());
+    CHECK(std::all_of(backing.begin(), backing.end(), [](uint8_t byte) { return byte == 0x5AU; }));
+  }
 }
 #endif
 
@@ -3382,6 +3504,22 @@ TEST_SUITE("ser-proto") {
     bool dok = Serializer::deserialize(serialized, result);
     CHECK(dok);
     CHECK(result.value().empty());
+  }
+
+  TEST_CASE("protobuf serialize reallocates instead of overwriting equal-size shallow destination") {
+    pb::Message original;
+    original.set_value("proto_shallow");
+    original.set_type(99);
+
+    const size_t expected_size = Serializer::get_serialized_size(original);
+    REQUIRE(expected_size > 0U);
+
+    std::vector<uint8_t> backing(expected_size, 0xA5U);
+    Bytes dest = Bytes::shallow_copy(backing.data(), backing.size());
+    REQUIRE(Serializer::serialize(original, dest));
+    CHECK(dest.is_owner());
+    CHECK_NE(dest.data(), backing.data());
+    CHECK(std::all_of(backing.begin(), backing.end(), [](uint8_t byte) { return byte == 0xA5U; }));
   }
 }
 

@@ -793,7 +793,7 @@ TEST_SUITE("shm-pubsub") {
 
     std::atomic<int> connected_count{0};
 
-    Publisher<Bytes> pub(ShmTransport("shm/evt/detect1", "data"));
+    Publisher<Bytes> pub(ShmTransport("shm/evt/detect1", "data"), InitType::kWithoutInit);
 
     pub.detect_subscribers([&](bool connected) {
       if (connected) {
@@ -801,16 +801,17 @@ TEST_SUITE("shm-pubsub") {
       }
     });
 
+    REQUIRE(pub.init());
+
     {
       Subscriber<Bytes> sub("shm://shm/evt/detect1?event=data");
       sub.listen([](const Bytes& d) { (void)d; });
 
-      std::this_thread::sleep_for(300ms);
+      REQUIRE(common_test::wait_until([&] { return connected_count.load(std::memory_order_relaxed) > 0; }, 3s));
       CHECK(pub.has_subscribers());
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&] { return !pub.has_subscribers(); }, 3s));
   }
 
   TEST_CASE("dynamic data payload is delivered correctly") {
@@ -843,6 +844,14 @@ TEST_SUITE("shm-pubsub") {
 }
 
 TEST_SUITE("shm-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    if (!ensure_shm_ready()) {
+      return;
+    }
+
+    common_test::check_client_restart(ShmTransport("shm/mth/client_restart", "call", 0, 8));
+  }
+
   TEST_CASE("server processes the next request after a callback throws") {
     if (!ensure_shm_ready()) {
       return;
@@ -1099,13 +1108,14 @@ TEST_SUITE("shm-method") {
       resp = "ok";
     });
 
-    Client<std::string, std::string> client("shm://shm/mth/detect_conn1?event=req");
+    Client<std::string, std::string> client("shm://shm/mth/detect_conn1?event=req", InitType::kWithoutInit);
     client.detect_connected([&](bool connected) {
       if (connected) {
         connected_event.store(true, std::memory_order_release);
       }
     });
 
+    REQUIRE(client.init());
     CHECK(common_test::wait_until([&connected_event] { return connected_event.load(std::memory_order_acquire); }, 5s));
   }
 
@@ -1339,6 +1349,12 @@ TEST_SUITE("shm-qos") {
     Subscriber<int> sub("shm://shm/lat/sub1?event=data");
 
     sub.set_latency_and_lost_enabled(true);
+    Subscriber<int> peer(sub.get_url());
+    REQUIRE(peer.get_abstract_node() == sub.get_abstract_node());
+    CHECK(sub.is_latency_and_lost_enabled());
+    CHECK_FALSE(peer.is_latency_and_lost_enabled());
+    peer.set_latency_and_lost_enabled(true);
+    peer.set_latency_and_lost_enabled(false);
     CHECK(sub.is_latency_and_lost_enabled());
 
     std::atomic<int> count{0};
@@ -1360,6 +1376,8 @@ TEST_SUITE("shm-qos") {
     CHECK(count.load() > 0);
     CHECK(sub.get_latency() >= 0);
     const auto lost = sub.get_lost();
+    CHECK(lost.total > 0U);
+    CHECK(peer.get_lost().total == 0U);
     CHECK(lost.total >= lost.lost);
 
     sub.set_latency_and_lost_enabled(false);

@@ -1,0 +1,15 @@
+[launcher.remaps]
+"sensor://" = "shm2://launcher/"
+
+[[module]]
+name = "consumer"
+mode = "process"
+group = "perception"
+
+[[module]]
+name = "sensor"
+mode = "process"
+group = "sensors"
+required = false
+depends_on = []
+params = { max_samples = 0 }

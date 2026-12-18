@@ -69,7 +69,7 @@ static re::TensorBuffer tensor_buffer(const Bytes& data) {
 
 static bool tensor(rr::RecordingStream& rec, const std::string& path, const Bytes& data,
                    const std::vector<uint64_t>& shape, const std::vector<std::string>& names, uint64_t type) {
-  using Tensor = zerocopy::Tensor;
+  using zerocopy::Tensor;
   const size_t widths[] = {0, 1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 2, 4, 8};
 
   if VUNLIKELY (type >= std::size(widths) || !widths[type] || shape.empty()) {
@@ -92,10 +92,7 @@ static bool tensor(rr::RecordingStream& rec, const std::string& path, const Byte
 
   switch (type) {
     case Tensor::kBool: {
-      const bool normalize =
-          std::any_of(data.data(), data.data() + data.size(), [](uint8_t value) { return value > 1; });
-
-      if (normalize) {
+      if (!Tensor::check_bool_data(data.data(), data.size())) {
         std::vector<uint8_t> normalized(data.size());
 
         for (size_t i = 0; i < data.size(); ++i) {
@@ -223,7 +220,8 @@ static bool camera(rr::RecordingStream& rec, const std::string& path, const Byte
   }
 
   const rr::WidthHeight resolution{width, height};
-  const auto image = [&](re::ColorModel model, re::ChannelDatatype type = re::ChannelDatatype::U8) {
+  const auto image = [pixels, &data, &rec, &path, &resolution](re::ColorModel model,
+                                                               re::ChannelDatatype type = re::ChannelDatatype::U8) {
     size_t channels = 1;
 
     if (model == re::ColorModel::RGB || model == re::ColorModel::BGR) {
@@ -386,20 +384,8 @@ static bool camera(rr::RecordingStream& rec, const std::string& path, const Byte
 
     auto rgb = Bytes::create(expected);
 
-    if VUNLIKELY (!rgb.data()) {
+    if VUNLIKELY (!rgb.data() || !frame.convert_to_rgb888(rgb.data())) {
       return false;
-    }
-
-    const auto channel = [](double value) { return static_cast<uint8_t>(std::clamp(std::round(value), 0.0, 255.0)); };
-
-    for (size_t i = 0; i < pixels; ++i) {
-      const double y = data.data()[i];
-      const double u = data.data()[pixels + i] - 128.0;
-      const double v = data.data()[2 * pixels + i] - 128.0;
-
-      rgb.data()[3 * i] = channel(y + 1.402 * v);
-      rgb.data()[3 * i + 1] = channel(y - 0.344136 * u - 0.714136 * v);
-      rgb.data()[3 * i + 2] = channel(y + 1.772 * u);
     }
 
     data = std::move(rgb);
@@ -442,7 +428,7 @@ static bool camera(rr::RecordingStream& rec, const std::string& path, const Byte
 
 static bool points(rr::RecordingStream& rec, const std::string& path, const zerocopy::MessageParser& parser) {
   const auto fields = parser.element_fields("data");
-  const auto find = [&](std::string_view name) -> const zerocopy::MessageParser::Field* {
+  const auto find = [&fields](std::string_view name) -> const zerocopy::MessageParser::Field* {
     for (const auto& field : fields) {
       if (field.name == name) {
         return &field;
@@ -516,7 +502,7 @@ static bool points(rr::RecordingStream& rec, const std::string& path, const zero
 
   for (size_t i = 0; i < count; ++i) {
     bool valid = true;
-    const auto value = [&](const zerocopy::MessageParser::Field* field, double fallback = 0) {
+    const auto value = [&parser, i, &valid](const zerocopy::MessageParser::Field* field, double fallback = 0) {
       double number = fallback;
 
       if VUNLIKELY (field && (!parser.numeric("data", i, *field, number) || !std::isfinite(number))) {
@@ -619,7 +605,7 @@ static bool points(rr::RecordingStream& rec, const std::string& path, const zero
       .is_ok();
 }
 
-bool write_rerun_native(rr::RecordingStream& rec, const std::string& path, const std::string& ser, const Bytes& raw,
+bool write_rerun_native(rr::RecordingStream& rec, const std::string& path, std::string_view ser, const Bytes& raw,
                         std::string_view timeline) {
   using Parser = zerocopy::MessageParser;
   const auto type = Parser::detect_type(ser);
@@ -748,42 +734,23 @@ bool write_rerun_native(rr::RecordingStream& rec, const std::string& path, const
         return false;
       }
 
-      double minimum = f.number("value_min");
-      double maximum = f.number("value_max");
+      if (cell_type == Grid::kCellFloat32) {
+        Grid::to_grayscale(data.data(), gray.data(), count, f.number("value_min"), f.number("value_max"));
+      } else {
+        for (size_t i = 0; i < count; ++i) {
+          double value;
 
-      if (!std::isfinite(minimum) || !std::isfinite(maximum) || maximum <= minimum) {
-        minimum = 0;
-        maximum = 1;
-      }
-
-      for (size_t i = 0; i < count; ++i) {
-        double value;
-
-        if VUNLIKELY (!parser.numeric("data", i, "value", value)) {
-          return false;
-        }
-
-        if (cell_type == Grid::kCellFloat32) {
-          if (std::isfinite(value)) {
-            const auto ratio = std::clamp((value - minimum) / (maximum - minimum), 0.0, 1.0);
-            gray.data()[i] = static_cast<uint8_t>(255 * ratio);
-          } else {
-            gray.data()[i] = uint8_t{127};
+          if VUNLIKELY (!parser.numeric("data", i, "value", value) || !std::isfinite(value)) {
+            return false;
           }
 
-          continue;
-        }
-
-        if VUNLIKELY (!std::isfinite(value)) {
-          return false;
-        }
-
-        if (cell_type == Grid::kCellInt8) {
-          gray.data()[i] = value < 0 ? 127 : 255 - std::min(static_cast<int>(value), 100) * 255 / 100;
-        } else if (cell_type == Grid::kCellUint16) {
-          gray.data()[i] = static_cast<uint16_t>(value) >> 8;
-        } else {
-          return false;
+          if (cell_type == Grid::kCellInt8) {
+            gray.data()[i] = value < 0 ? 127 : 255 - std::min(static_cast<int>(value), 100) * 255 / 100;
+          } else if (cell_type == Grid::kCellUint16) {
+            gray.data()[i] = static_cast<uint16_t>(value) >> 8;
+          } else {
+            return false;
+          }
         }
       }
 

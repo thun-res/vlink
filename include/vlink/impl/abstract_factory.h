@@ -92,7 +92,8 @@
  * });
  * @endcode
  *
- * @note Every public @c AbstractObject method acquires the internal
+ * @note Except for @c has_impl() (atomic read without locking the object mutex),
+ *       every public @c AbstractObject method acquires the internal
  *       @c std::recursive_mutex; callbacks invoked through @c traverse_*() execute
  *       under that lock and may re-enter the same @c AbstractObject safely.
  *
@@ -101,9 +102,12 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -135,7 +139,8 @@ namespace vlink {
 template <typename FilterT>
 class AbstractObject : public AbstractNode {
  public:
-  using ImplList = std::unordered_set<NodeImpl*>;  ///< Set of currently registered @c NodeImpl peers.
+  using ImplList =
+      std::unordered_map<NodeImpl*, uint64_t>;  ///< Active @c NodeImpl peers mapped to monotonic registration tokens.
 
   using ConnectCallbackMap = std::map<NodeImpl*, NodeImpl::ConnectCallback>;    ///< Connect handlers per impl.
   using ReqRespCallbackMap = std::map<NodeImpl*, NodeImpl::ReqRespCallback>;    ///< Req/resp callbacks, keyed by impl.
@@ -160,13 +165,12 @@ class AbstractObject : public AbstractNode {
    * @details
    * Inserts @p impl into @c impl_list_ and refreshes the cached @c first_impl_
    * pointer to the latest registrant.  The operation is serialised against all
-   * other public methods.
+   * other mutating and mutex-guarded methods.
    *
    * @param impl  Non-owning peer pointer to track.
-   * @return @c true when the pointer was newly inserted; @c false when it was
-   *         already present.
+   * @return The new registration token, or @c 0 if already registered or pending removal.
    */
-  bool add_impl(NodeImpl* impl);
+  uint64_t add_impl(NodeImpl* impl);
 
   /**
    * @brief Removes @p impl from the peer set and forgets every associated callback.
@@ -201,9 +205,17 @@ class AbstractObject : public AbstractNode {
   [[nodiscard]] bool is_contains_impl(NodeImpl* impl) const;
 
   /**
+   * @brief Returns the monotonic registration token assigned to @p impl.
+   *
+   * @param impl  Pointer to query.
+   * @return Non-zero token when @p impl is active, or @c 0 otherwise.
+   */
+  [[nodiscard]] uint64_t get_impl_token(NodeImpl* impl) const;
+
+  /**
    * @brief Indicates whether at least one peer has been registered.
    *
-   * @return @c true when @c impl_list_ is non-empty.
+   * @return @c true when at least one non-deferred peer is active.
    */
   [[nodiscard]] bool has_impl() const;
 
@@ -375,7 +387,19 @@ class AbstractObject : public AbstractNode {
    * @param callback  Work to run under the registration guard.
    * @return @c true when the owner is registered and the callback ran.
    */
-  bool invoke_callback(NodeImpl* owner, const Function<void()>& callback);
+  template <typename CallbackT>
+  bool invoke_callback(NodeImpl* owner, CallbackT&& callback);
+
+  /**
+   * @brief Runs a callback only while @p owner remains registered with @p expected_token.
+   *
+   * @param owner           Node that must still be registered.
+   * @param expected_token  Registration token captured when the operation started.
+   * @param callback        Work to run under the registration guard.
+   * @return @c true when the owner and token still match and the callback ran.
+   */
+  template <typename CallbackT>
+  bool invoke_callback(NodeImpl* owner, uint64_t expected_token, CallbackT&& callback);
 
  protected:
   struct LoopRoute final {
@@ -427,6 +451,8 @@ class AbstractObject : public AbstractNode {
  protected:
   [[nodiscard]] std::recursive_mutex& object_mutex() const noexcept { return mtx_; }
 
+  [[nodiscard]] typename ReqRespCallbackMap::node_type extract_req_resp_callback(NodeImpl* impl);
+
  private:
   void apply_deferred_removals();
 
@@ -434,6 +460,8 @@ class AbstractObject : public AbstractNode {
   bool ignore_called_{false};
   size_t traverse_depth_{0};
   size_t callback_traverse_depth_{0};
+  std::atomic<size_t> active_impl_count_{0};
+  uint64_t next_impl_token_{1U};
   ImplList impl_list_;
   std::vector<NodeImpl*> deferred_remove_list_;
   mutable std::recursive_mutex mtx_;
@@ -504,14 +532,18 @@ class AbstractFactory {
   AbstractFactory();
 
   /**
-   * @brief Destroys the factory and releases the cache.
+   * @brief Releases the factory's ownership of the cache.
    */
   virtual ~AbstractFactory();
 
  private:
-  Set set_;
-  Map map_;
-  mutable std::mutex mtx_;
+  struct Registry final {
+    Set objects;
+    Map entries;
+    std::mutex mtx;
+  };
+
+  std::shared_ptr<Registry> registry_{std::make_shared<Registry>()};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(AbstractFactory)
 };
@@ -521,16 +553,24 @@ class AbstractFactory {
 ////////////////////////////////////////////////////////////////
 
 template <typename FilterT>
-inline bool AbstractObject<FilterT>::add_impl(NodeImpl* impl) {
+inline uint64_t AbstractObject<FilterT>::add_impl(NodeImpl* impl) {
   std::lock_guard lock(mtx_);
 
   if VUNLIKELY (is_deferred_removed(impl)) {
-    return false;
+    impl->init_state.store(NodeImpl::InitState::kFailed, std::memory_order_release);
+    return 0U;
   }
 
   first_impl_ = impl;
 
-  return impl_list_.emplace(impl).second;
+  const auto [iter, inserted] = impl_list_.try_emplace(impl, next_impl_token_);
+
+  if (inserted) {
+    ++next_impl_token_;
+    active_impl_count_.fetch_add(1U, std::memory_order_release);
+  }
+
+  return inserted ? iter->second : 0U;
 }
 
 template <typename FilterT>
@@ -543,6 +583,7 @@ inline bool AbstractObject<FilterT>::remove_impl(NodeImpl* impl) {
     }
 
     deferred_remove_list_.push_back(impl);
+    active_impl_count_.fetch_sub(1U, std::memory_order_release);
 
     if (first_impl_ == impl) {
       first_impl_ = nullptr;
@@ -555,8 +596,10 @@ inline bool AbstractObject<FilterT>::remove_impl(NodeImpl* impl) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
+  active_impl_count_.fetch_sub(1U, std::memory_order_release);
+
   if (first_impl_ == impl) {
-    first_impl_ = impl_list_.empty() ? nullptr : *impl_list_.begin();
+    first_impl_ = impl_list_.empty() ? nullptr : impl_list_.begin()->first;
   }
 
   erase_impl_callbacks(impl);
@@ -577,20 +620,20 @@ inline bool AbstractObject<FilterT>::is_contains_impl(NodeImpl* impl) const {
 }
 
 template <typename FilterT>
-inline bool AbstractObject<FilterT>::has_impl() const {
+inline uint64_t AbstractObject<FilterT>::get_impl_token(NodeImpl* impl) const {
   std::lock_guard lock(mtx_);
 
-  if VLIKELY (deferred_remove_list_.empty()) {
-    return !impl_list_.empty();
+  if VUNLIKELY (is_deferred_removed(impl)) {
+    return 0U;
   }
 
-  for (auto* impl : impl_list_) {
-    if (!is_deferred_removed(impl)) {
-      return true;
-    }
-  }
+  const auto iter = impl_list_.find(impl);
+  return iter != impl_list_.end() ? iter->second : 0U;
+}
 
-  return false;
+template <typename FilterT>
+inline bool AbstractObject<FilterT>::has_impl() const {
+  return active_impl_count_.load(std::memory_order_acquire) != 0;
 }
 
 template <typename FilterT>
@@ -693,27 +736,6 @@ inline void AbstractObject<FilterT>::traverse_status_callback(const FindStatusCa
 }
 
 template <typename FilterT>
-template <typename CallbackMapT, typename CallbackT>
-inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
-                                                              const CallbackT& callback) {
-  std::lock_guard lock(mtx_);
-
-  auto iter = map.find(owner);
-
-  if VUNLIKELY (iter == map.end() || is_deferred_removed(owner)) {
-    return false;
-  }
-
-  ++traverse_depth_;
-
-  TraverseGuard guard{*this};
-
-  callback(iter->second);
-
-  return true;
-}
-
-template <typename FilterT>
 inline bool AbstractObject<FilterT>::invoke_msg_callback(NodeImpl* owner, const Bytes& bytes) {
   return invoke_internal_callback(msg_callback_map_, owner, [&bytes](const auto& callback) { callback(bytes); });
 }
@@ -725,18 +747,31 @@ inline bool AbstractObject<FilterT>::invoke_req_resp_callback(NodeImpl* owner, c
 }
 
 template <typename FilterT>
-inline bool AbstractObject<FilterT>::invoke_callback(NodeImpl* owner, const Function<void()>& callback) {
+template <typename CallbackT>
+inline bool AbstractObject<FilterT>::invoke_callback(NodeImpl* owner, CallbackT&& callback) {
   std::lock_guard lock(mtx_);
 
   if VUNLIKELY (impl_list_.find(owner) == impl_list_.end() || is_deferred_removed(owner)) {
     return false;
   }
 
-  ++traverse_depth_;
+  std::forward<CallbackT>(callback)();
 
-  TraverseGuard guard{*this};
+  return true;
+}
 
-  callback();
+template <typename FilterT>
+template <typename CallbackT>
+inline bool AbstractObject<FilterT>::invoke_callback(NodeImpl* owner, uint64_t expected_token, CallbackT&& callback) {
+  std::lock_guard lock(mtx_);
+
+  const auto iter = impl_list_.find(owner);
+
+  if VUNLIKELY (iter == impl_list_.end() || iter->second != expected_token || is_deferred_removed(owner)) {
+    return false;
+  }
+
+  std::forward<CallbackT>(callback)();
 
   return true;
 }
@@ -754,7 +789,7 @@ inline bool AbstractObject<FilterT>::post_to_subscriber_loop(const LoopRoute& ro
   }
 
   std::vector<NodeImpl::LoopGatePtr> gates;
-  traverse_msg_callback([&](NodeImpl* impl, const auto&) {
+  traverse_msg_callback([&route, &gates](NodeImpl* impl, const auto&) {
     if (impl->get_message_loop() == route.loop) {
       auto gate = impl->get_loop_gate();
 
@@ -831,9 +866,9 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
 
   struct CallStateGuard final {
     AbstractObject& object;
-    bool prev_has_called;
-    bool prev_ignore_called;
-    bool restore;
+    bool prev_has_called{false};
+    bool prev_ignore_called{false};
+    bool restore{false};
 
     ~CallStateGuard() {
       --object.callback_traverse_depth_;
@@ -870,6 +905,27 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
 }
 
 template <typename FilterT>
+template <typename CallbackMapT, typename CallbackT>
+inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
+                                                              const CallbackT& callback) {
+  std::lock_guard lock(mtx_);
+
+  auto iter = map.find(owner);
+
+  if VUNLIKELY (iter == map.end() || is_deferred_removed(owner)) {
+    return false;
+  }
+
+  ++traverse_depth_;
+
+  TraverseGuard guard{*this};
+
+  callback(iter->second);
+
+  return true;
+}
+
+template <typename FilterT>
 inline bool AbstractObject<FilterT>::is_deferred_removed(NodeImpl* impl) const {
   for (auto* target : deferred_remove_list_) {
     if (target == impl) {
@@ -891,27 +947,54 @@ inline void AbstractObject<FilterT>::erase_impl_callbacks(NodeImpl* impl) {
 }
 
 template <typename FilterT>
+inline typename AbstractObject<FilterT>::ReqRespCallbackMap::node_type
+AbstractObject<FilterT>::extract_req_resp_callback(NodeImpl* impl) {
+  std::lock_guard lock(mtx_);
+  return req_resp_callback_map_.extract(impl);
+}
+
+template <typename FilterT>
 inline void AbstractObject<FilterT>::apply_deferred_removals() {
   if VLIKELY (deferred_remove_list_.empty()) {
     return;
   }
 
-  for (auto* impl : deferred_remove_list_) {
-    impl_list_.erase(impl);
-    erase_impl_callbacks(impl);
-  }
-
+  auto deferred = std::move(deferred_remove_list_);
   deferred_remove_list_.clear();
 
+  std::vector<typename ConnectCallbackMap::node_type> connect_nodes;
+  std::vector<typename ReqRespCallbackMap::node_type> req_resp_nodes;
+  std::vector<typename MsgCallbackMap::node_type> msg_nodes;
+  std::vector<typename IntraMsgCallbackMap::node_type> intra_msg_nodes;
+  std::vector<typename StatusCallbackMap::node_type> status_nodes;
+
+  auto detach = [](auto& map, auto& out, NodeImpl* impl) {
+    auto node = map.extract(impl);
+
+    if (node) {
+      out.push_back(std::move(node));
+    }
+  };
+
+  for (auto* impl : deferred) {
+    impl_list_.erase(impl);
+    detach(server_connect_callback_map_, connect_nodes, impl);
+    detach(sub_connect_callback_map_, connect_nodes, impl);
+    detach(req_resp_callback_map_, req_resp_nodes, impl);
+    detach(msg_callback_map_, msg_nodes, impl);
+    detach(intra_msg_callback_map_, intra_msg_nodes, impl);
+    detach(status_callback_map_, status_nodes, impl);
+  }
+
   if (first_impl_ == nullptr && !impl_list_.empty()) {
-    first_impl_ = *impl_list_.begin();
+    first_impl_ = impl_list_.begin()->first;
   }
 }
 
 template <typename FilterT>
 inline bool AbstractFactory<FilterT>::has_object(Object* ptr) const {
-  std::lock_guard lock(mtx_);
-  return set_.count(ptr) > 0;
+  std::lock_guard lock(registry_->mtx);
+  return registry_->objects.count(ptr) > 0;
 }
 
 template <typename FilterT>
@@ -920,10 +1003,10 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
   static_assert(std::is_base_of_v<Object, ObjectT>, "ObjectT must be derived from AbstractObject");
 
   {
-    std::lock_guard lock(mtx_);
-    auto iter = map_.find(filter);
+    std::lock_guard lock(registry_->mtx);
+    auto iter = registry_->entries.find(filter);
 
-    if (iter != map_.end()) {
+    if (iter != registry_->entries.end()) {
       auto obj = std::static_pointer_cast<ObjectT>(iter->second.lock());
 
       if VLIKELY (obj) {
@@ -932,15 +1015,15 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
     }
   }
 
-  auto deleter = [this, filter = filter](ObjectT* obj) {
+  auto deleter = [registry = registry_, filter = filter](ObjectT* obj) {
     {
-      std::lock_guard lock(mtx_);
-      set_.erase(obj);
+      std::lock_guard lock(registry->mtx);
+      registry->objects.erase(obj);
 
-      auto iter = map_.find(filter);
+      auto iter = registry->entries.find(filter);
 
-      if VUNLIKELY (iter != map_.end() && iter->second.expired()) {
-        map_.erase(iter);
+      if VUNLIKELY (iter != registry->entries.end() && iter->second.expired()) {
+        registry->entries.erase(iter);
       }
     }
 
@@ -949,8 +1032,8 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
 
   Function<void(ObjectT*), sizeof(deleter)> cleanup(std::move(deleter));
   auto obj = std::shared_ptr<ObjectT>(new ObjectT(filter), std::move(cleanup));
-  std::lock_guard lock(mtx_);
-  auto [iter, inserted] = map_.try_emplace(filter);
+  std::lock_guard lock(registry_->mtx);
+  auto [iter, inserted] = registry_->entries.try_emplace(filter);
 
   if (!inserted) {
     auto existing = std::static_pointer_cast<ObjectT>(iter->second.lock());
@@ -960,7 +1043,7 @@ inline std::shared_ptr<ObjectT> AbstractFactory<FilterT>::get_object(const Filte
     }
   }
 
-  set_.emplace(obj.get());
+  registry_->objects.emplace(obj.get());
   iter->second = obj;
   return obj;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE

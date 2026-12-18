@@ -35,27 +35,27 @@
 
 namespace vlink {
 
+static void deliver_pending(NodeImpl::MsgCallback& cb, AckManager::RequestPtr& ack, const Bytes& data) {
+  if VLIKELY (ack) {
+    AckManager::notify(std::move(ack), [&cb, &data]() {
+      if VLIKELY (cb) {
+        cb(data);
+      }
+    });
+  } else if VLIKELY (cb) {
+    cb(data);
+  }
+}
+
 // WriterListener
 DdsrClientImpl::WriterListener::WriterListener(NodeImpl* impl) : DdsrWriterListener(impl) {}
 
 void DdsrClientImpl::WriterListener::on_publication_matched(NodeImpl* impl,
                                                             const DDS_PublicationMatchedStatus& status) {
   auto* instance = static_cast<DdsrClientImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->write_session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_connected();
-    });
-  } else {
-    instance->update_connected();
-  }
+  instance->update_connected();
 
   DdsrWriterListener::on_publication_matched(impl, status);
 }
@@ -66,21 +66,9 @@ DdsrClientImpl::ReaderListener::ReaderListener(NodeImpl* impl) : DdsrReaderListe
 void DdsrClientImpl::ReaderListener::on_subscription_matched(NodeImpl* impl,
                                                              const DDS_SubscriptionMatchedStatus& status) {
   auto* instance = static_cast<DdsrClientImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->read_session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_connected();
-    });
-  } else {
-    instance->update_connected();
-  }
+  instance->update_connected();
 
   DdsrReaderListener::on_subscription_matched(impl, status);
 }
@@ -90,13 +78,7 @@ void DdsrClientImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   auto* message_loop = instance->get_message_loop();
 
   if (message_loop) {
-    instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->process_message(reader);
-    });
+    instance->post_to_message_loop([instance, reader]() { instance->process_message(reader); });
   } else {
     instance->process_message(reader);
   }
@@ -110,9 +92,11 @@ void DdsrClientImpl::process_message(DDS_DataReader* reader) {
     return;
   }
 
+  auto* message_loop = get_message_loop();
+
   DdsrFactory::ReadMessage msg;
 
-  while (DdsrFactory::take_data(reader, msg)) {
+  while (get_message_loop() == message_loop && DdsrFactory::take_data(reader, msg)) {
     if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
       DdsrFactory::release_data(reader, msg);
       break;
@@ -123,7 +107,14 @@ void DdsrClientImpl::process_message(DDS_DataReader* reader) {
       continue;
     }
 
-    NodeImpl::MsgCallback cb;
+    const uint64_t fast_id = fast_pending_id_.load(std::memory_order_acquire);
+
+    if (fast_id == 0U || (fast_id != kMultiPendingId && fast_id != msg.id)) {
+      DdsrFactory::release_data(reader, msg);
+      continue;
+    }
+
+    PendingCall pending;
     {
       std::lock_guard param_lock(param_mtx_);
       auto iter = callbacks_.find(msg.id);
@@ -133,12 +124,13 @@ void DdsrClientImpl::process_message(DDS_DataReader* reader) {
         continue;
       }
 
-      cb = std::move(iter->second);
+      pending = std::move(iter->second);
       callbacks_.erase(iter);
+      update_fast_pending_id();
     }
 
-    if VLIKELY (cb) {
-      cb(msg.bytes);
+    if VLIKELY (pending.cb || pending.ack) {
+      deliver_pending(pending.cb, pending.ack, msg.bytes);
     }
 
     DdsrFactory::release_data(reader, msg);
@@ -149,8 +141,7 @@ void DdsrClientImpl::init() {
   participant_ = DdsrFactory::create_participant(kServer | kClient, transport_, get_all_properties());
 
   if VUNLIKELY (!participant_) {
-    VLOG_E("DdsrClientImpl::init(): participant creation failed; client left uninitialised.");
-
+    VLOG_E("DdsrClient: Create participant failed.");
     return;
   }
 
@@ -163,10 +154,14 @@ void DdsrClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsrFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
+                                             writer_listener_->get_ptr(), get_network_priority());
 
     if VLIKELY (writer_) {
-      DDS_Entity_get_guid(DDS_DataWriter_as_entity(writer_->entity), &writer_guid_);
+      DDS_GUID_t writer_guid{};
+      DDS_Entity_get_guid(DDS_DataWriter_as_entity(writer_->entity), &writer_guid);
+      writer_guid_hash_ = DdsrFactory::get_guid_hash(&writer_guid);
+      std::lock_guard lock(param_mtx_);
+      callbacks_.reserve(16U);
     }
 
     subscriber_ = DdsrFactory::create_subscriber(kClient, transport_, participant_.get());
@@ -174,7 +169,7 @@ void DdsrClientImpl::init() {
     reader_listener_.emplace(this);
 
     reader_ = DdsrFactory::create_datareader(kClient, transport_, subscriber_.get(), topic_resp_.get(),
-                                             reader_listener_->get_ptr());
+                                             reader_listener_->get_ptr(), get_network_priority());
   } else {
     topic_req_ = DdsrFactory::create_topic(kServer | kClient, transport_, participant_.get());
 
@@ -183,7 +178,7 @@ void DdsrClientImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsrFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
+                                             writer_listener_->get_ptr(), get_network_priority());
   }
 
   quit_flag_.store(false, std::memory_order_release);
@@ -214,6 +209,7 @@ void DdsrClientImpl::deinit() {
   participant_.reset();
   std::lock_guard lock(param_mtx_);
   callbacks_.clear();
+  fast_pending_id_.store(0U, std::memory_order_release);
   write_session_count_.store(0, std::memory_order_release);
   read_session_count_.store(0, std::memory_order_release);
 }
@@ -222,6 +218,21 @@ void DdsrClientImpl::interrupt() {
   ClientImpl::interrupt();
 
   ack_manager_.clear();
+}
+
+bool DdsrClientImpl::detach() {
+  decltype(callbacks_) pending;
+  const bool detached = detach_impl([this, &pending]() {
+    std::lock_guard lock(param_mtx_);
+    callbacks_.swap(pending);
+    fast_pending_id_.store(0U, std::memory_order_release);
+  });
+
+  for (const auto& item : pending) {
+    AckManager::cancel(item.second.ack);
+  }
+
+  return detached;
 }
 
 const Transport* DdsrClientImpl::get_transport() const { return &transport_; }
@@ -241,11 +252,7 @@ Status::BasePtr DdsrClientImpl::get_status(Status::Type type) const {
     return std::make_shared<Status::Unknown>();
   }
 
-  if (reader_listener_) {
-    return ReaderListener::get_status(reader_->entity, type);
-  }
-
-  return std::make_shared<Status::Unknown>();
+  return ReaderListener::get_status(reader_->entity, type);
 }
 
 std::any DdsrClientImpl::get_native_handle() const { return publisher_; }
@@ -268,68 +275,85 @@ bool DdsrClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
     return DdsrFactory::write_data(writer_->entity, req_data, 0);
   }
 
-  uint64_t id = DdsrFactory::get_guid(&writer_guid_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
+  const uint64_t id = DdsrFactory::get_guid(writer_guid_hash_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
+  AckManager::RequestPtr ack_request;
 
-  auto cleanup_callback = [this, &id]() {
-    std::lock_guard param_lock(param_mtx_);
-    callbacks_.erase(id);
-  };
-
-  if (timeout.count() != 0) {
-    ack_manager_.reset_interrupted();
-
-    auto ack_request = ack_manager_.create_request();
-
+  auto send = [this, id, &callback, &ack_request, &req_data]() {
     {
       std::lock_guard param_lock(param_mtx_);
-      callbacks_[id] = [ack_request, callback = std::move(callback)](const Bytes& resp_data) {
-        AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-      };
+      callbacks_[id] = PendingCall{std::move(callback), std::move(ack_request)};
+      update_fast_pending_id();
     }
 
-    ElapsedTimer timer;
-    timer.start();
+    return DdsrFactory::write_data(writer_->entity, req_data, id);
+  };
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      cleanup_callback();
-      return false;
-    }
-
-    auto elapsed = timer.get();
-
-    if VUNLIKELY (timeout.count() > 0 && elapsed >= timeout.count()) {
-      cleanup_callback();
-      return false;
-    }
-
-    const int remaining_ms =
-        timeout.count() < 0 ? -1
-                            : static_cast<int>(std::min<int64_t>(
-                                  timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
-
-    bool result = ack_manager_.process(std::move(ack_request), remaining_ms, [this, &req_data, &id]() {
-      return DdsrFactory::write_data(writer_->entity, req_data, id);
-    });
-
-    if VUNLIKELY (!result) {
-      cleanup_callback();
-    }
-
-    return result;
-  }
-
-  {
+  auto cleanup_callback = [this, id]() {
     std::lock_guard param_lock(param_mtx_);
-    callbacks_[id] = std::move(callback);
-  }
+    callbacks_.erase(id);
+    update_fast_pending_id();
+  };
 
-  bool result = DdsrFactory::write_data(writer_->entity, req_data, id);
+  bool result = false;
+
+  try {
+    if (timeout.count() == 0) {
+      result = send();
+    } else {
+      ack_manager_.reset_interrupted();
+      auto request = ack_manager_.create_request();
+      int remaining_ms = -1;
+
+      if (timeout.count() < 0) {
+        if VUNLIKELY (!wait_for_connected(timeout)) {
+          return false;
+        }
+      } else {
+        ElapsedTimer timer;
+        timer.start();
+
+        if VUNLIKELY (!wait_for_connected(timeout)) {
+          return false;
+        }
+
+        const auto elapsed = timer.get();
+
+        if VUNLIKELY (elapsed >= timeout.count()) {
+          return false;
+        }
+
+        remaining_ms =
+            static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, (std::numeric_limits<int>::max)()));
+      }
+
+      ack_request = request;
+
+      result = ack_manager_.process(std::move(request), remaining_ms, send);
+    }
+  } catch (...) {
+    cleanup_callback();
+    throw;
+  }
 
   if VUNLIKELY (!result) {
     cleanup_callback();
   }
 
   return result;
+}
+
+void DdsrClientImpl::update_fast_pending_id() noexcept {
+  const size_t count = callbacks_.size();
+
+  if (count == 0U) {
+    fast_pending_id_.store(0U, std::memory_order_release);
+  } else if VLIKELY (count == 1U) {
+    const uint64_t only_id = callbacks_.begin()->first;
+    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
+                           std::memory_order_release);
+  } else {
+    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
+  }
 }
 
 }  // namespace vlink

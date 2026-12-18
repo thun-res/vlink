@@ -131,12 +131,11 @@
  * @tparam SecT   Security mode: @c kWithoutSecurity (default) or @c kWithSecurity.
  *
  * @see publisher.h, subscriber.h, client.h, server.h, getter.h, setter.h,
- *      extension/security.h, extension/ssl_options.h
+ *      extension/security.h, impl/ssl_options.h
  */
 
 #pragma once
 
-#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -293,6 +292,7 @@ class Node {
    *
    * @details
    * After detachment the callback returns to the transport delivery thread.
+   * DDS clients cancel pending calls on successful detachment.
    * Detaching from a loop worker skips the wait for queued and active tasks.
    * Keep the node alive until those tasks finish, or deinitialise it from outside the loop.
    *
@@ -344,6 +344,15 @@ class Node {
    * @param callback  @c void(const Status::BasePtr&) handler.
    */
   void register_status_handler(StatusCallback&& callback);
+
+  /**
+   * @brief Sets the network priority before initialization.
+   *
+   * @param priority  Network priority in the range 0--7.
+   * @return @c false for an invalid priority, an unsupported endpoint or
+   *         a node that is no longer idle.
+   */
+  [[nodiscard]] bool set_network_priority(int32_t priority);
 
   /**
    * @brief Sets a transport-specific string-keyed property.
@@ -590,12 +599,15 @@ class Node {
   void* proto_arena_{nullptr};
   bool is_support_loan_{false};
 
-  std::atomic_bool has_inited_{false};
   std::optional<std::mutex> quit_mtx_;
 
   std::unique_ptr<ImplT> impl_;
 
  private:
+  using InitState = NodeImpl::InitState;
+
+  void deinit_impl();
+
   VLINK_DISALLOW_COPY_AND_ASSIGN(Node)
 };
 

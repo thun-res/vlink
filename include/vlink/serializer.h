@@ -73,9 +73,9 @@
  *                                                                    |
  *                                                                    v (no)
  *     Stream   <--(no)--  StandardPtr  <--(no)-- Standard <--(no)--  Chars
- *                                                                    |
- *                                                                    v (no)
- *                                                                kUnknownType
+ *       |
+ *       v (no)
+ *   kUnknownType
  * @endverbatim
  *
  * @par Type Detection Example
@@ -290,7 +290,8 @@ template <typename T>
  * @p transport identifies the active transport. CDR output is the same
  * encapsulated byte representation for every transport. @p offset reserves
  * that many bytes before the payload for transport framing; their initial
- * contents are unspecified.
+ * contents are unspecified.  A loaned destination retains its storage and
+ * requires an exact payload size and matching offset.
  *
  * For @c kFlatBuilderType, serialisation calls the builder's @c Finish()
  * path so @p src may be mutated.  Because the final size is unavailable
@@ -304,7 +305,7 @@ template <typename T>
  * @tparam TypeT       Codec kind.
  * @tparam T           C++ message type.
  * @param src          Source value to serialise.
- * @param des          Destination @c Bytes buffer (may be loaned).
+ * @param des          Writable destination @c Bytes buffer (may be loaned).
  * @param transport    Active transport back-end.
  * @param offset       Number of header bytes to prepend (default @c 0).
  * @return             @c true on success; @c false on codec failure.
@@ -331,13 +332,11 @@ static bool serialize(const T& src, Bytes& des);
  * @brief Serialises into transport-provided storage when available.
  *
  * @details
- * When @p use_loan is true and a non-zero size hint is available, @p loan is
- * called and may return either loaned or owning storage.  A zero hint falls
- * back to normal owning serialisation.  FlatBuilder sources are finished
- * before requesting their exact-size destination, including when that request
- * subsequently fails.  Other codecs use @c get_serialized_size() followed by
- * the normal @c serialize() path.  A non-zero size hint requires storage of
- * exactly that size.  A codec must not replace transport-loaned storage.
+ * When @p use_loan is true, FlatBuffers tables and builders are finished
+ * before requesting storage.  A source builder remains finished even if
+ * the request fails.  Other codecs skip the request when the size hint is
+ * zero.  @p loan may return loaned or owning storage of exactly the requested
+ * size.  A codec must not replace transport-loaned storage.
  * For @c kSomeipType, storage returned by @p loan must not overlap any
  * storage reachable from @p src.
  *

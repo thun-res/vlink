@@ -115,34 +115,40 @@ AbstractNode::AbstractNode() = default;
 
 AbstractNode::~AbstractNode() = default;
 
-struct NodeImpl::LoopGate final {
-  struct Attachment final {
-    static constexpr uint32_t kDetachingBit = 1U << 31U;
+// NodeImpl::ConnectionHandler
+NodeImpl::ConnectionHandler::ConnectionHandler(ConnectCallback&& cb) : callback(std::move(cb)) {}
 
-    MessageLoop* message_loop{nullptr};
-    std::shared_ptr<MessageLoop::AliveState> alive_state;
-    std::atomic<uint32_t> state{0U};
-    bool counted{false};
+// NodeImpl::Attachment
+struct NodeImpl::Attachment final {
+  static constexpr uint32_t kDetachingBit = 1U << 31U;
 
-    ~Attachment() {
-      if (counted) {
-        g_attached_loop_count.fetch_sub(1U, std::memory_order_release);
-      }
+  MessageLoop* message_loop{nullptr};
+  std::shared_ptr<MessageLoop::AliveState> alive_state;
+  std::atomic<uint32_t> state{0U};
+  bool counted{false};
+
+  ~Attachment() {
+    if (counted) {
+      g_attached_loop_count.fetch_sub(1U, std::memory_order_release);
     }
-  };
+  }
+};
 
+// NodeImpl::LoopGate
+struct NodeImpl::LoopGate final {
   std::mutex mtx;
   ConditionVariable cv;
   std::atomic<MessageLoop*> message_loop{nullptr};
   std::shared_ptr<Attachment> attachment;
 };
 
-// NodeImpl
+// NodeImplHelper
 struct NodeImplHelper final {
   std::atomic<uint64_t> interrupt_generation{0};
   std::atomic_bool is_interrupted{false};
   std::atomic_bool reuse_enabled{true};
 
+  int32_t network_priority{-1};
   Transport::PropertiesMap property_map;
   std::shared_mutex mtx;
   std::shared_mutex status_mtx;
@@ -153,6 +159,7 @@ struct NodeImplHelper final {
   std::atomic_bool data_recorder_enabled{false};
 };
 
+// NodeImpl
 bool NodeImpl::suspend() {
   // has_suspend = true;
 
@@ -234,7 +241,7 @@ bool NodeImpl::attach(class MessageLoop* message_loop) {
     return false;
   }
 
-  auto next_attachment = std::make_shared<LoopGate::Attachment>();
+  auto next_attachment = std::make_shared<Attachment>();
   next_attachment->message_loop = message_loop;
   next_attachment->alive_state = std::move(alive_state);
 
@@ -254,115 +261,13 @@ bool NodeImpl::attach(class MessageLoop* message_loop) {
   return true;
 }
 
-bool NodeImpl::detach() {
-  auto gate_ptr = helper_->loop_gate;
-  auto& gate = *gate_ptr;
-  std::shared_ptr<LoopGate::Attachment> attachment;
-
-  {
-    std::lock_guard lock(gate.mtx);
-
-    gate.message_loop.store(nullptr, std::memory_order_release);
-    attachment = std::move(gate.attachment);
-  }
-
-  if (!attachment || !attachment->message_loop || !attachment->alive_state) {
-    return false;
-  }
-
-  {
-    std::shared_lock alive_lock(attachment->alive_state->mtx);
-
-    if VUNLIKELY (!attachment->alive_state->alive.load(std::memory_order_acquire)) {
-      return true;
-    }
-
-    if (attachment->message_loop->is_in_same_thread()) {
-      return true;
-    }
-  }
-
-  {
-    std::unique_lock lock(gate.mtx);
-    const uint32_t prev = attachment->state.fetch_or(LoopGate::Attachment::kDetachingBit, std::memory_order_acq_rel);
-
-    if VUNLIKELY (prev != 0U) {
-      gate.cv.wait(lock, [&attachment]() {
-        return attachment->state.load(std::memory_order_acquire) == LoopGate::Attachment::kDetachingBit;
-      });
-    }
-  }
-
-  std::shared_lock alive_lock(attachment->alive_state->mtx);
-
-  if VLIKELY (attachment->alive_state->alive.load(std::memory_order_acquire)) {
-    attachment->message_loop->wait_for_idle();
-  }
-
-  return true;
-}
+bool NodeImpl::detach() { return detach_impl(nullptr); }
 
 class MessageLoop* NodeImpl::get_message_loop() const {
   return helper_->loop_gate->message_loop.load(std::memory_order_acquire);
 }
 
 bool NodeImpl::has_any_attached_loop() noexcept { return g_attached_loop_count.load(std::memory_order_acquire) != 0U; }
-
-static int post_with_loop_gate(const NodeImpl::LoopGatePtr& gate_ptr, MessageLoop* expected_loop,
-                               MoveFunction<void()>&& task) {
-  if VUNLIKELY (!gate_ptr) {
-    return 0;
-  }
-
-  auto& gate = *gate_ptr;
-  MessageLoop* const current_loop = gate.message_loop.load(std::memory_order_acquire);
-
-  if VUNLIKELY (current_loop == nullptr || (expected_loop != nullptr && current_loop != expected_loop)) {
-    return 0;
-  }
-
-  std::shared_ptr<NodeImpl::LoopGate::Attachment> attachment;
-
-  {
-    std::lock_guard lock(gate.mtx);
-
-    if VUNLIKELY (!gate.attachment || !gate.attachment->message_loop || !gate.attachment->alive_state) {
-      return 0;
-    }
-
-    if VUNLIKELY (expected_loop != nullptr && gate.attachment->message_loop != expected_loop) {
-      return 0;
-    }
-
-    attachment = gate.attachment;
-    attachment->state.fetch_add(1U, std::memory_order_relaxed);
-  }
-
-  struct ActivePostGuard final {
-    NodeImpl::LoopGate& gate;
-    NodeImpl::LoopGate::Attachment& attachment;
-
-    ~ActivePostGuard() {
-      if VUNLIKELY (attachment.state.fetch_sub(1U, std::memory_order_release) ==
-                    (NodeImpl::LoopGate::Attachment::kDetachingBit | 1U)) {
-        std::lock_guard lock(gate.mtx);
-        gate.cv.notify_all();
-      }
-    }
-  } active_guard{gate, *attachment};
-
-  std::shared_lock alive_lock(attachment->alive_state->mtx);
-
-  if VUNLIKELY (!attachment->alive_state->alive.load(std::memory_order_acquire)) {
-    return -1;
-  }
-
-  return attachment->message_loop->post_task(std::move(task)) ? 1 : -1;
-}
-
-bool NodeImpl::post_to_message_loop(MoveFunction<void()>&& task) {
-  return post_with_loop_gate(helper_->loop_gate, nullptr, std::move(task)) > 0;
-}
 
 NodeImpl::LoopGatePtr NodeImpl::get_loop_gate() const { return helper_->loop_gate; }
 
@@ -377,7 +282,8 @@ int NodeImpl::post_to_loop_gate_status(const LoopGatePtr& gate, class MessageLoo
     return 0;
   }
 
-  return post_with_loop_gate(gate, expected_loop, std::move(task));
+  ActivePostGuard guard(*gate, expected_loop);
+  return guard.attachment ? guard.post(std::move(task)) : 0;
 }
 
 bool NodeImpl::is_loop_gate_in_same_thread(const LoopGatePtr& gate, class MessageLoop* expected_loop) {
@@ -389,7 +295,7 @@ bool NodeImpl::is_loop_gate_in_same_thread(const LoopGatePtr& gate, class Messag
     return false;
   }
 
-  std::shared_ptr<LoopGate::Attachment> attachment;
+  std::shared_ptr<Attachment> attachment;
 
   {
     std::lock_guard lock(gate->mtx);
@@ -455,9 +361,38 @@ void NodeImpl::call_status(Status::BasePtr ptr) {
     }
   };
 
-  if (get_message_loop() == nullptr || post_with_loop_gate(helper_->loop_gate, nullptr, notify) == 0) {
+  if (get_message_loop()) {
+    post_to_message_loop(std::move(notify));
+  } else {
     notify();
   }
+}
+
+bool NodeImpl::set_network_priority(int32_t priority) {
+  if (priority < 0 || priority > 7) {
+    return false;
+  }
+
+  if (transport_type == TransportType::kDds || transport_type == TransportType::kZenoh) {
+    if (impl_type == kServer) {
+      if (transport_type != TransportType::kDds || !static_cast<const ServerImpl*>(this)->is_resp_type) {
+        return false;
+      }
+    } else if (impl_type != kPublisher && impl_type != kSetter && impl_type != kClient) {
+      return false;
+    }
+  } else if (transport_type != TransportType::kDdsc && transport_type != TransportType::kDdsr) {
+    return false;
+  }
+
+  std::lock_guard lock(helper_->mtx);
+
+  if (init_state.load(std::memory_order_acquire) != InitState::kIdle) {
+    return false;
+  }
+
+  helper_->network_priority = priority;
+  return true;
 }
 
 void NodeImpl::set_property(const std::string& prop, const std::string& value) {
@@ -720,5 +655,149 @@ NodeImpl::NodeImpl(ImplType type)
 }
 
 NodeImpl::~NodeImpl() = default;
+
+bool NodeImpl::detach_impl(SyncCallback&& on_detach) {
+  auto gate_ptr = helper_->loop_gate;
+  auto& gate = *gate_ptr;
+  std::shared_ptr<Attachment> attachment;
+  uint32_t prev = 0U;
+
+  {
+    std::lock_guard lock(gate.mtx);
+
+    if (!gate.attachment) {
+      return false;
+    }
+
+    if (on_detach) {
+      on_detach();
+    }
+
+    attachment = std::move(gate.attachment);
+    prev = attachment->state.fetch_or(Attachment::kDetachingBit, std::memory_order_acq_rel);
+    gate.message_loop.store(nullptr, std::memory_order_release);
+  }
+
+  {
+    std::shared_lock alive_lock(attachment->alive_state->mtx);
+
+    if VUNLIKELY (!attachment->alive_state->alive.load(std::memory_order_acquire)) {
+      return true;
+    }
+
+    if (attachment->message_loop->is_in_same_thread()) {
+      return true;
+    }
+  }
+
+  if VUNLIKELY (prev != 0U) {
+    std::unique_lock lock(gate.mtx);
+    gate.cv.wait(lock, [&attachment]() {
+      return attachment->state.load(std::memory_order_acquire) == Attachment::kDetachingBit;
+    });
+  }
+
+  std::shared_lock alive_lock(attachment->alive_state->mtx);
+
+  if VLIKELY (attachment->alive_state->alive.load(std::memory_order_acquire) &&
+              (attachment->message_loop->is_running() || attachment->message_loop->is_busy())) {
+    attachment->message_loop->wait_for_idle();
+  }
+
+  return true;
+}
+
+bool NodeImpl::defer_connection_update() {
+  auto state = init_state.load(std::memory_order_acquire);
+
+  if (state == InitState::kInitializing &&
+      init_state.compare_exchange_strong(state, InitState::kNotifyPending, std::memory_order_acq_rel)) {
+    return true;
+  }
+
+  return state != InitState::kReady;
+}
+
+int32_t NodeImpl::get_network_priority() const {
+  std::shared_lock lock(helper_->mtx);
+  return helper_->network_priority;
+}
+
+std::shared_ptr<NodeImpl::Attachment> NodeImpl::get_dds_attachment() const {
+  if (!get_message_loop() || (transport_type != TransportType::kDds && transport_type != TransportType::kDdsc &&
+                              transport_type != TransportType::kDdsr)) {
+    return {};
+  }
+
+  std::lock_guard lock(helper_->loop_gate->mtx);
+  return helper_->loop_gate->attachment;
+}
+
+void NodeImpl::post_connection(const std::shared_ptr<Attachment>& attachment,
+                               const std::shared_ptr<ConnectionHandler>& handler, bool connected) const {
+  const auto gate = get_loop_gate();
+  ActivePostGuard guard(*gate, nullptr);
+
+  if (guard.attachment == attachment) {
+    guard.post([binding = std::weak_ptr<Attachment>{attachment}, weak = std::weak_ptr<ConnectionHandler>{handler},
+                connected]() {
+      auto current = weak.lock();
+
+      if (current && current->active.load(std::memory_order_acquire) && is_attached(binding)) {
+        auto callback_copy = current->callback;
+        callback_copy(connected);
+      }
+    });
+  }
+}
+
+bool NodeImpl::is_attached(const std::weak_ptr<Attachment>& weak) {
+  auto current = weak.lock();
+  return current && (current->state.load(std::memory_order_acquire) & Attachment::kDetachingBit) == 0U;
+}
+
+// NodeImpl::ActivePostGuard
+NodeImpl::ActivePostGuard::ActivePostGuard(LoopGate& gate, MessageLoop* expected_loop) : gate(gate) {
+  auto* loop = gate.message_loop.load(std::memory_order_acquire);
+
+  if VUNLIKELY (!loop || (expected_loop && loop != expected_loop)) {
+    return;
+  }
+
+  std::lock_guard lock(gate.mtx);
+
+  if (gate.attachment && (!expected_loop || gate.attachment->message_loop == expected_loop)) {
+    attachment = gate.attachment;
+    attachment->state.fetch_add(1U, std::memory_order_relaxed);
+  }
+}
+
+NodeImpl::ActivePostGuard::~ActivePostGuard() {
+  if VUNLIKELY (attachment &&
+                attachment->state.fetch_sub(1U, std::memory_order_release) == (Attachment::kDetachingBit | 1U)) {
+    std::lock_guard lock(gate.mtx);
+    gate.cv.notify_all();
+  }
+}
+
+int NodeImpl::ActivePostGuard::post(MoveFunction<void()>&& task) {
+  std::shared_lock lock(attachment->alive_state->mtx);
+
+  if VUNLIKELY (!attachment->alive_state->alive.load(std::memory_order_acquire)) {
+    return -1;
+  }
+
+  const auto generation = attachment->alive_state->generation.load(std::memory_order_acquire);
+  bool detached = false;
+  const MessageLoop::Submission submission{
+      nullptr, nullptr, generation, &dropped, &attachment->state, Attachment::kDetachingBit, &detached};
+
+  if (attachment->message_loop->push_task(std::move(task), MessageLoop::kNoPriority, true,
+                                          TaskOverflowPolicy::kUseDispatcherStrategy, &submission)) {
+    return 1;
+  }
+
+  return detached && task ? 0 : -1;
+}
 
 }  // namespace vlink

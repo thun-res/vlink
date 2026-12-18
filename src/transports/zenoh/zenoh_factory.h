@@ -48,6 +48,7 @@
 #include "./base/utils.h"
 #include "./extension/qos.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/zenoh_transport.h"
 
@@ -64,8 +65,8 @@ struct ZenohPayloadView;
 #endif
 
 using SessionID = std::tuple<int32_t, int32_t, std::string, Transport::PropertiesMap>;
-using ZenohID =
-    std::tuple<uint8_t, std::string, std::string, int32_t, int32_t, std::string, std::string, Transport::PropertiesMap>;
+using ZenohID = std::tuple<uint8_t, std::string, std::string, int32_t, int32_t, std::string, std::string,
+                           Transport::PropertiesMap, int32_t>;
 using ZenohSessionPtr = std::shared_ptr<z_owned_session_t>;
 static constexpr size_t kZenohDefaultShmLoanThreshold{8 * 1024};
 
@@ -205,11 +206,7 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
+  void start();
 
   bool is_support_loan() const;
 
@@ -219,18 +216,24 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
 
   bool reply(uint64_t channel, uint64_t req_id, const Bytes& resp_data);
 
-  void process_message(uint64_t channel, uint64_t seq, ZenohPayloadView& payload);
+  void process_message(uint64_t channel, uint64_t seq, uint64_t requested_timeout, ZenohPayloadView& payload,
+                       z_loaned_query_t* query);
 
   static void on_data_callback(z_loaned_query_t* query, void* context);
 
+  static void on_callback_drop(void* context);
+
  private:
   bool build_payload(z_owned_bytes_t* payload, const Bytes& bytes);
+
+  bool store_query(uint64_t req_id, uint64_t requested_timeout, z_loaned_query_t* query);
 
   void drop_query(uint64_t req_id);
 
   void cleanup_expired_queries();
 
-  std::atomic_bool is_suspend_{false};
+  std::atomic_bool started_{false};
+  bool keyexpr_ready_{false};
 
   uint64_t guid_{0};
   std::string topic_;
@@ -246,6 +249,7 @@ class ZenohServer final : public AbstractObject<ZenohID>, public std::enable_sha
   bool is_express_{false};
   std::unordered_map<uint64_t, z_owned_query_t> query_map_;
   std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> query_deadlines_;
+  std::mutex start_mtx_;
   std::mutex query_mtx_;
   uint32_t deferred_timeout_ms_{60000};
   std::optional<Timer> query_cleanup_timer_;
@@ -281,7 +285,8 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            int timeout_ms = 0, bool dispatch = true, MoveFunction<void()>&& error_callback = nullptr);
+            int timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void cancel_calls(NodeImpl* owner);
 
@@ -290,6 +295,8 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
   static void on_reply_drop(void* context);
 
   static void on_liveliness_change(z_loaned_sample_t* sample, void* context);
+
+  static void on_liveliness_drop(void* context);
 
  private:
   bool build_payload(z_owned_bytes_t* payload, const Bytes& bytes);
@@ -310,6 +317,7 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
   z_congestion_control_t congestion_control_{Z_CONGESTION_CONTROL_BLOCK};
   z_priority_t priority_{Z_PRIORITY_DATA};
   bool is_express_{false};
+  bool keyexpr_ready_{false};
   std::atomic_bool liveliness_started_{false};
   std::atomic_uint32_t server_count_{0};
 #ifdef VLINK_ENABLE_ZENOH_PICO
@@ -318,14 +326,16 @@ class ZenohClient final : public AbstractObject<ZenohID>, public std::enable_sha
 #endif
   std::mutex mtx_;
 
-  struct ResponseCallback final {
+  struct PendingCall final {
     NodeImpl* owner{nullptr};
-    Function<void(uint64_t, const Bytes&)> callback;
+    uint64_t token{0U};
+    uint64_t channel{0};
+    NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
     bool dispatch{true};
-    MoveFunction<void()> error_callback;
   };
 
-  std::unordered_map<uint64_t, ResponseCallback> callbacks_;
+  std::unordered_map<uint64_t, PendingCall> callbacks_;
 #if VLINK_ZENOH_SHM_AVAILABLE
   mutable ZenohShmSupport shm_;
 #endif
@@ -415,19 +425,15 @@ class ZenohSubscriber final : public AbstractObject<ZenohID>, public std::enable
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
   int64_t get_latency() const;
-
-  const CalculateSample& get_calculate_sample() const;
 
   void process_message(uint64_t channel, uint64_t seq, uint64_t guid, uint64_t timestamp, ZenohPayloadView& payload);
 
   static void on_data_callback(z_loaned_sample_t* sample, void* context);
 
   static void on_callback_drop(void* context);
+
+  CalculateSample calc_sample{false};
 
  private:
   std::atomic<int64_t> last_latency_{0};
@@ -446,8 +452,6 @@ class ZenohSubscriber final : public AbstractObject<ZenohID>, public std::enable
 #endif
   z_view_keyexpr_t keyexpr_;
   z_subscriber_options_t options_;
-  CalculateSample calc_sample_;
-  std::atomic_bool is_latency_and_lost_enabled_{false};
 };
 
 }  // namespace vlink

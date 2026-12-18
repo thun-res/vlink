@@ -243,7 +243,7 @@ class VLINK_EXPORT FastStream : public std::ostream {
 
 template <typename T>
 inline FastStream& FastStream::push(T&& value) {
-  using ValueT = Traits::detail::RemoveCvref<T>;
+  using ValueT = Traits::RemoveCvref<T>;
 
   if constexpr (std::is_array_v<ValueT> && std::is_same_v<std::remove_extent_t<ValueT>, char>) {
     if VLIKELY (width() == 0) {

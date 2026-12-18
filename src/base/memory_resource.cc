@@ -33,6 +33,7 @@
 
 namespace vlink {
 
+// MemoryResource
 MemoryResource::MemoryResource() : pool_(new MemoryPool()), owns_pool_(true) {}
 
 MemoryResource::MemoryResource(int level, bool prealloc) : pool_(new MemoryPool(level, prealloc)), owns_pool_(true) {}

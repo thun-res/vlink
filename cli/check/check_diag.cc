@@ -452,7 +452,7 @@ void check_directory_env(DiagContext& ctx, const std::string& env_key, bool warn
   end_diag(ctx, DiagType::kPass, dir);
 }
 
-void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_missing) {
+void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_missing, bool allow_directory = false) {
   const auto file = vlink::Utils::get_env(env_key);
 
   if (file.empty()) {
@@ -467,8 +467,11 @@ void check_file_env(DiagContext& ctx, const std::string& env_key, bool warn_if_m
   const std::filesystem::path file_path(file);
 #endif
 
-  if VUNLIKELY (!std::filesystem::exists(file_path, ec) || !std::filesystem::is_regular_file(file_path, ec)) {
-    end_diag(ctx, DiagType::kFailed, file + " is not a file");
+  const bool valid_type = std::filesystem::is_regular_file(file_path, ec) ||
+                          (allow_directory && std::filesystem::is_directory(file_path, ec));
+
+  if VUNLIKELY (!std::filesystem::exists(file_path, ec) || !valid_type) {
+    end_diag(ctx, DiagType::kFailed, allow_directory ? file + " is not a file or directory" : file + " is not a file");
     return;
   }
 
@@ -878,11 +881,29 @@ void check_mqtt_broker(DiagContext& ctx) {
   const auto broker = vlink::Utils::get_env("VLINK_MQTT_BROKER");
 
   if (!broker.empty()) {
-    end_diag(ctx, DiagType::kPass, "VLINK_MQTT_BROKER=" + broker);
+    const std::string_view uri(broker);
+    const size_t scheme_end = uri.find("://");
+    const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);
+    const size_t path_start = uri.find('/', authority_start);
+    const std::string_view authority_and_rest = (path_start == std::string_view::npos)
+                                                    ? uri.substr(authority_start)
+                                                    : uri.substr(authority_start, path_start - authority_start);
+    const size_t at_pos = authority_and_rest.rfind('@');
+    const size_t host_start = (at_pos == std::string_view::npos) ? authority_start : (authority_start + at_pos + 1U);
+    const size_t query_pos = uri.find_first_of("?#", host_start);
+    const std::string_view suffix =
+        (query_pos == std::string_view::npos) ? uri.substr(host_start) : uri.substr(host_start, query_pos - host_start);
+
+    std::string sanitized;
+    sanitized.reserve(authority_start + suffix.size());
+    sanitized.append(uri.substr(0, authority_start));
+    sanitized.append(suffix);
+
+    end_diag(ctx, DiagType::kPass, "VLINK_MQTT_BROKER=" + sanitized);
     return;
   }
 
-  end_diag(ctx, DiagType::kWarning, "VLINK_MQTT_BROKER not set (mqtt:// needs it)");
+  end_diag(ctx, DiagType::kWarning, "VLINK_MQTT_BROKER not set (default tcp://localhost:1883)");
 }
 #endif
 
@@ -1036,8 +1057,9 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
   const std::filesystem::path directory(log_dir);
 #endif
 
-  run_check(ctx, "* Check available space for log dir...", 500, [&]() { check_log_dir_space(ctx, directory); });
-  run_check(ctx, "* Check log dir writable...", 100, [&]() { check_log_dir_writable(ctx, directory); });
+  run_check(ctx, "* Check available space for log dir...", 500,
+            [&ctx, &directory]() { check_log_dir_space(ctx, directory); });
+  run_check(ctx, "* Check log dir writable...", 100, [&ctx, &directory]() { check_log_dir_writable(ctx, directory); });
 
 #if defined(VLINK_SUPPORT_SHM) || defined(VLINK_SUPPORT_SHM2)
   run_check(ctx, "* Check /dev/shm space...", 100, [&ctx]() { check_shm_space(ctx); });
@@ -1063,6 +1085,19 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
   });
 #endif
 
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+  run_check(ctx, "* Check VLINK_SOMEIP_REMAP...", 100, [&ctx]() { check_file_env(ctx, "VLINK_SOMEIP_REMAP", false); });
+#endif
+
+#ifdef VLINK_SUPPORT_SOMEIP
+  run_check(ctx, "* Check VLINK_SOMEIP_CFG...", 100, [&ctx]() { check_file_env(ctx, "VLINK_SOMEIP_CFG", false); });
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+  run_check(ctx, "* Check VLINK_VSOMEIP_CFG...", 100,
+            [&ctx]() { check_file_env(ctx, "VLINK_VSOMEIP_CFG", false, true); });
+#endif
+
   run_check(ctx, "* Check VLINK_LOG_LEVEL value...", 50, [&ctx]() { check_log_level_range(ctx); });
 
   run_check(ctx, "* Check cpu usage...", 100, [&ctx]() { check_cpu_usage(ctx); });
@@ -1084,6 +1119,7 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
 
   const std::vector<ProcessCheck> process_checks = {
       {"* Check proxy running...", "proxy", "vlink-proxy", "vlink-proxy.exe", true, "Proxy"},
+      {"* Check launcher running...", "launcher", "vlink-launcher", "vlink-launcher.exe", false, "Launcher"},
       {"* Check bag running...", "bag", "vlink-bag", "vlink-bag.exe", false, "Bag"},
       {"* Check trigger running...", "trigger", "vlink-trigger", "vlink-trigger.exe", false, "Trigger"},
       {"* Check parse running...", "parse", "vlink-parse", "vlink-parse.exe", false, "Parse"},
@@ -1134,6 +1170,12 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
     check_flag(ctx, "- Check zstd enabled...", "VLINK_ENABLE_ZSTD", true);
 #else
     check_flag(ctx, "- Check zstd enabled...", "VLINK_ENABLE_ZSTD", false);
+#endif
+
+#ifdef VLINK_ENABLE_SIMD
+    check_flag(ctx, "- Check simd enabled...", "VLINK_ENABLE_SIMD", true);
+#else
+    check_flag(ctx, "- Check simd enabled...", "VLINK_ENABLE_SIMD", false);
 #endif
 
 #ifdef VLINK_ENABLE_LOG_BACKEND
@@ -1206,6 +1248,12 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
     check_flag(ctx, "- Check proxy enabled...", "VLINK_ENABLE_PROXY", true);
 #else
     check_flag(ctx, "- Check proxy enabled...", "VLINK_ENABLE_PROXY", false);
+#endif
+
+#ifdef VLINK_ENABLE_LAUNCHER
+    check_flag(ctx, "- Check launcher enabled...", "VLINK_ENABLE_LAUNCHER", true);
+#else
+    check_flag(ctx, "- Check launcher enabled...", "VLINK_ENABLE_LAUNCHER", false);
 #endif
 
 #ifdef VLINK_ENABLE_VIEWER

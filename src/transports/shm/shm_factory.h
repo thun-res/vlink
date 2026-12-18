@@ -67,10 +67,11 @@
 #include "./base/sys_semaphore.h"
 #include "./base/utils.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/shm_transport.h"
 
-#define SHM_USE_CUSTOM_SEQ 1
+#define VLINK_SHM_USE_CUSTOM_SEQ 1
 
 namespace vlink {
 
@@ -86,7 +87,6 @@ using ShmID = std::tuple<uint8_t, std::string, int32_t, int32_t, int32_t, int32_
 class ShmFactory final : public AbstractFactory<ShmID> {
  public:
   using DetectCallback = Function<void()>;
-  using DiscoveryCallback = Function<void(shm::runtime::ServiceDiscovery*)>;
   using ShmId = std::tuple<shm::capro::IdString_t, shm::capro::IdString_t, shm::capro::IdString_t>;
 
  private:
@@ -96,7 +96,7 @@ class ShmFactory final : public AbstractFactory<ShmID> {
 
  public:
   static constexpr size_t get_loaned_offset() {
-#if SHM_USE_CUSTOM_SEQ
+#if VLINK_SHM_USE_CUSTOM_SEQ
     return sizeof(uint64_t) + sizeof(uint64_t);
 #else
     return sizeof(uint64_t);
@@ -106,7 +106,7 @@ class ShmFactory final : public AbstractFactory<ShmID> {
   static constexpr size_t get_loaned_alignment() { return sizeof(uint64_t); }
 
   static void write_header(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq) {
-#if SHM_USE_CUSTOM_SEQ
+#if VLINK_SHM_USE_CUSTOM_SEQ
     std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
     std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
 #else
@@ -116,20 +116,16 @@ class ShmFactory final : public AbstractFactory<ShmID> {
   }
 
   static void write_data(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq, const Bytes& data) {
-#if SHM_USE_CUSTOM_SEQ
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t) + sizeof(uint64_t), data.data(), data.size());
-#else
-    (void)seq;
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), data.data(), data.size());
-#endif
+    write_header(loaned_ptr, channel, seq);
+
+    if VLIKELY (!data.empty()) {
+      std::memcpy(loaned_ptr + get_loaned_offset(), data.data(), data.size());
+    }
   }
 
   static void read_data(const uint8_t* loaned_ptr, uint64_t payload_size, uint64_t& channel, uint64_t& seq,
                         Bytes& data) {
-#if SHM_USE_CUSTOM_SEQ
+#if VLINK_SHM_USE_CUSTOM_SEQ
 
     if VUNLIKELY (payload_size < sizeof(uint64_t) + sizeof(uint64_t)) {
       return;
@@ -193,7 +189,6 @@ class ShmFactory final : public AbstractFactory<ShmID> {
   std::unordered_map<void*, DetectCallback> detect_map_;
   std::shared_mutex detect_mtx_;
   std::mutex listener_mtx_;
-  std::unordered_map<AbstractNode*, DiscoveryCallback> discovery_map_;
   int sub_depth_{kDefaultSubDepth};
 
   std::optional<shm::popo::Subscriber<shm::roudi::PortIntrospectionFieldTopic>> port_sub_;
@@ -213,12 +208,6 @@ class ShmServer final : public AbstractObject<ShmID>, public std::enable_shared_
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   void process_message();
 
   void start();
@@ -237,7 +226,6 @@ class ShmServer final : public AbstractObject<ShmID>, public std::enable_shared_
   static void on_request_received(shm::popo::UntypedServer* server, ShmServer* target);
 
   alignas(64) std::atomic<uint64_t> seq_{0};
-  std::atomic_bool is_suspend_{false};
 
   int32_t domain_{0};
   std::shared_ptr<shm::popo::Listener> listener_;
@@ -270,7 +258,8 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void remove_response_callback(uint64_t seq);
 
@@ -295,8 +284,10 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
   std::mutex callback_mtx_;
   struct ResponseCallback final {
     NodeImpl* owner{nullptr};
+    uint64_t token{0U};
     bool dispatch{true};
     NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
   };
   std::unordered_map<uint64_t, ResponseCallback> callbacks_;
 };
@@ -348,28 +339,16 @@ class ShmSubscriber final : public AbstractObject<ShmID>, public std::enable_sha
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   void process_message(MessageLoop* dispatched_loop = nullptr);
 
   void subscribe();
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
-  const CalculateSample& get_calculate_sample() const;
+  CalculateSample calc_sample{false};
 
  private:
   static void on_msg_received(shm::popo::UntypedSubscriber* sub, ShmSubscriber* target);
-
-  std::atomic_bool is_suspend_{false};
 
   int32_t domain_{0};
   int32_t wait_{0};
@@ -379,10 +358,6 @@ class ShmSubscriber final : public AbstractObject<ShmID>, public std::enable_sha
   std::optional<shm::popo::UntypedSubscriber> sub_;
 
   std::optional<SysSemaphore> sem_;
-
-  std::atomic_bool is_latency_and_lost_enabled_{false};
-
-  CalculateSample calc_sample_;
 
   std::atomic_bool quit_flag_{false};
 

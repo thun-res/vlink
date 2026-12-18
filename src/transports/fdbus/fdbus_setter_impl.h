@@ -23,8 +23,8 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
-#include <utility>
 
 #include "./fdbus_factory.h"
 #include "./impl/setter_impl.h"
@@ -48,12 +48,13 @@ class FdbusSetterImpl final : public SetterImpl {
 
   const AbstractNode* get_abstract_node() const override;
 
-  void write(const Bytes& value_data) override;
+  void write(const Bytes& msg_data) override;
 
   void sync(SyncCallback&& callback) override;
 
   FdbusTransport transport_;
   std::shared_ptr<Object> object_;
+  std::atomic_bool has_notified_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(FdbusSetterImpl)
 };

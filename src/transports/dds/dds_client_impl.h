@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -69,6 +70,8 @@ class DdsClientImpl final : public ClientImpl, public AbstractNode {
 
   void interrupt() override;
 
+  bool detach() override;
+
   const Transport* get_transport() const override;
 
   const AbstractNode* get_abstract_node() const override;
@@ -81,6 +84,16 @@ class DdsClientImpl final : public ClientImpl, public AbstractNode {
 
   bool call(const Bytes& req_data, MsgCallback&& callback, std::chrono::milliseconds timeout) override;
 
+  // PendingCall
+  struct PendingCall final {
+    MsgCallback cb;
+    AckManager::RequestPtr ack;
+  };
+
+  static constexpr uint64_t kMultiPendingId = UINT64_MAX;
+
+  void update_fast_pending_id() noexcept;
+
   friend WriterListener;
   friend ReaderListener;
 
@@ -88,6 +101,8 @@ class DdsClientImpl final : public ClientImpl, public AbstractNode {
   std::atomic<int> read_session_count_{0};
   alignas(64) std::atomic<uint32_t> seq_{0};
   std::atomic_bool quit_flag_{false};
+  std::atomic<uint64_t> fast_pending_id_{0U};
+  uint64_t writer_guid_hash_{0U};
 
   DdsTransport transport_;
   std::shared_ptr<dds::DomainParticipant> participant_;
@@ -100,9 +115,9 @@ class DdsClientImpl final : public ClientImpl, public AbstractNode {
   std::shared_ptr<dds::DataWriter> writer_;
   std::shared_ptr<dds::DataReader> reader_;
   std::recursive_mutex param_mtx_;
-  std::unordered_map<uint64_t, MsgCallback> callbacks_;
-  std::map<rtps::SampleIdentity, MsgCallback> cdr_callbacks_;
-  std::map<rtps::SampleIdentity, std::pair<Bytes, MessageLoop*>> early_cdr_replies_;
+  std::unordered_map<uint64_t, PendingCall> callbacks_;
+  std::map<rtps::SampleIdentity, PendingCall> cdr_callbacks_;
+  std::map<rtps::SampleIdentity, std::pair<Bytes, std::shared_ptr<Attachment>>> early_cdr_replies_;
   size_t cdr_writes_{0};
   AckManager ack_manager_;
 

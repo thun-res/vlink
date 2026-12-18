@@ -56,7 +56,7 @@
  * | ----------------- | --------------------------------- | ------------------- | ------------------------------ |
  * | Raw bytes         | @c Bytes                          | @c kBytesType       | Pass-through, no codec call.   |
  * | SOME/IP struct    | @c VLINK_SOMEIP_FIELDS structure  | @c kSomeipType      | Field-wise SOME/IP payload.    |
- * | Protobuf value    | @c MyProto                        | @c kProtoType       | Uses SerializeToArray.         |
+ * | Protobuf value    | @c MyProto                        | @c kProtoType       | Supports MessageLite.          |
  * | Protobuf pointer  | @c MyProto*                       | @c kProtoPtrType    | Caller owns lifetime.          |
  * | FlatBuffers obj   | @c MyTableT (NativeTable)         | @c kFlatTableType   | Object API.                    |
  * | FlatBuffers ptr   | @c MyTable* (Table pointer)       | @c kFlatPtrType     | Zero-copy read view.           |
@@ -226,9 +226,9 @@ class Publisher : public Node<PublisherImpl, SecT> {
    * @details
    * Serialisation is dispatched to the codec selected by @c kMsgType.  On
    * loan-capable transports, the backend may provide transport-managed memory
-   * when the final size is available; otherwise serialisation uses owning
-   * storage.  Loans are skipped when @c SecT == @c kWithSecurity because the
-   * ciphertext size is unknown ahead of encryption.
+   * when the final size is available.  Loans are skipped when
+   * @c SecT == @c kWithSecurity because the ciphertext size is unknown
+   * ahead of encryption.
    *
    * When @c force is @c false (the default) the call is skipped and returns
    * @c false if no subscribers are present.  Pass @c force=true to write
@@ -251,8 +251,19 @@ class Publisher : public Node<PublisherImpl, SecT> {
    * @param force  @c true to publish even when no subscribers are connected.
    * @return       @c true if the transport accepted the message.
    */
+  // NOLINTNEXTLINE(modernize-use-constraints)
   template <typename T, typename = std::enable_if_t<std::is_same_v<T, Bytes> && std::is_same_v<MsgT, Bytes>>>
   bool publish(T&& msg, bool force = false);
+
+  /**
+   * @brief Requires TSN support.  No transport currently supports scheduled publication.
+   *
+   * @param msg           Message to publish.
+   * @param timestamp_ns  Absolute TAI timestamp in nanoseconds.
+   * @param force         @c true to publish even when no subscribers are connected.
+   * @return              @c true if the transport accepted the request.
+   */
+  bool publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force = false);
 
   /**
    * @brief Publishes the raw payload of a pre-finished @c flatbuffers::FlatBufferBuilder.
@@ -283,10 +294,10 @@ class Publisher : public Node<PublisherImpl, SecT> {
 
  private:
   template <typename T>
-  bool publish_impl(T&& msg, bool force);
+  bool publish_impl(T&& msg, bool force, uint64_t timestamp_ns = 0);
 
   template <typename T>
-  bool write_bytes(T&& data);
+  bool write_bytes(T&& data, uint64_t timestamp_ns = 0);
 
   bool write_intra(const IntraData& intra_data);
 };

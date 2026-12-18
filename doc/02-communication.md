@@ -120,7 +120,7 @@ pub.init();
 | `set_discovery_enabled()` | 推荐 | 自动重启扩展后生效 |
 | `bind_proto_arena()` | 必须在对应节点首次创建接收对象前；`Getter` 建议以 `kWithoutInit` 构造，绑定后再 `init()` | 可在首次 `listen()` / `invoke()` / 接收更新前绑定 |
 | `set_record_path()` | 允许 | 允许 |
-| 安全配置（构造参数或 `enable_security()`） | 必须在 `init()` 前 | 拒绝修改 |
+| 安全配置（`Security*` 构造参数） | 必须在构造时传入 | 不支持初始化后修改 |
 
 工厂方法同样接受 `InitType`，延迟初始化模式一致：
 
@@ -194,7 +194,7 @@ loop.run();
 | Client 异步响应回调（DDS 系列以外的后端） | 后端 delivery context | Client 自己绑定的 MessageLoop 线程 |
 | `Publisher::publish()` / `Client::invoke()` | 调用者线程 | 调用者线程 |
 
-边界条件：仅在后端支持 attach 时，`attach()` 须在 `listen()` 之前调用——`listen()` 一旦激活回调分发，节点需先绑定 loop 才能确定回调投递到哪个线程。从与 loop 不同的线程调用 `detach()` 时，会先解除绑定，再等待原 loop 空闲；已在该 loop 执行的回调返回前，`detach()` 不会返回。在 loop 自身线程调用 `detach()` 会跳过等待。`MultiLoop` 可在多个工作线程并发执行回调；从中解绑后，节点须存活至已投递任务结束。调用方必须检查 attach 的布尔返回值；`MessageLoop` 完整接口见 [基础库](08-base-library.md)。
+边界条件：仅在后端支持 attach 时，`attach()` 须在 `listen()` 之前调用——`listen()` 一旦激活回调分发，节点需先绑定 loop 才能确定回调投递到哪个线程。从与 loop 不同的线程调用 `detach()` 时，会先解除绑定，再等待原 loop 空闲；已在该 loop 执行的回调返回前，`detach()` 不会返回。在 loop 自身线程调用 `detach()` 会跳过等待。DDS 系列解绑后，旧绑定下排队的通知失效，重新绑定同一 loop 也不会恢复。DDS 系列 Client 成功解绑时取消待处理的 RPC，同步调用返回失败，尚未完成的 C++ future 以 `broken_promise` 就绪，Python future 被取消。`MultiLoop` 可在多个工作线程并发执行回调；从中解绑后，节点须存活至已投递任务结束。调用方必须检查 attach 的布尔返回值；`MessageLoop` 完整接口见 [基础库](08-base-library.md)。
 
 DDS 系列以外的后端，其同步 RPC ACK 直接完成等待，不排入 Client 的回调 loop。DDS 系列仍在绑定 loop 中接收响应，不应在该 loop 内阻塞等待自身完成的请求。连接检测回调的执行线程随后端而异。
 
@@ -274,7 +274,7 @@ auto sub = vlink::Subscriber<MyMsg>::create_shared("dds://topic");
 
 下列能力面向特定场景，本节仅给定位，详见对应专章。
 
-- **消息级加密**　使用 `SecurityPublisher` / `SecuritySubscriber` 等节点变体；可在构造时传入配置，或对延迟初始化节点在 `init()` 前调用 `enable_security()`，初始化后不可替换。详见 [安全加密](07-security.md)。
+- **消息级加密**　使用 `SecurityPublisher` / `SecuritySubscriber` 等节点变体，在构造时传入 `Security::Config`，初始化后不可替换。详见 [安全加密](07-security.md)。
 - **传输层 TLS**　`set_ssl_options(const SslOptions&)`，须在 `init()` 之前调用；后端编译能力满足时适用于 `mqtt://` / `dds://` / `ddsc://` / `ddsr://` / `zenoh://`。详见 [安全加密](07-security.md)。
 - **状态查询**　`get_status()` / `register_status_handler()` 查询连接状态变化，仅 DDS 系列后端有效。详见 [可观测性](12-observability.md)。
 - **消息录制**　`set_record_path(path)` 为单个节点开启录包。详见 [录制与回放](09-recording.md)。
@@ -337,6 +337,7 @@ auto sp = vlink::Publisher<MyMsg>::create_shared("dds://sensor/temperature");
 | 方法 | 语义 |
 | --- | --- |
 | `bool publish(const MsgT& msg, bool force = false)` | 序列化并发出一条消息；返回 `true` 表示传输层已接受 |
+| `bool publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force = false)` | 定时发布需要 TSN 支持，时间为 TAI 绝对时间（纳秒）。当前后端均不支持，默认实现记录警告并返回 `false`，不会立即发送 |
 | `bool publish_fbb(const void* fbb, bool force = false)` | 发布已 `Finish()` 的 FlatBufferBuilder（FlatBuffers 专用） |
 | `bool wait_for_subscribers(timeout = 5s)` | 阻塞等待至少一个订阅者出现；超时或被 `interrupt()` 打断返回 `false` |
 | `bool has_subscribers() const` | 非阻塞查询当前是否有订阅者在线 |
@@ -375,7 +376,7 @@ sub.listen([](const MyMsg& msg) { handle(msg); });
 - 回调参数引用仅在回调体内有效：支持的消息值默认使用[线程内复用](03-serialization.md#-32-类型族编码与选型)，指针视图类型和 `Bytes` 可能引用外部 arena 或会在回调返回后自动归还的 transport buffer。带出回调前须复制到明确拥有的存储；复制 `Bytes` 会生成独立存储，`shared_ptr<IntraDataType>` 则可通过复制 shared_ptr 延长对象生命周期。
 - `listen()` 仅可调用一次，重复调用为致命错误。
 
-回调默认由后端 delivery context 执行。后端支持时可先 `attach(MessageLoop*)` 并入自有线程串行处理，限制见 2.2.6。性能分析时可开启统计：
+回调默认由后端 delivery context 执行。后端支持时可先 `attach(MessageLoop*)` 并入自有线程串行处理，限制见 2.2.6。统计开关按节点生效。共享接收端的节点共用累积统计，关闭本节点的统计不会停止其他节点的采集。
 
 ```cpp
 sub.set_latency_and_lost_enabled(true);
@@ -526,7 +527,7 @@ int main() {
 }
 ```
 
-迁移到地址模型兼容的 `shm://`、`intra://`、`zenoh://` 等后端时可保留同一方法地址；迁移到 SOME/IP 时须使用数值 service/instance，并为方法提供 `method` 参数。Client/Server 调用逻辑不变，完整可运行示例见 [快速开始](01-started.md)（`hello_rpc`、`helloworld`）。
+迁移到地址模型兼容的 `shm://`、`intra://`、`zenoh://` 等后端时可保留同一方法地址；SOME/IP 可使用配置了映射的方法名，或带 `method` 参数的数值 service/instance 地址。Client/Server 调用逻辑不变，完整可运行示例见 [快速开始](01-started.md)（`hello_rpc`、`helloworld`）。
 
 ### 2.4.3 🧮 核心 API
 
@@ -637,12 +638,12 @@ server.listen([](const Req& req, Resp& resp) {
 });
 ```
 
-**延迟异步响应**　适合耗时处理或异步 I/O：在回调内保存 `req_id` 并将请求入队，由工作线程处理完成后回复。`reply()` 可从任意线程调用，须与发起请求时框架分配的 `req_id` 匹配。
+**延迟异步响应**　DDS 系列、MQTT 和 Zenoh 支持延迟回复。适合耗时处理或异步 I/O，在回调内保存 `req_id` 并将请求入队，由工作线程处理完成后调用 `reply(req_id, resp)`。
 
 ```cpp
 vlink::Server<Req, Resp> server("dds://task/process");
 
-server.listen_for_reply([&](uint64_t req_id, const Req& req) {
+server.listen_for_reply([](uint64_t req_id, const Req& req) {
   enqueue(req_id, req);
 });
 ```
@@ -719,7 +720,7 @@ vlink::Server<Req, Resp> server("dds://my_service");
 std::mutex mtx;
 int32_t counter = 0;
 
-server.listen([&](const Req& req, Resp& resp) {
+server.listen([&mtx, &counter](const Req& req, Resp& resp) {
   std::lock_guard lock(mtx);
   resp.set_count(++counter);
 });
@@ -730,7 +731,7 @@ server.listen([&](const Req& req, Resp& resp) {
 - **加密 RPC**：`vlink::SecurityClient<Req, Resp>` / `vlink::SecurityServer<Req, Resp>` 构造时传入 `Security::Config`，调用方式与普通 Client/Server 一致。详见 [安全加密](07-security.md)。
 - **车载服务化**：使用合法的 SOME/IP service/instance/method URL 接入车载以太网，Client/Server 业务处理逻辑可保持不变；FlatBuffers 示例见 `someip_flat`。详见 [传输后端与 URL](04-transport.md)。
 - **QoS 服务质量**：经 URL 参数 `?qos=<profile>` 调节可靠性与历史深度。方法模型推荐使用 `kMethod` profile（Reliable + KeepAll），经 `?qos=method` 启用。详见 [QoS 配置](05-qos.md)。
-- **延迟异步服务完整示例**：将耗时处理交给工作线程，`listen_for_reply` 入队、`reply()` 回复（机制见 2.4.5），完整可运行版本见 [快速开始](01-started.md)（`method_sync`）。
+- **延迟异步服务**：将耗时处理交给工作线程，`listen_for_reply` 入队、`reply()` 回复（机制与用法见 2.4.5；同步 RPC 完整示例见 [快速开始](01-started.md) 中的 `method_sync`）。
 
 ---
 
@@ -789,7 +790,7 @@ max_speed.set(100);  // 当前值被覆盖为 100，后续读取得到 100
 亦可用传输配置对象（继承自 `Transport`，如 `ShmTransport`）构造，用于需要细调后端参数的场景：
 
 ```cpp
-vlink::ShmTransport::init_runtime("my_app");
+vlink::ShmTransport::init_runtime("my_app");  // 可选：指定固定注册名
 
 vlink::ShmTransport transport("vehicle/gear", "", 0, 0, 1);
 vlink::Setter<int> setter(transport);

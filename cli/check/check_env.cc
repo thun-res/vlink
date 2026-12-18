@@ -154,15 +154,49 @@ int check_env(bool available_case, const std::string& prefix) {
 #endif
 
 #ifdef VLINK_SUPPORT_MQTT
-      {"VLINK_MQTT_BROKER", "", "MQTT broker endpoint (default tcp://localhost:1883).", false},
-      {"VLINK_MQTT_CLIENT_ID", "", "MQTT client ID prefix (default vlink_mqtt, PID/UUID appended).", false},
-      {"VLINK_MQTT_DOMAIN", "", "Domain id mixed into MQTT topic prefixes for tenant isolation.", false},
-      {"VLINK_MQTT_KEEPALIVE", "", "MQTT keepalive interval in seconds (default 60).", false},
-      {"VLINK_MQTT_QOS", "", "MQTT default QoS level for published messages (0 / 1 / 2).", false},
+      {"VLINK_MQTT_BROKER", "", "MQTT broker endpoint (default tcp://localhost:1883; credentials redacted).", false},
+      {"VLINK_MQTT_CLIENT_ID", "", "MQTT exact client ID (auto-generated when unset).", false},
+      {"VLINK_MQTT_USERNAME", "", "MQTT broker authentication username.", false},
+      {"VLINK_MQTT_PASSWORD", "", "MQTT broker authentication password (redacted in output).", false},
+      {"VLINK_MQTT_DOMAIN", "", "Domain id appended as MQTT topic suffix (_<domain>) for tenant isolation.", false},
+      {"VLINK_MQTT_QOS", "", "MQTT default QoS level for publish/subscribe (0 / 1 / 2, default 1).", false},
+      {"VLINK_MQTT_CLEAN_SESSION", "", "MQTT clean session flag (true / false, default true).", false},
+      {"VLINK_MQTT_KEEPALIVE", "", "MQTT keepalive interval in seconds (0-65535, default 60).", false},
+      {"VLINK_MQTT_CONNECT_TIMEOUT", "", "MQTT connect timeout in seconds (default 5).", false},
+      {"VLINK_MQTT_AUTO_RECONNECT", "", "Enable MQTT automatic reconnect on disconnect (default true).", false},
+      {"VLINK_MQTT_RECONNECT_INTERVAL_MS", "", "MQTT initial reconnect backoff interval in ms (default 1000).", false},
+      {"VLINK_MQTT_RECONNECT_MAX_INTERVAL_MS", "", "MQTT maximum reconnect backoff interval in ms (default 30000).",
+       false},
+      {"VLINK_MQTT_RECONNECT_MAX_RETRIES", "", "MQTT max consecutive reconnect retries (0 = unlimited).", false},
+#endif
+
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+      {"VLINK_SOMEIP_BIND", "", "Backend for someip:// URLs (someip/osomeip or vsomeip).", false},
+      {"VLINK_SOMEIP_REMAP", "", "Path to the SOME/IP topic mapping JSON file (overrides cfg mappings).", false},
 #endif
 
 #ifdef VLINK_SUPPORT_SOMEIP
-      {"VLINK_SOMEIP_CFG", "", "Path to the vSomeIP JSON configuration file.", false},
+      {"VLINK_SOMEIP_CFG", "", "Path to the OpenSOMEIP JSON configuration file (supports mappings).", false},
+      {"VLINK_SOMEIP_TRANSPORT", "", "OpenSOMEIP L4 transport protocol (udp / tcp).", false},
+      {"VLINK_SOMEIP_LOCAL_IP", "", "OpenSOMEIP local IPv4 bind address.", false},
+      {"VLINK_SOMEIP_LOCAL_PORT", "", "OpenSOMEIP local port override.", false},
+      {"VLINK_SOMEIP_REMOTE_IP", "", "OpenSOMEIP remote peer IPv4 address.", false},
+      {"VLINK_SOMEIP_REMOTE_PORT", "", "OpenSOMEIP remote peer port override.", false},
+      {"VLINK_SOMEIP_CLIENT_ID", "", "OpenSOMEIP client ID override.", false},
+      {"VLINK_SOMEIP_INTERFACE_VERSION", "", "OpenSOMEIP interface major version.", false},
+      {"VLINK_SOMEIP_SD", "", "Enable OpenSOMEIP Service Discovery (true / false).", false},
+      {"VLINK_SOMEIP_SD_MULTICAST_IP", "", "OpenSOMEIP SD IPv4 multicast group address.", false},
+      {"VLINK_SOMEIP_SD_MULTICAST_PORT", "", "OpenSOMEIP SD UDP port (default 30490).", false},
+      {"VLINK_SOMEIP_E2E", "", "Enable OpenSOMEIP E2E protection (true / false).", false},
+      {"VLINK_SOMEIP_E2E_DATA_ID", "", "OpenSOMEIP E2E Data ID (0-65535, defaults to Service ID).", false},
+      {"VLINK_SOMEIP_E2E_CRC", "", "Enable OpenSOMEIP E2E CRC check (true / false, default true).", false},
+      {"VLINK_SOMEIP_E2E_CRC_TYPE", "", "OpenSOMEIP Basic E2E CRC width (0/crc8, 1/crc16, 2/crc32).", false},
+      {"VLINK_SOMEIP_E2E_OFFSET_BITS", "",
+       "OpenSOMEIP E2E header offset in bits (default build 64-576, multiple of 8).", false},
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+      {"VLINK_VSOMEIP_CFG", "", "Path to the vsomeip JSON configuration file or directory.", false},
 #endif
 
       {"VLINK_SSL_VERIFY", "", "Enable TLS certificate verification.", false},
@@ -172,6 +206,34 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_SSL_KEY_PASS", "", "Password used to decrypt the TLS private key.", false},
       {"VLINK_SSL_CIPHERS", "", "Allowed TLS cipher list.", false},
       {"VLINK_SSL_SNI", "", "Server Name Indication override for TLS.", false},
+
+#ifdef VLINK_ENABLE_LAUNCHER
+      {"VLINK_LAUNCHER_PLUGIN_DIR", "", "Extra module plugin search directories for VLink Launcher.", false},
+      {"VLINK_LAUNCHER_HOST_BIN", "", "Override path to the vlink-launcher host binary.", false},
+      {"VLINK_LAUNCHER_CGROUP_ROOT", "", "Delegated Linux cgroup v2 root directory for process limits.", false},
+      {"VLINK_LAUNCHER_MODE", "", "Default Launcher scheduler mode (single / multi / deterministic).", false},
+      {"VLINK_LAUNCHER_QUEUE", "", "Default Launcher scheduler queue (normal / fifo / lockfree / priority).", false},
+      {"VLINK_LAUNCHER_START_TIMEOUT_MS", "", "Default Launcher startup handshake timeout in ms.", false},
+      {"VLINK_LAUNCHER_STOP_TIMEOUT_MS", "", "Default Launcher graceful stop timeout in ms.", false},
+      {"VLINK_LAUNCHER_URL_PREFIX", "",
+       "Internal Launcher VLink URL prefix (default dds:// or compiled fallback; supports shm://, shm2://, zenoh://).",
+       false},
+      {"VLINK_LAUNCHER_ANNOUNCE_URL", "", "Optional full VLink URL override for Launcher announce channel.", false},
+      {"VLINK_LAUNCHER_STATUS_URL", "", "Optional full VLink URL override for Launcher status RPC channel.", false},
+      {"VLINK_LAUNCHER_CONTROL_URL", "", "Optional full VLink URL override for Launcher control RPC channel.", false},
+      {"VLINK_LAUNCHER_NOTIFY_URL", "", "Optional full VLink URL override for Launcher host/watchdog notify RPC.",
+       false},
+      {"VLINK_LAUNCHER_DOMAIN", "", "Internal Launcher VLink transport domain ID (0..255, default 0).", false},
+      {"VLINK_LAUNCHER_NATIVE", "", "Bind internal Launcher transport to loopback (1=local, 0=LAN, default 1).", false},
+      {"VLINK_LAUNCHER_SECURITY", "",
+       "Enable encryption for internal Launcher VLink channels (1=on, 0=off, default 1 when ENABLE_SECURITY is built).",
+       false},
+      {"VLINK_LAUNCHER_KEY", "", "Security key for internal Launcher VLink channels (redacted in output).", false},
+      {"VLINK_LAUNCHER_ALLOW_IP", "", "Explicit local IPv4 bind address for internal Launcher channels.", false},
+      {"VLINK_LAUNCHER_PEER_IP", "", "Unicast peer IPv4 address for remote Launcher control.", false},
+      {"VLINK_LAUNCHER_PROXY", "", "Enable embedded ProxyServer inside Launcher (1=on, 0=off, default 1).", false},
+      {"VLINK_LAUNCHER_USE_IOX", "", "Enable embedded Iceoryx RouDi inside Launcher ProxyServer (1=on, 0=off).", false},
+#endif
   };
 
   int set_count = 0;
@@ -196,7 +258,37 @@ int check_env(bool available_case, const std::string& prefix) {
     if (info.has_set) {
       std::cout << kColorPass;
       std::cout << "[" << info.env_key << "]: ";
-      std::cout << (info.env_key == "VLINK_SSL_KEY_PASS" ? "<redacted>" : info.env_value.c_str());
+      const bool redact = (info.env_key == "VLINK_SSL_KEY_PASS" || info.env_key == "VLINK_MQTT_PASSWORD" ||
+                           info.env_key == "VLINK_LAUNCHER_KEY");
+
+      const bool is_url_env =
+          (info.env_key == "VLINK_MQTT_BROKER" || info.env_key == "VLINK_LAUNCHER_URL_PREFIX" ||
+           info.env_key == "VLINK_LAUNCHER_ANNOUNCE_URL" || info.env_key == "VLINK_LAUNCHER_STATUS_URL" ||
+           info.env_key == "VLINK_LAUNCHER_CONTROL_URL" || info.env_key == "VLINK_LAUNCHER_NOTIFY_URL");
+
+      if (redact) {
+        std::cout << "<redacted>";
+      } else if (is_url_env) {
+        const std::string_view uri(info.env_value);
+        const size_t scheme_end = uri.find("://");
+        const size_t authority_start = (scheme_end == std::string_view::npos) ? 0U : (scheme_end + 3U);
+        const size_t path_start = uri.find('/', authority_start);
+        const std::string_view authority_and_rest = (path_start == std::string_view::npos)
+                                                        ? uri.substr(authority_start)
+                                                        : uri.substr(authority_start, path_start - authority_start);
+        const size_t at_pos = authority_and_rest.rfind('@');
+        const size_t host_start =
+            (at_pos == std::string_view::npos) ? authority_start : (authority_start + at_pos + 1U);
+        const size_t query_pos = uri.find_first_of("?#", host_start);
+        const std::string_view suffix = (query_pos == std::string_view::npos)
+                                            ? uri.substr(host_start)
+                                            : uri.substr(host_start, query_pos - host_start);
+
+        std::cout << uri.substr(0, authority_start) << suffix;
+      } else {
+        std::cout << info.env_value.c_str();
+      }
+
       std::cout << kColorReset << std::endl;
 
       std::cout << info.description << std::endl << std::endl;

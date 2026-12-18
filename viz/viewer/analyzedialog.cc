@@ -33,6 +33,7 @@
 #include "./mainwindow.h"
 #include "./ui_analyzedialog.h"
 
+// AnalyzeDialog
 AnalyzeDialog::AnalyzeDialog(QWidget* parent) : QDialog(parent), ui(new Ui::AnalyzeDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowCloseButtonHint);
 

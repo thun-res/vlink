@@ -13,4 +13,4 @@ else
     export QT_QPA_PLATFORM="xcb"
 fi
 
-"$VLINK_BIN_DIR/vlink-analyzer"
+"$VLINK_BIN_DIR/vlink-analyzer" "$@"

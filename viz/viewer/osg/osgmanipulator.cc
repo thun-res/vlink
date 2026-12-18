@@ -37,6 +37,7 @@
 
 static constexpr double kRightDragRotationScale = 2.5;
 
+// OsgManipulator
 OsgManipulator::OsgManipulator() : osgGA::OrbitManipulator(DEFAULT_SETTINGS) {
   setAllowThrow(false);
   setVerticalAxisFixed(false);

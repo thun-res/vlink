@@ -33,27 +33,27 @@
 
 namespace vlink {
 
+static void deliver_pending(NodeImpl::MsgCallback& cb, AckManager::RequestPtr& ack, const Bytes& data) {
+  if VLIKELY (ack) {
+    AckManager::notify(std::move(ack), [&cb, &data]() {
+      if VLIKELY (cb) {
+        cb(data);
+      }
+    });
+  } else if VLIKELY (cb) {
+    cb(data);
+  }
+}
+
 // WriterListener
 DdscClientImpl::WriterListener::WriterListener(NodeImpl* impl) : DdscWriterListener(impl) {}
 
 void DdscClientImpl::WriterListener::on_publication_matched(NodeImpl* impl,
                                                             const dds_publication_matched_status_t& status) {
   auto* instance = static_cast<DdscClientImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->write_session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_connected();
-    });
-  } else {
-    instance->update_connected();
-  }
+  instance->update_connected();
 
   DdscWriterListener::on_publication_matched(impl, status);
 }
@@ -64,21 +64,9 @@ DdscClientImpl::ReaderListener::ReaderListener(NodeImpl* impl) : DdscReaderListe
 void DdscClientImpl::ReaderListener::on_subscription_matched(NodeImpl* impl,
                                                              const dds_subscription_matched_status_t& status) {
   auto* instance = static_cast<DdscClientImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->read_session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_connected();
-    });
-  } else {
-    instance->update_connected();
-  }
+  instance->update_connected();
 
   DdscReaderListener::on_subscription_matched(impl, status);
 }
@@ -88,13 +76,7 @@ void DdscClientImpl::ReaderListener::on_data_available(NodeImpl* impl, dds_entit
   auto* message_loop = instance->get_message_loop();
 
   if (message_loop) {
-    instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->process_message(reader);
-    });
+    instance->post_to_message_loop([instance, reader]() { instance->process_message(reader); });
   } else {
     instance->process_message(reader);
   }
@@ -108,9 +90,11 @@ void DdscClientImpl::process_message(dds_entity_t reader) {
     return;
   }
 
+  auto* message_loop = get_message_loop();
+
   DdscFactory::ReadMessage msg;
 
-  while (DdscFactory::take_data(reader, msg)) {
+  while (get_message_loop() == message_loop && DdscFactory::take_data(reader, msg)) {
     if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
       DdscFactory::release_data(reader, msg);
       break;
@@ -121,7 +105,14 @@ void DdscClientImpl::process_message(dds_entity_t reader) {
       continue;
     }
 
-    NodeImpl::MsgCallback cb;
+    const uint64_t fast_id = fast_pending_id_.load(std::memory_order_acquire);
+
+    if (fast_id == 0U || (fast_id != kMultiPendingId && fast_id != msg.id)) {
+      DdscFactory::release_data(reader, msg);
+      continue;
+    }
+
+    PendingCall pending;
     {
       std::lock_guard param_lock(param_mtx_);
       auto iter = callbacks_.find(msg.id);
@@ -131,12 +122,13 @@ void DdscClientImpl::process_message(dds_entity_t reader) {
         continue;
       }
 
-      cb = std::move(iter->second);
+      pending = std::move(iter->second);
       callbacks_.erase(iter);
+      update_fast_pending_id();
     }
 
-    if VLIKELY (cb) {
-      cb(msg.bytes);
+    if VLIKELY (pending.cb || pending.ack) {
+      deliver_pending(pending.cb, pending.ack, msg.bytes);
     }
 
     DdscFactory::release_data(reader, msg);
@@ -158,24 +150,8 @@ void DdscClientImpl::init() {
       VLOG_F("Create method topic failed: ", transport_.topic, ".");
     }
 
-    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
-
-    if VUNLIKELY (!publisher_) {
-      VLOG_F("Create publisher failed.");
-    }
-
-    writer_listener_.emplace(this);
-
-    writer_ = DdscFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
-                                             writer_listener_->get_ptr());
-
-    if VUNLIKELY (!writer_) {
-      VLOG_F("Create datawriter failed.");
-    }
-
-    dds_get_guid(writer_->entity, &writer_guid_);
-
-    subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get());
+    // Advertise the reply reader before the server discovers the request writer.
+    subscriber_ = DdscFactory::create_subscriber(kClient, transport_, participant_.get(), get_network_priority());
 
     if VUNLIKELY (!subscriber_) {
       VLOG_F("Create subscriber failed.");
@@ -189,6 +165,27 @@ void DdscClientImpl::init() {
     if VUNLIKELY (!reader_) {
       VLOG_F("Create datareader failed.");
     }
+
+    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get(), get_network_priority());
+
+    if VUNLIKELY (!publisher_) {
+      VLOG_F("Create publisher failed.");
+    }
+
+    writer_listener_.emplace(this);
+
+    writer_ = DdscFactory::create_datawriter(kClient, transport_, publisher_.get(), topic_req_.get(),
+                                             writer_listener_->get_ptr(), is_resp_type);
+
+    if VUNLIKELY (!writer_) {
+      VLOG_F("Create datawriter failed.");
+    } else {
+      dds_guid_t writer_guid{};
+      dds_get_guid(writer_->entity, &writer_guid);
+      writer_guid_hash_ = DdscFactory::get_guid_hash(&writer_guid);
+      std::lock_guard lock(param_mtx_);
+      callbacks_.reserve(16U);
+    }
   } else {
     topic_req_ = DdscFactory::create_topic(kServer | kClient, transport_, participant_.get());
 
@@ -196,7 +193,7 @@ void DdscClientImpl::init() {
       VLOG_F("Create topic failed: ", transport_.topic, ".");
     }
 
-    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get());
+    publisher_ = DdscFactory::create_publisher(kClient, transport_, participant_.get(), get_network_priority());
 
     if VUNLIKELY (!publisher_) {
       VLOG_F("Create publisher failed.");
@@ -240,6 +237,7 @@ void DdscClientImpl::deinit() {
   participant_.reset();
   std::lock_guard lock(param_mtx_);
   callbacks_.clear();
+  fast_pending_id_.store(0U, std::memory_order_release);
   write_session_count_.store(0, std::memory_order_release);
   read_session_count_.store(0, std::memory_order_release);
 }
@@ -248,6 +246,21 @@ void DdscClientImpl::interrupt() {
   ClientImpl::interrupt();
 
   ack_manager_.clear();
+}
+
+bool DdscClientImpl::detach() {
+  decltype(callbacks_) pending;
+  const bool detached = detach_impl([this, &pending]() {
+    std::lock_guard lock(param_mtx_);
+    callbacks_.swap(pending);
+    fast_pending_id_.store(0U, std::memory_order_release);
+  });
+
+  for (const auto& item : pending) {
+    AckManager::cancel(item.second.ack);
+  }
+
+  return detached;
 }
 
 const Transport* DdscClientImpl::get_transport() const { return &transport_; }
@@ -267,11 +280,7 @@ Status::BasePtr DdscClientImpl::get_status(Status::Type type) const {
     return std::make_shared<Status::Unknown>();
   }
 
-  if (reader_listener_) {
-    return ReaderListener::get_status(reader_->entity, type);
-  }
-
-  return std::make_shared<Status::Unknown>();
+  return ReaderListener::get_status(reader_->entity, type);
 }
 
 std::any DdscClientImpl::get_native_handle() const { return publisher_; }
@@ -294,68 +303,84 @@ bool DdscClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
     return DdscFactory::write_data(writer_->entity, req_data, 0);
   }
 
-  uint64_t id = DdscFactory::get_guid(&writer_guid_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
+  const uint64_t id = DdscFactory::get_guid(writer_guid_hash_, seq_.fetch_add(1, std::memory_order_relaxed) + 1);
+  AckManager::RequestPtr ack_request;
 
-  auto cleanup_callback = [this, &id]() {
-    std::lock_guard param_lock(param_mtx_);
-    callbacks_.erase(id);
-  };
-
-  if (timeout.count() != 0) {
-    ack_manager_.reset_interrupted();
-
-    auto ack_request = ack_manager_.create_request();
-
+  auto send = [this, id, &callback, &ack_request, &req_data]() {
     {
       std::lock_guard param_lock(param_mtx_);
-      callbacks_[id] = [ack_request, callback = std::move(callback)](const Bytes& resp_data) {
-        AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-      };
+      callbacks_[id] = PendingCall{std::move(callback), std::move(ack_request)};
+      update_fast_pending_id();
     }
 
-    ElapsedTimer timer;
-    timer.start();
+    return DdscFactory::write_data(writer_->entity, req_data, id);
+  };
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      cleanup_callback();
-      return false;
-    }
-
-    auto elapsed = timer.get();
-
-    if VUNLIKELY (timeout.count() > 0 && elapsed >= timeout.count()) {
-      cleanup_callback();
-      return false;
-    }
-
-    const int remaining_ms =
-        timeout.count() < 0 ? -1
-                            : static_cast<int>(std::min<int64_t>(
-                                  timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
-
-    bool result = ack_manager_.process(std::move(ack_request), remaining_ms, [this, &req_data, &id]() {
-      return DdscFactory::write_data(writer_->entity, req_data, id);
-    });
-
-    if VUNLIKELY (!result) {
-      cleanup_callback();
-    }
-
-    return result;
-  }
-
-  {
+  auto cleanup_callback = [this, id]() {
     std::lock_guard param_lock(param_mtx_);
-    callbacks_[id] = std::move(callback);
-  }
+    callbacks_.erase(id);
+    update_fast_pending_id();
+  };
 
-  bool result = DdscFactory::write_data(writer_->entity, req_data, id);
+  bool result = false;
+
+  try {
+    if (timeout.count() == 0) {
+      result = send();
+    } else {
+      ack_manager_.reset_interrupted();
+      auto request = ack_manager_.create_request();
+      int remaining_ms = -1;
+
+      if (timeout.count() < 0) {
+        if VUNLIKELY (!wait_for_connected(timeout)) {
+          return false;
+        }
+      } else {
+        ElapsedTimer timer;
+        timer.start();
+
+        if VUNLIKELY (!wait_for_connected(timeout)) {
+          return false;
+        }
+
+        const auto elapsed = timer.get();
+
+        if VUNLIKELY (elapsed >= timeout.count()) {
+          return false;
+        }
+
+        remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
+      }
+
+      ack_request = request;
+
+      result = ack_manager_.process(std::move(request), remaining_ms, send);
+    }
+  } catch (...) {
+    cleanup_callback();
+    throw;
+  }
 
   if VUNLIKELY (!result) {
     cleanup_callback();
   }
 
   return result;
+}
+
+void DdscClientImpl::update_fast_pending_id() noexcept {
+  const size_t count = callbacks_.size();
+
+  if (count == 0U) {
+    fast_pending_id_.store(0U, std::memory_order_release);
+  } else if VLIKELY (count == 1U) {
+    const uint64_t only_id = callbacks_.begin()->first;
+    fast_pending_id_.store(only_id == 0U || only_id == kMultiPendingId ? kMultiPendingId : only_id,
+                           std::memory_order_release);
+  } else {
+    fast_pending_id_.store(kMultiPendingId, std::memory_order_release);
+  }
 }
 
 }  // namespace vlink

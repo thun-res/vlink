@@ -96,7 +96,7 @@ class VLINK_EXPORT CpuProfilerGuard final {
 
   static void end_profiler(class CpuProfiler* profiler) noexcept;
 
-  class CpuProfiler* profiler_;
+  class CpuProfiler* profiler_{nullptr};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(CpuProfilerGuard)
 };

@@ -60,8 +60,6 @@ namespace vlink {
 [[maybe_unused]] static constexpr int get_column(int column) noexcept { return column + 1; }
 
 static constexpr int kSyncWriteInterval = 1000;  // ms
-static constexpr int kCompressMaxIgnoreCnt = 5;
-static constexpr double kCompressMaxRatio = 0.95;
 
 // VDBWriter::Impl
 struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
@@ -393,7 +391,7 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
         std::string filename = base + ".vdb";
         size_t collision_index = 2;
 
-        auto split_exists = [&](const std::string& name) {
+        auto split_exists = [this](const std::string& name) {
           std::error_code exists_ec;
 #ifdef _WIN32
           return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
@@ -528,6 +526,18 @@ int VDBWriter::get_split_index() const { return impl_->split_index.load(std::mem
 
 int64_t VDBWriter::record(const Frame& frame, int64_t timestamp) { return record_impl(frame, timestamp); }
 
+int64_t VDBWriter::get_record_timestamp() const { return impl_->elapsed_timer.get(); }
+
+size_t VDBWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
+
+void VDBWriter::on_begin() {
+  MessageLoop::on_begin();
+
+  impl_->sync_timer.restart();
+}
+
+void VDBWriter::on_end() { MessageLoop::on_end(); }
+
 template <typename FrameT>
 int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
 #ifdef VLINK_ENABLE_SQLITE
@@ -585,18 +595,6 @@ int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
   return -1;
 #endif
 }
-
-int64_t VDBWriter::get_record_timestamp() const { return impl_->elapsed_timer.get(); }
-
-size_t VDBWriter::get_max_task_count() const { return impl_->config.max_task_depth; }
-
-void VDBWriter::on_begin() {
-  MessageLoop::on_begin();
-
-  impl_->sync_timer.restart();
-}
-
-void VDBWriter::on_end() { MessageLoop::on_end(); }
 
 bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
 #ifdef VLINK_ENABLE_SQLITE
@@ -687,7 +685,7 @@ bool VDBWriter::open(const std::string& path, bool fatal_on_error) {
   };
   // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-  auto fail_open = [&](const std::string& msg) -> bool {
+  auto fail_open = [this, &free_err_msg, &close_db, split_file_count, fatal_on_error](const std::string& msg) -> bool {
     // LCOV_EXCL_START GCOVR_EXCL_START
     free_err_msg();
     close_db();
@@ -1510,7 +1508,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
         const std::string base = get_format_date(&impl_->time_current, true);
         std::string filename = base + ".vdb";
 
-        auto split_exists = [&](const std::string& name) {
+        auto split_exists = [this](const std::string& name) {
           if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
               impl_->split_file_list.end()) {
             return true;
@@ -1926,6 +1924,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
   if (impl_->enable_compressed && static_cast<int64_t>(data.size()) >= impl_->config.compress_start_size &&
       impl_->config.ignore_compress_urls.count(url) == 0) {
+    constexpr int kCompressMaxIgnoreCnt = 5;
+    constexpr double kCompressMaxRatio = 0.95;
     auto& compress_ignore_cnt = impl_->compress_ignore_map[url];
 
     if (compress_ignore_cnt < kCompressMaxIgnoreCnt) {
@@ -2112,7 +2112,7 @@ bool VDBWriter::write_filex(bool complete) {
           int64_t first_timestamp = -1;
           int64_t last_timestamp = -1;
 
-          auto merge_url_info = [&](const auto& url_map) {
+          auto merge_url_info = [&url, &count, &size, &first_timestamp, &last_timestamp](const auto& url_map) {
             const auto iter = url_map.find(url);
 
             if (iter == url_map.end()) {

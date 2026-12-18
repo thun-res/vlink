@@ -61,6 +61,7 @@
 #include "./builtin/2_x/BuiltInRawPubSubTypes.hpp"
 #endif
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -156,7 +157,8 @@ class DdsFactory final {
 
   static std::shared_ptr<dds::DataWriter> create_datawriter(uint8_t type, const DdsTransport& transport,
                                                             dds::Publisher* publisher, dds::Topic* topic,
-                                                            dds::DataWriterListener* listener, bool is_cdr_type);
+                                                            dds::DataWriterListener* listener, bool is_cdr_type,
+                                                            int32_t priority);
 
   static std::shared_ptr<dds::DataReader> create_datareader(uint8_t type, const DdsTransport& transport,
                                                             dds::Subscriber* subscriber, dds::Topic* topic,
@@ -174,14 +176,28 @@ class DdsFactory final {
 
   static void return_cdr_loan(dds::DataReader* reader, ReadCdrMessage& msg);
 
-  static uint64_t get_guid(const rtps::GUID_t& guid, uint32_t seq);
+  static void discard_data(dds::DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag);
+
+  static uint64_t get_guid_hash(const rtps::GUID_t& guid) noexcept;
+
+  static uint64_t get_guid(uint64_t guid_hash, uint32_t seq) noexcept {
+    uint64_t result = guid_hash;
+
+    for (size_t i = 0; i < sizeof(seq); ++i) {
+      result ^= static_cast<uint64_t>((seq >> (i * 8U)) & 0xFFU);
+      result *= 1099511628211ULL;
+    }
+
+    return result;
+  }
 
   static int get_default_domain_id();
 
  private:
   static bool set_participant_qos(dds::DomainParticipantQos& dds_qos, const Transport::PropertiesMap& properties);
 
-  static rtps::LocatorList_t get_locators(const std::vector<std::string>& list, bool tcp = false);
+  static rtps::LocatorList_t get_locators(const std::vector<std::string>& list, bool tcp = false,
+                                          bool allow_port = false);
 
   static std::string get_qos_ext(const Transport::PropertiesMap& ext, const std::string& key);
 

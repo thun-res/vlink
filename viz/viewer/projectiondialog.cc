@@ -142,6 +142,7 @@
   return true;
 }
 
+// ProjectionDialog
 ProjectionDialog::ProjectionDialog(QWidget* parent) : QDialog(parent), ui(new Ui::ProjectionDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowCloseButtonHint);
 

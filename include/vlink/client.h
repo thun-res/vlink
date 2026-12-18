@@ -316,17 +316,26 @@ class Client : public Node<ClientImpl, SecT> {
 
   bool deserialize_response(const Bytes& data, RespT& response);
 
-  void fail_future(uint64_t seq, const char* error);
-
   template <bool ReportFailureT = false>
   bool call_bytes(
       const Bytes& req_data,
       std::conditional_t<ReportFailureT, Function<void(const Bytes*)>, NodeImpl::MsgCallback>&& callback = nullptr,
       std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
 
-  uint64_t future_seq_{0};
-  std::mutex future_mtx_;
-  std::unordered_map<std::uint64_t, std::shared_ptr<std::promise<RespT>>> future_map_;
+  struct Pending;
+
+  struct FutureState final {
+    std::mutex mtx;
+    std::unordered_map<Pending*, std::promise<RespT>> promises;
+  };
+
+  struct Pending final {
+    std::shared_ptr<FutureState> state;
+
+    ~Pending();
+  };
+
+  std::shared_ptr<FutureState> futures_;
 };
 
 /**

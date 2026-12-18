@@ -52,21 +52,6 @@ static osg::Vec4d color_from_rgb(uint32_t rgb, double alpha = 1.0) {
   return osg::Vec4d(((rgb >> 16) & 0xFF) / 255.0, ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0, alpha);
 }
 
-uint32_t get_state_color(uint8_t state) {
-  switch (state) {
-    case 1:
-      return 0xFF0000;
-    case 2:
-      return 0xFFFF00;
-    case 3:
-      return 0x00FF00;
-    case 4:
-      return 0xFFFFFF;
-    default:
-      return 0x888888;
-  }
-}
-
 osg::ref_ptr<osg::Geode> create() {
   osg::ref_ptr<osg::Geode> geode = new osg::Geode();
 
@@ -368,6 +353,21 @@ void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, floa
 
   if (glow_da) {
     glow_da->setCount(glow_verts->size());
+  }
+}
+
+uint32_t get_state_color(uint8_t state) {
+  switch (state) {
+    case 1:
+      return 0xFF0000;
+    case 2:
+      return 0xFFFF00;
+    case 3:
+      return 0x00FF00;
+    case 4:
+      return 0xFFFFFF;
+    default:
+      return 0x888888;
   }
 }
 

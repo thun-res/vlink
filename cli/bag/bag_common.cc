@@ -359,7 +359,7 @@ bool clone_paths_overlap(const std::filesystem::path& source, const std::filesys
     }
   }
 
-  std::string suffix = target.extension().string();
+  std::string suffix = vlink::Helpers::path_to_string(target.extension());
   std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return std::tolower(c); });
 
   if (suffix != ".vdbx" && suffix != ".vcapx") {
@@ -375,7 +375,7 @@ bool clone_paths_overlap(const std::filesystem::path& source, const std::filesys
   }
 
   for (const auto& entry : std::filesystem::directory_iterator(output_dir)) {
-    std::string extension = entry.path().extension().string();
+    std::string extension = vlink::Helpers::path_to_string(entry.path().extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](unsigned char c) { return std::tolower(c); });
 

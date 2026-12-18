@@ -40,6 +40,7 @@
 #include "./ui_mainwindow.h"
 #include "./ui_recorddialog.h"
 
+// RecordDialog
 RecordDialog::RecordDialog(QWidget* parent) : QDialog(parent), ui(new Ui::RecordDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
 
@@ -79,7 +80,7 @@ RecordDialog::RecordDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Record
   connect(label_timer_, &QTimer::timeout, this, [this]() { update_time_label(); });
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     window_->data_callback_ = [this](const vlink::ProxyAPI::Data& proxy_data) {
       std::shared_ptr<vlink::BagWriter> recorder;
@@ -235,7 +236,7 @@ RecordDialog::RecordDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Record
 
 RecordDialog::~RecordDialog() {
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     window_->data_callback_ = nullptr;
   }
@@ -756,18 +757,9 @@ void RecordDialog::set_record_loss() {
     return;
   }
 
-  double total = 0;
-  double lost = 0;
-
   for (const auto& url : url_set) {
-    total = loss_map_[url].get_total();
-    lost = loss_map_[url].get_lost();
-
-    if (total > 0 && lost > 0) {
-      recorder_->set_url_loss(url, lost / total);
-    } else {
-      recorder_->set_url_loss(url, 0);
-    }
+    const auto info = loss_map_[url].get_info();
+    recorder_->set_url_loss(url, info.total ? static_cast<double>(info.lost) / info.total : 0.0);
   }
 }
 

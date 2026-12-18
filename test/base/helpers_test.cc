@@ -592,6 +592,19 @@ TEST_SUITE("base-Helpers") {
     SUBCASE("repeated pattern") { CHECK(Helpers::contains_substring("abcabc", "cab")); }
   }
 
+  TEST_CASE("is_valid_utf8 accepts a null pointer only for an empty range") {
+    CHECK(Helpers::is_valid_utf8(nullptr, 0U));
+    CHECK_FALSE(Helpers::is_valid_utf8(nullptr, 1U));
+  }
+
+  TEST_CASE("is_valid_utf8 counts code points and rejects incomplete sequences") {
+    const uint8_t text[] = {'a', 0xE4, 0xB8, 0xAD};
+    CHECK(Helpers::is_valid_utf8(text, sizeof(text), 2U));
+    CHECK_FALSE(Helpers::is_valid_utf8(text, sizeof(text), 1U));
+    CHECK_FALSE(Helpers::is_valid_utf8(text, sizeof(text) - 1U));
+    CHECK_FALSE(Helpers::is_valid_utf8(text + 2, 1U));
+  }
+
   TEST_CASE("string_to_wstring and wstring_to_string: ASCII round-trip") {
     SUBCASE("embedded null") {
       const std::string narrow("a\0b", 3);

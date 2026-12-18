@@ -34,7 +34,7 @@ namespace vlink::python {
 
 using nb::literals::operator""_a;
 
-static std::mutex logger_callback_mutex;
+static std::mutex logger_callback_mtx;
 
 static std::shared_ptr<GilSafePyFunction>& logger_console_callback_owner() {
   static auto* owner = new std::shared_ptr<GilSafePyFunction>();
@@ -73,7 +73,7 @@ static void register_python_logger_handler(std::shared_ptr<GilSafePyFunction>& o
   std::shared_ptr<GilSafePyFunction> previous;
   {
     nb::gil_scoped_release release;
-    std::lock_guard lock(logger_callback_mutex);
+    std::lock_guard lock(logger_callback_mtx);
     previous = std::exchange(owner, std::move(cb));
     register_handler(std::move(handler));
   }

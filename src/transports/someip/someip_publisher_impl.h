@@ -23,16 +23,14 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
-#include <set>
-#include <utility>
 
 #include "./impl/publisher_impl.h"
 #include "./someip_factory.h"
 
 namespace vlink {
 
-// SomeipPublisherImpl
 class SomeipPublisherImpl final : public PublisherImpl {
  public:
   using Object = SomeipServer;
@@ -55,7 +53,7 @@ class SomeipPublisherImpl final : public PublisherImpl {
 
   SomeipTransport transport_;
   std::shared_ptr<Object> object_;
-  bool has_offered_{false};
+  mutable std::atomic_bool last_has_subscribers_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(SomeipPublisherImpl)
 };

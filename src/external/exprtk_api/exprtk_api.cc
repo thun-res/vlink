@@ -28,15 +28,18 @@
 
 namespace vlink {
 
+// ExprtkSymbolTable::Impl
 struct ExprtkSymbolTable::Impl final {
   exprtk::symbol_table<double> symbol_table;
 };
 
+// ExprtkExpression::Impl
 struct ExprtkExpression::Impl final {
   exprtk::expression<double> expression;
   bool compiled{false};
 };
 
+// ExprtkSymbolTable
 ExprtkSymbolTable::ExprtkSymbolTable() : impl_(std::make_unique<Impl>()) {}
 
 ExprtkSymbolTable::~ExprtkSymbolTable() = default;
@@ -51,6 +54,7 @@ bool ExprtkSymbolTable::add_variable(const std::string& name, double& value) {
   return impl_->symbol_table.add_variable(name, value);
 }
 
+// ExprtkExpression
 ExprtkExpression::ExprtkExpression() : impl_(std::make_unique<Impl>()) {}
 
 ExprtkExpression::~ExprtkExpression() = default;

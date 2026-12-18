@@ -7,14 +7,16 @@
 
 - 框架:**doctest**(不是 gtest)。入口 `test/main.cc`,公共设施
   `test/common_test.h`,安全相关辅助 `test/security_test_helpers.h`。
-- 单一可执行 `vlink-test`(`test/CMakeLists.txt` GLOB 全目录),CTest 按
+- 单一可执行 `vlink-test`(`test/CMakeLists.txt` 递归收集 `launcher/` 以外的测试源文件,
+  启用 `ENABLE_LAUNCHER` 且有 `vlink::launcher_server` 目标时追加 `test/launcher/` 下的 `launcher_test.cc`、
+  `launcher_cli_test.cc` 和 `launcher_manifest_test.cc`),CTest 按
   test-suite 拆分注册:每个 suite 一条 `add_test`,运行时传
   `--test-suite=<名>`。
 - 组织方式:
   - 每个传输后端一个根级文件:`intra_test.cc`、`shm_test.cc`、
     `dds_test.cc`、`zenoh_test.cc` 等——新增后端必须配套同名测试;
-  - 子系统放子目录:`base/`、`extension/`、`impl/`、`transports/`、
-    `zerocopy/`;
+  - 子系统放子目录:`base/`、`extension/`、`impl/`、`launcher/`、
+    `transports/`、`zerocopy/`;
   - IDL/消息定义在 `test/idl/`。
 
 ## 2. 文件硬规则

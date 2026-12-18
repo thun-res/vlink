@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" agent="VLink" version="24.7.17">
+  <diagram id="vlink-launcher-12" name="Launcher 模块编排与业务数据流">
+    <mxGraphModel dx="1180" dy="720" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1180" pageHeight="720" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="2" value="" style="rounded=0;whiteSpace=wrap;html=1;arcSize=0;fillColor=#FFFFFF;strokeColor=none;strokeWidth=0;fontColor=#263238;fontSize=10.5;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;" vertex="1" parent="1">
+          <mxGeometry x="0" y="0" width="1180" height="720" as="geometry" />
+        </mxCell>
+        <mxCell id="3" value="vlink-launcher 模块编排与分布式启动" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0D47A1;fontSize=19;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="24" y="14" width="1132" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="4" value="单机部署 · 分进程采集与融合　　跨机部署 · 多控制器协同启动" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10.5;fontStyle=2;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="24" y="44" width="1132" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="5" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=4;fillColor=#E3F2FD;strokeColor=#1976D2;strokeWidth=1.5;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="32" y="80" width="1116" height="214" as="geometry" />
+        </mxCell>
+        <mxCell id="6" value="启动依赖图 · vlink-launcher graph" style="rounded=1;whiteSpace=wrap;html=1;arcSize=24;fillColor=#1565C0;strokeColor=#1565C0;strokeWidth=1;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontColor=#FFFFFF;fontSize=11.2;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="44" y="90" width="282" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="7" value="实线 depends_on 等待上游就绪　·　虚线 after 仅约束共同启用时的先后顺序" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=right;verticalAlign=middle;fontColor=#0D47A1;fontSize=10;fontStyle=2;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="350" y="90" width="780" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="8" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#BBDEFB;strokeColor=#1976D2;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="52" y="154" width="246" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="9" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#0D47A1;'&gt;传感器组 · sensors&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;lidar_imu_driver&lt;br&gt;托管宿主进程 · SensorModule&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="52" y="154" width="246" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="10" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#BBDEFB;strokeColor=#1976D2;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="476" y="154" width="224" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="11" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#0D47A1;'&gt;感知组 · perception&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;sensor_fusion&lt;br&gt;托管宿主进程 · ConsumerModule&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="476" y="154" width="224" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="12" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#1976D2;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="886" y="130" width="242" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="13" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#0D47A1;'&gt;控制模块 · control_rt&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;进程内插件 · 独立单线程调度器&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="886" y="130" width="242" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="14" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#1976D2;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="886" y="212" width="242" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="15" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#0D47A1;'&gt;健康检查 · health_daemon&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;外部进程 · 显式就绪通知与心跳&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="886" y="212" width="242" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="16" value="" style="endArrow=block;endFill=1;endSize=5;startArrow=none;strokeColor=#1976D2;strokeWidth=1.7;rounded=1;html=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="298" y="204" as="sourcePoint" />
+            <mxPoint x="476" y="204" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="17" value="depends_on" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0D47A1;fontSize=11;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="300" y="172" width="174" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="18" value="传感器组就绪后启动感知组" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#455A64;fontSize=9.7;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="300" y="209" width="174" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="19" value="" style="endArrow=block;endFill=1;endSize=5;startArrow=none;strokeColor=#1976D2;strokeWidth=1.7;rounded=1;html=1;dashed=1;dashPattern=5 4;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="700" y="185" as="sourcePoint" />
+            <Array as="points">
+              <mxPoint x="753" y="185" />
+              <mxPoint x="753" y="163" />
+            </Array>
+            <mxPoint x="886" y="163" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="20" value="after" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0D47A1;fontSize=10.4;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="756" y="135" width="124" height="23" as="geometry" />
+        </mxCell>
+        <mxCell id="21" value="" style="endArrow=block;endFill=1;endSize=5;startArrow=none;strokeColor=#1976D2;strokeWidth=1.7;rounded=1;html=1;dashed=1;dashPattern=5 4;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="700" y="223" as="sourcePoint" />
+            <Array as="points">
+              <mxPoint x="753" y="223" />
+              <mxPoint x="753" y="245" />
+            </Array>
+            <mxPoint x="886" y="245" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="22" value="after" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0D47A1;fontSize=10.4;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="756" y="217" width="124" height="23" as="geometry" />
+        </mxCell>
+        <mxCell id="23" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=4;fillColor=#E8F5E9;strokeColor=#388E3C;strokeWidth=1.5;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="32" y="312" width="804" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="24" value="业务数据流 · Iceoryx2 共享内存" style="rounded=1;whiteSpace=wrap;html=1;arcSize=24;fillColor=#2E7D32;strokeColor=#2E7D32;strokeWidth=1;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontColor=#FFFFFF;fontSize=11.2;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="44" y="322" width="282" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="25" value="模块按订阅的 URL 接收数据" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=right;verticalAlign=middle;fontColor=#1B5E20;fontSize=10;fontStyle=2;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="350" y="322" width="468" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="26" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#C8E6C9;strokeColor=#388E3C;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="52" y="382" width="246" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="27" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#1B5E20;'&gt;lidar_imu_driver&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;发布激光雷达和 IMU 数据&lt;br&gt;shm2://robot/lidar · shm2://robot/imu&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="52" y="382" width="246" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="28" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#388E3C;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="582" y="362" width="234" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="29" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#1B5E20;'&gt;sensor_fusion&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;订阅雷达与 IMU 两路数据&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="582" y="362" width="234" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="30" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#388E3C;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="582" y="442" width="234" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="31" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:11.6px;color:#1B5E20;'&gt;control_rt&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;直接订阅雷达数据&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="582" y="442" width="234" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="32" value="" style="endArrow=block;endFill=1;endSize=5;startArrow=none;strokeColor=#388E3C;strokeWidth=1.7;rounded=1;html=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="298" y="408" as="sourcePoint" />
+            <Array as="points">
+              <mxPoint x="343" y="408" />
+              <mxPoint x="343" y="394" />
+            </Array>
+            <mxPoint x="582" y="394" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="33" value="" style="endArrow=block;endFill=1;endSize=5;startArrow=none;strokeColor=#388E3C;strokeWidth=1.7;rounded=1;html=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="298" y="450" as="sourcePoint" />
+            <Array as="points">
+              <mxPoint x="343" y="450" />
+              <mxPoint x="343" y="474" />
+            </Array>
+            <mxPoint x="582" y="474" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="34" value="LiDAR + IMU" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#1B5E20;fontSize=10.5;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="352" y="366" width="220" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="35" value="LiDAR" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#1B5E20;fontSize=10.5;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="352" y="445" width="220" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="36" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=4;fillColor=#FFF3E0;strokeColor=#F57C00;strokeWidth=1.5;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="854" y="312" width="294" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="37" value="单独启动控制模块" style="rounded=1;whiteSpace=wrap;html=1;arcSize=24;fillColor=#EF6C00;strokeColor=#EF6C00;strokeWidth=1;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontColor=#FFFFFF;fontSize=11.2;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="866" y="322" width="270" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="38" value="--only control_rt" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#BF360C;fontSize=12;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="870" y="364" width="262" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="39" value="after 不会拉起感知组和传感器组。&lt;br&gt;若没有其他进程发布雷达数据，&lt;br&gt;控制模块仍能启动并进入运行态。" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#455A64;fontSize=10.4;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="868" y="391" width="266" height="62" as="geometry" />
+        </mxCell>
+        <mxCell id="40" value="状态为 running，on_proc() 暂无回调" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#FFE0B2;strokeColor=#F57C00;strokeWidth=1;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontColor=#BF360C;fontSize=10.8;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="870" y="465" width="262" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="41" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=4;fillColor=#F5F7FA;strokeColor=#607D8B;strokeWidth=1.5;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="32" y="540" width="1116" height="156" as="geometry" />
+        </mxCell>
+        <mxCell id="42" value="分布式启动 · [launcher.start_groups]" style="rounded=1;whiteSpace=wrap;html=1;arcSize=24;fillColor=#546E7A;strokeColor=#546E7A;strokeWidth=1;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontColor=#FFFFFF;fontSize=11.2;fontStyle=1;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="44" y="550" width="282" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="43" value="DDS 管控　·　各控制器独立守护本地业务组" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=right;verticalAlign=middle;fontColor=#37474F;fontSize=10;fontStyle=2;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="350" y="550" width="780" height="27" as="geometry" />
+        </mxCell>
+        <mxCell id="44" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#1976D2;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="52" y="591" width="342" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="45" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:10.2px;color:#0D47A1;'&gt;① 两端待命 · controller-a / controller-b&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;各端常驻 Launcher，business 组设为 autostart = false&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="52" y="591" width="342" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="46" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#388E3C;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="419" y="591" width="342" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="47" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:10.2px;color:#1B5E20;'&gt;② 主控预检 · master&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;并发预检两台域控，全部通过后向两端下发启动指令&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="419" y="591" width="342" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="48" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=9;fillColor=#FFFFFF;strokeColor=#F57C00;strokeWidth=1.3;align=center;verticalAlign=middle;spacingLeft=6;spacingRight=6;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="786" y="591" width="342" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="49" value="&lt;div style='line-height:1.48;'&gt;&lt;b style='font-size:10.2px;color:#BF360C;'&gt;③ 确认就绪 · business&lt;/b&gt;&lt;br&gt;&lt;span style='font-size:10px;color:#455A64;'&gt;两台域控按各自依赖启动，主控核对两个业务组的就绪状态&lt;/span&gt;&lt;/div&gt;" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#546E7A;fontSize=10;fontStyle=0;fontFamily=Noto Sans CJK SC, Helvetica Neue, Arial, sans-serif;" vertex="1" parent="1">
+          <mxGeometry x="786" y="591" width="342" height="86" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

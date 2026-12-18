@@ -39,7 +39,7 @@ else()
   endif()
 endif()
 
-# rt-libs
+# vlink-libs
 list(APPEND VLINK_LIBRARIES ${PROJECT_NAMESPACE}${VLINK_MODULE_NAME})
 set(VLINK_LIBRARIES
     ${VLINK_LIBRARIES}

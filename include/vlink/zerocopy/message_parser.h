@@ -30,7 +30,8 @@
  * access, collection bounds, and exact integer representation for all nine
  * built-in VLink zero-copy wire types. Root paths use names such as
  * @c header.time_meas and @c width. Indexed payloads use @c data[N].field;
- * tensors additionally expose @c shape[N] and @c strides[N].
+ * tensor indices follow logical row-major order using the stored element strides.
+ * Tensors additionally expose @c shape[N] and @c strides[N].
  *
  * Integer fields remain @c int64_t or @c uint64_t in @c MessageParser::Value.
  * Conversion through @c numeric reports values outside the exact IEEE-754

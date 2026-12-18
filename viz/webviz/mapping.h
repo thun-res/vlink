@@ -37,7 +37,7 @@
 namespace vlink {
 namespace webviz {
 
-[[nodiscard]] std::string native_ser(std::string_view converter);
+[[nodiscard]] std::string_view native_ser(std::string_view converter);
 
 class FieldReader;
 
@@ -58,7 +58,7 @@ class FieldExpression final {
   mutable std::vector<double> values_;
   ExprtkSymbolTable symbols_;
   ExprtkExpression expression_;
-  mutable std::mutex mutex_;
+  mutable std::mutex mtx_;
 #endif
   bool valid_{false};
 };

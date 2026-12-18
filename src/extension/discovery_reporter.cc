@@ -218,6 +218,7 @@ struct DiscoveryReporter::Impl final {
   }
 };
 
+// DiscoveryReporter
 DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
   set_name("DiscoveryReporter");
 
@@ -249,13 +250,28 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
 
   impl_->native_sock = create_native_socket();
 
-#ifdef IP_TTL
+#if VLINK_DISCOVERY_MULTICAST
+#ifdef IP_MULTICAST_TTL
+#ifdef _WIN32
+  const auto multicast_ttl = static_cast<DWORD>(kSendTTL);
+#else
+  const auto multicast_ttl = static_cast<unsigned char>(kSendTTL);
+#endif
 
+  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&multicast_ttl),
+                             sizeof(multicast_ttl)) < 0) {
+    VLOG_F("DiscoveryReporter: Failed to set multicast TTL option.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return;                                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+#endif
+#else
+#ifdef IP_TTL
   if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char*>(&kSendTTL),
                              sizeof(kSendTTL)) < 0) {
     VLOG_F("DiscoveryReporter: Failed to set TTL option.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
+#endif
 #endif
 
 #if !VLINK_DISCOVERY_MULTICAST

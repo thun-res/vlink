@@ -187,7 +187,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
     bool has_schema{false};          ///< True when at least one embedded schema is available.
     int32_t timezone{0};             ///< Recording timezone offset in minutes from UTC.
     int64_t start_timestamp{0};      ///< Wall-clock recording start (milliseconds since epoch).
-    int64_t blank_duration{0};       ///< Cumulative silent-gap duration in milliseconds.
+    int64_t blank_duration{0};       ///< Time from recording start to the first frame in milliseconds.
     int64_t total_duration{0};       ///< Total recording duration in milliseconds.
     int64_t file_size{0};            ///< On-disk file size in bytes.
     int64_t total_raw_size{0};       ///< Sum of uncompressed payload bytes.
@@ -207,7 +207,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
     int64_t end_time{0};                          ///< Playback window end in milliseconds (0 means file end).
     int times{1};                                 ///< Loop count; values <= 0 request endless loop playback.
     double rate{1.0};                             ///< Speed multiplier relative to the recorded clock.
-    bool skip_blank{false};                       ///< When true, collapses long silent gaps between frames.
+    bool skip_blank{false};                       ///< Skip the initial silence before the first frame.
     int64_t force_delay{-1};                      ///< >0 fixed delay (ms), 0 no delay, <0 use recorded timing.
     bool auto_pause{false};                       ///< When true, starts playback paused until resumed or stepped.
     bool auto_quit{false};                        ///< When true, stops the loop thread at the end of playback.

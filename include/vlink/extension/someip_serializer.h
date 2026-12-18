@@ -157,6 +157,24 @@ class VLINK_EXPORT Writer final {
   [[nodiscard]] bool append(const uint8_t* data, size_t size) noexcept;
 
   /**
+   * @brief Appends scalar elements in the configured byte order.
+   *
+   * @param data   Source elements outside the output buffer, ignored in size-only mode.
+   * @param count  Number of elements to append.
+   * @param width  Element width in bytes, either 2, 4, or 8.
+   * @return @c true on success; @c false for an invalid width or insufficient capacity.
+   */
+  [[nodiscard]] bool append_array(const void* data, size_t count, size_t width) noexcept;
+
+  /**
+   * @brief Appends zero-filled padding, or just advances a size-only cursor.
+   *
+   * @param size  Number of padding bytes.
+   * @return @c false if the padding does not fit, leaving the cursor unchanged.
+   */
+  [[nodiscard]] bool pad(size_t size) noexcept;
+
+  /**
    * @brief Appends the low @p width bytes of @p value in the configured byte order.
    *
    * @param value  Unsigned value containing the bits to encode.
@@ -281,6 +299,17 @@ class VLINK_EXPORT Reader final {
    * @return @c true on success; @c false when the requested range is invalid.
    */
   [[nodiscard]] bool read(uint8_t* data, size_t size, size_t end) noexcept;
+
+  /**
+   * @brief Reads scalar elements in the configured byte order.
+   *
+   * @param data   Destination for @p count elements outside the input buffer.
+   * @param count  Number of elements to read.
+   * @param width  Element width in bytes, either 2, 4, or 8.
+   * @param end    Exclusive enclosing boundary, not greater than @c size().
+   * @return @c true on success; @c false for an invalid width or range.
+   */
+  [[nodiscard]] bool read_array(void* data, size_t count, size_t width, size_t end) noexcept;
 
   /**
    * @brief Advances by @p size bytes without exceeding @p end.
@@ -708,6 +737,20 @@ VLINK_EXPORT bool skip_tlv_value(Reader& reader, uint8_t wire_type, size_t confi
 VLINK_EXPORT void report_check_available_failure() noexcept;
 VLINK_EXPORT bool prepare_destination(Bytes& des, size_t size, uint8_t offset) noexcept;
 
+template <typename T>
+inline bool check_struct_available(const T& value) noexcept {
+  if constexpr (VLINK_HAS_MEMBER(T, is_vlink_someip_type()) && VLINK_HAS_MEMBER(T, check_available())) {
+    static_assert(noexcept(value.check_available()), "SOME/IP check_available() must be noexcept.");
+
+    if VUNLIKELY (!value.check_available()) {
+      report_check_available_failure();
+      return false;
+    }
+  }
+
+  return true;
+}
+
 }  // namespace detail
 
 template <typename T>
@@ -750,6 +793,18 @@ template <typename T>
   }
 
   return 0U;
+}
+
+template <typename T>
+[[nodiscard]] constexpr bool is_array_scalar() noexcept {
+  if constexpr (std::is_enum_v<T>) {
+    using UnderlyingType = std::underlying_type_t<T>;
+    return !std::is_volatile_v<T> && std::is_unsigned_v<UnderlyingType> && is_array_scalar<UnderlyingType>();
+  }
+
+  return std::is_same_v<T, uint16_t> || std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t> ||
+         std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t> ||
+         std::is_same_v<T, float> || std::is_same_v<T, double>;
 }
 
 template <typename T>
@@ -1177,13 +1232,6 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] constexpr bool is_variable_size() noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
-
-  return is_variable_size(static_cast<const ValueType*>(nullptr));
-}
-
-template <typename T>
 inline bool write_value(Writer& writer, const T& value) noexcept {
   using ValueType = std::remove_cv_t<T>;
 
@@ -1201,14 +1249,8 @@ inline bool write_value(Writer& writer, const T& value) noexcept {
   } else if constexpr (VLINK_HAS_MEMBER(ValueType, is_vlink_someip_type())) {
     static constexpr size_t kStructLength = get_struct_length<ValueType>();
 
-    if constexpr (VLINK_HAS_MEMBER(ValueType, check_available())) {
-      static_assert(noexcept(value.check_available()), "SOME/IP check_available() must be noexcept.");
-
-      if VUNLIKELY (!value.check_available()) {
-        detail::report_check_available_failure();
-
-        return false;
-      }
+    if VUNLIKELY (!detail::check_struct_available(value)) {
+      return false;
     }
 
     size_t length_position = 0U;
@@ -1474,6 +1516,13 @@ inline bool deserialize(const Bytes& src, T& des) noexcept {
   return read_value(reader, des, reader.size());
 }
 
+template <typename T>
+[[nodiscard]] constexpr bool is_variable_size() noexcept {
+  using ValueType = Traits::RemoveCvref<T>;
+
+  return is_variable_size(static_cast<const ValueType*>(nullptr));
+}
+
 template <size_t LenT, typename T, size_t MaxT>
 inline bool read_value(Reader& reader, LengthField<LenT, T, MaxT>& field, size_t end) noexcept {
   using ValueType = std::remove_cv_t<T>;
@@ -1570,11 +1619,22 @@ inline bool read_value_body(Reader& reader, std::vector<T, AllocatorT>& value, s
   if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
     static constexpr size_t kElementSize = sizeof(T);
 
+    if VUNLIKELY (end > reader.size() || reader.position() > end) {
+      return false;
+    }
+
     const size_t byte_length = end - reader.position();
     const size_t element_count = byte_length / kElementSize;
 
     if VUNLIKELY (byte_length % kElementSize != 0U && element_count < MaxT) {
       return false;
+    }
+
+    if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+      value.resize(element_count < MaxT ? element_count : MaxT);
+
+      return reader.read_array(value.data(), value.size(), kElementSize, end) &&
+             reader.skip(end - reader.position(), end);
     }
 
     value.reserve(element_count < MaxT ? element_count : MaxT);
@@ -1636,6 +1696,10 @@ inline bool read_value_body(Reader& reader, std::array<T, SizeT>& value, size_t 
                             std::index_sequence<InnerLenT...> = {}) noexcept {
   if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
     return reader.read(value.data(), SizeT, end);
+  }
+
+  if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+    return reader.read_array(value.data(), SizeT, sizeof(T), end);
   }
 
   for (size_t index = 0U; index < SizeT; ++index) {
@@ -1772,7 +1836,7 @@ inline bool read_tlv_value(Reader& reader, T& value, uint8_t wire_type, size_t e
 template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t MaxT>
 inline bool read_tlv_field(Reader& reader, TlvField<DataIdT, LenT, DynamicT, T, MaxT>& field, uint8_t wire_type,
                            size_t end) noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
+  using ValueType = Traits::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     if (!field.value.has_value()) {
@@ -1830,7 +1894,7 @@ inline bool read_tlv_field(Reader& reader, TlvArrayField<DataIdT, LenT, DynamicT
 
 template <typename T>
 inline bool finish_missing_tlv_value(T& value) noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
+  using ValueType = Traits::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     value.reset();
@@ -2000,6 +2064,10 @@ inline bool write_value_body(Writer& writer, const std::vector<T, AllocatorT>& v
     return writer.append(value.data(), value.size());
   }
 
+  if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+    return writer.append_array(value.data(), value.size(), sizeof(T));
+  }
+
   for (size_t index = 0U; index < value.size(); ++index) {
     const size_t element_position = writer.position();
 
@@ -2036,6 +2104,10 @@ inline bool write_value_body(Writer& writer, const std::array<T, SizeT>& value,
                              std::index_sequence<InnerLenT...> = {}) noexcept {
   if constexpr (std::is_same_v<T, uint8_t> && sizeof...(InnerLenT) == 0U) {
     return writer.append(value.data(), SizeT);
+  }
+
+  if constexpr (is_array_scalar<T>() && sizeof...(InnerLenT) == 0U) {
+    return writer.append_array(value.data(), SizeT, sizeof(T));
   }
 
   for (size_t index = 0U; index < SizeT; ++index) {
@@ -2171,6 +2243,10 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
   if constexpr (kWireType != kComplexWireType) {
     return detail::write_tag(writer, kWireType, DataIdT) && write_value(writer, value);
   } else {
+    if VUNLIKELY (!detail::check_struct_available(value)) {
+      return false;
+    }
+
     const auto write_body = [&value](Writer& target) noexcept {
       if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, Bytes>) {
         return detail::write_value_body(target, value, MaxT);
@@ -2218,8 +2294,7 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
 
     if constexpr (DynamicT) {
       if (writer.is_size_only()) {
-        return writer.append(nullptr, body_size) &&
-               writer.end_length_delimited(length_position, data_position, length_width);
+        return writer.pad(body_size) && writer.end_length_delimited(length_position, data_position, length_width);
       }
     }
 
@@ -2229,7 +2304,7 @@ inline bool write_tlv_value(Writer& writer, const T& value) noexcept {
 
 template <uint16_t DataIdT, size_t LenT, bool DynamicT, typename T, size_t MaxT>
 inline bool write_tlv_field(Writer& writer, const TlvField<DataIdT, LenT, DynamicT, T, MaxT>& field) noexcept {
-  using ValueType = Traits::detail::RemoveCvref<T>;
+  using ValueType = Traits::RemoveCvref<T>;
 
   if constexpr (is_optional(static_cast<const ValueType*>(nullptr))) {
     if (!field.value.has_value()) {

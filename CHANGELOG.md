@@ -1,5 +1,37 @@
 # 🗒️ 更新日志
 
+## v2.5.0 (2026/12/20)
+
+### 新增功能
+
+- **网络优先级** 新增 `set_network_priority()`，支持 Fast DDS 和 RTI Connext 传输优先级、Cyclone DDS 网络分区和 Zenoh 发布、请求优先级。
+- **SOME/IP** 默认使用无需守护进程的 OpenSOMEIP（`someip://`、`osomeip://`）。原后端改用 `vsomeip://`，也可设 `VLINK_SOMEIP_BIND=vsomeip` 沿用原 URL。`TransportType` 新增 `kVSomeip`，C++ 应用和后端插件须重新编译。
+- **Launcher** 默认启用，提供 `vlink-launcher`、C++ 和 Python 接口。同一模块可作为插件、托管进程或独立程序运行，支持 TOML 配置、按依赖分组启停、DAG 调度、状态诊断、看门狗重启和资源限额。
+
+### 改进
+
+- **SIMD** 默认启用，优化点云垂直排布、批量量化、字节转换和可视化处理。仅含 XYZ 的点云可用 `fill_v3f` 或 `fill_v3d` 批量写入。可用 `-DENABLE_SIMD=OFF` 关闭。
+- **序列化** 减少 Protobuf 和 SOME/IP 的重复计长，以及通过共享内存发布 FlatBuffers 对象、字符串和 POD 值时的中间拷贝。
+- **`MessageLoop`** 可在批次内优先分发新到的高优先级任务，`MultiLoop` 按优先级取任务。覆写 `on_task_changed` 时，第二个参数须从 `uint32_t` 改为 `TaskInfo`。
+- **Launcher** 新增 `fifo` 队列别名和 C++20 常驻协程 `LauncherRoutine`，可在 `status` 和 `top` 查看协程耗时。`Process::set_create_group` 支持进程组或 Job 隔离。
+- **协程** 在循环关闭或重启时取消待恢复的 `schedule`、`yield` 和 `delay_ms`，调用方须单独捕获 `Exception::OperationCancelled`。
+- **`Plugin::load`** 在 `function_name` 前新增 `resolved_path`，无需路径时传 `nullptr`。
+- **ARXML 生成器** 可为显式选择的非结构服务原型生成单成员载荷。
+- **SOME/IP** 支持 `someip://<service>/<instance>/<id>[?groups=...]`。16 位 ID 仅按十进制或 `0x` 十六进制解析。`SomeipTransport` 和 `VSomeipTransport` 的 `.event` 须改为 `.method`。
+- **OpenSOMEIP** 支持 SD 发现、E2E 保护和按句柄指定 `someip.cfg`。UDP-TP 和 TCP 单条载荷上限提升至 16 MiB。
+- **`vlink-bench` 和 `vlink-check`** 支持两种 SOME/IP 后端，Shell 补全和构建脚本同步更新。
+- **MQTT** 支持退避重连、认证、遗嘱和保留消息、`#raw` 透传及大载荷零拷贝接收。`VLINK_MQTT_CLIENT_ID` 改为完整 ID，多进程须留空或分别指定。
+- **MQTT 域隔离** 防止通配订阅跨域误收。非零域收发端须同步升级并重新发布保留消息，域 0 和 `#raw` 格式不变。
+
+### 修复
+
+- **节点** 重启后清除旧连接状态和应答，DDS 解绑后停止旧通知。共享订阅的统计开关互不干扰。
+- **调度器** 退出时停止领取新任务。修复 `MultiLoop` 任务抛出 `std::exception` 导致进程退出、`LauncherComponent` 重启后回调重叠的问题。
+- **RPC** 连接检查跨毫秒边界时不再多扣 1 ms。
+- **OpenSOMEIP** 启用 SD 后，同机晚接入的订阅者也能收到单播消息。
+- **DDS** 修复 Fast DDS 3.x 分片填充与长度不符，以及 CycloneDDS 0.11 的组播、静态 peer、多网卡和 MTU 适配问题。UDP 静态 `VLINK_DDS_PEER` 支持 `IPv4:端口`。
+- **Foxglove** 修复仅声明 `foxglove.sdk.v1` 的客户端握手失败的问题，保留 `foxglove.websocket.v1` 支持。
+
 ## v2.4.0 (2026/11/30)
 
 ### 改进

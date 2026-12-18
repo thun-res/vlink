@@ -2334,7 +2334,12 @@ protected:
           assign_char_pos != std::string::npos) {
         // Get the name of the potential option, and check it exists
         std::string opt_name = arg.substr(0, assign_char_pos);
-        if (m_argument_map.find(opt_name) != m_argument_map.end()) {
+        const auto option = m_argument_map.find(opt_name);
+        if (option != m_argument_map.end()) {
+          if (option->second->m_num_args_range.get_max() == 0) {
+            throw std::runtime_error("Argument '" + opt_name +
+                                     "' does not accept a value");
+          }
           // This is the name of an option! Split it into two parts
           arguments.push_back(std::move(opt_name));
           arguments.push_back(arg.substr(assign_char_pos + 1));

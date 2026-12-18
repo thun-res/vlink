@@ -1,0 +1,72 @@
+import "platform:/plugin/org.genivi.commonapi.someip/deployment/CommonAPI-4-SOMEIP_deployment_spec.fdepl"
+import "Matrix.fidl"
+
+define org.genivi.commonapi.someip.deployment for interface interop.Matrix {
+    SomeIpServiceID = 0x5241
+
+    struct SimplePayload {
+        SomeIpStructLengthWidth = 1
+        name {
+            SomeIpStringEncoding = utf8
+            SomeIpStringLengthWidth = 1
+        }
+        values {
+            SomeIpArrayLengthWidth = 1
+            SomeIpArrayMaxLength = 4
+        }
+    }
+
+    struct Position { SomeIpStructLengthWidth = 2 }
+    struct Vehicle {
+        SomeIpStructLengthWidth = 2
+        name { SomeIpStringLengthWidth = 2 }
+        samples {
+            SomeIpArrayMinLength = 4
+            SomeIpArrayMaxLength = 4
+            SomeIpArrayLengthWidth = 0
+        }
+        objects { SomeIpArrayLengthWidth = 2 }
+        payload { SomeIpArrayLengthWidth = 1 }
+    }
+    method vehicle {
+        SomeIpMethodID = 6
+        SomeIpReliable = true
+        SomeIpMethodEndianess = le
+    }
+    method submit {
+        SomeIpMethodID = 3
+        SomeIpReliable = false
+    }
+    attribute reading {
+        SomeIpGetterID = 4
+        SomeIpSetterID = 5
+        SomeIpNotifierID = 0x8002
+        SomeIpNotifierEventGroups = { 2 }
+        SomeIpAttributeReliable = false
+    }
+    broadcast changedReliable {
+        SomeIpEventID = 0x8003
+        SomeIpEventGroups = { 3 }
+        SomeIpReliable = true
+    }
+    method exchange {
+        SomeIpMethodID = 1
+        SomeIpReliable = false
+    }
+    method exchangeReliable {
+        SomeIpMethodID = 2
+        SomeIpReliable = true
+    }
+    broadcast changed {
+        SomeIpEventID = 0x8001
+        SomeIpEventGroups = { 1 }
+        SomeIpReliable = false
+    }
+}
+
+define org.genivi.commonapi.someip.deployment for provider as TestProvider {
+    instance interop.Matrix {
+        InstanceId = "interop.Matrix"
+        SomeIpInstanceID = 1
+    }
+}

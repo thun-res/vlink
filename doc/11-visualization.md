@@ -20,9 +20,9 @@
 
 ### 🏛️ 11.1.1 架构与数据来源
 
-三个程序均不直接接入中间件传输层，而是经由代理层（ProxyAPI）连接本地或远端的 `vlink-proxy` 进程，由代理聚合整个系统的话题、序列化类型与统计信息后转交前端渲染。这一间接层带来两点性质：观测范围由代理的接入域决定；前端崩溃或退出不影响被观测系统的通信（后端透明性见本章导言）。
+`vlink-viewer` 不直接接入中间件传输层，而是经由代理层（ProxyAPI）连接本地或远端的 `vlink-proxy` 进程，由代理聚合整个系统的话题、序列化类型与统计信息后转交前端渲染——因此其观测范围由代理的接入域决定，前端崩溃或退出不影响被观测系统的通信（后端透明性见本章导言）。`vlink-player` 直接通过 `BagReader` 读取本地 bag 并向传输层回放；`vlink-analyzer` 直接离线读取本地 bag。
 
-三个程序既可独立启动，也可相互联动：viewer 可作为入口拉起 player 与 analyzer；player 回放时，analyzer 的时间轴游标自动跟随播放位置。连接、握手、token 校验等控制面机制由代理层承担，详见 [代理监控与服务发现](12-observability.md)。
+三个程序既可独立启动，也可相互联动：`vlink-player` 可作为入口按需拉起 `vlink-viewer` 与 `vlink-analyzer`，且回放时 `vlink-analyzer` 的时间轴游标自动跟随播放位置；`vlink-viewer` 内置的回放对话框经由 `ProxyAPI` 控制 `vlink-proxy` 回放。连接、握手、token 校验等控制面机制由代理层承担，详见 [代理监控与服务发现](12-observability.md)。
 
 ### 📥 11.1.2 安装与启动
 
@@ -44,8 +44,8 @@ option(ENABLE_VIEWER "Enable viewer" OFF)
 
 ```bash
 vlink-viewer     # 启动后先弹出连接设置对话框，再进入主窗口
-vlink-player     # 可拖入 bag 文件，或由 viewer 的 Play(P) 拉起
-vlink-analyzer   # 可由 viewer / player 作为子进程拉起
+vlink-player     # 可拖入 bag 文件，并可按需拉起 viewer / analyzer
+vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 ```
 
 ### 🚀 11.1.3 快速开始
@@ -56,7 +56,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 2. **启动 viewer**：执行 `vlink-viewer`，在连接设置中选择 **Controller** 模式，填入与中间件一致的 **Domain ID**，确认。
 3. **选话题观测**：主窗口左侧 URL 列表列出全部活跃话题，点选某个 URL，右侧面板实时展示字段内容。
 
-查看图像按 `S`（相机窗口），查看 3D 场景按 `Z`（点云、目标检测、车道线等）。
+查看图像可打开 `Camera`（相机窗口），查看 3D 场景可打开 `Point3D`（点云、目标检测、车道线等）。
 
 ### 🪟 11.1.4 vlink-viewer 主窗口
 
@@ -72,17 +72,17 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 话题的进程列表保留 PID、名称两列，悬停显示主机和 IP：单个 IP 与 `IP:` 同行，多个 IP 在其下逐行显示。同一侧列表按主机、PID 和名称合并进程地址，按 IP 数值排序去重；不同主机的同 PID 进程分别显示。
 
-**菜单加速键概览**　菜单项均带 `Alt+<字母>` 加速键（菜单文字中带下划线的字母），常用项如下：
+**菜单助记符概览**　主窗口菜单项为所属顶层菜单（`Start(&S)` / `Tools(&T)` / `View(&V)` / `Help(&H)`）展开后的助记符（菜单文字中带下划线的字母，可先按 `Alt+S`/`Alt+T`/`Alt+V`/`Alt+H` 展开对应菜单再按字母，或直接点击菜单/工具栏），常用项如下：
 
-| 键 | 功能 | 键 | 功能 |
+| 助记符 | 功能 | 助记符 | 功能 |
 | --- | --- | --- | --- |
-| `S` | 相机帧预览 | `Z` | 3D 场景可视化（Point3D） |
-| `J` | 原始字节查看（Raw） | `E` | 编辑字段值并发布 |
-| `R` | 录制对话框 | `P` | 回放（拉起 player） |
-| `K` | 启动分析器 | `D` | 切换本地 / 离线模式（Local） |
-| `V` | 感知可视化（Perception） | `G` | 地图（Map） |
-| `X` | 切换状态统计面板（Status Viewer） | `Y` | 切换 Proto/Fbs 目录面板（Proto Viewer） |
-| `Q` | 退出 | `A` | 关于 |
+| `S` | 相机帧预览（`Start -> Camera`） | `Z` | 3D 场景可视化（`Start -> Point3D`） |
+| `J` | 原始字节查看（`Start -> Raw`） | `E` | 编辑字段值并发布（`Start -> Edit`） |
+| `R` | 录制对话框（`Start -> Record`） | `P` | 回放对话框（`Start -> Play`，经代理回放） |
+| `D` | 切换本地 / 离线模式（`Start -> Local`） | `V` | 感知可视化（`Start -> Perception`） |
+| `G` | 地图（`Start -> Map`） | `X` | 切换状态统计面板（`View -> Status Viewer`） |
+| `Y` | 切换 Proto/Fbs 目录面板（`View -> Proto Viewer`） | `Q` | 退出（`Start -> Quit`） |
+| `A` | 关于（`Help -> About`） | — | — |
 
 > 其余菜单项：`N` 拓扑图、`M` 通信矩阵、`W` DB Browser、`F` Protobuf Decoder、`B` 反馈、`U` 帮助、`L` 下载。
 
@@ -95,7 +95,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 ### 🎥 11.1.5 相机与 3D 可视化
 
-**相机帧预览（S）**　按 `S` 打开相机窗口，预览图像话题。零拷贝 `CameraFrame` 会按 `format()` 自动选择直接渲染或解码路径；Protobuf、FlatBuffers 与原始字节入口的格式下拉框默认使用 `Auto`，可识别内嵌的序列化 `CameraFrame` 或 Qt 支持的静态图像。裸 YUV / 裸 RGB 等无头原始像素流需手动指定格式和尺寸；H.264、H.265、H.266、AV1、MPEG4 等编码视频流需手动指定格式，尺寸由解码器从码流解析。JPEG、PNG、WebP 等静态图像优先走 Qt 解码，Qt 失败且启用 FFmpeg 时会尝试解码 fallback；FFmpeg 还支持 MJPEG、YUV420/422/444、NV12、NV21、YUYV、YVYU、UYVY、BGR888、RGB888 等格式。通用 OpenCV/ROS 数值格式按首通道灰度预览；彩色图像应使用 `rgb8`、`bgr8`、`rgba8`、`bgra8` 等明确通道顺序的编码。支持多通道并排显示、暂停、硬件解码，并可联动 3D 投影视图将点云投影并叠加到图像。关闭 `ENABLE_VIEWER_FFMPEG` 时，零拷贝 `CameraFrame` 的直接渲染格式与 Qt 可解码的静态图像仍可显示，手动裸流和编码视频解码不可用。
+**相机帧预览（Camera）**　通过菜单或工具栏打开相机窗口，预览图像话题。零拷贝 `CameraFrame` 会按 `format()` 自动选择直接渲染或解码路径；Protobuf、FlatBuffers 与原始字节入口的格式下拉框默认使用 `Auto`，可识别内嵌的序列化 `CameraFrame` 或 Qt 支持的静态图像。裸 YUV / 裸 RGB 等无头原始像素流需手动指定格式和尺寸；H.264、H.265、H.266、AV1、MPEG4 等编码视频流需手动指定格式，尺寸由解码器从码流解析。JPEG、PNG、WebP 等静态图像优先走 Qt 解码，Qt 失败且启用 FFmpeg 时会尝试解码 fallback；FFmpeg 还支持 MJPEG、YUV420/422/444、NV12、NV21、YUYV、YVYU、UYVY、BGR888、RGB888 等格式。通用 OpenCV/ROS 数值格式按首通道灰度预览；彩色图像应使用 `rgb8`、`bgr8`、`rgba8`、`bgra8` 等明确通道顺序的编码。支持多通道并排显示、暂停、硬件解码，并可联动 3D 投影视图将点云投影并叠加到图像。关闭 `ENABLE_VIEWER_FFMPEG` 时，零拷贝 `CameraFrame` 的直接渲染格式与 Qt 可解码的静态图像仍可显示，手动裸流和编码视频解码不可用。
 
 ![相机帧结构](images/camera-frame-structure.png)
 
@@ -103,7 +103,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 ![Viewer 点云到相机视图的本地投影流程](images/foreword-projection-flow.png)
 
-**3D 场景可视化（Z）**　按 `Z` 打开 3D 场景窗口，是自动驾驶场景可视化的核心。`Point3DRenderType` 共定义十四类渲染：
+**3D 场景可视化（Point3D）**　通过菜单或工具栏打开 3D 场景窗口，是自动驾驶场景可视化的核心。当前共支持十四类 3D 渲染：
 
 | 渲染类型（内部名） | 内容 |
 | --- | --- |
@@ -115,7 +115,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 | 停止线（`stop_line`） | 停止线折线 |
 | 交通标志（`traffic_sign`） | 标志位置与类型 |
 | 可行驶区域（`freespace`） | 多边形区域填充 |
-| 占据栅格（`occupancy_grid`） | 栅格地图单元格着色 |
+| 占据栅格（`occupancy_grid`） | 栅格地图单元格着色，绕原点旋转。可选映射 `origin_yaw`（弧度，默认 0） |
 | 停车位（`parking_slot`） | 停车位多边形 |
 | 自车轨迹（`ego_trajectory`） | 自车历史/规划轨迹 |
 | 高精地图（`hdmap`） | 高精地图要素 |
@@ -140,7 +140,7 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 | --- | --- |
 | Open / Close File | 选择或拖入 bag 文件（`.vdb` / `.vdbx` / `.vcap` / `.vcapx`） |
 | Play / Pause | 开始、恢复或暂停回放 |
-| 进度条 | 拖动跳转，拖动时自动暂停，松开恢复 |
+| 进度条 | 拖动跳转，拖动时自动暂停，松开恢复。最右端对应包尾 |
 | 速率（Rate） | 调节回放倍率，默认 `1.0` |
 | Loop | 循环回放 |
 | Native | DDS 发布节点使用本地模式地址；这些节点的发现公告仅经回环发送，不修改进程发现配置 |
@@ -189,9 +189,9 @@ vlink-analyzer   # 可由 viewer / player 作为子进程拉起
 
 **离线数据库查看**
 
-1. 在 `vlink-viewer` 中按 `D` 切换至离线模式。
+1. 在 `vlink-viewer` 中通过 `Start -> Local`（或工具栏）切换至离线模式。
 2. 选择未压缩的 `.vdb` 文件（离线模式直接以 SQLite 打开数据库，仅支持 `.vdb`），从历史数据中浏览。
-3. 选中 URL 查看字段值，按 `K` 进一步分析。
+3. 选中 URL 查看字段值（若需时序曲线分析，可另行启动 `vlink-analyzer` 打开对应 bag）。
 
 ### ⚠️ 11.1.9 边界条件
 
@@ -243,7 +243,7 @@ vlink-foxglove
 
 在 Foxglove Studio 中选择 Data Source → Foxglove WebSocket，填入 `ws://localhost:8765`。系统中全部在线 topic 将出现在左侧通道列表，拖入面板即可可视化。
 
-边界条件：Foxglove 客户端须协商 `foxglove.websocket.v1` 子协议。Foxglove Studio 默认满足；自定义客户端须显式声明该子协议，否则握手失败。
+客户端须在 WebSocket 握手时声明 `foxglove.sdk.v1` 或 `foxglove.websocket.v1`，服务端按客户端顺序选择首个支持的子协议。
 
 **接入 Rerun Viewer**　默认 `spawn` 模式自动启动本地 Viewer 并连接：
 
@@ -553,7 +553,7 @@ vlink-bag2rrd recording.vdb -o recording.rrd --proto_dir ./protos
 | `--vlink_msgs` | 自定义消息映射文件，可多次指定 | 空 |
 | `--compression` | `none` / `zstd`，仅 `vlink-bag2mcap`；保留的 `lz4` 参数因 VLink 未启用 LZ4 而提示并写出无压缩文件；未启用 Zstd 的构建同样提示并回退无压缩写出 | `zstd` |
 
-转换中途按 Ctrl+C 时，两工具会关闭输出、保留已转换的帧并返回非零退出码。两工具均支持 `--schema_plugin` / `--convert_plugin` / `--convert_plugin_config` 插件参数（见 §11.2.10）。`vlink-bag2rrd` 另有 `--name`（Rerun 应用 ID，默认 `vlink-bag2rrd`）。
+转换中途按 Ctrl+C 或读取输入包失败时，两工具会关闭输出、保留已转换的帧并返回非零退出码。两工具均支持 `--schema_plugin` / `--convert_plugin` / `--convert_plugin_config` 插件参数（见 §11.2.10）。`vlink-bag2rrd` 另有 `--name`（Rerun 应用 ID，默认 `vlink-bag2rrd`）。
 
 `vlink-bag2rrd` 另支持三个时间轴命名参数：`--sequence_timeline`（默认 `seq`，每 URL 递增序号）、`--time_timeline`（默认 `vlink_time`，回放相对时间轴，写入帧录制时间戳）、`--timestamp_timeline`（默认 `timestamp`，消息级时间戳轴），并可通过 `--disable_sequence_timeline` / `--disable_time_timeline` / `--disable_timestamp_timeline` 关闭对应时间轴。各时间轴按帧原始时间戳逐帧写入，不做整体归零。Bag 录制与 MCAP 格式见 [录制与回放](09-recording.md)。
 
@@ -613,7 +613,7 @@ Rerun 接口按 `RERUN_VERSION_GE` 适配：0.37 起使用 `encodings` 和录制
 
 VLink 的 CMake 基线保持为 3.15。CMake 3.15 下应提供已安装的 `rerun_sdk` 包或预先定义的 `rerun_sdk` target；官方 Rerun C++ SDK 源码包自身要求 CMake 3.16+，因此仅在使用源码包构建时需要更高版本。CMake 参数 `-DRERUN_SDK_DIR=...` 可指向安装前缀、CMake package 目录或官方源码包，缺省值取同名环境变量。Arrow 24 要求 C++20，该要求仅沿 Rerun 依赖链传播，VLink 核心与 Foxglove 保持 C++17。运行时 Viewer 应与 SDK 使用相同版本；当前验证版本为 [Rerun 0.37.1](https://github.com/rerun-io/rerun/releases/tag/0.37.1)。
 
-Foxglove WebSocket 使用 `foxglove.websocket.v1`；二进制头按协议显式读写小端整数。内置 51 个 `.fbs` 已核对 [foxglove-sdk 的 Schema 源目录](https://github.com/foxglove/foxglove-sdk/tree/3e59568654f1245ebbc3be120c61ec02069ca703/schemas/flatbuffer)：截至 2026-09-05，与该提交逐字节一致，保留上游版权与定义，不重写生成协议。
+Foxglove WebSocket 的二进制头按协议显式读写小端整数。内置 51 个 `.fbs` 与 [Foxglove SDK v0.33.0](https://github.com/foxglove/foxglove-sdk/tree/b81d706fede33d91bf8087cc1c073ebf57fe43b5/schemas/flatbuffer) 逐字节一致。
 
 常用环境变量（命令行参数优先级更高）：`VLINK_PROTO_DIR` / `VLINK_FBS_DIR`（对应 `--proto_dir` / `--fbs_dir`）、`VLINK_SCHEMA_PLUGIN` / `VLINK_CONVERT_PLUGIN`（对应 `--schema_plugin` / `--convert_plugin`）。完整环境变量清单见 [C API、扩展与环境变量](13-integration.md)。
 

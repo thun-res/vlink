@@ -6,7 +6,15 @@ project(vlink-test)
 
 # src
 file(GLOB_RECURSE PROJECT_HDRS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.h)
-file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/*.cc ${PROJECT_SOURCE_DIR}/*.cxx)
+file(
+  GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
+  RELATIVE "${PROJECT_SOURCE_DIR}"
+  "*.cc" "*.cxx"
+)
+list(FILTER PROJECT_SRCS EXCLUDE REGEX "^launcher/")
+if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
+  list(APPEND PROJECT_SRCS launcher/launcher_test.cc launcher/launcher_cli_test.cc launcher/launcher_manifest_test.cc)
+endif()
 add_executable(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
 target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/idl)
 target_link_libraries(${PROJECT_NAME} PRIVATE vlink::vlink vlink::all)
@@ -21,9 +29,13 @@ if(MSVC)
 endif()
 
 if(WIN32)
+  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32)
   if(EXISTS ${CMAKE_SOURCE_DIR}/packup/ico/vlink-cmd.rc)
     target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/packup/ico/vlink-cmd.rc)
   endif()
+endif()
+if(QNX OR CMAKE_SYSTEM_NAME STREQUAL "QNX")
+  target_link_libraries(${PROJECT_NAME} PRIVATE socket)
 endif()
 
 if(ENABLE_SQLITE)
@@ -40,6 +52,12 @@ if(ENABLE_SECURITY)
   if(TARGET OpenSSL::Crypto)
     target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto)
   endif()
+endif()
+
+if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
+  add_dependencies(${PROJECT_NAME} vlink-launcher)
+  target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server thirdparty::bitsery)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE_NAME:vlink-launcher>\"")
 endif()
 
 # test
@@ -76,6 +94,8 @@ foreach(_SUITE IN LISTS _VLINK_TEST_SUITES)
     if("${PROJECT_NAMESPACE}${_SUITE_TRANSPORT}" IN_LIST VLINK_LIBRARIES)
       list(APPEND _VLINK_TRANSPORT_TEST_SUITES "${_SUITE}")
     endif()
+  elseif(_SUITE STREQUAL "launcher")
+    list(APPEND _VLINK_TRANSPORT_TEST_SUITES "${_SUITE}")
   endif()
 endforeach()
 if(NOT _VLINK_TEST_SUITES)
@@ -109,6 +129,14 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.16)
     ${_VLINK_TEST_SUITES} PROPERTIES SKIP_REGULAR_EXPRESSION
                                      "(^|\n)\\[doctest\\] test cases: +0 +\\| +0 passed +\\| +0 failed"
   )
+endif()
+
+if(TEST launcher)
+  set_tests_properties(launcher PROPERTIES TIMEOUT 300)
+endif()
+
+if(TEST extension-Security AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+  set_tests_properties(extension-Security PROPERTIES TIMEOUT 360)
 endif()
 
 if(_VLINK_TRANSPORT_TEST_SUITES)

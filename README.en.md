@@ -2,7 +2,7 @@
 
 ![](doc/images/vlink.svg)
 
-![](https://img.shields.io/badge/version-v2.4.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
+![](https://img.shields.io/badge/version-v2.5.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
 
 [![CI Lint](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-lint.yml?branch=master&label=CI%20Lint)](https://github.com/thun-res/vlink/actions/workflows/ci-lint.yml) [![CI Test](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-test.yml?branch=master&label=CI%20Test)](https://github.com/thun-res/vlink/actions/workflows/ci-test.yml) [![coverage](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/coverage/badge.json)](https://thun-res.github.io/vlink/coverage/) [![benchmark](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/bench/badge.json)](https://thun-res.github.io/vlink/bench/)
 
@@ -10,7 +10,7 @@ English | [中文](README.md) · [Website](https://vlink.work) · [Documentation
 
 VLink is high-performance communication middleware for autonomous driving and embodied intelligence, positioned as a full-scenario alternative to ROS 2. A single type-safe API covers intra-process, shared-memory, automotive-Ethernet, and cross-machine communication. The URL selects the backend; switching may require backend-specific addressing and parameters, while the communication primitives and main application logic remain unchanged.
 
-The current source supports 10 transport backends, 15 serialization formats, 3 communication models with 6 core primitives, plus security, recording/playback, service discovery, 10 CLI tools, and Foxglove / Rerun visualization bridges.
+The current source covers multiple transport backends, mainstream serialization formats, and Event / Method / Field communication models, plus security, recording/playback, service discovery, a CLI toolchain, and Foxglove / Rerun visualization bridges.
 
 ![VLink architecture](doc/images/readme-architecture.png)
 
@@ -20,11 +20,11 @@ The current source supports 10 transport backends, 15 serialization formats, 3 c
 
 VLink's design centers on one abstraction: a communication is defined by a model, a URL, and a core method. The URL scheme selects the backend, while the complete URL carries that backend's address and parameters.
 
-```
+```text
 <scheme>://<topic_name>[?params]
 ```
 
-The `scheme` selects the backend. Topic-style backends with compatible addressing can usually be switched by changing the scheme while preserving the communication primitive and message-handling logic; specialized backends such as SOME/IP, MQTT, and FDBUS also require their own valid address and query parameters:
+The `scheme` selects the backend. Topic-style backends with compatible addressing can usually be switched by changing the scheme while preserving the communication primitive and message-handling logic; specialized backends require a supported address format:
 
 ```cpp
 vlink::Publisher<Imu> pub("intra://sensor/imu");  // intra-process
@@ -92,7 +92,8 @@ getter.listen([](const Status& s) { use(s); });
 | `shm2://` | Iceoryx2 | same-host | yes | beta |
 | `ddsr://` | RTI Connext | cross-machine | no | beta |
 | `zenoh://` | Zenoh | cross-machine / edge | conditional | beta |
-| `someip://` | vsomeip | automotive Ethernet | no | beta |
+| `someip://` / `osomeip://` | OpenSOMEIP | automotive Ethernet (default SOME/IP) | no | beta |
+| `vsomeip://` | vsomeip | automotive Ethernet | no | beta |
 | `mqtt://` | Paho MQTT | cloud | no | beta |
 | `fdbus://` | FDBus | same-host | no | stable on QNX, beta overall |
 
@@ -153,7 +154,7 @@ VLink comprises three coordinated repositories:
 
 > 📄 **[VLink Whitepaper](doc/00-whitepaper.md)** — a full academic treatment of industry background, technical argumentation, comparison, and performance analysis.
 
-The following is a 16-part learning path, best read in order.
+The following is a 17-part learning path, best read in order.
 
 **Introduction**
 
@@ -173,7 +174,7 @@ The following is a 16-part learning path, best read in order.
 
 | Document | Content |
 | --- | --- |
-| [4. Transport and URL](doc/04-transport.md) | 10 backends and URL specification |
+| [4. Transport and URL](doc/04-transport.md) | Transport backends and URL specification |
 | [5. QoS](doc/05-qos.md) | quality-of-service policies and profiles |
 | [6. Zero-Copy](doc/06-zerocopy.md) | loan interface and perception data containers |
 | [7. Security](doc/07-security.md) | message-level encryption and key management |
@@ -184,7 +185,7 @@ The following is a 16-part learning path, best read in order.
 
 | Document | Content |
 | --- | --- |
-| [10. CLI Tools](doc/10-cli-tools.md) | 10 command-line tools |
+| [10. CLI Tools](doc/10-cli-tools.md) | 11 command-line tools |
 | [11. Visualization (Viewer / WebViz)](doc/11-visualization.md) | desktop Viewer and Foxglove / Rerun bridges |
 | [12. Discovery and Proxy Monitoring](doc/12-observability.md) | topology discovery and cross-segment observation |
 
@@ -195,6 +196,7 @@ The following is a 16-part learning path, best read in order.
 | [13. Integration and Extension](doc/13-integration.md) | C API, plugin system, environment variables |
 | [14. Cheatsheet and Troubleshooting](doc/14-reference.md) | single-page API/URL/QoS/CLI reference and symptom index |
 | [15. Testing and Contributing](doc/15-contributing.md) | test framework and contribution workflow |
+| [16. Launcher and Scheduler](doc/16-launcher.md) | lightweight module/process orchestration, seamless plugin/process switching, deterministic scheduling, and watchdog supervision |
 
 ---
 
@@ -205,7 +207,7 @@ VLink automatically runs benchmarks and coverage analysis on every release and p
 | Report | Online report | Wiki summary |
 | --- | --- | --- |
 | 🚀 Benchmarks (vlink-bench) | [View online](https://thun-res.github.io/vlink/bench/) | [Benchmarks](https://github.com/thun-res/vlink/wiki/Benchmarks) |
-| VLink 2.4.0 vs ROS 2 Humble benchmarks | [View online](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
+| VLink 2.5.0 vs ROS 2 Humble benchmarks | [View online](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
 | 🧪 Code coverage | [View online](https://thun-res.github.io/vlink/coverage/) | [Coverage](https://github.com/thun-res/vlink/wiki/Coverage) |
 
 ---
@@ -224,7 +226,7 @@ VLink automatically runs benchmarks and coverage analysis on every release and p
 
 ## 📁 Project Layout
 
-```
+```text
 vlink/
 ├── include/         public headers
 ├── src/             core library and transport backends
@@ -243,6 +245,7 @@ vlink/
 ├── version.txt      project version
 ├── README.md        Chinese project overview
 ├── README.en.md     English project overview
+├── CONTRIBUTING.md  English contribution guide
 ├── CHANGELOG.md     changelog
 ├── LICENSE          project license
 ├── AGENTS.md        agent instructions
@@ -251,9 +254,28 @@ vlink/
 
 ---
 
-## 🤝 Contributing
+## 🤝 Contributing & Contact
 
-VLink is maintained by Thun Lu. PRs, issues, and documentation improvements are welcome. Please read the [Contributing guide](doc/15-contributing.md) before submitting.
+VLink is maintained by Thun Lu, and we welcome individual contributors as well as enterprise teams. Whether you'd like to help stabilize Beta backends (`zenoh://`, `shm2://`, `someip://`, etc.), expand Python/C APIs and examples, or improve documentation and tests, feel free to reach out first to align on ideas:
+
+- **Open an Issue**: Use the [Contributor / Collaboration template](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) to introduce yourself or claim a task
+- **Email**: Reach out at [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn) for contributions or collaboration inquiries
+- **Discussions**: Start a thread on [GitHub Discussions](https://github.com/thun-res/vlink/discussions)
+- **Guidelines**: Please read [CONTRIBUTING.md](CONTRIBUTING.md) (or the full Chinese guide in [doc/15-contributing.md](doc/15-contributing.md)) before submitting a PR
+
+### 👥 Contributors
+
+Thanks to everyone who has contributed to VLink (automatically updated from repository history):
+
+[![Contributors](https://contrib.rocks/image?repo=thun-res/vlink)](https://github.com/thun-res/vlink/graphs/contributors)
+
+---
+
+## 🏢 Partners
+
+We welcome autonomous driving, embodied AI, robotics, and industry partners to collaborate with VLink on real-world validation and ecosystem building. If your organization uses VLink or would like to partner with us, please reach out via [Issue](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) or [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn) — we'd be glad to showcase partner names and logos here.
+
+---
 
 ## 📜 License
 

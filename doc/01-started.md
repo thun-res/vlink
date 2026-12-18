@@ -122,10 +122,10 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_TEST=ON
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 
-# 嵌入式精简：关闭安全/压缩/SQLite/Proxy/测试，仅留核心库与传输后端
+# 嵌入式精简：关闭安全/压缩/SQLite/Proxy/Launcher/测试
 cmake -B build-min -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DENABLE_SECURITY=OFF -DENABLE_SQLITE=OFF -DENABLE_ZSTD=OFF -DENABLE_LOG_BACKEND=OFF \
-    -DENABLE_PROXY=OFF -DENABLE_TEST=OFF
+    -DENABLE_PROXY=OFF -DENABLE_LAUNCHER=OFF -DENABLE_TEST=OFF
 
 # Ninja 加速
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
@@ -135,7 +135,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
 
 产物统一位于 `<build_dir>/output/`：
 
-```
+```text
 output/
 ├── vlink-setup.sh      # 运行时环境配置脚本（source 后即可运行程序）
 ├── bin/                # CLI 工具与示例（vlink-info / vlink-bag / vlink-monitor ...）
@@ -175,7 +175,7 @@ output/
 | zenoh-c | Zenoh（`zenoh://`） | 后端依赖 | 见 [Zenoh 官方文档](https://zenoh.io/) |
 | Paho MQTT C | MQTT（`mqtt://`） | 后端依赖 | 见 [Eclipse Paho](https://github.com/eclipse/paho.mqtt.c) |
 
-> 其余传输后端（someip / fdbus / shm2 / ddsr 等）依赖见 [传输后端与 URL](04-transport.md)。无系统库时可让 CMake 自动下载，见 [§1.4.5 CPM 选项](#-145-用-cpm-自动下载依赖)。
+> 其余传输后端（someip / vsomeip / fdbus / shm2 / ddsr 等）依赖见 [传输后端与 URL](04-transport.md)。无系统库时可让 CMake 自动下载，见 [§1.4.5 CPM 选项](#-145-用-cpm-自动下载依赖)。
 
 ### 🖥️ 1.3.3 各平台编译器要求
 
@@ -206,10 +206,12 @@ output/
 | `ENABLE_SECURITY` | `ON` | 消息加密（AES，需 OpenSSL）；缺失时自动关闭 |
 | `ENABLE_SQLITE` | `ON` | SQLite 录制/存储；缺失时自动关闭 |
 | `ENABLE_ZSTD` | `ON` | Zstandard 压缩；缺失时自动关闭 |
+| `ENABLE_SIMD` | `ON` | 使用内置 xsimd 加速批量处理，按编译目标选择指令集，不支持时使用标量实现 |
 | `ENABLE_LOG_BACKEND` | `ON`（Android/QNX 为 `OFF`） | 自研日志后端；Android/QNX/Linux 可设为 `OFF` 使用平台日志 |
 | `ENABLE_C_API` | `ON` | 编译纯 C API 封装层 |
 | `ENABLE_PYTHON_API` | `OFF` | 编译 Python 绑定（需 Python + nanobind） |
-| `ENABLE_PROXY` | `ON` | 编译代理层（需至少一种 DDS 后端） |
+| `ENABLE_PROXY` | `ON` | 编译代理层（`vlink::proxy_api`、`vlink::proxy_server` / `vlink::proxy` 及 `vlink-proxy`，需至少一种 DDS 后端） |
+| `ENABLE_LAUNCHER` | `ON` | 编译 Launcher 模块库（`vlink::launcher_api`）、服务端库（`vlink::launcher_server`，聚合别名 `vlink::launcher`）与 `vlink-launcher` 工具 |
 | `ENABLE_VIEWER` | `OFF` | 编译桌面 Viewer（需 Qt + `ENABLE_PROXY`） |
 | `ENABLE_WEBVIZ` | `OFF` | 编译 WebViz 桥接（Foxglove / Rerun，需 `ENABLE_PROXY`） |
 | `ENABLE_DOC` | `OFF` | 构建 Doxygen 文档（需 doxygen + graphviz） |
@@ -217,7 +219,7 @@ output/
 
 Viewer / WebViz 子开关：`ENABLE_VIEWER_FFMPEG`、`ENABLE_VIEWER_OSG`、`ENABLE_WEBVIZ_FOXGLOVE`、`ENABLE_WEBVIZ_RERUN`，按需启用对应渲染/导出能力。
 
-Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN_SDK_DIR` CMake cache 参数指定 SDK 源码或安装路径，默认读取同名环境变量，见 [WebViz 编译说明](11-visualization.md#️-11211-编译与环境变量)。
+Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN_SDK_DIR` CMake cache 参数指定 SDK 源码或安装路径，默认读取同名环境变量，见 [WebViz 编译说明](11-visualization.md#-11211-编译与环境变量)。
 
 ### 🚌 1.4.2 传输后端开关
 
@@ -227,7 +229,7 @@ Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN
 | --- | --- | --- | --- | --- | --- |
 | `SKIP_INTRA` | `OFF` | 跳过 `intra://` | `SKIP_ZENOH` | `OFF` | 跳过 `zenoh://` |
 | `SKIP_SHM` | `OFF` | 跳过 `shm://`（Iceoryx） | `SKIP_MQTT` | `OFF` | 跳过 `mqtt://` |
-| `SKIP_SHM2` | `OFF` | 跳过 `shm2://`（Iceoryx2） | `SKIP_SOMEIP` | `OFF` | 跳过 `someip://` |
+| `SKIP_SHM2` | `OFF` | 跳过 `shm2://`（Iceoryx2） | `SKIP_SOMEIP` / `SKIP_VSOMEIP` | `OFF` | 跳过 `someip://` / `vsomeip://` |
 | `SKIP_DDS` | `OFF` | 跳过 `dds://`（Fast-DDS） | `SKIP_FDBUS` | `OFF` | 跳过 `fdbus://` |
 | `SKIP_DDSC` | `OFF` | 跳过 `ddsc://`（CycloneDDS） | `SKIP_DDSR` | `ON` | 跳过 `ddsr://`（需 RTI SDK） |
 
@@ -262,7 +264,7 @@ LD_LIBRARY_PATH=$PWD/build-dbg/output/lib ctest --test-dir build-dbg --output-on
 
 ### ☁️ 1.4.5 用 CPM 自动下载依赖
 
-无法用系统包安装依赖时，`-DENABLE_CPM=ON` 令 CMake 自动下载并构建传输后端（Fast-DDS / CycloneDDS / Iceoryx 等）；叠加 `-DENABLE_CPM_ALL=ON` 将 Protobuf / FlatBuffers / OpenSSL / SQLite3 / zstd 一并交给 CPM：
+无法用系统包安装依赖时，`-DENABLE_CPM=ON` 令 CMake 自动下载并构建传输后端（Fast-DDS / CycloneDDS / Iceoryx / OpenSOMEIP 等）；叠加 `-DENABLE_CPM_ALL=ON` 将 Protobuf / FlatBuffers / OpenSSL / SQLite3 / zstd 一并交给 CPM：
 
 ```bash
 cmake -B build-cpm -DCMAKE_BUILD_TYPE=Release -DENABLE_CPM_ALL=ON
@@ -305,9 +307,12 @@ target_link_libraries(my_app PRIVATE vlink::vlink vlink::dds vlink::shm vlink::i
 | `dds://` | `vlink::dds` | Fast-DDS，跨机首选 |
 | `ddsc://` | `vlink::ddsc` | CycloneDDS，跨机 |
 | `zenoh://` | `vlink::zenoh` | 云边协同（Beta） |
-| `someip://` | `vlink::someip` | 车载以太网 SOA（Beta） |
+| `someip://` / `osomeip://` | `vlink::someip` | 车载以太网 SOA（OpenSOMEIP，默认，Beta） |
+| `vsomeip://` | `vlink::vsomeip` | 车载以太网 SOA（vsomeip，Beta） |
 | `mqtt://` | `vlink::mqtt` | IoT / 云端桥接（Beta） |
 | —（C 调用） | `vlink::c_api` | 纯 C API / 跨语言 FFI |
+| —（代理与桥接） | `vlink::proxy_api` / `vlink::proxy_server`（或 `vlink::proxy`） | 代理控制客户端与内嵌 `ProxyServer` |
+| —（编排与守护） | `vlink::launcher_api` / `vlink::launcher_server`（或 `vlink::launcher`） | 模块/组件开发与进程/插件编排守护 |
 
 > 其余后端（`ddsr` / `fdbus`）目标名同理，均为 `vlink::<scheme>`。完整后端对比见 [传输后端与 URL](04-transport.md)。
 
@@ -502,7 +507,7 @@ conan install . --build=missing -s build_type=Release \
 
 ```ini
 [requires]
-vlink/2.1.0
+vlink/2.5.0
 [generators]
 CMakeDeps
 CMakeToolchain
@@ -521,7 +526,7 @@ cmake --preset conan-release && cmake --build build
 
 ## 🧭 1.8 交叉编译与平台支持
 
-VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、macOS（Apple Silicon / x86_64）、Yocto / Buildroot 嵌入式 Linux，Windows 为 Beta。
+VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、Windows、Yocto / Buildroot 嵌入式 Linux，macOS（Apple Silicon / x86_64）为 Beta。
 
 ![跨平台支持矩阵](images/cross-platform-support.png)
 
@@ -534,7 +539,8 @@ VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、macOS（App
 | `dds://` | 是 | 是 | 是 | 是 | 跨机首选 |
 | `ddsc://` | 是 | 是 | 是 | 是 | CycloneDDS，跨机 |
 | `zenoh://` | 是 | 是 | [待验证](https://github.com/thun-res/vlink/issues/20#issuecomment-5125425413) | 是 | 云边场景 |
-| `someip://` | 是 | 是 | 是 | 否 | 车载以太网 |
+| `someip://` | 是 | 是 | 是 | 是 | 车载以太网（默认 OpenSOMEIP；含 `osomeip://` 别名） |
+| `vsomeip://` | 是 | 是 | 是 | 否 | 车载以太网（兼容既有 vsomeip3 部署） |
 | `fdbus://` | 是 | 是 | 稳定支持 | 待确认 | 同机 IPC，依赖 FDBus |
 | `mqtt://` | 是 | 是 | 是 | 是 | IoT / 云端桥接 |
 
@@ -550,7 +556,7 @@ VLink 支持 Linux（x86_64 / aarch64）、Android、QNX 7.1 / 8.0、macOS（App
 
 ```bash
 cmake -B build_cross \
-    -DCMAKE_TOOLCHAIN_FILE=/work/vlink/tools/linux/linux.toolchain.aarch64.cmake \
+    -DCMAKE_TOOLCHAIN_FILE=tools/linux/linux.toolchain.aarch64.cmake \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build build_cross -j$(nproc)
 ```
@@ -562,7 +568,7 @@ cmake --build build_cross -j$(nproc)
 | ARM Linux | `linux/linux.toolchain.aarch64.cmake` | `CROSS_COMPILE_PREFIX`（如 `aarch64-linux-gnu-`），sysroot 设 `LINUX_INSTALL_PREFIX` | 先装 `gcc-aarch64-linux-gnu g++-aarch64-linux-gnu` |
 | Android | `android/android.toolchain.aarch64.cmake` | `ANDROID_NDK`（NDK 根目录） | 必须 `c++_shared`；`shm://` 不可用，改用 `dds://`/`intra://`；日志默认走平台日志；API 21+；`Android.bp` 下注册自定义 Fast-DDS IDL 类型时，对应 `*PubSubTypes.cxx` 须启用 `rtti: true` |
 | QNX | `qnx/qnx.toolchain.aarch64.cmake` | `QNX_HOST` / `QNX_TARGET`（source `qnxsdp-env.sh` 后自动设） | 使用 `shm://` 时，交叉构建需能找到 QNX 版 `iceoryx_posh`；在目标机上先启动 RouDi，再启动业务进程 |
-| macOS | 本机直接编；交叉用 `darwin/darwin.toolchain.aarch64.cmake` | 交叉时 `VLINK_HOST_PLATFORM=darwin-x86_64` | Universal 包用 `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`；`shm://` 需构建 Iceoryx 后端并运行 RouDi |
+| macOS | 本机直接编；交叉用 `darwin/darwin.toolchain.aarch64.cmake` | VKit 自动设置 `VKIT_HOST_PLATFORM`，Intel Mac 上为 `darwin-x86_64` | Universal 包用 `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`；`shm://` 需构建 Iceoryx 后端并运行 RouDi |
 | Yocto | `linux/linux.toolchain.aarch64.cmake` | source SDK 后自动有 `SYSROOT` / `OE_CMAKE_TOOLCHAIN_FILE` | 工具链文件自动 include OE 配置 |
 | Buildroot | `linux/linux.toolchain.aarch64.cmake` | `CROSS_COMPILE_PREFIX` + `LINUX_INSTALL_PREFIX` 指向 Buildroot host/staging | 建议 `MinSizeRel` + 关闭 Proxy/SQLite |
 
@@ -574,7 +580,7 @@ cmake --build build_cross -j$(nproc)
 
 执行 `cmake --install` 后的目录结构（仅列对集成有用的部分）：
 
-```
+```text
 <prefix>/
 ├── include/vlink/          # 公共头文件
 │   ├── vlink.h             # 主 include（含全部六个核心原语）
@@ -583,7 +589,7 @@ cmake --build build_cross -j$(nproc)
 │   ├── base/               # 基础工具（Logger / MessageLoop / Timer / Bytes ...）
 │   ├── extension/          # 扩展功能（QoS / 安全 / Bag ...）
 │   ├── transports/         # 各传输后端配置头
-│   ├── external/           # C API、代理 API 头
+│   ├── external/           # C API、代理 API、Launcher API 头
 │   └── zerocopy/           # 零拷贝数据类型头
 ├── lib/
 │   ├── libvlink.so                 # 核心库
@@ -707,9 +713,11 @@ ls build/output/bin/
 | `qos/` | QoS 基础与预设 profile | url_guide |
 | `security/` | 应用层加密 | communication |
 | `zerocopy/` | 借贷型零拷贝与 `RawData` | base/bytes |
+| `fastbuffer/` | 跨进程通用缓冲区插件（CUDA / HIP / hbmem） | zerocopy + 对应厂商 SDK |
 | `recording/` | Bag 录制与回放 | communication |
 | `plugin/` | 插件加载与可运行插件 | base |
 | `proxy/` | ProxyAPI 客户端监控 | communication |
+| `launcher/` | Launcher 插件/进程无感切换、确定性 DAG 调度与进程守护 | base + communication |
 | `c_api/` | 纯 C 绑定 | quickstart |
 | `node_features/` | 节点 init / deinit / interrupt 生命周期 | communication |
 | `samples/` | 围绕具体传输协议的端到端样例 | 视示例而定 |
@@ -758,6 +766,7 @@ ls build/output/bin/
 | recording | `record_basic` | Bag 写读（`.vdb`）与节点级自动录制 | [录制与回放](09-recording.md) |
 | plugin | `plugin_basic` | 插件加载与可运行插件 | [集成](13-integration.md) |
 | proxy | `proxy_api_basic` | ProxyAPI 客户端监控 | [可观测性](12-observability.md) |
+| [launcher](../examples/launcher/README.md) | `seamless_switch` / `deterministic_pipeline` / `watchdog_daemon` / `robot_stack` | 插件与进程切换、DAG 单步调度、看门狗与跨终端运维 | [Launcher 编排与调度器](16-launcher.md) |
 | c_api | `c_pubsub` | 纯 C 绑定的发布 / 订阅 | [集成](13-integration.md) |
 | node_features | `lifecycle` | 节点生命周期与事件循环绑定 | [通信模型](02-communication.md) |
 
@@ -776,12 +785,13 @@ ls build/output/bin/
 
 ### 🚦 1.12.8 后端运行前置
 
-多数后端（`intra://`、`dds://`、`ddsc://`、`zenoh://`）无需守护进程即可运行。以下后端在运行示例前需先准备对应服务。
+多数后端（`intra://`、`dds://`、`ddsc://`、`zenoh://`、`someip://`）无需守护进程即可运行。以下列出其余后端的运行前置或可选配置。
 
 | 后端 | 运行前置 |
 | --- | --- |
 | `shm://` | 启动 SHM 守护进程（`iox-roudi`，或用 VLink 内置代理 `vlink-proxy -c <iox 配置>` 内嵌拉起） |
-| `someip://` | 启动 vsomeip routing manager（Beta） |
+| `someip://` / `osomeip://` | 开箱直连（可选 JSON 配置与 SD/E2E，Beta） |
+| `vsomeip://` | 启动 vsomeip routing manager（Beta） |
 | `fdbus://` | 默认 `#svc` 模式需启动 FDBus 名称服务 `name_server` |
 | `mqtt://` | 运行 MQTT Broker（Beta） |
 

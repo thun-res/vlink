@@ -1,0 +1,14 @@
+[launcher]
+name = "${SWITCH_INSTANCE:-seamless-lite-demo}"
+
+[scheduler]
+tick_ms = 240
+
+[[module]]
+name = "consumer"
+when = { SWITCH_FUSION = "on" }
+
+[[module]]
+name = "sensor"
+depends_on = []
+params = { step = 2 }

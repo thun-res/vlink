@@ -792,6 +792,7 @@ static void collect_flatbuffers_value_fields_recursive(
   stack.erase(object);
 }
 
+// Point3DDialog
 Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent), ui(new Ui::Point3DDialog) {
   window_ = MainWindow::get_instance();
 
@@ -824,7 +825,7 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
   google::protobuf::Descriptor* target_desc = nullptr;
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     select_urls_.clear();
 
@@ -905,7 +906,7 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
   const auto register_data_callback = [this, parent]() {
     auto data_callback = [this](const vlink::ProxyAPI::Data& proxy_data) {
       if (select_urls_.count(proxy_data.url) == 0) {
-        std::lock_guard lock(data_mutex_);
+        std::lock_guard lock(data_mtx_);
 
         if (data_callback_) {
           data_callback_(proxy_data);
@@ -950,11 +951,11 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
       auto parent_dialog = qobject_cast<CameraDialog*>(parent);
 
       if (parent_dialog) {
-        std::lock_guard plock(parent_dialog->data_mutex_);
+        std::lock_guard plock(parent_dialog->data_mtx_);
         parent_dialog->data_callback_ = std::move(data_callback);
       }
     } else {
-      std::lock_guard lock(window_->data_mutex_);
+      std::lock_guard lock(window_->data_mtx_);
       window_->data_callback_ = std::move(data_callback);
     }
   };
@@ -1369,7 +1370,7 @@ Point3DDialog::Point3DDialog(QWidget* parent, bool disable_osg) : QDialog(parent
     check_box->setChecked(true);
     check_box->setFocusPolicy(Qt::NoFocus);
     connect(check_box, &CustomCheckBox::clicked, this, [this, check_box](bool checked) {
-      std::lock_guard lock(window_->data_mutex_);
+      std::lock_guard lock(window_->data_mtx_);
 
       std::string url = check_box->text().toStdString();
 
@@ -1517,15 +1518,15 @@ Point3DDialog::~Point3DDialog() {
   auto* parent_dialog = qobject_cast<CameraDialog*>(parent());
 
   if (parent_dialog != nullptr) {
-    std::lock_guard lock(parent_dialog->data_mutex_);
+    std::lock_guard lock(parent_dialog->data_mtx_);
     parent_dialog->data_callback_ = nullptr;
   } else if (!parent() && window_) {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = nullptr;
   }
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
 
     data_callback_ = nullptr;
   }
@@ -2601,8 +2602,8 @@ void Point3DDialog::update_ui_for_zero_copy_types(const QVariant& variant, bool 
     }
   }
 
-  auto read_key_as_double = [&](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
-                                uint16_t offset) -> double {
+  auto read_key_as_double = [&pcl](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
+                                   uint16_t offset) -> double {
     if (key.type == vlink::zerocopy::PointCloud::kUnknownType) {
       if (key.size == 1) {
         return pcl.get_value<uint8_t>(point_idx, offset);
@@ -2698,7 +2699,7 @@ void Point3DDialog::update_ui_for_zero_copy_types(const QVariant& variant, bool 
   const double range_max = use_range ? ui->doubleSpinBox_max->value() * percent : 0.0;
   const bool invert_color = ui->toolButton_inversion->isChecked();
 
-  auto push_osg_point = [&](double px, double py, double pz, uint32_t pt_color) {
+  auto push_osg_point = [&vertex_array, &color_array](double px, double py, double pz, uint32_t pt_color) {
     if (vertex_array && color_array) {
       vertex_array->push_back(osg::Vec3d(px, py, pz));
       color_array->push_back(osg::Vec4d(((pt_color >> 16) & 0xFFU) / 255.0, ((pt_color >> 8) & 0xFFU) / 255.0,
@@ -2986,7 +2987,7 @@ bool Point3DDialog::evaluate_expression(int index, const QString& exp_str, const
 
     eval_func = [target_exact = std::move(target_exact), target_lower = std::move(target_lower), op_type, ok_double,
                  target_double, ok_int, target_int](int, const PointValueList& value_list) {
-      auto compare_value = [&](int v_type, double v_value) -> bool {
+      auto compare_value = [op_type, ok_double, target_double, ok_int, target_int](int v_type, double v_value) -> bool {
         if (v_type == vlink::zerocopy::PointCloud::kFloatType || v_type == vlink::zerocopy::PointCloud::kDoubleType) {
           if (!ok_double) {
             return false;

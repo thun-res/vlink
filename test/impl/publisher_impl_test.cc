@@ -36,7 +36,7 @@ namespace {
 
 class TestPublisher : public PublisherImpl {
  public:
-  TestPublisher() = default;
+  TestPublisher() { init_state.store(InitState::kReady, std::memory_order_relaxed); }
   ~TestPublisher() override = default;
 
   void init() override {}
@@ -89,6 +89,23 @@ TEST_SUITE("impl-PublisherImpl") {
     CHECK_FALSE(called);
   }
 
+  TEST_CASE("an idle publisher ignores cached subscribers and late updates") {
+    TestPublisher pub;
+    pub.set_has_subs(true);
+    pub.update_subscribers();
+
+    pub.init_state.store(NodeImpl::InitState::kIdle, std::memory_order_release);
+    int calls = 0;
+    pub.detect_subscribers([&](bool) { ++calls; });
+    pub.reset_subscribers();
+    pub.update_subscribers();
+    CHECK_EQ(calls, 0);
+
+    pub.init_state.store(NodeImpl::InitState::kReady, std::memory_order_release);
+    pub.update_subscribers();
+    CHECK_EQ(calls, 1);
+  }
+
   TEST_CASE("detect_subscribers fires immediately when subscribers already present") {
     TestPublisher pub;
     pub.set_has_subs(true);
@@ -131,6 +148,57 @@ TEST_SUITE("impl-PublisherImpl") {
     pub.update_subscribers();
     CHECK(old_count == 2);
     CHECK(new_count == 2);
+  }
+
+  TEST_CASE("DDS callback replacement cancels queued notifications during synchronous replay") {
+    for (auto type : {TransportType::kDds, TransportType::kDdsc, TransportType::kDdsr}) {
+      MessageLoop loop;
+      TestPublisher pub;
+      pub.transport_type = type;
+      REQUIRE(pub.attach(&loop));
+      int old_count = 0;
+      int new_count = 0;
+      pub.detect_subscribers([&](bool) { ++old_count; });
+      pub.set_has_subs(true);
+      pub.update_subscribers();
+      REQUIRE_EQ(loop.get_task_count(), 1U);
+
+      pub.detect_subscribers([&loop, &new_count, calls = 0](bool subscribed) mutable {
+        CHECK_EQ(++calls, 1);
+        new_count += subscribed ? 1 : -1;
+        if (subscribed) {
+          CHECK(loop.spin_once(false));
+        }
+      });
+
+      CHECK_EQ(old_count, 0);
+      CHECK_EQ(new_count, 1);
+      pub.set_has_subs(false);
+      pub.update_subscribers();
+      REQUIRE(loop.spin_once(false));
+      CHECK_EQ(new_count, 0);
+    }
+  }
+
+  TEST_CASE("clearing an active DDS callback also cancels its queued disconnect") {
+    MessageLoop loop;
+    TestPublisher pub;
+    pub.transport_type = TransportType::kDds;
+    REQUIRE(pub.attach(&loop));
+    pub.set_has_subs(true);
+    pub.update_subscribers();
+
+    int count = 0;
+    pub.detect_subscribers([&](bool connected) {
+      ++count;
+      if (connected) {
+        pub.set_has_subs(false);
+        pub.update_subscribers();
+        pub.detect_subscribers(nullptr);
+        CHECK(loop.spin_once(false));
+      }
+    });
+    CHECK_EQ(count, 1);
   }
 
   TEST_CASE("detect_subscribers can clear a callback while already subscribed") {

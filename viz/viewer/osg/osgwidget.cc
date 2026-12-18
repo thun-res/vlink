@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+// OsgWidget
 OsgWidget::OsgWidget(QWidget* parent) : QOpenGLWidget{parent} {
   // QSurfaceFormat format = QSurfaceFormat::defaultFormat();
   // format.setRenderableType(QSurfaceFormat::OpenGL);

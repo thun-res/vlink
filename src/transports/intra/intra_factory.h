@@ -34,6 +34,7 @@
 
 #include "./base/message_loop.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./transports/intra_transport.h"
 
 namespace vlink {
@@ -73,6 +74,8 @@ class IntraFactory final : public AbstractFactory<IntraID> {
 // IntraNode
 class IntraNode final : public AbstractObject<IntraID>, public std::enable_shared_from_this<IntraNode> {
  public:
+  using AbstractObject<IntraID>::extract_req_resp_callback;
+
   explicit IntraNode(const IntraID&);
 
   ~IntraNode() override;
@@ -85,8 +88,9 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
   bool publish(IntraType type, uint32_t channel, const IntraData& intra_data);
 
-  bool call(NodeImpl* requester, IntraType type, uint32_t channel, const Bytes& req_data,
-            NodeImpl::MsgCallback&& callback = nullptr, bool inline_if_same_thread = false);
+  bool call(NodeImpl* requester, IntraType type, uint64_t token, const Bytes& req_data,
+            NodeImpl::MsgCallback&& callback = nullptr, bool inline_if_same_thread = false,
+            AckManager::RequestPtr ack_request = nullptr);
 
   [[nodiscard]] bool has_subscribers() const noexcept { return has_subscribers_.load(std::memory_order_acquire); }
 
@@ -112,8 +116,9 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
   template <typename DataT>
   void deliver_data(MessageLoop* target_loop, uint32_t channel, const DataT& data);
 
-  void deliver_request(NodeImpl* server, NodeImpl* requester, MessageLoop* target_loop, const Bytes& request,
-                       const NodeImpl::MsgCallback& callback);
+  bool deliver_request(NodeImpl* server, uint64_t server_token, NodeImpl* requester, uint64_t token,
+                       MessageLoop* target_loop, const Bytes& request, NodeImpl::MsgCallback&& callback,
+                       AckManager::RequestPtr&& ack_request);
 
   IntraPipeline* pipeline_{nullptr};
   std::atomic_bool has_subscribers_{false};

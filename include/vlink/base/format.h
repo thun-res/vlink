@@ -130,7 +130,7 @@ namespace format {
 
 namespace detail {
 
-using Traits::detail::RemoveCvref;
+using Traits::RemoveCvref;
 
 template <typename TypeT, typename = void>
 struct IsOutputIteratorImpl final : std::false_type {};
@@ -244,15 +244,15 @@ struct HasFormatAs final : std::false_type {};
 template <typename TypeT>
 struct HasFormatAs<TypeT, std::void_t<decltype(format_as(std::declval<const TypeT&>()))>> final : std::true_type {};
 
-VLINK_EXPORT inline size_t format_uint_to(char* buf, unsigned value) noexcept;
+inline size_t format_uint_to(char* buf, unsigned value) noexcept;
 
-VLINK_EXPORT inline size_t format_int_to(char* buf, int value) noexcept;
+inline size_t format_int_to(char* buf, int value) noexcept;
 
-VLINK_EXPORT inline size_t format_ulong_long_to(
-    char* buf, unsigned long long value) noexcept;  // NOLINT(runtime/int,google-runtime-int)
+inline size_t format_ulong_long_to(char* buf,
+                                   unsigned long long value) noexcept;  // NOLINT(runtime/int,google-runtime-int)
 
-VLINK_EXPORT inline size_t format_long_long_to(char* buf,
-                                               long long value) noexcept;  // NOLINT(runtime/int,google-runtime-int)
+inline size_t format_long_long_to(char* buf,
+                                  long long value) noexcept;  // NOLINT(runtime/int,google-runtime-int)
 
 VLINK_EXPORT size_t format_pointer_to(char* buf, const void* ptr) noexcept;
 
@@ -295,8 +295,7 @@ VLINK_EXPORT const char* parse_spec_ref(const char* p, const char* end, int& ref
 VLINK_EXPORT const char* parse_format_spec(const char* p, const char* end, FormatSpec& spec) noexcept;
 
 // NOLINTNEXTLINE(runtime/int,google-runtime-int)
-VLINK_EXPORT inline size_t format_base_digits_to(char (&buf)[64], unsigned long long value, unsigned base_bits,
-                                                 bool upper) noexcept;
+inline size_t format_base_digits_to(char (&buf)[64], unsigned long long value, unsigned base_bits, bool upper) noexcept;
 
 class VLINK_EXPORT StringWriter {
  public:

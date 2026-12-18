@@ -51,7 +51,11 @@ void IntraPublisherImpl::init() {
   PublisherImpl::update_subscribers();
 }
 
-void IntraPublisherImpl::deinit() { object_->remove_impl(this); }
+void IntraPublisherImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+}
 
 const Transport* IntraPublisherImpl::get_transport() const { return &transport_; }
 

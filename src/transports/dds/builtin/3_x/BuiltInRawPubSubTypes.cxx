@@ -73,13 +73,27 @@ bool BuiltInRawPubSubType::serialize(const void* const data, SerializedPayload_t
     ser.serialize_encapsulation();
     // Serialize the object.
     ser << *p_type;
-    ser.set_dds_cdr_options({0, 0});
   } catch (eprosima::fastcdr::exception::Exception& /*exception*/) {
     return false;
   }
 
   // Get the serialized length
-  payload.length = static_cast<uint32_t>(ser.get_serialized_data_length());
+  const uint32_t data_length = static_cast<uint32_t>(ser.get_serialized_data_length());
+  const uint32_t pad_bytes = (4U - (data_length & 3U)) & 3U;
+
+  if (pad_bytes > 0U) {
+    if (data_length < 4U || data_length > payload.max_size || pad_bytes > payload.max_size - data_length) {
+      return false;
+    }
+
+    for (uint32_t i = 0U; i < pad_bytes; ++i) {
+      payload.data[data_length + i] = 0U;
+    }
+
+    payload.data[3] = static_cast<uint8_t>(pad_bytes);
+  }
+
+  payload.length = data_length + pad_bytes;
   return true;
 }
 
@@ -115,9 +129,10 @@ uint32_t BuiltInRawPubSubType::calculate_serialized_size(const void* const data,
                                                         ? eprosima::fastcdr::CdrVersion::XCDRv1
                                                         : eprosima::fastcdr::CdrVersion::XCDRv2);
     size_t current_alignment{0};
-    return static_cast<uint32_t>(calculator.calculate_serialized_size(*static_cast<const ::vlink::BuiltInRaw*>(data),
-                                                                      current_alignment)) +
-           4U /*encapsulation*/;
+    const size_t serialized_size =
+        calculator.calculate_serialized_size(*static_cast<const ::vlink::BuiltInRaw*>(data), current_alignment) +
+        4U /*encapsulation*/;
+    return static_cast<uint32_t>((serialized_size + 3U) & ~size_t{3U});
   } catch (eprosima::fastcdr::exception::Exception& /*exception*/) {
     return 0;
   }

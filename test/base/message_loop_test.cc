@@ -28,17 +28,20 @@
 #include <doctest/doctest.h>
 
 #include <atomic>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/logger.h"
 #include "./base/timer.h"
 
 namespace {
@@ -114,9 +117,9 @@ class HookLoop final : public MessageLoop {
     MessageLoop::on_idle();
   }
 
-  void on_task_changed(Callback&& callback, uint32_t start_time) override {
+  void on_task_changed(Callback&& callback, TaskInfo info) override {
     dispatch_count.fetch_add(1, std::memory_order_acq_rel);
-    MessageLoop::on_task_changed(std::move(callback), start_time);
+    MessageLoop::on_task_changed(std::move(callback), info);
   }
 
   std::atomic<int> begin_count{0};
@@ -354,24 +357,23 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("get_task_count returns pending count") {
+    std::promise<void> started;
     MessageLoop loop;
+    std::promise<void> release;
     CHECK_EQ(loop.get_task_count(), 0u);
-    loop.async_run();
+    REQUIRE(loop.async_run());
 
-    std::atomic<bool> gate{false};
-    loop.post_task([&gate] {
-      while (!gate.load()) {
-        std::this_thread::yield();
-      }
-    });
-    std::this_thread::sleep_for(10ms);
+    REQUIRE(loop.post_task([&started, gate = release.get_future()] {
+      started.set_value();
+      gate.wait();
+    }));
+    REQUIRE(started.get_future().wait_for(2s) == std::future_status::ready);
 
-    loop.post_task([] {});
-    loop.post_task([] {});
-    std::this_thread::sleep_for(5ms);
-    CHECK(loop.get_task_count() >= 2u);
+    CHECK(loop.post_task([] {}));
+    CHECK(loop.post_task([] {}));
+    CHECK_EQ(loop.get_task_count(), 2u);
 
-    gate.store(true);
+    release.set_value();
     loop.wait_for_idle();
     loop.quit();
     loop.wait_for_quit();
@@ -443,11 +445,12 @@ TEST_SUITE("base-MessageLoop") {
 
   TEST_CASE("wait_for_quit with timeout returns false while loop runs") {
     MessageLoop loop;
-    loop.async_run();
+    REQUIRE(loop.async_run());
+    CHECK_FALSE(loop.wait_for_quit(0));
     CHECK_FALSE(loop.wait_for_quit(50));
 
     loop.quit();
-    loop.wait_for_quit();
+    CHECK(loop.wait_for_quit());
   }
 
   TEST_CASE("wait helpers reject being called from the loop thread when check is enabled") {
@@ -642,11 +645,23 @@ TEST_SUITE("base-MessageLoop") {
 
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!loop.is_running() && std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(1ms);
+      std::this_thread::yield();
     }
 
-    CHECK(loop.is_running());
-    loop.quit();
+    if (!loop.is_running()) {
+      CHECK(loop.post_task([&loop]() { loop.quit(); }));
+      t.join();
+      FAIL("MessageLoop did not start within the deadline");
+    }
+
+    CHECK(loop.quit());
+    const bool exited = loop.wait_for_quit(2000);
+    CHECK(exited);
+
+    if (!exited) {
+      loop.quit(true);
+    }
+
     t.join();
     CHECK_FALSE(loop.is_running());
   }
@@ -712,52 +727,126 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_FALSE(idle_ran.load());
   }
 
-  TEST_CASE("kPriorityType dispatches tasks in priority order") {
+  TEST_CASE("manual spin_once releases its busy state on exceptional exits") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      MessageLoop loop(type);
+      REQUIRE(loop.post_task([] { throw std::runtime_error("task failed"); }));
+      CHECK_THROWS_AS(loop.spin_once(false), std::runtime_error);
+      CHECK(loop.wait_for_idle(0));
+
+      REQUIRE(loop.post_task([&] { loop.quit(true); }));
+      CHECK_FALSE(loop.spin_once(false));
+      CHECK(loop.wait_for_idle(0));
+    }
+  }
+
+  TEST_CASE("nested spin_once keeps the outer callback busy") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      MessageLoop loop(type);
+
+      REQUIRE(loop.post_task([&] {
+        CHECK(loop.spin_once(false));
+        CHECK(loop.is_busy());
+        CHECK_FALSE(loop.wait_for_idle(0, false));
+        loop.quit();
+      }));
+
+      REQUIRE(loop.run());
+      CHECK_FALSE(loop.is_busy());
+    }
+  }
+
+  TEST_CASE("priority spin_once dispatches only the initial snapshot in priority order") {
     MessageLoop loop(MessageLoop::kPriorityType);
-    std::atomic<bool> gate{false};
     std::vector<int> order;
-    std::mutex mtx;
 
-    loop.async_run();
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(1); }, MessageLoop::kLowestPriority));
+    REQUIRE(loop.post_task_with_priority(
+        [&] {
+          order.push_back(3);
+          CHECK(loop.post_task_with_priority([&] { order.push_back(4); }, MessageLoop::kHighestPriority));
+        },
+        MessageLoop::kHighestPriority));
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(2); }, MessageLoop::kNormalPriority));
 
-    loop.post_task([&gate] {
-      while (!gate.load()) {
-        std::this_thread::yield();
+    REQUIRE(loop.spin_once(false));
+    CHECK((order == std::vector<int>{3, 2, 1}));
+    REQUIRE(loop.spin_once(false));
+    CHECK((order == std::vector<int>{3, 2, 1, 4}));
+  }
+
+  TEST_CASE("priority loop admits only more urgent arrivals into a running batch") {
+    MessageLoop loop(MessageLoop::kPriorityType);
+    std::vector<int> order;
+    PostTaskOptions options;
+    options.drop_policy = TaskDropPolicy::kProtected;
+
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(3); }, 100));
+    REQUIRE(loop.post_task_with_priority(
+        [&] {
+          order.push_back(1);
+          CHECK(loop.post_task_with_priority([&] { order.push_back(5); }, 50));
+          CHECK(loop.post_task_with_priority([&] { order.push_back(4); }, 100));
+          auto urgent = loop.post_task_with_priority_handle([&] { order.push_back(2); }, 200, options);
+          CHECK_EQ(urgent.state(), TaskExecutionState::kQueued);
+        },
+        300));
+
+    loop.register_idle_handler([&] {
+      order.push_back(0);
+
+      if (loop.get_task_count() == 0U) {
+        loop.quit();
       }
     });
-    std::this_thread::sleep_for(20ms);
+    REQUIRE(loop.run());
+    CHECK((order == std::vector<int>{1, 2, 3, 0, 4, 5, 0}));
+  }
 
-    loop.post_task_with_priority(
-        [&order, &mtx] {
-          std::lock_guard lk(mtx);
+  TEST_CASE("priority loop bounds urgent arrivals in small and large batches") {
+    for (int batch_size : {2, 10}) {
+      MessageLoop loop(MessageLoop::kPriorityType);
+      int original = 0;
+      int urgent = 0;
+
+      for (int i = 1; i < batch_size; ++i) {
+        REQUIRE(loop.post_task_with_priority([&] { ++original; }, 10));
+      }
+
+      REQUIRE(loop.post_task_with_priority(
+          [&] {
+            ++original;
+
+            for (int i = 0; i < 11; ++i) {
+              CHECK(loop.post_task_with_priority([&] { ++urgent; }, 100));
+            }
+          },
+          200));
+
+      loop.register_idle_handler([&loop] { loop.quit(); });
+      REQUIRE(loop.run());
+      CHECK_EQ(original, batch_size);
+      CHECK_EQ(urgent, batch_size == 2 ? 2 : 8);
+    }
+  }
+
+  TEST_CASE("graceful quit finishes the priority batch without admitting urgent arrivals") {
+    MessageLoop loop(MessageLoop::kPriorityType);
+    std::vector<int> order;
+    TaskHandle late;
+
+    REQUIRE(loop.post_task_with_priority([&] { order.push_back(2); }, 10));
+    REQUIRE(loop.post_task_with_priority(
+        [&] {
           order.push_back(1);
+          late = loop.post_task_with_priority_handle([&] { order.push_back(3); }, 300);
+          loop.quit(false);
         },
-        MessageLoop::kLowestPriority);
+        200));
 
-    loop.post_task_with_priority(
-        [&order, &mtx] {
-          std::lock_guard lk(mtx);
-          order.push_back(3);
-        },
-        MessageLoop::kHighestPriority);
-
-    loop.post_task_with_priority(
-        [&order, &mtx] {
-          std::lock_guard lk(mtx);
-          order.push_back(2);
-        },
-        MessageLoop::kNormalPriority);
-
-    gate.store(true);
-    loop.wait_for_idle();
-
-    REQUIRE_EQ(order.size(), 3u);
-    CHECK_EQ(order[0], 3);
-    CHECK_EQ(order[1], 2);
-    CHECK_EQ(order[2], 1);
-
-    loop.quit();
-    loop.wait_for_quit();
+    REQUIRE(loop.run());
+    CHECK((order == std::vector<int>{1, 2}));
+    CHECK_EQ(late.state(), TaskExecutionState::kDropped);
   }
 
   TEST_CASE("post_task_with_priority on kNormalType returns false") {
@@ -819,6 +908,58 @@ TEST_SUITE("base-MessageLoop") {
 
     loop.quit();
     loop.wait_for_quit();
+  }
+
+  TEST_CASE("lockfree idle fires at timer check boundaries with a stopped timer") {
+    for (int count : {63, 64, 65, 128}) {
+      CAPTURE(count);
+      int calls = 0;
+      int idle_at = -1;
+      MessageLoop loop(MessageLoop::kLockfreeType);
+      Timer timer(&loop, 1000, Timer::kInfinite, [] {});
+      loop.register_idle_handler([&] {
+        idle_at = calls;
+        loop.quit();
+      });
+
+      for (int i = 0; i < count; ++i) {
+        REQUIRE(loop.post_task([&calls] { ++calls; }));
+      }
+
+      REQUIRE(loop.async_run());
+      const bool stopped = loop.wait_for_quit(1000);
+
+      if (!stopped) {
+        loop.quit();
+        loop.wait_for_quit();
+      }
+
+      CHECK(stopped);
+      CHECK_EQ(idle_at, count);
+    }
+  }
+
+  TEST_CASE("lockfree self-posting tasks allow due timers to run before the queue empties") {
+    MessageLoop loop(MessageLoop::kLockfreeType);
+    int count = 0;
+    int fired_at = -1;
+    Timer timer(&loop, 0, 1, [&count, &fired_at] { fired_at = count; });
+    std::function<void()> task = [&loop, &count, &task] {
+      if (++count < 1024) {
+        REQUIRE(loop.post_task(task));
+      }
+    };
+
+    timer.start();
+    std::this_thread::sleep_for(1ms);
+    REQUIRE(loop.post_task(task));
+
+    while (count < 1024) {
+      REQUIRE(loop.spin_once(false));
+    }
+
+    CHECK(fired_at > 0);
+    CHECK(fired_at < 1024);
   }
 
   TEST_CASE("kLockfreeType basic post_task round-trip") {
@@ -1337,6 +1478,10 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("due timer reuses a full queue's droppable slot") {
+    bool quit = false;
+    SUBCASE("dispatch the timer on the next spin") {}
+    SUBCASE("quit from the timer warning") { quit = true; }
+
     for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType}) {
       SmallQueueLoop loop(type);
       int timer_calls = 0;
@@ -1348,10 +1493,23 @@ TEST_SUITE("base-MessageLoop") {
         timer.start();
       }));
 
-      CHECK(loop.spin_once(false));
-      CHECK_EQ(loop.get_task_count(), 1U);
-      CHECK(loop.spin_once(false));
-      CHECK_EQ(timer_calls, 1);
+      const auto level = Logger::get_console_level();
+      Logger::set_console_level(Logger::kWarn);
+      Logger::register_console_handler([&loop, quit](Logger::Level, std::string_view) {
+        (void)loop.get_task_count();
+        if (quit) {
+          loop.quit(true);
+        }
+      });
+      const bool spun = loop.spin_once(false);
+      Logger::register_console_handler(nullptr);
+      Logger::set_console_level(level);
+      CHECK_EQ(spun, !quit);
+      CHECK_EQ(loop.get_task_count(), quit ? 0U : 1U);
+      if (!quit) {
+        CHECK(loop.spin_once(false));
+      }
+      CHECK_EQ(timer_calls, quit ? 0 : 1);
       CHECK_EQ(task_calls, 0);
     }
   }
@@ -1448,20 +1606,55 @@ TEST_SUITE("base-MessageLoop") {
     }
   }
 
+  TEST_CASE("quit does not claim queued tasks while notifying a subclass") {
+    struct QuitLoop final : MessageLoop {
+      std::mutex mtx;
+      ConditionVariable cv;
+
+      explicit QuitLoop(Type type) : MessageLoop(type) { register_quit_condition(mtx, cv); }
+    };
+
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
+      QuitLoop loop(type);
+      int idle_calls = 0;
+      loop.register_idle_handler([&idle_calls] { ++idle_calls; });
+      const auto task = loop.post_task_handle([] {});
+      loop.register_begin_handler(
+          [&loop] { CHECK(common_test::wait_until([&loop] { return loop.is_ready_to_quit(); }, 2s)); });
+
+      std::unique_lock lock(loop.mtx);
+      REQUIRE(loop.async_run());
+      auto quit = std::async(std::launch::async, [&loop] { return loop.quit(); });
+      CHECK(loop.wait_for_quit(3000));
+      CHECK_FALSE(loop.async_run());
+      lock.unlock();
+      CHECK(quit.get());
+      CHECK_EQ(task.state(), TaskExecutionState::kDropped);
+      CHECK_EQ(idle_calls, 0);
+      loop.register_begin_handler([] {});
+      REQUIRE(loop.async_run());
+      CHECK(loop.quit());
+      CHECK(loop.wait_for_quit(3000));
+    }
+  }
+
   TEST_CASE("quit force=false waits for current task to finish") {
+    std::promise<void> started;
     MessageLoop loop;
-    loop.async_run();
+    std::promise<void> release;
+    REQUIRE(loop.async_run());
 
-    std::atomic<bool> done{false};
-    loop.post_task([&done] {
-      std::this_thread::sleep_for(60ms);
-      done.store(true, std::memory_order_release);
+    auto task = loop.post_task_handle([&started, gate = release.get_future()] {
+      started.set_value();
+      gate.wait();
     });
-    std::this_thread::sleep_for(20ms);
+    REQUIRE(started.get_future().wait_for(2s) == std::future_status::ready);
 
-    loop.quit(false);
-    loop.wait_for_quit();
-    CHECK(done.load());
+    CHECK(loop.quit(false));
+    CHECK_EQ(task.state(), TaskExecutionState::kRunning);
+    release.set_value();
+    CHECK(loop.wait_for_quit(2000));
+    CHECK_EQ(task.state(), TaskExecutionState::kCompleted);
   }
 
   TEST_CASE("synchronous run drops the remaining batch and can restart after an exception") {
@@ -1484,13 +1677,55 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(protected_task.state(), TaskExecutionState::kDropped);
 
     loop.register_idle_handler([] { throw std::runtime_error("idle failed"); });
-    CHECK_THROWS_AS(loop.run(), std::runtime_error);
+    std::thread runner([&loop] { CHECK_THROWS_AS(loop.run(), std::runtime_error); });
+    runner.join();
     REQUIRE_FALSE(loop.is_running());
     CHECK_FALSE(loop.is_busy());
 
     loop.register_idle_handler(nullptr);
     REQUIRE(loop.post_task([&loop] { loop.quit(); }));
+    CHECK_FALSE(loop.wait_for_idle(0));
     CHECK(loop.run());
+  }
+
+  TEST_CASE("a failed run drains lockfree tasks behind an unfinished publication") {
+    struct Gate final {
+      std::promise<void> entered;
+      std::promise<void> release;
+      bool armed{false};
+    } gate;
+
+    struct Callback final {
+      Gate& gate;
+
+      explicit Callback(Gate& state) : gate(state) {}
+
+      Callback(Callback&& other) noexcept : gate(other.gate) {
+        if (std::exchange(gate.armed, false)) {
+          gate.entered.set_value();
+          (void)gate.release.get_future().wait_for(std::chrono::seconds(5));
+        }
+      }
+
+      void operator()() const {}
+    };
+
+    MessageLoop loop(MessageLoop::kLockfreeType);
+    REQUIRE(loop.post_task([] { throw std::runtime_error("task failed"); }));
+    MessageLoop::Callback callback{Callback(gate)};
+    gate.armed = true;
+    auto post = std::async(std::launch::async, [&loop, &callback] { return loop.post_task(std::move(callback)); });
+    REQUIRE(gate.entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    const auto queued = loop.post_task_handle([] {});
+    auto run = std::async(std::launch::async, [&loop] { return loop.run(); });
+    CHECK(common_test::wait_until([&loop, &run] {
+      return loop.is_ready_to_quit() || run.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }));
+    gate.release.set_value();
+    CHECK(post.get());
+    CHECK_THROWS_AS(run.get(), std::runtime_error);
+    CHECK_EQ(queued.state(), TaskExecutionState::kDropped);
+    CHECK_EQ(loop.get_task_count(), 0U);
   }
 
   TEST_CASE("quit force=true drops remaining queued tasks") {
@@ -1537,6 +1772,60 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(exec_count.load(), 1);
     loop.quit();
     loop.wait_for_quit();
+  }
+
+  TEST_CASE("exec_task rejects cancellation before dispatch without displacing pending work") {
+    SmallQueueLoop loop(MessageLoop::kNormalType);
+    loop.set_strategy(MessageLoop::kPopStrategy);
+    auto pending = loop.post_task_handle([] {});
+    CancellationSource source;
+    auto task = loop.exec_task({}, [] {}, source.token());
+    source.request_cancel();
+    CHECK_FALSE(task.dispatch());
+    auto delayed = loop.exec_task(Schedule::Config{100}, [] { return true; }, source.token());
+    CHECK_FALSE(delayed.dispatch());
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(pending.state(), TaskExecutionState::kCompleted);
+  }
+
+  TEST_CASE("cancelled delayed work cannot displace a queued task when it falls due") {
+    SmallQueueLoop loop(MessageLoop::kNormalType);
+    loop.set_strategy(MessageLoop::kPopStrategy);
+    CancellationSource source;
+    REQUIRE(loop.exec_task(Schedule::Config{1}, [] { FAIL("cancelled task ran"); }, source.token()).dispatch());
+    source.request_cancel();
+
+    TaskHandle pending;
+    REQUIRE(loop.post_task([&] { pending = loop.post_task_handle([] {}); }));
+    std::this_thread::sleep_for(5ms);
+    REQUIRE(loop.spin_once(false));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(pending.state(), TaskExecutionState::kCompleted);
+  }
+
+  TEST_CASE("exec_task skips the entire chain when cancelled after dispatch") {
+    MessageLoop loop;
+    CancellationSource source;
+    auto task = loop.exec_task({}, [] { return false; }, source.token());
+    task.on_else([] { FAIL("cancelled continuation ran"); });
+    REQUIRE(task.dispatch());
+    source.request_cancel();
+    CHECK(loop.spin_once(false));
+  }
+
+  TEST_CASE("release_cancelled_timers releases only cancelled delayed work") {
+    MessageLoop loop;
+    CancellationSource source;
+    auto cancelled = std::make_shared<int>(0);
+    auto active = std::make_shared<int>(0);
+    const Schedule::Config delay(60000);
+    REQUIRE(loop.exec_task(delay, [cancelled] { ++*cancelled; }, source.token()).dispatch());
+    REQUIRE(loop.exec_task(delay, [active] { ++*active; }).dispatch());
+
+    source.request_cancel();
+    loop.release_cancelled_timers();
+    CHECK_EQ(cancelled.use_count(), 1);
+    CHECK_EQ(active.use_count(), 2);
   }
 
   TEST_CASE("exec_task void callback is valid and runs") {
@@ -1622,23 +1911,15 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("on_task_timeout override fires for slow dispatched tasks") {
-    TimeoutLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> gate{false};
-    loop.post_task([&gate] {
-      std::this_thread::sleep_for(30ms);
-      gate.store(true, std::memory_order_release);
-    });
-    std::this_thread::sleep_for(2ms);
-
     std::atomic<bool> late_ran{false};
-    loop.post_task([&late_ran] { late_ran.store(true, std::memory_order_release); });
+    TimeoutLoop loop;
+    REQUIRE(loop.post_task([&late_ran] { late_ran.store(true); }));
+    std::this_thread::sleep_for(10ms);
 
-    loop.wait_for_idle(1000);
-    CHECK(gate.load());
-    CHECK(loop.timeout_count.load() >= 1);
-    CHECK(loop.last_elapsed.load() >= 5U);
+    REQUIRE(loop.async_run());
+    CHECK(loop.wait_for_idle(1000));
+    CHECK_EQ(loop.timeout_count.load(), 1);
+    CHECK(loop.last_elapsed.load() > loop.get_max_elapsed_time());
     CHECK_FALSE(late_ran.load());
 
     loop.quit();

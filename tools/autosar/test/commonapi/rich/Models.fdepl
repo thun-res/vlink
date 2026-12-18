@@ -1,0 +1,21 @@
+import "platform:/plugin/org.genivi.commonapi.someip/deployment/CommonAPI-4-SOMEIP_deployment_spec.fdepl"
+import "Models.fidl"
+
+define org.genivi.commonapi.someip.deployment for interface interop.Models {
+    SomeIpServiceID = 0x5241
+    union Choice {
+        SomeIpUnionLengthWidth = 2
+        SomeIpUnionTypeWidth = 1
+        SomeIpUnionDefaultOrder = true
+    }
+    struct Advanced {
+        SomeIpStructLengthWidth = 2
+        title { SomeIpStringEncoding = utf16be SomeIpStringLengthWidth = 2 }
+        samples { SomeIpArrayLengthWidth = 4 SomeIpArrayMaxLength = 2 }
+    }
+    method transform { SomeIpMethodID = 7 SomeIpReliable = false }
+    method metadata { SomeIpMethodID = 8 SomeIpReliable = false }
+}
+define org.genivi.commonapi.someip.deployment for provider as ModelsProvider {
+    instance interop.Models { InstanceId = "interop.Models" SomeIpInstanceID = 1 }
+}

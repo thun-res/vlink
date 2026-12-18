@@ -46,7 +46,7 @@ if {
     printf '> 面向自动驾驶与具身智能的高性能通信中间件\n\n'
     printf '一套类型安全的统一 API 覆盖进程内、共享内存、车载以太网与跨机网络，'
     printf '更换通信后端仅需修改 URL 前缀，业务代码无需改动。\n\n'
-    printf '当前支持 **10 种传输后端**、**15 种序列化格式**、**3 种通信模型**与 '
+    printf '当前支持 **11 种传输后端**、**15 种序列化格式**、**3 种通信模型**与 '
     printf '**6 个核心原语**，并提供安全加密、录制回放、服务发现、命令行工具及 '
     printf 'Foxglove / Rerun 可视化桥接。\n\n'
 
@@ -61,7 +61,7 @@ if {
     printf '| 报告 | 摘要 | 完整报告 |\n'
     printf '| --- | --- | --- |\n'
     printf -- '| 🚀 性能基准 | [Benchmarks](Benchmarks) | [%s/bench/](%s/bench/) |\n' "$pages_url" "$pages_url"
-    printf -- '| VLink 2.4.0 与 ROS 2 Humble 基准评测 | — | [在线查看](%s/perf/vlink_vs_ros2_report.html) |\n' "$pages_url"
+    printf -- '| VLink 2.5.0 与 ROS 2 Humble 基准评测 | — | [在线查看](%s/perf/vlink_vs_ros2_report.html) |\n' "$pages_url"
     printf -- '| 🧪 代码覆盖率 | [Coverage](Coverage) | [%s/coverage/](%s/coverage/) |\n\n' "$pages_url" "$pages_url"
 
     printf '## 🧭 资源\n\n'

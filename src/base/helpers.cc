@@ -119,7 +119,7 @@ struct HasFloatToChars<FloatT, std::void_t<decltype(std::to_chars(std::declval<c
                                                                   std::declval<FloatT>(), CharsFormat::general, 6))>>
     final : std::true_type {};
 
-#ifdef __QNX__
+#if defined(__QNX__) || defined(__ANDROID__)
 template <typename FloatT>
 constexpr bool kUseFloatToChars = HasFloatToChars<FloatT>::value && !std::is_same_v<FloatT, long double>;
 #else
@@ -392,14 +392,16 @@ std::string_view trim_string_view(std::string_view str) noexcept {
   return str.substr(start, end - start);
 }
 
-[[maybe_unused]] static size_t decode_utf8_code_point(const std::string& input, size_t index,
-                                                      uint32_t& code_point) noexcept {
+static size_t decode_utf8_code_point(std::string_view input, size_t index, uint32_t& code_point) noexcept {
   const auto lead = static_cast<unsigned char>(input[index]);
   size_t extra = 0;
 
-  if (lead < 0x80U) {
+  if VLIKELY (lead < 0x80U) {
     code_point = lead;
-  } else if ((lead & 0xE0U) == 0xC0U) {
+    return 1U;
+  }
+
+  if ((lead & 0xE0U) == 0xC0U) {
     code_point = lead & 0x1FU;
     extra = 1;
   } else if ((lead & 0xF0U) == 0xE0U) {
@@ -412,7 +414,7 @@ std::string_view trim_string_view(std::string_view str) noexcept {
     return 0;
   }
 
-  if VUNLIKELY (index + extra >= input.size()) {
+  if VUNLIKELY (extra >= input.size() - index) {
     return 0;
   }
 
@@ -436,6 +438,29 @@ std::string_view trim_string_view(std::string_view str) noexcept {
   return extra + 1;
 }
 
+bool is_valid_utf8(const uint8_t* data, size_t size, size_t maximum) noexcept {
+  if VUNLIKELY (!data) {
+    return size == 0U;
+  }
+
+  const std::string_view input(reinterpret_cast<const char*>(data), size);
+  size_t index = 0;
+
+  while (index < size && maximum > 0U) {
+    uint32_t code_point = 0;
+    const size_t consumed = decode_utf8_code_point(input, index, code_point);
+
+    if VUNLIKELY (consumed == 0U) {
+      return false;
+    }
+
+    index += consumed;
+    --maximum;
+  }
+
+  return index == size;
+}
+
 [[maybe_unused]] static void encode_utf8_code_point(uint32_t code_point, std::string& dest) noexcept {
   if (code_point < 0x80U) {
     dest.push_back(static_cast<char>(code_point));
@@ -456,25 +481,14 @@ std::string_view trim_string_view(std::string_view str) noexcept {
 
 std::wstring string_to_wstring(const std::string& input) noexcept {
 #ifdef _WIN32
-  std::wstring dest;
-  int length = ::MultiByteToWideChar(CP_UTF8, 0, input.c_str(), input.size(), nullptr, 0);
+  const int length = ::MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
 
   if VUNLIKELY (length <= 0) {
-    return dest;
+    return {};
   }
 
-  auto* buffer = new (std::nothrow) WCHAR[length + 1];
-
-  if VUNLIKELY (!buffer) {
-    return dest;
-  }
-
-  ::MultiByteToWideChar(CP_UTF8, 0, input.c_str(), input.size(), buffer, length);
-
-  buffer[length] = '\0';
-  dest.append(buffer, length);
-  delete[] buffer;
-
+  std::wstring dest(static_cast<size_t>(length), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), dest.data(), length);
   return dest;
 #else
   std::wstring dest(input.size(), L'\0');
@@ -500,25 +514,16 @@ std::wstring string_to_wstring(const std::string& input) noexcept {
 
 std::string wstring_to_string(const std::wstring& input) noexcept {
 #ifdef _WIN32
-  std::string dest;
-  int length = ::WideCharToMultiByte(CP_UTF8, 0, input.c_str(), input.size(), nullptr, 0, nullptr, nullptr);
+  const int length =
+      ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr);
 
   if VUNLIKELY (length <= 0) {
-    return dest;
+    return {};
   }
 
-  auto* buffer = new (std::nothrow) char[length + 1];
-
-  if VUNLIKELY (!buffer) {
-    return dest;
-  }
-
-  ::WideCharToMultiByte(CP_UTF8, 0, input.c_str(), input.size(), buffer, length, nullptr, nullptr);
-
-  buffer[length] = '\0';
-  dest.append(buffer, length);
-  delete[] buffer;
-
+  std::string dest(static_cast<size_t>(length), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), dest.data(), length, nullptr,
+                        nullptr);
   return dest;
 #else
   std::string dest;

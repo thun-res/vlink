@@ -121,6 +121,7 @@ struct Grid final {
   double origin_x{0};
   double origin_y{0};
   double origin_z{0};
+  double origin_yaw{0};
   double resolution{0.1};
   uint32_t width{0};
   uint32_t height{0};

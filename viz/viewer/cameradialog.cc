@@ -42,7 +42,6 @@
 #include <QTimeZone>
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
 
 #include "./mainwindow.h"
@@ -319,7 +318,7 @@ static bool has_ffmpeg_payload(const vlink::zerocopy::CameraFrame& frame, FFmpeg
 }
 
 static bool make_qimage_copy(const uint8_t* data, int width, int height, size_t bytes_per_line, QImage::Format format,
-                             QImage& image) {
+                             QImage& image, bool swap_rgb = false) {
   if VUNLIKELY (!data || width <= 0 || height <= 0 || bytes_per_line == 0 ||
                 bytes_per_line > static_cast<size_t>(std::numeric_limits<int>::max())) {
     return false;
@@ -331,216 +330,8 @@ static bool make_qimage_copy(const uint8_t* data, int width, int height, size_t 
     return false;
   }
 
-  image = view.copy();
+  image = swap_rgb ? view.rgbSwapped() : view.copy();
   return !image.isNull();
-}
-
-static uint8_t clamp_u8(int value) { return static_cast<uint8_t>(std::clamp(value, 0, 255)); }
-
-static void yuv_to_rgb(uint8_t y, uint8_t u, uint8_t v, uint8_t* rgb) {
-  const int c = static_cast<int>(y) - 16;
-  const int d = static_cast<int>(u) - 128;
-  const int e = static_cast<int>(v) - 128;
-
-  rgb[0] = clamp_u8((298 * c + 409 * e + 128) >> 8);
-  rgb[1] = clamp_u8((298 * c - 100 * d - 208 * e + 128) >> 8);
-  rgb[2] = clamp_u8((298 * c + 516 * d + 128) >> 8);
-}
-
-static bool make_packed_yuv422_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
-  int width = 0;
-  int height = 0;
-
-  if VUNLIKELY (!get_camera_frame_image_size(frame, width, height) || (width % 2) != 0 ||
-                !has_camera_frame_payload(frame, 2)) {
-    return false;
-  }
-
-  image = QImage(width, height, QImage::Format_RGB888);
-
-  if VUNLIKELY (image.isNull()) {
-    return false;
-  }
-
-  const auto fmt = frame.format();
-  const uint8_t* src = frame.data();
-
-  for (int y = 0; y < height; ++y) {
-    auto* dst = image.scanLine(y);
-    const uint8_t* row = src + static_cast<size_t>(y) * static_cast<size_t>(width) * 2U;
-
-    for (int x = 0; x < width; x += 2) {
-      const uint8_t* p = row + static_cast<size_t>(x) * 2U;
-      uint8_t y0 = 0;
-      uint8_t y1 = 0;
-      uint8_t u = 0;
-      uint8_t v = 0;
-
-      if (fmt == vlink::zerocopy::CameraFrame::kFormatYuyv) {
-        y0 = p[0];
-        u = p[1];
-        y1 = p[2];
-        v = p[3];
-      } else if (fmt == vlink::zerocopy::CameraFrame::kFormatYvyu) {
-        y0 = p[0];
-        v = p[1];
-        y1 = p[2];
-        u = p[3];
-      } else if (fmt == vlink::zerocopy::CameraFrame::kFormatUyvy) {
-        u = p[0];
-        y0 = p[1];
-        v = p[2];
-        y1 = p[3];
-      } else {
-        v = p[0];
-        y0 = p[1];
-        u = p[2];
-        y1 = p[3];
-      }
-
-      yuv_to_rgb(y0, u, v, dst + static_cast<size_t>(x) * 3U);
-
-      if (x + 1 < width) {
-        yuv_to_rgb(y1, u, v, dst + static_cast<size_t>(x + 1) * 3U);
-      }
-    }
-  }
-
-  return true;
-}
-
-template <typename T>
-static bool make_normalized_gray_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image, int channels = 1) {
-  if VUNLIKELY (channels <= 0 || !has_camera_frame_payload(frame, sizeof(T) * static_cast<size_t>(channels))) {
-    return false;
-  }
-
-  int width = 0;
-  int height = 0;
-  get_camera_frame_image_size(frame, width, height);
-
-  const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
-  const size_t pixel_stride = static_cast<size_t>(channels) * sizeof(T);
-  const auto* data = frame.data();
-
-  double min_value = std::numeric_limits<double>::infinity();
-  double max_value = -std::numeric_limits<double>::infinity();
-
-  for (size_t i = 0; i < pixels; ++i) {
-    T sample{};
-
-    std::memcpy(&sample, data + i * pixel_stride, sizeof(T));
-
-    const double value = static_cast<double>(sample);
-
-    if VUNLIKELY (!std::isfinite(value)) {
-      continue;
-    }
-
-    min_value = std::min(min_value, value);
-    max_value = std::max(max_value, value);
-  }
-
-  if VUNLIKELY (!std::isfinite(min_value) || !std::isfinite(max_value)) {
-    return false;
-  }
-
-  image = QImage(width, height, QImage::Format_Grayscale8);
-
-  if VUNLIKELY (image.isNull()) {
-    return false;
-  }
-
-  const double range = max_value - min_value;
-  const bool use_half_scale = !std::isfinite(range);
-  const double half_range = use_half_scale ? (max_value * 0.5 - min_value * 0.5) : range;
-
-  for (int y = 0; y < height; ++y) {
-    auto* dst = image.scanLine(y);
-
-    for (int x = 0; x < width; ++x) {
-      T sample{};
-      const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
-
-      std::memcpy(&sample, data + index * pixel_stride, sizeof(T));
-
-      const double value = static_cast<double>(sample);
-
-      if VUNLIKELY (!std::isfinite(value)) {
-        dst[x] = 0;
-      } else if (half_range <= 0.0 || !std::isfinite(half_range)) {
-        dst[x] = 128;
-      } else {
-        const double delta = use_half_scale ? (value * 0.5 - min_value * 0.5) : (value - min_value);
-        const double normalized = std::clamp(delta / half_range, 0.0, 1.0);
-        dst[x] = clamp_u8(static_cast<int>(normalized * 255.0));
-      }
-    }
-  }
-
-  return true;
-}
-
-static bool make_rgb_planar_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
-  if VUNLIKELY (!has_camera_frame_payload(frame, 3)) {
-    return false;
-  }
-
-  int width = 0;
-  int height = 0;
-  get_camera_frame_image_size(frame, width, height);
-
-  const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
-  const auto* r = frame.data();
-  const auto* g = r + pixels;
-  const auto* b = g + pixels;
-
-  image = QImage(width, height, QImage::Format_RGB888);
-
-  if VUNLIKELY (image.isNull()) {
-    return false;
-  }
-
-  for (int y = 0; y < height; ++y) {
-    auto* dst = image.scanLine(y);
-    for (int x = 0; x < width; ++x) {
-      const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
-      dst[static_cast<size_t>(x) * 3U + 0U] = r[index];
-      dst[static_cast<size_t>(x) * 3U + 1U] = g[index];
-      dst[static_cast<size_t>(x) * 3U + 2U] = b[index];
-    }
-  }
-
-  return true;
-}
-
-static bool make_bgr888_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
-  if VUNLIKELY (!has_camera_frame_payload(frame, 3)) {
-    return false;
-  }
-
-  int width = 0;
-  int height = 0;
-  get_camera_frame_image_size(frame, width, height);
-
-  image = QImage(width, height, QImage::Format_RGB888);
-
-  if VUNLIKELY (image.isNull()) {
-    return false;
-  }
-
-  const auto* src = frame.data();
-  for (int y = 0; y < height; ++y) {
-    auto* dst = image.scanLine(y);
-    for (int x = 0; x < width; ++x) {
-      const size_t index = (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 3U;
-      dst[static_cast<size_t>(x) * 3U + 0U] = src[index + 2U];
-      dst[static_cast<size_t>(x) * 3U + 1U] = src[index + 1U];
-      dst[static_cast<size_t>(x) * 3U + 2U] = src[index + 0U];
-    }
-  }
-
-  return true;
 }
 
 static bool make_bgra8888_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
@@ -573,193 +364,50 @@ static bool make_bgra8888_qimage(const vlink::zerocopy::CameraFrame& frame, QIma
   return true;
 }
 
-static int bayer_color(const vlink::zerocopy::CameraFrame::Format format, int x, int y) {
-  const bool odd_x = (x & 1) != 0;
-  const bool odd_y = (y & 1) != 0;
-
-  switch (format) {
-    case vlink::zerocopy::CameraFrame::kFormatBayerRggb8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerRggb16:
-      return !odd_y ? (!odd_x ? 0 : 1) : (!odd_x ? 1 : 2);
-    case vlink::zerocopy::CameraFrame::kFormatBayerBggr8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerBggr16:
-      return !odd_y ? (!odd_x ? 2 : 1) : (!odd_x ? 1 : 0);
-    case vlink::zerocopy::CameraFrame::kFormatBayerGbrg8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerGbrg16:
-      return !odd_y ? (!odd_x ? 1 : 2) : (!odd_x ? 0 : 1);
-    default:
-      return !odd_y ? (!odd_x ? 1 : 0) : (!odd_x ? 2 : 1);
-  }
-}
-
-static uint8_t bayer_sample(const uint8_t* data, size_t index, bool is_16bit) {
-  if (!is_16bit) {
-    return data[index];
-  }
-
-  uint16_t value = 0;
-  std::memcpy(&value, data + index * sizeof(uint16_t), sizeof(uint16_t));
-  return static_cast<uint8_t>(value >> 8U);
-}
-
-static bool make_bayer_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
-  const bool is_16bit = frame.format() == vlink::zerocopy::CameraFrame::kFormatBayerRggb16 ||
-                        frame.format() == vlink::zerocopy::CameraFrame::kFormatBayerBggr16 ||
-                        frame.format() == vlink::zerocopy::CameraFrame::kFormatBayerGbrg16 ||
-                        frame.format() == vlink::zerocopy::CameraFrame::kFormatBayerGrbg16;
-
-  if VUNLIKELY (!has_camera_frame_payload(frame, is_16bit ? sizeof(uint16_t) : sizeof(uint8_t))) {
-    return false;
-  }
-
-  int width = 0;
-  int height = 0;
-  get_camera_frame_image_size(frame, width, height);
-
-  image = QImage(width, height, QImage::Format_RGB888);
-
-  if VUNLIKELY (image.isNull()) {
-    return false;
-  }
-
-  const auto* data = frame.data();
-  for (int y = 0; y < height; ++y) {
-    auto* dst = image.scanLine(y);
-    for (int x = 0; x < width; ++x) {
-      int sum[3] = {0, 0, 0};
-      int count[3] = {0, 0, 0};
-
-      for (int dy = -1; dy <= 1; ++dy) {
-        const int yy = y + dy;
-
-        if (yy < 0 || yy >= height) {
-          continue;
-        }
-
-        for (int dx = -1; dx <= 1; ++dx) {
-          const int xx = x + dx;
-
-          if (xx < 0 || xx >= width) {
-            continue;
-          }
-
-          const int color = bayer_color(frame.format(), xx, yy);
-          const size_t index = static_cast<size_t>(yy) * static_cast<size_t>(width) + static_cast<size_t>(xx);
-          sum[color] += bayer_sample(data, index, is_16bit);
-          ++count[color];
-        }
-      }
-
-      const size_t out = static_cast<size_t>(x) * 3U;
-      dst[out + 0U] = count[0] > 0 ? static_cast<uint8_t>(sum[0] / count[0]) : 0;
-      dst[out + 1U] = count[1] > 0 ? static_cast<uint8_t>(sum[1] / count[1]) : 0;
-      dst[out + 2U] = count[2] > 0 ? static_cast<uint8_t>(sum[2] / count[2]) : 0;
-    }
-  }
-
-  return true;
-}
-
 static bool make_camera_frame_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
+  using Camera = vlink::zerocopy::CameraFrame;
   int width = 0;
   int height = 0;
 
-  if VUNLIKELY (!get_camera_frame_image_size(frame, width, height)) {
+  if VUNLIKELY (!get_camera_frame_image_size(frame, width, height) || !has_camera_frame_payload(frame, 1)) {
     return false;
   }
 
-  switch (frame.format()) {
-    case vlink::zerocopy::CameraFrame::kFormatRgb888Packed:
-      return has_camera_frame_payload(frame, 3) &&
-             make_qimage_copy(frame.data(), width, height, static_cast<size_t>(width) * 3U, QImage::Format_RGB888,
-                              image);
-    case vlink::zerocopy::CameraFrame::kFormatBgr888Packed:
-      return make_bgr888_qimage(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatRgb888Planar:
-      return make_rgb_planar_qimage(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatRgba8888Packed:
-      return has_camera_frame_payload(frame, 4) &&
-             make_qimage_copy(frame.data(), width, height, static_cast<size_t>(width) * 4U, QImage::Format_RGBA8888,
-                              image);
-    case vlink::zerocopy::CameraFrame::kFormatBgra8888Packed:
-      return make_bgra8888_qimage(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatMono8:
-    case vlink::zerocopy::CameraFrame::kFormatUint8C1:
-      return has_camera_frame_payload(frame, 1) &&
-             make_qimage_copy(frame.data(), width, height, static_cast<size_t>(width), QImage::Format_Grayscale8,
-                              image);
-    case vlink::zerocopy::CameraFrame::kFormatUint8C2:
-      return make_normalized_gray_qimage<uint8_t>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatUint8C3:
-      return make_normalized_gray_qimage<uint8_t>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatUint8C4:
-      return make_normalized_gray_qimage<uint8_t>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatMono16:
-    case vlink::zerocopy::CameraFrame::kFormatUint16C1:
-      return make_normalized_gray_qimage<uint16_t>(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatUint16C2:
-      return make_normalized_gray_qimage<uint16_t>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatUint16C3:
-      return make_normalized_gray_qimage<uint16_t>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatUint16C4:
-      return make_normalized_gray_qimage<uint16_t>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatInt8C1:
-      return make_normalized_gray_qimage<int8_t>(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatInt8C2:
-      return make_normalized_gray_qimage<int8_t>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatInt8C3:
-      return make_normalized_gray_qimage<int8_t>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatInt8C4:
-      return make_normalized_gray_qimage<int8_t>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatInt16C1:
-      return make_normalized_gray_qimage<int16_t>(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatInt16C2:
-      return make_normalized_gray_qimage<int16_t>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatInt16C3:
-      return make_normalized_gray_qimage<int16_t>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatInt16C4:
-      return make_normalized_gray_qimage<int16_t>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatInt32C1:
-      return make_normalized_gray_qimage<int32_t>(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatInt32C2:
-      return make_normalized_gray_qimage<int32_t>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatInt32C3:
-      return make_normalized_gray_qimage<int32_t>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatInt32C4:
-      return make_normalized_gray_qimage<int32_t>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatFloat32C1:
-      return make_normalized_gray_qimage<float>(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatFloat32C2:
-      return make_normalized_gray_qimage<float>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatFloat32C3:
-      return make_normalized_gray_qimage<float>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatFloat32C4:
-      return make_normalized_gray_qimage<float>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatFloat64C1:
-      return make_normalized_gray_qimage<double>(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatFloat64C2:
-      return make_normalized_gray_qimage<double>(frame, image, 2);
-    case vlink::zerocopy::CameraFrame::kFormatFloat64C3:
-      return make_normalized_gray_qimage<double>(frame, image, 3);
-    case vlink::zerocopy::CameraFrame::kFormatFloat64C4:
-      return make_normalized_gray_qimage<double>(frame, image, 4);
-    case vlink::zerocopy::CameraFrame::kFormatYuyv:
-    case vlink::zerocopy::CameraFrame::kFormatYvyu:
-    case vlink::zerocopy::CameraFrame::kFormatUyvy:
-    case vlink::zerocopy::CameraFrame::kFormatVyuy:
-      return make_packed_yuv422_qimage(frame, image);
-    case vlink::zerocopy::CameraFrame::kFormatBayerRggb8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerBggr8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerGbrg8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerGrbg8:
-    case vlink::zerocopy::CameraFrame::kFormatBayerRggb16:
-    case vlink::zerocopy::CameraFrame::kFormatBayerBggr16:
-    case vlink::zerocopy::CameraFrame::kFormatBayerGbrg16:
-    case vlink::zerocopy::CameraFrame::kFormatBayerGrbg16:
-      return make_bayer_qimage(frame, image);
-    default:
-      return false;
+  const auto format = frame.format();
+
+  if (format == Camera::kFormatBgr888Packed || format == Camera::kFormatRgb888Packed) {
+    return has_camera_frame_payload(frame, 3) &&
+           make_qimage_copy(frame.data(), width, height, static_cast<size_t>(width) * 3U, QImage::Format_RGB888, image,
+                            format == Camera::kFormatBgr888Packed);
   }
+
+  if (format == Camera::kFormatRgba8888Packed) {
+    return has_camera_frame_payload(frame, 4) &&
+           make_qimage_copy(frame.data(), width, height, static_cast<size_t>(width) * 4U, QImage::Format_RGBA8888,
+                            image);
+  }
+
+  if (format == Camera::kFormatBgra8888Packed) {
+    return make_bgra8888_qimage(frame, image);
+  }
+
+  if ((format == Camera::kFormatMono8 || format == Camera::kFormatUint8C1) && width % 4 == 0) {
+    return make_qimage_copy(frame.data(), width, height, static_cast<size_t>(width), QImage::Format_Grayscale8, image);
+  }
+
+  if (format == Camera::kFormatMono8 || format == Camera::kFormatMono16 ||
+      (format >= Camera::kFormatUint8C1 && format <= Camera::kFormatFloat64C4)) {
+    image = QImage(width, height, QImage::Format_Grayscale8);
+    return !image.isNull() && frame.convert_to_gray8(image.bits(), static_cast<size_t>(image.bytesPerLine()));
+  }
+
+  if ((format >= Camera::kFormatYuyv && format <= Camera::kFormatRgb888Planar) ||
+      (format >= Camera::kFormatBayerRggb8 && format <= Camera::kFormatBayerGrbg16)) {
+    image = QImage(width, height, QImage::Format_RGB888);
+    return !image.isNull() && frame.convert_to_rgb888(image.bits(), static_cast<size_t>(image.bytesPerLine()));
+  }
+
+  return false;
 }
 
 static bool make_encoded_camera_frame_qimage(const vlink::zerocopy::CameraFrame& frame, QImage& image) {
@@ -1125,6 +773,7 @@ class CameraLabel : public QLabel {
   QPixmap points_pixmap_;
 };
 
+// CameraDialog
 CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::CameraDialog) {
   window_ = MainWindow::get_instance();
 
@@ -1184,7 +833,7 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
   google::protobuf::Descriptor* target_desc = nullptr;
 
   {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
 
     select_urls_.clear();
 
@@ -1695,7 +1344,7 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
 
   auto data_callback = [this](const vlink::ProxyAPI::Data& proxy_data) {
     if (select_urls_.count(proxy_data.url) == 0) {
-      std::lock_guard lock(data_mutex_);
+      std::lock_guard lock(data_mtx_);
 
       if (data_callback_) {
         data_callback_(proxy_data);
@@ -1737,18 +1386,18 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
     auto* parent_dialog = qobject_cast<Point3DDialog*>(parent);
 
     if (parent_dialog != nullptr) {
-      std::lock_guard plock(parent_dialog->data_mutex_);
+      std::lock_guard plock(parent_dialog->data_mtx_);
       parent_dialog->data_callback_ = std::move(data_callback);
     } else {
       auto* perception_dialog = qobject_cast<PerceptionDialog*>(parent);
 
       if (perception_dialog != nullptr) {
-        std::lock_guard plock(perception_dialog->data_mutex_);
+        std::lock_guard plock(perception_dialog->data_mtx_);
         perception_dialog->data_callback_ = std::move(data_callback);
       }
     }
   } else {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = std::move(data_callback);
   }
 }
@@ -1778,22 +1427,22 @@ CameraDialog::~CameraDialog() {
   auto* parent_dialog = qobject_cast<Point3DDialog*>(parent());
 
   if (parent_dialog != nullptr) {
-    std::lock_guard lock(parent_dialog->data_mutex_);
+    std::lock_guard lock(parent_dialog->data_mtx_);
     parent_dialog->data_callback_ = nullptr;
   } else {
     auto* perception_dialog = qobject_cast<PerceptionDialog*>(parent());
 
     if (perception_dialog != nullptr) {
-      std::lock_guard lock(perception_dialog->data_mutex_);
+      std::lock_guard lock(perception_dialog->data_mtx_);
       perception_dialog->data_callback_ = nullptr;
     } else if (!parent() && window_) {
-      std::lock_guard lock(window_->data_mutex_);
+      std::lock_guard lock(window_->data_mtx_);
       window_->data_callback_ = nullptr;
     }
   }
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
 
     data_callback_ = nullptr;
   }

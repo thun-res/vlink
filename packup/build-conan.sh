@@ -127,6 +127,7 @@ if [ ! -z $QT_DIR ];then
         -DENABLE_SYMLINKS=ON \
         -DENABLE_COMPLETIONS=ON \
         -DENABLE_CPM=ON \
+        -DSKIP_VSOMEIP=ON \
         -DENABLE_IOX_ROUDI=ON \
         -DENABLE_VIEWER=ON \
         -DENABLE_VIEWER_FFMPEG=ON \
@@ -143,6 +144,7 @@ else
         -DENABLE_SYMLINKS=ON \
         -DENABLE_COMPLETIONS=ON \
         -DENABLE_CPM=ON \
+        -DSKIP_VSOMEIP=ON \
         -DENABLE_IOX_ROUDI=ON \
         -DENABLE_VIEWER=ON \
         -DENABLE_VIEWER_FFMPEG=ON \
@@ -352,6 +354,7 @@ if [ "$PLATFORM_OS" = "Darwin" ];then
 </plist>
 EOL
     ln -sf bin/vlink-proxy     "$MACOS_PACKUP_DIR/MacOS/proxy"
+    ln -sf bin/vlink-launcher  "$MACOS_PACKUP_DIR/MacOS/launcher"
     ln -sf bin/vlink-info      "$MACOS_PACKUP_DIR/MacOS/info"
     ln -sf bin/vlink-monitor   "$MACOS_PACKUP_DIR/MacOS/monitor"
     ln -sf bin/vlink-bag       "$MACOS_PACKUP_DIR/MacOS/bag"

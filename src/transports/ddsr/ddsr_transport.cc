@@ -135,12 +135,21 @@ bool DdsrTransport::is_valid() const {
   return true;
 }
 
+static std::ostream& write_qos_ext(std::ostream& ostream, const Transport::PropertiesMap& qos) noexcept {
+  for (const auto& [key, value] : qos) {
+    ostream << "(" << key << ")" << value;
+  }
+
+  return ostream;
+}
+
 std::ostream& operator<<(std::ostream& ostream, const DdsrTransport& transport) noexcept {
   std::ios_base::fmtflags f = ostream.flags();
 
   ostream << "DdsrTransport:"
           << "[type]" << +transport.get_impl_type() << "[topic]" << transport.topic << "[domain]" << transport.domain
-          << "[depth]" << transport.depth << "[qos]" << transport.qos;
+          << "[depth]" << transport.depth << "[qos]" << transport.qos << "[qos_ext]";
+  write_qos_ext(ostream, transport.qos_ext);
 
   ostream.flags(f);
 

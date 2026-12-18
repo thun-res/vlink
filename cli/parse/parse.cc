@@ -71,6 +71,7 @@
 
 #endif
 
+#include <algorithm>
 #include <argparse/argparse.hpp>
 #include <cmath>
 #include <filesystem>
@@ -315,13 +316,8 @@ static int stop_bag_play() {
   return 0;
 }
 
-static int start_viewer(bool native_mode, const std::string& target_url) {
+static int start_viewer(bool native_mode) {
   auto& ctx = vlink::parse::ParseContext::get();
-  std::string native_ip;
-
-  if (native_mode) {
-    native_ip = vlink::Utils::get_native_ip();
-  }
 
   try {
     auto filter_type = native_mode ? vlink::DiscoveryViewer::kFilterNative : vlink::DiscoveryViewer::kFilterNone;
@@ -340,7 +336,12 @@ static int start_viewer(bool native_mode, const std::string& target_url) {
   std::cout << "\033[2K\r";
   std::cout.flush();
 
-  ctx.main_elapsed_timer.restart();
+  return 0;
+}
+
+static void subscribe_live(bool native_mode, const std::string& target_url) {
+  auto& ctx = vlink::parse::ParseContext::get();
+  auto native_ip = native_mode ? vlink::Utils::get_native_ip() : std::string();
 
   auto sync_subs = [native_mode, native_ip = std::move(native_ip),
                     target_url](const std::vector<vlink::DiscoveryViewer::Info>& info_list) {
@@ -438,8 +439,6 @@ static int start_viewer(bool native_mode, const std::string& target_url) {
       [sync_subs = std::move(sync_subs)](const std::vector<vlink::DiscoveryViewer::Info>& info_list) {
         sync_subs(info_list);
       });
-
-  return 0;
 }
 
 static int stop_viewer() {
@@ -568,10 +567,11 @@ static void write_csv_record(std::ostream& file, const ParseRecord& record) {
   file << "\n";
 }
 
-static nlohmann::ordered_json make_json_record(const ParseRecord& record, const std::vector<std::string>& field_specs,
+static nlohmann::ordered_json make_json_record(const ParseRecord& record, const std::string& timestamp_key,
+                                               const std::vector<std::string>& field_specs,
                                                const std::vector<std::string>& expr_strings) {
   nlohmann::ordered_json json;
-  json["timestamp"] = record.timestamp / 1000000.0;
+  json[timestamp_key] = record.timestamp / 1000000.0;
 
   for (size_t i = 0; i < field_specs.size() && i < record.values.size(); ++i) {
     const auto& value = record.values[i];
@@ -599,7 +599,7 @@ static nlohmann::ordered_json make_json_record(const ParseRecord& record, const 
 // NOLINTNEXTLINE(google-readability-function-size)
 static int start_parse(const std::string& target_url, const std::string& out_dir, const std::string& base_name,
                        const std::string& proto_dir, [[maybe_unused]] const std::string& fbs_dir,
-                       const std::string& parse_type_suffix, const std::string& bag_file) {
+                       const std::string& parse_type_suffix, const std::string& bag_file, bool native_mode) {
   auto& ctx = vlink::parse::ParseContext::get();
   auto filesys_out_dir = vlink::parse::utf8_to_path(out_dir);
   auto filesys_proto_dir = vlink::parse::utf8_to_path(proto_dir);
@@ -719,6 +719,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
 
   std::ofstream table_output;
   std::string table_output_path;
+  std::string timestamp_key = "timestamp";
   int64_t table_record_count = 0;
   bool first_json_record = true;
 
@@ -738,8 +739,12 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
       return -1;
     }
 
+    if (std::find(ctx.field_specs.begin(), ctx.field_specs.end(), timestamp_key) != ctx.field_specs.end()) {
+      timestamp_key = "timestamp (s)";
+    }
+
     if (ctx.parse_type == ParseType::kCsv) {
-      write_csv_cell(table_output, "timestamp");
+      write_csv_cell(table_output, timestamp_key);
 
       for (const auto& spec : ctx.field_specs) {
         table_output << ",";
@@ -847,7 +852,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
 #ifdef VLINK_HAS_FBS_COMPILER
                           &ensure_fbs_parser, &fbs_schema, &fbs_root_object,
 #endif
-                          &warn_flatbuffers_fields,
+                          &timestamp_key, &warn_flatbuffers_fields,
                           &parse_type_suffix](int64_t timestamp, const std::string& url, const std::string& ser,
                                               vlink::SchemaType schema_type, const vlink::Bytes& bytes) {
       auto& cb_ctx = vlink::parse::ParseContext::get();
@@ -1105,7 +1110,8 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
           write_csv_record(table_output, record);
         } else {
           try {
-            const auto json_text = make_json_record(record, cb_ctx.field_specs, cb_ctx.expr_strings).dump(2);
+            const auto json_text =
+                make_json_record(record, timestamp_key, cb_ctx.field_specs, cb_ctx.expr_strings).dump(2);
             table_output << (first_json_record ? "\n" : ",\n") << json_text;
             first_json_record = false;
           } catch (const nlohmann::json::exception& e) {
@@ -1156,6 +1162,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
     stop_print();
   } else {
     start_print();
+    subscribe_live(native_mode, target_url);
 
     auto stop_live = [weak_viewer = std::weak_ptr<vlink::DiscoveryViewer>(ctx.discovery_viewer)](bool broken) {
       auto& sig_ctx = vlink::parse::ParseContext::get();
@@ -1878,14 +1885,14 @@ int main(int argc, char* argv[]) {
       return ret;
     }
   } else {
-    ret = start_viewer(native_mode, target_url);
+    ret = start_viewer(native_mode);
 
     if (ret != 0) {
       return ret;
     }
   }
 
-  ret = start_parse(target_url, out_dir, base_name, proto_dir, fbs_dir, parse_type_suffix, bag_file);
+  ret = start_parse(target_url, out_dir, base_name, proto_dir, fbs_dir, parse_type_suffix, bag_file, native_mode);
 
   if (ctx.parse_for_bag) {
     stop_bag_play();

@@ -84,7 +84,7 @@ struct Tag final {
 inline const std::string& format_as(const Tag& tag) noexcept { return tag.name; }
 
 struct Counted final {
-  int* calls;
+  int* calls{nullptr};
 };
 
 inline int format_as(const Counted& value) noexcept { return ++*value.calls; }

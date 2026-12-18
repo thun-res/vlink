@@ -25,7 +25,7 @@
 
 #include "./base/sys_semaphore.h"
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__QNX__)
 
 #include <doctest/doctest.h>
 #include <unistd.h>
@@ -64,6 +64,35 @@ TEST_SUITE("base-SysSemaphore") {
 
   TEST_CASE("kInfinite sentinel equals -1") { CHECK_EQ(SysSemaphore::kInfinite, -1); }
 
+  TEST_CASE("detach when not attached returns false") {
+    SysSemaphore sem;
+
+    CHECK_FALSE(sem.detach(true));
+    CHECK_FALSE(sem.detach(false));
+  }
+
+  TEST_CASE("get_count returns zero before attach") {
+    SysSemaphore sem(5);
+
+    CHECK_EQ(sem.get_count(), 0u);
+  }
+
+  TEST_CASE("acquire and release before attach are safe no-ops") {
+    SysSemaphore sem(0);
+
+    CHECK_FALSE(sem.is_attached());
+    CHECK_FALSE(sem.acquire(1, 100));
+    sem.release(1);
+  }
+
+#ifdef __ANDROID__
+  TEST_CASE("Android rejects named semaphores without attaching") {
+    SysSemaphore sem(1);
+    CHECK_FALSE(sem.attach(make_sem_name("attach")));
+    CHECK_FALSE(sem.is_attached());
+    CHECK_EQ(sem.get_count(), 0u);
+  }
+#else
   TEST_CASE("attach creates semaphore and is_attached becomes true") {
     const std::string name = make_sem_name("attach");
     SysSemaphore sem(0);
@@ -83,19 +112,6 @@ TEST_SUITE("base-SysSemaphore") {
 
     CHECK(ok);
     CHECK_FALSE(sem.is_attached());
-  }
-
-  TEST_CASE("detach when not attached returns false") {
-    SysSemaphore sem;
-
-    CHECK_FALSE(sem.detach(true));
-    CHECK_FALSE(sem.detach(false));
-  }
-
-  TEST_CASE("get_count returns zero before attach") {
-    SysSemaphore sem(5);
-
-    CHECK_EQ(sem.get_count(), 0u);
   }
 
   TEST_CASE("initial count is reflected after attach") {
@@ -265,14 +281,6 @@ TEST_SUITE("base-SysSemaphore") {
     CHECK_FALSE(sem.attach(name));
   }
 
-  TEST_CASE("acquire and release before attach are safe no-ops") {
-    SysSemaphore sem(0);
-
-    CHECK_FALSE(sem.is_attached());
-    CHECK_FALSE(sem.acquire(1, 100));
-    sem.release(1);
-  }
-
   TEST_CASE("blocking acquire unblocks on a cross-thread release") {
     const std::string name = make_sem_name("blocking_acquire");
     SysSemaphore sem(0);
@@ -286,9 +294,10 @@ TEST_SUITE("base-SysSemaphore") {
     CHECK(sem.acquire(1, SysSemaphore::kInfinite));
     releaser.join();
   }
+#endif
 }
 
-#endif  // __linux__
+#endif
 
 #ifdef __APPLE__
 #include <doctest/doctest.h>

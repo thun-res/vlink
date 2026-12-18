@@ -242,60 +242,22 @@ static auto make_owned_connect_callback(NativeT* native, nb::callable py_cb, con
   };
 }
 
-template <typename NodeT>
-static NodeT* make_url_node(const std::string& url, const std::string& ser_type, vlink::SchemaType schema_type,
-                            bool auto_init) {
-  const bool has_ser_type = !ser_type.empty();
-  const bool has_schema_type = schema_type != vlink::SchemaType::kUnknown;
+// PythonFuture
+struct PythonFuture final : GilSafePyObject {
+  using GilSafePyObject::GilSafePyObject;
 
-  if VUNLIKELY (!has_ser_type && has_schema_type) {
-    throw nb::value_error("schema_type requires ser_type");
+  ~PythonFuture() {
+    if (obj.is_valid() && is_python_runtime_available()) {
+      nb::gil_scoped_acquire gil;
+
+      try {
+        obj.attr("cancel")();
+      } catch (nb::python_error& error) {
+        error.discard_as_unraisable("vlink::Client.async_invoke.cancel");
+      }
+    }
   }
-
-  auto node = std::make_unique<NodeT>(url, vlink::InitType::kWithoutInit);
-
-  if VLIKELY (has_ser_type) {
-    node->set_ser_type(ser_type, schema_type);
-  }
-
-  if VLIKELY (auto_init) {
-    node->init();
-  }
-
-  return node.release();
-}
-
-template <typename NodeT>
-static NodeT* make_url_security_node(const std::string& url, vlink::Security::Config sec_cfg,
-                                     const std::string& ser_type, vlink::SchemaType schema_type, bool auto_init) {
-  const bool has_ser_type = !ser_type.empty();
-  const bool has_schema_type = schema_type != vlink::SchemaType::kUnknown;
-
-  if VUNLIKELY (!has_ser_type && has_schema_type) {
-    throw nb::value_error("schema_type requires ser_type");
-  }
-
-  if (has_ser_type && sec_cfg.advanced.aad_context.empty()) {
-    const auto resolved_schema_type = has_schema_type ? schema_type : vlink::SchemaData::infer_ser_type(ser_type);
-    sec_cfg.advanced.aad_context = url;
-    sec_cfg.advanced.aad_context += '|';
-    sec_cfg.advanced.aad_context += ser_type;
-    sec_cfg.advanced.aad_context += '|';
-    sec_cfg.advanced.aad_context += std::to_string(static_cast<uint32_t>(resolved_schema_type));
-  }
-
-  auto node = std::make_unique<NodeT>(url, std::move(sec_cfg), vlink::InitType::kWithoutInit);
-
-  if VLIKELY (has_ser_type) {
-    node->set_ser_type(ser_type, schema_type);
-  }
-
-  if VLIKELY (auto_init) {
-    node->init();
-  }
-
-  return node.release();
-}
+};
 
 template <typename NodeT>
 static void cancel_python_client_futures(NodeT& node) {
@@ -332,9 +294,70 @@ static void ensure_python_node_pre_destroy_hook(nb::handle instance, NodeT* node
   ensure_python_pre_destroy_hook(instance, node, deinit_python_node<NodeT>);
 }
 
+template <typename NodeT>
+static nb::typed<nb::object, NodeT> finish_url_node(std::unique_ptr<NodeT>&& node, bool auto_init) {
+  auto instance = nb::cast(node.get(), nb::rv_policy::take_ownership);
+  auto* native = node.release();
+  ensure_python_node_pre_destroy_hook(instance, native);
+
+  if VLIKELY (auto_init) {
+    nb::gil_scoped_release release;
+    native->init();
+  }
+
+  return instance;
+}
+
+template <typename NodeT>
+static auto make_url_node(const std::string& url, const std::string& ser_type, vlink::SchemaType schema_type,
+                          bool auto_init) {
+  const bool has_ser_type = !ser_type.empty();
+  const bool has_schema_type = schema_type != vlink::SchemaType::kUnknown;
+
+  if VUNLIKELY (!has_ser_type && has_schema_type) {
+    throw nb::value_error("schema_type requires ser_type");
+  }
+
+  auto node = std::make_unique<NodeT>(url, vlink::InitType::kWithoutInit);
+
+  if VLIKELY (has_ser_type) {
+    node->set_ser_type(ser_type, schema_type);
+  }
+
+  return finish_url_node(std::move(node), auto_init);
+}
+
+template <typename NodeT>
+static auto make_url_security_node(const std::string& url, vlink::Security::Config sec_cfg, const std::string& ser_type,
+                                   vlink::SchemaType schema_type, bool auto_init) {
+  const bool has_ser_type = !ser_type.empty();
+  const bool has_schema_type = schema_type != vlink::SchemaType::kUnknown;
+
+  if VUNLIKELY (!has_ser_type && has_schema_type) {
+    throw nb::value_error("schema_type requires ser_type");
+  }
+
+  if (has_ser_type && sec_cfg.advanced.aad_context.empty()) {
+    const auto resolved_schema_type = has_schema_type ? schema_type : vlink::SchemaData::infer_ser_type(ser_type);
+    sec_cfg.advanced.aad_context = url;
+    sec_cfg.advanced.aad_context += '|';
+    sec_cfg.advanced.aad_context += ser_type;
+    sec_cfg.advanced.aad_context += '|';
+    sec_cfg.advanced.aad_context += std::to_string(static_cast<uint32_t>(resolved_schema_type));
+  }
+
+  auto node = std::make_unique<NodeT>(url, std::move(sec_cfg), vlink::InitType::kWithoutInit);
+
+  if VLIKELY (has_ser_type) {
+    node->set_ser_type(ser_type, schema_type);
+  }
+
+  return finish_url_node(std::move(node), auto_init);
+}
+
 template <typename ClassT, typename NodeT>
 static void bind_node_common(ClassT& cls) {
-  cls.def("init", &NodeT::init)
+  cls.def("init", &NodeT::init, nb::call_guard<nb::gil_scoped_release>())
       .def("deinit",
            [](NodeT& self) {
              if VUNLIKELY (is_in_python_owner_callback(&self)) {
@@ -358,11 +381,13 @@ static void bind_node_common(ClassT& cls) {
            "are immutable; call deinit(), update them, then init().")
       .def("get_schema_type", &NodeT::get_schema_type)
       .def("get_transport_type", &NodeT::get_transport_type)
+      .def("set_network_priority", &NodeT::set_network_priority, "priority"_a,
+           "Set the network priority (0-7) before init().")
       .def("set_property", &NodeT::set_property, "key"_a, "value"_a)
       .def("get_property", &NodeT::get_property, "key"_a)
       .def("set_discovery_enabled", &NodeT::set_discovery_enabled, "enable"_a)
       .def("get_discovery_enabled", &NodeT::get_discovery_enabled)
-      .def("set_record_path", &NodeT::set_record_path, "path"_a)
+      .def("set_record_path", &NodeT::set_record_path, "path"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("set_ssl_options", &NodeT::set_ssl_options, "options"_a)
       .def("set_safety_quit", &NodeT::set_safety_quit, "enable"_a)
       .def("get_safety_quit", &NodeT::get_safety_quit)
@@ -460,8 +485,8 @@ static void bind_node_common(ClassT& cls) {
             self.register_status_handler([native = &self, activity = std::move(activity),
                                           cb = std::move(cb)](const vlink::Status::BasePtr& status) {
               invoke_owned_python_callback(
-                  native, activity, "vlink::register_status_handler", [&]() { cb->fn(status_to_dict(status)); },
-                  python_node_status_callback_kind());
+                  native, activity, "vlink::register_status_handler",
+                  [&cb, &status]() { cb->fn(status_to_dict(status)); }, python_node_status_callback_kind());
             });
           },
           "callback"_a);
@@ -558,6 +583,14 @@ static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
           "timeout_ms"_a = 5000)
       .def("has_subscribers", has_subscribers)
       .def("publish", publish, "data"_a, "force"_a = false)
+      .def(
+          "publish_at",
+          [](PubT& self, nb::handle data, uint64_t timestamp_ns, bool force) {
+            PythonBufferView view(data);
+            return self.publish_at(vlink::Bytes::shallow_copy(view.data(), view.size()), timestamp_ns, force);
+          },
+          "data"_a, "timestamp_ns"_a, "force"_a = false,
+          "Requires TSN support. Scheduled publication is currently unsupported.")
       .def("publish_fbb", publish, "data"_a, "force"_a = false, "Publish a finished FlatBuffers byte buffer.")
       .def("mark_as_setter", &PubT::mark_as_setter)
       .def("__repr__",
@@ -582,11 +615,14 @@ static void bind_subscriber(nb::module_& m, const char* name, const char* doc) {
          [](nb::object instance, nb::callable callback) {
            auto& self = nb::cast<SubT&>(instance);
            ensure_python_node_pre_destroy_hook(instance, &self);
-           return self.listen(
-               make_owned_value_callback<SubT, MsgT, CodecT>(&self, std::move(callback), "vlink::Subscriber.listen"));
+           auto cb =
+               make_owned_value_callback<SubT, MsgT, CodecT>(&self, std::move(callback), "vlink::Subscriber.listen");
+           nb::gil_scoped_release release;
+           return self.listen(std::move(cb));
          },
          "callback"_a)
-      .def("set_latency_and_lost_enabled", &SubT::set_latency_and_lost_enabled, "enable"_a)
+      .def("set_latency_and_lost_enabled", &SubT::set_latency_and_lost_enabled, "enable"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("is_latency_and_lost_enabled", &SubT::is_latency_and_lost_enabled)
       .def("get_latency", &SubT::get_latency)
       .def("get_lost", &SubT::get_lost)
@@ -616,9 +652,10 @@ static void bind_server(nb::module_& m, const char* name, const char* doc) {
            ensure_python_node_pre_destroy_hook(instance, &self);
            auto activity = std::make_shared<PythonCallbackActivity>();
            auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
+           nb::gil_scoped_release release;
            return self.listen(
                [native = &self, activity = std::move(activity), cb = std::move(cb)](const ReqT& req, RespT& resp) {
-                 invoke_owned_python_callback(native, activity, "vlink::Server.listen", [&]() {
+                 invoke_owned_python_callback(native, activity, "vlink::Server.listen", [&cb, &req, &resp]() {
                    nb::object result = cb->fn(ReqCodecT::to_python(req));
 
                    if VLIKELY (!result.is_none()) {
@@ -635,10 +672,11 @@ static void bind_server(nb::module_& m, const char* name, const char* doc) {
             ensure_python_node_pre_destroy_hook(instance, &self);
             auto activity = std::make_shared<PythonCallbackActivity>();
             auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
+            nb::gil_scoped_release release;
             return self.listen_for_reply(
                 [native = &self, activity = std::move(activity), cb = std::move(cb)](uint64_t req_id, const ReqT& req) {
                   invoke_owned_python_callback(native, activity, "vlink::Server.listen_for_reply",
-                                               [&]() { cb->fn(req_id, ReqCodecT::to_python(req)); });
+                                               [&cb, req_id, &req]() { cb->fn(req_id, ReqCodecT::to_python(req)); });
                 });
           },
           "callback"_a, "callback(req_id, request). Call reply(req_id, response) later")
@@ -684,9 +722,10 @@ static void bind_fire_forget_server(nb::module_& m, const char* name, const char
            ensure_python_node_pre_destroy_hook(instance, &self);
            auto activity = std::make_shared<PythonCallbackActivity>();
            auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
+           nb::gil_scoped_release release;
            return self.listen([native = &self, activity = std::move(activity), cb = std::move(cb)](const ReqT& req) {
              invoke_owned_python_callback(native, activity, "vlink::FireForgetServer.listen",
-                                          [&]() { cb->fn(ReqCodecT::to_python(req)); });
+                                          [&cb, &req]() { cb->fn(ReqCodecT::to_python(req)); });
            });
          },
          "callback"_a, "callback(request) -> None")
@@ -724,7 +763,7 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
             return self.wait_for_connected(std::chrono::milliseconds(timeout_ms));
           },
           "timeout_ms"_a = 5000)
-      .def("is_connected", &ClientT::is_connected)
+      .def("is_connected", &ClientT::is_connected, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "invoke",
           [](ClientT& self, nb::handle data, int timeout_ms) -> nb::object {
@@ -754,7 +793,7 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
             return self.invoke(req,
                                [native = &self, activity = std::move(activity), cb = std::move(cb)](const RespT& resp) {
                                  invoke_owned_python_callback(native, activity, "vlink::Client.invoke_async",
-                                                              [&]() { cb->fn(RespCodecT::to_python(resp)); });
+                                                              [&cb, &resp]() { cb->fn(RespCodecT::to_python(resp)); });
                                });
           },
           "data"_a, "callback"_a)
@@ -772,59 +811,69 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
 
             ensure_python_node_pre_destroy_hook(instance, &self);
             auto activity = std::make_shared<PythonCallbackActivity>();
-            auto future_ref = std::make_shared<GilSafePyObject>(nb::object(py_future));
+            const auto type = self.get_transport_type();
+            std::shared_ptr<GilSafePyObject> future_ref;
+
+            if (type == TransportType::kIntra || type == TransportType::kDds || type == TransportType::kDdsc ||
+                type == TransportType::kDdsr) {
+              future_ref = std::make_shared<PythonFuture>(nb::object(py_future));
+            } else {
+              future_ref = std::make_shared<GilSafePyObject>(nb::object(py_future));
+            }
+
             auto claimed = std::make_shared<bool>(false);
             auto req = ReqCodecT::from_python_owned(data);
             const auto generation = self.get_interrupt_generation();
             bool accepted = false;
             {
               nb::gil_scoped_release release;
-              auto on_response = [native = &self, activity = std::move(activity), future_ref = std::move(future_ref),
+              auto on_response = [native = &self, activity = std::move(activity), future_ref,
                                   claimed](const RespT* resp) {
-                invoke_owned_python_callback(native, activity, "vlink::Client.async_invoke.set_result", [&]() {
-                  auto future = std::move(future_ref->obj);
+                invoke_owned_python_callback(
+                    native, activity, "vlink::Client.async_invoke.set_result", [&future_ref, &claimed, resp]() {
+                      auto future = std::move(future_ref->obj);
 
-                  try {
-                    if (std::exchange(*claimed, true) ||
-                        !nb::cast<bool>(future.attr("set_running_or_notify_cancel")())) {
-                      return;
-                    }
+                      try {
+                        if (std::exchange(*claimed, true) ||
+                            !nb::cast<bool>(future.attr("set_running_or_notify_cancel")())) {
+                          return;
+                        }
 
-                    if constexpr (SecurityNodeT) {
-                      if VUNLIKELY (!resp) {
-                        future.attr("set_exception")(
-                            nb::module_::import_("builtins").attr("RuntimeError")("VLink failed to decrypt response"));
-                        return;
-                      }
-                    }
+                        if constexpr (SecurityNodeT) {
+                          if VUNLIKELY (!resp) {
+                            future.attr("set_exception")(nb::module_::import_("builtins")
+                                                             .attr("RuntimeError")("VLink failed to decrypt response"));
+                            return;
+                          }
+                        }
 
-                    future.attr("set_result")(RespCodecT::to_python(*resp));
-                  } catch (nb::python_error& error) {
-                    if (nb::cast<bool>(future.attr("done")())) {
-                      throw;
-                    }
+                        future.attr("set_result")(RespCodecT::to_python(*resp));
+                      } catch (nb::python_error& error) {
+                        if (nb::cast<bool>(future.attr("done")())) {
+                          throw;
+                        }
 
 #if PY_VERSION_HEX < 0x030C0000
-                    error.restore();
-                    PyObject* type = nullptr;
-                    PyObject* value = nullptr;
-                    PyObject* traceback = nullptr;
-                    PyErr_Fetch(&type, &value, &traceback);
-                    PyErr_NormalizeException(&type, &value, &traceback);
+                        error.restore();
+                        PyObject* type = nullptr;
+                        PyObject* value = nullptr;
+                        PyObject* traceback = nullptr;
+                        PyErr_Fetch(&type, &value, &traceback);
+                        PyErr_NormalizeException(&type, &value, &traceback);
 
-                    if (traceback) {
-                      PyException_SetTraceback(value, traceback);
-                    }
+                        if (traceback) {
+                          PyException_SetTraceback(value, traceback);
+                        }
 
-                    Py_DECREF(type);
-                    Py_XDECREF(traceback);
-                    auto exception = nb::steal(value);
+                        Py_DECREF(type);
+                        Py_XDECREF(traceback);
+                        auto exception = nb::steal(value);
 #else
                     auto exception = error.value();
 #endif
-                    future.attr("set_exception")(exception);
-                  }
-                });
+                        future.attr("set_exception")(exception);
+                      }
+                    });
               };
               accepted = self.invoke_bytes(req, std::move(on_response));
             }
@@ -858,11 +907,12 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
           "data"_a,
           "Return a concurrent.futures.Future for the response bytes. Submission or response decryption failure raises "
           "RuntimeError through result(). Interrupting, deinitializing or destroying the client cancels pending "
-          "Futures. Cancelling a Future leaves the request in flight.")
+          "Futures. Detaching a DDS client cancels pending replies. Cancelling a Future leaves the request in flight.")
       .def("__repr__", [name = std::string(name)](const ClientT& self) {
         const char* connected = "Unknown";
 
         if (self.has_inited()) {
+          nb::gil_scoped_release release;
           connected = self.is_connected() ? "True" : "False";
         }
 
@@ -899,7 +949,7 @@ static void bind_fire_forget_client(nb::module_& m, const char* name, const char
             return self.wait_for_connected(std::chrono::milliseconds(timeout_ms));
           },
           "timeout_ms"_a = 5000)
-      .def("is_connected", &ClientT::is_connected)
+      .def("is_connected", &ClientT::is_connected, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "send",
           [](ClientT& self, nb::handle data) {
@@ -912,6 +962,7 @@ static void bind_fire_forget_client(nb::module_& m, const char* name, const char
         const char* connected = "Unknown";
 
         if (self.has_inited()) {
+          nb::gil_scoped_release release;
           connected = self.is_connected() ? "True" : "False";
         }
 
@@ -990,7 +1041,8 @@ static void bind_getter(nb::module_& m, const char* name, const char* doc) {
           "timeout_ms"_a = 5000)
       .def("set_change_reporting", &GetterT::set_change_reporting, "enable"_a)
       .def("get_change_reporting", &GetterT::get_change_reporting)
-      .def("set_latency_and_lost_enabled", &GetterT::set_latency_and_lost_enabled, "enable"_a)
+      .def("set_latency_and_lost_enabled", &GetterT::set_latency_and_lost_enabled, "enable"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("is_latency_and_lost_enabled", &GetterT::is_latency_and_lost_enabled)
       .def("get_latency", &GetterT::get_latency)
       .def("get_lost", &GetterT::get_lost)

@@ -24,15 +24,12 @@
 #pragma once
 
 #include <memory>
-#include <string>
-#include <utility>
 
 #include "./impl/server_impl.h"
 #include "./someip_factory.h"
 
 namespace vlink {
 
-// SomeipServerImpl
 class SomeipServerImpl final : public ServerImpl {
  public:
   using Object = SomeipServer;

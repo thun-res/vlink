@@ -23,11 +23,11 @@
 
 #include "./zenoh_client_impl.h"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
 #include "./base/elapsed_timer.h"
-#include "./base/helpers.h"
 
 namespace vlink {
 
@@ -41,10 +41,11 @@ void ZenohClientImpl::init() {
 
   auto properties = ZenohFactory::resolve_properties(transport_, get_all_properties());
 
-  object_ = factory.get_object<Object>({kImplType, transport_.address, transport_.event, transport_.domain,
-                                        transport_.depth, transport_.qos, transport_.fragment, properties});
+  object_ =
+      factory.get_object<Object>({kImplType, transport_.address, transport_.event, transport_.domain, transport_.depth,
+                                  transport_.qos, transport_.fragment, std::move(properties), get_network_priority()});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
   object_->start_liveliness();
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
@@ -53,7 +54,7 @@ void ZenohClientImpl::init() {
 }
 
 void ZenohClientImpl::deinit() {
-  detach();
+  impl_token_.store(0U, std::memory_order_release);
 
   if (object_) {
     object_->cancel_calls(this);
@@ -64,6 +65,8 @@ void ZenohClientImpl::deinit() {
   if (object_) {
     object_->remove_impl(this);
   }
+
+  detach();
 }
 
 void ZenohClientImpl::interrupt() {
@@ -96,57 +99,44 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      object_->release(req_data);
-
-      return false;
-    }
-
-    auto elapsed = timer.get();
-
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      object_->release(req_data);
-
-      return false;
-    }
-
-    int remaining_timeout = -1;
-
-    if (timeout.count() > 0) {
-      auto remaining = timeout.count() - elapsed;
-
-      if (remaining > std::numeric_limits<int>::max()) {
-        remaining_timeout = std::numeric_limits<int>::max();
-      } else if (remaining < std::numeric_limits<int>::min()) {
-        remaining_timeout = std::numeric_limits<int>::min();
-      } else {
-        remaining_timeout = static_cast<int>(remaining);
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+        return false;
       }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
+
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+        return false;
+      }
+
+      const auto elapsed = timer.get();
+
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        object_->release(req_data);
+        return false;
+      }
+
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
 
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
-
-    auto ack_cancel = [ack_request]() { AckManager::cancel(ack_request); };
-
     bool submitted = false;
-    const bool result = ack_manager_.process(std::move(ack_request), remaining_timeout,
-                                             [this, &req_data, &submitted, ack_function = std::move(ack_function),
-                                              ack_cancel = std::move(ack_cancel), remaining_timeout]() mutable {
-                                               submitted = true;
+    const bool result = ack_manager_.process(
+        ack_request, remaining_ms, [this, &submitted, &req_data, &callback, remaining_ms, &ack_request]() {
+          submitted = true;
 
-                                               return object_->call(this, static_cast<uint64_t>(transport_.hash_code),
-                                                                    req_data, std::move(ack_function),
-                                                                    remaining_timeout, false, std::move(ack_cancel));
-                                             });
+          return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
+                               remaining_ms, false, std::move(ack_request));
+        });
 
-    if (!submitted) {
+    if VUNLIKELY (!submitted) {
       object_->release(req_data);
     }
 
@@ -154,7 +144,7 @@ bool ZenohClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   }
 
   return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
-                       timeout.count());
+                       timeout.count(), true, nullptr, impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

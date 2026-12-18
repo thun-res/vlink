@@ -42,6 +42,7 @@
 
 #include <algorithm>
 
+// OsgSelectHandler
 OsgSelectHandler::OsgSelectHandler(osg::ref_ptr<osg::Camera> spHudCamera) : m_spHudCamera(spHudCamera) {}
 
 OsgSelectHandler::~OsgSelectHandler() {}

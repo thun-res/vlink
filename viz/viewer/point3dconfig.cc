@@ -485,6 +485,7 @@ void load_parser_field_paths(const Json& object, QHash<QString, QString>& fields
 
 }  // namespace point3d_config_detail
 
+// Point3DConfig
 Point3DConfig Point3DConfig::default_config() {
   Point3DConfig config;
 

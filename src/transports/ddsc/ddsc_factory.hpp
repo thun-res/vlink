@@ -27,6 +27,7 @@
 #include <dds/ddsi/ddsi_config.h>
 #include <dds/version.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -65,7 +66,7 @@ class DdscFactory final {
     dds_entity_t reader{0};
     uint32_t batch_count{0U};
     uint32_t batch_index{0U};
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
     void* sample{nullptr};
     void* batch_samples[kTakeBatchSize]{};
     dds_sample_info_t batch_infos[kTakeBatchSize];
@@ -80,8 +81,9 @@ class DdscFactory final {
     uint64_t guid{0};
     int64_t timestamp{0};
 
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
     [[nodiscard]] bool has_buffered() const noexcept {
-#if VLINK_DDSC_USE_CUSTOM_SERTYPE || DDS_VERSION_MAJOR >= 11
+#if VLINK_DDSC_USE_CUSTOM_SERTYPE || (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
       return batch_index < batch_count;
 #else
       return false;
@@ -105,7 +107,7 @@ class DdscFactory final {
       }
 
       vlink_dds__BuiltInRaw__free(&fallback_sample, DDS_FREE_CONTENTS);
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
       if (batch_count > 0U) {
         (void)dds_return_loan(reader, batch_samples, static_cast<int32_t>(batch_count));
         batch_count = 0U;
@@ -130,14 +132,15 @@ class DdscFactory final {
       uint8_t type, const DdscTransport& transport, ddsc::DomainParticipant* part);
 
   static std::shared_ptr<ddsc::Publisher> create_publisher(uint8_t type, const DdscTransport& transport,
-                                                           ddsc::DomainParticipant* part);
+                                                           ddsc::DomainParticipant* part, int32_t priority);
 
   static std::shared_ptr<ddsc::Subscriber> create_subscriber(uint8_t type, const DdscTransport& transport,
-                                                             ddsc::DomainParticipant* part);
+                                                             ddsc::DomainParticipant* part, int32_t priority);
 
   static std::shared_ptr<ddsc::DataWriter> create_datawriter(uint8_t type, const DdscTransport& transport,
                                                              ddsc::Publisher* publisher, ddsc::Topic* topic,
-                                                             dds_listener_t* listener = nullptr);
+                                                             dds_listener_t* listener = nullptr,
+                                                             bool rpc_request = false);
 
   static std::shared_ptr<ddsc::DataReader> create_datareader(uint8_t type, const DdscTransport& transport,
                                                              ddsc::Subscriber* subscriber, ddsc::Topic* topic,
@@ -149,7 +152,20 @@ class DdscFactory final {
 
   static bool release_data(dds_entity_t entity, ReadMessage& msg);
 
-  static uint64_t get_guid(const dds_guid_t* guid, uint32_t seq);
+  static void discard_data(dds_entity_t reader, const NodeImpl& instance, const std::atomic_bool& quit_flag);
+
+  static uint64_t get_guid_hash(const dds_guid_t* guid) noexcept;
+
+  static uint64_t get_guid(uint64_t guid_hash, uint32_t seq) noexcept {
+    uint64_t result = guid_hash;
+
+    for (size_t i = 0; i < sizeof(seq); ++i) {
+      result ^= static_cast<uint64_t>((seq >> (i * 8U)) & 0xFFU);
+      result *= 1099511628211ULL;
+    }
+
+    return result;
+  }
 
   static int get_default_domain_id();
 
@@ -172,8 +188,8 @@ class DdscFactory final {
 
   using PartFilter = std::tuple<uint8_t, int32_t, Transport::PropertiesMap>;
   using TopicFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*>;
-  using PublisherFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*>;
-  using SubscriberFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*>;
+  using PublisherFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*, int32_t>;
+  using SubscriberFilter = std::tuple<uint8_t, int32_t, std::string, ddsc::DomainParticipant*, int32_t>;
 
   struct DomainEntry final {
     dds_entity_t entity{0};

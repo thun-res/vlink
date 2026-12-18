@@ -1262,6 +1262,7 @@ class ProxyServerBridge final : public ProxyBridge {
   ElapsedTimer session_elapsed_{ElapsedTimer::kMicro};
 };
 
+// ProxyBridge
 ProxyBridge::ProxyBridge(const Config& config, MessageLoop* data_callback_loop) : impl_(std::make_shared<Impl>()) {
   impl_->data_callback_loop = data_callback_loop;
   impl_->data_callback_mode = config.data_callback_mode;
@@ -1333,7 +1334,7 @@ void ProxyBridge::register_data_callback(DataCallback&& callback) {
   std::unique_lock lock(impl_->data_callback_mtx);
 
   if VUNLIKELY (!callback) {
-    impl_->data_callback.reset();
+    impl_->data_callback = nullptr;
     return;
   }
 

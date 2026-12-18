@@ -128,7 +128,7 @@
  * frame.create(1920 * 1080 * 3 / 2);
  *
  * // Intra-process zero-copy publishing (no serialisation hop):
- * VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::CameraFrame, "camera/front");
+ * VLINK_INTRA_DATA_DECLARE(vlink::zerocopy::CameraFrame, CameraIntraFrame)
  * vlink::Bytes wire;
  * frame >> wire;
  * @endcode
@@ -334,6 +334,26 @@ struct VLINK_EXPORT_AND_ALIGNED(8) CameraFrame final {
    * @return @c true when the frame holds usable pixel data.
    */
   [[nodiscard]] bool is_valid() const noexcept;
+
+  /**
+   * @brief Converts packed RGB/BGR, planar RGB or YUV444, packed YUV422 or Bayer samples to packed RGB888.
+   *
+   * @param output Non-overlapping destination with space for @c height() rows.
+   * @param stride Destination bytes per row, or zero for @c width()*3.
+   * @return @c false for unsupported formats, invalid dimensions, short input or an invalid destination.
+   */
+  bool convert_to_rgb888(uint8_t* output, size_t stride = 0) const noexcept;
+
+  /**
+   * @brief Converts mono or numeric frames to 8-bit grayscale using the first channel.
+   *
+   * @details Mono8 and Uint8C1 are copied directly. Other formats map the finite sample range to
+   * [0,255], constant samples to 128 and non-finite samples to zero.
+   * @param output Non-overlapping destination with space for @c height() rows.
+   * @param stride Destination bytes per row, or zero for @c width().
+   * @return @c false for unsupported formats, invalid buffers or dimensions, or no finite samples.
+   */
+  bool convert_to_gray8(uint8_t* output, size_t stride = 0) const noexcept;
 
   /**
    * @brief Borrows @p target's pixel buffer without copying.

@@ -3048,17 +3048,9 @@ void VDBReader::read(const Config& config) {
     }
 
     if VUNLIKELY (start_index < 0 || start_index > static_cast<int>(impl_->file_list.size()) - 1) {
-      // LCOV_EXCL_START GCOVR_EXCL_START
-      VLOG_W("VDBReader: Cannot find any data for play.");
-
+      is_interrupted = read_failed();
       update_status(kStopped);
-
-      if (config.auto_quit) {
-        quit();
-      }
-
-      return;
-      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+      break;
     }
 
     {

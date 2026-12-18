@@ -10,10 +10,10 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
 include(GNUInstallDirs)
 
-if(NOT TARGET vlink::vlink)
-  find_package(vlink QUIET)
+if(NOT TARGET vlink::all)
+  find_package(vlink QUIET COMPONENTS all)
 endif()
-if(NOT TARGET vlink::vlink)
+if(NOT TARGET vlink::all)
   message(FATAL_ERROR "Can not find_package for vlink.")
 endif()
 

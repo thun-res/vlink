@@ -28,6 +28,7 @@
 
 namespace vlink {
 
+// CachedTimestamp
 CachedTimestamp::CachedTimestamp() = default;
 
 CachedTimestamp::~CachedTimestamp() = default;

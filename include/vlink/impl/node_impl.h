@@ -93,6 +93,8 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "../base/bytes.h"
 #include "../base/cpu_profiler.h"
@@ -163,12 +165,29 @@ class VLINK_EXPORT AbstractNode {
 class VLINK_EXPORT NodeImpl {
  public:
   /**
+   * @enum InitState
+   * @brief Tracks initialization until the backend is ready or registration fails.
+   */
+  enum class InitState : uint8_t { kIdle, kInitializing, kNotifyPending, kReady, kFailed };
+
+  /**
    * @brief Callback fired when peer presence changes.
    *
    * The boolean argument is @c true when the peer becomes reachable and
    * @c false when it disappears.
    */
   using ConnectCallback = Function<void(bool)>;
+
+  /**
+   * @struct ConnectionHandler
+   * @brief Identifies one callback registration across queued connection notifications.
+   */
+  struct VLINK_EXPORT ConnectionHandler final {
+    explicit ConnectionHandler(ConnectCallback&& cb);
+
+    ConnectCallback callback;       ///< Handler supplied by the caller.
+    std::atomic_bool active{true};  ///< Cleared when the registration is replaced or removed.
+  };
 
   /**
    * @brief Callback fired on DDS-family status notifications (e.g. deadline missed).
@@ -383,12 +402,14 @@ class VLINK_EXPORT NodeImpl {
   using LoopGatePtr = std::shared_ptr<LoopGate>;
 
   /**
-   * @brief Posts @p task onto the currently attached @c MessageLoop while synchronised with @c detach().
+   * @brief Posts @p task to the current loop and discards it if detached before dispatch.
    *
+   * @tparam TaskT  Callable accepting no arguments.
    * @param task  Task to post onto the attached loop.
    * @return @c true when a loop was attached and accepted the task; @c false otherwise.
    */
-  bool post_to_message_loop(MoveFunction<void()>&& task);
+  template <typename TaskT>
+  bool post_to_message_loop(TaskT&& task);
 
   /**
    * @brief Returns a shared handle that can post onto this node's attached @c MessageLoop safely outside locks.
@@ -465,6 +486,14 @@ class VLINK_EXPORT NodeImpl {
    * @param ptr  Status object to forward.
    */
   void call_status(Status::BasePtr ptr);
+
+  /**
+   * @brief Sets the network priority before initialization.
+   *
+   * @param priority  Network priority in the range 0--7.
+   * @return @c true if the priority was accepted.
+   */
+  [[nodiscard]] bool set_network_priority(int32_t priority);
 
   /**
    * @brief Sets a named property on this node.
@@ -683,11 +712,40 @@ class VLINK_EXPORT NodeImpl {
   ImplType init_impl_type{kUnknownImplType};  ///< Role captured at init, independent of later discovery relabelling.
   std::unique_ptr<CpuProfiler> profiler;      ///< Per-node CPU profiler, created when global profiling is enabled.
   std::unique_ptr<Security> security;         ///< Installed per-node message-security context, or @c nullptr.
+  std::atomic<InitState> init_state{InitState::kIdle};  ///< Current initialization state.
 
  protected:
   explicit NodeImpl(ImplType type);
 
   virtual ~NodeImpl();
+
+  bool detach_impl(SyncCallback&& on_detach);
+
+  [[nodiscard]] bool defer_connection_update();
+
+  [[nodiscard]] int32_t get_network_priority() const;
+
+  struct Attachment;
+
+  [[nodiscard]] std::shared_ptr<Attachment> get_dds_attachment() const;
+
+  void post_connection(const std::shared_ptr<Attachment>& attachment, const std::shared_ptr<ConnectionHandler>& handler,
+                       bool connected) const;
+
+  [[nodiscard]] static bool is_attached(const std::weak_ptr<Attachment>& weak);
+
+  struct VLINK_EXPORT ActivePostGuard final {
+    LoopGate& gate;
+    std::shared_ptr<Attachment> attachment;
+    std::vector<MoveFunction<void()>> dropped;
+
+    ActivePostGuard(LoopGate& gate, MessageLoop* expected_loop);
+    ~ActivePostGuard();
+
+    int post(MoveFunction<void()>&& task);
+
+    VLINK_DISALLOW_COPY_AND_ASSIGN(ActivePostGuard)
+  };
 
  private:
   std::atomic_bool is_record_enabled_{false};
@@ -699,6 +757,25 @@ class VLINK_EXPORT NodeImpl {
 ////////////////////////////////////////////////////////////////
 /// Details
 ////////////////////////////////////////////////////////////////
+
+template <typename TaskT>
+inline bool NodeImpl::post_to_message_loop(TaskT&& task) {
+  const auto gate = get_loop_gate();
+  MoveFunction<void()> dispatch;
+  ActivePostGuard guard(*gate, nullptr);
+
+  if VUNLIKELY (!guard.attachment) {
+    return false;
+  }
+
+  dispatch = [weak = std::weak_ptr<Attachment>{guard.attachment}, task = std::forward<TaskT>(task)]() mutable {
+    if VLIKELY (is_attached(weak)) {
+      task();
+    }
+  };
+
+  return guard.post(std::move(dispatch)) > 0;
+}
 
 template <typename T>
 inline const T* NodeImpl::get_target_transport() const {

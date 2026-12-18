@@ -8,7 +8,7 @@
         <mxCell id="title" value="Cross-Platform Support" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=22;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="40" y="16" width="880" height="32" as="geometry" />
         </mxCell>
-        <mxCell id="subtitle" value="ROS 2 full-scenario alternative &#160;&#183;&#160; one unified API &#160;&#183;&#160; 10 transports across platforms" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#607d8b;" vertex="1" parent="1">
+        <mxCell id="subtitle" value="ROS 2 full-scenario alternative &#160;&#183;&#160; one unified API &#160;&#183;&#160; 11 transports across platforms" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#607d8b;" vertex="1" parent="1">
           <mxGeometry x="40" y="50" width="880" height="22" as="geometry" />
         </mxCell>
 
@@ -74,7 +74,7 @@
         <mxCell id="c1i5" value="zenoh" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="76" y="330" width="128" height="25" as="geometry" />
         </mxCell>
-        <mxCell id="c1i6" value="someip" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
+        <mxCell id="c1i6" value="someip / vsomeip" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="76" y="359" width="128" height="25" as="geometry" />
         </mxCell>
         <mxCell id="c1i7" value="fdbus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
@@ -83,7 +83,7 @@
         <mxCell id="c1i8" value="mqtt" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="76" y="417" width="128" height="25" as="geometry" />
         </mxCell>
-        <mxCell id="c1foot" value="10 transports" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#388e3c;strokeColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#ffffff;align=center;arcSize=12;" vertex="1" parent="1">
+        <mxCell id="c1foot" value="11 transports" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#388e3c;strokeColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#ffffff;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="76" y="450" width="128" height="28" as="geometry" />
         </mxCell>
 
@@ -111,7 +111,7 @@
         <mxCell id="c2i5" value="zenoh" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="256" y="330" width="128" height="25" as="geometry" />
         </mxCell>
-        <mxCell id="c2i6" value="someip" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
+        <mxCell id="c2i6" value="someip / vsomeip" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="256" y="359" width="128" height="25" as="geometry" />
         </mxCell>
         <mxCell id="c2i7" value="fdbus" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
@@ -120,7 +120,7 @@
         <mxCell id="c2i8" value="mqtt" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontFamily=Helvetica;fontSize=11;fontColor=#1b5e20;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="256" y="417" width="128" height="25" as="geometry" />
         </mxCell>
-        <mxCell id="c2foot" value="10 transports" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#388e3c;strokeColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#ffffff;align=center;arcSize=12;" vertex="1" parent="1">
+        <mxCell id="c2foot" value="11 transports" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#388e3c;strokeColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=1;fontColor=#ffffff;align=center;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="256" y="450" width="128" height="28" as="geometry" />
         </mxCell>
 

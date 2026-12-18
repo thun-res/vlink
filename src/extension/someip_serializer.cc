@@ -23,11 +23,19 @@
 
 #include "./extension/someip_serializer.h"
 
+#include "./version.h"
+
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <utility>
+
+#include "./base/helpers.h"
 
 namespace vlink {
 
@@ -38,6 +46,91 @@ static constexpr uint8_t kUtf16BomBig[] = {0xFE, 0xFF};
 static constexpr uint8_t kUtf16BomLittle[] = {0xFF, 0xFE};
 static constexpr size_t kUtf16UnitSize = 2U;
 static constexpr size_t kHeaderSize = 16U;
+
+template <size_t WidthT>
+static void swap_array(uint8_t* dest, const uint8_t* data, size_t size) noexcept {
+  size_t i = 0U;
+
+#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_SSSE3
+  using Batch = xsimd::batch<uint8_t>;
+
+  struct Reverse {
+    static constexpr uint8_t get(size_t index, size_t) noexcept { return static_cast<uint8_t>(index ^ (WidthT - 1U)); }
+  };
+
+#if defined(__clang__) && XSIMD_WITH_AVX2
+  constexpr size_t kMinWidth = 4U;
+#else
+  constexpr size_t kMinWidth = 2U;
+#endif
+  constexpr auto kMask = xsimd::make_batch_constant<uint8_t, Reverse>();
+
+  for (; WidthT >= kMinWidth && size - i >= Batch::size; i += Batch::size) {
+    xsimd::swizzle(Batch::load_unaligned(data + i), kMask).store_unaligned(dest + i);
+  }
+#elif defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || (XSIMD_WITH_NEON && !XSIMD_WITH_NEON64))
+  using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
+#if defined(__GNUC__) && !defined(__clang__) && XSIMD_WITH_SSE2
+  constexpr size_t kMaxWidth = 4U;
+#else
+  constexpr size_t kMaxWidth = 8U;
+#endif
+
+  for (; WidthT <= kMaxWidth && size - i >= Batch::size; i += Batch::size) {
+    const auto words = xsimd::bitwise_cast<uint16_t>(Batch::load_unaligned(data + i));
+    auto swapped = (words << 8) | (words >> 8);
+
+#if defined(__GNUC__) && !defined(__clang__) && XSIMD_WITH_SSE2
+    if constexpr (WidthT == 4U) {
+      const auto pairs = xsimd::bitwise_cast<uint32_t>(swapped);
+      swapped = xsimd::bitwise_cast<uint16_t>((pairs << 16) | (pairs >> 16));
+    }
+#else
+    if constexpr (WidthT == 4U) {
+      using Mask = xsimd::batch_constant<uint16_t, Batch::arch_type, 1, 0, 3, 2, 5, 4, 7, 6>;
+      swapped = xsimd::swizzle(swapped, Mask{});
+    } else if constexpr (WidthT == 8U) {
+      using Mask = xsimd::batch_constant<uint16_t, Batch::arch_type, 3, 2, 1, 0, 7, 6, 5, 4>;
+      swapped = xsimd::swizzle(swapped, Mask{});
+    }
+#endif
+
+    xsimd::bitwise_cast<uint8_t>(swapped).store_unaligned(dest + i);
+  }
+#endif
+
+  for (; i < size; i += WidthT) {
+#if defined(__GNUC__) && (!defined(__clang__) || defined(__aarch64__))
+    using Word = std::conditional_t<WidthT == 2U, uint16_t, std::conditional_t<WidthT == 4U, uint32_t, uint64_t>>;
+    Word value = 0;
+    std::memcpy(&value, data + i, WidthT);
+
+    if constexpr (WidthT == 2U) {
+      value = __builtin_bswap16(value);
+    } else if constexpr (WidthT == 4U) {
+      value = __builtin_bswap32(value);
+    } else {
+      value = __builtin_bswap64(value);
+    }
+
+    std::memcpy(dest + i, &value, WidthT);
+#else
+    std::reverse_copy(data + i, data + i + WidthT, dest + i);
+#endif
+  }
+}
+
+static void copy_array(uint8_t* dest, const uint8_t* data, size_t size, size_t width, Endian endian) noexcept {
+  if ((endian == Endian::kBig) == Bytes::is_big_endian()) {
+    std::memcpy(dest, data, size);
+  } else if (width == 2U) {
+    swap_array<2U>(dest, data, size);
+  } else if (width == 4U) {
+    swap_array<4U>(dest, data, size);
+  } else {
+    swap_array<8U>(dest, data, size);
+  }
+}
 
 // Writer
 Writer::Writer(uint8_t* data, size_t capacity, size_t alignment, Endian endian) noexcept
@@ -61,6 +154,36 @@ bool Writer::append(const uint8_t* data, size_t size) noexcept {
 
   if (data_ && size > 0U) {
     std::memcpy(data_ + position_, data, size);
+  }
+
+  position_ += size;
+
+  return true;
+}
+
+bool Writer::append_array(const void* data, size_t count, size_t width) noexcept {
+  if VUNLIKELY ((width != 2U && width != 4U && width != 8U) || count > (capacity_ - position_) / width) {
+    return false;
+  }
+
+  const size_t size = count * width;
+
+  if (data_ && size > 0U) {
+    copy_array(data_ + position_, static_cast<const uint8_t*>(data), size, width, endian_);
+  }
+
+  position_ += size;
+
+  return true;
+}
+
+bool Writer::pad(size_t size) noexcept {
+  if VUNLIKELY (size > capacity_ - position_) {
+    return false;
+  }
+
+  if (data_ && size > 0U) {
+    std::memset(data_ + position_, 0, size);
   }
 
   position_ += size;
@@ -134,19 +257,7 @@ bool Writer::align() noexcept {
 
   const size_t mask = alignment_ - 1U;
   const size_t remainder = ((position_ & mask) + (kHeaderSize & mask)) & mask;
-  const size_t padding = (alignment_ - remainder) & mask;
-
-  if VUNLIKELY (padding > capacity_ - position_) {
-    return false;
-  }
-
-  if (data_ && padding > 0U) {
-    std::memset(data_ + position_, 0, padding);
-  }
-
-  position_ += padding;
-
-  return true;
+  return pad((alignment_ - remainder) & mask);
 }
 
 // Reader
@@ -166,6 +277,23 @@ bool Reader::read(uint8_t* data, size_t size, size_t end) noexcept {
 
   if (size > 0U) {
     std::memcpy(data, data_ + position_, size);
+  }
+
+  position_ += size;
+
+  return true;
+}
+
+bool Reader::read_array(void* data, size_t count, size_t width, size_t end) noexcept {
+  if VUNLIKELY ((width != 2U && width != 4U && width != 8U) || end > size_ || position_ > end ||
+                count > (end - position_) / width) {
+    return false;
+  }
+
+  const size_t size = count * width;
+
+  if (size > 0U) {
+    copy_array(static_cast<uint8_t*>(data), data_ + position_, size, width, endian_);
   }
 
   position_ += size;
@@ -242,80 +370,33 @@ bool Reader::align(size_t end) noexcept {
 // detail
 namespace detail {
 
-static bool is_valid_utf8(const uint8_t* data, size_t size, size_t maximum) noexcept {
-  size_t position = 0;
-  size_t count = 0;
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+static size_t utf16_prefix(const uint8_t* data, size_t size, bool native) noexcept {
+  using Batch = xsimd::batch<uint16_t>;
+  const Batch mask(native ? 0xF800U : 0x00F8U);
+  const Batch surrogate(native ? 0xD800U : 0x00D8U);
+  size_t i = 0U;
 
-  while (position < size) {
-    const uint8_t first = data[position];
+  for (; size - i >= Batch::size; i += Batch::size) {
+    const auto bytes = xsimd::batch<uint8_t>::load_unaligned(data + i * kUtf16UnitSize);
 
-    if VLIKELY (first <= 0x7FU) {
-      ++position;
-
-      if (maximum != std::numeric_limits<size_t>::max()) {
-        ++count;
-
-        if VUNLIKELY (count > maximum) {
-          return false;
-        }
-      }
-
-      continue;
-    }
-
-    size_t continuation_count = 0;
-    uint8_t second_min = 0x80U;
-    uint8_t second_max = 0xBFU;
-
-    if (first >= 0xC2U && first <= 0xDFU) {
-      continuation_count = 1U;
-    } else if (first >= 0xE0U && first <= 0xEFU) {
-      continuation_count = 2U;
-      second_min = first == 0xE0U ? 0xA0U : 0x80U;
-      second_max = first == 0xEDU ? 0x9FU : 0xBFU;
-    } else if (first >= 0xF0U && first <= 0xF4U) {
-      continuation_count = 3U;
-      second_min = first == 0xF0U ? 0x90U : 0x80U;
-      second_max = first == 0xF4U ? 0x8FU : 0xBFU;
-    } else {
-      return false;
-    }
-
-    if VUNLIKELY (continuation_count > size - position - 1U) {
-      return false;
-    }
-
-    const uint8_t second = data[position + 1U];
-
-    if VUNLIKELY (second < second_min || second > second_max) {
-      return false;
-    }
-
-    for (size_t index = 2U; index <= continuation_count; ++index) {
-      const uint8_t continuation = data[position + index];
-
-      if VUNLIKELY (continuation < 0x80U || continuation > 0xBFU) {
-        return false;
-      }
-    }
-
-    position += continuation_count + 1U;
-
-    if (maximum != std::numeric_limits<size_t>::max()) {
-      ++count;
-
-      if VUNLIKELY (count > maximum) {
-        return false;
-      }
+    if (xsimd::any((xsimd::bitwise_cast<uint16_t>(bytes) & mask) == surrogate)) {
+      break;
     }
   }
 
-  return true;
+  return i;
 }
+#endif
 
 static bool is_valid_utf16(const char16_t* data, size_t size, size_t maximum) noexcept {
   size_t position = 0;
   size_t count = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+  position = utf16_prefix(reinterpret_cast<const uint8_t*>(data), std::min(size, maximum), true);
+  count = position;
+#endif
 
   while (position < size) {
     const auto unit = static_cast<uint16_t>(data[position]);
@@ -358,24 +439,6 @@ static bool is_valid_utf16(const char16_t* data, size_t size, size_t maximum) no
   return true;
 }
 
-static bool write_zeroes(Writer& writer, size_t size) noexcept {
-  if (writer.is_size_only()) {
-    return writer.append(nullptr, size);
-  }
-
-  static constexpr uint8_t kZeroes[256] = {};
-
-  while (size > sizeof(kZeroes)) {
-    if VUNLIKELY (!writer.append(kZeroes, sizeof(kZeroes))) {
-      return false;
-    }
-
-    size -= sizeof(kZeroes);
-  }
-
-  return writer.append(kZeroes, size);
-}
-
 static bool write_utf8_body(Writer& writer, const std::string& value, size_t maximum, bool strip_leading_bom) noexcept {
   const auto* data = reinterpret_cast<const uint8_t*>(value.data());
   const size_t offset =
@@ -383,7 +446,7 @@ static bool write_utf8_body(Writer& writer, const std::string& value, size_t max
           ? sizeof(kUtf8Bom)
           : 0U;
 
-  if VUNLIKELY (!is_valid_utf8(data + offset, value.size() - offset, maximum)) {
+  if VUNLIKELY (!Helpers::is_valid_utf8(data + offset, value.size() - offset, maximum)) {
     return false;
   }
 
@@ -401,40 +464,38 @@ static bool write_utf16_body(Writer& writer, const std::u16string& value, Endian
     return false;
   }
 
-  if (writer.is_size_only()) {
-    return writer.append(nullptr, kUtf16UnitSize) && writer.append(nullptr, (value.size() - offset) * kUtf16UnitSize) &&
-           writer.append(nullptr, kUtf16UnitSize);
-  }
-
   const uint8_t* bom = encoding == Endian::kBig ? kUtf16BomBig : kUtf16BomLittle;
 
   if VUNLIKELY (!writer.append(bom, kUtf16UnitSize)) {
     return false;
   }
 
-  uint8_t chunk[256];
-  size_t filled = 0U;
+  size_t remaining = (value.size() - offset + 1U) * kUtf16UnitSize;
 
-  for (size_t index = offset; index < value.size(); ++index) {
-    const auto bits = static_cast<uint16_t>(value[index]);
-
-    chunk[filled] = static_cast<uint8_t>(encoding == Endian::kBig ? bits >> 8U : bits & 0xFFU);
-    chunk[filled + 1U] = static_cast<uint8_t>(encoding == Endian::kBig ? bits & 0xFFU : bits >> 8U);
-    filled += kUtf16UnitSize;
-
-    if (filled == sizeof(chunk)) {
-      if VUNLIKELY (!writer.append(chunk, filled)) {
-        return false;
-      }
-
-      filled = 0U;
-    }
+  if (writer.is_size_only()) {
+    return writer.pad(remaining);
   }
 
-  chunk[filled] = 0U;
-  chunk[filled + 1U] = 0U;
+  const auto* src = reinterpret_cast<const uint8_t*>(value.data() + offset);
 
-  return writer.append(chunk, filled + kUtf16UnitSize);
+  if ((encoding == Endian::kBig) == Bytes::is_big_endian()) {
+    return writer.append(src, remaining);
+  }
+
+  uint8_t chunk[256];
+  while (remaining > 0U) {
+    const size_t size = std::min(remaining, sizeof(chunk));
+    swap_array<kUtf16UnitSize>(chunk, src, size);
+
+    if VUNLIKELY (!writer.append(chunk, size)) {
+      return false;
+    }
+
+    src += size;
+    remaining -= size;
+  }
+
+  return true;
 }
 
 bool write_value(Writer& writer, bool value) noexcept {
@@ -523,7 +584,7 @@ bool write_fixed_value(Writer& writer, const std::string& value, size_t size, si
   }
 
   if VUNLIKELY (!write_utf8_body(writer, value, maximum, false) ||
-                !write_zeroes(writer, size - sizeof(kUtf8Bom) - value.size() - 1U)) {
+                !writer.pad(size - sizeof(kUtf8Bom) - value.size() - 1U)) {
     return false;
   }
 
@@ -546,8 +607,7 @@ bool write_fixed_value(Writer& writer, const std::u16string& value, size_t size,
 
   const size_t encoded_size = (value.size() + 2U) * kUtf16UnitSize;
 
-  if VUNLIKELY (!write_utf16_body(writer, value, encoding, maximum, false) ||
-                !write_zeroes(writer, size - encoded_size)) {
+  if VUNLIKELY (!write_utf16_body(writer, value, encoding, maximum, false) || !writer.pad(size - encoded_size)) {
     return false;
   }
 
@@ -721,7 +781,7 @@ bool read_fixed_value(Reader& reader, std::string& value, size_t end, size_t siz
   }
 
   return maximum == std::numeric_limits<size_t>::max() ||
-         is_valid_utf8(reinterpret_cast<const uint8_t*>(value.data()), value.size(), maximum);
+         Helpers::is_valid_utf8(reinterpret_cast<const uint8_t*>(value.data()), value.size(), maximum);
 }
 
 bool read_fixed_value(Reader& reader, std::u16string& value, size_t end, size_t size, size_t len, Endian encoding,
@@ -760,7 +820,7 @@ bool read_value_body(Reader& reader, std::string& value, size_t end, size_t maxi
   const size_t value_size = length - sizeof(kUtf8Bom) - 1U;
 
   if VUNLIKELY (!data || std::memcmp(data, kUtf8Bom, sizeof(kUtf8Bom)) != 0 || data[length - 1U] != 0U ||
-                !is_valid_utf8(data + sizeof(kUtf8Bom), value_size, maximum)) {
+                !Helpers::is_valid_utf8(data + sizeof(kUtf8Bom), value_size, maximum)) {
     return false;
   }
 
@@ -787,9 +847,14 @@ bool read_value_body(Reader& reader, std::u16string& value, size_t end, Endian e
 
   const uint8_t* units = data + kUtf16UnitSize;
   const size_t unit_count = encoded_length / kUtf16UnitSize - 2U;
+  const bool native = (encoding == Endian::kBig) == Bytes::is_big_endian();
   size_t code_point_count = 0U;
 
-  for (size_t index = 0U; index < unit_count; ++index) {
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+  code_point_count = utf16_prefix(units, std::min(unit_count, maximum), native);
+#endif
+
+  for (size_t index = code_point_count; index < unit_count; ++index) {
     const uint8_t first = units[index * kUtf16UnitSize];
     const uint8_t second = units[index * kUtf16UnitSize + 1U];
     const auto high = static_cast<uint16_t>(encoding == Endian::kBig ? first : second);
@@ -823,16 +888,16 @@ bool read_value_body(Reader& reader, std::u16string& value, size_t end, Endian e
     }
   }
 
-  value.clear();
-  value.resize(unit_count);
+  if (unit_count > value.size()) {
+    value.assign(unit_count, u'\0');
+  } else {
+    value.erase(unit_count);
+  }
 
-  for (size_t index = 0U; index < unit_count; ++index) {
-    const uint8_t first = units[index * kUtf16UnitSize];
-    const uint8_t second = units[index * kUtf16UnitSize + 1U];
-    const auto high = static_cast<uint16_t>(encoding == Endian::kBig ? first : second);
-    const auto low = static_cast<uint16_t>(encoding == Endian::kBig ? second : first);
-
-    value[index] = static_cast<char16_t>(static_cast<uint16_t>(high << 8U) | low);
+  if (native) {
+    std::memcpy(value.data(), units, unit_count * kUtf16UnitSize);
+  } else {
+    swap_array<kUtf16UnitSize>(reinterpret_cast<uint8_t*>(value.data()), units, unit_count * kUtf16UnitSize);
   }
 
   return reader.skip(length, end);

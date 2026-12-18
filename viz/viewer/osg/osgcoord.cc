@@ -215,6 +215,7 @@ static osg::ref_ptr<osg::MatrixTransform> createCoord(float size, osg::ref_ptr<o
   return datum;
 }
 
+// OsgCoord
 OsgCoord::OsgCoord(osg::Camera* camera, osg::ref_ptr<osgText::Font> font, double ratio)
     : m_camera(camera), m_font(font) {
   setNodeMask(0xfffffffe);

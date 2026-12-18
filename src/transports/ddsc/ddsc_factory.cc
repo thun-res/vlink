@@ -25,6 +25,7 @@
 
 #include <dds/ddsi/ddsi_config.h>
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cstring>
@@ -429,7 +430,7 @@ std::pair<std::shared_ptr<ddsc::Topic>, std::shared_ptr<ddsc::Topic> > DdscFacto
 }
 
 std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, const DdscTransport& transport,
-                                                               ddsc::DomainParticipant* part) {
+                                                               ddsc::DomainParticipant* part, int32_t priority) {
   static auto& factory = DdscFactory::get();
 
   if VUNLIKELY (!part) {
@@ -437,7 +438,7 @@ std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, con
     return nullptr;
   }
 
-  auto id = std::make_tuple(type, transport.domain, transport.qos, part);
+  auto id = std::make_tuple(type, transport.domain, transport.qos, part, priority);
   std::shared_ptr<ddsc::Publisher> publisher;
   std::unique_lock lock(factory.mtx_);
   publisher = get_shared_ptr(factory.publisher_map_, id);
@@ -447,7 +448,7 @@ std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, con
 
     auto cache_id = id;
 
-    auto* ptr = new ddsc::Publisher(part->entity);
+    auto* ptr = new ddsc::Publisher(part->entity, priority);
 
     if VUNLIKELY (!ptr || ptr->entity <= 0) {
       VLOG_E("DdscFactory: Failed to create publisher.");
@@ -488,7 +489,7 @@ std::shared_ptr<ddsc::Publisher> DdscFactory::create_publisher(uint8_t type, con
 }
 
 std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, const DdscTransport& transport,
-                                                                 ddsc::DomainParticipant* part) {
+                                                                 ddsc::DomainParticipant* part, int32_t priority) {
   static auto& factory = DdscFactory::get();
 
   if VUNLIKELY (!part) {
@@ -496,7 +497,7 @@ std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, c
     return nullptr;
   }
 
-  auto id = std::make_tuple(type, transport.domain, transport.qos, part);
+  auto id = std::make_tuple(type, transport.domain, transport.qos, part, priority);
   std::shared_ptr<ddsc::Subscriber> subscriber;
   std::unique_lock lock(factory.mtx_);
   subscriber = get_shared_ptr(factory.subscriber_map_, id);
@@ -506,7 +507,7 @@ std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, c
 
     auto cache_id = id;
 
-    auto* ptr = new ddsc::Subscriber(part->entity);
+    auto* ptr = new ddsc::Subscriber(part->entity, priority);
 
     if VUNLIKELY (!ptr || ptr->entity <= 0) {
       VLOG_E("DdscFactory: Failed to create subscriber.");
@@ -548,7 +549,7 @@ std::shared_ptr<ddsc::Subscriber> DdscFactory::create_subscriber(uint8_t type, c
 
 std::shared_ptr<ddsc::DataWriter> DdscFactory::create_datawriter(uint8_t type, const DdscTransport& transport,
                                                                  ddsc::Publisher* publisher, ddsc::Topic* topic,
-                                                                 dds_listener_t* listener) {
+                                                                 dds_listener_t* listener, bool rpc_request) {
   static auto& factory = DdscFactory::get();
 
   if VUNLIKELY (!publisher || !topic) {
@@ -568,6 +569,11 @@ std::shared_ptr<ddsc::DataWriter> DdscFactory::create_datawriter(uint8_t type, c
     }
   } else {
     convert_qos(dds_qos, DdscTransport::find_qos(transport.qos), transport.depth);
+  }
+
+  if (rpc_request) {
+    static constexpr int32_t kAsyncDeliveryPriority = -1;
+    dds_qset_transport_priority(dds_qos, kAsyncDeliveryPriority);
   }
 
   auto writer = std::make_shared<ddsc::DataWriter>(publisher->entity, topic->entity, dds_qos, listener);
@@ -710,7 +716,7 @@ bool DdscFactory::take_data(dds_entity_t entity, ReadMessage& msg) {
   msg.timestamp = msg.info.source_timestamp;
   msg.guid = msg.info.publication_handle;
   return true;
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
   if (msg.batch_index >= msg.batch_count || msg.reader != entity) {
     if (msg.batch_count > 0U) {
       (void)dds_return_loan(msg.reader, msg.batch_samples, static_cast<int32_t>(msg.batch_count));
@@ -796,7 +802,7 @@ bool DdscFactory::release_data(dds_entity_t entity, ReadMessage& msg) {
   }
 
   return true;
-#elif DDS_VERSION_MAJOR >= 11
+#elif (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
   (void)entity;
 
   if (msg.batch_count > 0U && msg.batch_index >= msg.batch_count) {
@@ -814,16 +820,20 @@ bool DdscFactory::release_data(dds_entity_t entity, ReadMessage& msg) {
 #endif
 }
 
-uint64_t DdscFactory::get_guid(const dds_guid_t* guid, uint32_t seq) {
+void DdscFactory::discard_data(dds_entity_t reader, const NodeImpl& instance, const std::atomic_bool& quit_flag) {
+  ReadMessage msg;
+
+  while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+         take_data(reader, msg)) {
+    release_data(reader, msg);
+  }
+}
+
+uint64_t DdscFactory::get_guid_hash(const dds_guid_t* guid) noexcept {
   uint64_t result = 14695981039346656037ULL;
 
   for (const auto value : guid->v) {
     result ^= static_cast<uint64_t>(value);
-    result *= 1099511628211ULL;
-  }
-
-  for (size_t i = 0; i < sizeof(seq); ++i) {
-    result ^= static_cast<uint64_t>((seq >> (i * 8)) & 0xFFU);
     result *= 1099511628211ULL;
   }
 
@@ -1022,15 +1032,32 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
   }
 
   if (prop_mtu > 0) {
-    if (prop_mtu < config.fragment_size) {
-      config.fragment_size = static_cast<uint32_t>(prop_mtu);
+    static constexpr size_t kRtpsHeaderReserve = 128U;
+    static constexpr size_t kMinFragmentSize = 256U;
+    size_t effective_mtu = prop_mtu;
+
+    if (prop_mtu > kMinFragmentSize) {
+      effective_mtu = std::max(prop_mtu - kRtpsHeaderReserve, kMinFragmentSize);
     }
 
-    if (prop_mtu < config.max_rexmit_msg_size) {
-      config.max_rexmit_msg_size = static_cast<uint32_t>(prop_mtu);
+    const uint32_t clamped_mtu =
+        static_cast<uint32_t>(std::min<size_t>(effective_mtu, std::numeric_limits<uint32_t>::max()));
+    const uint32_t aligned_fragment = std::max<uint32_t>(clamped_mtu & ~uint32_t{3U}, 4U);
+
+    if (aligned_fragment < config.fragment_size) {
+      config.fragment_size = static_cast<uint16_t>(aligned_fragment);
+
+      if VUNLIKELY (config.fragment_size <= 1024U) {
+        VLOG_W("DdscFactory: Effective fragment size ", config.fragment_size, " from MTU ", prop_mtu,
+               " is <= 1024 bytes and may be rejected by strict-mode peers.");
+      }
     }
 
-    config.max_msg_size = static_cast<uint32_t>(prop_mtu);
+    if (clamped_mtu < config.max_rexmit_msg_size) {
+      config.max_rexmit_msg_size = clamped_mtu;
+    }
+
+    config.max_msg_size = clamped_mtu;
   }
 
 #ifdef DDS_HAS_SHM
@@ -1049,10 +1076,28 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
     config.allowMulticast = DDSI_AMC_TRUE;
   }
 
+  size_t max_interfaces = 4U;
+
+#ifdef DDS_HAS_SHM
+  if (prop_enable_shm) {
+    max_interfaces = 3U;
+  }
+#endif
+
   if (prop_ip_str.empty()) {
     domain_config.network_interface_list = default_ip_list;
+
+    if (domain_config.network_interface_list.size() > max_interfaces) {
+      domain_config.network_interface_list.resize(max_interfaces);
+    }
   } else {
     domain_config.network_interface_list = Helpers::split_any(prop_ip_str);
+
+    if VUNLIKELY (domain_config.network_interface_list.size() > max_interfaces) {
+      VLOG_W("DdscFactory: Configured ", domain_config.network_interface_list.size(),
+             " network interfaces, exceeding CycloneDDS limit ", max_interfaces, "; truncating excess entries.");
+      domain_config.network_interface_list.resize(max_interfaces);
+    }
   }
 
   if (!domain_config.network_interface_list.empty()) {
@@ -1072,9 +1117,12 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
       interfaces[i].cfg.name = nullptr;
       interfaces[i].cfg.address = const_cast<char*>(domain_config.network_interface_list.at(i).c_str());
       interfaces[i].cfg.prefer_multicast = 0;
-      interfaces[i].cfg.presence_required = 1;
+      interfaces[i].cfg.presence_required = prop_ip_str.empty() ? 0 : 1;
       interfaces[i].cfg.priority.isdefault = 1;
       interfaces[i].cfg.multicast = DDSI_BOOLDEF_TRUE;
+#if (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
+      interfaces[i].cfg.allow_multicast = DDSI_AMC_DEFAULT;
+#endif
     }
 
     config.network_interfaces = domain_config.network_interface_elements.get();
@@ -1083,6 +1131,7 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
   domain_config.peer_list = Helpers::split_any(prop_peer_str);
 
   if (!domain_config.peer_list.empty()) {
+    config.participantIndex = DDSI_PARTICIPANT_INDEX_AUTO;
     domain_config.peer_elements = std::make_unique<ddsi_config_peer_listelem[]>(domain_config.peer_list.size());
 
     for (size_t i = 0; i < domain_config.peer_list.size(); ++i) {
@@ -1095,6 +1144,9 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
       }
 
       peers[i].peer = const_cast<char*>(domain_config.peer_list.at(i).c_str());
+#if (DDS_VERSION_MAJOR > 0) || (DDS_VERSION_MINOR >= 11)
+      peers[i].prune_delay.isdefault = 1;
+#endif
     }
 
     config.peers = domain_config.peer_elements.get();
@@ -1110,6 +1162,7 @@ bool DdscFactory::set_participant_qos(int32_t domain_id, dds_qos_t* dds_qos,
       return false;
     }
 
+    VLOG_W("DdscFactory: Failed to create domain ", domain_id, " with raw config, fallback to default.");
     return true;
   }
 

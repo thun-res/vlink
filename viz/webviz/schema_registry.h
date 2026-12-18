@@ -78,7 +78,7 @@ class SchemaRegistry final {
   google::protobuf::DynamicMessageFactory factory_;
   std::unordered_map<std::string, std::unique_ptr<SourceSchema>> proto_schemas_;
   std::unordered_map<std::string, std::unique_ptr<SourceSchema>> fbs_schemas_;
-  std::mutex mutex_;
+  std::mutex mtx_;
 };
 
 class DecodedMessage final {

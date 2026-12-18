@@ -48,27 +48,29 @@ void IntraGetterImpl::init() {
 }
 
 void IntraGetterImpl::deinit() {
-  object_->remove_impl(this);
-  object_->update_subscriber_state();
+  if (object_) {
+    object_->remove_impl(this);
+    object_->update_subscriber_state();
 
-  if (!object_->has_subscribers()) {
-    object_->traverse_sub_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+    if (!object_->has_subscribers()) {
+      object_->traverse_sub_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+    }
   }
 }
 
 bool IntraGetterImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool IntraGetterImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool IntraGetterImpl::is_suspend() const { return has_suspend; }
+bool IntraGetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* IntraGetterImpl::get_transport() const { return &transport_; }
 

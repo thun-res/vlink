@@ -430,6 +430,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
 
   int dx = 0;
   int64_t paused_elapsed = 0;
+  bool published = false;
 
   for (int64_t i = 0; i < times || times <= 0; ++i) {
     if (has_quit.load(std::memory_order_relaxed) || !raw_pub->has_inited()) {
@@ -456,7 +457,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
       }
     }
 
-    raw_pub->publish(raw_data);
+    published |= raw_pub->publish(raw_data);
 
     dx = static_cast<int>((i + 1) * interval - (elapsed.get() - paused_elapsed));
 
@@ -490,6 +491,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
     discovery_viewer->wait_for_quit();
   }
 
+  const bool failed = times > 0 && !published && !has_quit;
   has_quit = true;
 
   vlink::Utils::stop_detect_keyboard();
@@ -503,6 +505,11 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
   importer.reset();
   source_tree.reset();
   discovery_viewer.reset();
+
+  if (failed) {
+    std::cerr << "No messages were published." << std::endl;
+    return -1;
+  }
 
   return 0;
 }

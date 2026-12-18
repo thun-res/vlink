@@ -24,7 +24,6 @@
 #include "./foxglove_writer.h"
 
 #include <vlink/base/name_detector.h>
-#include <vlink/base/quantize.h>
 #include <vlink/zerocopy/camera_frame.h>
 #include <vlink/zerocopy/point_cloud.h>
 #include <vlink/zerocopy/tensor.h>
@@ -66,80 +65,6 @@ static flatbuffers::Offset<fg::Quaternion> euler_quaternion(Builder& b, double r
   const auto sy = std::sin(yaw * 0.5);
   return fg::CreateQuaternion(b, sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy,
                               cr * cp * cy + sr * sp * sy);
-}
-
-bool validate_foxglove_mapping(const MessageMapping& mapping) {
-  if (!mapping.entity_path.empty() || mapping.is_static) {
-    return false;
-  }
-
-  if (!mapping.converter.empty()) {
-    return mapping.fields.empty() && (mapping.converter == "send_time" || mapping.converter == "passthrough" ||
-                                      !native_ser(mapping.converter).empty());
-  }
-
-  const auto bfbs = foxglove_schema(mapping.target);
-
-  if (bfbs.empty() || mapping.schema_encoding != "flatbuffer") {
-    return false;
-  }
-
-  const auto* schema = reflection::GetSchema(bfbs.data());
-
-  for (const auto& field : mapping.fields) {
-    FieldPath path;
-
-    if (!parse_field_path(field.target, path, true) || path.empty()) {
-      return false;
-    }
-
-    const auto* object = schema->root_table();
-    const reflection::Type* type = nullptr;
-    auto base = reflection::Obj;
-
-    for (const auto& step : path) {
-      if (!step.name.empty()) {
-        if (base != reflection::Obj || !object) {
-          return false;
-        }
-
-        const auto* member = object->fields()->LookupByKey(step.name.c_str());
-
-        if (!member) {
-          return false;
-        }
-
-        type = member->type();
-        base = type->base_type();
-      }
-
-      if (step.indexed) {
-        if (!type || base != reflection::Vector) {
-          return false;
-        }
-
-        base = type->element();
-      }
-
-      object = type && base == reflection::Obj ? schema->objects()->Get(type->index()) : nullptr;
-    }
-
-    if (field.time_scale &&
-        (!object || !object->is_struct() ||
-         (object->name()->string_view() != "foxglove.Time" && object->name()->string_view() != "foxglove.Duration"))) {
-      return false;
-    }
-
-    if (field.expression && !flatbuffers::IsScalar(base) && !field.time_scale) {
-      return false;
-    }
-
-    if (field.time_scale != 0U && FieldReader({}, &mapping).has_descendant(field.target)) {
-      return false;
-    }
-  }
-
-  return true;
 }
 
 bool write_foxglove_mapping(std::string_view schema, const FieldReader& fields, Builder& builder) {
@@ -387,17 +312,8 @@ static bool write_points(const Bytes& raw, Builder& b, int64_t& timestamp) {
     uint8_t* output = nullptr;
     data = b.CreateUninitializedVector(cloud.size() * stride, &output);
 
-    for (size_t i = 0; i < cloud.size(); ++i) {
-      const auto* source = cloud.get_internal_data() + i * cloud.pack_size();
-
-      for (size_t axis = 0; axis < 3; ++axis) {
-        int16_t packed = 0;
-        std::memcpy(&packed, source + axis * 2, sizeof(packed));
-        const auto value = static_cast<float>(Quantize::decode<double>(extent, packed));
-        std::memcpy(output + i * stride + axis * 4, &value, sizeof(value));
-      }
-
-      std::memcpy(output + i * stride + 12, source + 6, cloud.pack_size() - 6);
+    if VUNLIKELY (!cloud.unpack_xyz(output, 0, cloud.size())) {
+      return false;
     }
   } else {
     data = b.CreateVector(cloud.get_internal_data(), cloud.size() * stride);
@@ -414,7 +330,7 @@ static bool write_points(const Bytes& raw, Builder& b, int64_t& timestamp) {
   return true;
 }
 
-bool write_foxglove_native(const std::string& ser, const Bytes& raw, Builder& b, std::string& schema,
+bool write_foxglove_native(std::string_view ser, const Bytes& raw, Builder& b, std::string& schema,
                            int64_t& timestamp) {
   b.Clear();
 
@@ -488,13 +404,13 @@ bool write_foxglove_native(const std::string& ser, const Bytes& raw, Builder& b,
         {0.5, 0.5, 0.5, 0.8}, {0.2, 0.6, 1.0, 0.8}, {0.2, 0.9, 0.2, 0.8}, {1.0, 0.8, 0.0, 0.8}, {0.8, 0.2, 0.8, 0.8}};
 
     for (size_t i = 0; i < count; ++i) {
-      const auto get = [&](std::string_view name) {
+      const auto get = [&parser, i](std::string_view name) {
         double value = 0;
         parser.numeric("objects", i, name, value);
         return value;
       };
 
-      const auto size = [&](std::string_view name) {
+      const auto size = [&get](std::string_view name) {
         const auto v = get(name);
         return v > 0 ? v : 1.0;
       };
@@ -586,6 +502,80 @@ bool write_foxglove_native(const std::string& ser, const Bytes& raw, Builder& b,
     schema = "foxglove.Log";
   } else {
     return false;
+  }
+
+  return true;
+}
+
+bool validate_foxglove_mapping(const MessageMapping& mapping) {
+  if (!mapping.entity_path.empty() || mapping.is_static) {
+    return false;
+  }
+
+  if (!mapping.converter.empty()) {
+    return mapping.fields.empty() && (mapping.converter == "send_time" || mapping.converter == "passthrough" ||
+                                      !native_ser(mapping.converter).empty());
+  }
+
+  const auto bfbs = foxglove_schema(mapping.target);
+
+  if (bfbs.empty() || mapping.schema_encoding != "flatbuffer") {
+    return false;
+  }
+
+  const auto* schema = reflection::GetSchema(bfbs.data());
+
+  for (const auto& field : mapping.fields) {
+    FieldPath path;
+
+    if (!parse_field_path(field.target, path, true) || path.empty()) {
+      return false;
+    }
+
+    const auto* object = schema->root_table();
+    const reflection::Type* type = nullptr;
+    auto base = reflection::Obj;
+
+    for (const auto& step : path) {
+      if (!step.name.empty()) {
+        if (base != reflection::Obj || !object) {
+          return false;
+        }
+
+        const auto* member = object->fields()->LookupByKey(step.name.c_str());
+
+        if (!member) {
+          return false;
+        }
+
+        type = member->type();
+        base = type->base_type();
+      }
+
+      if (step.indexed) {
+        if (!type || base != reflection::Vector) {
+          return false;
+        }
+
+        base = type->element();
+      }
+
+      object = type && base == reflection::Obj ? schema->objects()->Get(type->index()) : nullptr;
+    }
+
+    if (field.time_scale &&
+        (!object || !object->is_struct() ||
+         (object->name()->string_view() != "foxglove.Time" && object->name()->string_view() != "foxglove.Duration"))) {
+      return false;
+    }
+
+    if (field.expression && !flatbuffers::IsScalar(base) && !field.time_scale) {
+      return false;
+    }
+
+    if (field.time_scale != 0U && FieldReader({}, &mapping).has_descendant(field.target)) {
+      return false;
+    }
   }
 
   return true;

@@ -52,9 +52,11 @@
  * | @c VLINK_ENABLE_C_API       | Pure C wrapper API (see @c external/c_api.h).        |
  * | @c VLINK_ENABLE_SECURITY    | Built-in security backends and @c Security* nodes.   |
  * | @c VLINK_ENABLE_SQLITE      | SQLite-backed bag storage.                           |
- * | @c VLINK_ENABLE_ZSTD        | Zstd compression for bag files (off by default).     |
+ * | @c VLINK_ENABLE_ZSTD        | Zstd compression for bag files (on by default).      |
+ * | @c VLINK_ENABLE_SIMD        | SIMD optimizations on supported architectures.       |
  * | @c VLINK_ENABLE_LOG_BACKEND | Built-in asynchronous logging back-end.              |
  * | @c VLINK_ENABLE_PROXY       | Proxy monitoring API (see @c external/proxy_api.h).  |
+ * | @c VLINK_ENABLE_LAUNCHER    | Launcher API (see @c external/launcher_api.h).       |
  * | @c VLINK_ENABLE_CLI_*       | Individual CLI sub-commands (info, bag, monitor...). |
  * | @c VLINK_ENABLE_TEST        | Unit-test build artefacts.                           |
  *
@@ -90,9 +92,9 @@
 #else
 
 #define VLINK_VERSION_MAJOR 2
-#define VLINK_VERSION_MINOR 4
+#define VLINK_VERSION_MINOR 5
 #define VLINK_VERSION_PATCH 0
-#define VLINK_VERSION "2.4.0"
+#define VLINK_VERSION "2.5.0"
 #define VLINK_VERSION_TIMESTAMP ""
 #define VLINK_VERSION_TAG ""
 #define VLINK_VERSION_COMMIT_ID ""
@@ -117,6 +119,10 @@
 
 #ifndef VLINK_ENABLE_ZSTD
 // #define VLINK_ENABLE_ZSTD
+#endif
+
+#ifndef VLINK_ENABLE_SIMD
+#define VLINK_ENABLE_SIMD
 #endif
 
 #ifndef VLINK_ENABLE_LOG_BACKEND
@@ -169,6 +175,10 @@
 
 #ifndef VLINK_ENABLE_PROXY
 #define VLINK_ENABLE_PROXY
+#endif
+
+#ifndef VLINK_ENABLE_LAUNCHER
+#define VLINK_ENABLE_LAUNCHER
 #endif
 
 #ifndef VLINK_ENABLE_VIEWER

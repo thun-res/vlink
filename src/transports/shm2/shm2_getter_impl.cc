@@ -44,24 +44,33 @@ void Shm2GetterImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.address, transport_.domain, transport_.depth,
                                         transport_.history, transport_.wait, transport_.size, transport_.event, this});
 
-  object_->add_impl(this);
-
-  object_->set_latency_and_lost_enabled(is_latency_and_lost_enabled_.load(std::memory_order_acquire));
-}
-
-void Shm2GetterImpl::deinit() {
-  detach();
-
-  if (object_) {
-    object_->remove_impl(this);
+  if (object_->add_impl(this)) {
+    tracking_.set_receiver(&object_->calc_sample);
   }
 }
 
-bool Shm2GetterImpl::suspend() { return object_->suspend(); }
+void Shm2GetterImpl::deinit() {
+  if (object_) {
+    tracking_.set_receiver(nullptr);
+    object_->remove_impl(this);
+  }
 
-bool Shm2GetterImpl::resume() { return object_->resume(); }
+  detach();
+}
 
-bool Shm2GetterImpl::is_suspend() const { return object_->is_suspend(); }
+bool Shm2GetterImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
+
+  return true;
+}
+
+bool Shm2GetterImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool Shm2GetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 bool Shm2GetterImpl::is_support_loan() const { return true; }
 
@@ -71,34 +80,19 @@ const AbstractNode* Shm2GetterImpl::get_abstract_node() const { return object_.g
 
 bool Shm2GetterImpl::listen(MsgCallback&& callback) {
   object_->register_msg_callback(this, std::move(callback));
-
   object_->subscribe();
 
   return true;
 }
 
-void Shm2GetterImpl::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
+void Shm2GetterImpl::set_latency_and_lost_enabled(bool enable) { tracking_.set_enabled(enable); }
 
-  if (object_) {
-    object_->set_latency_and_lost_enabled(enable);
-  }
-}
-
-bool Shm2GetterImpl::is_latency_and_lost_enabled() const {
-  if (object_) {
-    return object_->is_latency_and_lost_enabled();
-  }
-
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
+bool Shm2GetterImpl::is_latency_and_lost_enabled() const { return tracking_.is_enabled(); }
 
 SampleLostInfo Shm2GetterImpl::get_lost() const {
-  if (object_ && object_->is_latency_and_lost_enabled()) {
-    return SampleLostInfo{object_->get_calculate_sample().get_total(), object_->get_calculate_sample().get_lost()};
-  }
-
-  return SampleLostInfo();
+  return init_state.load(std::memory_order_acquire) == InitState::kReady && is_latency_and_lost_enabled()
+             ? object_->calc_sample.get_info()
+             : SampleLostInfo{};
 }
 
 }  // namespace vlink

@@ -515,6 +515,12 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(auth.get_username(), "u");
     CHECK_EQ(auth.get_password(), "pw");
   }
+
+  TEST_CASE("replacement constructor preserves empty authority prefix without duplicating path") {
+    UrlParser empty_auth("file:///tmp/demo");
+    UrlParser replaced_path(empty_auth, {{UrlParser::Component::kPath, "var/log"}});
+    CHECK_EQ(replaced_path.to_string(), "file:///var/log");
+  }
 }
 
 // NOLINTEND

@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/server_impl.h"
 #include "./shm2_factory.h"
@@ -32,7 +31,7 @@
 namespace vlink {
 
 // Shm2ServerImpl
-class Shm2ServerImpl final : public ServerImpl, public AbstractNode {
+class Shm2ServerImpl final : public ServerImpl {
  public:
   using Object = Shm2Server;
   static constexpr uint8_t kImplType = kServer;

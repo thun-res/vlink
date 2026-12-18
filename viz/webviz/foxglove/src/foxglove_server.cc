@@ -101,6 +101,7 @@ static void close_slow_client(const ConnectionPtr& conn, const websocketpp::lib:
   conn->close(websocketpp::close::status::policy_violation, "outgoing send buffer limit exceeded", close_ec);
 }
 
+// FoxgloveServer
 FoxgloveServer::FoxgloveServer(const Config& config)
     : MessageLoop(MessageLoop::kNormalType),
       config_(config),
@@ -336,13 +337,13 @@ bool FoxgloveServer::init_websocket() {
     const auto& subprotocols = conn->get_requested_subprotocols();
 
     for (const auto& sp : subprotocols) {
-      if VLIKELY (sp == kSubProtocol) {
-        conn->select_subprotocol(std::string(kSubProtocol));
+      if VLIKELY (sp == kSubProtocol || sp == kSdkSubProtocol) {
+        conn->select_subprotocol(sp);
         return true;
       }
     }
 
-    MLOG_W("Rejecting client without required subprotocol {}", kSubProtocol);
+    MLOG_W("Rejecting client without a supported Foxglove subprotocol");
     return false;
   });
 
@@ -2625,7 +2626,7 @@ void FoxgloveServer::update_channels(const std::vector<ProxyAPI::Info>& info_lis
 
   {
     std::unique_lock lock(channels_mtx_);
-    const auto remove_stream = [&](const Stream& stream) {
+    const auto remove_stream = [this, &removed, &removed_ids](const Stream& stream) {
       for (const auto id : stream.channel_ids) {
         const auto channel = channels_.find(id);
 

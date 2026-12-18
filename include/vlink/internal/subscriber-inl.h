@@ -98,19 +98,13 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
     }
   }
 
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     VLOG_F("Subscriber::listen() called before init().");
     return false;
   }
 
-  if VUNLIKELY (this->impl_->is_listened) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
-    return false;
-  }
-
   const bool reuse = this->impl_->is_reuse_enabled();
-
-  bool ret = this->impl_->listen([this, callback = std::move(callback), reuse](const Bytes& raw_data) {
+  NodeImpl::MsgCallback wrapped = [this, callback = std::move(callback), reuse](const Bytes& raw_data) {
     auto dispatch = [this, &callback, reuse](const Bytes& data) {
 #ifndef VLINK_DISABLE_PROFILER
       CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
@@ -149,11 +143,56 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
 
       this->invoke_callback(dispatch, raw_data);
     }
-  });
+  };
 
-  this->impl_->is_listened = ret;
+  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
+  bool ret = this->impl_->listen(std::move(wrapped));
+
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened.store(false, std::memory_order_release);
+  }
 
   return ret;
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::set_reuse_enabled(bool enable) {
+  this->impl_->set_reuse_enabled(enable);
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::set_latency_and_lost_enabled(bool enable) {
+  this->impl_->set_latency_and_lost_enabled(enable);
+}
+
+template <typename MsgT, SecurityType SecT>
+inline bool Subscriber<MsgT, SecT>::is_latency_and_lost_enabled() const {
+  return this->impl_->is_latency_and_lost_enabled();
+}
+
+template <typename MsgT, SecurityType SecT>
+inline int64_t Subscriber<MsgT, SecT>::get_latency() const {
+  return this->impl_->get_latency();
+}
+
+template <typename MsgT, SecurityType SecT>
+inline SampleLostInfo Subscriber<MsgT, SecT>::get_lost() const {
+  return this->impl_->get_lost();
+}
+
+template <typename MsgT, SecurityType SecT>
+inline void Subscriber<MsgT, SecT>::mark_as_getter() {
+  if VUNLIKELY (this->has_inited()) {
+    this->impl_->deinit_ext();
+    this->impl_->impl_type = kGetter;
+    this->impl_->init_ext();
+  } else {
+    this->impl_->impl_type = kGetter;
+  }
 }
 
 template <typename MsgT, SecurityType SecT>
@@ -200,54 +239,13 @@ inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const Callbac
 }
 
 template <typename MsgT, SecurityType SecT>
-inline void Subscriber<MsgT, SecT>::set_reuse_enabled(bool enable) {
-  this->impl_->set_reuse_enabled(enable);
-}
-
-template <typename MsgT, SecurityType SecT>
-inline void Subscriber<MsgT, SecT>::set_latency_and_lost_enabled(bool enable) {
-  this->impl_->set_latency_and_lost_enabled(enable);
-}
-
-template <typename MsgT, SecurityType SecT>
-inline bool Subscriber<MsgT, SecT>::is_latency_and_lost_enabled() const {
-  return this->impl_->is_latency_and_lost_enabled();
-}
-
-template <typename MsgT, SecurityType SecT>
-inline int64_t Subscriber<MsgT, SecT>::get_latency() const {
-  return this->impl_->get_latency();
-}
-
-template <typename MsgT, SecurityType SecT>
-inline SampleLostInfo Subscriber<MsgT, SecT>::get_lost() const {
-  return this->impl_->get_lost();
-}
-
-template <typename MsgT, SecurityType SecT>
-inline void Subscriber<MsgT, SecT>::mark_as_getter() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
-    this->impl_->deinit_ext();
-    this->impl_->impl_type = kGetter;
-    this->impl_->init_ext();
-  } else {
-    this->impl_->impl_type = kGetter;
-  }
-}
-
-template <typename MsgT, SecurityType SecT>
 inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     VLOG_F("Subscriber::listen_bytes() called before init().");
     return false;
   }
 
-  if VUNLIKELY (this->impl_->is_listened) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
-    return false;
-  }
-
-  bool ret = this->impl_->listen([this, callback = std::move(callback)](const Bytes& data) {
+  NodeImpl::MsgCallback wrapped = [this, callback = std::move(callback)](const Bytes& data) {
     if constexpr (SecT == SecurityType::kWithSecurity) {
       Bytes sec_data;
 
@@ -264,26 +262,30 @@ inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callbac
 
       this->invoke_callback(callback, data);
     }
-  });
+  };
 
-  this->impl_->is_listened = ret;
+  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
+  bool ret = this->impl_->listen(std::move(wrapped));
+
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened.store(false, std::memory_order_release);
+  }
 
   return ret;
 }
 
 template <typename MsgT, SecurityType SecT>
 inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     VLOG_F("Subscriber::listen_intra() called before init().");
     return false;
   }
 
-  if VUNLIKELY (this->impl_->is_listened) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
-    return false;
-  }
-
-  bool ret = this->impl_->listen([this, callback = std::move(callback)](const IntraData& intra_data) {
+  NodeImpl::IntraMsgCallback wrapped = [this, callback = std::move(callback)](const IntraData& intra_data) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -302,9 +304,18 @@ inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
         VLOG_T("Subscriber get intra data failed, url: ", this->impl_->url, ".");
       }
     }
-  });
+  };
 
-  this->impl_->is_listened = ret;
+  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
+    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
+    return false;
+  }
+
+  bool ret = this->impl_->listen(std::move(wrapped));
+
+  if VUNLIKELY (!ret) {
+    this->impl_->is_listened.store(false, std::memory_order_release);
+  }
 
   return ret;
 }

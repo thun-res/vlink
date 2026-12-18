@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
@@ -93,30 +94,6 @@ inline Getter<ValueT, SecT>::~Getter() {
 }
 
 template <typename ValueT, SecurityType SecT>
-inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
-                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
-    : head(head), lock(lock), data(data), previous(head) {
-  head = this;
-}
-
-template <typename ValueT, SecurityType SecT>
-inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
-  if (!lock.owns_lock()) {
-    lock.lock();
-  }
-
-  auto** link = &head;
-
-  while (*link && *link != this) {
-    link = &(*link)->previous;
-  }
-
-  if (*link) {
-    *link = committed ? nullptr : previous;
-  }
-}
-
-template <typename ValueT, SecurityType SecT>
 inline std::optional<ValueT> Getter<ValueT, SecT>::get() const {
   std::lock_guard lock(mtx_);
 
@@ -137,7 +114,7 @@ inline bool Getter<ValueT, SecT>::wait_for_value(std::chrono::milliseconds timeo
   const auto generation = this->impl_->get_interrupt_generation();
   std::unique_lock lock(mtx_);
 
-  auto interrupted = [&]() { return this->impl_->get_interrupt_generation() != generation; };
+  auto interrupted = [this, generation]() { return this->impl_->get_interrupt_generation() != generation; };
 
   if VUNLIKELY (interrupted()) {
     return false;
@@ -151,7 +128,7 @@ inline bool Getter<ValueT, SecT>::wait_for_value(std::chrono::milliseconds timeo
 
   has_value_notification_ = false;
 
-  auto predicate = [&]() { return has_value_notification_ || interrupted(); };
+  auto predicate = [this, &interrupted]() { return has_value_notification_ || interrupted(); };
 
   if (timeout.count() < 0) {
     cv_.wait(lock, std::move(predicate));
@@ -223,7 +200,7 @@ inline bool Getter<ValueT, SecT>::init() {
     return false;
   }
 
-  const bool listened = listen_bytes([this](const Bytes& data) {
+  auto on_message = [this](const Bytes& data) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -404,14 +381,19 @@ inline bool Getter<ValueT, SecT>::init() {
 
       deliver(value, std::move(lock));
     }
-  });
+  };
 
-  if VUNLIKELY (!listened) {
-    Node<GetterImpl, SecT>::deinit();
-    return false;
+  try {
+    if VLIKELY (listen_bytes(std::move(on_message))) {
+      return true;
+    }
+  } catch (const std::exception&) {
+    (void)Node<GetterImpl, SecT>::deinit();
+    throw;
   }
 
-  return true;
+  (void)Node<GetterImpl, SecT>::deinit();
+  return false;
 }
 
 template <typename ValueT, SecurityType SecT>
@@ -443,7 +425,7 @@ inline void Getter<ValueT, SecT>::interrupt() {
 
 template <typename ValueT, SecurityType SecT>
 inline void Getter<ValueT, SecT>::mark_as_subscriber() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (this->has_inited()) {
     this->impl_->deinit_ext();
     this->impl_->impl_type = kSubscriber;
     this->impl_->init_ext();
@@ -454,7 +436,7 @@ inline void Getter<ValueT, SecT>::mark_as_subscriber() {
 
 template <typename ValueT, SecurityType SecT>
 inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!this->has_inited()) {
     return false;
   }
 
@@ -474,6 +456,30 @@ inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback)
       this->invoke_callback(callback, data);
     }
   });
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::PendingDelivery(PendingDelivery*& head,
+                                                              std::unique_lock<std::mutex>& lock, const Bytes& data)
+    : head(head), lock(lock), data(data), previous(head) {
+  head = this;
+}
+
+template <typename ValueT, SecurityType SecT>
+inline Getter<ValueT, SecT>::PendingDelivery::~PendingDelivery() {
+  if (!lock.owns_lock()) {
+    lock.lock();
+  }
+
+  auto** link = &head;
+
+  while (*link && *link != this) {
+    link = &(*link)->previous;
+  }
+
+  if (*link) {
+    *link = committed ? nullptr : previous;
+  }
 }
 
 template <typename ValueT>

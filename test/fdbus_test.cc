@@ -412,6 +412,14 @@ TEST_SUITE("fdbus-pubsub") {
 }
 
 TEST_SUITE("fdbus-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    if (!fdbus_available()) {
+      return;
+    }
+
+    common_test::check_client_restart(FdbusTransport("fdbus_mth_client_restart"));
+  }
+
   TEST_CASE("failed response encryption leaves no plaintext for automatic reply") {
     if (!fdbus_available()) {
       return;
@@ -729,7 +737,9 @@ TEST_SUITE("fdbus-field") {
       }
 
       void onStatus(ipc::fdbus::CBaseJob::Ptr& msg_ref, int32_t code, const char*) override {
-        if (ipc::fdbus::castToMessage<ipc::fdbus::CBaseMessage*>(msg_ref)->isSubscribe()) {
+        auto* msg = ipc::fdbus::castToMessage<ipc::fdbus::CBaseMessage*>(msg_ref);
+
+        if (msg->isSubscribe() && msg->getTypeId() == FDB_MSG_TYPE_SYSTEM) {
           acknowledged.set_value(code);
         }
       }
@@ -761,7 +771,7 @@ TEST_SUITE("fdbus-field") {
     Peer peer;
     REQUIRE(peer.connect("svc://fdbus_fld_group", 3000) == ipc::fdbus::CONNECTED);
     auto status = peer.acknowledged.get_future();
-    peer.subscribe(events, 3000, FDB_QOS_RELIABLE);
+    REQUIRE(peer.subscribe(events, 3000, FDB_QOS_RELIABLE));
 
     REQUIRE(status.wait_for(3s) == std::future_status::ready);
     REQUIRE(status.get() == ipc::fdbus::FDB_ST_AUTO_REPLY_OK);
@@ -1049,8 +1059,8 @@ TEST_SUITE("fdbus-method") {
     CHECK_FALSE(ok);
   }
 
-  TEST_CASE("deferred async reply is delivered to future") {
-    MESSAGE("[fdbus-method] deferred async reply is delivered to future");
+  TEST_CASE("deferred reply mode is explicitly unsupported") {
+    MESSAGE("[fdbus-method] deferred reply mode is explicitly unsupported");
 
     if (!fdbus_available()) {
       return;
@@ -1070,15 +1080,11 @@ TEST_SUITE("fdbus-method") {
     Client<std::string, std::string> client("fdbus://fdbus_mth_async_reply1");
     CHECK(client.wait_for_connected(1s));
 
-    auto fut = client.async_invoke("deferred");
+    REQUIRE(client.async_invoke("deferred").valid());
 
     REQUIRE(common_test::wait_until([&req_received] { return req_received.load(std::memory_order_acquire); }, 5s));
 
-    if (server.reply(saved_id.load(), std::string("deferred_fdbus"))) {
-      if (fut.wait_for(2s) == std::future_status::ready) {
-        CHECK_EQ(fut.get(), "deferred_fdbus");
-      }
-    }
+    CHECK_FALSE(server.reply(saved_id.load(), std::string("deferred_fdbus")));
   }
 }
 

@@ -59,7 +59,7 @@
  * vlink::Uint128 a(0, UINT64_MAX);
  * vlink::Uint128 b(1, 0);
  * vlink::Uint128 c = a + vlink::Uint128(0, 1);
- * assert(c == b);
+ * const bool equal = c == b;
  *
  * std::unordered_map<vlink::uint128_t, std::string> map;
  * map[vlink::Uint128(0xDEAD, 0xBEEF)] = "key";

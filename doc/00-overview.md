@@ -15,7 +15,7 @@ VLink 是面向自动驾驶与具身智能的高性能通信中间件，定位�
 
 智能系统的通信存在结构性矛盾：单机内部追求零拷贝与纳秒级延迟，车载域控依赖 SOME/IP 等服务化协议，跨机协同依赖 DDS，而云边链路又需要 MQTT/Zenoh。传统做法是为每种后端引入一套独立 API，导致业务代码与传输实现强耦合——更换后端意味着重写通信层，单元测试难以脱离真实中间件，部署拓扑被固化在源码中。
 
-VLink 的设计立场是以**统一抽象消解后端碎片化**。它不自研传输协议，而是在成熟后端（Iceoryx、Fast-DDS、CycloneDDS、vsomeip、Zenoh 等）之上建立一致的编程模型，使应用只面对三类语义清晰的通信原语，后端选择被收敛为一个可配置参数。
+VLink 的设计立场是以**统一抽象消解后端碎片化**。它不自研传输协议，而是在成熟后端（Iceoryx、Fast-DDS、CycloneDDS、OpenSOMEIP、vsomeip、Zenoh 等）之上建立一致的编程模型，使应用只面对三类语义清晰的通信原语，后端选择被收敛为一个可配置参数。
 
 | 维度     | 传统多栈方案           | VLink                     |
 | -------- | ---------------------- | ------------------------- |
@@ -34,7 +34,7 @@ VLink 的全部设计围绕一个中心抽象展开：**一次通信由"通信�
 <scheme>://<topic_name>[?参数]
 ```
 
-`scheme` 决定传输后端，后续地址和可选参数按后端解释。对于地址模型兼容的 topic 后端（如 intra、SHM、DDS、Zenoh），同一段业务代码通常只需改变 `scheme`；SOME/IP、MQTT、FDBUS 等后端还须提供各自合法的完整地址和查询参数：
+`scheme` 决定传输后端，后续地址和可选参数按后端解释。对于地址模型兼容的 topic 后端（如 intra、SHM、DDS、Zenoh），同一段业务代码通常只需改变 `scheme`；SOME/IP、MQTT、FDBUS 等后端使用各自支持的地址格式：
 
 ```cpp
 vlink::Publisher<Frame> pub("intra://sensor/camera");  // 进程内
@@ -107,7 +107,7 @@ VLink 采用严格分层，每层只依赖其下一层，后端差异被隔离�
 | 原语层     | Publisher/Subscriber/Client/Server/Setter/Getter，提供统一 API 与生命周期 |
 | 序列化层   | 按消息类型编译期推导编解码策略                                   |
 | 传输抽象层 | URL 解析、后端选择、QoS 映射、零拷贝借贷                         |
-| 后端实现层 | Iceoryx、Fast-DDS、CycloneDDS、vsomeip、Zenoh 等                |
+| 后端实现层 | Iceoryx、Fast-DDS、CycloneDDS、OpenSOMEIP、vsomeip、Zenoh 等 |
 
 六个原语共享统一的节点基类，具有一致的构造、初始化、绑定事件循环与析构语义：
 
@@ -143,7 +143,7 @@ VLink 将消息类型作为原语的模板参数，序列化策略由该类型�
 
 下列能力均以不破坏 URL 契约（见 [0.2](#-02-核心抽象url-即通信契约)）的方式接入：或由消息类型自动确定，或以 URL 参数、节点变体的形式声明。
 
-**传输后端**　10 种后端覆盖进程内到跨机网络的全部范围，由 URL 前缀选择。
+**传输后端**　多种传输后端覆盖进程内到跨机网络的全部范围，由 URL 前缀选择。
 
 | 前缀                              | 底层               | 通信范围          | 零拷贝 | 状态 |
 | --------------------------------- | ------------------ | ----------------- | :----: | :--: |
@@ -154,7 +154,8 @@ VLink 将消息类型作为原语的模板参数，序列化策略由该类型�
 | `shm2://`                         | Iceoryx2           | 同机跨进程        | 是     | Beta |
 | `ddsr://`                         | RTI Connext DDS    | 跨机网络          | 否     | Beta |
 | `zenoh://`                        | Zenoh              | 跨机 / 云边       | 条件   | Beta |
-| `someip://`                       | vsomeip            | 车载以太网        | 否     | Beta |
+| `someip://` / `osomeip://`        | OpenSOMEIP         | 车载以太网（默认） | 否     | Beta |
+| `vsomeip://`                      | vsomeip            | 车载以太网        | 否     | Beta |
 | `fdbus://`                        | FDBus              | 同机              | 否     | QNX 稳定，整体 Beta |
 | `mqtt://`                         | MQTT               | 云端              | 否     | Beta |
 
@@ -250,8 +251,9 @@ VLink 自带命令行工具与可视化套件，覆盖发现、监控、录制�
 | `vlink-parse`    | 以多种格式打印消息             |
 | `vlink-eproto` / `vlink-efbs` | 终端内解析显示 Protobuf / FlatBuffers 消息 |
 | `vlink-bench`   | 延迟与吞吐基准测试             |
+| `vlink-launcher` | 节点编排、确定性调度与进程守护 |
 
-上表共十个命令行工具，详见 [CLI 工具](10-cli-tools.md)。
+上表共十一个命令行工具，详见 [CLI 工具](10-cli-tools.md) 与 [Launcher 模块编排](16-launcher.md)。
 
 桌面可视化套件包含 `vlink-viewer`（实时监控）、`vlink-player`（回放）、`vlink-analyzer`（数据分析），支持相机图像与三维点云。桌面 Viewer 与 Web 可视化（`vlink-foxglove`/`vlink-rerun`，将实时数据桥接至 Foxglove Studio 与 Rerun）均见 [可视化](11-visualization.md)。
 
@@ -325,7 +327,7 @@ vmsgs 以 Protobuf 与 FlatBuffers schema 提供上述领域的标准消息定�
 | 01   | [快速开始](01-started.md)               | 构建与集成、find_package、最小可运行示例               |
 | 02   | [通信模型](02-communication.md)         | 节点生命周期与事件 / 方法 / 字段三模型完整接口         |
 | 03   | [消息序列化](03-serialization.md)       | 类型自动推导、支持的类型族、自定义编解码               |
-| 04   | [传输后端与 URL](04-transport.md)       | 10 种后端与 URL 解析、后端选择                         |
+| 04   | [传输后端与 URL](04-transport.md)       | 传输后端与 URL 解析、后端选择                         |
 | 05   | [QoS 配置](05-qos.md)                   | QoS profile 与可靠性 / 历史 / 持久化                   |
 | 06   | [零拷贝](06-zerocopy.md)                | 借贷型零拷贝、感知容器                                 |
 | 07   | [安全加密](07-security.md)              | 加密管线、密钥与传输安全                               |
@@ -337,6 +339,7 @@ vmsgs 以 Protobuf 与 FlatBuffers schema 提供上述领域的标准消息定�
 | 13   | [集成与扩展](13-integration.md)         | C API、扩展机制、环境变量                              |
 | 14   | [速查与故障排查](14-reference.md)        | API 索引、速查表、故障排查                            |
 | 15   | [测试与贡献](15-contributing.md)        | 测试与基准、PR 规范                                    |
+| 16   | [Launcher 编排与调度器](16-launcher.md) | 模块/进程编排、插件与进程无感切换、确定性调度与协程    |
 
 ---
 

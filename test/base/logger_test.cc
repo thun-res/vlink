@@ -1128,7 +1128,7 @@ TEST_SUITE("base-Logger") {
     Logger::init("test");
 
     struct RegisterOnDestroy final {
-      void (*register_handler)(Logger::Callback&&);
+      void (*register_handler)(Logger::Callback&&){nullptr};
       int& calls;
 
       ~RegisterOnDestroy() {

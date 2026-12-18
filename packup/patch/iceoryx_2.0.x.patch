@@ -903,6 +903,19 @@ index 15d0dd132..d9e87ba9b 100644
          {
              return false;
          }
+diff --git a/iceoryx_hoofs/include/iceoryx_hoofs/internal/cxx/string.inl b/iceoryx_hoofs/include/iceoryx_hoofs/internal/cxx/string.inl
+--- a/iceoryx_hoofs/include/iceoryx_hoofs/internal/cxx/string.inl
++++ b/iceoryx_hoofs/include/iceoryx_hoofs/internal/cxx/string.inl
+@@ -102,4 +102,8 @@
+ inline string<Capacity>::string(TruncateToCapacity_t, const char* const other) noexcept
+-    : string(TruncateToCapacity, other, [&]() -> uint64_t { return other ? strnlen(other, Capacity) : 0U; }())
+ {
++    while (other != nullptr && m_rawstringSize < Capacity && other[m_rawstringSize] != '\0')
++    {
++        m_rawstring[m_rawstringSize] = other[m_rawstringSize];
++        ++m_rawstringSize;
++    }
+ }
 diff --git a/iceoryx_posh/source/runtime/posh_runtime.cpp b/iceoryx_posh/source/runtime/posh_runtime.cpp
 index 8a13eebb9..0e8bfb316 100644
 --- a/iceoryx_posh/source/runtime/posh_runtime.cpp

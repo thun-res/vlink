@@ -260,7 +260,8 @@ std::shared_ptr<dds::Topic> DdsFactory::create_topic(uint8_t type, const DdsTran
     return nullptr;
   }
 
-  const auto validate_topic = [&](const dds::Topic* existing_topic) {
+  const auto validate_topic = [is_cdr_type, &cdr_type_name, &topic, &dds_qos_ext,
+                               part](const dds::Topic* existing_topic) {
     const auto& expected_type_name = is_cdr_type ? cdr_type_name : factory.raw_typesupport_.get_type_name();
 
     if VUNLIKELY (existing_topic->get_type_name() != expected_type_name) {
@@ -580,7 +581,8 @@ std::shared_ptr<dds::Subscriber> DdsFactory::create_subscriber(uint8_t type, con
 
 std::shared_ptr<dds::DataWriter> DdsFactory::create_datawriter(uint8_t type, const DdsTransport& transport,
                                                                dds::Publisher* publisher, dds::Topic* topic,
-                                                               dds::DataWriterListener* listener, bool is_cdr_type) {
+                                                               dds::DataWriterListener* listener, bool is_cdr_type,
+                                                               int32_t priority) {
   (void)is_cdr_type;
 
   static auto& factory = DdsFactory::get();
@@ -592,11 +594,9 @@ std::shared_ptr<dds::DataWriter> DdsFactory::create_datawriter(uint8_t type, con
     return nullptr;
   }
 
-  dds::DataWriter* ptr = nullptr;
+  auto dds_qos = dds::DATAWRITER_QOS_DEFAULT;
 
   if (dds_qos_ext.empty()) {
-    auto dds_qos = dds::DATAWRITER_QOS_DEFAULT;
-
     if (transport.qos.empty()) {
       if ((type & kPublisher) || (type & kSubscriber)) {
         convert_qos(dds_qos, factory.default_event_qos_, transport.depth);
@@ -608,23 +608,25 @@ std::shared_ptr<dds::DataWriter> DdsFactory::create_datawriter(uint8_t type, con
     } else {
       convert_qos(dds_qos, DdsTransport::find_qos(transport.qos), transport.depth);
     }
-
-    dds_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
-
-    ptr = publisher->create_datawriter(topic, dds_qos, listener);
   } else {
-    auto dds_qos = dds::DATAWRITER_QOS_DEFAULT;
     const auto ret = publisher->get_datawriter_qos_from_profile(dds_qos_ext, dds_qos);
 
 #ifdef VLINK_SUPPORT_DDS_V3
-    if VLIKELY (ret == dds::RETCODE_OK) {
+    if VUNLIKELY (ret != dds::RETCODE_OK) {
 #else
-    if VLIKELY (ret == ReturnCode_t::RETCODE_OK) {
+    if VUNLIKELY (ret != ReturnCode_t::RETCODE_OK) {
 #endif
-      dds_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
-      ptr = publisher->create_datawriter(topic, dds_qos, listener);
+      VLOG_E("DdsFactory: Failed to load writer QoS profile [", dds_qos_ext, "].");
+      return nullptr;
     }
   }
+
+  if (priority >= 0) {
+    dds_qos.transport_priority().value = priority;
+  }
+
+  dds_qos.endpoint().history_memory_policy = rtps::PREALLOCATED_WITH_REALLOC_MEMORY_MODE;
+  auto* ptr = publisher->create_datawriter(topic, dds_qos, listener);
 
   if VUNLIKELY (!ptr) {
     VLOG_E("DdsFactory: Failed to create datawriter.");
@@ -699,14 +701,20 @@ std::shared_ptr<dds::DataReader> DdsFactory::create_datareader(uint8_t type, con
 }
 
 bool DdsFactory::write_data(dds::DataWriter* writer, const Bytes& bytes, uint64_t id) {
-  static constexpr size_t kRawHeaderSize = 4U + sizeof(id) + sizeof(uint32_t);
+#ifdef VLINK_SUPPORT_DDS_V3
+  static constexpr size_t kMaxRawPayloadSize =
+      std::numeric_limits<uint32_t>::max() - (4U + sizeof(id) + sizeof(uint32_t)) - 3U;
+#else
+  static constexpr size_t kMaxRawPayloadSize =
+      std::numeric_limits<uint32_t>::max() - (4U + sizeof(id) + sizeof(uint32_t));
+#endif
 
   if VUNLIKELY (bytes.is_ptr()) {
     VLOG_E("DdsFactory: write_data() type mismatch, expected raw bytes but received ptr type.");
     return false;
   }
 
-  if VUNLIKELY (bytes.size() > std::numeric_limits<uint32_t>::max() - kRawHeaderSize) {
+  if VUNLIKELY (bytes.size() > kMaxRawPayloadSize) {
     return false;
   }
 
@@ -833,17 +841,30 @@ void DdsFactory::return_cdr_loan(dds::DataReader* reader, ReadCdrMessage& msg) {
 #endif
 }
 
-uint64_t DdsFactory::get_guid(const rtps::GUID_t& guid, uint32_t seq) {
+void DdsFactory::discard_data(dds::DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag) {
+  if (instance.is_cdr_type) {
+    ReadCdrMessage msg;
+
+    while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+           take_cdr_data(reader, msg) > 0) {
+      return_cdr_loan(reader, msg);
+    }
+  } else {
+    ReadMessage msg;
+
+    while (!quit_flag.load(std::memory_order_acquire) && instance.has_suspend.load(std::memory_order_acquire) &&
+           take_data(reader, msg) > 0) {
+      return_data_loan(reader, msg);
+    }
+  }
+}
+
+uint64_t DdsFactory::get_guid_hash(const rtps::GUID_t& guid) noexcept {
   const auto& handle = static_cast<const rtps::InstanceHandle_t&>(guid);
   uint64_t result = 14695981039346656037ULL;
 
   for (size_t i = 0; i < 16U; ++i) {
     result ^= static_cast<uint64_t>(handle.value[i]);
-    result *= 1099511628211ULL;
-  }
-
-  for (size_t i = 0; i < sizeof(seq); ++i) {
-    result ^= static_cast<uint64_t>((seq >> (i * 8)) & 0xFFU);
     result *= 1099511628211ULL;
   }
 
@@ -933,9 +954,6 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
   }
 
   dds_qos.transport().use_builtin_transports = false;
-#if defined(VLINK_SUPPORT_DDS_V3) || FASTRTPS_VERSION_MINOR >= 10
-  dds_qos.wire_protocol().ignore_non_matching_locators = true;
-#endif
   dds_qos.wire_protocol().builtin.avoid_builtin_multicast = true;
 
   //   dds_qos.wire_protocol().port.domainIDGain = 250;
@@ -1011,6 +1029,8 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
 
     dds_qos.transport().user_transports.emplace_back(std::move(shm_descriptor));
   }
+#else
+  prop_enable_shm = false;
 #endif
 
   if (prop_enable_udp) {
@@ -1051,7 +1071,7 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
 
   if (!prop_peer_str.empty() && (prop_enable_udp || prop_enable_tcp)) {
     auto peer_str_list = Helpers::split_any(prop_peer_str);
-    rtps::LocatorList_t peer_locators = get_locators(peer_str_list, !prop_enable_udp);
+    rtps::LocatorList_t peer_locators = get_locators(peer_str_list, !prop_enable_udp, true);
 
     if (!peer_locators.empty()) {
       dds_qos.wire_protocol().builtin.initialPeersList.push_back(std::move(peer_locators));
@@ -1060,7 +1080,7 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
 
   const bool restrict_interfaces = ip_str_list.size() == 1 || !prop_ip_str.empty();
 
-  auto set_interfaces = [&](rtps2::SocketTransportDescriptor& descriptor) {
+  auto set_interfaces = [restrict_interfaces, &ip_str_list](rtps2::SocketTransportDescriptor& descriptor) {
     if (restrict_interfaces) {
 #ifdef VLINK_SUPPORT_DDS_V3
       descriptor.interface_allowlist.reserve(ip_str_list.size());
@@ -1174,7 +1194,7 @@ bool DdsFactory::set_participant_qos(dds::DomainParticipantQos& dds_qos, const T
   return true;
 }
 
-rtps::LocatorList_t DdsFactory::get_locators(const std::vector<std::string>& list, bool tcp) {
+rtps::LocatorList_t DdsFactory::get_locators(const std::vector<std::string>& list, bool tcp, bool allow_port) {
   rtps::LocatorList_t locator_list;
 
   if (list.empty()) {
@@ -1183,8 +1203,9 @@ rtps::LocatorList_t DdsFactory::get_locators(const std::vector<std::string>& lis
 
   for (const auto& ip : list) {
     const auto sep = ip.find(':');
+    const bool is_ipv6 = sep != std::string::npos && ip.find(':', sep + 1) != std::string::npos;
 
-    if (tcp && sep != std::string::npos) {
+    if (allow_port && sep != std::string::npos && !is_ipv6) {
       uint16_t port = 0;
       const char* const end = ip.data() + ip.size();
       const auto result = std::from_chars(ip.data() + sep + 1, end, port);
@@ -1194,13 +1215,23 @@ rtps::LocatorList_t DdsFactory::get_locators(const std::vector<std::string>& lis
       }
 
       rtps2::Locator locator;
-      locator.kind = LOCATOR_KIND_TCPv4;
-      rtps::IPLocator::setPhysicalPort(locator, port);
+
+      if (tcp) {
+        locator.kind = LOCATOR_KIND_TCPv4;
+        rtps::IPLocator::setPhysicalPort(locator, port);
+      } else {
+        locator.kind = LOCATOR_KIND_UDPv4;
+        locator.port = port;
+      }
 
       if VLIKELY (rtps::IPLocator::setIPv4(locator, ip.substr(0, sep))) {
         locator_list.push_back(std::move(locator));
       }
-    } else if (sep != std::string::npos) {
+    } else if (is_ipv6) {
+      if (tcp) {
+        continue;
+      }
+
       rtps2::Locator locator;
       locator.kind = LOCATOR_KIND_UDPv6;
       locator.port = 0;
@@ -1208,7 +1239,7 @@ rtps::LocatorList_t DdsFactory::get_locators(const std::vector<std::string>& lis
       if VLIKELY (rtps::IPLocator::setIPv6(locator, ip)) {
         locator_list.push_back(std::move(locator));
       }
-    } else {
+    } else if (sep == std::string::npos) {
       rtps2::Locator locator;
       locator.kind = tcp ? LOCATOR_KIND_TCPv4 : LOCATOR_KIND_UDPv4;
       locator.port = 0;

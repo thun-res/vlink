@@ -70,7 +70,7 @@ class HbmemFastBufferPlugin final : public vlink::FastBufferPluginInterface {
     }
 
     const int64_t flags = HB_MEM_USAGE_CPU_READ_OFTEN | HB_MEM_USAGE_CPU_WRITE_OFTEN | HB_MEM_USAGE_CACHED;
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(mtx_);
 
     if (!check(hb_mem_alloc_com_buf(size, flags, resource.get()))) {
       return false;
@@ -87,7 +87,7 @@ class HbmemFastBufferPlugin final : public vlink::FastBufferPluginInterface {
 
   [[nodiscard]] bool release(vlink::zerocopy::FastBuffer::Buffer& buffer) noexcept override {
     auto* resource = static_cast<hb_mem_common_buf_t*>(buffer.handle);
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(mtx_);
 
     if (!check(hb_mem_free_buf(resource->fd))) {
       return false;
@@ -113,7 +113,7 @@ class HbmemFastBufferPlugin final : public vlink::FastBufferPluginInterface {
     const auto& native = *static_cast<const hb_mem_common_buf_t*>(buffer.handle);
 
     if ((access & vlink::zerocopy::FastBuffer::kRead) != 0 && (native.flags & HB_MEM_USAGE_CACHED) != 0) {
-      std::lock_guard lock(mutex_);
+      std::lock_guard lock(mtx_);
 
       if (!check(hb_mem_invalidate_buf(native.fd, native.offset, buffer.size))) {
         return nullptr;
@@ -134,7 +134,7 @@ class HbmemFastBufferPlugin final : public vlink::FastBufferPluginInterface {
     const auto& native = *static_cast<const hb_mem_common_buf_t*>(buffer.handle);
 
     if ((access & vlink::zerocopy::FastBuffer::kWrite) != 0 && (native.flags & HB_MEM_USAGE_CACHED) != 0) {
-      std::lock_guard lock(mutex_);
+      std::lock_guard lock(mtx_);
       return check(hb_mem_flush_buf(native.fd, native.offset, buffer.size));
     }
 
@@ -218,7 +218,7 @@ class HbmemFastBufferPlugin final : public vlink::FastBufferPluginInterface {
       return false;
     }
 
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(mtx_);
 
     if (!check(hb_mem_import_com_buf(&source, resource.get()))) {
       return false;
@@ -313,7 +313,7 @@ class HbmemFastBufferPlugin final : public vlink::FastBufferPluginInterface {
     return true;
   }
 
-  std::mutex mutex_;
+  std::mutex mtx_;
   char boot_id_[40]{};
   bool valid_{false};
 };

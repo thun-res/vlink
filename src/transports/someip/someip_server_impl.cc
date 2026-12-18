@@ -33,28 +33,34 @@ SomeipServerImpl::SomeipServerImpl(const SomeipTransport& transport) : transport
 void SomeipServerImpl::init() {
   static auto& factory = SomeipFactory::get();
 
-  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
+  auto properties = factory.resolve_properties(transport_, get_all_properties());
+
+  object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
 
   object_->start();
 }
 
-void SomeipServerImpl::deinit() { object_->remove_impl(this); }
+void SomeipServerImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+}
 
 bool SomeipServerImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool SomeipServerImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool SomeipServerImpl::is_suspend() const { return has_suspend; }
+bool SomeipServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* SomeipServerImpl::get_transport() const { return &transport_; }
 

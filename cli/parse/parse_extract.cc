@@ -25,6 +25,8 @@
 
 #include <vlink/base/helpers.h>
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -358,11 +360,6 @@ vlink::Bytes extract_zerocopy_binary(const vlink::zerocopy::MessageParser& parse
   return std::move(*binary);
 }
 
-template <typename T>
-static void write_pcd_scalar(std::ofstream& file, T value) {
-  file.write(reinterpret_cast<const char*>(&value), static_cast<std::streamsize>(sizeof(value)));
-}
-
 bool write_pcd_file(const std::string& file_path, const vlink::zerocopy::PointCloud& point_cloud) {
   if VUNLIKELY (!point_cloud.is_valid()) {
     return false;
@@ -381,16 +378,11 @@ bool write_pcd_file(const std::string& file_path, const vlink::zerocopy::PointCl
     return false;
   }
 
-  std::ofstream file(vlink::parse::utf8_to_path(file_path), std::ios::binary);
-
-  if VUNLIKELY (!file.is_open()) {
-    return false;
-  }
-
   std::string fields_str;
   std::string size_str;
   std::string type_str;
   std::string count_str;
+  size_t stride = 0;
 
   for (size_t i = 0; i < key_list.size(); ++i) {
     const auto& field = key_list[i];
@@ -408,7 +400,9 @@ bool write_pcd_file(const std::string& file_path, const vlink::zerocopy::PointCl
 
     const bool compressed_coordinate = compressed && i < 3;
     fields_str += field.name;
-    size_str += std::to_string(compressed_coordinate ? sizeof(float) : field.size);
+    const size_t field_size = compressed_coordinate ? sizeof(float) : field.size;
+    stride += field_size;
+    size_str += std::to_string(field_size);
     count_str += '1';
 
     if (compressed_coordinate || field.type == vlink::zerocopy::PointCloud::kFloatType ||
@@ -426,6 +420,16 @@ bool write_pcd_file(const std::string& file_path, const vlink::zerocopy::PointCl
     }
   }
 
+  if VUNLIKELY (compressed && stride != point_cloud.pack_size() + 3 * (sizeof(float) - sizeof(int16_t))) {
+    return false;
+  }
+
+  std::ofstream file(vlink::parse::utf8_to_path(file_path), std::ios::binary);
+
+  if VUNLIKELY (!file.is_open()) {
+    return false;
+  }
+
   file << "# .PCD v0.7 - Point Cloud Data file format\n";
   file << "VERSION 0.7\n";
   file << "FIELDS " << fields_str << "\n";
@@ -438,43 +442,21 @@ bool write_pcd_file(const std::string& file_path, const vlink::zerocopy::PointCl
   file << "POINTS " << point_cloud.size() << "\n";
   file << "DATA binary\n";
 
-  const auto* data = point_cloud.get_internal_data();
-
-  if VUNLIKELY (data == nullptr) {
-    return false;
-  }
-
   if (!compressed) {
-    file.write(reinterpret_cast<const char*>(data),
+    file.write(reinterpret_cast<const char*>(point_cloud.get_internal_data()),
                static_cast<std::streamsize>(point_cloud.size() * point_cloud.pack_size()));
   } else {
-    const auto pack_size = point_cloud.pack_size();
-    std::vector<uint16_t> offsets(key_list.size(), 0);
-    uint16_t offset = 0;
+    std::array<uint8_t, 4096> buffer;
+    const size_t block = buffer.size() / stride;
 
-    for (size_t i = 0; i < key_list.size(); ++i) {
-      offsets[i] = offset;
-      offset += key_list[i].size;
-    }
+    for (size_t i = 0; i < point_cloud.size(); i += block) {
+      const size_t count = std::min(block, point_cloud.size() - i);
 
-    for (size_t point = 0; point < point_cloud.size(); ++point) {
-      const auto* source = data + point * pack_size;
-      float x = 0.0F;
-      float y = 0.0F;
-      float z = 0.0F;
-
-      if VUNLIKELY (!point_cloud.get_value_v3f(x, y, z, point)) {
+      if VUNLIKELY (!point_cloud.unpack_xyz(buffer.data(), i, count)) {
         return false;
       }
 
-      write_pcd_scalar(file, x);
-      write_pcd_scalar(file, y);
-      write_pcd_scalar(file, z);
-
-      for (size_t field = 3; field < key_list.size(); ++field) {
-        file.write(reinterpret_cast<const char*>(source + offsets[field]),
-                   static_cast<std::streamsize>(key_list[field].size));
-      }
+      file.write(reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(count * stride));
     }
   }
 

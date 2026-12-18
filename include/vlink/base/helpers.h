@@ -37,6 +37,7 @@
  * | Number parsing    | @c to_int, @c to_long, @c double_to_string                                                   |
  * | Hashing           | @c hash_combine, @c get_hash_code                                                            |
  * | String editing    | @c replace_string, @c trim_string, @c trim_string_view                                       |
+ * | UTF-8 validation  | @c is_valid_utf8                                                                             |
  * | Wide / locale     | @c string_to_wstring, @c wstring_to_string, @c string_local_to_utf8, @c string_utf8_to_local |
  * | Filesystem        | @c path_to_string                                                                            |
  * | Splitting         | @c split, @c split_view, @c split_any, @c split_any_view                                     |
@@ -204,6 +205,16 @@ VLINK_EXPORT void replace_string(std::string& str, const std::string& from, cons
  * @return Trimmed view, or an empty view when @p str is empty or all whitespace.
  */
 [[nodiscard]] VLINK_EXPORT std::string_view trim_string_view(std::string_view str) noexcept;
+
+/**
+ * @brief Validates a UTF-8 byte range.
+ *
+ * @param data     Source bytes.  May be @c nullptr only when @p size is zero.
+ * @param size     Number of bytes to read.
+ * @param maximum  Maximum number of Unicode code points.  Default: @c SIZE_MAX.
+ * @return @c true if the entire range is valid UTF-8 and contains at most @p maximum code points.
+ */
+[[nodiscard]] VLINK_EXPORT bool is_valid_utf8(const uint8_t* data, size_t size, size_t maximum = SIZE_MAX) noexcept;
 
 /**
  * @brief Converts UTF-8 to a wide-character string.

@@ -42,7 +42,7 @@
  * | @c getter.h             | @c Getter\<ValueT\>                | Field     | Latest-value reader        |
  * | @c setter.h             | @c Setter\<ValueT\>                | Field     | Latest-value writer        |
  * | @c base/message_loop.h  | @c MessageLoop                     | Dispatch  | Callback re-routing        |
- * | @c base/utils.h         | @c sleep_for, env helpers, etc.    | Utilities | General-purpose helpers    |
+ * | @c base/utils.h         | @c Utils env/time/process helpers  | Utilities | General-purpose helpers    |
  *
  * @par Three Communication Models Side-by-side
  * @verbatim
@@ -78,7 +78,8 @@
  * | @c ddsc://     | CycloneDDS                        | CycloneDDS-based deployments           |
  * | @c ddsr://     | RTI Connext DDS                   | RTI-licensed deployments               |
  * | @c zenoh://    | Eclipse Zenoh                     | Pub/sub and query/reply, edge to cloud |
- * | @c someip://   | SOME/IP                           | Automotive AUTOSAR adaptive services   |
+ * | @c someip://   | SOME/IP (OpenSOMEIP)              | Default SOME/IP (@c osomeip://)        |
+ * | @c vsomeip://  | SOME/IP (vsomeip)                 | Legacy vsomeip3 deployments            |
  * | @c fdbus://    | FDBus                             | Linux/Android service bus              |
  * | @c mqtt://     | MQTT                              | Telemetry to cloud brokers             |
  *

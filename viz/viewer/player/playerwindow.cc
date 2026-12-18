@@ -117,6 +117,7 @@
   return !is_black_mode;
 }
 
+// PlayerWindow
 PlayerWindow::PlayerWindow(const QString& bag_path, QWidget* parent) : QMainWindow(parent), ui(new Ui::PlayerWindow) {
   setWindowFlags(Qt::Dialog | Qt::WindowMinimizeButtonHint | Qt::WindowCloseButtonHint | Qt::WindowStaysOnTopHint);
 
@@ -1059,116 +1060,6 @@ void PlayerWindow::on_toolButton_play_clicked() {
   start_playback(std::move(filter_list), is_black_mode);
 }
 
-void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool is_black_mode) {
-  bool is_native_mode = ui->checkBox_native->isChecked();
-  std::string native_ip = is_native_mode ? vlink::Utils::get_native_ip() : std::string();
-
-  play_timer_->stop();
-
-  wait_widget_->start_wait();
-
-  std::weak_ptr<vlink::BagReader> weak_player = player_;
-
-  player_->post_task([is_black_mode, is_native_mode, filter_list = std::move(filter_list),
-                      native_ip = std::move(native_ip), weak_player, this]() {
-    auto player = weak_player.lock();
-
-    if (!player || quit_flag_) {
-      return;
-    }
-
-    has_played_ = false;
-
-    {
-      std::lock_guard lock(urls_mtx_);
-      pub_urls_map_.clear();
-      filter_urls_.clear();
-    }
-
-    vlink::Utils::yield_cpu();
-
-    QString error_log;
-    const auto& url_metas = player->get_info().url_metas;
-    std::vector<std::pair<size_t, std::string>> resolved_urls;
-    resolved_urls.reserve(url_metas.size());
-
-    {
-      std::lock_guard remap_lock(remap_mtx_);
-
-      for (size_t i = 0; i < url_metas.size(); ++i) {
-        const auto& url_meta = url_metas[i];
-
-        if (url_meta.url_type == "Method") {
-          continue;
-        }
-
-        if (should_skip_url(url_meta.url, filter_list, is_black_mode)) {
-          continue;
-        }
-
-        resolved_urls.emplace_back(i, remap_.is_valid() ? remap_.convert(url_meta.url) : url_meta.url);
-      }
-    }
-
-    for (const auto& [meta_idx, real_url] : resolved_urls) {
-      const auto& url_meta = url_metas[meta_idx];
-      RawPubPtr ptr;
-
-      if (url_uses_shm(real_url)) {
-#if defined(VLINK_SUPPORT_SHM)
-        if (!vlink::ShmTransport::has_runtime_inited()) {
-          has_block_shm_ = true;
-          vlink::ShmTransport::init_runtime();
-          has_block_shm_ = false;
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-
-        vlink::ShmTransport::global_init();
-#endif
-      }
-
-      try {
-        ptr = std::make_shared<RawPub>(real_url, vlink::InitType::kWithoutInit);
-      } catch (vlink::Exception::RuntimeError& e) {
-        if (!error_log.isEmpty()) {
-          error_log += "\n";
-        }
-
-        error_log += e.what();
-
-        continue;
-      }
-
-      if (url_meta.url_type == "Field") {
-        ptr->mark_as_setter();
-      }
-
-      ptr->set_ser_type(url_meta.ser_type, url_meta.schema_type);
-
-      if (is_native_mode) {
-        ptr->set_property("dds.ip", native_ip);
-        ptr->set_property("discovery.native", "1");
-      }
-
-      ptr->init();
-
-      {
-        std::lock_guard lock(urls_mtx_);
-        pub_urls_map_.emplace(url_meta.url, std::move(ptr));
-        filter_urls_.emplace(url_meta.url);
-      }
-    }
-
-    if (quit_flag_) {
-      return;
-    }
-
-    QMetaObject::invokeMethod(this, "ready_to_play", Qt::QueuedConnection, Q_ARG(QString, error_log));
-  });
-
-  play_timer_->start();
-}
-
 void PlayerWindow::on_toolButton_pause_clicked() {
   if (wait_widget_->is_working()) {
     return;
@@ -1333,8 +1224,7 @@ void PlayerWindow::on_toolButton_skip_clicked(bool checked) {
     ui->toolButton_skip->setIcon(QIcon(":/resource/skip_down.png"));
 
     if (player_) {
-      ui->horizontalSlider_progress->setRange(player_->get_info().blank_duration / 100,
-                                              (player_->get_info().total_duration + 50) / 100);
+      ui->horizontalSlider_progress->setMinimum(player_->get_info().blank_duration / 100);
 
       update_windows_title(true);
     }
@@ -1342,7 +1232,7 @@ void PlayerWindow::on_toolButton_skip_clicked(bool checked) {
     ui->toolButton_skip->setIcon(QIcon(":/resource/skip.png"));
 
     if (player_) {
-      ui->horizontalSlider_progress->setRange(0, (player_->get_info().total_duration + 50) / 100);
+      ui->horizontalSlider_progress->setMinimum(0);
 
       update_windows_title(true);
     }
@@ -1506,9 +1396,8 @@ void PlayerWindow::on_horizontalSlider_progress_sliderReleased() {
     return;
   }
 
-  auto timestamp = static_cast<int64_t>(ui->horizontalSlider_progress->value()) * 100;
-
-  update_timestamp(timestamp);
+  update_timestamp(static_cast<int64_t>(ui->horizontalSlider_progress->value()) * 100);
+  const int64_t timestamp = curent_timestamp_;
 
   if (status_ != vlink::BagReader::kPlaying && status_ != vlink::BagReader::kPaused) {
     press_and_paused_ = false;
@@ -1633,7 +1522,8 @@ void PlayerWindow::update_timestamp(int64_t timestamp) {
     constexpr int64_t kDayMs = 24LL * 60 * 60 * 1000;
     return ((ms % kDayMs) + kDayMs) % kDayMs;
   };
-  const int64_t total_duration = player_->get_info().total_duration;
+  const int64_t total_duration = std::max<int64_t>(0, player_->get_info().total_duration);
+  timestamp = std::clamp<int64_t>(timestamp, 0, total_duration);
   const int64_t date_day_ms = wrap_day_ms(date_timestamp_.load());
   const int64_t offset_day_ms = wrap_day_ms(timeoffset);
 
@@ -1660,8 +1550,7 @@ void PlayerWindow::update_timestamp(int64_t timestamp) {
       break;
   }
 
-  const int64_t slider_pos = std::clamp<int64_t>(timestamp / 100, ui->horizontalSlider_progress->minimum(),
-                                                 ui->horizontalSlider_progress->maximum());
+  const int64_t slider_pos = timestamp == total_duration ? ui->horizontalSlider_progress->maximum() : timestamp / 100;
   ui->horizontalSlider_progress->setValue(static_cast<int>(slider_pos));
 
   update_windows_title(true);
@@ -2003,14 +1892,12 @@ bool PlayerWindow::load_bag(const QString& path) {
     return false;
   }
 
-  if (ui->toolButton_skip->isChecked()) {
-    ui->horizontalSlider_progress->setRange(player_->get_info().blank_duration / 100,
-                                            (player_->get_info().total_duration + 50) / 100);
-  } else {
-    ui->horizontalSlider_progress->setRange(0, (player_->get_info().total_duration + 50) / 100);
-  }
+  const auto& info = player_->get_info();
+  const int64_t total_duration = std::max<int64_t>(0, info.total_duration);
+  ui->horizontalSlider_progress->setRange(ui->toolButton_skip->isChecked() ? info.blank_duration / 100 : 0,
+                                          total_duration / 100 + (total_duration % 100 != 0));
 
-  date_timestamp_ = player_->get_info().start_timestamp % (24ULL * 60 * 60 * 1000);
+  date_timestamp_ = info.start_timestamp % (24ULL * 60 * 60 * 1000);
 
   has_error_ = false;
 
@@ -2204,6 +2091,116 @@ void PlayerWindow::reload() {
   player_->jump(player_->get_timestamp(), rate, times, false);
 }
 
+void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool is_black_mode) {
+  bool is_native_mode = ui->checkBox_native->isChecked();
+  std::string native_ip = is_native_mode ? vlink::Utils::get_native_ip() : std::string();
+
+  play_timer_->stop();
+
+  wait_widget_->start_wait();
+
+  std::weak_ptr<vlink::BagReader> weak_player = player_;
+
+  player_->post_task([is_black_mode, is_native_mode, filter_list = std::move(filter_list),
+                      native_ip = std::move(native_ip), weak_player, this]() {
+    auto player = weak_player.lock();
+
+    if (!player || quit_flag_) {
+      return;
+    }
+
+    has_played_ = false;
+
+    {
+      std::lock_guard lock(urls_mtx_);
+      pub_urls_map_.clear();
+      filter_urls_.clear();
+    }
+
+    vlink::Utils::yield_cpu();
+
+    QString error_log;
+    const auto& url_metas = player->get_info().url_metas;
+    std::vector<std::pair<size_t, std::string>> resolved_urls;
+    resolved_urls.reserve(url_metas.size());
+
+    {
+      std::lock_guard remap_lock(remap_mtx_);
+
+      for (size_t i = 0; i < url_metas.size(); ++i) {
+        const auto& url_meta = url_metas[i];
+
+        if (url_meta.url_type == "Method") {
+          continue;
+        }
+
+        if (should_skip_url(url_meta.url, filter_list, is_black_mode)) {
+          continue;
+        }
+
+        resolved_urls.emplace_back(i, remap_.is_valid() ? remap_.convert(url_meta.url) : url_meta.url);
+      }
+    }
+
+    for (const auto& [meta_idx, real_url] : resolved_urls) {
+      const auto& url_meta = url_metas[meta_idx];
+      RawPubPtr ptr;
+
+      if (url_uses_shm(real_url)) {
+#if defined(VLINK_SUPPORT_SHM)
+        if (!vlink::ShmTransport::has_runtime_inited()) {
+          has_block_shm_ = true;
+          vlink::ShmTransport::init_runtime();
+          has_block_shm_ = false;
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        vlink::ShmTransport::global_init();
+#endif
+      }
+
+      try {
+        ptr = std::make_shared<RawPub>(real_url, vlink::InitType::kWithoutInit);
+      } catch (vlink::Exception::RuntimeError& e) {
+        if (!error_log.isEmpty()) {
+          error_log += "\n";
+        }
+
+        error_log += e.what();
+
+        continue;
+      }
+
+      if (url_meta.url_type == "Field") {
+        ptr->mark_as_setter();
+      }
+
+      ptr->set_ser_type(url_meta.ser_type, url_meta.schema_type);
+
+      if (is_native_mode) {
+        ptr->set_property("dds.ip", native_ip);
+        ptr->set_property("discovery.native", "1");
+      }
+
+      ptr->init();
+
+      {
+        std::lock_guard lock(urls_mtx_);
+        pub_urls_map_.emplace(url_meta.url, std::move(ptr));
+        filter_urls_.emplace(url_meta.url);
+      }
+    }
+
+    if (quit_flag_) {
+      return;
+    }
+
+    QMetaObject::invokeMethod(this, "ready_to_play", Qt::QueuedConnection, Q_ARG(QString, error_log));
+  });
+
+  play_timer_->start();
+}
+
 bool PlayerWindow::check_has_shm(const std::vector<std::string>& filter_list, bool is_black_mode) {
   if (!player_) {
     return false;
@@ -2305,14 +2302,14 @@ void PlayerWindow::kill_proxy_clients() {
   kill_monitor.waitForFinished(1000);
 #else
   int ret = 0;
-  ret += std::system(QString("killall -q -9 eproto >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 efbs >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 bag >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 monitor >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-eproto >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-efbs >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-bag >/dev/null 2>&1").toUtf8());
-  ret += std::system(QString("killall -q -9 vlink-monitor >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 eproto >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 efbs >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 bag >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 monitor >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-eproto >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-efbs >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-bag >/dev/null 2>&1").toUtf8());
+  ret += std::system(QString("killall -9 vlink-monitor >/dev/null 2>&1").toUtf8());
   (void)ret;
 #endif
 }

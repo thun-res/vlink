@@ -36,6 +36,7 @@ namespace vlink {
 namespace webviz {
 
 [[maybe_unused]] static constexpr std::string_view kSubProtocol = "foxglove.websocket.v1";
+[[maybe_unused]] static constexpr std::string_view kSdkSubProtocol = "foxglove.sdk.v1";
 [[maybe_unused]] static constexpr std::string_view kCapabilityClientPublish = "clientPublish";
 [[maybe_unused]] static constexpr std::string_view kCapabilityServices = "services";
 [[maybe_unused]] static constexpr std::string_view kCapabilityParameters = "parameters";

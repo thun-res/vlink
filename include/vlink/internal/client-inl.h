@@ -92,6 +92,7 @@ inline Client<ReqT, RespT, SecT>::Client(const TransportT& transport, InitType t
 
   if constexpr (kHasResp) {
     this->impl_->is_resp_cdr_type = Serializer::is_cdr_type<RespT>();
+    futures_ = std::make_shared<FutureState>();
   }
 
   if constexpr (std::is_same_v<TransportT, Url>) {
@@ -121,8 +122,8 @@ template <typename ReqT, typename RespT, SecurityType SecT>
 inline void Client<ReqT, RespT, SecT>::interrupt() {
   if constexpr (kHasResp) {
     if (!this->has_inited()) {
-      std::lock_guard lock(future_mtx_);
-      future_map_.clear();
+      std::lock_guard lock(futures_->mtx);
+      futures_->promises.clear();
     }
   }
 
@@ -141,16 +142,20 @@ inline bool Client<ReqT, RespT, SecT>::wait_for_connected(std::chrono::milliseco
     timeout = Timeout::kInfinite;
   }
 
-  return this->impl_->wait_for_connected(timeout);
+  return this->has_inited() && this->impl_->wait_for_connected(timeout);
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Client<ReqT, RespT, SecT>::is_connected() const {
-  return this->impl_->is_connected();
+  return this->has_inited() && this->impl_->is_connected();
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespT& resp, std::chrono::milliseconds timeout) {
+  if VUNLIKELY (!this->has_inited()) {
+    return false;
+  }
+
   if VUNLIKELY (timeout.count() == 0) {
     VLOG_W("Client: Timeout value is 0, using infinite wait instead.");
     timeout = Timeout::kInfinite;
@@ -236,6 +241,10 @@ inline std::optional<RespT> Client<ReqT, RespT, SecT>::invoke(const ReqT& req, s
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespCallback&& callback) {
+  if VUNLIKELY (!this->has_inited()) {
+    return false;
+  }
+
 #ifndef VLINK_DISABLE_PROFILER
   CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -282,49 +291,59 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
 
   static_assert(kHasResp, "async_invoke requires a response type.");
 
-  auto pro = std::make_shared<std::promise<RespT>>();
-  auto future = pro->get_future();
-
+  auto pending = std::make_shared<Pending>();
+  std::promise<RespT> pro;
+  auto future = pro.get_future();
   bool ret = false;
-  uint64_t target_seq = 0;
 
   {
-    std::lock_guard lock(future_mtx_);
+    std::lock_guard lock(futures_->mtx);
 
     if VUNLIKELY (!this->has_inited()) {
-      pro->set_exception(
+      pro.set_exception(
           std::make_exception_ptr(Exception::RuntimeError("Client async_invoke error (Not initialized)")));
       return future;
     }
 
-    target_seq = future_seq_++;
-    future_map_.emplace(target_seq, std::move(pro));
+    futures_->promises.emplace(pending.get(), std::move(pro));
+    pending->state = futures_;
   }
 
-  auto on_response = [this, target_seq](const Bytes* resp_data) {
-    if constexpr (SecT == SecurityType::kWithSecurity) {
-      if VUNLIKELY (!resp_data) {
-        fail_future(target_seq, "Client async_invoke error (Failed to decrypt resp)");
-        return;
-      }
+  auto take_promise = [this, pending = std::move(pending)]() {
+    std::lock_guard lock(futures_->mtx);
+    pending->state.reset();
+    return futures_->promises.extract(pending.get());
+  };
+
+  auto fail = [&take_promise](const char* error) {
+    auto entry = take_promise();
+
+    if (!entry.empty()) {
+      entry.mapped().set_exception(std::make_exception_ptr(Exception::RuntimeError(error)));
+    }
+  };
+
+  auto on_response = [this, take_promise](const Bytes* resp_data) {
+    auto entry = take_promise();
+
+    if VUNLIKELY (entry.empty()) {
+      return;
     }
 
-    std::shared_ptr<std::promise<RespT>> target_pro;
+    auto& target_pro = entry.mapped();
 
-    {
-      std::lock_guard lock(future_mtx_);
-      auto it = future_map_.find(target_seq);
-
-      if VUNLIKELY (it == future_map_.end()) {
+    if constexpr (SecT == SecurityType::kWithSecurity) {
+      if VUNLIKELY (!resp_data) {
+        target_pro.set_exception(
+            std::make_exception_ptr(Exception::RuntimeError("Client async_invoke error (Failed to decrypt resp)")));
         return;
       }
-
-      target_pro = std::move(it->second);
-      future_map_.erase(it);
     }
 
     if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
-      target_pro->set_value(*resp_data);
+      (void)this;
+
+      target_pro.set_value(*resp_data);
     } else {
       try {
         auto resp = this->template get_default_value<RespT>();
@@ -334,9 +353,9 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
           throw Exception::RuntimeError("Client async_invoke error (Failed to deserialize resp)");
         }
 
-        target_pro->set_value(std::move(resp));
+        target_pro.set_value(std::move(resp));
       } catch (...) {
-        target_pro->set_exception(std::current_exception());
+        target_pro.set_exception(std::current_exception());
       }
     }
   };
@@ -353,20 +372,19 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
       } else if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
         VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
 
-        fail_future(target_seq, "Client async_invoke error (Failed to serialize req)");
+        fail("Client async_invoke error (Failed to serialize req)");
         return future;
       }
 
       ret = call_bytes<true>(req_data, std::move(on_response));
     }
   } catch (...) {
-    std::lock_guard lock(future_mtx_);
-    future_map_.erase(target_seq);
+    take_promise();
     throw;
   }
 
   if VUNLIKELY (!ret) {
-    fail_future(target_seq, "Client async_invoke error (Failed to call)");
+    fail("Client async_invoke error (Failed to call)");
   }
 
   return future;
@@ -374,6 +392,10 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Client<ReqT, RespT, SecT>::send(const ReqT& req) {
+  if VUNLIKELY (!this->has_inited()) {
+    return false;
+  }
+
 #ifndef VLINK_DISABLE_PROFILER
   CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
 #endif
@@ -402,24 +424,6 @@ inline bool Client<ReqT, RespT, SecT>::send(const ReqT& req) {
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline bool Client<ReqT, RespT, SecT>::deserialize_response(const Bytes& data, RespT& response) {
   return Serializer::deserialize_owned<kRespType>(data, response, this->impl_->transport_type);
-}
-
-template <typename ReqT, typename RespT, SecurityType SecT>
-inline void Client<ReqT, RespT, SecT>::fail_future(uint64_t seq, const char* error) {
-  std::shared_ptr<std::promise<RespT>> pro;
-
-  {
-    std::lock_guard lock(future_mtx_);
-    auto entry = future_map_.extract(seq);
-
-    if (entry.empty()) {
-      return;
-    }
-
-    pro = std::move(entry.mapped());
-  }
-
-  pro->set_exception(std::make_exception_ptr(Exception::RuntimeError(error)));
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
@@ -481,6 +485,14 @@ inline bool Client<ReqT, RespT, SecT>::call_bytes(
           }
         },
         timeout);
+  }
+}
+
+template <typename ReqT, typename RespT, SecurityType SecT>
+inline Client<ReqT, RespT, SecT>::Pending::~Pending() {
+  if (state) {
+    std::lock_guard lock(state->mtx);
+    state->promises.erase(this);
   }
 }
 

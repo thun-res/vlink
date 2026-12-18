@@ -25,8 +25,13 @@
 
 #include <tsl/robin_set.h>
 
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -37,34 +42,163 @@ namespace vlink {
 
 namespace zerocopy {
 
-static void pc_pack_to_vertical(uint8_t* dst, const uint8_t* src, size_t count, uint16_t pack, const uint16_t* offsets,
-                                const uint8_t* sizes, size_t field_count) noexcept {
-  size_t out_pos = 0;
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+template <bool ToVerticalT, typename T, size_t FieldsT, size_t PackT>
+static void pc_transpose(uint8_t* dst, const uint8_t* src, size_t count) noexcept {
+  static constexpr size_t kBlock = 16 / sizeof(T);
+  static constexpr size_t kRows = std::max(kBlock, FieldsT);
+  static constexpr size_t kStride = std::min<size_t>(PackT, 16);
+  static constexpr size_t kWidth = FieldsT * sizeof(T);
+  static constexpr size_t kExtra = 15 / PackT;
+  using Batch = xsimd::make_sized_batch_t<T, kBlock>;
+  using ByteBatch = xsimd::make_sized_batch_t<uint8_t, 16>;
 
-  for (size_t f = 0; f < field_count; ++f) {
-    uint16_t field_offset = offsets[f];
-    uint8_t field_size = sizes[f];
+  size_t p = 0;
 
-    for (size_t p = 0; p < count; ++p) {
-      std::memcpy(dst + out_pos, src + (p * pack) + field_offset, field_size);
+  if constexpr (ToVerticalT && PackT == 24) {
+    if (reinterpret_cast<uintptr_t>(dst) % 16 == sizeof(T)) {
+      for (size_t f = 0; f < FieldsT; ++f) {
+        std::memcpy(dst + f * count * sizeof(T), src + f * sizeof(T), sizeof(T));
+      }
 
-      out_pos += field_size;
+      ++p;
+    }
+  }
+
+  for (; count - p >= kBlock + kExtra; p += kBlock) {
+    Batch rows[kRows]{};
+
+    for (size_t i = 0; i < (ToVerticalT ? kRows : FieldsT); ++i) {
+      const size_t offset = ToVerticalT ? p * PackT + i * kStride : (i * count + p) * sizeof(T);
+      rows[i] = xsimd::bitwise_cast<T>(ByteBatch::load_unaligned(src + offset));
+    }
+
+    if constexpr (PackT == 24) {
+      using Outer = xsimd::batch_constant<uint64_t, typename Batch::arch_type, 0, 3>;
+      using Inner = xsimd::batch_constant<uint64_t, typename Batch::arch_type, 1, 2>;
+      const auto a = rows[0];
+      const auto b = rows[1];
+      const auto c = rows[2];
+
+      if constexpr (ToVerticalT) {
+        rows[0] = xsimd::shuffle(a, b, Outer{});
+        rows[1] = xsimd::shuffle(a, c, Inner{});
+        rows[2] = xsimd::shuffle(b, c, Outer{});
+      } else {
+        rows[0] = xsimd::zip_lo(a, b);
+        rows[1] = xsimd::shuffle(c, a, Outer{});
+        rows[2] = xsimd::zip_hi(b, c);
+      }
+    } else {
+      xsimd::transpose(rows, rows + kBlock);
+    }
+
+    if constexpr (ToVerticalT && PackT > kWidth) {
+      auto* extra = dst + kWidth * count + p * (PackT - kWidth);
+      const auto low = xsimd::zip_lo(rows[FieldsT], rows[FieldsT + 1]);
+      const auto high = xsimd::zip_hi(rows[FieldsT], rows[FieldsT + 1]);
+      xsimd::bitwise_cast<uint8_t>(low).store_unaligned(extra);
+      xsimd::bitwise_cast<uint8_t>(high).store_unaligned(extra + ByteBatch::size);
+    }
+
+    for (size_t i = 0; i < (ToVerticalT ? FieldsT : kRows); ++i) {
+      const size_t offset = ToVerticalT ? (i * count + p) * sizeof(T) : p * PackT + i * kStride;
+      xsimd::bitwise_cast<uint8_t>(rows[i]).store_unaligned(dst + offset);
+    }
+  }
+
+  const size_t extra_begin = ToVerticalT ? p : 0;
+
+  for (; p < count; ++p) {
+    for (size_t f = 0; f < FieldsT; ++f) {
+      const size_t row = p * PackT + f * sizeof(T);
+      const size_t column = (f * count + p) * sizeof(T);
+      std::memcpy(dst + (ToVerticalT ? column : row), src + (ToVerticalT ? row : column), sizeof(T));
+    }
+  }
+
+  if constexpr (PackT > kWidth) {
+    for (size_t i = extra_begin; i < count; ++i) {
+      const size_t row = i * PackT + kWidth;
+      const size_t column = kWidth * count + i * (PackT - kWidth);
+      std::memcpy(dst + (ToVerticalT ? column : row), src + (ToVerticalT ? row : column), PackT - kWidth);
     }
   }
 }
+#endif
 
-static void pc_unpack_from_vertical(uint8_t* dst, const uint8_t* src, size_t count, uint16_t pack,
-                                    const uint16_t* offsets, const uint8_t* sizes, size_t field_count) noexcept {
-  size_t in_pos = 0;
+template <bool ToVerticalT>
+static void pc_convert_vertical(uint8_t* dst, const uint8_t* src, size_t count, uint16_t pack, const uint16_t* offsets,
+                                const uint8_t* sizes, size_t field_count, [[maybe_unused]] uint64_t size_num) noexcept {
+  if VUNLIKELY (count == 1) {
+    std::memcpy(dst, src, pack);
+
+    return;
+  }
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+#if defined(__ANDROID__) && XSIMD_WITH_SSE2 && !XSIMD_WITH_AVX2
+  if (size_num == 0x888 || (!ToVerticalT && (size_num == 0x222 || size_num == 0x2224))) {
+    size_num = 0;
+  }
+#elif defined(__QNX__) && XSIMD_WITH_SSE2 && !XSIMD_WITH_AVX2
+  if (ToVerticalT && size_num == 0x888) {
+    size_num = 0;
+  }
+#endif
+
+  switch (size_num) {
+#if XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64
+    case 0x888:
+      return pc_transpose<ToVerticalT, double, 3, 24>(dst, src, count);
+#endif
+    case 0x4444:
+      return pc_transpose<ToVerticalT, float, 4, 16>(dst, src, count);
+    case 0x444:
+      return pc_transpose<ToVerticalT, float, 3, 12>(dst, src, count);
+#if XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64
+    case 0x222:
+      return pc_transpose<ToVerticalT, int16_t, 3, 6>(dst, src, count);
+    case 0x2222:
+      return pc_transpose<ToVerticalT, int16_t, 4, 8>(dst, src, count);
+    case 0x2224:
+      return pc_transpose<ToVerticalT, int16_t, 3, 10>(dst, src, count);
+#endif
+    default:
+      break;
+  }
+#endif
 
   for (size_t f = 0; f < field_count; ++f) {
-    uint16_t field_offset = offsets[f];
-    uint8_t field_size = sizes[f];
+    const size_t row = offsets[f];
+    const size_t column = count * row;
+    auto* target = dst + (ToVerticalT ? column : row);
+    const auto* source = src + (ToVerticalT ? row : column);
+    const auto copy = [target, source, count, pack](size_t width) {
+      for (size_t i = 0; i < count; ++i) {
+        std::memcpy(target + i * (ToVerticalT ? width : pack), source + i * (ToVerticalT ? pack : width), width);
+      }
+    };
 
-    for (size_t p = 0; p < count; ++p) {
-      std::memcpy(dst + (p * pack) + field_offset, src + in_pos, field_size);
-
-      in_pos += field_size;
+    switch (sizes[f]) {
+      case 1:
+        copy(1);
+        break;
+      case 2:
+        copy(2);
+        break;
+      case 3:
+        copy(3);
+        break;
+      case 4:
+        copy(4);
+        break;
+      case 8:
+        copy(8);
+        break;
+      default:
+        copy(sizes[f]);
+        break;
     }
   }
 }
@@ -292,7 +426,8 @@ bool PointCloud::operator<<(const Bytes& bytes) noexcept {
     is_owner_ = true;
     index_ = capacity_;
 
-    pc_unpack_from_vertical(data_, payload, size_, pack_size_, field_offsets.data(), field_sizes.data(), field_count);
+    pc_convert_vertical<false>(data_, payload, size_, pack_size_, field_offsets.data(), field_sizes.data(), field_count,
+                               protocol_.size_num);
   }
 
   return true;
@@ -373,8 +508,8 @@ bool PointCloud::operator>>(Bytes& bytes) const noexcept {
       field_offset += field_size;
     }
 
-    pc_pack_to_vertical(bytes.data() + kPayloadOffset, data_, size_, pack_size_, field_offsets.data(),
-                        field_sizes.data(), field_count);
+    pc_convert_vertical<true>(bytes.data() + kPayloadOffset, data_, size_, pack_size_, field_offsets.data(),
+                              field_sizes.data(), field_count, protocol_.size_num);
   }
 
   std::memcpy(bytes.data() + kPayloadOffset + payload_size, &kMagicNumberEnd, kMagicNumberEndSize);
@@ -648,16 +783,59 @@ bool PointCloud::downsample(uint8_t level) noexcept {
   const uint32_t v_q = (static_cast<uint32_t>(level) * 128U + 127U) / 255U;
   const size_t reserve_n =
       (v_q == 1U) ? size_ : std::max(std::min<size_t>(size_, 1024U), size_ / std::min<size_t>(v_q, 8U));
-  const uint32_t bias = ((32768U + v_q - 1U) / v_q) * v_q;
-  const uint64_t inv = ((UINT64_C(1) << 32) + v_q - 1U) / v_q;
   const uint16_t ps = pack_size_;
 
   tsl::robin_set<uint64_t, PcVoxelKeyHash> seen;
   seen.reserve(reserve_n);
 
   size_t w = 0;
+  size_t r = 0;
 
-  for (size_t r = 0; r < size_; ++r) {
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+  if (Bytes::is_little_endian() && ps == 8 && (v_q & (v_q - 1U)) == 0) {
+    using Batch = xsimd::batch<uint64_t>;
+
+    const uint64_t mask = UINT64_C(0x100010001) * (65536U - v_q);
+    uint64_t last = UINT64_MAX;
+
+    for (; r < size_; ++r) {
+      const auto* src = data_ + r * 8;
+      uint64_t key = 0;
+      std::memcpy(&key, src, sizeof(key));
+      key &= mask;
+
+      if (key == last) {
+        while (size_ - r > Batch::size) {
+          uint64_t keys[Batch::size];
+          std::memcpy(keys, data_ + (r + 1) * 8, sizeof(keys));
+
+          if (!xsimd::all((Batch::load_unaligned(keys) & mask) == key)) {
+            break;
+          }
+
+          r += Batch::size;
+        }
+
+        continue;
+      }
+
+      last = key;
+
+      if (seen.insert(key).second) {
+        if (w != r) {
+          std::memcpy(data_ + w * 8, src, 8);
+        }
+
+        ++w;
+      }
+    }
+  }
+#endif
+
+  const uint32_t bias = ((32768U + v_q - 1U) / v_q) * v_q;
+  const uint64_t inv = ((UINT64_C(1) << 32) + v_q - 1U) / v_q;
+
+  for (; r < size_; ++r) {
     const uint8_t* src = data_ + (r * ps);
 
     int16_t qx = 0;
@@ -771,6 +949,72 @@ size_t PointCloud::get_reserved_size() const noexcept {
   return capacity_ / pack_size_;
 }
 
+bool PointCloud::unpack_xyz(uint8_t* dst, size_t offset, size_t count) const noexcept {
+  static constexpr size_t kPacked = 3 * sizeof(int16_t);
+  static constexpr size_t kUnpacked = 3 * sizeof(float);
+
+  if VUNLIKELY (!dst || !data_ || extent_ == 0 || pack_size_ < kPacked || offset > size_ || count > size_ - offset) {
+    return false;
+  }
+
+  const auto* src = data_ + offset * pack_size_;
+  const double scale = static_cast<double>(extent_) * (1.0 / 32767.0);
+  const auto decode = [scale](uint8_t* output, const uint8_t* input) {
+    int16_t packed = 0;
+    std::memcpy(&packed, input, sizeof(packed));
+    const auto value = static_cast<float>(static_cast<double>(packed) * scale);
+    std::memcpy(output, &value, sizeof(value));
+  };
+
+  if (pack_size_ != kPacked) {
+    const auto unpack = [src, dst, count, &decode](size_t extra) {
+      for (size_t i = 0; i < count; ++i) {
+        const auto* input = src + i * (kPacked + extra);
+        auto* output = dst + i * (kUnpacked + extra);
+
+        for (size_t axis = 0; axis < 3; ++axis) {
+          decode(output + axis * sizeof(float), input + axis * sizeof(int16_t));
+        }
+
+        std::memcpy(output + kUnpacked, input + kPacked, extra);
+      }
+    };
+
+    const size_t extra = pack_size_ - kPacked;
+
+    if (extra == 2) {
+      unpack(2);
+    } else if (extra == 4) {
+      unpack(4);
+    } else {
+      unpack(extra);
+    }
+
+    return true;
+  }
+
+  const size_t coordinates = count * 3;
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_AVX2
+  using Batch = xsimd::batch<double>;
+
+  for (; coordinates - i >= Batch::size; i += Batch::size) {
+    int16_t packed[Batch::size];
+    float values[Batch::size];
+    std::memcpy(packed, src + i * sizeof(int16_t), sizeof(packed));
+    (Batch::load_unaligned(packed) * scale).store_unaligned(values);
+    std::memcpy(dst + i * sizeof(float), values, sizeof(values));
+  }
+#endif
+
+  for (; i < coordinates; ++i) {
+    decode(dst + i * sizeof(float), src + i * sizeof(int16_t));
+  }
+
+  return true;
+}
+
 bool PointCloud::get_value_v3f(float& x, float& y, float& z, size_t loop_index) const noexcept {
   if (extent_ != 0) {
     if VUNLIKELY (!data_ || loop_index >= size_ || pack_size_ < sizeof(int16_t) * 3) {
@@ -846,7 +1090,7 @@ bool PointCloud::get_value_v3d(double& x, double& y, double& z, size_t loop_inde
     std::memcpy(&qy, base + sizeof(int16_t), sizeof(int16_t));
     std::memcpy(&qz, base + (sizeof(int16_t) * 2), sizeof(int16_t));
 
-    const double extent = static_cast<double>(extent_);
+    const auto extent = static_cast<double>(extent_);
 
     x = static_cast<double>(qx) * extent / 32767.0;
     y = static_cast<double>(qy) * extent / 32767.0;
@@ -1066,6 +1310,10 @@ bool PointCloud::create(size_t size, uint64_t size_num, uint64_t type_num, std::
 
   return true;
 }
+
+bool PointCloud::fill_v3f(const Vector3f* points, size_t _size) noexcept { return fill_xyz(points, _size); }
+
+bool PointCloud::fill_v3d(const Vector3d* points, size_t _size) noexcept { return fill_xyz(points, _size); }
 
 void PointCloud::clear(bool force) noexcept {
   if (force) {
@@ -1296,6 +1544,138 @@ std::string PointCloud::Protocol::get_type_for_print() const noexcept {
   }
 
   return print_str;
+}
+
+// PointCloud
+template <typename VectorT>
+bool PointCloud::fill_xyz(const VectorT* points, size_t _size) noexcept {
+  using T = decltype(points->x);
+
+  if (extent_ == 0) {
+    return protocol_.size_num == Protocol::get_size_num<T, T, T>() &&
+           protocol_.type_num == Protocol::get_type_num<T, T, T>() &&
+           fill_packed_data(reinterpret_cast<const uint8_t*>(points), _size);
+  }
+
+  static constexpr size_t kStride = 3 * sizeof(int16_t);
+  static constexpr T kQuantMax = std::numeric_limits<int16_t>::max();
+
+  if VUNLIKELY (!points || _size == 0 || !is_owner_ || !data_ || protocol_.size_num != 0x222 ||
+                _size > capacity_ / kStride) {
+    return false;
+  }
+
+  const auto limit = static_cast<T>(extent_);
+  size_t written = 0;
+
+  const auto push = [this, limit, &written](const VectorT& point) {
+    if VUNLIKELY (!(std::abs(point.x) < limit && std::abs(point.y) < limit && std::abs(point.z) < limit)) {
+      return;
+    }
+
+#if defined(VLINK_ENABLE_SIMD) && XSIMD_WITH_AVX2
+    using PointBatch = xsimd::make_sized_batch_t<T, 4>;
+    const PointBatch coords(point.x, point.y, point.z, T{0});
+    const auto scaled = coords * kQuantMax / limit;
+    T values[PointBatch::size];
+    (scaled + xsimd::copysign(PointBatch(0.5F), coords)).store_unaligned(values);
+#else
+    T values[] = {point.x, point.y, point.z};
+
+    for (auto& value : values) {
+      value = value * kQuantMax / limit + std::copysign(T{0.5}, value);
+    }
+#endif
+
+    auto* dst = data_ + written * kStride;
+
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const auto packed = static_cast<int16_t>(values[axis]);
+      std::memcpy(dst + axis * sizeof(packed), &packed, sizeof(packed));
+    }
+
+    ++written;
+  };
+
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+#if XSIMD_WITH_NEON64
+  using Batch = xsimd::batch<T, xsimd::neon64>;
+#else
+  using Batch = xsimd::batch<T>;
+#endif
+  const Batch extent(limit);
+  static constexpr bool kVectorize = !XSIMD_WITH_NEON64 || std::is_same_v<T, float>;
+  const size_t end = kVectorize ? _size - _size % Batch::size : 0;
+
+  for (; i < end; i += Batch::size) {
+    T values[3 * Batch::size];
+    std::memcpy(values, points + i, sizeof(values));
+    const auto a = Batch::load_unaligned(values);
+    const auto b = Batch::load_unaligned(values + Batch::size);
+    const auto c = Batch::load_unaligned(values + 2 * Batch::size);
+
+    if VUNLIKELY (!xsimd::all((xsimd::abs(a) < extent) & (xsimd::abs(b) < extent) & (xsimd::abs(c) < extent))) {
+      for (size_t j = 0; j < Batch::size; ++j) {
+        push(points[i + j]);
+      }
+
+#if XSIMD_WITH_NEON64
+      if (written <= (i + Batch::size) / 2) {
+        i += Batch::size;
+        break;
+      }
+#endif
+
+      continue;
+    }
+
+    const auto encode = [extent](const Batch& value, uint8_t* dst) {
+      auto scaled = value * kQuantMax;
+#if XSIMD_WITH_NEON64
+      if constexpr (std::is_same_v<T, float>) {
+        // Avoid reciprocal approximation at quantization boundaries.
+        scaled = vdivq_f32(scaled, extent);
+      } else
+#endif
+      {
+        scaled /= extent;
+      }
+
+      const auto rounded = scaled + xsimd::copysign(Batch(0.5F), value);
+
+      std::conditional_t<std::is_same_v<T, float>, int32_t, double> lanes[Batch::size];
+
+      if constexpr (std::is_same_v<T, float>) {
+        xsimd::to_int(rounded).store_unaligned(lanes);
+      } else {
+        rounded.store_unaligned(lanes);
+      }
+
+      for (size_t j = 0; j < Batch::size; ++j) {
+        const auto packed = static_cast<int16_t>(lanes[j]);
+        std::memcpy(dst + j * sizeof(packed), &packed, sizeof(packed));
+      }
+    };
+
+    static constexpr size_t kBytes = Batch::size * sizeof(int16_t);
+    auto* dst = data_ + written * kStride;
+    encode(a, dst);
+    encode(b, dst + kBytes);
+    encode(c, dst + 2 * kBytes);
+    written += Batch::size;
+  }
+#endif
+
+  for (; i < _size; ++i) {
+    push(points[i]);
+  }
+
+  size_ = written;
+  index_ = written * kStride;
+
+  return true;
 }
 
 bool PointCloud::compress_protocol_xyz() noexcept {

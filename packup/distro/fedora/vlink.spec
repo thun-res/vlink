@@ -1,5 +1,5 @@
 Name:           vlink
-Version:        2.4.0
+Version:        2.5.0
 Release:        1%{?dist}
 Summary:        C++ communication middleware and command-line tools
 License:        Apache-2.0 AND MIT
@@ -19,6 +19,7 @@ Provides:       bundled(lzav) = 7.2
 Provides:       bundled(mcap) = 2.2.0
 Provides:       bundled(nlohmann-json) = 3.12.0
 Provides:       bundled(robin-map) = 1.4.1
+Provides:       bundled(xsimd) = 14.3.0
 
 %description
 VLink provides publish/subscribe, request/reply and field APIs for C++
@@ -38,10 +39,10 @@ Development files for building C and C++ applications against VLink.
 
 %build
 %cmake -DINSTALL_CONFIG_DIR=share/vlink -DENABLE_SYMLINKS=OFF \
-    -DENABLE_EXAMPLES=OFF -DENABLE_PROXY=OFF \
+    -DENABLE_EXAMPLES=OFF -DENABLE_PROXY=OFF -DENABLE_LAUNCHER=OFF \
     -DENABLE_CLI_EPROTO=OFF -DENABLE_CLI_EFBS=OFF -DENABLE_CLI_PARSE=OFF \
     -DSKIP_SHM=ON -DSKIP_SHM2=ON -DSKIP_DDS=ON -DSKIP_DDSC=ON \
-    -DSKIP_ZENOH=ON -DSKIP_SOMEIP=ON -DSKIP_FDBUS=ON
+    -DSKIP_ZENOH=ON -DSKIP_SOMEIP=ON -DSKIP_VSOMEIP=ON -DSKIP_FDBUS=ON
 %cmake_build
 
 %install
@@ -54,6 +55,8 @@ test -f %{_vpath_builddir}/output/lib/libvlink-mqtt.so
 %files
 %{_bindir}/vlink-*
 %{_libdir}/libvlink*.so.*
+%{_libdir}/libvlink-intra.so
+%{_libdir}/libvlink-mqtt.so
 %{_datadir}/bash-completion/completions/vlink-*
 %{_datadir}/zsh/site-functions/_vlink-*
 %dir %{_datadir}/vlink
@@ -68,8 +71,12 @@ test -f %{_vpath_builddir}/output/lib/libvlink-mqtt.so
 %files devel
 %{_includedir}/vlink/
 %{_libdir}/cmake/vlink*/
-%{_libdir}/libvlink*.so
+%{_libdir}/libvlink.so
+%{_libdir}/libvlink-c_api.so
 
 %changelog
+* Tue Dec 01 2026 Thun Lu <thun.lu@zohomail.cn> - 2.5.0-1
+- New upstream release
+
 * Mon Nov 30 2026 Thun Lu <thun.lu@zohomail.cn> - 2.4.0-1
 - Initial packaging

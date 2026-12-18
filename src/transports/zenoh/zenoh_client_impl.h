@@ -24,9 +24,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
-#include <unordered_map>
-#include <utility>
 
 #include "./impl/ack_manager.h"
 #include "./impl/client_impl.h"
@@ -35,7 +34,7 @@
 namespace vlink {
 
 // ZenohClientImpl
-class ZenohClientImpl final : public ClientImpl, public AbstractNode {
+class ZenohClientImpl final : public ClientImpl {
  public:
   using Object = ZenohClient;
   static constexpr uint8_t kImplType = kClient;
@@ -66,6 +65,7 @@ class ZenohClientImpl final : public ClientImpl, public AbstractNode {
   ZenohTransport transport_;
   std::shared_ptr<Object> object_;
   AckManager ack_manager_;
+  std::atomic<uint64_t> impl_token_{0U};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(ZenohClientImpl)
 };

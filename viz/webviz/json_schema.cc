@@ -21,6 +21,8 @@
  * limitations under the License.
  */
 
+#include <vlink/base/helpers.h>
+
 #include "./schema_registry.h"
 
 namespace vlink {
@@ -103,7 +105,7 @@ static Json proto_object_schema(const google::protobuf::Descriptor& message, Jso
     return {{"type", "array"}, {"items", Json::object()}};
   }
 
-  if (name.rfind("google.protobuf.", 0) == 0 && name.size() > 5 && name.substr(name.size() - 5) == "Value" &&
+  if (Helpers::has_startwith(name, "google.protobuf.") && Helpers::has_endwith(name, "Value") &&
       message.field_count() == 1 && message.field(0)->name() == "value") {
     return proto_field_schema(*message.field(0), definitions);
   }

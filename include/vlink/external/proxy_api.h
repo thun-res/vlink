@@ -808,7 +808,11 @@ class VLINK_PROXY_API_EXPORT ProxyAPI : public MessageLoop {
 
   bool do_handshake(Error& out_err);
 
+  void clear_handles();
+
   void reset_handle();
+
+  void clear_current_peer();
 
   void process_connected(bool connected);
 

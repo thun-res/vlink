@@ -109,6 +109,12 @@ TEST_SUITE("shm2-flatbuilder") {
     };
 
     check_loan_capacity();
+    auto loan = pub.loan(32);
+    REQUIRE(loan.is_loaned());
+    REQUIRE(pub.deinit());
+    CHECK(pub.loan(32).empty());
+    REQUIRE(pub.return_loan(loan));
+    REQUIRE(pub.init());
     check_loan_capacity();
   }
 }
@@ -483,7 +489,7 @@ TEST_SUITE("shm2-pubsub") {
 
     std::atomic<int> connected_count{0};
 
-    Publisher<Bytes> pub(Shm2Transport("shm2/evt/detect1", "data", 0, 0, 0, 0, 256));
+    Publisher<Bytes> pub(Shm2Transport("shm2/evt/detect1", "data", 0, 0, 0, 0, 256), InitType::kWithoutInit);
 
     pub.detect_subscribers([&](bool connected) {
       if (connected) {
@@ -491,20 +497,25 @@ TEST_SUITE("shm2-pubsub") {
       }
     });
 
+    REQUIRE(pub.init());
+
     {
       Subscriber<Bytes> sub("shm2://shm2/evt/detect1?event=data#256");
       sub.listen([](const Bytes& d) { (void)d; });
 
-      std::this_thread::sleep_for(300ms);
+      REQUIRE(common_test::wait_until([&] { return connected_count.load(std::memory_order_relaxed) > 0; }, 3s));
       CHECK(pub.has_subscribers());
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&] { return !pub.has_subscribers(); }, 3s));
   }
 }
 
 TEST_SUITE("shm2-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    common_test::check_client_restart(Shm2Transport("shm2/mth/client_restart", "call", 0, 8));
+  }
+
   TEST_CASE("server processes the next request after a callback throws") {
     const Shm2Transport transport("shm2/mth/throwing_callback", "call", 0, 8);
     std::promise<void> entered;
@@ -761,7 +772,11 @@ TEST_SUITE("shm2-method") {
       counter.fetch_add(1, std::memory_order_relaxed);
     });
 
-    Client<std::string> client("shm2://shm2/mth/send1?event=req#512");
+    std::atomic_bool connected{false};
+    Client<std::string> client("shm2://shm2/mth/send1?event=req#512", InitType::kWithoutInit);
+    client.detect_connected([&connected](bool ready) { connected.store(ready, std::memory_order_release); });
+    REQUIRE(client.init());
+    REQUIRE(common_test::wait_until([&connected] { return connected.load(std::memory_order_acquire); }, 3s));
     CHECK(client.wait_for_connected(1s));
     CHECK(client.is_connected());
 
@@ -1066,6 +1081,58 @@ TEST_SUITE("shm2-qos") {
     REQUIRE(publishing.wait_for(2s) == std::future_status::ready);
     CHECK(publishing.get());
   }
+
+  TEST_CASE("publisher with history delivers cached messages to a late subscriber and replacement subscriber") {
+    Publisher<int> pub(Shm2Transport("shm2/review/pub_history", "data", 0, 8, 2, 0, 256));
+    REQUIRE(pub.publish(101, true));
+    REQUIRE(pub.publish(202, true));
+
+    {
+      std::vector<int> received;
+      std::mutex mtx;
+      Subscriber<int> sub(Shm2Transport("shm2/review/pub_history", "data", 0, 8, 2, 0, 256));
+      REQUIRE(sub.listen([&](const int& value) {
+        std::lock_guard lock(mtx);
+        received.push_back(value);
+      }));
+
+      REQUIRE(common_test::wait_until(
+          [&]() {
+            std::lock_guard lock(mtx);
+            return received.size() >= 2U;
+          },
+          3s));
+      {
+        std::lock_guard lock(mtx);
+        REQUIRE_EQ(received.size(), 2U);
+        CHECK_EQ(received[0], 101);
+        CHECK_EQ(received[1], 202);
+      }
+    }
+
+    {
+      std::vector<int> received;
+      std::mutex mtx;
+      Subscriber<int> replacement(Shm2Transport("shm2/review/pub_history", "data", 0, 8, 2, 0, 256));
+      REQUIRE(replacement.listen([&](const int& value) {
+        std::lock_guard lock(mtx);
+        received.push_back(value);
+      }));
+
+      REQUIRE(common_test::wait_until(
+          [&]() {
+            std::lock_guard lock(mtx);
+            return received.size() >= 2U;
+          },
+          3s));
+      {
+        std::lock_guard lock(mtx);
+        REQUIRE_EQ(received.size(), 2U);
+        CHECK_EQ(received[0], 101);
+        CHECK_EQ(received[1], 202);
+      }
+    }
+  }
 #endif
 
   TEST_CASE("latency and loss tracking can be enabled and disabled") {
@@ -1075,6 +1142,12 @@ TEST_SUITE("shm2-qos") {
     Subscriber<int> sub("shm2://shm2/lat/sub1?event=data");
 
     sub.set_latency_and_lost_enabled(true);
+    Subscriber<int> peer(sub.get_url());
+    REQUIRE(peer.get_abstract_node() == sub.get_abstract_node());
+    CHECK(sub.is_latency_and_lost_enabled());
+    CHECK_FALSE(peer.is_latency_and_lost_enabled());
+    peer.set_latency_and_lost_enabled(true);
+    peer.set_latency_and_lost_enabled(false);
     CHECK(sub.is_latency_and_lost_enabled());
 
     std::atomic<int> count{0};
@@ -1096,6 +1169,8 @@ TEST_SUITE("shm2-qos") {
     CHECK(count.load() > 0);
     CHECK(sub.get_latency() >= 0);
     const auto lost = sub.get_lost();
+    CHECK(lost.total > 0U);
+    CHECK(peer.get_lost().total == 0U);
     CHECK(lost.total >= lost.lost);
 
     sub.set_latency_and_lost_enabled(false);

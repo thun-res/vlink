@@ -85,7 +85,7 @@ bool SysSharemem::create(const std::string& name, size_t size, Mode mode) {
   }
 
   low = static_cast<DWORD>(static_cast<size_t>(size) & 0xFFFFFFFF);  // NOLINT(readability-redundant-casting)
-  impl_->handle = ::CreateFileMapping(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, high, low, name.c_str());
+  impl_->handle = ::CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, high, low, name.c_str());
 
   if VUNLIKELY (!impl_->handle) {
     VLOG_E("SysSharemem: CreateFileMapping failed.");
@@ -149,7 +149,7 @@ bool SysSharemem::attach(const std::string& name, Mode mode) {
 
   if (!impl_->handle) {
     // NOLINTNEXTLINE(readability-implicit-bool-conversion)
-    impl_->handle = ::OpenFileMapping(access, false, name.c_str());
+    impl_->handle = ::OpenFileMappingA(access, false, name.c_str());
 
     if (!impl_->handle) {
       return false;

@@ -25,6 +25,7 @@
 
 #include <ndds/ndds_c.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -84,11 +85,11 @@ class DdsrFactory final {
 
   static std::shared_ptr<ddsr::DataWriter> create_datawriter(uint8_t type, const DdsrTransport& transport,
                                                              ddsr::Publisher* publisher, ddsr::Topic* topic,
-                                                             DDS_DataWriterListener* listener = nullptr);
+                                                             DDS_DataWriterListener* listener, int32_t priority);
 
   static std::shared_ptr<ddsr::DataReader> create_datareader(uint8_t type, const DdsrTransport& transport,
                                                              ddsr::Subscriber* subscriber, ddsr::Topic* topic,
-                                                             DDS_DataReaderListener* listener = nullptr);
+                                                             DDS_DataReaderListener* listener, int32_t priority);
 
   static bool write_data(DDS_DataWriter* writer, const Bytes& bytes, uint64_t id);
 
@@ -96,7 +97,20 @@ class DdsrFactory final {
 
   static bool release_data(DDS_DataReader* reader, ReadMessage& msg);
 
-  static uint64_t get_guid(DDS_GUID_t* guid, uint32_t seq);
+  static void discard_data(DDS_DataReader* reader, const NodeImpl& instance, const std::atomic_bool& quit_flag);
+
+  static uint64_t get_guid_hash(const DDS_GUID_t* guid) noexcept;
+
+  static uint64_t get_guid(uint64_t guid_hash, uint32_t seq) noexcept {
+    uint64_t result = guid_hash;
+
+    for (size_t i = 0; i < sizeof(seq); ++i) {
+      result ^= static_cast<uint64_t>((seq >> (i * 8U)) & 0xFFU);
+      result *= 1099511628211ULL;
+    }
+
+    return result;
+  }
 
   static int get_default_domain_id();
 

@@ -37,8 +37,14 @@ void MqttServerImpl::init() {
 
   transport_.hash_code = Helpers::get_hash_code(transport_.event);
 
-  object_ = factory.get_object<Object>(
-      {kImplType, transport_.address, transport_.domain, transport_.qos, transport_.fragment, get_all_properties()});
+  auto config = MqttFactory::resolve_config(transport_, get_all_properties());
+
+  if VUNLIKELY (config.raw) {
+    VLOG_W("MqttFactory: #raw mode is not supported for MQTT Server RPC, keeping MqttHeader.");
+  }
+
+  object_ =
+      factory.get_object<Object>({kImplType, transport_.address, config.qos, std::move(config.session), false, false});
 
   object_->add_impl(this);
 
@@ -46,14 +52,30 @@ void MqttServerImpl::init() {
 }
 
 void MqttServerImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+
   detach();
 
-  object_->remove_impl(this);
-
-  if (!object_->has_impl()) {
+  if (object_ && !object_->has_impl()) {
     object_->stop_listening();
   }
 }
+
+bool MqttServerImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
+
+  return true;
+}
+
+bool MqttServerImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool MqttServerImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* MqttServerImpl::get_transport() const { return &transport_; }
 

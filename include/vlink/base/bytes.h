@@ -350,7 +350,7 @@ class VLINK_EXPORT Bytes final {  // size == 128 bytes
    * @c data() is @c nullptr and @c size() is @c 0; both @c is_owner() and @c is_loaned() are
    * @c false.
    */
-  Bytes() noexcept;
+  inline Bytes() noexcept;
 
   /**
    * @brief Copy constructor; converts any source into an owned deep copy.
@@ -391,7 +391,7 @@ class VLINK_EXPORT Bytes final {  // size == 128 bytes
   /**
    * @brief Destructor; releases owned heap storage and ignores loaned / shallow buffers.
    */
-  ~Bytes() noexcept;
+  inline ~Bytes() noexcept;
 
   /**
    * @brief Copy assignment; converts any source into an owned deep copy of @p target.
@@ -850,14 +850,6 @@ class VLINK_EXPORT Bytes final {  // size == 128 bytes
 /// Details
 ////////////////////////////////////////////////////////////////
 
-inline Bytes::Bytes() noexcept = default;
-
-inline Bytes::~Bytes() noexcept {
-  if (is_owner_ && data_ && data_ != stack_data_ && capacity_ + offset_ > kStackSize) {
-    bytes_free(data_, capacity_ + offset_);
-  }
-}
-
 inline Bytes Bytes::shallow_copy(uint8_t* data, size_t size) noexcept {
   if VUNLIKELY (!data && size > 0) {
     report_shallow_copy_null();
@@ -878,6 +870,14 @@ inline Bytes Bytes::shallow_copy(const uint8_t* data, size_t size) noexcept {
 
 inline Bytes Bytes::shallow_copy_ptr(void* data) noexcept {
   return Bytes(ShallowTag{}, static_cast<uint8_t*>(data), 0);
+}
+
+inline Bytes::Bytes() noexcept = default;
+
+inline Bytes::~Bytes() noexcept {
+  if (is_owner_ && data_ && data_ != stack_data_ && capacity_ + offset_ > kStackSize) {
+    bytes_free(data_, capacity_ + offset_);
+  }
 }
 
 inline uint8_t& Bytes::operator[](size_t index) noexcept { return data_[offset_ + index]; }

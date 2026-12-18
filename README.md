@@ -2,7 +2,7 @@
 
 ![](doc/images/vlink.svg)
 
-![](https://img.shields.io/badge/version-v2.4.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
+![](https://img.shields.io/badge/version-v2.5.0-informational.svg) ![](https://img.shields.io/badge/language-C++17-informational.svg) ![](https://img.shields.io/badge/license-Apache%202.0-informational.svg) ![](https://img.shields.io/badge/platform-Linux%20|%20QNX%20|%20Android%20|%20macOS%20|%20Windows-informational.svg)
 
 [![CI Lint](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-lint.yml?branch=master&label=CI%20Lint)](https://github.com/thun-res/vlink/actions/workflows/ci-lint.yml) [![CI Test](https://img.shields.io/github/actions/workflow/status/thun-res/vlink/ci-test.yml?branch=master&label=CI%20Test)](https://github.com/thun-res/vlink/actions/workflows/ci-test.yml) [![coverage](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/coverage/badge.json)](https://thun-res.github.io/vlink/coverage/) [![benchmark](https://img.shields.io/endpoint?url=https://thun-res.github.io/vlink/bench/badge.json)](https://thun-res.github.io/vlink/bench/)
 
@@ -10,7 +10,7 @@
 
 VLink 是面向自动驾驶与具身智能的高性能通信中间件，定位为 ROS 2 的全场景替代方案。它以一套类型安全的统一 API 覆盖进程内、共享内存、车载以太网与跨机网络的全部通信需求；通信后端由 URL 选择，切换时按目标后端调整 URL 及必要参数，而通信原语和主要业务逻辑保持不变。
 
-当前源码支持 10 种传输后端、15 种序列化格式、3 种通信模型与 6 个核心原语，并提供安全加密、录制回放、服务发现、10 个 CLI 工具及 Foxglove / Rerun 可视化桥接。
+当前源码覆盖多种传输后端、主流序列化格式、Event / Method / Field 通信模型与配套原语，并提供安全加密、录制回放、服务发现、CLI 工具链及 Foxglove / Rerun 可视化桥接。
 
 ![VLink 架构](doc/images/readme-architecture.png)
 
@@ -20,11 +20,11 @@ VLink 是面向自动驾驶与具身智能的高性能通信中间件，定位�
 
 VLink 的全部设计围绕一个中心抽象：一次通信由“通信模型 + URL + 核心方法”三要素确定，URL 的 scheme 选择后端，完整 URL 同时承载该后端的地址与参数。
 
-```
+```text
 <scheme>://<topic_name>[?参数]
 ```
 
-`scheme` 决定后端。地址模型兼容的 topic 后端通常只需更换 scheme，通信原语和业务处理逻辑不变；SOME/IP、MQTT、FDBUS 等专用后端还须提供其合法地址和查询参数：
+`scheme` 决定后端。地址模型兼容的 topic 后端通常只需更换 scheme，通信原语和业务处理逻辑不变；专用后端须使用其支持的地址格式：
 
 ```cpp
 vlink::Publisher<Imu> pub("intra://sensor/imu");  // 进程内
@@ -92,7 +92,8 @@ getter.listen([](const Status& s) { use(s); });
 | `shm2://` | Iceoryx2 | 同机跨进程 | 是 | Beta |
 | `ddsr://` | RTI Connext | 跨机网络 | 否 | Beta |
 | `zenoh://` | Zenoh | 跨机 / 云边 | 条件 | Beta |
-| `someip://` | vsomeip | 车载以太网 | 否 | Beta |
+| `someip://` / `osomeip://` | OpenSOMEIP | 车载以太网（默认 SOME/IP） | 否 | Beta |
+| `vsomeip://` | vsomeip | 车载以太网 | 否 | Beta |
 | `mqtt://` | Paho MQTT | 云端 | 否 | Beta |
 | `fdbus://` | FDBus | 同机 | 否 | QNX 稳定，整体 Beta |
 
@@ -153,7 +154,7 @@ VLink 由三个协同的仓库构成：
 
 > 📄 **[VLink 技术白皮书](doc/00-whitepaper.md)** —— 行业背景、技术论证、横向对比与性能分析的完整学术论述。
 
-以下为面向使用的学习路径（16 篇），建议顺序阅读。
+以下为面向使用的学习路径（17 篇），建议顺序阅读。
 
 **入门**
 
@@ -173,7 +174,7 @@ VLink 由三个协同的仓库构成：
 
 | 文档 | 内容 |
 | --- | --- |
-| [4. 传输后端与 URL](doc/04-transport.md) | 10 种后端与 URL 规范 |
+| [4. 传输后端与 URL](doc/04-transport.md) | 传输后端与 URL 规范 |
 | [5. QoS 配置](doc/05-qos.md) | 服务质量策略与 profile |
 | [6. 零拷贝](doc/06-zerocopy.md) | 借贷接口与感知数据容器 |
 | [7. 安全加密](doc/07-security.md) | 消息级加密与密钥管理 |
@@ -184,7 +185,7 @@ VLink 由三个协同的仓库构成：
 
 | 文档 | 内容 |
 | --- | --- |
-| [10. CLI 工具](doc/10-cli-tools.md) | 10 个命令行工具 |
+| [10. CLI 工具](doc/10-cli-tools.md) | 11 个命令行工具 |
 | [11. 可视化（Viewer / WebViz）](doc/11-visualization.md) | 桌面 Viewer 与 Foxglove / Rerun 桥接 |
 | [12. 服务发现与代理监控](doc/12-observability.md) | 拓扑发现与跨网段观测 |
 
@@ -195,6 +196,7 @@ VLink 由三个协同的仓库构成：
 | [13. 集成与扩展](doc/13-integration.md) | C API、插件系统、环境变量 |
 | [14. 速查与故障排查](doc/14-reference.md) | 单页 API/URL/QoS/CLI 参考与症状索引 |
 | [15. 测试与贡献规范](doc/15-contributing.md) | 测试框架与贡献流程 |
+| [16. Launcher 编排与调度器](doc/16-launcher.md) | 轻量级模块与进程编排、无感插件/进程切换、确定性调度与看门狗守护 |
 
 ---
 
@@ -205,7 +207,7 @@ VLink 在每次版本发布时自动运行基准测试与覆盖率统计，并�
 | 报告 | 在线报告 | Wiki 摘要 |
 | --- | --- | --- |
 | 🚀 性能基准（vlink-bench） | [在线查看](https://thun-res.github.io/vlink/bench/) | [Benchmarks](https://github.com/thun-res/vlink/wiki/Benchmarks) |
-| VLink 2.4.0 与 ROS 2 Humble 基准评测 | [在线查看](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
+| VLink 2.5.0 与 ROS 2 Humble 基准评测 | [在线查看](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html) | — |
 | 🧪 代码覆盖率 | [在线查看](https://thun-res.github.io/vlink/coverage/) | [Coverage](https://github.com/thun-res/vlink/wiki/Coverage) |
 
 ---
@@ -224,7 +226,7 @@ VLink 在每次版本发布时自动运行基准测试与覆盖率统计，并�
 
 ## 📁 项目结构
 
-```
+```text
 vlink/
 ├── include/         公共头文件
 ├── src/             核心库与传输后端实现
@@ -243,6 +245,7 @@ vlink/
 ├── version.txt      项目版本号
 ├── README.md        中文项目说明
 ├── README.en.md     英文项目说明
+├── CONTRIBUTING.md  英文贡献入口指南
 ├── CHANGELOG.md     更新日志
 ├── LICENSE          项目许可证
 ├── AGENTS.md        Agent 工作规则
@@ -251,9 +254,28 @@ vlink/
 
 ---
 
-## 🤝 贡献
+## 🤝 贡献与联系
 
-VLink 由 Thun Lu 维护，欢迎 PR、issue 与文档改进。提交前请阅读 [贡献规范](doc/15-contributing.md)。
+VLink 由 Thun Lu 维护，欢迎个人开发者与企业团队参与共建。无论你是想完善 `zenoh://`、`shm2://`、`someip://` 等 Beta 后端、丰富 Python/C API 与示例，还是改进文档与测试，都可以先联系对齐方向再动手：
+
+- **提 Issue 联系**：通过 [成为贡献者 / 合作联系模板](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) 说明你感兴趣的方向或认领任务
+- **邮件联系**：发送邮件至 [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn)（个人贡献、技术交流或合作洽谈）
+- **讨论与社群**：前往 [GitHub Discussions](https://github.com/thun-res/vlink/discussions) 发起话题，或加入开发者 QQ 群 `887246136`（验证口令：`vlink`）
+- **提交规范**：准备提交 PR 前请阅读 [测试与贡献规范](doc/15-contributing.md)（英文简版见 [CONTRIBUTING.md](CONTRIBUTING.md)）
+
+### 👥 贡献者
+
+感谢所有为 VLink 做出贡献的开发者（名单随仓库提交自动更新）：
+
+[![Contributors](https://contrib.rocks/image?repo=thun-res/vlink)](https://github.com/thun-res/vlink/graphs/contributors)
+
+---
+
+## 🏢 合作企业
+
+欢迎自动驾驶、具身智能、机器人及相关产业链企业与 VLink 开展技术合作、场景验证或生态共建。如果贵司正在使用 VLink 或有合作意向，欢迎通过 [Issue](https://github.com/thun-res/vlink/issues/new?template=contributor.yml) 或邮件 [`thun.lu@zohomail.cn`](mailto:thun.lu@zohomail.cn) 联系，我们很乐意在此展示合作伙伴名称与 Logo。
+
+---
 
 ## 📜 许可证
 

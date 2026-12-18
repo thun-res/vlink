@@ -66,6 +66,7 @@ auto sp = vlink::Publisher<T>::create_shared(url_str);             // shared_ptr
 | 端 | 方法 | 语义 |
 | --- | --- | --- |
 | Publisher | `bool publish(const T& msg, bool force = false)` | 序列化并发出一条消息；`force=false` 时无订阅者则跳过 |
+| Publisher | `bool publish_at(const T& msg, uint64_t timestamp_ns, bool force = false)` | 定时发布需要 TSN 支持，时间为 TAI 绝对时间（纳秒），当前后端均返回 `false` |
 | Publisher | `bool wait_for_subscribers(timeout)` | 阻塞至至少一个订阅者就绪 |
 | Publisher | `bool has_subscribers() const` | 非阻塞查询是否有订阅者在线 |
 | Publisher | `void detect_subscribers(ConnectCallback&&)` | 注册 `void(bool)` 回调，订阅者集合在空与非空间切换时触发（已有订阅者则注册时同步触发一次） |
@@ -119,6 +120,7 @@ auto sp = vlink::Publisher<T>::create_shared(url_str);             // shared_ptr
 | `Bytes loan(int64_t size)` / `bool return_loan(const Bytes&)` | 借用 / 归还共享内存（见 [§14.10](#-1410-零拷贝)） |
 | `const std::string& get_url() const` | URL 构造时返回原串；以具体后端对象构造时为空 |
 | `void set_safety_quit(bool)` | 退出时拒绝新的数据与 RPC 回调，等待已进入的同类回调结束后再释放后端资源 |
+| `bool set_network_priority(int32_t)` | 在 `init()` 前设置 0–7 级网络优先级，适用范围和映射见 [QoS §5.6](05-qos.md) |
 | `void set_ssl_options(const SslOptions&)` | TLS 配置，须在 `init()` 前设置；后端编译能力满足时适用 mqtt/dds/ddsc/ddsr/zenoh |
 
 生命周期状态机与各方法的并发语义见 [通信模型](02-communication.md)。
@@ -140,15 +142,16 @@ URL 语法：`<scheme>://[<host>[:<port>]]/<path>[?<query>][#<frag>]`。`scheme`
 | `ddsc://` | CycloneDDS | 跨机 | 否 | 轻量跨机 | 稳定 |
 | `ddsr://` | RTI Connext | 跨机 | 否 | 工业高可靠 | Beta |
 | `zenoh://` | Zenoh | 跨机 / 云边 | 条件 | IoT 边缘 | Beta |
-| `someip://` | vsomeip | 车载以太网 | 否 | ECU 服务化 | Beta |
+| `someip://` / `osomeip://` | OpenSOMEIP | 车载以太网 | 否 | ECU 服务化（默认） | Beta |
+| `vsomeip://` | vsomeip | 车载以太网 | 否 | ECU 服务化 | Beta |
 | `mqtt://` | Paho MQTT | 跨机 / 云 | 否 | IoT 云端 | Beta |
 | `fdbus://` | FDBus | 同机 | 否 | 同机服务间通信 | QNX 稳定，整体 Beta |
 
-后端选型按部署拓扑与负载推进：同进程高频传递选 `intra://`；同机大负载选 `shm://`；跨机通用选 `dds://` 或轻量 `ddsc://`；车载服务化选 `someip://`；云边协同选 `zenoh://`；云端桥接选 `mqtt://`。
+后端选型按部署拓扑与负载推进：同进程高频传递选 `intra://`；同机大负载选 `shm://`；跨机通用选 `dds://` 或轻量 `ddsc://`；车载服务化默认选 `someip://`（或兼容既有部署选 `vsomeip://`）；云边协同选 `zenoh://`；云端桥接选 `mqtt://`。
 
 ![传输选型决策树](images/transport-decision-tree.png)
 
-高频 query 参数：DDS 系支持 `domain` / `depth` / `qos`；`shm`/`shm2` 支持 `domain` / `depth`；`zenoh` 另有 `shm=<bool>`；`mqtt` 用 `qos=<0|1|2>`。`someip` 的 `service` / `instance` 写在主机/路径段（`someip://<service>/<instance>`，数值支持十进制/`0x` 十六进制/八进制），RPC 用 `?method=`、事件用 `?groups=&event=`、字段加 `?field=1`。完整参数与各后端能力见 [传输后端与 URL](04-transport.md)。
+高频 query 参数：DDS 系支持 `domain` / `depth` / `qos`；`shm`/`shm2` 支持 `domain` / `depth`；`zenoh` 另有 `shm=<bool>`；`mqtt` 用 `qos=<0|1|2>`。`someip`（`osomeip` / `vsomeip` 同构）推荐三段式 `someip://<service>/<instance>/<id>[?groups=<g1|g2>][#tcp|#udp]`（16 位十进制或 `0x` 十六进制，按节点类型自动推导 Method / Event / Field 与默认 Eventgroup，亦兼容 `?method=` / `?groups=&event=&field=1`、OpenSOMEIP 的 `someip_config.json` `"mappings"` 数组及两后端共用的 `VLINK_SOMEIP_REMAP` 命名 URL 映射）。完整参数与各后端能力见 [传输后端与 URL](04-transport.md)。
 
 ---
 
@@ -216,7 +219,7 @@ Fatal 只用于无法安全继续的错误。
 
 ## 🔒 14.9 安全加密
 
-使用 `SecurityXxx<T>` 别名，通常在构造时传入 `Security::Config`；延迟初始化节点也可在 `init()` 前调用 `enable_security()`。初始化后安全配置不可替换，更换运行中端点的密钥须销毁并重建节点。
+使用 `SecurityXxx<T>` 别名，在构造时传入 `Security::Config`（延迟初始化同样在构造时传入配置并配合 `InitType::kWithoutInit`）。初始化后安全配置不可替换，更换运行中端点的密钥须销毁并重建节点。
 
 ```cpp
 vlink::Security::Config cfg;
@@ -243,12 +246,11 @@ vlink::SecurityPublisher<Msg> pub("dds://topic", cfg);
 vlink::Publisher<vlink::Bytes> pub("shm://image/raw");
 
 if (pub.is_support_loan()) {
-  vlink::Bytes buf = pub.loan(sizeof(vlink::zerocopy::CameraFrame));
+  vlink::Bytes buf = pub.loan(frame_size);
   if (!buf.empty()) {
-    auto* frame = new (buf.data()) vlink::zerocopy::CameraFrame(); // 就地构造,无额外拷贝
-    fill_frame(frame);
+    fill_raw_frame(buf.data(), buf.size()); // 直接写入借出的共享内存缓冲,无额外拷贝
     if (!pub.publish(buf)) {
-      pub.return_loan(buf);                                       // 发布失败时显式归还
+      pub.return_loan(buf);                 // 发布失败时显式归还
     }
   }
 }
@@ -279,8 +281,9 @@ if (pub.is_support_loan()) {
 | `vlink-efbs` | FlatBuffers 动态 pub/sub | `pub` / `sub` / `import` |
 | `vlink-bench` | 基准测试与报告 | `run` / `plot` / `pub` / `sub` |
 | `vlink-proxy` | 远程监控守护进程（可内嵌 iox-roudi） | — |
+| `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`） | `[--server] run/exec/host` · `[--cli] validate/inspect/doctor/graph/list/ps/status/top/start\|stop\|restart-unit/start\|stop\|restart-group/wait-ready/events/stop` |
 
-各工具完整参数见 [命令行工具](10-cli-tools.md)；`vlink-proxy` 见 [可观测性](12-observability.md)。
+各工具完整参数见 [命令行工具](10-cli-tools.md)；`vlink-proxy` 见 [可观测性](12-observability.md)；`vlink-launcher` 见 [Launcher 编排与调度器](16-launcher.md)。
 
 ---
 
@@ -307,6 +310,8 @@ if (pub.is_support_loan()) {
 | `VLINK_TRANSPORT_PLUGINS` | 首次 URL 初始化前设置：最终值 `auto` 按需加载未链接的已知共享 transport，`none` / 空值关闭插件加载，其他非空值为显式预加载列表；模式值大小写不敏感 |
 | `VLINK_URL_PLUGINS` | 兼容旧名，在 `VLINK_TRANSPORT_PLUGINS` 未设置或为空时读取 |
 | `VLINK_BAG_PATH` | 进程级全局录制的 bag 文件路径（后缀须为 `.vdb`/`.vdbx`/`.vcap`/`.vcapx`），录制经过 Bytes 路径的普通六原语收发 action；限制见 [消息录制与回放](09-recording.md) |
+| `VLINK_LOG_PLUGIN=vlink-launcher_log` / `VLINK_LAUNCHER_LOG_URL` | Launcher 集中日志的发送插件和明文通道地址，见 [Launcher](16-launcher.md) §16.4.4 |
+| `VLINK_LAUNCHER_URL_PREFIX` / `VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_PLUGIN_DIR` / `VLINK_LAUNCHER_HOST_BIN` | Launcher 内部 VLink 通道 URL 前缀、内嵌 ProxyServer 开关、额外插件搜索目录与托管进程加载器路径覆盖；完整环境变量列表见 [Launcher](16-launcher.md) |
 
 如需逐节点而非进程级录制，可调用 API 层唯一录制钩子 `node.set_record_path(path)`：按相同后缀规则（`.vdb`/`.vdbx`/`.vcap`/`.vcapx`，不支持的后缀静默禁用）单独开启该节点的收发录制；`intra://` 不支持（触发 fatal 日志），`dds://` CDR 按完整封装字节录制。
 
@@ -325,7 +330,7 @@ vlink_generate_cpp(TARGET gen PROTO msg.proto)
 target_link_libraries(app PRIVATE gen)
 ```
 
-常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`。
+常用目标：`vlink::vlink`（核心）、`vlink::all`、`vlink::<transport>`（intra/shm/dds 等）、`vlink::c_api`、`vlink::proxy_api`、`vlink::proxy_server`（别名 `vlink::proxy`）、`vlink::launcher_api`、`vlink::launcher_server`（别名 `vlink::launcher`）。
 
 | 构建选项 | 默认 | 说明 |
 | --- | :-: | --- |
@@ -334,9 +339,11 @@ target_link_libraries(app PRIVATE gen)
 | `ENABLE_SECURITY` | ON | OpenSSL 加密 |
 | `ENABLE_SQLITE` | ON | VDB bag 支持 |
 | `ENABLE_ZSTD` | ON | bag Zstd 压缩 |
+| `ENABLE_SIMD` | ON | 启用 SIMD 优化，生成 `VLINK_ENABLE_SIMD` 宏 |
 | `ENABLE_LOG_BACKEND` | ON（Android/QNX 为 OFF） | 自研日志后端；Android/QNX/Linux 可设为 OFF 使用平台日志 |
 | `ENABLE_C_API` | ON | C ABI 库 |
 | `ENABLE_PROXY` | ON | proxy / vlink-proxy |
+| `ENABLE_LAUNCHER` | ON | launcher_api / launcher_server / vlink-launcher |
 | `ENABLE_VIEWER` / `ENABLE_WEBVIZ` | OFF | Qt GUI / Foxglove · Rerun 桥接 |
 
 后端裁剪开关 `SKIP_*` 与完整选项表见 [快速开始](01-started.md)。
@@ -492,7 +499,7 @@ zenoh://vehicle/speed
 export VLINK_DDS_PEER=10.0.0.1,10.0.0.2
 ```
 
-统一 API 允许在不改业务处理逻辑的情况下更换节点 URL，这也是有效的故障隔离手段。地址模型兼容的 topic 后端通常只需替换 scheme；SOME/IP、MQTT、FDBUS 等后端仍须提供各自合法的完整地址和查询参数。
+统一 API 允许在不改业务处理逻辑的情况下更换节点 URL，这也是有效的故障隔离手段。地址模型兼容的 topic 后端通常只需替换 scheme；SOME/IP、MQTT、FDBUS 等后端须使用其支持的地址格式。
 
 | 验证场景 | 切换至 | 隔离意义 |
 | --- | --- | --- |
@@ -626,7 +633,7 @@ if (!pub.init()) {
 | `ShmTransport: Input string length is too long.` | 共享内存 runtime name 超过 80 字符，缩短后重试，见 §14.19 |
 | `Database version is incompatible.` / `Mcap version is incompatible.` | Bag 与读取端版本错位，升级读取端，见 §14.23 |
 | `Must set proto dir [-d], ...` | 动态 proto 未设 schema 目录，以 `-d` 指定或设 `VLINK_PROTO_DIR` |
-| `Plugin: Version mismatch: ...` | 插件主版本须与 VLink 一致，重新编译插件对齐版本 |
+| `Plugin: Version mismatch: ...` | 插件通过 `VLINK_PLUGIN_DECLARE` 声明的接口主版本须与宿主加载要求一致且次版本不低于要求，核对后重新编译 |
 | `VLINK_RET_RUNTIME_ERROR` / `_MEMORY_ERROR` / `_TRANSFER_ERROR` | C API 返回码，见 §14.23 |
 
 各后端与各 CLI 工具的完整错误目录分别见 [传输后端与 URL](04-transport.md) 与 [命令行工具](10-cli-tools.md)，插件加载相关见 [集成](13-integration.md)。
@@ -652,4 +659,4 @@ if (!pub.init()) {
 - 基础库 [08-base-library](08-base-library.md) · 录制与回放 [09-recording](09-recording.md)
 - 命令行工具 [10-cli-tools](10-cli-tools.md) · 可视化 [11-visualization](11-visualization.md)
 - 可观测性 [12-observability](12-observability.md) · 集成 [13-integration](13-integration.md)
-- 贡献规范 [15-contributing](15-contributing.md) · 回根目录 [README.md](../README.md)
+- 贡献规范 [15-contributing](15-contributing.md) · 服务编排与 Launcher [16-launcher](16-launcher.md) · 回根目录 [README.md](../README.md)

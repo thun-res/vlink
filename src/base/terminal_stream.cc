@@ -94,7 +94,7 @@ TerminalStream& TerminalStream::get() noexcept {
 }
 
 TerminalStream& TerminalStream::endl(TerminalStream& stream) noexcept {
-  std::lock_guard lock(stream.mutex_);
+  std::lock_guard lock(stream.mtx_);
   stream.write_to_buffer("\n", 1);
   stream.flush_unlocked();
 
@@ -102,7 +102,7 @@ TerminalStream& TerminalStream::endl(TerminalStream& stream) noexcept {
 }
 
 TerminalStream& TerminalStream::flush_manip(TerminalStream& stream) noexcept {
-  std::lock_guard lock(stream.mutex_);
+  std::lock_guard lock(stream.mtx_);
   stream.flush_unlocked();
 
   return stream;
@@ -117,7 +117,7 @@ TerminalStream::~TerminalStream() noexcept {
   }
 #endif
 
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   flush_unlocked();
 }
 
@@ -126,7 +126,7 @@ void TerminalStream::init() noexcept {
     return;
   }
 
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   if (initialized_.load(std::memory_order_relaxed)) {
     return;
@@ -156,19 +156,19 @@ bool TerminalStream::is_tty() const noexcept { return is_tty_.load(std::memory_o
 bool TerminalStream::is_initialized() const noexcept { return initialized_.load(std::memory_order_acquire); }
 
 void TerminalStream::flush() {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   flush_unlocked();
 }
 
 TerminalStream& TerminalStream::write_raw(const char* data, size_t len) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   write_to_buffer(data, len);
 
   return *this;
 }
 
 TerminalStream& TerminalStream::operator<<(char c) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   write_to_buffer(&c, 1);
 
   return *this;
@@ -179,21 +179,21 @@ TerminalStream& TerminalStream::operator<<(const char* str) noexcept {
     return *this;
   }
 
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   write_to_buffer(str, std::strlen(str));
 
   return *this;
 }
 
 TerminalStream& TerminalStream::operator<<(const std::string& str) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   write_to_buffer(str.data(), str.size());
 
   return *this;
 }
 
 TerminalStream& TerminalStream::operator<<(std::string_view str) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
   write_to_buffer(str.data(), str.size());
 
   return *this;
@@ -243,7 +243,7 @@ TerminalStream& TerminalStream::operator<<(long double value) noexcept {  // NOL
 }
 
 TerminalStream& TerminalStream::operator<<(const void* ptr) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   char buf[32];
   int len = std::snprintf(buf, sizeof(buf), "%p", ptr);
@@ -264,7 +264,7 @@ TerminalStream& TerminalStream::operator<<(std::ostream& (*manip)(std::ostream&)
 
   manip(probe_stream);
 
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   if (!probe_buffer.flushed() || probe_buffer.wrote()) {
     write_to_buffer("\n", 1);
@@ -399,7 +399,7 @@ void TerminalStream::write_to_buffer(const char* data, size_t len) noexcept {
 }
 
 TerminalStream& TerminalStream::write_signed(long long value) noexcept {  // NOLINT(runtime/int,google-runtime-int)
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   char buf[32];
   char* ptr = buf + sizeof(buf);
@@ -441,7 +441,7 @@ TerminalStream& TerminalStream::write_signed(long long value) noexcept {  // NOL
 
 TerminalStream& TerminalStream::write_unsigned(
     unsigned long long value) noexcept {  // NOLINT(runtime/int,google-runtime-int)
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   char buf[32];
   char* ptr = buf + sizeof(buf);
@@ -461,7 +461,7 @@ TerminalStream& TerminalStream::write_unsigned(
 }
 
 TerminalStream& TerminalStream::write_double(double value) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   char buf[64];
   int len = std::snprintf(buf, sizeof(buf), "%g", value);
@@ -475,7 +475,7 @@ TerminalStream& TerminalStream::write_double(double value) noexcept {
 
 // NOLINTNEXTLINE(google-runtime-float)
 TerminalStream& TerminalStream::write_long_double(long double value) noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   char buf[64];
   int len = std::snprintf(buf, sizeof(buf), "%Lg", value);

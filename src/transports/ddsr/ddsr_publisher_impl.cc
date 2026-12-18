@@ -23,8 +23,6 @@
 
 #include "./ddsr_publisher_impl.hpp"
 
-#include "./base/message_loop.h"
-
 namespace vlink {
 
 // WriterListener
@@ -33,21 +31,9 @@ DdsrPublisherImpl::WriterListener::WriterListener(NodeImpl* impl) : DdsrWriterLi
 void DdsrPublisherImpl::WriterListener::on_publication_matched(NodeImpl* impl,
                                                                const DDS_PublicationMatchedStatus& status) {
   auto* instance = static_cast<DdsrPublisherImpl*>(impl);
-  auto* message_loop = instance->get_message_loop();
 
   instance->session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_subscribers();
-    });
-  } else {
-    instance->update_subscribers();
-  }
+  instance->update_subscribers();
 
   DdsrWriterListener::on_publication_matched(impl, status);
 }
@@ -58,20 +44,29 @@ DdsrPublisherImpl::DdsrPublisherImpl(const DdsrTransport& transport) : transport
 void DdsrPublisherImpl::init() {
   participant_ = DdsrFactory::create_participant(kPublisher | kSubscriber, transport_, get_all_properties());
 
+  if VUNLIKELY (!participant_) {
+    VLOG_E("DdsrPublisher: Create participant failed.");
+    return;
+  }
+
   topic_ = DdsrFactory::create_topic(kPublisher | kSubscriber, transport_, participant_.get());
+
+  if VUNLIKELY (!topic_) {
+    VLOG_E("DdsrPublisher: Create topic failed.");
+    return;
+  }
 
   publisher_ = DdsrFactory::create_publisher(kPublisher, transport_, participant_.get());
 
-  if VUNLIKELY (!participant_ || !topic_) {
-    VLOG_E("DdsrPublisherImpl::init(): participant/topic creation failed; publisher left uninitialised.");
-
+  if VUNLIKELY (!publisher_) {
+    VLOG_E("DdsrPublisher: Create publisher failed.");
     return;
   }
 
   listener_.emplace(this);
 
-  writer_ =
-      DdsrFactory::create_datawriter(init_impl_type, transport_, publisher_.get(), topic_.get(), listener_->get_ptr());
+  writer_ = DdsrFactory::create_datawriter(init_impl_type, transport_, publisher_.get(), topic_.get(),
+                                           listener_->get_ptr(), get_network_priority());
 }
 
 void DdsrPublisherImpl::deinit() {

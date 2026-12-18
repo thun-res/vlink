@@ -25,6 +25,12 @@
 
 #include <lzav/lzav.h>
 
+#include "./version.h"
+
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
 #include <array>
 #include <charconv>
 #include <limits>
@@ -51,7 +57,7 @@ static constexpr const char kBase64Table[] =
     "abcdefghijklmnopqrstuvwxyz"
     "0123456789+/";
 
-static constexpr const char* kHexTable[256] = {
+static constexpr char kHexTable[256][4] = {
     "00 ", "01 ", "02 ", "03 ", "04 ", "05 ", "06 ", "07 ", "08 ", "09 ", "0A ", "0B ", "0C ", "0D ", "0E ", "0F ",
     "10 ", "11 ", "12 ", "13 ", "14 ", "15 ", "16 ", "17 ", "18 ", "19 ", "1A ", "1B ", "1C ", "1D ", "1E ", "1F ",
     "20 ", "21 ", "22 ", "23 ", "24 ", "25 ", "26 ", "27 ", "28 ", "29 ", "2A ", "2B ", "2C ", "2D ", "2E ", "2F ",
@@ -140,10 +146,6 @@ Bytes Bytes::create(size_t size, uint8_t offset) noexcept {
 #endif
 
   return Bytes(kCreate, nullptr, size, offset, false);
-}
-
-void Bytes::report_shallow_copy_null() noexcept {
-  VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
 }
 
 Bytes Bytes::deep_copy(uint8_t* data, size_t size, uint8_t offset) noexcept {
@@ -279,10 +281,45 @@ std::string Bytes::convert_to_hex_str(const uint8_t* value, size_t size) noexcep
 
   static constexpr uint8_t kCount = 3;
 
-  str.resize(size * kCount);
+  str.resize(size * kCount, ' ');
 
-  for (size_t i = 0; i < size; ++i) {
-    std::memcpy(&str[(i * kCount)], kHexTable[value[i]], kCount);
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && \
+    (XSIMD_WITH_NEON64 || (XSIMD_WITH_SSSE3 && (!defined(__ANDROID__) || XSIMD_WITH_AVX2)))
+#if XSIMD_WITH_NEON64
+  using Batch = xsimd::batch<uint8_t, xsimd::neon64>;
+#else
+  using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
+  using Arch = Batch::arch_type;
+  using First = xsimd::batch_constant<uint8_t, Arch, 0, 1, 16, 2, 3, 16, 4, 5, 16, 6, 7, 16, 8, 9, 16, 10>;
+  using Last = xsimd::batch_constant<uint8_t, Arch, 16, 6, 7, 16, 8, 9, 16, 10, 11, 16, 12, 13, 16, 14, 15, 16>;
+#endif
+
+  static constexpr uint8_t kDigits[] = "0123456789ABCDEF";
+  const auto digits = Batch::load_unaligned(kDigits);
+
+  for (; size - i >= Batch::size; i += Batch::size) {
+    const auto bytes = Batch::load_unaligned(value + i);
+    const auto high = xsimd::swizzle(digits, bytes >> 4);
+    const auto low = xsimd::swizzle(digits, bytes & 15U);
+    auto* output = reinterpret_cast<uint8_t*>(str.data() + i * kCount);
+
+#if XSIMD_WITH_NEON64
+    const uint8x16x3_t triplets = {{high, low, Batch(' ')}};
+    vst3q_u8(output, triplets);
+#else
+    for (const auto& pairs : {xsimd::zip_lo(high, low), xsimd::zip_hi(high, low)}) {
+      xsimd::shuffle(pairs, Batch(' '), First{}).store_unaligned(output);
+      xsimd::shuffle(pairs, Batch(' '), Last{}).store_unaligned(output + 8);
+      output += 24;
+    }
+#endif
+  }
+#endif
+
+  for (; i < size; ++i) {
+    std::memcpy(&str[i * kCount], kHexTable[value[i]], 2);
   }
 
   str.pop_back();
@@ -303,7 +340,28 @@ Bytes Bytes::reverse_order(const Bytes& target) noexcept {
     return result;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  for (size_t i = 0; i < size; ++i) {
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+  using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
+
+  for (; size - i >= Batch::size; i += Batch::size) {
+    const auto bytes = Batch::load_unaligned(target.data() + size - i - Batch::size);
+
+#if XSIMD_WITH_SSSE3
+    using Reverse =
+        xsimd::batch_constant<uint8_t, Batch::arch_type, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0>;
+    xsimd::swizzle(bytes, Reverse{}).store_unaligned(result.data() + i);
+#else
+    using Reverse = xsimd::batch_constant<uint16_t, Batch::arch_type, 7, 6, 5, 4, 3, 2, 1, 0>;
+    const auto words = xsimd::bitwise_cast<uint16_t>(bytes);
+    const auto reversed = xsimd::swizzle((words << 8) | (words >> 8), Reverse{});
+    xsimd::bitwise_cast<uint8_t>(reversed).store_unaligned(result.data() + i);
+#endif
+  }
+#endif
+
+  for (; i < size; ++i) {
     result[i] = target[size - 1 - i];
   }
 
@@ -315,28 +373,57 @@ std::string Bytes::encode_to_base64(const Bytes& target) noexcept {
     return std::string();
   }
 
-  std::string encoded;
-  encoded.reserve(((target.size() + 2U) / 3U) * 4U);
+  std::string encoded(((target.size() + 2U) / 3U) * 4U, '=');
+  auto* output = reinterpret_cast<uint8_t*>(encoded.data());
 
-  uint32_t val = 0;
-  int valb = -6;
+  const auto* data = target.begin();
+  const auto* end = target.end();
 
-  for (auto c : target) {
-    val = (val << 8) + c;
-    valb += 8;
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+  using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
+  using Expand = xsimd::batch_constant<uint8_t, Batch::arch_type, 2, 1, 0, 0, 5, 4, 3, 0, 8, 7, 6, 0, 11, 10, 9, 0>;
 
-    while (valb >= 0) {
-      encoded.push_back(kBase64Table[(val >> valb) & 0x3F]);
-      valb -= 6;
+#if defined(__QNX__) && XSIMD_WITH_SSE2 && !XSIMD_WITH_SSSE3
+  constexpr size_t kMinSize = 2U * Batch::size;
+#else
+  constexpr size_t kMinSize = Batch::size;
+#endif
+
+  if (is_little_endian() && target.size() >= kMinSize) {
+    const size_t blocks = (target.size() - 4U) / 12U;
+
+    for (size_t i = 0; i < blocks; ++i, data += 12U) {
+      const auto bytes = Batch::load_unaligned(data);
+      const auto words = xsimd::bitwise_cast<uint32_t>(xsimd::swizzle(bytes, Expand{}));
+      const auto bits = ((words >> 18) & 0x3FU) | ((words >> 4) & 0x3F00U) | ((words << 10) & 0x3F0000U) |
+                        ((words << 24) & 0x3F000000U);
+      const auto index = xsimd::bitwise_cast<uint8_t>(bits);
+      const auto letters = index + xsimd::select(index < 26U, Batch('A'), Batch('a' - 26));
+      const auto symbols = xsimd::select(index == 62U, Batch('+'), Batch('/'));
+      const auto rest = xsimd::select(index < 62U, index - 52U + '0', symbols);
+      xsimd::select(index < 52U, letters, rest).store_unaligned(output + i * Batch::size);
+    }
+
+    output += blocks * Batch::size;
+  }
+#endif
+
+  for (; end - data >= 3; data += 3, output += 4) {
+    output[0] = kBase64Table[data[0] >> 2];
+    output[1] = kBase64Table[((data[0] & 3U) << 4) | (data[1] >> 4)];
+    output[2] = kBase64Table[((data[1] & 15U) << 2) | (data[2] >> 6)];
+    output[3] = kBase64Table[data[2] & 63U];
+  }
+
+  if (data != end) {
+    const uint8_t second = end - data == 2 ? data[1] : 0;
+    output[0] = kBase64Table[data[0] >> 2];
+    output[1] = kBase64Table[((data[0] & 3U) << 4) | (second >> 4)];
+
+    if (end - data == 2) {
+      output[2] = kBase64Table[(second & 15U) << 2];
     }
   }
-
-  if (valb > -6) {
-    encoded.push_back(kBase64Table[((val << 8) >> (valb + 8)) & 0x3F]);
-  }
-
-  size_t padding = (4 - (encoded.size() % 4)) % 4;
-  encoded.append(padding, '=');
 
   return encoded;
 }
@@ -387,8 +474,53 @@ Bytes Bytes::decode_from_base64(const std::string& target) noexcept {
   int valb = -8;
 
   const size_t decode_size = first_padding == std::string::npos ? target.size() : first_padding;
+  size_t i = 0;
 
-  for (size_t i = 0; i < decode_size; ++i) {
+#if defined(VLINK_ENABLE_SIMD) &&          \
+    (XSIMD_WITH_NEON || XSIMD_WITH_AVX2 || \
+     (XSIMD_WITH_SSE2 && !defined(__ANDROID__) && (XSIMD_WITH_SSSE3 || defined(__clang__) || !defined(__GNUC__))))
+  using Batch = xsimd::make_sized_batch_t<uint8_t, 16>;
+  using Pack = xsimd::batch_constant<uint8_t, Batch::arch_type, 2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0>;
+
+  if constexpr (is_little_endian()) {
+    for (; decode_size - i >= Batch::size; i += Batch::size) {
+      const auto bytes = Batch::load_unaligned(reinterpret_cast<const uint8_t*>(target.data() + i));
+      auto index = xsimd::select(bytes == '+', Batch(62), xsimd::select(bytes == '/', Batch(63), Batch(255)));
+      index = xsimd::select(bytes - '0' < 10U, bytes - '0' + 52U, index);
+      index = xsimd::select(bytes - 'a' < 26U, bytes - 'a' + 26U, index);
+      index = xsimd::select(bytes - 'A' < 26U, bytes - 'A', index);
+
+      if VUNLIKELY (xsimd::any(index == 255U)) {
+        return Bytes();
+      }
+
+      const auto words = xsimd::bitwise_cast<uint32_t>(index);
+      const auto bits =
+          ((words & 0x3FU) << 18) | ((words & 0x3F00U) << 4) | ((words & 0x3F0000U) >> 10) | (words >> 24);
+      uint8_t decoded[Batch::size];
+      xsimd::swizzle(xsimd::bitwise_cast<uint8_t>(bits), Pack{}).store_unaligned(decoded);
+      std::memcpy(output + output_index, decoded, 12U);
+      output_index += 12U;
+    }
+  }
+#endif
+
+  for (; decode_size - i >= 4U; i += 4U) {
+    const int a = kTable[static_cast<uint8_t>(target[i])];
+    const int b = kTable[static_cast<uint8_t>(target[i + 1U])];
+    const int c = kTable[static_cast<uint8_t>(target[i + 2U])];
+    const int d = kTable[static_cast<uint8_t>(target[i + 3U])];
+
+    if VUNLIKELY ((a | b | c | d) < 0) {
+      return Bytes();
+    }
+
+    output[output_index++] = static_cast<uint8_t>((a << 2) | (b >> 4));
+    output[output_index++] = static_cast<uint8_t>((b << 4) | (c >> 2));
+    output[output_index++] = static_cast<uint8_t>((c << 6) | d);
+  }
+
+  for (; i < decode_size; ++i) {
     auto c = target[i];
 
     int idx = kTable[static_cast<unsigned char>(c)];
@@ -461,21 +593,7 @@ uint64_t Bytes::get_crc_64(const Bytes& target) noexcept {
   return crc ^ 0x0000000000000000ULL;
 }
 
-Bytes::Bytes(const Bytes& target) noexcept {
-  if VUNLIKELY (this == &target) {
-    return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if (target.offset_ > 0 && target.data_) {
-    process_type(kCreate, nullptr, target.size_, target.offset_, false);
-
-    if VLIKELY (data_) {
-      std::memcpy(data_, target.data_, target.size_ + target.offset_);
-    }
-  } else {
-    process_type(kDeepCopy, target.data_, target.size_, target.offset_, false);
-  }
-}
+Bytes::Bytes(const Bytes& target) noexcept { *this = target; }
 
 Bytes::Bytes(Bytes&& target) noexcept {
   if VUNLIKELY (this == &target) {
@@ -508,16 +626,21 @@ Bytes& Bytes::operator=(const Bytes& target) noexcept {
   }
 
   if (target.offset_ > 0 && target.data_) {
-    Bytes tmp;
-    tmp.process_type(kCreate, nullptr, target.size_, target.offset_, false);
-
-    if VLIKELY (tmp.data_) {
-      std::memcpy(tmp.data_, target.data_, target.size_ + target.offset_);
+    if (is_owner_ && offset_ == target.offset_ && capacity_ == target.size_) {
+      size_ = target.size_;
+    } else if (data_ != target.data_) {
+      process_type(kCreate, nullptr, target.size_, target.offset_, false);
+    } else {
+      *this = Bytes(target);
+      return *this;
     }
 
-    *this = std::move(tmp);
+    if VLIKELY (data_) {
+      std::memmove(data_, target.data_, target.real_size());
+    }
   } else {
-    process_type(kDeepCopy, target.data_, target.size_, target.offset_, false);
+    auto* data = target.size_ == 0 && target.is_owner_ ? nullptr : target.data_;
+    process_type(kDeepCopy, data, target.size_, target.offset_, false);
   }
 
   return *this;
@@ -871,7 +994,8 @@ bool Bytes::resize(size_t size) noexcept {
 }
 
 Bytes& Bytes::shallow_copy(const Bytes& bytes) noexcept {
-  process_type(kShallowCopy, bytes.data_, bytes.size_, bytes.offset_, false);
+  auto* data = bytes.real_size() == 0 && bytes.is_owner_ && this != &bytes ? nullptr : bytes.data_;
+  process_type(kShallowCopy, data, bytes.size_, bytes.offset_, false);
 
   return *this;
 }
@@ -912,6 +1036,10 @@ Bytes& Bytes::deep_copy_self() noexcept {
 
 Bytes::Bytes(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned) noexcept {
   process_type(type, data, size, offset, loaned);
+}
+
+void Bytes::report_shallow_copy_null() noexcept {
+  VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
 }
 
 void Bytes::process_type(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned, Bytes* tmp) noexcept {

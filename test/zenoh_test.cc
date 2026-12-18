@@ -549,6 +549,10 @@ TEST_SUITE("zenoh-pubsub") {
 }
 
 TEST_SUITE("zenoh-method") {
+  TEST_CASE("queued replies cannot cross a client restart") {
+    common_test::check_client_restart(ZenohTransport("zenoh/mth/client_restart", "call"));
+  }
+
   TEST_CASE("attached client invocation observes a server that joins later") {
     MessageLoop loop;
     REQUIRE(loop.async_run());
@@ -1251,6 +1255,23 @@ TEST_SUITE("zenoh-field") {
 }
 
 TEST_SUITE("zenoh-qos") {
+  TEST_CASE("network priority separates publishers on the same key") {
+    MESSAGE("[zenoh-qos] network priority separates publishers on the same key");
+
+    ZenohTransport transport("zenoh/qos/priority", "data");
+    Publisher<int> pub(transport, InitType::kWithoutInit);
+    Publisher<int> other(transport, InitType::kWithoutInit);
+    Subscriber<int> sub(transport, InitType::kWithoutInit);
+
+    REQUIRE(pub.set_network_priority(7));
+    REQUIRE(other.set_network_priority(0));
+    CHECK_FALSE(sub.set_network_priority(6));
+    REQUIRE(pub.init());
+    REQUIRE(other.init());
+    CHECK_FALSE(pub.set_network_priority(0));
+    CHECK(pub.get_abstract_node() != other.get_abstract_node());
+  }
+
   TEST_CASE("latency and loss tracking can be enabled and disabled") {
     MESSAGE("[zenoh-qos] latency and loss tracking can be enabled and disabled");
 
@@ -1258,6 +1279,12 @@ TEST_SUITE("zenoh-qos") {
     Subscriber<int> sub("zenoh://zenoh/lat/sub1?event=data");
 
     sub.set_latency_and_lost_enabled(true);
+    Subscriber<int> peer(sub.get_url());
+    REQUIRE(peer.get_abstract_node() == sub.get_abstract_node());
+    CHECK(sub.is_latency_and_lost_enabled());
+    CHECK_FALSE(peer.is_latency_and_lost_enabled());
+    peer.set_latency_and_lost_enabled(true);
+    peer.set_latency_and_lost_enabled(false);
     CHECK(sub.is_latency_and_lost_enabled());
 
     std::atomic<int> count{0};
@@ -1279,6 +1306,9 @@ TEST_SUITE("zenoh-qos") {
     CHECK(count.load() > 0);
     CHECK(sub.get_latency() >= 0);
     const auto lost = sub.get_lost();
+    CHECK(lost.total > 0U);
+    CHECK(peer.get_latency() == 0);
+    CHECK(peer.get_lost().total == 0U);
     CHECK(lost.total >= lost.lost);
 
     sub.set_latency_and_lost_enabled(false);

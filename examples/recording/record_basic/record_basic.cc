@@ -45,8 +45,7 @@ using namespace std::chrono_literals;  // NOLINT(build/namespaces, google-build-
 //                    and supported serialized traffic records into it.
 //
 // File extension picks the format:
-//   * .vdb   -- VLink-native (SQLite-backed if VLINK_ENABLE_SQLITE, else
-//               raw fwrite) bag, optimised for VLink's serializer types.
+//   * .vdb   -- VLink-native SQLite bag (requires ENABLE_SQLITE).
 //   * .vcap  -- Foxglove-compatible MCAP output.
 // Compression and other tunables go through the BagWriter::Config struct
 // (see record_compression).

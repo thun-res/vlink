@@ -98,12 +98,12 @@ inline bool Publisher<MsgT, SecT>::wait_for_subscribers(std::chrono::millisecond
     timeout = Timeout::kInfinite;
   }
 
-  return this->impl_->wait_for_subscribers(timeout);
+  return this->has_inited() && this->impl_->wait_for_subscribers(timeout);
 }
 
 template <typename MsgT, SecurityType SecT>
 inline bool Publisher<MsgT, SecT>::has_subscribers() const {
-  return this->impl_->has_subscribers();
+  return this->has_inited() && this->impl_->has_subscribers();
 }
 
 template <typename MsgT, SecurityType SecT>
@@ -118,46 +118,22 @@ inline bool Publisher<MsgT, SecT>::publish(T&& msg, bool force) {
 }
 
 template <typename MsgT, SecurityType SecT>
-template <typename T>
-inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force) {
-#ifndef VLINK_DISABLE_PROFILER
-  CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
-#endif
-
-  if (!force) {
-    if VUNLIKELY (!this->impl_->has_subscribers()) {
-      return false;
-    }
+inline bool Publisher<MsgT, SecT>::publish_at(const MsgT& msg, uint64_t timestamp_ns, bool force) {
+  if VUNLIKELY (timestamp_ns == 0) {
+    VLOG_W("Publisher: Timestamp is 0, skipping scheduled publication.");
+    return false;
   }
 
-  if constexpr (Traits::IsSharedPtr<MsgT>()) {
-    if constexpr (std::is_base_of_v<IntraDataType, typename MsgT::element_type>) {
-      static_assert(SecT != SecurityType::kWithSecurity, "IntraData must without security.");
-
-      if (this->impl_->transport_type == TransportType::kIntra) {
-        return write_intra(msg);
-      }
-    }
-  }
-
-  if constexpr (std::is_same_v<MsgT, Bytes>) {
-    return write_bytes(std::forward<T>(msg));
-  } else {
-    Bytes msg_data;
-
-    if VUNLIKELY (!this->template serialize_to_transport<kMsgType>(msg, msg_data)) {
-      VLOG_T("Publisher serialize failed, url: ", this->impl_->url, ".");
-
-      return false;
-    }
-
-    return write_bytes(std::move(msg_data));
-  }
+  return publish_impl(msg, force, timestamp_ns);
 }
 
 template <typename MsgT, SecurityType SecT>
 bool Publisher<MsgT, SecT>::publish_fbb(const void* fbb, bool force) {
 #ifdef VLINK_HAS_FLATBUFFERS
+  if VUNLIKELY (!this->has_inited()) {
+    return false;
+  }
+
   const auto* fbb_ptr = static_cast<const flatbuffers::FlatBufferBuilder*>(fbb);
 
 #ifndef VLINK_DISABLE_PROFILER
@@ -180,7 +156,7 @@ bool Publisher<MsgT, SecT>::publish_fbb(const void* fbb, bool force) {
 
 template <typename MsgT, SecurityType SecT>
 inline void Publisher<MsgT, SecT>::mark_as_setter() {
-  if VUNLIKELY (this->has_inited_.load(std::memory_order_acquire)) {
+  if VUNLIKELY (this->has_inited()) {
     this->impl_->deinit_ext();
     this->impl_->impl_type = kSetter;
     this->impl_->init_ext();
@@ -191,7 +167,59 @@ inline void Publisher<MsgT, SecT>::mark_as_setter() {
 
 template <typename MsgT, SecurityType SecT>
 template <typename T>
-inline bool Publisher<MsgT, SecT>::write_bytes(T&& data) {
+inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force, uint64_t timestamp_ns) {
+  if VUNLIKELY (!this->has_inited()) {
+    return false;
+  }
+
+#ifndef VLINK_DISABLE_PROFILER
+  CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
+#endif
+
+  if (!force) {
+    if VUNLIKELY (!this->impl_->has_subscribers()) {
+      return false;
+    }
+  }
+
+  if constexpr (Traits::IsSharedPtr<MsgT>()) {
+    if constexpr (std::is_base_of_v<IntraDataType, typename MsgT::element_type>) {
+      static_assert(SecT != SecurityType::kWithSecurity, "IntraData must without security.");
+
+      if (timestamp_ns == 0 && this->impl_->transport_type == TransportType::kIntra) {
+        return write_intra(msg);
+      }
+    }
+  }
+
+  if constexpr (std::is_same_v<MsgT, Bytes>) {
+    return write_bytes(std::forward<T>(msg), timestamp_ns);
+  } else {
+    if constexpr (SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kMsgType)) {
+      const auto transport = this->impl_->transport_type;
+
+      if (timestamp_ns == 0 && (transport == TransportType::kShm || transport == TransportType::kShm2) &&
+          !this->impl_->is_record_enabled()) {
+        return Serializer::with_serialized_view<kMsgType>(
+            msg, [this](const Bytes& view) { return this->impl_->write(view); });
+      }
+    }
+
+    Bytes msg_data;
+
+    if VUNLIKELY (!this->template serialize_to_transport<kMsgType>(msg, msg_data)) {
+      VLOG_T("Publisher serialize failed, url: ", this->impl_->url, ".");
+
+      return false;
+    }
+
+    return write_bytes(std::move(msg_data), timestamp_ns);
+  }
+}
+
+template <typename MsgT, SecurityType SecT>
+template <typename T>
+inline bool Publisher<MsgT, SecT>::write_bytes(T&& data, uint64_t timestamp_ns) {
   if constexpr (SecT == SecurityType::kWithSecurity) {
     Bytes sec_data;
 
@@ -200,8 +228,24 @@ inline bool Publisher<MsgT, SecT>::write_bytes(T&& data) {
       return false;
     }
 
+    if VUNLIKELY (timestamp_ns != 0) {
+      return this->impl_->write_at(sec_data, timestamp_ns);
+    }
+
     return this->impl_->write(std::move(sec_data));
   } else {
+    if VUNLIKELY (timestamp_ns != 0) {
+      const bool ret = this->impl_->write_at(data, timestamp_ns);
+
+      if constexpr (!std::is_same_v<MsgT, Bytes>) {
+        if (!ret && data.is_loaned()) {
+          this->impl_->return_loan(data);
+        }
+      }
+
+      return ret;
+    }
+
     if VUNLIKELY (this->impl_->is_record_enabled()) {
       this->impl_->record_before_send(ActionType::kPublish, data);
     }

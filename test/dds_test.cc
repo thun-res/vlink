@@ -25,6 +25,10 @@
 
 #ifdef VLINK_SUPPORT_DDS
 
+#if __has_include(<fastrtps/config.h>)
+#include <fastrtps/config.h>
+#endif
+
 #include <atomic>
 #include <charconv>
 #include <filesystem>
@@ -344,11 +348,11 @@ TEST_SUITE("dds-init") {
       CHECK_THROWS_AS(server.init(), std::runtime_error);
       auto lifetime = std::make_shared<int>(0);
       std::weak_ptr<int> weak_lifetime = lifetime;
-      CHECK_FALSE(server.listen([lifetime](const Bytes&, Bytes&) {}));
+      CHECK_THROWS(server.listen([lifetime](const Bytes&, Bytes&) {}));
       lifetime.reset();
       CHECK(weak_lifetime.expired());
-      CHECK_FALSE(server.listen([](const Bytes&, Bytes&) {}));
-      CHECK_FALSE(server.listen_for_reply([](uint64_t, const Bytes&) {}));
+      CHECK_THROWS(server.listen([](const Bytes&, Bytes&) {}));
+      CHECK_THROWS(server.listen_for_reply([](uint64_t, const Bytes&) {}));
     }
 
     SUBCASE("fire and forget server does not require a writer") {
@@ -362,8 +366,8 @@ TEST_SUITE("dds-init") {
     const std::string missing_profile = "__vlink_missing_fastdds_profile__";
     auto check_lifecycle = [](auto& node) {
       CHECK_THROWS_AS(node.init(), std::runtime_error);
-      CHECK(node.deinit());
       CHECK_FALSE(node.has_inited());
+      CHECK_FALSE(node.deinit());
     };
 
     SUBCASE("participant profile") {
@@ -460,6 +464,65 @@ TEST_SUITE("dds-init") {
     CHECK(sub.get_transport_type() == TransportType::kDds);
     CHECK(setter.get_transport_type() == TransportType::kDds);
     CHECK(getter.get_transport_type() == TransportType::kDds);
+  }
+
+  TEST_CASE("DDS detach discards queued callbacks but keeps current peer state") {
+    MessageLoop loop;
+    int calls = 0;
+    auto detect = [&calls](bool connected) { calls += connected ? 1 : -1; };
+    Publisher<int> pub("dds://dds/init/detach_pub");
+    Client<int> client("dds://dds/init/detach_client");
+    REQUIRE(pub.attach(&loop));
+    REQUIRE(client.attach(&loop));
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+
+    Subscriber<int> sub("dds://dds/init/detach_pub");
+    Server<int> server("dds://dds/init/detach_client");
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(server.listen([](const int&) {}));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() == 2U; }, kDdsDiscoveryTimeout));
+    CHECK_EQ(calls, 0);
+
+    REQUIRE(pub.detach());
+    REQUIRE(pub.attach(&loop));
+    REQUIRE(client.detach());
+    REQUIRE(client.attach(&loop));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(calls, 0);
+
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+    CHECK_EQ(calls, 2);
+  }
+
+  TEST_CASE("DDS reinitialization forgets previous subscribers and servers") {
+    std::atomic<int> notifications{0};
+    auto detect = [&notifications](bool) { notifications.fetch_add(1, std::memory_order_relaxed); };
+    Publisher<int> pub("dds://dds/init/restart_pub");
+    Client<int> client("dds://dds/init/restart_client");
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+
+    {
+      Subscriber<int> sub("dds://dds/init/restart_pub");
+      Server<int> server("dds://dds/init/restart_client");
+      REQUIRE(sub.listen([](const int&) {}));
+      REQUIRE(server.listen([](const int&) {}));
+      REQUIRE(common_test::wait_until([&] { return notifications.load(std::memory_order_relaxed) == 2; },
+                                      kDdsDiscoveryTimeout));
+      REQUIRE(pub.deinit());
+      REQUIRE(client.deinit());
+      CHECK_EQ(notifications.load(std::memory_order_relaxed), 2);
+    }
+
+    REQUIRE(pub.init());
+    REQUIRE(client.init());
+    CHECK_FALSE(pub.has_subscribers());
+    CHECK_FALSE(client.is_connected());
+    pub.detect_subscribers(detect);
+    client.detect_connected(detect);
+    CHECK_EQ(notifications.load(std::memory_order_relaxed), 2);
   }
 
   TEST_CASE("factory helpers support explicit init and deinit for every dds role") {
@@ -853,28 +916,26 @@ TEST_SUITE("dds-pubsub") {
   TEST_CASE("suspended subscriber drops queued samples then receives after resume") {
     MESSAGE("[dds-pubsub] suspended subscriber drops queued samples then receives after resume");
 
-    std::atomic<int> resumed_value{0};
-
+    MessageLoop loop;
+    std::vector<int> received;
     Publisher<int> pub(DdsTransport("dds/evt/suspend_drop1"));
     Subscriber<int> sub(DdsTransport("dds/evt/suspend_drop1"));
+    REQUIRE(sub.attach(&loop));
+    REQUIRE(sub.listen([&](const int& value) { received.push_back(value); }));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
 
-    CHECK(sub.listen([&](const int& value) {
-      if (value == 2) {
-        resumed_value.store(value, std::memory_order_release);
-      }
-    }));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsDiscoveryTimeout));
+    REQUIRE(sub.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
 
-    CHECK(sub.suspend());
-    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-    CHECK(pub.publish(1));
-
-    std::this_thread::sleep_for(300ms);
-    CHECK_EQ(resumed_value.load(std::memory_order_acquire), 0);
-
-    CHECK(sub.resume());
-    CHECK(pub.publish(2));
-    CHECK(common_test::wait_until([&] { return resumed_value.load(std::memory_order_acquire) == 2; },
-                                  kDdsDiscoveryTimeout));
+    REQUIRE(sub.resume());
+    REQUIRE(pub.publish(2));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), 2);
   }
 
   TEST_CASE("subscriber connect and disconnect events are detected") {
@@ -1006,6 +1067,45 @@ TEST_SUITE("dds-method") {
       CHECK(fut.get() == "echo:async");
     }
 
+    SUBCASE("detach cancels an unread reply without another request") {
+      MessageLoop loop;
+      REQUIRE(client.attach(&loop));
+      auto fut = client.async_invoke("async");
+      REQUIRE(common_test::wait_until([&loop] { return loop.get_task_count() != 0U; }, kDdsDiscoveryTimeout));
+      REQUIRE(client.detach());
+      REQUIRE(fut.wait_for(0ms) == std::future_status::ready);
+      CHECK_THROWS_AS(fut.get(), std::future_error);
+      REQUIRE(client.attach(&loop));
+      REQUIRE(loop.spin_once(false));
+      REQUIRE(client.detach());
+    }
+
+    SUBCASE("a waiting detach leaves requests on the next loop intact") {
+      std::promise<void> entered;
+      std::promise<void> resume;
+      MessageLoop previous;
+      MessageLoop next;
+      REQUIRE(client.attach(&previous));
+      REQUIRE(previous.post_task([&entered, ready = resume.get_future()]() {
+        entered.set_value();
+        ready.wait_for(kDdsDiscoveryTimeout);
+      }));
+      REQUIRE(previous.async_run());
+      REQUIRE(entered.get_future().wait_for(kDdsDiscoveryTimeout) == std::future_status::ready);
+      auto detach = std::async(std::launch::async, [&client] { return client.detach(); });
+      REQUIRE(common_test::wait_until([&client] { return !client.get_message_loop(); }, kDdsDiscoveryTimeout));
+      REQUIRE(client.attach(&next));
+      auto reply = client.async_invoke("next");
+      CHECK(detach.wait_for(0ms) == std::future_status::timeout);
+      resume.set_value();
+      REQUIRE(detach.get());
+      REQUIRE(common_test::wait_until([&next] { return next.get_task_count() != 0U; }, kDdsDiscoveryTimeout));
+      REQUIRE(next.spin_once(false));
+      REQUIRE(reply.wait_for(kDdsDiscoveryTimeout) == std::future_status::ready);
+      CHECK(reply.get() == "echo:next");
+      REQUIRE(client.detach());
+    }
+
     SUBCASE("multiple sequential invocations succeed") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));
@@ -1013,6 +1113,30 @@ TEST_SUITE("dds-method") {
         CHECK(*resp == "echo:r" + std::to_string(i));
       }
     }
+  }
+
+  TEST_CASE("synchronous response decoding can detach the client") {
+    struct Response {
+      Client<int, Response>* client{nullptr};
+
+      void operator>>(Bytes& out) const { out = Bytes{42}; }
+
+      bool operator<<(const Bytes&) { return client->detach(); }
+    };
+
+    MessageLoop loop;
+    const std::string url = "dds://dds/mth/detach_decoder";
+    Server<int, Response> server(url);
+    Client<int, Response> client(url);
+    REQUIRE(server.listen([](const int&, Response&) {}));
+    REQUIRE(client.attach(&loop));
+    REQUIRE(loop.async_run());
+    REQUIRE(client.wait_for_connected(kDdsDiscoveryTimeout));
+    Response response{&client};
+    CHECK(client.invoke(42, response, kDdsDiscoveryTimeout));
+    CHECK(client.get_message_loop() == nullptr);
+    loop.quit();
+    loop.wait_for_quit();
   }
 
   TEST_CASE("deferred async reply is delivered to future") {
@@ -1355,27 +1479,27 @@ TEST_SUITE("dds-method") {
   TEST_CASE("suspended fire server drains requests until resumed") {
     MESSAGE("[dds-method] suspended fire server drains requests until resumed");
 
-    std::atomic<int> count{0};
-
+    MessageLoop loop;
+    std::vector<std::string> received;
     Server<std::string> server(DdsTransport("dds/mth/suspend_drain1"));
-    CHECK(server.listen([&](const std::string& req) {
-      if (req == "take") {
-        count.fetch_add(1, std::memory_order_relaxed);
-      }
-    }));
+    REQUIRE(server.attach(&loop));
+    REQUIRE(server.listen([&](const std::string& req) { received.push_back(req); }));
 
     Client<std::string> client("dds://dds/mth/suspend_drain1");
-    CHECK(client.wait_for_connected(kDdsDiscoveryTimeout));
+    REQUIRE(client.wait_for_connected(kDdsDiscoveryTimeout));
 
-    CHECK(server.suspend());
-    CHECK(client.send("drop"));
-    std::this_thread::sleep_for(300ms);
-    CHECK_EQ(count.load(std::memory_order_acquire), 0);
+    REQUIRE(client.send("drop"));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsDiscoveryTimeout));
+    REQUIRE(server.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
 
-    CHECK(server.resume());
-    CHECK(client.send("take"));
-    CHECK(
-        common_test::wait_until([&count] { return count.load(std::memory_order_acquire) == 1; }, kDdsDiscoveryTimeout));
+    REQUIRE(server.resume());
+    REQUIRE(client.send("take"));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), "take");
   }
 
   TEST_CASE("detect connected callback fires when client connects to server") {
@@ -1701,8 +1825,8 @@ TEST_SUITE("dds-field") {
       };
 
       std::atomic<int> delivered{0};
-      SecuritySetter<int> setter(DdsTransport("dds/fld/sec_fail_set"), std::move(encrypt_fail_cfg));
-      SecurityGetter<int> getter("dds://dds/fld/sec_fail_set");
+      SecuritySetter<int> setter(DdsTransport("dds/fld/sec_fail_set"), encrypt_fail_cfg);
+      SecurityGetter<int> getter("dds://dds/fld/sec_fail_set", std::move(encrypt_fail_cfg));
 
       CHECK(getter.listen([&](const int&) { delivered.fetch_add(1, std::memory_order_relaxed); }));
       std::this_thread::sleep_for(30ms);
@@ -1716,6 +1840,23 @@ TEST_SUITE("dds-field") {
 }
 
 TEST_SUITE("dds-qos") {
+  TEST_CASE("network priority is accepted only for writers before init") {
+    MESSAGE("[dds-qos] network priority is accepted only for writers before init");
+
+    DdsTransport transport("dds/qos/priority");
+    Publisher<int> pub(transport, InitType::kWithoutInit);
+    Subscriber<int> sub(transport, InitType::kWithoutInit);
+    Server<int> server(transport, InitType::kWithoutInit);
+    Server<int, int> rpc(transport, InitType::kWithoutInit);
+
+    CHECK_FALSE(server.set_network_priority(6));
+    CHECK(rpc.set_network_priority(6));
+    REQUIRE(pub.set_network_priority(6));
+    CHECK_FALSE(sub.set_network_priority(6));
+    REQUIRE(pub.init());
+    CHECK_FALSE(pub.set_network_priority(0));
+  }
+
   TEST_CASE("latency and lost tracking can be enabled and disabled") {
     MESSAGE("[dds-qos] latency and lost tracking can be enabled and disabled");
 
@@ -1747,6 +1888,32 @@ TEST_SUITE("dds-qos") {
 
     sub.set_latency_and_lost_enabled(false);
     CHECK(!sub.is_latency_and_lost_enabled());
+  }
+
+  TEST_CASE("subscriber restart ignores samples published while stopped") {
+    const std::string url = "dds://dds/qos/restart_tracking";
+    std::atomic<int> received{0};
+    Publisher<int> pub(url);
+    Subscriber<int> sub(url);
+    sub.set_latency_and_lost_enabled(true);
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&] { return sub.get_lost().total == 1U; }, kDdsDiscoveryTimeout));
+
+    REQUIRE(sub.deinit());
+    REQUIRE(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, kDdsDiscoveryTimeout));
+    CHECK_EQ(sub.get_lost().total, 0U);
+    CHECK_EQ(sub.get_latency(), 0);
+    REQUIRE(pub.publish(2, true));
+    REQUIRE(sub.init());
+    REQUIRE(sub.listen([&received](const int& value) { received.store(value, std::memory_order_release); }));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(3));
+    REQUIRE(common_test::wait_until([&received] { return received.load() == 3; }, kDdsDiscoveryTimeout));
+    const auto lost = sub.get_lost();
+    CHECK_EQ(lost.total, 2U);
+    CHECK_EQ(lost.lost, 0U);
   }
 
   TEST_CASE("getter latency and lost tracking can be toggled") {
@@ -2057,8 +2224,17 @@ TEST_SUITE("dds-qos") {
     CHECK(sub2.get_abstract_node()->get_native_handle().has_value());
   }
 
-  TEST_CASE("participant ssl options force tcp transport during initialization") {
-    MESSAGE("[dds-qos] participant ssl options force tcp transport during initialization");
+#if defined(VLINK_TEST_SUPPORT_SECURITY)
+  TEST_CASE("participant ssl options require Fast DDS TLS support") {
+    const auto check_init = [](Publisher<Bytes>& pub) {
+#if defined(TLS_FOUND) && !TLS_FOUND
+      CHECK_THROWS_AS(pub.init(), Exception::RuntimeError);
+      CHECK_FALSE(pub.has_inited());
+#else
+      CHECK(pub.init());
+      CHECK(pub.has_inited());
+#endif
+    };
 
     auto ca_path = make_dds_tmp_file("ca", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
     auto cert_path = make_dds_tmp_file("cert", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
@@ -2080,8 +2256,7 @@ TEST_SUITE("dds-qos") {
     no_verify.verify_peer = false;
     no_verify_pub.set_ssl_options(no_verify);
 
-    CHECK(no_verify_pub.init());
-    CHECK(no_verify_pub.has_inited());
+    check_init(no_verify_pub);
     CHECK_EQ(no_verify_pub.get_property("ssl.verify"), "0");
     CHECK_EQ(no_verify_pub.get_property("ssl.server_name"), "localhost");
 
@@ -2091,10 +2266,10 @@ TEST_SUITE("dds-qos") {
     verify_pub.set_property("dds.tcp", "0");
     verify_pub.set_property("ssl.ca", ca_path.string());
 
-    CHECK(verify_pub.init());
-    CHECK(verify_pub.has_inited());
+    check_init(verify_pub);
     CHECK_EQ(verify_pub.get_property("ssl.ca"), ca_path.string());
   }
+#endif
 }
 
 TEST_SUITE("dds-method") {
@@ -2244,25 +2419,26 @@ TEST_SUITE("dds-field") {
   TEST_CASE("suspended getter drains values until resumed") {
     MESSAGE("[dds-field] suspended getter drains values until resumed");
 
-    std::atomic<int> observed{0};
-
+    MessageLoop loop;
+    std::vector<int> received;
     Setter<int> setter(DdsTransport("dds/fld/suspend_drain1"));
-    Getter<int> getter("dds://dds/fld/suspend_drain1");
-    getter.listen([&](const int& value) {
-      if (value == 2) {
-        observed.store(value, std::memory_order_release);
-      }
-    });
+    Getter<int> getter("dds://dds/fld/suspend_drain1?depth=2");
+    REQUIRE(getter.attach(&loop));
+    REQUIRE(getter.listen([&](const int& value) { received.push_back(value); }));
 
-    CHECK(getter.suspend());
     setter.set(1);
-    std::this_thread::sleep_for(300ms);
-    CHECK_EQ(observed.load(std::memory_order_acquire), 0);
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsDiscoveryTimeout));
+    REQUIRE(getter.suspend());
+    REQUIRE(loop.spin_once(false));
+    CHECK(received.empty());
+    CHECK_FALSE(getter.get().has_value());
 
-    CHECK(getter.resume());
+    REQUIRE(getter.resume());
     setter.set(2);
-    CHECK(common_test::wait_until([&observed] { return observed.load(std::memory_order_acquire) == 2; },
-                                  kDdsDiscoveryTimeout));
+    REQUIRE(common_test::wait_until([&] { return loop.get_task_count() != 0; }, kDdsDiscoveryTimeout));
+    REQUIRE(loop.spin_once(false));
+    REQUIRE_EQ(received.size(), 1U);
+    CHECK_EQ(received.front(), 2);
   }
 
   TEST_CASE("multiple setters on same field deliver latest value") {
@@ -2284,11 +2460,8 @@ TEST_SUITE("dds-field") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 #include "./security_test_helpers.h"
-#endif
 
 TEST_SUITE("dds-security") {
-#if defined(VLINK_TEST_SUPPORT_SECURITY)
-
   TEST_CASE("symmetric key security encrypts and decrypts payload") {
     MESSAGE("[dds-security] symmetric key security encrypts and decrypts payload");
 
@@ -2457,9 +2630,8 @@ TEST_SUITE("dds-security") {
       return;
     }
   }
-
-#endif
 }
+#endif
 
 TEST_SUITE("dds-init") {
   TEST_CASE("multi-domain publishers on different domains are isolated") {

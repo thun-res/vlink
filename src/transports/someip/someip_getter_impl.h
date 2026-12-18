@@ -24,14 +24,12 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/getter_impl.h"
 #include "./someip_factory.h"
 
 namespace vlink {
 
-// SomeipGetterImpl
 class SomeipGetterImpl final : public GetterImpl {
  public:
   using Object = SomeipClient;
@@ -59,7 +57,6 @@ class SomeipGetterImpl final : public GetterImpl {
   SomeipTransport transport_;
   std::shared_ptr<Object> object_;
   bool has_subscribed_{false};
-  bool has_acquired_event_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(SomeipGetterImpl)
 };

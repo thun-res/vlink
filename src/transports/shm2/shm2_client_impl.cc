@@ -44,7 +44,7 @@ void Shm2ClientImpl::init() {
       factory.get_object<Object>({kImplType, transport_.address, transport_.domain, transport_.depth,
                                   transport_.history, transport_.wait, transport_.size, transport_.event, nullptr});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->register_server_connect_callback(this, [this](bool) { ClientImpl::update_connected(); });
 
@@ -52,8 +52,15 @@ void Shm2ClientImpl::init() {
 }
 
 void Shm2ClientImpl::deinit() {
+  impl_token_.store(0U, std::memory_order_release);
+
   if (object_) {
     object_->cancel_calls(this);
+  }
+
+  ack_manager_.clear();
+
+  if (object_) {
     object_->remove_impl(this);
   }
 
@@ -82,11 +89,7 @@ const AbstractNode* Shm2ClientImpl::get_abstract_node() const { return object_.g
 
 bool Shm2ClientImpl::is_connected() const { return object_->is_connected(); }
 
-void Shm2ClientImpl::detect_connected(ConnectCallback&& callback) {
-  object_->enable_detect_timer();
-
-  ClientImpl::detect_connected(std::move(callback));
-}
+void Shm2ClientImpl::enable_detect_timer() { object_->enable_detect_timer(); }
 
 bool Shm2ClientImpl::wait_for_connected(std::chrono::milliseconds timeout) {
   object_->enable_detect_timer();
@@ -102,58 +105,58 @@ bool Shm2ClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::ch
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      object_->release(req_data);
-      return false;
-    }
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
 
-    auto elapsed = timer.get();
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        object_->release(req_data);
+        return false;
+      }
 
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      object_->release(req_data);
-      return false;
+      const auto elapsed = timer.get();
+
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        object_->release(req_data);
+        return false;
+      }
+
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
     }
 
     auto ack_request = ack_manager_.create_request();
-
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
-
-    uint64_t response_seq = 0;
-    bool has_response_seq = false;
+    uint64_t seq = 0;
+    bool has_seq = false;
     bool submitted = false;
 
-    const int remaining_ms =
-        timeout.count() < 0 ? -1
-                            : static_cast<int>(std::min<int64_t>(
-                                  timeout.count() - elapsed, static_cast<int64_t>(std::numeric_limits<int>::max())));
+    const bool result = ack_manager_.process(
+        ack_request, remaining_ms, [this, &submitted, &has_seq, &req_data, &callback, &seq, &ack_request]() {
+          submitted = true;
+          has_seq = object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback),
+                                  &seq, false, std::move(ack_request));
+          return has_seq;
+        });
 
-    bool ret = ack_manager_.process(std::move(ack_request), remaining_ms,
-                                    [this, &req_data, &response_seq, &has_response_seq, &submitted,
-                                     ack_function = std::move(ack_function)]() mutable {
-                                      submitted = true;
-                                      has_response_seq =
-                                          object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data,
-                                                        std::move(ack_function), &response_seq, false);
-                                      return has_response_seq;
-                                    });
-
-    if (!submitted) {
+    if VUNLIKELY (!submitted) {
       object_->release(req_data);
     }
 
-    if VUNLIKELY (!ret && has_response_seq) {
-      object_->remove_response_callback(response_seq);
+    if VUNLIKELY (!result && has_seq) {
+      object_->remove_response_callback(seq);
     }
 
-    return ret;
+    return result;
   }
 
-  return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback));
+  return object_->call(this, static_cast<uint64_t>(transport_.hash_code), req_data, std::move(callback), nullptr, true,
+                       nullptr, impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

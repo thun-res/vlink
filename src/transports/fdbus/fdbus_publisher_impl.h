@@ -25,7 +25,6 @@
 
 #include <atomic>
 #include <memory>
-#include <utility>
 
 #include "./fdbus_factory.h"
 #include "./impl/publisher_impl.h"

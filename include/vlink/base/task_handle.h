@@ -300,6 +300,8 @@ class VLINK_EXPORT TaskHandle final {
 
   static MoveFunction<void()> make_tracked_task(TaskHandle handle, MoveFunction<void()>&& callback);
 
+  static bool invoke_task_callback(MoveFunction<void()>&& callback) noexcept;
+
   static void mark_task_rejected(const TaskHandle& handle);
 
   static bool begin_task_execution(const TaskHandle& handle);
@@ -314,6 +316,7 @@ class VLINK_EXPORT TaskHandle final {
 
   std::shared_ptr<State> state_;
 
+  friend class LauncherComponentBase;
   friend class MessageLoop;
   friend class ThreadPool;
   friend class TrackedTask;

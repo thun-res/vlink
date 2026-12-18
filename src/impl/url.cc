@@ -36,6 +36,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "./base/exception.h"
 #include "./base/helpers.h"
 #include "./base/plugin.h"
 #include "./base/utils.h"
@@ -89,8 +90,12 @@ namespace vlink {
     return TransportType::kDdsr;
   }
 
-  if (str == "someip") {
+  if (str == "someip" || str == "osomeip") {
     return TransportType::kSomeip;
+  }
+
+  if (str == "vsomeip") {
+    return TransportType::kVSomeip;
   }
 
   if (str == "mqtt") {
@@ -124,6 +129,22 @@ namespace vlink {
   return transport == TransportType::kDds || transport == TransportType::kDdsc || transport == TransportType::kDdsr;
 }
 
+[[maybe_unused]] inline static TransportType get_someip_transport_for_str(const std::string& str) noexcept {
+  if (str == "someip" || str == "osomeip") {
+    return TransportType::kSomeip;
+  }
+
+  if (str == "vsomeip") {
+    return TransportType::kVSomeip;
+  }
+
+  return TransportType::kUnknown;
+}
+
+[[maybe_unused]] inline static bool is_someip_type(const TransportType& transport) noexcept {
+  return transport == TransportType::kSomeip || transport == TransportType::kVSomeip;
+}
+
 [[maybe_unused]] inline static const char* get_transport_name(TransportType type) noexcept {
   switch (type) {
     case TransportType::kIntra:
@@ -152,6 +173,9 @@ namespace vlink {
 
     case TransportType::kSomeip:
       return "someip";
+
+    case TransportType::kVSomeip:
+      return "vsomeip";
 
     case TransportType::kMqtt:
       return "mqtt";
@@ -208,8 +232,12 @@ namespace vlink {
     return static_cast<int>(TransportType::kDdsr);
   }
 
-  if (Helpers::has_startwith(url, "someip://")) {
+  if (Helpers::has_startwith(url, "someip://") || Helpers::has_startwith(url, "osomeip://")) {
     return static_cast<int>(TransportType::kSomeip);
+  }
+
+  if (Helpers::has_startwith(url, "vsomeip://")) {
+    return static_cast<int>(TransportType::kVSomeip);
   }
 
   if (Helpers::has_startwith(url, "mqtt://")) {
@@ -305,7 +333,13 @@ class GlobalTransportManager final {
         continue;
       }
 
-      const std::string plugin_lib_name = "vlink-" + libname;
+      const char* canonical_name = get_transport_name(expected_type);
+
+      if VUNLIKELY (canonical_name == nullptr) {
+        continue;
+      }
+
+      const std::string plugin_lib_name = std::string("vlink-") + canonical_name;
       auto ptr = plugin_.load<TransportPluginInterface>(plugin_lib_name, 1, 0);
 
       if VLIKELY (ptr) {
@@ -366,9 +400,17 @@ class GlobalUrlRemap final : public UrlRemap {
     return remap;
   }
 
-  std::string convert_thread_safe(const std::string& url) noexcept {
+  std::string convert_thread_safe(const std::string& url, bool quiet = false) noexcept {
     std::lock_guard lock(mtx_);
-    return convert(url);
+
+    if VLIKELY (!quiet || !is_enable_log()) {
+      return convert(url);
+    }
+
+    set_enable_log(false);
+    std::string converted = convert(url);
+    set_enable_log(true);
+    return converted;
   }
 
  private:
@@ -391,6 +433,68 @@ class GlobalUrlRemap final : public UrlRemap {
   VLINK_DISALLOW_COPY_AND_ASSIGN(GlobalUrlRemap)
 };
 
+static TransportType resolve_transport(const std::string& scheme, std::string_view* binding) {
+  auto transport = get_transport_for_str(scheme);
+
+  if (is_dds_type(transport)) {
+    const auto dds_bind_transport_str = Utils::get_env("VLINK_DDS_BIND", "");
+
+    if VUNLIKELY (!dds_bind_transport_str.empty()) {
+      TransportType dds_bind_transport = get_dds_transport_for_str(dds_bind_transport_str);
+
+      if VLIKELY (dds_bind_transport != TransportType::kUnknown) {
+        static std::atomic_bool dds_bind_print{false};
+
+        if (binding != nullptr) {
+          *binding = "VLINK_DDS_BIND";
+        } else if (!dds_bind_print.exchange(true, std::memory_order_relaxed)) {
+          CLOG_I("Bind [dds] to [%s].", dds_bind_transport_str.c_str());
+        }
+
+        transport = dds_bind_transport;
+      }
+    }
+  } else if (is_someip_type(transport)) {
+    const auto someip_bind_transport_str = Utils::get_env("VLINK_SOMEIP_BIND", "");
+
+    if VUNLIKELY (!someip_bind_transport_str.empty()) {
+      TransportType someip_bind_transport = get_someip_transport_for_str(someip_bind_transport_str);
+
+      if VLIKELY (someip_bind_transport != TransportType::kUnknown) {
+        static std::atomic_bool someip_bind_print{false};
+
+        if (binding != nullptr) {
+          *binding = "VLINK_SOMEIP_BIND";
+        } else if (!someip_bind_print.exchange(true, std::memory_order_relaxed)) {
+          CLOG_I("Bind [someip] to [%s].", someip_bind_transport_str.c_str());
+        }
+
+        transport = someip_bind_transport;
+      }
+    }
+  } else if (transport == TransportType::kIntra) {
+    const auto intra_bind_transport_str = Utils::get_env("VLINK_INTRA_BIND", "");
+
+    if (!intra_bind_transport_str.empty()) {
+      TransportType intra_bind_transport = get_transport_for_str(intra_bind_transport_str);
+
+      if VLIKELY (intra_bind_transport != TransportType::kIntra && intra_bind_transport != TransportType::kUnknown) {
+        static std::atomic_bool intra_bind_print{false};
+
+        if (binding != nullptr) {
+          *binding = "VLINK_INTRA_BIND";
+        } else if (!intra_bind_print.exchange(true, std::memory_order_relaxed)) {
+          CLOG_I("Bind [intra] to [%s].", intra_bind_transport_str.c_str());
+        }
+
+        transport = intra_bind_transport;
+      }
+    }
+  }
+
+  return transport;
+}
+
 // Protocol
 Protocol::Protocol(const std::string& address) {
   if VUNLIKELY (address.length() > kMaxUrlLength) {
@@ -409,42 +513,7 @@ Protocol::Protocol(const std::string& address) {
   str = address;
 #endif
 
-  transport = get_transport_for_str(parser.get_transport());
-
-  if (is_dds_type(transport)) {
-    const auto dds_bind_transport_str = Utils::get_env("VLINK_DDS_BIND", "");
-
-    if VUNLIKELY (!dds_bind_transport_str.empty()) {
-      TransportType dds_bind_transport = get_dds_transport_for_str(dds_bind_transport_str);
-
-      if VLIKELY (dds_bind_transport != TransportType::kUnknown) {
-        static std::atomic_bool dds_bind_print{false};
-
-        if (!dds_bind_print.exchange(true, std::memory_order_relaxed)) {
-          CLOG_I("Bind [dds] to [%s].", dds_bind_transport_str.c_str());
-        }
-
-        transport = dds_bind_transport;
-      }
-    }
-  } else if (transport == TransportType::kIntra) {
-    const auto intra_bind_transport_str = Utils::get_env("VLINK_INTRA_BIND", "");
-
-    if (!intra_bind_transport_str.empty()) {
-      TransportType intra_bind_transport = get_transport_for_str(intra_bind_transport_str);
-
-      if VLIKELY (intra_bind_transport != TransportType::kIntra && intra_bind_transport != TransportType::kUnknown) {
-        static std::atomic_bool intra_bind_print{false};
-
-        if (!intra_bind_print.exchange(true, std::memory_order_relaxed)) {
-          CLOG_I("Bind [intra] to [%s].", intra_bind_transport_str.c_str());
-        }
-
-        transport = intra_bind_transport;
-      }
-    }
-  }
-
+  transport = resolve_transport(parser.get_transport(), nullptr);
   host = std::move(const_cast<std::string&>(parser.get_host()));
   path = std::move(const_cast<std::string&>(parser.get_path()));
   dictionary = std::move(const_cast<std::map<std::string, std::string>&>(parser.get_query_dictionary()));
@@ -482,6 +551,37 @@ std::unique_ptr<Transport> Url::load_for_plugin(TransportType type) {
 
   return nullptr;
 #endif
+}
+
+Url::Resolution Url::inspect_transport(const std::string& address, const std::string& scheme) {
+  Resolution result;
+  TransportType type = TransportType::kUnknown;
+
+  if (address.empty()) {
+    type = resolve_transport(scheme, &result.binding);
+  } else if (address.size() <= kMaxUrlLength) {
+#if VLINK_URL_USE_REMAP
+    const auto real_address = GlobalUrlRemap::get().convert_thread_safe(address, true);
+    result.remapped = real_address != address;
+#else
+    const auto& real_address = address;
+#endif
+
+    try {
+      const UrlParser parser(real_address);
+      type = resolve_transport(parser.get_transport(), &result.binding);
+    } catch (const Exception::RuntimeError&) {
+      return result;
+    }
+  }
+
+  const auto* name = get_transport_name(type);
+
+  if (name != nullptr) {
+    result.scheme = name;
+  }
+
+  return result;
 }
 
 int Url::get_sort_index(std::string_view url) { return get_sort_index_for_url(url); }

@@ -21,7 +21,7 @@
 | `zenoh://?shm=1` | 是 | 是 | transport 可借贷，接收容器不复制 payload |
 | `dds://` / `intra://` 等 | 是 | 否 | 仅容器层借用 |
 
-这里的两层组合表示 transport 提供 loan 且接收容器不做 payload 解码复制，不保证调用方本地 payload 到接收端全程零复制：普通 `Publisher<zerocopy容器>` 的 `operator>>` 仍可能把本地 payload 复制进 transport loan。发布端要直接就地写共享池，应使用 [6.10](#-610-传输层-loan) 的显式 `Publisher<Bytes>::loan()` 路径；完整后端参数见 [传输后端与 URL](04-transport.md)。
+这里的两层组合表示 transport 提供 loan 且接收容器不做 payload 解码复制，不保证调用方本地 payload 到接收端全程零复制：普通 `Publisher<zerocopy容器>` 的 `operator>>` 仍可能把本地 payload 复制进 transport loan。发布端要直接就地写共享池，应使用 [6.10](#-610-传输层-loan) 的显式 `Publisher<Bytes>::loan()` 路径；若同进程通信走 `intra://`，还可用 `VLINK_INTRA_DATA_DECLARE` 直传 `shared_ptr<IntraDataType>` 彻底跳过序列化（见 [传输后端与 URL §4.6.1](04-transport.md#-461-intra--进程内通信)）。完整后端参数见 [传输后端与 URL](04-transport.md)。
 
 `FastBuffer` 通过插件导入共享资源，机制与下面的 CPU 领域容器不同，见 [6.13](#-613-fastbuffer-插件缓冲区)。
 
@@ -38,7 +38,7 @@
 | `ObjectArray` | 3D 检测 / 跟踪目标列表 | 任意 | — |
 | `AudioFrame` | PCM / 编码音频帧 | 任意 | — |
 | `RawData` | 自定义二进制负载 | 任意 | — |
-| `ProxyData` | 代理层消息信封及原始载荷 | 任意 | — |
+| `ProxyData` | 代理层消息信封及原始载荷 | 任意 | proxy-data-structure |
 | `FastBuffer` | GPU 图像、张量、点云及其他不透明缓冲区 | 同机、兼容插件 | fastbuffer-layout |
 
 ```cpp
@@ -128,6 +128,7 @@ frame.header.time_pub  = now_ns();
 
 - 像素格式 `Format`：原始格式 `kFormatYuv420`、`kFormatNv12`、`kFormatNv21`、`kFormatYuyv`、`kFormatBgr888Packed`、`kFormatRgb888Packed`、`kFormatRgb888Planar`、`kFormatMono8`、`kFormatMono16`、`kFormatRgba8888Packed`、`kFormatBgra8888Packed`，通用 OpenCV/ROS 数值格式 `kFormatUint8C1` 到 `kFormatFloat64C4`，Bayer 格式 `kFormatBayerRggb8` 到 `kFormatBayerGrbg16`；编码格式 `kFormatJpeg`、`kFormatPng`、`kFormatMjpeg`、`kFormatH264`、`kFormatH265`、`kFormatH266`、`kFormatAv1`、`kFormatWebp`。
 - 编码名转换：`CameraFrame::format_from_encoding("32FC1")` 可从 ROS/OpenCV/codec 名称得到 `Format`；`encoding_from_format(fmt)` 返回规范编码名。
+- 原始图像转换用 `convert_to_rgb888(output, stride)` 或 `convert_to_gray8(output, stride)`，直接写入调用方缓冲区。行步长按字节计，默认紧密排列。
 - 视频流帧类型 `Stream`（编码视频）：`kStreamI`（关键帧）、`kStreamP`（前向预测帧）、`kStreamB`（双向预测帧）。
 
 ```cpp
@@ -207,13 +208,19 @@ sub.listen([](const vlink::zerocopy::PointCloud& pc) {
 });
 ```
 
-海量点云可按需启用三种带宽优化，三者互不依赖：
+仅含 XYZ 的点云可用 `fill_v3f` 或 `fill_v3d` 从对应的 `Vector3f` 或 `Vector3d` 数组批量覆盖。
+输入点数须在预留容量内，量化时跳过越界点，实际写入数由 `size()` 返回。
+量化点云可用 `unpack_xyz(dst, offset, count)` 将 XYZ 展开为 `float` 并保留后续字段，输出每点占 `pack_size() + 6` 字节。
+
+海量点云可按需启用以下带宽优化：
 
 | 优化 | 接口 | 效果 |
 | --- | --- | --- |
 | 精度量化 | `create_v3f(count, names, extent)` | 传入坐标绝对值上界 `extent`，XYZ 按 `int16_t` 量化存储（约省一半带宽），`get_value_v3f` 读取时自动反量化；坐标落在 `(-extent, +extent)` 之外的点在 `push_value_v3f` 时被直接丢弃（非饱和） |
 | 垂直排布 | `set_vertical(true)` | 序列化负载按字段成列（SoA），更利于下游熵编码；内存布局不变 |
-| 体素降采样 | `downsample(level)`（`level` 取 `1..255`） | 在已量化（`extent>0`）且拥有缓冲区（owned）的点云上将空间相近点折叠为每体素一个，原地缩减点数；借用/反序列化得到的点云无法降采样 |
+| 体素降采样 | `downsample(level)`（`level` 取 `1..255`） | 已量化（`extent>0`）且拥有缓冲区的点云原地保留每体素的首个点。借用缓冲区时无法降采样，非空垂直排布点云反序列化后拥有缓冲区 |
+
+启用 `ENABLE_SIMD` 后，批量量化和常见垂直布局按目标指令集加速。体素降采样的 SIMD 路径适用于小端平台上每点 8 字节、量化体素宽度为 2 的幂的布局，其他情况沿用标量实现。
 
 垂直序列化复用输出 `Bytes` 时，若会覆盖或释放源点数据，则返回 `false` 且不修改输出；可改用独立输出缓冲区。
 
@@ -228,6 +235,7 @@ sub.listen([](const vlink::zerocopy::PointCloud& pc) {
 常用 setter：`set_width(w)`、`set_height(h)`、`set_resolution(米/格)`、`set_origin_x/y/z/yaw(...)`、`set_cell_type(t)`、`set_default_value(v)`、`set_occupied_threshold(t)` / `set_free_threshold(t)`、`set_map_id("name")`。
 
 - 单元格类型 `CellType`：`kCellInt8`（ROS 风格 `-1 / 0..100`）、`kCellUint8`（0..254 代价图，255 表示 unknown）、`kCellUint16`（高分辨率代价图）、`kCellFloat32`（概率 / 对数几率 / SDF）。`cell_size()` 返回单元格字节数。
+- `to_occupancy` 将原始栅格转换为有符号占用值，`count_above` 一次统计超过两个阈值的格数。`to_grayscale` 将浮点栅格映射为灰度图。
 - `(origin_x, origin_y)` 为第 0 行 0 列单元格的左下角，地图绕原点旋转 `origin_yaw` 弧度（遵循 REP-103）。
 
 ```cpp
@@ -260,6 +268,7 @@ pub.publish(og);
 常用 setter：`set_shape(shape, rank)`（同步推导 `strides` 与 `num_elements`）、`set_dtype(t)`、`set_layout("NCHW")`、`set_device(d)`、`set_name(sv)`、`set_model_id(sv)`。量化张量另填 `set_quant_scale` / `set_quant_zero_point`。
 
 - 元素类型 `DataType`：`kInt8`、`kUint8`、`kInt32`、`kInt64`、`kFloat16`、`kBfloat16`、`kFloat32`、`kFloat64` 等。`element_size()` 返回单元素字节数。
+- `Tensor::check_bool_data(data, count)` 检查连续布尔张量的每个字节是否为 0 或 1。
 - 设备提示 `Device`：`kDeviceCpu`、`kDeviceGpu`、`kDeviceNpu`、`kDeviceDsp`。
 
 ```cpp
@@ -398,7 +407,7 @@ if (parser.value("data", 3, "track_id", value)) {
 }
 ```
 
-根字段使用点路径，例如 `header.frame_id`、`width`、`dtype`。变长集合通过 `value(collection, index, field, out)` 读取：`PointCloud.data[N].field` 与 `ObjectArray.data[N].field` 读取记录字段，`OccupancyGrid.data[N].value` 和 `Tensor.data[N].value` 读取标量，`Tensor.shape[N].value` / `strides[N].value` 读取维度信息。`collection_size()` 提供统一的边界；`fields()` 与 `element_fields()` 可用于动态 UI 或 schema 构建。
+根字段使用点路径，例如 `header.frame_id`、`width`、`dtype`。变长集合通过 `value(collection, index, field, out)` 读取：`PointCloud.data[N].field` 与 `ObjectArray.data[N].field` 读取记录字段，`OccupancyGrid.data[N].value` 和 `Tensor.data[N].value` 读取标量，张量按当前 `shape` 的逻辑行优先顺序展开并按 `strides` 定位。空秩、零维长或载荷不足时，数据集合长度为 0。`Tensor.shape[N].value` / `strides[N].value` 读取维度信息。`collection_size()` 提供统一的边界；`fields()` 与 `element_fields()` 可用于动态 UI 或 schema 构建。
 
 `Field` 描述符除字段名与 `Value` 类型外，还带有呈现语义：`enum_kind` 标明字段编码的内置枚举（供解析出符号名）、`is_time` 标明纳秒时间戳、`is_bool` 标明布尔、`is_reserved` 标明可隐藏的保留槽。基于这些元数据，同一头文件提供一个纯反射驱动的可读渲染器 `format_message(parser, options)`：它遍历 `fields()` / `element_fields()` 生成规范文本，包括 `header {}`、PointCloud 的 `protocol {}` 与逐点展开、Tensor shape、枚举符号名、日期、十六进制和布尔；其他二进制集合保持摘要形式。`vlink-parse`、`vlink-efbs`、`vlink-eproto` 共用这一渲染器，输出保持一致。
 

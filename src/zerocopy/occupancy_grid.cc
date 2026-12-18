@@ -23,7 +23,16 @@
 
 #include "./zerocopy/occupancy_grid.h"
 
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
+#include <utility>
 
 namespace vlink {
 
@@ -606,6 +615,113 @@ uint8_t OccupancyGrid::cell_size_of(CellType type) noexcept {
   }
 
   return target_size;
+}
+
+template <typename T>
+static void unsigned_occupancy(const uint8_t* data, int8_t* output, size_t count) noexcept {
+  constexpr uint32_t kUnknown = std::numeric_limits<T>::max();
+
+  for (size_t i = 0; i < count; ++i) {
+    T value{};
+    std::memcpy(&value, data + i * sizeof(T), sizeof(T));
+    const auto percentage = (value * 100U + (kUnknown - 1) / 2) / (kUnknown - 1);
+    output[i] = value == kUnknown ? -1 : static_cast<int8_t>(percentage);
+  }
+}
+
+bool OccupancyGrid::to_occupancy(const uint8_t* data, int8_t* output, size_t count, CellType type) noexcept {
+  if VUNLIKELY (count != 0 && (!data || !output)) {
+    return false;
+  }
+
+  if (type == kCellInt8) {
+    if (count > 0) {
+      std::memcpy(output, data, count);
+    }
+  } else if (type == kCellUint8) {
+    unsigned_occupancy<uint8_t>(data, output, count);
+  } else if (type == kCellUint16) {
+    unsigned_occupancy<uint16_t>(data, output, count);
+  } else if (type == kCellFloat32) {
+    size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && !defined(__clang__) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+    using Batch = xsimd::batch<double>;
+
+    for (; count - i >= Batch::size; i += Batch::size) {
+      float values[Batch::size];
+      std::memcpy(values, data + i * sizeof(float), sizeof(values));
+      const auto value = Batch::load_unaligned(values);
+      const auto scaled = xsimd::clip(value * 100.0, Batch(-128.0), Batch(127.0));
+      xsimd::select(xsimd::isfinite(value), scaled, Batch(-1.0)).store_unaligned(output + i);
+    }
+#endif
+
+    for (; i < count; ++i) {
+      float value = 0.0F;
+      std::memcpy(&value, data + i * sizeof(float), sizeof(value));
+      output[i] = std::isfinite(value) ? static_cast<int8_t>(std::clamp(value * 100.0, -128.0, 127.0)) : -1;
+    }
+  } else {
+    return false;
+  }
+
+  return true;
+}
+
+void OccupancyGrid::to_grayscale(const uint8_t* data, uint8_t* output, size_t count, double minimum,
+                                 double maximum) noexcept {
+  double range = maximum - minimum;
+
+  if VUNLIKELY (!std::isfinite(range) || range <= 0.0) {
+    minimum = 0.0;
+    range = 1.0;
+  }
+
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && !defined(__clang__) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+  using Batch = xsimd::batch<double>;
+
+  for (; count - i >= Batch::size; i += Batch::size) {
+    float values[Batch::size];
+    std::memcpy(values, data + i * sizeof(float), sizeof(values));
+    const auto value = Batch::load_unaligned(values);
+    const auto ratio = xsimd::clip((value - minimum) / range, Batch(0.0), Batch(1.0));
+    xsimd::select(xsimd::isfinite(value), ratio * 255.0, Batch(127.0)).store_unaligned(output + i);
+  }
+#endif
+
+  for (; i < count; ++i) {
+    float value = 0.0F;
+    std::memcpy(&value, data + i * sizeof(float), sizeof(value));
+    output[i] = std::isfinite(value) ? static_cast<uint8_t>(255.0 * std::clamp((value - minimum) / range, 0.0, 1.0))
+                                     : uint8_t{127};
+  }
+}
+
+std::pair<size_t, size_t> OccupancyGrid::count_above(const int8_t* data, size_t count, int8_t first,
+                                                     int8_t second) noexcept {
+  size_t first_count = 0;
+  size_t second_count = 0;
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+  using Batch = xsimd::batch<int8_t>;
+
+  for (; count - i >= Batch::size; i += Batch::size) {
+    const auto values = Batch::load_unaligned(data + i);
+    first_count += xsimd::count(values > first);
+    second_count += xsimd::count(values > second);
+  }
+#endif
+
+  for (; i < count; ++i) {
+    first_count += static_cast<size_t>(data[i] > first);
+    second_count += static_cast<size_t>(data[i] > second);
+  }
+
+  return {first_count, second_count};
 }
 
 }  // namespace zerocopy

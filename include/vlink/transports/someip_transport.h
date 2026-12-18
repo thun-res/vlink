@@ -23,16 +23,14 @@
 
 /**
  * @file someip_transport.h
- * @brief Transport configuration for the @c someip:// AUTOSAR SOME/IP transport.
+ * @brief Transport configuration for the default @c someip:// and @c osomeip:// AUTOSAR SOME/IP transport.
  *
  * @details
- * @c SomeipTransport binds the @c someip:// URL scheme to vsomeip, the reference
- * open-source implementation of the AUTOSAR SOME/IP (Scalable service-Oriented
- * MiddlewarE over IP) protocol.  SOME/IP is the standard service-oriented
- * communication protocol used in modern automotive Ethernet backbones; it carries
- * RPC method calls, event broadcasts and notifiable field updates between ECUs.
- * Unlike string-named transports, SOME/IP identifies endpoints purely through
- * 16-bit numeric identifiers.
+ * @c SomeipTransport binds the default @c someip:// and @c osomeip:// URL schemes to
+ * OpenSOMEIP, an Apache-2.0 C++17 implementation of the AUTOSAR SOME/IP (Scalable
+ * service-Oriented MiddlewarE over IP) protocol supporting UDP/TCP transport,
+ * SOME/IP-SD service discovery and E2E protection. Topic URLs resolve to
+ * 16-bit SOME/IP identifiers.
  *
  * @par Supported Node Types
  *
@@ -40,58 +38,72 @@
  * | :-------: | :--------: | :----: | :----: | :----: | :----: |
  * | yes       | yes        | yes    | yes    | yes    | yes    |
  *
- * @par SOME/IP Identifier Model
+ * @par SOME/IP Endpoint Fields
  *
- * | Field         | Applies to         | Description                                    |
- * | ------------- | ------------------ | ---------------------------------------------- |
- * | @c service    | all node types     | 16-bit SOME/IP Service ID                      |
- * | @c instance   | all node types     | 16-bit Service Instance ID                     |
- * | @c method     | Server / Client    | 16-bit Method ID for RPC interfaces            |
- * | @c groups     | Pub/Sub + Field    | Set of 16-bit Event Group IDs                  |
- * | @c event      | Pub/Sub + Field    | 16-bit Event ID within the selected groups     |
- * | @c field      | Setter / Getter    | @c true marks the endpoint as a SOME/IP field  |
+ * | Field         | Applies to         | Description                                                  |
+ * | ------------- | ------------------ | ------------------------------------------------------------ |
+ * | @c service    | all node types     | 16-bit SOME/IP Service ID                                    |
+ * | @c instance   | all node types     | 16-bit Service Instance ID                                   |
+ * | @c method     | all node types     | 16-bit Method ID (RPC) or Event ID (Pub/Sub and Field)       |
+ * | @c groups     | Pub/Sub + Field    | Set of 16-bit Event Group IDs                                |
+ * | @c field      | Setter / Getter    | @c true marks the endpoint as a SOME/IP field                |
+ * | @c type       | all node types     | Optional protocol fragment (@c tcp or @c udp)                |
  *
  * @par URL Format
  * @code
- *   // RPC (Server / Client):
+ *   // Compact 3-segment form (role inferred from node type):
+ *   //   Server / Client        -> <id> maps to method (RPC Method ID)
+ *   //   Publisher / Subscriber -> <id> maps to method (Event ID; default groups={method}, 0xFFFF -> {1})
+ *   //   Setter / Getter        -> <id> maps to method (Event ID, field=true; same default groups)
+ *   someip://<service>/<instance>/<id>[?groups=<g1|g2|...>][#tcp|#udp]
+ *   osomeip://<service>/<instance>/<id>[?groups=<g1|g2|...>][#tcp|#udp]
+ *
+ *   // Explicit query form (also supported for legacy / ARXML mappings):
  *   someip://<service>/<instance>?method=<method_id>
- *
- *   // Event (Publisher / Subscriber):
- *   someip://<service>/<instance>?groups=<g1|g2|...>&event=<event_id>
- *
- *   // Field (Setter / Getter):
- *   someip://<service>/<instance>?groups=<g1|g2|...>&event=<event_id>&field=1
+ *   someip://<service>/<instance>?groups=<g1|g2|...>&event=<event_id>[&field=1]
  * @endcode
  *
- * Numeric values are parsed by @c Helpers::to_int(), so decimal, @c 0x-prefixed
- * hexadecimal, and leading-zero octal forms are all accepted.  @c service and
- * @c instance must be non-zero.
+ * Named topics such as @c someip://hal/imu can be mapped to structured endpoints via
+ * the @c "mappings" array inside the SOME/IP JSON config (@c VLINK_SOMEIP_CFG or
+ * @c load_global_config_file()) or via @c VLINK_SOMEIP_REMAP (higher precedence).
+ * Each @c "mappings" entry also accepts the root-level OpenSOMEIP configuration
+ * parameters (@c transport, @c local_ip, @c local_port, @c remote_ip, @c remote_port,
+ * @c client_id, @c interface_version, @c sd, @c e2e) scoped to its @c (service, instance).
+ * Append @c #tcp or @c #udp to select the transport protocol.
+ * Numeric values accept decimal and @c 0x-prefixed hexadecimal forms within the
+ * 16-bit unsigned range.  @c service and @c instance must be non-zero.
  *
  * @par Example
  * @code
  *   // RPC server: service 0x1234, instance 0x5678, method 0x0001
- *   auto server = vlink::Server<MyReq, MyResp>::create_unique("someip://4660/22136?method=1");
+ *   auto server = vlink::Server<MyReq, MyResp>::create_unique("someip://0x1234/0x5678/0x0001");
  *
- *   // Event publisher: service 0x1234, instance 0x5678, group 0x0001, event 0x0010
- *   auto pub = vlink::Publisher<MyMsg>::create_unique("someip://4660/22136?groups=1&event=16");
+ *   // Event publisher: service 0x1234, instance 0x5678, event 0x8010 (default group 0x8010)
+ *   auto pub = vlink::Publisher<MyMsg>::create_unique("osomeip://0x1234/0x5678/0x8010");
+ *
+ *   // Field setter with explicit event group:
+ *   auto setter = vlink::Setter<MyMsg>::create_unique("someip://0x1234/0x5678/0x8020?groups=0x1");
  *
  *   // Direct construction:
- *   vlink::SomeipTransport transport(0x1234, 0x5678, {0x0001}, 0x0010);
- *   auto pub2 = vlink::Publisher<MyMsg>::create_unique(transport);
+ *   vlink::SomeipTransport transport(0x1234, 0x5678, {0x0001}, 0x8010);
+ *   vlink::Publisher<MyMsg> pub2(transport);
  * @endcode
  *
- * @par vsomeip Configuration
- * A vsomeip JSON configuration file can be loaded process-wide before any
- * endpoint is created:
+ * @par OpenSOMEIP Configuration
+ * A VLink SOME/IP JSON configuration file can be loaded process-wide before any
+ * endpoint is created, or supplied per node via the @c someip.cfg / @c osomeip.cfg
+ * property:
  * @code
- *   vlink::SomeipTransport::load_global_config_file("/etc/vsomeip/vsomeip.json");
+ *   vlink::SomeipTransport::load_global_config_file("/etc/vlink/someip_config.json");
+ *   // Or per node (with InitType::kWithoutInit before init()):
+ *   node.set_property("someip.cfg", "/etc/vlink/someip_mappings_config.json");
  * @endcode
  *
  * @note Compiled only when @c VLINK_SUPPORT_SOMEIP is defined.
  * @note @c service and @c instance must both be non-zero; otherwise @c is_valid()
  *       returns @c false.
  * @note For @c kPublisher / @c kSubscriber / @c kSetter / @c kGetter, both
- *       @c groups and @c event must be set.
+ *       @c groups and @c method must be non-zero / non-empty.
  * @note For @c kSetter / @c kGetter, @c field must be @c true.
  */
 
@@ -109,7 +121,7 @@ namespace vlink {
 
 /**
  * @struct SomeipTransport
- * @brief Concrete @c Transport describing a SOME/IP endpoint addressed by a @c someip:// URL.
+ * @brief Concrete @c Transport describing an OpenSOMEIP endpoint addressed by a @c someip:// or @c osomeip:// URL.
  *
  * @details
  * Two constructor overloads cover the two SOME/IP communication patterns: one for
@@ -122,10 +134,10 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
 
   uint16_t service{0};   ///< SOME/IP Service ID; must be non-zero for a valid configuration.
   uint16_t instance{0};  ///< SOME/IP Service Instance ID; must be non-zero.
-  uint16_t method{0};    ///< SOME/IP Method ID; used by @c kServer / @c kClient endpoints only.
+  uint16_t method{0};    ///< SOME/IP Method / Event ID (Method ID for RPC; Event ID for Pub/Sub and Field).
   Groups groups;         ///< Set of SOME/IP Event Group IDs; required for event and field endpoints.
-  uint16_t event{0};     ///< SOME/IP Event ID within the selected groups; required for event / field endpoints.
   bool field{false};     ///< @c true when this endpoint is a SOME/IP field (@c kSetter / @c kGetter).
+  std::string type;      ///< Optional URL fragment selecting TCP or UDP.
 
   /**
    * @brief Builds a @c SomeipTransport for an RPC endpoint (Server or Client).
@@ -142,17 +154,17 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
    * @param _service   SOME/IP Service ID.
    * @param _instance  SOME/IP Service Instance ID.
    * @param _groups    Set of SOME/IP Event Group IDs to subscribe to.
-   * @param _event     SOME/IP Event ID within the chosen groups.
+   * @param _method    SOME/IP Event ID within the chosen groups (stored in @c method).
    * @param _field     @c true for field-style (Setter/Getter), @c false for event-style (Pub/Sub).
    */
-  explicit SomeipTransport(uint16_t _service, uint16_t _instance, const Groups& _groups, uint16_t _event,
+  explicit SomeipTransport(uint16_t _service, uint16_t _instance, const Groups& _groups, uint16_t _method,
                            bool _field = false);
 
   /**
    * @brief Component-wise equality on all configuration fields.
    *
    * @param transport  Configuration to compare with.
-   * @return           @c true when @c service, @c instance, @c method, @c groups, @c event and @c field all match.
+   * @return           @c true when @c service, @c instance, @c method, @c groups, @c field and @c type all match.
    */
   [[nodiscard]] bool operator==(const SomeipTransport& transport) const noexcept;
 
@@ -172,16 +184,17 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
   [[nodiscard]] TransportType get_transport_type() const override;
 
   /**
-   * @brief Sets a vsomeip JSON configuration file as the process-wide default.
+   * @brief Loads a VLink OpenSOMEIP JSON configuration file as the process-wide default.
    *
    * @details
-   * Delegates to @c SomeipFactory::load_global_config_file(), which exports the
-   * @c VSOMEIP_CONFIGURATION environment variable so vsomeip can read the file
-   * during application initialisation.  Must be called before any @c someip://
-   * endpoint is created.
+   * Delegates to @c SomeipFactory::load_global_config_file().  The loader accepts
+   * top-level or @c opensomeip object settings (such as @c transport, @c local_ip,
+   * @c sd, @c e2e, @c mappings) as well as the common @c unicast, @c service-discovery
+   * and @c services fields used by existing SOME/IP JSON deployments.  Call before
+   * creating any @c someip:// or @c osomeip:// endpoint.
    *
-   * @param filepath  Path to the vsomeip JSON configuration file.
-   * @return          @c true when the environment variable was successfully set, @c false otherwise.
+   * @param filepath  Path to the JSON configuration file.
+   * @return          @c true when the file was parsed and installed, @c false otherwise.
    */
   static bool load_global_config_file(const std::string& filepath);
 
@@ -199,13 +212,13 @@ struct VLINK_EXPORT SomeipTransport final : public Transport {
 inline SomeipTransport::SomeipTransport(uint16_t _service, uint16_t _instance, uint16_t _method)
     : service(_service), instance(_instance), method(_method) {}
 
-inline SomeipTransport::SomeipTransport(uint16_t _service, uint16_t _instance, const Groups& _groups, uint16_t _event,
+inline SomeipTransport::SomeipTransport(uint16_t _service, uint16_t _instance, const Groups& _groups, uint16_t _method,
                                         bool _field)
-    : service(_service), instance(_instance), groups(_groups), event(_event), field(_field) {}
+    : service(_service), instance(_instance), method(_method), groups(_groups), field(_field) {}
 
 inline bool SomeipTransport::operator==(const SomeipTransport& transport) const noexcept {
   return service == transport.service && instance == transport.instance && method == transport.method &&
-         groups == transport.groups && event == transport.event && field == transport.field;
+         groups == transport.groups && field == transport.field && type == transport.type;
 }
 
 inline bool SomeipTransport::operator!=(const SomeipTransport& transport) const noexcept {

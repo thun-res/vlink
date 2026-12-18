@@ -772,7 +772,7 @@ int vlink_destroy_subscriber(vlink_subscriber_handle_t* handle) {
 ////////////////////////////////////////////////////////////////
 
 struct server_state {  // NOLINT(readability-identifier-naming)
-  std::recursive_mutex mutex;
+  std::recursive_mutex mtx;
   vlink::Bytes response;
   bool request_active{false};
   std::thread::id active_thread_id;
@@ -820,7 +820,7 @@ static int create_server_impl(const char* url, const vlink_schema_info_t* schema
 
     bool ret = ptr->listen(
         [state = *state_holder, req_callback, user_data](const vlink::Bytes& req_data, vlink::Bytes& resp_data) {
-          std::unique_lock lock(state->mutex);
+          std::unique_lock lock(state->mtx);
 
           state->request_active = true;
           state->active_thread_id = std::this_thread::get_id();
@@ -921,7 +921,7 @@ static int create_secure_server_impl(const char* url, const vlink_schema_info_t*
 
     bool ret = ptr->listen([state = *state_holder, server_url = std::string(url), req_callback, user_data](
                                const vlink::Bytes& req_data, vlink::Bytes& resp_data) {
-      std::unique_lock lock(state->mutex);
+      std::unique_lock lock(state->mtx);
 
       state->request_active = true;
       state->active_thread_id = std::this_thread::get_id();
@@ -1032,7 +1032,7 @@ int vlink_reply(vlink_server_handle_t* handle, const uint8_t* data, const size_t
   }
 
   try {
-    std::unique_lock lock(state->mutex, std::try_to_lock);
+    std::unique_lock lock(state->mtx, std::try_to_lock);
 
     if VUNLIKELY (!lock.owns_lock() || !state->request_active ||
                   state->active_thread_id != std::this_thread::get_id()) {
@@ -1346,7 +1346,7 @@ int vlink_create_setter(const char* url, const vlink_schema_info_t* schema_info,
 
 struct setter_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
-  std::mutex mutex;
+  std::mutex mtx;
 
   explicit setter_security_state(const vlink::Security::Config& cfg) : security(cfg) {}
   explicit setter_security_state(vlink::Security::Config&& cfg) : security(std::move(cfg)) {}
@@ -1356,7 +1356,7 @@ struct getter_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
   std::vector<uint8_t> last_cipher;
   std::vector<uint8_t> last_plain;
-  std::mutex mutex;
+  std::mutex mtx;
   bool has_callback{false};
 
   explicit getter_security_state(const vlink::Security::Config& cfg) : security(cfg) {}
@@ -1500,7 +1500,7 @@ int vlink_set(const vlink_setter_handle_t handle, const uint8_t* data, const siz
   auto state = shared_state_get<setter_security_state>(handle.reserved[4]);
 
   if VUNLIKELY (state) {
-    std::lock_guard lock(state->mutex);
+    std::lock_guard lock(state->mtx);
     vlink::Bytes cipher;
 
     if VUNLIKELY (!state->security.encrypt(vlink::Bytes::shallow_copy(data, size), cipher)) {
@@ -1626,7 +1626,7 @@ static int create_secure_getter_impl(const char* url, const vlink_schema_info_t*
 
         try {
           {
-            std::lock_guard lock(state->mutex);
+            std::lock_guard lock(state->mtx);
 
             if VUNLIKELY (!decrypt_getter_value(state.get(), data, false)) {
               if (!bytes_equal(state->last_cipher, data)) {
@@ -1749,12 +1749,14 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
     auto state = shared_state_get<getter_security_state>(handle.reserved[4]);
 
     if VUNLIKELY (state) {
-      std::lock_guard lock(state->mutex);
+      std::lock_guard lock(state->mtx);
 
       if (!state->has_callback) {
         auto result = ptr->get();
 
         if VUNLIKELY (!result.has_value() || !decrypt_getter_value(state.get(), *result, true)) {
+          state->last_cipher.clear();
+          state->last_plain.clear();
           return VLINK_RET_TRANSFER_ERROR;
         }
       } else if VUNLIKELY (state->last_cipher.empty()) {

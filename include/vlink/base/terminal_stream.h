@@ -326,7 +326,7 @@ class VLINK_EXPORT TerminalStream final {
   std::atomic_bool initialized_{false};
   std::atomic_bool is_tty_{false};
 
-  mutable std::mutex mutex_;
+  mutable std::mutex mtx_;
   std::vector<char> buffer_;
   size_t write_pos_{0};
   int fd_{default_stdout_fd()};

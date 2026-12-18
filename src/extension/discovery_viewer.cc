@@ -553,6 +553,10 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   impl_->filter_type = type;
   impl_->native_hostname = Utils::get_host_name();
 
+  if (impl_->native_hostname.size() > 50U) {
+    impl_->native_hostname.resize(50U);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
 #ifdef _WIN32
   ::WSADATA wsa_data;
 

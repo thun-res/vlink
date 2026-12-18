@@ -262,7 +262,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
      * @param v3f Vector to format.
      * @return Reference to @p ostream.
      */
-    friend std::ostream& operator<<(std::ostream& ostream, const Vector3f& v3f) noexcept;
+    VLINK_EXPORT friend std::ostream& operator<<(std::ostream& ostream, const Vector3f& v3f) noexcept;
   };
 
   /**
@@ -295,7 +295,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
      * @param v3d Vector to format.
      * @return Reference to @p ostream.
      */
-    friend std::ostream& operator<<(std::ostream& ostream, const Vector3d& v3d) noexcept;
+    VLINK_EXPORT friend std::ostream& operator<<(std::ostream& ostream, const Vector3d& v3d) noexcept;
   };
 
   /**
@@ -537,6 +537,16 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
   [[nodiscard]] size_t get_reserved_size() const noexcept;
 
   /**
+   * @brief Expands quantised XYZ to @c float and copies the remaining fields unchanged.
+   *
+   * @param dst Non-overlapping output buffer with @c pack_size() + 6 bytes per point.
+   * @param offset Zero-based index of the first point.
+   * @param count Number of points to unpack.
+   * @return @c false for an unquantised cloud, null buffer or invalid range.
+   */
+  bool unpack_xyz(uint8_t* dst, size_t offset, size_t count) const noexcept;
+
+  /**
    * @brief Reads the first three @c float fields of point @p loop_index as XYZ.
    *
    * @param x Output X value.
@@ -754,6 +764,26 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
    * @return @c false on invalid arguments or capacity overflow.
    */
   bool fill_packed_data(const uint8_t* src_data, size_t _size) noexcept;
+
+  /**
+   * @brief Replaces the contents of an XYZ-only cloud from an array of @c float coordinates.
+   *
+   * @param points Source points in row order.
+   * @param _size Number of input points; must be non-zero and fit the reserved capacity.
+   * @return @c false on invalid arguments, schema mismatch or capacity overflow.
+   * @note Quantised clouds discard points outside the open extent, as in @c push_value_v3f().
+   */
+  bool fill_v3f(const Vector3f* points, size_t _size) noexcept;
+
+  /**
+   * @brief Replaces the contents of an XYZ-only cloud from an array of @c double coordinates.
+   *
+   * @param points Source points in row order.
+   * @param _size Number of input points; must be non-zero and fit the reserved capacity.
+   * @return @c false on invalid arguments, schema mismatch or capacity overflow.
+   * @note Quantised clouds discard points outside the open extent, as in @c push_value_v3d().
+   */
+  bool fill_v3d(const Vector3d* points, size_t _size) noexcept;
 
   /**
    * @brief Appends one point with the given field values (must match schema).
@@ -985,6 +1015,9 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
 
   template <typename T>
   static bool xyz_in_extent(T x, T y, T z, uint16_t extent) noexcept;
+
+  template <typename VectorT>
+  bool fill_xyz(const VectorT* points, size_t _size) noexcept;
 
   bool compress_protocol_xyz() noexcept;
 
@@ -1404,7 +1437,7 @@ inline uint64_t PointCloud::Protocol::get_size_num() noexcept {
   uint64_t key_shift = sizeof...(T) * 4;
 
   (
-      [&](auto type) {
+      [&key_shift, &target_num](auto type) {
         key_shift -= 4;
         target_num |= (static_cast<uint64_t>(sizeof(type)) & 0xF) << key_shift;
       }(T{}),
@@ -1420,7 +1453,7 @@ inline uint64_t PointCloud::Protocol::get_type_num() noexcept {
   uint64_t key_shift = sizeof...(T) * 4;
 
   (
-      [&](auto type) {
+      [&key_shift, &target_num](auto type) {
         key_shift -= 4;
         target_num |= (static_cast<uint64_t>(get_type<decltype(type)>()) & 0xF) << key_shift;
       }(T{}),

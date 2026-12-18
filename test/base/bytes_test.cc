@@ -167,6 +167,23 @@ TEST_SUITE("base-Bytes") {
     CHECK_EQ(b.data()[2], 0x03u);
   }
 
+  TEST_CASE("copies of zero-sized owned buffers never become pointer carriers") {
+    for (const auto size : {4U, 4096U}) {
+      Bytes owner = Bytes::create(size);
+      REQUIRE((size == 4U ? owner.shrink_to(0) : owner.resize(0)));
+
+      Bytes copy(owner);
+      Bytes assigned{1U};
+      assigned = owner;
+      Bytes view;
+      view.shallow_copy(owner);
+      CHECK(copy.empty());
+      CHECK(assigned.empty());
+      CHECK(view.empty());
+      CHECK_EQ(owner.capacity(), size);
+    }
+  }
+
   TEST_CASE("copy-assigning an empty view of the owned storage leaves no dangling pointer") {
     Bytes owner = Bytes::create(4096u);
     REQUIRE(owner.is_owner());
@@ -188,6 +205,7 @@ TEST_SUITE("base-Bytes") {
     CHECK_EQ(b.offset(), 0u);
     CHECK_FALSE(b.is_owner());
     CHECK(b.to_ptr<int>() == &sentinel);
+    CHECK(Bytes(b).to_ptr<int>() == &sentinel);
   }
 
   TEST_CASE("deep_copy produces independent owned copy") {
@@ -884,6 +902,24 @@ TEST_SUITE("base-Bytes") {
     CHECK_EQ(dst.data()[src.size() - 1], src.back());
   }
 
+  TEST_CASE("instance deep_copy reuses equal-sized heap storage with a non-zero offset") {
+    Bytes src = Bytes::create(Bytes::stack_size() + 16u, 4u);
+    std::memset(src.real_data(), 0xA5, src.offset());
+    fill_pattern(src);
+
+    Bytes dst = Bytes::create(src.size(), src.offset());
+    uint8_t* old_real = dst.real_data();
+    REQUIRE(dst.shrink_to(0u));
+    dst.deep_copy(src);
+
+    CHECK(dst.is_owner());
+    CHECK_EQ(dst.real_data(), old_real);
+    CHECK_EQ(dst.offset(), src.offset());
+    CHECK_EQ(dst.capacity(), src.size());
+    REQUIRE_EQ(dst.real_size(), src.real_size());
+    CHECK_EQ(std::memcmp(dst.real_data(), src.real_data(), src.real_size()), 0);
+  }
+
   TEST_CASE("instance deep_copy handles overlapping heap source by reallocating first") {
     Bytes dst = Bytes::create(Bytes::stack_size() + 32u);
     fill_pattern(dst);
@@ -1033,6 +1069,24 @@ TEST_SUITE("base-Bytes") {
 
     CHECK(owner.is_owner());
     CHECK_EQ(owner.size(), alias.size());
+  }
+
+  TEST_CASE("copy assignment preserves a prefixed alias when the owner has spare capacity") {
+    Bytes owner = Bytes::create(Bytes::stack_size() + 32u, 8u);
+    REQUIRE(owner.shrink_to(Bytes::stack_size() + 16u));
+    std::memset(owner.real_data(), 0xA5, owner.offset());
+    fill_pattern(owner);
+    Bytes expected(owner);
+
+    Bytes alias;
+    alias.shallow_copy(owner);
+    owner = alias;
+
+    CHECK(owner.is_owner());
+    CHECK_EQ(owner.offset(), expected.offset());
+    CHECK_EQ(owner.capacity(), expected.size());
+    REQUIRE_EQ(owner.real_size(), expected.real_size());
+    CHECK_EQ(std::memcmp(owner.real_data(), expected.real_data(), expected.real_size()), 0);
   }
 
   TEST_CASE("resize reserve and shrink_to are rejected on a non-owning alias") {

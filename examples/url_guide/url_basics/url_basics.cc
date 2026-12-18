@@ -92,7 +92,7 @@ int main() {
   show("dds://vehicle/speed?domain=42&depth=10&qos=sensor");
   show("ddsc://navigation/path?domain=1&qos=reliable");
   show("zenoh://robot/arm/joint1?domain=0&qos=sensor");
-  show("someip://4660/22136?groups=1|2&event=16&field=1");
+  show("someip://0x1234/0x5678/0x8010?groups=1|2#udp");
   show("mqtt://home/temperature?qos=1#tcp://192.168.1.100:1883");
   show("fdbus://audio/volume?event=level_changed#svc");
 

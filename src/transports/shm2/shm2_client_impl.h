@@ -24,9 +24,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
-#include <unordered_map>
-#include <utility>
 
 #include "./impl/ack_manager.h"
 #include "./impl/client_impl.h"
@@ -35,7 +34,7 @@
 namespace vlink {
 
 // Shm2ClientImpl
-class Shm2ClientImpl final : public ClientImpl, public AbstractNode {
+class Shm2ClientImpl final : public ClientImpl {
  public:
   using Object = Shm2Client;
   static constexpr uint8_t kImplType = kClient;
@@ -61,7 +60,7 @@ class Shm2ClientImpl final : public ClientImpl, public AbstractNode {
 
   bool is_connected() const override;
 
-  void detect_connected(ConnectCallback&& callback) override;
+  void enable_detect_timer() override;
 
   bool wait_for_connected(std::chrono::milliseconds timeout) override;
 
@@ -70,6 +69,7 @@ class Shm2ClientImpl final : public ClientImpl, public AbstractNode {
   Shm2Transport transport_;
   std::shared_ptr<Object> object_;
   AckManager ack_manager_;
+  std::atomic<uint64_t> impl_token_{0U};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(Shm2ClientImpl)
 };

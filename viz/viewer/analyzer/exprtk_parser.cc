@@ -29,6 +29,7 @@ namespace vlink::Exprtk {
 
 #ifdef VLINK_ENABLE_EXPRTK
 
+// Parser
 Parser::Parser(const std::string& expression, VariableList& variable_list) {
   symbol_table_.add_constants();
 

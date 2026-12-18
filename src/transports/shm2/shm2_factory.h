@@ -55,10 +55,11 @@
 #include "./base/sys_semaphore.h"
 #include "./base/utils.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./impl/calculate_sample.h"
 #include "./transports/shm2_transport.h"
 
-#define SHM2_USE_CUSTOM_SEQ 1
+#define VLINK_SHM2_USE_CUSTOM_SEQ 1
 
 namespace vlink {
 
@@ -93,6 +94,32 @@ struct Shm2ListenerContext final {
   }
 };
 
+struct Shm2NotifierContext final {
+  iox2_port_factory_event_t pf_storage{};
+  iox2_port_factory_event_h pf_handle{nullptr};
+  iox2_notifier_t notifier_storage{};
+  iox2_notifier_h notifier{nullptr};
+  std::mutex mtx;
+
+  Shm2NotifierContext() = default;
+
+  Shm2NotifierContext(const Shm2NotifierContext&) = delete;
+
+  Shm2NotifierContext& operator=(const Shm2NotifierContext&) = delete;
+
+  ~Shm2NotifierContext() {
+    if (notifier) {
+      iox2_notifier_drop(notifier);
+      notifier = nullptr;
+    }
+
+    if (pf_handle) {
+      iox2_port_factory_event_drop(pf_handle);
+      pf_handle = nullptr;
+    }
+  }
+};
+
 class Shm2Factory final : public AbstractFactory<ShmID2> {
  public:
   using DetectCallback = Function<void()>;
@@ -112,7 +139,7 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
 
  public:
   static constexpr size_t get_loaned_offset() {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
     return sizeof(uint64_t) + sizeof(uint64_t);
 #else
     return sizeof(uint64_t);
@@ -122,7 +149,7 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   static constexpr size_t get_loaned_alignment() { return sizeof(uint64_t); }
 
   static void write_header(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq) {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
     std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
     std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
 #else
@@ -132,20 +159,16 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   }
 
   static void write_data(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq, const Bytes& data) {
-#if SHM2_USE_CUSTOM_SEQ
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), &seq, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t) + sizeof(uint64_t), data.data(), data.size());
-#else
-    (void)seq;
-    std::memcpy(loaned_ptr, &channel, sizeof(uint64_t));
-    std::memcpy(loaned_ptr + sizeof(uint64_t), data.data(), data.size());
-#endif
+    write_header(loaned_ptr, channel, seq);
+
+    if VLIKELY (!data.empty()) {
+      std::memcpy(loaned_ptr + get_loaned_offset(), data.data(), data.size());
+    }
   }
 
   static void read_data(const uint8_t* loaned_ptr, uint64_t payload_size, uint64_t& channel, uint64_t& seq,
                         Bytes& data) {
-#if SHM2_USE_CUSTOM_SEQ
+#if VLINK_SHM2_USE_CUSTOM_SEQ
 
     if VUNLIKELY (payload_size < sizeof(uint64_t) + sizeof(uint64_t)) {
       return;
@@ -277,17 +300,7 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   void process_message();
-
-  void start();
-
-  void stop();
 
   bool has_clients() const;
 
@@ -298,9 +311,10 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
   bool reply(uint64_t channel, const Bytes& resp_data);
 
  private:
+  [[nodiscard]] bool can_receive_locked();
+
   alignas(64) std::atomic<uint64_t> seq_{0};
-  std::atomic_bool is_suspend_{false};
-  std::atomic_bool is_offering_{false};
+  std::atomic_bool quit_flag_{false};
 
   iox2_port_factory_request_response_t pf_storage_{};
   iox2_port_factory_request_response_h pf_handle_{nullptr};
@@ -318,7 +332,6 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
   iox2_notifier_h notifier_{nullptr};
 
   std::mutex mtx_;
-  std::mutex receive_mtx_;
 
   struct ServerLoanEntry {
     std::unique_ptr<iox2_response_mut_t> storage;
@@ -349,7 +362,8 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
   bool release(const Bytes& bytes);
 
   bool call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            uint64_t* seq_out = nullptr, bool dispatch = true);
+            uint64_t* seq_out = nullptr, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
   void remove_response_callback(uint64_t seq);
 
@@ -376,17 +390,20 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
   std::shared_ptr<Shm2ListenerContext> listener_ctx_;
 
   std::mutex mtx_;
-  struct ResponseCallback final {
+
+  struct PendingCall final {
+    iox2_pending_response_t storage{};
+    iox2_pending_response_h handle{nullptr};
     NodeImpl* owner{nullptr};
-    bool dispatch{true};
+    uint64_t token{0U};
     NodeImpl::MsgCallback callback;
+    AckManager::RequestPtr ack;
+    bool dispatch{true};
   };
-  std::unordered_map<uint64_t, ResponseCallback> callbacks_;
 
-  std::unordered_map<uint64_t, iox2_pending_response_t> pending_storage_map_;
-  std::unordered_map<uint64_t, iox2_pending_response_h> pending_map_;
+  std::unordered_map<uint64_t, PendingCall> pending_calls_;
 
-  Function<void()> req_notifier_fn_;
+  std::shared_ptr<Shm2NotifierContext> req_notifier_ctx_;
 
   struct ClientLoanEntry {
     std::unique_ptr<iox2_request_mut_t> storage;
@@ -422,7 +439,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
  private:
   void detect_subscribers();
 
-  void discovery_subscribers(size_t count);
+  void discovery_subscribers(size_t count, uint64_t hash);
 
   void notify_and_wait(size_t recipients);
 
@@ -430,6 +447,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
   std::atomic_bool has_detect_timer_{false};
   std::atomic_bool last_has_subscribers_{false};
   size_t last_subscriber_count_{0};
+  uint64_t last_subscriber_hash_{0};
   std::atomic_bool quit_flag_{false};
 
   iox2_port_factory_pub_sub_t pf_storage_{};
@@ -450,6 +468,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
 
   uint32_t notify_every_{1};
   std::atomic<uint32_t> notify_counter_{0};
+  std::mutex notifier_mtx_;
   std::mutex connection_mtx_;
 
   std::optional<SysSemaphore> sem_;
@@ -471,26 +490,15 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
 
   std::any get_native_handle() const override;
 
-  bool suspend();
-
-  bool resume();
-
-  bool is_suspend() const;
-
   void process_message(MessageLoop* message_loop = nullptr, bool can_use_stack_sample = false);
 
   void subscribe();
 
   void unsubscribe();
 
-  void set_latency_and_lost_enabled(bool enable);
-
-  bool is_latency_and_lost_enabled() const;
-
-  const CalculateSample& get_calculate_sample() const;
+  CalculateSample calc_sample{false};
 
  private:
-  std::atomic_bool is_suspend_{false};
   std::atomic_bool is_subscribed_{false};
 
   iox2_port_factory_pub_sub_t pf_storage_{};
@@ -508,9 +516,6 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
   std::shared_ptr<Shm2ListenerContext> listener_ctx_;
 
   std::optional<SysSemaphore> sem_;
-
-  std::atomic_bool is_latency_and_lost_enabled_{false};
-  CalculateSample calc_sample_;
 };
 
 }  // namespace vlink

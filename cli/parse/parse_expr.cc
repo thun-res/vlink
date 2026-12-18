@@ -76,6 +76,7 @@ struct ExprContext::Impl final {
   std::vector<vlink::ExprtkExpression> expressions;
 };
 
+// ExprContext
 bool ExprContext::compile(const std::vector<std::string>& field_specs, const std::vector<std::string>& expr_strings,
                           bool warn_collisions) {
   compiled_ = false;

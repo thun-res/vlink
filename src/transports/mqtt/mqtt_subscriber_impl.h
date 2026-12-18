@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/subscriber_impl.h"
 #include "./mqtt_factory.h"
@@ -44,6 +43,12 @@ class MqttSubscriberImpl final : public SubscriberImpl {
 
   void deinit() override;
 
+  bool suspend() override;
+
+  bool resume() override;
+
+  bool is_suspend() const override;
+
   const Transport* get_transport() const override;
 
   const AbstractNode* get_abstract_node() const override;
@@ -61,7 +66,7 @@ class MqttSubscriberImpl final : public SubscriberImpl {
   MqttTransport transport_;
   std::shared_ptr<Object> object_;
 
-  std::atomic_bool is_latency_and_lost_enabled_{false};
+  CalculateSample::Tracking tracking_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(MqttSubscriberImpl)
 };

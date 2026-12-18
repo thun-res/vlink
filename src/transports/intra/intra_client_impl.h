@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -59,6 +60,7 @@ class IntraClientImpl final : public ClientImpl {
   IntraType type_{IntraType::kQueue};
   IntraTransport transport_;
   std::shared_ptr<Object> object_;
+  std::atomic<uint64_t> impl_token_{0U};
   AckManager ack_manager_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(IntraClientImpl)

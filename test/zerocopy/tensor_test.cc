@@ -864,6 +864,20 @@ TEST_SUITE("zerocopy-Tensor") {
     }
   }
 
+  TEST_CASE("check_bool_data checks every byte between vector boundaries") {
+    uint8_t data[65]{};
+
+    for (size_t size : {16u, 31u, 32u, 33u, 47u, 63u, 64u, 65u}) {
+      REQUIRE(zerocopy::Tensor::check_bool_data(data, size));
+
+      for (size_t i = 0; i < size; ++i) {
+        data[i] = 2;
+        CHECK_FALSE(zerocopy::Tensor::check_bool_data(data, size));
+        data[i] = 1;
+      }
+    }
+  }
+
   TEST_CASE("is_valid returns false when data is null or size is zero") {
     zerocopy::Tensor t;
     CHECK_FALSE(t.is_valid());

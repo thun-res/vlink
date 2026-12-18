@@ -257,6 +257,10 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
       impl->dispatched.store(true, std::memory_order_release);
     }
 
+    if VUNLIKELY (impl->cancellation_token.is_cancellation_requested()) {
+      return;
+    }
+
     if (config.schedule_timeout_ms > 0) {
       auto now = std::chrono::steady_clock::now();
       auto wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - submit_time).count();

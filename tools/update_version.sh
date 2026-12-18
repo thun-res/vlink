@@ -89,9 +89,14 @@ echo -e "\n=== UPDATE VERSION ($CUR_VER -> $NEW_VER) ===\n"
     fi
     grep -qxF "pkgver=$NEW_VER" "$ARCH_RECIPE"
     grep -qxF "Package: $NEW_RUNTIME" "$DEB_CONTROL"
+    head -n 1 "$DEB_CHANGELOG" | grep -qF "vlink ($NEW_VER-"
     grep -q "^Version:[[:space:]]*${NEW_VER//./\\.}$" "$RPM_SPEC"
 )
 [ $? -eq 0 ] || exit 1
+echo "  $ARCH_RECIPE"
+echo "  $DEB_CONTROL"
+echo "  $DEB_CHANGELOG"
+echo "  $RPM_SPEC"
 
 for r in "$README_CN" "$README_EN"; do
     _update_file "$r" sed -E "s#(badge/version-v)[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.svg)#\1${NEW_VER}\2#g" || exit 1

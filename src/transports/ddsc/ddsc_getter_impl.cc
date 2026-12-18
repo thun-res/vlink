@@ -39,16 +39,7 @@ void DdscGetterImpl::ReaderListener::on_data_available(NodeImpl* impl, dds_entit
   auto* message_loop = instance->get_message_loop();
 
   if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
-    DdscFactory::ReadMessage msg;
-
-    while (DdscFactory::take_data(reader, msg)) {
-      DdscFactory::release_data(reader, msg);
-
-      if VUNLIKELY (instance->quit_flag_.load(std::memory_order_acquire)) {
-        break;
-      }
-    }
-
+    DdscFactory::discard_data(reader, *instance, instance->quit_flag_);
     return;
   }
 
@@ -57,30 +48,25 @@ void DdscGetterImpl::ReaderListener::on_data_available(NodeImpl* impl, dds_entit
   }
 
   if (message_loop) {
-    instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->process_message(reader);
-    });
+    instance->post_to_message_loop([instance, reader]() { instance->process_message(reader, true); });
   } else {
-    instance->process_message(reader);
+    instance->process_message(reader, false);
   }
 }
 
 // DdscGetterImpl
 DdscGetterImpl::DdscGetterImpl(const DdscTransport& transport) : transport_(transport) {}
 
-void DdscGetterImpl::process_message(dds_entity_t reader) {
+void DdscGetterImpl::process_message(dds_entity_t reader, bool from_loop) {
   if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
     return;
   }
 
   DdscFactory::ReadMessage msg;
 
-  while (DdscFactory::take_data(reader, msg)) {
-    if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
+  while (!quit_flag_.load(std::memory_order_acquire) && !(from_loop && !msg.has_buffered() && !get_message_loop()) &&
+         DdscFactory::take_data(reader, msg)) {
+    if VUNLIKELY (quit_flag_.load(std::memory_order_acquire) || has_suspend.load(std::memory_order_acquire)) {
       DdscFactory::release_data(reader, msg);
       break;
     }
@@ -90,7 +76,7 @@ void DdscGetterImpl::process_message(dds_entity_t reader) {
       continue;
     }
 
-    if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+    if VUNLIKELY (calc_sample_.is_enabled()) {
       last_latency_.store(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano, false) - msg.timestamp,
                           std::memory_order_relaxed);
 
@@ -116,7 +102,7 @@ void DdscGetterImpl::init() {
     VLOG_F("Create topic failed: ", transport_.topic, ".");
   }
 
-  subscriber_ = DdscFactory::create_subscriber(kSubscriber, transport_, participant_.get());
+  subscriber_ = DdscFactory::create_subscriber(kSubscriber, transport_, participant_.get(), get_network_priority());
 
   if VUNLIKELY (!subscriber_) {
     VLOG_F("Create subscriber failed.");
@@ -141,6 +127,8 @@ void DdscGetterImpl::deinit() {
   topic_.reset();
   participant_.reset();
   callback_ = {};
+  last_latency_.store(0, std::memory_order_relaxed);
+  calc_sample_.reset_sequence();
 }
 
 bool DdscGetterImpl::suspend() {
@@ -191,16 +179,12 @@ bool DdscGetterImpl::listen(MsgCallback&& callback) {
   return true;
 }
 
-void DdscGetterImpl::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
+void DdscGetterImpl::set_latency_and_lost_enabled(bool enable) { calc_sample_.set_enabled(enable); }
 
-bool DdscGetterImpl::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
+bool DdscGetterImpl::is_latency_and_lost_enabled() const { return calc_sample_.is_enabled(); }
 
 int64_t DdscGetterImpl::get_latency() const {
-  if (!is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+  if (init_state.load(std::memory_order_acquire) != InitState::kReady || !calc_sample_.is_enabled()) {
     return 0;
   }
 
@@ -208,11 +192,11 @@ int64_t DdscGetterImpl::get_latency() const {
 }
 
 SampleLostInfo DdscGetterImpl::get_lost() const {
-  if (!is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+  if (init_state.load(std::memory_order_acquire) != InitState::kReady || !calc_sample_.is_enabled()) {
     return SampleLostInfo();
   }
 
-  return SampleLostInfo{calc_sample_.get_total(), calc_sample_.get_lost()};
+  return calc_sample_.get_info();
 }
 
 }  // namespace vlink

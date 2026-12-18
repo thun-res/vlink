@@ -177,6 +177,7 @@ static osg::Vec4d perception_value_color(double value, double min_value, double 
 
 #endif
 
+// PerceptionDialog
 PerceptionDialog::PerceptionDialog(QWidget* parent) : QDialog(parent), ui(new Ui::PerceptionDialog) {
   window_ = MainWindow::get_instance();
 
@@ -418,7 +419,7 @@ PerceptionDialog::PerceptionDialog(QWidget* parent) : QDialog(parent), ui(new Ui
 
   auto data_callback = [this](const vlink::ProxyAPI::Data& proxy_data) {
     {
-      std::lock_guard lock(data_mutex_);
+      std::lock_guard lock(data_mtx_);
 
       if (data_callback_) {
         data_callback_(proxy_data);
@@ -454,19 +455,19 @@ PerceptionDialog::PerceptionDialog(QWidget* parent) : QDialog(parent), ui(new Ui
   };
 
   if (window_) {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = std::move(data_callback);
   }
 }
 
 PerceptionDialog::~PerceptionDialog() {
   if (window_) {
-    std::lock_guard lock(window_->data_mutex_);
+    std::lock_guard lock(window_->data_mtx_);
     window_->data_callback_ = nullptr;
   }
 
   {
-    std::lock_guard lock(data_mutex_);
+    std::lock_guard lock(data_mtx_);
     data_callback_ = nullptr;
   }
 
@@ -907,7 +908,7 @@ std::unordered_map<std::string, PerceptionDialog::UrlContext> PerceptionDialog::
 
   const auto& selected_items = window_->ui->treeWidget_url->selectedItems();
 
-  std::lock_guard lock(window_->data_mutex_);
+  std::lock_guard lock(window_->data_mtx_);
 
   for (const auto& item : selected_items) {
     const QString url = item->text(1);
@@ -1396,6 +1397,7 @@ void PerceptionDialog::render_layer(const std::string& geode_key, const std::str
         grid.origin_x = layer.grid.origin_x;
         grid.origin_y = layer.grid.origin_y;
         grid.origin_z = layer.grid.origin_z;
+        grid.origin_yaw = layer.grid.origin_yaw;
         grid.resolution = layer.grid.resolution;
         grid.width = layer.grid.width;
         grid.height = layer.grid.height;

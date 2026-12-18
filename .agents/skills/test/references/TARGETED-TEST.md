@@ -24,7 +24,7 @@ ctest --test-dir "$BUILD_DIR" --output-on-failure \
 ```bash
 "$BUILD_DIR/output/bin/vlink-test" --test-suite="dds-*"
 "$BUILD_DIR/output/bin/vlink-test" --test-case="*round*"
-"$BUILD_DIR/output/bin/vlink-test" -tse="someip-*"
+"$BUILD_DIR/output/bin/vlink-test" -tse="vsomeip-*"
 ```
 
 Windows 程序位于 `$BuildDir/output/bin/vlink-test.exe`,参数一致。
@@ -39,7 +39,7 @@ Windows 程序位于 `$BuildDir/output/bin/vlink-test.exe`,参数一致。
   锁;`--test-case` 只能直接运行测试程序。
 - 直接运行测试程序不具备平台 runner 的单 suite 超时、完整排除项和
   Proxy 生命周期保障,必须在结果中说明。
-- SOME/IP 测试依赖外部守护进程。缺失时可以按用户要求排除,但必须报告
-  未覆盖范围。
+- `someip-*`（OpenSOMEIP 默认后端）无需外部守护进程；仅 `vsomeip-*` 依赖外部
+  vsomeip 运行环境/守护进程，缺失时可按用户要求排除，但必须报告未覆盖范围。
 - 先检查匹配数量;零用例不得判定为通过。定向运行通过只代表实际匹配的
   用例通过。

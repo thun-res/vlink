@@ -10,7 +10,7 @@
 
 随着自动驾驶与具身智能产业的快速发展，车载与机器人系统对进程间通信（IPC）中间件的性能、可靠性与可移植性提出了前所未有的高要求。现有主流方案——包括 ROS2、eProsima Fast-DDS、SOME/IP 等——在传输后端绑定、API 复杂度、序列化开销、调试工具链完整性等方面均存在明显短板。国内自动驾驶与智能机器人产业的崛起，也对中间件的国产化、自主可控提出了迫切诉求。
 
-本文以开源项目 VLink 为研究对象，深入分析其产生背景、核心设计理念、体系结构与关键技术。VLink 以"一套极简的 API，多种传输，业务代码低成本切换"为核心目标，提供事件（Event）、方法（Method）、字段（Field）三种通信模型共六种通信原语（Publisher、Subscriber、Server、Client、Getter、Setter），支持 intra、shm、shm2、dds、ddsc、ddsr、zenoh、someip、mqtt、fdbus 共 10 种传输后端，并内置零拷贝、安全加密、多格式序列化、消息录制、实时发现监控、CLI 工具链等完整的工程能力。本文从行业背景、痛点剖析、架构设计、技术优势、横向对比、性能分析、开发效率与调试工具等维度展开系统论述，力图为自动驾驶与具身智能领域的中间件选型与设计提供参考。
+本文以开源项目 VLink 为研究对象，深入分析其产生背景、核心设计理念、体系结构与关键技术。VLink 以"一套极简的 API，多种传输，业务代码低成本切换"为核心目标，提供事件（Event）、方法（Method）、字段（Field）通信模型与对应原语（Publisher、Subscriber、Server、Client、Getter、Setter），支持 intra、shm、shm2、dds、ddsc、ddsr、zenoh、someip、vsomeip、mqtt、fdbus 等多种传输后端，并内置零拷贝、安全加密、多格式序列化、消息录制、实时发现监控、CLI 工具链等完整的工程能力。本文从行业背景、痛点剖析、架构设计、技术优势、横向对比、性能分析、开发效率与调试工具等维度展开系统论述，力图为自动驾驶与具身智能领域的中间件选型与设计提供参考。
 
 **关键词：** 中间件；进程间通信；自动驾驶；具身智能；DDS；ROS2；零拷贝；国产化；VLink
 
@@ -445,7 +445,8 @@ VLink 通过 URL 前缀选择传输后端，同一套业务代码可以在不同
 | `shm2://`   | Iceoryx2          | 同机跨进程     | 条件支持（transport loan） | 极高 | 次代共享内存方案 |
 | `ddsr://`   | RTI Connext DDS   | 跨机器         | 否     | 高     | 高可靠性工业级场景            |
 | `zenoh://`  | Zenoh 协议        | 跨机/云边      | 条件   | 高     | IoT 边缘节点通信              |
-| `someip://` | vsomeip SOME/IP   | 车载以太网     | 否     | 高     | 车载 ECU 服务化通信           |
+| `someip://` / `osomeip://` | OpenSOMEIP SOME/IP | 车载以太网 | 否 | 高 | 车载 ECU 服务化通信（默认） |
+| `vsomeip://` | vsomeip SOME/IP | 车载以太网 | 否 | 高 | 车载 ECU 服务化通信（兼容） |
 | `fdbus://`  | FDBus IPC         | 同机           | 否     | 高     | QNX、Android 和 Linux 同机 IPC |
 | `mqtt://`   | MQTT (Paho C)     | 跨网络/云端    | 否     | 中     | IoT 传感器桥接、云端消息      |
 
@@ -455,7 +456,7 @@ VLink 通过 URL 前缀选择传输后端，同一套业务代码可以在不同
 
 ### 7.4 序列化体系
 
-序列化是通信中间件性能的关键瓶颈之一。VLink 通过编译期静态分派实现了对 15 种序列化类型的统一支持，而无需运行时类型判断的开销：
+序列化是通信中间件性能的关键瓶颈之一。VLink 通过编译期静态分派实现了对多种序列化类型的统一支持，而无需运行时类型判断的开销：
 
 | 类型常量             | 对应 C++ 类型                                   | 适用场景                            |
 | -------------------- | ----------------------------------------------- | ----------------------------------- |
@@ -646,7 +647,7 @@ auto pub_zenoh = vlink::Publisher<MySensor>::create_unique("zenoh://sensor/camer
 
 // SOME/IP 使用数值型 service/instance 以及 event/group 等协议标识
 auto pub_someip = vlink::Publisher<MySensor>::create_unique(
-    "someip://0x1234/0x5678?groups=0x1&event=0x10");
+    "someip://0x1234/0x5678/0x8010");
 ```
 
 这些代码的业务逻辑保持一致，主要变化是 URL scheme 及后端特定参数。其中 `intra://`、`shm://`、`dds://` 为稳定后端，`someip://` 和 `zenoh://` 目前为 Beta 状态。在大型系统中，传输协议的选择可以通过配置文件动态注入，实现业务代码层面的零修改切换。
@@ -816,7 +817,7 @@ VLink 提供了多层语言互操作能力：
 
 **Proxy API（proxy_api.h）**：面向代理进程的监控接口，用于在不修改业务进程代码的情况下对通信流量进行旁路监控。
 
-**零拷贝数据容器（zerocopy/）**：提供 `CameraFrame`、`PointCloud`、`RawData`、`AudioFrame`、`OccupancyGrid`、`ObjectArray`、`Tensor` 共 7 类领域特定的零拷贝容器，支持从 C 语言直接访问数据指针。
+**零拷贝数据容器（zerocopy/）**：提供 `CameraFrame`、`PointCloud`、`RawData`、`AudioFrame`、`OccupancyGrid`、`ObjectArray`、`Tensor`、`ProxyData`、`FastBuffer` 共 9 类领域特定的零拷贝容器，支持从 C 语言直接访问数据指针。
 
 ---
 
@@ -836,11 +837,11 @@ ROS2 要求使用 `rclcpp::Node` 基类，节点必须在 ROS 执行器（Execut
 
 **序列化支持**
 
-ROS2 使用 `.msg` 格式定义消息类型，序列化为 CDR，与 Protobuf/FlatBuffers 的集成需要手动封装。VLink 原生支持 15 种序列化格式，无需格式转换。
+ROS2 使用 `.msg` 格式定义消息类型，序列化为 CDR，与 Protobuf/FlatBuffers 的集成需要手动封装。VLink 原生支持多种序列化格式，无需格式转换。
 
 **传输灵活性**
 
-ROS2 通过 rmw 层支持多种 DDS 实现，但切换需要重新编译并更新环境变量，且传输协议种类有限（主要为 DDS）。VLink 通过 URL 前缀支持 10 种传输后端，切换无需重新编译。
+ROS2 通过 rmw 层支持多种 DDS 实现，但切换需要重新编译并更新环境变量，且传输协议种类有限（主要为 DDS）。VLink 通过 URL 前缀支持多种传输后端，切换无需重新编译。
 
 **依赖规模**
 
@@ -866,7 +867,7 @@ ROS2 生态中有 foxglove_bridge 等项目可将 ROS2 数据桥接到 Foxglove 
 
 ### 10.3 VLink 与 SOME/IP 的对比
 
-SOME/IP 是车载以太网的核心通信协议，VLink 在 someip:// 传输后端下兼容 SOME/IP 协议，可与现有车载 ECU 进行互通。
+SOME/IP 是车载以太网的核心通信协议，VLink 通过 `someip://`（默认 OpenSOMEIP）与 `vsomeip://`（兼容 vsomeip3）双后端兼容 SOME/IP 协议，可与现有车载 ECU 进行互通。
 
 对比维度：
 - **吞吐量**：SOME/IP 设计之初面向控制信号（小数据量高频次），对于大数据量（相机原始帧）性能不佳；VLink 可以在需要大数据量时自动选择 shm:// 或 dds://。
@@ -888,10 +889,10 @@ Zenoh 是新兴的云边一体通信协议，VLink 在 zenoh:// 后端下兼容 
 
 | 评估维度           | VLink                  | ROS2                     | Fast-DDS          | SOME/IP             | Zenoh                |
 | ------------------ | ---------------------- | ------------------------ | ----------------- | ------------------- | -------------------- |
-| 多传输后端支持     | 支持（10 种 scheme）   | 部分（以 DDS 为主）      | 不支持（仅 DDS）  | 不支持（仅 SOME/IP）| 部分                 |
+| 多传输后端支持     | 支持（多 scheme）      | 部分（以 DDS 为主）      | 不支持（仅 DDS）  | 不支持（仅 SOME/IP）| 部分                 |
 | 极简 API           | 支持                   | 部分（需继承 Node）      | 不支持（API 复杂）| 不支持（协议复杂）  | 支持                 |
 | 零拷贝支持         | 条件支持（SHM loan / Intra 共享指针直达路径） | 部分（intra-process） | 部分 | 不支持 | 部分（实验性） |
-| 多序列化格式支持   | 支持（15 种）          | 部分（CDR 为主）         | 部分（CDR）       | 不支持              | 不支持（raw bytes）  |
+| 多序列化格式支持   | 支持（多格式）         | 部分（CDR 为主）         | 部分（CDR）       | 不支持              | 不支持（raw bytes）  |
 | 实时性保障         | 支持                   | 部分                     | 支持              | 支持                | 支持                 |
 | 调试工具链         | 支持                   | 支持（生态丰富）         | 部分              | 部分                | 部分                 |
 | Web 可视化集成     | 支持（Foxglove+Rerun） | 部分（foxglove_bridge）  | 不支持            | 不支持              | 不支持               |
@@ -947,7 +948,7 @@ VLink 的延迟特性取决于所选传输后端：
 | `intra://` | 线程调度、队列实现、消息对象生命周期 | 同进程控制回路与单元测试 |
 | `shm://` | RouDi 配置、共享内存池大小、消息大小、消费者处理速度 | 同机跨进程大数据传输 |
 | `dds://` / `ddsc://` | QoS、网络拓扑、MTU、序列化、系统负载 | 跨机器分布式通信 |
-| `someip://` | vsomeip 配置、服务发现、以太网带宽、ECU 调度 | 车载服务化通信 |
+| `someip://` / `vsomeip://` | OpenSOMEIP / vsomeip 配置、服务发现、以太网带宽、ECU 调度 | 车载服务化通信 |
 | `zenoh://` | peer/client/router 模式、路由器部署、网络质量、是否启用 SHM | 云边协同与边缘节点通信 |
 
 **吞吐量特性：**
@@ -955,7 +956,7 @@ VLink 的延迟特性取决于所选传输后端：
 对于大数据量传输（如 4K 相机帧，约 12 MB/帧，30 fps = 360 MB/s）：
 - `intra://` 的共享 `IntraDataType` 专用路径与直接写 `shm://` transport loan 的路径可减少大块额外复制；实际吞吐受消息构造、调度与硬件影响，须实测
 - `dds://`：受目标网络有效吞吐、QoS、序列化和 CPU 开销共同限制
-- `someip://`：受限于车载以太网带宽（通常 100 Mbps - 1 Gbps）
+- `someip://` / `vsomeip://`：受限于车载以太网带宽（通常 100 Mbps - 1 Gbps）
 
 ### 11.4 跨传输后端性能对比
 
@@ -1128,7 +1129,7 @@ lib.vlink_publish(pub, data, 4)
 | Publisher / Subscriber     | ✅    | ✅          | ✅     |
 | Client / Server（RPC）     | ✅    | ✅          | ✅     |
 | Setter / Getter            | ✅    | ✅          | ✅     |
-| 全部 10 种传输后端          | ✅    | ✅          | ✅     |
+| 全部传输后端                | ✅    | ✅          | ✅     |
 | MessageLoop / Timer        | ✅    | ✅          | —     |
 | BagWriter / BagReader      | ✅    | ✅          | —     |
 | DiscoveryViewer            | ✅    | ✅          | —     |
@@ -1173,13 +1174,13 @@ target_link_libraries(my_target PRIVATE vlink::vlink vlink::shm vlink::dds)
 
 VLink 遵循 Unix 哲学，将每个调试功能封装为独立的可执行程序，彼此职责清晰、部署灵活，与 ROS2 单一 `ros2` 命令的子命令树形成鲜明对比。独立可执行程序的设计带来三方面工程收益：单个工具可独立裁剪与升级、便于按部署环境差异化分发、避免单一巨型命令带来的依赖耦合。
 
-VLink CLI 工具链由 10 个独立可执行程序构成，覆盖从系统诊断、运行时发现、实时监控，到数据管理与序列化调试、性能基准测试的全链路需求：
+VLink CLI 工具链由 11 个独立可执行程序构成，覆盖从系统诊断、运行时发现、实时监控、服务编排，到数据管理与序列化调试、性能基准测试的全链路需求：
 
 ![CLI 工具链概览](images/foreword-cli-tools-table.png)
 
 > **图 13-1**：VLink CLI 工具链全景
 
-所有工具均采用 `argparse` 库统一解析命令行参数，支持 `-h/--help` 自动生成帮助文档，并通过编译宏自动植入版本号。需要节点发现的工具（`vlink-list`、`vlink-monitor`、`vlink-parse` 等）内部依赖基于 UDP 组播的运行时发现机制进行拓扑感知，跨机器场景下需确保相关组播路由已正确配置。下文按职责对十个工具的定位与代表性能力做提纲式说明。
+所有工具均采用 `argparse` 库统一解析命令行参数，支持 `-h/--help` 自动生成帮助文档，并通过编译宏自动植入版本号。需要节点发现的工具（`vlink-list`、`vlink-monitor`、`vlink-parse` 等）内部依赖基于 UDP 组播的运行时发现机制进行拓扑感知，跨机器场景下需确保相关组播路由已正确配置。下文按职责对十一个工具的定位与代表性能力做提纲式说明。
 
 | 工具          | 定位                                                         |
 | ------------- | ------------------------------------------------------------ |
@@ -1193,6 +1194,7 @@ VLink CLI 工具链由 10 个独立可执行程序构成，覆盖从系统诊断
 | `vlink-eproto`| Protobuf 动态发布/订阅调试（免预编译）                       |
 | `vlink-efbs`  | FlatBuffers 动态发布/订阅调试（免预编译）                    |
 | `vlink-bench` | 发布/订阅链路矩阵化性能基准测试与报告生成                     |
+| `vlink-launcher` | 模块/进程编排器与实时运维控制台（TOML/DAG/看门狗/热启停/TUI） |
 
 **环境诊断与连通性自检（vlink-check）。** `vlink-check` 提供 `diag`、`env`、`test` 三个子命令，分别覆盖环境健康诊断、关键环境变量查询与通信模型连通性自检。`diag` 逐项检查本机网络配置、组播路由、磁盘空间、系统资源以及 VLink 关联进程的在线状态，每项输出 `[PASS]`/`[WARN]`/`[FAIL]`，并以 FAIL 项总数作为退出码，便于 CI 自动化集成；`test` 覆盖 `intra://` 并按编译开关与外部依赖状态尝试各已启用传输的 Event / Method / Field 连通性，缺少守护进程或 Broker 时对应项以 WARN/FAIL 形式暴露。
 
@@ -1218,7 +1220,7 @@ vlink-monitor -i sensor -lo         # 过滤含 sensor 的 URL，开启详细与
 vlink-monitor --plain > monitor.log # 纯文本输出，适合脚本/日志集成
 ```
 
-**数据管理（vlink-bag）。** `vlink-bag` 是 VLink 数据管理工具链的核心，提供 `info`、`record`、`play`、`clone`、`check`、`reindex`、`fix`、`tag` 共 8 个子命令，覆盖 Bag 文件从录制、回放、克隆转换、完整性校验、索引重建、损坏修复到元数据标注的完整生命周期。其中 `record` 支持按 URL/关键字过滤、压缩、按大小或时间分包、内存队列上限控制等生产级录制维度；`play` 支持相对/本地/UTC 多种时间基准的区间过滤、速率控制与循环回放。
+**数据管理（vlink-bag）。** `vlink-bag` 是 VLink 数据管理工具链的核心，提供 `info`、`record`、`play`、`clone`、`merge`、`check`、`reindex`、`fix`、`tag` 共 9 个子命令，覆盖 Bag 文件从录制、回放、克隆转换、合并、完整性校验、索引重建、损坏修复到元数据标注的完整生命周期。其中 `record` 支持按 URL/关键字过滤、压缩、按大小或时间分包、内存队列上限控制等生产级录制维度；`play` 支持相对/本地/UTC 多种时间基准的区间过滤、速率控制与循环回放。
 
 ```bash
 vlink-bag record /tmp/output.vdb -p          # 录制全部话题并压缩存储
@@ -1268,7 +1270,7 @@ vlink-bench run --preset full --report html,csv,json -o /tmp/bench-full
 
 ### 13.2 性能剖析器（CpuProfiler）
 
-可观测性不仅体现在外部工具，也内建于运行时本身。VLink 在每个节点内部集成了轻量级 CPU 性能剖析器（CpuProfiler），除非定义 `VLINK_DISABLE_PROFILER`，否则随节点自动启用，通过 `get_cpu_usage()` 即可查询当前节点的 CPU 使用率：
+可观测性不仅体现在外部工具，也内建于运行时本身。VLink 在每个节点内部集成了轻量级 CPU 性能剖析器（CpuProfiler），默认关闭以保持零采样开销；在未定义 `VLINK_DISABLE_PROFILER` 构建且运行时设置环境变量 `VLINK_PROFILER_ENABLE=1` 后，可通过 `get_cpu_usage()` 查询当前节点的 CPU 使用率（未启用时返回 `-1.0`）：
 
 ```cpp
 vlink::Publisher<MySensor> pub("shm://sensor/camera");
@@ -1373,7 +1375,7 @@ WebViz 的扩展点主要是 JSON 消息映射：用户可以把 VLink 原生消
 
 性能基准测试是中间件选型决策的核心依据，也是评估工程可行性的客观基础。本章给出 VLink 主要传输后端的延迟、吞吐量与横向对比测试口径，不嵌入未经固定版本和固定环境验证的静态数值。实际选型时应使用 `vlink-bench` 在目标硬件、目标构建选项和目标网络拓扑下生成报告，并在报告中记录版本、依赖、内核参数与运行命令。
 
-[VLink 2.4.0 与 ROS 2 Humble 基准评测报告](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html)记录了同一台 Ryzen 7 5800X 主机上的进程内与跨进程通信延迟、吞吐量和资源占用，并列出两侧使用的底层库版本及测试配置。
+[VLink 2.5.0 与 ROS 2 Humble 基准评测报告](https://thun-res.github.io/vlink/perf/vlink_vs_ros2_report.html)记录了同一台 Ryzen 7 5800X 主机上的进程内与跨进程通信延迟、吞吐量和资源占用，并列出两侧使用的底层库版本及测试配置。
 
 **测试场景的现实意义**
 
@@ -1399,7 +1401,7 @@ WebViz 的扩展点主要是 JSON 消息映射：用户可以把 VLink 原生消
 | 内存               | 64 GB DDR5-6000                                   |
 | 网络               | 千兆以太网（跨机测试）                            |
 | 编译器             | GCC 12.2，`-O2 -DNDEBUG`，关闭 ASLR              |
-| VLink 版本         | 2.0.0                                             |
+| VLink 版本         | 2.5.0                                             |
 | ROS2 版本          | Humble（Fast-DDS 2.10）                           |
 | CycloneDDS         | 0.10.x                                            |
 | Zenoh-C            | 0.11.x                                            |
@@ -1450,7 +1452,7 @@ VLink 的 `shm://` 传输后端基于 Eclipse Iceoryx 实现进程间零拷贝�
 - 传统方案：每秒至少 2 × 10 MB × 100 = 2 GB 的内存带宽开销（不含序列化）
 - 零拷贝方案：消除传递阶段额外的 payload 复制带宽；Producer 写入与 Consumer 读取 payload 本身仍消耗必要的内存带宽
 
-**与非零拷贝方案的 CPU/吞吐对比入口：** 对 VLink 后端使用 `vlink-bench throughput` 生成目标机器上的实测报告；与 ROS2 或原生 POSIX shm 对比时，应使用同一 payload、频率、CPU 亲和性和系统调优参数单独跑对照 harness，避免把跨工具默认配置差异写成性能结论。
+**与非零拷贝方案的 CPU/吞吐对比入口：** 对 VLink 后端使用 `vlink-bench run --suite throughput` 生成目标机器上的实测报告；与 ROS2 或原生 POSIX shm 对比时，应使用同一 payload、频率、CPU 亲和性和系统调优参数单独跑对照 harness，避免把跨工具默认配置差异写成性能结论。
 
 ```bash
 vlink-bench run \
@@ -1474,7 +1476,7 @@ vlink-bench run \
 
 在跨进程与跨机器场景下，VLink 支持多种 DDS 后端（Fast-DDS / CycloneDDS / RTI DDS）以及 Zenoh，各后端在延迟、吞吐与资源消耗上各有差异。理解这些差异需要从 DDS 协议栈的延迟构成入手：
 
-```
+```text
 端到端延迟 = 序列化时间 + 系统调用时间（send/recv）
            + 网络传输时间 + 内核缓冲区等待时间
            + 反序列化时间 + 应用层回调时间
@@ -1519,7 +1521,7 @@ vlink-bench run \
 | 同网段多机器分布式通信            | `dds://` / `ddsc://`   | 标准 RTPS 协议，互联互通性强                      | **稳定** |
 | 同机多进程，无 RouDi 依赖         | `shm2://`              | Iceoryx2 无需中心守护进程，部署更简单              | Beta     |
 | 跨 NAT / 云边协同                 | `zenoh://`             | 可经可达的 Zenoh router / 显式 endpoint 连接；VLink 不自动穿透 NAT | Beta     |
-| 面向 AUTOSAR 的车载以太网集成     | `someip://`            | 基于 vsomeip 的传输适配与 SOME/IP payload 子集     | Beta     |
+| 面向 AUTOSAR 的车载以太网集成     | `someip://` / `vsomeip://` | 基于 OpenSOMEIP（默认）与 vsomeip 的传输适配与 SOME/IP payload 子集 | Beta |
 
 综合延迟、吞吐、资源消耗、API 复杂度、工具链完整性等维度，对 VLink 与主流竞品的综合能力矩阵如下：
 
@@ -1660,7 +1662,7 @@ VLink 的长期价值需要依托健康的开源生态来实现。生态建设�
 
 **第三，将零拷贝、安全加密、多序列化等高级特性封装到统一 API 中**。零拷贝 SHM 传输通过框架 API 封装借贷细节，安全加密可通过模板参数 `SecurityType::kWithSecurity` 开启，多格式序列化（SOME/IP/Protobuf/FlatBuffers/CDR/POD/自定义）通过统一的序列化 traits 自动推导。这些特性在现有方案中往往需要额外配置，VLink 将其收敛为编译期选项或 URL 参数，降低了工程实现难度。
 
-**第四，构建了完整的工程工具链**。10 个 CLI 工具（vlink-info、vlink-check、vlink-list、vlink-monitor、vlink-bag、vlink-trigger、vlink-parse、vlink-eproto、vlink-efbs、vlink-bench）覆盖了从环境诊断、拓扑发现、实时监控、数据管理到性能基准测试的全链路调试需求；BagWriter、DiscoveryViewer、CpuProfiler、Logger 等基础组件内建于框架，使系统可观测性成为默认能力。这使 VLink 从单纯的通信库升级为具备完整运维支撑的通信基础设施平台。
+**第四，构建了完整的工程工具链**。配套 CLI 工具链（vlink-info、vlink-check、vlink-list、vlink-monitor、vlink-bag、vlink-trigger、vlink-parse、vlink-eproto、vlink-efbs、vlink-bench、vlink-launcher）覆盖了从环境诊断、拓扑发现、实时监控、服务编排、数据管理到性能基准测试的全链路调试需求；BagWriter、DiscoveryViewer、CpuProfiler、Logger 等基础组件内建于框架，使系统可观测性成为默认能力。这使 VLink 从单纯的通信库升级为具备完整运维支撑的通信基础设施平台。
 
 **第五，提供了自动驾驶领域专项设计的多层次可视化工具链**。桌面端，vlink-viewer 的多通道相机显示、FFmpeg 视频解码、OpenSceneGraph 三维点云渲染、相机-点云 2D/3D 联动投影，vlink-player 的三窗口时间轴联动与 URL 重映射，vlink-analyzer 的 JSON 驱动时序分析——这三个工具组成的可视化套件在功能深度与自动驾驶场景适配性上，提供了较为完整的国产中间件可视化能力。此外，WebViz 工具集（`vlink-foxglove` 和 `vlink-rerun` 两个独立 C++ 桥接可执行文件）通过标准 WebSocket / gRPC 协议将 VLink 实时数据桥接到 Foxglove Studio 与 Rerun Viewer 前端，结合 `vlink-bag2mcap` 与 `vlink-bag2rrd` 离线转换工具，构成了"桌面 Qt GUI + Foxglove 浏览器前端 + Rerun 客户端 + 离线文件"的组合式可视化覆盖。
 

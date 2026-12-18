@@ -31,6 +31,7 @@
 #include <future>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -258,6 +259,68 @@ TEST_SUITE("intra-init") {
     CHECK_FALSE(getter->deinit());
   }
 
+  TEST_CASE("inactive nodes reject sends and loans") {
+    const std::string url = "intra://inactive_nodes#direct";
+    Publisher<int> pub(url, InitType::kWithoutInit);
+    Client<int> sender(url, InitType::kWithoutInit);
+    Client<int, int> client(url, InitType::kWithoutInit);
+    int reply = 0;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      CHECK_FALSE(pub.publish(1));
+      CHECK_FALSE(pub.publish(1, true));
+      CHECK_FALSE(pub.is_support_loan());
+      CHECK(pub.loan(4).empty());
+      CHECK_FALSE(pub.return_loan(Bytes{}));
+      CHECK_FALSE(sender.send(1));
+      CHECK_FALSE(client.invoke(1, reply, 1ms));
+      CHECK_FALSE(client.invoke(1, [](const int&) {}));
+      REQUIRE(pub.init());
+      REQUIRE(sender.init());
+      REQUIRE(client.init());
+      REQUIRE(pub.deinit());
+      REQUIRE(sender.deinit());
+      REQUIRE(client.deinit());
+    }
+  }
+
+  TEST_CASE("initial peer notifications see ready clients and publishers") {
+    const std::string url = "intra://initial_peer";
+    Server<int, int> server(url);
+    Subscriber<int> sub(url);
+    REQUIRE(server.listen([](const int& req, int& resp) { resp = req; }));
+    REQUIRE(sub.listen([](const int&) {}));
+
+    int connections = 0;
+    int subscriptions = 0;
+    Client<int, int> client(url, InitType::kWithoutInit);
+    Publisher<int> pub(url, InitType::kWithoutInit);
+    CHECK_FALSE(client.is_connected());
+    CHECK_FALSE(client.wait_for_connected(1ms));
+    CHECK_FALSE(pub.has_subscribers());
+    CHECK_FALSE(pub.wait_for_subscribers(1ms));
+
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      client.detect_connected([&](bool ready) {
+        CHECK(ready);
+        CHECK(client.is_connected());
+        ++connections;
+      });
+      pub.detect_subscribers([&](bool ready) {
+        CHECK(ready);
+        CHECK(pub.has_subscribers());
+        ++subscriptions;
+      });
+      CHECK_EQ(connections, cycle);
+      CHECK_EQ(subscriptions, cycle);
+      REQUIRE(client.init());
+      REQUIRE(pub.init());
+      CHECK_EQ(connections, cycle + 1);
+      CHECK_EQ(subscriptions, cycle + 1);
+      REQUIRE(client.deinit());
+      REQUIRE(pub.deinit());
+    }
+  }
+
   TEST_CASE("public listeners reject calls before init and duplicate registrations") {
     MESSAGE("[intra-init] public listeners reject calls before init and duplicate registrations");
 
@@ -309,6 +372,26 @@ TEST_SUITE("intra-init") {
     CHECK_EQ(optional_response.value(), "pong:ok");
   }
 
+  TEST_CASE("safety quit finishes an active synchronous reply before deinit") {
+    Server<std::string, std::string> server(IntraTransport("finish_reply", "null"));
+    Client<std::string, std::string> client("intra://finish_reply?event=null");
+    std::promise<void> entered;
+    server.set_safety_quit(true);
+    REQUIRE(server.listen([&server, &entered](const std::string& req, std::string& resp) {
+      entered.set_value();
+      CHECK(common_test::wait_until([&server] { return !server.has_inited(); }, 2s));
+      resp = req;
+    }));
+    REQUIRE(client.wait_for_connected(1s));
+
+    std::string response;
+    std::thread caller([&client, &response] { CHECK(client.invoke(std::string("ping"), response, 3s)); });
+    CHECK(entered.get_future().wait_for(2s) == std::future_status::ready);
+    CHECK(server.deinit());
+    caller.join();
+    CHECK_EQ(response, "ping");
+  }
+
   TEST_CASE("set ser type keeps schema family in sync") {
     MESSAGE("[intra-init] set ser type keeps schema family in sync");
 
@@ -332,6 +415,30 @@ TEST_SUITE("intra-init") {
 }
 
 TEST_SUITE("intra-pubsub") {
+  TEST_CASE("publisher restart during subscriber destruction fails until the callback returns") {
+    const std::string url = "intra://publisher_pending_removal#direct";
+    Publisher<int> first(url);
+    Publisher<int> second(url);
+    bool disconnected = false;
+    first.detect_subscribers([&](bool connected) {
+      if (!connected) {
+        disconnected = true;
+        CHECK(second.deinit());
+        CHECK_FALSE(second.init());
+        CHECK_FALSE(second.has_inited());
+      }
+    });
+
+    {
+      Subscriber<int> sub(url);
+      REQUIRE(sub.listen([](const int&) {}));
+    }
+
+    CHECK(disconnected);
+    REQUIRE(second.init());
+    CHECK(second.has_inited());
+  }
+
   TEST_CASE("queued byte fanout preserves the source on each subscriber loop") {
     MessageLoop first_loop;
     MessageLoop second_loop;
@@ -1245,6 +1352,81 @@ TEST_SUITE("intra-method") {
     CHECK(result.get() == std::optional<std::string>("inner"));
   }
 
+  TEST_CASE("a client cannot restart until its pending removal completes") {
+    const std::string url = "intra://method_client_remove#direct";
+    Server<int, int> server(url);
+    Client<int, int> first(url);
+    Client<int, int> second(url);
+    REQUIRE(server.listen([&](const int& request, int& response) {
+      if (request == 1) {
+        CHECK(second.deinit());
+        CHECK_FALSE(second.init());
+        CHECK_FALSE(second.has_inited());
+      }
+      response = request;
+    }));
+
+    REQUIRE(first.invoke(1, 1s) == 1);
+    REQUIRE(second.init());
+    CHECK(second.invoke(2, 1s) == 2);
+  }
+
+  TEST_CASE("queued requests cannot cross a server restart") {
+    MessageLoop loop;
+    const std::string url = "intra://method_server_restart#direct";
+    Server<int, int> server(url);
+    Client<int, int> client(url);
+    int handled = 0;
+    int received = 0;
+    auto handler = [&](const int& request, int& response) {
+      handled += request;
+      response = request;
+    };
+    REQUIRE(server.attach(&loop));
+    REQUIRE(server.listen(handler));
+    auto pending = client.async_invoke(1);
+    REQUIRE(client.invoke(1, [&](const int& value) { received += value; }));
+    REQUIRE_EQ(loop.get_task_count(), 2U);
+    REQUIRE(server.deinit());
+    REQUIRE(server.init());
+    REQUIRE(server.listen(handler));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(handled, 0);
+    CHECK_EQ(received, 0);
+    REQUIRE(pending.wait_for(0ms) == std::future_status::ready);
+    CHECK_THROWS_AS(pending.get(), std::future_error);
+    REQUIRE(client.invoke(2, [&](const int& value) { received += value; }));
+    REQUIRE(loop.spin_once(false));
+    CHECK_EQ(handled, 2);
+    CHECK_EQ(received, 2);
+  }
+
+  TEST_CASE("queued replies cannot cross a client restart") {
+    MessageLoop loop;
+    const std::string url = "intra://method_client_restart#direct";
+    int received = 0;
+    Server<int, int> server(url);
+    Client<int, int> client(url);
+    SUBCASE("request is queued on the server") { REQUIRE(server.attach(&loop)); }
+    SUBCASE("response is queued on the client") { REQUIRE(client.attach(&loop)); }
+    REQUIRE(server.listen([](const int& request, int& response) { response = request; }));
+
+    REQUIRE(client.invoke(1, [&](const int& value) { received += value; }));
+    REQUIRE(loop.get_task_count() == 1U);
+    const bool attached = client.get_message_loop() == &loop;
+    REQUIRE(client.deinit());
+    REQUIRE(client.init());
+    if (attached) {
+      REQUIRE(client.attach(&loop));
+    }
+    REQUIRE(loop.spin_once(false));
+    CHECK(received == 0);
+
+    REQUIRE(client.invoke(2, [&](const int& value) { received += value; }));
+    REQUIRE(loop.spin_once(false));
+    CHECK(received == 2);
+  }
+
   TEST_CASE("server and asynchronous client retain different attached loops") {
     MESSAGE("[intra-method] server and asynchronous client retain different attached loops");
 
@@ -1494,6 +1676,43 @@ TEST_SUITE("intra-method") {
     });
 
     CHECK(common_test::wait_until([&connected_event] { return connected_event.load(std::memory_order_acquire); }, 1s));
+  }
+
+  TEST_CASE("server listen retries with a new handler after a connection callback throws") {
+    const std::string url = "intra://server_listen_retry?event=e#direct";
+    int connections = 0;
+    int disconnections = 0;
+    auto on_connection = [&connections, &disconnections](bool connected) {
+      if (connected) {
+        if (++connections == 2) {
+          throw std::runtime_error("reject connection");
+        }
+      } else if (++disconnections == 1) {
+        throw std::logic_error("reject disconnection");
+      }
+    };
+    Client<int, int> client(url);
+    Client<int, int> peer(url);
+    client.detect_connected(on_connection);
+    peer.detect_connected(on_connection);
+
+    Server<int, int> server(url);
+    Subscriber<int> subscriber(url);
+    REQUIRE(subscriber.listen([&server](const int&) {
+      CHECK_THROWS_AS(server.listen([](const int&, int& reply) { reply = 1; }), std::runtime_error);
+    }));
+    REQUIRE(Publisher<int>(url).publish(1));
+    CHECK_FALSE(client.is_connected());
+    CHECK_EQ(disconnections, 2);
+    REQUIRE(server.listen([](const int&, int& reply) { reply = 2; }));
+    CHECK_EQ(connections, 4);
+
+    int reply = 0;
+    REQUIRE(client.invoke(0, reply, 1s));
+    CHECK_EQ(reply, 2);
+    REQUIRE(server.deinit());
+    CHECK_FALSE(client.is_connected());
+    CHECK_EQ(disconnections, 4);
   }
 
   TEST_CASE("client without a server reports connection state and rpc failure") {
@@ -3138,6 +3357,23 @@ TEST_SUITE("intra-field") {
     CHECK_EQ(*val, 5678);
   }
 
+  TEST_CASE("getter init retries with the same listener after the initial callback throws") {
+    int calls = 0;
+    Setter<Bytes> setter("intra://getter_init_retry#direct");
+    setter.set(Bytes{1});
+    Getter<Bytes> getter("intra://getter_init_retry#direct", InitType::kWithoutInit);
+    REQUIRE(getter.listen([&calls](const Bytes&) {
+      if (++calls == 1) {
+        throw std::runtime_error("reject initial value");
+      }
+    }));
+
+    CHECK_THROWS_AS(getter.init(), std::runtime_error);
+    CHECK_FALSE(getter.has_inited());
+    REQUIRE(getter.init());
+    CHECK_EQ(calls, 2);
+  }
+
   TEST_CASE("getter listen callback fires on setter write") {
     MESSAGE("[intra-field] getter listen callback fires on setter write");
 
@@ -3689,58 +3925,45 @@ TEST_SUITE("intra-custom") {
   TEST_CASE("custom type round trips id label and values") {
     MESSAGE("[intra-custom] custom type round trips id label and values");
 
+    const IntraCustomMsg msg{7, "hello", {1, 2, 3}};
     std::atomic<bool> received{false};
-    IntraCustomMsg captured{};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_basic", "", 0, "queue"));
     Subscriber<IntraCustomMsg> sub("intra://intra_cust_basic");
 
     sub.listen([&](const IntraCustomMsg& m) {
-      captured = m;
+      CHECK_EQ(m.id, msg.id);
+      CHECK_EQ(m.label, msg.label);
+      CHECK_EQ(m.values, msg.values);
       received.store(true, std::memory_order_release);
     });
 
     CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 7;
-    msg.label = "hello";
-    msg.values = {1, 2, 3};
     CHECK(pub.publish(msg));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.id, 7);
-    CHECK_EQ(captured.label, "hello");
-    REQUIRE_EQ(captured.values.size(), 3u);
-    CHECK_EQ(captured.values[1], 2);
   }
 
   TEST_CASE("custom type with nested fields survives encode decode") {
     MESSAGE("[intra-custom] custom type with nested fields survives encode decode");
 
+    const IntraCustomMsg msg{99, "deep_nested_label_value", {10, 20, 30, 40, 50}};
     std::atomic<bool> received{false};
-    IntraCustomMsg captured{};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_nested", "", 0, "queue"));
     Subscriber<IntraCustomMsg> sub("intra://intra_cust_nested");
 
     sub.listen([&](const IntraCustomMsg& m) {
-      captured = m;
+      CHECK_EQ(m.id, msg.id);
+      CHECK_EQ(m.label, msg.label);
+      CHECK_EQ(m.values, msg.values);
       received.store(true, std::memory_order_release);
     });
 
     CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 99;
-    msg.label = "deep_nested_label_value";
-    msg.values = {10, 20, 30, 40, 50};
-    pub.publish(msg);
+    CHECK(pub.publish(msg));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.id, 99);
-    REQUIRE_EQ(captured.values.size(), 5u);
-    CHECK_EQ(captured.values[4], 50);
   }
 
   TEST_CASE("multiple subscribers all receive custom type message") {
@@ -3774,32 +3997,25 @@ TEST_SUITE("intra-custom") {
   TEST_CASE("large custom value vector survives round trip") {
     MESSAGE("[intra-custom] large custom value vector survives round trip");
 
+    IntraCustomMsg msg{5, "large", {}};
+    for (int k = 0; k < 100; ++k) {
+      msg.values.push_back(k);
+    }
+
     std::atomic<bool> received{false};
-    IntraCustomMsg captured{};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_large", "", 0, "queue"));
     Subscriber<IntraCustomMsg> sub("intra://intra_cust_large");
 
     sub.listen([&](const IntraCustomMsg& m) {
-      captured = m;
+      CHECK_EQ(m.values, msg.values);
       received.store(true, std::memory_order_release);
     });
 
     CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 5;
-    msg.label = "large";
-
-    for (int k = 0; k < 100; ++k) {
-      msg.values.push_back(k);
-    }
-
-    pub.publish(msg);
+    CHECK(pub.publish(msg));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    REQUIRE_EQ(captured.values.size(), 100u);
-    CHECK_EQ(captured.values[99], 99);
   }
 
   TEST_CASE("serializer detects custom type correctly") {

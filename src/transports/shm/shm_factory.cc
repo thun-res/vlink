@@ -31,19 +31,19 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #ifdef __QNX__
-#include <filesystem>
-#define SHM_QNX_LOCK_DIR "/var/lock"
+#define VLINK_SHM_QNX_LOCK_DIR "/var/lock"
 #endif
 
 #include "./base/functional.h"
 #include "./base/utils.h"
 #include "./impl/server_impl.h"
 
-#define SHM_USE_RUNTIME_IMPL 1
+#define VLINK_SHM_USE_RUNTIME_IMPL 1
 
 #include <iceoryx_posh/internal/roudi/roudi.hpp>
 #include <iceoryx_posh/internal/runtime/ipc_runtime_interface.hpp>
@@ -65,6 +65,7 @@ struct ShmGlobal final {
   std::atomic_bool has_roudi_inited{false};
   std::atomic_bool has_runtime_inited{false};
   std::atomic_bool has_factory_inited{false};
+  std::mutex roudi_mtx;
   std::mutex runtime_init_mtx;
   bool runtime_same_process{false};
   class ShmRuntime* runtime_instance{nullptr};
@@ -89,7 +90,7 @@ struct ShmGlobal final {
   ShmGlobal() = default;
 };
 
-#if SHM_USE_RUNTIME_IMPL
+#if VLINK_SHM_USE_RUNTIME_IMPL
 // ShmRuntime
 class ShmRuntime final : public shm::runtime::PoshRuntimeImpl {
  public:
@@ -217,8 +218,7 @@ bool ShmFactory::has_runtime_inited() { return ShmGlobal::get().has_runtime_init
 
 bool ShmFactory::has_roudi_running() {
 #if ICEORYX_VERSION_MAJOR == 2 && ICEORYX_VERSION_MINOR == 0
-  shm::runtime::IpcInterfaceUser roudi_ipc(
-      shm::RuntimeName_t(shm::cxx::TruncateToCapacity, shm::roudi::IPC_CHANNEL_ROUDI_NAME));
+  shm::runtime::IpcInterfaceUser roudi_ipc(shm::roudi::IPC_CHANNEL_ROUDI_NAME);
 
   return roudi_ipc.isInitialized();
 #else
@@ -329,19 +329,17 @@ void ShmFactory::init_roudi(const std::string& config_path, int memory_strategy,
 
 #ifdef VLINK_SUPPORT_SHM_ROUDI
 
-#if __QNX__
-  try {
-    if (!std::filesystem::exists(SHM_QNX_LOCK_DIR)) {
-      std::filesystem::create_directories(SHM_QNX_LOCK_DIR);
-    }
-  } catch (std::filesystem::filesystem_error&) {
+#ifdef __QNX__
+  std::error_code ec;
+
+  if (!std::filesystem::exists(VLINK_SHM_QNX_LOCK_DIR, ec) && !ec) {
+    std::filesystem::create_directories(VLINK_SHM_QNX_LOCK_DIR, ec);
   }
 #endif
 
-  bool expected = false;
+  std::lock_guard roudi_lock(ShmGlobal::get().roudi_mtx);
 
-  if VUNLIKELY (!ShmGlobal::get().has_roudi_inited.compare_exchange_strong(expected, true, std::memory_order_acq_rel,
-                                                                           std::memory_order_relaxed)) {
+  if VUNLIKELY (ShmGlobal::get().has_roudi_inited.load(std::memory_order_acquire)) {
     return;
   }
 
@@ -365,7 +363,6 @@ void ShmFactory::init_roudi(const std::string& config_path, int memory_strategy,
 
     if VUNLIKELY (parse_result.has_error()) {
       VLOG_E("ShmFactory: Failed to parse RouDi config file: ", config_path, ".");
-      ShmGlobal::get().has_roudi_inited.store(false, std::memory_order_release);
       return;
     }
 
@@ -427,6 +424,7 @@ void ShmFactory::init_roudi(const std::string& config_path, int memory_strategy,
   ShmGlobal::get().roudi_components.emplace(config);
   ShmGlobal::get().roudi.emplace(ShmGlobal::get().roudi_components.value().rouDiMemoryManager,
                                  ShmGlobal::get().roudi_components.value().portManager, parameters);
+  ShmGlobal::get().has_roudi_inited.store(true, std::memory_order_release);
 #else
   (void)config_path;
   (void)memory_strategy;
@@ -461,7 +459,7 @@ void ShmFactory::init_runtime(std::string name, bool same_process_from_roudi) {
   global_instance.shm_runtime_name = shm::RuntimeName_t(shm::TruncateToCapacity, name.c_str());
 #endif
 
-#if SHM_USE_RUNTIME_IMPL
+#if VLINK_SHM_USE_RUNTIME_IMPL
   global_instance.runtime_same_process = same_process_from_roudi;
   global_instance.shm_runtime = std::make_unique<ShmRuntime>(global_instance.shm_runtime_name, same_process_from_roudi);
 #else
@@ -504,7 +502,7 @@ void ShmFactory::deinit_runtime() {
       }
     }
 
-#if SHM_USE_RUNTIME_IMPL
+#if VLINK_SHM_USE_RUNTIME_IMPL
 
     if (global_instance.shm_runtime) {
       const bool should_unregister = !global_instance.runtime_same_process;
@@ -526,11 +524,9 @@ void ShmFactory::deinit_runtime() {
 void ShmFactory::deinit_roudi() {
 #ifdef VLINK_SUPPORT_SHM_ROUDI
   static auto& global_instance = ShmGlobal::get();
+  std::lock_guard roudi_lock(global_instance.roudi_mtx);
 
-  bool expected = true;
-
-  if VLIKELY (global_instance.has_roudi_inited.compare_exchange_strong(expected, false, std::memory_order_acq_rel,
-                                                                       std::memory_order_relaxed)) {
+  if VLIKELY (global_instance.has_roudi_inited.exchange(false, std::memory_order_acq_rel)) {
     global_instance.roudi.reset();
     global_instance.roudi_components.reset();
   }
@@ -667,20 +663,6 @@ ShmServer::~ShmServer() {
 
 std::any ShmServer::get_native_handle() const { return this; }
 
-bool ShmServer::suspend() {
-  is_suspend_.store(true, std::memory_order_relaxed);
-
-  return true;
-}
-
-bool ShmServer::resume() {
-  is_suspend_.store(false, std::memory_order_relaxed);
-
-  return true;
-}
-
-bool ShmServer::is_suspend() const { return is_suspend_.load(std::memory_order_relaxed); }
-
 void ShmServer::process_message() {
   while (!quit_flag_.load(std::memory_order_acquire)) {
     const uint8_t* read_req = nullptr;
@@ -713,7 +695,8 @@ void ShmServer::process_message() {
     traverse_req_resp_callback([this, channel, &req_bytes, read_header](NodeImpl* impl, const auto& callback) {
       const auto* transport_ptr = impl->get_target_transport<ShmTransport>();
 
-      if (static_cast<uint64_t>(transport_ptr->hash_code) != channel) {
+      if (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+          impl->has_suspend.load(std::memory_order_acquire)) {
         ignore_called();
         return;
       }
@@ -848,13 +831,6 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
     return;
   }
 
-  if VUNLIKELY (target->is_suspend_.load(std::memory_order_relaxed)) {
-    std::lock_guard server_lock(target->mtx_);
-    target->server_->releaseQueuedRequests();
-
-    return;
-  }
-
   auto* impl = target->get_first_impl();
 
   if VUNLIKELY (!impl) {
@@ -864,7 +840,7 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  target->invoke_callback(impl, [&] {
+  target->invoke_callback(impl, [&message_loop, impl, &loop_gate]() {
     message_loop = impl->get_message_loop();
 
     if (message_loop) {
@@ -884,7 +860,8 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
           auto* impl = target->get_first_impl();
 
           bool attached = false;
-          target->invoke_callback(impl, [&] { attached = impl->get_message_loop() == message_loop; });
+          target->invoke_callback(
+              impl, [&attached, impl, message_loop]() { attached = impl->get_message_loop() == message_loop; });
 
           if VUNLIKELY (!attached) {
             return;
@@ -895,7 +872,7 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
 
     if VUNLIKELY (!posted) {
       bool detached_sync = false;
-      target->invoke_callback(impl, [&] { detached_sync = impl->get_message_loop() == nullptr; });
+      target->invoke_callback(impl, [&detached_sync, impl]() { detached_sync = impl->get_message_loop() == nullptr; });
 
       if (detached_sync) {
         target->process_message();
@@ -908,6 +885,8 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
 
 // ShmClient
 ShmClient::ShmClient(const ShmID& id) {
+  callbacks_.reserve(16U);
+
   static auto& factory = ShmFactory::get();
 
   const auto& [impl_type, address, domain, depth, history, wait, method, owner] = id;
@@ -985,8 +964,10 @@ void ShmClient::process_message() {
     MessageLoop* message_loop = nullptr;
     NodeImpl::LoopGatePtr loop_gate;
 
-    if (callback.dispatch) {
-      invoke_callback(callback.owner, [&]() {
+    if (!callback.dispatch) {
+      AckManager::notify(std::move(callback.ack), [&callback, &resp_bytes]() { callback.callback(resp_bytes); });
+    } else {
+      invoke_callback(callback.owner, callback.token, [&message_loop, &callback, &resp_bytes, &loop_gate]() {
         message_loop = callback.owner->get_message_loop();
 
         if (!message_loop) {
@@ -996,8 +977,6 @@ void ShmClient::process_message() {
 
         loop_gate = callback.owner->get_loop_gate();
       });
-    } else {
-      callback.callback(resp_bytes);
     }
 
     if (message_loop) {
@@ -1008,17 +987,19 @@ void ShmClient::process_message() {
       };
       std::unique_ptr<const uint8_t, decltype(release_response)> response(read_resp, std::move(release_response));
 
-      NodeImpl::post_to_loop_gate(
-          loop_gate, message_loop,
-          [this, message_loop, response = std::move(response), resp_bytes = std::move(resp_bytes),
-           callback = std::move(callback)]() {
-            bool attached = false;
-            invoke_callback(callback.owner, [&]() { attached = callback.owner->get_message_loop() == message_loop; });
+      NodeImpl::post_to_loop_gate(loop_gate, message_loop,
+                                  [this, message_loop, response = std::move(response),
+                                   resp_bytes = std::move(resp_bytes), callback = std::move(callback)]() {
+                                    bool attached = false;
+                                    invoke_callback(callback.owner, callback.token,
+                                                    [&attached, &callback, message_loop]() {
+                                                      attached = callback.owner->get_message_loop() == message_loop;
+                                                    });
 
-            if VLIKELY (attached) {
-              callback.callback(resp_bytes);
-            }
-          });
+                                    if VLIKELY (attached) {
+                                      callback.callback(resp_bytes);
+                                    }
+                                  });
     } else {
       lock.lock();
 
@@ -1030,9 +1011,7 @@ void ShmClient::process_message() {
 bool ShmClient::is_connected() const { return client_->getConnectionState() == shm::ConnectionState::CONNECTED; }
 
 void ShmClient::enable_detect_timer() {
-  if (!has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(true, std::memory_order_relaxed);
-
+  if (!has_detect_timer_.exchange(true, std::memory_order_acq_rel)) {
     ShmFactory::get().add_detect_callback(this, [weak = weak_from_this()]() {
       auto self = weak.lock();
 
@@ -1044,9 +1023,7 @@ void ShmClient::enable_detect_timer() {
 }
 
 void ShmClient::disable_detect_timer() {
-  if (has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(false, std::memory_order_relaxed);
-
+  if (has_detect_timer_.exchange(false, std::memory_order_acq_rel)) {
     ShmFactory::get().remove_detect_callback(this);
   }
 }
@@ -1086,10 +1063,9 @@ bool ShmClient::release(const Bytes& bytes) {
 }
 
 bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
-                     uint64_t* seq_out, bool dispatch) {
-  if VUNLIKELY (!is_connected()) {
+                     uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  if VUNLIKELY (!is_connected() || (callback && dispatch && impl_token == 0U)) {
     release(req_data);
-
     return false;
   }
 
@@ -1101,10 +1077,11 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
     auto* write_header =
         shm::popo::RequestHeader::fromPayload(const_cast<uint8_t*>(req_data.data()) - ShmFactory::get_loaned_offset());
 
-    if (callback) {
+    if VLIKELY (callback) {
       response_seq = seq_.load(std::memory_order_relaxed);
       has_response_callback = true;
-      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback)};
+      callbacks_[response_seq] =
+          ResponseCallback{owner, impl_token, dispatch, std::move(callback), std::move(ack_request)};
       write_header->setSequenceId(response_seq);
 
       if (seq_out) {
@@ -1136,7 +1113,6 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
     if VUNLIKELY (write_req_result.has_error()) {
       VLOG_E("ShmFactory: Failed to loan buffer, size: ", req_data.size() + ShmFactory::get_loaned_offset(),
              ", error: ", write_req_result.get_error(), ".");
-
       return false;
     }
 
@@ -1146,11 +1122,12 @@ bool ShmClient::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, N
 
     uint64_t req_seq = 0;
 
-    if (callback) {
+    if VLIKELY (callback) {
       response_seq = seq_.fetch_add(1, std::memory_order_relaxed);
       req_seq = response_seq + 1;
       has_response_callback = true;
-      callbacks_[response_seq] = ResponseCallback{owner, dispatch, std::move(callback)};
+      callbacks_[response_seq] =
+          ResponseCallback{owner, impl_token, dispatch, std::move(callback), std::move(ack_request)};
       write_header->setSequenceId(response_seq);
 
       if (seq_out) {
@@ -1184,14 +1161,26 @@ void ShmClient::remove_response_callback(uint64_t seq) {
 }
 
 void ShmClient::cancel_calls(NodeImpl* owner) {
-  std::lock_guard lock(mtx_);
+  std::vector<AckManager::RequestPtr> cancelled;
 
-  for (auto iter = callbacks_.begin(); iter != callbacks_.end();) {
-    if (iter->second.owner == owner) {
-      iter = callbacks_.erase(iter);
-    } else {
-      ++iter;
+  {
+    std::lock_guard lock(mtx_);
+
+    for (auto iter = callbacks_.begin(); iter != callbacks_.end();) {
+      if (iter->second.owner == owner) {
+        if (iter->second.ack) {
+          cancelled.emplace_back(std::move(iter->second.ack));
+        }
+
+        iter = callbacks_.erase(iter);
+      } else {
+        ++iter;
+      }
     }
+  }
+
+  for (auto& ack : cancelled) {
+    AckManager::cancel(ack);
   }
 }
 
@@ -1363,8 +1352,7 @@ bool ShmPublisher::publish(uint64_t channel, const Bytes& bytes) {
 }
 
 void ShmPublisher::enable_detect_timer() {
-  if (!has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(true, std::memory_order_relaxed);
+  if (!has_detect_timer_.exchange(true, std::memory_order_acq_rel)) {
     ShmFactory::get().add_detect_callback(this, [weak = weak_from_this()]() {
       auto self = weak.lock();
 
@@ -1376,8 +1364,7 @@ void ShmPublisher::enable_detect_timer() {
 }
 
 void ShmPublisher::disable_detect_timer() {
-  if (has_detect_timer_.load(std::memory_order_relaxed)) {
-    has_detect_timer_.store(false, std::memory_order_relaxed);
+  if (has_detect_timer_.exchange(false, std::memory_order_acq_rel)) {
     ShmFactory::get().remove_detect_callback(this);
   }
 }
@@ -1415,7 +1402,6 @@ ShmSubscriber::ShmSubscriber(const ShmID& id) {
   shm::popo::SubscriberOptions options;
   options.subscribeOnCreate = false;
   options.historyRequest = history;
-  // options.requiresPublisherHistorySupport = history > 0;
 
   if (depth > 0) {
     options.queueCapacity = depth;
@@ -1477,20 +1463,6 @@ ShmSubscriber::~ShmSubscriber() {
 
 std::any ShmSubscriber::get_native_handle() const { return this; }
 
-bool ShmSubscriber::suspend() {
-  is_suspend_.store(true, std::memory_order_relaxed);
-
-  return true;
-}
-
-bool ShmSubscriber::resume() {
-  is_suspend_.store(false, std::memory_order_relaxed);
-
-  return true;
-}
-
-bool ShmSubscriber::is_suspend() const { return is_suspend_.load(std::memory_order_relaxed); }
-
 void ShmSubscriber::process_message(MessageLoop* dispatched_loop) {
   std::vector<LoopRoute> routes;
 
@@ -1515,9 +1487,8 @@ void ShmSubscriber::process_message(MessageLoop* dispatched_loop) {
     Bytes msg_bytes;
     ShmFactory::read_data(read_msg, read_header->userPayloadSize(), channel, seq, msg_bytes);
 
-    if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
-      calc_sample_.update(seq > 0 ? seq : read_header->sequenceNumber(),
-                          static_cast<uint64_t>(read_header->originId()));
+    if VUNLIKELY (calc_sample.is_enabled()) {
+      calc_sample.update(seq > 0 ? seq : read_header->sequenceNumber(), static_cast<uint64_t>(read_header->originId()));
     }
 
     lock.unlock();
@@ -1593,26 +1564,10 @@ void ShmSubscriber::unsubscribe() {
   sub_->unsubscribe();
 }
 
-void ShmSubscriber::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
-
-bool ShmSubscriber::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
-
-const CalculateSample& ShmSubscriber::get_calculate_sample() const { return calc_sample_; }
-
 void ShmSubscriber::on_msg_received(shm::popo::UntypedSubscriber*, ShmSubscriber* target) {
   std::lock_guard callback_lock(target->callback_mtx_);
 
   if VUNLIKELY (target->quit_flag_.load(std::memory_order_acquire)) {
-    return;
-  }
-
-  if VUNLIKELY (target->is_suspend_.load(std::memory_order_relaxed)) {
-    std::lock_guard lock(target->receive_mtx_);
-    target->sub_->releaseQueuedData();
     return;
   }
 
@@ -1626,7 +1581,7 @@ void ShmSubscriber::on_msg_received(shm::popo::UntypedSubscriber*, ShmSubscriber
   bool first = true;
   bool common_loop = true;
 
-  target->traverse_msg_callback([&](NodeImpl* impl, const auto&) {
+  target->traverse_msg_callback([&first, &message_loop, &first_gate, &common_loop](NodeImpl* impl, const auto&) {
     if (first) {
       message_loop = impl->get_message_loop();
 

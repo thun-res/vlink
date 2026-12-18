@@ -24,14 +24,12 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./impl/setter_impl.h"
 #include "./someip_factory.h"
 
 namespace vlink {
 
-// SomeipSetterImpl
 class SomeipSetterImpl final : public SetterImpl {
  public:
   using Object = SomeipServer;
@@ -54,8 +52,6 @@ class SomeipSetterImpl final : public SetterImpl {
 
   SomeipTransport transport_;
   std::shared_ptr<Object> object_;
-  SyncCallback callback_;
-  bool has_offered_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(SomeipSetterImpl)
 };

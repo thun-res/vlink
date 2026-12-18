@@ -23,6 +23,7 @@
 
 #include "./message_view.h"
 
+#include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 
 #include <charconv>
@@ -182,6 +183,7 @@ std::string field_text(const FieldValue& value) {
       value);
 }
 
+// MessageView
 MessageView::MessageView(const google::protobuf::Message& message) : kind_(kProto), proto_(&message) {}
 
 MessageView::MessageView(const nlohmann::json& message) : kind_(kJson), json_(&message) {}
@@ -194,15 +196,6 @@ MessageView::MessageView(const uint8_t* data, const reflection::Schema& schema)
       object_(schema.root_table()),
       data_(reinterpret_cast<const uint8_t*>(flatbuffers::GetAnyRoot(data))),
       base_(reflection::Obj) {}
-
-std::string MessageView::text() const {
-  if (kind_ == kProto) {
-    const auto* message = proto_object();
-    return message ? message->ShortDebugString() : std::string{};
-  }
-
-  return kind_ == kJson ? json_->dump() : std::string{};
-}
 
 bool MessageView::valid() const {
   if (kind_ == kProto && proto_field_ && !proto_field_->is_repeated()) {
@@ -245,7 +238,7 @@ bool MessageView::valid() const {
       const auto suffix = zero_path_.substr(end + 2);
 
       for (const auto& field : zero_->element_fields(collection)) {
-        if (field.name.size() > suffix.size() && field.name.compare(0, suffix.size(), suffix) == 0 &&
+        if (field.name.size() > suffix.size() && Helpers::has_startwith(field.name, suffix) &&
             (field.name[suffix.size()] == '.' || field.name[suffix.size()] == '[')) {
           return true;
         }
@@ -253,7 +246,7 @@ bool MessageView::valid() const {
     }
 
     for (const auto& field : zero_->fields()) {
-      if (field.name.size() > zero_path_.size() && field.name.compare(0, zero_path_.size(), zero_path_) == 0 &&
+      if (field.name.size() > zero_path_.size() && Helpers::has_startwith(field.name, zero_path_) &&
           (field.name[zero_path_.size()] == '.' || field.name[zero_path_.size()] == '[')) {
         return true;
       }
@@ -301,24 +294,6 @@ bool MessageView::is_bytes() const {
   return false;
 }
 
-const google::protobuf::Message* MessageView::proto_object() const {
-  if (!proto_field_) {
-    return proto_;
-  }
-
-  if (proto_field_->cpp_type() != google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
-    return nullptr;
-  }
-
-  const auto* reflection = proto_->GetReflection();
-
-  if (proto_field_->is_repeated()) {
-    return proto_index_ < 0 ? nullptr : &reflection->GetRepeatedMessage(*proto_, proto_field_, proto_index_);
-  }
-
-  return reflection->HasField(*proto_, proto_field_) ? &reflection->GetMessage(*proto_, proto_field_) : nullptr;
-}
-
 MessageView MessageView::member(std::string_view name) const {
   MessageView result;
 
@@ -330,7 +305,11 @@ MessageView MessageView::member(std::string_view name) const {
         return result;
       }
 
+#if GOOGLE_PROTOBUF_VERSION >= 6030000
+      const auto* field = message->GetDescriptor()->FindFieldByName(name);
+#else
       const auto* field = message->GetDescriptor()->FindFieldByName(std::string(name));
+#endif
 
       if (!field) {
         return result;
@@ -501,37 +480,6 @@ size_t MessageView::size() const {
   return 0;
 }
 
-FieldValue MessageView::fbs_value() const {
-  switch (base_) {
-    case reflection::Bool:
-      return flatbuffers::ReadScalar<uint8_t>(data_) != 0;
-    case reflection::Byte:
-      return int64_t{flatbuffers::ReadScalar<int8_t>(data_)};
-    case reflection::UByte:
-      return uint64_t{flatbuffers::ReadScalar<uint8_t>(data_)};
-    case reflection::Short:
-      return int64_t{flatbuffers::ReadScalar<int16_t>(data_)};
-    case reflection::UShort:
-      return uint64_t{flatbuffers::ReadScalar<uint16_t>(data_)};
-    case reflection::Int:
-      return int64_t{flatbuffers::ReadScalar<int32_t>(data_)};
-    case reflection::UInt:
-      return uint64_t{flatbuffers::ReadScalar<uint32_t>(data_)};
-    case reflection::Long:
-      return flatbuffers::ReadScalar<int64_t>(data_);
-    case reflection::ULong:
-      return flatbuffers::ReadScalar<uint64_t>(data_);
-    case reflection::Float:
-      return double{flatbuffers::ReadScalar<float>(data_)};
-    case reflection::Double:
-      return flatbuffers::ReadScalar<double>(data_);
-    case reflection::String:
-      return reinterpret_cast<const flatbuffers::String*>(data_)->str();
-    default:
-      return {};
-  }
-}
-
 FieldValue MessageView::value(bool schema_default) const {
   if (kind_ == kFlatbuffer) {
     if (data_) {
@@ -631,27 +579,6 @@ FieldValue MessageView::value(bool schema_default) const {
   return {};
 }
 
-bool MessageView::read_bytes(Bytes& output) const {
-  if (kind_ == kJson && json_->is_object() && json_->contains("base64")) {
-    const auto& value = json_->at("base64");
-
-    if VUNLIKELY (!value.is_string()) {
-      return false;
-    }
-
-    const auto& text = value.get_ref<const std::string&>();
-    output = Bytes::decode_from_base64(text);
-    return text.empty() || !output.empty();
-  }
-
-  if (!is_bytes()) {
-    return false;
-  }
-
-  output = bytes();
-  return true;
-}
-
 Bytes MessageView::bytes() const {
   if (kind_ == kZeroCopy) {
     auto item = value();
@@ -733,6 +660,85 @@ Bytes MessageView::bytes() const {
   }
 
   return result;
+}
+
+bool MessageView::read_bytes(Bytes& output) const {
+  if (kind_ == kJson && json_->is_object() && json_->contains("base64")) {
+    const auto& value = json_->at("base64");
+
+    if VUNLIKELY (!value.is_string()) {
+      return false;
+    }
+
+    const auto& text = value.get_ref<const std::string&>();
+    output = Bytes::decode_from_base64(text);
+    return text.empty() || !output.empty();
+  }
+
+  if (!is_bytes()) {
+    return false;
+  }
+
+  output = bytes();
+  return true;
+}
+
+std::string MessageView::text() const {
+  if (kind_ == kProto) {
+    const auto* message = proto_object();
+    return message ? message->ShortDebugString() : std::string{};
+  }
+
+  return kind_ == kJson ? json_->dump() : std::string{};
+}
+
+const google::protobuf::Message* MessageView::proto_object() const {
+  if (!proto_field_) {
+    return proto_;
+  }
+
+  if (proto_field_->cpp_type() != google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+    return nullptr;
+  }
+
+  const auto* reflection = proto_->GetReflection();
+
+  if (proto_field_->is_repeated()) {
+    return proto_index_ < 0 ? nullptr : &reflection->GetRepeatedMessage(*proto_, proto_field_, proto_index_);
+  }
+
+  return reflection->HasField(*proto_, proto_field_) ? &reflection->GetMessage(*proto_, proto_field_) : nullptr;
+}
+
+FieldValue MessageView::fbs_value() const {
+  switch (base_) {
+    case reflection::Bool:
+      return flatbuffers::ReadScalar<uint8_t>(data_) != 0;
+    case reflection::Byte:
+      return int64_t{flatbuffers::ReadScalar<int8_t>(data_)};
+    case reflection::UByte:
+      return uint64_t{flatbuffers::ReadScalar<uint8_t>(data_)};
+    case reflection::Short:
+      return int64_t{flatbuffers::ReadScalar<int16_t>(data_)};
+    case reflection::UShort:
+      return uint64_t{flatbuffers::ReadScalar<uint16_t>(data_)};
+    case reflection::Int:
+      return int64_t{flatbuffers::ReadScalar<int32_t>(data_)};
+    case reflection::UInt:
+      return uint64_t{flatbuffers::ReadScalar<uint32_t>(data_)};
+    case reflection::Long:
+      return flatbuffers::ReadScalar<int64_t>(data_);
+    case reflection::ULong:
+      return flatbuffers::ReadScalar<uint64_t>(data_);
+    case reflection::Float:
+      return double{flatbuffers::ReadScalar<float>(data_)};
+    case reflection::Double:
+      return flatbuffers::ReadScalar<double>(data_);
+    case reflection::String:
+      return reinterpret_cast<const flatbuffers::String*>(data_)->str();
+    default:
+      return {};
+  }
 }
 
 }  // namespace webviz

@@ -137,6 +137,10 @@ UrlParser::UrlParser(const UrlParser& other, const std::map<Component, std::stri
   transport_ = replacements.count(Component::kTransport) ? replacements.at(Component::kTransport) : other.transport_;
 
   if (category_ == Category::kHierarchical) {
+    if (Helpers::has_startwith(other.content_, "//")) {
+      content_ = "//";
+    }
+
     username_ = replacements.count(Component::kUsername) ? replacements.at(Component::kUsername) : other.username_;
     password_ = replacements.count(Component::kPassword) ? replacements.at(Component::kPassword) : other.password_;
     host_ = replacements.count(Component::kHost) ? replacements.at(Component::kHost) : other.host_;

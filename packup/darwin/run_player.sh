@@ -5,7 +5,12 @@ VLINK_ROOT_DIR="$(cd "$VLINK_BIN_DIR/.." && pwd)"
 
 cd "$VLINK_ROOT_DIR"
 
-export OSG_LIBRARY_PATH="$VLINK_ROOT_DIR/lib"/osgPlugins-3.*
+for p in "$VLINK_ROOT_DIR/lib"/osgPlugins-3.*; do
+    if [ -d "$p" ]; then
+        export OSG_LIBRARY_PATH="$p"
+        break
+    fi
+done
 export LD_LIBRARY_PATH="$VLINK_ROOT_DIR/lib:$LD_LIBRARY_PATH"
 export DYLD_LIBRARY_PATH="$VLINK_ROOT_DIR/lib:$DYLD_LIBRARY_PATH"
 export LC_RPATH="$VLINK_ROOT_DIR/lib:$LC_RPATH"

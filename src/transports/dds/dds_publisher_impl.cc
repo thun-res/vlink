@@ -23,8 +23,6 @@
 
 #include "./dds_publisher_impl.h"
 
-#include "./base/message_loop.h"
-
 namespace vlink {
 
 // WriterListener
@@ -33,21 +31,9 @@ DdsPublisherImpl::WriterListener::WriterListener(NodeImpl* impl) : DdsWriterList
 void DdsPublisherImpl::WriterListener::on_publication_matched(dds::DataWriter* writer,
                                                               const dds::PublicationMatchedStatus& status) {
   auto* instance = static_cast<DdsPublisherImpl*>(get_impl());
-  auto* message_loop = instance->get_message_loop();
 
   instance->session_count_.store(status.current_count, std::memory_order_release);
-
-  if (message_loop) {
-    instance->post_to_message_loop([instance]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
-        return;
-      }
-
-      instance->update_subscribers();
-    });
-  } else {
-    instance->update_subscribers();
-  }
+  instance->update_subscribers();
 
   DdsWriterListener::on_publication_matched(writer, status);
 }
@@ -86,7 +72,7 @@ void DdsPublisherImpl::init() {
   listener_.emplace(this);
 
   writer_ = DdsFactory::create_datawriter(init_impl_type, transport_, publisher_.get(), topic_.get(),
-                                          &listener_.value(), is_cdr_type);
+                                          &listener_.value(), is_cdr_type, get_network_priority());
 
   if VUNLIKELY (!writer_) {
     VLOG_F("Create datawriter failed.");

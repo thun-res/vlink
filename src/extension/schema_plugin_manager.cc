@@ -30,12 +30,13 @@
 
 namespace vlink {
 
-// SchemaPluginManager
+// SchemaPluginManager::Impl
 struct SchemaPluginManager::Impl {
   Plugin plugin;
   std::shared_ptr<SchemaPluginInterface> interface;
 };
 
+// SchemaPluginManager
 SchemaPluginManager& SchemaPluginManager::get(const std::string& schema_plugin_path) {
   static SchemaPluginManager global_schema_plugin(schema_plugin_path);
   return global_schema_plugin;

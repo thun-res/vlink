@@ -23,6 +23,7 @@
 
 #include "./fdbus_client_impl.h"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -38,11 +39,10 @@ void FdbusClientImpl::init() {
   static auto& factory = FdbusFactory::get();
 
   transport_.hash_code = Helpers::get_hash_code(transport_.event);
-  callback_state_ = std::make_shared<CallbackState>();
 
   object_ = factory.get_object<Object>({kImplType, transport_.mode, transport_.address});
 
-  object_->add_impl(this);
+  impl_token_.store(object_->add_impl(this), std::memory_order_release);
 
   object_->start_timer();
 
@@ -52,12 +52,14 @@ void FdbusClientImpl::init() {
 }
 
 void FdbusClientImpl::deinit() {
-  {
-    std::lock_guard lock(callback_state_->mtx);
-    callback_state_->active = false;
+  impl_token_.store(0U, std::memory_order_release);
+  ack_manager_.clear();
+
+  if (object_) {
+    object_->remove_impl(this);
   }
 
-  object_->remove_impl(this);
+  detach();
 }
 
 void FdbusClientImpl::interrupt() {
@@ -81,68 +83,46 @@ bool FdbusClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
     ack_manager_.reset_interrupted();
 
     if VUNLIKELY (object_->worker()->isSelf()) {
-      VLOG_W("Blocking call is not allowed on the fdbus worker thread.");
+      VLOG_W("FdbusClientImpl: Blocking call is not allowed on the fdbus worker thread.");
       return false;
     }
 
-    ElapsedTimer timer;
-    timer.start();
+    int remaining_ms = -1;
+    int32_t object_timeout = 0;
 
-    if VUNLIKELY (!wait_for_connected(timeout)) {
-      return false;
-    }
+    if (timeout.count() < 0) {
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
+    } else {
+      ElapsedTimer timer;
+      timer.start();
 
-    auto elapsed = timer.get();
+      if VUNLIKELY (!wait_for_connected(timeout)) {
+        return false;
+      }
 
-    if (timeout.count() > 0 && elapsed >= timeout.count()) {
-      return false;
+      const auto elapsed = timer.get();
+
+      if VUNLIKELY (elapsed >= timeout.count()) {
+        return false;
+      }
+
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count() - elapsed, std::numeric_limits<int>::max()));
+      object_timeout = static_cast<int32_t>(remaining_ms);
     }
 
     auto ack_request = ack_manager_.create_request();
 
-    auto ack_function = [ack_request, callback = std::move(callback)](const Bytes& resp_data) mutable {
-      AckManager::notify(ack_request, [&callback, &resp_data]() { callback(resp_data); });
-    };
-
-    int32_t remaining_timeout = -1;
-    int32_t object_timeout = 0;
-
-    if (timeout.count() > 0) {
-      auto remaining = timeout.count() - elapsed;
-
-      if VUNLIKELY (remaining > std::numeric_limits<int32_t>::max()) {
-        remaining_timeout = std::numeric_limits<int32_t>::max();
-      } else {
-        remaining_timeout = static_cast<int32_t>(remaining);
-      }
-
-      object_timeout = remaining_timeout;
-    }
-
-    auto error_function = [ack_request]() { AckManager::cancel(ack_request); };
-
-    return ack_manager_.process(std::move(ack_request), remaining_timeout,
-                                [this, &req_data, ack_function = std::move(ack_function),
-                                 error_function = std::move(error_function), object_timeout]() mutable {
-                                  return object_->call(this, transport_.hash_code, req_data, std::move(ack_function),
-                                                       object_timeout, false, std::move(error_function));
+    return ack_manager_.process(ack_request, remaining_ms,
+                                [this, &req_data, &callback, object_timeout, &ack_request]() {
+                                  return object_->call(this, transport_.hash_code, req_data, std::move(callback),
+                                                       object_timeout, false, std::move(ack_request));
                                 });
   }
 
-  auto callback_state = callback_state_;
-
-  auto response_callback = [callback_state = std::move(callback_state),
-                            callback = std::move(callback)](const Bytes& resp_data) mutable {
-    std::lock_guard lock(callback_state->mtx);
-
-    if VUNLIKELY (!callback_state->active) {
-      return;
-    }
-
-    callback(resp_data);
-  };
-
-  return object_->call(this, transport_.hash_code, req_data, std::move(response_callback));
+  return object_->call(this, transport_.hash_code, req_data, std::move(callback), 0, true, nullptr,
+                       impl_token_.load(std::memory_order_acquire));
 }
 
 }  // namespace vlink

@@ -330,7 +330,7 @@ class Getter : public Node<GetterImpl, SecT> {
     PendingDelivery*& head;
     std::unique_lock<std::mutex>& lock;
     const Bytes& data;
-    PendingDelivery* previous;
+    PendingDelivery* previous{nullptr};
     bool committed{false};
   };
 

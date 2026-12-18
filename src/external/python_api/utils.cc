@@ -327,7 +327,14 @@ void bind_helpers(nb::module_& m) {
       [](nb::str input) { return vlink::Helpers::wstring_to_string(python_str_to_wide_string(input)); }, "input"_a);
   helpers.def(
       "path_to_string",
-      [](const std::string& path) { return vlink::Helpers::path_to_string(std::filesystem::path(path)); }, "path"_a);
+      [](const std::string& path) {
+#ifdef _WIN32
+        return vlink::Helpers::path_to_string(std::filesystem::path(vlink::Helpers::string_to_wstring(path)));
+#else
+        return vlink::Helpers::path_to_string(std::filesystem::path(path));
+#endif
+      },
+      "path"_a);
   helpers.def("format_hex_number_unsigned", nb::overload_cast<uint64_t>(&vlink::Helpers::format_hex_number), "value"_a);
   helpers.def(
       "split",

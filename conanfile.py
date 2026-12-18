@@ -9,7 +9,7 @@ import shutil
 
 class VLinkConan(ConanFile):
     name = "vlink"
-    version = "2.4.0"
+    version = "2.5.0"
     author = "Thun Lu <thun.lu@zohomail.cn>"
     license = "Apache-2.0"
     url = "https://github.com/thun-res/vlink"
@@ -32,6 +32,7 @@ class VLinkConan(ConanFile):
         "enable_security": [True, False],
         "enable_sqlite": [True, False],
         "enable_zstd": [True, False],
+        "enable_simd": [True, False],
         "enable_log_backend": [True, False],
         "enable_cli_info": [True, False],
         "enable_cli_bag": [True, False],
@@ -44,6 +45,7 @@ class VLinkConan(ConanFile):
         "enable_cli_check": [True, False],
         "enable_cli_bench": [True, False],
         "enable_proxy": [True, False],
+        "enable_launcher": [True, False],
         "enable_viewer": [True, False],
         "enable_viewer_ffmpeg": [True, False],
         "enable_viewer_osg": [True, False],
@@ -72,6 +74,7 @@ class VLinkConan(ConanFile):
         "enable_security": True,
         "enable_sqlite": True,
         "enable_zstd": True,
+        "enable_simd": True,
         "enable_log_backend": True,
         "enable_cli_info": True,
         "enable_cli_bag": True,
@@ -84,6 +87,7 @@ class VLinkConan(ConanFile):
         "enable_cli_check": True,
         "enable_cli_bench": True,
         "enable_proxy": True,
+        "enable_launcher": True,
         "enable_viewer": False,
         "enable_viewer_ffmpeg": False,
         "enable_viewer_osg": False,
@@ -217,6 +221,7 @@ class VLinkConan(ConanFile):
         tc.variables["ENABLE_SECURITY"]        = "ON" if self.options.enable_security else "OFF"
         tc.variables["ENABLE_SQLITE"]          = "ON" if self.options.enable_sqlite else "OFF"
         tc.variables["ENABLE_ZSTD"]            = "ON" if self.options.enable_zstd else "OFF"
+        tc.variables["ENABLE_SIMD"]            = "ON" if self.options.enable_simd else "OFF"
         tc.variables["ENABLE_LOG_BACKEND"]     = "ON" if self.options.enable_log_backend else "OFF"
         tc.variables["ENABLE_CLI_INFO"]        = "ON" if self.options.enable_cli_info else "OFF"
         tc.variables["ENABLE_CLI_BAG"]         = "ON" if self.options.enable_cli_bag else "OFF"
@@ -229,6 +234,7 @@ class VLinkConan(ConanFile):
         tc.variables["ENABLE_CLI_CHECK"]       = "ON" if self.options.enable_cli_check else "OFF"
         tc.variables["ENABLE_CLI_BENCH"]       = "ON" if self.options.enable_cli_bench else "OFF"
         tc.variables["ENABLE_PROXY"]           = "ON" if self.options.enable_proxy else "OFF"
+        tc.variables["ENABLE_LAUNCHER"]        = "ON" if self.options.enable_launcher else "OFF"
         tc.variables["ENABLE_VIEWER"]          = "ON" if self.options.enable_viewer else "OFF"
         tc.variables["ENABLE_VIEWER_FFMPEG"]   = "ON" if self.options.enable_viewer_ffmpeg else "OFF"
         tc.variables["ENABLE_VIEWER_OSG"]      = "ON" if self.options.enable_viewer_osg else "OFF"
@@ -304,9 +310,32 @@ class VLinkConan(ConanFile):
         self.cpp_info.components["intra"].set_property("cmake_target_name", "vlink::intra")
         self.cpp_info.components["intra"].set_property("cmake_target_aliases", ["vlink-intra"])
 
+        transport_components = ["vlink", "dds", "ddsc", "shm", "intra"]
+        package_lib_dirs = [
+            os.path.join(self.package_folder, d)
+            for d in ("lib", "lib64")
+            if self.package_folder and os.path.isdir(os.path.join(self.package_folder, d))
+        ]
+        if package_lib_dirs:
+            has_someip = any(
+                "vlink-someip" in name
+                for lib_dir in package_lib_dirs
+                for name in os.listdir(lib_dir)
+            )
+        else:
+            has_someip = bool(self.options.enable_cpm or self.options.enable_cpm_all)
+
+        if has_someip:
+            self.cpp_info.components["someip"].libs = ["vlink-someip"]
+            self.cpp_info.components["someip"].requires = ["vlink"]
+            self.cpp_info.components["someip"].defines = ["VLINK_SUPPORT_SOMEIP"]
+            self.cpp_info.components["someip"].set_property("cmake_target_name", "vlink::someip")
+            self.cpp_info.components["someip"].set_property("cmake_target_aliases", ["vlink-someip"])
+            transport_components.append("someip")
+
         if self.options.enable_c_api:
             self.cpp_info.components["c_api"].libs = ["vlink-c_api"]
-            self.cpp_info.components["c_api"].requires = ["vlink", "dds", "ddsc", "shm", "intra"]
+            self.cpp_info.components["c_api"].requires = list(transport_components)
             if not self.options.shared:
                 self.cpp_info.components["c_api"].defines = ["VLINK_C_API_LIBRARY_STATIC"]
             self.cpp_info.components["c_api"].set_property("cmake_target_name", "vlink::c_api")
@@ -314,7 +343,7 @@ class VLinkConan(ConanFile):
 
         if self.options.enable_proxy:
             self.cpp_info.components["proxy_api"].libs = ["vlink-proxy_api"]
-            self.cpp_info.components["proxy_api"].requires = ["vlink", "dds", "ddsc", "shm", "intra"]
+            self.cpp_info.components["proxy_api"].requires = list(transport_components)
             self.cpp_info.components["proxy_api"].defines = ["VLINK_ENABLE_PROXY"]
             if not self.options.shared:
                 self.cpp_info.components["proxy_api"].defines.append("VLINK_PROXY_API_LIBRARY_STATIC")
@@ -322,12 +351,38 @@ class VLinkConan(ConanFile):
             self.cpp_info.components["proxy_api"].set_property("cmake_target_aliases", ["vlink-proxy_api"])
 
             self.cpp_info.components["proxy_server"].libs = ["vlink-proxy_server"]
-            self.cpp_info.components["proxy_server"].requires = ["vlink", "dds", "ddsc", "shm", "intra", "proxy_api"]
+            self.cpp_info.components["proxy_server"].requires = list(transport_components) + ["proxy_api"]
             self.cpp_info.components["proxy_server"].defines = ["VLINK_ENABLE_PROXY"]
             if not self.options.shared:
                 self.cpp_info.components["proxy_server"].defines.append("VLINK_PROXY_SERVER_LIBRARY_STATIC")
             self.cpp_info.components["proxy_server"].set_property("cmake_target_name", "vlink::proxy_server")
-            self.cpp_info.components["proxy_server"].set_property("cmake_target_aliases", ["vlink-proxy_server"])
+            self.cpp_info.components["proxy_server"].set_property(
+                "cmake_target_aliases", ["vlink-proxy_server", "vlink::proxy"]
+            )
+
+        if self.options.enable_launcher:
+            self.cpp_info.components["launcher_api"].libs = ["vlink-launcher_api"]
+            self.cpp_info.components["launcher_api"].requires = list(transport_components)
+            self.cpp_info.components["launcher_api"].defines = ["VLINK_ENABLE_LAUNCHER"]
+            if not self.options.shared:
+                self.cpp_info.components["launcher_api"].defines.append("VLINK_LAUNCHER_API_LIBRARY_STATIC")
+            self.cpp_info.components["launcher_api"].set_property("cmake_target_name", "vlink::launcher_api")
+            self.cpp_info.components["launcher_api"].set_property("cmake_target_aliases", ["vlink-launcher_api"])
+
+            self.cpp_info.components["launcher_server"].libs = ["vlink-launcher_server"]
+            launcher_server_requires = list(transport_components) + ["launcher_api"]
+            if self.options.enable_proxy:
+                launcher_server_requires.append("proxy_server")
+            self.cpp_info.components["launcher_server"].requires = launcher_server_requires
+            self.cpp_info.components["launcher_server"].defines = ["VLINK_ENABLE_LAUNCHER"]
+            if self.settings.os in ["Linux", "FreeBSD"]:
+                self.cpp_info.components["launcher_server"].system_libs.append("dl")
+            if not self.options.shared:
+                self.cpp_info.components["launcher_server"].defines.append("VLINK_LAUNCHER_SERVER_LIBRARY_STATIC")
+            self.cpp_info.components["launcher_server"].set_property("cmake_target_name", "vlink::launcher_server")
+            self.cpp_info.components["launcher_server"].set_property(
+                "cmake_target_aliases", ["vlink-launcher_server", "vlink::launcher"]
+            )
 
         if self.options.enable_exprtk and (
             self.options.enable_cli_parse
@@ -343,6 +398,6 @@ class VLinkConan(ConanFile):
             self.cpp_info.components["exprtk_api"].set_property("cmake_target_aliases", ["vlink-exprtk_api"])
 
         self.cpp_info.components["all"].libs = []
-        self.cpp_info.components["all"].requires = ["vlink", "dds", "ddsc", "shm", "intra"]
+        self.cpp_info.components["all"].requires = list(transport_components)
         self.cpp_info.components["all"].set_property("cmake_target_name", "vlink::all")
         self.cpp_info.components["all"].set_property("cmake_target_aliases", ["vlink-all"])

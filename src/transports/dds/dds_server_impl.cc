@@ -40,7 +40,7 @@ void DdsServerImpl::ReaderListener::on_subscription_matched(dds::DataReader* rea
                                                             const dds::SubscriptionMatchedStatus& status) {
   auto* instance = static_cast<DdsServerImpl*>(get_impl());
 
-  instance->read_session_count_.store(status.current_count, std::memory_order_relaxed);
+  instance->read_session_count_.store(status.current_count, std::memory_order_release);
 
   DdsReaderListener::on_subscription_matched(reader, status);
 }
@@ -50,29 +50,7 @@ void DdsServerImpl::ReaderListener::on_data_available(dds::DataReader* reader) {
   auto* message_loop = instance->get_message_loop();
 
   if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
-    if (instance->is_cdr_type) {
-      DdsFactory::ReadCdrMessage msg;
-
-      while (DdsFactory::take_cdr_data(reader, msg) > 0) {
-        const bool should_quit = instance->quit_flag_.load(std::memory_order_relaxed);
-        DdsFactory::return_cdr_loan(reader, msg);
-
-        if VUNLIKELY (should_quit) {
-          break;
-        }
-      }
-    } else {
-      DdsFactory::ReadMessage msg;
-
-      while (DdsFactory::take_data(reader, msg) > 0) {
-        DdsFactory::return_data_loan(reader, msg);
-
-        if VUNLIKELY (instance->quit_flag_.load(std::memory_order_relaxed)) {
-          break;
-        }
-      }
-    }
-
+    DdsFactory::discard_data(reader, *instance, instance->quit_flag_);
     return;
   }
 
@@ -82,7 +60,8 @@ void DdsServerImpl::ReaderListener::on_data_available(dds::DataReader* reader) {
 
   if (message_loop) {
     instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
+      if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
+        DdsFactory::discard_data(reader, *instance, instance->quit_flag_);
         return;
       }
 
@@ -253,7 +232,7 @@ void DdsServerImpl::init() {
     writer_listener_.emplace(this);
 
     writer_ = DdsFactory::create_datawriter(kServer, transport_, publisher_.get(), topic_resp_.get(),
-                                            &writer_listener_.value(), is_cdr_type);
+                                            &writer_listener_.value(), is_cdr_type, get_network_priority());
 
     if VUNLIKELY (!writer_) {
       VLOG_F("Create datawriter failed.");
@@ -295,7 +274,6 @@ void DdsServerImpl::deinit() {
   std::lock_guard lock(param_mtx_);
   cdr_id_map_.clear();
   callback_ = {};
-  is_listened.store(false, std::memory_order_release);
   read_session_count_.store(0, std::memory_order_release);
 }
 
@@ -319,11 +297,11 @@ const AbstractNode* DdsServerImpl::get_abstract_node() const { return this; }
 
 Status::BasePtr DdsServerImpl::get_status(Status::Type type) const {
   if (Status::is_for_writer(type)) {
-    if (writer_) {
-      return WriterListener::get_status(writer_.get(), type);
+    if VUNLIKELY (!writer_) {
+      return std::make_shared<Status::Unknown>();
     }
 
-    return std::make_shared<Status::Unknown>();
+    return WriterListener::get_status(writer_.get(), type);
   }
 
   if VUNLIKELY (!reader_) {
@@ -335,7 +313,7 @@ Status::BasePtr DdsServerImpl::get_status(Status::Type type) const {
 
 std::any DdsServerImpl::get_native_handle() const { return subscriber_; }
 
-bool DdsServerImpl::has_clients() const { return read_session_count_.load(std::memory_order_relaxed) > 0; }
+bool DdsServerImpl::has_clients() const { return read_session_count_.load(std::memory_order_acquire) > 0; }
 
 bool DdsServerImpl::listen(ReqRespCallback&& callback) {
   if VUNLIKELY (callback_ || (is_resp_type && !writer_)) {

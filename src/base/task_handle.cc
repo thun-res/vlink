@@ -97,14 +97,26 @@ class TrackedTask final {
       return;
     }
 
+    (void)invoke(callback_, &handle_);
+  }
+
+  static bool invoke(MoveFunction<void()>& callback, const TaskHandle* handle) noexcept {
     try {
-      if VLIKELY (callback_) {
-        callback_();
+      if VLIKELY (callback) {
+        callback();
       }
 
-      TaskHandle::complete_task_execution(handle_);
+      if (handle) {
+        TaskHandle::complete_task_execution(*handle);
+      }
+
+      return true;
     } catch (...) {
-      TaskHandle::fail_task_execution(handle_);
+      if (handle) {
+        TaskHandle::fail_task_execution(*handle);
+      }
+
+      return false;
     }
   }
 
@@ -199,6 +211,10 @@ TaskHandle TaskHandle::make_task_handle(const CancellationToken& parent_token) {
 
 MoveFunction<void()> TaskHandle::make_tracked_task(TaskHandle handle, MoveFunction<void()>&& callback) {
   return TrackedTask{std::move(handle), std::move(callback)};
+}
+
+bool TaskHandle::invoke_task_callback(MoveFunction<void()>&& callback) noexcept {
+  return TrackedTask::invoke(callback, nullptr);
 }
 
 void TaskHandle::mark_task_rejected(const TaskHandle& handle) {

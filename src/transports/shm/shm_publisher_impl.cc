@@ -23,8 +23,6 @@
 
 #include "./shm_publisher_impl.h"
 
-#include <utility>
-
 #include "./base/helpers.h"
 
 namespace vlink {
@@ -76,11 +74,7 @@ const AbstractNode* ShmPublisherImpl::get_abstract_node() const { return object_
 
 bool ShmPublisherImpl::has_subscribers() const { return object_->has_subscribers(); }
 
-void ShmPublisherImpl::detect_subscribers(ConnectCallback&& callback) {
-  object_->enable_detect_timer();
-
-  PublisherImpl::detect_subscribers(std::move(callback));
-}
+void ShmPublisherImpl::enable_detect_timer() { object_->enable_detect_timer(); }
 
 bool ShmPublisherImpl::wait_for_subscribers(std::chrono::milliseconds timeout) {
   object_->enable_detect_timer();

@@ -232,6 +232,76 @@ TEST_SUITE("zerocopy-MessageParser") {
     CHECK_FALSE(parser.value("size", value));
   }
 
+  TEST_CASE("tensor indexing respects element strides and skips row padding") {
+    zerocopy::Tensor tensor;
+    tensor.set_dtype(zerocopy::Tensor::kUint16);
+    const uint32_t shape[] = {2, 2};
+    tensor.set_shape(shape, 2);
+    tensor.set_stride_at(0, 3);
+    uint16_t elements[] = {1, 2, 99, 3, 4};
+    REQUIRE(tensor.fill_data(reinterpret_cast<uint8_t*>(elements), sizeof(elements)));
+
+    Bytes wire;
+    zerocopy::MessageParser parser;
+    REQUIRE((tensor >> wire));
+    REQUIRE(parser.parse(zerocopy::MessageParser::Type::kTensor, wire));
+    CHECK_EQ(parser.collection_size("elements"), 4U);
+    double value = 0.0;
+    REQUIRE(parser.numeric("data[2]", value));
+    CHECK_EQ(value, 3.0);
+    const auto fields = parser.element_fields("elements");
+    REQUIRE_EQ(fields.size(), 1U);
+    REQUIRE(parser.numeric("elements", 3, fields.front(), value));
+    CHECK_EQ(value, 4.0);
+
+    tensor.set_stride_at(0, 4);
+    REQUIRE((tensor >> wire));
+    REQUIRE(parser.parse(zerocopy::MessageParser::Type::kTensor, wire));
+    CHECK_EQ(parser.collection_size("data"), 0U);
+    CHECK_FALSE(parser.numeric("data[3]", value));
+  }
+
+  TEST_CASE("tensor collection bounds follow the current shape and backing storage") {
+    zerocopy::Tensor tensor;
+    tensor.set_dtype(zerocopy::Tensor::kUint8);
+    const uint32_t shape[] = {2, 2, 2};
+    tensor.set_shape(shape, 2);
+    uint8_t data[] = {1, 2, 3, 4};
+    size_t count = 0;
+
+    SUBCASE("empty rank") { tensor.set_shape(nullptr, 0); }
+    SUBCASE("missing payload") { tensor.set_dtype(zerocopy::Tensor::kFloat64); }
+    SUBCASE("zero dimension") {
+      tensor.set_shape_at(0, 0);
+      REQUIRE(tensor.fill_data(data, sizeof(data)));
+    }
+    SUBCASE("smaller first dimension preserves strides") {
+      tensor.set_shape_at(0, 1);
+      REQUIRE(tensor.fill_data(data, sizeof(data)));
+      count = 2;
+    }
+    SUBCASE("element count overflows despite a valid broadcast span") {
+      tensor.set_shape(shape, 3);
+      tensor.set_shape_at(0, std::numeric_limits<uint32_t>::max());
+      tensor.set_shape_at(1, std::numeric_limits<uint32_t>::max());
+      tensor.set_stride_at(0, 0);
+      tensor.set_stride_at(1, 0);
+      REQUIRE(tensor.fill_data(data, sizeof(data)));
+    }
+
+    Bytes wire;
+    zerocopy::MessageParser parser;
+    REQUIRE((tensor >> wire));
+    REQUIRE(parser.parse(zerocopy::MessageParser::Type::kTensor, wire));
+    CHECK_EQ(parser.collection_size("data"), count);
+    double value = 0.0;
+    if (count != 0U) {
+      REQUIRE(parser.numeric("data", count - 1U, "value", value));
+      CHECK_EQ(value, 2.0);
+    }
+    CHECK_FALSE(parser.numeric("data", count, "value", value));
+  }
+
   TEST_CASE("tensor converts every supported element type") {
     struct ElementCase final {
       zerocopy::Tensor::DataType type;

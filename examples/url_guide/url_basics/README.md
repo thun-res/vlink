@@ -1,10 +1,10 @@
 # 🌐 url_basics — URL 解剖与跨传输切换
 
-VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 API 可用于多种传输，但 URL 的地址和参数必须满足目标后端契约。`intra://`、`shm://`、`dds://` 等 topic 后端常可保留地址只改 scheme；SOME/IP 等专用协议需重写完整 URL。本示例演示 URL 的字段构成、各传输的实例写法，以及传输无关的 pub/sub 调用。
+VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 API 可用于多种传输，但 URL 的地址和参数必须满足目标后端契约。`intra://`、`shm://`、`dds://` 等 topic 后端常可保留地址只改 scheme；SOME/IP 可使用数字端点或已映射的 topic。本示例演示 URL 的字段构成、各传输的实例写法，以及传输无关的 pub/sub 调用。
 
 ## 🧩 URL 通用形状
 
-```
+```text
 <transport>://<host>[/path][?key=value&...][#fragment]
 ```
 
@@ -21,7 +21,7 @@ VLink 用 URL 将“业务话题”与“传输后端”解耦：同一通信 AP
 |-----|------|
 | `intra://sensor/lidar` | 进程内传输，话题 `sensor/lidar` |
 | `dds://vehicle/speed?domain=42&depth=10&qos=sensor` | FastDDS，Domain 42，KeepLast(10)，`kSensor` QoS 预设 |
-| `someip://4660/22136?groups=1&event=16` | SOME/IP 事件端点，service 4660 / instance 22136（十进制，等价 hex `0x1234` / `0x5678`），event group 1，event 16 |
+| `someip://0x1234/0x5678/0x8010?groups=1\|2#udp` | SOME/IP 事件端点，service `0x1234` / instance `0x5678` / event `0x8010`，事件组 `1\|2`，UDP 传输（省略 `?groups=` 时默认独立成组） |
 
 ## 🚀 同代码跨传输
 

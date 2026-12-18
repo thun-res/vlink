@@ -44,6 +44,7 @@ namespace webviz {
 
 static constexpr size_t kMaxTaskDepth = 10000U;
 
+// RerunServer
 RerunServer::RerunServer(const Config& config) : MessageLoop(MessageLoop::kNormalType), config_(config) {
   set_name("RerunServer");
   bridge_ = ProxyBridge::create(config.proxy_config, this);

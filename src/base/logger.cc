@@ -375,27 +375,6 @@ struct Logger::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
     kComplete,
   };
 
-  struct PluginFinalizer final {
-    Logger& instance;
-
-    ~PluginFinalizer() {
-      auto& global_instance = LoggerGlobal::get();
-
-      global_instance.is_stopping.store(true, std::memory_order_release);
-
-#if defined(_WIN32)
-      if (Utils::is_terminating()) {
-        return;
-      }
-#endif
-
-      instance.impl_->is_enable_file_channel.store(false, std::memory_order_release);
-      instance.impl_->interface->flush();
-      instance.impl_->interface.reset();
-      instance.impl_->plugin.clear();
-    }
-  };
-
   std::atomic_bool disk_emergency{false};
   std::atomic_bool is_enable_file_channel{false};
   std::once_flag file_init;
@@ -438,7 +417,7 @@ Logger& Logger::get() noexcept {
   if VUNLIKELY (!instance.impl_->file_ready.load(std::memory_order_acquire) && !is_logging_on_current_thread() &&
                 !LoggerGlobal::get().is_busy.load(std::memory_order_acquire) &&
                 LoggerGlobal::get().file_level.load(std::memory_order_acquire) < kOff) {
-    std::call_once(instance.impl_->file_init, [&] {
+    std::call_once(instance.impl_->file_init, []() {
       auto& global_instance = LoggerGlobal::get();
       auto& logging = is_logging_on_current_thread();
       const bool previous = logging;
@@ -1075,6 +1054,25 @@ void Logger::initialize_file_channel() noexcept {
 }
 
 void Logger::initialize_plugin() noexcept {
+  struct PluginFinalizer final {
+    Logger& instance;
+
+    ~PluginFinalizer() {
+      LoggerGlobal::get().is_stopping.store(true, std::memory_order_release);
+
+#if defined(_WIN32)
+      if (Utils::is_terminating()) {
+        return;
+      }
+#endif
+
+      instance.impl_->is_enable_file_channel.store(false, std::memory_order_release);
+      instance.impl_->interface->flush();
+      instance.impl_->interface.reset();
+      instance.impl_->plugin.clear();
+    }
+  };
+
   if VUNLIKELY (!impl_->plugin_name.empty() &&
                 impl_->plugin_init_state.load(std::memory_order_acquire) != Impl::PluginInitState::kComplete) {
     auto expected = Impl::PluginInitState::kPending;
@@ -1093,7 +1091,7 @@ void Logger::initialize_plugin() noexcept {
       }
 
       if (plugin_inited) {
-        static Logger::Impl::PluginFinalizer plugin_finalizer{*this};
+        static PluginFinalizer plugin_finalizer{*this};
         (void)plugin_finalizer;
 
         impl_->is_enable_file_channel.store(true, std::memory_order_release);
@@ -1182,7 +1180,13 @@ void Logger::write_to_console(Level level, std::string_view log, bool formatted)
 
 void Logger::write_to_console_line(Level level, std::string_view log) noexcept {
   static auto& global_instance = LoggerGlobal::get();
+  static const bool kColorize = Utils::get_env("NO_COLOR").empty() && Utils::get_env("TERM") != "dumb";
   const bool console_in_order = global_instance.console_in_order.load(std::memory_order_acquire);
+
+  if (!kColorize && level >= kInfo && level <= kFatal) {
+    print_with_color("", log, "\n", level == kInfo ? stdout : stderr, console_in_order, true);
+    return;
+  }
 
   switch (level) {
     case kTrace:

@@ -4,7 +4,7 @@
 
 VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlink-*` 前缀），用于在不修改业务代码的前提下对运行中的系统进行发现、监控、录制、调试与性能评估。该层最轻量、可脚本化、零图形依赖，适合终端排障与 CI 对接。需要本地图形化预览图像、点云、目标检测，或经浏览器远程协作的可视化能力，见 [可视化工具](11-visualization.md)。
 
-命令行工具与桌面、Web 可视化层共享同一套观测设施：启用了 `DiscoveryReporter` 的进程向观测面上报节点，代理层（ProxyAPI / `vlink-proxy`）再聚合 URL、序列化类型与统计信息；这与各后端自身的数据面发现不是同一机制。工具侧通常无需随 topic 后端改代码，但业务 URL 必须满足目标后端契约：`intra://` / `shm://` / `dds://` 等兼容地址可只换 scheme，SOME/IP 等专用寻址须重写完整 URL，并部署相应运行时。
+命令行工具与桌面、Web 可视化层共享同一套观测设施：启用了 `DiscoveryReporter` 的进程向观测面上报节点，代理层（ProxyAPI / `vlink-proxy`）再聚合 URL、序列化类型与统计信息；这与各后端自身的数据面发现不是同一机制。工具侧通常无需随 topic 后端改代码，但业务 URL 必须满足目标后端契约：`intra://` / `shm://` / `dds://` 等兼容地址可只换 scheme，SOME/IP 可使用数字端点或已配置映射的 topic。
 
 ![CLI 工具生态](images/cli-tools-overview.png)
 
@@ -22,6 +22,7 @@ VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlin
 | 命令行 | `vlink-monitor` | 实时监控话题的频率、速率、丢包率与时延 |
 | 命令行 | `vlink-bag` | 录制、回放与运维消息数据包 |
 | 命令行 | `vlink-trigger` | 内存触发录制（EDR）：后台滚动缓冲，事件触发落盘触发点前后窗口 |
+| 命令行 | `vlink-launcher` | 轻量级模块与进程编排器（快捷 `launcher`），支持服务模式（`--server`/`run`/`exec`/`host`）与运维 CLI/TUI（`--cli`/`validate`/`inspect`/`doctor`/`graph`/`list`/`ps`/`status`/`top`/`start\|stop\|restart-unit`/`start\|stop\|restart-group`/`wait-ready`/`events`/`stop`） |
 | 命令行 | `vlink-parse` | 从话题或 bag 提取字段，导出 CSV/JSON/图像/点云 |
 | 命令行 | `vlink-eproto` / `vlink-efbs` | 订阅/发布 Protobuf / FlatBuffers 消息并在终端解析显示 |
 | 命令行 | `vlink-bench` | 发布/订阅性能基准测试与报告 |
@@ -48,7 +49,7 @@ VLink 在通信原语之外随库交付一套完整的命令行工具链（`vlin
 
 ## 🖥️ 10.2 命令行工具
 
-全部命令行工具遵循一致的接口约定：均支持 `-h` / `--help` 与 `-v` / `--version`；除本地诊断类命令外，多数工具默认经服务发现感知远端节点，因此跨机使用要求组播/广播在链路上可达。是否将某工具编入由对应的 `ENABLE_CLI_*` 构建选项控制。
+命令行工具支持 `-h` / `--help` 与 `-v` / `--version`。多数观测工具默认通过服务发现感知远端节点，跨机使用时需要组播或广播可达。Launcher 与 Proxy 分别由 `ENABLE_LAUNCHER` 和 `ENABLE_PROXY` 控制，其他命令行工具使用对应的 `ENABLE_CLI_*` 选项。
 
 ### 📦 10.2.1 安装与通用约定
 
@@ -73,6 +74,7 @@ export PATH=/usr/local/bin:$PATH
 | 任务 | 工具 |
 | --- | --- |
 | 确认运行环境是否就绪 | `vlink-check diag` |
+| 检查[编排清单](16-launcher.md)的部署依赖、预览启动顺序、查看运行状态 | `vlink-launcher validate --deployment app.toml` / `vlink-launcher run app.toml --dry-run` / `vlink-launcher top <实例名>` / `vlink-launcher status <实例名> --schedulers --json` |
 | 枚举当前节点与话题 | `vlink-list` |
 | 量化话题频率与丢包 | `vlink-monitor` |
 | 检视话题消息内容 | `vlink-eproto sub` / `vlink-efbs sub` |
@@ -103,7 +105,7 @@ vlink-info -l
 
 输出示例：
 
-```
+```text
 ┌──────── VLink Informations ────────────────────────────────────────────────────
 │ Version:                     2.1.0
 │ Time stamp:                  2026-03-17 10:00:00
@@ -183,7 +185,7 @@ echo "Process count: $?"
 
 输出示例：
 
-```
+```text
 camera_node (pid: 1001, host: myhost, IP: [192.168.1.10, 192.168.2.10])
   Publisher:
     dds://camera/image       CameraFrame
@@ -527,7 +529,7 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 | --- | --- |
 | `url` | 目标话题 URL（parse/导出模式必填具体 URL，不可省；`slice` / `scan` 可省，默认 `*` 匹配全部话题） |
 | `-t` / `--type <type>` | 输出类型：`console`（别名 `text`）/`csv`/`json`/`bin`/`jpg`（别名 `jpeg`）/`h264`/`h265`/`raw`/`pcd`/`slice`/`scan`（默认 `csv`） |
-| `-c` / `--condition <fields>` | 提取字段，逗号/空格分隔（CSV/JSON 必填），如 `header.seq,pose.x` |
+| `-c` / `--condition <fields>` | 提取字段，逗号/空格分隔（CSV/JSON 必填），如 `header.seq,pose.x`。选取顶层 `timestamp` 时，帧时间列改名为 `timestamp (s)` |
 | `-f` / `--bag_file <path>` | 从 bag 提取（缺省则从实时通信） |
 | `-b` / `--begin_time` / `-e` / `--end_time` | 时间范围（秒，仅对 `-f` 有效） |
 | `-n` / `--count <n>` / `--hz <hz>` | 最大样本数 / 最大输出频率 |
@@ -553,7 +555,7 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 
 内容过滤、事件表达式和切片 CSV 导出只支持零拷贝类型与 Protobuf；Protobuf 必须能从 `-d`、`--schema_config` 或 `VLINK_SCHEMA_PLUGIN` 找到目标消息的真实 descriptor。`--schema_plugin` 与 `VLINK_SCHEMA_PLUGIN` 均可使用插件 stem 或共享库直接路径，显式配置但加载失败会终止命令。Method、FlatBuffers、Raw 或未知 schema 参与这些字段操作时会在写文件前拒绝；这项预检验证解码能力，但不会假定每个 selector 都存在于异构 topic 的每一种消息中。不做 `--filter` / `--event` / `--export_csv` 时，单独的 `-c` 不会触发无用解码。`--force` 仍拒绝覆盖符号链接、输入 bag、分片成员及其已有的 SQLite WAL/SHM 文件，也不会覆盖本次命令读取的 `--segments` / `--schema_config` 文件。
 
-字段路径写法：Protobuf 使用点路径（`header.seq`、`status.velocity.x`），repeated 字段使用完整的非负整数下标（如 `chunks[1].data`）；空路径分量、尾随字符、负数或用于非 repeated 字段的下标不会被宽松解释。八种零拷贝类型统一经 `MessageParser` 读取，根字段使用 `header.seq`、`width` 等点路径，集合使用 `data[N].field`、`shape[N].value` 或 `strides[N].value`。完整清单与边界规则见 [零拷贝](06-zerocopy.md)。整数在字段导出时保持原始 64 位值；只有送入 ExprTk 表达式、必须转换为 `double` 时，工具才会对超出精确表示范围的整数给出精度提示。
+字段路径写法：Protobuf 使用点路径（`header.seq`、`status.velocity.x`），repeated 字段使用完整的非负整数下标（如 `chunks[1].data`）；空路径分量、尾随字符、负数或用于非 repeated 字段的下标不会被宽松解释。九种零拷贝类型统一经 `MessageParser` 读取，根字段使用 `header.seq`、`width` 等点路径，集合使用 `data[N].field`、`shape[N].value` 或 `strides[N].value`。完整清单与边界规则见 [零拷贝](06-zerocopy.md)。整数在字段导出时保持原始 64 位值；只有送入 ExprTk 表达式、必须转换为 `double` 时，工具才会对超出精确表示范围的整数给出精度提示。
 
 ```bash
 vlink-parse dds://sensor/imu -t csv -c "header.seq" -o /tmp/ -d /home/protos/
@@ -600,7 +602,7 @@ vlink-eproto sub dds://sensor/imu -d /home/protos/ -s pb.ImuData -j
 | `url` | 目标 URL（必填） |
 | `-d` / `--proto_dir <dir>` | `.proto` 目录（默认读 `VLINK_PROTO_DIR`） |
 | `-s` / `--ser_type <type>` | 显式指定消息名（指定后不等服务发现） |
-| `-x` / `--encoding <type>` | 编码提示：`protobuf`/`flatbuffers`/`raw`/`blob`/`zerocopy`（`blob` 以十六进制显示） |
+| `-x` / `--encoding <type>` | 编码提示：`protobuf`/`raw`/`blob`/`zerocopy`（`blob` 以十六进制显示） |
 | `-i` / `--filter <str>` / `-k` / `--black` | 字段名过滤 / 黑名单 |
 | `-j` / `--json` | 以 JSON 格式输出 |
 | `-g` / `--getter` | 强制以 Getter 接收（字段模型） |
@@ -608,7 +610,7 @@ vlink-eproto sub dds://sensor/imu -d /home/protos/ -s pb.ImuData -j
 
 未指定 `-s` 时，工具等待一轮服务发现自动推断类型，并在话题属于字段模型时自动切到 Getter 接收。标题行实时显示 URL、活动指示点与帧率，颜色策略与 `vlink-monitor` 一致。各类订阅内容按终端显示宽度主动换行；终端尺寸变化后会重新分页，暂停状态下也同步重排。交互热键：`q` / `Esc` 退出、`Space` 暂停、方向键翻页，以及 `E` / `R` / `T` / `Y` / `U` / `O` / `P` 切换枚举/数组/字符串/时间/十六进制/默认值/repeated 等显示选项。
 
-`pub <url>` 用于发布消息，内容可经 `-c` 直接给出或 `-f` 从文件读取：
+`pub <url>` 用于发布消息，内容可经 `-c` 直接给出或 `-f` 从文件读取。有限次发布正常结束时，若所有提交均失败，工具返回非零退出码。
 
 ```bash
 vlink-eproto pub shm://control/cmd -d /home/protos/ -s pb.ControlCmd \
@@ -630,7 +632,7 @@ vlink-eproto import /home/protos
 vlink-eproto sub dds://sensor/imu -s pb.ImuData
 ```
 
-**`vlink-efbs` 差异**：针对 FlatBuffers，schema 目录用 `-d` / `--fbs_dir`（或 `VLINK_FBS_DIR`），消息类型为 FlatBuffers table 名；`pub` 的内容/文件参数为 `-c` / `--fbstxt_content` 与 `-f` / `--fbstxt_file`，输入按 FlatBuffers JSON 语法解析，显示默认即为 JSON 风格，故不提供 `-j` 开关。其余 `sub` / `pub` / `import` 用法、热键与参数含义与 `vlink-eproto` 一致。
+**`vlink-efbs` 差异**：针对 FlatBuffers，schema 目录用 `-d` / `--fbs_dir`（或 `VLINK_FBS_DIR`），消息类型为 FlatBuffers table 名，`-x` / `--encoding` 支持 `flatbuffers`/`raw`/`blob`/`zerocopy`；`pub` 的内容/文件参数为 `-c` / `--fbstxt_content` 与 `-f` / `--fbstxt_file`，输入按 FlatBuffers JSON 语法解析，显示默认即为 JSON 风格，故不提供 `-j` 开关。其余 `sub` / `pub` / `import` 用法、热键与参数含义与 `vlink-eproto` 一致。
 
 ```bash
 vlink-efbs sub dds://sensor/scan -d /home/fbs_schemas/ -s MyScan
@@ -673,13 +675,15 @@ vlink-bench plot /tmp/bench-full.json --report html,terminal
 | `-t` / `--topology` | 拓扑：`1:1` / `1:n` / `n:1` / `n:n` |
 | `-k` / `--payload` | 负载类型：`bytes` / `string` / `rawdata` |
 | `-q` / `--qos` | QoS profile 列表 |
-| `--size` / `--latency-size` | 吞吐 / 时延测试的 payload 大小列表（字节） |
+| `--size` / `--latency-size` | 吞吐 / 时延的 payload 字节数；OpenSOMEIP `#udp` 预设跳过大于 65,536 字节（64 KiB）的档位，`#tcp` 预设支持至 16 MiB，显式指定时照常测试 |
 | `-r` / `--rate` | 固定速率场景的速率列表（Hz） |
 | `--report` | 输出目标：`html` / `json` / `csv` / `terminal` / `both`，可组合（默认 `html` + `terminal`） |
 | `--no-pager` / `--silent` | 关闭交互分页 / 静默（适合 CI） |
 | `-o` / `--output` | 输出文件前缀（不带扩展名） |
 
 预设差异：`showcase` 与 `quick` 为保守默认（`throughput` + `latency`、`process` 模式、`1:1` 拓扑、`bytes` payload，分钟级耗时）；`full` 默认展开 `throughput` / `latency` / `topology` / `serialization` 四个套件、三种执行模式（`local-direct` / `local-loop` / `process`）、更大的 payload 阶梯与拓扑/QoS 扫描，适合正式报告与横向对比。`fanout` 与 `backpressure` 套件不在任何预设的默认集中，需经 `--suite fanout` / `--suite backpressure` 显式启用。
+
+`first_message_ms` 表示等到首条消息的耗时，首条消息可能来自预热期。`sent` 和 `received` 只统计测量期内发出的消息。排空结束时，预期接收数与实际接收数的差额记为 `lost`，其中可能包含仍在排队的消息。
 
 报告结构：HTML 报告以"结论—定位—细节"为序组织，顶部为推荐传输配置与综合评分，往下依次为测试概览、传输健康、按消息大小的延迟/吞吐对比、分项结果与完整明细表，并提供可缩放/拖拽/悬浮的趋势折线图；评分以延迟与吞吐为主、辅以资源占用与丢包等维度。终端视图（`--report terminal`）为可翻页/搜索/排序/导出的聚合表格，`q` / `Esc` 退出。发送阻塞的均值和最大值统计整个测量期；分位数由各发布者在测量期均匀抽取的样本合并估算，每个发布者最多保留 20 万个。报告中的 `ssl.key_password` 属性值会脱敏；JSON 的命令行元数据含此属性时整行遮蔽，实际运行参数不受影响。
 
@@ -730,4 +734,5 @@ vlink-bag record /tmp/test.vdb -d 30
 - [录制与回放](09-recording.md)：bag 文件格式与录制/回放 C++ API
 - [可视化工具](11-visualization.md)：桌面 Viewer 套件与 Web 可视化（Foxglove / Rerun）
 - [可观测性](12-observability.md)：服务发现与代理监控（`vlink-proxy`）
+- [Launcher 编排与调度器](16-launcher.md)：模块与进程编排工具（`vlink-launcher`，快捷 `launcher`）
 - [集成与环境变量](13-integration.md)：完整 `VLINK_*` 环境变量清单与 C API

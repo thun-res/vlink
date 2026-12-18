@@ -107,6 +107,7 @@
   return reinterpret_cast<const flatbuffers::Struct*>(view.data);
 }
 
+// FlatbuffersRuntime
 bool FlatbuffersRuntime::load_dir(const std::string& dir, std::string* error) {
   if (error) {
     error->clear();
@@ -302,6 +303,7 @@ void FlatbuffersRuntime::import_fbs(std::shared_ptr<FlatbuffersSchemaContext>& c
   }
 }
 
+// FlatbuffersObjectView
 const reflection::Field* FlatbuffersObjectView::find_field(const reflection::Object& obj, const std::string& name) {
   if (!obj.fields()) {
     return nullptr;

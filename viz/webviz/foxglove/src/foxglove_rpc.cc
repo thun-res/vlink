@@ -39,6 +39,7 @@
 namespace vlink {
 namespace webviz {
 
+// FoxgloveRpc
 FoxgloveRpc::FoxgloveRpc(const Config& config, VlinkConvert* vlink_convert, MessageLoop* loop)
     : config_(config), vlink_convert_(vlink_convert), loop_(loop) {
   load_rpc_msgs();

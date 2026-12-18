@@ -222,7 +222,7 @@ class Point3DDialog : public QDialog {
 
   class CameraDialog* camera_dialog_{nullptr};
   vlink::ProxyAPI::DataCallback data_callback_;
-  std::mutex data_mutex_;
+  std::mutex data_mtx_;
 
   uint64_t last_key_num_{0};
   std::string last_key_str_;

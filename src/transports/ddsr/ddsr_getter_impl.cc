@@ -38,17 +38,8 @@ void DdsrGetterImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
   auto* instance = static_cast<DdsrGetterImpl*>(impl);
   auto* message_loop = instance->get_message_loop();
 
-  if VUNLIKELY (instance->has_suspend) {
-    DdsrFactory::ReadMessage msg;
-
-    while (DdsrFactory::take_data(reader, msg)) {
-      DdsrFactory::release_data(reader, msg);
-
-      if VUNLIKELY (instance->quit_flag_.load(std::memory_order_acquire)) {
-        break;
-      }
-    }
-
+  if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
+    DdsrFactory::discard_data(reader, *instance, instance->quit_flag_);
     return;
   }
 
@@ -58,7 +49,8 @@ void DdsrGetterImpl::ReaderListener::on_data_available(NodeImpl* impl, DDS_DataR
 
   if (message_loop) {
     instance->post_to_message_loop([instance, reader]() {
-      if VUNLIKELY (!instance->get_message_loop()) {
+      if VUNLIKELY (instance->has_suspend.load(std::memory_order_acquire)) {
+        DdsrFactory::discard_data(reader, *instance, instance->quit_flag_);
         return;
       }
 
@@ -90,7 +82,7 @@ void DdsrGetterImpl::process_message(DDS_DataReader* reader) {
       continue;
     }
 
-    if VUNLIKELY (is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+    if VUNLIKELY (calc_sample_.is_enabled()) {
       last_latency_.store(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano, false) - msg.timestamp,
                           std::memory_order_relaxed);
 
@@ -112,13 +104,22 @@ void DdsrGetterImpl::process_message(DDS_DataReader* reader) {
 void DdsrGetterImpl::init() {
   participant_ = DdsrFactory::create_participant(kPublisher | kSubscriber, transport_, get_all_properties());
 
+  if VUNLIKELY (!participant_) {
+    VLOG_E("DdsrGetter: Create participant failed.");
+    return;
+  }
+
   topic_ = DdsrFactory::create_topic(kPublisher | kSubscriber, transport_, participant_.get());
+
+  if VUNLIKELY (!topic_) {
+    VLOG_E("DdsrGetter: Create topic failed.");
+    return;
+  }
 
   subscriber_ = DdsrFactory::create_subscriber(kSubscriber, transport_, participant_.get());
 
-  if VUNLIKELY (!participant_ || !topic_) {
-    VLOG_E("DdsrGetterImpl::init(): participant/topic creation failed; getter left uninitialised.");
-
+  if VUNLIKELY (!subscriber_) {
+    VLOG_E("DdsrGetter: Create subscriber failed.");
     return;
   }
 
@@ -141,21 +142,23 @@ void DdsrGetterImpl::deinit() {
   topic_.reset();
   participant_.reset();
   callback_ = {};
+  last_latency_.store(0, std::memory_order_relaxed);
+  calc_sample_.reset_sequence();
 }
 
 bool DdsrGetterImpl::suspend() {
-  has_suspend = true;
+  has_suspend.store(true, std::memory_order_release);
 
   return true;
 }
 
 bool DdsrGetterImpl::resume() {
-  has_suspend = false;
+  has_suspend.store(false, std::memory_order_release);
 
   return true;
 }
 
-bool DdsrGetterImpl::is_suspend() const { return has_suspend; }
+bool DdsrGetterImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* DdsrGetterImpl::get_transport() const { return &transport_; }
 
@@ -180,7 +183,8 @@ bool DdsrGetterImpl::listen(MsgCallback&& callback) {
 
   listener_.emplace(this);
 
-  reader_ = DdsrFactory::create_datareader(kGetter, transport_, subscriber_.get(), topic_.get(), listener_->get_ptr());
+  reader_ = DdsrFactory::create_datareader(kGetter, transport_, subscriber_.get(), topic_.get(), listener_->get_ptr(),
+                                           get_network_priority());
 
   if VUNLIKELY (!reader_) {
     listener_.reset();
@@ -191,16 +195,12 @@ bool DdsrGetterImpl::listen(MsgCallback&& callback) {
   return true;
 }
 
-void DdsrGetterImpl::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
-}
+void DdsrGetterImpl::set_latency_and_lost_enabled(bool enable) { calc_sample_.set_enabled(enable); }
 
-bool DdsrGetterImpl::is_latency_and_lost_enabled() const {
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
+bool DdsrGetterImpl::is_latency_and_lost_enabled() const { return calc_sample_.is_enabled(); }
 
 int64_t DdsrGetterImpl::get_latency() const {
-  if (!is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+  if (init_state.load(std::memory_order_acquire) != InitState::kReady || !calc_sample_.is_enabled()) {
     return 0;
   }
 
@@ -208,11 +208,11 @@ int64_t DdsrGetterImpl::get_latency() const {
 }
 
 SampleLostInfo DdsrGetterImpl::get_lost() const {
-  if (!is_latency_and_lost_enabled_.load(std::memory_order_acquire)) {
+  if (init_state.load(std::memory_order_acquire) != InitState::kReady || !calc_sample_.is_enabled()) {
     return SampleLostInfo();
   }
 
-  return SampleLostInfo{calc_sample_.get_total(), calc_sample_.get_lost()};
+  return calc_sample_.get_info();
 }
 
 }  // namespace vlink

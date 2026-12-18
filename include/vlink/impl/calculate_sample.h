@@ -35,7 +35,7 @@
  * @par Role
  * | Caller                                   | What it does with @c CalculateSample           |
  * | ---------------------------------------- | ---------------------------------------------- |
- * | @c SubscriberImpl / @c GetterImpl        | Owns one instance when latency tracking is on. |
+ * | @c SubscriberImpl / @c GetterImpl        | Reads counters from the receiving endpoint.    |
  * | Transport backend receive thread         | Calls @c update(seq, guid) for every frame.    |
  * | @c get_lost() / proxy / discovery layer  | Reads cumulative counters for reporting.       |
  *
@@ -46,25 +46,24 @@
  * threads do not contend with each other.
  *
  * @par Algorithm
- * - The first call for a GUID seeds @c first with the observed sequence number
- *   and @c expected with @c seq + 1, and records zero loss.
+ * - The first call for a GUID sets @c expected to @c seq + 1 and counts one sample.
  * - Subsequent in-order frames increment @c expected by one.
  * - When @c seq is ahead of @c expected by at most @c UINT32_MAX, the gap is
  *   added to @c lost and @c expected jumps to @c seq + 1.
  * - A gap strictly greater than @c UINT32_MAX is treated as a sender restart
  *   and the state is re-seeded with no extra loss recorded.
- *
- * @note @c get_total() returns the sum of @c (expected - first) across all
- *       GUIDs; @c get_lost() returns the sum of @c lost counters.
  */
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 
 #include "../base/macros.h"
+#include "./types.h"
 
 namespace vlink {
 
@@ -73,16 +72,48 @@ namespace vlink {
  * @brief Tracks expected and lost sample counts grouped by sender GUID.
  *
  * @details
- * One instance is created per subscriber / getter when latency-and-loss tracking
- * is enabled.  The @c guid parameter of @c update() lets a single receiver
- * account for multiple senders without their streams interfering.
+ * Nodes sharing a receiver share its counters.  The @c guid parameter of
+ * @c update() keeps each sender's sequence numbers separate.
  */
 class VLINK_EXPORT CalculateSample final {
  public:
   /**
-   * @brief Constructs an empty counter.
+   * @class Tracking
+   * @brief Stores one node's tracking preference on a shared receiver.
    */
-  CalculateSample() noexcept;
+  class VLINK_EXPORT Tracking final {
+   public:
+    /**
+     * @brief Changes this node's contribution to shared tracking.
+     *
+     * @param enable  @c true to request tracking, @c false to withdraw the request.
+     */
+    void set_enabled(bool enable);
+
+    /**
+     * @brief Returns whether this node requested tracking, even while detached.
+     */
+    [[nodiscard]] bool is_enabled() const noexcept;
+
+    /**
+     * @brief Transfers this node's tracking request to another receiver.
+     *
+     * @param receiver  Non-owning counter pointer.  Pass @c nullptr before releasing the receiver.
+     */
+    void set_receiver(CalculateSample* receiver);
+
+   private:
+    std::mutex mtx_;
+    std::atomic_bool enabled_{false};
+    CalculateSample* receiver_{nullptr};
+  };
+
+  /**
+   * @brief Constructs an empty counter.
+   *
+   * @param enabled  Initial direct tracking state.  Shared receivers start with @c false.
+   */
+  explicit CalculateSample(bool enabled = true) noexcept;
 
   /**
    * @brief Releases all per-sender state.
@@ -102,32 +133,44 @@ class VLINK_EXPORT CalculateSample final {
   void update(uint64_t seq, uint64_t guid = 0) noexcept;
 
   /**
-   * @brief Returns the total number of expected samples across all senders.
-   *
-   * @details
-   * Computed as the sum of @c (expected - first) over every tracked GUID.  The
-   * value includes both received and lost samples.
-   *
-   * @return Number of expected samples; @c 0 when no data has been observed yet.
+   * @brief Starts a new sequence for each sender without clearing cumulative counts.
    */
-  [[nodiscard]] uint64_t get_total() const noexcept;
+  void reset_sequence() noexcept;
 
   /**
-   * @brief Returns the cumulative number of lost samples across all senders.
+   * @brief Changes direct tracking independently of shared tracking requests.
    *
-   * @return Aggregate loss count since construction.
+   * @param enable  @c true to count samples even when no node requests tracking.
    */
-  [[nodiscard]] uint64_t get_lost() const noexcept;
+  void set_enabled(bool enable) noexcept;
+
+  /**
+   * @brief Returns whether direct tracking or any shared tracking request is active.
+   */
+  [[nodiscard]] bool is_enabled() const noexcept;
+
+  /**
+   * @brief Returns a consistent snapshot of expected and lost samples across all senders.
+   */
+  [[nodiscard]] SampleLostInfo get_info() const noexcept;
 
  private:
   struct Number final {
-    uint64_t first{0};
+    uint64_t total{0};
     uint64_t expected{0};
     uint64_t lost{0};
   };
 
+  void update_users(bool enable) noexcept;
+
+  void update_users_locked(bool enable) noexcept;
+
+  void reset_sequence_locked() noexcept;
+
   std::unordered_map<uint64_t, Number> number_map_;
   mutable std::shared_mutex mtx_;
+  std::atomic_size_t users_{0U};
+  bool direct_enabled_{false};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(CalculateSample)
 };

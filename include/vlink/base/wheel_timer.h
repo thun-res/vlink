@@ -223,6 +223,9 @@ class VLINK_EXPORT WheelTimer {
 
  private:
   struct Impl;
+
+  static void run(Impl& impl);
+
   std::shared_ptr<Impl> impl_;
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(WheelTimer)

@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -37,6 +39,7 @@
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/helpers.h"
 #include "./base/process.h"
 #include "./base/utils.h"
 
@@ -249,6 +252,122 @@ TEST_SUITE("impl-Url") {
   TEST_CASE("child process covers url environment branches") {
     const auto child_case = Utils::get_env("VLINK_URL_CHILD_CASE");
 
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+    if (child_case == "someip-remap" || child_case == "someip-remap-invalid") {
+      const auto check_topic = [&child_case](const std::string& scheme, auto expected) {
+        Url named(scheme + "://hal/imu");
+        if (child_case == "someip-remap-invalid") {
+          CHECK_FALSE(named.parse(kGetter));
+          CHECK(Url(scheme + "://0x1234/1?method=16").parse(kClient));
+          return;
+        }
+
+        REQUIRE(named.parse(kGetter));
+        CHECK(named.is_valid());
+        REQUIRE_EQ(named.get_transport_type(), expected.get_transport_type());
+        expected.type = "udp";
+        CHECK(*static_cast<const decltype(expected)*>(named.get_target()) == expected);
+
+        Url tcp(scheme + "://hal/imu#tcp");
+        REQUIRE(tcp.parse(kGetter));
+        expected.type = "tcp";
+        CHECK(*static_cast<const decltype(expected)*>(tcp.get_target()) == expected);
+
+        Url invalid(scheme + "://0x1234/1?method=16#other");
+        REQUIRE(invalid.parse(kClient));
+        CHECK_FALSE(invalid.is_valid());
+        CHECK_EQ(named.get_str(), scheme + "://hal/imu");
+        CHECK_FALSE(Url(scheme + "://hal/imu2").parse(kGetter));
+        CHECK_FALSE(Url(scheme + "://hal:123/imu").parse(kGetter));
+        CHECK_FALSE(Url(scheme + "://hal/imu/").parse(kGetter));
+        CHECK_FALSE(Url(scheme + ":other://hal/imu").parse(kGetter));
+        CHECK_FALSE(named.parse(kClient));
+
+        Url compact(scheme + "://hal/speed");
+        REQUIRE(compact.parse(kPublisher));
+        CHECK(compact.is_valid());
+        auto compact_expected = expected;
+        compact_expected.instance = 2;
+        compact_expected.groups = {0x8010};
+        compact_expected.method = 0x8010;
+        compact_expected.field = false;
+        compact_expected.type = "udp";
+        CHECK(*static_cast<const decltype(expected)*>(compact.get_target()) == compact_expected);
+
+        Url compact_override(scheme + "://hal/speed?groups=3#tcp");
+        REQUIRE(compact_override.parse(kGetter));
+        CHECK(compact_override.is_valid());
+        compact_expected.groups = {3};
+        compact_expected.field = true;
+        compact_expected.type = "tcp";
+        CHECK(*static_cast<const decltype(expected)*>(compact_override.get_target()) == compact_expected);
+
+        Url numeric_prefix(scheme + "://42/imu");
+        REQUIRE(numeric_prefix.parse(kClient));
+        CHECK(numeric_prefix.is_valid());
+        const auto* parsed_num = static_cast<const decltype(expected)*>(numeric_prefix.get_target());
+        REQUIRE(parsed_num != nullptr);
+        CHECK_EQ(parsed_num->service, 1);
+        CHECK_EQ(parsed_num->instance, 2);
+        CHECK_EQ(parsed_num->method, 3);
+        CHECK_FALSE(Url(scheme + "://bad/conflict").parse(kClient));
+      };
+#ifdef VLINK_SUPPORT_SOMEIP
+      const SomeipTransport expected(0x1234, 1, {1}, 16, true);
+      check_topic("someip", expected);
+      check_topic("osomeip", expected);
+#endif
+#ifdef VLINK_SUPPORT_VSOMEIP
+      check_topic("vsomeip", VSomeipTransport(0x1234, 1, {1}, 16, true));
+#endif
+      return;
+    }
+
+#ifdef VLINK_SUPPORT_SOMEIP
+    if (child_case == "someip-cfg-remap" || child_case == "someip-cfg-remap-precedence") {
+      const bool has_env_override = child_case == "someip-cfg-remap-precedence";
+      auto check_cfg_remap = [has_env_override](const std::string& scheme, auto sample) {
+        Url cfg_only(scheme + "://cfg/imu");
+        REQUIRE(cfg_only.parse(kPublisher));
+        CHECK(cfg_only.is_valid());
+        auto expected_cfg = sample;
+        expected_cfg.service = 0x2001;
+        expected_cfg.instance = 1;
+        expected_cfg.method = 0x8010;
+        expected_cfg.groups = {0x8010};
+        expected_cfg.field = false;
+        expected_cfg.type = "udp";
+        CHECK(*static_cast<const decltype(sample)*>(cfg_only.get_target()) == expected_cfg);
+
+        Url shared(scheme + "://cfg/shared");
+        REQUIRE(shared.parse(kGetter));
+        CHECK(shared.is_valid());
+        auto expected_shared = sample;
+        if (has_env_override) {
+          expected_shared.service = 0x3002;
+          expected_shared.instance = 2;
+          expected_shared.method = 0x8099;
+          expected_shared.groups = {0x9};
+          expected_shared.field = true;
+          expected_shared.type = "tcp";
+        } else {
+          expected_shared.service = 0x2002;
+          expected_shared.instance = 1;
+          expected_shared.method = 0x8020;
+          expected_shared.groups = {0x8020};
+          expected_shared.field = true;
+          expected_shared.type = "";
+        }
+        CHECK(*static_cast<const decltype(sample)*>(shared.get_target()) == expected_shared);
+      };
+      const SomeipTransport someip_sample(1, 1, 1);
+      check_cfg_remap("someip", someip_sample);
+      check_cfg_remap("osomeip", someip_sample);
+      return;
+    }
+#endif
+#endif
+
     if (child_case == "plugin-autoload-disabled") {
       Url::init_plugins(Url::kEnableEmpty);
       CHECK_EQ(Url::load_for_plugin(TransportType::kIntra), nullptr);
@@ -285,6 +404,9 @@ TEST_SUITE("impl-Url") {
 #ifdef VLINK_SUPPORT_SOMEIP
       types.push_back(TransportType::kSomeip);
 #endif
+#ifdef VLINK_SUPPORT_VSOMEIP
+      types.push_back(TransportType::kVSomeip);
+#endif
 #ifdef VLINK_SUPPORT_MQTT
       types.push_back(TransportType::kMqtt);
 #endif
@@ -297,8 +419,8 @@ TEST_SUITE("impl-Url") {
 #if !defined(__ANDROID__)
           TransportType::kShm,    TransportType::kShm2,
 #endif
-          TransportType::kZenoh,  TransportType::kDds,  TransportType::kDdsc,  TransportType::kDdsr,
-          TransportType::kSomeip, TransportType::kMqtt, TransportType::kFdbus,
+          TransportType::kZenoh,  TransportType::kDds,     TransportType::kDdsc, TransportType::kDdsr,
+          TransportType::kSomeip, TransportType::kVSomeip, TransportType::kMqtt, TransportType::kFdbus,
       };
 
       for (const auto type : all_types) {
@@ -403,12 +525,19 @@ TEST_SUITE("impl-Url") {
 
 #ifdef VLINK_SUPPORT_DDSC
     if (child_case == "dds-bind") {
+      const auto resolution = Url::inspect_transport("dds://bind/topic", "intra");
+      CHECK_EQ(resolution.scheme, "ddsc");
+      CHECK_EQ(resolution.binding, "VLINK_DDS_BIND");
+      CHECK_FALSE(resolution.remapped);
       Url url("dds://bind/topic");
       CHECK_EQ(url.get_transport_type(), TransportType::kDdsc);
       return;
     }
 
     if (child_case == "intra-bind") {
+      const auto resolution = Url::inspect_transport("", "intra");
+      CHECK_EQ(resolution.scheme, "ddsc");
+      CHECK_EQ(resolution.binding, "VLINK_INTRA_BIND");
       Url url("intra://bind/topic");
       CHECK_EQ(url.get_transport_type(), TransportType::kDdsc);
       return;
@@ -418,6 +547,58 @@ TEST_SUITE("impl-Url") {
     if (!child_case.empty()) {
       return;
     }
+
+#if defined(VLINK_SUPPORT_SOMEIP) || defined(VLINK_SUPPORT_VSOMEIP)
+    const auto path = std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_remap_" + Utils::get_pid_str());
+    std::ofstream(path)
+        << R"({"hal/imu":"0x1234/1?groups=1&event=16&field=1#udp","hal/speed":"0x1234/2/0x8010#udp","42/imu":"1/2?method=3","bad/conflict":"1/1/2?method=3"})";
+    run_url_child_case("someip-remap", {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path)},
+                                        {"VLINK_SOMEIP_CFG", ""},
+                                        {"VLINK_VSOMEIP_CFG", ""},
+                                        {"VSOMEIP_CONFIGURATION", ""},
+                                        {"VLINK_SOMEIP_BIND", ""}});
+    std::filesystem::remove(path);
+    run_url_child_case("someip-remap-invalid", {{"VLINK_SOMEIP_REMAP", Helpers::path_to_string(path.parent_path())},
+                                                {"VLINK_SOMEIP_CFG", ""},
+                                                {"VLINK_VSOMEIP_CFG", ""},
+                                                {"VSOMEIP_CONFIGURATION", ""},
+                                                {"VLINK_SOMEIP_BIND", ""}});
+
+#ifdef VLINK_SUPPORT_SOMEIP
+    const auto cfg_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_cfg_" + Utils::get_pid_str() + ".json");
+    const auto override_remap_path =
+        std::filesystem::path(Utils::get_tmp_dir()) / ("vlink_someip_override_remap_" + Utils::get_pid_str() + ".json");
+    std::ofstream(cfg_path) << R"({
+      "unicast": "127.0.0.1",
+      "mappings": [
+        {
+          "url": "someip://cfg/imu",
+          "service": "0x2001",
+          "instance": 1,
+          "method": "0x8010",
+          "protocol": "udp"
+        },
+        {
+          "url": "cfg/shared",
+          "service": "0x2002",
+          "instance": 1,
+          "method": "0x8020"
+        }
+      ]
+    })";
+    std::ofstream(override_remap_path) << R"({"cfg/shared":"0x3002/2/0x8099?groups=0x9#tcp"})";
+    run_url_child_case("someip-cfg-remap", {{"VLINK_SOMEIP_CFG", Helpers::path_to_string(cfg_path)},
+                                            {"VLINK_SOMEIP_REMAP", ""},
+                                            {"VLINK_SOMEIP_BIND", ""}});
+    run_url_child_case("someip-cfg-remap-precedence",
+                       {{"VLINK_SOMEIP_CFG", Helpers::path_to_string(cfg_path)},
+                        {"VLINK_SOMEIP_REMAP", Helpers::path_to_string(override_remap_path)},
+                        {"VLINK_SOMEIP_BIND", ""}});
+    std::filesystem::remove(cfg_path);
+    std::filesystem::remove(override_remap_path);
+#endif
+#endif
 
     run_url_child_case("plugin-autoload-disabled", {});
     run_url_child_case("plugin-autoload-disabled", {{"VLINK_TRANSPORT_PLUGINS", "NoNe"}});
@@ -521,14 +702,51 @@ TEST_SUITE("impl-Url") {
 #endif
 
 #ifdef VLINK_SUPPORT_SOMEIP
-  TEST_CASE("get_transport_type returns kSomeip for someip url") {
-    Url url("someip://namespace/topic");
+  TEST_CASE("get_transport_type returns kSomeip for someip and osomeip url") {
+    Url default_url("someip://namespace/topic");
+    Url explicit_url("osomeip://namespace/topic");
 
-    CHECK_EQ(url.get_transport_type(), TransportType::kSomeip);
+    CHECK_EQ(default_url.get_transport_type(), TransportType::kSomeip);
+    CHECK_EQ(explicit_url.get_transport_type(), TransportType::kSomeip);
   }
 #else
-  TEST_CASE("someip url throws when someip transport is not linked") {
+  TEST_CASE("someip and osomeip url throw when someip transport is not linked") {
     CHECK_THROWS((void)Url("someip://namespace/topic"));
+    CHECK_THROWS((void)Url("osomeip://namespace/topic"));
+  }
+#endif
+
+#ifdef VLINK_SUPPORT_VSOMEIP
+  TEST_CASE("get_transport_type returns kVSomeip for vsomeip url") {
+    Url url("vsomeip://namespace/topic");
+
+    CHECK_EQ(url.get_transport_type(), TransportType::kVSomeip);
+  }
+#else
+  TEST_CASE("vsomeip url throws when vsomeip transport is not linked") {
+    CHECK_THROWS((void)Url("vsomeip://namespace/topic"));
+  }
+#endif
+
+#if defined(VLINK_SUPPORT_SOMEIP) && defined(VLINK_SUPPORT_VSOMEIP)
+  TEST_CASE("VLINK_SOMEIP_BIND overrides someip and vsomeip transport selection") {
+    const std::string saved = Utils::get_env("VLINK_SOMEIP_BIND");
+
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_BIND", "vsomeip", true));
+    CHECK_EQ(Url("someip://namespace/topic").get_transport_type(), TransportType::kVSomeip);
+    CHECK_EQ(Url("osomeip://namespace/topic").get_transport_type(), TransportType::kVSomeip);
+
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_BIND", "osomeip", true));
+    CHECK_EQ(Url("vsomeip://namespace/topic").get_transport_type(), TransportType::kSomeip);
+
+    REQUIRE(Utils::set_env("VLINK_SOMEIP_BIND", "someip", true));
+    CHECK_EQ(Url("vsomeip://namespace/topic").get_transport_type(), TransportType::kSomeip);
+
+    if (saved.empty()) {
+      Utils::unset_env("VLINK_SOMEIP_BIND");
+    } else {
+      Utils::set_env("VLINK_SOMEIP_BIND", saved, true);
+    }
   }
 #endif
 
@@ -607,14 +825,21 @@ TEST_SUITE("impl-Url") {
 
   TEST_CASE("get_sort_index maps each scheme to its transport index") {
     CHECK_EQ(Url::get_sort_index("intra://t"), static_cast<int>(TransportType::kIntra));
+#ifdef __ANDROID__
+    CHECK_EQ(Url::get_sort_index("shm://t"), 0);
+    CHECK_EQ(Url::get_sort_index("shm2://t"), 0);
+#else
     CHECK_EQ(Url::get_sort_index("shm://t"), static_cast<int>(TransportType::kShm));
     CHECK_EQ(Url::get_sort_index("shm2://t"), static_cast<int>(TransportType::kShm2));
+#endif
     CHECK_EQ(Url::get_sort_index("zenoh://t"), static_cast<int>(TransportType::kZenoh));
     CHECK_EQ(Url::get_sort_index("dds://t"), static_cast<int>(TransportType::kDds));
     CHECK_EQ(Url::get_sort_index("ddsf://t"), static_cast<int>(TransportType::kDds));
     CHECK_EQ(Url::get_sort_index("ddsc://t"), static_cast<int>(TransportType::kDdsc));
     CHECK_EQ(Url::get_sort_index("ddsr://t"), static_cast<int>(TransportType::kDdsr));
     CHECK_EQ(Url::get_sort_index("someip://t"), static_cast<int>(TransportType::kSomeip));
+    CHECK_EQ(Url::get_sort_index("osomeip://t"), static_cast<int>(TransportType::kSomeip));
+    CHECK_EQ(Url::get_sort_index("vsomeip://t"), static_cast<int>(TransportType::kVSomeip));
     CHECK_EQ(Url::get_sort_index("mqtt://t"), static_cast<int>(TransportType::kMqtt));
     CHECK_EQ(Url::get_sort_index("fdbus://t"), static_cast<int>(TransportType::kFdbus));
   }
@@ -650,6 +875,7 @@ TEST_SUITE("impl-Url") {
     CHECK_NE((Url::kEnableAll & Url::kEnableDdsc), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableDdsr), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableSomeip), 0);
+    CHECK_NE((Url::kEnableAll & Url::kEnableVSomeip), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableMqtt), 0);
     CHECK_NE((Url::kEnableAll & Url::kEnableFdbus), 0);
   }

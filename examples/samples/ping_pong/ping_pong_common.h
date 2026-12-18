@@ -32,13 +32,13 @@ namespace Common {  // NOLINT(readability-identifier-naming)
 // Ping direction: ping process publishes here, pong process subscribes.
 // PING_URL overrides PING_TRANSPORT scheme selection; default is dds://.
 inline std::string get_ping_url() {
-  return get_transport_url("PING_URL", "PING_TRANSPORT", "ping_pong/ping", "someip://0x05/0x06?groups=0x7&event=0x8");
+  return get_transport_url("PING_URL", "PING_TRANSPORT", "ping_pong/ping", "someip://0x05/0x06/0x8?groups=0x7");
 }
 
 // Pong direction: pong process publishes here, ping process subscribes.
 // Two separate topics avoid a publisher receiving its own messages.
 inline std::string get_pong_url() {
-  return get_transport_url("PONG_URL", "PONG_TRANSPORT", "ping_pong/pong", "someip://0x05/0x06?groups=0x7&event=0x9");
+  return get_transport_url("PONG_URL", "PONG_TRANSPORT", "ping_pong/pong", "someip://0x05/0x06/0x9?groups=0x7");
 }
 
 }  // namespace Common

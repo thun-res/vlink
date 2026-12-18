@@ -1,6 +1,6 @@
 # 🌐 url_guide — VLink URL 书写指南
 
-VLink 通过 URL 将“业务话题”与“传输后端”两层概念解耦：通信 API 仅依赖 URL 字符串。地址模型兼容的 topic 后端通常只需改写 scheme；SOME/IP、MQTT、FDBUS 等须按后端提供完整地址和参数。本目录聚焦 URL 本身的构成与书写规则，包含一个示例 —— `url_basics/`，演示 URL 解剖、字段语义、各传输的实例 URL 与运行时重映射。
+VLink 通过 URL 将“业务话题”与“传输后端”两层概念解耦：通信 API 仅依赖 URL 字符串。地址模型兼容的 topic 后端通常只需改写 scheme；SOME/IP、MQTT、FDBUS 等须使用各自支持的地址格式。本目录聚焦 URL 本身的构成与书写规则，包含一个示例 —— `url_basics/`，演示 URL 解剖、字段语义、各传输的实例 URL 与运行时重映射。
 
 各传输后端的端到端运行样例（共享内存、SOME/IP、Ping-Pong RPC、最小 Hello World）置于 `../samples/` 下，每个样例展示对应后端 URL 的真实写法、所需守护进程与可调参数。
 
@@ -12,7 +12,7 @@ VLink 通过 URL 将“业务话题”与“传输后端”两层概念解耦：
 
 ## 🧩 URL 通用形状
 
-```
+```text
 <transport>://<host>[/path][?key=value&key=value][#fragment]
 ```
 
@@ -30,7 +30,7 @@ VLink 通过 URL 将“业务话题”与“传输后端”两层概念解耦：
 |------|----------------------|
 | `dds://` / `ddsc://` | `domain`、`depth`、`qos`；FastDDS `dds://` 另支持 `part` / `topic` / `pub` / `sub` / `writer` / `reader` XML profile key |
 | `shm://` | `domain`、`depth`、`history`、`wait` |
-| `someip://` | `groups`、`event`、`field`、`method`、`major`、`minor` |
+| `someip://` / `vsomeip://` | 三段式 `<service>/<instance>/<id>` + 可选 `groups`（兼容 `method`/`event`/`field`）；fragment 选 `#tcp`/`#udp` |
 | `mqtt://` | `qos`（MQTT QoS 0/1/2）；fragment 携带 broker 地址（`#tcp://broker:1883`） |
 | `fdbus://` | `event`、`field`、`method`；fragment 携带 service 名（`#svc`） |
 

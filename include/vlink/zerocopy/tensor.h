@@ -107,7 +107,7 @@
  *  Total   248  bytes (alignas 8)
  *
  * Wire envelope:
- * [ magic_begin (4) | version (4) | Tensor struct (248) | element bytes (num_elements*element_size) | magic_end (4) ]
+ * [ magic_begin (4) | version (4) | Tensor struct (248) | payload (size bytes) | magic_end (4) ]
  * @endcode
  *
  * @par Reserved bytes
@@ -301,8 +301,8 @@ struct VLINK_EXPORT_AND_ALIGNED(8) Tensor final {
    * @brief Allocates an uninitialised owned data buffer of @p size bytes.
    *
    * @details
-   * The caller is responsible for keeping @p size consistent with
-   * @c num_elements() * @c element_size().
+   * The buffer must cover every element addressed by the shape and strides.
+   * For contiguous tensors this requires @c num_elements() * @c element_size() bytes.
    *
    * @param size Byte count; must be non-zero.
    * @return @c false when @p size is zero or allocation fails, otherwise @c true.
@@ -604,6 +604,15 @@ struct VLINK_EXPORT_AND_ALIGNED(8) Tensor final {
    * @return Element size in bytes (0 for @c kDataUnknown).
    */
   [[nodiscard]] static uint8_t element_size_of(DataType dtype) noexcept;
+
+  /**
+   * @brief Checks a contiguous @c kBool payload for canonical boolean values.
+   *
+   * @param data Packed boolean bytes, required when @p count is non-zero.
+   * @param count Number of elements.
+   * @return @c true if every byte is 0 or 1.
+   */
+  [[nodiscard]] static bool check_bool_data(const uint8_t* data, size_t count) noexcept;
 
   /**
    * @brief Mutable accessor for the first wire-locked reserved field (@c uint8_t).

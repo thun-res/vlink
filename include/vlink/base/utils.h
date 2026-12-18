@@ -303,6 +303,16 @@ VLINK_EXPORT void yield_cpu() noexcept;
  */
 VLINK_EXPORT void set_console_utf8_output() noexcept;
 
+#if defined(_WIN32) && (defined(VLINK_LIBRARY) || defined(VLINK_LIBRARY_STATIC))
+/**
+ * @brief Returns the Windows handle for a thread.
+ *
+ * @param thread  Target thread, or @c nullptr for the calling thread.
+ * @return Borrowed @c HANDLE.  The caller must not close it.
+ */
+[[nodiscard]] void* windows_thread_handle(std::thread* thread) noexcept;
+#endif
+
 /**
  * @brief Sets the OS-visible name of a thread so debug tools display it.
  *
@@ -318,8 +328,8 @@ VLINK_EXPORT bool set_thread_name(const std::string& name, std::thread* thread =
  * @details
  * On Linux wraps @c pthread_setschedparam.  Real-time policies require @c CAP_SYS_NICE
  * or an adequate @c RLIMIT_RTPRIO.  POSIX policy constants (@c SCHED_FIFO, @c SCHED_RR,
- * @c SCHED_OTHER) come from @c <sched.h>, which callers must include.  On Windows the
- * value is mapped to a thread priority class or silently ignored.
+ * @c SCHED_OTHER) come from @c <sched.h>, which callers must include.  Windows passes
+ * @p priority_level to @c SetThreadPriority and ignores @p policy.
  *
  * @param priority_level  Policy-dependent priority value.
  * @param policy          Scheduling policy; @c -1 leaves the existing policy untouched.
@@ -329,11 +339,26 @@ VLINK_EXPORT bool set_thread_name(const std::string& name, std::thread* thread =
 VLINK_EXPORT bool set_thread_priority(int priority_level, int policy = -1, std::thread* thread = nullptr) noexcept;
 
 /**
+ * @brief Sets the CPU affinity of a thread from a non-empty array of logical CPU IDs.
+ *
+ * @details Linux can restrict the requested set to a subset even when this function returns
+ * @c false.  Windows uses the current processor group.  QNX supports only the calling thread.
+ *
+ * @param cpus    Array of CPU IDs.
+ * @param count   Number of entries.
+ * @param thread  Target thread, or @c nullptr for the calling thread.
+ * @return @c false for unsupported IDs or if the full set could not be applied.
+ */
+VLINK_EXPORT bool set_thread_affinity(const uint32_t* cpus, size_t count, std::thread* thread = nullptr) noexcept;
+
+/**
  * @brief Pins a thread to a set of CPU cores expressed as a bitmask.
  *
  * @details
  * Bit @c i of @p core_mask corresponds to core @c i, so @c 0b0101 pins to cores @c 0 and
- * @c 2.  Wraps @c pthread_setaffinity_np on Linux.
+ * @c 2.  Uses @c pthread_setaffinity_np on Linux, @c sched_setaffinity on Android,
+ * @c SetThreadAffinityMask on Windows and @c ThreadCtl(@c _NTO_TCTL_RUNMASK) on QNX
+ * (calling thread only on QNX).
  *
  * @param core_mask  Bitmask of CPU cores.
  * @param thread     Thread to pin, or @c nullptr for the calling thread.  Default: @c nullptr.

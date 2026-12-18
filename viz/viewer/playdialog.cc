@@ -38,6 +38,7 @@
 #include "./mainwindow.h"
 #include "./ui_playdialog.h"
 
+// PlayDialog
 PlayDialog::PlayDialog(QWidget* parent) : QDialog(parent), ui(new Ui::PlayDialog) {
   ui->setupUi(this);
 

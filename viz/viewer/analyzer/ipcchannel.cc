@@ -42,6 +42,7 @@
 
 #include <QSocketNotifier>
 
+// IpcChannel
 IpcChannel::IpcChannel(QObject* parent) : QObject{parent} {
 #ifdef _WIN32
   const HANDLE hstdin = ::GetStdHandle(STD_INPUT_HANDLE);
@@ -59,7 +60,6 @@ IpcChannel::IpcChannel(QObject* parent) : QObject{parent} {
   }
 
   hstdin_dup_ = duplicated;
-  ::CloseHandle(hstdin);
 
   thread_ = std::thread([this, pipe_handle = duplicated]() {
     char buffer[64];

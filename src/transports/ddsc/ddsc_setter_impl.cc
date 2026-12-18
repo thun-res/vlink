@@ -44,7 +44,7 @@ void DdscSetterImpl::init() {
     VLOG_F("Create topic failed: ", transport_.topic, ".");
   }
 
-  publisher_ = DdscFactory::create_publisher(kPublisher, transport_, participant_.get());
+  publisher_ = DdscFactory::create_publisher(kPublisher, transport_, participant_.get(), get_network_priority());
 
   if VUNLIKELY (!publisher_) {
     VLOG_F("Create publisher failed.");

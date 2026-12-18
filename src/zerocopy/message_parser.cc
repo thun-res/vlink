@@ -428,6 +428,33 @@ static size_t audio_element_size(uint8_t format) noexcept {
   }
 }
 
+// MessageParser
+MessageParser::MessageParser(MessageParser&& target) noexcept
+    : type_(target.type_),
+      message_(std::move(target.message_)),
+      reserved_(target.reserved_),
+      point_fields_(std::move(target.point_fields_)),
+      point_field_buckets_(std::move(target.point_field_buckets_)),
+      point_field_next_(std::move(target.point_field_next_)) {
+  target.clear();
+}
+
+MessageParser& MessageParser::operator=(MessageParser&& target) noexcept {
+  if VUNLIKELY (this == &target) {
+    return *this;
+  }
+
+  type_ = target.type_;
+  message_ = std::move(target.message_);
+  reserved_ = target.reserved_;
+  point_fields_ = std::move(target.point_fields_);
+  point_field_buckets_ = std::move(target.point_field_buckets_);
+  point_field_next_ = std::move(target.point_field_next_);
+  target.clear();
+
+  return *this;
+}
+
 bool MessageParser::parse(std::string_view serialized_type, const Bytes& bytes) {
   return parse(detect_type(serialized_type), bytes);
 }
@@ -582,32 +609,6 @@ static MessageParser::ValueType value_type_of(const MessageParser::Value& value)
   return MessageParser::ValueType::kBytes;
 }
 
-MessageParser::MessageParser(MessageParser&& target) noexcept
-    : type_(target.type_),
-      message_(std::move(target.message_)),
-      reserved_(target.reserved_),
-      point_fields_(std::move(target.point_fields_)),
-      point_field_buckets_(std::move(target.point_field_buckets_)),
-      point_field_next_(std::move(target.point_field_next_)) {
-  target.clear();
-}
-
-MessageParser& MessageParser::operator=(MessageParser&& target) noexcept {
-  if VUNLIKELY (this == &target) {
-    return *this;
-  }
-
-  type_ = target.type_;
-  message_ = std::move(target.message_);
-  reserved_ = target.reserved_;
-  point_fields_ = std::move(target.point_fields_);
-  point_field_buckets_ = std::move(target.point_field_buckets_);
-  point_field_next_ = std::move(target.point_field_next_);
-  target.clear();
-
-  return *this;
-}
-
 void MessageParser::clear() noexcept {
   type_ = Type::kUnknown;
   message_.emplace<std::monostate>();
@@ -640,12 +641,9 @@ bool MessageParser::value(std::string_view collection, size_t index, std::string
 bool MessageParser::value(std::string_view collection, size_t index, const Field& field, Value& out) const {
   collection = normalize_collection(collection);
 
-  if VUNLIKELY (index >= collection_size(collection)) {
-    return false;
-  }
-
   if (type_ == Type::kPointCloud) {
-    if VUNLIKELY (collection != "data" || field.element_index >= point_fields_.size()) {
+    if VUNLIKELY (collection != "data" || index >= get<PointCloud>()->size() ||
+                  field.element_index >= point_fields_.size()) {
       return false;
     }
 
@@ -846,14 +844,34 @@ size_t MessageParser::collection_size(std::string_view collection) const noexcep
 
   if (type_ == Type::kTensor) {
     const auto& message = *get<Tensor>();
+    const auto rank = message.rank();
 
     if (collection == "shape" || collection == "strides") {
-      return message.rank();
+      return rank;
     }
 
-    if (collection == "data" && message.element_size() != 0) {
-      const uint64_t payload_count = message.size() / message.element_size();
-      return static_cast<size_t>(std::min(message.num_elements(), payload_count));
+    if (collection == "data" && rank != 0 && message.element_size() != 0) {
+      size_t count = 1;
+      size_t available = message.size() / message.element_size();
+      const auto* shape = message.shape();
+      const auto* strides = message.strides();
+
+      for (uint8_t dim = 0; dim < rank; ++dim) {
+        if VUNLIKELY (shape[dim] == 0U || count > std::numeric_limits<size_t>::max() / shape[dim]) {
+          return 0;
+        }
+
+        const uint64_t span = static_cast<uint64_t>(shape[dim] - 1U) * strides[dim];
+
+        if VUNLIKELY (span >= available) {
+          return 0;
+        }
+
+        count *= shape[dim];
+        available -= static_cast<size_t>(span);
+      }
+
+      return count;
     }
   }
 
@@ -2018,7 +2036,17 @@ bool MessageParser::element_value(std::string_view collection, size_t index, std
       return false;
     }
 
-    const uint8_t* data = message.data() + index * message.element_size();
+    const auto* shape = message.shape();
+    const auto* strides = message.strides();
+    size_t offset = 0;
+
+    for (auto dim = message.rank(); dim > 0 && index != 0; --dim) {
+      const size_t extent = shape[dim - 1];
+      offset += (index % extent) * strides[dim - 1];
+      index /= extent;
+    }
+
+    const uint8_t* data = message.data() + offset * message.element_size();
     switch (message.dtype()) {
       case Tensor::kBool:
         return store_number(read_unaligned<uint8_t>(data) != 0, out);
@@ -2165,7 +2193,7 @@ bool MessageParser::point_value(size_t index, const Field& field, Value& out) co
     return store_number(parsed, out);
   }
 
-  const auto read_typed = [&](auto type_tag) -> bool {
+  const auto read_typed = [&field, &message, index, &out](auto type_tag) -> bool {
     using TargetT = decltype(type_tag);
 
     if VUNLIKELY (field.storage_size != sizeof(TargetT)) {

@@ -27,6 +27,8 @@
 
 #ifdef VLINK_ENABLE_VIEWER_OSG
 
+#include <vlink/zerocopy/occupancy_grid.h>
+
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Woverloaded-virtual"
@@ -103,8 +105,6 @@ static const uint32_t* get_color_table() {
 
   return table.data();
 }
-
-uint32_t get_cell_color(int8_t value) { return get_color_table()[static_cast<uint8_t>(value)]; }
 
 osg::ref_ptr<osg::Geode> create() {
   osg::ref_ptr<osg::Geode> geode = new osg::Geode();
@@ -185,7 +185,7 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
 
   const uint32_t* color_table = get_color_table();
 
-  auto clear_geometry = [&]() {
+  auto clear_geometry = [&cell_verts, &cell_colors, &border_verts, &border_colors, &cell_geo, &border_geo]() {
     cell_verts->dirty();
     cell_colors->dirty();
     border_verts->dirty();
@@ -215,20 +215,8 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
   const size_t total_grid_cells = static_cast<size_t>(grid.width) * grid.height;
   const size_t cell_count = std::min(grid.cells.size(), total_grid_cells);
 
-  size_t active_cells = 0;
-  size_t border_cells = 0;
-
-  for (size_t i = 0; i < cell_count; ++i) {
-    int8_t val = grid.cells[i];
-
-    if (val > 20) {
-      ++active_cells;
-
-      if (val > 50) {
-        ++border_cells;
-      }
-    }
-  }
+  const auto [active_cells, border_cells] =
+      vlink::zerocopy::OccupancyGrid::count_above(grid.cells.data(), cell_count, 20, 50);
 
   if (active_cells > std::numeric_limits<size_t>::max() / 6 || border_cells > std::numeric_limits<size_t>::max() / 8) {
     clear_geometry();
@@ -242,6 +230,10 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
 
   size_t ci = 0;
   size_t bi = 0;
+  const double dx = res * std::cos(grid.origin_yaw);
+  const double dy = res * std::sin(grid.origin_yaw);
+  const osg::Vec3d col_step(dx, dy, 0.0);
+  const osg::Vec3d row_step(-dy, dx, 0.0);
 
   for (uint32_t row = 0; row < grid.height; ++row) {
     const size_t row_base = static_cast<size_t>(row) * grid.width;
@@ -250,7 +242,7 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
       break;
     }
 
-    double wy = grid.origin_y + row * res;
+    const osg::Vec3d row_origin(grid.origin_x - row * dy, grid.origin_y + row * dx, oz + kCellOffset);
 
     for (uint32_t col = 0; col < grid.width; ++col) {
       size_t idx = row_base + col;
@@ -282,12 +274,10 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
       uint32_t c = color_table[static_cast<uint8_t>(val)];
       osg::Vec4d color = color_from_rgb(c, cell_alpha);
 
-      double wx = grid.origin_x + col * res;
-
-      osg::Vec3d v0(wx, wy, oz + kCellOffset);
-      osg::Vec3d v1(wx + res, wy, oz + kCellOffset);
-      osg::Vec3d v2(wx + res, wy + res, oz + kCellOffset);
-      osg::Vec3d v3(wx, wy + res, oz + kCellOffset);
+      const auto v0 = row_origin + col_step * col;
+      const auto v1 = v0 + col_step;
+      const auto v2 = v1 + row_step;
+      const auto v3 = v0 + row_step;
 
       (*cell_verts)[ci] = v0;
       (*cell_verts)[ci + 1] = v1;
@@ -306,10 +296,10 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
       ci += 6;
 
       if (val > 50) {
-        osg::Vec3d b0(wx, wy, oz + kBorderOffset);
-        osg::Vec3d b1(wx + res, wy, oz + kBorderOffset);
-        osg::Vec3d b2(wx + res, wy + res, oz + kBorderOffset);
-        osg::Vec3d b3(wx, wy + res, oz + kBorderOffset);
+        osg::Vec3d b0(v0.x(), v0.y(), oz + kBorderOffset);
+        osg::Vec3d b1(v1.x(), v1.y(), oz + kBorderOffset);
+        osg::Vec3d b2(v2.x(), v2.y(), oz + kBorderOffset);
+        osg::Vec3d b3(v3.x(), v3.y(), oz + kBorderOffset);
 
         (*border_verts)[bi] = b0;
         (*border_verts)[bi + 1] = b1;
@@ -357,6 +347,8 @@ void update(osg::Geode* geode, const GridData& grid, float alpha) {
     border_da->setCount(border_verts->size());
   }
 }
+
+uint32_t get_cell_color(int8_t value) { return get_color_table()[static_cast<uint8_t>(value)]; }
 
 }  // namespace OsgOccupancyGrid
 

@@ -798,6 +798,7 @@ static MemoryPool::Config create_memory_config(int level, bool prealloc) {
   return config;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
+// MemoryPool::Impl
 struct MemoryPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   alignas(64) size_t dispatch_max_sizes[kMaxTierCount]{};
   MemoryTierState* dispatch_states[kMaxTierCount]{};
@@ -814,6 +815,7 @@ struct MemoryPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   size_t oversized_count{0};
 };
 
+// MemoryPool
 MemoryPool::MemoryPool() : MemoryPool(Config{}) {}
 
 MemoryPool::MemoryPool(int level, bool prealloc) : MemoryPool(create_memory_config(level, prealloc)) {}

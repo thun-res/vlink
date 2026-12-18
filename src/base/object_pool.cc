@@ -31,13 +31,13 @@ namespace vlink {
 
 // ObjectPoolBase
 size_t ObjectPoolBase::borrowed() const {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   return borrowed_;
 }
 
 size_t ObjectPoolBase::total_created() const {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   return total_created_;
 }
@@ -52,7 +52,7 @@ ObjectPoolBase::ObjectPoolBase(size_t max_size, size_t initial_size, Policy poli
 }
 
 void ObjectPoolBase::safe_dec_borrowed_and_live() noexcept {
-  std::lock_guard lock(mutex_);
+  std::lock_guard lock(mtx_);
 
   if (borrowed_ > 0) {
     --borrowed_;

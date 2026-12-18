@@ -38,6 +38,7 @@
 namespace vlink {
 namespace webviz {
 
+// ProxyConfigHelper
 void ProxyConfigHelper::add_arguments(argparse::ArgumentParser& program) {
   program.add_argument("--proxy_interface")
       .help("Proxy bridge interface mode: proxy_api or proxy_server")
@@ -314,7 +315,7 @@ bool ProxyConfigHelper::apply_config(const Json& root, const std::filesystem::pa
       return false;
     }
 
-    const auto read_bridge = [&](const char* key, auto& value) {
+    const auto read_bridge = [&program, &server, &error](const char* key, auto& value) {
       if (program.is_used(std::string("--") + key) || !server.contains(key)) {
         return true;
       }
@@ -518,7 +519,7 @@ bool ProxyConfigHelper::apply_arguments(const argparse::ArgumentParser& program,
     remote.dds_impl.clear();
   }
 
-  const auto read_bridge = [&](const char* key, auto& value) {
+  const auto read_bridge = [&program](const char* key, auto& value) {
     const auto option = std::string("--") + key;
 
     if (program.is_used(option)) {

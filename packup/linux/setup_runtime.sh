@@ -31,7 +31,7 @@ if [ -f "$VLINK_FBS_DIR_CONFIG" ]; then
     echo "VLINK_FBS_DIR: $VLINK_FBS_DIR"
 fi
 
-echo -e "Support commands: [proxy] [info] [monitor] [bag] [trigger] [list] [eproto] [efbs] [parse] [check] [bench] [viewer] [player] [analyzer] [webviz]"
+echo -e "Support commands: [proxy] [launcher] [info] [monitor] [bag] [trigger] [list] [eproto] [efbs] [parse] [check] [bench] [viewer] [player] [analyzer] [webviz]"
 echo -e ""
 
 [[ "$PATH" != *"$VLINK_ROOT_DIR/bin"* ]] && export PATH="$VLINK_ROOT_DIR/bin:$PATH"
@@ -39,7 +39,7 @@ echo -e ""
 
 export VLINK_DIR="$VLINK_ROOT_DIR"
 export vlink_DIR="$VLINK_ROOT_DIR/lib/cmake/vlink"
-[[ ";$CMAKE_PREFIX_PATH;" != *";$VLINK_ROOT_DIR;"* ]] && export CMAKE_PREFIX_PATH="$VLINK_ROOT_DIR${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}"
+[[ ":$CMAKE_PREFIX_PATH:" != *":$VLINK_ROOT_DIR:"* ]] && export CMAKE_PREFIX_PATH="$VLINK_ROOT_DIR${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 if [ "$XDG_SESSION_TYPE" = "wayland" ]; then
     export QT_QPA_PLATFORM="wayland;xcb"

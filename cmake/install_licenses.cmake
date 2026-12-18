@@ -77,7 +77,10 @@ foreach(
     set(_VLINK_USE_ARGPARSE ON)
   endif()
 endforeach()
-if(ENABLE_PROXY OR ENABLE_WEBVIZ)
+if(ENABLE_PROXY
+   OR ENABLE_LAUNCHER
+   OR ENABLE_WEBVIZ
+)
   set(_VLINK_USE_ARGPARSE ON)
 endif()
 
@@ -102,8 +105,19 @@ foreach(_pkg IN LISTS _vlink_core_thirdparty)
   vlink_install_thirdparty_license(${_pkg})
 endforeach()
 
-set(_vlink_optional_thirdparty argparse:_VLINK_USE_ARGPARSE bitsery:ENABLE_PROXY exprtk:_VLINK_USE_EXPRTK
-                               websocketpp:_VLINK_USE_WEBVIZ_FOXGLOVE asio:_VLINK_USE_WEBVIZ_FOXGLOVE
+set(_VLINK_USE_BITSERY FALSE)
+if(ENABLE_PROXY OR ENABLE_LAUNCHER)
+  set(_VLINK_USE_BITSERY TRUE)
+endif()
+
+set(_vlink_optional_thirdparty
+    argparse:_VLINK_USE_ARGPARSE
+    bitsery:_VLINK_USE_BITSERY
+    exprtk:_VLINK_USE_EXPRTK
+    tomlplusplus:ENABLE_LAUNCHER
+    websocketpp:_VLINK_USE_WEBVIZ_FOXGLOVE
+    asio:_VLINK_USE_WEBVIZ_FOXGLOVE
+    xsimd:ENABLE_SIMD
 )
 foreach(_entry IN LISTS _vlink_optional_thirdparty)
   string(REPLACE ":" ";" _pair "${_entry}")
@@ -128,6 +142,7 @@ if(ENABLE_CPM OR ENABLE_CPM_ALL)
       fastdds
       cyclonedds
       iceoryx
+      opensomeip
       protobuf
       flatbuffers
       sqlite3

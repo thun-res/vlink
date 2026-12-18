@@ -23,9 +23,6 @@
 
 #include "./fdbus_setter_impl.h"
 
-#include <atomic>
-#include <memory>
-
 #include "./base/helpers.h"
 
 namespace vlink {
@@ -43,32 +40,36 @@ void FdbusSetterImpl::init() {
   object_->add_impl(this);
 }
 
-void FdbusSetterImpl::deinit() { object_->remove_impl(this); }
+void FdbusSetterImpl::deinit() {
+  if (object_) {
+    object_->remove_impl(this);
+  }
+}
 
 const Transport* FdbusSetterImpl::get_transport() const { return &transport_; }
 
 const AbstractNode* FdbusSetterImpl::get_abstract_node() const { return object_.get(); }
 
-void FdbusSetterImpl::write(const Bytes& value_data) {
+void FdbusSetterImpl::write(const Bytes& msg_data) {
   if VUNLIKELY (!object_->has_clients()) {
     return;
   }
 
-  object_->broadcast(static_cast<int32_t>(transport_.hash_code), value_data.data(), value_data.size(),
+  object_->broadcast(static_cast<int32_t>(transport_.hash_code), msg_data.data(), msg_data.size(),
                      transport_.event.data(), FDB_QOS_RELIABLE);
 }
 
 void FdbusSetterImpl::sync(SyncCallback&& callback) {
-  auto notified = std::make_shared<std::atomic_bool>(false);
+  has_notified_.store(false, std::memory_order_release);
 
-  object_->register_sub_connect_callback(this, [callback, notified](bool connected) {
+  object_->register_sub_connect_callback(this, [this, callback](bool connected) {
     if (connected) {
-      notified->store(true, std::memory_order_release);
+      has_notified_.store(true, std::memory_order_release);
       callback();
     }
   });
 
-  if (object_->has_subscribers(transport_) && !notified->load(std::memory_order_acquire)) {
+  if (object_->has_subscribers(transport_) && !has_notified_.load(std::memory_order_acquire)) {
     callback();
   }
 }

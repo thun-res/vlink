@@ -23,11 +23,11 @@
 
 #pragma once
 
-#include <string>
+#include <string_view>
 
 namespace vlink::bench::report::i18n {
 
-inline std::string render_i18n_script_json_en_us() {
+inline std::string_view render_i18n_script_json_en_us() {
   return R"JSON({
     "report_heading_run": "Benchmark",
     "report_heading_report": "report",

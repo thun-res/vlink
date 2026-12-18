@@ -35,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -855,7 +856,7 @@ void mutate_manifest_header_field(const std::filesystem::path& path, const std::
   out << root.dump(2);
 }
 
-void remove_manifest_header_fields(const std::filesystem::path& path, const std::vector<std::string>& fields) {
+void remove_manifest_header_fields(const std::filesystem::path& path, std::initializer_list<const char*> fields) {
   nlohmann::ordered_json root;
 
   {
@@ -874,7 +875,7 @@ void remove_manifest_header_fields(const std::filesystem::path& path, const std:
   out << root.dump(2);
 }
 
-void remove_manifest_url_fields(const std::filesystem::path& path, const std::vector<std::string>& fields) {
+void remove_manifest_url_fields(const std::filesystem::path& path, std::initializer_list<const char*> fields) {
   nlohmann::ordered_json root;
 
   {
@@ -1481,11 +1482,20 @@ void verify_reader_playback_loops_and_auto_quit(const char* suffix) {
   loop_config.times = 2;
   reader->play(loop_config);
 
-  REQUIRE(common_test::wait_until([&] { return finish_count.load(std::memory_order_acquire) >= 1; }, 3s));
+  REQUIRE(reader->wait_for_idle(3000));
+  CHECK_EQ(finish_count.load(std::memory_order_acquire), 1);
   CHECK_GE(ready_count.load(std::memory_order_acquire), 2);
-  CHECK_GE(output_count.load(std::memory_order_acquire), 6);
+  const int outputs = output_count.load(std::memory_order_acquire);
+  CHECK_GE(outputs, 6);
 
-  const int finish_before_auto_quit = finish_count.load(std::memory_order_acquire);
+  BagReader::Config empty_window;
+  empty_window.begin_time = reader->get_info().total_duration + 1;
+  reader->play(empty_window);
+  REQUIRE(reader->wait_for_idle(3000));
+  CHECK_FALSE(reader->fail());
+  CHECK_EQ(output_count.load(std::memory_order_acquire), outputs);
+  CHECK_EQ(finish_count.load(std::memory_order_acquire), 2);
+
   BagReader::Config auto_quit_config;
   auto_quit_config.force_delay = 0;
   auto_quit_config.auto_quit = true;
@@ -1493,7 +1503,7 @@ void verify_reader_playback_loops_and_auto_quit(const char* suffix) {
   reader->play(auto_quit_config);
 
   REQUIRE(reader->wait_for_quit(3000));
-  CHECK_GE(finish_count.load(std::memory_order_acquire), finish_before_auto_quit + 1);
+  CHECK_EQ(finish_count.load(std::memory_order_acquire), 3);
 }
 
 void verify_reorder_plugin_resets_between_playback_loops(const char* suffix) {
@@ -2479,7 +2489,8 @@ void verify_empty_bag(const char* suffix) {
   CHECK_FALSE(reader->fail());
 
   reader->tag("empty-retag");
-  REQUIRE(reader->wait_for_idle(3000));
+  REQUIRE(reader->wait_for_idle());
+  CHECK_EQ(info.tag_name, std::strcmp(suffix, ".vdb") == 0 ? "empty-retag" : "empty");
 
   reader->quit();
   REQUIRE(reader->wait_for_quit(3000));
@@ -3237,7 +3248,7 @@ class CursorStubBagReader final : public StubBagReader {
 
  private:
   std::vector<Frame> frames_;
-  bool open_succeeds_;
+  bool open_succeeds_{true};
   size_t cursor_index_{0};
   int64_t begin_us_{0};
 };

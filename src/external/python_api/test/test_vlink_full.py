@@ -1608,6 +1608,8 @@ assert released.wait(2.0)
 
     # Transport type
     assert pub.get_transport_type() == _vlink.TransportType.Intra
+    assert not pub.set_network_priority(6)
+    assert _vlink.TransportType.Someip != _vlink.TransportType.VSomeip
 
     # Properties
     pub.set_property("test_key", "test_val")
@@ -2311,6 +2313,14 @@ def test_client_pending_futures_on_shutdown():
         assert isinstance(client.async_invoke(b"before init").exception(timeout=0), RuntimeError)
         assert client.init()
 
+        stale = client.async_invoke(b"stale")
+        assert server.deinit()
+        assert server.init()
+        assert server.listen(bytes)
+        assert loop.spin_once(False)
+        assert stale.cancelled()
+        assert concurrent.futures.wait([stale], timeout=0).done == {stale}
+
         first = client.async_invoke(b"first")
         second = client.async_invoke(b"second")
         next_requests = []
@@ -2334,7 +2344,49 @@ def test_client_pending_futures_on_shutdown():
     finally:
         loop.quit(True)
         server.deinit()
-    print("[PASS] Client pending Futures on interrupt, deinit and destruction")
+
+    def wait_for_reply(target):
+        deadline = time.monotonic() + 5.0
+        while not target.get_task_count() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert target.get_task_count()
+
+    url = f"dds://python/pending_{uuid.uuid4().hex}"
+    loop = _vlink.MessageLoop()
+    server = _make_node(_vlink.Server, url)
+    client = _make_node(_vlink.Client, url)
+    try:
+        assert server.listen(bytes)
+        assert client.wait_for_connected(5000)
+        assert client.attach(loop)
+        pending = client.async_invoke(b"pending")
+        wait_for_reply(loop)
+        assert not pending.done()
+        assert client.detach()
+        assert pending.cancelled()
+        assert client.async_invoke(b"next").result(timeout=5.0) == b"next"
+
+        next_loop = _vlink.MessageLoop()
+        replies = []
+
+        def rebind(_):
+            assert client.detach()
+            assert client.attach(next_loop)
+            replies.append(client.async_invoke(b"new"))
+            wait_for_reply(next_loop)
+
+        assert loop.spin_once(False)
+        assert client.attach(loop)
+        assert client.invoke_async(b"old", rebind)
+        wait_for_reply(loop)
+        assert loop.spin_once(False)
+        assert next_loop.get_task_count() and not replies[0].done()
+        assert next_loop.spin_once(False)
+        assert replies[0].result(timeout=0) == b"new"
+    finally:
+        client.deinit()
+        server.deinit()
+    print("[PASS] Client pending Futures on interrupt, detach, deinit and destruction")
 
 
 def test_security_client_response_decryption():
@@ -3184,6 +3236,7 @@ import vlink
 sys.setswitchinterval(60.0)
 entered = threading.Event()
 querying = threading.Event()
+finished = threading.Event()
 exported = threading.Event()
 loan = None
 view = None
@@ -3195,6 +3248,7 @@ def receive(data):
     if data == b"loan":
         view = memoryview(loan)
         exported.set()
+    finished.set()
 
 url = "intra://test/query_during_callback#queue"
 pub = vlink.Publisher(url)
@@ -3205,6 +3259,26 @@ assert entered.wait(5.0)
 
 querying.set()
 assert pub.has_subscribers()
+assert finished.wait(5.0)
+
+pending = vlink.Subscriber(url, auto_init=False)
+for action in ("construct", "init", "listen", "destroy"):
+    entered.clear()
+    querying.clear()
+    finished.clear()
+    assert pub.publish(b"frame")
+    assert entered.wait(5.0)
+    querying.set()
+    if action == "construct":
+        other = vlink.Subscriber(url)
+    elif action == "init":
+        assert pending.init()
+    elif action == "listen":
+        assert pending.listen(lambda data: None)
+    else:
+        del other
+    assert finished.wait(5.0)
+pending.deinit()
 
 loan_url = f"shm2://py_query_loan_{uuid.uuid4().hex}?event=data#512"
 try:

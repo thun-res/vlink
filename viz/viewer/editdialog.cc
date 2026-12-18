@@ -174,6 +174,7 @@ class EditItemDelegate : public QItemDelegate {
   }
 };
 
+// EditDialog
 EditDialog::EditDialog(QWidget* parent) : QDialog(parent), ui(new Ui::EditDialog) {
   setWindowFlags(Qt::Dialog | Qt::WindowMaximizeButtonHint | Qt::WindowCloseButtonHint);
 
@@ -476,7 +477,7 @@ void EditDialog::on_pushButton_del_clicked() {
 
     auto* last_child = item->takeChild(item->childCount() - 1);
 
-    vlink::MoveFunction<void(QTreeWidgetItem*)> cleanup = [&](QTreeWidgetItem* it) {
+    vlink::MoveFunction<void(QTreeWidgetItem*)> cleanup = [this, &cleanup](QTreeWidgetItem* it) {
       item_to_fbs_field_map_.erase(it);
       item_to_fbs_object_map_.erase(it);
 

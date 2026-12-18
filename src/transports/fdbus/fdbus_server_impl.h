@@ -24,7 +24,6 @@
 #pragma once
 
 #include <memory>
-#include <utility>
 
 #include "./fdbus_factory.h"
 #include "./impl/server_impl.h"

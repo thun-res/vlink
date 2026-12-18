@@ -37,8 +37,14 @@ void MqttPublisherImpl::init() {
 
   transport_.hash_code = Helpers::get_hash_code(transport_.event);
 
+  auto config = MqttFactory::resolve_config(transport_, get_all_properties());
+
+  if VUNLIKELY (config.raw && !transport_.event.empty()) {
+    VLOG_W("MqttFactory: ?event= filter is ignored in #raw mode.");
+  }
+
   object_ = factory.get_object<Object>(
-      {kImplType, transport_.address, transport_.domain, transport_.qos, transport_.fragment, get_all_properties()});
+      {kImplType, transport_.address, config.qos, std::move(config.session), config.retained, config.raw});
 
   object_->add_impl(this);
   object_->enable_connection_notifications();
@@ -49,9 +55,11 @@ void MqttPublisherImpl::init() {
 }
 
 void MqttPublisherImpl::deinit() {
-  detach();
+  if (object_) {
+    object_->remove_impl(this);
+  }
 
-  object_->remove_impl(this);
+  detach();
 }
 
 const Transport* MqttPublisherImpl::get_transport() const { return &transport_; }

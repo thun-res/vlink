@@ -32,7 +32,7 @@ namespace webviz {
 
 [[nodiscard]] bool write_foxglove_mapping(std::string_view schema, const FieldReader& fields,
                                           flatbuffers::FlatBufferBuilder& builder);
-[[nodiscard]] bool write_foxglove_native(const std::string& ser, const Bytes& raw,
+[[nodiscard]] bool write_foxglove_native(std::string_view ser, const Bytes& raw,
                                          flatbuffers::FlatBufferBuilder& builder, std::string& schema,
                                          int64_t& timestamp);
 [[nodiscard]] std::string_view foxglove_schema(std::string_view name);

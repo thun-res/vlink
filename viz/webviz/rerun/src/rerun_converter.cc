@@ -31,6 +31,7 @@
 namespace vlink {
 namespace webviz {
 
+// RerunConverter
 RerunConverter::RerunConverter(const Config& config)
     : registry_(config),
       mappings_(config.vlink_msgs, "archetype"),
@@ -66,7 +67,7 @@ bool RerunConverter::convert_and_log(::rerun::RecordingStream& rec, const std::s
 
   bool send_time_written = false;
 
-  const auto set_timestamp = [&](int64_t timestamp) {
+  const auto set_timestamp = [this, fallback_timestamp_ns, &rec, &send_time_written](int64_t timestamp) {
     if (timestamp < 0) {
       timestamp = fallback_timestamp_ns;
     }

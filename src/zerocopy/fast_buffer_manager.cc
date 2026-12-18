@@ -498,8 +498,6 @@ struct FastBufferSystemDescriptor final {
   uint64_t generation{0};
 };
 
-static constexpr size_t kFastBufferHandleSize = sizeof(FastBufferSystemDescriptor);
-
 static_assert(std::atomic<uint64_t>::is_always_lock_free, "Shared control blocks require lock-free atomics.");
 
 // FastBufferShare
@@ -554,7 +552,7 @@ struct FastBufferManager::Impl final {
   uint64_t identity{0};
   uint64_t pid_namespace{0};
   uint64_t time_namespace{0};
-  std::mutex mutex;
+  std::mutex mtx;
   std::unordered_map<uint64_t, FastBufferResource*, std::hash<uint64_t>, std::equal_to<>,
                      PoolAllocator<std::pair<const uint64_t, FastBufferResource*>>>
       resources;
@@ -587,6 +585,7 @@ static bool purge_readers(FastBufferControl& control, bool stop_on_live = false)
   return !busy;
 }
 
+// FastBufferManager::Impl
 void FastBufferManager::Impl::free_resource(FastBufferResource* resource) noexcept {
   if VUNLIKELY (!interface->release(resource->native)) {
     VLOG_E("FastBufferManager: Keeping resource after SDK release failure.");
@@ -602,7 +601,7 @@ void FastBufferManager::Impl::retire_owner(FastBufferResource* resource) noexcep
     return;
   }
 
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(mtx);
   resource->next = retired.load(std::memory_order_relaxed);
   retired.store(resource, std::memory_order_relaxed);
 }
@@ -615,7 +614,7 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
   FastBufferResource* pending = nullptr;
 
   {
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(mtx);
     pending = retired.exchange(nullptr, std::memory_order_relaxed);
   }
 
@@ -641,7 +640,7 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
       tail = tail->next;
     }
 
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(mtx);
     tail->next = retired.load(std::memory_order_relaxed);
     retired.store(busy, std::memory_order_relaxed);
   }
@@ -649,7 +648,7 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
 
 LocalImport FastBufferManager::Impl::import_local(uint64_t id, uint64_t generation,
                                                   zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(mtx);
   const auto iter = resources.find(id);
 
   if (iter == resources.end()) {
@@ -690,11 +689,6 @@ bool FastBufferManager::is_valid() const { return impl_->interface != nullptr; }
 
 FastBufferPluginInterface* FastBufferManager::get_interface() const { return impl_->interface.get(); }
 
-const zerocopy::FastBuffer::Buffer& FastBufferManager::native_buffer(
-    const zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  return static_cast<const FastBufferResource*>(buffer.handle)->native;
-}
-
 bool FastBufferManager::create(size_t size, const zerocopy::FastBuffer::Config& config,
                                zerocopy::FastBuffer::Buffer& buffer) noexcept {
   impl_->reclaim_retired();
@@ -733,7 +727,7 @@ void FastBufferManager::release(zerocopy::FastBuffer::Buffer& buffer) noexcept {
 
   auto* share = resource->share.load(std::memory_order_acquire);
   std::unique_lock stripe(share ? impl_->stripe_of(share->id) : impl_->stripes[0], std::defer_lock);
-  std::unique_lock registry(impl_->mutex, std::defer_lock);
+  std::unique_lock registry(impl_->mtx, std::defer_lock);
 
   if (share) {
     if (!share->owner) {
@@ -801,7 +795,7 @@ bool FastBufferManager::reclaim(const zerocopy::FastBuffer::Buffer& buffer) noex
   }
 
   {
-    std::lock_guard lock(impl_->mutex);
+    std::lock_guard lock(impl_->mtx);
 
     if VUNLIKELY (resource->references.load(std::memory_order_acquire) != 1) {
       return false;
@@ -837,7 +831,7 @@ size_t FastBufferManager::get_handle_size(const zerocopy::FastBuffer::Buffer& bu
   return 0;
 #else
   const size_t size = impl_->interface->get_handle_size(native_buffer(buffer));
-  return size == 0 || impl_->identity == 0 ? 0 : kFastBufferHandleSize;
+  return size == 0 || impl_->identity == 0 ? 0 : sizeof(FastBufferSystemDescriptor);
 #endif
 }
 
@@ -894,7 +888,7 @@ bool FastBufferManager::export_handle(const zerocopy::FastBuffer::Buffer& buffer
       std::memcpy(reinterpret_cast<uint8_t*>(created->control + 1), native_descriptor.data(), size);
 
       {
-        std::lock_guard registry(impl_->mutex);
+        std::lock_guard registry(impl_->mtx);
 
         try {
           impl_->resources.emplace(created->id, resource);
@@ -922,7 +916,7 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   (void)buffer;
   return false;
 #else
-  if VUNLIKELY (descriptor.size() != kFastBufferHandleSize || impl_->identity == 0) {
+  if VUNLIKELY (descriptor.size() != sizeof(FastBufferSystemDescriptor) || impl_->identity == 0) {
     return false;
   }
 
@@ -1043,7 +1037,7 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   bool registered = false;
 
   {
-    std::lock_guard registry(impl_->mutex);
+    std::lock_guard registry(impl_->mtx);
 
     try {
       impl_->resources.emplace(id, resource.get());
@@ -1067,6 +1061,11 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   buffer.handle = resource.release();
   return true;
 #endif
+}
+
+const zerocopy::FastBuffer::Buffer& FastBufferManager::native_buffer(
+    const zerocopy::FastBuffer::Buffer& buffer) noexcept {
+  return static_cast<const FastBufferResource*>(buffer.handle)->native;
 }
 
 FastBufferManager::FastBufferManager() : impl_(std::make_unique<Impl>()) {

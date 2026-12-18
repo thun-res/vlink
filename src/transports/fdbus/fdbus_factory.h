@@ -27,15 +27,14 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
-#include <thread>
 #include <tuple>
-#include <utility>
 #include <vector>
 
-#include "./base/functional.h"
 #include "./base/message_loop.h"
 #include "./impl/abstract_factory.h"
+#include "./impl/ack_manager.h"
 #include "./transports/fdbus_transport.h"
 
 namespace vlink {
@@ -57,7 +56,7 @@ class FdbusFactory final : public AbstractFactory<FdbusID> {
   static MessageLoop& get_message_loop();
 
  private:
-  std::vector<std::shared_ptr<ipc::fdbus::CBaseWorker>> workers_;
+  std::vector<std::shared_ptr<fdbus::CBaseWorker>> workers_;
   size_t worker_nums_{0};
   std::mutex mtx_;
   MessageLoop message_loop_;
@@ -115,7 +114,8 @@ class FdbusClient final : public AbstractObject<FdbusID>,
   void start_timer();
 
   bool call(NodeImpl* owner, uint32_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback = nullptr,
-            int32_t timeout_ms = 0, bool dispatch = true, Function<void()>&& error_callback = nullptr);
+            int32_t timeout_ms = 0, bool dispatch = true, AckManager::RequestPtr ack_request = nullptr,
+            uint64_t impl_token = 0U);
 
  private:
   void onOnline(const fdbus::CFdbOnlineInfo& info) override;
@@ -128,7 +128,7 @@ class FdbusClient final : public AbstractObject<FdbusID>,
   std::atomic_bool quit_flag_{false};
   std::atomic_bool timer_started_{false};
   std::string url_;
-  Timer timer_;
+  std::optional<Timer> timer_;
 };
 
 }  // namespace vlink

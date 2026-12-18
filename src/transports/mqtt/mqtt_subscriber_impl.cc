@@ -37,65 +37,76 @@ void MqttSubscriberImpl::init() {
 
   transport_.hash_code = Helpers::get_hash_code(transport_.event);
 
+  auto config = MqttFactory::resolve_config(transport_, get_all_properties());
+
+  if VUNLIKELY (config.raw && !transport_.event.empty()) {
+    VLOG_W("MqttFactory: ?event= filter is ignored in #raw mode.");
+  }
+
   object_ = factory.get_object<Object>(
-      {kImplType, transport_.address, transport_.domain, transport_.qos, transport_.fragment, get_all_properties()});
+      {kImplType, transport_.address, config.qos, std::move(config.session), false, config.raw});
 
-  object_->add_impl(this);
-
-  object_->set_latency_and_lost_enabled(is_latency_and_lost_enabled_.load(std::memory_order_acquire));
+  if (object_->add_impl(this)) {
+    tracking_.set_receiver(&object_->calc_sample);
+  }
 }
 
 void MqttSubscriberImpl::deinit() {
+  if (object_) {
+    tracking_.set_receiver(nullptr);
+    object_->remove_impl(this);
+  }
+
   detach();
 
-  object_->remove_impl(this);
-
-  if (!object_->has_impl()) {
+  if (object_ && !object_->has_impl()) {
     object_->unsubscribe();
   }
 }
+
+bool MqttSubscriberImpl::suspend() {
+  has_suspend.store(true, std::memory_order_release);
+
+  return true;
+}
+
+bool MqttSubscriberImpl::resume() {
+  has_suspend.store(false, std::memory_order_release);
+
+  return true;
+}
+
+bool MqttSubscriberImpl::is_suspend() const { return has_suspend.load(std::memory_order_acquire); }
 
 const Transport* MqttSubscriberImpl::get_transport() const { return &transport_; }
 
 const AbstractNode* MqttSubscriberImpl::get_abstract_node() const { return object_.get(); }
 
 bool MqttSubscriberImpl::listen(MsgCallback&& callback) {
+  if VUNLIKELY (!object_) {
+    return false;
+  }
+
   object_->register_msg_callback(this, std::move(callback));
   object_->subscribe();
 
   return true;
 }
 
-void MqttSubscriberImpl::set_latency_and_lost_enabled(bool enable) {
-  is_latency_and_lost_enabled_.store(enable, std::memory_order_release);
+void MqttSubscriberImpl::set_latency_and_lost_enabled(bool enable) { tracking_.set_enabled(enable); }
 
-  if (object_) {
-    object_->set_latency_and_lost_enabled(enable);
-  }
-}
-
-bool MqttSubscriberImpl::is_latency_and_lost_enabled() const {
-  if (object_) {
-    return object_->is_latency_and_lost_enabled();
-  }
-
-  return is_latency_and_lost_enabled_.load(std::memory_order_acquire);
-}
+bool MqttSubscriberImpl::is_latency_and_lost_enabled() const { return tracking_.is_enabled(); }
 
 int64_t MqttSubscriberImpl::get_latency() const {
-  if (object_) {
-    return object_->get_latency();
-  }
-
-  return 0;
+  return init_state.load(std::memory_order_acquire) == InitState::kReady && is_latency_and_lost_enabled()
+             ? object_->get_latency()
+             : 0;
 }
 
 SampleLostInfo MqttSubscriberImpl::get_lost() const {
-  if (object_ && object_->is_latency_and_lost_enabled()) {
-    return SampleLostInfo{object_->get_calculate_sample().get_total(), object_->get_calculate_sample().get_lost()};
-  }
-
-  return SampleLostInfo();
+  return init_state.load(std::memory_order_acquire) == InitState::kReady && is_latency_and_lost_enabled()
+             ? object_->calc_sample.get_info()
+             : SampleLostInfo{};
 }
 
 }  // namespace vlink

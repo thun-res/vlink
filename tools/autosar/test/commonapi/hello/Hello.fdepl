@@ -1,0 +1,10 @@
+import "platform:/plugin/org.genivi.commonapi.someip/deployment/CommonAPI-4-SOMEIP_deployment_spec.fdepl"
+import "Hello.fidl"
+define org.genivi.commonapi.someip.deployment for interface cmtest.Hello {
+    SomeIpServiceID = 101
+    method echoMethod { SomeIpMethodID = 32000 SomeIpReliable = false }
+    broadcast testEvent { SomeIpEventID = 0x8001 SomeIpEventGroups = { 1 } SomeIpReliable = false }
+}
+define org.genivi.commonapi.someip.deployment for provider as HelloProvider {
+    instance cmtest.Hello { InstanceId = "cmtest.Hello" SomeIpInstanceID = 29 }
+}

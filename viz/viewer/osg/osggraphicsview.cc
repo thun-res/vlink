@@ -62,6 +62,7 @@ class OsgGraphicsScene : public QGraphicsScene {
   OsgGraphicsView* m_view{nullptr};
 };
 
+// OsgGraphicsView
 OsgGraphicsView::OsgGraphicsView(QWidget* parent) : QGraphicsView{parent} {
   this->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
   this->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);

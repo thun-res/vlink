@@ -26,12 +26,14 @@
 #include "./perception_decode.h"
 
 #include <vlink/zerocopy/message_parser.h>
+#include <vlink/zerocopy/occupancy_grid.h>
 #include <vlink/zerocopy/point_cloud.h>
 
-#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string_view>
+#include <utility>
+#include <variant>
 
 #include "./perception_mapping.h"
 
@@ -96,28 +98,6 @@ bool decode_zerocopy_object_array(const vlink::Bytes& raw, Layer& out) {
   return true;
 }
 
-static int8_t occupancy_cell_to_int8(uint8_t cell_type, double value) {
-  switch (cell_type) {
-    case vlink::zerocopy::OccupancyGrid::kCellUint8:
-      if (value >= 255.0) {
-        return -1;
-      }
-
-      return static_cast<int8_t>(std::clamp<int64_t>(std::llround(value * 100.0 / 254.0), 0, 100));
-    case vlink::zerocopy::OccupancyGrid::kCellUint16:
-      if (value >= 65535.0) {
-        return -1;
-      }
-
-      return static_cast<int8_t>(std::clamp<int64_t>(std::llround(value * 100.0 / 65534.0), 0, 100));
-    case vlink::zerocopy::OccupancyGrid::kCellFloat32:
-      return std::isfinite(value) ? static_cast<int8_t>(std::clamp(value * 100.0, -128.0, 127.0))
-                                  : static_cast<int8_t>(-1);
-    default:
-      return std::isfinite(value) ? static_cast<int8_t>(std::clamp(value, -128.0, 127.0)) : static_cast<int8_t>(-1);
-  }
-}
-
 bool decode_zerocopy_occupancy_grid(const vlink::Bytes& raw, Layer& out) {
   vlink::zerocopy::MessageParser parser;
 
@@ -134,9 +114,10 @@ bool decode_zerocopy_occupancy_grid(const vlink::Bytes& raw, Layer& out) {
 
   if (!parser.numeric("width", width) || !parser.numeric("height", height) ||
       !parser.numeric("resolution", grid.resolution) || !parser.numeric("origin_x", grid.origin_x) ||
-      !parser.numeric("origin_y", grid.origin_y) || !parser.numeric("origin_z", grid.origin_z) || width < 1.0 ||
-      height < 1.0 || !std::isfinite(grid.resolution) || grid.resolution <= 0.0 || !std::isfinite(grid.origin_x) ||
-      !std::isfinite(grid.origin_y) || !std::isfinite(grid.origin_z)) {
+      !parser.numeric("origin_y", grid.origin_y) || !parser.numeric("origin_z", grid.origin_z) ||
+      !parser.numeric("origin_yaw", grid.origin_yaw) || width < 1.0 || height < 1.0 ||
+      !std::isfinite(grid.resolution) || grid.resolution <= 0.0 || !std::isfinite(grid.origin_x) ||
+      !std::isfinite(grid.origin_y) || !std::isfinite(grid.origin_z) || !std::isfinite(grid.origin_yaw)) {
     return false;
   }
 
@@ -156,20 +137,22 @@ bool decode_zerocopy_occupancy_grid(const vlink::Bytes& raw, Layer& out) {
     return false;
   }
 
-  const auto cell_type = static_cast<uint8_t>(value);
+  const auto cell_type = static_cast<vlink::zerocopy::OccupancyGrid::CellType>(value);
+  vlink::zerocopy::MessageParser::Value payload;
 
-  grid.cells.clear();
-  grid.cells.reserve(cell_count);
-
-  for (size_t i = 0; i < cell_count; ++i) {
-    if VUNLIKELY (!parser.numeric("cells", i, "value", value)) {
-      continue;
-    }
-
-    grid.cells.push_back(occupancy_cell_to_int8(cell_type, value));
+  if VUNLIKELY (!parser.value("data", payload)) {
+    return false;
   }
 
-  out.grid_valid = grid.cells.size() == cell_count;
+  const auto* data = std::get_if<vlink::Bytes>(&payload);
+
+  if VUNLIKELY (data == nullptr) {
+    return false;
+  }
+
+  grid.cells.resize(cell_count);
+
+  out.grid_valid = vlink::zerocopy::OccupancyGrid::to_occupancy(data->data(), grid.cells.data(), cell_count, cell_type);
   return out.grid_valid;
 }
 
@@ -208,8 +191,8 @@ bool decode_zerocopy_point_cloud(const vlink::Bytes& raw, Layer& out) {
     return false;
   }
 
-  auto read_key_as_double = [&](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
-                                uint16_t offset) -> double {
+  auto read_key_as_double = [&pcl](size_t point_idx, const vlink::zerocopy::PointCloud::Key& key,
+                                   uint16_t offset) -> double {
     if (key.type == vlink::zerocopy::PointCloud::kUnknownType) {
       if (key.size == 1) {
         return pcl.get_value<uint8_t>(point_idx, offset);

@@ -1,0 +1,11 @@
+[launcher]
+name = "master"
+url_prefix = "dds://"
+# log_center_url = "dds://launcher/log"
+
+[launcher.start_groups]
+controller-a = "business"
+controller-b = "business"
+
+[proxy]
+enabled = false

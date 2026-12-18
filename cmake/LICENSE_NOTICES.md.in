@@ -20,9 +20,11 @@ files).
 | `mcap` | MIT | <https://github.com/foxglove/mcap> | header-only, linked into libvlink |
 | `json` | MIT | <https://github.com/nlohmann/json> | header-only, linked into libvlink and CLIs |
 | `robin-map` | MIT | <https://github.com/Tessil/robin-map> | header-only, linked into libvlink |
+| `xsimd` | `xsimd/LICENSE` | <https://github.com/xtensor-stack/xsimd> | header-only, linked into libvlink when SIMD is enabled |
 | `argparse` | MIT | <https://github.com/p-ranav/argparse> | header-only, linked into CLI binaries |
-| `bitsery` | MIT | <https://github.com/fraillt/bitsery> | header-only, linked into proxy binaries |
+| `bitsery` | MIT | <https://github.com/fraillt/bitsery> | header-only, linked into proxy and launcher binaries |
 | `exprtk` | MIT | <https://www.partow.net/programming/exprtk/> | header-only, linked into parse/viewer/webviz |
+| `tomlplusplus` | MIT | <https://github.com/marzer/tomlplusplus> | header-only, linked into vlink-launcher_server |
 | `websocketpp` | BSD-3-Clause | <https://github.com/zaphoyd/websocketpp> | header-only, linked into vlink-foxglove |
 | `asio` | BSL-1.0 | <https://think-async.com/Asio/> | header-only, linked into vlink-foxglove |
 | `eigen3` | MPL-2.0 | <https://eigen.tuxfamily.org> | header-only, linked into vlink-viewer (MPL-2.0 subset only — see below) |
@@ -33,6 +35,7 @@ files).
 | `fastdds` | Apache-2.0 | <https://github.com/eProsima/Fast-DDS> | static, linked into libvlink-dds (CPM, patched) |
 | `cyclonedds` | EPL-2.0 OR EDL-1.0 | <https://github.com/eclipse-cyclonedds/cyclonedds> | static, linked into libvlink-ddsc (CPM, patched) |
 | `iceoryx` | Apache-2.0 | <https://github.com/eclipse-iceoryx/iceoryx> | static, linked into libvlink-shm; iox-roudi binary (CPM, patched) |
+| `opensomeip` | Apache-2.0 | <https://github.com/vtz/opensomeip> | static, linked into libvlink-someip (CPM, patched) |
 | `protobuf` | BSD-3-Clause | <https://github.com/protocolbuffers/protobuf> | static, linked into CLI/viewer/webviz (CPM) |
 | `flatbuffers` | Apache-2.0 | <https://github.com/google/flatbuffers> | static, linked into CLI/viewer/webviz (CPM) |
 | `sqlite3` | Public Domain | <https://www.sqlite.org> | static, linked into libvlink (CPM) |

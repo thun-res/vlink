@@ -45,7 +45,7 @@
 namespace OsgOccupancyGrid {
 
 struct GridData {
-  double origin_x{0}, origin_y{0}, origin_z{0};
+  double origin_x{0}, origin_y{0}, origin_z{0}, origin_yaw{0};
   double resolution{0.1};
   uint32_t width{0}, height{0};
   std::vector<int8_t> cells;
