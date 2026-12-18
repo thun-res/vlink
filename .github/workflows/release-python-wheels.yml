@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       verify_release_tag:
-        description: Verify the version tag including any package revision (always enforced when publish_pypi=true)
+        description: Verify the release tag (on the default branch, enter package_version to check out its tag)
         required: true
         type: boolean
         default: false
@@ -45,19 +45,25 @@ concurrency:
 
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: 1
-  CIBW_TEST_ENVIRONMENT: VLINK_RUN_UNIT_TESTS=${{ inputs.run_unit_tests }}
 
 jobs:
   python-sdist:
     name: python-sdist
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    outputs:
+      test_command: ${{ steps.tests.outputs.command }}
     env:
       PACKAGE_VERSION: ${{ inputs.package_version }}
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v7
         with:
+          ref: >-
+            ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+                (inputs.verify_release_tag || inputs.publish_pypi) && inputs.package_version &&
+                format('refs/tags/v{0}', inputs.package_version) || '' }}
           persist-credentials: false
 
       - name: Set Python package revision
@@ -75,11 +81,12 @@ jobs:
 
       - name: Verify release tag
         if: inputs.verify_release_tag || inputs.publish_pypi
+        env:
+          RELEASE_REF: ${{ steps.checkout.outputs.ref }}
         run: |
           expected="refs/tags/v${PACKAGE_VERSION:-$(cat version.txt)}"
-          actual="${GITHUB_REF}"
-          if [ "${actual}" != "${expected}" ]; then
-            echo "Release ref '${actual}' does not match '${expected}'" >&2
+          if [ "$RELEASE_REF" != "$expected" ]; then
+            echo "Release ref '$RELEASE_REF' does not match '$expected'" >&2
             exit 1
           fi
 
@@ -87,6 +94,22 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+
+      - name: Select wheel tests
+        id: tests
+        shell: python
+        env:
+          RUN_UNIT_TESTS: ${{ inputs.run_unit_tests }}
+        run: |
+          import os
+          import tomllib
+
+          with open("pyproject.toml", "rb") as config:
+              command = tomllib.load(config)["tool"]["cibuildwheel"]["test-command"]
+          if os.environ["RUN_UNIT_TESTS"] == "false":
+              command = command.partition(" && python ")[0]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"command={command}", file=output)
 
       - name: Build sdist
         run: |
@@ -153,6 +176,7 @@ jobs:
           package-dir: sdist-src
         env:
           CIBW_ARCHS_LINUX: ${{ matrix.arch }}
+          CIBW_TEST_COMMAND: ${{ needs.python-sdist.outputs.test_command }}
           CIBW_CONTAINER_ENGINE: "docker; create_args: -v ${{ runner.temp }}/vlink-cpm-cache:/vlink-cpm-cache -v ${{ runner.temp }}/vlink-ccache:/vlink-ccache"
           CPM_SOURCE_CACHE: /vlink-cpm-cache
           CCACHE_DIR: /vlink-ccache
@@ -213,6 +237,7 @@ jobs:
           package-dir: sdist-src
         env:
           CIBW_ARCHS_MACOS: arm64
+          CIBW_TEST_COMMAND: ${{ needs.python-sdist.outputs.test_command }}
           CCACHE_COMPRESS: "true"
           CCACHE_MAXSIZE: "2G"
           CCACHE_NOHASHDIR: "true"
@@ -303,6 +328,7 @@ jobs:
           package-dir: ${{ runner.temp }}/sdist-src
         env:
           CIBW_ARCHS_WINDOWS: AMD64
+          CIBW_TEST_COMMAND: ${{ needs.python-sdist.outputs.test_command }}
           CMAKE_GENERATOR: Ninja
           CMAKE_ARGS: "-DENABLE_CCACHE_BUILD=ON"
 

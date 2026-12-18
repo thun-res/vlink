@@ -71,16 +71,16 @@ gh workflow run release.yml --repo thun-res/vlink --ref master \
 前四条的 `vlink_ref` 应设为待验证的功能分支。`docker-images.yml` 与
 `release.yml` 固定从 `master` 触发;`release-python-wheels.yml` 仅构建
 (`publish_pypi=false`、`verify_release_tag=false`)可从 `master` 或功能
-分支触发,开启 `publish_pypi=true` 或 `verify_release_tag=true` 时必须
-从对应版本 tag 触发（默认 `v<version.txt>`，填写打包版本时为
-`v<package_version>`），且首次发布 PyPI 前需确认 PyPI Trusted
+分支触发。开启 `publish_pypi=true` 或 `verify_release_tag=true` 时须从
+对应版本 tag 触发，或从默认分支填写 `package_version` 检出
+`v<package_version>` 的源码。首次发布 PyPI 前需确认 PyPI Trusted
 Publisher 已绑定新工作流文件名 `release-python-wheels.yml` 与 `pypi`
 环境。
 
 `release-distro.yml` 和 `release-python-wheels.yml` 手动触发时可选填
 `package_version`。留空或填写源码 `version.txt` 中的 `X.Y.Z` 均沿用原配方。
 填 `X.Y.Z-N` 时发行版使用正整数修订号 N，Python 使用 `X.Y.Z.postN`。
-`release-python-wheels.yml` 默认启用 `run_unit_tests`，关闭时仅跳过三个 Python 单元测试脚本。
+`release-python-wheels.yml` 和 `release.yml` 默认启用 `run_unit_tests`，关闭时仅跳过三个 Python 单元测试脚本。
 
 `docker-images.yml` 会向 GHCR 推送镜像并移动
 `vlink-ubuntu20:latest` / `vlink-ubuntu22:latest`;
