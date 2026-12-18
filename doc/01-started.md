@@ -629,9 +629,11 @@ VLink 在 `packup/` 下提供面向打包者的发行包脚本。
 
 发布正式 GitHub Release 后，在默认分支手动运行 `Publish Linux distributions`，将 `version.txt` 对应版本投递到已配置的 Arch AUR、Debian 和 Ubuntu PPA。勾选 `ubuntu_only` 可仅投递 PPA。
 
-手动运行上述工作流或 `Release Python Wheels` 时，`package_version` 留空沿用默认版本。补发可填 `X.Y.Z-N`，其中 `X.Y.Z` 必须与 `version.txt` 一致，N 为正整数。例如 `2.5.0-2` 对应 Arch 和 Debian 修订号 2、Ubuntu 22.04 版本 `2.5.0-2~ppa1~ubuntu22.04.1` 和 Python 版本 `2.5.0.post2`。此例发布到 PyPI 时须从标签 `v2.5.0-2` 运行。
+手动运行上述工作流或 `Release Python Wheels` 时，`package_version` 留空或填写 `version.txt` 中的版本均沿用默认配方。补发可填 `X.Y.Z-N`，其中 `X.Y.Z` 必须与源码版本一致，N 为正整数。例如 `2.5.0-2` 对应 Arch 和 Debian 修订号 2、Ubuntu 22.04 版本 `2.5.0-2~ppa1~ubuntu22.04.1` 和 Python 版本 `2.5.0.post2`。
 
-`Release Python Wheels` 默认勾选 `run_unit_tests`。取消勾选时跳过 Python 单元测试，保留 wheel 安装和 CLI 检查。
+`Release Python Wheels` 和 `Release` 默认勾选 `run_unit_tests`。取消勾选时跳过 Python 单元测试，保留 wheel 安装和 CLI 检查。
+
+发布到 PyPI 须使用匹配的版本标签。旧标签没有测试开关时，从默认分支运行 `Release Python Wheels`，填写 `package_version`（如 `2.5.0`）。勾选 `verify_release_tag` 可用对应标签源码验证，勾选 `publish_pypi` 会强制校验标签并发布。
 
 > 需支持更老的发行版时，在更老的系统上构建。CPack 配置集中于 `cmake/package.cmake`。
 

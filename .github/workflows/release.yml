@@ -23,6 +23,11 @@ on:
         required: true
         type: boolean
         default: false
+      run_unit_tests:
+        description: Run Python unit tests for each wheel
+        required: false
+        type: boolean
+        default: true
   release:
     types:
       - published
@@ -68,6 +73,8 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/release-python-wheels.yml
+    with:
+      run_unit_tests: ${{ inputs.run_unit_tests }}
   publish-github-release:
     name: publish-github-release
     if: github.event_name == 'release'
