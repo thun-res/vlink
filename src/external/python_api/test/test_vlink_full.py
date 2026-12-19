@@ -946,8 +946,9 @@ for owner_type in (vlink.MessageLoop, lambda: vlink.MultiLoop(1), lambda: vlink.
         gc.collect()
         done.set()
 
+    is_thread_pool = isinstance(owner, vlink.ThreadPool)
     owner.post_task(self_delete)
-    if not isinstance(owner, vlink.ThreadPool):
+    if not is_thread_pool:
         assert owner.async_run()
     assert done.wait(2.0)
     for _ in range(100):
@@ -1000,8 +1001,6 @@ publisher.deinit()
     subprocess.run(
         [sys.executable, "-c", lifetime_check],
         check=True,
-        capture_output=True,
-        text=True,
         timeout=8.0,
     )
     print("[PASS] callback-owner lifetimes")
