@@ -26,7 +26,7 @@ description: >-
 | `release-portable-windows.yml` | — | — | — | — | — | ✔ |
 | `release-linux-packages.yml` | — | — | — | — | — | ✔ |
 | `release-python-wheels.yml` | — | — | — | — | ✔ | ✔ |
-| `release-distro.yml` | — | — | — | — | ✔（仅默认分支，`ubuntu_only` 可仅投递 PPA） | — |
+| `release-distro.yml` | — | — | — | — | ✔（默认分支或与 `version.txt` 匹配的正式发布 tag，`ubuntu_only` 可仅投递 PPA） | — |
 | `release.yml` | — | — | published | — | ✔ | — |
 
 ¹ `ci-agent-skills.yml`、`ci-lint.yml` 与 `ci-test.yml` 的 push 分支为
