@@ -61,6 +61,10 @@
 
 #define VLINK_SHM2_USE_CUSTOM_SEQ 1
 
+#ifndef VLINK_SHM2_NO_FD_LISTENER
+#define VLINK_SHM2_NO_FD_LISTENER 0
+#endif
+
 namespace vlink {
 
 using ShmID2 = std::tuple<uint8_t, std::string, int32_t, int32_t, int32_t, int32_t, uint64_t, std::string, const void*>;
@@ -249,7 +253,9 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   iox2_notifier_h wakeup_notifier_{nullptr};
   iox2_listener_t wakeup_listener_storage_{};
   iox2_listener_h wakeup_listener_{nullptr};
-  [[maybe_unused]] iox2_waitset_guard_t wakeup_guard_storage_{};
+#if !VLINK_SHM2_NO_FD_LISTENER
+  iox2_waitset_guard_t wakeup_guard_storage_{};
+#endif
   iox2_waitset_guard_h wakeup_guard_{nullptr};
 
   MessageLoop message_loop_{MessageLoop::kNormalType};
