@@ -272,7 +272,7 @@ jobs:
       - name: Extract sdist
         shell: pwsh
         run: |
-          $SdistDir = Join-Path $env:RUNNER_TEMP "sdist-src"
+          $SdistDir = Join-Path $env:GITHUB_WORKSPACE "sdist-src"
           New-Item -ItemType Directory -Force -Path $SdistDir | Out-Null
           $Archive = Get-ChildItem -Path sdist-dist -Filter *.tar.gz | Select-Object -First 1 -ExpandProperty FullName
           if (-not $Archive) {
@@ -319,13 +319,13 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.vlink-cpm-cache
-          key: cpm-wheel-windows-x64-${{ hashFiles('cmake/cpm.cmake', 'cmake/cpm_thirdparty.cmake', 'packup/patch/*.patch') }}
+          key: cpm-wheel-windows-x64-${{ hashFiles('sdist-src/cmake/cpm.cmake', 'sdist-src/cmake/cpm_thirdparty.cmake', 'sdist-src/packup/patch/*.patch') }}
           restore-keys: cpm-wheel-windows-x64-
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.4.1
         with:
-          package-dir: ${{ runner.temp }}/sdist-src
+          package-dir: sdist-src
         env:
           CIBW_ARCHS_WINDOWS: AMD64
           CIBW_TEST_COMMAND: ${{ needs.python-sdist.outputs.test_command }}
