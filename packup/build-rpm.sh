@@ -14,8 +14,8 @@
 #   {project}/build-rpm/packup/linux/vlink-dev-<version>-<distro>-<arch>.rpm
 #
 # Required system build deps (CPM fetches DDS/iceoryx/etc itself):
-#   gcc-c++ cmake git
-#   openssl-devel sqlite-devel libzstd-devel
+#   gcc-c++ cmake git patch glibc-static libstdc++-static
+#   libacl-devel openssl-devel sqlite-devel libzstd-devel
 #
 # Host support:
 #   - Fedora / RHEL / openEuler / Anolis: native; rpmbuild from rpm-build
@@ -113,6 +113,10 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DENABLE_CPM_PROTOBUF=ON \
     -DENABLE_CPM_FLATBUFFERS=ON \
     -DSKIP_VSOMEIP=ON \
+    -DSKIP_MQTT=ON \
+    -DSKIP_SHM2=ON \
+    -DSKIP_ZENOH=ON \
+    -DSKIP_FDBUS=ON \
     -DENABLE_IOX_ROUDI=OFF \
     -DENABLE_WEBVIZ=ON \
     -DENABLE_PACKAGE_SPLIT="$PACKAGE_SPLIT" \

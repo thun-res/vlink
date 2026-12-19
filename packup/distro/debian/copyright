@@ -37,18 +37,30 @@ THE SOFTWARE.
 When SIMD is enabled, the runtime includes xsimd. See thirdparty/xsimd/LICENSE
 for the copyright notices and license terms distributed with the library.
 
-The upstream source archive also includes these separately licensed works:
+The runtime and tools also use:
 
   thirdparty/asio          Christopher M. Kohlhoff, Boost Software License 1.0
   thirdparty/bitsery       Mindaugas Vinkelis, MIT
-  thirdparty/doctest       Viktor Kirilov, MIT
   thirdparty/exprtk        Arash Partow, MIT
-  thirdparty/eigen3        Eigen authors, primarily MPL-2.0. See COPYING.README
-                           and COPYING.* in that directory for file exceptions.
   thirdparty/tomlplusplus  Mark Gillard, MIT
   thirdparty/websocketpp   Peter Thorson and contributors, BSD-3-Clause.
                            Its COPYING also covers the bundled base64, SHA1,
                            MD5 and UTF-8 implementations.
+
+The cpm source archive supplies the following bundled dependencies.
+Their copyright notices and license texts are in /usr/share/vlink/licenses/.
+
+  Fast-CDR, Fast-DDS, FlatBuffers, iceoryx, OpenSOMEIP   Apache-2.0
+  Cyclone DDS                                          EPL-2.0 or EDL-1.0
+  Protobuf                                             BSD-3-Clause
+  cpptoml                                              MIT
+  foonathan_memory, tinyxml2                            Zlib
+
+The upstream source archive also includes these separately licensed works:
+
+  thirdparty/doctest       Viktor Kirilov, MIT
+  thirdparty/eigen3        Eigen authors, primarily MPL-2.0. See COPYING.README
+                           and COPYING.* in that directory for file exceptions.
   viz/viewer/thirdparty/qcustomplot
                            Emanuel Eichhammer, GPL-3.0-or-later
   doc/doxygen-awesome-css  jothepro, MIT

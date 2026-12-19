@@ -1,30 +1,37 @@
 # Maintainer: Thun Lu <thun.lu at zohomail dot cn>
 pkgname=vlink-dev
-pkgver=2.5.0
+pkgver=2.5.1
 pkgrel=1
-pkgdesc='C++ communication middleware with intra-process and MQTT transports, CLI tools and SDK'
+pkgdesc='C++ communication middleware with intra, SHM, DDS, Cyclone DDS and SOME/IP transports, CLI tools and SDK'
 arch=('x86_64' 'aarch64')
 url='https://github.com/thun-res/vlink'
-license=('Apache-2.0' 'MIT')
-depends=('gcc-libs' 'glibc' 'openssl' 'paho-mqtt-c' 'sqlite' 'zstd')
-makedepends=('cmake')
+license=('Apache-2.0' 'MIT' 'Zlib' 'BSL-1.0' 'BSD-3-Clause' 'EPL-2.0 OR BSD-3-Clause')
+depends=('acl' 'gcc-libs' 'glibc' 'libcrypto.so=3-64' 'libssl.so=3-64' 'sqlite' 'zstd')
+makedepends=('cmake' 'patch')
 conflicts=('vlink-runtime')
 source=("vlink-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('@SHA256@')
 
+prepare() {
+    local entry
+    for entry in "${source[@]:1}"; do
+        install -Dm644 "${entry%%::*}" "cpm/${entry#*https://github.com/}"
+    done
+}
+
 build() {
+    PKG_CONFIG_PATH="/usr/lib/openssl-3/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
     cmake -S "vlink-$pkgver" -B build -G 'Unix Makefiles' \
         -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
-        -DINSTALL_CONFIG_DIR=share/vlink -DENABLE_SYMLINKS=OFF \
-        -DENABLE_EXAMPLES=OFF -DENABLE_PROXY=OFF -DENABLE_LAUNCHER=OFF \
-        -DENABLE_CLI_EPROTO=OFF -DENABLE_CLI_EFBS=OFF -DENABLE_CLI_PARSE=OFF \
-        -DSKIP_SHM=ON -DSKIP_SHM2=ON -DSKIP_DDS=ON -DSKIP_DDSC=ON \
-        -DSKIP_ZENOH=ON -DSKIP_SOMEIP=ON -DSKIP_VSOMEIP=ON -DSKIP_FDBUS=ON
+        -DINSTALL_CONFIG_DIR=share/vlink -DENABLE_SYMLINKS=OFF -DENABLE_COMPLETIONS=ON \
+        -DENABLE_CPM=ON -DENABLE_CPM_PROTOBUF=ON -DENABLE_CPM_FLATBUFFERS=ON \
+        -DSKIP_VSOMEIP=ON -DSKIP_MQTT=ON -DENABLE_IOX_ROUDI=OFF -DENABLE_WEBVIZ=ON \
+        -DSKIP_SHM2=ON -DSKIP_ZENOH=ON -DSKIP_FDBUS=ON \
+        -DCPM_SOURCE_CACHE=OFF -DCPM_GITHUB_URL="file://$srcdir/cpm"
     cmake --build build
 }
 
 check() {
-    test -f build/output/lib/libvlink-mqtt.so || return 1
     build/output/bin/vlink-info --help
 }
 

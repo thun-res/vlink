@@ -1,4 +1,5 @@
 usr/include/vlink
 usr/lib/*/libvlink.so
-usr/lib/*/libvlink-c_api.so
+usr/lib/*/libvlink-*_api.so
+usr/lib/*/libvlink-*_server.so
 usr/lib/*/cmake

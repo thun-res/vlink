@@ -1,3 +1,9 @@
 usr/lib/*/libvlink*.so.*
+usr/lib/*/libvlink-launcher_log.so
 usr/lib/*/libvlink-intra.so
-usr/lib/*/libvlink-mqtt.so
+usr/lib/*/libvlink-shm.so
+usr/lib/*/libvlink-dds.so
+usr/lib/*/libvlink-ddsc.so
+usr/lib/*/libvlink-someip.so
+usr/share/licenses
+usr/share/vlink/licenses

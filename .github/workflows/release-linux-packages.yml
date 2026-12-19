@@ -135,6 +135,12 @@ jobs:
           CMAKE_GENERATOR: Ninja
         run: VLINK_DOCKER_RUN_CACHE=0 bash .github/scripts/docker-run.sh "ghcr.io/${{ github.repository_owner }}/${{ env.VLINK_LINUX_PACKAGE_IMAGE }}:${{ github.sha }}" bash .github/scripts/release-linux-packages.sh
 
+      - name: Verify Arch package build
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: VLINK_DOCKER_RUN_CACHE=0 bash .github/scripts/docker-run.sh "ghcr.io/${{ github.repository_owner }}/${{ env.VLINK_LINUX_PACKAGE_IMAGE }}:${{ github.sha }}" bash packup/build-arch.sh .
+
       - name: Upload Linux packages
         id: upload_packages
         continue-on-error: true
