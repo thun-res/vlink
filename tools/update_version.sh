@@ -12,13 +12,15 @@ README_EN="$ROOT_DIR/README.en.md"
 VERSION_TXT="$ROOT_DIR/version.txt"
 VERSION_H="$ROOT_DIR/include/vlink/version.h"
 CONANFILE="$ROOT_DIR/conanfile.py"
-VCPKG_JSON="$ROOT_DIR/tools/vcpkg/vcpkg.json"
+VCPKG_JSON="$ROOT_DIR/vcpkg.json"
 CHANGELOG="$ROOT_DIR/CHANGELOG.md"
 DISTRO_DIR="$ROOT_DIR/packup/distro"
 ARCH_RECIPE="$DISTRO_DIR/arch/PKGBUILD.in"
 DEB_CONTROL="$DISTRO_DIR/debian/control"
 DEB_CHANGELOG="$DISTRO_DIR/debian/changelog"
 RPM_SPEC="$DISTRO_DIR/fedora/vlink.spec"
+YOCTO_DIR="$ROOT_DIR/tools/meta-vlink"
+YOCTO_RECIPE="$YOCTO_DIR/recipes-connectivity/vlink/vlink_${NEW_VER}.bb"
 
 function _ver_to_num() {
     local part='(0|[1-9][0-9]{0,2})'
@@ -31,17 +33,18 @@ function _ver_to_num() {
 NEW_NUM=$(_ver_to_num "$NEW_VER") || { echo "Error: expected X.Y.Z, each component 0-255 without leading zeros" >&2; exit 1; }
 IFS=. read -r NEW_MAJOR NEW_MINOR NEW_PATCH <<< "$NEW_VER"
 
+CUR_VER=$(cat "$VERSION_TXT")
+CUR_VER=${CUR_VER%$'\r'}
+CUR_NUM=$(_ver_to_num "$CUR_VER") || { echo "Error: malformed current version in $VERSION_TXT" >&2; exit 1; }
+CUR_YOCTO_RECIPE="$YOCTO_DIR/recipes-connectivity/vlink/vlink_${CUR_VER}.bb"
+
 for f in "$README_CN" "$README_EN" "$VERSION_TXT" "$VERSION_H" "$CONANFILE" "$CHANGELOG" \
-    "$ARCH_RECIPE" "$DEB_CONTROL" "$DEB_CHANGELOG" "$RPM_SPEC"; do
+    "$ARCH_RECIPE" "$DEB_CONTROL" "$DEB_CHANGELOG" "$RPM_SPEC" "$CUR_YOCTO_RECIPE" "$YOCTO_DIR/README.md"; do
     [ -f "$f" ] && continue
     echo -e "\nError: file not found: $f\n" && exit 1
 done
 
 NEW_RUNTIME="libvlink${NEW_MAJOR}.${NEW_MINOR}"
-
-CUR_VER=$(cat "$VERSION_TXT")
-CUR_VER=${CUR_VER%$'\r'}
-CUR_NUM=$(_ver_to_num "$CUR_VER") || { echo "Error: malformed current version in $VERSION_TXT" >&2; exit 1; }
 
 if [ "$NEW_NUM" -le "$CUR_NUM" ]; then
     echo -e "\n=== WARNING ===\n"
@@ -87,6 +90,11 @@ echo -e "\n=== UPDATE VERSION ($CUR_VER -> $NEW_VER) ===\n"
             { print }
             /^%changelog$/ { printf "* %s Thun Lu <thun.lu@zohomail.cn> - %s-1\n- New upstream release\n\n", date, ver }'
     fi
+    if [ "$CUR_VER" != "$NEW_VER" ]; then
+        mv "$CUR_YOCTO_RECIPE" "$YOCTO_RECIPE"
+        _update_file "$YOCTO_DIR/README.md" sed "s/VLink ${CUR_VER//./\\.} 层/VLink $NEW_VER 层/"
+    fi
+    grep -qF "VLink $NEW_VER 层" "$YOCTO_DIR/README.md"
     grep -qxF "pkgver=$NEW_VER" "$ARCH_RECIPE"
     grep -qxF "Package: $NEW_RUNTIME" "$DEB_CONTROL"
     head -n 1 "$DEB_CHANGELOG" | grep -qF "vlink ($NEW_VER-"
@@ -97,6 +105,8 @@ echo "  $ARCH_RECIPE"
 echo "  $DEB_CONTROL"
 echo "  $DEB_CHANGELOG"
 echo "  $RPM_SPEC"
+echo "  $YOCTO_RECIPE"
+echo "  $YOCTO_DIR/README.md"
 
 for r in "$README_CN" "$README_EN"; do
     _update_file "$r" sed -E "s#(badge/version-v)[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.svg)#\1${NEW_VER}\2#g" || exit 1

@@ -1,5 +1,12 @@
 # 🗒️ 更新日志
 
+## v2.5.1 (2026/12/20)
+
+- **Linux 打包** 补齐发行版软件包的共享内存、Fast DDS、Cyclone DDS 和 SOME/IP 后端。
+- **构建** 新增 Yocto 层，vcpkg 清单移至仓库根目录。手写 CDR 类型需定义 `VLINK_SUPPORT_CDR` 并链接 Fast CDR。
+- **发布** Linux 发行版和 Python wheel 支持手动指定打包修订号，wheel 单元测试默认开启。
+- **Launcher** 修复 macOS 下无法检测标准输入管道关闭的问题。
+
 ## v2.5.0 (2026/12/20)
 
 ### 新增功能

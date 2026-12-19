@@ -24,8 +24,9 @@
   definition、requirement、CMake target/alias 与实际导出一致。
 - Conan 收集的运行库、许可证、平台目录和 `packup/build-conan.*` 的
   layout、输入参数及产物路径相互对应。
-- `tools/vcpkg/vcpkg.json` 的 dependency、feature、host tool、supports
+- `vcpkg.json` 的 dependency、feature、host tool、supports
   与 CMake 功能和模块能力一致;baseline 变化单独说明依据。
+- `tools/meta-vlink/` 独立构建所需的依赖、补丁、运行包和开发包文件归属。
 - 版本只做一致性审计;未经维护者明确命令不得修改 `version.txt`、
   Conan/vcpkg 版本镜像或其他版本载体。
 

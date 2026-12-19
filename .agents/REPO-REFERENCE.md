@@ -43,7 +43,7 @@
 | `examples/` | 分主题示例(quickstart、communication、qos、security、zerocopy 等);编码专属规则见 languages/CPP.md §12 | `doc/01-started.md` |
 | `test/` | doctest 单元测试,见 `.agents/testing/UNIT-TESTS.md` | `doc/15-contributing.md` |
 | `src/external/exprtk_api/` | 表达式引擎封装(`vlink::exprtk_api`,PIMPL 共享库) | `doc/01-started.md`、`doc/10-cli-tools.md`(API 无专节) |
-| `cmake/`、`pyproject.toml`、`conanfile.py`、`Android.bp`、`tools/vcpkg/`、`packup/` | CMake/pip(scikit-build-core)/Conan/Soong/vcpkg 构建、安装与打包 | `doc/01-started.md`;运行时变量另见 `doc/13-integration.md` |
+| `cmake/`、`pyproject.toml`、`conanfile.py`、`Android.bp`、`vcpkg.json`、`tools/meta-vlink/`、`packup/` | CMake/pip(scikit-build-core)/Conan/Soong/vcpkg/Yocto 构建、安装与打包 | `doc/01-started.md`;运行时变量另见 `doc/13-integration.md` |
 | `tools/` | 维护脚本:`format.sh`、`check.sh`、`update_version.sh`、平台脚本 | — |
 | `.github/workflows`、`.github/scripts` | CI、发布与对应 runner 脚本 | — |
 | `.github/copilot-instructions.md` | GitHub 原生 Copilot 的仓库级规则入口 | `AGENTS.md`、`.agents/README.md` |
