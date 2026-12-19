@@ -6,7 +6,7 @@
   "homepage": "https://vlink.work",
   "license": "Apache-2.0",
   "supports": "!uwp",
-  "builtin-baseline": "a0400024711b283056538ac19ced80b91a83c24c",
+  "builtin-baseline": "27c5bb0a5135fc82649f2634cf0488342fd3b058",
   "vcpkg-configuration": {
     "overlay-ports": [
       "tools/vcpkg"
