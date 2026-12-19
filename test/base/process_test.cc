@@ -339,7 +339,7 @@ TEST_SUITE("base-Process") {
 
       REQUIRE(restarted.get_future().wait_for(3s) == std::future_status::ready);
       REQUIRE_EQ(proc.write("go\n", 1000), 3U);
-      REQUIRE(proc.wait_for_finished(3000));
+      REQUIRE(proc.wait_for_finished(Process::kDefaultExecuteTimeoutMs));
       CHECK_EQ(proc.get_exit_code(), 7);
     }
   }
@@ -2058,7 +2058,7 @@ TEST_SUITE("base-Process") {
     proc.start(Utils::get_app_path(),
                {"--test-suite=base-Process", "--test-case=child process ignores SIGTERM until killed", "--no-version"});
     REQUIRE(proc.wait_for_started(3000));
-    REQUIRE(proc.wait_for_ready_read(3000));
+    REQUIRE(proc.wait_for_ready_read(Process::kDefaultExecuteTimeoutMs));
 
     proc.close(false);
     CHECK(proc.is_running());
@@ -2076,7 +2076,7 @@ TEST_SUITE("base-Process") {
     proc.start(Utils::get_app_path(),
                {"--test-suite=base-Process", "--test-case=child process ignores SIGTERM until killed", "--no-version"});
     REQUIRE(proc.wait_for_started(3000));
-    REQUIRE(proc.wait_for_ready_read(3000));
+    REQUIRE(proc.wait_for_ready_read(Process::kDefaultExecuteTimeoutMs));
 
     proc.close(true);
     CHECK_FALSE(proc.is_running());
