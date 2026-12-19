@@ -39,7 +39,7 @@ Copilot code review 是 GitHub 托管服务,不是仓库 Actions workflow,
 不支持通过本 skill dispatch、查看 job 日志或重跑。其自动审查设置在
 GitHub 账户/仓库中管理,不得把服务可用性配置为 CI 必需检查。
 
-`release.yml` 复用 docker、coverage 与四个 `release-*` 子工作流(`release-portable-*` 与 `release-linux-packages.yml`,仅由 `workflow_call` 调用);`release-python-wheels.yml` 不随 `release` 事件自动触发,支持独立手动 `workflow_dispatch`(含 `publish_pypi=true` 发布 PyPI)以及在 `release.yml` 手动 `workflow_dispatch` 时通过 `build_python_wheels=true` 仅构建验证。
+`release.yml` 复用 docker、coverage 与四个 `release-*` 子工作流(`release-portable-*` 与 `release-linux-packages.yml`,仅由 `workflow_call` 调用)。Python wheel 通过 `release-python-wheels.yml` 独立手动构建，设置 `publish_pypi=true` 时发布到 PyPI。
 coverage 的定时任务为每周日 18:30 UTC,并带最近提交门禁;手动 dispatch
 或 release 传入 `force_run` 时不受该门禁。
 
@@ -65,7 +65,7 @@ gh workflow run release-distro.yml --repo thun-res/vlink --ref master -f ubuntu_
 gh workflow run release-python-wheels.yml --repo thun-res/vlink --ref master \
   -f publish_pypi=false -f verify_release_tag=false
 gh workflow run release.yml --repo thun-res/vlink --ref master \
-  -f publish_pages=true -f build_portable=true -f build_linux_packages=true -f build_python_wheels=false
+  -f publish_pages=true -f build_portable=true -f build_linux_packages=true
 ```
 
 前四条的 `vlink_ref` 应设为待验证的功能分支。`docker-images.yml` 与
@@ -80,7 +80,7 @@ Publisher 已绑定新工作流文件名 `release-python-wheels.yml` 与 `pypi`
 `release-distro.yml` 和 `release-python-wheels.yml` 手动触发时可选填
 `package_version`。留空或填写源码 `version.txt` 中的 `X.Y.Z` 均沿用原配方。
 填 `X.Y.Z-N` 时发行版使用正整数修订号 N，Python 使用 `X.Y.Z.postN`。
-`release-python-wheels.yml` 和 `release.yml` 默认启用 `run_unit_tests`，关闭时仅跳过三个 Python 单元测试脚本。
+`release-python-wheels.yml` 默认启用 `run_unit_tests`，关闭时仅跳过三个 Python 单元测试脚本。
 
 `docker-images.yml` 会向 GHCR 推送镜像并移动
 `vlink-ubuntu20:latest` / `vlink-ubuntu22:latest`;

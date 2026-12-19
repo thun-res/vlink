@@ -18,16 +18,6 @@ on:
         required: true
         type: boolean
         default: true
-      build_python_wheels:
-        description: Build Python sdist and wheels (manual workflow_dispatch only)
-        required: true
-        type: boolean
-        default: false
-      run_unit_tests:
-        description: Run Python unit tests for each wheel
-        required: false
-        type: boolean
-        default: true
   release:
     types:
       - published
@@ -66,15 +56,6 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_linux_packages
     needs: docker-images
     uses: ./.github/workflows/release-linux-packages.yml
-  python-wheels:
-    name: python-wheels
-    if: github.event_name == 'workflow_dispatch' && inputs.build_python_wheels
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/release-python-wheels.yml
-    with:
-      run_unit_tests: ${{ inputs.run_unit_tests }}
   publish-github-release:
     name: publish-github-release
     if: github.event_name == 'release'
