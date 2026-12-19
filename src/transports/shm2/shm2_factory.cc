@@ -35,10 +35,6 @@
 #include "./base/utils.h"
 #include "./impl/server_impl.h"
 
-#ifndef VLINK_SHM2_NO_FD_LISTENER
-#define VLINK_SHM2_NO_FD_LISTENER 0
-#endif
-
 namespace vlink {
 
 static constexpr uint32_t kShm2IdleWaitTimeoutNs = 1U * 1000U * 1000U;

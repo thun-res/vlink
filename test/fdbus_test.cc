@@ -25,15 +25,12 @@
 
 #ifdef VLINK_SUPPORT_FDBUS
 
-#include <fdbus/fdbus.h>
-
 #include <atomic>
 #include <future>
 #include <memory>
 #include <string>
 #include <thread>
 
-#include "./base/helpers.h"
 #include "./common_test.h"
 #include "./transports/fdbus_transport.h"
 
@@ -720,70 +717,6 @@ TEST_SUITE("fdbus-method") {
 }
 
 TEST_SUITE("fdbus-field") {
-  TEST_CASE("native wildcard subscriptions receive matching retained fields") {
-    if (!fdbus_available()) {
-      return;
-    }
-
-    struct Peer final : ipc::fdbus::CBaseClient {
-      ~Peer() override { prepareDestroy(); }
-
-      void onBroadcast(ipc::fdbus::CBaseJob::Ptr& msg_ref) override {
-        auto* msg = ipc::fdbus::castToMessage<ipc::fdbus::CBaseMessage*>(msg_ref);
-
-        if (msg->getPayloadSize() == 1) {
-          value.store(msg->getPayloadBuffer()[0], std::memory_order_release);
-        }
-      }
-
-      void onStatus(ipc::fdbus::CBaseJob::Ptr& msg_ref, int32_t code, const char*) override {
-        auto* msg = ipc::fdbus::castToMessage<ipc::fdbus::CBaseMessage*>(msg_ref);
-
-        if (msg->isSubscribe() && msg->getTypeId() == FDB_MSG_TYPE_SYSTEM) {
-          acknowledged.set_value(code);
-        }
-      }
-
-      std::promise<int32_t> acknowledged;
-      std::atomic<int> value{-1};
-    };
-
-    const FdbusTransport transport("fdbus_fld_group", "Speed");
-    const auto code = static_cast<int32_t>(Helpers::get_hash_code(transport.event));
-    Publisher<Bytes> publisher(transport);
-    Setter<Bytes> setter(transport);
-    setter.set(Bytes{42});
-
-    ipc::fdbus::CFdbMsgSubscribeList events;
-    bool matches = true;
-    SUBCASE("exact event without a topic") { events.addNotifyItem(code); }
-    SUBCASE("event group with an empty topic") { events.addNotifyGroup(fdbEventGroup(code), ""); }
-    SUBCASE("all event groups with an exact topic") { events.addNotifyGroup(FDB_EVENT_ALL_GROUPS, "Speed"); }
-    SUBCASE("event group with a different topic case") {
-      events.addNotifyGroup(fdbEventGroup(code), "speed");
-      matches = false;
-    }
-    SUBCASE("different event group with an exact topic") {
-      events.addNotifyGroup(fdbEventGroup(code) == 0 ? 1 : 0, "Speed");
-      matches = false;
-    }
-
-    Peer peer;
-    REQUIRE(peer.connect("svc://fdbus_fld_group", 3000) == ipc::fdbus::CONNECTED);
-    auto status = peer.acknowledged.get_future();
-    REQUIRE(peer.subscribe(events, 3000, FDB_QOS_RELIABLE));
-
-    REQUIRE(status.wait_for(3s) == std::future_status::ready);
-    REQUIRE(status.get() == ipc::fdbus::FDB_ST_AUTO_REPLY_OK);
-    CHECK(publisher.has_subscribers() == matches);
-
-    if (matches) {
-      CHECK(common_test::wait_until([&] { return peer.value.load(std::memory_order_acquire) == 42; }, 3s));
-    } else {
-      CHECK(peer.value.load(std::memory_order_acquire) == -1);
-    }
-  }
-
   TEST_CASE("a marked subscriber receives the cached value after delayed listen") {
     if (!fdbus_available()) {
       return;

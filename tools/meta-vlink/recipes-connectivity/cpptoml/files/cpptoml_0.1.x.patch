@@ -1,0 +1,25 @@
+Upstream-Status: Pending
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,4 +1,5 @@
+-cmake_minimum_required(VERSION 3.1.0)
++cmake_minimum_required(VERSION 3.10.0)
+ project(cpptoml)
++include(GNUInstallDirs)
+ 
+ set(cpptoml_VERSION 0.4.0)
+@@ -82,10 +83,10 @@
+ install(EXPORT cpptoml-exports
+         FILE cpptomlTargets.cmake
+-        DESTINATION lib/cmake/cpptoml)
++        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cpptoml)
+ install(FILES
+           ${CMAKE_CURRENT_BINARY_DIR}/cpptoml/cpptomlConfigVersion.cmake
+           ${CMAKE_CURRENT_BINARY_DIR}/cpptoml/cpptomlConfig.cmake
+         DESTINATION
+-          lib/cmake/cpptoml)
++          ${CMAKE_INSTALL_LIBDIR}/cmake/cpptoml)
+ 
+ export(EXPORT cpptoml-exports

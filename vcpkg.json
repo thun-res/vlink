@@ -1,12 +1,17 @@
 {
-  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg/master/scripts/vcpkg.schema.json",
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "vlink",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "High-performance middleware for autonomous driving and embodied AI",
   "homepage": "https://vlink.work",
   "license": "Apache-2.0",
   "supports": "!uwp",
   "builtin-baseline": "a0400024711b283056538ac19ced80b91a83c24c",
+  "vcpkg-configuration": {
+    "overlay-ports": [
+      "tools/vcpkg"
+    ]
+  },
   "default-features": [
     "security",
     "zstd",
@@ -15,7 +20,8 @@
     "flatbuffers",
     "dds",
     "ddsc",
-    "shm"
+    "shm",
+    "someip"
   ],
   "features": {
     "security": {
@@ -72,6 +78,12 @@
       "description": "Eclipse iceoryx shared-memory transport backend (maps to transport shm)",
       "dependencies": [
         "iceoryx"
+      ]
+    },
+    "someip": {
+      "description": "OpenSOMEIP transport backend (maps to transport someip)",
+      "dependencies": [
+        "opensomeip"
       ]
     },
     "viewer": {

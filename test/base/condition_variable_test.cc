@@ -445,7 +445,7 @@ TEST_SUITE("base-ConditionVariableAny") {
       child.set_inherit_environment(true);
       child.set_environment({{"VLINK_TEST_CONDITION_RELOCK", child_mode}});
       child.start(Utils::get_app_path(), {"--test-case=failed relocking after a wait terminates the process"});
-      REQUIRE(child.wait_for_finished(5000));
+      REQUIRE(child.wait_for_finished(Process::kDefaultExecuteTimeoutMs));
       CHECK_EQ(child.get_exit_code(), 42);
     }
   }

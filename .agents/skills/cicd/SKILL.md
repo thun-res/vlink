@@ -46,7 +46,7 @@ coverage 的定时任务为每周日 18:30 UTC,并带最近提交门禁;手动 d
 ## 2. PR 与 Release 分工
 
 - 当前 `dev` 改动提交到 `master` 使用 `/pr`;它负责调用 `/commit`、
-  正常 push、中文标题/正文和模板核对.
+  正常 push、英文标题、中文正文和模板核对.
 - `master` 正式版本的 tag 与 GitHub Release 使用 `/release`;它负责版本、
   CI、tag、发布工作流和资产核对.
 - 本 skill 只负责工作流 dispatch、状态、日志和重跑,不重复实现 PR 或

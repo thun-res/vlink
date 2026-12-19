@@ -1,0 +1,16 @@
+#!/bin/bash
+set -e
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+TEST_FILE=$(mktemp)
+trap 'rm -f "$TEST_FILE"' EXIT
+
+for write_exe_full_path in "${DIR}"/add_person_*; do
+	: > "${TEST_FILE}"
+	printf "1234\nname\nname@example.com\n\n" | "${write_exe_full_path}" "${TEST_FILE}"
+	for read_exe_full_path in "${DIR}"/list_people_*; do
+		echo "Test: Write with ${write_exe_full_path##*/}; Read with ${read_exe_full_path##*/}..."
+		"${read_exe_full_path}" "${TEST_FILE}"
+	done
+done
+
+echo "PASS: protobuf"

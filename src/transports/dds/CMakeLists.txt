@@ -63,11 +63,11 @@ endif()
 if(NOT TARGET fastcdr)
   message(FATAL_ERROR "DDS CDR requires fastcdr")
 endif()
-target_link_libraries(${PROJECT_NAME} PUBLIC fastcdr)
+target_link_libraries(${PROJECT_NAME} PRIVATE fastcdr)
 target_compile_definitions(
   ${PROJECT_NAME}
-  PRIVATE "${VLINK_LIB_DEFINES}"
-  PUBLIC "VLINK_SUPPORT_DDS" "VLINK_SUPPORT_CDR"
+  PRIVATE "${VLINK_LIB_DEFINES}" "VLINK_SUPPORT_CDR"
+  PUBLIC "VLINK_SUPPORT_DDS"
 )
 
 # install

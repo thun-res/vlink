@@ -1417,6 +1417,7 @@ TEST_SUITE("extension-TriggerRecorder") {
                        vlink::Utils::get_pid_str());
     const std::string url_a = "intra://__trigger_test_global_a__#direct";
     const std::string url_b = "intra://__trigger_test_global_b__#direct";
+    const std::string sync_url = "intra://__trigger_test_global_ready__";
     vlink::Publisher<vlink::Bytes> pub_a(url_a);
     vlink::Publisher<vlink::Bytes> pub_b(url_b);
 
@@ -1427,7 +1428,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.default_post_ms = 0;
     config.max_cache_size = 256;
     config.overflow = policy;
-    config.whitelist = {url_a, url_b};
+    config.whitelist = {url_a, url_b, sync_url};
 
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
     REQUIRE(recorder.async_run());
@@ -1440,6 +1441,9 @@ TEST_SUITE("extension-TriggerRecorder") {
       MESSAGE("multicast discovery unavailable; skipping global overflow assertions");
       return;
     }
+
+    vlink::Publisher<vlink::Bytes> sync_pub(sync_url);
+    REQUIRE(sync_pub.wait_for_subscribers(std::chrono::milliseconds(3000)));
 
     auto make_payload = [](uint8_t tag) {
       vlink::Bytes payload = vlink::Bytes::create(128);
@@ -1500,6 +1504,7 @@ TEST_SUITE("extension-TriggerRecorder") {
                        vlink::Utils::get_pid_str());
     const std::string url_a = "intra://__trigger_test_race_a__#direct";
     const std::string url_b = "intra://__trigger_test_race_b__#direct";
+    const std::string sync_url = "intra://__trigger_test_race_ready__";
     vlink::Publisher<vlink::Bytes> pub_a(url_a);
     vlink::Publisher<vlink::Bytes> pub_b(url_b);
 
@@ -1510,7 +1515,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.default_post_ms = 0;
     config.max_cache_size = 512;
     config.overflow = policy;
-    config.whitelist = {url_a, url_b};
+    config.whitelist = {url_a, url_b, sync_url};
 
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
     REQUIRE(recorder.async_run());
@@ -1523,6 +1528,9 @@ TEST_SUITE("extension-TriggerRecorder") {
       MESSAGE("multicast discovery unavailable; skipping concurrent global overflow assertions");
       return;
     }
+
+    vlink::Publisher<vlink::Bytes> sync_pub(sync_url);
+    REQUIRE(sync_pub.wait_for_subscribers(std::chrono::milliseconds(3000)));
 
     std::atomic<bool> go{false};
     auto worker = [&](vlink::Publisher<vlink::Bytes>& pub, uint8_t tag) {

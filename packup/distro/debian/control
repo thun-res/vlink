@@ -2,7 +2,7 @@ Source: vlink
 Section: libs
 Priority: optional
 Maintainer: Thun Lu <thun.lu@zohomail.cn>
-Build-Depends: debhelper-compat (= 13), cmake, libpaho-mqtt-dev, libsqlite3-dev, libssl-dev, libzstd-dev
+Build-Depends: debhelper-compat (= 13), cmake, libacl1-dev, libsqlite3-dev, libssl-dev, libzstd-dev, patch
 Standards-Version: 4.7.4
 Homepage: https://github.com/thun-res/vlink
 Rules-Requires-Root: no
@@ -10,10 +10,11 @@ Rules-Requires-Root: no
 Package: libvlink2.5
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Breaks: libvlink-dev (<< 2.5.0-1~)
-Replaces: libvlink-dev (<< 2.5.0-1~)
+Breaks: libvlink-dev (<< 2.5.0-1~), vlink (<< ${binary:Version})
+Replaces: libvlink-dev (<< 2.5.0-1~), vlink (<< ${binary:Version})
 Description: C++ communication middleware runtime
- Shared libraries for the C and C++ APIs, intra-process messaging and MQTT.
+ Shared libraries for the C and C++ APIs with intra-process, shared memory,
+ Fast DDS, Cyclone DDS and SOME/IP transports.
 
 Package: libvlink-dev
 Section: libdevel

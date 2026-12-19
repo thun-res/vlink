@@ -14,8 +14,8 @@
 #   {project}/build-deb/packup/linux/vlink-dev-<version>-<distro>-<arch>.deb
 #
 # Required system build deps (CPM fetches DDS/iceoryx/etc itself):
-#   build-essential cmake git
-#   libssl-dev libsqlite3-dev libzstd-dev
+#   build-essential cmake git patch
+#   libacl1-dev libssl-dev libsqlite3-dev libzstd-dev
 #
 # Host support:
 #   - Debian / Ubuntu : native; dpkg-deb pre-installed
@@ -107,6 +107,10 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DENABLE_CPM_PROTOBUF=ON \
     -DENABLE_CPM_FLATBUFFERS=ON \
     -DSKIP_VSOMEIP=ON \
+    -DSKIP_MQTT=ON \
+    -DSKIP_SHM2=ON \
+    -DSKIP_ZENOH=ON \
+    -DSKIP_FDBUS=ON \
     -DENABLE_IOX_ROUDI=OFF \
     -DENABLE_WEBVIZ=ON \
     -DENABLE_PACKAGE_SPLIT="$PACKAGE_SPLIT" \

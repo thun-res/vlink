@@ -144,13 +144,14 @@ if(_VLINK_TRANSPORT_TEST_SUITES)
 endif()
 
 # requires
-if(ENABLE_ZENOH_PICO)
-  set_source_files_properties(zenoh_test.cc PROPERTIES COMPILE_DEFINITIONS VLINK_ENABLE_ZENOH_PICO)
-endif()
-
-if(TARGET vlink-fdbus)
-  target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${FDBUS_INCLUDE_DIR}")
-  target_link_libraries(${PROJECT_NAME} PRIVATE "${FDBUS_LIBRARY}")
+if(TARGET vlink-dds)
+  if(NOT TARGET fastcdr)
+    find_package(fastcdr CONFIG QUIET)
+  endif()
+  if(TARGET fastcdr)
+    target_link_libraries(${PROJECT_NAME} PRIVATE fastcdr)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_SUPPORT_CDR")
+  endif()
 endif()
 
 if(NOT Protobuf_FOUND)

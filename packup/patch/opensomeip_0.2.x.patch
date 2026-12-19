@@ -305,8 +305,7 @@ index 9fa962d..231ac7f 100644
 diff --git a/src/sd/sd_client.cpp b/src/sd/sd_client.cpp
 --- a/src/sd/sd_client.cpp
 +++ b/src/sd/sd_client.cpp
-@@ -205,7 +205,8 @@
-         ServiceEntry find_entry(EntryType::FIND_SERVICE);
+@@ -206,6 +206,7 @@
          find_entry.set_service_id(service_id);
          find_entry.set_instance_id(0xFFFF);
          find_entry.set_major_version(0xFF);
@@ -377,8 +376,7 @@ diff --git a/src/sd/sd_client.cpp b/src/sd/sd_client.cpp
 diff --git a/src/sd/sd_server.cpp b/src/sd/sd_server.cpp
 --- a/src/sd/sd_server.cpp
 +++ b/src/sd/sd_server.cpp
-@@ -711,16 +711,26 @@
-     void handle_find_service(const ServiceEntry& find_entry, const transport::Endpoint& sender) {
+@@ -712,15 +712,25 @@
          platform::ScopedLock const lock(offered_services_mutex_);
  
          // Check if we offer the requested service

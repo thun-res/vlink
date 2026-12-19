@@ -1,2 +1,5 @@
 usr/bin
-usr/share
+usr/share/bash-completion
+usr/share/zsh
+usr/share/vlink/*.md
+usr/share/vlink/vlink-*

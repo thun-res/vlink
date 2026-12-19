@@ -98,9 +98,39 @@ jobs:
             git push origin HEAD:master
           fi
 
+  debian-orig:
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare source archives
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          curl -fsSL "https://github.com/thun-res/vlink/archive/refs/tags/v$VERSION.tar.gz" -o "vlink_${VERSION}.orig.tar.gz"
+          mkdir cpm
+          (
+            cd cpm
+            sources="$GITHUB_WORKSPACE/packup/distro/cpm.sha256"
+            while read -r _ path; do
+              curl -fsSL --create-dirs "https://github.com/$path" -o "$path"
+            done < "$sources"
+            sha256sum -c "$sources"
+          )
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - cpm |
+            gzip -n > "vlink_${VERSION}.orig-cpm.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian-orig
+          path: vlink_*.orig*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
   debian:
     if: ${{ !inputs.ubuntu_only }}
-    needs: release
+    needs: [release, debian-orig]
     runs-on: ubuntu-24.04
     container: debian:unstable
     environment: debian
@@ -111,21 +141,28 @@ jobs:
       CONFIGURED: ${{ secrets.DEBIAN_SIGNING_KEY != '' || vars.DEBIAN_UPLOAD_TARGET != '' }}
       VERSION: ${{ needs.release.outputs.version }}
       UPLOAD_TO: ${{ vars.DEBIAN_UPLOAD_TARGET || 'mentors' }}
+      DEBIAN_FRONTEND: noninteractive
     steps:
       - uses: actions/checkout@v7
         if: env.CONFIGURED == 'true'
         with:
           persist-credentials: false
+      - &download_orig
+        uses: actions/download-artifact@v7
+        if: env.CONFIGURED == 'true'
+        with:
+          name: debian-orig
+          path: /tmp/debian-upload
       - name: Prepare Debian upload
         if: env.CONFIGURED == 'true'
         run: &prepare_deb |
           apt-get update -qq
           apt-get install -y --no-install-recommends ca-certificates curl dpkg-dev devscripts dput gnupg
-          mkdir -p /tmp/debian-upload
           cd /tmp/debian-upload
           archive="vlink_${VERSION}.orig.tar.gz"
-          curl -fsSL "https://github.com/thun-res/vlink/archive/refs/tags/v$VERSION.tar.gz" -o "$archive"
+          cpm_archive="vlink_${VERSION}.orig-cpm.tar.gz"
           tar -xf "$archive"
+          tar -xf "$cpm_archive" -C "vlink-$VERSION"
           cd "vlink-$VERSION"
           cp -a "$GITHUB_WORKSPACE/packup/distro/debian" debian
           deb_version=$(dpkg-parsechangelog -SVersion)
@@ -154,18 +191,18 @@ jobs:
                 echo 'accepted=true' >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              if [[ "$PACKAGE_VERSION" == *-* ]]; then
-                status=$(curl -sSL -w '%{http_code}' -o "../$archive.ppa" \
-                  "https://ppa.launchpadcontent.net/$ppa/ubuntu/pool/main/v/vlink/$archive")
+              for orig in "$archive" "$cpm_archive"; do
+                status=$(curl -sSL -w '%{http_code}' -o "../$orig.ppa" \
+                  "https://ppa.launchpadcontent.net/$ppa/ubuntu/pool/main/v/vlink/$orig")
                 case "$status" in
                   200)
-                    mv "../$archive.ppa" "../$archive"
-                    source_options+=(--source-option=--auto-commit)
+                    mv "../$orig.ppa" "../$orig"
+                    source_options=(--source-option=--auto-commit)
                     ;;
-                  404) rm "../$archive.ppa" ;;
-                  *) echo "Launchpad source archive returned HTTP $status" >&2; exit 1 ;;
+                  404) rm "../$orig.ppa" ;;
+                  *) echo "Launchpad $orig returned HTTP $status" >&2; exit 1 ;;
                 esac
-              fi
+              done
               sed -i "1c\\vlink ($ppa_version) $VERSION_CODENAME; urgency=medium" debian/changelog
               ;;
             mentors)
@@ -201,7 +238,7 @@ jobs:
           dput "$UPLOAD_TO" ./*.changes
 
   ubuntu:
-    needs: release
+    needs: [release, debian-orig]
     runs-on: ubuntu-24.04
     environment: ubuntu
     strategy:
@@ -225,6 +262,7 @@ jobs:
         if: env.CONFIGURED == 'true'
         with:
           persist-credentials: false
+      - *download_orig
       - name: Prepare Ubuntu source package
         id: source
         if: env.CONFIGURED == 'true'

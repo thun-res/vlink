@@ -34,7 +34,7 @@ description: >-
 4. 从 `version.txt` 读取版本,必须严格匹配 `X.Y.Z`,每段为 0–255;tag
    固定为 `vX.Y.Z`.
 5. 逐项核对 `include/vlink/version.h`、`conanfile.py`、可选
-   `tools/vcpkg/vcpkg.json`、README/README.en.md 版本徽章与
+   `vcpkg.json`、README/README.en.md 版本徽章与
    `CHANGELOG.md` 顶部正式版本段均等于该版本。核对 `packup/distro/`
    的 Arch `pkgver`、Fedora `Version` 与 Debian changelog 首条上游版本，
    以及 Debian 运行库的包名和依赖与 `MAJOR.MINOR` 一致。发现不一致时停止,要求

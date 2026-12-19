@@ -51,8 +51,9 @@
   `doc/14-reference.md`。
 - CMake 导出 target 变化时同步 `doc/01-started.md` 的目标列表。
 - `version.txt` 是否与 `include/vlink/version.h`、`conanfile.py`、
-  可选的 `tools/vcpkg/vcpkg.json`、README 徽章和 `CHANGELOG.md`
+  可选的 `vcpkg.json`、README 徽章和 `CHANGELOG.md`
   以及 `packup/distro/` 各配方的上游版本一致。
+- `tools/meta-vlink/` 的 README、`vlink_*.bb` 文件名与 `SRCREV` 是否对应同一发布版本。
 - 安装、包名、目标名或 workflow 入口变化时,检查文档、示例和发布说明
   中的对应名称。
 

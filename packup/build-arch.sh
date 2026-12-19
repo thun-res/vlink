@@ -24,8 +24,8 @@
 #   SOURCE_DATE_EPOCH    epoch seconds for reproducible builds
 #
 # Required system build deps (CPM fetches DDS/iceoryx/etc itself):
-#   base-devel cmake git
-#   openssl sqlite zstd
+#   base-devel cmake git patch
+#   acl openssl-3 sqlite zstd
 #
 # Host support:
 #   - Manjaro / Arch: native; bsdtar is part of base (libarchive).
@@ -114,6 +114,7 @@ echo ""
 CMAKE_EXTRA_ARGS=()
 [ -n "$GITHUB_URL" ] && CMAKE_EXTRA_ARGS+=("-DCPM_GITHUB_URL=$GITHUB_URL")
 
+PKG_CONFIG_PATH="/usr/lib/openssl-3/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=ON \
@@ -126,6 +127,10 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DENABLE_CPM_PROTOBUF=ON \
     -DENABLE_CPM_FLATBUFFERS=ON \
     -DSKIP_VSOMEIP=ON \
+    -DSKIP_MQTT=ON \
+    -DSKIP_SHM2=ON \
+    -DSKIP_ZENOH=ON \
+    -DSKIP_FDBUS=ON \
     -DENABLE_IOX_ROUDI=OFF \
     -DENABLE_WEBVIZ=ON \
     -DENABLE_PACKAGE_SPLIT="$PACKAGE_SPLIT" \
@@ -216,7 +221,9 @@ VLINK_RUNTIME_LICENSES=(
     "license = EPL-2.0"
 )
 VLINK_RUNTIME_DEPS=(
-    "depend = openssl"
+    "depend = acl"
+    "depend = libcrypto.so=3-64"
+    "depend = libssl.so=3-64"
     "depend = sqlite"
     "depend = zstd"
 )

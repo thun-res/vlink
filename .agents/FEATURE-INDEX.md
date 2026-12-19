@@ -142,7 +142,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | ---- | ---- | ---- |
 | VKit 构建(官方推荐) | github.com/thun-res/vkit | `doc/01` §1.1 |
 | standalone CMake / 环境依赖 / 构建选项(主要 `ENABLE_*`) | 根及子目录 CMake 文件 | `doc/01` §1.2–§1.4 |
-| Conan / Soong / vcpkg / 交叉编译 / 安装与打包发布 | `conanfile.py`、`Android.bp`、`tools/vcpkg/`、`packup/`、`tools/` | `doc/01` §1.7–§1.10 |
+| Conan / Soong / vcpkg / Yocto / 交叉编译 / 安装与打包发布 | `conanfile.py`、`Android.bp`、`vcpkg.json`、`tools/meta-vlink/`、`packup/`、`tools/` | `doc/01` §1.7–§1.10 |
 | 构建与运行问题排查 | — | `doc/01` §1.13 |
 
 ## 12. CLI 工具（`cli/<名称>/`）

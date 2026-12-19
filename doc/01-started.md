@@ -129,7 +129,13 @@ cmake -B build-min -DCMAKE_BUILD_TYPE=MinSizeRel \
 
 # Ninja 加速
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
+
+# vcpkg 清单模式
+cmake -B build-vcpkg -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build-vcpkg
 ```
+
+根目录的 [vcpkg.json](../vcpkg.json) 默认支持 `intra`、`shm`、`dds`、`ddsc` 和 `someip`。OpenSOMEIP 使用[本地配方](../tools/vcpkg/opensomeip)。Linux 构建 `shm` 依赖 `autoconf`、`autoconf-archive`、`automake` 和 `libtool`。
 
 ### 📂 1.2.2 编译输出目录
 
@@ -616,12 +622,15 @@ VLink 在 `packup/` 下提供面向打包者的发行包脚本。
 | `packup/build-arch.sh` | `.pkg.tar.zst` | Arch / Manjaro |
 | `packup/build-conan.sh` / `.bat` | 便携 tgz/zip + 安装器 | 含 Viewer/Qt 的桌面发行（全 Conan 依赖） |
 
-在项目根目录执行对应脚本（如 `./packup/build-deb.sh .`），产物落于 `build-<type>/packup/`。运行时依赖（OpenSSL / SQLite / zstd）写入包元数据，由系统包管理器自动拉取。
+在项目根目录执行对应脚本（如 `./packup/build-deb.sh .`），产物落于 `build-<type>/packup/`。运行时依赖（ACL / OpenSSL / SQLite / zstd）写入包元数据，由系统包管理器自动拉取。
 
-发行包提供核心 SDK、基础 CLI 和 intra、MQTT 后端。
+Linux 发行包和 Python wheel 提供 `intra`、`shm`、`dds`、`ddsc`、`someip` 后端。Conan Center 的 VLink 配方不包含 `someip`。
+
+使用 [CDR 序列化](03-serialization.md) 时需要 Fast-CDR 开发包。Debian / Ubuntu 使用 `libfastcdr-dev`，Fedora 使用 `fast-cdr-devel`，Arch 使用 AUR 的 `eprosima-fast-cdr`。
 
 | 发行版 | 首次配置 |
 | --- | --- |
+| [Yocto Scarthgap](../tools/meta-vlink) | 选择支持 `qemu-usermode` 的机器，先添加 `meta-openembedded/meta-oe`，再执行 `bitbake-layers add-layer /path/to/meta-vlink`。执行 `bitbake vlink` 构建各依赖和主包，将 `vlink` 加入镜像的 `IMAGE_INSTALL`。 |
 | [Ubuntu PPA](https://ubuntu.com/docs/launchpad/user/Packaging/PPA/Uploading/) | 在 Launchpad 创建 PPA 并登记签名公钥。在 GitHub 的 `ubuntu` Environment 设置变量 `UBUNTU_PPA`（`账号或团队/PPA名`）和 Secret `PPA_SIGNING_KEY`（可非交互签名的 ASCII-armored 私钥）。Launchpad 分别为 22.04、24.04、26.04 LTS 构建。 |
 | [Arch AUR](../packup/distro/arch/PKGBUILD.in) | 在 AUR 账号登记 SSH 公钥。在 GitHub 的 `aur` Environment 设置 Secret `AUR_SSH_PRIVATE_KEY` 和变量 `AUR_KNOWN_HOSTS`（核对过指纹的 AUR 主机公钥行）。 |
 | [Debian](../packup/distro/debian/control) | 在 `debian` Environment 设置 Secret `DEBIAN_SIGNING_KEY`（可非交互签名的 ASCII-armored 私钥）。默认投递 Mentors，先在该站登记公钥并申请 sponsor。取得 Debian 上传权限后，将环境变量 `DEBIAN_UPLOAD_TARGET` 设为 `ftp-master`。 |
