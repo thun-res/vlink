@@ -2,8 +2,8 @@
 name: pr
 description: >-
   整理 VLink 当前 dev 分支的全部改动,必要时按模块和功能调用 /commit
-  创建本地提交,安全推送 dev,并向 master 创建或更新 GitHub PR.所有
-  云端人工填写内容使用简体中文.用户要求"提交 PR"、"创建 PR"、
+  创建英文提交,安全推送 dev,并向 master 创建或更新 GitHub PR.
+  标题使用英文,正文使用简体中文.用户要求"提交 PR"、"创建 PR"、
   "dev 合并到 master"或"填写 PR 标题和内容"时使用.
 ---
 
@@ -18,8 +18,8 @@ description: >-
 这是维护者的长期集成分支提交入口,不替代贡献文档中普通功能分支到
 `master` 的 PR 流程。
 
-本 skill 写入 GitHub 的 PR 标题、正文及其他人工填写内容必须使用
-简体中文。`type`/`scope`、代码标识、路径、分支、命令和原始错误信息
+Git 提交信息和 PR 标题必须使用英文。PR 正文及其他人工填写内容
+使用简体中文。代码标识、路径、分支、命令和原始错误信息
 保持原文;模板固有标题不视为填写内容。
 
 ## 1. 检查本地状态
@@ -50,12 +50,10 @@ force-push.
 - diff 为空时停止;改动明显包含多个互不相关主题且无法形成可评审 PR 时
   停止并报告,不得用宽泛标题掩盖.
 
-## 3. 生成中文云端内容
+## 3. 生成 PR 标题和正文
 
-标题沿用最重要改动的 Conventional Commit 形式:
-`type(scope): 中文动宾短语`.其中 `type`/`scope` 保留英文标识,其余使用
-简体中文;不加句号、不使用"更新"、"调整"、"若干修复"等空泛表述,
-总长不超过 72 字符.
+标题按 `/commit` 的 `type(scope): subject` 格式用英文祈使句概括
+最重要的改动,总长不超过 72 字符.
 
 正文严格沿用 `.github/PULL_REQUEST_TEMPLATE.md` 的五节,内容使用中文:
 
@@ -82,7 +80,7 @@ force-push.
    - 存在多个匹配项或 PR base/head 异常时停止.
 3. 正文临时文件用 `mktemp` 创建,命令结束后删除;不得在仓库内留下草稿.
 4. 创建/更新后用 `gh pr view` 核对 URL、title、base/head、状态和正文,
-   并确认所有人工填写内容均为简体中文;不自动添加 reviewer、label、
+   并确认标题为英文、正文为简体中文;不自动添加 reviewer、label、
    assignee,不自动 merge.
 
 显式调用本 skill 已授权本次正常 push 和创建/更新 PR,无需重复确认;
@@ -90,5 +88,5 @@ force-push.
 
 ## 5. 完成后报告
 
-返回 PR 编号、URL、中文标题、base/head、包含的 commit 摘要和已触发的
+返回 PR 编号、URL、英文标题、base/head、包含的 commit 摘要和已触发的
 CI.同时列出未执行验证与剩余工作树改动;确认未 force-push、未合并 PR.

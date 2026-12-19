@@ -73,9 +73,10 @@ description: >-
 
 ## 4. 编写 Commit Message
 
-遵循 `type(scope): subject`。`type`、`scope`、subject 与必要的 body
-全部使用英文;代码标识、路径、API 名和错误信息保持原文,与
-`doc/15-contributing.md` §15.11 一致。
+所有 Git 提交信息必须使用英文,包括标题、正文和 footer。合并和
+squash 提交也遵守此规则,不得直接沿用中文 PR 正文。
+标题遵循 `type(scope): subject`。代码标识、路径、API 名和错误信息
+保持原文,与 `doc/15-contributing.md` §15.11 一致。
 
 - type 从 `feat`、`fix`、`refactor`、`perf`、`docs`、`test`、`build`、
   `ci`、`chore`、`style`、`revert` 中选择。

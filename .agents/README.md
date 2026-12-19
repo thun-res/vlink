@@ -73,7 +73,7 @@ link 模式会立即看到新增 skill;copy 模式是安装时快照,skill 变�
 | `/report` | 结合仓库与当前行业证据分析 VLink 定位、前景和建议 |
 | `/issue` | 调查、创建或回复 Issue |
 | `/discussion` | 调查、发布或回复 Discussion |
-| `/commit` | 强制通过 `/format` 与 `/check` 后,按模块/功能拆分并创建规范 commit |
-| `/pr` | 提交 dev 到 master,用中文填写云端内容并创建或更新 PR |
+| `/commit` | 强制通过 `/format` 与 `/check` 后,按模块/功能拆分并创建英文提交 |
+| `/pr` | 提交 dev 到 master,用英文标题和中文正文创建或更新 PR |
 | `/release` | 在 master 校验版本和 CI,用中文填写云端内容并发布 Release |
 | `/cicd` | gh CLI:dispatch 工作流、查看状态与日志、重跑 CI |
