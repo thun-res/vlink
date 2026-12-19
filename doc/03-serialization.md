@@ -341,7 +341,7 @@ pub.publish(msg);
 
 CDR 是 DDS 标准二进制格式，用于与外部 DDS 系统互操作，消息类型通常由 IDL 自动生成。基础无 key CDR 传输不强制注册 TypeSupport；需要 key、TypeIdentifier/TypeObject 或原生最大序列化尺寸时，应在端点初始化前注册：
 
-DDS target 向消费者导出 `VLINK_SUPPORT_CDR`；`Serializer` 包含 Fast-CDR 成功后定义 `VLINK_HAS_CDR`，后续 CDR 实现仅判断该能力宏。显式定义 `VLINK_SUPPORT_ROS2` 会同时请求 CDR 支持；ROS2 Fast RTPS 类型支持头包含成功后定义 `VLINK_HAS_ROS2`，无需再单独定义 `VLINK_SUPPORT_CDR`。请求的依赖不可用时编译器给出警告且不定义对应 `VLINK_HAS_*`。Typed Serializer 生成 XCDRv1；Bytes 路径可原样承载 XCDRv1/XCDRv2，FastDDS 3 发送时会校验 payload encapsulation 与 DataWriter representation QoS 一致，不进行隐式转码。
+`vlink_generate_cpp(TARGET ... DDS ...)` 生成的目标向使用方传递 `VLINK_SUPPORT_CDR` 和 Fast-CDR 依赖。手写 CDR 类型时，在应用目标上定义 `VLINK_SUPPORT_CDR` 并链接 `fastcdr`。`Serializer` 包含 Fast-CDR 成功后定义 `VLINK_HAS_CDR`，后续 CDR 实现仅判断该能力宏。显式定义 `VLINK_SUPPORT_ROS2` 会同时请求 CDR 支持；ROS2 Fast RTPS 类型支持头包含成功后定义 `VLINK_HAS_ROS2`，无需再单独定义 `VLINK_SUPPORT_CDR`。请求的依赖不可用时编译器给出警告且不定义对应 `VLINK_HAS_*`。Typed Serializer 生成 XCDRv1；Bytes 路径可原样承载 XCDRv1/XCDRv2，FastDDS 3 发送时会校验 payload encapsulation 与 DataWriter representation QoS 一致，不进行隐式转码。
 
 DDS raw/CDR 模式与 CDR 类型名参与原生 endpoint 创建，必须在 `init()` 前确定；需要修改时先 `deinit()`，重新设置后再 `init()`。仅变更其他序列化元数据不受此限制。
 

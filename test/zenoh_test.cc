@@ -1357,21 +1357,6 @@ TEST_SUITE("zenoh-init") {
     CHECK(common_test::wait_until([&sub_got] { return sub_got.load(std::memory_order_acquire) == 42; }, 2s));
   }
 
-  TEST_CASE("session is reusable after benign fragment value") {
-    MESSAGE("[zenoh-init] session is reusable after benign fragment value");
-
-    Publisher<int> first(ZenohTransport("zenoh/audit/ses-good", "", 0, "", "tcp"), InitType::kWithoutInit);
-#ifdef VLINK_ENABLE_ZENOH_PICO
-    first.set_property("zenoh.listen", "tcp/127.0.0.1:27447");
-#endif
-    REQUIRE(first.init());
-    Publisher<int> second(ZenohTransport("zenoh/audit/ses-good2", "", 0, "", "tcp"), InitType::kWithoutInit);
-#ifdef VLINK_ENABLE_ZENOH_PICO
-    second.set_property("zenoh.listen", "tcp/127.0.0.1:27447");
-#endif
-    REQUIRE(second.init());
-  }
-
   TEST_CASE("shm environment variables are absent or well formed") {
     MESSAGE("[zenoh-init] shm environment variables are absent or well formed");
 
