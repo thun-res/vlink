@@ -1,4 +1,4 @@
-name: Publish Linux distributions
+name: Publish Linux Distributions
 
 on:
   workflow_dispatch:

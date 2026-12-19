@@ -1,4 +1,4 @@
-name: Release Python Wheels
+name: Publish Python Wheels
 
 on:
   workflow_call:
