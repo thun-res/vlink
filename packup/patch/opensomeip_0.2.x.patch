@@ -1033,12 +1033,13 @@ index 0689c3c..2896d6d 100644
      socket_fd_ = someip_socket(AF_INET, SOCK_DGRAM, 0);
      if (socket_fd_ == SOMEIP_INVALID_SOCKET) {
          return Result::NETWORK_ERROR;
-@@ -402,17 +412,27 @@ Result UdpTransport::create_socket() {
+@@ -402,17 +412,37 @@ Result UdpTransport::create_socket() {
              socket_fd_ = SOMEIP_INVALID_SOCKET;
              return Result::NETWORK_ERROR;
          }
 -    } else if (config_.enable_tp) {
 +    } else {
++#ifndef _WIN32
          int timeout_ms = 100;
          const auto reassembly_ms = config_.tp_config.reassembly_timeout.count();
 -        if (reassembly_ms > 0 && reassembly_ms < timeout_ms) {
@@ -1051,9 +1052,18 @@ index 0689c3c..2896d6d 100644
 +            socket_fd_ = SOMEIP_INVALID_SOCKET;
 +            return Result::NETWORK_ERROR;
 +        }
++#endif
      }
  
      // Destination address for multicast vs unicast filtering (POSIX only).
++#if defined(_WIN32) && defined(SIO_UDP_CONNRESET)
++    BOOL connreset = FALSE;
++    DWORD connreset_bytes = 0;
++    static_cast<void>(WSAIoctl(socket_fd_, SIO_UDP_CONNRESET,
++                               &connreset, sizeof(connreset),
++                               nullptr, 0, &connreset_bytes,
++                               nullptr, nullptr));
++#endif
 +#if defined(_WIN32) && defined(IP_PKTINFO) && defined(WSAID_WSARECVMSG)
 +    wsarecvmsg_ = (someip_enable_recv_dest(socket_fd_) == 0)
 +                      ? someip_query_wsarecvmsg(socket_fd_)
@@ -1064,7 +1074,7 @@ index 0689c3c..2896d6d 100644
  
      return Result::SUCCESS;
  }
-@@ -514,8 +534,10 @@ std::optional<MulticastError> UdpTransport::last_multicast_error() const {
+@@ -514,8 +544,10 @@ std::optional<MulticastError> UdpTransport::last_multicast_error() const {
  /** @implements REQ_TRANSPORT_010, REQ_TP_091, REQ_TRANSPORT_026
   *  @satisfies feat_req_someiptp_785 */
  void UdpTransport::receive_loop() {
@@ -1077,7 +1087,7 @@ index 0689c3c..2896d6d 100644
  
      while (running_) {
          if (tp_manager_) {
-@@ -527,100 +549,123 @@ void UdpTransport::receive_loop() {
+@@ -527,100 +559,123 @@ void UdpTransport::receive_loop() {
          size_t bytes_received = 0;
          const Result result = receive_data(buffer, sender, destination, bytes_received);
 +        if (!running_.load(std::memory_order_acquire)) {
@@ -1283,7 +1293,7 @@ index 0689c3c..2896d6d 100644
 +                offset += frame_size;
              }
          } else if (result == Result::NOT_CONNECTED) {
-@@ -653,7 +698,7 @@ void UdpTransport::notify_rejection(const MessageRejectionInfo& info) {
+@@ -653,7 +708,7 @@ void UdpTransport::notify_rejection(const MessageRejectionInfo& info) {
  Result UdpTransport::send_data(const platform::ByteBuffer& data, const Endpoint& endpoint) {
      platform::ScopedLock const lock(socket_mutex_);
 
@@ -1292,9 +1302,43 @@ index 0689c3c..2896d6d 100644
          return Result::NOT_CONNECTED;
      }
 
-@@ -688,15 +733,23 @@ Result UdpTransport::receive_data(platform::ByteBuffer& data, Endpoint& sender,
+@@ -688,27 +743,74 @@ Result UdpTransport::receive_data(platform::ByteBuffer& data, Endpoint& sender,
      destination = Endpoint("", 0);
  
++#ifdef _WIN32
++    if (config_.blocking) {
++        int timeout_ms = 100;
++        const auto reassembly_ms = config_.tp_config.reassembly_timeout.count();
++        if (config_.enable_tp && reassembly_ms > 0 && reassembly_ms < timeout_ms) {
++            timeout_ms = static_cast<int>(reassembly_ms);
++        }
++        fd_set read_fds;
++        FD_ZERO(&read_fds);
++        FD_SET(socket_fd_, &read_fds);
++        timeval tv{};
++        tv.tv_sec = timeout_ms / 1000;
++        tv.tv_usec = (timeout_ms % 1000) * 1000;
++        int ready = someip_select(0, &read_fds, nullptr, nullptr, &tv);
++        while (ready < 0 && someip_socket_errno() == SOMEIP_EINTR) {
++            FD_ZERO(&read_fds);
++            FD_SET(socket_fd_, &read_fds);
++            tv.tv_sec = timeout_ms / 1000;
++            tv.tv_usec = (timeout_ms % 1000) * 1000;
++            ready = someip_select(0, &read_fds, nullptr, nullptr, &tv);
++        }
++        if (ready == 0) {
++            return Result::TIMEOUT;
++        }
++        if (ready < 0) {
++            int const err = someip_socket_errno();
++            if (err == SOMEIP_EBADF) {
++                return Result::NOT_CONNECTED;
++            }
++            return Result::NETWORK_ERROR;
++        }
++    }
++#endif
++
      std::array<char, INET_ADDRSTRLEN> dest_ip{};
 -    ssize_t received = someip_recvfrom_with_dest(
 -        socket_fd_, data.data(), data.size(), 0,
@@ -1324,6 +1368,23 @@ index 0689c3c..2896d6d 100644
      }
  
      if (received < 0) {
+         int const err = someip_socket_errno();
+ 
+         if (err == SOMEIP_EBADF) {
+             return Result::NOT_CONNECTED;
+         }
+ 
+         if (err == SOMEIP_EAGAIN || err == SOMEIP_EWOULDBLOCK || err == SOMEIP_ETIMEDOUT) {
+             return Result::TIMEOUT;
+         }
++#ifdef _WIN32
++        if (err == WSAECONNRESET) {
++            return Result::TIMEOUT;
++        }
++#endif
+ 
+         return Result::NETWORK_ERROR;
+     }
 diff --git a/tests/test_message.cpp b/tests/test_message.cpp
 index 0e07af5..09f5f23 100644
 --- a/tests/test_message.cpp
