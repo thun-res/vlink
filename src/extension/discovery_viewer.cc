@@ -667,7 +667,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 
     if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
                                sizeof(mreq)) < 0) {
-      VLOG_W("DiscoveryViewer: Failed to join multicast group [", kBroadcastAddress,
+      VLOG_T("DiscoveryViewer: Failed to join multicast group [", kBroadcastAddress,
              "], please add the route entry to the target device.");
     }
   } else {
