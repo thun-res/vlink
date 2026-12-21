@@ -226,10 +226,6 @@ inline std::optional<RespT> Client<ReqT, RespT, SecT>::invoke(const ReqT& req, s
     timeout = Timeout::kInfinite;
   }
 
-#ifndef VLINK_DISABLE_PROFILER
-  CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
-#endif
-
   auto resp = this->template get_default_value<RespT>();
 
   if VLIKELY (invoke(req, resp, timeout)) {
