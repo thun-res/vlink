@@ -470,7 +470,7 @@ void ProxyData::create(const Bytes& raw, std::string_view url, std::string_view 
                     (!ser.empty() && ser_source >= current && ser_source - current < size_) ||
                     (!hostname.empty() && hostname_source >= current && hostname_source - current < size_);
 
-    if VLIKELY (!aliases_owned) {
+    if (!aliases_owned && size_ != total) {
       Bytes::bytes_free(data_, size_);
       data_ = nullptr;
       size_ = 0;
@@ -489,7 +489,7 @@ void ProxyData::create(const Bytes& raw, std::string_view url, std::string_view 
   uint8_t* new_data = nullptr;
 
   if VLIKELY (total != 0) {
-    new_data = Bytes::bytes_malloc(total);
+    new_data = is_owner_ && !aliases_owned ? data_ : Bytes::bytes_malloc(total);
 
     if VUNLIKELY (!new_data) {
       clear();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE

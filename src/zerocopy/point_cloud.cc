@@ -1279,13 +1279,6 @@ bool PointCloud::create(size_t size, uint64_t size_num, uint64_t type_num, std::
     return false;
   }
 
-  if (is_owner_ && data_ && capacity_ != 0) {
-    Bytes::bytes_free(data_, capacity_);
-  }
-
-  data_ = nullptr;
-  is_owner_ = false;
-  capacity_ = 0;
   size_ = 0;
   index_ = 0;
 
@@ -1293,9 +1286,21 @@ bool PointCloud::create(size_t size, uint64_t size_num, uint64_t type_num, std::
   extent_ = extent;
   vertical_ = vertical;
   downsample_ = 0;
-
   pack_size_ = new_pack_size;
-  capacity_ = size * pack_size_;
+
+  const size_t new_capacity = size * pack_size_;
+
+  if (is_owner_ && data_ && capacity_ != 0) {
+    if VLIKELY (capacity_ == new_capacity) {
+      return true;
+    }
+
+    Bytes::bytes_free(data_, capacity_);
+  }
+
+  data_ = nullptr;
+  is_owner_ = false;
+  capacity_ = new_capacity;
 
   if VLIKELY (capacity_ != 0) {
     data_ = Bytes::bytes_malloc(capacity_);

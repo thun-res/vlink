@@ -23,6 +23,7 @@
 
 // NOLINTBEGIN
 
+#include <vlink/base/memory_pool.h>
 #include <vlink/zerocopy/audio_frame.h>
 #include <vlink/zerocopy/camera_frame.h>
 #include <vlink/zerocopy/fast_buffer.h>
@@ -3221,7 +3222,85 @@ TEST_SUITE("ser-deref") {
   }
 }
 
+static uint64_t pool_allocations() {
+  const auto& pool = MemoryPool::global_instance();
+  auto count = pool.get_oversized_stats().alloc_count;
+
+  for (const auto& tier : pool.get_stats()) {
+    count += tier.hit_count;
+  }
+
+  return count;
+}
+
 TEST_SUITE("ser-zerocopy") {
+  TEST_CASE_TEMPLATE("create reuses matching owned storage only", T, zerocopy::AudioFrame, zerocopy::CameraFrame,
+                     zerocopy::OccupancyGrid, zerocopy::RawData, zerocopy::Tensor) {
+    std::array<uint8_t, 64> storage{};
+    T msg;
+    REQUIRE(msg.shallow_copy(storage.data(), storage.size()));
+    REQUIRE(msg.create(storage.size()));
+    REQUIRE(msg.is_owner());
+    REQUIRE(msg.data() != nullptr);
+    REQUIRE(msg.data() != storage.data());
+
+    const auto* data = msg.data();
+    const auto before = pool_allocations();
+    const bool created = msg.create(storage.size());
+    CHECK_EQ(pool_allocations(), before);
+    REQUIRE(created);
+    CHECK(msg.data() == data);
+    CHECK_EQ(msg.size(), storage.size());
+    CHECK(msg.is_owner());
+  }
+
+  TEST_CASE("point cloud reuses equal byte capacity across protocol changes") {
+    zerocopy::PointCloud cloud;
+    REQUIRE(cloud.create_v3f(2));
+    REQUIRE(cloud.push_value_v3f(1, 2, 3));
+    const auto before = pool_allocations();
+    REQUIRE(cloud.create_v3d(1, {}, 0, true));
+    CHECK_EQ(pool_allocations(), before);
+    CHECK_EQ(cloud.size(), 0u);
+    CHECK_EQ(cloud.get_reserved_size(), 1u);
+    CHECK(cloud.get_vertical());
+    CHECK(cloud.push_value_v3d(1, 2, 3));
+    CHECK_FALSE(cloud.create_v3f(1, {"extra"}));
+    CHECK_FALSE(cloud.create_v3d(1, {"extra"}));
+    CHECK_EQ(cloud.size(), 1u);
+  }
+
+  TEST_CASE("object array reuses storage and resets its write position") {
+    zerocopy::ObjectArray objects;
+    REQUIRE(objects.create(1));
+    REQUIRE(objects.push_value({}));
+    const auto before = pool_allocations();
+    REQUIRE(objects.create(1));
+    CHECK_EQ(pool_allocations(), before);
+    CHECK_EQ(objects.count(), 0u);
+    CHECK(objects.push_value({}));
+    CHECK_FALSE(objects.push_value({}));
+  }
+
+  TEST_CASE("proxy data reuses storage while replacing equal length envelopes") {
+    zerocopy::ProxyData msg;
+    msg.create(Bytes{1}, "topic", "abc", 1, "host");
+    const Bytes raw{2, 3};
+    const auto before = pool_allocations();
+    msg.create(raw, "url", "type", 2, "node");
+    CHECK_EQ(pool_allocations(), before);
+    CHECK(msg.raw() == raw);
+    CHECK_EQ(msg.schema(), 2u);
+    CHECK_EQ(msg.url(), "url");
+    CHECK_EQ(msg.ser(), "type");
+    CHECK_EQ(msg.hostname(), "node");
+
+    msg.create(raw, msg.hostname(), msg.ser(), 3, msg.url());
+    CHECK_EQ(msg.url(), "node");
+    CHECK_EQ(msg.ser(), "type");
+    CHECK_EQ(msg.hostname(), "url");
+  }
+
   TEST_CASE_TEMPLATE("decoding an owned payload as a wire view preserves its owner", T, zerocopy::AudioFrame,
                      zerocopy::CameraFrame, zerocopy::ObjectArray, zerocopy::OccupancyGrid, zerocopy::PointCloud,
                      zerocopy::ProxyData, zerocopy::RawData, zerocopy::Tensor) {

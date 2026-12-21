@@ -1144,93 +1144,38 @@ inline bool PointCloud::create(size_t size, const std::vector<std::string>& keys
     return false;
   }
 
-  uint64_t size_num = Protocol::get_size_num<T...>();
-
-  if VUNLIKELY (size_num == 0) {
-    return false;
-  }
-
-  std::string key_str = Protocol::get_names(keys);
-
-  if VUNLIKELY (key_str.empty()) {
-    return false;
-  }
-
-  uint64_t type_num = Protocol::get_type_num<T...>();
-
-  Protocol new_protocol{};
-  new_protocol.size_num = size_num;
-  std::memset(new_protocol.names, 0, sizeof(new_protocol.names));
-  std::memcpy(new_protocol.names, key_str.c_str(), key_str.size());
-  new_protocol.type_num = type_num;
-
-  if (extent != 0) {
-    PointCloud protocol_probe;
-    protocol_probe.protocol_ = new_protocol;
-
-    if VUNLIKELY (!protocol_probe.compress_protocol_xyz()) {
-      return false;
-    }
-
-    new_protocol = protocol_probe.protocol_;
-  }
-
-  const size_t new_pack_size = new_protocol.get_pack_size();
-
-  if VUNLIKELY (new_pack_size != 0 && size > std::numeric_limits<size_t>::max() / new_pack_size) {
-    return false;
-  }
-
-  if (is_owner_ && data_ && capacity_ != 0) {
-    Bytes::bytes_free(data_, capacity_);
-  }
-
-  data_ = nullptr;
-  is_owner_ = false;
-  capacity_ = 0;
-  size_ = 0;
-  index_ = 0;
-
-  protocol_ = new_protocol;
-  extent_ = extent;
-  vertical_ = vertical;
-  downsample_ = 0;
-
-  pack_size_ = new_pack_size;
-  capacity_ = size * pack_size_;
-
-  if VLIKELY (capacity_ != 0) {
-    data_ = Bytes::bytes_malloc(capacity_);
-
-    if VUNLIKELY (!data_) {
-      capacity_ = 0;
-      return false;
-    }
-
-    is_owner_ = true;
-  }
-
-  return true;
+  return create(size, Protocol::get_size_num<T...>(), Protocol::get_type_num<T...>(), Protocol::get_names(keys), extent,
+                vertical);
 }
 
 template <typename... T>
 inline bool PointCloud::create_v3f(size_t _size, const std::vector<std::string>& keys, uint16_t extent,
                                    bool vertical) noexcept {
-  std::vector<std::string> target_keys{"x", "y", "z"};
+  if constexpr (sizeof...(T) == 0) {
+    return keys.empty() && create(_size, Protocol::get_size_num<float, float, float>(),
+                                  Protocol::get_type_num<float, float, float>(), "x,y,z", extent, vertical);
+  } else {
+    std::vector<std::string> target_keys{"x", "y", "z"};
 
-  target_keys.insert(target_keys.end(), keys.begin(), keys.end());
+    target_keys.insert(target_keys.end(), keys.begin(), keys.end());
 
-  return create<float, float, float, T...>(_size, target_keys, extent, vertical);
+    return create<float, float, float, T...>(_size, target_keys, extent, vertical);
+  }
 }
 
 template <typename... T>
 inline bool PointCloud::create_v3d(size_t _size, const std::vector<std::string>& keys, uint16_t extent,
                                    bool vertical) noexcept {
-  std::vector<std::string> target_keys{"x", "y", "z"};
+  if constexpr (sizeof...(T) == 0) {
+    return keys.empty() && create(_size, Protocol::get_size_num<double, double, double>(),
+                                  Protocol::get_type_num<double, double, double>(), "x,y,z", extent, vertical);
+  } else {
+    std::vector<std::string> target_keys{"x", "y", "z"};
 
-  target_keys.insert(target_keys.end(), keys.begin(), keys.end());
+    target_keys.insert(target_keys.end(), keys.begin(), keys.end());
 
-  return create<double, double, double, T...>(_size, target_keys, extent, vertical);
+    return create<double, double, double, T...>(_size, target_keys, extent, vertical);
+  }
 }
 
 inline bool PointCloud::fill_packed_data(const uint8_t* src_data, size_t _size) noexcept {

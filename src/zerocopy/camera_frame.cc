@@ -1026,6 +1026,10 @@ bool CameraFrame::create(size_t _size) noexcept {
   }
 
   if (is_owner_ && data_ && size_ != 0) {
+    if VLIKELY (size_ == _size) {
+      return true;
+    }
+
     Bytes::bytes_free(data_, size_);
   }
 

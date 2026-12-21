@@ -393,13 +393,19 @@ bool ObjectArray::create(size_t count) noexcept {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
+  pack_size_ = sizeof(Object);
+  count_ = 0;
+  const size_t new_capacity = count * pack_size_;
+
   if (is_owner_ && data_ && capacity_ != 0) {
+    if VLIKELY (capacity_ == new_capacity) {
+      return true;
+    }
+
     Bytes::bytes_free(data_, capacity_);
   }
 
-  pack_size_ = sizeof(Object);
-  capacity_ = count * pack_size_;
-  count_ = 0;
+  capacity_ = new_capacity;
   data_ = Bytes::bytes_malloc(capacity_);
 
   if VUNLIKELY (!data_) {
