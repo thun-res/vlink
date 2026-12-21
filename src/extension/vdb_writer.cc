@@ -208,6 +208,9 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   ::sqlite3_stmt* update_url_loss_stmt{nullptr};
   ::sqlite3_stmt* update_url_meta_stmt{nullptr};
   ::sqlite3_stmt* update_urls_stmt{nullptr};
+  ::sqlite3_stmt* oldest_row_stmt{nullptr};
+  ::sqlite3_stmt* delete_row_stmt{nullptr};
+  ::sqlite3_stmt* first_timestamp_stmt{nullptr};
 #endif
 
   // schema plugin interface
@@ -1191,6 +1194,10 @@ void VDBWriter::close_segment() {
     impl_->update_complete_stmt = nullptr;
   }
 
+  ::sqlite3_finalize(std::exchange(impl_->oldest_row_stmt, nullptr));
+  ::sqlite3_finalize(std::exchange(impl_->delete_row_stmt, nullptr));
+  ::sqlite3_finalize(std::exchange(impl_->first_timestamp_stmt, nullptr));
+
   if (impl_->config.wal_mode) {
     ::sqlite3_exec(impl_->db, "PRAGMA journal_mode = OFF;", nullptr, nullptr, nullptr);
   }
@@ -1282,10 +1289,12 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       return false;
     }
 
-    ::sqlite3_stmt* select_stmt = nullptr;
-    ::sqlite3_stmt* delete_row_stmt = nullptr;
-    ret = ::sqlite3_prepare_v2(impl_->db, "SELECT rowid, url, length(data) FROM VLinkDatas ORDER BY rowid LIMIT 1;", -1,
-                               &select_stmt, nullptr);
+    auto prepare = [this](::sqlite3_stmt*& stmt, const char* sql) {
+      return stmt ? SQLITE_OK : ::sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr);
+    };
+
+    auto& select_stmt = impl_->oldest_row_stmt;
+    ret = prepare(select_stmt, "SELECT rowid, url, length(data) FROM VLinkDatas ORDER BY rowid LIMIT 1;");
 
     if VLIKELY (ret == SQLITE_OK) {
       ret = ::sqlite3_step(select_stmt);
@@ -1295,6 +1304,12 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
         const auto erase_url_id = ::sqlite3_column_int(select_stmt, 1);
         const auto erase_blob_size = ::sqlite3_column_int64(select_stmt, 2);
         auto erase_size = static_cast<size_t>(erase_blob_size);
+
+        if VUNLIKELY (::sqlite3_reset(select_stmt) != SQLITE_OK) {
+          CLOG_W("VDBWriter: Failed to reset oldest row query: %s.", ::sqlite3_errmsg(impl_->db));
+          rollback_cache();
+          return false;
+        }
 
         if (impl_->enable_compressed && erase_blob_size >= 13) {
           std::array<uint8_t, 13> erase_data{};
@@ -1320,7 +1335,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
           if VUNLIKELY (ret != SQLITE_OK) {
             CLOG_W("VDBWriter: Failed to read compressed data metadata while evicting: %s.",
                    ::sqlite3_errmsg(impl_->db));
-            ::sqlite3_finalize(select_stmt);
             rollback_cache();
             return false;
           }
@@ -1339,7 +1353,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
         if VUNLIKELY (total_url_iter == impl_->total_url_map.end()) {
           CLOG_W("VDBWriter: URL metadata not found while evicting the oldest data.");
-          ::sqlite3_finalize(select_stmt);
           rollback_cache();
           return false;
         }
@@ -1348,22 +1361,19 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
         if VUNLIKELY (url_iter == impl_->url_map.end()) {
           CLOG_W("VDBWriter: Segment URL metadata not found while evicting the oldest data.");
-          ::sqlite3_finalize(select_stmt);
           rollback_cache();
           return false;
         }
 
-        ::sqlite3_finalize(select_stmt);
-        select_stmt = nullptr;
+        auto& delete_row_stmt = impl_->delete_row_stmt;
+        ret = prepare(delete_row_stmt, "DELETE FROM VLinkDatas WHERE rowid = ?;");
 
-        ret = ::sqlite3_prepare_v2(impl_->db, "DELETE FROM VLinkDatas WHERE rowid = ?;", -1, &delete_row_stmt, nullptr);
-
-        if VLIKELY (ret == SQLITE_OK) {
-          ::sqlite3_bind_int64(delete_row_stmt, get_column(0), erase_row_id);
+        if VLIKELY (ret == SQLITE_OK &&
+                    ::sqlite3_bind_int64(delete_row_stmt, get_column(0), erase_row_id) == SQLITE_OK) {
           ret = ::sqlite3_step(delete_row_stmt);
         }
 
-        if VLIKELY (ret == SQLITE_DONE) {
+        if VLIKELY (ret == SQLITE_DONE && ::sqlite3_reset(delete_row_stmt) == SQLITE_OK) {
           --impl_->current_row;
           impl_->current_size -= static_cast<int64_t>(erase_size);
           --impl_->total_current_row;
@@ -1385,31 +1395,26 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
               url_info.first_timestamp = url_info.last_timestamp;
               url_info.freq = 0;
             } else {
-              ::sqlite3_stmt* timestamp_stmt = nullptr;
-              ret = ::sqlite3_prepare_v2(
-                  impl_->db, "SELECT elapsed FROM VLinkDatas WHERE rowid > ? AND url = ? ORDER BY rowid LIMIT 1;", -1,
-                  &timestamp_stmt, nullptr);
+              auto& timestamp_stmt = impl_->first_timestamp_stmt;
+              ret = prepare(timestamp_stmt,
+                            "SELECT elapsed FROM VLinkDatas WHERE rowid > ? AND url = ? ORDER BY rowid LIMIT 1;");
 
-              if VLIKELY (ret == SQLITE_OK) {
-                ::sqlite3_bind_int64(timestamp_stmt, get_column(0), erase_row_id);
-                ::sqlite3_bind_int(timestamp_stmt, get_column(1), erase_url_id);
+              if VLIKELY (ret == SQLITE_OK &&
+                          ::sqlite3_bind_int64(timestamp_stmt, get_column(0), erase_row_id) == SQLITE_OK &&
+                          ::sqlite3_bind_int(timestamp_stmt, get_column(1), erase_url_id) == SQLITE_OK) {
                 ret = ::sqlite3_step(timestamp_stmt);
               }
 
-              if VUNLIKELY (ret != SQLITE_ROW) {
+              if VLIKELY (ret == SQLITE_ROW) {
+                url_info.first_timestamp = ::sqlite3_column_int64(timestamp_stmt, 0);
+              }
+
+              if VUNLIKELY (ret != SQLITE_ROW || ::sqlite3_reset(timestamp_stmt) != SQLITE_OK) {
                 CLOG_W("VDBWriter: Failed to refresh URL metadata after eviction: %s.", ::sqlite3_errmsg(impl_->db));
-
-                if (timestamp_stmt) {
-                  ::sqlite3_finalize(timestamp_stmt);
-                }
-
-                ::sqlite3_finalize(delete_row_stmt);
+                ::sqlite3_finalize(std::exchange(timestamp_stmt, nullptr));
                 rollback_cache();
                 return false;
               }
-
-              url_info.first_timestamp = ::sqlite3_column_int64(timestamp_stmt, 0);
-              ::sqlite3_finalize(timestamp_stmt);
 
               const auto duration = (url_info.last_timestamp - url_info.first_timestamp) / 1000'000.0;
               url_info.freq = duration > 0 ? url_info.count / duration : 0;
@@ -1438,16 +1443,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
           // LCOV_EXCL_START GCOVR_EXCL_START
           CLOG_W("Failed to erase datas table: %s.", ::sqlite3_errmsg(impl_->db));
 
-          if VLIKELY (delete_row_stmt) {
-            ::sqlite3_finalize(delete_row_stmt);
-            delete_row_stmt = nullptr;
-          }
-
-          if VLIKELY (select_stmt) {
-            ::sqlite3_finalize(select_stmt);
-            select_stmt = nullptr;
-          }
-
+          ::sqlite3_finalize(std::exchange(delete_row_stmt, nullptr));
           rollback_cache();
           return false;
           // LCOV_EXCL_STOP GCOVR_EXCL_STOP
@@ -1460,19 +1456,9 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
                  ::sqlite3_errmsg(impl_->db));
         }
 
-        ::sqlite3_finalize(select_stmt);
+        ::sqlite3_reset(select_stmt);
         rollback_cache();
         return false;
-      }
-
-      if VLIKELY (delete_row_stmt) {
-        ::sqlite3_finalize(delete_row_stmt);
-        delete_row_stmt = nullptr;
-      }
-
-      if VLIKELY (select_stmt) {
-        ::sqlite3_finalize(select_stmt);
-        select_stmt = nullptr;
       }
     } else {
       CLOG_W("Failed to erase datas table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
