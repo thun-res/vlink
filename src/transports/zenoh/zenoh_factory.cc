@@ -35,6 +35,7 @@
 
 #include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
+#include "./base/memory_resource.h"
 #include "./base/utils.h"
 #include "./base/uuid.h"
 #include "./extension/qos_profile.h"
@@ -381,7 +382,7 @@ struct ZenohPayloadView final {
   }
 
   std::shared_ptr<ZenohPayloadView> retain() {
-    auto retained = std::make_shared<ZenohPayloadView>();
+    auto retained = MemoryResource::make_shared<ZenohPayloadView>();
     retained->data = data;
     retained->size = size;
 
@@ -2403,17 +2404,23 @@ bool ZenohServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_dat
 
 void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t requested_timeout, ZenohPayloadView& payload,
                                   z_loaned_query_t* query) {
-  NodeImpl* owner = nullptr;
-  MessageLoop* target_loop = nullptr;
-  NodeImpl::LoopGatePtr loop_gate;
-  std::shared_ptr<ZenohPayloadView> retained;
-  bool loop_needs_query = false;
+  struct RequestVisitContext final {
+    uint64_t channel{0U};
+    uint64_t seq{0U};
+    uint64_t requested_timeout{0U};
+    ZenohPayloadView* payload{nullptr};
+    z_loaned_query_t* query{nullptr};
+    NodeImpl* owner{nullptr};
+    MessageLoop* target_loop{nullptr};
+    NodeImpl::LoopGatePtr loop_gate;
+    std::shared_ptr<ZenohPayloadView> retained;
+    bool loop_needs_query{false};
+  } ctx{channel, seq, requested_timeout, &payload, query, nullptr, nullptr, {}, {}, false};
 
-  traverse_req_resp_callback([this, channel, &owner, &target_loop, &loop_gate, &retained, &payload, &loop_needs_query,
-                              seq, query, requested_timeout](NodeImpl* impl, const auto& callback) {
+  traverse_req_resp_callback([this, &ctx](NodeImpl* impl, const auto& callback) {
     const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
 
-    if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+    if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != ctx.channel ||
                   impl->has_suspend.load(std::memory_order_acquire)) {
       ignore_called();
       return;
@@ -2428,44 +2435,45 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
     auto* message_loop = impl->get_message_loop();
 
     if (message_loop) {
-      owner = impl;
-      target_loop = message_loop;
-      loop_gate = impl->get_loop_gate();
-      retained = payload.retain();
-      loop_needs_query = server->is_resp_type;
+      ctx.owner = impl;
+      ctx.target_loop = message_loop;
+      ctx.loop_gate = impl->get_loop_gate();
+      ctx.retained = ctx.payload->retain();
+      ctx.loop_needs_query = server->is_resp_type;
       return;
     }
 
-    const auto req_bytes = Bytes::shallow_copy(payload.data, payload.size);
+    const auto req_bytes = Bytes::shallow_copy(ctx.payload->data, ctx.payload->size);
 
     if (server->is_resp_type) {
       Bytes resp_bytes;
 
       if VLIKELY (server->is_sync_type.load(std::memory_order_acquire)) {
-        ActiveZenohQueryGuard active_guard(this, seq, query);
-        callback(seq, req_bytes, &resp_bytes);
+        ActiveZenohQueryGuard active_guard(this, ctx.seq, ctx.query);
+        callback(ctx.seq, req_bytes, &resp_bytes);
       } else {
-        if VUNLIKELY (!store_query(seq, requested_timeout, query)) {
+        if VUNLIKELY (!store_query(ctx.seq, ctx.requested_timeout, ctx.query)) {
           return;
         }
 
-        callback(seq, req_bytes, &resp_bytes);
+        callback(ctx.seq, req_bytes, &resp_bytes);
       }
     } else {
-      callback(seq, req_bytes, nullptr);
+      callback(ctx.seq, req_bytes, nullptr);
     }
   });
 
-  if (target_loop) {
-    if (loop_needs_query) {
+  if (ctx.target_loop) {
+    if (ctx.loop_needs_query) {
       if VUNLIKELY (!store_query(seq, requested_timeout, query)) {
         return;
       }
     }
 
     const bool posted = NodeImpl::post_to_loop_gate(
-        loop_gate, target_loop,
-        [weak_self = weak_from_this(), owner, target_loop, seq, payload = std::move(retained)]() {
+        ctx.loop_gate, ctx.target_loop,
+        [weak_self = weak_from_this(), owner = ctx.owner, target_loop = ctx.target_loop, seq,
+         payload = std::move(ctx.retained)]() {
           auto self = weak_self.lock();
 
           if VUNLIKELY (!self) {
@@ -2495,7 +2503,7 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
           }
         });
 
-    if (!posted && loop_needs_query) {
+    if (!posted && ctx.loop_needs_query) {
       drop_query(seq);
     }
   }
@@ -2965,8 +2973,8 @@ void ZenohClient::on_data_callback(z_loaned_reply_t* reply, void* context) {
     }
 
     MessageLoop* target_loop = nullptr;
-    NodeImpl::LoopGatePtr loop_gate;
-    std::shared_ptr<ZenohPayloadView> retained;
+    NodeImpl::LoopGatePtr loop_gate{};
+    std::shared_ptr<ZenohPayloadView> retained{};
 
     instance->invoke_callback(pending.owner, pending.token,
                               [&pending, &target_loop, &loop_gate, &retained, &payload, &resp_bytes]() {
@@ -3375,9 +3383,14 @@ bool ZenohPublisher::publish(uint64_t channel, const Bytes& bytes) {
 
 static constexpr size_t kZenohZeroCopyThreshold{4096U};
 
+static void destroy_zenoh_bytes_holder(Bytes* holder) noexcept {
+  holder->~Bytes();
+  Bytes::bytes_free(reinterpret_cast<uint8_t*>(holder), sizeof(Bytes));
+}
+
 static void zenoh_owned_bytes_deleter(void* data, void* context) {
   (void)data;
-  delete static_cast<Bytes*>(context);
+  destroy_zenoh_bytes_holder(static_cast<Bytes*>(context));
 }
 
 bool ZenohPublisher::publish(uint64_t channel, Bytes&& bytes) {
@@ -3403,18 +3416,21 @@ bool ZenohPublisher::publish(uint64_t channel, Bytes&& bytes) {
     return false;
   }
 
-  auto* holder = new (std::nothrow) Bytes(std::move(bytes));
+  static_assert(alignof(Bytes) <= alignof(std::max_align_t), "Bytes alignment exceeds memory pool alignment");
+  auto* holder_raw = Bytes::bytes_malloc(sizeof(Bytes));
 
-  if VUNLIKELY (!holder) {
+  if VUNLIKELY (!holder_raw) {
     z_drop(z_move(attachment));
     return false;
   }
+
+  auto* holder = new (holder_raw) Bytes(std::move(bytes));
 
   z_owned_bytes_t payload;
 
   if VUNLIKELY (z_bytes_from_buf(&payload, holder->data(), holder->size(), zenoh_owned_bytes_deleter, holder) != Z_OK) {
 #ifndef VLINK_ENABLE_ZENOH_PICO
-    delete holder;
+    destroy_zenoh_bytes_holder(holder);
 #endif
     z_drop(z_move(attachment));
     VLOG_E("ZenohFactory: Failed to build zero-copy publisher payload.");
