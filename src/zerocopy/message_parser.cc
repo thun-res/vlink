@@ -336,6 +336,10 @@ static bool convert_numeric(const MessageParser::Value& value, double& out, bool
 }
 
 static std::string_view normalize_collection(std::string_view collection) noexcept {
+  if VLIKELY (collection == "data") {
+    return collection;
+  }
+
   if (collection == "objects" || collection == "points" || collection == "cells" || collection == "elements") {
     return "data";
   }
@@ -460,52 +464,80 @@ bool MessageParser::parse(std::string_view serialized_type, const Bytes& bytes) 
 }
 
 bool MessageParser::parse(Type type, const Bytes& bytes) {
-  clear();
+  if (type == Type::kPointCloud && type_ == Type::kPointCloud) {
+    auto& cloud = std::get<PointCloud>(message_);
+    const PointCloud::Protocol prev_protocol = cloud.protocol_;
+    const bool prev_quantized = cloud.get_extent() != 0U;
 
-  bool parsed = false;
-
-  switch (type) {
-    case Type::kRawData:
-      parsed = Serializer::convert(bytes, message_.emplace<RawData>());
-      break;
-
-    case Type::kCameraFrame:
-      parsed = Serializer::convert(bytes, message_.emplace<CameraFrame>());
-      break;
-
-    case Type::kPointCloud:
-      parsed = Serializer::convert(bytes, message_.emplace<PointCloud>());
-      break;
-
-    case Type::kProxyData:
-      parsed = Serializer::convert(bytes, message_.emplace<ProxyData>());
-      break;
-
-    case Type::kOccupancyGrid:
-      parsed = Serializer::convert(bytes, message_.emplace<OccupancyGrid>());
-      break;
-
-    case Type::kTensor:
-      parsed = Serializer::convert(bytes, message_.emplace<Tensor>());
-      break;
-
-    case Type::kObjectArray:
-      parsed = Serializer::convert(bytes, message_.emplace<ObjectArray>());
-      break;
-
-    case Type::kAudioFrame:
-      parsed = Serializer::convert(bytes, message_.emplace<AudioFrame>());
-      break;
-    case Type::kFastBuffer:
-      parsed = FastBuffer::read_metadata(bytes, message_.emplace<FastBuffer::Metadata>());
-      break;
-    default:
+    if VUNLIKELY (!Serializer::convert(bytes, cloud)) {
+      clear();
       return false;
-  }
+    }
 
-  if VUNLIKELY (!parsed) {
+    if VLIKELY (prev_quantized == (cloud.get_extent() != 0U) && prev_protocol.size_num == cloud.protocol_.size_num &&
+                prev_protocol.type_num == cloud.protocol_.type_num &&
+                std::memcmp(prev_protocol.names, cloud.protocol_.names, sizeof(prev_protocol.names)) == 0) {
+      reserved_[0] = cloud.get_reserved();
+      reserved_[1] = cloud.get_reserved2();
+      reserved_[2] = cloud.get_reserved3();
+      reserved_[3] = 0U;
+      reserved_[4] = 0U;
+      return true;
+    }
+
+    type_ = Type::kUnknown;
+    reserved_.fill(0);
+    point_fields_.clear();
+    point_field_buckets_.clear();
+    point_field_next_.clear();
+  } else {
     clear();
-    return false;
+
+    bool parsed = false;
+
+    switch (type) {
+      case Type::kRawData:
+        parsed = Serializer::convert(bytes, message_.emplace<RawData>());
+        break;
+
+      case Type::kCameraFrame:
+        parsed = Serializer::convert(bytes, message_.emplace<CameraFrame>());
+        break;
+
+      case Type::kPointCloud:
+        parsed = Serializer::convert(bytes, message_.emplace<PointCloud>());
+        break;
+
+      case Type::kProxyData:
+        parsed = Serializer::convert(bytes, message_.emplace<ProxyData>());
+        break;
+
+      case Type::kOccupancyGrid:
+        parsed = Serializer::convert(bytes, message_.emplace<OccupancyGrid>());
+        break;
+
+      case Type::kTensor:
+        parsed = Serializer::convert(bytes, message_.emplace<Tensor>());
+        break;
+
+      case Type::kObjectArray:
+        parsed = Serializer::convert(bytes, message_.emplace<ObjectArray>());
+        break;
+
+      case Type::kAudioFrame:
+        parsed = Serializer::convert(bytes, message_.emplace<AudioFrame>());
+        break;
+      case Type::kFastBuffer:
+        parsed = FastBuffer::read_metadata(bytes, message_.emplace<FastBuffer::Metadata>());
+        break;
+      default:
+        return false;
+    }
+
+    if VUNLIKELY (!parsed) {
+      clear();
+      return false;
+    }
   }
 
   if (type == Type::kPointCloud) {
@@ -566,11 +598,62 @@ bool MessageParser::parse(Type type, const Bytes& bytes) {
       reserved_[1] = std::get<OccupancyGrid>(message_).get_reserved2();
       reserved_[2] = std::get<OccupancyGrid>(message_).get_reserved3();
       break;
-    case Type::kTensor:
-      reserved_[0] = std::get<Tensor>(message_).get_reserved();
-      reserved_[1] = std::get<Tensor>(message_).get_reserved2();
-      reserved_[2] = std::get<Tensor>(message_).get_reserved3();
+    case Type::kTensor: {
+      auto& tensor = std::get<Tensor>(message_);
+      reserved_[0] = tensor.get_reserved();
+      reserved_[1] = tensor.get_reserved2();
+      reserved_[2] = tensor.get_reserved3();
+
+      const auto rank = tensor.rank();
+
+      if (rank != 0U && tensor.element_size() != 0U) {
+        size_t count = 1U;
+        size_t available = tensor.size() / tensor.element_size();
+        const auto* shape = tensor.shape();
+        const auto* strides = tensor.strides();
+        bool valid_shape = true;
+
+        for (uint8_t dim = 0U; dim < rank; ++dim) {
+          if VUNLIKELY (shape[dim] == 0U || count > std::numeric_limits<size_t>::max() / shape[dim]) {
+            valid_shape = false;
+            break;
+          }
+
+          const uint64_t span = static_cast<uint64_t>(shape[dim] - 1U) * strides[dim];
+
+          if VUNLIKELY (span >= available) {
+            valid_shape = false;
+            break;
+          }
+
+          count *= shape[dim];
+          available -= static_cast<size_t>(span);
+        }
+
+        if VLIKELY (valid_shape) {
+          bool row_major_contiguous = true;
+          size_t expected_stride = 1U;
+
+          for (uint8_t dim = rank; dim > 0U; --dim) {
+            const size_t extent = shape[dim - 1U];
+
+            if (extent > 1U) {
+              if (strides[dim - 1U] != expected_stride) {
+                row_major_contiguous = false;
+                break;
+              }
+
+              expected_stride *= extent;
+            }
+          }
+
+          reserved_[3] = count;
+          reserved_[4] = row_major_contiguous ? 1U : 0U;
+        }
+      }
+
       break;
+    }
     case Type::kObjectArray:
       reserved_[0] = std::get<ObjectArray>(message_).get_reserved();
       reserved_[1] = std::get<ObjectArray>(message_).get_reserved2();
@@ -843,35 +926,12 @@ size_t MessageParser::collection_size(std::string_view collection) const noexcep
   }
 
   if (type_ == Type::kTensor) {
-    const auto& message = *get<Tensor>();
-    const auto rank = message.rank();
-
     if (collection == "shape" || collection == "strides") {
-      return rank;
+      return get<Tensor>()->rank();
     }
 
-    if (collection == "data" && rank != 0 && message.element_size() != 0) {
-      size_t count = 1;
-      size_t available = message.size() / message.element_size();
-      const auto* shape = message.shape();
-      const auto* strides = message.strides();
-
-      for (uint8_t dim = 0; dim < rank; ++dim) {
-        if VUNLIKELY (shape[dim] == 0U || count > std::numeric_limits<size_t>::max() / shape[dim]) {
-          return 0;
-        }
-
-        const uint64_t span = static_cast<uint64_t>(shape[dim] - 1U) * strides[dim];
-
-        if VUNLIKELY (span >= available) {
-          return 0;
-        }
-
-        count *= shape[dim];
-        available -= static_cast<size_t>(span);
-      }
-
-      return count;
+    if (collection == "data") {
+      return static_cast<size_t>(reserved_[3]);
     }
   }
 
@@ -2036,14 +2096,18 @@ bool MessageParser::element_value(std::string_view collection, size_t index, std
       return false;
     }
 
-    const auto* shape = message.shape();
-    const auto* strides = message.strides();
-    size_t offset = 0;
+    size_t offset = index;
 
-    for (auto dim = message.rank(); dim > 0 && index != 0; --dim) {
-      const size_t extent = shape[dim - 1];
-      offset += (index % extent) * strides[dim - 1];
-      index /= extent;
+    if VUNLIKELY (reserved_[4] == 0U) {
+      const auto* shape = message.shape();
+      const auto* strides = message.strides();
+      offset = 0;
+
+      for (auto dim = message.rank(); dim > 0 && index != 0; --dim) {
+        const size_t extent = shape[dim - 1];
+        offset += (index % extent) * strides[dim - 1];
+        index /= extent;
+      }
     }
 
     const uint8_t* data = message.data() + offset * message.element_size();

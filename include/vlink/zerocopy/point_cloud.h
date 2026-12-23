@@ -1037,6 +1037,8 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
 
   static constexpr uint32_t kMagicNumberBegin{0x98B7F16A};
   static constexpr uint32_t kMagicNumberEnd{0x98B7F16F};
+
+  friend class MessageParser;
 };
 
 ////////////////////////////////////////////////////////////////

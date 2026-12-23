@@ -573,6 +573,53 @@ TEST_SUITE("zerocopy-MessageParser") {
     CHECK_EQ(std::get<int64_t>(value), -2);
     CHECK_FALSE(parser.value("data", 2, "value", value));
   }
+
+  TEST_CASE("point cloud protocol cache refreshes payload and header fields across consecutive frames") {
+    zerocopy::PointCloud frame1;
+    REQUIRE(frame1.create_v3f<>(2, {}, 100));
+    frame1.header.seq = 10U;
+    frame1.header.time_meas = 1000U;
+    REQUIRE(frame1.push_value_v3f(1.0F, 2.0F, 3.0F));
+    REQUIRE(frame1.push_value_v3f(4.0F, 5.0F, 6.0F));
+
+    Bytes wire1;
+    REQUIRE((frame1 >> wire1));
+
+    zerocopy::MessageParser parser;
+    REQUIRE(parser.parse(zerocopy::MessageParser::Type::kPointCloud, wire1));
+    CHECK_EQ(parser.collection_size("points"), 2U);
+
+    zerocopy::MessageParser::Value header_val;
+    REQUIRE(parser.value("header.seq", header_val));
+    CHECK_EQ(std::get<uint64_t>(header_val), 10U);
+
+    double coord = 0.0;
+    REQUIRE(parser.numeric("points", 1, "z", coord));
+    CHECK_EQ(coord, doctest::Approx(6.0).epsilon(0.01));
+
+    zerocopy::PointCloud frame2;
+    REQUIRE(frame2.create_v3f<>(3, {}, 100));
+    frame2.header.seq = 99U;
+    frame2.header.time_meas = 9000U;
+    REQUIRE(frame2.push_value_v3f(-1.5F, -2.5F, -3.5F));
+    REQUIRE(frame2.push_value_v3f(7.0F, 8.0F, 9.0F));
+    REQUIRE(frame2.push_value_v3f(10.0F, 11.0F, 12.0F));
+
+    Bytes wire2;
+    REQUIRE((frame2 >> wire2));
+
+    REQUIRE(parser.parse(zerocopy::MessageParser::Type::kPointCloud, wire2));
+    CHECK_EQ(parser.collection_size("points"), 3U);
+    REQUIRE(parser.value("header.seq", header_val));
+    CHECK_EQ(std::get<uint64_t>(header_val), 99U);
+    REQUIRE(parser.value("header.time_meas", header_val));
+    CHECK_EQ(std::get<uint64_t>(header_val), 9000U);
+
+    REQUIRE(parser.numeric("points", 0, "x", coord));
+    CHECK_EQ(coord, doctest::Approx(-1.5).epsilon(0.01));
+    REQUIRE(parser.numeric("points", 2, "z", coord));
+    CHECK_EQ(coord, doctest::Approx(12.0).epsilon(0.01));
+  }
 }
 
 // NOLINTEND
