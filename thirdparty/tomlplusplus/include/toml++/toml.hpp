@@ -1,6 +1,6 @@
 //----------------------------------------------------------------------------------------------------------------------
 //
-// toml++ v3.5.1
+// toml++ v3.5.2
 // https://github.com/marzer/tomlplusplus
 // SPDX-License-Identifier: MIT
 //
@@ -1342,13 +1342,26 @@ TOML_ENABLE_WARNINGS;
 
 #define TOML_LIB_MAJOR 3
 #define TOML_LIB_MINOR 5
-#define TOML_LIB_PATCH 1
+#define TOML_LIB_PATCH 2
 
+#ifndef TOML_LANG_MAJOR
 #define TOML_LANG_MAJOR 1
+#endif
+
+#ifndef TOML_LANG_MINOR
 #define TOML_LANG_MINOR 1
+#endif
+
+#ifndef TOML_LANG_PATCH
 #define TOML_LANG_PATCH 0
+#endif
 
 //********  impl/preprocessor.hpp  *************************************************************************************
+
+#if TOML_MAKE_VERSION(TOML_LANG_MAJOR, TOML_LANG_MINOR, TOML_LANG_PATCH) != TOML_MAKE_VERSION(1, 0, 0)			\
+	&& TOML_MAKE_VERSION(TOML_LANG_MAJOR, TOML_LANG_MINOR, TOML_LANG_PATCH) != TOML_MAKE_VERSION(1, 1, 0)
+#error TOML_LANG_MAJOR, TOML_LANG_MINOR and TOML_LANG_PATCH must select TOML 1.0.0 or 1.1.0.
+#endif
 
 #define	TOML_LIB_SINGLE_HEADER 1
 
@@ -2491,6 +2504,10 @@ TOML_IMPL_NAMESPACE_START
 	template <typename T, typename... U>
 	inline constexpr bool is_natively_one_of = is_one_of<native_type_of<T>, U...>;
 
+	template <typename T>
+	TOML_NODISCARD
+	inline bool value_equals(const value<native_type_of<T>>& lhs, const T& rhs) noexcept(!is_wide_string<T>);
+
 	// native value types => nodes
 	template <typename T>
 	struct node_wrapper
@@ -2911,14 +2928,6 @@ TOML_IMPL_NAMESPACE_START
 	void TOML_CALLCONV print_to_stream(std::ostream&, const value<date_time>&);
 
 #endif
-
-	template <typename T, typename U>
-	inline void print_to_stream_bookended(std::ostream & stream, const T& val, const U& bookend)
-	{
-		print_to_stream(stream, bookend);
-		print_to_stream(stream, val);
-		print_to_stream(stream, bookend);
-	}
 }
 TOML_IMPL_NAMESPACE_END;
 
@@ -3100,50 +3109,131 @@ TOML_PUSH_WARNINGS;
 #if TOML_ENABLE_CHRONO
 TOML_IMPL_NAMESPACE_START
 {
-	template <typename ToDuration, typename FromDuration>
-	TOML_NODISCARD
-	constexpr optional<ToDuration> duration_cast_checked(FromDuration value) noexcept
-	{
-		using to_rep = typename ToDuration::rep;
-		static_assert(std::is_integral_v<typename FromDuration::rep>);
-
-		if constexpr (!std::is_integral_v<to_rep>)
-			return std::chrono::duration_cast<ToDuration>(value);
-		else
-		{
-			using ratio		 = std::ratio_divide<typename FromDuration::period, typename ToDuration::period>;
-			using to_limits	 = std::numeric_limits<to_rep>;
-			using max_limits = std::numeric_limits<std::intmax_t>;
-			static_assert(ratio::num <= (max_limits::max)() / ratio::den,
-						  "the periods of the two durations are too far apart to convert between");
-
-			// the result is count * num / den, worked out in intmax_t without overflowing it
-			constexpr bool wide = sizeof(to_rep) >= sizeof(std::intmax_t);
-			constexpr std::intmax_t highest =
-				wide ? (max_limits::max)() : static_cast<std::intmax_t>((to_limits::max)());
-			constexpr std::intmax_t lowest = !to_limits::is_signed ? std::intmax_t{}
-										   : wide				   ? (max_limits::lowest)()
-																   : static_cast<std::intmax_t>((to_limits::lowest)());
-
-			const auto count = static_cast<std::intmax_t>(value.count());
-			const auto whole = count / ratio::den;
-			if (whole > highest / ratio::num || whole < lowest / ratio::num)
-				return {};
-
-			const auto scaled	 = whole * ratio::num;
-			const auto remainder = (count % ratio::den) * ratio::num / ratio::den;
-			if ((remainder > 0 && remainder > highest - scaled) || (remainder < 0 && remainder < lowest - scaled))
-				return {};
-
-			return ToDuration{ static_cast<to_rep>(scaled + remainder) };
-		}
-	}
-
 	TOML_CONST_GETTER
 	constexpr auto time_of_day(uint8_t hour, uint8_t minute, uint8_t second, uint32_t nanosecond) noexcept
 	{
 		return std::chrono::hours{ hour } + std::chrono::minutes{ minute } + std::chrono::seconds{ second }
 			 + std::chrono::nanoseconds{ nanosecond };
+	}
+
+	template <typename Duration>
+	TOML_CONST_GETTER
+	constexpr std::chrono::nanoseconds local_time_of_day(std::chrono::local_time<Duration> dt) noexcept
+	{
+		const auto day = std::chrono::floor<std::chrono::days>(dt);
+		if constexpr (std::is_signed_v<typename Duration::rep>)
+		{
+			// subtracting day directly overflows Duration on the lowest representable day
+			if (day.time_since_epoch().count() < 0)
+				return std::chrono::days{ 1 }
+					 + std::chrono::floor<std::chrono::nanoseconds>(dt - (day + std::chrono::days{ 1 }));
+		}
+		return std::chrono::floor<std::chrono::nanoseconds>(dt - day);
+	}
+
+	struct scaled_quotient
+	{
+		uint64_t quotient;
+		uint64_t remainder;
+	};
+
+	TOML_CONST_GETTER
+	constexpr optional<scaled_quotient> scale_checked(uint64_t value,
+													  uint64_t num,
+													  uint64_t den,
+													  uint64_t limit) noexcept
+	{
+		const uint64_t whole = value / den;
+		if (whole > limit / num)
+			return {};
+		const uint64_t scaled	= whole * num;
+		const uint64_t rem_prod = (value % den) * num;
+		const uint64_t rem_q	= rem_prod / den;
+		if (rem_q > limit - scaled)
+			return {};
+		return scaled_quotient{ scaled + rem_q, rem_prod % den };
+	}
+
+	template <typename ToDuration>
+	TOML_CONST_GETTER
+	constexpr optional<ToDuration> local_time_cast_checked(std::chrono::days days,
+														   std::chrono::nanoseconds tod) noexcept
+	{
+		using to_rep = typename ToDuration::rep;
+
+		constexpr int64_t ns_per_sec   = 1000000000;
+		constexpr int64_t secs_per_day = 86400;
+
+		const int64_t total_secs = (static_cast<int64_t>(days.count()) * secs_per_day) + (tod.count() / ns_per_sec);
+		const int64_t rem_ns	 = tod.count() % ns_per_sec;
+
+		if constexpr (!std::is_integral_v<to_rep>)
+			return std::chrono::duration_cast<ToDuration>(std::chrono::seconds{ total_secs })
+				 + std::chrono::duration_cast<ToDuration>(std::chrono::nanoseconds{ rem_ns });
+		else
+		{
+			using sec_ratio = std::ratio_divide<std::ratio<1>, typename ToDuration::period>;
+			using ns_ratio	= std::ratio_divide<std::nano, typename ToDuration::period>;
+			using to_limits = std::numeric_limits<to_rep>;
+
+			constexpr uint64_t sec_num = static_cast<uint64_t>(sec_ratio::num);
+			constexpr uint64_t sec_den = static_cast<uint64_t>(sec_ratio::den);
+			constexpr uint64_t ns_num  = static_cast<uint64_t>(ns_ratio::num);
+			constexpr uint64_t ns_den  = static_cast<uint64_t>(ns_ratio::den);
+			constexpr uint64_t scale   = ns_den / sec_den;
+			constexpr uint64_t u64_max = (std::numeric_limits<uint64_t>::max)();
+
+			static_assert(ns_den % sec_den == 0u);
+			static_assert(sec_num <= u64_max / sec_den && ns_num <= u64_max / ns_den,
+						  "the periods of the two durations are too far apart to convert between");
+
+			const bool negative = total_secs < 0;
+			if constexpr (!to_limits::is_signed)
+			{
+				if (negative)
+					return {};
+			}
+
+			// magnitude of total_secs + rem_ns / 10^9 as mag_secs + mag_ns / 10^9
+			const uint64_t mag_secs =
+				negative ? static_cast<uint64_t>(-(total_secs + 1)) + (rem_ns == 0 ? uint64_t{ 1 } : uint64_t{})
+						 : static_cast<uint64_t>(total_secs);
+			const uint64_t mag_ns =
+				negative && rem_ns != 0 ? static_cast<uint64_t>(ns_per_sec - rem_ns) : static_cast<uint64_t>(rem_ns);
+
+			constexpr uint64_t max_pos = static_cast<uint64_t>((to_limits::max)());
+			uint64_t limit			   = max_pos;
+			if constexpr (to_limits::is_signed)
+			{
+				if (negative)
+					limit = static_cast<uint64_t>(-(static_cast<int64_t>((to_limits::lowest)()) + 1)) + 1u;
+			}
+
+			const auto secs_part = scale_checked(mag_secs, sec_num, sec_den, limit);
+			if (!secs_part)
+				return {};
+			const auto ns_part = scale_checked(mag_ns, ns_num, ns_den, limit - secs_part->quotient);
+			if (!ns_part)
+				return {};
+
+			const uint64_t scaled_s_rem = secs_part->remainder * scale;
+			const bool carry			= ns_part->remainder >= ns_den - scaled_s_rem;
+			const uint64_t final_rem =
+				carry ? ns_part->remainder - (ns_den - scaled_s_rem) : scaled_s_rem + ns_part->remainder;
+			const uint64_t extra =
+				(carry ? uint64_t{ 1 } : uint64_t{}) + (negative && final_rem != 0 ? uint64_t{ 1 } : uint64_t{});
+			const uint64_t ticks = secs_part->quotient + ns_part->quotient;
+			if (extra > limit - ticks)
+				return {};
+
+			const uint64_t total = ticks + extra;
+			if constexpr (to_limits::is_signed)
+			{
+				if (negative)
+					return ToDuration{ static_cast<to_rep>(-static_cast<int64_t>(total - 1u) - 1) };
+			}
+			return ToDuration{ static_cast<to_rep>(total) };
+		}
 	}
 }
 TOML_IMPL_NAMESPACE_END;
@@ -3347,9 +3437,15 @@ TOML_NAMESPACE_START
 		TOML_PURE_GETTER
 		constexpr optional<std::chrono::hh_mm_ss<Duration>> to_chrono() const noexcept
 		{
-			if (auto value = impl::duration_cast_checked<Duration>(impl::time_of_day(hour, minute, second, nanosecond)))
-				return std::chrono::hh_mm_ss<Duration>{ *value };
-			return {};
+			const auto time_value = impl::time_of_day(hour, minute, second, nanosecond);
+			if constexpr (!std::is_integral_v<typename Duration::rep>)
+				return std::chrono::hh_mm_ss<Duration>{ std::chrono::duration_cast<Duration>(time_value) };
+			else
+			{
+				if (const auto result = impl::local_time_cast_checked<Duration>(std::chrono::days{}, time_value))
+					return std::chrono::hh_mm_ss<Duration>{ *result };
+				return {};
+			}
 		}
 #endif
 
@@ -3505,14 +3601,14 @@ TOML_NAMESPACE_START
 		TOML_NODISCARD_CTOR
 		constexpr date_time(std::chrono::local_time<Duration> dt) noexcept
 			: date_time{ std::chrono::year_month_day{ std::chrono::floor<std::chrono::days>(dt) },
-						 std::chrono::hh_mm_ss<Duration>{ dt - std::chrono::floor<std::chrono::days>(dt) } }
+						 std::chrono::hh_mm_ss<std::chrono::nanoseconds>{ impl::local_time_of_day(dt) } }
 		{}
 
 		template <typename Duration>
 		TOML_NODISCARD_CTOR
 		constexpr date_time(std::chrono::local_time<Duration> dt, std::chrono::minutes off) noexcept
 			: date_time{ std::chrono::year_month_day{ std::chrono::floor<std::chrono::days>(dt) },
-						 std::chrono::hh_mm_ss<Duration>{ dt - std::chrono::floor<std::chrono::days>(dt) },
+						 std::chrono::hh_mm_ss<std::chrono::nanoseconds>{ impl::local_time_of_day(dt) },
 						 off }
 		{}
 #endif
@@ -3575,15 +3671,11 @@ TOML_NAMESPACE_START
 		TOML_PURE_GETTER
 		constexpr optional<std::chrono::local_time<Duration>> to_chrono() const noexcept
 		{
-			const auto days			 = std::chrono::local_days{ date.to_chrono() }.time_since_epoch();
-			const auto time_value	 = impl::time_of_day(time.hour, time.minute, time.second, time.nanosecond);
-			const auto day_duration	 = impl::duration_cast_checked<Duration>(days);
-			const auto time_duration = impl::duration_cast_checked<Duration>(time_value);
-			if (!day_duration || !time_duration
-				|| day_duration->count()
-					   > (std::numeric_limits<typename Duration::rep>::max)() - time_duration->count())
-				return {};
-			return std::chrono::local_time<Duration>{ *day_duration + *time_duration };
+			const auto days		  = std::chrono::local_days{ date.to_chrono() }.time_since_epoch();
+			const auto time_value = impl::time_of_day(time.hour, time.minute, time.second, time.nanosecond);
+			if (const auto result = impl::local_time_cast_checked<Duration>(days, time_value))
+				return std::chrono::local_time<Duration>{ *result };
+			return {};
 		}
 #endif
 
@@ -4308,6 +4400,10 @@ TOML_NAMESPACE_START
 		template <typename T>
 		TOML_NODISCARD
 		decltype(auto) get_value_exact() const noexcept(impl::value_retrieval_is_nothrow<T>);
+
+		template <typename T>
+		TOML_NODISCARD
+		optional<T> value_if_exact_type() const noexcept(impl::value_retrieval_is_nothrow<T>);
 
 		template <typename T, typename N>
 		using ref_type_ = std::conditional_t<													//
@@ -5197,24 +5293,8 @@ TOML_NAMESPACE_START
 						  "Comparison with wide-character strings is only "
 						  "supported on Windows with TOML_ENABLE_WINDOWS_COMPAT enabled");
 
-			if constexpr (impl::is_wide_string<T>)
-			{
-#if TOML_ENABLE_WINDOWS_COMPAT
-				return lhs == impl::narrow(rhs);
-#else
-				static_assert(impl::always_false<T>, "Evaluated unreachable branch");
-#endif
-			}
-			else
-			{
-				const auto val = lhs.as<impl::native_type_of<T>>();
-				if constexpr (impl::is_string_like<T>)
-					return val && *val == impl::string_like_to_view(rhs);
-				else if constexpr (impl::is_natively_one_of<T, double>)
-					return val && *val == static_cast<double>(rhs);
-				else
-					return val && *val == rhs;
-			}
+			const auto val = lhs.as<impl::native_type_of<T>>();
+			return val && impl::value_equals(*val, rhs);
 		}
 		TOML_ASYMMETRICAL_EQUALITY_OPS(const node_view&,
 									   const T&,
@@ -6479,6 +6559,27 @@ TOML_NAMESPACE_START
 
 	template <typename T>
 	TOML_NODISCARD
+	inline optional<T> node::value_if_exact_type() const noexcept(impl::value_retrieval_is_nothrow<T>)
+	{
+		using namespace impl;
+
+		if (type() != node_type_of<T>)
+			return {};
+
+#if TOML_ENABLE_CHRONO
+		if constexpr (is_chrono_local_time<T>::value)
+			return to_chrono_local_time<T>(*ref_cast<date_time>(*this));
+		else if constexpr (is_chrono_hh_mm_ss<T>::value)
+			return ref_cast<time>(*this)->template to_chrono<typename is_chrono_hh_mm_ss<T>::duration_type>();
+		else
+#endif
+		{
+			return { this->get_value_exact<T>() };
+		}
+	}
+
+	template <typename T>
+	TOML_NODISCARD
 	inline optional<T> node::value_exact() const noexcept(impl::value_retrieval_is_nothrow<T>)
 	{
 		using namespace impl;
@@ -6492,21 +6593,7 @@ TOML_NAMESPACE_START
 
 		// prevent additional compiler error spam when the static_assert fails by gating behind if constexpr
 		if constexpr ((is_native<T> || can_represent_native<T>) && !is_cvref<T>)
-		{
-			if (type() != node_type_of<T>)
-				return {};
-
-#if TOML_ENABLE_CHRONO
-			if constexpr (is_chrono_local_time<T>::value)
-				return to_chrono_local_time<T>(*ref_cast<date_time>(*this));
-			else if constexpr (is_chrono_hh_mm_ss<T>::value)
-				return ref_cast<time>(*this)->template to_chrono<typename is_chrono_hh_mm_ss<T>::duration_type>();
-			else
-				return { this->get_value_exact<T>() };
-#else
-			return { this->get_value_exact<T>() };
-#endif
-		}
+			return value_if_exact_type<T>();
 	}
 
 	template <typename T>
@@ -6524,21 +6611,7 @@ TOML_NAMESPACE_START
 		// when asking for strings, dates, times and date_times there's no 'fuzzy' conversion
 		// semantics to be mindful of so the exact retrieval is enough.
 		if constexpr (is_natively_one_of<T, std::string, time, date, date_time>)
-		{
-			if (type() != node_type_of<T>)
-				return {};
-
-#if TOML_ENABLE_CHRONO
-			if constexpr (is_chrono_local_time<T>::value)
-				return to_chrono_local_time<T>(*ref_cast<date_time>(*this));
-			else if constexpr (is_chrono_hh_mm_ss<T>::value)
-				return ref_cast<time>(*this)->template to_chrono<typename is_chrono_hh_mm_ss<T>::duration_type>();
-			else
-				return { this->get_value_exact<T>() };
-#else
-			return { this->get_value_exact<T>() };
-#endif
-		}
+			return value_if_exact_type<T>();
 
 		// everything else requires a bit of logicking.
 		else
@@ -6641,6 +6714,40 @@ TOML_NAMESPACE_START
 	}
 }
 TOML_NAMESPACE_END;
+
+TOML_IMPL_NAMESPACE_START
+{
+	template <typename T>
+	TOML_NODISCARD
+	inline bool value_equals(const value<native_type_of<T>>& lhs, const T& rhs) noexcept(!is_wide_string<T>)
+	{
+		static_assert(is_losslessly_convertible_to_native<T>);
+
+		if constexpr (is_wide_string<T>)
+		{
+#if TOML_ENABLE_WINDOWS_COMPAT
+			return lhs == narrow(rhs);
+#else
+			static_assert(always_false<T>, "Evaluated unreachable branch");
+#endif
+		}
+#if TOML_HAS_CHAR8
+		else if constexpr (is_one_of<std::decay_t<T>, const char8_t*, char8_t*>)
+			return lhs == std::string_view{ reinterpret_cast<const char*>(static_cast<const char8_t*>(rhs)) };
+		else if constexpr (is_one_of<remove_cvref<T>, std::u8string, std::u8string_view>)
+			return lhs == std::string_view{ reinterpret_cast<const char*>(rhs.data()), rhs.length() };
+#endif
+		else if constexpr (is_string_like<T>)
+			return lhs == string_like_to_view(rhs);
+		else if constexpr (std::is_enum_v<T>)
+			return lhs == static_cast<native_type_of<T>>(static_cast<underlying_type<T>>(rhs));
+		else if constexpr (is_natively_one_of<T, double>)
+			return lhs == static_cast<double>(rhs);
+		else
+			return lhs == rhs;
+	}
+}
+TOML_IMPL_NAMESPACE_END;
 
 #ifdef _MSC_VER
 #pragma pop_macro("min")
@@ -7866,9 +7973,13 @@ TOML_NAMESPACE_START
 
 		template <typename T>
 		TOML_NODISCARD
-		static bool equal_to_container(const array& lhs, const T& rhs) noexcept
+		static bool equal_to_container(const array& lhs, const T& rhs) //
+			noexcept(!impl::is_wide_string<std::remove_const_t<typename T::value_type>>)
 		{
 			using element_type = std::remove_const_t<typename T::value_type>;
+			static_assert(!impl::is_wide_string<element_type> || TOML_ENABLE_WINDOWS_COMPAT,
+						  "Comparison with wide-character strings is only "
+						  "supported on Windows with TOML_ENABLE_WINDOWS_COMPAT enabled");
 			static_assert(
 				impl::is_losslessly_convertible_to_native<element_type>,
 				"Container element type must be losslessly convertible to one of the native TOML value types");
@@ -7880,15 +7991,7 @@ TOML_NAMESPACE_START
 			for (const auto& list_elem : rhs)
 			{
 				const auto elem = lhs.get_as<impl::native_type_of<element_type>>(i++);
-				if (!elem)
-					return false;
-
-				if constexpr (impl::is_string_like<element_type>)
-				{
-					if (*elem != impl::string_like_to_view(list_elem))
-						return false;
-				}
-				else if (*elem != list_elem)
+				if (!elem || !impl::value_equals<element_type>(*elem, list_elem))
 					return false;
 			}
 
@@ -7911,7 +8014,7 @@ TOML_NAMESPACE_START
 
 		template <typename T>
 		TOML_NODISCARD
-		friend bool operator==(const array& lhs, std::initializer_list<T> rhs) noexcept
+		friend bool operator==(const array& lhs, std::initializer_list<T> rhs) noexcept(!impl::is_wide_string<T>)
 		{
 			return equal_to_container(lhs, rhs);
 		}
@@ -7919,7 +8022,7 @@ TOML_NAMESPACE_START
 
 		template <typename T>
 		TOML_NODISCARD
-		friend bool operator==(const array& lhs, const std::vector<T>& rhs) noexcept
+		friend bool operator==(const array& lhs, const std::vector<T>& rhs) noexcept(!impl::is_wide_string<T>)
 		{
 			return equal_to_container(lhs, rhs);
 		}
@@ -10265,7 +10368,7 @@ TOML_IMPL_NAMESPACE_START
 #endif
 		const formatter_constants* constants_;
 		formatter_config config_;
-		size_t indent_columns_;
+		formatter_buffer* buffer_; // set for the duration of print()
 		format_flags int_format_mask_;
 		std::ostream* stream_; //
 		int indent_;		   // these are set in attach()
@@ -10360,7 +10463,7 @@ TOML_IMPL_NAMESPACE_START
 		TOML_PURE_INLINE_GETTER
 		size_t indent_columns() const noexcept
 		{
-			return indent_columns_;
+			return config_.indent.length();
 		}
 
 		TOML_PURE_INLINE_GETTER
@@ -10929,8 +11032,7 @@ TOML_DISABLE_WARNINGS;
 #include <ostream>
 #if TOML_FLOAT_CHARCONV
 #include <charconv>
-#endif
-#if !TOML_FLOAT_CHARCONV
+#else
 #include <cstdio>
 #include <cstdlib>
 #endif
@@ -10948,55 +11050,62 @@ TOML_PUSH_WARNINGS;
 
 TOML_ANON_NAMESPACE_START
 {
+	// zero for decimal
+	TOML_CONST_GETTER
+	TOML_INTERNAL_LINKAGE
+	unsigned bits_per_digit(value_flags format) noexcept
+	{
+		static constexpr auto format_mask =
+			value_flags::format_as_binary | value_flags::format_as_octal | value_flags::format_as_hexadecimal;
+
+		switch (format & format_mask)
+		{
+			case value_flags::format_as_binary: return 1u;
+			case value_flags::format_as_octal: return 3u;
+			case value_flags::format_as_hexadecimal: return 4u;
+			default: return 0u;
+		}
+	}
+
+	// writes the digits so that they stop at end, and returns where they start
+	TOML_NODISCARD
+	TOML_ATTR(nonnull)
+	TOML_INTERNAL_LINKAGE
+	char* write_digits(char* end, unsigned long long magnitude, unsigned digit_bits) noexcept
+	{
+		if (digit_bits)
+		{
+			const auto mask = (1ull << digit_bits) - 1u;
+			do
+			{
+				*--end = "0123456789ABCDEF"[magnitude & mask];
+				magnitude >>= digit_bits;
+			}
+			while (magnitude);
+			return end;
+		}
+
+		do
+		{
+			*--end = static_cast<char>('0' + (magnitude % 10u));
+			magnitude /= 10u;
+		}
+		while (magnitude);
+		return end;
+	}
+
 	template <typename T>
 	TOML_INTERNAL_LINKAGE
 	void print_wide_integer_to_stream(std::ostream & stream, T val, value_flags format, size_t min_digits)
 	{
-		static constexpr auto value_flags_mask =
-			value_flags::format_as_binary | value_flags::format_as_octal | value_flags::format_as_hexadecimal;
-		format &= value_flags_mask;
-
-		// zero for decimal
-		unsigned bits_per_digit = {};
-		if (val > T{})
-		{
-			switch (format)
-			{
-				case value_flags::format_as_binary: bits_per_digit = 1; break;
-				case value_flags::format_as_octal: bits_per_digit = 3; break;
-				case value_flags::format_as_hexadecimal: bits_per_digit = 4; break;
-				default: break;
-			}
-		}
-
-		using unsigned_type = std::make_unsigned_t<T>;
-		auto magnitude		= static_cast<unsigned_type>(val);
+		auto magnitude = static_cast<unsigned long long>(val);
 		if (val < T{})
-			magnitude = static_cast<unsigned_type>(unsigned_type{} - magnitude);
+			magnitude = 0u - magnitude;
 
 		static constexpr size_t max_padding = 16;
 		char buf[max_padding + (sizeof(T) * CHAR_BIT)];
-		char* const last = buf + sizeof(buf);
-		char* digits	 = last;
-		if (bits_per_digit)
-		{
-			const auto mask = static_cast<unsigned_type>((unsigned_type{ 1 } << bits_per_digit) - 1u);
-			do
-			{
-				*--digits = "0123456789ABCDEF"[magnitude & mask];
-				magnitude = static_cast<unsigned_type>(magnitude >> bits_per_digit);
-			}
-			while (magnitude);
-		}
-		else
-		{
-			do
-			{
-				*--digits = static_cast<char>('0' + (magnitude % 10u));
-				magnitude = static_cast<unsigned_type>(magnitude / 10u);
-			}
-			while (magnitude);
-		}
+		char* const last   = buf + sizeof(buf);
+		char* const digits = write_digits(last, magnitude, val > T{} ? bits_per_digit(format) : 0u);
 
 		const auto len = static_cast<size_t>(last - digits);
 		size_t padding = min_digits > len ? min_digits - len : 0u;
@@ -11356,11 +11465,10 @@ TOML_ANON_NAMESPACE_START
 			if (!relaxed_precision)
 				return write_shortest_double(out, buf + N, val, point_before_exponent);
 		}
-#endif
-
-#if !TOML_FLOAT_CHARCONV
+#else
 		[[maybe_unused]] const impl::default_fenv fenv;
 #endif
+
 		auto decimal = shortest_digits(val);
 		if (relaxed_precision && decimal.count > static_cast<size_t>(relaxed_digits))
 			decimal = rounded_digits(val, relaxed_digits - 1);
@@ -14001,6 +14109,21 @@ TOML_ANON_NAMESPACE_START
 			return { data_ + pos_, end - pos_, continuation };
 		}
 
+		// the bytes from the current one on that are read and known to be valid utf-8
+		TOML_PURE_INLINE_GETTER
+		std::string_view buffered() const noexcept
+		{
+			return { data_ + pos_, valid_ - pos_ };
+		}
+
+		// the next length bytes, which must be ascii and buffered
+		TOML_NODISCARD
+		run_span ascii_run(size_t length) const noexcept
+		{
+			TOML_ASSERT(length <= valid_ - pos_);
+			return { data_ + pos_, length, 0u };
+		}
+
 		TOML_NODISCARD
 		const utf8_codepoint* skip(const run_span& span) noexcept(!TOML_COMPILER_HAS_EXCEPTIONS)
 		{
@@ -14615,6 +14738,18 @@ TOML_ANON_NAMESPACE_START
 		char* end = {};
 		result	  = std::strtod(text, &end);
 		return end == text + text_length && impl::fpclassify(result) != impl::fp_class::pos_inf;
+	}
+
+	template <size_t N>
+	TOML_NODISCARD
+	TOML_INTERNAL_LINKAGE
+	bool chars_to_double(const char (&chars)[N], size_t length, double& result) noexcept
+	{
+#if TOML_FLOAT_CHARCONV
+		if TOML_LIKELY(std::from_chars(chars, chars + length, result).ec == std::errc{})
+			return true;
+#endif
+		return decimal_to_double(chars, length, result);
 	}
 
 #if TOML_LANG_UNRELEASED // toml/issues/562 (hexfloats)
@@ -15267,21 +15402,21 @@ TOML_IMPL_NAMESPACE_START
 			}
 			else if (sequence_value < 0x800u)
 			{
-				str += static_cast<char>((sequence_value >> 6) | 0xC0u);
-				str += static_cast<char>((sequence_value & 0x3Fu) | 0x80u);
+				str.append({ static_cast<char>((sequence_value >> 6) | 0xC0u),
+							 static_cast<char>((sequence_value & 0x3Fu) | 0x80u) });
 			}
 			else if (sequence_value < 0x10000u)
 			{
-				str += static_cast<char>((sequence_value >> 12) | 0xE0u);
-				str += static_cast<char>(((sequence_value >> 6) & 0x3Fu) | 0x80u);
-				str += static_cast<char>((sequence_value & 0x3Fu) | 0x80u);
+				str.append({ static_cast<char>((sequence_value >> 12) | 0xE0u),
+							 static_cast<char>(((sequence_value >> 6) & 0x3Fu) | 0x80u),
+							 static_cast<char>((sequence_value & 0x3Fu) | 0x80u) });
 			}
 			else
 			{
-				str += static_cast<char>((sequence_value >> 18) | 0xF0u);
-				str += static_cast<char>(((sequence_value >> 12) & 0x3Fu) | 0x80u);
-				str += static_cast<char>(((sequence_value >> 6) & 0x3Fu) | 0x80u);
-				str += static_cast<char>((sequence_value & 0x3Fu) | 0x80u);
+				str.append({ static_cast<char>((sequence_value >> 18) | 0xF0u),
+							 static_cast<char>(((sequence_value >> 12) & 0x3Fu) | 0x80u),
+							 static_cast<char>(((sequence_value >> 6) & 0x3Fu) | 0x80u),
+							 static_cast<char>((sequence_value & 0x3Fu) | 0x80u) });
 			}
 			return true;
 		}
@@ -15302,10 +15437,12 @@ TOML_IMPL_NAMESPACE_START
 				case U't': str += '\t'; break;
 				case U'"': str += '"'; break;
 				case U'\\': str += '\\'; break;
+#if TOML_LANG_AT_LEAST(1, 1, 0)
 				case U'e': str += '\x1B'; break;
 
 				// unicode scalar sequences
 				case U'x': [[fallthrough]];
+#endif
 				case U'u': [[fallthrough]];
 				case U'U':
 					return parse_unicode_escape(str);
@@ -15726,11 +15863,7 @@ TOML_IMPL_NAMESPACE_START
 
 			// convert to double
 			double result = {};
-#if TOML_FLOAT_CHARCONV
-			if TOML_LIKELY(std::from_chars(chars, chars + length, result).ec == std::errc{})
-				return result * sign;
-#endif
-			if (decimal_to_double(chars, length, result))
+			if TOML_LIKELY(chars_to_double(chars, length, result))
 				return result * sign;
 
 			set_error_at_and_return_default(begin_pos,
@@ -16058,9 +16191,13 @@ TOML_IMPL_NAMESPACE_START
 			return_if_error({});
 			time result{ hour, minute };
 
-			// ':' (early-exiting is allowed; seconds are optional)
+			// ':' (seconds are optional from toml 1.1.0)
+#if TOML_LANG_AT_LEAST(1, 1, 0)
 			if (is_eof() || is_value_terminator(*cp) || (part_of_datetime && is_match(*cp, U'+', U'-', U'Z', U'z')))
 				return result;
+#else
+			set_error_and_return_if_eof({});
+#endif
 			if (*cp != U':')
 				set_error_and_return_default("expected ':', saw '"sv, *cp, "'"sv);
 			advance_and_return_if_error_or_unexpected_eof({});
@@ -16201,13 +16338,22 @@ TOML_IMPL_NAMESPACE_START
 			return { date_part, time_part, offset };
 		}
 
+		// the three functions below are force-inlined because deep call chains defeat return prediction.
+		// before adding a second call site to one, drop TOML_ALWAYS_INLINE or measure the code size again
+
+		// one call site: parse_value_known_prefixes()
 		TOML_NODISCARD
+		TOML_ALWAYS_INLINE
 		node_ptr parse_array();
 
+		// one call site: parse_value_known_prefixes()
 		TOML_NODISCARD
+		TOML_ALWAYS_INLINE
 		node_ptr parse_inline_table();
 
+		// one call site: parse_value()
 		TOML_NODISCARD
+		TOML_ALWAYS_INLINE
 		node_ptr parse_value_known_prefixes()
 		{
 			return_if_error({});
@@ -16319,80 +16465,132 @@ TOML_IMPL_NAMESPACE_START
 			else
 				return false;
 
+			// the traits each ascii character adds, plus two flags for the scan loop
+			static constexpr unsigned ends_value_bit = 1u << 16;
+			static constexpr unsigned positional_bit = 1u << 17;
+			static constexpr unsigned traits_mask	 = ends_value_bit - 1u;
+			struct ascii_classes
+			{
+				unsigned of[128] = {};
+
+				constexpr ascii_classes() noexcept
+				{
+					for (unsigned c = U'0'; c <= U'9'; c++)
+						of[c] = has_digits;
+					for (const char32_t c : { U'b', U'e', U'o', U'p', U'x' })
+						of[c] = of[c - 32u] = positional_bit;
+					of[U't'] = of[U'T'] = has_t;
+					of[U'z'] = of[U'Z'] = has_z;
+					of[U'+']			= has_plus;
+					of[U'-']			= has_minus;
+					of[U'.']			= has_dot;
+					of[U':']			= has_colon;
+					for (char32_t c = 0; c < 128u; c++)
+						if (is_value_terminator(c))
+							of[c] = ends_value_bit;
+				}
+			};
+			static constexpr ascii_classes classes{};
+
 			// scan the rest of the value to determine the remaining traits
 			auto la				  = reader.lookahead();
-			const auto ends_value = [&]() noexcept { return la.value >= eof_mark || is_value_terminator(la.value); };
-			const auto scan		  = [&]() noexcept(!TOML_COMPILER_HAS_EXCEPTIONS)
+			const auto ends_value = [&]() noexcept
+			{
+				return la.value < 128u ? (classes.of[la.value] & ends_value_bit) != 0u
+									   : la.value >= eof_mark || is_value_terminator(la.value);
+			};
+			const auto scan = [&]() noexcept(!TOML_COMPILER_HAS_EXCEPTIONS)
 			{
 				if (ends_value())
 					return;
 
+				// kept in registers: the scan writes through scanned only once, at the end
+				auto traits		   = static_cast<unsigned>(scanned.traits);
+				auto char_count	   = scanned.char_count;
+				auto advance_count = scanned.advance_count;
+				const auto add	   = [&](char32_t c) noexcept
+				{
+					scanned.chars[char_count] = c;
+					char_count += c != U'_'; // digit separators are not kept
+
+					const auto cls = c < 128u ? classes.of[c] : 0u;
+					traits |= cls & traits_mask;
+					if (!(cls & positional_bit))
+						return;
+					const auto has = [&](unsigned t) noexcept { return (traits & t) != 0u; };
+					switch (static_cast<char32_t>(c | 32u))
+					{
+						case U'b':
+							if (char_count == 2u && has(begins_zero))
+								traits |= has_b;
+							break;
+
+						case U'e':
+							if (char_count > 1u && !has(has_b | has_o | has_p | has_t | has_x | has_z | has_colon)
+								&& (!has(has_plus | has_minus) || has(begins_sign)))
+								traits |= has_e;
+							break;
+
+						case U'o':
+							if (char_count == 2u && has(begins_zero))
+								traits |= has_o;
+							break;
+
+						case U'p':
+							if (has(has_x))
+								traits |= has_p;
+							break;
+
+						case U'x':
+							if ((char_count == 2u && has(begins_zero))
+								|| (char_count == 3u && has(begins_sign) && scanned.chars[1] == U'0'))
+								traits |= has_x;
+							break;
+
+						default: TOML_UNREACHABLE;
+					}
+				};
+
+				// ascii bytes already read are scanned by index, so the loop carries nothing through memory
+				const auto text	 = reader.buffered();
+				const auto start = reader.lookahead().offset;
 				do
 				{
-					if (const auto c = la.value; c != U'_')
+					auto i = static_cast<size_t>(la.offset - start);
+					if (la.count != 1u || la.value >= 128u || i >= text.length())
 					{
-						scanned.chars[scanned.char_count++] = c;
-
-						if (is_decimal_digit(c))
-							scanned.add_trait(has_digits);
-						else if (is_ascii_letter(c))
-						{
-							TOML_ASSERT_ASSUME((c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z'));
-							switch (static_cast<char32_t>(c | 32u))
-							{
-								case U'b':
-									if (scanned.char_count == 2u && scanned.has_any(begins_zero))
-										scanned.add_trait(has_b);
-									break;
-
-								case U'e':
-									if (scanned.char_count > 1u
-										&& scanned.has_none(has_b | has_o | has_p | has_t | has_x | has_z | has_colon)
-										&& (scanned.has_none(has_plus | has_minus) || scanned.has_any(begins_sign)))
-										scanned.add_trait(has_e);
-									break;
-
-								case U'o':
-									if (scanned.char_count == 2u && scanned.has_any(begins_zero))
-										scanned.add_trait(has_o);
-									break;
-
-								case U'p':
-									if (scanned.has_any(has_x))
-										scanned.add_trait(has_p);
-									break;
-
-								case U'x':
-									if ((scanned.char_count == 2u && scanned.has_any(begins_zero))
-										|| (scanned.char_count == 3u && scanned.has_any(begins_sign)
-											&& scanned.chars[1] == U'0'))
-										scanned.add_trait(has_x);
-									break;
-
-								case U't': scanned.add_trait(has_t); break;
-								case U'z': scanned.add_trait(has_z); break;
-								default: break;
-							}
-						}
-						else if (c <= U':')
-						{
-							TOML_ASSERT_ASSUME(c < U'0' || c > U'9');
-							switch (c)
-							{
-								case U'+': scanned.add_trait(has_plus); break;
-								case U'-': scanned.add_trait(has_minus); break;
-								case U'.': scanned.add_trait(has_dot); break;
-								case U':': scanned.add_trait(has_colon); break;
-								default: break;
-							}
-						}
+						add(la.value);
+						reader.step(la);
+						advance_count++;
+						continue;
 					}
 
-					reader.step(la);
-					scanned.advance_count++;
-					scanned.eof_while_scanning = la.value == eof_mark;
+					auto c = la.value;
+					for (;;)
+					{
+						add(c);
+						advance_count++;
+						i++;
+						if (advance_count >= max_value_scan_length || i >= text.length())
+							break;
+						c = static_cast<unsigned char>(text[i]);
+						if (c >= 128u || (classes.of[c] & ends_value_bit))
+							break;
+					}
+					if (i < text.length() && static_cast<unsigned char>(text[i]) < 128u)
+						la = { start + i, 1u, static_cast<unsigned char>(text[i]) };
+					else
+					{
+						la = { start + i - 1u, 1u, U'\0' };
+						reader.step(la);
+					}
 				}
-				while (scanned.advance_count < max_value_scan_length && !ends_value());
+				while (advance_count < max_value_scan_length && !ends_value());
+
+				scanned.traits			   = static_cast<value_traits>(traits);
+				scanned.char_count		   = char_count;
+				scanned.advance_count	   = advance_count;
+				scanned.eof_while_scanning = la.value == eof_mark;
 			};
 			scan();
 
@@ -16760,6 +16958,93 @@ TOML_IMPL_NAMESPACE_START
 			return val;
 		}
 
+		// a decimal integer or float without underscores, read straight from the buffered bytes.
+		// null for anything else, or for a value that doesn't convert, so scanning can deal with it
+		TOML_NODISCARD
+		node_ptr parse_plain_decimal()
+		{
+			const auto text = reader.buffered();
+			if (text.empty())
+				return {};
+			const auto at = [&](size_t i) noexcept
+			{ return static_cast<char32_t>(static_cast<unsigned char>(text[i])); };
+
+			const bool negative	   = at(0) == U'-';
+			const size_t int_begin = is_match(at(0), U'+', U'-') ? 1u : 0u;
+			size_t i			   = int_begin;
+			const auto skip_digits = [&]() noexcept
+			{
+				const auto begin = i;
+				while (i < text.length() && is_decimal_digit(at(i)))
+					i++;
+				return i - begin;
+			};
+
+			const auto int_digits = skip_digits();
+			if (!int_digits || (int_digits > 1u && text[int_begin] == '0'))
+				return {};
+
+			bool is_float = false;
+			if (i < text.length() && text[i] == '.')
+			{
+				i++;
+				if (!skip_digits())
+					return {};
+				is_float = true;
+			}
+			if (i < text.length() && (text[i] == 'e' || text[i] == 'E'))
+			{
+				i++;
+				if (i < text.length() && (text[i] == '+' || text[i] == '-'))
+					i++;
+				if (!skip_digits())
+					return {};
+				is_float = true;
+			}
+
+			// what follows has to be known to end the value, within the length scanning allows
+			if (i >= text.length() || i >= max_value_scan_length || !is_value_terminator(at(i)))
+				return {};
+
+			const auto magnitude = text.substr(int_begin, i - int_begin);
+			node_ptr val;
+			if (is_float)
+			{
+				char chars[max_value_length];
+				std::memcpy(chars, magnitude.data(), magnitude.length());
+
+				double result = {};
+				if (!chars_to_double(chars, magnitude.length(), result))
+					return {};
+				val.reset(new value{ result * (negative ? -1 : 1) });
+			}
+			else
+			{
+				int64_t result = {};
+				if (!digits_to_int64<10>(magnitude, negative, result))
+					return {};
+				val.reset(new value{ result });
+			}
+
+			advance_by<run_class::bare_key>(reader.ascii_run(i));
+			return_if_error({});
+			return val;
+		}
+
+		// keeps the scan buffer out of the frame that recursion repeats
+		TOML_NODISCARD
+		TOML_NEVER_INLINE
+		node_ptr parse_value_by_scanning()
+		{
+			if (auto val = parse_plain_decimal())
+				return val;
+
+			scanned_value scanned;
+			if (!scan_value(scanned))
+				return {};
+			return parse_scanned_value(scanned);
+		}
+
 		TOML_NODISCARD
 		node_ptr parse_value()
 		{
@@ -16797,12 +17082,8 @@ TOML_IMPL_NAMESPACE_START
 			// so scan ahead and collect a set of value 'traits'.
 			if (!val)
 			{
-				scanned_value scanned;
-				if (scan_value(scanned))
-				{
-					val = parse_scanned_value(scanned);
-					return_if_error({});
-				}
+				val = parse_value_by_scanning();
+				return_if_error({});
 			}
 
 			if (!val)
@@ -17074,8 +17355,9 @@ TOML_IMPL_NAMESPACE_START
 				node& matching_node = it->second;
 				if (auto arr = matching_node.as_array(); header.is_table_array && arr && table_arrays.contains(arr))
 				{
-					table& tbl	= arr->emplace_back<table>();
-					tbl.source_ = header.region;
+					table& tbl		 = arr->emplace_back<table>();
+					tbl.source_		 = header.region;
+					arr->source_.end = header.region.end; // headers come in document order
 					return &tbl;
 				}
 
@@ -17283,40 +17565,6 @@ TOML_IMPL_NAMESPACE_START
 			root.source_.end = current_position(1);
 		}
 
-		static void update_region_ends(node& nde) noexcept
-		{
-			const auto type = nde.type();
-			if (type > node_type::array)
-				return;
-
-			if (type == node_type::table)
-			{
-				auto& tbl = node::ref_cast<table>(nde);
-				if (tbl.is_inline()) // inline tables (and all their inline descendants) are already correctly
-									 // terminated
-					return;
-
-				// a table's region stays as its header
-				for (auto&& [k, v] : tbl)
-				{
-					TOML_UNUSED(k);
-					update_region_ends(v);
-				}
-			}
-			else // arrays
-			{
-				auto& arr = node::ref_cast<array>(nde);
-				auto end  = nde.source_.end;
-				for (auto&& v : arr)
-				{
-					update_region_ends(v);
-					if (end < v.source_.end)
-						end = v.source_.end;
-				}
-				nde.source_.end = end;
-			}
-		}
-
 	  public:
 		explicit parser(source_reader&& input) //
 			: reader{ std::move(input) }
@@ -17326,8 +17574,6 @@ TOML_IMPL_NAMESPACE_START
 			land(reader.first());
 			if (cp)
 				parse_document();
-
-			update_region_ends(root);
 		}
 
 		TOML_NODISCARD
@@ -17427,8 +17673,12 @@ TOML_IMPL_NAMESPACE_START
 
 		while (!is_error())
 		{
+#if TOML_LANG_AT_LEAST(1, 1, 0)
 			while (consume_whitespace() || consume_line_break() || consume_comment())
 				continue;
+#else
+			consume_whitespace();
+#endif
 			return_if_error({});
 			set_error_and_return_if_eof({});
 
@@ -17444,24 +17694,27 @@ TOML_IMPL_NAMESPACE_START
 			// closing '}'
 			else if (*cp == U'}')
 			{
+#if !TOML_LANG_AT_LEAST(1, 1, 0)
+				// trailing comma
+				if (!after_kvp && !tbl.empty())
+					set_error_and_return_default("expected key-value pair, saw closing '}' (dangling comma)"sv);
+#endif
 				advance_and_return_if_error({});
 				break;
 			}
 
-			// key-value pair
-			else if (is_string_delimiter(*cp) || is_bare_key_character(*cp))
+			// must be a key-value pair
+			else
 			{
 				if (after_kvp)
 					set_error_and_return_default("expected comma or closing '}', saw '"sv, *cp, "'"sv);
+				if (!is_string_delimiter(*cp) && !is_bare_key_character(*cp))
+					set_error_and_return_default("expected key or closing '}', saw '"sv, *cp, "'"sv);
 				after_kvp = true;
 
 				parse_key_value_pair_and_insert(&tbl);
 				return_if_error({});
 			}
-
-			// ???
-			else
-				set_error_and_return_default("expected key or closing '}', saw '"sv, *cp, "'"sv);
 		}
 
 		return_if_error({});
@@ -17527,6 +17780,13 @@ TOML_ANON_NAMESPACE_START
 		// get size; a pipe has none and is parsed as a stream.
 		// opening with ios::ate would close it again when the seek fails
 		const auto file_size = file.seekg(0, std::ifstream::end).tellg();
+
+#if !TOML_WINDOWS // windows can't open a directory, and ignores a trailing "/."
+		// a directory can look like a pipe or an empty file, and libc++ hides the failure to read it
+		if (file_size <= 0 && std::ifstream{ file_path_str + "/." }.is_open())
+			TOML_PARSE_FILE_ERROR("File could not be read", file_path_str);
+#endif
+
 		if (file_size == -1)
 		{
 			file.clear();
@@ -17666,7 +17926,6 @@ TOML_POP_WARNINGS;
 
 TOML_DISABLE_WARNINGS;
 #include <ostream>
-#include <streambuf>
 TOML_ENABLE_WARNINGS;
 TOML_PUSH_WARNINGS;
 #ifdef _MSC_VER
@@ -17691,81 +17950,64 @@ TOML_IMPL_NAMESPACE_START
 	class formatter_buffer
 	{
 	  private:
-		class chunks final : public std::streambuf
-		{
-		  private:
-			std::ostream* target_;
-			char chars_[4096];
-
-		  protected:
-			int_type overflow(int_type ch) override
-			{
-				flush();
-				if (traits_type::eq_int_type(ch, traits_type::eof()))
-					return traits_type::not_eof(ch);
-				*pptr() = traits_type::to_char_type(ch);
-				pbump(1);
-				return ch;
-			}
-
-			std::streamsize xsputn(const char* str, std::streamsize len) override
-			{
-				if (len > epptr() - pptr())
-				{
-					flush();
-					if (len > epptr() - pptr())
-					{
-						target_->write(str, len);
-						return len;
-					}
-				}
-				traits_type::copy(pptr(), str, static_cast<size_t>(len));
-				pbump(static_cast<int>(len));
-				return len;
-			}
-
-		  public:
-			explicit chunks(std::ostream& target) //
-				: target_{ &target }
-			{
-				setp(chars_, chars_ + sizeof(chars_));
-			}
-
-			void flush()
-			{
-				const auto len = pptr() - pbase();
-				if (!len)
-					return;
-				setp(chars_, chars_ + sizeof(chars_));
-				target_->write(chars_, len);
-			}
-		};
-
 		formatter& formatter_;
-		std::ostream* target_;
-		chunks chunks_;
-		std::ostream stream_;
+		size_t length_ = {};
+		char chars_[4096];
+
+		void append(std::string_view str) noexcept
+		{
+			std::char_traits<char>::copy(chars_ + length_, str.data(), str.length());
+			length_ += str.length();
+		}
+
+		TOML_NEVER_INLINE
+		void flush_and_write(std::string_view str)
+		{
+			flush();
+			if (str.length() > sizeof(chars_))
+				formatter_.stream_->write(str.data(), static_cast<std::streamsize>(str.length()));
+			else
+				append(str);
+		}
 
 	  public:
-		explicit formatter_buffer(formatter& f) //
-			: formatter_{ f },
-			  target_{ f.stream_ },
-			  chunks_{ *f.stream_ },
-			  stream_{ &chunks_ }
+		TOML_NODISCARD_CTOR
+		explicit formatter_buffer(formatter& f) noexcept //
+			: formatter_{ f }
 		{
-			stream_.exceptions(std::ios::badbit);
-			formatter_.stream_ = &stream_;
+			formatter_.buffer_ = this;
 		}
 
 		~formatter_buffer() noexcept
 		{
-			formatter_.stream_ = target_;
+			formatter_.buffer_ = nullptr;
+		}
+
+		void write(char c)
+		{
+			if TOML_UNLIKELY(length_ == sizeof(chars_))
+				flush();
+			chars_[length_++] = c;
+		}
+
+		void write(std::string_view str)
+		{
+			if TOML_LIKELY(str.length() <= sizeof(chars_) - length_)
+				append(str);
+			else
+				flush_and_write(str);
 		}
 
 		void flush()
 		{
-			chunks_.flush();
+			const auto length = length_;
+			if (!length)
+				return;
+			length_ = {};
+			formatter_.stream_->write(chars_, static_cast<std::streamsize>(length));
 		}
+
+		TOML_DELETE_DEFAULTS(formatter_buffer);
 	};
 
 	enum class TOML_CLOSED_FLAGS_ENUM formatted_string_traits : unsigned
@@ -17797,17 +18039,17 @@ TOML_ANON_NAMESPACE_START
 		return out;
 	}
 
-	template <typename T>
+	// the date or time is at buf + 1, which leaves room for the opening quote
 	TOML_INTERNAL_LINKAGE
-	void print_date_or_time(std::ostream & stream, const T& val, format_flags flags)
+	std::string_view quote_date_or_time(char* buf, char* end, format_flags flags) noexcept
 	{
 		if (!(flags & format_flags::quote_dates_and_times))
-		{
-			impl::print_to_stream(stream, val);
-			return;
-		}
+			return { buf + 1, static_cast<size_t>(end - buf) - 1u };
 
-		impl::print_to_stream_bookended(stream, val, !!(flags & format_flags::allow_literal_strings) ? '\'' : '"');
+		const auto quot = !!(flags & format_flags::allow_literal_strings) ? '\'' : '"';
+		*buf			= quot;
+		*end++			= quot;
+		return { buf, static_cast<size_t>(end - buf) };
 	}
 
 	// the format_as flag of the base an integer prints in, or none for decimal
@@ -17835,7 +18077,7 @@ TOML_ANON_NAMESPACE_START
 
 	TOML_CONST_GETTER
 	TOML_INTERNAL_LINKAGE
-	impl::formatted_string_traits ascii_traits(char c) noexcept
+	constexpr impl::formatted_string_traits ascii_traits(char c) noexcept
 	{
 		using impl::formatted_string_traits;
 
@@ -17857,7 +18099,7 @@ TOML_ANON_NAMESPACE_START
 
 	TOML_PURE_GETTER
 	TOML_INTERNAL_LINKAGE
-	std::string_view ascii_escape(char c, bool real_tabs_allowed, bool multi_line) noexcept
+	constexpr std::string_view ascii_escape(char c, bool real_tabs_allowed, bool multi_line) noexcept
 	{
 		switch (c)
 		{
@@ -17873,6 +18115,29 @@ TOML_ANON_NAMESPACE_START
 		}
 	}
 
+	struct ascii_table
+	{
+		unsigned char traits[128]; // formatted_string_traits
+		bool has_escape[128];
+	};
+
+	TOML_CONST_GETTER
+	TOML_INTERNAL_LINKAGE
+	constexpr ascii_table make_ascii_table() noexcept
+	{
+		ascii_table table{};
+		for (unsigned i = 0; i < 128u; i++)
+		{
+			const auto c		= static_cast<char>(i);
+			table.traits[i]		= static_cast<unsigned char>(ascii_traits(c));
+			table.has_escape[i] = !ascii_escape(c, false, false).empty();
+		}
+		return table;
+	}
+
+	TOML_INTERNAL_LINKAGE
+	constexpr ascii_table ascii_bytes = make_ascii_table();
+
 	TOML_PURE_GETTER
 	TOML_INTERNAL_LINKAGE
 	impl::formatted_string_traits scan_string_traits(std::string_view str, impl::string_dialect dialect) noexcept
@@ -17884,17 +18149,14 @@ TOML_ANON_NAMESPACE_START
 		// ascii fast path
 		if (impl::is_ascii(str.data(), str.length()))
 		{
-			static constexpr auto all_ascii_traits =
-				formatted_string_traits::all
-				& ~(formatted_string_traits::non_ascii | formatted_string_traits::malformed);
+			// JSON always uses double quotes. print_escaped_ascii handles the escapes.
+			if (dialect == impl::string_dialect::json)
+				return formatted_string_traits::non_bare;
 
-			for (auto c : str)
-			{
-				traits |= ascii_traits(c);
-				if (traits == all_ascii_traits)
-					break;
-			}
-			return traits;
+			unsigned found = {};
+			for (const auto c : str)
+				found |= ascii_bytes.traits[static_cast<unsigned char>(c)];
+			return static_cast<formatted_string_traits>(found);
 		}
 
 		// unicode slow path
@@ -17938,27 +18200,33 @@ TOML_ANON_NAMESPACE_START
 	}
 
 	TOML_INTERNAL_LINKAGE
-	void print_escaped_ascii(std::ostream & stream, std::string_view str, bool real_tabs_allowed, bool multi_line)
+	void print_escaped_ascii(impl::formatter_buffer & buffer,
+							 std::string_view str,
+							 bool real_tabs_allowed,
+							 bool multi_line)
 	{
 		const char* run		  = str.data();
 		const char* const end = str.data() + str.length();
 		for (auto it = run; it != end; it++)
 		{
+			if TOML_LIKELY(!ascii_bytes.has_escape[static_cast<unsigned char>(*it)])
+				continue;
+
 			const auto escape = ascii_escape(*it, real_tabs_allowed, multi_line);
-			if TOML_LIKELY(escape.empty())
+			if (escape.empty())
 				continue;
 
 			if (run != it)
-				impl::print_to_stream(stream, run, static_cast<size_t>(it - run));
-			impl::print_to_stream(stream, escape);
+				buffer.write({ run, static_cast<size_t>(it - run) });
+			buffer.write(escape);
 			run = it + 1;
 		}
 		if (run != end)
-			impl::print_to_stream(stream, run, static_cast<size_t>(end - run));
+			buffer.write({ run, static_cast<size_t>(end - run) });
 	}
 
 	TOML_INTERNAL_LINKAGE
-	void print_escaped_unicode(std::ostream & stream,
+	void print_escaped_unicode(impl::formatter_buffer & buffer,
 							   std::string_view str,
 							   bool real_tabs_allowed,
 							   bool multi_line,
@@ -17972,7 +18240,7 @@ TOML_ANON_NAMESPACE_START
 		const auto print_run = [&]()
 		{
 			if (run != cp_start)
-				impl::print_to_stream(stream, run, static_cast<size_t>(cp_start - run));
+				buffer.write({ run, static_cast<size_t>(cp_start - run) });
 			run = cp_end;
 		};
 		const auto escape_raw_bytes = [&]()
@@ -17982,7 +18250,7 @@ TOML_ANON_NAMESPACE_START
 			{
 				char escape[6];
 				write_unicode_escape(escape, 'u', static_cast<uint8_t>(*cp_start), 4);
-				impl::print_to_stream(stream, escape, sizeof(escape));
+				buffer.write({ escape, sizeof(escape) });
 			}
 		};
 		for (auto c : str)
@@ -18025,7 +18293,7 @@ TOML_ANON_NAMESPACE_START
 			if (!escape.empty())
 			{
 				print_run();
-				impl::print_to_stream(stream, escape);
+				buffer.write(escape);
 			}
 			cp_start = cp_end;
 		}
@@ -18058,8 +18326,6 @@ TOML_IMPL_NAMESPACE_START
 
 		config_.flags = (config_.flags | constants_->mandatory_flags) & ~constants_->ignored_flags;
 
-		indent_columns_ = config_.indent.length();
-
 		int_format_mask_ = config_.flags
 						 & (format_flags::allow_binary_integers | format_flags::allow_octal_integers
 							| format_flags::allow_hexadecimal_integers);
@@ -18071,6 +18337,7 @@ TOML_IMPL_NAMESPACE_START
 		indent_		   = {};
 		naked_newline_ = true;
 		stream_		   = &stream;
+		buffer_		   = {};
 	}
 
 	TOML_EXTERNAL_LINKAGE
@@ -18085,44 +18352,34 @@ TOML_IMPL_NAMESPACE_START
 		if (naked_newline_ && !force)
 			return;
 
-		print_to_stream(*stream_, '\n');
+		print_unformatted('\n');
 		naked_newline_ = true;
 	}
 
 	TOML_EXTERNAL_LINKAGE
 	void formatter::print_indent()
 	{
-		if (indent_ <= 0)
-			return;
-
-		char buf[128];
-		TOML_ASSERT(config_.indent.length() <= sizeof(buf));
-		size_t len = {};
 		for (int i = 0; i < indent_; i++)
-		{
-			if (sizeof(buf) - len < config_.indent.length())
-			{
-				print_to_stream(*stream_, buf, len);
-				len = {};
-			}
-			std::memcpy(buf + len, config_.indent.data(), config_.indent.length());
-			len += config_.indent.length();
-		}
-		print_to_stream(*stream_, buf, len);
-		naked_newline_ = false;
+			print_unformatted(config_.indent);
 	}
 
 	TOML_EXTERNAL_LINKAGE
 	void formatter::print_unformatted(char c)
 	{
-		print_to_stream(*stream_, c);
+		if TOML_LIKELY(buffer_)
+			buffer_->write(c);
+		else
+			print_to_stream(*stream_, c);
 		naked_newline_ = false;
 	}
 
 	TOML_EXTERNAL_LINKAGE
 	void formatter::print_unformatted(std::string_view str)
 	{
-		print_to_stream(*stream_, str);
+		if TOML_LIKELY(buffer_)
+			buffer_->write(str);
+		else
+			print_to_stream(*stream_, str);
 		naked_newline_ = false;
 	}
 
@@ -18142,6 +18399,14 @@ TOML_IMPL_NAMESPACE_START
 								 bool allow_literal_whitespace,
 								 string_dialect dialect)
 	{
+		if TOML_UNLIKELY(!buffer_)
+		{
+			formatter_buffer buffer{ *this };
+			print_string(str, allow_multi_line, allow_bare, allow_literal_whitespace, dialect);
+			buffer.flush();
+			return;
+		}
+
 		if (str.empty())
 		{
 			print_unformatted(literal_strings_allowed() ? "''"sv : "\"\""sv);
@@ -18207,9 +18472,9 @@ TOML_IMPL_NAMESPACE_START
 			print_unformatted('\n');
 
 		if (!(traits & formatted_string_traits::non_ascii))
-			TOML_ANON_NAMESPACE::print_escaped_ascii(*stream_, str, real_tabs_allowed, multi_line);
+			TOML_ANON_NAMESPACE::print_escaped_ascii(*buffer_, str, real_tabs_allowed, multi_line);
 		else
-			TOML_ANON_NAMESPACE::print_escaped_unicode(*stream_,
+			TOML_ANON_NAMESPACE::print_escaped_unicode(*buffer_,
 													   str,
 													   real_tabs_allowed,
 													   multi_line,
@@ -18231,13 +18496,24 @@ TOML_IMPL_NAMESPACE_START
 		const auto format = TOML_ANON_NAMESPACE::printed_integer_format(*val, val.flags(), int_format_mask_);
 		switch (format)
 		{
-			case value_flags::format_as_binary: print_to_stream(*stream_, "0b"sv); break;
-			case value_flags::format_as_octal: print_to_stream(*stream_, "0o"sv); break;
-			case value_flags::format_as_hexadecimal: print_to_stream(*stream_, "0x"sv); break;
+			case value_flags::format_as_binary: print_unformatted("0b"sv); break;
+			case value_flags::format_as_octal: print_unformatted("0o"sv); break;
+			case value_flags::format_as_hexadecimal: print_unformatted("0x"sv); break;
 			default: break;
 		}
-		print_to_stream(*stream_, *val, format);
-		naked_newline_ = false;
+
+		auto magnitude = static_cast<unsigned long long>(*val);
+		if (*val < 0)
+		{
+			print_unformatted('-');
+			magnitude = 0u - magnitude;
+		}
+
+		char buf[sizeof(magnitude) * CHAR_BIT];
+		char* const end = buf + sizeof(buf);
+		const char* const begin =
+			TOML_ANON_NAMESPACE::write_digits(end, magnitude, TOML_ANON_NAMESPACE::bits_per_digit(format));
+		print_unformatted(std::string_view{ begin, static_cast<size_t>(end - begin) });
 	}
 
 	TOML_EXTERNAL_LINKAGE
@@ -18250,17 +18526,21 @@ TOML_IMPL_NAMESPACE_START
 			case fp_class::pos_inf: inf_nan = constants_->float_pos_inf; break;
 			case fp_class::nan: inf_nan = constants_->float_nan; break;
 			case fp_class::ok:
-				print_to_stream(*stream_, *val, value_flags::none, relaxed_float_precision());
-				naked_newline_ = false;
+			{
+				char buf[32];
+				const auto end = TOML_ANON_NAMESPACE::write_float(buf, *val, relaxed_float_precision(), false);
+				print_unformatted(std::string_view{ buf, static_cast<size_t>(end - buf) });
 				return;
+			}
 			default: TOML_UNREACHABLE;
 		}
 
-		if (!!(config_.flags & format_flags::quote_infinities_and_nans))
-			print_to_stream_bookended(*stream_, inf_nan, '"');
-		else
-			print_to_stream(*stream_, inf_nan);
-		naked_newline_ = false;
+		const bool quoted = !!(config_.flags & format_flags::quote_infinities_and_nans);
+		if (quoted)
+			print_unformatted('"');
+		print_unformatted(inf_nan);
+		if (quoted)
+			print_unformatted('"');
 	}
 
 	TOML_EXTERNAL_LINKAGE
@@ -18272,22 +18552,25 @@ TOML_IMPL_NAMESPACE_START
 	TOML_EXTERNAL_LINKAGE
 	void formatter::print(const value<date>& val)
 	{
-		TOML_ANON_NAMESPACE::print_date_or_time(*stream_, *val, config_.flags);
-		naked_newline_ = false;
+		char buf[64];
+		const auto end = TOML_ANON_NAMESPACE::write_date(buf + 1, *val);
+		print_unformatted(TOML_ANON_NAMESPACE::quote_date_or_time(buf, end, config_.flags));
 	}
 
 	TOML_EXTERNAL_LINKAGE
 	void formatter::print(const value<time>& val)
 	{
-		TOML_ANON_NAMESPACE::print_date_or_time(*stream_, *val, config_.flags);
-		naked_newline_ = false;
+		char buf[64];
+		const auto end = TOML_ANON_NAMESPACE::write_time(buf + 1, *val);
+		print_unformatted(TOML_ANON_NAMESPACE::quote_date_or_time(buf, end, config_.flags));
 	}
 
 	TOML_EXTERNAL_LINKAGE
 	void formatter::print(const value<date_time>& val)
 	{
-		TOML_ANON_NAMESPACE::print_date_or_time(*stream_, *val, config_.flags);
-		naked_newline_ = false;
+		char buf[64];
+		const auto end = TOML_ANON_NAMESPACE::write_date_time(buf + 1, *val);
+		print_unformatted(TOML_ANON_NAMESPACE::quote_date_or_time(buf, end, config_.flags));
 	}
 
 	TOML_EXTERNAL_LINKAGE
@@ -18443,18 +18726,11 @@ TOML_ANON_NAMESPACE_START
 				auto& integer  = static_cast<const value<int64_t>&>(n);
 				const auto val = integer.get();
 
-				unsigned bits_per_digit = {};
-				switch (TOML_ANON_NAMESPACE::printed_integer_format(val, integer.flags(), flags))
-				{
-					case value_flags::format_as_binary: bits_per_digit = 1u; break;
-					case value_flags::format_as_octal: bits_per_digit = 3u; break;
-					case value_flags::format_as_hexadecimal: bits_per_digit = 4u; break;
-					default: break;
-				}
-				if (bits_per_digit)
+				const auto format = TOML_ANON_NAMESPACE::printed_integer_format(val, integer.flags(), flags);
+				if (const auto digit_bits = TOML_ANON_NAMESPACE::bits_per_digit(format))
 				{
 					size_t weight = 3u; // "0x" and the first digit
-					for (auto rest = static_cast<uint64_t>(val) >> bits_per_digit; rest; rest >>= bits_per_digit)
+					for (auto rest = static_cast<uint64_t>(val) >> digit_bits; rest; rest >>= digit_bits)
 						weight++;
 					return weight;
 				}
@@ -18528,7 +18804,7 @@ TOML_ANON_NAMESPACE_START
 			: path_{ &path },
 			  previous_size_{ path.size() }
 		{
-			path.push_back(&k);
+			path_->push_back(&k);
 		}
 
 		// restores instead of popping, as the parser's scopes do (#288)
@@ -18818,15 +19094,11 @@ TOML_NAMESPACE_START
 		if (dump_failed_parse_result())
 			return;
 
+		impl::formatter_buffer buffer{ *this };
 		const auto type = source().type();
 		if (type != node_type::table && type != node_type::array)
-		{
 			print_value(source(), type);
-			return;
-		}
-
-		impl::formatter_buffer buffer{ *this };
-		if (type == node_type::array)
+		else if (type == node_type::array)
 			print(static_cast<const array&>(source()));
 		else if (auto& tbl = static_cast<const table&>(source()); tbl.is_inline())
 			print_inline(tbl);
@@ -18957,13 +19229,6 @@ TOML_NAMESPACE_START
 		if (dump_failed_parse_result())
 			return;
 
-		const auto type = source().type();
-		if (type != node_type::table && type != node_type::array)
-		{
-			print_node(source());
-			return;
-		}
-
 		impl::formatter_buffer buffer{ *this };
 		print_node(source());
 		buffer.flush();
@@ -19000,14 +19265,13 @@ TOML_PUSH_WARNINGS;
 TOML_ANON_NAMESPACE_START
 {
 	TOML_INTERNAL_LINKAGE
-	bool yaml_block_scalar_preserves(std::string_view str) noexcept
+	bool yaml_block_scalar_preserves(std::string_view str, bool unicode_allowed) noexcept
 	{
-		if (str.empty() || str.back() == '\n')
+		if (str.find('\n') == std::string_view::npos || str.back() == '\n')
 			return false;
 
 		impl::utf8_decoder decoder;
-		bool contains_newline = {};
-		bool seen_content	  = {};
+		bool seen_content = {};
 		for (auto c : str)
 		{
 			decoder(c);
@@ -19018,17 +19282,15 @@ TOML_ANON_NAMESPACE_START
 
 			const auto cp = decoder.codepoint;
 			if (cp == U'\n')
-			{
-				contains_newline = true;
 				continue;
-			}
 			// libyaml rejects a block scalar whose content starts with a tab
-			if (((cp == U' ' || cp == U'\t') && !seen_content) || impl::is_nontab_control_character(cp)
+			if (((cp == U' ' || cp == U'\t') && !seen_content) || (!unicode_allowed && cp > U'\x7F')
+				|| impl::is_nontab_control_character(cp)
 				|| impl::is_non_ascii_unprintable(cp, impl::string_dialect::yaml))
 				return false;
 			seen_content = true;
 		}
-		return contains_newline && !decoder.needs_more_input();
+		return !decoder.needs_more_input();
 	}
 
 	TOML_INTERNAL_LINKAGE
@@ -19115,7 +19377,7 @@ TOML_NAMESPACE_START
 	TOML_EXTERNAL_LINKAGE
 	void yaml_formatter::print_yaml_string(const value<std::string>& str)
 	{
-		if (!TOML_ANON_NAMESPACE::yaml_block_scalar_preserves(*str))
+		if (!TOML_ANON_NAMESPACE::yaml_block_scalar_preserves(*str, unicode_strings_allowed()))
 		{
 			print_yaml_scalar(*str);
 			return;
@@ -19240,15 +19502,8 @@ TOML_NAMESPACE_START
 		if (dump_failed_parse_result())
 			return;
 
-		const auto type = source().type();
-		if (type != node_type::table && type != node_type::array)
-		{
-			print_node(source());
-			return;
-		}
-
 		impl::formatter_buffer buffer{ *this };
-		if (type == node_type::table)
+		if (source().type() == node_type::table)
 			decrease_indent(); // so root kvps and tables have the same indent
 		print_node(source());
 		buffer.flush();
