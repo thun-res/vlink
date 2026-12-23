@@ -123,7 +123,17 @@ inline void Client<ReqT, RespT, SecT>::interrupt() {
   if constexpr (kHasResp) {
     if (!this->has_inited()) {
       std::lock_guard lock(futures_->mtx);
-      futures_->promises.clear();
+
+      for (auto* curr = futures_->head; curr != nullptr;) {
+        auto* next = curr->next;
+        curr->prev = nullptr;
+        curr->next = nullptr;
+        curr->promise.reset();
+        curr->settled.store(true, std::memory_order_release);
+        curr = next;
+      }
+
+      futures_->head = nullptr;
     }
   }
 
@@ -288,45 +298,47 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
   static_assert(kHasResp, "async_invoke requires a response type.");
 
   auto pending = std::make_shared<Pending>();
-  std::promise<RespT> pro;
-  auto future = pro.get_future();
+  pending->promise.emplace();
+  auto future = pending->promise->get_future();
   bool ret = false;
 
   {
     std::lock_guard lock(futures_->mtx);
 
     if VUNLIKELY (!this->has_inited()) {
-      pro.set_exception(
+      pending->promise->set_exception(
           std::make_exception_ptr(Exception::RuntimeError("Client async_invoke error (Not initialized)")));
+      pending->promise.reset();
       return future;
     }
 
-    futures_->promises.emplace(pending.get(), std::move(pro));
     pending->state = futures_;
+    pending->prev = nullptr;
+    pending->next = futures_->head;
+
+    if (futures_->head) {
+      futures_->head->prev = pending.get();
+    }
+
+    futures_->head = pending.get();
   }
 
-  auto take_promise = [this, pending = std::move(pending)]() {
-    std::lock_guard lock(futures_->mtx);
-    pending->state.reset();
-    return futures_->promises.extract(pending.get());
-  };
+  auto fail = [&pending](const char* error) {
+    auto pro = pending->take_promise();
 
-  auto fail = [&take_promise](const char* error) {
-    auto entry = take_promise();
-
-    if (!entry.empty()) {
-      entry.mapped().set_exception(std::make_exception_ptr(Exception::RuntimeError(error)));
+    if (pro.has_value()) {
+      pro->set_exception(std::make_exception_ptr(Exception::RuntimeError(error)));
     }
   };
 
-  auto on_response = [this, take_promise](const Bytes* resp_data) {
-    auto entry = take_promise();
+  auto on_response = [this, pending](const Bytes* resp_data) {
+    auto pro = pending->take_promise();
 
-    if VUNLIKELY (entry.empty()) {
+    if VUNLIKELY (!pro.has_value()) {
       return;
     }
 
-    auto& target_pro = entry.mapped();
+    auto& target_pro = *pro;
 
     if constexpr (SecT == SecurityType::kWithSecurity) {
       if VUNLIKELY (!resp_data) {
@@ -375,7 +387,7 @@ inline std::future<RespT> Client<ReqT, RespT, SecT>::async_invoke(const ReqT& re
       ret = call_bytes<true>(req_data, std::move(on_response));
     }
   } catch (...) {
-    take_promise();
+    static_cast<void>(pending->take_promise());
     throw;
   }
 
@@ -423,11 +435,11 @@ inline bool Client<ReqT, RespT, SecT>::deserialize_response(const Bytes& data, R
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
-template <bool ReportFailureT>
-inline bool Client<ReqT, RespT, SecT>::call_bytes(
-    const Bytes& req_data,
-    std::conditional_t<ReportFailureT, Function<void(const Bytes*)>, NodeImpl::MsgCallback>&& callback,
-    std::chrono::milliseconds timeout) {
+template <bool ReportFailureT, typename CallbackT>
+inline bool Client<ReqT, RespT, SecT>::call_bytes(const Bytes& req_data, CallbackT&& callback,
+                                                  std::chrono::milliseconds timeout) {
+  using DecayedCallback = std::decay_t<CallbackT>;
+
   if constexpr (SecT == SecurityType::kWithSecurity) {
     Bytes req_sec_data;
 
@@ -436,60 +448,121 @@ inline bool Client<ReqT, RespT, SecT>::call_bytes(
       return false;
     }
 
-    if VUNLIKELY (!callback) {
+    if constexpr (std::is_same_v<DecayedCallback, std::nullptr_t>) {
       return this->impl_->call(req_sec_data, nullptr, timeout);
-    }
+    } else {
+      if constexpr (std::is_constructible_v<bool, const DecayedCallback&>) {
+        if VUNLIKELY (!callback) {
+          return this->impl_->call(req_sec_data, nullptr, timeout);
+        }
+      }
 
-    return this->impl_->call(
-        req_sec_data,
-        [this, callback = std::move(callback)](const Bytes& resp_data) {
-          Bytes resp_sec_data;
+      return this->impl_->call(
+          req_sec_data,
+          [this, callback = std::forward<CallbackT>(callback)](const Bytes& resp_data) {
+            Bytes resp_sec_data;
 
-          if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(resp_data, resp_sec_data)) {
-            VLOG_T("Client decrypt failed, url: ", this->impl_->url, ".");
+            if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(resp_data, resp_sec_data)) {
+              VLOG_T("Client decrypt failed, url: ", this->impl_->url, ".");
 
-            if constexpr (ReportFailureT) {
-              this->invoke_callback(callback, nullptr);
+              if constexpr (ReportFailureT) {
+                this->invoke_callback(callback, nullptr);
+              }
+
+              return;
             }
 
-            return;
-          }
-
-          if constexpr (ReportFailureT) {
-            this->invoke_callback(callback, &resp_sec_data);
-          } else {
-            this->invoke_callback(callback, resp_sec_data);
-          }
-        },
-        timeout);
+            if constexpr (ReportFailureT) {
+              this->invoke_callback(callback, &resp_sec_data);
+            } else {
+              this->invoke_callback(callback, resp_sec_data);
+            }
+          },
+          timeout);
+    }
   } else {
-    this->impl_->record_before_send(ActionType::kClientRequest, req_data);
-
-    if VUNLIKELY (!callback) {
-      return this->impl_->call(req_data, nullptr, timeout);
+    if VUNLIKELY (this->impl_->is_record_enabled()) {
+      this->impl_->record_before_send(ActionType::kClientRequest, req_data);
     }
 
-    return this->impl_->call(
-        req_data,
-        [this, callback = std::move(callback)](const Bytes& resp_data) {
-          this->impl_->try_record(ActionType::kClientResponse, resp_data);
+    if constexpr (std::is_same_v<DecayedCallback, std::nullptr_t>) {
+      return this->impl_->call(req_data, nullptr, timeout);
+    } else {
+      if constexpr (std::is_constructible_v<bool, const DecayedCallback&>) {
+        if VUNLIKELY (!callback) {
+          return this->impl_->call(req_data, nullptr, timeout);
+        }
+      }
 
-          if constexpr (ReportFailureT) {
-            this->invoke_callback(callback, &resp_data);
-          } else {
-            this->invoke_callback(callback, resp_data);
-          }
-        },
-        timeout);
+      return this->impl_->call(
+          req_data,
+          [this, callback = std::forward<CallbackT>(callback)](const Bytes& resp_data) {
+            if VUNLIKELY (this->impl_->is_record_enabled()) {
+              this->impl_->try_record(ActionType::kClientResponse, resp_data);
+            }
+
+            if constexpr (ReportFailureT) {
+              this->invoke_callback(callback, &resp_data);
+            } else {
+              this->invoke_callback(callback, resp_data);
+            }
+          },
+          timeout);
+    }
   }
 }
 
 template <typename ReqT, typename RespT, SecurityType SecT>
-inline Client<ReqT, RespT, SecT>::Pending::~Pending() {
-  if (state) {
-    std::lock_guard lock(state->mtx);
-    state->promises.erase(this);
+inline void Client<ReqT, RespT, SecT>::Pending::unlink_locked() noexcept {
+  if (next) {
+    next->prev = prev;
   }
+
+  if (prev) {
+    prev->next = next;
+  } else {
+    state->head = next;
+  }
+
+  prev = nullptr;
+  next = nullptr;
+}
+
+template <typename ReqT, typename RespT, SecurityType SecT>
+inline std::optional<std::promise<RespT>> Client<ReqT, RespT, SecT>::Pending::take_promise() noexcept {
+  if (!state || settled.load(std::memory_order_acquire)) {
+    return std::nullopt;
+  }
+
+  std::lock_guard lock(state->mtx);
+
+  if (!promise.has_value()) {
+    return std::nullopt;
+  }
+
+  unlink_locked();
+
+  std::optional<std::promise<RespT>> taken(std::move(*promise));
+  promise.reset();
+  settled.store(true, std::memory_order_release);
+  return taken;
+}
+
+template <typename ReqT, typename RespT, SecurityType SecT>
+inline Client<ReqT, RespT, SecT>::Pending::~Pending() {
+  if (!state || settled.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  std::lock_guard lock(state->mtx);
+
+  if (!promise.has_value()) {
+    return;
+  }
+
+  unlink_locked();
+  promise.reset();
+  settled.store(true, std::memory_order_release);
 }
 
 template <typename ReqT, typename RespT>

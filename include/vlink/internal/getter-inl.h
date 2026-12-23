@@ -451,7 +451,9 @@ inline bool Getter<ValueT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback)
 
       this->invoke_callback(callback, sec_data);
     } else {
-      this->impl_->try_record(ActionType::kGet, data);
+      if VUNLIKELY (this->impl_->is_record_enabled()) {
+        this->impl_->try_record(ActionType::kGet, data);
+      }
 
       this->invoke_callback(callback, data);
     }

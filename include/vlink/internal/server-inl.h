@@ -292,7 +292,9 @@ inline bool Server<ReqT, RespT, SecT>::listen_bytes(bool is_sync, NodeImpl::ReqR
 
             this->invoke_callback(callback, req_id, sec_req_data, resp_data);
           } else {
-            this->impl_->try_record(ActionType::kServerRequest, req_data);
+            if VUNLIKELY (this->impl_->is_record_enabled()) {
+              this->impl_->try_record(ActionType::kServerRequest, req_data);
+            }
 
             this->invoke_callback(callback, req_id, req_data, resp_data);
           }
@@ -347,7 +349,9 @@ inline bool Server<ReqT, RespT, SecT>::reply_bytes(uint64_t req_id, const Bytes&
 
     return this->impl_->reply(req_id, sec_resp_data, is_sync);
   } else {
-    this->impl_->record_before_send(ActionType::kServerResponse, resp_data);
+    if VUNLIKELY (this->impl_->is_record_enabled()) {
+      this->impl_->record_before_send(ActionType::kServerResponse, resp_data);
+    }
 
     return this->impl_->reply(req_id, resp_data, is_sync);
   }

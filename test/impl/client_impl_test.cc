@@ -30,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <string_view>
 #include <thread>
 
 #include "../common_test.h"
@@ -97,6 +98,53 @@ struct ReplyTransport final : Transport {
   friend std::ostream& operator<<(std::ostream& out, const ReplyTransport&) { return out << "reply"; }
 };
 
+struct ConcurrentFailTransport final : Transport {
+  VLINK_ALLOW_IMPL_TYPE(kClient)
+
+  std::thread* worker{nullptr};
+
+  explicit ConcurrentFailTransport(std::thread& target_worker) : worker(&target_worker) {}
+
+  bool is_valid() const override { return true; }
+
+  std::unique_ptr<ClientImpl> create_client() const override {
+    struct Writer final : TestClientImpl {
+      std::thread* worker{nullptr};
+
+      explicit Writer(std::thread* target_worker) : TestClientImpl(InitState::kIdle), worker(target_worker) {}
+
+      bool call(const Bytes& request, MsgCallback&& reply, std::chrono::milliseconds) override {
+        auto barrier = std::make_shared<std::atomic<int>>(0);
+        Bytes copy(request);
+
+        *worker = std::thread([barrier, payload = std::move(copy), callback = std::move(reply)]() mutable {
+          barrier->fetch_add(1, std::memory_order_acq_rel);
+
+          while (barrier->load(std::memory_order_acquire) < 2) {
+            std::this_thread::yield();
+          }
+
+          callback(payload);
+        });
+
+        barrier->fetch_add(1, std::memory_order_acq_rel);
+
+        while (barrier->load(std::memory_order_acquire) < 2) {
+          std::this_thread::yield();
+        }
+
+        return false;
+      }
+    };
+
+    return std::make_unique<Writer>(worker);
+  }
+
+  friend std::ostream& operator<<(std::ostream& out, const ConcurrentFailTransport&) {
+    return out << "concurrent_fail";
+  }
+};
+
 }  // namespace
 
 TEST_SUITE("impl-ClientImpl") {
@@ -131,6 +179,28 @@ TEST_SUITE("impl-ClientImpl") {
     auto future = client.async_invoke(request);
     REQUIRE(future.wait_for(0ms) == std::future_status::ready);
     CHECK(future.get() == request);
+  }
+
+  TEST_CASE("async_invoke safely races concurrent early reply against send failure") {
+    std::thread worker;
+    Client<int, int> client(ConcurrentFailTransport{worker});
+
+    for (int i = 0; i < 32; ++i) {
+      auto future = client.async_invoke(100 + i);
+
+      if (worker.joinable()) {
+        worker.join();
+      }
+
+      REQUIRE(future.wait_for(1000ms) == std::future_status::ready);
+
+      try {
+        const int value = future.get();
+        CHECK_EQ(value, 100 + i);
+      } catch (const Exception::RuntimeError& err) {
+        CHECK_NE(std::string_view(err.what()).find("Failed to call"), std::string_view::npos);
+      }
+    }
   }
 
   TEST_CASE("async_invoke delivers a response decoder exception through its future") {

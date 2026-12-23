@@ -205,7 +205,9 @@ inline void Setter<ValueT, SecT>::write_bytes(const Bytes& data) {
 
     this->impl_->write(sec_data);
   } else {
-    this->impl_->record_before_send(ActionType::kSet, data);
+    if VUNLIKELY (this->impl_->is_record_enabled()) {
+      this->impl_->record_before_send(ActionType::kSet, data);
+    }
 
     this->impl_->write(data);
   }

@@ -99,6 +99,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -106,7 +107,6 @@
 #include <optional>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 
 #include "./base/functional.h"
 #include "./impl/client_impl.h"
@@ -191,7 +191,7 @@ class Client : public Node<ClientImpl, SecT> {
    *
    * @details
    * Required to drain any in-flight @c async_invoke() promises before this
-   * object's locks and maps are destroyed.
+   * object's locks and pending list are destroyed.
    */
   ~Client() override;
 
@@ -316,21 +316,27 @@ class Client : public Node<ClientImpl, SecT> {
 
   bool deserialize_response(const Bytes& data, RespT& response);
 
-  template <bool ReportFailureT = false>
-  bool call_bytes(
-      const Bytes& req_data,
-      std::conditional_t<ReportFailureT, Function<void(const Bytes*)>, NodeImpl::MsgCallback>&& callback = nullptr,
-      std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
+  template <bool ReportFailureT = false, typename CallbackT = std::nullptr_t>
+  bool call_bytes(const Bytes& req_data, CallbackT&& callback = nullptr,
+                  std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
 
   struct Pending;
 
   struct FutureState final {
     std::mutex mtx;
-    std::unordered_map<Pending*, std::promise<RespT>> promises;
+    Pending* head{nullptr};
   };
 
   struct Pending final {
     std::shared_ptr<FutureState> state;
+    Pending* prev{nullptr};
+    Pending* next{nullptr};
+    std::atomic_bool settled{false};
+    std::optional<std::promise<RespT>> promise;
+
+    void unlink_locked() noexcept;
+
+    [[nodiscard]] std::optional<std::promise<RespT>> take_promise() noexcept;
 
     ~Pending();
   };
