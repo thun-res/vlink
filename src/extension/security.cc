@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -71,6 +72,7 @@ namespace vlink {
 [[maybe_unused]] static constexpr size_t kReplayPeerMax = 1024U;
 [[maybe_unused]] static constexpr char kAadDomain[] = "vlink-security-v2";
 [[maybe_unused]] static constexpr size_t kAadDomainSize = sizeof(kAadDomain) - 1U;
+[[maybe_unused]] static constexpr size_t kAadStackBufferSize = 256U;
 
 #ifdef RSA_PSS_SALTLEN_DIGEST
 [[maybe_unused]] static constexpr int kRsaPssSaltLenDigest = RSA_PSS_SALTLEN_DIGEST;
@@ -85,10 +87,23 @@ struct ReplayWindow final {
 
 using PeerReplayMap = std::map<uint64_t, ReplayWindow>;
 
+struct PeerReplayState final {
+  PeerReplayMap peers;
+  uint64_t cached_sender_id{0};
+  ReplayWindow* cached_window{nullptr};
+  bool peer_limit_reported{false};
+
+  void clear() noexcept {
+    peers.clear();
+    cached_sender_id = 0U;
+    cached_window = nullptr;
+    peer_limit_reported = false;
+  }
+};
+
 struct SymmetricKeySlot final {
   Bytes key;
-  PeerReplayMap peers;
-  bool peer_limit_reported{false};
+  PeerReplayState replay;
 };
 
 struct EnvelopeHeader final {
@@ -101,11 +116,9 @@ struct EnvelopeHeader final {
 };
 
 struct AadParts final {
-  const std::string* context{nullptr};
+  const Bytes* prefix{nullptr};
   const uint8_t* header{nullptr};
   size_t header_len{0};
-  const uint8_t* extra{nullptr};
-  size_t extra_len{0};
 };
 
 struct DigestScrub final {
@@ -192,20 +205,30 @@ static bool accept_replay(ReplayWindow& replay, uint64_t seq, uint32_t window_bi
   }
 
   const auto slot_count = static_cast<uint64_t>(word_count * 64U);
+  const bool power_of_two = (slot_count & (slot_count - 1U)) == 0U;
+  const uint64_t slot_mask = slot_count - 1U;
 
-  auto clear_seq = [&replay, slot_count](uint64_t value) {
-    const auto bit = value % slot_count;
-    replay.words[static_cast<size_t>(bit / 64U)] &= ~(uint64_t{1} << (bit % 64U));
+  auto slot_index = [slot_count, power_of_two, slot_mask](uint64_t value) -> uint64_t {
+    if VLIKELY (power_of_two) {
+      return value & slot_mask;
+    }
+
+    return value % slot_count;
   };
 
-  auto test_seq = [&replay, slot_count](uint64_t value) -> bool {
-    const auto bit = value % slot_count;
-    return (replay.words[static_cast<size_t>(bit / 64U)] & (uint64_t{1} << (bit % 64U))) != 0U;
+  auto clear_seq = [&replay, &slot_index](uint64_t value) {
+    const auto bit = slot_index(value);
+    replay.words[static_cast<size_t>(bit >> 6U)] &= ~(uint64_t{1} << (bit & 63U));
   };
 
-  auto set_seq = [&replay, slot_count](uint64_t value) {
-    const auto bit = value % slot_count;
-    replay.words[static_cast<size_t>(bit / 64U)] |= uint64_t{1} << (bit % 64U);
+  auto test_seq = [&replay, &slot_index](uint64_t value) -> bool {
+    const auto bit = slot_index(value);
+    return (replay.words[static_cast<size_t>(bit >> 6U)] & (uint64_t{1} << (bit & 63U))) != 0U;
+  };
+
+  auto set_seq = [&replay, &slot_index](uint64_t value) {
+    const auto bit = slot_index(value);
+    replay.words[static_cast<size_t>(bit >> 6U)] |= uint64_t{1} << (bit & 63U);
   };
 
   if VLIKELY (seq > replay.highest) {
@@ -235,8 +258,7 @@ static bool accept_replay(ReplayWindow& replay, uint64_t seq, uint32_t window_bi
   return true;
 }
 
-static bool accept_peer_replay(PeerReplayMap& peers, bool& peer_limit_reported, uint64_t sender_id, uint64_t seq,
-                               uint32_t window_bits) {
+static bool accept_peer_replay(PeerReplayState& state, uint64_t sender_id, uint64_t seq, uint32_t window_bits) {
   if (window_bits == 0U) {
     return true;
   }
@@ -245,22 +267,32 @@ static bool accept_peer_replay(PeerReplayMap& peers, bool& peer_limit_reported, 
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  auto peer_iter = peers.find(sender_id);
+  ReplayWindow* window = nullptr;
 
-  if (peer_iter == peers.end()) {
-    if VUNLIKELY (peers.size() >= kReplayPeerMax) {
-      if VUNLIKELY (!peer_limit_reported) {
-        VLOG_W("Security: replay peer limit reached; rejecting new sender identities.");
-        peer_limit_reported = true;
+  if VLIKELY (state.cached_window != nullptr && state.cached_sender_id == sender_id) {
+    window = state.cached_window;
+  } else {
+    auto peer_iter = state.peers.find(sender_id);
+
+    if (peer_iter == state.peers.end()) {
+      if VUNLIKELY (state.peers.size() >= kReplayPeerMax) {
+        if VUNLIKELY (!state.peer_limit_reported) {
+          VLOG_W("Security: replay peer limit reached; rejecting new sender identities.");
+          state.peer_limit_reported = true;
+        }
+
+        return false;
       }
 
-      return false;
+      peer_iter = state.peers.try_emplace(sender_id).first;
     }
 
-    peer_iter = peers.try_emplace(sender_id).first;
+    window = &peer_iter->second;
+    state.cached_sender_id = sender_id;
+    state.cached_window = window;
   }
 
-  return accept_replay(peer_iter->second, seq, window_bits);
+  return accept_replay(*window, seq, window_bits);
 }
 
 static bool write_envelope_header(uint8_t mode, uint64_t sender_id, uint64_t seq, const uint8_t* nonce, uint8_t* dst,
@@ -351,10 +383,28 @@ static Bytes build_aad(const std::string& context, const uint8_t* header, size_t
   return out;
 }
 
+static bool build_aad_prefix(const std::string& context, Bytes& out) noexcept {
+  const size_t total = kAadDomainSize + sizeof(uint16_t) + context.size();
+  out = Bytes::create(total);
+
+  if VUNLIKELY (out.data() == nullptr) {
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  uint8_t* dst = out.data();
+  std::memcpy(dst, kAadDomain, kAadDomainSize);
+  write_u16_le(dst + kAadDomainSize, static_cast<uint16_t>(context.size()));
+
+  if (!context.empty()) {
+    copy_string_bytes(dst + kAadDomainSize + sizeof(uint16_t), context);
+  }
+
+  return true;
+}
+
 static bool aad_parts_valid(const AadParts& aad) noexcept {
-  return aad.context != nullptr && aad.context->size() <= 0xFFFFU && aad.header != nullptr && aad.header_len > 0U &&
-         size_fits_int(kAadDomainSize) && size_fits_int(sizeof(uint16_t)) && size_fits_int(aad.context->size()) &&
-         size_fits_int(aad.header_len) && size_fits_int(aad.extra_len) && (aad.extra_len == 0U || aad.extra != nullptr);
+  return aad.prefix != nullptr && !aad.prefix->empty() && aad.header != nullptr && aad.header_len > 0U &&
+         size_fits_int(aad.prefix->size()) && size_fits_int(aad.header_len);
 }
 
 static bool encrypt_aad_chunk(EVP_CIPHER_CTX* ctx, const uint8_t* data, size_t size) noexcept {
@@ -382,14 +432,19 @@ static bool encrypt_aad_parts(EVP_CIPHER_CTX* ctx, const AadParts& aad) noexcept
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  uint8_t context_len[sizeof(uint16_t)] = {};
-  write_u16_le(context_len, static_cast<uint16_t>(aad.context->size()));
+  const size_t prefix_size = aad.prefix->size();
+  const size_t total_size = prefix_size + aad.header_len;
 
-  if VUNLIKELY (!encrypt_aad_chunk(ctx, reinterpret_cast<const uint8_t*>(kAadDomain), kAadDomainSize) ||
-                !encrypt_aad_chunk(ctx, context_len, sizeof(context_len)) ||
-                !encrypt_aad_chunk(ctx, reinterpret_cast<const uint8_t*>(aad.context->data()), aad.context->size()) ||
-                !encrypt_aad_chunk(ctx, aad.header, aad.header_len) ||
-                !encrypt_aad_chunk(ctx, aad.extra, aad.extra_len)) {
+  if VLIKELY (total_size <= kAadStackBufferSize) {
+    uint8_t combined[kAadStackBufferSize];
+    std::memcpy(combined, aad.prefix->data(), prefix_size);
+    std::memcpy(combined + prefix_size, aad.header, aad.header_len);
+
+    return encrypt_aad_chunk(ctx, combined, total_size);
+  }
+
+  if VUNLIKELY (!encrypt_aad_chunk(ctx, aad.prefix->data(), prefix_size) ||
+                !encrypt_aad_chunk(ctx, aad.header, aad.header_len)) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
@@ -401,14 +456,19 @@ static bool decrypt_aad_parts(EVP_CIPHER_CTX* ctx, const AadParts& aad) noexcept
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  uint8_t context_len[sizeof(uint16_t)] = {};
-  write_u16_le(context_len, static_cast<uint16_t>(aad.context->size()));
+  const size_t prefix_size = aad.prefix->size();
+  const size_t total_size = prefix_size + aad.header_len;
 
-  if VUNLIKELY (!decrypt_aad_chunk(ctx, reinterpret_cast<const uint8_t*>(kAadDomain), kAadDomainSize) ||
-                !decrypt_aad_chunk(ctx, context_len, sizeof(context_len)) ||
-                !decrypt_aad_chunk(ctx, reinterpret_cast<const uint8_t*>(aad.context->data()), aad.context->size()) ||
-                !decrypt_aad_chunk(ctx, aad.header, aad.header_len) ||
-                !decrypt_aad_chunk(ctx, aad.extra, aad.extra_len)) {
+  if VLIKELY (total_size <= kAadStackBufferSize) {
+    uint8_t combined[kAadStackBufferSize];
+    std::memcpy(combined, aad.prefix->data(), prefix_size);
+    std::memcpy(combined + prefix_size, aad.header, aad.header_len);
+
+    return decrypt_aad_chunk(ctx, combined, total_size);
+  }
+
+  if VUNLIKELY (!decrypt_aad_chunk(ctx, aad.prefix->data(), prefix_size) ||
+                !decrypt_aad_chunk(ctx, aad.header, aad.header_len)) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
@@ -1017,7 +1077,7 @@ static bool install_symmetric_key(SymmetricKeySlot& slot, const std::string& key
   }
 
   slot.key = std::move(derived);
-  slot.peers.clear();
+  slot.replay.clear();
 
   return true;
 }
@@ -1041,7 +1101,7 @@ static bool install_built_in_default_slot(SymmetricKeySlot& slot) {
   }
 
   slot.key = std::move(derived);
-  slot.peers.clear();
+  slot.replay.clear();
 
   return true;
 }
@@ -1095,7 +1155,7 @@ static void cleanse_symmetric_key(SymmetricKeySlot& slot) noexcept {
   }
 
   slot.key.clear();
-  slot.peers.clear();
+  slot.replay.clear();
 }
 
 static void cleanse_string(std::string& value) noexcept {
@@ -1134,8 +1194,12 @@ struct Security::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
   mutable std::mutex mtx;
   Security::Config config;
   bool aad_context_valid{true};
+  bool configured{false};
+  bool encrypt_capable{false};
+  bool decrypt_capable{false};
 
 #ifdef VLINK_ENABLE_SECURITY
+  Bytes aad_prefix;
   SymmetricKeySlot symmetric_key;
   EvpCipherCtxPtr sym_encrypt_ctx;
   EvpCipherCtxPtr sym_decrypt_ctx;
@@ -1143,8 +1207,7 @@ struct Security::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
   uint64_t sender_id{0};
   std::array<uint8_t, kAesNonceSize> nonce_base{};
   bool nonce_ready{false};
-  PeerReplayMap asym_peers;
-  bool asym_peer_limit_reported{false};
+  PeerReplayState asym_replay;
   EvpPkeyPtr public_key;
   EvpPkeyPtr private_key;
   EvpPkeyPtr signing_key;
@@ -1277,6 +1340,8 @@ Security::Security(Config&& cfg) : impl_(std::make_unique<Impl>()) {
 
   if VUNLIKELY (!impl_->aad_context_valid) {
     VLOG_W("Security: rejected aad_context: context exceeds 65535 bytes");
+  } else if VUNLIKELY (!build_aad_prefix(impl_->config.advanced.aad_context, impl_->aad_prefix)) {
+    VLOG_E("Security: failed to allocate aad_prefix");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   if (!had_explicit_security_field) {
@@ -1333,6 +1398,31 @@ Security::Security(Config&& cfg) : impl_(std::make_unique<Impl>()) {
     VLOG_W(
         "Security: ignoring built-in algorithm fields (VLINK_ENABLE_SECURITY off); "
         "only Config::encrypt_callback / decrypt_callback will function.");
+  }
+#endif
+
+  const bool has_custom =
+      static_cast<bool>(impl_->config.encrypt_callback) && static_cast<bool>(impl_->config.decrypt_callback);
+  impl_->configured = has_custom;
+  impl_->encrypt_capable = has_custom;
+  impl_->decrypt_capable = has_custom;
+
+#ifdef VLINK_ENABLE_SECURITY
+  const bool has_sym = !impl_->aad_prefix.empty() && impl_->symmetric_key.key.size() >= kAesKeySize &&
+                       impl_->symmetric_key.key.data() != nullptr;
+
+  if (impl_->aad_context_valid) {
+    if (has_sym || impl_->public_key || impl_->private_key) {
+      impl_->configured = true;
+    }
+
+    if (has_sym || impl_->public_key) {
+      impl_->encrypt_capable = true;
+    }
+
+    if ((!impl_->verify_key && has_sym) || impl_->private_key) {
+      impl_->decrypt_capable = true;
+    }
   }
 #endif
 }
@@ -1510,6 +1600,11 @@ bool Security::encrypt(const Bytes& in, Bytes& out) {
 
   auto* key_slot = &impl_->symmetric_key;
 
+  if VUNLIKELY (impl_->aad_prefix.empty()) {
+    VLOG_E("Security::encrypt aad_prefix is unavailable");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
   if VUNLIKELY (key_slot->key.size() < kAesKeySize || key_slot->key.data() == nullptr) {
     VLOG_W("Security::encrypt no symmetric key installed; construct with a usable Config");
     return false;
@@ -1537,7 +1632,7 @@ bool Security::encrypt(const Bytes& in, Bytes& out) {
 
   uint8_t* cipher_dst = out.data() + kEnvelopeFixedHeaderSize;
   uint8_t* tag_dst = cipher_dst + in.size();
-  const AadParts aad{&impl_->config.advanced.aad_context, out.data(), kEnvelopeFixedHeaderSize};
+  const AadParts aad{&impl_->aad_prefix, out.data(), kEnvelopeFixedHeaderSize};
 
   EVP_CIPHER_CTX* enc_ctx = ensure_gcm_ctx(impl_->sym_encrypt_ctx, key_slot->key.data(), true);
 
@@ -1685,7 +1780,7 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
       return false;
     }
 
-    if VUNLIKELY (!accept_peer_replay(impl_->asym_peers, impl_->asym_peer_limit_reported, header.sender_id, header.seq,
+    if VUNLIKELY (!accept_peer_replay(impl_->asym_replay, header.sender_id, header.seq,
                                       impl_->config.advanced.replay_window)) {
       OPENSSL_cleanse(plain.data(), plain.size());
       return false;
@@ -1704,6 +1799,11 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
 
     auto* key_slot = &impl_->symmetric_key;
 
+    if VUNLIKELY (impl_->aad_prefix.empty()) {
+      VLOG_E("Security::decrypt aad_prefix is unavailable");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return false;                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
     if VUNLIKELY (key_slot->key.size() < kAesKeySize || key_slot->key.data() == nullptr) {
       VLOG_W("Security::decrypt no symmetric key installed");
       return false;
@@ -1716,7 +1816,7 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
     const size_t cipher_len = in.size() - header.size - kAesTagSize;
     const uint8_t* cipher = src + header.size;
     const uint8_t* tag = cipher + cipher_len;
-    const AadParts aad{&impl_->config.advanced.aad_context, src, header.size};
+    const AadParts aad{&impl_->aad_prefix, src, header.size};
 
     Bytes plain = Bytes::create(cipher_len);
 
@@ -1737,7 +1837,7 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
       return false;
     }
 
-    if VUNLIKELY (!accept_peer_replay(key_slot->peers, key_slot->peer_limit_reported, header.sender_id, header.seq,
+    if VUNLIKELY (!accept_peer_replay(key_slot->replay, header.sender_id, header.seq,
                                       impl_->config.advanced.replay_window)) {
       OPENSSL_cleanse(plain.data(), plain.size());
       return false;
@@ -1759,78 +1859,10 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
 #endif
 }
 
-bool Security::is_configured() const noexcept {
-  std::lock_guard lock(impl_->mtx);
+bool Security::is_configured() const noexcept { return impl_->configured; }
 
-#ifdef VLINK_ENABLE_SECURITY
+bool Security::can_encrypt() const noexcept { return impl_->encrypt_capable; }
 
-  if (impl_->aad_context_valid) {
-    if (impl_->symmetric_key.key.size() >= kAesKeySize && impl_->symmetric_key.key.data() != nullptr) {
-      return true;
-    }
-
-    if (impl_->public_key || impl_->private_key) {
-      return true;
-    }
-  }
-#endif
-
-  if (impl_->config.encrypt_callback && impl_->config.decrypt_callback) {
-    return true;
-  }
-
-  return false;
-}
-
-bool Security::can_encrypt() const noexcept {
-  std::lock_guard lock(impl_->mtx);
-
-  if (impl_->config.encrypt_callback && impl_->config.decrypt_callback) {
-    return true;
-  }
-
-#ifdef VLINK_ENABLE_SECURITY
-
-  if VUNLIKELY (!impl_->aad_context_valid) {
-    return false;
-  }
-
-  if (impl_->symmetric_key.key.size() >= kAesKeySize && impl_->symmetric_key.key.data() != nullptr) {
-    return true;
-  }
-
-  if (impl_->public_key) {
-    return true;
-  }
-#endif
-
-  return false;
-}
-
-bool Security::can_decrypt() const noexcept {
-  std::lock_guard lock(impl_->mtx);
-
-  if (impl_->config.encrypt_callback && impl_->config.decrypt_callback) {
-    return true;
-  }
-
-#ifdef VLINK_ENABLE_SECURITY
-
-  if VUNLIKELY (!impl_->aad_context_valid) {
-    return false;
-  }
-
-  if (!impl_->verify_key && impl_->symmetric_key.key.size() >= kAesKeySize &&
-      impl_->symmetric_key.key.data() != nullptr) {
-    return true;
-  }
-
-  if (impl_->private_key) {
-    return true;
-  }
-#endif
-
-  return false;
-}
+bool Security::can_decrypt() const noexcept { return impl_->decrypt_capable; }
 
 }  // namespace vlink
