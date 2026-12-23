@@ -30,6 +30,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -46,6 +47,40 @@ static constexpr uint8_t kUtf16BomBig[] = {0xFE, 0xFF};
 static constexpr uint8_t kUtf16BomLittle[] = {0xFF, 0xFE};
 static constexpr size_t kUtf16UnitSize = 2U;
 static constexpr size_t kHeaderSize = 16U;
+
+static uint16_t bswap16(uint16_t value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_bswap16(value);
+#elif defined(_MSC_VER)
+  return _byteswap_ushort(value);
+#else
+  return static_cast<uint16_t>((value >> 8U) | (value << 8U));
+#endif
+}
+
+static uint32_t bswap32(uint32_t value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_bswap32(value);
+#elif defined(_MSC_VER)
+  return _byteswap_ulong(value);
+#else
+  return ((value & 0x000000FFU) << 24U) | ((value & 0x0000FF00U) << 8U) | ((value & 0x00FF0000U) >> 8U) |
+         ((value & 0xFF000000U) >> 24U);
+#endif
+}
+
+static uint64_t bswap64(uint64_t value) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_bswap64(value);
+#elif defined(_MSC_VER)
+  return _byteswap_uint64(value);
+#else
+  return ((value & UINT64_C(0x00000000000000FF)) << 56U) | ((value & UINT64_C(0x000000000000FF00)) << 40U) |
+         ((value & UINT64_C(0x0000000000FF0000)) << 24U) | ((value & UINT64_C(0x00000000FF000000)) << 8U) |
+         ((value & UINT64_C(0x000000FF00000000)) >> 8U) | ((value & UINT64_C(0x0000FF0000000000)) >> 24U) |
+         ((value & UINT64_C(0x00FF000000000000)) >> 40U) | ((value & UINT64_C(0xFF00000000000000)) >> 56U);
+#endif
+}
 
 template <size_t WidthT>
 static void swap_array(uint8_t* dest, const uint8_t* data, size_t size) noexcept {
@@ -106,11 +141,11 @@ static void swap_array(uint8_t* dest, const uint8_t* data, size_t size) noexcept
     std::memcpy(&value, data + i, WidthT);
 
     if constexpr (WidthT == 2U) {
-      value = __builtin_bswap16(value);
+      value = bswap16(value);
     } else if constexpr (WidthT == 4U) {
-      value = __builtin_bswap32(value);
+      value = bswap32(value);
     } else {
-      value = __builtin_bswap64(value);
+      value = bswap64(value);
     }
 
     std::memcpy(dest + i, &value, WidthT);
@@ -198,12 +233,54 @@ bool Writer::append_unsigned(uint64_t value, size_t width, Endian endian) noexce
     return false;
   }
 
-  for (size_t index = 0; index < width; ++index) {
-    const size_t shift = (endian == Endian::kBig ? width - index - 1U : index) * 8U;
+  if (!data_) {
+    position_ += width;
+    return true;
+  }
 
-    if (data_) {
-      data_[position_ + index] = static_cast<uint8_t>((value >> shift) & 0xFFU);
+  const bool swap = (endian == Endian::kBig) != Bytes::is_big_endian();
+
+  switch (width) {
+    case 1U:
+      data_[position_] = static_cast<uint8_t>(value);
+      break;
+    case 2U: {
+      auto raw = static_cast<uint16_t>(value);
+
+      if (swap) {
+        raw = bswap16(raw);
+      }
+
+      std::memcpy(data_ + position_, &raw, sizeof(raw));
+      break;
     }
+    case 4U: {
+      auto raw = static_cast<uint32_t>(value);
+
+      if (swap) {
+        raw = bswap32(raw);
+      }
+
+      std::memcpy(data_ + position_, &raw, sizeof(raw));
+      break;
+    }
+    case 8U: {
+      uint64_t raw = value;
+
+      if (swap) {
+        raw = bswap64(raw);
+      }
+
+      std::memcpy(data_ + position_, &raw, sizeof(raw));
+      break;
+    }
+    default:
+      for (size_t index = 0; index < width; ++index) {
+        const size_t shift = (endian == Endian::kBig ? width - index - 1U : index) * 8U;
+        data_[position_ + index] = static_cast<uint8_t>((value >> shift) & 0xFFU);
+      }
+
+      break;
   }
 
   position_ += width;
@@ -241,9 +318,24 @@ bool Writer::end_length_delimited(size_t length_position, size_t data_position, 
   }
 
   if (data_) {
-    for (size_t index = 0U; index < width; ++index) {
-      const size_t shift = (width - index - 1U) * 8U;
-      data_[length_position + index] = static_cast<uint8_t>((byte_length >> shift) & 0xFFU);
+    if (width == 4U) {
+      auto raw = static_cast<uint32_t>(byte_length);
+
+      if (!Bytes::is_big_endian()) {
+        raw = bswap32(raw);
+      }
+
+      std::memcpy(data_ + length_position, &raw, sizeof(raw));
+    } else if (width == 2U) {
+      auto raw = static_cast<uint16_t>(byte_length);
+
+      if (!Bytes::is_big_endian()) {
+        raw = bswap16(raw);
+      }
+
+      std::memcpy(data_ + length_position, &raw, sizeof(raw));
+    } else {
+      data_[length_position] = static_cast<uint8_t>(byte_length);
     }
   }
 
@@ -320,11 +412,39 @@ bool Reader::read_unsigned(uint64_t& value, size_t width, Endian endian, size_t 
     return false;
   }
 
-  value = 0;
+  const bool swap = (endian == Endian::kBig) != Bytes::is_big_endian();
 
-  for (size_t index = 0; index < width; ++index) {
-    const size_t shift = (endian == Endian::kBig ? width - index - 1U : index) * 8U;
-    value |= static_cast<uint64_t>(data_[position_ + index]) << shift;
+  switch (width) {
+    case 1U:
+      value = data_[position_];
+      break;
+    case 2U: {
+      uint16_t raw = 0U;
+      std::memcpy(&raw, data_ + position_, sizeof(raw));
+      value = swap ? bswap16(raw) : raw;
+      break;
+    }
+    case 4U: {
+      uint32_t raw = 0U;
+      std::memcpy(&raw, data_ + position_, sizeof(raw));
+      value = swap ? bswap32(raw) : raw;
+      break;
+    }
+    case 8U: {
+      uint64_t raw = 0U;
+      std::memcpy(&raw, data_ + position_, sizeof(raw));
+      value = swap ? bswap64(raw) : raw;
+      break;
+    }
+    default:
+      value = 0U;
+
+      for (size_t index = 0; index < width; ++index) {
+        const size_t shift = (endian == Endian::kBig ? width - index - 1U : index) * 8U;
+        value |= static_cast<uint64_t>(data_[position_ + index]) << shift;
+      }
+
+      break;
   }
 
   position_ += width;
@@ -340,8 +460,18 @@ bool Reader::begin_length_delimited(size_t end, size_t& value_end, size_t width)
 
   uint32_t byte_length = 0U;
 
-  for (size_t index = 0U; index < width; ++index) {
-    byte_length = (byte_length << 8U) | data_[position_ + index];
+  if (width == 4U) {
+    std::memcpy(&byte_length, data_ + position_, sizeof(byte_length));
+
+    if (!Bytes::is_big_endian()) {
+      byte_length = bswap32(byte_length);
+    }
+  } else if (width == 2U) {
+    uint16_t raw = 0U;
+    std::memcpy(&raw, data_ + position_, sizeof(raw));
+    byte_length = Bytes::is_big_endian() ? raw : bswap16(raw);
+  } else {
+    byte_length = data_[position_];
   }
 
   position_ += width;
