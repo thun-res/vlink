@@ -3738,6 +3738,63 @@ TEST_SUITE("ser-flatbuffers") {
     CHECK_EQ(builder.fbb_.GetSize(), requested_size);
     CHECK(serialized.empty());
   }
+
+  TEST_CASE("flatbuffers table cached builder recovers after callback exception and nested serialization") {
+    bool should_throw = true;
+    Bytes captured_wire;
+
+    auto view_callback = [&should_throw, &captured_wire](const Bytes& outer_view) -> bool {
+      fbs::MessageT nested;
+      nested.value = "nested_fbs";
+      nested.type = 11U;
+
+      Bytes nested_wire;
+      REQUIRE(Serializer::serialize(nested, nested_wire));
+
+      fbs::MessageT nested_out;
+      REQUIRE(Serializer::deserialize(nested_wire, nested_out));
+      CHECK_EQ(nested_out.value, "nested_fbs");
+      CHECK_EQ(nested_out.type, 11U);
+
+      if (should_throw) {
+        throw std::runtime_error("simulated_callback_failure");
+      }
+
+      captured_wire = Bytes(outer_view);
+      return true;
+    };
+
+    fbs::MessageT outer;
+    outer.value = std::string(2048, 'A');
+    outer.type = 7U;
+
+    CHECK_THROWS_AS((Serializer::with_serialized_view<Serializer::kFlatTableType>(outer, view_callback)),
+                    std::runtime_error);
+
+    should_throw = false;
+    fbs::MessageT retry_msg;
+    retry_msg.value = std::string(3072, 'C');
+    retry_msg.type = 21U;
+
+    REQUIRE(Serializer::with_serialized_view<Serializer::kFlatTableType>(retry_msg, view_callback));
+
+    fbs::MessageT retry_decoded;
+    REQUIRE(Serializer::deserialize(captured_wire, retry_decoded));
+    CHECK_EQ(retry_decoded.type, 21U);
+    CHECK_EQ(retry_decoded.value, retry_msg.value);
+
+    fbs::MessageT follow_up;
+    follow_up.value = std::string(4096, 'B');
+    follow_up.type = 42U;
+
+    Bytes wire;
+    REQUIRE(Serializer::serialize(follow_up, wire));
+
+    fbs::MessageT decoded;
+    REQUIRE(Serializer::deserialize(wire, decoded));
+    CHECK_EQ(decoded.type, 42U);
+    CHECK_EQ(decoded.value, follow_up.value);
+  }
 }
 
 #endif  // VLINK_TEST_SUPPORT_FLATBUFFERS

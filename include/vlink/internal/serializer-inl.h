@@ -573,6 +573,67 @@ inline static bool serialize_protobuf(const T& src, Bytes& des, uint8_t offset, 
 }
 #endif
 
+#ifdef VLINK_HAS_FLATBUFFERS
+inline flatbuffers::FlatBufferBuilder* acquire_flatbuffer_builder(bool*& unavailable_out) {
+  static constexpr size_t kInitialSize = 1024U;
+
+  thread_local bool unavailable = false;
+
+  if VUNLIKELY (unavailable) {
+    unavailable_out = nullptr;
+    return nullptr;
+  }
+
+  struct BuilderSlot final {
+    flatbuffers::FlatBufferBuilder builder{kInitialSize};
+    bool& flag;
+    ~BuilderSlot() { flag = true; }
+  };
+
+  thread_local BuilderSlot slot{flatbuffers::FlatBufferBuilder{kInitialSize}, unavailable};
+  unavailable = true;
+  unavailable_out = &unavailable;
+  return &slot.builder;
+}
+
+template <typename CallbackT>
+inline static bool with_flatbuffer_builder(const CallbackT& callback) {
+  static constexpr size_t kInitialSize = 1024U;
+  static constexpr size_t kMaxRetainedSize = 1024U * 1024U;
+
+  bool* unavailable_flag = nullptr;
+  auto* cached_builder = acquire_flatbuffer_builder(unavailable_flag);
+
+  if VLIKELY (cached_builder != nullptr) {
+    struct BuilderGuard final {
+      flatbuffers::FlatBufferBuilder& builder;
+      bool& flag;
+      bool completed{false};
+
+      ~BuilderGuard() noexcept {
+        if VUNLIKELY (!completed) {
+          builder = flatbuffers::FlatBufferBuilder(kInitialSize);
+        } else if VUNLIKELY (builder.GetSize() > kMaxRetainedSize) {
+          builder.Reset();
+        } else {
+          builder.Clear();
+        }
+
+        flag = false;
+      }
+    } guard{*cached_builder, *unavailable_flag};
+
+    const bool ret = callback(*cached_builder);
+    guard.completed = true;
+    return ret;
+  }
+
+  flatbuffers::FlatBufferBuilder builder(kInitialSize);
+
+  return callback(builder);
+}
+#endif
+
 inline static constexpr bool supports_serialized_view(Type type) noexcept {
   return type == kBytesType || type == kStringType || type == kCharsType || type == kStandardType ||
          type == kFlatTableType;
@@ -595,9 +656,10 @@ inline static bool with_serialized_view(const T& src, CallbackT&& callback) {
 #ifdef VLINK_HAS_FLATBUFFERS
   } else if constexpr (TypeT == kFlatTableType) {
     using RealType = typename Traits::RemoveSharedPtr<T>::Type;
-    flatbuffers::FlatBufferBuilder fbb;
-    fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
-    return callback(Bytes::shallow_copy(fbb.GetBufferPointer(), fbb.GetSize()));
+    return with_flatbuffer_builder([&src, &callback](flatbuffers::FlatBufferBuilder& fbb) {
+      fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
+      return callback(Bytes::shallow_copy(fbb.GetBufferPointer(), fbb.GetSize()));
+    });
 #endif
   } else if constexpr (std::is_array_v<T>) {
     constexpr size_t kExtent = std::extent_v<T>;
@@ -839,10 +901,10 @@ inline bool serialize_to_transport(const T& src, Bytes& des, TransportType trans
     }
 
     using RealType = typename Traits::RemoveSharedPtr<T>::Type;
-    flatbuffers::FlatBufferBuilder fbb;
-    fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
-
-    return copy_flatbuffer_to_loan(fbb, des, std::forward<LoanCallbackT>(loan));
+    return with_flatbuffer_builder([&src, &des, &loan](flatbuffers::FlatBufferBuilder& fbb) {
+      fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
+      return copy_flatbuffer_to_loan(fbb, des, std::forward<LoanCallbackT>(loan));
+    });
   } else if constexpr (TypeT == kFlatBuilderType) {
     auto& mutable_src = const_cast<T&>(src);
     mutable_src.fbb_.Finish(mutable_src.Finish());
