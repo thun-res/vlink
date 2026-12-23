@@ -201,29 +201,33 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
   std::vector<LoopRoute> other_routes;
   bool delivered = false;
 
-  auto route = [this, &data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
-    if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
-      return;
-    }
-
-    auto* attached_loop = impl->get_message_loop();
-    auto* loop = attached_loop ? attached_loop : pipeline_;
-
-    if (!loop) {
-      callback(data);
-      delivered = true;
-    } else if (!first_route.loop) {
-      first_route = {loop, attached_loop ? impl->get_loop_gate() : nullptr};
-    } else if (loop != first_route.loop &&
-               std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
-      other_routes.push_back({loop, attached_loop ? impl->get_loop_gate() : nullptr});
-    }
-  };
-
-  if constexpr (std::is_same_v<std::decay_t<DataT>, Bytes>) {
-    traverse_msg_callback(route);
+  if VLIKELY (type == IntraType::kQueue && pipeline_ != nullptr && !NodeImpl::has_any_attached_loop()) {
+    first_route = {pipeline_, nullptr};
   } else {
-    traverse_intra_msg_callback(route);
+    auto route = [this, &data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
+      if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      auto* attached_loop = impl->get_message_loop();
+      auto* loop = attached_loop ? attached_loop : pipeline_;
+
+      if (!loop) {
+        callback(data);
+        delivered = true;
+      } else if (!first_route.loop) {
+        first_route = {loop, attached_loop ? impl->get_loop_gate() : nullptr};
+      } else if (loop != first_route.loop &&
+                 std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
+        other_routes.push_back({loop, attached_loop ? impl->get_loop_gate() : nullptr});
+      }
+    };
+
+    if constexpr (std::is_same_v<std::decay_t<DataT>, Bytes>) {
+      traverse_msg_callback(route);
+    } else {
+      traverse_intra_msg_callback(route);
+    }
   }
 
   if (!first_route.loop) {
