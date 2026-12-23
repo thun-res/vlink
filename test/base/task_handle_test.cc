@@ -638,6 +638,79 @@ TEST_SUITE("base-TaskHandle") {
 
     pool.shutdown();
   }
+
+  TEST_CASE("ThreadPool concurrent cancel on running task returns true once") {
+    ThreadPool pool(1);
+
+    for (int iter = 0; iter < 16; ++iter) {
+      std::atomic<bool> started{false};
+      std::atomic<bool> token_ready{false};
+      TaskHandle handle;
+
+      handle = pool.post_task_handle([&] {
+        while (!token_ready.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+
+        const auto token = handle.cancellation_token();
+        started.store(true, std::memory_order_release);
+
+        while (!token.is_cancellation_requested()) {
+          std::this_thread::yield();
+        }
+      });
+
+      CHECK(handle.cancellation_token().valid());
+      token_ready.store(true, std::memory_order_release);
+      const bool did_start = wait_until([&started] { return started.load(std::memory_order_acquire); });
+
+      if (!did_start) {
+        (void)handle.cancel();
+        (void)handle.wait(1000);
+        pool.shutdown();
+        REQUIRE(did_start);
+      }
+
+      std::atomic<int> ready{0};
+      std::atomic<bool> go{false};
+      bool res1 = false;
+      bool res2 = false;
+
+      std::thread t1([&] {
+        ready.fetch_add(1, std::memory_order_acq_rel);
+
+        while (!go.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+
+        res1 = handle.cancel();
+      });
+
+      std::thread t2([&] {
+        ready.fetch_add(1, std::memory_order_acq_rel);
+
+        while (!go.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
+
+        res2 = handle.cancel();
+      });
+
+      const bool workers_ready = wait_until([&ready] { return ready.load(std::memory_order_acquire) == 2; });
+      go.store(true, std::memory_order_release);
+
+      t1.join();
+      t2.join();
+
+      CHECK(workers_ready);
+      CHECK_EQ(static_cast<int>(res1) + static_cast<int>(res2), 1);
+      CHECK(handle.cancellation_token().is_cancellation_requested());
+      CHECK(handle.wait(1000));
+      CHECK_FALSE(handle.cancel());
+    }
+
+    pool.shutdown();
+  }
 }
 
 // NOLINTEND

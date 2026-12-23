@@ -51,18 +51,18 @@ struct TaskHandle::State final {
   mutable std::mutex mtx;
   ConditionVariable cv;
   std::atomic<TaskExecutionState> state{TaskExecutionState::kQueued};
+  size_t waiters{0U};
   CancellationSource cancellation_source;
   CancellationRegistration parent_registration;
+  MoveFunction<void()> callback;
 };
 
 // TrackedTask
 class TrackedTask final {
  public:
-  TrackedTask(TaskHandle handle, MoveFunction<void()>&& callback) noexcept
-      : handle_(std::move(handle)), callback_(std::move(callback)) {}
+  explicit TrackedTask(TaskHandle handle) noexcept : handle_(std::move(handle)) {}
 
-  TrackedTask(TrackedTask&& other) noexcept
-      : handle_(std::move(other.handle_)), callback_(std::move(other.callback_)), armed_(other.armed_) {
+  TrackedTask(TrackedTask&& other) noexcept : handle_(std::move(other.handle_)), armed_(other.armed_) {
     other.armed_ = false;
   }
 
@@ -72,11 +72,10 @@ class TrackedTask final {
     }
 
     if VUNLIKELY (armed_) {
-      TaskHandle::drop_task_if_queued(handle_);
+      cleanup_unexecuted();
     }
 
     handle_ = std::move(other.handle_);
-    callback_ = std::move(other.callback_);
     armed_ = other.armed_;
 
     other.armed_ = false;
@@ -86,7 +85,7 @@ class TrackedTask final {
 
   ~TrackedTask() {
     if VUNLIKELY (armed_) {
-      TaskHandle::drop_task_if_queued(handle_);
+      cleanup_unexecuted();
     }
   }
 
@@ -94,10 +93,12 @@ class TrackedTask final {
     armed_ = false;
 
     if VUNLIKELY (!TaskHandle::begin_task_execution(handle_)) {
+      handle_.state_->callback = nullptr;
       return;
     }
 
-    (void)invoke(callback_, &handle_);
+    MoveFunction<void()> local_callback = std::move(handle_.state_->callback);
+    (void)invoke(local_callback, &handle_);
   }
 
   static bool invoke(MoveFunction<void()>& callback, const TaskHandle* handle) noexcept {
@@ -121,12 +122,18 @@ class TrackedTask final {
   }
 
  private:
+  void cleanup_unexecuted() noexcept {
+    TaskHandle::drop_task_if_queued(handle_);
+    handle_.state_->callback = nullptr;
+  }
+
   TaskHandle handle_;
-  MoveFunction<void()> callback_;
   bool armed_{true};
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(TrackedTask)
 };
+
+static_assert(sizeof(TrackedTask) <= MoveFunction<void()>::kSboSize, "TrackedTask must fit in MoveFunction inline SBO");
 
 // TaskHandle
 TaskHandle::TaskHandle() noexcept = default;
@@ -170,7 +177,23 @@ bool TaskHandle::wait(int timeout_ms) const {
 
   std::unique_lock lock(state_->mtx);
 
-  auto predicate = [this] { return is_terminal(state_->state.load(std::memory_order_acquire)); };
+  auto predicate = [this]() { return is_terminal(state_->state.load(std::memory_order_acquire)); };
+
+  if (predicate()) {
+    return true;
+  }
+
+  if (timeout_ms == 0) {
+    return false;
+  }
+
+  struct WaiterGuard final {
+    size_t& count;
+
+    explicit WaiterGuard(size_t& target) noexcept : count(target) { ++count; }
+
+    ~WaiterGuard() noexcept { --count; }
+  } waiter_guard{state_->waiters};
 
   if (timeout_ms < 0) {
     state_->cv.wait(lock, predicate);
@@ -210,7 +233,9 @@ TaskHandle TaskHandle::make_task_handle(const CancellationToken& parent_token) {
 }
 
 MoveFunction<void()> TaskHandle::make_tracked_task(TaskHandle handle, MoveFunction<void()>&& callback) {
-  return TrackedTask{std::move(handle), std::move(callback)};
+  handle.state_->callback = std::move(callback);
+
+  return TrackedTask{std::move(handle)};
 }
 
 bool TaskHandle::invoke_task_callback(MoveFunction<void()>&& callback) noexcept {
@@ -223,6 +248,7 @@ void TaskHandle::mark_task_rejected(const TaskHandle& handle) {
   }
 
   CancellationRegistration parent_registration;
+  bool notify = false;
 
   {
     std::lock_guard lock(handle.state_->mtx);
@@ -231,10 +257,13 @@ void TaskHandle::mark_task_rejected(const TaskHandle& handle) {
       handle.state_->state.store(TaskExecutionState::kRejected, std::memory_order_release);
 
       release_parent_registration(*handle.state_, parent_registration);
+      notify = handle.state_->waiters != 0U;
     }
   }
 
-  handle.state_->cv.notify_all();
+  if VUNLIKELY (notify) {
+    handle.state_->cv.notify_all();
+  }
 }
 
 bool TaskHandle::begin_task_execution(const TaskHandle& handle) {
@@ -242,32 +271,13 @@ bool TaskHandle::begin_task_execution(const TaskHandle& handle) {
     return false;
   }
 
-  CancellationRegistration parent_registration;
-  bool cancelled = false;
+  std::lock_guard lock(handle.state_->mtx);
 
-  {
-    std::lock_guard lock(handle.state_->mtx);
-
-    if VUNLIKELY (handle.state_->state.load(std::memory_order_acquire) != TaskExecutionState::kQueued) {
-      return false;
-    }
-
-    if VUNLIKELY (handle.state_->cancellation_source.is_cancellation_requested()) {
-      handle.state_->state.store(TaskExecutionState::kCancelled, std::memory_order_release);
-
-      release_parent_registration(*handle.state_, parent_registration);
-
-      cancelled = true;
-    } else {
-      handle.state_->state.store(TaskExecutionState::kRunning, std::memory_order_release);
-    }
-  }
-
-  if VUNLIKELY (cancelled) {
-    handle.state_->cv.notify_all();
-
+  if VUNLIKELY (handle.state_->state.load(std::memory_order_acquire) != TaskExecutionState::kQueued) {
     return false;
   }
+
+  handle.state_->state.store(TaskExecutionState::kRunning, std::memory_order_release);
 
   return true;
 }
@@ -278,6 +288,7 @@ void TaskHandle::complete_task_execution(const TaskHandle& handle) {
   }
 
   CancellationRegistration parent_registration;
+  bool notify = false;
 
   {
     std::lock_guard lock(handle.state_->mtx);
@@ -286,10 +297,13 @@ void TaskHandle::complete_task_execution(const TaskHandle& handle) {
       handle.state_->state.store(TaskExecutionState::kCompleted, std::memory_order_release);
 
       release_parent_registration(*handle.state_, parent_registration);
+      notify = handle.state_->waiters != 0U;
     }
   }
 
-  handle.state_->cv.notify_all();
+  if VUNLIKELY (notify) {
+    handle.state_->cv.notify_all();
+  }
 }
 
 void TaskHandle::fail_task_execution(const TaskHandle& handle) {
@@ -298,6 +312,7 @@ void TaskHandle::fail_task_execution(const TaskHandle& handle) {
   }
 
   CancellationRegistration parent_registration;
+  bool notify = false;
 
   {
     std::lock_guard lock(handle.state_->mtx);
@@ -306,10 +321,13 @@ void TaskHandle::fail_task_execution(const TaskHandle& handle) {
       handle.state_->state.store(TaskExecutionState::kFailed, std::memory_order_release);
 
       release_parent_registration(*handle.state_, parent_registration);
+      notify = handle.state_->waiters != 0U;
     }
   }
 
-  handle.state_->cv.notify_all();
+  if VUNLIKELY (notify) {
+    handle.state_->cv.notify_all();
+  }
 }
 
 void TaskHandle::drop_task_if_queued(const TaskHandle& handle) {
@@ -318,6 +336,7 @@ void TaskHandle::drop_task_if_queued(const TaskHandle& handle) {
   }
 
   CancellationRegistration parent_registration;
+  bool notify = false;
 
   {
     std::lock_guard lock(handle.state_->mtx);
@@ -326,10 +345,13 @@ void TaskHandle::drop_task_if_queued(const TaskHandle& handle) {
       handle.state_->state.store(TaskExecutionState::kDropped, std::memory_order_release);
 
       release_parent_registration(*handle.state_, parent_registration);
+      notify = handle.state_->waiters != 0U;
     }
   }
 
-  handle.state_->cv.notify_all();
+  if VUNLIKELY (notify) {
+    handle.state_->cv.notify_all();
+  }
 }
 
 bool TaskHandle::request_cancel(std::shared_ptr<State> state) {
@@ -338,7 +360,7 @@ bool TaskHandle::request_cancel(std::shared_ptr<State> state) {
   }
 
   bool changed = false;
-
+  bool notify = false;
   CancellationRegistration parent_registration;
 
   {
@@ -354,12 +376,12 @@ bool TaskHandle::request_cancel(std::shared_ptr<State> state) {
       state->state.store(TaskExecutionState::kCancelled, std::memory_order_release);
 
       release_parent_registration(*state, parent_registration);
-
       changed = true;
+      notify = state->waiters != 0U;
     }
   }
 
-  if VLIKELY (changed) {
+  if VUNLIKELY (notify) {
     state->cv.notify_all();
   }
 

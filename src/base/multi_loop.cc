@@ -57,14 +57,15 @@ struct MultiLoopGlobal final {
 struct MultiLoop::Impl final {
   struct SharedState final {
     mutable std::mutex pool_mtx;
-    ConditionVariable idle_cv;
-    std::atomic_size_t pending_tasks{0U};
     std::atomic_bool alive{true};
-    bool shutdown_by_destructor{false};
+    std::atomic_bool shutdown_by_destructor{false};
+    ConditionVariable idle_cv;
     std::shared_ptr<ThreadPool> thread_pool;
+    std::atomic_size_t pending_tasks{0U};
   };
 
   std::shared_ptr<SharedState> state{MemoryResource::make_shared<SharedState>()};
+  ThreadPool* dispatcher_pool{nullptr};
   size_t thread_num{0};
   ThreadPool::WorkerInit worker_init;
 };
@@ -143,10 +144,14 @@ MultiLoop::~MultiLoop() {
     {
       std::lock_guard lock(impl_->state->pool_mtx);
       detached_pool = impl_->state->thread_pool;
-      impl_->state->shutdown_by_destructor = true;
+      impl_->state->shutdown_by_destructor.store(true, std::memory_order_release);
     }
 
     impl_->state->idle_cv.notify_all();
+  }
+
+  if VUNLIKELY (in_dispatcher_thread) {
+    impl_->dispatcher_pool = nullptr;
   }
 
   quit(!is_running());
@@ -262,13 +267,15 @@ bool MultiLoop::wait_for_idle(int ms, bool check) {
 
 void MultiLoop::on_begin() {
   const auto type = get_type() == kLockfreeType ? ThreadPool::kLockfreeType : ThreadPool::kNormalType;
+  impl_->dispatcher_pool = nullptr;
 
   try {
     auto thread_pool = MemoryResource::make_shared<ThreadPool>(impl_->thread_num, type, impl_->worker_init);
 
     std::lock_guard lock(impl_->state->pool_mtx);
-    impl_->state->shutdown_by_destructor = false;
+    impl_->state->shutdown_by_destructor.store(false, std::memory_order_release);
     impl_->state->thread_pool.swap(thread_pool);
+    impl_->dispatcher_pool = impl_->state->thread_pool.get();
   } catch (const std::system_error& ex) {
     CLOG_E("MultiLoop: Failed to start workers (%s).", ex.what());
     quit(true);
@@ -278,16 +285,18 @@ void MultiLoop::on_begin() {
 }
 
 void MultiLoop::on_end() {
+  impl_->dispatcher_pool = nullptr;
   std::shared_ptr<ThreadPool> thread_pool;
   const auto state = impl_->state;
 
   {
     std::unique_lock lock(state->pool_mtx);
-    state->idle_cv.wait(lock, [&state] {
-      return state->shutdown_by_destructor || state->pending_tasks.load(std::memory_order_acquire) == 0U;
+    state->idle_cv.wait(lock, [&state]() {
+      return state->shutdown_by_destructor.load(std::memory_order_acquire) ||
+             state->pending_tasks.load(std::memory_order_acquire) == 0U;
     });
 
-    if VLIKELY (!state->shutdown_by_destructor) {
+    if VLIKELY (!state->shutdown_by_destructor.load(std::memory_order_acquire)) {
       thread_pool = std::move(state->thread_pool);
     }
   }
@@ -300,21 +309,17 @@ void MultiLoop::on_end() {
 }
 
 void MultiLoop::on_task_changed(Callback&& callback, TaskInfo info) {
-  std::shared_ptr<ThreadPool> thread_pool;
+  ThreadPool* thread_pool = nullptr;
 
-  {
-    std::lock_guard lock(impl_->state->pool_mtx);
-
-    if VLIKELY (!impl_->state->shutdown_by_destructor) {
-      thread_pool = impl_->state->thread_pool;
-    }
+  if VLIKELY (!impl_->state->shutdown_by_destructor.load(std::memory_order_acquire)) {
+    thread_pool = impl_->dispatcher_pool;
   }
 
   std::shared_ptr<PendingTask> task;
   Callback dropped_task;
   bool posted = false;
 
-  if VLIKELY (thread_pool) {
+  if VLIKELY (thread_pool != nullptr) {
     task = prepare_worker_task(std::move(callback));
     task->bind(this, info);
 
@@ -341,7 +346,7 @@ bool MultiLoop::try_post_worker(size_t worker, std::shared_ptr<PendingTask>& tas
   const auto& state = impl_->state;
   std::lock_guard lock(state->pool_mtx);
 
-  if VUNLIKELY (!state->thread_pool || state->shutdown_by_destructor) {
+  if VUNLIKELY (!state->thread_pool || state->shutdown_by_destructor.load(std::memory_order_acquire)) {
     return false;
   }
 

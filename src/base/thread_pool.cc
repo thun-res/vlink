@@ -125,6 +125,7 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::optional<LockfreeQueue> lockfree_queue;
 
   std::atomic_size_t capacity_waiter_count{0U};
+  size_t sleeping_workers{0U};
   ConditionVariable capacity_cv;
   ConditionVariable cv;
   std::mutex mtx;
@@ -156,6 +157,14 @@ struct ThreadPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   void wait_for_task(std::unique_lock<std::mutex>& lock, size_t index) {
     while (!ready(index) && !quit_flag.load(std::memory_order_acquire)) {
       if (!workers) {
+        struct SleepGuard final {
+          size_t& count;
+
+          explicit SleepGuard(size_t& target) noexcept : count(target) { ++count; }
+
+          ~SleepGuard() noexcept { --count; }
+        } sleep_guard{sleeping_workers};
+
         cv.wait(lock);
         continue;
       }
@@ -535,7 +544,9 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
       push_normal_task(std::move(callback), droppable, priority);
 
       if (!impl_->workers) {
-        wake = &impl_->cv;
+        if (impl_->sleeping_workers != 0U) {
+          wake = &impl_->cv;
+        }
       } else if (!impl_->idle.empty()) {
         wake = impl_->take_idle(*impl_->idle.back());
       }
