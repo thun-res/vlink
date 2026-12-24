@@ -72,8 +72,14 @@
 #include "./functional.h"
 #include "./macros.h"
 
-#ifdef _MSC_VER
-extern "C" void _mm_pause(void);
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_M_ARM64) || defined(_M_ARM)
+extern "C" void __yield(void);
+#pragma intrinsic(__yield)
+#elif defined(_M_IX86) || defined(_M_X64)
+extern "C" void __cdecl _mm_pause(void);
+#pragma intrinsic(_mm_pause)
+#endif
 #endif
 
 namespace vlink {
@@ -530,16 +536,16 @@ __asm__("pause");
 #endif
 #elif __has_builtin(__builtin_arm_yield)
 __builtin_arm_yield();
-#elif defined(__arm__) || defined(__aarch64__)
-#if defined(__GNUC__)
+#elif defined(__arm__) || defined(__aarch64__) || (defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM)))
+#if defined(_MSC_VER) && !defined(__clang__) && (defined(_M_ARM64) || defined(_M_ARM))
+__yield();
+#elif defined(__GNUC__)
 __asm__("yield");
 #else
 std::this_thread::yield();
 #endif
 #elif defined(__riscv)
 __asm__(".word 0x0100000f");
-#elif defined(_MSC_VER) && defined(_YIELD_PROCESSOR)
-_YIELD_PROCESSOR();
 #else
 std::this_thread::yield();
 #endif

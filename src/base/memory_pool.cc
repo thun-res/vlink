@@ -45,6 +45,14 @@
 #include <intrin.h>
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define VLINK_MEMORY_POOL_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define VLINK_MEMORY_POOL_NOINLINE __declspec(noinline)
+#else
+#define VLINK_MEMORY_POOL_NOINLINE
+#endif
+
 #define MEMORY_POOL_NEVER_DELETE 0
 
 #define MEMORY_POOL_LOG(format, ...)                \
@@ -69,9 +77,12 @@ static constexpr size_t kLazyChunkQuotaDivisor = 16U;
 static constexpr size_t kMinTierShardCount = 8U;
 static constexpr size_t kMaxTierShardCount = 64U;
 static constexpr size_t kDefaultBatchSize = 16U;
-static constexpr size_t kLog2TierTableSize = 65U;
+static constexpr size_t kLog2TierTableSize = 64U;
+static constexpr uint8_t kInvalidTierIndex = 0xFFU;
 static constexpr uint32_t kShardingContentionThreshold = 8U;
 
+static_assert(kMaxTierCount < kInvalidTierIndex, "MemoryPool: kMaxTierCount must fit before kInvalidTierIndex");
+static_assert(kMaxTierShardCount <= 64U, "MemoryPool: kMaxTierShardCount must fit in uint64_t bitmask");
 static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ >= MemoryPool::kBlockAlignment,
               "MemoryPool: plain operator new must satisfy kBlockAlignment");
 
@@ -314,30 +325,32 @@ struct alignas(64) MemoryTierShard final {
   std::atomic<MemoryFreeNode*> free_list_head{nullptr};
   std::atomic<uint64_t> hit_count{0};
   std::atomic<uint64_t> deallocate_count{0};
+  std::atomic<uint8_t> steal_offset{1U};
 };
 
 struct MemoryChunkTally final {
   MemoryChunk chunk;
   size_t free_nodes{0};
+  bool fully_free{false};
 };
 
 // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
 struct alignas(64) MemoryTierState final {
+  MemoryTierShard* shards{nullptr};
+  size_t shard_count{0};
+  size_t batch_size{kDefaultBatchSize};
   size_t max_size{0};
   size_t block_size{0};
   size_t blocks_per_chunk{0};
+  std::atomic<bool> sharded{false};
+
+  alignas(64) std::atomic<uint32_t> contention_count{0U};
   size_t next_chunk_blocks{0};
   size_t initial_chunk_blocks{0};
   size_t lazy_chunk_blocks{0};
-  size_t batch_size{kDefaultBatchSize};
-
-  MemoryTierShard* shards{nullptr};
-  size_t shard_count{0};
   std::vector<MemoryChunk> chunks;
   std::mutex grow_mtx;
   std::mutex clear_mtx;
-  std::atomic<bool> sharded{false};
-  std::atomic<uint32_t> contention_count{0U};
 
   std::atomic<uint64_t> chunk_count{0};
   std::atomic<uint64_t> upstream_alloc_count{0};
@@ -360,22 +373,42 @@ static size_t log2_ceil_index(size_t bytes) noexcept {
   const auto v = static_cast<uint64_t>(bytes - 1U);
 
 #if defined(__GNUC__) || defined(__clang__)
-  return static_cast<size_t>(64 - __builtin_clzll(v));
+  return static_cast<size_t>(63 - __builtin_clzll(v));
 #elif defined(_MSC_VER) && defined(_WIN64)
   unsigned long index = 0;  // NOLINT(runtime/int, google-runtime-int)
   _BitScanReverse64(&index, v);
 
-  return static_cast<size_t>(index) + 1U;
+  return static_cast<size_t>(index);
 #else
-  size_t bits = 0U;
-  uint64_t tmp = v;
+  size_t bit = 0U;
+  uint64_t tmp = v >> 1U;
 
   while (tmp != 0U) {
     tmp >>= 1U;
-    ++bits;
+    ++bit;
   }
 
-  return bits;
+  return bit;
+#endif
+}
+
+static size_t first_set_bit(uint64_t mask) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+  return static_cast<size_t>(__builtin_ctzll(mask));
+#elif defined(_MSC_VER) && defined(_WIN64)
+  unsigned long index = 0;  // NOLINT(runtime/int, google-runtime-int)
+  _BitScanForward64(&index, mask);
+
+  return static_cast<size_t>(index);
+#else
+  size_t bit = 0U;
+
+  while ((mask & 1U) == 0U) {
+    mask >>= 1U;
+    ++bit;
+  }
+
+  return bit;
 #endif
 }
 
@@ -409,6 +442,8 @@ static constexpr bool default_tier_table_well_formed() noexcept {
 static_assert(default_tier_table_well_formed(),
               "MemoryPool: kDefaultTierTable contains a malformed row "
               "(undersized tier or non-monotonic max_size)");
+
+static std::atomic<MemoryPool*> fast_global_pool{nullptr};
 
 static std::atomic<size_t> next_thread_slot{0U};
 static thread_local size_t current_thread_slot_plus_one = 0U;
@@ -464,64 +499,100 @@ static MemoryFreeNode* pop_free_node(MemoryTierShard& shard) noexcept {
 
 static MemoryFreeNode* steal_free_nodes(MemoryTierState& state, size_t target_index) noexcept {
   MemoryTierShard& target = state.shards[target_index];
-  bool contended = false;
+  const size_t shard_count = state.shard_count;
+  const size_t mask = shard_count - 1U;
+  size_t start_offset = target.steal_offset.load(std::memory_order_relaxed);
 
-  for (uint32_t pass = 0U; pass < 2U; ++pass) {
-    for (size_t offset = 1U; offset < state.shard_count; ++offset) {
-      MemoryTierShard& source = state.shards[(target_index + offset) & (state.shard_count - 1U)];
-      MemoryFreeNode* first = nullptr;
-      MemoryFreeNode* last = nullptr;
+  if VUNLIKELY (start_offset == 0U || start_offset >= shard_count) {
+    start_offset = 1U;
+  }
 
-      if (head_of(source) == nullptr) {
-        continue;
-      }
+  uint64_t contended_mask = 0U;
 
-      {
-        std::unique_lock source_lock(source.mtx, std::defer_lock);
+  auto steal_from = [&state, &target, &contended_mask, start_offset](size_t source_index, size_t offset,
+                                                                     bool blocking) noexcept -> MemoryFreeNode* {
+    MemoryTierShard& source = state.shards[source_index];
 
-        if (pass == 0U) {
-          if (!source_lock.try_lock()) {
-            contended = true;
-            continue;
-          }
-        } else {
-          source_lock.lock();
-        }
-
-        first = head_of(source);
-
-        if (first == nullptr) {
-          continue;
-        }
-
-        last = first;
-
-        size_t count = 1U;
-
-        while (count < state.batch_size && last->next != nullptr) {
-          last = last->next;
-          ++count;
-        }
-
-        set_head(source, last->next);
-        last->next = nullptr;
-        bump_counter(source.hit_count);
-      }
-
-      MemoryFreeNode* cached = first->next;
-      first->next = nullptr;
-
-      if (cached != nullptr) {
-        SpinLockGuard target_lock(target.mtx);
-        last->next = head_of(target);
-        set_head(target, cached);
-      }
-
-      return first;
+    if (head_of(source) == nullptr) {
+      return nullptr;
     }
 
-    if (!contended) {
-      break;
+    MemoryFreeNode* first = nullptr;
+    MemoryFreeNode* last = nullptr;
+
+    {
+      std::unique_lock source_lock(source.mtx, std::defer_lock);
+
+      if (!blocking) {
+        if (!source_lock.try_lock()) {
+          contended_mask |= (uint64_t{1} << source_index);
+          return nullptr;
+        }
+      } else {
+        source_lock.lock();
+      }
+
+      first = head_of(source);
+
+      if (first == nullptr) {
+        return nullptr;
+      }
+
+      last = first;
+
+      size_t count = 1U;
+
+      while (count < state.batch_size && last->next != nullptr) {
+        last = last->next;
+        ++count;
+      }
+
+      set_head(source, last->next);
+      last->next = nullptr;
+      bump_counter(source.hit_count);
+    }
+
+    if (offset != start_offset) {
+      target.steal_offset.store(static_cast<uint8_t>(offset), std::memory_order_relaxed);
+    }
+
+    MemoryFreeNode* cached = first->next;
+    first->next = nullptr;
+
+    if (cached != nullptr) {
+      SpinLockGuard target_lock(target.mtx);
+      last->next = head_of(target);
+      set_head(target, cached);
+    }
+
+    return first;
+  };
+
+  size_t offset = start_offset;
+
+  for (size_t step = 1U; step < shard_count; ++step) {
+    const size_t source_index = (target_index + offset) & mask;
+    MemoryFreeNode* node = steal_from(source_index, offset, false);
+
+    if (node != nullptr) {
+      return node;
+    }
+
+    ++offset;
+
+    if (offset == shard_count) {
+      offset = 1U;
+    }
+  }
+
+  while (contended_mask != 0U) {
+    const size_t source_index = first_set_bit(contended_mask);
+    contended_mask &= (contended_mask - 1U);
+    const size_t source_offset = (source_index - target_index) & mask;
+    MemoryFreeNode* node = steal_from(source_index, source_offset, true);
+
+    if (node != nullptr) {
+      return node;
     }
   }
 
@@ -616,44 +687,16 @@ static bool grow_tier_chunk(MemoryTierState& state, size_t shard_index, MemoryFr
   return true;
 }
 
-static void* tier_allocate(MemoryTierState& state) noexcept {
-  size_t shard_index = 0U;
-  bool sharded = state.sharded.load(std::memory_order_relaxed);
-
-  if (!sharded) {
-    MemoryTierShard& primary = state.shards[0];
-
-    if (primary.mtx.try_lock()) {
-      MemoryFreeNode* node = head_of(primary);
-
-      if VLIKELY (node != nullptr) {
-        set_head(primary, node->next);
-        bump_counter(primary.hit_count);
-      }
-
-      primary.mtx.unlock();
-
-      if VLIKELY (node != nullptr) {
-        return node;
-      }
-    } else {
-      const uint32_t contentions = state.contention_count.fetch_add(1U, std::memory_order_relaxed) + 1U;
-
-      if (contentions >= kShardingContentionThreshold) {
-        state.sharded.store(true, std::memory_order_relaxed);
-        sharded = true;
-      }
-    }
-  }
+VLINK_MEMORY_POOL_NOINLINE static void* tier_allocate_slow(MemoryTierState& state, size_t shard_index,
+                                                           bool sharded) noexcept {
+  MemoryFreeNode* node = nullptr;
 
   if (sharded) {
-    shard_index = current_tier_shard(state);
-  }
+    node = steal_free_nodes(state, shard_index);
 
-  MemoryFreeNode* node = try_allocate_from_shards(state, shard_index);
-
-  if VLIKELY (node != nullptr) {
-    return node;
+    if VLIKELY (node != nullptr) {
+      return node;
+    }
   }
 
   {
@@ -681,6 +724,52 @@ static void* tier_allocate(MemoryTierState& state) noexcept {
   std::lock_guard grow_lock(state.grow_mtx);
 
   return grow_tier_chunk(state, shard_index, &node) ? node : nullptr;
+}
+
+static void* tier_allocate(MemoryTierState& state) noexcept {
+  if (!state.sharded.load(std::memory_order_relaxed)) {
+    MemoryTierShard& primary = state.shards[0];
+
+    if VLIKELY (primary.mtx.try_lock()) {
+      MemoryFreeNode* node = head_of(primary);
+
+      if VLIKELY (node != nullptr) {
+        set_head(primary, node->next);
+        bump_counter(primary.hit_count);
+      }
+
+      primary.mtx.unlock();
+
+      if VLIKELY (node != nullptr) {
+        return node;
+      }
+
+      return tier_allocate_slow(state, 0U, false);
+    }
+
+    const uint32_t contentions = state.contention_count.fetch_add(1U, std::memory_order_relaxed) + 1U;
+
+    if (contentions >= kShardingContentionThreshold) {
+      state.sharded.store(true, std::memory_order_relaxed);
+    } else {
+      MemoryFreeNode* node = pop_free_node(primary);
+
+      if VLIKELY (node != nullptr) {
+        return node;
+      }
+
+      return tier_allocate_slow(state, 0U, false);
+    }
+  }
+
+  const size_t shard_index = current_tier_shard(state);
+  MemoryFreeNode* node = pop_free_node(state.shards[shard_index]);
+
+  if VLIKELY (node != nullptr) {
+    return node;
+  }
+
+  return tier_allocate_slow(state, shard_index, true);
 }
 
 static void tier_deallocate(MemoryTierState& state, void* p) noexcept {
@@ -800,19 +889,83 @@ static MemoryPool::Config create_memory_config(int level, bool prealloc) {
 
 // MemoryPool::Impl
 struct MemoryPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  alignas(64) size_t dispatch_max_sizes[kMaxTierCount]{};
-  MemoryTierState* dispatch_states[kMaxTierCount]{};
-  size_t dispatch_count{0};
-  alignas(64) bool fast_dispatch{false};
-  uint8_t log2_dispatch[kLog2TierTableSize]{};
+  uint8_t find_live_tier(size_t bytes) const noexcept {
+    if VLIKELY (fast_dispatch) {
+      if VLIKELY (bytes <= first_max_size) {
+        return first_live_index;
+      }
 
-  MemoryTierState* tier_states[kMaxTierCount]{};
-  size_t tier_count{0};
+      return log2_dispatch[log2_ceil_index(bytes)];
+    }
+
+    const size_t count = dispatch_count;
+    const size_t* const sizes = dispatch_max_sizes;
+
+    for (size_t i = 0; i < count; ++i) {
+      if (bytes <= sizes[i]) {
+        return dispatch_live_index[i];
+      }
+    }
+
+    return kInvalidTierIndex;
+  }
+
+  VLINK_MEMORY_POOL_NOINLINE void* allocate_oversized(size_t bytes, size_t alignment) const noexcept {
+    if VUNLIKELY (!is_power_of_two(alignment)) {
+      MEMORY_POOL_LOG("MemoryPool::allocate: alignment %zu is not a power of two; returning nullptr.", alignment);
+
+      return nullptr;
+    }
+
+    void* p = (alignment > MemoryPool::kBlockAlignment)
+                  ? ::operator new(bytes, std::align_val_t{alignment}, std::nothrow)
+                  : ::operator new(bytes, std::nothrow);
+
+    if VUNLIKELY (p == nullptr) {
+      return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    MemoryOversizedCounters& counters = oversized[current_thread_slot() & (oversized_count - 1U)];
+    counters.alloc_count.fetch_add(1, std::memory_order_relaxed);
+    counters.alloc_bytes.fetch_add(bytes, std::memory_order_relaxed);
+
+    return p;
+  }
+
+  VLINK_MEMORY_POOL_NOINLINE void deallocate_oversized(void* p, size_t bytes, size_t alignment) const noexcept {
+    if VUNLIKELY (!is_power_of_two(alignment)) {
+      MEMORY_POOL_LOG("MemoryPool::deallocate: alignment %zu is not a power of two; leaking %p.", alignment, p);
+
+      return;
+    }
+
+    if VUNLIKELY (p == nullptr) {
+      return;
+    }
+
+    if (alignment > MemoryPool::kBlockAlignment) {
+      ::operator delete(p, bytes, std::align_val_t{alignment});
+    } else {
+      ::operator delete(p, bytes);
+    }
+
+    oversized[current_thread_slot() & (oversized_count - 1U)].dealloc_count.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  alignas(64) size_t first_max_size{0};
   std::unique_ptr<MemoryTierShard[]> shards;
-  std::vector<std::unique_ptr<MemoryTierState>> owned_states;
-
+  std::unique_ptr<MemoryTierState[]> owned_states;
   std::unique_ptr<MemoryOversizedCounters[]> oversized;
+  size_t tier_count{0};
   size_t oversized_count{0};
+  bool fast_dispatch{false};
+  uint8_t dispatch_count{0};
+  uint8_t first_live_index{kInvalidTierIndex};
+
+  alignas(64) uint8_t log2_dispatch[kLog2TierTableSize]{};
+
+  alignas(64) size_t dispatch_max_sizes[kMaxTierCount]{};
+  uint8_t dispatch_live_index[kMaxTierCount]{};
 };
 
 // MemoryPool
@@ -846,8 +999,6 @@ MemoryPool::MemoryPool(const Config& config) : impl_(std::make_unique<Impl>()) {
     MEMORY_POOL_LOG("MemoryPool: batch_size is 0; fallback to %zu.", kDefaultBatchSize);
   }
 
-  impl_->owned_states.reserve(source.size());
-
   size_t managed = 0;
 
   for (const auto& cfg : source) {
@@ -856,7 +1007,10 @@ MemoryPool::MemoryPool(const Config& config) : impl_(std::make_unique<Impl>()) {
     }
   }
 
-  impl_->shards = std::make_unique<MemoryTierShard[]>(managed * shard_count);
+  if (managed > 0U) {
+    impl_->owned_states = std::make_unique<MemoryTierState[]>(managed);
+    impl_->shards = std::make_unique<MemoryTierShard[]>(managed * shard_count);
+  }
 
   size_t live = 0;
   size_t dispatch = 0;
@@ -869,49 +1023,52 @@ MemoryPool::MemoryPool(const Config& config) : impl_(std::make_unique<Impl>()) {
     impl_->dispatch_max_sizes[dispatch] = cfg.max_size;
 
     if VUNLIKELY (cfg.blocks_per_chunk == 0U) {
-      impl_->dispatch_states[dispatch] = nullptr;
+      impl_->dispatch_live_index[dispatch] = kInvalidTierIndex;
       ++dispatch;
       continue;
     }
 
-    auto state = std::make_unique<MemoryTierState>();
-    state->max_size = cfg.max_size;
-    state->blocks_per_chunk = cfg.blocks_per_chunk;
-    state->batch_size = batch_size;
-    state->shards = impl_->shards.get() + live * shard_count;
-    state->shard_count = shard_count;
-    state->chunks.reserve(kInitialChunksReserve);
-    state->block_size = round_up(cfg.max_size, kBlockAlignment);
+    MemoryTierState& state = impl_->owned_states[live];
+    state.max_size = cfg.max_size;
+    state.blocks_per_chunk = cfg.blocks_per_chunk;
+    state.batch_size = batch_size;
+    state.shards = impl_->shards.get() + live * shard_count;
+    state.shard_count = shard_count;
+    state.chunks.reserve(kInitialChunksReserve);
+    state.block_size = round_up(cfg.max_size, kBlockAlignment);
 
-    size_t initial = (state->block_size > 0U) ? (kInitialChunkBytesTarget / state->block_size) : kInitialBlocksPerChunk;
+    size_t initial = (state.block_size > 0U) ? (kInitialChunkBytesTarget / state.block_size) : kInitialBlocksPerChunk;
 
     if (initial < kInitialBlocksPerChunk) {
       initial = kInitialBlocksPerChunk;
     }
 
-    if (initial > state->blocks_per_chunk) {
-      initial = state->blocks_per_chunk;
+    if (initial > state.blocks_per_chunk) {
+      initial = state.blocks_per_chunk;
     }
 
-    state->initial_chunk_blocks = initial;
-    state->next_chunk_blocks = initial;
+    state.initial_chunk_blocks = initial;
+    state.next_chunk_blocks = initial;
 
-    const size_t lazy_blocks = config.lazy_scale ? std::max(state->blocks_per_chunk / kLazyChunkQuotaDivisor,
-                                                            kMinLazyChunkBytes / state->block_size)
-                                                 : kMaxLazyChunkBytes / state->block_size;
+    const size_t lazy_blocks = config.lazy_scale ? std::max(state.blocks_per_chunk / kLazyChunkQuotaDivisor,
+                                                            kMinLazyChunkBytes / state.block_size)
+                                                 : kMaxLazyChunkBytes / state.block_size;
 
-    state->lazy_chunk_blocks = std::clamp(lazy_blocks, size_t{1}, state->blocks_per_chunk);
+    state.lazy_chunk_blocks = std::clamp(lazy_blocks, size_t{1}, state.blocks_per_chunk);
 
-    impl_->tier_states[live] = state.get();
-    impl_->dispatch_states[dispatch] = state.get();
-    impl_->owned_states.emplace_back(std::move(state));
+    impl_->dispatch_live_index[dispatch] = static_cast<uint8_t>(live);
 
     ++live;
     ++dispatch;
   }
 
-  impl_->dispatch_count = (live == 0U) ? 0U : dispatch;
+  impl_->dispatch_count = static_cast<uint8_t>((live == 0U) ? 0U : dispatch);
   impl_->tier_count = live;
+
+  if (impl_->dispatch_count > 0U) {
+    impl_->first_max_size = impl_->dispatch_max_sizes[0];
+    impl_->first_live_index = impl_->dispatch_live_index[0];
+  }
 
   bool all_pow2 = (impl_->dispatch_count > 0U);
 
@@ -926,23 +1083,23 @@ MemoryPool::MemoryPool(const Config& config) : impl_(std::make_unique<Impl>()) {
 
   if (all_pow2) {
     for (size_t bit = 0U; bit < kLog2TierTableSize; ++bit) {
-      const size_t probe = bit < sizeof(size_t) * 8U ? size_t{1} << bit : SIZE_MAX;
-      size_t matched = kMaxTierCount;
+      const size_t probe = (bit + 1U) < sizeof(size_t) * 8U ? size_t{1} << (bit + 1U) : SIZE_MAX;
+      uint8_t matched = kInvalidTierIndex;
 
       for (size_t i = 0U; i < impl_->dispatch_count; ++i) {
         if (probe <= impl_->dispatch_max_sizes[i]) {
-          matched = i;
+          matched = impl_->dispatch_live_index[i];
           break;
         }
       }
 
-      impl_->log2_dispatch[bit] = static_cast<uint8_t>(matched);
+      impl_->log2_dispatch[bit] = matched;
     }
   }
 
   if (config.prealloc) {
-    for (auto& state : impl_->owned_states) {
-      prealloc_full_quota(*state);
+    for (size_t i = 0U; i < impl_->tier_count; ++i) {
+      prealloc_full_quota(impl_->owned_states[i]);
     }
   }
 }
@@ -955,50 +1112,38 @@ MemoryPool::~MemoryPool() {
   }
 #endif
 
-  for (auto& state : impl_->owned_states) {
-    for (const MemoryChunk& chunk : state->chunks) {
+  for (size_t i = 0U; i < impl_->tier_count; ++i) {
+    MemoryTierState& state = impl_->owned_states[i];
+
+    for (const MemoryChunk& chunk : state.chunks) {
       ::operator delete(chunk.ptr, chunk.bytes, std::align_val_t{kBlockAlignment});
     }
 
-    state->chunks.clear();
+    state.chunks.clear();
 
-    for (size_t index = 0U; index < state->shard_count; ++index) {
-      set_head(state->shards[index], nullptr);
+    for (size_t index = 0U; index < state.shard_count; ++index) {
+      set_head(state.shards[index], nullptr);
     }
   }
 }
 
 void* MemoryPool::allocate(size_t bytes, size_t alignment) noexcept {
-  if VUNLIKELY (!is_power_of_two(alignment)) {
-    MEMORY_POOL_LOG("MemoryPool::allocate: alignment %zu is not a power of two; returning nullptr.", alignment);
-
-    return nullptr;
+  if VUNLIKELY (alignment > kBlockAlignment || !is_power_of_two(alignment)) {
+    return impl_->allocate_oversized(bytes, alignment);
   }
 
-  const size_t idx = find_tier(bytes);
+  const uint8_t live_idx = impl_->find_live_tier(bytes);
 
-  if VUNLIKELY (idx == kMaxTierCount || alignment > kBlockAlignment || impl_->dispatch_states[idx] == nullptr) {
-    void* p = (alignment > kBlockAlignment) ? ::operator new(bytes, std::align_val_t{alignment}, std::nothrow)
-                                            : ::operator new(bytes, std::nothrow);
-
-    if VUNLIKELY (p == nullptr) {
-      return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    MemoryOversizedCounters& counters = impl_->oversized[current_thread_slot() & (impl_->oversized_count - 1U)];
-    counters.alloc_count.fetch_add(1, std::memory_order_relaxed);
-    counters.alloc_bytes.fetch_add(bytes, std::memory_order_relaxed);
-
-    return p;
+  if VUNLIKELY (live_idx == kInvalidTierIndex) {
+    return impl_->allocate_oversized(bytes, alignment);
   }
 
-  return tier_allocate(*impl_->dispatch_states[idx]);
+  return tier_allocate(impl_->owned_states[live_idx]);
 }
 
 void MemoryPool::deallocate(void* p, size_t bytes, size_t alignment) noexcept {
-  if VUNLIKELY (!is_power_of_two(alignment)) {
-    MEMORY_POOL_LOG("MemoryPool::deallocate: alignment %zu is not a power of two; leaking %p.", alignment, p);
-
+  if VUNLIKELY (alignment > kBlockAlignment || !is_power_of_two(alignment)) {
+    impl_->deallocate_oversized(p, bytes, alignment);
     return;
   }
 
@@ -1006,22 +1151,14 @@ void MemoryPool::deallocate(void* p, size_t bytes, size_t alignment) noexcept {
     return;
   }
 
-  const size_t idx = find_tier(bytes);
+  const uint8_t live_idx = impl_->find_live_tier(bytes);
 
-  if VUNLIKELY (idx == kMaxTierCount || alignment > kBlockAlignment || impl_->dispatch_states[idx] == nullptr) {
-    if (alignment > kBlockAlignment) {
-      ::operator delete(p, bytes, std::align_val_t{alignment});
-    } else {
-      ::operator delete(p, bytes);
-    }
-
-    impl_->oversized[current_thread_slot() & (impl_->oversized_count - 1U)].dealloc_count.fetch_add(
-        1, std::memory_order_relaxed);
-
+  if VUNLIKELY (live_idx == kInvalidTierIndex) {
+    impl_->deallocate_oversized(p, bytes, alignment);
     return;
   }
 
-  tier_deallocate(*impl_->dispatch_states[idx], p);
+  tier_deallocate(impl_->owned_states[live_idx], p);
 }
 
 size_t MemoryPool::get_tier_count() const noexcept { return impl_->tier_count; }
@@ -1038,7 +1175,7 @@ std::vector<MemoryPool::TierStats> MemoryPool::get_stats() const noexcept {
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
   for (size_t i = 0; i < count; ++i) {
-    const MemoryTierState& state = *impl_->tier_states[i];
+    const MemoryTierState& state = impl_->owned_states[i];
     uint64_t hits = 0U;
     uint64_t deallocs = 0U;
 
@@ -1082,7 +1219,7 @@ void MemoryPool::reset_stats() noexcept {
   const size_t count = impl_->tier_count;
 
   for (size_t i = 0; i < count; ++i) {
-    MemoryTierState& state = *impl_->tier_states[i];
+    MemoryTierState& state = impl_->owned_states[i];
 
     for (size_t index = 0U; index < state.shard_count; ++index) {
       MemoryTierShard& shard = state.shards[index];
@@ -1103,6 +1240,10 @@ void MemoryPool::reset_stats() noexcept {
 }
 
 static MemoryFreeNode* detach_free_list(MemoryTierShard& shard) noexcept {
+  if (head_of(shard) == nullptr) {
+    return nullptr;
+  }
+
   SpinLockGuard lock(shard.mtx);
 
   MemoryFreeNode* head = head_of(shard);
@@ -1123,21 +1264,27 @@ static void attach_free_list(MemoryTierShard& shard, MemoryFreeNode* head, Memor
 }
 
 void MemoryPool::clear() noexcept {
-  for (auto& state : impl_->owned_states) {
-    std::lock_guard clear_lock(state->clear_mtx);
+  for (size_t tier_idx = 0U; tier_idx < impl_->tier_count; ++tier_idx) {
+    MemoryTierState& state = impl_->owned_states[tier_idx];
+
+    if (state.chunk_count.load(std::memory_order_relaxed) == 0U) {
+      continue;
+    }
+
+    std::lock_guard clear_lock(state.clear_mtx);
     std::vector<MemoryChunkTally> tally;
 
     try {
-      std::lock_guard grow_lock(state->grow_mtx);
+      std::lock_guard grow_lock(state.grow_mtx);
 
-      std::sort(state->chunks.begin(), state->chunks.end(), [](const MemoryChunk& a, const MemoryChunk& b) noexcept {
+      std::sort(state.chunks.begin(), state.chunks.end(), [](const MemoryChunk& a, const MemoryChunk& b) noexcept {
         return reinterpret_cast<std::uintptr_t>(a.ptr) < reinterpret_cast<std::uintptr_t>(b.ptr);
       });
 
-      tally.reserve(state->chunks.size());
+      tally.reserve(state.chunks.size());
 
-      for (const MemoryChunk& chunk : state->chunks) {
-        tally.push_back(MemoryChunkTally{chunk, 0U});
+      for (const MemoryChunk& chunk : state.chunks) {
+        tally.push_back(MemoryChunkTally{chunk, 0U, false});
       }
     } catch (std::exception&) {
       continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1150,14 +1297,23 @@ void MemoryPool::clear() noexcept {
     MemoryFreeNode* heads[kMaxTierShardCount] = {};
     MemoryFreeNode* tails[kMaxTierShardCount] = {};
 
-    for (size_t s = 0U; s < state->shard_count; ++s) {
-      heads[s] = detach_free_list(state->shards[s]);
+    for (size_t s = 0U; s < state.shard_count; ++s) {
+      heads[s] = detach_free_list(state.shards[s]);
     }
 
-    const size_t block_size = state->block_size;
+    const size_t block_size = state.block_size;
+    MemoryChunkTally* cached_tally = nullptr;
+    std::uintptr_t cached_cs = 0U;
+    std::uintptr_t cached_ce = 0U;
 
-    const auto find_tally = [&tally](const void* p) noexcept -> MemoryChunkTally* {
+    const auto find_tally = [&tally, &cached_tally, &cached_cs,
+                             &cached_ce](const void* p) noexcept -> MemoryChunkTally* {
       const auto addr = reinterpret_cast<std::uintptr_t>(p);
+
+      if VLIKELY (cached_tally != nullptr && addr >= cached_cs && addr < cached_ce) {
+        return cached_tally;
+      }
+
       size_t lo = 0;
       size_t hi = tally.size();
 
@@ -1171,20 +1327,19 @@ void MemoryPool::clear() noexcept {
         } else if (addr >= ce) {
           lo = mid + 1U;
         } else {
-          return &tally[mid];
+          cached_tally = &tally[mid];
+          cached_cs = cs;
+          cached_ce = ce;
+          return cached_tally;
         }
       }
 
       return nullptr;
     };
 
-    const auto is_free = [block_size](const MemoryChunkTally* t) noexcept {
-      return t != nullptr && t->free_nodes == t->chunk.bytes / block_size;
-    };
-
     bool has_unmapped_nodes = false;
 
-    for (size_t s = 0U; s < state->shard_count; ++s) {
+    for (size_t s = 0U; s < state.shard_count; ++s) {
       MemoryFreeNode* prev = nullptr;
 
       for (MemoryFreeNode* node = heads[s]; node != nullptr; node = node->next) {
@@ -1205,16 +1360,17 @@ void MemoryPool::clear() noexcept {
     size_t free_chunk_count = 0U;
     const MemoryChunk* single_free = nullptr;
 
-    for (const MemoryChunkTally& t : tally) {
-      if (is_free(&t)) {
+    for (MemoryChunkTally& t : tally) {
+      if (t.free_nodes == t.chunk.bytes / block_size) {
+        t.fully_free = true;
         ++free_chunk_count;
         single_free = &t.chunk;
       }
     }
 
     if (free_chunk_count == 0U) {
-      for (size_t s = 0U; s < state->shard_count; ++s) {
-        attach_free_list(state->shards[s], heads[s], tails[s]);
+      for (size_t s = 0U; s < state.shard_count; ++s) {
+        attach_free_list(state.shards[s], heads[s], tails[s]);
       }
 
       continue;
@@ -1224,7 +1380,7 @@ void MemoryPool::clear() noexcept {
       const auto single_cs = (free_chunk_count == 1U) ? reinterpret_cast<std::uintptr_t>(single_free->ptr) : 0U;
       const auto single_ce = (free_chunk_count == 1U) ? (single_cs + single_free->bytes) : 0U;
 
-      for (size_t s = 0U; s < state->shard_count; ++s) {
+      for (size_t s = 0U; s < state.shard_count; ++s) {
         MemoryFreeNode* kept_head = nullptr;
         MemoryFreeNode* kept_tail = nullptr;
         MemoryFreeNode* current = heads[s];
@@ -1237,34 +1393,40 @@ void MemoryPool::clear() noexcept {
             const auto addr = reinterpret_cast<std::uintptr_t>(current);
             drop = (addr >= single_cs && addr < single_ce);
           } else {
-            drop = is_free(find_tally(current));
+            const MemoryChunkTally* t = find_tally(current);
+            drop = (t != nullptr && t->fully_free);
           }
 
           if (!drop) {
-            current->next = kept_head;
-            kept_head = current;
-
             if (kept_tail == nullptr) {
-              kept_tail = current;
+              kept_head = current;
+            } else {
+              kept_tail->next = current;
             }
+
+            kept_tail = current;
           }
 
           current = next;
         }
 
-        attach_free_list(state->shards[s], kept_head, kept_tail);
+        if (kept_tail != nullptr) {
+          kept_tail->next = nullptr;
+        }
+
+        attach_free_list(state.shards[s], kept_head, kept_tail);
       }
     }
 
     size_t released = 0U;
 
     {
-      std::lock_guard grow_lock(state->grow_mtx);
-      std::vector<MemoryChunk>& live = state->chunks;
+      std::lock_guard grow_lock(state.grow_mtx);
+      std::vector<MemoryChunk>& live = state.chunks;
       size_t write = 0U;
 
       for (size_t read = 0U; read < live.size(); ++read) {
-        if (read < tally.size() && is_free(&tally[read])) {
+        if (read < tally.size() && tally[read].fully_free) {
           ++released;
           continue;
         }
@@ -1274,11 +1436,11 @@ void MemoryPool::clear() noexcept {
       }
 
       live.resize(write);
-      state->chunk_count.fetch_sub(released, std::memory_order_relaxed);
+      state.chunk_count.fetch_sub(released, std::memory_order_relaxed);
     }
 
     for (const MemoryChunkTally& t : tally) {
-      if (is_free(&t)) {
+      if (t.fully_free) {
         ::operator delete(t.chunk.ptr, t.chunk.bytes, std::align_val_t{kBlockAlignment});
       }
     }
@@ -1349,42 +1511,34 @@ MemoryPool::Config MemoryPool::get_default_config() {
   return config;
 }
 
-MemoryPool& MemoryPool::global_instance(bool use_env_level) {
+VLINK_MEMORY_POOL_NOINLINE static MemoryPool& init_global_instance(bool use_env_level) {
 #if MEMORY_POOL_NEVER_DELETE
   alignas(MemoryPool) static char buf[sizeof(MemoryPool)];
 
-  static auto* instance =
-      new (buf) MemoryPool(use_env_level ? get_default_config() : create_memory_config(kDefaultMemoryLevel, false));
+  static auto* instance = new (buf)
+      MemoryPool(use_env_level ? MemoryPool::get_default_config() : create_memory_config(kDefaultMemoryLevel, false));
+
+  fast_global_pool.store(instance, std::memory_order_release);
 
   return *instance;
 #else
-  static MemoryPool instance(use_env_level ? get_default_config() : create_memory_config(kDefaultMemoryLevel, false));
+  static MemoryPool instance(use_env_level ? MemoryPool::get_default_config()
+                                           : create_memory_config(kDefaultMemoryLevel, false));
+
+  fast_global_pool.store(&instance, std::memory_order_release);
 
   return instance;
 #endif
 }
 
-size_t MemoryPool::find_tier(size_t bytes) const noexcept {
-  if VLIKELY (impl_->fast_dispatch) {
-    if VLIKELY (bytes <= impl_->dispatch_max_sizes[0]) {
-      return 0U;
-    }
+MemoryPool& MemoryPool::global_instance(bool use_env_level) {
+  MemoryPool* pool = fast_global_pool.load(std::memory_order_acquire);
 
-    const size_t bit = log2_ceil_index(bytes);
-
-    return impl_->log2_dispatch[bit];
+  if VLIKELY (pool != nullptr) {
+    return *pool;
   }
 
-  const size_t count = impl_->dispatch_count;
-  const size_t* const sizes = impl_->dispatch_max_sizes;
-
-  for (size_t i = 0; i < count; ++i) {
-    if (bytes <= sizes[i]) {
-      return i;
-    }
-  }
-
-  return kMaxTierCount;
+  return init_global_instance(use_env_level);
 }
 
 }  // namespace vlink

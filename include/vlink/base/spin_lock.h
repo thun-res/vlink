@@ -84,11 +84,15 @@
 #include "./macros.h"
 #include "./utils.h"
 
-#ifdef _MSC_VER
-extern "C" void _mm_pause(void);
-#endif
-
 namespace vlink {
+
+#if defined(__GNUC__) || defined(__clang__)
+#define VLINK_SPIN_LOCK_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define VLINK_SPIN_LOCK_NOINLINE __declspec(noinline)
+#else
+#define VLINK_SPIN_LOCK_NOINLINE
+#endif
 
 /**
  * @class SpinLock
@@ -139,6 +143,8 @@ class SpinLock final {
   void unlock() noexcept;
 
  private:
+  VLINK_SPIN_LOCK_NOINLINE inline void lock_slow() noexcept;
+
   static constexpr size_t kInterferenceSize = 64U;
 
   alignas(kInterferenceSize) std::atomic<bool> flag_{false};
@@ -189,20 +195,33 @@ class SpinLockGuard final {
 ////////////////////////////////////////////////////////////////
 
 inline void SpinLock::lock() noexcept {
-  constexpr static uint32_t kMaxSpinCount = 500000U;
+  if VLIKELY (!flag_.exchange(true, std::memory_order_acquire)) {
+    return;
+  }
 
-  constexpr static uint16_t kInitialBackoff = 8U;
-  constexpr static uint16_t kMaxBackoff = 1024U;
+  lock_slow();
+}
+
+inline bool SpinLock::try_lock() noexcept {
+  if VUNLIKELY (flag_.load(std::memory_order_relaxed)) {
+    return false;
+  }
+
+  return !flag_.exchange(true, std::memory_order_acquire);
+}
+
+inline void SpinLock::unlock() noexcept { flag_.store(false, std::memory_order_release); }
+
+void SpinLock::lock_slow() noexcept {
+  static constexpr uint32_t kMaxSpinCount = 500000U;
+  static constexpr uint16_t kInitialBackoff = 8U;
+  static constexpr uint16_t kMaxBackoff = 1024U;
 
   uint32_t total_spin = 0;
   uint16_t spin_count = 0;
   uint16_t backoff = kInitialBackoff;
 
   for (;;) {
-    if VLIKELY (!flag_.load(std::memory_order_relaxed) && !flag_.exchange(true, std::memory_order_acquire)) {
-      return;
-    }
-
     do {
       ++total_spin;
 
@@ -229,18 +248,14 @@ inline void SpinLock::lock() noexcept {
         spin_count = 0;
       }
     } while (flag_.load(std::memory_order_relaxed));
+
+    if VLIKELY (!flag_.exchange(true, std::memory_order_acquire)) {
+      return;
+    }
   }
 }
 
-inline bool SpinLock::try_lock() noexcept {
-  if VUNLIKELY (flag_.load(std::memory_order_relaxed)) {
-    return false;
-  }
-
-  return !flag_.exchange(true, std::memory_order_acquire);
-}
-
-inline void SpinLock::unlock() noexcept { flag_.store(false, std::memory_order_release); }
+#undef VLINK_SPIN_LOCK_NOINLINE
 
 inline SpinLockGuard::SpinLockGuard(SpinLock& lock) noexcept : lock_(lock) { lock_.lock(); }
 

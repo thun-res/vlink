@@ -64,7 +64,7 @@
  *           |  no                                          +---------------------+
  *           v
  *  +-----------------+   no fit ----> oversized bypass
- *  |  find_tier(bs)  |
+ *  |   tier lookup   |
  *  +--------+--------+
  *           | tier hit
  *           v
@@ -358,8 +358,6 @@ class VLINK_EXPORT MemoryPool final {
   static MemoryPool& global_instance(bool use_env_level = true);
 
  private:
-  size_t find_tier(size_t bytes) const noexcept;
-
   struct Impl;
   std::unique_ptr<Impl> impl_;
 
