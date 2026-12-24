@@ -1680,6 +1680,8 @@ int MqttFactory::on_message_arrived(void* context, char* topic_name, int topic_l
       auto iter = factory->subscription_callbacks_.find(subscription_id);
 
       if (iter != factory->subscription_callbacks_.end()) {
+        callbacks.reserve(iter->second.size());
+
         for (const auto& owner_entry : iter->second) {
           if (owner_entry.second.callback) {
             callbacks.emplace_back(owner_entry.second.callback);
@@ -1699,6 +1701,10 @@ int MqttFactory::on_message_arrived(void* context, char* topic_name, int topic_l
           }
 
           if (mqtt_topic_matches(filter_topic, target_topic)) {
+            if (callbacks.empty()) {
+              callbacks.reserve(scan_iter->second.size());
+            }
+
             for (const auto& owner_entry : scan_iter->second) {
               if (owner_entry.second.callback) {
                 callbacks.emplace_back(owner_entry.second.callback);

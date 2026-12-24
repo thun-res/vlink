@@ -333,7 +333,7 @@ struct ZenohPayloadView final {
   ZenohPayloadView() = default;
 
   ~ZenohPayloadView() {
-    if (slice_owned) {
+    if VUNLIKELY (slice_owned) {
       z_drop(z_move(slice));
     }
 
@@ -354,7 +354,7 @@ struct ZenohPayloadView final {
 
 #if defined(Z_FEATURE_UNSTABLE_API)
 
-    if (z_bytes_get_contiguous_view(payload, &view) == Z_OK) {
+    if VLIKELY (z_bytes_get_contiguous_view(payload, &view) == Z_OK) {
       data = z_slice_data(z_view_slice_loan(&view));
       size = z_slice_len(z_view_slice_loan(&view));
       return true;
@@ -364,7 +364,7 @@ struct ZenohPayloadView final {
     z_view_slice_t first;
     z_view_slice_t next;
 
-    if (z_bytes_slice_iterator_next(&iter, &first) && !z_bytes_slice_iterator_next(&iter, &next)) {
+    if VLIKELY (z_bytes_slice_iterator_next(&iter, &first) && !z_bytes_slice_iterator_next(&iter, &next)) {
       data = z_slice_data(z_view_slice_loan(&first));
       size = z_slice_len(z_view_slice_loan(&first));
       return true;
@@ -577,7 +577,7 @@ bool ZenohShmSupport::release(const Bytes& bytes) {
   auto iter = std::find_if(loan_map_.begin(), loan_map_.end(),
                            [&bytes](const auto& item) { return item.first == bytes.data(); });
 
-  if (iter == loan_map_.end()) {
+  if VUNLIKELY (iter == loan_map_.end()) {
     return false;
   }
 
@@ -605,7 +605,7 @@ bool ZenohShmSupport::build_payload(z_owned_bytes_t* payload, const Bytes& bytes
       auto iter = std::find_if(loan_map_.begin(), loan_map_.end(),
                                [&bytes](const auto& item) { return item.first == bytes.data(); });
 
-      if (iter != loan_map_.end()) {
+      if VLIKELY (iter != loan_map_.end()) {
         z_take(&shm, z_move(iter->second));
 
         if (iter != std::prev(loan_map_.end())) {
@@ -616,7 +616,7 @@ bool ZenohShmSupport::build_payload(z_owned_bytes_t* payload, const Bytes& bytes
       }
     }
 
-    if (z_internal_check(shm)) {
+    if VLIKELY (z_internal_check(shm)) {
       if VLIKELY (z_shm_mut_len(z_loan(shm)) == bytes.size()) {
         const z_result_t ret = z_bytes_from_shm_mut(payload, z_move(shm));
 
@@ -652,7 +652,7 @@ z_shm_provider_state ZenohShmSupport::init_locked(const ZenohSessionPtr& session
     return Z_SHM_PROVIDER_STATE_DISABLED;
   }
 
-  if (ready_ && z_internal_check(provider_)) {
+  if VLIKELY (ready_ && z_internal_check(provider_)) {
     return Z_SHM_PROVIDER_STATE_READY;
   }
 
@@ -2120,6 +2120,7 @@ ZenohServer::ZenohServer(const ZenohID& id) {
   z_internal_null(&liveliness_token_);
   z_internal_null(&server_);
   query_map_.reserve(16U);
+  query_deadlines_.reserve(16U);
 
   static auto& factory = ZenohFactory::get();
 

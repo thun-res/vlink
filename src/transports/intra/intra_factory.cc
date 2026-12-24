@@ -150,7 +150,7 @@ bool IntraNode::call(NodeImpl* requester, IntraType type, uint64_t token, const 
         }
       });
 
-  if (server) {
+  if VLIKELY (server) {
     const bool in_same_thread = inline_if_same_thread && target_loop != nullptr &&
                                 (attached_loop ? NodeImpl::is_loop_gate_in_same_thread(server_loop_gate, attached_loop)
                                                : target_loop->is_in_same_thread());
@@ -177,7 +177,7 @@ bool IntraNode::call(NodeImpl* requester, IntraType type, uint64_t token, const 
     }
   }
 
-  if (!server && type == IntraType::kQueue) {
+  if VUNLIKELY (!server && type == IntraType::kQueue) {
     return pipeline_->post_task([weak_self = weak_from_this(), requester, token, req_data = req_data,
                                  callback = std::move(callback),
                                  ack_guard = IntraAckCancelGuard(std::move(ack_request))]() mutable {

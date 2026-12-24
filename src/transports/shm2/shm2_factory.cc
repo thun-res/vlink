@@ -685,7 +685,8 @@ iox2_callback_progression_e Shm2Factory::on_process(iox2_waitset_attachment_id_h
     return iox2_callback_progression_e_STOP;
   }
 
-  if (factory.wakeup_guard_ && iox2_waitset_attachment_id_has_event_from(&attachment_id, &factory.wakeup_guard_)) {
+  if VUNLIKELY (factory.wakeup_guard_ &&
+                iox2_waitset_attachment_id_has_event_from(&attachment_id, &factory.wakeup_guard_)) {
     drain_listener_events(&factory.wakeup_listener_, "wakeup listener");
 
     iox2_waitset_attachment_id_drop(attachment_id);
@@ -752,7 +753,7 @@ void Shm2Factory::blocking_wait_func(BlockingWaiter* waiter) {
                                          kWaitNanoseconds);
     }
 
-    if (waiter->quit.load(std::memory_order_acquire)) {
+    if VUNLIKELY (waiter->quit.load(std::memory_order_acquire)) {
       break;
     }
 
@@ -1102,8 +1103,8 @@ void Shm2Server::process_message() {
       traverse_req_resp_callback([this, channel, &req_bytes, &request](NodeImpl* impl, const auto& callback) {
         const auto* transport_ptr = impl->get_target_transport<Shm2Transport>();
 
-        if (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
-            impl->has_suspend.load(std::memory_order_acquire)) {
+        if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+                      impl->has_suspend.load(std::memory_order_acquire)) {
           ignore_called();
           return;
         }
@@ -1209,7 +1210,7 @@ bool Shm2Server::release(const Bytes& bytes) {
   std::lock_guard lock(mtx_);
   auto it = loan_map_.find(bytes.data());
 
-  if (it == loan_map_.end()) {
+  if VUNLIKELY (it == loan_map_.end()) {
     return false;
   }
 
@@ -1249,7 +1250,7 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
       return false;
     }
 
-    if (notifier_) {
+    if VLIKELY (notifier_) {
       iox2_notifier_notify(&notifier_, nullptr);
     }
 
@@ -1282,7 +1283,7 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
     return false;
   }
 
-  if (notifier_) {
+  if VLIKELY (notifier_) {
     iox2_notifier_notify(&notifier_, nullptr);
   }
 
@@ -1674,7 +1675,7 @@ bool Shm2Client::release(const Bytes& bytes) {
     std::lock_guard lock(loan_mtx_);
     auto it = loan_map_.find(bytes.data());
 
-    if (it == loan_map_.end()) {
+    if VUNLIKELY (it == loan_map_.end()) {
       return false;
     }
 
@@ -2075,7 +2076,7 @@ bool Shm2Publisher::release(const Bytes& bytes) {
     std::lock_guard lock(loan_mtx_);
     auto it = loan_map_.find(bytes.data());
 
-    if (it == loan_map_.end()) {
+    if VUNLIKELY (it == loan_map_.end()) {
       return false;
     }
 
@@ -2289,7 +2290,7 @@ void Shm2Publisher::discovery_subscribers(size_t count, uint64_t hash) {
 }
 
 void Shm2Publisher::notify_and_wait(size_t recipients) {
-  if (notifier_ && recipients > 0) {
+  if VLIKELY (notifier_ && recipients > 0) {
     bool notify = true;
 
     if VUNLIKELY (notify_every_ > 1U && wait_ <= 0) {

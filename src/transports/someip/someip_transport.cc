@@ -131,7 +131,7 @@ static bool remap_someip_env_topic(const Protocol& input, std::string_view topic
     const auto path = Utils::get_env("VLINK_SOMEIP_REMAP");
 
     if (path.empty()) {
-      return nlohmann::json{};
+      return nlohmann::ordered_json{};
     }
 
     try {
@@ -140,7 +140,7 @@ static bool remap_someip_env_topic(const Protocol& input, std::string_view topic
 #else
       std::ifstream stream(path);
 #endif
-      auto table = nlohmann::json::parse(stream, nullptr, false);
+      auto table = nlohmann::ordered_json::parse(stream, nullptr, false);
 
       if (table.is_object()) {
         return table;
@@ -151,7 +151,7 @@ static bool remap_someip_env_topic(const Protocol& input, std::string_view topic
       VLOG_E("SomeipTransport: Failed to read SOME/IP topic map: ", path, ": ", e.what(), ".");
     }
 
-    return nlohmann::json{};
+    return nlohmann::ordered_json{};
   }();
 
   if (kTopics.empty() || topic_key.empty()) {

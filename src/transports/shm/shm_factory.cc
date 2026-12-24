@@ -695,8 +695,8 @@ void ShmServer::process_message() {
     traverse_req_resp_callback([this, channel, &req_bytes, read_header](NodeImpl* impl, const auto& callback) {
       const auto* transport_ptr = impl->get_target_transport<ShmTransport>();
 
-      if (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
-          impl->has_suspend.load(std::memory_order_acquire)) {
+      if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
+                    impl->has_suspend.load(std::memory_order_acquire)) {
         ignore_called();
         return;
       }
@@ -1518,7 +1518,7 @@ void ShmSubscriber::process_message(MessageLoop* dispatched_loop) {
       sub_->release(read_msg);
       lock.unlock();
 
-      if (sem_) {
+      if VUNLIKELY (sem_) {
         sem_->release();
       }
 

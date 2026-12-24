@@ -200,6 +200,10 @@ void DdsServerImpl::init() {
   }
 
   if (is_resp_type) {
+    if (is_cdr_type) {
+      cdr_id_map_.reserve(16U);
+    }
+
     std::tie(topic_req_, topic_resp_) =
         DdsFactory::create_method_topic(kServer | kClient, transport_, participant_.get(), is_cdr_type, ser_type);
 

@@ -229,7 +229,7 @@ static bool validate_e2e_message(someip::Message& message, someip::e2e::E2EProte
   return e2e.validate(message, config) == someip::Result::SUCCESS;
 }
 
-static bool parse_json_u16(const nlohmann::json& value, uint16_t& out) {
+static bool parse_json_u16(const nlohmann::ordered_json& value, uint16_t& out) {
   if (value.is_number_unsigned()) {
     const auto v = value.get<uint64_t>();
 
@@ -1175,7 +1175,7 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
   }
 
   try {
-    const auto root = nlohmann::json::parse(stream, nullptr, false);
+    const auto root = nlohmann::ordered_json::parse(stream, nullptr, false);
 
     if VUNLIKELY (root.is_discarded() || !root.is_object()) {
       CLOG_E("SomeipFactory: Invalid JSON config [%s].", filepath.c_str());
@@ -1184,7 +1184,7 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
 
     ParsedConfig parsed;
 
-    const auto scalar = [](const nlohmann::json& value) {
+    const auto scalar = [](const nlohmann::ordered_json& value) {
       if (value.is_string()) {
         return value.get<std::string>();
       }
@@ -1204,12 +1204,12 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
       return std::string();
     };
 
-    const auto id = [](const nlohmann::json& value) {
+    const auto id = [](const nlohmann::ordered_json& value) {
       uint16_t parsed_id = 0;
       return parse_json_u16(value, parsed_id) ? parsed_id : uint16_t{0};
     };
 
-    const auto port_value = [&id](const nlohmann::json& value) {
+    const auto port_value = [&id](const nlohmann::ordered_json& value) {
       if (value.is_object() && value.contains("port")) {
         return id(value["port"]);
       }
@@ -1282,7 +1282,7 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
       parsed.properties["someip.e2e.enabled"] = scalar(root["e2e"]["e2e_enabled"]);
     }
 
-    const auto apply_simple_config = [&scalar](const nlohmann::json& config, Transport::PropertiesMap& target) {
+    const auto apply_simple_config = [&scalar](const nlohmann::ordered_json& config, Transport::PropertiesMap& target) {
       if (config.contains("transport")) {
         target["someip.transport"] = scalar(config["transport"]);
       }
@@ -1375,7 +1375,7 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
     std::vector<std::pair<const std::string*, Transport::PropertiesMap>> mapping_entries;
 
     const auto parse_mappings = [&parsed, &mapping_entries, &apply_simple_config,
-                                 &filepath](const nlohmann::json& config) {
+                                 &filepath](const nlohmann::ordered_json& config) {
       if (!config.contains("mappings")) {
         return;
       }
@@ -1555,7 +1555,7 @@ bool SomeipFactory::parse_config_file(const std::string& filepath, ParsedConfig&
     }
 
     out = std::move(parsed);
-  } catch (const nlohmann::json::exception& error) {
+  } catch (const nlohmann::ordered_json::exception& error) {
     CLOG_E("SomeipFactory: Invalid JSON config [%s]: %s.", filepath.c_str(), error.what());
     return false;
   }
@@ -2258,6 +2258,10 @@ bool SomeipServer::publish_event(uint16_t event, const Bytes& msg_data, const st
       const auto subscribers = subscribers_.find(entry.first);
 
       if VLIKELY (subscribers != subscribers_.end()) {
+        if (targets.empty()) {
+          targets.reserve(subscribers->second.size());
+        }
+
         for (auto sub_iter = subscribers->second.begin(); sub_iter != subscribers->second.end();) {
           if VUNLIKELY (check_ttl && sub_iter->second <= now) {
             sub_iter = subscribers->second.erase(sub_iter);
