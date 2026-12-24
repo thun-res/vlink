@@ -23,8 +23,6 @@
 
 #include "./zerocopy/point_cloud.h"
 
-#include <tsl/robin_set.h>
-
 #ifdef VLINK_ENABLE_SIMD
 #include <xsimd/xsimd.hpp>
 #endif
@@ -37,6 +35,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "./private/unordered_dense.h"
 
 namespace vlink {
 
@@ -202,18 +202,6 @@ static void pc_convert_vertical(uint8_t* dst, const uint8_t* src, size_t count, 
     }
   }
 }
-
-struct PcVoxelKeyHash {
-  size_t operator()(uint64_t key) const noexcept {
-    key ^= key >> 33;
-    key *= 0xFF51AFD7ED558CCDULL;
-    key ^= key >> 33;
-    key *= 0xC4CEB9FE1A85EC53ULL;
-    key ^= key >> 33;
-
-    return static_cast<size_t>(key);
-  }
-};
 
 // PointCloud::Vector3f
 PointCloud::Vector3f::Vector3f() noexcept {
@@ -785,18 +773,25 @@ bool PointCloud::downsample(uint8_t level) noexcept {
       (v_q == 1U) ? size_ : std::max(std::min<size_t>(size_, 1024U), size_ / std::min<size_t>(v_q, 8U));
   const uint16_t ps = pack_size_;
 
-  tsl::robin_set<uint64_t, PcVoxelKeyHash> seen;
+  thread_local ankerl::unordered_dense::set<uint64_t> seen;
+
+  if VUNLIKELY (seen.bucket_count() / 4U > size_) {
+    seen = ankerl::unordered_dense::set<uint64_t>();
+  } else {
+    seen.clear(ankerl::unordered_dense::clear_mode::sparse);
+  }
+
   seen.reserve(reserve_n);
 
   size_t w = 0;
   size_t r = 0;
+  uint64_t last = UINT64_MAX;
 
 #if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
   if (Bytes::is_little_endian() && ps == 8 && (v_q & (v_q - 1U)) == 0) {
     using Batch = xsimd::batch<uint64_t>;
 
     const uint64_t mask = UINT64_C(0x100010001) * (65536U - v_q);
-    uint64_t last = UINT64_MAX;
 
     for (; r < size_; ++r) {
       const auto* src = data_ + r * 8;
@@ -805,7 +800,7 @@ bool PointCloud::downsample(uint8_t level) noexcept {
       key &= mask;
 
       if (key == last) {
-        while (size_ - r > Batch::size) {
+        while (r + Batch::size < size_) {
           uint64_t keys[Batch::size];
           std::memcpy(keys, data_ + (r + 1) * 8, sizeof(keys));
 
@@ -851,7 +846,7 @@ bool PointCloud::downsample(uint8_t level) noexcept {
     const uint64_t kz = (static_cast<uint64_t>(static_cast<int32_t>(qz) + static_cast<int32_t>(bias)) * inv) >> 32;
     const uint64_t key = (kx << 42) | (ky << 21) | kz;
 
-    if (seen.insert(key).second) {
+    if (std::exchange(last, key) != key && seen.insert(key).second) {
       if (w != r) {
         std::memcpy(data_ + (w * ps), src, ps);
       }

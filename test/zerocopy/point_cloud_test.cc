@@ -1253,8 +1253,10 @@ TEST_SUITE("zerocopy-PointCloud") {
 
       CHECK_EQ(pc.size(), 5u);
 
-      CHECK(pc.downsample(1));
+      REQUIRE(pc.downsample(1));
+      REQUIRE_EQ(pc.size(), 5u);
 
+      CHECK(pc.downsample(1));
       CHECK_EQ(static_cast<int>(pc.get_downsample()), 1);
       CHECK_EQ(pc.size(), 5u);
 
@@ -1276,6 +1278,38 @@ TEST_SUITE("zerocopy-PointCloud") {
 
       CHECK(pc.get_value_v3f(x, y, z, 4));
       CHECK_EQ(x, doctest::Approx(2.0f));
+    }
+
+    SUBCASE("large cloud followed by small non-power-of-two voxel run collapses duplicates and resets scratch") {
+      zerocopy::PointCloud large;
+      REQUIRE(large.create_v3f<>(2048, {}, /*extent=*/32767));
+
+      for (int i = 0; i < 2048; ++i) {
+        large.push_value_v3f(static_cast<float>(i), 0.0f, 0.0f);
+      }
+
+      REQUIRE(large.downsample(1));
+      REQUIRE_EQ(large.size(), 2048u);
+
+      zerocopy::PointCloud small;
+      REQUIRE(small.create_v3f<>(8, {}, /*extent=*/32767));
+
+      for (float x : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f}) {
+        small.push_value_v3f(x, 0.0f, 0.0f);
+      }
+
+      REQUIRE(small.downsample(6));
+      REQUIRE_EQ(small.size(), 2u);
+
+      float x = 0;
+      float y = 0;
+      float z = 0;
+
+      CHECK(small.get_value_v3f(x, y, z, 0));
+      CHECK_EQ(x, doctest::Approx(0.0f));
+
+      CHECK(small.get_value_v3f(x, y, z, 1));
+      CHECK_EQ(x, doctest::Approx(3.0f));
     }
   }
 
