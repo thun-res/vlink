@@ -785,6 +785,15 @@ void PerceptionDialog::render_url(const QString& url) {
 
       if (!context->hud_bindings.empty()) {
         std::unordered_map<std::string, perception::HudField> frame_fields;
+        size_t field_count = 0U;
+
+        for (const auto& fields : hud_fields) {
+          field_count += fields.size();
+        }
+
+        if (field_count > 0U) {
+          frame_fields.reserve(field_count);
+        }
 
         for (auto it = hud_fields.rbegin(); it != hud_fields.rend(); ++it) {
           for (auto& field : *it) {
@@ -839,6 +848,7 @@ void PerceptionDialog::render_url(const QString& url) {
 
     if (!context->hud_bindings.empty()) {
       std::unordered_map<std::string, perception::HudField> frame_fields;
+      frame_fields.reserve(context->hud_bindings.size());
 
       for (auto it = context->hud_bindings.rbegin(); it != context->hud_bindings.rend(); ++it) {
         std::vector<perception::HudField> fields;
@@ -879,6 +889,7 @@ void PerceptionDialog::render_url(const QString& url) {
 
     if (!context->hud_bindings.empty()) {
       std::unordered_map<std::string, perception::HudField> frame_fields;
+      frame_fields.reserve(context->hud_bindings.size());
 
       for (auto it = context->hud_bindings.rbegin(); it != context->hud_bindings.rend(); ++it) {
         std::vector<perception::HudField> fields;

@@ -33,7 +33,7 @@
 #include <nlohmann/json.hpp>
 #include <utility>
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 namespace perception_config_detail {
 

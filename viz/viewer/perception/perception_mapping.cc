@@ -1975,6 +1975,10 @@ void collect_proto_elements(const google::protobuf::Message* msg, const std::vec
 
     const int count = ref->FieldSize(*msg, field);
 
+    if (last && count > 0 && out.empty()) {
+      out.reserve(static_cast<size_t>(count));
+    }
+
     for (int k = 0; k < count; ++k) {
       const auto* sub = &ref->GetRepeatedMessage(*msg, field, k);
 

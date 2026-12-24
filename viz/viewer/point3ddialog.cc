@@ -2354,6 +2354,7 @@ void Point3DDialog::update_ui_for_flatbuffers(const QVariant& variant, bool cach
     PointValueList value_list;
 
     if (has_exp_value) {
+      value_list.reserve(candidate.value_fields.size() + 3U);
       value_list.emplace_back("x", vlink::zerocopy::PointCloud::kFloatType, x);
       value_list.emplace_back("y", vlink::zerocopy::PointCloud::kFloatType, y);
       value_list.emplace_back("z", vlink::zerocopy::PointCloud::kFloatType, z);

@@ -1811,6 +1811,7 @@ bool AnalyzerWindow::load_bag(const QString& path) {
         }
 
         std::unordered_map<std::string, std::optional<double>> pvalue_map;
+        pvalue_map.reserve(unit.expressions.size());
         vlink::zerocopy::MessageParser zerocopy_parser;
         bool zerocopy_parse_attempted = false;
         bool zerocopy_parse_succeeded = false;

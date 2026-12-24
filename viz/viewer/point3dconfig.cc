@@ -32,7 +32,7 @@
 #include <nlohmann/json.hpp>
 #include <utility>
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 namespace point3d_config_detail {
 

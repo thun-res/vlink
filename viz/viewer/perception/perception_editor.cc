@@ -697,7 +697,7 @@ void PerceptionEditorDialog::commit_form_to_mapping(int index) {
       mapping.default_value = default_value.toStdString();
       mapping.has_default_value = true;
 
-      const auto parsed = nlohmann::json::parse(mapping.default_value, nullptr, false);
+      const auto parsed = nlohmann::ordered_json::parse(mapping.default_value, nullptr, false);
       mapping.default_value_is_string = parsed.is_discarded() || parsed.is_string();
     }
 
