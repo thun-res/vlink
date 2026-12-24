@@ -29,6 +29,7 @@
 #include <chrono>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -697,19 +698,51 @@ Task<size_t> when_any(MessageLoop& loop, std::vector<Task<void>> tasks) {
 }
 
 Task<void> sequence(MessageLoop& loop, std::vector<Task<void>> tasks) {
+  std::optional<CoroutineTarget> target;
+  std::exception_ptr error;
+
   for (auto& task : tasks) {
     if VUNLIKELY (!task.valid()) {
       continue;
     }
 
-    auto group = MemoryResource::make_shared<TaskGroup>(
-        loop, 1U, "vlink::Coroutine::sequence: sub-task aborted before completion");
-    TaskGroup::start(std::move(task), 0U, group);
-    co_await TaskGroup::Join{group};
-
-    if VUNLIKELY (group->error) {
-      std::rethrow_exception(group->error);
+    if (!target.has_value()) {
+      target.emplace(loop);
+      co_await schedule(loop);
+    } else if VUNLIKELY (!target->current() || loop.is_ready_to_quit()) {
+      throw Exception::OperationCancelled{};
+    } else if (!loop.is_in_same_thread()) {
+      co_await schedule(loop);
     }
+
+    if VUNLIKELY (!target->current()) {
+      throw Exception::OperationCancelled{};
+    }
+
+    Task<void> current = std::move(task);
+
+    try {
+      co_await current;
+    } catch (...) {
+      error = std::current_exception();
+      break;
+    }
+  }
+
+  if (target.has_value() && !loop.is_in_same_thread()) {
+    if VUNLIKELY (!target->current()) {
+      throw Exception::OperationCancelled{};
+    }
+
+    co_await schedule(loop);
+  }
+
+  if VUNLIKELY (error) {
+    std::rethrow_exception(error);
+  }
+
+  if VUNLIKELY (target.has_value() && (!target->current() || loop.is_ready_to_quit())) {
+    throw Exception::OperationCancelled{};
   }
 }
 

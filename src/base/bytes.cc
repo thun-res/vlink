@@ -34,6 +34,8 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <memory>
+#include <new>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -89,34 +91,19 @@ static constexpr uint8_t kCompressFooterMagic[4] = {
     0x71,
 };
 
-static constexpr size_t kCompressCacheSize = 1024UL * 1024UL;
+static constexpr size_t kCompressFrameOverhead = sizeof(kCompressHeaderMagic) + 4 + sizeof(kCompressFooterMagic);
+
+static constexpr int kCompressCacheSize = 1024 * 1024;
+
+static constexpr size_t kMaxStackCompressSize = 2048U;
 
 static constexpr size_t kMaxCompressionDataSize = 256UL * 1024UL * 1024UL;
 
-static constexpr auto check_magic(const uint8_t* data, const uint8_t* magic, size_t len) noexcept {
-  for (size_t i = 0; i < len; ++i) {
-    if (data[i] != magic[i]) {
-      return false;
-    }
-  }
+static bool check_magic(const uint8_t* data, size_t size) noexcept {
+  const auto* footer = data + size - sizeof(kCompressFooterMagic);
 
-  return true;
-}
-
-static uint8_t* bytes_compress_cache(size_t& cache_size) noexcept {
-  thread_local std::vector<uint8_t> compress_cache;
-
-  if VUNLIKELY (compress_cache.size() < kCompressCacheSize) {
-    try {
-      compress_cache.resize(kCompressCacheSize);
-    } catch (...) {
-      cache_size = 0U;
-      return nullptr;
-    }
-  }
-
-  cache_size = compress_cache.size();
-  return compress_cache.data();
+  return std::memcmp(data, kCompressHeaderMagic, sizeof(kCompressHeaderMagic)) == 0 &&
+         std::memcmp(footer, kCompressFooterMagic, sizeof(kCompressFooterMagic)) == 0;
 }
 
 // Bytes
@@ -736,19 +723,11 @@ bool Bytes::is_compress_data(const uint8_t* data, size_t size) noexcept {
     return false;
   }
 
-  if (size < 12 + 1) {
+  if (size <= kCompressFrameOverhead) {
     return false;
   }
 
-  if (!check_magic(data, kCompressHeaderMagic, sizeof(kCompressHeaderMagic))) {
-    return false;
-  }
-
-  if (!check_magic(data + size - sizeof(kCompressFooterMagic), kCompressFooterMagic, sizeof(kCompressFooterMagic))) {
-    return false;
-  }
-
-  return true;
+  return check_magic(data, size);
 }
 
 Bytes Bytes::compress_data(const uint8_t* data, size_t size, bool high_ratio) noexcept {
@@ -766,8 +745,8 @@ Bytes Bytes::compress_data(const uint8_t* data, size_t size, bool high_ratio) no
     return target_bytes;
   }
 
-  target_bytes = Bytes::create(sizeof(kCompressHeaderMagic) + 4 + static_cast<size_t>(max_compressed_size) +
-                               sizeof(kCompressFooterMagic));
+  target_bytes.process_type(kCreate, nullptr, kCompressFrameOverhead + static_cast<size_t>(max_compressed_size), 0,
+                            false);
 
   if VUNLIKELY (target_bytes.empty()) {
     return target_bytes;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -786,20 +765,29 @@ Bytes Bytes::compress_data(const uint8_t* data, size_t size, bool high_ratio) no
     result = lzav::lzav_compress_hi(data, target_bytes.data() + sizeof(kCompressHeaderMagic) + 4, source_size,
                                     max_compressed_size);
   } else {
-    size_t cache_size = 0U;
-    uint8_t* cache_ptr = bytes_compress_cache(cache_size);
+    uint32_t* cache_ptr = nullptr;
 
-    if VUNLIKELY (!cache_ptr || cache_size == 0U) {
-      target_bytes.clear();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      return target_bytes;   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if (size > kMaxStackCompressSize) {
+      thread_local std::unique_ptr<uint32_t[]> compress_cache;
+
+      if VUNLIKELY (!compress_cache) {
+        compress_cache.reset(new (std::nothrow) uint32_t[kCompressCacheSize / sizeof(uint32_t)]);
+
+        if VUNLIKELY (!compress_cache) {
+          target_bytes.clear();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          return target_bytes;   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+      }
+
+      cache_ptr = compress_cache.get();
     }
 
     if (size < lzav::LZAV_MR5_THR) {
       result = lzav::lzav_compress_mref5(data, target_bytes.data() + sizeof(kCompressHeaderMagic) + 4, source_size,
-                                         max_compressed_size, cache_ptr, static_cast<int>(cache_size));
+                                         max_compressed_size, cache_ptr, kCompressCacheSize);
     } else {
       result = lzav::lzav_compress_mref6(data, target_bytes.data() + sizeof(kCompressHeaderMagic) + 4, source_size,
-                                         max_compressed_size, cache_ptr, static_cast<int>(cache_size));
+                                         max_compressed_size, cache_ptr, kCompressCacheSize);
     }
   }
 
@@ -808,9 +796,7 @@ Bytes Bytes::compress_data(const uint8_t* data, size_t size, bool high_ratio) no
     return target_bytes;   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  size_t final_size = sizeof(kCompressHeaderMagic) + 4 + static_cast<size_t>(result) + sizeof(kCompressFooterMagic);
-
-  if VUNLIKELY (!target_bytes.resize(final_size)) {
+  if VUNLIKELY (!target_bytes.resize(kCompressFrameOverhead + static_cast<size_t>(result))) {
     target_bytes.clear();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return target_bytes;   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -824,16 +810,8 @@ Bytes Bytes::compress_data(const uint8_t* data, size_t size, bool high_ratio) no
 Bytes Bytes::uncompress_data(const uint8_t* data, size_t size, bool check_valid) noexcept {
   Bytes target_bytes;
 
-  static constexpr size_t kMinCompressedSize = sizeof(kCompressHeaderMagic) + 4 + sizeof(kCompressFooterMagic);
-
-  if VUNLIKELY (!data || size < kMinCompressedSize) {
+  if VUNLIKELY (!data || size <= kCompressFrameOverhead || (check_valid && !check_magic(data, size))) {
     return target_bytes;
-  }
-
-  if (check_valid) {
-    if VUNLIKELY (!is_compress_data(data, size)) {
-      return target_bytes;
-    }
   }
 
   uint32_t target_size = (static_cast<uint32_t>(data[4]) << 24) | (static_cast<uint32_t>(data[5]) << 16) |
@@ -845,13 +823,13 @@ Bytes Bytes::uncompress_data(const uint8_t* data, size_t size, bool check_valid)
     return target_bytes;
   }
 
-  const size_t compressed_size = size - sizeof(kCompressHeaderMagic) - 4 - sizeof(kCompressFooterMagic);
+  const size_t compressed_size = size - kCompressFrameOverhead;
 
   if VUNLIKELY (compressed_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
     return target_bytes;
   }
 
-  target_bytes = Bytes::create(target_size);
+  target_bytes.process_type(kCreate, nullptr, target_size, 0, false);
 
   if VUNLIKELY (target_bytes.empty()) {
     return target_bytes;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE

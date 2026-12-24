@@ -529,16 +529,20 @@ TEST_SUITE("base-Bytes") {
   }
 
   TEST_CASE("compress_data and uncompress_data round-trip") {
-    Bytes original = Bytes::create(512u);
-    std::memset(original.data(), 0x5Au, 512u);
+    for (size_t size : {1u, 31u, 32u, 512u, 2048u, 2049u, 262143u, 262144u}) {
+      CAPTURE(size);
 
-    Bytes compressed = Bytes::compress_data(original.data(), original.size());
-    REQUIRE_FALSE(compressed.empty());
-    CHECK(Bytes::is_compress_data(compressed.data(), compressed.size()));
+      Bytes original = Bytes::create(size);
+      std::memset(original.data(), 0x5Au, size);
 
-    Bytes decompressed = Bytes::uncompress_data(compressed.data(), compressed.size());
-    REQUIRE_EQ(decompressed.size(), original.size());
-    CHECK_EQ(std::memcmp(decompressed.data(), original.data(), original.size()), 0);
+      Bytes compressed = Bytes::compress_data(original.data(), original.size());
+      REQUIRE_FALSE(compressed.empty());
+      CHECK(Bytes::is_compress_data(compressed.data(), compressed.size()));
+
+      Bytes decompressed = Bytes::uncompress_data(compressed.data(), compressed.size());
+      REQUIRE_EQ(decompressed.size(), original.size());
+      CHECK_EQ(std::memcmp(decompressed.data(), original.data(), original.size()), 0);
+    }
   }
 
   TEST_CASE("compress_data high-ratio mode round-trip") {
