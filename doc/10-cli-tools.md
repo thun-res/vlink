@@ -292,6 +292,7 @@ vlink-bag info /tmp/test.vdb
 | `-i` / `--filter <str>` / `-k` / `--black` | URL 关键字过滤 / 黑名单 |
 | `-d` / `--duration <s>` | 录制时长（秒），≤0 不限制 |
 | `-p` / `--compress` | 启用压缩 |
+| `--compress_level <n>` | 压缩等级 `1~5`（默认 `1`，`0` 同默认 `1`），需配合 `-p` 启用 |
 | `--enable_chunk_crc` | 对 `.vcap` / `.vcapx` 输出计算 MCAP chunk CRC；默认关闭，VDB 不受影响 |
 | `-f` / `--force` | 覆盖已有文件 |
 | `-t` / `--tag <name>` | 录制标签名 |
@@ -549,7 +550,7 @@ vlink-parse dds://control/brake -t csv -c "value" -f /data/edr/anomaly.vdb -o /t
 
 `slice` / `scan` 只接受已完整结束且包含消息的 bag，时间区间按毫秒解释为半开区间 `[begin, end)`；未指定结束时间时会覆盖最后一个不足整毫秒的消息。切片输出只支持 `.vdb` 或 `.vcap`，分片输入的 `.vdbx` / `.vcapx` 会映射到对应的单文件格式。URL 筛选包含 Event、Method 与 Field，实际帧再由 `--actions` 过滤（默认 `6=Subscribe`、`8=Get`）；显式 URL 与 `-u` / `--urls`、`-i` / `--url_filter` 不可混用。未使用 `-k` 时，两种过滤同时出现取交集；使用 `-k` 时剔除任一过滤命中的 URL，与 `vlink-monitor` 的处理一致。单独使用 `-k` 不改变选集；黑名单中不存在于 bag 的 URL 会被忽略，白名单中的 URL 不存在时仍会报错。
 
-`slice` 输出 VCAP 时可用 `--enable_chunk_crc` 启用 MCAP chunk CRC；默认关闭，VDB 输出忽略该开关。
+`slice` 输出启用 `--compress` 时默认压缩等级为 `1`（`--compress_level` 范围 `1~5`，`0` 同默认 `1`）；输出 VCAP 时可用 `--enable_chunk_crc` 启用 MCAP chunk CRC，默认关闭，VDB 输出忽略该开关。
 
 未使用 bag 插件时，实际执行切片或扫描会完整读取输入并检查时间戳非递减，再按所选时间、话题和动作处理数据，避免逆序帧被静默丢弃。因此裁剪很短的时间区间也需要扫描整个输入；仅生成窗口计划的 `--dry_run` 不检查帧顺序。发现逆序时返回失败；切片可能已留下部分输出，扫描不会写出成功结果。使用 bag 插件时继续按所选输入范围读取，并要求参与处理的插件输出时间戳非递减。
 

@@ -139,6 +139,7 @@ auto writer = vlink::BagWriter::create("/data/recording.vdbx", config);
 | 字段 | 默认 | 语义 |
 | --- | --- | --- |
 | `compress` | `kCompressNone` | `kCompressAuto` 由后端选压缩（VDB 用 LZAV、MCAP 用 Zstd）；`kCompressNone` 关闭 |
+| `compress_level` | `1` | 压缩等级 `1~5`（`0` 同默认 `1`）：VCAP 映射 Zstd `Fastest`~`Slowest`，VDB `>3` 启用高压缩比 LZAV |
 | `split_by_size` | 1 GiB | 按未压缩载荷的累计字节数分包，`0` 关闭 |
 | `split_by_time` | `0` | 按时间分割间隔（毫秒），`0` 关闭 |
 | `max_split_count` | `0` | 分包文件保留上限；`0` 不限制，超限后删除 manifest 中最旧的分包 |

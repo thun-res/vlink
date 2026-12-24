@@ -189,7 +189,7 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
     int64_t begin_time{0};                                     ///< Anchor (ms) used by time-based splits.
     int64_t cache_size{1024LL * 1024LL * 4};                   ///< VDB commit chunk / MCAP chunk size in bytes.
     int64_t compress_start_size{128};                          ///< Minimum payload size eligible for compression.
-    int64_t compress_level{3};                                 ///< Codec-specific compression level.
+    int64_t compress_level{1};                                 ///< Compression level (1-5, 0=default L1).
     int64_t max_task_depth{20000};                             ///< Maximum pending writes in the loop queue.
     int64_t max_memory_size{1024LL * 1024LL * 1024LL * 2LL};   ///< Byte budget for queued frame buffers.
     int64_t start_timestamp{0};                                ///< Override for the wall-clock start timestamp (ms).

@@ -54,7 +54,7 @@ std::atomic<double> play_rate{1.0};
 std::atomic_bool is_split_mode{false};
 std::atomic<int> split_count{0};
 std::atomic_bool pause_to_next_flag{false};
-std::atomic<int> compress_level{0};
+std::atomic<int> compress_level{1};
 std::atomic<int64_t> max_task_depth{0};
 std::atomic<double> max_memory_size{0};
 std::atomic<size_t> total_size{0};

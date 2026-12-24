@@ -70,7 +70,7 @@ _vlink-parse() {
         '--tag=[Output bag tag]:tag:' \
         '--wal_mode[Enable WAL mode for slice outputs]' \
         '--cache_size=[Writer cache size in MB]:size:' \
-        '--compress_level=[Compress level 0-5]:level:(0 1 2 3 4 5)' \
+        '--compress_level=[Compress level (1-5, 0=default L1)]:level:(0 1 2 3 4 5)' \
         '*--ignore_compress=[URL to skip compression]:url:_vlink_zsh_complete_url' \
         '--sample_step=[Keep every Nth message per URL]:step:' \
         '--dry_run[Show slice plan without writing]' \

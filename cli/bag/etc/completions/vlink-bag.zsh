@@ -81,7 +81,7 @@ _vlink-bag_record() {
         '--max_bytes_size=[Max bytes size (GB)]:size:' \
         '--max_split_count=[Max retained split file count (0 means unlimited)]:count:' \
         '--enable_limit[Enable limits]' \
-        '--compress_level=[Compress level (1-5)]:level:(0 1 2 3 4 5)' \
+        '--compress_level=[Compress level (1-5, 0=default L1)]:level:(0 1 2 3 4 5)' \
         '*--ignore_compress=[Ignore compress urls (repeatable)]:url:_vlink_zsh_complete_url' \
         '--plugin=[Record plugin (rewrites frames on write)]:plugin:' \
         '(-h --help)'{-h,--help}'[Show help]' \
@@ -165,7 +165,7 @@ _vlink-bag_clone() {
         '--local_end_time=[Local end HH:MM:SS]:time:' \
         '--utc_begin_time=[UTC begin HH:MM:SS]:time:' \
         '--utc_end_time=[UTC end HH:MM:SS]:time:' \
-        '--compress_level=[Compress level]:level:(0 1 2 3 4 5)' \
+        '--compress_level=[Compress level (1-5, 0=default L1)]:level:(0 1 2 3 4 5)' \
         '*--ignore_compress=[Ignore compress urls (repeatable)]:url:_vlink_zsh_complete_url' \
         '--import_schema[Import schema]' \
         '--plugin=[Clone plugin (rewrites frames on write)]:plugin:' \
@@ -213,7 +213,7 @@ _vlink-bag_merge() {
         '--local_end_time=[Local end HH:MM:SS]:time:' \
         '--utc_begin_time=[UTC begin HH:MM:SS]:time:' \
         '--utc_end_time=[UTC end HH:MM:SS]:time:' \
-        '--compress_level=[Compress level]:level:(0 1 2 3 4 5)' \
+        '--compress_level=[Compress level (1-5, 0=default L1)]:level:(0 1 2 3 4 5)' \
         '*--ignore_compress=[Ignore compress urls (repeatable)]:url:_vlink_zsh_complete_url' \
         '--import_schema[Import schema]' \
         '--plugin=[Merge plugin (rewrites frames on write)]:plugin:' \

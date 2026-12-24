@@ -1487,9 +1487,9 @@ int main(int argc, char* argv[]) {
       .nargs(1);
 
   program.add_argument("--compress_level")
-      .help("Compress level 1-5, 0=default (for -t slice)")
+      .help("Compress level 1-5, 0=default L1 (for -t slice)")
       .scan<'d', int>()
-      .default_value(3)
+      .default_value(1)
       .nargs(1);
 
   program.add_argument("--ignore_compress")

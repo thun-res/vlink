@@ -219,7 +219,7 @@ int main(int argc, char* argv[]) {
       .default_value(static_cast<double>(vlink::BagWriter::Config().max_bytes_size / 1024.0 / 1024.0 / 1024.0));
   record_command.add_argument("--enable_limit").help("Enable limit").default_value(false).implicit_value(true);
   record_command.add_argument("--compress_level")
-      .help("Compress level (range: 1 ~ 5, 0 means default)")
+      .help("Compress level (range: 1 ~ 5, 0 means default L1)")
       .scan<'d', int>()
       .default_value(static_cast<int>(vlink::BagWriter::Config().compress_level));
   record_command.add_argument("--ignore_compress")
@@ -416,7 +416,7 @@ int main(int argc, char* argv[]) {
       .default_value(std::string())
       .nargs(1);
   merge_command.add_argument("--compress_level")
-      .help("Compress level (range: 1 ~ 5, 0 means default)")
+      .help("Compress level (range: 1 ~ 5, 0 means default L1)")
       .scan<'d', int>()
       .default_value(static_cast<int>(vlink::BagWriter::Config().compress_level))
       .nargs(1);
@@ -526,7 +526,7 @@ int main(int argc, char* argv[]) {
       .default_value(std::string())
       .nargs(1);
   clone_command.add_argument("--compress_level")
-      .help("Compress level (range: 1 ~ 5, 0 means default)")
+      .help("Compress level (range: 1 ~ 5, 0 means default L1)")
       .scan<'d', int>()
       .default_value(static_cast<int>(vlink::BagWriter::Config().compress_level))
       .nargs(1);

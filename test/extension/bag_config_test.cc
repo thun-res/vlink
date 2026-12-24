@@ -65,7 +65,7 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(cfg.begin_time, 0);
     CHECK_EQ(cfg.cache_size, 1024LL * 1024LL * 4);
     CHECK_EQ(cfg.compress_start_size, 128);
-    CHECK_EQ(cfg.compress_level, 3);
+    CHECK_EQ(cfg.compress_level, 1);
     CHECK_EQ(cfg.max_task_depth, 20000);
     CHECK_EQ(cfg.max_memory_size, 1024LL * 1024LL * 1024LL * 2LL);
     CHECK_EQ(cfg.start_timestamp, 0);

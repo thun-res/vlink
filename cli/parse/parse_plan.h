@@ -64,7 +64,7 @@ struct SliceOptions final {
   std::string url_filter;
   std::string segments_file;
   std::string event_expr;
-  int compress_level{3};
+  int compress_level{1};
   int sample_step{1};
   bool compress{false};
   bool enable_chunk_crc{false};

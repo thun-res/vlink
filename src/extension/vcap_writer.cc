@@ -202,7 +202,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
 
     switch (impl_->config.compress_level) {
       case 0:
-        impl_->writer_options.compressionLevel = mcap::CompressionLevel::Default;
+        impl_->writer_options.compressionLevel = mcap::CompressionLevel::Fastest;
         break;
       case 1:
         impl_->writer_options.compressionLevel = mcap::CompressionLevel::Fastest;
@@ -220,7 +220,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
         impl_->writer_options.compressionLevel = mcap::CompressionLevel::Slowest;
         break;
       default:
-        impl_->writer_options.compressionLevel = mcap::CompressionLevel::Default;
+        impl_->writer_options.compressionLevel = mcap::CompressionLevel::Fastest;
         break;
     }
 #else
