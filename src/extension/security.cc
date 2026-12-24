@@ -1697,7 +1697,7 @@ bool Security::decrypt(const Bytes& in, Bytes& out) {
   const uint8_t* src = in.data();
 
   if (header.mode == kEnvelopeModeAsymmetric) {
-    if (!impl_->private_key) {
+    if VUNLIKELY (!impl_->private_key) {
       VLOG_W("Security::decrypt no private key installed for asymmetric envelope");
       return false;
     }

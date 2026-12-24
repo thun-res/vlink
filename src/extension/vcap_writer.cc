@@ -84,8 +84,6 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
     SchemaType cached_input_schema_type{SchemaType::kUnknown};
     bool schema_settled{false};
     bool cached_input_ser_empty{false};
-
-    bool operator<(const UrlMsgInfo& target) const noexcept { return index < target.index; }
   };
 
   struct SplitInfo final {
@@ -276,7 +274,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
     if (suffix == ".vcapx") {
       if (std::filesystem::exists(file_path)) {
         try {
-          nlohmann::json root_json;
+          nlohmann::ordered_json root_json;
 
           {
             std::ifstream filex(file_path);
@@ -315,7 +313,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
           }
 
           std::filesystem::remove(file_path);
-        } catch (const nlohmann::json::exception& e) {
+        } catch (const nlohmann::ordered_json::exception& e) {
           CLOG_W("VCAPWriter: Failed to parse stale split manifest [%s]: %s.", path.c_str(), e.what());
         }
       }
@@ -727,7 +725,7 @@ void VCAPWriter::close_segment() {
 
   mcap::Status status;
 
-  std::vector<Impl::UrlMsgInfo> msg_info_list;
+  std::vector<std::pair<const Impl::UrlMsgInfo*, double>> msg_info_list;
   msg_info_list.reserve(impl_->url_map.size());
 
   {
@@ -735,17 +733,17 @@ void VCAPWriter::close_segment() {
 
     for (const auto& entry : impl_->url_map) {
       const auto& msg_info = entry.second;
-      msg_info_list.emplace_back(msg_info);
-
-      auto& last = msg_info_list.back();
-      auto loss_iter = url_loss_map_ref().find(recover_recorded_url(last.url));
-      last.loss = loss_iter == url_loss_map_ref().end() ? 0 : loss_iter->second;
+      auto loss_iter = url_loss_map_ref().find(recover_recorded_url(msg_info.url));
+      const double loss = loss_iter == url_loss_map_ref().end() ? 0 : loss_iter->second;
+      msg_info_list.emplace_back(&msg_info, loss);
     }
   }
 
-  std::sort(msg_info_list.begin(), msg_info_list.end());
+  std::sort(msg_info_list.begin(), msg_info_list.end(),
+            [](const auto& lhs, const auto& rhs) noexcept { return lhs.first->index < rhs.first->index; });
 
-  for (const auto& msg_info : msg_info_list) {
+  for (const auto& [msg_info_ptr, loss] : msg_info_list) {
+    const auto& msg_info = *msg_info_ptr;
     mcap::Metadata channel_meta_data;
     channel_meta_data.name = "VLinkChannel_" + std::to_string(msg_info.index + 1);
     channel_meta_data.metadata["index"] = std::to_string(msg_info.index);
@@ -755,7 +753,7 @@ void VCAPWriter::close_segment() {
     channel_meta_data.metadata["ser"] = msg_info.ser_type;
     channel_meta_data.metadata["count"] = std::to_string(msg_info.count);
     channel_meta_data.metadata["size"] = std::to_string(msg_info.size);
-    channel_meta_data.metadata["loss"] = Helpers::double_to_string(msg_info.loss, 6);
+    channel_meta_data.metadata["loss"] = Helpers::double_to_string(loss, 6);
     channel_meta_data.metadata["freq"] = std::to_string(msg_info.freq);
 
     status = impl_->writer->write(channel_meta_data);
@@ -799,6 +797,8 @@ void VCAPWriter::close_segment() {
 
   if (impl_->is_split_mode.load(std::memory_order_relaxed) && impl_->config.max_split_count > 0) {
     impl_->split_info_list.emplace_back(Impl::SplitInfo{impl_->current_row, std::move(impl_->url_map)});
+    impl_->url_map.clear();
+    impl_->url_map.reserve(128U);
   } else {
     impl_->url_map.clear();
   }
@@ -830,15 +830,19 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
     schema_data.encoding = std::string(SchemaData::convert_type(resolved_schema_type));
   }
 
-  std::string schema_key = schema_data.name;
+  const auto resolved_type_sv = SchemaData::convert_type(resolved_schema_type);
+  std::string schema_key;
+  schema_key.reserve(schema_data.name.size() + 1U + resolved_type_sv.size());
+  schema_key.assign(schema_data.name);
   schema_key.push_back('\x1F');
-  schema_key.append(SchemaData::convert_type(resolved_schema_type));
+  schema_key.append(resolved_type_sv);
 
   std::string unknown_schema_key;
   auto schema_iter = impl_->total_schema_map.find(schema_key);
 
   if (schema_iter == impl_->total_schema_map.end() && SchemaData::is_real_type(resolved_schema_type)) {
-    unknown_schema_key = schema_data.name;
+    unknown_schema_key.reserve(schema_data.name.size() + 1U);
+    unknown_schema_key.assign(schema_data.name);
     unknown_schema_key.push_back('\x1F');
     schema_iter = impl_->total_schema_map.find(unknown_schema_key);
   }
@@ -901,11 +905,15 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
   auto schema_iter = impl_->total_schema_map.end();
 
   if (!impl_->total_schema_map.empty()) {
-    std::string schema_key = ser_type;
+    const auto type_sv =
+        schema_type != SchemaType::kUnknown ? SchemaData::convert_type(schema_type) : std::string_view{};
+    std::string schema_key;
+    schema_key.reserve(ser_type.size() + 1U + type_sv.size());
+    schema_key.assign(ser_type);
     schema_key.push_back('\x1F');
 
     if (schema_type != SchemaType::kUnknown) {
-      schema_key.append(SchemaData::convert_type(schema_type));
+      schema_key.append(type_sv);
       schema_iter = impl_->total_schema_map.find(schema_key);
 
       if (schema_iter == impl_->total_schema_map.end()) {
@@ -959,9 +967,12 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
   }
 
   if (!schema_data.name.empty()) {
-    std::string resolved_schema_key = ser_type;
+    const auto resolved_type_sv = SchemaData::convert_type(schema_data.schema_type);
+    std::string resolved_schema_key;
+    resolved_schema_key.reserve(ser_type.size() + 1U + resolved_type_sv.size());
+    resolved_schema_key.assign(ser_type);
     resolved_schema_key.push_back('\x1F');
-    resolved_schema_key.append(SchemaData::convert_type(schema_data.schema_type));
+    resolved_schema_key.append(resolved_type_sv);
 
     if VLIKELY (schema_iter != impl_->total_schema_map.end() && schema_iter->first == resolved_schema_key) {
       bool schema_changed = false;
@@ -1304,9 +1315,12 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
 
       if (!schema_ser_type.empty() &&
           (schema_storage_type == SchemaType::kProtobuf || schema_storage_type == SchemaType::kFlatbuffers)) {
-        std::string storage_schema_key = schema_ser_type;
+        const auto storage_type_sv = SchemaData::convert_type(schema_storage_type);
+        std::string storage_schema_key;
+        storage_schema_key.reserve(schema_ser_type.size() + 1U + storage_type_sv.size());
+        storage_schema_key.assign(schema_ser_type);
         storage_schema_key.push_back('\x1F');
-        storage_schema_key.append(SchemaData::convert_type(schema_storage_type));
+        storage_schema_key.append(storage_type_sv);
 
         auto iter = impl_->ser_map.find(storage_schema_key);
 
@@ -1418,7 +1432,7 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
       action_type == ActionType::kGet) {
     double time_duration = 0;
 
-    if (total_url_msg_info.first_timestamp < 0) {
+    if VUNLIKELY (total_url_msg_info.first_timestamp < 0) {
       total_url_msg_info.first_timestamp = microseconds_timestamp;
     }
 
@@ -1431,7 +1445,7 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
       total_url_msg_info.freq = 0;
     }
 
-    if (url_msg_info.first_timestamp < 0) {
+    if VUNLIKELY (url_msg_info.first_timestamp < 0) {
       url_msg_info.first_timestamp = microseconds_timestamp;
     }
 
@@ -1613,7 +1627,7 @@ bool VCAPWriter::write_filex(bool complete) {
     if VUNLIKELY (!filex) {
       return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     CLOG_W("VCAPWriter: JSON error during config export: %s.", e.what());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE

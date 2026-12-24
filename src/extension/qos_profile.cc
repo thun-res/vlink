@@ -80,7 +80,7 @@ struct GlobalQosProfile final {
     }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
     try {
-      nlohmann::json root_json;
+      nlohmann::ordered_json root_json;
 
       {
         std::ifstream file(target_path);
@@ -372,7 +372,7 @@ struct GlobalQosProfile final {
 
         available_qos_map[qos.name] = qos;
       }
-    } catch (nlohmann::json::exception& e) {
+    } catch (nlohmann::ordered_json::exception& e) {
       VLOG_E("QosProfile: Qos config parse error: ", e.what(), ".");
       return;
     }

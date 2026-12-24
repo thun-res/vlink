@@ -97,7 +97,7 @@ bool UrlRemap::load(const std::string& file_path) noexcept {
     for (const auto& [key, value] : root_json.items()) {
       remap_list_.emplace_back(key, value);
     }
-  } catch (nlohmann::json::exception& e) {
+  } catch (nlohmann::ordered_json::exception& e) {
     error_string_ = e.what();
 
     VLOG_W("UrlRemap: Parse error: ", error_string_, ".");

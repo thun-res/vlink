@@ -776,10 +776,10 @@ void verify_split_manifest_rejects_unsafe_paths(const char* suffix) {
     stale << "stale";
   }
 
-  nlohmann::json root_json;
+  nlohmann::ordered_json root_json;
   root_json["VLinkFiles"] =
-      nlohmann::json::array({"../traversal-target", absolute_target.string(), "nested/file", 7,
-                             blocked_directory.filename().string(), stale_after_blocked.filename().string()});
+      nlohmann::ordered_json::array({"../traversal-target", absolute_target.string(), "nested/file", 7,
+                                     blocked_directory.filename().string(), stale_after_blocked.filename().string()});
   {
     std::ofstream out(manifest, std::ios::binary | std::ios::trunc);
     REQUIRE(out.is_open());

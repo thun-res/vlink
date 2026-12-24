@@ -71,6 +71,8 @@
 
 namespace vlink {
 
+void sort_bag_url_metas(std::vector<BagReader::Info::UrlMeta>& metas);
+
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 50000U;
 
 class MmapReadable final : public mcap::IReadable {
@@ -825,7 +827,7 @@ void VCAPReader::tag(const std::string& tag_name) {
               return;
             }
           }
-        } catch (nlohmann::json::exception& e) {
+        } catch (nlohmann::ordered_json::exception& e) {
           VLOG_W("VCAPReader: JSON parse error, ", e.what(), ".");
           return;
         }
@@ -1694,7 +1696,7 @@ bool VCAPReader::prepare_file(void* file) {
       }
     }
 
-    std::sort(impl_->info.url_metas.begin(), impl_->info.url_metas.end());
+    sort_bag_url_metas(impl_->info.url_metas);
     impl_->raw_url_metas = impl_->info.url_metas;
     rebuild_url_meta_lookup(impl_->info.url_metas);
   }
@@ -1797,7 +1799,7 @@ void VCAPReader::open(const std::string& path) {
       try {
         int64_t blank_duration = -1;
 
-        nlohmann::json root_json;
+        nlohmann::ordered_json root_json;
 
         {
           std::ifstream filex(file_path);
@@ -1807,9 +1809,11 @@ void VCAPReader::open(const std::string& path) {
           filex.close();
         }
 
-        auto& header_json = root_json["VLinkHeader"];
-        const auto& urls_json = root_json["VLinkUrls"];
-        const auto& files_json = root_json["VLinkFiles"];
+        static const nlohmann::ordered_json kNullJson;
+        const auto urls_iter = root_json.find("VLinkUrls");
+        const auto files_iter = root_json.find("VLinkFiles");
+        const auto& urls_json = urls_iter != root_json.end() ? *urls_iter : kNullJson;
+        const auto& files_json = files_iter != root_json.end() ? *files_iter : kNullJson;
 
         impl_->info.file_size = 0;
 
@@ -1922,6 +1926,8 @@ void VCAPReader::open(const std::string& path) {
           VLOG_F("VCAPReader: DB list is empty.");
           return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
+
+        auto& header_json = root_json.at("VLinkHeader");
 
         int version_major = header_json["major"];
         int version_minor = header_json["minor"];
@@ -2046,10 +2052,10 @@ void VCAPReader::open(const std::string& path) {
           impl_->info.url_metas.emplace_back(std::move(url_meta));
         }
 
-        std::sort(impl_->info.url_metas.begin(), impl_->info.url_metas.end());
+        sort_bag_url_metas(impl_->info.url_metas);
         impl_->raw_url_metas = impl_->info.url_metas;
         rebuild_url_meta_lookup(impl_->info.url_metas);
-      } catch (nlohmann::json::exception& e) {
+      } catch (nlohmann::ordered_json::exception& e) {
         VLOG_F("VCAPReader: JSON parse error, ", e.what(), ".");
         return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }

@@ -31,6 +31,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -1218,13 +1219,19 @@ void DiscoveryViewer::sort_url(std::vector<std::string>& warnings) const {
 
   for (auto& info : impl_->info_list) {
     if (info.process_list.size() > 1) {
-      std::sort(info.process_list.begin(), info.process_list.end());
+      std::vector<size_t> order(info.process_list.size());
+      std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
+      std::sort(order.begin(), order.end(),
+                [&list = info.process_list](size_t lhs, size_t rhs) noexcept { return list[lhs] < list[rhs]; });
 
-      size_t process_count = 0;
+      std::vector<Process> merged;
+      merged.reserve(info.process_list.size());
 
-      for (auto& process : info.process_list) {
-        if (process_count > 0) {
-          auto& previous = info.process_list[process_count - 1];
+      for (const size_t idx : order) {
+        auto& process = info.process_list[idx];
+
+        if (!merged.empty()) {
+          auto& previous = merged.back();
 
           if (previous.type == process.type && previous.host == process.host && previous.pid == process.pid &&
               previous.name == process.name && previous.bridge == process.bridge && previous.native == process.native) {
@@ -1234,14 +1241,10 @@ void DiscoveryViewer::sort_url(std::vector<std::string>& warnings) const {
           }
         }
 
-        if (&info.process_list[process_count] != &process) {
-          info.process_list[process_count] = std::move(process);
-        }
-
-        ++process_count;
+        merged.emplace_back(std::move(process));
       }
 
-      info.process_list.resize(process_count);
+      info.process_list = std::move(merged);
 
       for (auto& process : info.process_list) {
         std::sort(process.ip_list.begin(), process.ip_list.end(), Utils::ip_less);

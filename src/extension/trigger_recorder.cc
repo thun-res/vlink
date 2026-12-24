@@ -34,6 +34,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -673,7 +674,7 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
     }
   }
 
-  if (warn_overflow) {
+  if VUNLIKELY (warn_overflow) {
     VLOG_W("TriggerRecorder: max_cache_size exceeded, current=", warn_global, " incoming=", incoming,
            " limit=", max_cache_size, " policy=", drop_newest ? "drop" : "cover");
   }
@@ -741,7 +742,7 @@ std::shared_ptr<TriggerRecorder::UrlBuffer> TriggerRecorder::build_url_buffer(co
                       [this, weak_buffer = std::weak_ptr<UrlBuffer>(url_buffer)](const Bytes& data) {
                         auto locked = weak_buffer.lock();
 
-                        if (locked) {
+                        if VLIKELY (locked) {
                           handle_data(*locked, data);
                         }
                       })) {
@@ -972,10 +973,10 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     ~FinishGuard() { recorder.finish_dump(job); }
   };
 
-  struct SnapFrame final {
-    int64_t capture_ts_us{0};
-    std::shared_ptr<const Bytes> payload;
+  struct StreamSlice final {
     const UrlBuffer* source{nullptr};
+    std::vector<UrlBuffer::Entry> entries;
+    size_t cursor{0U};
   };
 
   struct LossInfo final {
@@ -996,9 +997,12 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   const int64_t trigger_pre_us = params.pre_ms >= 0 ? params.pre_ms * 1000 : -1;
   const int64_t trigger_post_us = params.post_ms >= 0 ? params.post_ms * 1000 : -1;
 
-  std::vector<SnapFrame> snapshot;
+  std::vector<StreamSlice> streams;
+  streams.reserve(job.frozen_buffers.size());
   std::vector<LossInfo> losses;
   losses.reserve(job.frozen_buffers.size());
+  size_t snapshot_frame_count = 0U;
+  int64_t min_capture = trigger_ts;
 
   // LCOV_EXCL_START GCOVR_EXCL_START
   for (const auto& url_buffer : job.frozen_buffers) {
@@ -1018,9 +1022,22 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     auto first = std::lower_bound(
         url_buffer->ring.begin(), url_buffer->ring.end(), window_begin,
         [](const UrlBuffer::Entry& entry, int64_t timestamp) { return entry.capture_ts_us < timestamp; });
+    auto last = std::upper_bound(
+        first, url_buffer->ring.end(), window_end,
+        [](int64_t timestamp, const UrlBuffer::Entry& entry) { return timestamp < entry.capture_ts_us; });
 
-    for (; first != url_buffer->ring.end() && first->capture_ts_us <= window_end; ++first) {
-      snapshot.push_back(SnapFrame{first->capture_ts_us, first->payload, url_buffer.get()});
+    StreamSlice slice;
+    slice.source = url_buffer.get();
+    slice.entries.reserve(static_cast<size_t>(last - first));
+
+    for (; first != last; ++first) {
+      slice.entries.push_back(*first);
+    }
+
+    if (!slice.entries.empty()) {
+      min_capture = std::min(min_capture, slice.entries.front().capture_ts_us);
+      snapshot_frame_count += slice.entries.size();
+      streams.emplace_back(std::move(slice));
     }
 
     losses.push_back(LossInfo{url_buffer.get(), loss});
@@ -1057,22 +1074,32 @@ void TriggerRecorder::do_dump(DumpJob& job) {
         }
       }
 
-      std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
-        if (left.second != right.second) {
-          return left.second < right.second;
-        }
+      std::vector<size_t> order(files.size());
+      std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
 
-        return left.first < right.first;
-      });
+      if (order.size() > 1U) {
+        std::sort(order.begin(), order.end(), [&files](size_t left, size_t right) {
+          if (files[left].second != files[right].second) {
+            return files[left].second < files[right].second;
+          }
+
+          return files[left].first < files[right].first;
+        });
+      }
 
       const auto max_count = static_cast<size_t>(impl_->config.max_dump_file_count);
       const size_t remove_count = files.size() >= max_count ? files.size() - max_count + 1 : 0;
 
+      if (trigger_plugin && remove_count > 0U) {
+        removed.reserve(remove_count);
+      }
+
       for (size_t index = 0; index < remove_count; ++index) {
         std::error_code remove_error;
+        const auto& target_path = files[order[index]].first;
 
-        if (std::filesystem::remove(files[index].first, remove_error) && trigger_plugin) {
-          removed.push_back(Helpers::path_to_string(files[index].first));
+        if (std::filesystem::remove(target_path, remove_error) && trigger_plugin) {
+          removed.push_back(Helpers::path_to_string(target_path));
         }
       }
     }
@@ -1083,12 +1110,6 @@ void TriggerRecorder::do_dump(DumpJob& job) {
       }
     }
   }
-
-  std::stable_sort(snapshot.begin(), snapshot.end(), [](const SnapFrame& left, const SnapFrame& right) {
-    return left.capture_ts_us < right.capture_ts_us;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  });
-
-  const int64_t min_capture = snapshot.empty() ? trigger_ts : std::min(trigger_ts, snapshot.front().capture_ts_us);
 
   BagWriter::Config writer_config;
   writer_config.compress = impl_->config.enable_compress ? BagWriter::kCompressAuto : BagWriter::kCompressNone;
@@ -1127,7 +1148,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   TriggerPluginInterface::DumpContext dump_context;
 
   impl_->writing.store(true, std::memory_order_release);
-  VLOG_I("TriggerRecorder: dump writing -> ", path, " frames=", snapshot.size(), " urls=", losses.size());
+  VLOG_I("TriggerRecorder: dump writing -> ", path, " frames=", snapshot_frame_count, " urls=", losses.size());
 
   if (trigger_plugin) {
     dump_context.reason = params.reason;
@@ -1140,25 +1161,53 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   int64_t throttle_bytes = 0;
   int64_t byte_count = 0;
   bool persistence_failed = false;
-  const size_t snapshot_frame_count = snapshot.size();
   Frame frame;
 
-  for (auto& item : snapshot) {
+  std::vector<size_t> heap(streams.size());
+  std::iota(heap.begin(), heap.end(), static_cast<size_t>(0U));
+
+  const auto heap_cmp = [&streams](size_t lhs, size_t rhs) noexcept {
+    const int64_t lhs_ts = streams[lhs].entries[streams[lhs].cursor].capture_ts_us;
+    const int64_t rhs_ts = streams[rhs].entries[streams[rhs].cursor].capture_ts_us;
+
+    if (lhs_ts != rhs_ts) {
+      return lhs_ts > rhs_ts;
+    }
+
+    return lhs > rhs;
+  };
+
+  if (heap.size() > 1U) {
+    std::make_heap(heap.begin(), heap.end(), heap_cmp);
+  }
+
+  while (!heap.empty()) {
     // LCOV_EXCL_START GCOVR_EXCL_START
+    if (heap.size() > 1U) {
+      std::pop_heap(heap.begin(), heap.end(), heap_cmp);
+    }
+
+    const size_t stream_index = heap.back();
+    heap.pop_back();
+
+    auto& stream = streams[stream_index];
+    auto& item = stream.entries[stream.cursor++];
+    const UrlBuffer* const source = stream.source;
+
     const auto item_size = static_cast<int64_t>(item.payload->size());
     frame.timestamp = item.capture_ts_us - min_capture;
-    frame.url = item.source->url;
+    frame.url = source->url;
 
-    if VUNLIKELY (item.source->ser_type.empty() &&
-                  (item.source->schema_type == SchemaType::kUnknown || item.source->schema_type == SchemaType::kRaw)) {
+    if VUNLIKELY (source->ser_type.empty() &&
+                  (source->schema_type == SchemaType::kUnknown || source->schema_type == SchemaType::kRaw)) {
       frame.ser_type = "raw";
       frame.schema_type = SchemaType::kRaw;
     } else {
-      frame.ser_type = item.source->ser_type;
-      frame.schema_type = item.source->schema_type;
+      frame.ser_type = source->ser_type;
+      frame.schema_type = source->schema_type;
     }
 
-    frame.action_type = item.source->getter_semantics ? ActionType::kGet : ActionType::kSubscribe;
+    frame.action_type = source->getter_semantics ? ActionType::kGet : ActionType::kSubscribe;
     frame.data = Bytes::shallow_copy(item.payload->data(), item.payload->size());
 
     if VUNLIKELY (writer->push(frame) < 0) {
@@ -1177,6 +1226,14 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     frame.data.clear();
     item.payload.reset();
 
+    if (stream.cursor < stream.entries.size()) {
+      heap.push_back(stream_index);
+
+      if (heap.size() > 1U) {
+        std::push_heap(heap.begin(), heap.end(), heap_cmp);
+      }
+    }
+
     if (impl_->config.sleep_time_ms > 0 && impl_->config.sleep_interval > 0) {
       throttle_bytes += item_size;
 
@@ -1190,7 +1247,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
 
   frame.data.clear();
 
-  std::vector<SnapFrame>().swap(snapshot);
+  std::vector<StreamSlice>().swap(streams);
 
   if (impl_->bag_plugin) {
     writer->clear_bag_interface();

@@ -287,7 +287,7 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
     if (suffix == ".vdbx") {
       if (std::filesystem::exists(file_path)) {
         try {
-          nlohmann::json root_json;
+          nlohmann::ordered_json root_json;
 
           {
             std::ifstream filex(file_path);
@@ -326,7 +326,7 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
           }
 
           std::filesystem::remove(file_path);
-        } catch (const nlohmann::json::exception& e) {
+        } catch (const nlohmann::ordered_json::exception& e) {
           CLOG_W("VDBWriter: Failed to parse stale split manifest [%s]: %s.", path.c_str(), e.what());
         }
       }
@@ -1219,6 +1219,8 @@ void VDBWriter::close_segment() {
 
   if (impl_->is_split_mode.load(std::memory_order_acquire) && impl_->config.max_split_count > 0) {
     impl_->split_info_list.emplace_back(Impl::SplitInfo{impl_->current_row, std::move(impl_->url_map)});
+    impl_->url_map.clear();
+    impl_->url_map.reserve(128U);
   } else {
     impl_->url_map.clear();
   }
@@ -1657,7 +1659,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
   const std::string& next_ser_type = total_url_msg_info.ser_type.empty() ? ser_type : total_url_msg_info.ser_type;
   SchemaType next_schema_type = total_url_msg_info.schema_type;
 
-  if (total_url_iter_ret.second) {
+  if VUNLIKELY (total_url_iter_ret.second) {
     next_schema_type = resolved_schema_type;
   } else if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
     CLOG_E("VDBWriter: URL [%s] ser changed from [%s] to [%s].", url.c_str(), next_ser_type.c_str(), ser_type.c_str());
@@ -1733,11 +1735,14 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
 
     if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
-      std::string schema_key = schema_ser_type;
+      const auto type_sv = SchemaData::convert_type(schema_storage_type);
+      std::string schema_key;
+      schema_key.reserve(schema_ser_type.size() + 1U + type_sv.size());
+      schema_key.assign(schema_ser_type);
       schema_key.push_back('\x1F');
-      schema_key.append(SchemaData::convert_type(schema_storage_type));
+      schema_key.append(type_sv);
 
-      if (impl_->ser_map.find(schema_key) == impl_->ser_map.end()) {
+      if VUNLIKELY (impl_->ser_map.find(schema_key) == impl_->ser_map.end()) {
         if VUNLIKELY (!insert_schema(schema_data)) {
           rollback_cache();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           return false;      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1748,12 +1753,12 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
   }
 
-  if (total_url_iter_ret.second) {
+  if VUNLIKELY (total_url_iter_ret.second) {
     total_url_msg_info.index = impl_->total_url_map.size() - 1;
     impl_->total_url_list.emplace_back(url);
   }
 
-  if (url_iter_ret.second) {
+  if VUNLIKELY (url_iter_ret.second) {
     // insert url
     url_msg_info.index = impl_->url_map.size() - 1;
 
@@ -1813,7 +1818,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
     url_msg_info.schema_type = next_schema_type;
     total_url_msg_info.schema_type = next_schema_type;
-  } else if (total_url_msg_info.ser_type != next_ser_type || total_url_msg_info.schema_type != next_schema_type) {
+  } else if VUNLIKELY (total_url_msg_info.ser_type != next_ser_type ||
+                       total_url_msg_info.schema_type != next_schema_type) {
     const bool ser_changed = total_url_msg_info.ser_type != next_ser_type;
     const bool schema_changed = total_url_msg_info.schema_type != next_schema_type;
 
@@ -1871,7 +1877,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       action_type == ActionType::kGet) {
     double time_duration = 0;
 
-    if (total_url_msg_info.first_timestamp < 0) {
+    if VUNLIKELY (total_url_msg_info.first_timestamp < 0) {
       total_url_msg_info.first_timestamp = microseconds_timestamp;
     }
 
@@ -1884,7 +1890,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       total_url_msg_info.freq = 0;
     }
 
-    if (url_msg_info.first_timestamp < 0) {
+    if VUNLIKELY (url_msg_info.first_timestamp < 0) {
       url_msg_info.first_timestamp = microseconds_timestamp;
     }
 
@@ -1970,7 +1976,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
   // update on wal_mode
 
-  if (impl_->sync_timer.get() > kSyncWriteInterval) {
+  if VUNLIKELY (impl_->sync_timer.get() > kSyncWriteInterval) {
     impl_->sync_timer.restart();
 
     ::sqlite3_bind_int64(impl_->update_urls_stmt, get_column(0), url_msg_info.count);
@@ -2167,7 +2173,7 @@ bool VDBWriter::write_filex(bool complete) {
     if VUNLIKELY (!filex) {
       return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     CLOG_W("VDBWriter: JSON error during config export: %s.", e.what());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2371,11 +2377,15 @@ bool VDBWriter::load_schema(const std::string& ser_type, SchemaType& schema_type
   auto schema_iter = impl_->total_schema_map.end();
 
   if (!impl_->total_schema_map.empty()) {
-    std::string schema_key = ser_type;
+    const auto type_sv =
+        schema_type != SchemaType::kUnknown ? SchemaData::convert_type(schema_type) : std::string_view{};
+    std::string schema_key;
+    schema_key.reserve(ser_type.size() + 1U + type_sv.size());
+    schema_key.assign(ser_type);
     schema_key.push_back('\x1F');
 
     if (schema_type != SchemaType::kUnknown) {
-      schema_key.append(SchemaData::convert_type(schema_type));
+      schema_key.append(type_sv);
       schema_iter = impl_->total_schema_map.find(schema_key);
 
       if (schema_iter == impl_->total_schema_map.end()) {
@@ -2429,9 +2439,12 @@ bool VDBWriter::load_schema(const std::string& ser_type, SchemaType& schema_type
   }
 
   if (!schema_data.name.empty()) {
-    std::string resolved_schema_key = ser_type;
+    const auto resolved_type_sv = SchemaData::convert_type(schema_data.schema_type);
+    std::string resolved_schema_key;
+    resolved_schema_key.reserve(ser_type.size() + 1U + resolved_type_sv.size());
+    resolved_schema_key.assign(ser_type);
     resolved_schema_key.push_back('\x1F');
-    resolved_schema_key.append(SchemaData::convert_type(schema_data.schema_type));
+    resolved_schema_key.append(resolved_type_sv);
 
     if VLIKELY (schema_iter != impl_->total_schema_map.end() && schema_iter->first == resolved_schema_key) {
       if (schema_iter->second.encoding.empty() && !schema_data.encoding.empty()) {

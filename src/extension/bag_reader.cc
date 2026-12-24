@@ -26,11 +26,13 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <numeric>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "./base/helpers.h"
 #include "./base/logger.h"
@@ -572,6 +574,25 @@ void BagReader::process_url_metas(std::vector<Info::UrlMeta>& url_metas) {
       impl_->set_playback_url_rules(std::move(playback_url_remap), std::move(excluded_playback_urls));
     }
   }
+}
+
+void sort_bag_url_metas(std::vector<BagReader::Info::UrlMeta>& metas) {
+  if (metas.size() <= 1U) {
+    return;
+  }
+
+  std::vector<size_t> order(metas.size());
+  std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
+  std::sort(order.begin(), order.end(), [&metas](size_t lhs, size_t rhs) noexcept { return metas[lhs] < metas[rhs]; });
+
+  std::vector<BagReader::Info::UrlMeta> sorted;
+  sorted.reserve(metas.size());
+
+  for (const size_t idx : order) {
+    sorted.emplace_back(std::move(metas[idx]));
+  }
+
+  metas = std::move(sorted);
 }
 
 void BagReader::rebuild_url_meta_lookup(const std::vector<Info::UrlMeta>& url_metas) {

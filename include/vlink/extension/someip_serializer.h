@@ -1444,7 +1444,7 @@ inline bool read_value(Reader& reader, std::unordered_map<KeyT, ValueT, HashT, E
                        size_t len) noexcept {
   size_t map_end = 0U;
 
-  return reader.begin_length_delimited(end, map_end, len) && read_map_entries(reader, value, map_end);
+  return reader.begin_length_delimited(end, map_end, len) && read_value_body(reader, value, map_end);
 }
 
 template <typename... AlternativeT>
@@ -1733,6 +1733,19 @@ inline bool read_value_body(Reader& reader, std::map<KeyT, ValueT, CompareT, All
 template <typename KeyT, typename ValueT, typename HashT, typename EqualT, typename AllocatorT>
 inline bool read_value_body(Reader& reader, std::unordered_map<KeyT, ValueT, HashT, EqualT, AllocatorT>& value,
                             size_t end) noexcept {
+  value.clear();
+
+  if constexpr ((std::is_arithmetic_v<KeyT> || std::is_enum_v<KeyT>) &&
+                (std::is_arithmetic_v<ValueT> || std::is_enum_v<ValueT>)) {
+    if (end > reader.position() && end <= reader.size()) {
+      const size_t count = (end - reader.position()) / (sizeof(KeyT) + sizeof(ValueT));
+
+      if (count > 0U) {
+        value.reserve(count);
+      }
+    }
+  }
+
   return read_map_entries(reader, value, end);
 }
 
@@ -1757,7 +1770,9 @@ inline bool read_value_body(Reader& reader, std::variant<AlternativeT...>& value
 
 template <typename MapT>
 inline bool read_map_entries(Reader& reader, MapT& value, size_t end) noexcept {
-  value.clear();
+  if (!value.empty()) {
+    value.clear();
+  }
 
   while (reader.position() < end) {
     const size_t entry_position = reader.position();

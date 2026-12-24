@@ -430,40 +430,41 @@ void DiscoveryReporter::rebuild_message() {
       continue;                                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    std::string message;
-    message.append(convert_type(node->impl_type)).append(" ");
-
     const bool bridge = node->impl_type == kPublisher && node->get_property("proxy.bridge") == "1";
     auto& profiler_result = profiler_value_map[std::make_tuple(node->impl_type, trim_url, trim_ser_type,
                                                                node->schema_type, bridge, native)];
 
     if (profiler_result.first) {
       continue;
-    } else {
-      profiler_result.first = true;
-
-      const std::string escaped_url = Helpers::escape_field(trim_url);
-      const std::string escaped_ser_type = trim_ser_type.empty() ? "{}" : Helpers::escape_field(trim_ser_type);
-
-      message.append(escaped_url).append(" ");
-      message.append(escaped_ser_type).append(" ");
-      message.append(std::to_string(static_cast<uint32_t>(node->schema_type))).append(" ");
-      message.append(impl_->local_message);
-
-      if (impl_->is_profiler_enabled) {
-        message.append(":" + Helpers::double_to_string(profiler_result.second, 4));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
-      if (bridge) {
-        message.append(" bridge=1");
-      }
-
-      if (native) {
-        message.append(" native=1");
-      }
-
-      message.append("\n");
     }
+
+    profiler_result.first = true;
+
+    const auto type_sv = convert_type(node->impl_type);
+    const std::string escaped_url = Helpers::escape_field(trim_url);
+    const std::string escaped_ser_type = trim_ser_type.empty() ? "{}" : Helpers::escape_field(trim_ser_type);
+
+    std::string message;
+    message.reserve(type_sv.size() + escaped_url.size() + escaped_ser_type.size() + impl_->local_message.size() + 48U);
+    message.append(type_sv).append(" ");
+    message.append(escaped_url).append(" ");
+    message.append(escaped_ser_type).append(" ");
+    message.append(std::to_string(static_cast<uint32_t>(node->schema_type))).append(" ");
+    message.append(impl_->local_message);
+
+    if (impl_->is_profiler_enabled) {
+      message.append(":" + Helpers::double_to_string(profiler_result.second, 4));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    if (bridge) {
+      message.append(" bridge=1");
+    }
+
+    if (native) {
+      message.append(" native=1");
+    }
+
+    message.append("\n");
 
     if VUNLIKELY (message.size() > kMaxMtuSize) {
       VLOG_W("DiscoveryReporter: Discovery message is too long [", trim_url, "].");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -479,6 +480,7 @@ void DiscoveryReporter::rebuild_message() {
       }
 
       pack.clear();
+      pack.reserve(kMaxMtuSize);
     }
 
     pack.append(message);
