@@ -766,7 +766,7 @@ NodeImpl::ActivePostGuard::ActivePostGuard(LoopGate& gate, MessageLoop* expected
 
   std::lock_guard lock(gate.mtx);
 
-  if (gate.attachment && (!expected_loop || gate.attachment->message_loop == expected_loop)) {
+  if VLIKELY (gate.attachment && (!expected_loop || gate.attachment->message_loop == expected_loop)) {
     attachment = gate.attachment;
     attachment->state.fetch_add(1U, std::memory_order_relaxed);
   }
@@ -792,8 +792,8 @@ int NodeImpl::ActivePostGuard::post(MoveFunction<void()>&& task) {
   const MessageLoop::Submission submission{
       nullptr, nullptr, generation, &dropped, &attachment->state, Attachment::kDetachingBit, &detached};
 
-  if (attachment->message_loop->push_task(std::move(task), MessageLoop::kNoPriority, true,
-                                          TaskOverflowPolicy::kUseDispatcherStrategy, &submission)) {
+  if VLIKELY (attachment->message_loop->push_task(std::move(task), MessageLoop::kNoPriority, true,
+                                                  TaskOverflowPolicy::kUseDispatcherStrategy, &submission)) {
     return 1;
   }
 

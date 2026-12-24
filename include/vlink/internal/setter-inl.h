@@ -151,6 +151,12 @@ inline void Setter<ValueT, SecT>::set(const ValueT& value) {
       }
 
       value_ = value;
+    } else if constexpr (std::is_copy_assignable_v<ValueT>) {
+      if (value_.has_value()) {
+        *value_ = value;
+      } else {
+        value_.emplace(value);
+      }
     } else {
       value_.emplace(value);
     }

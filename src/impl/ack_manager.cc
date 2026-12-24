@@ -103,7 +103,7 @@ bool AckManager::process(RequestPtr request, int ms, ProcessCallback&& process_c
     request_set_.erase(request);
   }
 
-  if (request->status == Request::Status::kPending) {
+  if VUNLIKELY (request->status == Request::Status::kPending) {
     request->status = Request::Status::kCancelled;
   }
 

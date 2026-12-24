@@ -558,13 +558,13 @@ inline void Client<ReqT, RespT, SecT>::Pending::unlink_locked() noexcept {
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline std::optional<std::promise<RespT>> Client<ReqT, RespT, SecT>::Pending::take_promise() noexcept {
-  if (!state || settled.load(std::memory_order_acquire)) {
+  if VUNLIKELY (!state || settled.load(std::memory_order_acquire)) {
     return std::nullopt;
   }
 
   std::lock_guard lock(state->mtx);
 
-  if (!promise.has_value()) {
+  if VUNLIKELY (!promise.has_value()) {
     return std::nullopt;
   }
 
@@ -578,7 +578,7 @@ inline std::optional<std::promise<RespT>> Client<ReqT, RespT, SecT>::Pending::ta
 
 template <typename ReqT, typename RespT, SecurityType SecT>
 inline Client<ReqT, RespT, SecT>::Pending::~Pending() {
-  if (!state || settled.load(std::memory_order_acquire)) {
+  if VLIKELY (!state || settled.load(std::memory_order_acquire)) {
     return;
   }
 
