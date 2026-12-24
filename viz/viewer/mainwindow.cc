@@ -3389,6 +3389,24 @@ void MainWindow::update_local_proto() {
 
   if (local_use_compress_ && vlink::Bytes::is_compress_data(target_data, byte_array.size())) {
     proxy_data.raw = vlink::Bytes::uncompress_data(target_data, byte_array.size(), false);
+
+    if (proxy_data.raw.empty()) {
+      clear_all_property_item(ui->treeWidget_property);
+      delete root_msg_;
+      root_msg_ = nullptr;
+      desc_ = nullptr;
+      current_fbs_context_.reset();
+      current_url_.clear();
+      current_ser_.clear();
+      is_zero_copy_types_ = false;
+      is_flatbuffers_types_ = false;
+      ui->lineEdit_protoser->clear();
+      status_label2_->setText(tr("   Decompression failed.   "));
+      ui->actionEdit_E->setEnabled(false);
+      ui->treeWidget_property->setEnabled(false);
+      ui->pushButton_analyze->setEnabled(false);
+      return;
+    }
   } else {
     proxy_data.raw = vlink::Bytes::shallow_copy(target_data, byte_array.size());
   }
