@@ -136,8 +136,8 @@ int test_intra_queue_publish_buffer_reuse(void) {
   expected_msg_ctx_t ctx = {"queue_original", 1};
 
   vlink_subscriber_handle_t sub_handle = {0};
-  int rc = vlink_create_subscriber("intra://c_interface/buffer_reuse#queue", &schema, &sub_handle, on_expected_msg,
-                                   &ctx);
+  int rc =
+      vlink_create_subscriber("intra://c_interface/buffer_reuse#queue", &schema, &sub_handle, on_expected_msg, &ctx);
 
   if (rc != VLINK_RET_NO_ERROR) {
     printf("FAIL: create intra queue subscriber rc=%d\n", rc);
@@ -697,6 +697,26 @@ int test_security_callback_pubsub(void) {
   vlink_destroy_publisher(&pub_handle);
   vlink_destroy_subscriber(&sub_handle);
 
+  // Verify vlink_publish fails without subscribers while vlink_publish_by_force succeeds.
+  vlink_publisher_handle_t nosub_pub = {0};
+  rc = vlink_create_secure_publisher("dds://c_interface/secure_force_nosub", &schema, &nosub_pub, &cfg);
+  if (rc != VLINK_RET_NO_ERROR) {
+    printf("FAIL: create_secure_publisher(nosub) rc=%d\n", rc);
+    return 1;
+  }
+
+  if (vlink_publish(nosub_pub, (const uint8_t*)msg, strlen(msg)) != VLINK_RET_TRANSFER_ERROR) {
+    printf("FAIL: secure vlink_publish without subscribers should return VLINK_RET_TRANSFER_ERROR\n");
+    ret = 1;
+  }
+
+  if (vlink_publish_by_force(nosub_pub, (const uint8_t*)msg, strlen(msg)) != VLINK_RET_NO_ERROR) {
+    printf("FAIL: secure vlink_publish_by_force without subscribers should succeed\n");
+    ret = 1;
+  }
+
+  vlink_destroy_publisher(&nosub_pub);
+
   return ret;
 }
 
@@ -743,8 +763,8 @@ int test_security_handle_storage_relocation(void) {
 
   memset(tmp_sub, 0, sizeof(*tmp_sub));
 
-  int rc = vlink_create_secure_subscriber("dds://c_interface/secure_relocated_event", &schema, tmp_sub,
-                                          on_expected_msg, &sub_ctx, &cfg);
+  int rc = vlink_create_secure_subscriber("dds://c_interface/secure_relocated_event", &schema, tmp_sub, on_expected_msg,
+                                          &sub_ctx, &cfg);
 
   if (rc != VLINK_RET_NO_ERROR) {
     printf("FAIL: create relocated secure subscriber rc=%d\n", rc);

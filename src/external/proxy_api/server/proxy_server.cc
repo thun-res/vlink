@@ -489,7 +489,7 @@ void ProxyServer::on_begin() {
         std::shared_lock lock(impl_->bridge_mtx);
         auto iter = impl_->bridge_pubs.find(data.url);
 
-        if (iter == impl_->bridge_pubs.end()) {
+        if VUNLIKELY (iter == impl_->bridge_pubs.end()) {
           return;
         }
 

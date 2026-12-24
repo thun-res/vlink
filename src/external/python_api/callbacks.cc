@@ -193,7 +193,7 @@ bool is_in_python_owner_callback(const void* owner, const void* kind) noexcept {
 
 void defer_last_python_callback_owner(nb::object& owner,
                                       const std::shared_ptr<PythonCallbackActivity>& activity) noexcept {
-  if (!owner.is_valid() || Py_REFCNT(owner.ptr()) != 1) {
+  if VLIKELY (!owner.is_valid() || Py_REFCNT(owner.ptr()) != 1) {
     return;
   }
 

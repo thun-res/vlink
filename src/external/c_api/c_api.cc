@@ -556,6 +556,10 @@ int vlink_publish(const vlink_publisher_handle_t handle, const uint8_t* data, co
   auto sec_state = shared_state_get<c_api_security_state>(handle.reserved[4]);
 
   if VUNLIKELY (sec_state) {
+    if VUNLIKELY (!ptr->has_subscribers()) {
+      return VLINK_RET_TRANSFER_ERROR;
+    }
+
     vlink::Bytes cipher;
 
     if VUNLIKELY (!sec_state->security.encrypt(vlink::Bytes::shallow_copy(data, size), cipher)) {
@@ -1697,6 +1701,8 @@ int vlink_destroy_getter(vlink_getter_handle_t* handle) {
 namespace vlink {
 
 struct CGetterAccess {
+  enum class PollStatus : uint8_t { kEmpty, kUnchanged, kChanged };
+
   static int copy(const Getter<Bytes>& getter, uint8_t* data, size_t& size) {
     std::lock_guard lock(getter.mtx_);
     const auto& value = getter.value_;
@@ -1717,6 +1723,24 @@ struct CGetterAccess {
     size = value->size();
 
     return VLINK_RET_NO_ERROR;
+  }
+
+  static PollStatus read_if_changed(const Getter<Bytes>& getter, const std::vector<uint8_t>& last_cipher,
+                                    Bytes& cipher_out) {
+    std::lock_guard lock(getter.mtx_);
+    const auto& value = getter.value_;
+
+    if VUNLIKELY (!value.has_value()) {
+      return PollStatus::kEmpty;
+    }
+
+    if (!last_cipher.empty() && last_cipher.size() == value->size() && value->data() != nullptr &&
+        std::memcmp(last_cipher.data(), value->data(), last_cipher.size()) == 0) {
+      return PollStatus::kUnchanged;
+    }
+
+    cipher_out = *value;
+    return PollStatus::kChanged;
   }
 };
 
@@ -1744,13 +1768,23 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
       std::lock_guard lock(state->mtx);
 
       if (!state->has_callback) {
-        auto result = ptr->get();
-        vlink::Bytes plain;
+        vlink::Bytes cipher;
+        const auto poll_status = vlink::CGetterAccess::read_if_changed(*ptr, state->last_cipher, cipher);
 
-        if VUNLIKELY (!result.has_value() || !decrypt_getter_value(state.get(), *result, plain, true)) {
+        if VUNLIKELY (poll_status == vlink::CGetterAccess::PollStatus::kEmpty) {
           state->last_cipher.clear();
           state->last_plain.clear();
           return VLINK_RET_TRANSFER_ERROR;
+        }
+
+        if (poll_status == vlink::CGetterAccess::PollStatus::kChanged) {
+          vlink::Bytes plain;
+
+          if VUNLIKELY (!decrypt_getter_value(state.get(), cipher, plain, false)) {
+            state->last_cipher.clear();
+            state->last_plain.clear();
+            return VLINK_RET_TRANSFER_ERROR;
+          }
         }
       } else if VUNLIKELY (state->last_cipher.empty()) {
         return VLINK_RET_TRANSFER_ERROR;

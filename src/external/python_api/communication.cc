@@ -501,6 +501,18 @@ static void bind_node_security_ctor(ClassT& cls) {
           "url"_a, "sec_cfg"_a, "ser_type"_a = "", "schema_type"_a = vlink::SchemaType::kUnknown, "auto_init"_a = true);
 }
 
+template <typename T, typename CodecT>
+static T make_py_send_arg(nb::handle data) {
+  if constexpr (std::is_same_v<T, vlink::Bytes>) {
+    if (PyBytes_CheckExact(data.ptr())) {
+      return vlink::Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(PyBytes_AS_STRING(data.ptr())),
+                                        static_cast<size_t>(PyBytes_GET_SIZE(data.ptr())));
+    }
+  }
+
+  return CodecT::from_python_owned(data);
+}
+
 template <typename PubT, typename MsgT, typename CodecT = PythonSendCodec<MsgT>, bool SecurityNodeT = false>
 static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
   auto cls = nb::class_<PubT>(m, name, doc, nb::is_weak_referenceable());
@@ -527,21 +539,31 @@ static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
 
       if (!consume_loan) {
         static constexpr size_t kMinPrecheckSize = 64U * 1024U;
+
+        if (PyBytes_CheckExact(data.ptr())) {
+          const auto* ptr = reinterpret_cast<const uint8_t*>(PyBytes_AS_STRING(data.ptr()));
+          const auto size = static_cast<size_t>(PyBytes_GET_SIZE(data.ptr()));
+
+          if (!force && size >= kMinPrecheckSize) {
+            if VUNLIKELY (!has_subscribers(self)) {
+              return false;
+            }
+
+            force = true;
+          }
+
+          nb::gil_scoped_release release;
+          return self.publish(vlink::Bytes::shallow_copy(ptr, size), force);
+        }
+
         std::optional<PythonBufferView> view(std::in_place, data);
 
         if (!force && view->size() >= kMinPrecheckSize) {
-          if (!has_subscribers(self)) {
+          if VUNLIKELY (!has_subscribers(self)) {
             return false;
           }
 
           force = true;
-        }
-
-        if constexpr (SecurityNodeT) {
-          if (PyBytes_CheckExact(data.ptr())) {
-            nb::gil_scoped_release release;
-            return self.publish(vlink::Bytes::shallow_copy(view->data(), view->size()), force);
-          }
         }
 
         auto value = vlink::Bytes::deep_copy(view->data(), view->size());
@@ -559,7 +581,7 @@ static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
       if (!force) {
         PythonBufferView pin(data);
 
-        if (!has_subscribers(self)) {
+        if VUNLIKELY (!has_subscribers(self)) {
           return false;
         }
 
@@ -690,7 +712,7 @@ static void bind_server(nb::module_& m, const char* name, const char* doc) {
       .def(
           "reply",
           [](ServerT& self, uint64_t req_id, nb::handle data) {
-            auto response = RespCodecT::from_python_owned(data);
+            auto response = make_py_send_arg<RespT, RespCodecT>(data);
 
             try {
               nb::gil_scoped_release release;
@@ -753,6 +775,8 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
             "url"_a, "ser_type"_a = "", "schema_type"_a = vlink::SchemaType::kUnknown, "auto_init"_a = true);
   }
 
+  nb::object future_cls = nb::module_::import_("concurrent.futures").attr("Future");
+
   bind_node_common<decltype(cls), ClientT>(cls);
   cls.def(
          "detect_connected",
@@ -774,7 +798,7 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
       .def(
           "invoke",
           [](ClientT& self, nb::handle data, int timeout_ms) -> nb::object {
-            auto req = ReqCodecT::from_python_owned(data);
+            auto req = make_py_send_arg<ReqT, ReqCodecT>(data);
             std::optional<RespT> res;
             {
               nb::gil_scoped_release release;
@@ -795,7 +819,7 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
             ensure_python_node_pre_destroy_hook(instance, &self);
             auto activity = std::make_shared<PythonCallbackActivity>();
             auto cb = std::make_shared<GilSafePyFunction>(std::move(callback));
-            auto req = ReqCodecT::from_python_owned(data);
+            auto req = make_py_send_arg<ReqT, ReqCodecT>(data);
             nb::gil_scoped_release release;
             return self.invoke(req,
                                [native = &self, activity = std::move(activity), cb = std::move(cb)](const RespT& resp) {
@@ -806,9 +830,9 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
           "data"_a, "callback"_a)
       .def(
           "async_invoke",
-          [](nb::object instance, nb::handle data) {
+          [future_cls](nb::object instance, nb::handle data) {
             auto& self = nb::cast<ClientT&>(instance);
-            nb::object py_future = nb::module_::import_("concurrent.futures").attr("Future")();
+            nb::object py_future = future_cls();
 
             if VUNLIKELY (!self.has_inited()) {
               py_future.attr("set_exception")(
@@ -829,7 +853,7 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
             }
 
             auto claimed = std::make_shared<bool>(false);
-            auto req = ReqCodecT::from_python_owned(data);
+            auto req = make_py_send_arg<ReqT, ReqCodecT>(data);
             const auto generation = self.get_interrupt_generation();
             bool accepted = false;
             {
@@ -841,8 +865,8 @@ static void bind_client(nb::module_& m, const char* name, const char* doc) {
                       auto future = std::move(future_ref->obj);
 
                       try {
-                        if (std::exchange(*claimed, true) ||
-                            !nb::cast<bool>(future.attr("set_running_or_notify_cancel")())) {
+                        if VUNLIKELY (std::exchange(*claimed, true) ||
+                                      !nb::cast<bool>(future.attr("set_running_or_notify_cancel")())) {
                           return;
                         }
 
@@ -960,7 +984,7 @@ static void bind_fire_forget_client(nb::module_& m, const char* name, const char
       .def(
           "send",
           [](ClientT& self, nb::handle data) {
-            auto req = ReqCodecT::from_python_owned(data);
+            auto req = make_py_send_arg<ReqT, ReqCodecT>(data);
             nb::gil_scoped_release release;
             return self.send(req);
           },
@@ -993,8 +1017,8 @@ static void bind_setter(nb::module_& m, const char* name, const char* doc) {
   cls.def(
          "set",
          [](SetterT& self, nb::handle data) {
-           auto value =
-               self.has_inited() ? CodecT::from_python_owned(data) : PythonCodec<ValueT>::from_python_owned(data);
+           auto value = self.has_inited() ? make_py_send_arg<ValueT, CodecT>(data)
+                                          : make_py_send_arg<ValueT, PythonCodec<ValueT>>(data);
            nb::gil_scoped_release release;
            self.set(value);
          },

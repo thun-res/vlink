@@ -49,8 +49,8 @@ static constexpr auto kMaxPacketSizeMb =
     (static_cast<double>(std::numeric_limits<size_t>::max()) + 1.0) / (1024.0 * 1024.0);
 
 template <typename ValueT>
-static bool read_config_option(const argparse::ArgumentParser& program, const nlohmann::json& root, const char* key,
-                               ValueT& value) {
+static bool read_config_option(const argparse::ArgumentParser& program, const nlohmann::ordered_json& root,
+                               const char* key, ValueT& value) {
   const std::string option = std::string("--") + key;
   const auto iter = root.find(key);
 
@@ -81,7 +81,7 @@ static bool read_config_option(const argparse::ArgumentParser& program, const nl
   try {
     iter->get_to(value);
     return true;
-  } catch (const nlohmann::json::exception&) {
+  } catch (const nlohmann::ordered_json::exception&) {
     return false;
   }
 }
@@ -184,7 +184,7 @@ int main(int argc, char* argv[]) {
 
   vlink::ProxyServer::Config proxy_config;
   auto config_path = std::filesystem::path(program.get<std::string>("--config"));
-  auto root = nlohmann::json::object();
+  auto root = nlohmann::ordered_json::object();
 
   if (program.is_used("--config")) {
     std::ifstream file(config_path);
@@ -196,10 +196,10 @@ int main(int argc, char* argv[]) {
 
     try {
       file >> root;
-    } catch (const nlohmann::json::parse_error& error) {
+    } catch (const nlohmann::ordered_json::parse_error& error) {
       std::cerr << "Invalid proxy JSON at byte " << error.byte << "." << std::endl;
       return 1;
-    } catch (const nlohmann::json::exception&) {
+    } catch (const nlohmann::ordered_json::exception&) {
       std::cerr << "Invalid proxy JSON value." << std::endl;
       return 1;
     }
