@@ -139,12 +139,14 @@ auto writer = vlink::BagWriter::create("/data/recording.vdbx", config);
 | 字段 | 默认 | 语义 |
 | --- | --- | --- |
 | `compress` | `kCompressNone` | `kCompressAuto` 由后端选压缩（VDB 用 LZAV、MCAP 用 Zstd）；`kCompressNone` 关闭 |
-| `split_by_size` | 1 GiB | 按文件大小分割阈值（字节），`0` 关闭 |
+| `split_by_size` | 1 GiB | 按未压缩载荷的累计字节数分包，`0` 关闭 |
 | `split_by_time` | `0` | 按时间分割间隔（毫秒），`0` 关闭 |
 | `max_split_count` | `0` | 分包文件保留上限；`0` 不限制，超限后删除 manifest 中最旧的分包 |
 | `tag_name` | 空 | 录制标签，写入文件头供检索 |
 | `sync_mode` | `false` | `true` 全程同步直写且不启动 VDB 周期 cache flush；`false` 全程经后台队列并启用周期 flush |
 | `enable_chunk_crc` | `false` | `true` 计算 VCAP/MCAP chunk CRC；关闭后仍可回放，但不提供 chunk 内容校验；VDB 忽略 |
+
+VDB 开启压缩时，已由 `Bytes::compress_data()` 封装的帧直接写入，回放时解压一次。
 
 `cache_size` 始终只表示 VDB 的事务提交字节阈值或 VCAP 的 chunk 大小，不承担模式开关语义。
 

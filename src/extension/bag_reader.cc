@@ -38,6 +38,7 @@
 #include "./extension/vcap_reader.h"
 #include "./extension/vdb_reader.h"
 #include "./impl/url.h"
+#include "./private/unordered_dense.h"
 
 namespace vlink {
 
@@ -60,8 +61,8 @@ bool BagReader::Info::UrlMeta::operator<(const BagReader::Info::UrlMeta& target)
 }
 
 static void convert_url_metas(BagPluginInterface& plugin_interface, std::vector<BagReader::Info::UrlMeta>& url_metas,
-                              std::unordered_map<std::string, std::string>& playback_url_remap,
-                              std::unordered_set<std::string>& excluded_playback_urls) {
+                              DenseMap<std::string, std::string>& playback_url_remap,
+                              DenseSet<std::string>& excluded_playback_urls) {
   url_metas.erase(
       std::remove_if(url_metas.begin(), url_metas.end(),
                      [&plugin_interface, &playback_url_remap, &excluded_playback_urls](BagReader::Info::UrlMeta& meta) {
@@ -85,12 +86,28 @@ static void convert_url_metas(BagPluginInterface& plugin_interface, std::vector<
 struct BagReader::Impl final {
   void detach_plugin(bool flush);
 
-  void set_playback_url_rules(std::unordered_map<std::string, std::string>&& remap,
-                              std::unordered_set<std::string>&& excluded) {
+  struct UrlMetaEntry final {
+    std::string ser_type;
+    SchemaType schema_type{SchemaType::kUnknown};
+  };
+
+  void set_playback_url_rules(DenseMap<std::string, std::string>&& remap, DenseSet<std::string>&& excluded) {
     playback_url_remap = std::move(remap);
     excluded_playback_urls = std::move(excluded);
     playback_url_rules_enabled.store(!playback_url_remap.empty() || !excluded_playback_urls.empty(),
                                      std::memory_order_release);
+  }
+
+  void sync_url_meta_lookup_locked() {
+    url_meta_lookup.clear();
+    url_meta_lookup.reserve(url_to_ser_map.size());
+
+    for (const auto& [url, ser] : url_to_ser_map) {
+      auto schema_iter = url_to_schema_type_map.find(url);
+      const SchemaType schema_type =
+          schema_iter == url_to_schema_type_map.end() ? SchemaType::kUnknown : schema_iter->second;
+      url_meta_lookup.try_emplace(url, UrlMetaEntry{ser, schema_type});
+    }
   }
 
   const std::string* find_playback_url_locked(const std::string& url) const {
@@ -107,8 +124,9 @@ struct BagReader::Impl final {
   BagPluginInterface::BindingPtr binding;
   std::shared_ptr<BagPluginInterface::Gate> gate;
   bool detaching{false};
-  std::unordered_map<std::string, std::string> playback_url_remap;
-  std::unordered_set<std::string> excluded_playback_urls;
+  DenseMap<std::string, std::string> playback_url_remap;
+  DenseSet<std::string> excluded_playback_urls;
+  DenseMap<std::string, UrlMetaEntry> url_meta_lookup;
   std::unordered_map<std::string, std::string> url_to_ser_map;
   std::unordered_map<std::string, SchemaType> url_to_schema_type_map;
   std::atomic_bool playback_url_rules_enabled{false};
@@ -331,19 +349,17 @@ void BagReader::process_output(Frame& frame) {
       output_callback = impl_->output_callback;
     }
 
-    if (frame.ser_type.empty()) {
-      auto ser_iter = impl_->url_to_ser_map.find(*meta_url);
+    if (frame.ser_type.empty() || frame.schema_type == SchemaType::kUnknown) {
+      auto meta_iter = impl_->url_meta_lookup.find(*meta_url);
 
-      if VLIKELY (ser_iter != impl_->url_to_ser_map.end()) {
-        frame.ser_type = ser_iter->second;
-      }
-    }
+      if VLIKELY (meta_iter != impl_->url_meta_lookup.end()) {
+        if (frame.ser_type.empty()) {
+          frame.ser_type = meta_iter->second.ser_type;
+        }
 
-    if (frame.schema_type == SchemaType::kUnknown) {
-      auto schema_iter = impl_->url_to_schema_type_map.find(*meta_url);
-
-      if VLIKELY (schema_iter != impl_->url_to_schema_type_map.end()) {
-        frame.schema_type = schema_iter->second;
+        if (frame.schema_type == SchemaType::kUnknown) {
+          frame.schema_type = meta_iter->second.schema_type;
+        }
       }
     }
   }
@@ -356,21 +372,21 @@ void BagReader::process_output(Frame& frame) {
 }
 
 void BagReader::fill_frame_meta(Frame& frame) const {
-  std::shared_lock state_lock(impl_->playback_state_mtx);
-
-  if (frame.ser_type.empty()) {
-    auto iter = impl_->url_to_ser_map.find(frame.url);
-
-    if VLIKELY (iter != impl_->url_to_ser_map.end()) {
-      frame.ser_type = iter->second;
-    }
+  if VUNLIKELY (!frame.ser_type.empty() && frame.schema_type != SchemaType::kUnknown) {
+    return;
   }
 
-  if (frame.schema_type == SchemaType::kUnknown) {
-    auto iter = impl_->url_to_schema_type_map.find(frame.url);
+  std::shared_lock state_lock(impl_->playback_state_mtx);
 
-    if VLIKELY (iter != impl_->url_to_schema_type_map.end()) {
-      frame.schema_type = iter->second;
+  auto iter = impl_->url_meta_lookup.find(frame.url);
+
+  if VLIKELY (iter != impl_->url_meta_lookup.end()) {
+    if (frame.ser_type.empty()) {
+      frame.ser_type = iter->second.ser_type;
+    }
+
+    if (frame.schema_type == SchemaType::kUnknown) {
+      frame.schema_type = iter->second.schema_type;
     }
   }
 }
@@ -463,6 +479,7 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
       if (url_metas) {
         *url_metas = raw_url_metas;
         rebuild_url_meta_maps(*url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
+        impl_->sync_url_meta_lookup_locked();
       }
 
       return;
@@ -512,8 +529,8 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
   }
 
   if (url_metas) {
-    std::unordered_map<std::string, std::string> remap;
-    std::unordered_set<std::string> excluded;
+    DenseMap<std::string, std::string> remap;
+    DenseSet<std::string> excluded;
     convert_url_metas(*bag_interface, metas, remap, excluded);
 
     std::lock_guard gate_lock(gate->mtx);
@@ -527,6 +544,7 @@ void BagReader::bind_plugin(std::shared_ptr<BagPluginInterface> bag_interface,
     if (impl_->gate == gate) {
       *url_metas = std::move(metas);
       rebuild_url_meta_maps(*url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
+      impl_->sync_url_meta_lookup_locked();
       impl_->set_playback_url_rules(std::move(remap), std::move(excluded));
     }
   }
@@ -540,8 +558,8 @@ void BagReader::process_url_metas(std::vector<Info::UrlMeta>& url_metas) {
     plugin_interface = impl_->plugin_interface;
   }
 
-  std::unordered_map<std::string, std::string> playback_url_remap;
-  std::unordered_set<std::string> excluded_playback_urls;
+  DenseMap<std::string, std::string> playback_url_remap;
+  DenseSet<std::string> excluded_playback_urls;
 
   if (plugin_interface) {
     convert_url_metas(*plugin_interface, url_metas, playback_url_remap, excluded_playback_urls);
@@ -560,6 +578,7 @@ void BagReader::rebuild_url_meta_lookup(const std::vector<Info::UrlMeta>& url_me
   std::unique_lock state_lock(impl_->playback_state_mtx);
 
   rebuild_url_meta_maps(url_metas, impl_->url_to_ser_map, impl_->url_to_schema_type_map);
+  impl_->sync_url_meta_lookup_locked();
 }
 
 std::unordered_map<std::string, std::string>& BagReader::url_ser_map() { return impl_->url_to_ser_map; }
@@ -567,6 +586,11 @@ std::unordered_map<std::string, std::string>& BagReader::url_ser_map() { return 
 std::unordered_map<std::string, SchemaType>& BagReader::url_schema_type_map() { return impl_->url_to_schema_type_map; }
 
 bool BagReader::convert_playback_url(const std::string& input_url, std::string& output_url) const {
+  if VLIKELY (!has_playback_url_rules()) {
+    output_url = input_url;
+    return true;
+  }
+
   std::shared_lock state_lock(impl_->playback_state_mtx);
 
   const auto* url = impl_->find_playback_url_locked(input_url);

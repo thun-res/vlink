@@ -156,7 +156,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
       std::string ser_type;                                ///< Serialisation type name.
       SchemaType schema_type{SchemaType::kUnknown};        ///< Coarse schema family for this URL.
       size_t count{0};                                     ///< Number of recorded messages.
-      size_t size{0};                                      ///< Total stored bytes (compressed when applicable).
+      size_t size{0};                                      ///< Total uncompressed payload bytes.
       double freq{0};                                      ///< Average publication frequency in Hertz.
       double loss{0};                                      ///< Declared loss ratio in the range [0, 1].
 

@@ -43,6 +43,7 @@
 #include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./private/unordered_dense.h"
 #include "./version.h"
 
 // json
@@ -285,9 +286,9 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
     int64_t start_timestamp_ns{0};
     int64_t begin{0};
     int64_t end{0};
-    std::unordered_map<std::string, int> url_to_id_map;
-    std::unordered_map<int, std::string> id_to_url_map;
-    std::unordered_map<int, ActionType> channel_action_map;
+    DenseMap<std::string, int> url_to_id_map;
+    DenseMap<int, std::string> id_to_url_map;
+    DenseMap<int, ActionType> channel_action_map;
     bool has_idx_elapsed{false};
     bool has_idx_url{false};
     bool has_schema{false};
@@ -1011,9 +1012,7 @@ bool VCAPReader::do_read_next(Frame& out, bool& is_error) {
     }
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-    std::string output_url;
-
-    if VUNLIKELY (!convert_playback_url(iter->channel->topic, output_url)) {
+    if VUNLIKELY (!convert_playback_url(iter->channel->topic, out.url)) {
       iter++;    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
@@ -1031,7 +1030,6 @@ bool VCAPReader::do_read_next(Frame& out, bool& is_error) {
     const auto size = static_cast<size_t>(iter->message.dataSize);
 
     out.timestamp = timestamp;
-    out.url = std::move(output_url);
     out.ser_type.clear();
     out.schema_type = SchemaType::kUnknown;
     out.action_type = action_type;

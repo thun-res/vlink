@@ -66,6 +66,7 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   // UrlMsgInfo
   struct UrlMsgInfo final {
     int index{0};
+    int compress_ignore_cnt{0};
     size_t count{0};
     size_t size{0};
     int64_t first_timestamp{-1};
@@ -98,7 +99,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
     std::unordered_set<std::string> ser_map;
     std::unordered_map<std::string, UrlMsgInfo> total_url_map;
     std::unordered_map<std::string, SchemaData> total_schema_map;
-    std::unordered_map<std::string, int64_t> compress_ignore_map;
     std::string write_url_type;
 
     explicit WriteStateSnapshot(const VDBWriter::Impl& impl)
@@ -114,7 +114,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
           ser_map(impl.ser_map),
           total_url_map(impl.total_url_map),
           total_schema_map(impl.total_schema_map),
-          compress_ignore_map(impl.compress_ignore_map),
           write_url_type(impl.write_url_type) {}
 
     void restore(VDBWriter::Impl& impl) const {
@@ -130,7 +129,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
       impl.ser_map = ser_map;
       impl.total_url_map = total_url_map;
       impl.total_schema_map = total_schema_map;
-      impl.compress_ignore_map = compress_ignore_map;
       impl.write_url_type = write_url_type;
     }
   };
@@ -192,7 +190,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 
   ElapsedTimer sync_timer;
 
-  std::unordered_map<std::string, int64_t> compress_ignore_map;
   std::unique_ptr<WriteStateSnapshot> cache_snapshot;
 
   std::string write_url_type;
@@ -578,8 +575,9 @@ int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
           std::string url;
           std::string ser_type;
 
-          std::lock_guard lock(impl_->write_mtx);
           get_url_meta(url_index, ser_index, url, ser_type);
+
+          std::lock_guard lock(impl_->write_mtx);
 
           if VUNLIKELY (!write(url, ser_type, schema_type, action_type, queued.data, microseconds_timestamp)) {
             set_fail();
@@ -1265,8 +1263,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
   int ret = 0;
 
-  bool do_compress = false;
-  Bytes compressed_data;
   bool do_split = false;
 
   if VUNLIKELY (!begin_cache()) {
@@ -1467,6 +1463,14 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
   }
 
+  const bool precompressed = impl_->enable_compressed && Bytes::is_compress_data(data.data(), data.size());
+  auto accounted_size = data.size();
+
+  if VUNLIKELY (precompressed) {
+    accounted_size = (static_cast<size_t>(data[4]) << 24U) | (static_cast<size_t>(data[5]) << 16U) |
+                     (static_cast<size_t>(data[6]) << 8U) | static_cast<size_t>(data[7]);
+  }
+
   // split
 
   if (impl_->is_split_mode.load(std::memory_order_acquire) && !impl_->url_map.empty()) {
@@ -1476,7 +1480,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
                 (static_cast<int64_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1)) {
       do_split = true;
     } else if (impl_->config.split_by_time <= 0 && impl_->config.split_by_size > 0 &&
-               (impl_->current_size + static_cast<int64_t>(data.size())) > impl_->config.split_by_size) {
+               (impl_->current_size + static_cast<int64_t>(accounted_size)) > impl_->config.split_by_size) {
       do_split = true;
     } else {
       do_split = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1664,7 +1668,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
   if (!next_ser_type.empty()) {
     std::string split_ser_type;
     const auto schema_ser_source = ser_type.empty() ? std::string_view{next_ser_type} : std::string_view{ser_type};
-    SchemaType schema_storage_type = SchemaData::resolve_type(schema_type, schema_ser_source);
+    SchemaType schema_storage_type =
+        ser_type.empty() ? SchemaData::resolve_type(schema_type, schema_ser_source) : resolved_schema_type;
     bool has_split_method_schema = false;
 
     if ((action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
@@ -1694,8 +1699,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       discard_new_url_entries();
       return false;
     }
-
-    schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
 
     if (has_split_method_schema) {
       if (schema_storage_type != SchemaType::kUnknown) {
@@ -1895,6 +1898,24 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
   }
 
+  // check compress
+  static constexpr int kCompressMaxIgnoreCnt = 5;
+  static constexpr double kCompressMaxRatio = 0.95;
+  auto& compress_ignore_cnt = total_url_msg_info.compress_ignore_cnt;
+  const bool try_compress = impl_->enable_compressed && !precompressed && compress_ignore_cnt < kCompressMaxIgnoreCnt &&
+                            static_cast<int64_t>(data.size()) >= impl_->config.compress_start_size &&
+                            impl_->config.ignore_compress_urls.count(url) == 0;
+  const Bytes compressed_data =
+      try_compress ? Bytes::compress_data(data.data(), data.size(), impl_->config.compress_level > 3) : Bytes{};
+  const bool do_compress = !compressed_data.empty() && compressed_data.size() < data.size() * kCompressMaxRatio;
+
+  if (try_compress) {
+    compress_ignore_cnt = do_compress ? 0 : compress_ignore_cnt + 1;
+  }
+
+  const uint8_t* bind_data = do_compress ? compressed_data.data() : data.data();
+  const size_t bind_size = do_compress ? compressed_data.size() : data.size();
+
   // insert data
   const auto write_action_type = convert_action(action_type);
 
@@ -1904,30 +1925,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
   ::sqlite3_bind_int(impl_->datas_stmt, get_column(1), total_url_msg_info.index);
   ::sqlite3_bind_text(impl_->datas_stmt, get_column(2), write_action_type.data(), write_action_type.size(),
                       SQLITE_STATIC);
-
-  // check compress
-  do_compress = false;
-
-  if (impl_->enable_compressed && static_cast<int64_t>(data.size()) >= impl_->config.compress_start_size &&
-      impl_->config.ignore_compress_urls.count(url) == 0) {
-    constexpr int kCompressMaxIgnoreCnt = 5;
-    constexpr double kCompressMaxRatio = 0.95;
-    auto& compress_ignore_cnt = impl_->compress_ignore_map[url];
-
-    if (compress_ignore_cnt < kCompressMaxIgnoreCnt) {
-      compressed_data = Bytes::compress_data(data.data(), data.size(), impl_->config.compress_level > 3);
-
-      if (!compressed_data.empty() && compressed_data.size() < data.size() * kCompressMaxRatio) {
-        do_compress = true;
-        compress_ignore_cnt = 0;
-      } else {
-        ++compress_ignore_cnt;
-      }
-    }
-  }
-
-  const uint8_t* bind_data = do_compress ? compressed_data.data() : data.data();
-  const size_t bind_size = do_compress ? compressed_data.size() : data.size();
 
 #if SQLITE_VERSION_NUMBER >= 3008007
   ret = ::sqlite3_bind_blob64(impl_->datas_stmt, get_column(3), bind_data, bind_size, SQLITE_STATIC);
@@ -1947,13 +1944,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     return false;                                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  auto accounted_size = data.size();
-
-  if VUNLIKELY (!do_compress && impl_->enable_compressed && Bytes::is_compress_data(data.data(), data.size())) {
-    accounted_size = (static_cast<size_t>(data[4]) << 24U) | (static_cast<size_t>(data[5]) << 16U) |
-                     (static_cast<size_t>(data[6]) << 8U) | static_cast<size_t>(data[7]);
-  }
-
   url_msg_info.size += accounted_size;
   total_url_msg_info.size += accounted_size;
   impl_->current_size += static_cast<int64_t>(accounted_size);
@@ -1970,6 +1960,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
   }
 
   ret = ::sqlite3_reset(impl_->datas_stmt);
+  ::sqlite3_clear_bindings(impl_->datas_stmt);
 
   if VUNLIKELY (ret != SQLITE_OK) {
     CLOG_W("Failed to reset datas table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2373,8 +2364,6 @@ bool VDBWriter::merge_schema(SchemaData& schema_data) {
 
 bool VDBWriter::load_schema(const std::string& ser_type, SchemaType& schema_type, SchemaData& schema_data) {
 #ifdef VLINK_ENABLE_SQLITE
-  schema_data = SchemaData{};
-
   if VUNLIKELY (ser_type.empty()) {
     return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }

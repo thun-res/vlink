@@ -53,7 +53,7 @@ struct DynamicSomeipMessage {
 };
 
 TEST_SUITE("extension-DynamicData") {
-  TEST_CASE("equal-sized dynamic frames reuse owned storage and refresh the type tag") {
+  TEST_CASE("dynamic frames reuse owned storage within capacity and refresh the type tag") {
     DynamicData source;
     DynamicData decoded;
     Bytes wire;
@@ -62,12 +62,18 @@ TEST_SUITE("extension-DynamicData") {
     REQUIRE((decoded << wire));
     const auto* storage = decoded.get_data().real_data();
 
-    source.load("second", std::string(512, 'b'));
-    REQUIRE((source >> wire));
-    REQUIRE((decoded << wire));
-    CHECK_EQ(decoded.get_data().real_data(), storage);
-    CHECK_EQ(decoded.get_type(), "second");
-    CHECK_EQ(decoded.as<std::string>(), std::string(512, 'b'));
+    for (const auto& value : {std::string(512, 'b'), std::string(32, 'c'), std::string(), std::string(384, 'd')}) {
+      source.load("second", value);
+      REQUIRE((source >> wire));
+      REQUIRE((decoded << wire));
+      CHECK_EQ(decoded.get_data().real_data(), storage);
+      CHECK_EQ(decoded.get_type(), "second");
+      CHECK_EQ(decoded.as<std::string>(), value);
+    }
+
+    decoded.load("outer", wire);
+    REQUIRE((decoded << decoded.get_data()));
+    CHECK_EQ(decoded, source);
   }
 
   TEST_CASE("shared ptr dynamic data remains a forbidden nested dynamic category") {

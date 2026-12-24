@@ -43,6 +43,7 @@
 #include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./private/unordered_dense.h"
 #include "./version.h"
 
 // json
@@ -226,8 +227,8 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
     int64_t start_timestamp_ns{0};
     int64_t begin{0};
     int64_t end{0};
-    std::unordered_map<std::string, int> url_to_id_map;
-    std::unordered_map<int, std::string> id_to_url_map;
+    DenseMap<std::string, int> url_to_id_map;
+    DenseMap<int, std::string> id_to_url_map;
     bool has_idx_elapsed{false};
     bool has_idx_url{false};
     bool has_schema{false};
@@ -1524,15 +1525,20 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
       }
 
       const auto& url = iter->second;
+      const auto& filter_urls = impl_->cursor_config.filter_urls;
 
-      std::string output_url;
+      if VLIKELY (filter_urls.empty()) {
+        if VUNLIKELY (!convert_playback_url(url, out.url)) {
+          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+      } else {
+        std::string output_url;
 
-      if VUNLIKELY (!convert_playback_url(url, output_url)) {
-        continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
+        if (!convert_playback_url(url, output_url) || filter_urls.count(output_url) == 0U) {
+          continue;
+        }
 
-      if (!impl_->cursor_config.filter_urls.empty() && impl_->cursor_config.filter_urls.count(output_url) == 0U) {
-        continue;
+        out.url = std::move(output_url);
       }
 
       std::string_view action_str;
@@ -1548,7 +1554,6 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
       const int size = ::sqlite3_column_bytes(impl_->cursor_stmt.get(), get_column(3));
 
       out.timestamp = timestamp;
-      out.url = std::move(output_url);
       out.ser_type.clear();
       out.schema_type = SchemaType::kUnknown;
       out.action_type = convert_action(action_str);

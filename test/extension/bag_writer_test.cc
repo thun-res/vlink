@@ -2709,6 +2709,39 @@ TEST_SUITE("extension-BagWriter") {
     verify_vdb_precompressed_byte_limit_eviction(".vdbx");
   }
 
+  TEST_CASE("vdb preserves precompressed frames and splits by their original size") {
+    ScopedWriterPath bag(".vdbx");
+    Bytes payload = Bytes::create(16u * 1024u);
+
+    for (size_t i = 0; i < payload.size(); ++i) {
+      payload[i] = static_cast<uint8_t>(0x80u + i / 512u);
+    }
+
+    BagWriter::Config config;
+    config.sync_mode = true;
+    config.compress = BagWriter::kCompressLzav;
+    config.compress_level = 4;
+    config.split_by_size = 24 * 1024;
+
+    auto writer = BagWriter::create(bag.path.string(), config);
+    REQUIRE(writer != nullptr);
+
+    Frame frame = write_frame("dds://coverage/precompressed", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 1'000);
+    frame.data = Bytes::compress_data(payload.data(), payload.size());
+    REQUIRE_FALSE(frame.data.empty());
+
+    REQUIRE_EQ(writer->push(frame), 1'000);
+    frame.timestamp = 2'000;
+    REQUIRE_EQ(writer->push(frame), 2'000);
+    CHECK_EQ(writer->get_split_index(), 1);
+    writer.reset();
+
+    const auto frames = read_writer_frames(bag.path);
+    REQUIRE_EQ(frames.size(), 2u);
+    CHECK_EQ(frames[0].data, payload);
+    CHECK_EQ(frames[1].data, payload);
+  }
+
   TEST_CASE("split writers rotate by size and keep manifests readable") {
     verify_split_by_size_writer_paths(".vdbx");
     verify_split_by_size_writer_paths(".vcapx");

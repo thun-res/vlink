@@ -72,7 +72,9 @@ bool DynamicData::operator==(const DynamicData& target) const { return data_ == 
 bool DynamicData::operator!=(const DynamicData& target) const { return !(*this == target); }
 
 bool DynamicData::operator<<(const Bytes& bytes) noexcept {
-  if VUNLIKELY (bytes.size() < get_offset() || bytes.data() == nullptr) {
+  const size_t wire_size = bytes.size();
+
+  if VUNLIKELY (wire_size < get_offset() || bytes.data() == nullptr) {
     return false;
   }
 
@@ -84,17 +86,19 @@ bool DynamicData::operator<<(const Bytes& bytes) noexcept {
   }
 
   const auto type_size = static_cast<size_t>(type_end - type_s);
+  const size_t payload_size = wire_size - get_offset();
 
-  if (data_.is_owner() && data_.offset() == get_offset() && data_.real_size() == bytes.size()) {
-    std::memmove(data_.real_data(), bytes.data(), bytes.size());
+  if (data_.is_owner() && data_.offset() == get_offset() &&
+      (data_.size() == payload_size || (payload_size <= data_.capacity() && data_.resize(payload_size)))) {
+    std::memmove(data_.real_data(), bytes.data(), wire_size);
   } else {
-    auto next_data = Bytes::create(bytes.size() - get_offset(), get_offset());
+    auto next_data = Bytes::create(payload_size, get_offset());
 
     if VUNLIKELY (!next_data.real_data()) {
       return false;
     }
 
-    std::memcpy(next_data.real_data(), bytes.data(), bytes.size());
+    std::memcpy(next_data.real_data(), bytes.data(), wire_size);
     data_ = std::move(next_data);
   }
 
