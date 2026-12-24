@@ -323,44 +323,62 @@ class AbstractObject : public AbstractNode {
    * may call @c ignore_called() to keep the current entry from setting the
    * @c has_called() flag; iteration carries on regardless.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::ConnectCallback&).
+   *
    * @param callback  Visitor receiving each peer pointer and its stored handler.
    */
-  void traverse_server_connect_callback(const FindConnectCallback& callback);
+  template <typename CallbackT>
+  void traverse_server_connect_callback(CallbackT&& callback);
 
   /**
    * @brief Walks the subscriber-connect dictionary and invokes @p callback for every entry.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::ConnectCallback&).
+   *
    * @param callback  Visitor receiving each peer pointer and its stored handler.
    */
-  void traverse_sub_connect_callback(const FindConnectCallback& callback);
+  template <typename CallbackT>
+  void traverse_sub_connect_callback(CallbackT&& callback);
 
   /**
    * @brief Walks the request/response dictionary and invokes @p callback for every entry.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::ReqRespCallback&).
+   *
    * @param callback  Visitor receiving each peer pointer and its stored handler.
    */
-  void traverse_req_resp_callback(const FindReqRespCallback& callback);
+  template <typename CallbackT>
+  void traverse_req_resp_callback(CallbackT&& callback);
 
   /**
    * @brief Walks the serialised-message dictionary and invokes @p callback for every entry.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::MsgCallback&).
+   *
    * @param callback  Visitor receiving each peer pointer and its stored handler.
    */
-  void traverse_msg_callback(const FindMsgCallback& callback);
+  template <typename CallbackT>
+  void traverse_msg_callback(CallbackT&& callback);
 
   /**
    * @brief Walks the intra-process dictionary and invokes @p callback for every entry.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::IntraMsgCallback&).
+   *
    * @param callback  Visitor receiving each peer pointer and its stored handler.
    */
-  void traverse_intra_msg_callback(const FindIntraMsgCallback& callback);
+  template <typename CallbackT>
+  void traverse_intra_msg_callback(CallbackT&& callback);
 
   /**
    * @brief Walks the transport-status dictionary and invokes @p callback for every entry.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::StatusCallback&).
+   *
    * @param callback  Visitor receiving each peer pointer and its stored handler.
    */
-  void traverse_status_callback(const FindStatusCallback& callback);
+  template <typename CallbackT>
+  void traverse_status_callback(CallbackT&& callback);
 
   /**
    * @brief Invokes a registered owner's message handler without copying its state.
@@ -374,11 +392,14 @@ class AbstractObject : public AbstractNode {
   /**
    * @brief Visits a registered owner's request handler while keeping its registration live.
    *
+   * @tparam CallbackT  Callable invoked with @c (NodeImpl*, const NodeImpl::ReqRespCallback&).
+   *
    * @param owner     Node whose request handler is visited.
    * @param callback  Visitor receiving the owner and its handler.
    * @return @c true when the owner is registered and the visitor ran.
    */
-  bool invoke_req_resp_callback(NodeImpl* owner, const FindReqRespCallback& callback);
+  template <typename CallbackT>
+  bool invoke_req_resp_callback(NodeImpl* owner, CallbackT&& callback);
 
   /**
    * @brief Runs a callback only while its owner remains registered.
@@ -439,10 +460,10 @@ class AbstractObject : public AbstractNode {
   [[nodiscard]] bool is_map_effectively_empty(const CallbackMapT& map) const;
 
   template <typename CallbackMapT, typename CallbackT>
-  void traverse_internal_callback(const CallbackMapT& map, const CallbackT& callback);
+  void traverse_internal_callback(const CallbackMapT& map, CallbackT&& callback);
 
   template <typename CallbackMapT, typename CallbackT>
-  bool invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner, const CallbackT& callback);
+  bool invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner, CallbackT&& callback);
 
   [[nodiscard]] bool is_deferred_removed(NodeImpl* impl) const;
 
@@ -706,33 +727,39 @@ inline bool AbstractObject<FilterT>::status_map_is_empty() const {
 }
 
 template <typename FilterT>
-inline void AbstractObject<FilterT>::traverse_server_connect_callback(const FindConnectCallback& callback) {
-  this->traverse_internal_callback(server_connect_callback_map_, callback);
+template <typename CallbackT>
+inline void AbstractObject<FilterT>::traverse_server_connect_callback(CallbackT&& callback) {
+  this->traverse_internal_callback(server_connect_callback_map_, std::forward<CallbackT>(callback));
 }
 
 template <typename FilterT>
-inline void AbstractObject<FilterT>::traverse_sub_connect_callback(const FindConnectCallback& callback) {
-  this->traverse_internal_callback(sub_connect_callback_map_, callback);
+template <typename CallbackT>
+inline void AbstractObject<FilterT>::traverse_sub_connect_callback(CallbackT&& callback) {
+  this->traverse_internal_callback(sub_connect_callback_map_, std::forward<CallbackT>(callback));
 }
 
 template <typename FilterT>
-inline void AbstractObject<FilterT>::traverse_req_resp_callback(const FindReqRespCallback& callback) {
-  this->traverse_internal_callback(req_resp_callback_map_, callback);
+template <typename CallbackT>
+inline void AbstractObject<FilterT>::traverse_req_resp_callback(CallbackT&& callback) {
+  this->traverse_internal_callback(req_resp_callback_map_, std::forward<CallbackT>(callback));
 }
 
 template <typename FilterT>
-inline void AbstractObject<FilterT>::traverse_msg_callback(const FindMsgCallback& callback) {
-  this->traverse_internal_callback(msg_callback_map_, callback);
+template <typename CallbackT>
+inline void AbstractObject<FilterT>::traverse_msg_callback(CallbackT&& callback) {
+  this->traverse_internal_callback(msg_callback_map_, std::forward<CallbackT>(callback));
 }
 
 template <typename FilterT>
-inline void AbstractObject<FilterT>::traverse_intra_msg_callback(const FindIntraMsgCallback& callback) {
-  this->traverse_internal_callback(intra_msg_callback_map_, callback);
+template <typename CallbackT>
+inline void AbstractObject<FilterT>::traverse_intra_msg_callback(CallbackT&& callback) {
+  this->traverse_internal_callback(intra_msg_callback_map_, std::forward<CallbackT>(callback));
 }
 
 template <typename FilterT>
-inline void AbstractObject<FilterT>::traverse_status_callback(const FindStatusCallback& callback) {
-  this->traverse_internal_callback(status_callback_map_, callback);
+template <typename CallbackT>
+inline void AbstractObject<FilterT>::traverse_status_callback(CallbackT&& callback) {
+  this->traverse_internal_callback(status_callback_map_, std::forward<CallbackT>(callback));
 }
 
 template <typename FilterT>
@@ -741,9 +768,11 @@ inline bool AbstractObject<FilterT>::invoke_msg_callback(NodeImpl* owner, const 
 }
 
 template <typename FilterT>
-inline bool AbstractObject<FilterT>::invoke_req_resp_callback(NodeImpl* owner, const FindReqRespCallback& callback) {
-  return invoke_internal_callback(req_resp_callback_map_, owner,
-                                  [owner, &callback](const auto& target) { callback(owner, target); });
+template <typename CallbackT>
+inline bool AbstractObject<FilterT>::invoke_req_resp_callback(NodeImpl* owner, CallbackT&& callback) {
+  return invoke_internal_callback(req_resp_callback_map_, owner, [owner, &callback](const auto& target) {
+    std::forward<CallbackT>(callback)(owner, target);
+  });
 }
 
 template <typename FilterT>
@@ -861,7 +890,7 @@ inline bool AbstractObject<FilterT>::is_map_effectively_empty(const CallbackMapT
 
 template <typename FilterT>
 template <typename CallbackMapT, typename CallbackT>
-inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMapT& map, const CallbackT& callback) {
+inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMapT& map, CallbackT&& callback) {
   std::lock_guard lock(mtx_);
 
   struct CallStateGuard final {
@@ -907,7 +936,7 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
 template <typename FilterT>
 template <typename CallbackMapT, typename CallbackT>
 inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT& map, NodeImpl* owner,
-                                                              const CallbackT& callback) {
+                                                              CallbackT&& callback) {
   std::lock_guard lock(mtx_);
 
   auto iter = map.find(owner);
@@ -920,7 +949,7 @@ inline bool AbstractObject<FilterT>::invoke_internal_callback(const CallbackMapT
 
   TraverseGuard guard{*this};
 
-  callback(iter->second);
+  std::forward<CallbackT>(callback)(iter->second);
 
   return true;
 }

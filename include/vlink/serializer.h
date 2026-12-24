@@ -284,6 +284,31 @@ template <typename T>
 [[nodiscard]] static size_t get_serialized_size(const T& src) noexcept;
 
 /**
+ * @brief Reports whether @p type can expose a zero-copy serialised @c Bytes view.
+ *
+ * @param type  Codec enumerator.
+ * @return      @c true when @c with_serialized_view() supports @p type.
+ */
+[[maybe_unused]] [[nodiscard]] static constexpr bool supports_serialized_view(Type type) noexcept;
+
+/**
+ * @brief Invokes @p callback with a temporary serialised @c Bytes view of @p src.
+ *
+ * @details
+ * The view passed to @p callback is only valid for the duration of the call
+ * and must be consumed synchronously or copied before returning.
+ *
+ * @tparam TypeT      Codec kind satisfying @c supports_serialized_view(TypeT).
+ * @tparam T          C++ message type.
+ * @tparam CallbackT  Callable invoked with @c const @c Bytes& and returning @c bool.
+ * @param src         Source value to expose.
+ * @param callback    Synchronous consumer receiving the serialised view.
+ * @return            Result returned by @p callback, or @c false on validation failure.
+ */
+template <Type TypeT, typename T, typename CallbackT>
+static bool with_serialized_view(const T& src, CallbackT&& callback);
+
+/**
  * @brief Serialises @p src into @p des with explicit codec and transport tags.
  *
  * @details

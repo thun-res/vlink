@@ -54,6 +54,8 @@
  * | @c remove()             | RPC caller / cleanup  | Cancels an entry and wakes its waiter.                  |
  * | @c clear()              | Node shutdown         | Aborts all waits and refuses new @c process() calls.    |
  * | @c reset_interrupted()  | Node resume           | Re-enables new @c process() calls after @c clear().     |
+ * | @c is_interrupted()     | Fast-path RPC caller  | Queries whether @c clear() interrupted the manager.     |
+ * | @c generation()         | Fast-path RPC caller  | Reads the monotonic interruption generation counter.    |
  *
  * @par Example
  * @code
@@ -225,6 +227,20 @@ class VLINK_EXPORT AckManager final {
    */
   void reset_interrupted() noexcept;
 
+  /**
+   * @brief Reports whether @c clear() has interrupted this manager since the last reset.
+   *
+   * @return @c true if interrupted and not yet reset; @c false otherwise.
+   */
+  [[nodiscard]] bool is_interrupted() const noexcept;
+
+  /**
+   * @brief Returns the current interruption generation counter.
+   *
+   * @return Monotonic generation value incremented on each @c clear().
+   */
+  [[nodiscard]] int64_t generation() const noexcept;
+
  private:
   struct Request final {
     enum class Status : uint8_t {
@@ -260,5 +276,13 @@ class VLINK_EXPORT AckManager final {
 
   VLINK_DISALLOW_COPY_AND_ASSIGN(AckManager)
 };
+
+////////////////////////////////////////////////////////////////
+/// Details
+////////////////////////////////////////////////////////////////
+
+inline bool AckManager::is_interrupted() const noexcept { return is_interrupted_.load(std::memory_order_acquire); }
+
+inline int64_t AckManager::generation() const noexcept { return generation_.load(std::memory_order_acquire); }
 
 }  // namespace vlink

@@ -634,13 +634,17 @@ inline static bool with_flatbuffer_builder(const CallbackT& callback) {
 }
 #endif
 
-inline static constexpr bool supports_serialized_view(Type type) noexcept {
+inline constexpr bool supports_serialized_view(Type type) noexcept {
+#ifdef VLINK_HAS_FLATBUFFERS
   return type == kBytesType || type == kStringType || type == kCharsType || type == kStandardType ||
          type == kFlatTableType;
+#else
+  return type == kBytesType || type == kStringType || type == kCharsType || type == kStandardType;
+#endif
 }
 
 template <Type TypeT, typename T, typename CallbackT>
-inline static bool with_serialized_view(const T& src, CallbackT&& callback) {
+inline bool with_serialized_view(const T& src, CallbackT&& callback) {
   if constexpr (Traits::IsSharedPtr<T>()) {
     if VUNLIKELY (!src) {
       return false;
@@ -649,36 +653,44 @@ inline static bool with_serialized_view(const T& src, CallbackT&& callback) {
 
   if constexpr (TypeT == kBytesType || TypeT == kStringType) {
     const auto& value = deref(src);
-    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(value.data()), value.size()));
+    return std::forward<CallbackT>(callback)(
+        Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(value.data()), value.size()));
   } else if constexpr (TypeT == kStandardType) {
     const auto& value = deref(src);
-    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(&value), sizeof(value)));
+    return std::forward<CallbackT>(callback)(
+        Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(&value), sizeof(value)));
 #ifdef VLINK_HAS_FLATBUFFERS
   } else if constexpr (TypeT == kFlatTableType) {
     using RealType = typename Traits::RemoveSharedPtr<T>::Type;
     return with_flatbuffer_builder([&src, &callback](flatbuffers::FlatBufferBuilder& fbb) {
       fbb.Finish(RealType::TableType::Pack(fbb, &deref(src)));
-      return callback(Bytes::shallow_copy(fbb.GetBufferPointer(), fbb.GetSize()));
+      return std::forward<CallbackT>(callback)(Bytes::shallow_copy(fbb.GetBufferPointer(), fbb.GetSize()));
     });
 #endif
-  } else if constexpr (std::is_array_v<T>) {
-    constexpr size_t kExtent = std::extent_v<T>;
-    const auto* terminator = static_cast<const char*>(std::memchr(src, '\0', kExtent));
+  } else if constexpr (TypeT == kCharsType) {
+    if constexpr (std::is_array_v<T>) {
+      constexpr size_t kExtent = std::extent_v<T>;
+      const auto* terminator = static_cast<const char*>(std::memchr(src, '\0', kExtent));
 
-    if VUNLIKELY (!terminator) {
-      VLOG_T("Serializer: Chars array is not null-terminated.");
-      return false;
+      if VUNLIKELY (!terminator) {
+        VLOG_T("Serializer: Chars array is not null-terminated.");
+        return false;
+      }
+
+      const auto size = static_cast<size_t>(terminator - src);
+      return std::forward<CallbackT>(callback)(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(src), size));
+    } else {
+      if VUNLIKELY (!src) {
+        VLOG_T("Serializer: Chars source is null.");
+        return false;
+      }
+
+      return std::forward<CallbackT>(callback)(
+          Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(src), std::strlen(src)));
     }
-
-    const auto size = static_cast<size_t>(terminator - src);
-    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(src), size));
   } else {
-    if VUNLIKELY (!src) {
-      VLOG_T("Serializer: Chars source is null.");
-      return false;
-    }
-
-    return callback(Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(src), std::strlen(src)));
+    static_assert(Traits::ExpectFalse<T>(), "Not support serialized view.");
+    return false;
   }
 }
 

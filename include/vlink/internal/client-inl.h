@@ -190,34 +190,46 @@ inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespT& resp, std:
         timeout);
     ret = ret && received;
   } else {
-    Bytes req_data;
-
-    if constexpr (std::is_same_v<ReqT, Bytes>) {
-      req_data =
-          req.is_loaned() ? Bytes::loan_internal(req.data(), req.size()) : Bytes::shallow_copy(req.data(), req.size());
-    } else if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
-      VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
-
-      return false;
-    }
-
     std::exception_ptr callback_exception;
     bool deserialize_success = false;
 
-    ret = call_bytes(
-        req_data,
-        [this, &resp, &deserialize_success, &callback_exception](const Bytes& resp_data) {
-          try {
-            if VLIKELY (deserialize_response(resp_data, resp)) {
-              deserialize_success = true;
-            } else {
-              VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
-            }
-          } catch (...) {
-            callback_exception = std::current_exception();
-          }
-        },
-        timeout);
+    auto on_resp = [this, &resp, &deserialize_success, &callback_exception](const Bytes& resp_data) {
+      try {
+        if VLIKELY (deserialize_response(resp_data, resp)) {
+          deserialize_success = true;
+        } else {
+          VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
+        }
+      } catch (...) {
+        callback_exception = std::current_exception();
+      }
+    };
+
+    bool used_view = false;
+
+    if constexpr (!std::is_same_v<ReqT, Bytes> && kReqType != Serializer::kFlatTableType &&
+                  SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kReqType)) {
+      if (!this->is_support_loan_) {
+        used_view = true;
+        ret = Serializer::with_serialized_view<kReqType>(
+            req, [this, &on_resp, timeout](const Bytes& req_view) { return call_bytes(req_view, on_resp, timeout); });
+      }
+    }
+
+    if (!used_view) {
+      Bytes req_data;
+
+      if constexpr (std::is_same_v<ReqT, Bytes>) {
+        req_data = req.is_loaned() ? Bytes::loan_internal(req.data(), req.size())
+                                   : Bytes::shallow_copy(req.data(), req.size());
+      } else if VUNLIKELY (!this->template serialize_to_transport<kReqType>(req, req_data)) {
+        VLOG_T("Client serialize failed, url: ", this->impl_->url, ".");
+
+        return false;
+      }
+
+      ret = call_bytes(req_data, on_resp, timeout);
+    }
 
     if VUNLIKELY (callback_exception) {
       std::rethrow_exception(callback_exception);
@@ -260,8 +272,28 @@ inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespCallback&& ca
   bool ret = false;
 
   if constexpr (std::is_same_v<ReqT, Bytes> && std::is_same_v<RespT, Bytes>) {
-    ret = call_bytes(req, [callback = std::move(callback)](const Bytes& resp_data) { callback(resp_data); });
+    ret = call_bytes(req, std::move(callback));
   } else {
+    auto on_resp = [this, callback = std::move(callback)](const Bytes& resp_data) {
+      // NOLINTNEXTLINE(readability-qualified-auto)
+      auto resp = this->template get_default_value<RespT>();
+
+      if VUNLIKELY (!Serializer::deserialize<kRespType>(resp_data, resp, this->impl_->transport_type)) {
+        VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
+        return;
+      }
+
+      callback(resp);
+    };
+
+    if constexpr (!std::is_same_v<ReqT, Bytes> && kReqType != Serializer::kFlatTableType &&
+                  SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kReqType)) {
+      if (!this->is_support_loan_) {
+        return Serializer::with_serialized_view<kReqType>(
+            req, [this, &on_resp](const Bytes& req_view) { return call_bytes(req_view, std::move(on_resp)); });
+      }
+    }
+
     Bytes req_data;
 
     if constexpr (std::is_same_v<ReqT, Bytes>) {
@@ -273,17 +305,7 @@ inline bool Client<ReqT, RespT, SecT>::invoke(const ReqT& req, RespCallback&& ca
       return false;
     }
 
-    ret = call_bytes(req_data, [this, callback = std::move(callback)](const Bytes& resp_data) {
-      // NOLINTNEXTLINE(readability-qualified-auto)
-      auto resp = this->template get_default_value<RespT>();
-
-      if VUNLIKELY (!Serializer::deserialize<kRespType>(resp_data, resp, this->impl_->transport_type)) {
-        VLOG_T("Client deserialize failed, url: ", this->impl_->url, ".");
-        return;
-      }
-
-      callback(resp);
-    });
+    ret = call_bytes(req_data, std::move(on_resp));
   }
 
   return ret;
@@ -491,6 +513,12 @@ inline bool Client<ReqT, RespT, SecT>::call_bytes(const Bytes& req_data, Callbac
       if constexpr (std::is_constructible_v<bool, const DecayedCallback&>) {
         if VUNLIKELY (!callback) {
           return this->impl_->call(req_data, nullptr, timeout);
+        }
+      }
+
+      if constexpr (!ReportFailureT && std::is_same_v<CallbackT, NodeImpl::MsgCallback>) {
+        if VLIKELY (!this->impl_->is_record_enabled() && !this->quit_mtx_.has_value()) {
+          return this->impl_->call(req_data, std::forward<CallbackT>(callback), timeout);
         }
       }
 

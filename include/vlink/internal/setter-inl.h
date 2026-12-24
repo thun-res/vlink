@@ -181,6 +181,16 @@ inline void Setter<ValueT, SecT>::write(const ValueT& value) {
   if constexpr (std::is_same_v<ValueT, Bytes>) {
     write_bytes(value);
   } else {
+    if constexpr (SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kValueType)) {
+      if (!this->is_support_loan_ && !this->impl_->is_record_enabled()) {
+        (void)Serializer::with_serialized_view<kValueType>(value, [this](const Bytes& view) {
+          this->impl_->write(view);
+          return true;
+        });
+        return;
+      }
+    }
+
     Bytes msg_data;
 
     if VUNLIKELY (!this->template serialize_to_transport<kValueType>(value, msg_data)) {

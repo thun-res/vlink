@@ -198,7 +198,8 @@ inline bool Publisher<MsgT, SecT>::publish_impl(T&& msg, bool force, uint64_t ti
     if constexpr (SecT != SecurityType::kWithSecurity && Serializer::supports_serialized_view(kMsgType)) {
       const auto transport = this->impl_->transport_type;
 
-      if (timestamp_ns == 0 && (transport == TransportType::kShm || transport == TransportType::kShm2) &&
+      if (timestamp_ns == 0 &&
+          (!this->is_support_loan_ || transport == TransportType::kShm || transport == TransportType::kShm2) &&
           !this->impl_->is_record_enabled()) {
         return Serializer::with_serialized_view<kMsgType>(
             msg, [this](const Bytes& view) { return this->impl_->write(view); });
