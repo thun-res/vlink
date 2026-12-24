@@ -107,7 +107,7 @@ class MessageView final {
  public:
   MessageView() = default;
   explicit MessageView(const google::protobuf::Message& message);
-  explicit MessageView(const nlohmann::json& message);
+  explicit MessageView(const nlohmann::ordered_json& message);
   explicit MessageView(const zerocopy::MessageParser& message);
   MessageView(const uint8_t* data, const reflection::Schema& schema);
 
@@ -140,7 +140,7 @@ class MessageView final {
   const google::protobuf::FieldDescriptor* proto_field_{nullptr};
   int proto_index_{-1};
 
-  const nlohmann::json* json_{nullptr};
+  const nlohmann::ordered_json* json_{nullptr};
 
   const zerocopy::MessageParser* zero_{nullptr};
   std::string zero_path_;

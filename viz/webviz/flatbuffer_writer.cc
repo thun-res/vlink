@@ -326,7 +326,8 @@ class FlatbufferWriter final {
         for (size_t i = count; i > 0; --i) {
           const auto indexed = path + "[" + std::to_string(i - 1) + "]";
           const auto target = fields.field(indexed) ? indexed : path + "[]";
-          const nlohmann::json byte = binary ? nlohmann::json(bytes.data()[i - 1]) : nlohmann::json{};
+          const nlohmann::ordered_json byte =
+              binary ? nlohmann::ordered_json(bytes.data()[i - 1]) : nlohmann::ordered_json{};
           const auto element = binary ? MessageView(byte) : source.at(i - 1);
           const auto scope = generated ? fields : fields.child(element, i - 1);
           auto value = fields.field(target) ? scope.value(target) : element.value(true);

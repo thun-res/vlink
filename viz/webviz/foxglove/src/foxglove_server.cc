@@ -41,6 +41,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 //
@@ -474,6 +475,44 @@ bool FoxgloveServer::is_binary_schema_encoding(std::string_view schema_encoding)
   return schema_encoding == "protobuf" || is_flatbuffers_encoding(schema_encoding);
 }
 
+static bool json_equal_unordered(const Json& lhs, const Json& rhs) {
+  if (lhs.type() != rhs.type()) {
+    return lhs == rhs;
+  }
+
+  if (lhs.is_object()) {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+
+    for (auto it = lhs.begin(); it != lhs.end(); ++it) {
+      const auto other = rhs.find(it.key());
+
+      if (other == rhs.end() || !json_equal_unordered(it.value(), other.value())) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  if (lhs.is_array()) {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+
+    for (size_t i = 0; i < lhs.size(); ++i) {
+      if (!json_equal_unordered(lhs[i], rhs[i])) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  return lhs == rhs;
+}
+
 bool FoxgloveServer::schemas_match(std::string_view provided_schema, std::string_view expected_schema,
                                    std::string_view schema_encoding) {
   if VUNLIKELY (is_binary_schema_encoding(schema_encoding)) {
@@ -482,7 +521,7 @@ bool FoxgloveServer::schemas_match(std::string_view provided_schema, std::string
 
   if VUNLIKELY (schema_encoding == "jsonschema" || schema_encoding == "json") {
     try {
-      return Json::parse(provided_schema) == Json::parse(expected_schema);
+      return json_equal_unordered(Json::parse(provided_schema), Json::parse(expected_schema));
     } catch (const std::exception&) {
     }
   }
@@ -523,23 +562,25 @@ bool FoxgloveServer::parse_parameter_names(const Json& msg, std::vector<std::str
 
 Json FoxgloveServer::build_sorted_connection_entries(std::unordered_map<std::string, std::vector<std::string>>& groups,
                                                      const char* value_key) {
-  std::vector<std::pair<std::string, std::vector<std::string>>> ordered_entries;
+  std::vector<std::pair<const std::string*, std::vector<std::string>*>> ordered_entries;
   ordered_entries.reserve(groups.size());
 
   for (auto& [name, values] : groups) {
-    std::sort(values.begin(), values.end());
-    values.erase(std::unique(values.begin(), values.end()), values.end());
-    ordered_entries.emplace_back(name, std::move(values));
+    ordered_entries.emplace_back(&name, &values);
   }
 
   std::sort(ordered_entries.begin(), ordered_entries.end(),
-            [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+            [](const auto& lhs, const auto& rhs) noexcept { return *lhs.first < *rhs.first; });
 
   Json entries = Json::array();
 
-  for (auto& [name, values] : ordered_entries) {
+  for (const auto& [name_ptr, values_ptr] : ordered_entries) {
+    auto& values = *values_ptr;
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+
     Json entry;
-    entry["name"] = std::move(name);
+    entry["name"] = *name_ptr;
     entry[value_key] = std::move(values);
     entries.emplace_back(std::move(entry));
   }

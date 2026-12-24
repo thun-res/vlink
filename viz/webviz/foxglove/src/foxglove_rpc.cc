@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 //
 #include "../../webviz_loader_utils.h"
@@ -115,12 +116,24 @@ std::vector<Json> FoxgloveRpc::get_rpcs() const { return get_rpcs({}); }
 std::vector<Json> FoxgloveRpc::get_rpcs(MoveFunction<bool(std::string_view)>&& allow_url) const {
   std::vector<Json> rpcs;
   std::shared_lock lock(rpc_mtx_);
+  std::vector<std::pair<uint32_t, const RpcState*>> ordered;
+  ordered.reserve(rpcs_.size());
 
   for (const auto& [id, state] : rpcs_) {
     if VUNLIKELY (allow_url && !allow_url(state.target.url)) {
       continue;
     }
 
+    ordered.emplace_back(id, &state);
+  }
+
+  std::sort(ordered.begin(), ordered.end(),
+            [](const auto& lhs, const auto& rhs) noexcept { return lhs.first < rhs.first; });
+
+  rpcs.reserve(ordered.size());
+
+  for (const auto& [id, state_ptr] : ordered) {
+    const auto& state = *state_ptr;
     Json rpc;
     rpc["id"] = id;
     rpc["name"] = state.name;
@@ -170,8 +183,6 @@ std::vector<Json> FoxgloveRpc::get_rpcs(MoveFunction<bool(std::string_view)>&& a
     rpcs.emplace_back(std::move(rpc));
   }
 
-  std::sort(rpcs.begin(), rpcs.end(),
-            [](const Json& lhs, const Json& rhs) { return lhs.value("id", 0U) < rhs.value("id", 0U); });
   return rpcs;
 }
 

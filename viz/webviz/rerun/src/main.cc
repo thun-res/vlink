@@ -39,7 +39,7 @@
 #include "./rerun_server.h"
 #include "./webviz_app_utils.h"
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 int main(int argc, char* argv[]) {
   vlink::Utils::set_console_utf8_output();

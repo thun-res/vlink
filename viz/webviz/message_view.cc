@@ -186,7 +186,7 @@ std::string field_text(const FieldValue& value) {
 // MessageView
 MessageView::MessageView(const google::protobuf::Message& message) : kind_(kProto), proto_(&message) {}
 
-MessageView::MessageView(const nlohmann::json& message) : kind_(kJson), json_(&message) {}
+MessageView::MessageView(const nlohmann::ordered_json& message) : kind_(kJson), json_(&message) {}
 
 MessageView::MessageView(const zerocopy::MessageParser& message) : kind_(kZeroCopy), zero_(&message) {}
 
@@ -334,10 +334,11 @@ MessageView MessageView::member(std::string_view name) const {
     case kZeroCopy:
       result.kind_ = kZeroCopy;
       result.zero_ = zero_;
-      result.zero_path_ = zero_path_;
+      result.zero_path_.reserve(zero_path_.size() + (zero_path_.empty() ? 0U : 1U) + name.size());
+      result.zero_path_.assign(zero_path_);
 
       if (!result.zero_path_.empty()) {
-        result.zero_path_ += '.';
+        result.zero_path_.push_back('.');
       }
 
       result.zero_path_.append(name);

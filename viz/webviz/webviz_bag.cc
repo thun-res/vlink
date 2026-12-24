@@ -52,7 +52,7 @@ static std::vector<std::filesystem::path> bag_source_paths(const std::filesystem
 
   if (suffix == ".vdbx" || suffix == ".vcapx") {
     std::ifstream file(source);
-    nlohmann::json manifest;
+    nlohmann::ordered_json manifest;
     file >> manifest;
 
     for (const auto& item : manifest.at("VLinkFiles")) {

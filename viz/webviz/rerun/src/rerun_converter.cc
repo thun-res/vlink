@@ -176,7 +176,7 @@ bool RerunConverter::convert_and_log(::rerun::RecordingStream& rec, const std::s
       return false;
     }
 
-    const auto json = nlohmann::json::parse(payload.data(), payload.data() + payload.size(), nullptr, false);
+    const auto json = nlohmann::ordered_json::parse(payload.data(), payload.data() + payload.size(), nullptr, false);
 
     if VUNLIKELY (!json.is_object()) {
       return false;

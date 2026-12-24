@@ -62,7 +62,7 @@ using WsServer = websocketpp::server<websocketpp::config::asio>;
 using ConnectionHdl = websocketpp::connection_hdl;
 using ConnectionPtr = WsServer::connection_ptr;
 using MessagePtr = WsServer::message_ptr;
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 struct ClientInfo final {
   uint64_t id{0};

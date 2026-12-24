@@ -95,7 +95,7 @@ class DecodedMessage final {
 
  private:
   std::unique_ptr<google::protobuf::Message> proto_;
-  nlohmann::json json_;
+  nlohmann::ordered_json json_;
   zerocopy::MessageParser zero_;
   MessageView view_;
 };

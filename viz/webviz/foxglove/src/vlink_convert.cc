@@ -36,7 +36,7 @@
 namespace vlink {
 namespace webviz {
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 static std::string primary_url(const UrlSelector& selector) {
   return is_static_url_selector(selector) && !selector.whitelist_exact.empty() ? selector.whitelist_exact.front() : "";

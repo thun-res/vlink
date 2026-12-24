@@ -36,7 +36,7 @@ namespace webviz {
 
 class ProxyConfigHelper final {
  public:
-  using Json = nlohmann::json;
+  using Json = nlohmann::ordered_json;
 
   static void add_arguments(argparse::ArgumentParser& program);
 

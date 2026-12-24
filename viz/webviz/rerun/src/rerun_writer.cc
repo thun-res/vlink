@@ -158,7 +158,7 @@ bool append_number(arrow::ArrayBuilder& builder, const FieldValue& value) {
   return field_numeric(value, number) && static_cast<BuilderT&>(builder).Append(number).ok();
 }
 
-nlohmann::json binary_value(arrow::Type::type type, const uint8_t* data) {
+nlohmann::ordered_json binary_value(arrow::Type::type type, const uint8_t* data) {
   switch (type) {
     case arrow::Type::INT8:
       return flatbuffers::ReadScalar<int8_t>(data);
@@ -370,7 +370,7 @@ bool append_value(arrow::ArrayBuilder& builder, const FieldReader& fields, const
       }
 
       const auto number = binary ? binary_value(values->type()->id(), bytes.data() + i * values->type()->byte_width())
-                                 : nlohmann::json{};
+                                 : nlohmann::ordered_json{};
       auto child = binary ? MessageView(number) : source.at(i);
       auto scope = generated ? fields : fields.child(child, i);
 

@@ -28,7 +28,7 @@
 namespace vlink {
 namespace webviz {
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 static Json proto_object_schema(const google::protobuf::Descriptor& message, Json& definitions);
 

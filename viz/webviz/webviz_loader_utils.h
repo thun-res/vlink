@@ -42,7 +42,7 @@
 namespace vlink {
 namespace webviz {
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 inline bool is_valid_timestamp_unit(std::string_view unit) {
   return unit == "s" || unit == "ms" || unit == "us" || unit == "ns";

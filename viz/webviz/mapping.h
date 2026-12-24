@@ -66,7 +66,7 @@ class FieldExpression final {
 struct MappedField final {
   FieldPath source;
   std::string target;
-  nlohmann::json default_value;
+  nlohmann::ordered_json default_value;
   bool has_default{false};
   uint64_t time_scale{0};
   std::unique_ptr<FieldExpression> expression;

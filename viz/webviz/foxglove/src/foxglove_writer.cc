@@ -461,7 +461,7 @@ bool write_foxglove_native(std::string_view ser, const Bytes& raw, Builder& b, s
                                 static_cast<uint32_t>(rate), static_cast<uint32_t>(channels)));
     schema = "foxglove.RawAudio";
   } else if (type == zerocopy::MessageParser::kTensor || type == zerocopy::MessageParser::kRawData) {
-    nlohmann::json metadata;
+    nlohmann::ordered_json metadata;
     std::string name = fields.text("name");
     std::string message;
 
@@ -475,7 +475,7 @@ bool write_foxglove_native(std::string_view ser, const Bytes& raw, Builder& b, s
       }
 
       for (const auto* key : {"shape", "strides"}) {
-        metadata[key] = nlohmann::json::array();
+        metadata[key] = nlohmann::ordered_json::array();
         const auto values = fields.view(key);
 
         for (size_t i = 0; i < values.size(); ++i) {
@@ -488,7 +488,7 @@ bool write_foxglove_native(std::string_view ser, const Bytes& raw, Builder& b, s
       metadata["data_bytes"] = fields.bytes("data").size();
       metadata["quant_scale"] = fields.number("quant_scale");
       metadata["quant_zero_point"] = field_integer(fields.value("quant_zero_point"));
-      message = metadata.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+      message = metadata.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 
       if (name.empty()) {
         name = "Tensor";

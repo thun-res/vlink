@@ -46,7 +46,7 @@ class FoxgloveParameters final {
  public:
   struct ParameterEntry final {
     std::string name;
-    nlohmann::json value;
+    nlohmann::ordered_json value;
     std::string type;
     bool has_value{false};
   };
@@ -71,31 +71,32 @@ class FoxgloveParameters final {
 
   [[nodiscard]] std::vector<std::string> get_names() const;
 
-  static bool parse_config_values(const nlohmann::json& parameters_root, std::vector<ParameterEntry>& out,
+  static bool parse_config_values(const nlohmann::ordered_json& parameters_root, std::vector<ParameterEntry>& out,
                                   std::string& error);
 
-  [[nodiscard]] nlohmann::json build_parameter_values(const std::vector<std::string>& names,
-                                                      std::optional<std::string_view> id) const;
+  [[nodiscard]] nlohmann::ordered_json build_parameter_values(const std::vector<std::string>& names,
+                                                              std::optional<std::string_view> id) const;
 
-  [[nodiscard]] static nlohmann::json build_parameter_delta(const std::vector<const ParameterEntry*>& entries);
+  [[nodiscard]] static nlohmann::ordered_json build_parameter_delta(const std::vector<const ParameterEntry*>& entries);
 
-  bool apply_set_parameters(const nlohmann::json& request, nlohmann::json& response, std::vector<ParameterEntry>& delta,
-                            std::string& error);
+  bool apply_set_parameters(const nlohmann::ordered_json& request, nlohmann::ordered_json& response,
+                            std::vector<ParameterEntry>& delta, std::string& error);
 
  private:
   using ParameterMap = std::map<std::string, ParameterEntry>;
 
   static bool is_supported_parameter_type(std::string_view type);
 
-  static bool is_supported_parameter_value(const nlohmann::json& value, size_t depth = 0);
+  static bool is_supported_parameter_value(const nlohmann::ordered_json& value, size_t depth = 0);
 
-  static bool validate_parameter_value(const nlohmann::json& value, std::string_view type, std::string& error);
+  static bool validate_parameter_value(const nlohmann::ordered_json& value, std::string_view type, std::string& error);
 
-  static bool parse_parameter_entry(const nlohmann::json& item, ParameterEntry& out, std::string& error);
+  static bool parse_parameter_entry(const nlohmann::ordered_json& item, ParameterEntry& out, std::string& error);
 
-  static bool parse_parameter_entries(const nlohmann::json& root, std::vector<ParameterEntry>& out, std::string& error);
+  static bool parse_parameter_entries(const nlohmann::ordered_json& root, std::vector<ParameterEntry>& out,
+                                      std::string& error);
 
-  static nlohmann::json make_parameter_json(const ParameterEntry& entry);
+  static nlohmann::ordered_json make_parameter_json(const ParameterEntry& entry);
 
   static bool encode_json_payload(const ParameterMap& state, Bytes& payload);
 

@@ -246,10 +246,10 @@ MappingSet::MappingSet(const std::vector<std::string>& files, std::string_view t
       continue;
     }
 
-    auto root = nlohmann::json::parse(stream, nullptr, false);
+    auto root = nlohmann::ordered_json::parse(stream, nullptr, false);
 
     if (root.is_object()) {
-      root = nlohmann::json::array({std::move(root)});
+      root = nlohmann::ordered_json::array({std::move(root)});
     }
 
     if (!root.is_array()) {
@@ -371,7 +371,7 @@ MappingSet::MappingSet(const std::vector<std::string>& files, std::string_view t
         if (valid) {
           mappings_[mapping.ser].push_back(std::move(mapping));
         }
-      } catch (const nlohmann::json::exception& error) {
+      } catch (const nlohmann::ordered_json::exception& error) {
         valid_ = false;
         MLOG_E("Invalid mapping {}: {}", file, error.what());
       }

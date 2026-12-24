@@ -46,7 +46,7 @@
 namespace vlink {
 namespace webviz {
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 class FoxgloveRpc final {
  public:

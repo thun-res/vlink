@@ -274,7 +274,7 @@ bool SchemaRegistry::decode_json(const std::string& name, SchemaType type, const
       return false;
     }
 
-    const auto json = nlohmann::json::parse(text, nullptr, false);
+    const auto json = nlohmann::ordered_json::parse(text, nullptr, false);
 
     if VUNLIKELY (json.is_discarded()) {
       return false;
@@ -480,7 +480,7 @@ bool DecodedMessage::decode(const SourceSchema* schema, SchemaType type, const s
   }
 
   if (ser == "json") {
-    json_ = nlohmann::json::parse(raw.data(), raw.data() + raw.size(), nullptr, false);
+    json_ = nlohmann::ordered_json::parse(raw.data(), raw.data() + raw.size(), nullptr, false);
 
     if VUNLIKELY (json_.is_discarded()) {
       return false;

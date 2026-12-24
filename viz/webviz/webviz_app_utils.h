@@ -43,7 +43,7 @@
 namespace vlink {
 namespace webviz {
 
-inline bool read_config_integer(const nlohmann::json& value, int& output) {
+inline bool read_config_integer(const nlohmann::ordered_json& value, int& output) {
   if (!value.is_number_integer()) {
     return false;
   }
@@ -86,8 +86,8 @@ inline std::string resolve_relative_path(const std::filesystem::path& config_dir
   return Helpers::path_to_string(config_dir / fs_path);
 }
 
-inline bool append_config_paths(const nlohmann::json& root, const char* key, const std::filesystem::path& config_dir,
-                                std::vector<std::string>& out) {
+inline bool append_config_paths(const nlohmann::ordered_json& root, const char* key,
+                                const std::filesystem::path& config_dir, std::vector<std::string>& out) {
   if VUNLIKELY (!root.contains(key) || !root[key].is_array()) {
     return !root.contains(key);
   }
@@ -169,8 +169,8 @@ inline void normalize_exact_filters(std::vector<std::string>& filters) {
   filters = std::move(normalized);
 }
 
-inline bool append_json_filter_value(const nlohmann::json& root, const char* key, std::vector<std::string>& exact_out,
-                                     std::vector<std::string>& pattern_out) {
+inline bool append_json_filter_value(const nlohmann::ordered_json& root, const char* key,
+                                     std::vector<std::string>& exact_out, std::vector<std::string>& pattern_out) {
   if VUNLIKELY (!root.contains(key)) {
     return true;
   }

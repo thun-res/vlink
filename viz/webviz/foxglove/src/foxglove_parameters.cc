@@ -34,7 +34,7 @@
 namespace vlink {
 namespace webviz {
 
-using Json = nlohmann::json;
+using Json = nlohmann::ordered_json;
 
 // FoxgloveParameters
 FoxgloveParameters::FoxgloveParameters(const Config& config) : config_(config) {
@@ -119,8 +119,8 @@ std::vector<std::string> FoxgloveParameters::get_names() const {
   return names;
 }
 
-bool FoxgloveParameters::parse_config_values(const nlohmann::json& parameters_root, std::vector<ParameterEntry>& out,
-                                             std::string& error) {
+bool FoxgloveParameters::parse_config_values(const nlohmann::ordered_json& parameters_root,
+                                             std::vector<ParameterEntry>& out, std::string& error) {
   out.clear();
 
   if VUNLIKELY (!parameters_root.contains("values")) {
@@ -134,7 +134,7 @@ bool FoxgloveParameters::parse_config_values(const nlohmann::json& parameters_ro
     return false;
   }
 
-  nlohmann::json request;
+  nlohmann::ordered_json request;
   request["parameters"] = values;
 
   if VUNLIKELY (!parse_parameter_entries(request, out, error)) {
@@ -476,6 +476,44 @@ bool FoxgloveParameters::encode_json_payload(const ParameterMap& state, Bytes& p
   return true;
 }
 
+static bool json_equal_unordered(const Json& lhs, const Json& rhs) {
+  if (lhs.type() != rhs.type()) {
+    return lhs == rhs;
+  }
+
+  if (lhs.is_object()) {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+
+    for (auto it = lhs.begin(); it != lhs.end(); ++it) {
+      const auto other = rhs.find(it.key());
+
+      if (other == rhs.end() || !json_equal_unordered(it.value(), other.value())) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  if (lhs.is_array()) {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+
+    for (size_t i = 0; i < lhs.size(); ++i) {
+      if (!json_equal_unordered(lhs[i], rhs[i])) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  return lhs == rhs;
+}
+
 std::vector<FoxgloveParameters::ParameterEntry> FoxgloveParameters::diff_states(const ParameterMap& old_state,
                                                                                 const ParameterMap& new_state) {
   std::vector<ParameterEntry> delta;
@@ -488,7 +526,8 @@ std::vector<FoxgloveParameters::ParameterEntry> FoxgloveParameters::diff_states(
       continue;
     }
 
-    if VUNLIKELY (old_state_iter->second.type != entry.type || old_state_iter->second.value != entry.value) {
+    if VUNLIKELY (old_state_iter->second.type != entry.type ||
+                  !json_equal_unordered(old_state_iter->second.value, entry.value)) {
       delta.emplace_back(entry);
     }
   }
