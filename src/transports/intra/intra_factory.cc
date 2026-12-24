@@ -195,13 +195,117 @@ bool IntraNode::call(NodeImpl* requester, IntraType type, uint64_t token, const 
   return result;
 }
 
+IntraNode::DirectCallStatus IntraNode::try_call_direct(NodeImpl* requester, uint64_t token, const Bytes& req_data,
+                                                       const NodeImpl::MsgCallback& callback,
+                                                       std::chrono::steady_clock::time_point deadline,
+                                                       const AckManager& ack_manager, int64_t ack_generation) {
+  Bytes response;
+  bool delivered = false;
+
+  {
+    std::lock_guard lock(object_mutex());
+    NodeImpl* server = nullptr;
+    bool has_attached_loop = false;
+
+    traverse_req_resp_callback([&server, &has_attached_loop](NodeImpl* impl, const auto&) {
+      if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      if VUNLIKELY (server) {
+        const auto* transport = impl->get_target_transport<IntraTransport>();
+        VLOG_F(*transport, "Two identical service requests.");
+        return;
+      }
+
+      server = impl;
+
+      if VUNLIKELY (NodeImpl::has_any_attached_loop() && impl->get_message_loop() != nullptr) {
+        has_attached_loop = true;
+      }
+    });
+
+    if VUNLIKELY (has_attached_loop) {
+      return DirectCallStatus::kFallback;
+    }
+
+    if VUNLIKELY (server == nullptr) {
+      return has_servers() ? DirectCallStatus::kFailed : DirectCallStatus::kFallback;
+    }
+
+    if VUNLIKELY (get_impl_token(requester) != token) {
+      return DirectCallStatus::kFailed;
+    }
+
+    if VUNLIKELY (ack_manager.is_interrupted() || ack_manager.generation() != ack_generation) {
+      return DirectCallStatus::kFailed;
+    }
+
+    invoke_req_resp_callback(server, [&delivered, &req_data, &response](NodeImpl*, const auto& handler) {
+      delivered = true;
+      handler(0, req_data, &response);
+    });
+  }
+
+  if VUNLIKELY (!delivered) {
+    return DirectCallStatus::kFailed;
+  }
+
+  if VUNLIKELY (ack_manager.is_interrupted() || ack_manager.generation() != ack_generation) {
+    return DirectCallStatus::kFailed;
+  }
+
+  if VLIKELY (deadline != std::chrono::steady_clock::time_point::max()) {
+    if VUNLIKELY (std::chrono::steady_clock::now() >= deadline) {
+      return DirectCallStatus::kFailed;
+    }
+  }
+
+  callback(response);
+  return DirectCallStatus::kHandled;
+}
+
 template <typename DataT>
 bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
   LoopRoute first_route{};
   std::vector<LoopRoute> other_routes;
   bool delivered = false;
 
-  if VLIKELY (type == IntraType::kQueue && pipeline_ != nullptr && !NodeImpl::has_any_attached_loop()) {
+  if VLIKELY (type == IntraType::kDirect && !NodeImpl::has_any_attached_loop()) {
+    auto direct_deliver = [&data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
+      if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      if VUNLIKELY (NodeImpl::has_any_attached_loop()) {
+        auto* attached_loop = impl->get_message_loop();
+
+        if (attached_loop != nullptr) {
+          if (!first_route.loop) {
+            first_route = {attached_loop, impl->get_loop_gate()};
+          } else if (attached_loop != first_route.loop &&
+                     std::find(other_routes.begin(), other_routes.end(), attached_loop) == other_routes.end()) {
+            other_routes.push_back({attached_loop, impl->get_loop_gate()});
+          }
+
+          return;
+        }
+      }
+
+      callback(data);
+      delivered = true;
+    };
+
+    if constexpr (std::is_same_v<std::decay_t<DataT>, Bytes>) {
+      traverse_msg_callback(direct_deliver);
+    } else {
+      traverse_intra_msg_callback(direct_deliver);
+    }
+
+    if VLIKELY (!first_route.loop) {
+      return delivered;
+    }
+  } else if VLIKELY (type == IntraType::kQueue && pipeline_ != nullptr && !NodeImpl::has_any_attached_loop()) {
     first_route = {pipeline_, nullptr};
   } else {
     auto route = [this, &data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
@@ -362,7 +466,7 @@ void IntraNode::deliver_data(MessageLoop* target_loop, uint32_t channel, const D
   (void)channel;
 
   auto deliver = [this, target_loop, &data](NodeImpl* impl, const auto& callback) {
-    auto* loop = impl->get_message_loop();
+    auto* loop = NodeImpl::has_any_attached_loop() ? impl->get_message_loop() : nullptr;
 
     if (!loop) {
       loop = pipeline_;

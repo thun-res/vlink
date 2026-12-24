@@ -24,6 +24,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -88,9 +89,16 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
   bool publish(IntraType type, uint32_t channel, const IntraData& intra_data);
 
+  enum class DirectCallStatus : uint8_t { kHandled = 0, kFailed, kFallback };
+
   bool call(NodeImpl* requester, IntraType type, uint64_t token, const Bytes& req_data,
             NodeImpl::MsgCallback&& callback = nullptr, bool inline_if_same_thread = false,
             AckManager::RequestPtr ack_request = nullptr);
+
+  [[nodiscard]] DirectCallStatus try_call_direct(NodeImpl* requester, uint64_t token, const Bytes& req_data,
+                                                 const NodeImpl::MsgCallback& callback,
+                                                 std::chrono::steady_clock::time_point deadline,
+                                                 const AckManager& ack_manager, int64_t ack_generation);
 
   [[nodiscard]] bool has_subscribers() const noexcept { return has_subscribers_.load(std::memory_order_acquire); }
 

@@ -91,12 +91,27 @@ bool IntraClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::c
   if (timeout.count() != 0) {
     ack_manager_.reset_interrupted();
 
+    if VLIKELY (type_ == IntraType::kDirect && is_connected()) {
+      const int64_t generation = ack_manager_.generation();
+      const auto clamped_ms = std::min<int64_t>(timeout.count(), std::numeric_limits<int>::max());
+      const auto deadline = timeout.count() > 0
+                                ? std::chrono::steady_clock::now() + std::chrono::milliseconds(clamped_ms)
+                                : std::chrono::steady_clock::time_point::max();
+      const auto status = object_->try_call_direct(this, token, req_data, callback, deadline, ack_manager_, generation);
+
+      if VLIKELY (status != IntraNode::DirectCallStatus::kFallback) {
+        return status == IntraNode::DirectCallStatus::kHandled;
+      }
+    }
+
     int remaining_ms = -1;
 
     if (timeout.count() < 0) {
       if VUNLIKELY (!wait_for_connected(timeout)) {
         return false;
       }
+    } else if VLIKELY (is_connected()) {
+      remaining_ms = static_cast<int>(std::min<int64_t>(timeout.count(), std::numeric_limits<int>::max()));
     } else {
       ElapsedTimer timer;
       timer.start();
