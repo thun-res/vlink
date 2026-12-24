@@ -42,6 +42,7 @@
 #include "./base/helpers.h"
 #include "./base/logger.h"
 #include "./base/memory_resource.h"
+#include "./private/unordered_dense.h"
 
 namespace vlink {
 
@@ -91,12 +92,7 @@ struct GraphTask::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::mutex status_callbacks_mtx;
   std::atomic<bool> has_status_callbacks{false};
   uint32_t next_status_callback_id{1U};
-#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
-  std::pmr::unordered_map<uint32_t, std::shared_ptr<GraphTask::StatusCallback>> status_callbacks{
-      &MemoryResource::global_instance()};
-#else
-  std::unordered_map<uint32_t, std::shared_ptr<GraphTask::StatusCallback>> status_callbacks;
-#endif
+  DenseMap<uint32_t, std::shared_ptr<GraphTask::StatusCallback>> status_callbacks;
 
   bool is_condition_task{false};
 };
@@ -637,7 +633,8 @@ std::string GraphTask::export_to_dot() const {
 GraphTask::TaskList GraphTask::prepare_execution(uint64_t& out_epoch) {
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
   TaskList top_task_list(&MemoryResource::global_instance());
-  std::pmr::monotonic_buffer_resource scratch(&MemoryResource::global_instance());
+  alignas(std::max_align_t) std::byte buffer[512];
+  std::pmr::monotonic_buffer_resource scratch(buffer, sizeof(buffer), &MemoryResource::global_instance());
   std::pmr::vector<GraphTask*> changed_tasks(&scratch);
   std::pmr::unordered_map<GraphTask*, int> pending_count_map(&scratch);
 #else
@@ -651,6 +648,10 @@ GraphTask::TaskList GraphTask::prepare_execution(uint64_t& out_epoch) {
     std::lock_guard topology_lock(topology_mutex());
     epoch = ++global_graph_exec_epoch;
     out_epoch = epoch;
+
+    const size_t initial_capacity = std::min<size_t>(impl_->succeed_task_list.size() + 1U, 64U);
+    top_task_list.reserve(initial_capacity);
+    pending_count_map.reserve(initial_capacity);
 
     top_task_list.emplace_back(shared_from_this());
     pending_count_map.emplace(this, 1);
@@ -1082,11 +1083,15 @@ bool GraphTask::mark_ready(bool enable, uint64_t expected_epoch) {
 bool GraphTask::reaches_via_successors(const GraphTask* start_node,
                                        const std::vector<std::weak_ptr<GraphTask>>& start_successors,
                                        const GraphTask* target) const {
-  std::unordered_set<const GraphTask*> visited;
+  if (start_successors.empty()) {
+    return false;
+  }
+
+  DenseSet<const GraphTask*> visited;
   visited.insert(start_node);
-  visited.insert(target);
 
   std::stack<std::pair<GraphTaskPtr, uint32_t>> stack;
+  std::vector<std::weak_ptr<GraphTask>> succ_copy;
 
   for (const auto& w : start_successors) {
     auto p = w.lock();
@@ -1115,10 +1120,9 @@ bool GraphTask::reaches_via_successors(const GraphTask* start_node,
       return true;                                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    std::vector<std::weak_ptr<GraphTask>> succ_copy;
     {
       std::lock_guard lock(cur->impl_->mtx);
-      succ_copy = cur->impl_->succeed_task_list;
+      succ_copy.assign(cur->impl_->succeed_task_list.begin(), cur->impl_->succeed_task_list.end());
     }
 
     for (const auto& w : succ_copy) {

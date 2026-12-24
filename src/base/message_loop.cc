@@ -34,7 +34,6 @@
 #include <string>
 #include <thread>
 #include <tuple>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -44,6 +43,7 @@
 #include "./base/memory_resource.h"
 #include "./base/mpmc_queue.h"
 #include "./base/utils.h"
+#include "./private/unordered_dense.h"
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -210,7 +210,7 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::unique_ptr<Callback> delay_wakeup;
 
   std::thread thread;
-  std::unordered_set<Timer*> timer_set;
+  DenseSet<Timer*> timer_set;
   std::atomic_bool has_timers{false};
   std::mutex spin_once_mtx;
   std::mutex mtx;

@@ -594,14 +594,14 @@ TEST_SUITE("base-WheelTimer") {
     wheel.start();
 
     std::vector<WheelTimer::Key> keys;
-    keys.reserve(10);
+    keys.reserve(256);
 
-    for (int i = 0; i < 10; ++i) {
-      keys.push_back(wheel.add(500, [](WheelTimer::Key) {}));
+    for (int i = 0; i < 256; ++i) {
+      keys.push_back(wheel.add(60'000, [](WheelTimer::Key) {}));
     }
 
     for (auto k : keys) {
-      wheel.remove(k);
+      CHECK(wheel.remove(k));
     }
 
     wheel.stop();

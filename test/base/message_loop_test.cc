@@ -1819,7 +1819,11 @@ TEST_SUITE("base-MessageLoop") {
     auto cancelled = std::make_shared<int>(0);
     auto active = std::make_shared<int>(0);
     const Schedule::Config delay(60000);
-    REQUIRE(loop.exec_task(delay, [cancelled] { ++*cancelled; }, source.token()).dispatch());
+
+    for (int i = 0; i < 32; ++i) {
+      REQUIRE(loop.exec_task(delay, [cancelled] { ++*cancelled; }, source.token()).dispatch());
+    }
+
     REQUIRE(loop.exec_task(delay, [active] { ++*active; }).dispatch());
 
     source.request_cancel();

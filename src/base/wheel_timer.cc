@@ -30,7 +30,6 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,6 +37,7 @@
 #include "./base/logger.h"
 #include "./base/memory_pool.h"
 #include "./base/memory_resource.h"
+#include "./private/unordered_dense.h"
 
 namespace vlink {
 
@@ -80,7 +80,7 @@ struct WheelTimer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::mutex lifecycle_mtx;
   ConditionVariable cv;
 
-  std::unordered_map<WheelTimer::Key, std::pair<uint32_t, Slot::iterator>> timer_index;
+  DenseMap<WheelTimer::Key, std::pair<uint32_t, Slot::iterator>> timer_index;
 };
 
 thread_local const WheelTimer::Impl* WheelTimer::Impl::current_worker_ = nullptr;
@@ -238,8 +238,13 @@ WheelTimer::Key WheelTimer::add(uint32_t timeout_ms, Callback&& callback, uint32
 
   int probe = 0;
 
-  while (impl_->timer_index.find(key) != impl_->timer_index.end() && probe < 8) {
+  while (impl_->timer_index.find(key) != impl_->timer_index.end()) {
     // LCOV_EXCL_START GCOVR_EXCL_START
+    if (probe == 8) {
+      VLOG_E("WheelTimer: Failed to allocate a unique key.");
+      return -1;
+    }
+
     key = impl_->next_key.fetch_add(1, std::memory_order_relaxed);
 
     if (key <= 0) {
@@ -251,16 +256,11 @@ WheelTimer::Key WheelTimer::add(uint32_t timeout_ms, Callback&& callback, uint32
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
 
-  if VUNLIKELY (impl_->timer_index.find(key) != impl_->timer_index.end()) {
-    VLOG_E("WheelTimer: Failed to allocate a unique key.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return -1;                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
   auto& slot_list = (*impl_->wheels)[slot];
   slot_list.emplace_back(key, rounds, std::move(callback), repeat_ms);
 
   auto it = std::prev(slot_list.end());
-  impl_->timer_index[key] = {slot, it};
+  impl_->timer_index.try_emplace(key, slot, it);
 
   return key;
 }

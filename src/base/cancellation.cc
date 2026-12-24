@@ -26,11 +26,11 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 #include <utility>
 
 #include "./base/logger.h"
 #include "./base/memory_resource.h"
+#include "./private/unordered_dense.h"
 
 namespace vlink {
 
@@ -53,7 +53,7 @@ struct CancellationRegistration::State final {
   mutable std::mutex mtx;
   std::atomic_bool cancelled{false};
   size_t next_id{1};
-  std::unordered_map<size_t, MoveFunction<void()>> callbacks;
+  DenseMap<size_t, MoveFunction<void()>> callbacks;
 };
 
 // CancellationRegistration
@@ -86,12 +86,17 @@ void CancellationRegistration::reset() noexcept {
   }
 
   auto state = state_.lock();
-  decltype(State::callbacks)::node_type callback;
+  MoveFunction<void()> callback;
 
   if VLIKELY (state) {
     std::lock_guard lock(state->mtx);
 
-    callback = state->callbacks.extract(id_);
+    auto iter = state->callbacks.find(id_);
+
+    if (iter != state->callbacks.end()) {
+      callback = std::move(iter->second);
+      state->callbacks.erase(iter);
+    }
   }
 
   id_ = 0;
