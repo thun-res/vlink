@@ -146,9 +146,9 @@ namespace zerocopy {
  *
  * @details
  * Cells are stored in row-major order with a stride of @c cell_size() bytes.
- * The struct size is locked at 152 bytes on 64-bit targets via
- * @c static_assert.  Copy semantics are deep; the move constructor / assignment
- * transfer ownership without allocation.
+ * The struct size is locked at 152 bytes via @c static_assert.  Copy semantics
+ * are deep; the move constructor / assignment transfer ownership without
+ * allocation.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) OccupancyGrid final {
   /**

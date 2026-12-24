@@ -140,8 +140,8 @@ namespace zerocopy {
  * @brief 112-byte POD container holding a packed array of 144-byte @c Object records.
  *
  * @details
- * The container size is locked at 112 bytes on 64-bit targets via
- * @c static_assert.  A deserialised array borrows its records from the wire buffer.
+ * The container size is locked at 112 bytes via @c static_assert.  A
+ * deserialised array borrows its records from the wire buffer.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) ObjectArray final {
   /**

@@ -502,13 +502,13 @@ process(rd);
 
 ![FastBuffer 布局与数据路径](images/fastbuffer-layout.png)
 
-| 对象部分（64 位） | 字节数 | 含义 |
+| 对象部分 | 字节数 | 含义 |
 | --- | ---: | --- |
 | Header | 40 | 序号、时间戳等 |
 | Buffer | 32 | 本进程地址、大小、资源句柄、设备及内存类型 |
 | Metadata 指针 | 8 | 独立分配的可变长 CPU Bytes |
 | reserved_buf_ / reserved_buf2_ | 16 | 2 个 uint64_t，复制与序列化保留 |
-| 总计 | 96 | 64 位对象布局，不作为线格式契约 |
+| 总计 | 96 | 本地对象布局，不作为线格式契约 |
 
 包含 `<vlink/zerocopy/fast_buffer.h>` 即可使用。该头文件不依赖插件接口；`MemoryType`、`Config`、`Access` 和 `Storage` 均由 FastBuffer 定义，枚举底层类型为 `uint8_t`。插件接口、Manager 与发布池分别位于同目录的 `fast_buffer_plugin_interface.h`、`fast_buffer_manager.h`、`fast_buffer_pool.h`。
 

@@ -149,10 +149,9 @@ namespace zerocopy {
  * @brief 248-byte POD container holding a dense N-D tensor plus shape / dtype / device metadata.
  *
  * @details
- * The struct size is locked at 248 bytes on 64-bit targets via
- * @c static_assert.  Up to @c kMaxRank dimensions are supported; the shape
- * and stride arrays are inline so that strided slices round-trip without
- * extra metadata.
+ * The struct size is locked at 248 bytes via @c static_assert.  Up to
+ * @c kMaxRank dimensions are supported; the shape and stride arrays are inline
+ * so that strided slices round-trip without extra metadata.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) Tensor final {
   /**

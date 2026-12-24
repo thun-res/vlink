@@ -132,10 +132,9 @@ namespace zerocopy {
  * @brief 128-byte POD container holding one audio packet with full sample-format metadata.
  *
  * @details
- * The struct size is locked at 128 bytes on 64-bit targets via @c static_assert;
- * 32-bit toolchains emit a compile-time warning.  The struct embeds a @c Header
- * prefix and exposes both PCM-specific (sample rate, channels, bit depth) and
- * codec-specific (codec name, bitrate) metadata.
+ * The struct size is locked at 128 bytes via @c static_assert.
+ * The struct embeds a @c Header prefix and exposes both PCM-specific (sample
+ * rate, channels, bit depth) and codec-specific (codec name, bitrate) metadata.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) AudioFrame final {
   /**

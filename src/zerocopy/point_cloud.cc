@@ -30,13 +30,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
-
-#include "./private/unordered_dense.h"
 
 namespace vlink {
 
@@ -203,16 +204,150 @@ static void pc_convert_vertical(uint8_t* dst, const uint8_t* src, size_t count, 
   }
 }
 
-// PointCloud::Vector3f
-PointCloud::Vector3f::Vector3f() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[PointCloud::Vector3f] No support for 32-bit architecture."
-#endif
+#if defined(__GNUC__) || defined(__clang__)
+#define VLINK_POINT_CLOUD_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define VLINK_POINT_CLOUD_NOINLINE __declspec(noinline)
 #else
-  static_assert(sizeof(Vector3f) == 12, "Sizeof must be 12 bytes.");
+#define VLINK_POINT_CLOUD_NOINLINE
 #endif
-}
+
+namespace {
+
+// PcVoxelSet
+struct PcVoxelSet final {
+  static constexpr uint64_t kEmptyKey = UINT64_MAX;
+  static constexpr size_t kMinCapacity = 64U;
+  static constexpr size_t kMinShrinkCapacity = 2048U;
+
+  std::unique_ptr<uint64_t[]> slots;
+  size_t capacity{0U};
+  size_t mask{0U};
+  size_t count{0U};
+  size_t grow_at{0U};
+
+  [[nodiscard]] static constexpr size_t max_load(size_t cap) noexcept { return (cap >> 1U) + (cap >> 3U); }
+
+  [[nodiscard]] static size_t hash_key(uint64_t key) noexcept {
+    key ^= key >> 33U;
+    key *= UINT64_C(0xFF51AFD7ED558CCD);
+    key ^= key >> 33U;
+
+    return static_cast<size_t>(key);
+  }
+
+  [[nodiscard]] bool prepare(size_t reserve_n, size_t max_n) noexcept {
+    if VUNLIKELY (capacity > kMinShrinkCapacity && (capacity >> 2U) > max_n) {
+      slots.reset();
+      capacity = 0U;
+      mask = 0U;
+      count = 0U;
+      grow_at = 0U;
+    }
+
+    size_t need = kMinCapacity;
+
+    while (need < (std::numeric_limits<size_t>::max() >> 1U) && max_load(need) < reserve_n) {
+      need <<= 1U;
+    }
+
+    if (capacity < need) {
+      auto next = std::unique_ptr<uint64_t[]>(new (std::nothrow) uint64_t[need]);
+
+      if VUNLIKELY (!next) {
+        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
+
+      std::memset(next.get(), 0xFF, need * sizeof(uint64_t));
+      slots = std::move(next);
+      capacity = need;
+      mask = need - 1U;
+      grow_at = max_load(need);
+    } else if (count > 0U) {
+      std::memset(slots.get(), 0xFF, capacity * sizeof(uint64_t));
+    }
+
+    count = 0U;
+
+    return true;
+  }
+
+  [[nodiscard]] VLINK_POINT_CLOUD_NOINLINE bool rehash() noexcept {
+    if VUNLIKELY (capacity >= (std::numeric_limits<size_t>::max() >> 1U)) {
+      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    const size_t next_cap = capacity << 1U;
+    auto next = std::unique_ptr<uint64_t[]>(new (std::nothrow) uint64_t[next_cap]);
+
+    if VUNLIKELY (!next) {
+      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    std::memset(next.get(), 0xFF, next_cap * sizeof(uint64_t));
+
+    const size_t next_mask = next_cap - 1U;
+    uint64_t* const next_slots = next.get();
+    const uint64_t* const old_slots = slots.get();
+
+    for (size_t i = 0U; i < capacity; ++i) {
+      const uint64_t key = old_slots[i];
+
+      if (key == kEmptyKey) {
+        continue;
+      }
+
+      size_t idx = hash_key(key) & next_mask;
+
+      while (next_slots[idx] != kEmptyKey) {
+        idx = (idx + 1U) & next_mask;
+      }
+
+      next_slots[idx] = key;
+    }
+
+    slots = std::move(next);
+    capacity = next_cap;
+    mask = next_mask;
+    grow_at = max_load(next_cap);
+
+    return true;
+  }
+
+  [[nodiscard]] int insert(uint64_t key) noexcept {
+    if VUNLIKELY (count >= grow_at) {
+      if VUNLIKELY (!rehash()) {
+        return -1;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
+    }
+
+    uint64_t* const table = slots.get();
+    size_t idx = hash_key(key) & mask;
+
+    for (;;) {
+      const uint64_t current = table[idx];
+
+      if (current == kEmptyKey) {
+        table[idx] = key;
+        ++count;
+        return 1;
+      }
+
+      if (current == key) {
+        return 0;
+      }
+
+      idx = (idx + 1U) & mask;
+    }
+  }
+};
+
+}  // namespace
+
+#undef VLINK_POINT_CLOUD_NOINLINE
+
+// PointCloud::Vector3f
+PointCloud::Vector3f::Vector3f() noexcept { static_assert(sizeof(Vector3f) == 12, "Sizeof must be 12 bytes."); }
 
 PointCloud::Vector3f::Vector3f(float _x, float _y, float _z) noexcept : x(_x), y(_y), z(_z) {}
 
@@ -223,15 +358,7 @@ std::ostream& operator<<(std::ostream& ostream, const PointCloud::Vector3f& v3f)
 }
 
 // PointCloud::Vector3d
-PointCloud::Vector3d::Vector3d() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[PointCloud::Vector3d] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(Vector3d) == 24, "Sizeof must be 24 bytes.");
-#endif
-}
+PointCloud::Vector3d::Vector3d() noexcept { static_assert(sizeof(Vector3d) == 24, "Sizeof must be 24 bytes."); }
 
 PointCloud::Vector3d::Vector3d(double _x, double _y, double _z) noexcept : x(_x), y(_y), z(_z) {}
 
@@ -242,15 +369,7 @@ std::ostream& operator<<(std::ostream& ostream, const PointCloud::Vector3d& v3d)
 }
 
 // PointCloud
-PointCloud::PointCloud() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[PointCloud] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(PointCloud) == 256, "Sizeof must be 256 bytes.");
-#endif
-}
+PointCloud::PointCloud() noexcept { static_assert(sizeof(PointCloud) == 256, "Sizeof must be 256 bytes."); }
 
 PointCloud::~PointCloud() noexcept {
   if (is_owner_ && data_ && capacity_ != 0) {
@@ -452,10 +571,16 @@ bool PointCloud::operator>>(Bytes& bytes) const noexcept {
       return false;
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 
@@ -762,9 +887,9 @@ bool PointCloud::downsample(uint8_t level) noexcept {
     return false;
   }
 
-  downsample_ = level;
+  if VUNLIKELY (size_ <= 1U) {
+    downsample_ = level;
 
-  if VUNLIKELY (size_ == 0) {
     return true;
   }
 
@@ -773,65 +898,138 @@ bool PointCloud::downsample(uint8_t level) noexcept {
       (v_q == 1U) ? size_ : std::max(std::min<size_t>(size_, 1024U), size_ / std::min<size_t>(v_q, 8U));
   const uint16_t ps = pack_size_;
 
-  thread_local ankerl::unordered_dense::set<uint64_t> seen;
+  thread_local PcVoxelSet seen;
+  PcVoxelSet* const voxels = &seen;
 
-  if VUNLIKELY (seen.bucket_count() / 4U > size_) {
-    seen = ankerl::unordered_dense::set<uint64_t>();
-  } else {
-    seen.clear(ankerl::unordered_dense::clear_mode::sparse);
+  if VUNLIKELY (!voxels->prepare(reserve_n, size_)) {
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  seen.reserve(reserve_n);
-
+  uint8_t* const data = data_;
   size_t w = 0;
   size_t r = 0;
   uint64_t last = UINT64_MAX;
 
-#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
-  if (Bytes::is_little_endian() && ps == 8 && (v_q & (v_q - 1U)) == 0) {
-    using Batch = xsimd::batch<uint64_t>;
+  const auto keep = [data, voxels, &w](const uint8_t* src, size_t index, uint64_t key, size_t stride) noexcept {
+    const int inserted = voxels->insert(key);
 
-    const uint64_t mask = UINT64_C(0x100010001) * (65536U - v_q);
+    if VUNLIKELY (inserted < 0) {
+      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
 
-    for (; r < size_; ++r) {
-      const auto* src = data_ + r * 8;
-      uint64_t key = 0;
-      std::memcpy(&key, src, sizeof(key));
-      key &= mask;
-
-      if (key == last) {
-        while (r + Batch::size < size_) {
-          uint64_t keys[Batch::size];
-          std::memcpy(keys, data_ + (r + 1) * 8, sizeof(keys));
-
-          if (!xsimd::all((Batch::load_unaligned(keys) & mask) == key)) {
-            break;
-          }
-
-          r += Batch::size;
-        }
-
-        continue;
+    if (inserted > 0) {
+      if (w != index) {
+        std::memcpy(data + w * stride, src, stride);
       }
 
-      last = key;
+      ++w;
+    }
 
-      if (seen.insert(key).second) {
-        if (w != r) {
-          std::memcpy(data_ + w * 8, src, 8);
+    return true;
+  };
+
+  if (Bytes::is_little_endian() && (v_q & (v_q - 1U)) == 0) {
+    const uint64_t mask = UINT64_C(0x100010001) * (65536U - v_q);
+
+    if (ps == 8) {
+      for (; r < size_; ++r) {
+        const auto* src = data + r * 8;
+        uint64_t key = 0;
+        std::memcpy(&key, src, sizeof(key));
+        key &= mask;
+
+        if (key == last) {
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+          using Batch = xsimd::batch<uint64_t>;
+
+          while (r + Batch::size < size_) {
+            uint64_t keys[Batch::size];
+            std::memcpy(keys, data + (r + 1) * 8, sizeof(keys));
+
+            if (!xsimd::all((Batch::load_unaligned(keys) & mask) == key)) {
+              break;
+            }
+
+            r += Batch::size;
+          }
+#endif
+
+          continue;
         }
 
-        ++w;
+        last = key;
+
+        if VUNLIKELY (!keep(src, r, key, 8)) {
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+      }
+    } else if (ps == 6) {
+      for (; r < size_ - 1; ++r) {
+        const auto* src = data + r * 6;
+        uint64_t key = 0;
+        std::memcpy(&key, src, sizeof(key));
+        key &= mask;
+
+        if (key == last) {
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+          using ByteBatch = xsimd::make_sized_batch_t<uint8_t, 16>;
+
+          while (r + 3 < size_) {
+            const auto raw = ByteBatch::load_unaligned(data + (r + 1) * 6);
+            const auto shifted = xsimd::slide_right<6>(raw);
+            const auto pair = xsimd::zip_lo(xsimd::bitwise_cast<uint64_t>(raw), xsimd::bitwise_cast<uint64_t>(shifted));
+
+            if (!xsimd::all((pair & mask) == key)) {
+              break;
+            }
+
+            r += 2;
+          }
+#endif
+
+          continue;
+        }
+
+        last = key;
+
+        if VUNLIKELY (!keep(src, r, key, 6)) {
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+      }
+    } else {
+      for (; r < size_ - 1; ++r) {
+        const auto* src = data + r * ps;
+        uint64_t key = 0;
+        std::memcpy(&key, src, sizeof(key));
+        key &= mask;
+
+        if (std::exchange(last, key) != key) {
+          if VUNLIKELY (!keep(src, r, key, ps)) {
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          }
+        }
+      }
+    }
+
+    for (; r < size_; ++r) {
+      const auto* src = data + r * ps;
+      uint64_t key = 0;
+      std::memcpy(&key, src, 6);
+      key &= mask;
+
+      if (std::exchange(last, key) != key) {
+        if VUNLIKELY (!keep(src, r, key, ps)) {
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
       }
     }
   }
-#endif
 
   const uint32_t bias = ((32768U + v_q - 1U) / v_q) * v_q;
   const uint64_t inv = ((UINT64_C(1) << 32) + v_q - 1U) / v_q;
 
   for (; r < size_; ++r) {
-    const uint8_t* src = data_ + (r * ps);
+    const uint8_t* src = data + (r * ps);
 
     int16_t qx = 0;
     int16_t qy = 0;
@@ -846,17 +1044,16 @@ bool PointCloud::downsample(uint8_t level) noexcept {
     const uint64_t kz = (static_cast<uint64_t>(static_cast<int32_t>(qz) + static_cast<int32_t>(bias)) * inv) >> 32;
     const uint64_t key = (kx << 42) | (ky << 21) | kz;
 
-    if (std::exchange(last, key) != key && seen.insert(key).second) {
-      if (w != r) {
-        std::memcpy(data_ + (w * ps), src, ps);
+    if (std::exchange(last, key) != key) {
+      if VUNLIKELY (!keep(src, r, key, ps)) {
+        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
-
-      ++w;
     }
   }
 
   size_ = w;
   index_ = w * ps;
+  downsample_ = level;
 
   return true;
 }
@@ -1387,22 +1584,33 @@ bool PointCloud::Protocol::check_valid(uint64_t _size_num, std::string_view _nam
 }
 
 std::string PointCloud::Protocol::get_names(const std::vector<std::string>& keys) noexcept {
-  std::string key_str;
+  size_t total_size = 0U;
 
   for (const auto& key : keys) {
     if VUNLIKELY (key.empty() || key.find(',') != std::string::npos) {
       return std::string();
     }
 
+    total_size += key.size();
+  }
+
+  if (keys.size() > 1U) {
+    total_size += keys.size() - 1U;
+  }
+
+  if VUNLIKELY (total_size > sizeof(names)) {
+    return std::string();
+  }
+
+  std::string key_str;
+  key_str.reserve(total_size);
+
+  for (const auto& key : keys) {
     if (!key_str.empty()) {
       key_str += ',';
     }
 
     key_str += key;
-  }
-
-  if VUNLIKELY (key_str.size() > sizeof(names)) {
-    return std::string();
   }
 
   return key_str;

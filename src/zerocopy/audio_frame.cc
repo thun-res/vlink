@@ -30,15 +30,7 @@ namespace vlink {
 namespace zerocopy {
 
 // AudioFrame
-AudioFrame::AudioFrame() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[AudioFrame] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(AudioFrame) == 128, "Sizeof must be 128 bytes.");
-#endif
-}
+AudioFrame::AudioFrame() noexcept { static_assert(sizeof(AudioFrame) == 128, "Sizeof must be 128 bytes."); }
 
 AudioFrame::~AudioFrame() noexcept {
   if (is_owner_ && data_ && size_ != 0) {
@@ -151,10 +143,16 @@ bool AudioFrame::operator>>(Bytes& bytes) const noexcept {
       }
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 

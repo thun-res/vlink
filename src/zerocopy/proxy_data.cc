@@ -34,15 +34,7 @@ namespace vlink {
 namespace zerocopy {
 
 // ProxyData
-ProxyData::ProxyData() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[ProxyData] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(ProxyData) == 80, "Sizeof must be 80 bytes.");
-#endif
-}
+ProxyData::ProxyData() noexcept { static_assert(sizeof(ProxyData) == 80, "Sizeof must be 80 bytes."); }
 
 ProxyData::~ProxyData() noexcept {
   if (is_owner_ && data_ && size_ != 0) {
@@ -163,10 +155,16 @@ bool ProxyData::operator>>(Bytes& bytes) const noexcept {
       }
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 

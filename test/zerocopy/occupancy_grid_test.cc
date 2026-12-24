@@ -731,6 +731,29 @@ TEST_SUITE("zerocopy-OccupancyGrid") {
     CHECK_FALSE((dst << wire));
     CHECK_FALSE(dst.is_valid());
   }
+
+  TEST_CASE("count_above matches scalar reference across multi-block SIMD accumulator boundaries") {
+    for (size_t n : {0u, 1u, 15u, 16u, 31u, 32u, 33u, 8160u, 8177u, 17003u}) {
+      std::vector<int8_t> cells(n, 100);
+      const auto all_hit = zerocopy::OccupancyGrid::count_above(cells.data(), cells.size(), 50, 99);
+      CHECK_EQ(all_hit.first, n);
+      CHECK_EQ(all_hit.second, n);
+
+      size_t ref_first = 0;
+      size_t ref_second = 0;
+
+      for (size_t i = 0; i < n; ++i) {
+        const auto v = static_cast<int8_t>(static_cast<int>((i * 37u + 11u) % 203u) - 101);
+        cells[i] = v;
+        ref_first += static_cast<size_t>(v > 0);
+        ref_second += static_cast<size_t>(v > 50);
+      }
+
+      const auto mixed = zerocopy::OccupancyGrid::count_above(cells.data(), cells.size(), 0, 50);
+      CHECK_EQ(mixed.first, ref_first);
+      CHECK_EQ(mixed.second, ref_second);
+    }
+  }
 }
 
 // NOLINTEND

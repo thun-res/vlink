@@ -187,11 +187,10 @@ namespace zerocopy {
  * @brief 256-byte POD container holding a schema-described array of N-field point records.
  *
  * @details
- * The struct size is locked at 256 bytes on 64-bit targets via
- * @c static_assert.  Points are stored in tightly packed row-major order; one
- * row equals @c pack_size() bytes.  Schemas are inspected by calling
- * @c get_key_map() / @c get_key_list() and field values read through the
- * @c get_value family of templates.
+ * The struct size is locked at 256 bytes via @c static_assert.  Points are
+ * stored in tightly packed row-major order; one row equals @c pack_size()
+ * bytes.  Schemas are inspected by calling @c get_key_map() / @c get_key_list()
+ * and field values read through the @c get_value family of templates.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
   /**
@@ -1157,8 +1156,11 @@ inline bool PointCloud::create_v3f(size_t _size, const std::vector<std::string>&
     return keys.empty() && create(_size, Protocol::get_size_num<float, float, float>(),
                                   Protocol::get_type_num<float, float, float>(), "x,y,z", extent, vertical);
   } else {
-    std::vector<std::string> target_keys{"x", "y", "z"};
-
+    std::vector<std::string> target_keys;
+    target_keys.reserve(3U + keys.size());
+    target_keys.emplace_back("x");
+    target_keys.emplace_back("y");
+    target_keys.emplace_back("z");
     target_keys.insert(target_keys.end(), keys.begin(), keys.end());
 
     return create<float, float, float, T...>(_size, target_keys, extent, vertical);
@@ -1172,8 +1174,11 @@ inline bool PointCloud::create_v3d(size_t _size, const std::vector<std::string>&
     return keys.empty() && create(_size, Protocol::get_size_num<double, double, double>(),
                                   Protocol::get_type_num<double, double, double>(), "x,y,z", extent, vertical);
   } else {
-    std::vector<std::string> target_keys{"x", "y", "z"};
-
+    std::vector<std::string> target_keys;
+    target_keys.reserve(3U + keys.size());
+    target_keys.emplace_back("x");
+    target_keys.emplace_back("y");
+    target_keys.emplace_back("z");
     target_keys.insert(target_keys.end(), keys.begin(), keys.end());
 
     return create<double, double, double, T...>(_size, target_keys, extent, vertical);

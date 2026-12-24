@@ -60,7 +60,7 @@ static constexpr size_t kFastBufferEnvelopeSize = kFastBufferPrefixSize + sizeof
 FastBuffer::FastBuffer() {
   (void)FastBufferManager::get();
 
-  static_assert(sizeof(void*) != 8 || sizeof(FastBuffer) == 96, "Sizeof must be 96 bytes on 64-bit targets.");
+  static_assert(sizeof(FastBuffer) == 96, "Sizeof must be 96 bytes.");
   static_assert(sizeof(FastBufferWireMetadata) == 88, "Sizeof must be 88 bytes.");
 }
 
@@ -166,10 +166,37 @@ bool FastBuffer::operator>>(Bytes& bytes) const noexcept {
       return false;
     }
 
-    bytes = Bytes::create(wire_size);
+    if (bytes.is_owner()) {
+      const auto current = reinterpret_cast<uintptr_t>(bytes.real_data());
+      const size_t span = bytes.capacity() + bytes.offset();
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if (!metadata_bytes.empty() && metadata_bytes.data()) {
+        const auto source = reinterpret_cast<uintptr_t>(metadata_bytes.data());
+
+        if VUNLIKELY (source >= current && source - current < span) {
+          return false;
+        }
+      }
+
+      if (storage == kStorageHost && buffer_.data && payload_size != 0U) {
+        const auto source = reinterpret_cast<uintptr_t>(buffer_.data);
+
+        if VUNLIKELY (source >= current && source - current < span) {
+          return false;
+        }
+      }
+    }
+
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= wire_size) {
+      if VUNLIKELY (!bytes.resize(wire_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(wire_size);
+
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 
@@ -197,7 +224,7 @@ bool FastBuffer::operator>>(Bytes& bytes) const noexcept {
 
   // NOLINTNEXTLINE(readability-container-size-empty)
   if (metadata_bytes.size() != 0) {
-    std::memcpy(bytes.data() + kFastBufferPrefixSize, metadata_bytes.data(), metadata_bytes.size());
+    std::memmove(bytes.data() + kFastBufferPrefixSize, metadata_bytes.data(), metadata_bytes.size());
   }
 
   std::memcpy(bytes.data() + wire_size - sizeof(kMagicNumberEnd), &kMagicNumberEnd, sizeof(kMagicNumberEnd));

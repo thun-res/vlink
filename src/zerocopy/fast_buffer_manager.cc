@@ -805,7 +805,7 @@ bool FastBufferManager::reclaim(const zerocopy::FastBuffer::Buffer& buffer) noex
   }
 
   for (const auto& reader : control.readers) {
-    if (reader.load(std::memory_order_seq_cst) != 0) {
+    if VUNLIKELY (reader.load(std::memory_order_seq_cst) != 0) {
       return false;
     }
   }

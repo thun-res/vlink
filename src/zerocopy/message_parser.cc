@@ -956,192 +956,224 @@ std::vector<MessageParser::Field> MessageParser::fields() const {
     return result;
   }
 
-  const auto add_text = [&result](std::string_view name) { result.push_back({std::string(name), ValueType::kString}); };
-
-  const auto add_number = [&result](std::string_view name, ValueType type, uint16_t storage_size = 0) {
-    Field field{std::string(name), type};
-    field.storage_size = storage_size;
-    result.push_back(std::move(field));
+  struct FieldDesc final {
+    const char* name{nullptr};
+    ValueType type{ValueType::kUInt64};
+    uint16_t storage_size{0};
+    EnumKind enum_kind{EnumKind::kEnumNone};
+    uint8_t flags{0};
   };
 
-  const auto add_bytes = [&result](std::string_view name) { result.push_back({std::string(name), ValueType::kBytes}); };
+  static constexpr uint8_t kFlagTime = 1U;
+  static constexpr uint8_t kFlagBool = 2U;
+  static constexpr uint8_t kFlagReserved = 4U;
 
-  const auto add_time = [&result](std::string_view name) {
-    Field field{std::string(name), ValueType::kUInt64};
-    field.is_time = true;
-    result.push_back(std::move(field));
+  const auto append_descs = [&result](const FieldDesc* descs, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      Field field{std::string(descs[i].name), descs[i].type};
+      field.storage_size = descs[i].storage_size;
+      field.enum_kind = descs[i].enum_kind;
+      field.is_time = (descs[i].flags & kFlagTime) != 0U;
+      field.is_bool = (descs[i].flags & kFlagBool) != 0U;
+      field.is_reserved = (descs[i].flags & kFlagReserved) != 0U;
+      result.push_back(std::move(field));
+    }
   };
 
-  const auto add_bool = [&result](std::string_view name) {
-    Field field{std::string(name), ValueType::kUInt64};
-    field.is_bool = true;
-    result.push_back(std::move(field));
+  static constexpr FieldDesc kHeaderFields[] = {
+      {"header.frame_id", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"header.seq", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"header.reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"header.time_meas", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagTime},
+      {"header.time_pub", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagTime},
+  };
+  static constexpr FieldDesc kRawDataFields[] = {
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kFastBufferFields[] = {
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"protocol", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"storage", ValueType::kUInt64, 0, EnumKind::kEnumFastBufferStorage, 0},
+      {"memory_type", ValueType::kUInt64, 0, EnumKind::kEnumFastBufferMemory, 0},
+      {"metadata_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"metadata", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+  };
+  static constexpr FieldDesc kCameraFrameFields[] = {
+      {"channel", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"height", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"width", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"freq", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"format", ValueType::kUInt64, 0, EnumKind::kEnumCameraFormat, 0},
+      {"stream", ValueType::kUInt64, 0, EnumKind::kEnumCameraStream, 0},
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kPointCloudFields[] = {
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"pack_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"extent", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"downsample", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"vertical", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagBool},
+      {"reserved_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved3", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kProxyDataFields[] = {
+      {"control_id", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"mode", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"timestamp", ValueType::kInt64, 0, EnumKind::kEnumNone, 0},
+      {"seq", ValueType::kInt64, 0, EnumKind::kEnumNone, 0},
+      {"schema", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"url", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"ser", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"hostname", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"raw", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kOccupancyGridFields[] = {
+      {"map_id", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"width", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"height", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"channel", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"freq", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"valid_cell_count", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"default_value", ValueType::kInt64, static_cast<uint16_t>(sizeof(int32_t)), EnumKind::kEnumNone, 0},
+      {"resolution", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"origin_x", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"origin_y", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"origin_z", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"origin_yaw", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"value_min", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"value_max", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"occupied_threshold", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"free_threshold", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"cell_type", ValueType::kUInt64, 0, EnumKind::kEnumGridCellType, 0},
+      {"cell_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"update_time_ns", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagTime},
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved3", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kTensorFields[] = {
+      {"name", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"model_id", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"layout", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"dtype", ValueType::kUInt64, 0, EnumKind::kEnumTensorDataType, 0},
+      {"device", ValueType::kUInt64, 0, EnumKind::kEnumTensorDevice, 0},
+      {"rank", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"num_elements", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"element_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"batch_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"channel", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"freq", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"quant_zero_point", ValueType::kInt64, static_cast<uint16_t>(sizeof(int32_t)), EnumKind::kEnumNone, 0},
+      {"quant_scale", ValueType::kDouble, 0, EnumKind::kEnumNone, 0},
+      {"update_time_ns", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagTime},
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved3", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kObjectArrayFields[] = {
+      {"source_id", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"channel", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"freq", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"count", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"pack_size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"update_time_ns", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagTime},
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved3", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved4", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved5", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
+  };
+  static constexpr FieldDesc kAudioFrameFields[] = {
+      {"codec", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"language", ValueType::kString, 0, EnumKind::kEnumNone, 0},
+      {"channel", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"freq", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"sample_rate", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"num_samples", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"num_channels", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"bit_depth", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"bitrate", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"format", ValueType::kUInt64, 0, EnumKind::kEnumAudioFormat, 0},
+      {"layout", ValueType::kUInt64, 0, EnumKind::kEnumAudioLayout, 0},
+      {"duration_ns", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"update_time_ns", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagTime},
+      {"size", ValueType::kUInt64, 0, EnumKind::kEnumNone, 0},
+      {"reserved", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"reserved2", ValueType::kUInt64, 0, EnumKind::kEnumNone, kFlagReserved},
+      {"data", ValueType::kBytes, 0, EnumKind::kEnumNone, 0},
   };
 
-  const auto add_enum = [&result](std::string_view name, EnumKind kind) {
-    Field field{std::string(name), ValueType::kUInt64};
-    field.enum_kind = kind;
-    result.push_back(std::move(field));
-  };
-
-  const auto add_reserved = [&result](std::string_view name) {
-    Field field{std::string(name), ValueType::kUInt64};
-    field.is_reserved = true;
-    result.push_back(std::move(field));
-  };
-
-  if (type_ != Type::kProxyData) {
-    add_text("header.frame_id");
-    add_number("header.seq", ValueType::kUInt64);
-    add_reserved("header.reserved");
-    add_time("header.time_meas");
-    add_time("header.time_pub");
-  }
+  const FieldDesc* body = nullptr;
+  size_t body_count = 0;
 
   switch (type_) {
     case Type::kRawData:
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_bytes("data");
+      body = kRawDataFields;
+      body_count = sizeof(kRawDataFields) / sizeof(FieldDesc);
       break;
-
     case Type::kFastBuffer:
-      add_number("size", ValueType::kUInt64);
-      add_number("protocol", ValueType::kUInt64);
-      add_enum("storage", EnumKind::kEnumFastBufferStorage);
-      add_enum("memory_type", EnumKind::kEnumFastBufferMemory);
-      add_number("metadata_size", ValueType::kUInt64);
-      add_bytes("metadata");
-      add_reserved("reserved");
-      add_reserved("reserved2");
+      body = kFastBufferFields;
+      body_count = sizeof(kFastBufferFields) / sizeof(FieldDesc);
       break;
-
     case Type::kCameraFrame:
-      add_number("channel", ValueType::kUInt64);
-      add_number("height", ValueType::kUInt64);
-      add_number("width", ValueType::kUInt64);
-      add_number("freq", ValueType::kUInt64);
-      add_enum("format", EnumKind::kEnumCameraFormat);
-      add_enum("stream", EnumKind::kEnumCameraStream);
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_bytes("data");
+      body = kCameraFrameFields;
+      body_count = sizeof(kCameraFrameFields) / sizeof(FieldDesc);
       break;
-
     case Type::kPointCloud:
-      add_number("size", ValueType::kUInt64);
-      add_number("pack_size", ValueType::kUInt64);
-      add_number("extent", ValueType::kUInt64);
-      add_number("downsample", ValueType::kUInt64);
-      add_bool("vertical");
-      add_reserved("reserved_size");
-      add_reserved("reserved");
-      add_reserved("reserved2");
-      add_reserved("reserved3");
-      add_bytes("data");
+      body = kPointCloudFields;
+      body_count = sizeof(kPointCloudFields) / sizeof(FieldDesc);
       break;
-
     case Type::kProxyData:
-      add_number("control_id", ValueType::kUInt64);
-      add_number("mode", ValueType::kUInt64);
-      add_number("timestamp", ValueType::kInt64);
-      add_number("seq", ValueType::kInt64);
-      add_number("schema", ValueType::kUInt64);
-      add_text("url");
-      add_text("ser");
-      add_text("hostname");
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_reserved("reserved2");
-      add_bytes("raw");
+      body = kProxyDataFields;
+      body_count = sizeof(kProxyDataFields) / sizeof(FieldDesc);
       break;
-
     case Type::kOccupancyGrid:
-      add_text("map_id");
-      add_number("width", ValueType::kUInt64);
-      add_number("height", ValueType::kUInt64);
-      add_number("channel", ValueType::kUInt64);
-      add_number("freq", ValueType::kUInt64);
-      add_number("valid_cell_count", ValueType::kUInt64);
-      add_number("default_value", ValueType::kInt64, static_cast<uint16_t>(sizeof(int32_t)));
-      add_number("resolution", ValueType::kDouble);
-      add_number("origin_x", ValueType::kDouble);
-      add_number("origin_y", ValueType::kDouble);
-      add_number("origin_z", ValueType::kDouble);
-      add_number("origin_yaw", ValueType::kDouble);
-      add_number("value_min", ValueType::kDouble);
-      add_number("value_max", ValueType::kDouble);
-      add_number("occupied_threshold", ValueType::kDouble);
-      add_number("free_threshold", ValueType::kDouble);
-      add_enum("cell_type", EnumKind::kEnumGridCellType);
-      add_number("cell_size", ValueType::kUInt64);
-      add_time("update_time_ns");
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_reserved("reserved2");
-      add_reserved("reserved3");
-      add_bytes("data");
+      body = kOccupancyGridFields;
+      body_count = sizeof(kOccupancyGridFields) / sizeof(FieldDesc);
       break;
-
     case Type::kTensor:
-      add_text("name");
-      add_text("model_id");
-      add_text("layout");
-      add_enum("dtype", EnumKind::kEnumTensorDataType);
-      add_enum("device", EnumKind::kEnumTensorDevice);
-      add_number("rank", ValueType::kUInt64);
-      add_number("num_elements", ValueType::kUInt64);
-      add_number("element_size", ValueType::kUInt64);
-      add_number("batch_size", ValueType::kUInt64);
-      add_number("channel", ValueType::kUInt64);
-      add_number("freq", ValueType::kUInt64);
-      add_number("quant_zero_point", ValueType::kInt64, static_cast<uint16_t>(sizeof(int32_t)));
-      add_number("quant_scale", ValueType::kDouble);
-      add_time("update_time_ns");
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_reserved("reserved2");
-      add_reserved("reserved3");
-      add_bytes("data");
+      body = kTensorFields;
+      body_count = sizeof(kTensorFields) / sizeof(FieldDesc);
       break;
-
     case Type::kObjectArray:
-      add_text("source_id");
-      add_number("channel", ValueType::kUInt64);
-      add_number("freq", ValueType::kUInt64);
-      add_number("count", ValueType::kUInt64);
-      add_number("pack_size", ValueType::kUInt64);
-      add_time("update_time_ns");
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_reserved("reserved2");
-      add_reserved("reserved3");
-      add_reserved("reserved4");
-      add_reserved("reserved5");
-      add_bytes("data");
+      body = kObjectArrayFields;
+      body_count = sizeof(kObjectArrayFields) / sizeof(FieldDesc);
       break;
-
     case Type::kAudioFrame:
-      add_text("codec");
-      add_text("language");
-      add_number("channel", ValueType::kUInt64);
-      add_number("freq", ValueType::kUInt64);
-      add_number("sample_rate", ValueType::kUInt64);
-      add_number("num_samples", ValueType::kUInt64);
-      add_number("num_channels", ValueType::kUInt64);
-      add_number("bit_depth", ValueType::kUInt64);
-      add_number("bitrate", ValueType::kUInt64);
-      add_enum("format", EnumKind::kEnumAudioFormat);
-      add_enum("layout", EnumKind::kEnumAudioLayout);
-      add_number("duration_ns", ValueType::kUInt64);
-      add_time("update_time_ns");
-      add_number("size", ValueType::kUInt64);
-      add_reserved("reserved");
-      add_reserved("reserved2");
-      add_bytes("data");
+      body = kAudioFrameFields;
+      body_count = sizeof(kAudioFrameFields) / sizeof(FieldDesc);
       break;
     default:
       break;
+  }
+
+  const size_t header_count = (type_ != Type::kProxyData) ? (sizeof(kHeaderFields) / sizeof(FieldDesc)) : 0U;
+  result.reserve(header_count + body_count);
+
+  if (header_count > 0U) {
+    append_descs(kHeaderFields, header_count);
+  }
+
+  if (body_count > 0U) {
+    append_descs(body, body_count);
   }
 
   return result;

@@ -39,15 +39,7 @@ namespace vlink {
 namespace zerocopy {
 
 // OccupancyGrid
-OccupancyGrid::OccupancyGrid() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[OccupancyGrid] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(OccupancyGrid) == 152, "Sizeof must be 152 bytes.");
-#endif
-}
+OccupancyGrid::OccupancyGrid() noexcept { static_assert(sizeof(OccupancyGrid) == 152, "Sizeof must be 152 bytes."); }
 
 OccupancyGrid::~OccupancyGrid() noexcept {
   if (is_owner_ && data_ && size_ != 0) {
@@ -160,10 +152,16 @@ bool OccupancyGrid::operator>>(Bytes& bytes) const noexcept {
       }
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 
@@ -710,8 +708,33 @@ std::pair<size_t, size_t> OccupancyGrid::count_above(const int8_t* data, size_t 
   size_t second_count = 0;
   size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
   using Batch = xsimd::batch<int8_t>;
+  using ByteBatch = xsimd::batch<uint8_t>;
+  using WordBatch = xsimd::batch<uint16_t>;
+  const Batch zero(int8_t{0});
+  const Batch one(int8_t{1});
+  const auto sum_bytes = [](const ByteBatch& acc) noexcept {
+    const auto pairs = xsimd::bitwise_cast<uint16_t>(acc);
+    const auto words = (pairs & WordBatch(0x00FFU)) + (pairs >> 8);
+
+    return static_cast<size_t>(xsimd::reduce_add(words));
+  };
+
+  while (count - i >= 4U * Batch::size) {
+    const size_t blocks = std::min<size_t>((count - i) / Batch::size, 255U);
+    ByteBatch first_acc(uint8_t{0});
+    ByteBatch second_acc(uint8_t{0});
+
+    for (size_t block = 0; block < blocks; ++block, i += Batch::size) {
+      const auto values = Batch::load_unaligned(data + i);
+      first_acc += xsimd::bitwise_cast<uint8_t>(xsimd::select(values > first, one, zero));
+      second_acc += xsimd::bitwise_cast<uint8_t>(xsimd::select(values > second, one, zero));
+    }
+
+    first_count += sum_bytes(first_acc);
+    second_count += sum_bytes(second_acc);
+  }
 
   for (; count - i >= Batch::size; i += Batch::size) {
     const auto values = Batch::load_unaligned(data + i);

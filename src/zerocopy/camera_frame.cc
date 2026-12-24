@@ -331,21 +331,44 @@ static void bgr_to_rgb(const uint8_t* src, uint8_t* dst, size_t count) noexcept 
 
 #if defined(VLINK_ENABLE_SIMD) && defined(__ANDROID__) && XSIMD_WITH_SSE2 && !XSIMD_WITH_AVX2
 template <typename T>
-static constexpr bool kGraySimd = std::is_integral_v<T> && !std::is_same_v<T, int32_t>;
-#elif defined(VLINK_ENABLE_SIMD) && defined(__clang__) && XSIMD_WITH_SSE2 && !XSIMD_WITH_AVX2
-template <typename T>
-static constexpr bool kGraySimd = !std::is_same_v<T, int32_t>;
+static constexpr bool kGraySimd = std::is_integral_v<T>;
 #else
 template <typename T>
 static constexpr bool kGraySimd = true;
 #endif
 
-template <typename T>
-static bool normalize_gray(const CameraFrame& frame, uint8_t* output, size_t stride, size_t channels) noexcept {
+static double read_gray_sample(const uint8_t* ptr, CameraFrame::Format base_format) noexcept {
+  switch (base_format) {
+    case CameraFrame::kFormatUint8C1:
+      return static_cast<double>(*ptr);
+    case CameraFrame::kFormatInt8C1:
+      return static_cast<double>(static_cast<int8_t>(*ptr));
+    case CameraFrame::kFormatInt16C1: {
+      int16_t sample = 0;
+      std::memcpy(&sample, ptr, sizeof(sample));
+      return static_cast<double>(sample);
+    }
+    case CameraFrame::kFormatInt32C1: {
+      int32_t sample = 0;
+      std::memcpy(&sample, ptr, sizeof(sample));
+      return static_cast<double>(sample);
+    }
+    case CameraFrame::kFormatFloat64C1: {
+      double sample = 0.0;
+      std::memcpy(&sample, ptr, sizeof(sample));
+      return sample;
+    }
+    default:
+      return 0.0;
+  }
+}
+
+static bool normalize_gray_generic(const CameraFrame& frame, uint8_t* output, size_t stride, size_t channels,
+                                   CameraFrame::Format base_format, size_t elem_size) noexcept {
   const int width = static_cast<int>(frame.width());
   const int height = static_cast<int>(frame.height());
   const size_t pixels = static_cast<size_t>(width) * height;
-  const size_t pixel_stride = channels * sizeof(T);
+  const size_t pixel_stride = channels * elem_size;
 
   if VUNLIKELY (pixels > frame.size() / pixel_stride) {
     return false;
@@ -354,38 +377,9 @@ static bool normalize_gray(const CameraFrame& frame, uint8_t* output, size_t str
   const auto* data = frame.data();
   double min_value = std::numeric_limits<double>::infinity();
   double max_value = -std::numeric_limits<double>::infinity();
-  size_t i = 0;
 
-#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
-  if (kGraySimd<T> && pixel_stride == sizeof(T) && pixels >= xsimd::batch<T>::size) {
-    using Batch = xsimd::batch<T>;
-    Batch low(std::numeric_limits<T>::max());
-    Batch high(std::numeric_limits<T>::lowest());
-
-    for (; pixels - i >= Batch::size; i += Batch::size) {
-      T samples[Batch::size];
-      std::memcpy(samples, data + i * sizeof(T), sizeof(samples));
-      const auto values = Batch::load_unaligned(samples);
-
-      if constexpr (std::is_floating_point_v<T>) {
-        const auto finite = xsimd::abs(values) <= std::numeric_limits<T>::max();
-        low = xsimd::min(low, xsimd::select(finite, values, Batch(std::numeric_limits<T>::max())));
-        high = xsimd::max(high, xsimd::select(finite, values, Batch(std::numeric_limits<T>::lowest())));
-      } else {
-        low = xsimd::min(low, values);
-        high = xsimd::max(high, values);
-      }
-    }
-
-    min_value = xsimd::reduce_min(low);
-    max_value = xsimd::reduce_max(high);
-  }
-#endif
-
-  for (; i < pixels; ++i) {
-    T sample{};
-    std::memcpy(&sample, data + i * pixel_stride, sizeof(T));
-    const auto value = static_cast<double>(sample);
+  for (size_t i = 0; i < pixels; ++i) {
+    const double value = read_gray_sample(data + i * pixel_stride, base_format);
 
     if VUNLIKELY (!std::isfinite(value)) {
       continue;
@@ -405,24 +399,114 @@ static bool normalize_gray(const CameraFrame& frame, uint8_t* output, size_t str
 
   for (int y = 0; y < height; ++y) {
     auto* dst = output + static_cast<size_t>(y) * stride;
+
+    for (int x = 0; x < width; ++x) {
+      const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
+      const double value = read_gray_sample(data + index * pixel_stride, base_format);
+
+      if VUNLIKELY (!std::isfinite(value)) {
+        dst[x] = 0;
+      } else if (half_range <= 0.0 || !std::isfinite(half_range)) {
+        dst[x] = 128;
+      } else {
+        const double delta = use_half_scale ? (value * 0.5 - min_value * 0.5) : (value - min_value);
+        dst[x] = static_cast<uint8_t>(delta / half_range * 255.0);
+      }
+    }
+  }
+
+  return true;
+}
+
+template <typename T>
+static bool normalize_gray(const CameraFrame& frame, uint8_t* output, size_t stride, size_t channels) noexcept {
+  const int width = static_cast<int>(frame.width());
+  const int height = static_cast<int>(frame.height());
+  const size_t pixels = static_cast<size_t>(width) * height;
+  const size_t pixel_stride = channels * sizeof(T);
+
+  if VUNLIKELY (pixels > frame.size() / pixel_stride) {
+    return false;
+  }
+
+  const auto* data = frame.data();
+  double min_value = std::numeric_limits<double>::infinity();
+  double max_value = -std::numeric_limits<double>::infinity();
+  size_t i = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
+  if constexpr (kGraySimd<T>) {
+    if (pixel_stride == sizeof(T) && pixels >= xsimd::batch<T>::size) {
+      using Batch = xsimd::batch<T>;
+      Batch low(std::numeric_limits<T>::max());
+      Batch high(std::numeric_limits<T>::lowest());
+
+      for (; pixels - i >= Batch::size; i += Batch::size) {
+        T samples[Batch::size];
+        std::memcpy(samples, data + i * sizeof(T), sizeof(samples));
+        const auto values = Batch::load_unaligned(samples);
+
+        if constexpr (std::is_floating_point_v<T>) {
+          const auto finite = xsimd::abs(values) <= std::numeric_limits<T>::max();
+          low = xsimd::min(low, xsimd::select(finite, values, Batch(std::numeric_limits<T>::max())));
+          high = xsimd::max(high, xsimd::select(finite, values, Batch(std::numeric_limits<T>::lowest())));
+        } else {
+          low = xsimd::min(low, values);
+          high = xsimd::max(high, values);
+        }
+      }
+
+      min_value = xsimd::reduce_min(low);
+      max_value = xsimd::reduce_max(high);
+    }
+  }
+#endif
+
+  for (; i < pixels; ++i) {
+    T sample{};
+    std::memcpy(&sample, data + i * pixel_stride, sizeof(T));
+    const auto value = static_cast<double>(sample);
+
+    if constexpr (std::is_floating_point_v<T>) {
+      if VUNLIKELY (!std::isfinite(value)) {
+        continue;
+      }
+    }
+
+    min_value = std::min(min_value, value);
+    max_value = std::max(max_value, value);
+  }
+
+  if VUNLIKELY (min_value > max_value) {
+    return false;
+  }
+
+  const double range = max_value - min_value;
+  const bool use_half_scale = std::is_floating_point_v<T> && !std::isfinite(range);
+  const double half_range = use_half_scale ? (max_value * 0.5 - min_value * 0.5) : range;
+
+  for (int y = 0; y < height; ++y) {
+    auto* dst = output + static_cast<size_t>(y) * stride;
     int x = 0;
 
 #if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON64)
-    if (kGraySimd<T> && pixel_stride == sizeof(T) && !use_half_scale && range > 0.0) {
-      using Batch = xsimd::batch<double>;
-      constexpr int kBlock = static_cast<int>(Batch::size);
+    if constexpr (kGraySimd<T>) {
+      if (pixel_stride == sizeof(T) && !use_half_scale && range > 0.0) {
+        using Batch = xsimd::batch<double>;
+        constexpr int kBlock = static_cast<int>(Batch::size);
 
-      for (; x <= width - kBlock; x += kBlock) {
-        T samples[Batch::size];
-        std::memcpy(samples, data + (static_cast<size_t>(y) * width + x) * sizeof(T), sizeof(samples));
-        const auto values = Batch::load_unaligned(samples);
-        auto normalized = (values - min_value) / range;
+        for (; x <= width - kBlock; x += kBlock) {
+          T samples[Batch::size];
+          std::memcpy(samples, data + (static_cast<size_t>(y) * width + x) * sizeof(T), sizeof(samples));
+          const auto values = Batch::load_unaligned(samples);
+          auto normalized = (values - min_value) / range;
 
-        if constexpr (std::is_floating_point_v<T>) {
-          normalized = xsimd::select(xsimd::isfinite(values), normalized, Batch(0.0));
+          if constexpr (std::is_floating_point_v<T>) {
+            normalized = xsimd::select(xsimd::isfinite(values), normalized, Batch(0.0));
+          }
+
+          (normalized * 255.0).store_unaligned(dst + x);
         }
-
-        (normalized * 255.0).store_unaligned(dst + x);
       }
     }
 #endif
@@ -435,9 +519,14 @@ static bool normalize_gray(const CameraFrame& frame, uint8_t* output, size_t str
 
       const auto value = static_cast<double>(sample);
 
-      if VUNLIKELY (!std::isfinite(value)) {
-        dst[x] = 0;
-      } else if (half_range <= 0.0 || !std::isfinite(half_range)) {
+      if constexpr (std::is_floating_point_v<T>) {
+        if VUNLIKELY (!std::isfinite(value)) {
+          dst[x] = 0;
+          continue;
+        }
+      }
+
+      if (half_range <= 0.0 || (std::is_floating_point_v<T> && !std::isfinite(half_range))) {
         dst[x] = 128;
       } else {
         const double delta = use_half_scale ? (value * 0.5 - min_value * 0.5) : (value - min_value);
@@ -577,15 +666,7 @@ static bool check_image_output(const CameraFrame& frame, const uint8_t* output, 
 }
 
 // CameraFrame
-CameraFrame::CameraFrame() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[CameraFrame] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(CameraFrame) == 80, "Sizeof must be 80 bytes.");
-#endif
-}
+CameraFrame::CameraFrame() noexcept { static_assert(sizeof(CameraFrame) == 80, "Sizeof must be 80 bytes."); }
 
 CameraFrame::~CameraFrame() noexcept {
   if (is_owner_ && data_ && size_ != 0) {
@@ -698,10 +779,16 @@ bool CameraFrame::operator>>(Bytes& bytes) const noexcept {
       }
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 
@@ -889,19 +976,19 @@ bool CameraFrame::convert_to_gray8(uint8_t* output, size_t stride) const noexcep
 
   switch (format - channels + 1U) {
     case kFormatUint8C1:
-      return normalize_gray<uint8_t>(*this, output, stride, channels);
+      return normalize_gray_generic(*this, output, stride, channels, kFormatUint8C1, sizeof(uint8_t));
     case kFormatInt8C1:
-      return normalize_gray<int8_t>(*this, output, stride, channels);
+      return normalize_gray_generic(*this, output, stride, channels, kFormatInt8C1, sizeof(int8_t));
     case kFormatUint16C1:
       return normalize_gray<uint16_t>(*this, output, stride, channels);
     case kFormatInt16C1:
-      return normalize_gray<int16_t>(*this, output, stride, channels);
+      return normalize_gray_generic(*this, output, stride, channels, kFormatInt16C1, sizeof(int16_t));
     case kFormatInt32C1:
-      return normalize_gray<int32_t>(*this, output, stride, channels);
+      return normalize_gray_generic(*this, output, stride, channels, kFormatInt32C1, sizeof(int32_t));
     case kFormatFloat32C1:
       return normalize_gray<float>(*this, output, stride, channels);
     case kFormatFloat64C1:
-      return normalize_gray<double>(*this, output, stride, channels);
+      return normalize_gray_generic(*this, output, stride, channels, kFormatFloat64C1, sizeof(double));
     default:
       return false;
   }

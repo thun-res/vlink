@@ -32,25 +32,11 @@ namespace zerocopy {
 
 // Object
 ObjectArray::Object::Object() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[ObjectArray::Object] No support for 32-bit architecture."
-#endif
-#else
   static_assert(sizeof(ObjectArray::Object) == 144, "Sizeof must be 144 bytes.");
-#endif
 }
 
 // ObjectArray
-ObjectArray::ObjectArray() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[ObjectArray] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(ObjectArray) == 112, "Sizeof must be 112 bytes.");
-#endif
-}
+ObjectArray::ObjectArray() noexcept { static_assert(sizeof(ObjectArray) == 112, "Sizeof must be 112 bytes."); }
 
 ObjectArray::~ObjectArray() noexcept {
   if (is_owner_ && data_ && capacity_ != 0) {
@@ -176,10 +162,16 @@ bool ObjectArray::operator>>(Bytes& bytes) const noexcept {
       }
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 

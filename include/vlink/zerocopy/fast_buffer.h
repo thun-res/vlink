@@ -59,7 +59,7 @@
  *
  * @par Memory layout
  * @code
- * Offset  Size  Field (64-bit targets)
+ * Offset  Size  Field
  * ------  ----  ----------------------------------
  *      0    40  Header header
  *     40    32  Buffer buffer_

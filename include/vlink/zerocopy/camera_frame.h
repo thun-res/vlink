@@ -151,10 +151,9 @@ namespace zerocopy {
  * @brief 80-byte POD container holding one camera / video frame plus image-format metadata.
  *
  * @details
- * The struct size is locked at 80 bytes on 64-bit targets via @c static_assert;
- * 32-bit toolchains emit a build-time warning.  The struct embeds a @c Header
- * prefix and exposes resolution, pixel format, video stream-type, capture
- * frequency, and camera channel id.
+ * The struct size is locked at 80 bytes via @c static_assert.
+ * The struct embeds a @c Header prefix and exposes resolution, pixel format,
+ * video stream-type, capture frequency, and camera channel id.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) CameraFrame final {
   /**

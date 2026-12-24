@@ -106,11 +106,9 @@ namespace zerocopy {
  * @brief 64-byte POD container that wraps an opaque byte payload with a @c Header prefix.
  *
  * @details
- * The struct is locked at 64 bytes on 64-bit targets via @c static_assert;
- * 32-bit toolchains emit a build-time warning because the embedded pointer
- * and size widths shift the layout.  The wire envelope uses magic-number
- * sentinels to detect truncation and corruption before @c memcpy of the
- * struct header.
+ * The struct is locked at 64 bytes via @c static_assert.  The wire envelope
+ * uses magic-number sentinels to detect truncation and corruption before
+ * @c memcpy of the struct header.
  */
 struct VLINK_EXPORT_AND_ALIGNED(8) RawData final {
   /**

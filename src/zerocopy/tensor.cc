@@ -36,15 +36,7 @@ namespace vlink {
 namespace zerocopy {
 
 // Tensor
-Tensor::Tensor() noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "[Tensor] No support for 32-bit architecture."
-#endif
-#else
-  static_assert(sizeof(Tensor) == 248, "Sizeof must be 248 bytes.");
-#endif
-}
+Tensor::Tensor() noexcept { static_assert(sizeof(Tensor) == 248, "Sizeof must be 248 bytes."); }
 
 Tensor::~Tensor() noexcept {
   if (is_owner_ && data_ && size_ != 0) {
@@ -163,10 +155,16 @@ bool Tensor::operator>>(Bytes& bytes) const noexcept {
       }
     }
 
-    bytes = Bytes::create(serialized_size);
+    if (bytes.is_owner() && bytes.offset() == 0U && bytes.capacity() >= serialized_size) {
+      if VUNLIKELY (!bytes.resize(serialized_size)) {
+        return false;
+      }
+    } else {
+      bytes = Bytes::create(serialized_size);
 
-    if VUNLIKELY (bytes.empty()) {
-      return false;
+      if VUNLIKELY (bytes.empty()) {
+        return false;
+      }
     }
   }
 

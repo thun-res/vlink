@@ -1311,6 +1311,66 @@ TEST_SUITE("zerocopy-PointCloud") {
       CHECK(small.get_value_v3f(x, y, z, 1));
       CHECK_EQ(x, doctest::Approx(3.0f));
     }
+
+    SUBCASE("unique cloud exceeding initial reserve triggers voxel set rehash cleanly") {
+      zerocopy::PointCloud cloud;
+      REQUIRE(cloud.create_v3f<>(4096, {}, /*extent=*/32767));
+
+      for (int i = 0; i < 4096; ++i) {
+        cloud.push_value_v3f(static_cast<float>(i * 4), static_cast<float>((i % 64) * 4), 0.0f);
+      }
+
+      REQUIRE(cloud.downsample(4));
+      CHECK_EQ(cloud.size(), 4096u);
+
+      zerocopy::PointCloud single;
+      REQUIRE(single.create_v3f<>(1, {}, /*extent=*/32767));
+      single.push_value_v3f(1.0f, 2.0f, 3.0f);
+      REQUIRE(single.downsample(4));
+      CHECK_EQ(static_cast<int>(single.get_downsample()), 4);
+      CHECK_EQ(single.size(), 1u);
+    }
+
+    SUBCASE("power-of-two run-length skip and tail handling match across pack sizes 6, 8, 10, and 12") {
+      const auto verify_runs = [](const std::vector<std::string>& keys, auto... extras) {
+        for (size_t total : {2u, 3u, 4u, 5u, 6u, 8u, 12u}) {
+          zerocopy::PointCloud pc;
+          REQUIRE(pc.create_v3f<decltype(extras)...>(total, keys, /*extent=*/32767));
+
+          const size_t run = (total == 2u) ? 1u : (total - 2u);
+
+          for (size_t i = 0; i < run; ++i) {
+            REQUIRE(pc.push_value_v3f(-10.0f + static_cast<float>(i % 4), 0.0f, 0.0f, extras...));
+          }
+
+          REQUIRE(pc.push_value_v3f(256.0f, 0.0f, 0.0f, extras...));
+
+          if (total > 2u) {
+            REQUIRE(pc.push_value_v3f(-9.0f, 0.0f, 0.0f, extras...));
+          }
+
+          REQUIRE(pc.downsample(255));
+          REQUIRE_EQ(pc.size(), 2u);
+
+          float x0 = 0.0f;
+          float y0 = 0.0f;
+          float z0 = 0.0f;
+          float x1 = 0.0f;
+          float y1 = 0.0f;
+          float z1 = 0.0f;
+
+          REQUIRE(pc.get_value_v3f(x0, y0, z0, 0));
+          REQUIRE(pc.get_value_v3f(x1, y1, z1, 1));
+          CHECK_EQ(x0, doctest::Approx(-10.0f));
+          CHECK_EQ(x1, doctest::Approx(256.0f));
+        }
+      };
+
+      verify_runs({});
+      verify_runs({"i"}, static_cast<uint16_t>(9));
+      verify_runs({"i"}, 9.0f);
+      verify_runs({"i", "r"}, 9.0f, static_cast<uint16_t>(7));
+    }
   }
 
   TEST_CASE("downsample is a level-0 no-op and is rejected on an uncompressed cloud") {
