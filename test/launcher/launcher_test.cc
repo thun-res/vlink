@@ -1426,7 +1426,7 @@ TEST_SUITE("launcher") {
                                  << "[[module]]\nname = \"svc1\"\nlib = \"driver\"\n"
                                  << "mode = \"process\"\ngroup = \"core\"\n";
 
-    using nlohmann::json;
+    using json = nlohmann::ordered_json;
     const auto inspect = json::parse(run_launcher_cli({"inspect", manifest.path, "--unit-mode", "plugin", "--json"}));
     const auto& module = inspect.at("units").at(0);
     CHECK(module.at("mode") == "plugin");

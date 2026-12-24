@@ -34,7 +34,7 @@
 #include "./launcher_test_utils.h"
 
 using namespace vlink_launcher_test;
-using nlohmann::json;
+using json = nlohmann::ordered_json;
 
 TEST_SUITE("launcher-cli") {
   TEST_CASE("FIFO and priority queues are independent of OS scheduling") {

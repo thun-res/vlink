@@ -294,7 +294,7 @@ static std::string format_proxy_summary(const vlink::Launcher::ProxyConfig& prox
 #endif
 }
 
-static void add_transport_summary(nlohmann::json& out, const vlink::Launcher::Config& cfg) {
+static void add_transport_summary(nlohmann::ordered_json& out, const vlink::Launcher::Config& cfg) {
   const auto& proxy = cfg.proxy;
   out["transport"] = {{"domain_id", cfg.transport.domain_id}, {"native_mode", cfg.transport.native_mode}};
   out["proxy"] = {{"enabled", proxy.enabled},
@@ -338,7 +338,7 @@ static std::string format_startup_scope(const vlink::Launcher::Config& cfg, size
   return text;
 }
 
-static void add_startup_groups(nlohmann::json& out, const vlink::Launcher::Config& cfg,
+static void add_startup_groups(nlohmann::ordered_json& out, const vlink::Launcher::Config& cfg,
                                const std::vector<vlink::LauncherDagNode>& nodes) {
   if (!cfg.start_groups.empty()) {
     out["start_groups"] = cfg.start_groups;
@@ -488,16 +488,16 @@ static int run_control_command(const argparse::ArgumentParser& cmd, vlink::Launc
   const uint64_t elapsed_ms = elapsed.get();
 
   if (json_mode) {
-    nlohmann::json out{{"ok", ok},
-                       {"op", vlink::launcher_to_string(op)},
-                       {"instance", target},
-                       {"target", item},
-                       {"request_id", res.request_id},
-                       {"code", res.code},
-                       {"message", res.message},
-                       {"affected_units", res.affected_units},
-                       {"hint", res.hint},
-                       {"elapsed_ms", elapsed_ms}};
+    nlohmann::ordered_json out{{"ok", ok},
+                               {"op", vlink::launcher_to_string(op)},
+                               {"instance", target},
+                               {"target", item},
+                               {"request_id", res.request_id},
+                               {"code", res.code},
+                               {"message", res.message},
+                               {"affected_units", res.affected_units},
+                               {"hint", res.hint},
+                               {"elapsed_ms", elapsed_ms}};
 
     if (dry_run) {
       out["dry_run"] = true;
@@ -569,9 +569,9 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   const auto& cfg = launcher.config();
   const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
   const auto hosts = vlink::launcher_resolve_inspect_hosts(cfg, filter, order, shared_hosts, nodes);
-  const auto routine_overrides = [](const vlink::Launcher::ModuleSpec& mod) -> nlohmann::json {
+  const auto routine_overrides = [](const vlink::Launcher::ModuleSpec& mod) -> nlohmann::ordered_json {
     if (mod.params_json != "{}") {
-      auto params = nlohmann::json::parse(mod.params_json, nullptr, false);
+      auto params = nlohmann::ordered_json::parse(mod.params_json, nullptr, false);
       const auto it = params.find("launcher_routines");
 
       if (it != params.end()) {
@@ -583,27 +583,27 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
   };
 
   if (json_mode) {
-    nlohmann::json units = nlohmann::json::array();
+    nlohmann::ordered_json units = nlohmann::ordered_json::array();
 
     for (const auto& node : nodes) {
       if (node.order < cfg.modules.size()) {
         const auto& m = cfg.modules[node.order];
         const vlink::Launcher::UnitMode eff_mode = filter.mode.value_or(m.mode);
-        units.push_back(nlohmann::json{{"name", m.name},
-                                       {"kind", "module"},
-                                       {"mode", vlink::launcher_to_string(eff_mode)},
-                                       {"process_name", m.process_name},
-                                       {"group", m.group},
-                                       {"scheduler_group", m.scheduler_group},
-                                       {"lib", m.lib},
-                                       {"class", m.class_name},
-                                       {"priority", m.priority},
-                                       {"period_ms", m.period_ms},
-                                       {"restart", vlink::launcher_to_string(m.policy.restart)},
-                                       {"watchdog_ms", m.policy.watchdog_ms},
-                                       {"limits", vlink::launcher_format_limits_summary(m.policy.limits)},
-                                       {"depends_on", node.deps},
-                                       {"after", node.soft_deps}});
+        units.push_back(nlohmann::ordered_json{{"name", m.name},
+                                               {"kind", "module"},
+                                               {"mode", vlink::launcher_to_string(eff_mode)},
+                                               {"process_name", m.process_name},
+                                               {"group", m.group},
+                                               {"scheduler_group", m.scheduler_group},
+                                               {"lib", m.lib},
+                                               {"class", m.class_name},
+                                               {"priority", m.priority},
+                                               {"period_ms", m.period_ms},
+                                               {"restart", vlink::launcher_to_string(m.policy.restart)},
+                                               {"watchdog_ms", m.policy.watchdog_ms},
+                                               {"limits", vlink::launcher_format_limits_summary(m.policy.limits)},
+                                               {"depends_on", node.deps},
+                                               {"after", node.soft_deps}});
 
         auto routines = routine_overrides(m);
 
@@ -612,17 +612,17 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
         }
       } else {
         const auto& p = cfg.processes[node.order - cfg.modules.size()];
-        units.push_back(nlohmann::json{{"name", p.name},
-                                       {"kind", "process"},
-                                       {"mode", "process"},
-                                       {"group", p.group},
-                                       {"cmd", p.cmd},
-                                       {"notify_ready", p.notify_ready},
-                                       {"restart", vlink::launcher_to_string(p.policy.restart)},
-                                       {"watchdog_ms", p.policy.watchdog_ms},
-                                       {"limits", vlink::launcher_format_limits_summary(p.policy.limits)},
-                                       {"depends_on", node.deps},
-                                       {"after", node.soft_deps}});
+        units.push_back(nlohmann::ordered_json{{"name", p.name},
+                                               {"kind", "process"},
+                                               {"mode", "process"},
+                                               {"group", p.group},
+                                               {"cmd", p.cmd},
+                                               {"notify_ready", p.notify_ready},
+                                               {"restart", vlink::launcher_to_string(p.policy.restart)},
+                                               {"watchdog_ms", p.policy.watchdog_ms},
+                                               {"limits", vlink::launcher_format_limits_summary(p.policy.limits)},
+                                               {"depends_on", node.deps},
+                                               {"after", node.soft_deps}});
 
         if (!explain) {
           units.back()["args"] = p.args;
@@ -630,7 +630,7 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
       }
     }
 
-    auto groups = nlohmann::json::array();
+    auto groups = nlohmann::ordered_json::array();
 
     for (const auto& group : cfg.groups) {
       groups.push_back({{"name", group.name},
@@ -639,35 +639,35 @@ static int handle_inspect_command(const argparse::ArgumentParser& inspect_cmd) {
                         {"autostart", group.autostart}});
     }
 
-    nlohmann::json hosts_json = nlohmann::json::array();
+    nlohmann::ordered_json hosts_json = nlohmann::ordered_json::array();
 
     for (const auto& h : hosts) {
-      hosts_json.push_back(nlohmann::json{{"host_key", h.host_key},
-                                          {"kind", h.kind},
-                                          {"group", h.group},
-                                          {"scheduler", h.scheduler_desc},
-                                          {"scheduler_source", h.scheduler_source},
-                                          {"policy", h.policy_desc},
-                                          {"policy_source", h.policy_source},
-                                          {"limits", h.limits_desc},
-                                          {"limits_source", h.limits_source},
-                                          {"members", h.members},
-                                          {"member_details", h.member_details},
-                                          {"note", h.note}});
+      hosts_json.push_back(nlohmann::ordered_json{{"host_key", h.host_key},
+                                                  {"kind", h.kind},
+                                                  {"group", h.group},
+                                                  {"scheduler", h.scheduler_desc},
+                                                  {"scheduler_source", h.scheduler_source},
+                                                  {"policy", h.policy_desc},
+                                                  {"policy_source", h.policy_source},
+                                                  {"limits", h.limits_desc},
+                                                  {"limits_source", h.limits_source},
+                                                  {"members", h.members},
+                                                  {"member_details", h.member_details},
+                                                  {"note", h.note}});
     }
 
-    nlohmann::json out{{"name", cfg.name},
-                       {"scheduler", cfg.scheduler},
-                       {"scheduler_groups", cfg.scheduler_groups},
-                       {"groups", std::move(groups)},
-                       {"order", order},
-                       {"hosts", std::move(hosts_json)},
-                       {"units", std::move(units)}};
+    nlohmann::ordered_json out{{"name", cfg.name},
+                               {"scheduler", cfg.scheduler},
+                               {"scheduler_groups", cfg.scheduler_groups},
+                               {"groups", std::move(groups)},
+                               {"order", order},
+                               {"hosts", std::move(hosts_json)},
+                               {"units", std::move(units)}};
     add_transport_summary(out, cfg);
     add_startup_groups(out, cfg, nodes);
 
     if (explain) {
-      auto decisions = nlohmann::json::array();
+      auto decisions = nlohmann::ordered_json::array();
 
       for (const auto& item : selection) {
         decisions.push_back(
@@ -788,8 +788,8 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
   const auto target = online ? cmd.get<std::string>("--instance") : std::string{};
   bool ok = true;
   std::string out;
-  auto checks = nlohmann::json::array();
-  nlohmann::json report;
+  auto checks = nlohmann::ordered_json::array();
+  nlohmann::ordered_json report;
   const size_t cols = vlink::cli_panel_width(colorize);
 
   if (!json_mode) {
@@ -1135,7 +1135,7 @@ static int handle_graph_command(const argparse::ArgumentParser& cmd) {
   const auto& cfg = launcher.config();
 
   if (json) {
-    auto items = nlohmann::json::array();
+    auto items = nlohmann::ordered_json::array();
 
     for (const auto& node : nodes) {
       items.push_back({{"name", node.name},
@@ -1148,7 +1148,7 @@ static int handle_graph_command(const argparse::ArgumentParser& cmd) {
       }
     }
 
-    nlohmann::json out{
+    nlohmann::ordered_json out{
         {"name", cfg.name}, {"graph", schedulers ? "schedulers" : "startup"}, {"nodes", std::move(items)}};
     vlink::cli_write_json(out);
   } else if (text || (!dot && VLINK_TERM_OUT.is_tty())) {
@@ -1670,7 +1670,7 @@ int main(int argc, char* argv[]) {
     const auto& cfg = launcher.config();
 
     if (dry_run && json_mode) {
-      nlohmann::json out{{"dry_run", true}, {"name", cfg.name}, {"order", order}};
+      nlohmann::ordered_json out{{"dry_run", true}, {"name", cfg.name}, {"order", order}};
       add_transport_summary(out, cfg);
       add_startup_groups(out, cfg, nodes);
       vlink::cli_write_json(out);
@@ -1774,7 +1774,7 @@ int main(int argc, char* argv[]) {
     cfg.scheduler.name = mod.name;
 
     {
-      const auto remap_json = nlohmann::json::parse(exec_cmd.get<std::string>("--remaps"), nullptr, false);
+      const auto remap_json = nlohmann::ordered_json::parse(exec_cmd.get<std::string>("--remaps"), nullptr, false);
 
       if (!remap_json.is_object()) {
         vlink::cli_print_error("--remaps must be a valid JSON object.", !plain_mode);
@@ -1852,19 +1852,19 @@ int main(int argc, char* argv[]) {
       }
 
       if (json_mode) {
-        nlohmann::json checks = nlohmann::json::array();
+        nlohmann::ordered_json checks = nlohmann::ordered_json::array();
 
         for (const auto& it : items) {
-          checks.push_back(nlohmann::json{{"unit", it.unit},
-                                          {"kind", it.kind},
-                                          {"target", it.target},
-                                          {"ok", it.ok},
-                                          {"resolved_path", it.resolved_path},
-                                          {"detail", it.detail}});
+          checks.push_back(nlohmann::ordered_json{{"unit", it.unit},
+                                                  {"kind", it.kind},
+                                                  {"target", it.target},
+                                                  {"ok", it.ok},
+                                                  {"resolved_path", it.resolved_path},
+                                                  {"detail", it.detail}});
         }
 
-        nlohmann::json out{{"valid", deploy_ok}, {"deployment_ok", deploy_ok}, {"name", launcher.config().name},
-                           {"order", order},     {"error", deploy_err},        {"checks", std::move(checks)}};
+        nlohmann::ordered_json out{{"valid", deploy_ok}, {"deployment_ok", deploy_ok}, {"name", launcher.config().name},
+                                   {"order", order},     {"error", deploy_err},        {"checks", std::move(checks)}};
         add_startup_groups(out, launcher.config(), nodes);
         vlink::cli_write_json(out);
         return deploy_ok ? 0 : 1;
@@ -1944,7 +1944,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (json_mode) {
-      nlohmann::json out{{"valid", true}, {"name", launcher.config().name}, {"order", order}};
+      nlohmann::ordered_json out{{"valid", true}, {"name", launcher.config().name}, {"order", order}};
       add_startup_groups(out, launcher.config(), nodes);
       vlink::cli_write_json(out);
     } else {
@@ -1997,21 +1997,21 @@ int main(int argc, char* argv[]) {
     }
 
     if (json_mode) {
-      nlohmann::json arr = nlohmann::json::array();
+      nlohmann::ordered_json arr = nlohmann::ordered_json::array();
 
       for (const auto& inst : instances) {
-        arr.push_back(nlohmann::json{{"name", inst.name},
-                                     {"pid", inst.pid},
-                                     {"hostname", inst.hostname},
-                                     {"running", inst.running},
-                                     {"proxy_enabled", inst.proxy_enabled},
-                                     {"proxy_use_iox", inst.proxy_use_iox},
-                                     {"phase", inst.phase},
-                                     {"uptime_ms", inst.uptime_ms},
-                                     {"units", inst.unit_count},
-                                     {"running_units", inst.running_count},
-                                     {"failed_units", inst.failed_count},
-                                     {"config_path", inst.config_path}});
+        arr.push_back(nlohmann::ordered_json{{"name", inst.name},
+                                             {"pid", inst.pid},
+                                             {"hostname", inst.hostname},
+                                             {"running", inst.running},
+                                             {"proxy_enabled", inst.proxy_enabled},
+                                             {"proxy_use_iox", inst.proxy_use_iox},
+                                             {"phase", inst.phase},
+                                             {"uptime_ms", inst.uptime_ms},
+                                             {"units", inst.unit_count},
+                                             {"running_units", inst.running_count},
+                                             {"failed_units", inst.failed_count},
+                                             {"config_path", inst.config_path}});
       }
 
       vlink::cli_write_json(arr);
@@ -2227,7 +2227,7 @@ int main(int argc, char* argv[]) {
     const uint64_t elapsed_ms = elapsed.get();
 
     if (json_mode) {
-      nlohmann::json out{{"ok", ok}, {"instance", target}, {"elapsed_ms", elapsed_ms}, {"error", err}};
+      nlohmann::ordered_json out{{"ok", ok}, {"instance", target}, {"elapsed_ms", elapsed_ms}, {"error", err}};
       vlink::cli_write_json(out);
       return ok ? 0 : 1;
     }
@@ -2290,9 +2290,10 @@ int main(int argc, char* argv[]) {
     progress.clear();
 
     if (json_mode) {
-      nlohmann::json out{{"ready", result.ready},       {"instance", target},     {"unit", unit_filter},
-                         {"group", group_filter},       {"stable_ms", stable_ms}, {"timed_out", result.timed_out},
-                         {"elapsed_ms", elapsed.get()}, {"detail", result.detail}};
+      nlohmann::ordered_json out{{"ready", result.ready},       {"instance", target},
+                                 {"unit", unit_filter},         {"group", group_filter},
+                                 {"stable_ms", stable_ms},      {"timed_out", result.timed_out},
+                                 {"elapsed_ms", elapsed.get()}, {"detail", result.detail}};
       vlink::cli_write_json(out);
     } else if (result.ready) {
       vlink::cli_print_action_ok(result.detail, colorize);
@@ -2344,7 +2345,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (json_mode) {
-      nlohmann::json out{{"lib", lib_name}, {"modules", names}};
+      nlohmann::ordered_json out{{"lib", lib_name}, {"modules", names}};
       vlink::cli_write_json(out);
       return 0;
     }

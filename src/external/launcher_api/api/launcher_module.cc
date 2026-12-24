@@ -64,7 +64,7 @@ struct LauncherContext::Impl final {
   std::string name;
   std::string group;
   std::string params_json;
-  nlohmann::json params_doc;
+  nlohmann::ordered_json params_doc;
   std::unordered_map<std::string, std::string> remaps;
   LauncherScheduler& scheduler;
   uint16_t priority{MessageLoop::kNormalPriority};
@@ -92,7 +92,7 @@ struct LauncherContext::Impl final {
         stop_callback(std::move(data.stop_callback)),
         heartbeat_callback(std::move(data.heartbeat_callback)),
         status_callback(std::move(data.status_callback)) {
-    auto parsed = nlohmann::json::parse(params_json, nullptr, false);
+    auto parsed = nlohmann::ordered_json::parse(params_json, nullptr, false);
 
     if (parsed.is_object()) {
       params_doc = std::move(parsed);
@@ -100,12 +100,12 @@ struct LauncherContext::Impl final {
       routines_valid = launcher_valid_routines(params_doc, scheduler.config());
 #endif
     } else {
-      params_doc = nlohmann::json::object();
+      params_doc = nlohmann::ordered_json::object();
       params_json = "{}";
     }
   }
 
-  [[nodiscard]] const nlohmann::json* find_param(std::string_view key) const {
+  [[nodiscard]] const nlohmann::ordered_json* find_param(std::string_view key) const {
     const auto it = params_doc.find(key);
     return (it == params_doc.end()) ? nullptr : &(*it);
   }
@@ -130,12 +130,12 @@ CancellationToken LauncherContext::cancellation_token() const noexcept { return 
 bool LauncherContext::has_param(std::string_view key) const { return impl_->find_param(key) != nullptr; }
 
 bool LauncherContext::get_bool(std::string_view key, bool default_value) const {
-  const nlohmann::json* val = impl_->find_param(key);
+  const nlohmann::ordered_json* val = impl_->find_param(key);
   return (val != nullptr && val->is_boolean()) ? val->get<bool>() : default_value;
 }
 
 int64_t LauncherContext::get_int(std::string_view key, int64_t default_value) const {
-  const nlohmann::json* val = impl_->find_param(key);
+  const nlohmann::ordered_json* val = impl_->find_param(key);
 
   if (val == nullptr) {
     return default_value;
@@ -155,18 +155,18 @@ int64_t LauncherContext::get_int(std::string_view key, int64_t default_value) co
 }
 
 double LauncherContext::get_double(std::string_view key, double default_value) const {
-  const nlohmann::json* val = impl_->find_param(key);
+  const nlohmann::ordered_json* val = impl_->find_param(key);
   return (val != nullptr && val->is_number()) ? val->get<double>() : default_value;
 }
 
 std::string LauncherContext::get_string(std::string_view key, std::string_view default_value) const {
-  const nlohmann::json* val = impl_->find_param(key);
+  const nlohmann::ordered_json* val = impl_->find_param(key);
   return (val != nullptr && val->is_string()) ? val->get<std::string>() : std::string(default_value);
 }
 
 std::vector<std::string> LauncherContext::get_strings(std::string_view key) const {
   std::vector<std::string> out;
-  const nlohmann::json* val = impl_->find_param(key);
+  const nlohmann::ordered_json* val = impl_->find_param(key);
 
   if (val == nullptr || !val->is_array()) {
     return out;
@@ -632,7 +632,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   }
 
   {
-    const auto params = nlohmann::json::parse(params_raw, nullptr, false);
+    const auto params = nlohmann::ordered_json::parse(params_raw, nullptr, false);
 
     if VUNLIKELY (!params.is_object() || !launcher_valid_routines(params, sched_cfg)) {
       VLOG_E("Launcher: Invalid --params JSON object or launcher_routines configuration.");
@@ -643,7 +643,7 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
   std::unordered_map<std::string, std::string> remaps;
 
   {
-    const auto parsed_remaps = nlohmann::json::parse(remaps_raw, nullptr, false);
+    const auto parsed_remaps = nlohmann::ordered_json::parse(remaps_raw, nullptr, false);
 
     if VUNLIKELY (!parsed_remaps.is_object()) {
       VLOG_E("Launcher: --remaps must be a valid JSON object.");

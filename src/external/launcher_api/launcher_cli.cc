@@ -46,6 +46,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -592,8 +593,8 @@ void cli_print_box_header(std::string& out, std::string_view title, std::initial
 
 void cli_write_stdout(std::string_view text) { VLINK_TERM_OUT << text << TerminalStream::flush_manip; }
 
-void cli_write_json(const nlohmann::json& value, int indent) {
-  auto text = value.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
+void cli_write_json(const nlohmann::ordered_json& value, int indent) {
+  auto text = value.dump(indent, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
   text.push_back('\n');
   cli_write_stdout(text);
 }
@@ -682,8 +683,8 @@ static const char* cli_ready_source(const Launcher::UnitStatus& st) noexcept {
   return st.notify_ready ? "notify" : "process_started";
 }
 
-static nlohmann::json cli_unit_status_to_json(const Launcher::UnitStatus& st, bool detail) {
-  nlohmann::json row;
+static nlohmann::ordered_json cli_unit_status_to_json(const Launcher::UnitStatus& st, bool detail) {
+  nlohmann::ordered_json row;
   row.emplace("name", st.name);
   row.emplace("group", st.group);
   row.emplace("is_module", st.is_module);
@@ -716,16 +717,16 @@ static nlohmann::json cli_unit_status_to_json(const Launcher::UnitStatus& st, bo
   return row;
 }
 
-static nlohmann::json cli_lifecycle_event_to_json(const Launcher::LifecycleEvent& ev) {
-  return nlohmann::json{{"seq", ev.seq},     {"timestamp_ns", ev.timestamp_ns},
-                        {"unit", ev.unit},   {"group", ev.group},
-                        {"event", ev.event}, {"detail", ev.detail}};
+static nlohmann::ordered_json cli_lifecycle_event_to_json(const Launcher::LifecycleEvent& ev) {
+  return nlohmann::ordered_json{{"seq", ev.seq},     {"timestamp_ns", ev.timestamp_ns},
+                                {"unit", ev.unit},   {"group", ev.group},
+                                {"event", ev.event}, {"detail", ev.detail}};
 }
 
-static nlohmann::json cli_dag_task_diag_to_json(const Launcher::DagTaskDiag& task, bool perf) {
-  nlohmann::json row{{"scheduler", task.scheduler}, {"budget_ms", task.budget_ms}, {"name", task.name},
-                     {"runs", task.runs},           {"failures", task.failures},   {"last_us", task.last_us},
-                     {"max_us", task.max_us},       {"enabled", task.enabled}};
+static nlohmann::ordered_json cli_dag_task_diag_to_json(const Launcher::DagTaskDiag& task, bool perf) {
+  nlohmann::ordered_json row{{"scheduler", task.scheduler}, {"budget_ms", task.budget_ms}, {"name", task.name},
+                             {"runs", task.runs},           {"failures", task.failures},   {"last_us", task.last_us},
+                             {"max_us", task.max_us},       {"enabled", task.enabled}};
 
   if (perf) {
     row["sample_count"] = task.sample_count;
@@ -942,10 +943,11 @@ static std::vector<CliProcessRow> cli_process_rows(const Launcher::InstanceInfo&
   return rows;
 }
 
-nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot, std::string_view unit_filter,
-                                         uint64_t query_us, bool include_events, const CliStatusOptions& options) {
+nlohmann::ordered_json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot, std::string_view unit_filter,
+                                                 uint64_t query_us, bool include_events,
+                                                 const CliStatusOptions& options) {
   const auto& info = snapshot.info;
-  nlohmann::json dag_json = nlohmann::json::array();
+  nlohmann::ordered_json dag_json = nlohmann::ordered_json::array();
 
   for (const auto& d : info.dag_tasks) {
     if (unit_filter.empty() || d.name == unit_filter) {
@@ -957,19 +959,19 @@ nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapsho
     }
   }
 
-  nlohmann::json doc{{"name", info.name},
-                     {"pid", info.pid},
-                     {"hostname", info.hostname},
-                     {"running", info.running},
-                     {"proxy_enabled", info.proxy_enabled},
-                     {"proxy_use_iox", info.proxy_use_iox},
-                     {"phase", info.phase},
-                     {"uptime_ms", info.uptime_ms},
-                     {"query_us", query_us},
-                     {"config_path", info.config_path}};
+  nlohmann::ordered_json doc{{"name", info.name},
+                             {"pid", info.pid},
+                             {"hostname", info.hostname},
+                             {"running", info.running},
+                             {"proxy_enabled", info.proxy_enabled},
+                             {"proxy_use_iox", info.proxy_use_iox},
+                             {"phase", info.phase},
+                             {"uptime_ms", info.uptime_ms},
+                             {"query_us", query_us},
+                             {"config_path", info.config_path}};
 
   if (options.processes) {
-    auto rows = nlohmann::json::array();
+    auto rows = nlohmann::ordered_json::array();
 
     for (const auto& row : cli_process_rows(info, unit_filter)) {
       const auto& p = *row.diag;
@@ -992,14 +994,14 @@ nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapsho
   }
 
   if (options.schedulers) {
-    nlohmann::json rows = nlohmann::json::array();
+    nlohmann::ordered_json rows = nlohmann::ordered_json::array();
 
     for (const auto& diag : info.schedulers) {
       if (!cli_scheduler_matches(info, diag, unit_filter)) {
         continue;
       }
 
-      auto units = nlohmann::json::array();
+      auto units = nlohmann::ordered_json::array();
 
       for (const auto i : diag.unit_indices) {
         units.push_back(info.units[i].name);
@@ -1024,7 +1026,7 @@ nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapsho
     }
 
     if (options.routines) {
-      auto routines = nlohmann::json::array();
+      auto routines = nlohmann::ordered_json::array();
 
       for (const auto& routine : snapshot.routines) {
         const auto& st = routine.stats;
@@ -1055,7 +1057,7 @@ nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapsho
   }
 
   CliUnitCounts counts;
-  nlohmann::json units = nlohmann::json::array();
+  nlohmann::ordered_json units = nlohmann::ordered_json::array();
 
   for (const auto& st : info.units) {
     if (!cli_matches_unit(st, unit_filter, options)) {
@@ -1079,7 +1081,7 @@ nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapsho
   doc["units"] = std::move(units);
 
   if (include_events && !options.failed && options.group.empty()) {
-    nlohmann::json events_json = nlohmann::json::array();
+    nlohmann::ordered_json events_json = nlohmann::ordered_json::array();
 
     for (const auto& ev : info.events) {
       if (unit_filter.empty() || ev.unit == unit_filter) {
@@ -2073,7 +2075,7 @@ void cli_print_events(const Launcher::InstanceInfo& info, const CliEventFilter& 
   }
 
   if (json_mode) {
-    nlohmann::json arr = nlohmann::json::array();
+    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
 
     for (size_t i = take; i > 0U; --i) {
       arr.push_back(cli_lifecycle_event_to_json(*recent[i - 1U]));
@@ -2620,16 +2622,9 @@ static std::vector<const Launcher::UnitStatus*> cli_tui_unit_rows(const Launcher
     unit_rows.push_back(&st);
   }
 
-  if (sort_mode == CliTuiSortMode::kName) {
-    std::stable_sort(unit_rows.begin(), unit_rows.end(),
-                     [](const Launcher::UnitStatus* a, const Launcher::UnitStatus* b) { return a->name < b->name; });
-  } else if (sort_mode == CliTuiSortMode::kRestarts) {
-    std::stable_sort(unit_rows.begin(), unit_rows.end(),
-                     [](const Launcher::UnitStatus* a, const Launcher::UnitStatus* b) {
-                       return a->restart_count > b->restart_count;
-                     });
-  } else if (sort_mode == CliTuiSortMode::kState) {
-    auto rank = [](const Launcher::UnitStatus* u) -> int {
+  if (unit_rows.size() > 1U && (sort_mode == CliTuiSortMode::kName || sort_mode == CliTuiSortMode::kRestarts ||
+                                sort_mode == CliTuiSortMode::kState)) {
+    const auto rank = [](const Launcher::UnitStatus* u) noexcept -> int {
       if (u->state == Launcher::UnitState::kFailed) {
         return 0;
       }
@@ -2644,9 +2639,19 @@ static std::vector<const Launcher::UnitStatus*> cli_tui_unit_rows(const Launcher
 
       return 3;
     };
-    std::stable_sort(
-        unit_rows.begin(), unit_rows.end(),
-        [&rank](const Launcher::UnitStatus* a, const Launcher::UnitStatus* b) { return rank(a) < rank(b); });
+
+    std::stable_sort(unit_rows.begin(), unit_rows.end(),
+                     [sort_mode, &rank](const Launcher::UnitStatus* a, const Launcher::UnitStatus* b) {
+                       if (sort_mode == CliTuiSortMode::kName) {
+                         return a->name < b->name;
+                       }
+
+                       if (sort_mode == CliTuiSortMode::kRestarts) {
+                         return a->restart_count > b->restart_count;
+                       }
+
+                       return rank(a) < rank(b);
+                     });
   }
 
   return unit_rows;
@@ -2710,15 +2715,9 @@ static std::vector<CliTuiGroupRow> cli_tui_group_rows(const Launcher::InstanceIn
   };
   group_rows.erase(std::remove_if(group_rows.begin(), group_rows.end(), exclude), group_rows.end());
 
-  if (sort_mode == CliTuiSortMode::kName) {
-    std::stable_sort(group_rows.begin(), group_rows.end(),
-                     [](const CliTuiGroupRow& a, const CliTuiGroupRow& b) { return a.name < b.name; });
-  } else if (sort_mode == CliTuiSortMode::kRestarts) {
-    std::stable_sort(group_rows.begin(), group_rows.end(), [](const CliTuiGroupRow& a, const CliTuiGroupRow& b) {
-      return a.max_restarts_seen > b.max_restarts_seen;
-    });
-  } else if (sort_mode == CliTuiSortMode::kState) {
-    auto grank = [](const CliTuiGroupRow& g) -> int {
+  if (group_rows.size() > 1U && (sort_mode == CliTuiSortMode::kName || sort_mode == CliTuiSortMode::kRestarts ||
+                                 sort_mode == CliTuiSortMode::kState)) {
+    const auto grank = [](const CliTuiGroupRow& g) noexcept -> int {
       if (g.counts.failed > 0U) {
         return 0;
       }
@@ -2733,8 +2732,32 @@ static std::vector<CliTuiGroupRow> cli_tui_group_rows(const Launcher::InstanceIn
 
       return 3;
     };
-    std::stable_sort(group_rows.begin(), group_rows.end(),
-                     [&grank](const CliTuiGroupRow& a, const CliTuiGroupRow& b) { return grank(a) < grank(b); });
+
+    std::vector<size_t> order(group_rows.size());
+    std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
+    std::stable_sort(order.begin(), order.end(), [&group_rows, sort_mode, &grank](size_t lhs, size_t rhs) {
+      const auto& a = group_rows[lhs];
+      const auto& b = group_rows[rhs];
+
+      if (sort_mode == CliTuiSortMode::kName) {
+        return a.name < b.name;
+      }
+
+      if (sort_mode == CliTuiSortMode::kRestarts) {
+        return a.max_restarts_seen > b.max_restarts_seen;
+      }
+
+      return grank(a) < grank(b);
+    });
+
+    std::vector<CliTuiGroupRow> sorted;
+    sorted.reserve(group_rows.size());
+
+    for (const size_t idx : order) {
+      sorted.emplace_back(std::move(group_rows[idx]));
+    }
+
+    group_rows = std::move(sorted);
   }
 
   return group_rows;

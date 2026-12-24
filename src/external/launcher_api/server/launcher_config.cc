@@ -109,7 +109,7 @@ static std::string serialize_host_spec(
   const auto scheduler = single
                              ? launcher_resolve_scheduler_config(config.scheduler, first.scheduler, first.name, group)
                              : launcher_resolve_scheduler_config(config.scheduler, std::nullopt, key, group);
-  nlohmann::json root;
+  nlohmann::ordered_json root;
   root["name"] = key;
   root["plugin_dirs"] = config.plugin_dirs;
   root["stop_timeout_ms"] =
@@ -137,7 +137,7 @@ static std::string serialize_host_spec(
   }
 
   auto local_deps = [&names](const std::vector<std::string>& deps) {
-    auto items = nlohmann::json::array();
+    auto items = nlohmann::ordered_json::array();
 
     for (const auto& dep : deps) {
       if (names.count(dep) != 0U) {
@@ -152,7 +152,7 @@ static std::string serialize_host_spec(
 
   for (const auto* node : members) {
     const auto& mod = config.modules[node->order];
-    nlohmann::json m;
+    nlohmann::ordered_json m;
     m["name"] = mod.name;
     m["lib"] = mod.lib;
     m["class"] = mod.class_name;
@@ -427,7 +427,7 @@ static bool validate_module_runtime(const Launcher::ModuleSpec& mod, Launcher::U
     return true;
   }
 
-  const auto params = nlohmann::json::parse(mod.params_json, nullptr, false);
+  const auto params = nlohmann::ordered_json::parse(mod.params_json, nullptr, false);
 
   if VUNLIKELY (!params.is_object()) {
     launcher_set_error(error_msg, "Module '" + mod.name + "' params_json must be a valid JSON object.");
@@ -1312,7 +1312,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
     try {
       spec = serialize_host_spec(config, key, members, declared_group(members.front()->group), shared_hosts,
                                  scheduler_groups);
-    } catch (const nlohmann::json::type_error& e) {
+    } catch (const nlohmann::ordered_json::type_error& e) {
       launcher_set_error(error_msg, "Failed to serialize host specification for '" + key + "': " + e.what());
       return false;
     }
@@ -1419,7 +1419,7 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   return true;
 }
 
-static bool scheduler_config_from_json(const nlohmann::json& obj, LauncherScheduler::Config& out,
+static bool scheduler_config_from_json(const nlohmann::ordered_json& obj, LauncherScheduler::Config& out,
                                        std::string* error_msg) {
   if VUNLIKELY (!obj.is_object()) {
     launcher_set_error(error_msg, "Host spec scheduler must be a JSON object.");
@@ -1471,7 +1471,7 @@ bool launcher_deserialize_host_spec(std::string_view json_text, Launcher::Config
   out_config.proxy.enabled = false;
 
   try {
-    const nlohmann::json root = nlohmann::json::parse(json_text);
+    const nlohmann::ordered_json root = nlohmann::ordered_json::parse(json_text);
 
     if VUNLIKELY (!root.is_object()) {
       launcher_set_error(error_msg, "Host spec root must be a JSON object.");

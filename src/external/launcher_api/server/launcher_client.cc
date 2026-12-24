@@ -191,23 +191,31 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(
 
   std::vector<Launcher::InstanceInfo> result;
   std::lock_guard lock(map_mtx);
-  result.reserve(found.size());
+  std::vector<Launcher::InstanceInfo*> ordered;
+  ordered.reserve(found.size());
 
   for (auto& kv : found) {
-    result.push_back(std::move(kv.second));
+    ordered.push_back(&kv.second);
   }
 
-  std::sort(result.begin(), result.end(), [](const Launcher::InstanceInfo& a, const Launcher::InstanceInfo& b) {
-    if (a.name != b.name) {
-      return a.name < b.name;
-    }
+  std::sort(ordered.begin(), ordered.end(),
+            [](const Launcher::InstanceInfo* a, const Launcher::InstanceInfo* b) noexcept {
+              if (a->name != b->name) {
+                return a->name < b->name;
+              }
 
-    if (a.hostname != b.hostname) {
-      return a.hostname < b.hostname;
-    }
+              if (a->hostname != b->hostname) {
+                return a->hostname < b->hostname;
+              }
 
-    return a.pid < b.pid;
-  });
+              return a->pid < b->pid;
+            });
+
+  result.reserve(ordered.size());
+
+  for (auto* info : ordered) {
+    result.push_back(std::move(*info));
+  }
 
   return result;
 }

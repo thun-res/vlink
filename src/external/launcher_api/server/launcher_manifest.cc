@@ -670,7 +670,7 @@ struct ManifestReader final {
   }
 };
 
-static bool toml_node_to_json(const toml::node& node, const std::string& key_path, nlohmann::json& out,
+static bool toml_node_to_json(const toml::node& node, const std::string& key_path, nlohmann::ordered_json& out,
                               std::string* error_msg) {
   if (node.is_boolean()) {
     out = node.as_boolean()->get();
@@ -700,10 +700,10 @@ static bool toml_node_to_json(const toml::node& node, const std::string& key_pat
 
   if (node.is_array()) {
     const auto* arr = node.as_array();
-    nlohmann::json jarr = nlohmann::json::array();
+    nlohmann::ordered_json jarr = nlohmann::ordered_json::array();
 
     for (size_t i = 0; i < arr->size(); ++i) {
-      nlohmann::json elem_json;
+      nlohmann::ordered_json elem_json;
 
       if (!toml_node_to_json(*arr->get(i), key_path + "[" + std::to_string(i) + "]", elem_json, error_msg)) {
         return false;
@@ -718,10 +718,10 @@ static bool toml_node_to_json(const toml::node& node, const std::string& key_pat
 
   if (node.is_table()) {
     const auto* tbl = node.as_table();
-    nlohmann::json jobj = nlohmann::json::object();
+    nlohmann::ordered_json jobj = nlohmann::ordered_json::object();
 
     for (const auto& kv : *tbl) {
-      nlohmann::json val_json;
+      nlohmann::ordered_json val_json;
       const std::string child_key(kv.first.str());
 
       std::string child_path = key_path;
@@ -1486,7 +1486,7 @@ static bool decode_manifest(const toml::table& root, Launcher::Config& out_confi
           return manifest_error(error_msg, *params_node, scope + ".params must be a table.");
         }
 
-        nlohmann::json params_json;
+        nlohmann::ordered_json params_json;
 
         if (!toml_node_to_json(*params_node, scope + ".params", params_json, error_msg)) {
           return false;

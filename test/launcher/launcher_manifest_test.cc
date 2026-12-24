@@ -121,7 +121,7 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     CHECK(camera.remaps.at("sensor://raw") == "intra://private");
     CHECK(camera.remaps.at("calibration") ==
           "intra://calibration?path=" + Helpers::path_to_string(root / "base") + "/lens");
-    const auto params = nlohmann::json::parse(camera.params_json);
+    const auto params = nlohmann::ordered_json::parse(camera.params_json);
     CHECK(params.at("lens").at("focal") == 8);
     CHECK(params.at("lens").at("roi").empty());
     CHECK(params.at("label") == Utils::get_env("VLINK_UT_LABEL"));

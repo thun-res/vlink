@@ -254,7 +254,7 @@ struct TimerSlot final {
     }
 
     ~CallbackGuard() {
-      if (!entered) {
+      if VUNLIKELY (!entered) {
         return;
       }
 
@@ -1252,7 +1252,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
         try {
           Co::Task<void> task = entry->co_factory();
 
-          if (task.valid()) {
+          if VLIKELY (task.valid()) {
             co_await std::move(task);
           }
         } catch (const std::exception& ex) {
@@ -1290,7 +1290,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     uint64_t step_epoch = 0U;
     std::shared_ptr<SyncGraph> graph;
 
-    if (!self || !self->begin_step_guard(&step_epoch, &graph)) {
+    if VUNLIKELY (!self || !self->begin_step_guard(&step_epoch, &graph)) {
       co_return false;
     }
 
@@ -1301,7 +1301,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       ~StepRelease() { impl.end_step_guard(ok); }
     } release{*self};
 
-    if (self->tasks.empty()) {
+    if VUNLIKELY (self->tasks.empty()) {
       release.ok = true;
       co_return true;
     }
@@ -1374,11 +1374,11 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
   void run_step_on_loop_thread() {
     uint64_t step_epoch = 0U;
 
-    if (!begin_step_guard(&step_epoch)) {
+    if VUNLIKELY (!begin_step_guard(&step_epoch)) {
       return;
     }
 
-    if (tasks.empty()) {
+    if VUNLIKELY (tasks.empty()) {
       end_step_guard(true);
       return;
     }
@@ -2192,7 +2192,7 @@ bool LauncherScheduler::step() {
 
   uint64_t step_epoch = 0U;
 
-  if (!impl_->begin_step_guard(&step_epoch, &graph)) {
+  if VUNLIKELY (!impl_->begin_step_guard(&step_epoch, &graph)) {
     return false;
   }
 
@@ -2203,7 +2203,7 @@ bool LauncherScheduler::step() {
     ~StepScopeGuard() { impl.end_step_guard(count_step); }
   } step_guard{*impl_};
 
-  if (impl_->tasks.empty()) {
+  if VUNLIKELY (impl_->tasks.empty()) {
     step_guard.count_step = true;
     return true;
   }

@@ -110,7 +110,7 @@ struct LauncherComponentBase::Impl final {
     DrainRunner& operator=(DrainRunner&&) = delete;
 
     ~DrainRunner() {
-      if (state) {
+      if VUNLIKELY (state) {
         drop_pending_in_strand(state);
       }
     }

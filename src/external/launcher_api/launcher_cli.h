@@ -85,7 +85,7 @@ void cli_print_box_header(std::string& out, std::string_view title, std::initial
 
 void cli_write_stdout(std::string_view text);
 
-void cli_write_json(const nlohmann::json& value, int indent = 2);
+void cli_write_json(const nlohmann::ordered_json& value, int indent = 2);
 
 void cli_print_error(std::string_view msg, bool allow_color = true);
 
@@ -107,9 +107,9 @@ struct CliStatusOptions final {
                                     bool include_dag, uint32_t timeout_ms, uint64_t& query_us, std::string& error_msg,
                                     const CliStatusOptions& options = {}, const std::atomic<bool>* stop_flag = nullptr);
 
-[[nodiscard]] nlohmann::json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot,
-                                                       std::string_view unit_filter, uint64_t query_us,
-                                                       bool include_events, const CliStatusOptions& options);
+[[nodiscard]] nlohmann::ordered_json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot,
+                                                               std::string_view unit_filter, uint64_t query_us,
+                                                               bool include_events, const CliStatusOptions& options);
 
 void cli_print_action_ok(std::string_view msg, bool colorize);
 
