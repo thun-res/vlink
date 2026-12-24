@@ -1383,7 +1383,8 @@ static void assign_bytes(std::vector<uint8_t>& out, const vlink::Bytes& in) {
   }
 }
 
-static bool decrypt_getter_value(getter_security_state* state, const vlink::Bytes& cipher, bool allow_cached_replay) {
+static bool decrypt_getter_value(getter_security_state* state, const vlink::Bytes& cipher, vlink::Bytes& plain,
+                                 bool allow_cached_replay) {
   if VUNLIKELY (!state) {
     return false;
   }
@@ -1392,19 +1393,14 @@ static bool decrypt_getter_value(getter_security_state* state, const vlink::Byte
     return true;
   }
 
-  vlink::Bytes plain;
-
   if VUNLIKELY (!state->security.decrypt(cipher, plain)) {
     return false;
   }
 
-  std::vector<uint8_t> next_cipher;
-  std::vector<uint8_t> next_plain;
-  assign_bytes(next_cipher, cipher);
-  assign_bytes(next_plain, plain);
-
-  state->last_cipher.swap(next_cipher);
-  state->last_plain.swap(next_plain);
+  state->last_cipher.reserve(cipher.size());
+  state->last_plain.reserve(plain.size());
+  assign_bytes(state->last_cipher, cipher);
+  assign_bytes(state->last_plain, plain);
 
   return true;
 }
@@ -1622,23 +1618,19 @@ static int create_secure_getter_impl(const char* url, const vlink_schema_info_t*
 
     if (msg_callback) {
       bool ret = ptr->listen([state = *state_holder, msg_callback, user_data](const vlink::Bytes& data) {
-        std::vector<uint8_t> plain;
+        vlink::Bytes plain;
 
         try {
-          {
-            std::lock_guard lock(state->mtx);
+          std::lock_guard lock(state->mtx);
 
-            if VUNLIKELY (!decrypt_getter_value(state.get(), data, false)) {
-              if (!bytes_equal(state->last_cipher, data)) {
-                state->last_cipher.clear();
-                state->last_plain.clear();
-              }
-
-              VLOG_W("vlink_getter: decrypt failed, update dropped.");
-              return;
+          if VUNLIKELY (!decrypt_getter_value(state.get(), data, plain, false)) {
+            if (!bytes_equal(state->last_cipher, data)) {
+              state->last_cipher.clear();
+              state->last_plain.clear();
             }
 
-            plain = state->last_plain;
+            VLOG_W("vlink_getter: decrypt failed, update dropped.");
+            return;
           }
         } catch (...) {
           VLOG_E("vlink_getter: exception while decrypting update, update dropped.");
@@ -1753,8 +1745,9 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
 
       if (!state->has_callback) {
         auto result = ptr->get();
+        vlink::Bytes plain;
 
-        if VUNLIKELY (!result.has_value() || !decrypt_getter_value(state.get(), *result, true)) {
+        if VUNLIKELY (!result.has_value() || !decrypt_getter_value(state.get(), *result, plain, true)) {
           state->last_cipher.clear();
           state->last_plain.clear();
           return VLINK_RET_TRANSFER_ERROR;

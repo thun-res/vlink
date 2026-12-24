@@ -3360,6 +3360,11 @@ def test_security_publish_borrowed_buffer():
         assert loan.is_loaned()
         assert owner.return_loan(loan)
         loan.clear()
+
+        delivered.clear()
+        assert pub.publish(expected)
+        assert delivered.wait(2.0)
+        assert received == [expected, expected]
     finally:
         sub.deinit()
         pub.deinit()

@@ -218,8 +218,10 @@ bool extract_proto_value(const google::protobuf::Message& message, const std::ve
         case FieldDescriptor::CPPTYPE_STRING:
           if (field->type() == FieldDescriptor::TYPE_BYTES) {
             std::string scratch;
-            return vlink::Bytes::from_string(
-                reflection->GetRepeatedStringReference(message, field, array_index, &scratch));
+            const auto& value = reflection->GetRepeatedStringReference(message, field, array_index, &scratch);
+            return &value == &scratch
+                       ? vlink::Bytes::from_string(value)
+                       : vlink::Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(value.data()), value.size());
           }
 
           return reflection->GetRepeatedString(message, field, array_index);
@@ -279,7 +281,10 @@ bool extract_proto_value(const google::protobuf::Message& message, const std::ve
       case FieldDescriptor::CPPTYPE_STRING:
         if (field->type() == FieldDescriptor::TYPE_BYTES) {
           std::string scratch;
-          return vlink::Bytes::from_string(reflection->GetStringReference(message, field, &scratch));
+          const auto& value = reflection->GetStringReference(message, field, &scratch);
+          return &value == &scratch
+                     ? vlink::Bytes::from_string(value)
+                     : vlink::Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(value.data()), value.size());
         }
 
         return reflection->GetString(message, field);

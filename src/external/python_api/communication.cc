@@ -537,6 +537,13 @@ static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
           force = true;
         }
 
+        if constexpr (SecurityNodeT) {
+          if (PyBytes_CheckExact(data.ptr())) {
+            nb::gil_scoped_release release;
+            return self.publish(vlink::Bytes::shallow_copy(view->data(), view->size()), force);
+          }
+        }
+
         auto value = vlink::Bytes::deep_copy(view->data(), view->size());
 
         if VUNLIKELY (value.size() != view->size()) {
