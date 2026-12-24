@@ -37,7 +37,7 @@ cc_library_shared {
         "thirdparty/lzav/include",
         "thirdparty/json/include",
         "thirdparty/mcap/include",
-        "thirdparty/robin-map/include",
+        "thirdparty/unordered_dense/include",
         "thirdparty/xsimd/include",
     ],
     export_include_dirs: [

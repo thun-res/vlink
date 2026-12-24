@@ -100,7 +100,7 @@ endif()
 
 install(FILES ${CMAKE_SOURCE_DIR}/LICENSE DESTINATION ${VLINK_LICENSES_DIR}/vlink)
 
-set(_vlink_core_thirdparty lzav mcap json robin-map)
+set(_vlink_core_thirdparty lzav mcap json unordered_dense)
 foreach(_pkg IN LISTS _vlink_core_thirdparty)
   vlink_install_thirdparty_license(${_pkg})
 endforeach()

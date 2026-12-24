@@ -43,9 +43,9 @@ Provides:       bundled(mcap) = 2.2.0
 Provides:       bundled(nlohmann-json) = 3.12.0
 Provides:       bundled(opensomeip) = 0.2.2
 Provides:       bundled(protobuf) = 3.21.12
-Provides:       bundled(robin-map) = 1.4.1
 Provides:       bundled(tinyxml2) = 10.1.0
 Provides:       bundled(tomlplusplus) = 3.5.2
+Provides:       bundled(unordered_dense) = 5.5.0
 Provides:       bundled(websocketpp) = 0.8.2
 Provides:       bundled(xsimd) = 14.3.0
 

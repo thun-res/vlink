@@ -8,13 +8,13 @@ Version 2.0. On Debian systems its full text is available in
 The following libraries are included in the runtime and command-line tools
 under the MIT license:
 
-  argparse    Pranav Srinivas Kumar and contributors, 2018–2022
-  json        Niels Lohmann and contributors, 2013–2025;
-              Evan Nemerson, 2016–2021 (Hedley); The Abseil Authors, 2018;
-              Björn Hoehrmann, 2008–2009; Florian Loitsch, 2009
-  lzav        Aleksey Vaneev, 2023–2026
-  mcap        Foxglove Technologies Inc.
-  robin-map   Thibaut Goetghebuer-Planchon, 2017
+  argparse         Pranav Srinivas Kumar and contributors, 2018–2022
+  json             Niels Lohmann and contributors, 2013–2025;
+                   Evan Nemerson, 2016–2021 (Hedley); The Abseil Authors, 2018;
+                   Björn Hoehrmann, 2008–2009; Florian Loitsch, 2009
+  lzav             Aleksey Vaneev, 2023–2026
+  mcap             Foxglove Technologies Inc.
+  unordered_dense  Martin Leitner-Ankerl, 2022
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -1,4 +1,4 @@
-project(robin-map VERSION 1.4.1)
+project(unordered_dense VERSION 5.5.0)
 
 add_library(${PROJECT_NAME} INTERFACE)
 add_library("thirdparty::${PROJECT_NAME}" ALIAS ${PROJECT_NAME})

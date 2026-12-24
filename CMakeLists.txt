@@ -320,7 +320,7 @@ add_subdirectory(thirdparty/json)
 add_subdirectory(thirdparty/mcap)
 add_subdirectory(thirdparty/eigen3)
 add_subdirectory(thirdparty/exprtk)
-add_subdirectory(thirdparty/robin-map)
+add_subdirectory(thirdparty/unordered_dense)
 if(ENABLE_SIMD)
   add_subdirectory(thirdparty/xsimd)
 endif()
@@ -419,7 +419,7 @@ target_link_libraries(${PROJECT_NAME} PUBLIC Threads::Threads)
 target_link_libraries(${PROJECT_NAME} PRIVATE ${VLINK_PLATFORM_LIBS})
 target_link_libraries(
   ${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:thirdparty::lzav> $<BUILD_INTERFACE:thirdparty::mcap>
-                          $<BUILD_INTERFACE:thirdparty::json> $<BUILD_INTERFACE:thirdparty::robin-map>
+                          $<BUILD_INTERFACE:thirdparty::json> $<BUILD_INTERFACE:thirdparty::unordered_dense>
 )
 if(ENABLE_SECURITY)
   target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto)
