@@ -5,7 +5,7 @@
   "description": "High-performance middleware for autonomous driving and embodied AI",
   "homepage": "https://vlink.work",
   "license": "Apache-2.0",
-  "supports": "!uwp",
+  "supports": "!uwp & !x86 & !arm32",
   "builtin-baseline": "27c5bb0a5135fc82649f2634cf0488342fd3b058",
   "vcpkg-configuration": {
     "overlay-ports": [

@@ -5,6 +5,7 @@
 // libvlink-defaults
 cc_defaults {
     name: "libvlink-defaults",
+    compile_multilib: "64",
     cppflags: [
         "-fexceptions",
         "-Wno-non-virtual-dtor",
@@ -617,6 +618,7 @@ cc_binary {
 // vlink-test
 cc_library_static {
     name: "libvlink-test-proto",
+    compile_multilib: "64",
     srcs: ["test/idl/*.proto"],
     proto: {
         type: "full",
