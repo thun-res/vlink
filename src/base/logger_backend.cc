@@ -37,10 +37,12 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <numeric>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "./base/memory_pool.h"
 #include "./base/memory_resource.h"
@@ -668,29 +670,39 @@ void LoggerBackend::initialize_timestamped() {
 
   std::filesystem::create_directories(impl_->base_path);
 
+  std::vector<LoggerFileInfo> files;
+
   for (const auto& entry : std::filesystem::directory_iterator(impl_->base_path)) {
     if (entry.is_regular_file() && entry.path().extension() == ".log") {
       auto file_info = parse_timestamp_file(entry.path());
 
       if (file_info.is_valid) {
-        impl_->timestamp_files.emplace_back(std::move(file_info));
+        files.emplace_back(std::move(file_info));
       }
     }
   }
 
-  if (impl_->timestamp_files.empty()) {
+  if (files.empty()) {
     rotate_timestamped();
     return;
   }
 
-  std::sort(impl_->timestamp_files.begin(), impl_->timestamp_files.end(),
-            [](const LoggerFileInfo& lhs, const LoggerFileInfo& rhs) {
-              if (lhs.index != rhs.index) {
-                return lhs.index < rhs.index;
-              }
+  std::vector<size_t> order(files.size());
+  std::iota(order.begin(), order.end(), static_cast<size_t>(0U));
 
-              return lhs.timestamp < rhs.timestamp;
-            });
+  if (order.size() > 1U) {
+    std::sort(order.begin(), order.end(), [&files](size_t lhs, size_t rhs) {
+      if (files[lhs].index != files[rhs].index) {
+        return files[lhs].index < files[rhs].index;
+      }
+
+      return files[lhs].timestamp < files[rhs].timestamp;
+    });
+  }
+
+  for (const size_t idx : order) {
+    impl_->timestamp_files.emplace_back(std::move(files[idx]));
+  }
 
   while (impl_->timestamp_files.size() > impl_->config.max_files) {
     std::error_code error;

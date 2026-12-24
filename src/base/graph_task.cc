@@ -636,11 +636,15 @@ GraphTask::TaskList GraphTask::prepare_execution(uint64_t& out_epoch) {
   alignas(std::max_align_t) std::byte buffer[512];
   std::pmr::monotonic_buffer_resource scratch(buffer, sizeof(buffer), &MemoryResource::global_instance());
   std::pmr::vector<GraphTask*> changed_tasks(&scratch);
-  std::pmr::unordered_map<GraphTask*, int> pending_count_map(&scratch);
+#ifdef ANKERL_UNORDERED_DENSE_PMR
+  ankerl::unordered_dense::pmr::map<GraphTask*, int> pending_count_map(&scratch);
+#else
+  DenseMap<GraphTask*, int> pending_count_map;
+#endif
 #else
   TaskList top_task_list;
   std::vector<GraphTask*> changed_tasks;
-  std::unordered_map<GraphTask*, int> pending_count_map;
+  DenseMap<GraphTask*, int> pending_count_map;
 #endif
   uint64_t epoch = 0U;
 

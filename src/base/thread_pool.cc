@@ -278,7 +278,7 @@ bool ThreadPool::post_task(Callback&& callback) {
 TaskHandle ThreadPool::post_task_handle(Callback&& callback, const PostTaskOptions& options) {
   auto handle = TaskHandle::make_task_handle(options.cancellation_token);
 
-  if (handle.state() == TaskExecutionState::kCancelled) {
+  if VUNLIKELY (handle.state() == TaskExecutionState::kCancelled) {
     return handle;
   }
 

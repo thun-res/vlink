@@ -331,7 +331,7 @@ inline void ObjectPool<T>::PoolDeleter::operator()(T* ptr) const noexcept {
 
   auto sp = weak_pool.lock();
 
-  if (sp) {
+  if VLIKELY (sp) {
     std::unique_ptr<T> u(ptr);
     sp->release(std::move(u));
   } else {

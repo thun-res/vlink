@@ -32,11 +32,9 @@
 #endif
 
 #include <array>
-#include <charconv>
 #include <limits>
 #include <memory>
 #include <new>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -124,13 +122,7 @@ uint8_t* Bytes::bytes_malloc(size_t size) noexcept {
 void Bytes::bytes_free(uint8_t* ptr, size_t size) noexcept { MemoryPool::global_instance().deallocate(ptr, size); }
 
 Bytes Bytes::create(size_t size, uint8_t offset) noexcept {
-#if defined(__arm__) || defined(__x86__) || defined(__i386__)
-#ifndef __ANDROID__
-#warning "Bytes No support for 32-bit architecture."
-#endif
-#else
   static_assert(sizeof(Bytes) == 128, "Sizeof must be 128 bytes.");
-#endif
 
   return Bytes(kCreate, nullptr, size, offset, false);
 }
@@ -180,74 +172,132 @@ Bytes Bytes::from_string(const std::string& str, uint8_t offset) noexcept {
 }
 
 Bytes Bytes::from_user_input(const std::string& str, bool* ok) noexcept {
-  if (str.empty()) {
+  const auto fail = [ok]() noexcept {
     if (ok) {
       *ok = false;
     }
 
     return Bytes();
-  }
-
-  std::vector<uint8_t> vec;
-  vec.reserve((str.size() + 1) / 2);
-
-  thread_local std::istringstream ss;
-  ss.clear();
-  ss.str(str);
-
-  std::string byte_str;
-
-  auto parse_byte = [&vec, ok](std::string_view token) -> bool {
-    if (token.empty()) {
-      if (ok) {       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        *ok = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
-      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    uint32_t parsed_value = 0;
-    auto [p, error] = std::from_chars(token.data(), token.data() + token.size(), parsed_value, 16);
-
-    if VUNLIKELY (error != std::errc() || p != token.data() + token.size() || parsed_value > 0xFF) {
-      if (ok) {
-        *ok = false;
-      }
-
-      return false;
-    }
-
-    vec.emplace_back(static_cast<uint8_t>(parsed_value));
-    return true;
   };
 
-  while (ss >> std::skipws >> byte_str) {
-    std::string_view token(byte_str);
+  if (str.empty()) {
+    return fail();
+  }
 
-    if (token.size() >= 2 && token[0] == '0' && (token[1] == 'x' || token[1] == 'X')) {
-      token.remove_prefix(2);
+  const auto nibble = [](uint8_t ch) noexcept -> uint8_t {
+    const auto digit = static_cast<uint8_t>(ch - uint8_t{'0'});
+
+    if (digit < 10U) {
+      return digit;
     }
 
-    if VUNLIKELY (token.empty() || (token.size() > 2 && (token.size() % 2) != 0)) {
-      if (ok) {
-        *ok = false;
-      }
+    const auto letter = static_cast<uint8_t>((ch | uint8_t{0x20}) - uint8_t{'a'});
 
-      return Bytes();
+    return (letter < 6U) ? static_cast<uint8_t>(letter + 10U) : uint8_t{0xFF};
+  };
+
+  const auto is_space = [](uint8_t ch) noexcept {
+    return ch == uint8_t{' '} || (ch >= uint8_t{'\t'} && ch <= uint8_t{'\r'});
+  };
+
+  const auto* data = reinterpret_cast<const uint8_t*>(str.data());
+  const size_t total = str.size();
+  Bytes out = Bytes::create((total + 1U) / 2U);
+
+  if VUNLIKELY (out.empty()) {
+    return fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  uint8_t* const dst = out.data();
+  size_t written = 0;
+  size_t pos = 0;
+
+  while (pos < total) {
+    while (pos < total && is_space(data[pos])) {
+      ++pos;
     }
 
-    if (token.size() <= 2) {
-      if VUNLIKELY (!parse_byte(token)) {
-        return Bytes();
+    if (pos == total) {
+      break;
+    }
+
+    const size_t start = pos;
+
+    while (pos < total && !is_space(data[pos])) {
+      ++pos;
+    }
+
+    size_t tok = start;
+    size_t len = pos - start;
+
+    if (len >= 2U && data[tok] == uint8_t{'0'} && (data[tok + 1U] == uint8_t{'x'} || data[tok + 1U] == uint8_t{'X'})) {
+      tok += 2U;
+      len -= 2U;
+    }
+
+    if VUNLIKELY (len == 0U || (len > 2U && (len & 1U) != 0U)) {
+      return fail();
+    }
+
+    if (len == 1U) {
+      const uint8_t value = nibble(data[tok]);
+
+      if VUNLIKELY (value > 15U) {
+        return fail();
       }
 
+      dst[written++] = value;
       continue;
     }
 
-    for (size_t index = 0; index < token.size(); index += 2) {
-      if VUNLIKELY (!parse_byte(token.substr(index, 2))) {
-        return Bytes();
+    size_t k = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON)
+    if (is_little_endian()) {
+      using ByteBatch = xsimd::make_sized_batch_t<uint8_t, 16>;
+      using WordBatch = xsimd::make_sized_batch_t<uint16_t, 8>;
+      using EvenWords = xsimd::batch_constant<uint16_t, WordBatch::arch_type, 0, 2, 4, 6, 0, 2, 4, 6>;
+
+      const auto decode_nibbles = [](const ByteBatch& chars) noexcept {
+        const auto digits = chars - ByteBatch(uint8_t{'0'});
+        const auto letters = (chars | ByteBatch(uint8_t{0x20})) - ByteBatch(uint8_t{'a'});
+
+        return xsimd::select(
+            digits < ByteBatch(uint8_t{10}), digits,
+            xsimd::select(letters < ByteBatch(uint8_t{6}), letters + ByteBatch(uint8_t{10}), ByteBatch(uint8_t{0xFF})));
+      };
+
+      for (; len - k >= 32U; k += 32U) {
+        const auto n0 = decode_nibbles(ByteBatch::load_unaligned(data + tok + k));
+        const auto n1 = decode_nibbles(ByteBatch::load_unaligned(data + tok + k + 16U));
+
+        if VUNLIKELY (xsimd::any(((n0 | n1) & ByteBatch(uint8_t{0xF0})) != ByteBatch(uint8_t{0}))) {
+          return fail();
+        }
+
+        const auto w0 = xsimd::bitwise_cast<uint16_t>(n0);
+        const auto w1 = xsimd::bitwise_cast<uint16_t>(n1);
+        const auto p0 = xsimd::bitwise_cast<uint32_t>(((w0 & WordBatch(0x00FFU)) << 4) | (w0 >> 8));
+        const auto p1 = xsimd::bitwise_cast<uint32_t>(((w1 & WordBatch(0x00FFU)) << 4) | (w1 >> 8));
+        const auto s0 = xsimd::swizzle(xsimd::bitwise_cast<uint16_t>(p0 | (p0 >> 8)), EvenWords{});
+        const auto s1 = xsimd::swizzle(xsimd::bitwise_cast<uint16_t>(p1 | (p1 >> 8)), EvenWords{});
+        const auto packed = xsimd::bitwise_cast<uint8_t>(
+            xsimd::zip_lo(xsimd::bitwise_cast<uint64_t>(s0), xsimd::bitwise_cast<uint64_t>(s1)));
+        packed.store_unaligned(dst + written);
+        written += 16U;
       }
+    }
+#endif
+
+    for (; k < len; k += 2U) {
+      const uint8_t hi = nibble(data[tok + k]);
+      const uint8_t lo = nibble(data[tok + k + 1U]);
+
+      if VUNLIKELY ((hi | lo) > 15U) {
+        return fail();
+      }
+
+      dst[written++] = static_cast<uint8_t>((hi << 4U) | lo);
     }
   }
 
@@ -255,7 +305,13 @@ Bytes Bytes::from_user_input(const std::string& str, bool* ok) noexcept {
     *ok = true;
   }
 
-  return Bytes(vec);
+  if (written == 0U) {
+    return Bytes();
+  }
+
+  (void)out.resize(written);
+
+  return out;
 }
 
 std::string Bytes::convert_to_hex_str(const uint8_t* value, size_t size) noexcept {

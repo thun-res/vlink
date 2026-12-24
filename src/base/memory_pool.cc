@@ -487,7 +487,7 @@ static MemoryFreeNode* pop_free_node(MemoryTierShard& shard) noexcept {
   SpinLockGuard lock(shard.mtx);
   MemoryFreeNode* node = head_of(shard);
 
-  if (node == nullptr) {
+  if VUNLIKELY (node == nullptr) {
     return nullptr;
   }
 
@@ -776,7 +776,7 @@ static void tier_deallocate(MemoryTierState& state, void* p) noexcept {
   if (!state.sharded.load(std::memory_order_relaxed)) {
     MemoryTierShard& primary = state.shards[0];
 
-    if (primary.mtx.try_lock()) {
+    if VLIKELY (primary.mtx.try_lock()) {
       set_head(primary, ::new (p) MemoryFreeNode{head_of(primary)});
       bump_counter(primary.deallocate_count);
       primary.mtx.unlock();

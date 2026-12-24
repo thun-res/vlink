@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -241,9 +243,8 @@ class FutureWaitLoop final {
         if (active.empty()) {
           active.swap(pending_);
         } else {
-          for (auto& item : pending_) {
-            active.push_back(std::move(item));
-          }
+          active.insert(active.end(), std::make_move_iterator(pending_.begin()),
+                        std::make_move_iterator(pending_.end()));
           pending_.clear();
         }
       }
@@ -306,7 +307,7 @@ struct PendingResume final {
   PendingResume(PendingResume&&) noexcept = default;
 
   ~PendingResume() {
-    if (state) {
+    if VUNLIKELY (state) {
       Continuation::register_future_wait([state = std::move(state)]() {
         state->resume(false);
         return true;
@@ -467,7 +468,7 @@ LoopAwaiter::LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms,
 LoopAwaiter::LoopAwaiter(LoopAwaiter&&) noexcept = default;
 
 LoopAwaiter::~LoopAwaiter() {
-  if (state_ && state_->handle.exchange(nullptr, std::memory_order_acq_rel) && state_->signal) {
+  if VUNLIKELY (state_ && state_->handle.exchange(nullptr, std::memory_order_acq_rel) && state_->signal) {
     state_->signal->notify();
   }
 }
@@ -699,6 +700,8 @@ Task<size_t> when_any(MessageLoop& loop, std::vector<Task<void>> tasks) {
 
 Task<void> sequence(MessageLoop& loop, std::vector<Task<void>> tasks) {
   std::optional<CoroutineTarget> target;
+  std::shared_ptr<MessageLoop::AliveState> alive;
+  std::thread::id loop_thread_id;
   std::exception_ptr error;
 
   for (auto& task : tasks) {
@@ -708,14 +711,21 @@ Task<void> sequence(MessageLoop& loop, std::vector<Task<void>> tasks) {
 
     if (!target.has_value()) {
       target.emplace(loop);
+      alive = loop.get_alive_state();
       co_await schedule(loop);
-    } else if VUNLIKELY (!target->current() || loop.is_ready_to_quit()) {
+      loop_thread_id = std::this_thread::get_id();
+    } else if (std::this_thread::get_id() != loop_thread_id) {
+      if VUNLIKELY (!target->open()) {
+        throw Exception::OperationCancelled{};
+      }
+
+      co_await LoopAwaiter(*target, 0U, 0U, {}, -1);
+      loop_thread_id = std::this_thread::get_id();
+    } else if VUNLIKELY (!target->open()) {
       throw Exception::OperationCancelled{};
-    } else if (!loop.is_in_same_thread()) {
-      co_await schedule(loop);
     }
 
-    if VUNLIKELY (!target->current()) {
+    if VUNLIKELY (!alive->alive.load(std::memory_order_acquire) || !target->current()) {
       throw Exception::OperationCancelled{};
     }
 
@@ -729,19 +739,20 @@ Task<void> sequence(MessageLoop& loop, std::vector<Task<void>> tasks) {
     }
   }
 
-  if (target.has_value() && !loop.is_in_same_thread()) {
-    if VUNLIKELY (!target->current()) {
+  if (target.has_value() && std::this_thread::get_id() != loop_thread_id) {
+    if VUNLIKELY (!target->open()) {
       throw Exception::OperationCancelled{};
     }
 
-    co_await schedule(loop);
+    co_await LoopAwaiter(*target, 0U, 0U, {}, -1);
+    loop_thread_id = std::this_thread::get_id();
   }
 
   if VUNLIKELY (error) {
     std::rethrow_exception(error);
   }
 
-  if VUNLIKELY (target.has_value() && (!target->current() || loop.is_ready_to_quit())) {
+  if VUNLIKELY (target.has_value() && !target->open()) {
     throw Exception::OperationCancelled{};
   }
 }

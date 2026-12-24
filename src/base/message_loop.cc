@@ -449,7 +449,7 @@ bool MessageLoop::post_task(Callback&& callback) { return push_task(std::move(ca
 TaskHandle MessageLoop::post_task_handle(Callback&& callback, const PostTaskOptions& options) {
   auto handle = TaskHandle::make_task_handle(options.cancellation_token);
 
-  if (handle.state() == TaskExecutionState::kCancelled) {
+  if VUNLIKELY (handle.state() == TaskExecutionState::kCancelled) {
     return handle;
   }
 
@@ -487,7 +487,7 @@ TaskHandle MessageLoop::post_task_with_priority_handle(Callback&& callback, uint
                                                        const PostTaskOptions& options) {
   auto handle = TaskHandle::make_task_handle(options.cancellation_token);
 
-  if (handle.state() == TaskExecutionState::kCancelled) {
+  if VUNLIKELY (handle.state() == TaskExecutionState::kCancelled) {
     return handle;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
@@ -684,7 +684,7 @@ void MessageLoop::on_task_changed(Callback&& callback, TaskInfo info) {
   try {
     const auto start_time = info.start_time;
 
-    if (start_time > 0 && get_max_elapsed_time() > 0) {
+    if VUNLIKELY (start_time > 0 && get_max_elapsed_time() > 0) {
       uint32_t elapsed_time =
           get_current_time<std::chrono::steady_clock, std::chrono::milliseconds, uint32_t>() - start_time;
 
@@ -1435,7 +1435,7 @@ void MessageLoop::release_lockfree_task() {
 void MessageLoop::push_normal_task(Callback&& callback, bool droppable) {
   uint32_t start_time = 0;
 
-  if (get_max_elapsed_time() > 0) {
+  if VUNLIKELY (get_max_elapsed_time() > 0) {
     start_time = get_current_time<std::chrono::steady_clock, std::chrono::milliseconds, uint32_t>();
   }
 
@@ -1446,7 +1446,7 @@ void MessageLoop::push_normal_task(Callback&& callback, bool droppable) {
 bool MessageLoop::push_lockfree_task(Callback&& callback) {
   uint32_t start_time = 0;
 
-  if (get_max_elapsed_time() > 0) {
+  if VUNLIKELY (get_max_elapsed_time() > 0) {
     start_time =
         get_current_time<std::chrono::steady_clock, std::chrono::milliseconds,  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
                          uint32_t>();                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1467,7 +1467,7 @@ bool MessageLoop::push_lockfree_task(Callback&& callback) {
 void MessageLoop::push_priority_task(Callback&& callback, uint16_t priority, bool droppable) {
   uint32_t start_time = 0;
 
-  if (get_max_elapsed_time() > 0) {
+  if VUNLIKELY (get_max_elapsed_time() > 0) {
     start_time =
         get_current_time<std::chrono::steady_clock, std::chrono::milliseconds,  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
                          uint32_t>();                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE

@@ -28,6 +28,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -334,6 +335,33 @@ TEST_SUITE("base-Bytes") {
       REQUIRE_EQ(b.size(), 2u);
       CHECK_EQ(b.data()[0], 0xDEu);
       CHECK_EQ(b.data()[1], 0xADu);
+    }
+
+    SUBCASE("long contiguous SIMD run and lane-wise invalid rejection") {
+      Bytes expected = Bytes::create(67u);
+      std::string hex = "0x";
+
+      for (size_t i = 0; i < expected.size(); ++i) {
+        const auto byte = static_cast<uint8_t>((i * 53u + 19u) & 0xFFu);
+        expected.data()[i] = byte;
+        static constexpr char kHex[] = "0123456789abcdef";
+        hex.push_back((i & 1u) != 0u ? static_cast<char>(std::toupper(static_cast<unsigned char>(kHex[byte >> 4u])))
+                                     : kHex[byte >> 4u]);
+        hex.push_back(kHex[byte & 0x0Fu]);
+      }
+
+      Bytes parsed = Bytes::from_user_input(hex, &ok);
+      CHECK(ok);
+      CHECK(parsed == expected);
+
+      for (size_t pos = 2u; pos < hex.size(); ++pos) {
+        const char saved = hex[pos];
+        hex[pos] = 'G';
+        bool bad_ok = true;
+        CHECK(Bytes::from_user_input(hex, &bad_ok).empty());
+        CHECK_FALSE(bad_ok);
+        hex[pos] = saved;
+      }
     }
   }
 

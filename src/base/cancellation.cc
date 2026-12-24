@@ -26,6 +26,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include "./base/logger.h"
@@ -86,17 +87,12 @@ void CancellationRegistration::reset() noexcept {
   }
 
   auto state = state_.lock();
-  MoveFunction<void()> callback;
+  std::optional<decltype(State::callbacks)::value_type> callback;
 
   if VLIKELY (state) {
     std::lock_guard lock(state->mtx);
 
-    auto iter = state->callbacks.find(id_);
-
-    if (iter != state->callbacks.end()) {
-      callback = std::move(iter->second);
-      state->callbacks.erase(iter);
-    }
+    callback = state->callbacks.extract(id_);
   }
 
   id_ = 0;

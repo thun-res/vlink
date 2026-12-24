@@ -603,6 +603,29 @@ TEST_SUITE("base-Helpers") {
     CHECK_FALSE(Helpers::is_valid_utf8(text, sizeof(text), 1U));
     CHECK_FALSE(Helpers::is_valid_utf8(text, sizeof(text) - 1U));
     CHECK_FALSE(Helpers::is_valid_utf8(text + 2, 1U));
+
+    for (size_t len : {15u, 16u, 17u, 31u, 32u, 33u, 97u}) {
+      std::vector<uint8_t> ascii(len, 'k');
+      CHECK(Helpers::is_valid_utf8(ascii.data(), len, len));
+      CHECK_FALSE(Helpers::is_valid_utf8(ascii.data(), len, len - 1u));
+
+      for (size_t pos = 0; pos < len; ++pos) {
+        ascii[pos] = 0xFFu;
+        CHECK_FALSE(Helpers::is_valid_utf8(ascii.data(), len));
+        ascii[pos] = 'k';
+
+        if (pos + 2u < len) {
+          ascii[pos] = 0xE4u;
+          ascii[pos + 1u] = 0xB8u;
+          ascii[pos + 2u] = 0xADu;
+          CHECK(Helpers::is_valid_utf8(ascii.data(), len, len - 2u));
+          CHECK_FALSE(Helpers::is_valid_utf8(ascii.data(), len, len - 3u));
+          ascii[pos] = 'k';
+          ascii[pos + 1u] = 'k';
+          ascii[pos + 2u] = 'k';
+        }
+      }
+    }
   }
 
   TEST_CASE("string_to_wstring and wstring_to_string: ASCII round-trip") {

@@ -1508,6 +1508,58 @@ TEST_SUITE("base-Coroutine") {
     loop.wait_for_quit();
   }
 
+  TEST_CASE("sequence cancels cleanly when target loop is destroyed while child runs on another loop") {
+    MessageLoop other;
+    other.async_run();
+
+    for (size_t task_count : {size_t{1}, size_t{2}}) {
+      CAPTURE(task_count);
+
+      auto target = std::make_unique<MessageLoop>();
+      target->async_run();
+
+      std::promise<void> on_other;
+      auto on_other_fut = on_other.get_future();
+      std::promise<void> allow_finish;
+      auto allow_finish_fut = allow_finish.get_future();
+      std::promise<bool> cancelled;
+      auto cancelled_fut = cancelled.get_future();
+      auto second_ran = std::make_shared<std::atomic<bool>>(false);
+
+      auto hop_task = [](MessageLoop* other_loop, std::promise<void>* entered,
+                         std::future<void> release) -> Task<void> {
+        co_await schedule(*other_loop);
+        entered->set_value();
+        release.wait();
+      };
+
+      std::vector<Task<void>> tasks;
+      tasks.push_back(hop_task(&other, &on_other, std::move(allow_finish_fut)));
+
+      if (task_count == 2U) {
+        tasks.push_back([](std::shared_ptr<std::atomic<bool>> flag) -> Task<void> {
+          flag->store(true, std::memory_order_release);
+          co_return;
+        }(second_ran));
+      }
+
+      co_spawn(*target, body_expect_closed_loop(sequence(*target, std::move(tasks)), std::move(cancelled)));
+
+      REQUIRE(on_other_fut.wait_for(2s) == std::future_status::ready);
+      target->quit(true);
+      target->wait_for_quit();
+      target.reset();
+
+      allow_finish.set_value();
+      REQUIRE(cancelled_fut.wait_for(2s) == std::future_status::ready);
+      CHECK(cancelled_fut.get());
+      CHECK_FALSE(second_ran->load(std::memory_order_acquire));
+    }
+
+    other.quit();
+    other.wait_for_quit();
+  }
+
   TEST_CASE("Task with move-only TypeT (unique_ptr<int>) round-trip") {
     MessageLoop loop;
     loop.async_run();

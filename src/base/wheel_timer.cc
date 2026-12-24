@@ -271,16 +271,15 @@ bool WheelTimer::remove(WheelTimer::Key key) {
   {
     std::lock_guard lock(impl_->mtx);
 
-    auto it = impl_->timer_index.find(key);
+    auto entry = impl_->timer_index.extract(key);
 
-    if VUNLIKELY (it == impl_->timer_index.end()) {
+    if VUNLIKELY (!entry.has_value()) {
       return false;
     }
 
-    auto& slot_list = (*impl_->wheels)[it->second.first];
-    removed_callback = std::move(it->second.second->callback);
-    slot_list.erase(it->second.second);
-    impl_->timer_index.erase(it);
+    auto& slot_list = (*impl_->wheels)[entry->second.first];
+    removed_callback = std::move(entry->second.second->callback);
+    slot_list.erase(entry->second.second);
   }
 
   return true;

@@ -23,6 +23,11 @@
 
 #include "./base/helpers.h"
 
+#ifdef VLINK_ENABLE_SIMD
+#include <xsimd/xsimd.hpp>
+#endif
+
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -40,7 +45,15 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#define VLINK_HELPERS_UNDEFINE_NOMINMAX
+#endif
 #include <Windows.h>
+#ifdef VLINK_HELPERS_UNDEFINE_NOMINMAX
+#undef NOMINMAX
+#undef VLINK_HELPERS_UNDEFINE_NOMINMAX
+#endif
 #endif
 
 namespace vlink {
@@ -392,6 +405,32 @@ std::string_view trim_string_view(std::string_view str) noexcept {
   return str.substr(start, end - start);
 }
 
+static size_t skip_ascii(const uint8_t* data, size_t limit) noexcept {
+  size_t count = 0;
+
+#if defined(VLINK_ENABLE_SIMD) && !defined(XSIMD_NO_SUPPORTED_ARCHITECTURE)
+  using Batch = xsimd::batch<uint8_t>;
+
+  while (limit - count >= Batch::size) {
+    if (xsimd::any(xsimd::bitwise_cast<int8_t>(Batch::load_unaligned(data + count)) < int8_t{0})) {
+      while (data[count] < 0x80U) {
+        ++count;
+      }
+
+      return count;
+    }
+
+    count += Batch::size;
+  }
+#endif
+
+  while (count < limit && data[count] < 0x80U) {
+    ++count;
+  }
+
+  return count;
+}
+
 static size_t decode_utf8_code_point(std::string_view input, size_t index, uint32_t& code_point) noexcept {
   const auto lead = static_cast<unsigned char>(input[index]);
   size_t extra = 0;
@@ -447,6 +486,16 @@ bool is_valid_utf8(const uint8_t* data, size_t size, size_t maximum) noexcept {
   size_t index = 0;
 
   while (index < size && maximum > 0U) {
+    if (data[index] < 0x80U) {
+      const size_t skipped = skip_ascii(data + index, std::min(size - index, maximum));
+      index += skipped;
+      maximum -= skipped;
+
+      if (index == size || maximum == 0U) {
+        break;
+      }
+    }
+
     uint32_t code_point = 0;
     const size_t consumed = decode_utf8_code_point(input, index, code_point);
 
@@ -906,7 +955,9 @@ std::string format_hex_number(uint64_t hex_number) noexcept {
   auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), hex_number, 16);
 
   if (ec == std::errc()) {
-    std::string result = "0x";
+    std::string result;
+    result.reserve(2U + static_cast<size_t>(ptr - buffer));
+    result.append("0x", 2U);
 
     for (char* p = buffer; p < ptr; ++p) {
       result += static_cast<char>(std::toupper(*p));  // NOLINT(clang-analyzer-core.CallAndMessage)
