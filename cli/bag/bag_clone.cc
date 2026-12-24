@@ -76,7 +76,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
       has_quit = true;
       return -1;
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     std::cerr << "Cannot parse source split manifest: " << e.what() << std::endl;
     has_quit = true;
     return -1;

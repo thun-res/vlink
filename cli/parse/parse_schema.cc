@@ -47,7 +47,7 @@ bool load_schema_config(const std::string& config_path, SchemaConfig& config) {
   }
 
   try {
-    auto json = nlohmann::json::parse(file);
+    auto json = nlohmann::ordered_json::parse(file);
 
     if (json.contains("proto_dirs") && json["proto_dirs"].is_array()) {
       for (const auto& dir : json["proto_dirs"]) {
@@ -77,7 +77,7 @@ bool load_schema_config(const std::string& config_path, SchemaConfig& config) {
         }
       }
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     std::cerr << "Failed to parse schema config: " << e.what() << std::endl;
     return false;
   }

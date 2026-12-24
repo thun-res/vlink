@@ -59,7 +59,7 @@ static bool mb_to_bytes(double megabytes, const std::string& field_name, int64_t
   return true;
 }
 
-static bool read_inheritable_mb(const nlohmann::json& item, const char* key, const std::string& field_name,
+static bool read_inheritable_mb(const nlohmann::ordered_json& item, const char* key, const std::string& field_name,
                                 int64_t& result) {
   const auto megabytes = item.at(key).get<double>();
 
@@ -71,7 +71,7 @@ static bool read_inheritable_mb(const nlohmann::json& item, const char* key, con
   return mb_to_bytes(megabytes, field_name, result);
 }
 
-static bool read_ms(const nlohmann::json& data, const std::string& field_name, int64_t& result,
+static bool read_ms(const nlohmann::ordered_json& data, const std::string& field_name, int64_t& result,
                     bool inherit_negative = false) {
   const auto& input = data.at(field_name);
 
@@ -105,7 +105,7 @@ static bool read_ms(const nlohmann::json& data, const std::string& field_name, i
   return true;
 }
 
-static bool parse_trigger_window(const nlohmann::json& request, const char* field_name, int64_t& result,
+static bool parse_trigger_window(const nlohmann::ordered_json& request, const char* field_name, int64_t& result,
                                  std::string& error) {
   if (!request.contains(field_name)) {
     result = -1;
@@ -279,7 +279,7 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
     return false;
   }
 
-  nlohmann::json data;
+  nlohmann::ordered_json data;
 
   try {
     file >> data;
@@ -449,7 +449,7 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
     }
 
     if (data.contains("url_overrides")) {
-      for (const auto& [url, item] : data.at("url_overrides").get_ref<const nlohmann::json::object_t&>()) {
+      for (const auto& [url, item] : data.at("url_overrides").get_ref<const nlohmann::ordered_json::object_t&>()) {
         vlink::TriggerRecorder::UrlConfig uc;
 
         if (item.contains("pre_ms") && !read_ms(item, "pre_ms", uc.pre_ms, true)) {
@@ -622,19 +622,19 @@ int run_daemon(const DaemonArguments& arguments) {
   const bool listening =
       server->listen([&recorder, allow_outside_dir, dump_dir = std::move(config.dump_dir),
                       expected_suffix = std::move(expected_suffix)](const std::string& request, std::string& response) {
-        nlohmann::json resp;
+        nlohmann::ordered_json resp;
         resp["ok"] = false;
         resp["error_code"] = 0;
         resp["error_string"] = "";
 
         try {
-          const nlohmann::json req = nlohmann::json::parse(request);
+          const nlohmann::ordered_json req = nlohmann::ordered_json::parse(request);
 
           if VUNLIKELY (req.value("type", std::string()) != "dump") {
             resp["error_code"] = 3;
             resp["error_string"] = "Unknown request type";
             VLOG_W("vlink-trigger: unknown request type");
-            response = resp.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+            response = resp.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 
             return;
           }
@@ -650,7 +650,7 @@ int run_daemon(const DaemonArguments& arguments) {
             resp["error_code"] = 4;
             resp["error_string"] = "Invalid request: " + request_error;
             VLOG_W("vlink-trigger: invalid dump request: ", request_error);
-            response = resp.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+            response = resp.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
             return;
           }
 
@@ -660,13 +660,13 @@ int run_daemon(const DaemonArguments& arguments) {
           params.black_mode = req.value("black_mode", false);
 
           if (req.contains("whitelist")) {
-            for (const auto& url : req.at("whitelist").get_ref<const nlohmann::json::array_t&>()) {
+            for (const auto& url : req.at("whitelist").get_ref<const nlohmann::ordered_json::array_t&>()) {
               params.whitelist.emplace(url.get<std::string>());
             }
           }
 
           if (req.contains("blacklist")) {
-            for (const auto& url : req.at("blacklist").get_ref<const nlohmann::json::array_t&>()) {
+            for (const auto& url : req.at("blacklist").get_ref<const nlohmann::ordered_json::array_t&>()) {
               params.blacklist.emplace(url.get<std::string>());
             }
           }
@@ -695,7 +695,7 @@ int run_daemon(const DaemonArguments& arguments) {
           VLOG_W("vlink-trigger: invalid dump request: ", e.what());
         }
 
-        response = resp.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        response = resp.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
       });
 
   if VUNLIKELY (!listening) {

@@ -1114,7 +1114,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
                 make_json_record(record, timestamp_key, cb_ctx.field_specs, cb_ctx.expr_strings).dump(2);
             table_output << (first_json_record ? "\n" : ",\n") << json_text;
             first_json_record = false;
-          } catch (const nlohmann::json::exception& e) {
+          } catch (const nlohmann::ordered_json::exception& e) {
             print_parse_diagnostic("Failed to serialize JSON record: ", e.what());
             fail_output_write(table_output_path);
             return;

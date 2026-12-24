@@ -47,7 +47,7 @@ int run_dump(const std::string& method_url, const std::string& out_file, const s
     return 1;
   }
 
-  nlohmann::json req;
+  nlohmann::ordered_json req;
   req["type"] = "dump";
   req["out_file"] = out_file;
   req["reason"] = reason;
@@ -63,7 +63,7 @@ int run_dump(const std::string& method_url, const std::string& out_file, const s
 
   try {
     request_payload = req.dump();
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     std::cerr << "Invalid UTF-8 in dump request: " << e.what() << std::endl;
     return 1;
   }
@@ -78,7 +78,7 @@ int run_dump(const std::string& method_url, const std::string& out_file, const s
   std::string accepted_out_file;
 
   try {
-    const nlohmann::json resp = nlohmann::json::parse(response);
+    const nlohmann::ordered_json resp = nlohmann::ordered_json::parse(response);
 
     if VUNLIKELY (!resp.value("ok", false)) {
       std::cerr << "Dump rejected: " << resp.value("error_string", std::string()) << " (code "

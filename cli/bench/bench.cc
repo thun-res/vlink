@@ -80,7 +80,7 @@
 
 namespace vlink::bench {
 
-using nlohmann::json;
+using json = nlohmann::ordered_json;
 
 constexpr size_t kMaxLatencySamples{1000000};
 constexpr size_t kMaxSendBlockSamples{200000};

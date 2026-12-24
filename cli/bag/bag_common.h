@@ -157,7 +157,7 @@ static int load_and_bind_bag_plugin(vlink::Plugin& plugin, const std::string& pl
   }
 
   try {
-    nlohmann::json manifest;
+    nlohmann::ordered_json manifest;
     std::ifstream file(path);
     file >> manifest;
 
@@ -174,7 +174,7 @@ static int load_and_bind_bag_plugin(vlink::Plugin& plugin, const std::string& pl
 
       files.emplace_back(path.parent_path() / member);
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     if (!cleanup) {
       throw;
     }

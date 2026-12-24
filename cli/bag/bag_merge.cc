@@ -509,7 +509,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     return 0;
   } catch (const std::filesystem::filesystem_error& e) {
     std::cerr << e.what() << std::endl;
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     std::cerr << e.what() << std::endl;
   } catch (const vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;

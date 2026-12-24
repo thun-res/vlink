@@ -1845,15 +1845,15 @@ std::string build_url_summary_table(const std::vector<AggregatedCase>& items) {
     return std::string();
   }
 
-  std::vector<UrlEntry> ordered;
+  std::vector<const UrlEntry*> ordered;
   ordered.reserve(summary.size());
-  for (auto& [key, entry] : summary) {
+  for (const auto& [key, entry] : summary) {
     (void)key;
-    ordered.emplace_back(std::move(entry));
+    ordered.emplace_back(&entry);
   }
-  std::sort(ordered.begin(), ordered.end(), [](const UrlEntry& lhs, const UrlEntry& rhs) {
-    return std::tie(lhs.url_order_index, lhs.transport, lhs.url) <
-           std::tie(rhs.url_order_index, rhs.transport, rhs.url);
+  std::sort(ordered.begin(), ordered.end(), [](const UrlEntry* lhs, const UrlEntry* rhs) {
+    return std::tie(lhs->url_order_index, lhs->transport, lhs->url) <
+           std::tie(rhs->url_order_index, rhs->transport, rhs->url);
   });
 
   std::ostringstream html;
@@ -1864,7 +1864,8 @@ std::string build_url_summary_table(const std::vector<AggregatedCase>& items) {
           "data-i18n=\"th_best_recv_mbps\">Best Recv MB/s</th><th data-i18n=\"th_best_p95_us\">Best P95 "
           "us</th></tr></thead><tbody>";
 
-  for (const auto& entry : ordered) {
+  for (const UrlEntry* entry_ptr : ordered) {
+    const auto& entry = *entry_ptr;
     html << R"(<tr><td data-i18n-label="th_transport" data-label="Transport"><code>)" << escape_html(entry.transport)
          << R"(</code></td><td data-i18n-label="th_url" data-label="URL" class="config-cell"><code>)"
          << escape_html(entry.url) << R"(</code></td><td data-i18n-label="th_modes" data-label="Modes">)"
@@ -1912,15 +1913,15 @@ std::string build_failure_panel(const std::vector<AggregatedCase>& items) {
     }
   }
 
-  std::vector<FailureEntry> ordered;
+  std::vector<const FailureEntry*> ordered;
   ordered.reserve(summary.size());
-  for (auto& [key, entry] : summary) {
+  for (const auto& [key, entry] : summary) {
     (void)key;
-    ordered.emplace_back(std::move(entry));
+    ordered.emplace_back(&entry);
   }
-  std::sort(ordered.begin(), ordered.end(), [](const FailureEntry& lhs, const FailureEntry& rhs) {
-    return std::tie(lhs.url_order_index, lhs.transport, lhs.mode) <
-           std::tie(rhs.url_order_index, rhs.transport, rhs.mode);
+  std::sort(ordered.begin(), ordered.end(), [](const FailureEntry* lhs, const FailureEntry* rhs) {
+    return std::tie(lhs->url_order_index, lhs->transport, lhs->mode) <
+           std::tie(rhs->url_order_index, rhs->transport, rhs->mode);
   });
 
   std::ostringstream html;
@@ -1928,7 +1929,8 @@ std::string build_failure_panel(const std::vector<AggregatedCase>& items) {
           "cardable\"><thead><tr><th data-i18n=\"th_transport\">Transport</th><th data-i18n=\"th_mode\">Mode</th>"
           "<th data-i18n=\"th_unstable_cases\">Problem Cases</th>"
           "<th data-i18n=\"th_total_cases\">Total Cases</th></tr></thead><tbody>";
-  for (const auto& entry : ordered) {
+  for (const FailureEntry* entry_ptr : ordered) {
+    const auto& entry = *entry_ptr;
     html << R"(<tr><td data-i18n-label="th_transport" data-label="Transport"><code>)" << escape_html(entry.transport)
          << R"(</code></td><td data-i18n-label="th_mode" data-label="Mode"><code>)" << escape_html(entry.mode)
          << R"(</code></td><td data-i18n-label="th_unstable_cases" data-label="Problem Cases">)" << entry.failure_count

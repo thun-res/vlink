@@ -160,7 +160,7 @@ static bool plugin_timestamp_supported(int64_t timestamp_us) {
   return timestamp_us >= 0 && timestamp_us < kMaxPluginTimestampUs;
 }
 
-static bool read_json_int64(const nlohmann::json& object, const char* key, int64_t& result) {
+static bool read_json_int64(const nlohmann::ordered_json& object, const char* key, int64_t& result) {
   if (!object.contains(key)) {
     return false;
   }
@@ -442,7 +442,7 @@ bool collect_protected_input_paths(const vlink::parse::SliceOptions& opt,
       return false;
     }
 
-    nlohmann::json root;
+    nlohmann::ordered_json root;
     index_file >> root;
 
     const auto& files = root.at("VLinkFiles");
@@ -479,7 +479,7 @@ bool collect_protected_input_paths(const vlink::parse::SliceOptions& opt,
 
       protected_paths.emplace_back(std::move(source_path));
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     std::cerr << "Failed to parse bag index " << opt.bag_file << ": " << e.what() << std::endl;
     return false;
   }
@@ -497,7 +497,7 @@ static bool load_segments_from_file(const std::string& path, int64_t bag_start_t
   }
 
   try {
-    auto seg_json = nlohmann::json::parse(seg_file);
+    auto seg_json = nlohmann::ordered_json::parse(seg_file);
     const auto& seg_arr = seg_json.contains("segments") ? seg_json["segments"] : seg_json;
 
     if VUNLIKELY (!seg_arr.is_array()) {
@@ -549,7 +549,7 @@ static bool load_segments_from_file(const std::string& path, int64_t bag_start_t
 
       segments.emplace_back(std::move(seg));
     }
-  } catch (const nlohmann::json::exception& e) {
+  } catch (const nlohmann::ordered_json::exception& e) {
     std::cerr << "Failed to parse segments file: " << e.what() << std::endl;
     return false;
   }
@@ -687,7 +687,7 @@ static bool write_scan_json(const std::filesystem::path& out_dir, const std::str
     return false;
   }
 
-  scan_file << scan_json.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+  scan_file << scan_json.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
   scan_file.close();
 
   if (!scan_file.good()) {
@@ -2153,7 +2153,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     std::ofstream manifest_file(filesys_manifest_path);
 
     if (manifest_file.is_open()) {
-      manifest_file << manifest.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+      manifest_file << manifest.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
       manifest_file.close();
 
       if (!manifest_file.good()) {
