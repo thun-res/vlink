@@ -34,9 +34,7 @@
 namespace vlink {
 namespace webviz {
 
-namespace {
-
-bool enum_value(std::string_view type, FieldValue& value) {
+static bool enum_value(std::string_view type, FieldValue& value) {
   const auto* text = std::get_if<std::string>(&value);
   uint64_t number = 0;
   const bool numeric = text == nullptr && field_numeric(value, number);
@@ -58,7 +56,7 @@ bool enum_value(std::string_view type, FieldValue& value) {
   return text == nullptr && !enumerated;
 }
 
-bool valid_tensor(const arrow::Array& array) {
+static bool valid_tensor(const arrow::Array& array) {
   const auto& tensor = static_cast<const arrow::StructArray&>(array);
   const auto& shapes = static_cast<const arrow::ListArray&>(*tensor.GetFieldByName("shape"));
   const auto& dimensions = static_cast<const arrow::UInt64Array&>(*shapes.values());
@@ -112,7 +110,7 @@ bool valid_tensor(const arrow::Array& array) {
   return true;
 }
 
-bool valid_image(const arrow::Array& format_array, const arrow::Array& buffer_array) {
+static bool valid_image(const arrow::Array& format_array, const arrow::Array& buffer_array) {
   if (format_array.length() == 0 || buffer_array.length() == 0) {
     return true;
   }
@@ -153,12 +151,12 @@ bool valid_image(const arrow::Array& format_array, const arrow::Array& buffer_ar
 }
 
 template <typename BuilderT>
-bool append_number(arrow::ArrayBuilder& builder, const FieldValue& value) {
+static bool append_number(arrow::ArrayBuilder& builder, const FieldValue& value) {
   typename BuilderT::value_type number{};
   return field_numeric(value, number) && static_cast<BuilderT&>(builder).Append(number).ok();
 }
 
-nlohmann::ordered_json binary_value(arrow::Type::type type, const uint8_t* data) {
+static nlohmann::ordered_json binary_value(arrow::Type::type type, const uint8_t* data) {
   switch (type) {
     case arrow::Type::INT8:
       return flatbuffers::ReadScalar<int8_t>(data);
@@ -188,7 +186,7 @@ nlohmann::ordered_json binary_value(arrow::Type::type type, const uint8_t* data)
 }
 
 template <typename BuilderT>
-bool append_binary(arrow::ArrayBuilder& builder, const Bytes& bytes) {
+static bool append_binary(arrow::ArrayBuilder& builder, const Bytes& bytes) {
   using Value = typename BuilderT::value_type;
 
   if VUNLIKELY (bytes.size() % sizeof(Value) != 0) {
@@ -206,7 +204,7 @@ bool append_binary(arrow::ArrayBuilder& builder, const Bytes& bytes) {
   return true;
 }
 
-bool append_binary_values(arrow::ArrayBuilder& builder, const Bytes& bytes) {
+static bool append_binary_values(arrow::ArrayBuilder& builder, const Bytes& bytes) {
   switch (builder.type()->id()) {
     case arrow::Type::UINT8:
       return static_cast<arrow::UInt8Builder&>(builder).AppendValues(bytes.data(), bytes.size()).ok();
@@ -235,8 +233,8 @@ bool append_binary_values(arrow::ArrayBuilder& builder, const Bytes& bytes) {
   }
 }
 
-bool append_value(arrow::ArrayBuilder& builder, const FieldReader& fields, const MessageView& source,
-                  const std::string& path, std::string_view component, bool nullable) {
+static bool append_value(arrow::ArrayBuilder& builder, const FieldReader& fields, const MessageView& source,
+                         const std::string& path, std::string_view component, bool nullable) {
   const auto* mapped = fields.field(path);
   const auto type = builder.type();
   FieldValue value;
@@ -484,8 +482,6 @@ bool append_value(arrow::ArrayBuilder& builder, const FieldReader& fields, const
       return false;
   }
 }
-
-}  // namespace
 
 bool write_rerun(::rerun::RecordingStream& recording, const std::string& path, std::string_view archetype,
                  const FieldReader& fields, bool is_static) {
