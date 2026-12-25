@@ -36,202 +36,200 @@
 
 namespace vlink {
 
-namespace {
+// BagProcessor::Impl
+struct BagProcessor::Impl final {
+  struct State final {
+    enum class Request : uint8_t {
+      kNone = 0,
+      kFlush = 1,
+      kReset = 2,
+    };
 
-struct BagProcessorState final {
-  enum class Request : uint8_t {
-    kNone = 0,
-    kFlush = 1,
-    kReset = 2,
-  };
+    struct CacheEntry final {
+      int64_t data_timestamp{0};
+      Frame frame;
+      bool data_timestamp_valid{false};
+    };
 
-  struct CacheEntry final {
-    int64_t data_timestamp{0};
-    Frame frame;
-    bool data_timestamp_valid{false};
-  };
+    BagProcessor::Config config;
+    BagProcessor::OutputCallback output_callback;
+    std::deque<CacheEntry> data_queue;
+    std::mutex mtx;
+    ConditionVariable cv;
+    std::thread thread;
 
-  BagProcessor::Config config;
-  BagProcessor::OutputCallback output_callback;
-  std::deque<CacheEntry> data_queue;
-  std::mutex mtx;
-  ConditionVariable cv;
-  std::thread thread;
+    int64_t current_size{0};
+    int64_t last_data_timestamp{0};
+    int64_t last_timestamp{0};
+    int64_t data_timestamp_anchor{0};
+    int64_t timestamp_anchor{0};
+    int64_t last_output_timestamp{0};
 
-  int64_t current_size{0};
-  int64_t last_data_timestamp{0};
-  int64_t last_timestamp{0};
-  int64_t data_timestamp_anchor{0};
-  int64_t timestamp_anchor{0};
-  int64_t last_output_timestamp{0};
+    std::atomic_bool quit_flag{false};
+    bool skip_flush_on_quit{false};
+    Request request{Request::kNone};
+    bool last_resolved_data_timestamp_valid{false};
+    bool timestamp_anchor_valid{false};
+    bool output_timestamp_valid{false};
 
-  std::atomic_bool quit_flag{false};
-  bool skip_flush_on_quit{false};
-  Request request{Request::kNone};
-  bool last_resolved_data_timestamp_valid{false};
-  bool timestamp_anchor_valid{false};
-  bool output_timestamp_valid{false};
+    bool on_check() const {
+      if (data_queue.empty()) {
+        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
 
-  bool on_check() const {
-    if (data_queue.empty()) {
-      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      if (current_size >= config.max_cache_size) {
+        return true;
+      }
+
+      const int64_t min_cache_time = config.min_cache_time * 1000;
+      const auto& oldest = data_queue.front();
+      const auto& newest = data_queue.back();
+
+      if (oldest.data_timestamp_valid != newest.data_timestamp_valid) {
+        return true;
+      }
+
+      const int64_t oldest_timestamp = oldest.data_timestamp_valid ? oldest.data_timestamp : oldest.frame.timestamp;
+      const int64_t newest_timestamp = newest.data_timestamp_valid ? newest.data_timestamp : newest.frame.timestamp;
+
+      return newest_timestamp - oldest_timestamp >= min_cache_time;
     }
 
-    if (current_size >= config.max_cache_size) {
-      return true;
+    void reset_timeline() {
+      last_data_timestamp = 0;
+      last_timestamp = 0;
+      data_timestamp_anchor = 0;
+      timestamp_anchor = 0;
+      last_output_timestamp = 0;
+      last_resolved_data_timestamp_valid = false;
+      timestamp_anchor_valid = false;
+      output_timestamp_valid = false;
     }
 
-    const int64_t min_cache_time = config.min_cache_time * 1000;
-    const auto& oldest = data_queue.front();
-    const auto& newest = data_queue.back();
+    void on_output(std::unique_lock<std::mutex>& lock, bool at_end) {
+      if (data_queue.empty()) {
+        return;
+      }
 
-    if (oldest.data_timestamp_valid != newest.data_timestamp_valid) {
-      return true;
+      do {
+        if VUNLIKELY (skip_flush_on_quit) {
+          data_queue.clear();
+          current_size = 0;
+          return;
+        }
+
+        const int64_t min_cache_time = config.min_cache_time * 1000;
+        const bool flush_all = at_end || current_size >= config.max_cache_size;
+        bool should_output = flush_all;
+
+        if (!should_output) {
+          const auto& oldest = data_queue.front();
+          const auto& newest = data_queue.back();
+
+          if (oldest.data_timestamp_valid != newest.data_timestamp_valid) {
+            should_output = true;
+          } else {
+            const int64_t oldest_timestamp =
+                oldest.data_timestamp_valid ? oldest.data_timestamp : oldest.frame.timestamp;
+            const int64_t newest_timestamp =
+                newest.data_timestamp_valid ? newest.data_timestamp : newest.frame.timestamp;
+            const int64_t timestamp_span = newest_timestamp - oldest_timestamp;
+
+            should_output = timestamp_span >= min_cache_time && oldest_timestamp <= newest_timestamp - min_cache_time;
+          }
+
+          if (!should_output) {
+            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          }
+        }
+
+        auto entry = std::move(data_queue.front());
+        data_queue.pop_front();
+
+        current_size -= entry.frame.data.size();
+
+        Frame frame = std::move(entry.frame);
+        int64_t output_timestamp = frame.timestamp;
+        bool update_timestamp_anchor = false;
+
+        if (entry.data_timestamp_valid && !timestamp_anchor_valid) {
+          data_timestamp_anchor = entry.data_timestamp;
+          update_timestamp_anchor = true;
+        } else if (entry.data_timestamp_valid) {
+          output_timestamp = timestamp_anchor + (entry.data_timestamp - data_timestamp_anchor);
+        }
+
+        if (output_timestamp_valid && output_timestamp <= last_output_timestamp) {
+          output_timestamp = last_output_timestamp + 1;
+        }
+
+        if (update_timestamp_anchor) {
+          timestamp_anchor_valid = true;
+          timestamp_anchor = output_timestamp;
+        }
+
+        output_timestamp_valid = true;
+        last_output_timestamp = output_timestamp;
+        frame.timestamp = output_timestamp;
+
+        lock.unlock();
+
+        output_callback(frame);
+
+        lock.lock();
+      } while (at_end && !data_queue.empty() && !skip_flush_on_quit);
     }
 
-    const int64_t oldest_timestamp = oldest.data_timestamp_valid ? oldest.data_timestamp : oldest.frame.timestamp;
-    const int64_t newest_timestamp = newest.data_timestamp_valid ? newest.data_timestamp : newest.frame.timestamp;
+    void on_exec(bool at_end) {
+      std::unique_lock lock(mtx);
 
-    return newest_timestamp - oldest_timestamp >= min_cache_time;
-  }
+      if VLIKELY (!at_end) {
+        cv.wait(lock, [this]() -> bool {
+          return quit_flag.load(std::memory_order_acquire) || request != Request::kNone || on_check();
+        });
 
-  void reset_timeline() {
-    last_data_timestamp = 0;
-    last_timestamp = 0;
-    data_timestamp_anchor = 0;
-    timestamp_anchor = 0;
-    last_output_timestamp = 0;
-    last_resolved_data_timestamp_valid = false;
-    timestamp_anchor_valid = false;
-    output_timestamp_valid = false;
-  }
+        if VUNLIKELY (quit_flag.load(std::memory_order_acquire)) {
+          return;
+        }
 
-  void on_output(std::unique_lock<std::mutex>& lock, bool at_end) {
-    if (data_queue.empty()) {
-      return;
-    }
+        if VUNLIKELY (request != Request::kNone) {
+          if (request == Request::kFlush) {
+            on_output(lock, true);
+          } else {
+            data_queue.clear();
+            current_size = 0;
+          }
 
-    do {
-      if VUNLIKELY (skip_flush_on_quit) {
+          reset_timeline();
+          request = Request::kNone;
+
+          cv.notify_all();
+
+          return;
+        }
+      } else if VUNLIKELY (skip_flush_on_quit) {
         data_queue.clear();
         current_size = 0;
         return;
       }
 
-      const int64_t min_cache_time = config.min_cache_time * 1000;
-      const bool flush_all = at_end || current_size >= config.max_cache_size;
-      bool should_output = flush_all;
+      on_output(lock, at_end);
 
-      if (!should_output) {
-        const auto& oldest = data_queue.front();
-        const auto& newest = data_queue.back();
-
-        if (oldest.data_timestamp_valid != newest.data_timestamp_valid) {
-          should_output = true;
-        } else {
-          const int64_t oldest_timestamp = oldest.data_timestamp_valid ? oldest.data_timestamp : oldest.frame.timestamp;
-          const int64_t newest_timestamp = newest.data_timestamp_valid ? newest.data_timestamp : newest.frame.timestamp;
-          const int64_t timestamp_span = newest_timestamp - oldest_timestamp;
-
-          should_output = timestamp_span >= min_cache_time && oldest_timestamp <= newest_timestamp - min_cache_time;
-        }
-
-        if (!should_output) {
-          return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-      }
-
-      auto entry = std::move(data_queue.front());
-      data_queue.pop_front();
-
-      current_size -= entry.frame.data.size();
-
-      Frame frame = std::move(entry.frame);
-      int64_t output_timestamp = frame.timestamp;
-      bool update_timestamp_anchor = false;
-
-      if (entry.data_timestamp_valid && !timestamp_anchor_valid) {
-        data_timestamp_anchor = entry.data_timestamp;
-        update_timestamp_anchor = true;
-      } else if (entry.data_timestamp_valid) {
-        output_timestamp = timestamp_anchor + (entry.data_timestamp - data_timestamp_anchor);
-      }
-
-      if (output_timestamp_valid && output_timestamp <= last_output_timestamp) {
-        output_timestamp = last_output_timestamp + 1;
-      }
-
-      if (update_timestamp_anchor) {
-        timestamp_anchor_valid = true;
-        timestamp_anchor = output_timestamp;
-      }
-
-      output_timestamp_valid = true;
-      last_output_timestamp = output_timestamp;
-      frame.timestamp = output_timestamp;
-
-      lock.unlock();
-
-      output_callback(frame);
-
-      lock.lock();
-    } while (at_end && !data_queue.empty() && !skip_flush_on_quit);
-  }
-
-  void on_exec(bool at_end) {
-    std::unique_lock lock(mtx);
-
-    if VLIKELY (!at_end) {
-      cv.wait(lock, [this]() -> bool {
-        return quit_flag.load(std::memory_order_acquire) || request != Request::kNone || on_check();
-      });
-
-      if VUNLIKELY (quit_flag.load(std::memory_order_acquire)) {
-        return;
-      }
-
-      if VUNLIKELY (request != Request::kNone) {
-        if (request == Request::kFlush) {
-          on_output(lock, true);
-        } else {
-          data_queue.clear();
-          current_size = 0;
-        }
-
-        reset_timeline();
-        request = Request::kNone;
-
+      if VLIKELY (!at_end) {
         cv.notify_all();
-
-        return;
       }
-    } else if VUNLIKELY (skip_flush_on_quit) {
-      data_queue.clear();
-      current_size = 0;
-      return;
     }
 
-    on_output(lock, at_end);
+    static void run(std::shared_ptr<State> state) {
+      while (!state->quit_flag.load(std::memory_order_acquire)) {
+        state->on_exec(false);
+      }
 
-    if VLIKELY (!at_end) {
-      cv.notify_all();
+      state->on_exec(true);
     }
-  }
+  };
 
-  static void run(std::shared_ptr<BagProcessorState> state) {
-    while (!state->quit_flag.load(std::memory_order_acquire)) {
-      state->on_exec(false);
-    }
-
-    state->on_exec(true);
-  }
-};
-
-}  // namespace
-
-// BagProcessor::Impl
-struct BagProcessor::Impl final {
-  std::shared_ptr<BagProcessorState> state{std::make_shared<BagProcessorState>()};
+  std::shared_ptr<State> state{std::make_shared<State>()};
 };
 
 // BagProcessor
@@ -277,7 +275,7 @@ void BagProcessor::register_output_callback(OutputCallback&& output_callback) {
   }
 
   state.output_callback = std::move(output_callback);
-  state.thread = std::thread(&BagProcessorState::run, impl_->state);
+  state.thread = std::thread(&Impl::State::run, impl_->state);
 }
 
 void BagProcessor::push(int64_t data_timestamp, const Frame& frame) {
@@ -330,21 +328,20 @@ void BagProcessor::push(int64_t data_timestamp, const Frame& frame) {
 
   state.current_size += frame.data.size();
 
-  BagProcessorState::CacheEntry entry{data_timestamp, frame, data_timestamp_valid};
+  Impl::State::CacheEntry entry{data_timestamp, frame, data_timestamp_valid};
 
-  auto iter =
-      std::upper_bound(state.data_queue.begin(), state.data_queue.end(), entry,
-                       [](const BagProcessorState::CacheEntry& candidate, const BagProcessorState::CacheEntry& queued) {
-                         if (candidate.data_timestamp_valid != queued.data_timestamp_valid) {
-                           return !candidate.data_timestamp_valid;
-                         }
+  auto iter = std::upper_bound(state.data_queue.begin(), state.data_queue.end(), entry,
+                               [](const Impl::State::CacheEntry& candidate, const Impl::State::CacheEntry& queued) {
+                                 if (candidate.data_timestamp_valid != queued.data_timestamp_valid) {
+                                   return !candidate.data_timestamp_valid;
+                                 }
 
-                         if (!candidate.data_timestamp_valid) {
-                           return candidate.frame.timestamp < queued.frame.timestamp;
-                         }
+                                 if (!candidate.data_timestamp_valid) {
+                                   return candidate.frame.timestamp < queued.frame.timestamp;
+                                 }
 
-                         return candidate.data_timestamp < queued.data_timestamp;
-                       });
+                                 return candidate.data_timestamp < queued.data_timestamp;
+                               });
   state.data_queue.emplace(iter, std::move(entry));
 
   state.cv.notify_one();
@@ -360,19 +357,19 @@ void BagProcessor::flush() {
   }
 
   state.cv.wait(lock, [&state]() -> bool {
-    return state.request == BagProcessorState::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
+    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
   });
 
   if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
     return;
   }
 
-  state.request = BagProcessorState::Request::kFlush;
+  state.request = Impl::State::Request::kFlush;
 
   state.cv.notify_all();
 
   state.cv.wait(lock, [&state]() -> bool {
-    return state.request == BagProcessorState::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
+    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
   });  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 }
 
@@ -385,19 +382,19 @@ void BagProcessor::reset() {
   }
 
   state.cv.wait(lock, [&state]() -> bool {
-    return state.request == BagProcessorState::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
+    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
   });
 
   if VUNLIKELY (state.quit_flag.load(std::memory_order_acquire)) {
     return;
   }
 
-  state.request = BagProcessorState::Request::kReset;
+  state.request = Impl::State::Request::kReset;
 
   state.cv.notify_all();
 
   state.cv.wait(lock, [&state]() -> bool {
-    return state.request == BagProcessorState::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
+    return state.request == Impl::State::Request::kNone || state.quit_flag.load(std::memory_order_acquire);
   });  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 }
 
@@ -405,7 +402,7 @@ bool BagProcessor::on_check() { return impl_->state->on_check(); }
 
 void BagProcessor::on_output(std::unique_lock<std::mutex>& lock, bool at_end) { impl_->state->on_output(lock, at_end); }
 
-void BagProcessor::on_run() { BagProcessorState::run(impl_->state); }
+void BagProcessor::on_run() { Impl::State::run(impl_->state); }
 
 void BagProcessor::on_exec(bool at_end) { impl_->state->on_exec(at_end); }
 

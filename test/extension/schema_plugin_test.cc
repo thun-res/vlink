@@ -73,8 +73,8 @@ class TestSchemaPlugin final : public SchemaPluginBase {
 constexpr const char* kLinkedProtobufSchemaName = "google.protobuf.FileDescriptorSet";
 
 #ifdef VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS
-VLINK_REGISTER_FLATBUFFERS("invalid.Schema", InvalidBinarySchema)
-VLINK_REGISTER_FLATBUFFERS("invalid.Schema.second", InvalidBinarySchema)
+VLINK_REGISTER_FLATBUFFERS("invalid.Schema", InvalidBinarySchema);
+VLINK_REGISTER_FLATBUFFERS("invalid.Schema.second", InvalidBinarySchema);
 #endif
 
 #ifdef VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS
