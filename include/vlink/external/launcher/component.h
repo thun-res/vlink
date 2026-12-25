@@ -67,6 +67,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -269,14 +270,14 @@ class LauncherComponent : public LauncherComponentBase {
   using AuxArray = std::array<std::shared_ptr<const void>, kAuxCount>;
 
   struct PendingItem final {
-    Msg0T primary{};
+    Msg0T primary;
     AuxArray aux{};
   };
 
   struct PrimaryWriteArgs final {
     LauncherComponent* self{nullptr};
     PendingItem incoming;
-    PendingItem evicted;
+    std::optional<PendingItem> evicted;
   };
 
   template <typename T>
@@ -318,7 +319,7 @@ class LauncherComponent : public LauncherComponentBase {
   void reset_aux_subs(std::index_sequence<IndicesT...>);
 
   std::array<std::string, kChannelCount> resolved_channels_;
-  std::vector<PendingItem> ring_;
+  std::vector<std::optional<PendingItem>> ring_;
   std::unique_ptr<Subscriber<Msg0T>> primary_sub_;
   std::tuple<std::unique_ptr<Subscriber<AuxMsgT>>...> aux_subs_;
 };
@@ -374,6 +375,7 @@ inline void LauncherComponent<Msg0T, AuxMsgT...>::on_channels_resolved(const std
 
 template <typename Msg0T, typename... AuxMsgT>
 inline void LauncherComponent<Msg0T, AuxMsgT...>::init_ring(size_t capacity) {
+  ring_.clear();
   ring_.resize(capacity);
 }
 
@@ -392,27 +394,29 @@ inline void LauncherComponent<Msg0T, AuxMsgT...>::reset_subscribers() {
 template <typename Msg0T, typename... AuxMsgT>
 inline void LauncherComponent<Msg0T, AuxMsgT...>::process_slot(LauncherContext& ctx, size_t slot,
                                                                std::unique_lock<std::mutex>& lock) {
-  auto item = std::exchange(ring_[slot], PendingItem{});
+  std::optional<PendingItem> item;
+  item.swap(ring_[slot]);
   lock.unlock();
-  dispatch_tuple(ctx, item, std::index_sequence_for<AuxMsgT...>{});
+
+  if VLIKELY (item.has_value()) {
+    dispatch_tuple(ctx, *item, std::index_sequence_for<AuxMsgT...>{});
+  }
 }
 
 template <typename Msg0T, typename... AuxMsgT>
 inline void LauncherComponent<Msg0T, AuxMsgT...>::discard_slots(size_t head, size_t count,
                                                                 std::unique_lock<std::mutex>& lock) {
   if (count == 1U) {
-    [[maybe_unused]] auto item = std::exchange(ring_[head], PendingItem{});
+    std::optional<PendingItem> item;
+    item.swap(ring_[head]);
     lock.unlock();
     return;
   }
 
-  std::vector<PendingItem> discarded;
-  discarded.reserve(count);
+  std::vector<std::optional<PendingItem>> discarded(count);
 
   for (size_t i = 0; i < count; ++i) {
-    auto& item = ring_[(head + i) % ring_.size()];
-    discarded.push_back(std::move(item));
-    item = PendingItem{};
+    discarded[i].swap(ring_[(head + i) % ring_.size()]);
   }
 
   lock.unlock();
@@ -476,10 +480,10 @@ inline void LauncherComponent<Msg0T, AuxMsgT...>::write_primary_slot(void* raw_a
   auto* args = static_cast<PrimaryWriteArgs*>(raw_args);
 
   if (overwrite) {
-    args->evicted = std::move(args->self->ring_[slot]);
+    args->evicted.swap(args->self->ring_[slot]);
   }
 
-  args->self->ring_[slot] = std::move(args->incoming);
+  args->self->ring_[slot].emplace(std::move(args->incoming));
 }
 
 template <typename Msg0T, typename... AuxMsgT>
@@ -497,7 +501,7 @@ inline bool LauncherComponent<Msg0T, AuxMsgT...>::setup_primary_subscriber(const
       }
     }
 
-    PrimaryWriteArgs args{this, PendingItem{copy_owned(msg), std::move(aux_copy)}, PendingItem{}};
+    PrimaryWriteArgs args{this, PendingItem{copy_owned(msg), std::move(aux_copy)}, std::nullopt};
     enqueue_primary(st, &args, &LauncherComponent::write_primary_slot);
   });
 }

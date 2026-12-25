@@ -169,7 +169,7 @@ struct SchedulerTaskEntry final {
   std::atomic<uint64_t> sample_until_us{0U};
   std::shared_ptr<SchedulerTaskSamples> samples;
 
-  void record_run(uint64_t start_us, bool failed) noexcept {
+  uint64_t record_run(uint64_t start_us, bool failed) noexcept {
     const auto end_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
     const auto dur_us = end_us >= start_us ? end_us - start_us : 0U;
 
@@ -188,6 +188,8 @@ struct SchedulerTaskEntry final {
     if VUNLIKELY (end_us < sample_until_us.load(std::memory_order_acquire)) {
       samples->record(end_us, dur_us);
     }
+
+    return end_us;
   }
 
   std::shared_ptr<SchedulerTaskSamples> request_samples(uint64_t now_us) {
@@ -1042,13 +1044,15 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     });
   }
 
-  static void invoke_sync_entry(const std::shared_ptr<SchedulerTaskEntry>& entry,
-                                std::string_view sched_name) noexcept {
+  static void invoke_sync_entry(const std::shared_ptr<SchedulerTaskEntry>& entry, std::string_view sched_name,
+                                uint64_t* cursor_us = nullptr) noexcept {
     if VUNLIKELY (!entry->enabled.load(std::memory_order_acquire)) {
       return;
     }
 
-    const auto start_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
+    const auto start_us = (cursor_us != nullptr && *cursor_us != 0U)
+                              ? *cursor_us
+                              : ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
     bool failed = false;
 
     try {
@@ -1060,10 +1064,15 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       VLOG_E("LauncherScheduler[", sched_name, "]: DAG task '", entry->name, "' threw exception: ", ex.what());
     }
 
-    entry->record_run(start_us, failed);
+    const uint64_t end_us = entry->record_run(start_us, failed);
+
+    if (cursor_us != nullptr) {
+      *cursor_us = end_us;
+    }
   }
 
-  bool begin_step_guard(uint64_t* out_epoch = nullptr, std::shared_ptr<SyncGraph>* out_graph = nullptr) {
+  bool begin_step_guard(uint64_t* out_epoch = nullptr, std::shared_ptr<SyncGraph>* out_graph = nullptr,
+                        uint64_t* out_start_us = nullptr) {
     std::lock_guard lock(state_mtx);
 
     if VUNLIKELY (run_state.load(std::memory_order_acquire) != RunState::kRunning || step_in_progress) {
@@ -1101,14 +1110,19 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       *out_epoch = run_epoch.load(std::memory_order_acquire);
     }
 
+    if (out_start_us != nullptr) {
+      *out_start_us = step_start_us;
+    }
+
     return true;
   }
 
-  void end_step_guard(bool count_step) {
+  void end_step_guard(bool count_step, uint64_t end_us = 0U) {
     std::lock_guard lock(state_mtx);
 
     if VLIKELY (count_step) {
-      last_step_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false) - step_start_us;
+      const uint64_t finish_us = (end_us != 0U) ? end_us : ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
+      last_step_us = finish_us >= step_start_us ? finish_us - step_start_us : 0U;
       max_step_us = std::max(max_step_us, last_step_us);
 
       if VUNLIKELY (config.mode == Mode::kDeterministic && config.tick_ms > 0U &&
@@ -1120,17 +1134,24 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 
     step_in_progress = false;
-    state_cv.notify_all();
+
+    if VUNLIKELY (run_state.load(std::memory_order_acquire) != RunState::kRunning) {
+      state_cv.notify_all();
+    }
   }
 
-  void execute_sync_range(size_t begin_pos, size_t end_pos) {
+  uint64_t execute_sync_range(size_t begin_pos, size_t end_pos, uint64_t initial_us = 0U) {
+    uint64_t cursor_us = initial_us;
+
     for (size_t pos = begin_pos; pos < end_pos; ++pos) {
       if VUNLIKELY (cancelled.load(std::memory_order_acquire)) {
-        return;
+        return cursor_us;
       }
 
-      invoke_sync_entry(tasks[cached_topo[pos]], config.name);
+      invoke_sync_entry(tasks[cached_topo[pos]], config.name, &cursor_us);
     }
+
+    return cursor_us;
   }
 
   std::shared_ptr<SyncGraph> build_sync_graph_locked() {
@@ -1373,8 +1394,9 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
   void run_step_on_loop_thread() {
     uint64_t step_epoch = 0U;
+    uint64_t start_us = 0U;
 
-    if VUNLIKELY (!begin_step_guard(&step_epoch)) {
+    if VUNLIKELY (!begin_step_guard(&step_epoch, nullptr, &start_us)) {
       return;
     }
 
@@ -1417,8 +1439,8 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
     }
 #endif
 
-    execute_sync_range(0U, cached_topo.size());
-    end_step_guard(!cancelled.load(std::memory_order_acquire));
+    const uint64_t end_us = execute_sync_range(0U, cached_topo.size(), start_us);
+    end_step_guard(!cancelled.load(std::memory_order_acquire), end_us);
   }
 
 #ifdef VLINK_ENABLE_COROUTINE
@@ -2191,16 +2213,18 @@ bool LauncherScheduler::step() {
   std::shared_ptr<Impl::SyncGraph> graph;
 
   uint64_t step_epoch = 0U;
+  uint64_t start_us = 0U;
 
-  if VUNLIKELY (!impl_->begin_step_guard(&step_epoch, &graph)) {
+  if VUNLIKELY (!impl_->begin_step_guard(&step_epoch, &graph, &start_us)) {
     return false;
   }
 
   struct StepScopeGuard final {
     Impl& impl;
     bool count_step{false};
+    uint64_t end_us{0U};
 
-    ~StepScopeGuard() { impl.end_step_guard(count_step); }
+    ~StepScopeGuard() { impl.end_step_guard(count_step, end_us); }
   } step_guard{*impl_};
 
   if VUNLIKELY (impl_->tasks.empty()) {
@@ -2215,7 +2239,7 @@ bool LauncherScheduler::step() {
       return false;
     }
 
-    impl_->execute_sync_range(0U, impl_->cached_topo.size());
+    step_guard.end_us = impl_->execute_sync_range(0U, impl_->cached_topo.size(), start_us);
     const bool ok = !impl_->cancelled.load(std::memory_order_acquire);
     step_guard.count_step = ok;
     return ok;
@@ -2277,10 +2301,16 @@ bool LauncherScheduler::step() {
   } else
 #endif
   {
-    result = impl_->loop->invoke_task([this]() {
+    auto run_sync = [this]() {
       impl_->execute_sync_range(0U, impl_->cached_topo.size());
       return !impl_->cancelled.load(std::memory_order_acquire);
-    });
+    };
+
+    if (impl_->config.queue == MessageLoop::kPriorityType) {
+      result = impl_->loop->invoke_task_with_priority(std::move(run_sync), MessageLoop::kHighestPriority);
+    } else {
+      result = impl_->loop->invoke_task(std::move(run_sync));
+    }
   }
 
   if VUNLIKELY (!result.valid()) {

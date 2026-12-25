@@ -113,6 +113,7 @@ TEST_SUITE("launcher") {
         std::promise<void> release;
         std::vector<int> order;
         LauncherScheduler sched(cfg);
+        REQUIRE(sched.add_task("step", [&order]() { order.push_back(200); }));
         CHECK_FALSE(sched.post([]() {}));
         REQUIRE(sched.start());
         REQUIRE(sched.post([&entered, gate = release.get_future()]() {
@@ -122,18 +123,21 @@ TEST_SUITE("launcher") {
         REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
         REQUIRE(sched.post([&order]() { order.push_back(10); }, 10));
         REQUIRE(sched.post([&order]() { order.push_back(100); }, 100));
+        auto step = std::async(std::launch::async, [&sched]() { return sched.step(); });
+        REQUIRE(wait_for_condition([&sched]() { return sched.stats().queued >= 3U; }));
         auto handle = sched.post_handle([&order]() { order.push_back(-1); });
         CHECK(handle.cancel());
         CHECK(sched.stats().dispatcher_busy);
         release.set_value();
+        CHECK(step.get());
         REQUIRE(sched.wait_for_idle(2000));
         sched.stop();
         CHECK(handle.state() == TaskExecutionState::kCancelled);
 
         if (queue == MessageLoop::kPriorityType) {
-          CHECK((order == std::vector<int>{100, 10}));
+          CHECK((order == std::vector<int>{200, 100, 10}));
         } else {
-          CHECK((order == std::vector<int>{10, 100}));
+          CHECK((order == std::vector<int>{10, 100, 200}));
         }
       }
     }

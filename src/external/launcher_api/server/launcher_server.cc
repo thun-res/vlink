@@ -2529,9 +2529,9 @@ std::optional<Launcher::UnitStatus> Launcher::unit_status(std::string_view name)
     auto members = std::make_shared<std::vector<std::string>>();
     members->reserve(indices.size());
 
-    for (const auto& peer : impl_->units) {
-      if (peer->runner_index == unit.runner_index) {
-        members->push_back(peer->name);
+    for (const size_t member_idx : indices) {
+      if (member_idx < impl_->units.size() && impl_->units[member_idx]->selected) {
+        members->push_back(impl_->units[member_idx]->name);
       }
     }
 

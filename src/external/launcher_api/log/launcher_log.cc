@@ -28,10 +28,12 @@
 //
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "../launcher_log.h"
 
@@ -47,11 +49,8 @@ class LogLoop final : public MessageLoop {
   }
 
   bool enqueue(Callback&& task) {
-    return post_untracked_task(std::move(task), TaskOverflowPolicy::kReject, TaskDropPolicy::kDroppable);
+    return post_untracked_task(std::move(task), TaskOverflowPolicy::kReject, TaskDropPolicy::kProtected);
   }
-
- protected:
-  size_t get_max_task_count() const override { return 256U; }
 };
 
 class LauncherLog final : public LoggerPluginInterface {
@@ -92,6 +91,18 @@ class LauncherLog final : public LoggerPluginInterface {
       packet_.app.append(app_name);
       packet_.app.resize(launcher_utf8_safe_prefix_len(packet_.app, kMaxNameSize));
       packet_.pid = Utils::get_pid();
+      packet_.text.reserve(kSlotReserve);
+      write_buf_.resize(kQueueCapacity);
+      read_buf_.resize(kQueueCapacity);
+
+      for (auto& slot : write_buf_) {
+        slot.text.reserve(kSlotReserve);
+      }
+
+      for (auto& slot : read_buf_) {
+        slot.text.reserve(kSlotReserve);
+      }
+
       loop_.emplace().set_name("launcher_log");
       return loop_->async_run();
     } catch (const std::exception&) {
@@ -101,17 +112,58 @@ class LauncherLog final : public LoggerPluginInterface {
 
   bool log(int level, std::string_view str) noexcept override {
     try {
-      if VUNLIKELY (!loop_ || loop_->is_in_same_thread() || level < Logger::kTrace || level > Logger::kFatal) {
+      if VUNLIKELY (!loop_ || !loop_->is_running() || loop_->is_in_same_thread() || level < Logger::kTrace ||
+                    level > Logger::kFatal) {
         return false;
       }
 
       const auto now = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano);
-      return loop_->enqueue([this, level, now, text = launcher_truncate_utf8(str, kMaxLogTextSize)]() mutable {
-        packet_.timestamp_ns = now;
-        packet_.level = static_cast<uint8_t>(level);
-        packet_.text = std::move(text);
-        publisher_->publish(packet_);
-      });
+      const std::string_view truncated = str.substr(0U, launcher_utf8_safe_prefix_len(str, kMaxLogTextSize));
+      std::string large;
+
+      if VUNLIKELY (truncated.size() > kSlotReserve) {
+        large.assign(truncated);
+      }
+
+      bool need_post = false;
+
+      {
+        std::lock_guard lock(mtx_);
+
+        if VUNLIKELY (write_count_ >= kQueueCapacity) {
+          return false;
+        }
+
+        auto& slot = write_buf_[write_count_++];
+        slot.timestamp_ns = now;
+        slot.level = static_cast<uint8_t>(level);
+
+        if VUNLIKELY (!large.empty()) {
+          slot.text.swap(large);
+        } else {
+          slot.text.assign(truncated);
+        }
+
+        if (!drain_armed_) {
+          drain_armed_ = true;
+          need_post = true;
+        }
+      }
+
+      const bool posted = !need_post || loop_->enqueue([this]() { drain(); });
+
+      if VUNLIKELY (!posted) {
+        std::lock_guard lock(mtx_);
+
+        if (write_count_ == 1U) {
+          --write_count_;
+        }
+
+        drain_armed_ = false;
+        return false;
+      }
+
+      return true;
     } catch (const std::exception&) {
       return false;
     }
@@ -126,15 +178,68 @@ class LauncherLog final : public LoggerPluginInterface {
       PostTaskOptions options;
       options.overflow_policy = TaskOverflowPolicy::kBlock;
       options.drop_policy = TaskDropPolicy::kProtected;
-      (void)loop_->post_task_handle([] {}, options).wait();
+      (void)loop_->post_task_handle([this]() { drain(); }, options).wait();
     } catch (const std::exception&) {
       CLOG_E("LauncherLog: flush failed.");
     }
   }
 
  private:
+  static constexpr size_t kQueueCapacity = 256U;
+  static constexpr size_t kSlotReserve = 256U;
+  static constexpr size_t kMaxRetainedCapacity = 1024U;
+
+  struct LogEntry final {
+    uint64_t timestamp_ns{0U};
+    uint8_t level{0U};
+    std::string text;
+  };
+
+  void drain() noexcept {
+    try {
+      while (true) {
+        size_t batch = 0U;
+
+        {
+          std::lock_guard lock(mtx_);
+
+          if (write_count_ == 0U) {
+            drain_armed_ = false;
+            return;
+          }
+
+          write_buf_.swap(read_buf_);
+          batch = write_count_;
+          write_count_ = 0U;
+        }
+
+        for (size_t i = 0U; i < batch; ++i) {
+          auto& slot = read_buf_[i];
+          packet_.timestamp_ns = slot.timestamp_ns;
+          packet_.level = slot.level;
+          packet_.text.swap(slot.text);
+          publisher_->publish(packet_);
+
+          if VUNLIKELY (packet_.text.capacity() > kMaxRetainedCapacity) {
+            std::string shrunk;
+            shrunk.reserve(kSlotReserve);
+            packet_.text.swap(shrunk);
+          }
+        }
+      }
+    } catch (const std::exception&) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      std::lock_guard lock(mtx_);
+      drain_armed_ = false;
+    }
+  }
+
   std::unique_ptr<Publisher<LogPacket>> publisher_;
   LogPacket packet_;
+  std::mutex mtx_;
+  std::vector<LogEntry> write_buf_;
+  std::vector<LogEntry> read_buf_;
+  size_t write_count_{0U};
+  bool drain_armed_{false};
   std::optional<LogLoop> loop_;
 };
 
