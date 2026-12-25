@@ -755,34 +755,55 @@ bool Launcher::Impl::start_remote_groups(std::string* error_msg) {
         const DeadlineTimer slice(std::min(remaining(), 1200U));
 
         if (client.impl_->query_internal(&info, slice, {}, &error, &code)) {
-          if (!preview || info.phase != "starting") {
-            break;
+          if (preview && info.phase == "starting") {
+            error = "Controller is still starting.";
+          } else {
+            if (!info.running || info.phase != "running") {
+              return "Controller is not running.";
+            }
+
+            bool found = false;
+            bool pending = false;
+
+            for (const auto& unit : info.units) {
+              if (unit.group != group) {
+                continue;
+              }
+
+              found = true;
+
+              if (preview || unit.ready ||
+                  (!unit.required && unit.state == Launcher::UnitState::kStopped && unit.exit_code == 0 &&
+                   !unit.manually_stopped && unit.next_restart_ms < 0)) {
+                continue;
+              }
+
+              if (unit.state == Launcher::UnitState::kStarting || unit.next_restart_ms >= 0) {
+                if (!pending) {
+                  error = "Unit '" + unit.name + "' is not ready.";
+                  pending = true;
+                }
+
+                continue;
+              }
+
+              return "Unit '" + unit.name + "' is not ready.";
+            }
+
+            if (!found) {
+              return "No selected units in this group.";
+            }
+
+            if (!pending) {
+              return {};
+            }
           }
-          error = "Controller is still starting.";
         } else if (!client.impl_->init_error.empty() || (!code.empty() && code != "TIMEOUT")) {
           return error;
         }
 
         wait_for_next_poll(deadline);
       }
-
-      if (!info.running || info.phase != "running") {
-        return "Controller is not running.";
-      }
-
-      bool found = false;
-
-      for (const auto& unit : info.units) {
-        if (unit.group == group) {
-          found = true;
-
-          if (!preview && !unit.ready) {
-            return "Unit '" + unit.name + "' is not ready.";
-          }
-        }
-      }
-
-      return found ? std::string{} : "No selected units in this group.";
     };
 
     if (preview) {

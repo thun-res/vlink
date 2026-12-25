@@ -1072,13 +1072,27 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
   }
 
   const uint32_t stop_ms = effective_stop_timeout(config.modules[unit.spec_index].policy);
-  const bool ticks_drained = unit.tick_tracker->drain(stop_ms);
-  const bool tasks_drained = unit.ctx ? unit.ctx->drain_tasks(stop_ms) : true;
-  const bool coros_drained = unit.ctx ? unit.ctx->drain_coroutines(stop_ms) : true;
+  DeadlineTimer host_stop_budget;
+
+  if (is_managed_host) {
+    host_stop_budget.set_deadline(stop_ms);
+  }
+
+  const auto phase_stop_ms = [this, &host_stop_budget, stop_ms]() noexcept -> uint32_t {
+    if (!is_managed_host) {
+      return stop_ms;
+    }
+
+    const int64_t rem = host_stop_budget.remaining_time();
+    return rem > 0 ? static_cast<uint32_t>(std::min<int64_t>(rem, stop_ms)) : 0U;
+  };
+  const bool ticks_drained = unit.tick_tracker->drain(phase_stop_ms());
+  const bool tasks_drained = unit.ctx ? unit.ctx->drain_tasks(phase_stop_ms()) : true;
+  const bool coros_drained = unit.ctx ? unit.ctx->drain_coroutines(phase_stop_ms()) : true;
 
   std::string stop_err;
   const bool drained = ticks_drained && tasks_drained && coros_drained &&
-                       run_stop_hook(unit.scheduler.get(), *unit.module, *unit.ctx, stop_ms, stop_err);
+                       run_stop_hook(unit.scheduler.get(), *unit.module, *unit.ctx, phase_stop_ms(), stop_err);
 
   if (!drained && stop_err.empty()) {
     stop_err = "Module '" + unit.name + "' failed to drain in-flight tasks/timers/coroutines within " +
@@ -1464,7 +1478,9 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   if (is_host && start_timeout_ms > 0U) {
     for (const size_t uidx : runner.member_indices) {
       const auto& mspec = config.modules[units[uidx]->spec_index];
-      host_handshake_ms += static_cast<int64_t>(effective_start_timeout(mspec.policy));
+      const uint32_t member_start_ms =
+          mspec.policy.start_timeout_ms > 0U ? mspec.policy.start_timeout_ms : start_timeout_ms;
+      host_handshake_ms += static_cast<int64_t>(member_start_ms);
 
       if (runner.member_indices.size() > 1U) {
         host_handshake_ms += static_cast<int64_t>(mspec.delay_ms);
