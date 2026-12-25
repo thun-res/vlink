@@ -1073,7 +1073,7 @@ DDS 系列和 Zenoh 在地址中附加 `domain` 和 `qos`，通告使用 `poor`�
 | --- | --- |
 | `VLINK_LAUNCHER_URL_PREFIX` / `VLINK_LAUNCHER_DOMAIN` | 管控通道 URL 前缀与域 ID（0..255） |
 | `VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL` | 分别指定 4 条管控通道的完整 URL，最长 120 字节。`shm://` 和 `shm2://` 的地址与 `event` 各限 80 字节 |
-| `VLINK_LAUNCHER_NATIVE` / `VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP` | 本机模式、绑定地址与单播对端地址 |
+| `VLINK_LAUNCHER_NATIVE` / `VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP` | 本机模式、绑定地址与对端 IP / Zenoh 端点列表 |
 | `VLINK_LAUNCHER_SECURITY` / `VLINK_LAUNCHER_KEY` | 管控通道加密开关与自定义密钥。启用安全支持时默认开启加密，`intra://` 除外 |
 | `VLINK_LAUNCHER_LOG_URL` | `vlink-launcher_log` 明文发送地址，见 §16.4.4 |
 | `VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX` | 内嵌代理与 Iceoryx RouDi 开关 |

@@ -223,14 +223,15 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_LAUNCHER_CONTROL_URL", "", "Optional full VLink URL override for Launcher control RPC channel.", false},
       {"VLINK_LAUNCHER_NOTIFY_URL", "", "Optional full VLink URL override for Launcher host/watchdog notify RPC.",
        false},
+      {"VLINK_LAUNCHER_LOG_URL", "", "Target VLink URL for the vlink-launcher_log forwarding plugin.", false},
       {"VLINK_LAUNCHER_DOMAIN", "", "Internal Launcher VLink transport domain ID (0..255, default 0).", false},
       {"VLINK_LAUNCHER_NATIVE", "", "Bind internal Launcher transport to loopback (1=local, 0=LAN, default 1).", false},
       {"VLINK_LAUNCHER_SECURITY", "",
        "Enable encryption for internal Launcher VLink channels (1=on, 0=off, default 1 when ENABLE_SECURITY is built).",
        false},
       {"VLINK_LAUNCHER_KEY", "", "Security key for internal Launcher VLink channels (redacted in output).", false},
-      {"VLINK_LAUNCHER_ALLOW_IP", "", "Explicit local IPv4 bind address for internal Launcher channels.", false},
-      {"VLINK_LAUNCHER_PEER_IP", "", "Unicast peer IPv4 address for remote Launcher control.", false},
+      {"VLINK_LAUNCHER_ALLOW_IP", "", "Explicit local bind address for internal Launcher DDS/Zenoh channels.", false},
+      {"VLINK_LAUNCHER_PEER_IP", "", "Peer IP or comma-separated Zenoh endpoints for remote Launcher control.", false},
       {"VLINK_LAUNCHER_PROXY", "", "Enable embedded ProxyServer inside Launcher (1=on, 0=off, default 1).", false},
       {"VLINK_LAUNCHER_USE_IOX", "", "Enable embedded Iceoryx RouDi inside Launcher ProxyServer (1=on, 0=off).", false},
 #endif
@@ -264,7 +265,8 @@ int check_env(bool available_case, const std::string& prefix) {
       const bool is_url_env =
           (info.env_key == "VLINK_MQTT_BROKER" || info.env_key == "VLINK_LAUNCHER_URL_PREFIX" ||
            info.env_key == "VLINK_LAUNCHER_ANNOUNCE_URL" || info.env_key == "VLINK_LAUNCHER_STATUS_URL" ||
-           info.env_key == "VLINK_LAUNCHER_CONTROL_URL" || info.env_key == "VLINK_LAUNCHER_NOTIFY_URL");
+           info.env_key == "VLINK_LAUNCHER_CONTROL_URL" || info.env_key == "VLINK_LAUNCHER_NOTIFY_URL" ||
+           info.env_key == "VLINK_LAUNCHER_LOG_URL");
 
       if (redact) {
         std::cout << "<redacted>";
