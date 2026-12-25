@@ -77,7 +77,7 @@ Doxygen `@file` 块,要求见第 10 节。
 
 ## 4. 命名
 
-- **严禁新增 `namespace detail`**;文件内部辅助优先使用 `static` 函数/结构体或模块私有内部头(`*_common.h` / `*_internal.h`),公开符号收敛在扁平 `namespace vlink` 下。
+- **严禁使用匿名命名空间 `namespace {` 与新增 `namespace detail`**;文件内部辅助统一使用 `static` 函数/变量、私有嵌套结构体或模块私有内部头(`*_common.h` / `*_internal.h`),公开符号收敛在扁平 `namespace vlink` 下。
 - 公开函数、选项与字段命名简短克制,去冗余词(如用 `set_create_group` 替代 `set_create_process_group`,上下文已明确时字段用 `policy` / `scheduler` / `mode` 而非冗长复合名)。
 - 环境变量统一采用 `VLINK_<MODULE>_<NAME>` 大写下划线命名,通过 `Utils::get_env()` 读取,列表值优先复用 `Helpers::split_any()`。
 - 模板参数以 `T` 结尾:`MsgT`、`TypeT`、`EnumT`、`UnderlyingT`、
@@ -108,8 +108,7 @@ Doxygen `@file` 块,要求见第 10 节。
   不机械修改已发布 API。
 - 锁类型使用 CTAD。新增或实质触及的 API 中,不可丢弃的查询、状态和
   资源返回值加 `[[nodiscard]]`。
-- 文件级内部链接使用 `static`,不新增匿名命名空间;不为统一风格清理
-  未触及的历史代码。
+- 文件级内部链接统一使用 `static`,**严禁使用匿名命名空间 `namespace {`**(含头文件宏展开)与新增 `namespace detail`;未触及的历史 `namespace detail` 不为统一风格顺手清理。
 
 ### 5.2 内存与所有权
 
