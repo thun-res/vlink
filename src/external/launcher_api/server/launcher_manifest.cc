@@ -344,18 +344,31 @@ static bool expand_string(toml::value<std::string>& str, const std::filesystem::
       continue;
     }
 
-    const auto end = text.find('}', pos + 2U);
+    size_t depth = 1U;
+    size_t end = std::string::npos;
+
+    for (size_t i = pos + 2U; i < text.size(); ++i) {
+      if (text[i] == '$' && i + 1U < text.size() && text[i + 1U] == '{') {
+        return manifest_error(error_msg, str, "Nested variable references are not supported");
+      }
+
+      if (text[i] == '{') {
+        ++depth;
+      } else if (text[i] == '}') {
+        --depth;
+
+        if (depth == 0U) {
+          end = i;
+          break;
+        }
+      }
+    }
 
     if (end == std::string::npos) {
       return manifest_error(error_msg, str, "Unclosed variable reference");
     }
 
     const auto expr = std::string_view(text).substr(pos + 2U, end - pos - 2U);
-
-    if (expr.find("${") != std::string_view::npos) {
-      return manifest_error(error_msg, str, "Nested variable references are not supported");
-    }
-
     start = end + 1U;
 
     if (expr == "this_dir") {
@@ -366,6 +379,7 @@ static bool expand_string(toml::value<std::string>& str, const std::filesystem::
       if (!dir.empty() && (dir.back() == '/' || dir.back() == '\\') && text[start] == '/') {
         ++start;
       }
+
       continue;
     }
 
@@ -423,11 +437,30 @@ static bool expand_value(toml::node& node, const std::filesystem::path& base, st
 }
 
 static bool resolve_manifest(toml::table& root, const std::filesystem::path& base,
-                             const std::vector<std::string>& inherited_env, std::string* error_msg) {
+                             const std::vector<std::string>& inherited_env, std::optional<bool> proxy_enabled,
+                             std::string* error_msg) {
   for (const auto* key : {"launcher", "proxy", "scheduler"}) {
     auto* value = root.get(key);
 
-    if (value != nullptr && !expand_value(*value, base, error_msg)) {
+    if (value == nullptr) {
+      continue;
+    }
+
+    bool section_active = true;
+
+    if (std::string_view(key) == "proxy" && value->is_table()) {
+      if (proxy_enabled.has_value()) {
+        section_active = *proxy_enabled;
+      } else {
+        const auto* enabled = value->as_table()->get("enabled");
+
+        if (enabled != nullptr && enabled->is_boolean() && !enabled->as_boolean()->get()) {
+          section_active = false;
+        }
+      }
+    }
+
+    if (!expand_value(*value, base, error_msg, section_active)) {
       return false;
     }
   }
@@ -620,7 +653,7 @@ struct ManifestReader final {
         continue;
       }
 
-      if (!items->is_array_of_tables()) {
+      if (!items->is_array() || (!items->as_array()->empty() && !items->is_array_of_tables())) {
         return manifest_error(error_msg, *items, "[[" + std::string(key) + "]] must be an array of tables.");
       }
 
@@ -1559,7 +1592,7 @@ bool launcher_parse_manifest(const LauncherManifestSource& source, Launcher::Con
 
     base = launcher_utf8_path(source.location);
 
-    if (!base.has_root_directory()) {
+    if (!base.is_absolute()) {
       std::error_code ec;
       base = base.empty() ? std::filesystem::current_path(ec) : std::filesystem::absolute(base, ec);
 
@@ -1582,7 +1615,7 @@ bool launcher_parse_manifest(const LauncherManifestSource& source, Launcher::Con
     }
   }
 
-  return resolve_manifest(layer.root, base, source.inherited_env, error_msg) &&
+  return resolve_manifest(layer.root, base, source.inherited_env, source.proxy_enabled, error_msg) &&
          decode_manifest(layer.root, out_config, error_msg);
 }
 

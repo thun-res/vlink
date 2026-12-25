@@ -1008,12 +1008,12 @@ Launcher::~Launcher() {
 }
 
 bool Launcher::load_file(std::string_view path, std::string* error_msg, const std::vector<std::string>& overlays) {
-  return launcher_load_manifest(*this, {path, overlays, std::nullopt, {}}, {}, {}, error_msg);
+  return launcher_load_manifest(*this, {path, overlays, std::nullopt, {}, std::nullopt}, {}, {}, error_msg);
 }
 
 bool Launcher::load_toml(std::string_view toml_content, std::string_view base_dir, std::string* error_msg,
                          const std::vector<std::string>& overlays) {
-  return launcher_load_manifest(*this, {base_dir, overlays, toml_content, {}}, {}, {}, error_msg);
+  return launcher_load_manifest(*this, {base_dir, overlays, toml_content, {}, std::nullopt}, {}, {}, error_msg);
 }
 
 bool Launcher::set_config(const Config& config, std::string* error_msg) {

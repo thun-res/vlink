@@ -40,6 +40,10 @@
 namespace vlink {
 
 static bool validate_proxy_config(const Launcher::ProxyConfig& proxy, std::string* error_msg) {
+  if (!proxy.enabled) {
+    return true;
+  }
+
   if (proxy.domain_id < 0 || proxy.domain_id > 255) {
     launcher_set_error(error_msg, "proxy.domain_id must be in [0, 255].");
     return false;

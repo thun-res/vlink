@@ -73,7 +73,7 @@ args = ["old"]
 env = {A="${this_dir}/logs", B="base"}
 when = {VLINK_UT_MODEL="sim"}
 )";
-    std::ofstream(root / "common.toml") << "include=['base/sensor.toml']\n";
+    std::ofstream(root / "common.toml") << "include=['base/sensor.toml']\nmodule=[]\n";
     std::ofstream(root / "pro.toml") << R"(
 group = [{name="vision", autostart=false, delay_ms=10, required=true, restart="on_failure"}]
 scheduler_group = [{name="frames", threads=4}]
@@ -87,18 +87,24 @@ name = "camera"
 when = {}
 required = false
 restart = "no"
-params = {lens={roi=[]}, label="${VLINK_UT_LABEL}", path="${this_dir}/pro"}
+params = {lens={roi=[]}, label="${VLINK_UT_LABEL}", path="${this_dir}/pro", extra="${VLINK_UT_JSON:-{\"fps\":30}}"}
+[[module]]
+name = "extra"
+lib = "m"
+period_ms = 50
 [[process]]
 name = "log"
 args = ["${VLINK_UT_LABEL}", "$${HOME}"]
 env = {b="pro"}
 when = {Vlink_UT_Model="pro"}
 )";
-    std::ofstream(root / "local.toml") << "process=[{name='log', env={B='local'}}]\n";
+    std::ofstream(root / "local.toml") << "module=[{name='camera', period_ms=20}, {name='extra', period_ms=25}]\n"
+                                          "process=[{name='log', env={B='local'}}]\n";
     const std::string manifest = R"(
 include = ["common.toml", "base/sensor.toml"]
 overlay = ["${VLINK_UT_MODEL:-sim}.toml"]
 launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
+proxy = {enabled=false, dds_impl="${VLINK_UT_UNSET_DDS}", security_key="${VLINK_UT_UNSET_PROXY_KEY}"}
 )";
     const std::vector<std::string> layers{Helpers::path_to_string(root / "local.toml")};
     Launcher launcher;
@@ -114,6 +120,8 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     const auto& camera = cfg.modules.at(0);
     CHECK(camera.enabled);
     CHECK(camera.delay_ms == 10U);
+    CHECK(camera.period_ms == 20U);
+    CHECK(cfg.modules.at(1).period_ms == 25U);
     CHECK_FALSE(camera.required);
     CHECK(camera.policy.restart == Launcher::RestartPolicy::kNo);
     CHECK(camera.lib == Helpers::path_to_string(root / "base") + "/driver");
@@ -126,6 +134,7 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     CHECK(params.at("lens").at("roi").empty());
     CHECK(params.at("label") == Utils::get_env("VLINK_UT_LABEL"));
     CHECK(params.at("path") == path + "/pro");
+    CHECK(params.at("extra") == R"({"fps":30})");
     const auto& proc = cfg.processes.at(0);
     CHECK(proc.cwd == Helpers::path_to_string(root / "base"));
     CHECK(proc.args == std::vector<std::string>{Utils::get_env("VLINK_UT_LABEL"), "${HOME}"});
@@ -151,6 +160,8 @@ launcher = {name="rig-${VLINK_UT_MODEL}", url_prefix="dds://"}
     cfg.scheduler.mode = LauncherScheduler::Mode::kMulti;
     cfg.scheduler.threads = 2U;
 #ifdef VLINK_ENABLE_COROUTINE
+    CHECK(launcher.set_config(cfg));
+    mod.params_json = R"({"launcher_routines":{"on_proc":{"worker":-1,"priority":350}}})";
     CHECK(launcher.set_config(cfg));
 #else
     CHECK_FALSE(launcher.set_config(cfg));
@@ -243,6 +254,7 @@ module = [
     std::ofstream(dir.path / "a.toml") << "include=['b.toml']\n";
     std::ofstream(dir.path / "b.toml") << "overlay=['a.toml']\n";
     std::ofstream(dir.path / "unit.toml") << "module=[{name='one',lib='m'}]\n";
+    std::ofstream(dir.path / "dup.toml") << "module=[{name='one',lib='a'},{name='one',lib='b'}]\n";
     std::ofstream(dir.path / "bad.toml") << "[[module]]\nlib=42\nname='one'\n";
     Launcher launcher;
     std::string err;
@@ -253,6 +265,8 @@ module = [
     reject("include=['a.toml']");
     CHECK(err.find("cycle") != std::string::npos);
     reject("include=['unit.toml']\nmodule=[{name='one',lib='x'}]");
+    CHECK(err.find("Duplicate") != std::string::npos);
+    reject("include=['unit.toml']\noverlay=['dup.toml']");
     CHECK(err.find("Duplicate") != std::string::npos);
     reject("include=['unit.toml']\noverlay=['bad.toml']");
     CHECK(err.find("bad.toml:2") != std::string::npos);

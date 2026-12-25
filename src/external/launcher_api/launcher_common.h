@@ -1171,7 +1171,7 @@ inline bool launcher_valid_routines(const JsonT& params, const LauncherScheduler
           return false;
         }
       } else if (field.key() == "worker") {
-        if (value < 0 || value >= cfg.threads || !launcher_valid_routine_worker(cfg, value.template get<int>())) {
+        if (value < -1 || value > 64 || !launcher_valid_routine_worker(cfg, value.template get<int>())) {
           return false;
         }
       } else {

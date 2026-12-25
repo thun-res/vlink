@@ -223,6 +223,18 @@ static bool load_and_validate_manifest(const argparse::ArgumentParser& cmd, vlin
     }
   }
 
+  std::optional<bool> proxy_enabled;
+
+  if (run) {
+    if (cmd.get<bool>("--no-proxy")) {
+      proxy_enabled = false;
+    }
+
+    if (cmd.get<bool>("--use-iox")) {
+      proxy_enabled = true;
+    }
+  }
+
   auto apply = [&cmd, run](vlink::Launcher::Config& cfg) {
     if (run) {
       apply_transport_args(cmd, cfg.transport);
@@ -238,10 +250,10 @@ static bool load_and_validate_manifest(const argparse::ArgumentParser& cmd, vlin
     }
   };
 
-  return vlink::launcher_load_manifest(
-      launcher,
-      {cmd.get<std::string>("config"), cmd.get<std::vector<std::string>>("--overlay"), std::nullopt, env_keys},
-      std::move(apply), filter, &err, plan);
+  return vlink::launcher_load_manifest(launcher,
+                                       {cmd.get<std::string>("config"), cmd.get<std::vector<std::string>>("--overlay"),
+                                        std::nullopt, env_keys, proxy_enabled},
+                                       std::move(apply), filter, &err, plan);
 }
 
 static bool is_server_subcommand(std::string_view cmd) noexcept {
@@ -1813,13 +1825,19 @@ int main(int argc, char* argv[]) {
   if (role_filter != RoleFilter::kServer && program.is_subcommand_used(validate_cmd)) {
     const bool json_mode = validate_cmd.get<bool>("--json");
     const bool plain_mode = validate_cmd.get<bool>("--plain");
+    const bool deployment = validate_cmd.get<bool>("--deployment");
+
+    if (json_mode || deployment) {
+      vlink::Logger::set_console_level(json_mode ? vlink::Logger::kOff : vlink::Logger::kError);
+    }
+
     vlink::Launcher launcher;
     vlink::Launcher::Filter filter;
     std::vector<std::string> order;
     std::string err;
     std::vector<vlink::LauncherDagNode> nodes;
     vlink::LauncherPlan plan{&order, nullptr, &nodes};
-    plan.deployment = validate_cmd.get<bool>("--deployment");
+    plan.deployment = deployment;
 
     vlink::LauncherSharedHosts shared_hosts;
     plan.shared_hosts = &shared_hosts;
@@ -1837,7 +1855,6 @@ int main(int argc, char* argv[]) {
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
 
     if (plan.deployment) {
-      vlink::Logger::set_console_level(json_mode ? vlink::Logger::kOff : vlink::Logger::kError);
       std::vector<vlink::Launcher::DeploymentCheckItem> items;
       std::string deploy_err;
       const size_t failed_n = vlink::launcher_check_deployment(launcher.config(), filter, order, items, &deploy_err);

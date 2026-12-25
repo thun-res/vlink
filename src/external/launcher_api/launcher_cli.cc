@@ -554,7 +554,7 @@ void cli_print_box_header(std::string& out, std::string_view title, std::initial
     width = std::min(width, cli_panel_width(true));
   }
 
-  if (width <= 14U || (!colorize && width < title.size() + 14U)) {
+  if (width <= 14U || (!colorize && width < cli_display_width(title) + 14U)) {
     out += colorize ? cli_clip_plain(title, width) : title;
     out += '\n';
 
@@ -577,7 +577,7 @@ void cli_print_box_header(std::string& out, std::string_view title, std::initial
   for (const auto& line : lines) {
     out.append(accent).append("| ").append(reset);
 
-    if (!colorize || line.size() <= width - 2U) {
+    if (!colorize || cli_display_width(line) <= width - 2U) {
       out += line;
     } else if (line.find('\033') == std::string_view::npos) {
       out += cli_clip_plain(line, width - 2U);

@@ -472,6 +472,7 @@ struct LauncherManifestSource final {
   const std::vector<std::string>& overlays;
   std::optional<std::string_view> text;
   const std::vector<std::string>& inherited_env;
+  std::optional<bool> proxy_enabled;
 };
 
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT bool launcher_load_manifest(

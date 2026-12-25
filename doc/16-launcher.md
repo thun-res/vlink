@@ -783,7 +783,7 @@ Launcher 以 C++17 为基线。启用 `ENABLE_CXX_STD_20` 且工具链支持协�
 params = { launcher_routines = { report = { priority = 350, worker = 1 } } }
 ```
 
-调用 `ctx.spawn_routine("report", body, 200, 0)` 时，上述配置将优先级改为 350，指定编号为 1 的工作线程。未配置的字段沿用调用参数。优先级范围为 1–65535，`worker` 从 0 开始，C++ 默认值 -1 表示共享调度。工作线程编号属于模块所在的调度器，调度器分组仍由模块的 `scheduler_group` 决定。同一模块内，具名协程在退出前一直占用名称，包括收到取消请求后的清理阶段。未启用协程的构建会拒绝非空的 `launcher_routines`。
+调用 `ctx.spawn_routine("report", body, 200, 0)` 时，上述配置将优先级改为 350，指定编号为 1 的工作线程。未配置的字段沿用调用参数。优先级范围为 1–65535，`worker` 从 0 开始，`-1`（C++ 默认值，亦可在配置中显式指定）表示共享调度。工作线程编号属于模块所在的调度器，调度器分组仍由模块的 `scheduler_group` 决定。同一模块内，具名协程在退出前一直占用名称，包括收到取消请求后的清理阶段。未启用协程的构建会拒绝非空的 `launcher_routines`。
 
 `inspect` 显示配置覆盖项。`status --schedulers --json` 按需采集 `routines`，本地调度器与所有托管宿主共用 1024 条具名协程记录的上限。`routine_limit_reached` 为 `true` 表示快照已达上限，可能有遗漏。`--unit` 在采集后筛选。`top --schedulers` 达到上限时显示 `Routine limit reached`，按 `d` 查看快照中所选调度器历史等待最长的活动协程。
 
