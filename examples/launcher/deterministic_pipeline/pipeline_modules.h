@@ -44,7 +44,7 @@ class CameraDriverModule final : public vlink::LauncherModule {
     camera_ = vlink::Setter<uint64_t>::create_unique(ctx.resolve_url("intra://ad/camera/front#direct"));
 
     if (ctx.get_bool("replay", false)) {
-      input_ = vlink::Getter<uint64_t>::create_unique("intra://ad/replay#direct");
+      input_ = vlink::Getter<uint64_t>::create_unique(ctx.resolve_url("intra://ad/replay#direct"));
       return camera_->has_inited() && input_->has_inited();
     }
 

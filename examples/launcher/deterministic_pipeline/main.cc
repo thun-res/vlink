@@ -129,6 +129,7 @@ int main(int argc, char** argv) {
     if (reader) {
       if (!vlink::Serializer::deserialize(record.data, frame)) {
         std::cerr << "Expected a uint64_t frame ID at camera record " << count << "\n";
+        launcher.stop();
         return 1;
       }
 
@@ -152,11 +153,13 @@ int main(int argc, char** argv) {
 
   if (reader && reader->fail()) {
     std::cerr << "Failed to read bag '" << bag_path << "' after " << count << " camera records\n";
+    launcher.stop();
     return 1;
   }
 
   if (count == 0U) {
     std::cerr << "No Set frames for intra://ad/camera/front#direct in '" << bag_path << "'\n";
+    launcher.stop();
     return 1;
   }
 
