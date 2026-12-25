@@ -377,6 +377,8 @@ class VLinkConan(ConanFile):
             self.cpp_info.components["launcher_server"].defines = ["VLINK_ENABLE_LAUNCHER"]
             if self.settings.os in ["Linux", "FreeBSD"]:
                 self.cpp_info.components["launcher_server"].system_libs.append("dl")
+            elif self.settings.os == "Windows":
+                self.cpp_info.components["launcher_server"].system_libs.append("psapi")
             if not self.options.shared:
                 self.cpp_info.components["launcher_server"].defines.append("VLINK_LAUNCHER_SERVER_LIBRARY_STATIC")
             self.cpp_info.components["launcher_server"].set_property("cmake_target_name", "vlink::launcher_server")
