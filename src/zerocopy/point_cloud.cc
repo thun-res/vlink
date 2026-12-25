@@ -212,8 +212,6 @@ static void pc_convert_vertical(uint8_t* dst, const uint8_t* src, size_t count, 
 #define VLINK_POINT_CLOUD_NOINLINE
 #endif
 
-namespace {
-
 // PcVoxelSet
 struct PcVoxelSet final {
   static constexpr uint64_t kEmptyKey = UINT64_MAX;
@@ -341,8 +339,6 @@ struct PcVoxelSet final {
     }
   }
 };
-
-}  // namespace
 
 #undef VLINK_POINT_CLOUD_NOINLINE
 
