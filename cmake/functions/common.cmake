@@ -300,38 +300,25 @@ function(vlink_export project_name)
       DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${project_name}
       COMPONENT devel
     )
-    install(
-      TARGETS ${target}
-      EXPORT ${project_name}-targets
-      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
-      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT devel
-      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-              COMPONENT runtime
-              NAMELINK_COMPONENT ${_vlink_namelink_component}
-    )
-    install(
-      EXPORT ${project_name}-targets
-      NAMESPACE "${namespace}"
-      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${project_name}
-      COMPONENT devel
-    )
+    set(_vlink_export_name ${project_name}-targets)
   else()
-    install(
-      TARGETS ${target}
-      EXPORT ${project_name}-config
-      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
-      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT devel
-      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-              COMPONENT runtime
-              NAMELINK_COMPONENT ${_vlink_namelink_component}
-    )
-    install(
-      EXPORT ${project_name}-config
-      NAMESPACE "${namespace}"
-      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${project_name}
-      COMPONENT devel
-    )
+    set(_vlink_export_name ${project_name}-config)
   endif()
+  install(
+    TARGETS ${target}
+    EXPORT ${_vlink_export_name}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT devel
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            COMPONENT runtime
+            NAMELINK_COMPONENT ${_vlink_namelink_component}
+  )
+  install(
+    EXPORT ${_vlink_export_name}
+    NAMESPACE "${namespace}"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${project_name}
+    COMPONENT devel
+  )
   if("${project_name}" STREQUAL "${CMAKE_PROJECT_NAME}")
     if(EXISTS ${CMAKE_SOURCE_DIR}/cmake/functions)
       install(

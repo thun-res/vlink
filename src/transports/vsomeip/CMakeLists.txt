@@ -47,16 +47,6 @@ target_compile_definitions(
   PUBLIC "VLINK_SUPPORT_VSOMEIP"
 )
 
-# install
-install(
-  TARGETS ${PROJECT_NAME}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT devel
-  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-          COMPONENT runtime
-          NAMELINK_COMPONENT runtime
-)
-
 # etc
 if(EXISTS ${PROJECT_SOURCE_DIR}/etc)
   add_custom_command(

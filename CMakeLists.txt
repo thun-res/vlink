@@ -369,11 +369,9 @@ target_include_directories(
 )
 
 if(BUILD_SHARED_LIBS)
-  set(VLINK_APP_DEFINES)
   set(VLINK_LIB_DEFINES "VLINK_LIBRARY")
   target_compile_definitions(${PROJECT_NAME} PRIVATE ${VLINK_LIB_DEFINES})
 else()
-  set(VLINK_APP_DEFINES "VLINK_LIBRARY_STATIC")
   set(VLINK_LIB_DEFINES "VLINK_LIBRARY_STATIC")
   target_compile_definitions(${PROJECT_NAME} PUBLIC ${VLINK_LIB_DEFINES})
 endif()
@@ -434,22 +432,22 @@ target_link_libraries(
                           $<BUILD_INTERFACE:thirdparty::json> $<BUILD_INTERFACE:thirdparty::unordered_dense>
 )
 if(ENABLE_SECURITY)
-  target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto)
+  target_link_libraries(${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:OpenSSL::Crypto>)
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_ENABLE_SECURITY")
 endif()
 if(ENABLE_SQLITE)
   if(TARGET SQLite3::SQLite3)
-    target_link_libraries(${PROJECT_NAME} PRIVATE SQLite3::SQLite3)
+    target_link_libraries(${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:SQLite3::SQLite3>)
   elseif(TARGET SQLite::SQLite3)
-    target_link_libraries(${PROJECT_NAME} PRIVATE SQLite::SQLite3)
+    target_link_libraries(${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:SQLite::SQLite3>)
   endif()
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_ENABLE_SQLITE")
 endif()
 if(ENABLE_ZSTD)
   if(TARGET zstd::libzstd_shared)
-    target_link_libraries(${PROJECT_NAME} PRIVATE zstd::libzstd_shared)
+    target_link_libraries(${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:zstd::libzstd_shared>)
   elseif(TARGET zstd::libzstd_static)
-    target_link_libraries(${PROJECT_NAME} PRIVATE zstd::libzstd_static)
+    target_link_libraries(${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:zstd::libzstd_static>)
   endif()
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_ENABLE_ZSTD")
 endif()
@@ -462,14 +460,6 @@ if(ENABLE_LOG_BACKEND)
 endif()
 
 # install
-install(
-  TARGETS ${PROJECT_NAME}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT devel
-  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-          COMPONENT runtime
-          NAMELINK_COMPONENT devel
-)
 install(
   DIRECTORY ${PROJECT_SOURCE_DIR}/include/${CMAKE_PROJECT_NAME}
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
