@@ -31,6 +31,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include "../../webviz_app_utils.h"
+
 namespace vlink {
 namespace webviz {
 
@@ -474,44 +476,6 @@ bool FoxgloveParameters::encode_json_payload(const ParameterMap& state, Bytes& p
   auto json_text = root.dump();
   payload = Bytes::deep_copy(reinterpret_cast<const uint8_t*>(json_text.data()), json_text.size());
   return true;
-}
-
-static bool json_equal_unordered(const Json& lhs, const Json& rhs) {
-  if (lhs.type() != rhs.type()) {
-    return lhs == rhs;
-  }
-
-  if (lhs.is_object()) {
-    if (lhs.size() != rhs.size()) {
-      return false;
-    }
-
-    for (auto it = lhs.begin(); it != lhs.end(); ++it) {
-      const auto other = rhs.find(it.key());
-
-      if (other == rhs.end() || !json_equal_unordered(it.value(), other.value())) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  if (lhs.is_array()) {
-    if (lhs.size() != rhs.size()) {
-      return false;
-    }
-
-    for (size_t i = 0; i < lhs.size(); ++i) {
-      if (!json_equal_unordered(lhs[i], rhs[i])) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  return lhs == rhs;
 }
 
 std::vector<FoxgloveParameters::ParameterEntry> FoxgloveParameters::diff_states(const ParameterMap& old_state,

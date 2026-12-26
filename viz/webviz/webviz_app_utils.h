@@ -43,6 +43,44 @@
 namespace vlink {
 namespace webviz {
 
+inline bool json_equal_unordered(const nlohmann::ordered_json& lhs, const nlohmann::ordered_json& rhs) {
+  if (lhs.type() != rhs.type()) {
+    return lhs == rhs;
+  }
+
+  if (lhs.is_object()) {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+
+    for (auto it = lhs.begin(); it != lhs.end(); ++it) {
+      const auto other = rhs.find(it.key());
+
+      if (other == rhs.end() || !json_equal_unordered(it.value(), other.value())) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  if (lhs.is_array()) {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+
+    for (size_t i = 0; i < lhs.size(); ++i) {
+      if (!json_equal_unordered(lhs[i], rhs[i])) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  return lhs == rhs;
+}
+
 inline bool read_config_integer(const nlohmann::ordered_json& value, int& output) {
   if (!value.is_number_integer()) {
     return false;
