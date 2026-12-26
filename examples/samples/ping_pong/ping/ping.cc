@@ -30,19 +30,18 @@
 // scenario: characterising end-to-end latency of a candidate transport for a
 // given message size before committing it to a production data flow.
 
+#include <vlink/base/elapsed_timer.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/message_loop.h>
 #include <vlink/base/utils.h>
 #include <vlink/vlink.h>
 
-#include <atomic>
 #include <charconv>
-#include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "../ping_pong_common.h"
-
-using namespace std::chrono_literals;  // NOLINT(build/namespaces, google-build-using-namespace)
 
 static constexpr uint32_t kTestInterval = 1000U;
 
@@ -77,22 +76,19 @@ int main(int argc, char* argv[]) {
   // Inbound: echoed Bytes from the pong process.
   vlink::Subscriber<vlink::Bytes> sub(Common::get_pong_url());
 
-  // start_stamp is written from the timer thread (publisher side) and read from
-  // the subscriber's callback thread; an atomic time_point gives us a
-  // lock-free, tear-free hand-off across those two threads. steady_clock is
-  // chosen because it is monotonic -- system_clock can jump backwards on NTP
-  // sync and would produce spurious negative deltas.
-  std::atomic<std::chrono::steady_clock::time_point> start_stamp = std::chrono::steady_clock::now();
+  sub.listen([test_size](const vlink::Bytes& echo) {
+    uint64_t sent_us = 0;
 
-  // Subscriber callback: fires on the transport worker thread when pong echoes
-  // back. Half the RTT is only a one-way estimate and assumes symmetric
-  // network and host-processing paths.
-  sub.listen([&start_stamp](const vlink::Bytes&) {
-    auto duration =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_stamp.load());
-    // Round-trip / 2 = estimated one-way delay (ms), assuming symmetry.
-    double delay = duration.count() / 2000.0;
-    CLOG_D("Delay(ms) = %.3lf.", delay);
+    if (echo.size() != test_size || echo.size() < sizeof(sent_us)) {
+      return;
+    }
+
+    std::memcpy(&sent_us, echo.data(), sizeof(sent_us));
+    const auto now_us = vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMicro);
+
+    if (sent_us > 0 && sent_us <= now_us) {
+      CLOG_D("Delay(ms) = %.3lf.", (now_us - sent_us) / 2000.0);
+    }
   });
 
   // Pre-allocate the payload once. Bytes::create reserves the exact size up
@@ -100,8 +96,23 @@ int main(int argc, char* argv[]) {
   // with allocator noise.
   vlink::Bytes data = vlink::Bytes::create(test_size);
 
-  auto send_func = [&pub, &data, &start_stamp]() {
-    start_stamp = std::chrono::steady_clock::now();
+  if (data.size() != test_size) {
+    VLOG_E("Failed to allocate ping payload.");
+    return 1;
+  }
+
+  std::memset(data.data(), 0, data.size());
+
+  if (data.size() < sizeof(uint64_t)) {
+    VLOG_W("Payload too small for a timestamp. Latency reporting disabled.");
+  }
+
+  auto send_func = [&pub, &data]() {
+    if (data.size() >= sizeof(uint64_t)) {
+      const auto sent_us = vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMicro);
+      std::memcpy(data.data(), &sent_us, sizeof(sent_us));
+    }
+
     pub.publish(data);
   };
 

@@ -39,6 +39,7 @@
 #include <vlink/vlink.h>
 
 #include <chrono>
+#include <cstring>
 #include <thread>
 
 using namespace std::chrono_literals;  // NOLINT(build/namespaces, google-build-using-namespace)
@@ -67,8 +68,12 @@ int main() {
     if (req == vlink::Bytes{0x1, 0x2, 0x3}) {
       // Allocate a 1MB response buffer in one shot to avoid reallocations.
       resp = vlink::Bytes::create(1024 * 1024);
-      resp[0] = 0xA;                  // First byte marker.
-      resp[(1024 * 1024) - 1] = 0xB;  // Last byte marker -- proves full payload integrity.
+
+      if (!resp.empty()) {
+        std::memset(resp.data(), 0, resp.size());
+        resp[0] = 0xA;
+        resp[resp.size() - 1] = 0xB;
+      }
     }
   });
 
@@ -78,7 +83,7 @@ int main() {
   // Synchronous call: returns std::optional<Bytes>; empty on timeout or auth fail.
   auto resp = client.invoke(vlink::Bytes{0x1, 0x2, 0x3});
 
-  if (resp.has_value()) {
+  if (resp.has_value() && resp->size() == 1024 * 1024) {
     VLOG_I("Client invoke size:", resp.value().size());
     VLOG_I("Client invoke first:", +resp.value().data()[0]);
     VLOG_I("Client invoke last:", +resp.value().data()[(1024 * 1024) - 1]);
@@ -87,8 +92,6 @@ int main() {
   }
 
   // ======== Event model (Pub/Sub + custom key) ========
-  // Both ends share the exact same 16-byte key string -- AES-128 requires this
-  // length; mismatched lengths trigger decryption failure on the subscriber.
   vlink::Security::Config sub_sec_cfg;
   sub_sec_cfg.key = "custom-key-16b!!";
 

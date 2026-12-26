@@ -26,6 +26,11 @@ vlink::SecurityServer<vlink::Bytes, vlink::Bytes> server("shm://example_raw/meth
 server.listen([](const vlink::Bytes& req, vlink::Bytes& resp) {
   if (req == vlink::Bytes{0x1, 0x2, 0x3}) {
     resp = vlink::Bytes::create(1024 * 1024);
+    if (!resp.empty()) {
+      std::memset(resp.data(), 0, resp.size());
+      resp[0] = 0xA;
+      resp[resp.size() - 1] = 0xB;
+    }
   }
 });
 

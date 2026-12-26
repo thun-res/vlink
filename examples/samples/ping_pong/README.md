@@ -22,16 +22,30 @@ Ping 端（发送 + 测量）：
 vlink::Publisher<vlink::Bytes> pub(Common::get_ping_url());
 vlink::Subscriber<vlink::Bytes> sub(Common::get_pong_url());
 
-std::atomic<std::chrono::steady_clock::time_point> start = std::chrono::steady_clock::now();
-
-sub.listen([&start](const vlink::Bytes&) {
-  auto us = std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - start.load()).count();
-  CLOG_D("Delay(ms) = %.3lf.", us / 2000.0);  // RTT / 2 单向估计（假设路径对称）
+sub.listen([test_size](const vlink::Bytes& echo) {
+  uint64_t sent_us = 0;
+  if (echo.size() != test_size || echo.size() < sizeof(sent_us)) {
+    return;
+  }
+  std::memcpy(&sent_us, echo.data(), sizeof(sent_us));
+  const auto now_us = vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMicro);
+  if (sent_us > 0 && sent_us <= now_us) {
+    CLOG_D("Delay(ms) = %.3lf.", (now_us - sent_us) / 2000.0);
+  }
 });
 
-vlink::Bytes data = vlink::Bytes::create(test_size);  // 预分配一次，循环复用
-// Timer 每 1000ms：start = now(); pub.publish(data);
+vlink::Bytes data = vlink::Bytes::create(test_size);
+if (data.size() != test_size) {
+  return 1;
+}
+std::memset(data.data(), 0, data.size());
+auto send_func = [&pub, &data]() {  // Timer 每 1000ms 调用
+  if (data.size() >= sizeof(uint64_t)) {
+    const auto sent_us = vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kMicro);
+    std::memcpy(data.data(), &sent_us, sizeof(sent_us));
+  }
+  pub.publish(data);
+};
 ```
 
 Pong 端只需一行 echo：
@@ -40,7 +54,7 @@ Pong 端只需一行 echo：
 sub.listen([&pub](const vlink::Bytes& data) { pub.publish(data); });  // 原样回送
 ```
 
-`steady_clock` 单调，不受 NTP 跳变影响；`std::atomic<time_point>` 用于 Timer 线程写、回调线程读的安全交接。
+每包前 8 字节携带 Ping 端的单调时钟时间戳，回包乱序时仍可计算各自的 RTT。单向延迟按 RTT 的一半估算，假设双向路径对称。1–7 字节的小包仍按指定大小发送，不显示延迟。
 
 ## 🚀 运行与切换后端
 

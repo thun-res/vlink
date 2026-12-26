@@ -25,7 +25,7 @@
         <mxCell id="p2" value="Publisher&lt;Bytes&gt; pub(get_ping_url())&#10;Subscriber&lt;Bytes&gt; sub(get_pong_url())" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="60" y="208" width="340" height="50" as="geometry" />
         </mxCell>
-        <mxCell id="p3" value="start_stamp = steady_clock::now()&#10;( atomic timestamp )" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#ffffff;" vertex="1" parent="1">
+        <mxCell id="p3" value="if (test_size &gt;= 8)&#10;  write sent_us to first 8 bytes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#ffffff;" vertex="1" parent="1">
           <mxGeometry x="60" y="270" width="340" height="50" as="geometry" />
         </mxCell>
         <mxCell id="p4" value="pub.publish(data)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
@@ -34,7 +34,7 @@
         <mxCell id="p5" value="Timer t; t.attach(&amp;message_loop)&#10;t.set_interval(1000)&#10;t.set_loop_count(Timer::kInfinite)&#10;t.start(send_func)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e3f2fd;strokeColor=#1976d2;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="60" y="380" width="340" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="p6" value="sub.listen([&amp;](const Bytes&amp;){&#10;  auto rtt = now() - start_stamp.load();&#10;  delay_ms = rtt.count() / 2000.0;&#10;})" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#ffffff;" vertex="1" parent="1">
+        <mxCell id="p6" value="sub.listen([](const Bytes&amp; echo){&#10;  if (echo.size() &lt; 8) return;&#10;  read sent_us from echo&#10;  delay_ms = (now_us - sent_us) / 2000.0;&#10;})" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=#0d47a1;arcSize=10;strokeWidth=1.2;shadow=0;fontFamily=Courier New;fontSize=11;fontStyle=1;fontColor=#ffffff;" vertex="1" parent="1">
           <mxGeometry x="60" y="472" width="340" height="96" as="geometry" />
         </mxCell>
 
