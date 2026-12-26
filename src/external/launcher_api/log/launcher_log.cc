@@ -57,6 +57,14 @@ class LauncherLog final : public LoggerPluginInterface {
   VLINK_PLUGIN_REGISTER(LoggerPluginInterface)
 
  public:
+  ~LauncherLog() override {
+    loop_.reset();
+
+    if (publisher_) {
+      drain();
+    }
+  }
+
   bool init(std::string_view app_name) noexcept override {
     try {
       auto url = Helpers::trim_string(Utils::get_env("VLINK_LAUNCHER_LOG_URL"));
@@ -125,13 +133,17 @@ class LauncherLog final : public LoggerPluginInterface {
         large.assign(truncated);
       }
 
-      bool need_post = false;
-
       {
         std::lock_guard lock(mtx_);
 
         if VUNLIKELY (write_count_ >= kQueueCapacity) {
           return false;
+        }
+
+        if (write_count_ == 0U) {
+          if VUNLIKELY (!loop_->enqueue([this]() { drain(); })) {
+            return false;
+          }
         }
 
         auto& slot = write_buf_[write_count_++];
@@ -143,24 +155,6 @@ class LauncherLog final : public LoggerPluginInterface {
         } else {
           slot.text.assign(truncated);
         }
-
-        if (!drain_armed_) {
-          drain_armed_ = true;
-          need_post = true;
-        }
-      }
-
-      const bool posted = !need_post || loop_->enqueue([this]() { drain(); });
-
-      if VUNLIKELY (!posted) {
-        std::lock_guard lock(mtx_);
-
-        if (write_count_ == 1U) {
-          --write_count_;
-        }
-
-        drain_armed_ = false;
-        return false;
       }
 
       return true;
@@ -197,39 +191,35 @@ class LauncherLog final : public LoggerPluginInterface {
 
   void drain() noexcept {
     try {
-      while (true) {
-        size_t batch = 0U;
+      size_t batch = 0U;
 
-        {
-          std::lock_guard lock(mtx_);
+      {
+        std::lock_guard lock(mtx_);
 
-          if (write_count_ == 0U) {
-            drain_armed_ = false;
-            return;
-          }
-
-          write_buf_.swap(read_buf_);
-          batch = write_count_;
-          write_count_ = 0U;
+        if (write_count_ == 0U) {
+          return;
         }
 
-        for (size_t i = 0U; i < batch; ++i) {
-          auto& slot = read_buf_[i];
-          packet_.timestamp_ns = slot.timestamp_ns;
-          packet_.level = slot.level;
-          packet_.text.swap(slot.text);
-          publisher_->publish(packet_);
+        write_buf_.swap(read_buf_);
+        batch = write_count_;
+        write_count_ = 0U;
+      }
 
-          if VUNLIKELY (packet_.text.capacity() > kMaxRetainedCapacity) {
-            std::string shrunk;
-            shrunk.reserve(kSlotReserve);
-            packet_.text.swap(shrunk);
-          }
+      for (size_t i = 0U; i < batch; ++i) {
+        auto& slot = read_buf_[i];
+        packet_.timestamp_ns = slot.timestamp_ns;
+        packet_.level = slot.level;
+        packet_.text.swap(slot.text);
+        publisher_->publish(packet_);
+
+        if VUNLIKELY (packet_.text.capacity() > kMaxRetainedCapacity) {
+          std::string shrunk;
+          shrunk.reserve(kSlotReserve);
+          packet_.text.swap(shrunk);
         }
       }
     } catch (const std::exception&) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      std::lock_guard lock(mtx_);
-      drain_armed_ = false;
+      CLOG_E("LauncherLog: drain failed.");
     }
   }
 
@@ -239,7 +229,6 @@ class LauncherLog final : public LoggerPluginInterface {
   std::vector<LogEntry> write_buf_;
   std::vector<LogEntry> read_buf_;
   size_t write_count_{0U};
-  bool drain_armed_{false};
   std::optional<LogLoop> loop_;
 };
 

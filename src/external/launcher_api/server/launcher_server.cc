@@ -2525,11 +2525,12 @@ std::optional<Launcher::UnitStatus> Launcher::unit_status(std::string_view name)
   impl_->capture_unit_locked(unit, ElapsedTimer::get_cpu_timestamp(), *result);
 
   if (unit.runner_index < impl_->runners.size() && Helpers::has_startwith(unit.cached_host_key, kLauncherGroupPrefix)) {
-    const auto& indices = impl_->runners[unit.runner_index]->member_indices;
+    std::vector<size_t> ordered = impl_->runners[unit.runner_index]->member_indices;
+    std::sort(ordered.begin(), ordered.end());
     auto members = std::make_shared<std::vector<std::string>>();
-    members->reserve(indices.size());
+    members->reserve(ordered.size());
 
-    for (const size_t member_idx : indices) {
+    for (const size_t member_idx : ordered) {
       if (member_idx < impl_->units.size() && impl_->units[member_idx]->selected) {
         members->push_back(impl_->units[member_idx]->name);
       }

@@ -1091,8 +1091,19 @@ bool Launcher::Impl::stop_plugin_unit_phase1(size_t unit_idx, std::string* error
   const bool coros_drained = unit.ctx ? unit.ctx->drain_coroutines(phase_stop_ms()) : true;
 
   std::string stop_err;
-  const bool drained = ticks_drained && tasks_drained && coros_drained &&
-                       run_stop_hook(unit.scheduler.get(), *unit.module, *unit.ctx, phase_stop_ms(), stop_err);
+  bool drained = ticks_drained && tasks_drained && coros_drained;
+
+  if (drained) {
+    const uint32_t on_stop_ms = phase_stop_ms();
+
+    if (is_managed_host && on_stop_ms == 0U && unit.scheduler && unit.scheduler->is_running() &&
+        !unit.scheduler->loop().is_in_same_thread()) {
+      stop_err = "Module '" + unit.name + "' timed out before on_stop() within " + std::to_string(stop_ms) + "ms.";
+      drained = false;
+    } else {
+      drained = run_stop_hook(unit.scheduler.get(), *unit.module, *unit.ctx, on_stop_ms, stop_err);
+    }
+  }
 
   if (!drained && stop_err.empty()) {
     stop_err = "Module '" + unit.name + "' failed to drain in-flight tasks/timers/coroutines within " +
@@ -1476,10 +1487,18 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   int64_t host_handshake_ms = 0;
 
   if (is_host && start_timeout_ms > 0U) {
+    const bool shared_group = Helpers::has_startwith(runner.key, kLauncherGroupPrefix);
+    const auto* group = (shared_group && !runner.member_indices.empty())
+                            ? find_group_spec(config.modules[units[runner.member_indices.front()]->spec_index].group)
+                            : nullptr;
+    const uint32_t base_start_ms = (group != nullptr && group->policy.start_timeout_ms > 0U)
+                                       ? group->policy.start_timeout_ms
+                                       : config.start_timeout_ms;
+
     for (const size_t uidx : runner.member_indices) {
       const auto& mspec = config.modules[units[uidx]->spec_index];
       const uint32_t member_start_ms =
-          mspec.policy.start_timeout_ms > 0U ? mspec.policy.start_timeout_ms : start_timeout_ms;
+          mspec.policy.start_timeout_ms > 0U ? mspec.policy.start_timeout_ms : base_start_ms;
       host_handshake_ms += static_cast<int64_t>(member_start_ms);
 
       if (runner.member_indices.size() > 1U) {
