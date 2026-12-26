@@ -117,6 +117,7 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
         }
 
         NodeImpl* owner = nullptr;
+        uint64_t owner_token = 0U;
         NodeImpl::LoopGatePtr loop_gate;
         MessageLoop* message_loop = nullptr;
         bool matched_method = false;
@@ -124,7 +125,7 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
         bool suspended_method = false;
 
         traverse_req_resp_callback([this, &request, &known_method, &suspended_method, &matched_method, &message_loop,
-                                    &owner, &loop_gate](NodeImpl* impl, const auto& callback) {
+                                    &owner, &owner_token, &loop_gate](NodeImpl* impl, const auto& callback) {
           const auto* transport_ptr = impl->get_target_transport<VSomeipTransport>();
 
           if (transport_ptr->method != request->get_method()) {
@@ -155,6 +156,7 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
 
           if (message_loop) {
             owner = impl;
+            owner_token = get_impl_token(impl);
             loop_gate = impl->get_loop_gate();
             return;
           }
@@ -175,7 +177,8 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
 
         if (message_loop) {
           const bool posted = NodeImpl::post_to_loop_gate(
-              loop_gate, message_loop, [weak = weak_from_this(), request = request, owner, message_loop]() {
+              loop_gate, message_loop,
+              [weak = weak_from_this(), request = request, owner, owner_token, message_loop]() {
                 auto self = weak.lock();
 
                 if VUNLIKELY (!self) {
@@ -184,14 +187,15 @@ VSomeipServer::VSomeipServer(const VSomeipID& id) {
 
                 bool handled = false;
 
-                self->invoke_req_resp_callback(
-                    owner, [&self, message_loop, &handled, &request](NodeImpl* target, const auto& target_callback) {
-                      if VLIKELY (target->get_message_loop() == message_loop &&
-                                  !target->has_suspend.load(std::memory_order_acquire)) {
-                        handled = true;
-                        self->process_request(target, request, target_callback);
-                      }
-                    });
+                self->invoke_req_resp_callback(owner, [&self, owner_token, message_loop, &handled, &request](
+                                                          NodeImpl* target, const auto& target_callback) {
+                  if VLIKELY (self->get_impl_token(target) == owner_token &&
+                              target->get_message_loop() == message_loop &&
+                              !target->has_suspend.load(std::memory_order_acquire)) {
+                    handled = true;
+                    self->process_request(target, request, target_callback);
+                  }
+                });
 
                 if VUNLIKELY (!handled && request->get_message_type() == someip::message_type_e::MT_REQUEST &&
                               request->get_return_code() == someip::return_code_e::E_OK && self->runtime_ &&

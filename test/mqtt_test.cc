@@ -62,45 +62,7 @@ static bool is_mqtt_broker_available() {
   } while (0)
 
 TEST_SUITE("mqtt-init") {
-  TEST_CASE("transport defaults are set correctly") {
-    MESSAGE("[mqtt-init] transport defaults are set correctly");
-
-    MqttTransport transport("vehicle/speed");
-
-    CHECK(transport.address == "vehicle/speed");
-    CHECK(transport.event.empty());
-    CHECK(transport.domain == 0);
-    CHECK(transport.qos == 1);
-    CHECK(transport.fragment.empty());
-    CHECK(transport.get_transport_type() == TransportType::kMqtt);
-  }
-
-  TEST_CASE("transport accepts all fields") {
-    MESSAGE("[mqtt-init] transport accepts all fields");
-
-    MqttTransport transport("my/topic", "my_event", 2, 0, "tcp://broker:1883");
-
-    CHECK(transport.address == "my/topic");
-    CHECK(transport.event == "my_event");
-    CHECK(transport.domain == 2);
-    CHECK(transport.qos == 0);
-    CHECK(transport.fragment == "tcp://broker:1883");
-  }
-
-  TEST_CASE("transport equality compares all fields") {
-    MESSAGE("[mqtt-init] transport equality compares all fields");
-
-    MqttTransport a("addr1", "ev1", 0, 1, "");
-    MqttTransport b("addr1", "ev1", 0, 1, "");
-    MqttTransport c("addr2", "ev1", 0, 1, "");
-
-    CHECK(a == b);
-    CHECK(a != c);
-  }
-
   TEST_CASE("url parses for all impl types") {
-    MESSAGE("[mqtt-init] url parses for all impl types");
-
     Url url("mqtt://mqtt/init/parse1?event=ev1");
 
     CHECK(url.parse(kPublisher));
@@ -111,45 +73,7 @@ TEST_SUITE("mqtt-init") {
     CHECK(url.parse(kGetter));
   }
 
-  TEST_CASE("unknown impl type throws on parse") {
-    MESSAGE("[mqtt-init] unknown impl type throws on parse");
-
-    Url url("mqtt://mqtt/init/parse2");
-
-    CHECK_THROWS_AS(url.parse(kUnknownImplType), std::runtime_error);
-  }
-
-  TEST_CASE("invalid transport scheme throws on construction") { CHECK_THROWS(Publisher<int>("mqtt1://bad/url")); }
-
-  TEST_CASE("transport with negative domain is invalid") {
-    MESSAGE("[mqtt-init] transport with negative domain is invalid");
-
-    MqttTransport transport("addr");
-    transport.domain = -1;
-
-    CHECK(!transport.is_valid());
-  }
-
-  TEST_CASE("transport with qos above 2 is invalid") {
-    MESSAGE("[mqtt-init] transport with qos above 2 is invalid");
-
-    MqttTransport transport("addr");
-    transport.qos = 3;
-
-    CHECK(!transport.is_valid());
-  }
-
-  TEST_CASE("transport with empty address is invalid") {
-    MESSAGE("[mqtt-init] transport with empty address is invalid");
-
-    MqttTransport transport("");
-
-    CHECK(!transport.is_valid());
-  }
-
   TEST_CASE("transport is valid for all qos levels 0 to 2") {
-    MESSAGE("[mqtt-init] transport is valid for all qos levels 0 to 2");
-
     for (int q = 0; q <= 2; ++q) {
       MqttTransport transport("addr", "", 0, q);
 
@@ -158,8 +82,6 @@ TEST_SUITE("mqtt-init") {
   }
 
   TEST_CASE("global and node mqtt properties resolve precedence and defaults") {
-    MESSAGE("[mqtt-init] global and node mqtt properties resolve precedence and defaults");
-
     struct GlobalPropertyGuard final {
       std::string prev_domain;
       std::string prev_qos;
@@ -484,8 +406,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("bytes payload is delivered to subscriber") {
-    MESSAGE("[mqtt-pubsub] bytes payload is delivered to subscriber");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<bool> received{false};
@@ -512,8 +432,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("string payload round trips correctly") {
-    MESSAGE("[mqtt-pubsub] string payload round trips correctly");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<bool> received{false};
@@ -535,8 +453,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("integer payload round trips correctly") {
-    MESSAGE("[mqtt-pubsub] integer payload round trips correctly");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> captured{0};
@@ -558,8 +474,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("all published messages are received") {
-    MESSAGE("[mqtt-pubsub] all published messages are received");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count{0};
@@ -586,8 +500,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
-    MESSAGE("[mqtt-pubsub] multiple subscribers each receive all messages");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count1{0};
@@ -622,8 +534,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("force publish succeeds without subscribers") {
-    MESSAGE("[mqtt-pubsub] force publish succeeds without subscribers");
-
     MQTT_REQUIRE_BROKER();
 
     Publisher<Bytes> pub(MqttTransport("mqtt/evt/force1", "data"));
@@ -635,6 +545,11 @@ TEST_SUITE("mqtt-pubsub") {
 }
 
 TEST_SUITE("mqtt-method") {
+  TEST_CASE("queued requests cannot cross a server restart") {
+    MQTT_REQUIRE_BROKER();
+    common_test::check_server_restart(MqttTransport("mqtt/mth/server_restart", "call"));
+  }
+
   TEST_CASE("queued replies cannot cross a client restart") {
     MQTT_REQUIRE_BROKER();
     common_test::check_client_restart(MqttTransport("mqtt/mth/client_restart", "call"));
@@ -700,35 +615,23 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("fire and forget send increments server counter") {
-    MESSAGE("[mqtt-method] fire and forget send increments server counter");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> counter{0};
 
     Server<std::string> server(MqttTransport("mqtt/mth/send1", "req"));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
+    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
 
     Client<std::string> client("mqtt://mqtt/mth/send1?event=req");
-    CHECK(client.wait_for_connected(1s));
-    CHECK(client.is_connected());
+    REQUIRE(client.wait_for_connected(1s));
 
-    CHECK(client.send("fire1"));
-    std::this_thread::sleep_for(100ms);
-    CHECK(counter.load() == 1);
-
-    CHECK(client.send("fire2"));
-    std::this_thread::sleep_for(100ms);
-    CHECK(counter.load() == 2);
+    for (int i = 1; i <= 2; ++i) {
+      REQUIRE(client.send("fire" + std::to_string(i)));
+      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
+    }
   }
 
   TEST_CASE("invoke returns correct response for all overloads") {
-    MESSAGE("[mqtt-method] invoke returns correct response for all overloads");
-
     MQTT_REQUIRE_BROKER();
 
     Server<std::string, std::string> server(MqttTransport("mqtt/mth/invoke1", "req"));
@@ -783,8 +686,6 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("deferred reply is delivered via async invoke") {
-    MESSAGE("[mqtt-method] deferred reply is delivered via async invoke");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<uint64_t> saved_id{0};
@@ -811,8 +712,6 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("async callback receives the response") {
-    MESSAGE("[mqtt-method] async callback receives the response");
-
     MQTT_REQUIRE_BROKER();
 
     Server<std::string, std::string> server(MqttTransport("mqtt/mth/cb1", "req"));
@@ -862,39 +761,17 @@ TEST_SUITE("mqtt-field") {
   }
 
   TEST_CASE("setter and getter exchange values") {
-    MESSAGE("[mqtt-field] setter and getter exchange values");
-
     MQTT_REQUIRE_BROKER();
 
-    SUBCASE("polling get") {
+    SUBCASE("wait for the first value and read it") {
       Setter<Bytes> setter(MqttTransport("mqtt/fld/poll1", "val"));
       Getter<Bytes> getter("mqtt://mqtt/fld/poll1?event=val");
 
-      setter.set(Bytes{0xAA, 0xBB, 0xCC});
-      std::this_thread::sleep_for(100ms);
-
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      REQUIRE(v->size() == 3u);
-      CHECK((*v)[0] == 0xAA);
-      CHECK((*v)[2] == 0xCC);
-    }
-
-    SUBCASE("wait for value") {
-      Setter<Bytes> setter(MqttTransport("mqtt/fld/wait1", "val"));
-      Getter<Bytes> getter("mqtt://mqtt/fld/wait1?event=val");
-
-      std::thread writer([&] {
-        std::this_thread::sleep_for(50ms);
-        setter.set(Bytes{0x12, 0x34});
-      });
-
-      CHECK(getter.wait_for_value(1s));
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      CHECK((*v)[0] == 0x12);
-
-      writer.join();
+      CHECK_FALSE(getter.get().has_value());
+      const Bytes payload{0xAA, 0xBB, 0xCC};
+      setter.set(payload);
+      REQUIRE(getter.wait_for_value(1s));
+      CHECK(getter.get() == payload);
     }
 
     SUBCASE("listen callback is invoked on set") {
@@ -914,36 +791,11 @@ TEST_SUITE("mqtt-field") {
 
       CHECK(common_test::wait_until([&notified] { return notified.load(std::memory_order_acquire); }, 3s));
     }
-
-    SUBCASE("change reporting suppresses duplicate values") {
-      std::atomic<int> cb_count{0};
-
-      Setter<Bytes> setter(MqttTransport("mqtt/fld/cr1", "val"));
-      Getter<Bytes> getter("mqtt://mqtt/fld/cr1?event=val");
-
-      getter.set_change_reporting(true);
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        cb_count.fetch_add(1, std::memory_order_relaxed);
-      });
-
-      std::this_thread::sleep_for(50ms);
-
-      setter.set(Bytes{0x77});
-      std::this_thread::sleep_for(50ms);
-      setter.set(Bytes{0x77});
-      std::this_thread::sleep_for(50ms);
-
-      CHECK(cb_count.load() <= 1);
-    }
   }
 }
 
 TEST_SUITE("mqtt-qos") {
   TEST_CASE("latency and loss tracking can be enabled and disabled") {
-    MESSAGE("[mqtt-qos] latency and loss tracking can be enabled and disabled");
-
     MQTT_REQUIRE_BROKER();
 
     Publisher<int> pub(MqttTransport("mqtt/lat/sub1", "data"));
@@ -964,31 +816,16 @@ TEST_SUITE("mqtt-qos") {
     REQUIRE(getter.init());
     CHECK(sub.is_latency_and_lost_enabled());
 
-    std::atomic<int> count{0};
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count.load() > 0);
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(1s));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&sub] { return sub.get_lost().total > 0U; }, 3s));
     CHECK(sub.get_latency() >= 0);
-    const auto lost = sub.get_lost();
-    CHECK(lost.total > 0U);
     CHECK(peer.get_latency() == 0);
     CHECK(peer.get_lost().total == 0U);
     CHECK(getter.get_latency() == 0);
     CHECK(getter.get_lost().total == 0U);
-    CHECK(lost.total >= lost.lost);
+    CHECK_EQ(sub.get_lost().lost, 0U);
 
     sub.set_latency_and_lost_enabled(false);
     CHECK(!sub.is_latency_and_lost_enabled());
@@ -997,8 +834,6 @@ TEST_SUITE("mqtt-qos") {
 
 TEST_SUITE("mqtt-pubsub") {
   TEST_CASE("dynamic data payload is delivered correctly") {
-    MESSAGE("[mqtt-pubsub] dynamic data payload is delivered correctly");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<bool> received{false};
@@ -1019,12 +854,11 @@ TEST_SUITE("mqtt-pubsub") {
     CHECK(pub.publish(d));
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK(captured.get_type() == "int");
     CHECK(captured.as<int>() == 321);
   }
 
   TEST_CASE("each node has a distinct abstract node pointer") {
-    MESSAGE("[mqtt-pubsub] each node has a distinct abstract node pointer");
-
     MQTT_REQUIRE_BROKER();
 
     Publisher<int> pub1(MqttTransport("mqtt/id/p1", "data"));
@@ -1040,8 +874,6 @@ TEST_SUITE("mqtt-pubsub") {
 
 TEST_SUITE("mqtt-pubsub") {
   TEST_CASE("concurrent 4 publishers 4 subscribers deliver all messages") {
-    MESSAGE("[mqtt-pubsub] concurrent 4 publishers 4 subscribers deliver all messages");
-
     MQTT_REQUIRE_BROKER();
 
     static constexpr int kPubs = 4;
@@ -1104,8 +936,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("subscriber created before publisher receives messages") {
-    MESSAGE("[mqtt-pubsub] subscriber created before publisher receives messages");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count{0};
@@ -1132,8 +962,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
-    MESSAGE("[mqtt-pubsub] publisher destroyed mid flight does not crash subscriber");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count{0};
@@ -1160,8 +988,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("large payload round trips correctly") {
-    MESSAGE("[mqtt-pubsub] large payload round trips correctly");
-
     MQTT_REQUIRE_BROKER();
 
     static constexpr size_t k1KB = 1024;
@@ -1242,8 +1068,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("independent subscribers share retained packet across sbo and heap payloads") {
-    MESSAGE("[mqtt-pubsub] independent subscribers share retained packet across sbo and heap payloads");
-
     MQTT_REQUIRE_BROKER();
 
     const std::string pid_suffix = Utils::get_pid_str();
@@ -1358,9 +1182,7 @@ TEST_SUITE("mqtt-pubsub") {
     CHECK(second_loop_captured == payload);
   }
 
-  TEST_CASE("retained publish delivers cached message to late subscriber with session options") {
-    MESSAGE("[mqtt-pubsub] retained publish delivers cached message to late subscriber with session options");
-
+  TEST_CASE("retained publish delivers cached message to late getter with session options") {
     MQTT_REQUIRE_BROKER();
 
     const std::string run_id = Utils::get_pid_str() + "_" + Uuid::generate_random().to_compact_string().substr(0, 8);
@@ -1397,24 +1219,12 @@ TEST_SUITE("mqtt-pubsub") {
       }
     } clear_guard{topic};
 
-    std::atomic<bool> received{false};
-    std::promise<Bytes> retained_promise;
-    auto retained_future = retained_promise.get_future();
-
-    Subscriber<Bytes> late_sub(MqttTransport(topic, "data", 0, 1));
-    REQUIRE(late_sub.listen([&](const Bytes& data) {
-      if (!received.exchange(true, std::memory_order_relaxed)) {
-        retained_promise.set_value(data);
-      }
-    }));
-
-    REQUIRE(retained_future.wait_for(5s) == std::future_status::ready);
-    CHECK(retained_future.get() == payload);
+    Getter<Bytes> late_getter(MqttTransport(topic, "data", 0, 1));
+    REQUIRE(late_getter.wait_for_value(5s));
+    CHECK(late_getter.get() == payload);
   }
 
   TEST_CASE("raw fragment bypasses mqtt header for pubsub and field") {
-    MESSAGE("[mqtt-pubsub] raw fragment bypasses mqtt header for pubsub and field");
-
     MQTT_REQUIRE_BROKER();
 
     const std::string run_id = Utils::get_pid_str() + "_" + Uuid::generate_random().to_compact_string().substr(0, 8);
@@ -1586,10 +1396,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("current_message_info exposes matched topic and native flags across sync, loop, retained and rpc") {
-    MESSAGE(
-        "[mqtt-pubsub] current_message_info exposes matched topic and native flags across sync, loop, retained and "
-        "rpc");
-
     MQTT_REQUIRE_BROKER();
 
     CHECK(MqttTransport::current_message_info() == nullptr);
@@ -1773,8 +1579,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is delivered and size is zero") {
-    MESSAGE("[mqtt-pubsub] empty bytes payload is delivered and size is zero");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<bool> received{false};
@@ -1796,8 +1600,6 @@ TEST_SUITE("mqtt-pubsub") {
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
-    MESSAGE("[mqtt-pubsub] re-subscription after unlisten receives fresh messages");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count{0};
@@ -1834,8 +1636,6 @@ TEST_SUITE("mqtt-pubsub") {
 
 TEST_SUITE("mqtt-qos") {
   TEST_CASE("qos level 0 best effort delivers messages") {
-    MESSAGE("[mqtt-qos] qos level 0 best effort delivers messages");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count{0};
@@ -1860,8 +1660,6 @@ TEST_SUITE("mqtt-qos") {
   }
 
   TEST_CASE("qos level 1 at least once delivers messages") {
-    MESSAGE("[mqtt-qos] qos level 1 at least once delivers messages");
-
     MQTT_REQUIRE_BROKER();
 
     std::atomic<int> count{0};
@@ -1886,8 +1684,6 @@ TEST_SUITE("mqtt-qos") {
   }
 
   TEST_CASE("qos level 2 exactly once delivers messages") {
-    MESSAGE("[mqtt-qos] qos level 2 exactly once delivers messages");
-
     MQTT_REQUIRE_BROKER();
 
     const MqttTransport transport("mqtt/qos/exactlyonce1", "data", 0, 2);
@@ -1917,8 +1713,6 @@ TEST_SUITE("mqtt-qos") {
 
 TEST_SUITE("mqtt-method") {
   TEST_CASE("invoke times out when no server is present") {
-    MESSAGE("[mqtt-method] invoke times out when no server is present");
-
     MQTT_REQUIRE_BROKER();
 
     Client<std::string, std::string> client("mqtt://mqtt/timeout/noserver1?event=req");
@@ -1928,8 +1722,6 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("sync invoke interrupted by concurrent deinit exits safely") {
-    MESSAGE("[mqtt-method] sync invoke interrupted by concurrent deinit exits safely");
-
     MQTT_REQUIRE_BROKER();
 
     const std::string topic = "mqtt/timeout/deinit_" + Utils::get_pid_str();
@@ -1961,8 +1753,6 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("concurrent client invocations return correct responses") {
-    MESSAGE("[mqtt-method] concurrent client invocations return correct responses");
-
     MQTT_REQUIRE_BROKER();
 
     Server<std::string, std::string> server(MqttTransport("mqtt/cc/invoke1", "req"));
@@ -2004,8 +1794,6 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("server replying with empty body is handled correctly") {
-    MESSAGE("[mqtt-method] server replying with empty body is handled correctly");
-
     MQTT_REQUIRE_BROKER();
 
     Server<std::string, std::string> server(MqttTransport("mqtt/empty/reply1", "req"));
@@ -2024,8 +1812,6 @@ TEST_SUITE("mqtt-method") {
   }
 
   TEST_CASE("large payload async invoke preserves server and client loops") {
-    MESSAGE("[mqtt-method] large payload async invoke preserves server and client loops");
-
     MQTT_REQUIRE_BROKER();
 
     const std::string pid_suffix = Utils::get_pid_str();
@@ -2110,314 +1896,58 @@ TEST_SUITE("mqtt-method") {
   }
 }
 
-TEST_SUITE("mqtt-field") {
-  TEST_CASE("concurrent setter and getter race does not corrupt data") {
-    MESSAGE("[mqtt-field] concurrent setter and getter race does not corrupt data");
-
-    MQTT_REQUIRE_BROKER();
-
-    Setter<int> setter(MqttTransport("mqtt/fld/race1", "val"));
-    Getter<int> getter("mqtt://mqtt/fld/race1?event=val");
-
-    std::atomic<bool> stop{false};
-
-    std::thread writer([&] {
-      for (int i = 0; !stop.load(std::memory_order_relaxed); ++i) {
-        setter.set(i % 1000);
-        std::this_thread::sleep_for(10ms);
-      }
-    });
-
-    std::this_thread::sleep_for(300ms);
-    stop.store(true, std::memory_order_relaxed);
-    writer.join();
-
-    auto v = getter.get();
-
-    if (v.has_value()) {
-      CHECK(v.value() >= 0);
-      CHECK(v.value() < 1000);
-    }
-  }
-
-  TEST_CASE("getter returns empty optional before first set") {
-    MESSAGE("[mqtt-field] getter returns empty optional before first set");
-
-    MQTT_REQUIRE_BROKER();
-
-    Getter<int> getter("mqtt://mqtt/fld/noset1?event=val");
-
-    std::this_thread::sleep_for(100ms);
-    auto v = getter.get();
-
-    CHECK_FALSE(v.has_value());
-  }
-
-  TEST_CASE("late getter receives cached value after setter set") {
-    MESSAGE("[mqtt-field] late getter receives cached value after setter set");
-
-    MQTT_REQUIRE_BROKER();
-
-    Setter<Bytes> setter(MqttTransport("mqtt/fld/late1", "val"));
-    setter.set(Bytes{0xBE, 0xEF});
-    std::this_thread::sleep_for(200ms);
-
-    Getter<Bytes> late_getter("mqtt://mqtt/fld/late1?event=val");
-
-    if (late_getter.wait_for_value(1s)) {
-      auto v = late_getter.get();
-      REQUIRE(v.has_value());
-      CHECK((*v)[0] == 0xBE);
-    }
-  }
-}
-
 #ifdef VLINK_TEST_SUPPORT_SECURITY
 #include "./security_test_helpers.h"
 
 TEST_SUITE("mqtt-security") {
   TEST_CASE("encrypted bytes payload is delivered to subscriber") {
-    MESSAGE("[mqtt-security] encrypted bytes payload is delivered to subscriber");
-
     MQTT_REQUIRE_BROKER();
-
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    SecurityPublisher<Bytes> pub("mqtt://mqtt/sec/enc1?event=data");
-
-    SecuritySubscriber<Bytes> sub("mqtt://mqtt/sec/enc1?event=data");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    Bytes payload{0x4D, 0x51, 0x54};
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    CHECK(captured == payload);
+    vlink_test_sec::check_encrypted_delivery("mqtt://mqtt/sec/enc1?event=data", Bytes{0x4D, 0x51, 0x54});
   }
 
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via mqtt") {
-    MESSAGE("[mqtt-security] asymmetric rsa-oaep encrypted bytes round trip via mqtt");
-
     MQTT_REQUIRE_BROKER();
 
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-
-      SecurityPublisher<Bytes> pub("mqtt://mqtt/sec/rsa1?event=data", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("mqtt://mqtt/sec/rsa1?event=data", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0xAA, 0xBB, 0xCC});
-
-        CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
-
-        REQUIRE_EQ(captured.size(), 3u);
-        CHECK_EQ(captured[0], 0xAAu);
-        CHECK_EQ(captured[2], 0xCCu);
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_rsa_delivery("mqtt://mqtt/sec/rsa1?event=data");
   }
 
   TEST_CASE("asymmetric mismatched private key fails to decrypt over mqtt") {
-    MESSAGE("[mqtt-security] asymmetric mismatched private key fails to decrypt over mqtt");
-
     MQTT_REQUIRE_BROKER();
 
-    try {
-      const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
-      const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp1.public_pem.empty() || kp2.private_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp1.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp2.private_pem;
-
-      SecurityPublisher<Bytes> pub("mqtt://mqtt/sec/rsa_mm1?event=data", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("mqtt://mqtt/sec/rsa_mm1?event=data", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        (void)data;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x01, 0x02, 0x03});
-
-        CHECK_FALSE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_mismatched_private_key("mqtt://mqtt/sec/rsa_mm1?event=data");
   }
 }
 #endif  // VLINK_TEST_SUPPORT_SECURITY
-
-namespace {
-
-struct MqttCustomMsg {
-  int id{0};
-  std::string label;
-
-  void operator>>(vlink::Bytes& out) const {
-    std::string s = std::to_string(id) + "|" + label;
-    out = vlink::Bytes::deep_copy(reinterpret_cast<const uint8_t*>(s.data()), s.size());
-  }
-
-  void operator<<(const vlink::Bytes& in) {
-    std::string s(reinterpret_cast<const char*>(in.data()), in.size());
-    auto p = s.find('|');
-    id = std::stoi(s.substr(0, p));
-    label = s.substr(p + 1);
-  }
-};
-
-}  // namespace
-
-TEST_SUITE("mqtt-custom") {
-  TEST_CASE("custom type round trips id and label") {
-    MESSAGE("[mqtt-custom] custom type round trips id and label");
-
-    try {
-      MQTT_REQUIRE_BROKER();
-
-      std::atomic<bool> received{false};
-      MqttCustomMsg captured{};
-
-      Publisher<MqttCustomMsg> pub(MqttTransport("mqtt/cust/basic", "data"));
-      Subscriber<MqttCustomMsg> sub("mqtt://mqtt/cust/basic?event=data");
-
-      sub.listen([&](const MqttCustomMsg& m) {
-        captured = m;
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      MqttCustomMsg msg;
-      msg.id = 21;
-      msg.label = "mqtt_custom";
-      CHECK(pub.publish(msg));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured.id, 21);
-      CHECK_EQ(captured.label, "mqtt_custom");
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("serializer detects custom type as kCustomType") {
-    MESSAGE("[mqtt-custom] serializer detects custom type as kCustomType");
-
-    static constexpr auto kType = Serializer::get_type_of<MqttCustomMsg>();
-    CHECK_EQ(kType, Serializer::kCustomType);
-  }
-}
 
 #if defined(VLINK_TEST_SUPPORT_FLATBUFFERS)
 
 TEST_SUITE("mqtt-flatbuffers") {
   TEST_CASE("flatbuffers message round trips through mqtt transport") {
-    MESSAGE("[mqtt-flatbuffers] flatbuffers message round trips through mqtt transport");
+    MQTT_REQUIRE_BROKER();
 
-    try {
-      MQTT_REQUIRE_BROKER();
+    std::atomic<bool> received{false};
+    uint32_t captured_type = 0;
+    std::string captured_value;
 
-      std::atomic<bool> received{false};
-      uint32_t captured_type = 0;
-      std::string captured_value;
+    Publisher<fbs::MessageT> pub(MqttTransport("mqtt/fbs/rt", "data"));
+    Subscriber<fbs::MessageT> sub("mqtt://mqtt/fbs/rt?event=data");
 
-      Publisher<fbs::MessageT> pub(MqttTransport("mqtt/fbs/rt", "data"));
-      Subscriber<fbs::MessageT> sub("mqtt://mqtt/fbs/rt?event=data");
+    sub.listen([&](const fbs::MessageT& m) {
+      captured_type = m.type;
+      captured_value = m.value;
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const fbs::MessageT& m) {
-        captured_type = m.type;
-        captured_value = m.value;
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(1s));
 
-      CHECK(pub.wait_for_subscribers(1s));
+    fbs::MessageT msg;
+    msg.type = 8u;
+    msg.value = "mqtt_fbs_rt";
+    CHECK(pub.publish(msg));
 
-      fbs::MessageT msg;
-      msg.type = 8u;
-      msg.value = "mqtt_fbs_rt";
-      CHECK(pub.publish(msg));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured_type, 8u);
-      CHECK_EQ(captured_value, "mqtt_fbs_rt");
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("multiple subscribers receive flatbuffers message via mqtt") {
-    MESSAGE("[mqtt-flatbuffers] multiple subscribers receive flatbuffers message via mqtt");
-
-    try {
-      MQTT_REQUIRE_BROKER();
-
-      std::atomic<int> count{0};
-
-      Publisher<fbs::MessageT> pub(MqttTransport("mqtt/fbs/multi", "data"));
-      Subscriber<fbs::MessageT> sub1("mqtt://mqtt/fbs/multi?event=data");
-      Subscriber<fbs::MessageT> sub2("mqtt://mqtt/fbs/multi?event=data");
-
-      auto cb = [&](const fbs::MessageT& m) {
-        (void)m;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      };
-      sub1.listen(cb);
-      sub2.listen(cb);
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      fbs::MessageT msg;
-      msg.type = 1u;
-      msg.value = "mqtt_fbs_multi";
-      pub.publish(msg);
-
-      std::this_thread::sleep_for(300ms);
-      CHECK(count.load() >= 2);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK_EQ(captured_type, 8u);
+    CHECK_EQ(captured_value, "mqtt_fbs_rt");
   }
 }
 
@@ -2425,106 +1955,34 @@ TEST_SUITE("mqtt-flatbuffers") {
 
 #include "./zerocopy/raw_data.h"
 
-TEST_SUITE("mqtt-dynamicdata") {
-  TEST_CASE("type tag and string payload survive mqtt wire transport") {
-    MESSAGE("[mqtt-dynamicdata] type tag and string payload survive mqtt wire transport");
-
-    MQTT_REQUIRE_BROKER();
-
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
-
-      Publisher<DynamicData> pub(MqttTransport("mqtt/dyn2/str", "data"));
-      Subscriber<DynamicData> sub("mqtt://mqtt/dyn2/str?event=data");
-
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      DynamicData d;
-      d.load("mqtt_str", std::string("hello_mqtt"));
-      CHECK(pub.publish(d));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK(captured.get_type() == "mqtt_str");
-      CHECK(captured.as<std::string>() == "hello_mqtt");
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("two subscribers each receive the dynamicdata message") {
-    MESSAGE("[mqtt-dynamicdata] two subscribers each receive the dynamicdata message");
-
-    MQTT_REQUIRE_BROKER();
-
-    try {
-      std::atomic<int> count{0};
-
-      Publisher<DynamicData> pub(MqttTransport("mqtt/dyn2/multi", "data"));
-      Subscriber<DynamicData> sub1("mqtt://mqtt/dyn2/multi?event=data");
-      Subscriber<DynamicData> sub2("mqtt://mqtt/dyn2/multi?event=data");
-
-      auto cb = [&](const DynamicData& d) {
-        (void)d;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      };
-      sub1.listen(cb);
-      sub2.listen(cb);
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      DynamicData d;
-      d.load("mcast", 1);
-      CHECK(pub.publish(d));
-
-      std::this_thread::sleep_for(300ms);
-      CHECK(count.load() >= 2);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-}
-
 TEST_SUITE("mqtt-zerocopy") {
   TEST_CASE("rawdata round trip preserves header seq over mqtt") {
-    MESSAGE("[mqtt-zerocopy] rawdata round trip preserves header seq over mqtt");
-
     MQTT_REQUIRE_BROKER();
 
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::RawData captured;
+    std::atomic<bool> received{false};
+    zerocopy::RawData captured;
 
-      Publisher<zerocopy::RawData> pub(MqttTransport("mqtt/zc/raw1", "data"));
-      Subscriber<zerocopy::RawData> sub("mqtt://mqtt/zc/raw1?event=data");
+    Publisher<zerocopy::RawData> pub(MqttTransport("mqtt/zc/raw1", "data"));
+    Subscriber<zerocopy::RawData> sub("mqtt://mqtt/zc/raw1?event=data");
 
-      sub.listen([&](const zerocopy::RawData& d) {
-        captured.deep_copy(d);
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const zerocopy::RawData& d) {
+      captured.deep_copy(d);
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
+    CHECK(pub.wait_for_subscribers(1s));
 
-      zerocopy::RawData rd;
-      rd.header.seq = 5;
-      rd.create(2);
-      const_cast<uint8_t*>(rd.data())[0] = 0x11;
-      const_cast<uint8_t*>(rd.data())[1] = 0x22;
-      CHECK(pub.publish(rd));
+    zerocopy::RawData rd;
+    rd.header.seq = 5;
+    rd.create(2);
+    const_cast<uint8_t*>(rd.data())[0] = 0x11;
+    const_cast<uint8_t*>(rd.data())[1] = 0x22;
+    CHECK(pub.publish(rd));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      REQUIRE_EQ(captured.size(), 2u);
-      CHECK_EQ(captured.header.seq, 5u);
-      CHECK_EQ(captured.data()[0], 0x11u);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    REQUIRE_EQ(captured.size(), 2u);
+    CHECK_EQ(captured.header.seq, 5u);
+    CHECK_EQ(captured.data()[0], 0x11u);
   }
 }
 

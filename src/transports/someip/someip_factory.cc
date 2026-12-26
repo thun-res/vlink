@@ -54,9 +54,7 @@
 #include "./base/condition_variable.h"
 #include "./base/functional.h"
 #include "./base/helpers.h"
-#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
 #include "./base/memory_resource.h"
-#endif
 #include "./base/message_loop.h"
 #include "./base/thread_pool.h"
 #include "./base/timer.h"
@@ -2614,13 +2612,14 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
   std::optional<someip::Message> pending_response;
   NodeImpl* owner = nullptr;
+  uint64_t owner_token = 0U;
   NodeImpl::LoopGatePtr loop_gate;
   MessageLoop* message_loop = nullptr;
   bool matched_method = false;
   bool suspended_method = false;
 
-  traverse_req_resp_callback([this, received, &pending_response, &owner, &loop_gate, &message_loop, &matched_method,
-                              &suspended_method](NodeImpl* impl, const auto& callback) {
+  traverse_req_resp_callback([this, received, &pending_response, &owner, &owner_token, &loop_gate, &message_loop,
+                              &matched_method, &suspended_method](NodeImpl* impl, const auto& callback) {
     const auto* conf = impl->get_target_transport<SomeipTransport>();
 
     if (conf->method != received->get_method_id()) {
@@ -2644,6 +2643,7 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
     if (message_loop) {
       owner = impl;
+      owner_token = get_impl_token(impl);
       loop_gate = impl->get_loop_gate();
       return;
     }
@@ -2653,7 +2653,7 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
 
   if (message_loop) {
     const bool posted = NodeImpl::post_to_loop_gate(
-        loop_gate, message_loop, [weak = weak_from_this(), message, sender, owner, message_loop]() {
+        loop_gate, message_loop, [weak = weak_from_this(), message, sender, owner, owner_token, message_loop]() {
           auto self = weak.lock();
 
           if VUNLIKELY (!self) {
@@ -2663,9 +2663,9 @@ void SomeipServer::on_message_received(someip::MessagePtr message, const someip:
           bool handled = false;
           std::optional<someip::Message> loop_response;
 
-          self->invoke_req_resp_callback(owner, [&self, &message, message_loop, &handled, &loop_response](
+          self->invoke_req_resp_callback(owner, [&self, &message, owner_token, message_loop, &handled, &loop_response](
                                                     NodeImpl* target, const auto& target_callback) {
-            if VLIKELY (target->get_message_loop() == message_loop &&
+            if VLIKELY (self->get_impl_token(target) == owner_token && target->get_message_loop() == message_loop &&
                         !target->has_suspend.load(std::memory_order_acquire)) {
               handled = true;
               loop_response = self->process_request(target, *message, target_callback);
@@ -3114,16 +3114,18 @@ void SomeipClient::replay_field(NodeImpl* owner, uint16_t event) {
   }
 
   if (message_loop) {
+    const auto owner_token = get_impl_token(owner);
     dispatch_lock.unlock();
     static_cast<void>(NodeImpl::post_to_loop_gate(
-        loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, event, data = std::move(cached)]() {
+        loop_gate, message_loop,
+        [weak = weak_from_this(), owner, owner_token, message_loop, event, data = std::move(cached)]() {
           auto self = weak.lock();
 
           if VUNLIKELY (!self) {
             return;
           }
 
-          self->invoke_callback(owner, [&self, owner, message_loop, event, &data]() {
+          self->invoke_callback(owner, owner_token, [&self, owner, message_loop, event, &data]() {
             const auto current = self->field_cache_.find(event);
             if (owner->get_message_loop() == message_loop && !owner->has_suspend.load(std::memory_order_acquire) &&
                 current != self->field_cache_.end() && current->second.payload == data) {

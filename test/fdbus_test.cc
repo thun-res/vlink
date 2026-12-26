@@ -37,66 +37,7 @@
 static bool fdbus_available() { return FdbusTransport::has_name_server(); }
 
 TEST_SUITE("fdbus-init") {
-  TEST_CASE("default transport stores address with svc mode") {
-    MESSAGE("[fdbus-init] default transport stores address with svc mode");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    FdbusTransport transport("fdbus_test_svc");
-
-    CHECK(transport.address == "fdbus_test_svc");
-    CHECK(transport.event.empty());
-    CHECK(transport.mode == "svc");
-    CHECK(transport.get_transport_type() == TransportType::kFdbus);
-  }
-
-  TEST_CASE("transport with event name stores event field") {
-    MESSAGE("[fdbus-init] transport with event name stores event field");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    FdbusTransport transport("fdbus_test_svc", "speed");
-
-    CHECK(transport.event == "speed");
-  }
-
-  TEST_CASE("transport with ipc mode stores mode field") {
-    MESSAGE("[fdbus-init] transport with ipc mode stores mode field");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    FdbusTransport transport("fdbus_test_ipc", "", "ipc");
-
-    CHECK(transport.mode == "ipc");
-  }
-
-  TEST_CASE("transport equality compares address and event but not mode") {
-    MESSAGE("[fdbus-init] transport equality compares address and event but not mode");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    FdbusTransport a("my_svc", "evt");
-    FdbusTransport b("my_svc", "evt");
-    FdbusTransport c("my_svc", "evt2");
-    FdbusTransport svc("my_svc", "evt", "svc");
-    FdbusTransport ipc("my_svc", "evt", "ipc");
-
-    CHECK(a == b);
-    CHECK(a != c);
-    CHECK(svc == ipc);
-  }
-
   TEST_CASE("url parses for all impl types") {
-    MESSAGE("[fdbus-init] url parses for all impl types");
-
     if (!fdbus_available()) {
       return;
     }
@@ -112,8 +53,6 @@ TEST_SUITE("fdbus-init") {
   }
 
   TEST_CASE("url with event query param parses successfully") {
-    MESSAGE("[fdbus-init] url with event query param parses successfully");
-
     if (!fdbus_available()) {
       return;
     }
@@ -125,8 +64,6 @@ TEST_SUITE("fdbus-init") {
   }
 
   TEST_CASE("url with ipc fragment parses successfully") {
-    MESSAGE("[fdbus-init] url with ipc fragment parses successfully");
-
     if (!fdbus_available()) {
       return;
     }
@@ -135,28 +72,6 @@ TEST_SUITE("fdbus-init") {
 
     CHECK(url.parse(kPublisher));
     CHECK(url.parse(kSubscriber));
-  }
-
-  TEST_CASE("unknown impl type throws on parse") {
-    MESSAGE("[fdbus-init] unknown impl type throws on parse");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    Url url("fdbus://fdbus_init_parse4");
-
-    CHECK_THROWS_AS(url.parse(kUnknownImplType), std::runtime_error);
-  }
-
-  TEST_CASE("invalid url scheme throws on publisher construction") {
-    MESSAGE("[fdbus-init] invalid url scheme throws on publisher construction");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    CHECK_THROWS(Publisher<int>("fdbus1://bad_url"));
   }
 }
 
@@ -202,8 +117,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("bytes payload is received intact") {
-    MESSAGE("[fdbus-pubsub] bytes payload is received intact");
-
     if (!fdbus_available()) {
       return;
     }
@@ -244,8 +157,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("string payload is received with correct value") {
-    MESSAGE("[fdbus-pubsub] string payload is received with correct value");
-
     if (!fdbus_available()) {
       return;
     }
@@ -269,8 +180,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("multiple publishes are all received by subscriber") {
-    MESSAGE("[fdbus-pubsub] multiple publishes are all received by subscriber");
-
     if (!fdbus_available()) {
       return;
     }
@@ -298,8 +207,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
-    MESSAGE("[fdbus-pubsub] multiple subscribers each receive every published message");
-
     if (!fdbus_available()) {
       return;
     }
@@ -335,8 +242,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
-    MESSAGE("[fdbus-pubsub] force publish succeeds without any subscriber");
-
     if (!fdbus_available()) {
       return;
     }
@@ -351,8 +256,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("subscriber connect and disconnect events are detected") {
-    MESSAGE("[fdbus-pubsub] subscriber connect and disconnect events are detected");
-
     if (!fdbus_available()) {
       return;
     }
@@ -409,6 +312,14 @@ TEST_SUITE("fdbus-pubsub") {
 }
 
 TEST_SUITE("fdbus-method") {
+  TEST_CASE("queued requests cannot cross a server restart") {
+    if (!fdbus_available()) {
+      return;
+    }
+
+    common_test::check_server_restart(FdbusTransport("fdbus_mth_server_restart"));
+  }
+
   TEST_CASE("queued replies cannot cross a client restart") {
     if (!fdbus_available()) {
       return;
@@ -572,8 +483,6 @@ TEST_SUITE("fdbus-method") {
   }
 
   TEST_CASE("fire and forget send increments server receive counter") {
-    MESSAGE("[fdbus-method] fire and forget send increments server receive counter");
-
     if (!fdbus_available()) {
       return;
     }
@@ -581,28 +490,18 @@ TEST_SUITE("fdbus-method") {
     std::atomic<int> counter{0};
 
     Server<std::string> server(FdbusTransport("fdbus_mth_send1"));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
+    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
 
     Client<std::string> client("fdbus://fdbus_mth_send1");
-    CHECK(client.wait_for_connected(1s));
-    CHECK(client.is_connected());
+    REQUIRE(client.wait_for_connected(1s));
 
-    CHECK(client.send("fire1"));
-    std::this_thread::sleep_for(200ms);
-    CHECK(counter.load() == 1);
-
-    CHECK(client.send("fire2"));
-    std::this_thread::sleep_for(200ms);
-    CHECK(counter.load() == 2);
+    for (int i = 1; i <= 2; ++i) {
+      REQUIRE(client.send("fire" + std::to_string(i)));
+      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
+    }
   }
 
   TEST_CASE("invoke returns correct response via multiple overloads") {
-    MESSAGE("[fdbus-method] invoke returns correct response via multiple overloads");
-
     if (!fdbus_available()) {
       return;
     }
@@ -615,8 +514,7 @@ TEST_SUITE("fdbus-method") {
 
     SUBCASE("sync optional") {
       auto resp = client.invoke("ping");
-      CHECK(resp.has_value());
-      CHECK(*resp == "fdbus:ping");
+      CHECK(resp == "fdbus:ping");
     }
 
     SUBCASE("sync ref overload") {
@@ -634,15 +532,13 @@ TEST_SUITE("fdbus-method") {
     SUBCASE("multiple sequential invocations succeed") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));
-        CHECK(resp.has_value());
+        REQUIRE(resp.has_value());
         CHECK(*resp == "fdbus:r" + std::to_string(i));
       }
     }
   }
 
   TEST_CASE("async callback invoke delivers response") {
-    MESSAGE("[fdbus-method] async callback invoke delivers response");
-
     if (!fdbus_available()) {
       return;
     }
@@ -689,8 +585,6 @@ TEST_SUITE("fdbus-method") {
   }
 
   TEST_CASE("detect connected callback fires when client connects to server") {
-    MESSAGE("[fdbus-method] detect connected callback fires when client connects to server");
-
     if (!fdbus_available()) {
       return;
     }
@@ -738,41 +632,18 @@ TEST_SUITE("fdbus-field") {
   }
 
   TEST_CASE("setter and getter exchange values via all access patterns") {
-    MESSAGE("[fdbus-field] setter and getter exchange values via all access patterns");
-
     if (!fdbus_available()) {
       return;
     }
 
-    SUBCASE("polling get") {
+    SUBCASE("wait for the first value and read it") {
       Setter<Bytes> setter(FdbusTransport("fdbus_fld_poll1", "value"));
       Getter<Bytes> getter("fdbus://fdbus_fld_poll1?event=value");
 
-      setter.set(Bytes{0x13, 0x37});
-      std::this_thread::sleep_for(300ms);
-
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      REQUIRE(v->size() == 2u);
-      CHECK((*v)[0] == 0x13);
-      CHECK((*v)[1] == 0x37);
-    }
-
-    SUBCASE("wait for value blocks until setter publishes") {
-      Setter<Bytes> setter(FdbusTransport("fdbus_fld_wait1", "state"));
-      Getter<Bytes> getter("fdbus://fdbus_fld_wait1?event=state");
-
-      std::thread writer([&] {
-        std::this_thread::sleep_for(100ms);
-        setter.set(Bytes{0xF0, 0x0D});
-      });
-
-      CHECK(getter.wait_for_value(1s));
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      CHECK((*v)[0] == 0xF0);
-
-      writer.join();
+      const Bytes payload{0x13, 0x37};
+      setter.set(payload);
+      REQUIRE(getter.wait_for_value(1s));
+      CHECK(getter.get() == payload);
     }
 
     SUBCASE("listen callback is invoked on value change") {
@@ -791,29 +662,6 @@ TEST_SUITE("fdbus-field") {
       setter.set(Bytes{0x42});
 
       CHECK(common_test::wait_until([&notified] { return notified.load(std::memory_order_acquire); }, 5s));
-    }
-
-    SUBCASE("change reporting suppresses duplicate value callbacks") {
-      std::atomic<int> cb_count{0};
-
-      Setter<Bytes> setter(FdbusTransport("fdbus_fld_cr1", "temp"));
-      Getter<Bytes> getter("fdbus://fdbus_fld_cr1?event=temp");
-
-      getter.set_change_reporting(true);
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        cb_count.fetch_add(1, std::memory_order_relaxed);
-      });
-
-      std::this_thread::sleep_for(100ms);
-
-      setter.set(Bytes{0x5A});
-      std::this_thread::sleep_for(200ms);
-      setter.set(Bytes{0x5A});
-      std::this_thread::sleep_for(200ms);
-
-      CHECK(cb_count.load() <= 1);
     }
 
     SUBCASE("late getter receives cached value from setter") {
@@ -843,8 +691,6 @@ TEST_SUITE("fdbus-field") {
 
 TEST_SUITE("fdbus-pubsub") {
   TEST_CASE("large 1kb payload is received intact") {
-    MESSAGE("[fdbus-pubsub] large 1kb payload is received intact");
-
     if (!fdbus_available()) {
       return;
     }
@@ -872,8 +718,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is received without crash") {
-    MESSAGE("[fdbus-pubsub] empty bytes payload is received without crash");
-
     if (!fdbus_available()) {
       return;
     }
@@ -905,8 +749,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("concurrent publishes from multiple threads reach subscriber") {
-    MESSAGE("[fdbus-pubsub] concurrent publishes from multiple threads reach subscriber");
-
     if (!fdbus_available()) {
       return;
     }
@@ -948,8 +790,6 @@ TEST_SUITE("fdbus-pubsub") {
   }
 
   TEST_CASE("subscriber destroyed mid-flight does not crash publisher") {
-    MESSAGE("[fdbus-pubsub] subscriber destroyed mid-flight does not crash publisher");
-
     if (!fdbus_available()) {
       return;
     }
@@ -979,8 +819,6 @@ TEST_SUITE("fdbus-pubsub") {
 
 TEST_SUITE("fdbus-method") {
   TEST_CASE("invoke times out when server is absent") {
-    MESSAGE("[fdbus-method] invoke times out when server is absent");
-
     if (!fdbus_available()) {
       return;
     }
@@ -993,8 +831,6 @@ TEST_SUITE("fdbus-method") {
   }
 
   TEST_CASE("deferred reply mode is explicitly unsupported") {
-    MESSAGE("[fdbus-method] deferred reply mode is explicitly unsupported");
-
     if (!fdbus_available()) {
       return;
     }
@@ -1022,21 +858,7 @@ TEST_SUITE("fdbus-method") {
 }
 
 TEST_SUITE("fdbus-field") {
-  TEST_CASE("default value not available before any set") {
-    MESSAGE("[fdbus-field] default value not available before any set");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    Getter<int> getter("fdbus://fdbus_fld_default1?event=value");
-    auto v = getter.get();
-    CHECK_FALSE(v.has_value());
-  }
-
   TEST_CASE("integer field round trips with correct value") {
-    MESSAGE("[fdbus-field] integer field round trips with correct value");
-
     if (!fdbus_available()) {
       return;
     }
@@ -1044,6 +866,7 @@ TEST_SUITE("fdbus-field") {
     Setter<int> setter(FdbusTransport("fdbus_fld_int1", "value"));
     Getter<int> getter("fdbus://fdbus_fld_int1?event=value");
 
+    CHECK_FALSE(getter.get().has_value());
     setter.set(12345678);
     CHECK(getter.wait_for_value(1s));
 
@@ -1055,8 +878,6 @@ TEST_SUITE("fdbus-field") {
 
 TEST_SUITE("fdbus-error") {
   TEST_CASE("distinct topics yield distinct abstract nodes") {
-    MESSAGE("[fdbus-error] distinct topics yield distinct abstract nodes");
-
     if (!fdbus_available()) {
       return;
     }
@@ -1072,181 +893,72 @@ TEST_SUITE("fdbus-error") {
   }
 }
 
-namespace {
-
-struct FdbusCustomMsg {
-  int id{0};
-  std::string label;
-
-  void operator>>(vlink::Bytes& out) const {
-    std::string s = std::to_string(id) + "|" + label;
-    out = vlink::Bytes::deep_copy(reinterpret_cast<const uint8_t*>(s.data()), s.size());
-  }
-
-  void operator<<(const vlink::Bytes& in) {
-    std::string s(reinterpret_cast<const char*>(in.data()), in.size());
-    auto p = s.find('|');
-    id = std::stoi(s.substr(0, p));
-    label = s.substr(p + 1);
-  }
-};
-
-}  // namespace
-
-TEST_SUITE("fdbus-custom") {
-  TEST_CASE("custom type round trips id and label through fdbus") {
-    MESSAGE("[fdbus-custom] custom type round trips id and label through fdbus");
-
-    try {
-      if (!fdbus_available()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      FdbusCustomMsg captured{};
-
-      Publisher<FdbusCustomMsg> pub(FdbusTransport("fdbus_cust_basic", "evt"));
-      Subscriber<FdbusCustomMsg> sub("fdbus://fdbus_cust_basic?event=evt");
-
-      sub.listen([&](const FdbusCustomMsg& m) {
-        captured = m;
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      FdbusCustomMsg msg;
-      msg.id = 51;
-      msg.label = "fdbus_custom";
-      CHECK(pub.publish(msg));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured.id, 51);
-      CHECK_EQ(captured.label, "fdbus_custom");
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("serializer detects custom type as kCustomType") {
-    MESSAGE("[fdbus-custom] serializer detects custom type as kCustomType");
-
-    static constexpr auto kType = Serializer::get_type_of<FdbusCustomMsg>();
-    CHECK_EQ(kType, Serializer::kCustomType);
-  }
-}
-
 #include "./zerocopy/raw_data.h"
 
 TEST_SUITE("fdbus-dynamicdata") {
-  TEST_CASE("dynamicdata round trip preserves type tag and int value") {
-    MESSAGE("[fdbus-dynamicdata] dynamicdata round trip preserves type tag and int value");
-
-    if (!fdbus_available()) {
-      return;
-    }
-
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
-
-      Publisher<DynamicData> pub(FdbusTransport("fdbus_dyn_int1", "data"));
-      Subscriber<DynamicData> sub("fdbus://fdbus_dyn_int1?event=data");
-
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      DynamicData d;
-      d.load("fdbus_int", 456);
-      CHECK(pub.publish(d));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK(captured.get_type() == "fdbus_int");
-      CHECK(captured.as<int>() == 456);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
   TEST_CASE("dynamicdata type tag is preserved distinct from payload") {
-    MESSAGE("[fdbus-dynamicdata] dynamicdata type tag is preserved distinct from payload");
-
     if (!fdbus_available()) {
       return;
     }
 
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
+    std::atomic<bool> received{false};
+    DynamicData captured;
 
-      Publisher<DynamicData> pub(FdbusTransport("fdbus_dyn_tag1", "data"));
-      Subscriber<DynamicData> sub("fdbus://fdbus_dyn_tag1?event=data");
+    Publisher<DynamicData> pub(FdbusTransport("fdbus_dyn_tag1", "data"));
+    Subscriber<DynamicData> sub("fdbus://fdbus_dyn_tag1?event=data");
 
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const DynamicData& d) {
+      captured = d;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
+    CHECK(pub.wait_for_subscribers(1s));
 
-      DynamicData d;
-      d.load("fdbus_tag", std::string("tag_ok"));
-      CHECK(pub.publish(d));
+    DynamicData d;
+    d.load("fdbus_tag", std::string("tag_ok"));
+    CHECK(pub.publish(d));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK(captured.get_type() == "fdbus_tag");
-      CHECK_FALSE(captured.is_empty());
-      CHECK(captured.as<std::string>() == "tag_ok");
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK(captured.get_type() == "fdbus_tag");
+    CHECK_FALSE(captured.is_empty());
+    CHECK(captured.as<std::string>() == "tag_ok");
   }
 }
 
 TEST_SUITE("fdbus-zerocopy") {
   TEST_CASE("rawdata round trip preserves header seq over fdbus") {
-    MESSAGE("[fdbus-zerocopy] rawdata round trip preserves header seq over fdbus");
-
     if (!fdbus_available()) {
       return;
     }
 
-    try {
-      std::atomic<bool> subscribed{false};
-      std::atomic<bool> received{false};
-      zerocopy::RawData captured;
+    std::atomic<bool> subscribed{false};
+    std::atomic<bool> received{false};
+    zerocopy::RawData captured;
 
-      Publisher<zerocopy::RawData> pub(FdbusTransport("fdbus_zc_raw1", "data"));
-      pub.detect_subscribers([&](bool connected) { subscribed.store(connected, std::memory_order_release); });
+    Publisher<zerocopy::RawData> pub(FdbusTransport("fdbus_zc_raw1", "data"));
+    pub.detect_subscribers([&](bool connected) { subscribed.store(connected, std::memory_order_release); });
 
-      Subscriber<zerocopy::RawData> sub("fdbus://fdbus_zc_raw1?event=data");
+    Subscriber<zerocopy::RawData> sub("fdbus://fdbus_zc_raw1?event=data");
 
-      sub.listen([&](const zerocopy::RawData& d) {
-        captured.deep_copy(d);
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const zerocopy::RawData& d) {
+      captured.deep_copy(d);
+      received.store(true, std::memory_order_release);
+    });
 
-      REQUIRE(common_test::wait_until([&subscribed] { return subscribed.load(std::memory_order_acquire); }, 1s));
+    REQUIRE(common_test::wait_until([&subscribed] { return subscribed.load(std::memory_order_acquire); }, 1s));
 
-      zerocopy::RawData rd;
-      rd.header.seq = 9;
-      rd.create(2);
-      const_cast<uint8_t*>(rd.data())[0] = 0x77;
-      const_cast<uint8_t*>(rd.data())[1] = 0x88;
-      REQUIRE(pub.publish(rd));
+    zerocopy::RawData rd;
+    rd.header.seq = 9;
+    rd.create(2);
+    const_cast<uint8_t*>(rd.data())[0] = 0x77;
+    const_cast<uint8_t*>(rd.data())[1] = 0x88;
+    REQUIRE(pub.publish(rd));
 
-      REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      REQUIRE_EQ(captured.size(), 2u);
-      CHECK_EQ(captured.header.seq, 9u);
-      CHECK_EQ(captured.data()[0], 0x77u);
-      CHECK_EQ(captured.data()[1], 0x88u);
-    } catch (const std::exception&) {
-      return;
-    }
+    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    REQUIRE_EQ(captured.size(), 2u);
+    CHECK_EQ(captured.header.seq, 9u);
+    CHECK_EQ(captured.data()[0], 0x77u);
+    CHECK_EQ(captured.data()[1], 0x88u);
   }
 }
 
@@ -1255,90 +967,19 @@ TEST_SUITE("fdbus-zerocopy") {
 
 TEST_SUITE("fdbus-security") {
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via fdbus") {
-    MESSAGE("[fdbus-security] asymmetric rsa-oaep encrypted bytes round trip via fdbus");
-
     if (!fdbus_available()) {
       return;
     }
 
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-
-      SecurityPublisher<Bytes> pub("fdbus://fdbus_sec_rsa1?event=data", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("fdbus://fdbus_sec_rsa1?event=data", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0xAA, 0xBB, 0xCC});
-
-        CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
-
-        REQUIRE_EQ(captured.size(), 3u);
-        CHECK_EQ(captured[0], 0xAAu);
-        CHECK_EQ(captured[2], 0xCCu);
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_rsa_delivery("fdbus://fdbus_sec_rsa1?event=data");
   }
 
   TEST_CASE("asymmetric mismatched private key fails to decrypt over fdbus") {
-    MESSAGE("[fdbus-security] asymmetric mismatched private key fails to decrypt over fdbus");
-
     if (!fdbus_available()) {
       return;
     }
 
-    try {
-      const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
-      const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp1.public_pem.empty() || kp2.private_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp1.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp2.private_pem;
-
-      SecurityPublisher<Bytes> pub("fdbus://fdbus_sec_rsa_mm1?event=data", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("fdbus://fdbus_sec_rsa_mm1?event=data", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        (void)data;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x01, 0x02, 0x03});
-
-        CHECK_FALSE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_mismatched_private_key("fdbus://fdbus_sec_rsa_mm1?event=data");
   }
 }
 #endif  // VLINK_TEST_SUPPORT_SECURITY

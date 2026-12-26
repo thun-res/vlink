@@ -61,55 +61,18 @@ TEST_SUITE("transports-MqttTransport") {
     CHECK_EQ(transport.qos, 2);
   }
 
-  TEST_CASE("operator== holds when all fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     MqttTransport a("addr", "evt", 1, 2, "frag");
     MqttTransport b("addr", "evt", 1, 2, "frag");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing address") {
-    MqttTransport a("addr_a");
-    MqttTransport b("addr_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing event") {
-    MqttTransport a("addr", "evt_a");
-    MqttTransport b("addr", "evt_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    MqttTransport a("addr", "", 0);
-    MqttTransport b("addr", "", 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing qos") {
-    MqttTransport a("addr", "", 0, 0);
-    MqttTransport b("addr", "", 0, 2);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing fragment") {
-    MqttTransport a("addr", "", 0, 1, "frag_a");
-    MqttTransport b("addr", "", 0, 1, "frag_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    MqttTransport a("addr", "evt", 1, 2, "frag");
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
+    CHECK(a != MqttTransport("other", "evt", 1, 2, "frag"));
+    CHECK(a != MqttTransport("addr", "data", 1, 2, "frag"));
+    CHECK(a != MqttTransport("addr", "evt", 2, 2, "frag"));
+    CHECK(a != MqttTransport("addr", "evt", 1, 0, "frag"));
+    CHECK(a != MqttTransport("addr", "evt", 1, 2, "other"));
   }
 
   TEST_CASE("get_transport_type returns kMqtt") {

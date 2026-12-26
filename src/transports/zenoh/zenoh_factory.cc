@@ -2412,11 +2412,12 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
     ZenohPayloadView* payload{nullptr};
     z_loaned_query_t* query{nullptr};
     NodeImpl* owner{nullptr};
+    uint64_t owner_token{0U};
     MessageLoop* target_loop{nullptr};
     NodeImpl::LoopGatePtr loop_gate;
     std::shared_ptr<ZenohPayloadView> retained;
     bool loop_needs_query{false};
-  } ctx{channel, seq, requested_timeout, &payload, query, nullptr, nullptr, {}, {}, false};
+  } ctx{channel, seq, requested_timeout, &payload, query, nullptr, 0U, nullptr, {}, {}, false};
 
   traverse_req_resp_callback([this, &ctx](NodeImpl* impl, const auto& callback) {
     const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
@@ -2437,6 +2438,7 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 
     if (message_loop) {
       ctx.owner = impl;
+      ctx.owner_token = get_impl_token(impl);
       ctx.target_loop = message_loop;
       ctx.loop_gate = impl->get_loop_gate();
       ctx.retained = ctx.payload->retain();
@@ -2473,8 +2475,8 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 
     const bool posted = NodeImpl::post_to_loop_gate(
         ctx.loop_gate, ctx.target_loop,
-        [weak_self = weak_from_this(), owner = ctx.owner, target_loop = ctx.target_loop, seq,
-         payload = std::move(ctx.retained)]() {
+        [weak_self = weak_from_this(), owner = ctx.owner, owner_token = ctx.owner_token, target_loop = ctx.target_loop,
+         seq, payload = std::move(ctx.retained)]() {
           auto self = weak_self.lock();
 
           if VUNLIKELY (!self) {
@@ -2483,21 +2485,21 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
 
           bool is_deferred = false;
 
-          self->invoke_req_resp_callback(
-              owner, [target_loop, &payload, seq, &is_deferred](NodeImpl* target, const auto& target_callback) {
-                if VUNLIKELY (target->get_message_loop() != target_loop ||
-                              target->has_suspend.load(std::memory_order_acquire)) {
-                  return;
-                }
+          self->invoke_req_resp_callback(owner, [&self, owner_token, target_loop, &payload, seq, &is_deferred](
+                                                    NodeImpl* target, const auto& target_callback) {
+            if VUNLIKELY (self->get_impl_token(target) != owner_token || target->get_message_loop() != target_loop ||
+                          target->has_suspend.load(std::memory_order_acquire)) {
+              return;
+            }
 
-                const auto bytes = Bytes::shallow_copy(payload->data, payload->size);
-                auto* server = static_cast<ServerImpl*>(target);
-                const bool is_resp = server->is_resp_type;
-                is_deferred = is_resp && !server->is_sync_type.load(std::memory_order_acquire);
-                Bytes response;
+            const auto bytes = Bytes::shallow_copy(payload->data, payload->size);
+            auto* server = static_cast<ServerImpl*>(target);
+            const bool is_resp = server->is_resp_type;
+            is_deferred = is_resp && !server->is_sync_type.load(std::memory_order_acquire);
+            Bytes response;
 
-                target_callback(seq, bytes, is_resp ? &response : nullptr);
-              });
+            target_callback(seq, bytes, is_resp ? &response : nullptr);
+          });
 
           if (!is_deferred) {
             self->drop_query(seq);

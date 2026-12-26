@@ -83,78 +83,20 @@ TEST_SUITE("transports-VSomeipTransport") {
     CHECK_EQ(transport.groups.count(0x0005), 1u);
   }
 
-  TEST_CASE("operator== holds for equal rpc configs") {
-    VSomeipTransport a(0x1234, 0x5678, 0x0001);
-    VSomeipTransport b(0x1234, 0x5678, 0x0001);
+  TEST_CASE("transport equality distinguishes RPC and event configuration fields") {
+    VSomeipTransport rpc(1, 2, 3);
+    CHECK(rpc == VSomeipTransport(1, 2, 3));
+    CHECK_FALSE(rpc != VSomeipTransport(1, 2, 3));
+    CHECK(rpc != VSomeipTransport(2, 2, 3));
+    CHECK(rpc != VSomeipTransport(1, 1, 3));
+    CHECK(rpc != VSomeipTransport(1, 2, 4));
 
-    CHECK(a == b);
-    CHECK_FALSE(a != b);
-  }
-
-  TEST_CASE("operator== holds for equal event configs") {
-    VSomeipTransport::Groups g = {0x0001};
-
-    VSomeipTransport a(0x1234, 0x5678, g, 0x0010, false);
-    VSomeipTransport b(0x1234, 0x5678, g, 0x0010, false);
-
-    CHECK(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing service") {
-    VSomeipTransport a(0x0001, 0x0002, 0x0003);
-    VSomeipTransport b(0x0002, 0x0002, 0x0003);
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing instance") {
-    VSomeipTransport a(0x0001, 0x0001, 0x0003);
-    VSomeipTransport b(0x0001, 0x0002, 0x0003);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing method") {
-    VSomeipTransport a(0x0001, 0x0002, 0x0003);
-    VSomeipTransport b(0x0001, 0x0002, 0x0004);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing field flag") {
-    VSomeipTransport::Groups g = {0x0001};
-
-    VSomeipTransport a(0x1234, 0x5678, g, 0x0010, false);
-    VSomeipTransport b(0x1234, 0x5678, g, 0x0010, true);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing event id") {
-    VSomeipTransport::Groups g = {0x0001};
-
-    VSomeipTransport a(0x1, 0x1, g, 0x0010, false);
-    VSomeipTransport b(0x1, 0x1, g, 0x0020, false);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing groups") {
-    VSomeipTransport::Groups g1 = {0x0001};
-    VSomeipTransport::Groups g2 = {0x0002};
-
-    VSomeipTransport a(0x1, 0x1, g1, 0x01, false);
-    VSomeipTransport b(0x1, 0x1, g2, 0x01, false);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality for rpc config") {
-    VSomeipTransport a(0x1234, 0x5678, 0x0001);
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
+    const VSomeipTransport::Groups groups{1};
+    VSomeipTransport event(1, 2, groups, 16, false);
+    CHECK(event == VSomeipTransport(1, 2, groups, 16, false));
+    CHECK(event != VSomeipTransport(1, 2, groups, 16, true));
+    CHECK(event != VSomeipTransport(1, 2, groups, 32, false));
+    CHECK(event != VSomeipTransport(1, 2, VSomeipTransport::Groups{2}, 16, false));
   }
 
   TEST_CASE("get_transport_type returns kVSomeip") {

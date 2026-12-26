@@ -285,46 +285,49 @@ void FdbusServer::onInvoke(fdbus::CBaseJob::Ptr& msg_ref) {
   auto* msg = fdbus::castToMessage<fdbus::CBaseMessage*>(msg_ref);
   Bytes req_data = Bytes::shallow_copy(msg->getPayloadBuffer(), msg->getPayloadSize());
   NodeImpl* owner = nullptr;
+  uint64_t owner_token = 0U;
   NodeImpl::LoopGatePtr loop_gate;
   MessageLoop* message_loop = nullptr;
 
-  traverse_req_resp_callback(
-      [this, msg, &message_loop, &owner, &loop_gate, &req_data, &msg_ref](NodeImpl* impl, const auto& callback) {
-        const auto* transport = impl->get_target_transport<FdbusTransport>();
+  traverse_req_resp_callback([this, msg, &message_loop, &owner, &owner_token, &loop_gate, &req_data, &msg_ref](
+                                 NodeImpl* impl, const auto& callback) {
+    const auto* transport = impl->get_target_transport<FdbusTransport>();
 
-        if VUNLIKELY (static_cast<int32_t>(transport->hash_code) != msg->code() ||
-                      impl->has_suspend.load(std::memory_order_acquire)) {
-          ignore_called();
-          return;
-        }
+    if VUNLIKELY (static_cast<int32_t>(transport->hash_code) != msg->code() ||
+                  impl->has_suspend.load(std::memory_order_acquire)) {
+      ignore_called();
+      return;
+    }
 
-        if VUNLIKELY (has_called()) {
-          VLOG_F(*transport, "Two identical service requests.");
-          return;
-        }
+    if VUNLIKELY (has_called()) {
+      VLOG_F(*transport, "Two identical service requests.");
+      return;
+    }
 
-        message_loop = impl->get_message_loop();
+    message_loop = impl->get_message_loop();
 
-        if (message_loop) {
-          owner = impl;
-          loop_gate = impl->get_loop_gate();
-          return;
-        }
+    if (message_loop) {
+      owner = impl;
+      owner_token = get_impl_token(impl);
+      loop_gate = impl->get_loop_gate();
+      return;
+    }
 
-        if (static_cast<ServerImpl*>(impl)->is_resp_type && msg->needReply()) {
-          Bytes resp_data;
+    if (static_cast<ServerImpl*>(impl)->is_resp_type && msg->needReply()) {
+      Bytes resp_data;
 
-          callback(0, req_data, &resp_data);
+      callback(0, req_data, &resp_data);
 
-          fdbus::CBaseMessage::reply(msg_ref, resp_data.data(), resp_data.size());
-        } else {
-          callback(0, req_data, nullptr);
-        }
-      });
+      fdbus::CBaseMessage::reply(msg_ref, resp_data.data(), resp_data.size());
+    } else {
+      callback(0, req_data, nullptr);
+    }
+  });
 
   if (message_loop) {
     const bool posted = NodeImpl::post_to_loop_gate(
-        loop_gate, message_loop, [weak_self = weak_from_this(), owner, message_loop, request_ref = msg_ref]() mutable {
+        loop_gate, message_loop,
+        [weak_self = weak_from_this(), owner, owner_token, message_loop, request_ref = msg_ref]() mutable {
           auto self = weak_self.lock();
 
           auto reply_unavailable = [&request_ref]() {
@@ -342,27 +345,27 @@ void FdbusServer::onInvoke(fdbus::CBaseJob::Ptr& msg_ref) {
 
           bool handled = false;
 
-          self->invoke_req_resp_callback(
-              owner, [message_loop, &handled, &request_ref](NodeImpl* target, const auto& target_callback) {
-                if VUNLIKELY (target->get_message_loop() != message_loop ||
-                              target->has_suspend.load(std::memory_order_acquire)) {
-                  return;
-                }
+          self->invoke_req_resp_callback(owner, [&self, owner_token, message_loop, &handled, &request_ref](
+                                                    NodeImpl* target, const auto& target_callback) {
+            if VUNLIKELY (self->get_impl_token(target) != owner_token || target->get_message_loop() != message_loop ||
+                          target->has_suspend.load(std::memory_order_acquire)) {
+              return;
+            }
 
-                handled = true;
+            handled = true;
 
-                auto* request = fdbus::castToMessage<fdbus::CBaseMessage*>(request_ref);
-                Bytes data = Bytes::shallow_copy(request->getPayloadBuffer(), request->getPayloadSize());
+            auto* request = fdbus::castToMessage<fdbus::CBaseMessage*>(request_ref);
+            Bytes data = Bytes::shallow_copy(request->getPayloadBuffer(), request->getPayloadSize());
 
-                if (static_cast<ServerImpl*>(target)->is_resp_type && request->needReply()) {
-                  Bytes response;
+            if (static_cast<ServerImpl*>(target)->is_resp_type && request->needReply()) {
+              Bytes response;
 
-                  target_callback(0, data, &response);
-                  fdbus::CBaseMessage::reply(request_ref, response.data(), response.size());
-                } else {
-                  target_callback(0, data, nullptr);
-                }
-              });
+              target_callback(0, data, &response);
+              fdbus::CBaseMessage::reply(request_ref, response.data(), response.size());
+            } else {
+              target_callback(0, data, nullptr);
+            }
+          });
 
           if VUNLIKELY (!handled) {
             reply_unavailable();

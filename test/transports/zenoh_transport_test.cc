@@ -74,63 +74,20 @@ TEST_SUITE("transports-ZenohTransport") {
     CHECK(transport.shm_blocking.empty());
   }
 
-  TEST_CASE("operator== holds when all fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     ZenohTransport a("addr", "evt", 1, "qos", "frag");
     ZenohTransport b("addr", "evt", 1, "qos", "frag");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing address") {
-    ZenohTransport a("addr_a");
-    ZenohTransport b("addr_b");
-
+    CHECK(a != ZenohTransport("other", "evt", 1, "qos", "frag"));
+    CHECK(a != ZenohTransport("addr", "data", 1, "qos", "frag"));
+    CHECK(a != ZenohTransport("addr", "evt", 2, "qos", "frag"));
+    CHECK(a != ZenohTransport("addr", "evt", 1, "priority", "frag"));
+    CHECK(a != ZenohTransport("addr", "evt", 1, "qos", "other"));
+    b.shm = "true";
     CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing event") {
-    ZenohTransport a("addr", "evt_a");
-    ZenohTransport b("addr", "evt_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    ZenohTransport a("addr", "", 0);
-    ZenohTransport b("addr", "", 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing qos") {
-    ZenohTransport a("addr", "", 0, "qos_a");
-    ZenohTransport b("addr", "", 0, "qos_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing fragment") {
-    ZenohTransport a("addr", "", 0, "", "frag_a");
-    ZenohTransport b("addr", "", 0, "", "frag_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing shm field") {
-    ZenohTransport a("addr");
-    ZenohTransport b("addr");
-    a.shm = "true";
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    ZenohTransport a("addr", "evt", 1, "qos", "frag");
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
   }
 
   TEST_CASE("get_transport_type returns kZenoh") {

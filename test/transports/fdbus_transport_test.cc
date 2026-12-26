@@ -64,27 +64,15 @@ TEST_SUITE("transports-FdbusTransport") {
     CHECK_EQ(transport.mode, "ipc");
   }
 
-  TEST_CASE("operator== holds when address and event match regardless of mode") {
+  TEST_CASE("transport equality compares address and event but ignores mode") {
     FdbusTransport a("service", "event", "svc");
     FdbusTransport b("service", "event", "ipc");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing address") {
-    FdbusTransport a("service_a");
-    FdbusTransport b("service_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing event") {
-    FdbusTransport a("service", "event_a");
-    FdbusTransport b("service", "event_b");
-
-    CHECK(a != b);
+    CHECK(a != FdbusTransport("other", "event", "svc"));
+    CHECK(a != FdbusTransport("service", "data", "svc"));
   }
 
   TEST_CASE("equal address and event with same mode compare equal") {
@@ -92,13 +80,6 @@ TEST_SUITE("transports-FdbusTransport") {
     FdbusTransport b("service", "event");
 
     CHECK(a == b);
-  }
-
-  TEST_CASE("self equality") {
-    FdbusTransport a("service", "event", "svc");
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
   }
 
   TEST_CASE("empty address and event compare equal") {

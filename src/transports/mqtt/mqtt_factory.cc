@@ -2089,11 +2089,12 @@ bool MqttServer::reply(uint64_t channel, uint64_t req_id, const Bytes& resp_data
 
 void MqttServer::process_message(uint64_t channel, uint64_t seq, MqttReceivedPacket& packet) {
   NodeImpl* owner = nullptr;
+  uint64_t owner_token = 0U;
   MessageLoop* message_loop = nullptr;
   NodeImpl::LoopGatePtr loop_gate;
 
-  traverse_req_resp_callback([this, channel, &owner, &message_loop, &loop_gate, &packet, seq](NodeImpl* impl,
-                                                                                              const auto& callback) {
+  traverse_req_resp_callback([this, channel, &owner, &owner_token, &message_loop, &loop_gate, &packet, seq](
+                                 NodeImpl* impl, const auto& callback) {
     const auto* transport = impl->get_target_transport<MqttTransport>();
 
     if VUNLIKELY (static_cast<uint64_t>(transport->hash_code) != channel ||
@@ -2111,6 +2112,7 @@ void MqttServer::process_message(uint64_t channel, uint64_t seq, MqttReceivedPac
     message_loop = impl->get_message_loop();
 
     if (message_loop) {
+      owner_token = get_impl_token(impl);
       loop_gate = impl->get_loop_gate();
     } else {
       Bytes resp_bytes;
@@ -2123,23 +2125,26 @@ void MqttServer::process_message(uint64_t channel, uint64_t seq, MqttReceivedPac
   if (message_loop) {
     const auto& data = packet.retain();
 
-    NodeImpl::post_to_loop_gate(loop_gate, message_loop, [weak = weak_from_this(), owner, message_loop, seq, data]() {
+    auto task = [weak = weak_from_this(), owner, owner_token, message_loop, seq, data]() {
       auto self = weak.lock();
 
       if VUNLIKELY (!self) {
         return;
       }
 
-      self->invoke_req_resp_callback(owner, [message_loop, &data, seq](NodeImpl* impl, const auto& callback) {
-        if VLIKELY (impl->get_message_loop() == message_loop && !impl->has_suspend.load(std::memory_order_acquire)) {
-          Bytes resp_bytes;
-          ScopedMqttMessageInfo info_guard({data->topic, data->qos, data->retained, data->dup});
+      self->invoke_req_resp_callback(
+          owner, [&self, owner_token, message_loop, &data, seq](NodeImpl* impl, const auto& callback) {
+            if VLIKELY (self->get_impl_token(impl) == owner_token && impl->get_message_loop() == message_loop &&
+                        !impl->has_suspend.load(std::memory_order_acquire)) {
+              Bytes resp_bytes;
+              ScopedMqttMessageInfo info_guard({data->topic, data->qos, data->retained, data->dup});
 
-          callback(seq, mqtt_payload(data->bytes),
-                   static_cast<ServerImpl*>(impl)->is_resp_type ? &resp_bytes : nullptr);
-        }
-      });
-    });
+              callback(seq, mqtt_payload(data->bytes),
+                       static_cast<ServerImpl*>(impl)->is_resp_type ? &resp_bytes : nullptr);
+            }
+          });
+    };
+    NodeImpl::post_to_loop_gate(loop_gate, message_loop, std::move(task));
   }
 }
 
@@ -2309,27 +2314,31 @@ void MqttClient::enable_connection_notifications() {
     }
 
     std::vector<std::pair<LoopRoute, MoveFunction<void()>>> pending;
-    self->traverse_server_connect_callback([connected, &pending, &weak_self](NodeImpl* owner, const auto& callback) {
-      auto* loop = owner->get_message_loop();
+    self->traverse_server_connect_callback(
+        [connected, &pending, &weak_self, &self](NodeImpl* owner, const auto& callback) {
+          auto* loop = owner->get_message_loop();
 
-      if (!loop) {
-        callback(connected);
-        return;
-      }
-
-      pending.emplace_back(LoopRoute{loop, owner->get_loop_gate()}, [weak_self, owner, loop, callback, connected]() {
-        auto object = weak_self.lock();
-
-        if (object) {
-          bool attached = false;
-          object->invoke_callback(owner, [&attached, owner, loop]() { attached = owner->get_message_loop() == loop; });
-
-          if (attached) {
+          if (!loop) {
             callback(connected);
+            return;
           }
-        }
-      });
-    });
+
+          const auto token = self->get_impl_token(owner);
+          pending.emplace_back(
+              LoopRoute{loop, owner->get_loop_gate()}, [weak_self, owner, token, loop, callback, connected]() {
+                auto object = weak_self.lock();
+
+                if (object) {
+                  bool attached = false;
+                  object->invoke_callback(owner, token,
+                                          [&attached, owner, loop]() { attached = owner->get_message_loop() == loop; });
+
+                  if (attached) {
+                    callback(connected);
+                  }
+                }
+              });
+        });
 
     for (auto& [route, task] : pending) {
       NodeImpl::post_to_loop_gate(route.gate, route.loop, std::move(task));
