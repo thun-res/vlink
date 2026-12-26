@@ -828,15 +828,10 @@ TEST_SUITE("base-Bytes") {
     fill_pattern(b);
 
     CHECK(b.shrink_to(8u));
+    CHECK_FALSE(b.shrink_to(9u));
     CHECK_EQ(b.size(), 8u);
     CHECK_EQ(b.data()[0], 0x00u);
     CHECK_EQ(b.data()[7], 0x07u);
-  }
-
-  TEST_CASE("shrink_to with size larger than current returns false") {
-    Bytes b = Bytes::create(8u);
-    CHECK_FALSE(b.shrink_to(16u));
-    CHECK_EQ(b.size(), 8u);
   }
 
   TEST_CASE("reserve grows capacity without changing logical size") {

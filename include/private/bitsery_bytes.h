@@ -259,14 +259,16 @@ inline bool encode_to_bytes(const T& src, Bytes& des, const char* log_tag = "Bit
 
 template <typename T>
 inline bool decode_from_bytes(const Bytes& src, T& des, const char* log_tag = "BitseryCodec") noexcept {
-  if VUNLIKELY (src.size() == 0U || src.data() == nullptr) {
+  const size_t size = src.size();
+
+  if VUNLIKELY (size == 0U || src.data() == nullptr) {
     des = T{};
     VLOG_T(log_tag, ": Empty payload, returning default-constructed value.");
     return true;
   }
 
   try {
-    const auto state = bitsery::quickDeserialization<InputAdapter>(InputAdapter{src.data(), src.size()}, des);
+    const auto state = bitsery::quickDeserialization<InputAdapter>(InputAdapter{src.data(), size}, des);
 
     if VUNLIKELY (state.first != bitsery::ReaderError::NoError || !state.second) {
       des = T{};

@@ -929,11 +929,6 @@ bool Bytes::shrink_to(size_t size) noexcept {
     return false;
   }
 
-  if VUNLIKELY (size > capacity_) {
-    VLOG_E("Bytes: Cannot shrink_to a size larger than capacity.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return false;                                                    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
   size_ = size;
 
   return true;
@@ -1000,17 +995,8 @@ bool Bytes::resize(size_t size) noexcept {
 
   if (size <= capacity_) {
 #if VLINK_BYTES_MEM_RESET
-
     if (size > size_ && data_) {
-      size_t available_space = capacity_;
-      size_t new_end_offset = size;
-
-      if (new_end_offset <= available_space) {
-        std::memset(data_ + offset_ + size_, 0, size - size_);
-      } else {
-        VLOG_E("Bytes: Resize would exceed allocated memory.");
-        return false;
-      }
+      std::memset(data_ + offset_ + size_, 0, size - size_);
     }
 #endif
     size_ = size;

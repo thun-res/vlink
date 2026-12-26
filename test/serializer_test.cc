@@ -182,18 +182,6 @@ inline std::stringstream& operator>>(std::stringstream& ss, StreamMsg& m) {
   return ss;
 }
 
-struct AnotherCustom {
-  uint8_t byte{0};
-
-  void operator>>(vlink::Bytes& out) const { out = vlink::Bytes{byte}; }
-
-  void operator<<(const vlink::Bytes& in) {
-    if (!in.empty()) {
-      byte = in.data()[0];
-    }
-  }
-};
-
 struct SizedCustom {
   int32_t value{0};
   bool replace_output{false};
@@ -838,41 +826,16 @@ TEST_SUITE("ser-types") {
     CHECK(Serializer::get_type_of<std::shared_ptr<const int>>() == Serializer::kStandardType);
   }
 
-  TEST_CASE("bytes maps to kBytesType") {
-    static constexpr auto kType = Serializer::get_type_of<Bytes>();
-    CHECK(kType == Serializer::kBytesType);
-    CHECK(Serializer::is_supported(kType));
-  }
-
-  TEST_CASE("std string maps to kStringType") {
-    static constexpr auto kType = Serializer::get_type_of<std::string>();
-    CHECK(kType == Serializer::kStringType);
-    CHECK(Serializer::is_supported(kType));
-  }
-
-  TEST_CASE("pod struct maps to kStandardType") {
-    static constexpr auto kType = Serializer::get_type_of<PodMsg>();
-    CHECK(kType == Serializer::kStandardType);
-    CHECK(Serializer::is_supported(kType));
-  }
-
-  TEST_CASE("custom serializable type maps to kCustomType") {
-    static constexpr auto kType = Serializer::get_type_of<CustomMsg>();
-    CHECK(kType == Serializer::kCustomType);
-    CHECK(Serializer::is_supported(kType));
-  }
-
-  TEST_CASE("someip fields map to kSomeipType") {
-    static constexpr auto kType = Serializer::get_type_of<SomeipMessage>();
-    CHECK(kType == Serializer::kSomeipType);
+  TEST_CASE("value and pointer types select their codecs") {
+    CHECK(Serializer::get_type_of<Bytes>() == Serializer::kBytesType);
+    CHECK(Serializer::get_type_of<std::string>() == Serializer::kStringType);
+    CHECK(Serializer::get_type_of<int>() == Serializer::kStandardType);
+    CHECK(Serializer::get_type_of<PodMsg>() == Serializer::kStandardType);
+    CHECK(Serializer::get_type_of<CustomMsg>() == Serializer::kCustomType);
     CHECK(Serializer::is_someip_type<SomeipMessage>());
     CHECK(Serializer::is_custom_type<SomeipMessage>());
-    CHECK(Serializer::is_supported(kType));
-  }
-
-  TEST_CASE("someip shared ptr maps to kSomeipType") {
-    static constexpr auto kType = Serializer::get_type_of<std::shared_ptr<SomeipMessage>>();
-    CHECK(kType == Serializer::kSomeipType);
+    CHECK(Serializer::get_type_of<SomeipMessage>() == Serializer::kSomeipType);
+    CHECK(Serializer::get_type_of<std::shared_ptr<SomeipMessage>>() == Serializer::kSomeipType);
   }
 
 #ifdef VLINK_HAS_CDR
@@ -883,91 +846,30 @@ TEST_SUITE("ser-types") {
   }
 #endif
 
-  TEST_CASE("another custom type also maps to kCustomType") {
-    static constexpr auto kType = Serializer::get_type_of<AnotherCustom>();
-    CHECK(kType == Serializer::kCustomType);
-    CHECK(Serializer::is_supported(kType));
+  TEST_CASE("serializer types follow the public order and only unknown is unsupported") {
+    constexpr std::array types{Serializer::kUnknownType,    Serializer::kBytesType,       Serializer::kDynamicType,
+                               Serializer::kCustomType,     Serializer::kSomeipType,      Serializer::kCdrType,
+                               Serializer::kProtoType,      Serializer::kProtoPtrType,    Serializer::kFlatTableType,
+                               Serializer::kFlatPtrType,    Serializer::kFlatBuilderType, Serializer::kStringType,
+                               Serializer::kCharsType,      Serializer::kStreamType,      Serializer::kStandardType,
+                               Serializer::kStandardPtrType};
+
+    for (size_t index = 0; index < types.size(); ++index) {
+      const auto type = types[index];
+      CHECK_EQ(static_cast<size_t>(type), index);
+      CHECK_EQ(Serializer::is_supported(type), index != 0U);
+    }
   }
 
-  TEST_CASE("kUnknownType is the only unsupported type") {
-    CHECK_FALSE(Serializer::is_supported(Serializer::kUnknownType));
-  }
-
-  TEST_CASE("all named serializer types are supported") {
-    CHECK(Serializer::is_supported(Serializer::kBytesType));
-    CHECK(Serializer::is_supported(Serializer::kDynamicType));
-    CHECK(Serializer::is_supported(Serializer::kCustomType));
-    CHECK(Serializer::is_supported(Serializer::kSomeipType));
-    CHECK(Serializer::is_supported(Serializer::kCdrType));
-    CHECK(Serializer::is_supported(Serializer::kProtoType));
-    CHECK(Serializer::is_supported(Serializer::kProtoPtrType));
-    CHECK(Serializer::is_supported(Serializer::kFlatTableType));
-    CHECK(Serializer::is_supported(Serializer::kFlatPtrType));
-    CHECK(Serializer::is_supported(Serializer::kFlatBuilderType));
-    CHECK(Serializer::is_supported(Serializer::kStringType));
-    CHECK(Serializer::is_supported(Serializer::kCharsType));
-    CHECK(Serializer::is_supported(Serializer::kStreamType));
-    CHECK(Serializer::is_supported(Serializer::kStandardType));
-    CHECK(Serializer::is_supported(Serializer::kStandardPtrType));
-  }
-
-  TEST_CASE("std string infers raw schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<std::string>();
-    CHECK(kSchemaType == vlink::SchemaType::kRaw);
-  }
-
-  TEST_CASE("bytes infers raw schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<Bytes>();
-    CHECK(kSchemaType == vlink::SchemaType::kRaw);
-  }
-
-  TEST_CASE("pod struct infers raw schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<PodMsg>();
-    CHECK(kSchemaType == vlink::SchemaType::kRaw);
-  }
-
-  TEST_CASE("custom codec infers raw schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<CustomMsg>();
-    CHECK(kSchemaType == vlink::SchemaType::kRaw);
-  }
-
-  TEST_CASE("someip codec infers raw schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<SomeipMessage>();
-    CHECK(kSchemaType == vlink::SchemaType::kRaw);
-  }
-
-  TEST_CASE("stream codec infers raw schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<StreamMsg>();
-    CHECK(kSchemaType == vlink::SchemaType::kRaw);
-  }
-
-  TEST_CASE("zerocopy payload infers zerocopy schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<vlink::zerocopy::RawData>();
-    CHECK(kSchemaType == vlink::SchemaType::kZeroCopy);
-  }
-
-  TEST_CASE("intra wrapper preserves inner zerocopy schema family") {
-    static constexpr auto kSchemaType = Serializer::get_schema_type<WrappedRawData>();
-    CHECK(kSchemaType == vlink::SchemaType::kZeroCopy);
-  }
-
-  TEST_CASE("serializer type ordinal values follow the public order") {
-    CHECK(static_cast<uint8_t>(Serializer::kUnknownType) == 0U);
-    CHECK(static_cast<uint8_t>(Serializer::kBytesType) == 1U);
-    CHECK(static_cast<uint8_t>(Serializer::kDynamicType) == 2U);
-    CHECK(static_cast<uint8_t>(Serializer::kCustomType) == 3U);
-    CHECK(static_cast<uint8_t>(Serializer::kSomeipType) == 4U);
-    CHECK(static_cast<uint8_t>(Serializer::kCdrType) == 5U);
-    CHECK(static_cast<uint8_t>(Serializer::kProtoType) == 6U);
-    CHECK(static_cast<uint8_t>(Serializer::kProtoPtrType) == 7U);
-    CHECK(static_cast<uint8_t>(Serializer::kFlatTableType) == 8U);
-    CHECK(static_cast<uint8_t>(Serializer::kFlatPtrType) == 9U);
-    CHECK(static_cast<uint8_t>(Serializer::kFlatBuilderType) == 10U);
-    CHECK(static_cast<uint8_t>(Serializer::kStringType) == 11U);
-    CHECK(static_cast<uint8_t>(Serializer::kCharsType) == 12U);
-    CHECK(static_cast<uint8_t>(Serializer::kStreamType) == 13U);
-    CHECK(static_cast<uint8_t>(Serializer::kStandardType) == 14U);
-    CHECK(static_cast<uint8_t>(Serializer::kStandardPtrType) == 15U);
+  TEST_CASE("schema inference distinguishes raw and zero-copy values") {
+    CHECK(Serializer::get_schema_type<std::string>() == SchemaType::kRaw);
+    CHECK(Serializer::get_schema_type<Bytes>() == SchemaType::kRaw);
+    CHECK(Serializer::get_schema_type<PodMsg>() == SchemaType::kRaw);
+    CHECK(Serializer::get_schema_type<CustomMsg>() == SchemaType::kRaw);
+    CHECK(Serializer::get_schema_type<SomeipMessage>() == SchemaType::kRaw);
+    CHECK(Serializer::get_schema_type<StreamMsg>() == SchemaType::kRaw);
+    CHECK(Serializer::get_schema_type<zerocopy::RawData>() == SchemaType::kZeroCopy);
+    CHECK(Serializer::get_schema_type<WrappedRawData>() == SchemaType::kZeroCopy);
   }
 }
 
@@ -2462,31 +2364,20 @@ TEST_SUITE("ser-someip") {
 }
 
 TEST_SUITE("ser-predicates") {
-  TEST_CASE("is_bytes_type is true only for Bytes") {
+  TEST_CASE("value predicates distinguish bytes, strings, custom codecs and PODs") {
     CHECK(Serializer::is_bytes_type<Bytes>());
     CHECK_FALSE(Serializer::is_bytes_type<std::string>());
-    CHECK_FALSE(Serializer::is_bytes_type<PodMsg>());
-  }
-
-  TEST_CASE("is_string_type is true only for std string") {
     CHECK(Serializer::is_string_type<std::string>());
     CHECK_FALSE(Serializer::is_string_type<Bytes>());
-    CHECK_FALSE(Serializer::is_string_type<PodMsg>());
-  }
-
-  TEST_CASE("is_custom_type detects operator based codecs") {
     CHECK(Serializer::is_custom_type<CustomMsg>());
-    CHECK(Serializer::is_custom_type<AnotherCustom>());
     CHECK_FALSE(Serializer::is_custom_type<PodMsg>());
     CHECK_FALSE(Serializer::is_custom_type<std::string>());
     CHECK_FALSE(Serializer::is_custom_type<Bytes>());
-  }
-
-  TEST_CASE("is_standard_type is true only for plain pod") {
     CHECK(Serializer::is_standard_type<PodMsg>());
     CHECK_FALSE(Serializer::is_standard_type<std::string>());
     CHECK_FALSE(Serializer::is_standard_type<Bytes>());
     CHECK_FALSE(Serializer::is_standard_type<CustomMsg>());
+    CHECK_FALSE(Serializer::is_stream_type<Bytes>());
   }
 
   TEST_CASE("is_standard_ptr_type detects raw pod pointer") {
@@ -2504,50 +2395,14 @@ TEST_SUITE("ser-predicates") {
     CHECK_FALSE(Serializer::is_chars_type<volatile char*>());
   }
 
-  TEST_CASE("is_dynamic_type is false for all common types") {
-    CHECK_FALSE(Serializer::is_dynamic_type<int>());
-    CHECK_FALSE(Serializer::is_dynamic_type<std::string>());
-    CHECK_FALSE(Serializer::is_dynamic_type<Bytes>());
+  TEST_CASE("ordinary values do not match schema-based codecs") {
     CHECK_FALSE(Serializer::is_dynamic_type<PodMsg>());
-  }
-
-  TEST_CASE("is_proto_type is false for non proto types") {
-    CHECK_FALSE(Serializer::is_proto_type<int>());
-    CHECK_FALSE(Serializer::is_proto_type<std::string>());
     CHECK_FALSE(Serializer::is_proto_type<PodMsg>());
-  }
-
-  TEST_CASE("is_proto_ptr_type is false for non proto pointer types") {
-    CHECK_FALSE(Serializer::is_proto_ptr_type<int*>());
     CHECK_FALSE(Serializer::is_proto_ptr_type<PodMsg*>());
-  }
-
-  TEST_CASE("is_flat_table_type is false for non flat types") {
-    CHECK_FALSE(Serializer::is_flat_table_type<int>());
     CHECK_FALSE(Serializer::is_flat_table_type<PodMsg>());
-  }
-
-  TEST_CASE("is_flat_builder_type is false for non builder types") {
-    CHECK_FALSE(Serializer::is_flat_builder_type<int>());
     CHECK_FALSE(Serializer::is_flat_builder_type<std::string>());
-  }
-
-  TEST_CASE("is_flat_ptr_type is false for non flat ptr types") {
-    CHECK_FALSE(Serializer::is_flat_ptr_type<int*>());
     CHECK_FALSE(Serializer::is_flat_ptr_type<PodMsg*>());
-  }
-
-  TEST_CASE("is_cdr_type is false for non cdr types") {
-    CHECK_FALSE(Serializer::is_cdr_type<int>());
-    CHECK_FALSE(Serializer::is_cdr_type<std::string>());
     CHECK_FALSE(Serializer::is_cdr_type<PodMsg>());
-  }
-
-  TEST_CASE("is_stream_type is false for bytes") { CHECK_FALSE(Serializer::is_stream_type<Bytes>()); }
-
-  TEST_CASE("stream type is detected as a supported type") {
-    static constexpr auto kType = Serializer::get_type_of<StreamMsg>();
-    CHECK(Serializer::is_supported(kType));
   }
 }
 
@@ -2592,62 +2447,21 @@ TEST_SUITE("ser-bytes") {
     CHECK(storage == wire);
   }
 
-  TEST_CASE("bytes round trips through serialize and deserialize") {
-    Bytes original{0x01, 0x02, 0x03, 0x04, 0x05};
+  TEST_CASE("empty, inline and heap bytes round trip") {
+    for (auto size : {0U, 8U, 1024U}) {
+      auto original = Bytes::create(size);
 
-    Bytes serialized;
-    bool ok = Serializer::serialize(original, serialized);
-    CHECK(ok);
-    CHECK_FALSE(serialized.empty());
-    CHECK(serialized.size() == original.size());
+      for (size_t i = 0; i < size; ++i) {
+        original[i] = static_cast<uint8_t>(i);
+      }
 
-    Bytes result;
-    bool dok = Serializer::deserialize(serialized, result);
-    CHECK(dok);
-    CHECK(result == original);
-  }
-
-  TEST_CASE("empty bytes round trips through serialize and deserialize") {
-    Bytes empty{};
-
-    Bytes serialized;
-    Serializer::serialize(empty, serialized);
-
-    Bytes result;
-    Serializer::deserialize(serialized, result);
-    CHECK(result.empty());
-  }
-
-  TEST_CASE("heap allocated bytes round trips correctly") {
-    auto original = Bytes::create(8);
-
-    for (size_t i = 0; i < 8; ++i) {
-      original.data()[i] = static_cast<uint8_t>(i * 11);
+      Bytes serialized;
+      REQUIRE(Serializer::serialize(original, serialized));
+      CHECK_EQ(serialized.size(), size);
+      Bytes result{0xFF};
+      REQUIRE(Serializer::deserialize(serialized, result));
+      CHECK(result == original);
     }
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    Bytes result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result == original);
-  }
-
-  TEST_CASE("large bytes beyond stack size round trips correctly") {
-    static constexpr size_t kLarge = 1024;
-    auto original = Bytes::create(kLarge);
-
-    for (size_t i = 0; i < kLarge; ++i) {
-      original.data()[i] = static_cast<uint8_t>(i & 0xFF);
-    }
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-    CHECK(serialized.size() == kLarge);
-
-    Bytes result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result == original);
   }
 
   TEST_CASE("bytes serialization copies only the payload when source and destination overlap") {
@@ -2664,106 +2478,30 @@ TEST_SUITE("ser-bytes") {
     CHECK_EQ(data[data.size() - 1U], 0xA5U);
   }
 
-  TEST_CASE("bytes created from string round trips correctly") {
-    auto original = Bytes::from_string("test data");
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    Bytes result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result == original);
-  }
-
-  TEST_CASE("get serialized size returns 0 for bytes") {
-    Bytes b{0x01, 0x02, 0x03};
-    CHECK(Serializer::get_serialized_size(b) == 0u);
-  }
-
-  TEST_CASE("get serialized type returns empty string for bytes") {
+  TEST_CASE("bytes have no size hint or type name") {
+    CHECK_EQ(Serializer::get_serialized_size(Bytes{0x01}), 0u);
     CHECK(Serializer::get_serialized_type<Bytes>().empty());
   }
 }
 
 TEST_SUITE("ser-string") {
-  TEST_CASE("string round trips through serialize and deserialize") {
-    std::string original = "hello world";
+  TEST_CASE("strings round trip through independent buffers") {
+    const std::array<std::string, 4> values{"hello world", "", "line1\nline2\ttab\r\n", std::string(1024, 'x')};
+    std::array<Bytes, 4> serialized;
 
-    Bytes serialized;
-    bool ok = Serializer::serialize(original, serialized);
-    CHECK(ok);
-    CHECK(serialized.size() == original.size());
-
-    std::string result;
-    bool dok = Serializer::deserialize(serialized, result);
-    CHECK(dok);
-    CHECK(result == original);
-  }
-
-  TEST_CASE("empty string round trips correctly") {
-    std::string original;
-
-    Bytes serialized;
-    Serializer::serialize(original, serialized);
+    for (size_t i = 0; i < values.size(); ++i) {
+      REQUIRE(Serializer::serialize(values[i], serialized[i]));
+      CHECK_EQ(serialized[i].size(), values[i].size());
+    }
 
     std::string result;
-    Serializer::deserialize(serialized, result);
-    CHECK(result.empty());
-  }
+    for (size_t i = 0; i < values.size(); ++i) {
+      REQUIRE(Serializer::deserialize(serialized[i], result));
+      CHECK_EQ(result, values[i]);
+    }
 
-  TEST_CASE("string with special characters round trips correctly") {
-    std::string original = "line1\nline2\ttab\r\n";
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    std::string result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result == original);
-  }
-
-  TEST_CASE("long string round trips and preserves length") {
-    std::string original(1024, 'x');
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-    CHECK(serialized.size() == 1024u);
-
-    std::string result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result == original);
-  }
-
-  TEST_CASE("get serialized type returns string for std string") {
-    CHECK(Serializer::get_serialized_type<std::string>() == "string");
-  }
-
-  TEST_CASE("get serialized size returns 0 for string") {
-    std::string s = "hello";
-    CHECK(Serializer::get_serialized_size(s) == 0u);
-  }
-
-  TEST_CASE("multiple strings serialize into independent buffers") {
-    std::string s1 = "first";
-    std::string s2 = "second";
-    std::string s3 = "third";
-
-    Bytes b1, b2, b3;
-    CHECK(Serializer::serialize(s1, b1));
-    CHECK(Serializer::serialize(s2, b2));
-    CHECK(Serializer::serialize(s3, b3));
-
-    CHECK(b1.size() == 5u);
-    CHECK(b2.size() == 6u);
-    CHECK(b3.size() == 5u);
-
-    std::string r1, r2, r3;
-    CHECK(Serializer::deserialize(b1, r1));
-    CHECK(Serializer::deserialize(b2, r2));
-    CHECK(Serializer::deserialize(b3, r3));
-    CHECK(r1 == "first");
-    CHECK(r2 == "second");
-    CHECK(r3 == "third");
+    CHECK_EQ(Serializer::get_serialized_type<std::string>(), "string");
+    CHECK_EQ(Serializer::get_serialized_size(result), 0u);
   }
 }
 
@@ -2855,19 +2593,18 @@ TEST_SUITE("ser-stream") {
 
 TEST_SUITE("ser-pod") {
   TEST_CASE("pod struct round trips through serialize and deserialize") {
-    PodMsg original{42, 3.14f, 2.718281828};
-
-    Bytes serialized;
-    bool ok = Serializer::serialize(original, serialized);
-    CHECK(ok);
-    CHECK(serialized.size() == sizeof(PodMsg));
-
     PodMsg result{};
-    bool dok = Serializer::deserialize(serialized, result);
-    CHECK(dok);
-    CHECK(result.x == original.x);
-    CHECK(result.y == doctest::Approx(original.y));
-    CHECK(result.z == doctest::Approx(original.z));
+    for (const auto& original : {PodMsg{42, 3.14f, 2.718281828}, PodMsg{}, PodMsg{-1, -3.14f, -2.71828}}) {
+      Bytes serialized;
+      REQUIRE(Serializer::serialize(original, serialized));
+      REQUIRE_EQ(serialized.size(), sizeof(PodMsg));
+      REQUIRE(Serializer::deserialize(serialized, result));
+      CHECK_EQ(result.x, original.x);
+      CHECK_EQ(result.y, original.y);
+      CHECK_EQ(result.z, original.z);
+    }
+
+    CHECK_FALSE(Serializer::deserialize(Bytes{0xFF}, result));
   }
 
   TEST_CASE("pod serialization reuses owned storage and keeps an independent snapshot") {
@@ -2891,94 +2628,23 @@ TEST_SUITE("ser-pod") {
     CHECK_EQ(std::memcmp(data.data(), source.data(), source.size()), 0);
   }
 
-  TEST_CASE("zero value pod struct round trips correctly") {
-    PodMsg original{0, 0.0f, 0.0};
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    PodMsg result{99, 1.0f, 1.0};
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result.x == 0);
-    CHECK(result.y == doctest::Approx(0.0f));
-    CHECK(result.z == doctest::Approx(0.0));
-  }
-
-  TEST_CASE("pod struct with negative values round trips correctly") {
-    PodMsg original{-1, -3.14f, -2.71828};
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    PodMsg result{};
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result.x == -1);
-    CHECK(result.y == doctest::Approx(-3.14f));
-    CHECK(result.z == doctest::Approx(-2.71828));
-  }
-
-  TEST_CASE("serialized size of pod struct equals sizeof") {
-    PodMsg pod{1, 2.0f, 3.0};
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(pod, serialized));
-    CHECK(serialized.size() == sizeof(PodMsg));
-  }
-
-  TEST_CASE("deserialize fails when buffer is too small for pod") {
-    Bytes bad = Bytes::create(1);
-    bad.data()[0] = 0xFF;
-
-    PodMsg result{};
-    bool ok = Serializer::deserialize(bad, result);
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("get serialized size returns 0 for pod") {
-    PodMsg pod{};
-    CHECK(Serializer::get_serialized_size(pod) == 0u);
-  }
-
-  TEST_CASE("get serialized type for pod returns non empty name") {
-    auto t = Serializer::get_serialized_type<PodMsg>();
-    CHECK_FALSE(t.empty());
-  }
-
   TEST_CASE("pod pointer type name normalizes to pointee type name") {
-    auto value_name = Serializer::get_serialized_type<PodMsg>();
-    auto pointer_name = Serializer::get_serialized_type<PodMsg*>();
-    CHECK(pointer_name == value_name);
-  }
-
-  TEST_CASE("int type maps to kStandardType") {
-    static constexpr auto kType = Serializer::get_type_of<int>();
-    CHECK(kType == Serializer::kStandardType);
+    CHECK_EQ(Serializer::get_serialized_size(PodMsg{}), 0u);
+    const auto name = Serializer::get_serialized_type<PodMsg>();
+    CHECK_FALSE(name.empty());
+    CHECK_EQ(Serializer::get_serialized_type<PodMsg*>(), name);
   }
 
   TEST_CASE("int round trips through serialize and deserialize") {
-    int original = 42;
-    Bytes serialized;
-    bool ok = Serializer::serialize(original, serialized);
-    CHECK(ok);
-    CHECK(!serialized.empty());
-
-    int result = 0;
-    bool dok = Serializer::deserialize(serialized, result);
-    CHECK(dok);
-    CHECK(result == 42);
+    for (int original : {42, -12345}) {
+      Bytes serialized;
+      REQUIRE(Serializer::serialize(original, serialized));
+      int result = 0;
+      REQUIRE(Serializer::deserialize(serialized, result));
+      CHECK_EQ(result, original);
+    }
   }
 
-  TEST_CASE("negative int round trips correctly") {
-    int original = -12345;
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    int result = 0;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result == -12345);
-  }
-}
-
-TEST_SUITE("ser-pod") {
   TEST_CASE("pod pointer round trips via shallow copy") {
     PodMsg original{7, 1.5f, 0.1};
     const PodMsg* src = &original;
@@ -3018,52 +2684,20 @@ TEST_SUITE("ser-pod") {
 
 TEST_SUITE("ser-custom") {
   TEST_CASE("custom msg round trips through serialize and deserialize") {
-    CustomMsg original;
-    original.value = 0x12345678;
-
-    Bytes serialized;
-    bool ok = Serializer::serialize(original, serialized);
-    CHECK(ok);
-    CHECK(serialized.size() == sizeof(int32_t));
-
-    CustomMsg result;
-    bool dok = Serializer::deserialize(serialized, result);
-    CHECK(dok);
-    CHECK(result.value == original.value);
-  }
-
-  TEST_CASE("custom msg with negative value round trips correctly") {
-    CustomMsg original;
-    original.value = -999;
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    CustomMsg result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result.value == -999);
-  }
-
-  TEST_CASE("another custom single byte type round trips correctly") {
-    AnotherCustom original;
-    original.byte = 0xAB;
-
-    Bytes serialized;
-    REQUIRE(Serializer::serialize(original, serialized));
-
-    AnotherCustom result;
-    REQUIRE(Serializer::deserialize(serialized, result));
-    CHECK(result.byte == 0xAB);
-  }
-
-  TEST_CASE("get serialized size returns 0 for custom type") {
-    CustomMsg m;
-    m.value = 42;
-    CHECK(Serializer::get_serialized_size(m) == 0u);
+    for (auto value : {0x12345678, -999}) {
+      const CustomMsg original{value};
+      Bytes serialized;
+      REQUIRE(Serializer::serialize(original, serialized));
+      REQUIRE_EQ(serialized.size(), sizeof(value));
+      CustomMsg result;
+      REQUIRE(Serializer::deserialize(serialized, result));
+      CHECK_EQ(result.value, value);
+    }
   }
 
   TEST_CASE("unknown-size custom codec skips the transport loan") {
     CustomMsg original{42};
+    CHECK_EQ(Serializer::get_serialized_size(original), 0u);
     Bytes serialized;
     bool loan_called = false;
 
@@ -3132,16 +2766,21 @@ TEST_SUITE("ser-custom") {
     CHECK(zerocopy::RawData::check_valid(storage));
   }
 
-  TEST_CASE("sized custom codec cannot replace a loan") {
-    SizedCustom original{42, true};
+  TEST_CASE("custom codec errors preserve the original loan") {
+    SizedCustom original{42};
     std::array<uint8_t, sizeof(int32_t)> storage{};
     Bytes serialized;
 
-    SUBCASE("explicit loan") {
+    SUBCASE("explicit loan replacement") {
+      original.replace_output = true;
       serialized = Bytes::loan_internal(storage.data(), storage.size());
       CHECK_FALSE(Serializer::serialize(original, serialized));
     }
+
     SUBCASE("transport loan") {
+      SUBCASE("replacement") { original.replace_output = true; }
+      SUBCASE("write failure") { original.fail = true; }
+
       CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCustomType>(
           original, serialized, TransportType::kShm2, true,
           [&storage](size_t size) { return Bytes::loan_internal(storage.data(), size); }));
@@ -3151,45 +2790,20 @@ TEST_SUITE("ser-custom") {
     CHECK_EQ(serialized.data(), storage.data());
     CHECK_EQ(serialized.size(), storage.size());
   }
-
-  TEST_CASE("sized custom codec failure preserves the transport loan") {
-    SizedCustom original{42, false, true};
-    std::array<uint8_t, sizeof(int32_t)> storage{};
-    Bytes serialized;
-
-    CHECK_FALSE(Serializer::serialize_to_transport<Serializer::kCustomType>(
-        original, serialized, TransportType::kShm2, true,
-        [&storage](size_t size) { return Bytes::loan_internal(storage.data(), size); }));
-    CHECK(serialized.is_loaned());
-    CHECK_EQ(serialized.data(), storage.data());
-    CHECK_EQ(serialized.size(), storage.size());
-  }
 }
 
 TEST_SUITE("ser-convert") {
-  TEST_CASE("bytes to bytes conversion is a shallow copy") {
-    Bytes src{0xAA, 0xBB, 0xCC};
+  TEST_CASE("string and bytes conversions preserve content") {
+    const std::string expected = "round_trip";
+    Bytes src;
+    REQUIRE(Serializer::convert(expected, src));
+    CHECK_EQ(src.size(), expected.size());
     Bytes dst;
-    bool ok = Serializer::convert(src, dst);
-    CHECK(ok);
+    REQUIRE(Serializer::convert(src, dst));
     CHECK(dst == src);
-  }
-
-  TEST_CASE("string converts to bytes preserving content length") {
-    std::string s = "convert_test";
-    Bytes dst;
-    bool ok = Serializer::convert(s, dst);
-    CHECK(ok);
-    CHECK(dst.size() == s.size());
-  }
-
-  TEST_CASE("bytes converts to string preserving content") {
-    std::string expected = "round_trip";
-    Bytes src = Bytes::from_string(expected);
-    std::string dst;
-    bool ok = Serializer::convert(src, dst);
-    CHECK(ok);
-    CHECK(dst == expected);
+    std::string result;
+    REQUIRE(Serializer::convert(dst, result));
+    CHECK_EQ(result, expected);
   }
 
   TEST_CASE("pod converts to bytes and back via convert") {
@@ -3378,6 +2992,13 @@ TEST_SUITE("ser-cdr") {
     CHECK(data.is_loaned());
     CHECK(data.data() == storage.data());
     CHECK_EQ(storage.back(), 0U);
+
+    storage.fill(0x5A);
+    auto dest = Bytes::shallow_copy(storage.data(), storage.size());
+    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, dest));
+    CHECK(dest.is_owner());
+    CHECK_NE(dest.data(), storage.data());
+    CHECK(std::all_of(storage.begin(), storage.end(), [](uint8_t byte) { return byte == 0x5AU; }));
   }
 
   TEST_CASE("transport loan path calculates cdr serialized size once") {
@@ -3514,40 +3135,14 @@ TEST_SUITE("ser-cdr") {
                                                                          }));
     CHECK_EQ(null_loan_calls, 0U);
   }
-
-  TEST_CASE("cdr serialize reallocates instead of overwriting equal-size shallow destination") {
-    struct Message {
-      uint8_t value{0};
-
-      static size_t getCdrSerializedSize(const Message&) { return 1U; }
-      void serialize(eprosima::fastcdr::Cdr& cdr) const { cdr << value; }
-      void deserialize(eprosima::fastcdr::Cdr& cdr) { cdr >> value; }
-    };
-
-    const Message msg{77};
-    const size_t expected_size = Serializer::get_serialized_size<Serializer::kCdrType>(msg);
-    REQUIRE(expected_size > 0U);
-
-    std::vector<uint8_t> backing(expected_size, 0x5AU);
-    Bytes dest = Bytes::shallow_copy(backing.data(), backing.size());
-    REQUIRE(Serializer::serialize<Serializer::kCdrType>(msg, dest));
-    CHECK(dest.is_owner());
-    CHECK_NE(dest.data(), backing.data());
-    CHECK(std::all_of(backing.begin(), backing.end(), [](uint8_t byte) { return byte == 0x5AU; }));
-  }
 }
 #endif
 
 #ifdef VLINK_TEST_SUPPORT_PROTOBUF
 
 TEST_SUITE("ser-proto") {
-  TEST_CASE("protobuf message maps to kProtoType") {
-    static constexpr auto kType = Serializer::get_type_of<pb::Message>();
-    CHECK(kType == Serializer::kProtoType);
-    CHECK(Serializer::is_supported(kType));
-  }
-
   TEST_CASE("protobuf message round trips through serialize and deserialize") {
+    CHECK(Serializer::get_type_of<pb::Message>() == Serializer::kProtoType);
     pb::Message original;
     original.set_value("test_proto");
     original.set_type(42);
@@ -3617,13 +3212,8 @@ Bytes finish_flat_message(const char* value) {
 }  // namespace
 
 TEST_SUITE("ser-flatbuffers") {
-  TEST_CASE("flatbuffers message maps to kFlatTableType") {
-    static constexpr auto kType = Serializer::get_type_of<fbs::MessageT>();
-    CHECK(kType == Serializer::kFlatTableType);
-    CHECK(Serializer::is_supported(kType));
-  }
-
   TEST_CASE("flatbuffers message round trips through serialize and deserialize") {
+    CHECK(Serializer::get_type_of<fbs::MessageT>() == Serializer::kFlatTableType);
     fbs::MessageT original;
     original.value = "test_fbs";
     original.type = 99;
