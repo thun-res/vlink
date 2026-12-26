@@ -41,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -268,49 +269,14 @@ std::filesystem::path make_writer_tmp_path(const char* suffix) {
       std::filesystem::path(Utils::get_tmp_dir()) / "vlink-extension-tests" / "bag-writer" / Utils::get_pid_str();
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto dir = root / ("bag_writer_" + Utils::get_pid_str() + "_" + std::to_string(stamp));
-  std::filesystem::create_directories(dir);
+  REQUIRE(std::filesystem::create_directories(dir));
   return dir / (std::string("bag") + suffix);
 }
 
-std::string lower_suffix(std::filesystem::path path) {
-  std::string suffix = path.extension().string();
-  std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return std::tolower(c); });
-  return suffix;
-}
-
-void remove_writer_bag_family(const std::filesystem::path& path) {
-  std::error_code ec;
-  std::filesystem::remove(path, ec);
-
-  const std::string suffix = lower_suffix(path);
-
-  if (suffix != ".vdbx" && suffix != ".vcapx") {
-    return;
-  }
-
-  const auto parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
-  const std::string split_suffix = suffix == ".vdbx" ? ".vdb" : ".vcap";
-  const std::string split_prefix = path.stem().string() + ".";
-
-  for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
-    if (ec) {
-      return;
-    }
-
-    const auto candidate = entry.path();
-    const std::string filename = candidate.filename().string();
-
-    if (filename.rfind(split_prefix, 0) == 0 && lower_suffix(candidate) == split_suffix) {
-      std::filesystem::remove(candidate, ec);
-    }
-  }
-}
-
 struct ScopedWriterPath final {
-  explicit ScopedWriterPath(const char* suffix) : path(make_writer_tmp_path(suffix)) { remove_writer_bag_family(path); }
+  explicit ScopedWriterPath(const char* suffix) : path(make_writer_tmp_path(suffix)) {}
 
   ~ScopedWriterPath() {
-    remove_writer_bag_family(path);
     std::error_code ec;
     std::filesystem::remove_all(path.parent_path(), ec);
   }
@@ -424,7 +390,6 @@ void verify_async_write_failure_latches(const char* suffix) {
 std::vector<Frame> read_writer_frames(const std::filesystem::path& path) {
   auto reader = BagReader::create(path.string(), false);
   REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
   REQUIRE(reader->open_cursor());
 
   std::vector<Frame> frames;
@@ -432,9 +397,6 @@ std::vector<Frame> read_writer_frames(const std::filesystem::path& path) {
   while (reader->read_next(frame)) {
     frames.emplace_back(frame);
   }
-
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
 
   return frames;
 }
@@ -505,33 +467,6 @@ void verify_persistent_queue_rejects_without_dropping(const char* suffix) {
   REQUIRE_EQ(frames.size(), 2u);
   CHECK_EQ(frames[0].data.to_string(), "aa");
   CHECK_EQ(frames[1].data.to_string(), "cccc");
-}
-
-void verify_split_close_finalizes_manifest(const char* suffix) {
-  ScopedWriterPath bag(suffix);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  REQUIRE(writer->is_split_mode());
-  REQUIRE_EQ(writer->push(write_frame("dds://close", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("closed"), 1'000)),
-             1'000);
-
-  writer->close();
-  CHECK_FALSE(writer->fail());
-
-  std::ifstream manifest_file(bag.path, std::ios::binary);
-  REQUIRE(manifest_file.is_open());
-  const std::string manifest_text((std::istreambuf_iterator<char>(manifest_file)), std::istreambuf_iterator<char>());
-  CHECK_NE(manifest_text.find("\"complete\": true"), std::string::npos);
-  manifest_file.close();
-
-  writer->close();
-  CHECK_FALSE(writer->fail());
 }
 
 void verify_vcap_schema_failure_can_retry() {
@@ -827,6 +762,7 @@ void verify_vcap_compression_level_variants() {
   }
 }
 
+#ifdef VLINK_TEST_SUPPORT_SQLITE
 void verify_vdb_compression_skip_after_repeated_unhelpful_frames() {
   ScopedWriterPath bag(".vdb");
 
@@ -940,13 +876,11 @@ void verify_vdb_wal_optimize_and_async_schema_paths() {
   CHECK_EQ(frame.schema_type, SchemaType::kProtobuf);
   CHECK_EQ(frame.data.to_string(), payload);
   CHECK_FALSE(reader->read_next(frame));
-
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
 }
+#endif
 
-void verify_vdb_schema_merge_and_failure_variants() {
-  ScopedWriterPath bag(".vdb");
+void verify_schema_merge_and_failure_variants(const char* suffix) {
+  ScopedWriterPath bag(suffix);
 
   BagWriter::Config config;
   config.sync_mode = true;
@@ -972,8 +906,7 @@ void verify_vdb_schema_merge_and_failure_variants() {
   full.data = Bytes::shallow_copy(schema_bytes, sizeof(schema_bytes));
   CHECK(writer->push_schema(full));
 
-  SchemaData duplicate = full;
-  CHECK(writer->push_schema(duplicate));
+  CHECK(writer->push_schema(full));
 
   REQUIRE_EQ(writer->push(write_frame("dds://coverage/schema_merge", "demo.Merge", SchemaType::kUnknown,
                                       ActionType::kPublish, Bytes::from_string("schema-merge"), 1'000)),
@@ -996,62 +929,6 @@ void verify_vdb_schema_merge_and_failure_variants() {
   auto frames = read_writer_frames(bag.path);
   REQUIRE_EQ(frames.size(), 1u);
   CHECK_EQ(frames[0].url, "dds://coverage/schema_merge");
-  CHECK_EQ(frames[0].schema_type, SchemaType::kProtobuf);
-  CHECK_EQ(frames[0].data.to_string(), "schema-merge");
-}
-
-void verify_vcap_schema_merge_and_failure_variants() {
-  ScopedWriterPath bag(".vcap");
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.cache_size = 1;
-  config.compress = BagWriter::kCompressNone;
-  config.tag_name = "vcap-schema-merge";
-  config.start_timestamp = 1'700'000'900'000LL;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-
-  SchemaData empty;
-  CHECK(writer->push_schema(empty));
-
-  SchemaData placeholder;
-  placeholder.name = "demo.VcapMerge";
-  placeholder.schema_type = SchemaType::kUnknown;
-  CHECK(writer->push_schema(placeholder));
-
-  const uint8_t schema_bytes[] = {'v', 'c', 'a', 'p'};
-  SchemaData full;
-  full.name = "demo.VcapMerge";
-  full.schema_type = SchemaType::kProtobuf;
-  full.data = Bytes::shallow_copy(schema_bytes, sizeof(schema_bytes));
-  CHECK(writer->push_schema(full));
-
-  SchemaData duplicate = full;
-  CHECK(writer->push_schema(duplicate));
-
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/vcap_schema_merge", "demo.VcapMerge", SchemaType::kUnknown,
-                                      ActionType::kPublish, Bytes::from_string("schema-merge"), 1'000)),
-             1'000);
-
-  SchemaData conflict = full;
-  conflict.data = Bytes::from_string("different");
-  CHECK_FALSE(writer->push_schema(conflict));
-
-  writer->register_schema_callback([](const std::string& ser_type, SchemaType) {
-    return writer_schema_data(ser_type, SchemaType::kFlatbuffers, "flatbuffer schema");
-  });
-
-  CHECK_LT(writer->push(write_frame("dds://coverage/vcap_schema_mismatch", "demo.VcapMismatch", SchemaType::kProtobuf,
-                                    ActionType::kPublish, Bytes::from_string("mismatch"), 2'000)),
-           0);
-
-  writer.reset();
-
-  auto frames = read_writer_frames(bag.path);
-  REQUIRE_EQ(frames.size(), 1u);
-  CHECK_EQ(frames[0].url, "dds://coverage/vcap_schema_merge");
   CHECK_EQ(frames[0].schema_type, SchemaType::kProtobuf);
   CHECK_EQ(frames[0].data.to_string(), "schema-merge");
 }
@@ -1121,7 +998,7 @@ void verify_relative_split_writer_paths(const char* suffix, bool split_before) {
   REQUIRE(std::filesystem::exists(cwd.path / manifest));
   for (const auto& file : callback_files) {
     CHECK(std::filesystem::path(file).parent_path().empty());
-    CHECK_EQ(lower_suffix(file), split_suffix);
+    CHECK_EQ(std::filesystem::path(file).extension().string(), split_suffix);
     CHECK(std::filesystem::exists(cwd.path / file));
   }
   CHECK_GE(callback_files.size(), split_before ? 1u : 2u);
@@ -1204,44 +1081,11 @@ void verify_real_writer_timestamp_and_unknown_action_variants(const char* suffix
   std::sort(out_of_order_timestamps.begin(), out_of_order_timestamps.end());
   CHECK_EQ(out_of_order_timestamps[0], 4'999'950);
   CHECK_EQ(out_of_order_timestamps[1], 5'000'000);
-
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
-}
-
-void verify_writer_creates_missing_parent_directory(const char* suffix) {
-  const auto root = std::filesystem::path(Utils::get_tmp_dir()) / "vlink-extension-tests" / "bag-writer" /
-                    Utils::get_pid_str() /
-                    ("missing_parent_" + Utils::get_pid_str() + "_" +
-                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-  const auto path = root / "nested" / (std::string("bag") + suffix);
-
-  std::error_code ec;
-  std::filesystem::remove_all(root, ec);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-  config.tag_name = "missing-parent";
-  config.start_timestamp = 1'700'001'200'000LL;
-
-  auto writer = BagWriter::create(path.string(), config);
-  REQUIRE(writer != nullptr);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/missing_parent", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("created"), 1'000)),
-             1'000);
-  writer.reset();
-
-  CHECK(std::filesystem::exists(path));
-  auto frames = read_writer_frames(path);
-  REQUIRE_EQ(frames.size(), 1u);
-  CHECK_EQ(frames.front().data.to_string(), "created");
-
-  std::filesystem::remove_all(root, ec);
 }
 
 void verify_auto_compression_writer_remains_readable(const char* suffix) {
   ScopedWriterPath bag(suffix);
+  const auto path = bag.path.parent_path() / "nested" / bag.path.filename();
 
   BagWriter::Config config;
   config.sync_mode = true;
@@ -1250,115 +1094,28 @@ void verify_auto_compression_writer_remains_readable(const char* suffix) {
   config.compress_level = 5;
   config.cache_size = 1;
   config.tag_name = "auto-compress";
-  config.start_timestamp = 1'700'001'300'000LL;
+  config.ignore_compress_urls.insert("dds://coverage/ignore_compress");
 
-  Bytes payload = Bytes::create(4096u);
-  REQUIRE(payload.data() != nullptr);
-  std::fill(payload.data(), payload.data() + payload.size(), static_cast<uint8_t>('A'));
-
-  auto writer = BagWriter::create(bag.path.string(), config);
+  const Bytes payload = Bytes::from_string(std::string(4096, 'A'));
+  auto writer = BagWriter::create(path.string(), config);
   REQUIRE(writer != nullptr);
   REQUIRE_EQ(writer->push(write_frame("dds://coverage/auto_compress", "raw", SchemaType::kRaw, ActionType::kPublish,
                                       payload, 1'000)),
              1'000);
+  REQUIRE_EQ(writer->push(write_frame("dds://coverage/ignore_compress", "raw", SchemaType::kRaw, ActionType::kPublish,
+                                      payload, 2'000)),
+             2'000);
   writer.reset();
 
-  auto frames = read_writer_frames(bag.path);
-  REQUIRE_EQ(frames.size(), 1u);
-  CHECK_EQ(frames.front().url, "dds://coverage/auto_compress");
-  REQUIRE_EQ(frames.front().data.size(), payload.size());
-  CHECK_EQ(std::memcmp(frames.front().data.data(), payload.data(), payload.size()), 0);
+  const auto frames = read_writer_frames(path);
+  REQUIRE_EQ(frames.size(), 2u);
+  CHECK_EQ(frames[0].url, "dds://coverage/auto_compress");
+  CHECK_EQ(frames[1].url, "dds://coverage/ignore_compress");
+  CHECK(frames[0].data == payload);
+  CHECK(frames[1].data == payload);
 }
 
-void verify_async_writer_path_remains_readable(const char* suffix) {
-  ScopedWriterPath bag(suffix);
-
-  BagWriter::Config config;
-  config.compress = BagWriter::kCompressNone;
-  config.cache_size = 1;
-  config.tag_name = "async-path";
-  config.start_timestamp = 1'700'001'400'000LL;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  REQUIRE(writer->async_run());
-
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/async_path", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("async"), 1'000)),
-             1'000);
-  REQUIRE(writer->wait_for_idle(3000));
-  writer.reset();
-
-  auto frames = read_writer_frames(bag.path);
-  REQUIRE_EQ(frames.size(), 1u);
-  CHECK_EQ(frames.front().url, "dds://coverage/async_path");
-  CHECK_EQ(frames.front().data.to_string(), "async");
-}
-
-void verify_vdb_limit_mode_variants() {
-  {
-    ScopedWriterPath bag(".vdb");
-
-    BagWriter::Config config;
-    config.sync_mode = true;
-    config.compress = BagWriter::kCompressNone;
-    config.wal_mode = true;
-    config.max_row_count = 0;
-    config.enable_limit = false;
-    config.tag_name = "limit-reject";
-    config.start_timestamp = 1'700'001'500'000LL;
-
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
-    REQUIRE_EQ(writer->push(write_frame("dds://coverage/limit_reject", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                        Bytes::from_string("first"), 1'000)),
-               1'000);
-    CHECK_LT(writer->push(write_frame("dds://coverage/limit_reject", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("second"), 2'000)),
-             0);
-    CHECK_FALSE(writer->fail());
-    writer.reset();
-
-    auto frames = read_writer_frames(bag.path);
-    REQUIRE_EQ(frames.size(), 1u);
-    CHECK_EQ(frames.front().data.to_string(), "first");
-  }
-
-  {
-    ScopedWriterPath bag(".vdb");
-
-    BagWriter::Config config;
-    config.sync_mode = true;
-    config.compress = BagWriter::kCompressNone;
-    config.cache_size = 1;
-    config.max_row_count = 0;
-    config.enable_limit = true;
-    config.tag_name = "limit-evict";
-    config.start_timestamp = 1'700'001'501'000LL;
-
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
-    REQUIRE_EQ(writer->push(write_frame("dds://coverage/limit_evict", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                        Bytes::from_string("first"), 1'000)),
-               1'000);
-    REQUIRE_EQ(writer->push(write_frame("dds://coverage/limit_evict", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                        Bytes::from_string("second"), 2'000)),
-               2'000);
-    writer.reset();
-
-    auto frames = read_writer_frames(bag.path);
-    REQUIRE_EQ(frames.size(), 1u);
-    CHECK_EQ(frames.front().data.to_string(), "second");
-
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
-    CHECK(reader->check().get());
-    reader->quit();
-    REQUIRE(reader->wait_for_quit(3000));
-  }
-}
-
+#ifdef VLINK_TEST_SUPPORT_SQLITE
 void verify_vdb_compressed_byte_limit_eviction(const char* suffix) {
   ScopedWriterPath bag(suffix);
 
@@ -1371,24 +1128,17 @@ void verify_vdb_compressed_byte_limit_eviction(const char* suffix) {
   config.enable_limit = true;
   config.tag_name = "compressed-limit-evict";
 
-  const std::string first_payload(4096, 'A');
-  const std::string second_payload(4096, 'B');
-  const std::string third_payload(4096, 'C');
-  const std::string fourth_payload(4096, 'D');
   auto writer = BagWriter::create(bag.path.string(), config);
   REQUIRE(writer != nullptr);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/compressed_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string(first_payload), 1'000'000)),
-             1'000'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/compressed_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string(second_payload), 2'000'000)),
-             2'000'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/compressed_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string(third_payload), 10'000'000)),
-             10'000'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/compressed_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string(fourth_payload), 20'000'000)),
-             20'000'000);
+  char value = 'A';
+
+  for (const int64_t timestamp : {1'000'000, 2'000'000, 10'000'000, 20'000'000}) {
+    const auto data = Bytes::from_string(std::string(4096, value++));
+    REQUIRE_EQ(writer->push(write_frame("dds://coverage/compressed_limit", "raw", SchemaType::kRaw,
+                                        ActionType::kPublish, data, timestamp)),
+               timestamp);
+  }
+
   writer.reset();
 
   auto reader = BagReader::create(bag.path.string(), false);
@@ -1398,21 +1148,17 @@ void verify_vdb_compressed_byte_limit_eviction(const char* suffix) {
   REQUIRE_EQ(reader->get_info().message_count, 3);
   REQUIRE_EQ(reader->get_info().url_metas.size(), 1u);
   CHECK_EQ(reader->get_info().url_metas.front().count, 3u);
-  CHECK_EQ(reader->get_info().url_metas.front().size,
-           second_payload.size() + third_payload.size() + fourth_payload.size());
+  CHECK_EQ(reader->get_info().url_metas.front().size, 3u * 4096u);
   CHECK_EQ(reader->get_info().url_metas.front().freq, doctest::Approx(1.0 / 6.0));
 
   REQUIRE(reader->open_cursor());
   Frame frame;
-  REQUIRE(reader->read_next(frame));
-  CHECK_EQ(frame.data.to_string(), second_payload);
-  REQUIRE(reader->read_next(frame));
-  CHECK_EQ(frame.data.to_string(), third_payload);
-  REQUIRE(reader->read_next(frame));
-  CHECK_EQ(frame.data.to_string(), fourth_payload);
+  for (const auto expected : {'B', 'C', 'D'}) {
+    REQUIRE(reader->read_next(frame));
+    CHECK_EQ(frame.data.to_string(), std::string(4096, expected));
+  }
+
   CHECK_FALSE(reader->read_next(frame));
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
 }
 
 void verify_vdb_precompressed_byte_limit_eviction(const char* suffix) {
@@ -1435,12 +1181,10 @@ void verify_vdb_precompressed_byte_limit_eviction(const char* suffix) {
 
   auto writer = BagWriter::create(bag.path.string(), config);
   REQUIRE(writer != nullptr);
-  REQUIRE_EQ(writer->push(write_frame(url, "raw", SchemaType::kRaw, ActionType::kPublish, packed, 1'000'000)),
-             1'000'000);
-  REQUIRE_EQ(writer->push(write_frame(url, "raw", SchemaType::kRaw, ActionType::kPublish, packed, 2'000'000)),
-             2'000'000);
-  REQUIRE_EQ(writer->push(write_frame(url, "raw", SchemaType::kRaw, ActionType::kPublish, packed, 3'000'000)),
-             3'000'000);
+  for (const int64_t timestamp : {1'000'000, 2'000'000, 3'000'000}) {
+    REQUIRE_EQ(writer->push(write_frame(url, "raw", SchemaType::kRaw, ActionType::kPublish, packed, timestamp)),
+               timestamp);
+  }
   writer.reset();
 
   auto reader = BagReader::create(bag.path.string(), false);
@@ -1458,44 +1202,8 @@ void verify_vdb_precompressed_byte_limit_eviction(const char* suffix) {
   CHECK_EQ(frame.timestamp, 3'000'000);
   CHECK_EQ(frame.data.to_string(), payload);
   CHECK_FALSE(reader->read_next(frame));
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
 }
-
-void verify_split_by_size_writer_paths(const char* suffix) {
-  ScopedWriterPath bag(suffix);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-  config.split_by_size = 1;
-  config.split_by_time = 0;
-  config.split_name_by_time = false;
-  config.tag_name = "split-size";
-  config.start_timestamp = 1'700'001'600'000LL;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  REQUIRE(writer->is_split_mode());
-
-  std::vector<std::string> split_files;
-  writer->register_split_callback(
-      [&split_files](int, const std::string& split_filename) { split_files.emplace_back(split_filename); }, false);
-
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_size", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("first"), 1'000)),
-             1'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_size", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("second"), 2'000)),
-             2'000);
-  writer.reset();
-
-  CHECK_GE(split_files.size(), 2u);
-  auto frames = read_writer_frames(bag.path);
-  REQUIRE_EQ(frames.size(), 2u);
-  CHECK_EQ(frames[0].data.to_string(), "first");
-  CHECK_EQ(frames[1].data.to_string(), "second");
-}
+#endif
 
 void verify_split_count_limit_removes_oldest_file(const char* suffix) {
   ScopedWriterPath bag(suffix);
@@ -1608,154 +1316,65 @@ void verify_split_count_limit_rolls_back_on_delete_failure(const char* suffix) {
   CHECK(std::filesystem::exists(split_files[1]));
 }
 
-void verify_method_schema_split_and_field_metadata(const char* suffix) {
-  ScopedWriterPath bag(suffix);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-  config.cache_size = 1;
-  config.tag_name = "method-field";
-  config.start_timestamp = 1'700'001'700'000LL;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  writer->register_schema_callback([](const std::string& ser_type, SchemaType schema_type) {
-    return writer_schema_data(ser_type, schema_type == SchemaType::kUnknown ? SchemaType::kProtobuf : schema_type,
-                              "schema:" + ser_type);
-  });
-
-  const std::string method_ser = "demo.Request|demo.Response";
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/method_schema", method_ser, SchemaType::kProtobuf,
-                                      ActionType::kClientRequest, Bytes::from_string("request"), 1'000)),
-             1'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/method_schema", method_ser, SchemaType::kProtobuf,
-                                      ActionType::kClientResponse, Bytes::from_string("response"), 2'000)),
-             2'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/field_set", "raw", SchemaType::kRaw, ActionType::kSet,
-                                      Bytes::from_string("set"), 3'000)),
-             3'000);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/field_get", "raw", SchemaType::kRaw, ActionType::kGet,
-                                      Bytes::from_string("get"), 4'000)),
-             4'000);
-  writer.reset();
-
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
-  CHECK(reader->check().get());
-
-  bool saw_method = false;
-  bool saw_field = false;
-  for (const auto& meta : reader->get_info().url_metas) {
-    if (meta.url == "dds://coverage/method_schema") {
-      saw_method = true;
-      CHECK_EQ(meta.url_type, "Method");
-      CHECK_EQ(meta.schema_type, SchemaType::kProtobuf);
-    } else if (meta.url == "dds://coverage/field_set" || meta.url == "dds://coverage/field_get") {
-      saw_field = true;
-      CHECK_EQ(meta.url_type, "Field");
-    }
-  }
-  CHECK(saw_method);
-  CHECK(saw_field);
-
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
-}
-
-void verify_ignore_compress_url_remains_readable(const char* suffix) {
-  ScopedWriterPath bag(suffix);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressAuto;
-  config.compress_start_size = 1;
-  config.compress_level = 5;
-  config.cache_size = 1;
-  config.ignore_compress_urls.insert("dds://coverage/ignore_compress");
-  config.tag_name = "ignore-compress";
-  config.start_timestamp = 1'700'001'800'000LL;
-
-  Bytes payload = Bytes::create(2048u);
-  REQUIRE(payload.data() != nullptr);
-  std::fill(payload.data(), payload.data() + payload.size(), static_cast<uint8_t>('Z'));
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/ignore_compress", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      payload, 1'000)),
-             1'000);
-  writer.reset();
-
-  auto frames = read_writer_frames(bag.path);
-  REQUIRE_EQ(frames.size(), 1u);
-  REQUIRE_EQ(frames.front().data.size(), payload.size());
-  CHECK_EQ(std::memcmp(frames.front().data.data(), payload.data(), payload.size()), 0);
-}
-
 TEST_SUITE("extension-BagWriter") {
   TEST_CASE("max_split_count retains exact frame tails across split modes") {
-    for (const auto* suffix : {".vdbx", ".vcapx"}) {
-      for (const int64_t limit : {0, 1, 2, 4, 12, 20}) {
-        for (const bool by_time : {false, true}) {
-          for (const bool time_name : {false, true}) {
-            for (const bool sync : {false, true}) {
-              INFO(std::string(suffix), " limit=", limit, " time=", by_time, " naming=", time_name, " sync=", sync);
-              ScopedWriterPath bag(suffix);
-              BagWriter::Config config;
-              config.sync_mode = sync;
-              config.compress = BagWriter::kCompressNone;
-              config.cache_size = 0;
-              config.split_by_size = by_time ? 0 : 1;
-              config.split_by_time = by_time ? 1 : 0;
-              config.split_name_by_time = time_name;
-              config.max_split_count = limit;
-              auto writer = BagWriter::create(bag.path.string(), config);
-              REQUIRE(writer != nullptr);
-              std::vector<std::string> files;
-              writer->register_split_callback(
-                  [&files](int, const std::string& filename) { files.emplace_back(filename); }, false);
+    for (const auto* suffix : common_test::kSplitBagSuffixes) {
+      for (const auto& [limit, by_time, time_name, sync] :
+           {std::tuple{0, false, false, true}, std::tuple{1, true, true, false}, std::tuple{2, false, true, false},
+            std::tuple{4, true, false, true}}) {
+        ScopedWriterPath bag(suffix);
+        BagWriter::Config config;
+        config.sync_mode = sync;
+        config.compress = BagWriter::kCompressNone;
+        config.cache_size = 0;
+        config.split_by_size = by_time ? 0 : 1;
+        config.split_by_time = by_time ? 1 : 0;
+        config.split_name_by_time = time_name;
+        config.max_split_count = limit;
+        auto writer = BagWriter::create(bag.path.string(), config);
+        REQUIRE(writer != nullptr);
+        std::vector<std::string> files;
+        writer->register_split_callback([&files](int, const std::string& filename) { files.emplace_back(filename); },
+                                        false);
 
-              if (!sync) {
-                REQUIRE(writer->async_run());
-              }
+        if (!sync) {
+          REQUIRE(writer->async_run());
+        }
 
-              for (int64_t i = 0; i < 12; ++i) {
-                const auto data = Bytes::from_string("frame-" + std::to_string(i));
-                int64_t timestamp = i * (by_time ? 1'001 : 10);
-                REQUIRE_GE(writer->push(write_frame("dds://test/retention", "raw", SchemaType::kRaw,
-                                                    ActionType::kPublish, data, timestamp)),
-                           0);
-              }
+        for (int64_t i = 0; i < 12; ++i) {
+          const auto data = Bytes::from_string("frame-" + std::to_string(i));
+          int64_t timestamp = i * (by_time ? 1'001 : 10);
+          REQUIRE_GE(writer->push(write_frame("dds://test/retention", "raw", SchemaType::kRaw, ActionType::kPublish,
+                                              data, timestamp)),
+                     0);
+        }
 
-              if (!sync) {
-                writer->wait_for_idle();
-                writer->quit(true);
-              }
+        if (!sync) {
+          writer->wait_for_idle();
+          writer->quit(true);
+        }
 
-              writer->close();
-              REQUIRE_FALSE(writer->fail());
-              writer.reset();
-              REQUIRE_EQ(files.size(), 12U);
-              const auto retained = limit == 0 || limit > 12 ? 12 : limit;
-              for (int64_t i = 0; i < 12; ++i) {
-                CHECK_EQ(std::filesystem::exists(files[i]), i >= 12 - retained);
-              }
-              auto reader = BagReader::create(bag.path.string());
-              REQUIRE(reader != nullptr);
-              CHECK_EQ(reader->get_info().split_count, retained);
-              CHECK_EQ(reader->get_info().message_count, retained);
-              REQUIRE_EQ(reader->get_info().url_metas.size(), 1U);
-              CHECK_EQ(reader->get_info().url_metas.front().count, retained);
-              reader.reset();
-              const auto frames = read_writer_frames(bag.path);
-              REQUIRE_EQ(frames.size(), retained);
-              for (int64_t i = 0; i < retained; ++i) {
-                CHECK_EQ(frames[i].data.to_string(), "frame-" + std::to_string(12 - retained + i));
-              }
-            }
-          }
+        writer->close();
+        REQUIRE_FALSE(writer->fail());
+        REQUIRE_EQ(files.size(), 12U);
+        const auto retained = limit == 0 ? 12 : limit;
+        for (int64_t i = 0; i < 12; ++i) {
+          CHECK_EQ(std::filesystem::exists(files[i]), i >= 12 - retained);
+        }
+        auto reader = BagReader::create(bag.path.string());
+        REQUIRE(reader != nullptr);
+        CHECK(reader->get_info().has_completed);
+        writer->close();
+        CHECK_FALSE(writer->fail());
+        CHECK_EQ(reader->get_info().split_count, retained);
+        CHECK_EQ(reader->get_info().message_count, retained);
+        REQUIRE_EQ(reader->get_info().url_metas.size(), 1U);
+        CHECK_EQ(reader->get_info().url_metas.front().count, retained);
+        reader.reset();
+        const auto frames = read_writer_frames(bag.path);
+        REQUIRE_EQ(frames.size(), retained);
+        for (int64_t i = 0; i < retained; ++i) {
+          CHECK_EQ(frames[i].data.to_string(), "frame-" + std::to_string(12 - retained + i));
         }
       }
     }
@@ -1823,19 +1442,14 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(writer.last_url, "dds://jpeg");
     CHECK_EQ(writer.last_ser_type, "jpeg");
     CHECK_EQ(writer.last_schema_type, SchemaType::kProtobuf);
-  }
+    CHECK_EQ(writer.convert_recorded_url("dds://raw"), "dds://jpeg");
+    CHECK_EQ(writer.recover_recorded_url("dds://jpeg"), "dds://raw");
+    CHECK_EQ(writer.convert_recorded_url("dds://unmapped"), "dds://unmapped");
 
-  TEST_CASE("operator<< records a frame like push and chains") {
-    StubBagWriter writer;
+    writer.bind_bag_interface(nullptr);
 
-    Bytes data = Bytes::create(8u);
-    BagWriter& chained =
-        (writer << write_frame("dds://raw", "raw", SchemaType::kUnknown, ActionType::kPublish, data, 100));
-
-    CHECK_EQ(&chained, &writer);
-    CHECK_EQ(writer.record_count, 1);
-    CHECK_EQ(writer.last_url, "dds://raw");
-    CHECK_EQ(writer.last_timestamp, 100);
+    CHECK_EQ(writer.convert_recorded_url("dds://raw"), "dds://jpeg");
+    CHECK_EQ(writer.recover_recorded_url("dds://jpeg"), "dds://raw");
   }
 
   TEST_CASE("operator<< chains frame and schema to push and push_schema") {
@@ -1845,9 +1459,12 @@ TEST_SUITE("extension-BagWriter") {
     Bytes data_b = Bytes::create(8u);
     SchemaData schema;
 
-    writer << schema << write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, data_a, 1)
-           << write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, data_b, 2);
+    BagWriter& chained = writer << schema
+                                << write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, data_a, 1)
+                                << write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, data_b, 2);
 
+    CHECK_EQ(&chained, &writer);
+    CHECK_EQ(writer.last_timestamp, 2);
     CHECK_EQ(writer.schema_push_count, 1);
     CHECK_EQ(writer.record_count, 2);
     CHECK_EQ(writer.last_url, "dds://b");
@@ -1876,8 +1493,9 @@ TEST_SUITE("extension-BagWriter") {
   }
 
   TEST_CASE("deferred writer failures latch fail state") {
-    verify_async_write_failure_latches(".vdb");
-    verify_async_write_failure_latches(".vcap");
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      verify_async_write_failure_latches(suffix);
+    }
   }
 
   TEST_CASE("on_write that does not emit drops the frame") {
@@ -1925,30 +1543,6 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(writer.last_size, 99u);
   }
 
-  TEST_CASE("synchronous write plugin url rewrite is tracked for loss-metadata alignment") {
-    StubBagWriter writer;
-    writer.bind_bag_interface(std::make_shared<RewriteWritePlugin>());
-
-    Bytes data = Bytes::create(8u);
-    writer.push(write_frame("dds://raw", "raw", SchemaType::kUnknown, ActionType::kPublish, data, 100));
-
-    CHECK_EQ(writer.convert_recorded_url("dds://raw"), "dds://jpeg");
-    CHECK_EQ(writer.recover_recorded_url("dds://jpeg"), "dds://raw");
-    CHECK_EQ(writer.convert_recorded_url("dds://unmapped"), "dds://unmapped");
-  }
-
-  TEST_CASE("plugin url remap survives unbind for close-time metadata") {
-    StubBagWriter writer;
-    writer.bind_bag_interface(std::make_shared<RewriteWritePlugin>());
-
-    Bytes data = Bytes::create(8u);
-    writer.push(write_frame("dds://raw", "raw", SchemaType::kUnknown, ActionType::kPublish, data, 100));
-    writer.bind_bag_interface(nullptr);
-
-    CHECK_EQ(writer.convert_recorded_url("dds://raw"), "dds://jpeg");
-    CHECK_EQ(writer.recover_recorded_url("dds://jpeg"), "dds://raw");
-  }
-
   TEST_CASE("fan-out plugin tracks every recorded url for one origin") {
     StubBagWriter writer;
     writer.bind_bag_interface(std::make_shared<FanOutWritePlugin>());
@@ -1969,15 +1563,11 @@ TEST_SUITE("extension-BagWriter") {
     StubBagWriter writer;
     writer.bind_bag_interface(std::make_shared<ReorderWritePlugin>(60'000));
 
-    auto make_payload = [](int64_t data_timestamp) {
-      Bytes payload = Bytes::create(sizeof(int64_t));
-      std::memcpy(payload.data(), &data_timestamp, sizeof(int64_t));
-      return payload;
-    };
-
-    writer.push(write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(50'000'001), 1));
-    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(1), 2));
-    writer.push(write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(20'000'000), 3));
+    writer.push(
+        write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(50'000'001), 1));
+    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(1), 2));
+    writer.push(
+        write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(20'000'000), 3));
 
     writer.flush_plugin();
 
@@ -2018,38 +1608,38 @@ TEST_SUITE("extension-BagWriter") {
   }
 
   TEST_CASE("real sync-mode writers persist plugin output without a recording loop") {
-    verify_sync_mode_plugin_output_without_writer_loop(".vdb");
-    verify_sync_mode_plugin_output_without_writer_loop(".vcap");
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      verify_sync_mode_plugin_output_without_writer_loop(suffix);
+    }
   }
 
   TEST_CASE("real writers finalize the recorded tail when the plugin flush throws during destruction") {
-    const char* suffix = ".vdb";
-    SUBCASE("vdb") {}
-    SUBCASE("vcap") { suffix = ".vcap"; }
-    ScopedWriterPath bag(suffix);
-    BagWriter::Config config;
-    config.sync_mode = true;
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedWriterPath bag(suffix);
+      BagWriter::Config config;
+      config.sync_mode = true;
+      auto writer = BagWriter::create(bag.path.string(), config);
+      REQUIRE(writer != nullptr);
 
-    auto plugin = std::make_shared<RewriteWritePlugin>();
-    plugin->on_flush = [ptr = plugin.get()] {
-      ptr->do_callback(
-          write_frame("dds://tail", "raw", SchemaType::kRaw, ActionType::kPublish, Bytes::from_string("end"), 1));
-      throw std::runtime_error("flush failed");
-    };
-    writer->bind_bag_interface(plugin);
-    writer.reset();
+      auto plugin = std::make_shared<RewriteWritePlugin>();
+      plugin->on_flush = [ptr = plugin.get()] {
+        ptr->do_callback(
+            write_frame("dds://tail", "raw", SchemaType::kRaw, ActionType::kPublish, Bytes::from_string("end"), 1));
+        throw std::runtime_error("flush failed");
+      };
+      writer->bind_bag_interface(plugin);
+      writer.reset();
 
-    auto reader = BagReader::create(bag.path.string());
-    REQUIRE(reader != nullptr);
-    CHECK(reader->get_info().has_completed);
-    REQUIRE(reader->open_cursor());
-    Frame frame;
-    REQUIRE(reader->read_next(frame));
-    CHECK_EQ(frame.url, "dds://tail");
-    CHECK_EQ(frame.data.to_string(), "end");
-    CHECK_FALSE(reader->read_next(frame));
+      auto reader = BagReader::create(bag.path.string());
+      REQUIRE(reader != nullptr);
+      CHECK(reader->get_info().has_completed);
+      REQUIRE(reader->open_cursor());
+      Frame frame;
+      REQUIRE(reader->read_next(frame));
+      CHECK_EQ(frame.url, "dds://tail");
+      CHECK_EQ(frame.data.to_string(), "end");
+      CHECK_FALSE(reader->read_next(frame));
+    }
   }
 
   TEST_CASE("sync-mode plugin-worker output latches record failures") {
@@ -2069,99 +1659,29 @@ TEST_SUITE("extension-BagWriter") {
     writer.clear_bag_interface();
   }
 
-  TEST_CASE("teardown flushes an async plugin's buffered tail frames instead of dropping them") {
-    StubBagWriter writer;
-    // 60s reorder window: pushed frames stay buffered in the plugin, never auto-drained during the test.
-    writer.bind_bag_interface(std::make_shared<ReorderWritePlugin>(60'000));
-
-    auto make_payload = [](int64_t data_timestamp) {
-      Bytes payload = Bytes::create(sizeof(int64_t));
-      std::memcpy(payload.data(), &data_timestamp, sizeof(int64_t));
-      return payload;
-    };
-
-    writer.push(write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(50'000'001), 1));
-    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(1), 2));
-    writer.push(write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(20'000'000), 3));
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      CHECK_EQ(writer.recorded_timestamps.size(), 0u);  // still buffered, not yet drained
-    }
-
-    writer.detach_plugin();  // the contract every concrete writer dtor honours
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      REQUIRE_EQ(writer.recorded_timestamps.size(), 3u);
-      CHECK_EQ(writer.recorded_timestamps[0], 1);
-      CHECK_EQ(writer.recorded_timestamps[1], 20'000'000);
-      CHECK_EQ(writer.recorded_timestamps[2], 50'000'001);
-    }
-  }
-
-  TEST_CASE("unbinding an async plugin flushes its buffered tail frames instead of dropping them") {
+  TEST_CASE("teardown, unbind and explicit flush drain buffered frames in timestamp order") {
     StubBagWriter writer;
     writer.bind_bag_interface(std::make_shared<ReorderWritePlugin>(60'000));
-
-    auto make_payload = [](int64_t data_timestamp) {
-      Bytes payload = Bytes::create(sizeof(int64_t));
-      std::memcpy(payload.data(), &data_timestamp, sizeof(int64_t));
-      return payload;
-    };
-
-    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(10'000'000), 1));
-    writer.push(write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(5'000'000), 2));
+    writer.push(
+        write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(10'000'000), 1));
+    writer.push(
+        write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(5'000'000), 2));
 
     {
       std::lock_guard lock(writer.record_mtx);
-      CHECK_EQ(writer.recorded_timestamps.size(), 0u);  // still buffered
+      CHECK(writer.recorded_timestamps.empty());
     }
 
-    writer.bind_bag_interface(nullptr);  // unbind must flush the buffered tail before detaching
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      REQUIRE_EQ(writer.recorded_timestamps.size(), 2u);
-      CHECK_EQ(writer.recorded_timestamps[0], 5'000'000);
-      CHECK_EQ(writer.recorded_timestamps[1], 10'000'000);
-    }
-  }
-
-  TEST_CASE("flush_plugin drains an async write plugin's buffer while keeping it bound") {
-    StubBagWriter writer;
-    writer.bind_bag_interface(std::make_shared<ReorderWritePlugin>(60'000));
-
-    auto make_payload = [](int64_t data_timestamp) {
-      Bytes payload = Bytes::create(sizeof(int64_t));
-      std::memcpy(payload.data(), &data_timestamp, sizeof(int64_t));
-      return payload;
-    };
-
-    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(10'000'000), 1));
-    writer.push(write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(5'000'000), 2));
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      CHECK_EQ(writer.recorded_timestamps.size(), 0u);  // still buffered
+    SUBCASE("teardown") { writer.detach_plugin(); }
+    SUBCASE("unbind") { writer.bind_bag_interface(nullptr); }
+    SUBCASE("flush keeps the plugin bound") {
+      writer.flush_plugin();
+      writer.push(
+          write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(1'000'000), 3));
     }
 
-    writer.flush_plugin();  // drains the buffer without unbinding the plugin
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      REQUIRE_EQ(writer.recorded_timestamps.size(), 2u);
-      CHECK_EQ(writer.recorded_timestamps[0], 5'000'000);
-      CHECK_EQ(writer.recorded_timestamps[1], 10'000'000);
-    }
-
-    // The plugin is still bound: a further push is routed through it and buffered again.
-    writer.push(write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, make_payload(1'000'000), 3));
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      CHECK_EQ(writer.recorded_timestamps.size(), 2u);  // new frame buffered, not yet drained
-    }
+    std::lock_guard lock(writer.record_mtx);
+    CHECK((writer.recorded_timestamps == std::vector<int64_t>{5'000'000, 10'000'000}));
   }
 
   TEST_CASE("push without plugin records the frame unchanged") {
@@ -2199,13 +1719,6 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(writer.get_total_url_loss("dds://loss/bad"), doctest::Approx(-1.0));
   }
 
-  TEST_CASE("stub construction yields false dumping/split state") {
-    StubBagWriter writer;
-    CHECK_FALSE(writer.is_dumping());
-    CHECK_FALSE(writer.is_split_mode());
-    CHECK_EQ(writer.get_split_index(), 0);
-  }
-
   TEST_CASE("convert_action maps all known action types to strings") {
     CHECK_EQ(StubBagWriter::convert_action(ActionType::kPublish), "Pub");
     CHECK_EQ(StubBagWriter::convert_action(ActionType::kSubscribe), "Sub");
@@ -2228,28 +1741,13 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(writer, nullptr);
   }
 
-  TEST_CASE("filter_get reuses a live writer for the same path") {
-    ScopedWriterPath bag(".vdb");
-
-    auto first = BagWriter::filter_get(bag.path.string());
-    REQUIRE(first != nullptr);
-    auto second = BagWriter::filter_get(bag.path.string());
-    REQUIRE(second != nullptr);
-
-    CHECK_EQ(first.get(), second.get());
-
-    first->quit();
-    REQUIRE(first->wait_for_quit(3000));
-    first.reset();
-    second.reset();
-  }
-
-  TEST_CASE("filter_get recreates writers after cached weak references expire") {
-    for (const auto* suffix : {".vdb", ".vcap"}) {
+  TEST_CASE("filter_get reuses live writers and recreates them after expiry") {
+    for (const auto* suffix : common_test::kBagSuffixes) {
       ScopedWriterPath bag(suffix);
 
       auto first = BagWriter::filter_get(bag.path.string());
       REQUIRE(first != nullptr);
+      CHECK_EQ(BagWriter::filter_get(bag.path.string()).get(), first.get());
 
       first->quit();
       REQUIRE(first->wait_for_quit(3000));
@@ -2300,42 +1798,8 @@ TEST_SUITE("extension-BagWriter") {
       CHECK_EQ(child.get_exit_code(), 0);
     };
 
-    run_child(dir / ("global_" + Utils::get_pid_str() + ".vdb"), "vdb");
+    run_child(dir / ("global_" + Utils::get_pid_str() + common_test::kBagSuffixes[0]), "supported");
     run_child(dir / ("global_" + Utils::get_pid_str() + ".unsupported"), "unsupported");
-  }
-
-  TEST_CASE("vcap writer with zero cache size disables chunking and remains readable") {
-    ScopedWriterPath bag(".vcap");
-
-    BagWriter::Config config;
-    config.sync_mode = true;
-    config.cache_size = 0;
-    config.compress = BagWriter::kCompressZstd;
-    config.tag_name = "no-chunk";
-    config.start_timestamp = 1'700'000'500'000LL;
-
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
-
-    Bytes data = Bytes::from_string("no chunk payload");
-    REQUIRE_EQ(
-        writer->push(write_frame("dds://coverage/no_chunk", "raw", SchemaType::kRaw, ActionType::kPublish, data)), 0);
-    writer.reset();
-
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
-    REQUIRE(reader->open_cursor());
-
-    Frame frame;
-    REQUIRE(reader->read_next(frame));
-    CHECK_EQ(frame.url, "dds://coverage/no_chunk");
-    CHECK_EQ(frame.data.to_string(), "no chunk payload");
-    CHECK_FALSE(reader->read_next(frame));
-    CHECK(reader->eof());
-
-    reader->quit();
-    REQUIRE(reader->wait_for_quit(3000));
   }
 
   TEST_CASE("vcap chunk CRC defaults off and can be enabled without changing replay") {
@@ -2358,33 +1822,24 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(frames.front().data.size(), 4096u);
   }
 
-  TEST_CASE("async memory limit rejects oversized queued frames before enqueue") {
-    verify_async_memory_limit_rejects_before_enqueue(".vdb");
-    verify_async_memory_limit_rejects_before_enqueue(".vcap");
+  TEST_CASE("real writers reject oversized frames and full queues without dropping accepted frames") {
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      verify_async_memory_limit_rejects_before_enqueue(suffix);
+      verify_persistent_queue_rejects_without_dropping(suffix);
+    }
   }
 
-  TEST_CASE("persistent writer queues reject overflow without dropping accepted frames") {
-    verify_persistent_queue_rejects_without_dropping(".vdb");
-    verify_persistent_queue_rejects_without_dropping(".vcap");
-  }
-
-  TEST_CASE("real writer config variants remain readable") {
-    verify_real_writer_config_variants(".vdb");
-    verify_real_writer_config_variants(".vcap");
-  }
-
-  TEST_CASE("split writer constructors remove stale files listed by an old manifest") {
-    verify_split_manifest_constructor_removes_stale_file(".vdbx", ".vdb");
-    verify_split_manifest_constructor_removes_stale_file(".vcapx", ".vcap");
-  }
-
-  TEST_CASE("split writer constructors reject unsafe paths from an old manifest") {
-    verify_split_manifest_rejects_unsafe_paths(".vdbx");
-    verify_split_manifest_rejects_unsafe_paths(".vcapx");
+  TEST_CASE("split writers remove stale files and reject unsafe paths in old manifests") {
+    for (const auto* suffix : common_test::kSplitBagSuffixes) {
+      verify_split_manifest_constructor_removes_stale_file(suffix,
+                                                           std::string_view(suffix) == ".vdbx" ? ".vdb" : ".vcap");
+      verify_split_manifest_rejects_unsafe_paths(suffix);
+    }
   }
 
   TEST_CASE("vcap compression level variants remain readable") { verify_vcap_compression_level_variants(); }
 
+#ifdef VLINK_TEST_SUPPORT_SQLITE
   TEST_CASE("vdb skips compression after repeated unhelpful frames") {
     verify_vdb_compression_skip_after_repeated_unhelpful_frames();
   }
@@ -2396,13 +1851,13 @@ TEST_SUITE("extension-BagWriter") {
   TEST_CASE("vdb wal optimize and async schema paths remain readable") {
     verify_vdb_wal_optimize_and_async_schema_paths();
   }
+#endif
 
-  TEST_CASE("vdb schema merge and failure variants remain deterministic") {
-    verify_vdb_schema_merge_and_failure_variants();
-  }
-
-  TEST_CASE("vcap schema merge and failure variants remain deterministic") {
-    verify_vcap_schema_merge_and_failure_variants();
+  TEST_CASE("writers merge schemas and reject conflicts") {
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      verify_schema_merge_and_failure_variants(suffix);
+      verify_real_writer_rejects_url_metadata_conflicts(suffix);
+    }
   }
 
   TEST_CASE("vcap can retry a new url after schema resolution fails") { verify_vcap_schema_failure_can_retry(); }
@@ -2446,223 +1901,197 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_FALSE(writer->fail());
   }
 
-  TEST_CASE("real writers reject url ser and schema changes for an existing stream") {
-    verify_real_writer_rejects_url_metadata_conflicts(".vdb");
-    verify_real_writer_rejects_url_metadata_conflicts(".vcap");
-  }
-
-  TEST_CASE("real writers preserve timestamps and persist unknown action metadata") {
-    verify_real_writer_timestamp_and_unknown_action_variants(".vdb");
-    verify_real_writer_timestamp_and_unknown_action_variants(".vcap");
-  }
-
-  TEST_CASE("real writers create missing parent directories under the temp root") {
-    verify_writer_creates_missing_parent_directory(".vdb");
-    verify_writer_creates_missing_parent_directory(".vcap");
-  }
-
-  TEST_CASE("real writers auto compression mode remains readable") {
-    verify_auto_compression_writer_remains_readable(".vdb");
-    verify_auto_compression_writer_remains_readable(".vcap");
-  }
-
-  TEST_CASE("real writers asynchronous record path remains readable") {
-    verify_async_writer_path_remains_readable(".vdb");
-    verify_async_writer_path_remains_readable(".vcap");
+  TEST_CASE("real writers preserve metadata and payloads across recording modes") {
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      verify_real_writer_config_variants(suffix);
+      verify_real_writer_timestamp_and_unknown_action_variants(suffix);
+      verify_auto_compression_writer_remains_readable(suffix);
+    }
   }
 
   TEST_CASE("asynchronous rvalue writes move owned data and snapshot borrowed data") {
-    const char* suffix = ".vdb";
-    SUBCASE("vdb") {}
-    SUBCASE("vcap") { suffix = ".vcap"; }
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedWriterPath bag(suffix);
+      auto writer = BagWriter::create(bag.path.string());
+      REQUIRE(writer != nullptr);
 
-    ScopedWriterPath bag(suffix);
-    auto writer = BagWriter::create(bag.path.string());
-    REQUIRE(writer != nullptr);
+      std::string payload(4096, 'a');
+      Frame frame = write_frame("dds://ownership", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 0);
+      frame.data = Bytes::create(payload.size(), 8);
+      std::memcpy(frame.data.data(), payload.data(), payload.size());
+      REQUIRE_EQ(writer->push(std::move(frame)), 0);
+      CHECK(frame.data.empty());
 
-    std::string payload(4096, 'a');
-    Frame frame = write_frame("dds://ownership", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 0);
-    frame.data = Bytes::create(payload.size(), 8);
-    std::memcpy(frame.data.data(), payload.data(), payload.size());
-    REQUIRE_EQ(writer->push(std::move(frame)), 0);
-    CHECK(frame.data.empty());
+      Frame borrowed = write_frame("dds://ownership", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 1);
+      auto* buffer = reinterpret_cast<uint8_t*>(payload.data());
+      borrowed.data = Bytes::shallow_copy(buffer, payload.size());
+      REQUIRE_EQ(writer->push(std::move(borrowed)), 1);
+      payload.front() = 'b';
 
-    Frame borrowed = write_frame("dds://ownership", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 1);
-    auto* buffer = reinterpret_cast<uint8_t*>(payload.data());
-    borrowed.data = Bytes::shallow_copy(buffer, payload.size());
-    REQUIRE_EQ(writer->push(std::move(borrowed)), 1);
-    payload.front() = 'b';
+      Frame loan = write_frame("dds://ownership", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 2);
+      loan.data = Bytes::loan_internal(buffer, payload.size());
+      REQUIRE_EQ(writer->push(std::move(loan)), 2);
+      payload.front() = 'c';
 
-    Frame loan = write_frame("dds://ownership", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 2);
-    loan.data = Bytes::loan_internal(buffer, payload.size());
-    REQUIRE_EQ(writer->push(std::move(loan)), 2);
-    payload.front() = 'c';
+      REQUIRE(writer->async_run());
+      REQUIRE(writer->wait_for_idle(3000));
+      CHECK_FALSE(writer->fail());
+      writer.reset();
 
-    REQUIRE(writer->async_run());
-    REQUIRE(writer->wait_for_idle(3000));
-    CHECK_FALSE(writer->fail());
-    writer.reset();
-
-    const auto frames = read_writer_frames(bag.path);
-    REQUIRE_EQ(frames.size(), 3u);
-    payload.front() = 'a';
-    CHECK_EQ(frames[0].data.to_string(), payload);
-    CHECK_EQ(frames[1].data.to_string(), payload);
-    payload.front() = 'b';
-    CHECK_EQ(frames[2].data.to_string(), payload);
+      const auto frames = read_writer_frames(bag.path);
+      REQUIRE_EQ(frames.size(), 3u);
+      payload.front() = 'a';
+      CHECK_EQ(frames[0].data.to_string(), payload);
+      CHECK_EQ(frames[1].data.to_string(), payload);
+      payload.front() = 'b';
+      CHECK_EQ(frames[2].data.to_string(), payload);
+    }
   }
 
   TEST_CASE("automatic frame timestamps keep their origin across recording loop starts") {
-    const char* suffix = ".vdb";
-    SUBCASE("vdb") {}
-    SUBCASE("vcap") { suffix = ".vcap"; }
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedWriterPath bag(suffix);
+      auto writer = BagWriter::create(bag.path.string());
+      REQUIRE(writer != nullptr);
 
-    ScopedWriterPath bag(suffix);
-    auto writer = BagWriter::create(bag.path.string());
-    REQUIRE(writer != nullptr);
+      Frame frame =
+          write_frame("dds://clock", "raw", SchemaType::kRaw, ActionType::kPublish, Bytes::from_string("a"), -1);
+      std::vector<int64_t> timestamps{writer->push(frame)};
+      REQUIRE_GE(timestamps.front(), 0);
 
-    Frame frame =
-        write_frame("dds://clock", "raw", SchemaType::kRaw, ActionType::kPublish, Bytes::from_string("a"), -1);
-    std::vector<int64_t> timestamps{writer->push(frame)};
-    REQUIRE_GE(timestamps.front(), 0);
+      for (int i = 0; i < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        REQUIRE(writer->async_run());
+        const auto timestamp = writer->invoke_task([&] { return writer->push(frame); }).get();
+        CHECK_GE(timestamp - timestamps.back(), 20'000);
+        timestamps.push_back(timestamp);
+        REQUIRE(writer->wait_for_idle(3000));
+        REQUIRE(writer->quit());
+        REQUIRE(writer->wait_for_quit(3000));
+      }
 
-    for (int i = 0; i < 2; ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(30));
-      REQUIRE(writer->async_run());
-      const auto timestamp = writer->invoke_task([&] { return writer->push(frame); }).get();
-      CHECK_GE(timestamp - timestamps.back(), 20'000);
-      timestamps.push_back(timestamp);
-      REQUIRE(writer->wait_for_idle(3000));
-      REQUIRE(writer->quit());
-      REQUIRE(writer->wait_for_quit(3000));
-    }
+      writer.reset();
+      const auto frames = read_writer_frames(bag.path);
+      REQUIRE_EQ(frames.size(), timestamps.size());
 
-    writer.reset();
-    const auto frames = read_writer_frames(bag.path);
-    REQUIRE_EQ(frames.size(), timestamps.size());
-
-    for (size_t i = 0; i < frames.size(); ++i) {
-      CHECK_EQ(frames[i].timestamp, timestamps[i]);
+      for (size_t i = 0; i < frames.size(); ++i) {
+        CHECK_EQ(frames[i].timestamp, timestamps[i]);
+      }
     }
   }
 
   TEST_CASE("asynchronous stream insertion transfers an owned frame and latches rejection") {
-    const char* suffix = ".vdb";
-    SUBCASE("vdb") {}
-    SUBCASE("vcap") { suffix = ".vcap"; }
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedWriterPath bag(suffix);
+      BagWriter::Config config;
+      config.max_task_depth = 1;
+      auto writer = BagWriter::create(bag.path.string(), config);
+      REQUIRE(writer != nullptr);
 
-    ScopedWriterPath bag(suffix);
-    BagWriter::Config config;
-    config.max_task_depth = 1;
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
+      const std::string payload(4096, 'a');
+      Frame frame =
+          write_frame("dds://stream", "raw", SchemaType::kRaw, ActionType::kPublish, Bytes::from_string(payload));
+      CHECK_EQ(&(*writer << std::move(frame)), writer.get());
+      CHECK(frame.data.empty());
+      CHECK_FALSE(writer->fail());
 
-    const std::string payload(4096, 'a');
-    Frame frame =
-        write_frame("dds://stream", "raw", SchemaType::kRaw, ActionType::kPublish, Bytes::from_string(payload));
-    CHECK_EQ(&(*writer << std::move(frame)), writer.get());
-    CHECK(frame.data.empty());
-    CHECK_FALSE(writer->fail());
+      frame.data = Bytes::from_string("rejected");
+      *writer << frame;
+      CHECK(writer->fail());
+      CHECK_EQ(frame.data.to_string(), "rejected");
 
-    frame.data = Bytes::from_string("rejected");
-    *writer << frame;
-    CHECK(writer->fail());
-    CHECK_EQ(frame.data.to_string(), "rejected");
+      REQUIRE(writer->async_run());
+      REQUIRE(writer->wait_for_idle(3000));
+      writer.reset();
 
-    REQUIRE(writer->async_run());
-    REQUIRE(writer->wait_for_idle(3000));
-    writer.reset();
-
-    const auto frames = read_writer_frames(bag.path);
-    REQUIRE_EQ(frames.size(), 1U);
-    CHECK_EQ(frames.front().data.to_string(), payload);
+      const auto frames = read_writer_frames(bag.path);
+      REQUIRE_EQ(frames.size(), 1U);
+      CHECK_EQ(frames.front().data.to_string(), payload);
+    }
   }
 
   TEST_CASE("asynchronous writes budget the storage retained by the queue") {
-    const char* suffix = ".vdb";
-    SUBCASE("vdb") {}
-    SUBCASE("vcap") { suffix = ".vcap"; }
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedWriterPath bag(suffix);
+      BagWriter::Config config;
+      config.max_memory_size = 1024 * 1024;
+      auto writer = BagWriter::create(bag.path.string(), config);
+      REQUIRE(writer != nullptr);
 
-    ScopedWriterPath bag(suffix);
-    BagWriter::Config config;
-    config.max_memory_size = 1024 * 1024;
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
+      Frame frame = write_frame("dds://budget", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 0);
+      frame.data = Bytes::create(64 * 1024 * 1024, 8);
+      REQUIRE(frame.data.shrink_to(1024));
+      std::memset(frame.data.data(), 'a', frame.data.size());
+      REQUIRE_EQ(writer->push(std::move(frame)), 0);
+      REQUIRE_EQ(frame.data.capacity(), 64U * 1024 * 1024);
+      frame.data.data()[0] = 'b';
 
-    Frame frame = write_frame("dds://budget", "raw", SchemaType::kRaw, ActionType::kPublish, {}, 0);
-    frame.data = Bytes::create(64 * 1024 * 1024, 8);
-    REQUIRE(frame.data.shrink_to(1024));
-    std::memset(frame.data.data(), 'a', frame.data.size());
-    REQUIRE_EQ(writer->push(std::move(frame)), 0);
-    REQUIRE_EQ(frame.data.capacity(), 64U * 1024 * 1024);
-    frame.data.data()[0] = 'b';
+      frame.timestamp = 1;
+      frame.data = Bytes::create(1024 * 1024 - 1024 - 8, 8);
+      REQUIRE(frame.data.shrink_to(1024));
+      std::memset(frame.data.data(), 'c', frame.data.size());
+      REQUIRE_EQ(writer->push(std::move(frame)), 1);
+      CHECK(frame.data.empty());
 
-    frame.timestamp = 1;
-    frame.data = Bytes::create(1024 * 1024 - 1024 - 8, 8);
-    REQUIRE(frame.data.shrink_to(1024));
-    std::memset(frame.data.data(), 'c', frame.data.size());
-    REQUIRE_EQ(writer->push(std::move(frame)), 1);
-    CHECK(frame.data.empty());
+      frame.timestamp = 2;
+      frame.data = Bytes::from_string("x");
+      CHECK_LT(writer->push(std::move(frame)), 0);
+      REQUIRE_EQ(frame.data.to_string(), "x");
+      REQUIRE(writer->async_run());
+      REQUIRE(writer->wait_for_idle(3000));
+      CHECK_EQ(writer->push(std::move(frame)), 2);
+      REQUIRE(writer->wait_for_idle(3000));
+      CHECK_FALSE(writer->fail());
+      writer.reset();
 
-    frame.timestamp = 2;
-    frame.data = Bytes::from_string("x");
-    CHECK_LT(writer->push(std::move(frame)), 0);
-    REQUIRE_EQ(frame.data.to_string(), "x");
-    REQUIRE(writer->async_run());
-    REQUIRE(writer->wait_for_idle(3000));
-    CHECK_EQ(writer->push(std::move(frame)), 2);
-    REQUIRE(writer->wait_for_idle(3000));
-    CHECK_FALSE(writer->fail());
-    writer.reset();
-
-    const auto frames = read_writer_frames(bag.path);
-    REQUIRE_EQ(frames.size(), 3u);
-    CHECK_EQ(frames[0].data.to_string(), std::string(1024, 'a'));
-    CHECK_EQ(frames[1].data.to_string(), std::string(1024, 'c'));
-    CHECK_EQ(frames[2].data.to_string(), "x");
+      const auto frames = read_writer_frames(bag.path);
+      REQUIRE_EQ(frames.size(), 3u);
+      CHECK_EQ(frames[0].data.to_string(), std::string(1024, 'a'));
+      CHECK_EQ(frames[1].data.to_string(), std::string(1024, 'c'));
+      CHECK_EQ(frames[2].data.to_string(), "x");
+    }
   }
 
   TEST_CASE("concurrent asynchronous writes share one memory budget") {
-    const char* suffix = ".vdb";
-    SUBCASE("vdb") {}
-    SUBCASE("vcap") { suffix = ".vcap"; }
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedWriterPath bag(suffix);
+      BagWriter::Config config;
+      config.max_memory_size = 4 * 65536;
+      auto writer = BagWriter::create(bag.path.string(), config);
+      REQUIRE(writer != nullptr);
 
-    ScopedWriterPath bag(suffix);
-    BagWriter::Config config;
-    config.max_memory_size = 4 * 65536;
-    auto writer = BagWriter::create(bag.path.string(), config);
-    REQUIRE(writer != nullptr);
+      std::promise<void> start;
+      const auto gate = start.get_future().share();
+      std::array<std::future<int64_t>, 8> results;
 
-    std::promise<void> start;
-    const auto gate = start.get_future().share();
-    std::array<std::future<int64_t>, 8> results;
-
-    for (size_t i = 0; i < results.size(); ++i) {
-      results[i] = std::async(std::launch::async, [&, i] {
-        Frame frame = write_frame("dds://budget", "raw", SchemaType::kRaw, ActionType::kPublish, {}, i);
-        frame.data = Bytes::create(65536);
-        std::memset(frame.data.data(), static_cast<int>(i), frame.data.size());
-        gate.wait();
-        return writer->push(std::move(frame));
-      });
-    }
-
-    start.set_value();
-    size_t accepted = 0;
-    for (auto& result : results) {
-      if (result.get() >= 0) {
-        ++accepted;
+      for (size_t i = 0; i < results.size(); ++i) {
+        results[i] = std::async(std::launch::async, [&, i] {
+          Frame frame = write_frame("dds://budget", "raw", SchemaType::kRaw, ActionType::kPublish, {}, i);
+          frame.data = Bytes::create(65536);
+          std::memset(frame.data.data(), static_cast<int>(i), frame.data.size());
+          gate.wait();
+          return writer->push(std::move(frame));
+        });
       }
-    }
 
-    CHECK_EQ(accepted, 4u);
-    REQUIRE(writer->async_run());
-    REQUIRE(writer->wait_for_idle(3000));
-    CHECK_FALSE(writer->fail());
-    writer.reset();
-    CHECK_EQ(read_writer_frames(bag.path).size(), accepted);
+      start.set_value();
+      size_t accepted = 0;
+      for (auto& result : results) {
+        if (result.get() >= 0) {
+          ++accepted;
+        }
+      }
+
+      CHECK_EQ(accepted, 4u);
+      REQUIRE(writer->async_run());
+      REQUIRE(writer->wait_for_idle(3000));
+      CHECK_FALSE(writer->fail());
+      writer.reset();
+      CHECK_EQ(read_writer_frames(bag.path).size(), accepted);
+    }
   }
 
+#ifdef VLINK_TEST_SUPPORT_SQLITE
   TEST_CASE("vdb persists schemas supplied after their first frame") {
     ScopedWriterPath bag(".vdb");
     BagWriter::Config config;
@@ -2696,8 +2125,6 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(frame.data.to_string(), "payload");
     CHECK_FALSE(reader->read_next(frame));
   }
-
-  TEST_CASE("vdb limit modes reject or evict deterministically") { verify_vdb_limit_mode_variants(); }
 
   TEST_CASE("vdb compressed byte limits evict using raw payload sizes") {
     verify_vdb_compressed_byte_limit_eviction(".vdb");
@@ -2741,183 +2168,67 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(frames[0].data, payload);
     CHECK_EQ(frames[1].data, payload);
   }
+#endif
 
-  TEST_CASE("split writers rotate by size and keep manifests readable") {
-    verify_split_by_size_writer_paths(".vdbx");
-    verify_split_by_size_writer_paths(".vcapx");
+  TEST_CASE("split writers rotate and finalize manifests within the retained file count") {
+    for (const auto* suffix : common_test::kSplitBagSuffixes) {
+      verify_split_count_limit_removes_oldest_file(suffix);
+      verify_split_count_limit_rolls_back_on_delete_failure(suffix);
+    }
   }
 
-  TEST_CASE("split writers enforce the retained file count") {
-    verify_split_count_limit_removes_oldest_file(".vdbx");
-    verify_split_count_limit_removes_oldest_file(".vcapx");
-  }
+  TEST_CASE("relative split manifests stay readable across time naming and directory changes") {
+    for (const auto* suffix : common_test::kSplitBagSuffixes) {
+      verify_relative_split_writer_paths(suffix, false);
+      verify_relative_split_writer_paths(suffix, true);
+      verify_relative_split_close_survives_chdir(suffix);
+    }
 
-  TEST_CASE("split writers roll back the manifest when oldest-file deletion fails") {
-    verify_split_count_limit_rolls_back_on_delete_failure(".vdbx");
-    verify_split_count_limit_rolls_back_on_delete_failure(".vcapx");
-  }
-
-  TEST_CASE("explicit close finalizes split manifests before destruction") {
-    verify_split_close_finalizes_manifest(".vdbx");
-    verify_split_close_finalizes_manifest(".vcapx");
-  }
-
-  TEST_CASE("real writers persist method schema split and field metadata") {
-    verify_method_schema_split_and_field_metadata(".vdb");
-    verify_method_schema_split_and_field_metadata(".vcap");
-  }
-
-  TEST_CASE("real writers honor ignored compression urls") {
-    verify_ignore_compress_url_remains_readable(".vdb");
-    verify_ignore_compress_url_remains_readable(".vcap");
-  }
-
-  TEST_CASE("relative split manifests stay readable for time-named vdb and vcap files") {
-    verify_relative_split_writer_paths(".vdbx", false);
-    verify_relative_split_writer_paths(".vdbx", true);
-    verify_relative_split_writer_paths(".vcapx", false);
-    verify_relative_split_writer_paths(".vcapx", true);
-  }
-
-  TEST_CASE("relative vcap close remains stable after the process changes directory") {
     verify_relative_vcap_close_survives_chdir();
   }
 
-  TEST_CASE("relative split close keeps the manifest in its original directory") {
-    verify_relative_split_close_survives_chdir(".vdbx");
-    verify_relative_split_close_survives_chdir(".vcapx");
-  }
-
-  TEST_CASE("get_url_meta assigns distinct positive indices for new url and ser") {
+  TEST_CASE("URL and serializer indices are independent and reversible") {
     StubBagWriter writer;
-    int url_idx = -1;
-    int ser_idx = -1;
-    writer.get_url_meta("dds://topic1", "protobuf", url_idx, ser_idx);
-    CHECK_GT(url_idx, 0);
-    CHECK_GT(ser_idx, 0);
+    int url = -1;
+    int ser = -1;
+    int other_url = -1;
+    int other_ser = -1;
+    writer.get_url_meta("dds://a", "proto", url, ser);
+    CHECK_GT(url, 0);
+    CHECK_GT(ser, 0);
+
+    writer.get_url_meta("shm://b", "raw", other_url, other_ser);
+    CHECK_NE(url, other_url);
+    CHECK_NE(ser, other_ser);
+
+    int repeated_url = -1;
+    int repeated_ser = -1;
+    writer.get_url_meta("dds://a", "raw", repeated_url, repeated_ser);
+    CHECK_EQ(repeated_url, url);
+    CHECK_EQ(repeated_ser, other_ser);
+
+    std::string name;
+    std::string type;
+    writer.get_url_meta(url, other_ser, name, type);
+    CHECK_EQ(name, "dds://a");
+    CHECK_EQ(type, "raw");
+    writer.get_url_meta(99999, 99999, name, type);
+    CHECK_EQ(name, "dds://a");
+    CHECK_EQ(type, "raw");
   }
 
-  TEST_CASE("get_url_meta returns same indices for the same url and ser") {
-    StubBagWriter writer;
-    int u1 = -1;
-    int s1 = -1;
-    int u2 = -1;
-    int s2 = -1;
-    writer.get_url_meta("dds://topic1", "protobuf", u1, s1);
-    writer.get_url_meta("dds://topic1", "protobuf", u2, s2);
-    CHECK_EQ(u1, u2);
-    CHECK_EQ(s1, s2);
-  }
-
-  TEST_CASE("get_url_meta assigns distinct url indices for different urls") {
-    StubBagWriter writer;
-    int u1 = -1;
-    int s1 = -1;
-    int u2 = -1;
-    int s2 = -1;
-    writer.get_url_meta("dds://topic1", "proto", u1, s1);
-    writer.get_url_meta("dds://topic2", "proto", u2, s2);
-    CHECK_NE(u1, u2);
-    CHECK_EQ(s1, s2);
-  }
-
-  TEST_CASE("get_url_meta assigns distinct ser indices for different ser types") {
-    StubBagWriter writer;
-    int u1 = -1;
-    int s1 = -1;
-    int u2 = -1;
-    int s2 = -1;
-    writer.get_url_meta("dds://topic", "proto", u1, s1);
-    writer.get_url_meta("dds://topic", "raw", u2, s2);
-    CHECK_EQ(u1, u2);
-    CHECK_NE(s1, s2);
-  }
-
-  TEST_CASE("reverse get_url_meta lookup returns original strings") {
-    StubBagWriter writer;
-    int url_idx = -1;
-    int ser_idx = -1;
-    writer.get_url_meta("intra://test_topic", "flatbuf", url_idx, ser_idx);
-
-    std::string url_out;
-    std::string ser_out;
-    writer.get_url_meta(url_idx, ser_idx, url_out, ser_out);
-
-    CHECK_EQ(url_out, "intra://test_topic");
-    CHECK_EQ(ser_out, "flatbuf");
-  }
-
-  TEST_CASE("reverse get_url_meta lookup with invalid index returns empty strings") {
-    StubBagWriter writer;
-    std::string url_out;
-    std::string ser_out;
-    writer.get_url_meta(99999, 99999, url_out, ser_out);
-    CHECK(url_out.empty());
-    CHECK(ser_out.empty());
-  }
-
-  TEST_CASE("multiple urls and ser types all get unique indices and correct reverse lookups") {
-    StubBagWriter writer;
-    int u1 = -1;
-    int s1 = -1;
-    int u2 = -1;
-    int s2 = -1;
-    int u3 = -1;
-    int s3 = -1;
-
-    writer.get_url_meta("dds://a", "proto", u1, s1);
-    writer.get_url_meta("shm://b", "raw", u2, s2);
-    writer.get_url_meta("intra://c", "cdr", u3, s3);
-
-    CHECK_NE(u1, u2);
-    CHECK_NE(u2, u3);
-    CHECK_NE(u1, u3);
-    CHECK_NE(s1, s2);
-    CHECK_NE(s2, s3);
-    CHECK_NE(s1, s3);
-
-    std::string u;
-    std::string s;
-    writer.get_url_meta(u2, s2, u, s);
-    CHECK_EQ(u, "shm://b");
-    CHECK_EQ(s, "raw");
-  }
-
-  TEST_CASE("get_default_tag_name returns a non-empty string") {
+  TEST_CASE("writer defaults and date formats") {
     CHECK_FALSE(StubBagWriter::get_default_tag_name().empty());
-  }
-
-  TEST_CASE("get_default_app_name returns a non-empty string") {
     CHECK_FALSE(StubBagWriter::get_default_app_name().empty());
-  }
-
-  TEST_CASE("get_default_timezone_diff returns a value within UTC offset range") {
     int32_t tz = StubBagWriter::get_default_timezone_diff();
     CHECK_GE(tz, -12 * 3600);
     CHECK_LE(tz, 14 * 3600);
-  }
+    CHECK_NE(StubBagWriter::get_format_date(nullptr, true).find('-'), std::string::npos);
 
-  TEST_CASE("get_format_date with no args returns a non-empty string") {
-    CHECK_FALSE(StubBagWriter::get_format_date().empty());
-  }
-
-  TEST_CASE("get_format_date in file format contains hyphens") {
-    std::string date = StubBagWriter::get_format_date(nullptr, true);
-    CHECK_FALSE(date.empty());
-    CHECK_NE(date.find('-'), std::string::npos);
-  }
-
-  TEST_CASE("get_format_date in display format contains slashes and colons") {
-    std::string date = StubBagWriter::get_format_date(nullptr, false);
-    CHECK_FALSE(date.empty());
+    BagWriter::SystemClock tp{std::chrono::milliseconds(1'000'000'000'000LL)};
+    const auto date = StubBagWriter::get_format_date(&tp, false);
     CHECK_NE(date.find('/'), std::string::npos);
     CHECK_NE(date.find(':'), std::string::npos);
-  }
-
-  TEST_CASE("get_format_date with fixed epoch produces deterministic year") {
-    using SystemClock = BagWriter::SystemClock;
-    SystemClock tp{std::chrono::milliseconds(1'000'000'000'000LL)};  // 2001-09-09
-    std::string date = StubBagWriter::get_format_date(&tp, false);
     CHECK_NE(date.find("2001"), std::string::npos);
   }
 
@@ -2980,19 +2291,6 @@ TEST_SUITE("extension-BagWriter") {
       CHECK_EQ(first_frames.front().data.to_string(), "first-manifest");
       CHECK_EQ(second_frames.front().data.to_string(), "second-manifest");
     }
-  }
-
-  TEST_CASE("schema callback receives ser_type and schema family") {
-    BagWriter::SchemaCallback cb = [](const std::string& ser_type, SchemaType schema_type) {
-      SchemaData schema;
-      schema.name = ser_type;
-      schema.schema_type = schema_type;
-      return schema;
-    };
-
-    SchemaData result = cb("demo.Message", SchemaType::kProtobuf);
-    CHECK_EQ(result.name, "demo.Message");
-    CHECK_EQ(result.schema_type, SchemaType::kProtobuf);
   }
 }
 

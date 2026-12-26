@@ -93,7 +93,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
     int64_t last_timestamp{0};
     std::vector<std::string> total_url_list;
     int64_t total_current_row{0};
-    int64_t total_current_size{0};
     int64_t total_timestamp{0};
     std::unordered_map<std::string, UrlMsgInfo> url_map;
     std::unordered_set<std::string> ser_map;
@@ -108,7 +107,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
           last_timestamp(impl.last_timestamp),
           total_url_list(impl.total_url_list),
           total_current_row(impl.total_current_row),
-          total_current_size(impl.total_current_size),
           total_timestamp(impl.total_timestamp),
           url_map(impl.url_map),
           ser_map(impl.ser_map),
@@ -116,24 +114,22 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
           total_schema_map(impl.total_schema_map),
           write_url_type(impl.write_url_type) {}
 
-    void restore(VDBWriter::Impl& impl) const {
+    void restore(VDBWriter::Impl& impl) {
       impl.current_row = current_row;
       impl.current_size = current_size;
       impl.has_oversize = has_oversize;
       impl.last_timestamp = last_timestamp;
-      impl.total_url_list = total_url_list;
+      impl.total_url_list = std::move(total_url_list);
       impl.total_current_row = total_current_row;
-      impl.total_current_size = total_current_size;
       impl.total_timestamp = total_timestamp;
-      impl.url_map = url_map;
-      impl.ser_map = ser_map;
-      impl.total_url_map = total_url_map;
-      impl.total_schema_map = total_schema_map;
-      impl.write_url_type = write_url_type;
+      impl.url_map = std::move(url_map);
+      impl.ser_map = std::move(ser_map);
+      impl.total_url_map = std::move(total_url_map);
+      impl.total_schema_map = std::move(total_schema_map);
+      impl.write_url_type = std::move(write_url_type);
     }
   };
 
-  std::atomic_bool is_dumping{false};
   std::atomic_bool is_split_mode{false};
   std::atomic<int> split_index{0};
   std::atomic<int64_t> memory_size{0};
@@ -165,7 +161,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 
   std::vector<std::string> total_url_list;
   int64_t total_current_row{0};
-  int64_t total_current_size{0};
   int64_t total_timestamp{0};
 
   std::unordered_map<std::string, UrlMsgInfo> url_map;
@@ -518,7 +513,7 @@ bool VDBWriter::push_schema(const SchemaData& schema_data) {
   return posted;
 }
 
-bool VDBWriter::is_dumping() const { return impl_->is_dumping.load(std::memory_order_relaxed); }
+bool VDBWriter::is_dumping() const { return false; }
 
 bool VDBWriter::is_split_mode() const { return impl_->is_split_mode.load(std::memory_order_acquire); }
 
@@ -1059,6 +1054,7 @@ void VDBWriter::close_segment() {
       }
 
       ret = ::sqlite3_reset(impl_->update_urls_stmt);
+      ::sqlite3_clear_bindings(impl_->update_urls_stmt);
 
       if VUNLIKELY (ret != SQLITE_OK) {
         CLOG_W("Failed to reset urls table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1106,6 +1102,7 @@ void VDBWriter::close_segment() {
           }
 
           ret = ::sqlite3_reset(impl_->update_url_loss_stmt);
+          ::sqlite3_clear_bindings(impl_->update_url_loss_stmt);
 
           if VUNLIKELY (ret != SQLITE_OK) {
             CLOG_W("Failed to reset url loss: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1375,7 +1372,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
           --impl_->current_row;
           impl_->current_size -= static_cast<int64_t>(erase_size);
           --impl_->total_current_row;
-          impl_->total_current_size -= static_cast<int64_t>(erase_size);
 
           auto& url_info = url_iter->second;
           auto& total_url_info = total_url_iter->second;
@@ -1801,6 +1797,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
 
     ret = ::sqlite3_reset(impl_->urls_stmt);
+    ::sqlite3_clear_bindings(impl_->urls_stmt);
 
     if VUNLIKELY (ret != SQLITE_OK) {
       CLOG_W("Failed to reset urls table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1818,12 +1815,10 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
     url_msg_info.schema_type = next_schema_type;
     total_url_msg_info.schema_type = next_schema_type;
-  } else if VUNLIKELY (total_url_msg_info.ser_type != next_ser_type ||
-                       total_url_msg_info.schema_type != next_schema_type) {
+  } else {
     const bool ser_changed = total_url_msg_info.ser_type != next_ser_type;
-    const bool schema_changed = total_url_msg_info.schema_type != next_schema_type;
 
-    if (ser_changed || schema_changed) {
+    if VUNLIKELY (ser_changed || total_url_msg_info.schema_type != next_schema_type) {
       ::sqlite3_bind_text(impl_->update_url_meta_stmt, get_column(0), next_ser_type.c_str(), next_ser_type.size(),
                           SQLITE_STATIC);
       const std::string next_encoding(SchemaData::convert_type(next_schema_type));
@@ -1844,6 +1839,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       }
 
       ret = ::sqlite3_reset(impl_->update_url_meta_stmt);
+      ::sqlite3_clear_bindings(impl_->update_url_meta_stmt);
 
       if VUNLIKELY (ret != SQLITE_OK) {
         // LCOV_EXCL_START GCOVR_EXCL_START
@@ -1953,7 +1949,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
   url_msg_info.size += accounted_size;
   total_url_msg_info.size += accounted_size;
   impl_->current_size += static_cast<int64_t>(accounted_size);
-  impl_->total_current_size += static_cast<int64_t>(accounted_size);
 
   ret = ::sqlite3_step(impl_->datas_stmt);
 
@@ -1994,6 +1989,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
 
     ret = ::sqlite3_reset(impl_->update_urls_stmt);
+    ::sqlite3_clear_bindings(impl_->update_urls_stmt);
 
     if VUNLIKELY (ret != SQLITE_OK) {
       CLOG_W("Failed to reset urls table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2290,21 +2286,24 @@ bool VDBWriter::merge_schema(SchemaData& schema_data) {
     return true;
   }
 
+  const auto resolved_type_sv = SchemaData::convert_type(resolved_schema_type);
+
   if (schema_data.encoding.empty() && SchemaData::is_real_type(resolved_schema_type)) {
-    schema_data.encoding = std::string(SchemaData::convert_type(resolved_schema_type));
+    schema_data.encoding = resolved_type_sv;
   }
 
-  std::string schema_key = schema_data.name;
+  std::string schema_key;
+  schema_key.reserve(schema_data.name.size() + 1U + resolved_type_sv.size());
+  schema_key.assign(schema_data.name);
   schema_key.push_back('\x1F');
-  schema_key.append(SchemaData::convert_type(resolved_schema_type));
+  schema_key.append(resolved_type_sv);
 
-  std::string unknown_schema_key;
   auto schema_iter = impl_->total_schema_map.find(schema_key);
 
   if (schema_iter == impl_->total_schema_map.end() && SchemaData::is_real_type(resolved_schema_type)) {
-    unknown_schema_key = schema_data.name;
-    unknown_schema_key.push_back('\x1F');
-    schema_iter = impl_->total_schema_map.find(unknown_schema_key);
+    schema_key.resize(schema_data.name.size() + 1U);
+    schema_iter = impl_->total_schema_map.find(schema_key);
+    schema_key.append(resolved_type_sv);
   }
 
   if (schema_iter == impl_->total_schema_map.end()) {
@@ -2317,12 +2316,12 @@ bool VDBWriter::merge_schema(SchemaData& schema_data) {
       impl_->ser_map.emplace(schema_key);
     }
 
-    impl_->total_schema_map.emplace(schema_key, schema_data);
+    impl_->total_schema_map.emplace(std::move(schema_key), std::move(schema_data));
 
     return true;
   }
 
-  const auto& current = schema_iter->second;
+  auto& current = schema_iter->second;
 
   if VUNLIKELY ((!schema_data.encoding.empty() && !current.encoding.empty() &&
                  current.encoding != schema_data.encoding) ||
@@ -2333,14 +2332,19 @@ bool VDBWriter::merge_schema(SchemaData& schema_data) {
     return false;
   }
 
+  if (schema_iter->first == schema_key && current.schema_type == resolved_schema_type && !current.encoding.empty() &&
+      !current.data.empty() && impl_->ser_map.count(schema_key) != 0U) {
+    return true;
+  }
+
   SchemaData merged_schema = current;
 
   if (merged_schema.encoding.empty() && !schema_data.encoding.empty()) {
-    merged_schema.encoding = schema_data.encoding;
+    merged_schema.encoding = std::move(schema_data.encoding);
   }
 
   if (merged_schema.data.empty() && !schema_data.data.empty()) {
-    merged_schema.data = schema_data.data;
+    merged_schema.data = std::move(schema_data.data);
   }
 
   if (!SchemaData::is_real_type(merged_schema.schema_type) && SchemaData::is_real_type(resolved_schema_type)) {
@@ -2356,13 +2360,12 @@ bool VDBWriter::merge_schema(SchemaData& schema_data) {
     impl_->ser_map.emplace(schema_key);
   }
 
-  schema_data = merged_schema;
+  current = std::move(merged_schema);
 
-  if (schema_iter->first != schema_key && merged_schema.schema_type == resolved_schema_type) {
-    impl_->total_schema_map.erase(schema_iter);
-    impl_->total_schema_map.emplace(schema_key, schema_data);
-  } else {
-    schema_iter->second = schema_data;
+  if (schema_iter->first != schema_key) {
+    auto node = impl_->total_schema_map.extract(schema_iter);
+    node.key() = std::move(schema_key);
+    impl_->total_schema_map.insert(std::move(node));
   }
 
   return true;
@@ -2461,7 +2464,7 @@ bool VDBWriter::load_schema(const std::string& ser_type, SchemaType& schema_type
       }
 
       const auto stored_iter =
-          impl_->total_schema_map.insert_or_assign(resolved_schema_key, std::move(stored_schema)).first;
+          impl_->total_schema_map.insert_or_assign(std::move(resolved_schema_key), std::move(stored_schema)).first;
       schema_data.data.shallow_copy(stored_iter->second.data);
     }
   }
@@ -2483,23 +2486,13 @@ bool VDBWriter::insert_schema(const SchemaData& schema_data) {
     return false;                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  std::string encoding = schema_data.encoding;
-  SchemaType schema_type = SchemaData::resolve_type(schema_data.schema_type, schema_data.name, encoding);
-
-  if (encoding.empty() && SchemaData::is_real_type(schema_type)) {
-    encoding = std::string(SchemaData::convert_type(schema_type));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if (schema_data.name.empty() || encoding.empty() || schema_data.data.empty()) {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
   int ret = 0;
 
   ::sqlite3_bind_text(impl_->schemas_stmt, get_column(0), schema_data.name.c_str(), schema_data.name.size(),
                       SQLITE_STATIC);
 
-  ::sqlite3_bind_text(impl_->schemas_stmt, get_column(1), encoding.c_str(), encoding.size(), SQLITE_STATIC);
+  ::sqlite3_bind_text(impl_->schemas_stmt, get_column(1), schema_data.encoding.c_str(), schema_data.encoding.size(),
+                      SQLITE_STATIC);
 
 #if SQLITE_VERSION_NUMBER >= 3008007
   ret = ::sqlite3_bind_blob64(impl_->schemas_stmt, get_column(2), schema_data.data.data(), schema_data.data.size(),
@@ -2532,6 +2525,7 @@ bool VDBWriter::insert_schema(const SchemaData& schema_data) {
   }
 
   ret = ::sqlite3_reset(impl_->schemas_stmt);
+  ::sqlite3_clear_bindings(impl_->schemas_stmt);
 
   if VUNLIKELY (ret != SQLITE_OK) {
     CLOG_W("Failed to reset schema table: %s.", ::sqlite3_errmsg(impl_->db));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE

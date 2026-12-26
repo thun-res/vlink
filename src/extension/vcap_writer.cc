@@ -90,12 +90,9 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
     std::unordered_map<std::string, UrlMsgInfo> url_map;
   };
 
-  std::atomic_bool is_dumping{false};
   std::atomic_bool is_split_mode{false};
   std::atomic<int> split_index{0};
   std::atomic<int64_t> memory_size{0};
-  std::atomic_bool in_cached{false};
-  std::atomic_bool quit_flag{false};
 
   std::string path;
   std::filesystem::path active_path;
@@ -107,7 +104,6 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
   int64_t current_row{0};
   int64_t current_size{0};
-  bool has_oversize{false};
 
   int64_t last_timestamp{0};
 
@@ -122,7 +118,6 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
   std::vector<std::string> total_url_list;
   int64_t total_current_row{0};
-  int64_t total_current_size{0};
   int64_t total_timestamp{0};
 
   std::unordered_map<std::string, UrlMsgInfo> url_map;
@@ -433,8 +428,6 @@ VCAPWriter::~VCAPWriter() {
 
   detach_plugin();
 
-  impl_->quit_flag.store(true, std::memory_order_release);
-
   if VUNLIKELY (!wait_for_idle(30000U)) {
     VLOG_W("VCAPWriter: Force to quit.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -489,7 +482,7 @@ bool VCAPWriter::push_schema(const SchemaData& schema_data) {
   return posted;
 }
 
-bool VCAPWriter::is_dumping() const { return impl_->is_dumping.load(std::memory_order_relaxed); }
+bool VCAPWriter::is_dumping() const { return false; }
 
 bool VCAPWriter::is_split_mode() const { return impl_->is_split_mode.load(std::memory_order_relaxed); }
 
@@ -811,9 +804,6 @@ void VCAPWriter::close_segment() {
 
   impl_->current_row = 0;
   impl_->current_size = 0;
-  impl_->has_oversize = false;
-
-  impl_->in_cached.store(false, std::memory_order_relaxed);
 }
 
 bool VCAPWriter::merge_schema(SchemaData& schema_data) {
@@ -825,29 +815,28 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
     return true;
   }
 
+  const auto resolved_type_sv = SchemaData::convert_type(resolved_schema_type);
+
   if (schema_data.encoding.empty() && SchemaData::is_real_type(resolved_schema_type)) {
-    schema_data.encoding = std::string(SchemaData::convert_type(resolved_schema_type));
+    schema_data.encoding = resolved_type_sv;
   }
 
-  const auto resolved_type_sv = SchemaData::convert_type(resolved_schema_type);
   std::string schema_key;
   schema_key.reserve(schema_data.name.size() + 1U + resolved_type_sv.size());
   schema_key.assign(schema_data.name);
   schema_key.push_back('\x1F');
   schema_key.append(resolved_type_sv);
 
-  std::string unknown_schema_key;
   auto schema_iter = impl_->total_schema_map.find(schema_key);
 
   if (schema_iter == impl_->total_schema_map.end() && SchemaData::is_real_type(resolved_schema_type)) {
-    unknown_schema_key.reserve(schema_data.name.size() + 1U);
-    unknown_schema_key.assign(schema_data.name);
-    unknown_schema_key.push_back('\x1F');
-    schema_iter = impl_->total_schema_map.find(unknown_schema_key);
+    schema_key.resize(schema_data.name.size() + 1U);
+    schema_iter = impl_->total_schema_map.find(schema_key);
+    schema_key.append(resolved_type_sv);
   }
 
   if (schema_iter == impl_->total_schema_map.end()) {
-    impl_->total_schema_map.emplace(schema_key, schema_data);
+    impl_->total_schema_map.emplace(std::move(schema_key), std::move(schema_data));
     ++impl_->schema_generation;
   } else {
     auto& current = schema_iter->second;
@@ -864,12 +853,12 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
     bool schema_changed = false;
 
     if (current.encoding.empty() && !schema_data.encoding.empty()) {
-      current.encoding = schema_data.encoding;
+      current.encoding = std::move(schema_data.encoding);
       schema_changed = true;
     }
 
     if (current.data.empty() && !schema_data.data.empty()) {
-      current.data = schema_data.data;
+      current.data = std::move(schema_data.data);
       schema_changed = true;
     }
 
@@ -878,11 +867,10 @@ bool VCAPWriter::merge_schema(SchemaData& schema_data) {
       schema_changed = true;
     }
 
-    schema_data = current;
-
-    if (schema_iter->first != schema_key && current.schema_type == resolved_schema_type) {
-      impl_->total_schema_map.erase(schema_iter);
-      schema_iter = impl_->total_schema_map.emplace(schema_key, schema_data).first;
+    if (schema_iter->first != schema_key) {
+      auto node = impl_->total_schema_map.extract(schema_iter);
+      node.key() = std::move(schema_key);
+      impl_->total_schema_map.insert(std::move(node));
       schema_changed = true;
     }
 
@@ -998,7 +986,7 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
       }
 
       const auto stored_iter =
-          impl_->total_schema_map.insert_or_assign(resolved_schema_key, std::move(stored_schema)).first;
+          impl_->total_schema_map.insert_or_assign(std::move(resolved_schema_key), std::move(stored_schema)).first;
       ++impl_->schema_generation;
       schema_data.data.shallow_copy(stored_iter->second.data);
     }
@@ -1486,7 +1474,6 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
   impl_->current_size += data.size();
 
   ++impl_->total_current_row;
-  impl_->total_current_size += data.size();
   impl_->total_timestamp = std::max(impl_->total_timestamp, microseconds_timestamp);
 
   return true;

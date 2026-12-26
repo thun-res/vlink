@@ -144,9 +144,7 @@ class VLINK_EXPORT VCAPWriter final : public BagWriter {
   bool push_schema(const SchemaData& schema_data) override;
 
   /**
-   * @brief Returns the current value of the internal dumping flag.
-   *
-   * @return @c true while messages are actively being persisted.
+   * @brief Returns @c false because this writer does not track a separate dumping phase.
    */
   [[nodiscard]] bool is_dumping() const override;
 
