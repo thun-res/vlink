@@ -1487,19 +1487,13 @@ bool Launcher::Impl::start_process_runner(size_t runner_idx, bool is_restart, st
   int64_t host_handshake_ms = 0;
 
   if (is_host && start_timeout_ms > 0U) {
-    const bool shared_group = Helpers::has_startwith(runner.key, kLauncherGroupPrefix);
-    const auto* group = (shared_group && !runner.member_indices.empty())
-                            ? find_group_spec(config.modules[units[runner.member_indices.front()]->spec_index].group)
-                            : nullptr;
-    const uint32_t base_start_ms = (group != nullptr && group->policy.start_timeout_ms > 0U)
-                                       ? group->policy.start_timeout_ms
-                                       : config.start_timeout_ms;
+    const auto& group_name = config.modules[first].group;
+    const auto* group = group_name.empty() ? nullptr : find_group_spec(group_name);
+    const uint32_t group_ms = group && group->colocate ? group->policy.start_timeout_ms : 0U;
 
     for (const size_t uidx : runner.member_indices) {
       const auto& mspec = config.modules[units[uidx]->spec_index];
-      const uint32_t member_start_ms =
-          mspec.policy.start_timeout_ms > 0U ? mspec.policy.start_timeout_ms : base_start_ms;
-      host_handshake_ms += static_cast<int64_t>(member_start_ms);
+      host_handshake_ms += launcher_host_timeout(mspec.policy.start_timeout_ms, group_ms, config.start_timeout_ms);
 
       if (runner.member_indices.size() > 1U) {
         host_handshake_ms += static_cast<int64_t>(mspec.delay_ms);

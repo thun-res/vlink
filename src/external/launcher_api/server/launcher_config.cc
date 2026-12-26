@@ -116,19 +116,15 @@ static std::string serialize_host_spec(
   nlohmann::ordered_json root;
   root["name"] = key;
   root["plugin_dirs"] = config.plugin_dirs;
-  const bool shared = shared_hosts.find(first.group) != shared_hosts.end();
-  const uint32_t base_stop_ms = (shared && group != nullptr && group->policy.stop_timeout_ms > 0U)
-                                    ? group->policy.stop_timeout_ms
-                                    : config.stop_timeout_ms;
-  const uint32_t base_start_ms = (shared && group != nullptr && group->policy.start_timeout_ms > 0U)
-                                     ? group->policy.start_timeout_ms
-                                     : config.start_timeout_ms;
-  root["stop_timeout_ms"] = single && first.policy.stop_timeout_ms > 0U ? first.policy.stop_timeout_ms : base_stop_ms;
-  root["start_timeout_ms"] =
-      single && first.policy.start_timeout_ms > 0U ? first.policy.start_timeout_ms : base_start_ms;
+  const auto host = shared_hosts.find(first.group);
+  const auto* defaults = host != shared_hosts.end() && group ? &group->policy : nullptr;
+  root["stop_timeout_ms"] = launcher_host_timeout(single ? first.policy.stop_timeout_ms : 0U,
+                                                  defaults ? defaults->stop_timeout_ms : 0U, config.stop_timeout_ms);
+  root["start_timeout_ms"] = launcher_host_timeout(single ? first.policy.start_timeout_ms : 0U,
+                                                   defaults ? defaults->start_timeout_ms : 0U, config.start_timeout_ms);
   root["scheduler"] = scheduler;
 
-  const auto& process_name = !shared ? first.process_name : shared_hosts.at(first.group).process_name;
+  const auto& process_name = host != shared_hosts.end() ? host->second.process_name : first.process_name;
 
   if (!process_name.empty()) {
     root["process_name"] = process_name;
@@ -362,14 +358,13 @@ static bool add_shared_member(LauncherSharedHost& host, const Launcher::Config& 
   ++host.members;
   host.uses_named |= !mod.scheduler_group.empty();
   host.uses_default |= mod.scheduler_group.empty() && (!mod.scheduler || !mod.scheduler->dedicated);
-  const uint32_t default_stop_ms = defaults.stop_timeout_ms > 0U ? defaults.stop_timeout_ms : config.stop_timeout_ms;
-  const uint32_t default_start_ms =
-      defaults.start_timeout_ms > 0U ? defaults.start_timeout_ms : config.start_timeout_ms;
-  const uint64_t stop_ms = policy.stop_timeout_ms > 0U ? policy.stop_timeout_ms : default_stop_ms;
+  const uint64_t stop_ms =
+      launcher_host_timeout(policy.stop_timeout_ms, defaults.stop_timeout_ms, config.stop_timeout_ms);
+  const uint32_t start_ms =
+      launcher_host_timeout(policy.start_timeout_ms, defaults.start_timeout_ms, config.start_timeout_ms);
   host.policy.stop_timeout_ms = static_cast<uint32_t>(
       std::min<uint64_t>(host.policy.stop_timeout_ms + stop_ms, std::numeric_limits<uint32_t>::max()));
-  host.policy.start_timeout_ms =
-      std::max(host.policy.start_timeout_ms, policy.start_timeout_ms > 0U ? policy.start_timeout_ms : default_start_ms);
+  host.policy.start_timeout_ms = std::max(host.policy.start_timeout_ms, start_ms);
 
   const bool use_watchdog =
       policy.watchdog_ms > 0U && (host.policy.watchdog_ms == 0U || policy.watchdog_ms < host.policy.watchdog_ms);

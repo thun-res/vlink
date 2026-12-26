@@ -368,7 +368,8 @@ static bool expand_string(toml::value<std::string>& str, const std::filesystem::
       }
 
       if ((depth > 1U || bracket_depth > 0U) && text[i] == '"') {
-        in_quote = true;
+        const char prev = text[text.find_last_not_of(" \t\r\n", i - 1U)];
+        in_quote = prev == '{' || prev == '[' || prev == ':' || prev == ',';
       } else if (text[i] == '[') {
         ++bracket_depth;
       } else if (text[i] == ']' && bracket_depth > 0U) {

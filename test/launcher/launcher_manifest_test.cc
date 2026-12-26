@@ -29,11 +29,13 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef __linux__
 #include <unistd.h>
 #endif
 
+#include "../../src/external/launcher_api/launcher_server_common.h"
 #include "./launcher_test_utils.h"
 #include "vlink/base/helpers.h"
 #include "vlink/external/launcher_server.h"
@@ -99,6 +101,8 @@ brace_str = "${VLINK_UT_JSON:-{\"prefix\":\"{\"}}"
 arr_str = "${VLINK_UT_JSON:-[\"{\"]}"
 arr_override = "${VLINK_UT_JSON_SET:-[\"{\"]}"
 quote_txt = "${VLINK_UT_JSON:-12\" monitor}"
+bracket_txt = '${VLINK_UT_JSON:-[12" monitor]}'
+escaped = '${VLINK_UT_JSON:-[ "a", "\"{" ]}'
 override = "${VLINK_UT_JSON_SET:-{\"fps\":30}}"
 [[module]]
 name = "extra"
@@ -151,6 +155,8 @@ proxy = {enabled=false, dds_impl="${VLINK_UT_UNSET_DDS}", security_key="${VLINK_
     CHECK(params.at("arr_str") == R"(["{"])");
     CHECK(params.at("arr_override") == "override");
     CHECK(params.at("quote_txt") == R"(12" monitor)");
+    CHECK(params.at("bracket_txt") == R"([12" monitor])");
+    CHECK(params.at("escaped") == R"([ "a", "\"{" ])");
     CHECK(params.at("override") == "override");
     const auto& proc = cfg.processes.at(0);
     CHECK(proc.cwd == Helpers::path_to_string(root / "base"));
@@ -375,6 +381,31 @@ module = [
     CHECK(std::filesystem::equivalent(items.front().resolved_path, dir.path / (tool + ".exe")));
   }
 #endif
+
+  TEST_CASE("shared_host_timeouts_distinguish_defaults_from_aggregate_budgets") {
+    const std::string toml = R"(
+launcher = {url_prefix="dds://", start_timeout_ms=9000, stop_timeout_ms=3000}
+group = [{name="host", colocate=true, start_timeout_ms=500, stop_timeout_ms=200}]
+module = [
+  {name="a", lib="m", mode="process", group="host", start_timeout_ms=0, stop_timeout_ms=0},
+  {name="b", lib="m", mode="process", group="host", start_timeout_ms=800, stop_timeout_ms=100},
+]
+)";
+    Launcher launcher;
+    LauncherSharedHosts hosts;
+    std::unordered_map<std::string, std::string> specs;
+    LauncherPlan plan;
+    plan.shared_hosts = &hosts;
+    plan.host_specs = &specs;
+    std::string err;
+    REQUIRE_MESSAGE(launcher_load_manifest(launcher, {{}, {}, toml, {}, {}}, {}, {}, &err, plan), err);
+    const auto& policy = hosts.at("host").policy;
+    CHECK_EQ(policy.start_timeout_ms, 800U);
+    CHECK_EQ(policy.stop_timeout_ms, 300U);
+    const auto spec = nlohmann::ordered_json::parse(specs.at("group:host"));
+    CHECK(spec.at("start_timeout_ms") == 500U);
+    CHECK(spec.at("stop_timeout_ms") == 200U);
+  }
 
   TEST_CASE("shared_host_process_names_must_agree") {
     const std::string host = R"(

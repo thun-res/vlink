@@ -110,6 +110,14 @@ class LauncherLimitGuard final {
 [[nodiscard]] bool launcher_parse_manifest(const LauncherManifestSource& source, Launcher::Config& out_config,
                                            std::string* error_msg);
 
+[[nodiscard]] inline uint32_t launcher_host_timeout(uint32_t unit_ms, uint32_t group_ms, uint32_t global_ms) noexcept {
+  if (unit_ms > 0U) {
+    return unit_ms;
+  }
+
+  return group_ms > 0U ? group_ms : global_ms;
+}
+
 template <typename SameSchedulerT>
 inline void launcher_filter_task_deps(LauncherDagNode& node, const SameSchedulerT& same_scheduler) {
   auto& deps = node.deps;
