@@ -30,7 +30,7 @@ function Write-GitHubProgressSummary {
   param([string]$Current = "Idle")
   if (-not (Test-GitHubProgressSummary)) { return }
 
-  $Done = @($script:GitHubProgressStatus | Where-Object { $_ -eq "Done" -or $_ -eq "Skipped" }).Count
+  $Done = @($script:GitHubProgressStatus | Where-Object { $_ -eq "Done" }).Count
   $Total = $script:GitHubProgressSteps.Count
   $Lines = @(
     "### $(ConvertTo-GitHubProgressMarkdown $script:GitHubProgressTitle)",
@@ -52,7 +52,7 @@ function Write-GitHubProgressSummary {
 
 function Write-GitHubProgressLog {
   param([string]$Current, [string]$State)
-  $Done = @($script:GitHubProgressStatus | Where-Object { $_ -eq "Done" -or $_ -eq "Skipped" }).Count
+  $Done = @($script:GitHubProgressStatus | Where-Object { $_ -eq "Done" }).Count
   $Total = $script:GitHubProgressSteps.Count
   Write-Host ("vlink-progress {0} {1}/{2} {3}: {4}" -f (Get-GitHubProgressBar $Done $Total), $Done, $Total, $State, $Current)
 }
@@ -117,14 +117,6 @@ function Complete-GitHubProgressStep {
   Set-GitHubProgressStatus $Name "Done"
   Write-GitHubProgressSummary $Name
   Write-GitHubProgressLog $Name "done"
-}
-
-function Skip-GitHubProgressStep {
-  param([string]$Name)
-  Stop-GitHubProgressGroup
-  Set-GitHubProgressStatus $Name "Skipped"
-  Write-GitHubProgressSummary $Name
-  Write-GitHubProgressLog $Name "skipped"
 }
 
 function Fail-GitHubProgressStep {
