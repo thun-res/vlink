@@ -302,9 +302,8 @@ TEST_SUITE("base-MpmcQueue") {
     bool result = q.wait_not_empty(50ms);
     auto elapsed = std::chrono::steady_clock::now() - start;
 
-    if (!result) {
-      CHECK(elapsed >= 40ms);
-    }
+    REQUIRE_FALSE(result);
+    CHECK(elapsed >= 40ms);
   }
 
   TEST_CASE("wait_not_full with timeout returns false when queue stays full") {

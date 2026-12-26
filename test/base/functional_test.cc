@@ -40,10 +40,6 @@
 
 #include "../common_test.h"
 
-#ifdef VLINK_ENABLE_BASE_FUNCTIONAL
-
-namespace {
-
 struct MoveOnlyCallable {
   MoveOnlyCallable() = default;
   MoveOnlyCallable(const MoveOnlyCallable&) = delete;
@@ -76,9 +72,7 @@ static_assert(!std::is_copy_assignable_v<MoveFunction<int()>>, "MoveFunction mus
 static_assert(std::is_nothrow_move_constructible_v<MoveFunction<int()>>);
 static_assert(std::is_nothrow_move_assignable_v<MoveFunction<int()>>);
 
-int free_fn_add_100(int x) { return x + 100; }
-
-}  // namespace
+static int free_fn_add_100(int x) { return x + 100; }
 
 TEST_SUITE("base-Function") {
   TEST_CASE("default construction yields empty wrapper") {
@@ -653,7 +647,5 @@ TEST_SUITE("base-LargeFunction") {
     CHECK_FALSE(static_cast<bool>(cb));
   }
 }
-
-#endif
 
 // NOLINTEND

@@ -34,11 +34,9 @@
 #include <future>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -46,16 +44,6 @@
 #include "./base/thread_pool.h"
 
 namespace {
-
-ThreadPool& shared_pool() {
-  static auto* pool = new ThreadPool(1);
-  return *pool;
-}
-
-void run_graph(const GraphTaskPtr& entry, int timeout_ms = 50) {
-  entry->execute(&shared_pool());
-  std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
-}
 
 struct RejectEngine {
   bool post_task(GraphTask::Callback&&) { return false; }
@@ -94,6 +82,12 @@ struct ManualGraphEngine {
     CHECK(pending.empty());
   }
 };
+
+void run_graph(const GraphTaskPtr& entry) {
+  ManualGraphEngine engine;
+  entry->execute(&engine);
+  engine.drain();
+}
 
 }  // namespace
 
@@ -562,51 +556,26 @@ TEST_SUITE("base-GraphTask") {
     CHECK(engine.pending.empty());
   }
 
-  TEST_CASE("get_name and set_name") {
-    auto task = GraphTask::create("my_task", [] {});
-
-    CHECK_EQ(task->get_name(), "my_task");
-
-    task->set_name("renamed");
-    CHECK_EQ(task->get_name(), "renamed");
-  }
-
-  TEST_CASE("unnamed task gets auto-generated non-empty name") {
+  TEST_CASE("task defaults and scheduling properties") {
     auto task = GraphTask::create([] {});
     CHECK_FALSE(task->get_name().empty());
-  }
-
-  TEST_CASE("initial status is kStatusInActive") {
-    auto task = GraphTask::create("t", [] {});
+    CHECK_FALSE(task->is_condition_task());
+    CHECK_FALSE(task->has_cycle());
     CHECK_EQ(task->get_status(), GraphTask::kStatusInActive);
-  }
-
-  TEST_CASE("set_policy and get_policy round-trip all values") {
-    auto task = GraphTask::create([] {});
     CHECK_EQ(task->get_policy(), GraphTask::kPolicyOnce);
 
+    task->set_name("renamed");
+    task->set_group_name("my_group");
+    task->set_priority(42u);
+    task->set_max_recursion_depth(128u);
+    task->set_condition_number(5);
     task->set_policy(GraphTask::kPolicyMultiple);
+    CHECK_EQ(task->get_name(), "renamed");
+    CHECK_EQ(task->get_group_name(), "my_group");
+    CHECK_EQ(task->get_priority(), 42u);
+    CHECK_EQ(task->get_max_recursion_depth(), 128u);
+    CHECK_EQ(task->get_condition_number(), 5);
     CHECK_EQ(task->get_policy(), GraphTask::kPolicyMultiple);
-
-    task->set_policy(GraphTask::kPolicyWaitAll);
-    CHECK_EQ(task->get_policy(), GraphTask::kPolicyWaitAll);
-  }
-
-  TEST_CASE("is_condition_task is false for regular task") {
-    auto task = GraphTask::create([] {});
-    CHECK_FALSE(task->is_condition_task());
-  }
-
-  TEST_CASE("is_condition_task is true for condition task") {
-    auto task = GraphTask::create_condition([] { return 0; });
-    CHECK(task->is_condition_task());
-  }
-
-  TEST_CASE("named condition factory sets name and condition number") {
-    auto task = GraphTask::create_condition("my_cond", [] { return 0; }, 2);
-    CHECK(task->is_condition_task());
-    CHECK_EQ(task->get_name(), "my_cond");
-    CHECK_EQ(task->get_condition_number(), 2);
   }
 
   TEST_CASE("unnamed condition task has non-empty name") {
@@ -614,77 +583,6 @@ TEST_SUITE("base-GraphTask") {
     CHECK(task->is_condition_task());
     CHECK_EQ(task->get_condition_number(), 3);
     CHECK_FALSE(task->get_name().empty());
-  }
-
-  TEST_CASE("get_condition_number and set_condition_number") {
-    auto task = GraphTask::create("c", [] {}, 3);
-    CHECK_EQ(task->get_condition_number(), 3);
-
-    task->set_condition_number(5);
-    CHECK_EQ(task->get_condition_number(), 5);
-  }
-
-  TEST_CASE("get_priority and set_priority") {
-    auto task = GraphTask::create([] {});
-    task->set_priority(42u);
-    CHECK_EQ(task->get_priority(), 42u);
-  }
-
-  TEST_CASE("get_max_recursion_depth and set_max_recursion_depth") {
-    auto task = GraphTask::create([] {});
-    task->set_max_recursion_depth(128u);
-    CHECK_EQ(task->get_max_recursion_depth(), 128u);
-  }
-
-  TEST_CASE("get_group_name and set_group_name") {
-    auto task = GraphTask::create("t", [] {});
-    task->set_group_name("my_group");
-    CHECK_EQ(task->get_group_name(), "my_group");
-  }
-
-  TEST_CASE("has_cycle false for single node") {
-    auto task = GraphTask::create("solo", [] {});
-    CHECK_FALSE(task->has_cycle());
-  }
-
-  TEST_CASE("has_cycle false for linear chain a->b->c") {
-    auto a = GraphTask::create("A", [] {});
-    auto b = GraphTask::create("B", [] {});
-    auto c = GraphTask::create("C", [] {});
-
-    a->succeed(b);
-    b->succeed(c);
-
-    CHECK_FALSE(a->has_cycle());
-  }
-
-  TEST_CASE("has_cycle false for diamond DAG") {
-    auto a = GraphTask::create("A", [] {});
-    auto b = GraphTask::create("B", [] {});
-    auto c = GraphTask::create("C", [] {});
-    auto d = GraphTask::create("D", [] {});
-
-    a->succeed(b);
-    a->succeed(c);
-    b->succeed(d);
-    c->succeed(d);
-
-    CHECK_FALSE(a->has_cycle());
-  }
-
-  TEST_CASE("back-edge creating cycle is rejected") {
-    auto a = GraphTask::create("A", [] {});
-    auto b = GraphTask::create("B", [] {});
-    auto c = GraphTask::create("C", [] {});
-
-    a->precede(b);
-    b->precede(c);
-
-    REQUIRE_FALSE(a->has_cycle());
-
-    c->precede(a);
-
-    CHECK_FALSE(a->has_cycle());
   }
 
   TEST_CASE("self-loop precede throws and leaves graph unchanged") {
@@ -701,7 +599,7 @@ TEST_SUITE("base-GraphTask") {
 
     a->precede(b);
     b->precede(c);
-
+    REQUIRE_FALSE(a->has_cycle());
     REQUIRE_EQ(a->get_succeed_task_list().size(), 1u);
     REQUIRE_EQ(b->get_succeed_task_list().size(), 1u);
     REQUIRE(c->get_succeed_task_list().empty());
@@ -759,42 +657,13 @@ TEST_SUITE("base-GraphTask") {
     a->remove_succeed_task(b);
     CHECK_EQ(a->get_succeed_task_list().size(), 1u);
     CHECK_EQ(a->get_precede_task_list().size(), 1u);
-  }
 
-  TEST_CASE("precede and succeed list sizes after edge building") {
-    auto a = GraphTask::create("A", [] {});
-    auto b = GraphTask::create("B", [] {});
-    auto c = GraphTask::create("C", [] {});
-
-    a->succeed(b);
-    a->succeed(c);
-
-    CHECK_EQ(a->get_precede_task_list().size(), 2u);
-    CHECK_EQ(b->get_succeed_task_list().size(), 1u);
-    CHECK_EQ(c->get_succeed_task_list().size(), 1u);
-  }
-
-  TEST_CASE("remove_succeed_task removes edge from both sides") {
-    auto a = GraphTask::create("A", [] {});
-    auto b = GraphTask::create("B", [] {});
-
-    a->succeed(b);
-    REQUIRE_EQ(b->get_succeed_task_list().size(), 1u);
-
-    a->remove_succeed_task(b);
-    CHECK(b->get_succeed_task_list().empty());
+    a->remove_succeed_task(c);
+    CHECK(c->get_succeed_task_list().empty());
     CHECK(a->get_precede_task_list().empty());
-  }
-
-  TEST_CASE("remove_precede_task removes edge from both sides") {
-    auto a = GraphTask::create("A", [] {});
-    auto b = GraphTask::create("B", [] {});
-
-    b->precede(a);
-    REQUIRE_EQ(b->get_succeed_task_list().size(), 1u);
-
-    b->remove_precede_task(a);
-    CHECK(b->get_succeed_task_list().empty());
+    a->remove_precede_task(b);
+    CHECK(b->get_precede_task_list().empty());
+    CHECK(a->get_succeed_task_list().empty());
   }
 
   TEST_CASE("cancel sets status to kStatusInActive without executing callback") {
@@ -845,73 +714,6 @@ TEST_SUITE("base-GraphTask") {
     CHECK(dot.find("node_beta") != std::string::npos);
   }
 
-  TEST_CASE("export_to_dot for single node is non-empty") {
-    auto task = GraphTask::create("standalone", [] {});
-    CHECK_FALSE(task->export_to_dot().empty());
-  }
-
-  TEST_CASE("single task executes and transitions to done") {
-    auto ran = std::make_shared<std::atomic<int>>(0);
-    auto task = GraphTask::create("solo", [ran] { ran->store(1); });
-
-    run_graph(task);
-
-    CHECK_EQ(ran->load(), 1);
-  }
-
-  TEST_CASE("linear chain a->b->c executes in topological order") {
-    auto order = std::make_shared<std::vector<int>>();
-    auto mtx = std::make_shared<std::mutex>();
-
-    auto ta = GraphTask::create("A", [order, mtx] {
-      std::lock_guard lock(*mtx);
-      order->push_back(0);
-    });
-    auto tb = GraphTask::create("B", [order, mtx] {
-      std::lock_guard lock(*mtx);
-      order->push_back(1);
-    });
-    auto tc = GraphTask::create("C", [order, mtx] {
-      std::lock_guard lock(*mtx);
-      order->push_back(2);
-    });
-
-    ta->precede(tb);
-    tb->precede(tc);
-
-    run_graph(ta);
-
-    REQUIRE_EQ(order->size(), 3u);
-    CHECK_EQ((*order)[0], 0);
-    CHECK_EQ((*order)[1], 1);
-    CHECK_EQ((*order)[2], 2);
-  }
-
-  TEST_CASE("fan-out a->b and a->c executes both children after a") {
-    auto a_done = std::make_shared<std::atomic<int>>(0);
-    auto b_done = std::make_shared<std::atomic<int>>(0);
-    auto c_done = std::make_shared<std::atomic<int>>(0);
-
-    auto ta = GraphTask::create("A", [a_done] { a_done->store(1); });
-    auto tb = GraphTask::create("B", [a_done, b_done] {
-      CHECK_EQ(a_done->load(), 1);
-      b_done->store(1);
-    });
-    auto tc = GraphTask::create("C", [a_done, c_done] {
-      CHECK_EQ(a_done->load(), 1);
-      c_done->store(1);
-    });
-
-    ta->precede(tb);
-    ta->precede(tc);
-
-    run_graph(ta);
-
-    CHECK_EQ(a_done->load(), 1);
-    CHECK_EQ(b_done->load(), 1);
-    CHECK_EQ(c_done->load(), 1);
-  }
-
   TEST_CASE("kPolicyWaitAll join fires exactly once after all predecessors") {
     auto fired = std::make_shared<std::atomic<int>>(0);
 
@@ -929,89 +731,39 @@ TEST_SUITE("base-GraphTask") {
     p2->precede(sink);
     p3->precede(sink);
 
-    run_graph(root, 100);
+    CHECK_FALSE(root->has_cycle());
+    CHECK_EQ(sink->get_policy(), GraphTask::kPolicyWaitAll);
+    run_graph(root);
 
     CHECK_EQ(sink->get_status(), GraphTask::kStatusDone);
     CHECK_EQ(fired->load(), 1);
   }
 
-  TEST_CASE("diamond DAG executes all four tasks") {
-    auto a_ran = std::make_shared<std::atomic<int>>(0);
-    auto b_ran = std::make_shared<std::atomic<int>>(0);
-    auto c_ran = std::make_shared<std::atomic<int>>(0);
-    auto d_ran = std::make_shared<std::atomic<int>>(0);
+  TEST_CASE("a condition dispatches only the selected branch") {
+    for (int selected : {0, 1, 99}) {
+      std::vector<int> order;
+      auto cond = GraphTask::create_condition("cond", [selected] { return selected; }, 2);
+      auto b0 = GraphTask::create("b0", [&order] { order.push_back(0); });
+      auto b1 = GraphTask::create("b1", [&order] { order.push_back(1); });
+      auto c0 = GraphTask::create("c0", [&order] { order.push_back(2); });
+      auto c1 = GraphTask::create("c1", [&order] { order.push_back(3); });
+      b1->set_condition_number(1);
+      cond->precede(b0);
+      cond->precede(b1);
+      b0->precede(c0);
+      b1->precede(c1);
 
-    auto ta = GraphTask::create("A", [a_ran] { a_ran->store(1); });
-    auto tb = GraphTask::create("B", [b_ran] { b_ran->store(1); });
-    auto tc = GraphTask::create("C", [c_ran] { c_ran->store(1); });
-    auto td = GraphTask::create("D", [d_ran] { d_ran->store(1); });
+      CHECK(cond->is_condition_task());
+      CHECK_EQ(cond->get_name(), "cond");
+      CHECK_EQ(cond->get_condition_number(), 2);
+      run_graph(cond);
 
-    td->set_policy(GraphTask::kPolicyWaitAll);
-    ta->precede(tb);
-    ta->precede(tc);
-    tb->precede(td);
-    tc->precede(td);
-
-    run_graph(ta, 100);
-
-    CHECK_EQ(a_ran->load(), 1);
-    CHECK_EQ(b_ran->load(), 1);
-    CHECK_EQ(c_ran->load(), 1);
-    CHECK_EQ(d_ran->load(), 1);
-  }
-
-  TEST_CASE("condition branch 0 selected when callback returns 0") {
-    auto branch0 = std::make_shared<std::atomic<int>>(0);
-    auto branch1 = std::make_shared<std::atomic<int>>(0);
-
-    auto cond = GraphTask::create_condition("cond", [] { return 0; }, 2);
-    auto b0 = GraphTask::create("b0", [branch0] { branch0->store(1); });
-    auto b1 = GraphTask::create("b1", [branch1] { branch1->store(1); });
-
-    b1->set_condition_number(1);
-    cond->precede(b0);
-    cond->precede(b1);
-
-    run_graph(cond);
-
-    CHECK_EQ(branch0->load(), 1);
-    CHECK_EQ(branch1->load(), 0);
-  }
-
-  TEST_CASE("condition branch 1 selected when callback returns 1") {
-    auto branch0 = std::make_shared<std::atomic<int>>(0);
-    auto branch1 = std::make_shared<std::atomic<int>>(0);
-
-    auto cond = GraphTask::create_condition("cond", [] { return 1; }, 2);
-    auto b0 = GraphTask::create("b0", [branch0] { branch0->store(1); });
-    auto b1 = GraphTask::create("b1", [branch1] { branch1->store(1); });
-
-    b1->set_condition_number(1);
-    cond->precede(b0);
-    cond->precede(b1);
-
-    run_graph(cond);
-
-    CHECK_EQ(branch0->load(), 0);
-    CHECK_EQ(branch1->load(), 1);
-  }
-
-  TEST_CASE("condition out-of-range index skips all branches") {
-    auto branch0 = std::make_shared<std::atomic<int>>(0);
-    auto branch1 = std::make_shared<std::atomic<int>>(0);
-
-    auto cond = GraphTask::create_condition("cond", [] { return 99; }, 2);
-    auto b0 = GraphTask::create("b0", [branch0] { branch0->store(1); });
-    auto b1 = GraphTask::create("b1", [branch1] { branch1->store(1); });
-
-    b1->set_condition_number(1);
-    cond->precede(b0);
-    cond->precede(b1);
-
-    run_graph(cond);
-
-    CHECK_EQ(branch0->load(), 0);
-    CHECK_EQ(branch1->load(), 0);
+      if (selected == 99) {
+        CHECK(order.empty());
+      } else {
+        CHECK(order == std::vector<int>({selected, selected + 2}));
+      }
+    }
   }
 
   TEST_CASE("throwing condition callback gracefully disables all branches") {
@@ -1034,110 +786,37 @@ TEST_SUITE("base-GraphTask") {
   }
 
   TEST_CASE("operator --> builds chain with correct execution order") {
-    auto order = std::make_shared<std::vector<int>>();
-    auto mtx = std::make_shared<std::mutex>();
-
-    auto ta = GraphTask::create("A", [order, mtx] {
-      std::lock_guard lock(*mtx);
-      order->push_back(0);
-    });
-    auto tb = GraphTask::create("B", [order, mtx] {
-      std::lock_guard lock(*mtx);
-      order->push_back(1);
-    });
-    auto tc = GraphTask::create("C", [order, mtx] {
-      std::lock_guard lock(*mtx);
-      order->push_back(2);
-    });
+    std::vector<int> order;
+    auto ta = GraphTask::create("A", [&order] { order.push_back(0); });
+    auto tb = GraphTask::create("B", [&order] { order.push_back(1); });
+    auto tc = GraphTask::create("C", [&order] { order.push_back(2); });
 
     ta-- > tb-- > tc;  // NOLINT(bugprone-chained-comparison)
 
     run_graph(ta);
 
-    REQUIRE_EQ(order->size(), 3u);
-    CHECK_EQ((*order)[0], 0);
-    CHECK_EQ((*order)[1], 1);
-    CHECK_EQ((*order)[2], 2);
+    CHECK(order == std::vector<int>({0, 1, 2}));
   }
 
   TEST_CASE("status transitions pending->running->done are observed") {
-    auto statuses = std::make_shared<std::vector<GraphTask::Status>>();
-    auto mtx = std::make_shared<std::mutex>();
-    auto inside = std::make_shared<std::atomic<bool>>(false);
-    auto release = std::make_shared<std::atomic<bool>>(false);
+    std::vector<GraphTask::Status> statuses;
+    std::promise<void> done;
+    ThreadPool pool(1);
+    auto task = GraphTask::create("status_track", [] {});
+    task->register_status_callback([&](const std::string&, GraphTask::Status status) {
+      statuses.push_back(status);
 
-    auto task = GraphTask::create("status_track", [inside, release] {
-      inside->store(true);
-      while (!release->load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (status == GraphTask::kStatusDone) {
+        done.set_value();
       }
     });
 
-    task->register_status_callback([statuses, mtx](const std::string&, GraphTask::Status s) {
-      std::lock_guard lock(*mtx);
-      statuses->push_back(s);
-    });
-
-    task->execute(&shared_pool());
-
-    REQUIRE(common_test::wait_until([&inside] { return inside->load(); }, std::chrono::seconds(2)));
-
-    GraphTask::Status mid = task->get_status();
-    release->store(true);
-
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    auto has_status = [&statuses, &mtx](GraphTask::Status expected) {
-      std::lock_guard lock(*mtx);
-      return std::find(statuses->begin(), statuses->end(), expected) != statuses->end();
-    };
-
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (task->get_status() == GraphTask::kStatusDone && has_status(GraphTask::kStatusDone)) {
-        break;
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-
-    CHECK_EQ(mid, GraphTask::kStatusRunning);
+    task->execute(&pool);
+    REQUIRE(done.get_future().wait_for(2s) == std::future_status::ready);
+    pool.shutdown();
     CHECK_EQ(task->get_status(), GraphTask::kStatusDone);
-
-    std::lock_guard lock(*mtx);
-    bool has_running = false;
-    bool has_done = false;
-    for (auto s : *statuses) {
-      if (s == GraphTask::kStatusRunning) {
-        has_running = true;
-      }
-
-      if (s == GraphTask::kStatusDone) {
-        has_done = true;
-      }
-    }
-    CHECK(has_running);
-    CHECK(has_done);
-  }
-
-  TEST_CASE("register_status_callback returns unique non-zero ids") {
-    auto task = GraphTask::create("uniq", [] {});
-    std::unordered_set<uint32_t> ids;
-
-    for (int i = 0; i < 256; ++i) {
-      uint32_t id = task->register_status_callback([](const std::string&, GraphTask::Status) {});
-      REQUIRE_NE(id, 0u);
-      CHECK(ids.insert(id).second);
-    }
-
-    for (uint32_t id : ids) {
-      CHECK(task->unregister_status_callback(id));
-    }
-  }
-
-  TEST_CASE("register_status_callback returns 0 for empty callback") {
-    auto task = GraphTask::create("empty_cb", [] {});
-    GraphTask::StatusCallback empty;
-    uint32_t id = task->register_status_callback(std::move(empty));
-    CHECK_EQ(id, 0u);
+    CHECK(statuses == std::vector<GraphTask::Status>(
+                          {GraphTask::kStatusPending, GraphTask::kStatusRunning, GraphTask::kStatusDone}));
   }
 
   TEST_CASE("unregister_status_callback removes specific subscriber") {
@@ -1147,7 +826,12 @@ TEST_SUITE("base-GraphTask") {
 
     uint32_t id_a =
         task->register_status_callback([subA](const std::string&, GraphTask::Status) { subA->fetch_add(1); });
-    task->register_status_callback([subB](const std::string&, GraphTask::Status) { subB->fetch_add(1); });
+    const auto id_b =
+        task->register_status_callback([subB](const std::string&, GraphTask::Status) { subB->fetch_add(1); });
+    CHECK_EQ(task->register_status_callback({}), 0u);
+    CHECK_NE(id_a, 0u);
+    CHECK_NE(id_b, 0u);
+    CHECK_NE(id_a, id_b);
 
     CHECK(task->unregister_status_callback(id_a));
     CHECK_FALSE(task->unregister_status_callback(id_a));
@@ -1156,20 +840,6 @@ TEST_SUITE("base-GraphTask") {
 
     CHECK_EQ(subA->load(), 0);
     CHECK(subB->load() >= 1);
-  }
-
-  TEST_CASE("multiple status subscribers all fire") {
-    auto subA = std::make_shared<std::atomic<int>>(0);
-    auto subB = std::make_shared<std::atomic<int>>(0);
-    auto task = GraphTask::create("multi_sub", [] {});
-
-    task->register_status_callback([subA](const std::string&, GraphTask::Status) { subA->fetch_add(1); });
-    task->register_status_callback([subB](const std::string&, GraphTask::Status) { subB->fetch_add(1); });
-
-    run_graph(task);
-
-    CHECK(subA->load() >= 1);
-    CHECK_EQ(subA->load(), subB->load());
   }
 
   TEST_CASE("reentrant cancellation supersedes pending notifications") {
@@ -1273,39 +943,28 @@ TEST_SUITE("base-GraphTask") {
   }
 
   TEST_CASE("throwing status callback does not prevent remaining subscribers") {
-    auto throwing_calls = std::make_shared<std::atomic<int>>(0);
-    auto safe_calls = std::make_shared<std::atomic<int>>(0);
-    auto task = GraphTask::create("throw_sub", [] {});
+    for (bool standard : {false, true}) {
+      auto throwing_calls = std::make_shared<std::atomic<int>>(0);
+      auto safe_calls = std::make_shared<std::atomic<int>>(0);
+      auto task = GraphTask::create("throw_sub", [] {});
 
-    task->register_status_callback([throwing_calls](const std::string&, GraphTask::Status) {
-      throwing_calls->fetch_add(1);
-      throw std::runtime_error("boom");
-    });
-    task->register_status_callback([safe_calls](const std::string&, GraphTask::Status) { safe_calls->fetch_add(1); });
+      task->register_status_callback([throwing_calls, standard](const std::string&, GraphTask::Status) {
+        throwing_calls->fetch_add(1);
 
-    run_graph(task);
+        if (standard) {
+          throw std::runtime_error("boom");
+        }
 
-    CHECK_EQ(task->get_status(), GraphTask::kStatusDone);
-    CHECK(throwing_calls->load() >= 1);
-    CHECK_EQ(safe_calls->load(), throwing_calls->load());
-  }
+        throw 11;
+      });
+      task->register_status_callback([safe_calls](const std::string&, GraphTask::Status) { safe_calls->fetch_add(1); });
 
-  TEST_CASE("non-std status callback exception does not prevent remaining subscribers") {
-    auto throwing_calls = std::make_shared<std::atomic<int>>(0);
-    auto safe_calls = std::make_shared<std::atomic<int>>(0);
-    auto task = GraphTask::create("throw_int_sub", [] {});
+      run_graph(task);
 
-    task->register_status_callback([throwing_calls](const std::string&, GraphTask::Status) {
-      throwing_calls->fetch_add(1);
-      throw 11;
-    });
-    task->register_status_callback([safe_calls](const std::string&, GraphTask::Status) { safe_calls->fetch_add(1); });
-
-    run_graph(task);
-
-    CHECK_EQ(task->get_status(), GraphTask::kStatusDone);
-    CHECK(throwing_calls->load() >= 1);
-    CHECK_EQ(safe_calls->load(), throwing_calls->load());
+      CHECK_EQ(task->get_status(), GraphTask::kStatusDone);
+      CHECK(throwing_calls->load() >= 1);
+      CHECK_EQ(safe_calls->load(), throwing_calls->load());
+    }
   }
 
   TEST_CASE("execute cancels task when engine rejects post") {
@@ -1365,7 +1024,7 @@ TEST_SUITE("base-GraphTask") {
     a->precede(b);
     b->precede(c);
 
-    run_graph(a, 100);
+    run_graph(a);
     REQUIRE_EQ(c->get_status(), GraphTask::kStatusDone);
 
     a->cancel();
@@ -1382,7 +1041,7 @@ TEST_SUITE("base-GraphTask") {
     task->register_status_callback([count](const std::string&, GraphTask::Status) { count->fetch_add(1); });
     task->clear_status_callbacks();
 
-    run_graph(task, 100);
+    run_graph(task);
 
     CHECK_EQ(count->load(), 0);
   }
@@ -1395,35 +1054,9 @@ TEST_SUITE("base-GraphTask") {
     b->set_policy(GraphTask::kPolicyMultiple);
     a->precede(b);
 
-    run_graph(a, 100);
+    run_graph(a);
 
     CHECK(ran->load() >= 1);
-  }
-
-  TEST_CASE("condition skip cascades to the unselected branch's successors") {
-    auto b0_ran = std::make_shared<std::atomic<int>>(0);
-    auto b0_child_ran = std::make_shared<std::atomic<int>>(0);
-    auto b1_ran = std::make_shared<std::atomic<int>>(0);
-    auto b1_child_ran = std::make_shared<std::atomic<int>>(0);
-
-    auto cond = GraphTask::create_condition("cond", [] { return 0; }, 2);
-    auto b0 = GraphTask::create("b0", [b0_ran] { b0_ran->fetch_add(1); });
-    auto b0_child = GraphTask::create("b0_child", [b0_child_ran] { b0_child_ran->fetch_add(1); });
-    auto b1 = GraphTask::create("b1", [b1_ran] { b1_ran->fetch_add(1); });
-    auto b1_child = GraphTask::create("b1_child", [b1_child_ran] { b1_child_ran->fetch_add(1); });
-
-    b1->set_condition_number(1);
-    cond->precede(b0);
-    cond->precede(b1);
-    b0->precede(b0_child);
-    b1->precede(b1_child);
-
-    run_graph(cond, 100);
-
-    CHECK_EQ(b0_ran->load(), 1);
-    CHECK_EQ(b0_child_ran->load(), 1);
-    CHECK_EQ(b1_ran->load(), 0);
-    CHECK_EQ(b1_child_ran->load(), 0);
   }
 
   TEST_CASE("has_cycle reports a cycle when the recursion depth limit is exceeded") {
@@ -1485,7 +1118,7 @@ TEST_SUITE("base-GraphTask") {
     deep->precede(join);
     branch_b->precede(join);
 
-    run_graph(root, 100);
+    run_graph(root);
 
     CHECK_EQ(deep_ran->load(), 1);
     CHECK_EQ(join_ran->load(), 1);

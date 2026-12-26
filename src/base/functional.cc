@@ -23,8 +23,6 @@
 
 #include "./base/functional.h"
 
-#ifdef VLINK_ENABLE_BASE_FUNCTIONAL
-
 #include <functional>
 
 namespace vlink {
@@ -34,5 +32,3 @@ namespace vlink {
 [[noreturn]] void FunctionTarget::throw_bad_function_call() { throw std::bad_function_call(); }
 
 }  // namespace vlink
-
-#endif

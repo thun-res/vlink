@@ -89,7 +89,6 @@
 
 #include "./functional.h"
 #include "./macros.h"
-#include "./memory_resource.h"
 #include "./task_handle.h"
 
 namespace vlink {
@@ -141,7 +140,7 @@ class VLINK_EXPORT ThreadPool {
   enum Strategy : uint8_t {
     kOptimizationStrategy = 0,  ///< Wait for capacity up to ten times, then drop one eligible task and push.
     kPopStrategy = 1,           ///< Immediately drop one eligible task and push the new one.
-    kBlockStrategy = 2,         ///< Wait until capacity frees up.
+    kBlockStrategy = 2,         ///< Wait for capacity unless the caller is the pool's only worker.
   };
 
   /**
@@ -219,7 +218,8 @@ class VLINK_EXPORT ThreadPool {
    *  - @c kOptimizationStrategy: wait up to 1 ms for capacity per retry, up to ten times, then drop one
    *    eligible task and push the new one.
    *  - @c kPopStrategy: drop one eligible task immediately and push the new one.
-   *  - @c kBlockStrategy: wait until space is available.
+   *  - @c kBlockStrategy: wait for space.  A full queue rejects a blocking post from its only worker.
+   *    With multiple workers, blocking all of them on a full queue can deadlock the pool.
    *
    * @note Drop-policy semantics:
    *  - @c kNormalType respects @c TaskDropPolicy::kProtected; protected tasks are never
@@ -239,7 +239,8 @@ class VLINK_EXPORT ThreadPool {
    * @details
    * Tracked counterpart of @c post_task().  The returned handle allows callers to wait
    * for completion, request cooperative cancellation, and observe whether the task was
-   * rejected or dropped before execution.
+   * rejected or dropped before execution.  An explicit @c TaskOverflowPolicy::kBlock also
+   * yields @c TaskExecutionState::kRejected on a full queue when called by the pool's only worker.
    *
    * @param callback  Task to execute.
    * @param options   Optional overflow, drop, and cancellation policy.
@@ -338,25 +339,11 @@ inline auto ThreadPool::invoke_task(FunctionT&& function, ArgsT&&... args) {
 
   using ResultT = std::invoke_result_t<decltype(bound)&>;
 
-  if constexpr (kIsSupportMoveFunction) {
-    std::packaged_task<ResultT()> task(std::move(bound));
-    auto res = task.get_future();
+  std::packaged_task<ResultT()> task(std::move(bound));
+  auto res = task.get_future();
 
-    if VUNLIKELY (!post_task([task = std::move(task)]() mutable { task(); })) {
-      // Destroying the unposted packaged_task makes the returned future ready with broken_promise.
-    }
-
-    return res;
-  } else {
-    auto task = MemoryResource::make_shared<std::packaged_task<ResultT()>>(std::move(bound));
-    auto res = task->get_future();
-
-    if VUNLIKELY (!post_task([task]() mutable { (*task)(); })) {
-      task.reset();
-    }
-
-    return res;
-  }
+  static_cast<void>(post_task([task = std::move(task)]() mutable { task(); }));
+  return res;
 }
 
 }  // namespace vlink

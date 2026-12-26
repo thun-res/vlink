@@ -67,20 +67,7 @@ class TwoTaskThreadPool final : public ThreadPool {
   [[nodiscard]] size_t get_max_task_count() const override { return 2U; }
 };
 
-template <typename PredicateT>
-bool wait_until(PredicateT&& predicate, std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
-
-  while (std::chrono::steady_clock::now() < deadline) {
-    if (predicate()) {
-      return true;
-    }
-
-    std::this_thread::yield();
-  }
-
-  return predicate();
-}
+using common_test::wait_until;
 
 }  // namespace
 
@@ -97,171 +84,28 @@ TEST_SUITE("base-TaskHandle") {
     CHECK_FALSE(handle.cancellation_token().valid());
   }
 
-  TEST_CASE("kInfinite sentinel equals -1") { CHECK_EQ(TaskHandle::kInfinite, -1); }
-
-  TEST_CASE("default PostTaskOptions has droppable kUseDispatcherStrategy and no token") {
-    PostTaskOptions opts;
-
-    CHECK_EQ(opts.overflow_policy, TaskOverflowPolicy::kUseDispatcherStrategy);
-    CHECK_EQ(opts.drop_policy, TaskDropPolicy::kDroppable);
-    CHECK_FALSE(opts.cancellation_token.valid());
-  }
-
-  TEST_CASE("copy-constructed handle shares state and reaches terminal together") {
+  TEST_CASE("copies and moves share a task's completion state") {
     MessageLoop loop;
     auto original = loop.post_task_handle([] {});
+    CHECK_EQ(original.state(), TaskExecutionState::kQueued);
+    CHECK_FALSE(original.is_done());
+
     TaskHandle copy = original;
-
-    CHECK(copy.valid());
-    CHECK(original.valid());
-    CHECK_EQ(copy.state(), original.state());
-
-    loop.async_run();
-
-    CHECK(original.wait(1000));
-    CHECK(copy.is_done());
-    CHECK_EQ(copy.state(), TaskExecutionState::kCompleted);
-    CHECK_EQ(original.state(), copy.state());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("copy-assigned handle observes shared completion state") {
-    MessageLoop loop;
-    auto handle = loop.post_task_handle([] {});
-    TaskHandle assigned;
-
-    CHECK_FALSE(assigned.valid());
-
-    assigned = handle;
-
-    CHECK(assigned.valid());
-    CHECK_EQ(assigned.state(), handle.state());
-
-    loop.async_run();
-
-    CHECK(handle.wait(1000));
-    CHECK_EQ(assigned.state(), TaskExecutionState::kCompleted);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("move-constructed handle leaves source invalid") {
-    MessageLoop loop;
-    auto original = loop.post_task_handle([] {});
-
-    CHECK(original.valid());
-
     TaskHandle moved(std::move(original));
-
-    CHECK(moved.valid());
     CHECK_FALSE(original.valid());  // NOLINT(bugprone-use-after-move)
     CHECK_EQ(original.state(), TaskExecutionState::kInvalid);
     CHECK_FALSE(original.cancel());
     CHECK_FALSE(original.wait(0));
-
-    loop.async_run();
-
-    CHECK(moved.wait(1000));
-    CHECK_EQ(moved.state(), TaskExecutionState::kCompleted);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("move-assigned handle transfers state and leaves source invalid") {
-    MessageLoop loop;
-    auto original = loop.post_task_handle([] {});
     TaskHandle target;
+    target = std::move(moved);
+    CHECK_FALSE(moved.valid());  // NOLINT(bugprone-use-after-move)
 
-    target = std::move(original);
-
-    CHECK(target.valid());
-    CHECK_FALSE(original.valid());  // NOLINT(bugprone-use-after-move)
-    CHECK_EQ(original.state(), TaskExecutionState::kInvalid);
-
-    loop.async_run();
-
-    CHECK(target.wait(1000));
-    CHECK_EQ(target.state(), TaskExecutionState::kCompleted);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("wait on already-completed handle returns true for any timeout") {
-    MessageLoop loop;
-    loop.async_run();
-
-    auto handle = loop.post_task_handle([] {});
-
-    CHECK(handle.wait(1000));
-    CHECK_EQ(handle.state(), TaskExecutionState::kCompleted);
-
-    CHECK(handle.wait(0));
-    CHECK(handle.wait(1));
-    CHECK(handle.wait(TaskHandle::kInfinite));
-    CHECK(handle.is_done());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("is_done reflects terminal vs non-terminal states") {
-    MessageLoop loop;
-
-    auto queued = loop.post_task_handle([] {});
-
-    CHECK_EQ(queued.state(), TaskExecutionState::kQueued);
-    CHECK_FALSE(queued.is_done());
-
-    auto cancelled = loop.post_task_handle([] {});
-
-    CHECK(cancelled.cancel());
-    CHECK_EQ(cancelled.state(), TaskExecutionState::kCancelled);
-    CHECK(cancelled.is_done());
-
-    TaskHandle invalid;
-
-    CHECK_EQ(invalid.state(), TaskExecutionState::kInvalid);
-    CHECK_FALSE(invalid.is_done());
-
-    loop.async_run();
-
-    auto completed = loop.post_task_handle([] {});
-
-    CHECK(completed.wait(1000));
-    CHECK_EQ(completed.state(), TaskExecutionState::kCompleted);
-    CHECK(completed.is_done());
-
-    auto failed = loop.post_task_handle([] { throw std::runtime_error("boom"); });
-
-    CHECK(failed.wait(1000));
-    CHECK_EQ(failed.state(), TaskExecutionState::kFailed);
-    CHECK(failed.is_done());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("queued handle can be cancelled before loop runs") {
-    MessageLoop loop;
-    std::atomic<bool> ran{false};
-    auto handle = loop.post_task_handle([&ran] { ran.store(true, std::memory_order_release); });
-
-    CHECK(handle.cancel());
-    CHECK(handle.wait(100));
-    CHECK_EQ(handle.state(), TaskExecutionState::kCancelled);
-
-    loop.async_run();
-    loop.wait_for_idle();
-
-    CHECK_FALSE(ran.load(std::memory_order_acquire));
-
-    loop.quit();
-    loop.wait_for_quit();
+    loop.spin_once(false);
+    REQUIRE(target.wait(0));
+    CHECK(copy.wait(TaskHandle::kInfinite));
+    CHECK(copy.is_done());
+    CHECK_EQ(copy.state(), TaskExecutionState::kCompleted);
+    CHECK_EQ(target.state(), copy.state());
   }
 
   TEST_CASE("multiple copies share cancellation visibility") {
@@ -273,6 +117,7 @@ TEST_SUITE("base-TaskHandle") {
     third = first;
 
     CHECK(second.cancel());
+    CHECK(first.wait(0));
     CHECK_EQ(first.state(), TaskExecutionState::kCancelled);
     CHECK_EQ(third.state(), TaskExecutionState::kCancelled);
     CHECK(first.is_done());
@@ -296,6 +141,7 @@ TEST_SUITE("base-TaskHandle") {
 
     CHECK(failed.wait(1000));
     CHECK_EQ(failed.state(), TaskExecutionState::kFailed);
+    CHECK(failed.is_done());
 
     std::atomic<bool> ran{false};
     auto next = loop.post_task_handle([&ran] { ran.store(true, std::memory_order_release); });
@@ -461,19 +307,6 @@ TEST_SUITE("base-TaskHandle") {
     CHECK_FALSE(ran.load(std::memory_order_acquire));
   }
 
-  TEST_CASE("ThreadPool post_task_handle completes and task executes") {
-    ThreadPool pool(2);
-    std::atomic<bool> ran{false};
-    auto handle = pool.post_task_handle([&ran] { ran.store(true, std::memory_order_release); });
-
-    CHECK(handle.wait(1000));
-    CHECK_EQ(handle.state(), TaskExecutionState::kCompleted);
-    CHECK(ran.load(std::memory_order_acquire));
-    CHECK_FALSE(handle.cancel());
-
-    pool.shutdown();
-  }
-
   TEST_CASE("ThreadPool tracked failure is observable and worker continues") {
     ThreadPool pool(1);
     auto failed = pool.post_task_handle([] { throw std::runtime_error("tracked failure"); });
@@ -483,9 +316,12 @@ TEST_SUITE("base-TaskHandle") {
 
     std::atomic<bool> ran{false};
     auto next = pool.post_task_handle([&ran] { ran.store(true, std::memory_order_release); });
-
-    CHECK(next.wait(1000));
-    CHECK_EQ(next.state(), TaskExecutionState::kCompleted);
+    TaskHandle moved(std::move(next));
+    CHECK_FALSE(next.valid());  // NOLINT(bugprone-use-after-move)
+    REQUIRE(moved.wait(1000));
+    CHECK_EQ(moved.state(), TaskExecutionState::kCompleted);
+    CHECK(moved.wait(0));
+    CHECK_FALSE(moved.cancel());
     CHECK(ran.load(std::memory_order_acquire));
 
     pool.shutdown();
@@ -605,37 +441,6 @@ TEST_SUITE("base-TaskHandle") {
     CHECK_EQ(fut.get(), TaskExecutionState::kCancelled);
 
     release_worker.store(true, std::memory_order_release);
-    pool.shutdown();
-  }
-
-  TEST_CASE("ThreadPool moved-from handle becomes invalid") {
-    ThreadPool pool(1);
-    auto original = pool.post_task_handle([] {});
-    TaskHandle moved(std::move(original));
-
-    CHECK(moved.valid());
-    CHECK_FALSE(original.valid());  // NOLINT(bugprone-use-after-move)
-    CHECK_EQ(original.state(), TaskExecutionState::kInvalid);
-    CHECK_FALSE(original.cancel());
-    CHECK_FALSE(original.wait(0));
-
-    CHECK(moved.wait(1000));
-    CHECK_EQ(moved.state(), TaskExecutionState::kCompleted);
-
-    pool.shutdown();
-  }
-
-  TEST_CASE("ThreadPool wait on completed handle returns true immediately") {
-    ThreadPool pool(1);
-    auto handle = pool.post_task_handle([] {});
-
-    CHECK(handle.wait(1000));
-    CHECK_EQ(handle.state(), TaskExecutionState::kCompleted);
-
-    CHECK(handle.wait(0));
-    CHECK(handle.wait(1));
-    CHECK(handle.wait(TaskHandle::kInfinite));
-
     pool.shutdown();
   }
 

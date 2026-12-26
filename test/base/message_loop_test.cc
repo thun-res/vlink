@@ -575,18 +575,16 @@ TEST_SUITE("base-MessageLoop") {
 
   TEST_CASE("spin_once with block=false processes available tasks") {
     MessageLoop loop;
-    std::atomic<int> ran{0};
+    bool ran = false;
 
-    loop.post_task([&ran] { ran.store(1, std::memory_order_relaxed); });
-    loop.spin_once(false);
-    std::this_thread::sleep_for(20ms);
-    CHECK_EQ(ran.load(), 1);
+    REQUIRE(loop.post_task([&ran] { ran = true; }));
+    CHECK(loop.spin_once(false));
+    CHECK(ran);
   }
 
   TEST_CASE("spin_once with block=false on empty queue returns quickly") {
     MessageLoop loop;
-    bool result = loop.spin_once(false);
-    (void)result;
+    CHECK(loop.spin_once(false));
   }
 
   TEST_CASE("blocking spin_once is woken by a cross-thread post before run") {
@@ -1045,31 +1043,19 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(priority_loop.get_task_count(), 0u);
   }
 
-  TEST_CASE("kPopStrategy drops oldest task when queue is full") {
-    SmallQueueLoop loop(MessageLoop::kNormalType);
-    loop.set_strategy(MessageLoop::kPopStrategy);
-
-    CHECK(loop.post_task([] {}));
-    CHECK(loop.post_task([] {}));
-    CHECK_EQ(loop.get_task_count(), 1u);
-  }
-
-  TEST_CASE("kPopStrategy drops oldest task when a lockfree queue is full") {
-    SmallQueueLoop loop(MessageLoop::kLockfreeType);
-    loop.set_strategy(MessageLoop::kPopStrategy);
-
-    CHECK(loop.post_task([] {}));
-    CHECK(loop.post_task([] {}));
-    CHECK_EQ(loop.get_task_count(), 1u);
-  }
-
-  TEST_CASE("kPopStrategy drops oldest task when a priority queue is full") {
-    SmallQueueLoop loop(MessageLoop::kPriorityType);
-    loop.set_strategy(MessageLoop::kPopStrategy);
-
-    CHECK(loop.post_task([] {}));
-    CHECK(loop.post_task([] {}));
-    CHECK_EQ(loop.get_task_count(), 1u);
+  TEST_CASE("pop and optimization strategies replace an eligible task in a full queue") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType, MessageLoop::kPriorityType}) {
+      for (auto strategy : {MessageLoop::kPopStrategy, MessageLoop::kOptimizationStrategy}) {
+        int value = 0;
+        SmallQueueLoop loop(type);
+        loop.set_strategy(strategy);
+        REQUIRE(loop.post_task([&value] { value = 1; }));
+        REQUIRE(loop.post_task([&value] { value = 2; }));
+        CHECK_EQ(loop.get_task_count(), 1u);
+        REQUIRE(loop.spin_once(false));
+        CHECK_EQ(value, 2);
+      }
+    }
   }
 
   TEST_CASE("kPopStrategy drops the least urgent task when a priority queue is full") {
@@ -1129,35 +1115,6 @@ TEST_SUITE("base-MessageLoop") {
     CHECK(rejected.wait(100));
     CHECK_EQ(rejected.state(), TaskExecutionState::kRejected);
     CHECK_EQ(protected_task.state(), TaskExecutionState::kQueued);
-  }
-
-  TEST_CASE("kOptimizationStrategy drops an eligible task after retries when the queue is full") {
-    SUBCASE("kNormalType") {
-      SmallQueueLoop loop(MessageLoop::kNormalType);
-      loop.set_strategy(MessageLoop::kOptimizationStrategy);
-
-      CHECK(loop.post_task([] {}));
-      CHECK(loop.post_task([] {}));
-      CHECK_EQ(loop.get_task_count(), 1u);
-    }
-
-    SUBCASE("kLockfreeType") {
-      SmallQueueLoop loop(MessageLoop::kLockfreeType);
-      loop.set_strategy(MessageLoop::kOptimizationStrategy);
-
-      CHECK(loop.post_task([] {}));
-      CHECK(loop.post_task([] {}));
-      CHECK_EQ(loop.get_task_count(), 1u);
-    }
-
-    SUBCASE("kPriorityType") {
-      SmallQueueLoop loop(MessageLoop::kPriorityType);
-      loop.set_strategy(MessageLoop::kOptimizationStrategy);
-
-      CHECK(loop.post_task([] {}));
-      CHECK(loop.post_task([] {}));
-      CHECK_EQ(loop.get_task_count(), 1u);
-    }
   }
 
   TEST_CASE("lockfree retry can query the queued task count from the capacity override") {
@@ -1412,13 +1369,6 @@ TEST_SUITE("base-MessageLoop") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("get_alive_state is non-null and alive initially") {
-    MessageLoop loop;
-    auto state = loop.get_alive_state();
-    REQUIRE(state != nullptr);
-    CHECK(state->alive.load(std::memory_order_acquire));
-  }
-
   TEST_CASE("get_alive_state alive flips to false after loop destruction") {
     std::shared_ptr<MessageLoop::AliveState> state;
     {
@@ -1460,11 +1410,15 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("once timer queued on a stopped loop is cleaned by loop destruction") {
+    std::weak_ptr<int> pending;
     {
       MessageLoop loop;
-      CHECK(Timer::call_once(&loop, 1000, [] {}));
+      auto value = std::make_shared<int>(0);
+      pending = value;
+      REQUIRE(Timer::call_once(&loop, 1000, [value = std::move(value)] { ++*value; }));
+      CHECK_FALSE(pending.expired());
     }
-    CHECK(true);
+    CHECK(pending.expired());
   }
 
   TEST_CASE("timer registration fails when timer capacity is full") {

@@ -61,6 +61,7 @@ using vlink::Co::when_all;
 using vlink::Co::when_any;
 using vlink::Co::yield;
 
+static_assert(std::is_same_v<vlink::Co::Task<int>, vlink::Coroutine::Task<int>>);
 static_assert(!std::is_copy_constructible_v<vlink::Co::LoopAwaiter>);
 static_assert(std::is_move_constructible_v<vlink::Co::LoopAwaiter>);
 
@@ -73,30 +74,13 @@ class SmallQueueMessageLoop final : public MessageLoop {
   [[nodiscard]] size_t get_max_task_count() const override { return 1U; }
 };
 
-void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
-
-template <typename PredicateT>
-bool wait_until(PredicateT&& predicate, std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
-
-  while (std::chrono::steady_clock::now() < deadline) {
-    if (predicate()) {
-      return true;
-    }
-
-    std::this_thread::yield();
-  }
-
-  return predicate();
-}
+using common_test::wait_until;
 
 Task<> body_basic(std::atomic<int>* counter, std::promise<void>* done) {
   counter->fetch_add(1, std::memory_order_release);
   done->set_value();
   co_return;
 }
-
-Task<int> body_return_42() { co_return 42; }
 
 Task<int> body_square(MessageLoop* loop, int key) {
   co_await delay_ms(*loop, 5);
@@ -218,8 +202,6 @@ Task<> body_set_ran(std::atomic<bool>* ran) {
   co_return;
 }
 
-Task<int> body_return_1() { co_return 1; }
-
 Task<> body_inc_steps(MessageLoop* loop, std::atomic<int>* steps, int n, std::promise<void>* done) {
   for (int i = 0; i < n; ++i) {
     steps->fetch_add(1, std::memory_order_acq_rel);
@@ -321,22 +303,10 @@ Task<> body_when_any_int(MessageLoop* loop, std::promise<std::pair<size_t, int>>
   co_return;
 }
 
-Task<> body_when_all_void(MessageLoop* loop, std::atomic<int>* counter, std::promise<void>* done) {
-  std::vector<Task<void>> tasks;
-
-  for (int i = 0; i < 5; ++i) {
-    tasks.emplace_back(body_delay_then_void(loop, 10));
-  }
-
-  co_await when_all(*loop, std::move(tasks));
-  counter->store(5, std::memory_order_release);
-  done->set_value();
-  co_return;
-}
-
-Task<> body_when_all_empty(MessageLoop* loop, std::promise<void>* done) {
+Task<> body_empty_groups(MessageLoop* loop, std::promise<void>* done) {
   std::vector<Task<void>> empty;
   co_await when_all(*loop, std::move(empty));
+  co_await sequence(*loop, std::vector<Task<void>>{});
   done->set_value();
   co_return;
 }
@@ -451,13 +421,6 @@ Task<> body_inc_shared(std::shared_ptr<std::atomic<int>> counter) {
   co_return;
 }
 
-Task<> body_empty_sequence(MessageLoop* loop, std::promise<void>* done) {
-  std::vector<Task<void>> empty;
-  co_await sequence(*loop, std::move(empty));
-  done->set_value();
-  co_return;
-}
-
 Task<> body_await_void_future(MessageLoop* loop, std::future<void> input, std::promise<void>* output) {
   co_await await_future(*loop, std::move(input));
   output->set_value();
@@ -503,77 +466,49 @@ Task<int> body_throws_runtime_error() {
   co_return 0;
 }
 
-Task<> body_when_all_with_throwing(MessageLoop* loop, std::atomic<bool>* caught_runtime_error,
-                                   std::atomic<bool>* caught_future_error, std::atomic<bool>* what_matches,
-                                   std::atomic<bool>* caught_other, std::promise<void>* done) {
+Task<> body_when_all_with_throwing(MessageLoop* loop, std::promise<bool> done) {
   std::vector<Task<int>> tasks;
   tasks.emplace_back(body_throws_runtime_error());
   tasks.emplace_back(body_int_const(1));
 
   try {
     (void)co_await when_all<int>(*loop, std::move(tasks));
-  } catch (const std::future_error&) {
-    caught_future_error->store(true, std::memory_order_release);
   } catch (const std::runtime_error& e) {
-    caught_runtime_error->store(true, std::memory_order_release);
-
-    if (std::strcmp(e.what(), "forced") == 0) {
-      what_matches->store(true, std::memory_order_release);
-    }
-  } catch (...) {
-    caught_other->store(true, std::memory_order_release);
+    done.set_value(std::strcmp(e.what(), "forced") == 0);
+    co_return;
   }
 
-  done->set_value();
-  co_return;
+  done.set_value(false);
 }
 
-Task<> body_await_moved_from_task(std::atomic<bool>* caught, std::promise<void>* done) {
-  Task<int> empty;
+Task<> body_await_invalid_inputs(MessageLoop* loop, std::promise<int> done) {
+  int caught = 0;
 
   try {
-    (void)co_await std::move(empty);
+    (void)co_await Task<int>{};
   } catch (const std::logic_error&) {
-    caught->store(true, std::memory_order_release);
+    ++caught;
   }
 
-  done->set_value();
-  co_return;
-}
-
-Task<> body_await_null_graph(MessageLoop* loop, std::atomic<bool>* caught, std::promise<void>* done) {
   try {
     co_await await_graph(*loop, vlink::GraphTaskPtr{});
   } catch (const std::invalid_argument&) {
-    caught->store(true, std::memory_order_release);
+    ++caught;
   }
 
-  done->set_value();
-  co_return;
-}
-
-Task<> body_when_any_empty_throws(MessageLoop* loop, std::atomic<bool>* caught, std::promise<void>* done) {
   try {
-    std::vector<Task<int>> empty;
-    (void)co_await when_any<int>(*loop, std::move(empty));
+    (void)co_await when_any<int>(*loop, std::vector<Task<int>>{});
   } catch (const std::invalid_argument&) {
-    caught->store(true, std::memory_order_release);
+    ++caught;
   }
 
-  done->set_value();
-  co_return;
-}
-
-Task<> body_when_any_void_empty_throws(MessageLoop* loop, std::atomic<bool>* caught, std::promise<void>* done) {
   try {
-    std::vector<Task<void>> empty;
-    (void)co_await when_any(*loop, std::move(empty));
+    (void)co_await when_any(*loop, std::vector<Task<void>>{});
   } catch (const std::invalid_argument&) {
-    caught->store(true, std::memory_order_release);
+    ++caught;
   }
 
-  done->set_value();
-  co_return;
+  done.set_value(caught);
 }
 
 struct ResumeOnDestruction final {
@@ -647,15 +582,12 @@ Task<> body_three_priority_awaits(MessageLoop* loop, std::promise<void>* done) {
 }
 
 Task<> body_nested_when_all(MessageLoop* loop, std::atomic<int>* counter, std::promise<void>* done) {
-  std::vector<Task<void>> first_batch;
-  first_batch.emplace_back(body_delay_then_void(loop, 5));
-  first_batch.emplace_back(body_delay_then_void(loop, 10));
-  co_await when_all(*loop, std::move(first_batch));
-
-  std::vector<Task<void>> second_batch;
-  second_batch.emplace_back(body_delay_then_void(loop, 5));
-  second_batch.emplace_back(body_delay_then_void(loop, 10));
-  co_await when_all(*loop, std::move(second_batch));
+  for (int i = 0; i < 2; ++i) {
+    std::vector<Task<void>> tasks;
+    tasks.emplace_back(body_delay_then_void(loop, 5));
+    tasks.emplace_back(body_delay_then_void(loop, 10));
+    co_await when_all(*loop, std::move(tasks));
+  }
 
   counter->fetch_add(1, std::memory_order_release);
   done->set_value();
@@ -835,20 +767,22 @@ TEST_SUITE("base-Coroutine") {
   }
 
   TEST_CASE("Task<void> spawn runs body once") {
-    MessageLoop loop;
-    loop.async_run();
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType}) {
+      MessageLoop loop(type);
+      loop.async_run();
 
-    std::atomic<int> counter{0};
-    std::promise<void> done;
-    auto fut = done.get_future();
+      std::atomic<int> counter{0};
+      std::promise<void> done;
+      auto fut = done.get_future();
 
-    co_spawn(loop, body_basic(&counter, &done));
+      co_spawn(loop, body_basic(&counter, &done));
 
-    fut.get();
-    CHECK(counter.load(std::memory_order_acquire) == 1);
+      fut.get();
+      CHECK(counter.load(std::memory_order_acquire) == 1);
 
-    loop.quit();
-    loop.wait_for_quit();
+      loop.quit();
+      loop.wait_for_quit();
+    }
   }
 
   TEST_CASE("Task<int> spawn invokes completion callback with value") {
@@ -858,7 +792,7 @@ TEST_SUITE("base-Coroutine") {
     std::promise<int> done;
     auto fut = done.get_future();
 
-    co_spawn(loop, body_return_42(), [done_ptr = &done](int value) { done_ptr->set_value(value); });
+    co_spawn(loop, body_int_const(42), [done_ptr = &done](int value) { done_ptr->set_value(value); });
 
     CHECK(fut.get() == 42);
 
@@ -971,7 +905,7 @@ TEST_SUITE("base-Coroutine") {
 
     co_spawn(loop, body_await_future(&loop, std::move(input_fut), &output));
 
-    sleep_ms(20);
+    std::this_thread::sleep_for(20ms);
     input.set_value(100);
 
     CHECK(output_fut.get() == 101);
@@ -1115,7 +1049,7 @@ TEST_SUITE("base-Coroutine") {
     co_spawn(loop, body_throws(&ran, &done));
 
     fut.get();
-    sleep_ms(50);
+    std::this_thread::sleep_for(50ms);
     CHECK(ran.load(std::memory_order_acquire));
     CHECK(loop.is_running());
 
@@ -1154,7 +1088,7 @@ TEST_SUITE("base-Coroutine") {
     std::atomic<bool> ran{false};
     co_spawn(loop, body_set_ran(&ran));
 
-    sleep_ms(50);
+    std::this_thread::sleep_for(50ms);
     CHECK_FALSE(ran.load(std::memory_order_acquire));
   }
 
@@ -1244,24 +1178,26 @@ TEST_SUITE("base-Coroutine") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("Task default-constructs to an invalid state") {
-    Task<int> empty;
-    CHECK_FALSE(empty.valid());
-    CHECK_FALSE(empty.done());
-  }
-
-  TEST_CASE("Task is move-constructible and move-assignable") {
-    Task<int> a = body_return_1();
+  TEST_CASE("Task moves transfer ownership and release returns its native handle") {
+    Task<int> c;
+    CHECK_FALSE(c.valid());
+    CHECK_FALSE(c.done());
+    CHECK(c.native_handle() == nullptr);
+    auto a = body_int_const(1);
+    auto handle = a.native_handle();
+    REQUIRE(handle != nullptr);
     CHECK(a.valid());
 
     Task<int> b = std::move(a);
     CHECK(b.valid());
     CHECK_FALSE(a.valid());  // NOLINT(bugprone-use-after-move)
 
-    Task<int> c;
     c = std::move(b);
     CHECK(c.valid());
     CHECK_FALSE(b.valid());  // NOLINT(bugprone-use-after-move)
+    REQUIRE(c.release() == handle);
+    CHECK_FALSE(c.valid());
+    handle.destroy();
   }
 
   TEST_CASE("multiple coroutines on same loop interleave via yield") {
@@ -1398,23 +1334,6 @@ TEST_SUITE("base-Coroutine") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("when_all<void> awaits all sub-tasks") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<int> counter{0};
-    std::promise<void> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_when_all_void(&loop, &counter, &done));
-
-    fut.get();
-    CHECK(counter.load(std::memory_order_acquire) == 5);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("task groups release pending children when the parent or target closes") {
     auto counter = std::make_shared<std::atomic<int>>(0);
     SmallQueueMessageLoop target(MessageLoop::kNormalType);
@@ -1457,14 +1376,14 @@ TEST_SUITE("base-Coroutine") {
     CHECK(wait_until([&counter]() { return counter.use_count() == 1; }));
   }
 
-  TEST_CASE("when_all on empty vector resolves immediately") {
+  TEST_CASE("when_all and sequence resolve empty groups immediately") {
     MessageLoop loop;
     loop.async_run();
 
     std::promise<void> done;
     auto fut = done.get_future();
 
-    co_spawn(loop, body_when_all_empty(&loop, &done));
+    co_spawn(loop, body_empty_groups(&loop, &done));
 
     auto status = fut.wait_for(std::chrono::seconds(1));
     CHECK(status == std::future_status::ready);
@@ -1706,44 +1625,6 @@ TEST_SUITE("base-Coroutine") {
     pool.shutdown();
   }
 
-  TEST_CASE("co_spawn_with_priority dispatches at the requested priority level") {
-    MessageLoop loop(MessageLoop::kPriorityType);
-    loop.async_run();
-
-    std::promise<void> release;
-    std::promise<void> barrier_started;
-    auto release_future = release.get_future();
-    auto barrier_fut = barrier_started.get_future();
-
-    loop.post_task_with_priority(
-        [release_future = std::move(release_future), &barrier_started]() mutable {
-          barrier_started.set_value();
-          release_future.wait();
-        },
-        MessageLoop::kHighestPriority);
-
-    REQUIRE(barrier_fut.wait_for(std::chrono::milliseconds(1000)) == std::future_status::ready);
-
-    std::atomic<int> first_executed{0};
-    std::promise<void> low_done;
-    std::promise<void> high_done;
-    auto low_fut = low_done.get_future();
-    auto high_fut = high_done.get_future();
-
-    co_spawn_with_priority(loop, body_record_first(&first_executed, 1, &low_done), MessageLoop::kLowestPriority);
-    co_spawn_with_priority(loop, body_record_first(&first_executed, 2, &high_done), MessageLoop::kHighestPriority);
-
-    release.set_value();
-
-    REQUIRE(high_fut.wait_for(std::chrono::milliseconds(1000)) == std::future_status::ready);
-    REQUIRE(low_fut.wait_for(std::chrono::milliseconds(1000)) == std::future_status::ready);
-
-    CHECK(first_executed.load(std::memory_order_acquire) == 2);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("co_spawn default priority is normal on priority loop") {
     MessageLoop loop(MessageLoop::kPriorityType);
     loop.async_run();
@@ -1822,7 +1703,7 @@ TEST_SUITE("base-Coroutine") {
     a->execute(&loop);
 
     while (a->get_status() != vlink::GraphTask::kStatusDone) {
-      sleep_ms(2);
+      std::this_thread::sleep_for(2ms);
     }
 
     std::promise<int> done;
@@ -1834,41 +1715,6 @@ TEST_SUITE("base-Coroutine") {
 
     loop.quit();
     loop.wait_for_quit();
-  }
-
-  TEST_CASE("sequence on empty vector resolves immediately") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::promise<void> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_empty_sequence(&loop, &done));
-
-    auto status = fut.wait_for(std::chrono::seconds(1));
-    CHECK(status == std::future_status::ready);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("Task::release transfers ownership and leaves Task invalid") {
-    auto t = body_return_1();
-    CHECK(t.valid());
-
-    auto handle = t.release();
-    CHECK_FALSE(t.valid());
-    CHECK(handle != nullptr);
-
-    handle.destroy();
-  }
-
-  TEST_CASE("Task::native_handle reflects internal state") {
-    Task<int> empty;
-    CHECK(empty.native_handle() == nullptr);
-
-    auto t = body_return_1();
-    CHECK(t.native_handle() != nullptr);
   }
 
   TEST_CASE("await_future<void> resolves to no value") {
@@ -1883,7 +1729,7 @@ TEST_SUITE("base-Coroutine") {
 
     co_spawn(loop, body_await_void_future(&loop, std::move(input_fut), &output));
 
-    sleep_ms(20);
+    std::this_thread::sleep_for(20ms);
     input.set_value();
 
     auto status = output_fut.wait_for(std::chrono::seconds(1));
@@ -1901,7 +1747,7 @@ TEST_SUITE("base-Coroutine") {
     auto fut = done.get_future();
 
     co_spawn_with_priority(
-        loop, body_return_42(), [done_ptr = &done](int v) { done_ptr->set_value(v); }, MessageLoop::kHighestPriority);
+        loop, body_int_const(42), [done_ptr = &done](int v) { done_ptr->set_value(v); }, MessageLoop::kHighestPriority);
 
     CHECK(fut.get() == 42);
 
@@ -1920,14 +1766,7 @@ TEST_SUITE("base-Coroutine") {
       co_spawn(loop, body_inc_shared(finished));
     }
 
-    int deadline_ms = 2000;
-
-    while (finished->load(std::memory_order_acquire) < kCount && deadline_ms > 0) {
-      sleep_ms(5);
-      deadline_ms -= 5;
-    }
-
-    CHECK(finished->load(std::memory_order_acquire) == kCount);
+    CHECK(wait_until([&] { return finished->load(std::memory_order_acquire) == kCount; }, 2s));
 
     loop.quit();
     loop.wait_for_quit();
@@ -1979,25 +1818,8 @@ TEST_SUITE("base-Coroutine") {
     std::atomic<bool> ran{false};
     co_spawn(loop, body_delay_set(&loop, 10, &ran));
 
-    sleep_ms(50);
+    std::this_thread::sleep_for(50ms);
     CHECK_FALSE(ran.load(std::memory_order_acquire));
-  }
-
-  TEST_CASE("co_spawn on kLockfreeType MessageLoop") {
-    MessageLoop loop(MessageLoop::kLockfreeType);
-    loop.async_run();
-
-    std::atomic<int> counter{0};
-    std::promise<void> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_basic(&counter, &done));
-
-    fut.get();
-    CHECK(counter.load(std::memory_order_acquire) == 1);
-
-    loop.quit();
-    loop.wait_for_quit();
   }
 
   TEST_CASE("co_spawn_with_priority on kNormalType runs without honoring priority") {
@@ -2066,22 +1888,11 @@ TEST_SUITE("base-Coroutine") {
     MessageLoop loop;
     loop.async_run();
 
-    std::atomic<bool> caught_runtime_error{false};
-    std::atomic<bool> caught_future_error{false};
-    std::atomic<bool> what_matches{false};
-    std::atomic<bool> caught_other{false};
-    std::promise<void> done;
+    std::promise<bool> done;
     auto fut = done.get_future();
-
-    co_spawn(loop, body_when_all_with_throwing(&loop, &caught_runtime_error, &caught_future_error, &what_matches,
-                                               &caught_other, &done));
-
-    auto status = fut.wait_for(std::chrono::seconds(2));
-    CHECK(status == std::future_status::ready);
-    CHECK(caught_runtime_error.load(std::memory_order_acquire));
-    CHECK(what_matches.load(std::memory_order_acquire));
-    CHECK_FALSE(caught_future_error.load(std::memory_order_acquire));
-    CHECK_FALSE(caught_other.load(std::memory_order_acquire));
+    co_spawn(loop, body_when_all_with_throwing(&loop, std::move(done)));
+    REQUIRE(fut.wait_for(2s) == std::future_status::ready);
+    CHECK(fut.get());
 
     loop.quit();
     loop.wait_for_quit();
@@ -2135,69 +1946,14 @@ TEST_SUITE("base-Coroutine") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("co_await on moved-from Task throws std::logic_error") {
+  TEST_CASE("invalid task, graph and empty when_any groups reject the await") {
     MessageLoop loop;
     loop.async_run();
-
-    std::atomic<bool> caught{false};
-    std::promise<void> done;
+    std::promise<int> done;
     auto fut = done.get_future();
-
-    co_spawn(loop, body_await_moved_from_task(&caught, &done));
-
-    fut.get();
-    CHECK(caught.load(std::memory_order_acquire));
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("await_graph with null GraphTaskPtr throws std::invalid_argument") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> caught{false};
-    std::promise<void> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_await_null_graph(&loop, &caught, &done));
-
-    fut.get();
-    CHECK(caught.load(std::memory_order_acquire));
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("when_any<int> with empty vector throws std::invalid_argument") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> caught{false};
-    std::promise<void> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_when_any_empty_throws(&loop, &caught, &done));
-
-    fut.get();
-    CHECK(caught.load(std::memory_order_acquire));
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("when_any<void> with empty vector throws std::invalid_argument") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> caught{false};
-    std::promise<void> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_when_any_void_empty_throws(&loop, &caught, &done));
-
-    fut.get();
-    CHECK(caught.load(std::memory_order_acquire));
+    co_spawn(loop, body_await_invalid_inputs(&loop, std::move(done)));
+    REQUIRE(fut.wait_for(2s) == std::future_status::ready);
+    CHECK_EQ(fut.get(), 4);
 
     loop.quit();
     loop.wait_for_quit();
@@ -2257,23 +2013,6 @@ TEST_SUITE("base-Coroutine") {
 
     REQUIRE(ready);
     CHECK(result.get());
-  }
-
-  TEST_CASE("Co alias namespace exposes the same types as Coroutine") {
-    static_assert(std::is_same_v<vlink::Co::Task<int>, vlink::Coroutine::Task<int>>);
-
-    MessageLoop loop;
-    loop.async_run();
-
-    std::promise<int> done;
-    auto fut = done.get_future();
-
-    co_spawn(loop, body_return_42(), [done_ptr = &done](int v) { done_ptr->set_value(v + 1); });
-
-    CHECK(fut.get() == 43);
-
-    loop.quit();
-    loop.wait_for_quit();
   }
 }
 

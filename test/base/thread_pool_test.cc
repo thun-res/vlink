@@ -68,20 +68,7 @@ class ResizableThreadPool final : public ThreadPool {
   mutable std::atomic_size_t capacity_checks{0U};
 };
 
-template <typename PredicateT>
-bool wait_until(PredicateT&& predicate, std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
-
-  while (std::chrono::steady_clock::now() < deadline) {
-    if (predicate()) {
-      return true;
-    }
-
-    std::this_thread::yield();
-  }
-
-  return predicate();
-}
+using common_test::wait_until;
 
 }  // namespace
 
@@ -182,8 +169,8 @@ TEST_SUITE("base-ThreadPool") {
       pool.post_task([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
     }
 
-    std::this_thread::sleep_for(100ms);
-    pool.shutdown();
+    CHECK(pool.shutdown());
+    CHECK_FALSE(pool.shutdown());
 
     CHECK_EQ(counter.load(), 8);
   }
@@ -205,17 +192,6 @@ TEST_SUITE("base-ThreadPool") {
     bool posted = pool.post_task([] {});
 
     CHECK_FALSE(posted);
-  }
-
-  TEST_CASE("shutdown is idempotent and first call returns true") {
-    ThreadPool pool(2);
-    pool.post_task([] {});
-
-    bool first = pool.shutdown();
-    bool second = pool.shutdown();
-
-    CHECK(first);
-    (void)second;
   }
 
   TEST_CASE("destructor joins all workers and completes queued tasks") {
@@ -275,94 +251,55 @@ TEST_SUITE("base-ThreadPool") {
     pool.shutdown();
   }
 
-  TEST_CASE("get_max_task_count returns positive value") {
-    ThreadPool pool(2);
+  TEST_CASE("workers identify themselves and shutdown drains queued tasks") {
+    for (auto type : {ThreadPool::kNormalType, ThreadPool::kLockfreeType}) {
+      std::atomic<int> counter{0};
+      ThreadPool pool(4, type);
+      CHECK_GT(pool.get_max_task_count(), 0u);
+      CHECK_FALSE(pool.is_in_work_thread());
+      CHECK(pool.invoke_task([&pool] { return pool.is_in_work_thread(); }).get());
 
-    CHECK(pool.get_max_task_count() > 0u);
-
-    pool.shutdown();
-  }
-
-  TEST_CASE("get_task_count is non-negative") {
-    ThreadPool pool(1);
-    std::atomic<bool> block{true};
-
-    pool.post_task([&block] {
-      while (block.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
+      for (int i = 0; i < 20; ++i) {
+        REQUIRE(pool.post_task([&counter] { ++counter; }));
       }
-    });
 
-    std::this_thread::sleep_for(20ms);
-
-    pool.post_task([] {});
-    pool.post_task([] {});
-
-    CHECK(pool.get_task_count() <= pool.get_max_task_count());
-
-    block.store(false, std::memory_order_release);
-    pool.shutdown();
-  }
-
-  TEST_CASE("is_in_work_thread returns true inside task and false outside") {
-    ThreadPool pool(2);
-
-    CHECK_FALSE(pool.is_in_work_thread());
-
-    std::atomic<bool> inside{false};
-    auto fut =
-        pool.invoke_task([&pool, &inside] { inside.store(pool.is_in_work_thread(), std::memory_order_release); });
-    fut.get();
-
-    CHECK(inside.load(std::memory_order_acquire));
-    pool.shutdown();
-  }
-
-  TEST_CASE("multiple tasks execute and all are counted") {
-    ThreadPool pool(4);
-    static constexpr int kCount = 20;
-    std::atomic<int> counter{0};
-
-    for (int i = 0; i < kCount; ++i) {
-      pool.post_task([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
+      pool.shutdown();
+      CHECK_EQ(counter.load(), 20);
     }
-
-    std::this_thread::sleep_for(100ms);
-    pool.shutdown();
-
-    CHECK_EQ(counter.load(), kCount);
   }
 
   TEST_CASE("tasks run concurrently across workers") {
     static constexpr int kWorkers = 4;
-    ThreadPool pool(kWorkers);
-    std::atomic<int> started{0};
-    std::atomic<int> counter{0};
-    std::atomic<bool> release_workers{false};
+    for (auto type : {ThreadPool::kNormalType, ThreadPool::kLockfreeType}) {
+      ThreadPool pool(kWorkers, type);
+      std::atomic<int> started{0};
+      std::atomic<int> counter{0};
+      std::atomic<bool> release_workers{false};
 
-    std::vector<std::future<void>> futures;
-    futures.reserve(kWorkers);
+      std::vector<std::future<void>> futures;
+      futures.reserve(kWorkers);
 
-    for (int i = 0; i < kWorkers; ++i) {
-      futures.push_back(pool.invoke_task([&started, &counter, &release_workers] {
-        started.fetch_add(1, std::memory_order_acq_rel);
-        while (!release_workers.load(std::memory_order_acquire)) {
-          std::this_thread::yield();
-        }
-        counter.fetch_add(1, std::memory_order_relaxed);
-      }));
+      for (int i = 0; i < kWorkers; ++i) {
+        futures.push_back(pool.invoke_task([&started, &counter, &release_workers] {
+          started.fetch_add(1, std::memory_order_acq_rel);
+          while (!release_workers.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+          }
+          counter.fetch_add(1, std::memory_order_relaxed);
+        }));
+      }
+
+      CHECK(wait_until([&started] { return started.load(std::memory_order_acquire) == kWorkers; }));
+      release_workers.store(true, std::memory_order_release);
+
+      for (auto& f : futures) {
+        f.get();
+      }
+
+      CHECK_EQ(counter.load(), kWorkers);
+
+      pool.shutdown();
     }
-
-    CHECK(wait_until([&started] { return started.load(std::memory_order_acquire) == kWorkers; }));
-    release_workers.store(true, std::memory_order_release);
-
-    for (auto& f : futures) {
-      f.get();
-    }
-
-    CHECK_EQ(counter.load(), kWorkers);
-
-    pool.shutdown();
   }
 
   TEST_CASE("single-threaded pool serialises task execution order") {
@@ -456,114 +393,112 @@ TEST_SUITE("base-ThreadPool") {
     pool.shutdown();
   }
 
-  TEST_CASE("kNormalType kBlockStrategy blocks producer until space available") {
-    SmallQueueThreadPool pool(1);
-    pool.set_strategy(ThreadPool::kBlockStrategy);
+  TEST_CASE("a full queue rejects blocking submissions from the pool's only worker") {
+    for (auto type : {ThreadPool::kNormalType, ThreadPool::kLockfreeType}) {
+      SmallQueueThreadPool pool(1, type);
+      pool.set_strategy(ThreadPool::kBlockStrategy);
+      TaskHandle queued;
+      bool accepted = true;
 
-    std::atomic<bool> release_worker{false};
-    std::atomic<bool> worker_started{false};
-    std::atomic<int> executed{0};
+      auto result = pool.invoke_task([&] {
+        queued = pool.post_task_handle([] {});
+        accepted = pool.post_task([] {});
 
-    CHECK(pool.post_task([&] {
-      worker_started.store(true, std::memory_order_release);
+        pool.set_strategy(ThreadPool::kPopStrategy);
+        PostTaskOptions options;
+        options.overflow_policy = TaskOverflowPolicy::kBlock;
+        return pool.post_task_handle([] {}, options);
+      });
 
-      while (!release_worker.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
-      }
-
-      executed.fetch_add(1, std::memory_order_acq_rel);
-    }));
-
-    CHECK(wait_until([&worker_started] { return worker_started.load(std::memory_order_acquire); }));
-    CHECK(pool.post_task([&executed] { executed.fetch_add(1, std::memory_order_acq_rel); }));
-
-    std::atomic<bool> producer_done{false};
-    std::atomic<bool> producer_accepted{false};
-
-    std::thread producer([&] {
-      producer_accepted.store(pool.post_task([&executed] { executed.fetch_add(1, std::memory_order_acq_rel); }),
-                              std::memory_order_release);
-      producer_done.store(true, std::memory_order_release);
-    });
-
-    std::this_thread::sleep_for(30ms);
-    CHECK_FALSE(producer_done.load(std::memory_order_acquire));
-
-    release_worker.store(true, std::memory_order_release);
-    producer.join();
-
-    CHECK(producer_done.load(std::memory_order_acquire));
-    CHECK(producer_accepted.load(std::memory_order_acquire));
-
-    pool.shutdown();
-    CHECK_EQ(executed.load(std::memory_order_acquire), 3);
+      const auto status = result.wait_for(2s);
+      pool.shutdown();
+      REQUIRE(status == std::future_status::ready);
+      CHECK_FALSE(accepted);
+      CHECK_EQ(result.get().state(), TaskExecutionState::kRejected);
+      CHECK_EQ(queued.state(), TaskExecutionState::kCompleted);
+    }
   }
 
-  TEST_CASE("kNormalType kBlockStrategy accepts a waiting producer when capacity increases") {
-    std::promise<void> entered;
-    std::promise<void> release;
-    auto gate = release.get_future();
-    ResizableThreadPool pool(1);
-    pool.set_strategy(ThreadPool::kBlockStrategy);
+  TEST_CASE("blocking strategy waits for queue space") {
+    for (auto type : {ThreadPool::kNormalType, ThreadPool::kLockfreeType}) {
+      ResizableThreadPool pool(1, type);
+      const size_t capacity = type == ThreadPool::kNormalType ? 1U : 2U;
+      pool.capacity = capacity;
+      pool.set_strategy(ThreadPool::kBlockStrategy);
 
-    REQUIRE(pool.post_task([&] {
-      entered.set_value();
-      gate.wait();
-    }));
-    entered.get_future().wait();
-    CHECK(pool.post_task([] {}));
+      std::atomic<bool> release_worker{false};
+      std::atomic<bool> worker_started{false};
+      std::atomic<int> executed{0};
 
-    pool.capacity_checks.store(0U, std::memory_order_relaxed);
-    auto producer = std::async(std::launch::async, [&pool] { return pool.post_task([] {}); });
-    const bool waiting = wait_until([&pool] { return pool.capacity_checks.load(std::memory_order_acquire) >= 2U; });
+      CHECK(pool.post_task([&] {
+        worker_started.store(true, std::memory_order_release);
 
-    pool.capacity.store(2U, std::memory_order_relaxed);
-    const auto status = producer.wait_for(1s);
-    release.set_value();
+        while (!release_worker.load(std::memory_order_acquire)) {
+          std::this_thread::yield();
+        }
 
-    CHECK(waiting);
-    CHECK(status == std::future_status::ready);
-    CHECK(producer.get());
+        executed.fetch_add(1, std::memory_order_acq_rel);
+      }));
+
+      CHECK(wait_until([&worker_started] { return worker_started.load(std::memory_order_acquire); }));
+
+      for (size_t i = 0; i < capacity; ++i) {
+        CHECK(pool.post_task([&executed] { ++executed; }));
+      }
+
+      CHECK_EQ(pool.get_task_count(), capacity);
+
+      pool.capacity_checks.store(0U, std::memory_order_relaxed);
+      auto producer = std::async(std::launch::async, [&] { return pool.post_task([&executed] { ++executed; }); });
+      CHECK(wait_until([&pool] { return pool.capacity_checks.load(std::memory_order_acquire) >= 2U; }));
+      CHECK(producer.wait_for(0ms) == std::future_status::timeout);
+
+      release_worker.store(true, std::memory_order_release);
+      CHECK(producer.get());
+
+      pool.shutdown();
+      CHECK_EQ(executed.load(), static_cast<int>(capacity) + 2);
+    }
   }
 
-  TEST_CASE("kNormalType kBlockStrategy shutdown unblocks blocked producer") {
-    SmallQueueThreadPool pool(1);
-    pool.set_strategy(ThreadPool::kBlockStrategy);
+  TEST_CASE("capacity increases and shutdown unblock a waiting producer") {
+    for (bool stop : {false, true}) {
+      std::promise<void> entered;
+      std::promise<void> release;
+      auto gate = release.get_future();
+      ResizableThreadPool pool(1);
+      pool.set_strategy(ThreadPool::kBlockStrategy);
 
-    std::atomic<bool> release_worker{false};
-    std::atomic<bool> worker_started{false};
-    std::atomic<bool> producer_done{false};
-    std::atomic<bool> producer_accepted{true};
+      REQUIRE(pool.post_task([&] {
+        entered.set_value();
+        gate.wait();
+      }));
+      entered.get_future().wait();
+      CHECK(pool.post_task([] {}));
 
-    CHECK(pool.post_task([&] {
-      worker_started.store(true, std::memory_order_release);
+      pool.capacity_checks.store(0U, std::memory_order_relaxed);
+      auto producer = std::async(std::launch::async, [&pool] { return pool.post_task([] {}); });
+      const bool waiting = wait_until([&pool] { return pool.capacity_checks.load(std::memory_order_acquire) >= 2U; });
 
-      while (!release_worker.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
+      std::thread stopper;
+
+      if (stop) {
+        stopper = std::thread([&pool] { pool.shutdown(); });
+      } else {
+        pool.capacity.store(2U, std::memory_order_relaxed);
       }
-    }));
 
-    CHECK(wait_until([&worker_started] { return worker_started.load(std::memory_order_acquire); }));
-    CHECK(pool.post_task([] {}));
+      const auto status = producer.wait_for(1s);
+      release.set_value();
 
-    std::thread producer([&] {
-      producer_accepted.store(pool.post_task([] {}), std::memory_order_release);
-      producer_done.store(true, std::memory_order_release);
-    });
+      if (stop) {
+        stopper.join();
+      }
 
-    std::this_thread::sleep_for(20ms);
-    CHECK_FALSE(producer_done.load(std::memory_order_acquire));
-
-    std::thread stopper([&] { static_cast<void>(pool.shutdown()); });
-
-    std::this_thread::sleep_for(20ms);
-    release_worker.store(true, std::memory_order_release);
-
-    producer.join();
-    stopper.join();
-
-    CHECK(producer_done.load(std::memory_order_acquire));
-    CHECK_FALSE(producer_accepted.load(std::memory_order_acquire));
+      CHECK(waiting);
+      CHECK(status == std::future_status::ready);
+      CHECK_EQ(producer.get(), !stop);
+    }
   }
 
   TEST_CASE("destructor from worker task detaches safely") {
@@ -580,168 +515,31 @@ TEST_SUITE("base-ThreadPool") {
   }
 
   TEST_CASE("high concurrency post from multiple threads delivers all tasks") {
-    ThreadPool pool(4);
-    std::atomic<int> counter{0};
-    static constexpr int kThreads = 4;
-    static constexpr int kTasksPerThread = 50;
+    for (auto type : {ThreadPool::kNormalType, ThreadPool::kLockfreeType}) {
+      ThreadPool pool(4U, type);
+      std::atomic<int> counter{0};
+      static constexpr int kProducers = 4;
+      static constexpr int kTasksPerProducer = 100;
 
-    std::vector<std::thread> producers;
-    producers.reserve(kThreads);
+      std::vector<std::thread> producers;
+      producers.reserve(kProducers);
 
-    for (int t = 0; t < kThreads; ++t) {
-      producers.emplace_back([&pool, &counter] {
-        for (int i = 0; i < kTasksPerThread; ++i) {
-          pool.post_task([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
-        }
-      });
-    }
-
-    for (auto& thr : producers) {
-      thr.join();
-    }
-
-    std::this_thread::sleep_for(100ms);
-    pool.shutdown();
-
-    CHECK_EQ(counter.load(), kThreads * kTasksPerThread);
-  }
-
-  TEST_CASE("kLockfreeType pool executes tasks correctly") {
-    ThreadPool pool(4, ThreadPool::kLockfreeType);
-    std::atomic<int> counter{0};
-    static constexpr int kCount = 20;
-
-    for (int i = 0; i < kCount; ++i) {
-      pool.post_task([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
-    }
-
-    std::this_thread::sleep_for(100ms);
-    pool.shutdown();
-
-    CHECK_EQ(counter.load(), kCount);
-  }
-
-  TEST_CASE("kLockfreeType invoke_task returns correct result") {
-    ThreadPool pool(2, ThreadPool::kLockfreeType);
-    auto fut = pool.invoke_task([] { return 99; });
-
-    CHECK_EQ(fut.get(), 99);
-    pool.shutdown();
-  }
-
-  TEST_CASE("kLockfreeType is_in_work_thread returns true inside task") {
-    ThreadPool pool(2, ThreadPool::kLockfreeType);
-    std::atomic<bool> inside{false};
-
-    auto fut =
-        pool.invoke_task([&pool, &inside] { inside.store(pool.is_in_work_thread(), std::memory_order_release); });
-    fut.get();
-
-    CHECK(inside.load(std::memory_order_acquire));
-    pool.shutdown();
-  }
-
-  TEST_CASE("kLockfreeType kBlockStrategy blocks until queue drains") {
-    TwoTaskThreadPool pool(1U, ThreadPool::kLockfreeType);
-    pool.set_strategy(ThreadPool::kBlockStrategy);
-
-    std::atomic<bool> release_worker{false};
-    std::atomic<bool> worker_started{false};
-    std::atomic<int> executed{0};
-
-    CHECK(pool.post_task([&] {
-      worker_started.store(true, std::memory_order_release);
-
-      while (!release_worker.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
+      for (int t = 0; t < kProducers; ++t) {
+        producers.emplace_back([&pool, &counter] {
+          for (int i = 0; i < kTasksPerProducer; ++i) {
+            pool.post_task([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
+          }
+        });
       }
 
-      executed.fetch_add(1, std::memory_order_acq_rel);
-    }));
+      for (auto& thr : producers) {
+        thr.join();
+      }
 
-    CHECK(wait_until([&worker_started] { return worker_started.load(std::memory_order_acquire); }));
+      pool.shutdown();
 
-    CHECK(pool.post_task([&executed] { executed.fetch_add(1, std::memory_order_acq_rel); }));
-    CHECK(pool.post_task([&executed] { executed.fetch_add(1, std::memory_order_acq_rel); }));
-
-    std::atomic<bool> producer_done{false};
-    std::atomic<bool> producer_accepted{false};
-
-    std::thread producer([&] {
-      producer_accepted.store(pool.post_task([&executed] { executed.fetch_add(1, std::memory_order_acq_rel); }),
-                              std::memory_order_release);
-      producer_done.store(true, std::memory_order_release);
-    });
-
-    std::this_thread::sleep_for(30ms);
-    CHECK_FALSE(producer_done.load(std::memory_order_acquire));
-
-    release_worker.store(true, std::memory_order_release);
-    producer.join();
-
-    CHECK(producer_done.load(std::memory_order_acquire));
-    CHECK(producer_accepted.load(std::memory_order_acquire));
-
-    pool.shutdown();
-    CHECK_EQ(executed.load(std::memory_order_acquire), 4);
-  }
-
-  TEST_CASE("kLockfreeType high concurrency stress with many producers") {
-    ThreadPool pool(4U, ThreadPool::kLockfreeType);
-    std::atomic<int> counter{0};
-    static constexpr int kProducers = 4;
-    static constexpr int kTasksPerProducer = 100;
-
-    std::vector<std::thread> producers;
-    producers.reserve(kProducers);
-
-    for (int t = 0; t < kProducers; ++t) {
-      producers.emplace_back([&pool, &counter] {
-        for (int i = 0; i < kTasksPerProducer; ++i) {
-          pool.post_task([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
-        }
-      });
+      CHECK_EQ(counter.load(), kProducers * kTasksPerProducer);
     }
-
-    for (auto& thr : producers) {
-      thr.join();
-    }
-
-    pool.shutdown();
-
-    CHECK_EQ(counter.load(), kProducers * kTasksPerProducer);
-  }
-
-  TEST_CASE("kLockfreeType concurrent workers process tasks concurrently") {
-    static constexpr int kWorkers = 4;
-    ThreadPool pool(kWorkers, ThreadPool::kLockfreeType);
-    std::atomic<int> started{0};
-    std::atomic<int> counter{0};
-    std::atomic<bool> release_workers{false};
-
-    std::vector<std::future<void>> futures;
-    futures.reserve(kWorkers);
-
-    for (int i = 0; i < kWorkers; ++i) {
-      futures.push_back(pool.invoke_task([&started, &counter, &release_workers] {
-        started.fetch_add(1, std::memory_order_acq_rel);
-        while (!release_workers.load(std::memory_order_acquire)) {
-          std::this_thread::yield();
-        }
-        counter.fetch_add(1, std::memory_order_relaxed);
-      }));
-    }
-
-    CHECK(wait_until([&started] { return started.load(std::memory_order_acquire) == kWorkers; }));
-    release_workers.store(true, std::memory_order_release);
-
-    for (auto& f : futures) {
-      f.get();
-    }
-
-    CHECK_EQ(counter.load(), kWorkers);
-
-    pool.shutdown();
   }
 
   TEST_CASE("post_task_handle returns a cancelled handle for a pre-cancelled token") {

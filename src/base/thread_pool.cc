@@ -515,6 +515,12 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
     return false;
   };
 
+  auto reject_on_full = [this, overflow_policy]() {
+    return overflow_policy == TaskOverflowPolicy::kReject ||
+           (impl_->thread_count == 1U && is_in_work_thread() &&
+            (overflow_policy == TaskOverflowPolicy::kBlock || get_strategy() == kBlockStrategy));
+  };
+
   auto wait_for_capacity = [this, &is_cancelled, overflow_policy](auto&& has_capacity) {
     std::unique_lock lock(impl_->mtx);
     const auto strategy = impl_->strategy.load(std::memory_order_acquire);
@@ -568,7 +574,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
 
         if VLIKELY (!is_full) {
           enqueue();
-        } else if (overflow_policy == TaskOverflowPolicy::kReject) {
+        } else if (reject_on_full()) {
           return reject();
         } else if (impl_->strategy.load(std::memory_order_acquire) == kPopStrategy &&
                    overflow_policy != TaskOverflowPolicy::kBlock) {
@@ -706,7 +712,7 @@ bool ThreadPool::push_task(Callback&& callback, bool droppable, TaskOverflowPoli
         break;
       }
 
-      if (overflow_policy == TaskOverflowPolicy::kReject) {
+      if (reject_on_full()) {
         return reject();
       }
 

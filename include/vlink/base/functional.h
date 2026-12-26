@@ -101,9 +101,7 @@
  *
  * @note Only the unqualified @c ReturnT(ArgsT...) signature is specialised; cv / ref /
  *       @c noexcept-qualified function types resolve to the undefined primary template (hard
- *       error).  This header self-defines @c VLINK_ENABLE_BASE_FUNCTIONAL when absent so normal
- *       builds always select the VLink implementation; the standard-library alias block at the
- *       bottom is not exposed via a compile-command opt-out.
+ *       error).
  */
 
 #pragma once
@@ -114,7 +112,6 @@
 #define VLINK_ENABLE_BASE_FUNCTIONAL
 #endif
 
-#ifdef VLINK_ENABLE_BASE_FUNCTIONAL
 #include <cstddef>
 #include <new>
 #include <type_traits>
@@ -1366,42 +1363,3 @@ inline bool operator!=(std::nullptr_t, const MoveFunction<ReturnT(ArgsT...), Sbo
 }
 
 }  // namespace vlink
-
-#else
-
-namespace vlink {
-
-template <typename SignatureT>
-using Function = std::function<SignatureT>;
-
-template <typename SignatureT>
-using LargeFunction = std::function<SignatureT>;
-
-template <typename SignatureT>
-using function = std::function<SignatureT>;
-
-#if defined(__cpp_lib_move_only_function) && __cpp_lib_move_only_function >= 202110L
-[[maybe_unused]] static constexpr bool kIsSupportMoveFunction = true;
-template <typename SignatureT>
-using MoveFunction = std::move_only_function<SignatureT>;
-
-template <typename SignatureT>
-using LargeMoveFunction = std::move_only_function<SignatureT>;
-
-template <typename SignatureT>
-using move_only_function = std::move_only_function<SignatureT>;
-#else
-[[maybe_unused]] static constexpr bool kIsSupportMoveFunction = false;
-template <typename SignatureT>
-using MoveFunction = std::function<SignatureT>;
-
-template <typename SignatureT>
-using LargeMoveFunction = std::function<SignatureT>;
-
-template <typename SignatureT>
-using move_only_function = std::function<SignatureT>;
-#endif
-
-}  // namespace vlink
-
-#endif

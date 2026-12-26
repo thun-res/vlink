@@ -111,7 +111,6 @@
 
 #include "./condition_variable.h"
 #include "./functional.h"
-#include "./memory_resource.h"
 #include "./schedule.h"
 #include "./task_handle.h"
 #include "./timer.h"
@@ -777,24 +776,11 @@ inline auto MessageLoop::invoke_task(FunctionT&& function, ArgsT&&... args) {
 
   using ResultT = std::invoke_result_t<decltype(bound)&>;
 
-  if constexpr (kIsSupportMoveFunction) {
-    std::packaged_task<ResultT()> task(std::move(bound));
-    auto res = task.get_future();
+  std::packaged_task<ResultT()> task(std::move(bound));
+  auto res = task.get_future();
 
-    if VUNLIKELY (!post_task([task = std::move(task)]() mutable { task(); })) {
-    }
-
-    return res;
-  } else {
-    auto task = MemoryResource::make_shared<std::packaged_task<ResultT()>>(std::move(bound));
-    auto res = task->get_future();
-
-    if VUNLIKELY (!post_task([task]() mutable { (*task)(); })) {
-      task.reset();
-    }
-
-    return res;
-  }
+  static_cast<void>(post_task([task = std::move(task)]() mutable { task(); }));
+  return res;
 }
 
 template <class FunctionT, class... ArgsT>
@@ -811,24 +797,11 @@ inline auto MessageLoop::invoke_task_with_priority(FunctionT&& function, uint16_
 
   using ResultT = std::invoke_result_t<decltype(bound)&>;
 
-  if constexpr (kIsSupportMoveFunction) {
-    std::packaged_task<ResultT()> task(std::move(bound));
-    auto res = task.get_future();
+  std::packaged_task<ResultT()> task(std::move(bound));
+  auto res = task.get_future();
 
-    if VUNLIKELY (!post_task_with_priority([task = std::move(task)]() mutable { task(); }, priority)) {
-    }
-
-    return res;
-  } else {
-    auto task = MemoryResource::make_shared<std::packaged_task<ResultT()>>(std::move(bound));
-    auto res = task->get_future();
-
-    if VUNLIKELY (!post_task_with_priority([task]() mutable { (*task)(); }, priority)) {
-      task.reset();
-    }
-
-    return res;
-  }
+  static_cast<void>(post_task_with_priority([task = std::move(task)]() mutable { task(); }, priority));
+  return res;
 }
 
 inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& config, Schedule::Callback&& wrapper,

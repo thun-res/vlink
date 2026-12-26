@@ -529,11 +529,10 @@ std::string GraphTask::export_to_dot() const {
     auto task = std::move(task_stack.top());
     task_stack.pop();
 
-    if (visited.count(task.get())) {
+    if (!visited.insert(task.get()).second) {
       continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    visited.insert(task.get());
     groups[task->get_group_name()].emplace_back(task);
 
     std::vector<std::weak_ptr<GraphTask>> succ_copy;

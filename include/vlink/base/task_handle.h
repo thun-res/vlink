@@ -128,7 +128,7 @@ enum class TaskExecutionState : uint8_t {
 enum class TaskOverflowPolicy : uint8_t {
   kUseDispatcherStrategy = 0,  ///< Inherit the dispatcher-configured overflow strategy.
   kReject,                     ///< Return a rejected handle immediately when the queue is full.
-  kBlock,                      ///< Block until queue space appears or the dispatcher quits.
+  kBlock,                      ///< Wait for space unless the dispatcher quits or would block its sole consumer.
 };
 
 /**

@@ -545,27 +545,15 @@ TEST_SUITE("base-MultiLoop") {
     CHECK_EQ(lf.get_type(), MessageLoop::kLockfreeType);
   }
 
-  TEST_CASE("quit with force discards pending tasks") {
-    MultiLoop loop(1);
-    loop.async_run();
+  TEST_CASE("only forced quit discards the remainder of the current dispatcher batch") {
+    for (bool force : {false, true}) {
+      MultiLoop loop(0);
+      REQUIRE(loop.post_task([&loop, force] { loop.quit(force); }));
+      auto pending = loop.post_task_handle([] {});
 
-    std::atomic<int> counter{0};
-    std::atomic<bool> release{false};
-    loop.post_task([&release]() {
-      while (!release.load(std::memory_order_acquire)) {
-        std::this_thread::sleep_for(1ms);
-      }
-    });
-
-    for (int i = 0; i < 50; ++i) {
-      loop.post_task([&counter]() { counter.fetch_add(1, std::memory_order_relaxed); });
+      REQUIRE(loop.run());
+      CHECK_EQ(pending.state(), force ? TaskExecutionState::kDropped : TaskExecutionState::kCompleted);
     }
-
-    release.store(true, std::memory_order_release);
-    loop.quit(true);
-    loop.wait_for_quit(3000);
-
-    CHECK(counter.load() <= 50);
   }
 
   TEST_CASE("priority workers choose the most urgent pending task and preserve equal-priority FIFO") {
@@ -690,29 +678,23 @@ TEST_SUITE("base-MultiLoop") {
     CHECK_EQ(end_count.load(), 1);
   }
 
-  TEST_CASE("get_task_count reflects pending task count") {
+  TEST_CASE("dispatcher and worker counts track tasks before and after forwarding") {
     MultiLoop loop(1);
-    std::atomic<bool> release{false};
-    loop.async_run();
+    std::promise<void> release;
+    REQUIRE(loop.post_task([gate = release.get_future()] { gate.wait(); }));
+    auto pending = loop.post_task_handle([] {});
+    CHECK_EQ(loop.get_task_count(), 2U);
+    CHECK_EQ(loop.get_pending_worker_tasks(), 0U);
 
-    loop.post_task([&release]() {
-      while (!release.load(std::memory_order_acquire)) {
-        std::this_thread::sleep_for(1ms);
-      }
-    });
-
-    for (int i = 0; i < 5; ++i) {
-      loop.post_task([] {});
-    }
-
-    std::this_thread::sleep_for(20ms);
-    size_t queued = loop.get_task_count();
-    CHECK(queued <= 5u);
-
-    release.store(true, std::memory_order_release);
-    loop.wait_for_idle(2000);
-    loop.quit();
-    loop.wait_for_quit(2000);
+    REQUIRE(loop.async_run());
+    REQUIRE(loop.MessageLoop::wait_for_idle(2000));
+    CHECK_EQ(loop.get_task_count(), 0U);
+    CHECK_EQ(loop.get_pending_worker_tasks(), 2U);
+    loop.quit(true);
+    release.set_value();
+    REQUIRE(loop.wait_for_quit(2000));
+    CHECK_EQ(pending.state(), TaskExecutionState::kCompleted);
+    CHECK_EQ(loop.get_pending_worker_tasks(), 0U);
   }
 
   TEST_CASE("destructor waits for a worker backlog longer than one second") {
