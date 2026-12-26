@@ -1171,7 +1171,27 @@ inline bool launcher_valid_routines(const JsonT& params, const LauncherScheduler
           return false;
         }
       } else if (field.key() == "worker") {
-        if (value < -1 || value > 64 || !launcher_valid_routine_worker(cfg, value.template get<int>())) {
+        int worker = 0;
+
+        if (value.is_number_unsigned()) {
+          const auto raw = value.template get<uint64_t>();
+
+          if (raw > 64U) {
+            return false;
+          }
+
+          worker = static_cast<int>(raw);
+        } else {
+          const auto raw = value.template get<int64_t>();
+
+          if (raw < -1 || raw > 64) {
+            return false;
+          }
+
+          worker = static_cast<int>(raw);
+        }
+
+        if (!launcher_valid_routine_worker(cfg, worker)) {
           return false;
         }
       } else {

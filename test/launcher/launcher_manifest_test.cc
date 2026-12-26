@@ -49,6 +49,9 @@ TEST_SUITE("launcher-manifest") {
     const auto path = Helpers::path_to_string(root);
     const ScopedEnvGuard model("VLINK_UT_MODEL", "pro");
     const ScopedEnvGuard label("VLINK_UT_LABEL", "A \\ \"B\" ${literal}");
+    const ScopedEnvGuard unset_json("VLINK_UT_JSON", "");
+    const ScopedEnvGuard set_json("VLINK_UT_JSON_SET", "override");
+    const ScopedEnvGuard unset_dds("VLINK_UT_UNSET_DDS", "");
     std::ofstream(root / "base" / "sensor.toml") << R"(
 group = [{name="vision"}]
 scheduler_group = [{name="frames", mode="multi", threads=2}]
@@ -87,7 +90,16 @@ name = "camera"
 when = {}
 required = false
 restart = "no"
-params = {lens={roi=[]}, label="${VLINK_UT_LABEL}", path="${this_dir}/pro", extra="${VLINK_UT_JSON:-{\"fps\":30}}"}
+[module.params]
+lens = {roi=[]}
+label = "${VLINK_UT_LABEL}"
+path = "${this_dir}/pro"
+extra = "${VLINK_UT_JSON:-{\"fps\":30}}"
+brace_str = "${VLINK_UT_JSON:-{\"prefix\":\"{\"}}"
+arr_str = "${VLINK_UT_JSON:-[\"{\"]}"
+arr_override = "${VLINK_UT_JSON_SET:-[\"{\"]}"
+quote_txt = "${VLINK_UT_JSON:-12\" monitor}"
+override = "${VLINK_UT_JSON_SET:-{\"fps\":30}}"
 [[module]]
 name = "extra"
 lib = "m"
@@ -135,6 +147,11 @@ proxy = {enabled=false, dds_impl="${VLINK_UT_UNSET_DDS}", security_key="${VLINK_
     CHECK(params.at("label") == Utils::get_env("VLINK_UT_LABEL"));
     CHECK(params.at("path") == path + "/pro");
     CHECK(params.at("extra") == R"({"fps":30})");
+    CHECK(params.at("brace_str") == R"({"prefix":"{"})");
+    CHECK(params.at("arr_str") == R"(["{"])");
+    CHECK(params.at("arr_override") == "override");
+    CHECK(params.at("quote_txt") == R"(12" monitor)");
+    CHECK(params.at("override") == "override");
     const auto& proc = cfg.processes.at(0);
     CHECK(proc.cwd == Helpers::path_to_string(root / "base"));
     CHECK(proc.args == std::vector<std::string>{Utils::get_env("VLINK_UT_LABEL"), "${HOME}"});
@@ -246,6 +263,16 @@ module = [
     CHECK(launcher.startup_order() == std::vector<std::string>{"one"});
     CHECK_FALSE(launcher.load_toml(groups + "true}]", {}, &err));
     CHECK(err.find("cycle") != std::string::npos);
+
+    {
+      const ScopedEnvGuard proxy_off("VLINK_LAUNCHER_PROXY", "0");
+      const ScopedEnvGuard unset_dds("VLINK_UT_UNSET_DDS", "");
+      REQUIRE_MESSAGE(launcher.load_toml("proxy={dds_impl='${VLINK_UT_UNSET_DDS}'}", {}, &err), err);
+      CHECK_FALSE(launcher.config().proxy.enabled);
+    }
+
+    CHECK_FALSE(launcher.load_toml("proxy={enabled=false, dds_impl='typo'}", {}, &err));
+    CHECK(err.find("dds_impl") != std::string::npos);
   }
 
   TEST_CASE("manifest_errors_identify_the_source_and_invalid_selectors") {

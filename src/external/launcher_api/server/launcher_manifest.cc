@@ -345,14 +345,35 @@ static bool expand_string(toml::value<std::string>& str, const std::filesystem::
     }
 
     size_t depth = 1U;
+    size_t bracket_depth = 0U;
     size_t end = std::string::npos;
+    bool in_quote = false;
+    bool escaped = false;
 
     for (size_t i = pos + 2U; i < text.size(); ++i) {
       if (text[i] == '$' && i + 1U < text.size() && text[i + 1U] == '{') {
         return manifest_error(error_msg, str, "Nested variable references are not supported");
       }
 
-      if (text[i] == '{') {
+      if (in_quote) {
+        if (escaped) {
+          escaped = false;
+        } else if (text[i] == '\\') {
+          escaped = true;
+        } else if (text[i] == '"') {
+          in_quote = false;
+        }
+
+        continue;
+      }
+
+      if ((depth > 1U || bracket_depth > 0U) && text[i] == '"') {
+        in_quote = true;
+      } else if (text[i] == '[') {
+        ++bracket_depth;
+      } else if (text[i] == ']' && bracket_depth > 0U) {
+        --bracket_depth;
+      } else if (text[i] == '{') {
         ++depth;
       } else if (text[i] == '}') {
         --depth;
@@ -454,8 +475,10 @@ static bool resolve_manifest(toml::table& root, const std::filesystem::path& bas
       } else {
         const auto* enabled = value->as_table()->get("enabled");
 
-        if (enabled != nullptr && enabled->is_boolean() && !enabled->as_boolean()->get()) {
-          section_active = false;
+        if (enabled != nullptr && enabled->is_boolean()) {
+          section_active = enabled->as_boolean()->get();
+        } else {
+          section_active = launcher_parse_bool_str(Utils::get_env("VLINK_LAUNCHER_PROXY")).value_or(true);
         }
       }
     }

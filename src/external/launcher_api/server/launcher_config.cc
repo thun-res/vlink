@@ -40,16 +40,16 @@
 namespace vlink {
 
 static bool validate_proxy_config(const Launcher::ProxyConfig& proxy, std::string* error_msg) {
-  if (!proxy.enabled) {
-    return true;
-  }
-
   if (proxy.domain_id < 0 || proxy.domain_id > 255) {
     launcher_set_error(error_msg, "proxy.domain_id must be in [0, 255].");
     return false;
   }
 
-  const auto valid_dds_impl = [](std::string_view name) {
+  const auto valid_dds_impl = [enabled = proxy.enabled](std::string_view name) {
+    if (!enabled && name.find("${") != std::string_view::npos) {
+      return true;
+    }
+
     const std::string impl = launcher_to_lower_ascii(name);
     return impl.empty() || impl == "dds" || impl == "ddsc" || impl == "ddsr";
   };
