@@ -245,7 +245,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) Tensor final {
   /**
    * @brief Serialises the struct snapshot plus element bytes into @p bytes.
    *
-   * @param bytes Output buffer, reused when its size matches the serialized size.
+   * @param bytes Output buffer, reused when sized to match or owned with zero offset and enough capacity.
    * @return @c false if allocation fails or resizing the output would release the source payload.
    */
   bool operator>>(Bytes& bytes) const noexcept;

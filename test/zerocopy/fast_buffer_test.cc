@@ -402,11 +402,18 @@ TEST_SUITE("zerocopy-FastBuffer") {
 
       REQUIRE(source.set_metadata(metadata));
 
-      Bytes wire;
+      Bytes wire = Bytes::create(source.get_serialized_size() + 32);
+      uint8_t* original = wire.data();
       REQUIRE((source >> wire));
+      CHECK_EQ(wire.data(), original);
       CHECK_EQ(wire.size(), source.get_serialized_size());
       CHECK_EQ(wire.size(), kFastBufferEnvelope + source.size() + metadata.size());
       REQUIRE(zerocopy::FastBuffer::check_valid(wire));
+
+      Bytes shifted = Bytes::create(source.get_serialized_size() + 32, 8);
+      REQUIRE((source >> shifted));
+      CHECK_EQ(shifted.offset(), 0u);
+      CHECK_EQ(shifted.size(), source.get_serialized_size());
 
       zerocopy::FastBuffer::Metadata decoded;
       REQUIRE(zerocopy::FastBuffer::read_metadata(wire, decoded));

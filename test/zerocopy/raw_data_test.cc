@@ -573,10 +573,26 @@ TEST_SUITE("zerocopy-RawData") {
     zerocopy::RawData src;
     REQUIRE(src.create(16));
 
-    Bytes wire = Bytes::create(src.get_serialized_size());
+    Bytes wire = Bytes::create(src.get_serialized_size() + 64u);
     uint8_t* original = wire.data();
     CHECK((src >> wire));
     CHECK_EQ(wire.data(), original);
+    CHECK_EQ(wire.size(), src.get_serialized_size());
+
+    zerocopy::RawData larger;
+    REQUIRE(larger.create(48));
+    CHECK((larger >> wire));
+    CHECK_EQ(wire.data(), original);
+    CHECK_EQ(wire.size(), larger.get_serialized_size());
+
+    Bytes shifted = Bytes::create(src.get_serialized_size() + 64u, 8u);
+    CHECK((src >> shifted));
+    CHECK_EQ(shifted.offset(), 0u);
+    CHECK_EQ(shifted.size(), src.get_serialized_size());
+
+    CHECK((src >> wire));
+    CHECK_EQ(wire.data(), original);
+    CHECK_EQ(wire.size(), src.get_serialized_size());
 
     zerocopy::RawData dst;
     REQUIRE(dst.create(4));

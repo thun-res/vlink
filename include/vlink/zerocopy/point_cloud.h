@@ -349,7 +349,7 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
   /**
    * @brief Serialises the struct snapshot plus point bytes into @p bytes.
    *
-   * @param bytes Output buffer, reused when its size matches the serialized size.
+   * @param bytes Output buffer, reused when sized to match or owned with zero offset and enough capacity.
    * @return @c false if allocation fails, resizing would release the source payload,
    *         or vertical packing would overwrite the source points.
    */
@@ -478,7 +478,8 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
    * Keeps the first point per occupied voxel, compacts survivors to the front, and shrinks @c size().
    * @p level controls voxel size in @c [0,255]; @c 0 is a no-op that clears the marker.  Successful
    * positive calls record @p level in @c downsample_, while rejected positive calls leave the marker
-   * unchanged.  Only clouds created with @c extent > 0 and owned storage can be downsampled.
+   * unchanged.  Only clouds created with @c extent > 0 and owned storage can be downsampled; if
+   * internal allocation fails mid-compaction, @c size() stays unchanged and point contents are unspecified.
    *
    * @param level Downsampling aggressiveness in @c [0,255]; @c 0 disables downsampling.
    * @return @c true on success or level-@c 0 no-op; @c false when downsampling is not applicable.

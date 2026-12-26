@@ -283,7 +283,8 @@ struct VLINK_EXPORT_AND_ALIGNED(8) FastBuffer final {
   /**
    * @brief Serializes a sharing descriptor, or host bytes when sharing is unavailable.
    *
-   * @param bytes Output storage, reused when exactly sized; incompatible loans are rejected.
+   * @param bytes Output storage, reused when sized to match or owned with zero offset and enough capacity;
+   *              incompatible loans are rejected.
    *
    * @return Whether serialization succeeded; shared mode does not copy the payload.
    */
