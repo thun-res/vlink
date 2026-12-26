@@ -227,6 +227,7 @@ TEST_SUITE("impl-UrlParser") {
 
     CHECK_EQ(p.get_query_dictionary().at("key"), "val");
     CHECK_EQ(p.get_fragment(), "frag");
+    CHECK_EQ(p.to_string(), "dds://host/path?key=val#frag");
   }
 
   TEST_CASE("ip address is accepted as host component") {
@@ -260,35 +261,10 @@ TEST_SUITE("impl-UrlParser") {
     CHECK(p.get_query_dictionary().empty());
   }
 
-  TEST_CASE("to_string round-trip preserves transport host and path") {
-    const std::string url = "shm://vehicle/speed";
-    UrlParser p(url);
-    std::string rebuilt = p.to_string();
-
-    CHECK_FALSE(rebuilt.empty());
-    CHECK_NE(rebuilt.find("shm"), std::string::npos);
-    CHECK_NE(rebuilt.find("vehicle"), std::string::npos);
-    CHECK_NE(rebuilt.find("speed"), std::string::npos);
-  }
-
-  TEST_CASE("to_string round-trip includes query key and value") {
-    UrlParser p("dds://host/path?key=value");
-    std::string s = p.to_string();
-
-    CHECK_NE(s.find("key"), std::string::npos);
-    CHECK_NE(s.find("value"), std::string::npos);
-  }
-
-  TEST_CASE("to_string round-trip includes fragment") {
-    UrlParser p("url://host/path#frag");
-
-    CHECK_NE(p.to_string().find("frag"), std::string::npos);
-  }
-
-  TEST_CASE("to_string returns non-empty for minimal url") {
+  TEST_CASE("to_string preserves a minimal url") {
     UrlParser p("intra://topic");
 
-    CHECK_FALSE(p.to_string().empty());
+    CHECK_EQ(p.to_string(), "intra://topic");
   }
 
   TEST_CASE("non-hierarchical url stores transport and content") {
@@ -343,6 +319,12 @@ TEST_SUITE("impl-UrlParser") {
 
     CHECK_EQ(p.get_transport(), "dds");
     CHECK_EQ(p.get_host(), "my_host");
+    CHECK_EQ(p.to_string(), "dds://my_host/my/path");
+
+    comps[UrlParser::Component::kPath] = "/my/path";
+    UrlParser rooted(comps, kH, true);
+    CHECK_EQ(rooted.get_path(), "my/path");
+    CHECK_EQ(rooted.to_string(), p.to_string());
   }
 
   TEST_CASE("component-map constructor with query produces query dictionary") {
@@ -516,10 +498,16 @@ TEST_SUITE("impl-UrlParser") {
     CHECK_EQ(auth.get_password(), "pw");
   }
 
-  TEST_CASE("replacement constructor preserves empty authority prefix without duplicating path") {
+  TEST_CASE("replacement paths preserve the authority separator") {
     UrlParser empty_auth("file:///tmp/demo");
-    UrlParser replaced_path(empty_auth, {{UrlParser::Component::kPath, "var/log"}});
-    CHECK_EQ(replaced_path.to_string(), "file:///var/log");
+    CHECK_EQ(UrlParser(empty_auth, {{UrlParser::Component::kPath, "var/log"}}).to_string(), "file:///var/log");
+
+    for (const auto* url : {"dds://host:7400", "dds://host:7400/a"}) {
+      UrlParser original(url);
+      CHECK_EQ(UrlParser(original, {{UrlParser::Component::kPath, "topic"}}).to_string(), "dds://host:7400/topic");
+      CHECK_EQ(UrlParser(original, {{UrlParser::Component::kPath, "/topic"}}).to_string(), "dds://host:7400/topic");
+      CHECK_EQ(UrlParser(original, {{UrlParser::Component::kPath, "//a"}}).to_string(), "dds://host:7400//a");
+    }
   }
 }
 

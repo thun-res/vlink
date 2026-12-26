@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "./base/exception.h"
@@ -53,6 +54,15 @@ namespace vlink {
   }
 
   return static_cast<int64_t>(parsed);
+}
+
+static std::string_view parse_path_value(std::string_view path, bool& rooted) noexcept {
+  if (!path.empty() && path.front() == '/') {
+    rooted = true;
+    path.remove_prefix(1);
+  }
+
+  return path;
 }
 
 // UrlParser
@@ -103,7 +113,7 @@ UrlParser::UrlParser(const std::map<Component, std::string>& components, Categor
     }
 
     if VLIKELY (components.count(Component::kPath) != 0) {
-      path_ = components.at(Component::kPath);
+      path_ = parse_path_value(components.at(Component::kPath), is_rooted_);
     } else {
       throw Exception::RuntimeError("A path is required on a hierarchical URL, even an empty path.");
     }
@@ -145,7 +155,9 @@ UrlParser::UrlParser(const UrlParser& other, const std::map<Component, std::stri
     password_ = replacements.count(Component::kPassword) ? replacements.at(Component::kPassword) : other.password_;
     host_ = replacements.count(Component::kHost) ? replacements.at(Component::kHost) : other.host_;
     port_ = replacements.count(Component::kPort) ? parse_port_value(replacements.at(Component::kPort)) : other.port_;
-    path_ = replacements.count(Component::kPath) ? replacements.at(Component::kPath) : other.path_;
+
+    const auto path = replacements.find(Component::kPath);
+    path_ = path == replacements.end() ? std::string_view(other.path_) : parse_path_value(path->second, is_rooted_);
   } else {
     content_ = replacements.count(Component::kContent) ? replacements.at(Component::kContent) : other.content_;
   }
@@ -219,6 +231,8 @@ std::string UrlParser::to_string() const {
   full_url.append(transport_);
   full_url.append(":");
 
+  bool needs_slash = is_rooted_;
+
   if (category_ == Category::kNonHierarchical) {
     full_url.append(content_);
   } else if (Helpers::has_startwith(content_, "//") || !host_.empty() || !username_.empty() || port_ != 0) {
@@ -237,9 +251,11 @@ std::string UrlParser::to_string() const {
       full_url.append(":");
       full_url.append(std::to_string(port_));
     }
+
+    needs_slash = needs_slash || !path_.empty();
   }
 
-  if (is_rooted_) {
+  if (needs_slash) {
     full_url.append("/");
   }
 
