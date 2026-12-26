@@ -270,7 +270,7 @@ class LauncherComponent : public LauncherComponentBase {
   using AuxArray = std::array<std::shared_ptr<const void>, kAuxCount>;
 
   struct PendingItem final {
-    Msg0T primary;
+    Msg0T primary{};
     AuxArray aux{};
   };
 

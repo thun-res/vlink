@@ -189,16 +189,11 @@ bool LauncherComponentBase::on_init(LauncherContext& ctx) {
     }
   }
 
-  if (ctx.has_param("latest_only")) {
-    impl_->latest_only = ctx.get_bool("latest_only", impl_->latest_only);
-  }
+  impl_->latest_only = ctx.get_bool("latest_only", impl_->latest_only);
+  const int64_t q = ctx.get_int("max_queue", 0);
 
-  if (ctx.has_param("max_queue")) {
-    const int64_t q = ctx.get_int("max_queue", static_cast<int64_t>(impl_->max_queue_size));
-
-    if (q > 0 && static_cast<uint64_t>(q) <= static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
-      impl_->max_queue_size = static_cast<size_t>(q);
-    }
+  if (q > 0 && static_cast<uint64_t>(q) <= static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+    impl_->max_queue_size = static_cast<size_t>(q);
   }
 
   on_channels_resolved(impl_->resolved_channels);
