@@ -1387,14 +1387,9 @@ static void assign_bytes(std::vector<uint8_t>& out, const vlink::Bytes& in) {
   }
 }
 
-static bool decrypt_getter_value(getter_security_state* state, const vlink::Bytes& cipher, vlink::Bytes& plain,
-                                 bool allow_cached_replay) {
+static bool decrypt_getter_value(getter_security_state* state, const vlink::Bytes& cipher, vlink::Bytes& plain) {
   if VUNLIKELY (!state) {
     return false;
-  }
-
-  if (allow_cached_replay && !state->last_cipher.empty() && bytes_equal(state->last_cipher, cipher)) {
-    return true;
   }
 
   if VUNLIKELY (!state->security.decrypt(cipher, plain)) {
@@ -1627,7 +1622,7 @@ static int create_secure_getter_impl(const char* url, const vlink_schema_info_t*
         try {
           std::lock_guard lock(state->mtx);
 
-          if VUNLIKELY (!decrypt_getter_value(state.get(), data, plain, false)) {
+          if VUNLIKELY (!decrypt_getter_value(state.get(), data, plain)) {
             if (!bytes_equal(state->last_cipher, data)) {
               state->last_cipher.clear();
               state->last_plain.clear();
@@ -1780,7 +1775,7 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
         if (poll_status == vlink::CGetterAccess::PollStatus::kChanged) {
           vlink::Bytes plain;
 
-          if VUNLIKELY (!decrypt_getter_value(state.get(), cipher, plain, false)) {
+          if VUNLIKELY (!decrypt_getter_value(state.get(), cipher, plain)) {
             state->last_cipher.clear();
             state->last_plain.clear();
             return VLINK_RET_TRANSFER_ERROR;

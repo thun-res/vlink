@@ -543,15 +543,6 @@ static void bind_publisher(nb::module_& m, const char* name, const char* doc) {
         if (PyBytes_CheckExact(data.ptr())) {
           const auto* ptr = reinterpret_cast<const uint8_t*>(PyBytes_AS_STRING(data.ptr()));
           const auto size = static_cast<size_t>(PyBytes_GET_SIZE(data.ptr()));
-
-          if (!force && size >= kMinPrecheckSize) {
-            if VUNLIKELY (!has_subscribers(self)) {
-              return false;
-            }
-
-            force = true;
-          }
-
           nb::gil_scoped_release release;
           return self.publish(vlink::Bytes::shallow_copy(ptr, size), force);
         }
