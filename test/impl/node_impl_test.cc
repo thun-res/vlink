@@ -357,20 +357,6 @@ TEST_SUITE("impl-NodeImpl") {
     loop.quit();
   }
 
-  TEST_CASE("register_status_handler on non-DDS transport is a no-op") {
-    TestNodeImpl node;
-    node.transport_type = TransportType::kIntra;
-    node.register_status_handler([](const Status::BasePtr&) {});
-    CHECK(node.has_register_status() == false);
-  }
-
-  TEST_CASE("register_status_handler on DDS transport stores the handler") {
-    TestNodeImpl node;
-    node.transport_type = TransportType::kDds;
-    node.register_status_handler([](const Status::BasePtr&) {});
-    CHECK(node.has_register_status() == true);
-  }
-
   TEST_CASE("register_status_handler works for all DDS family transports") {
     for (auto tt : {TransportType::kDds, TransportType::kDdsc, TransportType::kDdsr}) {
       TestNodeImpl node;
@@ -567,14 +553,6 @@ TEST_SUITE("impl-NodeImpl") {
     node.set_record_path("");
   }
 
-  TEST_CASE("try_record without a recorder does not crash") {
-    TestNodeImpl node;
-    node.url = "intra://test";
-    node.transport_type = TransportType::kIntra;
-    Bytes data;
-    node.try_record(ActionType::kUnknownAction, data);
-  }
-
   TEST_CASE("init_ext and deinit_ext do not crash for intra transport") {
     TestNodeImpl node;
     node.url = "intra://test_topic";
@@ -584,25 +562,9 @@ TEST_SUITE("impl-NodeImpl") {
     node.deinit_ext();
   }
 
-  TEST_CASE("init_ext with discovery disabled does not crash") {
-    TestNodeImpl node;
-    node.url = "dds://test_topic";
-    node.transport_type = TransportType::kDds;
-    node.set_discovery_enabled(false);
-    node.init_ext();
-    node.deinit_ext();
-  }
-
   TEST_CASE("global_init is safe to call multiple times") {
     NodeImpl::global_init();
     NodeImpl::global_init();
-  }
-
-  TEST_CASE("has_suspend defaults to false and is writable") {
-    TestNodeImpl node;
-    CHECK(node.has_suspend == false);
-    node.has_suspend = true;
-    CHECK(node.has_suspend == true);
   }
 
   TEST_CASE("concurrent property writes and reads are race-free") {

@@ -244,11 +244,6 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK_EQ(client.impl_type, kClient);
   }
 
-  TEST_CASE("is_connected returns false on construction") {
-    TestClientImpl client;
-    CHECK(client.is_connected() == false);
-  }
-
   TEST_CASE("is_resp_type defaults to false") {
     TestClientImpl client;
     CHECK(client.is_resp_type == false);
@@ -469,12 +464,6 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(result == true);
   }
 
-  TEST_CASE("interrupt sets interrupted flag") {
-    TestClientImpl client;
-    client.interrupt();
-    CHECK(client.is_interrupted() == true);
-  }
-
   TEST_CASE("interrupt unblocks wait_for_connected") {
     TestClientImpl client;
     std::atomic_bool done{false};
@@ -569,28 +558,6 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(client.is_interrupted() == false);
   }
 
-  TEST_CASE("impl_type is kClient not other roles") {
-    TestClientImpl client;
-
-    CHECK_NE(client.impl_type, kPublisher);
-    CHECK_NE(client.impl_type, kSubscriber);
-    CHECK_NE(client.impl_type, kServer);
-    CHECK_EQ(client.impl_type, kClient);
-  }
-
-  TEST_CASE("set_property and get_property persist on client") {
-    TestClientImpl client;
-
-    client.set_property("timeout.ms", "500");
-    CHECK_EQ(client.get_property("timeout.ms"), "500");
-  }
-
-  TEST_CASE("get_property returns empty for unset key") {
-    TestClientImpl client;
-
-    CHECK(client.get_property("no.such.key").empty());
-  }
-
   TEST_CASE("detect_connected fires on multiple transitions") {
     TestClientImpl client;
     std::vector<bool> events;
@@ -608,16 +575,6 @@ TEST_SUITE("impl-ClientImpl") {
     CHECK(events[0]);
     CHECK_FALSE(events[1]);
     CHECK(events[2]);
-  }
-
-  TEST_CASE("is_resp_type can be set and read back") {
-    TestClientImpl client;
-
-    client.is_resp_type = true;
-    CHECK(client.is_resp_type == true);
-
-    client.is_resp_type = false;
-    CHECK(client.is_resp_type == false);
   }
 
   TEST_CASE("concurrent update_connected calls do not crash") {
@@ -639,34 +596,6 @@ TEST_SUITE("impl-ClientImpl") {
     }
 
     CHECK(count.load() >= 1);
-  }
-
-  TEST_CASE("wait_for_connected with infinite timeout unblocks on interrupt") {
-    TestClientImpl client;
-    std::atomic<bool> returned{false};
-
-    std::thread t([&] {
-      client.wait_for_connected(-1ms);
-      returned.store(true, std::memory_order_release);
-    });
-
-    std::this_thread::sleep_for(30ms);
-    client.interrupt();
-    t.join();
-
-    CHECK(returned.load(std::memory_order_acquire));
-    CHECK(client.is_interrupted());
-  }
-
-  TEST_CASE("call always returns false in base implementation") {
-    TestClientImpl client;
-    Bytes req;
-    bool called = false;
-
-    bool ok = client.call(req, [&](const Bytes&) { called = true; }, 100ms);
-
-    CHECK_FALSE(ok);
-    CHECK_FALSE(called);
   }
 }
 

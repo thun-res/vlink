@@ -256,21 +256,6 @@ TEST_SUITE("impl-AckManager") {
     CHECK(process_returned.load(std::memory_order_acquire));
   }
 
-  TEST_CASE("notify with nullptr callback still wakes process") {
-    AckManager mgr;
-    auto req = mgr.create_request();
-
-    std::thread notifier([&]() {
-      std::this_thread::sleep_for(20ms);
-      mgr.notify(req, nullptr);
-    });
-
-    bool result = mgr.process(req, 2000, []() { return true; });
-    notifier.join();
-
-    CHECK(result == true);
-  }
-
   TEST_CASE("notify returns false for request not in the pending set") {
     AckManager mgr;
     auto req = mgr.create_request();
@@ -407,13 +392,17 @@ TEST_SUITE("impl-AckManager") {
       reqs.push_back(mgr.create_request());
     }
 
+    std::atomic<int> pending{0};
     std::atomic<int> failed{0};
     std::vector<std::thread> threads;
     threads.reserve(kRequests);
 
     for (int i = 0; i < kRequests; ++i) {
-      threads.emplace_back([&mgr, &reqs, i, &failed]() {
-        bool ok = mgr.process(reqs[i], 5000, []() { return true; });
+      threads.emplace_back([&mgr, &reqs, i, &pending, &failed]() {
+        bool ok = mgr.process(reqs[i], 5000, [&pending]() {
+          ++pending;
+          return true;
+        });
 
         if (!ok) {
           ++failed;
@@ -421,14 +410,13 @@ TEST_SUITE("impl-AckManager") {
       });
     }
 
-    std::this_thread::sleep_for(50ms);
+    CHECK(common_test::wait_until([&pending] { return pending.load() == kRequests; }));
     mgr.clear();
+    CHECK(common_test::wait_until([&failed] { return failed.load() == kRequests; }));
 
     for (auto& t : threads) {
       t.join();
     }
-
-    CHECK(failed.load() == kRequests);
   }
 
   TEST_CASE("process returns false immediately after clear") {

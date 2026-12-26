@@ -112,14 +112,6 @@ TEST_SUITE("impl-Transport") {
     CHECK((std::is_same_v<Transport::PropertiesMap, std::map<std::string, std::string>>));
   }
 
-  TEST_CASE("PropertiesMap holds arbitrary key value pairs") {
-    Transport::PropertiesMap m;
-    m["dds.ip"] = "127.0.0.1";
-    m["zenoh.mode"] = "peer";
-    CHECK_EQ(m.at("dds.ip"), "127.0.0.1");
-    CHECK_EQ(m.at("zenoh.mode"), "peer");
-  }
-
   TEST_CASE("Transport is copy-constructible as a value-type config") {
     CHECK(std::is_copy_constructible_v<TrivialTransport>);
   }

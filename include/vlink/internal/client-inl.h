@@ -570,8 +570,7 @@ inline std::optional<std::promise<RespT>> Client<ReqT, RespT, SecT>::Pending::ta
 
   unlink_locked();
 
-  std::optional<std::promise<RespT>> taken(std::move(*promise));
-  promise.reset();
+  auto taken = std::exchange(promise, std::nullopt);
   settled.store(true, std::memory_order_release);
   return taken;
 }

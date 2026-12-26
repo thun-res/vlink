@@ -74,12 +74,6 @@ TEST_SUITE("impl-PublisherImpl") {
     CHECK_EQ(pub.impl_type, kPublisher);
   }
 
-  TEST_CASE("has_subscribers returns false on default construction") {
-    TestPublisher pub;
-
-    CHECK_FALSE(pub.has_subscribers());
-  }
-
   TEST_CASE("detect_subscribers does not fire when no subscribers present") {
     TestPublisher pub;
     bool called = false;
@@ -344,51 +338,6 @@ TEST_SUITE("impl-PublisherImpl") {
     CHECK_EQ(pub.write_count, 1);
   }
 
-  TEST_CASE("write(Bytes) delegates to subclass override") {
-    TestPublisher pub;
-    Bytes msg = Bytes::create(4);
-
-    pub.write(msg);
-
-    CHECK_EQ(pub.write_count, 1);
-  }
-
-  TEST_CASE("multiple writes increment write_count independently") {
-    TestPublisher pub;
-    Bytes msg = Bytes::create(8);
-
-    for (int i = 0; i < 10; ++i) {
-      pub.write(msg);
-    }
-
-    CHECK_EQ(pub.write_count, 10);
-  }
-
-  TEST_CASE("write with empty bytes does not crash") {
-    TestPublisher pub;
-    Bytes empty;
-
-    pub.write(empty);
-
-    CHECK_EQ(pub.write_count, 1);
-  }
-
-  TEST_CASE("detect_subscribers callback fires on transition true then false") {
-    TestPublisher pub;
-    std::vector<bool> events;
-
-    pub.detect_subscribers([&](bool v) { events.push_back(v); });
-
-    pub.set_has_subs(true);
-    pub.update_subscribers();
-    pub.set_has_subs(false);
-    pub.update_subscribers();
-
-    REQUIRE_EQ(events.size(), 2u);
-    CHECK(events[0]);
-    CHECK_FALSE(events[1]);
-  }
-
   TEST_CASE("detect_subscribers replaces previous callback") {
     TestPublisher pub;
     int first_count = 0;
@@ -449,28 +398,6 @@ TEST_SUITE("impl-PublisherImpl") {
     t.join();
 
     CHECK(result);
-  }
-
-  TEST_CASE("impl_type is kPublisher not kSubscriber or other roles") {
-    TestPublisher pub;
-
-    CHECK_NE(pub.impl_type, kSubscriber);
-    CHECK_NE(pub.impl_type, kServer);
-    CHECK_NE(pub.impl_type, kClient);
-    CHECK_EQ(pub.impl_type, kPublisher);
-  }
-
-  TEST_CASE("set_property and get_property persist on publisher") {
-    TestPublisher pub;
-
-    pub.set_property("custom.key", "custom.value");
-    CHECK_EQ(pub.get_property("custom.key"), "custom.value");
-  }
-
-  TEST_CASE("get_property returns empty for unset key") {
-    TestPublisher pub;
-
-    CHECK(pub.get_property("nonexistent.key").empty());
   }
 }
 

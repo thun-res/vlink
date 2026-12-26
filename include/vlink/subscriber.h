@@ -278,8 +278,6 @@ class Subscriber : public Node<SubscriberImpl, SecT> {
   template <typename CallbackT>
   void with_receive_value(bool reuse, const CallbackT& callback);
 
-  bool listen_bytes(NodeImpl::MsgCallback&& callback);
-
   bool listen_intra(MsgCallback&& callback);
 };
 

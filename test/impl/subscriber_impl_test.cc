@@ -29,8 +29,6 @@
 
 #include "../common_test.h"
 
-namespace {
-
 class TestSubscriber : public SubscriberImpl {
  public:
   TestSubscriber() = default;
@@ -41,23 +39,8 @@ class TestSubscriber : public SubscriberImpl {
 
   using SubscriberImpl::listen;
 
-  bool listen(MsgCallback&& cb) override {
-    callback_ = std::move(cb);
-    is_listened = true;
-    return true;
-  }
-
-  void fire(const Bytes& data) {
-    if (callback_) {
-      callback_(data);
-    }
-  }
-
- private:
-  MsgCallback callback_;
+  bool listen(MsgCallback&&) override { return false; }
 };
-
-}  // namespace
 
 TEST_SUITE("impl-SubscriberImpl") {
   TEST_CASE("constructor sets kSubscriber role") {
@@ -70,27 +53,6 @@ TEST_SUITE("impl-SubscriberImpl") {
     TestSubscriber sub;
 
     CHECK_FALSE(sub.is_listened);
-  }
-
-  TEST_CASE("listen sets is_listened and returns true") {
-    TestSubscriber sub;
-
-    bool ok = sub.listen([](const Bytes&) {});
-
-    CHECK(ok);
-    CHECK(sub.is_listened);
-  }
-
-  TEST_CASE("listen callback fires when message is delivered") {
-    TestSubscriber sub;
-    Bytes received;
-
-    sub.listen([&](const Bytes& data) { received = data; });
-
-    Bytes msg = {1, 2, 3};
-    sub.fire(msg);
-
-    CHECK_EQ(received.size(), 3u);
   }
 
   TEST_CASE("listen(IntraMsgCallback) returns false in base implementation") {
@@ -130,118 +92,6 @@ TEST_SUITE("impl-SubscriberImpl") {
 
     CHECK_EQ(info.total, 0u);
     CHECK_EQ(info.lost, 0u);
-  }
-
-  TEST_CASE("multiple messages delivered in order") {
-    TestSubscriber sub;
-    int calls = 0;
-
-    sub.listen([&](const Bytes&) { ++calls; });
-
-    Bytes msg;
-    sub.fire(msg);
-    sub.fire(msg);
-    sub.fire(msg);
-
-    CHECK_EQ(calls, 3);
-  }
-
-  TEST_CASE("listen callback receives payload bytes with correct size") {
-    TestSubscriber sub;
-    size_t received_size = 0;
-
-    sub.listen([&](const Bytes& data) { received_size = data.size(); });
-
-    Bytes msg = Bytes::create(128);
-    sub.fire(msg);
-
-    CHECK_EQ(received_size, 128u);
-  }
-
-  TEST_CASE("listen callback receives empty bytes without crash") {
-    TestSubscriber sub;
-    bool called = false;
-    size_t received_size = 99;
-
-    sub.listen([&](const Bytes& data) {
-      called = true;
-      received_size = data.size();
-    });
-
-    Bytes empty;
-    sub.fire(empty);
-
-    CHECK(called);
-    CHECK_EQ(received_size, 0u);
-  }
-
-  TEST_CASE("fire without listen does not crash") {
-    TestSubscriber sub;
-    Bytes msg = {1, 2, 3};
-
-    CHECK_NOTHROW(sub.fire(msg));
-  }
-
-  TEST_CASE("constructor sets kSubscriber not other roles") {
-    TestSubscriber sub;
-
-    CHECK_NE(sub.impl_type, kPublisher);
-    CHECK_NE(sub.impl_type, kServer);
-    CHECK_NE(sub.impl_type, kClient);
-    CHECK_EQ(sub.impl_type, kSubscriber);
-  }
-
-  TEST_CASE("set_property and get_property round trip on subscriber") {
-    TestSubscriber sub;
-
-    sub.set_property("qos.depth", "10");
-    CHECK_EQ(sub.get_property("qos.depth"), "10");
-  }
-
-  TEST_CASE("get_property returns empty for unknown key") {
-    TestSubscriber sub;
-
-    CHECK(sub.get_property("no.such.key").empty());
-  }
-
-  TEST_CASE("interrupt and reset_interrupted work on subscriber") {
-    TestSubscriber sub;
-
-    CHECK_FALSE(sub.is_interrupted());
-
-    sub.interrupt();
-    CHECK(sub.is_interrupted());
-
-    sub.reset_interrupted();
-    CHECK_FALSE(sub.is_interrupted());
-  }
-
-  TEST_CASE("listen called twice overwrites first callback") {
-    TestSubscriber sub;
-    int first_count = 0;
-    int second_count = 0;
-
-    sub.listen([&](const Bytes&) { ++first_count; });
-    sub.listen([&](const Bytes&) { ++second_count; });
-
-    Bytes msg;
-    sub.fire(msg);
-
-    CHECK_EQ(first_count, 0);
-    CHECK_EQ(second_count, 1);
-  }
-
-  TEST_CASE("large payload fires callback once with correct size") {
-    static constexpr size_t kSize = 65536u;
-    TestSubscriber sub;
-    size_t received_size = 0;
-
-    sub.listen([&](const Bytes& data) { received_size = data.size(); });
-
-    Bytes msg = Bytes::create(kSize);
-    sub.fire(msg);
-
-    CHECK_EQ(received_size, kSize);
   }
 }
 

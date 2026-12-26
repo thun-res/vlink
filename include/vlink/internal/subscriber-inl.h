@@ -88,6 +88,11 @@ inline Subscriber<MsgT, SecT>::Subscriber(const std::string& url_str, InitType t
 
 template <typename MsgT, SecurityType SecT>
 inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
+  if VUNLIKELY (!this->has_inited()) {
+    VLOG_F("Subscriber::listen() called before init().");
+    return false;
+  }
+
   if constexpr (Traits::IsSharedPtr<MsgT>()) {
     if constexpr (std::is_base_of_v<IntraDataType, typename MsgT::element_type>) {
       static_assert(SecT != SecurityType::kWithSecurity, "IntraData must without security.");
@@ -96,11 +101,6 @@ inline bool Subscriber<MsgT, SecT>::listen(MsgCallback&& callback) {
         return listen_intra(std::move(callback));
       }
     }
-  }
-
-  if VUNLIKELY (!this->has_inited()) {
-    VLOG_F("Subscriber::listen() called before init().");
-    return false;
   }
 
   const bool reuse = this->impl_->is_reuse_enabled();
@@ -239,52 +239,7 @@ inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const Callbac
 }
 
 template <typename MsgT, SecurityType SecT>
-inline bool Subscriber<MsgT, SecT>::listen_bytes(NodeImpl::MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited()) {
-    VLOG_F("Subscriber::listen_bytes() called before init().");
-    return false;
-  }
-
-  NodeImpl::MsgCallback wrapped = [this, callback = std::move(callback)](const Bytes& data) {
-    if constexpr (SecT == SecurityType::kWithSecurity) {
-      Bytes sec_data;
-
-      if VUNLIKELY (!this->impl_->security || !this->impl_->security->decrypt(data, sec_data)) {
-        VLOG_T("Subscriber decrypt failed, url: ", this->impl_->url, ".");
-        return;
-      }
-
-      this->invoke_callback(callback, sec_data);
-    } else {
-      if VUNLIKELY (this->impl_->is_record_enabled()) {
-        this->impl_->try_record(ActionType::kSubscribe, data);
-      }
-
-      this->invoke_callback(callback, data);
-    }
-  };
-
-  if VUNLIKELY (this->impl_->is_listened.exchange(true, std::memory_order_acq_rel)) {
-    VLOG_F("Subscriber has already been listened, url: ", this->impl_->url, ".");
-    return false;
-  }
-
-  bool ret = this->impl_->listen(std::move(wrapped));
-
-  if VUNLIKELY (!ret) {
-    this->impl_->is_listened.store(false, std::memory_order_release);
-  }
-
-  return ret;
-}
-
-template <typename MsgT, SecurityType SecT>
 inline bool Subscriber<MsgT, SecT>::listen_intra(MsgCallback&& callback) {
-  if VUNLIKELY (!this->has_inited()) {
-    VLOG_F("Subscriber::listen_intra() called before init().");
-    return false;
-  }
-
   NodeImpl::IntraMsgCallback wrapped = [this, callback = std::move(callback)](const IntraData& intra_data) {
 #ifndef VLINK_DISABLE_PROFILER
     CpuProfilerGuard profiler_guard(this->impl_->profiler.get());
