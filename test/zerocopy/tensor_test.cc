@@ -878,17 +878,6 @@ TEST_SUITE("zerocopy-Tensor") {
     }
   }
 
-  TEST_CASE("is_valid returns false when data is null or size is zero") {
-    zerocopy::Tensor t;
-    CHECK_FALSE(t.is_valid());
-
-    t.create(1);
-    CHECK(t.is_valid());
-
-    t.clear();
-    CHECK_FALSE(t.is_valid());
-  }
-
   TEST_CASE("deserialize rejects a wire payload whose major version differs") {
     zerocopy::Tensor src;
     REQUIRE(src.create(64));

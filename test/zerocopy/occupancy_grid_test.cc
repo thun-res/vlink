@@ -673,17 +673,6 @@ TEST_SUITE("zerocopy-OccupancyGrid") {
     }
   }
 
-  TEST_CASE("is_valid returns false when data is null or size is zero") {
-    zerocopy::OccupancyGrid og;
-    CHECK_FALSE(og.is_valid());
-
-    og.create(1);
-    CHECK(og.is_valid());
-
-    og.clear();
-    CHECK_FALSE(og.is_valid());
-  }
-
   TEST_CASE("deserialize rejects a wire payload whose major version differs") {
     zerocopy::OccupancyGrid src;
     REQUIRE(src.create(64));

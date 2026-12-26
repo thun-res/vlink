@@ -364,6 +364,11 @@ struct VLINK_EXPORT_AND_ALIGNED(8) PointCloud final {
   [[nodiscard]] static bool check_valid(const Bytes& bytes) noexcept;
 
   /**
+   * @brief Returns the scalar name for field type @p type, or an empty view for an unknown type.
+   */
+  [[nodiscard]] static std::string_view type_name(uint16_t type) noexcept;
+
+  /**
    * @brief Whether the data pointer is non-null and both @c size() and @c pack_size() are positive.
    *
    * @return @c true when the cloud holds usable points.

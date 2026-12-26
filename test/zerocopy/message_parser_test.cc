@@ -466,6 +466,8 @@ TEST_SUITE("zerocopy-MessageParser") {
     const auto fields = parser.element_fields("points");
     REQUIRE_EQ(fields.size(), 4U);
 
+    CHECK_NE(zerocopy::format_message(parser, {}).find("type_list: unknown,unknown,unknown,unknown"),
+             std::string::npos);
     CHECK_EQ(fields[0].native_type, zerocopy::PointCloud::kUnknownType);
     CHECK_EQ(fields[0].storage_size, sizeof(uint8_t));
     CHECK_EQ(fields[0].byte_offset, 0U);
@@ -517,6 +519,7 @@ TEST_SUITE("zerocopy-MessageParser") {
     CHECK_FALSE(parser.value("points", 0, fields[0], value));
     CHECK_FALSE(parser.value("points", 0, "u1", value));
 
+    CHECK_NE(zerocopy::format_message(parser, {}).find("type_list: float,float,float"), std::string::npos);
     const auto compressed_fields = parser.element_fields("points");
     REQUIRE_EQ(compressed_fields.size(), 3U);
 

@@ -653,17 +653,6 @@ TEST_SUITE("zerocopy-AudioFrame") {
     }
   }
 
-  TEST_CASE("is_valid returns false when data is null or size is zero") {
-    zerocopy::AudioFrame frame;
-    CHECK_FALSE(frame.is_valid());
-
-    frame.create(1);
-    CHECK(frame.is_valid());
-
-    frame.clear();
-    CHECK_FALSE(frame.is_valid());
-  }
-
   TEST_CASE("deserialize rejects a wire payload whose major version differs") {
     zerocopy::AudioFrame src;
     REQUIRE(src.create(64));

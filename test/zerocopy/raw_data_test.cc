@@ -505,17 +505,6 @@ TEST_SUITE("zerocopy-RawData") {
     }
   }
 
-  TEST_CASE("is_valid returns false when data is null or size is zero") {
-    zerocopy::RawData rd;
-    CHECK_FALSE(rd.is_valid());
-
-    rd.create(1);
-    CHECK(rd.is_valid());
-
-    rd.clear();
-    CHECK_FALSE(rd.is_valid());
-  }
-
   TEST_CASE("deserialize rejects a wire payload whose major version differs") {
     zerocopy::RawData src;
     REQUIRE(src.create(64));

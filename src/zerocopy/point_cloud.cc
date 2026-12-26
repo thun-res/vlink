@@ -659,6 +659,13 @@ bool PointCloud::check_valid(const Bytes& bytes) noexcept {
   return true;
 }
 
+std::string_view PointCloud::type_name(uint16_t type) noexcept {
+  static constexpr std::array<std::string_view, kDoubleType + 1> kNames = {
+      "", "bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float", "double"};
+
+  return type < kNames.size() ? kNames[type] : std::string_view{};
+}
+
 bool PointCloud::is_valid() const noexcept { return data_ != nullptr && size_ != 0 && pack_size_ != 0; }
 
 bool PointCloud::shallow_copy(const PointCloud& target) noexcept {
@@ -1085,43 +1092,7 @@ std::string PointCloud::get_protocol_type_str() const noexcept {
       print_str += ',';
     }
 
-    switch (type) {
-      case kBoolType:
-        print_str += "bool";
-        break;
-      case kInt8Type:
-        print_str += "int8";
-        break;
-      case kUint8Type:
-        print_str += "uint8";
-        break;
-      case kInt16Type:
-        print_str += "int16";
-        break;
-      case kUint16Type:
-        print_str += "uint16";
-        break;
-      case kInt32Type:
-        print_str += "int32";
-        break;
-      case kUint32Type:
-        print_str += "uint32";
-        break;
-      case kInt64Type:
-        print_str += "int64";
-        break;
-      case kUint64Type:
-        print_str += "uint64";
-        break;
-      case kFloatType:
-        print_str += "float";
-        break;
-      case kDoubleType:
-        print_str += "double";
-        break;
-      default:
-        break;
-    }
+    print_str += type_name(type);
   }
 
   return print_str;
@@ -1708,43 +1679,7 @@ std::string PointCloud::Protocol::get_type_for_print() const noexcept {
       print_str += ',';
     }
 
-    switch (type_nibble) {
-      case kBoolType:
-        print_str += "bool";
-        break;
-      case kInt8Type:
-        print_str += "int8";
-        break;
-      case kUint8Type:
-        print_str += "uint8";
-        break;
-      case kInt16Type:
-        print_str += "int16";
-        break;
-      case kUint16Type:
-        print_str += "uint16";
-        break;
-      case kInt32Type:
-        print_str += "int32";
-        break;
-      case kUint32Type:
-        print_str += "uint32";
-        break;
-      case kInt64Type:
-        print_str += "int64";
-        break;
-      case kUint64Type:
-        print_str += "uint64";
-        break;
-      case kFloatType:
-        print_str += "float";
-        break;
-      case kDoubleType:
-        print_str += "double";
-        break;
-      default:
-        break;
-    }
+    print_str += type_name(type_nibble);
   }
 
   return print_str;

@@ -27,7 +27,6 @@
 #include <vlink/zerocopy/message_parser.h>
 
 #include <algorithm>
-#include <array>
 #include <charconv>
 #include <cstring>
 #include <limits>
@@ -1380,12 +1379,8 @@ static std::string format_scalar(const MessageParser& parser, const MessageParse
   return format_integer(value, options.hex, field.storage_size);
 }
 
-static std::string format_pointcloud_protocol(const MessageParser& parser) {
-  static constexpr std::array<std::string_view, 12> kTypeNames = {
-      "unknown", "bool", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float", "double"};
-
-  const auto fields = parser.element_fields("data");
-
+static std::string format_pointcloud_protocol(const MessageParser& parser,
+                                              const std::vector<MessageParser::Field>& fields) {
   uint64_t extent = 0;
   MessageParser::Value extent_value;
 
@@ -1415,9 +1410,10 @@ static std::string format_pointcloud_protocol(const MessageParser& parser) {
       native_type = PointCloud::kFloatType;
     }
 
+    const auto type_name = PointCloud::type_name(native_type);
     size_list += std::to_string(field.storage_size);
     name_list += field.name;
-    type_list += native_type < kTypeNames.size() ? std::string(kTypeNames[native_type]) : "unknown";
+    type_list += type_name.empty() ? "unknown" : type_name;
   }
 
   std::string result = "protocol {\n";
@@ -1454,9 +1450,9 @@ static std::string format_tensor_shape(const MessageParser& parser) {
   return "shape: " + shape + "\n";
 }
 
-static std::string format_pointcloud_points(const MessageParser& parser, const MessageFormatOptions& options,
-                                            bool* truncated) {
-  const auto fields = parser.element_fields("data");
+static std::string format_pointcloud_points(const MessageParser& parser,
+                                            const std::vector<MessageParser::Field>& fields,
+                                            const MessageFormatOptions& options, bool* truncated) {
   const size_t total = parser.collection_size("data");
   const size_t count = std::min(total, options.max_elements);
 
@@ -2388,8 +2384,11 @@ std::string format_message(const MessageParser& parser, const MessageFormatOptio
     result += "}\n";
   }
 
+  std::vector<MessageParser::Field> point_fields;
+
   if (is_point_cloud) {
-    result += format_pointcloud_protocol(parser);
+    point_fields = parser.element_fields("data");
+    result += format_pointcloud_protocol(parser, point_fields);
   }
 
   for (; index < fields.size(); ++index) {
@@ -2406,7 +2405,7 @@ std::string format_message(const MessageParser& parser, const MessageFormatOptio
 
       if (is_point_cloud) {
         if (options.expand_arrays) {
-          result += format_pointcloud_points(parser, options, truncated);
+          result += format_pointcloud_points(parser, point_fields, options, truncated);
         }
       } else {
         result += field.name + ": {...}\n";

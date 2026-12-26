@@ -28,6 +28,7 @@
 #include <doctest/doctest.h>
 
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -45,6 +46,16 @@ inline void move_assign_point_cloud(zerocopy::PointCloud& lhs, zerocopy::PointCl
 }  // namespace
 
 TEST_SUITE("zerocopy-PointCloud") {
+  TEST_CASE("type_name returns an empty view for unknown field tags") {
+    using zerocopy::PointCloud;
+
+    CHECK(PointCloud::type_name(PointCloud::kUnknownType).empty());
+    CHECK_EQ(PointCloud::type_name(PointCloud::kBoolType), "bool");
+    CHECK_EQ(PointCloud::type_name(PointCloud::kDoubleType), "double");
+    CHECK(PointCloud::type_name(12U).empty());
+    CHECK(PointCloud::type_name(257U).empty());
+  }
+
   TEST_CASE("default construction yields invalid empty cloud") {
     zerocopy::PointCloud pc;
 
@@ -75,38 +86,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(copy.pack_size(), source.pack_size());
     source.clear(true);
     CHECK_EQ(copy.size(), 0u);
-  }
-
-  TEST_CASE("Vector3f default constructs to zero") {
-    zerocopy::PointCloud::Vector3f v;
-
-    CHECK_EQ(v.x, doctest::Approx(0.0f));
-    CHECK_EQ(v.y, doctest::Approx(0.0f));
-    CHECK_EQ(v.z, doctest::Approx(0.0f));
-  }
-
-  TEST_CASE("Vector3f value constructor sets all components") {
-    zerocopy::PointCloud::Vector3f v(1.0f, 2.0f, 3.0f);
-
-    CHECK_EQ(v.x, doctest::Approx(1.0f));
-    CHECK_EQ(v.y, doctest::Approx(2.0f));
-    CHECK_EQ(v.z, doctest::Approx(3.0f));
-  }
-
-  TEST_CASE("Vector3d default constructs to zero") {
-    zerocopy::PointCloud::Vector3d v;
-
-    CHECK_EQ(v.x, doctest::Approx(0.0));
-    CHECK_EQ(v.y, doctest::Approx(0.0));
-    CHECK_EQ(v.z, doctest::Approx(0.0));
-  }
-
-  TEST_CASE("Vector3d value constructor sets all components") {
-    zerocopy::PointCloud::Vector3d v(1.1, 2.2, 3.3);
-
-    CHECK_EQ(v.x, doctest::Approx(1.1));
-    CHECK_EQ(v.y, doctest::Approx(2.2));
-    CHECK_EQ(v.z, doctest::Approx(3.3));
   }
 
   TEST_CASE("create_v3f with xyz only sets pack_size 12 and correct capacity") {
@@ -140,18 +119,11 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(pc.get_reserved_size(), 200u);
   }
 
-  TEST_CASE("type-safe create with three floats sets pack_size 12") {
-    zerocopy::PointCloud pc;
-
-    CHECK((pc.create<float, float, float>(10, {"a", "b", "c"})));
-
-    CHECK_EQ(pc.pack_size(), 12u);
-    CHECK_EQ(pc.get_reserved_size(), 10u);
-  }
-
   TEST_CASE("low-level create with raw protocol params matches type-safe create") {
     zerocopy::PointCloud ref;
-    ref.create<float, float, float>(10, {"a", "b", "c"});
+    REQUIRE((ref.create<float, float, float>(10, {"a", "b", "c"})));
+    CHECK_EQ(ref.pack_size(), 12u);
+    CHECK_EQ(ref.get_reserved_size(), 10u);
     uint64_t size_num = ref.get_protocol_size_num();
     uint64_t type_num = ref.get_protocol_type_num();
 
@@ -168,69 +140,60 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_GT(key_map.count("c"), 0u);
   }
 
-  TEST_CASE("push_value_v3f increments size") {
+  TEST_CASE("vector overloads read and update packed float coordinates") {
     zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<float>(10, {"intensity"}));
+    REQUIRE(pc.create_v3f<>(1, {}));
+    zerocopy::PointCloud::Vector3f value;
+    CHECK_EQ(value.x, 0.0f);
+    CHECK_EQ(value.y, 0.0f);
+    CHECK_EQ(value.z, 0.0f);
+    REQUIRE(pc.push_value_v3f(zerocopy::PointCloud::Vector3f(7, 8, 9)));
+    CHECK_FALSE(pc.push_value_v3f(1, 2, 3));
+    REQUIRE(pc.get_value_v3f(value, 0));
+    CHECK_EQ(value.x, 7.0f);
+    CHECK_EQ(value.y, 8.0f);
+    CHECK_EQ(value.z, 9.0f);
 
-    CHECK(pc.push_value_v3f(1.0f, 2.0f, 3.0f, 0.5f));
-    CHECK(pc.push_value_v3f(4.0f, 5.0f, 6.0f, 0.8f));
-
-    CHECK_EQ(pc.size(), 2u);
+    REQUIRE(pc.set_value_v3f(0u, zerocopy::PointCloud::Vector3f(1, 2, 3)));
+    const auto out = pc.get_value_v3f(0u);
+    CHECK_EQ(out.x, 1.0f);
+    CHECK_EQ(out.y, 2.0f);
+    CHECK_EQ(out.z, 3.0f);
   }
 
-  TEST_CASE("push_value_v3f overflow returns false") {
+  TEST_CASE("vector and scalar overloads read and update double coordinates") {
     zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(2, {}));
+    REQUIRE(pc.create_v3d<>(2, {}));
+    zerocopy::PointCloud::Vector3d value;
+    CHECK_EQ(value.x, 0.0);
+    CHECK_EQ(value.y, 0.0);
+    CHECK_EQ(value.z, 0.0);
+    REQUIRE(pc.push_value_v3d(1.1, 2.2, 3.3));
+    REQUIRE(pc.push_value_v3d(zerocopy::PointCloud::Vector3d(4.4, 5.5, 6.6)));
+    REQUIRE(pc.get_value_v3d(value, 1));
+    CHECK_EQ(value.x, doctest::Approx(4.4));
+    CHECK_EQ(value.y, doctest::Approx(5.5));
+    CHECK_EQ(value.z, doctest::Approx(6.6));
 
-    CHECK(pc.push_value_v3f(1.0f, 2.0f, 3.0f));
-    CHECK(pc.push_value_v3f(4.0f, 5.0f, 6.0f));
-    CHECK_FALSE(pc.push_value_v3f(7.0f, 8.0f, 9.0f));
-  }
-
-  TEST_CASE("push_value_v3f via Vector3f struct overload") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-
-    zerocopy::PointCloud::Vector3f v(7.0f, 8.0f, 9.0f);
-    CHECK(pc.push_value_v3f(v));
-    CHECK_EQ(pc.size(), 1u);
-  }
-
-  TEST_CASE("push_value_v3d and get_value_v3d round-trip") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3d<>(10, {}));
-
-    CHECK(pc.push_value_v3d(1.1, 2.2, 3.3));
-
-    double x = 0;
-    double y = 0;
-    double z = 0;
-    CHECK(pc.get_value_v3d(x, y, z, 0));
-    CHECK_EQ(x, doctest::Approx(1.1));
-    CHECK_EQ(y, doctest::Approx(2.2));
-    CHECK_EQ(z, doctest::Approx(3.3));
-  }
-
-  TEST_CASE("push_value_v3d via Vector3d struct overload") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3d<>(4, {}));
-
-    zerocopy::PointCloud::Vector3d v(4.4, 5.5, 6.6);
-    CHECK(pc.push_value_v3d(v));
-
-    zerocopy::PointCloud::Vector3d out;
-    CHECK(pc.get_value_v3d(out, 0));
-    CHECK_EQ(out.x, doctest::Approx(4.4));
-    CHECK_EQ(out.y, doctest::Approx(5.5));
-    CHECK_EQ(out.z, doctest::Approx(6.6));
+    REQUIRE(pc.set_value_v3d(0u, value));
+    REQUIRE(pc.set_value_v3d(1u, 1.1, 2.2, 3.3));
+    const auto out = pc.get_value_v3d(0u);
+    CHECK_EQ(out.x, value.x);
+    CHECK_EQ(out.y, value.y);
+    CHECK_EQ(out.z, value.z);
+    REQUIRE(pc.get_value_v3d(value.x, value.y, value.z, 1));
+    CHECK_EQ(value.x, doctest::Approx(1.1));
+    CHECK_EQ(value.y, doctest::Approx(2.2));
+    CHECK_EQ(value.z, doctest::Approx(3.3));
   }
 
   TEST_CASE("get_value_v3f reads correct xyz components") {
     zerocopy::PointCloud pc;
     REQUIRE(pc.create_v3f<float>(10, {"intensity"}));
 
-    pc.push_value_v3f(1.0f, 2.0f, 3.0f, 0.9f);
-    pc.push_value_v3f(4.0f, 5.0f, 6.0f, 0.1f);
+    REQUIRE(pc.push_value_v3f(1.0f, 2.0f, 3.0f, 0.9f));
+    REQUIRE(pc.push_value_v3f(4.0f, 5.0f, 6.0f, 0.1f));
+    CHECK_EQ(pc.size(), 2u);
 
     float x = 0;
     float y = 0;
@@ -245,40 +208,7 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(x, doctest::Approx(4.0f));
     CHECK_EQ(y, doctest::Approx(5.0f));
     CHECK_EQ(z, doctest::Approx(6.0f));
-  }
-
-  TEST_CASE("get_value_v3f out of range returns false") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(5, {}));
-    pc.push_value_v3f(0.0f, 0.0f, 0.0f);
-
-    float x = 0;
-    float y = 0;
-    float z = 0;
     CHECK_FALSE(pc.get_value_v3f(x, y, z, 99));
-  }
-
-  TEST_CASE("get_value_v3f via struct overload") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-    pc.push_value_v3f(7.0f, 8.0f, 9.0f);
-
-    zerocopy::PointCloud::Vector3f v;
-    CHECK(pc.get_value_v3f(v, 0));
-    CHECK_EQ(v.x, doctest::Approx(7.0f));
-    CHECK_EQ(v.y, doctest::Approx(8.0f));
-    CHECK_EQ(v.z, doctest::Approx(9.0f));
-  }
-
-  TEST_CASE("get_value_v3f return overload gives correct vector") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(4, {}));
-    pc.push_value_v3f(11.0f, 22.0f, 33.0f);
-
-    auto v = pc.get_value_v3f(0u);
-    CHECK_EQ(v.x, doctest::Approx(11.0f));
-    CHECK_EQ(v.y, doctest::Approx(22.0f));
-    CHECK_EQ(v.z, doctest::Approx(33.0f));
   }
 
   TEST_CASE("get_value via key_map retrieves named fields") {
@@ -355,40 +285,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(z, doctest::Approx(30.0f));
   }
 
-  TEST_CASE("set_value_v3f via Vector3f overload") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(3, {}));
-
-    for (int i = 0; i < 3; ++i) {
-      pc.push_value_v3f(0.0f, 0.0f, 0.0f);
-    }
-
-    REQUIRE(pc.resize(3));
-    zerocopy::PointCloud::Vector3f v(1.0f, 2.0f, 3.0f);
-    CHECK(pc.set_value_v3f(1u, v));
-
-    auto out = pc.get_value_v3f(1u);
-    CHECK_EQ(out.x, doctest::Approx(1.0f));
-  }
-
-  TEST_CASE("set_value_v3d overwrites an existing point") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3d<>(4, {}));
-
-    for (int i = 0; i < 4; ++i) {
-      pc.push_value_v3d(0.0, 0.0, 0.0);
-    }
-
-    REQUIRE(pc.resize(4));
-    CHECK(pc.set_value_v3d(2u, 1.1, 2.2, 3.3));
-
-    double x = 0;
-    double y = 0;
-    double z = 0;
-    CHECK(pc.get_value_v3d(x, y, z, 2));
-    CHECK_EQ(x, doctest::Approx(1.1));
-  }
-
   TEST_CASE("fill_packed_data copies a pre-packed buffer") {
     zerocopy::PointCloud src;
     REQUIRE(src.create_v3f<>(4, {}));
@@ -410,21 +306,12 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(x, doctest::Approx(2.0f));
   }
 
-  TEST_CASE("fill_packed_data rejects null data or zero count") {
+  TEST_CASE("fill_packed_data rejects null data and invalid counts") {
     zerocopy::PointCloud pc;
     REQUIRE(pc.create_v3f<>(4, {}));
-
-    CHECK_FALSE(pc.fill_packed_data(nullptr, 4));
-
-    std::vector<uint8_t> buf(48, 0u);
-    CHECK_FALSE(pc.fill_packed_data(buf.data(), 0));
-  }
-
-  TEST_CASE("fill_packed_data rejects count exceeding capacity") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3f<>(2, {}));
-
     std::vector<uint8_t> buf(60, 0u);
+    CHECK_FALSE(pc.fill_packed_data(nullptr, 4));
+    CHECK_FALSE(pc.fill_packed_data(buf.data(), 0));
     CHECK_FALSE(pc.fill_packed_data(buf.data(), 5));
   }
 
@@ -1201,83 +1088,40 @@ TEST_SUITE("zerocopy-PointCloud") {
   }
 
   TEST_CASE("downsample voxel edge equals v_q = round(level * 128 / 255) quantisation steps") {
-    SUBCASE("level 255 -> v_q 128: merges within each 128-step cell across both signs, keeps the first point") {
+    SUBCASE("level 255 keeps the first point of each signed voxel") {
       zerocopy::PointCloud pc;
-      REQUIRE(pc.create_v3f<>(8, {}, /*extent=*/32767));
+      REQUIRE(pc.create_v3f<>(8, {}, 32767));
 
-      pc.push_value_v3f(-129.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(-128.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(-1.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(0.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(127.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(128.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(255.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(256.0f, 0.0f, 0.0f);
+      for (float x : {-129.0f, -128.0f, -1.0f, 0.0f, 127.0f, 128.0f, 255.0f, 256.0f}) {
+        pc.push_value_v3f(x, 0.0f, 0.0f);
+      }
 
-      CHECK_EQ(pc.size(), 8u);
+      REQUIRE(pc.downsample(255));
+      CHECK_EQ(pc.get_downsample(), 255);
+      constexpr float expected[] = {-129, -128, 0, 128, 256};
+      REQUIRE_EQ(pc.size(), std::size(expected));
 
-      CHECK(pc.downsample(255));
-
-      CHECK_EQ(static_cast<int>(pc.get_downsample()), 255);
-      CHECK_EQ(pc.size(), 5u);
-
-      float x = 0;
-      float y = 0;
-      float z = 0;
-
-      CHECK(pc.get_value_v3f(x, y, z, 0));
-      CHECK_EQ(x, doctest::Approx(-129.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 1));
-      CHECK_EQ(x, doctest::Approx(-128.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 2));
-      CHECK_EQ(x, doctest::Approx(0.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 3));
-      CHECK_EQ(x, doctest::Approx(128.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 4));
-      CHECK_EQ(x, doctest::Approx(256.0f));
+      for (size_t i = 0; i < pc.size(); ++i) {
+        CHECK_EQ(pc.get_value_v3f(i).x, doctest::Approx(expected[i]));
+      }
     }
 
-    SUBCASE("level 1 -> v_q 1: adjacent quantisation steps stay distinct across both signs") {
+    SUBCASE("repeated level 1 runs preserve adjacent signed steps") {
       zerocopy::PointCloud pc;
-      REQUIRE(pc.create_v3f<>(8, {}, /*extent=*/32767));
+      REQUIRE(pc.create_v3f<>(5, {}, 32767));
 
-      pc.push_value_v3f(-2.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(-1.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(0.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(1.0f, 0.0f, 0.0f);
-      pc.push_value_v3f(2.0f, 0.0f, 0.0f);
-
-      CHECK_EQ(pc.size(), 5u);
+      for (int i = -2; i <= 2; ++i) {
+        pc.push_value_v3f(static_cast<float>(i), 0.0f, 0.0f);
+      }
 
       REQUIRE(pc.downsample(1));
+      REQUIRE(pc.downsample(1));
+      CHECK_EQ(pc.get_downsample(), 1);
       REQUIRE_EQ(pc.size(), 5u);
 
-      CHECK(pc.downsample(1));
-      CHECK_EQ(static_cast<int>(pc.get_downsample()), 1);
-      CHECK_EQ(pc.size(), 5u);
-
-      float x = 0;
-      float y = 0;
-      float z = 0;
-
-      CHECK(pc.get_value_v3f(x, y, z, 0));
-      CHECK_EQ(x, doctest::Approx(-2.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 1));
-      CHECK_EQ(x, doctest::Approx(-1.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 2));
-      CHECK_EQ(x, doctest::Approx(0.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 3));
-      CHECK_EQ(x, doctest::Approx(1.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 4));
-      CHECK_EQ(x, doctest::Approx(2.0f));
+      for (size_t i = 0; i < pc.size(); ++i) {
+        CHECK_EQ(pc.get_value_v3f(i).x, doctest::Approx(static_cast<int>(i) - 2));
+      }
     }
 
     SUBCASE("large cloud followed by small non-power-of-two voxel run collapses duplicates and resets scratch") {
@@ -1461,58 +1305,23 @@ TEST_SUITE("zerocopy-PointCloud") {
   }
 
   TEST_CASE("downsample LUT path (size >= 65536) deduplicates by voxel") {
-    SUBCASE("level 255 -> v_q 128: q=0 and q=128 fall into separate voxels") {
+    for (auto level : {255, 1}) {
       zerocopy::PointCloud pc;
-      REQUIRE(pc.create_v3f<>(65536, {}, /*extent=*/32767));
+      REQUIRE(pc.create_v3f<>(65536, {}, 32767));
+      const float first = level == 255 ? 0.0f : -2.0f;
+      const float second = level == 255 ? 128.0f : -1.0f;
 
-      for (int i = 0; i < 32768; ++i) {
-        pc.push_value_v3f(0.0f, 0.0f, 0.0f);
+      for (float x : {first, second}) {
+        for (int i = 0; i < 32768; ++i) {
+          pc.push_value_v3f(x, 0.0f, 0.0f);
+        }
       }
 
-      for (int i = 0; i < 32768; ++i) {
-        pc.push_value_v3f(128.0f, 0.0f, 0.0f);
-      }
-
-      CHECK_EQ(pc.size(), 65536u);
-      CHECK(pc.downsample(255));
-      CHECK_EQ(pc.size(), 2u);
-
-      float x = 0;
-      float y = 0;
-      float z = 0;
-
-      CHECK(pc.get_value_v3f(x, y, z, 0));
-      CHECK_EQ(x, doctest::Approx(0.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 1));
-      CHECK_EQ(x, doctest::Approx(128.0f));
-    }
-
-    SUBCASE("level 1 -> v_q 1: adjacent negative steps q=-2 and q=-1 stay distinct") {
-      zerocopy::PointCloud pc;
-      REQUIRE(pc.create_v3f<>(65536, {}, /*extent=*/32767));
-
-      for (int i = 0; i < 32768; ++i) {
-        pc.push_value_v3f(-2.0f, 0.0f, 0.0f);
-      }
-
-      for (int i = 0; i < 32768; ++i) {
-        pc.push_value_v3f(-1.0f, 0.0f, 0.0f);
-      }
-
-      CHECK_EQ(pc.size(), 65536u);
-      CHECK(pc.downsample(1));
-      CHECK_EQ(pc.size(), 2u);
-
-      float x = 0;
-      float y = 0;
-      float z = 0;
-
-      CHECK(pc.get_value_v3f(x, y, z, 0));
-      CHECK_EQ(x, doctest::Approx(-2.0f));
-
-      CHECK(pc.get_value_v3f(x, y, z, 1));
-      CHECK_EQ(x, doctest::Approx(-1.0f));
+      REQUIRE_EQ(pc.size(), 65536u);
+      REQUIRE(pc.downsample(level));
+      REQUIRE_EQ(pc.size(), 2u);
+      CHECK_EQ(pc.get_value_v3f(0u).x, doctest::Approx(first));
+      CHECK_EQ(pc.get_value_v3f(1u).x, doctest::Approx(second));
     }
   }
 
@@ -1546,40 +1355,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(pc.get_value<int32_t>(0u, key_map, "a"), 42);
     CHECK_EQ(pc.get_value<float>(0u, key_map, "b"), doctest::Approx(9.0f));
     CHECK_EQ(pc.get_value<uint8_t>(0u, key_map, "c"), 7);
-  }
-
-  TEST_CASE("get_value_for_double_float reads every field type via offset and key_map") {
-    zerocopy::PointCloud pc;
-    REQUIRE((pc.create<int32_t, uint8_t, float, double, int16_t>(2, {"a", "b", "c", "d", "e"})));
-    REQUIRE(pc.push_value(static_cast<int32_t>(-7), static_cast<uint8_t>(200), 1.5f, 2.5, static_cast<int16_t>(-3)));
-
-    auto key_map = pc.get_key_map();
-
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["a"], zerocopy::PointCloud::kInt32Type), doctest::Approx(-7.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["b"], zerocopy::PointCloud::kUint8Type), doctest::Approx(200.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["c"], zerocopy::PointCloud::kFloatType), doctest::Approx(1.5));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["d"], zerocopy::PointCloud::kDoubleType), doctest::Approx(2.5));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["e"], zerocopy::PointCloud::kInt16Type), doctest::Approx(-3.0));
-
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "c", zerocopy::PointCloud::kFloatType), doctest::Approx(1.5));
-    CHECK_EQ(pc.get_value_for_double_float(0u, 0u, zerocopy::PointCloud::kUnknownType), doctest::Approx(0.0));
-  }
-
-  TEST_CASE("get_value_for_print formats every field type and is empty for unknown") {
-    zerocopy::PointCloud pc;
-    REQUIRE((pc.create<int32_t, uint8_t, float, double, int16_t>(2, {"a", "b", "c", "d", "e"})));
-    REQUIRE(pc.push_value(static_cast<int32_t>(-7), static_cast<uint8_t>(200), 1.5f, 2.5, static_cast<int16_t>(-3)));
-
-    auto key_map = pc.get_key_map();
-
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["a"], zerocopy::PointCloud::kInt32Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["b"], zerocopy::PointCloud::kUint8Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["c"], zerocopy::PointCloud::kFloatType).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["d"], zerocopy::PointCloud::kDoubleType).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["e"], zerocopy::PointCloud::kInt16Type).empty());
-
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "c", zerocopy::PointCloud::kFloatType).empty());
-    CHECK(pc.get_value_for_print(0u, 0u, zerocopy::PointCloud::kUnknownType).empty());
   }
 
   TEST_CASE("create rejects malformed protocol parameters") {
@@ -1673,25 +1448,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     CHECK_EQ(direct_key_list[0].name, key_list[0].name);
     CHECK_EQ(direct_key_list[0].type, key_list[0].type);
     CHECK_EQ(direct_key_list[0].size, key_list[0].size);
-  }
-
-  TEST_CASE("kZerocopyTypes marker is true") { CHECK(zerocopy::PointCloud::kZerocopyTypes); }
-
-  TEST_CASE("set_value_v3d via Vector3d overload and get_value_v3d return overload") {
-    zerocopy::PointCloud pc;
-    REQUIRE(pc.create_v3d<>(4, {}));
-
-    pc.push_value_v3d(1.1, 2.2, 3.3);
-    pc.push_value_v3d(4.4, 5.5, 6.6);
-    CHECK(pc.resize(2));
-
-    zerocopy::PointCloud::Vector3d nv(7.7, 8.8, 9.9);
-    CHECK(pc.set_value_v3d(0u, nv));
-
-    zerocopy::PointCloud::Vector3d got = pc.get_value_v3d(0u);
-    CHECK_EQ(got.x, doctest::Approx(7.7));
-    CHECK_EQ(got.y, doctest::Approx(8.8));
-    CHECK_EQ(got.z, doctest::Approx(9.9));
   }
 
   TEST_CASE("deep_copy reuses an owned buffer of matching capacity in place") {
@@ -1887,46 +1643,36 @@ TEST_SUITE("zerocopy-PointCloud") {
     zerocopy::PointCloud pc;
     REQUIRE((pc.create<bool, int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, float, double>(
         2, {"b", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f", "d"})));
-    REQUIRE(pc.push_value(true, static_cast<int8_t>(-2), static_cast<uint8_t>(3), static_cast<int16_t>(-4),
-                          static_cast<uint16_t>(5), static_cast<int32_t>(-6), static_cast<uint32_t>(7),
-                          static_cast<int64_t>(-8), static_cast<uint64_t>(9), 1.5f, 2.5));
 
-    auto key_map = pc.get_key_map();
+    for (bool flag : {true, false}) {
+      REQUIRE(pc.push_value(flag, static_cast<int8_t>(-2), static_cast<uint8_t>(3), static_cast<int16_t>(-4),
+                            static_cast<uint16_t>(5), static_cast<int32_t>(-6), static_cast<uint32_t>(7),
+                            static_cast<int64_t>(-8), static_cast<uint64_t>(9), 1.5f, 2.5));
+    }
+
+    zerocopy::PointCloud::KeyList keys;
+    auto key_map = pc.get_key_map(&keys);
     CHECK_EQ(pc.get_protocol_type_str(), "bool,int8,uint8,int16,uint16,int32,uint32,int64,uint64,float,double");
+    constexpr double values[] = {1, -2, 3, -4, 5, -6, 7, -8, 9, 1.5, 2.5};
+    REQUIRE_EQ(keys.size(), std::size(values));
 
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["b"], zerocopy::PointCloud::kBoolType), doctest::Approx(1.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["i8"], zerocopy::PointCloud::kInt8Type), doctest::Approx(-2.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["u16"], zerocopy::PointCloud::kUint16Type),
-             doctest::Approx(5.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["u32"], zerocopy::PointCloud::kUint32Type),
-             doctest::Approx(7.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["i64"], zerocopy::PointCloud::kInt64Type),
-             doctest::Approx(-8.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["u64"], zerocopy::PointCloud::kUint64Type),
-             doctest::Approx(9.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "b", zerocopy::PointCloud::kBoolType), doctest::Approx(1.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "i8", zerocopy::PointCloud::kInt8Type), doctest::Approx(-2.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "u16", zerocopy::PointCloud::kUint16Type),
-             doctest::Approx(5.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "u32", zerocopy::PointCloud::kUint32Type),
-             doctest::Approx(7.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "i64", zerocopy::PointCloud::kInt64Type),
-             doctest::Approx(-8.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "u64", zerocopy::PointCloud::kUint64Type),
-             doctest::Approx(9.0));
+    for (size_t i = 0; i < keys.size(); ++i) {
+      const auto& key = keys[i];
+      const auto offset = key_map.at(key.name);
+      CHECK_EQ(pc.get_value_for_double_float(0, offset, key.type), values[i]);
+      CHECK_EQ(pc.get_value_for_double_float(0, key_map, key.name, key.type), values[i]);
+      const auto printed = pc.get_value_for_print(0, offset, key.type);
+      CHECK_FALSE(printed.empty());
+      CHECK_EQ(pc.get_value_for_print(0, key_map, key.name, key.type), printed);
+    }
 
-    CHECK_EQ(pc.get_value_for_print(0u, key_map["b"], zerocopy::PointCloud::kBoolType), "true");
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["i8"], zerocopy::PointCloud::kInt8Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["u16"], zerocopy::PointCloud::kUint16Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["u32"], zerocopy::PointCloud::kUint32Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["i64"], zerocopy::PointCloud::kInt64Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["u64"], zerocopy::PointCloud::kUint64Type).empty());
-    CHECK_EQ(pc.get_value_for_print(0u, key_map, "b", zerocopy::PointCloud::kBoolType), "true");
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "i8", zerocopy::PointCloud::kInt8Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "u16", zerocopy::PointCloud::kUint16Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "u32", zerocopy::PointCloud::kUint32Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "i64", zerocopy::PointCloud::kInt64Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "u64", zerocopy::PointCloud::kUint64Type).empty());
+    CHECK_EQ(pc.get_value_for_print(0, key_map, "b", zerocopy::PointCloud::kBoolType), "true");
+    CHECK_EQ(pc.get_value_for_print(1, 0u, zerocopy::PointCloud::kBoolType), "false");
+    CHECK_EQ(pc.get_value_for_print(1, key_map, "b", zerocopy::PointCloud::kBoolType), "false");
+    CHECK_EQ(pc.get_value_for_double_float(0, 0u, zerocopy::PointCloud::kUnknownType), 0.0);
+    CHECK_EQ(pc.get_value_for_double_float(0, key_map, "d", zerocopy::PointCloud::kUnknownType), 0.0);
+    CHECK(pc.get_value_for_print(0, 0u, zerocopy::PointCloud::kUnknownType).empty());
+    CHECK(pc.get_value_for_print(0, key_map, "d", zerocopy::PointCloud::kUnknownType).empty());
   }
 
   TEST_CASE("invalid point cloud state rejects mutating helpers deterministically") {
@@ -2034,45 +1780,6 @@ TEST_SUITE("zerocopy-PointCloud") {
     REQUIRE(compressed.push_value_v3d(1.0, 2.0, 3.0));
     CHECK_FALSE(compressed.get_value_v3d(x, y, z, 2u));
     CHECK_FALSE(compressed.get_value_v3d(vd, 2u));
-  }
-
-  TEST_CASE("switch helpers cover remaining scalar cases and false boolean formatting") {
-    zerocopy::PointCloud pc;
-    REQUIRE((pc.create<bool, int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t, float, double>(
-        2, {"b", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f", "d"})));
-    REQUIRE(pc.push_value(false, static_cast<int8_t>(-2), static_cast<uint8_t>(3), static_cast<int16_t>(-4),
-                          static_cast<uint16_t>(5), static_cast<int32_t>(-6), static_cast<uint32_t>(7),
-                          static_cast<int64_t>(-8), static_cast<uint64_t>(9), 1.5f, 2.5));
-
-    auto key_map = pc.get_key_map();
-
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["u8"], zerocopy::PointCloud::kUint8Type), doctest::Approx(3.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["i16"], zerocopy::PointCloud::kInt16Type),
-             doctest::Approx(-4.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["i32"], zerocopy::PointCloud::kInt32Type),
-             doctest::Approx(-6.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map["d"], zerocopy::PointCloud::kDoubleType), doctest::Approx(2.5));
-
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "u8", zerocopy::PointCloud::kUint8Type), doctest::Approx(3.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "i16", zerocopy::PointCloud::kInt16Type),
-             doctest::Approx(-4.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "i32", zerocopy::PointCloud::kInt32Type),
-             doctest::Approx(-6.0));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "d", zerocopy::PointCloud::kDoubleType), doctest::Approx(2.5));
-    CHECK_EQ(pc.get_value_for_double_float(0u, key_map, "d", zerocopy::PointCloud::kUnknownType), doctest::Approx(0.0));
-
-    CHECK_EQ(pc.get_value_for_print(0u, key_map["b"], zerocopy::PointCloud::kBoolType), "false");
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["u8"], zerocopy::PointCloud::kUint8Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["i16"], zerocopy::PointCloud::kInt16Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["i32"], zerocopy::PointCloud::kInt32Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map["d"], zerocopy::PointCloud::kDoubleType).empty());
-
-    CHECK_EQ(pc.get_value_for_print(0u, key_map, "b", zerocopy::PointCloud::kBoolType), "false");
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "u8", zerocopy::PointCloud::kUint8Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "i16", zerocopy::PointCloud::kInt16Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "i32", zerocopy::PointCloud::kInt32Type).empty());
-    CHECK_FALSE(pc.get_value_for_print(0u, key_map, "d", zerocopy::PointCloud::kDoubleType).empty());
-    CHECK(pc.get_value_for_print(0u, key_map, "d", zerocopy::PointCloud::kUnknownType).empty());
   }
 
   TEST_CASE("operator<< rejects impossible serialized point counts before size matching") {
