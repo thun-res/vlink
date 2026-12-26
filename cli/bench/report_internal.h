@@ -115,8 +115,6 @@ struct AggregatedCase final {
   MetricSummary cpu_usage;
   MetricSummary memory_usage;
 
-  bool has_success() const noexcept;
-
   bool all_success() const noexcept;
 };
 

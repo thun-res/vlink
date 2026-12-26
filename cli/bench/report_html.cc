@@ -976,21 +976,6 @@ double normalize_optional_lower_score(bool valid, double value, const std::vecto
   return valid ? normalize_lower_score(value, peers) : 0.0;
 }
 
-double normalize_optional_lower_score_floored(bool valid, double value, const std::vector<double>& peers,
-                                              double floor_value) {
-  if (!valid) {
-    return 0.0;
-  }
-
-  std::vector<double> floored_peers;
-  floored_peers.reserve(peers.size());
-  for (double peer : peers) {
-    floored_peers.push_back(std::max(peer, floor_value));
-  }
-
-  return normalize_lower_score(std::max(value, floor_value), floored_peers);
-}
-
 double compute_repeat_success_ratio(size_t success_count, size_t sample_count) {
   if (sample_count == 0) {
     return 0.0;
@@ -2452,32 +2437,6 @@ struct TransportSummary final {
   std::string confidence{"high"};
 };
 
-inline int confidence_severity(const std::string& label) {
-  if (label == "unknown") {
-    return 4;
-  }
-
-  if (label == "noisy") {
-    return 3;
-  }
-
-  if (label == "solo") {
-    return 2;
-  }
-
-  if (label == "medium") {
-    return 1;
-  }
-
-  return 0;
-}
-
-inline void merge_confidence_label(std::string& target, const std::string& candidate) {
-  if (target.empty() || confidence_severity(candidate) > confidence_severity(target)) {
-    target = candidate.empty() ? "unknown" : candidate;
-  }
-}
-
 inline std::vector<TransportSummary> summarize_by_endpoint(const std::vector<AggregatedCase>& items,
                                                            const std::set<Bench::Suite>* suite_filter = nullptr) {
   std::map<std::string, TransportSummary> agg;
@@ -2881,9 +2840,9 @@ inline std::string build_metric_heatmap_block(const std::vector<AggregatedCase>&
     for (size_t sz : sizes_set) {
       struct ColRow final {
         std::string endpoint;
-        double p50;
-        double p90;
-        double p99;
+        double p50{0.0};
+        double p90{0.0};
+        double p99{0.0};
       };
 
       std::vector<ColRow> rows;

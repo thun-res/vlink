@@ -454,19 +454,6 @@ int64_t plan_case_estimate_ms(const Bench::Scenario& scenario) {
   return total;
 }
 
-int64_t plan_remaining_ms(const std::vector<Bench::Scenario>& scenarios, size_t from_index) {
-  int64_t total = 0;
-  for (size_t i = from_index; i < scenarios.size(); ++i) {
-    total += plan_case_estimate_ms(scenarios[i]);
-
-    if (i + 1 < scenarios.size()) {
-      total += kRunCooldownMs;
-    }
-  }
-
-  return total;
-}
-
 std::string make_run_eta_line(size_t done, size_t total, int64_t elapsed_ms, int64_t plan_left_ms, bool include_avg) {
   std::string line;
   line.reserve(96);
@@ -757,11 +744,11 @@ class ProgressTicker final {
   void stop() noexcept;
 
  private:
-  bool enabled_;
-  int warmup_ms_;
-  int duration_ms_;
-  int drain_ms_;
-  uint64_t start_ns_;
+  bool enabled_{false};
+  int warmup_ms_{0};
+  int duration_ms_{0};
+  int drain_ms_{0};
+  uint64_t start_ns_{0U};
   std::unique_ptr<MessageLoop> loop_;
   std::unique_ptr<Timer> timer_;
   std::atomic_bool stopped_{false};
@@ -3471,13 +3458,6 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
       options.latency_rates_explicit ? latency_rates : pick_tail_values(latency_rates, 1);
   const int latency_floor_rate = latency_rates.empty() ? 0 : latency_rates.front();
   const auto& effective_burst_messages = options.burst_messages_explicit ? options.burst_messages : burst_messages;
-  const std::vector<Bench::PayloadKind> transport_payloads =
-      !options.payloads.empty()
-          ? options.payloads
-          : std::vector<Bench::PayloadKind>{Bench::kBytesPayload, Bench::kStringPayload, Bench::kRawDataPayload};
-  const std::vector<Bench::PayloadKind> topology_payloads =
-      !options.payloads.empty() ? options.payloads
-                                : std::vector<Bench::PayloadKind>{Bench::kBytesPayload, Bench::kRawDataPayload};
   const std::vector<Bench::PayloadKind> serialization_payloads =
       options.payloads_explicit
           ? options.payloads
@@ -3560,12 +3540,10 @@ std::vector<Bench::Scenario> expand_scenarios(const Bench::RunOptions& options) 
       continue;
     }
 
-    const auto& suite_payloads = suite == Bench::kTopologySuite ? topology_payloads : transport_payloads;
-
     for (auto mode : modes) {
       for (const auto& url : urls) {
         for (const auto& qos_profile : qos_profiles) {
-          for (auto payload : suite_payloads) {
+          for (auto payload : options.payloads) {
             if (suite == Bench::kThroughputSuite) {
               if (enable_max_rate) {
                 for (auto payload_size : payload_sizes) {
@@ -3987,7 +3965,7 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
   bool intra_rewritten_logged = false;
   bool intra_skipped_logged = false;
   bool someip_size_logged = false;
-  for (const auto& scenario : scenarios) {
+  for (auto& scenario : scenarios) {
     const auto transport = get_transport_from_url(scenario.url);
 
     if (scenario.suite != kSerializationSuite && transport == "someip" &&
@@ -4027,20 +4005,16 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
         continue;
       }
 
-      Scenario rewritten = scenario;
-      rewritten.mode = kLocalDirectMode;
-      runnable_scenarios.emplace_back(std::move(rewritten));
+      scenario.mode = kLocalDirectMode;
 
       if (!intra_rewritten_logged) {
         result.skip_messages.emplace_back(
             "intra:// process-mode scenarios rewritten to local-direct (intra is in-process only)");
         intra_rewritten_logged = true;
       }
-
-      continue;
     }
 
-    runnable_scenarios.emplace_back(scenario);
+    runnable_scenarios.emplace_back(std::move(scenario));
   }
 
   result.skipped_case_count = skipped_count;
@@ -4072,11 +4046,15 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
 
   result.scenarios.reserve(runnable_scenarios.size());
 
-  {
-    const int64_t initial_plan_ms = plan_remaining_ms(runnable_scenarios, 0);
-    print_run_line(make_run_eta_line(0, runnable_scenarios.size(), 0, initial_plan_ms, false),
-                   color ? kRunStyleDim : nullptr);
+  int64_t plan_left_ms = 0;
+
+  for (const auto& scenario : runnable_scenarios) {
+    plan_left_ms += plan_case_estimate_ms(scenario) + kRunCooldownMs;
   }
+
+  plan_left_ms -= kRunCooldownMs;
+  print_run_line(make_run_eta_line(0, runnable_scenarios.size(), 0, plan_left_ms, false),
+                 color ? kRunStyleDim : nullptr);
 
   ElapsedTimer total_elapsed(ElapsedTimer::kMilli);
   total_elapsed.start();
@@ -4126,14 +4104,14 @@ bool Bench::run(const RunOptions& options, Result& result, std::string& error) {
     result.scenarios.emplace_back(std::move(scenario_result));
 
     const auto wall_elapsed_ms = total_elapsed.get();
-    const int64_t plan_left_ms = index < runnable_scenarios.size() ? plan_remaining_ms(runnable_scenarios, index) : 0;
+    plan_left_ms -= plan_case_estimate_ms(scenario) + (index < runnable_scenarios.size() ? kRunCooldownMs : 0);
     print_run_line(make_run_eta_line(index, runnable_scenarios.size(), wall_elapsed_ms, plan_left_ms, true),
                    color ? kRunStyleDim : nullptr);
 
     if (index < runnable_scenarios.size()) {
       std::string cooldown_error;
 
-      if (!sleep_for_or_stop(std::chrono::milliseconds(200), cooldown_error) && !cooldown_error.empty()) {
+      if (!sleep_for_or_stop(std::chrono::milliseconds(kRunCooldownMs), cooldown_error) && !cooldown_error.empty()) {
         error = std::move(cooldown_error);
         return false;
       }

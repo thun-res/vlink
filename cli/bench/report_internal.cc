@@ -62,8 +62,6 @@ double MetricSummary::average() const noexcept {
 }
 
 // AggregatedCase
-bool AggregatedCase::has_success() const noexcept { return success_count > 0; }
-
 bool AggregatedCase::all_success() const noexcept {
   return success_count > 0 && failure_count == 0 && latency_samples_dropped == 0;
 }
@@ -301,21 +299,21 @@ std::vector<AggregatedCase> aggregate_cases(const Bench::Result& result) {
 
   {
     struct ScoreGroupKey final {
-      int suite;
-      int mode;
-      int payload;
-      size_t payload_size;
-      int rate_hz;
-      int deployment_layer;
-      int topology;
-      int publishers;
-      int subscribers;
-      int rate_pattern;
-      int burst_messages;
-      int subscriber_sleep_us;
-      int warmup_ms;
-      int duration_ms;
-      int drain_ms;
+      int suite{0};
+      int mode{0};
+      int payload{0};
+      size_t payload_size{0U};
+      int rate_hz{0};
+      int deployment_layer{0};
+      int topology{0};
+      int publishers{0};
+      int subscribers{0};
+      int rate_pattern{0};
+      int burst_messages{0};
+      int subscriber_sleep_us{0};
+      int warmup_ms{0};
+      int duration_ms{0};
+      int drain_ms{0};
 
       bool operator<(const ScoreGroupKey& o) const {
         return std::tie(suite, mode, payload, payload_size, rate_hz, deployment_layer, topology, publishers,

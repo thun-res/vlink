@@ -32,8 +32,8 @@ namespace vlink::bench::report {
 
 struct ScoreConfig final {
   struct SuiteSortWeights final {
-    double speed;
-    double capacity;
+    double speed{0.0};
+    double capacity{0.0};
   };
 
   SuiteSortWeights latency_suite_sort{0.96, 0.04};
