@@ -132,27 +132,6 @@ TEST_SUITE("extension-SchemaPluginInterface") {
     CHECK(vi.tag.empty());
     CHECK(vi.commit_id.empty());
   }
-
-  TEST_CASE("VersionInfo fields are independently assignable") {
-    SchemaPluginInterface::VersionInfo vi;
-    vi.name = "TestPlugin";
-    vi.version = "1.0.0";
-    vi.timestamp = "2026-01-01";
-    vi.tag = "v1.0.0";
-    vi.commit_id = "abc123";
-    CHECK_EQ(vi.name, "TestPlugin");
-    CHECK_EQ(vi.version, "1.0.0");
-    CHECK_EQ(vi.timestamp, "2026-01-01");
-    CHECK_EQ(vi.tag, "v1.0.0");
-    CHECK_EQ(vi.commit_id, "abc123");
-  }
-
-  TEST_CASE("concrete plugin returns version info from get_version_info") {
-    TestSchemaPlugin plugin;
-    auto vi = plugin.get_version_info();
-    CHECK_EQ(vi.name, "TestSchemaPlugin");
-    CHECK_EQ(vi.version, "1.0.0");
-  }
 }
 
 TEST_SUITE("extension-SchemaPluginManager") {
@@ -207,13 +186,6 @@ TEST_SUITE("extension-SchemaPluginManager") {
       CHECK_EQ(child.get_exit_code(), 0);
     }
   }
-
-#if defined(VLINK_TEST_SUPPORT_PROTOBUF)
-  TEST_CASE("manager is accessible when protobuf support is enabled") {
-    SchemaPluginManager& mgr = SchemaPluginManager::get();
-    (void)mgr.is_valid();
-  }
-#endif  // VLINK_TEST_SUPPORT_PROTOBUF
 }
 
 #if !defined(_WIN32) && !defined(__CYGWIN__) && defined(VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF) && \

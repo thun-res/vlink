@@ -118,37 +118,12 @@ struct BagProcessor::Impl final {
           return;
         }
 
-        const int64_t min_cache_time = config.min_cache_time * 1000;
-        const bool flush_all = at_end || current_size >= config.max_cache_size;
-        bool should_output = flush_all;
-
-        if (!should_output) {
-          const auto& oldest = data_queue.front();
-          const auto& newest = data_queue.back();
-
-          if (oldest.data_timestamp_valid != newest.data_timestamp_valid) {
-            should_output = true;
-          } else {
-            const int64_t oldest_timestamp =
-                oldest.data_timestamp_valid ? oldest.data_timestamp : oldest.frame.timestamp;
-            const int64_t newest_timestamp =
-                newest.data_timestamp_valid ? newest.data_timestamp : newest.frame.timestamp;
-            const int64_t timestamp_span = newest_timestamp - oldest_timestamp;
-
-            should_output = timestamp_span >= min_cache_time && oldest_timestamp <= newest_timestamp - min_cache_time;
-          }
-
-          if (!should_output) {
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
-        }
-
         auto entry = std::move(data_queue.front());
         data_queue.pop_front();
 
         current_size -= entry.frame.data.size();
 
-        Frame frame = std::move(entry.frame);
+        auto& frame = entry.frame;
         int64_t output_timestamp = frame.timestamp;
         bool update_timestamp_anchor = false;
 

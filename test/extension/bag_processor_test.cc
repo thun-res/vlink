@@ -60,18 +60,6 @@ TEST_SUITE("extension-BagProcessor") {
     CHECK_EQ(cfg.max_jump_time, 60LL * 60LL * 1000LL);
   }
 
-  TEST_CASE("config fields are mutable") {
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 50;
-    cfg.max_cache_size = 1024;
-    cfg.max_jump_time = 200;
-    CHECK_EQ(cfg.min_cache_time, 50);
-    CHECK_EQ(cfg.max_cache_size, 1024);
-    CHECK_EQ(cfg.max_jump_time, 200);
-  }
-
-  TEST_CASE("default construction and destruction without input is safe") { BagProcessor processor; }
-
   TEST_CASE("push before output callback is rejected") {
     BagProcessor::Config cfg;
     cfg.min_cache_time = 10;

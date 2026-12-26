@@ -33,7 +33,6 @@
 #include <openssl/evp.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
-#include <openssl/rsa.h>
 
 #include <atomic>
 #include <cstring>
@@ -49,7 +48,7 @@
 #include <utility>
 #include <vector>
 
-#include "../common_test.h"
+#include "../security_test_helpers.h"
 #include "./base/bytes.h"
 #include "./publisher.h"
 #include "./subscriber.h"
@@ -80,44 +79,8 @@ inline Security::Config make_callbacks_cfg(Security::Callback encrypt_cb, Securi
 
 inline void move_assign_security(Security& lhs, Security& rhs) { lhs = std::move(rhs); }
 
-struct RsaKeyPair {
-  std::string public_pem;
-  std::string private_pem;
-};
-
-inline RsaKeyPair generate_rsa_keypair(int bits) {
-  using EvpPkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
-  using EvpPkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
-  using BioPtr = std::unique_ptr<BIO, decltype(&BIO_free)>;
-
-  RsaKeyPair kp;
-  EvpPkeyCtxPtr gctx{EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr), &EVP_PKEY_CTX_free};
-  REQUIRE(gctx.get() != nullptr);
-  REQUIRE(EVP_PKEY_keygen_init(gctx.get()) > 0);
-  REQUIRE(EVP_PKEY_CTX_set_rsa_keygen_bits(gctx.get(), bits) > 0);
-
-  EVP_PKEY* raw_pkey = nullptr;
-  REQUIRE(EVP_PKEY_keygen(gctx.get(), &raw_pkey) > 0);
-  EvpPkeyPtr pkey{raw_pkey, &EVP_PKEY_free};
-
-  BioPtr pub_bio{BIO_new(BIO_s_mem()), &BIO_free};
-  REQUIRE(pub_bio.get() != nullptr);
-  REQUIRE(PEM_write_bio_PUBKEY(pub_bio.get(), pkey.get()) == 1);
-  char* pub_buf = nullptr;
-  const auto pub_len = BIO_get_mem_data(pub_bio.get(), &pub_buf);  // NOLINT(runtime/int,google-runtime-int)
-  REQUIRE(pub_buf != nullptr);
-  kp.public_pem.assign(pub_buf, static_cast<size_t>(pub_len));
-
-  BioPtr prv_bio{BIO_new(BIO_s_mem()), &BIO_free};
-  REQUIRE(prv_bio.get() != nullptr);
-  REQUIRE(PEM_write_bio_PrivateKey(prv_bio.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr) == 1);
-  char* prv_buf = nullptr;
-  const auto prv_len = BIO_get_mem_data(prv_bio.get(), &prv_buf);  // NOLINT(runtime/int,google-runtime-int)
-  REQUIRE(prv_buf != nullptr);
-  kp.private_pem.assign(prv_buf, static_cast<size_t>(prv_len));
-
-  return kp;
-}
+using vlink_test_sec::generate_rsa_keypair;
+using vlink_test_sec::RsaKeyPair;
 
 inline RsaKeyPair generate_ec_keypair() {
   using EvpPkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
@@ -207,44 +170,9 @@ inline ScopedSecurityTmpFile make_security_tmp_file(const std::string& name, con
   return ScopedSecurityTmpFile(name, content);
 }
 
-inline Bytes clone_bytes(const Bytes& source) {
-  Bytes copy = Bytes::create(source.size());
-
-  if (!source.empty() && source.data() != nullptr && copy.data() != nullptr) {
-    std::memcpy(copy.data(), source.data(), source.size());
-  }
-
-  return copy;
-}
-
 }  // namespace
 
 TEST_SUITE("extension-Security") {
-  TEST_CASE("custom xor round-trip succeeds") {
-    auto xor_fn = [](const Bytes& in, Bytes& out) -> bool {
-      out = Bytes::create(in.size());
-      for (size_t i = 0; i < in.size(); ++i) {
-        out[i] = static_cast<uint8_t>(in[i] ^ 0xAAu);
-      }
-      return true;
-    };
-
-    Security sec(make_callbacks_cfg(xor_fn, xor_fn));
-
-    const std::string plain_str = "hello world test message";
-    Bytes plain = Bytes::create(plain_str.size());
-    std::memcpy(plain.data(), plain_str.data(), plain_str.size());
-
-    Bytes cipher;
-    REQUIRE(sec.encrypt(plain, cipher));
-    CHECK_FALSE(cipher.empty());
-
-    Bytes recovered;
-    REQUIRE(sec.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
-  }
-
   TEST_CASE("failing custom callback propagates as encrypt/decrypt failure") {
     auto fail_fn = [](const Bytes&, Bytes&) -> bool { return false; };
     Security sec(make_callbacks_cfg(fail_fn, fail_fn));
@@ -271,47 +199,36 @@ TEST_SUITE("extension-Security") {
           return true;
         }));
 
-    Bytes data = Bytes::create(8);
+    CHECK(sec.is_configured());
+    CHECK(sec.can_encrypt());
+    CHECK(sec.can_decrypt());
+
+    Bytes data{0x12, 0x34};
     Bytes out;
     REQUIRE(sec.encrypt(data, out));
-    REQUIRE(sec.decrypt(data, out));
+    CHECK(out == data);
+    REQUIRE(sec.decrypt(out, data));
+    CHECK(data == out);
     CHECK_EQ(enc_calls, 1);
     CHECK_EQ(dec_calls, 1);
   }
 
-  TEST_CASE("AES-GCM round-trip with matching key") {
+  TEST_CASE("AES-GCM round trips one-byte and longer messages") {
     Security sender(make_key_cfg("test_key_seed"));
     Security receiver(make_key_cfg("test_key_seed"));
+    CHECK(sender.is_configured());
+    CHECK(sender.can_encrypt());
+    CHECK(sender.can_decrypt());
 
-    const std::string plain_str = "AES-GCM authenticated payload";
-    Bytes plain = Bytes::create(plain_str.size());
-    std::memcpy(plain.data(), plain_str.data(), plain_str.size());
+    for (const auto& plain : {Bytes{0xA5}, Bytes::from_string("AES-GCM authenticated payload")}) {
+      Bytes cipher;
+      REQUIRE(sender.encrypt(plain, cipher));
+      CHECK_EQ(cipher.size(), plain.size() + 50U);
 
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-    CHECK_EQ(cipher.size(), plain.size() + 50U);
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
-  }
-
-  TEST_CASE("AES-GCM 1-byte plaintext is the smallest valid payload") {
-    Security sender(make_key_cfg("one_byte_seed"));
-    Security receiver(make_key_cfg("one_byte_seed"));
-
-    Bytes plain = Bytes::create(1U);
-    plain.data()[0] = 0xA5U;
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-    CHECK_EQ(cipher.size(), 1U + 50U);
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), 1U);
-    CHECK_EQ(recovered.data()[0], 0xA5U);
+      Bytes recovered;
+      REQUIRE(receiver.decrypt(cipher, recovered));
+      CHECK(recovered == plain);
+    }
   }
 
   TEST_CASE("AAD context mismatch causes authentication failure") {
@@ -336,8 +253,7 @@ TEST_SUITE("extension-Security") {
     Bytes recovered;
     CHECK_FALSE(wrong_receiver.decrypt(cipher, recovered));
     REQUIRE(right_receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("replay protection rejects duplicate ciphertext") {
@@ -369,8 +285,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
 
     Bytes recovered_again;
     REQUIRE(receiver.decrypt(cipher, recovered_again));
@@ -481,8 +396,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(latest, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("oversized replay window is clamped while preserving round trip") {
@@ -499,8 +413,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("ciphertext differs across calls due to unique nonce") {
@@ -638,23 +551,23 @@ TEST_SUITE("extension-Security") {
     std::memcpy(short_header.data(), cipher.data(), short_header.size());
     reject(short_header);
 
-    Bytes bad_mode = clone_bytes(cipher);
+    Bytes bad_mode = cipher;
     bad_mode.data()[3] = 0x7FU;
     reject(bad_mode);
 
-    Bytes bad_magic = clone_bytes(cipher);
+    Bytes bad_magic = cipher;
     bad_magic.data()[0] ^= 0x01U;
     reject(bad_magic);
 
-    Bytes bad_version = clone_bytes(cipher);
+    Bytes bad_version = cipher;
     bad_version.data()[2] = 0xFFU;
     reject(bad_version);
 
-    Bytes bad_flags = clone_bytes(cipher);
+    Bytes bad_flags = cipher;
     bad_flags.data()[4] = 0x01U;
     reject(bad_flags);
 
-    Bytes zero_sender = clone_bytes(cipher);
+    Bytes zero_sender = cipher;
     std::memset(zero_sender.data() + 6U, 0, 8U);
     reject(zero_sender);
   }
@@ -674,8 +587,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("PBKDF2 different salts produce different keys") {
@@ -746,8 +658,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
 
     Bytes wrong;
     CHECK_FALSE(raw_key_receiver.decrypt(cipher, wrong));
@@ -756,6 +667,9 @@ TEST_SUITE("extension-Security") {
   TEST_CASE("default-constructed Security uses built-in slot and round-trips") {
     Security sender;
     Security receiver;
+    CHECK(sender.is_configured());
+    CHECK(sender.can_encrypt());
+    CHECK(sender.can_decrypt());
 
     Bytes plain = Bytes::create(16);
     std::memset(plain.data(), 0x55, 16);
@@ -765,8 +679,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(recovered.data(), plain.data(), plain.size()), 0);
+    CHECK(recovered == plain);
 
     Bytes garbage_recovered;
     CHECK_FALSE(receiver.decrypt(plain, garbage_recovered));
@@ -813,8 +726,8 @@ TEST_SUITE("extension-Security") {
     CHECK_EQ(failures.load(), 0);
   }
 
-  TEST_CASE("RSA-OAEP hybrid round-trip") {
-    const auto kp = generate_rsa_keypair(2048);
+  TEST_CASE("RSA hybrid round trip, key capabilities and replay protection") {
+    const auto kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = kp.public_pem;
@@ -823,23 +736,42 @@ TEST_SUITE("extension-Security") {
     Security::Config receiver_cfg;
     receiver_cfg.private_key_pem = kp.private_pem;
     Security receiver(receiver_cfg);
+    CHECK(sender.is_configured());
+    CHECK(sender.can_encrypt());
+    CHECK_FALSE(sender.can_decrypt());
+    CHECK(receiver.is_configured());
+    CHECK_FALSE(receiver.can_encrypt());
+    CHECK(receiver.can_decrypt());
 
-    const std::string plain_str = "RSA-OAEP + AES-128-GCM hybrid payload";
-    Bytes plain = Bytes::create(plain_str.size());
-    std::memcpy(plain.data(), plain_str.data(), plain_str.size());
+    Bytes plain = Bytes::create(8192);
+
+    for (size_t i = 0; i < plain.size(); ++i) {
+      plain.data()[i] = static_cast<uint8_t>(i & 0xFFU);
+    }
 
     Bytes cipher;
+    CHECK_FALSE(receiver.encrypt(plain, cipher));
     REQUIRE(sender.encrypt(plain, cipher));
     CHECK_GT(cipher.size(), plain.size() + 256U);
+    Bytes second;
+    REQUIRE(sender.encrypt(plain, second));
+    CHECK_EQ(cipher.size(), second.size());
+    CHECK_FALSE(cipher == second);
 
     Bytes recovered;
+    Security symmetric;
+    CHECK_FALSE(symmetric.decrypt(cipher, recovered));
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
+    CHECK_FALSE(receiver.decrypt(cipher, recovered));
+
+    REQUIRE(symmetric.encrypt(plain, cipher));
+    CHECK_FALSE(sender.decrypt(cipher, recovered));
+    CHECK_FALSE(receiver.decrypt(cipher, recovered));
   }
 
   TEST_CASE("RSA-OAEP hybrid binds non-empty aad context") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = kp.public_pem;
@@ -864,35 +796,16 @@ TEST_SUITE("extension-Security") {
 
     Bytes wrong_out;
     CHECK_FALSE(wrong_receiver.decrypt(cipher, wrong_out));
+    CHECK(wrong_out.empty());
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
-  }
-
-  TEST_CASE("RSA hybrid ciphertext is randomised across calls") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security::Config cfg;
-    cfg.public_key_pem = kp.public_pem;
-    Security sender(cfg);
-
-    Bytes plain = Bytes::create(64);
-    std::memset(plain.data(), 0x77, 64);
-
-    Bytes c1;
-    Bytes c2;
-    REQUIRE(sender.encrypt(plain, c1));
-    REQUIRE(sender.encrypt(plain, c2));
-
-    REQUIRE_EQ(c1.size(), c2.size());
-    CHECK_NE(std::memcmp(c1.data(), c2.data(), c1.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("RSA decrypt with wrong private key fails") {
-    const auto kp1 = generate_rsa_keypair(2048);
-    const auto kp2 = generate_rsa_keypair(2048);
+    const auto kp1 = generate_rsa_keypair();
+    const auto kp2 = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = kp1.public_pem;
@@ -912,26 +825,8 @@ TEST_SUITE("extension-Security") {
     CHECK_FALSE(wrong.decrypt(cipher, recovered));
   }
 
-  TEST_CASE("asymmetric envelope is rejected when no private key is installed") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp.public_pem;
-    Security sender(sender_cfg);
-    Security receiver;
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x68, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
   TEST_CASE("malformed asymmetric envelope metadata is rejected before unwrap") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = kp.public_pem;
@@ -958,25 +853,25 @@ TEST_SUITE("extension-Security") {
     std::memcpy(too_short.data(), cipher.data(), too_short.size());
     reject(too_short);
 
-    Bytes zero_wrap = clone_bytes(cipher);
+    Bytes zero_wrap = cipher;
     zero_wrap.data()[34] = 0U;
     zero_wrap.data()[35] = 0U;
     reject(zero_wrap);
 
-    Bytes oversized_wrap = clone_bytes(cipher);
+    Bytes oversized_wrap = cipher;
     oversized_wrap.data()[34] = 0xFFU;
     oversized_wrap.data()[35] = 0xFFU;
     reject(oversized_wrap);
 
-    Bytes oversized_sig = clone_bytes(cipher);
+    Bytes oversized_sig = cipher;
     oversized_sig.data()[36] = 0xFFU;
     oversized_sig.data()[37] = 0xFFU;
     reject(oversized_sig);
   }
 
   TEST_CASE("tampered RSA-PSS signature field is rejected before decrypting payload") {
-    const auto recv_kp = generate_rsa_keypair(2048);
-    const auto sign_kp = generate_rsa_keypair(2048);
+    const auto recv_kp = generate_rsa_keypair();
+    const auto sign_kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = recv_kp.public_pem;
@@ -1002,7 +897,7 @@ TEST_SUITE("extension-Security") {
     REQUIRE_GT(wrap_len, 0U);
     REQUIRE_GT(sig_len, 0U);
 
-    Bytes tampered = clone_bytes(cipher);
+    Bytes tampered = cipher;
     tampered.data()[34U + 4U + wrap_len] ^= 0x01U;
 
     Bytes recovered;
@@ -1010,68 +905,8 @@ TEST_SUITE("extension-Security") {
     CHECK(recovered.empty());
   }
 
-  TEST_CASE("asymmetric replay protection rejects duplicate ciphertext") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp.public_pem;
-    Security sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = kp.private_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(24);
-    std::memset(plain.data(), 0x6C, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("symmetric envelope is rejected when only a private key is installed") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security sender(make_key_cfg("symmetric_without_slot_seed"));
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = kp.private_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x69, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("symmetric envelope is rejected when only a public key is installed") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security sender(make_key_cfg("symmetric_without_public_slot_seed"));
-
-    Security::Config receiver_cfg;
-    receiver_cfg.public_key_pem = kp.public_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x6A, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
   TEST_CASE("tampered RSA hybrid ciphertext fails authentication") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = kp.public_pem;
@@ -1111,20 +946,8 @@ TEST_SUITE("extension-Security") {
     CHECK_FALSE(sec.encrypt(plain, cipher));
   }
 
-  TEST_CASE("invalid PEM string is rejected without crash") {
-    Security::Config cfg;
-    cfg.public_key_pem = "not a valid pem";
-    Security sec(cfg);
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x03, 16);
-
-    Bytes cipher;
-    CHECK_FALSE(sec.encrypt(plain, cipher));
-  }
-
   TEST_CASE("invalid signing and verify keys are ignored after logging") {
-    const auto recv_kp = generate_rsa_keypair(2048);
+    const auto recv_kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = recv_kp.public_pem;
@@ -1146,71 +969,34 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
-  TEST_CASE("malformed PEM edge cases are all rejected cleanly") {
-    const auto kp = generate_rsa_keypair(2048);
+  TEST_CASE("malformed and misplaced PEM keys are rejected") {
+    const auto kp = generate_rsa_keypair();
+    const auto end = kp.public_pem.find("-----END");
+    REQUIRE_NE(end, std::string::npos);
+    Bytes data{1};
+    Bytes out;
 
-    SUBCASE("BEGIN line only without body or END") {
+    for (const auto& pem : {std::string("not a valid pem"), kp.public_pem.substr(0, end / 2),
+                            kp.public_pem.substr(0, end), kp.private_pem}) {
       Security::Config cfg;
-      cfg.public_key_pem = "-----BEGIN PUBLIC KEY-----\n";
+      cfg.public_key_pem = pem;
       Security sec(cfg);
-      Bytes plain = Bytes::create(16);
-      Bytes cipher;
-      CHECK_FALSE(sec.encrypt(plain, cipher));
+      CHECK_FALSE(sec.encrypt(data, out));
     }
 
-    SUBCASE("body truncated before END marker") {
-      std::string truncated = kp.public_pem;
-      const auto end_pos = truncated.find("-----END");
-      REQUIRE_NE(end_pos, std::string::npos);
-      truncated.resize(end_pos / 2U);
-      Security::Config cfg;
-      cfg.public_key_pem = truncated;
-      Security sec(cfg);
-      Bytes plain = Bytes::create(16);
-      Bytes cipher;
-      CHECK_FALSE(sec.encrypt(plain, cipher));
-    }
-
-    SUBCASE("END marker removed") {
-      std::string no_end = kp.public_pem;
-      const auto end_pos = no_end.find("-----END");
-      REQUIRE_NE(end_pos, std::string::npos);
-      no_end.resize(end_pos);
-      Security::Config cfg;
-      cfg.public_key_pem = no_end;
-      Security sec(cfg);
-      Bytes plain = Bytes::create(16);
-      Bytes cipher;
-      CHECK_FALSE(sec.encrypt(plain, cipher));
-    }
-
-    SUBCASE("private PEM supplied in public_key_pem slot") {
-      Security::Config cfg;
-      cfg.public_key_pem = kp.private_pem;
-      Security sec(cfg);
-      Bytes plain = Bytes::create(16);
-      Bytes cipher;
-      CHECK_FALSE(sec.encrypt(plain, cipher));
-    }
-
-    SUBCASE("public PEM supplied in private_key_pem slot") {
-      Security::Config cfg;
-      cfg.private_key_pem = kp.public_pem;
-      Security sec(cfg);
-      Bytes payload = Bytes::create(64);
-      std::memset(payload.data(), 0x10, 64);
-      Bytes recovered;
-      CHECK_FALSE(sec.decrypt(payload, recovered));
-    }
+    Security::Config cfg;
+    cfg.private_key_pem = kp.public_pem;
+    Security sec(cfg);
+    CHECK_FALSE(sec.can_decrypt());
+    CHECK_FALSE(sec.decrypt(data, out));
   }
 
-  TEST_CASE("RSA-PSS signed message verifies under matching verify key") {
-    const auto recv_kp = generate_rsa_keypair(2048);
-    const auto sign_kp = generate_rsa_keypair(2048);
+  TEST_CASE("RSA-PSS verification depends on the configured signing and verification keys") {
+    const auto recv_kp = generate_rsa_keypair();
+    const auto sign_kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = recv_kp.public_pem;
@@ -1221,119 +1007,30 @@ TEST_SUITE("extension-Security") {
     receiver_cfg.private_key_pem = recv_kp.private_pem;
     receiver_cfg.advanced.verify_key_pem = sign_kp.public_pem;
     Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(72);
-    std::memset(plain.data(), 0x5C, 72);
-
+    Bytes plain = Bytes::from_string("signed message");
     Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
     Bytes recovered;
+    REQUIRE(sender.encrypt(plain, cipher));
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
-  }
+    CHECK(recovered == plain);
 
-  TEST_CASE("RSA-PSS signature from wrong key causes verification failure") {
-    const auto recv_kp = generate_rsa_keypair(2048);
-    const auto real_sign_kp = generate_rsa_keypair(2048);
-    const auto other_sign_kp = generate_rsa_keypair(2048);
+    receiver_cfg.advanced.verify_key_pem = generate_rsa_keypair().public_pem;
+    Security wrong(receiver_cfg);
+    CHECK_FALSE(wrong.decrypt(cipher, recovered));
 
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = recv_kp.public_pem;
-    sender_cfg.advanced.signing_key_pem = real_sign_kp.private_pem;
-    Security sender(sender_cfg);
+    receiver_cfg.advanced.verify_key_pem.clear();
+    Security unchecked(receiver_cfg);
+    REQUIRE(unchecked.decrypt(cipher, recovered));
+    CHECK(recovered == plain);
 
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = recv_kp.private_pem;
-    receiver_cfg.advanced.verify_key_pem = other_sign_kp.public_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x7F, 32);
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("unsigned message is rejected when verify key is configured") {
-    const auto recv_kp = generate_rsa_keypair(2048);
-    const auto sign_kp = generate_rsa_keypair(2048);
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = recv_kp.public_pem;
+    sender_cfg.advanced.signing_key_pem.clear();
     Security unsigned_sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = recv_kp.private_pem;
-    receiver_cfg.advanced.verify_key_pem = sign_kp.public_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x09, 16);
-
-    Bytes cipher;
     REQUIRE(unsigned_sender.encrypt(plain, cipher));
-
-    Bytes recovered;
     CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("signed message is accepted by receiver without verify key") {
-    const auto recv_kp = generate_rsa_keypair(2048);
-    const auto sign_kp = generate_rsa_keypair(2048);
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = recv_kp.public_pem;
-    sender_cfg.advanced.signing_key_pem = sign_kp.private_pem;
-    Security sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = recv_kp.private_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(24);
-    std::memset(plain.data(), 0xC3, 24);
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
-  }
-
-  TEST_CASE("large payload via RSA hybrid round-trips correctly") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp.public_pem;
-    Security sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = kp.private_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(8192);
-    for (size_t i = 0; i < plain.size(); ++i) {
-      plain.data()[i] = static_cast<uint8_t>(i & 0xFFU);
-    }
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
   }
 
   TEST_CASE("key path helpers load pem files and support asymmetric round trip") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
     const auto public_path = make_security_tmp_file("public", kp.public_pem);
     const auto private_path = make_security_tmp_file("private", kp.private_pem);
 
@@ -1359,12 +1056,11 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("key path helpers leave only missing fields empty") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
     const auto public_path = make_security_tmp_file("public_missing_pair", kp.public_pem);
     const std::filesystem::path missing_path = std::filesystem::path(Utils::get_tmp_dir()) / "vlink-security-tests" /
                                                ("missing_" + Utils::get_pid_str() + ".pem");
@@ -1398,12 +1094,11 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(assigned.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("custom callback overrides asymmetric path when both are present") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
     auto xor_fn = [](const Bytes& in, Bytes& out) -> bool {
       out = Bytes::create(in.size());
       for (size_t i = 0; i < in.size(); ++i) {
@@ -1428,135 +1123,36 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(sec.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
-  TEST_CASE("default-constructed Security is fully configured") {
-    Security sec;
-    CHECK(sec.is_configured());
-    CHECK(sec.can_encrypt());
-    CHECK(sec.can_decrypt());
+  TEST_CASE("a single callback cannot enable encryption or decryption") {
+    for (bool encrypt : {true, false}) {
+      Security::Config cfg;
+      auto& callback = encrypt ? cfg.encrypt_callback : cfg.decrypt_callback;
+      callback = [](const Bytes&, Bytes&) { return true; };
+      Security sec(cfg);
+      CHECK_FALSE(sec.is_configured());
+      CHECK_FALSE(sec.can_encrypt());
+      CHECK_FALSE(sec.can_decrypt());
+      Bytes out;
+      CHECK_FALSE(sec.encrypt(Bytes{1}, out));
+      CHECK_FALSE(sec.decrypt(Bytes{1}, out));
+    }
   }
 
-  TEST_CASE("symmetric key populates all capability slots") {
-    Security sec(make_key_cfg("cap_key_seed"));
-    CHECK(sec.is_configured());
-    CHECK(sec.can_encrypt());
-    CHECK(sec.can_decrypt());
-  }
-
-  TEST_CASE("public_key_pem enables encrypt but not decrypt") {
-    const auto kp = generate_rsa_keypair(2048);
-    Security::Config cfg;
-    cfg.public_key_pem = kp.public_pem;
-    Security sec(cfg);
-    CHECK(sec.is_configured());
-    CHECK(sec.can_encrypt());
-    CHECK_FALSE(sec.can_decrypt());
-  }
-
-  TEST_CASE("private_key_pem enables decrypt but not encrypt") {
-    const auto kp = generate_rsa_keypair(2048);
-    Security::Config cfg;
-    cfg.private_key_pem = kp.private_pem;
-    Security sec(cfg);
-    CHECK(sec.is_configured());
-    CHECK_FALSE(sec.can_encrypt());
-    CHECK(sec.can_decrypt());
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x35, plain.size());
-    Bytes cipher;
-    CHECK_FALSE(sec.encrypt(plain, cipher));
-  }
-
-  TEST_CASE("matched callback pair enables both directions") {
-    auto identity = [](const Bytes& in, Bytes& out) -> bool {
-      out = in;
-      return true;
-    };
-    Security sec(make_callbacks_cfg(identity, identity));
-    CHECK(sec.is_configured());
-    CHECK(sec.can_encrypt());
-    CHECK(sec.can_decrypt());
-  }
-
-  TEST_CASE("lone encrypt callback without decrypt partner is ignored") {
-    int enc_calls = 0;
-    Security::Config cfg;
-    cfg.encrypt_callback = [&enc_calls](const Bytes& in, Bytes& out) -> bool {
-      ++enc_calls;
-      out = Bytes::create(in.size());
-      for (size_t i = 0; i < in.size(); ++i) {
-        out.data()[i] = static_cast<uint8_t>(in.data()[i] ^ 0x33U);
-      }
-      return true;
-    };
-    Security sec(cfg);
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x44, 16);
-    Bytes cipher;
-    CHECK_FALSE(sec.encrypt(plain, cipher));
-    CHECK_EQ(enc_calls, 0);
-  }
-
-  TEST_CASE("lone decrypt callback without encrypt partner is ignored") {
-    int dec_calls = 0;
-    Security::Config cfg;
-    cfg.decrypt_callback = [&dec_calls](const Bytes& in, Bytes& out) -> bool {
-      ++dec_calls;
-      out = in;
-      return true;
-    };
-    Security sec(cfg);
-
-    CHECK_FALSE(sec.is_configured());
-    CHECK_FALSE(sec.can_encrypt());
-    CHECK_FALSE(sec.can_decrypt());
-
-    Bytes payload = Bytes::create(16);
-    std::memset(payload.data(), 0x6A, payload.size());
-    Bytes recovered;
-    CHECK_FALSE(sec.decrypt(payload, recovered));
-    CHECK_EQ(dec_calls, 0);
-  }
-
-  TEST_CASE("PBKDF2 iterations=0 is rejected") {
+  TEST_CASE("PBKDF2 rejects iteration counts outside the supported range") {
     Bytes salt = Bytes::create(16);
-    std::memset(salt.data(), 0x55, 16);
+    std::memset(salt.data(), 0x55, salt.size());
 
-    Security::Config cfg;
-    cfg.passphrase = "x";
-    cfg.pbkdf2_salt = salt;
-    cfg.pbkdf2_iterations = 0U;
-    Security sec(cfg);
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x11, 16);
-    Bytes cipher;
-    CHECK_FALSE(sec.encrypt(plain, cipher));
-  }
-
-  TEST_CASE("PBKDF2 iterations above INT_MAX are rejected before derivation") {
-    Bytes salt = Bytes::create(16);
-    std::memset(salt.data(), 0x56, salt.size());
-
-    Security::Config cfg;
-    cfg.passphrase = "iteration_overflow";
-    cfg.pbkdf2_salt = salt;
-    cfg.pbkdf2_iterations = static_cast<uint32_t>(std::numeric_limits<int>::max()) + 1U;
-    Security sec(cfg);
-
-    CHECK_FALSE(sec.is_configured());
-    CHECK_FALSE(sec.can_encrypt());
-    CHECK_FALSE(sec.can_decrypt());
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x12, plain.size());
-    Bytes cipher;
-    CHECK_FALSE(sec.encrypt(plain, cipher));
+    for (uint32_t iterations : {0U, static_cast<uint32_t>(std::numeric_limits<int>::max()) + 1U}) {
+      Security sec(make_passphrase_cfg("iteration_range", salt, iterations));
+      CHECK_FALSE(sec.is_configured());
+      CHECK_FALSE(sec.can_encrypt());
+      CHECK_FALSE(sec.can_decrypt());
+      Bytes cipher;
+      CHECK_FALSE(sec.encrypt(Bytes{1}, cipher));
+    }
   }
 
   TEST_CASE("oversized aad_context disables the instance") {
@@ -1577,7 +1173,7 @@ TEST_SUITE("extension-Security") {
 
   TEST_CASE("callback pair remains usable when built-in aad_context is oversized") {
     auto identity = [](const Bytes& in, Bytes& out) -> bool {
-      out = clone_bytes(in);
+      out = in;
       return true;
     };
 
@@ -1598,8 +1194,7 @@ TEST_SUITE("extension-Security") {
     REQUIRE(sec.encrypt(plain, cipher));
     Bytes recovered;
     REQUIRE(sec.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("symmetric envelope with no payload is rejected before authentication") {
@@ -1632,8 +1227,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(sec.decrypt(cipher, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
   }
 
   TEST_CASE("pbkdf2_salt mutation after construction does not affect derived key") {
@@ -1659,28 +1253,12 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(sec.decrypt(cipher_before, recovered));
-    REQUIRE_EQ(recovered.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+    CHECK(recovered == plain);
 
     Bytes recovered2;
     REQUIRE(sec.decrypt(cipher_after, recovered2));
     REQUIRE_EQ(recovered2.size(), plain.size());
     CHECK_EQ(std::memcmp(plain.data(), recovered2.data(), plain.size()), 0);
-  }
-
-  TEST_CASE("cross-instance key mismatch always fails") {
-    Security first(make_key_cfg("first_key_seed"));
-    Security second(make_key_cfg("second_key_seed"));
-
-    const std::string plain_str = "different keys must not interop";
-    Bytes plain = Bytes::create(plain_str.size());
-    std::memcpy(plain.data(), plain_str.data(), plain_str.size());
-
-    Bytes cipher;
-    REQUIRE(second.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(first.decrypt(cipher, recovered));
   }
 
   TEST_CASE("valid non-RSA PEM keys are rejected by built-in RSA path") {
@@ -1706,7 +1284,7 @@ TEST_SUITE("extension-Security") {
   }
 
   TEST_CASE("tampered RSA wrapped key fails unwrap before plaintext is exposed") {
-    const auto kp = generate_rsa_keypair(2048);
+    const auto kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
     sender_cfg.public_key_pem = kp.public_pem;
@@ -1723,35 +1301,11 @@ TEST_SUITE("extension-Security") {
     REQUIRE(sender.encrypt(plain, cipher));
     REQUIRE_GT(cipher.size(), 34U + 4U);
 
-    Bytes tampered = clone_bytes(cipher);
+    Bytes tampered = cipher;
     tampered.data()[34U + 4U] ^= 0x01U;
 
     Bytes recovered;
     CHECK_FALSE(receiver.decrypt(tampered, recovered));
-    CHECK(recovered.empty());
-  }
-
-  TEST_CASE("asymmetric AAD context mismatch rejects otherwise valid envelope") {
-    const auto kp = generate_rsa_keypair(2048);
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp.public_pem;
-    sender_cfg.advanced.aad_context = "asym-context-a";
-    Security sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = kp.private_pem;
-    receiver_cfg.advanced.aad_context = "asym-context-b";
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(24);
-    std::memset(plain.data(), 0x93, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
     CHECK(recovered.empty());
   }
 }

@@ -30,23 +30,21 @@
 #include <string>
 
 TEST_SUITE("extension-QosProfile") {
-  TEST_CASE("every named profile has valid=true") {
-    SUBCASE("kEvent") { CHECK(vlink::QosProfile::kEvent.valid); }
-    SUBCASE("kMethod") { CHECK(vlink::QosProfile::kMethod.valid); }
-    SUBCASE("kField") { CHECK(vlink::QosProfile::kField.valid); }
-    SUBCASE("kSensor") { CHECK(vlink::QosProfile::kSensor.valid); }
-    SUBCASE("kParameter") { CHECK(vlink::QosProfile::kParameter.valid); }
-    SUBCASE("kService") { CHECK(vlink::QosProfile::kService.valid); }
-    SUBCASE("kClock") { CHECK(vlink::QosProfile::kClock.valid); }
-    SUBCASE("kStatic") { CHECK(vlink::QosProfile::kStatic.valid); }
-    SUBCASE("kLight") { CHECK(vlink::QosProfile::kLight.valid); }
-    SUBCASE("kPoor") { CHECK(vlink::QosProfile::kPoor.valid); }
-    SUBCASE("kBetter") { CHECK(vlink::QosProfile::kBetter.valid); }
-    SUBCASE("kBest") { CHECK(vlink::QosProfile::kBest.valid); }
-    SUBCASE("kStream") { CHECK(vlink::QosProfile::kStream.valid); }
-    SUBCASE("kAlarm") { CHECK(vlink::QosProfile::kAlarm.valid); }
-    SUBCASE("kCommand") { CHECK(vlink::QosProfile::kCommand.valid); }
-    SUBCASE("kLog") { CHECK(vlink::QosProfile::kLog.valid); }
+  TEST_CASE("named profiles are valid and available without time limits") {
+    const auto& profiles = vlink::QosProfile::get_available_qos_map();
+
+    for (const auto* qos : {&vlink::QosProfile::kEvent, &vlink::QosProfile::kMethod, &vlink::QosProfile::kField,
+                            &vlink::QosProfile::kSensor, &vlink::QosProfile::kParameter, &vlink::QosProfile::kService,
+                            &vlink::QosProfile::kClock, &vlink::QosProfile::kStatic, &vlink::QosProfile::kLight,
+                            &vlink::QosProfile::kPoor, &vlink::QosProfile::kBetter, &vlink::QosProfile::kBest,
+                            &vlink::QosProfile::kStream, &vlink::QosProfile::kAlarm, &vlink::QosProfile::kCommand,
+                            &vlink::QosProfile::kLog}) {
+      CHECK(qos->valid);
+      CHECK_EQ(qos->liveliness.duration, -1);
+      CHECK_EQ(qos->deadline.period, -1);
+      CHECK_EQ(qos->lifespan.duration, -1);
+      CHECK_EQ(profiles.count(std::string(qos->name)), 1u);
+    }
   }
 
   TEST_CASE("kEvent is reliable keep-last-5 volatile sync realtime") {
@@ -59,9 +57,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
     CHECK_FALSE(q.additions.is_express);
     CHECK_EQ(q.liveliness.kind, vlink::Qos::Liveliness::kAutomatic);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "event");
   }
 
@@ -72,9 +67,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityHigh);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "method");
   }
 
@@ -86,9 +78,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityHigh);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "field");
   }
 
@@ -101,9 +90,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityNormal);
     CHECK(q.additions.is_express);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "sensor");
   }
 
@@ -116,9 +102,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityNormal);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "parameter");
   }
 
@@ -129,9 +112,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.history.depth, 10);
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "service");
   }
 
@@ -144,9 +124,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityLow);
     CHECK(q.additions.is_express);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "clock");
   }
 
@@ -156,9 +133,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepAll);
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "static");
   }
 
@@ -170,9 +144,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityHigh);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "light");
   }
 
@@ -184,9 +155,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityBackground);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "poor");
   }
 
@@ -197,9 +165,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.history.depth, 50);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "better");
   }
 
@@ -211,9 +176,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "best");
   }
 
@@ -227,9 +189,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityLow);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "stream");
   }
 
@@ -241,9 +200,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
     CHECK(q.additions.is_express);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "alarm");
   }
 
@@ -256,9 +212,6 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
     CHECK_FALSE(q.additions.is_express);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "command");
   }
 
@@ -271,32 +224,7 @@ TEST_SUITE("extension-QosProfile") {
     CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
     CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
     CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityBackground);
-    CHECK_EQ(q.liveliness.duration, -1);
-    CHECK_EQ(q.deadline.period, -1);
-    CHECK_EQ(q.lifespan.duration, -1);
     CHECK_EQ(std::string(q.name), "log");
-  }
-
-  TEST_CASE("get_available_qos_map contains all 16 expected profiles") {
-    const auto& m = vlink::QosProfile::get_available_qos_map();
-    CHECK_FALSE(m.empty());
-    CHECK(m.count("event") == 1u);
-    CHECK(m.count("method") == 1u);
-    CHECK(m.count("field") == 1u);
-    CHECK(m.count("sensor") == 1u);
-    CHECK(m.count("parameter") == 1u);
-    CHECK(m.count("service") == 1u);
-    CHECK(m.count("clock") == 1u);
-    CHECK(m.count("static") == 1u);
-    CHECK(m.count("light") == 1u);
-    CHECK(m.count("poor") == 1u);
-    CHECK(m.count("better") == 1u);
-    CHECK(m.count("best") == 1u);
-    CHECK(m.count("stream") == 1u);
-    CHECK(m.count("alarm") == 1u);
-    CHECK(m.count("command") == 1u);
-    CHECK(m.count("log") == 1u);
-    CHECK_GE(m.size(), 16u);
   }
 
   TEST_CASE("every map entry has valid=true") {

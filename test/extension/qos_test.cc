@@ -220,13 +220,6 @@ TEST_SUITE("extension-Qos") {
     CHECK_EQ(d.period, 0);
   }
 
-  TEST_CASE("additions priority enum values are ordered") {
-    CHECK_LT(static_cast<int>(Qos::Additions::kPriorityRealTime), static_cast<int>(Qos::Additions::kPriorityHigh));
-    CHECK_LT(static_cast<int>(Qos::Additions::kPriorityHigh), static_cast<int>(Qos::Additions::kPriorityNormal));
-    CHECK_LT(static_cast<int>(Qos::Additions::kPriorityNormal), static_cast<int>(Qos::Additions::kPriorityLow));
-    CHECK_LT(static_cast<int>(Qos::Additions::kPriorityLow), static_cast<int>(Qos::Additions::kPriorityBackground));
-  }
-
   TEST_CASE("additions priority numeric values match specification") {
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityRealTime), 1);
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityHigh), 2);

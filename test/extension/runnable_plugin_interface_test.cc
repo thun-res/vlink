@@ -27,26 +27,9 @@
 
 #include <doctest/doctest.h>
 
-#include <atomic>
 #include <type_traits>
 
 #include "../common_test.h"
-
-namespace {
-
-class FakeRunnablePlugin final : public RunablePluginInterface {
- public:
-  FakeRunnablePlugin() = default;
-
-  void on_init() override { init_count.fetch_add(1, std::memory_order_relaxed); }
-
-  void on_deinit() override { deinit_count.fetch_add(1, std::memory_order_relaxed); }
-
-  std::atomic<int> init_count{0};
-  std::atomic<int> deinit_count{0};
-};
-
-}  // namespace
 
 TEST_SUITE("extension-RunablePluginInterface") {
   TEST_CASE("interface is abstract") { CHECK(std::is_abstract_v<RunablePluginInterface>); }
@@ -58,38 +41,6 @@ TEST_SUITE("extension-RunablePluginInterface") {
   }
 
   TEST_CASE("interface is not copy-assignable") { CHECK_FALSE(std::is_copy_assignable_v<RunablePluginInterface>); }
-
-  TEST_CASE("on_init is called and increments counter") {
-    FakeRunnablePlugin plugin;
-    CHECK_EQ(plugin.init_count.load(), 0);
-    plugin.on_init();
-    CHECK_EQ(plugin.init_count.load(), 1);
-  }
-
-  TEST_CASE("on_deinit is called and increments counter") {
-    FakeRunnablePlugin plugin;
-    CHECK_EQ(plugin.deinit_count.load(), 0);
-    plugin.on_deinit();
-    CHECK_EQ(plugin.deinit_count.load(), 1);
-  }
-
-  TEST_CASE("on_init and on_deinit track independent call counts") {
-    FakeRunnablePlugin plugin;
-    plugin.on_init();
-    plugin.on_init();
-    plugin.on_deinit();
-    CHECK_EQ(plugin.init_count.load(), 2);
-    CHECK_EQ(plugin.deinit_count.load(), 1);
-  }
-
-  TEST_CASE("virtual dispatch through base pointer reaches concrete implementation") {
-    FakeRunnablePlugin concrete;
-    RunablePluginInterface* base = &concrete;
-    base->on_init();
-    base->on_deinit();
-    CHECK_EQ(concrete.init_count.load(), 1);
-    CHECK_EQ(concrete.deinit_count.load(), 1);
-  }
 }
 
 // NOLINTEND

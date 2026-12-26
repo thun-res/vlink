@@ -71,33 +71,6 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(cfg.start_timestamp, 0);
     CHECK(cfg.ignore_compress_urls.empty());
   }
-
-  TEST_CASE("config fields are independently mutable") {
-    BagWriter::Config cfg;
-
-    cfg.tag_name = "run_42";
-    cfg.compress = BagWriter::kCompressZstd;
-    cfg.wal_mode = true;
-    cfg.sync_mode = true;
-    cfg.enable_chunk_crc = true;
-    cfg.split_by_size = 512LL * 1024 * 1024;
-    cfg.split_by_time = 60'000;
-    cfg.max_split_count = 8;
-    cfg.ignore_compress_urls.insert("dds://sensor/lidar");
-    cfg.ignore_compress_urls.insert("dds://sensor/camera");
-
-    CHECK_EQ(cfg.tag_name, "run_42");
-    CHECK_EQ(cfg.compress, BagWriter::kCompressZstd);
-    CHECK(cfg.wal_mode);
-    CHECK(cfg.sync_mode);
-    CHECK(cfg.enable_chunk_crc);
-    CHECK_EQ(cfg.split_by_size, 512LL * 1024 * 1024);
-    CHECK_EQ(cfg.split_by_time, 60'000);
-    CHECK_EQ(cfg.max_split_count, 8);
-    CHECK_EQ(cfg.ignore_compress_urls.size(), 2u);
-    CHECK_EQ(cfg.ignore_compress_urls.count("dds://sensor/lidar"), 1u);
-    CHECK_EQ(cfg.ignore_compress_urls.count("dds://sensor/camera"), 1u);
-  }
 }
 
 TEST_SUITE("extension-BagReader") {
@@ -125,24 +98,6 @@ TEST_SUITE("extension-BagReader") {
     CHECK_FALSE(cfg.auto_pause);
     CHECK_FALSE(cfg.auto_quit);
     CHECK(cfg.filter_urls.empty());
-  }
-
-  TEST_CASE("config fields are independently mutable") {
-    BagReader::Config cfg;
-
-    cfg.times = BagReader::kInfinite;
-    cfg.rate = 2.5;
-    cfg.skip_blank = true;
-    cfg.begin_time = 1'000'000;
-    cfg.end_time = 5'000'000;
-    cfg.filter_urls.insert("dds://sensor/lidar");
-
-    CHECK_EQ(cfg.times, -1);
-    CHECK_EQ(cfg.rate, doctest::Approx(2.5));
-    CHECK(cfg.skip_blank);
-    CHECK_EQ(cfg.begin_time, 1'000'000);
-    CHECK_EQ(cfg.end_time, 5'000'000);
-    CHECK_EQ(cfg.filter_urls.count("dds://sensor/lidar"), 1u);
   }
 
   TEST_CASE("info default construction yields zero/false/empty fields") {
@@ -186,32 +141,6 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(meta.size, 0u);
     CHECK_EQ(meta.freq, doctest::Approx(0.0));
     CHECK_EQ(meta.loss, doctest::Approx(0.0));
-  }
-
-  TEST_CASE("url meta fields are mutable") {
-    BagReader::Info::UrlMeta meta;
-
-    meta.valid = true;
-    meta.index = 7;
-    meta.url = "dds://sensor/lidar";
-    meta.url_type = "Event";
-    meta.action_type = ActionType::kPublish;
-    meta.ser_type = "demo.proto.PointCloud";
-    meta.count = 1000;
-    meta.size = 1024 * 1024;
-    meta.freq = 10.0;
-    meta.loss = 0.01;
-
-    CHECK(meta.valid);
-    CHECK_EQ(meta.index, 7);
-    CHECK_EQ(meta.url, "dds://sensor/lidar");
-    CHECK_EQ(meta.url_type, "Event");
-    CHECK_EQ(meta.action_type, ActionType::kPublish);
-    CHECK_EQ(meta.ser_type, "demo.proto.PointCloud");
-    CHECK_EQ(meta.count, 1000u);
-    CHECK_EQ(meta.size, 1024u * 1024u);
-    CHECK_EQ(meta.freq, doctest::Approx(10.0));
-    CHECK_EQ(meta.loss, doctest::Approx(0.01));
   }
 
   TEST_CASE("url meta operator< orders by url then by index") {
