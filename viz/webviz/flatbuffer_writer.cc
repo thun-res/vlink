@@ -45,7 +45,7 @@ class FlatbufferWriter final {
     }
 
     struct Field final {
-      const reflection::Field* schema;
+      const reflection::Field* schema{nullptr};
       std::string path;
       MessageView source;
       flatbuffers::uoffset_t offset{0};

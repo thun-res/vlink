@@ -160,8 +160,8 @@ inline Bytes build_service_call_response(uint32_t service_id, uint32_t call_id, 
   return buf;
 }
 
-inline Bytes build_fetch_asset_response(uint32_t request_id, uint8_t status, std::string_view error_msg,
-                                        const void* data, size_t data_len) {
+inline Bytes prepare_fetch_asset_response(uint32_t request_id, uint8_t status, std::string_view error_msg,
+                                          size_t data_len = 0) {
   if VUNLIKELY (error_msg.size() > std::numeric_limits<uint32_t>::max() ||
                 data_len > std::numeric_limits<uint32_t>::max() ||
                 error_msg.size() > std::numeric_limits<size_t>::max() - 10 ||
@@ -191,11 +191,6 @@ inline Bytes build_fetch_asset_response(uint32_t request_id, uint8_t status, std
 
   if VUNLIKELY (err_len > 0) {
     std::memcpy(ptr + offset, error_msg.data(), err_len);
-    offset += err_len;
-  }
-
-  if VLIKELY (data_len > 0) {
-    std::memcpy(ptr + offset, data, data_len);
   }
 
   return buf;

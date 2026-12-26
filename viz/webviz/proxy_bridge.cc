@@ -549,19 +549,6 @@ class ProxyServerBridge final : public ProxyBridge {
 
   static uint64_t steady_now_us() { return ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false); }
 
-  static bool contains_lower_ascii(std::string_view text, std::string_view lower_pattern) {
-    if VUNLIKELY (lower_pattern.empty()) {
-      return false;
-    }
-
-    if VUNLIKELY (text.size() < lower_pattern.size()) {
-      return false;
-    }
-
-    return std::search(text.begin(), text.end(), lower_pattern.begin(), lower_pattern.end(),
-                       [](unsigned char lhs, unsigned char rhs) { return std::tolower(lhs) == rhs; }) != text.end();
-  }
-
   void dispatch_connected(bool connected) {
     std::shared_ptr<ConnectCallback> cb;
 
@@ -658,11 +645,12 @@ class ProxyServerBridge final : public ProxyBridge {
   }
 
   void apply_control(const ProxyAPI::Control& control) {
+    auto filters = Helpers::split_filters(control.filter_str);
+
     {
       std::unique_lock lock(control_mtx_);
       subscribe_meta_map_.clear();
       publish_meta_map_.clear();
-      filter_terms_.clear();
 
       for (const auto& meta : control.url_meta_list) {
         if VLIKELY (meta.type == kPublisher) {
@@ -681,19 +669,7 @@ class ProxyServerBridge final : public ProxyBridge {
 
       filter_by_process_ = control.filter_by_process;
       filter_type_ = control.filter_type;
-      auto filter_list = Helpers::split_any(control.filter_str);
-      filter_terms_.reserve(filter_list.size());
-
-      for (const auto& filter : filter_list) {
-        if VUNLIKELY (filter.empty()) {
-          continue;
-        }
-
-        filter_terms_.emplace_back(filter);
-        auto& lower_filter = filter_terms_.back();
-        std::transform(lower_filter.begin(), lower_filter.end(), lower_filter.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      }
+      filter_terms_ = std::move(filters);
     }
 
     session_elapsed_.restart();
@@ -717,47 +693,20 @@ class ProxyServerBridge final : public ProxyBridge {
   bool passes_filter(const DiscoveryViewer::Info& info) const {
     std::shared_lock lock(control_mtx_);
 
-    if VLIKELY (filter_terms_.empty()) {
-      return passes_filter_type_unlocked(info.type);
-    }
-
-    bool contains = false;
-
-    if VUNLIKELY (filter_by_process_) {
-      for (const auto& process : info.process_list) {
-        for (const auto& filter : filter_terms_) {
-          if VUNLIKELY (filter.empty()) {
-            continue;
-          }
-
-          if VLIKELY (ProxyServerBridge::contains_lower_ascii(process.name, filter)) {
-            contains = true;
-            break;
-          }
-        }
-
-        if VLIKELY (contains) {
-          break;
-        }
-      }
-    } else {
-      for (const auto& filter : filter_terms_) {
-        if VUNLIKELY (filter.empty()) {
-          continue;
-        }
-
-        if VLIKELY (ProxyServerBridge::contains_lower_ascii(info.url, filter)) {
-          contains = true;
-          break;
-        }
-      }
-    }
-
-    if VUNLIKELY (!contains) {
+    if VUNLIKELY (!passes_filter_type_unlocked(info.type)) {
       return false;
     }
 
-    return passes_filter_type_unlocked(info.type);
+    if VLIKELY (filter_terms_.empty()) {
+      return true;
+    }
+
+    if VUNLIKELY (filter_by_process_) {
+      return std::any_of(info.process_list.begin(), info.process_list.end(),
+                         [this](const auto& process) { return Helpers::matches_filter(process.name, filter_terms_); });
+    }
+
+    return Helpers::matches_filter(info.url, filter_terms_);
   }
 
   bool passes_filter_type_unlocked(uint32_t type) const {
@@ -1236,7 +1185,9 @@ class ProxyServerBridge final : public ProxyBridge {
   std::unordered_set<std::string> proxy_hostnames_;
   size_t max_packet_size_bytes_{0};
   bool has_intra_bind_{false};
+#ifdef VLINK_SUPPORT_SHM
   bool shm_runtime_inited_{false};
+#endif
 
   // Protects connect/error/time/info callbacks against concurrent register vs dispatch.
   mutable std::shared_mutex callback_mtx_;

@@ -214,8 +214,6 @@ class FoxgloveServer final : public MessageLoop {
 
   void send_status(ConnectionHdl hdl, int level, std::string_view message, std::string_view status_id = {});
 
-  void send_remove_status(ConnectionHdl hdl, const std::vector<std::string>& status_ids);
-
   void send_active_statuses(ConnectionHdl hdl);
 
   void set_global_status(std::string_view status_id, int level, std::string_view message);

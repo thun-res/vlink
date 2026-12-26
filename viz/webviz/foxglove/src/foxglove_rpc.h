@@ -63,11 +63,7 @@ class FoxgloveRpc final {
 
   ~FoxgloveRpc();
 
-  bool has_rpcs() const;
-
   bool has_rpcs(MoveFunction<bool(std::string_view)>&& allow_url) const;
-
-  std::vector<Json> get_rpcs() const;
 
   std::vector<Json> get_rpcs(MoveFunction<bool(std::string_view)>&& allow_url) const;
 

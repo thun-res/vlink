@@ -235,26 +235,6 @@ inline bool append_json_filter_value(const nlohmann::ordered_json& root, const c
   return true;
 }
 
-inline bool match_filter_patterns(std::string_view value, const std::vector<std::string>& filters) {
-  if VUNLIKELY (filters.empty()) {
-    return false;
-  }
-
-  for (const auto& filter : filters) {
-    if VUNLIKELY (filter.empty()) {
-      continue;
-    }
-
-    if VLIKELY (std::search(value.begin(), value.end(), filter.begin(), filter.end(),
-                            [](unsigned char left, unsigned char right) { return std::tolower(left) == right; }) !=
-                value.end()) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 inline bool match_exact_filters(std::string_view value, const std::vector<std::string>& filters) {
   if VUNLIKELY (filters.empty()) {
     return false;
@@ -275,7 +255,7 @@ inline bool match_exact_filters(std::string_view value, const std::vector<std::s
 
 inline bool matches_any_filter(std::string_view value, const std::vector<std::string>& exact_filters,
                                const std::vector<std::string>& pattern_filters) {
-  return match_exact_filters(value, exact_filters) || match_filter_patterns(value, pattern_filters);
+  return match_exact_filters(value, exact_filters) || Helpers::matches_filter(value, pattern_filters);
 }
 
 inline int score_filter_group(std::string_view value, const std::vector<std::string>& exact_filters,
@@ -284,7 +264,7 @@ inline int score_filter_group(std::string_view value, const std::vector<std::str
     return 3;
   }
 
-  if VLIKELY (match_filter_patterns(value, pattern_filters)) {
+  if VLIKELY (Helpers::matches_filter(value, pattern_filters)) {
     return 2;
   }
 

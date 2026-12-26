@@ -1694,8 +1694,7 @@ void FoxgloveServer::handle_fetch_asset(ConnectionHdl hdl, const Json& msg) {
   }
 
   if VUNLIKELY (!config_.capabilities.assets || uri.empty() || config_.asset_dirs.empty()) {
-    auto response = build_fetch_asset_response(request_id, 1, "Asset fetching not configured", nullptr, 0);
-    send_binary(hdl, response);
+    send_binary(hdl, prepare_fetch_asset_response(request_id, 1, "Asset fetching not configured"));
     return;
   }
 
@@ -1721,11 +1720,7 @@ void FoxgloveServer::handle_fetch_asset(ConnectionHdl hdl, const Json& msg) {
 
   if VUNLIKELY (invalid_rel_path) {
     MLOG_W("Asset path traversal blocked: {}", uri);
-    auto response = build_fetch_asset_response(request_id, 1, "Asset not found", nullptr, 0);
-
-    if VLIKELY (!response.empty()) {
-      send_binary(hdl, response);
-    }
+    send_binary(hdl, prepare_fetch_asset_response(request_id, 1, "Asset not found"));
 
     return;
   }
@@ -1784,55 +1779,33 @@ void FoxgloveServer::handle_fetch_asset(ConnectionHdl hdl, const Json& msg) {
     }
 
     if VUNLIKELY (file_size > kMaxAssetSize) {
-      auto resp = build_fetch_asset_response(request_id, 1, "Asset too large", nullptr, 0);
-
-      if VLIKELY (!resp.empty()) {
-        send_binary(hdl, resp);
-      }
+      send_binary(hdl, prepare_fetch_asset_response(request_id, 1, "Asset too large"));
 
       return;
     }
 
-    if VUNLIKELY (file_size == 0) {
-      auto response = build_fetch_asset_response(request_id, 0, "", nullptr, 0);
+    auto response = prepare_fetch_asset_response(request_id, 0, "", file_size);
 
-      if VLIKELY (!response.empty()) {
-        send_binary(hdl, response);
-      }
+    if VUNLIKELY (response.empty()) {
+      send_binary(hdl, prepare_fetch_asset_response(request_id, 1, "Failed to allocate asset buffer"));
 
       return;
     }
 
-    auto file_data = Bytes::create(file_size);
+    if (file_size > 0) {
+      std::ifstream ifs(canonical_path, std::ios::binary);
+      auto* payload = response.data() + (response.size() - file_size);
 
-    if VUNLIKELY (!file_data.data()) {
-      auto resp = build_fetch_asset_response(request_id, 1, "Failed to allocate asset buffer", nullptr, 0);
-
-      if VLIKELY (!resp.empty()) {
-        send_binary(hdl, resp);
+      if VUNLIKELY (!ifs.read(reinterpret_cast<char*>(payload), static_cast<std::streamsize>(file_size))) {
+        continue;
       }
-
-      return;
     }
 
-    std::ifstream ifs(canonical_path, std::ios::binary);
-
-    if VLIKELY (ifs.read(reinterpret_cast<char*>(file_data.data()), static_cast<std::streamsize>(file_size))) {
-      auto response = build_fetch_asset_response(request_id, 0, "", file_data.data(), file_data.size());
-
-      if VLIKELY (!response.empty()) {
-        send_binary(hdl, response);
-      }
-
-      return;
-    }
-  }
-
-  auto response = build_fetch_asset_response(request_id, 1, "Asset not found", nullptr, 0);
-
-  if VLIKELY (!response.empty()) {
     send_binary(hdl, response);
+    return;
   }
+
+  send_binary(hdl, prepare_fetch_asset_response(request_id, 1, "Asset not found"));
 }
 
 void FoxgloveServer::send_server_info(ConnectionHdl hdl) {
@@ -1850,12 +1823,15 @@ void FoxgloveServer::send_server_info(ConnectionHdl hdl) {
     caps.emplace_back(kCapabilityConnectionGraph);
   }
 
-  if VLIKELY (config_.capabilities.publish && bridge_ && bridge_->can_inject()) {
+  const bool can_publish = config_.capabilities.publish && bridge_ && bridge_->can_inject();
+  const bool has_services =
+      config_.capabilities.rpcs && rpc_ && rpc_->has_rpcs([this](std::string_view url) { return is_url_allowed(url); });
+
+  if VLIKELY (can_publish) {
     caps.emplace_back(kCapabilityClientPublish);
   }
 
-  if VLIKELY (config_.capabilities.rpcs && rpc_ &&
-              rpc_->has_rpcs([this](std::string_view url) { return is_url_allowed(url); })) {
+  if VLIKELY (has_services) {
     caps.emplace_back(kCapabilityServices);
   }
 
@@ -1870,9 +1846,7 @@ void FoxgloveServer::send_server_info(ConnectionHdl hdl) {
 
   info["capabilities"] = caps;
 
-  if VLIKELY ((config_.capabilities.publish && bridge_ && bridge_->can_inject()) ||
-              (config_.capabilities.rpcs && rpc_ &&
-               rpc_->has_rpcs([this](std::string_view url) { return is_url_allowed(url); }))) {
+  if VLIKELY (can_publish || has_services) {
     info["supportedEncodings"] = Json::array({"json"});
   }
 
@@ -1919,24 +1893,20 @@ void FoxgloveServer::send_advertise(ConnectionHdl hdl) {
 }
 
 void FoxgloveServer::send_advertise_rpcs(ConnectionHdl hdl) {
-  if VUNLIKELY (!config_.capabilities.rpcs || !rpc_ ||
-                !rpc_->has_rpcs([this](std::string_view url) { return is_url_allowed(url); })) {
+  if VUNLIKELY (!config_.capabilities.rpcs || !rpc_) {
+    return;
+  }
+
+  auto services = rpc_->get_rpcs([this](std::string_view url) { return is_url_allowed(url); });
+
+  if (services.empty()) {
     return;
   }
 
   Json msg;
   msg["op"] = "advertiseServices";
-  msg["services"] = Json::array();
-
-  auto repcs = rpc_->get_rpcs([this](std::string_view url) { return is_url_allowed(url); });
-
-  for (const auto& rpc : repcs) {
-    msg["services"].emplace_back(rpc);
-  }
-
-  if VLIKELY (!msg["services"].empty()) {
-    send_json(hdl, msg);
-  }
+  msg["services"] = std::move(services);
+  send_json(hdl, msg);
 }
 
 void FoxgloveServer::send_json(const ConnectionPtr& conn, const Json& msg) {
@@ -2050,17 +2020,6 @@ void FoxgloveServer::send_status(ConnectionHdl hdl, int level, std::string_view 
   }
 
   send_json(hdl, status);
-}
-
-void FoxgloveServer::send_remove_status(ConnectionHdl hdl, const std::vector<std::string>& status_ids) {
-  if VUNLIKELY (status_ids.empty()) {
-    return;
-  }
-
-  Json msg;
-  msg["op"] = "removeStatus";
-  msg["statusIds"] = status_ids;
-  send_json(hdl, msg);
 }
 
 void FoxgloveServer::send_active_statuses(ConnectionHdl hdl) {
@@ -2909,7 +2868,11 @@ bool FoxgloveServer::update_bridge_control() {
     return true;
   }
 
-  reset_bridge_session_time_anchor(session_start_sys_time_ns_);
+  const auto& config = bridge_->get_config();
+
+  if (config.interface_mode == ProxyBridge::kProxyServer && !config.server.bridge) {
+    reset_bridge_session_time_anchor(session_start_sys_time_ns_);
+  }
 
   if VUNLIKELY (!bridge_->send_control(ctrl, false)) {
     MLOG_W("Failed to update Foxglove bridge control");

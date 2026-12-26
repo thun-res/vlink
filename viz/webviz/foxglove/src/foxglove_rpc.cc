@@ -95,8 +95,6 @@ FoxgloveRpc::~FoxgloveRpc() {
   cancel_all();
 }
 
-bool FoxgloveRpc::has_rpcs() const { return has_rpcs({}); }
-
 bool FoxgloveRpc::has_rpcs(MoveFunction<bool(std::string_view)>&& allow_url) const {
   std::shared_lock lock(rpc_mtx_);
 
@@ -110,8 +108,6 @@ bool FoxgloveRpc::has_rpcs(MoveFunction<bool(std::string_view)>&& allow_url) con
 
   return false;
 }
-
-std::vector<Json> FoxgloveRpc::get_rpcs() const { return get_rpcs({}); }
 
 std::vector<Json> FoxgloveRpc::get_rpcs(MoveFunction<bool(std::string_view)>&& allow_url) const {
   std::vector<Json> rpcs;
@@ -659,37 +655,15 @@ bool FoxgloveRpc::load_rpc_file(const std::string& path) {
       }
     };
 
-    if VLIKELY (root.is_array()) {
-      bool ok = true;
+    bool ok = true;
 
+    if VLIKELY (root.is_array()) {
       for (const auto& item : root) {
         ok = parse_one(item) && ok;
       }
-
-      if VLIKELY (ok) {
-        std::unique_lock lock(rpc_mtx_);
-        next_rpc_id_ = std::max(next_rpc_id_, next_rpc_id);
-
-        for (auto& state : loaded_states) {
-          if VUNLIKELY (rpcs_.find(state.id) != rpcs_.end()) {
-            MLOG_W("Foxglove rpc_msgs mapping id duplicated: {}", state.id);
-            continue;
-          }
-
-          if VUNLIKELY (std::any_of(rpcs_.begin(), rpcs_.end(),
-                                    [&state](const auto& entry) { return entry.second.name == state.name; })) {
-            MLOG_W("Foxglove rpc_msgs mapping name duplicated: {}", state.name);
-            continue;
-          }
-
-          rpcs_[state.id] = std::move(state);
-        }
-      }
-
-      return ok;
+    } else {
+      ok = parse_one(root);
     }
-
-    auto ok = parse_one(root);
 
     if VLIKELY (ok) {
       std::unique_lock lock(rpc_mtx_);

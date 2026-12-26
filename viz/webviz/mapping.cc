@@ -403,9 +403,9 @@ std::vector<const MessageMapping*> MappingSet::select(std::string_view url, cons
   }
 
   struct Selection final {
-    const MessageMapping* mapping;
-    int score;
-    bool tied;
+    const MessageMapping* mapping{nullptr};
+    int score{0};
+    bool tied{false};
   };
 
   std::vector<Selection> selected;

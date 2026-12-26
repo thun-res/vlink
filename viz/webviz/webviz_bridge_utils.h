@@ -27,9 +27,7 @@
 #include <vlink/base/macros.h>
 #include <vlink/version.h>
 
-#include <algorithm>
 #include <string>
-#include <vector>
 
 #include "./proxy_bridge.h"
 
@@ -98,36 +96,23 @@ inline void log_proxy_bridge_error(const ProxyBridge& bridge, ProxyAPI::Error er
 }
 
 inline std::string build_bridge_control_signature(const ProxyAPI::Control& control) {
-  std::vector<std::string> entries;
-  entries.reserve(control.url_meta_list.size());
+  std::string signature = std::to_string(static_cast<int>(control.mode));
+  signature.push_back('|');
+  signature.append(control.filter_str);
+  signature.push_back('|');
 
   for (const auto& meta : control.url_meta_list) {
     if VUNLIKELY (meta.url.empty()) {
       continue;
     }
 
-    std::string entry;
-    entry.reserve(meta.url.size() + meta.ser.size() + 32U);
-    entry.append(meta.url);
-    entry.push_back('\n');
-    entry.append(meta.ser);
-    entry.push_back('\n');
-    entry.append(std::to_string(static_cast<int>(meta.schema)));
-    entry.push_back('\n');
-    entry.append(std::to_string(static_cast<int>(meta.type)));
-    entries.emplace_back(std::move(entry));
-  }
-
-  std::sort(entries.begin(), entries.end());
-  entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
-
-  std::string signature = std::to_string(static_cast<int>(control.mode));
-  signature.push_back('|');
-  signature.append(control.filter_str);
-  signature.push_back('|');
-
-  for (const auto& entry : entries) {
-    signature.append(entry);
+    signature.append(meta.url);
+    signature.push_back('\n');
+    signature.append(meta.ser);
+    signature.push_back('\n');
+    signature.append(std::to_string(static_cast<int>(meta.schema)));
+    signature.push_back('\n');
+    signature.append(std::to_string(static_cast<int>(meta.type)));
     signature.push_back('\n');
   }
 

@@ -39,15 +39,15 @@ struct RerunField final {
   std::string_view archetype;
   std::string_view name;
   std::string_view component;
-  const ::rerun::ComponentDescriptor* descriptor;
-  const std::shared_ptr<arrow::DataType>& (*type)();
-  bool batch;
+  const ::rerun::ComponentDescriptor* descriptor{nullptr};
+  const std::shared_ptr<arrow::DataType>& (*type)(){nullptr};
+  bool batch{false};
 };
 
 struct RerunEnum final {
   std::string_view type;
   std::string_view name;
-  uint64_t value;
+  uint64_t value{0U};
 };
 
 [[nodiscard]] const std::vector<RerunField>& rerun_fields();

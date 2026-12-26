@@ -80,11 +80,11 @@ vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 | `J` | 原始字节查看（`Start -> Raw`） | `E` | 编辑字段值并发布（`Start -> Edit`） |
 | `R` | 录制对话框（`Start -> Record`） | `P` | 回放对话框（`Start -> Play`，经代理回放） |
 | `D` | 切换本地 / 离线模式（`Start -> Local`） | `V` | 感知可视化（`Start -> Perception`） |
-| `G` | 地图（`Start -> Map`） | `X` | 切换状态统计面板（`View -> Status Viewer`） |
+| `G` | 地图（`Start -> Map`，尚未实现） | `X` | 切换状态统计面板（`View -> Status Viewer`） |
 | `Y` | 切换 Proto/Fbs 目录面板（`View -> Proto Viewer`） | `Q` | 退出（`Start -> Quit`） |
 | `A` | 关于（`Help -> About`） | — | — |
 
-> 其余菜单项：`N` 拓扑图、`M` 通信矩阵、`W` DB Browser、`F` Protobuf Decoder、`B` 反馈、`U` 帮助、`L` 下载。
+> 其余菜单项：`M` 通信矩阵、`W` DB Browser、`F` Protobuf Decoder、`B` 反馈、`U` 帮助、`L` 下载。
 
 **URL 列表与属性面板**
 
@@ -285,7 +285,7 @@ vlink-foxglove [OPTIONS]
 | `-k`, `--black` | 将 `-i/--filter` 作为黑名单 | `false` |
 | `--vlink_msgs` | 自定义消息映射文件，可多次指定，见 §11.2.7 | 空 |
 | `--proto_dir` / `--fbs_dir` | Proto / FlatBuffers 定义目录，用于动态解析自定义消息 | 空 |
-| `--send_time` | 向前端下发时间更新（时间戳同步） | `false` |
+| `--send_time` | 向前端发送代理系统时间 | `false` |
 | `--allow_multiple` | 允许同一可执行程序多实例并存（默认单例，再次启动会被拒绝） | `false` |
 
 接入相关的 `--proxy_*` 参数见 §11.2.6。常用命令：
@@ -298,11 +298,11 @@ vlink-foxglove -i "debug test" -k           # 黑名单：屏蔽调试 topic
 vlink-foxglove -c foxglove_config.json --proto_dir ./protos
 ```
 
-`vlink-foxglove` 另支持连接图（节点拓扑可视化，默认开启）、前端下发消息回写 VLink（`--foxglove_msgs`）、服务调用（`--rpc_msgs`）、参数面板（`--parameters_url`）与时间更新下发（`--send_time`，默认关闭，开启后将 VLink 时间戳同步至前端时间轴），经对应参数或 JSON 配置文件开启。
+`vlink-foxglove` 另支持连接图（节点拓扑可视化，默认开启）、前端下发消息回写 VLink（`--foxglove_msgs`）、服务调用（`--rpc_msgs`）、参数面板（`--parameters_url`）与代理系统时间下发（`--send_time`，默认关闭），经对应参数或 JSON 配置文件开启。
 
 为防止慢速或异常客户端使待发送队列无界增长，每条 Foxglove 连接的排队数据设有 64 MiB 字节阈值和 4096 条消息阈值；达到任一阈值后按慢客户端关闭。队列阈值只约束已经排队的消息，空队列中的首条大消息仍可正常发送；`fetchAsset` 单个资源文件另设 64 MiB − 1 KiB 大小上限（空队列同样生效）。
 
-此外，自定义消息映射（见 §11.2.7）可指定两种零转换 converter，二者均以浅拷贝直接透传原始字节、不做反序列化，并按 `timestamp_field` 提取时间戳：`passthrough` 用于原样转发已是 Foxglove 兼容编码的消息；`send_time` 在透传的同时将该消息标记为时间源，配合 `--send_time` 驱动前端时间轴同步。
+自定义消息映射（见 §11.2.7）中，`passthrough` 原样转发 Foxglove 兼容消息，指定 `timestamp_field` 时仍需解码提取时间戳。`send_time` 必须指定 `timestamp_field`，提取成功后直接更新前端时间轴，有可用 schema 时还可透传消息。`--send_time` 独立控制代理系统时间的发送。
 
 ### 🟣 11.2.5 vlink-rerun 接口
 
