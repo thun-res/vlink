@@ -1171,6 +1171,7 @@ int test_ssl_options_init(void) {
   return ret;
 }
 
+int test_direct_callback_errors(void);
 int test_schema_type_mapping(void);
 int test_ssl_create_options_properties(void);
 int test_security_getter_concurrent_read(void);
@@ -1184,6 +1185,7 @@ int main(int argc, char* argv[]) {
   ret = test_pub_sub();
 
   ret += test_intra_queue_publish_buffer_reuse();
+  ret += test_direct_callback_errors();
 
   ret += test_server_client();
 

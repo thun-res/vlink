@@ -30,7 +30,78 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <new>
+#include <stdexcept>
 #include <thread>
+
+extern "C" int test_direct_callback_errors(void) try {
+  std::printf("test_direct_callback_errors...\n");
+  const uint8_t value = 42;
+  const char* event = "intra://c_interface/throw_event#direct";
+  vlink::Subscriber<vlink::Bytes> subscriber(event);
+  const bool listening = subscriber.listen([](const vlink::Bytes&) { throw std::bad_alloc(); });
+  vlink_publisher_handle_t publisher{};
+
+  if (!listening || vlink_create_publisher(event, nullptr, &publisher) != VLINK_RET_NO_ERROR) {
+    return 1;
+  }
+
+  const int published = vlink_publish(publisher, &value, sizeof(value));
+  const int forced = vlink_publish_by_force(publisher, &value, sizeof(value));
+
+  if (vlink_destroy_publisher(&publisher) != VLINK_RET_NO_ERROR || published != VLINK_RET_MEMORY_ERROR ||
+      forced != VLINK_RET_MEMORY_ERROR) {
+    return 1;
+  }
+
+  const char* method = "intra://c_interface/throw_method#direct";
+  vlink_server_handle_t server{};
+  vlink_client_handle_t client{};
+  const auto request = [](const uint8_t* data, size_t size, void* context) {
+    if (size == 0U) {
+      throw std::runtime_error("reject request");
+    }
+
+    auto* handle = static_cast<vlink_server_handle_t*>(context);
+    int other_thread = VLINK_RET_UNKNOWN_ERROR;
+    std::thread worker([&other_thread, handle, data, size]() { other_thread = vlink_reply(handle, data, size); });
+    worker.join();
+
+    if (other_thread != VLINK_RET_RUNTIME_ERROR || vlink_reply(handle, data, size) != VLINK_RET_NO_ERROR ||
+        vlink_reply(handle, data, size) != VLINK_RET_RUNTIME_ERROR) {
+      throw std::runtime_error("unexpected reply status");
+    }
+  };
+
+  if (vlink_create_server(method, nullptr, &server, request, &server) != VLINK_RET_NO_ERROR) {
+    return 1;
+  }
+
+  if (vlink_create_client(method, nullptr, &client) != VLINK_RET_NO_ERROR) {
+    (void)vlink_destroy_server(&server);
+    return 1;
+  }
+
+  const int invoked = vlink_invoke(client, nullptr, 0U, nullptr, nullptr);
+  const int late_reply = vlink_reply(&server, &value, sizeof(value));
+  uint8_t received = 0;
+  const auto response = [](const uint8_t* data, size_t size, void* context) {
+    if (size == 1U) {
+      *static_cast<uint8_t*>(context) = data[0];
+    }
+  };
+  const int retried = vlink_invoke(client, &value, sizeof(value), response, &received);
+  const int server_result = vlink_destroy_server(&server);
+  const int client_result = vlink_destroy_client(&client);
+  return client_result == VLINK_RET_NO_ERROR && server_result == VLINK_RET_NO_ERROR &&
+                 invoked == VLINK_RET_RUNTIME_ERROR && late_reply == VLINK_RET_RUNTIME_ERROR &&
+                 retried == VLINK_RET_NO_ERROR && received == value
+             ? 0
+             : 1;
+} catch (...) {
+  std::fprintf(stderr, "test_direct_callback_errors: unexpected C++ exception\n");
+  return 1;
+}
 
 extern "C" int test_schema_type_mapping(void) {
   struct Case final {

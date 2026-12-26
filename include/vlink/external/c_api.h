@@ -64,9 +64,13 @@
  * | @c VLINK_RET_UNEXPECTED_ERROR   | Condition not met yet (e.g. no subscribers).       |
  * | @c VLINK_RET_INVALID_ERROR      | Null pointer / invalid handle / bad arguments.     |
  * | @c VLINK_RET_MEMORY_ERROR       | Allocation failure or output buffer too small.     |
- * | @c VLINK_RET_RUNTIME_ERROR      | Runtime state error or C++ construction exception. |
+ * | @c VLINK_RET_RUNTIME_ERROR      | Runtime state error or C++ exception.              |
  * | @c VLINK_RET_TRANSFER_ERROR     | Publish / listen / invoke operation failed.        |
  * | @c VLINK_RET_UNKNOWN_ERROR (-1) | Unclassified internal error.                       |
+ *
+ * Synchronous dispatch in vlink_detect_subscribers(), vlink_detect_server(), vlink_publish(),
+ * vlink_publish_by_force(), vlink_invoke() and vlink_set() returns @c VLINK_RET_MEMORY_ERROR
+ * for @c std::bad_alloc and @c VLINK_RET_RUNTIME_ERROR for other exceptions.
  *
  * @par Server Reply Protocol
  * The @c vlink_server_handle_t::reserved array coordinates the synchronous
@@ -176,7 +180,7 @@ typedef enum {
   VLINK_RET_UNEXPECTED_ERROR = 1, /**< Condition not yet met (e.g. no subscribers matched).             */
   VLINK_RET_INVALID_ERROR = 2,    /**< Null pointer argument or otherwise invalid handle / arguments.   */
   VLINK_RET_MEMORY_ERROR = 3,     /**< Allocation failure or caller-provided buffer is too small.       */
-  VLINK_RET_RUNTIME_ERROR = 4,    /**< Runtime state error or C++ construction exception.               */
+  VLINK_RET_RUNTIME_ERROR = 4,    /**< Runtime state error or C++ exception.                            */
   VLINK_RET_TRANSFER_ERROR = 5,   /**< Publish, listen, or invoke operation failed.                     */
 } vlink_ret_t;
 
@@ -397,8 +401,8 @@ typedef struct vlink_security_config_s vlink_security_config_t;
  * @return        @c VLINK_RET_NO_ERROR on success; @c VLINK_RET_INVALID_ERROR when
  *                @p url or @p handle is @c NULL, when @p schema_info is only
  *                partially filled, or when @c schema_info->schema is invalid;
- *                @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                @c VLINK_RET_RUNTIME_ERROR if construction throws.
+ *                @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it through
  *       @c vlink_destroy_publisher().  Not thread-safe with concurrent
@@ -454,8 +458,8 @@ VLINK_C_API_EXPORT int vlink_wait_for_subscribers(const vlink_publisher_handle_t
  *                          @c VLINK_RET_INVALID_ERROR on bad handle or a @c NULL
  *                          @p connect_callback.
  *
- * @note The callback may run synchronously during registration when the state is
- *       already known, or later in the backend's delivery context.
+ * @note If the callback throws during synchronous notification, it remains registered
+ *       despite the error return.  Keep @p user_data valid for subsequent notifications.
  */
 VLINK_C_API_EXPORT int vlink_detect_subscribers(const vlink_publisher_handle_t handle,
                                                 const vlink_connect_callback_t connect_callback, void* user_data);
@@ -529,9 +533,9 @@ VLINK_C_API_EXPORT int vlink_publish_by_force(const vlink_publisher_handle_t han
  *                      @c VLINK_RET_INVALID_ERROR for @c NULL arguments,
  *                      partially-filled @p schema_info, or invalid
  *                      @c schema_info->schema;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with
  *       @c vlink_destroy_subscriber().
@@ -565,9 +569,9 @@ VLINK_C_API_EXPORT int vlink_create_subscriber(const char* url, const vlink_sche
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments (including a
  *                      non-decrypt-capable @p security_cfg);
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with
  *       @c vlink_destroy_subscriber().
@@ -618,9 +622,9 @@ VLINK_C_API_EXPORT int vlink_destroy_subscriber(vlink_subscriber_handle_t* handl
  *                      @c VLINK_RET_INVALID_ERROR for @c NULL arguments,
  *                      partially-filled @p schema_info, or invalid
  *                      @c schema_info->schema;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_server().
  */
@@ -655,9 +659,9 @@ VLINK_C_API_EXPORT int vlink_create_server(const char* url, const vlink_schema_i
  *                       required.
  * @return               @c VLINK_RET_NO_ERROR on success;
  *                       @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                       @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                       @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                       @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                       @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                       @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_server().
  */
@@ -725,8 +729,8 @@ VLINK_C_API_EXPORT int vlink_reply(vlink_server_handle_t* handle, const uint8_t*
  *                @c VLINK_RET_INVALID_ERROR for @c NULL @p url / @p handle,
  *                partially-filled @p schema_info, or invalid
  *                @c schema_info->schema;
- *                @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_client().
  */
@@ -780,8 +784,8 @@ VLINK_C_API_EXPORT int vlink_wait_for_server(const vlink_client_handle_t handle,
  *                          @c VLINK_RET_INVALID_ERROR on bad handle or a @c NULL
  *                          @p connect_callback.
  *
- * @note The callback may run synchronously during registration when the state is
- *       already known, or later in the backend's delivery context.
+ * @note If the callback throws during synchronous notification, it remains registered
+ *       despite the error return.  Keep @p user_data valid for subsequent notifications.
  */
 VLINK_C_API_EXPORT int vlink_detect_server(const vlink_client_handle_t handle,
                                            const vlink_connect_callback_t connect_callback, void* user_data);
@@ -836,8 +840,8 @@ VLINK_C_API_EXPORT int vlink_invoke(const vlink_client_handle_t handle, const ui
  *                @c VLINK_RET_INVALID_ERROR for @c NULL @p url / @p handle,
  *                partially-filled @p schema_info, or invalid
  *                @c schema_info->schema;
- *                @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_setter().
  */
@@ -873,7 +877,7 @@ VLINK_C_API_EXPORT int vlink_destroy_setter(vlink_setter_handle_t* handle);
  *                @c VLINK_RET_INVALID_ERROR on bad handle or
  *                @p data == @c NULL with @p size > 0.
  *
- * @note Thread-safe with respect to other @c vlink_set() calls on the same handle.
+ * @note Calls on the same handle are thread-safe but not reentrant.
  */
 VLINK_C_API_EXPORT int vlink_set(const vlink_setter_handle_t handle, const uint8_t* data, const size_t size);
 
@@ -906,9 +910,9 @@ VLINK_C_API_EXPORT int vlink_set(const vlink_setter_handle_t handle, const uint8
  *                      @c VLINK_RET_INVALID_ERROR for @c NULL @p url / @p handle,
  *                      partially-filled @p schema_info, or invalid
  *                      @c schema_info->schema;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c init() or @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_getter().
  */
@@ -946,9 +950,9 @@ VLINK_C_API_EXPORT int vlink_create_getter(const char* url, const vlink_schema_i
  *                       otherwise a decrypt-capable slot is required.
  * @return               @c VLINK_RET_NO_ERROR on success;
  *                       @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                       @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                       @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                       @c VLINK_RET_TRANSFER_ERROR if @c init() or @c listen() fails;
- *                       @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                       @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_getter().
  */
@@ -984,9 +988,10 @@ VLINK_C_API_EXPORT int vlink_destroy_getter(vlink_getter_handle_t* handle);
  * @param size    In/out: buffer capacity on entry; actual or required size on
  *                exit.  Must not be @c NULL.
  * @return        @c VLINK_RET_NO_ERROR on success;
- *                @c VLINK_RET_TRANSFER_ERROR if no value is available yet;
- *                @c VLINK_RET_MEMORY_ERROR if @c *size is too small (required
- *                size written back);
+ *                @c VLINK_RET_TRANSFER_ERROR if no value is available or decryption fails;
+ *                @c VLINK_RET_MEMORY_ERROR on insufficient capacity (required size
+ *                written back) or allocation failure (size unchanged);
+ *                @c VLINK_RET_RUNTIME_ERROR on other exceptions;
  *                @c VLINK_RET_INVALID_ERROR on bad arguments.
  *
  * @note Thread-safe.
@@ -1199,7 +1204,8 @@ VLINK_C_API_EXPORT void vlink_security_destroy(vlink_security_handle_t sec);
  *                  not be @c NULL.
  * @return          @c VLINK_RET_NO_ERROR on success;
  *                  @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                  @c VLINK_RET_MEMORY_ERROR if output allocation fails;
+ *                  @c VLINK_RET_MEMORY_ERROR if output allocation fails or @c std::bad_alloc is thrown;
+ *                  @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions;
  *                  @c VLINK_RET_TRANSFER_ERROR if @c Security::encrypt() fails.
  *
  * @note Caller owns @c *out and must release it via @c vlink_security_free_buffer().
@@ -1227,7 +1233,8 @@ VLINK_C_API_EXPORT int vlink_security_encrypt(vlink_security_handle_t sec, const
  *                  be @c NULL.
  * @return          @c VLINK_RET_NO_ERROR on success;
  *                  @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                  @c VLINK_RET_MEMORY_ERROR if output allocation fails;
+ *                  @c VLINK_RET_MEMORY_ERROR if output allocation fails or @c std::bad_alloc is thrown;
+ *                  @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions;
  *                  @c VLINK_RET_TRANSFER_ERROR if @c Security::decrypt() fails.
  *
  * @note Caller owns @c *out and must release it via @c vlink_security_free_buffer().
@@ -1266,8 +1273,8 @@ VLINK_C_API_EXPORT void vlink_security_free_buffer(uint8_t* buf);
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments (including a
  *                      non-encrypt-capable @p security_cfg);
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_publisher().
  */
@@ -1294,8 +1301,8 @@ VLINK_C_API_EXPORT int vlink_create_secure_publisher(const char* url, const vlin
  *                      required.
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_client().
  */
@@ -1322,8 +1329,8 @@ VLINK_C_API_EXPORT int vlink_create_secure_client(const char* url, const vlink_s
  *                      otherwise an encrypt-capable slot is required.
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_setter().
  */
@@ -1396,8 +1403,8 @@ VLINK_C_API_EXPORT void vlink_ssl_options_init(vlink_ssl_options_t* opt);
  * @return             @c VLINK_RET_NO_ERROR on success;
  *                     @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                     @p opt == @c NULL;
- *                     @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                     @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                     @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                     @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_publisher().
  */
@@ -1417,9 +1424,9 @@ VLINK_C_API_EXPORT int vlink_create_publisher_with_ssl_options(const char* url, 
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_subscriber().
  */
@@ -1440,9 +1447,9 @@ VLINK_C_API_EXPORT int vlink_create_subscriber_with_ssl_options(const char* url,
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_server().
  */
@@ -1461,8 +1468,8 @@ VLINK_C_API_EXPORT int vlink_create_server_with_ssl_options(const char* url, con
  * @return             @c VLINK_RET_NO_ERROR on success;
  *                     @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                     @p opt == @c NULL;
- *                     @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                     @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                     @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                     @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_client().
  */
@@ -1480,8 +1487,8 @@ VLINK_C_API_EXPORT int vlink_create_client_with_ssl_options(const char* url, con
  * @return             @c VLINK_RET_NO_ERROR on success;
  *                     @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                     @p opt == @c NULL;
- *                     @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                     @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                     @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                     @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_setter().
  */
@@ -1501,9 +1508,9 @@ VLINK_C_API_EXPORT int vlink_create_setter_with_ssl_options(const char* url, con
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c init() or @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_getter().
  */
@@ -1523,8 +1530,8 @@ VLINK_C_API_EXPORT int vlink_create_getter_with_ssl_options(const char* url, con
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p security_cfg == @c NULL or @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_publisher().
  */
@@ -1547,9 +1554,9 @@ VLINK_C_API_EXPORT int vlink_create_secure_publisher_with_ssl_options(const char
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p security_cfg == @c NULL or @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_subscriber().
  */
@@ -1571,9 +1578,9 @@ VLINK_C_API_EXPORT int vlink_create_secure_subscriber_with_ssl_options(
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p security_cfg == @c NULL or @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_server().
  */
@@ -1593,8 +1600,8 @@ VLINK_C_API_EXPORT int vlink_create_secure_server_with_ssl_options(
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p security_cfg == @c NULL or @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_client().
  */
@@ -1615,8 +1622,8 @@ VLINK_C_API_EXPORT int vlink_create_secure_client_with_ssl_options(const char* u
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p security_cfg == @c NULL or @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_setter().
  */
@@ -1639,9 +1646,9 @@ VLINK_C_API_EXPORT int vlink_create_secure_setter_with_ssl_options(const char* u
  * @return              @c VLINK_RET_NO_ERROR on success;
  *                      @c VLINK_RET_INVALID_ERROR on bad arguments including
  *                      @p security_cfg == @c NULL or @p opt == @c NULL;
- *                      @c VLINK_RET_MEMORY_ERROR on pool allocation failure;
+ *                      @c VLINK_RET_MEMORY_ERROR on allocation failure;
  *                      @c VLINK_RET_TRANSFER_ERROR if @c init() or @c listen() fails;
- *                      @c VLINK_RET_RUNTIME_ERROR on construction exception.
+ *                      @c VLINK_RET_RUNTIME_ERROR on other C++ exceptions.
  *
  * @note Caller owns the handle and must release it with @c vlink_destroy_getter().
  */
@@ -1667,7 +1674,8 @@ VLINK_C_API_EXPORT int vlink_create_secure_getter_with_ssl_options(
  * @return        @c VLINK_RET_NO_ERROR on success for an uninitialised internal
  *                handle;
  *                @c VLINK_RET_INVALID_ERROR on bad arguments;
- *                @c VLINK_RET_RUNTIME_ERROR once the handle has been initialised.
+ *                @c VLINK_RET_MEMORY_ERROR on allocation failure;
+ *                @c VLINK_RET_RUNTIME_ERROR on an initialised handle or other exceptions.
  */
 VLINK_C_API_EXPORT int vlink_publisher_set_ssl_options(vlink_publisher_handle_t* handle,
                                                        const vlink_ssl_options_t* opt);

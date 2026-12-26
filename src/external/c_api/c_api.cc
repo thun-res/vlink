@@ -29,8 +29,8 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -44,9 +44,18 @@ static constexpr size_t kPoolBufferHeaderSize = sizeof(size_t);
 struct vlink_security final {  // NOLINT(readability-identifier-naming)
   vlink::Security inner;
 
-  explicit vlink_security(const vlink::Security::Config& cfg) : inner(cfg) {}
   explicit vlink_security(vlink::Security::Config&& cfg) : inner(std::move(cfg)) {}
 };
+
+static int current_exception_code() noexcept {
+  try {
+    throw;
+  } catch (const std::bad_alloc&) {
+    return VLINK_RET_MEMORY_ERROR;
+  } catch (...) {
+    return VLINK_RET_RUNTIME_ERROR;
+  }
+}
 
 template <typename T, typename... ArgsT>
 static T* pool_new(ArgsT&&... args) {
@@ -143,7 +152,6 @@ static void shared_state_delete(void*& slot) noexcept {
 struct c_api_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
 
-  explicit c_api_security_state(const vlink::Security::Config& cfg) : security(cfg) {}
   explicit c_api_security_state(vlink::Security::Config&& cfg) : security(std::move(cfg)) {}
 };
 
@@ -193,63 +201,34 @@ static vlink::Security::Config build_security_config(const vlink_security_config
   }
 
   if (cfg->encrypt_callback && cfg->decrypt_callback) {
-    auto* user = cfg->callback_user_data;
-    auto enc = cfg->encrypt_callback;
-    auto dec = cfg->decrypt_callback;
+    auto wrap = [user = cfg->callback_user_data](vlink_security_callback_t callback) {
+      return [callback, user](const vlink::Bytes& in, vlink::Bytes& result) {
+        struct CallbackBuffer final {
+          uint8_t* data{nullptr};
 
-    if (enc) {
-      out.encrypt_callback = [enc, user](const vlink::Bytes& in, vlink::Bytes& result) -> bool {
-        uint8_t* buf = nullptr;
+          ~CallbackBuffer() { std::free(data); }  // NOLINT(cppcoreguidelines-no-malloc)
+        } buffer;
+
         size_t size = 0U;
-        const int rc = enc(in.data(), in.size(), &buf, &size, user);
+        const int rc = callback(in.data(), in.size(), &buffer.data, &size, user);
 
-        if VUNLIKELY (rc != 0 || !buf) {
-          if VUNLIKELY (buf) {
-            std::free(buf);  // NOLINT(cppcoreguidelines-no-malloc)
-          }
-
+        if VUNLIKELY (rc != 0 || !buffer.data) {
           return false;
         }
 
-        result = vlink::Bytes::deep_copy(buf, size);
-        std::free(buf);  // NOLINT(cppcoreguidelines-no-malloc)
+        result = vlink::Bytes::deep_copy(buffer.data, size);
 
-        if VUNLIKELY (size > 0U && (result.data() == nullptr || result.size() != size)) {
-          VLOG_W("vlink_security_config.encrypt_callback: deep_copy failed, size: ", size, ".");
-          result = vlink::Bytes{};
+        if VUNLIKELY (result.size() != size) {
+          VLOG_W("vlink_security_config: callback deep_copy failed, size: ", size, ".");
           return false;
         }
 
         return true;
       };
-    }
+    };
 
-    if (dec) {
-      out.decrypt_callback = [dec, user](const vlink::Bytes& in, vlink::Bytes& result) -> bool {
-        uint8_t* buf = nullptr;
-        size_t size = 0U;
-        const int rc = dec(in.data(), in.size(), &buf, &size, user);
-
-        if VUNLIKELY (rc != 0 || !buf) {
-          if VUNLIKELY (buf) {
-            std::free(buf);  // NOLINT(cppcoreguidelines-no-malloc)
-          }
-
-          return false;
-        }
-
-        result = vlink::Bytes::deep_copy(buf, size);
-        std::free(buf);  // NOLINT(cppcoreguidelines-no-malloc)
-
-        if VUNLIKELY (size > 0U && (result.data() == nullptr || result.size() != size)) {
-          CLOG_W("vlink_security_config.decrypt_callback: deep_copy failed (size=%zu).", size);
-          result = vlink::Bytes{};
-          return false;
-        }
-
-        return true;
-      };
-    }
+    out.encrypt_callback = wrap(cfg->encrypt_callback);
+    out.decrypt_callback = wrap(cfg->decrypt_callback);
   } else if VUNLIKELY (static_cast<bool>(cfg->encrypt_callback) != static_cast<bool>(cfg->decrypt_callback)) {
     VLOG_W(
         "vlink_security_config: encrypt_callback and decrypt_callback must be installed as a pair; "
@@ -404,9 +383,9 @@ static int create_publisher_impl(const char* url, const vlink_schema_info_t* sch
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -457,10 +436,10 @@ static int create_secure_publisher_impl(const char* url, const vlink_schema_info
     handle->reserved[4] = state_holder;
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     shared_state_delete(state_holder);
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -471,16 +450,10 @@ int vlink_destroy_publisher(vlink_publisher_handle_t* handle) {
 
   auto* ptr = static_cast<vlink::Publisher<vlink::Bytes>*>(handle->native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   pool_delete(ptr);
   handle->native_handle = nullptr;
 
-  if (handle->reserved[4]) {
-    shared_state_delete<c_api_security_state>(handle->reserved[4]);
-  }
+  shared_state_delete<c_api_security_state>(handle->reserved[4]);
 
   return VLINK_RET_NO_ERROR;
 }
@@ -491,10 +464,6 @@ int vlink_has_subscribers(const vlink_publisher_handle_t handle) {
   }
 
   auto* ptr = static_cast<vlink::Publisher<vlink::Bytes>*>(handle.native_handle);
-
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
 
   if VUNLIKELY (!ptr->has_subscribers()) {
     return VLINK_RET_UNEXPECTED_ERROR;
@@ -510,10 +479,6 @@ int vlink_wait_for_subscribers(const vlink_publisher_handle_t handle, const int 
 
   auto* ptr = static_cast<vlink::Publisher<vlink::Bytes>*>(handle.native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   if VUNLIKELY (!ptr->wait_for_subscribers(std::chrono::milliseconds(timeout))) {
     return VLINK_RET_UNEXPECTED_ERROR;
   }
@@ -522,23 +487,21 @@ int vlink_wait_for_subscribers(const vlink_publisher_handle_t handle, const int 
 }
 
 int vlink_detect_subscribers(const vlink_publisher_handle_t handle, const vlink_connect_callback_t connect_callback,
-                             void* user_data) {
+                             void* user_data) try {
   if VUNLIKELY (!handle.native_handle || !connect_callback) {
     return VLINK_RET_INVALID_ERROR;
   }
 
   auto* ptr = static_cast<vlink::Publisher<vlink::Bytes>*>(handle.native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   ptr->detect_subscribers([connect_callback, user_data](bool connected) { connect_callback(connected, user_data); });
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
-int vlink_publish(const vlink_publisher_handle_t handle, const uint8_t* data, const size_t size) {
+int vlink_publish(const vlink_publisher_handle_t handle, const uint8_t* data, const size_t size) try {
   if VUNLIKELY (!handle.native_handle) {
     return VLINK_RET_INVALID_ERROR;
   }
@@ -548,10 +511,6 @@ int vlink_publish(const vlink_publisher_handle_t handle, const uint8_t* data, co
   }
 
   auto* ptr = static_cast<vlink::Publisher<vlink::Bytes>*>(handle.native_handle);
-
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
 
   auto sec_state = shared_state_get<c_api_security_state>(handle.reserved[4]);
 
@@ -579,9 +538,11 @@ int vlink_publish(const vlink_publisher_handle_t handle, const uint8_t* data, co
   }
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
-int vlink_publish_by_force(const vlink_publisher_handle_t handle, const uint8_t* data, const size_t size) {
+int vlink_publish_by_force(const vlink_publisher_handle_t handle, const uint8_t* data, const size_t size) try {
   if VUNLIKELY (!handle.native_handle) {
     return VLINK_RET_INVALID_ERROR;
   }
@@ -591,10 +552,6 @@ int vlink_publish_by_force(const vlink_publisher_handle_t handle, const uint8_t*
   }
 
   auto* ptr = static_cast<vlink::Publisher<vlink::Bytes>*>(handle.native_handle);
-
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
 
   auto sec_state = shared_state_get<c_api_security_state>(handle.reserved[4]);
 
@@ -618,6 +575,8 @@ int vlink_publish_by_force(const vlink_publisher_handle_t handle, const uint8_t*
   }
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
 ////////////////////////////////////////////////////////////////
@@ -660,10 +619,10 @@ static int create_subscriber_impl(const char* url, const vlink_schema_info_t* sc
     }
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     handle->native_handle = nullptr;
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -680,32 +639,24 @@ static int create_secure_subscriber_impl(const char* url, const vlink_schema_inf
     return VLINK_RET_INVALID_ERROR;
   }
 
-  std::shared_ptr<c_api_security_state>* state_holder = nullptr;
   vlink::Subscriber<vlink::Bytes>* ptr = nullptr;
 
   try {
-    state_holder = shared_state_new<c_api_security_state>(build_node_security_config(security_cfg, url, schema_info));
+    auto security = std::make_shared<vlink::Security>(build_node_security_config(security_cfg, url, schema_info));
 
-    if VUNLIKELY (!state_holder) {
-      return VLINK_RET_MEMORY_ERROR;
-    }
-
-    if VUNLIKELY (!(*state_holder)->security.can_decrypt()) {
+    if VUNLIKELY (!security->can_decrypt()) {
       VLOG_W("vlink_create_secure_subscriber: security_cfg cannot decrypt.");
-      shared_state_delete(state_holder);
       return VLINK_RET_INVALID_ERROR;
     }
 
     ptr = pool_new<vlink::Subscriber<vlink::Bytes>>(url, vlink::InitType::kWithoutInit);
 
     if VUNLIKELY (!ptr) {
-      shared_state_delete(state_holder);
       return VLINK_RET_MEMORY_ERROR;
     }
 
     if VUNLIKELY (!apply_create_options(*ptr, schema_info, ssl_opt)) {
       pool_delete(ptr);
-      shared_state_delete(state_holder);
       return VLINK_RET_INVALID_ERROR;
     }
 
@@ -713,12 +664,11 @@ static int create_secure_subscriber_impl(const char* url, const vlink_schema_inf
 
     handle->native_handle = ptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
-    handle->reserved[4] = state_holder;
 
-    bool ret = ptr->listen([state = *state_holder, msg_callback, user_data](const vlink::Bytes& data) {
+    bool ret = ptr->listen([security = std::move(security), msg_callback, user_data](const vlink::Bytes& data) {
       vlink::Bytes plain;
 
-      if VUNLIKELY (!state->security.decrypt(data, plain)) {
+      if VUNLIKELY (!security->decrypt(data, plain)) {
         VLOG_W("vlink_subscriber: decrypt failed, message dropped.");
         return;
       }
@@ -728,19 +678,16 @@ static int create_secure_subscriber_impl(const char* url, const vlink_schema_inf
 
     if VUNLIKELY (!ret) {
       pool_delete(ptr);
-      shared_state_delete(state_holder);
       handle->native_handle = nullptr;
-      handle->reserved[4] = nullptr;
       return VLINK_RET_TRANSFER_ERROR;
     }
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
-    shared_state_delete(state_holder);
     handle->native_handle = nullptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -757,16 +704,8 @@ int vlink_destroy_subscriber(vlink_subscriber_handle_t* handle) {
 
   auto* ptr = static_cast<vlink::Subscriber<vlink::Bytes>*>(handle->native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   pool_delete(ptr);
   handle->native_handle = nullptr;
-
-  if (handle->reserved[4]) {
-    shared_state_delete<c_api_security_state>(handle->reserved[4]);
-  }
 
   return VLINK_RET_NO_ERROR;
 }
@@ -779,11 +718,28 @@ struct server_state {  // NOLINT(readability-identifier-naming)
   std::recursive_mutex mtx;
   vlink::Bytes response;
   bool request_active{false};
-  std::thread::id active_thread_id;
-  std::shared_ptr<c_api_security_state> security;
+  std::optional<vlink::Security> security;
 
   server_state() = default;
-  explicit server_state(std::shared_ptr<c_api_security_state> sec) : security(std::move(sec)) {}
+  explicit server_state(vlink::Security::Config&& cfg) : security(std::in_place, std::move(cfg)) {}
+
+  void dispatch(const vlink::Bytes& request, vlink::Bytes& reply, vlink_req_callback_t callback, void* user_data) {
+    struct RequestGuard final {
+      server_state& state;
+
+      ~RequestGuard() {
+        state.request_active = false;
+        state.response.clear();
+      }
+    } guard{*this};
+
+    request_active = true;
+    callback(request.data(), request.size(), user_data);
+
+    if (!request_active) {
+      reply = std::move(response);
+    }
+  }
 };
 
 static int create_server_impl(const char* url, const vlink_schema_info_t* schema_info, vlink_server_handle_t* handle,
@@ -825,23 +781,7 @@ static int create_server_impl(const char* url, const vlink_schema_info_t* schema
     bool ret = ptr->listen(
         [state = *state_holder, req_callback, user_data](const vlink::Bytes& req_data, vlink::Bytes& resp_data) {
           std::unique_lock lock(state->mtx);
-
-          state->request_active = true;
-          state->active_thread_id = std::this_thread::get_id();
-          state->response = vlink::Bytes{};
-
-          req_callback(req_data.data(), req_data.size(), user_data);
-
-          if (state->request_active) {
-            state->request_active = false;
-            state->active_thread_id = std::thread::id{};
-            state->response = vlink::Bytes{};
-            return;
-          }
-
-          state->active_thread_id = std::thread::id{};
-          resp_data = std::move(state->response);
-          state->response = vlink::Bytes{};
+          state->dispatch(req_data, resp_data, req_callback, user_data);
         });
 
     if VUNLIKELY (!ret) {
@@ -855,12 +795,12 @@ static int create_server_impl(const char* url, const vlink_schema_info_t* schema
     }
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     shared_state_delete(state_holder);
     handle->native_handle = nullptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -877,42 +817,34 @@ static int create_secure_server_impl(const char* url, const vlink_schema_info_t*
     return VLINK_RET_INVALID_ERROR;
   }
 
-  std::shared_ptr<c_api_security_state>* sec_holder = nullptr;
   std::shared_ptr<server_state>* state_holder = nullptr;
   vlink::Server<vlink::Bytes, vlink::Bytes>* ptr = nullptr;
 
   try {
-    sec_holder = shared_state_new<c_api_security_state>(build_node_security_config(security_cfg, url, schema_info));
-
-    if VUNLIKELY (!sec_holder) {
-      return VLINK_RET_MEMORY_ERROR;
-    }
-
-    if VUNLIKELY (!(*sec_holder)->security.can_encrypt() || !(*sec_holder)->security.can_decrypt()) {
-      VLOG_W("vlink_create_secure_server: security_cfg cannot encrypt and decrypt.");
-      shared_state_delete(sec_holder);
-      return VLINK_RET_INVALID_ERROR;
-    }
-
-    state_holder = shared_state_new<server_state>(*sec_holder);
+    state_holder = shared_state_new<server_state>(build_node_security_config(security_cfg, url, schema_info));
 
     if VUNLIKELY (!state_holder) {
-      shared_state_delete(sec_holder);
       return VLINK_RET_MEMORY_ERROR;
+    }
+
+    const auto& security = (*state_holder)->security;
+
+    if VUNLIKELY (!security->can_encrypt() || !security->can_decrypt()) {
+      VLOG_W("vlink_create_secure_server: security_cfg cannot encrypt and decrypt.");
+      shared_state_delete(state_holder);
+      return VLINK_RET_INVALID_ERROR;
     }
 
     ptr = pool_new<vlink::Server<vlink::Bytes, vlink::Bytes>>(url, vlink::InitType::kWithoutInit);
 
     if VUNLIKELY (!ptr) {
       shared_state_delete(state_holder);
-      shared_state_delete(sec_holder);
       return VLINK_RET_MEMORY_ERROR;
     }
 
     if VUNLIKELY (!apply_create_options(*ptr, schema_info, ssl_opt)) {
       pool_delete(ptr);
       shared_state_delete(state_holder);
-      shared_state_delete(sec_holder);
       return VLINK_RET_INVALID_ERROR;
     }
 
@@ -921,47 +853,28 @@ static int create_secure_server_impl(const char* url, const vlink_schema_info_t*
     handle->native_handle = ptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
     handle->reserved[0] = state_holder;
-    handle->reserved[4] = sec_holder;
 
     bool ret = ptr->listen([state = *state_holder, server_url = std::string(url), req_callback, user_data](
                                const vlink::Bytes& req_data, vlink::Bytes& resp_data) {
       std::unique_lock lock(state->mtx);
 
-      state->request_active = true;
-      state->active_thread_id = std::this_thread::get_id();
-      state->response = vlink::Bytes{};
-
       vlink::Bytes plain;
 
-      if VUNLIKELY (!state->security || !state->security->security.decrypt(req_data, plain)) {
+      if VUNLIKELY (!state->security->decrypt(req_data, plain)) {
         CLOG_W(
             "vlink_server: decrypt request failed, dropping (url='%s'). vlink_reply on this request will return "
             "VLINK_RET_RUNTIME_ERROR.",
             server_url.c_str());
 
-        state->request_active = false;
-        state->active_thread_id = std::thread::id{};
         return;
       }
 
-      req_callback(plain.data(), plain.size(), user_data);
-
-      if (state->request_active) {
-        state->request_active = false;
-        state->active_thread_id = std::thread::id{};
-        state->response = vlink::Bytes{};
-        return;
-      }
-
-      state->active_thread_id = std::thread::id{};
-      resp_data = std::move(state->response);
-      state->response = vlink::Bytes{};
+      state->dispatch(plain, resp_data, req_callback, user_data);
     });
 
     if VUNLIKELY (!ret) {
       shared_state_delete(state_holder);
       pool_delete(ptr);
-      shared_state_delete(sec_holder);
       handle->native_handle = nullptr;
 
       std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
@@ -970,13 +883,12 @@ static int create_secure_server_impl(const char* url, const vlink_schema_info_t*
     }
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     shared_state_delete(state_holder);
-    shared_state_delete(sec_holder);
     handle->native_handle = nullptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -993,21 +905,11 @@ int vlink_destroy_server(vlink_server_handle_t* handle) {
 
   auto* ptr = static_cast<vlink::Server<vlink::Bytes, vlink::Bytes>*>(handle->native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   pool_delete(ptr);
 
   handle->native_handle = nullptr;
 
-  if (handle->reserved[0]) {
-    shared_state_delete<server_state>(handle->reserved[0]);
-  }
-
-  if (handle->reserved[4]) {
-    shared_state_delete<c_api_security_state>(handle->reserved[4]);
-  }
+  shared_state_delete<server_state>(handle->reserved[0]);
 
   std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
 
@@ -1023,12 +925,6 @@ int vlink_reply(vlink_server_handle_t* handle, const uint8_t* data, const size_t
     return VLINK_RET_INVALID_ERROR;
   }
 
-  auto* ptr = static_cast<vlink::Server<vlink::Bytes, vlink::Bytes>*>(handle->native_handle);
-
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   auto state = shared_state_get<server_state>(handle->reserved[0]);
 
   if VUNLIKELY (!state) {
@@ -1038,51 +934,36 @@ int vlink_reply(vlink_server_handle_t* handle, const uint8_t* data, const size_t
   try {
     std::unique_lock lock(state->mtx, std::try_to_lock);
 
-    if VUNLIKELY (!lock.owns_lock() || !state->request_active ||
-                  state->active_thread_id != std::this_thread::get_id()) {
+    if VUNLIKELY (!lock.owns_lock() || !state->request_active) {
       return VLINK_RET_RUNTIME_ERROR;
     }
 
-    if VUNLIKELY (state->security) {
-      if (size == 0U) {
-        state->response = vlink::Bytes{};
-        state->request_active = false;
-
-        return VLINK_RET_NO_ERROR;
-      }
-
+    if VUNLIKELY (size == 0U) {
+      state->response.clear();
+    } else if VUNLIKELY (state->security) {
       vlink::Bytes cipher;
 
-      if VUNLIKELY (!state->security->security.encrypt(vlink::Bytes::shallow_copy(data, size), cipher)) {
+      if VUNLIKELY (!state->security->encrypt(vlink::Bytes::shallow_copy(data, size), cipher)) {
         VLOG_W("vlink_reply: encrypt response failed.");
         return VLINK_RET_TRANSFER_ERROR;
       }
 
       state->response = std::move(cipher);
-      state->request_active = false;
-
-      return VLINK_RET_NO_ERROR;
-    }
-
-    if VLIKELY (size > 0U) {
+    } else {
       auto response = vlink::Bytes::deep_copy(data, size);
 
-      if VUNLIKELY (!response.data() || response.size() != size) {
+      if VUNLIKELY (response.size() != size) {
         return VLINK_RET_MEMORY_ERROR;
       }
 
       state->response = std::move(response);
-    } else {
-      state->response = vlink::Bytes{};
     }
 
     state->request_active = false;
 
     return VLINK_RET_NO_ERROR;
-  } catch (const std::bad_alloc&) {
-    return VLINK_RET_MEMORY_ERROR;
   } catch (...) {
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1116,9 +997,9 @@ static int create_client_impl(const char* url, const vlink_schema_info_t* schema
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1169,10 +1050,10 @@ static int create_secure_client_impl(const char* url, const vlink_schema_info_t*
     handle->reserved[4] = state_holder;
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     shared_state_delete(state_holder);
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1183,16 +1064,10 @@ int vlink_destroy_client(vlink_client_handle_t* handle) {
 
   auto* ptr = static_cast<vlink::Client<vlink::Bytes, vlink::Bytes>*>(handle->native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   pool_delete(ptr);
   handle->native_handle = nullptr;
 
-  if (handle->reserved[4]) {
-    shared_state_delete<c_api_security_state>(handle->reserved[4]);
-  }
+  shared_state_delete<c_api_security_state>(handle->reserved[4]);
 
   return VLINK_RET_NO_ERROR;
 }
@@ -1203,10 +1078,6 @@ int vlink_has_server(const vlink_client_handle_t handle) {
   }
 
   auto* ptr = static_cast<vlink::Client<vlink::Bytes, vlink::Bytes>*>(handle.native_handle);
-
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
 
   if VUNLIKELY (!ptr->is_connected()) {
     return VLINK_RET_UNEXPECTED_ERROR;
@@ -1222,10 +1093,6 @@ int vlink_wait_for_server(const vlink_client_handle_t handle, const int timeout)
 
   auto* ptr = static_cast<vlink::Client<vlink::Bytes, vlink::Bytes>*>(handle.native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   if VUNLIKELY (!ptr->wait_for_connected(std::chrono::milliseconds(timeout))) {
     return VLINK_RET_UNEXPECTED_ERROR;
   }
@@ -1234,24 +1101,22 @@ int vlink_wait_for_server(const vlink_client_handle_t handle, const int timeout)
 }
 
 int vlink_detect_server(const vlink_client_handle_t handle, const vlink_connect_callback_t connect_callback,
-                        void* user_data) {
+                        void* user_data) try {
   if VUNLIKELY (!handle.native_handle || !connect_callback) {
     return VLINK_RET_INVALID_ERROR;
   }
 
   auto* ptr = static_cast<vlink::Client<vlink::Bytes, vlink::Bytes>*>(handle.native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   ptr->detect_connected([connect_callback, user_data](bool connected) { connect_callback(connected, user_data); });
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
 int vlink_invoke(const vlink_client_handle_t handle, const uint8_t* data, const size_t size,
-                 const vlink_resp_callback_t resp_callback, void* user_data) {
+                 const vlink_resp_callback_t resp_callback, void* user_data) try {
   if VUNLIKELY (!handle.native_handle) {
     return VLINK_RET_INVALID_ERROR;
   }
@@ -1306,6 +1171,8 @@ int vlink_invoke(const vlink_client_handle_t handle, const uint8_t* data, const 
   }
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
 ////////////////////////////////////////////////////////////////
@@ -1338,9 +1205,9 @@ static int create_setter_impl(const char* url, const vlink_schema_info_t* schema
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1352,7 +1219,6 @@ struct setter_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
   std::mutex mtx;
 
-  explicit setter_security_state(const vlink::Security::Config& cfg) : security(cfg) {}
   explicit setter_security_state(vlink::Security::Config&& cfg) : security(std::move(cfg)) {}
 };
 
@@ -1363,7 +1229,6 @@ struct getter_security_state {  // NOLINT(readability-identifier-naming)
   std::mutex mtx;
   bool has_callback{false};
 
-  explicit getter_security_state(const vlink::Security::Config& cfg) : security(cfg) {}
   explicit getter_security_state(vlink::Security::Config&& cfg) : security(std::move(cfg)) {}
 };
 
@@ -1387,19 +1252,15 @@ static void assign_bytes(std::vector<uint8_t>& out, const vlink::Bytes& in) {
   }
 }
 
-static bool decrypt_getter_value(getter_security_state* state, const vlink::Bytes& cipher, vlink::Bytes& plain) {
-  if VUNLIKELY (!state) {
+static bool decrypt_getter_value(getter_security_state& state, const vlink::Bytes& cipher, vlink::Bytes& plain) {
+  if VUNLIKELY (!state.security.decrypt(cipher, plain)) {
     return false;
   }
 
-  if VUNLIKELY (!state->security.decrypt(cipher, plain)) {
-    return false;
-  }
-
-  state->last_cipher.reserve(cipher.size());
-  state->last_plain.reserve(plain.size());
-  assign_bytes(state->last_cipher, cipher);
-  assign_bytes(state->last_plain, plain);
+  state.last_cipher.reserve(cipher.size());
+  state.last_plain.reserve(plain.size());
+  assign_bytes(state.last_cipher, cipher);
+  assign_bytes(state.last_plain, plain);
 
   return true;
 }
@@ -1447,12 +1308,12 @@ static int create_secure_setter_impl(const char* url, const vlink_schema_info_t*
     handle->reserved[4] = state_holder;
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     shared_state_delete(state_holder);
     handle->native_handle = nullptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1463,21 +1324,15 @@ int vlink_destroy_setter(vlink_setter_handle_t* handle) {
 
   auto* ptr = static_cast<vlink::Setter<vlink::Bytes>*>(handle->native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   pool_delete(ptr);
   handle->native_handle = nullptr;
 
-  if (handle->reserved[4]) {
-    shared_state_delete<setter_security_state>(handle->reserved[4]);
-  }
+  shared_state_delete<setter_security_state>(handle->reserved[4]);
 
   return VLINK_RET_NO_ERROR;
 }
 
-int vlink_set(const vlink_setter_handle_t handle, const uint8_t* data, const size_t size) {
+int vlink_set(const vlink_setter_handle_t handle, const uint8_t* data, const size_t size) try {
   if VUNLIKELY (!handle.native_handle) {
     return VLINK_RET_INVALID_ERROR;
   }
@@ -1487,10 +1342,6 @@ int vlink_set(const vlink_setter_handle_t handle, const uint8_t* data, const siz
   }
 
   auto* ptr = static_cast<vlink::Setter<vlink::Bytes>*>(handle.native_handle);
-
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
 
   auto state = shared_state_get<setter_security_state>(handle.reserved[4]);
 
@@ -1511,6 +1362,8 @@ int vlink_set(const vlink_setter_handle_t handle, const uint8_t* data, const siz
   ptr->set(vlink::Bytes::shallow_copy(data, size));
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
 ////////////////////////////////////////////////////////////////
@@ -1560,10 +1413,10 @@ static int create_getter_impl(const char* url, const vlink_schema_info_t* schema
     }
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     handle->native_handle = nullptr;
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1618,25 +1471,32 @@ static int create_secure_getter_impl(const char* url, const vlink_schema_info_t*
     if (msg_callback) {
       bool ret = ptr->listen([state = *state_holder, msg_callback, user_data](const vlink::Bytes& data) {
         vlink::Bytes plain;
+        int result = VLINK_RET_NO_ERROR;
 
-        try {
+        {
           std::lock_guard lock(state->mtx);
 
-          if VUNLIKELY (!decrypt_getter_value(state.get(), data, plain)) {
-            if (!bytes_equal(state->last_cipher, data)) {
-              state->last_cipher.clear();
-              state->last_plain.clear();
+          try {
+            if VUNLIKELY (!decrypt_getter_value(*state, data, plain)) {
+              result = VLINK_RET_TRANSFER_ERROR;
             }
-
-            VLOG_W("vlink_getter: decrypt failed, update dropped.");
-            return;
+          } catch (...) {
+            result = current_exception_code();
           }
-        } catch (...) {
-          VLOG_E("vlink_getter: exception while decrypting update, update dropped.");
-          return;
+
+          if VUNLIKELY (result != VLINK_RET_NO_ERROR && !bytes_equal(state->last_cipher, data)) {
+            state->last_cipher.clear();
+            state->last_plain.clear();
+          }
         }
 
-        msg_callback(plain.data(), plain.size(), user_data);
+        if VLIKELY (result == VLINK_RET_NO_ERROR) {
+          msg_callback(plain.data(), plain.size(), user_data);
+        } else if (result == VLINK_RET_TRANSFER_ERROR) {
+          VLOG_W("vlink_getter: decrypt failed, update dropped.");
+        } else {
+          VLOG_E("vlink_getter: exception while decrypting update, update dropped.");
+        }
       });
 
       if VUNLIKELY (!ret) {
@@ -1657,12 +1517,12 @@ static int create_secure_getter_impl(const char* url, const vlink_schema_info_t*
     }
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
+  } catch (...) {
     pool_delete(ptr);
     shared_state_delete(state_holder);
     handle->native_handle = nullptr;
     std::memset(static_cast<void*>(handle->reserved), 0, sizeof(handle->reserved));
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1679,16 +1539,10 @@ int vlink_destroy_getter(vlink_getter_handle_t* handle) {
 
   auto* ptr = static_cast<vlink::Getter<vlink::Bytes>*>(handle->native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   pool_delete(ptr);
   handle->native_handle = nullptr;
 
-  if (handle->reserved[4]) {
-    shared_state_delete<getter_security_state>(handle->reserved[4]);
-  }
+  shared_state_delete<getter_security_state>(handle->reserved[4]);
 
   return VLINK_RET_NO_ERROR;
 }
@@ -1752,10 +1606,6 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
 
   auto* ptr = static_cast<vlink::Getter<vlink::Bytes>*>(handle.native_handle);
 
-  if VUNLIKELY (!ptr) {
-    return VLINK_RET_INVALID_ERROR;
-  }
-
   try {
     auto state = shared_state_get<getter_security_state>(handle.reserved[4]);
 
@@ -1766,18 +1616,13 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
         vlink::Bytes cipher;
         const auto poll_status = vlink::CGetterAccess::read_if_changed(*ptr, state->last_cipher, cipher);
 
-        if VUNLIKELY (poll_status == vlink::CGetterAccess::PollStatus::kEmpty) {
+        if (poll_status != vlink::CGetterAccess::PollStatus::kUnchanged) {
           state->last_cipher.clear();
           state->last_plain.clear();
-          return VLINK_RET_TRANSFER_ERROR;
-        }
-
-        if (poll_status == vlink::CGetterAccess::PollStatus::kChanged) {
           vlink::Bytes plain;
 
-          if VUNLIKELY (!decrypt_getter_value(state.get(), cipher, plain)) {
-            state->last_cipher.clear();
-            state->last_plain.clear();
+          if VUNLIKELY (poll_status == vlink::CGetterAccess::PollStatus::kEmpty ||
+                        !decrypt_getter_value(*state, cipher, plain)) {
             return VLINK_RET_TRANSFER_ERROR;
           }
         }
@@ -1802,10 +1647,8 @@ int vlink_get(const vlink_getter_handle_t handle, uint8_t* data, size_t* size) {
     }
 
     return vlink::CGetterAccess::copy(*ptr, data, *size);
-  } catch (const std::bad_alloc&) {
-    return VLINK_RET_MEMORY_ERROR;
   } catch (...) {
-    return VLINK_RET_RUNTIME_ERROR;
+    return current_exception_code();
   }
 }
 
@@ -1843,7 +1686,7 @@ vlink_security_handle_t vlink_security_create(const vlink_security_config_t* cfg
     }
 
     return sec;
-  } catch (std::exception&) {
+  } catch (...) {
     return nullptr;
   }
 }
@@ -1851,7 +1694,7 @@ vlink_security_handle_t vlink_security_create(const vlink_security_config_t* cfg
 void vlink_security_destroy(vlink_security_handle_t sec) { pool_delete(sec); }
 
 int vlink_security_encrypt(vlink_security_handle_t sec, const uint8_t* in, const size_t in_size, uint8_t** out,
-                           size_t* out_size) {
+                           size_t* out_size) try {
   if VUNLIKELY (!sec || !out || !out_size) {
     return VLINK_RET_INVALID_ERROR;
   }
@@ -1871,8 +1714,6 @@ int vlink_security_encrypt(vlink_security_handle_t sec, const uint8_t* in, const
   }
 
   if VUNLIKELY (cipher.empty()) {
-    *out = nullptr;
-    *out_size = 0U;
     return VLINK_RET_NO_ERROR;
   }
 
@@ -1888,10 +1729,12 @@ int vlink_security_encrypt(vlink_security_handle_t sec, const uint8_t* in, const
   *out_size = cipher.size();
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
 int vlink_security_decrypt(vlink_security_handle_t sec, const uint8_t* in, const size_t in_size, uint8_t** out,
-                           size_t* out_size) {
+                           size_t* out_size) try {
   if VUNLIKELY (!sec || !out || !out_size) {
     return VLINK_RET_INVALID_ERROR;
   }
@@ -1911,8 +1754,6 @@ int vlink_security_decrypt(vlink_security_handle_t sec, const uint8_t* in, const
   }
 
   if VUNLIKELY (plain.empty()) {
-    *out = nullptr;
-    *out_size = 0U;
     return VLINK_RET_NO_ERROR;
   }
 
@@ -1928,6 +1769,8 @@ int vlink_security_decrypt(vlink_security_handle_t sec, const uint8_t* in, const
   *out_size = plain.size();
 
   return VLINK_RET_NO_ERROR;
+} catch (...) {
+  return current_exception_code();
 }
 
 void vlink_security_free_buffer(uint8_t* buf) { pool_free_buffer(buf); }
@@ -1968,8 +1811,8 @@ static int apply_ssl_options(void* native_handle, const vlink_ssl_options_t* opt
     ptr->set_ssl_options(build_ssl_options(opt));
 
     return VLINK_RET_NO_ERROR;
-  } catch (std::exception&) {
-    return VLINK_RET_RUNTIME_ERROR;
+  } catch (...) {
+    return current_exception_code();
   }
 }
 

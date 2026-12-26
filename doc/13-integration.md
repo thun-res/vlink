@@ -14,7 +14,7 @@
 
 ## 🌐 C API：多语言集成
 
-VLink C API 以稳定的 C ABI 暴露六个通信原语的数据面，适用于跨语言互操作、要求 ABI 跨版本稳定、或运行环境不具备 C++ 运行时的场景。它不替代 C++ API，而是其数据面的等价投影——URL 语义、通信模型语义、传输后端清单与 C++ 完全一致。
+VLink C API 以稳定的 C ABI 暴露六个通信原语的数据面，适用于跨语言互操作。C 源文件可由 C 编译器编译，底层实现依赖 C++ 运行库。静态链接时，CMake 项目需启用 `CXX` 语言。URL 语义、通信模型和传输后端与 C++ API 一致。
 
 ### 🧩 13.1 设计模型
 
@@ -93,8 +93,8 @@ int main(void) {
 | `VLINK_RET_NO_ERROR` | 0 | 成功 |
 | `VLINK_RET_UNEXPECTED_ERROR` | 1 | 条件尚未满足（如暂无订阅者）；稍后重试 |
 | `VLINK_RET_INVALID_ERROR` | 2 | 空指针、参数非法或句柄无效；属调用方编程错误 |
-| `VLINK_RET_MEMORY_ERROR` | 3 | 分配失败或输出缓冲区容量不足（见 `vlink_get`）；扩容后重试 |
-| `VLINK_RET_RUNTIME_ERROR` | 4 | 运行期状态错误或构造异常（如在请求回调外调用 `vlink_reply`） |
+| `VLINK_RET_MEMORY_ERROR` | 3 | 分配失败或输出缓冲区容量不足（见 `vlink_get`） |
+| `VLINK_RET_RUNTIME_ERROR` | 4 | 运行期状态错误或同步调用中的非分配异常 |
 | `VLINK_RET_TRANSFER_ERROR` | 5 | 收发失败（无对端、加解密失败）；待对端就绪后重试 |
 | `VLINK_RET_UNKNOWN_ERROR` | -1 | 未分类内部错误；记录并上报 |
 
@@ -199,13 +199,15 @@ typedef struct {
 
 发送类函数（`vlink_publish` / `vlink_publish_by_force` / `vlink_invoke` / `vlink_set`）对 `data` 做浅拷贝：缓冲区只需在函数返回前有效，返回后即可复用或释放。回调入参 `data` 仅回调期内有效，需外带时在回调内拷贝至自有缓冲区，切勿保存裸指针。
 
+同步派发时，C++ 回调抛出异常前可能已有对端收到消息。发送函数返回错误时，不应据此假定消息未送达。注册连接检测时，同步回调抛出异常会返回错误，已注册的回调仍然有效。同步回调中不可对同一句柄重入 `vlink_set`。
+
 #### 13.5.2 请求—响应协议
 
 `vlink_reply` 必须在 `vlink_req_callback_t` 内调用。请求处理流程如下：
 
 - 在请求回调内调用 `vlink_reply(handle, data, size)` 提供非空响应；回调返回后该响应被发往客户端。
 - 不调用 `vlink_reply` 或传 `size == 0`，请求以空响应完成。
-- 回调返回后再调用 `vlink_reply` 返回 `VLINK_RET_RUNTIME_ERROR`，因为已无进行中的请求。
+- 回调正常返回或抛出异常后再调用 `vlink_reply`，均返回 `VLINK_RET_RUNTIME_ERROR`。
 
 惯例是将 Server 句柄自身作为 `user_data` 传入，便于在回调内取得句柄：
 
@@ -228,17 +230,19 @@ vlink_create_server("dds://echo", &schema, &server, on_request, &server);
 
 #### 13.5.4 `vlink_get` 的缓冲区契约
 
-`vlink_get` 的 `*size` 是双向参数：入参为缓冲区容量，出参为实际数据大小。容量不足时返回 `VLINK_RET_MEMORY_ERROR` 并把所需大小写回 `*size`（`data` 不被修改），调用方据此扩容重试；尚无可用值时返回 `VLINK_RET_TRANSFER_ERROR`。
+`vlink_get` 的 `*size` 是双向参数：入参为缓冲区容量，出参为实际数据大小。容量不足时返回 `VLINK_RET_MEMORY_ERROR` 并把所需大小写回 `*size`（`data` 不被修改）。分配失败也返回此码，但容量不变。尚无可用值或解密失败时返回 `VLINK_RET_TRANSFER_ERROR`。
 
 ```c
 uint8_t buf[256];
 size_t  size = sizeof(buf);
 int ret = vlink_get(getter, buf, &size);
 
-if (ret == VLINK_RET_MEMORY_ERROR) {
+if (ret == VLINK_RET_MEMORY_ERROR && size > sizeof(buf)) {
     uint8_t* big = malloc(size);
-    vlink_get(getter, big, &size);
-    free(big);
+    if (big) {
+        ret = vlink_get(getter, big, &size);
+        free(big);
+    }
 }
 ```
 
