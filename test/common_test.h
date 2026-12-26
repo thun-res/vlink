@@ -41,20 +41,6 @@
 #include "./extension/status_detail.h"
 #include "./vlink.h"
 
-#ifdef VLINK_TEST_SUPPORT_FASTDDS_GEN
-#if __has_include("test.hpp")
-#include "test.hpp"
-#elif __has_include("test.h")
-#include "test.h"
-#endif
-#if __has_include("testPubSubTypes.hpp")
-#include "testPubSubTypes.hpp"
-#elif __has_include("testPubSubTypes.h")
-#include "testPubSubTypes.h"
-#endif
-
-#endif
-
 #ifdef VLINK_TEST_SUPPORT_PROTOBUF
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -87,6 +73,14 @@ using namespace vlink;
 
 namespace common_test {
 
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+inline constexpr const char* kBagSuffixes[] = {".vdb", ".vcap"};
+inline constexpr const char* kSplitBagSuffixes[] = {".vdbx", ".vcapx"};
+#else
+inline constexpr const char* kBagSuffixes[] = {".vcap"};
+inline constexpr const char* kSplitBagSuffixes[] = {".vcapx"};
+#endif
+
 #ifdef VLINK_TEST_SUPPORT_FLATBUFFERS
 
 struct FlatMessageBuilder {
@@ -118,6 +112,66 @@ bool wait_until(PredicateT&& predicate, std::chrono::milliseconds timeout = std:
   }
 
   return predicate();
+}
+
+template <typename TransportT>
+void check_server_restart(const TransportT& transport) {
+  MessageLoop loop;
+  int handled = 0;
+  Server<int, int> server(transport);
+  Client<int, int> client(transport);
+  auto handler = [&handled](const int& request, int& response) {
+    handled += request;
+    response = request;
+  };
+  REQUIRE(server.attach(&loop));
+  REQUIRE(server.listen(handler));
+  REQUIRE(client.wait_for_connected(3s));
+  REQUIRE(client.invoke(1, [](const int&) {}));
+  REQUIRE(wait_until([&loop] { return loop.get_task_count() != 0U; }, 3s));
+
+  REQUIRE(server.deinit());
+  REQUIRE(server.init());
+  if (!server.get_message_loop()) {
+    REQUIRE(server.attach(&loop));
+  }
+  REQUIRE(server.listen(handler));
+  REQUIRE(loop.spin_once(false));
+  CHECK_EQ(handled, 0);
+
+  REQUIRE(client.wait_for_connected(3s));
+  REQUIRE(client.invoke(2, [](const int&) {}));
+  REQUIRE(wait_until([&loop] { return loop.get_task_count() != 0U; }, 3s));
+  REQUIRE(loop.spin_once(false));
+  CHECK_EQ(handled, 2);
+}
+
+template <typename TransportT>
+void check_publisher_loan_sequence(const TransportT& transport) {
+  std::atomic<int> received{0};
+  Publisher<Bytes> publisher(transport);
+  Subscriber<Bytes> subscriber(transport);
+  subscriber.set_latency_and_lost_enabled(true);
+  REQUIRE(subscriber.listen([&received](const Bytes& bytes) {
+    received.store(bytes.size() == 1U ? bytes[0] : -1, std::memory_order_release);
+  }));
+  REQUIRE(publisher.wait_for_subscribers(3s));
+  REQUIRE(publisher.publish(Bytes{1}));
+  REQUIRE(wait_until([&received] { return received.load(std::memory_order_acquire) == 1; }, 3s));
+
+  auto unused = publisher.loan(1);
+  REQUIRE(unused.is_loaned());
+  REQUIRE(publisher.return_loan(unused));
+  auto pending = publisher.loan(1);
+  REQUIRE(pending.is_loaned());
+  pending[0] = 3;
+  REQUIRE(publisher.publish(Bytes{2}));
+  REQUIRE(wait_until([&received] { return received.load(std::memory_order_acquire) == 2; }, 3s));
+  REQUIRE(publisher.publish(pending));
+  REQUIRE(wait_until([&received] { return received.load(std::memory_order_acquire) == 3; }, 3s));
+  const auto lost = subscriber.get_lost();
+  CHECK_EQ(lost.total, 3U);
+  CHECK_EQ(lost.lost, 0U);
 }
 
 template <typename TransportT>

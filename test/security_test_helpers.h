@@ -31,8 +31,12 @@
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
+#include <utility>
+
+#include "./common_test.h"
 
 namespace vlink_test_sec {
 
@@ -48,50 +52,88 @@ inline RsaKeyPair generate_rsa_keypair(int bits = 2048) {
 
   RsaKeyPair kp;
   EvpPkeyCtxPtr gctx{EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr), &EVP_PKEY_CTX_free};
-
-  if (!gctx || EVP_PKEY_keygen_init(gctx.get()) <= 0 || EVP_PKEY_CTX_set_rsa_keygen_bits(gctx.get(), bits) <= 0) {
-    return kp;
-  }
+  REQUIRE(gctx.get() != nullptr);
+  REQUIRE(EVP_PKEY_keygen_init(gctx.get()) > 0);
+  REQUIRE(EVP_PKEY_CTX_set_rsa_keygen_bits(gctx.get(), bits) > 0);
 
   EVP_PKEY* raw_pkey = nullptr;
-
-  if (EVP_PKEY_keygen(gctx.get(), &raw_pkey) <= 0 || raw_pkey == nullptr) {
-    return kp;
-  }
-
+  REQUIRE(EVP_PKEY_keygen(gctx.get(), &raw_pkey) > 0);
   EvpPkeyPtr pkey{raw_pkey, &EVP_PKEY_free};
 
   BioPtr pub_bio{BIO_new(BIO_s_mem()), &BIO_free};
-
-  if (!pub_bio || PEM_write_bio_PUBKEY(pub_bio.get(), pkey.get()) != 1) {
-    return kp;
-  }
-
+  REQUIRE(pub_bio.get() != nullptr);
+  REQUIRE(PEM_write_bio_PUBKEY(pub_bio.get(), pkey.get()) == 1);
   char* pub_buf = nullptr;
-  const auto pub_len = BIO_get_mem_data(pub_bio.get(), &pub_buf);
-
-  if (pub_buf == nullptr || pub_len <= 0) {
-    return kp;
-  }
-
+  const auto pub_len = BIO_get_mem_data(pub_bio.get(), &pub_buf);  // NOLINT(runtime/int,google-runtime-int)
+  REQUIRE(pub_len > 0);
   kp.public_pem.assign(pub_buf, static_cast<size_t>(pub_len));
 
   BioPtr prv_bio{BIO_new(BIO_s_mem()), &BIO_free};
-
-  if (!prv_bio || PEM_write_bio_PrivateKey(prv_bio.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1) {
-    return kp;
-  }
-
+  REQUIRE(prv_bio.get() != nullptr);
+  REQUIRE(PEM_write_bio_PrivateKey(prv_bio.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr) == 1);
   char* prv_buf = nullptr;
-  const auto prv_len = BIO_get_mem_data(prv_bio.get(), &prv_buf);
-
-  if (prv_buf == nullptr || prv_len <= 0) {
-    return kp;
-  }
-
+  const auto prv_len = BIO_get_mem_data(prv_bio.get(), &prv_buf);  // NOLINT(runtime/int,google-runtime-int)
+  REQUIRE(prv_len > 0);
   kp.private_pem.assign(prv_buf, static_cast<size_t>(prv_len));
 
   return kp;
+}
+
+template <typename T>
+void check_encrypted_delivery(const std::string& url, const T& payload, Security::Config&& pub_cfg = {},
+                              Security::Config&& sub_cfg = {}) {
+  std::atomic<bool> matched{false};
+  SecurityPublisher<T> pub(url, std::move(pub_cfg));
+  SecuritySubscriber<T> sub(url, std::move(sub_cfg));
+
+  REQUIRE(
+      sub.listen([&payload, &matched](const T& data) { matched.store(data == payload, std::memory_order_release); }));
+  REQUIRE(pub.wait_for_subscribers(3s));
+  REQUIRE(pub.publish(payload));
+  REQUIRE(common_test::wait_until([&matched] { return matched.load(std::memory_order_acquire); }, 5s));
+}
+
+inline void check_rsa_delivery(const std::string& url) {
+  auto kp = generate_rsa_keypair();
+
+  Security::Config pub_cfg;
+  pub_cfg.public_key_pem = std::move(kp.public_pem);
+  Security::Config sub_cfg;
+  sub_cfg.private_key_pem = std::move(kp.private_pem);
+  check_encrypted_delivery(url, Bytes{0xAA, 0xBB, 0xCC}, std::move(pub_cfg), std::move(sub_cfg));
+}
+
+inline void check_signed_delivery(const std::string& url) {
+  auto recipient = generate_rsa_keypair();
+  auto signer = generate_rsa_keypair();
+
+  Security::Config pub_cfg;
+  pub_cfg.public_key_pem = std::move(recipient.public_pem);
+  pub_cfg.advanced.signing_key_pem = std::move(signer.private_pem);
+  Security::Config sub_cfg;
+  sub_cfg.private_key_pem = std::move(recipient.private_pem);
+  sub_cfg.advanced.verify_key_pem = std::move(signer.public_pem);
+  check_encrypted_delivery(url, Bytes{0x11, 0x22, 0x33}, std::move(pub_cfg), std::move(sub_cfg));
+}
+
+inline void check_mismatched_private_key(const std::string& url) {
+  Security::Config pub_cfg;
+  pub_cfg.public_key_pem = generate_rsa_keypair().public_pem;
+  Security::Config sub_cfg;
+  sub_cfg.private_key_pem = generate_rsa_keypair().private_pem;
+
+  MessageLoop loop;
+  bool received = false;
+  SecurityPublisher<Bytes> pub(url, std::move(pub_cfg));
+  SecuritySubscriber<Bytes> sub(url, std::move(sub_cfg));
+  REQUIRE(sub.attach(&loop));
+  REQUIRE(sub.listen([&received](const Bytes&) { received = true; }));
+  REQUIRE(pub.wait_for_subscribers(3s));
+  REQUIRE_EQ(loop.get_task_count(), 0U);
+  REQUIRE(pub.publish(Bytes{0x01, 0x02, 0x03}));
+  REQUIRE(common_test::wait_until([&loop] { return loop.get_task_count() != 0U; }, 5s));
+  REQUIRE(loop.spin_once(false));
+  CHECK_FALSE(received);
 }
 
 }  // namespace vlink_test_sec
