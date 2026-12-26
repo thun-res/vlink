@@ -461,8 +461,12 @@ LoopAwaiter::LoopAwaiter(MessageLoop& loop, uint16_t priority, uint32_t ms, Canc
 
 LoopAwaiter::LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token,
                          int worker) noexcept
+    : LoopAwaiter(std::move(target), priority, ms, std::move(token), worker, true) {}
+
+LoopAwaiter::LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token, int worker,
+                         bool persistent) noexcept
     : state_(MemoryResource::make_shared<State>(std::move(target), priority, std::move(token), worker)), ms_(ms) {
-  state_->persistent = true;
+  state_->persistent = persistent;
 }
 
 LoopAwaiter::LoopAwaiter(LoopAwaiter&&) noexcept = default;
@@ -719,7 +723,7 @@ Task<void> sequence(MessageLoop& loop, std::vector<Task<void>> tasks) {
         throw Exception::OperationCancelled{};
       }
 
-      co_await LoopAwaiter(*target, 0U, 0U, {}, -1);
+      co_await LoopAwaiter(*target, 0U, 0U, {}, -1, false);
       loop_thread_id = std::this_thread::get_id();
     } else if VUNLIKELY (!target->open()) {
       throw Exception::OperationCancelled{};
@@ -744,7 +748,7 @@ Task<void> sequence(MessageLoop& loop, std::vector<Task<void>> tasks) {
       throw Exception::OperationCancelled{};
     }
 
-    co_await LoopAwaiter(*target, 0U, 0U, {}, -1);
+    co_await LoopAwaiter(*target, 0U, 0U, {}, -1, false);
     loop_thread_id = std::this_thread::get_id();
   }
 

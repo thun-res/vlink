@@ -445,6 +445,9 @@ class VLINK_EXPORT LoopAwaiter final : private std::suspend_always {
 
   /// @cond INTERNAL
   LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token, int worker) noexcept;
+
+  LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token, int worker,
+              bool persistent) noexcept;
   /// @endcond
 
   /**
