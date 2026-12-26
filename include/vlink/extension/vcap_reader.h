@@ -295,7 +295,7 @@ class VLINK_EXPORT VCAPReader final : public BagReader {
 
   bool prepare_file(void* file);
 
-  void open(const std::string& path);
+  bool open(const std::string& path);
 
   void close();
 

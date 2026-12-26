@@ -99,7 +99,7 @@ class VLINK_EXPORT VDBReader final : public BagReader {
    *
    * @param path        Filesystem path of the @c .vdb or @c .vdbx file.
    * @param read_only   @c true opens the database without write capability (default).
-   * @param try_to_fix  Reserved hook for table-rebuild recovery when table checks are enabled.
+   * @param try_to_fix  Reserved for compatibility.  VDB recovery is performed by @c fix().
    */
   explicit VDBReader(const std::string& path, bool read_only = true, bool try_to_fix = false);
 
@@ -287,7 +287,7 @@ class VLINK_EXPORT VDBReader final : public BagReader {
 
   bool prepare_file(void* file);
 
-  void open(const std::string& path);
+  bool open(const std::string& path);
 
   void close();
 

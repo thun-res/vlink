@@ -27,7 +27,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -53,9 +52,6 @@
 #include <sqlite3.h>
 #endif
 
-#define ENABLE_DATABASE_TABLE_CHECK 0
-#define ENABLE_DATABASE_ROWID_SORT 0
-
 namespace vlink {
 
 void sort_bag_url_metas(std::vector<BagReader::Info::UrlMeta>& metas);
@@ -65,11 +61,7 @@ void sort_bag_url_metas(std::vector<BagReader::Info::UrlMeta>& metas);
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 50000U;
 
 #ifdef VLINK_ENABLE_SQLITE
-#if ENABLE_DATABASE_ROWID_SORT
-static constexpr const char* kOrderByElapsed = " ORDER BY elapsed, rowid;";
-#else
 static constexpr const char* kOrderByElapsed = " ORDER BY elapsed;";
-#endif
 
 struct SqliteStmtFinalizer final {
   void operator()(::sqlite3_stmt* stmt) const noexcept {
@@ -186,7 +178,6 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::atomic<int> split_index{0};
 
   bool read_only{false};
-  bool try_to_fix{false};
   bool enable_compress{false};
 
   std::string path;
@@ -329,17 +320,19 @@ VDBReader::VDBReader(const std::string& path, bool read_only, bool try_to_fix)
   set_name("VDBReader");
   register_quit_condition(impl_->mtx, impl_->cv);
 
-  url_ser_map().reserve(128);
-  url_schema_type_map().reserve(128);
-
   impl_->read_only = read_only;
-  impl_->try_to_fix = try_to_fix;
 
-  open(path);
+  if VUNLIKELY (!open(path)) {
+    close();
+    impl_->info = {};
+    impl_->total_has_completed = false;
+    impl_->total_start_timestamp_ns = -1;
+    return;
+  }
 
-#ifndef VLINK_ENABLE_SQLITE
-  VLOG_F("VDBReader: The compile macro VLINK_ENABLE_SQLITE is not turned on.");
-#endif
+  sort_bag_url_metas(impl_->info.url_metas);
+  impl_->raw_url_metas = impl_->info.url_metas;
+  rebuild_url_meta_lookup(impl_->info.url_metas);
 }
 
 VDBReader::~VDBReader() {
@@ -1802,437 +1795,6 @@ bool VDBReader::prepare_file(void* file) {
   // opt busy_timeout
   ::sqlite3_busy_timeout(wrapper_file->db, 100);
 
-#if ENABLE_DATABASE_TABLE_CHECK
-  {
-    // search count
-    ::sqlite3_stmt* search_stmt = nullptr;
-    bool need_rebuild_header = false;
-    ret = ::sqlite3_prepare_v2(wrapper_file->db, "PRAGMA table_info(VLinkHeader);", -1, &search_stmt, nullptr);
-
-    if VUNLIKELY (ret != SQLITE_OK) {
-      wrapper_file->has_completed = false;
-
-      if (!impl_->try_to_fix || impl_->read_only) {
-        CLOG_F("Failed to search header table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-        return false;
-      }
-
-      need_rebuild_header = true;
-    } else {
-      const char* expected_columns[] = {
-          "major",   "minor", "patch", "count",    "duration", "accuracy",        "compress",
-          "process", "date",  "tag",   "complete", "timezone", "start_timestamp",
-      };
-
-      const char* expected_types[] = {
-          "INTEGER", "INTEGER", "INTEGER", "INTEGER", "INTEGER", "TEXT",    "TEXT",
-          "TEXT",    "TEXT",    "TEXT",    "INTEGER", "INTEGER", "INTEGER",
-      };
-
-      size_t column_index = 0;
-      int invalid_header_num = 0;
-      int step_ret = SQLITE_OK;
-      for (;;) {
-        step_ret = ::sqlite3_step(search_stmt);
-
-        if (step_ret != SQLITE_ROW) {
-          break;
-        }
-
-        if (column_index >= sizeof(expected_columns) / sizeof(expected_columns[0])) {
-          need_rebuild_header = true;
-          invalid_header_num = 1;
-          break;
-        }
-
-        const auto* column_name = reinterpret_cast<const char*>(::sqlite3_column_text(search_stmt, get_column(1)));
-        const auto* column_type = reinterpret_cast<const char*>(::sqlite3_column_text(search_stmt, get_column(2)));
-
-        if (!column_name || std::strcmp(column_name, expected_columns[column_index]) != 0) {
-          need_rebuild_header = true;
-          invalid_header_num = 2;
-          break;
-        }
-
-        if (!column_type || std::strcmp(column_type, expected_types[column_index]) != 0) {
-          need_rebuild_header = true;
-          invalid_header_num = 3;
-          break;
-        }
-
-        ++column_index;
-      }
-
-      if (!need_rebuild_header && step_ret != SQLITE_DONE) {
-        if VLIKELY (search_stmt) {
-          ::sqlite3_finalize(search_stmt);
-          search_stmt = nullptr;
-        }
-
-        wrapper_file->has_completed = false;
-        CLOG_F("Failed to inspect header table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-        return false;
-      }
-
-      if (!need_rebuild_header) {
-        need_rebuild_header = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
-
-        if (need_rebuild_header) {
-          invalid_header_num = 4;
-        }
-      }
-
-      if (need_rebuild_header) {
-        if (!impl_->try_to_fix || impl_->read_only) {
-          CLOG_F("VDBReader: Table [VLinkHeader] is incompatible, num=%d.", invalid_header_num);
-          return false;
-        }
-
-        CLOG_W("VDBReader: Table [VLinkHeader] is incompatible, num=%d. Try to rebuild.", invalid_header_num);
-      }
-    }
-
-    if VLIKELY (search_stmt) {
-      ::sqlite3_finalize(search_stmt);
-      search_stmt = nullptr;
-    }
-
-    if (need_rebuild_header) {
-      wrapper_file->has_completed = false;
-      char* err_msg = nullptr;
-
-      ret = ::sqlite3_exec(wrapper_file->db, "DROP TABLE IF EXISTS VLinkHeader;", nullptr, nullptr, &err_msg);
-
-      if VUNLIKELY (ret != SQLITE_OK) {
-        CLOG_F("Failed to drop VLinkHeader: %s.", err_msg);
-
-        if (err_msg) {
-          ::sqlite3_free(err_msg);
-          err_msg = nullptr;
-        }
-
-        return false;
-      }
-
-      ret = ::sqlite3_exec(
-          wrapper_file->db,
-          "CREATE TABLE IF NOT EXISTS VLinkHeader(major INTEGER, minor INTEGER, patch INTEGER, count INTEGER, "
-          "duration INTEGER, accuracy TEXT, compress TEXT, process TEXT, date TEXT, tag TEXT, complete INTEGER, "
-          "timezone INTEGER, start_timestamp INTEGER);",
-          nullptr, nullptr, &err_msg);
-
-      if VUNLIKELY (ret != SQLITE_OK) {
-        CLOG_F("Failed to create header table: %s.", err_msg);
-
-        if (err_msg) {
-          ::sqlite3_free(err_msg);
-          err_msg = nullptr;
-        }
-
-        return false;
-      }
-
-      ::sqlite3_stmt* create_header_stmt = nullptr;
-      ret = ::sqlite3_prepare_v2(
-          wrapper_file->db,
-          "INSERT INTO VLinkHeader (major, minor, patch, count, duration, accuracy, compress, "
-          "process, date, tag, complete, timezone, start_timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-          -1, &create_header_stmt, nullptr);
-
-      if VUNLIKELY (ret != SQLITE_OK) {
-        CLOG_F("Failed to prepare header table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-
-        if (err_msg) {
-          ::sqlite3_free(err_msg);
-          err_msg = nullptr;
-        }
-
-        return false;
-      }
-
-      ::sqlite3_bind_int(create_header_stmt, get_column(0), VLINK_VERSION_MAJOR);
-      ::sqlite3_bind_int(create_header_stmt, get_column(1), VLINK_VERSION_MINOR);
-      ::sqlite3_bind_int(create_header_stmt, get_column(2), VLINK_VERSION_PATCH);
-      ::sqlite3_bind_int64(create_header_stmt, get_column(3), 0);
-      ::sqlite3_bind_int64(create_header_stmt, get_column(4), 0);
-      ::sqlite3_bind_text(create_header_stmt, get_column(5), "MicroSecond", -1, SQLITE_STATIC);
-      ::sqlite3_bind_text(create_header_stmt, get_column(6), "None", -1, SQLITE_STATIC);
-      ::sqlite3_bind_text(create_header_stmt, get_column(7), "None", -1, SQLITE_STATIC);
-      ::sqlite3_bind_text(create_header_stmt, get_column(8), "None", -1, SQLITE_STATIC);
-      ::sqlite3_bind_text(create_header_stmt, get_column(9), "None", -1, SQLITE_STATIC);
-      ::sqlite3_bind_int(create_header_stmt, get_column(10), 0);
-      ::sqlite3_bind_int(create_header_stmt, get_column(11), 0);
-      ::sqlite3_bind_int64(create_header_stmt, get_column(12), 0);
-
-      ret = ::sqlite3_step(create_header_stmt);
-
-      if VUNLIKELY (ret != SQLITE_DONE) {
-        CLOG_F("Failed to insert header table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-
-        if (err_msg) {
-          ::sqlite3_free(err_msg);
-          err_msg = nullptr;
-        }
-
-        return false;
-      }
-
-      if VLIKELY (create_header_stmt) {
-        ::sqlite3_finalize(create_header_stmt);
-        create_header_stmt = nullptr;
-      }
-
-      if (err_msg) {
-        ::sqlite3_free(err_msg);
-        err_msg = nullptr;
-      }
-    }
-
-    ::sqlite3_stmt* schema_info_stmt = nullptr;
-    ret = ::sqlite3_prepare_v2(wrapper_file->db, "PRAGMA table_info(VLinkSchemas);", -1, &schema_info_stmt, nullptr);
-
-    if VUNLIKELY (ret != SQLITE_OK) {
-      wrapper_file->has_completed = false;
-      CLOG_F("Failed to search schema table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-      return false;
-    }
-
-    {
-      const char* expected_columns[] = {"ser", "encoding", "data"};
-
-      const char* expected_types[] = {"TEXT", "TEXT", "BLOB"};
-
-      size_t column_index = 0;
-      bool invalid_schema_table = false;
-      int invalid_schema_num = 0;
-      int step_ret = SQLITE_OK;
-
-      for (;;) {
-        step_ret = ::sqlite3_step(schema_info_stmt);
-
-        if (step_ret != SQLITE_ROW) {
-          break;
-        }
-
-        if (column_index >= sizeof(expected_columns) / sizeof(expected_columns[0])) {
-          invalid_schema_table = true;
-          invalid_schema_num = 1;
-          break;
-        }
-
-        const auto* column_name = reinterpret_cast<const char*>(::sqlite3_column_text(schema_info_stmt, get_column(1)));
-        const auto* column_type = reinterpret_cast<const char*>(::sqlite3_column_text(schema_info_stmt, get_column(2)));
-
-        if (!column_name || std::strcmp(column_name, expected_columns[column_index]) != 0) {
-          invalid_schema_table = true;
-          invalid_schema_num = 2;
-          break;
-        }
-
-        if (!column_type || std::strcmp(column_type, expected_types[column_index]) != 0) {
-          invalid_schema_table = true;
-          invalid_schema_num = 3;
-          break;
-        }
-
-        ++column_index;
-      }
-
-      if (!invalid_schema_table && step_ret != SQLITE_DONE) {
-        if VLIKELY (schema_info_stmt) {
-          ::sqlite3_finalize(schema_info_stmt);
-          schema_info_stmt = nullptr;
-        }
-
-        wrapper_file->has_completed = false;
-        CLOG_F("Failed to inspect schema table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-        return false;
-      }
-
-      if (!invalid_schema_table) {
-        invalid_schema_table = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
-
-        if (invalid_schema_table) {
-          invalid_schema_num = 4;
-        }
-      }
-
-      if VLIKELY (schema_info_stmt) {
-        ::sqlite3_finalize(schema_info_stmt);
-        schema_info_stmt = nullptr;
-      }
-
-      if VUNLIKELY (invalid_schema_table) {
-        wrapper_file->has_completed = false;
-        CLOG_F("VDBReader: Table [VLinkSchemas] is incompatible, num=%d.", invalid_schema_num);
-        return false;
-      }
-    }
-
-    ::sqlite3_stmt* urls_info_stmt = nullptr;
-    ret = ::sqlite3_prepare_v2(wrapper_file->db, "PRAGMA table_info(VLinkUrls);", -1, &urls_info_stmt, nullptr);
-
-    if VUNLIKELY (ret != SQLITE_OK) {
-      wrapper_file->has_completed = false;
-      CLOG_F("Failed to search urls table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-      return false;
-    }
-
-    {
-      const char* expected_columns[] = {"id", "url", "type", "ser", "encoding", "count", "loss", "size", "freq"};
-
-      const char* expected_types[] = {"INTEGER", "TEXT", "TEXT", "TEXT", "TEXT", "INTEGER", "REAL", "INTEGER", "REAL"};
-
-      size_t column_index = 0;
-      bool invalid_urls_table = false;
-      int invalid_urls_num = 0;
-      int step_ret = SQLITE_OK;
-
-      for (;;) {
-        step_ret = ::sqlite3_step(urls_info_stmt);
-
-        if (step_ret != SQLITE_ROW) {
-          break;
-        }
-
-        if (column_index >= sizeof(expected_columns) / sizeof(expected_columns[0])) {
-          invalid_urls_table = true;
-          invalid_urls_num = 1;
-          break;
-        }
-
-        const auto* column_name = reinterpret_cast<const char*>(::sqlite3_column_text(urls_info_stmt, get_column(1)));
-        const auto* column_type = reinterpret_cast<const char*>(::sqlite3_column_text(urls_info_stmt, get_column(2)));
-
-        if (!column_name || std::strcmp(column_name, expected_columns[column_index]) != 0) {
-          invalid_urls_table = true;
-          invalid_urls_num = 2;
-          break;
-        }
-
-        if (!column_type || std::strcmp(column_type, expected_types[column_index]) != 0) {
-          invalid_urls_table = true;
-          invalid_urls_num = 3;
-          break;
-        }
-
-        ++column_index;
-      }
-
-      if (!invalid_urls_table && step_ret != SQLITE_DONE) {
-        if VLIKELY (urls_info_stmt) {
-          ::sqlite3_finalize(urls_info_stmt);
-          urls_info_stmt = nullptr;
-        }
-
-        wrapper_file->has_completed = false;
-        CLOG_F("Failed to inspect urls table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-        return false;
-      }
-
-      if (!invalid_urls_table) {
-        invalid_urls_table = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
-
-        if (invalid_urls_table) {
-          invalid_urls_num = 4;
-        }
-      }
-
-      if VLIKELY (urls_info_stmt) {
-        ::sqlite3_finalize(urls_info_stmt);
-        urls_info_stmt = nullptr;
-      }
-
-      if VUNLIKELY (invalid_urls_table) {
-        wrapper_file->has_completed = false;
-        CLOG_F("VDBReader: Table [VLinkUrls] is incompatible, num=%d.", invalid_urls_num);
-        return false;
-      }
-    }
-
-    ::sqlite3_stmt* datas_info_stmt = nullptr;
-    ret = ::sqlite3_prepare_v2(wrapper_file->db, "PRAGMA table_info(VLinkDatas);", -1, &datas_info_stmt, nullptr);
-
-    if VUNLIKELY (ret != SQLITE_OK) {
-      wrapper_file->has_completed = false;
-      CLOG_F("Failed to search datas table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-      return false;
-    }
-
-    {
-      const char* expected_columns[] = {"elapsed", "url", "action", "data"};
-
-      const char* expected_types[] = {"INTEGER", "INTEGER", "TEXT", "BLOB"};
-
-      size_t column_index = 0;
-      bool invalid_datas_table = false;
-      int invalid_datas_num = 0;
-      int step_ret = SQLITE_OK;
-
-      for (;;) {
-        step_ret = ::sqlite3_step(datas_info_stmt);
-
-        if (step_ret != SQLITE_ROW) {
-          break;
-        }
-
-        if (column_index >= sizeof(expected_columns) / sizeof(expected_columns[0])) {
-          invalid_datas_table = true;
-          invalid_datas_num = 1;
-          break;
-        }
-
-        const auto* column_name = reinterpret_cast<const char*>(::sqlite3_column_text(datas_info_stmt, get_column(1)));
-        const auto* column_type = reinterpret_cast<const char*>(::sqlite3_column_text(datas_info_stmt, get_column(2)));
-
-        if (!column_name || std::strcmp(column_name, expected_columns[column_index]) != 0) {
-          invalid_datas_table = true;
-          invalid_datas_num = 2;
-          break;
-        }
-
-        if (!column_type || std::strcmp(column_type, expected_types[column_index]) != 0) {
-          invalid_datas_table = true;
-          invalid_datas_num = 3;
-          break;
-        }
-
-        ++column_index;
-      }
-
-      if (!invalid_datas_table && step_ret != SQLITE_DONE) {
-        if VLIKELY (datas_info_stmt) {
-          ::sqlite3_finalize(datas_info_stmt);
-          datas_info_stmt = nullptr;
-        }
-
-        wrapper_file->has_completed = false;
-        CLOG_F("Failed to inspect datas table: %s.", ::sqlite3_errmsg(wrapper_file->db));
-        return false;
-      }
-
-      if (!invalid_datas_table) {
-        invalid_datas_table = (column_index != sizeof(expected_columns) / sizeof(expected_columns[0]));
-
-        if (invalid_datas_table) {
-          invalid_datas_num = 4;
-        }
-      }
-
-      if VLIKELY (datas_info_stmt) {
-        ::sqlite3_finalize(datas_info_stmt);
-        datas_info_stmt = nullptr;
-      }
-
-      if VUNLIKELY (invalid_datas_table) {
-        wrapper_file->has_completed = false;
-        CLOG_F("VDBReader: Table [VLinkDatas] is incompatible, num=%d.", invalid_datas_num);
-        return false;
-      }
-    }
-  }
-#endif
-
   // prepare header table
   ::sqlite3_stmt* header_stmt = nullptr;
   ret = ::sqlite3_prepare_v2(
@@ -2364,10 +1926,7 @@ bool VDBReader::prepare_file(void* file) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  url_ser_map().clear();
-  url_schema_type_map().clear();
   impl_->info.url_metas.clear();
-  impl_->raw_url_metas.clear();
 
   impl_->info.total_raw_size = 0;
 
@@ -2392,14 +1951,8 @@ bool VDBReader::prepare_file(void* file) {
     wrapper_file->id_to_url_map.emplace(url_meta.index, url_meta.url);
     wrapper_file->url_to_id_map.emplace(url_meta.url, url_meta.index);
 
-    url_ser_map().emplace(url_meta.url, url_meta.ser_type);
-    url_schema_type_map().emplace(url_meta.url, url_meta.schema_type);
     impl_->info.url_metas.emplace_back(std::move(url_meta));
   }
-
-  sort_bag_url_metas(impl_->info.url_metas);
-  impl_->raw_url_metas = impl_->info.url_metas;
-  rebuild_url_meta_lookup(impl_->info.url_metas);
 
   if VLIKELY (urls_stmt) {
     ::sqlite3_finalize(urls_stmt);
@@ -2513,10 +2066,8 @@ bool VDBReader::prepare_file(void* file) {
 #endif
 }
 
-void VDBReader::open(const std::string& path) {
+bool VDBReader::open(const std::string& path) {
 #ifdef VLINK_ENABLE_SQLITE
-  close();
-
   auto to_open = [this](Impl::WrapperFile& wrapper_file) -> bool {
     if (impl_->read_only) {
       int ret = ::sqlite3_open_v2(wrapper_file.path.c_str(), &wrapper_file.db, SQLITE_OPEN_READONLY, nullptr);
@@ -2576,7 +2127,6 @@ void VDBReader::open(const std::string& path) {
 
   impl_->path = path;
 
-  impl_->total_start_timestamp_ns = -1;
   impl_->total_has_completed = true;
 
   try {
@@ -2600,7 +2150,7 @@ void VDBReader::open(const std::string& path) {
 
     if VUNLIKELY (!std::filesystem::exists(file_path)) {
       CLOG_F("Database [%s] does not exist.", path.c_str());
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::filesystem::path parent_path;
@@ -2656,9 +2206,8 @@ void VDBReader::open(const std::string& path) {
 
         for (const auto& file_info : files_json) {
           if VUNLIKELY (!file_info.is_string()) {
-            close();
             VLOG_F("VDBReader: Invalid file entry in vdbx.");
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           const std::string file_name = file_info.get<std::string>();
@@ -2670,9 +2219,8 @@ void VDBReader::open(const std::string& path) {
 
           if VUNLIKELY (entry_path.empty() || entry_path != entry_path.filename() || entry_path == "." ||
                         entry_path == "..") {
-            close();
             CLOG_F("VDBReader: Unsafe vdb segment path [%s].", file_name.c_str());
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           if (parent_path.empty()) {
@@ -2684,9 +2232,8 @@ void VDBReader::open(const std::string& path) {
           file_db_str = Helpers::path_to_string(file_db);
 
           if VUNLIKELY (!std::filesystem::exists(file_db)) {
-            close();
             CLOG_F("Database [%s] does not exist.", file_db_str.c_str());
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           Impl::WrapperFile wrapper_file;
@@ -2750,7 +2297,7 @@ void VDBReader::open(const std::string& path) {
 
         if VUNLIKELY (impl_->file_list.empty()) {
           VLOG_F("VDBReader: DB list is empty.");
-          return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
         auto& header_json = root_json.at("VLinkHeader");
@@ -2827,14 +2374,10 @@ void VDBReader::open(const std::string& path) {
 
         if VUNLIKELY (impl_->info.time_accuracy != "MicroSecond") {
           VLOG_F("VDBReader: Database accuracy is not supported.");
-          return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        url_ser_map().clear();
-        url_schema_type_map().clear();
         impl_->info.url_metas.clear();
-        impl_->raw_url_metas.clear();
-
         impl_->info.url_metas.reserve(urls_json.size());
 
         impl_->info.total_raw_size = 0;
@@ -2868,18 +2411,11 @@ void VDBReader::open(const std::string& path) {
 
           impl_->info.total_raw_size += url_meta.size;
 
-          url_ser_map().emplace(url_meta.url, url_meta.ser_type);
-          url_schema_type_map().emplace(url_meta.url, url_meta.schema_type);
           impl_->info.url_metas.emplace_back(std::move(url_meta));
         }
-
-        sort_bag_url_metas(impl_->info.url_metas);
-        impl_->raw_url_metas = impl_->info.url_metas;
-        rebuild_url_meta_lookup(impl_->info.url_metas);
       } catch (nlohmann::ordered_json::exception& e) {
-        close();
         VLOG_F("VDBReader: JSON parse error, ", e.what(), ".");
-        return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     } else {
       Impl::WrapperFile wrapper_file;
@@ -2888,7 +2424,7 @@ void VDBReader::open(const std::string& path) {
 
       if VUNLIKELY (!to_open(wrapper_file)) {
         CLOG_F("VDBReader: Failed to prepare database [%s].", path.c_str());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return;                                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return false;                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
       impl_->info.file_size = 0;
@@ -2920,11 +2456,14 @@ void VDBReader::open(const std::string& path) {
     }
   } catch (std::filesystem::filesystem_error& e) {
     VLOG_F("VDBReader: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+  return true;
 #else
   (void)path;
   VLOG_F("VDBReader: The compile macro VLINK_ENABLE_SQLITE is not turned on.");
+  return false;
 #endif
 }
 

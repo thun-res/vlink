@@ -231,7 +231,6 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::atomic<int64_t> pause_elapsed{0};
   std::atomic<int64_t> offset_elapsed{0};
   std::atomic<int64_t> real_elapsed{0};
-  std::atomic<int64_t> extra_elapsed{0};
   std::atomic<int64_t> begin_time{0};
   std::atomic<double> rate{1.0};
   std::atomic<int> times{1};
@@ -241,7 +240,6 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
   bool read_only{false};
   bool try_to_fix{false};
-  bool enable_compress{false};
 
   std::string path;
   BagReader::Info info;
@@ -323,13 +321,20 @@ VCAPReader::VCAPReader(const std::string& path, bool read_only, bool try_to_fix)
   set_name("VCAPReader");
   register_quit_condition(impl_->mtx, impl_->cv);
 
-  url_ser_map().reserve(128);
-  url_schema_type_map().reserve(128);
-
   impl_->read_only = read_only;
   impl_->try_to_fix = try_to_fix;
 
-  open(path);
+  if VUNLIKELY (!open(path)) {
+    close();
+    impl_->info = {};
+    impl_->total_has_completed = false;
+    impl_->total_start_timestamp_ns = -1;
+    return;
+  }
+
+  sort_bag_url_metas(impl_->info.url_metas);
+  impl_->raw_url_metas = impl_->info.url_metas;
+  rebuild_url_meta_lookup(impl_->info.url_metas);
 }
 
 VCAPReader::~VCAPReader() {
@@ -859,8 +864,7 @@ int64_t VCAPReader::get_timestamp() const {
            1000U;
   } else {
     return (impl_->real_elapsed.load(std::memory_order_relaxed) +
-            ((impl_->real_timer.get() - impl_->pause_elapsed_timer.get() -
-              impl_->extra_elapsed.load(std::memory_order_relaxed)) *
+            ((impl_->real_timer.get() - impl_->pause_elapsed_timer.get()) *
              impl_->rate.load(std::memory_order_relaxed))) /
            1000U;
   }
@@ -1450,10 +1454,7 @@ bool VCAPReader::prepare_file(void* file) {
     std::string channel_str;
     mcap::Record channel_record;
 
-    url_ser_map().clear();
-    url_schema_type_map().clear();
     impl_->info.url_metas.clear();
-    impl_->raw_url_metas.clear();
 
     impl_->info.total_raw_size = 0;
 
@@ -1621,9 +1622,6 @@ bool VCAPReader::prepare_file(void* file) {
       wrapper_file->id_to_url_map.emplace(url_meta.index, url_meta.url);
       wrapper_file->url_to_id_map.emplace(url_meta.url, url_meta.index);
 
-      url_ser_map().emplace(url_meta.url, url_meta.ser_type);
-      url_schema_type_map().emplace(url_meta.url, url_meta.schema_type);
-
       if (action_iter != channel_meta_data.metadata.end()) {
         url_meta.action_type = convert_action(action_iter->second);
         wrapper_file->channel_action_map.emplace(channel, url_meta.action_type);
@@ -1679,9 +1677,6 @@ bool VCAPReader::prepare_file(void* file) {
         wrapper_file->id_to_url_map.emplace(url_meta.index, url_meta.url);
         wrapper_file->url_to_id_map.emplace(url_meta.url, url_meta.index);
 
-        url_ser_map().emplace(url_meta.url, url_meta.ser_type);
-        url_schema_type_map().emplace(url_meta.url, url_meta.schema_type);
-
         auto action_iter = pchannel->metadata.find("action");
 
         if (action_iter != pchannel->metadata.end()) {
@@ -1695,10 +1690,6 @@ bool VCAPReader::prepare_file(void* file) {
         impl_->info.url_metas.emplace_back(std::move(url_meta));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     }
-
-    sort_bag_url_metas(impl_->info.url_metas);
-    impl_->raw_url_metas = impl_->info.url_metas;
-    rebuild_url_meta_lookup(impl_->info.url_metas);
   }
 
   impl_->info.has_idx_elapsed = false;
@@ -1709,9 +1700,7 @@ bool VCAPReader::prepare_file(void* file) {
   return true;
 }
 
-void VCAPReader::open(const std::string& path) {
-  close();
-
+bool VCAPReader::open(const std::string& path) {
   auto to_open = [this](Impl::WrapperFile& wrapper_file) -> bool {
     mcap::Status status;
 
@@ -1756,8 +1745,6 @@ void VCAPReader::open(const std::string& path) {
 
   impl_->path = path;
 
-  impl_->total_start_timestamp_ns = -1;
-
   impl_->total_has_completed = true;
 
   try {
@@ -1783,7 +1770,7 @@ void VCAPReader::open(const std::string& path) {
 
     if VUNLIKELY (!std::filesystem::exists(file_path, exists_ec)) {
       CLOG_F("VCAPReader: Mcap [%s] does not exist.", path.c_str());
-      return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
     std::filesystem::path parent_path;
@@ -1837,7 +1824,7 @@ void VCAPReader::open(const std::string& path) {
         for (const auto& file_info : files_json) {
           if VUNLIKELY (!file_info.is_string()) {
             VLOG_F("VCAPReader: Invalid file entry in vcapx.");
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           const std::string file_name = file_info.get<std::string>();
@@ -1850,7 +1837,7 @@ void VCAPReader::open(const std::string& path) {
           if VUNLIKELY (entry_path.empty() || entry_path != entry_path.filename() || entry_path == "." ||
                         entry_path == "..") {
             CLOG_F("VCAPReader: Unsafe vcap segment path [%s].", file_name.c_str());
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           if (parent_path.empty()) {
@@ -1865,7 +1852,7 @@ void VCAPReader::open(const std::string& path) {
 
           if VUNLIKELY (!std::filesystem::exists(file_db, db_exists_ec)) {
             CLOG_F("VCAPReader: Mcap [%s] does not exist.", file_db_str.c_str());
-            return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
           Impl::WrapperFile wrapper_file;
@@ -1924,7 +1911,7 @@ void VCAPReader::open(const std::string& path) {
 
         if VUNLIKELY (impl_->file_list.empty()) {
           VLOG_F("VCAPReader: DB list is empty.");
-          return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
         auto& header_json = root_json.at("VLinkHeader");
@@ -1992,23 +1979,12 @@ void VCAPReader::open(const std::string& path) {
 
         impl_->info.blank_duration = blank_duration;
 
-        if (impl_->info.compression_type.empty() || impl_->info.compression_type == "None" ||
-            impl_->info.compression_type == "NONE" || impl_->info.compression_type == "none") {
-          impl_->enable_compress = false;
-        } else {
-          impl_->enable_compress = true;
-        }
-
         if VUNLIKELY (impl_->info.time_accuracy != "MicroSecond") {
           VLOG_F("VCAPReader: MCAP accuracy is not supported.");
-          return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+          return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        url_ser_map().clear();
-        url_schema_type_map().clear();
         impl_->info.url_metas.clear();
-        impl_->raw_url_metas.clear();
-
         impl_->info.url_metas.reserve(urls_json.size());
 
         impl_->info.total_raw_size = 0;
@@ -2047,17 +2023,11 @@ void VCAPReader::open(const std::string& path) {
 
           impl_->info.total_raw_size += url_meta.size;
 
-          url_ser_map().emplace(url_meta.url, url_meta.ser_type);
-          url_schema_type_map().emplace(url_meta.url, url_meta.schema_type);
           impl_->info.url_metas.emplace_back(std::move(url_meta));
         }
-
-        sort_bag_url_metas(impl_->info.url_metas);
-        impl_->raw_url_metas = impl_->info.url_metas;
-        rebuild_url_meta_lookup(impl_->info.url_metas);
       } catch (nlohmann::ordered_json::exception& e) {
         VLOG_F("VCAPReader: JSON parse error, ", e.what(), ".");
-        return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     } else {
       Impl::WrapperFile wrapper_file;
@@ -2065,7 +2035,7 @@ void VCAPReader::open(const std::string& path) {
 
       if VUNLIKELY (!to_open(wrapper_file)) {
         CLOG_F("VCAPReader: Failed to prepare vcap [%s].", path.c_str());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return;                                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return false;                                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
       impl_->info.file_size = 0;
@@ -2097,8 +2067,10 @@ void VCAPReader::open(const std::string& path) {
     }
   } catch (std::filesystem::filesystem_error& e) {
     VLOG_F("VCAPReader: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    return;                                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    return false;                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+
+  return true;
 }
 
 void VCAPReader::close() {
