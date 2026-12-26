@@ -5,7 +5,7 @@
 | 内容 | 位置 | 审计定位 |
 |---|---|---|
 | API 签名与实现行为 | `include/vlink/` 与对应实现 | 代码事实 |
-| 产品与架构语义 | `doc/00`–`15` | 文档事实 |
+| 产品与架构语义 | `doc/00`–`16` | 文档事实 |
 | C/Python API、Doxygen | `src/external/c_api/`、`src/external/python_api/`、公开头 | 派生面 |
 | 测试与示例 | `test/`、`examples/`、`src/external/python_api/{test,examples}/` | 验证与用法 |
 | 构建、安装与打包 | CMake、`conanfile.py`、`Android.bp`、vcpkg、`packup/**` | 工程派生面 |
@@ -27,8 +27,9 @@ git diff --name-only
 git ls-files --others --exclude-standard
 ```
 
-将变更映射到公开符号、功能入口、配置项、文档章节和测试。不能只审改动
-文件;其直接派生面即使未出现在 diff 中也必须检查。
+将变更映射到公开符号、功能入口、配置项、文档章节和测试。即使未出现
+在 diff 中,也要检查直接派生面,并逐一核对同一契约在其他入口、后端和
+平台上的默认值、错误语义与测试预期是否一致。
 
 ## 全量审计
 
