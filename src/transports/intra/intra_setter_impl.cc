@@ -57,7 +57,7 @@ const Transport* IntraSetterImpl::get_transport() const { return &transport_; }
 
 const AbstractNode* IntraSetterImpl::get_abstract_node() const { return object_.get(); }
 
-void IntraSetterImpl::write(const Bytes& msg_data) { object_->publish(type_, transport_.hash_code, msg_data); }
+void IntraSetterImpl::write(const Bytes& msg_data) { object_->publish(type_, msg_data); }
 
 void IntraSetterImpl::sync(SyncCallback&& callback) {
   object_->register_sub_connect_callback(this, [callback = std::move(callback)](bool connected) mutable {

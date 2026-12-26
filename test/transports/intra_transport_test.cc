@@ -62,60 +62,17 @@ TEST_SUITE("transports-IntraTransport") {
     CHECK_EQ(transport.type, "direct");
   }
 
-  TEST_CASE("pipeline zero is the default") {
-    IntraTransport transport("addr", "");
-
-    CHECK_EQ(transport.pipeline, 0);
-  }
-
-  TEST_CASE("queue is the default type") {
-    IntraTransport transport("addr");
-
-    CHECK_EQ(transport.type, "queue");
-  }
-
-  TEST_CASE("operator== holds when all fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     IntraTransport a("topic", "event", 2, "queue");
     IntraTransport b("topic", "event", 2, "queue");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing address") {
-    IntraTransport a("topic_a");
-    IntraTransport b("topic_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing event") {
-    IntraTransport a("topic", "event1");
-    IntraTransport b("topic", "event2");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing pipeline") {
-    IntraTransport a("topic", "", 0);
-    IntraTransport b("topic", "", 4);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing type") {
-    IntraTransport a("topic", "", 0, "queue");
-    IntraTransport b("topic", "", 0, "direct");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    IntraTransport a("topic", "event", 2, "direct");
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
+    CHECK(a != IntraTransport("other", "event", 2, "queue"));
+    CHECK(a != IntraTransport("topic", "data", 2, "queue"));
+    CHECK(a != IntraTransport("topic", "event", 4, "queue"));
+    CHECK(a != IntraTransport("topic", "event", 2, "direct"));
   }
 
   TEST_CASE("get_transport_type returns kIntra") {

@@ -53,7 +53,7 @@ void IntraGetterImpl::deinit() {
     object_->update_subscriber_state();
 
     if (!object_->has_subscribers()) {
-      object_->traverse_sub_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+      object_->traverse_sub_connect_callback(IntraNode::notify_disconnect);
     }
   }
 }

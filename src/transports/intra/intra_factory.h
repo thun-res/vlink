@@ -83,11 +83,11 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
   std::any get_native_handle() const override;
 
-  bool publish(IntraType type, uint32_t channel, const Bytes& msg_data);
+  bool publish(IntraType type, const Bytes& msg_data);
 
-  bool publish(IntraType type, uint32_t channel, Bytes&& msg_data);
+  bool publish(IntraType type, Bytes&& msg_data);
 
-  bool publish(IntraType type, uint32_t channel, const IntraData& intra_data);
+  bool publish(IntraType type, const IntraData& intra_data);
 
   enum class DirectCallStatus : uint8_t { kHandled = 0, kFailed, kFallback };
 
@@ -104,6 +104,8 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
   [[nodiscard]] bool has_servers() const noexcept { return has_servers_.load(std::memory_order_acquire); }
 
+  static void notify_disconnect(NodeImpl*, const NodeImpl::ConnectCallback& callback);
+
   bool update_subscriber_state() noexcept {
     std::lock_guard lock(object_mutex());
     const bool active = !msg_map_is_empty() || !intra_msg_map_is_empty();
@@ -119,10 +121,10 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
  private:
   template <typename DataT>
-  bool publish_data(IntraType type, uint32_t channel, DataT&& data);
+  bool publish_data(IntraType type, DataT&& data);
 
   template <typename DataT>
-  void deliver_data(MessageLoop* target_loop, uint32_t channel, const DataT& data);
+  void deliver_data(MessageLoop* target_loop, const DataT& data);
 
   bool deliver_request(NodeImpl* server, uint64_t server_token, NodeImpl* requester, uint64_t token,
                        MessageLoop* target_loop, const Bytes& request, NodeImpl::MsgCallback&& callback,

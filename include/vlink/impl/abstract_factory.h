@@ -107,6 +107,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -430,6 +431,7 @@ class AbstractObject : public AbstractNode {
     bool operator==(const MessageLoop* target) const noexcept { return loop == target; }
   };
 
+  template <typename DataT = Bytes>
   bool post_to_subscriber_loop(const LoopRoute& route, MoveFunction<void()>&& task);
 
   AbstractObject();
@@ -470,7 +472,7 @@ class AbstractObject : public AbstractNode {
   void erase_impl_callbacks(NodeImpl* impl);
 
  protected:
-  [[nodiscard]] std::recursive_mutex& object_mutex() const noexcept { return mtx_; }
+  [[nodiscard]] std::recursive_mutex& object_mutex() const noexcept;
 
   [[nodiscard]] typename ReqRespCallbackMap::node_type extract_req_resp_callback(NodeImpl* impl);
 
@@ -806,19 +808,16 @@ inline bool AbstractObject<FilterT>::invoke_callback(NodeImpl* owner, uint64_t e
 }
 
 template <typename FilterT>
+template <typename DataT>
 inline bool AbstractObject<FilterT>::post_to_subscriber_loop(const LoopRoute& route, MoveFunction<void()>&& task) {
   const int post_status = NodeImpl::post_to_loop_gate_status(route.gate, route.loop, std::move(task));
 
-  if VLIKELY (post_status > 0) {
-    return true;
-  }
-
-  if (post_status < 0) {
-    return false;
+  if VLIKELY (post_status != 0) {
+    return post_status > 0;
   }
 
   std::vector<NodeImpl::LoopGatePtr> gates;
-  traverse_msg_callback([&route, &gates](NodeImpl* impl, const auto&) {
+  auto collect = [&route, &gates](NodeImpl* impl, const auto&) {
     if (impl->get_message_loop() == route.loop) {
       auto gate = impl->get_loop_gate();
 
@@ -826,17 +825,19 @@ inline bool AbstractObject<FilterT>::post_to_subscriber_loop(const LoopRoute& ro
         gates.emplace_back(std::move(gate));
       }
     }
-  });
+  };
+
+  if constexpr (std::is_same_v<std::decay_t<DataT>, Bytes>) {
+    traverse_msg_callback(collect);
+  } else {
+    traverse_intra_msg_callback(collect);
+  }
 
   for (const auto& gate : gates) {
     const int fallback_status = NodeImpl::post_to_loop_gate_status(gate, route.loop, std::move(task));
 
-    if (fallback_status > 0) {
-      return true;
-    }
-
-    if (fallback_status < 0) {
-      return false;
+    if (fallback_status != 0) {
+      return fallback_status > 0;
     }
   }
 
@@ -973,6 +974,11 @@ inline void AbstractObject<FilterT>::erase_impl_callbacks(NodeImpl* impl) {
   msg_callback_map_.erase(impl);
   intra_msg_callback_map_.erase(impl);
   status_callback_map_.erase(impl);
+}
+
+template <typename FilterT>
+inline std::recursive_mutex& AbstractObject<FilterT>::object_mutex() const noexcept {
+  return mtx_;
 }
 
 template <typename FilterT>

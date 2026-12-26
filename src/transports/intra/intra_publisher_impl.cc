@@ -63,20 +63,16 @@ const AbstractNode* IntraPublisherImpl::get_abstract_node() const { return objec
 
 bool IntraPublisherImpl::has_subscribers() const { return object_->has_subscribers(); }
 
-bool IntraPublisherImpl::write(const Bytes& msg_data) {
-  return object_->publish(type_, transport_.hash_code, msg_data);
-}
+bool IntraPublisherImpl::write(const Bytes& msg_data) { return object_->publish(type_, msg_data); }
 
 bool IntraPublisherImpl::write(Bytes&& msg_data) {
   if (msg_data.is_owner()) {
-    return object_->publish(type_, transport_.hash_code, std::move(msg_data));
+    return object_->publish(type_, std::move(msg_data));
   }
 
   return write(msg_data);
 }
 
-bool IntraPublisherImpl::write(const IntraData& intra_data) {
-  return object_->publish(type_, transport_.hash_code, intra_data);
-}
+bool IntraPublisherImpl::write(const IntraData& intra_data) { return object_->publish(type_, intra_data); }
 
 }  // namespace vlink

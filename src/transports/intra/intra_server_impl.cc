@@ -27,7 +27,6 @@
 #include <utility>
 
 #include "./base/helpers.h"
-#include "./base/logger.h"
 
 namespace vlink {
 
@@ -35,13 +34,7 @@ static void notify_server_removed(IntraNode& node) {
   node.update_server_state();
 
   if (!node.has_servers()) {
-    node.traverse_server_connect_callback([](NodeImpl*, const auto& callback) {
-      try {
-        callback(false);
-      } catch (const std::exception& e) {
-        VLOG_E("IntraServerImpl: Disconnect callback failed: ", e.what());
-      }
-    });
+    node.traverse_server_connect_callback(IntraNode::notify_disconnect);
   }
 }
 

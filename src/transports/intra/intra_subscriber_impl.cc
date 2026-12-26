@@ -54,7 +54,7 @@ void IntraSubscriberImpl::deinit() {
     object_->update_subscriber_state();
 
     if (was_listened && !object_->has_subscribers()) {
-      object_->traverse_sub_connect_callback([](NodeImpl*, const auto& callback) { callback(false); });
+      object_->traverse_sub_connect_callback(IntraNode::notify_disconnect);
     }
   }
 }

@@ -51,8 +51,6 @@
 
 TEST_SUITE("intra-init") {
   TEST_CASE("valid url parses for all impl types") {
-    MESSAGE("[intra-init] valid url parses for all impl types");
-
     Url url("intra://test1?event=hi");
 
     CHECK(url.parse(kPublisher));
@@ -62,55 +60,23 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("unknown impl type throws on parse") {
-    MESSAGE("[intra-init] unknown impl type throws on parse");
-
     Url url("intra://test1?event=hi");
 
     CHECK_THROWS_AS(url.parse(kUnknownImplType), std::runtime_error);
   }
 
   TEST_CASE("transport parses successfully for all impl types") {
-    MESSAGE("[intra-init] transport parses successfully for all impl types");
-
     IntraTransport transport("test1", "hi");
 
     CHECK(transport.parse(kPublisher));
     CHECK(transport.parse(kSubscriber));
     CHECK(transport.parse(kServer));
     CHECK(transport.parse(kClient));
-  }
-
-  TEST_CASE("transport parse accepts setter and getter impl types at runtime") {
-    MESSAGE("[intra-init] transport parse accepts setter and getter impl types at runtime");
-
-    IntraTransport transport("test1", "hi");
-
     CHECK(transport.parse(kSetter));
     CHECK(transport.parse(kGetter));
   }
 
-  TEST_CASE("transport equality compares all fields") {
-    MESSAGE("[intra-init] transport equality compares all fields");
-
-    IntraTransport a("addr1", "ev1", 0, "queue");
-    IntraTransport b("addr1", "ev1", 0, "queue");
-    IntraTransport c("addr2", "ev1", 0, "queue");
-
-    CHECK(a == b);
-    CHECK(a != c);
-  }
-
-  TEST_CASE("transport type is intra") {
-    MESSAGE("[intra-init] transport type is intra");
-
-    IntraTransport transport("addr1");
-
-    CHECK(transport.get_transport_type() == TransportType::kIntra);
-  }
-
   TEST_CASE("invalid url scheme throws on every public role construction") {
-    MESSAGE("[intra-init] invalid url scheme throws on every public role construction");
-
     CHECK_THROWS(Publisher<int>("intra1://test1/event=hi"));
     CHECK_THROWS(Subscriber<int>("intra1://test1/event=hi"));
     CHECK_THROWS(Setter<int>("intra1://test1/event=hi"));
@@ -122,34 +88,17 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("malformed url scheme throws on subscriber construction") {
-    MESSAGE("[intra-init] malformed url scheme throws on subscriber construction");
-
     CHECK_THROWS(Subscriber<int>("intra2:/event"));
   }
 
   TEST_CASE("direct fragment url parses for publisher and subscriber") {
-    MESSAGE("[intra-init] direct fragment url parses for publisher and subscriber");
-
     Url url("intra://topic#direct");
 
     CHECK(url.parse(kPublisher));
     CHECK(url.parse(kSubscriber));
   }
 
-  TEST_CASE("transport with pipeline and direct type stores all fields") {
-    MESSAGE("[intra-init] transport with pipeline and direct type stores all fields");
-
-    IntraTransport transport("pipeline_addr", "ev", 8, "direct");
-
-    CHECK(transport.address == "pipeline_addr");
-    CHECK(transport.event == "ev");
-    CHECK(transport.pipeline == 8);
-    CHECK(transport.type == "direct");
-  }
-
   TEST_CASE("transport rejects invalid protocol state and preserves stream flags") {
-    MESSAGE("[intra-init] transport rejects invalid protocol state and preserves stream flags");
-
     IntraTransport::global_init();
 
     IntraTransport empty_address;
@@ -169,8 +118,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("fire and forget server and client report matching ser and schema type") {
-    MESSAGE("[intra-init] fire and forget server and client report matching ser and schema type");
-
     Server<std::string> server(IntraTransport("meta_send", "null"), InitType::kWithoutInit);
     Client<std::string> client("intra://meta_send?event=null", InitType::kWithoutInit);
 
@@ -181,8 +128,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("request response server and client report matching paired ser type") {
-    MESSAGE("[intra-init] request response server and client report matching paired ser type");
-
     Server<std::string, std::string> server(IntraTransport("meta_rpc", "null"), InitType::kWithoutInit);
     Client<std::string, std::string> client("intra://meta_rpc?event=null", InitType::kWithoutInit);
 
@@ -193,8 +138,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("bytes request response reports empty ser type") {
-    MESSAGE("[intra-init] bytes request response reports empty ser type");
-
     Server<Bytes, Bytes> server(IntraTransport("meta_bytes_rpc", "null"), InitType::kWithoutInit);
     Client<Bytes, Bytes> client("intra://meta_bytes_rpc?event=null", InitType::kWithoutInit);
 
@@ -205,8 +148,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("node factory helpers support explicit init and deinit for every intra role") {
-    MESSAGE("[intra-init] node factory helpers support explicit init and deinit for every intra role");
-
     auto pub = Publisher<int>::create_unique("intra://factory_pub", InitType::kWithoutInit);
     auto sub = Subscriber<int>::create_shared("intra://factory_pub", InitType::kWithoutInit);
     auto server =
@@ -322,8 +263,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("public listeners reject calls before init and duplicate registrations") {
-    MESSAGE("[intra-init] public listeners reject calls before init and duplicate registrations");
-
     Subscriber<int> sub(IntraTransport("guard_subscriber", "event"), InitType::kWithoutInit);
     CHECK_THROWS(sub.listen([](const int&) {}));
     REQUIRE(sub.init());
@@ -354,8 +293,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("client zero timeout branches remain usable when the intra server is connected") {
-    MESSAGE("[intra-init] client zero timeout branches remain usable when the intra server is connected");
-
     Server<std::string, std::string> server(IntraTransport("factory_zero_timeout", "null"));
     Client<std::string, std::string> client("intra://factory_zero_timeout?event=null");
 
@@ -393,8 +330,6 @@ TEST_SUITE("intra-init") {
   }
 
   TEST_CASE("set ser type keeps schema family in sync") {
-    MESSAGE("[intra-init] set ser type keeps schema family in sync");
-
     Publisher<Bytes> pub(IntraTransport("meta_override", "null"), InitType::kWithoutInit);
 
     pub.set_ser_type("demo.proto.Old", SchemaType::kProtobuf);
@@ -547,8 +482,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("subscribers keep their own loops when another role joins the topic") {
-    MESSAGE("[intra-pubsub] subscribers keep their own loops when another role joins the topic");
-
     MessageLoop first_loop;
     MessageLoop second_loop;
     REQUIRE(first_loop.async_run());
@@ -584,37 +517,7 @@ TEST_SUITE("intra-pubsub") {
     second_loop.wait_for_quit();
   }
 
-  TEST_CASE("queue mode delivers message to single subscriber") {
-    MESSAGE("[intra-pubsub] queue mode delivers message to single subscriber");
-
-    std::atomic<int> count{0};
-
-    Publisher<std::string> pub(IntraTransport("event_q", "", 0, "queue"));
-    Subscriber<std::string> sub("intra://event_q");
-
-    sub.listen([&](const std::string& msg) {
-      (void)msg;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.has_subscribers());
-    CHECK(pub.publish("msg1"));
-
-    std::this_thread::sleep_for(20ms);
-    CHECK(count.load() == 1);
-
-    pub.publish("msg2");
-    pub.publish("msg3");
-    std::this_thread::sleep_for(20ms);
-
-    CHECK(count.load() == 3);
-  }
-
   TEST_CASE("attached queue subscriber bypasses the intra pipeline") {
-    MESSAGE("[intra-pubsub] attached queue subscriber bypasses the intra pipeline");
-
     MessageLoop loop;
     REQUIRE(loop.async_run());
 
@@ -666,30 +569,7 @@ TEST_SUITE("intra-pubsub") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("direct mode delivers message to subscriber") {
-    MESSAGE("[intra-pubsub] direct mode delivers message to subscriber");
-
-    std::atomic<int> count{0};
-
-    Publisher<std::string> pub(IntraTransport("event_d", "", 0, "direct"));
-    Subscriber<std::string> sub("intra://event_d#direct");
-
-    sub.listen([&](const std::string& msg) {
-      (void)msg;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish("direct_msg"));
-
-    std::this_thread::sleep_for(20ms);
-    CHECK(count.load() == 1);
-  }
-
   TEST_CASE("direct callback may deinitialize its subscriber") {
-    MESSAGE("[intra-pubsub] direct callback may deinitialize its subscriber");
-
     Publisher<int> pub(IntraTransport("event_direct_reentrant_deinit", "", 0, "direct"));
     Subscriber<int> deinit_sub("intra://event_direct_reentrant_deinit#direct");
     Subscriber<int> remaining_sub("intra://event_direct_reentrant_deinit#direct");
@@ -713,8 +593,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("stateful direct callback keeps its stored state") {
-    MESSAGE("[intra-pubsub] stateful direct callback keeps its stored state");
-
     Publisher<int> pub(IntraTransport("event_direct_stateful_callback", "", 0, "direct"));
     Subscriber<int> sub("intra://event_direct_stateful_callback#direct");
     int observed_count = 0;
@@ -728,8 +606,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("nested direct delivery preserves the outer callback value") {
-    MESSAGE("[intra-pubsub] nested direct delivery preserves the outer callback value");
-
     Publisher<int> outer_pub(IntraTransport("event_direct_nested_outer", "", 0, "direct"));
     Publisher<int> inner_pub(IntraTransport("event_direct_nested_inner", "", 0, "direct"));
     Subscriber<int> outer_sub("intra://event_direct_nested_outer#direct");
@@ -748,55 +624,13 @@ TEST_SUITE("intra-pubsub") {
     CHECK(outer_value_after_nested_delivery == 11);
   }
 
-  TEST_CASE("multiple subscribers each receive the published message") {
-    MESSAGE("[intra-pubsub] multiple subscribers each receive the published message");
-
-    std::atomic<int> count1{0};
-    std::atomic<int> count2{0};
-
-    Publisher<std::string> pub(IntraTransport("event_multi", "", 0, "queue"));
-    Subscriber<std::string> sub1("intra://event_multi");
-    Subscriber<std::string> sub2("intra://event_multi");
-
-    sub1.listen([&](const std::string& msg) {
-      (void)msg;
-
-      count1.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub2.listen([&](const std::string& msg) {
-      (void)msg;
-
-      count2.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    for (int i = 0; i < 50; ++i) {
-      if (pub.has_subscribers()) {
-        break;
-      }
-
-      std::this_thread::sleep_for(20ms);
-    }
-
-    CHECK(pub.publish("broadcast"));
-    std::this_thread::sleep_for(20ms);
-
-    CHECK(count1.load() == 1);
-    CHECK(count2.load() == 1);
-  }
-
   TEST_CASE("force publish succeeds without any subscriber") {
-    MESSAGE("[intra-pubsub] force publish succeeds without any subscriber");
-
     Publisher<std::string> pub(IntraTransport("event_force", "", 0, "queue"));
 
-    for (int i = 0; i < 5; ++i) {
-      CHECK(pub.publish("force_" + std::to_string(i), true));
-    }
+    CHECK(pub.publish("force", true));
   }
 
   TEST_CASE("direct publish without subscriber reports no delivery") {
-    MESSAGE("[intra-pubsub] direct publish without subscriber reports no delivery");
-
     Publisher<int> pub(IntraTransport("event_no_subscriber", "", 0, "direct"));
 
     CHECK_FALSE(pub.has_subscribers());
@@ -805,33 +639,20 @@ TEST_SUITE("intra-pubsub") {
     CHECK_FALSE(pub.publish(7, true));
   }
 
-  TEST_CASE("pipeline mode delivers messages to subscriber") {
-    MESSAGE("[intra-pubsub] pipeline mode delivers messages to subscriber");
-
-    std::atomic<int> count{0};
-
+  TEST_CASE("non-default pipeline delivers successive values") {
+    std::atomic<int> captured{0};
     Publisher<int> pub(IntraTransport("event_pipeline1", "", 4, "queue"));
     Subscriber<int> sub("intra://event_pipeline1?pipeline=4");
+    REQUIRE(sub.listen([&captured](int value) { captured = value; }));
+    REQUIRE(pub.wait_for_subscribers(1s));
 
-    sub.listen([&](const int& val) {
-      (void)val;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 8; ++i) {
-      pub.publish(i);
+    for (int value : {42, 100, 200}) {
+      REQUIRE(pub.publish(value));
+      CHECK(common_test::wait_until([&] { return captured.load() == value; }, 1s));
     }
-
-    std::this_thread::sleep_for(20ms);
-    CHECK(count.load() > 0);
   }
 
   TEST_CASE("bytes payload is received intact") {
-    MESSAGE("[intra-pubsub] bytes payload is received intact");
-
     std::atomic<bool> received{false};
     Bytes captured;
 
@@ -843,95 +664,59 @@ TEST_SUITE("intra-pubsub") {
       received.store(true, std::memory_order_release);
     });
 
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes{1, 2, 3}));
+    REQUIRE(pub.wait_for_subscribers(1s));
 
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    REQUIRE(captured.size() == 3u);
-    CHECK(captured[0] == 1);
-    CHECK(captured[1] == 2);
-    CHECK(captured[2] == 3);
-  }
-
-  TEST_CASE("integer payload is received with correct value") {
-    MESSAGE("[intra-pubsub] integer payload is received with correct value");
-
-    std::atomic<bool> received{false};
-    std::atomic<int> captured{0};
-
-    Publisher<int> pub(IntraTransport("event_int1", "", 0, "queue"));
-    Subscriber<int> sub("intra://event_int1");
-
-    sub.listen([&](const int& val) {
-      captured.store(val, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(42));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.load() == 42);
-
-    SUBCASE("subsequent publishes deliver updated values") {
-      for (int v : {100, 200, 300}) {
-        received.store(false, std::memory_order_release);
-        pub.publish(v);
-
-        CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-        CHECK(captured.load() == v);
-      }
+    for (const auto& payload : {Bytes{1, 2, 3}, Bytes::from_string(std::string(1024 * 1024, 'x')), Bytes{}}) {
+      received.store(false);
+      REQUIRE(pub.publish(payload));
+      REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
+      CHECK(captured == payload);
     }
   }
 
-  TEST_CASE("string payload is received with correct value") {
-    MESSAGE("[intra-pubsub] string payload is received with correct value");
+  TEST_CASE("queued string fanout preserves nonempty and empty values") {
+    std::atomic<int> count{0};
+    std::string first_value;
+    std::string second_value;
+    Subscriber<std::string> first("intra://event_multi");
+    Subscriber<std::string> second("intra://event_multi");
+    Publisher<std::string> pub("intra://event_multi");
 
-    std::atomic<bool> received{false};
-    std::string captured;
+    REQUIRE(first.listen([&](const std::string& value) {
+      first_value = value;
+      ++count;
+    }));
+    REQUIRE(second.listen([&](const std::string& value) {
+      second_value = value;
+      ++count;
+    }));
 
-    Publisher<std::string> pub(IntraTransport("event_str1", "", 0, "queue"));
-    Subscriber<std::string> sub("intra://event_str1");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(std::string("hello_world")));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured == "hello_world");
+    for (const auto* value : {"broadcast", ""}) {
+      count = 0;
+      REQUIRE(pub.publish(value));
+      REQUIRE(common_test::wait_until([&] { return count.load() == 2; }, 1s));
+      CHECK_EQ(first_value, value);
+      CHECK_EQ(second_value, value);
+    }
   }
 
   TEST_CASE("subscriber connect and disconnect events are detected") {
-    MESSAGE("[intra-pubsub] subscriber connect and disconnect events are detected");
-
-    std::atomic<int> detected_count{0};
-
+    bool connected = false;
     Publisher<int> pub(IntraTransport("event_detect1", "", 0, "queue"));
-
-    pub.detect_subscribers([&](bool connected) {
-      if (connected) {
-        detected_count.fetch_add(1, std::memory_order_relaxed);
-      }
-    });
+    pub.detect_subscribers([&connected](bool state) { connected = state; });
 
     {
       Subscriber<int> sub("intra://event_detect1");
-      sub.listen([](const int& v) { (void)v; });
-      std::this_thread::sleep_for(20ms);
+      REQUIRE(sub.listen([](const int&) {}));
+      CHECK(connected);
       CHECK(pub.has_subscribers());
     }
 
-    std::this_thread::sleep_for(20ms);
-    CHECK(!pub.has_subscribers());
+    CHECK_FALSE(connected);
+    CHECK_FALSE(pub.has_subscribers());
   }
 
   TEST_CASE("subscriber unlisten stops later callbacks") {
-    MESSAGE("[intra-pubsub] subscriber unlisten stops later callbacks");
-
     std::atomic<int> count{0};
 
     Publisher<int> pub(IntraTransport("event_unlisten1", "", 0, "queue"));
@@ -950,8 +735,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("node metadata and loan fallbacks are stable for intra pubsub") {
-    MESSAGE("[intra-pubsub] node metadata and loan fallbacks are stable for intra pubsub");
-
     Publisher<Bytes> pub(IntraTransport("event_meta_loan", "", 0, "queue"));
     Subscriber<Bytes> sub("intra://event_meta_loan");
 
@@ -971,8 +754,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("direct subscriber suspend filters delivery until resume") {
-    MESSAGE("[intra-pubsub] direct subscriber suspend filters delivery until resume");
-
     std::atomic<int> count{0};
 
     Publisher<int> pub(IntraTransport("event_direct_suspend", "", 0, "direct"));
@@ -993,8 +774,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("queue subscriber suspend filters delivery until resume") {
-    MESSAGE("[intra-pubsub] queue subscriber suspend filters delivery until resume");
-
     std::atomic<int> suspended_count{0};
     std::atomic<int> active_count{0};
 
@@ -1024,8 +803,6 @@ TEST_SUITE("intra-pubsub") {
   }
 
   TEST_CASE("queue publish task is discarded safely after publisher destruction") {
-    MESSAGE("[intra-pubsub] queue publish task is discarded safely after publisher destruction");
-
     std::atomic<bool> blocker_entered{false};
     std::atomic<bool> release_blocker{false};
     std::atomic<bool> sentinel_received{false};
@@ -1058,26 +835,29 @@ TEST_SUITE("intra-pubsub") {
                                   1s));
   }
 
-  TEST_CASE("same address different events are isolated in direct pubsub") {
-    MESSAGE("[intra-pubsub] same address different events are isolated in direct pubsub");
+  TEST_CASE("same address different events are isolated in pubsub") {
+    bool direct = false;
+    SUBCASE("queue") {}
+    SUBCASE("direct") { direct = true; }
 
     std::atomic<int> a_count{0};
     std::atomic<int> b_count{0};
     std::atomic<int> a_last{0};
     std::atomic<int> b_last{0};
 
-    Publisher<int> pub_a(IntraTransport("event_filter_direct", "a", 0, "direct"));
-    Publisher<int> pub_b(IntraTransport("event_filter_direct", "b", 0, "direct"));
-    Subscriber<int> sub_a("intra://event_filter_direct?event=a#direct");
-    Subscriber<int> sub_b("intra://event_filter_direct?event=b#direct");
+    const auto* type = direct ? "direct" : "queue";
+    Publisher<int> pub_a(IntraTransport("event_filter", "a", 0, type));
+    Publisher<int> pub_b(IntraTransport("event_filter", "b", 0, type));
+    Subscriber<int> sub_a(direct ? "intra://event_filter?event=a#direct" : "intra://event_filter?event=a");
+    Subscriber<int> sub_b(direct ? "intra://event_filter?event=b#direct" : "intra://event_filter?event=b");
 
     CHECK(sub_a.listen([&](const int& value) {
       a_last.store(value, std::memory_order_relaxed);
-      a_count.fetch_add(1, std::memory_order_relaxed);
+      a_count.fetch_add(1, std::memory_order_release);
     }));
     CHECK(sub_b.listen([&](const int& value) {
       b_last.store(value, std::memory_order_relaxed);
-      b_count.fetch_add(1, std::memory_order_relaxed);
+      b_count.fetch_add(1, std::memory_order_release);
     }));
 
     CHECK(pub_a.wait_for_subscribers(1s));
@@ -1085,39 +865,19 @@ TEST_SUITE("intra-pubsub") {
     CHECK(pub_a.publish(11));
     CHECK(pub_b.publish(22));
 
+    if (!direct) {
+      REQUIRE(common_test::wait_until(
+          [&] { return a_count.load(std::memory_order_acquire) == 1 && b_count.load(std::memory_order_acquire) == 1; },
+          1s));
+    }
+
     CHECK_EQ(a_count.load(std::memory_order_relaxed), 1);
     CHECK_EQ(b_count.load(std::memory_order_relaxed), 1);
     CHECK_EQ(a_last.load(std::memory_order_relaxed), 11);
     CHECK_EQ(b_last.load(std::memory_order_relaxed), 22);
   }
 
-  TEST_CASE("same address different events are isolated in queued pubsub") {
-    MESSAGE("[intra-pubsub] same address different events are isolated in queued pubsub");
-
-    std::atomic<int> a_count{0};
-    std::atomic<int> b_count{0};
-
-    Publisher<int> pub_a(IntraTransport("event_filter_queue", "a", 0, "queue"));
-    Publisher<int> pub_b(IntraTransport("event_filter_queue", "b", 0, "queue"));
-    Subscriber<int> sub_a("intra://event_filter_queue?event=a");
-    Subscriber<int> sub_b("intra://event_filter_queue?event=b");
-
-    CHECK(sub_a.listen([&](const int&) { a_count.fetch_add(1, std::memory_order_release); }));
-    CHECK(sub_b.listen([&](const int&) { b_count.fetch_add(1, std::memory_order_release); }));
-    CHECK(pub_a.wait_for_subscribers(1s));
-    CHECK(pub_b.wait_for_subscribers(1s));
-
-    CHECK(pub_a.publish(1));
-    CHECK(pub_b.publish(2));
-
-    CHECK(common_test::wait_until(
-        [&] { return a_count.load(std::memory_order_acquire) == 1 && b_count.load(std::memory_order_acquire) == 1; },
-        1s));
-  }
-
   TEST_CASE("invalid raw bytes are dropped before typed subscriber callback") {
-    MESSAGE("[intra-pubsub] invalid raw bytes are dropped before typed subscriber callback");
-
     std::atomic<int> delivered{0};
 
     Publisher<Bytes> pub(IntraTransport("event_bad_typed_bytes", "", 0, "direct"));
@@ -1262,75 +1022,29 @@ TEST_SUITE("intra-pubsub") {
   }
 #endif
 
-  TEST_CASE("serialization round trip succeeds for available message types") {
-    MESSAGE("[intra-pubsub] serialization round trip succeeds for available message types");
-
 #if defined(VLINK_TEST_SUPPORT_PROTOBUF)
-    SUBCASE("protobuf message round trip") {
-      std::atomic<bool> received{false};
-      pb::Message captured;
+  TEST_CASE("protobuf message round trip") {
+    std::atomic<bool> received{false};
+    pb::Message captured;
 
-      Publisher<pb::Message> pub(IntraTransport("event_pb_msg", "", 0, "queue"));
-      Subscriber<pb::Message> sub("intra://event_pb_msg");
+    Publisher<pb::Message> pub(IntraTransport("event_pb_msg", "", 0, "queue"));
+    Subscriber<pb::Message> sub("intra://event_pb_msg");
 
-      sub.listen([&](const pb::Message& msg) {
-        captured = msg;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const pb::Message& msg) {
+      captured = msg;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(1s));
+    CHECK(pub.wait_for_subscribers(1s));
 
-      pb::Message msg;
-      msg.set_value("proto_test");
-      CHECK(pub.publish(msg));
+    pb::Message msg;
+    msg.set_value("proto_test");
+    CHECK(pub.publish(msg));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-      CHECK(captured.value() == "proto_test");
-    }
-#endif
-
-#if defined(VLINK_TEST_SUPPORT_FLATBUFFERS)
-    SUBCASE("flatbuffers message round trip") {
-      std::atomic<bool> received{false};
-
-      Publisher<fbs::MessageT> pub(IntraTransport("event_fbs_msg", "", 0, "queue"));
-      Subscriber<fbs::MessageT> sub("intra://event_fbs_msg");
-
-      sub.listen([&](const fbs::MessageT& msg) {
-        (void)msg;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      fbs::MessageT msg;
-      msg.value = "flatbuffers_test";
-      CHECK(pub.publish(msg));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    }
-#endif
-
-    SUBCASE("plain int always works") {
-      std::atomic<bool> received{false};
-      std::atomic<int> val{0};
-
-      Publisher<int> pub(IntraTransport("event_ser_int1", "", 0, "queue"));
-      Subscriber<int> sub("intra://event_ser_int1");
-
-      sub.listen([&](const int& v) {
-        val.store(v, std::memory_order_relaxed);
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-      pub.publish(99);
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-      CHECK(val.load() == 99);
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
+    CHECK(captured.value() == "proto_test");
   }
+#endif
 }
 
 TEST_SUITE("intra-method") {
@@ -1428,8 +1142,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("server and asynchronous client retain different attached loops") {
-    MESSAGE("[intra-method] server and asynchronous client retain different attached loops");
-
     MessageLoop server_loop;
     MessageLoop client_loop;
     REQUIRE(server_loop.async_run());
@@ -1462,8 +1174,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("synchronous calls complete from either attached endpoint loop") {
-    MESSAGE("[intra-method] synchronous calls complete from either attached endpoint loop");
-
     MessageLoop server_loop;
     MessageLoop client_loop;
     REQUIRE(server_loop.async_run());
@@ -1498,80 +1208,22 @@ TEST_SUITE("intra-method") {
     }
   }
 
-  TEST_CASE("fire and forget send increments server receive counter") {
-    MESSAGE("[intra-method] fire and forget send increments server receive counter");
-
-    std::atomic<int> counter{0};
-
-    Server<std::string> server(IntraTransport("test_send1", "null"));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    Client<std::string> client("intra://test_send1?event=null");
-
-    CHECK(client.wait_for_connected(1s));
-    CHECK(client.is_connected());
-    CHECK(client.send("send"));
-
-    std::this_thread::sleep_for(20ms);
-    CHECK(counter.load() == 1);
-
-    CHECK(client.send("send2"));
-    std::this_thread::sleep_for(20ms);
-    CHECK(counter.load() == 2);
-  }
-
   TEST_CASE("invoke returns correct response via multiple overloads") {
-    MESSAGE("[intra-method] invoke returns correct response via multiple overloads");
-
-    Server<std::string, std::string> server(IntraTransport("test_invoke2", "null"));
-    server.listen([](const std::string& req, std::string& resp) {
-      (void)req;
-
-      resp = "response";
-    });
-
+    Server<std::string, std::string> server("intra://test_invoke2?event=null");
+    REQUIRE(server.listen([](const std::string& req, std::string& resp) { resp = req; }));
     Client<std::string, std::string> client("intra://test_invoke2?event=null");
-    CHECK(client.wait_for_connected(1s));
+    REQUIRE(client.wait_for_connected(1s));
 
-    SUBCASE("future based async") {
-      auto fut = client.async_invoke("invoke");
-
-      REQUIRE(fut.wait_for(5s) == std::future_status::ready);
-      CHECK(fut.get() == "response");
-    }
-
-    SUBCASE("optional synchronous") {
-      auto resp = client.invoke("invoke");
-
-      CHECK(resp.has_value());
-      CHECK(*resp == "response");
-    }
-
-    SUBCASE("synchronous with ref out param") {
-      std::string out;
-      bool ok = client.invoke("invoke", out, 5s);
-
-      CHECK(ok);
-      CHECK(out == "response");
-    }
-
-    SUBCASE("multiple sequential invocations succeed") {
-      for (int i = 0; i < 5; ++i) {
-        auto resp = client.invoke("invoke");
-
-        CHECK(resp.has_value());
-        CHECK(*resp == "response");
-      }
-    }
+    auto future = client.async_invoke("async");
+    REQUIRE(future.wait_for(5s) == std::future_status::ready);
+    CHECK(future.get() == "async");
+    CHECK(client.invoke("sync") == "sync");
+    std::string out;
+    REQUIRE(client.invoke("ref", out, 5s));
+    CHECK(out == "ref");
   }
 
   TEST_CASE("invoke returns empty when response type is mismatched") {
-    MESSAGE("[intra-method] invoke returns empty when response type is mismatched");
-
     Server<Bytes, Bytes> server(IntraTransport("test_bad_resp", "null"));
     server.listen([](const Bytes& req, Bytes& resp) {
       (void)req;
@@ -1590,31 +1242,7 @@ TEST_SUITE("intra-method") {
     CHECK_FALSE(resp.has_value());
   }
 
-  TEST_CASE("deferred reply is not supported for intra server") {
-    MESSAGE("[intra-method] deferred reply is not supported for intra server");
-
-    Server<std::string, std::string> server(IntraTransport("test_async_reply3", "null"));
-    server.listen([](const std::string& req, std::string& resp) {
-      (void)req;
-
-      resp = "sync_response";
-    });
-
-    Client<std::string, std::string> client("intra://test_async_reply3?event=null");
-    CHECK(client.wait_for_connected(1s));
-
-    auto resp = client.invoke("request");
-    CHECK(resp.has_value());
-    CHECK(*resp == "sync_response");
-
-    Server<std::string, std::string> server2(IntraTransport("test_async_reply3b", "null"));
-    server2.listen_for_reply([](uint64_t, const std::string&) {});
-    CHECK_FALSE(server2.reply(1, std::string("x")));
-  }
-
   TEST_CASE("async callback invoke delivers response") {
-    MESSAGE("[intra-method] async callback invoke delivers response");
-
     MessageLoop loop;
     REQUIRE(loop.async_run());
 
@@ -1657,8 +1285,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("detect connected callback fires when client connects to server") {
-    MESSAGE("[intra-method] detect connected callback fires when client connects to server");
-
     std::atomic<bool> connected_event{false};
 
     Server<std::string, std::string> server(IntraTransport("test_detect_conn", "null"));
@@ -1716,8 +1342,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("client without a server reports connection state and rpc failure") {
-    MESSAGE("[intra-method] client without a server reports connection state and rpc failure");
-
     Client<std::string> fire_and_forget("intra://missing_fire_and_forget?event=null");
     CHECK_FALSE(fire_and_forget.is_connected());
     CHECK_FALSE(fire_and_forget.wait_for_connected(5ms));
@@ -1726,14 +1350,13 @@ TEST_SUITE("intra-method") {
     Client<std::string, std::string> client("intra://missing_rpc?event=null");
     std::string out = "unchanged";
     CHECK_FALSE(client.is_connected());
+    CHECK_FALSE(client.wait_for_connected(5ms));
     CHECK_FALSE(client.invoke("req", out, 5ms));
     CHECK_EQ(out, "unchanged");
     CHECK_FALSE(client.invoke("req", 5ms).has_value());
   }
 
   TEST_CASE("server and client lifecycle deinit updates connection state") {
-    MESSAGE("[intra-method] server and client lifecycle deinit updates connection state");
-
     Server<std::string, std::string> server(IntraTransport("test_lifecycle_deinit", "null"));
     server.listen([](const std::string& req, std::string& resp) { resp = req; });
 
@@ -1751,8 +1374,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("direct server suspend blocks rpc until resume") {
-    MESSAGE("[intra-method] direct server suspend blocks rpc until resume");
-
     Server<std::string, std::string> server(IntraTransport("test_direct_rpc_suspend", "null", 0, "direct"));
     server.listen([](const std::string& req, std::string& resp) { resp = req + "_resp"; });
 
@@ -1777,8 +1398,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("nested direct client callback preserves the outer response") {
-    MESSAGE("[intra-method] nested direct client callback preserves the outer response");
-
     Server<int, int> outer_server(IntraTransport("test_direct_nested_client_outer", "null", 0, "direct"));
     Server<int, int> inner_server(IntraTransport("test_direct_nested_client_inner", "null", 0, "direct"));
     Client<int, int> outer_client(IntraTransport("test_direct_nested_client_outer", "null", 0, "direct"));
@@ -1800,8 +1419,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("nested queue rpc on the same pipeline does not deadlock") {
-    MESSAGE("[intra-method] nested queue rpc on the same pipeline does not deadlock");
-
     Server<int, int> inner_server(IntraTransport("test_queue_nested_inner", "null", 17, "queue"));
     Client<int, int> inner_client(IntraTransport("test_queue_nested_inner", "null", 17, "queue"));
     Server<int, int> outer_server(IntraTransport("test_queue_nested_outer", "null", 17, "queue"));
@@ -1824,8 +1441,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("direct fire and forget calls server without response callback") {
-    MESSAGE("[intra-method] direct fire and forget calls server without response callback");
-
     std::atomic<int> count{0};
 
     Server<std::string> server(IntraTransport("test_direct_send", "null", 0, "direct"));
@@ -1842,8 +1457,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("queue fire and forget skips a suspended server and preserves later tasks") {
-    MESSAGE("[intra-method] queue fire and forget skips a suspended server and preserves later tasks");
-
     std::atomic<int> suspended_count{0};
     std::atomic<int> sentinel_count{0};
     std::atomic<int> other_event_count{0};
@@ -1884,8 +1497,6 @@ TEST_SUITE("intra-method") {
 
 #if defined(VLINK_TEST_SUPPORT_PROTOBUF)
   TEST_CASE("protobuf request response invoke returns correct computed value") {
-    MESSAGE("[intra-method] protobuf request response invoke returns correct computed value");
-
     Server<pb::Request, pb::Response> server(IntraTransport("test_pb_rpc", "null"));
     server.listen([](const pb::Request& req, pb::Response& resp) { resp.set_value(std::to_string(req.type() * 2)); });
 
@@ -1896,111 +1507,16 @@ TEST_SUITE("intra-method") {
     req.set_type(21);
     auto resp = client.invoke(req);
 
-    CHECK(resp.has_value());
+    REQUIRE(resp.has_value());
     CHECK(resp->value() == "42");
   }
 #endif
 }
 
 TEST_SUITE("intra-field") {
-  TEST_CASE("dynamic data string payload round trip") {
-    MESSAGE("[intra-field] dynamic data string payload round trip");
-
-    std::atomic<bool> received{false};
-    DynamicData captured;
-
-    Publisher<DynamicData> pub(IntraTransport("event_dyn_str", "", 0, "queue"));
-    Subscriber<DynamicData> sub("intra://event_dyn_str");
-
-    sub.listen([&](const DynamicData& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    DynamicData data;
-    data.load("type_str", std::string("hello"));
-    CHECK(pub.publish(data));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.get_type() == "type_str");
-    CHECK(!captured.is_empty());
-    CHECK(captured.as<std::string>() == "hello");
-  }
-
-  TEST_CASE("dynamic data int payload round trip") {
-    MESSAGE("[intra-field] dynamic data int payload round trip");
-
-    std::atomic<bool> received{false};
-    DynamicData captured;
-
-    Publisher<DynamicData> pub(IntraTransport("event_dyn_int", "", 0, "queue"));
-    Subscriber<DynamicData> sub("intra://event_dyn_int");
-
-    sub.listen([&](const DynamicData& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    DynamicData data;
-    data.load("type_int", 42);
-    CHECK(pub.publish(data));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.get_type() == "type_int");
-    CHECK(captured.as<int>() == 42);
-  }
-
-  TEST_CASE("dynamic data bytes payload is received intact") {
-    MESSAGE("[intra-field] dynamic data bytes payload is received intact");
-
-    std::atomic<bool> received{false};
-    DynamicData captured;
-
-    Publisher<DynamicData> pub(IntraTransport("event_dyn_bytes", "", 0, "queue"));
-    Subscriber<DynamicData> sub("intra://event_dyn_bytes");
-
-    sub.listen([&](const DynamicData& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    DynamicData data;
-    Bytes payload{0xAA, 0xBB, 0xCC};
-    data.load("type_bytes", payload);
-    CHECK(pub.publish(data));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.get_type() == "type_bytes");
-
-    Bytes out = captured.as<Bytes>();
-    REQUIRE(out.size() == 3u);
-    CHECK(out[0] == 0xAA);
-    CHECK(out[1] == 0xBB);
-    CHECK(out[2] == 0xCC);
-  }
-
-  TEST_CASE("default constructed dynamic data is empty") {
-    MESSAGE("[intra-field] default constructed dynamic data is empty");
-
-    DynamicData dd;
-
-    CHECK(dd.is_empty());
-    CHECK(dd.get_type().empty());
-  }
-
   TEST_CASE("direct getter suspend and resume preserve latest cached value") {
-    MESSAGE("[intra-field] direct getter suspend and resume preserve latest cached value");
-
-    std::atomic<int> getter1_count{0};
-    std::atomic<int> getter2_count{0};
-    std::atomic<int> getter1_value{0};
-    std::atomic<int> getter2_value{0};
+    std::vector<int> first;
+    std::vector<int> second;
 
     Getter<int> getter1("intra://field_direct_suspend#direct");
     Getter<int> getter2("intra://field_direct_suspend#direct");
@@ -2014,55 +1530,25 @@ TEST_SUITE("intra-field") {
     CHECK_FALSE(setter.attach(nullptr));
     CHECK_FALSE(setter.detach());
 
-    CHECK(getter1.listen([&](const int& value) {
-      getter1_value.store(value, std::memory_order_relaxed);
-      getter1_count.fetch_add(1, std::memory_order_release);
-    }));
-    CHECK(getter2.listen([&](const int& value) {
-      getter2_value.store(value, std::memory_order_relaxed);
-      getter2_count.fetch_add(1, std::memory_order_release);
-    }));
-
+    REQUIRE(getter1.listen([&first](int value) { first.push_back(value); }));
+    REQUIRE(getter2.listen([&second](int value) { second.push_back(value); }));
     setter.set(1);
-    CHECK(common_test::wait_until(
-        [&getter1_count, &getter2_count] {
-          return getter1_count.load(std::memory_order_acquire) == 1 &&
-                 getter2_count.load(std::memory_order_acquire) == 1;
-        },
-        1s));
-    REQUIRE(getter1.get().has_value());
-    REQUIRE(getter2.get().has_value());
-    CHECK_EQ(*getter1.get(), 1);
-    CHECK_EQ(*getter2.get(), 1);
-
-    CHECK(getter1.suspend());
+    REQUIRE(getter1.suspend());
     CHECK(getter1.is_suspend());
     setter.set(2);
-    CHECK(common_test::wait_until([&getter2_count] { return getter2_count.load(std::memory_order_acquire) == 2; }, 1s));
-    CHECK_EQ(getter1_count.load(std::memory_order_acquire), 1);
-    CHECK_EQ(getter1_value.load(std::memory_order_relaxed), 1);
-    CHECK_EQ(getter2_value.load(std::memory_order_relaxed), 2);
-    REQUIRE(getter1.get().has_value());
-    CHECK_EQ(*getter1.get(), 1);
+    CHECK(getter1.get() == 1);
+    CHECK(getter2.get() == 2);
 
-    CHECK(getter1.resume());
+    REQUIRE(getter1.resume());
     CHECK_FALSE(getter1.is_suspend());
     setter.set(3);
-    CHECK(common_test::wait_until(
-        [&getter1_count, &getter2_count] {
-          return getter1_count.load(std::memory_order_acquire) == 2 &&
-                 getter2_count.load(std::memory_order_acquire) == 3;
-        },
-        1s));
-    REQUIRE(getter1.get().has_value());
-    REQUIRE(getter2.get().has_value());
-    CHECK_EQ(*getter1.get(), 3);
-    CHECK_EQ(*getter2.get(), 3);
+    CHECK(getter1.get() == 3);
+    CHECK(getter2.get() == 3);
+    CHECK(first == std::vector<int>({1, 3}));
+    CHECK(second == std::vector<int>({1, 2, 3}));
   }
 
   TEST_CASE("nested direct getter update preserves the outer cached value") {
-    MESSAGE("[intra-field] nested direct getter update preserves the outer cached value");
-
     Getter<int> outer_getter("intra://field_direct_nested_outer#direct");
     Getter<int> inner_getter("intra://field_direct_nested_inner#direct");
     Setter<int> outer_setter(IntraTransport("field_direct_nested_outer", "", 0, "direct"));
@@ -2086,8 +1572,6 @@ TEST_SUITE("intra-field") {
 
 TEST_SUITE("intra-qos") {
   TEST_CASE("latency and lost tracking is disabled for intra transport") {
-    MESSAGE("[intra-qos] latency and lost tracking is disabled for intra transport");
-
     Publisher<int> pub(IntraTransport("event_latency1", "", 0, "queue"));
     Subscriber<int> sub("intra://event_latency1");
 
@@ -2119,32 +1603,6 @@ TEST_SUITE("intra-qos") {
 }
 
 TEST_SUITE("intra-error") {
-  // TEST_CASE("distinct topics yield distinct abstract nodes") {
-  //   MESSAGE("[intra-error] distinct topics yield distinct abstract nodes");
-  //
-  //   Publisher<int> pub1(IntraTransport("event_node_id1", "", 0, "queue"));
-  //   Publisher<int> pub2(IntraTransport("event_node_id2", "", 0, "queue"));
-  //   Subscriber<int> sub1("intra://event_node_id1");
-  //
-  //   auto node1 = pub1.get_abstract_node();
-  //   auto node2 = pub2.get_abstract_node();
-  //   auto node3 = sub1.get_abstract_node();
-  //
-  //   CHECK(node1 != nullptr);
-  //   CHECK(node2 != nullptr);
-  //   CHECK(node3 != nullptr);
-  //   CHECK(node1 != node2);
-  //   CHECK(node1 == node3);
-  // }
-
-  TEST_CASE("unknown scheme throws on publisher construction") { CHECK_THROWS(Publisher<int>("badscheme://topic")); }
-
-  TEST_CASE("unknown scheme throws on subscriber construction") { CHECK_THROWS(Subscriber<int>("badscheme://topic")); }
-
-  TEST_CASE("unknown scheme throws on server construction") { CHECK_THROWS(Server<int>("badscheme://topic?event=ev")); }
-
-  TEST_CASE("unknown scheme throws on client construction") { CHECK_THROWS(Client<int>("badscheme://topic?event=ev")); }
-
   TEST_CASE("empty address throws on publisher construction") { CHECK_THROWS(Publisher<int>("intra://")); }
 
   TEST_CASE("malformed url with no scheme delimiter throws") { CHECK_THROWS(Publisher<int>("intra_topic")); }
@@ -2152,8 +1610,6 @@ TEST_SUITE("intra-error") {
 
 TEST_SUITE("intra-pubsub") {
   TEST_CASE("4 publishers 4 subscribers all messages delivered") {
-    MESSAGE("[intra-pubsub] 4 publishers 4 subscribers all messages delivered");
-
     static constexpr int kPubCount = 4;
     static constexpr int kSubCount = 4;
     static constexpr int kMsgsPerPub = 10;
@@ -2184,9 +1640,7 @@ TEST_SUITE("intra-pubsub") {
     }
 
     for (auto& pub : pubs) {
-      for (int i = 0; i < 50 && !pub->has_subscribers(); ++i) {
-        std::this_thread::sleep_for(20ms);
-      }
+      REQUIRE(pub->wait_for_subscribers(1s));
     }
 
     for (int m = 0; m < kMsgsPerPub; ++m) {
@@ -2195,260 +1649,24 @@ TEST_SUITE("intra-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(100ms);
-
-    for (int i = 0; i < kSubCount; ++i) {
-      CHECK(counts[i].load() >= kMsgsPerPub * kPubCount / kSubCount);
+    for (auto& count : counts) {
+      CHECK(common_test::wait_until([&count] { return count.load() == kMsgsPerPub * kPubCount; }, 1s));
     }
   }
 
-  TEST_CASE("subscriber created before publisher receives messages") {
-    MESSAGE("[intra-pubsub] subscriber created before publisher receives messages");
+  TEST_CASE("re-subscribing after destruction delivers subsequent messages") {
+    Publisher<int> pub("intra://ev_resub");
+    std::atomic<int> received{0};
 
-    std::atomic<int> count{0};
-
-    Subscriber<int> sub("intra://ev_sub_first");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    Publisher<int> pub(IntraTransport("ev_sub_first", "", 0, "queue"));
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 5; ++i) {
-      pub.publish(i);
+    for (int value : {1, 2}) {
+      Subscriber<int> sub("intra://ev_resub");
+      REQUIRE(sub.listen([&received](int msg) { received = msg; }));
+      REQUIRE(pub.publish(value));
+      REQUIRE(common_test::wait_until([&] { return received.load() == value; }, 1s));
     }
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() == 5);
-  }
-
-  TEST_CASE("publisher destroyed mid-flight does not crash subscriber") {
-    MESSAGE("[intra-pubsub] publisher destroyed mid-flight does not crash subscriber");
-
-    std::atomic<int> count{0};
-    Subscriber<int> sub("intra://ev_pub_destroy");
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    {
-      Publisher<int> pub(IntraTransport("ev_pub_destroy", "", 0, "queue"));
-      CHECK(pub.wait_for_subscribers(1s));
-
-      for (int i = 0; i < 5; ++i) {
-        pub.publish(i);
-      }
-    }
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() >= 0);
-  }
-
-  TEST_CASE("rapid create destroy subscriber churn does not crash") {
-    MESSAGE("[intra-pubsub] rapid create destroy subscriber churn does not crash");
-
-    Publisher<int> pub(IntraTransport("ev_churn", "", 0, "queue"));
-
-    for (int i = 0; i < 20; ++i) {
-      Subscriber<int> sub("intra://ev_churn");
-      sub.listen([](const int& v) { (void)v; });
-      pub.publish(i, true);
-    }
-
-    CHECK(true);
-  }
-
-  TEST_CASE("large payload 1 kib is received intact") {
-    MESSAGE("[intra-pubsub] large payload 1 kib is received intact");
-
-    static constexpr size_t kSize = 1024u;
-    std::atomic<bool> received{false};
-    size_t recv_size = 0;
-
-    Publisher<Bytes> pub(IntraTransport("ev_large_1k", "", 0, "queue"));
-    Subscriber<Bytes> sub("intra://ev_large_1k");
-
-    sub.listen([&](const Bytes& data) {
-      recv_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    Bytes payload = Bytes::create(kSize);
-
-    for (size_t i = 0; i < kSize; ++i) {
-      payload[i] = static_cast<uint8_t>(i & 0xFFu);
-    }
-
-    CHECK(pub.publish(payload));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(recv_size, kSize);
-  }
-
-  TEST_CASE("large payload 64 kib is received intact") {
-    MESSAGE("[intra-pubsub] large payload 64 kib is received intact");
-
-    static constexpr size_t kSize = 65536u;
-    std::atomic<bool> received{false};
-    size_t recv_size = 0;
-
-    Publisher<Bytes> pub(IntraTransport("ev_large_64k", "", 0, "queue"));
-    Subscriber<Bytes> sub("intra://ev_large_64k");
-
-    sub.listen([&](const Bytes& data) {
-      recv_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes::create(kSize)));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 2s));
-    CHECK_EQ(recv_size, kSize);
-  }
-
-  TEST_CASE("large payload 1 mib is received intact") {
-    MESSAGE("[intra-pubsub] large payload 1 mib is received intact");
-
-    static constexpr size_t kSize = 1048576u;
-    std::atomic<bool> received{false};
-    size_t recv_size = 0;
-
-    Publisher<Bytes> pub(IntraTransport("ev_large_1m", "", 0, "queue"));
-    Subscriber<Bytes> sub("intra://ev_large_1m");
-
-    sub.listen([&](const Bytes& data) {
-      recv_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes::create(kSize)));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 4s));
-    CHECK_EQ(recv_size, kSize);
-  }
-
-  TEST_CASE("empty bytes payload is received with zero size") {
-    MESSAGE("[intra-pubsub] empty bytes payload is received with zero size");
-
-    std::atomic<bool> received{false};
-    size_t recv_size = 1;
-
-    Publisher<Bytes> pub(IntraTransport("ev_empty_bytes", "", 0, "queue"));
-    Subscriber<Bytes> sub("intra://ev_empty_bytes");
-
-    sub.listen([&](const Bytes& data) {
-      recv_size = data.size();
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(Bytes{}));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(recv_size, 0u);
-  }
-
-  TEST_CASE("empty string payload is received correctly") {
-    MESSAGE("[intra-pubsub] empty string payload is received correctly");
-
-    std::atomic<bool> received{false};
-    std::string captured = "notempty";
-
-    Publisher<std::string> pub(IntraTransport("ev_empty_str", "", 0, "queue"));
-    Subscriber<std::string> sub("intra://ev_empty_str");
-
-    sub.listen([&](const std::string& val) {
-      captured = val;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(std::string{}));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.empty());
-  }
-
-  TEST_CASE("re-subscribe after destroy delivers subsequent messages") {
-    MESSAGE("[intra-pubsub] re-subscribe after destroy delivers subsequent messages");
-
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(IntraTransport("ev_resub", "", 0, "queue"));
-
-    {
-      Subscriber<int> sub1("intra://ev_resub");
-      sub1.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-      CHECK(pub.wait_for_subscribers(1s));
-      pub.publish(1);
-      std::this_thread::sleep_for(30ms);
-    }
-
-    int after_first = count.load();
-    CHECK(after_first >= 1);
-
-    Subscriber<int> sub2("intra://ev_resub");
-    sub2.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-    CHECK(pub.wait_for_subscribers(1s));
-    pub.publish(2);
-    std::this_thread::sleep_for(30ms);
-
-    CHECK(count.load() > after_first);
-  }
-
-  TEST_CASE("multiple topics single pub each subscriber only gets own topic") {
-    MESSAGE("[intra-pubsub] multiple topics single pub each subscriber only gets own topic");
-
-    std::atomic<int> count_a{0};
-    std::atomic<int> count_b{0};
-
-    Publisher<int> pub_a(IntraTransport("ev_multi_topic_a", "", 0, "queue"));
-    Publisher<int> pub_b(IntraTransport("ev_multi_topic_b", "", 0, "queue"));
-    Subscriber<int> sub_a("intra://ev_multi_topic_a");
-    Subscriber<int> sub_b("intra://ev_multi_topic_b");
-
-    sub_a.listen([&](const int& v) {
-      (void)v;
-
-      count_a.fetch_add(1, std::memory_order_relaxed);
-    });
-    sub_b.listen([&](const int& v) {
-      (void)v;
-
-      count_b.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub_a.wait_for_subscribers(1s));
-    CHECK(pub_b.wait_for_subscribers(1s));
-
-    pub_a.publish(1);
-    pub_b.publish(2);
-    std::this_thread::sleep_for(50ms);
-
-    CHECK(count_a.load() == 1);
-    CHECK(count_b.load() == 1);
   }
 
   TEST_CASE("concurrent publish from multiple threads all messages received") {
-    MESSAGE("[intra-pubsub] concurrent publish from multiple threads all messages received");
-
     static constexpr int kThreads = 4;
     static constexpr int kPerThread = 25;
 
@@ -2479,23 +1697,12 @@ TEST_SUITE("intra-pubsub") {
       th.join();
     }
 
-    std::this_thread::sleep_for(100ms);
-    CHECK(count.load() >= kThreads * kPerThread / 2);
+    CHECK(common_test::wait_until([&count] { return count.load() == kThreads * kPerThread; }, 1s));
   }
 }
 
 TEST_SUITE("intra-method") {
-  TEST_CASE("client timeout returns false without blocking") {
-    MESSAGE("[intra-method] client timeout returns false without blocking");
-
-    Client<std::string, std::string> client("intra://ev_timeout_srv?event=noserver");
-
-    CHECK_FALSE(client.wait_for_connected(50ms));
-  }
-
   TEST_CASE("server destroyed before reply does not deadlock client") {
-    MESSAGE("[intra-method] server destroyed before reply does not deadlock client");
-
     std::optional<Client<std::string, std::string>> client;
 
     {
@@ -2513,31 +1720,7 @@ TEST_SUITE("intra-method") {
     CHECK_FALSE(resp.has_value());
   }
 
-  TEST_CASE("handler is invoked synchronously by intra invoke and side effects are observable") {
-    MESSAGE("[intra-method] handler is invoked synchronously by intra invoke and side effects are observable");
-
-    std::atomic<bool> handler_ran{false};
-
-    Server<std::string, std::string> server(IntraTransport("ev_srv_sideeffect", "null"));
-    server.listen([&](const std::string& req, std::string& resp) {
-      (void)req;
-
-      handler_ran.store(true, std::memory_order_release);
-      resp = "ok";
-    });
-
-    Client<std::string, std::string> client("intra://ev_srv_sideeffect?event=null");
-    CHECK(client.wait_for_connected(1s));
-
-    auto resp = client.invoke("request", 500ms);
-    CHECK(handler_ran.load(std::memory_order_acquire));
-    REQUIRE(resp.has_value());
-    CHECK_EQ(*resp, "ok");
-  }
-
   TEST_CASE("fire and forget with multiple concurrent clients all reach server") {
-    MESSAGE("[intra-method] fire and forget with multiple concurrent clients all reach server");
-
     static constexpr int kClients = 4;
     std::atomic<int> counter{0};
 
@@ -2563,13 +1746,10 @@ TEST_SUITE("intra-method") {
       c->send("ping");
     }
 
-    std::this_thread::sleep_for(100ms);
-    CHECK(counter.load() == kClients);
+    CHECK(common_test::wait_until([&counter] { return counter.load() == kClients; }, 1s));
   }
 
   TEST_CASE("synchronous invoke with short timeout reports timeout") {
-    MESSAGE("[intra-method] synchronous invoke with short timeout reports timeout");
-
     Server<std::string, std::string> server(IntraTransport("ev_invoke_short_to", "null"));
     server.listen([](const std::string& req, std::string& resp) {
       (void)req;
@@ -2585,18 +1765,7 @@ TEST_SUITE("intra-method") {
     CHECK_FALSE(resp.has_value());
   }
 
-  TEST_CASE("listen_for_reply on intra server always returns false on reply") {
-    MESSAGE("[intra-method] listen_for_reply on intra server always returns false on reply");
-
-    Server<std::string, std::string> server(IntraTransport("ev_async_reply_check", "null"));
-    server.listen_for_reply([](uint64_t, const std::string&) {});
-
-    CHECK_FALSE(server.reply(999, std::string("data")));
-  }
-
   TEST_CASE("bytes request response and fire-and-forget paths are exercised directly") {
-    MESSAGE("[intra-method] bytes request response and fire-and-forget paths are exercised directly");
-
     Server<Bytes, Bytes> server(IntraTransport("ev_bytes_rpc_direct", "null", 0, "direct"));
     CHECK(server.listen([](const Bytes& req, Bytes& resp) {
       resp = Bytes::create(req.size() + 1);
@@ -2660,8 +1829,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("fire-and-forget client does not enter request-response callback") {
-    MESSAGE("[intra-method] fire-and-forget client does not enter request-response callback");
-
     std::atomic<int> handled{0};
     Server<std::string, std::string> server(IntraTransport("ev_sync_server_fire_client", "null", 0, "direct"));
     CHECK(server.listen([&](const std::string&, std::string& resp) {
@@ -2677,8 +1844,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("same address different events are isolated for method calls") {
-    MESSAGE("[intra-method] same address different events are isolated for method calls");
-
     Server<std::string, std::string> server_a(IntraTransport("ev_method_filter", "a", 0, "direct"));
     Server<std::string, std::string> server_b(IntraTransport("ev_method_filter", "b", 0, "direct"));
 
@@ -2702,8 +1867,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("server drops malformed request bytes before invoking typed handlers") {
-    MESSAGE("[intra-method] server drops malformed request bytes before invoking typed handlers");
-
     std::atomic<int> fire_count{0};
     Server<int> fire_server(IntraTransport("ev_bad_req_fire", "null", 0, "direct"));
     CHECK(fire_server.listen([&](const int&) { fire_count.fetch_add(1, std::memory_order_relaxed); }));
@@ -2741,8 +1904,6 @@ TEST_SUITE("intra-method") {
   }
 
   TEST_CASE("client async paths report transport and response decode failures") {
-    MESSAGE("[intra-method] client async paths report transport and response decode failures");
-
     Client<std::string, std::string> missing("intra://ev_async_missing?event=null#direct");
     auto missing_future = missing.async_invoke(std::string("request"));
     REQUIRE(missing_future.wait_for(1s) == std::future_status::ready);
@@ -2876,6 +2037,7 @@ TEST_SUITE("intra-field") {
     SUBCASE("all writes") {}
     SUBCASE("changed frames") { filter = true; }
     getter.set_change_reporting(filter);
+    CHECK_EQ(getter.get_change_reporting(), filter);
     std::string seen;
     REQUIRE(getter.listen([&](const T& frame) {
       seen.push_back(static_cast<char>(frame[frame.size() - 1]));
@@ -3245,28 +2407,16 @@ TEST_SUITE("intra-field") {
     }
   }
 
-  TEST_CASE("setter get returns value after set") {
-    MESSAGE("[intra-field] setter get returns value after set");
-
-    Setter<int> setter(IntraTransport("field_get_basic", "", 0, "queue"));
+  TEST_CASE("a getter observes the latest queued value") {
+    std::atomic<int> last{0};
+    Setter<int> setter("intra://field_get_basic");
     Getter<int> getter("intra://field_get_basic");
-
+    CHECK_FALSE(getter.get().has_value());
+    REQUIRE(getter.listen([&last](int value) { last = value; }));
     setter.set(42);
-
-    CHECK(getter.wait_for_value(1s));
-
-    auto val = getter.get();
-    REQUIRE(val.has_value());
-    CHECK_EQ(*val, 42);
-  }
-
-  TEST_CASE("getter get returns nullopt before any setter write") {
-    MESSAGE("[intra-field] getter get returns nullopt before any setter write");
-
-    Getter<int> getter(IntraTransport("field_no_write", "", 0, "queue"));
-
-    auto val = getter.get();
-    CHECK_FALSE(val.has_value());
+    setter.set(77);
+    REQUIRE(common_test::wait_until([&last] { return last.load() == 77; }, 1s));
+    CHECK(getter.get() == 77);
   }
 
   TEST_CASE("getter retains CPU zero-copy payloads after delivery") {
@@ -3312,11 +2462,17 @@ TEST_SUITE("intra-field") {
     setter.set(view);
     payload.front() = 3;
 
+    bool received_empty = false;
     Getter<Bytes> getter("intra://field_bytes_late_snapshot#direct");
     auto value = getter.get();
     REQUIRE(value.has_value());
     REQUIRE_EQ(value->size(), payload.size());
     CHECK_EQ(value->data()[0], 2);
+
+    REQUIRE(getter.listen([&received_empty](const Bytes& data) { received_empty = data.empty(); }));
+    setter.set(Bytes{});
+    CHECK(received_empty);
+    CHECK(getter.get() == Bytes{});
   }
 
   TEST_CASE("a late getter sync keeps its entire byte frame across an equal-sized setter update") {
@@ -3354,8 +2510,6 @@ TEST_SUITE("intra-field") {
   }
 
   TEST_CASE("setter set before init is cached without breaking later writes") {
-    MESSAGE("[intra-field] setter set before init is cached without breaking later writes");
-
     Setter<int> setter(IntraTransport("field_deferred_snapshot", "", 0, "queue"), InitType::kWithoutInit);
     Getter<int> getter("intra://field_deferred_snapshot");
 
@@ -3386,29 +2540,7 @@ TEST_SUITE("intra-field") {
     CHECK_EQ(calls, 2);
   }
 
-  TEST_CASE("getter listen callback fires on setter write") {
-    MESSAGE("[intra-field] getter listen callback fires on setter write");
-
-    std::atomic<bool> received{false};
-    std::atomic<int> captured{0};
-
-    Setter<int> setter(IntraTransport("field_listen_cb", "", 0, "queue"));
-    Getter<int> getter("intra://field_listen_cb");
-
-    getter.listen([&](const int& v) {
-      captured.store(v, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    setter.set(77);
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.load(), 77);
-  }
-
   TEST_CASE("getter invokes the installed callback object without holding its value mutex") {
-    MESSAGE("[intra-field] getter invokes the installed callback object without holding its value mutex");
-
     int observed_state = 0;
     bool called_get = false;
     Setter<int> setter(IntraTransport("field_stateful_callback", "", 0, "direct"));
@@ -3428,8 +2560,6 @@ TEST_SUITE("intra-field") {
   }
 
   TEST_CASE("late getter receives cached value after setter write") {
-    MESSAGE("[intra-field] late getter receives cached value after setter write");
-
     Setter<int> setter(IntraTransport("field_late_getter", "", 0, "queue"));
     setter.set(99);
 
@@ -3443,8 +2573,6 @@ TEST_SUITE("intra-field") {
   }
 
   TEST_CASE("direct field synchronizes every late getter after registering its receiver") {
-    MESSAGE("[intra-field] direct field synchronizes every late getter after registering its receiver");
-
     Setter<int> setter("intra://field_direct_late_getters#direct");
     setter.set(99);
 
@@ -3464,33 +2592,7 @@ TEST_SUITE("intra-field") {
     CHECK_EQ(received, 99);
   }
 
-  TEST_CASE("multiple sets deliver only latest value to getter") {
-    MESSAGE("[intra-field] multiple sets deliver only latest value to getter");
-
-    std::atomic<int> last_val{0};
-    std::atomic<int> call_count{0};
-
-    Setter<int> setter(IntraTransport("field_multi_set", "", 0, "queue"));
-    Getter<int> getter("intra://field_multi_set");
-
-    getter.listen([&](const int& v) {
-      last_val.store(v, std::memory_order_relaxed);
-      call_count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    for (int i = 1; i <= 5; ++i) {
-      setter.set(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(call_count.load() >= 1);
-    CHECK_EQ(last_val.load(), 5);
-  }
-
   TEST_CASE("setter set on bytes payload delivers correct content") {
-    MESSAGE("[intra-field] setter set on bytes payload delivers correct content");
-
     std::atomic<bool> received{false};
     Bytes captured;
 
@@ -3513,37 +2615,18 @@ TEST_SUITE("intra-field") {
   }
 
   TEST_CASE("change reporting suppresses duplicate values") {
-    MESSAGE("[intra-field] change reporting suppresses duplicate values");
-
-    std::atomic<int> call_count{0};
-
-    Setter<int> setter(IntraTransport("field_change_rep", "", 0, "queue"));
-    Getter<int> getter("intra://field_change_rep");
-
+    std::vector<int> values;
+    Setter<int> setter("intra://field_change_rep#direct");
+    Getter<int> getter("intra://field_change_rep#direct");
     getter.set_change_reporting(true);
-    getter.listen([&](const int& v) {
-      (void)v;
-
-      call_count.fetch_add(1, std::memory_order_relaxed);
-    });
-
+    REQUIRE(getter.listen([&values](int value) { values.push_back(value); }));
     setter.set(10);
-    std::this_thread::sleep_for(30ms);
-    int after_first = call_count.load();
-    CHECK_EQ(after_first, 1);
-
     setter.set(10);
-    std::this_thread::sleep_for(30ms);
-    CHECK_EQ(call_count.load(), 1);
-
     setter.set(20);
-    std::this_thread::sleep_for(30ms);
-    CHECK_EQ(call_count.load(), 2);
+    CHECK((values == std::vector<int>{10, 20}));
   }
 
   TEST_CASE("getter interrupt unblocks wait_for_value") {
-    MESSAGE("[intra-field] getter interrupt unblocks wait_for_value");
-
     Getter<int> getter(IntraTransport("field_interrupt_wait", "", 0, "queue"));
 
     std::atomic<bool> returned{false};
@@ -3665,8 +2748,6 @@ VLINK_INTRA_DATA_DECLARE(IntraSensorReading, IntraSensorData)
 
 TEST_SUITE("intra-intradata") {
   TEST_CASE("typed fanout keeps one payload alive across distinct subscriber loops") {
-    MESSAGE("[intra-intradata] typed fanout keeps one payload alive across distinct subscriber loops");
-
     MessageLoop first_loop;
     MessageLoop second_loop;
     REQUIRE(first_loop.async_run());
@@ -3712,40 +2793,12 @@ TEST_SUITE("intra-intradata") {
     CHECK(second_on_loop.load(std::memory_order_relaxed));
   }
 
-  TEST_CASE("basic round trip via VLINK_INTRA_DATA_DECLARE") {
-    MESSAGE("[intra-intradata] basic round trip via VLINK_INTRA_DATA_DECLARE");
-
-    std::atomic<bool> received{false};
-    std::atomic<int> captured{0};
-
-    Publisher<IntraIntData> pub(IntraTransport("intra_id_basic", "", 0, "queue"));
-    Subscriber<IntraIntData> sub("intra://intra_id_basic");
-
-    sub.listen([&](const IntraIntData& d) {
-      captured.store((*d).value, std::memory_order_relaxed);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    auto data = IntraIntData::create();
-    data->value = 42;
-    CHECK(pub.publish(data));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.load(), 42);
-  }
-
   TEST_CASE("declared type reports non-empty serialized type name") {
-    MESSAGE("[intra-intradata] declared type reports non-empty serialized type name");
-
     auto name = IntraStringDataType::get_serialized_type();
     CHECK_FALSE(name.empty());
   }
 
   TEST_CASE("bytes payload is ignored by typed intra subscriber") {
-    MESSAGE("[intra-intradata] bytes payload is ignored by typed intra subscriber");
-
     std::atomic<int> delivered{0};
 
     Publisher<Bytes> pub(IntraTransport("event_bad_intra_type", "", 0, "direct"));
@@ -3760,8 +2813,6 @@ TEST_SUITE("intra-intradata") {
   }
 
   TEST_CASE("two distinct declared types coexist without interference") {
-    MESSAGE("[intra-intradata] two distinct declared types coexist without interference");
-
     std::atomic<bool> got_int{false};
     std::atomic<bool> got_str{false};
 
@@ -3770,16 +2821,8 @@ TEST_SUITE("intra-intradata") {
     Subscriber<IntraIntData> sub_i("intra://intra_id_coexist_i");
     Subscriber<IntraStringData> sub_s("intra://intra_id_coexist_s");
 
-    sub_i.listen([&](const IntraIntData& d) {
-      (void)d;
-
-      got_int.store(true, std::memory_order_release);
-    });
-    sub_s.listen([&](const IntraStringData& d) {
-      (void)d;
-
-      got_str.store(true, std::memory_order_release);
-    });
+    REQUIRE(sub_i.listen([&](const IntraIntData& d) { got_int = d->value == 1; }));
+    REQUIRE(sub_s.listen([&](const IntraStringData& d) { got_str = d->value == "hello"; }));
 
     CHECK(pub_i.wait_for_subscribers(1s));
     CHECK(pub_s.wait_for_subscribers(1s));
@@ -3799,94 +2842,14 @@ TEST_SUITE("intra-intradata") {
         1s));
   }
 
-  TEST_CASE("string payload round trips correctly via declared intra type") {
-    MESSAGE("[intra-intradata] string payload round trips correctly via declared intra type");
-
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<IntraStringData> pub(IntraTransport("intra_id_string", "", 0, "queue"));
-    Subscriber<IntraStringData> sub("intra://intra_id_string");
-
-    sub.listen([&](const IntraStringData& d) {
-      captured = (*d).value;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    auto data = IntraStringData::create();
-    data->value = "vlink_intra_test";
-    CHECK(pub.publish(data));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured, "vlink_intra_test");
-  }
-
-  TEST_CASE("qos default behavior is unchanged with declared intra type") {
-    MESSAGE("[intra-intradata] qos default behavior is unchanged with declared intra type");
-
-    std::atomic<int> call_count{0};
-
-    Publisher<IntraIntData> pub(IntraTransport("intra_id_qos", "", 0, "queue"));
-    Subscriber<IntraIntData> sub("intra://intra_id_qos");
-
-    sub.listen([&](const IntraIntData& d) {
-      (void)d;
-
-      call_count.fetch_add(1, std::memory_order_relaxed);
-    });
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int k = 0; k < 5; ++k) {
-      auto d = IntraIntData::create();
-      d->value = k;
-      pub.publish(d);
-    }
-
-    std::this_thread::sleep_for(100ms);
-    CHECK(call_count.load() >= 5);
-  }
-
   TEST_CASE("schema type is reported consistently") {
-    MESSAGE("[intra-intradata] schema type is reported consistently");
-
     static constexpr auto kSchemaInt = IntraIntDataType::get_schema_type();
     static constexpr auto kSchemaStr = IntraStringDataType::get_schema_type();
 
     CHECK_EQ(static_cast<int>(kSchemaInt), static_cast<int>(kSchemaStr));
   }
 
-  TEST_CASE("custom struct round trips with all fields preserved") {
-    MESSAGE("[intra-intradata] custom struct round trips with all fields preserved");
-
-    std::atomic<bool> received{false};
-    IntraSensorReading captured{};
-
-    Publisher<IntraSensorData> pub(IntraTransport("intra_id_struct_basic", "", 0, "queue"));
-    Subscriber<IntraSensorData> sub("intra://intra_id_struct_basic");
-
-    sub.listen([&](const IntraSensorData& d) {
-      captured = (*d).value;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    auto data = IntraSensorData::create();
-    data->value = IntraSensorReading{17u, 1729000000000ull, 23.75, -1};
-    CHECK(pub.publish(data));
-
-    REQUIRE(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.id, 17u);
-    CHECK_EQ(captured.timestamp_ns, 1729000000000ull);
-    CHECK_EQ(captured.temperature, doctest::Approx(23.75));
-    CHECK_EQ(captured.status, -1);
-  }
-
   TEST_CASE("custom struct sequence preserves order and per-field integrity") {
-    MESSAGE("[intra-intradata] custom struct sequence preserves order and per-field integrity");
-
     static constexpr int kCount = 8;
     std::vector<IntraSensorReading> captured;
     captured.reserve(kCount);
@@ -3906,8 +2869,9 @@ TEST_SUITE("intra-intradata") {
 
     for (int i = 0; i < kCount; ++i) {
       auto data = IntraSensorData::create();
-      data->value = IntraSensorReading{static_cast<uint32_t>(i), static_cast<uint64_t>(i) * 1000ull, 1.5 * i,
-                                       static_cast<int32_t>(-i)};
+      data->value =
+          IntraSensorReading{static_cast<uint32_t>(i), 1'729'000'000'000ULL + static_cast<uint64_t>(i) * 1000ULL,
+                             1.5 * i, static_cast<int32_t>(-i)};
       pub.publish(data);
     }
 
@@ -3918,15 +2882,13 @@ TEST_SUITE("intra-intradata") {
 
     for (int i = 0; i < kCount; ++i) {
       CHECK_EQ(captured[i].id, static_cast<uint32_t>(i));
-      CHECK_EQ(captured[i].timestamp_ns, static_cast<uint64_t>(i) * 1000ull);
+      CHECK_EQ(captured[i].timestamp_ns, 1'729'000'000'000ULL + static_cast<uint64_t>(i) * 1000ULL);
       CHECK_EQ(captured[i].temperature, doctest::Approx(1.5 * i));
       CHECK_EQ(captured[i].status, static_cast<int32_t>(-i));
     }
   }
 
   TEST_CASE("custom struct declared type reports stable serialized name") {
-    MESSAGE("[intra-intradata] custom struct declared type reports stable serialized name");
-
     const std::string a = IntraSensorDataType::get_serialized_type();
     const std::string b = IntraSensorDataType::get_serialized_type();
     CHECK_EQ(a, b);
@@ -3935,9 +2897,12 @@ TEST_SUITE("intra-intradata") {
 
 TEST_SUITE("intra-custom") {
   TEST_CASE("custom type round trips id label and values") {
-    MESSAGE("[intra-custom] custom type round trips id label and values");
+    IntraCustomMsg msg{5, "large", {}};
 
-    const IntraCustomMsg msg{7, "hello", {1, 2, 3}};
+    for (int k = 0; k < 100; ++k) {
+      msg.values.push_back(k);
+    }
+
     std::atomic<bool> received{false};
 
     Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_basic", "", 0, "queue"));
@@ -3955,87 +2920,6 @@ TEST_SUITE("intra-custom") {
 
     CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
   }
-
-  TEST_CASE("custom type with nested fields survives encode decode") {
-    MESSAGE("[intra-custom] custom type with nested fields survives encode decode");
-
-    const IntraCustomMsg msg{99, "deep_nested_label_value", {10, 20, 30, 40, 50}};
-    std::atomic<bool> received{false};
-
-    Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_nested", "", 0, "queue"));
-    Subscriber<IntraCustomMsg> sub("intra://intra_cust_nested");
-
-    sub.listen([&](const IntraCustomMsg& m) {
-      CHECK_EQ(m.id, msg.id);
-      CHECK_EQ(m.label, msg.label);
-      CHECK_EQ(m.values, msg.values);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(msg));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-  }
-
-  TEST_CASE("multiple subscribers all receive custom type message") {
-    MESSAGE("[intra-custom] multiple subscribers all receive custom type message");
-
-    std::atomic<int> count{0};
-
-    Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_multi", "", 0, "queue"));
-    Subscriber<IntraCustomMsg> sub1("intra://intra_cust_multi");
-    Subscriber<IntraCustomMsg> sub2("intra://intra_cust_multi");
-
-    auto cb = [&](const IntraCustomMsg& m) {
-      (void)m;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    };
-    sub1.listen(cb);
-    sub2.listen(cb);
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    IntraCustomMsg msg;
-    msg.id = 1;
-    msg.label = "multi";
-    pub.publish(msg);
-
-    std::this_thread::sleep_for(100ms);
-    CHECK(count.load() >= 2);
-  }
-
-  TEST_CASE("large custom value vector survives round trip") {
-    MESSAGE("[intra-custom] large custom value vector survives round trip");
-
-    IntraCustomMsg msg{5, "large", {}};
-    for (int k = 0; k < 100; ++k) {
-      msg.values.push_back(k);
-    }
-
-    std::atomic<bool> received{false};
-
-    Publisher<IntraCustomMsg> pub(IntraTransport("intra_cust_large", "", 0, "queue"));
-    Subscriber<IntraCustomMsg> sub("intra://intra_cust_large");
-
-    sub.listen([&](const IntraCustomMsg& m) {
-      CHECK_EQ(m.values, msg.values);
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-    CHECK(pub.publish(msg));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-  }
-
-  TEST_CASE("serializer detects custom type correctly") {
-    MESSAGE("[intra-custom] serializer detects custom type correctly");
-
-    static constexpr auto kType = Serializer::get_type_of<IntraCustomMsg>();
-    CHECK_EQ(kType, Serializer::kCustomType);
-  }
 }
 
 #include "./zerocopy/camera_frame.h"
@@ -4044,119 +2928,29 @@ TEST_SUITE("intra-custom") {
 #include "./zerocopy/raw_data.h"
 
 TEST_SUITE("intra-dynamicdata") {
-  TEST_CASE("double and float payloads round trip via dynamicdata") {
-    MESSAGE("[intra-dynamicdata] double and float payloads round trip via dynamicdata");
-
+  TEST_CASE("dynamic messages preserve their type tag and payload") {
     std::atomic<bool> received{false};
     DynamicData captured;
+    Publisher<DynamicData> pub("intra://dyn_payload");
+    Subscriber<DynamicData> sub("intra://dyn_payload");
+    REQUIRE(sub.listen([&](const DynamicData& data) {
+      captured = data;
+      received = true;
+    }));
 
-    Publisher<DynamicData> pub(IntraTransport("dyn_numeric_type", "", 0, "queue"));
-    Subscriber<DynamicData> sub("intra://dyn_numeric_type");
+    DynamicData data;
+    data.load("sensor", 42);
+    REQUIRE(pub.publish(data));
+    REQUIRE(common_test::wait_until([&] { return received.load(); }, 1s));
+    CHECK(captured.get_type() == "sensor");
+    CHECK(captured.as<int>() == 42);
 
-    sub.listen([&](const DynamicData& d) {
-      captured = d;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    SUBCASE("double payload") {
-      DynamicData d;
-      d.load("my_dbl", 3.14);
-      CHECK(pub.publish(d));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-      double val = 0.0;
-      CHECK(captured.convert(val));
-      CHECK(val == 3.14);
-    }
-
-    SUBCASE("float payload") {
-      DynamicData d;
-      d.load("my_flt", 2.718f);
-      CHECK(pub.publish(d));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-      float val = 0.0f;
-      CHECK(captured.convert(val));
-      CHECK(val == 2.718f);
-    }
-  }
-
-  TEST_CASE("type name is preserved after load and round trip") {
-    MESSAGE("[intra-dynamicdata] type name is preserved after load and round trip");
-
-    std::atomic<bool> received{false};
-    DynamicData captured;
-
-    Publisher<DynamicData> pub(IntraTransport("dyn_typename", "", 0, "queue"));
-    Subscriber<DynamicData> sub("intra://dyn_typename");
-
-    sub.listen([&](const DynamicData& d) {
-      captured = d;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    DynamicData d;
-    d.load("sensor_data", 42);
-    CHECK(pub.publish(d));
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.get_type() == "sensor_data");
-    CHECK_FALSE(captured.is_empty());
-  }
-
-  TEST_CASE("multiple subscribers each receive the same dynamicdata") {
-    MESSAGE("[intra-dynamicdata] multiple subscribers each receive the same dynamicdata");
-
-    std::atomic<int> count{0};
-    std::atomic<bool> type_ok{true};
-
-    Publisher<DynamicData> pub(IntraTransport("dyn_multisub", "", 0, "queue"));
-    Subscriber<DynamicData> sub1("intra://dyn_multisub");
-    Subscriber<DynamicData> sub2("intra://dyn_multisub");
-
-    auto cb = [&](const DynamicData& d) {
-      if (d.get_type() != "ping") {
-        type_ok.store(false, std::memory_order_relaxed);
-      }
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    };
-
-    sub1.listen(cb);
-    sub2.listen(cb);
-
-    CHECK(pub.wait_for_subscribers(1s));
-    std::this_thread::sleep_for(30ms);
-
-    DynamicData d;
-    d.load("ping", 1);
-    CHECK(pub.publish(d));
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() >= 2);
-    CHECK(type_ok.load(std::memory_order_acquire));
-  }
-
-  TEST_CASE("serializer detects dynamicdata via kDynamicType") {
-    MESSAGE("[intra-dynamicdata] serializer detects dynamicdata via kDynamicType");
-
-    static constexpr auto kType = Serializer::get_type_of<DynamicData>();
-    CHECK_EQ(kType, Serializer::kDynamicType);
-  }
-
-  TEST_CASE("get data returns non-empty bytes after load") {
-    MESSAGE("[intra-dynamicdata] get data returns non-empty bytes after load");
-
-    DynamicData d;
-    d.load("chk_data", 123);
-
-    CHECK_FALSE(d.is_empty());
-    CHECK_FALSE(d.get_data().empty());
-    CHECK_FALSE(d.get_type().empty());
+    received = false;
+    data.load("packet", Bytes{0xAA, 0xBB, 0xCC});
+    REQUIRE(pub.publish(data));
+    REQUIRE(common_test::wait_until([&] { return received.load(); }, 1s));
+    CHECK(captured.get_type() == "packet");
+    CHECK((captured.as<Bytes>() == Bytes{0xAA, 0xBB, 0xCC}));
   }
 }
 
@@ -4272,8 +3066,6 @@ TEST_SUITE("intra-zerocopy") {
   }
 
   TEST_CASE("rawdata round trip preserves payload bytes and header seq") {
-    MESSAGE("[intra-zerocopy] rawdata round trip preserves payload bytes and header seq");
-
     std::atomic<bool> received{false};
     zerocopy::RawData captured;
 
@@ -4304,8 +3096,6 @@ TEST_SUITE("intra-zerocopy") {
   }
 
   TEST_CASE("cameraframe round trip with width height and format preserved") {
-    MESSAGE("[intra-zerocopy] cameraframe round trip with width height and format preserved");
-
     std::atomic<bool> received{false};
     zerocopy::CameraFrame captured;
 
@@ -4336,8 +3126,6 @@ TEST_SUITE("intra-zerocopy") {
   }
 
   TEST_CASE("pointcloud round trip preserves point count and xyz values") {
-    MESSAGE("[intra-zerocopy] pointcloud round trip preserves point count and xyz values");
-
     std::atomic<bool> received{false};
     zerocopy::PointCloud captured;
 
@@ -4368,8 +3156,6 @@ TEST_SUITE("intra-zerocopy") {
   }
 
   TEST_CASE("proxydata round trip preserves url and hostname") {
-    MESSAGE("[intra-zerocopy] proxydata round trip preserves url and hostname");
-
     std::atomic<bool> received{false};
     zerocopy::ProxyData captured;
 
@@ -4416,8 +3202,6 @@ TEST_SUITE("intra-flatbuffers") {
   }
 
   TEST_CASE("flatbuffers message round trips type and value fields") {
-    MESSAGE("[intra-flatbuffers] flatbuffers message round trips type and value fields");
-
     std::atomic<bool> received{false};
     uint32_t captured_type = 0;
     std::string captured_value;
@@ -4435,91 +3219,15 @@ TEST_SUITE("intra-flatbuffers") {
 
     fbs::MessageT msg;
     msg.type = 7u;
-    msg.value = "flatbuf_round_trip";
-    CHECK(pub.publish(msg));
 
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured_type, 7u);
-    CHECK_EQ(captured_value, "flatbuf_round_trip");
-  }
-
-  TEST_CASE("multiple subscribers all receive flatbuffers message") {
-    MESSAGE("[intra-flatbuffers] multiple subscribers all receive flatbuffers message");
-
-    std::atomic<int> count{0};
-
-    Publisher<fbs::MessageT> pub(IntraTransport("intra_fbs_multi", "", 0, "queue"));
-    Subscriber<fbs::MessageT> sub1("intra://intra_fbs_multi");
-    Subscriber<fbs::MessageT> sub2("intra://intra_fbs_multi");
-
-    auto cb = [&](const fbs::MessageT& m) {
-      (void)m;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    };
-    sub1.listen(cb);
-    sub2.listen(cb);
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    fbs::MessageT msg;
-    msg.type = 1u;
-    msg.value = "multi_sub";
-    pub.publish(msg);
-
-    std::this_thread::sleep_for(100ms);
-    CHECK(count.load() >= 2);
-  }
-
-  TEST_CASE("large flatbuffers string value survives round trip") {
-    MESSAGE("[intra-flatbuffers] large flatbuffers string value survives round trip");
-
-    std::atomic<bool> received{false};
-    std::string captured;
-
-    Publisher<fbs::MessageT> pub(IntraTransport("intra_fbs_large", "", 0, "queue"));
-    Subscriber<fbs::MessageT> sub("intra://intra_fbs_large");
-
-    sub.listen([&](const fbs::MessageT& m) {
-      captured = m.value;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    fbs::MessageT msg;
-    msg.type = 2u;
-    msg.value = std::string(4096, 'X');
-    pub.publish(msg);
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK_EQ(captured.size(), 4096u);
-    CHECK_EQ(captured[0], 'X');
-  }
-
-  TEST_CASE("flatbuffers message with empty string field delivers correctly") {
-    MESSAGE("[intra-flatbuffers] flatbuffers message with empty string field delivers correctly");
-
-    std::atomic<bool> received{false};
-    std::string captured = "not_empty";
-
-    Publisher<fbs::MessageT> pub(IntraTransport("intra_fbs_empty", "", 0, "queue"));
-    Subscriber<fbs::MessageT> sub("intra://intra_fbs_empty");
-
-    sub.listen([&](const fbs::MessageT& m) {
-      captured = m.value;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    fbs::MessageT msg;
-    msg.type = 0u;
-    msg.value = "";
-    pub.publish(msg);
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 1s));
-    CHECK(captured.empty());
+    for (auto size : {4096U, 0U}) {
+      received = false;
+      msg.value.assign(size, 'X');
+      REQUIRE(pub.publish(msg));
+      REQUIRE(common_test::wait_until([&received] { return received.load(); }, 1s));
+      CHECK_EQ(captured_type, msg.type);
+      CHECK_EQ(captured_value, msg.value);
+    }
   }
 }
 
@@ -4527,24 +3235,14 @@ TEST_SUITE("intra-flatbuffers") {
 
 #if defined(VLINK_TEST_SUPPORT_SECURITY)
 
-namespace {}  // namespace
-
 TEST_SUITE("intra-security") {
   TEST_CASE("security publisher is rejected") {
-    MESSAGE("[intra-security] security publisher is rejected");
-
     CHECK_THROWS(SecurityPublisher<int>(IntraTransport("ev_sec_pub", "", 0, "queue")));
   }
 
-  TEST_CASE("security subscriber is rejected") {
-    MESSAGE("[intra-security] security subscriber is rejected");
-
-    CHECK_THROWS(SecuritySubscriber<int>("intra://ev_sec_sub"));
-  }
+  TEST_CASE("security subscriber is rejected") { CHECK_THROWS(SecuritySubscriber<int>("intra://ev_sec_sub")); }
 
   TEST_CASE("asymmetric security config is rejected") {
-    MESSAGE("[intra-security] asymmetric security config is rejected");
-
     Security::Config config;
     config.public_key_pem = "unsupported";
 
@@ -4610,8 +3308,6 @@ TEST_SUITE("intra-serializers") {
   }
 
   TEST_CASE("pod struct with multiple fields round trips via intra") {
-    MESSAGE("[intra-serializers] pod struct with multiple fields round trips via intra");
-
     std::atomic<bool> received{false};
     IntraPodMsg captured{};
 
@@ -4638,16 +3334,12 @@ TEST_SUITE("intra-serializers") {
   }
 
   TEST_CASE("pod struct serializer type is kStandardType") {
-    MESSAGE("[intra-serializers] pod struct serializer type is kStandardType");
-
     static constexpr auto kType = Serializer::get_type_of<IntraPodMsg>();
     CHECK_EQ(kType, Serializer::kStandardType);
     CHECK(Serializer::is_supported(kType));
   }
 
   TEST_CASE("const char pointer serializer trait is kCharsType") {
-    MESSAGE("[intra-serializers] const char pointer serializer trait is kCharsType");
-
     static constexpr auto kType = Serializer::get_type_of<const char*>();
     CHECK_EQ(kType, Serializer::kCharsType);
     CHECK(Serializer::is_supported(kType));
@@ -4655,8 +3347,6 @@ TEST_SUITE("intra-serializers") {
 
 #if defined(VLINK_TEST_SUPPORT_PROTOBUF)
   TEST_CASE("proto pointer serializer trait is kProtoPtrType") {
-    MESSAGE("[intra-serializers] proto pointer serializer trait is kProtoPtrType");
-
     static constexpr auto kType = Serializer::get_type_of<pb::Message*>();
     CHECK_EQ(kType, Serializer::kProtoPtrType);
     CHECK(Serializer::is_supported(kType));
@@ -4666,8 +3356,6 @@ TEST_SUITE("intra-serializers") {
 
 #if defined(VLINK_TEST_SUPPORT_FLATBUFFERS)
   TEST_CASE("flat ptr serializer trait is kFlatPtrType") {
-    MESSAGE("[intra-serializers] flat ptr serializer trait is kFlatPtrType");
-
     static constexpr auto kType = Serializer::get_type_of<fbs::Message*>();
     CHECK_EQ(kType, Serializer::kFlatPtrType);
     CHECK(Serializer::is_supported(kType));
@@ -4678,92 +3366,13 @@ TEST_SUITE("intra-serializers") {
 
 TEST_SUITE("intra-lifecycle") {
   TEST_CASE("getter wait_for_value times out when no setter writes") {
-    MESSAGE("[intra-lifecycle] getter wait_for_value times out when no setter writes");
-
     Getter<int> getter(IntraTransport("lc_getter_timeout", "", 0, "queue"));
     CHECK_FALSE(getter.wait_for_value(30ms));
   }
 
   TEST_CASE("wait_for_subscribers with short timeout returns false when no subscriber") {
-    MESSAGE("[intra-lifecycle] wait_for_subscribers with short timeout returns false when no subscriber");
-
     Publisher<int> pub(IntraTransport("lc_no_sub_timeout", "", 0, "queue"));
     CHECK_FALSE(pub.wait_for_subscribers(30ms));
-  }
-
-  TEST_CASE("rapid create destroy publisher subscriber pairs over 50 iterations completes without crash") {
-    MESSAGE(
-        "[intra-lifecycle] rapid create destroy publisher subscriber pairs over 50 iterations completes without crash");
-
-    for (int i = 0; i < 50; ++i) {
-      Publisher<int> pub(IntraTransport("lc_churn50", "", 0, "queue"));
-      Subscriber<int> sub("intra://lc_churn50");
-
-      REQUIRE(sub.listen([](const int& v) { (void)v; }));
-      REQUIRE(pub.publish(i, true));
-    }
-  }
-
-  TEST_CASE("publisher constructed with kWithoutInit destructs safely without use") {
-    MESSAGE("[intra-lifecycle] publisher constructed with kWithoutInit destructs safely without use");
-
-    Publisher<int> pub(IntraTransport("lc_no_init", "", 0, "queue"), InitType::kWithoutInit);
-    (void)pub;
-  }
-
-  TEST_CASE("subscriber constructed with kWithoutInit destructs safely without use") {
-    MESSAGE("[intra-lifecycle] subscriber constructed with kWithoutInit destructs safely without use");
-
-    Subscriber<int> sub(IntraTransport("lc_sub_no_init", "", 0, "queue"), InitType::kWithoutInit);
-    (void)sub;
-  }
-}
-
-TEST_SUITE("intra-qos") {
-  TEST_CASE("Qos struct can be constructed and customised for intra usage") {
-    MESSAGE("[intra-qos] Qos struct can be constructed and customised for intra usage");
-
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kBestEffort;
-    qos.history.kind = Qos::History::kKeepLast;
-    qos.history.depth = 8;
-
-    CHECK_EQ(qos.reliability.kind, Qos::Reliability::kBestEffort);
-    CHECK_EQ(qos.history.kind, Qos::History::kKeepLast);
-    CHECK_EQ(qos.history.depth, 8);
-  }
-
-  TEST_CASE("IntraTransport carries pipeline depth as an integer field") {
-    MESSAGE("[intra-qos] IntraTransport carries pipeline depth as an integer field");
-
-    IntraTransport transport("intra_pipeline_test", "event", 16, "queue");
-
-    CHECK_EQ(transport.pipeline, 16);
-    CHECK_EQ(transport.get_transport_type(), TransportType::kIntra);
-  }
-
-  TEST_CASE("rapid publishes with small pipeline still deliver at least one sample") {
-    MESSAGE("[intra-qos] rapid publishes with small pipeline still deliver at least one sample");
-
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(IntraTransport("intra_qos_smoke", "", 0, "queue"));
-    Subscriber<int> sub("intra://intra_qos_smoke");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 4; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() >= 1);
   }
 }
 

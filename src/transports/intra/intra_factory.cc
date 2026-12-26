@@ -24,9 +24,11 @@
 #include "./intra_factory.h"
 
 #include <algorithm>
+#include <exception>
 #include <type_traits>
 #include <utility>
 
+#include "./base/logger.h"
 #include "./base/memory_resource.h"
 #include "./base/utils.h"
 
@@ -105,17 +107,11 @@ IntraNode::~IntraNode() = default;
 
 std::any IntraNode::get_native_handle() const { return this; }
 
-bool IntraNode::publish(IntraType type, uint32_t channel, const Bytes& msg_data) {
-  return publish_data(type, channel, msg_data);
-}
+bool IntraNode::publish(IntraType type, const Bytes& msg_data) { return publish_data(type, msg_data); }
 
-bool IntraNode::publish(IntraType type, uint32_t channel, Bytes&& msg_data) {
-  return publish_data(type, channel, std::move(msg_data));
-}
+bool IntraNode::publish(IntraType type, Bytes&& msg_data) { return publish_data(type, std::move(msg_data)); }
 
-bool IntraNode::publish(IntraType type, uint32_t channel, const IntraData& intra_data) {
-  return publish_data(type, channel, intra_data);
-}
+bool IntraNode::publish(IntraType type, const IntraData& intra_data) { return publish_data(type, intra_data); }
 
 bool IntraNode::call(NodeImpl* requester, IntraType type, uint64_t token, const Bytes& req_data,
                      NodeImpl::MsgCallback&& callback, bool inline_if_same_thread, AckManager::RequestPtr ack_request) {
@@ -265,8 +261,16 @@ IntraNode::DirectCallStatus IntraNode::try_call_direct(NodeImpl* requester, uint
   return DirectCallStatus::kHandled;
 }
 
+void IntraNode::notify_disconnect(NodeImpl*, const NodeImpl::ConnectCallback& callback) {
+  try {
+    callback(false);
+  } catch (const std::exception& e) {
+    VLOG_E("IntraNode: Disconnect callback failed: ", e.what());
+  }
+}
+
 template <typename DataT>
-bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
+bool IntraNode::publish_data(IntraType type, DataT&& data) {
   LoopRoute first_route{};
   std::vector<LoopRoute> other_routes;
   bool delivered = false;
@@ -359,75 +363,35 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
       return target.loop->post_task(std::move(task));
     }
 
-    const int post_status = NodeImpl::post_to_loop_gate_status(target.gate, target.loop, std::move(task));
-
-    if VLIKELY (post_status > 0) {
-      return true;
-    }
-
-    if (post_status < 0) {
-      return false;
-    }
-
-    std::vector<NodeImpl::LoopGatePtr> fallback_gates;
-
-    auto collect = [&fallback_gates, &target](NodeImpl* impl, const auto&) {
-      if (impl->get_message_loop() == target.loop) {
-        auto gate = impl->get_loop_gate();
-
-        if (gate != target.gate) {
-          fallback_gates.emplace_back(std::move(gate));
-        }
-      }
-    };
-
-    if constexpr (std::is_same_v<std::decay_t<DataT>, Bytes>) {
-      traverse_msg_callback(collect);
-    } else {
-      traverse_intra_msg_callback(collect);
-    }
-
-    for (const auto& gate : fallback_gates) {
-      const int fallback_status = NodeImpl::post_to_loop_gate_status(gate, target.loop, std::move(task));
-
-      if (fallback_status > 0) {
-        return true;
-      }
-
-      if (fallback_status < 0) {
-        return false;
-      }
-    }
-
-    return false;
+    return post_to_subscriber_loop<DataT>(target, std::move(task));
   };
 
   auto weak_self = weak_from_this();
 
   if VLIKELY (other_routes.empty()) {
-    return post_route(first_route, [weak_self = std::move(weak_self), loop = first_route.loop, channel,
-                                    data = std::forward<DataT>(data)]() {
-      auto self = weak_self.lock();
+    return post_route(first_route,
+                      [weak_self = std::move(weak_self), loop = first_route.loop, data = std::forward<DataT>(data)]() {
+                        auto self = weak_self.lock();
 
-      if VUNLIKELY (!self) {
-        return;
-      }
+                        if VUNLIKELY (!self) {
+                          return;
+                        }
 
-      self->deliver_data(loop, channel, data);
-    });
+                        self->deliver_data(loop, data);
+                      });
   }
 
   if constexpr (std::is_same_v<std::decay_t<DataT>, Bytes>) {
     auto shared_data = MemoryResource::make_shared<Bytes>(std::forward<DataT>(data));
-    auto post = [&weak_self, channel, &shared_data, &post_route](const LoopRoute& target) {
-      return post_route(target, [weak_self, loop = target.loop, channel, shared_data]() {
+    auto post = [&weak_self, &shared_data, &post_route](const LoopRoute& target) {
+      return post_route(target, [weak_self, loop = target.loop, shared_data]() {
         auto self = weak_self.lock();
 
         if VUNLIKELY (!self) {
           return;
         }
 
-        self->deliver_data(loop, channel, *shared_data);
+        self->deliver_data(loop, *shared_data);
       });
     };
 
@@ -439,15 +403,15 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
 
     return result;
   } else {
-    auto post = [&weak_self, channel, &data, &post_route](const LoopRoute& target) {
-      return post_route(target, [weak_self, loop = target.loop, channel, data = data]() {
+    auto post = [&weak_self, &data, &post_route](const LoopRoute& target) {
+      return post_route(target, [weak_self, loop = target.loop, data = data]() {
         auto self = weak_self.lock();
 
         if VUNLIKELY (!self) {
           return;
         }
 
-        self->deliver_data(loop, channel, data);
+        self->deliver_data(loop, data);
       });
     };
 
@@ -462,9 +426,7 @@ bool IntraNode::publish_data(IntraType type, uint32_t channel, DataT&& data) {
 }
 
 template <typename DataT>
-void IntraNode::deliver_data(MessageLoop* target_loop, uint32_t channel, const DataT& data) {
-  (void)channel;
-
+void IntraNode::deliver_data(MessageLoop* target_loop, const DataT& data) {
   auto deliver = [this, target_loop, &data](NodeImpl* impl, const auto& callback) {
     auto* loop = NodeImpl::has_any_attached_loop() ? impl->get_message_loop() : nullptr;
 
