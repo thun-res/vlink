@@ -483,6 +483,7 @@ void Launcher::Impl::capture_unit_locked(const UnitRuntime& unit, uint64_t now_m
     }
   } else if (unit.runner_index < runners.size()) {
     const auto& runner = *runners[unit.runner_index];
+    st.host_members = runner.host_members;
     st.max_restarts = runner.policy.max_restarts;
     st.manually_stopped = unit.manually_stopped || runner.manually_stopped;
 
@@ -814,8 +815,14 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
         runner->kind = unit.is_module ? ContainerKind::kProcessHost : ContainerKind::kRawProcess;
         if (unit.is_module) {
           runner->host_spec_line = std::move(host_specs.at(runner->key));
-          runner->policy =
-              host == shared_hosts.end() ? config.modules[unit.spec_index].policy : std::move(host->second.policy);
+
+          if (host != shared_hosts.end()) {
+            runner->policy = std::move(host->second.policy);
+            runner->host_members = std::make_shared<std::vector<std::string>>();
+            runner->host_members->reserve(host->second.members);
+          } else {
+            runner->policy = config.modules[unit.spec_index].policy;
+          }
         } else {
           runner->policy = config.processes[unit.spec_index].policy;
         }
@@ -827,6 +834,20 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
       auto& runner = *runners[unit.runner_index];
       runner.member_indices.push_back(uidx);
       runner.required = runner.required || unit.required;
+    }
+
+    if (!shared_hosts.empty()) {
+      for (const auto& unit : units) {
+        if (unit->runner_index == kLauncherInvalidIndex) {
+          continue;
+        }
+
+        const auto& members = runners[unit->runner_index]->host_members;
+
+        if (members) {
+          members->push_back(unit->name);
+        }
+      }
     }
   }
 
@@ -2501,15 +2522,8 @@ std::string Launcher::export_dot(const Filter& filter, bool schedulers) const {
 }
 
 std::vector<Launcher::UnitStatus> Launcher::status() const {
-  std::vector<UnitStatus> result;
-
-  {
-    std::lock_guard lock(impl_->mtx);
-    result = impl_->capture_units_locked();
-  }
-
-  launcher_link_host_members(result);
-  return result;
+  std::lock_guard lock(impl_->mtx);
+  return impl_->capture_units_locked();
 }
 
 std::optional<Launcher::UnitStatus> Launcher::unit_status(std::string_view name) const {
@@ -2523,22 +2537,6 @@ std::optional<Launcher::UnitStatus> Launcher::unit_status(std::string_view name)
   const auto& unit = *impl_->units[it->second];
   std::optional<UnitStatus> result(std::in_place);
   impl_->capture_unit_locked(unit, ElapsedTimer::get_cpu_timestamp(), *result);
-
-  if (unit.runner_index < impl_->runners.size() && Helpers::has_startwith(unit.cached_host_key, kLauncherGroupPrefix)) {
-    std::vector<size_t> ordered = impl_->runners[unit.runner_index]->member_indices;
-    std::sort(ordered.begin(), ordered.end());
-    auto members = std::make_shared<std::vector<std::string>>();
-    members->reserve(ordered.size());
-
-    for (const size_t member_idx : ordered) {
-      if (member_idx < impl_->units.size() && impl_->units[member_idx]->selected) {
-        members->push_back(impl_->units[member_idx]->name);
-      }
-    }
-
-    result->host_members = std::move(members);
-  }
-
   return result;
 }
 

@@ -1317,6 +1317,29 @@ TEST_SUITE("launcher") {
 
 #if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
     defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "shared host status keeps declaration order across selection") {
+    const std::string toml = R"(
+group = [{name="shared", colocate=true, autostart=false}]
+module = [
+  {name="sink", lib="m", mode="process", group="shared", depends_on=["source"]},
+  {name="source", lib="m", mode="process", group="shared"},
+  {name="tap", lib="m", mode="process", group="shared"},
+  {name="unused", lib="m", mode="process", group="shared", enabled=false},
+]
+)";
+    Launcher launcher;
+    std::string err;
+    REQUIRE_MESSAGE(launcher.load_toml(toml, {}, &err), err);
+    REQUIRE_MESSAGE(launcher.start({}, &err), err);
+    const auto tap = launcher.unit_status("tap");
+    REQUIRE(tap.has_value());
+    const auto units = launcher.status();
+    REQUIRE_EQ(units.size(), 3U);
+    CHECK(tap->colocated_units() == std::vector<std::string>{"sink", "source"});
+    CHECK(units.at(2).colocated_units() == tap->colocated_units());
+    launcher.stop();
+  }
+
 #ifndef _WIN32
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "stop_group after process timeout") {
     const std::string toml =

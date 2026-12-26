@@ -190,6 +190,7 @@ struct Launcher::Impl final {
     std::string key;
     ContainerKind kind{ContainerKind::kRawProcess};
     std::vector<size_t> member_indices;
+    std::shared_ptr<std::vector<std::string>> host_members;
     ProcessPolicy policy;
     bool required{false};
 
