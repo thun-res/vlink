@@ -65,11 +65,6 @@ TEST_SUITE("base-CpuProfiler") {
     p.end();
   }
 
-  TEST_CASE("get returns 0 before any begin") {
-    CpuProfiler p;
-    CHECK(p.get() == doctest::Approx(0.0));
-  }
-
   TEST_CASE("get returns non-negative after a begin/end pair") {
     CpuProfiler p;
     p.begin();

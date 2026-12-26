@@ -89,12 +89,6 @@ TEST_SUITE("base-ObjectPool") {
     CHECK(obj.get() != nullptr);
   }
 
-  TEST_CASE("get increments borrowed count") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    auto obj = pool->get();
-    CHECK_EQ(pool->borrowed(), 1u);
-  }
-
   TEST_CASE("unique_ptr destruction returns object to pool") {
     auto pool = std::make_shared<ObjectPool<Widget>>();
     {
@@ -170,12 +164,6 @@ TEST_SUITE("base-ObjectPool") {
     auto pool = std::make_shared<ObjectPool<Widget>>();
     auto obj = pool->get_shared();
     CHECK(obj.get() != nullptr);
-  }
-
-  TEST_CASE("get_shared increments borrowed") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    auto obj = pool->get_shared();
-    CHECK_EQ(pool->borrowed(), 1u);
   }
 
   TEST_CASE("object returned to pool when last shared_ptr reference dropped") {

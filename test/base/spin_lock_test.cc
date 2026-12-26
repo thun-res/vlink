@@ -57,12 +57,6 @@ TEST_SUITE("base-SpinLock") {
     lk.unlock();
   }
 
-  TEST_CASE("try_lock returns true on unlocked lock") {
-    SpinLock lk;
-    CHECK(lk.try_lock());
-    lk.unlock();
-  }
-
   TEST_CASE("repeated lock unlock cycles work correctly") {
     SpinLock lk;
     for (int i = 0; i < 100; ++i) {

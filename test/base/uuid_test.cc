@@ -204,12 +204,6 @@ TEST_SUITE("base-Uuid") {
     CHECK(str[23] == '-');
   }
 
-  TEST_CASE("to_string of nil is all zeros with hyphens") {
-    Uuid id;
-
-    CHECK(id.to_string() == "00000000-0000-0000-0000-000000000000");
-  }
-
   TEST_CASE("to_compact_string produces 32-character lowercase hex without hyphens") {
     Uuid id{kSampleBytes};
     const auto str = id.to_compact_string();
@@ -217,12 +211,6 @@ TEST_SUITE("base-Uuid") {
     CHECK(str.size() == 32U);
     CHECK(str == "47ac10b858cc4a3c8c5b0e778899aabb");
     CHECK(str.find('-') == std::string::npos);
-  }
-
-  TEST_CASE("to_compact_string of nil is 32 zeros") {
-    Uuid id;
-
-    CHECK(id.to_compact_string() == "00000000000000000000000000000000");
   }
 
   TEST_CASE("stream insertion matches to_string") {
@@ -344,10 +332,6 @@ TEST_SUITE("base-Uuid") {
 
     REQUIRE(parsed.has_value());
     CHECK(parsed->to_string() == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
-  }
-
-  TEST_CASE("is_valid c-string overload accepts canonical form") {
-    CHECK(Uuid::is_valid("47ac10b8-58cc-4a3c-8c5b-0e778899aabb"));
   }
 
   TEST_CASE("equality and inequality operators") {

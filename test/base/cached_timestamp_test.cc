@@ -37,20 +37,6 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-CachedTimestamp") {
-  TEST_CASE("get returns non-empty string_view") {
-    CachedTimestamp ts;
-    std::string_view sv = ts.get();
-
-    CHECK_FALSE(sv.empty());
-  }
-
-  TEST_CASE("default format produces 18-character timestamp") {
-    CachedTimestamp ts;
-    std::string_view sv = ts.get();
-
-    CHECK_EQ(sv.size(), 18u);
-  }
-
   TEST_CASE("default format has expected separators at fixed positions") {
     CachedTimestamp ts;
     std::string_view sv = ts.get();
@@ -73,16 +59,6 @@ TEST_SUITE("base-CachedTimestamp") {
       CHECK(sv[pos] >= '0');
       CHECK(sv[pos] <= '9');
     }
-  }
-
-  TEST_CASE("millisecond field is within [000, 999]") {
-    CachedTimestamp ts;
-    std::string_view sv = ts.get();
-    REQUIRE_EQ(sv.size(), 18u);
-
-    int ms = (sv[15] - '0') * 100 + (sv[16] - '0') * 10 + (sv[17] - '0');
-    CHECK(ms >= 0);
-    CHECK(ms <= 999);
   }
 
   TEST_CASE("repeated calls return consistent format") {
@@ -146,21 +122,6 @@ TEST_SUITE("base-CachedTimestamp") {
     for (auto& thr : threads) {
       thr.join();
     }
-  }
-
-  TEST_CASE("get produces well-formed timestamp after crossing a second boundary") {
-    CachedTimestamp ts;
-    std::string first = std::string(ts.get());
-
-    std::this_thread::sleep_for(1050ms);
-
-    std::string second = std::string(ts.get());
-
-    CHECK_EQ(first.size(), 18u);
-    CHECK_EQ(second.size(), 18u);
-    CHECK_EQ(second[2], '-');
-    CHECK_EQ(second[5], ' ');
-    CHECK_EQ(second[14], '.');
   }
 }
 

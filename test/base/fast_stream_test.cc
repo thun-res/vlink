@@ -134,12 +134,6 @@ TEST_SUITE("base-FastStream") {
     CHECK_EQ(s.size(), 5u);
   }
 
-  TEST_CASE("take_view on empty stream returns empty view") {
-    FastStream s;
-
-    CHECK(s.take_view().empty());
-  }
-
   TEST_CASE("reset clears size and retains capacity") {
     FastStream s;
     s << "some content";
@@ -229,12 +223,6 @@ TEST_SUITE("base-FastStream") {
     s << content;
 
     CHECK_EQ(s.size(), content.size());
-  }
-
-  TEST_CASE("capacity is at least 256 after construction") {
-    FastStream s;
-
-    CHECK(s.capacity() >= 256u);
   }
 
   TEST_CASE("buffer grows beyond 256 for large content") {

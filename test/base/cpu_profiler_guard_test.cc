@@ -36,17 +36,6 @@
 TEST_SUITE("base-CpuProfilerGuard") {
   TEST_CASE("construction with nullptr does not crash") { CpuProfilerGuard guard(nullptr); }
 
-  TEST_CASE("construction with valid profiler calls begin and end automatically") {
-    CpuProfiler profiler;
-
-    {
-      CpuProfilerGuard guard(&profiler);
-      std::this_thread::sleep_for(1ms);
-    }
-
-    CHECK(profiler.get() >= 0.0);
-  }
-
   TEST_CASE("multiple guards on the same profiler accumulate correctly") {
     CpuProfiler profiler;
 

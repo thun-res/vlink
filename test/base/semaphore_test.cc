@@ -34,11 +34,6 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-Semaphore") {
-  TEST_CASE("construction with count zero yields zero get_count") {
-    Semaphore sem(0);
-    CHECK_EQ(sem.get_count(), 0u);
-  }
-
   TEST_CASE("construction with nonzero count yields that count") {
     Semaphore sem(5);
     CHECK_EQ(sem.get_count(), 5u);

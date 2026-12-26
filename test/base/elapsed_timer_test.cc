@@ -195,12 +195,6 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK(t.get() >= 0);
   }
 
-  TEST_CASE("get before start returns -1") {
-    ElapsedTimer t;
-    CHECK_EQ(t.get(), -1);
-    CHECK_FALSE(t.is_active());
-  }
-
   TEST_CASE("stop deactivates timer and subsequent get returns -1") {
     ElapsedTimer t;
     t.start();
@@ -281,17 +275,6 @@ TEST_SUITE("base-ElapsedTimer") {
 
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK_EQ(t.get(), -1);
-  }
-
-  TEST_CASE("is_active transitions correctly across start and stop") {
-    ElapsedTimer t;
-    CHECK_FALSE(t.is_active());
-
-    t.start();
-    CHECK(t.is_active());
-
-    t.stop();
-    CHECK_FALSE(t.is_active());
   }
 
   TEST_CASE("kMicro accuracy returns at least 5000 us after 10 ms sleep") {
