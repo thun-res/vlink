@@ -78,7 +78,7 @@ class AnalyzeDialog : public QDialog {
   void on_pushButton_close_clicked();
 
  private:
-  Ui::AnalyzeDialog* ui;
+  Ui::AnalyzeDialog* ui{nullptr};
   Type current_type_{kUnknownType};
   bool is_paused{false};
 

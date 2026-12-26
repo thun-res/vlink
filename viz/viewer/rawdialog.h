@@ -53,7 +53,7 @@ class RawDialog : public QDialog {
   void on_pushButton_close_clicked();
 
  private:
-  Ui::RawDialog* ui;
+  Ui::RawDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
   std::atomic_bool is_paused{false};
 

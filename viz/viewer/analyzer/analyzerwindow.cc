@@ -1051,8 +1051,6 @@ AnalyzerWindow::AnalyzerWindow(const QString& bag_path, bool enable_timeline, QW
 }
 
 AnalyzerWindow::~AnalyzerWindow() {
-  quit_flag_ = true;
-
   {
     QSettings settings(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/settings.ini",
                        QSettings::IniFormat);
@@ -1775,14 +1773,9 @@ bool AnalyzerWindow::load_bag(const QString& path) {
   player_->register_end_handler([this]() { QMetaObject::invokeMethod(this, "update_progress", Qt::QueuedConnection); });
 
   player_->register_output_callback([this](const vlink::Frame& frame) {
-    int64_t timestamp = frame.timestamp;
+    const int64_t timestamp_ms = frame.timestamp / 1000;
     const std::string& url = frame.url;
-    const vlink::ActionType action_type = frame.action_type;
     const vlink::Bytes& raw_data = frame.data;
-
-    (void)action_type;
-
-    timestamp /= 1000.0;
 
     auto& unit_list = unit_map_[url];
     google::protobuf::Message* proto_msg = nullptr;
@@ -1793,7 +1786,7 @@ bool AnalyzerWindow::load_bag(const QString& path) {
         continue;
       }
 
-      double x_value = timestamp / 1000.0;
+      double x_value = frame.timestamp / 1000000.0;
       double y_value = 0;
 
       const auto& ser = frame.ser_type;
@@ -1803,8 +1796,8 @@ bool AnalyzerWindow::load_bag(const QString& path) {
         unit.y_values.append(unit.index + 1);
       } else if (type_ == kValueType || type_ == kCustomType) {
         if (unit.ext_sample_interval != 0) {
-          if (timestamp - unit.sample_timestamp > unit.ext_sample_interval) {
-            unit.sample_timestamp = timestamp;
+          if (timestamp_ms - unit.sample_timestamp > unit.ext_sample_interval) {
+            unit.sample_timestamp = timestamp_ms;
           } else {
             continue;
           }

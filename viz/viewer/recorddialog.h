@@ -94,7 +94,7 @@ class RecordDialog : public QDialog {
   void closeEvent(QCloseEvent* event) override;
 
  private:
-  Ui::RecordDialog* ui;
+  Ui::RecordDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
   std::shared_ptr<vlink::BagWriter> recorder_;
   std::unordered_set<std::string> url_set;
@@ -108,8 +108,6 @@ class RecordDialog : public QDialog {
   std::unordered_map<std::string, vlink::CalculateSample> loss_map_;
   std::unordered_map<std::string, vlink::ActionType> select_urls_;
   std::shared_mutex select_mtx_;
-
-  std::string ser_type_;
 
   class QRegularExpressionValidator* validator_{nullptr};
 

@@ -89,7 +89,7 @@ class PlayDialog : public QDialog {
   void closeEvent(QCloseEvent* event) override;
 
  private:
-  Ui::PlayDialog* ui;
+  Ui::PlayDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
   std::shared_ptr<vlink::BagReader> player_;
   std::atomic<Status> status_{kDisable};

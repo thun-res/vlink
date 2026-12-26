@@ -207,7 +207,7 @@ class AnalyzerWindow : public QMainWindow {
   void move_timeline(double time);
 
  private:
-  Ui::AnalyzerWindow* ui;
+  Ui::AnalyzerWindow* ui{nullptr};
 
   QTimer* progress_timer_{nullptr};
   QCPTextElement* title_element_{nullptr};
@@ -227,8 +227,6 @@ class AnalyzerWindow : public QMainWindow {
   QString config_path_;
   QString proto_dir_;
   QString fbs_dir_;
-
-  std::atomic_bool quit_flag_{false};
 
   std::atomic<int> status_{-1};
   std::atomic<int> last_zoom_index_{0};

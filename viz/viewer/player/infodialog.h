@@ -56,7 +56,7 @@ class InfoDialog : public QDialog {
   void on_pushButton_close_clicked();
 
  private:
-  Ui::InfoDialog* ui;
+  Ui::InfoDialog* ui{nullptr};
 };
 
 // NOLINTEND

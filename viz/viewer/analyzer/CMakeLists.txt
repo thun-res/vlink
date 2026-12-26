@@ -46,6 +46,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_SOURCE_DIR} ${PROJE
 
 target_link_libraries(${PROJECT_NAME} PRIVATE vlink::vlink vlink::all Qt${QT_VERSION_MAJOR}::Widgets)
 target_link_libraries(${PROJECT_NAME} PRIVATE thirdparty::json protobuf::libprotobuf QCustomPlot::QCustomPlot)
+vlink_target_system_includes_from(${PROJECT_NAME} QCustomPlot::QCustomPlot)
 
 if(NOT DEFINED ENABLE_EXPRTK OR ENABLE_EXPRTK)
   if(NOT TARGET vlink::exprtk_api)

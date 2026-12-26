@@ -176,7 +176,6 @@ void InfoDialog::show_information(const vlink::BagReader::Info& info) {
   size_t max_freq_type_size = 7;
   size_t max_loss_type_size = 6;
   size_t max_url_size = 10;
-  size_t max_ser_type_size = 10;
 
   for (const auto& meta : info.url_metas) {
     max_url_type_size = std::max(max_url_type_size, meta.url_type.size());
@@ -200,10 +199,7 @@ void InfoDialog::show_information(const vlink::BagReader::Info& info) {
     }
 
     max_url_size = std::max(max_url_size, meta.url.size());
-    max_ser_type_size = std::max(max_ser_type_size, meta.ser_type.size());
   }
-
-  (void)max_ser_type_size;
 
   ss << "Meta List:";
   ss << std::string("     ");

@@ -1597,11 +1597,11 @@ void PerceptionDialog::update_hud_overlay() {
   hud_last_render_ms_ = now_ms;
 
   struct HudSlotStyle {
-    const char* slot;
-    const char* label;
-    const char* unit;
+    const char* slot{nullptr};
+    const char* label{nullptr};
+    const char* unit{nullptr};
     QColor color;
-    int decimals;
+    int decimals{0};
   };
 
   static const HudSlotStyle kHudSlots[] = {

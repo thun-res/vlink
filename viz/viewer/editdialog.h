@@ -102,7 +102,7 @@ class EditDialog : public QDialog {
   std::string build_fbs_json_value(QTreeWidgetItem* item);
 
  private:
-  Ui::EditDialog* ui;
+  Ui::EditDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
   class EditItemDelegate* delegate_{nullptr};
   class QTimer* send_timer_{nullptr};

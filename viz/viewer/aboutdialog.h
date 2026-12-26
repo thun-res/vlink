@@ -51,7 +51,7 @@ class AboutDialog : public QDialog {
   void on_label_github_linkActivated(const QString& link);
 
  private:
-  Ui::AboutDialog* ui;
+  Ui::AboutDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
 };
 

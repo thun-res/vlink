@@ -140,7 +140,7 @@ class PerceptionDialog : public QDialog {
   void reposition_hud_overlay();
 #endif
 
-  Ui::PerceptionDialog* ui;
+  Ui::PerceptionDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
 
   vlink::ProxyAPI::DataCallback data_callback_;

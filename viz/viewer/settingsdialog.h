@@ -104,7 +104,7 @@ class SettingsDialog : public QDialog {
   inline static std::string peer_ip_;
   inline static int buf_size_{0};
   inline static int mtu_size_{0};
-  Ui::SettingsDialog* ui;
+  Ui::SettingsDialog* ui{nullptr};
   class QRegularExpressionValidator* validator_ip_{nullptr};
   class MainWindow* window_{nullptr};
 };

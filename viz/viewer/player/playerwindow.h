@@ -161,7 +161,7 @@ class PlayerWindow : public QMainWindow {
 
   inline static PlayerWindow* instance_{nullptr};
 
-  Ui::PlayerWindow* ui;
+  Ui::PlayerWindow* ui{nullptr};
 
   class WaitWidget* wait_widget_{nullptr};
   class InfoDialog* info_dialog_{nullptr};
@@ -169,8 +169,6 @@ class PlayerWindow : public QMainWindow {
 
   QTimer* main_timer_{nullptr};
   QTimer* play_timer_{nullptr};
-
-  int fixed_height_{0};
 
   vlink::UrlRemap remap_;
   std::mutex remap_mtx_;

@@ -71,7 +71,7 @@ class PointDialog : public QDialog {
   void clear_inline_editor(bool commit = false);
 
  private:
-  Ui::PointDialog* ui;
+  Ui::PointDialog* ui{nullptr};
 
   QPointer<class QLineEdit> line_edit_;
 

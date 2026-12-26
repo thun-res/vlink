@@ -111,7 +111,7 @@ class Point3DDialog : public QDialog {
       kTypeExpression,
     };
 
-    NodeType type;
+    NodeType type{kTypeValue};
     vlink::Function<bool(int, const PointValueList&)> eval;
     std::vector<std::shared_ptr<ASTNode>> children;
 
@@ -193,7 +193,7 @@ class Point3DDialog : public QDialog {
 
   std::shared_ptr<ASTNode> parse_expression_to_ast(const QString& expression);
 
-  Ui::Point3DDialog* ui;
+  Ui::Point3DDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
 
   friend class CameraDialog;

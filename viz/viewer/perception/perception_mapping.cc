@@ -581,170 +581,6 @@ bool fbs_type_is_numeric(reflection::BaseType type) {
   }
 }
 
-double fbs_field_numeric(const flatbuffers::Table& table, const reflection::Field& field) {
-  switch (field.type()->base_type()) {
-    case reflection::Float:
-    case reflection::Double:
-      return flatbuffers::GetAnyFieldF(table, field);
-    case reflection::ULong:
-      return static_cast<double>(static_cast<uint64_t>(flatbuffers::GetAnyFieldI(table, field)));
-    case reflection::Bool:
-    case reflection::Byte:
-    case reflection::UByte:
-    case reflection::Short:
-    case reflection::UShort:
-    case reflection::Int:
-    case reflection::UInt:
-    case reflection::Long:
-      return static_cast<double>(flatbuffers::GetAnyFieldI(table, field));
-    default:
-      return 0.0;
-  }
-}
-
-[[maybe_unused]] bool resolve_fbs_numeric(const flatbuffers::Table& root_table, const reflection::Object& root_obj,
-                                          const reflection::Schema& schema, const std::string& path, double& out) {
-  const std::vector<PathToken>& tokens = tokenize_path_cached(path);
-
-  if (tokens.empty()) {
-    return false;
-  }
-
-  const flatbuffers::Table* table = &root_table;
-  const reflection::Object* obj = &root_obj;
-
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    if (tokens[i].is_index) {
-      return false;
-    }
-
-    const auto* field = find_fbs_field(*obj, tokens[i].name);
-
-    if (!field || !field->type()) {
-      return false;
-    }
-
-    const bool last = i + 1 == tokens.size();
-    const auto base_type = field->type()->base_type();
-
-    if (last) {
-      if (!fbs_type_is_numeric(base_type)) {
-        return false;
-      }
-
-      out = fbs_field_numeric(*table, *field);
-      return true;
-    }
-
-    if (base_type == reflection::Obj) {
-      const auto* sub_table = flatbuffers::GetFieldT(*table, *field);
-      const auto* sub_obj = fbs_object_at(schema, field->type()->index());
-
-      if (!sub_table || !sub_obj) {
-        return false;
-      }
-
-      table = sub_table;
-      obj = sub_obj;
-      continue;
-    }
-
-    if (base_type == reflection::Vector && field->type()->element() == reflection::Obj) {
-      if (i + 1 >= tokens.size() || !tokens[i + 1].is_index) {
-        return false;
-      }
-
-      const auto* vec = flatbuffers::GetFieldAnyV(*table, *field);
-      const auto* sub_obj = fbs_object_at(schema, field->type()->index());
-
-      if (!vec || !sub_obj || tokens[i + 1].index >= vec->size()) {
-        return false;
-      }
-
-      const auto* sub_table = flatbuffers::GetAnyVectorElemPointer<const flatbuffers::Table>(vec, tokens[i + 1].index);
-
-      if (!sub_table) {
-        return false;
-      }
-
-      table = sub_table;
-      obj = sub_obj;
-      ++i;
-      continue;
-    }
-
-    return false;
-  }
-
-  return false;
-}
-
-[[maybe_unused]] bool resolve_fbs_uint64(const flatbuffers::Table& root_table, const reflection::Object& root_obj,
-                                         const reflection::Schema& schema, const std::string& path, uint64_t& out) {
-  const std::vector<PathToken>& tokens = tokenize_path_cached(path);
-
-  if (tokens.empty()) {
-    return false;
-  }
-
-  const flatbuffers::Table* table = &root_table;
-  const reflection::Object* obj = &root_obj;
-
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    if (tokens[i].is_index) {
-      return false;
-    }
-
-    const auto* field = find_fbs_field(*obj, tokens[i].name);
-
-    if (!field || !field->type()) {
-      return false;
-    }
-
-    const bool last = i + 1 == tokens.size();
-    const auto type = field->type()->base_type();
-
-    if (!last) {
-      if (type != reflection::Obj) {
-        return false;
-      }
-
-      const auto* sub_table = flatbuffers::GetFieldT(*table, *field);
-      const auto* sub_obj = fbs_object_at(schema, field->type()->index());
-
-      if (!sub_table || !sub_obj) {
-        return false;
-      }
-
-      table = sub_table;
-      obj = sub_obj;
-      continue;
-    }
-
-    switch (type) {
-      case reflection::ULong:
-      case reflection::UInt:
-      case reflection::UShort:
-      case reflection::UByte:
-      case reflection::Bool:
-        out = static_cast<uint64_t>(flatbuffers::GetAnyFieldI(*table, *field));
-        return true;
-      case reflection::Long:
-      case reflection::Int:
-      case reflection::Short:
-      case reflection::Byte: {
-        const int64_t value = flatbuffers::GetAnyFieldI(*table, *field);
-        out = value > 0 ? static_cast<uint64_t>(value) : 0;
-        return true;
-      }
-      default:
-        return false;
-    }
-  }
-
-  return false;
-}
-
 struct FbsRef final {
   const flatbuffers::Table* table{nullptr};
   const flatbuffers::Struct* structure{nullptr};
@@ -2178,7 +2014,7 @@ class ProtoReader final {
   }
 
  private:
-  const google::protobuf::Message* root_;
+  const google::protobuf::Message* root_{nullptr};
 };
 
 void collect_fbs_elements(FbsRef ref, const reflection::Schema& schema, const std::vector<PathToken>& tokens, size_t i,
@@ -2476,7 +2312,7 @@ class FbsReader final {
 
  private:
   Elem root_;
-  const reflection::Schema* schema_;
+  const reflection::Schema* schema_{nullptr};
 };
 
 class ZerocopyReader final {

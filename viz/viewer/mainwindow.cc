@@ -5093,32 +5093,8 @@ static std::string parser_string(const vlink::zerocopy::MessageParser& parser, s
 }
 
 static std::string point_field_type_name(uint16_t native_type, uint16_t storage_size) {
-  switch (native_type) {
-    case vlink::zerocopy::PointCloud::kBoolType:
-      return "bool";
-    case vlink::zerocopy::PointCloud::kInt8Type:
-      return "int8";
-    case vlink::zerocopy::PointCloud::kUint8Type:
-      return "uint8";
-    case vlink::zerocopy::PointCloud::kInt16Type:
-      return "int16";
-    case vlink::zerocopy::PointCloud::kUint16Type:
-      return "uint16";
-    case vlink::zerocopy::PointCloud::kInt32Type:
-      return "int32";
-    case vlink::zerocopy::PointCloud::kUint32Type:
-      return "uint32";
-    case vlink::zerocopy::PointCloud::kInt64Type:
-      return "int64";
-    case vlink::zerocopy::PointCloud::kUint64Type:
-      return "uint64";
-    case vlink::zerocopy::PointCloud::kFloatType:
-      return "float";
-    case vlink::zerocopy::PointCloud::kDoubleType:
-      return "double";
-    default:
-      return "number(" + std::to_string(storage_size) + ")";
-  }
+  const auto name = vlink::zerocopy::PointCloud::type_name(native_type);
+  return name.empty() ? "number(" + std::to_string(storage_size) + ")" : std::string(name);
 }
 
 static constexpr size_t kMaxArrayPreview{5000};

@@ -39,7 +39,7 @@ class TopologyDialog : public QDialog {
   ~TopologyDialog();
 
  private:
-  Ui::TopologyDialog* ui;
+  Ui::TopologyDialog* ui{nullptr};
   class MainWindow* window_{nullptr};
 };
 

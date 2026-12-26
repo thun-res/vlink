@@ -552,8 +552,6 @@ class CameraLabel : public QLabel {
     update();
   }
 
-  std::string get_title() const { return title_.toStdString(); }
-
   void register_path_callback(PathCallback&& path_callback) { path_callback_ = std::move(path_callback); }
 
   void register_size_callback(SizeCallback&& size_callback) { size_callback_ = std::move(size_callback); }
@@ -841,13 +839,13 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
       QString url = selected_items.at(0)->text(1);
       QString ser = selected_items.at(0)->data(1, Qt::UserRole).toString();
 
-      select_urls_.emplace(url.toStdString());
+      const auto url_str = url.toStdString();
+      select_urls_.emplace(url_str);
 
       if (current_url_.empty()) {
-        current_url_ = url.toStdString();
+        current_url_ = url_str;
       }
 
-      const auto url_str = url.toStdString();
       const auto ser_str = ser.toStdString();
       const auto schema_iter = window_->schema_type_map_.find(url_str);
       const auto schema_type =
@@ -887,13 +885,13 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
         }
 #endif
 
-        select_urls_.emplace(url.toStdString());
+        const auto url_str = url.toStdString();
+        select_urls_.emplace(url_str);
 
         if (current_url_.empty()) {
-          current_url_ = url.toStdString();
+          current_url_ = url_str;
         }
 
-        const auto url_str = url.toStdString();
         const auto ser_str = ser.toStdString();
         const auto schema_iter = window_->schema_type_map_.find(url_str);
         const auto schema_type =
@@ -930,16 +928,9 @@ CameraDialog::CameraDialog(QWidget* parent) : QDialog(parent), ui(new Ui::Camera
     label->setText(tr("No Image"));
     camera_layout_->addWidget(label, row, col);
 
-    Detail detail;
-    detail.channel = index;
-    detail.label = label;
-    detail.frame_count = 0;
-    detail.last_frame_count = 0;
-    detail.total_rate = 0;
-    detail.state = kNoImage;
-
-    Detail& t_detail = camera_detail_map_.emplace(label->get_title(), std::move(detail)).first->second;
-    channel_map_.emplace(index, label->get_title());
+    auto& t_detail = camera_detail_map_[url];
+    t_detail.channel = index;
+    t_detail.label = label;
 
     label->register_path_callback([&t_detail](const std::string& path, bool whole_label) {
       QFileInfo file_info(QString::fromStdString(path));

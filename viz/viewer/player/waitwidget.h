@@ -52,7 +52,7 @@ class WaitWidget : public QFrame {
   bool event(class QEvent* event) override;
 
  private:
-  Ui::WaitWidget* ui;
+  Ui::WaitWidget* ui{nullptr};
 
   QTimer* timer_{nullptr};
 

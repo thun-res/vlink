@@ -27,6 +27,7 @@
 
 #include <vlink/base/helpers.h>
 #include <vlink/impl/node_impl.h>
+#include <vlink/impl/url.h>
 #ifdef VLINK_SUPPORT_SHM
 #include <vlink/transports/shm_transport.h>
 #endif
@@ -56,65 +57,13 @@
 #include "./ui_playerwindow.h"
 #include "./waitwidget.h"
 
-#define USE_LOCK_PROXY_DESTROY 0
-
 [[nodiscard]] static bool url_uses_shm(const std::string& url) {
-#if defined(VLINK_URL_USE_REMAP) && VLINK_URL_USE_REMAP
-  static vlink::UrlRemap global_remap;
-  static std::mutex global_remap_mtx;
-  static std::once_flag global_remap_once;
-
-  std::call_once(global_remap_once, []() {
-    const auto env_path = vlink::Utils::get_env("VLINK_URL_REMAP", "");
-
-    if (!env_path.empty()) {
-      global_remap.load(env_path);
-    }
-  });
-
-  if (global_remap.is_valid()) {
-    std::string effective;
-
-    {
-      std::lock_guard lock(global_remap_mtx);
-      effective = global_remap.convert(url);
-    }
-
-    if (vlink::Helpers::has_startwith(effective, "shm://")) {
-      return true;
-    }
-
-    return vlink::Helpers::has_startwith(effective, "intra://") &&
-           vlink::Utils::get_env("VLINK_INTRA_BIND", "") == "shm";
-  }
-#endif
-
-  if (vlink::Helpers::has_startwith(url, "shm://")) {
-    return true;
-  }
-
-  return vlink::Helpers::has_startwith(url, "intra://") && vlink::Utils::get_env("VLINK_INTRA_BIND", "") == "shm";
+  return vlink::Url::inspect_transport(url, "").scheme == "shm";
 }
 
 [[nodiscard]] static bool should_skip_url(const std::string& url, const std::vector<std::string>& filter_list,
                                           bool is_black_mode) {
-  if (filter_list.empty()) {
-    return false;
-  }
-
-  for (const auto& f : filter_list) {
-    if (f.empty()) {
-      continue;
-    }
-
-    if (std::search(url.begin(), url.end(), f.begin(), f.end(), [](char a, char b) {
-          return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-        }) != url.end()) {
-      return is_black_mode;
-    }
-  }
-
-  return !is_black_mode;
+  return !filter_list.empty() && vlink::Helpers::matches_filter(url, filter_list) == is_black_mode;
 }
 
 // PlayerWindow
@@ -164,8 +113,6 @@ PlayerWindow::PlayerWindow(const QString& bag_path, QWidget* parent) : QMainWind
   this->setMinimumWidth(width() + 20);
   this->setMinimumHeight(height());
   this->setMaximumHeight(height() + 10);
-
-  fixed_height_ = height();
 
   wait_widget_ = new WaitWidget(this->centralWidget());
 
@@ -1012,7 +959,7 @@ void PlayerWindow::on_toolButton_play_clicked() {
   }
 
   bool is_black_mode = ui->checkBox_black->isChecked();
-  std::vector<std::string> filter_list = vlink::Helpers::split_any(ui->lineEdit_filter->text().toStdString());
+  auto filter_list = vlink::Helpers::split_filters(ui->lineEdit_filter->text().toStdString());
 
 #ifdef VLINK_SUPPORT_SHM
 
@@ -1293,11 +1240,7 @@ void PlayerWindow::on_toolButton_proxy_clicked(bool checked) {
     proxy_process_.start();
     proxy_process_.waitForStarted(1000);
 
-#if USE_LOCK_PROXY_DESTROY
-    ui->toolButton_proxy->setEnabled(proxy_process_.state() == QProcess::NotRunning);
-#else
     ui->toolButton_proxy->setEnabled(true);
-#endif
   } else {
     if (QMessageBox::warning(this, tr("Warning"), tr("Terminating the proxy may cause the program to crash, continue?"),
                              QMessageBox::StandardButtons(QMessageBox::Yes | QMessageBox::No)) != QMessageBox::Yes) {
@@ -1706,11 +1649,7 @@ void PlayerWindow::update_status() {
     ui->label_time->setEnabled(true);
     ui->label_bytes->setEnabled(true);
 
-#if USE_LOCK_PROXY_DESTROY
-    ui->toolButton_proxy->setEnabled(proxy_process_.state() == QProcess::NotRunning);
-#else
     ui->toolButton_proxy->setEnabled(true);
-#endif
 
     ui->lineEdit_proxy->setEnabled(!ui->toolButton_proxy->isChecked());
 
@@ -1776,11 +1715,7 @@ void PlayerWindow::update_status() {
     ui->label_time->setEnabled(false);
     ui->label_bytes->setEnabled(false);
 
-#if USE_LOCK_PROXY_DESTROY
-    ui->toolButton_proxy->setEnabled(proxy_process_.state() == QProcess::NotRunning);
-#else
     ui->toolButton_proxy->setEnabled(true);
-#endif
 
     ui->lineEdit_proxy->setEnabled(!ui->toolButton_proxy->isChecked());
 

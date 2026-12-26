@@ -140,7 +140,7 @@ class CameraDialog : public QDialog {
   void process_projection();
 
  private:
-  Ui::CameraDialog* ui;
+  Ui::CameraDialog* ui{nullptr};
 
   class MainWindow* window_{nullptr};
 
@@ -162,37 +162,6 @@ class CameraDialog : public QDialog {
     int decoder_height{0};
     int decoder_seq{0};
     QImage img;
-
-    Detail() = default;
-    ~Detail() = default;
-
-    Detail(const Detail& detail) noexcept {
-      channel = detail.channel;
-      label = detail.label;
-      frame_count = detail.frame_count;
-      last_frame_count = detail.last_frame_count;
-      total_rate = detail.total_rate;
-      state = detail.state;
-      decoder_type = detail.decoder_type;
-      decoder_width = detail.decoder_width;
-      decoder_height = detail.decoder_height;
-      decoder_seq = detail.decoder_seq;
-    }
-
-    Detail& operator=(const Detail& detail) noexcept {
-      channel = detail.channel;
-      label = detail.label;
-      frame_count = detail.frame_count;
-      last_frame_count = detail.last_frame_count;
-      total_rate = detail.total_rate;
-      state = detail.state;
-      decoder_type = detail.decoder_type;
-      decoder_width = detail.decoder_width;
-      decoder_height = detail.decoder_height;
-      decoder_seq = detail.decoder_seq;
-
-      return *this;
-    }
   };
 
   bool multi_mode_{false};
@@ -200,7 +169,6 @@ class CameraDialog : public QDialog {
   std::atomic_bool pause_flag_{false};
 
   std::unordered_map<std::string, Detail> camera_detail_map_;
-  std::unordered_map<int, std::string> channel_map_;
 
   google::protobuf::Message* target_msg_{nullptr};
 

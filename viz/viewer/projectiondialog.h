@@ -80,7 +80,7 @@ class ProjectionDialog : public QDialog {
   void on_pushButton_close_clicked();
 
  private:
-  Ui::ProjectionDialog* ui;
+  Ui::ProjectionDialog* ui{nullptr};
   Params params_;
 };
 
