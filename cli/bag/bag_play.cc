@@ -29,7 +29,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -81,7 +80,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
 
   std::unordered_map<std::string, std::shared_ptr<RawPub>> pub_map;
 
-  std::vector<std::string> filter_list = vlink::Helpers::split_any(filter);
+  const auto filter_list = vlink::Helpers::split_filters(filter);
 
   try {
     player = vlink::BagReader::create(path, true);
@@ -167,96 +166,50 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     const std::string& url = meta.url;
     const std::string& ser = meta.ser_type;
 
-    if (!filter_list.empty()) {
-      bool skip = black_mode ? false : true;
+    if (!filter_list.empty() && vlink::Helpers::matches_filter(url, filter_list) == black_mode) {
+      continue;
+    }
 
-      std::string left_str = url;
-      std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      for (const auto& f : filter_list) {
-        if (f.empty()) {
-          continue;
-        }
+    if (!urls.empty()) {
+      const bool found = std::find(urls.begin(), urls.end(), url) != urls.end();
 
-        std::string right_str = f;
-        std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-        if (left_str.find(right_str) != std::string::npos) {
-          skip = black_mode ? true : false;
-          break;
-        }
-      }
-
-      if (skip) {
+      if (found == black_mode) {
         continue;
       }
     }
 
-    if (urls.empty()) {
-      std::shared_ptr<RawPub> pub;
+    std::shared_ptr<RawPub> pub;
 
-      try {
-        pub = std::make_shared<RawPub>(url, vlink::InitType::kWithoutInit);
-      } catch (vlink::Exception::RuntimeError&) {
-        continue;
-      }
+    try {
+      pub = std::make_shared<RawPub>(url, vlink::InitType::kWithoutInit);
+    } catch (vlink::Exception::RuntimeError&) {
+      continue;
+    }
 
-      if (meta.url_type == "Field") {
-        pub->mark_as_setter();
-      }
+    if (meta.url_type == "Field") {
+      pub->mark_as_setter();
+    }
 
-      if (native_mode) {
-        pub->set_property("dds.ip", native_ip);
-        pub->set_property("discovery.native", "1");
-      }
+    if (native_mode) {
+      pub->set_property("dds.ip", native_ip);
+      pub->set_property("discovery.native", "1");
+    }
 
-      pub->set_ser_type(ser, meta.schema_type);
+    pub->set_ser_type(ser, meta.schema_type);
 
-      try {
-        pub->init();
-      } catch (const vlink::Exception::RuntimeError& e) {
-        std::cerr << e.what() << std::endl;
+    try {
+      if VUNLIKELY (!pub->init()) {
+        std::cerr << "Failed to initialize publisher." << std::endl;
         has_quit = true;
         return -1;
       }
-
-      pub_map.emplace(url, std::move(pub));
-    } else {
-      std::shared_ptr<RawPub> pub;
-
-      auto iter = std::find(urls.begin(), urls.end(), url);
-      bool condition = black_mode ? iter == urls.end() : iter != urls.end();
-
-      if VLIKELY (condition) {
-        try {
-          pub = std::make_shared<RawPub>(url, vlink::InitType::kWithoutInit);
-        } catch (vlink::Exception::RuntimeError&) {
-          continue;
-        }
-
-        if (meta.url_type == "Field") {
-          pub->mark_as_setter();
-        }
-
-        if (native_mode) {
-          pub->set_property("dds.ip", native_ip);
-          pub->set_property("discovery.native", "1");
-        }
-
-        pub->set_ser_type(ser, meta.schema_type);
-
-        try {
-          pub->init();
-        } catch (const vlink::Exception::RuntimeError& e) {
-          std::cerr << e.what() << std::endl;
-          has_quit = true;
-          return -1;
-        }
-
-        pub_map.emplace(url, std::move(pub));
-      }
+    } catch (const vlink::Exception::RuntimeError& e) {
+      std::cerr << e.what() << std::endl;
+      has_quit = true;
+      return -1;
     }
+
+    pub_map.emplace(url, std::move(pub));
   }
 
   if VUNLIKELY (pub_map.empty()) {

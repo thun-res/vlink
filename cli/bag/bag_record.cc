@@ -30,7 +30,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -104,7 +103,7 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
     return -1;
   }
 
-  std::vector<std::string> filter_list = vlink::Helpers::split_any(filter);
+  const auto filter_list = vlink::Helpers::split_filters(filter);
 
   vlink::Plugin plugin;
 
@@ -393,38 +392,15 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
       retired_sub.reset();
 
       if (!target_urls_set.empty()) {
-        bool found = target_urls_set.count(info.url) != 0;
-        bool condition = black_mode ? found : !found;
+        const bool found = target_urls_set.count(info.url) != 0;
 
-        if (condition) {
+        if (found == black_mode) {
           continue;
         }
       }
 
-      if (!filter_list.empty()) {
-        bool skip = black_mode ? false : true;
-
-        std::string left_str = info.url;
-        std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        for (const auto& f : filter_list) {
-          if (f.empty()) {
-            continue;
-          }
-
-          std::string right_str = f;
-          std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-          if (left_str.find(right_str) != std::string::npos) {
-            skip = black_mode ? true : false;
-            break;
-          }
-        }
-
-        if (skip) {
-          continue;
-        }
+      if (!filter_list.empty() && vlink::Helpers::matches_filter(info.url, filter_list) == black_mode) {
+        continue;
       }
 
       std::shared_ptr<RawSub> sub;
@@ -444,13 +420,16 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
         }
 
         sub->set_ser_type(info.ser_type, info.schema_type);
-        sub->init();
+
+        if VUNLIKELY (!sub->init()) {
+          continue;
+        }
       } catch (const std::runtime_error&) {
         continue;
       }
 
-      sub->listen([real_max_packet_size, sub_ptr = sub.get(), url = info.url, getter_semantics, &recorder,
-                   &status](const vlink::Bytes& data) {
+      auto on_data = [real_max_packet_size, sub_ptr = sub.get(), url = info.url, getter_semantics, &recorder,
+                      &status](const vlink::Bytes& data) {
         if VUNLIKELY (has_quit || recorder->is_ready_to_quit()) {
           return;
         }
@@ -502,7 +481,11 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
             data_has_changed = true;
           }
         }
-      });
+      };
+
+      if VUNLIKELY (!sub->listen(std::move(on_data))) {
+        continue;
+      }
 
       std::lock_guard lock(subs_mtx);
       sub_map.emplace(info.url, SubEntry{std::move(sub), getter_semantics});

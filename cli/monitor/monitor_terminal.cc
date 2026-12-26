@@ -155,15 +155,7 @@
   std::vector<bool> mark(url.size(), false);
   bool any = false;
 
-  for (const auto& term : terms) {
-    if (term.empty()) {
-      continue;
-    }
-
-    std::string needle = term;
-    std::transform(needle.begin(), needle.end(), needle.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
+  for (const auto& needle : terms) {
     size_t pos = lower.find(needle);
 
     while (pos != std::string::npos) {

@@ -76,12 +76,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     int32_t timezone = 0;
     double total_count = 0;
     std::unordered_set<std::string> final_urls_set;
-    auto filter_list = vlink::Helpers::split_any(filter);
-
-    for (auto& keyword : filter_list) {
-      std::transform(keyword.begin(), keyword.end(), keyword.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    }
+    const auto filter_list = vlink::Helpers::split_filters(filter);
 
     struct ReaderSchemaFilter final {
       std::set<std::pair<vlink::SchemaType, std::string>> selected_keys;
@@ -140,21 +135,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
         }
       }
 
-      if (!filter_list.empty()) {
-        std::string lower_url = url;
-        std::transform(lower_url.begin(), lower_url.end(), lower_url.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const bool found =
-            std::any_of(filter_list.begin(), filter_list.end(), [&lower_url](const std::string& keyword) {
-              return !keyword.empty() && lower_url.find(keyword) != std::string::npos;
-            });
-
-        if (found == black_mode) {
-          return false;
-        }
-      }
-
-      return true;
+      return filter_list.empty() || vlink::Helpers::matches_filter(url, filter_list) != black_mode;
     };
 
     for (const auto& path : source_paths) {

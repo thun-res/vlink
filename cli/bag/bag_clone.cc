@@ -29,7 +29,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <iomanip>
@@ -126,11 +125,11 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 
   std::atomic_bool clone_write_failed{false};
 
-  std::vector<std::string> filter_list = vlink::Helpers::split_any(filter);
+  const auto filter_list = vlink::Helpers::split_filters(filter);
 
-  std::unordered_set<std::string> filter_urls;
-
-  std::unordered_set<std::string> final_urls_set;
+  vlink::BagReader::Config config;
+  std::unordered_set<std::string> selected_urls;
+  auto& final_urls_set = filter_list.empty() ? selected_urls : config.filter_urls;
 
   if (!quiet_flag) {
     std::cout << "Please Wait..." << std::endl;
@@ -245,53 +244,26 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 
   is_split_mode = player->is_split_mode();
 
-  for (const auto& meta : player->get_info().url_metas) {
-    const std::string& url = meta.url;
+  const bool clone_all = filter_list.empty() && urls.empty() && !black_mode;
 
-    if (!filter_list.empty()) {
-      bool skip = black_mode ? false : true;
+  if (!clone_all) {
+    for (const auto& meta : player->get_info().url_metas) {
+      const std::string& url = meta.url;
 
-      std::string left_str = url;
-      std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-      for (const auto& f : filter_list) {
-        if (f.empty()) {
-          continue;
-        }
-
-        std::string right_str = f;
-        std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-        if (left_str.find(right_str) != std::string::npos) {
-          skip = black_mode ? true : false;
-          break;
-        }
-      }
-
-      if (skip) {
+      if (!filter_list.empty() && vlink::Helpers::matches_filter(url, filter_list) == black_mode) {
         continue;
       }
-    }
 
-    if (urls.empty()) {
-      final_urls_set.emplace(url);
-      filter_urls.emplace(url);
-    } else {
-      auto iter = std::find(urls.begin(), urls.end(), url);
-      bool condition = black_mode ? iter == urls.end() : iter != urls.end();
+      if (!urls.empty()) {
+        const bool found = std::find(urls.begin(), urls.end(), url) != urls.end();
 
-      if VLIKELY (condition) {
-        final_urls_set.emplace(url);
-        filter_urls.emplace(url);
+        if (found == black_mode) {
+          continue;
+        }
       }
+
+      final_urls_set.emplace(url);
     }
-  }
-
-  bool clone_all = false;
-
-  if (filter_list.empty() && urls.empty() && !black_mode) {
-    clone_all = true;
   }
 
   for (const auto& url_meta : player->get_info().url_metas) {
@@ -386,7 +358,6 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 
   recorder->async_run();
 
-  vlink::BagReader::Config config;
   config.begin_time = begin_time;
   config.end_time = end_time;
   config.times = 1;
@@ -395,10 +366,6 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   config.force_delay = 0;
   config.auto_pause = false;
   config.auto_quit = true;
-
-  if (!filter_list.empty()) {
-    config.filter_urls = std::move(filter_urls);
-  }
 
   player->play(config);
 

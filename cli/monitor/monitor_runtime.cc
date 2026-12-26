@@ -96,8 +96,8 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
   vlink::ElapsedTimer key_elapsed_timer;
 
-  std::vector<std::string> filter_list = vlink::Helpers::split_any(filter);
-  const std::vector<std::string> hostname_filter_list = vlink::Helpers::split_any(hostname_filter);
+  auto filter_list = vlink::Helpers::split_filters(filter);
+  const auto hostname_filter_list = vlink::Helpers::split_filters(hostname_filter);
 
   filter_input_text = filter;
 
@@ -861,7 +861,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
     has_update = true;
 
-    const auto& info_list = discovery_viewer->get_info_list();
+    auto info_list = discovery_viewer->get_info_list();
 
     current_info_list.reserve(info_list.size());
     print_lines.reserve(info_list.size());
@@ -886,64 +886,25 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
     int space_cnt = 0;
 
-    for (const auto& info : info_list) {
+    for (auto& info : info_list) {
       if (!target_urls_set.empty()) {
-        bool found = target_urls_set.count(info.url) != 0;
-        bool condition = black_mode ? found : !found;
+        const bool found = target_urls_set.count(info.url) != 0;
 
-        if (condition) {
+        if (found == black_mode) {
           continue;
         }
       }
 
-      if (!filter_list.empty()) {
-        bool skip = black_mode ? false : true;
-
-        std::string left_str = info.url;
-        std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        for (const auto& f : filter_list) {
-          if (f.empty()) {
-            continue;
-          }
-
-          std::string right_str = f;
-          std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-          if (left_str.find(right_str) != std::string::npos) {
-            skip = black_mode ? true : false;
-            break;
-          }
-        }
-
-        if (skip) {
-          continue;
-        }
+      if (!filter_list.empty() && vlink::Helpers::matches_filter(info.url, filter_list) == black_mode) {
+        continue;
       }
 
-      if (!hostname_filter_list.empty()) {
-        bool found = false;
-
-        for (const auto& process : info.process_list) {
-          for (const auto& hostname : hostname_filter_list) {
-            if (std::search(process.host.begin(), process.host.end(), hostname.begin(), hostname.end(),
-                            [](unsigned char left, unsigned char right) {
-                              return std::tolower(left) == std::tolower(right);
-                            }) != process.host.end()) {
-              found = true;
-              break;
-            }
-          }
-
-          if (found) {
-            break;
-          }
-        }
-
-        if (!found) {
-          continue;
-        }
+      if (!hostname_filter_list.empty() && std::none_of(info.process_list.begin(), info.process_list.end(),
+                                                        [&hostname_filter_list](const auto& process) {
+                                                          return vlink::Helpers::matches_filter(process.host,
+                                                                                                hostname_filter_list);
+                                                        })) {
+        continue;
       }
 
       if (pubsub_mode) {
@@ -1085,7 +1046,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         line << "\033[0m";
 
         if (update_display) {
-          current_info_list.emplace_back(info);
+          current_info_list.emplace_back(std::move(info));
           print_lines.emplace_back(line.str());
         }
 
@@ -1166,7 +1127,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
         line << "\033[0m";
 
         if (update_display) {
-          current_info_list.emplace_back(info);
+          current_info_list.emplace_back(std::move(info));
           print_lines.emplace_back(line.str());
         }
 
@@ -1237,9 +1198,8 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
           sub->set_discovery_enabled(false);
           sub->set_ser_type(info.ser_type, info.schema_type);
 
-          sub->init();
-
-          sub->listen([sub_ptr = sub.get(), &discovery_viewer, &seq, &size, &lat, &elapsed](const vlink::Bytes& bytes) {
+          auto on_data = [sub_ptr = sub.get(), &discovery_viewer, &seq, &size, &lat,
+                          &elapsed](const vlink::Bytes& bytes) {
             if VUNLIKELY (has_quit || discovery_viewer->is_ready_to_quit()) {
               return;
             }
@@ -1252,10 +1212,16 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
             size += bytes.size();
             lat += sub_ptr->get_latency();
             elapsed.restart();
-          });
+          };
 
-          sub_ptr_map.emplace(info.url, SubEntry{std::move(sub), getter_semantics});
+          if VUNLIKELY (!sub->init() || !sub->listen(std::move(on_data))) {
+            sub.reset();
+          }
         } catch (const std::runtime_error&) {
+          sub.reset();
+        }
+
+        if VUNLIKELY (!sub) {
           sub_retry_after_map[info.url] =
               vlink::ElapsedTimer::get_cpu_timestamp(vlink::ElapsedTimer::kNano) + kSubscriberRetryDelayNs;
           seq = 0;
@@ -1272,6 +1238,8 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
           continue;
         }
+
+        sub_ptr_map.emplace(info.url, SubEntry{std::move(sub), getter_semantics});
       } else if (collect_sample) {
         auto& last_sample = sub_last_sample_map[info.url];
 
@@ -1499,7 +1467,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       }
 
       if (update_display) {
-        current_info_list.emplace_back(info);
+        current_info_list.emplace_back(std::move(info));
         print_lines.emplace_back(line.str());
       }
     }
@@ -1763,7 +1731,7 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
   auto filter_input_pending = std::make_shared<std::atomic_bool>(false);
 
   auto apply_filter_input_function = [&filter_list, &update_function, &print_function, &update_meta_function]() {
-    filter_list = vlink::Helpers::split_any(filter_input_text);
+    filter_list = vlink::Helpers::split_filters(filter_input_text);
     selected_line = -1;
     current_page = 0;
 
