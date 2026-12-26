@@ -474,17 +474,15 @@ bool launcher_validate_config(const Launcher::Config& config, const Launcher::Fi
   bool native_intra = false;
 
   if (!is_managed_host) {
-    const auto raw = launcher::to_raw_transport_opts(config.transport);
+    auto tr = launcher::to_raw_transport_opts(config.transport);
 
-    if (!launcher::validate_transport_opts(raw, config.name, error_msg)) {
+    if (!launcher::validate_transport_opts(tr, config.name, error_msg)) {
       return false;
     }
 
     if (!launcher::validate_full_channel_url(config.log_center_url, "launcher.log_center_url", error_msg)) {
       return false;
     }
-
-    const auto tr = launcher::normalize_transport_opts(raw);
 
     if (!validate_start_groups(config, tr, error_msg)) {
       return false;

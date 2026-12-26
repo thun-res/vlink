@@ -156,7 +156,7 @@ proxy = {enabled=false, dds_impl="${VLINK_UT_UNSET_DDS}", security_key="${VLINK_
     CHECK(params.at("arr_override") == "override");
     CHECK(params.at("quote_txt") == R"(12" monitor)");
     CHECK(params.at("bracket_txt") == R"([12" monitor])");
-    CHECK(params.at("escaped") == R"([ "a", "\"{" ])");
+    CHECK(params.at("escaped") == "[ \"a\", \"\\\"{\" ]");
     CHECK(params.at("override") == "override");
     const auto& proc = cfg.processes.at(0);
     CHECK(proc.cwd == Helpers::path_to_string(root / "base"));
@@ -202,6 +202,19 @@ proxy = {enabled=false, dds_impl="${VLINK_UT_UNSET_DDS}", security_key="${VLINK_
     CHECK_FALSE(launcher.set_config(cfg));
     mod.params_json = "{";
     CHECK_FALSE(launcher.set_config(cfg));
+  }
+
+  TEST_CASE("transport normalization trims channel URLs and bracketed IPv6 addresses") {
+    launcher::TransportOpts opts;
+    opts.url_prefix = "dds://test/";
+    opts.status_url = "  dds://launcher/long_name/status  ";
+    opts.notify_url = " \t ";
+    opts.allow_ip = " [::1] ";
+
+    launcher::normalize_transport_opts(opts, launcher::parse_url_prefix(opts.url_prefix));
+    CHECK_EQ(opts.status_url, "dds://launcher/long_name/status");
+    CHECK(opts.notify_url.empty());
+    CHECK_EQ(opts.allow_ip, "::1");
   }
 
   TEST_CASE("programmatic module modes must be valid") {
@@ -354,7 +367,7 @@ module = [
     ScopedRemoveDir dir{make_temp_path("win_cmd", "")};
     REQUIRE(std::filesystem::create_directories(dir.path / "child"));
     const std::string tool = "launcher_test_" + Uuid::random_hex(6);
-    REQUIRE(std::filesystem::copy_file(launcher_bin(), dir.path / (tool + ".com")));
+    REQUIRE(std::filesystem::copy_file(Helpers::string_to_wstring(launcher_bin()), dir.path / (tool + ".com")));
     const ScopedEnvGuard path("PATH", Helpers::path_to_string(dir.path));
     Launcher::Config cfg;
     cfg.transport.url_prefix = "dds://";

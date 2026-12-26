@@ -32,13 +32,16 @@
 #include <utility>
 #include <vector>
 
+#include "vlink/base/helpers.h"
 #include "vlink/base/process.h"
 #include "vlink/base/utils.h"
 #include "vlink/base/uuid.h"
 
 namespace vlink_launcher_test {
 
-inline std::string launcher_bin() { return vlink::Utils::get_app_dir() + "/" VLINK_LAUNCHER_BIN; }
+inline std::string launcher_bin() {
+  return vlink::Helpers::string_local_to_utf8(vlink::Utils::get_app_dir()) + "/" VLINK_LAUNCHER_BIN;
+}
 
 inline std::string make_temp_path(const std::string& tag, const std::string& ext) {
   return vlink::Utils::get_tmp_dir() + "/vlink_launcher_ut_" + tag + "_" + vlink::Utils::get_pid_str() + "_" +

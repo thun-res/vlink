@@ -455,13 +455,10 @@ inline std::string resolve_channel_scheme(std::string_view url, const TransportO
   return resolve_effective_scheme(opts.scheme.empty() ? default_transport_scheme() : std::string_view(opts.scheme));
 }
 
-inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts) {
-  TransportOpts opts = explicit_opts;
-  const ParsedUrlPrefix parsed = parse_url_prefix(opts.url_prefix);
-
+inline void normalize_transport_opts(TransportOpts& opts, ParsedUrlPrefix&& parsed) {
   if (parsed.valid) {
     opts.scheme = resolve_effective_scheme(parsed.scheme);
-    opts.path_prefix = parsed.path_prefix;
+    opts.path_prefix = std::move(parsed.path_prefix);
   } else {
     opts.scheme = std::string(default_transport_scheme());
     opts.path_prefix.clear();
@@ -470,23 +467,24 @@ inline TransportOpts normalize_transport_opts(const TransportOpts& explicit_opts
   opts.url_prefix = opts.scheme + "://";
 
   if (!opts.path_prefix.empty()) {
-    opts.url_prefix += opts.path_prefix + "/";
+    opts.url_prefix.append(opts.path_prefix).push_back('/');
   }
 
-  opts.announce_url = Helpers::trim_string(opts.announce_url);
-  opts.status_url = Helpers::trim_string(opts.status_url);
-  opts.control_url = Helpers::trim_string(opts.control_url);
-  opts.notify_url = Helpers::trim_string(opts.notify_url);
-  opts.allow_ip = Helpers::trim_string(opts.allow_ip);
+  for (auto* value :
+       {&opts.announce_url, &opts.status_url, &opts.control_url, &opts.notify_url, &opts.allow_ip, &opts.peer_ip}) {
+    const auto trimmed = Helpers::trim_string_view(*value);
+
+    if (trimmed.size() != value->size()) {
+      value->assign(trimmed);
+    }
+  }
 
   if (opts.allow_ip.size() > 2U && opts.allow_ip.front() == '[' && opts.allow_ip.back() == ']') {
     opts.allow_ip.pop_back();
     opts.allow_ip.erase(0U, 1U);
   }
 
-  opts.peer_ip = Helpers::trim_string(opts.peer_ip);
   opts.domain_id = std::clamp(opts.domain_id, 0, 255);
-  return opts;
 }
 
 [[nodiscard]] inline std::string build_channel_url(const TransportOpts& opts, std::string_view topic_path,
@@ -674,9 +672,11 @@ inline bool validate_instance_urls(const TransportOpts& opts, std::string_view i
          validate_generated_url(make_stop_url(opts, instance_name), "launcher.control_url", error_msg);
 }
 
-[[nodiscard]] inline bool validate_transport_opts(const TransportOpts& opts, std::string_view instance_name,
+[[nodiscard]] inline bool validate_transport_opts(TransportOpts& opts, std::string_view instance_name,
                                                   std::string* error_msg) {
-  if (!opts.url_prefix.empty() && !parse_url_prefix(opts.url_prefix).valid) {
+  auto parsed = parse_url_prefix(opts.url_prefix);
+
+  if (!parsed.valid) {
     launcher_set_error(error_msg, "Invalid launcher url_prefix. Expected a supported scheme and optional topic path.");
     return false;
   }
@@ -693,11 +693,11 @@ inline bool validate_instance_urls(const TransportOpts& opts, std::string_view i
     return false;
   }
 
-  const TransportOpts norm = normalize_transport_opts(opts);
+  normalize_transport_opts(opts, std::move(parsed));
 
-  for (const auto* url : {&norm.announce_url, &norm.status_url, &norm.control_url, &norm.notify_url}) {
-    const auto scheme = resolve_channel_scheme(*url, norm);
-    const auto error = channel_security_error(norm, scheme);
+  for (const auto* url : {&opts.announce_url, &opts.status_url, &opts.control_url, &opts.notify_url}) {
+    const auto scheme = resolve_channel_scheme(*url, opts);
+    const auto error = channel_security_error(opts, scheme);
 
     if VUNLIKELY (!error.empty()) {
       launcher_set_error(error_msg, error);
@@ -705,18 +705,18 @@ inline bool validate_instance_urls(const TransportOpts& opts, std::string_view i
     }
   }
 
-  if (norm.announce_url.empty() &&
-      !validate_generated_url(make_announce_url(norm), "launcher.announce_url", error_msg)) {
+  if (opts.announce_url.empty() &&
+      !validate_generated_url(make_announce_url(opts), "launcher.announce_url", error_msg)) {
     return false;
   }
 
-  if (norm.notify_url.empty() &&
-      !validate_generated_url(make_notify_url(norm, std::string(kNotifySessionBytes * 2U, '0')), "launcher.notify_url",
+  if (opts.notify_url.empty() &&
+      !validate_generated_url(make_notify_url(opts, std::string(kNotifySessionBytes * 2U, '0')), "launcher.notify_url",
                               error_msg)) {
     return false;
   }
 
-  return validate_instance_urls(norm, instance_name, error_msg);
+  return validate_instance_urls(opts, instance_name, error_msg);
 }
 
 }  // namespace launcher

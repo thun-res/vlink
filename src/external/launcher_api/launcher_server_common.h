@@ -354,7 +354,9 @@ inline TransportOpts to_raw_transport_opts(const Launcher::TransportConfig& cfg)
 }
 
 inline TransportOpts to_transport_opts(const Launcher::TransportConfig& cfg) {
-  return normalize_transport_opts(to_raw_transport_opts(cfg));
+  auto opts = to_raw_transport_opts(cfg);
+  normalize_transport_opts(opts, parse_url_prefix(opts.url_prefix));
+  return opts;
 }
 
 }  // namespace launcher
@@ -419,16 +421,6 @@ inline void to_json(JsonT& out, const LauncherScheduler::Config& cfg) {
 
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::ProxyConfig launcher_get_proxy_config(const Launcher& launcher);
 
-[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<Launcher::InstanceInfo> launcher_list_instances(
-    const Launcher::TransportConfig& transport, std::optional<uint32_t> discover_ms, std::string* error_msg);
-
-VLINK_LAUNCHER_SERVER_EXPORT void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop);
-
-[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT bool launcher_stop_instance(std::string_view target, uint32_t timeout_ms,
-                                                                       std::string* error_msg,
-                                                                       const Launcher::TransportConfig& transport,
-                                                                       void (*on_shm)());
-
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT Launcher::TransportConfig launcher_get_transport_config(
     const Launcher& launcher);
 
@@ -478,6 +470,16 @@ struct LauncherManifestSource final {
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT bool launcher_load_manifest(
     Launcher& launcher, const LauncherManifestSource& source, MoveFunction<void(Launcher::Config&)>&& mutator,
     const Launcher::Filter& filter, std::string* error_msg, const LauncherPlan& plan = {});
+
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT std::vector<Launcher::InstanceInfo> launcher_list_instances(
+    const Launcher::TransportConfig& transport, std::optional<uint32_t> discover_ms, std::string* error_msg);
+
+VLINK_LAUNCHER_SERVER_EXPORT void launcher_watch_roudi(LauncherClient& client, std::atomic<bool>& stop);
+
+[[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT bool launcher_stop_instance(std::string_view target, uint32_t timeout_ms,
+                                                                       std::string* error_msg,
+                                                                       const Launcher::TransportConfig& transport,
+                                                                       void (*on_shm)());
 
 [[nodiscard]] VLINK_LAUNCHER_SERVER_EXPORT size_t launcher_check_deployment(
     const Launcher::Config& cfg, const Launcher::Filter& filter, const std::vector<std::string>& active_order,

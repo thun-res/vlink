@@ -247,9 +247,8 @@ struct NotifyClientState final {
 
     if (!id.client) {
       id.client = std::make_shared<NotifyRpcClient>(url, transport_opts);
-      (void)id.client->init();
 
-      if VUNLIKELY (!id.client->has_inited()) {
+      if VUNLIKELY (!id.client->init()) {
         return {};
       }
 

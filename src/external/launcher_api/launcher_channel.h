@@ -140,10 +140,7 @@ inline void apply_channel_options(NodeT& node, std::string_view eff_scheme, cons
   node.set_discovery_enabled(false);
   node.set_safety_quit(true);
 
-  const bool is_zenoh = (eff_scheme == "zenoh");
-  const bool is_dds = (eff_scheme == "dds" || eff_scheme == "ddsc" || eff_scheme == "ddsr");
-
-  if (is_zenoh) {
+  if (eff_scheme == "zenoh") {
     if (!opts.allow_ip.empty()) {
       node.set_property("zenoh.local_ip", opts.allow_ip);
     } else if (opts.native_mode) {
@@ -157,7 +154,7 @@ inline void apply_channel_options(NodeT& node, std::string_view eff_scheme, cons
     return;
   }
 
-  if (is_dds) {
+  if (is_dds_scheme(eff_scheme)) {
     node.set_property("dds.buf", std::string(kSocketBufStr));
     node.set_property("dds.mtu", std::string(kSocketMtuStr));
 
@@ -193,7 +190,7 @@ class DualChannel final {
         sec_cfg.key = opts.security_key;
       }
 
-      auto& node = node_.template emplace<SecureT>(url, sec_cfg, InitType::kWithoutInit);
+      auto& node = node_.template emplace<SecureT>(url, std::move(sec_cfg), InitType::kWithoutInit);
       apply_channel_options(node, eff_scheme, opts);
       return;
     }

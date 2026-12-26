@@ -356,6 +356,7 @@ size_t launcher_check_deployment(const Launcher::Config& cfg, const Launcher::Fi
 
     if (inserted) {
       const auto search_paths = launcher_build_plugin_search_paths(cfg.plugin_dirs, use_host ? host_dir : app_dir);
+      // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
       rec.exported = list_module_names(mod.lib, search_paths, &rec.error, &rec.resolved_path);
 
       if (!rec.resolved_path.empty()) {

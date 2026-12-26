@@ -92,9 +92,8 @@ static std::vector<Launcher::InstanceInfo> list_instances_with_opts(
   DeadlineTimer deadline(std::min<uint32_t>(discover_ms.value_or(0U), 10000U));
   const std::string url = launcher::make_announce_url(tr_opts);
   auto sub = std::make_shared<LauncherAnnounceSub>(url, tr_opts);
-  (void)sub->init();
 
-  if VUNLIKELY (!sub->has_inited()) {
+  if VUNLIKELY (!sub->init()) {
     launcher_set_error(error_msg, "Failed to initialize launcher instance discovery.");
     return {};
   }
@@ -373,7 +372,9 @@ struct LauncherClient::Impl final {
       return false;
     }
 
-    if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, matched->name, error_msg)) {
+    auto resolved_opts = tr_opts;
+
+    if VUNLIKELY (!launcher::validate_transport_opts(resolved_opts, matched->name, error_msg)) {
       return false;
     }
 
@@ -402,9 +403,8 @@ struct LauncherClient::Impl final {
       if (!slot) {
         const std::string target_url = make_url(tr_opts, out_name);
         auto cli = std::make_shared<CliT>(target_url, tr_opts);
-        (void)cli->init();
 
-        if VUNLIKELY (!cli->has_inited()) {
+        if VUNLIKELY (!cli->init()) {
           launcher_set_error(error_code, "INIT_FAILED");
           launcher_set_error(error_msg, "Failed to initialize VLink RPC client for '" + raw_target + "'.");
           return false;
@@ -553,7 +553,7 @@ struct LauncherClient::Impl final {
       target_lock.unlock();
       (void)watch_roudi(status_cli);
 
-      if (probe && tr_opts.native_mode && !resp.info.hostname.empty() && resp.info.start_time != 0U &&
+      if (probe != nullptr && tr_opts.native_mode && !resp.info.hostname.empty() && resp.info.start_time != 0U &&
           resp.info.start_time != Utils::kUnknownProcessStartTime && resp.info.hostname == Utils::get_host_name() &&
           Utils::get_process_start_time(resp.info.pid) == resp.info.start_time) {
         probe->local_pid = resp.info.pid;
@@ -561,7 +561,7 @@ struct LauncherClient::Impl final {
       }
     }
 
-    if (probe) {
+    if (probe != nullptr) {
       probe->stopping = resp.info.phase == "stopping";
     }
 
@@ -638,7 +638,7 @@ struct LauncherClient::Impl final {
       req.instance_id = instance_id;
     }
 
-    if (stop && probe && proxy_use_iox) {
+    if (stop && probe != nullptr && proxy_use_iox) {
       const auto uses_shm = [](const auto& node) { return node.get_transport_type() == TransportType::kShm; };
       probe->shm_status = status_cli->visit(uses_shm);
       probe->shm_stop = cli->visit(uses_shm);
@@ -929,14 +929,14 @@ std::vector<Launcher::InstanceInfo> launcher_list_instances(const Launcher::Tran
     error_msg->clear();
   }
 
-  const launcher::TransportOpts raw_opts = launcher::to_raw_transport_opts(transport);
+  auto opts = launcher::to_raw_transport_opts(transport);
 
-  if VUNLIKELY (!launcher::validate_transport_opts(raw_opts, "", error_msg)) {
+  if VUNLIKELY (!launcher::validate_transport_opts(opts, {}, error_msg)) {
     return {};
   }
 
   try {
-    return list_instances_with_opts(launcher::normalize_transport_opts(raw_opts), discover_ms, error_msg);
+    return list_instances_with_opts(opts, discover_ms, error_msg);
   } catch (const Exception::RuntimeError& ex) {
     launcher_set_error(error_msg, ex.what());
     return {};
@@ -1230,11 +1230,11 @@ LauncherClient::LauncherClient(std::string_view target, const Launcher::Transpor
   }
 
   const bool numeric = launcher_parse_decimal_pid(target, impl_->target_pid);
-  const launcher::TransportOpts raw_opts = launcher::to_raw_transport_opts(transport);
+  auto opts = launcher::to_raw_transport_opts(transport);
 
-  if (launcher::validate_transport_opts(raw_opts, numeric ? std::string_view{} : target, &impl_->init_error)) {
+  if (launcher::validate_transport_opts(opts, numeric ? std::string_view{} : target, &impl_->init_error)) {
+    impl_->tr_opts = std::move(opts);
     impl_->raw_target = target;
-    impl_->tr_opts = launcher::normalize_transport_opts(raw_opts);
   }
 }
 

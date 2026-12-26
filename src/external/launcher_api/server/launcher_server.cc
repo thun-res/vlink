@@ -1572,7 +1572,7 @@ static void sample_schedulers(const std::vector<std::shared_ptr<LauncherSchedule
 }
 
 static std::vector<Launcher::DagTaskDiag> collect_dag_diagnostics(
-    const std::vector<std::shared_ptr<LauncherScheduler>>& scheds, bool perf = false) {
+    const std::vector<std::shared_ptr<LauncherScheduler>>& scheds, bool perf, bool include_name = false) {
   std::vector<Launcher::DagTaskDiag> out;
 
   for (size_t i = 0U; i < scheds.size(); ++i) {
@@ -1585,6 +1585,7 @@ static std::vector<Launcher::DagTaskDiag> collect_dag_diagnostics(
 
     const auto& scfg = sched->config();
     const uint32_t budget_ms = (scfg.mode == LauncherScheduler::Mode::kDeterministic) ? scfg.tick_ms : 0U;
+    const auto name_size = include_name ? launcher_utf8_safe_prefix_len(scfg.name, launcher::kMaxNameSize) : 0U;
 
     if (out.empty()) {
       out.reserve(stats.size());
@@ -1593,7 +1594,11 @@ static std::vector<Launcher::DagTaskDiag> collect_dag_diagnostics(
     for (auto& ts : stats) {
       auto& d = out.emplace_back();
       d.scheduler_index = static_cast<uint32_t>(i);
-      d.scheduler = launcher_truncate_utf8(scfg.name, launcher::kMaxNameSize);
+
+      if (name_size != 0U) {
+        d.scheduler.assign(scfg.name, 0U, name_size);
+      }
+
       d.budget_ms = budget_ms;
       d.name = ts.name.size() <= launcher::kMaxNameSize ? std::move(ts.name)
                                                         : launcher_truncate_utf8(ts.name, launcher::kMaxNameSize);
@@ -1892,9 +1897,8 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
 
   std::string cfg_name;
   std::string cfg_path;
-  launcher::TransportOpts raw_opts;
   launcher::TransportOpts tr_opts;
-  bool prestart_shm_proxy = false;
+  bool can_prestart_shm_proxy = false;
 
   {
     std::lock_guard ctrl_lock(impl_->control_mtx);
@@ -1907,16 +1911,10 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
 
     cfg_name = impl_->config.name;
     cfg_path = impl_->source_config_path;
-    raw_opts = launcher::to_raw_transport_opts(impl_->config.transport);
-    tr_opts = launcher::normalize_transport_opts(raw_opts);
+    tr_opts = launcher::to_raw_transport_opts(impl_->config.transport);
+    can_prestart_shm_proxy =
+        register_state && !impl_->is_managed_host && impl_->config.proxy.enabled && impl_->config.proxy.use_iox;
 
-    const auto uses_shm = [&tr_opts](std::string_view url) {
-      return launcher::resolve_channel_scheme(url, tr_opts) == "shm";
-    };
-    const bool any_shm_channel = uses_shm(tr_opts.announce_url) || uses_shm(tr_opts.status_url) ||
-                                 uses_shm(tr_opts.control_url) || uses_shm(tr_opts.notify_url);
-    prestart_shm_proxy = (register_state && any_shm_channel && !impl_->is_managed_host && impl_->config.proxy.enabled &&
-                          impl_->config.proxy.use_iox);
     impl_->stop_requested_ms.store(0U, std::memory_order_release);
     impl_->serve_armed_stop.store(true, std::memory_order_release);
     impl_->starting.store(true, std::memory_order_release);
@@ -1924,14 +1922,19 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     serve_guard.impl_ptr = impl_.get();
   }
 
-  if VUNLIKELY (!launcher::validate_transport_opts(raw_opts, cfg_name, error_msg)) {
+  if VUNLIKELY (!launcher::validate_transport_opts(tr_opts, cfg_name, error_msg)) {
     return 1;
   }
 
-  if (prestart_shm_proxy) {
-    if VUNLIKELY (!impl_->ensure_embedded_proxy_started(error_msg)) {
-      return 1;
-    }
+  const auto uses_shm = [&tr_opts](std::string_view url) {
+    return launcher::resolve_channel_scheme(url, tr_opts) == "shm";
+  };
+  const bool prestart_shm_proxy =
+      can_prestart_shm_proxy && (uses_shm(tr_opts.announce_url) || uses_shm(tr_opts.status_url) ||
+                                 uses_shm(tr_opts.control_url) || uses_shm(tr_opts.notify_url));
+
+  if VUNLIKELY (prestart_shm_proxy && !impl_->ensure_embedded_proxy_started(error_msg)) {
+    return 1;
   }
 
   const int start_sig_seq = g_serve_signal_seq.load(std::memory_order_relaxed);
@@ -2566,7 +2569,7 @@ std::vector<Launcher::DagTaskDiag> Launcher::dag_diagnostics() const {
     scheds = impl_->capture_schedulers_locked();
   }
 
-  return collect_dag_diagnostics(scheds);
+  return collect_dag_diagnostics(scheds, false, true);
 }
 
 Launcher::ProxyConfig launcher_get_proxy_config(const Launcher& launcher) {

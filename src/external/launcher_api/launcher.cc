@@ -878,6 +878,7 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
 
   check("built-in", linked.empty() ? "warn" : "pass", vlink::launcher_join_strings(linked));
   auto transport = client_transport(cmd, json_mode);
+  vlink::launcher::TransportOpts tr;
   std::string instance_name;
   std::string log_center_url;
   std::vector<vlink::Launcher::DeploymentCheckItem> items;
@@ -909,14 +910,17 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
 #endif
 
       (void)vlink::launcher_check_deployment(cfg, filter, order, items, &err);
+      tr = vlink::launcher::to_transport_opts(transport);
     }
-  } else if (ok &&
-             !vlink::launcher::validate_transport_opts(vlink::launcher::to_raw_transport_opts(transport), {}, &err)) {
-    check("transport", "fail", err);
+  } else if (ok) {
+    tr = vlink::launcher::to_raw_transport_opts(transport);
+
+    if (!vlink::launcher::validate_transport_opts(tr, {}, &err)) {
+      check("transport", "fail", err);
+    }
   }
 
   if (ok) {
-    const auto tr = vlink::launcher::to_transport_opts(transport);
     auto plugins = vlink::Utils::get_env("VLINK_TRANSPORT_PLUGINS");
 
     if (plugins.empty()) {

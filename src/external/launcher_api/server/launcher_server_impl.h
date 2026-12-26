@@ -97,9 +97,8 @@ template <typename ChannelT>
                                          const launcher::TransportOpts& opts, std::string* error_msg) {
   try {
     auto channel = std::make_shared<ChannelT>(url, opts);
-    (void)channel->init();
 
-    if VUNLIKELY (!channel->has_inited()) {
+    if VUNLIKELY (!channel->init()) {
       launcher_set_error(error_msg, "Failed to initialize VLink launcher channel '" + url + "'.");
       return false;
     }

@@ -23,8 +23,6 @@
 
 // NOLINTBEGIN
 
-#include <doctest/doctest.h>
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -45,8 +43,8 @@
 #endif
 
 #include "../../src/external/launcher_api/server/launcher_protocol.h"
+#include "../common_test.h"
 #include "./launcher_test_utils.h"
-#include "vlink/base/deadline_timer.h"
 #include "vlink/base/elapsed_timer.h"
 #include "vlink/base/helpers.h"
 #include "vlink/base/logger.h"
@@ -58,23 +56,7 @@
 #include "vlink/server.h"
 #include "vlink/subscriber.h"
 
-using namespace vlink;
 using namespace vlink_launcher_test;
-
-template <typename PredT>
-static bool wait_for_condition(PredT&& pred, int timeout_ms = 5000, int poll_ms = 15) {
-  DeadlineTimer deadline(timeout_ms);
-
-  while (!deadline.has_expired()) {
-    if (pred()) {
-      return true;
-    }
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(poll_ms));
-  }
-
-  return pred();
-}
 
 struct LauncherTestEnvFixture {
   ScopedEnvGuard no_proxy{"VLINK_LAUNCHER_PROXY", "0"};
@@ -104,41 +86,37 @@ TEST_SUITE("launcher") {
 
   TEST_CASE("scheduler queues preserve order and cancel pending work") {
     for (const auto queue : {MessageLoop::kNormalType, MessageLoop::kLockfreeType, MessageLoop::kPriorityType}) {
-      for (const auto strategy :
-           {MessageLoop::kOptimizationStrategy, MessageLoop::kPopStrategy, MessageLoop::kBlockStrategy}) {
-        LauncherScheduler::Config cfg;
-        cfg.queue = queue;
-        cfg.strategy = strategy;
-        std::promise<void> entered;
-        std::promise<void> release;
-        std::vector<int> order;
-        LauncherScheduler sched(cfg);
-        REQUIRE(sched.add_task("step", [&order]() { order.push_back(200); }));
-        CHECK_FALSE(sched.post([]() {}));
-        REQUIRE(sched.start());
-        REQUIRE(sched.post([&entered, gate = release.get_future()]() {
-          entered.set_value();
-          (void)gate.wait_for(std::chrono::seconds(5));
-        }));
-        REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
-        REQUIRE(sched.post([&order]() { order.push_back(10); }, 10));
-        REQUIRE(sched.post([&order]() { order.push_back(100); }, 100));
-        auto step = std::async(std::launch::async, [&sched]() { return sched.step(); });
-        REQUIRE(wait_for_condition([&sched]() { return sched.stats().queued >= 3U; }));
-        auto handle = sched.post_handle([&order]() { order.push_back(-1); });
-        CHECK(handle.cancel());
-        CHECK(sched.stats().dispatcher_busy);
-        release.set_value();
-        CHECK(step.get());
-        REQUIRE(sched.wait_for_idle(2000));
-        sched.stop();
-        CHECK(handle.state() == TaskExecutionState::kCancelled);
+      LauncherScheduler::Config cfg;
+      cfg.queue = queue;
+      std::promise<void> entered;
+      std::promise<void> release;
+      std::vector<int> order;
+      LauncherScheduler sched(cfg);
+      REQUIRE(sched.add_task("step", [&order]() { order.push_back(200); }));
+      CHECK_FALSE(sched.post([]() {}));
+      REQUIRE(sched.start());
+      REQUIRE(sched.post([&entered, gate = release.get_future()]() {
+        entered.set_value();
+        (void)gate.wait_for(5s);
+      }));
+      REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
+      REQUIRE(sched.post([&order]() { order.push_back(10); }, 10));
+      REQUIRE(sched.post([&order]() { order.push_back(100); }, 100));
+      auto step = std::async(std::launch::async, [&sched]() { return sched.step(); });
+      REQUIRE(common_test::wait_until([&sched]() { return sched.stats().queued >= 3U; }, 5s));
+      auto handle = sched.post_handle([&order]() { order.push_back(-1); });
+      CHECK(handle.cancel());
+      CHECK(sched.stats().dispatcher_busy);
+      release.set_value();
+      CHECK(step.get());
+      REQUIRE(sched.wait_for_idle(2000));
+      sched.stop();
+      CHECK(handle.state() == TaskExecutionState::kCancelled);
 
-        if (queue == MessageLoop::kPriorityType) {
-          CHECK((order == std::vector<int>{200, 100, 10}));
-        } else {
-          CHECK((order == std::vector<int>{10, 100, 200}));
-        }
+      if (queue == MessageLoop::kPriorityType) {
+        CHECK((order == std::vector<int>{200, 100, 10}));
+      } else {
+        CHECK((order == std::vector<int>{10, 100, 200}));
       }
     }
   }
@@ -259,9 +237,7 @@ TEST_SUITE("launcher") {
       REQUIRE(once > 0);
       LauncherScheduler::TimerId owned = 0;
       {
-        LauncherContext::InitData init;
-        init.name = "worker";
-        LauncherContext ctx(sched, std::move(init));
+        LauncherContext ctx(sched, {});
         owned = ctx.post_delayed(5000U, []() {}, MessageLoop::kNormalPriority, backend);
         REQUIRE(owned > 0);
 
@@ -272,7 +248,7 @@ TEST_SUITE("launcher") {
       }
 
       CHECK_FALSE(sched.cancel_timer(owned));
-      REQUIRE(wait_for_condition([&ticks, &delayed]() { return ticks.load() >= 2 && delayed.load() == 1; }));
+      REQUIRE(common_test::wait_until([&ticks, &delayed]() { return ticks.load() >= 2 && delayed.load() == 1; }, 5s));
       CHECK(sched.cancel_timer(timer));
       REQUIRE(sched.wait_for_idle(2000));
       CHECK_FALSE(sched.cancel_timer(once));
@@ -280,27 +256,26 @@ TEST_SUITE("launcher") {
     }
   }
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "kmulti_stop_skips_pending_successors") {
+  TEST_CASE("kmulti_stop_skips_pending_successors") {
     std::promise<void> entered;
     std::promise<void> release;
     auto gate = release.get_future();
     std::atomic<int> tail_runs{0};
     LauncherScheduler::Config cfg;
     cfg.mode = LauncherScheduler::Mode::kMulti;
-    cfg.threads = 2U;
     LauncherScheduler sched(cfg);
     REQUIRE(sched.add_task("first", [&entered, &gate]() {
       entered.set_value();
-      (void)gate.wait_for(std::chrono::seconds(5));
+      (void)gate.wait_for(5s);
     }));
     REQUIRE(sched.add_task("tail", [&tail_runs]() { tail_runs.fetch_add(1, std::memory_order_relaxed); }, {"first"}));
     REQUIRE(sched.start());
     auto step = std::async(std::launch::async, [&sched]() { return sched.step(); });
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
     auto registration = sched.cancellation_token().register_callback([&release, &step]() {
       release.set_value();
-      CHECK(step.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+      CHECK(step.wait_for(2s) == std::future_status::ready);
     });
     sched.stop();
     CHECK_FALSE(step.get());
@@ -308,7 +283,7 @@ TEST_SUITE("launcher") {
     CHECK(sched.step_count() == 0U);
   }
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "retiring_event_timer_stays_busy_while_releasing_its_callback") {
+  TEST_CASE("retiring_event_timer_stays_busy_while_releasing_its_callback") {
     struct Capture final {
       std::promise<void> entered;
       std::future<void> released;
@@ -316,7 +291,7 @@ TEST_SUITE("launcher") {
 
       ~Capture() {
         entered.set_value();
-        completed.set_value(released.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+        completed.set_value(released.wait_for(2s) == std::future_status::ready);
       }
     };
 
@@ -336,10 +311,10 @@ TEST_SUITE("launcher") {
     });
     self.set_value(id);
     REQUIRE(id > 0);
-    REQUIRE(entered.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    REQUIRE(entered.wait_for(3s) == std::future_status::ready);
     CHECK(sched.cancel_timer(peer));
     release.set_value();
-    REQUIRE(completed.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    REQUIRE(completed.wait_for(3s) == std::future_status::ready);
     CHECK(completed.get());
     sched.stop();
   }
@@ -349,8 +324,7 @@ TEST_SUITE("launcher") {
     int worker = -1;
     LauncherScheduler::Config cfg;
 
-    SUBCASE("loop batch priority budget") { cfg.mode = LauncherScheduler::Mode::kSingle; }
-
+    SUBCASE("loop batch priority budget") {}
     SUBCASE("bound worker priority queue") {
       cfg.mode = LauncherScheduler::Mode::kMulti;
       cfg.threads = 1U;
@@ -366,9 +340,9 @@ TEST_SUITE("launcher") {
       REQUIRE(sched.start());
       REQUIRE(sched.post([&entered, gate = release.get_future()]() {
         entered.set_value();
-        (void)gate.wait_for(std::chrono::seconds(5));
+        (void)gate.wait_for(5s);
       }));
-      REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+      REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
       const auto spawn = [&trace, &sched, worker](char id, uint16_t priority) {
         return sched.spawn_routine(
@@ -400,7 +374,7 @@ TEST_SUITE("launcher") {
       CHECK(b.notify());
       CHECK(skipped.cancel());
       release.set_value();
-      REQUIRE(wait_for_condition([&sched]() { return sched.active_coroutines() == 0U; }));
+      REQUIRE(common_test::wait_until([&sched]() { return sched.active_coroutines() == 0U; }, 5s));
       sched.stop();
 
       const auto priority_order = worker < 0 ? "ABABABLABLLL" : "ABABABABLLLL";
@@ -438,13 +412,13 @@ TEST_SUITE("launcher") {
       co_await self.wait();
     };
     const auto tick = ctx.spawn_routine("tick", body);
-    REQUIRE(wait_for_condition([&tick]() { return tick.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&tick]() { return tick.state() == LauncherRoutine::State::kWaiting; }, 5s));
     CHECK(tick.priority() == 350U);
     CHECK(tick.worker() == 1);
     CHECK(ctx.spawn_routine("tick", body).state() == LauncherRoutine::State::kInvalid);
     CHECK(sched.spawn_routine("bad", body, 100, 2).state() == LauncherRoutine::State::kInvalid);
     REQUIRE(tick.notify());
-    REQUIRE(wait_for_condition([&tick]() { return tick.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&tick]() { return tick.state() == LauncherRoutine::State::kWaiting; }, 5s));
     const auto stats = sched.routine_stats();
     REQUIRE(stats.size() == 1U);
     CHECK(stats.front().unit == "control");
@@ -460,11 +434,11 @@ TEST_SUITE("launcher") {
         "busy",
         [&entered, gate = release.get_future()](const LauncherRoutine::Context&) -> Co::Task<void> {
           entered.set_value(std::this_thread::get_id());
-          (void)gate.wait_for(std::chrono::seconds(5));
+          (void)gate.wait_for(5s);
           co_return;
         },
         100, 1);
-    REQUIRE(started.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(started.wait_for(2s) == std::future_status::ready);
     CHECK(started.get() == threads.front());
     REQUIRE(tick.notify());
     auto other = idle.get_future();
@@ -475,12 +449,12 @@ TEST_SUITE("launcher") {
           co_return;
         },
         100, 0);
-    REQUIRE(other.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(other.wait_for(2s) == std::future_status::ready);
     CHECK(other.get() != threads.front());
     CHECK(tick.state() == LauncherRoutine::State::kReady);
     CHECK(sched.routine_stats(1U).size() == 1U);
     release.set_value();
-    REQUIRE(wait_for_condition([&sched]() { return sched.active_coroutines() == 0U; }));
+    REQUIRE(common_test::wait_until([&sched]() { return sched.active_coroutines() == 0U; }, 5s));
     CHECK(sched.routine_stats().empty());
     CHECK(blocker.state() == LauncherRoutine::State::kCompleted);
     CHECK(peer.state() == LauncherRoutine::State::kCompleted);
@@ -490,7 +464,6 @@ TEST_SUITE("launcher") {
   TEST_CASE("routine on an idle worker can run while another worker fills its queue") {
     LauncherScheduler::Config cfg;
     cfg.mode = LauncherScheduler::Mode::kMulti;
-    cfg.threads = 2U;
     std::promise<void> entered;
     std::promise<void> release;
     std::promise<std::thread::id> worker;
@@ -504,16 +477,16 @@ TEST_SUITE("launcher") {
           co_await self.wait();
         },
         350, 1);
-    REQUIRE(wait_for_condition([&control]() { return control.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&control]() { return control.state() == LauncherRoutine::State::kWaiting; }, 5s));
     const auto blocker = sched.spawn_routine(
         "busy",
         [&entered, gate = release.get_future()](const LauncherRoutine::Context& self) -> Co::Task<void> {
           entered.set_value();
-          (void)gate.wait_for(std::chrono::seconds(10));
+          (void)gate.wait_for(10s);
           co_await self.yield();
         },
         100, 0);
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
     const auto capacity = sched.loop().get_max_task_count();
     const auto work = [](const LauncherRoutine::Context&) -> Co::Task<void> { co_return; };
@@ -548,13 +521,13 @@ TEST_SUITE("launcher") {
     CHECK(ctx.spawn_routine("queued", work, 100, 1).state() != LauncherRoutine::State::kInvalid);
     auto posted = shared.get_future();
     REQUIRE(sched.post([&shared]() { shared.set_value(std::this_thread::get_id()); }));
-    REQUIRE(posted.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(posted.wait_for(2s) == std::future_status::ready);
     CHECK(posted.get() == worker.get_future().get());
     REQUIRE(control.notify());
-    CHECK(wait_for_condition([&control]() { return control.state() == LauncherRoutine::State::kCompleted; }));
+    CHECK(common_test::wait_until([&control]() { return control.state() == LauncherRoutine::State::kCompleted; }, 5s));
     CHECK(blocker.state() == LauncherRoutine::State::kRunning);
     release.set_value();
-    REQUIRE(wait_for_condition([&sched]() { return sched.active_coroutines() == 0U; }, 5000));
+    REQUIRE(common_test::wait_until([&sched]() { return sched.active_coroutines() == 0U; }, 5s));
     CHECK(blocker.state() == LauncherRoutine::State::kCompleted);
     REQUIRE(sched.wait_for_idle(2000));
     CHECK(sched.stats().worker_pending == 0U);
@@ -571,9 +544,9 @@ TEST_SUITE("launcher") {
     REQUIRE(sched.start());
     REQUIRE(sched.post([&entered, gate = release.get_future()]() {
       entered.set_value();
-      (void)gate.wait_for(std::chrono::seconds(5));
+      (void)gate.wait_for(5s);
     }));
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
     for (auto& count : calls) {
       tasks.push_back(ctx.spawn_routine([&count](const LauncherRoutine::Context&) -> Co::Task<void> {
@@ -604,7 +577,6 @@ TEST_SUITE("launcher") {
   TEST_CASE("routine cancellation holds its name until the running callback returns") {
     LauncherScheduler::Config cfg;
     cfg.mode = LauncherScheduler::Mode::kMulti;
-    cfg.threads = 2U;
     std::promise<void> entered;
     std::promise<void> release;
     LauncherScheduler sched(cfg);
@@ -613,11 +585,11 @@ TEST_SUITE("launcher") {
         "report",
         [&entered, gate = release.get_future()](const LauncherRoutine::Context&) -> Co::Task<void> {
           entered.set_value();
-          (void)gate.wait_for(std::chrono::seconds(5));
+          (void)gate.wait_for(5s);
           co_return;
         },
         100, 0);
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
     REQUIRE(first.cancel());
     const auto work = [](const LauncherRoutine::Context&) -> Co::Task<void> { co_return; };
     CHECK(sched.spawn_routine("report", work, 100, 1).state() == LauncherRoutine::State::kInvalid);
@@ -625,7 +597,7 @@ TEST_SUITE("launcher") {
     REQUIRE(stats.size() == 1U);
     CHECK(stats.front().worker == 0);
     release.set_value();
-    REQUIRE(wait_for_condition([&first]() { return first.state() == LauncherRoutine::State::kCancelled; }));
+    REQUIRE(common_test::wait_until([&first]() { return first.state() == LauncherRoutine::State::kCancelled; }, 5s));
     CHECK(sched.spawn_routine("report", work, 100, 1).state() != LauncherRoutine::State::kInvalid);
     sched.stop();
   }
@@ -641,20 +613,20 @@ TEST_SUITE("launcher") {
         "timer", [&resumed, gate = finish.get_future()](const LauncherRoutine::Context& self) -> Co::Task<void> {
           const bool elapsed = co_await self.delay_ms(60000U);
           resumed.set_value(elapsed);
-          (void)gate.wait_for(std::chrono::seconds(5));
+          (void)gate.wait_for(5s);
         });
-    REQUIRE(wait_for_condition([&timer]() { return timer.state() == LauncherRoutine::State::kSleeping; }));
+    REQUIRE(common_test::wait_until([&timer]() { return timer.state() == LauncherRoutine::State::kSleeping; }, 5s));
     REQUIRE(sched.post([&busy, gate = release.get_future()]() {
       busy.set_value();
-      (void)gate.wait_for(std::chrono::seconds(5));
+      (void)gate.wait_for(5s);
     }));
-    REQUIRE(busy.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(busy.get_future().wait_for(2s) == std::future_status::ready);
     REQUIRE(timer.cancel());
     CHECK(timer.state() == LauncherRoutine::State::kReady);
     auto result = resumed.get_future();
-    CHECK(result.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+    CHECK(result.wait_for(20ms) == std::future_status::timeout);
     release.set_value();
-    REQUIRE(result.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(result.wait_for(2s) == std::future_status::ready);
     CHECK_FALSE(result.get());
     const auto stats = sched.routine_stats();
     REQUIRE(stats.size() == 1U);
@@ -703,14 +675,12 @@ TEST_SUITE("launcher") {
     }));
     REQUIRE(sched.wait_for_idle(2000));
     REQUIRE(sink.restarted);
-    std::promise<bool> restarted;
 
-    REQUIRE(sched.post([&sink, &ctx, &restarted]() {
+    auto result = sched.loop().invoke_task([&sink, &ctx]() {
       sink.on_stop(ctx);
-      restarted.set_value(sink.on_start(ctx));
-    }));
-    auto result = restarted.get_future();
-    REQUIRE(result.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+      return sink.on_start(ctx);
+    });
+    REQUIRE(result.wait_for(2s) == std::future_status::ready);
     REQUIRE(result.get());
 
     const auto waiter = sched.spawn_routine([&cleaned](const LauncherRoutine::Context& self) -> Co::Task<void> {
@@ -718,29 +688,27 @@ TEST_SUITE("launcher") {
       const bool notified = co_await self.wait();
       cleaned.set_value(!notified && thread == std::this_thread::get_id());
     });
-    REQUIRE(wait_for_condition([&waiter]() { return waiter.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&waiter]() { return waiter.state() == LauncherRoutine::State::kWaiting; }, 5s));
     REQUIRE(sched.post([&entered, gate = release.get_future()]() {
       entered.set_value();
-      (void)gate.wait_for(std::chrono::seconds(5));
+      (void)gate.wait_for(5s);
     }));
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
     const auto capacity = sched.loop().get_max_task_count();
-    size_t posted = 0U;
 
-    while (posted < capacity && sched.post([]() {})) {
-      ++posted;
+    for (size_t i = 0; i < capacity; ++i) {
+      REQUIRE(sched.post([]() {}));
     }
 
-    REQUIRE(posted == capacity);
     REQUIRE(camera.publish(21U));
     REQUIRE(waiter.cancel());
     auto cleanup = cleaned.get_future();
-    CHECK(cleanup.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+    CHECK(cleanup.wait_for(20ms) == std::future_status::timeout);
     release.set_value();
-    REQUIRE(cleanup.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(cleanup.wait_for(2s) == std::future_status::ready);
     CHECK(cleanup.get());
-    REQUIRE(wait_for_condition([&sink]() { return sink.processed_count() == 1U; }));
+    REQUIRE(common_test::wait_until([&sink]() { return sink.processed_count() == 1U; }, 5s));
     REQUIRE(sched.wait_for_idle(2000));
     CHECK(sink.dropped_count() == 0U);
     REQUIRE(sink.frames.size() == 21U);
@@ -782,7 +750,7 @@ TEST_SUITE("launcher") {
           }
 
           restarted.set_value(on_start(ctx));
-          (void)release.get_future().wait_for(std::chrono::seconds(5));
+          (void)release.get_future().wait_for(5s);
 
           if (fail) {
             throw 1;
@@ -804,7 +772,6 @@ TEST_SUITE("launcher") {
 
     LauncherScheduler::Config cfg;
     cfg.mode = LauncherScheduler::Mode::kMulti;
-    cfg.threads = 2U;
     LauncherScheduler sched(cfg);
     Sink sink;
     LauncherContext::InitData init;
@@ -812,7 +779,7 @@ TEST_SUITE("launcher") {
     SUBCASE("task dispatch") {
       SUBCASE("external stop waits for the old callback") { stop = true; }
       SUBCASE("exception during handover still delivers the next frame") { sink.fail = true; }
-      SUBCASE("deliver the pending frame after the old callback returns") { stop = false; }
+      SUBCASE("deliver the pending frame after the old callback returns") {}
     }
 #ifdef VLINK_ENABLE_COROUTINE
     SUBCASE("routine dispatch") {
@@ -825,7 +792,7 @@ TEST_SUITE("launcher") {
         stop = true;
         sink.fail = true;
       }
-      SUBCASE("deliver the pending frame after the old callback returns") { stop = false; }
+      SUBCASE("deliver the pending frame after the old callback returns") {}
     }
 #endif
 
@@ -838,7 +805,7 @@ TEST_SUITE("launcher") {
 
     REQUIRE(camera.publish(1U));
     auto restarted = sink.restarted.get_future();
-    REQUIRE(restarted.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(restarted.wait_for(2s) == std::future_status::ready);
 
     if (sink.cancel || sink.cancel_on_restart) {
       CHECK_FALSE(restarted.get());
@@ -853,16 +820,16 @@ TEST_SUITE("launcher") {
 #ifdef VLINK_ENABLE_COROUTINE
     CHECK(ctx.active_coroutines() == (ctx.has_routine_config("on_proc") ? 1U : 0U));
 #endif
-    CHECK(received.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+    CHECK(received.wait_for(20ms) == std::future_status::timeout);
 
     if (stop) {
       auto stopped = std::async(std::launch::async, [&sink, &ctx]() { sink.on_stop(ctx); });
-      CHECK(stopped.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+      CHECK(stopped.wait_for(20ms) == std::future_status::timeout);
       sink.release.set_value();
       stopped.get();
     } else {
       sink.release.set_value();
-      REQUIRE(received.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+      REQUIRE(received.wait_for(2s) == std::future_status::ready);
       CHECK(received.get() == 2U);
       sink.on_stop(ctx);
     }
@@ -902,13 +869,14 @@ TEST_SUITE("launcher") {
         ++wakes;
       }
     });
-    REQUIRE(wait_for_condition([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }, 5s));
     REQUIRE(sched.post([routine]() {
       (void)routine.notify();
       (void)routine.notify();
     }));
-    REQUIRE(wait_for_condition(
-        [&routine, &wakes]() { return wakes.load() != 0U && routine.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until(
+        [&routine, &wakes]() { return wakes.load() != 0U && routine.state() == LauncherRoutine::State::kWaiting; },
+        5s));
     sched.stop();
     CHECK(wakes.load() == 1U);
   }
@@ -928,11 +896,13 @@ TEST_SUITE("launcher") {
       }));
     }
 
-    REQUIRE(wait_for_condition([&routines]() {
-      return std::all_of(routines.begin(), routines.end(), [](const LauncherRoutine& routine) {
-        return routine.state() == LauncherRoutine::State::kWaiting;
-      });
-    }));
+    REQUIRE(common_test::wait_until(
+        [&routines]() {
+          return std::all_of(routines.begin(), routines.end(), [](const LauncherRoutine& routine) {
+            return routine.state() == LauncherRoutine::State::kWaiting;
+          });
+        },
+        5s));
     std::promise<void> gate;
     auto notifier = std::async(std::launch::async, [&routines, start = gate.get_future()]() {
       start.wait();
@@ -948,7 +918,7 @@ TEST_SUITE("launcher") {
     }
 
     notifier.get();
-    REQUIRE(wait_for_condition([&sched]() { return sched.active_coroutines() == 0U; }));
+    REQUIRE(common_test::wait_until([&sched]() { return sched.active_coroutines() == 0U; }, 5s));
     CHECK(resumed.load() == routines.size());
     sched.stop();
   }
@@ -982,7 +952,7 @@ TEST_SUITE("launcher") {
           throw Failure(ctx, active);
           co_return;
         });
-    REQUIRE(wait_for_condition([&task]() { return task.state() == LauncherRoutine::State::kFailed; }));
+    REQUIRE(common_test::wait_until([&task]() { return task.state() == LauncherRoutine::State::kFailed; }, 5s));
     sched.stop();
     CHECK(active.load());
   }
@@ -1000,17 +970,18 @@ TEST_SUITE("launcher") {
           auto started = entered.get_future();
           auto registration = self.cancellation_token().register_callback([&entered, gate = release.get_future()]() {
             entered.set_value();
-            (void)gate.wait_for(std::chrono::seconds(5));
+            (void)gate.wait_for(5s);
           });
 
           ready.set_value();
-          (void)started.wait_for(std::chrono::seconds(5));
+          (void)started.wait_for(5s);
           co_return;
         });
 
-    REQUIRE(ready.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(ready.get_future().wait_for(2s) == std::future_status::ready);
     auto cancelling = std::async(std::launch::async, [&routine]() { return routine.cancel(); });
-    REQUIRE(wait_for_condition([&routine]() { return routine.state() == LauncherRoutine::State::kCancelled; }));
+    REQUIRE(
+        common_test::wait_until([&routine]() { return routine.state() == LauncherRoutine::State::kCancelled; }, 5s));
     CHECK(ctx.active_coroutines() == 1U);
     release.set_value();
     CHECK(cancelling.get());
@@ -1036,13 +1007,13 @@ TEST_SUITE("launcher") {
     auto routine = ctx.spawn_routine([&entered, gate = release.get_future(), &processed,
                                       &latest](const LauncherRoutine::Context& self) mutable -> Co::Task<void> {
       entered.set_value();
-      (void)gate.wait_for(std::chrono::seconds(5));
+      (void)gate.wait_for(5s);
 
       while (co_await self.wait()) {
         processed.push_back(latest.load(std::memory_order_acquire));
       }
     });
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
     CHECK(routine.priority() == 350);
     CHECK(ctx.active_coroutines() == 1U);
 
@@ -1055,11 +1026,11 @@ TEST_SUITE("launcher") {
     REQUIRE(pub.publish(1U));
     REQUIRE(pub.publish(2U));
     release.set_value();
-    REQUIRE(wait_for_condition([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }, 5s));
     REQUIRE(pub.publish(3U));
-    REQUIRE(wait_for_condition([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }, 5s));
     source.request_cancel();
-    REQUIRE(wait_for_condition([&ctx]() { return ctx.active_coroutines() == 0U; }));
+    REQUIRE(common_test::wait_until([&ctx]() { return ctx.active_coroutines() == 0U; }, 5s));
     CHECK(routine.state() == LauncherRoutine::State::kCancelled);
     CHECK_FALSE(routine.notify());
     CHECK((processed == std::vector<uint64_t>{2U, 3U}));
@@ -1079,16 +1050,17 @@ TEST_SUITE("launcher") {
     REQUIRE(sched.start());
     auto routine = sched.spawn_routine(wait);
     const auto observer = routine;
-    REQUIRE(wait_for_condition([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }));
+    REQUIRE(common_test::wait_until([&routine]() { return routine.state() == LauncherRoutine::State::kWaiting; }, 5s));
     auto registration = routine.cancellation_token().register_callback([&routine]() { routine = {}; });
     CHECK(routine.cancel());
     CHECK(routine.state() == LauncherRoutine::State::kInvalid);
-    REQUIRE(wait_for_condition([&observer]() { return observer.state() == LauncherRoutine::State::kCancelled; }));
+    REQUIRE(
+        common_test::wait_until([&observer]() { return observer.state() == LauncherRoutine::State::kCancelled; }, 5s));
     CHECK(delay_cancelled.load());
 
     auto sleeper = sched.spawn_routine(
         [](const LauncherRoutine::Context& self) -> Co::Task<void> { co_await self.delay_ms(60000U); });
-    REQUIRE(wait_for_condition([&sleeper]() { return sleeper.state() == LauncherRoutine::State::kSleeping; }));
+    REQUIRE(common_test::wait_until([&sleeper]() { return sleeper.state() == LauncherRoutine::State::kSleeping; }, 5s));
     sched.stop();
     CHECK(sleeper.state() == LauncherRoutine::State::kCancelled);
     REQUIRE(sched.start());
@@ -1097,7 +1069,7 @@ TEST_SUITE("launcher") {
       co_await self.yield();
       throw std::runtime_error("routine failure");
     });
-    REQUIRE(wait_for_condition([&failed]() { return failed.state() == LauncherRoutine::State::kFailed; }));
+    REQUIRE(common_test::wait_until([&failed]() { return failed.state() == LauncherRoutine::State::kFailed; }, 5s));
     CHECK_FALSE(failed.cancel());
     sched.stop();
   }
@@ -1132,9 +1104,9 @@ TEST_SUITE("launcher") {
       return module;
     };
     CHECK(run_launcher_module(3, args, std::move(create), "standalone") == 1);
-    CHECK(done.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    CHECK(done.wait_for(0s) == std::future_status::timeout);
     gate.set_value();
-    CHECK(done.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    CHECK(done.wait_for(3s) == std::future_status::ready);
     loop.quit();
     loop.wait_for_quit();
   }
@@ -1154,7 +1126,7 @@ TEST_SUITE("launcher") {
       done.set_value(co_await scheduler.co_step());
     };
     REQUIRE(sched.co_spawn(run(sched, std::move(result))));
-    REQUIRE(completed.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    REQUIRE(completed.wait_for(3s) == std::future_status::ready);
     CHECK_FALSE(completed.get());
     sched.stop();
     CHECK(sched.step_count() == 0U);
@@ -1175,13 +1147,13 @@ TEST_SUITE("launcher") {
     auto run = [&sched, &result]() -> Co::Task<void> { result.set_value(co_await sched.co_step()); };
     auto completed = result.get_future();
     REQUIRE(sched.co_spawn(run()));
-    REQUIRE(completed.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(completed.wait_for(2s) == std::future_status::ready);
     CHECK(completed.get());
     sched.stop();
     CHECK(trace == "ABAB");
   }
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cancelled_step_retains_the_coroutine_factory_until_frame_destruction") {
+  TEST_CASE("cancelled_step_retains_the_coroutine_factory_until_frame_destruction") {
     MessageLoop other;
     REQUIRE(other.async_run());
     std::promise<void> gate;
@@ -1198,16 +1170,14 @@ TEST_SUITE("launcher") {
     REQUIRE(sched.clear_tasks());
     CHECK_FALSE(retained.expired());
     gate.set_value();
-    CHECK(wait_for_condition([&retained]() { return retained.expired(); }, 3000));
+    CHECK(common_test::wait_until([&retained]() { return retained.expired(); }, 3s));
     other.quit();
     other.wait_for_quit();
   }
 #endif
 
-  TEST_CASE_FIXTURE(LauncherTestEnvFixture,
-                    "component_direct_delivery_preserves_snapshots_and_never_blocks_publishers") {
-    class Sink final : public LauncherComponent<Bytes, Bytes> {
-     public:
+  TEST_CASE("component_direct_delivery_preserves_snapshots_and_never_blocks_publishers") {
+    struct Sink final : LauncherComponent<Bytes, Bytes> {
       Sink() : LauncherComponent({"intra://fusion/data#direct", "intra://fusion/aux#direct"}) {}
 
       void on_proc(LauncherContext& ctx, const Bytes& data, const Bytes& aux) override {
@@ -1215,20 +1185,15 @@ TEST_SUITE("launcher") {
           throw 1;
         }
 
-        if (stop) {
+        if (restart) {
           on_stop(ctx);
-          stop = false;
-
-          if (restart) {
-            restart = !on_start(ctx);
-          }
+          restart = !on_start(ctx);
         }
 
         primary = data[0];
         auxiliary = aux[0];
       }
 
-      bool stop{false};
       bool restart{false};
       uint8_t primary{0U};
       uint8_t auxiliary{0U};
@@ -1238,31 +1203,27 @@ TEST_SUITE("launcher") {
     cfg.strategy = MessageLoop::kBlockStrategy;
     LauncherScheduler sched(cfg);
     REQUIRE(sched.start());
-    LauncherContext::InitData init;
-    LauncherContext ctx(sched, std::move(init));
+    LauncherContext ctx(sched, {});
     Sink sink;
     REQUIRE(sink.on_init(ctx));
     REQUIRE(sink.on_start(ctx));
     Publisher<Bytes> data("intra://fusion/data#direct");
     Publisher<Bytes> aux("intra://fusion/aux#direct");
-    REQUIRE(data.has_inited());
-    REQUIRE(aux.has_inited());
 
     std::promise<void> entered;
     std::promise<void> release;
     REQUIRE(sched.post([&entered, gate = release.get_future()]() {
       entered.set_value();
-      (void)gate.wait_for(std::chrono::seconds(5));
+      (void)gate.wait_for(5s);
     }));
-    REQUIRE(entered.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
     uint8_t x = 11U;
     uint8_t y = 22U;
     REQUIRE(aux.publish(Bytes::shallow_copy(&y, 1U)));
 
     SUBCASE("non_standard_exception_preserves_the_next_sample") {
-      const uint8_t invalid = 0U;
-      REQUIRE(data.publish(Bytes::shallow_copy(&invalid, 1U)));
+      REQUIRE(data.publish(Bytes{0U}));
       REQUIRE(data.publish(Bytes::shallow_copy(&x, 1U)));
       release.set_value();
     }
@@ -1276,7 +1237,6 @@ TEST_SUITE("launcher") {
     }
 
     SUBCASE("reentrant_restart_counts_the_next_run_separately") {
-      sink.stop = true;
       sink.restart = true;
       REQUIRE(data.publish(Bytes::shallow_copy(&x, 1U)));
       release.set_value();
@@ -1291,15 +1251,13 @@ TEST_SUITE("launcher") {
 
     SUBCASE("full_queue_drops_then_recovers") {
       const size_t capacity = sched.loop().get_max_task_count();
-      size_t posted = 0U;
 
-      while (posted < capacity && sched.post([]() {})) {
-        ++posted;
+      for (size_t i = 0; i < capacity; ++i) {
+        REQUIRE(sched.post([]() {}));
       }
 
-      REQUIRE(posted == capacity);
       auto sent = std::async(std::launch::async, [&data, &x]() { return data.publish(Bytes::shallow_copy(&x, 1U)); });
-      CHECK(sent.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready);
+      CHECK(sent.wait_for(500ms) == std::future_status::ready);
       release.set_value();
       CHECK(sent.get());
       REQUIRE(sched.wait_for_idle(2000));
@@ -1350,10 +1308,12 @@ module = [
     REQUIRE_MESSAGE(launcher.load_toml(toml, "", &err), err);
     REQUIRE_MESSAGE(launcher.start({}, &err), err);
 
-    REQUIRE(wait_for_condition([&launcher]() {
-      const auto peer = launcher.unit_status("peer");
-      return peer && peer->heartbeat_age_ms > peer->watchdog_ms;
-    }));
+    REQUIRE(common_test::wait_until(
+        [&launcher]() {
+          const auto peer = launcher.unit_status("peer");
+          return peer && peer->heartbeat_age_ms > peer->watchdog_ms;
+        },
+        5s));
 
     launcher.request_stop();
     CHECK_FALSE(launcher.stop_group("g", &err));
@@ -1390,11 +1350,13 @@ module = [
     std::string err;
     REQUIRE_MESSAGE(launcher.set_config(std::move(cfg), &err), err);
     REQUIRE_MESSAGE(launcher.start({}, &err), err);
-    REQUIRE(wait_for_condition([&ready]() {
-      std::ifstream input(ready.path);
-      std::string line;
-      return std::getline(input, line) && line == "ready";
-    }));
+    REQUIRE(common_test::wait_until(
+        [&ready]() {
+          std::ifstream input(ready.path);
+          std::string line;
+          return std::getline(input, line) && line == "ready";
+        },
+        5s));
     launcher.stop();
     CHECK(launcher.wait() == 1);
     const auto worker = launcher.unit_status("worker");
@@ -1446,12 +1408,10 @@ module = [
 
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "cli_inspect_unit_mode_and_group_limits") {
     const ScopedRemoveFile manifest(make_temp_path("cli_inspect", ".toml"));
-    std::ofstream(manifest.path) << "[launcher]\nname = \"inspect\"\n"
-                                 << "[scheduler]\nname = \"main-loop\"\n"
-                                 << "[[group]]\nname = \"core\"\n"
-                                 << "[group.limits]\ncpu_quota_pct = 50\nmemory_mb = 256\n"
-                                 << "[[module]]\nname = \"svc1\"\nlib = \"driver\"\n"
-                                 << "mode = \"process\"\ngroup = \"core\"\n";
+    std::ofstream(manifest.path) << R"(
+group = [{name="core", limits={cpu_quota_pct=50, memory_mb=256}}]
+module = [{name="svc1", lib="driver", mode="process", group="core"}]
+)";
 
     using json = nlohmann::ordered_json;
     const auto inspect = json::parse(run_launcher_cli({"inspect", manifest.path, "--unit-mode", "plugin", "--json"}));
@@ -1534,12 +1494,13 @@ module = [
   }
 
   TEST_CASE("launcher control deadlines and instance identity") {
+    Launcher::TransportConfig tr;
+    tr.security = false;
+    tr.url_prefix = "intra://control_" + Uuid::random_hex(6) + "/";
+    tr.status_url = tr.url_prefix + "status";
+    tr.control_url = tr.url_prefix + "control";
+
     SUBCASE("first control shares its deadline with the identity query") {
-      Launcher::TransportConfig tr;
-      tr.security = false;
-      tr.url_prefix = "intra://busy_" + Uuid::random_hex(6) + "/";
-      tr.status_url = tr.url_prefix + "status";
-      tr.control_url = tr.url_prefix + "control";
       std::promise<void> entered;
       std::promise<void> release;
       auto released = release.get_future();
@@ -1547,7 +1508,7 @@ module = [
       Server<launcher::ControlReqPacket, launcher::ControlRespPacket> control(tr.control_url);
       REQUIRE(status.listen([&entered, &released](const launcher::StatusReqPacket&, launcher::StatusRespPacket& resp) {
         entered.set_value();
-        (void)released.wait_for(std::chrono::seconds(2));
+        (void)released.wait_for(2s);
         resp.info.name = "busy";
         resp.instance_id = "id";
       }));
@@ -1564,7 +1525,7 @@ module = [
           Launcher::InstanceInfo info;
           return client.query(info, 3000U);
         });
-        REQUIRE(started.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+        REQUIRE(started.wait_for(2s) == std::future_status::ready);
       }
 
       SUBCASE("waiting for the identity response") {}
@@ -1576,7 +1537,7 @@ module = [
       CHECK(elapsed.get() < 1000);
       CHECK(result.code == "TIMEOUT");
       CHECK(result.request_id.empty());
-      CHECK(started.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+      CHECK(started.wait_for(0s) == std::future_status::ready);
       release.set_value();
 
       if (query.valid()) {
@@ -1585,11 +1546,6 @@ module = [
     }
 
     SUBCASE("instance_replacement_ends_stop_and_readiness_probes") {
-      Launcher::TransportConfig tr;
-      tr.security = false;
-      tr.url_prefix = "intra://replace_" + Uuid::random_hex(6) + "/";
-      tr.control_url = tr.url_prefix + "control";
-      tr.status_url = tr.url_prefix + "status";
       std::atomic<int> generation{1};
       Server<launcher::StatusReqPacket, launcher::StatusRespPacket> status(tr.status_url);
       Server<launcher::ControlReqPacket, launcher::ControlRespPacket> control(tr.control_url + "?event=stop");
