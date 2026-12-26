@@ -69,69 +69,20 @@ TEST_SUITE("transports-Shm2Transport") {
     CHECK_EQ(transport.size, 512u);
   }
 
-  TEST_CASE("operator== holds when all seven fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     Shm2Transport a("addr", "evt", 0, 0, 0, 0, 256u);
     Shm2Transport b("addr", "evt", 0, 0, 0, 0, 256u);
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing address") {
-    Shm2Transport a("addr_a");
-    Shm2Transport b("addr_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing event") {
-    Shm2Transport a("addr", "evt_a");
-    Shm2Transport b("addr", "evt_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    Shm2Transport a("addr", "", 0);
-    Shm2Transport b("addr", "", 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing depth") {
-    Shm2Transport a("addr", "", 0, 1);
-    Shm2Transport b("addr", "", 0, 2);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing history") {
-    Shm2Transport a("addr", "", 0, 0, 0);
-    Shm2Transport b("addr", "", 0, 0, 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing wait") {
-    Shm2Transport a("addr", "", 0, 0, 0, 0);
-    Shm2Transport b("addr", "", 0, 0, 0, 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing size") {
-    Shm2Transport a("addr", "", 0, 0, 0, 0, 128u);
-    Shm2Transport b("addr", "", 0, 0, 0, 0, 256u);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    Shm2Transport a("addr", "evt", 1, 4, 2, 50, 512u);
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
+    CHECK(a != Shm2Transport("other", "evt", 0, 0, 0, 0, 256u));
+    CHECK(a != Shm2Transport("addr", "data", 0, 0, 0, 0, 256u));
+    CHECK(a != Shm2Transport("addr", "evt", 2, 0, 0, 0, 256u));
+    CHECK(a != Shm2Transport("addr", "evt", 0, 6, 0, 0, 256u));
+    CHECK(a != Shm2Transport("addr", "evt", 0, 0, 3, 0, 256u));
+    CHECK(a != Shm2Transport("addr", "evt", 0, 0, 0, 10, 256u));
+    CHECK(a != Shm2Transport("addr", "evt", 0, 0, 0, 0, 512u));
   }
 
   TEST_CASE("get_transport_type returns kShm2") {

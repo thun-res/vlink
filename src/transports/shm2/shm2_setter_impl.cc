@@ -56,7 +56,7 @@ void Shm2SetterImpl::deinit() {
 
 bool Shm2SetterImpl::is_support_loan() const { return true; }
 
-Bytes Shm2SetterImpl::loan(int64_t size) { return object_->loan(static_cast<uint64_t>(transport_.hash_code), size); }
+Bytes Shm2SetterImpl::loan(int64_t size) { return object_->loan(size); }
 
 bool Shm2SetterImpl::return_loan(const Bytes& bytes) { return object_->release(bytes); }
 

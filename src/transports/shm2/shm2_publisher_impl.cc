@@ -70,7 +70,7 @@ void Shm2PublisherImpl::deinit() {
 
 bool Shm2PublisherImpl::is_support_loan() const { return true; }
 
-Bytes Shm2PublisherImpl::loan(int64_t size) { return object_->loan(static_cast<uint64_t>(transport_.hash_code), size); }
+Bytes Shm2PublisherImpl::loan(int64_t size) { return object_->loan(size); }
 
 bool Shm2PublisherImpl::return_loan(const Bytes& bytes) { return object_->release(bytes); }
 

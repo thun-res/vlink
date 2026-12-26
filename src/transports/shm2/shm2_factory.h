@@ -40,6 +40,7 @@
 #include <iox2/iceoryx2.h>
 
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -68,10 +69,6 @@
 namespace vlink {
 
 using ShmID2 = std::tuple<uint8_t, std::string, int32_t, int32_t, int32_t, int32_t, uint64_t, std::string, const void*>;
-
-[[maybe_unused]] static constexpr int kDefaultReqDepth2 = 50;
-[[maybe_unused]] static constexpr int kDefaultRespDepth2 = 10;
-[[maybe_unused]] static constexpr int kDefaultSubDepth2 = 5;
 
 struct Shm2ListenerContext final {
   iox2_port_factory_event_t pf_storage{};
@@ -124,6 +121,8 @@ struct Shm2NotifierContext final {
   }
 };
 
+class Shm2Subscriber;
+
 class Shm2Factory final : public AbstractFactory<ShmID2> {
  public:
   using DetectCallback = Function<void()>;
@@ -149,8 +148,6 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
     return sizeof(uint64_t);
 #endif
   }
-
-  static constexpr size_t get_loaned_alignment() { return sizeof(uint64_t); }
 
   static void write_header(uint8_t* loaned_ptr, uint64_t channel, uint64_t seq) {
 #if VLINK_SHM2_USE_CUSTOM_SEQ
@@ -199,8 +196,6 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
 
   iox2_node_h_ref get_node() const;
 
-  iox2_waitset_h_ref get_waitset() const { return &waitset_; }
-
   int register_waitset_poll(void* handle, iox2_file_descriptor_ptr fd, PollCallback&& callback);
 
   void run_on_poll_thread(MoveFunction<void()>&& task);
@@ -213,12 +208,12 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
 
   void remove_detect_method_callback(iox2_port_factory_request_response_h handle);
 
-  int get_default_depth() const;
-
   void register_poll(void* handle, PollCallback&& callback, iox2_listener_h_ref listener,
                      bool poll_without_event = false, iox2_port_factory_event_h_ref event_pf = nullptr);
 
   void unregister_poll(void* handle);
+
+  void resume_poll(Shm2Subscriber& subscriber);
 
   void poll_thread_func();
 
@@ -263,7 +258,6 @@ class Shm2Factory final : public AbstractFactory<ShmID2> {
   std::unordered_map<iox2_port_factory_pub_sub_h, DetectCallback> detect_event_map_;
   std::unordered_map<iox2_port_factory_request_response_h, DetectCallback> detect_method_map_;
   std::shared_mutex detect_mtx_;
-  int default_depth_{kDefaultSubDepth2};
 
   std::thread poll_thread_;
   std::thread::id poll_thread_id_;
@@ -306,15 +300,21 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
 
   std::any get_native_handle() const override;
 
+  void remove_server(NodeImpl* impl);
+
   void process_message();
+
+  bool start(NodeImpl* impl, NodeImpl::ReqRespCallback&& callback);
 
   bool has_clients() const;
 
-  Bytes loan(uint64_t channel, int64_t size);
+  Bytes loan(int64_t size);
 
   bool release(const Bytes& bytes);
 
   bool reply(uint64_t channel, const Bytes& resp_data);
+
+  bool ready{false};
 
  private:
   [[nodiscard]] bool can_receive_locked();
@@ -324,8 +324,6 @@ class Shm2Server final : public AbstractObject<ShmID2>, public std::enable_share
 
   iox2_port_factory_request_response_t pf_storage_{};
   iox2_port_factory_request_response_h pf_handle_{nullptr};
-  std::string service_name_;
-  int64_t payload_size_{0};
 
   iox2_server_t server_storage_{};
   iox2_server_h server_{nullptr};
@@ -363,7 +361,7 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
 
   void disable_detect_timer();
 
-  Bytes loan(uint64_t channel, int64_t size);
+  Bytes loan(int64_t size);
 
   bool release(const Bytes& bytes);
 
@@ -387,8 +385,6 @@ class Shm2Client final : public AbstractObject<ShmID2>, public std::enable_share
 
   iox2_port_factory_request_response_t pf_storage_{};
   iox2_port_factory_request_response_h pf_handle_{nullptr};
-  std::string service_name_;
-  int64_t payload_size_{0};
 
   iox2_client_t client_storage_{};
   iox2_client_h client_{nullptr};
@@ -430,7 +426,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
 
   bool has_subscribers() const;
 
-  Bytes loan(uint64_t channel, int64_t size);
+  Bytes loan(int64_t size);
 
   bool release(const Bytes& bytes);
 
@@ -449,7 +445,7 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
 
   void notify_and_wait(size_t recipients);
 
-  alignas(64) std::atomic<uint64_t> seq_{0};
+  uint64_t seq_{0};
   std::atomic_bool has_detect_timer_{false};
   std::atomic_bool last_has_subscribers_{false};
   size_t last_subscriber_count_{0};
@@ -458,11 +454,8 @@ class Shm2Publisher final : public AbstractObject<ShmID2>, public std::enable_sh
 
   iox2_port_factory_pub_sub_t pf_storage_{};
   iox2_port_factory_pub_sub_h pf_handle_{nullptr};
-  std::string service_name_;
   int32_t wait_{0};
-  int64_t payload_size_{0};
   int32_t history_{0};
-  int32_t depth_{0};
 
   iox2_publisher_t publisher_storage_{};
   iox2_publisher_h publisher_{nullptr};
@@ -510,12 +503,11 @@ class Shm2Subscriber final : public AbstractObject<ShmID2>, public std::enable_s
   iox2_port_factory_pub_sub_t pf_storage_{};
   iox2_port_factory_pub_sub_h pf_handle_{nullptr};
   std::string service_name_;
-  int32_t wait_{0};
-  int64_t payload_size_{0};
   int32_t history_{0};
   int32_t depth_{0};
 
   std::mutex receive_mtx_;
+  bool receive_blocked_{false};
   iox2_subscriber_t subscriber_storage_{};
   iox2_subscriber_h subscriber_{nullptr};
 

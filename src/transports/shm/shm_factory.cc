@@ -624,8 +624,6 @@ ShmServer::ShmServer(const ShmID& id) {
 
   const auto& [impl_type, address, domain, depth, history, wait, method, owner] = id;
 
-  domain_ = domain;
-
   shm::popo::ServerOptions options;
   options.offerOnCreate = false;
 
@@ -637,7 +635,7 @@ ShmServer::ShmServer(const ShmID& id) {
 
   server_.emplace(ShmFactory::get_description("vlink.method." + std::to_string(domain), address, method), options);
 
-  listener_ = factory.get_listener(domain_);
+  listener_ = factory.get_listener(domain);
 
   if VUNLIKELY (listener_
                     ->attachEvent(server_.value(), shm::popo::ServerEvent::REQUEST_RECEIVED,
@@ -663,8 +661,19 @@ ShmServer::~ShmServer() {
 
 std::any ShmServer::get_native_handle() const { return this; }
 
+void ShmServer::remove_server(NodeImpl* impl) {
+  std::lock_guard dispatch_lock(object_mutex());
+
+  if (remove_impl(impl) && req_resp_map_is_empty()) {
+    std::lock_guard server_lock(mtx_);
+    server_->stopOffer();
+    server_->releaseQueuedRequests();
+  }
+}
+
 void ShmServer::process_message() {
   while (!quit_flag_.load(std::memory_order_acquire)) {
+    std::lock_guard dispatch_lock(object_mutex());
     const uint8_t* read_req = nullptr;
 
     {
@@ -701,12 +710,12 @@ void ShmServer::process_message() {
         return;
       }
 
-      if VUNLIKELY (has_called()) {
-        VLOG_F(*transport_ptr, "Two identical service requests.");
-        return;
-      }
-
       try {
+        if VUNLIKELY (has_called()) {
+          VLOG_F(*transport_ptr, "Two identical service requests.");
+          return;
+        }
+
         if (static_cast<ServerImpl*>(impl)->is_resp_type) {
           {
             std::lock_guard server_lock(mtx_);
@@ -738,9 +747,22 @@ void ShmServer::process_message() {
   }
 }
 
-void ShmServer::start() { server_->offer(); }
+bool ShmServer::start(NodeImpl* impl, NodeImpl::ReqRespCallback&& callback) {
+  std::lock_guard dispatch_lock(object_mutex());
 
-void ShmServer::stop() { server_->stopOffer(); }
+  if VUNLIKELY (!register_req_resp_callback(impl, std::move(callback))) {
+    return false;
+  }
+
+  std::lock_guard server_lock(mtx_);
+
+  if (!server_->isOffered()) {
+    server_->releaseQueuedRequests();
+    server_->offer();
+  }
+
+  return true;
+}
 
 bool ShmServer::has_clients() const { return server_->hasClients(); }
 
@@ -831,37 +853,35 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
     return;
   }
 
-  auto* impl = target->get_first_impl();
+  NodeImpl* impl = nullptr;
+  MessageLoop* loop = nullptr;
+  NodeImpl::LoopGatePtr loop_gate;
+
+  target->traverse_req_resp_callback([&impl, &loop, &loop_gate](NodeImpl* owner, const auto&) {
+    impl = owner;
+    loop = owner->get_message_loop();
+
+    if (loop) {
+      loop_gate = owner->get_loop_gate();
+    }
+  });
 
   if VUNLIKELY (!impl) {
     return;
   }
 
-  MessageLoop* message_loop = nullptr;
-  NodeImpl::LoopGatePtr loop_gate;
-
-  target->invoke_callback(impl, [&message_loop, impl, &loop_gate]() {
-    message_loop = impl->get_message_loop();
-
-    if (message_loop) {
-      loop_gate = impl->get_loop_gate();
-    }
-  });
-
-  if (message_loop) {
+  if (loop) {
     const bool posted =
-        NodeImpl::post_to_loop_gate(loop_gate, message_loop, [weak_target = target->weak_from_this(), message_loop]() {
+        NodeImpl::post_to_loop_gate(loop_gate, loop, [weak_target = target->weak_from_this(), impl, loop]() {
           auto target = weak_target.lock();
 
           if VUNLIKELY (!target) {
             return;
           }
 
-          auto* impl = target->get_first_impl();
-
           bool attached = false;
-          target->invoke_callback(
-              impl, [&attached, impl, message_loop]() { attached = impl->get_message_loop() == message_loop; });
+          target->invoke_req_resp_callback(
+              impl, [&attached, loop](NodeImpl* owner, const auto&) { attached = owner->get_message_loop() == loop; });
 
           if VUNLIKELY (!attached) {
             return;
@@ -870,17 +890,19 @@ void ShmServer::on_request_received(shm::popo::UntypedServer*, ShmServer* target
           target->process_message();
         });
 
-    if VUNLIKELY (!posted) {
-      bool detached_sync = false;
-      target->invoke_callback(impl, [&detached_sync, impl]() { detached_sync = impl->get_message_loop() == nullptr; });
-
-      if (detached_sync) {
-        target->process_message();
-      }
+    if (posted) {
+      return;
     }
-  } else {
-    target->process_message();
+
+    const bool attached = target->invoke_req_resp_callback(
+        impl, [&loop](NodeImpl* owner, const auto&) { loop = owner->get_message_loop(); });
+
+    if (!attached || loop) {
+      return;
+    }
   }
+
+  target->process_message();
 }
 
 // ShmClient
@@ -890,8 +912,6 @@ ShmClient::ShmClient(const ShmID& id) {
   static auto& factory = ShmFactory::get();
 
   const auto& [impl_type, address, domain, depth, history, wait, method, owner] = id;
-
-  domain_ = domain;
 
   shm::popo::ClientOptions options;
   options.connectOnCreate = true;
@@ -904,7 +924,7 @@ ShmClient::ShmClient(const ShmID& id) {
 
   client_.emplace(ShmFactory::get_description("vlink.method." + std::to_string(domain), address, method), options);
 
-  listener_ = factory.get_listener(domain_);
+  listener_ = factory.get_listener(domain);
 
   if VUNLIKELY (listener_
                     ->attachEvent(client_.value(), shm::popo::ClientEvent::RESPONSE_RECEIVED,
@@ -1221,7 +1241,6 @@ ShmPublisher::ShmPublisher(const ShmID& id) {
 
   const auto& [impl_type, address, domain, depth, history, wait, field, owner] = id;
 
-  domain_ = domain;
   wait_ = wait;
 
   shm::popo::PublisherOptions options;
@@ -1271,7 +1290,7 @@ std::any ShmPublisher::get_native_handle() const { return this; }
 
 bool ShmPublisher::has_subscribers() const { return pub_->hasSubscribers(); }
 
-Bytes ShmPublisher::loan(uint64_t channel, int64_t size) {
+Bytes ShmPublisher::loan(int64_t size) {
   if VUNLIKELY (size <= 0 || size > kMaxShmPayloadSize) {
     return Bytes();
   }
@@ -1287,9 +1306,6 @@ Bytes ShmPublisher::loan(uint64_t channel, int64_t size) {
   }
 
   auto* write_msg = static_cast<uint8_t*>(write_msg_result.value());
-  const uint64_t seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
-
-  ShmFactory::write_header(write_msg, channel, seq);
 
   return Bytes::loan_internal(write_msg + ShmFactory::get_loaned_offset(), size);
 }
@@ -1319,7 +1335,9 @@ bool ShmPublisher::publish(uint64_t channel, const Bytes& bytes) {
     std::lock_guard lock(mtx_);
 
     if (bytes.is_loaned()) {
-      pub_->publish(const_cast<uint8_t*>(bytes.data()) - ShmFactory::get_loaned_offset());
+      auto* write_msg = const_cast<uint8_t*>(bytes.data()) - ShmFactory::get_loaned_offset();
+      ShmFactory::write_header(write_msg, channel, ++seq_);
+      pub_->publish(write_msg);
     } else {
       if VUNLIKELY (bytes.size() > kMaxShmPayloadSize) {
         return false;
@@ -1335,9 +1353,7 @@ bool ShmPublisher::publish(uint64_t channel, const Bytes& bytes) {
       }
 
       auto* write_msg = static_cast<uint8_t*>(write_msg_result.value());
-      const uint64_t seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
-
-      ShmFactory::write_data(write_msg, channel, seq, bytes);
+      ShmFactory::write_data(write_msg, channel, ++seq_, bytes);
 
       pub_->publish(write_msg);
     }
@@ -1396,9 +1412,6 @@ ShmSubscriber::ShmSubscriber(const ShmID& id) {
 
   const auto& [impl_type, address, domain, depth, history, wait, field, owner] = id;
 
-  domain_ = domain;
-  wait_ = wait;
-
   shm::popo::SubscriberOptions options;
   options.subscribeOnCreate = false;
   options.historyRequest = history;
@@ -1420,7 +1433,7 @@ ShmSubscriber::ShmSubscriber(const ShmID& id) {
                    : ShmFactory::get_description("vlink", address, event),
                options);
 
-  listener_ = factory.get_listener(domain_);
+  listener_ = factory.get_listener(domain);
 
   if VUNLIKELY (listener_
                     ->attachEvent(sub_.value(), shm::popo::SubscriberEvent::DATA_RECEIVED,
@@ -1429,7 +1442,7 @@ ShmSubscriber::ShmSubscriber(const ShmID& id) {
     VLOG_F("ShmFactory: Failed to attach DATA_RECEIVED event to listener.");
   }
 
-  if (wait_ > 0) {
+  if (wait > 0) {
     sem_.emplace();
 
     std::string sem_address = std::to_string(domain) + "@" + address;
@@ -1559,11 +1572,6 @@ void ShmSubscriber::subscribe() {
   sub_->subscribe();
 }
 
-void ShmSubscriber::unsubscribe() {
-  std::lock_guard lock(receive_mtx_);
-  sub_->unsubscribe();
-}
-
 void ShmSubscriber::on_msg_received(shm::popo::UntypedSubscriber*, ShmSubscriber* target) {
   std::lock_guard callback_lock(target->callback_mtx_);
 
@@ -1609,11 +1617,9 @@ void ShmSubscriber::on_msg_received(shm::popo::UntypedSubscriber*, ShmSubscriber
     if VLIKELY (target->post_to_subscriber_loop({message_loop, first_gate}, std::move(task))) {
       return;
     }
-
-    target->process_message();
-  } else {
-    target->process_message();
   }
+
+  target->process_message();
 }
 
 }  // namespace vlink

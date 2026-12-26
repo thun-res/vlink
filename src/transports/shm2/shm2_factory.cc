@@ -136,15 +136,6 @@ Shm2Factory::Shm2Factory() {
     iox2_set_log_level(iox2_log_level_e_FATAL);
   }
 
-  if (!depth_env_str.empty()) {
-    auto [p, error] =
-        std::from_chars(depth_env_str.data(), depth_env_str.data() + depth_env_str.size(), default_depth_);
-
-    if VUNLIKELY (error != std::errc() || default_depth_ <= 0) {
-      default_depth_ = kDefaultSubDepth2;
-    }
-  }
-
   int ret = 0;
 
   if (config_str.empty()) {
@@ -158,12 +149,21 @@ Shm2Factory::Shm2Factory() {
     return;
   }
 
+  constexpr int kDefaultSubDepth = 5;
+
   if (!depth_env_str.empty()) {
-    iox2_config_defaults_publish_subscribe_set_publisher_max_loaned_samples(&config_, default_depth_);
-    iox2_config_defaults_publish_subscribe_set_subscriber_max_buffer_size(&config_, default_depth_);
-    iox2_config_defaults_request_response_set_max_loaned_requests(&config_, default_depth_);
+    int depth = kDefaultSubDepth;
+    const auto result = std::from_chars(depth_env_str.data(), depth_env_str.data() + depth_env_str.size(), depth);
+
+    if VUNLIKELY (result.ec != std::errc() || depth <= 0) {
+      depth = kDefaultSubDepth;
+    }
+
+    iox2_config_defaults_publish_subscribe_set_publisher_max_loaned_samples(&config_, depth);
+    iox2_config_defaults_publish_subscribe_set_subscriber_max_buffer_size(&config_, depth);
+    iox2_config_defaults_request_response_set_max_loaned_requests(&config_, depth);
   } else if (config_str.empty()) {
-    iox2_config_defaults_publish_subscribe_set_subscriber_max_buffer_size(&config_, default_depth_);
+    iox2_config_defaults_publish_subscribe_set_subscriber_max_buffer_size(&config_, kDefaultSubDepth);
   }
 
   std::string name = Utils::get_app_name() + "_" + Utils::get_pid_str();
@@ -513,8 +513,6 @@ void Shm2Factory::remove_detect_method_callback(iox2_port_factory_request_respon
   }
 }
 
-int Shm2Factory::get_default_depth() const { return default_depth_; }
-
 void Shm2Factory::register_poll(void* handle, PollCallback&& callback, iox2_listener_h_ref listener,
                                 bool poll_without_event, iox2_port_factory_event_h_ref event_pf) {
   if VUNLIKELY (listener == nullptr) {
@@ -601,6 +599,57 @@ void Shm2Factory::unregister_poll(void* handle) {
         }
       }
     });
+  }
+}
+
+static void invoke_poll_callback(const Shm2Factory::PollCallback& callback) {
+  try {
+    callback();
+  } catch (const std::exception& e) {
+    VLOG_E("Shm2Factory: Poll callback failed: ", e.what(), ".");
+  } catch (...) {
+    VLOG_E("Shm2Factory: Poll callback failed.");
+  }
+}
+
+void Shm2Factory::resume_poll(Shm2Subscriber& subscriber) {
+  {
+    std::lock_guard lock(blocking_mtx_);
+    auto it = blocking_waiters_.find(&subscriber);
+
+    if (it != blocking_waiters_.end()) {
+      if (it->second->wake_notifier) {
+        iox2_notifier_notify(&it->second->wake_notifier, nullptr);
+      }
+
+      return;
+    }
+  }
+
+  std::lock_guard lock(poll_cmd_mtx_);
+
+  if VUNLIKELY (poll_quit_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  poll_cmds_.emplace_back([this, weak = subscriber.weak_from_this()]() {
+    auto self = weak.lock();
+
+    if VUNLIKELY (!self || poll_quit_.load(std::memory_order_acquire)) {
+      return;
+    }
+
+    for (const auto& entry : poll_entries_) {
+      if (entry.handle == self.get()) {
+        auto callback = entry.callback;
+        invoke_poll_callback(callback);
+        return;
+      }
+    }
+  });
+
+  if (wakeup_notifier_) {
+    iox2_notifier_notify(&wakeup_notifier_, nullptr);
   }
 }
 
@@ -719,13 +768,7 @@ iox2_callback_progression_e Shm2Factory::on_process(iox2_waitset_attachment_id_h
     factory.stop_on_process_ = false;
     OnProcessScope scope{factory};
 
-    try {
-      matched_callback();
-    } catch (const std::exception& e) {
-      VLOG_E("Shm2Factory: WaitSet poll callback failed: ", e.what(), ".");
-    } catch (...) {
-      VLOG_E("Shm2Factory: WaitSet poll callback failed.");
-    }
+    invoke_poll_callback(matched_callback);
 
     should_stop = factory.stop_on_process_;
   }
@@ -764,7 +807,7 @@ void Shm2Factory::blocking_wait_func(BlockingWaiter* waiter) {
     }
 
     if (has_received_event || waiter->poll_without_event) {
-      waiter->callback();
+      invoke_poll_callback(waiter->callback);
     }
   }
 }
@@ -835,15 +878,13 @@ Shm2Server::Shm2Server(const ShmID2& id) {
 
   const auto& [impl_type, address, domain, depth, history, wait, size, event, owner] = id;
 
-  payload_size_ = size;
-
-  service_name_ = Shm2Factory::make_service_name(address, "method", domain, event);
+  const auto service_name = Shm2Factory::make_service_name(address, "method", domain, event);
 
   iox2_service_name_t sn_storage{};
   iox2_service_name_h sn_handle{nullptr};
 
-  if VUNLIKELY (!make_iox2_service_name(service_name_, sn_storage, sn_handle)) {
-    VLOG_F("Shm2Factory: Failed to create server service name: ", service_name_, ".");
+  if VUNLIKELY (!make_iox2_service_name(service_name, sn_storage, sn_handle)) {
+    VLOG_F("Shm2Factory: Failed to create server service name: ", service_name, ".");
     return;
   }
 
@@ -867,23 +908,11 @@ Shm2Server::Shm2Server(const ShmID2& id) {
 
   if VUNLIKELY (iox2_service_builder_request_response_open_or_create(rr_builder, &pf_storage_, &pf_handle_) !=
                 IOX2_OK) {
-    VLOG_F("Shm2Factory: Failed to open/create server request-response service: ", service_name_, ".");
+    VLOG_F("Shm2Factory: Failed to open/create server request-response service: ", service_name, ".");
     return;
   }
 
-  iox2_port_factory_server_builder_t server_builder_storage{};
-  auto* server_builder_handle = iox2_port_factory_request_response_server_builder(&pf_handle_, &server_builder_storage);
-
-  iox2_port_factory_server_builder_set_initial_max_slice_len(
-      &server_builder_handle, static_cast<size_t>(payload_size_) + Shm2Factory::get_loaned_offset());
-  iox2_port_factory_server_builder_set_allocation_strategy(&server_builder_handle, iox2_allocation_strategy_e_BEST_FIT);
-
-  if VUNLIKELY (iox2_port_factory_server_builder_create(server_builder_handle, &server_storage_, &server_) != IOX2_OK) {
-    VLOG_F("Shm2Factory: Failed to create server for: ", service_name_, ".");
-    return;
-  }
-
-  const std::string notify_svc = service_name_ + "/response";
+  const std::string notify_svc = service_name + "/response";
 
   if VUNLIKELY (!open_or_create_event_service(factory.get_node(), notify_svc, event_pf_storage_, event_pf_handle_)) {
     VLOG_F("Shm2Factory: Failed to open server event service: ", notify_svc, ".");
@@ -899,7 +928,7 @@ Shm2Server::Shm2Server(const ShmID2& id) {
     return;
   }
 
-  const std::string req_notify_svc = service_name_ + "/request";
+  const std::string req_notify_svc = service_name + "/request";
 
   auto ctx = std::make_shared<Shm2ListenerContext>();
 
@@ -928,43 +957,40 @@ Shm2Server::Shm2Server(const ShmID2& id) {
       }
     }
 
-    auto* impl = get_first_impl();
-
-    if VUNLIKELY (!impl) {
-      return;
-    }
-
     auto self = weak_from_this().lock();
 
     if VUNLIKELY (!self) {
       return;
     }
 
+    NodeImpl* impl = nullptr;
     MessageLoop* loop = nullptr;
     NodeImpl::LoopGatePtr loop_gate;
 
-    if (!invoke_callback(impl, [&loop, impl, &loop_gate]() {
-          loop = impl->get_message_loop();
+    traverse_req_resp_callback([&impl, &loop, &loop_gate](NodeImpl* owner, const auto&) {
+      impl = owner;
+      loop = owner->get_message_loop();
 
-          if (loop) {
-            loop_gate = impl->get_loop_gate();
-          }
-        })) {
+      if (loop) {
+        loop_gate = owner->get_loop_gate();
+      }
+    });
+
+    if VUNLIKELY (!impl) {
       return;
     }
 
     if (loop) {
-      const bool posted = NodeImpl::post_to_loop_gate(loop_gate, loop, [weak = weak_from_this(), loop]() {
+      const bool posted = NodeImpl::post_to_loop_gate(loop_gate, loop, [weak = weak_from_this(), impl, loop]() {
         auto self = weak.lock();
 
         if VUNLIKELY (!self) {
           return;
         }
 
-        auto* impl = self->get_first_impl();
-
         bool attached = false;
-        self->invoke_callback(impl, [&attached, impl, loop]() { attached = impl->get_message_loop() == loop; });
+        self->invoke_req_resp_callback(
+            impl, [&attached, loop](NodeImpl* owner, const auto&) { attached = owner->get_message_loop() == loop; });
 
         if VUNLIKELY (!attached) {
           return;
@@ -977,20 +1003,15 @@ Shm2Server::Shm2Server(const ShmID2& id) {
         return;
       }
 
-      const bool attached = invoke_callback(impl, [&loop, impl]() { loop = impl->get_message_loop(); });
+      const bool attached =
+          invoke_req_resp_callback(impl, [&loop](NodeImpl* owner, const auto&) { loop = owner->get_message_loop(); });
 
       if (!attached || loop) {
         return;
       }
     }
 
-    try {
-      self->process_message();
-    } catch (const std::exception& e) {
-      VLOG_E("Shm2Factory: Server request callback failed: ", e.what(), ".");
-    } catch (...) {
-      VLOG_E("Shm2Factory: Server request callback failed.");
-    }
+    self->process_message();
   };
 
 #if !VLINK_SHM2_NO_FD_LISTENER
@@ -1004,11 +1025,13 @@ Shm2Server::Shm2Server(const ShmID2& id) {
       return;
     }
 
+    ready = true;
     return;
   }
 #endif
 
   factory.register_poll(this, std::move(poll_cb), &ctx->listener, false, &ctx->pf_handle);
+  ready = true;
 }
 
 Shm2Server::~Shm2Server() {
@@ -1052,14 +1075,25 @@ Shm2Server::~Shm2Server() {
 
 std::any Shm2Server::get_native_handle() const { return this; }
 
-void Shm2Server::process_message() {
-  if VUNLIKELY (!server_) {
-    return;
-  }
+void Shm2Server::remove_server(NodeImpl* impl) {
+  std::lock_guard dispatch_lock(object_mutex());
 
+  if (remove_impl(impl) && req_resp_map_is_empty() && server_) {
+    std::lock_guard lock(mtx_);
+    iox2_server_drop(server_);
+    server_ = nullptr;
+
+    if (!active_req_) {
+      iox2_notifier_notify(&notifier_, nullptr);
+    }
+  }
+}
+
+void Shm2Server::process_message() {
   std::exception_ptr callback_error;
 
   while (true) {
+    std::lock_guard dispatch_lock(object_mutex());
     iox2_active_request_t active_req_storage{};
     iox2_active_request_h active_req_handle{nullptr};
 
@@ -1076,8 +1110,26 @@ void Shm2Server::process_message() {
       }
     }
 
-    std::unique_ptr<iox2_active_request_h_t, decltype(&iox2_active_request_drop)> request(active_req_handle,
-                                                                                          &iox2_active_request_drop);
+    auto release = [this](iox2_active_request_h handle) {
+      std::lock_guard lock(mtx_);
+
+      if VUNLIKELY (!loan_map_.empty()) {
+        for (auto& [_, entry] : loan_map_) {
+          iox2_response_mut_drop(entry.handle);
+        }
+
+        loan_map_.clear();
+      }
+
+      active_req_ = nullptr;
+      const bool notify = !server_ || iox2_active_request_is_connected(&handle);
+      iox2_active_request_drop(handle);
+
+      if (notify) {
+        iox2_notifier_notify(&notifier_, nullptr);
+      }
+    };
+    std::unique_ptr<iox2_active_request_h_t, decltype(release)> request(active_req_handle, release);
 
     if VUNLIKELY (quit_flag_.load(std::memory_order_acquire)) {
       continue;
@@ -1100,7 +1152,7 @@ void Shm2Server::process_message() {
     (void)seq;
 
     try {
-      traverse_req_resp_callback([this, channel, &req_bytes, &request](NodeImpl* impl, const auto& callback) {
+      traverse_req_resp_callback([this, channel, &req_bytes, active_req_handle](NodeImpl* impl, const auto& callback) {
         const auto* transport_ptr = impl->get_target_transport<Shm2Transport>();
 
         if VUNLIKELY (static_cast<uint64_t>(transport_ptr->hash_code) != channel ||
@@ -1117,27 +1169,8 @@ void Shm2Server::process_message() {
         if (static_cast<ServerImpl*>(impl)->is_resp_type) {
           {
             std::lock_guard lock(mtx_);
-            active_req_ = request.get();
+            active_req_ = active_req_handle;
           }
-
-          auto release = [this](iox2_active_request_h handle) {
-            {
-              std::lock_guard lock(mtx_);
-
-              if VUNLIKELY (!loan_map_.empty()) {
-                for (auto& [_, entry] : loan_map_) {
-                  iox2_response_mut_drop(entry.handle);
-                }
-
-                loan_map_.clear();
-              }
-
-              active_req_ = nullptr;
-            }
-
-            iox2_active_request_drop(handle);
-          };
-          std::unique_ptr<iox2_active_request_h_t, decltype(release)> active(request.release(), release);
 
           Bytes resp_bytes;
           callback(seq_.load(std::memory_order_relaxed), req_bytes, &resp_bytes);
@@ -1159,6 +1192,33 @@ void Shm2Server::process_message() {
   }
 }
 
+bool Shm2Server::start(NodeImpl* impl, NodeImpl::ReqRespCallback&& callback) {
+  std::lock_guard dispatch_lock(object_mutex());
+
+  if VUNLIKELY (!register_req_resp_callback(impl, std::move(callback))) {
+    return false;
+  }
+
+  if (!server_) {
+    std::unique_lock lock(mtx_);
+    const auto* transport = impl->get_target_transport<Shm2Transport>();
+    iox2_port_factory_server_builder_t storage{};
+    auto* builder = iox2_port_factory_request_response_server_builder(&pf_handle_, &storage);
+    iox2_port_factory_server_builder_set_initial_max_slice_len(
+        &builder, static_cast<size_t>(transport->size) + Shm2Factory::get_loaned_offset());
+    iox2_port_factory_server_builder_set_allocation_strategy(&builder, iox2_allocation_strategy_e_BEST_FIT);
+
+    if VUNLIKELY (iox2_port_factory_server_builder_create(builder, &server_storage_, &server_) != IOX2_OK) {
+      lock.unlock();
+      (void)extract_req_resp_callback(impl);
+      VLOG_F(*transport, "Shm2Factory: Failed to create server.");
+      return false;
+    }
+  }
+
+  return true;
+}
+
 bool Shm2Server::has_clients() const {
   if VUNLIKELY (!pf_handle_) {
     return false;
@@ -1168,9 +1228,7 @@ bool Shm2Server::has_clients() const {
   return count > 0;
 }
 
-Bytes Shm2Server::loan(uint64_t channel, int64_t size) {
-  (void)channel;
-
+Bytes Shm2Server::loan(int64_t size) {
   if VUNLIKELY (size <= 0) {
     return Bytes();
   }
@@ -1250,10 +1308,6 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
       return false;
     }
 
-    if VLIKELY (notifier_) {
-      iox2_notifier_notify(&notifier_, nullptr);
-    }
-
     return true;
   }
 
@@ -1283,16 +1337,13 @@ bool Shm2Server::reply(uint64_t channel, const Bytes& resp_data) {
     return false;
   }
 
-  if VLIKELY (notifier_) {
-    iox2_notifier_notify(&notifier_, nullptr);
-  }
-
   return true;
 }
 
 bool Shm2Server::can_receive_locked() {
   bool has_requests = false;
-  return active_req_ == nullptr && iox2_server_has_requests(&server_, &has_requests) == IOX2_OK && has_requests;
+  return server_ != nullptr && active_req_ == nullptr && iox2_server_has_requests(&server_, &has_requests) == IOX2_OK &&
+         has_requests;
 }
 
 // Shm2Client
@@ -1303,15 +1354,13 @@ Shm2Client::Shm2Client(const ShmID2& id) {
 
   const auto& [impl_type, address, domain, depth, history, wait, size, event, owner] = id;
 
-  payload_size_ = size;
-
-  service_name_ = Shm2Factory::make_service_name(address, "method", domain, event);
+  const auto service_name = Shm2Factory::make_service_name(address, "method", domain, event);
 
   iox2_service_name_t sn_storage{};
   iox2_service_name_h sn_handle{nullptr};
 
-  if VUNLIKELY (!make_iox2_service_name(service_name_, sn_storage, sn_handle)) {
-    VLOG_F("Shm2Factory: Failed to create client service name: ", service_name_, ".");
+  if VUNLIKELY (!make_iox2_service_name(service_name, sn_storage, sn_handle)) {
+    VLOG_F("Shm2Factory: Failed to create client service name: ", service_name, ".");
     return;
   }
 
@@ -1335,7 +1384,7 @@ Shm2Client::Shm2Client(const ShmID2& id) {
 
   if VUNLIKELY (iox2_service_builder_request_response_open_or_create(rr_builder, &pf_storage_, &pf_handle_) !=
                 IOX2_OK) {
-    VLOG_F("Shm2Factory: Failed to open/create client request-response service: ", service_name_, ".");
+    VLOG_F("Shm2Factory: Failed to open/create client request-response service: ", service_name, ".");
     return;
   }
 
@@ -1343,15 +1392,15 @@ Shm2Client::Shm2Client(const ShmID2& id) {
   auto* client_builder_handle = iox2_port_factory_request_response_client_builder(&pf_handle_, &client_builder_storage);
 
   iox2_port_factory_client_builder_set_initial_max_slice_len(
-      &client_builder_handle, static_cast<size_t>(payload_size_) + Shm2Factory::get_loaned_offset());
+      &client_builder_handle, static_cast<size_t>(size) + Shm2Factory::get_loaned_offset());
   iox2_port_factory_client_builder_set_allocation_strategy(&client_builder_handle, iox2_allocation_strategy_e_BEST_FIT);
 
   if VUNLIKELY (iox2_port_factory_client_builder_create(client_builder_handle, &client_storage_, &client_) != IOX2_OK) {
-    VLOG_F("Shm2Factory: Failed to create client for: ", service_name_, ".");
+    VLOG_F("Shm2Factory: Failed to create client for: ", service_name, ".");
     return;
   }
 
-  const std::string req_notify_svc = service_name_ + "/request";
+  const std::string req_notify_svc = service_name + "/request";
   auto req_ctx = std::make_shared<Shm2NotifierContext>();
 
   if VUNLIKELY (!open_or_create_event_service(factory.get_node(), req_notify_svc, req_ctx->pf_storage,
@@ -1370,7 +1419,7 @@ Shm2Client::Shm2Client(const ShmID2& id) {
     return;
   }
 
-  const std::string resp_notify_svc = service_name_ + "/response";
+  const std::string resp_notify_svc = service_name + "/response";
   auto listener_ctx = std::make_shared<Shm2ListenerContext>();
 
   if VUNLIKELY (!open_or_create_event_service(factory.get_node(), resp_notify_svc, listener_ctx->pf_storage,
@@ -1628,9 +1677,7 @@ void Shm2Client::disable_detect_timer() {
   }
 }
 
-Bytes Shm2Client::loan(uint64_t channel, int64_t size) {
-  (void)channel;
-
+Bytes Shm2Client::loan(int64_t size) {
   if VUNLIKELY (size <= 0 || !client_) {
     return Bytes();
   }
@@ -1690,12 +1737,13 @@ bool Shm2Client::release(const Bytes& bytes) {
 
 bool Shm2Client::call(NodeImpl* owner, uint64_t channel, const Bytes& req_data, NodeImpl::MsgCallback&& callback,
                       uint64_t* seq_out, bool dispatch, AckManager::RequestPtr ack_request, uint64_t impl_token) {
+  std::unique_lock lock(mtx_);
+
   if VUNLIKELY (!is_connected() || (callback && dispatch && impl_token == 0U)) {
+    lock.unlock();
     release(req_data);
     return false;
   }
-
-  std::unique_lock lock(mtx_);
 
   std::unique_ptr<iox2_request_mut_t> loaned_storage;
   iox2_request_mut_t stack_storage{};
@@ -1868,9 +1916,7 @@ Shm2Publisher::Shm2Publisher(const ShmID2& id) {
   const auto& [impl_type, address, domain, depth, history, wait, size, event, owner] = id;
 
   wait_ = wait;
-  payload_size_ = size;
   history_ = history;
-  depth_ = depth;
 
   const auto notify_every_env = Utils::get_env("VLINK_SHM2_NOTIFY_EVERY", "1");
 
@@ -1882,13 +1928,14 @@ Shm2Publisher::Shm2Publisher(const ShmID2& id) {
 
   notify_every_ = parsed_notify_every > 0 ? static_cast<uint32_t>(parsed_notify_every) : 1U;
 
-  service_name_ = Shm2Factory::make_service_name(address, impl_type == kSetter ? "field" : "event", domain, event);
+  const auto service_name =
+      Shm2Factory::make_service_name(address, impl_type == kSetter ? "field" : "event", domain, event);
 
   iox2_service_name_t sn_storage{};
   iox2_service_name_h sn_handle{nullptr};
 
-  if VUNLIKELY (!make_iox2_service_name(service_name_, sn_storage, sn_handle)) {
-    VLOG_F("Shm2Factory: Failed to create publisher service name: ", service_name_, ".");
+  if VUNLIKELY (!make_iox2_service_name(service_name, sn_storage, sn_handle)) {
+    VLOG_F("Shm2Factory: Failed to create publisher service name: ", service_name, ".");
     return;
   }
 
@@ -1917,7 +1964,7 @@ Shm2Publisher::Shm2Publisher(const ShmID2& id) {
   }
 
   if VUNLIKELY (iox2_service_builder_pub_sub_open_or_create(ps_builder, &pf_storage_, &pf_handle_) != IOX2_OK) {
-    VLOG_F("Shm2Factory: Failed to open/create publisher pub-sub service: ", service_name_, ".");
+    VLOG_F("Shm2Factory: Failed to open/create publisher pub-sub service: ", service_name, ".");
     return;
   }
 
@@ -1925,7 +1972,7 @@ Shm2Publisher::Shm2Publisher(const ShmID2& id) {
   auto* pub_builder_handle = iox2_port_factory_pub_sub_publisher_builder(&pf_handle_, &pub_builder_storage);
 
   iox2_port_factory_publisher_builder_set_initial_max_slice_len(
-      &pub_builder_handle, static_cast<size_t>(payload_size_) + Shm2Factory::get_loaned_offset());
+      &pub_builder_handle, static_cast<size_t>(size) + Shm2Factory::get_loaned_offset());
   iox2_port_factory_publisher_builder_set_allocation_strategy(&pub_builder_handle, iox2_allocation_strategy_e_BEST_FIT);
 
   if (depth > 0) {
@@ -1934,11 +1981,11 @@ Shm2Publisher::Shm2Publisher(const ShmID2& id) {
 
   if VUNLIKELY (iox2_port_factory_publisher_builder_create(pub_builder_handle, &publisher_storage_, &publisher_) !=
                 IOX2_OK) {
-    VLOG_F("Shm2Factory: Failed to create publisher for: ", service_name_, ".");
+    VLOG_F("Shm2Factory: Failed to create publisher for: ", service_name, ".");
     return;
   }
 
-  const std::string notify_svc = service_name_ + "/notify";
+  const std::string notify_svc = service_name + "/notify";
 
   if VUNLIKELY (!open_or_create_event_service(factory.get_node(), notify_svc, event_pf_storage_, event_pf_handle_)) {
     VLOG_F("Shm2Factory: Failed to open publisher event service: ", notify_svc, ".");
@@ -1956,7 +2003,7 @@ Shm2Publisher::Shm2Publisher(const ShmID2& id) {
 
   if (wait > 0) {
     sem_.emplace();
-    std::string sem_address = service_name_;
+    std::string sem_address = service_name;
     std::replace(sem_address.begin(), sem_address.end(), '/', '@');
 #ifdef __FreeBSD__
     sem_->attach("/vlink@shm2@" + sem_address);
@@ -2018,9 +2065,7 @@ bool Shm2Publisher::has_subscribers() const {
   return count > 0;
 }
 
-Bytes Shm2Publisher::loan(uint64_t channel, int64_t size) {
-  (void)channel;
-
+Bytes Shm2Publisher::loan(int64_t size) {
   if VUNLIKELY (size <= 0) {
     return Bytes();
   }
@@ -2102,6 +2147,18 @@ bool Shm2Publisher::publish(uint64_t channel, const Bytes& bytes) {
     }
   }
 
+  size_t recipients = 0;
+  const auto send_locked = [this, channel, &recipients](iox2_sample_mut_h sample, uint8_t* buffer) {
+    Shm2Factory::write_header(buffer, channel, seq_ + 1);
+    const int ret = iox2_sample_mut_send(sample, &recipients);
+
+    if VLIKELY (ret == IOX2_OK) {
+      ++seq_;
+    }
+
+    return ret;
+  };
+
   if (bytes.is_loaned()) {
     PublisherLoanEntry entry;
 
@@ -2118,17 +2175,12 @@ bool Shm2Publisher::publish(uint64_t channel, const Bytes& bytes) {
       loan_map_.erase(it);
     }
 
-    const uint64_t seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
-
     auto* buf_base = const_cast<uint8_t*>(bytes.data()) - Shm2Factory::get_loaned_offset();
-    Shm2Factory::write_header(buf_base, channel, seq);
-
-    size_t recipients = 0;
     int ret = IOX2_OK;
 
     {
       std::lock_guard connection_lock(connection_mtx_);
-      ret = iox2_sample_mut_send(entry.handle, &recipients);
+      ret = send_locked(entry.handle, buf_base);
     }
 
     if VUNLIKELY (ret != IOX2_OK) {
@@ -2160,9 +2212,6 @@ bool Shm2Publisher::publish(uint64_t channel, const Bytes& bytes) {
     connection_lock.unlock();
   }
 
-  const uint64_t seq = seq_.fetch_add(1, std::memory_order_relaxed) + 1;
-
-  size_t recipients = 0;
   void* write_ptr = nullptr;
   size_t write_elems = 0;
   iox2_sample_mut_payload_mut(&sample_handle, &write_ptr, &write_elems);
@@ -2180,13 +2229,15 @@ bool Shm2Publisher::publish(uint64_t channel, const Bytes& bytes) {
     return false;
   }
 
-  Shm2Factory::write_data(write_buf, channel, seq, bytes);
+  if VLIKELY (!bytes.empty()) {
+    std::memcpy(write_buf + Shm2Factory::get_loaned_offset(), bytes.data(), bytes.size());
+  }
 
   if (!keep_lock) {
     connection_lock.lock();
   }
 
-  const int send_ret = iox2_sample_mut_send(sample_handle, &recipients);
+  const int send_ret = send_locked(sample_handle, write_buf);
   connection_lock.unlock();
 
   if VUNLIKELY (send_ret != IOX2_OK) {
@@ -2318,8 +2369,6 @@ Shm2Subscriber::Shm2Subscriber(const ShmID2& id) {
 
   const auto& [impl_type, address, domain, depth, history, wait, size, event, owner] = id;
 
-  wait_ = wait;
-  payload_size_ = size;
   history_ = history;
   depth_ = depth;
 
@@ -2363,7 +2412,7 @@ Shm2Subscriber::Shm2Subscriber(const ShmID2& id) {
     return;
   }
 
-  if (wait_ > 0) {
+  if (wait > 0) {
     sem_.emplace();
     std::string sem_address = service_name_;
     std::replace(sem_address.begin(), sem_address.end(), '/', '@');
@@ -2392,7 +2441,7 @@ std::any Shm2Subscriber::get_native_handle() const { return this; }
 
 void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_stack_sample) {
   struct SampleGuard final {
-    iox2_sample_h handle;
+    iox2_sample_h handle{nullptr};
     std::unique_lock<std::mutex>& lock;
     std::optional<SysSemaphore>& sem;
 
@@ -2447,6 +2496,7 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
     auto ret = iox2_subscriber_receive(&subscriber_, use_stack_sample ? &sample_storage : nullptr, &sample_handle);
 
     if (ret != IOX2_OK || !sample_handle) {
+      receive_blocked_ = ret == iox2_receive_error_e_EXCEEDS_MAX_BORROWS;
       break;
     }
 
@@ -2539,14 +2589,21 @@ void Shm2Subscriber::process_message(MessageLoop* message_loop, bool can_use_sta
     {
       std::shared_ptr<iox2_sample_h_t> retained(sample_guard.disarm(),
                                                 [self = shared_from_this()](iox2_sample_h handle) {
+                                                  bool resume = false;
+
                                                   {
                                                     std::lock_guard drop_lock(self->receive_mtx_);
 
                                                     iox2_sample_drop(handle);
+                                                    resume = std::exchange(self->receive_blocked_, false);
                                                   }
 
-                                                  if (self->sem_) {
+                                                  if VUNLIKELY (self->sem_) {
                                                     self->sem_->release();
+                                                  }
+
+                                                  if VUNLIKELY (resume) {
+                                                    Shm2Factory::get().resume_poll(*self);
                                                   }
                                                 });
 

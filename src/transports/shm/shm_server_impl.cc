@@ -45,7 +45,7 @@ void ShmServerImpl::init() {
 
 void ShmServerImpl::deinit() {
   if (object_) {
-    object_->remove_impl(this);
+    object_->remove_server(this);
   }
 
   detach();
@@ -83,12 +83,7 @@ const AbstractNode* ShmServerImpl::get_abstract_node() const { return object_.ge
 
 bool ShmServerImpl::has_clients() const { return object_->has_clients(); }
 
-bool ShmServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
-  object_->start();
-
-  return true;
-}
+bool ShmServerImpl::listen(ReqRespCallback&& callback) { return object_->start(this, std::move(callback)); }
 
 bool ShmServerImpl::reply(uint64_t req_id, const Bytes& resp_data, bool is_sync) {
   (void)req_id;

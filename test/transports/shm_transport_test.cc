@@ -57,62 +57,19 @@ TEST_SUITE("transports-ShmTransport") {
     CHECK_EQ(transport.wait, 100);
   }
 
-  TEST_CASE("operator== holds when all six fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     ShmTransport a("addr", "evt", 1, 5, 2, 0);
     ShmTransport b("addr", "evt", 1, 5, 2, 0);
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing address") {
-    ShmTransport a("addr_a");
-    ShmTransport b("addr_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing event") {
-    ShmTransport a("addr", "evt_a");
-    ShmTransport b("addr", "evt_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    ShmTransport a("addr", "", 0);
-    ShmTransport b("addr", "", 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing depth") {
-    ShmTransport a("addr", "", 0, 1);
-    ShmTransport b("addr", "", 0, 2);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing history") {
-    ShmTransport a("addr", "", 0, 0, 0);
-    ShmTransport b("addr", "", 0, 0, 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing wait") {
-    ShmTransport a("addr", "", 0, 0, 0, 0);
-    ShmTransport b("addr", "", 0, 0, 0, 1);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    ShmTransport a("addr", "evt", 1, 5, 2, 10);
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
+    CHECK(a != ShmTransport("other", "evt", 1, 5, 2, 0));
+    CHECK(a != ShmTransport("addr", "data", 1, 5, 2, 0));
+    CHECK(a != ShmTransport("addr", "evt", 2, 5, 2, 0));
+    CHECK(a != ShmTransport("addr", "evt", 1, 6, 2, 0));
+    CHECK(a != ShmTransport("addr", "evt", 1, 5, 3, 0));
+    CHECK(a != ShmTransport("addr", "evt", 1, 5, 2, 10));
   }
 
   TEST_CASE("get_transport_type returns kShm") {
@@ -126,12 +83,6 @@ TEST_SUITE("transports-ShmTransport") {
     bool second = ShmTransport::has_roudi_running();
 
     CHECK_EQ(first, second);
-  }
-
-  TEST_CASE("has_runtime_inited returns a bool") {
-    bool inited = ShmTransport::has_runtime_inited();
-
-    CHECK((inited == true || inited == false));
   }
 
   TEST_CASE("invalid values stream output and url wait rules cover branches") {
@@ -170,7 +121,9 @@ TEST_SUITE("transports-ShmTransport") {
   }
 
   TEST_CASE("runtime helpers reject oversized runtime names") {
+    const bool inited = ShmTransport::has_runtime_inited();
     CHECK_THROWS(ShmTransport::init_runtime(std::string(81, 'r')));
+    CHECK_EQ(ShmTransport::has_runtime_inited(), inited);
   }
 
   TEST_CASE("has_roudi_inited is a stable side-effect-free query") {

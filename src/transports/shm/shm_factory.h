@@ -38,6 +38,7 @@
 #endif
 
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -208,11 +209,11 @@ class ShmServer final : public AbstractObject<ShmID>, public std::enable_shared_
 
   std::any get_native_handle() const override;
 
+  void remove_server(NodeImpl* impl);
+
   void process_message();
 
-  void start();
-
-  void stop();
+  bool start(NodeImpl* impl, NodeImpl::ReqRespCallback&& callback);
 
   bool has_clients() const;
 
@@ -227,7 +228,6 @@ class ShmServer final : public AbstractObject<ShmID>, public std::enable_shared_
 
   alignas(64) std::atomic<uint64_t> seq_{0};
 
-  int32_t domain_{0};
   std::shared_ptr<shm::popo::Listener> listener_;
   std::optional<shm::popo::UntypedServer> server_;
   const iox::popo::RequestHeader* last_req_header_{nullptr};
@@ -277,7 +277,6 @@ class ShmClient final : public AbstractObject<ShmID>, public std::enable_shared_
   std::atomic_bool quit_flag_{false};
   alignas(64) std::atomic<uint64_t> seq_{0};
 
-  int32_t domain_{0};
   std::shared_ptr<shm::popo::Listener> listener_;
   std::optional<shm::popo::UntypedClient> client_;
   std::mutex mtx_;
@@ -303,7 +302,7 @@ class ShmPublisher final : public AbstractObject<ShmID>, public std::enable_shar
 
   bool has_subscribers() const;
 
-  Bytes loan(uint64_t channel, int64_t size);
+  Bytes loan(int64_t size);
 
   bool release(const Bytes& bytes);
 
@@ -321,9 +320,8 @@ class ShmPublisher final : public AbstractObject<ShmID>, public std::enable_shar
   std::atomic_bool has_detect_timer_{false};
   std::atomic_bool last_has_subscribers_{false};
   std::atomic_bool quit_flag_{false};
-  alignas(64) std::atomic<uint64_t> seq_{0};
+  uint64_t seq_{0};
 
-  int32_t domain_{0};
   int32_t wait_{0};
   std::optional<shm::popo::UntypedPublisher> pub_;
   std::optional<SysSemaphore> sem_;
@@ -343,15 +341,10 @@ class ShmSubscriber final : public AbstractObject<ShmID>, public std::enable_sha
 
   void subscribe();
 
-  void unsubscribe();
-
   CalculateSample calc_sample{false};
 
  private:
   static void on_msg_received(shm::popo::UntypedSubscriber* sub, ShmSubscriber* target);
-
-  int32_t domain_{0};
-  int32_t wait_{0};
 
   std::shared_ptr<shm::popo::Listener> listener_;
 

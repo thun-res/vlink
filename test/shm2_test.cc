@@ -122,54 +122,7 @@ TEST_SUITE("shm2-flatbuilder") {
 #endif
 
 TEST_SUITE("shm2-init") {
-  TEST_CASE("transport defaults are set correctly") {
-    MESSAGE("[shm2-init] transport defaults are set correctly");
-
-    Shm2Transport transport("vehicle/speed");
-
-    CHECK(transport.address == "vehicle/speed");
-    CHECK(transport.event.empty());
-    CHECK(transport.domain == 0);
-    CHECK(transport.depth == 0);
-    CHECK(transport.history == 0);
-    CHECK(transport.wait == 0);
-    CHECK(transport.size == Shm2Transport::kDefaultMemSize);
-    CHECK(transport.get_transport_type() == TransportType::kShm2);
-  }
-
-  TEST_CASE("default memory size constant is 4 KiB") { CHECK(Shm2Transport::kDefaultMemSize == 4096U); }
-
-  TEST_CASE("max memory size constant is 32 mib") { CHECK(Shm2Transport::kMaxMemSize == 1024UL * 1024UL * 32); }
-
-  TEST_CASE("transport accepts all fields") {
-    MESSAGE("[shm2-init] transport accepts all fields");
-
-    Shm2Transport transport("my/topic", "my_event", 1, 8, 2, 0, 4096);
-
-    CHECK(transport.address == "my/topic");
-    CHECK(transport.event == "my_event");
-    CHECK(transport.domain == 1);
-    CHECK(transport.depth == 8);
-    CHECK(transport.history == 2);
-    CHECK(transport.size == 4096);
-  }
-
-  TEST_CASE("transport equality includes the size field") {
-    MESSAGE("[shm2-init] transport equality includes the size field");
-
-    Shm2Transport a("addr1", "ev1", 0, 0, 0, 0, 128);
-    Shm2Transport b("addr1", "ev1", 0, 0, 0, 0, 128);
-    Shm2Transport c("addr2", "ev1", 0, 0, 0, 0, 128);
-    Shm2Transport d("addr1", "ev1", 0, 0, 0, 0, 256);
-
-    CHECK(a == b);
-    CHECK(a != c);
-    CHECK(a != d);
-  }
-
   TEST_CASE("url parses for all impl types") {
-    MESSAGE("[shm2-init] url parses for all impl types");
-
     Url url("shm2://shm2/init/parse1?event=ev1");
 
     CHECK(url.parse(kPublisher));
@@ -180,26 +133,44 @@ TEST_SUITE("shm2-init") {
     CHECK(url.parse(kGetter));
   }
 
-  TEST_CASE("unknown impl type throws on parse") {
-    MESSAGE("[shm2-init] unknown impl type throws on parse");
-
-    Url url("shm2://shm2/init/parse2");
-
-    CHECK_THROWS_AS(url.parse(kUnknownImplType), std::runtime_error);
-  }
-
   TEST_CASE("url with size fragment parses for publisher") {
-    MESSAGE("[shm2-init] url with size fragment parses for publisher");
-
     Url url("shm2://shm2/init/size1#1M");
 
     CHECK(url.parse(kPublisher));
   }
-
-  TEST_CASE("invalid transport scheme throws on construction") { CHECK_THROWS(Publisher<int>("shm21://bad/url")); }
 }
 
 TEST_SUITE("shm2-pubsub") {
+  TEST_CASE("mixed callbacks drain a burst without another publish") {
+    MessageLoop loop;
+    const Shm2Transport transport("shm2/evt/queued_burst", "data", 0, 48, 0, 0, 512);
+    int received = 0;
+    Publisher<int> publisher(transport);
+    Subscriber<int> direct(transport);
+    Subscriber<int> queued(transport);
+    REQUIRE(direct.get_abstract_node() == queued.get_abstract_node());
+    REQUIRE(queued.attach(&loop));
+    REQUIRE(direct.listen([](const int&) {}));
+    REQUIRE(queued.listen([&received](const int& value) {
+      CHECK_EQ(value, received);
+      ++received;
+    }));
+    REQUIRE(publisher.wait_for_subscribers(3s));
+
+    constexpr int kCount = 32;
+
+    for (int i = 0; i < kCount; ++i) {
+      REQUIRE(publisher.publish(i));
+    }
+
+    REQUIRE(common_test::wait_until(
+        [&] {
+          loop.spin_once(false);
+          return received == kCount;
+        },
+        3s));
+  }
+
   TEST_CASE("suspending one shared subscriber leaves the other running") {
     MessageLoop loop;
     REQUIRE(loop.async_run());
@@ -298,8 +269,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("bytes payload is delivered to subscriber") {
-    MESSAGE("[shm2-pubsub] bytes payload is delivered to subscriber");
-
     std::atomic<bool> received{false};
     Bytes captured;
 
@@ -371,8 +340,6 @@ TEST_SUITE("shm2-pubsub") {
 #endif
 
   TEST_CASE("string payload round trips correctly") {
-    MESSAGE("[shm2-pubsub] string payload round trips correctly");
-
     std::atomic<bool> received{false};
     std::string captured;
 
@@ -392,8 +359,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("integer payload round trips correctly") {
-    MESSAGE("[shm2-pubsub] integer payload round trips correctly");
-
     std::atomic<int> captured{0};
     std::atomic<bool> received{false};
 
@@ -413,8 +378,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("all published messages are received") {
-    MESSAGE("[shm2-pubsub] all published messages are received");
-
     std::atomic<int> count{0};
 
     Publisher<int> pub(Shm2Transport("shm2/evt/multi1", "data", 0, 0, 0, 0, 128));
@@ -439,8 +402,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
-    MESSAGE("[shm2-pubsub] multiple subscribers each receive all messages");
-
     std::atomic<int> count1{0};
     std::atomic<int> count2{0};
 
@@ -466,15 +427,10 @@ TEST_SUITE("shm2-pubsub") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-
-    CHECK(count1.load() >= 3);
-    CHECK(count2.load() >= 3);
+    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 1s));
   }
 
   TEST_CASE("force publish succeeds without subscribers") {
-    MESSAGE("[shm2-pubsub] force publish succeeds without subscribers");
-
     Publisher<Bytes> pub(Shm2Transport("shm2/evt/force1", "data", 0, 0, 0, 0, 256));
 
     CHECK(!pub.has_subscribers());
@@ -485,8 +441,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("subscriber connect and disconnect are detected") {
-    MESSAGE("[shm2-pubsub] subscriber connect and disconnect are detected");
-
     std::atomic<int> connected_count{0};
 
     Publisher<Bytes> pub(Shm2Transport("shm2/evt/detect1", "data", 0, 0, 0, 0, 256), InitType::kWithoutInit);
@@ -512,6 +466,12 @@ TEST_SUITE("shm2-pubsub") {
 }
 
 TEST_SUITE("shm2-method") {
+  TEST_CASE("queued requests cannot cross a server restart") {
+    const Shm2Transport transport("shm2/mth/server_restart", "call", 0, 8);
+    Server<int, int> standby(transport);
+    common_test::check_server_restart(transport);
+  }
+
   TEST_CASE("queued replies cannot cross a client restart") {
     common_test::check_client_restart(Shm2Transport("shm2/mth/client_restart", "call", 0, 8));
   }
@@ -761,37 +721,25 @@ TEST_SUITE("shm2-method") {
   }
 
   TEST_CASE("fire and forget send increments server counter") {
-    MESSAGE("[shm2-method] fire and forget send increments server counter");
-
     std::atomic<int> counter{0};
 
     Server<std::string> server(Shm2Transport("shm2/mth/send1", "req", 0, 0, 0, 0, 512));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
+    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
 
     std::atomic_bool connected{false};
     Client<std::string> client("shm2://shm2/mth/send1?event=req#512", InitType::kWithoutInit);
     client.detect_connected([&connected](bool ready) { connected.store(ready, std::memory_order_release); });
     REQUIRE(client.init());
     REQUIRE(common_test::wait_until([&connected] { return connected.load(std::memory_order_acquire); }, 3s));
-    CHECK(client.wait_for_connected(1s));
-    CHECK(client.is_connected());
+    REQUIRE(client.wait_for_connected(1s));
 
-    CHECK(client.send("fire1"));
-    std::this_thread::sleep_for(200ms);
-    CHECK(counter.load() == 1);
-
-    CHECK(client.send("fire2"));
-    std::this_thread::sleep_for(200ms);
-    CHECK(counter.load() == 2);
+    for (int i = 1; i <= 2; ++i) {
+      REQUIRE(client.send("fire" + std::to_string(i)));
+      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }));
+    }
   }
 
   TEST_CASE("invoke returns correct response for all overloads") {
-    MESSAGE("[shm2-method] invoke returns correct response for all overloads");
-
     Server<std::string, std::string> server(Shm2Transport("shm2/mth/invoke1", "req", 0, 0, 0, 0, 512));
     server.listen([](const std::string& req, std::string& resp) { resp = "shm2:" + req; });
 
@@ -800,8 +748,7 @@ TEST_SUITE("shm2-method") {
 
     SUBCASE("sync optional") {
       auto resp = client.invoke("ping");
-      CHECK(resp.has_value());
-      CHECK(*resp == "shm2:ping");
+      CHECK(resp == "shm2:ping");
     }
 
     SUBCASE("sync ref overload") {
@@ -819,37 +766,19 @@ TEST_SUITE("shm2-method") {
     SUBCASE("multiple sequential calls") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));
-        CHECK(resp.has_value());
+        REQUIRE(resp.has_value());
         CHECK(*resp == "shm2:r" + std::to_string(i));
       }
     }
   }
 
-  TEST_CASE("synchronous rpc works and deferred reply is unsupported") {
-    MESSAGE("[shm2-method] synchronous rpc works and deferred reply is unsupported");
-
-    Server<std::string, std::string> server(Shm2Transport("shm2/mth/async_reply1", "req", 0, 0, 0, 0, 512));
-    server.listen([](const std::string& req, std::string& resp) {
-      (void)req;
-
-      resp = "sync_shm2";
-    });
-
-    Client<std::string, std::string> client("shm2://shm2/mth/async_reply1?event=req#512");
-    CHECK(client.wait_for_connected(1s));
-
-    auto resp = client.invoke("request");
-    CHECK(resp.has_value());
-    CHECK(*resp == "sync_shm2");
-
-    Server<std::string, std::string> server2(Shm2Transport("shm2/mth/async_reply1b", "req", 0, 0, 0, 0, 512));
-    server2.listen_for_reply([](uint64_t, const std::string&) {});
-    CHECK_FALSE(server2.reply(1, std::string("x")));
+  TEST_CASE("deferred reply without an active request is rejected") {
+    Server<std::string, std::string> server(Shm2Transport("shm2/mth/async_reply1b", "req", 0, 0, 0, 0, 512));
+    server.listen_for_reply([](uint64_t, const std::string&) {});
+    CHECK_FALSE(server.reply(1, std::string("x")));
   }
 
   TEST_CASE("async callback receives the response") {
-    MESSAGE("[shm2-method] async callback receives the response");
-
     Server<std::string, std::string> server(Shm2Transport("shm2/mth/cb1", "req", 0, 0, 0, 0, 512));
     server.listen([](const std::string& req, std::string& resp) {
       (void)req;
@@ -924,37 +853,15 @@ TEST_SUITE("shm2-field") {
   }
 
   TEST_CASE("setter and getter exchange values") {
-    MESSAGE("[shm2-field] setter and getter exchange values");
-
-    SUBCASE("polling get") {
+    SUBCASE("wait for the first value and read it") {
       Setter<Bytes> setter(Shm2Transport("shm2/fld/poll1", "val", 0, 0, 1, 0, 256));
       Getter<Bytes> getter("shm2://shm2/fld/poll1?event=val#256");
 
-      setter.set(Bytes{0x11, 0x22, 0x33});
-      std::this_thread::sleep_for(300ms);
-
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      REQUIRE(v->size() == 3u);
-      CHECK((*v)[0] == 0x11);
-      CHECK((*v)[2] == 0x33);
-    }
-
-    SUBCASE("wait for value") {
-      Setter<Bytes> setter(Shm2Transport("shm2/fld/wait1", "val", 0, 0, 1, 0, 256));
-      Getter<Bytes> getter("shm2://shm2/fld/wait1?event=val#256");
-
-      std::thread writer([&] {
-        std::this_thread::sleep_for(100ms);
-        setter.set(Bytes{0xAB, 0xCD});
-      });
-
-      CHECK(getter.wait_for_value(1s));
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      CHECK((*v)[0] == 0xAB);
-
-      writer.join();
+      CHECK_FALSE(getter.get().has_value());
+      const Bytes payload{0x11, 0x22, 0x33};
+      setter.set(payload);
+      REQUIRE(getter.wait_for_value(1s));
+      CHECK(getter.get() == payload);
     }
 
     SUBCASE("listen callback is invoked on set") {
@@ -973,29 +880,6 @@ TEST_SUITE("shm2-field") {
       setter.set(Bytes{0x42});
 
       CHECK(common_test::wait_until([&notified] { return notified.load(std::memory_order_acquire); }, 5s));
-    }
-
-    SUBCASE("change reporting suppresses duplicate values") {
-      std::atomic<int> cb_count{0};
-
-      Setter<Bytes> setter(Shm2Transport("shm2/fld/cr1", "val", 0, 0, 1, 0, 256));
-      Getter<Bytes> getter("shm2://shm2/fld/cr1?event=val#256");
-
-      getter.set_change_reporting(true);
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        cb_count.fetch_add(1, std::memory_order_relaxed);
-      });
-
-      std::this_thread::sleep_for(100ms);
-
-      setter.set(Bytes{0x55});
-      std::this_thread::sleep_for(200ms);
-      setter.set(Bytes{0x55});
-      std::this_thread::sleep_for(200ms);
-
-      CHECK(cb_count.load() <= 1);
     }
 
     SUBCASE("late getter receives cached value") {
@@ -1030,6 +914,10 @@ TEST_SUITE("shm2-field") {
 }
 
 TEST_SUITE("shm2-qos") {
+  TEST_CASE("loss statistics count publications in send order and ignore returned loans") {
+    common_test::check_publisher_loan_sequence(Shm2Transport("shm2/loan/sequence", "data", 0, 8, 0, 0, 512));
+  }
+
   TEST_CASE("loss statistics keep independent publisher sequences") {
     Publisher<int> first(Shm2Transport("shm2/review/publisher_stats", "data", 0, 8, 0, 0, 512));
     Publisher<int> second(Shm2Transport("shm2/review/publisher_stats", "data", 0, 8, 0, 0, 1024));
@@ -1136,8 +1024,6 @@ TEST_SUITE("shm2-qos") {
 #endif
 
   TEST_CASE("latency and loss tracking can be enabled and disabled") {
-    MESSAGE("[shm2-qos] latency and loss tracking can be enabled and disabled");
-
     Publisher<int> pub(Shm2Transport("shm2/lat/sub1", "data", 0, 0, 0, 0, 128));
     Subscriber<int> sub("shm2://shm2/lat/sub1?event=data");
 
@@ -1150,28 +1036,13 @@ TEST_SUITE("shm2-qos") {
     peer.set_latency_and_lost_enabled(false);
     CHECK(sub.is_latency_and_lost_enabled());
 
-    std::atomic<int> count{0};
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    std::this_thread::sleep_for(300ms);
-
-    CHECK(count.load() > 0);
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(1s));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&sub] { return sub.get_lost().total > 0U; }, 3s));
     CHECK(sub.get_latency() >= 0);
-    const auto lost = sub.get_lost();
-    CHECK(lost.total > 0U);
     CHECK(peer.get_lost().total == 0U);
-    CHECK(lost.total >= lost.lost);
+    CHECK_EQ(sub.get_lost().lost, 0U);
 
     sub.set_latency_and_lost_enabled(false);
     CHECK(!sub.is_latency_and_lost_enabled());
@@ -1180,8 +1051,6 @@ TEST_SUITE("shm2-qos") {
 
 TEST_SUITE("shm2-init") {
   TEST_CASE("each node has a distinct abstract node pointer") {
-    MESSAGE("[shm2-init] each node has a distinct abstract node pointer");
-
     Publisher<int> pub1(Shm2Transport("shm2/id/p1", "data"));
     Publisher<int> pub2(Shm2Transport("shm2/id/p2", "data"));
     Subscriber<int> sub("shm2://shm2/id/p1?event=data");
@@ -1195,8 +1064,6 @@ TEST_SUITE("shm2-init") {
 
 TEST_SUITE("shm2-pubsub") {
   TEST_CASE("concurrent 4 publishers 4 subscribers deliver all messages") {
-    MESSAGE("[shm2-pubsub] concurrent 4 publishers 4 subscribers deliver all messages");
-
     static constexpr int kPubs = 4;
     static constexpr int kSubs = 4;
     static constexpr int kMsgsPerPub = 10;
@@ -1258,8 +1125,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("subscriber created before publisher receives messages") {
-    MESSAGE("[shm2-pubsub] subscriber created before publisher receives messages");
-
     std::atomic<int> count{0};
     Subscriber<int> sub("shm2://shm2/lc/sub_before_pub1?event=data");
     sub.listen([&](const int& v) {
@@ -1284,8 +1149,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
-    MESSAGE("[shm2-pubsub] publisher destroyed mid flight does not crash subscriber");
-
     std::atomic<int> count{0};
     Subscriber<int> sub("shm2://shm2/lc/pub_destroy1?event=data");
     sub.listen([&](const int& v) {
@@ -1310,8 +1173,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("large payload round trips correctly") {
-    MESSAGE("[shm2-pubsub] large payload round trips correctly");
-
     static constexpr size_t k1KB = 1024;
     static constexpr size_t k64KB = 64 * 1024;
     static constexpr uint64_t k1MB = 1024ULL * 1024;
@@ -1362,8 +1223,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is delivered and size is zero") {
-    MESSAGE("[shm2-pubsub] empty bytes payload is delivered and size is zero");
-
     std::atomic<bool> received{false};
     size_t captured_size = 99;
 
@@ -1383,8 +1242,6 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
-    MESSAGE("[shm2-pubsub] re-subscription after unlisten receives fresh messages");
-
     std::atomic<int> count{0};
     Publisher<int> pub(Shm2Transport("shm2/resub/round1", "data", 0, 0, 0, 0, 128));
 
@@ -1419,8 +1276,6 @@ TEST_SUITE("shm2-pubsub") {
 
 TEST_SUITE("shm2-method") {
   TEST_CASE("invoke times out when no server is present") {
-    MESSAGE("[shm2-method] invoke times out when no server is present");
-
     Client<std::string, std::string> client("shm2://shm2/timeout/noserver1?event=req#512");
 
     std::string out;
@@ -1428,8 +1283,6 @@ TEST_SUITE("shm2-method") {
   }
 
   TEST_CASE("concurrent client invocations return correct responses") {
-    MESSAGE("[shm2-method] concurrent client invocations return correct responses");
-
     Server<std::string, std::string> server(Shm2Transport("shm2/cc/invoke1", "req", 0, 0, 0, 0, 512));
     server.listen([](const std::string& req, std::string& resp) { resp = "shm2_ack:" + req; });
 
@@ -1469,8 +1322,6 @@ TEST_SUITE("shm2-method") {
   }
 
   TEST_CASE("server replying with empty body is handled correctly") {
-    MESSAGE("[shm2-method] server replying with empty body is handled correctly");
-
     Server<std::string, std::string> server(Shm2Transport("shm2/empty/reply1", "req", 0, 0, 0, 0, 512));
     server.listen([](const std::string& req, std::string& resp) {
       (void)req;
@@ -1487,8 +1338,6 @@ TEST_SUITE("shm2-method") {
   }
 
   TEST_CASE("server replying with large string is received intact") {
-    MESSAGE("[shm2-method] server replying with large string is received intact");
-
     Server<std::string, std::string> server(Shm2Transport("shm2/large/reply1", "req", 0, 0, 0, 0, 8192));
     server.listen([](const std::string& req, std::string& resp) { resp = req + std::string(4096, 'Z'); });
 
@@ -1500,46 +1349,6 @@ TEST_SUITE("shm2-method") {
     REQUIRE(out.size() == 4097u);
     CHECK(out.front() == 'p');
     CHECK(out.back() == 'Z');
-  }
-}
-
-TEST_SUITE("shm2-field") {
-  TEST_CASE("concurrent setter and getter race does not corrupt data") {
-    MESSAGE("[shm2-field] concurrent setter and getter race does not corrupt data");
-
-    Setter<int> setter(Shm2Transport("shm2/fld/race1", "val", 0, 0, 1, 0, 256));
-    Getter<int> getter("shm2://shm2/fld/race1?event=val#256");
-
-    std::atomic<bool> stop{false};
-
-    std::thread writer([&] {
-      for (int i = 0; !stop.load(std::memory_order_relaxed); ++i) {
-        setter.set(i % 1000);
-        std::this_thread::sleep_for(5ms);
-      }
-    });
-
-    std::this_thread::sleep_for(300ms);
-    stop.store(true, std::memory_order_relaxed);
-    writer.join();
-
-    auto v = getter.get();
-
-    if (v.has_value()) {
-      CHECK(v.value() >= 0);
-      CHECK(v.value() < 1000);
-    }
-  }
-
-  TEST_CASE("getter returns empty optional before first set") {
-    MESSAGE("[shm2-field] getter returns empty optional before first set");
-
-    Getter<int> getter("shm2://shm2/fld/noset1?event=val#128");
-
-    std::this_thread::sleep_for(100ms);
-    auto v = getter.get();
-
-    CHECK_FALSE(v.has_value());
   }
 }
 
@@ -1562,120 +1371,15 @@ TEST_SUITE("shm2-security") {
   }
 
   TEST_CASE("encrypted bytes payload is delivered to subscriber") {
-    MESSAGE("[shm2-security] encrypted bytes payload is delivered to subscriber");
-
-    std::atomic<bool> received{false};
-    Bytes captured;
-
-    SecurityPublisher<Bytes> pub(Shm2Transport("shm2/sec/enc1", "data", 0, 0, 0, 0, 512));
-
-    SecuritySubscriber<Bytes> sub("shm2://shm2/sec/enc1?event=data#512");
-
-    sub.listen([&](const Bytes& data) {
-      captured = data;
-      received.store(true, std::memory_order_release);
-    });
-
-    CHECK(pub.wait_for_subscribers(1s));
-
-    Bytes payload{0x53, 0x68, 0x6D};
-    CHECK(pub.publish(payload));
-
-    for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-      std::this_thread::sleep_for(50ms);
-    }
-
-    (void)received.load(std::memory_order_acquire);
-    (void)captured.size();
-    (void)captured;
-    (void)payload;
+    vlink_test_sec::check_encrypted_delivery("shm2://shm2/sec/enc1?event=data#512", Bytes{0x53, 0x68, 0x6D});
   }
 
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via shm2") {
-    MESSAGE("[shm2-security] asymmetric rsa-oaep encrypted bytes round trip via shm2");
-
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-
-      SecurityPublisher<Bytes> pub(Shm2Transport("shm2/sec/rsa1", "data", 0, 0, 0, 0, 512), std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("shm2://shm2/sec/rsa1?event=data#512", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0xAA, 0xBB, 0xCC});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          REQUIRE_EQ(captured.size(), 3u);
-          CHECK_EQ(captured[0], 0xAAu);
-          CHECK_EQ(captured[2], 0xCCu);
-        }
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_rsa_delivery("shm2://shm2/sec/rsa1?event=data#512");
   }
 
   TEST_CASE("asymmetric mismatched private key fails to decrypt over shm2") {
-    MESSAGE("[shm2-security] asymmetric mismatched private key fails to decrypt over shm2");
-
-    try {
-      const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
-      const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp1.public_pem.empty() || kp2.private_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp1.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp2.private_pem;
-
-      SecurityPublisher<Bytes> pub(Shm2Transport("shm2/sec/rsa_mm1", "data", 0, 0, 0, 0, 512), std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("shm2://shm2/sec/rsa_mm1?event=data#512", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        (void)data;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x01, 0x02, 0x03});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-      }
-
-      CHECK_FALSE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_mismatched_private_key("shm2://shm2/sec/rsa_mm1?event=data#512");
   }
 }
 #endif  // VLINK_TEST_SUPPORT_SECURITY
@@ -1683,132 +1387,85 @@ TEST_SUITE("shm2-security") {
 #include "./zerocopy/camera_frame.h"
 
 TEST_SUITE("shm2-dynamicdata") {
-  TEST_CASE("dynamicdata round trip preserves type tag and value") {
-    MESSAGE("[shm2-dynamicdata] dynamicdata round trip preserves type tag and value");
-
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
-
-      Publisher<DynamicData> pub(Shm2Transport("shm2/dyn/int1", "data", 0, 0, 0, 0, 512));
-      Subscriber<DynamicData> sub("shm2://shm2/dyn/int1?event=data#512");
-
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(1s));
-
-      DynamicData d;
-      d.load("shm2_int", 777);
-      CHECK(pub.publish(d));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      CHECK(captured.get_type() == "shm2_int");
-      CHECK(captured.as<int>() == 777);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
   TEST_CASE("dynamicdata type tag is preserved distinct from payload") {
-    MESSAGE("[shm2-dynamicdata] dynamicdata type tag is preserved distinct from payload");
+    std::atomic<bool> received{false};
+    DynamicData captured;
 
-    try {
-      std::atomic<bool> received{false};
-      DynamicData captured;
+    Publisher<DynamicData> pub(Shm2Transport("shm2/dyn/tag1", "data", 0, 0, 0, 0, 512));
+    Subscriber<DynamicData> sub("shm2://shm2/dyn/tag1?event=data#512");
 
-      Publisher<DynamicData> pub(Shm2Transport("shm2/dyn/tag1", "data", 0, 0, 0, 0, 512));
-      Subscriber<DynamicData> sub("shm2://shm2/dyn/tag1?event=data#512");
+    sub.listen([&](const DynamicData& d) {
+      captured = d;
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const DynamicData& d) {
-        captured = d;
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(1s));
 
-      CHECK(pub.wait_for_subscribers(1s));
+    DynamicData d;
+    d.load("shm2_tag", std::string("tag_value"));
+    CHECK(pub.publish(d));
 
-      DynamicData d;
-      d.load("shm2_tag", std::string("tag_value"));
-      CHECK(pub.publish(d));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      CHECK(captured.get_type() == "shm2_tag");
-      CHECK_FALSE(captured.is_empty());
-      CHECK(captured.as<std::string>() == "tag_value");
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    CHECK(captured.get_type() == "shm2_tag");
+    CHECK_FALSE(captured.is_empty());
+    CHECK(captured.as<std::string>() == "tag_value");
   }
 }
 
 TEST_SUITE("shm2-zerocopy") {
   TEST_CASE("rawdata round trip preserves header seq and bytes over shm2") {
-    MESSAGE("[shm2-zerocopy] rawdata round trip preserves header seq and bytes over shm2");
+    std::atomic<bool> received{false};
+    zerocopy::RawData captured;
 
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::RawData captured;
+    Publisher<zerocopy::RawData> pub(Shm2Transport("shm2/zc/raw1", "data", 0, 0, 0, 0, 2048));
+    Subscriber<zerocopy::RawData> sub("shm2://shm2/zc/raw1?event=data#2048");
 
-      Publisher<zerocopy::RawData> pub(Shm2Transport("shm2/zc/raw1", "data", 0, 0, 0, 0, 2048));
-      Subscriber<zerocopy::RawData> sub("shm2://shm2/zc/raw1?event=data#2048");
+    sub.listen([&](const zerocopy::RawData& d) {
+      captured.deep_copy(d);
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const zerocopy::RawData& d) {
-        captured.deep_copy(d);
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(1s));
 
-      CHECK(pub.wait_for_subscribers(1s));
+    zerocopy::RawData rd;
+    rd.header.seq = 13;
+    rd.create(4);
+    const_cast<uint8_t*>(rd.data())[0] = 0xF0;
+    const_cast<uint8_t*>(rd.data())[3] = 0x0F;
+    CHECK(pub.publish(rd));
 
-      zerocopy::RawData rd;
-      rd.header.seq = 13;
-      rd.create(4);
-      const_cast<uint8_t*>(rd.data())[0] = 0xF0;
-      const_cast<uint8_t*>(rd.data())[3] = 0x0F;
-      CHECK(pub.publish(rd));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      REQUIRE_EQ(captured.size(), 4u);
-      CHECK_EQ(captured.header.seq, 13u);
-      CHECK_EQ(captured.data()[0], 0xF0u);
-      CHECK_EQ(captured.data()[3], 0x0Fu);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    REQUIRE_EQ(captured.size(), 4u);
+    CHECK_EQ(captured.header.seq, 13u);
+    CHECK_EQ(captured.data()[0], 0xF0u);
+    CHECK_EQ(captured.data()[3], 0x0Fu);
   }
 
   TEST_CASE("cameraframe metadata survives shm2 transport") {
-    MESSAGE("[shm2-zerocopy] cameraframe metadata survives shm2 transport");
+    std::atomic<bool> received{false};
+    zerocopy::CameraFrame captured;
 
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::CameraFrame captured;
+    Publisher<zerocopy::CameraFrame> pub(Shm2Transport("shm2/zc/cam1", "data", 0, 0, 0, 0, 4096));
+    Subscriber<zerocopy::CameraFrame> sub("shm2://shm2/zc/cam1?event=data#4096");
 
-      Publisher<zerocopy::CameraFrame> pub(Shm2Transport("shm2/zc/cam1", "data", 0, 0, 0, 0, 4096));
-      Subscriber<zerocopy::CameraFrame> sub("shm2://shm2/zc/cam1?event=data#4096");
+    sub.listen([&](const zerocopy::CameraFrame& f) {
+      captured.deep_copy(f);
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const zerocopy::CameraFrame& f) {
-        captured.deep_copy(f);
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(1s));
 
-      CHECK(pub.wait_for_subscribers(1s));
+    zerocopy::CameraFrame frame;
+    frame.set_width(160);
+    frame.set_height(120);
+    frame.set_format(zerocopy::CameraFrame::kFormatRgb888Packed);
+    frame.create(160 * 120 * 3);
+    CHECK(pub.publish(frame));
 
-      zerocopy::CameraFrame frame;
-      frame.set_width(160);
-      frame.set_height(120);
-      frame.set_format(zerocopy::CameraFrame::kFormatRgb888Packed);
-      frame.create(160 * 120 * 3);
-      CHECK(pub.publish(frame));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
-      CHECK_EQ(captured.width(), 160u);
-      CHECK_EQ(captured.height(), 120u);
-      CHECK_EQ(captured.format(), zerocopy::CameraFrame::kFormatRgb888Packed);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 5s));
+    CHECK_EQ(captured.width(), 160u);
+    CHECK_EQ(captured.height(), 120u);
+    CHECK_EQ(captured.format(), zerocopy::CameraFrame::kFormatRgb888Packed);
   }
 }
 

@@ -41,12 +41,18 @@ void Shm2ServerImpl::init() {
       factory.get_object<Object>({kImplType, transport_.address, transport_.domain, transport_.depth,
                                   transport_.history, transport_.wait, transport_.size, transport_.event, nullptr});
 
+  if VUNLIKELY (!object_->ready) {
+    object_.reset();
+    init_state.store(InitState::kFailed, std::memory_order_release);
+    return;
+  }
+
   object_->add_impl(this);
 }
 
 void Shm2ServerImpl::deinit() {
   if (object_) {
-    object_->remove_impl(this);
+    object_->remove_server(this);
   }
 
   detach();
@@ -73,7 +79,7 @@ Bytes Shm2ServerImpl::loan(int64_t size) {
     return Bytes();
   }
 
-  return object_->loan(static_cast<uint64_t>(transport_.hash_code), size);
+  return object_->loan(size);
 }
 
 bool Shm2ServerImpl::return_loan(const Bytes& bytes) { return object_->release(bytes); }
@@ -84,11 +90,7 @@ const AbstractNode* Shm2ServerImpl::get_abstract_node() const { return object_.g
 
 bool Shm2ServerImpl::has_clients() const { return object_->has_clients(); }
 
-bool Shm2ServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
-
-  return true;
-}
+bool Shm2ServerImpl::listen(ReqRespCallback&& callback) { return object_->start(this, std::move(callback)); }
 
 bool Shm2ServerImpl::reply(uint64_t req_id, const Bytes& resp_data, bool is_sync) {
   (void)req_id;
