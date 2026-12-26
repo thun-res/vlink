@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
     for (auto& module : cfg.modules) {
       if (module.name == "camera") {
         module.params_json = R"({"replay":true})";
+        module.remaps["intra://ad/replay#direct"] = "intra://ad/replay#direct";
       }
     }
   }
