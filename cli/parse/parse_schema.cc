@@ -338,8 +338,7 @@ std::vector<vlink::SchemaData> import_schemas_from_config(const SchemaConfig& co
       }
 
       std::shared_ptr<flatbuffers::Parser> parser;
-      bool has_import = false;
-      import_fbs(parser, rule.ser_type, fbs_path, fbs_path, has_import);
+      import_fbs(parser, rule.ser_type, fbs_path, fbs_path);
 
       if (!parser) {
         continue;
@@ -421,8 +420,7 @@ static void ensure_flatbuffers_utf8_file_hooks() {
 #endif
 
 void import_fbs(std::shared_ptr<flatbuffers::Parser>& parser, const std::string& target_ser,
-                const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir, bool& has_import,
-                int depth) {
+                const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir, int depth) {
   if VUNLIKELY (parser || depth >= kMaxSchemaImportDepth) {
     return;
   }
@@ -485,11 +483,10 @@ void import_fbs(std::shared_ptr<flatbuffers::Parser>& parser, const std::string&
           }
 
           parser = std::move(target_parser);
-          has_import = true;
           return;
         }
       } else if (!file.is_symlink() && file.is_directory()) {
-        import_fbs(parser, target_ser, root_dir, file.path(), has_import, depth + 1);
+        import_fbs(parser, target_ser, root_dir, file.path(), depth + 1);
 
         if (parser) {
           return;

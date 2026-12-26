@@ -296,17 +296,6 @@ bool extract_proto_value(const google::protobuf::Message& message, const std::ve
 
 #endif
 
-bool extract_zerocopy_value(const std::string& ser, const vlink::Bytes& bytes, const std::string& field,
-                            VariantType& result) {
-  vlink::zerocopy::MessageParser message_parser;
-
-  if VUNLIKELY (!message_parser.parse(ser, bytes)) {
-    return false;
-  }
-
-  return extract_zerocopy_value(message_parser, field, result);
-}
-
 bool extract_zerocopy_value(const vlink::zerocopy::MessageParser& parser, const std::string& field,
                             VariantType& result) {
   vlink::zerocopy::MessageParser::Value value;

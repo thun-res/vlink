@@ -93,8 +93,7 @@ std::vector<vlink::SchemaData> import_schemas_from_config(const SchemaConfig& co
 #include <flatbuffers/idl.h>
 
 void import_fbs(std::shared_ptr<flatbuffers::Parser>& parser, const std::string& target_ser,
-                const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir, bool& has_import,
-                int depth = 0);
+                const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir, int depth = 0);
 
 #endif
 

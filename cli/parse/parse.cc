@@ -808,12 +808,11 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
       }
 
       if (!fbs_parser && !fbs_dir.empty()) {
-        bool has_import = false;
         std::error_code fbs_ec;
         auto fbs_path = vlink::parse::utf8_to_path(fbs_dir);
 
         if (std::filesystem::exists(fbs_path, fbs_ec) && !fbs_ec) {
-          import_fbs(fbs_parser, ser, fbs_path, fbs_path, has_import);
+          import_fbs(fbs_parser, ser, fbs_path, fbs_path);
         }
       }
 

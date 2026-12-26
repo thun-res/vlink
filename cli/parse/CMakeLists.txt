@@ -16,7 +16,6 @@ endif()
 
 add_executable(
   ${PROJECT_NAME}
-  parse_cli.h
   parse_context.h
   parse_expr.h
   parse_extract.h

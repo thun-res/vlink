@@ -87,9 +87,9 @@ bool option_used(const argparse::ArgumentParser& program, std::string_view short
 struct ModeRule final {
   std::string_view option;
   std::string_view valid_modes_hint;
-  bool valid_in_parse_export;
-  bool valid_in_slice;
-  bool valid_in_scan;
+  bool valid_in_parse_export{false};
+  bool valid_in_slice{false};
+  bool valid_in_scan{false};
 };
 
 static constexpr std::array<ModeRule, 35> kModeRules{{
