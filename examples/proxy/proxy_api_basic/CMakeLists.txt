@@ -8,10 +8,8 @@ project(example_proxy_api_basic LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-include(GNUInstallDirs)
-
 if(NOT TARGET vlink::proxy_api)
-  find_package(vlink QUIET)
+  find_package(vlink QUIET COMPONENTS proxy_api)
 endif()
 if(NOT TARGET vlink::proxy_api)
   message(FATAL_ERROR "Can not find_package for vlink proxy_api.")

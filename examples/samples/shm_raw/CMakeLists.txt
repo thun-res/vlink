@@ -8,8 +8,6 @@ project(sample_shm_raw LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-include(GNUInstallDirs)
-
 if(NOT TARGET vlink::vlink)
   find_package(vlink QUIET COMPONENTS shm)
 endif()

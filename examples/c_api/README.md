@@ -1,6 +1,6 @@
 # 🔌 c_api/ — VLink 纯 C 绑定示例
 
-本目录收录"在 C 语言中调用 VLink"的示例。VLink 内核支持 C++17/C++20，外层通过 `vlink/external/c_api.h` 暴露一套无异常、无 RTTI、以 ABI 稳定句柄按值传递的 C 接口，适用于嵌入式 C 工程、Rust/Go/Lua 等语言的 FFI 包装层，以及不引入 C++ 运行时的旧代码迁移。
+本目录收录"在 C 语言中调用 VLink"的示例。VLink 内核支持 C++17/C++20，外层通过 `vlink/external/c_api.h` 暴露一套无异常、无 RTTI、以 ABI 稳定句柄按值传递的 C 接口，适用于嵌入式 C 工程、Rust/Go/Lua 等语言的 FFI 包装层，以及既有 C 工程迁移。
 
 本类目当前提供一个示例 `c_pubsub/`，演示事件模型的发布/订阅。Method、Field、安全等其余 C 接口的完整签名与用法见 `doc/13-integration.md`（C API 参考手册）。
 
@@ -20,16 +20,16 @@
 
 ## 🔗 链接配置
 
-CMake 中链接 `vlink::c_api`（而非 `vlink::vlink`），子项目声明使用 `LANGUAGES C`：
+CMake 项目通过 `c_api` 组件链接 `vlink::c_api`。以下示例使用动态库。
 
 ```cmake
 project(my_c_app LANGUAGES C)
-find_package(vlink REQUIRED)
+find_package(vlink REQUIRED COMPONENTS c_api)
 add_executable(my_c_app main.c)
 target_link_libraries(my_c_app PRIVATE vlink::c_api)
 ```
 
-`vlink::c_api` 在 vlink 静态库之上再包一层稳定 C 符号。运行时不需显式链接 C++ 运行时，但 ELF/Mach-O 仍动态依赖 `libstdc++` / `libc++`。
+使用静态库时，将项目声明改为 `project(my_c_app LANGUAGES C CXX)`，并在创建目标后用 `set_property(TARGET my_c_app PROPERTY LINKER_LANGUAGE CXX)` 指定 C++ 链接器。`main.c` 仍按 C 编译。
 
 ## 🪜 与 C++ API 的对照
 

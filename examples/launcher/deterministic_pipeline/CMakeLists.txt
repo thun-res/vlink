@@ -22,7 +22,6 @@ add_executable(example_launcher_pipeline main.cc)
 add_dependencies(example_launcher_pipeline launcher_pipeline_module)
 target_link_libraries(example_launcher_pipeline PRIVATE vlink::launcher_server vlink::all)
 
-include(GNUInstallDirs)
 install(
   TARGETS launcher_pipeline_module example_launcher_pipeline
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

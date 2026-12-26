@@ -18,5 +18,4 @@ endif()
 add_executable(example_launcher_ops_client ops_client.cc)
 target_link_libraries(example_launcher_ops_client PRIVATE vlink::launcher_server)
 
-include(GNUInstallDirs)
 install(TARGETS example_launcher_ops_client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

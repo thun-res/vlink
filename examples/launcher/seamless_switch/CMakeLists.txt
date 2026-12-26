@@ -21,7 +21,6 @@ target_link_libraries(launcher_switch_module PRIVATE vlink::launcher_api vlink::
 add_executable(example_launcher_switch_standalone standalone.cc)
 target_link_libraries(example_launcher_switch_standalone PRIVATE vlink::launcher_api vlink::all)
 
-include(GNUInstallDirs)
 install(
   TARGETS launcher_switch_module
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -6,20 +6,12 @@ cmake_minimum_required(VERSION 3.15...3.31)
 
 project(examples_proxy)
 
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/example_standalone.cmake")
+
 if(NOT TARGET vlink)
-  include(GNUInstallDirs)
-  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output/bin)
-  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output/lib)
-  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/output/lib)
-  if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE "Release")
-  endif()
+  find_package(vlink QUIET COMPONENTS proxy_api)
 endif()
 
 if(TARGET vlink::proxy_api)
   add_subdirectory(proxy_api_basic)
-endif()
-
-if(TARGET vlink::proxy_server)
-
 endif()

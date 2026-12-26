@@ -8,8 +8,6 @@ project(example_url_basics LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-include(GNUInstallDirs)
-
 if(NOT TARGET vlink::all)
   find_package(vlink QUIET COMPONENTS all)
 endif()

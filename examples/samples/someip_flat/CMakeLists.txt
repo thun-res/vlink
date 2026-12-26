@@ -8,8 +8,6 @@ project(sample_someip_flat LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-include(GNUInstallDirs)
-
 if(NOT flatbuffers_FOUND)
   find_package(flatbuffers CONFIG QUIET)
 endif()

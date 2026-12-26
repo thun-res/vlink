@@ -22,7 +22,6 @@ add_executable(example_launcher_watchdog_demo supervisor_demo.cc)
 target_link_libraries(example_launcher_watchdog_demo PRIVATE vlink::launcher_server vlink::vlink)
 add_dependencies(example_launcher_watchdog_demo example_launcher_watchdog_service)
 
-include(GNUInstallDirs)
 install(TARGETS example_launcher_watchdog_service example_launcher_watchdog_demo
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )

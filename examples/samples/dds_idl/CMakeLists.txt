@@ -8,8 +8,6 @@ project(sample_dds_idl LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-include(GNUInstallDirs)
-
 if(WIN32)
   message(STATUS "Skip ${PROJECT_NAME}.")
   return()
