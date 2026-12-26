@@ -73,7 +73,6 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
     int64_t first_timestamp{-1};
     int64_t last_timestamp{-1};
     double freq{0};
-    double loss{0};
     uint64_t cached_schema_gen{0U};
     std::string url;
     std::string url_type;
