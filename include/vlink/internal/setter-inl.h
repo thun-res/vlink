@@ -109,7 +109,7 @@ inline bool Setter<ValueT, SecT>::init() {
         return;
       }
 
-      snapshot = value_;
+      snapshot.emplace(*value_);
       snapshot_version = version_;
     }
 
@@ -122,7 +122,7 @@ inline bool Setter<ValueT, SecT>::init() {
         return;
       }
 
-      snapshot = value_;
+      snapshot.emplace(*value_);
     }
 
     write(*snapshot);
@@ -151,12 +151,6 @@ inline void Setter<ValueT, SecT>::set(const ValueT& value) {
       }
 
       value_ = value;
-    } else if constexpr (std::is_copy_assignable_v<ValueT>) {
-      if (value_.has_value()) {
-        *value_ = value;
-      } else {
-        value_.emplace(value);
-      }
     } else {
       value_.emplace(value);
     }

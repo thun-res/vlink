@@ -3114,6 +3114,18 @@ TEST_SUITE("intra-field") {
     CHECK_EQ(output.value, 0x80);
     CHECK_EQ(optional->value, 0x80);
     CHECK_EQ(async.value, 0x80);
+
+    Setter<IntraBorrowedFieldMsg> cached_setter("intra://owned_setter_snapshot#direct");
+    IntraBorrowedFieldMsg source;
+    source.value = 128U;
+    cached_setter.set(source);
+    source.value = 129U;
+    cached_setter.set(source);
+    source.value = 130U;
+    Getter<IntraBorrowedFieldMsg> late_getter("intra://owned_setter_snapshot#direct");
+    const auto synced = late_getter.get();
+    REQUIRE(synced.has_value());
+    CHECK_EQ(synced->value, 129U);
   }
 
   TEST_CASE("change reporting retries the same frame after a payload copy failure") {
