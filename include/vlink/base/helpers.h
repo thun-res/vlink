@@ -41,6 +41,7 @@
  * | Wide / locale     | @c string_to_wstring, @c wstring_to_string, @c string_local_to_utf8, @c string_utf8_to_local |
  * | Filesystem        | @c path_to_string                                                                            |
  * | Splitting         | @c split, @c split_view, @c split_any, @c split_any_view                                     |
+ * | Filtering         | @c split_filters, @c matches_filter                                                          |
  * | Field encoding    | @c escape_field, @c unescape_field                                                           |
  * | Time formatting   | @c format_milliseconds, @c format_date, @c format_time_diff                                  |
  * | Number formatting | @c format_hex_number, @c format_file_size, @c format_rate_size                               |
@@ -311,6 +312,20 @@ VLINK_EXPORT void replace_string(std::string& str, const std::string& from, cons
  */
 [[nodiscard]] VLINK_EXPORT std::vector<std::string_view> split_any_view(std::string_view str,
                                                                         std::string_view delimiters = " ,") noexcept;
+
+/**
+ * @brief Splits @p filter_str on spaces and commas.
+ *
+ * @return Trimmed, non-empty lowercase terms.
+ */
+[[nodiscard]] VLINK_EXPORT std::vector<std::string> split_filters(const std::string& filter_str) noexcept;
+
+/**
+ * @brief Matches @p text against lowercase @p filters from split_filters().
+ *
+ * @return @c true if any non-empty term occurs in the text, ignoring case.
+ */
+[[nodiscard]] VLINK_EXPORT bool matches_filter(std::string_view text, const std::vector<std::string>& filters) noexcept;
 
 /**
  * @brief Percent-encodes one field of a delimiter-separated text frame.

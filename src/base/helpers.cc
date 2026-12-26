@@ -357,29 +357,7 @@ void replace_string(std::string& str, const std::string& from, const std::string
   }
 }
 
-std::string trim_string(const std::string& str) noexcept {
-  if (str.empty()) {
-    return {};
-  }
-
-  auto start = str.begin();
-
-  while (start != str.end() && std::isspace(static_cast<unsigned char>(*start)) != 0) {
-    ++start;
-  }
-
-  if VUNLIKELY (start == str.end()) {
-    return {};
-  }
-
-  auto end = str.rbegin();
-
-  while (end != str.rend() && std::isspace(static_cast<unsigned char>(*end)) != 0) {
-    ++end;
-  }
-
-  return std::string(start, end.base());
-}
+std::string trim_string(const std::string& str) noexcept { return std::string(trim_string_view(str)); }
 
 std::string_view trim_string_view(std::string_view str) noexcept {
   if (str.empty()) {
@@ -776,6 +754,29 @@ std::vector<std::string_view> split_any_view(std::string_view str, std::string_v
   }
 
   return result;
+}
+
+std::vector<std::string> split_filters(const std::string& filter_str) noexcept {
+  auto filters = split_any(filter_str);
+
+  for (auto& filter : filters) {
+    for (auto& c : filter) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+  }
+
+  return filters;
+}
+
+bool matches_filter(std::string_view text, const std::vector<std::string>& filters) noexcept {
+  return std::any_of(filters.begin(), filters.end(), [text](const std::string& filter) {
+    if VUNLIKELY (filter.empty()) {
+      return false;
+    }
+
+    return std::search(text.begin(), text.end(), filter.begin(), filter.end(),
+                       [](unsigned char lhs, unsigned char rhs) { return std::tolower(lhs) == rhs; }) != text.end();
+  });
 }
 
 std::string escape_field(std::string_view value) noexcept {

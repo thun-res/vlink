@@ -506,6 +506,8 @@ while (!dt.has_expired()) { process_events(); }
 | `shutdown()` | 关闭 |
 | `is_in_work_thread()` | 判断是否在工作线程，防死锁 |
 
+单工作线程池的队列已满时，唯一的工作线程向本池阻塞投递会被拒绝。`kBlockStrategy` 下的 `post_task` 返回 `false`，`post_task_handle` 返回状态为 `kRejected` 的句柄，显式指定 `TaskOverflowPolicy::kBlock` 时也一样。多工作线程池仍会等待空位，应避免所有工作线程同时阻塞在向本池投递的操作上。
+
 ```cpp
 #include <vlink/base/thread_pool.h>
 
@@ -1187,7 +1189,7 @@ vlink::Co::Task<void> orchestrate(vlink::MessageLoop& loop) {
 | `FastStream` | `base/fast_stream.h` | 高性能输出流；`push()` 提供 Logger 使用的无 locale 快速拼接 |
 | `TerminalStream` | `base/terminal_stream.h` | CLI 使用的线程安全、TTY 感知带缓冲 stdout 单例 |
 | `Utils` | `base/utils.h` | 进程/线程/网络/信号等跨平台工具函数 |
-| `Helpers` | `base/helpers.h` | 字符串/数字/哈希/转义等无状态工具 |
+| `Helpers` | `base/helpers.h` | 字符串、数字、哈希、转义等工具。`split_filters()` 拆词并转小写，`matches_filter()` 按子串匹配并忽略空词 |
 | `Quantize` | `base/quantize.h` | 线性量化/反量化（紧凑容器复用） |
 | `Uint128` | `base/uint128.h` | 可移植 128 位无符号整数 |
 | `CachedTimestamp` | `base/cached_timestamp.h` | 缓存格式化时间戳；`get_at` 支持指定时间，返回视图有效至下次更新（Logger 内部使用） |

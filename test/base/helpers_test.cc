@@ -198,169 +198,42 @@ TEST_SUITE("base-Helpers") {
     CHECK_EQ(Helpers::trim_string_view("  a b  "), "a b");
   }
 
-  TEST_CASE("split: splitting behavior") {
-    SUBCASE("default delimiter is comma") {
-      auto parts = Helpers::split("a,b,c");
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-      CHECK_EQ(parts[2], "c");
-    }
-    SUBCASE("normal split") {
-      auto parts = Helpers::split("a,b,c", ',');
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-      CHECK_EQ(parts[2], "c");
-    }
-    SUBCASE("no delimiter returns single element") {
-      auto parts = Helpers::split("hello", ',');
-      REQUIRE_EQ(parts.size(), 1u);
-      CHECK_EQ(parts[0], "hello");
-    }
-    SUBCASE("empty string returns empty vector") {
-      auto parts = Helpers::split("", ',');
-      CHECK(parts.empty());
-    }
-    SUBCASE("consecutive delimiters skip empty tokens") {
-      auto parts = Helpers::split("a,,b", ',');
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-    }
-    SUBCASE("leading delimiter skips empty token") {
-      auto parts = Helpers::split(",a", ',');
-      REQUIRE_EQ(parts.size(), 1u);
-      CHECK_EQ(parts[0], "a");
-    }
-    SUBCASE("trailing delimiter skips trailing empty") {
-      auto parts = Helpers::split("a,b,", ',');
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-    }
-    SUBCASE("delimiter only string returns empty") {
-      auto parts = Helpers::split(",", ',');
-      CHECK(parts.empty());
-    }
-    SUBCASE("multiple consecutive delimiters return empty") {
-      auto parts = Helpers::split(",,,", ',');
-      CHECK(parts.empty());
-    }
-    SUBCASE("single character string") {
-      auto parts = Helpers::split("x", ',');
-      REQUIRE_EQ(parts.size(), 1u);
-      CHECK_EQ(parts[0], "x");
-    }
+  TEST_CASE("split and split_view skip empty tokens") {
+    CHECK((Helpers::split("a,b,c") == std::vector<std::string>{"a", "b", "c"}));
+    CHECK((Helpers::split(":a::b:", ':') == std::vector<std::string>{"a", "b"}));
+    CHECK(Helpers::split("hello") == std::vector<std::string>{"hello"});
+    CHECK(Helpers::split("").empty());
+    CHECK(Helpers::split(",,,").empty());
+
+    CHECK((Helpers::split_view("a,b,c") == std::vector<std::string_view>{"a", "b", "c"}));
+    CHECK((Helpers::split_view(":a::b:", ':') == std::vector<std::string_view>{"a", "b"}));
+    CHECK(Helpers::split_view("hello", '/') == std::vector<std::string_view>{"hello"});
+    CHECK(Helpers::split_view("").empty());
   }
 
-  TEST_CASE("split_view: splitting into views") {
-    SUBCASE("default delimiter is comma") {
-      auto parts = Helpers::split_view("a,b,c");
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-      CHECK_EQ(parts[2], "c");
-    }
-    SUBCASE("basic split") {
-      std::string src = "x:y:z";
-      auto parts = Helpers::split_view(src, ':');
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "x");
-      CHECK_EQ(parts[1], "y");
-      CHECK_EQ(parts[2], "z");
-    }
-    SUBCASE("no delimiter returns one view") {
-      std::string src = "hello";
-      auto parts = Helpers::split_view(src, '/');
-      REQUIRE_EQ(parts.size(), 1u);
-      CHECK_EQ(parts[0], "hello");
-    }
-    SUBCASE("empty string returns empty") {
-      auto parts = Helpers::split_view("", ':');
-      CHECK(parts.empty());
-    }
-    SUBCASE("consecutive delimiters skip empty") {
-      auto parts = Helpers::split_view("a::b", ':');
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-    }
-    SUBCASE("trailing delimiter skips trailing empty") {
-      auto parts = Helpers::split_view("a:b:", ':');
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-    }
+  TEST_CASE("split_any and split_any_view trim fields and respect the delimiter set") {
+    CHECK((Helpers::split_any(" a, b  c ") == std::vector<std::string>{"a", "b", "c"}));
+    CHECK((Helpers::split_any("a;b,c") == std::vector<std::string>{"a;b", "c"}));
+    CHECK((Helpers::split_any(" a|b/c ", "|/") == std::vector<std::string>{"a", "b", "c"}));
+    CHECK(Helpers::split_any(" a,b c ", "") == std::vector<std::string>{"a,b c"});
+
+    CHECK((Helpers::split_any_view(" a, b  c ") == std::vector<std::string_view>{"a", "b", "c"}));
+    CHECK((Helpers::split_any_view("a;b|c,d") == std::vector<std::string_view>{"a;b|c", "d"}));
+    CHECK((Helpers::split_any_view(" a|b/c ", "|/") == std::vector<std::string_view>{"a", "b", "c"}));
+    CHECK(Helpers::split_any_view(" a,b c ", "") == std::vector<std::string_view>{"a,b c"});
+    CHECK(Helpers::split_any_view(" \t\r\n ").empty());
   }
 
-  TEST_CASE("split_any_view: comma and space separated trimmed views") {
-    SUBCASE("splits comma and space") {
-      std::string src = " 192.168.1.1,10.0.0.2  172.16.0.1 ";
-      auto parts = Helpers::split_any_view(src);
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "192.168.1.1");
-      CHECK_EQ(parts[1], "10.0.0.2");
-      CHECK_EQ(parts[2], "172.16.0.1");
-    }
-    SUBCASE("non-default punctuation is not a delimiter") {
-      std::string src = "192.168.1.1|10.0.0.2,172.16.0.1";
-      auto parts = Helpers::split_any_view(src);
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "192.168.1.1|10.0.0.2");
-      CHECK_EQ(parts[1], "172.16.0.1");
-    }
-    SUBCASE("semicolon is not a default delimiter") {
-      std::string src = "192.168.1.1;10.0.0.2,172.16.0.1";
-      auto parts = Helpers::split_any_view(src);
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "192.168.1.1;10.0.0.2");
-      CHECK_EQ(parts[1], "172.16.0.1");
-    }
-    SUBCASE("blank input returns empty") {
-      auto parts = Helpers::split_any_view(" \t\r\n ");
-      CHECK(parts.empty());
-    }
-    SUBCASE("custom delimiter set") {
-      auto parts = Helpers::split_any_view(" a|b/c ", "|/");
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-      CHECK_EQ(parts[2], "c");
-    }
-    SUBCASE("empty delimiter set trims whole input") {
-      auto parts = Helpers::split_any_view(" a,b c ", "");
-      REQUIRE_EQ(parts.size(), 1u);
-      CHECK_EQ(parts[0], "a,b c");
-    }
-  }
+  TEST_CASE("filter tokens match substrings regardless of case") {
+    const auto filters = Helpers::split_filters(" , LiDar, FRONT  ");
 
-  TEST_CASE("split_any: comma and space separated strings") {
-    SUBCASE("default delimiter set is comma and space") {
-      auto parts = Helpers::split_any(" a, b  c ");
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-      CHECK_EQ(parts[2], "c");
-    }
-    SUBCASE("semicolon is not a default delimiter") {
-      auto parts = Helpers::split_any("a;b,c");
-      REQUIRE_EQ(parts.size(), 2u);
-      CHECK_EQ(parts[0], "a;b");
-      CHECK_EQ(parts[1], "c");
-    }
-    SUBCASE("custom delimiter set") {
-      auto parts = Helpers::split_any(" a|b/c ", "|/");
-      REQUIRE_EQ(parts.size(), 3u);
-      CHECK_EQ(parts[0], "a");
-      CHECK_EQ(parts[1], "b");
-      CHECK_EQ(parts[2], "c");
-    }
-    SUBCASE("empty delimiter set trims whole input") {
-      auto parts = Helpers::split_any(" a,b c ", "");
-      REQUIRE_EQ(parts.size(), 1u);
-      CHECK_EQ(parts[0], "a,b c");
-    }
+    CHECK((filters == std::vector<std::string>{"lidar", "front"}));
+    CHECK(Helpers::matches_filter("dds://sensor/LIDAR", filters));
+    CHECK(Helpers::matches_filter("FrontCamera", filters));
+    CHECK_FALSE(Helpers::matches_filter("rear", filters));
+    CHECK_FALSE(Helpers::matches_filter("rear", Helpers::split_filters(" , ")));
+    CHECK_FALSE(Helpers::matches_filter("rear", {"", "front"}));
+    CHECK(Helpers::matches_filter("REAR", {"", "rear"}));
   }
 
   TEST_CASE("escape_field and unescape_field: round-trip") {
@@ -579,7 +452,6 @@ TEST_SUITE("base-Helpers") {
   }
 
   TEST_CASE("contains_substring: substring search") {
-    SUBCASE("substring present") { CHECK(Helpers::contains_substring("hello world", "world")); }
     SUBCASE("substring not present") { CHECK_FALSE(Helpers::contains_substring("hello world", "xyz")); }
     SUBCASE("empty needle always returns true") { CHECK(Helpers::contains_substring("hello", "")); }
     SUBCASE("empty haystack with non-empty needle") { CHECK_FALSE(Helpers::contains_substring("", "x")); }

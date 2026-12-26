@@ -25,7 +25,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -238,11 +237,7 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
   }
 
   int64_t max_post = 0;
-  std::vector<std::string> filter_list = Helpers::split_any(request.filter_str);
-
-  for (auto& filter : filter_list) {
-    std::transform(filter.begin(), filter.end(), filter.begin(), [](unsigned char c) { return std::tolower(c); });
-  }
+  const auto filter_list = Helpers::split_filters(request.filter_str);
 
   {
     std::shared_lock map_lock(impl_->url_buffer_mtx);
@@ -258,27 +253,8 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
         continue;
       }
 
-      if (!filter_list.empty()) {
-        bool skip = request.black_mode ? false : true;
-
-        std::string left_str = entry.second->url;
-        std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
-
-        for (const auto& filter : filter_list) {
-          if (filter.empty()) {
-            continue;
-          }
-
-          if (left_str.find(filter) != std::string::npos) {
-            skip = request.black_mode ? true : false;
-            break;
-          }
-        }
-
-        if (skip) {
-          continue;
-        }
+      if (!filter_list.empty() && Helpers::matches_filter(entry.second->url, filter_list) == request.black_mode) {
+        continue;
       }
 
       entry.second->frozen = true;

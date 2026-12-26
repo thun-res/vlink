@@ -31,7 +31,6 @@
  * | @c use_long_repeated       | Expand scalar/string/enum vectors across multiple lines          |
  * | @c print_time_string       | Render @c long / @c ulong fields named "time" as date strings    |
  * | @c print_hex_string        | Render integer fields as hexadecimal                             |
- * | @c print_enum_string       | Resolve enum values to identifiers                               |
  * | @c filter_list             | Pre-lowercased whitelist/blacklist of field names (@c black_mode)|
  *
  * The upstream Google copyright header above is preserved verbatim per third-party-code
@@ -50,7 +49,6 @@
 #include <flatbuffers/util.h>
 
 #include <algorithm>
-#include <cctype>
 
 //
 #include <vlink/base/helpers.h>
@@ -74,11 +72,9 @@ struct PrintTag<const void*> {
 struct JsonPrinter {
   inline static bool ignore_array{false};
   inline static bool ignore_string{false};
-  inline static bool ignore_default{false};
   inline static bool use_long_repeated{true};
   inline static bool print_time_string{false};
   inline static bool print_hex_string{false};
-  inline static bool print_enum_string{false};
   inline static bool black_mode{false};
   inline static std::vector<std::string>* filter_list{nullptr};
 
@@ -423,29 +419,11 @@ struct JsonPrinter {
           (opts.output_default_scalars_in_json || fd.key) && IsScalar(fd.value.type.base_type) && !fd.deprecated;
 
       if (is_present || output_anyway) {
-        if (indent <= 0 && filter_list && !filter_list->empty()) {
-          bool skip = !black_mode;
-
-          std::string left_str = fd.name;
-          std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-          for (const auto& f : *filter_list) {
-            if (f.empty()) {
-              continue;
-            }
-
-            if (left_str.find(f) != std::string::npos) {
-              skip = black_mode;
-              break;
-            }
-          }
-
-          if (skip) {
-            prev_val = struct_def.fixed ? reinterpret_cast<const uint8_t*>(table) + fd.value.offset
-                                        : table->GetAddressOf(fd.value.offset);
-            continue;
-          }
+        if (indent <= 0 && filter_list && !filter_list->empty() &&
+            vlink::Helpers::matches_filter(fd.name, *filter_list) == black_mode) {
+          prev_val = struct_def.fixed ? reinterpret_cast<const uint8_t*>(table) + fd.value.offset
+                                      : table->GetAddressOf(fd.value.offset);
+          continue;
         }
 
         if (ignore_string &&
