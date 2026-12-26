@@ -63,8 +63,10 @@ int main() {
   // serialized and pushed onto the wire regardless. Useful for diagnostic
   // beacons or to keep recordings populated when consumers are absent.
   SensorReading forced{0, -1.0};
-  VLOG_I("[pub] normal publish (no subs): ", pub.publish(forced));
-  VLOG_I("[pub] forced publish (no subs): ", pub.publish(forced, true));
+  const bool normal_ok = pub.publish(forced);
+  VLOG_I("[pub] normal publish (no subs): ", normal_ok);
+  const bool forced_ok = pub.publish(forced, true);
+  VLOG_I("[pub] forced publish (no subs): ", forced_ok);
 
   // Fan-out: multiple subscribers on the same URL each receive every sample.
   // Atomic counters because each listen() callback runs on the loop thread
@@ -97,7 +99,8 @@ int main() {
   });
 
   // Bounded handshake: poll for at least one subscriber, time out at 2s.
-  VLOG_I("[pub] wait_for_subscribers: ", pub.wait_for_subscribers(2000ms));
+  const bool matched = pub.wait_for_subscribers(2000ms);
+  VLOG_I("[pub] wait_for_subscribers: ", matched);
 
   for (int i = 1; i <= 5; ++i) {
     pub.publish({i, 10.0 + i * 0.1});

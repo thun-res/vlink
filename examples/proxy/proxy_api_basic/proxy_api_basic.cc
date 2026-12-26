@@ -104,15 +104,10 @@ int main() {
   // may be invoked at any time.
   api.async_run();
 
-  // Section: ask the server to enter "stream me all topic info" mode. The
-  // token handshake happens transparently inside send_control: ProxyAPI
-  // presents its session token, the server validates it is still the active
-  // controller, and only then changes mode. With the default async=true, the
-  // return value only reports whether the task was accepted by the local
-  // event loop; use async=false when the server's synchronous result is needed.
   vlink::ProxyAPI::Control ctrl;
   ctrl.mode = vlink::ProxyAPI::kObserveAll;
-  VLOG_I("send_control(kObserveAll) returned: ", api.send_control(ctrl));
+  const bool queued = api.send_control(ctrl);
+  VLOG_I("send_control(kObserveAll) returned: ", queued);
 
   // Section: introspection getters. current_mode reflects the most recent mode
   // passed to send_control(), even before an asynchronous server reply.

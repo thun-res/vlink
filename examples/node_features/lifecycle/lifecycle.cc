@@ -75,7 +75,8 @@ int main() {
 
     pub.init();
     VLOG_I("deferred after init: has_inited=", pub.has_inited());
-    VLOG_I("publish returned: ", pub.publish("Hello from deferred node"));
+    const bool published = pub.publish("Hello from deferred node");
+    VLOG_I("publish returned: ", published);
   }
 
   // Section: explicit deinit / re-init. After deinit(), publish() should
@@ -84,7 +85,8 @@ int main() {
   {
     vlink::Publisher<std::string> pub("dds://lifecycle/deinit_demo");
     pub.deinit();
-    VLOG_I("after deinit: has_inited=", pub.has_inited(), " publish=", pub.publish("should fail"));
+    const bool published = pub.publish("should fail");
+    VLOG_I("after deinit: has_inited=", pub.has_inited(), " publish=", published);
     pub.init();
     VLOG_I("after re-init: has_inited=", pub.has_inited());
   }

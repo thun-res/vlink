@@ -92,7 +92,8 @@ int main() {
 
   vlink::Client<MathRequest, MathResponse> client(kUrl);
   // Bounded discovery handshake before the first call.
-  VLOG_I("[client] wait_for_connected: ", client.wait_for_connected(2000ms));
+  const bool connected = client.wait_for_connected(2000ms);
+  VLOG_I("[client] wait_for_connected: ", connected);
   VLOG_I("[client] is_connected: ", client.is_connected());
 
   // Mode 1: invoke(req, resp&) -- response via output parameter, bool ok.
