@@ -66,7 +66,7 @@ test/
 ├── launcher/          # Launcher 编排、调度器、组件与 CLI 集成测试
 ├── transports/        # 各后端 *Transport 单元测试
 ├── zerocopy/          # CameraFrame/PointCloud 等零拷贝容器
-└── idl/               # 测试用 .proto / .fbs / .idl
+└── idl/               # 测试用 .proto / .fbs
 ```
 
 ---

@@ -85,41 +85,17 @@ TEST_SUITE("transports-DdsTransport") {
     CHECK_EQ(transport.qos_ext.at("sub"), "sub_profile");
   }
 
-  TEST_CASE("operator== holds when all fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     DdsTransport a("topic", 1, 5, "q");
     DdsTransport b("topic", 1, 5, "q");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing topic") {
-    DdsTransport a("topic_a", 0, 0);
-    DdsTransport b("topic_b", 0, 0);
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    DdsTransport a("topic", 0, 0);
-    DdsTransport b("topic", 1, 0);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing depth") {
-    DdsTransport a("topic", 0, 1);
-    DdsTransport b("topic", 0, 2);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing qos name") {
-    DdsTransport a("topic", 0, 0, "qos_a");
-    DdsTransport b("topic", 0, 0, "qos_b");
-
-    CHECK(a != b);
+    CHECK(a != DdsTransport("other", 1, 5, "q"));
+    CHECK(a != DdsTransport("topic", 3, 5, "q"));
+    CHECK(a != DdsTransport("topic", 1, 6, "q"));
+    CHECK(a != DdsTransport("topic", 1, 5, "other"));
   }
 
   TEST_CASE("operator!= detects differing qos_ext") {

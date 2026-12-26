@@ -54,11 +54,6 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
   std::shared_ptr<vlink::DiscoveryViewer> discovery_viewer;
   std::shared_ptr<ParserLoop> parser_loop;
-  std::shared_ptr<google::protobuf::compiler::DiskSourceTree> source_tree;
-  std::shared_ptr<google::protobuf::compiler::Importer> importer;
-  std::shared_ptr<google::protobuf::DynamicMessageFactory> factory;
-  std::optional<std::shared_ptr<RawSub>> raw_sub;
-  std::optional<std::shared_ptr<RawGetter>> raw_getter;
 
   if VUNLIKELY (url.empty()) {
     std::cerr << "Url is empty." << std::endl;
@@ -127,11 +122,6 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     if VUNLIKELY (discovery_viewer->is_ready_to_quit() || has_quit.load(std::memory_order_relaxed)) {
       has_quit = true;
 
-      raw_sub.reset();
-      raw_getter.reset();
-      factory.reset();
-      importer.reset();
-      source_tree.reset();
       discovery_viewer.reset();
       parser_loop.reset();
 
@@ -184,20 +174,14 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
   if VUNLIKELY (discovery_viewer && discovery_viewer->is_ready_to_quit()) {
     has_quit = true;
 
-    raw_sub.reset();
-    raw_getter.reset();
-    factory.reset();
-    importer.reset();
-    source_tree.reset();
     discovery_viewer.reset();
     parser_loop.reset();
 
     return 0;
   }
 
-  filter_list = vlink::Helpers::split_any(filter);
+  filter_list = vlink::Helpers::split_filters(filter);
 
-  std::unique_ptr<google::protobuf::Message> root_msg;
   const bool is_blob_type = target_schema_type == vlink::SchemaType::kRaw && use_blob_encoding;
   const bool is_text_type =
       !is_blob_type && (target_schema_type == vlink::SchemaType::kRaw || is_text_ser_type(target_ser));
@@ -218,96 +202,16 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     return -1;
   }
 
-  if (target_schema_type == vlink::SchemaType::kZeroCopy) {
-    is_proto_type = false;
-  } else if (target_schema_type == vlink::SchemaType::kRaw) {
-    is_proto_type = false;
-  } else if (target_schema_type == vlink::SchemaType::kProtobuf) {
-    is_proto_type = true;
+  std::optional<ProtoMessage> proto;
 
-    factory = std::make_shared<google::protobuf::DynamicMessageFactory>();
-    source_tree = std::make_shared<google::protobuf::compiler::DiskSourceTree>();
-    importer = std::make_shared<google::protobuf::compiler::Importer>(source_tree.get(), nullptr);
-    google::protobuf::Descriptor* descriptor = nullptr;
+  if (target_schema_type == vlink::SchemaType::kProtobuf) {
+    const int result = proto.emplace().load(proto_dir, target_ser);
 
-    auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
-
-    if (schema_interface) {
-      descriptor = static_cast<google::protobuf::Descriptor*>(schema_interface->search_protobuf_descriptor(target_ser));
-    } else {
-      if VUNLIKELY (proto_dir.empty()) {
-        std::cerr << "Must set proto dir [-d], set env 'VLINK_PROTO_DIR', run 'vlink-eproto import <dir>', or load "
-                     "VLINK_SCHEMA_PLUGIN."
-                  << std::endl;
-        has_quit = true;
-        return 1;
-      }
-
-      bool has_import = false;
-
-      try {
-#ifdef _WIN32
-        auto proto_path = std::filesystem::path(vlink::Helpers::string_to_wstring(proto_dir));
-#else
-        auto proto_path = std::filesystem::path(proto_dir);
-#endif
-
-        if VUNLIKELY (!std::filesystem::exists(proto_path)) {
-          std::cerr << "Proto dir does not exist." << std::endl;
-          has_quit = true;
-          return -1;
-        }
-
-        if VUNLIKELY (!std::filesystem::is_directory(proto_path)) {
-          std::cerr << "Proto dir is not a directory." << std::endl;
-          has_quit = true;
-          return -1;
-        }
-
-#ifdef _WIN32
-        source_tree->MapPath("", vlink::Helpers::path_to_string(proto_path));
-#else
-        source_tree->MapPath("", proto_path.string());
-#endif
-
-        import_protos(importer.get(), proto_path, proto_path, has_import);
-      } catch (std::filesystem::filesystem_error& e) {
-        std::cerr << e.what() << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      if VUNLIKELY (!has_import) {
-        std::cerr << "Import proto dir failed." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      auto* des_pool = const_cast<google::protobuf::DescriptorPool*>(importer->pool());
-
-      if VUNLIKELY (!des_pool) {
-        std::cerr << "Cannot find proto." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      descriptor = const_cast<google::protobuf::Descriptor*>(des_pool->FindMessageTypeByName(target_ser));
-    }
-
-    if VUNLIKELY (!descriptor) {
-      std::cerr << "Cannot find ser." << std::endl;
+    if VUNLIKELY (result != 0) {
       has_quit = true;
-      return -1;
+      return result;
     }
-
-    root_msg.reset(factory->GetPrototype(descriptor)->New());
-
-    if VUNLIKELY (!root_msg) {
-      std::cerr << "Create root msg failed." << std::endl;
-      has_quit = true;
-      return -1;
-    }
-  } else {
+  } else if (!is_zerocopy_type && target_schema_type != vlink::SchemaType::kRaw) {
     std::cerr << "Unsupported schema_type for eproto sub: " << static_cast<int>(target_schema_type) << std::endl;
     has_quit = true;
     return -1;
@@ -401,7 +305,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
                           &current_str, &current_line, &has_new_data, &is_url_title_with_dot, &redraw_url_title,
                           &mark_url_title_rendered, &should_redraw_url_title, &discovery_viewer, &parser_loop,
                           &quit_function, &parse_ret, is_text_type, is_blob_type, use_json_format,
-                          root_msg = root_msg.get()]() {
+                          root_msg = proto ? proto->message.get() : nullptr]() {
     auto target_terminal_size = get_terminal_size();
     bool show_data_dot = has_new_data.exchange(false);
     const bool terminal_size_changed = terminal_size != target_terminal_size;
@@ -461,12 +365,8 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
       render_bytes = current_bytes;
     }
 
-    if (is_proto_type) {
+    if (root_msg) {
       {
-        if VUNLIKELY (!root_msg) {
-          return;
-        }
-
         const uint8_t* raw_ptr = render_bytes ? render_bytes->data() : nullptr;
         const size_t raw_size = render_bytes ? render_bytes->size() : 0;
 
@@ -508,45 +408,9 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
         for (int i = 0; i < descriptor->field_count(); ++i) {
           const google::protobuf::FieldDescriptor* field = descriptor->field(i);
 
-          if (!filter_list.empty()) {
-            bool skip = black_mode ? false : true;
-
-#if GOOGLE_PROTOBUF_VERSION >= 6030000
-            std::string left_str = std::string(field->name());
-#else
-            std::string left_str = field->name();
-#endif
-            std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            for (const auto& f : filter_list) {
-              if (f.empty()) {
-                continue;
-              }
-
-              std::string right_str = f;
-              std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-              if (left_str.find(right_str) != std::string::npos) {
-                skip = black_mode ? true : false;
-                break;
-              }
-            }
-
-            if (skip) {
-              reflection->ClearField(root_msg, field);
-            }
-          }
-
-          if (field->type() == google::protobuf::FieldDescriptor::TYPE_BYTES) {
-            reflection->ClearField(root_msg, field);
-          }
-
-          if (ignore_string && field->type() == google::protobuf::FieldDescriptor::TYPE_STRING) {
-            reflection->ClearField(root_msg, field);
-          }
-
-          if (ignore_array && field->is_repeated()) {
+          if (field->type() == google::protobuf::FieldDescriptor::TYPE_BYTES ||
+              (ignore_string && field->type() == google::protobuf::FieldDescriptor::TYPE_STRING) ||
+              (ignore_array && field->is_repeated()) || !field_name_passes_filter(field)) {
             reflection->ClearField(root_msg, field);
           }
         }
@@ -582,10 +446,6 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
           if (per_line >= 10) {
             per_line = (per_line / 10) * 10;
-          }
-
-          if (per_line <= 0) {
-            per_line = 10;
           }
 
           const size_t per_rows = local_bytes.empty() ? 0
@@ -732,7 +592,7 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
 
       VLINK_TERM_OUT.flush();
     } else {
-      if (is_proto_type) {
+      if (root_msg) {
         if (use_json_format) {
 #ifdef VLINK_HAS_PROTOBUF_JSON_UTIL
           std::string json_error;
@@ -1063,33 +923,43 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     }
   };
 
-  bool should_use_getter = use_getter || (!has_explicit_ser && ((target_type & vlink::kSetter) != 0));
+  std::optional<RawSub> raw_sub;
+  std::optional<RawGetter> raw_getter;
+  const bool should_use_getter = use_getter || (!has_explicit_ser && ((target_type & vlink::kSetter) != 0));
+
+  bool listening = false;
 
   try {
     if (should_use_getter) {
-      raw_getter.emplace(std::make_shared<RawGetter>(url, vlink::InitType::kWithoutInit));
+      raw_getter.emplace(url, vlink::InitType::kWithoutInit);
 
       if (native_mode) {
-        (*raw_getter)->set_property("dds.ip", native_ip);
+        raw_getter->set_property("dds.ip", native_ip);
       }
 
-      (*raw_getter)->set_ser_type(target_ser, target_schema_type);
-      (*raw_getter)->init();
-      (*raw_getter)->listen(listen_bytes_function);
+      raw_getter->set_ser_type(target_ser, target_schema_type);
+      listening = raw_getter->listen(listen_bytes_function) && raw_getter->init();
     } else {
-      raw_sub.emplace(std::make_shared<RawSub>(url, vlink::InitType::kWithoutInit));
+      raw_sub.emplace(url, vlink::InitType::kWithoutInit);
 
       if (native_mode) {
-        (*raw_sub)->set_property("dds.ip", native_ip);
+        raw_sub->set_property("dds.ip", native_ip);
       }
 
-      (*raw_sub)->set_ser_type(target_ser, target_schema_type);
-      (*raw_sub)->init();
-      (*raw_sub)->listen(listen_bytes_function);
+      raw_sub->set_ser_type(target_ser, target_schema_type);
+      listening = raw_sub->init() && raw_sub->listen(listen_bytes_function);
     }
-  } catch (vlink::Exception::RuntimeError& e) {
+
+    if VUNLIKELY (!listening) {
+      std::cerr << "Failed to subscribe." << std::endl;
+    }
+  } catch (const vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;
-    has_quit = true;
+  }
+
+  if VUNLIKELY (!listening) {
+    quit_function(0);
+    parser_loop->wait_for_quit();
     return -1;
   }
 
@@ -1313,13 +1183,8 @@ int start_eproto_sub(const std::string& url, const std::string& proto_dir, const
     VLINK_TERM_OUT.flush();
   }
 
-  root_msg.reset();
-
   raw_sub.reset();
   raw_getter.reset();
-  factory.reset();
-  importer.reset();
-  source_tree.reset();
   discovery_viewer.reset();
   parser_loop.reset();
 

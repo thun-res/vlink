@@ -66,48 +66,17 @@ TEST_SUITE("transports-DdscTransport") {
     CHECK_EQ(transport.qos, "cyclone_profile");
   }
 
-  TEST_CASE("operator== holds when all fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     DdscTransport a("topic", 2, 4, "q");
     DdscTransport b("topic", 2, 4, "q");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing topic") {
-    DdscTransport a("topic_a");
-    DdscTransport b("topic_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    DdscTransport a("topic", 0, 0);
-    DdscTransport b("topic", 1, 0);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing depth") {
-    DdscTransport a("topic", 0, 1);
-    DdscTransport b("topic", 0, 2);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing qos name") {
-    DdscTransport a("topic", 0, 0, "qos_a");
-    DdscTransport b("topic", 0, 0, "qos_b");
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    DdscTransport a("topic", 1, 5, "qos");
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
+    CHECK(a != DdscTransport("other", 2, 4, "q"));
+    CHECK(a != DdscTransport("topic", 3, 4, "q"));
+    CHECK(a != DdscTransport("topic", 2, 6, "q"));
+    CHECK(a != DdscTransport("topic", 2, 4, "other"));
   }
 
   TEST_CASE("get_transport_type returns kDdsc") {

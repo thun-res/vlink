@@ -39,10 +39,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
   }
 
   std::shared_ptr<vlink::DiscoveryViewer> discovery_viewer;
-  std::shared_ptr<google::protobuf::compiler::DiskSourceTree> source_tree;
-  std::shared_ptr<google::protobuf::compiler::Importer> importer;
-  std::shared_ptr<google::protobuf::DynamicMessageFactory> factory;
-  std::shared_ptr<RawPub> raw_pub;
+  std::optional<RawPub> raw_pub;
 
   if (interval < 0) {
     interval = 0;
@@ -55,7 +52,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
   }
 
   try {
-    raw_pub = std::make_shared<RawPub>(url, vlink::InitType::kWithoutInit);
+    raw_pub.emplace(url, vlink::InitType::kWithoutInit);
   } catch (vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;
     has_quit = true;
@@ -111,9 +108,6 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
       has_quit = true;
 
       raw_pub.reset();
-      factory.reset();
-      importer.reset();
-      source_tree.reset();
       discovery_viewer.reset();
 
       return 0;
@@ -159,9 +153,6 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
     has_quit = true;
 
     raw_pub.reset();
-    factory.reset();
-    importer.reset();
-    source_tree.reset();
     discovery_viewer.reset();
 
     return 0;
@@ -211,132 +202,46 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
     }
   }
 
-  factory = std::make_shared<google::protobuf::DynamicMessageFactory>();
-  source_tree = std::make_shared<google::protobuf::compiler::DiskSourceTree>();
-  importer = std::make_shared<google::protobuf::compiler::Importer>(source_tree.get(), nullptr);
-  std::unique_ptr<google::protobuf::Message> root_msg;
   vlink::Bytes raw_data;
 
-  if (is_blob_type) {
-    if (prototxt_file.empty()) {
-      bool ok = false;
-      raw_data = vlink::Bytes::from_user_input(prototxt_content, &ok);
+  if ((is_blob_type || is_text_type) && !prototxt_file.empty()) {
+    std::string payload;
 
-      if VUNLIKELY (!ok) {
-        std::cerr << "Blob content must be hex bytes." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-    } else {
-      std::string blob_payload;
-
-      if VUNLIKELY (!load_text_for_file(prototxt_file, blob_payload)) {
-        std::cerr << "load_text_for_file failed." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      raw_data = vlink::Bytes::from_string(blob_payload);
-    }
-  } else if (is_text_type) {
-    std::string text_payload;
-
-    if (prototxt_file.empty()) {
-      text_payload = prototxt_content;
-    } else if VUNLIKELY (!load_text_for_file(prototxt_file, text_payload)) {
+    if VUNLIKELY (!load_text_for_file(prototxt_file, payload)) {
       std::cerr << "load_text_for_file failed." << std::endl;
       has_quit = true;
       return -1;
     }
 
-    raw_data = vlink::Bytes::from_string(text_payload);
+    raw_data = vlink::Bytes::from_string(payload);
+  } else if (is_blob_type) {
+    bool ok = false;
+    raw_data = vlink::Bytes::from_user_input(prototxt_content, &ok);
+
+    if VUNLIKELY (!ok) {
+      std::cerr << "Blob content must be hex bytes." << std::endl;
+      has_quit = true;
+      return -1;
+    }
+  } else if (is_text_type) {
+    raw_data = vlink::Bytes::from_string(prototxt_content);
   } else {
-    google::protobuf::Descriptor* descriptor = nullptr;
+    ProtoMessage proto;
+    const int result = proto.load(proto_dir, target_ser);
 
-    auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
-
-    if (schema_interface) {
-      descriptor = static_cast<google::protobuf::Descriptor*>(schema_interface->search_protobuf_descriptor(target_ser));
-    } else {
-      if VUNLIKELY (proto_dir.empty()) {
-        std::cerr << "Must set proto dir [-d], set env 'VLINK_PROTO_DIR', run 'vlink-eproto import <dir>', or load "
-                     "VLINK_SCHEMA_PLUGIN."
-                  << std::endl;
-        has_quit = true;
-        return 1;
-      }
-
-      bool has_import = false;
-
-      try {
-#ifdef _WIN32
-        auto proto_path = std::filesystem::path(vlink::Helpers::string_to_wstring(proto_dir));
-#else
-        auto proto_path = std::filesystem::path(proto_dir);
-#endif
-
-        if VUNLIKELY (!std::filesystem::exists(proto_path)) {
-          std::cerr << "Proto dir does not exist." << std::endl;
-          has_quit = true;
-          return -1;
-        }
-
-        if VUNLIKELY (!std::filesystem::is_directory(proto_path)) {
-          std::cerr << "Proto dir is not a directory." << std::endl;
-          has_quit = true;
-          return -1;
-        }
-
-#ifdef _WIN32
-        source_tree->MapPath("", vlink::Helpers::path_to_string(proto_path));
-#else
-        source_tree->MapPath("", proto_path.string());
-#endif
-
-        import_protos(importer.get(), proto_path, proto_path, has_import);
-      } catch (std::filesystem::filesystem_error& e) {
-        std::cerr << e.what() << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      if VUNLIKELY (!has_import) {
-        std::cerr << "Import proto dir failed." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      auto* des_pool = const_cast<google::protobuf::DescriptorPool*>(importer->pool());
-
-      if VUNLIKELY (!des_pool) {
-        std::cerr << "Cannot find proto." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      descriptor = const_cast<google::protobuf::Descriptor*>(des_pool->FindMessageTypeByName(target_ser));
-    }
-
-    if VUNLIKELY (!descriptor) {
-      std::cerr << "Cannot find ser." << std::endl;
+    if VUNLIKELY (result != 0) {
       has_quit = true;
-      return -1;
+      return result;
     }
 
-    root_msg.reset(factory->GetPrototype(descriptor)->New());
-
-    if VUNLIKELY (!root_msg) {
-      std::cerr << "Create root msg failed." << std::endl;
-      has_quit = true;
-      return -1;
-    }
+    auto* root_msg = proto.message.get();
 
     if (use_json_format) {
 #ifdef VLINK_HAS_PROTOBUF_JSON_UTIL
       std::string json_error;
 
       if (prototxt_file.empty()) {
-        if VUNLIKELY (!load_proto_for_json_string(prototxt_content, root_msg.get(), &json_error)) {
+        if VUNLIKELY (!load_proto_for_json_string(prototxt_content, root_msg, &json_error)) {
           std::cerr << "load_proto_for_json_string failed.";
 
           if (!json_error.empty()) {
@@ -348,7 +253,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
           return -1;
         }
       } else {
-        if VUNLIKELY (!load_proto_for_json_file(prototxt_file, root_msg.get(), &json_error)) {
+        if VUNLIKELY (!load_proto_for_json_file(prototxt_file, root_msg, &json_error)) {
           std::cerr << "load_proto_for_json_file failed.";
 
           if (!json_error.empty()) {
@@ -363,13 +268,13 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
 #endif
     } else {
       if (prototxt_file.empty()) {
-        if VUNLIKELY (!load_proto_for_string(prototxt_content, root_msg.get())) {
+        if VUNLIKELY (!load_proto_for_string(prototxt_content, root_msg)) {
           std::cerr << "load_proto_for_string failed." << std::endl;
           has_quit = true;
           return -1;
         }
       } else {
-        if VUNLIKELY (!load_proto_for_file(prototxt_file, root_msg.get())) {
+        if VUNLIKELY (!load_proto_for_file(prototxt_file, root_msg)) {
           std::cerr << "load_proto_for_file failed." << std::endl;
           has_quit = true;
           return -1;
@@ -401,8 +306,13 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
   }
 
   raw_pub->set_ser_type(target_ser, target_schema_type);
+
   try {
-    raw_pub->init();
+    if VUNLIKELY (!raw_pub->init()) {
+      std::cerr << "Failed to initialize publisher." << std::endl;
+      has_quit = true;
+      return -1;
+    }
   } catch (vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;
     has_quit = true;
@@ -421,9 +331,8 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
     }
   });
 
-  if (raw_pub->has_inited()) {
-    raw_pub->wait_for_subscribers(std::chrono::milliseconds(500));
-  }
+  const bool is_dds = raw_pub->get_transport_type() == vlink::TransportType::kDds;
+  raw_pub->wait_for_subscribers(std::chrono::milliseconds(is_dds && times == 1 ? 3000 : 500));
 
   vlink::ElapsedTimer elapsed;
   elapsed.start();
@@ -433,14 +342,14 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
   bool published = false;
 
   for (int64_t i = 0; i < times || times <= 0; ++i) {
-    if (has_quit.load(std::memory_order_relaxed) || !raw_pub->has_inited()) {
+    if (has_quit.load(std::memory_order_relaxed)) {
       break;
     }
 
     if (is_paused) {
       const int64_t pause_begin = elapsed.get();
 
-      while (is_paused && raw_pub->has_inited() && !has_quit) {
+      while (is_paused && !has_quit) {
         if (discovery_viewer) {
           if (discovery_viewer->wait_for_quit(10)) {
             break;
@@ -452,7 +361,7 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
 
       paused_elapsed += std::max<int64_t>(elapsed.get() - pause_begin, 0);
 
-      if (!raw_pub->has_inited() || has_quit || (discovery_viewer && discovery_viewer->is_ready_to_quit())) {
+      if (has_quit || (discovery_viewer && discovery_viewer->is_ready_to_quit())) {
         break;
       }
     }
@@ -491,22 +400,21 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
     discovery_viewer->wait_for_quit();
   }
 
-  const bool failed = times > 0 && !published && !has_quit;
+  const bool completed = times > 0 && !has_quit;
   has_quit = true;
+
+  if (completed && published && is_dds) {
+    raw_pub->set_property("cli.wait_ack", "1");
+  }
 
   vlink::Utils::stop_detect_keyboard();
   // VLINK_TERM_OUT << std::endl;
   VLINK_TERM_OUT.flush();
 
-  root_msg.reset();
-
   raw_pub.reset();
-  factory.reset();
-  importer.reset();
-  source_tree.reset();
   discovery_viewer.reset();
 
-  if (failed) {
+  if (completed && !published) {
     std::cerr << "No messages were published." << std::endl;
     return -1;
   }

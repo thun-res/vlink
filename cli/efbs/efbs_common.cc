@@ -31,7 +31,6 @@
 [[maybe_unused]] std::atomic_bool is_changed{false};
 [[maybe_unused]] std::atomic_bool has_printed{false};
 [[maybe_unused]] std::atomic_bool force_update{false};
-[[maybe_unused]] std::atomic_bool is_fbs_type{false};
 [[maybe_unused]] std::atomic_bool is_out_of_range{false};
 
 [[maybe_unused]] std::atomic_bool black_mode{false};

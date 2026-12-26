@@ -16,12 +16,9 @@ if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
   list(APPEND PROJECT_SRCS launcher/launcher_test.cc launcher/launcher_cli_test.cc launcher/launcher_manifest_test.cc)
 endif()
 add_executable(${PROJECT_NAME} ${PROJECT_HDRS} ${PROJECT_SRCS})
-target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/idl)
 target_link_libraries(${PROJECT_NAME} PRIVATE vlink::vlink vlink::all)
 target_link_libraries(${PROJECT_NAME} PRIVATE thirdparty::doctest thirdparty::json)
-target_compile_definitions(${PROJECT_NAME} PRIVATE ${VLINK_APP_DEFINES})
 target_compile_definitions(${PROJECT_NAME} PRIVATE "DOCTEST_CONFIG_USE_STD_HEADERS")
-target_compile_definitions(${PROJECT_NAME} PRIVATE VLINK_TEST_IDL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/idl")
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_CLANG_TIDY "")
 
 if(MSVC)
@@ -145,6 +142,18 @@ endif()
 
 # requires
 if(TARGET vlink-dds)
+  foreach(_CLI IN ITEMS eproto efbs)
+    if(TARGET vlink-${_CLI})
+      add_dependencies(${PROJECT_NAME} vlink-${_CLI})
+      string(TOUPPER "${_CLI}" _CLI_NAME)
+      set_property(
+        SOURCE dds_test.cc
+        APPEND
+        PROPERTY COMPILE_DEFINITIONS "VLINK_${_CLI_NAME}_BIN=\"$<TARGET_FILE_NAME:vlink-${_CLI}>\""
+      )
+    endif()
+  endforeach()
+
   if(NOT TARGET fastcdr)
     find_package(fastcdr CONFIG QUIET)
   endif()
@@ -162,25 +171,15 @@ if(NOT flatbuffers_FOUND)
   find_package(flatbuffers CONFIG QUIET)
 endif()
 
-set(ENABLE_FASTDDS_GEN_TEST OFF)
-
-# idl(fastdds-gen)
-if(ENABLE_FASTDDS_GEN_TEST AND TARGET vlink-dds)
-  find_program(FASTDDS_GEN_EXECUTABLE NAMES fastddsgen)
-  if(FASTDDS_GEN_EXECUTABLE)
-    file(GLOB IDL_SRCS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/idl/*.idl)
-    vlink_generate_cpp(TARGET sample_gen_fastdds DDS ${IDL_SRCS})
-    target_link_libraries(${PROJECT_NAME} PRIVATE sample_gen_fastdds)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_TEST_SUPPORT_FASTDDS_GEN")
-  endif()
-endif()
-
 if(Protobuf_FOUND)
   file(GLOB IDL_SRCS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/idl/*.proto)
   vlink_generate_cpp(TARGET sample_gen_protobuf PROTO ${IDL_SRCS})
   target_link_libraries(${PROJECT_NAME} PRIVATE sample_gen_protobuf)
   vlink_target_system_includes_from(${PROJECT_NAME} protobuf::libprotobuf)
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_TEST_SUPPORT_PROTOBUF")
+elseif(TARGET vlink-dds AND TARGET vlink-eproto)
+  target_link_libraries(${PROJECT_NAME} PRIVATE protobuf::libprotobuf)
+  vlink_target_system_includes_from(${PROJECT_NAME} protobuf::libprotobuf)
 endif()
 
 if(flatbuffers_FOUND)

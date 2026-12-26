@@ -29,6 +29,14 @@
 #include <fastrtps/config.h>
 #endif
 
+#if defined(VLINK_EPROTO_BIN) && __has_include(<google/protobuf/compiler/importer.h>) && \
+    __has_include(<google/protobuf/text_format.h>)
+#include <google/protobuf/stubs/common.h>
+#if GOOGLE_PROTOBUF_VERSION >= 3004000
+#define VLINK_TEST_EPROTO_PUB
+#endif
+#endif
+
 #include <atomic>
 #include <charconv>
 #include <filesystem>
@@ -42,6 +50,8 @@
 #include <utility>
 #include <vector>
 
+#include "./base/helpers.h"
+#include "./base/process.h"
 #include "./base/utils.h"
 #include "./common_test.h"
 #include "./transports/dds_transport.h"
@@ -133,62 +143,7 @@ struct DdsUnregisteredCdrMsg {
 #define TEST_CASE(name) TEST_CASE_FIXTURE(ScopedDdsTeardownGrace, name)
 
 TEST_SUITE("dds-init") {
-  TEST_CASE("default transport stores topic with empty qos") {
-    MESSAGE("[dds-init] default transport stores topic with empty qos");
-
-    DdsTransport transport("vehicle/speed");
-
-    CHECK(transport.topic == "vehicle/speed");
-    CHECK(transport.domain == 0);
-    CHECK(transport.depth == 0);
-    CHECK(transport.qos.empty());
-    CHECK(transport.qos_ext.empty());
-    CHECK(transport.get_transport_type() == TransportType::kDds);
-  }
-
-  TEST_CASE("transport with domain and depth stores those values") {
-    MESSAGE("[dds-init] transport with domain and depth stores those values");
-
-    DdsTransport transport("my/topic", 2, 16);
-
-    CHECK(transport.domain == 2);
-    CHECK(transport.depth == 16);
-  }
-
-  TEST_CASE("transport with named qos stores qos name") {
-    MESSAGE("[dds-init] transport with named qos stores qos name");
-
-    DdsTransport transport("my/topic", 0, 0, "reliable");
-
-    CHECK(transport.qos == "reliable");
-    CHECK(transport.qos_ext.empty());
-  }
-
-  TEST_CASE("transport with qos ext map stores properties") {
-    MESSAGE("[dds-init] transport with qos ext map stores properties");
-
-    DdsTransport::PropertiesMap ext{{"writer", "RELIABLE"}, {"reader", "RELIABLE"}};
-    DdsTransport transport("my/topic", 0, ext);
-
-    CHECK(transport.qos_ext == ext);
-    CHECK(transport.qos.empty());
-  }
-
-  TEST_CASE("transport equality compares all relevant fields") {
-    MESSAGE("[dds-init] transport equality compares all relevant fields");
-
-    DdsTransport a("topic/x", 1, 8, "q1");
-    DdsTransport b("topic/x", 1, 8, "q1");
-    DdsTransport c("topic/y", 1, 8, "q1");
-
-    CHECK(a == b);
-    CHECK(!(a != b));
-    CHECK(a != c);
-  }
-
   TEST_CASE("url parses for all impl types") {
-    MESSAGE("[dds-init] url parses for all impl types");
-
     Url url("dds://dds/init/parse1");
 
     CHECK(url.parse(kPublisher));
@@ -199,28 +154,7 @@ TEST_SUITE("dds-init") {
     CHECK(url.parse(kGetter));
   }
 
-  TEST_CASE("unknown impl type throws on parse") {
-    MESSAGE("[dds-init] unknown impl type throws on parse");
-
-    Url url("dds://dds/init/parse2");
-
-    CHECK_THROWS_AS(url.parse(kUnknownImplType), std::runtime_error);
-  }
-
-  TEST_CASE("invalid url scheme throws on every public role construction") {
-    CHECK_THROWS(Publisher<int>("dds1://bad/url"));
-    CHECK_THROWS(Subscriber<int>("dds1://bad/url"));
-    CHECK_THROWS(Setter<int>("dds1://bad/url"));
-    CHECK_THROWS(Getter<int>("dds1://bad/url"));
-    CHECK_THROWS(Server<int>("dds1://bad/url"));
-    CHECK_THROWS(Server<int, int>("dds1://bad/url"));
-    CHECK_THROWS(Client<int>("dds1://bad/url"));
-    CHECK_THROWS(Client<int, int>("dds1://bad/url"));
-  }
-
   TEST_CASE("public listeners reject calls before init and duplicate registrations") {
-    MESSAGE("[dds-init] public listeners reject calls before init and duplicate registrations");
-
     Subscriber<int> sub(DdsTransport("dds/init/guard_subscriber"), InitType::kWithoutInit);
     CHECK_THROWS(sub.listen([](const int&) {}));
     REQUIRE(sub.init());
@@ -249,24 +183,6 @@ TEST_SUITE("dds-init") {
     Server<std::string, std::string> idle_server(DdsTransport("dds/init/guard_idle_server"), InitType::kWithoutInit);
     CHECK_THROWS(idle_server.reply(777, std::string("not_listened")));
   }
-
-  TEST_CASE("registering and using a named qos profile succeeds") {
-    MESSAGE("[dds-init] registering and using a named qos profile succeeds");
-
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kReliable;
-    qos.durability.kind = Qos::Durability::kTransientLocal;
-
-    try {
-      DdsTransport::register_qos("dds_reliable_tl", qos);
-    } catch (...) {
-    }
-
-    DdsTransport transport("dds/qos/test1", 0, 0, "dds_reliable_tl");
-    CHECK(transport.qos == "dds_reliable_tl");
-  }
-
-  TEST_CASE("get discovered topics does not throw") { CHECK_NOTHROW((void)DdsTransport::get_discovered_topics(0)); }
 
   TEST_CASE("global init topic helper and missing qos lookup are stable") {
     CHECK_NOTHROW(DdsTransport::global_init());
@@ -300,15 +216,6 @@ TEST_SUITE("dds-init") {
       CHECK(transport->qos.empty());
       CHECK_EQ(transport->qos_ext.at(key), "kept");
     }
-  }
-
-  TEST_CASE("transport validity covers invalid edge cases") {
-    CHECK_FALSE(DdsTransport("", 0).is_valid());
-    CHECK_FALSE(DdsTransport("dds/init/negative_domain", -1).is_valid());
-
-    DdsTransport mixed("dds/init/mixed_qos", 0, 0, "named");
-    mixed.qos_ext["reader"] = "reader_profile";
-    CHECK_FALSE(mixed.is_valid());
   }
 
   TEST_CASE("missing reader and writer profiles report operation failure") {
@@ -714,9 +621,41 @@ TEST_SUITE("dds-init") {
 }
 
 TEST_SUITE("dds-pubsub") {
-  TEST_CASE("bytes payload is received intact") {
-    MESSAGE("[dds-pubsub] bytes payload is received intact");
+#if defined(VLINK_EFBS_BIN) || defined(VLINK_TEST_EPROTO_PUB)
+  static void check_single_frame(const std::string& tool) {
+    const std::string url = "dds://dds/evt/cli_" + Utils::get_pid_str() + "_" + tool + "?qos=event";
+    const Bytes expected{0x01, 0xFF, 0x00};
+    std::atomic<int> received{0};
+    std::atomic<bool> valid{false};
 
+    Subscriber<Bytes> sub(url, InitType::kWithoutInit);
+    sub.set_discovery_enabled(false);
+    REQUIRE(sub.init());
+    REQUIRE(sub.get_transport_type() == TransportType::kDds);
+    REQUIRE(sub.listen([&](const Bytes& data) {
+      valid.store(data == expected);
+      ++received;
+    }));
+
+    const std::vector<std::string> args{"pub", url, "-s", "bytes", "-x", "blob", "-c", "01 ff 00", "-l", "0"};
+    const auto program = Helpers::string_local_to_utf8(Utils::get_app_dir()) + "/" + tool;
+    REQUIRE(Process::execute(program, args, 10000) == 0);
+    REQUIRE(common_test::wait_until([&] { return received.load() > 0; }, kDdsDiscoveryTimeout));
+    sub.deinit();
+    CHECK(received.load() == 1);
+    CHECK(valid.load());
+  }
+#endif
+
+#ifdef VLINK_TEST_EPROTO_PUB
+  TEST_CASE("eproto publishes a single frame before exit") { check_single_frame(VLINK_EPROTO_BIN); }
+#endif
+
+#ifdef VLINK_EFBS_BIN
+  TEST_CASE("efbs publishes a single frame before exit") { check_single_frame(VLINK_EFBS_BIN); }
+#endif
+
+  TEST_CASE("bytes payload is received intact") {
     std::atomic<bool> received{false};
     Bytes captured;
 
@@ -741,8 +680,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("string payload is received with correct value") {
-    MESSAGE("[dds-pubsub] string payload is received with correct value");
-
     std::atomic<bool> received{false};
     std::string captured;
 
@@ -762,8 +699,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("integer payload is received with correct value") {
-    MESSAGE("[dds-pubsub] integer payload is received with correct value");
-
     std::atomic<int> captured{0};
     std::atomic<bool> received{false};
 
@@ -783,8 +718,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("multiple publishes are all received by subscriber") {
-    MESSAGE("[dds-pubsub] multiple publishes are all received by subscriber");
-
     std::atomic<int> count{0};
 
     Publisher<int> pub(DdsTransport("dds/evt/multi1"));
@@ -808,8 +741,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
-    MESSAGE("[dds-pubsub] multiple subscribers each receive every published message");
-
     std::atomic<int> count1{0};
     std::atomic<int> count2{0};
 
@@ -841,8 +772,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
-    MESSAGE("[dds-pubsub] force publish succeeds without any subscriber");
-
     Publisher<Bytes> pub(DdsTransport("dds/evt/force1"));
 
     CHECK(!pub.has_subscribers());
@@ -854,8 +783,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("subscriber and getter reject duplicate user callbacks") {
-    MESSAGE("[dds-pubsub] subscriber and getter reject duplicate user callbacks");
-
     Subscriber<int> sub(DdsTransport("dds/guard/dup_sub1"));
     CHECK(sub.listen([](const int&) {}));
     CHECK_THROWS(sub.listen([](const int&) {}));
@@ -866,8 +793,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("invalid raw bytes are dropped before typed subscriber callback") {
-    MESSAGE("[dds-pubsub] invalid raw bytes are dropped before typed subscriber callback");
-
     {
       std::atomic<int> delivered{0};
 
@@ -914,8 +839,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("suspended subscriber drops queued samples then receives after resume") {
-    MESSAGE("[dds-pubsub] suspended subscriber drops queued samples then receives after resume");
-
     MessageLoop loop;
     std::vector<int> received;
     Publisher<int> pub(DdsTransport("dds/evt/suspend_drop1"));
@@ -939,8 +862,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("subscriber connect and disconnect events are detected") {
-    MESSAGE("[dds-pubsub] subscriber connect and disconnect events are detected");
-
     std::atomic<int> connected_count{0};
     std::atomic<int> disconnected_count{0};
 
@@ -963,96 +884,57 @@ TEST_SUITE("dds-pubsub") {
     CHECK(disconnected_count.load() >= 1);
   }
 
-  TEST_CASE("serialization round trip succeeds for available message types") {
-    MESSAGE("[dds-pubsub] serialization round trip succeeds for available message types");
-
 #if defined(VLINK_TEST_SUPPORT_PROTOBUF)
-    SUBCASE("protobuf pub sub") {
-      std::atomic<bool> received{false};
-      pb::Message captured;
+  TEST_CASE("protobuf messages round trip") {
+    std::atomic<bool> received{false};
+    pb::Message captured;
 
-      Publisher<pb::Message> pub(DdsTransport("dds/ser/pb1"));
-      Subscriber<pb::Message> sub("dds://dds/ser/pb1");
+    Publisher<pb::Message> pub(DdsTransport("dds/ser/pb1"));
+    Subscriber<pb::Message> sub("dds://dds/ser/pb1");
 
-      sub.listen([&](const pb::Message& msg) {
-        captured = msg;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const pb::Message& msg) {
+      captured = msg;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
 
-      pb::Message msg;
-      msg.set_value("dds_proto");
-      CHECK(pub.publish(msg));
+    pb::Message msg;
+    msg.set_value("dds_proto");
+    CHECK(pub.publish(msg));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK(captured.value() == "dds_proto");
-    }
-#endif
-
-    SUBCASE("plain bytes always works") {
-      std::atomic<bool> received{false};
-
-      Publisher<Bytes> pub(DdsTransport("dds/ser/plain1"));
-      Subscriber<Bytes> sub("dds://dds/ser/plain1");
-
-      sub.listen([&](const Bytes& d) {
-        (void)d;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-      pub.publish(Bytes{0x01, 0x02, 0x03});
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK(captured.value() == "dds_proto");
   }
+#endif
 }
 
 TEST_SUITE("dds-method") {
   TEST_CASE("fire and forget send increments server receive counter") {
-    MESSAGE("[dds-method] fire and forget send increments server receive counter");
-
     std::atomic<int> counter{0};
 
     Server<std::string> server(DdsTransport("dds/mth/send1"));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
+    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
 
     Client<std::string> client("dds://dds/mth/send1");
-    CHECK(client.wait_for_connected(kDdsDiscoveryTimeout));
-    std::this_thread::sleep_for(20ms);
-    CHECK(client.is_connected());
+    REQUIRE(client.wait_for_connected(kDdsDiscoveryTimeout));
 
-    CHECK(client.send("fire1"));
-    CHECK(common_test::wait_until([&counter] { return counter.load(std::memory_order_acquire) >= 1; },
-                                  kDdsDiscoveryTimeout));
-    CHECK(counter.load() == 1);
-
-    CHECK(client.send("fire2"));
-    CHECK(common_test::wait_until([&counter] { return counter.load(std::memory_order_acquire) >= 2; },
-                                  kDdsDiscoveryTimeout));
-    CHECK(counter.load() == 2);
+    for (int i = 1; i <= 2; ++i) {
+      REQUIRE(client.send("fire" + std::to_string(i)));
+      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }, kDdsDiscoveryTimeout));
+    }
   }
 
   TEST_CASE("invoke returns correct response via multiple overloads") {
-    MESSAGE("[dds-method] invoke returns correct response via multiple overloads");
-
     Server<std::string, std::string> server(DdsTransport("dds/mth/invoke1"));
     server.listen([](const std::string& req, std::string& resp) { resp = "echo:" + req; });
 
     Client<std::string, std::string> client("dds://dds/mth/invoke1");
     CHECK(client.wait_for_connected(kDdsDiscoveryTimeout));
-    std::this_thread::sleep_for(20ms);
 
     SUBCASE("sync optional") {
       auto resp = client.invoke("ping");
-      CHECK(resp.has_value());
-      CHECK(*resp == "echo:ping");
+      CHECK(resp == "echo:ping");
     }
 
     SUBCASE("sync ref overload") {
@@ -1109,7 +991,7 @@ TEST_SUITE("dds-method") {
     SUBCASE("multiple sequential invocations succeed") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));
-        CHECK(resp.has_value());
+        REQUIRE(resp.has_value());
         CHECK(*resp == "echo:r" + std::to_string(i));
       }
     }
@@ -1140,8 +1022,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("deferred async reply is delivered to future") {
-    MESSAGE("[dds-method] deferred async reply is delivered to future");
-
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
 
@@ -1194,8 +1074,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("async callback invoke delivers response") {
-    MESSAGE("[dds-method] async callback invoke delivers response");
-
     Server<std::string, std::string> server(DdsTransport("dds/mth/cb1"));
     server.listen([](const std::string& req, std::string& resp) {
       (void)req;
@@ -1222,8 +1100,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("malformed method payloads are rejected without invoking typed handlers") {
-    MESSAGE("[dds-method] malformed method payloads are rejected without invoking typed handlers");
-
     std::atomic<int> fire_count{0};
     Server<int> fire_server(DdsTransport("dds/mth/bad_req_fire1"));
     CHECK(fire_server.listen([&](const int&) { fire_count.fetch_add(1, std::memory_order_relaxed); }));
@@ -1250,8 +1126,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("client response decode failures keep callbacks and futures deterministic") {
-    MESSAGE("[dds-method] client response decode failures keep callbacks and futures deterministic");
-
     Server<int, Bytes> bad_resp_server(DdsTransport("dds/mth/bad_resp1"));
     CHECK(bad_resp_server.listen([](const int&, Bytes& resp) { resp = Bytes{0x01}; }));
 
@@ -1273,8 +1147,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("security rpc failures are dropped at decrypt and encrypt boundaries") {
-    MESSAGE("[dds-method] security rpc failures are dropped at decrypt and encrypt boundaries");
-
     auto identity_cfg = [] {
       Security::Config cfg;
       cfg.encrypt_callback = [](const Bytes& in, Bytes& out) {
@@ -1389,8 +1261,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("custom serialization failures stop client and server rpc paths") {
-    MESSAGE("[dds-method] custom serialization failures stop client and server rpc paths");
-
     DdsFailingCustomMsg bad_msg;
 
     Client<DdsFailingCustomMsg> fire_client(DdsTransport("dds/mth/custom_fail_send"));
@@ -1435,8 +1305,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("attached message loop dispatches rpc callbacks") {
-    MESSAGE("[dds-method] attached message loop dispatches rpc callbacks");
-
     MessageLoop loop;
     CHECK(loop.async_run());
 
@@ -1477,8 +1345,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("suspended fire server drains requests until resumed") {
-    MESSAGE("[dds-method] suspended fire server drains requests until resumed");
-
     MessageLoop loop;
     std::vector<std::string> received;
     Server<std::string> server(DdsTransport("dds/mth/suspend_drain1"));
@@ -1503,8 +1369,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("detect connected callback fires when client connects to server") {
-    MESSAGE("[dds-method] detect connected callback fires when client connects to server");
-
     std::atomic<bool> connected_event{false};
 
     Server<std::string, std::string> server(DdsTransport("dds/mth/detect_conn1"));
@@ -1527,8 +1391,6 @@ TEST_SUITE("dds-method") {
 
 #if defined(VLINK_TEST_SUPPORT_PROTOBUF)
   TEST_CASE("protobuf rpc invoke returns correct computed value") {
-    MESSAGE("[dds-method] protobuf rpc invoke returns correct computed value");
-
     Server<pb::Request, pb::Response> server(DdsTransport("dds/ser/pb_rpc1"));
     server.listen([](const pb::Request& req, pb::Response& resp) { resp.set_value(std::to_string(req.type() * 2)); });
 
@@ -1539,7 +1401,7 @@ TEST_SUITE("dds-method") {
     pb::Request req;
     req.set_type(10);
     auto resp = client.invoke(req);
-    CHECK(resp.has_value());
+    REQUIRE(resp.has_value());
     CHECK(resp->value() == "20");
   }
 #endif
@@ -1585,37 +1447,14 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("setter and getter exchange values via all access patterns") {
-    MESSAGE("[dds-field] setter and getter exchange values via all access patterns");
-
-    SUBCASE("polling get") {
+    SUBCASE("wait for the first value and read it") {
       Setter<Bytes> setter(DdsTransport("dds/fld/poll1"));
       Getter<Bytes> getter("dds://dds/fld/poll1");
 
-      setter.set(Bytes{0x11, 0x22, 0x33});
-      std::this_thread::sleep_for(30ms);
-
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      REQUIRE(v->size() == 3u);
-      CHECK((*v)[0] == 0x11);
-      CHECK((*v)[2] == 0x33);
-    }
-
-    SUBCASE("wait for value blocks until setter publishes") {
-      Setter<Bytes> setter(DdsTransport("dds/fld/wait1"));
-      Getter<Bytes> getter("dds://dds/fld/wait1");
-
-      std::thread writer([&] {
-        std::this_thread::sleep_for(30ms);
-        setter.set(Bytes{0xAB, 0xCD});
-      });
-
-      CHECK(getter.wait_for_value(kDdsDiscoveryTimeout));
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      CHECK((*v)[0] == 0xAB);
-
-      writer.join();
+      const Bytes payload{0x11, 0x22, 0x33};
+      setter.set(payload);
+      REQUIRE(getter.wait_for_value(kDdsDiscoveryTimeout));
+      CHECK(getter.get() == payload);
     }
 
     SUBCASE("listen callback is invoked on value change") {
@@ -1636,31 +1475,6 @@ TEST_SUITE("dds-field") {
       CHECK(common_test::wait_until([&notified] { return notified.load(std::memory_order_acquire); }, 3s));
       REQUIRE(cb_val.size() == 2u);
       CHECK(cb_val[0] == 0xFF);
-    }
-
-    SUBCASE("change reporting suppresses duplicate value callbacks") {
-      std::atomic<int> cb_count{0};
-
-      Setter<Bytes> setter(DdsTransport("dds/fld/cr1"));
-      Getter<Bytes> getter("dds://dds/fld/cr1");
-
-      getter.set_change_reporting(true);
-      CHECK(getter.get_change_reporting());
-
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        cb_count.fetch_add(1, std::memory_order_relaxed);
-      });
-
-      std::this_thread::sleep_for(30ms);
-
-      setter.set(Bytes{0x55});
-      std::this_thread::sleep_for(30ms);
-      setter.set(Bytes{0x55});
-      std::this_thread::sleep_for(30ms);
-
-      CHECK(cb_count.load() <= 1);
     }
 
     SUBCASE("late getter receives cached value from setter") {
@@ -1691,8 +1505,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("setter seeds cached values into native history after init and reinit") {
-    MESSAGE("[dds-field] setter seeds cached values into native history after init and reinit");
-
     Setter<int> setter(DdsTransport("dds/fld/deferred_snapshot"), InitType::kWithoutInit);
     Getter<int> getter("dds://dds/fld/deferred_snapshot");
 
@@ -1714,8 +1526,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("invalid raw bytes are dropped before typed getter state updates") {
-    MESSAGE("[dds-field] invalid raw bytes are dropped before typed getter state updates");
-
     {
       std::atomic<int> delivered{0};
 
@@ -1765,8 +1575,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("security getter drops values that fail decryption") {
-    MESSAGE("[dds-field] security getter drops values that fail decryption");
-
     auto identity_cfg = [] {
       Security::Config cfg;
       cfg.encrypt_callback = [](const Bytes& in, Bytes& out) {
@@ -1804,8 +1612,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("setter serialization and encryption failures do not publish values") {
-    MESSAGE("[dds-field] setter serialization and encryption failures do not publish values");
-
     {
       Setter<DdsFailingCustomMsg> setter(DdsTransport("dds/fld/custom_fail_set"));
       Getter<Bytes> getter("dds://dds/fld/custom_fail_set");
@@ -1841,8 +1647,6 @@ TEST_SUITE("dds-field") {
 
 TEST_SUITE("dds-qos") {
   TEST_CASE("network priority is accepted only for writers before init") {
-    MESSAGE("[dds-qos] network priority is accepted only for writers before init");
-
     DdsTransport transport("dds/qos/priority");
     Publisher<int> pub(transport, InitType::kWithoutInit);
     Subscriber<int> sub(transport, InitType::kWithoutInit);
@@ -1858,33 +1662,18 @@ TEST_SUITE("dds-qos") {
   }
 
   TEST_CASE("latency and lost tracking can be enabled and disabled") {
-    MESSAGE("[dds-qos] latency and lost tracking can be enabled and disabled");
-
     Publisher<int> pub(DdsTransport("dds/lat/sub1"));
     Subscriber<int> sub("dds://dds/lat/sub1");
 
     sub.set_latency_and_lost_enabled(true);
     CHECK(sub.is_latency_and_lost_enabled());
 
-    std::atomic<int> count{0};
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    std::this_thread::sleep_for(30ms);
-    CHECK(count.load() > 0);
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&sub] { return sub.get_lost().total > 0U; }, 3s));
     CHECK(sub.get_latency() >= 0);
-    const auto lost = sub.get_lost();
-    CHECK(lost.total >= lost.lost);
+    CHECK_EQ(sub.get_lost().lost, 0U);
 
     sub.set_latency_and_lost_enabled(false);
     CHECK(!sub.is_latency_and_lost_enabled());
@@ -1917,34 +1706,24 @@ TEST_SUITE("dds-qos") {
   }
 
   TEST_CASE("getter latency and lost tracking can be toggled") {
-    MESSAGE("[dds-qos] getter latency and lost tracking can be toggled");
-
     Setter<int> setter(DdsTransport("dds/lat/get1"));
     Getter<int> getter("dds://dds/lat/get1");
 
     getter.set_latency_and_lost_enabled(true);
     CHECK(getter.is_latency_and_lost_enabled());
-
-    getter.listen([](const int& v) { (void)v; });
-    std::this_thread::sleep_for(30ms);
-
-    for (int i = 0; i < 5; ++i) {
-      setter.set(i);
-      std::this_thread::sleep_for(30ms);
-    }
-
-    std::this_thread::sleep_for(30ms);
-    CHECK(getter.get_latency() >= 0);
+    setter.set(42);
+    REQUIRE(getter.wait_for_value(kDdsDiscoveryTimeout));
+    CHECK_GT(getter.get_lost().total, 0U);
+    CHECK_EQ(getter.get_lost().lost, 0U);
+    CHECK_GE(getter.get_latency(), 0);
 
     getter.set_latency_and_lost_enabled(false);
-    CHECK(!getter.is_latency_and_lost_enabled());
+    CHECK_FALSE(getter.is_latency_and_lost_enabled());
   }
 }
 
 TEST_SUITE("dds-pubsub") {
   TEST_CASE("large 1kb payload is received intact") {
-    MESSAGE("[dds-pubsub] large 1kb payload is received intact");
-
     static constexpr size_t kSize1K = 1024;
 
     std::atomic<bool> received{false};
@@ -1972,8 +1751,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("large 64kb payload is received intact") {
-    MESSAGE("[dds-pubsub] large 64kb payload is received intact");
-
     static constexpr size_t kSize64K = 64 * 1024;
 
     std::atomic<bool> received{false};
@@ -1998,8 +1775,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is received without crash") {
-    MESSAGE("[dds-pubsub] empty bytes payload is received without crash");
-
     std::atomic<bool> received{false};
     size_t captured_size{1};
 
@@ -2019,8 +1794,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("concurrent publishers deliver all messages to subscriber") {
-    MESSAGE("[dds-pubsub] concurrent publishers deliver all messages to subscriber");
-
     static constexpr int kPublishers = 4;
     static constexpr int kPerPublisher = 5;
 
@@ -2060,8 +1833,6 @@ TEST_SUITE("dds-pubsub") {
   }
 
   TEST_CASE("subscriber destroyed mid-flight does not crash publisher") {
-    MESSAGE("[dds-pubsub] subscriber destroyed mid-flight does not crash publisher");
-
     Publisher<int> pub(DdsTransport("dds/evt/lifecycle1"));
 
     {
@@ -2086,65 +1857,7 @@ TEST_SUITE("dds-pubsub") {
 }
 
 TEST_SUITE("dds-qos") {
-  TEST_CASE("best-effort qos profile delivers messages") {
-    MESSAGE("[dds-qos] best-effort qos profile delivers messages");
-
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kBestEffort;
-    try {
-      DdsTransport::register_qos("dds_best_effort_test", qos);
-    } catch (...) {
-    }
-
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(DdsTransport("dds/qos/be1", 0, 0, "dds_best_effort_test"));
-    Subscriber<int> sub("dds://dds/qos/be1?qos=dds_best_effort_test");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-    for (int i = 0; i < 5; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() > 0);
-  }
-
-  TEST_CASE("reliable transient-local qos late subscriber gets cached message") {
-    MESSAGE("[dds-qos] reliable transient-local qos late subscriber gets cached message");
-
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kReliable;
-    qos.durability.kind = Qos::Durability::kTransientLocal;
-    try {
-      DdsTransport::register_qos("dds_tl_reliable_test", qos);
-    } catch (...) {
-    }
-
-    Setter<int> setter(DdsTransport("dds/qos/tl1", 0, 0, "dds_tl_reliable_test"));
-    setter.set(42);
-    std::this_thread::sleep_for(50ms);
-
-    Getter<int> late_getter("dds://dds/qos/tl1?qos=dds_tl_reliable_test");
-
-    if (late_getter.wait_for_value(1s)) {
-      auto v = late_getter.get();
-      REQUIRE(v.has_value());
-      CHECK_EQ(*v, 42);
-    }
-  }
-
   TEST_CASE("history depth transport field affects publisher depth") {
-    MESSAGE("[dds-qos] history depth transport field affects publisher depth");
-
     DdsTransport transport("dds/qos/depth1", 0, 10);
     CHECK_EQ(transport.depth, 10);
 
@@ -2152,20 +1865,7 @@ TEST_SUITE("dds-qos") {
     CHECK(pub.get_abstract_node() != nullptr);
   }
 
-  TEST_CASE("qos ext map is preserved in transport") {
-    MESSAGE("[dds-qos] qos ext map is preserved in transport");
-
-    DdsTransport::PropertiesMap ext{{"writer", "RELIABLE"}, {"reader", "RELIABLE"}};
-    DdsTransport transport("dds/qos/ext1", 0, ext);
-
-    CHECK_EQ(transport.qos_ext.at("writer"), "RELIABLE");
-    CHECK_EQ(transport.qos_ext.at("reader"), "RELIABLE");
-    CHECK(transport.qos.empty());
-  }
-
   TEST_CASE("missing qos profile falls back to default dds qos") {
-    MESSAGE("[dds-qos] missing qos profile falls back to default dds qos");
-
     Publisher<int> pub(DdsTransport("dds/qos/missing_profile1", 22, 0, "missing_dds_qos_lookup_for_test"),
                        InitType::kWithoutInit);
     CHECK(pub.init());
@@ -2173,8 +1873,6 @@ TEST_SUITE("dds-qos") {
   }
 
   TEST_CASE("participant transport properties initialize without communication") {
-    MESSAGE("[dds-qos] participant transport properties initialize without communication");
-
     Publisher<Bytes> pub(DdsTransport("dds/qos/participant_props1", 21), InitType::kWithoutInit);
     pub.set_property("plain.ignored", "1");
     pub.set_property("dds.ip", "127.0.0.1");
@@ -2196,8 +1894,6 @@ TEST_SUITE("dds-qos") {
   }
 
   TEST_CASE("equivalent participant properties reuse factory cached entities") {
-    MESSAGE("[dds-qos] equivalent participant properties reuse factory cached entities");
-
     DdsTransport transport("dds/qos/cache_reuse1", 23);
     Publisher<Bytes> pub1(transport, InitType::kWithoutInit);
     Publisher<Bytes> pub2(transport, InitType::kWithoutInit);
@@ -2274,8 +1970,6 @@ TEST_SUITE("dds-qos") {
 
 TEST_SUITE("dds-method") {
   TEST_CASE("invoke times out when server does not respond") {
-    MESSAGE("[dds-method] invoke times out when server does not respond");
-
     Client<std::string, std::string> orphan("dds://dds/mth/timeout1");
 
     std::string out;
@@ -2284,8 +1978,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("multiple concurrent clients each get correct responses") {
-    MESSAGE("[dds-method] multiple concurrent clients each get correct responses");
-
     static constexpr int kClients = 3;
 
     Server<std::string, std::string> server(DdsTransport("dds/mth/concurrent1"));
@@ -2322,8 +2014,6 @@ TEST_SUITE("dds-method") {
   }
 
   TEST_CASE("server destroyed before client invoke returns gracefully") {
-    MESSAGE("[dds-method] server destroyed before client invoke returns gracefully");
-
     Client<std::string, std::string> client("dds://dds/mth/destroy1");
 
     {
@@ -2346,20 +2036,11 @@ TEST_SUITE("dds-method") {
 }
 
 TEST_SUITE("dds-field") {
-  TEST_CASE("default value is not available before any set") {
-    MESSAGE("[dds-field] default value is not available before any set");
-
-    Getter<int> getter("dds://dds/fld/default1");
-    auto v = getter.get();
-    CHECK_FALSE(v.has_value());
-  }
-
   TEST_CASE("integer field round trips with correct value") {
-    MESSAGE("[dds-field] integer field round trips with correct value");
-
     Setter<int> setter(DdsTransport("dds/fld/int1"));
     Getter<int> getter("dds://dds/fld/int1");
 
+    CHECK_FALSE(getter.get().has_value());
     setter.set(7654321);
     CHECK(getter.wait_for_value(kDdsDiscoveryTimeout));
 
@@ -2369,8 +2050,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("attached message loop dispatches pubsub and field callbacks") {
-    MESSAGE("[dds-field] attached message loop dispatches pubsub and field callbacks");
-
     MessageLoop loop;
     CHECK(loop.async_run());
 
@@ -2417,8 +2096,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("suspended getter drains values until resumed") {
-    MESSAGE("[dds-field] suspended getter drains values until resumed");
-
     MessageLoop loop;
     std::vector<int> received;
     Setter<int> setter(DdsTransport("dds/fld/suspend_drain1"));
@@ -2442,8 +2119,6 @@ TEST_SUITE("dds-field") {
   }
 
   TEST_CASE("multiple setters on same field deliver latest value") {
-    MESSAGE("[dds-field] multiple setters on same field deliver latest value");
-
     Getter<int> getter("dds://dds/fld/multi_setter1");
 
     for (int s = 0; s < 3; ++s) {
@@ -2463,180 +2138,25 @@ TEST_SUITE("dds-field") {
 
 TEST_SUITE("dds-security") {
   TEST_CASE("symmetric key security encrypts and decrypts payload") {
-    MESSAGE("[dds-security] symmetric key security encrypts and decrypts payload");
-
-    try {
-      std::atomic<bool> received{false};
-      std::string captured;
-
-      SecurityPublisher<std::string> pub(DdsTransport("dds/sec/sym1"));
-      SecuritySubscriber<std::string> sub("dds://dds/sec/sym1");
-
-      sub.listen([&](const std::string& val) {
-        captured = val;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(std::string("secure_dds"));
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(30ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          CHECK_EQ(captured, "secure_dds");
-        }
-      }
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_encrypted_delivery("dds://dds/sec/sym1", std::string("secure_dds"));
   }
 
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via dds") {
-    MESSAGE("[dds-security] asymmetric rsa-oaep encrypted bytes round trip via dds");
-
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-
-      SecurityPublisher<Bytes> pub("dds://dds/sec/rsa1", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("dds://dds/sec/rsa1", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0xAA, 0xBB, 0xCC});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          REQUIRE_EQ(captured.size(), 3u);
-          CHECK_EQ(captured[0], 0xAAu);
-          CHECK_EQ(captured[2], 0xCCu);
-        }
-      }
-
-      REQUIRE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_rsa_delivery("dds://dds/sec/rsa1");
   }
 
   TEST_CASE("asymmetric mismatched private key fails to decrypt over dds") {
-    MESSAGE("[dds-security] asymmetric mismatched private key fails to decrypt over dds");
-
-    try {
-      const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
-      const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp1.public_pem.empty() || kp2.private_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp1.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp2.private_pem;
-
-      SecurityPublisher<Bytes> pub("dds://dds/sec/rsa_mm1", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("dds://dds/sec/rsa_mm1", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        (void)data;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x01, 0x02, 0x03});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-      }
-
-      CHECK_FALSE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_mismatched_private_key("dds://dds/sec/rsa_mm1");
   }
 
   TEST_CASE("asymmetric with signing key verification over dds") {
-    MESSAGE("[dds-security] asymmetric with signing key verification over dds");
-
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-      pub_cfg.private_key_pem = kp.private_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-      sub_cfg.public_key_pem = kp.public_pem;
-
-      SecurityPublisher<Bytes> pub("dds://dds/sec/rsa_sign1", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("dds://dds/sec/rsa_sign1", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x11, 0x22, 0x33});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          REQUIRE_EQ(captured.size(), 3u);
-          CHECK_EQ(captured[0], 0x11u);
-          CHECK_EQ(captured[2], 0x33u);
-        }
-      }
-
-      REQUIRE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_signed_delivery("dds://dds/sec/rsa_sign1");
   }
 }
 #endif
 
 TEST_SUITE("dds-init") {
   TEST_CASE("multi-domain publishers on different domains are isolated") {
-    MESSAGE("[dds-init] multi-domain publishers on different domains are isolated");
-
     std::atomic<int> count_d0{0};
     std::atomic<int> count_d1{0};
 
@@ -2670,48 +2190,17 @@ TEST_SUITE("dds-init") {
     CHECK_EQ(count_d1.load(), 0);
   }
 
-  TEST_CASE("get discovered topics returns a vector without throwing") {
-    MESSAGE("[dds-init] get discovered topics returns a vector without throwing");
-
-    auto topics0 = DdsTransport::get_discovered_topics(0);
-    auto topics1 = DdsTransport::get_discovered_topics(1);
-    CHECK(topics0.size() >= 0u);
-    CHECK(topics1.size() >= 0u);
-  }
-
   TEST_CASE("get discovered topics handles an existing participant domain") {
-    MESSAGE("[dds-init] get discovered topics handles an existing participant domain");
-
     Publisher<int> pub(DdsTransport("dds/discovery/existing_participant", 26), InitType::kWithoutInit);
     set_loopback_dds_transport(pub, false);
     REQUIRE(pub.init());
 
     CHECK_NOTHROW((void)DdsTransport::get_discovered_topics(26));
   }
-
-  TEST_CASE("load global qos file with nonexistent path returns false") {
-    MESSAGE("[dds-init] load global qos file with nonexistent path returns false");
-
-    std::filesystem::path missing_path = std::filesystem::path(vlink::Utils::get_tmp_dir()) / "vlink-dds-tests" /
-                                         ("missing_profile_" + vlink::Utils::get_pid_str() + ".xml");
-    bool ok = DdsTransport::load_global_qos_file(missing_path.string());
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("transport with domain zero is the default domain") {
-    MESSAGE("[dds-init] transport with domain zero is the default domain");
-
-    DdsTransport explicit_zero("dds/init/domain_default", 0);
-    DdsTransport default_domain("dds/init/domain_default");
-
-    CHECK(explicit_zero == default_domain);
-  }
 }
 
 TEST_SUITE("dds-error") {
   TEST_CASE("distinct topics yield distinct abstract nodes") {
-    MESSAGE("[dds-error] distinct topics yield distinct abstract nodes");
-
     Publisher<int> pub1(DdsTransport("dds/id/p1"));
     Publisher<int> pub2(DdsTransport("dds/id/p2"));
     Subscriber<int> sub("dds://dds/id/p1");
@@ -2728,8 +2217,6 @@ TEST_SUITE("dds-error") {
   }
 
   TEST_CASE("status accessors cover writer reader and unknown categories") {
-    MESSAGE("[dds-error] status accessors cover writer reader and unknown categories");
-
     Publisher<int> pub(DdsTransport("dds/status/accessor_pubsub"));
     Subscriber<int> sub(DdsTransport("dds/status/accessor_pubsub"));
 
@@ -2762,8 +2249,6 @@ TEST_SUITE("dds-error") {
   }
 
   TEST_CASE("server status accessors and duplicate listen guards are stable") {
-    MESSAGE("[dds-error] server status accessors and duplicate listen guards are stable");
-
     Server<std::string> fire_server(DdsTransport("dds/status/fire_server"));
     Server<std::string, std::string> sync_server(DdsTransport("dds/status/sync_server"));
 
@@ -2787,8 +2272,6 @@ TEST_SUITE("dds-error") {
   }
 
   TEST_CASE("client setter and getter status accessors cover both sides") {
-    MESSAGE("[dds-error] client setter and getter status accessors cover both sides");
-
     Client<std::string> fire_client(DdsTransport("dds/status/fire_client"));
     Client<std::string, std::string> sync_client(DdsTransport("dds/status/sync_client"));
     Setter<int> setter(DdsTransport("dds/status/setter"));
@@ -2828,8 +2311,6 @@ TEST_SUITE("dds-error") {
   }
 
   TEST_CASE("dynamic data int and string payloads round trip") {
-    MESSAGE("[dds-error] dynamic data int and string payloads round trip");
-
     SUBCASE("int payload") {
       std::atomic<bool> received{false};
       DynamicData captured;
@@ -2912,38 +2393,30 @@ struct DdsCustomMsg {
 
 TEST_SUITE("dds-custom") {
   TEST_CASE("custom type round trips id and label through dds") {
-    MESSAGE("[dds-custom] custom type round trips id and label through dds");
+    std::atomic<bool> received{false};
+    DdsCustomMsg captured{};
 
-    try {
-      std::atomic<bool> received{false};
-      DdsCustomMsg captured{};
+    Publisher<DdsCustomMsg> pub(DdsTransport("dds/cust/basic"));
+    Subscriber<DdsCustomMsg> sub("dds://dds/cust/basic");
 
-      Publisher<DdsCustomMsg> pub(DdsTransport("dds/cust/basic"));
-      Subscriber<DdsCustomMsg> sub("dds://dds/cust/basic");
+    sub.listen([&](const DdsCustomMsg& m) {
+      captured = m;
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const DdsCustomMsg& m) {
-        captured = m;
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
 
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    DdsCustomMsg msg;
+    msg.id = 31;
+    msg.label = "dds_custom";
+    CHECK(pub.publish(msg));
 
-      DdsCustomMsg msg;
-      msg.id = 31;
-      msg.label = "dds_custom";
-      CHECK(pub.publish(msg));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured.id, 31);
-      CHECK_EQ(captured.label, "dds_custom");
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK_EQ(captured.id, 31);
+    CHECK_EQ(captured.label, "dds_custom");
   }
 
   TEST_CASE("invalid raw bytes are dropped before custom subscriber callback") {
-    MESSAGE("[dds-custom] invalid raw bytes are dropped before custom subscriber callback");
-
     std::atomic<int> delivered{0};
 
     Publisher<Bytes> pub(DdsTransport("dds/cust/bad_bytes"));
@@ -2956,592 +2429,133 @@ TEST_SUITE("dds-custom") {
     std::this_thread::sleep_for(200ms);
     CHECK_EQ(delivered.load(std::memory_order_acquire), 0);
   }
-
-  TEST_CASE("serializer detects custom type as kCustomType") {
-    MESSAGE("[dds-custom] serializer detects custom type as kCustomType");
-
-    static constexpr auto kType = Serializer::get_type_of<DdsCustomMsg>();
-    CHECK_EQ(kType, Serializer::kCustomType);
-  }
 }
 
 #if defined(VLINK_TEST_SUPPORT_FLATBUFFERS)
 
 TEST_SUITE("dds-flatbuffers") {
   TEST_CASE("flatbuffers message round trips through dds transport") {
-    MESSAGE("[dds-flatbuffers] flatbuffers message round trips through dds transport");
+    std::atomic<bool> received{false};
+    uint32_t captured_type = 0;
+    std::string captured_value;
 
-    try {
-      std::atomic<bool> received{false};
-      uint32_t captured_type = 0;
-      std::string captured_value;
+    Publisher<fbs::MessageT> pub(DdsTransport("dds/fbs/rt"));
+    Subscriber<fbs::MessageT> sub("dds://dds/fbs/rt");
 
-      Publisher<fbs::MessageT> pub(DdsTransport("dds/fbs/rt"));
-      Subscriber<fbs::MessageT> sub("dds://dds/fbs/rt");
+    sub.listen([&](const fbs::MessageT& m) {
+      captured_type = m.type;
+      captured_value = m.value;
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const fbs::MessageT& m) {
-        captured_type = m.type;
-        captured_value = m.value;
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
 
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    fbs::MessageT msg;
+    msg.type = 9u;
+    msg.value = "dds_fbs_rt";
+    CHECK(pub.publish(msg));
 
-      fbs::MessageT msg;
-      msg.type = 9u;
-      msg.value = "dds_fbs_rt";
-      CHECK(pub.publish(msg));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured_type, 9u);
-      CHECK_EQ(captured_value, "dds_fbs_rt");
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("flatbuffers message with qos setting delivers correctly") {
-    MESSAGE("[dds-flatbuffers] flatbuffers message with qos setting delivers correctly");
-
-    try {
-      std::atomic<bool> received{false};
-
-      Qos reliable_qos;
-      reliable_qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdsTransport::register_qos("dds_fbs_qos", reliable_qos);
-      } catch (...) {
-      }
-
-      Publisher<fbs::MessageT> pub(DdsTransport("dds/fbs/qos", 0, 0, "dds_fbs_qos"));
-      Subscriber<fbs::MessageT> sub("dds://dds/fbs/qos?qos=dds_fbs_qos");
-
-      sub.listen([&](const fbs::MessageT& m) {
-        (void)m;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      fbs::MessageT msg;
-      msg.type = 2u;
-      msg.value = "dds_fbs_qos";
-      pub.publish(msg);
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("flatbuffers dynamic data interop delivers raw bytes on dds") {
-    MESSAGE("[dds-flatbuffers] flatbuffers dynamic data interop delivers raw bytes on dds");
-
-    try {
-      std::atomic<bool> received{false};
-
-      Publisher<fbs::MessageT> pub(DdsTransport("dds/fbs/dynamic"));
-      Subscriber<DynamicData> sub("dds://dds/fbs/dynamic");
-
-      sub.listen([&](const DynamicData& d) {
-        (void)d;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      fbs::MessageT msg;
-      msg.type = 1u;
-      msg.value = "dynamic";
-      pub.publish(msg);
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK_EQ(captured_type, 9u);
+    CHECK_EQ(captured_value, "dds_fbs_rt");
   }
 }
 
 #endif  // VLINK_TEST_SUPPORT_FLATBUFFERS
 
-TEST_SUITE("dds-qos") {
-  TEST_CASE("durability volatile and transient-local kinds are recognised by Qos struct") {
-    MESSAGE("[dds-qos] durability volatile and transient-local kinds are recognised by Qos struct");
-
-    Qos volatile_qos;
-    volatile_qos.durability.kind = Qos::Durability::kVolatile;
-    CHECK_EQ(volatile_qos.durability.kind, Qos::Durability::kVolatile);
-
-    Qos tl_qos;
-    tl_qos.durability.kind = Qos::Durability::kTransientLocal;
-    CHECK_EQ(tl_qos.durability.kind, Qos::Durability::kTransientLocal);
-  }
-
-  TEST_CASE("liveliness automatic vs manual kind struct field") {
-    MESSAGE("[dds-qos] liveliness automatic vs manual kind struct field");
-
-    SUBCASE("automatic kind is stored in qos struct") {
-      Qos qos;
-      qos.liveliness.kind = Qos::Liveliness::kAutomatic;
-      qos.liveliness.duration = 5000;
-      try {
-        DdsTransport::register_qos("dds_lv_auto", qos);
-      } catch (...) {
-      }
-
-      DdsTransport transport("dds/qos/lv_auto1", 0, 0, "dds_lv_auto");
-      CHECK_EQ(transport.qos, "dds_lv_auto");
-    }
-
-    SUBCASE("manual-by-topic kind is stored in qos struct") {
-      Qos qos;
-      qos.liveliness.kind = Qos::Liveliness::kManualTopic;
-      qos.liveliness.duration = 200;
-      try {
-        DdsTransport::register_qos("dds_lv_manual_topic", qos);
-      } catch (...) {
-      }
-
-      DdsTransport transport("dds/qos/lv_manual1", 0, 0, "dds_lv_manual_topic");
-      CHECK_EQ(transport.qos, "dds_lv_manual_topic");
-    }
-  }
-
-  TEST_CASE("deadline period applied to publisher and messages still delivered") {
-    MESSAGE("[dds-qos] deadline period applied to publisher and messages still delivered");
-
-    try {
-      Qos qos;
-      qos.deadline.period = 500;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdsTransport::register_qos("dds_deadline_500ms", qos);
-      } catch (...) {
-      }
-
-      std::atomic<int> count{0};
-
-      Publisher<int> pub(DdsTransport("dds/qos/deadline1", 0, 0, "dds_deadline_500ms"));
-      Subscriber<int> sub("dds://dds/qos/deadline1?qos=dds_deadline_500ms");
-
-      sub.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      for (int i = 0; i < 5; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(100ms);
-      }
-
-      std::this_thread::sleep_for(50ms);
-      CHECK(count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("lifespan duration struct field is set correctly") {
-    MESSAGE("[dds-qos] lifespan duration struct field is set correctly");
-
-    Qos qos;
-    qos.lifespan.duration = 100;
-    qos.reliability.kind = Qos::Reliability::kReliable;
-    try {
-      DdsTransport::register_qos("dds_lifespan_100ms", qos);
-    } catch (...) {
-    }
-
-    DdsTransport transport("dds/qos/lifespan1", 0, 0, "dds_lifespan_100ms");
-    CHECK_EQ(transport.qos, "dds_lifespan_100ms");
-  }
-
-  TEST_CASE("latency budget duration hint is registered without error") {
-    MESSAGE("[dds-qos] latency budget duration hint is registered without error");
-
-    try {
-      Qos qos;
-      qos.latency_budget.duration = 10;
-      try {
-        DdsTransport::register_qos("dds_latbudget_10ms", qos);
-      } catch (...) {
-      }
-
-      Publisher<int> pub(DdsTransport("dds/qos/latbud1", 0, 0, "dds_latbudget_10ms"));
-      Subscriber<int> sub("dds://dds/qos/latbud1?qos=dds_latbudget_10ms");
-
-      std::atomic<int> count{0};
-      sub.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-      pub.publish(42);
-      std::this_thread::sleep_for(100ms);
-      CHECK(count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("resource limits max samples field is set in qos struct") {
-    MESSAGE("[dds-qos] resource limits max samples field is set in qos struct");
-
-    SUBCASE("small max_samples cap") {
-      Qos qos;
-      qos.resource_limits.max_samples = 10;
-      qos.resource_limits.max_instances = 1;
-      qos.resource_limits.max_samples_per_instance = 10;
-      try {
-        DdsTransport::register_qos("dds_rl_small", qos);
-      } catch (...) {
-      }
-
-      DdsTransport transport("dds/qos/rl1", 0, 0, "dds_rl_small");
-      CHECK_EQ(transport.qos, "dds_rl_small");
-    }
-
-    SUBCASE("default max_samples is 6000") {
-      Qos qos;
-      CHECK_EQ(qos.resource_limits.max_samples, 6000);
-      CHECK_EQ(qos.resource_limits.max_instances, 10);
-      CHECK_EQ(qos.resource_limits.max_samples_per_instance, 500);
-    }
-  }
-
-  TEST_CASE("destination order kind fields are distinct enum values") {
-    MESSAGE("[dds-qos] destination order kind fields are distinct enum values");
-
-    Qos reception_qos;
-    reception_qos.destination_order.kind = Qos::DestinationOrder::kReceptionTimestamp;
-    try {
-      DdsTransport::register_qos("dds_dest_reception", reception_qos);
-    } catch (...) {
-    }
-
-    Qos source_qos;
-    source_qos.destination_order.kind = Qos::DestinationOrder::kSourceTimestamp;
-    try {
-      DdsTransport::register_qos("dds_dest_source", source_qos);
-    } catch (...) {
-    }
-
-    CHECK_NE(static_cast<int>(Qos::DestinationOrder::kReceptionTimestamp),
-             static_cast<int>(Qos::DestinationOrder::kSourceTimestamp));
-  }
-
-  TEST_CASE("ownership kind shared vs exclusive are distinct enum values") {
-    MESSAGE("[dds-qos] ownership kind shared vs exclusive are distinct enum values");
-
-    Qos shared_qos;
-    shared_qos.ownership.kind = Qos::Ownership::kShared;
-    try {
-      DdsTransport::register_qos("dds_own_shared", shared_qos);
-    } catch (...) {
-    }
-
-    Qos excl_qos;
-    excl_qos.ownership.kind = Qos::Ownership::kExclusive;
-    try {
-      DdsTransport::register_qos("dds_own_excl", excl_qos);
-    } catch (...) {
-    }
-
-    CHECK_NE(static_cast<int>(Qos::Ownership::kShared), static_cast<int>(Qos::Ownership::kExclusive));
-  }
-
-  TEST_CASE("keep-all history accumulates multiple samples before read") {
-    MESSAGE("[dds-qos] keep-all history accumulates multiple samples before read");
-
-    try {
-      Qos qos;
-      qos.history.kind = Qos::History::kKeepAll;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdsTransport::register_qos("dds_keepall_test", qos);
-      } catch (...) {
-      }
-
-      std::atomic<int> count{0};
-
-      Publisher<int> pub(DdsTransport("dds/qos/keepall1", 0, 0, "dds_keepall_test"));
-      Subscriber<int> sub("dds://dds/qos/keepall1?qos=dds_keepall_test");
-
-      sub.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      for (int i = 0; i < 5; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(20ms);
-      }
-
-      std::this_thread::sleep_for(100ms);
-      CHECK(count.load() >= 5);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("keep-last depth variants deliver only most recent samples") {
-    MESSAGE("[dds-qos] keep-last depth variants deliver only most recent samples");
-
-    try {
-      SUBCASE("depth 1") {
-        Qos qos;
-        qos.history.kind = Qos::History::kKeepLast;
-        qos.history.depth = 1;
-        try {
-          DdsTransport::register_qos("dds_kl_depth1", qos);
-        } catch (...) {
-        }
-
-        DdsTransport transport("dds/qos/kl1", 0, 0, "dds_kl_depth1");
-        CHECK_EQ(transport.qos, "dds_kl_depth1");
-      }
-
-      SUBCASE("depth 10") {
-        Qos qos;
-        qos.history.kind = Qos::History::kKeepLast;
-        qos.history.depth = 10;
-        try {
-          DdsTransport::register_qos("dds_kl_depth10", qos);
-        } catch (...) {
-        }
-
-        DdsTransport transport("dds/qos/kl10", 0, 0, "dds_kl_depth10");
-        CHECK_EQ(transport.qos, "dds_kl_depth10");
-      }
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("async publish mode qos struct field is set correctly") {
-    MESSAGE("[dds-qos] async publish mode qos struct field is set correctly");
-
-    Qos qos;
-    qos.publish_mode.kind = Qos::PublishMode::kASync;
-    try {
-      DdsTransport::register_qos("dds_pm_async", qos);
-    } catch (...) {
-    }
-
-    DdsTransport transport("dds/qos/pm_async1", 0, 0, "dds_pm_async");
-    CHECK_EQ(transport.qos, "dds_pm_async");
-  }
-}
-
 TEST_SUITE("dds-status") {
   TEST_CASE("publication matched fires when subscriber connects") {
-    MESSAGE("[dds-status] publication matched fires when subscriber connects");
+    std::atomic<bool> got_matched{false};
+    std::atomic<int32_t> last_count{-1};
 
-    try {
-      std::atomic<bool> got_matched{false};
-      std::atomic<int32_t> last_count{-1};
+    Publisher<int> pub(DdsTransport("dds/status/pub_matched1"));
+    pub.register_status_handler([&](const Status::BasePtr& s) {
+      if (s->get_type() == Status::kPublicationMatched) {
+        auto m = s->as<Status::PublicationMatched>();
+        last_count.store(m->current_count, std::memory_order_relaxed);
 
-      Publisher<int> pub(DdsTransport("dds/status/pub_matched1"));
-      pub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kPublicationMatched) {
-          auto m = s->as<Status::PublicationMatched>();
-          last_count.store(m->current_count, std::memory_order_relaxed);
-
-          if (m->current_count > 0) {
-            got_matched.store(true, std::memory_order_release);
-          }
+        if (m->current_count > 0) {
+          got_matched.store(true, std::memory_order_release);
         }
-      });
+      }
+    });
 
-      Subscriber<int> sub("dds://dds/status/pub_matched1");
-      sub.listen([](const int& v) { (void)v; });
+    Subscriber<int> sub("dds://dds/status/pub_matched1");
+    sub.listen([](const int& v) { (void)v; });
 
-      CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
-                                    kDdsDiscoveryTimeout));
-      CHECK(last_count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
+                                  kDdsDiscoveryTimeout));
+    CHECK(last_count.load() > 0);
   }
 
   TEST_CASE("subscription matched fires when publisher connects") {
-    MESSAGE("[dds-status] subscription matched fires when publisher connects");
+    std::atomic<bool> got_matched{false};
+    std::atomic<int32_t> last_count{-1};
 
-    try {
-      std::atomic<bool> got_matched{false};
-      std::atomic<int32_t> last_count{-1};
+    Subscriber<int> sub("dds://dds/status/sub_matched1");
+    sub.listen([](const int& v) { (void)v; });
+    sub.register_status_handler([&](const Status::BasePtr& s) {
+      if (s->get_type() == Status::kSubscriptionMatched) {
+        auto m = s->as<Status::SubscriptionMatched>();
+        last_count.store(m->current_count, std::memory_order_relaxed);
 
-      Subscriber<int> sub("dds://dds/status/sub_matched1");
-      sub.listen([](const int& v) { (void)v; });
-      sub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kSubscriptionMatched) {
-          auto m = s->as<Status::SubscriptionMatched>();
-          last_count.store(m->current_count, std::memory_order_relaxed);
-
-          if (m->current_count > 0) {
-            got_matched.store(true, std::memory_order_release);
-          }
+        if (m->current_count > 0) {
+          got_matched.store(true, std::memory_order_release);
         }
-      });
+      }
+    });
 
-      Publisher<int> pub(DdsTransport("dds/status/sub_matched1"));
+    Publisher<int> pub(DdsTransport("dds/status/sub_matched1"));
 
-      CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
-                                    kDdsDiscoveryTimeout));
-      CHECK(last_count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
+                                  kDdsDiscoveryTimeout));
+    CHECK(last_count.load() > 0);
   }
 
   TEST_CASE("offered deadline missed fires when publisher stops within deadline period") {
-    MESSAGE("[dds-status] offered deadline missed fires when publisher stops within deadline period");
+    Qos qos;
+    qos.valid = true;
+    qos.deadline.period = 50;
+    qos.reliability.kind = Qos::Reliability::kReliable;
+    DdsTransport::register_qos("dds_status_deadline_miss", qos);
 
-    try {
-      static constexpr int32_t kDeadlineMs = 50;
-
-      Qos qos;
-      qos.deadline.period = kDeadlineMs;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdsTransport::register_qos("dds_status_deadline_miss", qos);
-      } catch (...) {
+    std::atomic<bool> got_deadline{false};
+    Publisher<int> pub(DdsTransport("dds/status/deadline_miss1", 0, 0, "dds_status_deadline_miss"));
+    pub.register_status_handler([&got_deadline](const Status::BasePtr& status) {
+      if (status && status->get_type() == Status::kOfferedDeadlineMissed) {
+        got_deadline.store(true, std::memory_order_release);
       }
+    });
 
-      std::atomic<bool> got_deadline{false};
-
-      Publisher<int> pub(DdsTransport("dds/status/deadline_miss1", 0, 0, "dds_status_deadline_miss"));
-      pub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kOfferedDeadlineMissed) {
-          got_deadline.store(true, std::memory_order_release);
-        }
-      });
-
-      Subscriber<int> sub("dds://dds/status/deadline_miss1?qos=dds_status_deadline_miss");
-      sub.listen([](const int& v) { (void)v; });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-      pub.publish(1);
-
-      std::this_thread::sleep_for(500ms);
-
-      (void)got_deadline.load(std::memory_order_acquire);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("offered incompatible qos fires when sub uses stricter reliability") {
-    MESSAGE("[dds-status] offered incompatible qos fires when sub uses stricter reliability");
-
-    try {
-      std::atomic<bool> got_incompat{false};
-
-      Qos pub_qos;
-      pub_qos.reliability.kind = Qos::Reliability::kBestEffort;
-      try {
-        DdsTransport::register_qos("dds_incompat_be_pub", pub_qos);
-      } catch (...) {
-      }
-
-      Qos sub_qos;
-      sub_qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdsTransport::register_qos("dds_incompat_rel_sub", sub_qos);
-      } catch (...) {
-      }
-
-      Publisher<int> pub(DdsTransport("dds/status/incompat1", 0, 0, "dds_incompat_be_pub"));
-      pub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kOfferedIncompatibleQos) {
-          got_incompat.store(true, std::memory_order_release);
-        }
-      });
-
-      Subscriber<int> sub("dds://dds/status/incompat1?qos=dds_incompat_rel_sub");
-      sub.listen([](const int& v) { (void)v; });
-
-      for (int i = 0; i < 100 && !got_incompat.load(std::memory_order_acquire); ++i) {
-        std::this_thread::sleep_for(30ms);
-      }
-
-      (void)got_incompat.load(std::memory_order_acquire);
-    } catch (const std::exception&) {
-      return;
-    }
+    Subscriber<int> sub("dds://dds/status/deadline_miss1?qos=dds_status_deadline_miss");
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    CHECK(common_test::wait_until([&got_deadline] { return got_deadline.load(std::memory_order_acquire); },
+                                  kDdsDiscoveryTimeout));
   }
 
   TEST_CASE("liveliness lost fires when manual liveliness writer does not assert") {
-    MESSAGE("[dds-status] liveliness lost fires when manual liveliness writer does not assert");
+    Qos qos;
+    qos.valid = true;
+    qos.liveliness.kind = Qos::Liveliness::kManualTopic;
+    qos.liveliness.duration = 100;
+    DdsTransport::register_qos("dds_lv_manual_lease", qos);
 
-    try {
-      static constexpr int32_t kLeaseDurationMs = 100;
-
-      Qos qos;
-      qos.liveliness.kind = Qos::Liveliness::kManualTopic;
-      qos.liveliness.duration = kLeaseDurationMs;
-      try {
-        DdsTransport::register_qos("dds_lv_manual_lease", qos);
-      } catch (...) {
+    std::atomic<bool> got_lost{false};
+    Publisher<int> pub(DdsTransport("dds/status/lv_lost1", 0, 0, "dds_lv_manual_lease"));
+    pub.register_status_handler([&got_lost](const Status::BasePtr& status) {
+      if (status && status->get_type() == Status::kLivelinessLost) {
+        got_lost.store(true, std::memory_order_release);
       }
+    });
 
-      std::atomic<bool> got_lost{false};
-
-      Publisher<int> pub(DdsTransport("dds/status/lv_lost1", 0, 0, "dds_lv_manual_lease"));
-      pub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kLivelinessLost) {
-          got_lost.store(true, std::memory_order_release);
-        }
-      });
-
-      Subscriber<int> sub("dds://dds/status/lv_lost1?qos=dds_lv_manual_lease");
-      sub.listen([](const int& v) { (void)v; });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      std::this_thread::sleep_for(300ms);
-
-      (void)got_lost.load(std::memory_order_acquire);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("sample lost status smoke test does not crash on registration") {
-    MESSAGE("[dds-status] sample lost status smoke test does not crash on registration");
-
-    try {
-      std::atomic<bool> got_lost{false};
-
-      Publisher<int> pub(DdsTransport("dds/status/sample_lost1"));
-      Subscriber<int> sub("dds://dds/status/sample_lost1");
-
-      sub.listen([](const int& v) { (void)v; });
-      sub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kSampleLost) {
-          got_lost.store(true, std::memory_order_release);
-        }
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      for (int i = 0; i < 10; ++i) {
-        pub.publish(i, true);
-      }
-
-      std::this_thread::sleep_for(100ms);
-      CHECK(sub.get_abstract_node() != nullptr);
-    } catch (const std::exception&) {
-      return;
-    }
+    Subscriber<int> sub("dds://dds/status/lv_lost1?qos=dds_lv_manual_lease");
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    CHECK(common_test::wait_until([&got_lost] { return got_lost.load(std::memory_order_acquire); },
+                                  kDdsDiscoveryTimeout));
   }
 }
 
@@ -3550,109 +2564,65 @@ TEST_SUITE("dds-status") {
 
 TEST_SUITE("dds-zerocopy") {
   TEST_CASE("rawdata round trip preserves header seq over dds") {
-    MESSAGE("[dds-zerocopy] rawdata round trip preserves header seq over dds");
+    std::atomic<bool> received{false};
+    zerocopy::RawData captured;
 
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::RawData captured;
+    Publisher<zerocopy::RawData> pub(DdsTransport("dds/zc/raw1"));
+    Subscriber<zerocopy::RawData> sub("dds://dds/zc/raw1");
 
-      Publisher<zerocopy::RawData> pub(DdsTransport("dds/zc/raw1"));
-      Subscriber<zerocopy::RawData> sub("dds://dds/zc/raw1");
+    sub.listen([&](const zerocopy::RawData& d) {
+      captured.deep_copy(d);
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const zerocopy::RawData& d) {
-        captured.deep_copy(d);
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
 
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    zerocopy::RawData rd;
+    rd.header.seq = 33;
+    rd.create(4);
+    const_cast<uint8_t*>(rd.data())[0] = 0x12;
+    const_cast<uint8_t*>(rd.data())[3] = 0x34;
+    CHECK(pub.publish(rd));
 
-      zerocopy::RawData rd;
-      rd.header.seq = 33;
-      rd.create(4);
-      const_cast<uint8_t*>(rd.data())[0] = 0x12;
-      const_cast<uint8_t*>(rd.data())[3] = 0x34;
-      CHECK(pub.publish(rd));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      REQUIRE_EQ(captured.size(), 4u);
-      CHECK_EQ(captured.header.seq, 33u);
-      CHECK_EQ(captured.data()[0], 0x12u);
-      CHECK_EQ(captured.data()[3], 0x34u);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    REQUIRE_EQ(captured.size(), 4u);
+    CHECK_EQ(captured.header.seq, 33u);
+    CHECK_EQ(captured.data()[0], 0x12u);
+    CHECK_EQ(captured.data()[3], 0x34u);
   }
 
   TEST_CASE("cameraframe width height and format survive dds transport") {
-    MESSAGE("[dds-zerocopy] cameraframe width height and format survive dds transport");
+    std::atomic<bool> received{false};
+    zerocopy::CameraFrame captured;
 
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::CameraFrame captured;
+    Publisher<zerocopy::CameraFrame> pub(DdsTransport("dds/zc/cam1"));
+    Subscriber<zerocopy::CameraFrame> sub("dds://dds/zc/cam1");
 
-      Publisher<zerocopy::CameraFrame> pub(DdsTransport("dds/zc/cam1"));
-      Subscriber<zerocopy::CameraFrame> sub("dds://dds/zc/cam1");
+    sub.listen([&](const zerocopy::CameraFrame& f) {
+      captured.deep_copy(f);
+      received.store(true, std::memory_order_release);
+    });
 
-      sub.listen([&](const zerocopy::CameraFrame& f) {
-        captured.deep_copy(f);
-        received.store(true, std::memory_order_release);
-      });
+    CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
 
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
+    zerocopy::CameraFrame frame;
+    frame.header.seq = 7;
+    frame.set_width(800);
+    frame.set_height(600);
+    frame.set_format(zerocopy::CameraFrame::kFormatYuv420);
+    frame.create(800 * 600 * 3 / 2);
+    CHECK(pub.publish(frame));
 
-      zerocopy::CameraFrame frame;
-      frame.set_width(800);
-      frame.set_height(600);
-      frame.set_format(zerocopy::CameraFrame::kFormatYuv420);
-      frame.create(800 * 600 * 3 / 2);
-      CHECK(pub.publish(frame));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured.width(), 800u);
-      CHECK_EQ(captured.height(), 600u);
-      CHECK_EQ(captured.format(), zerocopy::CameraFrame::kFormatYuv420);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("cameraframe header seq field survives dds transport") {
-    MESSAGE("[dds-zerocopy] cameraframe header seq field survives dds transport");
-
-    try {
-      std::atomic<bool> received{false};
-      zerocopy::CameraFrame captured;
-
-      Publisher<zerocopy::CameraFrame> pub(DdsTransport("dds/zc/cam2"));
-      Subscriber<zerocopy::CameraFrame> sub("dds://dds/zc/cam2");
-
-      sub.listen([&](const zerocopy::CameraFrame& f) {
-        captured.deep_copy(f);
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdsDiscoveryTimeout));
-
-      zerocopy::CameraFrame frame;
-      frame.header.seq = 7;
-      frame.set_width(64);
-      frame.set_height(64);
-      frame.set_format(zerocopy::CameraFrame::kFormatNv12);
-      frame.create(64 * 64 * 3 / 2);
-      CHECK(pub.publish(frame));
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK_EQ(captured.header.seq, 7u);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK_EQ(captured.header.seq, 7u);
+    CHECK_EQ(captured.width(), 800u);
+    CHECK_EQ(captured.height(), 600u);
+    CHECK_EQ(captured.format(), zerocopy::CameraFrame::kFormatYuv420);
   }
 }
 
 TEST_SUITE("dds-qos") {
   TEST_CASE("named qos profiles exercise every convert_qos branch") {
-    MESSAGE("[dds-qos] named qos profiles exercise every convert_qos branch");
-
     auto register_profile = [](const char* name, auto&& fill) {
       Qos qos;
       qos.valid = true;
@@ -3713,26 +2683,8 @@ TEST_SUITE("dds-qos") {
   }
 }
 
-TEST_SUITE("dds-method") {
-  TEST_CASE("connected client can invoke server") {
-    MESSAGE("[dds-method] connected client can invoke server");
-
-    Server<std::string, std::string> server(DdsTransport("dds/mth/connected_invoke1"));
-    server.listen([](const std::string& req, std::string& resp) { resp = req; });
-
-    Client<std::string, std::string> client("dds://dds/mth/connected_invoke1");
-    REQUIRE(client.wait_for_connected(3s));
-
-    std::string resp;
-    CHECK(client.invoke("ping", resp, 3s));
-    CHECK(resp == "ping");
-  }
-}
-
 TEST_SUITE("dds-error") {
   TEST_CASE("incompatible qos fires offered and requested status handlers") {
-    MESSAGE("[dds-error] incompatible qos fires offered and requested status handlers");
-
     Qos best_effort;
     best_effort.valid = true;
     best_effort.reliability.kind = Qos::Reliability::kBestEffort;

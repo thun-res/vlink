@@ -25,6 +25,14 @@
 
 #ifdef VLINK_HAS_PROTOBUF_COMPILER
 
+bool field_name_passes_filter(const google::protobuf::FieldDescriptor* field) {
+  if (filter_list.empty()) {
+    return true;
+  }
+
+  return vlink::Helpers::matches_filter({field->name().data(), field->name().size()}, filter_list) != black_mode;
+}
+
 class CustomFieldValuePrinter final : public google::protobuf::TextFormat::FastFieldValuePrinter {
   void PrintBytes(const std::string& val, google::protobuf::TextFormat::BaseTextGenerator* generator) const override {
     (void)val;
@@ -220,40 +228,6 @@ class CustomFieldValuePrinter final : public google::protobuf::TextFormat::FastF
   }
 
   return false;
-}
-
-[[maybe_unused]] static bool field_name_passes_filter(const google::protobuf::FieldDescriptor* field) {
-  if (filter_list.empty()) {
-    return true;
-  }
-
-  bool skip = black_mode ? false : true;
-
-#if GOOGLE_PROTOBUF_VERSION >= 6030000
-  std::string left_str = std::string(field->name());
-#else
-  std::string left_str = field->name();
-#endif
-
-  std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-  for (const auto& f : filter_list) {
-    if (f.empty()) {
-      continue;
-    }
-
-    std::string right_str = f;
-    std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-    if (left_str.find(right_str) != std::string::npos) {
-      skip = black_mode ? true : false;
-      break;
-    }
-  }
-
-  return !skip;
 }
 
 static void print_message_with_defaults(const google::protobuf::TextFormat::Printer* printer,

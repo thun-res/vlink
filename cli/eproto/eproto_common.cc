@@ -29,7 +29,6 @@
 [[maybe_unused]] std::atomic_bool is_changed{false};
 [[maybe_unused]] std::atomic_bool has_printed{false};
 [[maybe_unused]] std::atomic_bool force_update{false};
-[[maybe_unused]] std::atomic_bool is_proto_type{false};
 [[maybe_unused]] std::atomic_bool is_out_of_range{false};
 [[maybe_unused]] std::atomic_bool black_mode{false};
 [[maybe_unused]] std::atomic<size_t> max_str_count{0};

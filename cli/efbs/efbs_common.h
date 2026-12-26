@@ -92,7 +92,6 @@ extern std::atomic_bool is_paused;
 extern std::atomic_bool is_changed;
 extern std::atomic_bool has_printed;
 extern std::atomic_bool force_update;
-extern std::atomic_bool is_fbs_type;
 extern std::atomic_bool is_out_of_range;
 extern std::atomic_bool black_mode;
 extern std::atomic<size_t> max_str_count;
@@ -132,13 +131,7 @@ int terminal_codepoint_width(uint32_t code_point);
 
 std::string_view truncate_terminal_text(std::string_view text, int max_width);
 
-bool import_fbs_from_plugin(std::shared_ptr<flatbuffers::Parser>& parser,
-                            const std::shared_ptr<vlink::SchemaPluginInterface>& schema_interface,
-                            const std::string& target_ser);
-
-void import_fbs(std::shared_ptr<flatbuffers::Parser>& parser, const std::string& target_ser,
-                const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir, bool& has_import,
-                int depth = 0);
+std::shared_ptr<flatbuffers::Parser> load_fbs_parser(const std::string& target_ser, const std::string& fbs_dir);
 
 int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std::string& ser,
                    vlink::SchemaType schema_type, bool use_blob_encoding, bool native_mode, const std::string& filter,

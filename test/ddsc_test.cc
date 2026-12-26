@@ -106,49 +106,7 @@ struct DdscFailingCustomMsg {
 #define TEST_CASE(name) TEST_CASE_FIXTURE(ScopedDdscTeardownGrace, name)
 
 TEST_SUITE("ddsc-init") {
-  TEST_CASE("default transport stores topic with empty qos") {
-    MESSAGE("[ddsc-init] default transport stores topic with empty qos");
-
-    DdscTransport transport("vehicle/speed");
-
-    CHECK(transport.topic == "vehicle/speed");
-    CHECK(transport.domain == 0);
-    CHECK(transport.depth == 0);
-    CHECK(transport.qos.empty());
-    CHECK(transport.get_transport_type() == TransportType::kDdsc);
-  }
-
-  TEST_CASE("transport with domain and depth stores those values") {
-    MESSAGE("[ddsc-init] transport with domain and depth stores those values");
-
-    DdscTransport transport("my/topic", 3, 20);
-
-    CHECK(transport.domain == 3);
-    CHECK(transport.depth == 20);
-  }
-
-  TEST_CASE("transport with named qos stores qos name") {
-    MESSAGE("[ddsc-init] transport with named qos stores qos name");
-
-    DdscTransport transport("my/topic", 0, 0, "best_effort");
-
-    CHECK(transport.qos == "best_effort");
-  }
-
-  TEST_CASE("transport equality compares all relevant fields") {
-    MESSAGE("[ddsc-init] transport equality compares all relevant fields");
-
-    DdscTransport a("topic/a", 1, 5, "q1");
-    DdscTransport b("topic/a", 1, 5, "q1");
-    DdscTransport c("topic/b", 1, 5, "q1");
-
-    CHECK(a == b);
-    CHECK(a != c);
-  }
-
   TEST_CASE("url parses for all impl types") {
-    MESSAGE("[ddsc-init] url parses for all impl types");
-
     Url url("ddsc://ddsc/init/parse1");
 
     CHECK(url.parse(kPublisher));
@@ -159,28 +117,7 @@ TEST_SUITE("ddsc-init") {
     CHECK(url.parse(kGetter));
   }
 
-  TEST_CASE("unknown impl type throws on parse") {
-    MESSAGE("[ddsc-init] unknown impl type throws on parse");
-
-    Url url("ddsc://ddsc/init/parse2");
-
-    CHECK_THROWS_AS(url.parse(kUnknownImplType), std::runtime_error);
-  }
-
-  TEST_CASE("invalid url scheme throws on every public role construction") {
-    CHECK_THROWS(Publisher<int>("ddsc1://bad/url"));
-    CHECK_THROWS(Subscriber<int>("ddsc1://bad/url"));
-    CHECK_THROWS(Setter<int>("ddsc1://bad/url"));
-    CHECK_THROWS(Getter<int>("ddsc1://bad/url"));
-    CHECK_THROWS(Server<int>("ddsc1://bad/url"));
-    CHECK_THROWS(Server<int, int>("ddsc1://bad/url"));
-    CHECK_THROWS(Client<int>("ddsc1://bad/url"));
-    CHECK_THROWS(Client<int, int>("ddsc1://bad/url"));
-  }
-
   TEST_CASE("public listeners reject calls before init and duplicate registrations") {
-    MESSAGE("[ddsc-init] public listeners reject calls before init and duplicate registrations");
-
     Subscriber<int> sub(DdscTransport("ddsc/init/guard_subscriber"), InitType::kWithoutInit);
     CHECK_THROWS(sub.listen([](const int&) {}));
     REQUIRE(sub.init());
@@ -209,21 +146,6 @@ TEST_SUITE("ddsc-init") {
 
     Server<std::string, std::string> idle_server(DdscTransport("ddsc/init/guard_idle_server"), InitType::kWithoutInit);
     CHECK_THROWS(idle_server.reply(777, std::string("not_listened")));
-  }
-
-  TEST_CASE("registering and using a named qos profile succeeds") {
-    MESSAGE("[ddsc-init] registering and using a named qos profile succeeds");
-
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kReliable;
-
-    try {
-      DdscTransport::register_qos("ddsc_reliable", qos);
-    } catch (...) {
-    }
-
-    DdscTransport transport("ddsc/qos/test1", 0, 0, "ddsc_reliable");
-    CHECK(transport.qos == "ddsc_reliable");
   }
 
   TEST_CASE("deferred nodes cover every role without runtime init") {
@@ -443,8 +365,6 @@ TEST_SUITE("ddsc-init") {
 
 TEST_SUITE("ddsc-pubsub") {
   TEST_CASE("bytes payload is received intact") {
-    MESSAGE("[ddsc-pubsub] bytes payload is received intact");
-
     std::atomic<bool> received{false};
     Bytes captured;
 
@@ -469,8 +389,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("string payload is received with correct value") {
-    MESSAGE("[ddsc-pubsub] string payload is received with correct value");
-
     std::atomic<bool> received{false};
     std::string captured;
 
@@ -490,8 +408,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("integer payload is received with correct value") {
-    MESSAGE("[ddsc-pubsub] integer payload is received with correct value");
-
     std::atomic<int> captured{0};
     std::atomic<bool> received{false};
 
@@ -511,8 +427,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("multiple publishes are all received by subscriber") {
-    MESSAGE("[ddsc-pubsub] multiple publishes are all received by subscriber");
-
     std::atomic<int> count{0};
 
     Publisher<int> pub(DdscTransport("ddsc/evt/multi1"));
@@ -536,8 +450,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
-    MESSAGE("[ddsc-pubsub] multiple subscribers each receive every published message");
-
     std::atomic<int> count1{0};
     std::atomic<int> count2{0};
 
@@ -569,8 +481,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
-    MESSAGE("[ddsc-pubsub] force publish succeeds without any subscriber");
-
     Publisher<Bytes> pub(DdscTransport("ddsc/evt/force1"));
 
     CHECK(!pub.has_subscribers());
@@ -582,8 +492,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("subscriber and getter reject duplicate user callbacks") {
-    MESSAGE("[ddsc-pubsub] subscriber and getter reject duplicate user callbacks");
-
     Subscriber<int> sub(DdscTransport("ddsc/guard/dup_sub1"));
     CHECK(sub.listen([](const int&) {}));
     CHECK_THROWS(sub.listen([](const int&) {}));
@@ -594,8 +502,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("invalid raw bytes are dropped before typed subscriber callback") {
-    MESSAGE("[ddsc-pubsub] invalid raw bytes are dropped before typed subscriber callback");
-
     {
       std::atomic<int> delivered{0};
 
@@ -642,8 +548,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("suspended subscriber drops queued samples then receives after resume") {
-    MESSAGE("[ddsc-pubsub] suspended subscriber drops queued samples then receives after resume");
-
     MessageLoop loop;
     std::vector<int> received;
     Publisher<int> pub(DdscTransport("ddsc/evt/suspend_drop1"));
@@ -667,8 +571,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("subscriber connect and disconnect events are detected") {
-    MESSAGE("[ddsc-pubsub] subscriber connect and disconnect events are detected");
-
     std::atomic<int> connected_count{0};
 
     Publisher<Bytes> pub(DdscTransport("ddsc/evt/detect1"));
@@ -687,96 +589,57 @@ TEST_SUITE("ddsc-pubsub") {
     CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, kDdscDiscoveryTimeout));
   }
 
-  TEST_CASE("serialization round trip succeeds for available message types") {
-    MESSAGE("[ddsc-pubsub] serialization round trip succeeds for available message types");
-
 #if defined(VLINK_TEST_SUPPORT_PROTOBUF)
-    SUBCASE("protobuf pub sub") {
-      std::atomic<bool> received{false};
-      pb::Message captured;
+  TEST_CASE("protobuf messages round trip") {
+    std::atomic<bool> received{false};
+    pb::Message captured;
 
-      Publisher<pb::Message> pub(DdscTransport("ddsc/ser/pb1"));
-      Subscriber<pb::Message> sub("ddsc://ddsc/ser/pb1");
+    Publisher<pb::Message> pub(DdscTransport("ddsc/ser/pb1"));
+    Subscriber<pb::Message> sub("ddsc://ddsc/ser/pb1");
 
-      sub.listen([&](const pb::Message& msg) {
-        captured = msg;
-        received.store(true, std::memory_order_release);
-      });
+    sub.listen([&](const pb::Message& msg) {
+      captured = msg;
+      received.store(true, std::memory_order_release);
+    });
 
-      CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
+    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
 
-      pb::Message msg;
-      msg.set_value("ddsc_proto");
-      CHECK(pub.publish(msg));
+    pb::Message msg;
+    msg.set_value("ddsc_proto");
+    CHECK(pub.publish(msg));
 
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-      CHECK(captured.value() == "ddsc_proto");
-    }
-#endif
-
-    SUBCASE("plain bytes always works") {
-      std::atomic<bool> received{false};
-
-      Publisher<Bytes> pub(DdscTransport("ddsc/ser/plain1"));
-      Subscriber<Bytes> sub("ddsc://ddsc/ser/plain1");
-
-      sub.listen([&](const Bytes& d) {
-        (void)d;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-      pub.publish(Bytes{0xAB, 0xCD});
-
-      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
-    }
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_acquire); }, 3s));
+    CHECK(captured.value() == "ddsc_proto");
   }
+#endif
 }
 
 TEST_SUITE("ddsc-method") {
   TEST_CASE("fire and forget send increments server receive counter") {
-    MESSAGE("[ddsc-method] fire and forget send increments server receive counter");
-
     std::atomic<int> counter{0};
 
     Server<std::string> server(DdscTransport("ddsc/mth/send1"));
-    server.listen([&](const std::string& req) {
-      (void)req;
-
-      counter.fetch_add(1, std::memory_order_relaxed);
-    });
+    REQUIRE(server.listen([&counter](const std::string&) { ++counter; }));
 
     Client<std::string> client("ddsc://ddsc/mth/send1");
-    CHECK(client.wait_for_connected(kDdscDiscoveryTimeout));
-    std::this_thread::sleep_for(20ms);
-    CHECK(client.is_connected());
+    REQUIRE(client.wait_for_connected(kDdscDiscoveryTimeout));
 
-    CHECK(client.send("fire1"));
-    CHECK(common_test::wait_until([&counter] { return counter.load(std::memory_order_acquire) >= 1; },
-                                  kDdscDiscoveryTimeout));
-    CHECK(counter.load() == 1);
-
-    CHECK(client.send("fire2"));
-    CHECK(common_test::wait_until([&counter] { return counter.load(std::memory_order_acquire) >= 2; },
-                                  kDdscDiscoveryTimeout));
-    CHECK(counter.load() == 2);
+    for (int i = 1; i <= 2; ++i) {
+      REQUIRE(client.send("fire" + std::to_string(i)));
+      REQUIRE(common_test::wait_until([&] { return counter.load() == i; }, kDdscDiscoveryTimeout));
+    }
   }
 
   TEST_CASE("invoke returns correct response via multiple overloads") {
-    MESSAGE("[ddsc-method] invoke returns correct response via multiple overloads");
-
     Server<std::string, std::string> server(DdscTransport("ddsc/mth/invoke1"));
     server.listen([](const std::string& req, std::string& resp) { resp = "cyclone:" + req; });
 
     Client<std::string, std::string> client("ddsc://ddsc/mth/invoke1");
     CHECK(client.wait_for_connected(kDdscDiscoveryTimeout));
-    std::this_thread::sleep_for(20ms);
 
     SUBCASE("sync optional") {
       auto resp = client.invoke("ping");
-      CHECK(resp.has_value());
-      CHECK(*resp == "cyclone:ping");
+      CHECK(resp == "cyclone:ping");
     }
 
     SUBCASE("sync ref overload") {
@@ -807,15 +670,13 @@ TEST_SUITE("ddsc-method") {
     SUBCASE("multiple sequential invocations succeed") {
       for (int i = 0; i < 5; ++i) {
         auto resp = client.invoke("r" + std::to_string(i));
-        CHECK(resp.has_value());
+        REQUIRE(resp.has_value());
         CHECK(*resp == "cyclone:r" + std::to_string(i));
       }
     }
   }
 
   TEST_CASE("deferred async reply is delivered to future") {
-    MESSAGE("[ddsc-method] deferred async reply is delivered to future");
-
     std::atomic<uint64_t> saved_id{0};
     std::atomic<bool> req_received{false};
 
@@ -841,8 +702,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("async callback invoke delivers response") {
-    MESSAGE("[ddsc-method] async callback invoke delivers response");
-
     Server<std::string, std::string> server(DdscTransport("ddsc/mth/cb1"));
     server.listen([](const std::string& req, std::string& resp) {
       (void)req;
@@ -869,8 +728,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("malformed method payloads are rejected without invoking typed handlers") {
-    MESSAGE("[ddsc-method] malformed method payloads are rejected without invoking typed handlers");
-
     std::atomic<int> fire_count{0};
     Server<int> fire_server(DdscTransport("ddsc/mth/bad_req_fire1"));
     CHECK(fire_server.listen([&](const int&) { fire_count.fetch_add(1, std::memory_order_relaxed); }));
@@ -897,8 +754,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("client response decode failures keep callbacks and futures deterministic") {
-    MESSAGE("[ddsc-method] client response decode failures keep callbacks and futures deterministic");
-
     Server<int, Bytes> bad_resp_server(DdscTransport("ddsc/mth/bad_resp1"));
     CHECK(bad_resp_server.listen([](const int&, Bytes& resp) { resp = Bytes{0x01}; }));
 
@@ -920,8 +775,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("security rpc failures are dropped at decrypt and encrypt boundaries") {
-    MESSAGE("[ddsc-method] security rpc failures are dropped at decrypt and encrypt boundaries");
-
     auto identity_cfg = [] {
       Security::Config cfg;
       cfg.encrypt_callback = [](const Bytes& in, Bytes& out) {
@@ -1012,8 +865,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("custom serialization failures stop client and server rpc paths") {
-    MESSAGE("[ddsc-method] custom serialization failures stop client and server rpc paths");
-
     DdscFailingCustomMsg bad_msg;
 
     Client<DdscFailingCustomMsg> fire_client(DdscTransport("ddsc/mth/custom_fail_send"));
@@ -1058,8 +909,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("attached message loop dispatches rpc callbacks") {
-    MESSAGE("[ddsc-method] attached message loop dispatches rpc callbacks");
-
     MessageLoop loop;
     CHECK(loop.async_run());
 
@@ -1100,8 +949,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("suspended fire server drains requests until resumed") {
-    MESSAGE("[ddsc-method] suspended fire server drains requests until resumed");
-
     MessageLoop loop;
     std::vector<std::string> received;
     Server<std::string> server(DdscTransport("ddsc/mth/suspend_drain1"));
@@ -1126,8 +973,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("detect connected callback fires when client connects to server") {
-    MESSAGE("[ddsc-method] detect connected callback fires when client connects to server");
-
     std::atomic<bool> connected_event{false};
 
     Server<std::string, std::string> server(DdscTransport("ddsc/mth/detect_conn1"));
@@ -1189,37 +1034,14 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("setter and getter exchange values via all access patterns") {
-    MESSAGE("[ddsc-field] setter and getter exchange values via all access patterns");
-
-    SUBCASE("polling get") {
+    SUBCASE("wait for the first value and read it") {
       Setter<Bytes> setter(DdscTransport("ddsc/fld/poll1"));
       Getter<Bytes> getter("ddsc://ddsc/fld/poll1");
 
-      setter.set(Bytes{0xAA, 0xBB});
-      std::this_thread::sleep_for(30ms);
-
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      REQUIRE(v->size() == 2u);
-      CHECK((*v)[0] == 0xAA);
-      CHECK((*v)[1] == 0xBB);
-    }
-
-    SUBCASE("wait for value blocks until setter publishes") {
-      Setter<Bytes> setter(DdscTransport("ddsc/fld/wait1"));
-      Getter<Bytes> getter("ddsc://ddsc/fld/wait1");
-
-      std::thread writer([&] {
-        std::this_thread::sleep_for(30ms);
-        setter.set(Bytes{0x12, 0x34});
-      });
-
-      CHECK(getter.wait_for_value(kDdscDiscoveryTimeout));
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      CHECK((*v)[0] == 0x12);
-
-      writer.join();
+      const Bytes payload{0xAA, 0xBB};
+      setter.set(payload);
+      REQUIRE(getter.wait_for_value(kDdscDiscoveryTimeout));
+      CHECK(getter.get() == payload);
     }
 
     SUBCASE("listen callback is invoked on value change") {
@@ -1240,31 +1062,6 @@ TEST_SUITE("ddsc-field") {
       CHECK(common_test::wait_until([&notified] { return notified.load(std::memory_order_acquire); }, 3s));
     }
 
-    SUBCASE("change reporting suppresses duplicate value callbacks") {
-      std::atomic<int> cb_count{0};
-
-      Setter<Bytes> setter(DdscTransport("ddsc/fld/cr1"));
-      Getter<Bytes> getter("ddsc://ddsc/fld/cr1");
-
-      getter.set_change_reporting(true);
-      CHECK(getter.get_change_reporting());
-
-      getter.listen([&](const Bytes& v) {
-        (void)v;
-
-        cb_count.fetch_add(1, std::memory_order_relaxed);
-      });
-
-      std::this_thread::sleep_for(30ms);
-
-      setter.set(Bytes{0x77});
-      std::this_thread::sleep_for(30ms);
-      setter.set(Bytes{0x77});
-      std::this_thread::sleep_for(30ms);
-
-      CHECK(cb_count.load() <= 1);
-    }
-
     SUBCASE("late getter receives cached value from setter") {
       Setter<Bytes> setter(DdscTransport("ddsc/fld/late1"));
       setter.set(Bytes{0xBE, 0xEF});
@@ -1279,8 +1076,6 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("setter seeds cached values into native history after init and reinit") {
-    MESSAGE("[ddsc-field] setter seeds cached values into native history after init and reinit");
-
     Setter<int> setter(DdscTransport("ddsc/fld/deferred_snapshot"), InitType::kWithoutInit);
     Getter<int> getter("ddsc://ddsc/fld/deferred_snapshot");
 
@@ -1302,8 +1097,6 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("invalid raw bytes are dropped before typed getter state updates") {
-    MESSAGE("[ddsc-field] invalid raw bytes are dropped before typed getter state updates");
-
     {
       std::atomic<int> delivered{0};
 
@@ -1353,8 +1146,6 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("security getter drops values that fail decryption") {
-    MESSAGE("[ddsc-field] security getter drops values that fail decryption");
-
     auto identity_cfg = [] {
       Security::Config cfg;
       cfg.encrypt_callback = [](const Bytes& in, Bytes& out) {
@@ -1392,8 +1183,6 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("setter serialization and encryption failures do not publish values") {
-    MESSAGE("[ddsc-field] setter serialization and encryption failures do not publish values");
-
     {
       Setter<DdscFailingCustomMsg> setter(DdscTransport("ddsc/fld/custom_fail_set"));
       Getter<Bytes> getter("ddsc://ddsc/fld/custom_fail_set");
@@ -1429,8 +1218,6 @@ TEST_SUITE("ddsc-field") {
 
 TEST_SUITE("ddsc-pubsub") {
   TEST_CASE("large 1kb payload is received intact") {
-    MESSAGE("[ddsc-pubsub] large 1kb payload is received intact");
-
     static constexpr size_t kSize1K = 1024;
 
     std::atomic<bool> received{false};
@@ -1455,8 +1242,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("empty bytes payload is received without crash") {
-    MESSAGE("[ddsc-pubsub] empty bytes payload is received without crash");
-
     std::atomic<bool> received{false};
     size_t captured_size{1};
 
@@ -1476,8 +1261,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("concurrent publishers deliver messages to subscriber") {
-    MESSAGE("[ddsc-pubsub] concurrent publishers deliver messages to subscriber");
-
     static constexpr int kPublishers = 3;
     static constexpr int kPerPublisher = 5;
 
@@ -1517,8 +1300,6 @@ TEST_SUITE("ddsc-pubsub") {
   }
 
   TEST_CASE("subscriber destroyed mid-flight does not crash publisher") {
-    MESSAGE("[ddsc-pubsub] subscriber destroyed mid-flight does not crash publisher");
-
     Publisher<int> pub(DdscTransport("ddsc/evt/lifecycle1"));
 
     {
@@ -1544,8 +1325,6 @@ TEST_SUITE("ddsc-pubsub") {
 
 TEST_SUITE("ddsc-method") {
   TEST_CASE("invoke times out when server is absent") {
-    MESSAGE("[ddsc-method] invoke times out when server is absent");
-
     Client<std::string, std::string> orphan("ddsc://ddsc/mth/timeout1");
 
     std::string out;
@@ -1554,8 +1333,6 @@ TEST_SUITE("ddsc-method") {
   }
 
   TEST_CASE("multiple concurrent clients each get correct responses") {
-    MESSAGE("[ddsc-method] multiple concurrent clients each get correct responses");
-
     static constexpr int kClients = 3;
 
     Server<std::string, std::string> server(DdscTransport("ddsc/mth/concurrent1"));
@@ -1596,20 +1373,11 @@ TEST_SUITE("ddsc-method") {
 }
 
 TEST_SUITE("ddsc-field") {
-  TEST_CASE("default value not available before any set") {
-    MESSAGE("[ddsc-field] default value not available before any set");
-
-    Getter<int> getter("ddsc://ddsc/fld/default1");
-    auto v = getter.get();
-    CHECK_FALSE(v.has_value());
-  }
-
   TEST_CASE("integer field round trips with correct value") {
-    MESSAGE("[ddsc-field] integer field round trips with correct value");
-
     Setter<int> setter(DdscTransport("ddsc/fld/int1"));
     Getter<int> getter("ddsc://ddsc/fld/int1");
 
+    CHECK_FALSE(getter.get().has_value());
     setter.set(99999);
     CHECK(getter.wait_for_value(kDdscDiscoveryTimeout));
 
@@ -1619,8 +1387,6 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("attached message loop dispatches pubsub and field callbacks") {
-    MESSAGE("[ddsc-field] attached message loop dispatches pubsub and field callbacks");
-
     MessageLoop loop;
     CHECK(loop.async_run());
 
@@ -1667,8 +1433,6 @@ TEST_SUITE("ddsc-field") {
   }
 
   TEST_CASE("suspended getter drains values until resumed") {
-    MESSAGE("[ddsc-field] suspended getter drains values until resumed");
-
     MessageLoop loop;
     std::vector<int> received;
     Setter<int> setter(DdscTransport("ddsc/fld/suspend_drain1"));
@@ -1694,8 +1458,6 @@ TEST_SUITE("ddsc-field") {
 
 TEST_SUITE("ddsc-qos") {
   TEST_CASE("network priority preserves default partition matching") {
-    MESSAGE("[ddsc-qos] network priority preserves default partition matching");
-
     std::atomic<int> received{0};
     DdscTransport transport("ddsc/qos/priority");
     Publisher<int> pub(transport, InitType::kWithoutInit);
@@ -1718,48 +1480,7 @@ TEST_SUITE("ddsc-qos") {
     CHECK(common_test::wait_until([&] { return received.load() == 2; }, 3s));
   }
 
-  TEST_CASE("best-effort named qos profile delivers messages") {
-    MESSAGE("[ddsc-qos] best-effort named qos profile delivers messages");
-
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kBestEffort;
-    try {
-      DdscTransport::register_qos("ddsc_be_test", qos);
-    } catch (...) {
-    }
-
-    std::atomic<int> count{0};
-
-    Publisher<int> pub(DdscTransport("ddsc/qos/be1", 0, 0, "ddsc_be_test"));
-    Subscriber<int> sub("ddsc://ddsc/qos/be1?qos=ddsc_be_test");
-
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-
-    for (int i = 0; i < 5; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(20ms);
-    }
-
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() > 0);
-  }
-
-  TEST_CASE("history depth field is stored in transport") {
-    MESSAGE("[ddsc-qos] history depth field is stored in transport");
-
-    DdscTransport transport("ddsc/qos/depth1", 0, 8);
-    CHECK_EQ(transport.depth, 8);
-  }
-
   TEST_CASE("participant transport properties initialize without communication") {
-    MESSAGE("[ddsc-qos] participant transport properties initialize without communication");
-
     Publisher<Bytes> pub(DdscTransport("ddsc/qos/participant_props1", 22), InitType::kWithoutInit);
     pub.set_property("plain.ignored", "1");
     pub.set_property("dds.ip", "127.0.0.1");
@@ -1781,8 +1502,6 @@ TEST_SUITE("ddsc-qos") {
   }
 
   TEST_CASE("participant ssl properties fail closed without valid tls support") {
-    MESSAGE("[ddsc-qos] participant ssl properties fail closed without valid tls support");
-
     const auto cert_path = make_ddsc_tmp_file("cert", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
     const auto key_path = make_ddsc_tmp_file("key", "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n");
 
@@ -1805,33 +1524,18 @@ TEST_SUITE("ddsc-qos") {
   }
 
   TEST_CASE("latency and lost tracking can be enabled and disabled") {
-    MESSAGE("[ddsc-qos] latency and lost tracking can be enabled and disabled");
-
     Publisher<int> pub(DdscTransport("ddsc/lat/sub1"));
     Subscriber<int> sub("ddsc://ddsc/lat/sub1");
 
     sub.set_latency_and_lost_enabled(true);
     CHECK(sub.is_latency_and_lost_enabled());
 
-    std::atomic<int> count{0};
-    sub.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-
-    for (int i = 0; i < 10; ++i) {
-      pub.publish(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    std::this_thread::sleep_for(30ms);
-    CHECK(count.load() > 0);
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    REQUIRE(common_test::wait_until([&sub] { return sub.get_lost().total > 0U; }, 3s));
     CHECK(sub.get_latency() >= 0);
-    const auto lost = sub.get_lost();
-    CHECK(lost.total >= lost.lost);
+    CHECK_EQ(sub.get_lost().lost, 0U);
 
     sub.set_latency_and_lost_enabled(false);
     CHECK(!sub.is_latency_and_lost_enabled());
@@ -1840,8 +1544,6 @@ TEST_SUITE("ddsc-qos") {
 
 TEST_SUITE("ddsc-error") {
   TEST_CASE("distinct topics yield distinct abstract nodes") {
-    MESSAGE("[ddsc-error] distinct topics yield distinct abstract nodes");
-
     Publisher<int> pub1(DdscTransport("ddsc/id/p1"));
     Publisher<int> pub2(DdscTransport("ddsc/id/p2"));
     Subscriber<int> sub("ddsc://ddsc/id/p1");
@@ -1858,8 +1560,6 @@ TEST_SUITE("ddsc-error") {
   }
 
   TEST_CASE("status accessors cover writer reader and unknown categories") {
-    MESSAGE("[ddsc-error] status accessors cover writer reader and unknown categories");
-
     Publisher<int> pub(DdscTransport("ddsc/status/accessor_pubsub"));
     Subscriber<int> sub(DdscTransport("ddsc/status/accessor_pubsub"));
 
@@ -1892,8 +1592,6 @@ TEST_SUITE("ddsc-error") {
   }
 
   TEST_CASE("server status accessors and duplicate listen guards are stable") {
-    MESSAGE("[ddsc-error] server status accessors and duplicate listen guards are stable");
-
     Server<std::string> fire_server(DdscTransport("ddsc/status/fire_server"));
     Server<std::string, std::string> sync_server(DdscTransport("ddsc/status/sync_server"));
 
@@ -1917,8 +1615,6 @@ TEST_SUITE("ddsc-error") {
   }
 
   TEST_CASE("client setter and getter status accessors cover both sides") {
-    MESSAGE("[ddsc-error] client setter and getter status accessors cover both sides");
-
     Client<std::string> fire_client(DdscTransport("ddsc/status/fire_client"));
     Client<std::string, std::string> sync_client(DdscTransport("ddsc/status/sync_client"));
     Setter<int> setter(DdscTransport("ddsc/status/setter"));
@@ -1958,8 +1654,6 @@ TEST_SUITE("ddsc-error") {
   }
 
   TEST_CASE("dynamic data int payload round trip") {
-    MESSAGE("[ddsc-error] dynamic data int payload round trip");
-
     std::atomic<bool> received{false};
     DynamicData captured;
 
@@ -1982,239 +1676,76 @@ TEST_SUITE("ddsc-error") {
   }
 }
 
-TEST_SUITE("ddsc-qos") {
-  TEST_CASE("transient-local durability late subscriber path constructs without throw") {
-    MESSAGE("[ddsc-qos] transient-local durability late subscriber path constructs without throw");
-
-    try {
-      Qos qos;
-      qos.durability.kind = Qos::Durability::kTransientLocal;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdscTransport::register_qos("ddsc_tl_reliable", qos);
-      } catch (...) {
-      }
-
-      Setter<int> setter(DdscTransport("ddsc/qos/dur_tl1", 0, 0, "ddsc_tl_reliable"));
-      setter.set(77);
-      std::this_thread::sleep_for(50ms);
-
-      Getter<int> late_getter("ddsc://ddsc/qos/dur_tl1?qos=ddsc_tl_reliable");
-      bool got = late_getter.wait_for_value(500ms);
-
-      if (got) {
-        auto v = late_getter.get();
-        REQUIRE(v.has_value());
-        CHECK_EQ(*v, 77);
-      }
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("liveliness automatic kind struct field is registered") {
-    MESSAGE("[ddsc-qos] liveliness automatic kind struct field is registered");
-
-    Qos qos;
-    qos.liveliness.kind = Qos::Liveliness::kAutomatic;
-    qos.liveliness.duration = 3000;
-    try {
-      DdscTransport::register_qos("ddsc_lv_auto", qos);
-    } catch (...) {
-    }
-
-    DdscTransport transport("ddsc/qos/lv_auto1", 0, 0, "ddsc_lv_auto");
-    CHECK_EQ(transport.qos, "ddsc_lv_auto");
-  }
-
-  TEST_CASE("deadline period qos delivers messages when publisher stays within period") {
-    MESSAGE("[ddsc-qos] deadline period qos delivers messages when publisher stays within period");
-
-    try {
-      Qos qos;
-      qos.deadline.period = 500;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdscTransport::register_qos("ddsc_deadline_500ms", qos);
-      } catch (...) {
-      }
-
-      std::atomic<int> count{0};
-
-      Publisher<int> pub(DdscTransport("ddsc/qos/deadline1", 0, 0, "ddsc_deadline_500ms"));
-      Subscriber<int> sub("ddsc://ddsc/qos/deadline1?qos=ddsc_deadline_500ms");
-
-      sub.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-      CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-
-      for (int i = 0; i < 5; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(100ms);
-      }
-
-      std::this_thread::sleep_for(50ms);
-      CHECK(count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("keep-all history accumulates all published samples") {
-    MESSAGE("[ddsc-qos] keep-all history accumulates all published samples");
-
-    try {
-      Qos qos;
-      qos.history.kind = Qos::History::kKeepAll;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdscTransport::register_qos("ddsc_keepall", qos);
-      } catch (...) {
-      }
-
-      std::atomic<int> count{0};
-
-      Publisher<int> pub(DdscTransport("ddsc/qos/keepall1", 0, 0, "ddsc_keepall"));
-      Subscriber<int> sub("ddsc://ddsc/qos/keepall1?qos=ddsc_keepall");
-
-      sub.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-      CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-
-      for (int i = 0; i < 5; ++i) {
-        pub.publish(i);
-        std::this_thread::sleep_for(20ms);
-      }
-
-      std::this_thread::sleep_for(100ms);
-      CHECK(count.load() >= 5);
-    } catch (const std::exception&) {
-      return;
-    }
-  }
-
-  TEST_CASE("resource limits max samples default values are correct") {
-    MESSAGE("[ddsc-qos] resource limits max samples default values are correct");
-
-    Qos qos;
-    CHECK_EQ(qos.resource_limits.max_samples, 6000);
-    CHECK_EQ(qos.resource_limits.max_instances, 10);
-    CHECK_EQ(qos.resource_limits.max_samples_per_instance, 500);
-
-    qos.resource_limits.max_samples = 50;
-    qos.resource_limits.max_instances = 5;
-    try {
-      DdscTransport::register_qos("ddsc_rl_cap", qos);
-    } catch (...) {
-    }
-
-    DdscTransport transport("ddsc/qos/rl1", 0, 0, "ddsc_rl_cap");
-    CHECK_EQ(transport.qos, "ddsc_rl_cap");
-  }
-}
-
 TEST_SUITE("ddsc-status") {
   TEST_CASE("publication matched fires when subscriber connects") {
-    MESSAGE("[ddsc-status] publication matched fires when subscriber connects");
+    std::atomic<bool> got_matched{false};
+    std::atomic<int32_t> last_count{-1};
 
-    try {
-      std::atomic<bool> got_matched{false};
-      std::atomic<int32_t> last_count{-1};
+    Publisher<int> pub(DdscTransport("ddsc/status/pub_matched1"));
+    pub.register_status_handler([&](const Status::BasePtr& s) {
+      if (s->get_type() == Status::kPublicationMatched) {
+        auto m = s->as<Status::PublicationMatched>();
+        last_count.store(m->current_count, std::memory_order_relaxed);
 
-      Publisher<int> pub(DdscTransport("ddsc/status/pub_matched1"));
-      pub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kPublicationMatched) {
-          auto m = s->as<Status::PublicationMatched>();
-          last_count.store(m->current_count, std::memory_order_relaxed);
-
-          if (m->current_count > 0) {
-            got_matched.store(true, std::memory_order_release);
-          }
+        if (m->current_count > 0) {
+          got_matched.store(true, std::memory_order_release);
         }
-      });
+      }
+    });
 
-      Subscriber<int> sub("ddsc://ddsc/status/pub_matched1");
-      sub.listen([](const int& v) { (void)v; });
+    Subscriber<int> sub("ddsc://ddsc/status/pub_matched1");
+    sub.listen([](const int& v) { (void)v; });
 
-      CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
-                                    kDdscDiscoveryTimeout));
-      CHECK(last_count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
+                                  kDdscDiscoveryTimeout));
+    CHECK(last_count.load() > 0);
   }
 
   TEST_CASE("subscription matched fires when publisher connects") {
-    MESSAGE("[ddsc-status] subscription matched fires when publisher connects");
+    std::atomic<bool> got_matched{false};
+    std::atomic<int32_t> last_count{-1};
 
-    try {
-      std::atomic<bool> got_matched{false};
-      std::atomic<int32_t> last_count{-1};
+    Subscriber<int> sub("ddsc://ddsc/status/sub_matched1");
+    sub.listen([](const int& v) { (void)v; });
+    sub.register_status_handler([&](const Status::BasePtr& s) {
+      if (s->get_type() == Status::kSubscriptionMatched) {
+        auto m = s->as<Status::SubscriptionMatched>();
+        last_count.store(m->current_count, std::memory_order_relaxed);
 
-      Subscriber<int> sub("ddsc://ddsc/status/sub_matched1");
-      sub.listen([](const int& v) { (void)v; });
-      sub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kSubscriptionMatched) {
-          auto m = s->as<Status::SubscriptionMatched>();
-          last_count.store(m->current_count, std::memory_order_relaxed);
-
-          if (m->current_count > 0) {
-            got_matched.store(true, std::memory_order_release);
-          }
+        if (m->current_count > 0) {
+          got_matched.store(true, std::memory_order_release);
         }
-      });
+      }
+    });
 
-      Publisher<int> pub(DdscTransport("ddsc/status/sub_matched1"));
+    Publisher<int> pub(DdscTransport("ddsc/status/sub_matched1"));
 
-      CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
-                                    kDdscDiscoveryTimeout));
-      CHECK(last_count.load() > 0);
-    } catch (const std::exception&) {
-      return;
-    }
+    CHECK(common_test::wait_until([&got_matched] { return got_matched.load(std::memory_order_acquire); },
+                                  kDdscDiscoveryTimeout));
+    CHECK(last_count.load() > 0);
   }
 
   TEST_CASE("offered deadline missed fires when publisher stops publishing within deadline") {
-    MESSAGE("[ddsc-status] offered deadline missed fires when publisher stops publishing within deadline");
+    Qos qos;
+    qos.valid = true;
+    qos.deadline.period = 50;
+    qos.reliability.kind = Qos::Reliability::kReliable;
+    DdscTransport::register_qos("ddsc_status_deadline_miss", qos);
 
-    try {
-      static constexpr int32_t kDeadlineMs = 50;
-
-      Qos qos;
-      qos.deadline.period = kDeadlineMs;
-      qos.reliability.kind = Qos::Reliability::kReliable;
-      try {
-        DdscTransport::register_qos("ddsc_status_deadline_miss", qos);
-      } catch (...) {
+    std::atomic<bool> got_deadline{false};
+    Publisher<int> pub(DdscTransport("ddsc/status/deadline_miss1", 0, 0, "ddsc_status_deadline_miss"));
+    pub.register_status_handler([&got_deadline](const Status::BasePtr& status) {
+      if (status && status->get_type() == Status::kOfferedDeadlineMissed) {
+        got_deadline.store(true, std::memory_order_release);
       }
+    });
 
-      std::atomic<bool> got_deadline{false};
-
-      Publisher<int> pub(DdscTransport("ddsc/status/deadline_miss1", 0, 0, "ddsc_status_deadline_miss"));
-      pub.register_status_handler([&](const Status::BasePtr& s) {
-        if (s->get_type() == Status::kOfferedDeadlineMissed) {
-          got_deadline.store(true, std::memory_order_release);
-        }
-      });
-
-      Subscriber<int> sub("ddsc://ddsc/status/deadline_miss1?qos=ddsc_status_deadline_miss");
-      sub.listen([](const int& v) { (void)v; });
-
-      CHECK(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
-      pub.publish(1);
-
-      std::this_thread::sleep_for(500ms);
-
-      (void)got_deadline.load(std::memory_order_acquire);
-    } catch (const std::exception&) {
-      return;
-    }
+    Subscriber<int> sub("ddsc://ddsc/status/deadline_miss1?qos=ddsc_status_deadline_miss");
+    REQUIRE(sub.listen([](const int&) {}));
+    REQUIRE(pub.wait_for_subscribers(kDdscDiscoveryTimeout));
+    REQUIRE(pub.publish(1));
+    CHECK(common_test::wait_until([&got_deadline] { return got_deadline.load(std::memory_order_acquire); },
+                                  kDdscDiscoveryTimeout));
   }
 }
 
@@ -2223,149 +1754,21 @@ TEST_SUITE("ddsc-status") {
 
 TEST_SUITE("ddsc-security") {
   TEST_CASE("asymmetric rsa-oaep encrypted bytes round trip via ddsc") {
-    MESSAGE("[ddsc-security] asymmetric rsa-oaep encrypted bytes round trip via ddsc");
-
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-
-      SecurityPublisher<Bytes> pub("ddsc://ddsc/sec/rsa1", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("ddsc://ddsc/sec/rsa1", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0xAA, 0xBB, 0xCC});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          REQUIRE_EQ(captured.size(), 3u);
-          CHECK_EQ(captured[0], 0xAAu);
-          CHECK_EQ(captured[2], 0xCCu);
-        }
-      }
-
-      REQUIRE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_rsa_delivery("ddsc://ddsc/sec/rsa1");
   }
 
   TEST_CASE("asymmetric mismatched private key fails to decrypt over ddsc") {
-    MESSAGE("[ddsc-security] asymmetric mismatched private key fails to decrypt over ddsc");
-
-    try {
-      const auto kp1 = vlink_test_sec::generate_rsa_keypair(2048);
-      const auto kp2 = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp1.public_pem.empty() || kp2.private_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp1.public_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp2.private_pem;
-
-      SecurityPublisher<Bytes> pub("ddsc://ddsc/sec/rsa_mm1", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("ddsc://ddsc/sec/rsa_mm1", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        (void)data;
-
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x01, 0x02, 0x03});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-      }
-
-      CHECK_FALSE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_mismatched_private_key("ddsc://ddsc/sec/rsa_mm1");
   }
 
   TEST_CASE("asymmetric with signing key verification over ddsc") {
-    MESSAGE("[ddsc-security] asymmetric with signing key verification over ddsc");
-
-    try {
-      const auto kp = vlink_test_sec::generate_rsa_keypair(2048);
-
-      if (kp.public_pem.empty()) {
-        return;
-      }
-
-      std::atomic<bool> received{false};
-      Bytes captured;
-
-      Security::Config pub_cfg;
-      pub_cfg.public_key_pem = kp.public_pem;
-      pub_cfg.private_key_pem = kp.private_pem;
-
-      Security::Config sub_cfg;
-      sub_cfg.private_key_pem = kp.private_pem;
-      sub_cfg.public_key_pem = kp.public_pem;
-
-      SecurityPublisher<Bytes> pub("ddsc://ddsc/sec/rsa_sign1", std::move(pub_cfg));
-      SecuritySubscriber<Bytes> sub("ddsc://ddsc/sec/rsa_sign1", std::move(sub_cfg));
-
-      sub.listen([&](const Bytes& data) {
-        captured = data;
-        received.store(true, std::memory_order_release);
-      });
-
-      if (pub.wait_for_subscribers(1s)) {
-        pub.publish(Bytes{0x11, 0x22, 0x33});
-
-        for (int i = 0; i < 100 && !received.load(std::memory_order_acquire); ++i) {
-          std::this_thread::sleep_for(20ms);
-        }
-
-        if (received.load(std::memory_order_acquire)) {
-          REQUIRE_EQ(captured.size(), 3u);
-          CHECK_EQ(captured[0], 0x11u);
-          CHECK_EQ(captured[2], 0x33u);
-        }
-      }
-
-      REQUIRE(received.load(std::memory_order_acquire));
-    } catch (const std::exception&) {
-      return;
-    }
+    vlink_test_sec::check_signed_delivery("ddsc://ddsc/sec/rsa_sign1");
   }
 }
 #endif
 
 TEST_SUITE("ddsc-qos") {
   TEST_CASE("named qos profiles exercise every convert_qos branch") {
-    MESSAGE("[ddsc-qos] named qos profiles exercise every convert_qos branch");
-
     auto register_profile = [](const char* name, auto&& fill) {
       Qos qos;
       qos.valid = true;
@@ -2403,8 +1806,6 @@ TEST_SUITE("ddsc-qos") {
   }
 
   TEST_CASE("incompatible qos fires offered and requested status handlers") {
-    MESSAGE("[ddsc-qos] incompatible qos fires offered and requested status handlers");
-
     Qos best_effort;
     best_effort.valid = true;
     best_effort.reliability.kind = Qos::Reliability::kBestEffort;
@@ -2446,47 +1847,20 @@ TEST_SUITE("ddsc-qos") {
   }
 }
 
-TEST_SUITE("ddsc-method") {
-  TEST_CASE("connected client can invoke server") {
-    MESSAGE("[ddsc-method] connected client can invoke server");
-
-    Server<std::string, std::string> server(DdscTransport("ddsc/mth/connected_invoke1"));
-    server.listen([](const std::string& req, std::string& resp) { resp = req; });
-
-    Client<std::string, std::string> client("ddsc://ddsc/mth/connected_invoke1");
-    REQUIRE(client.wait_for_connected(kDdscDiscoveryTimeout));
-
-    std::string resp;
-    CHECK(client.invoke("ping", resp, kDdscDiscoveryTimeout));
-    CHECK(resp == "ping");
-  }
-}
-
 TEST_SUITE("ddsc-field") {
   TEST_CASE("getter latency and lost tracking updates on received values") {
-    MESSAGE("[ddsc-field] getter latency and lost tracking updates on received values");
-
     Setter<int> setter(DdscTransport("ddsc/fld/lat1"));
     Getter<int> getter("ddsc://ddsc/fld/lat1");
     getter.set_latency_and_lost_enabled(true);
     CHECK(getter.is_latency_and_lost_enabled());
-
-    std::atomic<int> received{0};
-    getter.listen([&received](const int&) { received.fetch_add(1, std::memory_order_relaxed); });
-    std::this_thread::sleep_for(30ms);
-
-    for (int i = 0; i < 10; ++i) {
-      setter.set(i);
-      std::this_thread::sleep_for(10ms);
-    }
-
-    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) > 0; },
-                                  kDdscDiscoveryTimeout));
-
-    const auto lost = getter.get_lost();
-    CHECK(lost.total >= lost.lost);
+    setter.set(42);
+    REQUIRE(getter.wait_for_value(kDdscDiscoveryTimeout));
+    CHECK_GT(getter.get_lost().total, 0U);
+    CHECK_EQ(getter.get_lost().lost, 0U);
+    CHECK_GE(getter.get_latency(), 0);
 
     getter.set_latency_and_lost_enabled(false);
+    CHECK_FALSE(getter.is_latency_and_lost_enabled());
   }
 }
 

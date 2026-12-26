@@ -76,41 +76,17 @@ TEST_SUITE("transports-DdsrTransport") {
     CHECK_EQ(transport.qos_ext.at("reader"), "reader_profile");
   }
 
-  TEST_CASE("operator== holds when all fields match") {
+  TEST_CASE("transport equality distinguishes individual configuration fields") {
     DdsrTransport a("topic", 1, 5, "q");
     DdsrTransport b("topic", 1, 5, "q");
 
     CHECK(a == b);
     CHECK_FALSE(a != b);
-  }
 
-  TEST_CASE("operator!= detects differing topic") {
-    DdsrTransport a("topic_a");
-    DdsrTransport b("topic_b");
-
-    CHECK(a != b);
-    CHECK_FALSE(a == b);
-  }
-
-  TEST_CASE("operator!= detects differing domain") {
-    DdsrTransport a("topic", 0, 0);
-    DdsrTransport b("topic", 3, 0);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing depth") {
-    DdsrTransport a("topic", 0, 5);
-    DdsrTransport b("topic", 0, 10);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("operator!= detects differing qos name") {
-    DdsrTransport a("topic", 0, 0, "qos_a");
-    DdsrTransport b("topic", 0, 0, "qos_b");
-
-    CHECK(a != b);
+    CHECK(a != DdsrTransport("other", 1, 5, "q"));
+    CHECK(a != DdsrTransport("topic", 3, 5, "q"));
+    CHECK(a != DdsrTransport("topic", 1, 6, "q"));
+    CHECK(a != DdsrTransport("topic", 1, 5, "other"));
   }
 
   TEST_CASE("operator!= detects differing qos_ext") {
@@ -123,13 +99,6 @@ TEST_SUITE("transports-DdsrTransport") {
     DdsrTransport b("topic", 0, ext_b);
 
     CHECK(a != b);
-  }
-
-  TEST_CASE("self equality") {
-    DdsrTransport a("topic", 1, 5, "qos");
-
-    CHECK(a == a);
-    CHECK_FALSE(a != a);
   }
 
   TEST_CASE("get_transport_type returns kDdsr") {

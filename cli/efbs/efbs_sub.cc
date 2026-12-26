@@ -21,8 +21,6 @@
  * limitations under the License.
  */
 
-#include <cctype>
-
 #include "./efbs_common.h"
 #include "private/flat_gen_text.h"
 
@@ -56,8 +54,6 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
   std::shared_ptr<flatbuffers::Parser> parser;
   const reflection::Schema* fbs_schema = nullptr;
   const reflection::Object* fbs_root_object = nullptr;
-  std::optional<std::shared_ptr<RawSub>> raw_sub;
-  std::optional<std::shared_ptr<RawGetter>> raw_getter;
 
   if VUNLIKELY (url.empty()) {
     std::cerr << "Url is empty." << std::endl;
@@ -126,9 +122,6 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
     if VUNLIKELY (discovery_viewer->is_ready_to_quit() || has_quit.load(std::memory_order_relaxed)) {
       has_quit = true;
 
-      raw_sub.reset();
-      raw_getter.reset();
-      parser.reset();
       discovery_viewer.reset();
       parser_loop.reset();
 
@@ -181,61 +174,21 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
   if VUNLIKELY (discovery_viewer && discovery_viewer->is_ready_to_quit()) {
     has_quit = true;
 
-    raw_sub.reset();
-    raw_getter.reset();
-    parser.reset();
     discovery_viewer.reset();
     parser_loop.reset();
 
     return 0;
   }
 
-  filter_list = vlink::Helpers::split_any(filter);
-
-  for (auto& keyword : filter_list) {
-    std::transform(keyword.begin(), keyword.end(), keyword.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  }
+  filter_list = vlink::Helpers::split_filters(filter);
 
   bool is_blob_type = target_schema_type == vlink::SchemaType::kRaw && use_blob_encoding;
   bool is_text_type = !is_blob_type && (target_schema_type == vlink::SchemaType::kRaw || is_text_ser_type(target_ser));
-  auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
 
-  if (target_schema_type == vlink::SchemaType::kZeroCopy) {
-    is_fbs_type = false;
-  } else if (target_schema_type == vlink::SchemaType::kRaw) {
-    is_fbs_type = false;
-  } else if (target_schema_type == vlink::SchemaType::kFlatbuffers) {
-    is_fbs_type = true;
+  if (target_schema_type == vlink::SchemaType::kFlatbuffers) {
+    parser = load_fbs_parser(target_ser, fbs_dir);
 
-    bool has_import = import_fbs_from_plugin(parser, schema_interface, target_ser);
-
-    if (!has_import) {
-      if VUNLIKELY (fbs_dir.empty()) {
-        std::cerr << "Must set fbs dir [-d], set env 'VLINK_FBS_DIR', run 'vlink-efbs import <dir>', or load "
-                     "VLINK_SCHEMA_PLUGIN."
-                  << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      try {
-#ifdef _WIN32
-        auto fbs_path = std::filesystem::path(vlink::Helpers::string_to_wstring(fbs_dir));
-#else
-        auto fbs_path = std::filesystem::path(fbs_dir);
-#endif
-
-        import_fbs(parser, target_ser, fbs_path, fbs_path, has_import);
-      } catch (std::filesystem::filesystem_error& e) {
-        std::cerr << e.what() << std::endl;
-        has_quit = true;
-        return -1;
-      }
-    }
-
-    if VUNLIKELY (!parser || !has_import) {
-      std::cerr << "Import flatbuffers schema failed." << std::endl;
+    if VUNLIKELY (!parser) {
       has_quit = true;
       return -1;
     }
@@ -258,7 +211,7 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
       has_quit = true;
       return -1;
     }
-  } else {
+  } else if (target_schema_type != vlink::SchemaType::kRaw && target_schema_type != vlink::SchemaType::kZeroCopy) {
     std::cerr << "Unsupported schema_type for efbs sub: " << static_cast<int>(target_schema_type) << std::endl;
     has_quit = true;
     return -1;
@@ -415,12 +368,8 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
     static const vlink::Bytes kEmptyBytes;
     const vlink::Bytes& local_bytes = render_bytes ? *render_bytes : kEmptyBytes;
 
-    if (is_fbs_type) {
+    if (parser) {
       {
-        if VUNLIKELY (!parser) {
-          return;
-        }
-
         if VUNLIKELY (local_bytes.empty()) {
           force_update = false;
           return;
@@ -440,11 +389,9 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
 
         flatbuffers::custom::JsonPrinter::ignore_array = ignore_array;
         flatbuffers::custom::JsonPrinter::ignore_string = ignore_string;
-        flatbuffers::custom::JsonPrinter::ignore_default = ignore_default;
         flatbuffers::custom::JsonPrinter::use_long_repeated = use_long_repeated;
         flatbuffers::custom::JsonPrinter::print_time_string = print_time_string;
         flatbuffers::custom::JsonPrinter::print_hex_string = print_hex_string;
-        flatbuffers::custom::JsonPrinter::print_enum_string = print_enum_string;
         flatbuffers::custom::JsonPrinter::black_mode = black_mode;
         flatbuffers::custom::JsonPrinter::filter_list = &filter_list;
 
@@ -499,10 +446,6 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
 
           if (per_line >= 10) {
             per_line = (per_line / 10) * 10;
-          }
-
-          if (per_line <= 0) {
-            per_line = 10;
           }
 
           const size_t per_rows = local_bytes.empty() ? 0
@@ -950,33 +893,43 @@ int start_efbs_sub(const std::string& url, const std::string& fbs_dir, const std
     }
   };
 
-  bool should_use_getter = use_getter || (!has_explicit_ser && ((target_type & vlink::kSetter) != 0));
+  std::optional<RawSub> raw_sub;
+  std::optional<RawGetter> raw_getter;
+  const bool should_use_getter = use_getter || (!has_explicit_ser && ((target_type & vlink::kSetter) != 0));
+
+  bool listening = false;
 
   try {
     if (should_use_getter) {
-      raw_getter.emplace(std::make_shared<RawGetter>(url, vlink::InitType::kWithoutInit));
+      raw_getter.emplace(url, vlink::InitType::kWithoutInit);
 
       if (native_mode) {
-        (*raw_getter)->set_property("dds.ip", native_ip);
+        raw_getter->set_property("dds.ip", native_ip);
       }
 
-      (*raw_getter)->set_ser_type(target_ser, target_schema_type);
-      (*raw_getter)->init();
-      (*raw_getter)->listen(listen_bytes_function);
+      raw_getter->set_ser_type(target_ser, target_schema_type);
+      listening = raw_getter->listen(listen_bytes_function) && raw_getter->init();
     } else {
-      raw_sub.emplace(std::make_shared<RawSub>(url, vlink::InitType::kWithoutInit));
+      raw_sub.emplace(url, vlink::InitType::kWithoutInit);
 
       if (native_mode) {
-        (*raw_sub)->set_property("dds.ip", native_ip);
+        raw_sub->set_property("dds.ip", native_ip);
       }
 
-      (*raw_sub)->set_ser_type(target_ser, target_schema_type);
-      (*raw_sub)->init();
-      (*raw_sub)->listen(listen_bytes_function);
+      raw_sub->set_ser_type(target_ser, target_schema_type);
+      listening = raw_sub->init() && raw_sub->listen(listen_bytes_function);
     }
-  } catch (vlink::Exception::RuntimeError& e) {
+
+    if VUNLIKELY (!listening) {
+      std::cerr << "Failed to subscribe." << std::endl;
+    }
+  } catch (const vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;
-    has_quit = true;
+  }
+
+  if VUNLIKELY (!listening) {
+    quit_function(0);
+    parser_loop->wait_for_quit();
     return -1;
   }
 

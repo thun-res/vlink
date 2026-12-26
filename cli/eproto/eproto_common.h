@@ -120,7 +120,6 @@ extern std::atomic_bool is_paused;
 extern std::atomic_bool is_changed;
 extern std::atomic_bool has_printed;
 extern std::atomic_bool force_update;
-extern std::atomic_bool is_proto_type;
 extern std::atomic_bool is_out_of_range;
 extern std::atomic_bool black_mode;
 extern std::atomic<size_t> max_str_count;
@@ -161,6 +160,8 @@ int terminal_codepoint_width(uint32_t code_point);
 std::string_view truncate_terminal_text(std::string_view text, int max_width);
 
 #ifdef VLINK_HAS_PROTOBUF_COMPILER
+bool field_name_passes_filter(const google::protobuf::FieldDescriptor* field);
+
 bool load_proto_for_file(const std::string& filename, ::google::protobuf::Message* message);
 
 bool load_proto_for_string(const std::string& content, ::google::protobuf::Message* message);
@@ -180,8 +181,14 @@ bool convert_proto_to_json(std::string& content, const ::google::protobuf::Messa
 
 void set_proto_value_to_default(google::protobuf::Message* message);
 
-void import_protos(google::protobuf::compiler::Importer* importer, const std::filesystem::path& root_dir,
-                   const std::filesystem::path& sub_dir, bool& has_import, int depth = 0);
+struct ProtoMessage final {
+  std::unique_ptr<google::protobuf::compiler::DiskSourceTree> source_tree;
+  std::unique_ptr<google::protobuf::compiler::Importer> importer;
+  google::protobuf::DynamicMessageFactory factory;
+  std::unique_ptr<google::protobuf::Message> message;
+
+  int load(const std::string& proto_dir, const std::string& target_ser);
+};
 
 int start_eproto_sub(const std::string& url, const std::string& proto_dir, const std::string& ser,
                      vlink::SchemaType schema_type, bool use_blob_encoding, bool native_mode, const std::string& filter,

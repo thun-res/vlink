@@ -25,9 +25,8 @@
 
 #ifdef VLINK_HAS_PROTOBUF_COMPILER
 
-[[maybe_unused]] void import_protos(google::protobuf::compiler::Importer* importer,
-                                    const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir,
-                                    bool& has_import, int depth) {
+static void import_protos(google::protobuf::compiler::Importer* importer, const std::filesystem::path& root_dir,
+                          const std::filesystem::path& sub_dir, bool& has_import, int depth = 0) {
   if VUNLIKELY (depth >= 100) {
     return;
   }
@@ -78,6 +77,67 @@
       }
     }
   }
+}
+
+int ProtoMessage::load(const std::string& proto_dir, const std::string& target_ser) {
+  const google::protobuf::Descriptor* descriptor = nullptr;
+
+  auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
+
+  if (schema_interface) {
+    descriptor =
+        static_cast<const google::protobuf::Descriptor*>(schema_interface->search_protobuf_descriptor(target_ser));
+  } else {
+    if VUNLIKELY (proto_dir.empty()) {
+      std::cerr << "Must set proto dir [-d], set env 'VLINK_PROTO_DIR', run 'vlink-eproto import <dir>', or load "
+                   "VLINK_SCHEMA_PLUGIN."
+                << std::endl;
+      return 1;
+    }
+
+    bool has_import = false;
+
+    try {
+      const auto path = utf8_to_path(proto_dir);
+      const auto status = std::filesystem::status(path);
+
+      if VUNLIKELY (!std::filesystem::is_directory(status)) {
+        std::cerr << (std::filesystem::exists(status) ? "Proto dir is not a directory." : "Proto dir does not exist.")
+                  << std::endl;
+        return -1;
+      }
+
+      source_tree = std::make_unique<google::protobuf::compiler::DiskSourceTree>();
+      importer = std::make_unique<google::protobuf::compiler::Importer>(source_tree.get(), nullptr);
+      source_tree->MapPath("", vlink::Helpers::path_to_string(path));
+
+      import_protos(importer.get(), path, path, has_import);
+    } catch (const std::filesystem::filesystem_error& e) {
+      std::cerr << e.what() << std::endl;
+      return -1;
+    }
+
+    if VUNLIKELY (!has_import) {
+      std::cerr << "Import proto dir failed." << std::endl;
+      return -1;
+    }
+
+    descriptor = importer->pool()->FindMessageTypeByName(target_ser);
+  }
+
+  if VUNLIKELY (!descriptor) {
+    std::cerr << "Cannot find ser." << std::endl;
+    return -1;
+  }
+
+  message.reset(factory.GetPrototype(descriptor)->New());
+
+  if VUNLIKELY (!message) {
+    std::cerr << "Create root msg failed." << std::endl;
+    return -1;
+  }
+
+  return 0;
 }
 
 #endif

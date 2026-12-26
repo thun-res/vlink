@@ -36,7 +36,7 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
 
   std::shared_ptr<vlink::DiscoveryViewer> discovery_viewer;
   std::shared_ptr<flatbuffers::Parser> parser;
-  std::shared_ptr<RawPub> raw_pub;
+  std::optional<RawPub> raw_pub;
 
   if (interval < 0) {
     interval = 0;
@@ -49,7 +49,7 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
   }
 
   try {
-    raw_pub = std::make_shared<RawPub>(url, vlink::InitType::kWithoutInit);
+    raw_pub.emplace(url, vlink::InitType::kWithoutInit);
   } catch (vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;
     has_quit = true;
@@ -105,7 +105,6 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
       has_quit = true;
 
       raw_pub.reset();
-      parser.reset();
       discovery_viewer.reset();
 
       return 0;
@@ -151,7 +150,6 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
     has_quit = true;
 
     raw_pub.reset();
-    parser.reset();
     discovery_viewer.reset();
 
     return 0;
@@ -167,8 +165,6 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
     has_quit = true;
     return -1;
   }
-
-  auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
 
   try {
     if (!fbstxt_file.empty()) {
@@ -190,26 +186,6 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
         return -1;
       }
     }
-
-    if (target_schema_type == vlink::SchemaType::kFlatbuffers && !fbs_dir.empty()) {
-#ifdef _WIN32
-      auto filesys_fbs_dir = std::filesystem::path(vlink::Helpers::string_to_wstring(fbs_dir));
-#else
-      auto filesys_fbs_dir = std::filesystem::path(fbs_dir);
-#endif
-
-      if VUNLIKELY (!std::filesystem::exists(filesys_fbs_dir)) {
-        std::cerr << "Fbs dir does not exist." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      if VUNLIKELY (!std::filesystem::is_directory(filesys_fbs_dir)) {
-        std::cerr << "Fbs dir is not a directory." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-    }
   } catch (std::filesystem::filesystem_error& e) {
     std::cerr << e.what() << std::endl;
     has_quit = true;
@@ -218,68 +194,31 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
 
   vlink::Bytes raw_data;
 
-  if (is_blob_type) {
-    if (fbstxt_file.empty()) {
-      bool ok = false;
-      raw_data = vlink::Bytes::from_user_input(fbs_json, &ok);
+  if ((is_blob_type || is_text_type) && !fbstxt_file.empty()) {
+    std::string payload;
 
-      if VUNLIKELY (!ok) {
-        std::cerr << "Blob content must be hex bytes." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-    } else {
-      std::string blob_payload;
-
-      if VUNLIKELY (!load_text_for_file(fbstxt_file, blob_payload)) {
-        std::cerr << "load_text_for_file failed." << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      raw_data = vlink::Bytes::from_string(blob_payload);
-    }
-  } else if (is_text_type) {
-    std::string text_payload;
-
-    if (fbstxt_file.empty()) {
-      text_payload = fbs_json;
-    } else if VUNLIKELY (!load_text_for_file(fbstxt_file, text_payload)) {
+    if VUNLIKELY (!load_text_for_file(fbstxt_file, payload)) {
       std::cerr << "load_text_for_file failed." << std::endl;
       has_quit = true;
       return -1;
     }
 
-    raw_data = vlink::Bytes::from_string(text_payload);
-  } else {
-    bool has_import = import_fbs_from_plugin(parser, schema_interface, target_ser);
+    raw_data = vlink::Bytes::from_string(payload);
+  } else if (is_blob_type) {
+    bool ok = false;
+    raw_data = vlink::Bytes::from_user_input(fbs_json, &ok);
 
-    if (!has_import) {
-      if VUNLIKELY (fbs_dir.empty()) {
-        std::cerr << "Must set fbs dir [-d], set env 'VLINK_FBS_DIR', run 'vlink-efbs import <dir>', or load "
-                     "VLINK_SCHEMA_PLUGIN."
-                  << std::endl;
-        has_quit = true;
-        return -1;
-      }
-
-      try {
-#ifdef _WIN32
-        auto fbs_path = std::filesystem::path(vlink::Helpers::string_to_wstring(fbs_dir));
-#else
-        auto fbs_path = std::filesystem::path(fbs_dir);
-#endif
-
-        import_fbs(parser, target_ser, fbs_path, fbs_path, has_import);
-      } catch (std::filesystem::filesystem_error& e) {
-        std::cerr << e.what() << std::endl;
-        has_quit = true;
-        return -1;
-      }
+    if VUNLIKELY (!ok) {
+      std::cerr << "Blob content must be hex bytes." << std::endl;
+      has_quit = true;
+      return -1;
     }
+  } else if (is_text_type) {
+    raw_data = vlink::Bytes::from_string(fbs_json);
+  } else {
+    parser = load_fbs_parser(target_ser, fbs_dir);
 
-    if VUNLIKELY (!parser || !has_import) {
-      std::cerr << "Import flatbuffers schema failed." << std::endl;
+    if VUNLIKELY (!parser) {
       has_quit = true;
       return -1;
     }
@@ -290,15 +229,20 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
   }
 
   raw_pub->set_ser_type(target_ser, target_schema_type);
+
   try {
-    raw_pub->init();
+    if VUNLIKELY (!raw_pub->init()) {
+      std::cerr << "Failed to initialize publisher." << std::endl;
+      has_quit = true;
+      return -1;
+    }
   } catch (vlink::Exception::RuntimeError& e) {
     std::cerr << e.what() << std::endl;
     has_quit = true;
     return -1;
   }
 
-  if (!is_text_type && !is_blob_type) {
+  if (parser) {
     if (fbstxt_file.empty()) {
       if VUNLIKELY (!parser->ParseJson(fbs_json.c_str())) {
         std::cerr << "Parse flatbuffers json failed: " << parser->error_ << std::endl;
@@ -342,9 +286,8 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
     }
   });
 
-  if (raw_pub->has_inited()) {
-    raw_pub->wait_for_subscribers(std::chrono::milliseconds(500));
-  }
+  const bool is_dds = raw_pub->get_transport_type() == vlink::TransportType::kDds;
+  raw_pub->wait_for_subscribers(std::chrono::milliseconds(is_dds && times == 1 ? 3000 : 500));
 
   vlink::ElapsedTimer elapsed;
   elapsed.start();
@@ -354,14 +297,14 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
   bool published = false;
 
   for (int64_t i = 0; i < times || times <= 0; ++i) {
-    if (has_quit.load(std::memory_order_relaxed) || !raw_pub->has_inited()) {
+    if (has_quit.load(std::memory_order_relaxed)) {
       break;
     }
 
     if (is_paused) {
       const int64_t pause_begin = elapsed.get();
 
-      while (is_paused && raw_pub->has_inited() && !has_quit) {
+      while (is_paused && !has_quit) {
         if (discovery_viewer) {
           if (discovery_viewer->wait_for_quit(10)) {
             break;
@@ -373,7 +316,7 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
 
       paused_elapsed += std::max<int64_t>(elapsed.get() - pause_begin, 0);
 
-      if (!raw_pub->has_inited() || has_quit || (discovery_viewer && discovery_viewer->is_ready_to_quit())) {
+      if (has_quit || (discovery_viewer && discovery_viewer->is_ready_to_quit())) {
         break;
       }
     }
@@ -412,8 +355,12 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
     discovery_viewer->wait_for_quit();
   }
 
-  const bool failed = times > 0 && !published && !has_quit;
+  const bool completed = times > 0 && !has_quit;
   has_quit = true;
+
+  if (completed && published && is_dds) {
+    raw_pub->set_property("cli.wait_ack", "1");
+  }
 
   vlink::Utils::stop_detect_keyboard();
   // VLINK_TERM_OUT << std::endl;
@@ -423,7 +370,7 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
   parser.reset();
   discovery_viewer.reset();
 
-  if (failed) {
+  if (completed && !published) {
     std::cerr << "No messages were published." << std::endl;
     return -1;
   }

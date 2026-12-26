@@ -71,26 +71,8 @@ static void ensure_flatbuffers_utf8_file_hooks() {
 }
 #endif
 
-[[maybe_unused]] bool import_fbs_from_plugin(std::shared_ptr<flatbuffers::Parser>& parser,
-                                             const std::shared_ptr<vlink::SchemaPluginInterface>& schema_interface,
-                                             const std::string& target_ser) {
-  if (!schema_interface) {
-    return false;
-  }
-
-  auto* parser_ptr = static_cast<flatbuffers::Parser*>(schema_interface->create_flatbuffers_parser(target_ser));
-
-  if (!parser_ptr) {
-    return false;
-  }
-
-  parser = std::shared_ptr<flatbuffers::Parser>(schema_interface, parser_ptr);
-  return true;
-}
-
-[[maybe_unused]] void import_fbs(std::shared_ptr<flatbuffers::Parser>& parser, const std::string& target_ser,
-                                 const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir,
-                                 bool& has_import, int depth) {
+static void import_fbs(std::shared_ptr<flatbuffers::Parser>& parser, const std::string& target_ser,
+                       const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir, int depth) {
   if (parser || depth >= 100) {
     return;
   }
@@ -156,7 +138,6 @@ static void ensure_flatbuffers_utf8_file_hooks() {
           }
 
           parser = std::move(target_parser);
-          has_import = true;
           return;
         }
       } catch (std::filesystem::filesystem_error&) {
@@ -167,7 +148,7 @@ static void ensure_flatbuffers_utf8_file_hooks() {
       const bool is_symlink = file.is_symlink(ec);
 
       if (!ec && !is_symlink && file.is_directory(ec) && !ec) {
-        import_fbs(parser, target_ser, root_dir, file.path(), has_import, depth + 1);
+        import_fbs(parser, target_ser, root_dir, file.path(), depth + 1);
 
         if (parser) {
           return;
@@ -175,4 +156,47 @@ static void ensure_flatbuffers_utf8_file_hooks() {
       }
     }
   }
+}
+
+std::shared_ptr<flatbuffers::Parser> load_fbs_parser(const std::string& target_ser, const std::string& fbs_dir) {
+  auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
+
+  if (schema_interface) {
+    auto* parser = static_cast<flatbuffers::Parser*>(schema_interface->create_flatbuffers_parser(target_ser));
+
+    if (parser) {
+      return std::shared_ptr<flatbuffers::Parser>(schema_interface, parser);
+    }
+  }
+
+  if VUNLIKELY (fbs_dir.empty()) {
+    std::cerr << "Must set fbs dir [-d], set env 'VLINK_FBS_DIR', run 'vlink-efbs import <dir>', or load "
+                 "VLINK_SCHEMA_PLUGIN."
+              << std::endl;
+    return nullptr;
+  }
+
+  std::shared_ptr<flatbuffers::Parser> parser;
+
+  try {
+    const auto path = utf8_to_path(fbs_dir);
+    const auto status = std::filesystem::status(path);
+
+    if VUNLIKELY (!std::filesystem::is_directory(status)) {
+      std::cerr << (std::filesystem::exists(status) ? "Fbs dir is not a directory." : "Fbs dir does not exist.")
+                << std::endl;
+      return nullptr;
+    }
+
+    import_fbs(parser, target_ser, path, path, 0);
+  } catch (const std::filesystem::filesystem_error& e) {
+    std::cerr << e.what() << std::endl;
+    return nullptr;
+  }
+
+  if VUNLIKELY (!parser) {
+    std::cerr << "Import flatbuffers schema failed." << std::endl;
+  }
+
+  return parser;
 }

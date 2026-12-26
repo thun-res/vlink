@@ -23,6 +23,8 @@
 
 #include "./dds_publisher_impl.h"
 
+#include "./dds_qos.h"
+
 namespace vlink {
 
 // WriterListener
@@ -82,6 +84,10 @@ void DdsPublisherImpl::init() {
 void DdsPublisherImpl::deinit() {
   if (writer_) {
     writer_->set_listener(nullptr, dds::StatusMask::none());
+
+    if (get_property("cli.wait_ack") == "1" && writer_->get_qos().reliability().kind == dds::RELIABLE_RELIABILITY_QOS) {
+      (void)writer_->wait_for_acknowledgments(get_dds_duration(500));
+    }
   }
 
   detach();
