@@ -35,7 +35,6 @@
 #include <vlink/zerocopy/proxy_data.h>
 //
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <deque>
 #include <limits>
@@ -925,12 +924,7 @@ void ProxyServer::init_bridge() {
 
   auto remote = *impl_->config.bridge;
   remote.role = ProxyAPI::kController;
-  impl_->bridge_filters = Helpers::split_any(impl_->config.bridge_filter);
-
-  for (auto& filter : impl_->bridge_filters) {
-    std::transform(filter.begin(), filter.end(), filter.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  }
+  impl_->bridge_filters = Helpers::split_filters(impl_->config.bridge_filter);
 
   impl_->bridge_api = std::make_unique<ProxyAPI>(remote);
   impl_->bridge_api->set_name("ProxyBridge");
@@ -969,18 +963,6 @@ void ProxyServer::update_bridge(const std::vector<ProxyAPI::Info>& info_list) {
     std::unordered_map<std::string_view, const DiscoveryViewer::Info*> local_publishers;
     local_publishers.reserve(local_infos.size());
 
-    const auto normalize_schema = [](const std::string& ser, SchemaType schema) {
-      if VUNLIKELY (!SchemaData::is_valid_type(schema)) {
-        schema = SchemaType::kUnknown;
-      }
-
-      if (schema == SchemaType::kUnknown) {
-        schema = SchemaData::infer_ser_type(ser);
-      }
-
-      return schema;
-    };
-
     for (const auto& local : local_infos) {
       if (!(local.type & kPublisher)) {
         continue;
@@ -1014,17 +996,10 @@ void ProxyServer::update_bridge(const std::vector<ProxyAPI::Info>& info_list) {
         continue;
       }
 
-      const auto normalized_schema = normalize_schema(info.ser, info.schema);
+      const auto normalized_schema = SchemaData::resolve_type(info.schema, info.ser);
 
-      if (!impl_->bridge_filters.empty()) {
-        std::string url = info.url;
-        std::transform(url.begin(), url.end(), url.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-        if (std::none_of(impl_->bridge_filters.begin(), impl_->bridge_filters.end(),
-                         [&url](const std::string& filter) { return url.find(filter) != std::string::npos; })) {
-          continue;
-        }
+      if (!impl_->bridge_filters.empty() && !Helpers::matches_filter(info.url, impl_->bridge_filters)) {
+        continue;
       }
 
       bool shared_shm = false;
@@ -1053,7 +1028,7 @@ void ProxyServer::update_bridge(const std::vector<ProxyAPI::Info>& info_list) {
 
         if (local != local_publishers.end() &&
             (local->second->ser_type != info.ser ||
-             normalize_schema(local->second->ser_type, local->second->schema_type) != normalized_schema)) {
+             SchemaData::resolve_type(local->second->schema_type, local->second->ser_type) != normalized_schema)) {
           continue;
         }
 
@@ -1076,32 +1051,37 @@ void ProxyServer::update_bridge(const std::vector<ProxyAPI::Info>& info_list) {
             sub->set_safety_quit(true);
             sub->set_discovery_enabled(false);
             sub->set_ser_type(info.ser, info.schema);
-            sub->init();
-            sub->listen(
-                [this, node = sub.get(), url = info.url, ser = info.ser, schema = info.schema](const Bytes& raw) {
-                  if VUNLIKELY (is_ready_to_quit() || !impl_->bridge_api->is_connected() ||
-                                impl_->bridge_api->get_current_error() != ProxyAPI::kNoError ||
-                                (impl_->real_max_packet_size > 0 && raw.size() > impl_->real_max_packet_size)) {
-                    return;
-                  }
 
-                  {
-                    std::shared_lock lock(impl_->bridge_mtx);
-                    const auto iter = impl_->bridge_readers.find(url);
+            auto on_bridge_data = [this, node = sub.get(), url = info.url, ser = info.ser,
+                                   schema = info.schema](const Bytes& raw) {
+              if VUNLIKELY (is_ready_to_quit() || !impl_->bridge_api->is_connected() ||
+                            impl_->bridge_api->get_current_error() != ProxyAPI::kNoError ||
+                            (impl_->real_max_packet_size > 0 && raw.size() > impl_->real_max_packet_size)) {
+                return;
+              }
 
-                    if VUNLIKELY (iter == impl_->bridge_readers.end() || iter->second.get() != node) {
-                      return;
-                    }
-                  }
+              {
+                std::shared_lock lock(impl_->bridge_mtx);
+                const auto iter = impl_->bridge_readers.find(url);
 
-                  ProxyAPI::Data outgoing;
-                  outgoing.url = url;
-                  outgoing.ser = ser;
-                  outgoing.schema = schema;
-                  outgoing.raw.shallow_copy(raw);
-                  outgoing.timestamp = impl_->main_elapsed.get();
-                  impl_->bridge_api->send_data(outgoing);
-                });
+                if VUNLIKELY (iter == impl_->bridge_readers.end() || iter->second.get() != node) {
+                  return;
+                }
+              }
+
+              ProxyAPI::Data outgoing;
+              outgoing.url = url;
+              outgoing.ser = ser;
+              outgoing.schema = schema;
+              outgoing.raw.shallow_copy(raw);
+              outgoing.timestamp = impl_->main_elapsed.get();
+              impl_->bridge_api->send_data(outgoing);
+            };
+
+            if VUNLIKELY (!sub->init() || !sub->listen(std::move(on_bridge_data))) {
+              VLOG_W_EVERY_MS(5000, "ProxyServer: Cannot create bridge subscriber (url=", info.url, ").");
+              continue;
+            }
           } catch (const Exception::RuntimeError& error) {
             VLOG_W("ProxyServer: Cannot create bridge subscriber: ", error.what());
             continue;
@@ -1134,7 +1114,11 @@ void ProxyServer::update_bridge(const std::vector<ProxyAPI::Info>& info_list) {
           apply_topic_transport(*pub, impl_->config, impl_->native_ip);
           pub->set_property("proxy.bridge", "1");
           pub->set_ser_type(info.ser, info.schema);
-          pub->init();
+
+          if VUNLIKELY (!pub->init()) {
+            VLOG_W_EVERY_MS(5000, "ProxyServer: Cannot create bridge publisher (url=", info.url, ").");
+            continue;
+          }
         } catch (const Exception::RuntimeError& error) {
           VLOG_W("ProxyServer: Cannot create bridge publisher: ", error.what());
           continue;
@@ -1317,6 +1301,7 @@ void ProxyServer::send_control(const void* control_data) {
   std::unordered_set<std::string> next_sub_urls;
   std::unordered_map<std::string, ProxySubMeta> next_sub_meta_map;
   std::unordered_map<std::string, ProxyAPI::UrlMeta> next_pub_meta_map;
+  std::vector<std::string> next_filter_list;
 
   if VUNLIKELY (next_mode != ProxyAPI::kOffline) {
     next_sub_urls.reserve(body.url_meta_list.size());
@@ -1347,6 +1332,8 @@ void ProxyServer::send_control(const void* control_data) {
                                       ProxyAPI::UrlMeta{url_meta.url, url_meta.ser, schema, url_meta.type});
       }
     }
+
+    next_filter_list = Helpers::split_filters(body.filter_str);
   }
 
   ProxyAPI::Mode last_mode = impl_->mode.load(std::memory_order_relaxed);
@@ -1392,7 +1379,7 @@ void ProxyServer::send_control(const void* control_data) {
     impl_->sub_urls = std::move(next_sub_urls);
     impl_->requested_sub_meta_map = std::move(next_sub_meta_map);
     impl_->filter_by_process = body.filter_by_process;
-    impl_->filter_list = Helpers::split_any(body.filter_str);
+    impl_->filter_list.swap(next_filter_list);
     impl_->filter_type = body.filter_type;
   }
 
@@ -1453,12 +1440,13 @@ void ProxyServer::send_control(const void* control_data) {
             pub->set_property("proxy.bridge", "1");
           }
 
-          pub->init();
-
-          impl_->pub_ptr_map.emplace(url, Impl::PubEntry{std::move(pub), meta.type});
+          if VLIKELY (pub->init()) {
+            impl_->pub_ptr_map.emplace(url, Impl::PubEntry{std::move(pub), meta.type});
+          } else {
+            impl_->pub_error_url_set.emplace(url);
+          }
         } catch (Exception::RuntimeError&) {
           impl_->pub_error_url_set.emplace(url);
-          continue;
         }
       }
     }
@@ -1639,7 +1627,7 @@ void ProxyServer::update_all() {
   packet.info_list.reserve(info_list.size());
 
   {
-    std::unordered_set<std::string> current_urls;
+    std::unordered_set<std::string_view> current_urls;
 
     current_urls.reserve(info_list.size());
 
@@ -1687,7 +1675,7 @@ void ProxyServer::update_all() {
     }
   }
 
-  for (const auto& info : info_list) {
+  for (auto& info : info_list) {
     const auto discovered_schema =
         SchemaData::is_valid_type(info.schema_type) ? info.schema_type : SchemaType::kUnknown;
     ProxySubMeta stream_meta;
@@ -1703,48 +1691,11 @@ void ProxyServer::update_all() {
         bool contains = false;
 
         if (impl_->filter_by_process) {
-          for (const auto& process : info.process_list) {
-            std::string left_str = process.name;
-            std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            for (const auto& filter : impl_->filter_list) {
-              if (filter.empty()) {
-                continue;
-              }
-
-              std::string right_str = filter;
-              std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-              if (left_str.find(right_str) != std::string::npos) {
-                contains = true;
-                break;
-              }
-            }
-
-            if (contains) {
-              break;
-            }
-          }
+          contains = std::any_of(info.process_list.begin(), info.process_list.end(), [this](const auto& process) {
+            return Helpers::matches_filter(process.name, impl_->filter_list);
+          });
         } else {
-          std::string left_str = info.url;
-          std::transform(left_str.begin(), left_str.end(), left_str.begin(),
-                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-          for (const auto& filter : impl_->filter_list) {
-            if (filter.empty()) {
-              continue;
-            }
-
-            std::string right_str = filter;
-            std::transform(right_str.begin(), right_str.end(), right_str.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-            if (left_str.find(right_str) != std::string::npos) {
-              contains = true;
-              break;
-            }
-          }
+          contains = Helpers::matches_filter(info.url, impl_->filter_list);
         }
 
         if (!contains) {
@@ -1812,28 +1763,22 @@ void ProxyServer::update_all() {
     out_info.url = info.url;
     out_info.ser = info.ser_type;
     out_info.schema = discovered_schema;
-    out_info.status = ProxyAPI::kInvalid;
-    out_info.freq = 0;
-    out_info.rate = 0;
     out_info.latency = -1;
 
     out_info.process_list.reserve(info.process_list.size());
 
-    for (const auto& process : info.process_list) {
+    for (auto& process : info.process_list) {
       auto& out_process = out_info.process_list.emplace_back();
       out_process.type = process.type;
-      out_process.host = process.host;
+      out_process.host = std::move(process.host);
       out_process.pid = process.pid;
-      out_process.name = process.name;
-      out_process.ip_list = process.ip_list;
+      out_process.name = std::move(process.name);
+      out_process.ip_list = std::move(process.ip_list);
     }
 
     if ((!(info.type & kPublisher) && !(info.type & kSetter)) ||
         (!impl_->has_intra_bind && impl_->runnable_interface_list.empty() && Url::is_intra_type(info.url) &&
          impl_->bridge_pubs.count(info.url) == 0)) {
-      out_info.status = ProxyAPI::kInvalid;
-      out_info.freq = 0;
-      out_info.rate = 0;
       continue;
     }
 
@@ -1965,7 +1910,6 @@ void ProxyServer::update_all() {
 
         sub->set_discovery_enabled(false);
         sub->set_ser_type(current_meta.ser, current_meta.schema);
-        sub->init();
 
         total_seq.store(0, std::memory_order_relaxed);
 
@@ -1974,8 +1918,8 @@ void ProxyServer::update_all() {
         data.ser = current_meta.ser;
         data.schema = current_meta.schema;
 
-        sub->listen([this, sub_ptr = sub.get(), data = std::move(data), &total_seq, &seq, &size, &lat,
-                     &elapsed](const Bytes& bytes) mutable {
+        auto on_data = [this, sub_ptr = sub.get(), data = std::move(data), &total_seq, &seq, &size, &lat,
+                        &elapsed](const Bytes& bytes) mutable {
           if VUNLIKELY (is_ready_to_quit() || ProxyServerGlobal::get().has_quit.load(std::memory_order_acquire) ||
                         impl_->discovery_viewer->is_ready_to_quit()) {
             return;
@@ -2067,7 +2011,12 @@ void ProxyServer::update_all() {
           }
 
           total_seq.fetch_add(1, std::memory_order_relaxed);
-        });
+        };
+
+        if VUNLIKELY (!sub->init() || !sub->listen(std::move(on_data))) {
+          VLOG_W_EVERY_MS(5000, "ProxyServer: Cannot create subscriber (url=", info.url, ").");
+          continue;
+        }
 
         subs_lock.lock();
 
