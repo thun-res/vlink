@@ -466,7 +466,6 @@ PlayerWindow::~PlayerWindow() {
   {
     std::lock_guard lock(urls_mtx_);
     pub_urls_map_.clear();
-    filter_urls_.clear();
   }
 
   if (proxy_process_.state() != QProcess::NotRunning) {
@@ -668,7 +667,6 @@ void PlayerWindow::on_toolButton_close_clicked() {
   {
     std::lock_guard lock(urls_mtx_);
     pub_urls_map_.clear();
-    filter_urls_.clear();
   }
 
   ui->lineEdit_path->clear();
@@ -682,7 +680,7 @@ void PlayerWindow::on_toolButton_close_clicked() {
   play_timer_->stop();
 
   is_changed_ = false;
-  bytes_size_ = 0;
+  bytes_size_.store(0, std::memory_order_relaxed);
 
   status_ = -1;
 
@@ -1035,6 +1033,8 @@ void PlayerWindow::on_toolButton_pause_clicked() {
     }
 
     status_ = vlink::BagReader::kPlaying;
+    bytes_size_.store(0, std::memory_order_relaxed);
+    total_elapsed_timer.restart();
     player_->resume();
 
     main_timer_->start();
@@ -1355,7 +1355,8 @@ void PlayerWindow::on_horizontalSlider_progress_sliderReleased() {
 
   if (status_ == vlink::BagReader::kPaused && press_and_paused_) {
     status_ = vlink::BagReader::kPlaying;
-
+    bytes_size_.store(0, std::memory_order_relaxed);
+    total_elapsed_timer.restart();
     player_->jump(timestamp, rate, times, true);
 
     main_timer_->start();
@@ -1414,17 +1415,27 @@ void PlayerWindow::ready_to_play(const QString& warn_string) {
   {
     std::lock_guard lock(urls_mtx_);
 
-    if (!filter_urls_.empty()) {
-      config.filter_urls = filter_urls_;
+    config.filter_urls.reserve(pub_urls_map_.size());
+
+    for (const auto& entry : pub_urls_map_) {
+      config.filter_urls.emplace(entry.first);
     }
   }
 
-  status_ = vlink::BagReader::kPlaying;
+  play_timer_->stop();
 
+  if (config.filter_urls.empty()) {
+    update_status();
+    QMessageBox::warning(this, tr("Warning"), warn_string.isEmpty() ? tr("No topics to play.") : warn_string);
+    return;
+  }
+
+  status_ = vlink::BagReader::kPlaying;
+  bytes_size_.store(0, std::memory_order_relaxed);
+  total_elapsed_timer.restart();
   player_->play(config);
 
   main_timer_->start();
-  play_timer_->stop();
 
   has_played_ = true;
 
@@ -1512,7 +1523,7 @@ void PlayerWindow::update_timestamp(int64_t timestamp) {
 
   is_changed_ = false;
 
-  if (total_elapsed_timer.get() >= 1000) {
+  if (status_ == vlink::BagReader::kPlaying && total_elapsed_timer.get() >= 1000) {
     const size_t bytes_size = bytes_size_.exchange(0, std::memory_order_relaxed);
 
     if (bytes_size < 1024) {
@@ -1792,7 +1803,6 @@ bool PlayerWindow::load_bag(const QString& path) {
   {
     std::lock_guard lock(urls_mtx_);
     pub_urls_map_.clear();
-    filter_urls_.clear();
   }
 
   try {
@@ -1917,7 +1927,7 @@ bool PlayerWindow::load_bag(const QString& path) {
 
     pause_to_next_flag_ = false;
     is_changed_ = true;
-    bytes_size_ += raw_data.size();
+    bytes_size_.fetch_add(raw_data.size(), std::memory_order_relaxed);
   });
 
   player_->register_status_callback([this, weak_player](vlink::BagReader::Status status) {
@@ -1934,9 +1944,6 @@ bool PlayerWindow::load_bag(const QString& path) {
     }
 
     QMetaObject::invokeMethod(this, "update_status", Qt::QueuedConnection);
-
-    bytes_size_ = 0;
-    total_elapsed_timer.restart();
   });
 
   player_->register_ready_callback([this]() {
@@ -1948,11 +1955,19 @@ bool PlayerWindow::load_bag(const QString& path) {
   });
 
   player_->register_finish_callback([this](bool is_interrupted) {
-    (void)is_interrupted;
+    decltype(pub_urls_map_) pub_map;
 
     {
       std::lock_guard lock(urls_mtx_);
-      pub_urls_map_.clear();
+      pub_urls_map_.swap(pub_map);
+    }
+
+    if (!is_interrupted) {
+      for (const auto& [url, pub] : pub_map) {
+        if (pub->get_transport_type() == vlink::TransportType::kDds) {
+          pub->set_property("cli.wait_ack", "1");
+        }
+      }
     }
 
     if (!quit_flag_) {
@@ -2044,17 +2059,15 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
       return;
     }
 
-    has_played_ = false;
+    vlink::ElapsedTimer discovery;
+    discovery.start();
 
-    {
-      std::lock_guard lock(urls_mtx_);
-      pub_urls_map_.clear();
-      filter_urls_.clear();
-    }
+    has_played_ = false;
+    decltype(pub_urls_map_) pub_map;
 
     vlink::Utils::yield_cpu();
 
-    QString error_log;
+    QStringList errors;
     const auto& url_metas = player->get_info().url_metas;
     std::vector<std::pair<size_t, std::string>> resolved_urls;
     resolved_urls.reserve(url_metas.size());
@@ -2079,7 +2092,6 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
 
     for (const auto& [meta_idx, real_url] : resolved_urls) {
       const auto& url_meta = url_metas[meta_idx];
-      RawPubPtr ptr;
 
       if (url_uses_shm(real_url)) {
 #if defined(VLINK_SUPPORT_SHM)
@@ -2095,34 +2107,37 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
       }
 
       try {
-        ptr = std::make_shared<RawPub>(real_url, vlink::InitType::kWithoutInit);
-      } catch (vlink::Exception::RuntimeError& e) {
-        if (!error_log.isEmpty()) {
-          error_log += "\n";
+        auto ptr = std::make_shared<RawPub>(real_url, vlink::InitType::kWithoutInit);
+
+        if (url_meta.url_type == "Field") {
+          ptr->mark_as_setter();
         }
 
-        error_log += e.what();
+        ptr->set_ser_type(url_meta.ser_type, url_meta.schema_type);
 
-        continue;
+        if (is_native_mode) {
+          ptr->set_property("dds.ip", native_ip);
+          ptr->set_property("discovery.native", "1");
+        }
+
+        if VUNLIKELY (!ptr->init()) {
+          errors.append(tr("Failed to initialize publisher for %1.").arg(QString::fromStdString(real_url)));
+          continue;
+        }
+
+        pub_map.emplace(url_meta.url, std::move(ptr));
+      } catch (const vlink::Exception::RuntimeError& e) {
+        errors.append(QString::fromUtf8(e.what()));
       }
+    }
 
-      if (url_meta.url_type == "Field") {
-        ptr->mark_as_setter();
-      }
+    for (const auto& [url, pub] : pub_map) {
+      if (pub->get_transport_type() == vlink::TransportType::kDds) {
+        const auto remaining = 1000 - discovery.get();
 
-      ptr->set_ser_type(url_meta.ser_type, url_meta.schema_type);
-
-      if (is_native_mode) {
-        ptr->set_property("dds.ip", native_ip);
-        ptr->set_property("discovery.native", "1");
-      }
-
-      ptr->init();
-
-      {
-        std::lock_guard lock(urls_mtx_);
-        pub_urls_map_.emplace(url_meta.url, std::move(ptr));
-        filter_urls_.emplace(url_meta.url);
+        if (remaining > 0) {
+          pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
+        }
       }
     }
 
@@ -2130,7 +2145,12 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
       return;
     }
 
-    QMetaObject::invokeMethod(this, "ready_to_play", Qt::QueuedConnection, Q_ARG(QString, error_log));
+    {
+      std::lock_guard lock(urls_mtx_);
+      pub_urls_map_.swap(pub_map);
+    }
+
+    QMetaObject::invokeMethod(this, "ready_to_play", Qt::QueuedConnection, Q_ARG(QString, errors.join('\n')));
   });
 
   play_timer_->start();

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -158,6 +159,9 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     return -1;
   }
 
+  vlink::ElapsedTimer discovery;
+  discovery.start();
+
   for (const auto& meta : player->get_info().url_metas) {
     if (meta.url_type == "Method") {
       continue;
@@ -216,6 +220,17 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     std::cerr << "Can't find any urls to play." << std::endl;
     has_quit = true;
     return -1;
+  }
+
+  for (const auto& [url, pub] : pub_map) {
+    if (pub->get_transport_type() == vlink::TransportType::kDds) {
+      pub->set_property("cli.wait_ack", "1");
+      const auto remaining = 1000 - discovery.get();
+
+      if (remaining > 0) {
+        pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
+      }
+    }
   }
 
   vlink::BagReader::Status last_status = vlink::BagReader::kStopped;

@@ -176,8 +176,6 @@ class PlayerWindow : public QMainWindow {
   std::shared_ptr<vlink::BagReader> player_;
   std::unordered_map<std::string, RawPubPtr> pub_urls_map_;
 
-  std::unordered_set<std::string> filter_urls_;
-
   std::shared_mutex urls_mtx_;
 
   QString remap_path_;

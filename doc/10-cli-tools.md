@@ -304,6 +304,8 @@ vlink-bag info /tmp/test.vdb
 
 录制时 `Space` 暂停/恢复，`q` / `Esc` 停止。
 
+`play` 和 `vlink-player` 中的 Fast DDS 发布者共享 1 秒的初始化与订阅发现窗口，超时后继续回放。每个可靠发布者在退出时最多等待 500 毫秒确认，`vlink-player` 仅在回放自然结束时等待。
+
 `play` 常用参数：
 
 | 参数 | 说明 |
