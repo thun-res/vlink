@@ -4,6 +4,7 @@
 
 set(VLINK_MODULE_NAME vsomeip)
 set(VLINK_MODULE_IMPORT_ALL FALSE)
+set(VLINK_MODULE_PACKAGE vsomeip3)
 
 project(vlink-${VLINK_MODULE_NAME} LANGUAGES CXX)
 
@@ -17,7 +18,7 @@ endif()
 
 # requires
 if(NOT TARGET vsomeip3)
-  find_package(vsomeip3 CONFIG QUIET)
+  find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
 endif()
 
 if(NOT TARGET vsomeip3)

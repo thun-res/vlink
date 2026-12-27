@@ -4,6 +4,7 @@
 
 set(VLINK_MODULE_NAME ddsr)
 set(VLINK_MODULE_IMPORT_ALL FALSE)
+set(VLINK_MODULE_PACKAGE RTIConnextDDS)
 
 project(vlink-${VLINK_MODULE_NAME} LANGUAGES C CXX)
 
@@ -19,7 +20,7 @@ option(INSTALL_DDSR "Install ddsr libraries" ON)
 
 # requires
 list(APPEND CMAKE_PREFIX_PATH ${PROJECT_SOURCE_DIR}/cmake)
-find_package(RTIConnextDDS QUIET)
+find_package(${VLINK_MODULE_PACKAGE} QUIET)
 
 if(NOT TARGET RTIConnextDDS::c_api)
   message(STATUS "Ignore ddsr transport")
@@ -63,6 +64,14 @@ get_target_property(RTI_CORE_LIBS_LOCATION RTIConnextDDS::core IMPORTED_LOCATION
 get_target_property(RTI_CAPI_LIBS_LOCATION RTIConnextDDS::c_api IMPORTED_LOCATION)
 
 # install
+if(NOT BUILD_SHARED_LIBS)
+  install(
+    FILES cmake/RTIConnextDDSConfig.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}
+    COMPONENT devel
+  )
+endif()
+
 if(INSTALL_DDSR)
   if(RTI_CORE_LIBS_IMPLIB AND RTI_CAPI_LIBS_IMPLIB)
     install(FILES ${RTI_CORE_LIBS_IMPLIB} ${RTI_CAPI_LIBS_IMPLIB} DESTINATION ${CMAKE_INSTALL_LIBDIR})

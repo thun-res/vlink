@@ -301,7 +301,7 @@ find_package(vlink REQUIRED COMPONENTS dds shm intra)
 target_link_libraries(my_app PRIVATE vlink::vlink vlink::dds vlink::shm vlink::intra)
 ```
 
-`vlink::all` 等于核心库加上系统上所有已安装的传输后端，免去逐个列举。
+`vlink::all` 包含核心库和已安装的传输后端。静态链接时，消费工程还需能找到所选后端的第三方开发包。
 
 ### 🧱 1.5.2 后端目标与 URL 前缀对应关系
 

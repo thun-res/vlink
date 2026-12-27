@@ -4,6 +4,7 @@
 
 set(VLINK_MODULE_NAME ddsc)
 set(VLINK_MODULE_IMPORT_ALL FALSE)
+set(VLINK_MODULE_PACKAGE CycloneDDS)
 
 project(vlink-${VLINK_MODULE_NAME} LANGUAGES C CXX)
 
@@ -17,7 +18,7 @@ endif()
 
 # requires
 if(NOT TARGET CycloneDDS::ddsc)
-  find_package(CycloneDDS CONFIG QUIET)
+  find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
 endif()
 
 if(NOT TARGET CycloneDDS::ddsc)

@@ -4,6 +4,7 @@
 
 set(VLINK_MODULE_NAME shm)
 set(VLINK_MODULE_IMPORT_ALL FALSE)
+set(VLINK_MODULE_PACKAGE iceoryx_posh)
 
 project(vlink-${VLINK_MODULE_NAME} LANGUAGES CXX)
 
@@ -19,7 +20,7 @@ endif()
 # requires
 if(NOT TARGET iceoryx_posh::iceoryx_posh)
   find_package(iceoryx CONFIG QUIET)
-  find_package(iceoryx_posh CONFIG QUIET)
+  find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
 endif()
 
 if(ANDROID OR NOT TARGET iceoryx_posh::iceoryx_posh)

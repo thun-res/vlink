@@ -4,6 +4,7 @@
 
 set(VLINK_MODULE_NAME mqtt)
 set(VLINK_MODULE_IMPORT_ALL FALSE)
+set(VLINK_MODULE_PACKAGE eclipse-paho-mqtt-c)
 
 project(vlink-${VLINK_MODULE_NAME} LANGUAGES CXX)
 
@@ -17,7 +18,7 @@ endif()
 
 # requires
 if(NOT TARGET eclipse-paho-mqtt-c::paho-mqtt3c AND NOT TARGET eclipse-paho-mqtt-c::paho-mqtt3cs)
-  find_package(eclipse-paho-mqtt-c CONFIG QUIET)
+  find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
 endif()
 
 if(TARGET eclipse-paho-mqtt-c::paho-mqtt3cs AND NOT TARGET OpenSSL::SSL)
@@ -64,16 +65,12 @@ if(TARGET eclipse-paho-mqtt-c::paho-mqtt3cs AND TARGET OpenSSL::SSL)
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_MQTT_HAS_SSL")
 elseif(TARGET eclipse-paho-mqtt-c::paho-mqtt3c)
   target_link_libraries(${PROJECT_NAME} PRIVATE eclipse-paho-mqtt-c::paho-mqtt3c)
-elseif(TARGET PkgConfig::PAHO_MQTT_C)
-  target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::PAHO_MQTT_C)
-  if(VLINK_MQTT_PKG_HAS_SSL)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_MQTT_HAS_SSL")
-  endif()
-elseif(PAHO_MQTT_C_FOUND)
-  target_include_directories(${PROJECT_NAME} PRIVATE ${PAHO_MQTT_C_INCLUDE_DIRS})
-  target_link_directories(${PROJECT_NAME} PRIVATE ${PAHO_MQTT_C_LIBRARY_DIRS})
-  target_link_libraries(${PROJECT_NAME} PRIVATE ${PAHO_MQTT_C_LIBRARIES})
-  target_link_options(${PROJECT_NAME} PRIVATE ${PAHO_MQTT_C_LDFLAGS_OTHER})
+else()
+  unset(VLINK_MODULE_PACKAGE)
+  target_link_libraries(
+    ${PROJECT_NAME} PRIVATE $<BUILD_INTERFACE:PkgConfig::PAHO_MQTT_C>
+                            "$<INSTALL_INTERFACE:${PAHO_MQTT_C_LINK_LIBRARIES}>"
+  )
   if(VLINK_MQTT_PKG_HAS_SSL)
     target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_MQTT_HAS_SSL")
   endif()

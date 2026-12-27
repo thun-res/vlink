@@ -4,6 +4,7 @@
 
 set(VLINK_MODULE_NAME shm2)
 set(VLINK_MODULE_IMPORT_ALL FALSE)
+set(VLINK_MODULE_PACKAGE iceoryx2-c)
 
 project(vlink-${VLINK_MODULE_NAME} LANGUAGES CXX)
 
@@ -17,7 +18,7 @@ endif()
 
 # requires
 if(NOT TARGET iceoryx2-c::shared-lib AND NOT TARGET iceoryx2-c::static-lib)
-  find_package(iceoryx2-c CONFIG QUIET)
+  find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
 endif()
 
 if(ANDROID OR (NOT TARGET iceoryx2-c::shared-lib AND NOT TARGET iceoryx2-c::static-lib))

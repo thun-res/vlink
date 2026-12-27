@@ -19,8 +19,9 @@ option(ENABLE_ZENOH_PICO "Enable zenoh-pico libs" OFF)
 
 # requires
 if(ENABLE_ZENOH_PICO)
+  set(VLINK_MODULE_PACKAGE zenohpico)
   if(NOT TARGET zenohpico::zenohpico_shared AND NOT TARGET zenohpico::zenohpico_static)
-    find_package(zenohpico CONFIG QUIET)
+    find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
   endif()
 
   if(NOT TARGET zenohpico::zenohpico_shared AND NOT TARGET zenohpico::zenohpico_static)
@@ -29,8 +30,9 @@ if(ENABLE_ZENOH_PICO)
   endif()
   message(STATUS "Use zenoh-pico")
 else()
+  set(VLINK_MODULE_PACKAGE zenohc)
   if(NOT TARGET zenohc::lib)
-    find_package(zenohc CONFIG QUIET)
+    find_package(${VLINK_MODULE_PACKAGE} CONFIG QUIET)
   endif()
 
   if(NOT TARGET zenohc::lib)
