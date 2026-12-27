@@ -1230,7 +1230,7 @@ int main(int argc, char** argv) {
       .nargs(argparse::nargs_pattern::any)
       .append();
   run_command.add_argument("--backpressure-sleep")
-      .help("Backpressure subscriber sleep list in microseconds; default 100,1000,10000")
+      .help("Backpressure sleep per measured message in microseconds; default 100,1000,10000")
       .default_value(std::vector<std::string>())
       .nargs(argparse::nargs_pattern::any)
       .append();
@@ -1376,7 +1376,7 @@ int main(int argc, char** argv) {
       .implicit_value(true);
   sub_command.add_argument("--publisher-id").help("Publisher worker index").scan<'i', int>().default_value(0);
   sub_command.add_argument("--subscriber-sleep-us")
-      .help("Microseconds to sleep per received message (simulates slow consumer / backpressure)")
+      .help("Microseconds to sleep per measured message (simulates slow consumer / backpressure)")
       .scan<'i', int>()
       .default_value(0);
   sub_command.add_argument("--wait-start")

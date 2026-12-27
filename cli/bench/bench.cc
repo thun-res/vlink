@@ -1653,7 +1653,7 @@ struct Collector final {
   std::vector<double> latencies_us;
   uint64_t latency_samples_dropped{0U};
 
-  void on_message(uint64_t send_ns) {
+  void on_message(uint64_t send_ns, int sub_sleep_us) {
     const uint64_t now_ns = steady_time_ns();
     const uint64_t begin_ns = measure_begin_ns.load(std::memory_order_relaxed);
     const uint64_t end_ns = measure_end_ns.load(std::memory_order_relaxed);
@@ -1669,19 +1669,24 @@ struct Collector final {
 
     if (!enable_latency) {
       measured_received.fetch_add(1, std::memory_order_relaxed);
-      return;
+    } else {
+      std::lock_guard lock(latency_mtx);
+
+      if (latencies_us.size() < kMaxLatencySamples) {
+        latencies_us.push_back(static_cast<double>(now_ns - send_ns) / 1000.0);
+      } else {
+        ++latency_samples_dropped;
+      }
     }
 
-    std::lock_guard lock(latency_mtx);
-
-    if (latencies_us.size() < kMaxLatencySamples) {
-      latencies_us.push_back(static_cast<double>(now_ns - send_ns) / 1000.0);
-    } else {
-      ++latency_samples_dropped;
+    if (sub_sleep_us > 0) {
+      std::this_thread::sleep_for(std::chrono::microseconds(sub_sleep_us));
     }
   }
 
   void finish(Bench::ScenarioResult& result, double duration_sec, std::vector<double>& samples) {
+    measure_end_ns.store(0, std::memory_order_relaxed);
+
     if (enable_latency) {
       std::lock_guard lock(latency_mtx);
       samples = std::move(latencies_us);
@@ -2120,11 +2125,7 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
         uint64_t send_ns = 0;
 
         if (BenchCodec<MsgT>::extract(message, send_ns)) {
-          collector.on_message(send_ns);
-        }
-
-        if (sub_sleep_us > 0) {
-          std::this_thread::sleep_for(std::chrono::microseconds(sub_sleep_us));
+          collector.on_message(send_ns, sub_sleep_us);
         }
       } catch (std::exception&) {
         subscriber_callback_failed.store(true, std::memory_order_relaxed);
@@ -2297,8 +2298,8 @@ bool run_local_pubsub_case(const Bench::Scenario& scenario, Bench::ScenarioResul
                                 static_cast<uint64_t>(std::max(scenario.drain_ms, 0)) * 1000000ULL);
 
   for (auto& worker_loop : subscriber_loops) {
-    worker_loop->wait_for_idle(std::max(scenario.drain_ms, 0));
-    worker_loop->quit();
+    const bool idle = worker_loop->wait_for_idle(std::max(scenario.drain_ms, 0));
+    worker_loop->quit(!idle);
     worker_loop->wait_for_quit();
   }
 
@@ -2514,11 +2515,7 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
         uint64_t send_ns = 0;
 
         if (BenchCodec<MsgT>::extract(message, send_ns)) {
-          collector.on_message(send_ns);
-        }
-
-        if (sub_sleep_us > 0) {
-          std::this_thread::sleep_for(std::chrono::microseconds(sub_sleep_us));
+          collector.on_message(send_ns, sub_sleep_us);
         }
       })) {
     error = "subscriber listen failed";

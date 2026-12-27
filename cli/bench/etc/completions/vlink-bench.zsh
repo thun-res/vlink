@@ -123,7 +123,7 @@ _vlink-bench_run() {
         '*'{-f,--fanout}'=[Fanout subscriber count list (repeatable)]:count:' \
         '*--publishers=[Publisher count list (repeatable)]:count:' \
         '*--burst=[Burst message count list (repeatable)]:count:' \
-        '*--backpressure-sleep=[Backpressure subscriber sleep list in microseconds]:us:' \
+        '*--backpressure-sleep=[Backpressure sleep per measured message in microseconds]:us:' \
         '--warmup=[Warmup duration in milliseconds]:ms:' \
         '--duration=[Run duration in milliseconds]:ms:' \
         '--drain=[Drain duration in milliseconds]:ms:' \
@@ -213,7 +213,7 @@ _vlink-bench_sub() {
         '--drain=[Drain duration in milliseconds]:ms:' \
         '--latency[Enable latency sampling]' \
         '--publisher-id=[Publisher worker index]:id:' \
-        '--subscriber-sleep-us=[Microseconds to sleep per received message]:us:' \
+        '--subscriber-sleep-us=[Microseconds to sleep per measured message]:us:' \
         '--wait-start[Wait for parent GO signal]' \
         '(-o --output)'{-o,--output}'=[Worker result json path]:path:_files' \
         '--verbose[Verbose worker output]' \
