@@ -289,6 +289,8 @@ class VLINK_EXPORT VCAPReader final : public BagReader {
 
   void update_status(Status status);
 
+  void notify_finish(bool is_interrupted);
+
   void do_stop();
 
   void do_pause();
@@ -301,7 +303,7 @@ class VLINK_EXPORT VCAPReader final : public BagReader {
 
   int get_reset_index(const Config& config);
 
-  void read(const Config& config);
+  void read(uint64_t play_id, int64_t begin_time, double rate);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

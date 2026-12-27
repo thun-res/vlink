@@ -216,7 +216,7 @@ reader->wait_for_quit();
 | 字段 | 默认 | 语义 |
 | --- | --- | --- |
 | `rate` | `1.0` | 速率倍数，`2.0` 加速、`0.5` 慢放 |
-| `times` | `1` | 循环次数；`<= 0`（含 `vlink::BagReader::kInfinite`，其值为 `-1`）表示无限循环 |
+| `times` | `1` | 循环次数；`<= 0`（含 `vlink::BagReader::kInfinite`，其值为 `-1`）表示无限循环。若一轮没有可回放的帧，或按录制时间回放时没有帧比循环起点晚至少 1 ms，则停止无限循环 |
 | `begin_time` / `end_time` | `0` / `0` | 回放时间窗（毫秒，相对录制起点），`0` 表示从头 / 到尾 |
 | `filter_urls` | 空 | URL 白名单，空集合表示回放全部 |
 | `auto_pause` | `false` | `play()` 启动时暂停 |

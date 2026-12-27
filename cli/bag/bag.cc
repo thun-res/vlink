@@ -279,7 +279,7 @@ int main(int argc, char* argv[]) {
       // NOLINTNEXTLINE(readability-redundant-casting)
       .default_value(static_cast<double>(0));
   play_command.add_argument("-t", "--times")
-      .help("Play times, times <= 0 means infinite")
+      .help("Play count, <= 0 loops while playback time advances by at least 1 ms")
       .scan<'d', int>()
       // NOLINTNEXTLINE(readability-redundant-casting)
       .default_value(static_cast<int>(1));

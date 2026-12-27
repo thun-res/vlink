@@ -109,7 +109,7 @@ _vlink-bag_play() {
         '*'{-s,--actions}'=[1\:C/Req 2\:C/Resp 3\:S/Req 4\:S/Resp 5\:Pub 6\:Sub 7\:Set 8\:Get (repeatable)]:action:(1 2 3 4 5 6 7 8)' \
         '(-b --begin_time)'{-b,--begin_time}'=[Begin time (s)]:time:' \
         '(-e --end_time)'{-e,--end_time}'=[End time (s)]:time:' \
-        '(-t --times)'{-t,--times}'=[Play times (<= 0 means infinite)]:times:' \
+        '(-t --times)'{-t,--times}'=[Play count (<= 0 loops while playback time advances by at least 1 ms)]:times:' \
         '(-r --rate)'{-r,--rate}'=[Playback rate 0.01-100]:rate:' \
         '(-q --quiet)'{-q,--quiet}'[Quiet mode]' \
         '(-l --detail)'{-l,--detail}'[Detail mode]' \

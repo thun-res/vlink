@@ -172,8 +172,7 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::atomic<int64_t> extra_elapsed{0};
   std::atomic<int64_t> begin_time{0};
   std::atomic<double> rate{1.0};
-  std::atomic<int> times{1};
-  std::atomic_bool is_pending{false};
+  int64_t pending_time{-1};
   std::atomic_bool no_delay_mode{false};
   std::atomic<int> split_index{0};
 
@@ -187,7 +186,10 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   ConditionVariable cv;
 
   BagReader::Config config;
-  std::mutex config_mtx;
+  uint64_t play_id{0};
+  uint64_t session_start_id{0};
+  bool session_active{false};
+  bool stop_pending{false};
   std::shared_mutex time_mtx;
 
   ElapsedTimer elapsed_timer{ElapsedTimer::kMicro};
@@ -386,46 +388,27 @@ void VDBReader::register_output_callback(OutputCallback&& output_callback) {
 void VDBReader::play(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
 
-  if VUNLIKELY (is_busy()) {
-    VLOG_W("VDBReader: Is busy.");
-  }
-
-  set_read_fail(false);
-
-  if (config.skip_blank) {
-    impl_->begin_time.store(std::max(config.begin_time, impl_->info.blank_duration), std::memory_order_relaxed);
-  } else {
-    impl_->begin_time.store(config.begin_time, std::memory_order_relaxed);
-  }
-
-  if (config.rate <= 0) {
-    impl_->rate.store(1, std::memory_order_relaxed);
-  } else {
-    impl_->rate.store(config.rate, std::memory_order_relaxed);
-  }
-
-  impl_->times.store(config.times, std::memory_order_relaxed);
-
-  impl_->real_elapsed.store(impl_->begin_time.load(std::memory_order_relaxed) * 1000U, std::memory_order_relaxed);
-  impl_->is_pending.store(true, std::memory_order_relaxed);
+  const auto begin_time =
+      config.skip_blank ? std::max(config.begin_time, impl_->info.blank_duration) : config.begin_time;
+  uint64_t play_id = 0;
 
   {
-    std::unique_lock lock(impl_->mtx);
-    impl_->stop_flag.store(false, std::memory_order_relaxed);
-    impl_->pause_flag.store(false, std::memory_order_relaxed);
-    impl_->pause_next_flag.store(false, std::memory_order_relaxed);
-    impl_->jump_flag.store(false, std::memory_order_relaxed);
-  }
-
-  Config config_copy;
-
-  {
-    std::unique_lock lock(impl_->config_mtx);
+    std::lock_guard lock(impl_->mtx);
     impl_->config = config;
-    config_copy = impl_->config;
+    play_id = ++impl_->play_id;
+    impl_->session_start_id = play_id;
+    impl_->session_active = false;
+    impl_->stop_flag.store(false, std::memory_order_relaxed);
+    impl_->pause_flag.store(config.auto_pause, std::memory_order_relaxed);
+    impl_->pause_next_flag.store(false, std::memory_order_relaxed);
+
+    std::lock_guard time_lock(impl_->time_mtx);
+    impl_->pending_time = begin_time;
+    impl_->jump_flag.store(true, std::memory_order_relaxed);
   }
 
-  post_task([this, config_copy = std::move(config_copy)]() { read(config_copy); });
+  impl_->cv.notify_one();
+  post_task([this, play_id, begin_time, rate = config.rate]() { read(play_id, begin_time, rate); });
 #else
   (void)config;
 #endif
@@ -480,13 +463,22 @@ void VDBReader::jump(int64_t begin_time, double rate, int times, bool force_to_p
     begin_time = std::max<int64_t>(0, impl_->info.total_duration - 100);
   }
 
-  bool last_pause_flag = impl_->pause_flag.load(std::memory_order_relaxed);
+  uint64_t play_id = 0;
 
   {
-    std::unique_lock lock(impl_->mtx);
+    std::lock_guard lock(impl_->mtx);
+    play_id = ++impl_->play_id;
+    impl_->config.times = times;
     impl_->stop_flag.store(false, std::memory_order_relaxed);
-    impl_->pause_flag.store(false, std::memory_order_relaxed);
+
+    if (force_to_play) {
+      impl_->pause_flag.store(false, std::memory_order_relaxed);
+    }
+
     impl_->pause_next_flag.store(false, std::memory_order_relaxed);
+
+    std::lock_guard time_lock(impl_->time_mtx);
+    impl_->pending_time = begin_time;
     impl_->jump_flag.store(true, std::memory_order_relaxed);
   }
 
@@ -498,41 +490,7 @@ void VDBReader::jump(int64_t begin_time, double rate, int times, bool force_to_p
     }
   }
 
-  wait_for_idle();
-
-  impl_->begin_time.store(begin_time, std::memory_order_relaxed);
-
-  {
-    std::lock_guard time_lock(impl_->time_mtx);
-    impl_->real_elapsed.store(begin_time * 1000U, std::memory_order_relaxed);
-    impl_->is_pending.store(true, std::memory_order_relaxed);
-  }
-
-  if (rate <= 0) {
-    impl_->rate.store(1, std::memory_order_relaxed);
-  } else {
-    impl_->rate.store(rate, std::memory_order_relaxed);
-  }
-
-  impl_->times.store(times, std::memory_order_relaxed);
-
-  {
-    std::unique_lock lock(impl_->mtx);
-    impl_->stop_flag.store(false, std::memory_order_relaxed);
-    impl_->pause_flag.store(force_to_play ? false : last_pause_flag, std::memory_order_relaxed);
-    impl_->pause_next_flag.store(false, std::memory_order_relaxed);
-    impl_->jump_flag.store(false, std::memory_order_relaxed);
-  }
-
-  Config config_copy;
-
-  {
-    std::unique_lock lock(impl_->config_mtx);
-    config_copy = impl_->config;
-  }
-
-  config_copy.auto_pause = false;
-  post_task([this, config_copy = std::move(config_copy)]() { read(config_copy); });
+  post_task([this, play_id, begin_time, rate]() { read(play_id, begin_time, rate); });
 #else
   (void)begin_time;
   (void)rate;
@@ -1361,7 +1319,11 @@ int64_t VDBReader::get_timestamp() const {
     return 0;
   }
 
-  if (impl_->is_pending.load(std::memory_order_relaxed) || impl_->no_delay_mode.load(std::memory_order_relaxed)) {
+  if (impl_->pending_time >= 0) {
+    return impl_->pending_time;
+  }
+
+  if (impl_->no_delay_mode.load(std::memory_order_relaxed)) {
     return impl_->real_elapsed.load(std::memory_order_relaxed) / 1000U;
   }
 
@@ -1469,13 +1431,28 @@ bool VDBReader::is_split_mode() const { return impl_->info.split_count > 0; }
 
 int VDBReader::get_split_index() const { return impl_->split_index.load(std::memory_order_relaxed); }
 
-bool VDBReader::is_jumping() const { return impl_->jump_flag.load(std::memory_order_relaxed); }
+bool VDBReader::is_jumping() const {
+  std::lock_guard lock(impl_->mtx);
+  return impl_->jump_flag.load(std::memory_order_relaxed) && impl_->play_id != impl_->session_start_id;
+}
 
 size_t VDBReader::get_max_task_count() const { return kMaxTaskSize; }
 
 void VDBReader::on_begin() { MessageLoop::on_begin(); }
 
-void VDBReader::on_end() { MessageLoop::on_end(); }
+void VDBReader::on_end() {
+  std::unique_lock lock(impl_->mtx);
+  const bool stopped = std::exchange(impl_->stop_pending, false);
+  const bool jumping = impl_->jump_flag.exchange(false, std::memory_order_relaxed);
+  impl_->session_active = false;
+  lock.unlock();
+
+  if (stopped || jumping) {
+    MessageLoop::on_task_changed([this]() { notify_finish(true); }, {});
+  }
+
+  MessageLoop::on_end();
+}
 
 bool VDBReader::do_open_cursor(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
@@ -1697,14 +1674,29 @@ void VDBReader::update_status(Status status) {
   }
 }
 
+void VDBReader::notify_finish(bool is_interrupted) {
+  update_status(kStopped);
+  auto callback = std::atomic_load_explicit(&impl_->finish_callback, std::memory_order_acquire);
+
+  if (callback) {
+    (*callback)(is_interrupted);
+  }
+}
+
 void VDBReader::do_stop() {
 #ifdef VLINK_ENABLE_SQLITE
   {
     std::unique_lock lock(impl_->mtx);
+
+    if (impl_->session_active) {
+      impl_->session_active = false;
+      impl_->stop_pending = true;
+      impl_->jump_flag.store(false, std::memory_order_relaxed);
+    }
+
     impl_->stop_flag.store(true, std::memory_order_relaxed);
     impl_->pause_flag.store(false, std::memory_order_relaxed);
     impl_->pause_next_flag.store(false, std::memory_order_relaxed);
-    impl_->jump_flag.store(false, std::memory_order_relaxed);
   }
 
   impl_->cv.notify_one();
@@ -2494,8 +2486,6 @@ void VDBReader::close() {
 
 int VDBReader::get_reset_index(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
-  impl_->is_pending.store(true, std::memory_order_relaxed);
-
   int start_index = -1;
   const auto begin_time = impl_->begin_time.load(std::memory_order_relaxed);
   int64_t last_time = begin_time;
@@ -2571,21 +2561,47 @@ int VDBReader::get_reset_index(const Config& config) {
 #endif
 }
 
-void VDBReader::read(const Config& config) {
+void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 #ifdef VLINK_ENABLE_SQLITE
-  int loop_times = 0;
+  Config config;
+  bool is_interrupted = false;
+  bool should_finish = false;
 
-  impl_->no_delay_mode.store(config.force_delay == 0, std::memory_order_relaxed);
-  set_read_fail(false);
-  reset_plugin();
+  {
+    std::unique_lock lock(impl_->mtx);
 
-  if (config.auto_pause) {
-    impl_->pause_flag.store(true, std::memory_order_relaxed);
+    if (std::exchange(impl_->stop_pending, false)) {
+      lock.unlock();
+      notify_finish(true);
+      lock.lock();
+    }
+
+    if VUNLIKELY (play_id != impl_->play_id) {
+      return;
+    }
+
+    config = impl_->config;
+    is_interrupted = impl_->stop_flag.load(std::memory_order_relaxed);
+    impl_->session_active = !is_interrupted;
+
+    std::lock_guard time_lock(impl_->time_mtx);
+    impl_->pending_time = is_interrupted ? -1 : begin_time;
+    impl_->begin_time.store(begin_time, std::memory_order_relaxed);
+    impl_->rate.store(rate <= 0 ? 1 : rate, std::memory_order_relaxed);
+    impl_->real_elapsed.store(begin_time * 1000U, std::memory_order_relaxed);
+    impl_->no_delay_mode.store(config.force_delay == 0, std::memory_order_relaxed);
+    should_finish = impl_->jump_flag.exchange(false, std::memory_order_relaxed);
   }
 
-  bool is_interrupted = false;
+  set_read_fail(false);
 
-  do {
+  if (!is_interrupted) {
+    reset_plugin();
+  }
+
+  int loop_times = 0;
+
+  while (!is_interrupted) {
     // prepare
     int start_index = get_reset_index(config);
 
@@ -2597,9 +2613,9 @@ void VDBReader::read(const Config& config) {
       }
     }
 
-    if VUNLIKELY (start_index < 0 || start_index > static_cast<int>(impl_->file_list.size()) - 1) {
-      is_interrupted = read_failed();
-      update_status(kStopped);
+    is_interrupted = read_failed();
+
+    if VUNLIKELY (is_interrupted || start_index < 0 || static_cast<size_t>(start_index) >= impl_->file_list.size()) {
       break;
     }
 
@@ -2613,14 +2629,15 @@ void VDBReader::read(const Config& config) {
       impl_->pause_elapsed_timer.restart();
       impl_->offset_timer.restart();
       impl_->real_timer.restart();
-      impl_->is_pending.store(false, std::memory_order_relaxed);
+
+      if (!impl_->jump_flag.load(std::memory_order_relaxed)) {
+        impl_->pending_time = -1;
+      }
     }
 
-    if (impl_->stop_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
+    if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
+        is_ready_to_quit()) {
       is_interrupted = true;
-      update_status(kStopped);
-      break;
-    } else if (impl_->jump_flag.load(std::memory_order_relaxed)) {
       break;
     } else if (impl_->pause_flag.load(std::memory_order_relaxed)) {
       impl_->pause_elapsed_timer.restart();
@@ -2650,6 +2667,7 @@ void VDBReader::read(const Config& config) {
     int64_t elapsed = 0;
     int64_t timestamp = 0;
     int64_t last_timestamp = 0;
+    int64_t max_timestamp = -1;
     int url_id = -1;
     const uint8_t* data = nullptr;
     int size = 0;
@@ -2790,13 +2808,15 @@ void VDBReader::read(const Config& config) {
           break;
         } else if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
           do_pause();
-          impl_->pause_next_flag.store(false, std::memory_order_relaxed);
+          std::lock_guard lock(impl_->mtx);
 
           if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
               is_ready_to_quit()) {
             is_interrupted = true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
             break;                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
+
+          impl_->pause_next_flag.store(false, std::memory_order_relaxed);
         }
 
         if (has_delay) {
@@ -2814,6 +2834,7 @@ void VDBReader::read(const Config& config) {
         frame.action_type = convert_action(action_str);
         frame.data = Bytes::shallow_copy(data, size);
 
+        max_timestamp = std::max(max_timestamp, timestamp);
         BagReader::process_output(frame);
       }
 
@@ -2835,52 +2856,52 @@ void VDBReader::read(const Config& config) {
       }
     }
 
-    if (is_interrupted) {
-      if (impl_->stop_flag.load(std::memory_order_relaxed) || is_ready_to_quit() || read_failed()) {
-        update_status(kStopped);
-      }
-
-      break;
-    }
-
-    if (!impl_->jump_flag.load(std::memory_order_relaxed)) {
-      update_status(kStopped);
-
-      if (config.skip_blank) {
-        impl_->begin_time.store(std::max(config.begin_time, impl_->info.blank_duration), std::memory_order_relaxed);
-      } else {
-        impl_->begin_time.store(config.begin_time, std::memory_order_relaxed);
-      }
-    }
-
-    if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
-        is_ready_to_quit()) {
+    if (is_interrupted || impl_->stop_flag.load(std::memory_order_relaxed) ||
+        impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
       is_interrupted = true;
       break;
     }
 
     flush_plugin();
-  } while (impl_->times.load(std::memory_order_relaxed) <= 0 ||
-           (impl_->times.load(std::memory_order_relaxed) > 0 &&
-            ++loop_times < impl_->times.load(std::memory_order_relaxed)));
+    update_status(kStopped);
 
-  if (impl_->stop_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
-    is_interrupted = true;
+    const auto restart =
+        config.skip_blank ? std::max(config.begin_time, impl_->info.blank_duration) : config.begin_time;
+    impl_->begin_time.store(restart, std::memory_order_relaxed);
+
+    if (config.times > 0 ? ++loop_times >= config.times
+                         : max_timestamp < 0 || (config.force_delay < 0 && max_timestamp / 1000 <= restart)) {
+      break;
+    }
+
+    is_interrupted = impl_->stop_flag.load(std::memory_order_relaxed) ||
+                     impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
   }
 
-  if (!impl_->jump_flag.load(std::memory_order_relaxed)) {
-    auto callback = std::atomic_load_explicit(&impl_->finish_callback, std::memory_order_acquire);
+  {
+    std::lock_guard lock(impl_->mtx);
+    const bool stopped = std::exchange(impl_->stop_pending, false);
+    is_interrupted = is_interrupted || stopped || is_ready_to_quit();
+    should_finish = should_finish && (stopped || !impl_->jump_flag.load(std::memory_order_relaxed) ||
+                                      (play_id < impl_->session_start_id && !is_interrupted));
+    config.auto_quit = config.auto_quit && play_id == impl_->play_id;
 
-    if (callback) {
-      (*callback)(is_interrupted);
+    if (should_finish) {
+      impl_->session_active = false;
     }
+  }
+
+  if (should_finish) {
+    notify_finish(is_interrupted);
   }
 
   if (!impl_->jump_flag.load(std::memory_order_relaxed) && config.auto_quit) {
     quit();
   }
 #else
-  (void)config;
+  (void)play_id;
+  (void)begin_time;
+  (void)rate;
 #endif
 }
 

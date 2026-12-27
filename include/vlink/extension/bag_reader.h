@@ -72,7 +72,7 @@
  *
  * vlink::BagReader::Config cfg;
  * cfg.rate  = 2.0;                              // play at 2x speed
- * cfg.times = vlink::BagReader::kInfinite;      // loop forever
+ * cfg.times = vlink::BagReader::kInfinite;      // repeat playback
  * reader->play(cfg);
  * @endcode
  *
@@ -115,7 +115,7 @@ class BagPluginInterface;
 class VLINK_EXPORT BagReader : public MessageLoop {
  public:
   /**
-   * @brief Sentinel for @c Config::times that requests endless loop playback.
+   * @brief Sentinel for @c Config::times that requests repeated playback.
    */
   static constexpr int kInfinite{-1};
 
@@ -205,7 +205,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   struct Config final {
     int64_t begin_time{0};                        ///< Playback window start in milliseconds (0 means file start).
     int64_t end_time{0};                          ///< Playback window end in milliseconds (0 means file end).
-    int times{1};                                 ///< Loop count; values <= 0 request endless loop playback.
+    int times{1};                                 ///< <= 0 repeats until no frames or no recorded progress (ms).
     double rate{1.0};                             ///< Speed multiplier relative to the recorded clock.
     bool skip_blank{false};                       ///< Skip the initial silence before the first frame.
     int64_t force_delay{-1};                      ///< >0 fixed delay (ms), 0 no delay, <0 use recorded timing.

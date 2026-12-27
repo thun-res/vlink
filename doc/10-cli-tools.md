@@ -312,7 +312,7 @@ vlink-bag info /tmp/test.vdb
 | `-u` / `--urls <url...>` | 仅回放指定 URL |
 | `-s` / `--actions <id...>` | 动作过滤，默认 `6=Subscribe`、`8=Get`，分别回放 Event 与 Field 的接收记录 |
 | `-r` / `--rate <f>` | 回放速率（0.01~100） |
-| `-t` / `--times <n>` | 回放次数，≤0 无限循环 |
+| `-t` / `--times <n>` | 回放次数，≤0 无限循环。回放时间未前进至少 1 ms 时停止无限循环 |
 | `-b` / `--begin_time <s>` / `-e` / `--end_time <s>` | 回放起止相对时间（秒） |
 | `-m` / `--skip_blank` | 跳过空白段 |
 | `-n` / `--native` | DDS 发布节点绑定到本地模式地址；这些节点的发现公告仅经回环发送，不修改进程发现配置 |
