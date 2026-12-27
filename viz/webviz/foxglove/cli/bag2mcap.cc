@@ -60,6 +60,7 @@ int main(int argc, char* argv[]) {
   // vlink::Utils::set_env("VLINK_DISCOVERY_DISABLE", "1");
 
   argparse::ArgumentParser program("vlink-bag2mcap", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_argument("input").help("Input VLink bag file (.vdb/.vdbx/.vcap/.vcapx)");
 

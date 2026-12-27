@@ -597,10 +597,11 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
   if (parser.get<bool>("--help")) {
     VLINK_TERM_OUT << "Usage: " << ((argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : unit_name.c_str())
-                   << " [--name NAME] [--params JSON] [--remaps JSON] [--period-ms MS] [--mode "
-                      "single|multi|deterministic] [--threads N] [--queue normal|fifo|lockfree|priority] "
-                      "[--priority N] [--os-policy default|fifo|rr] [--os-priority N] [--cpus ID,...] [--pin-workers] "
-                      "[--tick-ms MS] [--stop-timeout-ms MS]\n"
+                   << "\n  [--name NAME] [--params JSON] [--remaps JSON] [--period-ms MS]"
+                      "\n  [--mode single|multi|deterministic] [--threads N]"
+                      "\n  [--queue normal|fifo|lockfree|priority] [--priority N]"
+                      "\n  [--os-policy default|fifo|rr] [--os-priority N] [--cpus ID,...]"
+                      "\n  [--pin-workers] [--tick-ms MS] [--stop-timeout-ms MS]\n"
                    << TerminalStream::flush_manip;
     return 0;
   }

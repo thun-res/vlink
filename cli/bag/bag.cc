@@ -109,6 +109,7 @@ int main(int argc, char* argv[]) {
 
   // arg parser
   argparse::ArgumentParser program("vlink-bag", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_description("Note: You may need to add multicast/broadcast [" +
                           vlink::DiscoveryViewer::get_listen_address() + ":" +
@@ -116,6 +117,7 @@ int main(int argc, char* argv[]) {
 
   // info command
   argparse::ArgumentParser info_command("info", VLINK_VERSION, argparse::default_arguments::help);
+  info_command.set_usage_max_line_width(80);
   info_command.add_argument("path").help("Database path").required();
   info_command.add_argument("-l", "--detail").help("Detail mode").default_value(false).implicit_value(true);
 
@@ -132,6 +134,7 @@ int main(int argc, char* argv[]) {
 
   // record command
   argparse::ArgumentParser record_command("record", VLINK_VERSION, argparse::default_arguments::help);
+  record_command.set_usage_max_line_width(80);
   record_command.add_argument("path").help("Database path").required();
   record_command.add_argument("-u", "--urls")
       .help("Bind urls, empty is all")
@@ -242,6 +245,7 @@ int main(int argc, char* argv[]) {
 
   // play command
   argparse::ArgumentParser play_command("play", VLINK_VERSION, argparse::default_arguments::help);
+  play_command.set_usage_max_line_width(80);
   play_command.add_argument("path").help("Database path").required();
   play_command.add_argument("-u", "--urls")
       .help("Bind urls, empty is all")
@@ -322,6 +326,7 @@ int main(int argc, char* argv[]) {
 
   // merge command
   argparse::ArgumentParser merge_command("merge", VLINK_VERSION, argparse::default_arguments::help);
+  merge_command.set_usage_max_line_width(80);
   merge_command.add_argument("source_paths")
       .help("Input bags (frames within each bag must have nondecreasing timestamps)")
       .nargs(2, std::numeric_limits<size_t>::max());
@@ -440,6 +445,7 @@ int main(int argc, char* argv[]) {
 
   // clone command
   argparse::ArgumentParser clone_command("clone", VLINK_VERSION, argparse::default_arguments::help);
+  clone_command.set_usage_max_line_width(80);
   clone_command.add_argument("source_path").help("Source database path").required();
   clone_command.add_argument("target_path").help("Target database path").required();
   clone_command.add_argument("-u", "--urls")
@@ -563,6 +569,7 @@ int main(int argc, char* argv[]) {
 
   // check command
   argparse::ArgumentParser check_command("check", VLINK_VERSION, argparse::default_arguments::help);
+  check_command.set_usage_max_line_width(80);
   check_command.add_argument("path").help("Database path").required();
   check_command.add_description("Check data");
 
@@ -577,6 +584,7 @@ int main(int argc, char* argv[]) {
 
   // reindex command
   argparse::ArgumentParser reindex_command("reindex", VLINK_VERSION, argparse::default_arguments::help);
+  reindex_command.set_usage_max_line_width(80);
   reindex_command.add_argument("path").help("Database path").required();
   reindex_command.add_description("Rebuild index");
 
@@ -587,6 +595,7 @@ int main(int argc, char* argv[]) {
 
   // fix command
   argparse::ArgumentParser fix_command("fix", VLINK_VERSION, argparse::default_arguments::help);
+  fix_command.set_usage_max_line_width(80);
   fix_command.add_argument("path").help("Database path").required();
   fix_command.add_argument("-y", "--rebuild").help("Rebuild mode").default_value(false).implicit_value(true);
   fix_command.add_description("Fix data");
@@ -598,6 +607,7 @@ int main(int argc, char* argv[]) {
 
   // tag command
   argparse::ArgumentParser tag_command("tag", VLINK_VERSION, argparse::default_arguments::help);
+  tag_command.set_usage_max_line_width(80);
   tag_command.add_argument("path").help("Database path").required();
   tag_command.add_argument("tag").help("Tag name").required();
   tag_command.add_description("Set tag");

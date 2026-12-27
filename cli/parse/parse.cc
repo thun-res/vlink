@@ -1253,6 +1253,7 @@ int main(int argc, char* argv[]) {
   vlink::Utils::unset_env("VLINK_BAG_PATH");
 
   argparse::ArgumentParser program("vlink-parse", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_description(
       "Versatile data extraction and export tool for VLink topics.\n"

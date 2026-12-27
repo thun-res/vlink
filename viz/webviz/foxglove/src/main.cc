@@ -45,6 +45,7 @@ int main(int argc, char* argv[]) {
   vlink::Utils::set_console_utf8_output();
 
   argparse::ArgumentParser program("vlink-foxglove", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
   program.add_description("Bridge VLink topics and RPCs to Foxglove using proxy_api or local proxy_server mode.");
 
   program.add_argument("-p", "--port").help("WebSocket server port").default_value(8765).scan<'i', int>();

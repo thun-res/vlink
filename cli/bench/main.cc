@@ -1129,10 +1129,12 @@ int main(int argc, char** argv) {
   const std::string command_line = join_command_line(argc, argv);
 
   argparse::ArgumentParser program("vlink-bench", VLINK_VERSION, argparse::default_arguments::all);
-  program.add_description("Benchmark VLink pub/sub transport, serialization, latency, throughput and fanout.");
+  program.set_usage_max_line_width(80);
+  program.add_description("Benchmark VLink pub/sub latency, throughput, fanout and serialization.");
 
   argparse::ArgumentParser run_command("run", VLINK_VERSION, argparse::default_arguments::help);
-  run_command.add_description("Run benchmark scenarios and emit selected html/json/csv/terminal outputs.");
+  run_command.set_usage_max_line_width(80);
+  run_command.add_description("Run benchmarks and generate HTML, JSON, CSV or terminal reports.");
   run_command.add_argument("-p", "--preset")
       .help("Scenario preset: showcase (default) / quick / full")
       .default_value(std::string());
@@ -1268,7 +1270,8 @@ int main(int argc, char** argv) {
   run_command.add_argument("--verbose").help("Verbose progress output").default_value(false).implicit_value(true);
 
   argparse::ArgumentParser plot_command("plot", VLINK_VERSION, argparse::default_arguments::help);
-  plot_command.add_description("Render selected html/json/csv/terminal outputs from an existing bench json.");
+  plot_command.set_usage_max_line_width(80);
+  plot_command.add_description("Generate reports from an existing benchmark JSON file.");
   plot_command.add_argument("input").help("Input bench json file path");
   plot_command.add_argument("-o", "--output")
       .help("Output file prefix, without extension")
@@ -1288,6 +1291,7 @@ int main(int argc, char** argv) {
       .implicit_value(true);
 
   argparse::ArgumentParser pub_command("pub", VLINK_VERSION, argparse::default_arguments::help);
+  pub_command.set_usage_max_line_width(80);
   pub_command.add_description("Internal worker: publisher side for process benchmark.");
   pub_command.add_argument("url").help("Benchmark URL");
   pub_command.add_argument("-k", "--payload")
@@ -1332,6 +1336,7 @@ int main(int argc, char** argv) {
   pub_command.add_argument("--verbose").help("Verbose worker output").default_value(false).implicit_value(true);
 
   argparse::ArgumentParser sub_command("sub", VLINK_VERSION, argparse::default_arguments::help);
+  sub_command.set_usage_max_line_width(80);
   sub_command.add_description("Internal worker: subscriber side for process benchmark.");
   sub_command.add_argument("url").help("Benchmark URL");
   sub_command.add_argument("-k", "--payload")

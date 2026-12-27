@@ -48,12 +48,14 @@ int main(int argc, char* argv[]) {
 
   // arg parser
   argparse::ArgumentParser program("vlink-eproto", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_description("Note: You may need to add multicast/broadcast [" +
                           vlink::DiscoveryViewer::get_listen_address() + ":" +
                           std::to_string(vlink::DiscoveryViewer::get_listen_port()) + "]");
 
   argparse::ArgumentParser pub_command("pub", VLINK_VERSION, argparse::default_arguments::help);
+  pub_command.set_usage_max_line_width(80);
   pub_command.add_argument("url").help("Bind url").required();
   pub_command.add_argument("-d", "--proto_dir").help("Proto dir").default_value(std::string());
   pub_command.add_argument("--schema_plugin").help("Path to schema plugin shared library").default_value(std::string());
@@ -90,6 +92,7 @@ int main(int argc, char* argv[]) {
   pub_command.add_epilog(std::move(pub_example_str));
 
   argparse::ArgumentParser sub_command("sub", VLINK_VERSION, argparse::default_arguments::help);
+  sub_command.set_usage_max_line_width(80);
   sub_command.add_argument("url").help("Bind url").required();
   sub_command.add_argument("-d", "--proto_dir").help("Proto dir").default_value(std::string());
   sub_command.add_argument("--schema_plugin").help("Path to schema plugin shared library").default_value(std::string());
@@ -163,6 +166,7 @@ int main(int argc, char* argv[]) {
       "vlink-eproto sub shm://test -d /home/proto_dir -s pb.Test -j");
 
   argparse::ArgumentParser import_command("import", VLINK_VERSION, argparse::default_arguments::help);
+  import_command.set_usage_max_line_width(80);
   import_command.add_argument("dir").help("Proto dir path to persist").required();
   import_command.add_description("Save proto dir to $HOME/.vlink_proto_dir");
   import_command.add_epilog("Example:\n  vlink-eproto import /home/proto_dir");

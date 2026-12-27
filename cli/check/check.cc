@@ -31,8 +31,10 @@ int main(int argc, char* argv[]) {
   vlink::Logger::init("check");
 
   argparse::ArgumentParser program("vlink-check", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   argparse::ArgumentParser diag_command("diag", VLINK_VERSION, argparse::default_arguments::help);
+  diag_command.set_usage_max_line_width(80);
   diag_command.add_argument("-a", "--all").help("All case").default_value(false).implicit_value(true);
   diag_command.add_argument("-s", "--summary")
       .help("Print PASSED/WARNING/FAILED counts at the end")
@@ -44,6 +46,7 @@ int main(int argc, char* argv[]) {
   diag_command.add_description("Start automatic diagnosis");
 
   argparse::ArgumentParser env_command("env", VLINK_VERSION, argparse::default_arguments::help);
+  env_command.set_usage_max_line_width(80);
   env_command.add_argument("-b", "--available").help("Only available").default_value(false).implicit_value(true);
   env_command.add_argument("-p", "--prefix")
       .help("Only show variables whose name starts with the given prefix")
@@ -51,6 +54,7 @@ int main(int argc, char* argv[]) {
   env_command.add_description("Detect environment variables");
 
   argparse::ArgumentParser test_command("test", VLINK_VERSION, argparse::default_arguments::help);
+  test_command.set_usage_max_line_width(80);
   test_command.add_description("Run multi-transport communication self-tests");
 
   program.add_subparser(diag_command);

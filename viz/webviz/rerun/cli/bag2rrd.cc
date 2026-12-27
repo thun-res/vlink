@@ -61,6 +61,7 @@ int main(int argc, char* argv[]) {
   vlink::Utils::set_env("RUST_LOG", "off");
 
   argparse::ArgumentParser program("vlink-bag2rrd", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_argument("input").help("Input VLink bag file (.vdb/.vdbx/.vcap/.vcapx)");
 

@@ -38,6 +38,7 @@ int main(int argc, char* argv[]) {
 
   // arg parser
   argparse::ArgumentParser program("vlink-info", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_argument("-l", "--list_options").help("List options").default_value(false).implicit_value(true);
   program.add_epilog("Example:\n  vlink-info\n  vlink-info -l");

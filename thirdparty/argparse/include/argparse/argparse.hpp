@@ -2223,27 +2223,28 @@ public:
       }
     }
 
-    stream << curline;
-
     // Put subcommands after positional arguments
     if (!m_subparser_map.empty()) {
-      stream << " {";
+      curline += " {";
       std::size_t i{0};
       for (const auto &[command, subparser] : m_subparser_map) {
         if (subparser->get().m_suppress) {
           continue;
         }
 
-        if (i == 0) {
-          stream << command;
-        } else {
-          stream << "," << command;
+        if (i++ != 0) {
+          curline += ',';
         }
-        ++i;
+        if (curline.size() + command.size() + 1 > m_usage_max_line_width) {
+          stream << curline << std::endl;
+          curline = std::string(indent_size + 1, ' ');
+        }
+        curline += command;
       }
-      stream << "}";
+      curline += '}';
     }
 
+    stream << curline;
     return stream.str();
   }
 

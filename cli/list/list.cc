@@ -361,6 +361,7 @@ int main(int argc, char* argv[]) {
 
   // arg parser
   argparse::ArgumentParser program("vlink-list", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   program.add_description("Note: You may need to add multicast/broadcast [" +
                           vlink::DiscoveryViewer::get_listen_address() + ":" +

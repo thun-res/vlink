@@ -1341,6 +1341,7 @@ int main(int argc, char* argv[]) {
   }
 
   argparse::ArgumentParser program("vlink-launcher", VLINK_VERSION, argparse::default_arguments::all);
+  program.set_usage_max_line_width(80);
 
   if (role_filter == RoleFilter::kServer) {
     program.add_description("Run a module or a TOML manifest");
@@ -1622,6 +1623,7 @@ int main(int argc, char* argv[]) {
   }
 
   for (auto* sp : registered_subparsers) {
+    sp->set_usage_max_line_width(80);
     program.add_subparser(*sp);
   }
 

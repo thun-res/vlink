@@ -32,11 +32,13 @@ int main(int argc, char* argv[]) {
   vlink::Utils::unset_env("VLINK_BAG_PATH");
 
   argparse::ArgumentParser program("vlink-trigger", VLINK_VERSION, argparse::default_arguments::all);
-  program.add_description("VLink in-memory trigger recorder (event data recorder). Note: multicast/broadcast [" +
+  program.set_usage_max_line_width(80);
+  program.add_description("VLink in-memory trigger recorder.\nMulticast/broadcast [" +
                           vlink::DiscoveryViewer::get_listen_address() + ":" +
                           std::to_string(vlink::DiscoveryViewer::get_listen_port()) + "] may be required.");
 
   argparse::ArgumentParser daemon_command("daemon", VLINK_VERSION, argparse::default_arguments::help);
+  daemon_command.set_usage_max_line_width(80);
   daemon_command.add_argument("-c", "--config").help("Optional config json path").default_value(std::string());
   daemon_command.add_argument("-n", "--native")
       .help(
@@ -57,6 +59,7 @@ int main(int argc, char* argv[]) {
   daemon_command.add_epilog("Example:\n  vlink-trigger daemon\n  vlink-trigger daemon -c ./trigger.json");
 
   argparse::ArgumentParser dump_command("dump", VLINK_VERSION, argparse::default_arguments::help);
+  dump_command.set_usage_max_line_width(80);
   dump_command.add_argument("-m", "--method_url")
       .help("Daemon control-plane URL (matches the daemon's method_url)")
       .default_value(std::string(kDefaultMethodUrl));
