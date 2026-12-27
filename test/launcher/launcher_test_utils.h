@@ -48,13 +48,12 @@ inline std::string make_temp_path(const std::string& tag, const std::string& ext
          vlink::Uuid::random_hex(6) + ext;
 }
 
-inline std::string run_launcher_cli(const std::vector<std::string>& args, int expected_exit = 0,
-                                    int timeout_ms = 5000) {
+inline std::string run_launcher_cli(const std::vector<std::string>& args, int expected_exit = 0) {
   CAPTURE(args.front());
   vlink::Process proc;
   proc.set_inherit_environment(true);
   proc.start(launcher_bin(), args);
-  REQUIRE(proc.wait_for_finished(timeout_ms));
+  REQUIRE(proc.wait_for_finished(vlink::Process::kDefaultExecuteTimeoutMs));
 
   std::string out;
   std::string err;

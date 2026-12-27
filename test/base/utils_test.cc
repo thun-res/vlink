@@ -196,7 +196,7 @@ TEST_SUITE("base-Utils") {
           Utils::get_app_path(),
           {"--test-suite=base-Utils",
            "--test-case=terminate signal pass through runs the callback before default termination", "--no-version"});
-      REQUIRE(child.wait_for_finished(5000));
+      REQUIRE(child.wait_for_finished(Process::kDefaultExecuteTimeoutMs));
       std::string output;
       child.read_all_output(output);
       CHECK(output.find("terminate-callback") != std::string::npos);
@@ -232,7 +232,7 @@ TEST_SUITE("base-Utils") {
     child.start(Utils::get_app_path(),
                 {"--test-suite=base-Utils",
                  "--test-case=timezone offset includes daylight saving in an isolated process", "--no-version"});
-    REQUIRE(child.wait_for_finished(5000));
+    REQUIRE(child.wait_for_finished(Process::kDefaultExecuteTimeoutMs));
     CHECK_EQ(child.get_exit_code(), 0);
   }
 #endif
@@ -284,7 +284,7 @@ TEST_SUITE("base-Utils") {
         Utils::get_app_path(),
         {"--test-suite=base-Utils",
          "--test-case=keyboard callback can stop and the detector can restart in an isolated process", "--no-version"});
-    REQUIRE(child.wait_for_finished(5000));
+    REQUIRE(child.wait_for_finished(Process::kDefaultExecuteTimeoutMs));
     CHECK_EQ(child.get_exit_code(), 0);
   }
 #endif
