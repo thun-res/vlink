@@ -203,6 +203,7 @@ cpmaddpackage(
   "CMAKE_POSITION_INDEPENDENT_CODE ON"
   "BUILD_SHARED_LIBS OFF"
   "CPPTOML_BUILD_EXAMPLES OFF"
+  "ENABLE_LIBCXX OFF"
   "CMAKE_POLICY_VERSION_MINIMUM 3.14"
   EXCLUDE_FROM_ALL
   ON
@@ -223,6 +224,12 @@ cpmaddpackage(
   EXCLUDE_FROM_ALL
   ON
 )
+if(foonathan_memory_ADDED)
+  check_cxx_compiler_flag("-Wdeprecated-literal-operator" HAS_DEPRECATED_LITERAL_OPERATOR_WARNING)
+  if(HAS_DEPRECATED_LITERAL_OPERATOR_WARNING)
+    target_compile_options(foonathan_memory PRIVATE -Wno-error=deprecated-literal-operator)
+  endif()
+endif()
 cpmaddpackage(
   NAME
   fastcdr
@@ -265,6 +272,7 @@ cpmaddpackage(
   "BUILD_SHARED_LIBS OFF"
   "BUILD_IDLC OFF"
   "BUILD_DDSPERF OFF"
+  "ENABLE_LTO OFF"
   "ENABLE_SECURITY OFF"
   "ENABLE_SSL OFF"
   "CYCLONEDDS_DISABLE_SSL ON"
