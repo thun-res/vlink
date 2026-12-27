@@ -49,6 +49,7 @@
 #include <QShowEvent>
 #include <QStandardPaths>
 #include <QTimer>
+#include <algorithm>
 #include <limits>
 #include <sstream>
 
@@ -56,6 +57,8 @@
 #include "./pointdialog.h"
 #include "./ui_playerwindow.h"
 #include "./waitwidget.h"
+
+static constexpr int64_t kDiscoveryTimeoutMs = 200;
 
 [[nodiscard]] static bool url_uses_shm(const std::string& url) {
   return vlink::Url::inspect_transport(url, "").scheme == "shm";
@@ -932,13 +935,6 @@ void PlayerWindow::on_toolButton_play_clicked() {
     return;
   }
 
-  if (ui->doubleSpinBox_rate->value() <= 0) {
-    ui->doubleSpinBox_rate->blockSignals(true);
-    ui->doubleSpinBox_rate->setValue(1);
-    ui->doubleSpinBox_rate->blockSignals(false);
-    last_rate_ = 1;
-  }
-
   if (!player_) {
     return;
   }
@@ -1167,22 +1163,17 @@ void PlayerWindow::on_toolButton_remap_clicked(bool checked) {
 }
 
 void PlayerWindow::on_toolButton_skip_clicked(bool checked) {
-  if (checked) {
-    ui->toolButton_skip->setIcon(QIcon(":/resource/skip_down.png"));
+  if (!player_) {
+    return;
+  }
 
-    if (player_) {
-      ui->horizontalSlider_progress->setMinimum(player_->get_info().blank_duration / 100);
+  const auto blank_ms = player_->get_info().blank_duration;
+  ui->horizontalSlider_progress->setMinimum(checked ? blank_ms / 100 : 0);
 
-      update_windows_title(true);
-    }
+  if (status_ == vlink::BagReader::kStopped && curent_timestamp_.load(std::memory_order_relaxed) <= blank_ms) {
+    update_timestamp(checked ? blank_ms : 0);
   } else {
-    ui->toolButton_skip->setIcon(QIcon(":/resource/skip.png"));
-
-    if (player_) {
-      ui->horizontalSlider_progress->setMinimum(0);
-
-      update_windows_title(true);
-    }
+    update_windows_title(true);
   }
 }
 
@@ -1673,7 +1664,7 @@ void PlayerWindow::update_status() {
     ui->horizontalSlider_progress->setEnabled(true);
 
     if (player_) {
-      update_timestamp(player_->get_info().blank_duration);
+      update_timestamp(ui->toolButton_skip->isChecked() ? player_->get_info().blank_duration : 0);
     }
 
     pause_to_next_flag_ = false;
@@ -1703,11 +1694,10 @@ void PlayerWindow::update_status() {
     time_method_ = TimeMethod::kTimeRel;
 
     ui->toolButton_time->setChecked(false);
-    ui->toolButton_skip->setChecked(false);
+    ui->toolButton_skip->setChecked(true);
     ui->toolButton_remap->setChecked(false);
 
     ui->toolButton_time->setIcon(QIcon(":/resource/rel.png"));
-    ui->toolButton_skip->setIcon(QIcon(":/resource/skip.png"));
     ui->toolButton_remap->setIcon(QIcon(":/resource/remap.png"));
 
     ui->toolButton_time->setToolTip(tr("Real Time"));
@@ -1964,7 +1954,10 @@ bool PlayerWindow::load_bag(const QString& path) {
 
     if (!is_interrupted) {
       for (const auto& [url, pub] : pub_map) {
-        if (pub->get_transport_type() == vlink::TransportType::kDds) {
+        const auto transport = pub->get_transport_type();
+
+        if (transport == vlink::TransportType::kDds || transport == vlink::TransportType::kDdsc ||
+            transport == vlink::TransportType::kDdsr) {
           pub->set_property("cli.wait_ack", "1");
         }
       }
@@ -2042,6 +2035,19 @@ void PlayerWindow::reload() {
 }
 
 void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool is_black_mode) {
+  if (ui->doubleSpinBox_rate->value() <= 0) {
+    ui->doubleSpinBox_rate->blockSignals(true);
+    ui->doubleSpinBox_rate->setValue(1);
+    ui->doubleSpinBox_rate->blockSignals(false);
+    last_rate_ = 1;
+  }
+
+  const auto begin_time = curent_timestamp_.load(std::memory_order_relaxed);
+  const auto rate = ui->doubleSpinBox_rate->value();
+  const auto blank_ms =
+      ui->toolButton_skip->isChecked() ? 0 : std::max<int64_t>(0, player_->get_info().blank_duration - begin_time);
+  const auto timeout_ms = static_cast<int64_t>(std::max(0.0, kDiscoveryTimeoutMs - blank_ms / rate));
+
   bool is_native_mode = ui->checkBox_native->isChecked();
   std::string native_ip = is_native_mode ? vlink::Utils::get_native_ip() : std::string();
 
@@ -2052,7 +2058,7 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
   std::weak_ptr<vlink::BagReader> weak_player = player_;
 
   player_->post_task([is_black_mode, is_native_mode, filter_list = std::move(filter_list),
-                      native_ip = std::move(native_ip), weak_player, this]() {
+                      native_ip = std::move(native_ip), timeout_ms, weak_player, this]() {
     auto player = weak_player.lock();
 
     if (!player || quit_flag_) {
@@ -2132,13 +2138,13 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
     }
 
     for (const auto& [url, pub] : pub_map) {
-      if (pub->get_transport_type() == vlink::TransportType::kDds) {
-        const auto remaining = 1000 - discovery.get();
+      const auto remaining = timeout_ms - discovery.get();
 
-        if (remaining > 0) {
-          pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
-        }
+      if (remaining <= 0) {
+        break;
       }
+
+      pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
     }
 
     if (quit_flag_) {

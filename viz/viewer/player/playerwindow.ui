@@ -271,14 +271,15 @@
            <enum>Qt::FocusPolicy::NoFocus</enum>
           </property>
           <property name="toolTip">
-           <string>Skip  Blank</string>
+           <string>Skip Blank</string>
           </property>
           <property name="text">
            <string>...</string>
           </property>
           <property name="icon">
            <iconset resource="resource.qrc">
-            <normaloff>:/resource/skip.png</normaloff>:/resource/skip.png</iconset>
+            <normaloff>:/resource/skip.png</normaloff>
+            <normalon>:/resource/skip_down.png</normalon>:/resource/skip.png</iconset>
           </property>
           <property name="iconSize">
            <size>
@@ -287,6 +288,9 @@
            </size>
           </property>
           <property name="checkable">
+           <bool>true</bool>
+          </property>
+          <property name="checked">
            <bool>true</bool>
           </property>
           <property name="autoRaise">

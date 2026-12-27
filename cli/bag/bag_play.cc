@@ -159,6 +159,11 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     return -1;
   }
 
+  const auto blank_ms = skip_blank.load(std::memory_order_relaxed)
+                            ? 0
+                            : std::max<int64_t>(0, player->get_info().blank_duration - begin_time);
+  const auto timeout_ms = static_cast<int64_t>(std::max(0.0, kDiscoveryTimeoutMs - blank_ms / rate));
+
   vlink::ElapsedTimer discovery;
   discovery.start();
 
@@ -223,14 +228,13 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
   }
 
   for (const auto& [url, pub] : pub_map) {
-    if (pub->get_transport_type() == vlink::TransportType::kDds) {
-      pub->set_property("cli.wait_ack", "1");
-      const auto remaining = 1000 - discovery.get();
+    const auto remaining = timeout_ms - discovery.get();
 
-      if (remaining > 0) {
-        pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
-      }
+    if (remaining <= 0) {
+      break;
     }
+
+    pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
   }
 
   vlink::BagReader::Status last_status = vlink::BagReader::kStopped;
@@ -330,7 +334,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
           if (!quiet_flag && !detail_flag) {
             const bool restart = last_status == vlink::BagReader::kStopped && !player_ptr->is_ready_to_quit();
 
-            if (skip_blank && begin_time == 0) {
+            if (skip_blank && begin_time < player_ptr->get_info().blank_duration) {
               start_print(player_ptr->get_info().blank_duration, total_time, target_date_time, restart);
             } else {
               start_print(begin_time, total_time, target_date_time, restart);
@@ -444,6 +448,17 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
   }
 
   plugin.clear();
+
+  if (!is_broken.load(std::memory_order_relaxed) && !play_read_failed) {
+    for (const auto& [url, pub] : pub_map) {
+      const auto transport = pub->get_transport_type();
+
+      if (transport == vlink::TransportType::kDds || transport == vlink::TransportType::kDdsc ||
+          transport == vlink::TransportType::kDdsr) {
+        pub->set_property("cli.wait_ack", "1");
+      }
+    }
+  }
 
   pub_map.clear();
   player.reset();

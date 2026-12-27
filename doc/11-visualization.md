@@ -130,7 +130,7 @@ vlink-analyzer   # 可独立启动，或由 player 作为子进程拉起
 
 ### ▶️ 11.1.6 vlink-player 回放
 
-`vlink-player` 是 bag 文件的图形化回放工具，回放出的数据进入通信通路，可被 viewer 等下游观测器接收。Fast DDS 起播等待与 [vlink-bag play](10-cli-tools.md) 一致。循环回放时，若没有帧比循环起点晚至少 1 ms，播放一轮后停止。
+`vlink-player` 是 bag 文件的图形化回放工具，回放出的数据进入通信通路，可被 viewer 等下游观测器接收。默认跳过开头空白。起播时所有传输共用 200 毫秒的订阅匹配预算，初始化和未跳过的空白时间计入预算，与 [vlink-bag play](10-cli-tools.md) 一致。循环回放时，若没有帧比循环起点晚至少 1 ms，播放一轮后停止。
 
 ![player 联动工作台](images/foreword-player-linkage.png)
 
