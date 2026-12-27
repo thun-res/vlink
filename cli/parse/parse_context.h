@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -89,11 +90,10 @@ struct ParseContext final {
 
   vlink::ElapsedTimer main_elapsed_timer{vlink::ElapsedTimer::kMicro};
   std::vector<std::string> field_specs;
-  std::vector<std::vector<std::string>> field_paths;
+  std::vector<FieldPath> field_paths;
   std::atomic<int64_t> output_count{0};
   std::vector<std::string> expr_strings;
   ExprContext expr_ctx;
-  std::mutex expr_mtx;
 
   bool invoke_callback(int64_t timestamp, const std::string& url, const std::string& ser, vlink::SchemaType schema_type,
                        const vlink::Bytes& bytes);
@@ -104,5 +104,18 @@ struct ParseContext final {
 
   void request_stop();
 };
+
+template <typename... Args>
+inline void print_parse_diagnostic(const Args&... parts) {
+  auto& ctx = ParseContext::get();
+  std::lock_guard lock(ctx.print_mtx);
+
+  if (ctx.progress_visible) {
+    std::cout << std::endl;
+    ctx.progress_visible = false;
+  }
+
+  (std::cerr << ... << parts) << std::endl;
+}
 
 }  // namespace vlink::parse

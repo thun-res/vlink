@@ -29,27 +29,38 @@
 
 #include <google/protobuf/message.h>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "./parse_schema.h"
+#include "./parse_types.h"
 
 namespace vlink::parse {
 
-class ProtoMessageCache final {
+class MessageCache final {
  public:
-  explicit ProtoMessageCache(ProtoRuntime runtime);
+  MessageCache(ProtoRuntime runtime, const std::string& fbs_dir, const std::vector<std::string>& fbs_dirs = {});
 
-  bool ready() const;
+  google::protobuf::Message* get_proto(const std::string& ser, const Bytes* data = nullptr);
 
-  google::protobuf::Message* get(const std::string& ser);
+#ifdef VLINK_HAS_FBS_COMPILER
+  flatbuffers::Parser* get_fbs(const std::string& ser, const Bytes* data = nullptr);
+#endif
+
+  size_t extract_fields(const std::string& ser, SchemaType type, const Bytes& data, std::vector<VariantType>& values);
 
  private:
   const google::protobuf::Descriptor* lookup_descriptor(const std::string& ser);
 
   ProtoRuntime runtime_;
   std::unordered_map<std::string, std::unique_ptr<google::protobuf::Message>> cache_;
+#ifdef VLINK_HAS_FBS_COMPILER
+  std::vector<std::filesystem::path> fbs_dirs_;
+  std::unordered_map<std::string, std::shared_ptr<flatbuffers::Parser>> fbs_cache_;
+#endif
 };
 
 }  // namespace vlink::parse

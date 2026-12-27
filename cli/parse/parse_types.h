@@ -33,6 +33,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -50,6 +51,7 @@ enum class ParseType : uint8_t {
   kScan,
 };
 
+using FieldPath = std::vector<std::pair<std::string, int>>;
 using VariantType = std::variant<int64_t, uint64_t, double, std::string, vlink::Bytes>;
 using RawSub = vlink::Subscriber<vlink::Bytes>;
 

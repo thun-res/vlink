@@ -38,11 +38,22 @@
 #include <google/protobuf/compiler/importer.h>
 #include <google/protobuf/message.h>
 
+#ifdef VLINK_HAS_FBS_COMPILER
+#include <flatbuffers/idl.h>
+#endif
+
 void import_protos(google::protobuf::compiler::Importer* importer, const std::filesystem::path& root_dir,
                    const std::filesystem::path& sub_dir, const google::protobuf::DescriptorPool*& pool, int depth = 0);
 
-bool extract_proto_value(const google::protobuf::Message& message, const std::vector<std::string>& path_parts,
-                         size_t depth, VariantType& result);
+FieldPath parse_field_path(std::string_view spec);
+
+bool extract_proto_value(const google::protobuf::Message& message, const FieldPath& path_parts, size_t depth,
+                         VariantType& result);
+
+#ifdef VLINK_HAS_FBS_COMPILER
+bool extract_fbs_value(const flatbuffers::Parser& parser, const vlink::Bytes& bytes, const FieldPath& path_parts,
+                       VariantType& result);
+#endif
 
 #endif
 

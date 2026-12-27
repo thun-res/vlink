@@ -286,7 +286,7 @@ static bool validate_field_extraction_topics(const vlink::BagReader::Info& info,
                                              const vlink::parse::UrlSelection& selection,
                                              const std::vector<int>& actions,
                                              const std::unordered_map<std::string, UrlSchemaOverride>& overrides,
-                                             vlink::parse::ProtoMessageCache& proto_cache, std::string_view mode) {
+                                             vlink::parse::MessageCache& messages, std::string_view mode) {
   auto& ctx = vlink::parse::ParseContext::get();
 
   if (ctx.field_specs.empty()) {
@@ -305,14 +305,20 @@ static bool validate_field_extraction_topics(const vlink::BagReader::Info& info,
 
     auto types = resolve_url_types(meta.url, meta.ser_type, meta.schema_type, overrides);
 
+#ifdef VLINK_HAS_FBS_COMPILER
     if (types.resolved == vlink::SchemaType::kFlatbuffers) {
-      std::cerr << mode << " field extraction does not support FlatBuffers topic: " << meta.url
-                << ". Narrow --urls/--url_filter to supported topics or export this topic without -c/--filter/--event."
-                << std::endl;
-      return false;
-    }
+      if VUNLIKELY (!messages.get_fbs(types.ser)) {
+        std::cerr << mode << " FlatBuffers field extraction requires a schema for '" << types.ser
+                  << "' (URL: " << meta.url << "). Use --fbs_dir, --schema_config, or VLINK_SCHEMA_PLUGIN."
+                  << std::endl;
+        return false;
+      }
 
-    if (types.resolved == vlink::SchemaType::kProtobuf && proto_cache.get(types.ser) == nullptr) {
+      continue;
+    }
+#endif
+
+    if (types.resolved == vlink::SchemaType::kProtobuf && messages.get_proto(types.ser) == nullptr) {
       std::cerr << mode << " protobuf field extraction requires a schema for '" << types.ser << "' (URL: " << meta.url
                 << "). Use -d/--proto_dir, --schema_config, or VLINK_SCHEMA_PLUGIN." << std::endl;
       return false;
@@ -326,8 +332,7 @@ static bool validate_field_extraction_topics(const vlink::BagReader::Info& info,
     }
 
     if (types.resolved != vlink::SchemaType::kZeroCopy && types.resolved != vlink::SchemaType::kProtobuf) {
-      std::cerr << mode << " field extraction supports only ZeroCopy and Protobuf topics; unsupported URL: " << meta.url
-                << std::endl;
+      std::cerr << mode << " field extraction does not support URL: " << meta.url << std::endl;
       return false;
     }
   }
@@ -704,63 +709,6 @@ static bool write_scan_json(const std::filesystem::path& out_dir, const std::str
 
 #ifdef VLINK_ENABLE_EXPRTK
 
-static bool extract_event_values(
-    const std::string& url, const std::string& ser, vlink::SchemaType resolved_schema_type, const vlink::Bytes& data,
-    int64_t timestamp_ms, vlink::parse::ProtoMessageCache& proto_cache,
-    const std::vector<std::vector<std::string>>& event_field_paths,
-    std::unordered_map<std::string, std::unordered_map<std::string, vlink::parse::EventVarState>>& cross_topic_state,
-    vlink::parse::ExprContext& event_ctx, std::vector<bool>& vars_ready) {
-  auto& ctx = vlink::parse::ParseContext::get();
-  bool any_numeric_found = false;
-
-  auto assign = [&event_ctx, &vars_ready, &any_numeric_found, &cross_topic_state, &url, &timestamp_ms](
-                    size_t fi, const VariantType& val) {
-    double dv = 0.0;
-
-    if (!variant_to_double(val, dv)) {
-      return;
-    }
-
-    event_ctx.set_value(fi, dv);
-    vars_ready[fi] = true;
-    any_numeric_found = true;
-    cross_topic_state[url][event_ctx.var_names()[fi]] = vlink::parse::EventVarState{dv, timestamp_ms};
-  };
-
-  if (resolved_schema_type == vlink::SchemaType::kZeroCopy) {
-    vlink::zerocopy::MessageParser parser;
-
-    if (!parser.parse(ser, data)) {
-      return false;
-    }
-
-    for (size_t fi = 0; fi < ctx.field_specs.size(); ++fi) {
-      VariantType val;
-
-      if (extract_zerocopy_value(parser, ctx.field_specs[fi], val)) {
-        assign(fi, val);
-      }
-    }
-  } else if (resolved_schema_type == vlink::SchemaType::kProtobuf && proto_cache.ready()) {
-    auto* msg = proto_cache.get(ser);
-
-    if (msg == nullptr || data.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
-        !msg->ParseFromArray(data.data(), static_cast<int>(data.size()))) {
-      return false;
-    }
-
-    for (size_t fi = 0; fi < ctx.field_specs.size(); ++fi) {
-      VariantType val;
-
-      if (extract_proto_value(*msg, event_field_paths[fi], 0, val)) {
-        assign(fi, val);
-      }
-    }
-  }
-
-  return any_numeric_found;
-}
-
 static void fill_event_cross_topic_state(
     int64_t timestamp_ms, int64_t event_state_max_age_ms,
     const std::unordered_map<std::string, std::unordered_map<std::string, vlink::parse::EventVarState>>&
@@ -1041,6 +989,13 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     return -1;
   }
 
+  const bool has_filter = !opt.filter_expr.empty();
+  const bool has_fields = !ctx.field_specs.empty();
+  const bool needs_slice_field_extraction = has_fields && (has_filter || opt.export_csv);
+  auto runtime = !opt.event_expr.empty() || needs_slice_field_extraction
+                     ? load_proto_runtime(collect_proto_dirs(schema_config, opt.proto_dir))
+                     : ProtoRuntime{};
+  vlink::parse::MessageCache messages(std::move(runtime), opt.fbs_dir, schema_config.fbs_dirs);
   std::vector<vlink::parse::SegmentDef> segments;
 
   if (!opt.segments_file.empty()) {
@@ -1059,9 +1014,6 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
 
     auto event_pre_ms = vlink::parse::seconds_to_milliseconds(opt.event_pre);
     auto event_post_ms = vlink::parse::seconds_to_milliseconds(opt.event_post);
-
-    auto scan_proto_runtime = load_proto_runtime(collect_proto_dirs(schema_config, opt.proto_dir));
-    vlink::parse::ProtoMessageCache scan_proto_cache(scan_proto_runtime);
 
 #ifdef VLINK_ENABLE_EXPRTK
 
@@ -1094,14 +1046,15 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     auto scan_player = std::move(player);
 
     if VUNLIKELY (!validate_field_extraction_topics(scan_player->get_info(), slice_selection, opt.actions,
-                                                    url_ser_override, scan_proto_cache, "Scan/event")) {
+                                                    url_ser_override, messages, "Scan/event")) {
       return -1;
     }
 
     const bool scan_with_plugin = ctx.bag_plugin_interface != nullptr;
 
+    std::vector<VariantType> event_values;
     auto process_event_frame = [&ctx, &slice_selection, &opt, &quality_check, &quality_map, &dropout_threshold_us,
-                                &url_ser_override, &cross_topic_state, &scan_proto_cache, &event_ctx,
+                                &url_ser_override, &cross_topic_state, &messages, &event_ctx, &event_values,
                                 &event_state_max_age_ms, &event_active, &last_event_timestamp_ms,
                                 &has_last_event_timestamp, &event_min_interval_ms, &event_timestamps_ms,
                                 &effective_begin, &effective_end, &scan_with_plugin, &has_plugin_output_timestamp,
@@ -1163,9 +1116,21 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
       int64_t timestamp_ms = timestamp / 1000;
       std::vector<bool> vars_ready(ctx.field_specs.size(), false);
 
-      bool any_numeric_found =
-          extract_event_values(url, types.ser, types.resolved, data, timestamp_ms, scan_proto_cache, ctx.field_paths,
-                               cross_topic_state, event_ctx, vars_ready);
+      messages.extract_fields(types.ser, types.resolved, data, event_values);
+      bool any_numeric_found = false;
+
+      for (size_t fi = 0; fi < event_values.size(); ++fi) {
+        double value = 0.0;
+
+        if (!variant_to_double(event_values[fi], value)) {
+          continue;
+        }
+
+        event_ctx.set_value(fi, value);
+        vars_ready[fi] = true;
+        any_numeric_found = true;
+        cross_topic_state[url][event_ctx.var_names()[fi]] = vlink::parse::EventVarState{value, timestamp_ms};
+      }
 
       if (!any_numeric_found) {
         return;
@@ -1535,19 +1500,6 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     }
   }
 
-  const bool has_filter = !opt.filter_expr.empty();
-  const bool has_fields = !ctx.field_specs.empty();
-  const bool needs_slice_field_extraction = has_fields && (has_filter || opt.export_csv);
-  auto slice_proto_runtime = needs_slice_field_extraction
-                                 ? load_proto_runtime(collect_proto_dirs(schema_config, opt.proto_dir))
-                                 : ProtoRuntime{};
-  vlink::parse::ProtoMessageCache slice_proto_cache(slice_proto_runtime);
-
-  if (needs_slice_field_extraction && (slice_proto_runtime.pool != nullptr || slice_proto_runtime.plugin) &&
-      !ctx.quiet_flag) {
-    std::cout << "Loaded protobuf schemas" << std::endl;
-  }
-
 #ifdef VLINK_ENABLE_EXPRTK
 
   vlink::parse::ExprContext filter_ctx;
@@ -1623,7 +1575,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
 
   if VUNLIKELY (needs_slice_field_extraction &&
                 !validate_field_extraction_topics(player->get_info(), slice_selection, opt.actions, url_ser_override,
-                                                  slice_proto_cache, "Slice")) {
+                                                  messages, "Slice")) {
     return -1;
   }
 
@@ -1815,6 +1767,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     return -1;
   }
 
+  std::vector<VariantType> extracted_values;
   std::unordered_map<std::string, int> sample_counters;
   bool has_last_timestamp = false;
   int64_t last_timestamp = 0;
@@ -1823,7 +1776,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
                                     &last_timestamp, &player, playback_begin, playback_end, &current_slice_index,
                                     &slice_stats_list, &close_current_csv, &close_current_writer,
                                     &create_writer_for_slice, &sample_counters, &url_ser_override,
-                                    needs_slice_field_extraction, &slice_proto_cache, has_fields, has_filter,
+                                    needs_slice_field_extraction, &messages, &extracted_values, has_filter,
 #ifdef VLINK_ENABLE_EXPRTK
                                     &filter_ctx,
 #endif
@@ -1915,50 +1868,11 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     }
 
     auto types = resolve_url_types(url, frame.ser_type, frame.schema_type, url_ser_override);
-    bool is_zerocopy = types.resolved == vlink::SchemaType::kZeroCopy;
-
-    std::vector<VariantType> extracted_values;
-    google::protobuf::Message* proto_message = nullptr;
     bool fields_applicable = false;
 
     if (needs_slice_field_extraction) {
-      if (types.resolved == vlink::SchemaType::kProtobuf) {
-        auto* msg = slice_proto_cache.get(types.ser);
-
-        if (msg != nullptr && data.size() <= static_cast<size_t>(std::numeric_limits<int>::max()) &&
-            msg->ParseFromArray(data.data(), static_cast<int>(data.size()))) {
-          proto_message = msg;
-        }
-      }
-
-      if (has_fields) {
-        extracted_values.reserve(ctx.field_specs.size());
-        bool any_found = false;
-        bool all_found = true;
-        vlink::zerocopy::MessageParser zerocopy_parser;
-        const bool zerocopy_parsed = is_zerocopy && zerocopy_parser.parse(types.ser, data);
-
-        for (size_t fi = 0; fi < ctx.field_specs.size(); ++fi) {
-          VariantType val;
-          bool found = false;
-
-          if (is_zerocopy) {
-            found = zerocopy_parsed && extract_zerocopy_value(zerocopy_parser, ctx.field_specs[fi], val);
-          } else if (proto_message != nullptr) {
-            found = extract_proto_value(*proto_message, ctx.field_paths[fi], 0, val);
-          }
-
-          if (found) {
-            any_found = true;
-          } else {
-            all_found = false;
-          }
-
-          extracted_values.emplace_back(found ? std::move(val) : VariantType{std::string{"N/A"}});
-        }
-
-        fields_applicable = has_filter ? all_found : any_found;
-      }
+      const size_t found = messages.extract_fields(types.ser, types.resolved, data, extracted_values);
+      fields_applicable = has_filter ? found == extracted_values.size() : found != 0;
     }
 
 #ifdef VLINK_ENABLE_EXPRTK

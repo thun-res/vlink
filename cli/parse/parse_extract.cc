@@ -32,7 +32,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
-#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "./parse_path.h"
@@ -42,6 +42,10 @@
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcpp"
+#endif
+
+#ifdef VLINK_HAS_FBS_COMPILER
+#include <flatbuffers/reflection.h>
 #endif
 
 #include <google/protobuf/compiler/importer.h>
@@ -115,8 +119,40 @@ static bool proto_field_has_presence(const google::protobuf::FieldDescriptor* fi
 #endif
 }
 
-bool extract_proto_value(const google::protobuf::Message& message, const std::vector<std::string>& path_parts,
-                         size_t depth, VariantType& result) {
+FieldPath parse_field_path(std::string_view spec) {
+  FieldPath path;
+
+  while (true) {
+    const auto dot = spec.find('.');
+    const auto part = spec.substr(0, dot);
+    const auto bracket = part.find('[');
+    int index = -1;
+
+    if (bracket != std::string_view::npos) {
+      if (part.back() != ']' || bracket + 2 >= part.size()) {
+        return {};
+      }
+
+      const auto* end = part.data() + part.size() - 1;
+      const auto [ptr, ec] = std::from_chars(part.data() + bracket + 1, end, index);
+
+      if (ec != std::errc() || ptr != end || index < 0) {
+        return {};
+      }
+    }
+
+    path.emplace_back(part.substr(0, bracket), index);
+
+    if (dot == std::string_view::npos) {
+      return path;
+    }
+
+    spec.remove_prefix(dot + 1);
+  }
+}
+
+bool extract_proto_value(const google::protobuf::Message& message, const FieldPath& path_parts, size_t depth,
+                         VariantType& result) {
   if VUNLIKELY (depth >= path_parts.size()) {
     return false;
   }
@@ -124,30 +160,8 @@ bool extract_proto_value(const google::protobuf::Message& message, const std::ve
   const auto* descriptor = message.GetDescriptor();
   const auto* reflection = message.GetReflection();
 
-  std::string field_name = path_parts[depth];
-  int array_index = -1;
-
-  auto bracket_pos = field_name.find('[');
-
-  if (bracket_pos != std::string::npos) {
-    auto close_pos = field_name.find(']', bracket_pos);
-
-    if VUNLIKELY (close_pos == std::string::npos || close_pos != field_name.size() - 1 ||
-                  close_pos == bracket_pos + 1) {
-      return false;
-    }
-
-    const auto* index_begin = field_name.data() + bracket_pos + 1;
-    const auto* index_end = field_name.data() + close_pos;
-    const auto [ptr, ec] = std::from_chars(index_begin, index_end, array_index);
-
-    if VUNLIKELY (ec != std::errc() || ptr != index_end || array_index < 0) {
-      return false;
-    }
-
-    field_name.resize(bracket_pos);
-  }
-
+  const auto& field_name = path_parts[depth].first;
+  const int array_index = path_parts[depth].second;
   const auto* field = descriptor->FindFieldByName(field_name);
 
   if VUNLIKELY (!field) {
@@ -296,27 +310,99 @@ bool extract_proto_value(const google::protobuf::Message& message, const std::ve
   });
 }
 
+#ifdef VLINK_HAS_FBS_COMPILER
+
+bool extract_fbs_value(const flatbuffers::Parser& parser, const vlink::Bytes& bytes, const FieldPath& path_parts,
+                       VariantType& result) {
+  const auto* schema = reflection::GetSchema(parser.builder_.GetBufferPointer());
+  const auto* object = schema->root_table();
+  const auto* data = bytes.data() + (parser.opts.size_prefixed ? sizeof(flatbuffers::uoffset_t) : 0);
+
+  for (size_t depth = 0; depth < path_parts.size(); ++depth) {
+    const auto& [name, index] = path_parts[depth];
+    const auto* field = object->fields()->LookupByKey(name.c_str());
+
+    if VUNLIKELY (!field) {
+      return false;
+    }
+
+    const auto& type = *field->type();
+    auto base = type.base_type();
+    const bool leaf = depth + 1 == path_parts.size();
+    data = object->is_struct() ? data + field->offset() : flatbuffers::GetAnyRoot(data)->GetAddressOf(field->offset());
+
+    if (base == reflection::Vector || base == reflection::Array) {
+      if (!data) {
+        return false;
+      }
+
+      flatbuffers::uoffset_t size = type.fixed_length();
+
+      if (base == reflection::Vector) {
+        data = flatbuffers::GetRoot<uint8_t>(data);
+        size = flatbuffers::ReadScalar<flatbuffers::uoffset_t>(data);
+        data += sizeof(flatbuffers::uoffset_t);
+      }
+
+      base = type.element();
+
+      if (leaf && index < 0 && (base == reflection::UByte || base == reflection::Byte)) {
+        result = vlink::Bytes::shallow_copy(data, size);
+        return true;
+      }
+
+      if VUNLIKELY (index < 0 || static_cast<size_t>(index) >= size) {
+        return false;
+      }
+
+      data += flatbuffers::GetTypeSizeInline(base, type.index(), *schema) * index;
+    } else if (index >= 0 || (!data && field->optional())) {
+      return false;
+    }
+
+    if (!leaf) {
+      if (!data || base != reflection::Obj) {
+        return false;
+      }
+
+      object = schema->objects()->Get(type.index());
+      continue;
+    }
+
+    if (base == reflection::ULong) {
+      result = data ? flatbuffers::ReadScalar<uint64_t>(data) : static_cast<uint64_t>(field->default_integer());
+    } else if (flatbuffers::IsInteger(base)) {
+      result = data ? flatbuffers::GetAnyValueI(base, data) : field->default_integer();
+    } else if (flatbuffers::IsFloat(base)) {
+      result = data ? flatbuffers::GetAnyValueF(base, data) : field->default_real();
+    } else if (base == reflection::String && data) {
+      result = flatbuffers::GetRoot<flatbuffers::String>(data)->str();
+    } else {
+      return false;
+    }
+
+    return true;
+  }
+
+  return false;
+}
+
+#endif
+
 #endif
 
 bool extract_zerocopy_value(const vlink::zerocopy::MessageParser& parser, const std::string& field,
                             VariantType& result) {
-  vlink::zerocopy::MessageParser::Value value;
-
-  if VUNLIKELY (!parser.value(field, value)) {
+  if VUNLIKELY (!parser.value(field, result)) {
     return false;
   }
 
-  std::visit(
-      [&result](const auto& item) {
-        using Item = std::decay_t<decltype(item)>;
+  const auto* binary = std::get_if<vlink::Bytes>(&result);
 
-        if constexpr (std::is_same_v<Item, vlink::Bytes>) {
-          result = std::string("<binary:") + std::to_string(item.size()) + ">";
-        } else {
-          result = item;
-        }
-      },
-      value);
+  if (binary) {
+    result = std::string("<binary:") + std::to_string(binary->size()) + ">";
+  }
+
   return true;
 }
 

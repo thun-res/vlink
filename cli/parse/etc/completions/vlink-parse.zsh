@@ -40,10 +40,10 @@ _vlink-parse() {
         '--hz=[Max frequency]:hz:' \
         '(-f --bag_file -b --begin_time -e --end_time)--native[Native mode (mutually exclusive with -f/-b/-e)]' \
         '(-d --proto_dir)'{-d,--proto_dir}'=[Proto dir]:dir:_files -/' \
-        '--fbs_dir=[FBS dir]:dir:_files -/' \
+        '--fbs_dir=[FlatBuffers .fbs directory]:dir:_files -/' \
         '(-q --quiet)'{-q,--quiet}'[Quiet mode]' \
         '(-l --detail)'{-l,--detail}'[Detail mode]' \
-        '*'{-x,--expression}'=[Math expression; repeat for multiple expressions]:expr:' \
+        '*'{-x,--expression}'=[Math expression on extracted fields (repeatable)]:expr:' \
         '(-w --window)'{-w,--window}'=[Slice window in seconds]:seconds:' \
         '--segments=[Segment JSON file]:file:_files' \
         '--event=[Event expression for scan/slice]:expr:' \
@@ -61,7 +61,7 @@ _vlink-parse() {
         '--schema_config=[Schema import config JSON]:file:_files' \
         '--schema_plugin=[Schema plugin .so path]:plugin:_files' \
         '--plugin=[Bag plugin name (rewrites frames on read)]:plugin:' \
-        '--filter=[Slice content filter expression]:expr:' \
+        '--filter=[Slice filter requiring all -c fields to be numeric]:expr:' \
         '--export_csv[Export slice field CSV sidecars]' \
         '*'{-u,--urls}'=[Exact URL filter]:url:_vlink_zsh_complete_url' \
         '(-i --url_filter)'{-i,--url_filter}'=[Quoted URL keywords]:keywords:' \

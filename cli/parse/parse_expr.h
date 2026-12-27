@@ -65,7 +65,7 @@ class ExprContext final {
 
   double evaluate_single();
 
-  std::vector<double> evaluate_all();
+  void evaluate_all(std::vector<double>& results);
 
   bool ready() const { return compiled_; }
 
@@ -126,7 +126,7 @@ class ExprContext final {
 
   double evaluate_single() const { return enabled_ ? 1.0 : 0.0; }
 
-  std::vector<double> evaluate_all() const { return enabled_ ? std::vector<double>{0.0} : std::vector<double>{}; }
+  void evaluate_all(std::vector<double>& results) const { results.assign(enabled_ ? 1U : 0U, 0.0); }
 
   bool ready() const { return enabled_; }
 

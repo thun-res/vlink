@@ -140,11 +140,11 @@ double ExprContext::evaluate_single() {
   return impl_->expressions.front().value();
 }
 
-std::vector<double> ExprContext::evaluate_all() {
-  std::vector<double> results;
+void ExprContext::evaluate_all(std::vector<double>& results) {
+  results.clear();
 
   if VUNLIKELY (!compiled_) {
-    return results;
+    return;
   }
 
   results.reserve(impl_->expressions.size());
@@ -152,8 +152,6 @@ std::vector<double> ExprContext::evaluate_all() {
   for (auto& expr : impl_->expressions) {
     results.emplace_back(expr.value());
   }
-
-  return results;
 }
 
 #endif

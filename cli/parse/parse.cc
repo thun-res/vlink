@@ -59,16 +59,8 @@
 
 #endif
 
-#if __has_include(<flatbuffers/idl.h>)
-#include <flatbuffers/flatbuffers.h>
-#include <flatbuffers/idl.h>
-
-#if FLATBUFFERS_VERSION_MAJOR >= 22
-#include <flatbuffers/reflection.h>
-
+#ifdef VLINK_HAS_FBS_COMPILER
 #include "private/flat_gen_text.h"
-#endif
-
 #endif
 
 #include <algorithm>
@@ -129,6 +121,8 @@ bool condition_contains_empty_comma_field(std::string_view condition) {
 }
 
 }  // namespace vlink::parse
+
+using vlink::parse::print_parse_diagnostic;
 
 static constexpr int64_t kReaderTimestampMarginUs = 10000 + 999;
 static constexpr int64_t kMaxPlaybackTimeMs = (std::numeric_limits<int64_t>::max() - kReaderTimestampMarginUs) / 1000;
@@ -491,29 +485,6 @@ static void print_console_fields(int64_t timestamp, int64_t seq, const std::vect
   std::cout << std::endl;
 }
 
-static std::vector<double> evaluate_expressions(const std::vector<VariantType>& values) {
-  auto& ctx = vlink::parse::ParseContext::get();
-
-  if (!ctx.expr_ctx.ready()) {
-    return {};
-  }
-
-  std::lock_guard lock(ctx.expr_mtx);
-  ctx.expr_ctx.load_values(values);
-  return ctx.expr_ctx.evaluate_all();
-}
-
-template <typename... Args>
-static void print_parse_diagnostic(const Args&... parts) {
-  auto& ctx = vlink::parse::ParseContext::get();
-  std::lock_guard lock(ctx.print_mtx);
-  if (ctx.progress_visible) {
-    std::cout << std::endl;
-    ctx.progress_visible = false;
-  }
-  (std::cerr << ... << parts) << std::endl;
-}
-
 static void fail_output_write(const std::string& path) {
   auto& ctx = vlink::parse::ParseContext::get();
   print_parse_diagnostic("Failed to write output file: ", path);
@@ -598,11 +569,10 @@ static nlohmann::ordered_json make_json_record(const ParseRecord& record, const 
 
 // NOLINTNEXTLINE(google-readability-function-size)
 static int start_parse(const std::string& target_url, const std::string& out_dir, const std::string& base_name,
-                       const std::string& proto_dir, [[maybe_unused]] const std::string& fbs_dir,
-                       const std::string& parse_type_suffix, const std::string& bag_file, bool native_mode) {
+                       const std::string& proto_dir, const std::string& fbs_dir, const std::string& parse_type_suffix,
+                       const std::string& bag_file, bool native_mode) {
   auto& ctx = vlink::parse::ParseContext::get();
   auto filesys_out_dir = vlink::parse::utf8_to_path(out_dir);
-  auto filesys_proto_dir = vlink::parse::utf8_to_path(proto_dir);
 
   std::error_code fs_ec;
 
@@ -622,24 +592,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
     return -1;
   }
 
-  ProtoRuntime proto_runtime;
-
-  if (!proto_dir.empty() && std::filesystem::exists(filesys_proto_dir, fs_ec) && !fs_ec &&
-      std::filesystem::is_directory(filesys_proto_dir, fs_ec) && !fs_ec) {
-    proto_runtime = load_proto_runtime({proto_dir});
-  } else {
-    proto_runtime = load_proto_runtime({});
-  }
-
-  vlink::parse::ProtoMessageCache proto_cache(proto_runtime);
-
-#ifdef VLINK_HAS_FBS_COMPILER
-  std::shared_ptr<flatbuffers::Parser> fbs_parser;
-  const reflection::Schema* fbs_schema = nullptr;
-  const reflection::Object* fbs_root_object = nullptr;
-#endif
-  bool warned_flatbuffers_fields = false;
-
+  vlink::parse::MessageCache messages(load_proto_runtime({proto_dir}), fbs_dir);
   std::string out_file_name;
 
   try {
@@ -769,89 +722,14 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
   }
 
   int64_t parse_seq = 0;
-  std::string cached_ser;
-  const std::vector<std::string> default_binary_field_path{"data"};
-
-#ifdef VLINK_HAS_FBS_COMPILER
-  auto reset_cached_decoder = [&fbs_parser, &fbs_schema, &fbs_root_object]() {
-    fbs_parser.reset();
-    fbs_schema = nullptr;
-    fbs_root_object = nullptr;
-  };
-#else
-  auto reset_cached_decoder = []() {};
-#endif
-
-  auto sync_cached_ser = [&cached_ser, &reset_cached_decoder](const std::string& ser) {
-    if (cached_ser == ser) {
-      return;
-    }
-
-    cached_ser = ser;
-    reset_cached_decoder();
-  };
-
-#ifdef VLINK_HAS_FBS_COMPILER
-  auto schema_interface = vlink::SchemaPluginManager::get().get_interface();
-
-  auto ensure_fbs_parser = [&fbs_dir, &fbs_parser, &fbs_schema, &fbs_root_object, &sync_cached_ser,
-                            &schema_interface](const std::string& ser) -> flatbuffers::Parser* {
-    sync_cached_ser(ser);
-
-    if (!fbs_parser) {
-      if (schema_interface) {
-        auto* plugin_parser = static_cast<flatbuffers::Parser*>(schema_interface->create_flatbuffers_parser(ser));
-
-        if (plugin_parser != nullptr) {
-          fbs_parser = std::shared_ptr<flatbuffers::Parser>(schema_interface, plugin_parser);
-        }
-      }
-
-      if (!fbs_parser && !fbs_dir.empty()) {
-        std::error_code fbs_ec;
-        auto fbs_path = vlink::parse::utf8_to_path(fbs_dir);
-
-        if (std::filesystem::exists(fbs_path, fbs_ec) && !fbs_ec) {
-          import_fbs(fbs_parser, ser, fbs_path, fbs_path);
-        }
-      }
-
-      if (fbs_parser) {
-        fbs_parser->Serialize();
-
-        flatbuffers::Verifier verifier(fbs_parser->builder_.GetBufferPointer(), fbs_parser->builder_.GetSize());
-
-        if (reflection::VerifySchemaBuffer(verifier)) {
-          fbs_schema = reflection::GetSchema(fbs_parser->builder_.GetBufferPointer());
-          fbs_root_object = fbs_schema != nullptr ? fbs_schema->root_table() : nullptr;
-        }
-      }
-    }
-
-    return fbs_parser.get();
-  };
-#else
-  (void)sync_cached_ser;
-#endif
-
-  auto warn_flatbuffers_fields = [&warned_flatbuffers_fields](std::string_view mode) {
-    if (warned_flatbuffers_fields) {
-      return;
-    }
-
-    warned_flatbuffers_fields = true;
-    print_parse_diagnostic("Warning: FlatBuffers field extraction is not supported in parse ", mode,
-                           "; use explicit protobuf fields or raw/console output.");
-  };
+  ParseRecord record;
+  const FieldPath default_binary_field_path{{"data", -1}};
 
   {
     std::lock_guard lock(ctx.parse_callback_mtx);
-    ctx.parse_callback = [target_url = target_url, &parse_seq, &out_file_name, &proto_cache, &default_binary_field_path,
-                          &can_write_output, &table_output, &table_output_path, &table_record_count, &first_json_record,
-#ifdef VLINK_HAS_FBS_COMPILER
-                          &ensure_fbs_parser, &fbs_schema, &fbs_root_object,
-#endif
-                          &timestamp_key, &warn_flatbuffers_fields,
+    ctx.parse_callback = [target_url = target_url, &parse_seq, &record, &out_file_name, &messages,
+                          &default_binary_field_path, &can_write_output, &table_output, &table_output_path,
+                          &table_record_count, &first_json_record, &timestamp_key,
                           &parse_type_suffix](int64_t timestamp, const std::string& url, const std::string& ser,
                                               vlink::SchemaType schema_type, const vlink::Bytes& bytes) {
       auto& cb_ctx = vlink::parse::ParseContext::get();
@@ -869,6 +747,13 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
       const auto resolved_schema_type = vlink::SchemaData::resolve_type(schema_type, ser);
       const bool is_zerocopy = resolved_schema_type == vlink::SchemaType::kZeroCopy;
 
+#ifndef VLINK_HAS_FBS_COMPILER
+      if (resolved_schema_type == vlink::SchemaType::kFlatbuffers && cb_ctx.output_count == 1 &&
+          cb_ctx.parse_type != ParseType::kBin && cb_ctx.parse_type != ParseType::kPcd) {
+        print_parse_diagnostic("Warning: FlatBuffers support is unavailable in this build.");
+      }
+#endif
+
       auto print_raw_summary = [&bytes, &ser, resolved_schema_type]() {
         const auto schema_label = vlink::SchemaData::convert_type(resolved_schema_type);
         std::cout << "<raw " << bytes.size() << " bytes, ser=" << ser
@@ -876,97 +761,44 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
                   << std::endl;
       };
 
-      auto parse_proto = [&proto_cache, &bytes](const std::string& proto_ser) -> google::protobuf::Message* {
-        auto* msg = proto_cache.get(proto_ser);
+      if (cb_ctx.parse_type == ParseType::kConsole && cb_ctx.field_specs.empty()) {
+        print_console_header(timestamp, cb_ctx.output_count);
 
-        if (msg == nullptr || bytes.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
-            !msg->ParseFromArray(bytes.data(), static_cast<int>(bytes.size()))) {
-          return nullptr;
-        }
+        if (is_zerocopy) {
+          std::cout << format_zerocopy_message(ser, bytes) << std::endl;
+        } else if (resolved_schema_type == vlink::SchemaType::kProtobuf) {
+          auto* proto_message = messages.get_proto(ser, &bytes);
 
-        return msg;
-      };
+          if (proto_message != nullptr) {
+            std::string text;
+            bool ret = google::protobuf::TextFormat::PrintToString(*proto_message, &text);
 
-      if (cb_ctx.parse_type == ParseType::kConsole) {
-        if (cb_ctx.field_specs.empty()) {
-          print_console_header(timestamp, cb_ctx.output_count);
-
-          if (is_zerocopy) {
-            std::cout << format_zerocopy_message(ser, bytes) << std::endl;
-          } else if (resolved_schema_type == vlink::SchemaType::kProtobuf) {
-            auto* proto_message = parse_proto(ser);
-
-            if (proto_message != nullptr) {
-              std::string text;
-              bool ret = google::protobuf::TextFormat::PrintToString(*proto_message, &text);
-
-              if VLIKELY (ret) {
-                std::cout << text << std::endl;
-              }
-            } else {
-              print_raw_summary();
-            }
-          } else if (resolved_schema_type == vlink::SchemaType::kFlatbuffers) {
-#ifdef VLINK_HAS_FBS_COMPILER
-            auto* parser = ensure_fbs_parser(ser);
-
-            const bool fbs_verified =
-                parser != nullptr && fbs_schema != nullptr && fbs_root_object != nullptr && !bytes.empty() &&
-                (parser->opts.size_prefixed
-                     ? flatbuffers::VerifySizePrefixed(*fbs_schema, *fbs_root_object, bytes.data(), bytes.size())
-                     : flatbuffers::Verify(*fbs_schema, *fbs_root_object, bytes.data(), bytes.size()));
-
-            if (fbs_verified) {
-              std::string text;
-              const auto* error_chars = flatbuffers::custom::GenText(*parser, bytes.data(), &text);
-
-              if VLIKELY (error_chars == nullptr) {
-                std::cout << text << std::endl;
-              } else {
-                print_raw_summary();
-              }
-            } else
-#endif
-            {
-              print_raw_summary();
+            if VLIKELY (ret) {
+              std::cout << text << std::endl;
             }
           } else {
             print_raw_summary();
           }
-        } else {
-          google::protobuf::Message* proto_message = nullptr;
+        } else if (resolved_schema_type == vlink::SchemaType::kFlatbuffers) {
+#ifdef VLINK_HAS_FBS_COMPILER
+          auto* parser = messages.get_fbs(ser, &bytes);
 
-          if (resolved_schema_type == vlink::SchemaType::kProtobuf) {
-            proto_message = parse_proto(ser);
-          } else if (resolved_schema_type == vlink::SchemaType::kFlatbuffers) {
-            warn_flatbuffers_fields("console mode");
-          }
+          if (parser) {
+            std::string text;
+            const auto* error_chars = flatbuffers::custom::GenText(*parser, bytes.data(), &text);
 
-          std::vector<VariantType> values;
-          values.reserve(cb_ctx.field_specs.size());
-          vlink::zerocopy::MessageParser zerocopy_parser;
-          const bool zerocopy_parsed = is_zerocopy && zerocopy_parser.parse(ser, bytes);
-
-          for (size_t i = 0; i < cb_ctx.field_specs.size(); ++i) {
-            VariantType val;
-            bool found = false;
-
-            if (is_zerocopy) {
-              found = zerocopy_parsed && extract_zerocopy_value(zerocopy_parser, cb_ctx.field_specs[i], val);
-            } else if (proto_message != nullptr) {
-              found = extract_proto_value(*proto_message, cb_ctx.field_paths[i], 0, val);
+            if VLIKELY (error_chars == nullptr) {
+              std::cout << text << std::endl;
+            } else {
+              print_raw_summary();
             }
-
-            values.emplace_back(found ? std::move(val) : VariantType{std::string{"N/A"}});
+          } else
+#endif
+          {
+            print_raw_summary();
           }
-
-          std::vector<double> expr_results;
-
-          if (cb_ctx.expr_ctx.ready()) {
-            expr_results = evaluate_expressions(values);
-          }
-
-          print_console_fields(timestamp, cb_ctx.output_count, values, expr_results);
+        } else {
+          print_raw_summary();
         }
 
         return;
@@ -1022,25 +854,35 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
           cb_ctx.parse_type == ParseType::kH265 || cb_ctx.parse_type == ParseType::kRaw) {
         vlink::zerocopy::MessageParser zerocopy_parser;
         vlink::Bytes out_bytes;
-        std::string field_to_extract = cb_ctx.field_specs.empty() ? "data" : cb_ctx.field_specs[0];
+        const auto& field_path = cb_ctx.field_paths.empty() ? default_binary_field_path : cb_ctx.field_paths[0];
 
         if (is_zerocopy) {
           if VLIKELY (zerocopy_parser.parse(ser, bytes)) {
-            out_bytes = extract_zerocopy_binary(zerocopy_parser, field_to_extract);
+            const auto& field = cb_ctx.field_specs.empty() ? default_binary_field_path[0].first : cb_ctx.field_specs[0];
+            out_bytes = extract_zerocopy_binary(zerocopy_parser, field);
           }
-        } else if (resolved_schema_type == vlink::SchemaType::kProtobuf) {
-          auto* proto_message = parse_proto(ser);
+        } else {
+          VariantType val;
 
-          if (proto_message != nullptr) {
-            VariantType val;
-            const auto& field_path = cb_ctx.field_paths.empty() ? default_binary_field_path : cb_ctx.field_paths[0];
+          if (resolved_schema_type == vlink::SchemaType::kProtobuf) {
+            auto* message = messages.get_proto(ser, &bytes);
 
-            if (extract_proto_value(*proto_message, field_path, 0, val) && std::holds_alternative<vlink::Bytes>(val)) {
-              out_bytes = std::get<vlink::Bytes>(std::move(val));
+            if (message) {
+              extract_proto_value(*message, field_path, 0, val);
             }
+#ifdef VLINK_HAS_FBS_COMPILER
+          } else if (resolved_schema_type == vlink::SchemaType::kFlatbuffers) {
+            auto* parser = messages.get_fbs(ser, &bytes);
+
+            if (parser) {
+              extract_fbs_value(*parser, bytes, field_path, val);
+            }
+#endif
           }
-        } else if (resolved_schema_type == vlink::SchemaType::kFlatbuffers) {
-          warn_flatbuffers_fields("binary mode");
+
+          if (std::holds_alternative<vlink::Bytes>(val)) {
+            out_bytes = std::get<vlink::Bytes>(std::move(val));
+          }
         }
 
         if VLIKELY (!out_bytes.empty()) {
@@ -1058,36 +900,19 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
         return;
       }
 
-      if (cb_ctx.parse_type == ParseType::kCsv || cb_ctx.parse_type == ParseType::kJson) {
-        google::protobuf::Message* proto_message = nullptr;
-
-        if (resolved_schema_type == vlink::SchemaType::kProtobuf) {
-          proto_message = parse_proto(ser);
-        } else if (resolved_schema_type == vlink::SchemaType::kFlatbuffers) {
-          warn_flatbuffers_fields("csv/json mode");
-        }
-
-        ParseRecord record;
+      if (cb_ctx.parse_type == ParseType::kConsole || cb_ctx.parse_type == ParseType::kCsv ||
+          cb_ctx.parse_type == ParseType::kJson) {
         record.timestamp = timestamp;
-        record.values.reserve(cb_ctx.field_specs.size());
-        vlink::zerocopy::MessageParser zerocopy_parser;
-        const bool zerocopy_parsed = is_zerocopy && zerocopy_parser.parse(ser, bytes);
-
-        for (size_t i = 0; i < cb_ctx.field_specs.size(); ++i) {
-          VariantType val;
-          bool found = false;
-
-          if (is_zerocopy) {
-            found = zerocopy_parsed && extract_zerocopy_value(zerocopy_parser, cb_ctx.field_specs[i], val);
-          } else if (proto_message != nullptr) {
-            found = extract_proto_value(*proto_message, cb_ctx.field_paths[i], 0, val);
-          }
-
-          record.values.emplace_back(found ? std::move(val) : VariantType{std::string{"N/A"}});
-        }
+        messages.extract_fields(ser, resolved_schema_type, bytes, record.values);
 
         if (cb_ctx.expr_ctx.ready()) {
-          record.expr_results = evaluate_expressions(record.values);
+          cb_ctx.expr_ctx.load_values(record.values);
+          cb_ctx.expr_ctx.evaluate_all(record.expr_results);
+        }
+
+        if (cb_ctx.parse_type == ParseType::kConsole) {
+          print_console_fields(timestamp, cb_ctx.output_count, record.values, record.expr_results);
+          return;
         }
 
         if (!cb_ctx.quiet_flag && cb_ctx.detail_flag) {
@@ -1322,10 +1147,7 @@ int main(int argc, char* argv[]) {
 
   program.add_argument("-d", "--proto_dir").help("Protobuf .proto directory").default_value(std::string()).nargs(1);
 
-  program.add_argument("--fbs_dir")
-      .help("FlatBuffers .fbs directory (for FBS types)")
-      .default_value(std::string())
-      .nargs(1);
+  program.add_argument("--fbs_dir").help("FlatBuffers .fbs directory").default_value(std::string()).nargs(1);
 
   program.add_argument("-q", "--quiet").help("Suppress progress output").default_value(false).implicit_value(true);
 
@@ -1337,7 +1159,7 @@ int main(int argc, char* argv[]) {
   program.add_argument("-x", "--expression")
       .help(
           "Math expression(s) on extracted fields.\n"
-          "Variables are field names with dots replaced by underscores.\n"
+          "Field variables: pose.x becomes pose_x, levels[1] becomes levels_1.\n"
           "E.g. -c 'pose.x,pose.y' -x 'sqrt(pose_x*pose_x + pose_y*pose_y)'\n"
           "Multiple: -x 'pose_x+pose_y' -x 'pose_x-pose_y'\n"
           "Functions: -x 'min(pose_x, pose_y)' -x 'max(pose_x, pose_y)'")
@@ -1439,8 +1261,8 @@ int main(int argc, char* argv[]) {
 
   program.add_argument("--filter")
       .help(
-          "Content filter expression for -t slice (requires -c fields).\n"
-          "Messages where expression evaluates to 0 are excluded.\n"
+          "Slice filter. All -c fields must be present and numeric.\n"
+          "Keep frames with a finite, nonzero result.\n"
           "E.g. --filter 'speed > 60' with -c 'speed'")
       .default_value(std::string())
       .nargs(1);
@@ -1724,26 +1546,10 @@ int main(int argc, char* argv[]) {
       return -1;
     }
 
-    auto raw_field_specs = vlink::Helpers::split_any(condition);
+    ctx.field_specs = vlink::Helpers::split_any(condition);
 
-    for (auto& spec : raw_field_specs) {
-      std::vector<std::string> path_parts;
-      size_t path_start = 0;
-
-      while (path_start <= spec.size()) {
-        const auto dot_pos = spec.find('.', path_start);
-
-        if (dot_pos == std::string::npos) {
-          path_parts.emplace_back(spec.substr(path_start));
-          break;
-        }
-
-        path_parts.emplace_back(spec.substr(path_start, dot_pos - path_start));
-        path_start = dot_pos + 1;
-      }
-
-      ctx.field_specs.emplace_back(spec);
-      ctx.field_paths.emplace_back(std::move(path_parts));
+    for (const auto& spec : ctx.field_specs) {
+      ctx.field_paths.emplace_back(parse_field_path(spec));
     }
   }
 
