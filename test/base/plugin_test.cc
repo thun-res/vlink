@@ -30,7 +30,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -56,17 +55,6 @@ std::string plugin_library_filename(const std::string& lib_name) {
 #else
   return "lib" + lib_name + ".so";
 #endif
-}
-
-bool has_runtime_plugin(const std::string& lib_name, const std::deque<std::string>& paths) {
-  const auto filename = plugin_library_filename(lib_name);
-  for (const auto& dir : paths) {
-    if (std::filesystem::exists(std::filesystem::path(dir) / filename)) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 class ScopedPluginTmpFile {
@@ -368,13 +356,9 @@ TEST_SUITE("base-Plugin") {
     CHECK_EQ(result, nullptr);
   }
 
-#ifdef VLINK_SUPPORT_INTRA
+#if defined(VLINK_SUPPORT_INTRA) && !defined(VLINK_LIBRARY_STATIC)
   TEST_CASE("load unload and destroy succeed for an installed transport plugin") {
     const auto search_paths = Plugin::default_search_path();
-
-    if (!has_runtime_plugin("vlink-intra", search_paths)) {
-      return;
-    }
 
     Plugin plugin;
     plugin.set_log_level(Logger::Level::kWarn);
@@ -404,10 +388,6 @@ TEST_SUITE("base-Plugin") {
   TEST_CASE("load returns nullptr when the plugin factory rejects the requested interface") {
     const auto search_paths = Plugin::default_search_path();
 
-    if (!has_runtime_plugin("vlink-intra", search_paths)) {
-      return;
-    }
-
     Plugin plugin;
     auto wrong_interface = plugin.load<MyTestInterface>("vlink-intra", 1, 0, "", search_paths);
     CHECK_EQ(wrong_interface, nullptr);
@@ -416,10 +396,6 @@ TEST_SUITE("base-Plugin") {
 
   TEST_CASE("concurrent unload reports exactly one removal") {
     const auto search_paths = Plugin::default_search_path();
-
-    if (!has_runtime_plugin("vlink-intra", search_paths)) {
-      return;
-    }
 
     Plugin plugin;
     plugin.set_log_level(Logger::Level::kOff);
