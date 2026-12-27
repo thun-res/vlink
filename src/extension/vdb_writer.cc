@@ -83,6 +83,7 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 
   struct SplitInfo final {
     int64_t row{0};
+    int64_t last_timestamp{0};
     std::unordered_map<std::string, UrlMsgInfo> url_map;
   };
 
@@ -93,7 +94,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
     int64_t last_timestamp{0};
     std::vector<std::string> total_url_list;
     int64_t total_current_row{0};
-    int64_t total_timestamp{0};
     std::unordered_map<std::string, UrlMsgInfo> url_map;
     std::unordered_set<std::string> ser_map;
     std::unordered_map<std::string, UrlMsgInfo> total_url_map;
@@ -107,7 +107,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
           last_timestamp(impl.last_timestamp),
           total_url_list(impl.total_url_list),
           total_current_row(impl.total_current_row),
-          total_timestamp(impl.total_timestamp),
           url_map(impl.url_map),
           ser_map(impl.ser_map),
           total_url_map(impl.total_url_map),
@@ -121,7 +120,6 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
       impl.last_timestamp = last_timestamp;
       impl.total_url_list = std::move(total_url_list);
       impl.total_current_row = total_current_row;
-      impl.total_timestamp = total_timestamp;
       impl.url_map = std::move(url_map);
       impl.ser_map = std::move(ser_map);
       impl.total_url_map = std::move(total_url_map);
@@ -475,11 +473,17 @@ void VDBWriter::close() {
 
   std::lock_guard lock(impl_->write_mtx);
 
-  close_segment();
+#ifdef VLINK_ENABLE_SQLITE
+  if (!impl_->db) {
+    return;
+  }
 
-  if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_acquire) && !write_filex(true)) {
+  const bool complete = close_segment();
+
+  if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_acquire) && !write_filex(complete)) {
     set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
+#endif
 }
 
 void VDBWriter::register_split_callback(SplitCallback&& callback, bool before) {
@@ -1020,14 +1024,11 @@ bool VDBWriter::open_split(const std::string& path, bool fatal_on_error) {
   return false;
 }
 
-void VDBWriter::close_segment() {
+bool VDBWriter::close_segment() {
+  bool close_success = true;
+
 #ifdef VLINK_ENABLE_SQLITE
-
-  if (!impl_->db) {
-    return;
-  }
-
-  bool close_success = sync_cache();
+  close_success = sync_cache();
 
   if (!close_success) {
     if (impl_->in_cached.load(std::memory_order_relaxed)) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1035,6 +1036,20 @@ void VDBWriter::close_segment() {
     }
   } else {
     close_success = begin_cache();
+  }
+
+  if (close_success && impl_->config.enable_limit && impl_->has_oversize) {
+    ::sqlite3_stmt* stmt = nullptr;
+    const int ret = ::sqlite3_prepare_v2(impl_->db, "SELECT MAX(elapsed) FROM VLinkDatas;", -1, &stmt, nullptr);
+
+    if VLIKELY (ret == SQLITE_OK && ::sqlite3_step(stmt) == SQLITE_ROW) {
+      impl_->last_timestamp = ::sqlite3_column_int64(stmt, 0);
+    } else {
+      CLOG_W("VDBWriter: Failed to refresh segment duration: %s.", ::sqlite3_errmsg(impl_->db));
+      close_success = false;
+    }
+
+    ::sqlite3_finalize(stmt);
   }
 
   if (close_success) {
@@ -1141,12 +1156,8 @@ void VDBWriter::close_segment() {
     }
   }
 
-  if VUNLIKELY (!close_success) {
-    set_fail();
-
-    if (impl_->in_cached.load(std::memory_order_relaxed)) {
-      rollback_cache();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+  if VUNLIKELY (!close_success && impl_->in_cached.load(std::memory_order_relaxed)) {
+    rollback_cache();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   if VLIKELY (impl_->datas_stmt) {
@@ -1208,17 +1219,19 @@ void VDBWriter::close_segment() {
 
     if VUNLIKELY (ret != SQLITE_OK) {
       CLOG_W("Failed to close database (rc=%d): %s.", ret, close_err.c_str());  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      set_fail();                                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      close_success = false;
     }
 
     impl_->db = nullptr;
   }
 
   if (impl_->is_split_mode.load(std::memory_order_acquire) && impl_->config.max_split_count > 0) {
-    impl_->split_info_list.emplace_back(Impl::SplitInfo{impl_->current_row, std::move(impl_->url_map)});
+    impl_->split_info_list.emplace_back(
+        Impl::SplitInfo{impl_->current_row, impl_->last_timestamp, std::move(impl_->url_map)});
     impl_->url_map.clear();
     impl_->url_map.reserve(128U);
   } else {
+    impl_->total_timestamp = std::max(impl_->total_timestamp, impl_->last_timestamp);
     impl_->url_map.clear();
   }
 
@@ -1239,6 +1252,12 @@ void VDBWriter::close_segment() {
 #endif
 
   impl_->last_timestamp = 0;
+
+  if VUNLIKELY (!close_success) {
+    set_fail();
+  }
+
+  return close_success;
 }
 
 bool VDBWriter::write(const std::string& url, const std::string& ser_type, SchemaType schema_type,
@@ -1248,6 +1267,138 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
   if VUNLIKELY (!impl_->db) {
     VLOG_W("VDBWriter: Sqlite not open.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  const bool precompressed = impl_->enable_compressed && Bytes::is_compress_data(data.data(), data.size());
+  auto accounted_size = data.size();
+
+  if VUNLIKELY (precompressed) {
+    accounted_size = (static_cast<size_t>(data[4]) << 24U) | (static_cast<size_t>(data[5]) << 16U) |
+                     (static_cast<size_t>(data[6]) << 8U) | static_cast<size_t>(data[7]);
+  }
+
+  if VUNLIKELY (impl_->config.max_bytes_size < static_cast<int64_t>(accounted_size)) {
+    VLOG_W_EVERY_MS(1000, "VDBWriter: Message exceeds the configured byte limit.");
+    return false;
+  }
+
+  bool do_split = false;
+
+  if (impl_->is_split_mode.load(std::memory_order_acquire) && !impl_->url_map.empty()) {
+    if (impl_->config.split_by_time > 0) {
+      do_split = microseconds_timestamp - impl_->config.begin_time * 1000 >
+                 impl_->config.split_by_time * 1000 *
+                     (static_cast<int64_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
+    } else if (impl_->config.split_by_size > 0) {
+      do_split = impl_->current_size > impl_->config.split_by_size - static_cast<int64_t>(accounted_size);
+    }
+  }
+
+  const auto remaining_size = impl_->config.max_bytes_size - static_cast<int64_t>(accounted_size);
+  const auto at_limit = [this, remaining_size]() {
+    return impl_->current_row > 0 &&
+           (impl_->current_row >= impl_->config.max_row_count || impl_->current_size > remaining_size);
+  };
+
+  bool evict = !do_split && at_limit();
+
+  if VUNLIKELY (evict) {
+    if VUNLIKELY (!impl_->has_oversize) {
+      if (impl_->config.enable_limit) {
+        VLOG_W("VDBWriter: The number of messages has reached the upper limit, the oldest data will be deleted.");
+      } else {
+        VLOG_W("VDBWriter: The number of messages has reached the upper limit, data after that will be ignored.");
+      }
+
+      impl_->has_oversize = true;
+    }
+
+    if (!impl_->config.enable_limit) {
+      return false;
+    }
+  }
+
+  auto target_url_iter = impl_->total_url_map.find(url);
+  const bool new_url = target_url_iter == impl_->total_url_map.end();
+  const auto& next_ser_type =
+      new_url || target_url_iter->second.ser_type.empty() ? ser_type : target_url_iter->second.ser_type;
+
+  if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
+    CLOG_E("VDBWriter: URL [%s] ser changed from [%s] to [%s].", url.c_str(), next_ser_type.c_str(), ser_type.c_str());
+    return false;
+  }
+
+  if VUNLIKELY (!begin_cache()) {
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  auto resolved_schema_type = SchemaData::resolve_type(schema_type, ser_type);
+  auto next_schema_type = new_url ? resolved_schema_type : target_url_iter->second.schema_type;
+  auto schema_storage_type = resolved_schema_type;
+  SchemaData schema_data;
+  std::string split_ser_type;
+
+  if (!next_ser_type.empty()) {
+    const std::string_view schema_ser_source = next_ser_type;
+
+    if (ser_type.empty()) {
+      schema_storage_type = SchemaData::resolve_type(schema_type, schema_ser_source);
+    }
+
+    if (action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
+        action_type == ActionType::kServerRequest || action_type == ActionType::kServerResponse) {
+      const auto split_pos = schema_ser_source.find('|');
+
+      if (split_pos != std::string_view::npos) {
+        auto payload_ser_type = schema_ser_source.substr(0, split_pos);
+
+        if (action_type == ActionType::kClientResponse || action_type == ActionType::kServerResponse) {
+          payload_ser_type = schema_ser_source.substr(split_pos + 1);
+        }
+
+        if (!payload_ser_type.empty()) {
+          split_ser_type.assign(payload_ser_type.begin(), payload_ser_type.end());
+          schema_storage_type = SchemaData::resolve_type(schema_type, payload_ser_type);
+        }
+      }
+    }
+
+    const auto& schema_ser_type = split_ser_type.empty() ? next_ser_type : split_ser_type;
+
+    if VUNLIKELY (!load_schema(schema_ser_type, schema_storage_type, schema_data)) {
+      return false;
+    }
+
+    if (!split_ser_type.empty()) {
+      if (schema_storage_type != SchemaType::kUnknown) {
+        if (next_schema_type == SchemaType::kUnknown) {
+          next_schema_type = schema_storage_type;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        } else if (next_schema_type != schema_storage_type) {
+          next_schema_type = SchemaType::kUnknown;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        }
+      }
+    } else {
+      if (resolved_schema_type == SchemaType::kUnknown) {
+        const auto inferred_schema_type =
+            SchemaData::resolve_type(schema_data.schema_type, schema_data.name, schema_data.encoding);
+
+        if (inferred_schema_type != SchemaType::kUnknown) {
+          resolved_schema_type = inferred_schema_type;
+        }
+      }
+
+      if (resolved_schema_type != SchemaType::kUnknown) {
+        if (next_schema_type == SchemaType::kUnknown) {
+          next_schema_type = resolved_schema_type;
+        } else if VUNLIKELY (next_schema_type != resolved_schema_type) {
+          // LCOV_EXCL_START GCOVR_EXCL_START
+          CLOG_E("VDBWriter: URL [%s] schema changed from [%d] to [%d].", url.c_str(),
+                 static_cast<int>(next_schema_type), static_cast<int>(resolved_schema_type));
+          return false;
+          // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+        }
+      }
+    }
   }
 
   if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_acquire) && !impl_->split_first) {
@@ -1262,28 +1413,8 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
   int ret = 0;
 
-  bool do_split = false;
-
-  if VUNLIKELY (!begin_cache()) {
-    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
   // delete data, when limit
-  while (impl_->current_row > impl_->config.max_row_count || impl_->current_size > impl_->config.max_bytes_size) {
-    if VUNLIKELY (!impl_->has_oversize) {
-      if (impl_->config.enable_limit) {
-        VLOG_W("VDBWriter: The number of messages has reached the upper limit, the oldest data will be deleted.");
-      } else {
-        VLOG_W("VDBWriter: The number of messages has reached the upper limit, data after that will be ignored.");
-      }
-
-      impl_->has_oversize = true;
-    }
-
-    if (!impl_->config.enable_limit) {
-      return false;
-    }
-
+  while (evict) {
     auto prepare = [this](::sqlite3_stmt*& stmt, const char* sql) {
       return stmt ? SQLITE_OK : ::sqlite3_prepare_v2(impl_->db, sql, -1, &stmt, nullptr);
     };
@@ -1373,6 +1504,10 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
           impl_->current_size -= static_cast<int64_t>(erase_size);
           --impl_->total_current_row;
 
+          if (impl_->current_row == 0) {
+            impl_->last_timestamp = 0;
+          }
+
           auto& url_info = url_iter->second;
           auto& total_url_info = total_url_iter->second;
           --url_info.count;
@@ -1459,142 +1594,146 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
       rollback_cache();                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return false;                                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
-  }
 
-  const bool precompressed = impl_->enable_compressed && Bytes::is_compress_data(data.data(), data.size());
-  auto accounted_size = data.size();
-
-  if VUNLIKELY (precompressed) {
-    accounted_size = (static_cast<size_t>(data[4]) << 24U) | (static_cast<size_t>(data[5]) << 16U) |
-                     (static_cast<size_t>(data[6]) << 8U) | static_cast<size_t>(data[7]);
+    evict = at_limit();
   }
 
   // split
 
-  if (impl_->is_split_mode.load(std::memory_order_acquire) && !impl_->url_map.empty()) {
-    if (impl_->config.split_by_time > 0 &&
-        (microseconds_timestamp - impl_->config.begin_time * 1000) >
-            impl_->config.split_by_time * 1000 *
-                (static_cast<int64_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1)) {
-      do_split = true;
-    } else if (impl_->config.split_by_time <= 0 && impl_->config.split_by_size > 0 &&
-               (impl_->current_size + static_cast<int64_t>(accounted_size)) > impl_->config.split_by_size) {
-      do_split = true;
-    } else {
-      do_split = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+  if VUNLIKELY (do_split) {
+    std::lock_guard split_lock(impl_->split_mtx);
 
-    if VUNLIKELY (do_split) {
-      std::lock_guard split_lock(impl_->split_mtx);
+    impl_->split_index.fetch_add(1, std::memory_order_relaxed);
+    const auto time_current = impl_->time_start + std::chrono::milliseconds(microseconds_timestamp / 1000U);
+    const bool same_millisecond = time_current == impl_->time_current;
+    impl_->time_current = time_current;
 
-      impl_->split_index.fetch_add(1, std::memory_order_relaxed);
-      const auto time_current = impl_->time_start + std::chrono::milliseconds(microseconds_timestamp / 1000U);
-      const bool same_millisecond = time_current == impl_->time_current;
-      impl_->time_current = time_current;
+    if (impl_->config.split_name_by_time) {
+      const std::string base = get_format_date(&impl_->time_current, true);
+      std::string filename = base + ".vdb";
 
-      if (impl_->config.split_name_by_time) {
-        const std::string base = get_format_date(&impl_->time_current, true);
-        std::string filename = base + ".vdb";
+      auto split_exists = [this](const std::string& name) {
+        if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
+            impl_->split_file_list.end()) {
+          return true;
+        }
 
-        auto split_exists = [this](const std::string& name) {
-          if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
-              impl_->split_file_list.end()) {
-            return true;
-          }
-
-          std::error_code exists_ec;
+        std::error_code exists_ec;
 #ifdef _WIN32
-          return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
+        return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
 #else
-          return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
+        return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
 #endif
-        };
-
-        if VUNLIKELY (same_millisecond || split_exists(filename)) {
-          size_t collision_index =
-              std::max<size_t>(2, static_cast<size_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
-
-          do {
-            filename = base + "." + std::to_string(collision_index++) + ".vdb";
-          } while (split_exists(filename));
-        }
-
-        impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
-      } else {
-        impl_->split_filename =
-            impl_->base_name + "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1) + ".vdb";
-      }
-
-      if (impl_->split_before && impl_->split_callback) {
-        impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
-      }
-
-      if VUNLIKELY (!sync_cache()) {
-        impl_->split_index.fetch_sub(1, std::memory_order_relaxed);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return false;                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
-      close_segment();
-
-      if VUNLIKELY (!open_split(impl_->split_filename)) {
-        set_fail();
-        impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
-
-        if VUNLIKELY (!write_filex(false)) {
-          set_fail();
-        }
-
-        return false;
-      }
-
-      auto discard_new_split = [this]() {
-        close_segment();
-        impl_->split_file_list.pop_back();
-
-        if (impl_->config.max_split_count > 0) {
-          impl_->split_info_list.pop_back();
-        }
-
-#ifdef _WIN32
-        const auto new_split_path = impl_->split_output_dir /
-                                    std::filesystem::path(Helpers::string_to_wstring(impl_->split_filename)).filename();
-#else
-        const auto new_split_path = impl_->split_output_dir / std::filesystem::path(impl_->split_filename).filename();
-#endif
-        std::error_code remove_ec;
-        std::filesystem::remove(new_split_path, remove_ec);
-        impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
       };
 
-      if VUNLIKELY (!begin_cache()) {
-        discard_new_split();
+      if VUNLIKELY (same_millisecond || split_exists(filename)) {
+        size_t collision_index =
+            std::max<size_t>(2, static_cast<size_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
 
-        if VUNLIKELY (!write_filex(false)) {
-          set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        do {
+          filename = base + "." + std::to_string(collision_index++) + ".vdb";
+        } while (split_exists(filename));
       }
 
-      std::string oldest_split_file;
-      Impl::SplitInfo oldest_split_info;
+      impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
+    } else {
+      impl_->split_filename =
+          impl_->base_name + "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1) + ".vdb";
+    }
 
-      if (impl_->config.max_split_count > 0 &&
-          static_cast<int64_t>(impl_->split_file_list.size()) > impl_->config.max_split_count) {
-        oldest_split_file = std::move(impl_->split_file_list.front());
-        impl_->split_file_list.erase(impl_->split_file_list.begin());
-        oldest_split_info = std::move(impl_->split_info_list.front());
-        impl_->split_info_list.erase(impl_->split_info_list.begin());
+    if (impl_->split_before && impl_->split_callback) {
+      impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
+    }
+
+    if VUNLIKELY (!sync_cache()) {
+      impl_->split_index.fetch_sub(1, std::memory_order_relaxed);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return false;                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    if VUNLIKELY (!close_segment() || !open_split(impl_->split_filename)) {
+      set_fail();
+      impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
+
+      if VUNLIKELY (!write_filex(false)) {
+        set_fail();
+      }
+
+      return false;
+    }
+
+    auto discard_new_split = [this]() {
+      close_segment();
+      impl_->split_file_list.pop_back();
+
+      if (impl_->config.max_split_count > 0) {
+        impl_->split_info_list.pop_back();
+      }
+
+#ifdef _WIN32
+      const auto new_split_path =
+          impl_->split_output_dir / std::filesystem::path(Helpers::string_to_wstring(impl_->split_filename)).filename();
+#else
+      const auto new_split_path = impl_->split_output_dir / std::filesystem::path(impl_->split_filename).filename();
+#endif
+      std::error_code remove_ec;
+      std::filesystem::remove(new_split_path, remove_ec);
+      impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
+    };
+
+    if VUNLIKELY (!begin_cache()) {
+      discard_new_split();
+
+      if VUNLIKELY (!write_filex(false)) {
+        set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
+
+      return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    std::string oldest_split_file;
+    Impl::SplitInfo oldest_split_info;
+
+    if (impl_->config.max_split_count > 0 &&
+        static_cast<int64_t>(impl_->split_file_list.size()) > impl_->config.max_split_count) {
+      oldest_split_file = std::move(impl_->split_file_list.front());
+      impl_->split_file_list.erase(impl_->split_file_list.begin());
+      oldest_split_info = std::move(impl_->split_info_list.front());
+      impl_->split_info_list.erase(impl_->split_info_list.begin());
+    }
+
+    if VUNLIKELY (!write_filex(false)) {
+      set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      discard_new_split();
+
+      if (!oldest_split_file.empty()) {
+        impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
+        impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
       }
 
       if VUNLIKELY (!write_filex(false)) {
         set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        discard_new_split();
+      }
 
-        if (!oldest_split_file.empty()) {
-          impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
-          impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
-        }
+      return false;
+    }
+
+    if (!oldest_split_file.empty()) {
+#ifdef _WIN32
+      const auto oldest_path =
+          impl_->split_output_dir / std::filesystem::path(Helpers::string_to_wstring(oldest_split_file));
+#else
+      const auto oldest_path = impl_->split_output_dir / std::filesystem::path(oldest_split_file);
+#endif
+      std::error_code remove_ec;
+      std::filesystem::remove(oldest_path, remove_ec);
+
+      if VUNLIKELY (remove_ec) {
+        CLOG_W("VDBWriter: Failed to remove oldest split file [%s]: %s.", oldest_split_file.c_str(),
+               remove_ec.message().c_str());
+        set_fail();
+        discard_new_split();
+        impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
+        impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
 
         if VUNLIKELY (!write_filex(false)) {
           set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1602,163 +1741,47 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
         return false;
       }
+    }
 
-      if (!oldest_split_file.empty()) {
-#ifdef _WIN32
-        const auto oldest_path =
-            impl_->split_output_dir / std::filesystem::path(Helpers::string_to_wstring(oldest_split_file));
-#else
-        const auto oldest_path = impl_->split_output_dir / std::filesystem::path(oldest_split_file);
-#endif
-        std::error_code remove_ec;
-        std::filesystem::remove(oldest_path, remove_ec);
-
-        if VUNLIKELY (remove_ec) {
-          CLOG_W("VDBWriter: Failed to remove oldest split file [%s]: %s.", oldest_split_file.c_str(),
-                 remove_ec.message().c_str());
-          set_fail();
-          discard_new_split();
-          impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
-          impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
-
-          if VUNLIKELY (!write_filex(false)) {
-            set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
-
-          return false;
-        }
-      }
-
-      if (!impl_->split_before && impl_->split_callback) {
-        impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
-      }
+    if (!impl_->split_before && impl_->split_callback) {
+      impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
     }
   }
 
-  auto total_url_iter_ret = impl_->total_url_map.try_emplace(url);
-  auto url_iter_ret = impl_->url_map.try_emplace(url);
+  if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
+    const auto& schema_ser_type = split_ser_type.empty() ? next_ser_type : split_ser_type;
+    const auto type_sv = SchemaData::convert_type(schema_storage_type);
+    std::string schema_key;
+    schema_key.reserve(schema_ser_type.size() + 1U + type_sv.size());
+    schema_key.assign(schema_ser_type);
+    schema_key.push_back('\x1F');
+    schema_key.append(type_sv);
 
-  auto discard_new_url_entries = [this, &url_iter_ret, &total_url_iter_ret]() {
-    if (url_iter_ret.second) {
-      impl_->url_map.erase(url_iter_ret.first);
-    }
-
-    if (total_url_iter_ret.second) {
-      impl_->total_url_map.erase(total_url_iter_ret.first);
-    }
-  };
-
-  Impl::UrlMsgInfo& total_url_msg_info = total_url_iter_ret.first->second;
-  Impl::UrlMsgInfo& url_msg_info = url_iter_ret.first->second;
-  auto resolved_schema_type = SchemaData::resolve_type(schema_type, ser_type);
-
-  const std::string& next_ser_type = total_url_msg_info.ser_type.empty() ? ser_type : total_url_msg_info.ser_type;
-  SchemaType next_schema_type = total_url_msg_info.schema_type;
-
-  if VUNLIKELY (total_url_iter_ret.second) {
-    next_schema_type = resolved_schema_type;
-  } else if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
-    CLOG_E("VDBWriter: URL [%s] ser changed from [%s] to [%s].", url.c_str(), next_ser_type.c_str(), ser_type.c_str());
-    discard_new_url_entries();
-    return false;
-  }
-
-  if (!next_ser_type.empty()) {
-    std::string split_ser_type;
-    const auto schema_ser_source = ser_type.empty() ? std::string_view{next_ser_type} : std::string_view{ser_type};
-    SchemaType schema_storage_type =
-        ser_type.empty() ? SchemaData::resolve_type(schema_type, schema_ser_source) : resolved_schema_type;
-    bool has_split_method_schema = false;
-
-    if ((action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
-         action_type == ActionType::kServerRequest || action_type == ActionType::kServerResponse) &&
-        !schema_ser_source.empty()) {
-      const auto split_pos = schema_ser_source.find('|');
-
-      if (split_pos != std::string_view::npos) {
-        auto payload_ser_type = schema_ser_source.substr(0, split_pos);
-
-        if (action_type == ActionType::kClientResponse || action_type == ActionType::kServerResponse) {
-          payload_ser_type = schema_ser_source.substr(split_pos + 1);
-        }
-
-        if (!payload_ser_type.empty()) {
-          split_ser_type.assign(payload_ser_type.begin(), payload_ser_type.end());
-          schema_storage_type = SchemaData::resolve_type(schema_type, payload_ser_type);
-          has_split_method_schema = true;
-        }
-      }
-    }
-
-    const std::string& schema_ser_type = has_split_method_schema ? split_ser_type : next_ser_type;
-    SchemaData schema_data;
-
-    if VUNLIKELY (!load_schema(schema_ser_type, schema_storage_type, schema_data)) {
-      discard_new_url_entries();
-      return false;
-    }
-
-    if (has_split_method_schema) {
-      if (schema_storage_type != SchemaType::kUnknown) {
-        if (next_schema_type == SchemaType::kUnknown) {
-          next_schema_type = schema_storage_type;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        } else if (next_schema_type != schema_storage_type) {
-          next_schema_type = SchemaType::kUnknown;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-      }
-    } else {
-      if (resolved_schema_type == SchemaType::kUnknown) {
-        const auto inferred_schema_type =
-            SchemaData::resolve_type(schema_data.schema_type, schema_data.name, schema_data.encoding);
-
-        if (inferred_schema_type != SchemaType::kUnknown) {
-          resolved_schema_type = inferred_schema_type;
-        }
+    if VUNLIKELY (impl_->ser_map.find(schema_key) == impl_->ser_map.end()) {
+      if VUNLIKELY (!insert_schema(schema_data)) {
+        rollback_cache();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return false;      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
-      if (resolved_schema_type != SchemaType::kUnknown) {
-        if (next_schema_type == SchemaType::kUnknown) {
-          next_schema_type = resolved_schema_type;
-        } else if VUNLIKELY (next_schema_type != resolved_schema_type) {
-          // LCOV_EXCL_START GCOVR_EXCL_START
-          CLOG_E("VDBWriter: URL [%s] schema changed from [%d] to [%d].", url.c_str(),
-                 static_cast<int>(next_schema_type), static_cast<int>(resolved_schema_type));
-          discard_new_url_entries();
-          return false;
-          // LCOV_EXCL_STOP GCOVR_EXCL_STOP
-        }
-      }
-    }
-
-    if (!schema_data.name.empty() && !schema_data.encoding.empty() && !schema_data.data.empty()) {
-      const auto type_sv = SchemaData::convert_type(schema_storage_type);
-      std::string schema_key;
-      schema_key.reserve(schema_ser_type.size() + 1U + type_sv.size());
-      schema_key.assign(schema_ser_type);
-      schema_key.push_back('\x1F');
-      schema_key.append(type_sv);
-
-      if VUNLIKELY (impl_->ser_map.find(schema_key) == impl_->ser_map.end()) {
-        if VUNLIKELY (!insert_schema(schema_data)) {
-          rollback_cache();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          return false;      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        impl_->ser_map.emplace(std::move(schema_key));
-      }
+      impl_->ser_map.emplace(std::move(schema_key));
     }
   }
 
-  if VUNLIKELY (total_url_iter_ret.second) {
-    total_url_msg_info.index = impl_->total_url_map.size() - 1;
+  if VUNLIKELY (new_url) {
+    target_url_iter = impl_->total_url_map.try_emplace(url).first;
+    target_url_iter->second.index = impl_->total_url_list.size();
     impl_->total_url_list.emplace_back(url);
   }
+
+  auto url_iter_ret = impl_->url_map.try_emplace(url);
+  auto& total_url_msg_info = target_url_iter->second;
+  auto& url_msg_info = url_iter_ret.first->second;
 
   if VUNLIKELY (url_iter_ret.second) {
     // insert url
     url_msg_info.index = impl_->url_map.size() - 1;
 
-    if (!total_url_iter_ret.second) {
+    if (!new_url) {
       total_url_msg_info.previous_segment_last_timestamp = total_url_msg_info.last_timestamp;
     }
 
@@ -1867,7 +1890,6 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
 
   ++impl_->current_row;
   ++impl_->total_current_row;
-  impl_->total_timestamp = std::max(impl_->total_timestamp, microseconds_timestamp);
 
   if (action_type == ActionType::kPublish || action_type == ActionType::kSubscribe || action_type == ActionType::kSet ||
       action_type == ActionType::kGet) {
@@ -2047,12 +2069,14 @@ bool VDBWriter::write_filex(bool complete) {
     nlohmann::ordered_json json;
 
     auto message_count = impl_->total_current_row;
+    auto total_duration = std::max(impl_->total_timestamp, impl_->last_timestamp);
 
     if (impl_->config.max_split_count > 0) {
       message_count = impl_->current_row;
 
       for (const auto& split_info : impl_->split_info_list) {
         message_count += split_info.row;
+        total_duration = std::max(total_duration, split_info.last_timestamp);
       }
     }
 
@@ -2061,7 +2085,7 @@ bool VDBWriter::write_filex(bool complete) {
         {"minor", VLINK_VERSION_MINOR},  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         {"patch", VLINK_VERSION_PATCH},  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         {"count", message_count},
-        {"duration", impl_->total_timestamp},
+        {"duration", total_duration},
         {"accuracy", "MicroSecond"},
         {"compress", impl_->enable_compressed ? "lzav" : "None"},
         {"process", impl_->app_name},

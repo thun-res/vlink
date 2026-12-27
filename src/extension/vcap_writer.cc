@@ -87,6 +87,7 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 
   struct SplitInfo final {
     int64_t row{0};
+    int64_t last_timestamp{0};
     std::unordered_map<std::string, UrlMsgInfo> url_map;
   };
 
@@ -442,9 +443,13 @@ VCAPWriter::~VCAPWriter() {
 void VCAPWriter::close() {
   std::lock_guard lock(impl_->write_mtx);
 
-  close_segment();
+  if (!impl_->writer) {
+    return;
+  }
 
-  if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_relaxed) && !write_filex(true)) {
+  const bool complete = close_segment();
+
+  if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_relaxed) && !write_filex(complete)) {
     set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 }
@@ -710,11 +715,8 @@ bool VCAPWriter::open_split(const std::string& path, bool fatal_on_error) {
   return false;
 }
 
-void VCAPWriter::close_segment() {
-  if (!impl_->writer) {
-    return;
-  }
-
+bool VCAPWriter::close_segment() {
+  bool close_success = true;
   mcap::Status status;
 
   std::vector<std::pair<const Impl::UrlMsgInfo*, double>> msg_info_list;
@@ -753,7 +755,7 @@ void VCAPWriter::close_segment() {
     if VUNLIKELY (!status.ok()) {
       CLOG_E("VCAPWriter: Failed to write channel meta data, error = %s.",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
              status.message.c_str());                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      set_fail();                                                           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      close_success = false;                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       break;                                                                // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   }
@@ -764,14 +766,14 @@ void VCAPWriter::close_segment() {
   impl_->output.close();
 
   if VUNLIKELY (impl_->output.fail()) {
-    set_fail();
+    close_success = false;
   }
 
   std::error_code footer_ec;
   const auto file_size = std::filesystem::file_size(impl_->active_path, footer_ec);
 
   if VUNLIKELY (footer_ec || file_size < kMcapMagic.size()) {
-    set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    close_success = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   } else {
     std::ifstream tail_check(impl_->active_path, std::ios::binary);
     char magic[8] = {};
@@ -780,7 +782,7 @@ void VCAPWriter::close_segment() {
     tail_check.read(magic, static_cast<std::streamsize>(kMcapMagic.size()));
 
     if VUNLIKELY (!tail_check || std::string_view(magic, kMcapMagic.size()) != kMcapMagic) {
-      set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      close_success = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   }
 
@@ -788,10 +790,12 @@ void VCAPWriter::close_segment() {
   impl_->last_total_url_info = nullptr;
 
   if (impl_->is_split_mode.load(std::memory_order_relaxed) && impl_->config.max_split_count > 0) {
-    impl_->split_info_list.emplace_back(Impl::SplitInfo{impl_->current_row, std::move(impl_->url_map)});
+    impl_->split_info_list.emplace_back(
+        Impl::SplitInfo{impl_->current_row, impl_->last_timestamp, std::move(impl_->url_map)});
     impl_->url_map.clear();
     impl_->url_map.reserve(128U);
   } else {
+    impl_->total_timestamp = std::max(impl_->total_timestamp, impl_->last_timestamp);
     impl_->url_map.clear();
   }
 
@@ -804,6 +808,12 @@ void VCAPWriter::close_segment() {
 
   impl_->current_row = 0;
   impl_->current_size = 0;
+
+  if VUNLIKELY (!close_success) {
+    set_fail();
+  }
+
+  return close_success;
 }
 
 bool VCAPWriter::merge_schema(SchemaData& schema_data) {
@@ -995,21 +1005,146 @@ bool VCAPWriter::load_schema(const std::string& ser_type, SchemaType& schema_typ
   return true;
 }
 
+bool VCAPWriter::split_segment(int64_t microseconds_timestamp) {
+  std::lock_guard split_lock(impl_->split_mtx);
+
+  impl_->split_index.fetch_add(1, std::memory_order_relaxed);
+  const auto time_current = impl_->time_start + std::chrono::milliseconds(microseconds_timestamp / 1000U);
+  const bool same_millisecond = time_current == impl_->time_current;
+  impl_->time_current = time_current;
+
+  if (impl_->config.split_name_by_time) {
+    const std::string base = get_format_date(&impl_->time_current, true);
+    std::string filename = base + ".vcap";
+
+    auto split_exists = [this](const std::string& name) {
+      if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
+          impl_->split_file_list.end()) {
+        return true;
+      }
+
+      std::error_code exists_ec;
+#ifdef _WIN32
+      return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
+#else
+      return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
+#endif
+    };
+
+    if VUNLIKELY (same_millisecond || split_exists(filename)) {
+      size_t collision_index =
+          std::max<size_t>(2, static_cast<size_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
+
+      do {
+        filename = base + "." + std::to_string(collision_index++) + ".vcap";
+      } while (split_exists(filename));
+    }
+
+    impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
+  } else {
+    impl_->split_filename =
+        impl_->base_name + "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1) + ".vcap";
+  }
+
+  if (impl_->split_before && impl_->split_callback) {
+    impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
+  }
+
+  if VUNLIKELY (!close_segment() || !open_split(impl_->split_filename)) {
+    set_fail();
+    impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
+
+    if VUNLIKELY (!write_filex(false)) {
+      set_fail();
+    }
+
+    return false;
+  }
+
+  auto discard_new_split = [this]() {
+    close_segment();
+    impl_->split_file_list.pop_back();
+
+    if (impl_->config.max_split_count > 0) {
+      impl_->split_info_list.pop_back();
+    }
+
+#ifdef _WIN32
+    const auto new_split_path =
+        impl_->split_output_dir / std::filesystem::path(Helpers::string_to_wstring(impl_->split_filename)).filename();
+#else
+    const auto new_split_path = impl_->split_output_dir / std::filesystem::path(impl_->split_filename).filename();
+#endif
+    std::error_code remove_ec;
+    std::filesystem::remove(new_split_path, remove_ec);
+    impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
+  };
+
+  std::string oldest_split_file;
+  Impl::SplitInfo oldest_split_info;
+
+  if (impl_->config.max_split_count > 0 &&
+      static_cast<int64_t>(impl_->split_file_list.size()) > impl_->config.max_split_count) {
+    oldest_split_file = std::move(impl_->split_file_list.front());
+    impl_->split_file_list.erase(impl_->split_file_list.begin());
+    oldest_split_info = std::move(impl_->split_info_list.front());
+    impl_->split_info_list.erase(impl_->split_info_list.begin());
+  }
+
+  if VUNLIKELY (!write_filex(false)) {
+    set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    discard_new_split();
+
+    if (!oldest_split_file.empty()) {
+      impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
+      impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
+    }
+
+    if VUNLIKELY (!write_filex(false)) {
+      set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    return false;
+  }
+
+  if (!oldest_split_file.empty()) {
+#ifdef _WIN32
+    const auto oldest_path =
+        impl_->split_output_dir / std::filesystem::path(Helpers::string_to_wstring(oldest_split_file));
+#else
+    const auto oldest_path = impl_->split_output_dir / std::filesystem::path(oldest_split_file);
+#endif
+    std::error_code remove_ec;
+    std::filesystem::remove(oldest_path, remove_ec);
+
+    if VUNLIKELY (remove_ec) {
+      CLOG_W("VCAPWriter: Failed to remove oldest split file [%s]: %s.", oldest_split_file.c_str(),
+             remove_ec.message().c_str());
+      set_fail();
+      discard_new_split();
+      impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
+      impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
+
+      if VUNLIKELY (!write_filex(false)) {
+        set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
+
+      return false;
+    }
+  }
+
+  if (!impl_->split_before && impl_->split_callback) {
+    impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
+  }
+
+  return true;
+}
+
 bool VCAPWriter::write(const std::string& url, const std::string& ser_type, SchemaType schema_type,
                        ActionType action_type, const Bytes& data, int64_t microseconds_timestamp) {
   if VUNLIKELY (!impl_->writer) {
     VLOG_E("VCAPWriter: Writer is not open.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return false;                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_relaxed) && !impl_->split_first) {
-    impl_->split_first = true;
-
-    std::lock_guard split_lock(impl_->split_mtx);
-
-    if (!impl_->split_before && impl_->split_callback && impl_->split_index.load(std::memory_order_relaxed) == 0) {
-      impl_->split_callback(0, impl_->split_filename);
-    }
   }
 
   mcap::Status status;
@@ -1027,150 +1162,13 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
     } else if (impl_->config.split_by_time <= 0 && impl_->config.split_by_size > 0 &&
                (impl_->current_size + static_cast<int64_t>(data.size())) > impl_->config.split_by_size) {
       do_split = true;
-    } else {
-      do_split = false;
-    }
-
-    if VUNLIKELY (do_split) {
-      std::lock_guard split_lock(impl_->split_mtx);
-
-      impl_->split_index.fetch_add(1, std::memory_order_relaxed);
-      const auto time_current = impl_->time_start + std::chrono::milliseconds(microseconds_timestamp / 1000U);
-      const bool same_millisecond = time_current == impl_->time_current;
-      impl_->time_current = time_current;
-
-      if (impl_->config.split_name_by_time) {
-        const std::string base = get_format_date(&impl_->time_current, true);
-        std::string filename = base + ".vcap";
-
-        auto split_exists = [this](const std::string& name) {
-          if (std::find(impl_->split_file_list.begin(), impl_->split_file_list.end(), name) !=
-              impl_->split_file_list.end()) {
-            return true;
-          }
-
-          std::error_code exists_ec;
-#ifdef _WIN32
-          return std::filesystem::exists(impl_->split_output_dir / Helpers::string_to_wstring(name), exists_ec);
-#else
-          return std::filesystem::exists(impl_->split_output_dir / name, exists_ec);
-#endif
-        };
-
-        if VUNLIKELY (same_millisecond || split_exists(filename)) {
-          size_t collision_index =
-              std::max<size_t>(2, static_cast<size_t>(impl_->split_index.load(std::memory_order_relaxed)) + 1);
-
-          do {
-            filename = base + "." + std::to_string(collision_index++) + ".vcap";
-          } while (split_exists(filename));
-        }
-
-        impl_->split_filename = impl_->base_dir.empty() ? filename : impl_->base_dir + "/" + filename;
-      } else {
-        impl_->split_filename =
-            impl_->base_name + "." + std::to_string(impl_->split_index.load(std::memory_order_relaxed) + 1) + ".vcap";
-      }
-
-      if (impl_->split_before && impl_->split_callback) {
-        impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
-      }
-
-      close_segment();
-
-      if VUNLIKELY (!open_split(impl_->split_filename)) {
-        set_fail();
-        impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
-
-        if VUNLIKELY (!write_filex(false)) {
-          set_fail();
-        }
-
-        return false;
-      }
-
-      auto discard_new_split = [this]() {
-        close_segment();
-        impl_->split_file_list.pop_back();
-
-        if (impl_->config.max_split_count > 0) {
-          impl_->split_info_list.pop_back();
-        }
-
-#ifdef _WIN32
-        const auto new_split_path = impl_->split_output_dir /
-                                    std::filesystem::path(Helpers::string_to_wstring(impl_->split_filename)).filename();
-#else
-        const auto new_split_path = impl_->split_output_dir / std::filesystem::path(impl_->split_filename).filename();
-#endif
-        std::error_code remove_ec;
-        std::filesystem::remove(new_split_path, remove_ec);
-        impl_->split_index.fetch_sub(1, std::memory_order_relaxed);
-      };
-
-      std::string oldest_split_file;
-      Impl::SplitInfo oldest_split_info;
-
-      if (impl_->config.max_split_count > 0 &&
-          static_cast<int64_t>(impl_->split_file_list.size()) > impl_->config.max_split_count) {
-        oldest_split_file = std::move(impl_->split_file_list.front());
-        impl_->split_file_list.erase(impl_->split_file_list.begin());
-        oldest_split_info = std::move(impl_->split_info_list.front());
-        impl_->split_info_list.erase(impl_->split_info_list.begin());
-      }
-
-      if VUNLIKELY (!write_filex(false)) {
-        set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        discard_new_split();
-
-        if (!oldest_split_file.empty()) {
-          impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
-          impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
-        }
-
-        if VUNLIKELY (!write_filex(false)) {
-          set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        return false;
-      }
-
-      if (!oldest_split_file.empty()) {
-#ifdef _WIN32
-        const auto oldest_path =
-            impl_->split_output_dir / std::filesystem::path(Helpers::string_to_wstring(oldest_split_file));
-#else
-        const auto oldest_path = impl_->split_output_dir / std::filesystem::path(oldest_split_file);
-#endif
-        std::error_code remove_ec;
-        std::filesystem::remove(oldest_path, remove_ec);
-
-        if VUNLIKELY (remove_ec) {
-          CLOG_W("VCAPWriter: Failed to remove oldest split file [%s]: %s.", oldest_split_file.c_str(),
-                 remove_ec.message().c_str());
-          set_fail();
-          discard_new_split();
-          impl_->split_file_list.insert(impl_->split_file_list.begin(), std::move(oldest_split_file));
-          impl_->split_info_list.insert(impl_->split_info_list.begin(), std::move(oldest_split_info));
-
-          if VUNLIKELY (!write_filex(false)) {
-            set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
-
-          return false;
-        }
-      }
-
-      if (!impl_->split_before && impl_->split_callback) {
-        impl_->split_callback(impl_->split_index.load(std::memory_order_relaxed), impl_->split_filename);
-      }
     }
   }
 
   Impl::UrlMsgInfo* url_msg_info_ptr = nullptr;
   Impl::UrlMsgInfo* total_url_msg_info_ptr = nullptr;
 
-  if VLIKELY (impl_->last_url_info != nullptr && impl_->last_total_url_info != nullptr &&
+  if VLIKELY (!do_split && impl_->last_url_info != nullptr && impl_->last_total_url_info != nullptr &&
               impl_->last_url_info->action_type == action_type && impl_->last_url_info->url == url &&
               impl_->last_url_info->schema_settled &&
               impl_->last_url_info->cached_schema_gen == impl_->schema_generation &&
@@ -1182,46 +1180,31 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
     total_url_msg_info_ptr = impl_->last_total_url_info;
   } else {
     const std::string& channel_key = make_channel_key(impl_->write_channel_key, url, convert_action(action_type));
-    auto total_url_iter_ret = impl_->total_url_map.try_emplace(channel_key);
-    auto url_iter_ret = impl_->url_map.try_emplace(channel_key);
+    auto total_url_iter = impl_->total_url_map.find(channel_key);
+    const bool new_url = total_url_iter == impl_->total_url_map.end();
+    auto url_iter = do_split ? impl_->url_map.end() : impl_->url_map.find(channel_key);
+    const bool new_channel = url_iter == impl_->url_map.end();
 
-    auto discard_new_url_entries = [this, &url_iter_ret, &total_url_iter_ret]() {
-      if (url_iter_ret.second) {
-        impl_->url_map.erase(url_iter_ret.first);
-      }
-
-      if (total_url_iter_ret.second) {
-        impl_->total_url_map.erase(total_url_iter_ret.first);
-      }
-
-      impl_->last_url_info = nullptr;
-      impl_->last_total_url_info = nullptr;
-    };
-
-    Impl::UrlMsgInfo& total_url_msg_info = total_url_iter_ret.first->second;
-    Impl::UrlMsgInfo& url_msg_info = url_iter_ret.first->second;
-
-    if VLIKELY (!url_iter_ret.second && !total_url_iter_ret.second && url_msg_info.schema_settled &&
-                url_msg_info.cached_schema_gen == impl_->schema_generation &&
-                url_msg_info.cached_input_schema_type == schema_type &&
-                (url_msg_info.cached_input_ser_empty ? ser_type.empty()
-                                                     : (!ser_type.empty() && url_msg_info.ser_type == ser_type))) {
-      url_msg_info_ptr = &url_msg_info;
-      total_url_msg_info_ptr = &total_url_msg_info;
+    if VLIKELY (!new_channel && !new_url && url_iter->second.schema_settled &&
+                url_iter->second.cached_schema_gen == impl_->schema_generation &&
+                url_iter->second.cached_input_schema_type == schema_type &&
+                (url_iter->second.cached_input_ser_empty
+                     ? ser_type.empty()
+                     : (!ser_type.empty() && url_iter->second.ser_type == ser_type))) {
+      url_msg_info_ptr = &url_iter->second;
+      total_url_msg_info_ptr = &total_url_iter->second;
     } else {
-      auto resolved_schema_type = SchemaData::resolve_type(schema_type, ser_type);
-      const std::string& next_ser_type = total_url_msg_info.ser_type.empty() ? ser_type : total_url_msg_info.ser_type;
-      SchemaType next_schema_type = total_url_msg_info.schema_type;
+      const auto& next_ser_type =
+          new_url || total_url_iter->second.ser_type.empty() ? ser_type : total_url_iter->second.ser_type;
 
-      if (total_url_iter_ret.second) {
-        next_schema_type = resolved_schema_type;
-      } else if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
+      if VUNLIKELY (!ser_type.empty() && next_ser_type != ser_type) {
         CLOG_E("VCAPWriter: URL [%s] ser changed from [%s] to [%s].", url.c_str(), next_ser_type.c_str(),
                ser_type.c_str());
-        discard_new_url_entries();
         return false;
       }
 
+      auto resolved_schema_type = SchemaData::resolve_type(schema_type, ser_type);
+      auto next_schema_type = new_url ? resolved_schema_type : total_url_iter->second.schema_type;
       SchemaData schema_data;
       std::string split_ser_type;
       const auto schema_ser_source = ser_type.empty() ? std::string_view{next_ser_type} : std::string_view{ser_type};
@@ -1252,7 +1235,6 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
 
       if (!next_ser_type.empty()) {
         if VUNLIKELY (!load_schema(schema_ser_type, schema_storage_type, schema_data)) {
-          discard_new_url_entries();
           return false;
         }
 
@@ -1283,8 +1265,7 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
               CLOG_E("VCAPWriter: URL [%s] schema changed from [%d] to [%d].",  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
                      url.c_str(),                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
                      static_cast<int>(next_schema_type), static_cast<int>(resolved_schema_type));
-              discard_new_url_entries();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-              return false;               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+              return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
             }
           }
         }
@@ -1292,7 +1273,32 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
         schema_storage_type = SchemaData::resolve_type(schema_storage_type, schema_ser_type, schema_data.encoding);
       }
 
-      if (total_url_iter_ret.second) {
+      if VUNLIKELY (impl_->is_split_mode.load(std::memory_order_relaxed) && !impl_->split_first) {
+        impl_->split_first = true;
+
+        std::lock_guard split_lock(impl_->split_mtx);
+
+        if (!impl_->split_before && impl_->split_callback && impl_->split_index.load(std::memory_order_relaxed) == 0) {
+          impl_->split_callback(0, impl_->split_filename);
+        }
+      }
+
+      if VUNLIKELY (do_split && !split_segment(microseconds_timestamp)) {
+        return false;
+      }
+
+      if (new_url) {
+        total_url_iter = impl_->total_url_map.try_emplace(channel_key).first;
+      }
+
+      if (new_channel) {
+        url_iter = impl_->url_map.try_emplace(channel_key).first;
+      }
+
+      auto& total_url_msg_info = total_url_iter->second;
+      auto& url_msg_info = url_iter->second;
+
+      if (new_url) {
         total_url_msg_info.index = impl_->total_url_map.size() - 1;
         total_url_msg_info.url = url;
         impl_->total_url_list.emplace_back(channel_key);
@@ -1328,7 +1334,7 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
         }
       }
 
-      if (url_iter_ret.second) {
+      if (new_channel) {
         url_msg_info.index = impl_->url_map.size() - 1;
 
         if (action_type == ActionType::kClientRequest || action_type == ActionType::kClientResponse ||
@@ -1448,8 +1454,6 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
 
   // insert data
 
-  impl_->last_timestamp = std::max(impl_->last_timestamp, microseconds_timestamp);
-
   mcap::Message message;
   message.channelId = url_msg_info.index + 1;
   message.sequence = url_msg_info.count;
@@ -1472,9 +1476,9 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
 
   ++impl_->current_row;
   impl_->current_size += data.size();
+  impl_->last_timestamp = std::max(impl_->last_timestamp, microseconds_timestamp);
 
   ++impl_->total_current_row;
-  impl_->total_timestamp = std::max(impl_->total_timestamp, microseconds_timestamp);
 
   return true;
 }
@@ -1490,12 +1494,14 @@ bool VCAPWriter::write_filex(bool complete) {
     nlohmann::ordered_json json;
 
     auto message_count = impl_->total_current_row;
+    auto total_duration = std::max(impl_->total_timestamp, impl_->last_timestamp);
 
     if (impl_->config.max_split_count > 0) {
       message_count = impl_->current_row;
 
       for (const auto& split_info : impl_->split_info_list) {
         message_count += split_info.row;
+        total_duration = std::max(total_duration, split_info.last_timestamp);
       }
     }
 
@@ -1504,7 +1510,7 @@ bool VCAPWriter::write_filex(bool complete) {
         {"minor", VLINK_VERSION_MINOR},  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         {"patch", VLINK_VERSION_PATCH},  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         {"count", message_count},
-        {"duration", impl_->total_timestamp},
+        {"duration", total_duration},
         {"accuracy", "MicroSecond"},
         {"compress", impl_->enable_compressed ? "zstd" : "None"},
         {"process", impl_->app_name},

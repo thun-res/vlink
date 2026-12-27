@@ -298,6 +298,7 @@ vlink-bag info /tmp/test.vdb
 | `-t` / `--tag <name>` | 录制标签名 |
 | `-z` / `--split_by_size <GB>` / `-y` / `--split_by_time <s>` | 按大小/时间分割文件 |
 | `--max_split_count <n>` | 分包文件保留上限；`0` 不限制，超限后删除最旧分包（仅 `.vdbx` / `.vcapx`） |
+| `--max_row_count <n>` / `--max_bytes_size <GiB>` | VDB 每个分片的行数和压缩前载荷上限。默认拒绝超限写入，`--enable_limit` 会淘汰最旧记录。单帧超过字节上限时拒绝写入 |
 | `-n` / `--native` | 本地模式：仅发现本机节点，DDS 订阅绑定到本地模式地址 |
 | `-g` / `--deft` | 跳过服务发现，直接以事件模型原始字节订阅 `-u` 指定的 URL（以 `raw` 原始字节落盘）；须指定 `-u`，不可与 `-k` 同用 |
 

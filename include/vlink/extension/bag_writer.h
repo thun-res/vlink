@@ -176,13 +176,13 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
     std::string tag_name;                                ///< Optional tag stored in the bag header.
     CompressType compress{CompressType::kCompressNone};  ///< Compression codec selector.
     bool wal_mode{false};                                ///< Enable SQLite WAL for crash resilience.
-    bool enable_limit{false};                            ///< When true, evict oldest rows at the row/byte limit.
+    bool enable_limit{false};                            ///< Evict oldest VDB rows. Oversized frames still fail.
     bool split_name_by_time{false};                      ///< Append a timestamp suffix to split filenames.
     bool sync_mode{false};                   ///< Write synchronously and disable the VDB periodic cache-flush timer.
     bool optimize_on_exit{false};            ///< Run VACUUM/OPTIMIZE while closing the file.
     bool enable_chunk_crc{false};            ///< Compute VCAP chunk CRC; ignored by VDB.
-    int64_t max_row_count{5'000'000'000LL};  ///< SQLite row cap; either evicts or fails new writes.
-    int64_t max_bytes_size{1024LL * 1024LL * 1024LL * 512LL};  ///< SQLite byte cap; either evicts or fails new writes.
+    int64_t max_row_count{5'000'000'000LL};  ///< VDB row limit per segment. Zero allows one row.
+    int64_t max_bytes_size{1024LL * 1024LL * 1024LL * 512LL};  ///< Uncompressed payload limit per VDB segment in bytes.
     int64_t split_by_size{1024LL * 1024LL * 1024LL * 1LL};     ///< Split threshold in bytes (0 disables).
     int64_t split_by_time{0};                                  ///< Split interval in milliseconds (0 disables).
     int64_t max_split_count{0};                                ///< Split-file retention cap (0 is unlimited).

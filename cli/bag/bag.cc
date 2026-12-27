@@ -212,15 +212,18 @@ int main(int argc, char* argv[]) {
       // NOLINTNEXTLINE(readability-redundant-casting)
       .default_value(static_cast<double>(vlink::BagWriter::Config().max_memory_size / 1024.0 / 1024.0 / 1024.0));
   record_command.add_argument("--max_row_count")
-      .help("Max row count")
+      .help("Maximum rows per VDB segment")
       .scan<'d', int64_t>()
       .default_value(vlink::BagWriter::Config().max_row_count);
   record_command.add_argument("--max_bytes_size")
-      .help("Max bytes size(GB)")
+      .help("Uncompressed payload per VDB segment (GiB). Larger frames are rejected.")
       .scan<'g', double>()
       // NOLINTNEXTLINE(readability-redundant-casting)
       .default_value(static_cast<double>(vlink::BagWriter::Config().max_bytes_size / 1024.0 / 1024.0 / 1024.0));
-  record_command.add_argument("--enable_limit").help("Enable limit").default_value(false).implicit_value(true);
+  record_command.add_argument("--enable_limit")
+      .help("Evict oldest VDB rows instead of rejecting new writes")
+      .default_value(false)
+      .implicit_value(true);
   record_command.add_argument("--compress_level")
       .help("Compress level (range: 1 ~ 5, 0 means default L1)")
       .scan<'d', int>()

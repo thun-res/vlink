@@ -77,10 +77,10 @@ _vlink-bag_record() {
         '(-s --sync_mode)'{-s,--sync_mode}'[Synchronous write mode]' \
         '--max_task_depth=[Max pending tasks in the queue]:depth:' \
         '--max_memory_size=[Max memory size in the queue (GB)]:size:' \
-        '--max_row_count=[Max row count]:count:' \
-        '--max_bytes_size=[Max bytes size (GB)]:size:' \
+        '--max_row_count=[Maximum rows per VDB segment]:count:' \
+        '--max_bytes_size=[Uncompressed payload per VDB segment (GiB). Larger frames are rejected.]:size:' \
         '--max_split_count=[Max retained split file count (0 means unlimited)]:count:' \
-        '--enable_limit[Enable limits]' \
+        '--enable_limit[Evict oldest VDB rows instead of rejecting new writes]' \
         '--compress_level=[Compress level (1-5, 0=default L1)]:level:(0 1 2 3 4 5)' \
         '*--ignore_compress=[Ignore compress urls (repeatable)]:url:_vlink_zsh_complete_url' \
         '--plugin=[Record plugin (rewrites frames on write)]:plugin:' \

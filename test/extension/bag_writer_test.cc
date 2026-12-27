@@ -1114,7 +1114,7 @@ void verify_vdb_compressed_byte_limit_eviction(const char* suffix) {
   config.compress = BagWriter::kCompressLzav;
   config.compress_start_size = 1;
   config.cache_size = 1;
-  config.max_bytes_size = 8192;
+  config.max_bytes_size = 3 * 4096;
   config.enable_limit = true;
   config.tag_name = "compressed-limit-evict";
 
@@ -1164,7 +1164,7 @@ void verify_vdb_precompressed_byte_limit_eviction(const char* suffix) {
   config.compress = BagWriter::kCompressLzav;
   config.compress_start_size = 1;
   config.cache_size = 1;
-  config.max_bytes_size = static_cast<int64_t>(packed.size());
+  config.max_bytes_size = static_cast<int64_t>(payload.size());
   config.enable_limit = true;
   config.ignore_compress_urls.insert(url);
   config.tag_name = "precompressed-limit-evict";

@@ -181,11 +181,13 @@ class VLINK_EXPORT VCAPWriter final : public BagWriter {
 
   bool open_split(const std::string& path, bool fatal_on_error = false);
 
-  void close_segment();
+  bool close_segment();
 
   bool merge_schema(SchemaData& schema_data);
 
   bool load_schema(const std::string& ser_type, SchemaType& schema_type, SchemaData& schema_data);
+
+  bool split_segment(int64_t microseconds_timestamp);
 
   bool write(const std::string& url, const std::string& ser_type, SchemaType schema_type, ActionType action_type,
              const Bytes& data, int64_t microseconds_timestamp);
