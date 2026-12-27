@@ -29,7 +29,7 @@
 
 #include "../common_test.h"
 
-#ifdef VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF
+#ifdef VLINK_TEST_SUPPORT_PROTOBUF
 
 TEST_SUITE("extension-ProtobufRegistry") {
   TEST_CASE("generated descriptor pool is accessible") {
@@ -43,6 +43,6 @@ TEST_SUITE("extension-ProtobufRegistry") {
   }
 }
 
-#endif  // VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF
+#endif
 
 // NOLINTEND

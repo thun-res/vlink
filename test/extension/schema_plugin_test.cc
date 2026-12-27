@@ -34,17 +34,18 @@
 
 #include "./base/process.h"
 #include "./base/utils.h"
-#include "./extension/schema_plugin_base.h"
 #include "./extension/schema_plugin_manager.h"
 
-#if __has_include(<google/protobuf/descriptor.pb.h>)
-#include <google/protobuf/descriptor.pb.h>
+#if !defined(_WIN32) && !defined(__CYGWIN__) && defined(VLINK_TEST_SUPPORT_PROTOBUF) && \
+    defined(VLINK_TEST_SUPPORT_FLATBUFFERS)
+#include "./extension/schema_plugin_base.h"
 #endif
 
 #include "../common_test.h"
 
 namespace {
 
+#if defined(VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF) && defined(VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS)
 struct InvalidBinarySchema final {
   [[nodiscard]] static const uint8_t* data() {
     static const uint8_t kData[]{0};
@@ -72,12 +73,9 @@ class TestSchemaPlugin final : public SchemaPluginBase {
 
 constexpr const char* kLinkedProtobufSchemaName = "google.protobuf.FileDescriptorSet";
 
-#ifdef VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS
 VLINK_REGISTER_FLATBUFFERS("invalid.Schema", InvalidBinarySchema);
 VLINK_REGISTER_FLATBUFFERS("invalid.Schema.second", InvalidBinarySchema);
-#endif
 
-#ifdef VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS
 std::vector<uint8_t> build_test_bfbs(const char* root_type = "fbs.Message") {
   static constexpr char kSchemaText[] = R"(
 namespace fbs;
@@ -188,8 +186,7 @@ TEST_SUITE("extension-SchemaPluginManager") {
   }
 }
 
-#if !defined(_WIN32) && !defined(__CYGWIN__) && defined(VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF) && \
-    defined(VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS)
+#if defined(VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF) && defined(VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS)
 
 TEST_SUITE("extension-SchemaPluginBase") {
   TEST_CASE("protobuf schema lookup finds linked generated descriptor") {
