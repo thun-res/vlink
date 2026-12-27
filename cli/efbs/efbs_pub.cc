@@ -286,8 +286,7 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
     }
   });
 
-  const bool is_dds = raw_pub->get_transport_type() == vlink::TransportType::kDds;
-  raw_pub->wait_for_subscribers(std::chrono::milliseconds(is_dds && times == 1 ? 3000 : 500));
+  raw_pub->wait_for_subscribers(std::chrono::milliseconds(kDiscoveryTimeoutMs));
 
   vlink::ElapsedTimer elapsed;
   elapsed.start();
@@ -358,7 +357,11 @@ int start_efbs_pub(const std::string& url, const std::string& fbs_dir, const std
   const bool completed = times > 0 && !has_quit;
   has_quit = true;
 
-  if (completed && published && is_dds) {
+  const auto transport = raw_pub->get_transport_type();
+
+  if (completed && published &&
+      (transport == vlink::TransportType::kDds || transport == vlink::TransportType::kDdsc ||
+       transport == vlink::TransportType::kDdsr)) {
     raw_pub->set_property("cli.wait_ack", "1");
   }
 
