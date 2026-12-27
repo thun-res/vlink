@@ -73,6 +73,10 @@ void DdscPublisherImpl::init() {
 void DdscPublisherImpl::deinit() {
   if (writer_) {
     dds_set_listener(writer_->entity, nullptr);
+
+    if (get_property("cli.wait_ack") == "1") {
+      (void)dds_wait_for_acks(writer_->entity, DDS_MSECS(500));
+    }
   }
 
   detach();

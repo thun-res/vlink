@@ -23,6 +23,8 @@
 
 #include "./ddsr_publisher_impl.hpp"
 
+#include "./ddsr_qos.hpp"
+
 namespace vlink {
 
 // WriterListener
@@ -72,6 +74,11 @@ void DdsrPublisherImpl::init() {
 void DdsrPublisherImpl::deinit() {
   if (writer_) {
     DDS_DataWriter_set_listener(writer_->entity, nullptr, DDS_STATUS_MASK_NONE);
+
+    if (get_property("cli.wait_ack") == "1") {
+      const auto timeout = get_dds_duration(500);
+      (void)DDS_DataWriter_wait_for_acknowledgments(writer_->entity, &timeout);
+    }
   }
 
   detach();
