@@ -18,9 +18,6 @@ target_link_libraries(
           rerun_sdk
 )
 
-vlink_target_system_includes_from(${PROJECT_NAME} ${protobuf_libs})
-vlink_target_system_includes_from(${PROJECT_NAME} ${flatbuffers_libs})
-
 if(WIN32)
   if(EXISTS ${CMAKE_SOURCE_DIR}/packup/ico/vlink-cmd.rc)
     target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/packup/ico/vlink-cmd.rc)

@@ -70,7 +70,10 @@ target_link_libraries(
          thirdparty::argparse
 )
 
-vlink_target_system_includes_from(vlink-webviz-common ${protobuf_libs})
+target_include_directories(
+  vlink-webviz-common SYSTEM PUBLIC $<TARGET_PROPERTY:${protobuf_libs},INTERFACE_INCLUDE_DIRECTORIES>
+                                    $<TARGET_PROPERTY:${flatbuffers_libs},INTERFACE_INCLUDE_DIRECTORIES>
+)
 
 if(NOT DEFINED ENABLE_EXPRTK OR ENABLE_EXPRTK)
   if(NOT TARGET vlink::exprtk_api)

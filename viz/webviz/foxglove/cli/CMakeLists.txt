@@ -20,9 +20,6 @@ target_link_libraries(
           $<BUILD_INTERFACE:foxglove_fbs_gen>
 )
 
-vlink_target_system_includes_from(${PROJECT_NAME} ${protobuf_libs})
-vlink_target_system_includes_from(${PROJECT_NAME} ${flatbuffers_libs})
-
 if(ENABLE_ZSTD)
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_ENABLE_ZSTD")
 
