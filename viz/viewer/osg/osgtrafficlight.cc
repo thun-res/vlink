@@ -146,7 +146,7 @@ osg::ref_ptr<osg::Geode> create() {
   return geode;
 }
 
-void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, float point_size) {
+void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, float point_size, float ratio) {
   if (!geode || geode->getNumDrawables() < 4) {
     return;
   }
@@ -218,6 +218,8 @@ void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, floa
   static const osg::Vec4d kDarkSlot(0.3, 0.3, 0.3, 0.5);
 
   static constexpr size_t kTextStart = 4;
+  const float char_size = 12.0f * ratio;
+
   size_t text_count = 0;
 
   for (const auto& light : lights) {
@@ -286,13 +288,13 @@ void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, floa
     glow_colors->push_back(glow_color);
 
     if (light.countdown >= 0) {
-      osgText::Text* text;
+      osgText::Text* text = nullptr;
 
       if (kTextStart + text_count < geode->getNumDrawables()) {
         text = static_cast<osgText::Text*>(geode->getDrawable(kTextStart + text_count));
       } else {
         text = new osgText::Text;
-        text->setCharacterSize(0.4f);
+        text->setCharacterSizeMode(osgText::Text::SCREEN_COORDS);
         text->setAxisAlignment(osgText::Text::SCREEN);
         text->setAlignment(osgText::Text::CENTER_BOTTOM);
         text->setBackdropType(osgText::Text::OUTLINE);
@@ -300,6 +302,10 @@ void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, floa
         text->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
 
         geode->addDrawable(text);
+      }
+
+      if (text->getCharacterHeight() != char_size) {
+        text->setCharacterSize(char_size);
       }
 
       text->setPosition(osg::Vec3d(px, py, pz + kSlotRed + 0.3));

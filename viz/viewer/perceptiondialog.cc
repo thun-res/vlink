@@ -1173,7 +1173,7 @@ void PerceptionDialog::render_layer(const std::string& geode_key, const std::str
         lights.emplace_back(std::move(data));
       }
 
-      OsgTrafficLight::update(geode, lights, line_width);
+      OsgTrafficLight::update(geode, lights, line_width, ratio);
       break;
     }
 

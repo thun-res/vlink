@@ -467,11 +467,12 @@ void update(osg::Geode* geode, const std::vector<ObjectData>& objects, float lin
 
 void update_labels(osg::Geode* geode, const std::vector<ObjectData>& objects, osg::ref_ptr<osgText::Font> font,
                    float ratio) {
-  if (!geode || !font) {
+  if (!geode) {
     return;
   }
 
   static constexpr size_t kTextStart = 5;
+  const float char_size = 12.0f * ratio;
 
   size_t needed = 0;
 
@@ -492,21 +493,29 @@ void update_labels(osg::Geode* geode, const std::vector<ObjectData>& objects, os
       continue;
     }
 
-    osgText::Text* text;
+    osgText::Text* text = nullptr;
 
     if (kTextStart + text_idx < geode->getNumDrawables()) {
       text = static_cast<osgText::Text*>(geode->getDrawable(kTextStart + text_idx));
     } else {
-      auto* new_text = new osgText::Text;
-      new_text->setFont(font);
-      new_text->setCharacterSize(0.4f * ratio);
-      new_text->setAxisAlignment(osgText::Text::SCREEN);
-      new_text->setAlignment(osgText::Text::CENTER_BOTTOM);
-      new_text->setBackdropType(osgText::Text::OUTLINE);
-      new_text->setBackdropColor(osg::Vec4(0, 0, 0, 0.7f));
-      new_text->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
-      geode->addDrawable(new_text);
-      text = new_text;
+      text = new osgText::Text;
+
+      if (font.valid()) {
+        text->setFont(font);
+      }
+
+      text->setCharacterSizeMode(osgText::Text::SCREEN_COORDS);
+      text->setAxisAlignment(osgText::Text::SCREEN);
+      text->setAlignment(osgText::Text::CENTER_BOTTOM);
+      text->setBackdropType(osgText::Text::OUTLINE);
+      text->setBackdropColor(osg::Vec4(0, 0, 0, 0.7f));
+      text->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
+
+      geode->addDrawable(text);
+    }
+
+    if (text->getCharacterHeight() != char_size) {
+      text->setCharacterSize(char_size);
     }
 
     text->setPosition(osg::Vec3d(obj.position[0], obj.position[1], obj.position[2] + obj.size[2] / 2.0 + 0.3));

@@ -55,7 +55,7 @@ struct TrafficLightData {
 
 extern osg::ref_ptr<osg::Geode> create();
 
-extern void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, float point_size);
+extern void update(osg::Geode* geode, const std::vector<TrafficLightData>& lights, float point_size, float ratio);
 
 extern uint32_t get_state_color(uint8_t state);
 
