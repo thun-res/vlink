@@ -26,7 +26,8 @@
 #ifdef VLINK_HAS_PROTOBUF_COMPILER
 
 static void import_protos(google::protobuf::compiler::Importer* importer, const std::filesystem::path& root_dir,
-                          const std::filesystem::path& sub_dir, bool& has_import, int depth = 0) {
+                          const std::filesystem::path& sub_dir, const google::protobuf::DescriptorPool*& pool,
+                          int depth = 0) {
   if VUNLIKELY (depth >= 100) {
     return;
   }
@@ -63,7 +64,7 @@ static void import_protos(google::protobuf::compiler::Importer* importer, const 
         const auto* ptr = importer->Import(relative_path);
 
         if (ptr) {
-          has_import = true;
+          pool = ptr->pool();
         }
       } catch (std::filesystem::filesystem_error&) {
         continue;
@@ -73,7 +74,7 @@ static void import_protos(google::protobuf::compiler::Importer* importer, const 
       const bool is_symlink = file.is_symlink(ec);
 
       if (!ec && !is_symlink && file.is_directory(ec) && !ec) {
-        import_protos(importer, root_dir, file.path(), has_import, depth + 1);
+        import_protos(importer, root_dir, file.path(), pool, depth + 1);
       }
     }
   }
@@ -95,7 +96,7 @@ int ProtoMessage::load(const std::string& proto_dir, const std::string& target_s
       return 1;
     }
 
-    bool has_import = false;
+    const google::protobuf::DescriptorPool* pool = nullptr;
 
     try {
       const auto path = utf8_to_path(proto_dir);
@@ -111,18 +112,18 @@ int ProtoMessage::load(const std::string& proto_dir, const std::string& target_s
       importer = std::make_unique<google::protobuf::compiler::Importer>(source_tree.get(), nullptr);
       source_tree->MapPath("", vlink::Helpers::path_to_string(path));
 
-      import_protos(importer.get(), path, path, has_import);
+      import_protos(importer.get(), path, path, pool);
     } catch (const std::filesystem::filesystem_error& e) {
       std::cerr << e.what() << std::endl;
       return -1;
     }
 
-    if VUNLIKELY (!has_import) {
+    if VUNLIKELY (!pool) {
       std::cerr << "Import proto dir failed." << std::endl;
       return -1;
     }
 
-    descriptor = importer->pool()->FindMessageTypeByName(target_ser);
+    descriptor = pool->FindMessageTypeByName(target_ser);
   }
 
   if VUNLIKELY (!descriptor) {

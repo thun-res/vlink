@@ -259,7 +259,7 @@ class AnalyzerWindow : public QMainWindow {
   std::shared_ptr<google::protobuf::compiler::DiskSourceTree> source_tree_;
   std::shared_ptr<google::protobuf::compiler::Importer> importer_;
   std::shared_ptr<google::protobuf::DynamicMessageFactory> factory_;
-  google::protobuf::DescriptorPool* des_pool_{nullptr};
+  const google::protobuf::DescriptorPool* des_pool_{nullptr};
   FlatbuffersRuntime flatbuffers_runtime_;
 
   std::atomic<double> current_time_{0};

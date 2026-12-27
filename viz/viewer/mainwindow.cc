@@ -3509,7 +3509,7 @@ qulonglong MainWindow::get_ulonglong_for_str(const QString& str) {
   }
 }
 
-void MainWindow::import_protos(const QString& dir, bool& has_import, int depth) {
+void MainWindow::import_protos(const QString& dir, int depth) {
   if (depth >= 100) {
     return;
   }
@@ -3532,11 +3532,11 @@ void MainWindow::import_protos(const QString& dir, bool& has_import, int depth) 
       auto* ptr = importer_->Import(import_path);
 
       if (ptr) {
-        has_import = true;
+        des_pool_ = ptr->pool();
         proto_files_.push_back(ptr);
       }
     } else if (file.isDir()) {
-      import_protos(file.absoluteFilePath(), has_import, depth + 1);
+      import_protos(file.absoluteFilePath(), depth + 1);
     }
   }
 }
@@ -3629,23 +3629,17 @@ bool MainWindow::select_source_dir(const std::string& dir) {
   source_dir_ = dir;
   source_tree_->MapPath("", source_dir_);
 
-  if (importer_) {
-    des_pool_ = const_cast<google::protobuf::DescriptorPool*>(importer_->pool());
-  } else {
-    des_pool_ = nullptr;
-  }
-
-  bool has_imported = false;
+  des_pool_ = nullptr;
 
   ui->lineEdit_protodir->setText(QString::fromStdString(source_dir_));
 
   proto_files_.clear();
 
-  import_protos(ui->lineEdit_protodir->text(), has_imported);
+  import_protos(ui->lineEdit_protodir->text());
 
   update_proto_ser();
 
-  return has_imported;
+  return des_pool_ != nullptr;
 }
 
 bool MainWindow::select_fbs_dir(const std::string& dir) {

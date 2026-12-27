@@ -231,7 +231,7 @@ static double apply_simple_operation(double base_value, const PlotUnit::SimpleOp
 
 [[maybe_unused]] static void import_protos(google::protobuf::compiler::Importer* importer,
                                            const std::filesystem::path& root_dir, const std::filesystem::path& sub_dir,
-                                           bool& has_import, int depth = 0) {
+                                           const google::protobuf::DescriptorPool*& pool, int depth = 0) {
   if VUNLIKELY (depth >= 100) {
     return;
   }
@@ -262,13 +262,13 @@ static double apply_simple_operation(double base_value, const PlotUnit::SimpleOp
         const auto* ptr = importer->Import(relative_path);
 
         if (ptr) {
-          has_import = true;
+          pool = ptr->pool();
         }
       } catch (std::filesystem::filesystem_error&) {
         continue;
       }
     } else if (file.is_directory()) {
-      import_protos(importer, root_dir, file.path(), has_import, depth + 1);
+      import_protos(importer, root_dir, file.path(), pool, depth + 1);
     }
   }
 }
@@ -2648,7 +2648,7 @@ bool AnalyzerWindow::load_proto(const QString& proto) {
 
   std::string proto_dir = proto.toStdString();
 
-  bool has_import = false;
+  des_pool_ = nullptr;
 
   try {
 #ifdef _WIN32
@@ -2659,25 +2659,16 @@ bool AnalyzerWindow::load_proto(const QString& proto) {
     source_tree_->MapPath("", proto_path.string());
 #endif
 
-    import_protos(importer_.get(), proto_path, proto_path, has_import);
+    import_protos(importer_.get(), proto_path, proto_path, des_pool_);
   } catch (std::filesystem::filesystem_error& e) {
     QMessageBox::critical(this, tr("File Error"), e.what());
 
     return false;
   }
 
-  if (!has_import) {
+  if (!des_pool_) {
     QMessageBox::warning(this, tr("Proto Error"), tr("Load proto failed."));
     ui->statusBar->showMessage(tr("Proto parse error"));
-
-    return false;
-  }
-
-  des_pool_ = const_cast<google::protobuf::DescriptorPool*>(importer_->pool());
-
-  if (!des_pool_) {
-    QMessageBox::warning(this, tr("Proto Error"), tr("Load proto pool failed."));
-    ui->statusBar->showMessage(tr("Load proto pool error"));
 
     return false;
   }

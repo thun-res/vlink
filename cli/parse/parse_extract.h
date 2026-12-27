@@ -39,7 +39,7 @@
 #include <google/protobuf/message.h>
 
 void import_protos(google::protobuf::compiler::Importer* importer, const std::filesystem::path& root_dir,
-                   const std::filesystem::path& sub_dir, bool& has_import, int depth = 0);
+                   const std::filesystem::path& sub_dir, const google::protobuf::DescriptorPool*& pool, int depth = 0);
 
 bool extract_proto_value(const google::protobuf::Message& message, const std::vector<std::string>& path_parts,
                          size_t depth, VariantType& result);

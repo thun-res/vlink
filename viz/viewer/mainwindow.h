@@ -219,7 +219,7 @@ class MainWindow : public QMainWindow {
 
   qulonglong get_ulonglong_for_str(const QString& str);
 
-  void import_protos(const QString& dir, bool& has_import, int depth = 0);
+  void import_protos(const QString& dir, int depth = 0);
 
   void send_control(vlink::ProxyAPI::Mode mode, bool has_url = true);
 
@@ -285,7 +285,7 @@ class MainWindow : public QMainWindow {
   std::shared_ptr<google::protobuf::compiler::Importer> importer_;
   std::shared_ptr<google::protobuf::DynamicMessageFactory> factory_;
 
-  google::protobuf::DescriptorPool* des_pool_{nullptr};
+  const google::protobuf::DescriptorPool* des_pool_{nullptr};
   google::protobuf::FileDescriptor* file_desc_{nullptr};
   std::vector<const google::protobuf::FileDescriptor*> proto_files_;
   google::protobuf::Descriptor* desc_{nullptr};

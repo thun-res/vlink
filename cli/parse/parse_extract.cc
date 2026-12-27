@@ -58,7 +58,7 @@ static constexpr int kMaxSchemaImportDepth = 100;
 static constexpr size_t kMaxSchemaDirEntries = 1000;
 
 void import_protos(google::protobuf::compiler::Importer* importer, const std::filesystem::path& root_dir,
-                   const std::filesystem::path& sub_dir, bool& has_import, int depth) {
+                   const std::filesystem::path& sub_dir, const google::protobuf::DescriptorPool*& pool, int depth) {
   if VUNLIKELY (depth >= kMaxSchemaImportDepth) {
     return;
   }
@@ -91,11 +91,13 @@ void import_protos(google::protobuf::compiler::Importer* importer, const std::fi
         auto relative_path = std::filesystem::relative(file.path(), root_dir).string();
 #endif
 
-        if VLIKELY (importer->Import(relative_path)) {
-          has_import = true;
+        const auto* ptr = importer->Import(relative_path);
+
+        if VLIKELY (ptr) {
+          pool = ptr->pool();
         }
       } else if (!file.is_symlink() && file.is_directory()) {
-        import_protos(importer, root_dir, file.path(), has_import, depth + 1);
+        import_protos(importer, root_dir, file.path(), pool, depth + 1);
       }
     } catch (std::filesystem::filesystem_error&) {
       continue;

@@ -132,7 +132,6 @@ std::vector<std::string> collect_proto_dirs(const SchemaConfig& config, const st
 
 ProtoRuntime load_proto_runtime(const std::vector<std::string>& proto_dirs) {
   ProtoRuntime runtime;
-  bool has_import = false;
   std::vector<std::filesystem::path> valid_dirs;
 
   for (const auto& proto_dir : proto_dirs) {
@@ -158,12 +157,8 @@ ProtoRuntime load_proto_runtime(const std::vector<std::string>& proto_dirs) {
     runtime.importer = std::make_shared<google::protobuf::compiler::Importer>(runtime.source_tree.get(), nullptr);
 
     for (const auto& filesys_dir : valid_dirs) {
-      import_protos(runtime.importer.get(), filesys_dir, filesys_dir, has_import);
+      import_protos(runtime.importer.get(), filesys_dir, filesys_dir, runtime.pool);
     }
-  }
-
-  if (has_import && runtime.importer) {
-    runtime.pool = runtime.importer->pool();
   }
 
   auto plugin = vlink::SchemaPluginManager::get().get_interface();
