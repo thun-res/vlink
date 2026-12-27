@@ -49,7 +49,7 @@ int bag_tag(const std::string& path, const std::string& tag_name) {
 #endif
 
     if VUNLIKELY (!std::filesystem::exists(filesys_path)) {
-      std::cerr << "The target file not exists." << std::endl;
+      std::cerr << "The target file does not exist." << std::endl;
       has_quit = true;
       return -1;
     }

@@ -63,7 +63,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 #endif
 
     if VUNLIKELY (!std::filesystem::exists(filesys_source_path)) {
-      std::cerr << "The source file not exists." << std::endl;
+      std::cerr << "The source file does not exist." << std::endl;
       has_quit = true;
       return -1;
     }

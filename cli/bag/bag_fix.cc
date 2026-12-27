@@ -47,7 +47,7 @@ int bag_fix(const std::string& path, bool rebuild_mode) {
 #endif
 
     if VUNLIKELY (!std::filesystem::exists(filesys_path)) {
-      std::cerr << "The target file not exists." << std::endl;
+      std::cerr << "The target file does not exist." << std::endl;
       has_quit = true;
       return -1;
     }

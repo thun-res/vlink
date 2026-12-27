@@ -94,6 +94,7 @@ vlink::ElapsedTimer total_size_timer;
   if (!has_start) {
     has_start = true;
     main_elapsed_timer.start();
+    total_size_timer.start();
   } else if (restart) {
     main_elapsed_timer.restart();
     pause_elapsed_timer.stop();
@@ -103,10 +104,6 @@ vlink::ElapsedTimer total_size_timer;
   print_thread = std::thread([start_time, total_time, date_time]() {
     int64_t print_time = 0;
     int split_index = 0;
-
-    total_real_size = 0;
-    total_size = 0;
-    total_size_timer.restart();
 
     double percent = 0;
 
@@ -147,28 +144,21 @@ vlink::ElapsedTimer total_size_timer;
         split_index = split_index_callback();
       }
 
+      const auto method = time_method.load(std::memory_order_relaxed);
+      const bool clock_time = method == kUseLocalTime || method == kUseUtcTime;
       std::string status_text;
       status_text.reserve(96);
-      status_text += vlink::Helpers::format_milliseconds(print_time + date_time, false);
+      status_text += vlink::Helpers::format_milliseconds(
+          clock_time ? (print_time + date_time) % kDayMilliseconds : print_time, false);
 
       if (is_play_mode) {
         status_text += '/';
-        status_text += vlink::Helpers::format_milliseconds(total_time + date_time, false);
+        status_text += vlink::Helpers::format_milliseconds(
+            clock_time ? (total_time + date_time) % kDayMilliseconds : total_time, false);
       }
 
-      switch (time_method) {
-        case kUseUnknown:
-          break;
-        case kUseRelTime:
-          break;
-        case kUseLocalTime:
-          status_text += " LOC";
-          break;
-        case kUseUtcTime:
-          status_text += " UTC";
-          break;
-        default:
-          break;
+      if (clock_time) {
+        status_text += method == kUseLocalTime ? " LOC" : " UTC";
       }
 
       status_text += " | ";

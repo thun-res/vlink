@@ -48,7 +48,7 @@ int bag_info(const std::string& path) {
 #endif
 
     if VUNLIKELY (!std::filesystem::exists(filesys_path)) {
-      std::cerr << "The target file not exists." << std::endl;
+      std::cerr << "The target file does not exist." << std::endl;
       has_quit = true;
       return -1;
     }
@@ -289,10 +289,12 @@ int bag_info(const std::string& path) {
       max_ser_type_size = std::max(max_ser_type_size, meta.ser_type.size());
     }
 
-    (void)max_ser_type_size;
+    const int columns = vlink::Utils::get_terminal_size().first;
+    const size_t table_width = max_url_type_size + max_count_type_size + max_size_type_size + max_freq_type_size +
+                               max_loss_type_size + max_url_size + max_ser_type_size + 12;
+    const bool compact = columns > 0 && table_width + 15 > static_cast<size_t>(columns);
 
-    std::cout << "Meta List:";
-    std::cout << std::string("     ");
+    std::cout << "Meta List:" << (compact ? "\n" : "     ");
     std::cout << "[Type]";
     std::cout << std::string(max_url_type_size - 4, ' ');
     std::cout << "[Count]";
@@ -311,7 +313,9 @@ int bag_info(const std::string& path) {
 
     std::string loss_str;
     for (const auto& meta : player->get_info().url_metas) {
-      std::cout << std::string("               ");
+      if (!compact) {
+        std::cout << "               ";
+      }
 
       std::cout << meta.url_type;
       std::cout << std::string(

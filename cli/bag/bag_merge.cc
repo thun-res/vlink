@@ -337,14 +337,22 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     bool read_failed = false;
 
     auto read_frame = [&readers, &frames, &source_paths, &read_failed, start_timestamp, &previous_timestamps,
-                       max_timestamp](size_t index) {
+                       max_timestamp](size_t index, bool progress = false) {
       auto& reader = readers[index];
       auto& frame = frames[index];
 
+      const auto report_error = [&source_paths, &read_failed, index, progress](const char* message) {
+        if (progress) {
+          std::cout << std::endl;
+        }
+
+        std::cerr << message << '\n' << source_paths[index] << std::endl;
+        read_failed = true;
+      };
+
       if (!reader->read_next(frame)) {
         if VUNLIKELY (reader->fail()) {
-          std::cerr << "Failed to read bag: " << source_paths[index] << std::endl;
-          read_failed = true;
+          report_error("Failed to read bag:");
         }
 
         return false;
@@ -354,10 +362,10 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
 
       if VUNLIKELY (frame.timestamp < 0 || frame.timestamp < previous_timestamps[index] || offset > max_timestamp ||
                     frame.timestamp > max_timestamp - offset) {
-        std::cerr << "Invalid or decreasing frame timestamp in bag: " << source_paths[index] << std::endl;
-        read_failed = true;
+        report_error("Invalid or decreasing frame timestamp in bag:");
         return false;
       }
+
       previous_timestamps[index] = frame.timestamp;
       frame.timestamp += offset;
       return true;
@@ -418,7 +426,9 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     vlink::ElapsedTimer progress_timer;
     progress_timer.start();
 
-    if (!quiet_flag && !detail_flag) {
+    const bool show_progress = !quiet_flag && !detail_flag;
+
+    if (show_progress) {
       print_progress(0.0);
     }
 
@@ -428,7 +438,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
 
       ++processed_count;
 
-      if (!quiet_flag && !detail_flag && progress_timer.get() >= 50) {
+      if (show_progress && progress_timer.get() >= 50) {
         print_progress(total_count > 0 ? std::min(processed_count / total_count, 0.9999) : 0.0);
         progress_timer.restart();
       }
@@ -458,7 +468,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
         }
       }
 
-      if (read_frame(index)) {
+      if (read_frame(index, show_progress)) {
         pending.push(index);
       } else if (read_failed) {
         break;
@@ -469,7 +479,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     writer->close();
 
     if VUNLIKELY (read_failed || write_failed || writer->fail() || has_quit) {
-      if (!quiet_flag && !detail_flag) {
+      if (show_progress && !read_failed) {
         std::cout << std::endl;
       }
 
