@@ -164,7 +164,7 @@ void FFmpegDecoder::register_error_handler(ErrorCallback&& error_callback) {
   impl_->error_callback = std::move(error_callback);
 }
 
-void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data) {
+void FFmpegDecoder::post_data(int channel, int64_t pts, const vlink::Bytes& raw_data) {
   if VUNLIKELY (raw_data.empty() || !raw_data.data() || !impl_->image_callback) {
     return;
   }
@@ -173,7 +173,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
 
   if VUNLIKELY (raw_data.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
     if (impl_->error_callback) {
-      impl_->error_callback(channel, seq);
+      impl_->error_callback(channel, pts);
     }
 
     return;
@@ -185,10 +185,10 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
   input.insert(input.end(), raw_data.data(), raw_data.data() + input_size);
   input.resize(input_size + AV_INPUT_BUFFER_PADDING_SIZE, 0U);
 
-  post_task([this, channel, seq, input = std::move(input), input_size]() mutable {
+  post_task([this, channel, pts, input = std::move(input), input_size]() mutable {
     if VUNLIKELY (!impl_->codec_ctx || !impl_->packet || !impl_->in_frame || !impl_->out_frame || !impl_->hw_frame) {
       if (impl_->error_callback) {
-        impl_->error_callback(channel, seq);
+        impl_->error_callback(channel, pts);
       }
 
       return;
@@ -204,11 +204,11 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
 
       if (impl_->config.cache_frame && impl_->parser_ctx) {
         ret = av_parser_parse2(impl_->parser_ctx, impl_->codec_ctx, &impl_->packet->data, &impl_->packet->size,
-                               input.data() + pos, chunk_size, AV_NOPTS_VALUE, AV_NOPTS_VALUE, AV_NOPTS_VALUE);
+                               input.data() + pos, chunk_size, pts, AV_NOPTS_VALUE, impl_->parser_ctx->cur_offset);
 
         if VUNLIKELY (ret < 0) {
           if (impl_->error_callback) {
-            impl_->error_callback(channel, seq);
+            impl_->error_callback(channel, pts);
           }
 
           break;
@@ -223,8 +223,11 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
 
           continue;
         }
+
+        impl_->packet->pts = impl_->parser_ctx->pts;
       } else {
         av_packet_unref(impl_->packet);
+        impl_->packet->pts = pts;
         impl_->packet->data = input.data() + pos;
         impl_->packet->size = chunk_size;
 
@@ -239,7 +242,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
 
       if VUNLIKELY (ret < 0) {
         if (impl_->error_callback) {
-          impl_->error_callback(channel, seq);
+          impl_->error_callback(channel, pts);
         }
 
         continue;
@@ -256,7 +259,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
 
           if VUNLIKELY (ret != 0) {
             if (impl_->error_callback) {
-              impl_->error_callback(channel, seq);
+              impl_->error_callback(channel, impl_->in_frame->pts);
             }
 
             continue;
@@ -279,7 +282,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
           if VUNLIKELY (!scale_size(src_width, impl_->config.scale, out_width) ||
                         !scale_size(src_height, impl_->config.scale, out_height)) {
             if (impl_->error_callback) {
-              impl_->error_callback(channel, seq);
+              impl_->error_callback(channel, impl_->in_frame->pts);
             }
 
             continue;
@@ -289,7 +292,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
 
           if VUNLIKELY (buffer_size <= 0) {
             if (impl_->error_callback) {
-              impl_->error_callback(channel, seq);
+              impl_->error_callback(channel, impl_->in_frame->pts);
             }
 
             continue;
@@ -303,7 +306,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
             impl_->buffer_size = 0;
 
             if (impl_->error_callback) {
-              impl_->error_callback(channel, seq);
+              impl_->error_callback(channel, impl_->in_frame->pts);
             }
 
             continue;
@@ -322,7 +325,7 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
             impl_->buffer_size = 0;
 
             if (impl_->error_callback) {
-              impl_->error_callback(channel, seq);
+              impl_->error_callback(channel, impl_->in_frame->pts);
             }
 
             continue;
@@ -375,13 +378,14 @@ void FFmpegDecoder::post_data(int channel, int seq, const vlink::Bytes& raw_data
           ++impl_->cost_cnt;
         }
 
-        impl_->image_callback(channel, seq, impl_->out_width, impl_->out_height, impl_->out_frame->linesize[0],
+        impl_->image_callback(channel, impl_->in_frame->pts, impl_->out_width, impl_->out_height,
+                              impl_->out_frame->linesize[0],
                               vlink::Bytes::shallow_copy(impl_->out_frame->data[0], impl_->buffer_size));
       }
     }
   });
 #else
-  impl_->image_callback(channel, seq, 0, 0, 0, vlink::Bytes());
+  impl_->image_callback(channel, pts, 0, 0, 0, vlink::Bytes());
 #endif
 }
 
@@ -541,6 +545,7 @@ void FFmpegDecoder::on_begin() {
   impl_->codec_ctx->pix_fmt = impl_->in_format;
   impl_->codec_ctx->width = impl_->config.width;
   impl_->codec_ctx->height = impl_->config.height;
+  impl_->codec_ctx->pkt_timebase = {1, AV_TIME_BASE};
 
   if (impl_->config.use_hard_codec) {
     AVHWDeviceType type = AV_HWDEVICE_TYPE_NONE;

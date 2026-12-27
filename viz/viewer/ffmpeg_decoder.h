@@ -31,10 +31,10 @@
 
 class FFmpegDecoder : protected vlink::MessageLoop {
  public:
-  using DataCallback = vlink::MoveFunction<void(int channel, int seq, int width, int height, int bytes_per_line,
+  using DataCallback = vlink::MoveFunction<void(int channel, int64_t pts, int width, int height, int bytes_per_line,
                                                 const vlink::Bytes& img_data)>;
 
-  using ErrorCallback = vlink::MoveFunction<void(int channel, int seq)>;
+  using ErrorCallback = vlink::MoveFunction<void(int channel, int64_t pts)>;
 
   enum class InType : uint8_t {
     kUnknown = 0,
@@ -86,7 +86,7 @@ class FFmpegDecoder : protected vlink::MessageLoop {
 
   void register_error_handler(ErrorCallback&& error_callback);
 
-  void post_data(int channel, int seq, const vlink::Bytes& raw_data);
+  void post_data(int channel, int64_t pts, const vlink::Bytes& raw_data);
 
   bool wait_for_idle(int ms = vlink::Timer::kInfinite, bool check = true) override;
 

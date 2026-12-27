@@ -660,8 +660,8 @@ class CameraLabel : public QLabel {
                               "FPS: " + QString::number(fps_, 'f', 2) + "  " + "ADT: " + decoding_time_str;
 
         if (timestamp_ > 0) {
-          bottom_text += "  TS: ";
-          bottom_text += QString::fromStdString(vlink::ProxyAPI::get_format_sys_time(timestamp_));
+          bottom_text += "  TS (UTC): ";
+          bottom_text += QString::fromStdString(vlink::ProxyAPI::get_format_sys_time(timestamp_, true));
         }
 
         QFontMetrics bottom_metrics(font);
@@ -1741,8 +1741,6 @@ void CameraDialog::update_ui_for_zero_copy_types(const QVariant& variant, const 
   ui->spinBox_offset->setEnabled(false);
   ui->label_offset->setEnabled(false);
 
-  detail.label->set_timestamp(camera_frame.header.time_meas / 1000);
-
   int width = has_valid_camera_size ? camera_width : 0;
   int height = has_valid_camera_size ? camera_height : 0;
 
@@ -1758,7 +1756,7 @@ void CameraDialog::update_ui_for_zero_copy_types(const QVariant& variant, const 
 
   vlink::Bytes raw_data = vlink::Bytes::shallow_copy(camera_frame.data(), camera_frame.size());
 
-  process_raw(proxy_data.url, detail, raw_data, decoder_type);
+  process_raw(proxy_data.url, detail, raw_data, decoder_type, camera_frame.header.time_meas / 1000);
 }
 
 void CameraDialog::update_ui_for_unknown_types(const QVariant& variant, const QElapsedTimer& timer) {
@@ -1914,7 +1912,7 @@ void CameraDialog::on_pushButton_pause_clicked() {
 }
 
 void CameraDialog::process_image(const QString& url, int width, int height, int bytes_per_line,
-                                 const QByteArray& img_data, int decoder_seq) {
+                                 const QByteArray& img_data, int decoder_seq, qint64 pts) {
   auto it = camera_detail_map_.find(url.toStdString());
 
   if (it == camera_detail_map_.end() || it->second.decoder_seq != decoder_seq) {
@@ -1922,7 +1920,7 @@ void CameraDialog::process_image(const QString& url, int width, int height, int 
   }
 
   if (img_data.isEmpty()) {
-    process_qimage(url, QImage(), true);
+    process_qimage(url, QImage(), true, 0);
     return;
   }
 
@@ -1938,7 +1936,7 @@ void CameraDialog::process_image(const QString& url, int width, int height, int 
             .copy();
   }
 
-  process_qimage(url, image, true);
+  process_qimage(url, image, true, pts);
 }
 
 void CameraDialog::process_error(const QString& url, int decoder_seq) {
@@ -1956,7 +1954,7 @@ void CameraDialog::process_error(const QString& url, int decoder_seq) {
   detail.state = kLoadFailed;
 }
 
-void CameraDialog::process_qimage(const QString& url, const QImage& image, bool scaled_by_decoder) {
+void CameraDialog::process_qimage(const QString& url, const QImage& image, bool scaled_by_decoder, int64_t pts) {
   if (quit_flag_) {
     return;
   }
@@ -2031,7 +2029,7 @@ void CameraDialog::process_qimage(const QString& url, const QImage& image, bool 
   const QSize prev_pixmap_size = get_label_pixmap_size(detail.label);
 
   detail.label->set_error(false);
-
+  detail.label->set_timestamp(pts > 0 ? pts : 0);
   detail.label->setPixmap(pixmap);
 
   if (proj_params_.is_valid && url_str == current_url_ && prev_pixmap_size != pixmap.size()) {
@@ -2081,7 +2079,7 @@ void CameraDialog::process_frame(const std::string& url, Detail& detail, const v
     return;
   }
 
-  detail.label->set_timestamp(frame.header.time_meas / 1000);
+  const int64_t pts = frame.header.time_meas / 1000;
 
   int camera_width = 0;
   int camera_height = 0;
@@ -2106,7 +2104,7 @@ void CameraDialog::process_frame(const std::string& url, Detail& detail, const v
     if (make_camera_frame_qimage(frame, image) || make_encoded_camera_frame_qimage(frame, image)) {
       clear_decoder();
 
-      process_qimage(QString::fromStdString(url), image, false);
+      process_qimage(QString::fromStdString(url), image, false, pts);
       detail.total_rate += raw_data.size();
       return;
     }
@@ -2164,7 +2162,7 @@ void CameraDialog::process_frame(const std::string& url, Detail& detail, const v
     }
 
     if (detail.decoder) {
-      detail.decoder->post_data(detail.channel, 0, raw_data);
+      detail.decoder->post_data(detail.channel, pts, raw_data);
     }
   } else {
     clear_decoder();
@@ -2188,7 +2186,7 @@ void CameraDialog::process_frame(const std::string& url, Detail& detail, const v
 }
 
 void CameraDialog::process_raw(const std::string& url, Detail& detail, const vlink::Bytes& raw_data,
-                               FFmpegDecoder::InType decoder_type) {
+                               FFmpegDecoder::InType decoder_type, int64_t pts) {
   auto set_parse_failed = [&detail, this]() {
     if (detail.state == kParseFailed) {
       return;
@@ -2220,7 +2218,7 @@ void CameraDialog::process_raw(const std::string& url, Detail& detail, const vli
       image = QImage::fromData(static_cast<const uchar*>(raw_data.data()), static_cast<int>(raw_data.size()));
     }
 
-    process_qimage(QString::fromStdString(url), image, false);
+    process_qimage(QString::fromStdString(url), image, false, pts);
     detail.total_rate += raw_data.size();
     return;
   }
@@ -2235,7 +2233,7 @@ void CameraDialog::process_raw(const std::string& url, Detail& detail, const vli
       return;
     }
 
-    detail.decoder->post_data(detail.channel, 0, raw_data);
+    detail.decoder->post_data(detail.channel, pts, raw_data);
     detail.total_rate += raw_data.size();
     return;
   }
@@ -2262,7 +2260,7 @@ void CameraDialog::process_raw(const std::string& url, Detail& detail, const vli
   }
 
   if (!image.isNull()) {
-    process_qimage(QString::fromStdString(url), image, false);
+    process_qimage(QString::fromStdString(url), image, false, pts);
     detail.total_rate += raw_data.size();
     return;
   }
@@ -2368,11 +2366,8 @@ void CameraDialog::create_decoder(const std::string& url, FFmpegDecoder::InType 
   detail.decoder_width = width;
   detail.decoder_height = height;
 
-  detail.decoder->register_handler([this, decoder_url, decoder_seq](int channel, int seq, int width, int height,
+  detail.decoder->register_handler([this, decoder_url, decoder_seq](int, int64_t pts, int width, int height,
                                                                     int bytes_per_line, const vlink::Bytes& img_data) {
-    (void)channel;
-    (void)seq;
-
     QByteArray bytes;
 
     if (!to_qbytes(img_data, bytes)) {
@@ -2383,17 +2378,14 @@ void CameraDialog::create_decoder(const std::string& url, FFmpegDecoder::InType 
 
     QMetaObject::invokeMethod(this, "process_image", Qt::QueuedConnection, Q_ARG(QString, decoder_url),
                               Q_ARG(int, width), Q_ARG(int, height), Q_ARG(int, bytes_per_line),
-                              Q_ARG(QByteArray, bytes), Q_ARG(int, decoder_seq));
+                              Q_ARG(QByteArray, bytes), Q_ARG(int, decoder_seq),
+                              Q_ARG(qint64, static_cast<qint64>(pts)));
   });
 
-  detail.decoder->register_error_handler(
-      [this, decoder_url = std::move(decoder_url), decoder_seq](int channel, int seq) {
-        (void)channel;
-        (void)seq;
-
-        QMetaObject::invokeMethod(this, "process_error", Qt::QueuedConnection, Q_ARG(QString, decoder_url),
-                                  Q_ARG(int, decoder_seq));
-      });
+  detail.decoder->register_error_handler([this, decoder_url = std::move(decoder_url), decoder_seq](int, int64_t) {
+    QMetaObject::invokeMethod(this, "process_error", Qt::QueuedConnection, Q_ARG(QString, decoder_url),
+                              Q_ARG(int, decoder_seq));
+  });
 }
 
 FFmpegDecoder::InType CameraDialog::get_decoder_type() const {

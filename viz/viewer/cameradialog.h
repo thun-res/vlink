@@ -115,19 +115,19 @@ class CameraDialog : public QDialog {
   void on_pushButton_pause_clicked();
 
   void process_image(const QString& url, int width, int height, int bytes_per_line, const QByteArray& img_data,
-                     int decoder_seq);
+                     int decoder_seq, qint64 pts);
 
   void process_error(const QString& url, int decoder_seq);
 
  private:
   struct Detail;
 
-  void process_qimage(const QString& url, const QImage& image, bool scaled_by_decoder);
+  void process_qimage(const QString& url, const QImage& image, bool scaled_by_decoder, int64_t pts);
 
   void process_frame(const std::string& url, Detail& detail, const vlink::zerocopy::CameraFrame& frame);
 
   void process_raw(const std::string& url, Detail& detail, const vlink::Bytes& raw_data,
-                   FFmpegDecoder::InType decoder_type);
+                   FFmpegDecoder::InType decoder_type, int64_t pts = 0);
 
   void create_decoder(const std::string& url, FFmpegDecoder::InType type, int width = 0, int height = 0);
 
