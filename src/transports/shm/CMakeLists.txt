@@ -71,42 +71,21 @@ vlink_export(${PROJECT_NAME} ${PROJECT_NAME} ${PROJECT_NAMESPACE} ${CMAKE_PROJEC
 # iox-roudi
 if(ENABLE_IOX_ROUDI)
   if(TARGET iceoryx_posh::iox-roudi)
-    get_target_property(ROUDI_EXECUTABLE iceoryx_posh::iox-roudi IMPORTED_LOCATION_RELEASE)
-    if(NOT EXISTS "${ROUDI_EXECUTABLE}")
-      get_target_property(ROUDI_EXECUTABLE iceoryx_posh::iox-roudi IMPORTED_LOCATION_RELWITHDEBINFO)
-    endif()
-    if(NOT EXISTS "${ROUDI_EXECUTABLE}")
-      get_target_property(ROUDI_EXECUTABLE iceoryx_posh::iox-roudi IMPORTED_LOCATION_MINSIZEREL)
-    endif()
-    if(NOT EXISTS "${ROUDI_EXECUTABLE}")
-      get_target_property(ROUDI_EXECUTABLE iceoryx_posh::iox-roudi IMPORTED_LOCATION_DEBUG)
-    endif()
-    if(NOT EXISTS "${ROUDI_EXECUTABLE}")
-      get_target_property(ROUDI_EXECUTABLE iceoryx_posh::iox-roudi IMPORTED_LOCATION_NOCONFIG)
-    endif()
-    if(EXISTS "${ROUDI_EXECUTABLE}")
-      add_dependencies(${PROJECT_NAME} iceoryx_posh::iox-roudi)
-      add_custom_command(
-        TARGET ${PROJECT_NAME}
-        POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy "${ROUDI_EXECUTABLE}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-      )
-    endif()
+    set(ROUDI_EXECUTABLE "$<TARGET_FILE:iceoryx_posh::iox-roudi>")
   elseif(iceoryx_PACKAGE_FOLDER_RELEASE)
-    if(WIN32)
-      add_custom_command(
-        TARGET ${PROJECT_NAME}
-        POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy "${iceoryx_PACKAGE_FOLDER_RELEASE}/bin/iox-roudi.exe"
-                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-      )
-    else()
-      add_custom_command(
-        TARGET ${PROJECT_NAME}
-        POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy "${iceoryx_PACKAGE_FOLDER_RELEASE}/bin/iox-roudi"
-                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-      )
-    endif()
+    set(ROUDI_EXECUTABLE "${iceoryx_PACKAGE_FOLDER_RELEASE}/bin/iox-roudi${CMAKE_EXECUTABLE_SUFFIX}")
+  endif()
+  if(ROUDI_EXECUTABLE)
+    add_custom_command(
+      TARGET ${PROJECT_NAME}
+      POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ROUDI_EXECUTABLE}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    )
+    install(
+      PROGRAMS "${ROUDI_EXECUTABLE}"
+      DESTINATION ${CMAKE_INSTALL_BINDIR}
+      COMPONENT runtime
+    )
   endif()
 endif()

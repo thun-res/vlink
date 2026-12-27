@@ -239,6 +239,8 @@ Rerun 后端需要 `rerun_sdk`，通过版本宏适配新旧 SDK 接口；`RERUN
 | `SKIP_DDS` | `OFF` | 跳过 `dds://`（Fast-DDS） | `SKIP_FDBUS` | `OFF` | 跳过 `fdbus://` |
 | `SKIP_DDSC` | `OFF` | 跳过 `ddsc://`（CycloneDDS） | `SKIP_DDSR` | `ON` | 跳过 `ddsr://`（需 RTI SDK） |
 
+构建 `shm://` 后端时，若 Iceoryx 提供 `iox-roudi`，可用 `-DENABLE_IOX_ROUDI=ON` 将它复制到构建输出目录并随运行时安装。
+
 ### 🧪 1.4.3 CLI / 测试 / 日志后端
 
 - **CLI 工具**：`ENABLE_CLI_INFO` / `BAG` / `TRIGGER` / `LIST` / `MONITOR` / `CHECK` / `BENCH` / `EPROTO` / `EFBS` / `PARSE`，默认全 `ON`。其中 `EPROTO` 依赖 Protobuf、`EFBS` 依赖 FlatBuffers、`PARSE` 两者皆需，对应依赖缺失时自动关闭。`ENABLE_EXPRTK`（默认 `ON`）提供 `PARSE` / Viewer / WebViz 的表达式引擎。
