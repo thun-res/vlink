@@ -953,9 +953,10 @@ TEST_SUITE("zenoh-field") {
   TEST_CASE("reenabling change reporting compares against the current value") {
     const auto topic = "zenoh://zenoh/field/change_reporting_toggle";
     Setter<int> setter(topic);
-    Getter<int> getter(topic);
-    getter.set_change_reporting(true);
     setter.set(1);
+    Getter<int> getter(topic, InitType::kWithoutInit);
+    getter.set_change_reporting(true);
+    REQUIRE(getter.init());
     REQUIRE(common_test::wait_until([&]() { return getter.get() == 1; }, 3s));
 
     getter.set_change_reporting(false);
