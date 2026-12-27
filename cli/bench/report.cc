@@ -370,6 +370,10 @@ bool matches_unstable_filter(const AggregatedCase& item, bool unstable_only) {
 }
 
 std::vector<int> build_available_suite_filters(const std::vector<AggregatedCase>& items) {
+  if (std::all_of(items.begin(), items.end(), is_serialization_case)) {
+    return {static_cast<int>(Bench::kSerializationSuite)};
+  }
+
   std::vector<int> filters;
   filters.emplace_back(-1);
 
@@ -1342,7 +1346,8 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
   size_t selected_index = 0;
   size_t page_index = 0;
   size_t detail_offset = 0;
-  int suite_filter = -1;
+  const auto suite_filters = build_available_suite_filters(items);
+  int suite_filter = suite_filters.front();
   int mode_filter = -1;
   std::string transport_filter;
   bool failures_only = false;
@@ -1548,8 +1553,9 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
   auto detect_keyboard_function = [&has_quit, &quit_function, &terminal_loop, &search_mode, &search_query,
                                    &selected_index, &detail_offset, &view_dirty, &redraw, &footer_flash_message,
                                    &footer_flash_ttl, &print_function, &search_buffer, &show_help, &suite_filter,
-                                   &mode_filter, &transport_filter, &failures_only, &items, &sort_mode, &view,
-                                   &rows_per_page, &terminal_size, &reverse_sort, &page_index](const std::string& key) {
+                                   &suite_filters, &mode_filter, &transport_filter, &failures_only, &items, &sort_mode,
+                                   &view, &rows_per_page, &terminal_size, &reverse_sort,
+                                   &page_index](const std::string& key) {
     if VUNLIKELY (has_quit.load(std::memory_order_relaxed) || Bench::stop_requested()) {
       quit_function();
       return;
@@ -1558,8 +1564,8 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
     terminal_loop.post_task([&has_quit, &quit_function, &search_mode, &search_query, &selected_index, &detail_offset,
                              &view_dirty, &redraw, &footer_flash_message, &footer_flash_ttl, &print_function,
                              &search_buffer, &show_help, &suite_filter, &mode_filter, &transport_filter, &failures_only,
-                             &items, &sort_mode, &view, &rows_per_page, &terminal_size, &reverse_sort, &page_index,
-                             key = key]() {
+                             &suite_filters, &items, &sort_mode, &view, &rows_per_page, &terminal_size, &reverse_sort,
+                             &page_index, key = key]() {
       if VUNLIKELY (has_quit.load(std::memory_order_relaxed) || Bench::stop_requested()) {
         quit_function();
         return;
@@ -1666,7 +1672,7 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
       bool reset_detail_offset = false;
 
       if (key == "u") {
-        suite_filter = get_next_filter_value(build_available_suite_filters(items), suite_filter);
+        suite_filter = get_next_filter_value(suite_filters, suite_filter);
 
         if (suite_filter == static_cast<int>(Bench::kSerializationSuite) && sort_mode == TerminalSortMode::kLossDesc) {
           sort_mode = TerminalSortMode::kDefault;
