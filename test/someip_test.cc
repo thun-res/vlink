@@ -579,14 +579,13 @@ TEST_SUITE("someip-init") {
     client.set_property("someip.remote_port", "30612");
     REQUIRE(client.init());
 
-    std::this_thread::sleep_for(150ms);
-
     Server<std::string, std::string> server(SomeipTransport(0x710A, 0x0001, 0x0001), InitType::kWithoutInit);
     server.set_property("someip.transport", "tcp");
     server.set_property("someip.local_ip", "127.0.0.1");
     server.set_property("someip.local_port", "30612");
     REQUIRE(server.init());
-    server.listen([](const std::string& request, std::string& response) { response = "late:" + request; });
+    CHECK_FALSE(client.wait_for_connected(500ms));
+    REQUIRE(server.listen([](const std::string& request, std::string& response) { response = "late:" + request; }));
 
     REQUIRE(client.wait_for_connected(3s));
 

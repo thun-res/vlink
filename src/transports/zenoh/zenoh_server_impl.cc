@@ -42,7 +42,6 @@ void ZenohServerImpl::init() {
                                   transport_.qos, transport_.fragment, std::move(properties), get_network_priority()});
 
   object_->add_impl(this);
-  object_->start();
 }
 
 void ZenohServerImpl::deinit() {
@@ -83,7 +82,11 @@ Bytes ZenohServerImpl::loan(int64_t size) { return object_->loan(static_cast<uin
 bool ZenohServerImpl::return_loan(const Bytes& bytes) { return object_->release(bytes); }
 
 bool ZenohServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
+  if VUNLIKELY (!object_->register_req_resp_callback(this, std::move(callback))) {
+    return false;
+  }
+
+  object_->start();
 
   return true;
 }

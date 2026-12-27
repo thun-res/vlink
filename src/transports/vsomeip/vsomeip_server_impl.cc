@@ -36,8 +36,6 @@ void VSomeipServerImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance});
 
   object_->add_impl(this);
-
-  object_->start();
 }
 
 void VSomeipServerImpl::deinit() {
@@ -71,7 +69,11 @@ bool VSomeipServerImpl::has_clients() const {
 }
 
 bool VSomeipServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
+  if VUNLIKELY (!object_->register_req_resp_callback(this, std::move(callback))) {
+    return false;
+  }
+
+  object_->start();
 
   return true;
 }

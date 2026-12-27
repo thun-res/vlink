@@ -38,8 +38,6 @@ void SomeipServerImpl::init() {
   object_ = factory.get_object<Object>({kImplType, transport_.service, transport_.instance, std::move(properties)});
 
   object_->add_impl(this);
-
-  object_->start();
 }
 
 void SomeipServerImpl::deinit() {
@@ -73,7 +71,11 @@ bool SomeipServerImpl::has_clients() const {
 }
 
 bool SomeipServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
+  if VUNLIKELY (!object_->register_req_resp_callback(this, std::move(callback))) {
+    return false;
+  }
+
+  object_->start();
 
   return true;
 }

@@ -47,8 +47,6 @@ void MqttServerImpl::init() {
       factory.get_object<Object>({kImplType, transport_.address, config.qos, std::move(config.session), false, false});
 
   object_->add_impl(this);
-
-  object_->start_listening();
 }
 
 void MqttServerImpl::deinit() {
@@ -87,7 +85,11 @@ bool MqttServerImpl::has_clients() const {
 }
 
 bool MqttServerImpl::listen(ReqRespCallback&& callback) {
-  object_->register_req_resp_callback(this, std::move(callback));
+  if VUNLIKELY (!object_->register_req_resp_callback(this, std::move(callback))) {
+    return false;
+  }
+
+  object_->start_listening();
 
   return true;
 }
