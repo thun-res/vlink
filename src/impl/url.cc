@@ -125,10 +125,6 @@ namespace vlink {
   return TransportType::kUnknown;
 }
 
-[[maybe_unused]] inline static bool is_dds_type(const TransportType& transport) noexcept {
-  return transport == TransportType::kDds || transport == TransportType::kDdsc || transport == TransportType::kDdsr;
-}
-
 [[maybe_unused]] inline static TransportType get_someip_transport_for_str(const std::string& str) noexcept {
   if (str == "someip" || str == "osomeip") {
     return TransportType::kSomeip;
@@ -436,7 +432,7 @@ class GlobalUrlRemap final : public UrlRemap {
 static TransportType resolve_transport(const std::string& scheme, std::string_view* binding) {
   auto transport = get_transport_for_str(scheme);
 
-  if (is_dds_type(transport)) {
+  if (transport == TransportType::kDds || transport == TransportType::kDdsc || transport == TransportType::kDdsr) {
     const auto dds_bind_transport_str = Utils::get_env("VLINK_DDS_BIND", "");
 
     if VUNLIKELY (!dds_bind_transport_str.empty()) {
