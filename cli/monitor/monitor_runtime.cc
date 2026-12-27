@@ -186,18 +186,16 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
     target_row = max_rows.load();
 
-    terminal_size = get_terminal_size();
+    const auto size = get_terminal_size();
 
-    if VUNLIKELY (terminal_size.first <= 0 || terminal_size.second <= 0) {
+    if VUNLIKELY (size.first <= 0 || size.second <= 0) {
       return;
     }
 
-    static bool first_draw = false;
-
-    if (!first_draw) {
+    if (terminal_size != size) {
+      terminal_size = size;
       VLINK_TERM_OUT << "\033[H\033[J";
       VLINK_TERM_OUT.flush();
-      first_draw = true;
     }
 
     auto [terminal_width, terminal_height] = terminal_size;
@@ -344,10 +342,19 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
     VLINK_TERM_OUT << "\033[K";
 
+    int visible_width = terminal_width;
+
     if (title_real_size < terminal_width) {
       VLINK_TERM_OUT << title << std::endl;
     } else {
-      VLINK_TERM_OUT << title.substr(0, terminal_width + 10) << "\033[0m" << std::endl;
+      const auto title_end = static_cast<size_t>(terminal_width) + 10;
+      const auto field = title.rfind('[', title_end);
+
+      if (field > 10 && title.find(']', field) >= title_end) {
+        visible_width = static_cast<int>(field) - 10;
+      }
+
+      VLINK_TERM_OUT << title.substr(0, visible_width + 10) << "\033[0m" << std::endl;
     }
 
     VLINK_TERM_OUT.flush();
@@ -385,14 +392,13 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
     current_str.reserve(estimated_size);
 
     for (int i = start_index; i < end_index; ++i) {
-      std::string line_str = print_lines[i];
+      const auto& line_str = print_lines[i];
 
       int panel_row = i - start_index;
 
       if (title_real_size < terminal_width) {
         if (i == selected_line) {
-          vlink::Helpers::replace_string(line_str, "\033[37m", "\033[30m");
-          current_str += "\033[47;30;1m" + line_str + "\033[0m";
+          current_str += "\033[7;1m" + line_str + "\033[0m";
         } else {
           current_str += line_str;
         }
@@ -425,11 +431,10 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
           current_str.append(chart_part);
         }
       } else {
-        size_t cut = filter_box_col_to_byte(line_str, terminal_width);
+        size_t cut = filter_box_col_to_byte(line_str, visible_width);
 
         if (i == selected_line) {
-          vlink::Helpers::replace_string(line_str, "\033[37m", "\033[30m");
-          current_str += "\033[47;30;1m" + line_str.substr(0, cut) + "\033[0m";
+          current_str += "\033[7;1m" + line_str.substr(0, cut) + "\033[0m";
         } else {
           current_str += line_str.substr(0, cut) + "\033[0m";
         }
@@ -482,7 +487,10 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
 
     last_line_str = std::string("\033[44;37;1m") + std::string("<") +
                     (total_pages == 0 ? std::string("0") : std::to_string(current_page + 1)) + std::string("/") +
-                    std::to_string(total_pages) + std::string(">") + std::string("\033[0m [ ");
+                    std::to_string(total_pages) + std::string(">") + std::string("\033[0m");
+
+    const size_t keys_begin = last_line_str.size();
+    last_line_str += " [ ";
 
     if (count_mode) {
       last_line_str += "\033[4mT\033[0m ";
@@ -544,12 +552,16 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       last_line_str += "\033[0mI\033[0m ";
     }
 
-    last_line_str += std::string("] | Total: ") + std::to_string(print_lines.size());
+    last_line_str += ']';
+    const size_t keys_end = last_line_str.size();
+    last_line_str += std::string(" | Total: ") + std::to_string(print_lines.size());
 
     if (detail_mode) {
       last_line_str += std::string(" | Active: ") + std::to_string(active_cnt);
       last_line_str += std::string(" | Rate: ") + vlink::Helpers::format_rate_size(total_rate);
     }
+
+    const size_t stats_end = last_line_str.size();
 
     if (profiler_mode) {
       if (total_profiler < 0) {
@@ -564,8 +576,14 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
     if VLIKELY (filter_box_display_width(last_line_str) <= max_status_width) {
       current_str += last_line_str;
     } else {
+      last_line_str.erase(keys_begin, keys_end - keys_begin);
+
+      if (profiler_mode && filter_box_display_width(last_line_str) > max_status_width) {
+        last_line_str.resize(stats_end - (keys_end - keys_begin));
+      }
+
       const size_t cut = filter_box_col_to_byte(last_line_str, max_status_width);
-      current_str += last_line_str.substr(0, cut);
+      current_str.append(last_line_str, 0, cut);
       current_str += "\033[0m";
     }
 
@@ -770,12 +788,8 @@ int start_monitor(const std::vector<std::string>& urls, const std::string& filte
       return;
     }
 
-    if (terminal_size != size) {
-      terminal_size = size;
-
-      if (to_update && !plain_mode) {
-        print_function(false);
-      }
+    if (terminal_size != size && to_update && !plain_mode) {
+      print_function(false);
     }
   };
 

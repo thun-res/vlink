@@ -49,6 +49,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -67,19 +68,47 @@
 #include <unistd.h>
 #endif
 
-[[maybe_unused]] static constexpr int kTitleWidth = 50;
-[[maybe_unused]] static constexpr int kStatusPassPad = 50;
-[[maybe_unused]] static constexpr int kStatusWarnPad = 49;
-[[maybe_unused]] static constexpr int kStatusFailPad = 50;
 [[maybe_unused]] static constexpr int kMulticastDiscovery[] = {239, 255, 0, 100};
 [[maybe_unused]] static constexpr int kMulticastDds[] = {239, 255, 0, 1};
 
-[[maybe_unused]] static const char kColorReset[] = "\033[0m";
-[[maybe_unused]] static const char kColorPass[] = "\033[32m";
-[[maybe_unused]] static const char kColorWarn[] = "\033[33m";
-[[maybe_unused]] static const char kColorFail[] = "\033[31m";
-[[maybe_unused]] static const char kColorInfo[] = "\033[36m";
-[[maybe_unused]] static const char kColorHeader[] = "\033[44;37;1m";
+inline constexpr char kColorReset[] = "\033[0m";
+inline constexpr char kColorPass[] = "\033[32m";
+inline constexpr char kColorWarn[] = "\033[33m";
+inline constexpr char kColorFail[] = "\033[31m";
+inline constexpr char kColorInfo[] = "\033[36m";
+inline constexpr char kColorHeader[] = "\033[44;37;1m";
+
+inline int check_table_width() {
+  const int columns = vlink::Utils::get_terminal_size().first;
+  return columns > 0 ? std::min(columns, 106) : 106;
+}
+
+inline int check_title_width(int width = check_table_width()) {
+  return width < 106 ? std::clamp(width - 8, 0, 40) : 50;
+}
+
+inline void print_check_row(const char* color, std::string_view title, std::string_view status,
+                            std::string_view detail) {
+  const int width = check_table_width();
+  const int title_width = check_title_width(width);
+  const bool wrap_title = static_cast<int>(title.size()) >= title_width;
+  const int remaining = width - (wrap_title ? 0 : title_width) - static_cast<int>(status.size());
+  std::cout << color << std::left << std::setw(title_width) << title << std::right;
+
+  if (wrap_title) {
+    std::cout << '\n';
+  }
+
+  std::cout << status;
+
+  if (remaining < static_cast<int>(detail.size()) + 2) {
+    std::cout << "\n  " << detail;
+  } else {
+    std::cout << std::setw(remaining) << detail;
+  }
+
+  std::cout << kColorReset << std::endl;
+}
 
 int check_test();
 

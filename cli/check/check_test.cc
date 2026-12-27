@@ -32,40 +32,26 @@ enum class TestOutcome : uint8_t {
 std::string g_test_current_title;  // NOLINT(runtime/string)
 
 void print_test_row(const std::string& label) {
-  std::string title = "* Test " + label + "...";
+  g_test_current_title = "* Test " + label + "...";
 
-  if (title.size() < static_cast<size_t>(kTitleWidth)) {
-    title.append(kTitleWidth - title.size(), ' ');
-  }
-
-  g_test_current_title = title;
-
-  std::cout << title << "......";
+  std::cout << std::left << std::setw(check_title_width()) << g_test_current_title << std::right << "......";
   std::cout.flush();
 
   std::this_thread::sleep_for(std::chrono::milliseconds(120));
 }
 
 void print_outcome(TestOutcome outcome, const std::string& detail) {
-  const int detail_len = static_cast<int>(detail.size());
-
   std::cout << "\033[2K\r";
 
   switch (outcome) {
     case TestOutcome::kPassed:
-      std::cout << kColorPass << g_test_current_title << "PASSED";
-      std::cout << std::string(std::max(kStatusPassPad - detail_len, 2), ' ');
-      std::cout << detail << kColorReset << std::endl;
+      print_check_row(kColorPass, g_test_current_title, "PASSED", detail);
       break;
     case TestOutcome::kWarning:
-      std::cout << kColorWarn << g_test_current_title << "WARNING";
-      std::cout << std::string(std::max(kStatusWarnPad - detail_len, 2), ' ');
-      std::cout << detail << kColorReset << std::endl;
+      print_check_row(kColorWarn, g_test_current_title, "WARNING", detail);
       break;
     case TestOutcome::kFailed:
-      std::cout << kColorFail << g_test_current_title << "FAILED";
-      std::cout << std::string(std::max(kStatusFailPad - detail_len, 2), ' ');
-      std::cout << detail << kColorReset << std::endl;
+      print_check_row(kColorFail, g_test_current_title, "FAILED", detail);
       break;
     default:
       break;
@@ -273,9 +259,7 @@ TestOutcome run_transport_field_test(const char* label, const std::string& url, 
 }
 
 int check_test() {
-  std::cout << kColorHeader;
-  std::cout << "[TITLE]" << std::string(kTitleWidth - 8, ' ') << "[STATUS]" << std::string(41, ' ') << "[DETAIL]";
-  std::cout << kColorReset << std::endl;
+  print_check_row(kColorHeader, "[TITLE]", "[STATUS]", "[DETAIL]");
 
   int passed = 0;
   int warned = 0;

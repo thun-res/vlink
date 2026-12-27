@@ -119,8 +119,7 @@ static bool diag_accepted(const DiagContext& ctx, const std::string& title) {
 
 static void begin_diag(DiagContext& ctx, const std::string& title, int delay_ms) {
   ctx.title = title;
-  std::cout << title << std::string(kTitleWidth - title.size(), ' ');
-  std::cout << "......";
+  std::cout << std::left << std::setw(check_title_width()) << title << std::right << "......";
   std::cout.flush();
 
   ctx.loop->wait_for_quit(delay_ms);
@@ -129,42 +128,17 @@ static void begin_diag(DiagContext& ctx, const std::string& title, int delay_ms)
 static void end_diag(DiagContext& ctx, DiagType type, const std::string& detail) {
   std::cout << "\033[2K\r";
 
-  const int detail_len = static_cast<int>(detail.size());
-
   switch (type) {
     case DiagType::kPass:
-      std::cout << kColorPass;
-      std::cout << ctx.title << std::string(kTitleWidth - ctx.title.size(), ' ') << "PASSED";
-      std::cout << std::string(std::max(kStatusPassPad - detail_len, 2), ' ');
-      std::cout << detail << kColorReset << std::endl;
-      break;
-
-    case DiagType::kWarning:
-      std::cout << kColorWarn;
-      std::cout << ctx.title << std::string(kTitleWidth - ctx.title.size(), ' ') << "WARNING";
-      std::cout << std::string(std::max(kStatusWarnPad - detail_len, 2), ' ');
-      std::cout << detail << kColorReset << std::endl;
-      break;
-
-    case DiagType::kFailed:
-      std::cout << kColorFail;
-      std::cout << ctx.title << std::string(kTitleWidth - ctx.title.size(), ' ') << "FAILED";
-      std::cout << std::string(std::max(kStatusFailPad - detail_len, 2), ' ');
-      std::cout << detail << kColorReset << std::endl;
-      break;
-
-    default:
-      break;
-  }
-
-  switch (type) {
-    case DiagType::kPass:
+      print_check_row(kColorPass, ctx.title, "PASSED", detail);
       ++ctx.passed_count;
       break;
     case DiagType::kWarning:
+      print_check_row(kColorWarn, ctx.title, "WARNING", detail);
       ++ctx.warning_count;
       break;
     case DiagType::kFailed:
+      print_check_row(kColorFail, ctx.title, "FAILED", detail);
       ++ctx.failed_count;
       break;
     default:
@@ -995,9 +969,7 @@ int check_diag(bool all_case, bool show_summary, const std::string& filter) {
 
   message_loop.async_run();
 
-  std::cout << kColorHeader;
-  std::cout << "[TITLE]" << std::string(kTitleWidth - 8, ' ') << "[STATUS]" << std::string(41, ' ') << "[DETAIL]";
-  std::cout << kColorReset << std::endl;
+  print_check_row(kColorHeader, "[TITLE]", "[STATUS]", "[DETAIL]");
 
   run_check(ctx, "* Check vlink version...", 50, [&ctx]() { check_vlink_version(ctx); });
   run_check(ctx, "* Check platform info...", 50, [&ctx]() { check_platform_info(ctx); });

@@ -21,15 +21,18 @@
  * limitations under the License.
  */
 
+#include <vlink/base/helpers.h>
 #include <vlink/base/logger.h>
 #include <vlink/base/utils.h>
 #include <vlink/version.h>
 
+#include <algorithm>
 #include <argparse/argparse.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -51,7 +54,42 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  auto list_options = program.is_used("-l");
+  const bool list_options = program.is_used("-l");
+  const int columns = vlink::Utils::get_terminal_size().first;
+  const bool compact = columns > 0 && columns < 80;
+  const auto print_line = [columns, compact, list_options](std::string_view line) {
+    if (compact) {
+      static constexpr std::string_view kHeader = "┌──────── ";
+
+      if (vlink::Helpers::has_startwith(line, kHeader)) {
+        line.remove_prefix(kHeader.size());
+        line = line.substr(0, line.find(" ─"));
+      } else if (vlink::Helpers::has_startwith(line, "└")) {
+        return;
+      }
+    }
+
+    if (columns > 0 && vlink::Helpers::has_startwith(line, "│ ")) {
+      const auto pad = line.find("  ");
+      const auto value = line.find_first_not_of(' ', pad);
+
+      if (value != std::string_view::npos) {
+        const auto text = line.substr(value);
+        const auto width = static_cast<size_t>(columns) + 2;
+        const auto indent = compact && !list_options ? sizeof("│ Git commit-id: ") - 1 : value;
+
+        if (pad + text.size() >= width) {
+          std::cout << line.substr(0, pad) << "\n  ";
+        } else {
+          std::cout << line.substr(0, std::min(indent, width - text.size()));
+        }
+
+        line = text;
+      }
+    }
+
+    std::cout << line << std::endl;
+  };
 
   if (list_options) {
     const std::string app_dir = vlink::Utils::get_app_dir();
@@ -98,7 +136,7 @@ int main(int argc, char* argv[]) {
     std::string line;
 
     while (std::getline(file, line)) {
-      std::cout << line << std::endl;
+      print_line(line);
     }
 
     if VUNLIKELY (!file.eof() && file.fail()) {
@@ -106,12 +144,12 @@ int main(int argc, char* argv[]) {
       return 1;
     }
   } else {
-    std::cout << "┌──────── VLink Informations ────────────────────────────────────────────────────" << std::endl;
-    std::cout << "│ Version:                     " << VLINK_VERSION << std::endl;
-    std::cout << "│ Time stamp:                  " << VLINK_VERSION_TIMESTAMP << std::endl;
-    std::cout << "│ Git tag:                     " << VLINK_VERSION_TAG << std::endl;
-    std::cout << "│ Git commit-id:               " << VLINK_VERSION_COMMIT_ID << std::endl;
-    std::cout << "└────────────────────────────────────────────────────────────────────────────────" << std::endl;
+    print_line("┌──────── VLink Information ────────────────────────────────────────────────────");
+    print_line("│ Version:                     " VLINK_VERSION);
+    print_line("│ Time stamp:                  " VLINK_VERSION_TIMESTAMP);
+    print_line("│ Git tag:                     " VLINK_VERSION_TAG);
+    print_line("│ Git commit-id:               " VLINK_VERSION_COMMIT_ID);
+    print_line("└───────────────────────────────────────────────────────────────────────────────");
   }
 
   return 0;
