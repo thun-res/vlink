@@ -608,7 +608,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     CHECK(vlink::Helpers::has_endwith(paths[0], "front_camera_event.vcap"));
     CHECK(vlink::Helpers::has_endwith(paths[1], "front_camera_event_1.vcap"));
     REQUIRE_EQ(plugin->rotated.size(), 1u);
-    CHECK_EQ(plugin->rotated.front(), paths.front());
+    CHECK_EQ(std::filesystem::path(plugin->rotated.front()), std::filesystem::path(paths.front()));
     CHECK_FALSE(std::filesystem::exists(paths[0]));
     CHECK(std::filesystem::exists(paths[1]));
     CHECK(std::filesystem::exists(paths[2]));

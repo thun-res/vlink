@@ -35,7 +35,6 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
-#include <iterator>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -556,15 +555,10 @@ void verify_relative_split_close_survives_chdir(const char* suffix) {
   CHECK(std::filesystem::exists(cwd.path / ("relative.2" + split_suffix)));
   CHECK_FALSE(std::filesystem::exists(other_dir / ("relative.2" + split_suffix)));
 
-  {
-    std::ifstream manifest_file(cwd.path / manifest, std::ios::binary);
-    REQUIRE(manifest_file.is_open());
-    const std::string manifest_text((std::istreambuf_iterator<char>(manifest_file)), std::istreambuf_iterator<char>());
-    CHECK_NE(manifest_text.find("\"complete\": true"), std::string::npos);
-    CHECK_NE(manifest_text.find("relative.1" + split_suffix), std::string::npos);
-    CHECK_NE(manifest_text.find("relative.2" + split_suffix), std::string::npos);
-    CHECK_EQ(manifest_text.find(cwd.path.string()), std::string::npos);
-  }
+  const auto root = nlohmann::ordered_json::parse(std::ifstream(cwd.path / manifest));
+  CHECK(root.at("VLinkHeader").at("complete").get<bool>());
+  CHECK_EQ(root.at("VLinkFiles"),
+           nlohmann::ordered_json::array({"relative.1" + split_suffix, "relative.2" + split_suffix}));
 
   writer.reset();
   CHECK_FALSE(std::filesystem::exists(other_dir / manifest));
@@ -995,21 +989,17 @@ void verify_relative_split_writer_paths(const char* suffix, bool split_before) {
              5'000);
   writer.reset();
 
-  REQUIRE(std::filesystem::exists(cwd.path / manifest));
+  REQUIRE_EQ(callback_files.size(), split_before ? 1u : 2u);
+
   for (const auto& file : callback_files) {
     CHECK(std::filesystem::path(file).parent_path().empty());
     CHECK_EQ(std::filesystem::path(file).extension().string(), split_suffix);
     CHECK(std::filesystem::exists(cwd.path / file));
   }
-  CHECK_GE(callback_files.size(), split_before ? 1u : 2u);
 
-  {
-    std::ifstream manifest_file(cwd.path / manifest, std::ios::binary);
-    REQUIRE(manifest_file.is_open());
-    const std::string manifest_text((std::istreambuf_iterator<char>(manifest_file)), std::istreambuf_iterator<char>());
-    CHECK_NE(manifest_text.find("\"complete\": true"), std::string::npos);
-    CHECK_NE(manifest_text.find(split_suffix), std::string::npos);
-  }
+  const auto root = nlohmann::ordered_json::parse(std::ifstream(cwd.path / manifest));
+  CHECK(root.at("VLinkHeader").at("complete").get<bool>());
+  CHECK_EQ(root.at("VLinkFiles").at(1).get<std::string>(), callback_files.back());
 
   auto frames = read_writer_frames(manifest);
   REQUIRE_EQ(frames.size(), 2u);
