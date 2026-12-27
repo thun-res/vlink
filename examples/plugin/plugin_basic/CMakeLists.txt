@@ -8,16 +8,13 @@ project(example_plugin_basic LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/example_standalone.cmake")
 
-if(NOT TARGET vlink::all)
-  find_package(vlink QUIET COMPONENTS all)
-endif()
-if(NOT TARGET vlink::all)
-  message(FATAL_ERROR "Can not find_package for vlink.")
+if(NOT TARGET vlink::vlink)
+  find_package(vlink REQUIRED)
 endif()
 
 # --- Plugin shared library (greeter_plugin.so) ---
 add_library(greeter_plugin SHARED greeter_plugin.cc)
-target_link_libraries(greeter_plugin vlink::all)
+target_link_libraries(greeter_plugin vlink::vlink)
 # Place .so alongside the executable so the default search path finds it. LIBRARY_OUTPUT_DIRECTORY controls .so on
 # Linux; RUNTIME_OUTPUT_DIRECTORY controls .dll on Windows.
 set_target_properties(
@@ -38,7 +35,7 @@ endforeach()
 
 # --- Host executable ---
 add_executable(${PROJECT_NAME} plugin_basic.cc)
-target_link_libraries(${PROJECT_NAME} vlink::all)
+target_link_libraries(${PROJECT_NAME} vlink::vlink)
 
 install(
   TARGETS ${PROJECT_NAME} greeter_plugin
