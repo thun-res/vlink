@@ -498,7 +498,7 @@
                 <item>
                  <widget class="QLabel" name="label_systime1">
                   <property name="text">
-                   <string>System Time: </string>
+                   <string>Local Time: </string>
                   </property>
                  </widget>
                 </item>
@@ -1171,7 +1171,7 @@
                <bool>false</bool>
               </property>
               <property name="text">
-               <string>Time Format</string>
+               <string>Time Format (UTC)</string>
               </property>
               <property name="checked">
                <bool>true</bool>

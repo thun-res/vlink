@@ -1787,7 +1787,7 @@ bool PlayerWindow::load_bag(const QString& path) {
   }
 
   if (!QFile::exists(path)) {
-    QMessageBox::critical(this, tr("File Error"), tr("File not exists (%1).").arg(path));
+    QMessageBox::critical(this, tr("File Error"), tr("File does not exist (%1).").arg(path));
 
     has_error_ = true;
 

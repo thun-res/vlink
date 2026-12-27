@@ -1144,7 +1144,7 @@ void MainWindow::on_actionRecord_R_triggered() {
 
 void MainWindow::on_actionPlay_P_triggered() {
   if (proxy_->get_current_config().role != vlink::ProxyAPI::kController) {
-    QMessageBox::warning(this, tr("Warning"), tr("Listener role cannot be play."));
+    QMessageBox::warning(this, tr("Warning"), tr("Playback requires the Controller role."));
     return;
   }
 
@@ -1198,12 +1198,12 @@ void MainWindow::on_actionPlay_P_triggered() {
 
 void MainWindow::on_actionEdit_E_triggered() {
   if (is_zero_copy_types_) {
-    QMessageBox::warning(this, tr("Warning"), tr("Zero-Copy types cannot be edit."));
+    QMessageBox::warning(this, tr("Warning"), tr("Zero-copy messages cannot be edited."));
     return;
   }
 
   if (proxy_->get_current_config().role != vlink::ProxyAPI::kController) {
-    QMessageBox::warning(this, tr("Warning"), tr("Listener role cannot be edit."));
+    QMessageBox::warning(this, tr("Warning"), tr("Editing requires the Controller role."));
     return;
   }
 

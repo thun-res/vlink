@@ -389,7 +389,7 @@
                 <item>
                  <widget class="QLabel" name="label_size">
                   <property name="text">
-                   <string>Sence Size: </string>
+                   <string>Scene Size: </string>
                   </property>
                  </widget>
                 </item>
@@ -444,7 +444,7 @@
                 <item>
                  <widget class="QLabel" name="label_count">
                   <property name="text">
-                   <string>Point Count</string>
+                   <string>Points per Second: </string>
                   </property>
                  </widget>
                 </item>

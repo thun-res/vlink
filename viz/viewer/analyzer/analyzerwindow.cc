@@ -1710,7 +1710,7 @@ void AnalyzerWindow::set_progress(double value) {
 
 bool AnalyzerWindow::load_bag(const QString& path) {
   if (!QFile::exists(path)) {
-    QMessageBox::warning(this, tr("File Error"), tr("File not exists (%1).").arg(path));
+    QMessageBox::warning(this, tr("File Error"), tr("File does not exist (%1).").arg(path));
     ui->statusBar->showMessage(tr("Bag load error"));
 
     ui->lineEdit_path->clear();
@@ -2071,7 +2071,7 @@ bool AnalyzerWindow::load_config(const QString& path) {
   filter_urls_.clear();
 
   if (!QFile::exists(path) || !QFileInfo(path).isFile()) {
-    QMessageBox::warning(this, tr("File Error"), tr("File not exists (%1).").arg(path));
+    QMessageBox::warning(this, tr("File Error"), tr("File does not exist (%1).").arg(path));
     ui->statusBar->showMessage(tr("Config parse error"));
 
     ui->label_type->setText("Type: Unknown");
