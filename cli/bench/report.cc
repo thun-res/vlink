@@ -1812,20 +1812,28 @@ bool print_terminal(const Bench::Result& result, const TerminalOptions& options,
           footer_flash_ttl = 2;
           state_changed = true;
         } else {
-          const uint64_t timestamp = vlink::ElapsedTimer::get_sys_timestamp(vlink::ElapsedTimer::kMilli) / 1000ULL;
+          const uint64_t timestamp = vlink::ElapsedTimer::get_sys_timestamp(vlink::ElapsedTimer::kMilli);
           const std::string path = "./vlink-bench-export-" + std::to_string(timestamp) + ".csv";
           std::ostringstream stream;
-          stream << "suite,mode,transport,url,qos_profile,properties,payload_size,rate_hz,"
+          stream << "suite,mode,topology,rate_pattern,payload,transport,url,qos_profile,properties,pub_properties,"
+                    "sub_properties,payload_size,rate_hz,burst_messages,subscribers,publishers,subscriber_sleep_us,"
                     "recv_mb_per_sec_avg,p95_latency_us_avg,loss_pct_avg,status\n";
 
           for (const auto* item : view) {
             stream << quote_csv(Bench::suite_to_string(item->scenario.suite)) << ','
-                   << quote_csv(Bench::mode_to_string(item->scenario.mode)) << ',' << quote_csv(item->transport) << ','
-                   << quote_csv(item->scenario.url) << ','
+                   << quote_csv(Bench::mode_to_string(item->scenario.mode)) << ','
+                   << quote_csv(Bench::topology_to_string(item->scenario.topology)) << ','
+                   << quote_csv(Bench::rate_pattern_to_string(item->scenario.rate_pattern)) << ','
+                   << quote_csv(Bench::payload_to_string(item->scenario.payload)) << ',' << quote_csv(item->transport)
+                   << ',' << quote_csv(item->scenario.url) << ','
                    << quote_csv(item->scenario.qos_profile.empty() ? std::string("default")
                                                                    : item->scenario.qos_profile)
                    << ',' << quote_csv(format_property_list(item->scenario.properties)) << ','
+                   << quote_csv(format_property_list(item->scenario.pub_properties)) << ','
+                   << quote_csv(format_property_list(item->scenario.sub_properties)) << ','
                    << item->scenario.payload_size << ',' << item->scenario.rate_hz << ','
+                   << item->scenario.burst_messages << ',' << item->scenario.subscribers << ','
+                   << item->scenario.publishers << ',' << item->scenario.subscriber_sleep_us << ','
                    << format_metric_cell(item->recv_mb_per_sec) << ',' << format_metric_cell(item->p95_latency_us)
                    << ',' << format_avg_loss_ratio_cell(*item) << ',' << quote_csv(make_case_status_text(*item))
                    << '\n';

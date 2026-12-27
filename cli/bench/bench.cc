@@ -2586,9 +2586,11 @@ bool run_sub_worker_impl(const Bench::WorkerOptions& options, Bench::ScenarioRes
   return true;
 }
 
-bool save_worker_result(const Bench::ScenarioResult& result, const std::vector<double>& latency_samples,
-                        const std::vector<double>& send_block_samples, const std::string& file_path,
+bool save_worker_result(const Bench::WorkerOptions& options, Bench::ScenarioResult& result,
+                        const std::vector<double>& latency_samples, const std::vector<double>& send_block_samples,
                         std::string& error) {
+  const auto& file_path = options.result_file;
+
   if (!report::ensure_parent_dir(file_path, error)) {
     return false;
   }
@@ -2599,6 +2601,22 @@ bool save_worker_result(const Bench::ScenarioResult& result, const std::vector<d
     error = "open result file failed";
     return false;
   }
+
+  result.scenario.mode = Bench::kProcessMode;
+  result.scenario.rate_pattern = options.rate_pattern;
+  result.scenario.payload = options.payload;
+  result.scenario.url = options.url;
+  result.scenario.qos_profile = options.qos_profile;
+  result.scenario.properties = options.properties;
+  result.scenario.pub_properties = options.pub_properties;
+  result.scenario.sub_properties = options.sub_properties;
+  result.scenario.payload_size = options.payload_size;
+  result.scenario.rate_hz = options.rate_hz;
+  result.scenario.burst_messages = options.burst_messages;
+  result.scenario.warmup_ms = options.warmup_ms;
+  result.scenario.duration_ms = options.duration_ms;
+  result.scenario.drain_ms = options.drain_ms;
+  result.scenario.subscriber_sleep_us = options.subscriber_sleep_us;
 
   json obj;
   result_to_json(obj, result);
@@ -4193,15 +4211,6 @@ int Bench::run_pub_worker(const WorkerOptions& options) {
   ScenarioResult result;
   std::vector<double> latency_samples;
   std::vector<double> send_block_samples;
-  result.scenario.mode = kProcessMode;
-  result.scenario.payload = options.payload;
-  result.scenario.url = options.url;
-  result.scenario.payload_size = options.payload_size;
-  result.scenario.rate_hz = options.rate_hz;
-  result.scenario.warmup_ms = options.warmup_ms;
-  result.scenario.duration_ms = options.duration_ms;
-  result.scenario.drain_ms = options.drain_ms;
-  result.scenario.subscriber_sleep_us = options.subscriber_sleep_us;
 
   std::string error;
   bool ok = false;
@@ -4234,7 +4243,7 @@ int Bench::run_pub_worker(const WorkerOptions& options) {
   if (!options.result_file.empty()) {
     std::string save_error;
 
-    if (!save_worker_result(result, latency_samples, send_block_samples, options.result_file, save_error)) {
+    if (!save_worker_result(options, result, latency_samples, send_block_samples, save_error)) {
       std::cerr << save_error << std::endl;
       return 1;
     }
@@ -4246,15 +4255,6 @@ int Bench::run_pub_worker(const WorkerOptions& options) {
 int Bench::run_sub_worker(const WorkerOptions& options) {
   ScenarioResult result;
   std::vector<double> latency_samples;
-  result.scenario.mode = kProcessMode;
-  result.scenario.payload = options.payload;
-  result.scenario.url = options.url;
-  result.scenario.payload_size = options.payload_size;
-  result.scenario.rate_hz = options.rate_hz;
-  result.scenario.warmup_ms = options.warmup_ms;
-  result.scenario.duration_ms = options.duration_ms;
-  result.scenario.drain_ms = options.drain_ms;
-  result.scenario.subscriber_sleep_us = options.subscriber_sleep_us;
 
   std::string error;
   bool ok = false;
@@ -4288,7 +4288,7 @@ int Bench::run_sub_worker(const WorkerOptions& options) {
     std::string save_error;
     std::vector<double> empty_send_block;
 
-    if (!save_worker_result(result, latency_samples, empty_send_block, options.result_file, save_error)) {
+    if (!save_worker_result(options, result, latency_samples, empty_send_block, save_error)) {
       std::cerr << save_error << std::endl;
       return 1;
     }
