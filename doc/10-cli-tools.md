@@ -488,7 +488,7 @@ vlink-trigger dump -i "camera radar" -k
 | 参数 | 说明 |
 | --- | --- |
 | `-m` / `--method_url <url>` | 守护进程控制面 URL（默认 `dds://trigger/method`，须与 daemon 的 `method_url` 一致） |
-| `-o` / `--out_file <path>` | 输出文件路径，空则在 `dump_dir` 下自动命名；非空时受 daemon 的目录与后缀策略校验 |
+| `-o` / `--out_file <path>` | 显式路径受 daemon 的目录和后缀策略校验，同名文件会被覆盖。留空时在 `dump_dir` 下自动命名并避开重名 |
 | `-r` / `--reason <str>` | 触发原因，写入 bag 标签供检索 |
 | `-n` / `--name <str>` | 输出文件名提示，空则生成时间戳文件名 |
 | `--pre <ms>` | 本次触发前窗口（毫秒），仅可缩小；`-1` 保持各 URL 配置值，其他负数或超出录制器安全范围的过大值会被拒绝 |
