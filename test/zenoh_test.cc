@@ -1373,35 +1373,16 @@ TEST_SUITE("zenoh-pubsub") {
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
-    std::atomic<int> count{0};
+    std::atomic<int> received{0};
     Publisher<int> pub(ZenohTransport("zenoh/resub/round1", "data"));
 
-    {
-      Subscriber<int> sub1("zenoh://zenoh/resub/round1?event=data");
-      sub1.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
-      CHECK(pub.wait_for_subscribers(1s));
-      pub.publish(1);
-      std::this_thread::sleep_for(100ms);
+    for (int value : {1, 2}) {
+      Subscriber<int> sub("zenoh://zenoh/resub/round1?event=data");
+      REQUIRE(sub.listen([&](const int& v) { received.store(v); }));
+      REQUIRE(pub.wait_for_subscribers(1s));
+      REQUIRE(pub.publish(value));
+      CHECK(common_test::wait_until([&] { return received.load() == value; }, 3s));
     }
-
-    int after_first = count.load();
-    CHECK(after_first >= 1);
-
-    Subscriber<int> sub2("zenoh://zenoh/resub/round1?event=data");
-    sub2.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
-    CHECK(pub.wait_for_subscribers(1s));
-    pub.publish(2);
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count.load() > after_first);
   }
 }
 

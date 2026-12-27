@@ -3644,12 +3644,38 @@ void ZenohSubscriber::subscribe() {
     return;
   }
 
-  z_result_t ret = Z_EINVAL;
+  const auto* keyexpr = z_loan(keyexpr_);
+
+#if defined(VLINK_ENABLE_ZENOH_PICO) && ZENOH_PICO_MAJOR == 1 && ZENOH_PICO_MINOR == 7
+  z_owned_keyexpr_t key;
+  const bool declare_key = _Z_RC_IN_VAL(z_loan(*session_))->_tp._type == _z_transport_t::_Z_TRANSPORT_UNICAST_TYPE &&
+                           topic_.find_first_of("*$") == std::string::npos;
+
+  if (declare_key) {
+    if VUNLIKELY (z_declare_keyexpr(z_loan(*session_), &key, keyexpr) != Z_OK) {
+      delete callback_ctx;
+      has_subscribe_.store(false, std::memory_order_release);
+      VLOG_F("ZenohFactory: Failed to invoke [z_declare_keyexpr].");
+      return;
+    }
+
+    keyexpr = z_loan(key);
+  }
+#endif
 
   z_owned_closure_sample_t closure;
   z_closure_sample(&closure, ZenohSubscriber::on_data_callback, ZenohSubscriber::on_callback_drop, callback_ctx);
+  z_result_t ret = z_declare_subscriber(z_loan(*session_), &sub_, keyexpr, z_move(closure), &options_);
 
-  ret = z_declare_subscriber(z_loan(*session_), &sub_, z_loan(keyexpr_), z_move(closure), &options_);
+#if defined(VLINK_ENABLE_ZENOH_PICO) && ZENOH_PICO_MAJOR == 1 && ZENOH_PICO_MINOR == 7
+  if (declare_key) {
+    if VLIKELY (ret == Z_OK) {
+      z_drop(z_move(key));
+    } else {
+      z_undeclare_keyexpr(z_loan(*session_), z_move(key));
+    }
+  }
+#endif
 
   if VUNLIKELY (ret != Z_OK) {
 #ifdef VLINK_ENABLE_ZENOH_PICO
