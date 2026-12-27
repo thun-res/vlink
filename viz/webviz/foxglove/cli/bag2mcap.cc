@@ -51,7 +51,7 @@ int main(int argc, char* argv[]) {
   vlink::Utils::set_console_utf8_output();
 
   // init
-  vlink::Logger::set_console_level(vlink::Logger::kOff);
+  vlink::Logger::set_console_level(vlink::Logger::kError);
   vlink::Logger::set_file_level(vlink::Logger::kOff);
   vlink::Logger::init("vlink-bag2mcap");
 
@@ -269,9 +269,9 @@ int main(int argc, char* argv[]) {
     return channels.emplace(key, channel.id).first->second;
   };
 
-  std::atomic<uint64_t> msg_converted{0};
-  std::atomic<uint64_t> msg_failed{0};
-  std::atomic<uint64_t> msg_skipped{0};
+  int64_t msg_converted = 0;
+  int64_t msg_failed = 0;
+  int64_t msg_skipped = 0;
   uint32_t sequence = 0;
   bool progress_visible = false;
   const auto write_message = [&sequence, &mcap_writer, &output_stream, &reader, &progress_visible](
@@ -405,7 +405,7 @@ int main(int argc, char* argv[]) {
       ++msg_skipped;
     }
 
-    const auto total = msg_converted.load() + msg_failed.load() + msg_skipped.load();
+    const auto total = msg_converted + msg_failed + msg_skipped;
 
     if VUNLIKELY (total % 1000 == 0 && info.message_count > 0) {
       std::cerr << "\rProgress: " << total << "/" << info.message_count << " messages" << std::flush;
@@ -431,8 +431,6 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  const auto failed = msg_failed.load();
-
   std::cerr << std::endl;
 
   if VUNLIKELY (reader->fail()) {
@@ -440,16 +438,23 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
+  const auto processed = msg_converted + msg_skipped + msg_failed;
+
+  if VUNLIKELY (!interrupted && info.has_completed && processed < info.message_count) {
+    std::cerr << "Incomplete input: read " << processed << " of " << info.message_count << " messages" << std::endl;
+    return 1;
+  }
+
   if (interrupted) {
     std::cerr << "Conversion interrupted:" << std::endl;
   } else {
-    std::cerr << (failed == 0 ? "Conversion complete:" : "Conversion finished with errors:") << std::endl;
+    std::cerr << (msg_failed == 0 ? "Conversion complete:" : "Conversion finished with errors:") << std::endl;
   }
 
   std::cerr << "  Output: " << output_path << std::endl;
-  std::cerr << "  Converted: " << msg_converted.load() << std::endl;
-  std::cerr << "  Raw fallback/skipped: " << msg_skipped.load() << std::endl;
-  std::cerr << "  Failed: " << failed << std::endl;
+  std::cerr << "  Converted: " << msg_converted << std::endl;
+  std::cerr << "  Raw fallback/skipped: " << msg_skipped << std::endl;
+  std::cerr << "  Failed: " << msg_failed << std::endl;
 
   std::error_code output_ec;
   const auto output_size = std::filesystem::file_size(output_file, output_ec);
@@ -458,5 +463,5 @@ int main(int argc, char* argv[]) {
     std::cerr << "  File size: " << output_size << " bytes" << std::endl;
   }
 
-  return !interrupted && failed == 0 ? 0 : 1;
+  return !interrupted && msg_failed == 0 ? 0 : 1;
 }

@@ -49,7 +49,7 @@ int main(int argc, char* argv[]) {
   vlink::Utils::set_console_utf8_output();
 
   // init
-  vlink::Logger::set_console_level(vlink::Logger::kOff);
+  vlink::Logger::set_console_level(vlink::Logger::kError);
   vlink::Logger::set_file_level(vlink::Logger::kOff);
   vlink::Logger::init("vlink-bag2rrd");
 
@@ -264,8 +264,8 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  std::atomic<uint64_t> msg_processed{0};
-  std::atomic<uint64_t> msg_failed{0};
+  int64_t msg_processed = 0;
+  int64_t msg_failed = 0;
 
   static std::atomic_bool stop_requested{false};
   static_assert(std::atomic_bool::is_always_lock_free);
@@ -361,9 +361,19 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  std::cerr << (interrupted ? "Conversion interrupted:" : "Conversion complete:") << std::endl;
+  if VUNLIKELY (!interrupted && info.has_completed && msg_processed < info.message_count) {
+    std::cerr << "Incomplete input: read " << msg_processed << " of " << info.message_count << " messages" << std::endl;
+    return 1;
+  }
+
+  if (interrupted) {
+    std::cerr << "Conversion interrupted:" << std::endl;
+  } else {
+    std::cerr << (msg_failed == 0 ? "Conversion complete:" : "Conversion finished with errors:") << std::endl;
+  }
+
   std::cerr << "  Output: " << output_path << std::endl;
-  std::cerr << "  Input messages: " << msg_processed.load() << std::endl;
+  std::cerr << "  Input messages: " << msg_processed << std::endl;
 
   std::error_code output_ec;
   const auto output_size = std::filesystem::file_size(vlink::webviz::utf8_to_path(output_path), output_ec);
@@ -372,6 +382,6 @@ int main(int argc, char* argv[]) {
     std::cerr << "  File size before close: " << output_size << " bytes" << std::endl;
   }
 
-  std::cerr << "  Failed messages: " << msg_failed.load() << std::endl;
-  return !interrupted && msg_failed.load() == 0 ? 0 : 1;
+  std::cerr << "  Failed messages: " << msg_failed << std::endl;
+  return !interrupted && msg_failed == 0 ? 0 : 1;
 }
