@@ -46,6 +46,23 @@
 #include "./zerocopy/message_parser.h"
 
 static constexpr size_t kFastBufferEnvelope = 100;
+
+static void fast_buffer_fill(zerocopy::FastBuffer& buffer, uint8_t value) {
+  auto* data = buffer.map(zerocopy::FastBuffer::kWrite);
+  REQUIRE(data != nullptr);
+  std::memset(data, value, buffer.size());
+  REQUIRE(buffer.unmap(zerocopy::FastBuffer::kWrite));
+}
+
+static void fast_buffer_expect(const zerocopy::FastBuffer& buffer, uint8_t value) {
+  const auto* data = buffer.map(zerocopy::FastBuffer::kRead);
+  REQUIRE(data != nullptr);
+  CHECK_EQ(data[0], value);
+  CHECK_EQ(data[buffer.size() - 1], value);
+  REQUIRE(buffer.unmap(zerocopy::FastBuffer::kRead));
+}
+
+#if !defined(__ANDROID__)
 static constexpr size_t kFastBufferSystemHandle = 40;
 static constexpr int64_t kFastBufferWaitMs = 20000;
 
@@ -125,21 +142,6 @@ static Bytes fast_buffer_load(const std::filesystem::path& dir, const std::strin
   return file ? std::move(bytes) : Bytes{};
 }
 
-static void fast_buffer_fill(zerocopy::FastBuffer& buffer, uint8_t value) {
-  auto* data = buffer.map(zerocopy::FastBuffer::kWrite);
-  REQUIRE(data != nullptr);
-  std::memset(data, value, buffer.size());
-  REQUIRE(buffer.unmap(zerocopy::FastBuffer::kWrite));
-}
-
-static void fast_buffer_expect(const zerocopy::FastBuffer& buffer, uint8_t value) {
-  const auto* data = buffer.map(zerocopy::FastBuffer::kRead);
-  REQUIRE(data != nullptr);
-  CHECK_EQ(data[0], value);
-  CHECK_EQ(data[buffer.size() - 1], value);
-  REQUIRE(buffer.unmap(zerocopy::FastBuffer::kRead));
-}
-
 static std::string fast_buffer_segment_name(const zerocopy::FastBuffer& buffer) {
   // The shared host provider's native handle starts with its NUL-terminated 32-byte segment name.
   const auto* name = static_cast<const char*>(buffer.native_handle());
@@ -167,6 +169,7 @@ static void fast_buffer_start_child(Process& child, const std::string& test_case
                          {"VLINK_FASTBUFFER_TEST_DIR", dir.string()}});
   child.start(Utils::get_app_path(), {"--test-suite=zerocopy-FastBuffer", "--test-case=" + test_case, "--no-version"});
 }
+#endif
 
 TEST_SUITE("zerocopy-FastBuffer") {
   TEST_CASE("manager resolves the environment once without falling back after explicit failure") {
