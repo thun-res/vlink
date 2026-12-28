@@ -728,8 +728,10 @@ TEST_SUITE("base-MessageLoop") {
   TEST_CASE("manual spin_once releases its busy state on exceptional exits") {
     for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType, MessageLoop::kLockfreeType}) {
       MessageLoop loop(type);
-      REQUIRE(loop.post_task([] { throw std::runtime_error("task failed"); }));
+      auto lifetime = std::make_shared<int>(0);
+      REQUIRE(loop.post_task([lifetime] { throw std::runtime_error("task failed"); }));
       CHECK_THROWS_AS(loop.spin_once(false), std::runtime_error);
+      CHECK_EQ(lifetime.use_count(), 1);
       CHECK(loop.wait_for_idle(0));
 
       REQUIRE(loop.post_task([&] { loop.quit(true); }));

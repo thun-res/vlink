@@ -377,6 +377,7 @@ bool MessageLoop::spin_once(bool block) {
       }
 
       if VUNLIKELY (owner->impl_->is_busy.load(std::memory_order_acquire)) {
+        owner->impl_->normal_staging_queue.reset();
         std::lock_guard lock(owner->impl_->mtx);
         owner->finish_batch(false);
       }
@@ -1534,14 +1535,6 @@ void MessageLoop::do_consume() {
   on_begin();
 
   if (impl_->type == kNormalType) {
-    if (!impl_->normal_staging_queue.has_value()) {
-#ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
-      impl_->normal_staging_queue.emplace(&MemoryResource::global_instance());
-#else
-      impl_->normal_staging_queue.emplace();
-#endif
-    }
-
     while (process_normal_task(true, true)) {
     }
   } else if (impl_->type == kLockfreeType) {
@@ -1570,16 +1563,18 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
   std::vector<Callback> dropped_tasks;
 
   std::optional<Impl::NormalQueue> local_queue;
+  const bool nested = !reuse_queue && impl_->is_running.load(std::memory_order_acquire);
+  auto& staging = nested ? local_queue : impl_->normal_staging_queue;
 
-  if (!reuse_queue) {
+  if (!staging) {
 #ifdef VLINK_ENABLE_BASE_MEMORY_RESOURCE
-    local_queue.emplace(&MemoryResource::global_instance());
+    staging.emplace(&MemoryResource::global_instance());
 #else
-    local_queue.emplace();
+    staging.emplace();
 #endif
   }
 
-  auto& temp_queue = reuse_queue ? impl_->normal_staging_queue.value() : local_queue.value();
+  auto& temp_queue = *staging;
 
   std::unique_lock lock(impl_->mtx);
   uint32_t burst_batches = 0U;
