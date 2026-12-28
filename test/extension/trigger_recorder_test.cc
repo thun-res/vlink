@@ -713,6 +713,7 @@ TEST_SUITE("extension-TriggerRecorder") {
         }
 
         CHECK_EQ(meta.count, 3u);
+        CHECK_EQ(meta.loss, -1.0);
       }
 
       reader->register_output_callback([&](const vlink::Frame& output) { played.push_back(output); });
