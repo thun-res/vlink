@@ -272,7 +272,7 @@ struct VLINK_EXPORT Schedule final {
       std::atomic_bool is_valid{false};
       std::atomic_bool dispatched{false};
       std::recursive_mutex mtx;
-      std::chrono::steady_clock::time_point submit_time{std::chrono::steady_clock::now()};
+      std::chrono::steady_clock::time_point submit_time;
       CancellationToken cancellation_token;
       Callback schedule_timeout_callback;
       Callback execution_timeout_callback;

@@ -820,7 +820,7 @@ inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& con
 
     bool post_ret = false;
 
-    {
+    if (config.schedule_timeout_ms > 0) {
       std::lock_guard lock(impl->mtx);
       impl->submit_time = std::chrono::steady_clock::now();
     }

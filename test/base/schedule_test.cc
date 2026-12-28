@@ -122,7 +122,7 @@ TEST_SUITE("base-Schedule") {
   TEST_CASE("process with void callback wrapper fires the callback") {
     std::atomic<bool> ran{false};
     Schedule::Callback wrapper;
-    auto status = Schedule::process(Schedule::Config{}, [&ran]() { ran.store(true); }, wrapper);
+    auto status = Schedule::process(Schedule::Config{0, 0, 60000}, [&ran]() { ran.store(true); }, wrapper);
 
     CHECK(status.is_valid());
     REQUIRE(wrapper != nullptr);

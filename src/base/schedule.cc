@@ -232,6 +232,10 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
                                                         Callback& wrapper_callback) {
   Schedule::RetStatus status;
 
+  if (config.schedule_timeout_ms > 0) {
+    status.impl_->submit_time = std::chrono::steady_clock::now();
+  }
+
   wrapper_callback = [callback = std::move(callback), config, impl = status.impl_]() mutable {
     Schedule::Callback schedule_timeout_cb;
     Schedule::Callback execution_timeout_cb;
