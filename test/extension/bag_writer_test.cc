@@ -1923,7 +1923,7 @@ TEST_SUITE("extension-BagWriter") {
       REQUIRE_EQ(writer->push(std::move(loan)), 2);
       payload.front() = 'c';
 
-      constexpr size_t kBatch = 256U;
+      static constexpr size_t kBatch = 256U;
       auto push_topics = [&writer](size_t first) {
         for (size_t i = first; i < first + kBatch; ++i) {
           const auto id = std::to_string(i);
