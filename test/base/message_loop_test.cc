@@ -669,12 +669,12 @@ TEST_SUITE("base-MessageLoop") {
     std::atomic<int> count{0};
     loop.register_begin_handler([&count] { count.fetch_add(1); });
 
-    loop.async_run();
-    std::this_thread::sleep_for(30ms);
-    CHECK_EQ(count.load(), 1);
+    REQUIRE(loop.async_run());
+    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
 
     loop.quit();
     loop.wait_for_quit();
+    CHECK_EQ(count.load(), 1);
   }
 
   TEST_CASE("register_end_handler fires once on loop stop") {
@@ -693,9 +693,8 @@ TEST_SUITE("base-MessageLoop") {
     std::atomic<int> count{0};
     loop.register_idle_handler([&count] { count.fetch_add(1); });
 
-    loop.async_run();
-    std::this_thread::sleep_for(50ms);
-    CHECK(count.load() >= 1);
+    REQUIRE(loop.async_run());
+    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
 
     loop.quit();
     loop.wait_for_quit();

@@ -108,6 +108,7 @@ TEST_SUITE("base-WheelTimer") {
     std::atomic<int> fire_count{0};
     wheel.add(20, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); });
 
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 1; }, 1s));
     std::this_thread::sleep_for(70ms);
     wheel.stop();
 
@@ -127,10 +128,9 @@ TEST_SUITE("base-WheelTimer") {
       fired.store(true, std::memory_order_release);
     });
 
-    std::this_thread::sleep_for(120ms);
+    CHECK(common_test::wait_until([&fired] { return fired.load(std::memory_order_acquire); }, 1s));
     wheel.stop();
 
-    CHECK(fired.load(std::memory_order_acquire));
     auto delay_ms = std::chrono::duration_cast<std::chrono::milliseconds>(fire_time - t0).count();
     CHECK(delay_ms >= 10);
     CHECK(delay_ms <= 150);
@@ -207,31 +207,26 @@ TEST_SUITE("base-WheelTimer") {
 
   TEST_CASE("repeating timer callback receives the same key on every firing") {
     WheelTimer wheel(10, 10);
-    wheel.start();
 
     std::atomic<int> fire_count{0};
     std::atomic<bool> key_consistent{true};
     WheelTimer::Key stored_key = -1;
 
-    auto key = wheel.add(
+    stored_key = wheel.add(
         20,
         [&](WheelTimer::Key k) {
           fire_count.fetch_add(1, std::memory_order_relaxed);
 
-          if (stored_key == -1) {
-            stored_key = k;
-          } else if (stored_key != k) {
+          if (stored_key != k) {
             key_consistent.store(false, std::memory_order_relaxed);
           }
         },
         20);
+    wheel.start();
 
-    stored_key = key;
-
-    std::this_thread::sleep_for(100ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 2; }, 1s));
     wheel.stop();
 
-    CHECK(fire_count.load() >= 2);
     CHECK(key_consistent.load());
   }
 
@@ -259,8 +254,7 @@ TEST_SUITE("base-WheelTimer") {
     std::atomic<bool> fired{false};
     auto key = wheel.add(20, [&](WheelTimer::Key) { fired.store(true, std::memory_order_release); });
 
-    std::this_thread::sleep_for(70ms);
-    CHECK(fired.load(std::memory_order_acquire));
+    CHECK(common_test::wait_until([&fired] { return fired.load(std::memory_order_acquire); }, 1s));
 
     bool removed = wheel.remove(key);
     CHECK_FALSE(removed);
@@ -288,7 +282,7 @@ TEST_SUITE("base-WheelTimer") {
     wheel.add(30, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); });
     wheel.add(50, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); });
 
-    std::this_thread::sleep_for(100ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 3; }, 1s));
     wheel.stop();
 
     CHECK(fire_count.load() == 3);
@@ -316,7 +310,7 @@ TEST_SUITE("base-WheelTimer") {
       fire_count.fetch_add(1, std::memory_order_relaxed);
     });
 
-    std::this_thread::sleep_for(100ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 3; }, 1s));
     wheel.stop();
 
     CHECK(fire_count.load() == 3);
@@ -375,8 +369,7 @@ TEST_SUITE("base-WheelTimer") {
     std::atomic<bool> fired{false};
     auto key = wheel.add(20, [&](WheelTimer::Key) { fired.store(true, std::memory_order_release); });
 
-    std::this_thread::sleep_for(70ms);
-    CHECK(fired.load(std::memory_order_acquire));
+    CHECK(common_test::wait_until([&fired] { return fired.load(std::memory_order_acquire); }, 1s));
 
     uint32_t remaining = wheel.get_remaining_time(key);
     CHECK(remaining == 0);
@@ -416,7 +409,7 @@ TEST_SUITE("base-WheelTimer") {
 
     wheel.resume();
 
-    std::this_thread::sleep_for(80ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 1; }, 1s));
     wheel.stop();
 
     CHECK(fire_count.load() == 1);
@@ -456,7 +449,7 @@ TEST_SUITE("base-WheelTimer") {
 
     wheel.wakeup();
 
-    std::this_thread::sleep_for(70ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 1; }, 1s));
     wheel.stop();
 
     CHECK(fire_count.load() == 1);
@@ -470,7 +463,7 @@ TEST_SUITE("base-WheelTimer") {
     std::atomic<int> fire_count{0};
     wheel.add(30, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); });
 
-    std::this_thread::sleep_for(70ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 1; }, 1s));
     wheel.stop();
 
     CHECK(fire_count.load() == 1);
@@ -501,10 +494,8 @@ TEST_SUITE("base-WheelTimer") {
       WheelTimer wheel(10, 10);
       wheel.start();
       wheel.add(20, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); });
-      std::this_thread::sleep_for(60ms);
+      CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 1; }, 1s));
     }
-
-    CHECK(fire_count.load() >= 1);
   }
 
   TEST_CASE("50 concurrent one-shot timers all fire") {
@@ -518,7 +509,7 @@ TEST_SUITE("base-WheelTimer") {
       wheel.add(30, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); });
     }
 
-    std::this_thread::sleep_for(80ms);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= kCount; }, 1s));
     wheel.stop();
 
     CHECK(fire_count.load() == kCount);
@@ -532,9 +523,7 @@ TEST_SUITE("base-WheelTimer") {
     std::atomic<int> fire_count{0};
     auto key = wheel.add(20, [&](WheelTimer::Key) { fire_count.fetch_add(1, std::memory_order_relaxed); }, 20);
 
-    std::this_thread::sleep_for(70ms);
-    int count_before_remove = fire_count.load();
-    CHECK(count_before_remove >= 1);
+    CHECK(common_test::wait_until([&fire_count] { return fire_count.load() >= 1; }, 1s));
 
     CHECK(wheel.remove(key));
     int count_after_remove = fire_count.load();
@@ -567,10 +556,9 @@ TEST_SUITE("base-WheelTimer") {
     std::atomic<WheelTimer::Key> received_key{-999};
     auto key = wheel.add(20, [&](WheelTimer::Key k) { received_key.store(k, std::memory_order_release); });
 
-    std::this_thread::sleep_for(70ms);
+    CHECK(common_test::wait_until([&received_key, key] { return received_key.load(std::memory_order_acquire) == key; },
+                                  1s));
     wheel.stop();
-
-    CHECK(received_key.load(std::memory_order_acquire) == key);
   }
 
   TEST_CASE("timer with timeout longer than wheel span uses round counter") {
@@ -583,10 +571,8 @@ TEST_SUITE("base-WheelTimer") {
     std::this_thread::sleep_for(70ms);
     CHECK_FALSE(fired.load(std::memory_order_acquire));
 
-    std::this_thread::sleep_for(120ms);
+    CHECK(common_test::wait_until([&fired] { return fired.load(std::memory_order_acquire); }, 1s));
     wheel.stop();
-
-    CHECK(fired.load(std::memory_order_acquire));
   }
 
   TEST_CASE("removing all timers then stopping is clean") {

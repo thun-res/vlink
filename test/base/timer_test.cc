@@ -247,10 +247,7 @@ TEST_SUITE("base-Timer") {
 
     t.start();
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK_EQ(fire_count.load(), 3);
-    CHECK_FALSE(t.is_active());
+    CHECK(common_test::wait_until([&t, &fire_count] { return !t.is_active() && fire_count.load() == 3; }));
     CHECK(t.get_invoke_count() >= 3u);
 
     loop.quit();
@@ -265,7 +262,7 @@ TEST_SUITE("base-Timer") {
     Timer t(&loop, 50, Timer::kInfinite, [&count] { count.fetch_add(1); });
 
     t.start();
-    std::this_thread::sleep_for(500ms);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 1s));
     t.stop();
     std::this_thread::sleep_for(30ms);
 
@@ -283,14 +280,12 @@ TEST_SUITE("base-Timer") {
 
   TEST_CASE("get_invoke_count tracks cumulative fires while running") {
     MessageLoop loop;
-    loop.async_run();
+    REQUIRE(loop.async_run());
 
     Timer t(&loop, 10, Timer::kInfinite, [] {});
     t.start();
 
-    std::this_thread::sleep_for(80ms);
-
-    CHECK(t.get_invoke_count() >= 1u);
+    CHECK(common_test::wait_until([&t] { return t.get_invoke_count() >= 1u; }, 1s));
 
     t.stop();
 
@@ -306,19 +301,15 @@ TEST_SUITE("base-Timer") {
     Timer t(&loop, 10, 2, [&fire_count] { fire_count.fetch_add(1); });
 
     t.start();
-    std::this_thread::sleep_for(150ms);
 
-    CHECK_EQ(fire_count.load(), 2);
-    CHECK_FALSE(t.is_active());
+    CHECK(common_test::wait_until([&t, &fire_count] { return !t.is_active() && fire_count.load() == 2; }));
 
     fire_count.store(0);
     t.restart();
 
     CHECK(t.is_active());
 
-    std::this_thread::sleep_for(150ms);
-
-    CHECK_EQ(fire_count.load(), 2);
+    CHECK(common_test::wait_until([&t, &fire_count] { return !t.is_active() && fire_count.load() == 2; }));
 
     loop.quit();
     loop.wait_for_quit();
@@ -376,9 +367,9 @@ TEST_SUITE("base-Timer") {
     Timer t(&loop, 10, 1, [&original_count] { original_count.fetch_add(1); });
 
     t.start([&replacement_count] { replacement_count.fetch_add(1); });
-    std::this_thread::sleep_for(500ms);
 
-    CHECK_EQ(replacement_count.load(), 1);
+    CHECK(
+        common_test::wait_until([&t, &replacement_count] { return !t.is_active() && replacement_count.load() == 1; }));
     CHECK_EQ(original_count.load(), 0);
 
     loop.quit();
@@ -456,9 +447,7 @@ TEST_SUITE("base-Timer") {
     t.set_callback([&b_count] { b_count.fetch_add(1); });
     t.start();
 
-    std::this_thread::sleep_for(500ms);
-
-    CHECK_EQ(b_count.load(), 1);
+    CHECK(common_test::wait_until([&t, &b_count] { return !t.is_active() && b_count.load() == 1; }));
     CHECK_EQ(a_count.load(), 0);
 
     loop.quit();
@@ -543,7 +532,7 @@ TEST_SUITE("base-Timer") {
     Timer t(&loop, 10, Timer::kInfinite, [&count] { count.fetch_add(1); });
     t.start();
 
-    std::this_thread::sleep_for(80ms);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
     t.detach();
     std::this_thread::sleep_for(30ms);
 
@@ -592,6 +581,7 @@ TEST_SUITE("base-Timer") {
 
     CHECK(ret);
 
+    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
     std::this_thread::sleep_for(200ms);
 
     CHECK_EQ(count.load(), 1);
@@ -671,7 +661,7 @@ TEST_SUITE("base-Timer") {
     {
       Timer t(&loop, 10, Timer::kInfinite, [&count] { count.fetch_add(1); });
       t.start();
-      std::this_thread::sleep_for(50ms);
+      CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
     }
 
     std::this_thread::sleep_for(30ms);
@@ -867,9 +857,7 @@ TEST_SUITE("base-Timer") {
 
     CHECK(t.is_active());
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK_EQ(count.load(), 2);
+    CHECK(common_test::wait_until([&t, &count] { return !t.is_active() && count.load() == 2; }));
 
     loop.quit();
     loop.wait_for_quit();
