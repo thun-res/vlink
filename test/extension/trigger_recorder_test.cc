@@ -873,6 +873,7 @@ TEST_SUITE("extension-TriggerRecorder") {
   TEST_CASE("kDropNewest honors per-url max_size and resumes after retention expiry") {
     ScratchDir scratch("drop-newest-local-" + vlink::Utils::get_pid_str());
     const std::string url = "intra://__trigger_test_drop_local__#direct";
+    const std::string sync_url = "intra://__trigger_test_drop_local_ready__";
     vlink::Publisher<vlink::Bytes> pub(url);
 
     vlink::TriggerRecorder::Config config;
@@ -883,7 +884,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.retention_guard_ms = 20;
     config.default_max_size = 256;
     config.overflow = vlink::TriggerRecorder::kDropNewest;
-    config.whitelist = {url};
+    config.whitelist = {url, sync_url};
 
     vlink::TriggerRecorder::CaptureInfo capture;
     size_t callbacks = 0U;
@@ -895,6 +896,9 @@ TEST_SUITE("extension-TriggerRecorder") {
       MESSAGE("multicast discovery unavailable; skipping kDropNewest local assertions");
       return;
     }
+
+    vlink::Publisher<vlink::Bytes> sync_pub(sync_url);
+    REQUIRE(sync_pub.wait_for_subscribers(3s));
 
     auto make_payload = [](uint8_t tag) {
       vlink::Bytes payload = vlink::Bytes::create(128);
@@ -909,6 +913,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     const std::string out_first = scratch.path + "/first.vcap";
     vlink::TriggerRecorder::TriggerParams params_first;
     params_first.out_file = out_first;
+    params_first.whitelist = {url};
     REQUIRE(recorder.dump(params_first));
     REQUIRE(wait_until_idle(recorder, 8000));
 
@@ -918,6 +923,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     const std::string out_second = scratch.path + "/second.vcap";
     vlink::TriggerRecorder::TriggerParams params_second;
     params_second.out_file = out_second;
+    params_second.whitelist = {url};
     auto on_capture = [&capture, &callbacks](const std::string&, const auto& info) {
       capture = info;
       ++callbacks;
