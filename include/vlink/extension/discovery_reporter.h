@@ -30,8 +30,9 @@
  * on a private @c MessageLoop and emits periodic UDP multicast (default @c 239.255.0.100)
  * payloads that describe every @c NodeImpl currently registered in the process: their
  * URLs, communication kind, host name, PID, application name and an optional CPU usage
- * sample.  Listeners on the network -- typically @c DiscoveryViewer instances or the
- * @c vlink-cli tool -- consume those payloads to rebuild a live endpoint topology.
+ * sample.  New registrations schedule two incremental announcements on a shared
+ * 20 ms timer.  Listeners on the network -- typically @c DiscoveryViewer instances
+ * or the @c vlink-cli tool -- use these reports to rebuild a live endpoint topology.
  *
  * Discovery flow:
  *
@@ -115,10 +116,13 @@ class VLINK_EXPORT DiscoveryReporter : public MessageLoop {
   void reload();
 
   /**
-   * @brief Registers a node so that subsequent broadcasts include it.
+   * @brief Registers a node for incremental announcements and periodic full reports.
    *
    * @details
-   * Invoked automatically by @c NodeImpl::init_ext().
+   * Invoked automatically by @c NodeImpl::init_ext().  The reporter reads @p node
+   * asynchronously.  When registering manually, call @c remove() before destroying
+   * the node or changing its URL, role or serialization metadata.  With profiling
+   * enabled, use a single reporter per node because full reports reset its sample.
    *
    * @param node Node endpoint to track.
    */
@@ -144,9 +148,9 @@ class VLINK_EXPORT DiscoveryReporter : public MessageLoop {
   void on_end() override;
 
  private:
-  void rebuild_message();
+  void rebuild_message(bool changes_only);
 
-  void send_report();
+  void send_report(bool changes_only = false);
 
   void send_offline();
 

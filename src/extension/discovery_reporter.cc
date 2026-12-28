@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -68,8 +69,10 @@ using SocketHandle = int;
 static constexpr SocketHandle kInvalidSocket = -1;
 #endif
 
-[[maybe_unused]] static constexpr int kReportFirstInterval = 100;
+[[maybe_unused]] static constexpr int kReportFirstInterval = 200;
 [[maybe_unused]] static constexpr int kReportInterval = 500;
+[[maybe_unused]] static constexpr int kReportChangeDelay = 20;
+[[maybe_unused]] static constexpr uint8_t kReportChangeCount = 2;
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 10000U;
 [[maybe_unused]] static constexpr uint32_t kMaxElapsedTime = 1000;
 [[maybe_unused]] static constexpr int kInterfaceWarnInterval = 60000;
@@ -185,16 +188,24 @@ static SocketHandle create_native_socket() {
   }
 }
 
+// DiscoveryNodeInfo
+struct DiscoveryNodeInfo final {
+  bool native{false};
+  uint8_t remaining{kReportChangeCount};
+};
+
 // DiscoveryReporter::Impl
 struct DiscoveryReporter::Impl final {
-  std::unordered_map<NodeImpl*, bool> info_set;
+  std::unordered_map<NodeImpl*, DiscoveryNodeInfo> info_set;
   std::mutex mtx;
   std::vector<std::string> message_list;
   std::vector<std::string> native_message_list;
-  Timer timer;
+  Timer report_timer;
+  Timer change_timer;
   std::string runtime_version;
   std::string local_message;
   bool is_profiler_enabled{false};
+  bool message_dirty{false};
   int64_t seq{0};
 
   SocketHandle sock{kInvalidSocket};
@@ -292,14 +303,19 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
   impl_->address.sin_addr.s_addr = inet_addr(kBroadcastAddress);
   impl_->address.sin_port = htons(DiscoveryViewer::get_listen_port());
 
-  impl_->timer.set_interval(kReportFirstInterval);
-  impl_->timer.set_loop_count(Timer::kInfinite);
-  impl_->timer.attach(this);
-  impl_->timer.start([this]() {
+  impl_->report_timer.set_interval(kReportFirstInterval);
+  impl_->report_timer.set_loop_count(Timer::kInfinite);
+  impl_->report_timer.attach(this);
+  impl_->report_timer.start([this]() {
     send_report();
 
-    impl_->timer.set_interval(kReportInterval);
+    impl_->report_timer.set_interval(kReportInterval);
   });
+
+  impl_->change_timer.set_interval(kReportChangeDelay);
+  impl_->change_timer.set_loop_count(Timer::kInfinite);
+  impl_->change_timer.attach(this);
+  impl_->change_timer.set_callback([this]() { send_report(true); });
 
   post_task([this]() { send_report(); });
 }
@@ -312,7 +328,8 @@ DiscoveryReporter::~DiscoveryReporter() {
   }
 #endif
 
-  impl_->timer.stop();
+  impl_->report_timer.stop();
+  impl_->change_timer.stop();
 
   quit(true);
 
@@ -357,19 +374,19 @@ void DiscoveryReporter::reload() {
 void DiscoveryReporter::add(NodeImpl* node) {
   std::lock_guard lock(impl_->mtx);
 
-  impl_->info_set.emplace(node, node->get_property("discovery.native") == "1");
+  const bool native = node->get_property("discovery.native") == "1";
 
-  if (!impl_->is_profiler_enabled) {
-    rebuild_message();
+  if VLIKELY (impl_->info_set.emplace(node, DiscoveryNodeInfo{native}).second) {
+    impl_->message_dirty = true;
+    impl_->change_timer.start();
   }
 }
 
 void DiscoveryReporter::remove(NodeImpl* node) {
   std::lock_guard lock(impl_->mtx);
-  impl_->info_set.erase(node);
 
-  if (!impl_->is_profiler_enabled) {
-    rebuild_message();
+  if VLIKELY (impl_->info_set.erase(node) != 0) {
+    impl_->message_dirty = true;
   }
 }
 
@@ -381,40 +398,63 @@ void DiscoveryReporter::on_begin() { MessageLoop::on_begin(); }
 
 void DiscoveryReporter::on_end() { MessageLoop::on_end(); }
 
-void DiscoveryReporter::rebuild_message() {
+void DiscoveryReporter::rebuild_message(bool changes_only) {
   impl_->message_list.clear();
   impl_->native_message_list.clear();
 
-  std::string message_pack;
-  std::string native_message_pack;
-  message_pack.reserve(kMaxMtuSize);
-  native_message_pack.reserve(kMaxMtuSize);
+  const auto make_key = [](const NodeImpl* node, bool native) {
+    const bool bridge = node->impl_type == kPublisher && node->get_property("proxy.bridge") == "1";
+    return std::make_tuple(node->impl_type, Helpers::trim_string_view(node->url),
+                           Helpers::trim_string_view(node->ser_type), node->schema_type, bridge, native);
+  };
 
-  std::map<std::tuple<int, std::string, std::string, SchemaType, bool, bool>, std::pair<bool, double>>
-      profiler_value_map;
+  std::map<std::tuple<ImplType, std::string_view, std::string_view, SchemaType, bool, bool>, double> profiler_value_map;
 
-  if (impl_->is_profiler_enabled) {
-    // LCOV_EXCL_START GCOVR_EXCL_START
-    for (const auto& [node, native] : impl_->info_set) {
-      const std::string& trim_url = Helpers::trim_string(node->url);
-      const std::string& trim_ser_type = Helpers::trim_string(node->ser_type);
+  bool pending = false;
+  const auto mark_reported = [&pending](DiscoveryNodeInfo& info) {
+    --info.remaining;
+    pending = pending || info.remaining != 0;
+  };
 
-      auto& value =
-          profiler_value_map[std::make_tuple(node->impl_type, trim_url, trim_ser_type, node->schema_type,
-                                             node->impl_type == kPublisher && node->get_property("proxy.bridge") == "1",
-                                             native)]
-              .second;
-
-      if (node->profiler) {
-        value += node->profiler->restart();
-      }
+  for (auto& [node, info] : impl_->info_set) {
+    if (changes_only && info.remaining == 0) {
+      continue;
     }
-    // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+
+    auto& value = profiler_value_map[make_key(node, info.native)];
+
+    if (changes_only && !impl_->is_profiler_enabled) {
+      mark_reported(info);
+    } else if (impl_->is_profiler_enabled && node->profiler) {
+      value += changes_only ? node->profiler->get() : node->profiler->restart();
+    }
   }
 
-  for (const auto& [node, native] : impl_->info_set) {
-    const std::string& trim_url = Helpers::trim_string(node->url);
-    const std::string& trim_ser_type = Helpers::trim_string(node->ser_type);
+  if (changes_only && impl_->is_profiler_enabled && !profiler_value_map.empty()) {
+    for (auto& [node, info] : impl_->info_set) {
+      if (info.remaining != 0) {
+        mark_reported(info);
+      } else if (node->profiler) {
+        if (profiler_value_map.size() == 1 &&
+            Helpers::trim_string_view(node->url) != std::get<1>(profiler_value_map.begin()->first)) {
+          continue;
+        }
+
+        auto iter = profiler_value_map.find(make_key(node, info.native));
+
+        if VUNLIKELY (iter != profiler_value_map.end()) {
+          iter->second += node->profiler->get();
+        }
+      }
+    }
+  }
+
+  if (changes_only && !pending) {
+    impl_->change_timer.stop();
+  }
+
+  for (const auto& [key, value] : profiler_value_map) {
+    const auto& [type, trim_url, trim_ser_type, schema_type, bridge, native] = key;
 
     if VUNLIKELY (trim_url.empty()) {
       continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -430,17 +470,7 @@ void DiscoveryReporter::rebuild_message() {
       continue;                                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    const bool bridge = node->impl_type == kPublisher && node->get_property("proxy.bridge") == "1";
-    auto& profiler_result = profiler_value_map[std::make_tuple(node->impl_type, trim_url, trim_ser_type,
-                                                               node->schema_type, bridge, native)];
-
-    if (profiler_result.first) {
-      continue;
-    }
-
-    profiler_result.first = true;
-
-    const auto type_sv = convert_type(node->impl_type);
+    const auto type_sv = convert_type(type);
     const std::string escaped_url = Helpers::escape_field(trim_url);
     const std::string escaped_ser_type = trim_ser_type.empty() ? "{}" : Helpers::escape_field(trim_ser_type);
 
@@ -449,11 +479,15 @@ void DiscoveryReporter::rebuild_message() {
     message.append(type_sv).append(" ");
     message.append(escaped_url).append(" ");
     message.append(escaped_ser_type).append(" ");
-    message.append(std::to_string(static_cast<uint32_t>(node->schema_type))).append(" ");
+    message.append(std::to_string(static_cast<uint32_t>(schema_type))).append(" ");
     message.append(impl_->local_message);
 
     if (impl_->is_profiler_enabled) {
-      message.append(":" + Helpers::double_to_string(profiler_result.second, 4));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      if (value == 0.0) {
+        message.append(":0.0000");
+      } else {
+        message.append(":").append(Helpers::double_to_string(value, 4));
+      }
     }
 
     if (bridge) {
@@ -471,35 +505,28 @@ void DiscoveryReporter::rebuild_message() {
       continue;                                                                      // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    auto& pack = native ? native_message_pack : message_pack;
     auto& list = native ? impl_->native_message_list : impl_->message_list;
 
-    if (pack.size() + message.size() > kMaxMtuSize) {
-      if (!pack.empty()) {
-        list.emplace_back(std::move(pack));
+    if (list.empty() || list.back().size() + message.size() > kMaxMtuSize) {
+      list.emplace_back(std::move(message));
+    } else {
+      auto& pack = list.back();
+
+      if (pack.capacity() < kMaxMtuSize) {
+        pack.reserve(kMaxMtuSize);
       }
 
-      pack.clear();
-      pack.reserve(kMaxMtuSize);
+      pack.append(message);
     }
-
-    pack.append(message);
-  }
-
-  if (!message_pack.empty()) {
-    impl_->message_list.emplace_back(std::move(message_pack));
-  }
-
-  if (!native_message_pack.empty()) {
-    impl_->native_message_list.emplace_back(std::move(native_message_pack));
   }
 }
 
-void DiscoveryReporter::send_report() {
+void DiscoveryReporter::send_report(bool changes_only) {
   std::lock_guard lock(impl_->mtx);
 
-  if (impl_->is_profiler_enabled) {
-    rebuild_message();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  if (impl_->message_dirty || changes_only) {
+    rebuild_message(changes_only);
+    impl_->message_dirty = changes_only || impl_->is_profiler_enabled;
   }
 
   send_message_list(impl_->native_sock, impl_->address, impl_->native_message_list);

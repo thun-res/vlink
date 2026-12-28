@@ -616,18 +616,16 @@ void NodeImpl::init_ext() {
 }
 
 void NodeImpl::deinit_ext() {
+  if (should_report_discovery(*this)) {
+    auto* global_reporter = GlobalDiscoveryReporter::get(false);
+
+    if (global_reporter) {
+      global_reporter->remove(this);
+    }
+  }
+
   if (profiler) {
     profiler->restart();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
-  if (!should_report_discovery(*this)) {
-    return;
-  }
-
-  auto* global_reporter = GlobalDiscoveryReporter::get(false);
-
-  if (global_reporter) {
-    global_reporter->remove(this);
   }
 }
 

@@ -677,8 +677,8 @@ class VLINK_EXPORT NodeImpl {
    * @brief Deregisters the node from the runtime-owned discovery reporter.
    *
    * @details
-   * Mirrors @c init_ext(); called after @c deinit() to release the discovery
-   * entry and restart the global profiler if it had been paused.
+   * Removes the discovery entry when applicable, then restarts the node's
+   * profiler if enabled, even when discovery is disabled.
    */
   void deinit_ext();
 
