@@ -210,8 +210,8 @@ std::string cli_sanitize_text(std::string_view input) {
   return out;
 }
 
-static std::string cli_highlight_match(std::string text, std::string_view lower_needle, bool enable) {
-  if (!enable || lower_needle.empty() || text.empty()) {
+static std::string cli_highlight_match(std::string text, std::string_view lower_needle, bool selected) {
+  if (lower_needle.empty() || text.empty()) {
     return text;
   }
 
@@ -238,7 +238,7 @@ static std::string cli_highlight_match(std::string text, std::string_view lower_
     out.append(text, offset, start - offset);
     out += "\033[1;4m";
     out.append(text, start, end - start);
-    out += "\033[22;24m";
+    out += selected ? "\033[24m" : "\033[22;24m";
     offset = end;
   }
 
@@ -368,7 +368,7 @@ std::string cli_clip_plain(std::string_view input, size_t max_cols) {
   return clean;
 }
 
-static void cli_append_clipped_ansi(std::string& out, std::string_view text, size_t max_cols) {
+static void cli_append_clipped_ansi(std::string& out, std::string_view text, size_t max_cols, bool pad = false) {
   if (max_cols == 0U) {
     return;
   }
@@ -397,7 +397,13 @@ static void cli_append_clipped_ansi(std::string& out, std::string_view text, siz
 
   out.append(text.substr(0U, i));
 
-  if (i < text.size() && saw_ansi) {
+  if (pad) {
+    if (i < text.size() && cols < max_cols && saw_ansi) {
+      out += "\033[24m";
+    }
+
+    out.append(max_cols - cols, ' ');
+  } else if (i < text.size() && saw_ansi) {
     out.append(kCliAnsiReset);
   }
 }
@@ -453,36 +459,37 @@ static std::string cli_format_heartbeat_cell(const Launcher::UnitStatus& st) {
          cli_format_duration_compact(static_cast<int64_t>(st.watchdog_ms));
 }
 
-static std::string cli_format_state_label(const Launcher::UnitStatus& st, bool colorize) {
-  const bool in_backoff = (st.next_restart_ms >= 0 && !st.manually_stopped);
-  std::string_view raw = in_backoff ? std::string_view("backoff") : launcher_to_string(st.state);
-
-  if (!colorize) {
-    return std::string(raw);
-  }
-
-  if (in_backoff) {
-    return std::string(kCliAnsiYellow) + "backoff" + std::string(kCliAnsiReset);
+static std::string_view cli_state_color(const Launcher::UnitStatus& st) {
+  if (st.next_restart_ms >= 0 && !st.manually_stopped) {
+    return kCliAnsiYellow;
   }
 
   switch (st.state) {
     case Launcher::UnitState::kRunning:
-      return std::string(kCliAnsiGreen) + "running" + std::string(kCliAnsiReset);
+      return kCliAnsiGreen;
     case Launcher::UnitState::kStarting:
-      return std::string(kCliAnsiYellow) + "starting" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kStopping:
-      return std::string(kCliAnsiYellow) + "stopping" + std::string(kCliAnsiReset);
+      return kCliAnsiYellow;
     case Launcher::UnitState::kFailed:
-      return std::string(kCliAnsiRed) + "failed" + std::string(kCliAnsiReset);
+      return kCliAnsiRed;
     case Launcher::UnitState::kStopped:
-      return std::string(kCliAnsiDim) + "stopped" + std::string(kCliAnsiReset);
-    case Launcher::UnitState::kStandby:
-      return std::string(kCliAnsiCyan) + "standby" + std::string(kCliAnsiReset);
     case Launcher::UnitState::kPending:
-      return std::string(kCliAnsiDim) + "pending" + std::string(kCliAnsiReset);
+      return kCliAnsiDim;
+    case Launcher::UnitState::kStandby:
+      return kCliAnsiCyan;
   }
 
-  return std::string(raw);
+  return {};
+}
+
+static std::string cli_format_state_label(const Launcher::UnitStatus& st, bool colorize) {
+  const auto label = st.next_restart_ms >= 0 && !st.manually_stopped ? "backoff" : launcher_to_string(st.state);
+
+  if (!colorize) {
+    return std::string(label);
+  }
+
+  return std::string(cli_state_color(st)) + std::string(label) + std::string(kCliAnsiReset);
 }
 
 static std::string cli_format_restarts_cell(const Launcher::UnitStatus& st) {
@@ -1191,7 +1198,7 @@ static std::string cli_process_line(const CliProcessRow& row, int64_t launcher_p
   const auto units = launcher_join_strings(row.units);
   const size_t remaining = cols > line.size() ? cols - line.size() : 0U;
   line += cli_highlight_match(interactive ? cli_clip_plain(units, remaining) : cli_sanitize_text(units), lower_filter,
-                              !selected);
+                              selected);
   return line;
 }
 
@@ -1449,7 +1456,6 @@ static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, const 
   const bool over = budget_us > 0U && step_us > budget_us;
   const size_t name_w = columns.name;
   std::string line = interactive ? "" : "  ";
-  line += cli_pad_right(cli_highlight_match(cli_clip_plain(cfg.name, name_w - 1U), lower_filter, !selected), name_w);
   std::string state;
 
   if (!st.affinity_applied) {
@@ -1473,9 +1479,17 @@ static std::string cli_scheduler_row(const Launcher::SchedulerDiag& diag, const 
     state = st.stepping ? "stepping" : activity;
   }
 
+  const auto state_color = warn ? kCliAnsiYellow : kCliAnsiGreen;
+  const auto color = over ? kCliAnsiRed : state_color;
+
+  if (colorize && selected) {
+    line += color;
+  }
+
+  line += cli_pad_right(cli_highlight_match(cli_clip_plain(cfg.name, name_w - 1U), lower_filter, selected), name_w);
+
   if (colorize && !selected) {
-    const auto color = warn ? kCliAnsiYellow : kCliAnsiGreen;
-    line += over ? kCliAnsiRed : color;
+    line += color;
   }
 
   line += cli_pad_right(state, 15U);
@@ -2224,7 +2238,13 @@ static void cli_append_tui_ansi_line(std::string& frame, std::string_view line, 
     cli_append_clipped_ansi(frame, line, cols);
   } else {
     frame += style;
-    frame += cli_pad_right(cli_clip_plain(line, cols), cols);
+
+    if (style == kCliAnsiSelectRow) {
+      cli_append_clipped_ansi(frame, line, cols, true);
+    } else {
+      frame += cli_pad_right(cli_clip_plain(line, cols), cols);
+    }
+
     frame += kCliAnsiReset;
   }
 
@@ -2301,8 +2321,13 @@ static size_t cli_append_tui_unit_table(std::string& frame, const std::vector<co
   for (int i = start_idx; i < end_idx; ++i) {
     const auto& st = *unit_rows[static_cast<size_t>(i)];
     const bool selected = (i == selected_idx);
-    const std::string unit_cell = cli_highlight_match(cli_clip_plain(st.name, w_unit - 2U), lower_filter, !selected);
+    const std::string unit_cell = cli_highlight_match(cli_clip_plain(st.name, w_unit - 2U), lower_filter, selected);
     std::string line = cli_pad_right(unit_cell, w_unit);
+
+    if (selected) {
+      line.insert(0U, cli_state_color(st));
+    }
+
     line += cli_pad_right(cli_format_state_label(st, !selected), 12U);
 
     if (!narrow) {
@@ -2310,8 +2335,8 @@ static size_t cli_append_tui_unit_table(std::string& frame, const std::vector<co
     }
 
     if (w_grp > 0U) {
-      const std::string grp_cell = cli_highlight_match(cli_clip_plain(st.group.empty() ? "-" : st.group, w_grp - 2U),
-                                                       lower_filter, !selected && !st.group.empty());
+      const auto grp_cell =
+          st.group.empty() ? "-" : cli_highlight_match(cli_clip_plain(st.group, w_grp - 2U), lower_filter, selected);
       line += cli_pad_right(grp_cell, w_grp);
     }
 
@@ -2387,7 +2412,7 @@ static size_t cli_append_tui_group_table(std::string& frame, const std::vector<C
                                 (g.counts.failed > 0U ? (", " + std::to_string(g.counts.failed) + " fail") : "") +
                                 (g.counts.backoff > 0U ? (", " + std::to_string(g.counts.backoff) + " backoff") : "") +
                                 (g.counts.standby > 0U ? (", " + std::to_string(g.counts.standby) + " standby") : "");
-    const std::string grp_cell = cli_highlight_match(cli_clip_plain(g.name, w_grp - 2U), lower_filter, !selected);
+    const std::string grp_cell = cli_highlight_match(cli_clip_plain(g.name, w_grp - 2U), lower_filter, selected);
 
     std::string line = cli_pad_right(grp_cell, w_grp);
     line += cli_pad_right(cli_clip_plain(summary, w_summary - 2U), w_summary);

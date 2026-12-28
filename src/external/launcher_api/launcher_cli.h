@@ -49,7 +49,7 @@ static constexpr uint32_t kCliRecentEventCount = 5U;
 [[maybe_unused]] static constexpr std::string_view kCliAnsiRed = "\033[31m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiCyan = "\033[36m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiHeaderBar = "\033[44;97;1m";
-[[maybe_unused]] static constexpr std::string_view kCliAnsiSelectRow = "\033[47;30;1m";
+[[maybe_unused]] static constexpr std::string_view kCliAnsiSelectRow = "\033[7;1m";
 [[maybe_unused]] static constexpr std::string_view kCliAnsiModal = "\033[44;1;37m";
 
 class CliProgressGuard final {
