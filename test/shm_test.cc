@@ -444,9 +444,7 @@ TEST_SUITE("shm-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 1s));
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
@@ -1294,10 +1292,8 @@ TEST_SUITE("shm-pubsub") {
       w.join();
     }
 
-    std::this_thread::sleep_for(300ms);
-
     for (int s = 0; s < kSubs; ++s) {
-      CHECK(counts[s].load() >= kPubs * kMsgsPerPub);
+      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 1s));
     }
   }
 
@@ -1351,10 +1347,8 @@ TEST_SUITE("shm-pubsub") {
       writer.join();
     }
 
-    std::this_thread::sleep_for(300ms);
-
     CHECK(published.load(std::memory_order_relaxed) == kPubs * kMsgsPerPub);
-    CHECK(received.load(std::memory_order_relaxed) > 0);
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) > 0; }, 1s));
   }
 
   TEST_CASE("subscriber created before publisher receives messages") {
@@ -1380,9 +1374,7 @@ TEST_SUITE("shm-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 5);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 1s));
   }
 
   TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
@@ -1408,9 +1400,7 @@ TEST_SUITE("shm-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 3);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 1s));
   }
 
   TEST_CASE("large payload round trips correctly") {
@@ -1497,10 +1487,10 @@ TEST_SUITE("shm-pubsub") {
       return;
     }
 
+    std::atomic<int> count{0};
     Publisher<int> pub(ShmTransport("shm/qos/depth1/pub1", "data", 0, 1));
     Subscriber<int> sub("shm://shm/qos/depth1/pub1?event=data");
 
-    std::atomic<int> count{0};
     sub.listen([&](const int& v) {
       (void)v;
 
@@ -1513,9 +1503,7 @@ TEST_SUITE("shm-pubsub") {
       pub.publish(i, true);
     }
 
-    std::this_thread::sleep_for(300ms);
-
-    CHECK(count.load() >= 1);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
   }
 
   TEST_CASE("qos depth 100 retains more messages") {
@@ -1523,10 +1511,10 @@ TEST_SUITE("shm-pubsub") {
       return;
     }
 
+    std::atomic<int> count{0};
     Publisher<int> pub(ShmTransport("shm/qos/depth100/pub1", "data", 0, 100));
     Subscriber<int> sub("shm://shm/qos/depth100/pub1?event=data");
 
-    std::atomic<int> count{0};
     sub.listen([&](const int& v) {
       (void)v;
 
@@ -1540,9 +1528,7 @@ TEST_SUITE("shm-pubsub") {
       std::this_thread::sleep_for(10ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 1s));
   }
 }
 

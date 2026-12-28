@@ -371,9 +371,7 @@ TEST_SUITE("zenoh-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(30ms);
-
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 3s));
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
@@ -402,10 +400,7 @@ TEST_SUITE("zenoh-pubsub") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(30ms);
-
-    CHECK(count1.load() >= 3);
-    CHECK(count2.load() >= 3);
+    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 3s));
   }
 
   TEST_CASE("force publish succeeds without subscribers") {
@@ -433,12 +428,10 @@ TEST_SUITE("zenoh-pubsub") {
       Subscriber<Bytes> sub("zenoh://zenoh/evt/detect1?event=data");
       sub.listen([](const Bytes& d) { (void)d; });
 
-      std::this_thread::sleep_for(30ms);
-      CHECK(pub.has_subscribers());
+      CHECK(pub.wait_for_subscribers(3s));
     }
 
-    std::this_thread::sleep_for(30ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, 3s));
   }
 
   TEST_CASE("dynamic data payload is delivered correctly") {
@@ -1213,10 +1206,8 @@ TEST_SUITE("zenoh-pubsub") {
       w.join();
     }
 
-    std::this_thread::sleep_for(100ms);
-
     for (int s = 0; s < kSubs; ++s) {
-      CHECK(counts[s].load() >= kPubs * kMsgsPerPub);
+      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 3s));
     }
   }
 
@@ -1267,9 +1258,7 @@ TEST_SUITE("zenoh-pubsub") {
       w.join();
     }
 
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count.load() >= kPubs * kMsgsPerPub);
+    CHECK(common_test::wait_until([&count] { return count.load() >= kPubs * kMsgsPerPub; }, 3s));
   }
 
   TEST_CASE("subscriber created before publisher receives messages") {
@@ -1291,9 +1280,7 @@ TEST_SUITE("zenoh-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count.load() >= 5);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 3s));
   }
 
   TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
@@ -1315,9 +1302,7 @@ TEST_SUITE("zenoh-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count.load() >= 3);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 3s));
   }
 
   TEST_CASE("large payload round trips correctly") {

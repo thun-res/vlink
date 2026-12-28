@@ -766,8 +766,7 @@ TEST_SUITE("dds-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(30ms);
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, kDdsDiscoveryTimeout));
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
@@ -796,9 +795,7 @@ TEST_SUITE("dds-pubsub") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(30ms);
-    CHECK(count1.load() >= 3);
-    CHECK(count2.load() >= 3);
+    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, kDdsDiscoveryTimeout));
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
@@ -1528,9 +1525,8 @@ TEST_SUITE("dds-field") {
         std::this_thread::sleep_for(30ms);
       }
 
-      auto v = getter.get();
-      REQUIRE(v.has_value());
-      CHECK(*v == 50);
+      CHECK(
+          common_test::wait_until([&getter] { return getter.get() == std::optional<int>(50); }, kDdsDiscoveryTimeout));
     }
   }
 
@@ -1858,8 +1854,8 @@ TEST_SUITE("dds-pubsub") {
       th.join();
     }
 
-    std::this_thread::sleep_for(100ms);
-    CHECK(total.load() >= kPublishers * kPerPublisher);
+    CHECK(common_test::wait_until([&total] { return total.load() >= kPublishers * kPerPublisher; },
+                                  kDdsDiscoveryTimeout));
   }
 
   TEST_CASE("subscriber destroyed mid-flight does not crash publisher") {
@@ -1877,8 +1873,7 @@ TEST_SUITE("dds-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(50ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, kDdsDiscoveryTimeout));
 
     for (int i = 0; i < 3; ++i) {
       CHECK(pub.publish(i, true));

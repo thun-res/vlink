@@ -163,8 +163,7 @@ TEST_SUITE("ddsr-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, kDdsrDiscoveryTimeout));
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
@@ -193,9 +192,7 @@ TEST_SUITE("ddsr-pubsub") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(count1.load() >= 3);
-    CHECK(count2.load() >= 3);
+    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, kDdsrDiscoveryTimeout));
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
@@ -221,12 +218,10 @@ TEST_SUITE("ddsr-pubsub") {
     {
       Subscriber<Bytes> sub("ddsr://ddsr/evt/detect1");
       sub.listen([](const Bytes& d) { (void)d; });
-      std::this_thread::sleep_for(500ms);
-      CHECK(pub.has_subscribers());
+      CHECK(pub.wait_for_subscribers(kDdsrDiscoveryTimeout));
     }
 
-    std::this_thread::sleep_for(500ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, kDdsrDiscoveryTimeout));
   }
 }
 

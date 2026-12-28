@@ -397,9 +397,7 @@ TEST_SUITE("shm2-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 1s));
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
@@ -916,7 +914,7 @@ TEST_SUITE("shm2-field") {
       std::vector<uint8_t> raw_fill(1024, 0xAB);
       Bytes large_payload = Bytes::deep_copy(raw_fill.data(), raw_fill.size());
       setter.set(large_payload);
-      std::this_thread::sleep_for(300ms);
+      REQUIRE(getter.wait_for_value(1s));
 
       auto v = getter.get();
       REQUIRE(v.has_value());
@@ -1131,10 +1129,8 @@ TEST_SUITE("shm2-pubsub") {
       w.join();
     }
 
-    std::this_thread::sleep_for(300ms);
-
     for (int s = 0; s < kSubs; ++s) {
-      CHECK(counts[s].load() >= kPubs * kMsgsPerPub);
+      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 1s));
     }
   }
 
@@ -1157,9 +1153,7 @@ TEST_SUITE("shm2-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 5);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 1s));
   }
 
   TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
@@ -1181,9 +1175,7 @@ TEST_SUITE("shm2-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 3);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 1s));
   }
 
   TEST_CASE("large payload round trips correctly") {
@@ -1256,35 +1248,22 @@ TEST_SUITE("shm2-pubsub") {
   }
 
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
-    std::atomic<int> count{0};
+    std::atomic<int> received{0};
     Publisher<int> pub(Shm2Transport("shm2/resub/round1", "data", 0, 0, 0, 0, 128));
 
     {
       Subscriber<int> sub1("shm2://shm2/resub/round1?event=data");
-      sub1.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
+      sub1.listen([&received](const int& v) { received.store(v, std::memory_order_relaxed); });
       CHECK(pub.wait_for_subscribers(1s));
       pub.publish(1);
-      std::this_thread::sleep_for(200ms);
+      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 1; }, 1s));
     }
 
-    int after_first = count.load();
-    CHECK(after_first >= 1);
-
     Subscriber<int> sub2("shm2://shm2/resub/round1?event=data");
-    sub2.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
+    sub2.listen([&received](const int& v) { received.store(v, std::memory_order_relaxed); });
     CHECK(pub.wait_for_subscribers(1s));
     pub.publish(2);
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() > after_first);
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 2; }, 1s));
   }
 }
 

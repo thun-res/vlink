@@ -494,9 +494,7 @@ TEST_SUITE("mqtt-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 3s));
   }
 
   TEST_CASE("multiple subscribers each receive all messages") {
@@ -527,10 +525,7 @@ TEST_SUITE("mqtt-pubsub") {
       std::this_thread::sleep_for(50ms);
     }
 
-    std::this_thread::sleep_for(100ms);
-
-    CHECK(count1.load() >= 3);
-    CHECK(count2.load() >= 3);
+    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 3s));
   }
 
   TEST_CASE("force publish succeeds without subscribers") {
@@ -928,10 +923,8 @@ TEST_SUITE("mqtt-pubsub") {
       w.join();
     }
 
-    std::this_thread::sleep_for(300ms);
-
     for (int s = 0; s < kSubs; ++s) {
-      CHECK(counts[s].load() >= kPubs * kMsgsPerPub);
+      CHECK(common_test::wait_until([&] { return counts[s].load() >= kPubs * kMsgsPerPub; }, 3s));
     }
   }
 
@@ -956,9 +949,7 @@ TEST_SUITE("mqtt-pubsub") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 5);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 3s));
   }
 
   TEST_CASE("publisher destroyed mid flight does not crash subscriber") {
@@ -982,9 +973,7 @@ TEST_SUITE("mqtt-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 3);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 3s));
   }
 
   TEST_CASE("large payload round trips correctly") {
@@ -1602,35 +1591,22 @@ TEST_SUITE("mqtt-pubsub") {
   TEST_CASE("re-subscription after unlisten receives fresh messages") {
     MQTT_REQUIRE_BROKER();
 
-    std::atomic<int> count{0};
+    std::atomic<int> received{0};
     Publisher<int> pub(MqttTransport("mqtt/resub/round1", "data"));
 
     {
       Subscriber<int> sub1("mqtt://mqtt/resub/round1?event=data");
-      sub1.listen([&](const int& v) {
-        (void)v;
-
-        count.fetch_add(1, std::memory_order_relaxed);
-      });
+      sub1.listen([&received](const int& v) { received.store(v, std::memory_order_relaxed); });
       CHECK(pub.wait_for_subscribers(1s));
       pub.publish(1);
-      std::this_thread::sleep_for(200ms);
+      CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 1; }, 3s));
     }
 
-    int after_first = count.load();
-    CHECK(after_first >= 1);
-
     Subscriber<int> sub2("mqtt://mqtt/resub/round1?event=data");
-    sub2.listen([&](const int& v) {
-      (void)v;
-
-      count.fetch_add(1, std::memory_order_relaxed);
-    });
+    sub2.listen([&received](const int& v) { received.store(v, std::memory_order_relaxed); });
     CHECK(pub.wait_for_subscribers(1s));
     pub.publish(2);
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() > after_first);
+    CHECK(common_test::wait_until([&received] { return received.load(std::memory_order_relaxed) == 2; }, 3s));
   }
 }
 
@@ -1654,9 +1630,7 @@ TEST_SUITE("mqtt-qos") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 1);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 3s));
   }
 
   TEST_CASE("qos level 1 at least once delivers messages") {
@@ -1678,9 +1652,7 @@ TEST_SUITE("mqtt-qos") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(200ms);
-
-    CHECK(count.load() >= 5);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 5; }, 3s));
   }
 
   TEST_CASE("qos level 2 exactly once delivers messages") {

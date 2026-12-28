@@ -1581,13 +1581,13 @@ TEST_SUITE("intra-field") {
 
 TEST_SUITE("intra-qos") {
   TEST_CASE("latency and lost tracking is disabled for intra transport") {
+    std::atomic<int> count{0};
     Publisher<int> pub(IntraTransport("event_latency1", "", 0, "queue"));
     Subscriber<int> sub("intra://event_latency1");
 
     sub.set_latency_and_lost_enabled(true);
     CHECK(sub.is_latency_and_lost_enabled() == false);
 
-    std::atomic<int> count{0};
     sub.listen([&](const int& val) {
       (void)val;
 
@@ -1601,8 +1601,7 @@ TEST_SUITE("intra-qos") {
       std::this_thread::sleep_for(5ms);
     }
 
-    std::this_thread::sleep_for(20ms);
-    CHECK(count.load() > 0);
+    CHECK(common_test::wait_until([&count] { return count.load() > 0; }, 1s));
     CHECK(sub.get_latency() == 0);
     CHECK(sub.get_lost().total == 0u);
 

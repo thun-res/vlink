@@ -442,12 +442,10 @@ TEST_SUITE("vsomeip-pubsub") {
       Subscriber<Bytes> sub("vsomeip://4102/1?groups=1&event=1");
       sub.listen([](const Bytes& d) { (void)d; });
 
-      std::this_thread::sleep_for(500ms);
-      CHECK(pub.has_subscribers());
+      CHECK(pub.wait_for_subscribers(3s));
     }
 
-    std::this_thread::sleep_for(500ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, 3s));
   }
 }
 
@@ -744,8 +742,7 @@ TEST_SUITE("vsomeip-method") {
     client.detect_connected([&](bool connected) { conn_flag.store(connected, std::memory_order_release); });
 
     CHECK(client.wait_for_connected(1s));
-    std::this_thread::sleep_for(200ms);
-    CHECK(conn_flag.load(std::memory_order_acquire));
+    CHECK(common_test::wait_until([&conn_flag] { return conn_flag.load(std::memory_order_acquire); }, 3s));
   }
 }
 
@@ -906,8 +903,7 @@ TEST_SUITE("vsomeip-field") {
         std::this_thread::sleep_for(50ms);
       }
 
-      std::this_thread::sleep_for(200ms);
-      CHECK(update_count.load() >= 5);
+      CHECK(common_test::wait_until([&update_count] { return update_count.load() >= 5; }, 3s));
 
       auto v = getter.get();
       REQUIRE(v.has_value());
@@ -995,8 +991,7 @@ TEST_SUITE("vsomeip-pubsub") {
       th.join();
     }
 
-    std::this_thread::sleep_for(500ms);
-    CHECK(total.load() >= kThreads * kPerThread);
+    CHECK(common_test::wait_until([&total] { return total.load() >= kThreads * kPerThread; }, 3s));
   }
 
   TEST_CASE("subscriber destroyed mid-flight does not crash publisher") {
@@ -1014,8 +1009,7 @@ TEST_SUITE("vsomeip-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(500ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, 3s));
 
     for (int i = 0; i < 3; ++i) {
       CHECK(pub.publish(i, true));

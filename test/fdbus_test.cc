@@ -202,8 +202,7 @@ TEST_SUITE("fdbus-pubsub") {
       std::this_thread::sleep_for(20ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(count.load() >= 10);
+    CHECK(common_test::wait_until([&count] { return count.load() >= 10; }, 5s));
   }
 
   TEST_CASE("multiple subscribers each receive every published message") {
@@ -236,9 +235,7 @@ TEST_SUITE("fdbus-pubsub") {
       std::this_thread::sleep_for(30ms);
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(count1.load() >= 3);
-    CHECK(count2.load() >= 3);
+    CHECK(common_test::wait_until([&] { return count1.load() >= 3 && count2.load() >= 3; }, 5s));
   }
 
   TEST_CASE("force publish succeeds without any subscriber") {
@@ -272,12 +269,10 @@ TEST_SUITE("fdbus-pubsub") {
     {
       Subscriber<Bytes> sub("fdbus://fdbus_evt_detect1?event=detect");
       sub.listen([](const Bytes& d) { (void)d; });
-      std::this_thread::sleep_for(500ms);
-      CHECK(pub.has_subscribers());
+      CHECK(pub.wait_for_subscribers(5s));
     }
 
-    std::this_thread::sleep_for(500ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, 5s));
   }
 
   TEST_CASE("only the last local subscriber removes its event from the shared session") {
@@ -785,8 +780,7 @@ TEST_SUITE("fdbus-pubsub") {
       th.join();
     }
 
-    std::this_thread::sleep_for(300ms);
-    CHECK(total.load() >= kThreads * kPerThread);
+    CHECK(common_test::wait_until([&total] { return total.load() >= kThreads * kPerThread; }, 5s));
   }
 
   TEST_CASE("subscriber destroyed mid-flight does not crash publisher") {
@@ -808,8 +802,7 @@ TEST_SUITE("fdbus-pubsub") {
       }
     }
 
-    std::this_thread::sleep_for(500ms);
-    CHECK(!pub.has_subscribers());
+    CHECK(common_test::wait_until([&pub] { return !pub.has_subscribers(); }, 5s));
 
     for (int i = 0; i < 3; ++i) {
       CHECK(pub.publish(i, true));
