@@ -174,7 +174,7 @@ void InfoDialog::show_information(const vlink::BagReader::Info& info) {
   size_t max_count_type_size = 7;
   size_t max_size_type_size = 7;
   size_t max_freq_type_size = 7;
-  size_t max_loss_type_size = 6;
+  size_t max_loss_type_size = 7;
   size_t max_url_size = 10;
 
   for (const auto& meta : info.url_metas) {
@@ -193,9 +193,7 @@ void InfoDialog::show_information(const vlink::BagReader::Info& info) {
     max_freq_type_size = std::max(max_freq_type_size, freq_str.size());
 
     if (meta.loss > 0 && meta.loss < 0.0001) {
-      max_loss_type_size = std::max(max_loss_type_size, std::string("00.0000%").size());
-    } else {
-      max_loss_type_size = std::max(max_loss_type_size, std::string("00.00%").size());
+      max_loss_type_size = 9;
     }
 
     max_url_size = std::max(max_url_size, meta.url.size());
@@ -262,7 +260,9 @@ void InfoDialog::show_information(const vlink::BagReader::Info& info) {
       ss << std::string(std::max(static_cast<int>(max_freq_type_size) - static_cast<int>(freq_str.size()) + 2, 2), ' ');
     }
 
-    if (max_loss_type_size > 6) {
+    if (meta.loss == -1.0) {
+      loss_str = "-";
+    } else if (max_loss_type_size > 7) {
       loss_str = vlink::Helpers::double_to_string(meta.loss * 100, 4) + "%";
     } else {
       loss_str = vlink::Helpers::double_to_string(meta.loss * 100, 2) + "%";

@@ -753,13 +753,14 @@ void RecordDialog::update_status() {
 void RecordDialog::set_record_loss() {
   std::lock_guard select_lock(select_mtx_);
 
-  if (!recorder_ || window_->proxy_->get_current_config().direct) {
+  if (!recorder_) {
     return;
   }
 
   for (const auto& url : url_set) {
-    const auto info = loss_map_[url].get_info();
-    recorder_->set_url_loss(url, info.total ? static_cast<double>(info.lost) / info.total : 0.0);
+    const auto iter = loss_map_.find(url);
+    const auto info = iter != loss_map_.end() ? iter->second.get_info() : vlink::SampleLostInfo{};
+    recorder_->set_url_loss(url, info.total ? static_cast<double>(info.lost) / info.total : -1.0);
   }
 }
 

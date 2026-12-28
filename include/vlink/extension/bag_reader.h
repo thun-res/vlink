@@ -158,7 +158,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
       size_t count{0};                                     ///< Number of recorded messages.
       size_t size{0};                                      ///< Total uncompressed payload bytes.
       double freq{0};                                      ///< Average publication frequency in Hertz.
-      double loss{0};                                      ///< Declared loss ratio in the range [0, 1].
+      double loss{0};                                      ///< Declared loss ratio in [0, 1], or -1 when unknown.
 
       /**
        * @brief Defines a stable ordering between two URL metadata entries.
