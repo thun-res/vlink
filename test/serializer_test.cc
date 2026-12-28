@@ -2498,6 +2498,12 @@ TEST_SUITE("ser-string") {
     for (size_t i = 0; i < values.size(); ++i) {
       REQUIRE(Serializer::deserialize(serialized[i], result));
       CHECK_EQ(result, values[i]);
+
+      auto* storage = serialized[i].data();
+      const std::string replacement(values[i].size(), 'y');
+      REQUIRE(Serializer::serialize(replacement, serialized[i]));
+      CHECK_EQ(serialized[i].data(), storage);
+      CHECK_EQ(serialized[i].to_string_view(), replacement);
     }
 
     CHECK_EQ(Serializer::get_serialized_type<std::string>(), "string");
