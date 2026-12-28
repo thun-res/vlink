@@ -401,7 +401,7 @@ class SecurityClient : public Client<ReqT, RespT, SecurityType::kWithSecurity> {
    */
   // NOLINTNEXTLINE(modernize-use-constraints)
   template <typename TransportT, typename SecurityConfigT = Security::Config,
-            typename = std::enable_if_t<std::is_base_of_v<Transport, TransportT>>>
+            typename = std::enable_if_t<std::is_base_of_v<Transport, TransportT>>>  // NOLINT(modernize-use-constraints)
   explicit SecurityClient(const TransportT& transport, SecurityConfigT&& sec_cfg = {},
                           InitType type = InitType::kWithInit);
 
