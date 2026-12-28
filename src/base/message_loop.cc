@@ -1928,6 +1928,7 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
   int64_t remain_loop_count = 0;
   int64_t interval_time = 0;
   uint64_t processed_invoke_count = 0;
+  uint64_t current_time = 0;
   int64_t next_deadline_ns = -1;
 
   const auto max_tp_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1962,7 +1963,9 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
     const uint32_t interval = timer->get_interval();
     interval_time = interval == 0 ? Timer::kMinInterval : static_cast<uint64_t>(interval) * 1000'000U;
 
-    const uint64_t current_time = get_current_nano_time();
+    if (current_time == 0U) {
+      current_time = get_current_nano_time();
+    }
 
     if VUNLIKELY (current_time < start_time) {
       // LCOV_EXCL_START GCOVR_EXCL_START
@@ -1982,6 +1985,7 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
     remain_loop_count = invoke_count - processed_invoke_count;
 
     if (remain_loop_count > 0) {
+      current_time = 0;
       next_deadline_ns = 0;
       bool has_erase = false;
       bool capacity_blocked = false;
