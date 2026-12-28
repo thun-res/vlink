@@ -106,6 +106,8 @@ class IntraNode final : public AbstractObject<IntraID>, public std::enable_share
 
   static void notify_disconnect(NodeImpl*, const NodeImpl::ConnectCallback& callback);
 
+  std::atomic_size_t attached_receivers{0U};
+
   bool update_subscriber_state() noexcept {
     std::lock_guard lock(object_mutex());
     const bool active = !msg_map_is_empty() || !intra_msg_map_is_empty();

@@ -44,6 +44,7 @@ void IntraSubscriberImpl::init() {
   object_ =
       factory.get_object<Object>({kImplType, transport_.address, transport_.pipeline, type_, transport_.hash_code});
   object_->add_impl(this);
+  set_loop_counter(&object_->attached_receivers);
 }
 
 void IntraSubscriberImpl::deinit() {
@@ -51,6 +52,7 @@ void IntraSubscriberImpl::deinit() {
 
   if (object_) {
     object_->remove_impl(this);
+    set_loop_counter(nullptr);
     object_->update_subscriber_state();
 
     if (was_listened && !object_->has_subscribers()) {

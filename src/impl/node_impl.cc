@@ -140,6 +140,7 @@ struct NodeImpl::LoopGate final {
   ConditionVariable cv;
   std::atomic<MessageLoop*> message_loop{nullptr};
   std::shared_ptr<Attachment> attachment;
+  std::atomic_size_t* counter{nullptr};
 };
 
 // NodeImplHelper
@@ -255,6 +256,11 @@ bool NodeImpl::attach(class MessageLoop* message_loop) {
 
   next_attachment->counted = true;
   g_attached_loop_count.fetch_add(1U, std::memory_order_release);
+
+  if (gate.counter) {
+    gate.counter->fetch_add(1U, std::memory_order_release);
+  }
+
   gate.attachment = std::move(next_attachment);
   gate.message_loop.store(message_loop, std::memory_order_release);
 
@@ -676,6 +682,10 @@ bool NodeImpl::detach_impl(SyncCallback&& on_detach) {
     attachment = std::move(gate.attachment);
     prev = attachment->state.fetch_or(Attachment::kDetachingBit, std::memory_order_acq_rel);
     gate.message_loop.store(nullptr, std::memory_order_release);
+
+    if (gate.counter) {
+      gate.counter->fetch_sub(1U, std::memory_order_release);
+    }
   }
 
   {
@@ -705,6 +715,23 @@ bool NodeImpl::detach_impl(SyncCallback&& on_detach) {
   }
 
   return true;
+}
+
+void NodeImpl::set_loop_counter(std::atomic_size_t* counter) {
+  auto& gate = *helper_->loop_gate;
+  std::lock_guard lock(gate.mtx);
+
+  if (gate.attachment) {
+    if (gate.counter) {
+      gate.counter->fetch_sub(1U, std::memory_order_release);
+    }
+
+    if (counter) {
+      counter->fetch_add(1U, std::memory_order_release);
+    }
+  }
+
+  gate.counter = counter;
 }
 
 bool NodeImpl::defer_connection_update() {

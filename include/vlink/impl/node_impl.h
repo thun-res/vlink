@@ -721,6 +721,8 @@ class VLINK_EXPORT NodeImpl {
 
   bool detach_impl(SyncCallback&& on_detach);
 
+  void set_loop_counter(std::atomic_size_t* counter);
+
   [[nodiscard]] bool defer_connection_update();
 
   [[nodiscard]] int32_t get_network_priority() const;

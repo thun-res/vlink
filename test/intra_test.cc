@@ -525,17 +525,22 @@ TEST_SUITE("intra-pubsub") {
     auto release_future = release_blocker.get_future().share();
     std::promise<void> blocker_started;
     auto blocker_started_future = blocker_started.get_future();
-    std::promise<void> blocker_done;
-    auto blocker_done_future = blocker_done.get_future();
+    std::promise<void> next_received;
+    auto next_received_future = next_received.get_future();
 
     Publisher<int> blocker_pub(IntraTransport("event_attached_bypass_blocker", "", 17, "queue"));
     Subscriber<int> blocker_sub(IntraTransport("event_attached_bypass_blocker", "", 17, "queue"));
 
-    REQUIRE(blocker_sub.listen([&](const int&) {
-      blocker_started.set_value();
-      release_future.wait();
-      blocker_done.set_value();
+    REQUIRE(blocker_sub.attach(&loop));
+    REQUIRE(blocker_sub.listen([&](const int& value) {
+      if (value == 1) {
+        blocker_started.set_value();
+        release_future.wait();
+      } else if (value == 3) {
+        next_received.set_value();
+      }
     }));
+    REQUIRE(blocker_sub.detach());
 
     Publisher<int> target_pub(IntraTransport("event_attached_bypass_target", "", 17, "queue"));
     Subscriber<int> target_sub(IntraTransport("event_attached_bypass_target", "", 17, "queue"), InitType::kWithoutInit);
@@ -555,12 +560,16 @@ TEST_SUITE("intra-pubsub") {
     REQUIRE(blocker_pub.publish(1));
     CHECK(blocker_started_future.wait_for(1s) == std::future_status::ready);
 
-    REQUIRE(target_pub.publish(2));
+    CHECK(target_pub.publish(2));
     const bool target_ready = target_received_future.wait_for(1s) == std::future_status::ready;
 
+    auto next = std::async(std::launch::async, [&blocker_pub] { return blocker_pub.publish(3); });
+    const bool queued = next.wait_for(1s) == std::future_status::ready;
     release_blocker.set_value();
 
-    CHECK(blocker_done_future.wait_for(1s) == std::future_status::ready);
+    CHECK(queued);
+    CHECK(next.get());
+    CHECK(next_received_future.wait_for(1s) == std::future_status::ready);
     CHECK(target_ready);
     CHECK(callback_on_loop.load(std::memory_order_acquire));
 
@@ -2417,6 +2426,24 @@ TEST_SUITE("intra-field") {
     setter.set(77);
     REQUIRE(common_test::wait_until([&last] { return last.load() == 77; }, 1s));
     CHECK(getter.get() == 77);
+  }
+
+  TEST_CASE("a queued getter receives the value on its attached loop") {
+    MessageLoop loop;
+    std::atomic<bool> on_loop{false};
+    Setter<int> setter("intra://field_attached");
+    Getter<int> getter("intra://field_attached", InitType::kWithoutInit);
+    REQUIRE(getter.attach(&loop));
+    REQUIRE(getter.init());
+    REQUIRE(getter.listen(
+        [&](int value) { on_loop.store(loop.is_in_same_thread() && value == 42, std::memory_order_relaxed); }));
+
+    setter.set(42);
+    CHECK_FALSE(getter.get().has_value());
+    REQUIRE(loop.spin_once(false));
+    CHECK(on_loop.load(std::memory_order_relaxed));
+    CHECK(getter.get() == 42);
+    CHECK(getter.detach());
   }
 
   TEST_CASE("getter retains CPU zero-copy payloads after delivery") {

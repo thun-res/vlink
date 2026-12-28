@@ -45,11 +45,13 @@ void IntraGetterImpl::init() {
       factory.get_object<Object>({kImplType, transport_.address, transport_.pipeline, type_, transport_.hash_code});
 
   object_->add_impl(this);
+  set_loop_counter(&object_->attached_receivers);
 }
 
 void IntraGetterImpl::deinit() {
   if (object_) {
     object_->remove_impl(this);
+    set_loop_counter(nullptr);
     object_->update_subscriber_state();
 
     if (!object_->has_subscribers()) {

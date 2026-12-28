@@ -273,15 +273,15 @@ template <typename DataT>
 bool IntraNode::publish_data(IntraType type, DataT&& data) {
   LoopRoute first_route{};
   std::vector<LoopRoute> other_routes;
-  bool delivered = false;
 
-  if VLIKELY (type == IntraType::kDirect && !NodeImpl::has_any_attached_loop()) {
-    auto direct_deliver = [&data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
+  if VLIKELY (type == IntraType::kDirect) {
+    bool delivered = false;
+    auto direct_deliver = [this, &data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
       if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
         return;
       }
 
-      if VUNLIKELY (NodeImpl::has_any_attached_loop()) {
+      if VUNLIKELY (attached_receivers.load(std::memory_order_acquire) != 0U) {
         auto* attached_loop = impl->get_message_loop();
 
         if (attached_loop != nullptr) {
@@ -309,10 +309,8 @@ bool IntraNode::publish_data(IntraType type, DataT&& data) {
     if VLIKELY (!first_route.loop) {
       return delivered;
     }
-  } else if VLIKELY (type == IntraType::kQueue && pipeline_ != nullptr && !NodeImpl::has_any_attached_loop()) {
-    first_route = {pipeline_, nullptr};
-  } else {
-    auto route = [this, &data, &first_route, &other_routes, &delivered](NodeImpl* impl, const auto& callback) {
+  } else if VUNLIKELY (attached_receivers.load(std::memory_order_acquire) != 0U) {
+    auto route = [this, &first_route, &other_routes](NodeImpl* impl, const auto&) {
       if VUNLIKELY (impl->has_suspend.load(std::memory_order_acquire)) {
         return;
       }
@@ -320,10 +318,7 @@ bool IntraNode::publish_data(IntraType type, DataT&& data) {
       auto* attached_loop = impl->get_message_loop();
       auto* loop = attached_loop ? attached_loop : pipeline_;
 
-      if (!loop) {
-        callback(data);
-        delivered = true;
-      } else if (!first_route.loop) {
+      if (!first_route.loop) {
         first_route = {loop, attached_loop ? impl->get_loop_gate() : nullptr};
       } else if (loop != first_route.loop &&
                  std::find(other_routes.begin(), other_routes.end(), loop) == other_routes.end()) {
@@ -339,10 +334,6 @@ bool IntraNode::publish_data(IntraType type, DataT&& data) {
   }
 
   if (!first_route.loop) {
-    if (delivered || type != IntraType::kQueue) {
-      return delivered;
-    }
-
     first_route = {pipeline_, nullptr};
   }
 
