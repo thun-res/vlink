@@ -111,19 +111,15 @@ TEST_SUITE("base-ConditionVariable") {
   TEST_CASE("wait_for returns no_timeout when notified before deadline") {
     ConditionVariable cv;
     std::mutex mtx;
-    bool ready = false;
+    std::unique_lock lock(mtx);
 
     std::thread producer([&]() {
-      std::this_thread::sleep_for(10ms);
-      {
-        std::lock_guard lock(mtx);
-        ready = true;
-      }
+      std::lock_guard guard(mtx);
       cv.notify_one();
     });
 
-    std::unique_lock lock(mtx);
     auto status = cv.wait_for(lock, 500ms);
+    lock.unlock();
 
     CHECK(status == std::cv_status::no_timeout);
     producer.join();
@@ -133,18 +129,16 @@ TEST_SUITE("base-ConditionVariable") {
     ConditionVariable cv;
     std::mutex mtx;
     bool flag = false;
+    std::unique_lock lock(mtx);
 
     std::thread producer([&]() {
-      std::this_thread::sleep_for(10ms);
-      {
-        std::lock_guard lock(mtx);
-        flag = true;
-      }
+      std::lock_guard guard(mtx);
+      flag = true;
       cv.notify_one();
     });
 
-    std::unique_lock lock(mtx);
     bool result = cv.wait_for(lock, 500ms, [&] { return flag; });
+    lock.unlock();
 
     CHECK(result);
     producer.join();
@@ -193,19 +187,17 @@ TEST_SUITE("base-ConditionVariable") {
     ConditionVariable cv;
     std::mutex mtx;
     bool flag = false;
+    std::unique_lock lock(mtx);
 
     std::thread producer([&]() {
-      std::this_thread::sleep_for(10ms);
-      {
-        std::lock_guard lock(mtx);
-        flag = true;
-      }
+      std::lock_guard guard(mtx);
+      flag = true;
       cv.notify_one();
     });
 
-    std::unique_lock lock(mtx);
     auto deadline = std::chrono::steady_clock::now() + 500ms;
     bool result = cv.wait_until(lock, deadline, [&] { return flag; });
+    lock.unlock();
 
     CHECK(result);
     producer.join();
@@ -219,11 +211,9 @@ TEST_SUITE("base-ConditionVariable") {
 
     std::thread producer([&]() {
       for (int i = 1; i <= kRounds; ++i) {
-        std::this_thread::sleep_for(5ms);
-        {
-          std::lock_guard lock(mtx);
-          value = i;
-        }
+        std::unique_lock lock(mtx);
+        cv.wait(lock, [&] { return value == 0; });
+        value = i;
         cv.notify_one();
       }
     });
@@ -232,6 +222,8 @@ TEST_SUITE("base-ConditionVariable") {
       std::unique_lock lock(mtx);
       cv.wait(lock, [&] { return value == expected; });
       CHECK_EQ(value, expected);
+      value = 0;
+      cv.notify_one();
     }
 
     producer.join();
@@ -325,18 +317,16 @@ TEST_SUITE("base-ConditionVariableAny") {
     ConditionVariableAny cva;
     std::mutex mtx;
     bool flag = false;
+    std::unique_lock lock(mtx);
 
     std::thread producer([&]() {
-      std::this_thread::sleep_for(10ms);
-      {
-        std::lock_guard lock(mtx);
-        flag = true;
-      }
+      std::lock_guard guard(mtx);
+      flag = true;
       cva.notify_one();
     });
 
-    std::unique_lock lock(mtx);
     bool result = cva.wait_for(lock, 500ms, [&] { return flag; });
+    lock.unlock();
 
     CHECK(result);
     producer.join();
@@ -376,19 +366,17 @@ TEST_SUITE("base-ConditionVariableAny") {
     ConditionVariableAny cva;
     std::mutex mtx;
     bool flag = false;
+    std::unique_lock lock(mtx);
 
     std::thread producer([&]() {
-      std::this_thread::sleep_for(10ms);
-      {
-        std::lock_guard lock(mtx);
-        flag = true;
-      }
+      std::lock_guard guard(mtx);
+      flag = true;
       cva.notify_one();
     });
 
-    std::unique_lock lock(mtx);
     auto deadline = std::chrono::steady_clock::now() + 500ms;
     bool result = cva.wait_until(lock, deadline, [&] { return flag; });
+    lock.unlock();
 
     CHECK(result);
     producer.join();
