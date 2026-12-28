@@ -104,12 +104,11 @@ TEST_SUITE("impl-AckManager") {
     AckManager mgr;
     auto req = mgr.create_request();
 
-    std::thread notifier([&mgr, &req]() {
-      std::this_thread::sleep_for(20ms);
-      mgr.notify(req);
+    std::thread notifier;
+    bool result = mgr.process(req, 2000, [&]() {
+      notifier = std::thread([&mgr, &req]() { mgr.notify(req); });
+      return true;
     });
-
-    bool result = mgr.process(req, 2000, []() { return true; });
     notifier.join();
 
     CHECK(result == true);
@@ -182,12 +181,11 @@ TEST_SUITE("impl-AckManager") {
     AckManager mgr;
     auto req = mgr.create_request();
 
-    std::thread notifier([&mgr, &req]() {
-      std::this_thread::sleep_for(30ms);
-      mgr.notify(req);
+    std::thread notifier;
+    bool result = mgr.process(req, -1, [&]() {
+      notifier = std::thread([&mgr, &req]() { mgr.notify(req); });
+      return true;
     });
-
-    bool result = mgr.process(req, -1, []() { return true; });
     notifier.join();
 
     CHECK(result == true);
@@ -270,13 +268,14 @@ TEST_SUITE("impl-AckManager") {
     bool first_ok = false;
     bool second_ok = false;
 
-    std::thread notifier([&]() {
-      std::this_thread::sleep_for(20ms);
-      first_ok = mgr.notify(req);
-      second_ok = mgr.notify(req);
+    std::thread notifier;
+    (void)mgr.process(req, 2000, [&]() {
+      notifier = std::thread([&]() {
+        first_ok = mgr.notify(req);
+        second_ok = mgr.notify(req);
+      });
+      return true;
     });
-
-    (void)mgr.process(req, 2000, []() { return true; });
     notifier.join();
 
     CHECK(first_ok == true);
@@ -432,21 +431,26 @@ TEST_SUITE("impl-AckManager") {
     auto old_req = mgr.create_request();
     std::atomic<bool> old_result{true};
 
-    std::thread waiter(
-        [&]() { old_result.store(mgr.process(old_req, 5000, []() { return true; }), std::memory_order_release); });
+    std::atomic<bool> pending{false};
+    std::thread waiter([&]() {
+      bool result = mgr.process(old_req, 5000, [&pending]() {
+        pending.store(true, std::memory_order_release);
+        return true;
+      });
+      old_result.store(result, std::memory_order_release);
+    });
 
-    std::this_thread::sleep_for(50ms);
+    CHECK(common_test::wait_until([&pending] { return pending.load(std::memory_order_acquire); }));
     mgr.clear();
     mgr.reset_interrupted();
 
     auto new_req = mgr.create_request();
 
-    std::thread notifier([&]() {
-      std::this_thread::sleep_for(20ms);
-      mgr.notify(new_req);
+    std::thread notifier;
+    bool new_result = mgr.process(new_req, 2000, [&]() {
+      notifier = std::thread([&mgr, &new_req]() { mgr.notify(new_req); });
+      return true;
     });
-
-    bool new_result = mgr.process(new_req, 2000, []() { return true; });
     waiter.join();
     notifier.join();
 
@@ -464,13 +468,17 @@ TEST_SUITE("impl-AckManager") {
       reqs.push_back(mgr.create_request());
     }
 
+    std::atomic<int> pending{0};
     std::atomic<int> success{0};
     std::vector<std::thread> waiters;
     waiters.reserve(kPairs);
 
     for (int i = 0; i < kPairs; ++i) {
-      waiters.emplace_back([&mgr, &reqs, i, &success]() {
-        bool ok = mgr.process(reqs[i], 3000, []() { return true; });
+      waiters.emplace_back([&mgr, &reqs, i, &pending, &success]() {
+        bool ok = mgr.process(reqs[i], 3000, [&pending]() {
+          ++pending;
+          return true;
+        });
 
         if (ok) {
           ++success;
@@ -478,7 +486,7 @@ TEST_SUITE("impl-AckManager") {
       });
     }
 
-    std::this_thread::sleep_for(30ms);
+    CHECK(common_test::wait_until([&pending] { return pending.load() == kPairs; }));
 
     for (int i = kPairs - 1; i >= 0; --i) {
       mgr.notify(reqs[i]);
