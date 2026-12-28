@@ -28,6 +28,7 @@
 #ifdef VLINK_SUPPORT_SHM2
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #ifndef _WIN32
 #include <csignal>
@@ -880,6 +881,19 @@ TEST_SUITE("shm2-field") {
       setter.set(Bytes{0x42});
 
       CHECK(common_test::wait_until([&notified] { return notified.load(std::memory_order_acquire); }, 5s));
+    }
+
+    SUBCASE("a late getter receives the POD as it was when set") {
+      using Payload = std::array<uint8_t, 256>;
+      const std::string topic = "shm2://shm2/fld/pod_snapshot?event=val#512";
+      Setter<Payload> setter(topic);
+      Payload value{42};
+      setter.set(value);
+      value.front() = 0;
+
+      Getter<Payload> getter(topic);
+      REQUIRE(getter.wait_for_value(3s));
+      CHECK(getter.get() == Payload{42});
     }
 
     SUBCASE("late getter receives cached value") {

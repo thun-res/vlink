@@ -2502,6 +2502,22 @@ TEST_SUITE("intra-field") {
     CHECK(getter.get() == Bytes{});
   }
 
+  TEST_CASE("late getter receives the last equal-sized string including embedded nulls") {
+    Setter<std::string> setter("intra://field_string_snapshot#direct");
+    std::string value(256, 'a');
+    setter.set(value);
+    value[1] = '\0';
+    value.back() = 'b';
+    setter.set(value);
+    const auto expected = value;
+    value.clear();
+
+    Getter<std::string> getter("intra://field_string_snapshot#direct");
+    CHECK(getter.get() == expected);
+    setter.set(value);
+    CHECK(getter.get() == value);
+  }
+
   TEST_CASE("a late getter sync keeps its entire byte frame across an equal-sized setter update") {
     const Bytes first(std::vector<uint8_t>(4096, 0x5A));
     const Bytes second(std::vector<uint8_t>(4096, 0xA5));

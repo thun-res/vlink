@@ -1084,6 +1084,18 @@ TEST_SUITE("shm-field") {
           5s));
     }
 
+    SUBCASE("a late getter receives the string as it was when set") {
+      const std::string topic = "shm://shm/fld/string_snapshot?event=val";
+      Setter<std::string> setter(topic);
+      std::string value(256, 'a');
+      setter.set(value);
+      value.back() = 'b';
+
+      Getter<std::string> getter(topic);
+      REQUIRE(getter.wait_for_value(3s));
+      CHECK(getter.get() == std::string(256, 'a'));
+    }
+
     SUBCASE("late getter receives cached value") {
       Setter<Bytes> setter(ShmTransport("shm/fld/late1", "val", 0, 0, 1));
       setter.set(Bytes{0xCA, 0xFE});
