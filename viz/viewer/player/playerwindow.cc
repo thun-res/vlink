@@ -58,7 +58,7 @@
 #include "./ui_playerwindow.h"
 #include "./waitwidget.h"
 
-static constexpr int64_t kDiscoveryTimeoutMs = 200;
+static constexpr int64_t kDiscoveryTimeoutMs = 250;
 static constexpr int64_t kNoSubscriberTimeoutMs = 500;
 
 [[nodiscard]] static bool url_uses_shm(const std::string& url) {
