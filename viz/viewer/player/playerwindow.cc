@@ -59,6 +59,7 @@
 #include "./waitwidget.h"
 
 static constexpr int64_t kDiscoveryTimeoutMs = 200;
+static constexpr int64_t kNoSubscriberTimeoutMs = 500;
 
 [[nodiscard]] static bool url_uses_shm(const std::string& url) {
   return vlink::Url::inspect_transport(url, "").scheme == "shm";
@@ -2046,7 +2047,7 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
   const auto rate = ui->doubleSpinBox_rate->value();
   const auto blank_ms =
       ui->toolButton_skip->isChecked() ? 0 : std::max<int64_t>(0, player_->get_info().blank_duration - begin_time);
-  const auto timeout_ms = static_cast<int64_t>(std::max(0.0, kDiscoveryTimeoutMs - blank_ms / rate));
+  const auto blank_delay_ms = blank_ms / rate;
 
   bool is_native_mode = ui->checkBox_native->isChecked();
   std::string native_ip = is_native_mode ? vlink::Utils::get_native_ip() : std::string();
@@ -2058,7 +2059,7 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
   std::weak_ptr<vlink::BagReader> weak_player = player_;
 
   player_->post_task([is_black_mode, is_native_mode, filter_list = std::move(filter_list),
-                      native_ip = std::move(native_ip), timeout_ms, weak_player, this]() {
+                      native_ip = std::move(native_ip), blank_delay_ms, weak_player, this]() {
     auto player = weak_player.lock();
 
     if (!player || quit_flag_) {
@@ -2136,6 +2137,12 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
         errors.append(QString::fromUtf8(e.what()));
       }
     }
+
+    const bool has_subscribers =
+        blank_delay_ms + discovery.get() < kNoSubscriberTimeoutMs &&
+        std::any_of(pub_map.begin(), pub_map.end(), [](const auto& entry) { return entry.second->has_subscribers(); });
+    const auto budget_ms = has_subscribers ? kDiscoveryTimeoutMs : kNoSubscriberTimeoutMs;
+    const auto timeout_ms = static_cast<int64_t>(std::max(0.0, budget_ms - blank_delay_ms));
 
     for (const auto& [url, pub] : pub_map) {
       const auto remaining = timeout_ms - discovery.get();

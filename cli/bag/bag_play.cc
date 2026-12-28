@@ -162,7 +162,7 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
   const auto blank_ms = skip_blank.load(std::memory_order_relaxed)
                             ? 0
                             : std::max<int64_t>(0, player->get_info().blank_duration - begin_time);
-  const auto timeout_ms = static_cast<int64_t>(std::max(0.0, kDiscoveryTimeoutMs - blank_ms / rate));
+  const auto blank_delay_ms = blank_ms / rate;
 
   vlink::ElapsedTimer discovery;
   discovery.start();
@@ -226,6 +226,12 @@ int bag_play(const std::string& path, const std::vector<std::string>& urls, cons
     has_quit = true;
     return -1;
   }
+
+  const bool has_subscribers =
+      blank_delay_ms + discovery.get() < kNoSubscriberTimeoutMs &&
+      std::any_of(pub_map.begin(), pub_map.end(), [](const auto& entry) { return entry.second->has_subscribers(); });
+  const auto budget_ms = has_subscribers ? kDiscoveryTimeoutMs : kNoSubscriberTimeoutMs;
+  const auto timeout_ms = static_cast<int64_t>(std::max(0.0, budget_ms - blank_delay_ms));
 
   for (const auto& [url, pub] : pub_map) {
     const auto remaining = timeout_ms - discovery.get();

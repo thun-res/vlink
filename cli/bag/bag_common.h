@@ -69,6 +69,7 @@ enum TimeMethod : uint8_t {
 
 [[maybe_unused]] static constexpr int kCollectInterval{1000};
 [[maybe_unused]] static constexpr int64_t kDiscoveryTimeoutMs{200};
+[[maybe_unused]] static constexpr int64_t kNoSubscriberTimeoutMs{500};
 [[maybe_unused]] static constexpr int64_t kDayMilliseconds{24 * 60 * 60 * 1000};
 
 extern std::atomic_bool has_intra_bind;
