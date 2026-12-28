@@ -178,11 +178,16 @@ PlayerWindow::PlayerWindow(const QString& bag_path, QWidget* parent) : QMainWind
   });
 
   connect(play_timer_, &QTimer::timeout, this, [this]() {
-    if (!player_) {
+    if (!player_ || !has_block_shm_.load(std::memory_order_relaxed)) {
       return;
     }
 
     play_timer_->stop();
+
+    if VUNLIKELY (quit_flag_.load(std::memory_order_relaxed)) {
+      close();
+      return;
+    }
 
     if (!has_played_ && player_->get_status() == vlink::BagReader::kStopped) {
       ui->toolButton_play->setEnabled(false);
@@ -508,17 +513,23 @@ void PlayerWindow::showEvent(QShowEvent* event) { QMainWindow::showEvent(event);
 void PlayerWindow::hideEvent(QHideEvent* event) { QMainWindow::hideEvent(event); }
 
 void PlayerWindow::closeEvent(QCloseEvent* event) {
-  if (proxy_process_.state() == QProcess::NotRunning) {
-    QMainWindow::closeEvent(event);
+  if (!quit_flag_.load(std::memory_order_relaxed) && proxy_process_.state() != QProcess::NotRunning &&
+      QMessageBox::question(this, tr("Close"), tr("Proxy is running, are you sure you want to close?")) !=
+          QMessageBox::Yes) {
+    event->ignore();
     return;
   }
 
-  if (QMessageBox::question(this, tr("Close"), tr("Proxy is running, are you sure you want to close?")) ==
-      QMessageBox::Yes) {
-    event->accept();
-  } else {
+  if (play_timer_->isActive() && player_ && player_->is_running() && !has_block_shm_.load(std::memory_order_relaxed)) {
+    if (!quit_flag_.exchange(true, std::memory_order_relaxed)) {
+      player_->quit();
+    }
+
     event->ignore();
+    return;
   }
+
+  QMainWindow::closeEvent(event);
 }
 
 void PlayerWindow::dragEnterEvent(QDragEnterEvent* event) {
@@ -1378,7 +1389,7 @@ void PlayerWindow::on_doubleSpinBox_rate_editingFinished() {
 }
 
 void PlayerWindow::ready_to_play(const QString& warn_string) {
-  if (!player_) {
+  if (!player_ || quit_flag_.load(std::memory_order_relaxed)) {
     return;
   }
 
@@ -1456,7 +1467,7 @@ void PlayerWindow::update_windows_title(bool show_percent) {
 }
 
 void PlayerWindow::update_timestamp(int64_t timestamp) {
-  if (!player_) {
+  if (!player_ || play_timer_->isActive()) {
     return;
   }
 
@@ -1854,7 +1865,13 @@ bool PlayerWindow::load_bag(const QString& path) {
   });
 
   player_->register_end_handler([this, generation]() {
-    if (quit_flag_ || player_generation_.load(std::memory_order_acquire) != generation) {
+    if (player_generation_.load(std::memory_order_acquire) != generation) {
+      return;
+    }
+
+    if VUNLIKELY (quit_flag_.load(std::memory_order_relaxed)) {
+      QMetaObject::invokeMethod(play_timer_, "stop", Qt::QueuedConnection);
+      QMetaObject::invokeMethod(this, "close", Qt::QueuedConnection);
       return;
     }
 
@@ -2054,7 +2071,7 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
 
   play_timer_->stop();
 
-  wait_widget_->start_wait();
+  wait_widget_->start_wait(0);
 
   std::weak_ptr<vlink::BagReader> weak_player = player_;
 
@@ -2062,7 +2079,7 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
                       native_ip = std::move(native_ip), blank_delay_ms, weak_player, this]() {
     auto player = weak_player.lock();
 
-    if (!player || quit_flag_) {
+    if VUNLIKELY (!player || quit_flag_.load(std::memory_order_relaxed)) {
       return;
     }
 
@@ -2098,6 +2115,10 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
     }
 
     for (const auto& [meta_idx, real_url] : resolved_urls) {
+      if VUNLIKELY (quit_flag_.load(std::memory_order_relaxed) || player->is_ready_to_quit()) {
+        return;
+      }
+
       const auto& url_meta = url_metas[meta_idx];
 
       if (url_uses_shm(real_url)) {
@@ -2144,17 +2165,23 @@ void PlayerWindow::start_playback(std::vector<std::string>&& filter_list, bool i
     const auto budget_ms = has_subscribers ? kDiscoveryTimeoutMs : kNoSubscriberTimeoutMs;
     const auto timeout_ms = static_cast<int64_t>(std::max(0.0, budget_ms - blank_delay_ms));
 
-    for (const auto& [url, pub] : pub_map) {
+    for (auto iter = pub_map.begin(); iter != pub_map.end();) {
+      if VUNLIKELY (quit_flag_.load(std::memory_order_relaxed) || player->is_ready_to_quit()) {
+        return;
+      }
+
       const auto remaining = timeout_ms - discovery.get();
 
       if (remaining <= 0) {
         break;
       }
 
-      pub->wait_for_subscribers(std::chrono::milliseconds(remaining));
+      if (iter->second->wait_for_subscribers(std::chrono::milliseconds(std::min<int64_t>(remaining, 20)))) {
+        ++iter;
+      }
     }
 
-    if (quit_flag_) {
+    if VUNLIKELY (quit_flag_.load(std::memory_order_relaxed) || player->is_ready_to_quit()) {
       return;
     }
 
