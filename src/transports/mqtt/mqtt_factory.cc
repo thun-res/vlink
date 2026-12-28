@@ -497,7 +497,7 @@ void MqttFactory::cleanup() {
       MQTTClient_destroy(&session->client);
     }
 
-    session->connected = false;
+    session->connected.store(false, std::memory_order_release);
     session->reconnect_attempts = 0U;
     session->dirty_topics.clear();
     session->pending_unsubscribes.clear();
@@ -980,13 +980,13 @@ MqttFactory::SessionPtr MqttFactory::get_or_create_session(const MqttSessionConf
 }
 
 bool MqttFactory::is_session_connected(const SessionPtr& session) {
-  if (!session) {
+  if VUNLIKELY (!session || !session->connected.load(std::memory_order_acquire)) {
     return false;
   }
 
   std::lock_guard session_lock(session->mtx);
 
-  return !session->closing && session->connected && session->client != nullptr &&
+  return !session->closing && session->connected.load(std::memory_order_relaxed) && session->client != nullptr &&
          MQTTClient_isConnected(session->client) != 0;
 }
 
@@ -1491,11 +1491,11 @@ bool MqttFactory::restore_subscriptions_locked(SessionEntry& session, bool only_
 }
 
 void MqttFactory::set_connection_state_locked(SessionEntry& session, bool connected) {
-  if (session.connected == connected) {
+  if (session.connected.load(std::memory_order_relaxed) == connected) {
     return;
   }
 
-  session.connected = connected;
+  session.connected.store(connected, std::memory_order_release);
   const uint64_t session_id = session.id;
   post_connection_task(message_loop_,
                        [this, session_id, connected]() { notify_connection_change(session_id, connected); });
@@ -1612,8 +1612,8 @@ void MqttFactory::handle_disconnect_event(const SessionPtr& session, const std::
       return;
     }
 
-    const bool was_healthy =
-        session->connected && session->dirty_topics.empty() && session->pending_unsubscribes.empty();
+    const bool was_healthy = session->connected.load(std::memory_order_relaxed) && session->dirty_topics.empty() &&
+                             session->pending_unsubscribes.empty();
     set_connection_state_locked(*session, false);
 
     if (session->config.reconnect.auto_reconnect && !session->ssl_unsupported) {

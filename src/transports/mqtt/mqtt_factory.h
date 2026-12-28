@@ -169,7 +169,7 @@ class MqttFactory final : public AbstractFactory<MqttID> {
     MQTTClient client{nullptr};
     std::unique_ptr<ClientContext> context;
     MqttSessionConfig config;
-    bool connected{false};
+    std::atomic_bool connected{false};
     uint32_t reconnect_attempts{0};
     uint64_t next_reconnect_ms{0};
     bool reconnect_exhausted{false};
