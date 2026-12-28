@@ -258,6 +258,21 @@ class VLINK_EXPORT TriggerRecorder : public MessageLoop {
   };
 
   /**
+   * @brief One URL's capture window before bag plugin processing, relative to the trigger.
+   */
+  struct CaptureInfo final {
+    int64_t pre_ms{0};       ///< Effective pre-trigger window in milliseconds.
+    int64_t post_ms{0};      ///< Effective post-trigger window in milliseconds.
+    int64_t frame_count{0};  ///< Frames in the captured window.
+    int64_t first_us{0};     ///< First frame offset in microseconds, valid for a nonempty window.
+    int64_t last_us{0};      ///< Last frame offset in microseconds, valid for a nonempty window.
+    int64_t max_gap_us{0};   ///< Largest adjacent frame interval, valid for at least two frames.
+  };
+
+  /** @brief Receives one selected URL and its capture statistics on the recorder loop. */
+  using CaptureCallback = MoveFunction<void(const std::string& url, const CaptureInfo& info)>;
+
+  /**
    * @brief Builds the recorder and acquires every fallible resource; the loop is not running yet.
    *
    * @details
@@ -302,6 +317,16 @@ class VLINK_EXPORT TriggerRecorder : public MessageLoop {
    * @return @c true when the dump was accepted and @p out_file was set.
    */
   bool dump(const TriggerParams& params, std::string& out_file);
+
+  /**
+   * @brief Requests a dump with per-URL statistics after successful close.
+   * @param params Per-trigger overrides.
+   * @param out_file Selected path on acceptance, cleared on rejection.
+   * @param callback Called once per selected URL, including empty windows. Arguments are borrowed
+   *        for the call. The callback must not block, throw or re-enter the recorder.
+   * @return @c true when the dump was accepted and enqueued.
+   */
+  bool dump(const TriggerParams& params, std::string& out_file, CaptureCallback&& callback);
 
   /**
    * @brief Reports whether a dump is currently in flight.

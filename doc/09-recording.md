@@ -460,6 +460,8 @@ int main() {
 
 **机制**　引擎经服务发现订阅总线上全部话题的原始 `Bytes`，为每个 URL 维护一个滚动的内存环形缓冲，仅保留最近一段历史（不落盘）。收到触发时，取触发点前 `pre` 毫秒加触发点后 `post` 毫秒窗口内的帧，在内存中按采集时刻（capture time，帧到达引擎的单调时刻）稳定排序后写入 bag 文件（`.vdb` 或 `.vcap`），并按保留上限对历史文件轮转。采集回调是热路径，运行在传输分发线程上，仅取 URL 级锁并对 payload 做一次拷贝，摊销为 O(1)。
 
+需要窗口统计时，C++ 可调用 `dump(params, out_file, callback)`。输出路径在任务入队前确定，受理失败时清空。文件成功关闭后，录制线程按本次选中的 URL 逐一回传 `CaptureInfo`，包含零帧话题。回调参数只在调用期间有效。普通 `dump()` 不收集这份统计。
+
 **两类插件（不可混淆）**　引擎通过两个不同接口、两个不同方法接受两类插件：
 
 - **bag 重排插件**（`BagPluginInterface`，仅经 `bind_bag_interface()` 绑定）位于落盘写入路径内部：其 `on_write()` 从每帧 payload 解析真实的**数据面时间**（data-plane time），并据此做滑窗重排后再持久化——与在线 `BagWriter` 的机制完全一致（见 [§9.12](#-912-多文件合并回放)）。`TriggerRecorder` 不接收插件库名或搜索目录，也不自行动态加载；宿主须先直接创建接口实例，或用 `Plugin` 加载共享库，再把所得 `shared_ptr<BagPluginInterface>` 绑定给 recorder，并保证其所需生命周期。**未绑定该接口时，引擎按采集时刻顺序落盘**，无需解析 payload。TriggerRecorder 自身的后台循环直接同步写入 bag；插件工作线程及 `flush()` 尾帧也绕过 `BagWriter` 任务队列，以免一次 dump 瞬间生成第二份排队窗口。

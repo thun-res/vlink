@@ -96,6 +96,7 @@ struct TriggerRecorder::DumpJob final {
   TriggerParams params;
   std::string path;
   std::vector<std::shared_ptr<UrlBuffer>> frozen_buffers;
+  CaptureCallback capture_callback;
 };
 
 // TriggerRecorder::Impl
@@ -201,13 +202,16 @@ bool TriggerRecorder::dump(const TriggerParams& params) {
   return dump(params, out_file);
 }
 
-bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
+bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) { return dump(params, out_file, {}); }
+
+bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file, CaptureCallback&& callback) {
   if VUNLIKELY (params.pre_ms > kMaxWindowMs || params.post_ms > kMaxWindowMs) {
     out_file.clear();
     VLOG_E("TriggerRecorder: trigger window exceeds the supported range");
     return false;
   }
 
+  std::shared_ptr<DumpJob> job;
   std::lock_guard lifecycle_lock(impl_->lifecycle_mtx);
 
   if VUNLIKELY (!impl_->running.load(std::memory_order_acquire) || impl_->dumping.load(std::memory_order_acquire)) {
@@ -215,8 +219,9 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
     return false;
   }
 
-  auto job = std::make_shared<DumpJob>();
+  job = std::make_shared<DumpJob>();
   job->params = params;
+  job->capture_callback = std::move(callback);
   const auto& request = job->params;
   out_file.clear();
 
@@ -235,6 +240,8 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
       job->path = impl_->config.dump_dir + "/" + base + "_" + std::to_string(suffix++) + file_suffix;
     }
   }
+
+  out_file = job->path;
 
   int64_t max_post = 0;
   const auto filter_list = Helpers::split_filters(request.filter_str);
@@ -287,13 +294,12 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file) {
 
   if VUNLIKELY (!ok) {
     // LCOV_EXCL_START GCOVR_EXCL_START
+    out_file.clear();
     finish_dump_locked(*job);
 
     return false;
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
   }
-
-  out_file = job->path;
 
   return true;
 }
@@ -712,6 +718,7 @@ std::shared_ptr<TriggerRecorder::UrlBuffer> TriggerRecorder::build_url_buffer(co
       return nullptr;
     }
 
+    url_buffer->last_lost = sub->get_lost();
     url_buffer->sub = std::move(sub);
 
     if VUNLIKELY (!url_buffer->sub->listen(
@@ -977,16 +984,27 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   streams.reserve(job.frozen_buffers.size());
   std::vector<LossInfo> losses;
   losses.reserve(job.frozen_buffers.size());
+  std::vector<CaptureInfo> captures(job.capture_callback ? job.frozen_buffers.size() : 0U);
   size_t snapshot_frame_count = 0U;
   int64_t min_capture = trigger_ts;
 
   // LCOV_EXCL_START GCOVR_EXCL_START
-  for (const auto& url_buffer : job.frozen_buffers) {
+  for (size_t i = 0U; i < job.frozen_buffers.size(); ++i) {
+    const auto& url_buffer = job.frozen_buffers[i];
     std::lock_guard ring_lock(url_buffer->mtx);
     SampleLostInfo current_lost = url_buffer->sub ? url_buffer->sub->get_lost() : url_buffer->final_lost;
-    const uint64_t delta_total = current_lost.total - url_buffer->last_lost.total;
-    const uint64_t delta_lost = current_lost.lost - url_buffer->last_lost.lost;
-    const double loss = delta_total > 0 ? static_cast<double>(delta_lost) / static_cast<double>(delta_total) : 0.0;
+    const auto& previous = url_buffer->last_lost;
+    double loss = -1.0;
+
+    if (current_lost.total > previous.total && current_lost.lost >= previous.lost) {
+      const auto total = current_lost.total - previous.total;
+      const auto lost = current_lost.lost - previous.lost;
+
+      if (lost <= total) {
+        loss = static_cast<double>(lost) / total;
+      }
+    }
+
     url_buffer->last_lost = current_lost;
 
     const int64_t pre = trigger_pre_us >= 0 ? std::min(trigger_pre_us, url_buffer->pre_us) : url_buffer->pre_us;
@@ -1002,21 +1020,42 @@ void TriggerRecorder::do_dump(DumpJob& job) {
         first, url_buffer->ring.end(), window_end,
         [](int64_t timestamp, const UrlBuffer::Entry& entry) { return timestamp < entry.capture_ts_us; });
 
-    StreamSlice slice;
+    const auto count = static_cast<size_t>(last - first);
+    CaptureInfo* capture = captures.empty() ? nullptr : &captures[i];
+    losses.push_back(LossInfo{url_buffer.get(), loss});
+
+    if (capture) {
+      capture->pre_ms = pre / 1000;
+      capture->post_ms = post / 1000;
+      capture->frame_count = static_cast<int64_t>(count);
+    }
+
+    if (count == 0U) {
+      continue;
+    }
+
+    min_capture = std::min(min_capture, first->capture_ts_us);
+    snapshot_frame_count += count;
+
+    auto& slice = streams.emplace_back();
     slice.source = url_buffer.get();
-    slice.entries.reserve(static_cast<size_t>(last - first));
+
+    if (!capture) {
+      slice.entries.assign(first, last);
+      continue;
+    }
+
+    auto previous_ts = first->capture_ts_us;
+    capture->first_us = previous_ts - trigger_ts;
+    slice.entries.reserve(count);
 
     for (; first != last; ++first) {
+      capture->max_gap_us = std::max(capture->max_gap_us, first->capture_ts_us - previous_ts);
+      previous_ts = first->capture_ts_us;
       slice.entries.push_back(*first);
     }
 
-    if (!slice.entries.empty()) {
-      min_capture = std::min(min_capture, slice.entries.front().capture_ts_us);
-      snapshot_frame_count += slice.entries.size();
-      streams.emplace_back(std::move(slice));
-    }
-
-    losses.push_back(LossInfo{url_buffer.get(), loss});
+    capture->last_us = previous_ts - trigger_ts;
   }
   // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
@@ -1226,7 +1265,12 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   std::vector<StreamSlice>().swap(streams);
 
   if (impl_->bag_plugin) {
-    writer->clear_bag_interface();
+    try {
+      writer->clear_bag_interface();
+    } catch (const std::exception& e) {
+      VLOG_E("TriggerRecorder: failed to flush bag plugin: ", e.what());
+      persistence_failed = true;
+    }
   }
 
   writer->close();
@@ -1253,6 +1297,10 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     result.success = true;
 
     trigger_plugin->on_dump_finished(result);
+  }
+
+  for (size_t i = 0U; i < captures.size(); ++i) {
+    job.capture_callback(job.frozen_buffers[i]->url, captures[i]);
   }
 
   VLOG_I("TriggerRecorder: dump finished -> ", path, " frames=", snapshot_frame_count, " bytes=", byte_count);

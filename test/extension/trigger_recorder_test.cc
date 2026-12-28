@@ -27,6 +27,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -37,6 +38,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "../common_test.h"
@@ -408,7 +410,9 @@ TEST_SUITE("extension-TriggerRecorder") {
       }
 
       REQUIRE_FALSE(timers.empty());
-      scheduling_rejected = !recorder.dump();
+      std::string path;
+      scheduling_rejected = !recorder.dump({}, path);
+      CHECK_EQ(path.empty(), scheduling_rejected);
 
       if (!scheduling_rejected) {
         timers.clear();
@@ -619,6 +623,8 @@ TEST_SUITE("extension-TriggerRecorder") {
       ScratchDir scratch("mixed-actions");
       const std::string event_url = "intra://__trigger_test_event__#direct";
       const std::string field_url = "intra://__trigger_test_field__#direct";
+      const std::string empty_url = "intra://__trigger_test_empty__#direct";
+      vlink::Publisher<vlink::Bytes> empty_pub(empty_url);
       vlink::Publisher<vlink::Bytes> event_pub(event_url);
       vlink::Subscriber<vlink::Bytes> event_observer(event_url);
       event_observer.mark_as_getter();
@@ -633,8 +639,12 @@ TEST_SUITE("extension-TriggerRecorder") {
       config.default_pre_ms = 4000;
       config.default_post_ms = 0;
       config.enable_compress = false;
-      config.whitelist = {event_url, field_url};
+      config.whitelist = {event_url, field_url, empty_url};
+      config.url_overrides[empty_url].only_back = true;
 
+      std::unordered_map<std::string, vlink::TriggerRecorder::CaptureInfo> captures;
+      vlink::TriggerRecorder::TriggerParams params;
+      std::string path;
       vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
 
       auto plugin = std::make_shared<RecordingTriggerPlugin>();
@@ -653,6 +663,7 @@ TEST_SUITE("extension-TriggerRecorder") {
         continue;
       }
 
+      REQUIRE(empty_pub.wait_for_subscribers(3s));
       REQUIRE(wait_until_ready(recorder));
 
       const vlink::Bytes event_payload{0x11, 0x22};
@@ -664,17 +675,25 @@ TEST_SUITE("extension-TriggerRecorder") {
         std::this_thread::sleep_for(5ms);
       }
 
-      vlink::TriggerRecorder::TriggerParams params;
       params.out_file = scratch.path + "/mixed" + std::string(suffix);
-      REQUIRE(recorder.dump(params));
+      params.pre_ms = 3000;
+      REQUIRE(recorder.dump(params, path, [&captures, &path, &params](const std::string& url, const auto& info) {
+        if (path == params.out_file) {
+          captures.emplace(url, info);
+        }
+      }));
       REQUIRE(wait_until_idle(recorder, 8000));
       recorder.quit();
       recorder.wait_for_quit();
 
+      CHECK_EQ(path, params.out_file);
+      REQUIRE_EQ(captures.size(), 3U);
+      CHECK_EQ(captures.at(empty_url).pre_ms, 0);
+      CHECK_EQ(captures.at(empty_url).frame_count, 0);
       CHECK_EQ(plugin->frames.load(), 6);
       CHECK_EQ(bag_plugin->writes.load(), suffix == ".vcap" ? 6 : 0);
       CHECK_EQ(bag_plugin->reads.load(), 0);
-      CHECK_EQ(plugin->last_result.url_count, 2);
+      CHECK_EQ(plugin->last_result.url_count, 3);
       std::vector<vlink::Frame> played;
       std::atomic<bool> finished{false};
       auto reader = vlink::BagReader::create(params.out_file);
@@ -723,6 +742,17 @@ TEST_SUITE("extension-TriggerRecorder") {
         if (index > 0) {
           CHECK_GE(captured.timestamp, played[index - 1].timestamp);
         }
+      }
+
+      for (size_t i = 0; i < 2U; ++i) {
+        const auto& capture = captures.at(played[i].url);
+        CHECK_EQ(capture.pre_ms, 3000);
+        CHECK_EQ(capture.post_ms, 0);
+        CHECK_EQ(capture.frame_count, 3);
+        CHECK_LE(capture.last_us, 0);
+        CHECK_EQ(capture.last_us - capture.first_us, played[i + 4].timestamp - played[i].timestamp);
+        CHECK_EQ(capture.max_gap_us, std::max(played[i + 2].timestamp - played[i].timestamp,
+                                              played[i + 4].timestamp - played[i + 2].timestamp));
       }
     }
   }
@@ -854,6 +884,8 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.overflow = vlink::TriggerRecorder::kDropNewest;
     config.whitelist = {url};
 
+    vlink::TriggerRecorder::CaptureInfo capture;
+    size_t callbacks = 0U;
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
     REQUIRE(recorder.async_run());
     REQUIRE(wait_until_ready(recorder));
@@ -885,11 +917,24 @@ TEST_SUITE("extension-TriggerRecorder") {
     const std::string out_second = scratch.path + "/second.vcap";
     vlink::TriggerRecorder::TriggerParams params_second;
     params_second.out_file = out_second;
-    REQUIRE(recorder.dump(params_second));
+    auto on_capture = [&capture, &callbacks](const std::string&, const auto& info) {
+      capture = info;
+      ++callbacks;
+    };
+    std::string path;
+    REQUIRE(recorder.dump(params_second, path, on_capture));
+    REQUIRE(wait_until_idle(recorder, 8000));
+    REQUIRE_EQ(callbacks, 1U);
+    CHECK_EQ(capture.frame_count, 1);
+    CHECK_EQ(capture.first_us, capture.last_us);
+
+    params_second.out_file = scratch.path + "/unsupported.ext";
+    REQUIRE(recorder.dump(params_second, path, on_capture));
     REQUIRE(wait_until_idle(recorder, 8000));
 
     recorder.quit();
     recorder.wait_for_quit();
+    CHECK_EQ(callbacks, 1U);
 
     auto read_tags = [](const std::string& path) {
       auto reader = vlink::BagReader::create(path);

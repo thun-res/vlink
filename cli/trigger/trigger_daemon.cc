@@ -492,6 +492,37 @@ static bool parse_config(const std::string& path, vlink::TriggerRecorder::Config
   return true;
 }
 
+static vlink::TriggerRecorder::CaptureCallback capture_logger() {
+  if (!VLINK_LOG_IS_WRITABLE(vlink::Logger::kInfo)) {
+    return {};
+  }
+
+  const int cols = vlink::Utils::get_terminal_size().first;
+  return [cols, first = true](const std::string& url, const vlink::TriggerRecorder::CaptureInfo& info) mutable {
+    const auto begin = info.frame_count > 0 ? std::to_string(info.first_us) : "-";
+    const auto end = info.frame_count > 0 ? std::to_string(info.last_us) : "-";
+    const auto span = info.frame_count > 0 ? std::to_string(info.last_us - info.first_us) : "-";
+    const auto gap = info.frame_count > 1 ? std::to_string(info.max_gap_us) : "-";
+
+    if (cols > 0 && cols < 128) {
+      VLOG_I("vlink-trigger: capture ", url, "\n  Pre (ms):     ", info.pre_ms, "\n  Post (ms):    ", info.post_ms,
+             "\n  Frames:       ", info.frame_count, "\n  First (us):   ", begin, "\n  Last (us):    ", end,
+             "\n  Span (us):    ", span, "\n  Max gap (us): ", gap);
+      return;
+    }
+
+    if (first) {
+      CLOG_I("%10s  %10s  %10s  %14s  %14s  %13s  %13s  %s", "[Pre ms]", "[Post ms]", "[Frames]", "[First us]",
+             "[Last us]", "[Span us]", "[Max gap us]", "[Url]");
+      first = false;
+    }
+
+    CLOG_I("%10jd  %10jd  %10jd  %14s  %14s  %13s  %13s  %s", static_cast<intmax_t>(info.pre_ms),
+           static_cast<intmax_t>(info.post_ms), static_cast<intmax_t>(info.frame_count), begin.c_str(), end.c_str(),
+           span.c_str(), gap.c_str(), url.c_str());
+  };
+}
+
 int run_daemon(const DaemonArguments& arguments) {
   vlink::TriggerRecorder::Config config;
   DaemonOptions options;
@@ -676,7 +707,7 @@ int run_daemon(const DaemonArguments& arguments) {
                  " blacklist=", params.blacklist.size());
 
           std::string accepted_out_file;
-          const bool ok = recorder->dump(params, accepted_out_file);
+          const bool ok = recorder->dump(params, accepted_out_file, capture_logger());
 
           resp["ok"] = ok;
 
