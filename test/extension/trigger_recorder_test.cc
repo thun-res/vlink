@@ -538,7 +538,8 @@ TEST_SUITE("extension-TriggerRecorder") {
 
   TEST_CASE("busy_skip_data ends when the writer closes before post-write hooks") {
     ScratchDir scratch("busy-finished-hook");
-    const std::string url = "intra://__trigger_test_busy_hook__";
+    const std::string url = "intra://__trigger_test_busy_hook__#direct";
+    const std::string sync_url = "intra://__trigger_test_busy_ready__";
     vlink::Publisher<vlink::Bytes> pub(url);
 
     vlink::TriggerRecorder::Config config;
@@ -548,10 +549,10 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.retention_guard_ms = 0;
     config.enable_compress = false;
     config.busy_skip_data = true;
-    config.whitelist = {url};
+    config.whitelist = {url, sync_url};
 
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
-    auto plugin = std::make_shared<PublishingTriggerPlugin>(&pub, PublishingTriggerPlugin::kOnFirstFinished, 20, 1);
+    auto plugin = std::make_shared<PublishingTriggerPlugin>(&pub, PublishingTriggerPlugin::kOnFirstFinished, 20);
     recorder.bind_trigger_interface(plugin);
     REQUIRE(recorder.async_run());
     REQUIRE(wait_until_ready(recorder));
@@ -561,12 +562,17 @@ TEST_SUITE("extension-TriggerRecorder") {
       return;
     }
 
+    vlink::Publisher<vlink::Bytes> sync_pub(sync_url);
+    REQUIRE(sync_pub.wait_for_subscribers(3s));
+
     vlink::TriggerRecorder::TriggerParams first;
+    first.whitelist = {url};
     first.out_file = scratch.path + "/first" + common_test::kBagSuffixes[0];
     REQUIRE(recorder.dump(first));
     REQUIRE(wait_until_idle(recorder, 5000));
 
     vlink::TriggerRecorder::TriggerParams second;
+    second.whitelist = {url};
     second.out_file = scratch.path + "/second" + common_test::kBagSuffixes[0];
     REQUIRE(recorder.dump(second));
     REQUIRE(wait_until_idle(recorder, 5000));
@@ -761,9 +767,10 @@ TEST_SUITE("extension-TriggerRecorder") {
   TEST_CASE("per-trigger whitelist and blacklist can be applied together") {
     ScratchDir scratch("dump-url-lists");
 
-    const std::string keep_url = "intra://__trigger_test_list_keep__";
-    const std::string drop_url = "intra://__trigger_test_list_drop__";
-    const std::string outside_url = "intra://__trigger_test_list_outside__";
+    const std::string keep_url = "intra://__trigger_test_list_keep__#direct";
+    const std::string drop_url = "intra://__trigger_test_list_drop__#direct";
+    const std::string outside_url = "intra://__trigger_test_list_outside__#direct";
+    const std::string sync_url = "intra://__trigger_test_list_ready__";
     vlink::Publisher<vlink::Bytes> keep_pub(keep_url);
     vlink::Publisher<vlink::Bytes> drop_pub(drop_url);
     vlink::Publisher<vlink::Bytes> outside_pub(outside_url);
@@ -773,7 +780,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.default_pre_ms = 4000;
     config.default_post_ms = 0;
     config.enable_compress = false;
-    config.whitelist = {keep_url, drop_url, outside_url};
+    config.whitelist = {keep_url, drop_url, outside_url, sync_url};
 
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
     REQUIRE(recorder.async_run());
@@ -785,6 +792,9 @@ TEST_SUITE("extension-TriggerRecorder") {
       return;
     }
 
+    vlink::Publisher<vlink::Bytes> sync_pub(sync_url);
+    REQUIRE(sync_pub.wait_for_subscribers(3s));
+
     const vlink::Bytes payload{0x31, 0x32, 0x33, 0x34};
     for (int index = 0; index < 5; ++index) {
       REQUIRE(keep_pub.publish(payload));
@@ -792,7 +802,6 @@ TEST_SUITE("extension-TriggerRecorder") {
       REQUIRE(outside_pub.publish(payload));
       std::this_thread::sleep_for(5ms);
     }
-    std::this_thread::sleep_for(50ms);
 
     const std::string out = scratch.path + "/lists" + common_test::kBagSuffixes[0];
     vlink::TriggerRecorder::TriggerParams params;
@@ -815,7 +824,8 @@ TEST_SUITE("extension-TriggerRecorder") {
   TEST_CASE("trigger dumps flush bag-plugin frames in data-time order") {
     ScratchDir scratch("reorder-data-path");
 
-    const std::string url = "intra://__trigger_test_reorder__";
+    const std::string url = "intra://__trigger_test_reorder__#direct";
+    const std::string sync_url = "intra://__trigger_test_reorder_ready__";
     vlink::Publisher<vlink::Bytes> pub(url);
 
     vlink::TriggerRecorder::Config config;
@@ -823,7 +833,7 @@ TEST_SUITE("extension-TriggerRecorder") {
     config.default_pre_ms = 4000;
     config.default_post_ms = 0;
     config.enable_compress = false;
-    config.whitelist = {url};
+    config.whitelist = {url, sync_url};
 
     vlink::TriggerRecorder recorder(config, make_raw_sub_factory());
     recorder.bind_bag_interface(std::make_shared<ReorderBagPlugin>());
@@ -836,16 +846,19 @@ TEST_SUITE("extension-TriggerRecorder") {
       return;
     }
 
+    vlink::Publisher<vlink::Bytes> sync_pub(sync_url);
+    REQUIRE(sync_pub.wait_for_subscribers(3s));
+
     REQUIRE(pub.publish(make_data_timestamp(3'000)));
     std::this_thread::sleep_for(5ms);
     REQUIRE(pub.publish(make_data_timestamp(1'000)));
     std::this_thread::sleep_for(5ms);
     REQUIRE(pub.publish(make_data_timestamp(2'000)));
-    std::this_thread::sleep_for(50ms);
 
     const std::string out = scratch.path + "/reordered" + common_test::kBagSuffixes[0];
     vlink::TriggerRecorder::TriggerParams params;
     params.out_file = out;
+    params.whitelist = {url};
 
     REQUIRE(recorder.dump(params));
     REQUIRE(wait_until_idle(recorder, 8000));
