@@ -270,6 +270,12 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
     quit_state->message_loop = message_loop;
   }
 
+  message_loop->register_end_handler([&quit_function, &status]() {
+    if (status.load(std::memory_order_relaxed) != 0) {
+      quit_function(0);
+    }
+  });
+
   message_loop->async_run();
 
   if (!deft) {
@@ -378,8 +384,8 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
       },
       true);
 
-  auto subscribe = [&sub_map, &tracked, &subs_mtx, &native_ip, &recorder, &status, native_mode, real_max_packet_size](
-                       const vlink::DiscoveryViewer::Info& info, bool getter_semantics) {
+  auto subscribe = [&sub_map, &tracked, &subs_mtx, &native_ip, &recorder, &message_loop, &status, native_mode,
+                    real_max_packet_size](const vlink::DiscoveryViewer::Info& info, bool getter_semantics) {
     std::shared_ptr<RawSub> sub;
 
     try {
@@ -416,8 +422,8 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
     lock.unlock();
 
     auto on_data = [real_max_packet_size, sub_ptr = sub.get(), &url = iter->first, getter_semantics, &entry, &recorder,
-                    &status](const vlink::Bytes& data) {
-      if VUNLIKELY (has_quit || recorder->is_ready_to_quit()) {
+                    &message_loop, &status](const vlink::Bytes& data) {
+      if VUNLIKELY (has_quit || status.load(std::memory_order_relaxed) != 0) {
         return;
       }
 
@@ -449,11 +455,9 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
 
       if VUNLIKELY (recorder->push(frame) < 0) {
         ++entry.rejected;
-        status = 1;
 
-        if (!has_quit.exchange(true, std::memory_order_acq_rel)) {
-          recorder->quit(true);
-          is_broken.store(true, std::memory_order_release);
+        if (status.exchange(1, std::memory_order_relaxed) == 0) {
+          message_loop->quit(true);
         }
 
         return;
