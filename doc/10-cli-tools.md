@@ -342,6 +342,8 @@ vlink-bag info /tmp/test.vdb
 
 `merge` 按原始绝对时间合并，默认保留全部动作，同戳按输入顺序排列。支持 `clone` 的选项，裁剪时间以最早输入包为基准；`-o` 指定输出，时间命名分包使用 `--split_name_by_time`。其余参数见 `vlink-bag merge --help`。
 
+`clone` 和 `merge` 保留输入包中 Event 和 Field 的丢样率，裁剪和重新分包时不重算。`merge` 按同一 URL 实际读到的丢样率精确比较，值不同则标为未知，Method 不参与比较。`.vcap` 文件只保留六位小数，与原始 VDB 合并时可能因舍入而判为不同。
+
 `record`、`clone`、`merge` 均可用 `--enable_chunk_crc` 为 VCAP 输出启用块校验；默认关闭，读取与回放方式不变。
 
 `--check_gap <s>` 限制输入包最早与最晚录制起始时间差，默认 `3600` 秒（1 小时），接受非负有限数值；`0` 要求起始时间完全相同。超限时在创建或覆盖输出前报错并返回失败，`--quiet` 和 `--force` 不绕过此检查。

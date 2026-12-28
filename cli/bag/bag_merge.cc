@@ -40,8 +40,8 @@
 #include <queue>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -70,13 +70,20 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
 #endif
     std::vector<std::shared_ptr<vlink::BagReader>> readers;
     readers.reserve(source_paths.size());
-    std::unordered_map<std::string, std::pair<std::string, vlink::SchemaType>> url_types;
     std::map<std::pair<vlink::SchemaType, std::string>, vlink::SchemaData> schemas;
     int64_t start_timestamp = std::numeric_limits<int64_t>::max();
     int32_t timezone = 0;
     double total_count = 0;
-    std::unordered_set<std::string> final_urls_set;
     const auto filter_list = vlink::Helpers::split_filters(filter);
+
+    struct UrlEntry final {
+      std::string_view ser_type;
+      vlink::SchemaType schema_type{vlink::SchemaType::kUnknown};
+      bool has_loss{false};
+      double loss{0.0};
+    };
+
+    std::unordered_map<std::string, UrlEntry> url_map;
 
     struct ReaderSchemaFilter final {
       std::set<std::pair<vlink::SchemaType, std::string>> selected_keys;
@@ -180,13 +187,18 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
 
         add_schema_keys(schema_filter.selected_keys, schema_filter.selected_unknown_names, meta.schema_type,
                         meta.ser_type);
-        final_urls_set.emplace(meta.url);
 
-        const auto [iter, inserted] = url_types.try_emplace(meta.url, meta.ser_type, meta.schema_type);
+        auto [iter, inserted] = url_map.try_emplace(meta.url, UrlEntry{meta.ser_type, meta.schema_type});
+        auto& entry = iter->second;
 
-        if VUNLIKELY (!inserted && (iter->second.first != meta.ser_type || iter->second.second != meta.schema_type)) {
+        if VUNLIKELY (!inserted && (entry.ser_type != meta.ser_type || entry.schema_type != meta.schema_type)) {
           std::cerr << "Conflicting serialization types for URL: " << meta.url << std::endl;
           return -1;
+        }
+
+        if (meta.url_type != "Method") {
+          entry.loss = entry.has_loss && entry.loss != meta.loss ? -1.0 : meta.loss;
+          entry.has_loss = true;
         }
       }
 
@@ -413,6 +425,20 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
       writer->bind_bag_interface(plugin_interface);
     }
 
+    auto set_losses = [writer_ptr = writer.get(), &url_map](int, const std::string&) {
+      for (const auto& [url, entry] : url_map) {
+        if (entry.loss != 0.0) {
+          writer_ptr->set_url_loss(url, entry.loss);
+        }
+      }
+    };
+
+    if (writer->is_split_mode()) {
+      writer->register_split_callback(std::move(set_losses), false);
+    } else {
+      set_losses(0, {});
+    }
+
     for (const auto& [key, schema] : schemas) {
       if VUNLIKELY (!writer->push_schema(schema)) {
         std::cerr << "Failed to write schema: " << schema.name << std::endl;
@@ -445,7 +471,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
 
       const auto& frame = frames[index];
       const bool selected =
-          final_urls_set.count(frame.url) != 0 && frame.timestamp >= begin_time * 1000 &&
+          url_map.count(frame.url) != 0 && frame.timestamp >= begin_time * 1000 &&
           (end_time == 0 || frame.timestamp <= end_time * 1000) &&
           (frame.action_type == vlink::ActionType::kUnknownAction ||
            std::find(actions.begin(), actions.end(), static_cast<int>(frame.action_type)) != actions.end());

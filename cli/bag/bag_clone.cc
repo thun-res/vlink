@@ -121,8 +121,6 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 
   std::shared_ptr<vlink::BagReader> player;
 
-  std::shared_ptr<vlink::BagWriter> recorder;
-
   std::atomic_bool clone_write_failed{false};
 
   const auto filter_list = vlink::Helpers::split_filters(filter);
@@ -231,6 +229,8 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     return -1;
   }
 
+  std::shared_ptr<vlink::BagWriter> recorder;
+
   try {
     recorder = vlink::BagWriter::create(target_path, record_config);
   } catch (vlink::Exception::RuntimeError&) {
@@ -266,12 +266,19 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
     }
   }
 
-  for (const auto& url_meta : player->get_info().url_metas) {
-    if (url_meta.url_type == "Method") {
-      continue;
+  auto set_losses = [player_ptr = player.get(), recorder_ptr = recorder.get(), clone_all, &final_urls_set](
+                        int, const std::string&) {
+    for (const auto& meta : player_ptr->get_info().url_metas) {
+      if (meta.loss != 0.0 && meta.url_type != "Method" && (clone_all || final_urls_set.count(meta.url) != 0)) {
+        recorder_ptr->set_url_loss(meta.url, meta.loss);
+      }
     }
+  };
 
-    recorder->set_url_loss(url_meta.url, url_meta.loss);
+  if (recorder->is_split_mode()) {
+    recorder->register_split_callback(std::move(set_losses), false);
+  } else {
+    set_losses(0, {});
   }
 
   auto quit_function = [weak_player = std::weak_ptr<vlink::BagReader>(player)](int) {
@@ -397,8 +404,6 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   }
 
   player->run();
-
-  player->clear_bag_interface();
 
   recorder->clear_bag_interface();
 
