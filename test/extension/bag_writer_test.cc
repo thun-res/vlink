@@ -1923,18 +1923,47 @@ TEST_SUITE("extension-BagWriter") {
       REQUIRE_EQ(writer->push(std::move(loan)), 2);
       payload.front() = 'c';
 
+      constexpr size_t kBatch = 256U;
+      auto push_topics = [&writer](size_t first) {
+        for (size_t i = first; i < first + kBatch; ++i) {
+          const auto id = std::to_string(i);
+          auto item = write_frame("dds://ownership/" + id, "test.QueuedMessage" + id, SchemaType::kRaw,
+                                  ActionType::kPublish, Bytes::from_string(id), i + 3);
+
+          if (writer->push(std::move(item)) < 0) {
+            return false;
+          }
+        }
+
+        return true;
+      };
+
+      REQUIRE(push_topics(0));
       REQUIRE(writer->async_run());
+      auto other = std::async(std::launch::async, push_topics, kBatch);
+      REQUIRE(push_topics(2 * kBatch));
+      REQUIRE(other.get());
       REQUIRE(writer->wait_for_idle(3000));
       CHECK_FALSE(writer->fail());
       writer.reset();
 
-      const auto frames = read_writer_frames(bag.path);
-      REQUIRE_EQ(frames.size(), 3u);
+      auto frames = read_writer_frames(bag.path);
+      REQUIRE_EQ(frames.size(), 3u + 3 * kBatch);
       payload.front() = 'a';
       CHECK_EQ(frames[0].data.to_string(), payload);
       CHECK_EQ(frames[1].data.to_string(), payload);
       payload.front() = 'b';
       CHECK_EQ(frames[2].data.to_string(), payload);
+
+      std::sort(frames.begin() + 3 + kBatch, frames.end(),
+                [](const Frame& a, const Frame& b) { return a.timestamp < b.timestamp; });
+
+      for (size_t i = 0; i < 3 * kBatch; ++i) {
+        const auto id = std::to_string(i);
+        CHECK_EQ(frames[i + 3].url, "dds://ownership/" + id);
+        CHECK_EQ(frames[i + 3].ser_type, "test.QueuedMessage" + id);
+        CHECK_EQ(frames[i + 3].data.to_string(), id);
+      }
     }
   }
 

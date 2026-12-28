@@ -563,22 +563,13 @@ int64_t VDBWriter::record_impl(FrameT&& frame, int64_t timestamp) {
       return -1;
     }
 
-    int url_index = -1;
-    int ser_index = -1;
-
-    get_url_meta(url, ser_type, url_index, ser_index);
-
-    bool posted =
-        post_persistent_task([this, url_index, ser_index, schema_type, action_type, queued = std::move(queued),
-                              microseconds_timestamp]() {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          std::string url;
-          std::string ser_type;
-
-          get_url_meta(url_index, ser_index, url, ser_type);
-
+    const auto meta = intern_url_meta(url, ser_type);
+    bool posted = post_persistent_task(
+        [this, meta, schema_type, action_type, queued = std::move(queued), microseconds_timestamp]() {
           std::lock_guard lock(impl_->write_mtx);
 
-          if VUNLIKELY (!write(url, ser_type, schema_type, action_type, queued.data, microseconds_timestamp)) {
+          if VUNLIKELY (!write(meta.url.first, meta.ser.first, schema_type, action_type, queued.data,
+                               microseconds_timestamp)) {
             set_fail();
           }
         });

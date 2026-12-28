@@ -537,6 +537,14 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
   friend class VDBWriter;
   friend class VCAPWriter;
 
+  struct UrlMeta final {
+    using Entry = std::unordered_map<std::string, int>::value_type;
+    const Entry& url;
+    const Entry& ser;
+  };
+
+  UrlMeta intern_url_meta(const std::string& url, const std::string& ser) const;
+
   struct BagWriteData final {
     BagWriteData();
 

@@ -466,37 +466,9 @@ std::string BagWriter::recover_recorded_url(const std::string& url) const {
 }
 
 void BagWriter::get_url_meta(const std::string& url, const std::string& ser, int& url_index, int& ser_index) const {
-  {
-    std::shared_lock read_lock(impl_->shared_mtx);
-
-    auto url_iter = impl_->url_to_index_map.find(url);
-    auto ser_iter = impl_->ser_to_index_map.find(ser);
-
-    if VLIKELY (url_iter != impl_->url_to_index_map.end() && ser_iter != impl_->ser_to_index_map.end()) {
-      url_index = url_iter->second;
-      ser_index = ser_iter->second;
-      return;
-    }
-  }
-
-  std::unique_lock write_lock(impl_->shared_mtx);
-
-  auto& url_id = impl_->url_to_index_map.try_emplace(url, -1).first->second;
-
-  if (url_id < 0) {
-    url_id = ++impl_->current_url_index;
-    impl_->index_to_url_map[url_id] = url;
-  }
-
-  auto& ser_id = impl_->ser_to_index_map.try_emplace(ser, -1).first->second;
-
-  if (ser_id < 0) {
-    ser_id = ++impl_->current_ser_index;
-    impl_->index_to_ser_map[ser_id] = ser;
-  }
-
-  url_index = url_id;
-  ser_index = ser_id;
+  const auto meta = intern_url_meta(url, ser);
+  url_index = meta.url.second;
+  ser_index = meta.ser.second;
 }
 
 void BagWriter::get_url_meta(int url_index, int ser_index, std::string& url, std::string& ser) const {
@@ -614,6 +586,37 @@ bool BagWriter::post_persistent_task(Callback&& callback) {
 }
 
 void BagWriter::set_fail() noexcept { impl_->stream_fail.store(true, std::memory_order_release); }
+
+BagWriter::UrlMeta BagWriter::intern_url_meta(const std::string& url, const std::string& ser) const {
+  {
+    std::shared_lock read_lock(impl_->shared_mtx);
+
+    auto url_iter = impl_->url_to_index_map.find(url);
+    auto ser_iter = impl_->ser_to_index_map.find(ser);
+
+    if VLIKELY (url_iter != impl_->url_to_index_map.end() && ser_iter != impl_->ser_to_index_map.end()) {
+      return {*url_iter, *ser_iter};
+    }
+  }
+
+  std::unique_lock write_lock(impl_->shared_mtx);
+
+  auto& url_entry = *impl_->url_to_index_map.try_emplace(url, -1).first;
+
+  if (url_entry.second < 0) {
+    url_entry.second = ++impl_->current_url_index;
+    impl_->index_to_url_map[url_entry.second] = url;
+  }
+
+  auto& ser_entry = *impl_->ser_to_index_map.try_emplace(ser, -1).first;
+
+  if (ser_entry.second < 0) {
+    ser_entry.second = ++impl_->current_ser_index;
+    impl_->index_to_ser_map[ser_entry.second] = ser;
+  }
+
+  return {url_entry, ser_entry};
+}
 
 // BagWriter::BagWriteData
 BagWriter::BagWriteData::BagWriteData() = default;
