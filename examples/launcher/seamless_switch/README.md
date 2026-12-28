@@ -28,8 +28,9 @@ example_launcher_switch_standalone --params '{"max_samples":5}' --period-ms 100
 demo=examples/launcher/seamless_switch
 vlink-launcher run "$demo/plugin_mode.toml" --overlay "$demo/routines.toml"
 
-# 在另一终端查看协程的状态、唤醒次数、等待时间和线程迁移次数
+# 在另一终端查看融合组件处理和丢弃的主消息数，以及协程运行统计
 vlink-launcher status seamless-routines --unit consumer --schedulers --json
+vlink-launcher top seamless-routines --unit consumer --schedulers
 ```
 
 在启动命令后加 `--unit-mode process` 可切换到托管进程。两个模块共用同一宿主，仍通过 `intra://` 通信。

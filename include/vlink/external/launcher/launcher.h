@@ -511,6 +511,15 @@ class VLINK_LAUNCHER_SERVER_EXPORT Launcher final {
   };
 
   /**
+   * @brief Primary sample counts for a running message-driven component since its last start.
+   */
+  struct ComponentDiag final {
+    uint32_t unit_index{0U};  ///< Index into @c InstanceInfo::units in the same snapshot.
+    uint64_t processed{0U};   ///< Completed on_proc calls.
+    uint64_t dropped{0U};     ///< Pending samples overwritten, evicted or discarded.
+  };
+
+  /**
    * @struct StatusSnapshot
    * @brief Status and optional coroutine diagnostics from one query.
    * @details Local schedulers and managed hosts share a limit of 1024 named routines.
@@ -1013,6 +1022,18 @@ class VLINK_LAUNCHER_SERVER_EXPORT LauncherClient final {
    */
   [[nodiscard]] bool query(Launcher::StatusSnapshot& out, const QueryOptions& options, uint32_t timeout_ms = 2000U,
                            std::string* error_msg = nullptr);
+
+  /**
+   * @brief Queries scheduler details with component counters from the same snapshot.
+   * @param out         Status and named routine diagnostics.
+   * @param components  Available component counters, empty without scheduler diagnostics.
+   * @param options     Requested payloads. Enable @c include_hosts for managed hosts.
+   * @param timeout_ms  Maximum RPC duration in milliseconds.
+   * @param error_msg   Optional failure diagnostic.
+   * @return @c true on success.
+   */
+  [[nodiscard]] bool query(Launcher::StatusSnapshot& out, std::vector<Launcher::ComponentDiag>& components,
+                           const QueryOptions& options, uint32_t timeout_ms = 2000U, std::string* error_msg = nullptr);
 
   /**
    * @brief Queries a lightweight @c Launcher::InstanceInfo snapshot with explicit event/DAG limits.

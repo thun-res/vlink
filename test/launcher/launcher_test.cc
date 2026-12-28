@@ -1274,6 +1274,118 @@ TEST_SUITE("launcher") {
   }
 
 #if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
+    defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2)
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "scheduler status groups component counts by owning scheduler") {
+    const auto name = "fusion_" + Uuid::random_hex(6);
+    launcher::TransportOpts opts;
+    opts.domain_id = 191;
+    opts.security = false;
+    const auto url = launcher::make_status_url(opts, name);
+    LauncherStatusSrv status(url, opts);
+    REQUIRE(status.init());
+    REQUIRE(status.listen([&name](const launcher::StatusReqPacket& req, launcher::StatusRespPacket& resp) {
+      resp.info.name = name;
+      resp.instance_id = "id";
+      resp.info.units.emplace_back().name = "camera";
+      resp.info.units.emplace_back().name = "lidar";
+      resp.info.schedulers.emplace_back().unit_indices = {1U};
+      resp.info.schedulers.emplace_back().unit_indices = {0U};
+
+      if (req.include_components) {
+        resp.components = {{0U, 21U, 3U}, {1U, 42U, 7U}};
+      }
+    }));
+
+    const auto text =
+        run_launcher_cli({"status", name, "--schedulers", "--plain", "--status-url", url, "--no-security"});
+    const auto lidar = text.find("component=lidar  processed=42  dropped=7");
+    const auto camera = text.find("component=camera  processed=21  dropped=3");
+    CHECK(text.find("units=lidar") < lidar);
+    CHECK(lidar < text.find("units=camera"));
+    CHECK(text.find("units=camera") < camera);
+    CHECK(camera != std::string::npos);
+
+    const auto result = nlohmann::json::parse(run_launcher_cli(
+        {"status", name, "--schedulers", "--unit", "camera", "--json", "--status-url", url, "--no-security"}));
+    REQUIRE(result.at("components").size() == 1U);
+    CHECK(result.at("components").at(0).at("unit") == "camera");
+    CHECK(result.at("components").at(0).at("dropped") == 3U);
+  }
+
+#ifdef VLINK_TEST_LAUNCHER_MODULE
+  TEST_CASE_FIXTURE(LauncherTestEnvFixture, "component counts follow local and hosted module lifetimes") {
+    const auto name = "counts_" + Uuid::random_hex(6);
+    const ScopedRemoveFile manifest(make_temp_path("components", ".toml"));
+    std::ofstream(manifest.path) << "launcher = {name=\"" << name << "\"}\n"
+                                 << R"(
+scheduler = {mode="single"}
+group = [{name="io", colocate=true}]
+module = [
+  {name="consumer", lib="launcher_switch_module", class="ConsumerModule", mode="plugin"},
+  {name="sensor", lib="launcher_switch_module", class="SensorModule", mode="plugin", period_ms=20},
+  {name="remote_sensor", lib="launcher_switch_module", class="SensorModule", mode="process", group="io", period_ms=20},
+  {name="remote_consumer", lib="launcher_switch_module", class="ConsumerModule", mode="process", group="io"}
+]
+)";
+
+    const ScopedEnvGuard prefix("VLINK_LAUNCHER_URL_PREFIX", "");
+    const ScopedEnvGuard status_url("VLINK_LAUNCHER_STATUS_URL", "");
+    const ScopedEnvGuard control_url("VLINK_LAUNCHER_CONTROL_URL", "");
+    const ScopedEnvGuard notify_url("VLINK_LAUNCHER_NOTIFY_URL", "");
+    Launcher::TransportConfig tr;
+    tr.security = false;
+
+    Process server;
+    server.set_inherit_environment(true);
+    server.set_environment(
+        {{"VLINK_LAUNCHER_HOST_BIN", launcher_bin()}, {"VLINK_LAUNCHER_PLUGIN_DIR", ""}, {"VLINK_INTRA_BIND", ""}});
+    server.start(launcher_bin(), {"run", manifest.path, "--plain", "--no-proxy", "--no-security"});
+    REQUIRE(server.wait_for_started());
+
+    LauncherClient client(name, tr);
+    LauncherClient::QueryOptions options;
+    options.include_hosts = true;
+    Launcher::StatusSnapshot snapshot;
+    std::vector<Launcher::ComponentDiag> components;
+    REQUIRE(common_test::wait_until(
+        [&]() {
+          return client.query(snapshot, components, options) && snapshot.info.pending_hosts == 0U &&
+                 components.size() == 2U && components[0].processed > 0U && components[1].processed > 0U;
+        },
+        15s));
+
+    std::sort(components.begin(), components.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.unit_index < rhs.unit_index; });
+    CHECK(snapshot.info.units.at(components.front().unit_index).name == "consumer");
+    const auto& hosted = snapshot.info.units.at(components.back().unit_index);
+    CHECK(hosted.name == "remote_consumer");
+    CHECK(hosted.pid > 0);
+    CHECK(hosted.pid != snapshot.info.pid);
+
+    const auto perf = nlohmann::json::parse(run_launcher_cli({"status", name, "--perf", "--json", "--no-security"}));
+    CHECK_FALSE(perf.contains("components"));
+
+    Launcher::ControlResult result;
+    REQUIRE(client.control(Launcher::ControlOp::kStopUnit, "sensor", result));
+    REQUIRE(client.control(Launcher::ControlOp::kStopUnit, "consumer", result));
+    options.include_hosts = false;
+    options.include_dag = true;
+    REQUIRE(client.query(snapshot, components, options));
+    CHECK(components.empty());
+    REQUIRE(client.control(Launcher::ControlOp::kStartUnit, "consumer", result));
+    REQUIRE(client.query(snapshot, components, options));
+    REQUIRE(components.size() == 1U);
+    CHECK(components.front().processed == 0U);
+    CHECK(components.front().dropped == 0U);
+
+    REQUIRE(client.control(Launcher::ControlOp::kStopInstance, {}, result));
+    REQUIRE(server.wait_for_finished(10000));
+    CHECK(server.get_exit_code() == 0);
+  }
+#endif
+#endif
+
+#if defined(VLINK_SUPPORT_DDS) || defined(VLINK_SUPPORT_DDSC) || defined(VLINK_SUPPORT_DDSR) || \
     defined(VLINK_SUPPORT_ZENOH) || defined(VLINK_SUPPORT_SHM2) || defined(VLINK_SUPPORT_SHM)
   TEST_CASE_FIXTURE(LauncherTestEnvFixture, "shared host status keeps declaration order across selection") {
     const std::string toml = R"(
@@ -1436,6 +1548,7 @@ module = [{name="svc1", lib="driver", mode="process", group="core"}]
     routine.stats.name = "on_proc";
     routine.stats.max_wait_us = 432U;
     packet.routines_sampled = true;
+    packet.components.push_back({0U, 1ULL << 34, 7U});
     Bytes bytes;
     launcher::StatusRespPacket received;
     CHECK_FALSE((received << bytes));
@@ -1450,7 +1563,12 @@ module = [{name="svc1", lib="driver", mode="process", group="core"}]
     CHECK(received.routines_sampled);
     CHECK(received.routines.front().stats.max_wait_us == 432U);
     CHECK(received.routines.front().stats.unit == "unit");
+    REQUIRE(received.components.size() == 1U);
+    CHECK(received.components.front().processed == (1ULL << 34));
+    CHECK(received.components.front().dropped == 7U);
 
+    SUBCASE("component on missing unit") { packet.components.front().unit_index = 1U; }
+    SUBCASE("component on external process") { packet.info.units.front().is_module = false; }
     SUBCASE("routine on unrelated scheduler") { routine.scheduler_index = 0U; }
     SUBCASE("routine on missing worker") { routine.stats.worker = 0; }
     SUBCASE("invalid index") { diag.unit_indices.front() = 1U; }
@@ -1463,21 +1581,28 @@ module = [{name="svc1", lib="driver", mode="process", group="core"}]
     CHECK(received.info.schedulers.empty());
   }
 
-  TEST_CASE("routine diagnostics are requested only for scheduler snapshots") {
+  TEST_CASE("routine and component diagnostics are requested only for scheduler snapshots") {
     Launcher::TransportConfig tr;
     tr.security = false;
     tr.url_prefix = "intra://routines_" + Uuid::random_hex(6) + "/";
     tr.status_url = tr.url_prefix + "status";
     std::atomic<unsigned> samples{0U};
+    std::atomic<unsigned> component_samples{0U};
     Server<launcher::StatusReqPacket, launcher::StatusRespPacket> status(tr.status_url);
-    REQUIRE(status.listen([&samples](const launcher::StatusReqPacket& req, launcher::StatusRespPacket& resp) {
+    REQUIRE(status.listen([&](const launcher::StatusReqPacket& req, launcher::StatusRespPacket& resp) {
       resp.info.name = "fusion";
       resp.instance_id = "id";
 
       if (req.include_routines) {
         ++samples;
-        resp.info.schedulers.emplace_back();
+        resp.info.units.emplace_back().name = "consumer";
+        resp.info.schedulers.emplace_back().unit_indices.push_back(0U);
         resp.routines.emplace_back().stats.name = "worker";
+      }
+
+      if (req.include_components) {
+        ++component_samples;
+        resp.components.push_back({0U, 21U, 3U});
       }
     }));
     LauncherClient client("fusion", tr);
@@ -1489,8 +1614,22 @@ module = [{name="svc1", lib="driver", mode="process", group="core"}]
     CHECK(samples.load() == 0U);
     REQUIRE(client.query(snapshot, options));
     CHECK(samples.load() == 1U);
+    CHECK(component_samples.load() == 0U);
     REQUIRE(snapshot.routines.size() == 1U);
     CHECK(snapshot.routines.front().stats.name == "worker");
+
+    std::vector<Launcher::ComponentDiag> components;
+    REQUIRE(client.query(snapshot, components, options));
+    CHECK(component_samples.load() == 1U);
+    REQUIRE(components.size() == 1U);
+    CHECK(snapshot.info.units.at(components.front().unit_index).name == "consumer");
+    CHECK(components.front().processed == 21U);
+    CHECK(components.front().dropped == 3U);
+
+    options.include_dag = false;
+    REQUIRE(client.query(snapshot, components, options));
+    CHECK(component_samples.load() == 1U);
+    CHECK(components.empty());
   }
 
   TEST_CASE("launcher control deadlines and instance identity") {

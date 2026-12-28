@@ -83,6 +83,11 @@ inline void serialize(SerializerT& s, Launcher::RoutineDiag& d) {
 }
 
 template <typename SerializerT>
+inline void serialize(SerializerT& s, Launcher::ComponentDiag& d) {
+  s(d.unit_index, d.processed, d.dropped);
+}
+
+template <typename SerializerT>
 inline void serialize(SerializerT& s, Launcher::SchedulerDiag& d) {
   auto& cfg = d.config;
   auto& st = d.stats;
@@ -173,12 +178,13 @@ struct StatusReqPacket final {
   bool events_only{false};
   uint64_t since_seq{0U};
   bool include_routines{false};
+  bool include_components{false};
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
     s.ext(*this, bitsery::ext::Growable{}, [](SerializerT& sub, StatusReqPacket& obj) {
       sub(obj.max_events, obj.include_dag, obj.identity_only, obj.processes, obj.perf, obj.include_hosts,
-          obj.events_only, obj.since_seq, obj.include_routines);
+          obj.events_only, obj.since_seq, obj.include_routines, obj.include_components);
     });
   }
 
@@ -191,18 +197,20 @@ struct StatusRespPacket final {
   std::string instance_id;
   std::vector<Launcher::RoutineDiag> routines;
   bool routines_sampled{false};
+  std::vector<Launcher::ComponentDiag> components;
 
   template <typename SerializerT>
   void serialize(SerializerT& s) {
     s.ext(*this, bitsery::ext::Growable{}, [](SerializerT& sub, StatusRespPacket& obj) {
       sub(obj.info, bounded(sub, obj.instance_id, kMaxShortSize), bounded(sub, obj.routines, kMaxUnitListSize),
-          obj.routines_sampled);
+          obj.routines_sampled, bounded(sub, obj.components, kMaxUnitListSize));
     });
   }
 
   bool operator>>(Bytes& des) const noexcept {
     const size_t est = 256U + (info.units.size() * 256U) + (info.events.size() * 128U) + (info.dag_tasks.size() * 96U) +
-                       (info.schedulers.size() * 128U) + (info.processes.size() * 48U) + routines.size() * 128U;
+                       (info.schedulers.size() * 128U) + (info.processes.size() * 48U) + routines.size() * 128U +
+                       components.size() * 20U;
     return encode_to_bytes(*this, des, est);
   }
   bool operator<<(const Bytes& src) noexcept {
@@ -255,6 +263,13 @@ struct StatusRespPacket final {
 
       if VUNLIKELY (!launcher_valid_routine_worker(diag.config, st.worker) ||
                     (!st.unit.empty() && std::none_of(diag.unit_indices.begin(), diag.unit_indices.end(), owns))) {
+        *this = {};
+        return false;
+      }
+    }
+
+    for (const auto& component : components) {
+      if VUNLIKELY (component.unit_index >= info.units.size() || !info.units[component.unit_index].is_module) {
         *this = {};
         return false;
       }

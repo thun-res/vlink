@@ -478,7 +478,8 @@ struct LauncherClient::Impl final {
   bool query_internal(Launcher::InstanceInfo* out, const DeadlineTimer& deadline,
                       const LauncherClient::QueryOptions& options, std::string* error_msg,
                       std::string* error_code = nullptr, InstanceProbe* probe = nullptr,
-                      std::vector<Launcher::RoutineDiag>* routines = nullptr) {
+                      std::vector<Launcher::RoutineDiag>* routines = nullptr,
+                      std::vector<Launcher::ComponentDiag>* components = nullptr) {
     auto lock = lock_until(status_mtx, deadline, error_msg, error_code);
     std::string exp_name;
     int32_t exp_pid = 0;
@@ -505,6 +506,7 @@ struct LauncherClient::Impl final {
     req.events_only = options.events_only;
     req.since_seq = options.since_seq;
     req.include_routines = routines != nullptr && req.include_dag;
+    req.include_components = components != nullptr && req.include_dag;
     req.identity_only = out == nullptr;
     launcher::StatusRespPacket resp;
 
@@ -571,6 +573,10 @@ struct LauncherClient::Impl final {
 
     if (routines) {
       *routines = std::move(resp.routines);
+    }
+
+    if (components) {
+      *components = std::move(resp.components);
     }
 
     return true;
@@ -1259,6 +1265,18 @@ bool LauncherClient::query(Launcher::StatusSnapshot& out, const QueryOptions& op
   const DeadlineTimer deadline(timeout_ms);
 
   if (!impl_->query_internal(&out.info, deadline, options, error_msg, nullptr, nullptr, &out.routines)) {
+    return false;
+  }
+
+  launcher_link_host_members(out.info.units);
+  return true;
+}
+
+bool LauncherClient::query(Launcher::StatusSnapshot& out, std::vector<Launcher::ComponentDiag>& components,
+                           const QueryOptions& options, uint32_t timeout_ms, std::string* error_msg) {
+  const DeadlineTimer deadline(timeout_ms);
+
+  if (!impl_->query_internal(&out.info, deadline, options, error_msg, nullptr, nullptr, &out.routines, &components)) {
     return false;
   }
 

@@ -768,7 +768,7 @@ static bool wait_for_refresh(uint32_t interval_ms, const std::atomic<bool>* stop
   return false;
 }
 
-bool cli_query_status(LauncherClient& client, Launcher::StatusSnapshot& snapshot, uint32_t max_events, bool include_dag,
+bool cli_query_status(LauncherClient& client, CliStatusSnapshot& snapshot, uint32_t max_events, bool include_dag,
                       uint32_t timeout_ms, uint64_t& query_us, std::string& error_msg, const CliStatusOptions& options,
                       const std::atomic<bool>* stop_flag) {
   const bool brief = options.summary || options.failed || !options.group.empty() || options.processes;
@@ -780,15 +780,16 @@ bool cli_query_status(LauncherClient& client, Launcher::StatusSnapshot& snapshot
   query.include_hosts = options.schedulers && query.include_dag;
 
   if (!options.routines) {
-    snapshot.routines.clear();
+    snapshot.status.routines.clear();
+    snapshot.components.clear();
   }
 
-  const auto& info = snapshot.info;
+  const auto& info = snapshot.status.info;
   const auto fetch = [&client, &snapshot, &query, &error_msg, &query_us, &options](uint32_t timeout) {
     ElapsedTimer timer(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro);
     timer.start();
-    const bool ok = options.routines ? client.query(snapshot, query, timeout, &error_msg)
-                                     : client.query(snapshot.info, query, timeout, &error_msg);
+    const bool ok = options.routines ? client.query(snapshot.status, snapshot.components, query, timeout, &error_msg)
+                                     : client.query(snapshot.status.info, query, timeout, &error_msg);
     query_us = static_cast<uint64_t>(timer.get());
     return ok;
   };
@@ -950,10 +951,10 @@ static std::vector<CliProcessRow> cli_process_rows(const Launcher::InstanceInfo&
   return rows;
 }
 
-nlohmann::ordered_json cli_instance_info_to_json(const Launcher::StatusSnapshot& snapshot, std::string_view unit_filter,
+nlohmann::ordered_json cli_instance_info_to_json(const CliStatusSnapshot& snapshot, std::string_view unit_filter,
                                                  uint64_t query_us, bool include_events,
                                                  const CliStatusOptions& options) {
-  const auto& info = snapshot.info;
+  const auto& info = snapshot.status.info;
   nlohmann::ordered_json dag_json = nlohmann::ordered_json::array();
 
   for (const auto& d : info.dag_tasks) {
@@ -1035,7 +1036,7 @@ nlohmann::ordered_json cli_instance_info_to_json(const Launcher::StatusSnapshot&
     if (options.routines) {
       auto routines = nlohmann::ordered_json::array();
 
-      for (const auto& routine : snapshot.routines) {
+      for (const auto& routine : snapshot.status.routines) {
         const auto& st = routine.stats;
 
         if (unit_filter.empty() || unit_filter == st.unit) {
@@ -1055,7 +1056,19 @@ nlohmann::ordered_json cli_instance_info_to_json(const Launcher::StatusSnapshot&
       }
 
       doc["routines"] = std::move(routines);
-      doc["routine_limit_reached"] = snapshot.routines.size() >= launcher::kMaxUnitListSize;
+      doc["routine_limit_reached"] = snapshot.status.routines.size() >= launcher::kMaxUnitListSize;
+
+      auto components = nlohmann::ordered_json::array();
+
+      for (const auto& component : snapshot.components) {
+        const auto& name = info.units[component.unit_index].name;
+
+        if (unit_filter.empty() || unit_filter == name) {
+          components.push_back({{"unit", name}, {"processed", component.processed}, {"dropped", component.dropped}});
+        }
+      }
+
+      doc["components"] = std::move(components);
     }
 
     doc["pending_hosts"] = info.pending_hosts;
@@ -1659,9 +1672,28 @@ static std::array<std::string, 2> cli_routine_detail(const LauncherScheduler::Ro
   return {std::string(kPrefix) + name + placement, std::move(metrics)};
 }
 
-std::string cli_render_status_snapshot(const Launcher::StatusSnapshot& snapshot, std::string_view unit_filter,
-                                       bool colorize, const CliStatusOptions& options) {
-  const auto& info = snapshot.info;
+static std::array<std::string, 3> cli_component_detail(std::string_view name, const Launcher::ComponentDiag& component,
+                                                       size_t cols) {
+  static constexpr std::string_view kPrefix = "  component=";
+  auto processed = "  processed=" + std::to_string(component.processed);
+  auto dropped = "  dropped=" + std::to_string(component.dropped);
+  const auto used = kPrefix.size() + processed.size() + dropped.size();
+
+  if (cols >= used + 8U) {
+    return {std::string(kPrefix) + cli_clip_plain(name, cols - used) + processed + dropped, {}, {}};
+  }
+
+  if (processed.size() + dropped.size() <= cols) {
+    processed += dropped;
+    dropped.clear();
+  }
+
+  return {std::string(kPrefix) + cli_sanitize_text(name), std::move(processed), std::move(dropped)};
+}
+
+std::string cli_render_status_snapshot(const CliStatusSnapshot& snapshot, std::string_view unit_filter, bool colorize,
+                                       const CliStatusOptions& options) {
+  const auto& info = snapshot.status.info;
   std::string out;
   const size_t panel_cols = cli_panel_width(colorize);
 
@@ -1756,7 +1788,17 @@ std::string cli_render_status_snapshot(const Launcher::StatusSnapshot& snapshot,
       out += '\n';
     }
 
-    auto routine = snapshot.routines.begin();
+    std::vector<const Launcher::ComponentDiag*> components;
+
+    if (options.routines && !snapshot.components.empty()) {
+      components.resize(info.units.size());
+
+      for (const auto& component : snapshot.components) {
+        components[component.unit_index] = &component;
+      }
+    }
+
+    auto routine = snapshot.status.routines.begin();
 
     for (size_t i = 0U; i < info.schedulers.size(); ++i) {
       const auto& diag = info.schedulers[i];
@@ -1770,7 +1812,7 @@ std::string cli_render_status_snapshot(const Launcher::StatusSnapshot& snapshot,
         out += '\n';
       }
 
-      for (; routine != snapshot.routines.end() && routine->scheduler_index <= i; ++routine) {
+      for (; routine != snapshot.status.routines.end() && routine->scheduler_index <= i; ++routine) {
         if (routine->scheduler_index == i && (unit_filter.empty() || unit_filter == routine->stats.unit)) {
           const auto detail = cli_routine_detail(routine->stats, colorize ? panel_cols : SIZE_MAX);
           out += colorize ? cli_clip_plain(detail[0], panel_cols) : detail[0];
@@ -1785,9 +1827,29 @@ std::string cli_render_status_snapshot(const Launcher::StatusSnapshot& snapshot,
           out += '\n';
         }
       }
+
+      if (components.empty()) {
+        continue;
+      }
+
+      for (const auto index : diag.unit_indices) {
+        const auto* component = components[index];
+        const auto& name = info.units[index].name;
+
+        if (!component || (!unit_filter.empty() && unit_filter != name)) {
+          continue;
+        }
+
+        for (const auto& line : cli_component_detail(name, *component, colorize ? panel_cols : SIZE_MAX)) {
+          if (!line.empty()) {
+            out += colorize ? cli_clip_plain(line, panel_cols) : line;
+            out += '\n';
+          }
+        }
+      }
     }
 
-    if (snapshot.routines.size() >= launcher::kMaxUnitListSize) {
+    if (snapshot.status.routines.size() >= launcher::kMaxUnitListSize) {
       out += "Routine snapshot limit reached. Some routines may be omitted.\n";
     }
 
@@ -2179,7 +2241,7 @@ static int cli_run_noninteractive_watch(LauncherClient& client, std::string_view
   uint64_t snapshot_seq = 0U;
 
   while (!stop_flag.load(std::memory_order_acquire)) {
-    Launcher::StatusSnapshot snapshot;
+    CliStatusSnapshot snapshot;
     std::string err;
 
     uint64_t query_us = 0U;
@@ -2190,7 +2252,7 @@ static int cli_run_noninteractive_watch(LauncherClient& client, std::string_view
       break;
     }
 
-    if (!ok || !cli_validate_unit_filter(snapshot.info, initial_unit_filter, err)) {
+    if (!ok || !cli_validate_unit_filter(snapshot.status.info, initial_unit_filter, err)) {
       if (json_mode) {
         cli_write_json({{"ok", false}, {"error", err}}, -1);
       } else {
@@ -2869,7 +2931,7 @@ struct CliTuiState final {
   int last_rows_total{0};
   uint32_t interval_ms{500U};
   CliTuiQuery query_state{CliTuiQuery::kIdle};
-  Launcher::StatusSnapshot snapshot;
+  CliStatusSnapshot snapshot;
   std::string query_error;
   bool action_in_flight{false};
   std::string toast_text;
@@ -3053,18 +3115,18 @@ static std::string cli_append_tui_modal(std::string& frame, CliTuiState& tui, si
   return inline_modal_hint;
 }
 
-static std::string cli_tui_summary(const CliTuiState& tui, const Launcher::StatusSnapshot& snapshot,
+static std::string cli_tui_summary(const CliTuiState& tui, const CliStatusSnapshot& snapshot,
                                    const CliUnitCounts& counts, const std::vector<CliProcessRow>& process_rows,
                                    size_t cols, int item_count, int total_pages) {
   CliTuiBar summary(cols);
-  const auto& info = snapshot.info;
+  const auto& info = snapshot.status.info;
   const bool units = tui.panel == CliTuiPanel::kNone;
   summary.add("<" + std::to_string(tui.page + 1) + "/" + std::to_string(total_pages) + ">", {}, kTuiHeaderBar);
 
   if (tui.panel == CliTuiPanel::kSchedulers) {
     static constexpr std::string_view kLimit = "| Routine limit reached";
     static constexpr std::string_view kPending = "| Pending hosts:";
-    const bool limited = snapshot.routines.size() >= launcher::kMaxUnitListSize;
+    const bool limited = snapshot.status.routines.size() >= launcher::kMaxUnitListSize;
     const auto pending = info.pending_hosts > 0U ? std::to_string(info.pending_hosts) : std::string{};
 
     if (limited && !pending.empty() && summary.remaining < kLimit.size() + kPending.size() + pending.size() + 3U) {
@@ -3557,8 +3619,8 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
       },
       20);
 
-  Launcher::StatusSnapshot snapshot;
-  const auto& info = snapshot.info;
+  CliStatusSnapshot snapshot;
+  const auto& info = snapshot.status.info;
   std::string query_error;
   bool validated_initial_unit = initial_unit_filter.empty();
   bool first_frame = true;
@@ -3868,7 +3930,7 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
         if (tui.routines) {
           const LauncherScheduler::RoutineStats* slowest = nullptr;
 
-          for (const auto& routine : snapshot.routines) {
+          for (const auto& routine : snapshot.status.routines) {
             if (routine.scheduler_index == index &&
                 (tui.locked_unit.empty() || tui.locked_unit == routine.stats.unit) &&
                 (!slowest || routine.stats.max_wait_us > slowest->max_wait_us)) {
@@ -3879,6 +3941,27 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
           if (slowest) {
             for (auto& line : cli_routine_detail(*slowest, static_cast<size_t>(cols))) {
               scheduler_detail.push_back(std::move(line));
+            }
+          }
+
+          const auto& indices = info.schedulers[index].unit_indices;
+          const Launcher::ComponentDiag* selected = nullptr;
+
+          for (const auto& component : snapshot.components) {
+            if ((tui.locked_unit.empty() || tui.locked_unit == info.units[component.unit_index].name) &&
+                std::find(indices.begin(), indices.end(), component.unit_index) != indices.end() &&
+                (!selected || component.dropped > selected->dropped)) {
+              selected = &component;
+            }
+          }
+
+          if (selected) {
+            const auto& name = info.units[selected->unit_index].name;
+
+            for (auto& line : cli_component_detail(name, *selected, static_cast<size_t>(cols))) {
+              if (!line.empty()) {
+                scheduler_detail.push_back(std::move(line));
+              }
             }
           }
         }

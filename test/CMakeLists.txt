@@ -55,6 +55,27 @@ if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
   add_dependencies(${PROJECT_NAME} vlink-launcher)
   target_link_libraries(${PROJECT_NAME} PRIVATE vlink::launcher_server thirdparty::bitsery)
   target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_LAUNCHER_BIN=\"$<TARGET_FILE_NAME:vlink-launcher>\"")
+  if(BUILD_SHARED_LIBS
+     AND TARGET vlink::intra
+     AND (TARGET vlink::dds
+          OR TARGET vlink::ddsc
+          OR TARGET vlink::ddsr
+          OR TARGET vlink::zenoh
+          OR TARGET vlink::shm2
+         )
+  )
+    if(NOT TARGET launcher_switch_module)
+      add_library(launcher_switch_module SHARED "${CMAKE_SOURCE_DIR}/examples/launcher/seamless_switch/plugin.cc")
+      target_link_libraries(launcher_switch_module PRIVATE vlink::launcher_api vlink::all)
+      install(
+        TARGETS launcher_switch_module
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+      )
+    endif()
+    add_dependencies(${PROJECT_NAME} launcher_switch_module)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE "VLINK_TEST_LAUNCHER_MODULE")
+  endif()
 endif()
 
 # test

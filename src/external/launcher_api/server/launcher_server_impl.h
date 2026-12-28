@@ -333,7 +333,7 @@ struct Launcher::Impl final {
   void shutdown_all_four_phases();
 
   [[nodiscard]] std::vector<std::shared_ptr<LauncherScheduler>> capture_schedulers_locked(
-      std::vector<SchedulerDiag>* diagnostics = nullptr) const;
+      std::vector<SchedulerDiag>* diagnostics = nullptr, std::vector<ComponentDiag>* components = nullptr) const;
 
   void capture_unit_locked(const UnitRuntime& unit, uint64_t now_ms, UnitStatus& st) const;
 
@@ -353,7 +353,8 @@ struct Launcher::Impl final {
 
   void send_host_diagnostics(bool perf, bool include_routines) const;
 
-  void request_host_diagnostics(InstanceInfo& info, std::vector<RoutineDiag>* routines, bool perf);
+  void request_host_diagnostics(InstanceInfo& info, std::vector<RoutineDiag>* routines,
+                                std::vector<ComponentDiag>* components, bool perf);
 
   bool start_remote_groups(std::string* error_msg);
 

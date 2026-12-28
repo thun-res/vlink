@@ -159,7 +159,7 @@ _vlink-launcher() {
             '(--unit --schedulers --processes --perf)--group=[Filter to a group]:group:' \
             '(--unit --schedulers --processes --perf)--failed[Show failed units]' \
             '(--unit --schedulers --processes --perf)--summary[Show a compact summary]' \
-            '(--group --failed --summary --processes)--schedulers[Show scheduler and named routine diagnostics]' \
+            '(--group --failed --summary --processes)--schedulers[Show scheduler, routine and component diagnostics]' \
             '(--group --failed --summary --schedulers --perf)--processes[Show process resource usage]' \
             '(--group --failed --summary --processes)--perf[Show DAG performance statistics]' \
             '--watch[Live refresh / interactive TUI on TTY]' \
@@ -173,7 +173,7 @@ _vlink-launcher() {
         top)
           _arguments \
             '--unit=[Initial unit filter]:unit:' \
-            '(--processes)--schedulers[Open the scheduler view]' \
+            '(--processes)--schedulers[Open the scheduler view with routine and component diagnostics]' \
             '(--schedulers --perf)--processes[Open the process view]' \
             '(--processes)--perf[Show DAG performance statistics]' \
             '--interval-ms=[Refresh interval in ms]:ms:' \

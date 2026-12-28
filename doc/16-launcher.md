@@ -314,7 +314,7 @@ vlink-launcher stop robot-stack-demo
 - `status --group` 选择功能组，`--failed` 仅列失败单元，`--summary` 汇总筛选结果。这些筛选可组合，搭配 `--watch` 输出连续快照。单元详情的 `ready_source` 区分插件钩子、宿主握手、进程创建和显式通知。
 - `events --follow` 增量轮询，`--interval-ms` 为 100 至 60000 毫秒，默认 500。加 `--json` 每行输出一条事件。`--since-seq N` 只取序号大于 N 的事件，未指定 `--last` 时取全部匹配项。游标只在本次实例运行中有效，早于保留窗口会报告缺口并返回 1。
 - `status` 和 `top` 的 `--processes` 按 PID 聚合父进程、托管宿主和外部进程。显示 CPU、RSS、线程数和运行时长，限额为配置值。CPU 以一核为 100%，首次采样或平台不支持时显示 `-`，JSON 值为 -1。采样按需触发，同一实例约 200 毫秒内复用结果。
-- `--schedulers` 含托管宿主按需回传的调度器快照，名称带 PID 前缀。`scheduler_index` 指向同一快照的 `schedulers` 数组，不能跨快照复用。`pending_hosts` 表示尚未收到近期快照的活动宿主数。单独使用 `--perf` 时省去具名协程，联用 `--schedulers --perf` 可同时查看两类数据。`--perf` 显示每个 DAG 任务最近 5 秒、最多 256 次执行的频率和 P50、P95、P99，含失败执行和协程等待。调度器收到最后一次性能查询后 5 秒暂停采样，未采集期间不补记。无样本时以 `sample_count=0` 表示，不能解释为耗时为零。单次查询及低频刷新会短暂等待采样。
+- `--schedulers` 含托管宿主按需回传的调度器快照，名称带 PID 前缀。`scheduler_index` 指向同一快照的 `schedulers` 数组，不能跨快照复用。`pending_hosts` 表示尚未返回所需近期快照的活动宿主数。单独使用 `--perf` 时，结果不含具名协程和组件计数，联用 `--schedulers --perf` 可同时查看调度详情和任务性能。`--perf` 显示每个 DAG 任务最近 5 秒、最多 256 次执行的频率和 P50、P95、P99，含失败执行和协程等待。调度器收到最后一次性能查询后 5 秒暂停采样，未采集期间不补记。无样本时以 `sample_count=0` 表示，不能解释为耗时为零。单次查询及低频刷新会短暂等待采样。
 
 `top` 与 `status --watch` 在交互终端下启用 TUI，查询期间可操作界面。刷新失败时保留上次快照并标记 `[STALE]`。使用内嵌 RouDi 的 `shm://` 管控连接断开时，监视客户端随之退出。退出时先恢复终端，再等待在途请求结束。`--plain`、管道输出或 `NO_COLOR` 非空时使用纯文本。`run` 与 `exec` 的纯文本启动信息包含实例名、PID 和监控命令。纯文本模式下，若 `NO_COLOR` 为空，子进程会继承 `NO_COLOR=1`。
 
@@ -575,6 +575,10 @@ VLINK_LAUNCHER_MODULE(SensorModule)
 
 默认使用普通任务分批处理，阻塞策略下队列已满时会丢弃待处理样本，避免阻塞订阅线程。启用 C++20 协程后，可设置 `params.launcher_routines.on_proc`，由常驻协程读取同一缓冲区。队列满时异步等待投递，样本仍按 `latest_only` 和 `max_queue` 规则保留。见 [100 Hz 融合示例](../examples/launcher/seamless_switch/README.md)。
 
+`status --schedulers --json` 的 `components` 按单元列出本次启动以来正常完成的 `on_proc()` 次数（`processed`）和丢弃的待处理主消息数（`dropped`）。覆盖旧样本、队列满时淘汰和清空待处理队列都计入丢弃，不能据此推算通信丢包率。组件重启后重新计数。普通模块和未取得统计的单元不列出。
+
+`top --schedulers` 按 `d` 查看所选调度器内累计丢弃最多的组件，使用 `--unit` 查看指定组件。单独使用 `--perf` 时，查询结果不包含组件计数。
+
 组件异步处理消息，需要保留 `Bytes` 的独立副本。大帧只在进程内传递时，可用 [`VLINK_INTRA_DATA_DECLARE`](04-transport.md#-461-intra--进程内通信) 声明共享消息类型，发布后不要再修改数据。
 
 以下组件（`fusion_module.cc`）可直接替换 §16.2.3 的订阅端。模板参数依次对应雷达数据 `Bytes` 与 IMU 字符串，基类负责读取 `channels`、应用 URL 映射并创建订阅端点。
@@ -702,7 +706,7 @@ vlink-launcher status pair --schedulers --unit sensor --json
 
 `launcher.scheduler_diagnostics()` 返回各调度器的配置与统计。`unit_indices` 对应本次启动的 `launcher.status()` 下标。通过 `LauncherClient` 查询时，用同一快照的 `info.units` 解析这些下标。只需单元状态时，调用 `client.query(info, 0U, false, 2000)` 可省去事件和调度诊断。
 
-C++ 用 `Launcher::StatusSnapshot` 接收 `client.query(snapshot, options)` 的结果。设置 `options.include_dag = true` 后，`snapshot.routines` 包含具名协程，`scheduler_index` 指向 `snapshot.info.schedulers`。查询托管进程时再打开 `include_hosts`，若 `pending_hosts` 非零，可稍后重查。Python 的 `query()` 仍返回 `InstanceInfo`。
+C++ 用 `Launcher::StatusSnapshot` 接收 `client.query(snapshot, options)` 的结果。设置 `options.include_dag = true` 后，`snapshot.routines` 包含具名协程，`scheduler_index` 指向 `snapshot.info.schedulers`。调用 `client.query(snapshot, components, options)` 可同时取得 `std::vector<Launcher::ComponentDiag>`，其中 `unit_index` 指向 `snapshot.info.units`。查询托管进程时再打开 `include_hosts`，若 `pending_hosts` 非零，可稍后重查。Python 的 `query()` 仍返回 `InstanceInfo`。
 
 在仿真或离线回放中，可直接使用 `LauncherScheduler` 注册任务，由应用决定何时推进下一帧。
 

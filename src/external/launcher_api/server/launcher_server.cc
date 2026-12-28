@@ -31,6 +31,7 @@
 #include <vlink/base/message_loop.h>
 #include <vlink/base/utils.h>
 #include <vlink/base/uuid.h>
+#include <vlink/external/launcher/component.h>
 #ifdef VLINK_ENABLE_PROXY
 #include <vlink/external/proxy_server.h>
 #endif
@@ -400,7 +401,7 @@ void Launcher::Impl::shutdown_all_four_phases() {
 }
 
 std::vector<std::shared_ptr<LauncherScheduler>> Launcher::Impl::capture_schedulers_locked(
-    std::vector<SchedulerDiag>* diagnostics) const {
+    std::vector<SchedulerDiag>* diagnostics, std::vector<ComponentDiag>* components) const {
   std::vector<std::shared_ptr<LauncherScheduler>> scheds;
   scheds.reserve(shared_schedulers.size());
 
@@ -433,6 +434,15 @@ std::vector<std::shared_ptr<LauncherScheduler>> Launcher::Impl::capture_schedule
 
     if (!unit->scheduler) {
       continue;
+    }
+
+    if (components && unit->effective_state() == UnitState::kRunning) {
+      const auto* component = dynamic_cast<const LauncherComponentBase*>(unit->module.get());
+
+      if (component) {
+        const auto [processed, dropped] = component->sample_counts();
+        components->push_back({unit_index, processed, dropped});
+      }
     }
 
     if (unit->is_dedicated) {
@@ -1659,7 +1669,7 @@ void Launcher::Impl::send_host_diagnostics(bool perf, bool include_routines) con
       return;
     }
 
-    scheds = capture_schedulers_locked(&info.schedulers);
+    scheds = capture_schedulers_locked(&info.schedulers, include_routines ? &packet.components : nullptr);
     info.units.reserve(units.size());
 
     for (const auto& unit : units) {
@@ -1679,9 +1689,11 @@ void Launcher::Impl::send_host_diagnostics(bool perf, bool include_routines) con
   }
 }
 
-void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, std::vector<RoutineDiag>* routines, bool perf) {
+void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, std::vector<RoutineDiag>* routines,
+                                              std::vector<ComponentDiag>* components, bool perf) {
   static constexpr uint64_t kRefreshMs = 200U;
   static constexpr uint64_t kMaxAgeMs = 2000U;
+  const bool request_details = routines != nullptr || components != nullptr;
   std::vector<std::shared_ptr<const launcher::StatusRespPacket>> samples;
   std::vector<std::pair<std::shared_ptr<Process>, const char*>> requests;
 
@@ -1698,25 +1710,25 @@ void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, std::vector<Ro
           continue;
         }
 
-        const bool need_routines = routines != nullptr && now >= runner->routines_until_ms;
+        const bool need_details = request_details && now >= runner->routines_until_ms;
 
         if (runner->diagnostics && now - runner->diagnostics_received_ms <= kMaxAgeMs) {
           samples.push_back(runner->diagnostics);
 
-          if (routines && !runner->diagnostics->routines_sampled) {
+          if (request_details && !runner->diagnostics->routines_sampled) {
             ++info.pending_hosts;
           }
         } else {
           ++info.pending_hosts;
         }
 
-        const bool upgrade = need_routines || (perf && now >= runner->perf_until_ms);
+        const bool upgrade = need_details || (perf && now >= runner->perf_until_ms);
 
         if (perf && control) {
           runner->perf_until_ms = now + launcher::kSampleWindowMs;
         }
 
-        if (routines && control) {
+        if (request_details && control) {
           runner->routines_until_ms = now + kMaxAgeMs;
         }
 
@@ -1795,6 +1807,16 @@ void Launcher::Impl::request_host_diagnostics(InstanceInfo& info, std::vector<Ro
       }
 
       routines->emplace_back(routine).scheduler_index += scheduler_offset;
+    }
+
+    if (components) {
+      for (const auto& component : snapshot->components) {
+        const auto index = mapped[component.unit_index];
+
+        if VLIKELY (info.units[index].pid == sample.pid && info.units[index].state == UnitState::kRunning) {
+          components->push_back({index, component.processed, component.dropped});
+        }
+      }
     }
 
     for (const auto& task : sample.dag_tasks) {
@@ -2038,6 +2060,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
     resp.config_path = bounded_cfg_path;
 
     std::vector<std::shared_ptr<LauncherScheduler>> scheds;
+    auto* components = req.include_components ? &packet.components : nullptr;
 
     {
       std::lock_guard lock(impl_->mtx);
@@ -2065,7 +2088,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       }
 
       if (req.include_dag) {
-        scheds = impl_->capture_schedulers_locked(&resp.schedulers);
+        scheds = impl_->capture_schedulers_locked(&resp.schedulers, components);
       }
     }
 
@@ -2091,7 +2114,7 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
       resp.dag_tasks = collect_dag_diagnostics(scheds, req.perf);
 
       if (req.include_hosts) {
-        impl_->request_host_diagnostics(resp, requested, req.perf);
+        impl_->request_host_diagnostics(resp, requested, components, req.perf);
       }
     }
   };

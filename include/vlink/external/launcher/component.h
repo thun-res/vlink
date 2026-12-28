@@ -199,6 +199,10 @@ class VLINK_LAUNCHER_API_EXPORT LauncherComponentBase : public LauncherModule {
   void teardown_strand();
 
  private:
+  friend class Launcher;
+
+  [[nodiscard]] std::pair<uint64_t, uint64_t> sample_counts() const noexcept;
+
   void teardown_strand(LauncherContext* ctx);
 
   static void drop_pending_in_strand(const std::shared_ptr<StrandState>& st) noexcept;

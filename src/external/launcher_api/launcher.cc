@@ -1038,8 +1038,8 @@ static int handle_doctor_command(const argparse::ArgumentParser& cmd) {
       const uint32_t timeout =
           cmd.is_used("--timeout-ms") ? cmd.get<uint32_t>("--timeout-ms") : vlink::launcher_query_timeout_ms(target);
       vlink::LauncherClient client(target, transport);
-      vlink::Launcher::StatusSnapshot snapshot;
-      const auto& info = snapshot.info;
+      vlink::CliStatusSnapshot snapshot;
+      const auto& info = snapshot.status.info;
       uint64_t query_us = 0U;
 
       vlink::CliStatusOptions options;
@@ -1513,7 +1513,9 @@ int main(int argc, char* argv[]) {
   top_cmd.add_argument("target").help("Launcher instance name or PID");
   add_filter(top_cmd, "--unit", unit_filter).help("Initial unit filter");
   for (auto* cmd : {&status_cmd, &top_cmd}) {
-    cmd->add_argument("--schedulers").flag().help("Show scheduler queues, policies, frame timings and named routines");
+    cmd->add_argument("--schedulers")
+        .flag()
+        .help("Show scheduler queues, policies, frame timings, routines and component counts");
     cmd->add_argument("--processes").flag().help("Sample CPU, resident memory and threads by process");
     cmd->add_argument("--perf").flag().help("Sample DAG task latency and rates");
   }
@@ -2191,7 +2193,7 @@ int main(int argc, char* argv[]) {
     }
 
     const bool colorize = vlink::cli_use_color(json_mode, plain_mode);
-    vlink::Launcher::StatusSnapshot snapshot;
+    vlink::CliStatusSnapshot snapshot;
     std::string err;
     uint64_t query_us = 0U;
     bool queried = false;
@@ -2205,7 +2207,7 @@ int main(int argc, char* argv[]) {
                                         vlink::launcher_query_timeout_ms(target), query_us, err, options);
     }
 
-    if (!queried || !vlink::cli_validate_unit_filter(snapshot.info, unit_filter, err)) {
+    if (!queried || !vlink::cli_validate_unit_filter(snapshot.status.info, unit_filter, err)) {
       if (json_mode) {
         vlink::cli_write_json({{"ok", false}, {"error", err}});
       } else {

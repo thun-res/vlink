@@ -460,6 +460,17 @@ void LauncherComponentBase::enqueue_primary(const std::shared_ptr<StrandState>& 
 
 void LauncherComponentBase::teardown_strand() { teardown_strand(nullptr); }
 
+std::pair<uint64_t, uint64_t> LauncherComponentBase::sample_counts() const noexcept {
+  std::lock_guard lock(impl_->state_mtx);
+
+  if VUNLIKELY (!impl_->strand) {
+    return {};
+  }
+
+  return {impl_->strand->processed_count.load(std::memory_order_relaxed),
+          impl_->strand->dropped_count.load(std::memory_order_relaxed)};
+}
+
 void LauncherComponentBase::teardown_strand([[maybe_unused]] LauncherContext* ctx) {
   std::shared_ptr<StrandState> st;
 
