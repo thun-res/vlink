@@ -114,7 +114,7 @@ using RawGetter = vlink::Getter<vlink::Bytes>;
 [[maybe_unused]] static constexpr int kCollectInterval{1000};
 [[maybe_unused]] static constexpr int kTerminalInterval{50};
 [[maybe_unused]] static constexpr int kMaxElapsedTime{200};
-[[maybe_unused]] static constexpr int64_t kDiscoveryTimeoutMs{200};
+[[maybe_unused]] static constexpr int64_t kDiscoveryTimeoutMs{1000};
 
 extern std::atomic_bool has_quit;
 extern std::atomic_bool has_intra_bind;

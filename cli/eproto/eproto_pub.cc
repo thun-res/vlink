@@ -94,12 +94,25 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
   vlink::Utils::register_terminate_signal(quit_function, true);
 
   auto target_schema_type = schema_type;
+  vlink::ElapsedTimer elapsed;
 
   if (target_ser.empty()) {
     VLINK_TERM_OUT << "Information Collecting, Please Wait...";
     VLINK_TERM_OUT.flush();
 
-    discovery_viewer->wait_for_quit(kCollectInterval);
+    elapsed.start();
+    int wait_ms = 500;
+
+    while (!discovery_viewer->wait_for_quit(wait_ms)) {
+      target_ser = discovery_viewer->get_ser_type(url);
+      const auto remaining = kDiscoveryTimeoutMs - elapsed.get();
+
+      if (!target_ser.empty() || remaining <= 0) {
+        break;
+      }
+
+      wait_ms = static_cast<int>(std::min<int64_t>(remaining, 50));
+    }
 
     VLINK_TERM_OUT << "\033[2K\r";
     VLINK_TERM_OUT.flush();
@@ -112,8 +125,6 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
 
       return 0;
     }
-
-    target_ser = discovery_viewer->get_ser_type(url);
 
     if VUNLIKELY (target_ser.empty()) {
       std::cerr << "Cannot find ser for discovery." << std::endl;
@@ -331,10 +342,36 @@ int start_eproto_pub(const std::string& url, const std::string& proto_dir, const
     }
   });
 
-  raw_pub->wait_for_subscribers(std::chrono::milliseconds(kDiscoveryTimeoutMs));
-
-  vlink::ElapsedTimer elapsed;
   elapsed.start();
+  bool matched = raw_pub->has_subscribers();
+
+  while (!matched && !has_quit.load(std::memory_order_relaxed)) {
+    const auto remaining = kDiscoveryTimeoutMs - elapsed.get();
+
+    if (remaining <= 0) {
+      break;
+    }
+
+    matched = raw_pub->wait_for_subscribers(std::chrono::milliseconds(std::min<int64_t>(remaining, 50)));
+  }
+
+  if VUNLIKELY (!matched || (discovery_viewer && discovery_viewer->get_ser_type(url) != target_ser)) {
+    vlink::Utils::stop_detect_keyboard();
+
+    if VUNLIKELY (has_quit.exchange(true, std::memory_order_relaxed)) {
+      return 0;
+    }
+
+    if (matched) {
+      std::cerr << "Serialization type changed during discovery." << std::endl;
+    } else {
+      std::cerr << "No subscribers matched within " << kDiscoveryTimeoutMs << " ms." << std::endl;
+    }
+
+    return -1;
+  }
+
+  elapsed.restart();
 
   int dx = 0;
   int64_t paused_elapsed = 0;

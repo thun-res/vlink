@@ -50,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/process.h"
 #include "./base/utils.h"
@@ -622,6 +623,17 @@ TEST_SUITE("dds-init") {
 
 TEST_SUITE("dds-pubsub") {
 #if defined(VLINK_EFBS_BIN) || defined(VLINK_TEST_EPROTO_PUB)
+  static int run_cli_pub(const std::string& tool, const std::vector<std::string>& args, std::string& err) {
+    const auto program = Helpers::string_local_to_utf8(Utils::get_app_dir()) + "/" + tool;
+    Process proc;
+    proc.set_inherit_environment(true);
+    proc.start(program, args);
+    REQUIRE(proc.wait_for_started());
+    REQUIRE(proc.wait_for_finished(10000));
+    (void)proc.read_all_error(err);
+    return proc.get_exit_code();
+  }
+
   static void check_single_frame(const std::string& tool) {
     const std::string url = "dds://dds/evt/cli_" + Utils::get_pid_str() + "_" + tool + "?qos=event";
     const Bytes expected{0x01, 0xFF, 0x00};
@@ -638,21 +650,39 @@ TEST_SUITE("dds-pubsub") {
     }));
 
     const std::vector<std::string> args{"pub", url, "-s", "bytes", "-x", "blob", "-c", "01 ff 00", "-l", "0"};
-    const auto program = Helpers::string_local_to_utf8(Utils::get_app_dir()) + "/" + tool;
-    REQUIRE(Process::execute(program, args, 10000) == 0);
+    std::string err;
+    const int exit_code = run_cli_pub(tool, args, err);
+    REQUIRE_MESSAGE(exit_code == 0, err);
     REQUIRE(common_test::wait_until([&] { return received.load() > 0; }, kDdsDiscoveryTimeout));
     sub.deinit();
     CHECK(received.load() == 1);
     CHECK(valid.load());
   }
+
+  static void check_pub_timeout(const std::string& tool) {
+    const std::string url = "dds://dds/evt/cli_timeout_" + Utils::get_pid_str() + "_" + tool + "?qos=event";
+    const std::vector<std::string> args{"pub", url, "-s", "bytes", "-x", "blob", "-c", "01 ff 00", "-t", "0"};
+    std::string err;
+    ElapsedTimer elapsed;
+    elapsed.start();
+    const int exit_code = run_cli_pub(tool, args, err);
+    const auto elapsed_ms = elapsed.get();
+
+    REQUIRE_MESSAGE(exit_code != 0, err);
+    CHECK_MESSAGE(err.find("No subscribers matched within 1000 ms") != std::string::npos, err);
+    CHECK_GE(elapsed_ms, 900);
+    CHECK_LT(elapsed_ms, 3000);
+  }
 #endif
 
 #ifdef VLINK_TEST_EPROTO_PUB
   TEST_CASE("eproto publishes a single frame before exit") { check_single_frame(VLINK_EPROTO_BIN); }
+  TEST_CASE("eproto exits without subscribers in continuous mode") { check_pub_timeout(VLINK_EPROTO_BIN); }
 #endif
 
 #ifdef VLINK_EFBS_BIN
   TEST_CASE("efbs publishes a single frame before exit") { check_single_frame(VLINK_EFBS_BIN); }
+  TEST_CASE("efbs exits without subscribers in continuous mode") { check_pub_timeout(VLINK_EFBS_BIN); }
 #endif
 
   TEST_CASE("bytes payload is received intact") {
