@@ -50,6 +50,7 @@
 #include "./extension/bag_plugin_interface.h"
 #include "./extension/bag_processor.h"
 #include "./extension/bag_reader.h"
+#include "./impl/node_impl.h"
 
 class StubBagWriter : public BagWriter {
  public:
@@ -1767,6 +1768,29 @@ TEST_SUITE("extension-BagWriter") {
       CHECK_GE(writer->push(
                    write_frame("dds://coverage/global_writer", "raw", SchemaType::kRaw, ActionType::kPublish, data)),
                0);
+      REQUIRE(writer->wait_for_idle(3000));
+
+      struct RecordingNode final : NodeImpl {
+        RecordingNode() : NodeImpl(kPublisher) {}
+
+        void init() override {}
+        void deinit() override {}
+      };
+
+      ScopedWriterPath bag(common_test::kBagSuffixes[0]);
+      auto local = BagWriter::filter_get(bag.path.string());
+      REQUIRE(local != nullptr);
+      RecordingNode node;
+      node.url = "dds://coverage/auto_record";
+      node.set_record_path(bag.path.string());
+      writer->bind_bag_interface(std::make_shared<EmptyUrlWritePlugin>());
+      local->bind_bag_interface(std::make_shared<EmptyUrlWritePlugin>());
+      REQUIRE_FALSE(writer->fail());
+      REQUIRE_FALSE(local->fail());
+      node.try_record(ActionType::kPublish, data);
+      CHECK(writer->fail());
+      CHECK(local->fail());
+
       writer->quit();
       CHECK(writer->wait_for_quit(3000));
       return;

@@ -376,6 +376,8 @@ export VLINK_BAG_PATH=/data/auto_record.vdb   # 后缀须为 .vdb/.vdbx/.vcap/.v
 
 代码中经 `vlink::BagWriter::global_get()` 取得进程级共享 writer（未设环境变量时返回空指针）；按路径取或建共享 writer 用 `vlink::BagWriter::filter_get("/data/x.vdb")`。环境变量完整说明见 [13-integration.md](13-integration.md)。
 
+全局和节点级自动录制提交失败时，对应 writer 的 `fail()` 会保持为真，直到调用 `clear()`。同一路径的节点共享该状态。录制拒绝不会改变通信操作的返回值。
+
 ---
 
 ## 📊 9.11 MCAP 与 Foxglove

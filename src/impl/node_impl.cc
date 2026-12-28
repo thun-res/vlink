@@ -573,11 +573,11 @@ void NodeImpl::try_record(ActionType action_type, const Bytes& data) {
   frame.data = Bytes::shallow_copy(data.data(), data.size());
 
   if VUNLIKELY (global_recorder) {
-    global_recorder->push(frame);
+    *global_recorder << frame;
   }
 
   if VUNLIKELY (data_recorder) {
-    data_recorder->push(frame);
+    *data_recorder << frame;
   }
 }
 
