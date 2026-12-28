@@ -76,7 +76,7 @@ void DdsrPublisherImpl::deinit() {
     DDS_DataWriter_set_listener(writer_->entity, nullptr, DDS_STATUS_MASK_NONE);
 
     if (get_property("cli.wait_ack") == "1") {
-      const auto timeout = get_dds_duration(500);
+      const auto timeout = get_dds_duration(200);
       (void)DDS_DataWriter_wait_for_acknowledgments(writer_->entity, &timeout);
     }
   }
