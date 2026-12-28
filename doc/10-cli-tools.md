@@ -304,7 +304,7 @@ vlink-bag info /tmp/test.vdb
 
 录制时 `Space` 暂停/恢复，`q` / `Esc` 停止。
 
-`play` 和 `vlink-player` 起播时，所有话题共用一个订阅匹配时限。发布者初始化后，任一话题的 `has_subscribers()` 返回真时上限为 250 毫秒，否则为 500 毫秒。MQTT 以 Broker 连接状态为准。初始化耗时和按倍率折算的开头空白时间计入时限，跳过空白时不扣除空白时间。全部匹配或超时后开始回放。尚未匹配的订阅者可能错过开头的消息。仅在回放自然结束时，每个 DDS 可靠发布者（Fast DDS、Cyclone DDS、RTI Connext）最多等待 200 毫秒确认。
+`play` 和 `vlink-player` 起播时，所有话题共用一个订阅匹配时限。发布者初始化后，任一话题的 `has_subscribers()` 返回真时上限为 250 毫秒，否则为 500 毫秒。MQTT 以 Broker 连接状态为准。初始化耗时和按倍率折算的开头空白时间计入时限，跳过空白时不扣除空白时间。全部匹配或超时后开始回放。尚未匹配的订阅者可能错过开头的消息。仅在回放自然结束时，每个 DDS 可靠发布者等待确认，Fast DDS 最多等待 500 毫秒，Cyclone DDS 和 RTI Connext 最多等待 200 毫秒。
 
 `play` 常用参数：
 
@@ -616,7 +616,7 @@ vlink-eproto sub dds://sensor/imu -d /home/protos/ -s pb.ImuData -j
 
 `pub <url>` 用于发布消息，内容可经 `-c` 直接给出或 `-f` 从文件读取。所有传输在首次发布前最多等待 1 秒匹配订阅者。省略 `-s` 时，自动推断类型与匹配共用这 1 秒，发送前复查类型。超时未匹配或类型冲突时以非零退出码退出，包括无限发布模式（`-t 0`）。MQTT 以连接到 Broker 为就绪条件，无法确认实际订阅者数量。
 
-有限次发布正常结束时，若所有提交均失败，工具返回非零退出码。DDS 可靠发布（Fast DDS、Cyclone DDS、RTI Connext）至少成功提交一帧时，退出前最多额外等待 200 毫秒，以便确认或重传。退出码只反映提交结果，不能证明订阅端已收到消息。
+有限次发布正常结束时，若所有提交均失败，工具返回非零退出码。DDS 可靠发布至少成功提交一帧时，退出前会等待确认或重传，Fast DDS 最多等待 500 毫秒，Cyclone DDS 和 RTI Connext 最多等待 200 毫秒。退出码只反映提交结果，不能证明订阅端已收到消息。
 
 ```bash
 vlink-eproto pub shm://control/cmd -d /home/protos/ -s pb.ControlCmd \
