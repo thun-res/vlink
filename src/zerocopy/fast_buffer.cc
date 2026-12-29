@@ -290,13 +290,14 @@ size_t FastBuffer::get_serialized_size() const noexcept {
     return 0;
   }
 
-  size_t payload_size = FastBufferManager::get().get_handle_size(buffer_);
+  static auto& manager = FastBufferManager::get();
+  size_t payload_size = manager.get_handle_size(buffer_);
 
   if (payload_size == 0) {
     payload_size = buffer_.size;
   }
 
-  const size_t metadata_size = get_metadata().size();
+  const size_t metadata_size = metadata_ ? metadata_->bytes.size() : 0U;
   return kFastBufferEnvelopeSize + metadata_size + payload_size;
 }
 
@@ -429,7 +430,7 @@ void FastBuffer::clear() noexcept {
 }
 
 bool FastBuffer::synchronize() const noexcept {
-  auto& manager = FastBufferManager::get();
+  static auto& manager = FastBufferManager::get();
   return is_valid() && manager.get_interface()->synchronize(FastBufferManager::native_buffer(buffer_));
 }
 
@@ -456,7 +457,7 @@ bool FastBuffer::copy_to_host(Bytes& bytes) const noexcept {
 }
 
 bool FastBuffer::copy_from_host(const Bytes& bytes) noexcept {
-  auto& manager = FastBufferManager::get();
+  static auto& manager = FastBufferManager::get();
 
   if VUNLIKELY (!is_valid() || bytes.size() != buffer_.size) {
     return false;
@@ -476,17 +477,17 @@ FastBuffer::MemoryType FastBuffer::memory_type() const noexcept { return buffer_
 bool FastBuffer::is_owner() const noexcept { return buffer_.handle != nullptr; }
 
 uint8_t* FastBuffer::map(FastBuffer::Access access) const noexcept {
-  auto& manager = FastBufferManager::get();
+  static auto& manager = FastBufferManager::get();
   return is_valid() ? manager.get_interface()->map(FastBufferManager::native_buffer(buffer_), access) : nullptr;
 }
 
 bool FastBuffer::unmap(FastBuffer::Access access) const noexcept {
-  auto& manager = FastBufferManager::get();
+  static auto& manager = FastBufferManager::get();
   return is_valid() && manager.get_interface()->unmap(FastBufferManager::native_buffer(buffer_), access);
 }
 
 const void* FastBuffer::native_handle() const noexcept {
-  auto& manager = FastBufferManager::get();
+  static auto& manager = FastBufferManager::get();
   return is_valid() ? manager.get_interface()->native_handle(FastBufferManager::native_buffer(buffer_)) : nullptr;
 }
 
