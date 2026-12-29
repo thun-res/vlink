@@ -516,8 +516,8 @@ struct FastBufferShare final {
   bool owner{false};
 };
 
-// FastBufferResource
-struct FastBufferResource final {
+// FastBufferManager::FastBufferResource
+struct FastBufferManager::FastBufferResource final {
   ~FastBufferResource() { pool_delete(share.load(std::memory_order_acquire)); }
 
   zerocopy::FastBuffer::Buffer native;
@@ -526,7 +526,8 @@ struct FastBufferResource final {
   FastBufferResource* next{nullptr};
 };
 
-enum class LocalImport : uint8_t {
+// FastBufferManager::LocalImport
+enum class FastBufferManager::LocalImport : uint8_t {
   kMissing = 0,
   kImported = 1,
   kExpired = 2,
@@ -534,19 +535,6 @@ enum class LocalImport : uint8_t {
 
 // FastBufferManager::Impl
 struct FastBufferManager::Impl final {
-  [[nodiscard]] std::mutex& stripe_of(uint64_t id) noexcept { return stripes[id % stripes.size()]; }
-
-  void free_resource(FastBufferResource* resource) noexcept;
-
-  void retire_owner(FastBufferResource* resource) noexcept;
-
-  void reclaim_retired() noexcept;
-
-  [[nodiscard]] LocalImport import_local(uint64_t id, uint64_t generation,
-                                         zerocopy::FastBuffer::Buffer& buffer) noexcept;
-
-  void destroy_dead_owner(const FastBufferControl& control, SysSharemem& shared) noexcept;
-
   Plugin plugin;
   std::shared_ptr<FastBufferPluginInterface> interface;
   uint64_t identity{0};
@@ -585,9 +573,32 @@ static bool purge_readers(FastBufferControl& control, bool stop_on_live = false)
   return !busy;
 }
 
-// FastBufferManager::Impl
-void FastBufferManager::Impl::free_resource(FastBufferResource* resource) noexcept {
-  if VUNLIKELY (!interface->release(resource->native)) {
+static void destroy_dead_owner(FastBufferPluginInterface& interface, const FastBufferControl& control,
+                               SysSharemem& shared) noexcept {
+  const uint64_t descriptor_size = control.descriptor_size;
+
+  if (descriptor_size != 0 && descriptor_size <= shared.size() - sizeof(FastBufferControl)) {
+    (void)interface.destroy_handle(
+        Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(&control + 1), static_cast<size_t>(descriptor_size)));
+  }
+
+  (void)shared.detach();
+}
+
+// FastBufferManager
+FastBufferManager& FastBufferManager::get() {
+  static FastBufferManager global_fast_buffer;
+  return global_fast_buffer;
+}
+
+bool FastBufferManager::is_valid() const { return impl_->interface != nullptr; }
+
+FastBufferPluginInterface* FastBufferManager::get_interface() const { return impl_->interface.get(); }
+
+std::mutex& FastBufferManager::stripe_of(uint64_t id) noexcept { return impl_->stripes[id % impl_->stripes.size()]; }
+
+void FastBufferManager::free_resource(FastBufferResource* resource) noexcept {
+  if VUNLIKELY (!impl_->interface->release(resource->native)) {
     VLOG_E("FastBufferManager: Keeping resource after SDK release failure.");
     return;
   }
@@ -595,27 +606,27 @@ void FastBufferManager::Impl::free_resource(FastBufferResource* resource) noexce
   pool_delete(resource);
 }
 
-void FastBufferManager::Impl::retire_owner(FastBufferResource* resource) noexcept {
+void FastBufferManager::retire_owner(FastBufferResource* resource) noexcept {
   if (purge_readers(*resource->share.load(std::memory_order_acquire)->control)) {
     free_resource(resource);
     return;
   }
 
-  std::lock_guard lock(mtx);
-  resource->next = retired.load(std::memory_order_relaxed);
-  retired.store(resource, std::memory_order_relaxed);
+  std::lock_guard lock(impl_->mtx);
+  resource->next = impl_->retired.load(std::memory_order_relaxed);
+  impl_->retired.store(resource, std::memory_order_relaxed);
 }
 
-void FastBufferManager::Impl::reclaim_retired() noexcept {
-  if VLIKELY (retired.load(std::memory_order_relaxed) == nullptr) {
+void FastBufferManager::reclaim_retired() noexcept {
+  if VLIKELY (impl_->retired.load(std::memory_order_relaxed) == nullptr) {
     return;
   }
 
   FastBufferResource* pending = nullptr;
 
   {
-    std::lock_guard lock(mtx);
-    pending = retired.exchange(nullptr, std::memory_order_relaxed);
+    std::lock_guard lock(impl_->mtx);
+    pending = impl_->retired.exchange(nullptr, std::memory_order_relaxed);
   }
 
   FastBufferResource* busy = nullptr;
@@ -640,18 +651,18 @@ void FastBufferManager::Impl::reclaim_retired() noexcept {
       tail = tail->next;
     }
 
-    std::lock_guard lock(mtx);
-    tail->next = retired.load(std::memory_order_relaxed);
-    retired.store(busy, std::memory_order_relaxed);
+    std::lock_guard lock(impl_->mtx);
+    tail->next = impl_->retired.load(std::memory_order_relaxed);
+    impl_->retired.store(busy, std::memory_order_relaxed);
   }
 }
 
-LocalImport FastBufferManager::Impl::import_local(uint64_t id, uint64_t generation,
-                                                  zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  std::lock_guard lock(mtx);
-  const auto iter = resources.find(id);
+FastBufferManager::LocalImport FastBufferManager::import_local(uint64_t id, uint64_t generation,
+                                                               zerocopy::FastBuffer::Buffer& buffer) noexcept {
+  std::lock_guard lock(impl_->mtx);
+  const auto iter = impl_->resources.find(id);
 
-  if (iter == resources.end()) {
+  if (iter == impl_->resources.end()) {
     return LocalImport::kMissing;
   }
 
@@ -668,30 +679,9 @@ LocalImport FastBufferManager::Impl::import_local(uint64_t id, uint64_t generati
   return LocalImport::kImported;
 }
 
-void FastBufferManager::Impl::destroy_dead_owner(const FastBufferControl& control, SysSharemem& shared) noexcept {
-  const uint64_t descriptor_size = control.descriptor_size;
-
-  if (descriptor_size != 0 && descriptor_size <= shared.size() - sizeof(FastBufferControl)) {
-    (void)interface->destroy_handle(
-        Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(&control + 1), static_cast<size_t>(descriptor_size)));
-  }
-
-  (void)shared.detach();
-}
-
-// FastBufferManager
-FastBufferManager& FastBufferManager::get() {
-  static FastBufferManager global_fast_buffer;
-  return global_fast_buffer;
-}
-
-bool FastBufferManager::is_valid() const { return impl_->interface != nullptr; }
-
-FastBufferPluginInterface* FastBufferManager::get_interface() const { return impl_->interface.get(); }
-
 bool FastBufferManager::create(size_t size, const zerocopy::FastBuffer::Config& config,
                                zerocopy::FastBuffer::Buffer& buffer) noexcept {
-  impl_->reclaim_retired();
+  reclaim_retired();
 
   PoolPtr<FastBufferResource> resource(pool_new<FastBufferResource>());
 
@@ -723,10 +713,10 @@ void FastBufferManager::release(zerocopy::FastBuffer::Buffer& buffer) noexcept {
     }
   }
 
-  impl_->reclaim_retired();
+  reclaim_retired();
 
   auto* share = resource->share.load(std::memory_order_acquire);
-  std::unique_lock stripe(share ? impl_->stripe_of(share->id) : impl_->stripes[0], std::defer_lock);
+  std::unique_lock stripe(share ? stripe_of(share->id) : impl_->stripes[0], std::defer_lock);
   std::unique_lock registry(impl_->mtx, std::defer_lock);
 
   if (share) {
@@ -757,7 +747,7 @@ void FastBufferManager::release(zerocopy::FastBuffer::Buffer& buffer) noexcept {
   }
 
   if (share && share->owner) {
-    impl_->retire_owner(resource);
+    retire_owner(resource);
     return;
   }
 
@@ -772,8 +762,6 @@ void FastBufferManager::release(zerocopy::FastBuffer::Buffer& buffer) noexcept {
 
   pool_delete(resource);
 }
-
-void FastBufferManager::reclaim_retired() noexcept { impl_->reclaim_retired(); }
 
 bool FastBufferManager::reclaim(const zerocopy::FastBuffer::Buffer& buffer) noexcept {
   auto* resource = static_cast<FastBufferResource*>(buffer.handle);
@@ -928,14 +916,14 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
     return false;
   }
 
-  LocalImport local = impl_->import_local(id, decoded.generation, buffer);
+  LocalImport local = import_local(id, decoded.generation, buffer);
 
   if (local != LocalImport::kMissing) {
     return local == LocalImport::kImported;
   }
 
-  std::lock_guard stripe(impl_->stripe_of(id));
-  local = impl_->import_local(id, decoded.generation, buffer);
+  std::lock_guard stripe(stripe_of(id));
+  local = import_local(id, decoded.generation, buffer);
 
   if (local != LocalImport::kMissing) {
     return local == LocalImport::kImported;
@@ -972,7 +960,7 @@ bool FastBufferManager::import_handle(const Bytes& descriptor, zerocopy::FastBuf
   }
 
   if VUNLIKELY (!is_identity_alive(owner)) {
-    impl_->destroy_dead_owner(control, share->shared);
+    destroy_dead_owner(*impl_->interface, control, share->shared);
     return false;
   }
 
@@ -1111,7 +1099,7 @@ FastBufferManager::FastBufferManager() : impl_(std::make_unique<Impl>()) {
           control.pid_namespace.load(std::memory_order_relaxed) == impl_->pid_namespace &&
           control.time_namespace.load(std::memory_order_relaxed) == impl_->time_namespace &&
           !is_identity_alive(owner)) {
-        impl_->destroy_dead_owner(control, shared);
+        destroy_dead_owner(*impl_->interface, control, shared);
       }
     });
   }
@@ -1125,14 +1113,14 @@ FastBufferManager::~FastBufferManager() {
   }
 #endif
 
-  impl_->reclaim_retired();
+  reclaim_retired();
   auto* pending = impl_->retired.exchange(nullptr, std::memory_order_relaxed);
 
   while (pending) {
     auto* resource = pending;
     pending = resource->next;
     VLOG_W("FastBufferManager: Releasing a retired allocation still imported by a live process at shutdown.");
-    impl_->free_resource(resource);
+    free_resource(resource);
   }
 
   impl_->interface.reset();

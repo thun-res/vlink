@@ -135,6 +135,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include "./fast_buffer_plugin_interface.h"
 
@@ -182,14 +183,26 @@ class VLINK_EXPORT FastBufferManager final {
   friend struct zerocopy::FastBuffer;
   friend class zerocopy::FastBufferPool;
 
+  struct FastBufferResource;
+  enum class LocalImport : uint8_t;
+
+  [[nodiscard]] std::mutex& stripe_of(uint64_t id) noexcept;
+
+  void free_resource(FastBufferResource* resource) noexcept;
+
+  void retire_owner(FastBufferResource* resource) noexcept;
+
+  void reclaim_retired() noexcept;
+
+  [[nodiscard]] LocalImport import_local(uint64_t id, uint64_t generation,
+                                         zerocopy::FastBuffer::Buffer& buffer) noexcept;
+
   [[nodiscard]] bool create(size_t size, const zerocopy::FastBuffer::Config& config,
                             zerocopy::FastBuffer::Buffer& buffer) noexcept;
 
   static void retain(const zerocopy::FastBuffer::Buffer& source, zerocopy::FastBuffer::Buffer& buffer) noexcept;
 
   void release(zerocopy::FastBuffer::Buffer& buffer) noexcept;
-
-  void reclaim_retired() noexcept;
 
   [[nodiscard]] bool reclaim(const zerocopy::FastBuffer::Buffer& buffer) noexcept;
 
