@@ -744,6 +744,8 @@ class VLINK_EXPORT MessageLoop {
 
   std::unique_lock<std::mutex> lock_timers();
 
+  void invalidate_timer_deadline() noexcept;
+
   void register_delay_wakeup(Callback&& wakeup);
 
   friend struct CoroutineTarget;

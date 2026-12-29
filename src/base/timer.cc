@@ -151,7 +151,7 @@ bool Timer::attach(MessageLoop* message_loop) {
 
   if (old_message_loop) {
     stop();
-    impl_->message_loop.store(nullptr, std::memory_order_release);
+    clear();
     old_message_loop->remove_timer(this);
   }
 
@@ -172,7 +172,7 @@ bool Timer::detach() {
 
   if (message_loop) {
     stop();
-    impl_->message_loop.store(nullptr, std::memory_order_release);
+    clear();
 
     return message_loop->remove_timer(this);
   }
@@ -293,7 +293,16 @@ void Timer::set_callback(Callback&& callback) {
 
   previous = std::move(impl_->callback);
   impl_->callback = std::move(callback);
-  impl_->has_callback.store(impl_->callback != nullptr, std::memory_order_release);
+  const bool has_cb = impl_->callback != nullptr;
+  impl_->has_callback.store(has_cb, std::memory_order_release);
+
+  if VUNLIKELY (!has_cb && is_active()) {
+    MessageLoop* loop = impl_->message_loop.load(std::memory_order_acquire);
+
+    if VLIKELY (loop) {
+      loop->invalidate_timer_deadline();
+    }
+  }
 }
 
 void Timer::set_priority(uint16_t priority) { impl_->priority.store(priority, std::memory_order_relaxed); }
@@ -358,7 +367,16 @@ void Timer::run_callback() {
         previous = std::move(impl.callback);
         impl.callback = std::move(impl.pending_callback);
         impl.has_pending_callback = false;
-        impl.has_callback.store(impl.callback != nullptr, std::memory_order_release);
+        const bool has_cb = impl.callback != nullptr;
+        impl.has_callback.store(has_cb, std::memory_order_release);
+
+        if VUNLIKELY (!has_cb && impl.start_time.load(std::memory_order_acquire) != 0U) {
+          MessageLoop* loop = impl.message_loop.load(std::memory_order_acquire);
+
+          if VLIKELY (loop) {
+            loop->invalidate_timer_deadline();
+          }
+        }
       }
 
       impl.is_busy.store(false, std::memory_order_release);
@@ -407,7 +425,10 @@ void Timer::stop(bool invalidate_pending) {
   }
 }
 
-void Timer::clear() { impl_->message_loop.store(nullptr, std::memory_order_release); }
+void Timer::clear() {
+  std::lock_guard lock(impl_->recursive_mtx);
+  impl_->message_loop.store(nullptr, std::memory_order_release);
+}
 
 void Timer::start_once() {
   impl_->transfer_once = true;
