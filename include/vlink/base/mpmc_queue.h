@@ -117,7 +117,10 @@ class VLINK_EXPORT MpmcQueueBase {  // NOLINT(clang-analyzer-optin.performance.P
    * @c try_* variants.  Use @c kConditionBehavior whenever consumers or producers may block on
    * @c wait_not_empty / @c wait_not_full; otherwise the cv notifications are pure overhead.
    */
-  enum Behavior : uint8_t { kNoBehavior = 0, kConditionBehavior = 1 };
+  enum Behavior : uint8_t {
+    kNoBehavior = 0,         ///< Skip condition variable notifications.
+    kConditionBehavior = 1,  ///< Notify a waiter after a successful push or pop.
+  };
 
   /**
    * @brief Returns the fixed capacity chosen at construction.
@@ -292,7 +295,9 @@ class VLINK_EXPORT MpmcQueueBase {  // NOLINT(clang-analyzer-optin.performance.P
   struct alignas(kInterferenceSize) QuitFlag {
     std::atomic_bool value{false};
     char padding[kInterferenceSize - sizeof(std::atomic_bool)];
-  } quit_flag_;
+  };
+
+  QuitFlag quit_flag_;
 };
 
 /**
@@ -417,6 +422,13 @@ class MpmcQueue : public MpmcQueueBase {
   [[nodiscard]] bool try_pop(T& v) noexcept VLINK_NO_INSTRUMENT;
 
  private:
+  friend class MessageLoop;
+  friend class ThreadPool;
+
+  template <typename ValueT>
+  [[nodiscard]] bool try_replace(T& dropped, ValueT&& value, const std::atomic_size_t& count,
+                                 size_t limit) noexcept VLINK_NO_INSTRUMENT;
+
 #if defined(__cpp_aligned_new)
   template <typename ChunkT>
   using AlignedAllocator = std::allocator<ChunkT>;
@@ -706,6 +718,97 @@ inline bool MpmcQueue<T>::try_pop(T& v) noexcept {
       return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
   }
+}
+
+template <typename T>
+template <typename ValueT>
+inline bool MpmcQueue<T>::try_replace(T& dropped, ValueT&& value, const std::atomic_size_t& count,
+                                      size_t limit) noexcept {
+  if VUNLIKELY (limit == 0U || quit_flag_.value.load(kMemoryOrderAcquire)) {
+    return false;
+  }
+
+  auto tail = tail_.load(std::memory_order_relaxed);
+  size_t tail_turn = 0U;
+  size_t tail_idx = 0U;
+  size_t head = 0U;
+  size_t next = 0U;
+
+  do {
+    divmod(tail, tail_turn, tail_idx);
+    next = tail + capacity_;
+
+    if VUNLIKELY (next < tail && !is_power_of_two_) {
+      return false;
+    }
+
+    if (chunks()[tail_idx].turn.load(kMemoryOrderAcquire) != tail_turn * 2U + 1U) {
+      return false;
+    }
+
+    const auto reserved = count.load(kMemoryOrderAcquire);
+
+    if (reserved < limit) {
+      return false;
+    }
+
+    // Preserve the slots needed by producers that reserved capacity before this replacement.
+    head = head_.load(std::memory_order_relaxed);
+
+    for (auto pos = head; pos - tail < reserved; ++pos) {
+      size_t pos_turn = 0U;
+      size_t pos_idx = 0U;
+      divmod(pos, pos_turn, pos_idx);
+
+      if (chunks()[pos_idx].turn.load(kMemoryOrderAcquire) / 2U != pos_turn) {
+        return false;
+      }
+    }
+  } while (!tail_.compare_exchange_weak(tail, next, std::memory_order_relaxed, std::memory_order_relaxed));
+
+  // Only dispatchers use this path.  The tail points to the same slot's unpublished next turn
+  // until the write position is claimed.  Restore it before moving either callback.
+  size_t head_turn = 0U;
+  size_t head_idx = 0U;
+
+  for (;;) {
+    divmod(head, head_turn, head_idx);
+
+    if (head == next) {
+      head_.store(head + 1U, std::memory_order_relaxed);
+      break;
+    }
+
+    if (chunks()[head_idx].turn.load(kMemoryOrderAcquire) != head_turn * 2U) {
+      const auto prev_head = head;
+      head = head_.load(std::memory_order_relaxed);
+
+      if (head != prev_head) {
+        continue;
+      }
+
+      tail_.store(tail, kMemoryOrderRelease);
+      return false;
+    }
+
+    if (head_.compare_exchange_weak(head, head + 1U, std::memory_order_relaxed, std::memory_order_relaxed)) {
+      break;
+    }
+  }
+
+  tail_.store(tail + 1U, kMemoryOrderRelease);
+  auto& source = chunks()[tail_idx];
+  dropped = source.move();
+  source.destroy();
+
+  if (head != next) {
+    source.turn.store(tail_turn * 2U + 2U, kMemoryOrderRelease);
+  }
+
+  auto& destination = chunks()[head_idx];
+  destination.construct(std::forward<ValueT>(value));
+  destination.turn.store(head_turn * 2U + 1U, kMemoryOrderRelease);
+  return true;
 }
 
 }  // namespace vlink

@@ -164,11 +164,11 @@ class VLINK_EXPORT MessageLoop {
    * @brief Built-in priority levels for @c kPriorityType loops; higher values dispatch first.
    */
   enum Priority : uint16_t {
-    kNoPriority = 0,                                         ///< FIFO sentinel.
-    kLowestPriority = 1,                                     ///< Lowest real priority.
-    kTimerPriority = 50,                                     ///< Reserved for timer callbacks.
-    kNormalPriority = 100,                                   ///< Default user-task priority.
-    kHighestPriority = std::numeric_limits<uint16_t>::max()  ///< Highest priority.
+    kNoPriority = 0,                                          ///< FIFO sentinel.
+    kLowestPriority = 1,                                      ///< Lowest real priority.
+    kTimerPriority = 50,                                      ///< Reserved for timer callbacks.
+    kNormalPriority = 100,                                    ///< Default user-task priority.
+    kHighestPriority = std::numeric_limits<uint16_t>::max(),  ///< Highest priority.
   };
 
   /**
@@ -310,8 +310,8 @@ class VLINK_EXPORT MessageLoop {
    * @brief Processes one batch of pending tasks and timers on the calling thread.
    *
    * @param block  When @c true (default) blocks if the queue is empty; when @c false returns immediately.
-   * @return @c true after a normal processing cycle; @c false when quitting or the call came from a
-   *         thread that does not own the loop and is unrelated to @c run / @c async_run.
+   * @return @c false when quitting, when another consumer owns the loop, or when re-entering
+   *         a manual spin, timer transfer or timer callback that must run serially again.
    */
   bool spin_once(bool block = true);
 
@@ -349,7 +349,8 @@ class VLINK_EXPORT MessageLoop {
    *
    * @details
    * Thread-safe.  Returns @c false when the loop is quitting or the configured @c Strategy
-   * cannot make room for the new task.
+   * cannot make room for the new task.  Re-entry during timer transfer or queue reset is
+   * rejected.  A nested lock-free submission cannot wait on or evict from the same full queue.
    *
    * @param callback  Task to post.
    * @return @c true when the task was enqueued.
@@ -451,7 +452,7 @@ class VLINK_EXPORT MessageLoop {
    *
    * @details
    * Applies only to @c kLockfreeType loops; on other types the call is a no-op.  Must be invoked
-   * while the loop is stopped; calls made while it is running are logged and skipped.
+   * while the loop is stopped.  An active run, manual spin or reset excludes another reset.
    *
    * @note The caller must also ensure no other thread is posting concurrently.  Producers that
    *       are already inside the queue are waited for, but the reset is logged and skipped if
@@ -483,7 +484,7 @@ class VLINK_EXPORT MessageLoop {
   /**
    * @brief Returns the current pending task count.
    *
-   * @return Number of tasks waiting in the queue.
+   * @return Pending task count.  The lock-free count includes reserved slots until release.
    */
   [[nodiscard]] size_t get_task_count() const;
 
@@ -653,6 +654,31 @@ class VLINK_EXPORT MessageLoop {
  private:
   static uint64_t get_current_nano_time();
 
+  enum ConsumerState : uint8_t {
+    kIdle = 0,
+    kRunning,
+    kAsyncRunning,
+    kSpinning,
+    kResetting,
+  };
+
+  enum QuitMode : uint8_t {
+    kOpen = 0,
+    kQuit,
+    kForceQuit,
+    kUnwinding,
+  };
+
+  struct InFlightGuard;
+
+  [[nodiscard]] bool is_quitting(std::memory_order order = std::memory_order_acquire) const noexcept;
+
+  void unlock_and_wake_delays(std::unique_lock<std::mutex>& lock);
+
+#ifdef _WIN32
+  bool thread_exited();
+#endif
+
   bool do_run(bool asynchronous);
 
   bool do_quit(bool force, ConditionVariable* quit_cv);
@@ -690,7 +716,7 @@ class VLINK_EXPORT MessageLoop {
 
   bool drop_one_normal_task(std::vector<Callback>& dropped);
 
-  bool drop_one_lockfree_task(std::vector<Callback>& dropped, bool keep_reserved = false);
+  bool replace_lockfree_task(Callback&& callback, std::vector<Callback>& dropped, uint32_t start_time, size_t limit);
 
   bool drop_one_priority_task(std::vector<Callback>& dropped);
 

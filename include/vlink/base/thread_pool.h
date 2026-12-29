@@ -81,6 +81,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -225,8 +226,8 @@ class VLINK_EXPORT ThreadPool {
    *  - @c kNormalType respects @c TaskDropPolicy::kProtected; protected tasks are never
    *    selected as eviction victims, and if every queued task is protected the post
    *    fails and returns @c false.
-   *  - @c kLockfreeType does not track per-task drop policy; overflow drop simply removes
-   *    one queued task regardless of how it was submitted.
+   *  - @c kLockfreeType does not track per-task drop policy.  A nested post during submission
+   *    or removal cannot wait on or evict from the same full queue.
    *
    * @param callback  Task to execute.
    * @return @c true when the task was eventually enqueued.
@@ -252,7 +253,7 @@ class VLINK_EXPORT ThreadPool {
   /**
    * @brief Returns the current number of tasks waiting in the queue.
    *
-   * @return Pending task count.
+   * @return Pending task count.  The lock-free count includes reserved slots until release.
    */
   [[nodiscard]] size_t get_task_count() const;
 
@@ -295,6 +296,12 @@ class VLINK_EXPORT ThreadPool {
 
   struct Impl;
 
+  [[nodiscard]] size_t queued() const noexcept;
+
+  [[nodiscard]] static bool ready(const Impl& impl, size_t worker) noexcept;
+
+  static void wait_for_task(Impl& impl, std::unique_lock<std::mutex>& lock, size_t index);
+
   void init(const WorkerInit& worker_init);
 
   bool push_task(Callback&& callback, bool droppable,
@@ -309,7 +316,7 @@ class VLINK_EXPORT ThreadPool {
 
   bool drop_one_normal_task(Callback& dropped);
 
-  bool drop_one_lockfree_task(Callback& dropped, bool keep_reserved = false);
+  bool replace_lockfree_task(Callback&& callback, Callback& dropped, size_t limit);
 
   bool reserve_lockfree_task();
 
