@@ -168,7 +168,13 @@ class VLINK_EXPORT NodeImpl {
    * @enum InitState
    * @brief Tracks initialization until the backend is ready or registration fails.
    */
-  enum class InitState : uint8_t { kIdle, kInitializing, kNotifyPending, kReady, kFailed };
+  enum class InitState : uint8_t {
+    kIdle,
+    kInitializing,
+    kNotifyPending,
+    kReady,
+    kFailed,
+  };
 
   /**
    * @brief Callback fired when peer presence changes.
@@ -617,7 +623,7 @@ class VLINK_EXPORT NodeImpl {
    *
    * @return @c true when @c try_record() / @c record_before_send() may capture frames.
    */
-  [[nodiscard]] bool is_record_enabled() const noexcept { return is_record_enabled_.load(std::memory_order_acquire); }
+  [[nodiscard]] bool is_record_enabled() const noexcept;
 
   /**
    * @brief Records a message to the global and / or per-node bag writers.
@@ -783,5 +789,7 @@ template <typename T>
 inline const T* NodeImpl::get_target_transport() const {
   return static_cast<const T*>(get_transport());
 }
+
+inline bool NodeImpl::is_record_enabled() const noexcept { return is_record_enabled_.load(std::memory_order_acquire); }
 
 }  // namespace vlink

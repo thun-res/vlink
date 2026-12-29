@@ -127,12 +127,14 @@ struct NodeImpl::Attachment final {
   std::atomic<uint32_t> state{0U};
   bool counted{false};
 
-  ~Attachment() {
-    if (counted) {
-      g_attached_loop_count.fetch_sub(1U, std::memory_order_release);
-    }
-  }
+  ~Attachment();
 };
+
+NodeImpl::Attachment::~Attachment() {
+  if (counted) {
+    g_attached_loop_count.fetch_sub(1U, std::memory_order_release);
+  }
+}
 
 // NodeImpl::LoopGate
 struct NodeImpl::LoopGate final {
