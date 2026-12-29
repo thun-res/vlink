@@ -206,6 +206,7 @@ class VLINK_EXPORT VDBWriter final : public BagWriter {
 
   bool insert_schema(const SchemaData& schema_data);
 
+  struct WriteStateSnapshot;
   struct Impl;
   std::unique_ptr<Impl> impl_;
 

@@ -64,33 +64,34 @@ static const std::string& make_channel_key(std::string& buffer, const std::strin
   return buffer;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
+// VCAPUrlMsgInfo
+struct VCAPUrlMsgInfo final {
+  size_t count{0};
+  size_t size{0};
+  int64_t first_timestamp{-1};
+  int64_t last_timestamp{-1};
+  double freq{0};
+  uint64_t cached_schema_gen{0U};
+  std::string url;
+  std::string url_type;
+  std::string ser_type;
+  int index{0};
+  SchemaType schema_type{SchemaType::kUnknown};
+  ActionType action_type{ActionType::kUnknownAction};
+  SchemaType cached_input_schema_type{SchemaType::kUnknown};
+  bool schema_settled{false};
+  bool cached_input_ser_empty{false};
+};
+
+// VCAPSplitInfo
+struct VCAPSplitInfo final {
+  int64_t row{0};
+  int64_t last_timestamp{0};
+  std::unordered_map<std::string, VCAPUrlMsgInfo> url_map;
+};
+
 // VCAPWriter::Impl
 struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  // UrlMsgInfo
-  struct UrlMsgInfo final {
-    size_t count{0};
-    size_t size{0};
-    int64_t first_timestamp{-1};
-    int64_t last_timestamp{-1};
-    double freq{0};
-    uint64_t cached_schema_gen{0U};
-    std::string url;
-    std::string url_type;
-    std::string ser_type;
-    int index{0};
-    SchemaType schema_type{SchemaType::kUnknown};
-    ActionType action_type{ActionType::kUnknownAction};
-    SchemaType cached_input_schema_type{SchemaType::kUnknown};
-    bool schema_settled{false};
-    bool cached_input_ser_empty{false};
-  };
-
-  struct SplitInfo final {
-    int64_t row{0};
-    int64_t last_timestamp{0};
-    std::unordered_map<std::string, UrlMsgInfo> url_map;
-  };
-
   std::atomic_bool is_split_mode{false};
   std::atomic<int> split_index{0};
   std::atomic<int64_t> memory_size{0};
@@ -113,7 +114,7 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   int64_t start_timestamp{0};
 
   std::vector<std::string> split_file_list;
-  std::vector<SplitInfo> split_info_list;
+  std::vector<VCAPSplitInfo> split_info_list;
   bool split_before{false};
   bool split_first{false};
 
@@ -121,9 +122,9 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   int64_t total_current_row{0};
   int64_t total_timestamp{0};
 
-  std::unordered_map<std::string, UrlMsgInfo> url_map;
+  std::unordered_map<std::string, VCAPUrlMsgInfo> url_map;
   std::unordered_map<std::string, int> ser_map;
-  std::unordered_map<std::string, UrlMsgInfo> total_url_map;
+  std::unordered_map<std::string, VCAPUrlMsgInfo> total_url_map;
   std::unordered_map<std::string, SchemaData> total_schema_map;
 
   BagWriter::SplitCallback split_callback;
@@ -142,8 +143,8 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::string write_channel_key;
 
   uint64_t schema_generation{0U};
-  UrlMsgInfo* last_url_info{nullptr};
-  UrlMsgInfo* last_total_url_info{nullptr};
+  VCAPUrlMsgInfo* last_url_info{nullptr};
+  VCAPUrlMsgInfo* last_total_url_info{nullptr};
   std::vector<std::pair<bool, std::string>> worker_url_cache;
   std::vector<std::pair<bool, std::string>> worker_ser_cache;
 
@@ -719,7 +720,7 @@ bool VCAPWriter::close_segment() {
   bool close_success = true;
   mcap::Status status;
 
-  std::vector<std::pair<const Impl::UrlMsgInfo*, double>> msg_info_list;
+  std::vector<std::pair<const VCAPUrlMsgInfo*, double>> msg_info_list;
   msg_info_list.reserve(impl_->url_map.size());
 
   {
@@ -791,7 +792,7 @@ bool VCAPWriter::close_segment() {
 
   if (impl_->is_split_mode.load(std::memory_order_relaxed) && impl_->config.max_split_count > 0) {
     impl_->split_info_list.emplace_back(
-        Impl::SplitInfo{impl_->current_row, impl_->last_timestamp, std::move(impl_->url_map)});
+        VCAPSplitInfo{impl_->current_row, impl_->last_timestamp, std::move(impl_->url_map)});
     impl_->url_map.clear();
     impl_->url_map.reserve(128U);
   } else {
@@ -1081,7 +1082,7 @@ bool VCAPWriter::split_segment(int64_t microseconds_timestamp) {
   };
 
   std::string oldest_split_file;
-  Impl::SplitInfo oldest_split_info;
+  VCAPSplitInfo oldest_split_info;
 
   if (impl_->config.max_split_count > 0 &&
       static_cast<int64_t>(impl_->split_file_list.size()) > impl_->config.max_split_count) {
@@ -1165,8 +1166,8 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
     }
   }
 
-  Impl::UrlMsgInfo* url_msg_info_ptr = nullptr;
-  Impl::UrlMsgInfo* total_url_msg_info_ptr = nullptr;
+  VCAPUrlMsgInfo* url_msg_info_ptr = nullptr;
+  VCAPUrlMsgInfo* total_url_msg_info_ptr = nullptr;
 
   if VLIKELY (!do_split && impl_->last_url_info != nullptr && impl_->last_total_url_info != nullptr &&
               impl_->last_url_info->action_type == action_type && impl_->last_url_info->url == url &&
@@ -1410,8 +1411,8 @@ bool VCAPWriter::write(const std::string& url, const std::string& ser_type, Sche
     }
   }
 
-  Impl::UrlMsgInfo& url_msg_info = *url_msg_info_ptr;
-  Impl::UrlMsgInfo& total_url_msg_info = *total_url_msg_info_ptr;
+  VCAPUrlMsgInfo& url_msg_info = *url_msg_info_ptr;
+  VCAPUrlMsgInfo& total_url_msg_info = *total_url_msg_info_ptr;
 
   // update count
   ++url_msg_info.count;

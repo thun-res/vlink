@@ -75,6 +75,7 @@ void sort_bag_url_metas(std::vector<BagReader::Info::UrlMeta>& metas);
 
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 50000U;
 
+// MmapReadable
 class MmapReadable final : public mcap::IReadable {
  public:
   MmapReadable() = default;
@@ -221,6 +222,39 @@ static mcap::Timestamp get_read_end_time(int64_t start_timestamp_ns, int64_t end
   return start_timestamp_ns + end_time_ms * 1000'000 + 1000;
 }
 
+// VCAPWrapperFile
+struct VCAPWrapperFile final {
+  std::string path;
+#ifdef _WIN32
+  std::unique_ptr<std::ifstream> input;
+#endif
+  std::unique_ptr<mcap::IReadable> mmap_input;
+  std::unique_ptr<mcap::McapReader> reader;
+  std::unique_ptr<mcap::LinearMessageView> msg_view;
+  std::optional<mcap::LinearMessageView::Iterator> msg_view_begin;
+  std::optional<mcap::LinearMessageView::Iterator> msg_view_end;
+  int index{0};
+  int64_t start_timestamp_ns{0};
+  int64_t begin{0};
+  int64_t end{0};
+  DenseMap<std::string, int> url_to_id_map;
+  DenseMap<int, std::string> id_to_url_map;
+  DenseMap<int, ActionType> channel_action_map;
+  bool has_idx_elapsed{false};
+  bool has_idx_url{false};
+  bool has_schema{false};
+  bool has_completed{false};
+  bool is_channel_broken{false};
+
+  VCAPWrapperFile();
+};
+
+VCAPWrapperFile::VCAPWrapperFile() {
+  url_to_id_map.reserve(128);
+  id_to_url_map.reserve(128);
+  channel_action_map.reserve(128);
+}
+
 // VCAPReader::Impl
 struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<BagReader::Status> status{VCAPReader::kStopped};
@@ -272,39 +306,7 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   bool total_has_completed{false};
 
   // mcap
-
-  // WrapperFile
-  struct WrapperFile final {
-    std::string path;
-#ifdef _WIN32
-    std::unique_ptr<std::ifstream> input;
-#endif
-    std::unique_ptr<mcap::IReadable> mmap_input;
-    std::unique_ptr<mcap::McapReader> reader;
-    std::unique_ptr<mcap::LinearMessageView> msg_view;
-    std::optional<mcap::LinearMessageView::Iterator> msg_view_begin;
-    std::optional<mcap::LinearMessageView::Iterator> msg_view_end;
-    int index{0};
-    int64_t start_timestamp_ns{0};
-    int64_t begin{0};
-    int64_t end{0};
-    DenseMap<std::string, int> url_to_id_map;
-    DenseMap<int, std::string> id_to_url_map;
-    DenseMap<int, ActionType> channel_action_map;
-    bool has_idx_elapsed{false};
-    bool has_idx_url{false};
-    bool has_schema{false};
-    bool has_completed{false};
-    bool is_channel_broken{false};
-
-    WrapperFile() {
-      url_to_id_map.reserve(128);
-      id_to_url_map.reserve(128);
-      channel_action_map.reserve(128);
-    }
-  };
-
-  std::vector<WrapperFile> file_list;
+  std::vector<VCAPWrapperFile> file_list;
 
   std::unique_ptr<mcap::LinearMessageView> cursor_msg_view;
   std::optional<mcap::LinearMessageView::Iterator> cursor_iter;
@@ -1192,7 +1194,7 @@ void VCAPReader::do_pause() {
 }
 
 bool VCAPReader::prepare_file(void* file) {
-  auto* wrapper_file = static_cast<Impl::WrapperFile*>(file);
+  auto* wrapper_file = static_cast<VCAPWrapperFile*>(file);
 
   wrapper_file->has_completed = true;
 
@@ -1693,7 +1695,7 @@ bool VCAPReader::prepare_file(void* file) {
 }
 
 bool VCAPReader::open(const std::string& path) {
-  auto to_open = [this](Impl::WrapperFile& wrapper_file) -> bool {
+  auto to_open = [this](VCAPWrapperFile& wrapper_file) -> bool {
     mcap::Status status;
 
     wrapper_file.reader = std::make_unique<mcap::McapReader>();
@@ -1847,7 +1849,7 @@ bool VCAPReader::open(const std::string& path) {
             return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
-          Impl::WrapperFile wrapper_file;
+          VCAPWrapperFile wrapper_file;
           wrapper_file.path = file_db_str;
           wrapper_file.index = file_index;
 
@@ -2022,7 +2024,7 @@ bool VCAPReader::open(const std::string& path) {
         return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     } else {
-      Impl::WrapperFile wrapper_file;
+      VCAPWrapperFile wrapper_file;
       wrapper_file.path = impl_->path;
 
       if VUNLIKELY (!to_open(wrapper_file)) {

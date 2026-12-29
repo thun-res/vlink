@@ -602,6 +602,16 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   [[nodiscard]] bool read_failed() const noexcept;
 
  private:
+  struct PlaybackRules;
+
+  void do_detach_plugin(bool flush);
+
+  void set_playback_url_rules(PlaybackRules&& rules);
+
+  void sync_url_meta_lookup_locked();
+
+  [[nodiscard]] const std::string* find_playback_url_locked(const std::string& url) const;
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 

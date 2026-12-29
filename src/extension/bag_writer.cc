@@ -84,8 +84,6 @@ struct GlobalWriter final {
 
 // BagWriter::Impl
 struct BagWriter::Impl final {
-  void detach_plugin(bool flush);
-
   std::unordered_map<int, std::string> index_to_url_map;
   std::unordered_map<int, std::string> index_to_ser_map;
   std::unordered_map<std::string, int> url_to_index_map;
@@ -220,7 +218,7 @@ BagWriter::~BagWriter() {
   }
 #endif
 
-  impl_->detach_plugin(false);
+  do_detach_plugin(false);
 }
 
 void BagWriter::bind_bag_interface(const std::shared_ptr<BagPluginInterface>& bag_interface) {
@@ -545,21 +543,26 @@ void BagWriter::flush_plugin() {
   }
 }
 
-void BagWriter::detach_plugin() { impl_->detach_plugin(true); }
+void BagWriter::detach_plugin() { do_detach_plugin(true); }
 
-// BagWriter::Impl
-void BagWriter::Impl::detach_plugin(bool flush) {
+bool BagWriter::post_persistent_task(Callback&& callback) {
+  return post_untracked_task(std::move(callback), TaskOverflowPolicy::kReject, TaskDropPolicy::kProtected);
+}
+
+void BagWriter::set_fail() noexcept { impl_->stream_fail.store(true, std::memory_order_release); }
+
+void BagWriter::do_detach_plugin(bool flush) {
   std::shared_ptr<BagPluginInterface> plugin;
   BagPluginInterface::BindingPtr old_binding;
   std::shared_ptr<BagPluginInterface::Gate> old_gate;
 
   {
-    std::unique_lock state_lock(record_state_mtx);
-    detaching = true;
-    has_plugin.store(false, std::memory_order_release);
-    plugin = std::move(plugin_interface);
-    old_binding = std::move(binding);
-    old_gate = std::move(gate);
+    std::unique_lock state_lock(impl_->record_state_mtx);
+    impl_->detaching = true;
+    impl_->has_plugin.store(false, std::memory_order_release);
+    plugin = std::move(impl_->plugin_interface);
+    old_binding = std::move(impl_->binding);
+    old_gate = std::move(impl_->gate);
   }
 
   if (plugin) {
@@ -575,17 +578,10 @@ void BagWriter::Impl::detach_plugin(bool flush) {
   }
 
   if (flush) {
-    std::unique_lock state_lock(record_state_mtx);
-    detaching = false;
+    std::unique_lock state_lock(impl_->record_state_mtx);
+    impl_->detaching = false;
   }
 }
-
-// BagWriter
-bool BagWriter::post_persistent_task(Callback&& callback) {
-  return post_untracked_task(std::move(callback), TaskOverflowPolicy::kReject, TaskDropPolicy::kProtected);
-}
-
-void BagWriter::set_fail() noexcept { impl_->stream_fail.store(true, std::memory_order_release); }
 
 BagWriter::UrlMeta BagWriter::intern_url_meta(const std::string& url, const std::string& ser) const {
   {

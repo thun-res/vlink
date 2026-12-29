@@ -61,73 +61,52 @@ namespace vlink {
 
 static constexpr int kSyncWriteInterval = 1000;  // ms
 
+// VDBUrlMsgInfo
+struct VDBUrlMsgInfo final {
+  int index{0};
+  int compress_ignore_cnt{0};
+  size_t count{0};
+  size_t size{0};
+  int64_t first_timestamp{-1};
+  int64_t last_timestamp{-1};
+  int64_t previous_segment_last_timestamp{-1};
+  double freq{0};
+  double loss{0};
+  std::string url_type;
+  std::string ser_type;
+  SchemaType schema_type{SchemaType::kUnknown};
+
+  bool operator<(const VDBUrlMsgInfo& target) const noexcept;
+};
+
+// VDBSplitInfo
+struct VDBSplitInfo final {
+  int64_t row{0};
+  int64_t last_timestamp{0};
+  std::unordered_map<std::string, VDBUrlMsgInfo> url_map;
+};
+
+// VDBWriter::WriteStateSnapshot
+struct VDBWriter::WriteStateSnapshot final {
+  int64_t current_row{0};
+  int64_t current_size{0};
+  bool has_oversize{false};
+  int64_t last_timestamp{0};
+  std::vector<std::string> total_url_list;
+  int64_t total_current_row{0};
+  std::unordered_map<std::string, VDBUrlMsgInfo> url_map;
+  std::unordered_set<std::string> ser_map;
+  std::unordered_map<std::string, VDBUrlMsgInfo> total_url_map;
+  std::unordered_map<std::string, SchemaData> total_schema_map;
+  std::string write_url_type;
+
+  explicit WriteStateSnapshot(const VDBWriter::Impl& impl);
+
+  void restore(VDBWriter::Impl& impl);
+};
+
 // VDBWriter::Impl
 struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  // UrlMsgInfo
-  struct UrlMsgInfo final {
-    int index{0};
-    int compress_ignore_cnt{0};
-    size_t count{0};
-    size_t size{0};
-    int64_t first_timestamp{-1};
-    int64_t last_timestamp{-1};
-    int64_t previous_segment_last_timestamp{-1};
-    double freq{0};
-    double loss{0};
-    std::string url_type;
-    std::string ser_type;
-    SchemaType schema_type{SchemaType::kUnknown};
-
-    bool operator<(const UrlMsgInfo& target) const noexcept { return index < target.index; }
-  };
-
-  struct SplitInfo final {
-    int64_t row{0};
-    int64_t last_timestamp{0};
-    std::unordered_map<std::string, UrlMsgInfo> url_map;
-  };
-
-  struct WriteStateSnapshot final {
-    int64_t current_row{0};
-    int64_t current_size{0};
-    bool has_oversize{false};
-    int64_t last_timestamp{0};
-    std::vector<std::string> total_url_list;
-    int64_t total_current_row{0};
-    std::unordered_map<std::string, UrlMsgInfo> url_map;
-    std::unordered_set<std::string> ser_map;
-    std::unordered_map<std::string, UrlMsgInfo> total_url_map;
-    std::unordered_map<std::string, SchemaData> total_schema_map;
-    std::string write_url_type;
-
-    explicit WriteStateSnapshot(const VDBWriter::Impl& impl)
-        : current_row(impl.current_row),
-          current_size(impl.current_size),
-          has_oversize(impl.has_oversize),
-          last_timestamp(impl.last_timestamp),
-          total_url_list(impl.total_url_list),
-          total_current_row(impl.total_current_row),
-          url_map(impl.url_map),
-          ser_map(impl.ser_map),
-          total_url_map(impl.total_url_map),
-          total_schema_map(impl.total_schema_map),
-          write_url_type(impl.write_url_type) {}
-
-    void restore(VDBWriter::Impl& impl) {
-      impl.current_row = current_row;
-      impl.current_size = current_size;
-      impl.has_oversize = has_oversize;
-      impl.last_timestamp = last_timestamp;
-      impl.total_url_list = std::move(total_url_list);
-      impl.total_current_row = total_current_row;
-      impl.url_map = std::move(url_map);
-      impl.ser_map = std::move(ser_map);
-      impl.total_url_map = std::move(total_url_map);
-      impl.total_schema_map = std::move(total_schema_map);
-      impl.write_url_type = std::move(write_url_type);
-    }
-  };
-
   std::atomic_bool is_split_mode{false};
   std::atomic<int> split_index{0};
   std::atomic<int64_t> memory_size{0};
@@ -153,7 +132,7 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   int64_t start_timestamp{0};
 
   std::vector<std::string> split_file_list;
-  std::vector<SplitInfo> split_info_list;
+  std::vector<VDBSplitInfo> split_info_list;
   bool split_before{false};
   bool split_first{false};
 
@@ -161,9 +140,9 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   int64_t total_current_row{0};
   int64_t total_timestamp{0};
 
-  std::unordered_map<std::string, UrlMsgInfo> url_map;
+  std::unordered_map<std::string, VDBUrlMsgInfo> url_map;
   std::unordered_set<std::string> ser_map;
-  std::unordered_map<std::string, UrlMsgInfo> total_url_map;
+  std::unordered_map<std::string, VDBUrlMsgInfo> total_url_map;
   std::unordered_map<std::string, SchemaData> total_schema_map;
 
   BagWriter::SplitCallback split_callback;
@@ -206,6 +185,35 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   // schema plugin interface
   SchemaPluginInterface* schema_plugin_interface{nullptr};
 };
+
+bool VDBUrlMsgInfo::operator<(const VDBUrlMsgInfo& target) const noexcept { return index < target.index; }
+
+VDBWriter::WriteStateSnapshot::WriteStateSnapshot(const VDBWriter::Impl& impl)
+    : current_row(impl.current_row),
+      current_size(impl.current_size),
+      has_oversize(impl.has_oversize),
+      last_timestamp(impl.last_timestamp),
+      total_url_list(impl.total_url_list),
+      total_current_row(impl.total_current_row),
+      url_map(impl.url_map),
+      ser_map(impl.ser_map),
+      total_url_map(impl.total_url_map),
+      total_schema_map(impl.total_schema_map),
+      write_url_type(impl.write_url_type) {}
+
+void VDBWriter::WriteStateSnapshot::restore(VDBWriter::Impl& impl) {
+  impl.current_row = current_row;
+  impl.current_size = current_size;
+  impl.has_oversize = has_oversize;
+  impl.last_timestamp = last_timestamp;
+  impl.total_url_list = std::move(total_url_list);
+  impl.total_current_row = total_current_row;
+  impl.url_map = std::move(url_map);
+  impl.ser_map = std::move(ser_map);
+  impl.total_url_map = std::move(total_url_map);
+  impl.total_schema_map = std::move(total_schema_map);
+  impl.write_url_type = std::move(write_url_type);
+}
 
 // VDBWriter
 VDBWriter::VDBWriter(const std::string& path, const Config& config)
@@ -1218,7 +1226,7 @@ bool VDBWriter::close_segment() {
 
   if (impl_->is_split_mode.load(std::memory_order_acquire) && impl_->config.max_split_count > 0) {
     impl_->split_info_list.emplace_back(
-        Impl::SplitInfo{impl_->current_row, impl_->last_timestamp, std::move(impl_->url_map)});
+        VDBSplitInfo{impl_->current_row, impl_->last_timestamp, std::move(impl_->url_map)});
     impl_->url_map.clear();
     impl_->url_map.reserve(128U);
   } else {
@@ -1682,7 +1690,7 @@ bool VDBWriter::write(const std::string& url, const std::string& ser_type, Schem
     }
 
     std::string oldest_split_file;
-    Impl::SplitInfo oldest_split_info;
+    VDBSplitInfo oldest_split_info;
 
     if (impl_->config.max_split_count > 0 &&
         static_cast<int64_t>(impl_->split_file_list.size()) > impl_->config.max_split_count) {
@@ -2211,7 +2219,7 @@ bool VDBWriter::begin_cache() {
     return false;                                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  impl_->cache_snapshot = std::make_unique<Impl::WriteStateSnapshot>(*impl_);
+  impl_->cache_snapshot = std::make_unique<WriteStateSnapshot>(*impl_);
   impl_->in_cached.store(true, std::memory_order_relaxed);
   impl_->cached_size.store(0, std::memory_order_relaxed);
 

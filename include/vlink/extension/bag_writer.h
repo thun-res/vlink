@@ -537,6 +537,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
   friend class VDBWriter;
   friend class VCAPWriter;
 
+  void do_detach_plugin(bool flush);
+
   struct UrlMeta final {
     using Entry = std::unordered_map<std::string, int>::value_type;
     const Entry& url;

@@ -63,6 +63,7 @@ void sort_bag_url_metas(std::vector<BagReader::Info::UrlMeta>& metas);
 #ifdef VLINK_ENABLE_SQLITE
 static constexpr const char* kOrderByElapsed = " ORDER BY elapsed;";
 
+// SqliteStmtFinalizer
 struct SqliteStmtFinalizer final {
   void operator()(::sqlite3_stmt* stmt) const noexcept {
     if (stmt) {
@@ -159,6 +160,109 @@ static bool repair_bag_metadata(::sqlite3* db, bool* header_completed) {
 }
 #endif
 
+#ifdef VLINK_ENABLE_SQLITE
+// VDBWrapperFile
+struct VDBWrapperFile final {
+  std::string path;
+  ::sqlite3* db{nullptr};
+  ::sqlite3_stmt* stmt{nullptr};
+  int index{0};
+  int64_t start_timestamp_ns{0};
+  int64_t begin{0};
+  int64_t end{0};
+  DenseMap<std::string, int> url_to_id_map;
+  DenseMap<int, std::string> id_to_url_map;
+  bool has_idx_elapsed{false};
+  bool has_idx_url{false};
+  bool has_schema{false};
+  bool has_completed{false};
+  bool header_completed{true};
+  bool is_channel_broken{false};
+
+  VDBWrapperFile();
+
+  VDBWrapperFile(const VDBWrapperFile&) = delete;
+  VDBWrapperFile& operator=(const VDBWrapperFile&) = delete;
+
+  VDBWrapperFile(VDBWrapperFile&& other) noexcept;
+
+  VDBWrapperFile& operator=(VDBWrapperFile&& other) noexcept;
+
+  ~VDBWrapperFile();
+};
+
+VDBWrapperFile::VDBWrapperFile() {
+  url_to_id_map.reserve(128);
+  id_to_url_map.reserve(128);
+}
+
+VDBWrapperFile::VDBWrapperFile(VDBWrapperFile&& other) noexcept
+    : path(std::move(other.path)),
+      db(other.db),
+      stmt(other.stmt),
+      index(other.index),
+      start_timestamp_ns(other.start_timestamp_ns),
+      begin(other.begin),
+      end(other.end),
+      url_to_id_map(std::move(other.url_to_id_map)),
+      id_to_url_map(std::move(other.id_to_url_map)),
+      has_idx_elapsed(other.has_idx_elapsed),
+      has_idx_url(other.has_idx_url),
+      has_schema(other.has_schema),
+      has_completed(other.has_completed),
+      header_completed(other.header_completed),
+      is_channel_broken(other.is_channel_broken) {
+  other.db = nullptr;
+  other.stmt = nullptr;
+}
+
+VDBWrapperFile& VDBWrapperFile::operator=(VDBWrapperFile&& other) noexcept {
+  if (this != &other) {
+    if (stmt) {
+      ::sqlite3_finalize(stmt);
+      stmt = nullptr;
+    }
+
+    if (db) {
+      ::sqlite3_close_v2(db);
+      db = nullptr;
+    }
+
+    path = std::move(other.path);
+    db = other.db;
+    stmt = other.stmt;
+    index = other.index;
+    start_timestamp_ns = other.start_timestamp_ns;
+    begin = other.begin;
+    end = other.end;
+    url_to_id_map = std::move(other.url_to_id_map);
+    id_to_url_map = std::move(other.id_to_url_map);
+    has_idx_elapsed = other.has_idx_elapsed;
+    has_idx_url = other.has_idx_url;
+    has_schema = other.has_schema;
+    has_completed = other.has_completed;
+    header_completed = other.header_completed;
+    is_channel_broken = other.is_channel_broken;
+    other.db = nullptr;
+    other.stmt = nullptr;
+  }
+
+  return *this;
+}
+
+VDBWrapperFile::~VDBWrapperFile() {
+  if (stmt) {
+    ::sqlite3_finalize(stmt);
+    stmt = nullptr;
+  }
+
+  if (db) {
+    ::sqlite3_close_v2(db);
+    db = nullptr;
+  }
+}
+#endif
+
 // VDBReader::Impl
 struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic<BagReader::Status> status{BagReader::kStopped};
@@ -212,101 +316,7 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
 
 // database
 #ifdef VLINK_ENABLE_SQLITE
-
-  // WrapperFile
-  struct WrapperFile final {
-    std::string path;
-    ::sqlite3* db{nullptr};
-    ::sqlite3_stmt* stmt{nullptr};
-    int index{0};
-    int64_t start_timestamp_ns{0};
-    int64_t begin{0};
-    int64_t end{0};
-    DenseMap<std::string, int> url_to_id_map;
-    DenseMap<int, std::string> id_to_url_map;
-    bool has_idx_elapsed{false};
-    bool has_idx_url{false};
-    bool has_schema{false};
-    bool has_completed{false};
-    bool header_completed{true};
-    bool is_channel_broken{false};
-
-    WrapperFile() {
-      url_to_id_map.reserve(128);
-      id_to_url_map.reserve(128);
-    }
-
-    WrapperFile(const WrapperFile&) = delete;
-    WrapperFile& operator=(const WrapperFile&) = delete;
-
-    WrapperFile(WrapperFile&& other) noexcept
-        : path(std::move(other.path)),
-          db(other.db),
-          stmt(other.stmt),
-          index(other.index),
-          start_timestamp_ns(other.start_timestamp_ns),
-          begin(other.begin),
-          end(other.end),
-          url_to_id_map(std::move(other.url_to_id_map)),
-          id_to_url_map(std::move(other.id_to_url_map)),
-          has_idx_elapsed(other.has_idx_elapsed),
-          has_idx_url(other.has_idx_url),
-          has_schema(other.has_schema),
-          has_completed(other.has_completed),
-          header_completed(other.header_completed),
-          is_channel_broken(other.is_channel_broken) {
-      other.db = nullptr;
-      other.stmt = nullptr;
-    }
-
-    WrapperFile& operator=(WrapperFile&& other) noexcept {
-      if (this != &other) {
-        if (stmt) {
-          ::sqlite3_finalize(stmt);
-          stmt = nullptr;
-        }
-
-        if (db) {
-          ::sqlite3_close_v2(db);
-          db = nullptr;
-        }
-
-        path = std::move(other.path);
-        db = other.db;
-        stmt = other.stmt;
-        index = other.index;
-        start_timestamp_ns = other.start_timestamp_ns;
-        begin = other.begin;
-        end = other.end;
-        url_to_id_map = std::move(other.url_to_id_map);
-        id_to_url_map = std::move(other.id_to_url_map);
-        has_idx_elapsed = other.has_idx_elapsed;
-        has_idx_url = other.has_idx_url;
-        has_schema = other.has_schema;
-        has_completed = other.has_completed;
-        header_completed = other.header_completed;
-        is_channel_broken = other.is_channel_broken;
-        other.db = nullptr;
-        other.stmt = nullptr;
-      }
-
-      return *this;
-    }
-
-    ~WrapperFile() {
-      if (stmt) {
-        ::sqlite3_finalize(stmt);
-        stmt = nullptr;
-      }
-
-      if (db) {
-        ::sqlite3_close_v2(db);
-        db = nullptr;
-      }
-    }
-  };
-
-  std::vector<WrapperFile> file_list;
+  std::vector<VDBWrapperFile> file_list;
 
   SqliteStmtPtr cursor_stmt;
   int cursor_file_index{0};
@@ -1778,7 +1788,7 @@ void VDBReader::do_pause() {
 
 bool VDBReader::prepare_file(void* file) {
 #ifdef VLINK_ENABLE_SQLITE
-  auto* wrapper_file = static_cast<Impl::WrapperFile*>(file);
+  auto* wrapper_file = static_cast<VDBWrapperFile*>(file);
 
   wrapper_file->has_completed = true;
 
@@ -2060,7 +2070,7 @@ bool VDBReader::prepare_file(void* file) {
 
 bool VDBReader::open(const std::string& path) {
 #ifdef VLINK_ENABLE_SQLITE
-  auto to_open = [this](Impl::WrapperFile& wrapper_file) -> bool {
+  auto to_open = [this](VDBWrapperFile& wrapper_file) -> bool {
     if (impl_->read_only) {
       int ret = ::sqlite3_open_v2(wrapper_file.path.c_str(), &wrapper_file.db, SQLITE_OPEN_READONLY, nullptr);
 
@@ -2228,7 +2238,7 @@ bool VDBReader::open(const std::string& path) {
             return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
-          Impl::WrapperFile wrapper_file;
+          VDBWrapperFile wrapper_file;
           wrapper_file.path = file_db_str;
           wrapper_file.index = file_index;
 
@@ -2410,7 +2420,7 @@ bool VDBReader::open(const std::string& path) {
         return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     } else {
-      Impl::WrapperFile wrapper_file;
+      VDBWrapperFile wrapper_file;
       wrapper_file.path = impl_->path;
       wrapper_file.index = 0;
 
