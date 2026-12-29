@@ -83,33 +83,36 @@ using HandshakeCli = Client<proxy::HandshakeReqPacket, proxy::HandshakeRespPacke
 #endif
 #endif
 
+// ProxyPubEntry
+struct ProxyPubEntry final {
+  std::shared_ptr<RawPub> node;
+  ImplType type{kPublisher};
+};
+
+// ProxySubGate
+struct ProxySubGate final {
+  static constexpr uint8_t kPending = 0U;
+  static constexpr uint8_t kReplaying = 1U;
+  static constexpr uint8_t kActive = 2U;
+  static constexpr uint8_t kInactive = 3U;
+
+  std::mutex pending_mtx;
+  Bytes pending_bytes;
+  int64_t pending_timestamp{-1};
+  int64_t pending_seq{0};
+  std::atomic<uint8_t> state{kPending};
+  bool has_pending{false};
+};
+
+// ProxySubEntry
+struct ProxySubEntry final {
+  std::shared_ptr<RawSub> node;
+  std::shared_ptr<ProxySubGate> gate;
+  bool is_getter{false};
+};
+
 // ProxyAPI::Impl
 struct ProxyAPI::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  struct PubEntry final {
-    std::shared_ptr<RawPub> node;
-    ImplType type{kPublisher};
-  };
-
-  struct SubGate final {
-    static constexpr uint8_t kPending = 0U;
-    static constexpr uint8_t kReplaying = 1U;
-    static constexpr uint8_t kActive = 2U;
-    static constexpr uint8_t kInactive = 3U;
-
-    std::mutex pending_mtx;
-    Bytes pending_bytes;
-    int64_t pending_timestamp{-1};
-    int64_t pending_seq{0};
-    std::atomic<uint8_t> state{kPending};
-    bool has_pending{false};
-  };
-
-  struct SubEntry final {
-    std::shared_ptr<RawSub> node;
-    std::shared_ptr<SubGate> gate;
-    bool is_getter{false};
-  };
-
   std::atomic<uint32_t> control_error_count{0U};
   std::atomic<ProxyAPI::Mode> mode{ProxyAPI::kOffline};
   std::atomic<ProxyAPI::Error> error{ProxyAPI::kNoError};
@@ -173,8 +176,8 @@ struct ProxyAPI::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddin
 
   std::vector<ProxyAPI::Info> direct_info_list;
 
-  std::unordered_map<std::string, PubEntry> pub_map;
-  std::unordered_map<std::string, SubEntry> sub_map;
+  std::unordered_map<std::string, ProxyPubEntry> pub_map;
+  std::unordered_map<std::string, ProxySubEntry> sub_map;
   std::vector<std::shared_ptr<RawPub>> deferred_retired_pubs;
   std::vector<std::shared_ptr<RawSub>> deferred_retired_subs;
   std::atomic_bool direct_sync_dirty{false};
@@ -818,7 +821,7 @@ void ProxyAPI::on_end() {
   }
 
   for (auto& [url, entry] : subscribers) {
-    entry.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+    entry.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
   }
 
   subscribers.clear();
@@ -891,14 +894,14 @@ void ProxyAPI::sync_direct_maps() {
     std::string url;
     std::string data_url;
     std::string ser;
-    Impl::SubEntry entry;
+    ProxySubEntry entry;
     SchemaType schema{SchemaType::kUnknown};
   };
 
   struct PendingReplay final {
     std::string url;
     std::string ser;
-    std::shared_ptr<Impl::SubGate> gate;
+    std::shared_ptr<ProxySubGate> gate;
     SchemaType schema{SchemaType::kUnknown};
   };
 
@@ -1033,7 +1036,7 @@ void ProxyAPI::sync_direct_maps() {
 
       for (auto sub_iter = impl_->sub_map.begin(); sub_iter != impl_->sub_map.end();) {
         if (desired.sub_meta_map.find(sub_iter->first) == desired.sub_meta_map.end()) {
-          sub_iter->second.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+          sub_iter->second.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
           impl_->deferred_retired_subs.emplace_back(std::move(sub_iter->second.node));
           sub_iter = impl_->sub_map.erase(sub_iter);
         } else {
@@ -1072,15 +1075,15 @@ void ProxyAPI::sync_direct_maps() {
               sub->get_schema_type() == schema_type) {
             const auto& gate = sub_iter->second.gate;
 
-            if VUNLIKELY (want_getter && gate->state.load(std::memory_order_acquire) == Impl::SubGate::kPending) {
+            if VUNLIKELY (want_getter && gate->state.load(std::memory_order_acquire) == ProxySubGate::kPending) {
               getters_to_replay.emplace_back(PendingReplay{sub->get_url(), std::move(meta.ser), gate, schema_type});
-              gate->state.store(Impl::SubGate::kReplaying, std::memory_order_release);
+              gate->state.store(ProxySubGate::kReplaying, std::memory_order_release);
             }
 
             continue;
           }
 
-          sub_iter->second.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+          sub_iter->second.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
           impl_->deferred_retired_subs.emplace_back(std::move(sub_iter->second.node));
           impl_->sub_map.erase(sub_iter);
         }
@@ -1127,7 +1130,7 @@ void ProxyAPI::sync_direct_maps() {
 #endif
 
     bool attempt_create_failure = false;
-    std::vector<std::pair<std::string, Impl::PubEntry>> created_pubs;
+    std::vector<std::pair<std::string, ProxyPubEntry>> created_pubs;
     created_pubs.reserve(pubs_to_create.size());
 
     for (auto& meta : pubs_to_create) {
@@ -1155,7 +1158,7 @@ void ProxyAPI::sync_direct_maps() {
           continue;
         }
 
-        created_pubs.emplace_back(std::move(meta.url), Impl::PubEntry{std::move(pub), meta.type});
+        created_pubs.emplace_back(std::move(meta.url), ProxyPubEntry{std::move(pub), meta.type});
       } catch (const Exception::RuntimeError& e) {
         VLOG_W("ProxyApi: Failed to create direct publisher (url=", meta.url, "): ", e.what());
         attempt_create_failure = true;
@@ -1176,7 +1179,7 @@ void ProxyAPI::sync_direct_maps() {
 
       try {
         auto sub = std::make_shared<RawSub>(req.meta.url, InitType::kWithoutInit);
-        auto gate = std::make_shared<Impl::SubGate>();
+        auto gate = std::make_shared<ProxySubGate>();
 
         if (req.want_getter) {
           sub->mark_as_getter();
@@ -1208,19 +1211,19 @@ void ProxyAPI::sync_direct_maps() {
                                data = std::move(data)](const auto& bytes) mutable {
           uint8_t state = gate->state.load(std::memory_order_acquire);
 
-          if VUNLIKELY (state != Impl::SubGate::kActive) {
-            if (!want_getter || state == Impl::SubGate::kInactive) {
+          if VUNLIKELY (state != ProxySubGate::kActive) {
+            if (!want_getter || state == ProxySubGate::kInactive) {
               return;
             }
 
             std::lock_guard pending_lock(gate->pending_mtx);
             state = gate->state.load(std::memory_order_acquire);
 
-            if VUNLIKELY (state == Impl::SubGate::kInactive) {
+            if VUNLIKELY (state == ProxySubGate::kInactive) {
               return;
             }
 
-            if (state != Impl::SubGate::kActive) {
+            if (state != ProxySubGate::kActive) {
               gate->pending_bytes.deep_copy(bytes);
               gate->pending_timestamp = impl_->record_elapsed_timer.get();
               gate->pending_seq = next_seq++;
@@ -1254,7 +1257,7 @@ void ProxyAPI::sync_direct_maps() {
         }
 
         created_subs.emplace_back(CreatedSub{std::move(req.meta.url), std::move(data_url), std::move(req.meta.ser),
-                                             Impl::SubEntry{std::move(sub), std::move(gate), req.want_getter},
+                                             ProxySubEntry{std::move(sub), std::move(gate), req.want_getter},
                                              data_schema});
       } catch (const Exception::RuntimeError& e) {
         VLOG_W("ProxyApi: Failed to create direct subscriber (url=", req.meta.url, "): ", e.what());
@@ -1270,7 +1273,7 @@ void ProxyAPI::sync_direct_maps() {
 
       if VUNLIKELY (impl_->direct_stopped || is_ready_to_quit()) {
         for (auto& item : created_subs) {
-          item.entry.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+          item.entry.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
         }
 
         stopped = true;
@@ -1320,7 +1323,7 @@ void ProxyAPI::sync_direct_maps() {
           }
 
           if VUNLIKELY (!keep) {
-            item.entry.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+            item.entry.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
             impl_->deferred_retired_subs.emplace_back(std::move(item.entry.node));
             continue;
           }
@@ -1328,7 +1331,7 @@ void ProxyAPI::sync_direct_maps() {
           auto [iter, inserted] = impl_->sub_map.try_emplace(std::move(item.url), std::move(item.entry));
 
           if VUNLIKELY (!inserted) {
-            item.entry.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+            item.entry.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
             impl_->deferred_retired_subs.emplace_back(std::move(item.entry.node));
             continue;
           }
@@ -1339,14 +1342,14 @@ void ProxyAPI::sync_direct_maps() {
             std::lock_guard pending_lock(gate->pending_mtx);
 
             if (gate->has_pending) {
-              gate->state.store(Impl::SubGate::kReplaying, std::memory_order_release);
+              gate->state.store(ProxySubGate::kReplaying, std::memory_order_release);
               getters_to_replay.emplace_back(
                   PendingReplay{std::move(item.data_url), std::move(item.ser), gate, item.schema});
             } else {
-              gate->state.store(Impl::SubGate::kActive, std::memory_order_release);
+              gate->state.store(ProxySubGate::kActive, std::memory_order_release);
             }
           } else {
-            gate->state.store(Impl::SubGate::kActive, std::memory_order_release);
+            gate->state.store(ProxySubGate::kActive, std::memory_order_release);
           }
         }
 
@@ -1388,21 +1391,21 @@ void ProxyAPI::sync_direct_maps() {
           std::lock_guard pending_lock(replay.gate->pending_mtx);
 
           if VUNLIKELY (is_ready_to_quit()) {
-            replay.gate->state.store(Impl::SubGate::kInactive, std::memory_order_release);
+            replay.gate->state.store(ProxySubGate::kInactive, std::memory_order_release);
           }
 
-          if VUNLIKELY (replay.gate->state.load(std::memory_order_acquire) != Impl::SubGate::kReplaying) {
+          if VUNLIKELY (replay.gate->state.load(std::memory_order_acquire) != ProxySubGate::kReplaying) {
             replay.gate->pending_bytes.clear();
             replay.gate->has_pending = false;
             break;
           }
 
           if (!replay.gate->has_pending || replay_step == kMaxGetterReplay) {
-            const auto next = replay.gate->has_pending ? Impl::SubGate::kPending : Impl::SubGate::kActive;
-            uint8_t expected = Impl::SubGate::kReplaying;
+            const auto next = replay.gate->has_pending ? ProxySubGate::kPending : ProxySubGate::kActive;
+            uint8_t expected = ProxySubGate::kReplaying;
 
             if (replay.gate->state.compare_exchange_strong(expected, next, std::memory_order_acq_rel) &&
-                next == Impl::SubGate::kPending) {
+                next == ProxySubGate::kPending) {
               impl_->direct_sync_gen.fetch_add(1U, std::memory_order_acq_rel);
               schedule_follow_up = !need_resync;
             }
@@ -1424,7 +1427,7 @@ void ProxyAPI::sync_direct_maps() {
         }
 
         if VLIKELY (callback && !is_ready_to_quit() &&
-                    replay.gate->state.load(std::memory_order_acquire) == Impl::SubGate::kReplaying) {
+                    replay.gate->state.load(std::memory_order_acquire) == ProxySubGate::kReplaying) {
           (*callback)(replay_data);
         }
       }

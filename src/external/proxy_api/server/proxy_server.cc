@@ -103,12 +103,14 @@ using HandshakeSrv = Server<proxy::HandshakeReqPacket, proxy::HandshakeRespPacke
 #endif
 #endif
 
+// ProxySubMeta
 struct ProxySubMeta final {
   std::string ser;
   SchemaType schema{SchemaType::kUnknown};
 };
 
-struct ProxySubEntry final {
+// ProxyServerSubEntry
+struct ProxyServerSubEntry final {
   std::shared_ptr<RawSub> node;
   std::string ser;
   SchemaType schema{SchemaType::kUnknown};
@@ -144,13 +146,14 @@ class ProxyForwardLoop final : public MessageLoop {
   }
 };
 
+// ProxyServerPubEntry
+struct ProxyServerPubEntry final {
+  std::shared_ptr<RawPub> node;
+  ImplType type{kPublisher};
+};
+
 // ProxyServer::Impl
 struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  struct PubEntry final {
-    std::shared_ptr<RawPub> node;
-    ImplType type{kPublisher};
-  };
-
   std::atomic<uint32_t> control_id{0U};
   std::atomic<uint64_t> control_generation{0U};
   std::atomic<ProxyAPI::Mode> mode{ProxyAPI::kOffline};
@@ -183,8 +186,8 @@ struct ProxyServer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::vector<std::string> filter_list;
   uint32_t filter_type{0U};
 
-  std::unordered_map<std::string, PubEntry> pub_ptr_map;
-  std::unordered_map<std::string, ProxySubEntry> sub_ptr_map;
+  std::unordered_map<std::string, ProxyServerPubEntry> pub_ptr_map;
+  std::unordered_map<std::string, ProxyServerSubEntry> sub_ptr_map;
   std::unordered_map<std::string, std::atomic<int64_t>> sub_total_seq_map;
   std::unordered_map<std::string, std::atomic<int64_t>> sub_seq_map;
   std::unordered_map<std::string, std::atomic<size_t>> sub_size_map;
@@ -324,7 +327,9 @@ ProxyServer::ProxyServer(const Config& config) : impl_(std::make_unique<Impl>())
         ProxyServerGlobal::get().has_init.store(false, std::memory_order_release);
       }
     }
-  } rollback_guard{*this};
+  };
+
+  ProxyInitRollback rollback_guard{*this};
 
 #if VLINK_PROXY_ENABLE_HANDSHAKE
   impl_->token = Uuid::random_hex();
@@ -1441,7 +1446,7 @@ void ProxyServer::send_control(const void* control_data) {
           }
 
           if VLIKELY (pub->init()) {
-            impl_->pub_ptr_map.emplace(url, Impl::PubEntry{std::move(pub), meta.type});
+            impl_->pub_ptr_map.emplace(url, ProxyServerPubEntry{std::move(pub), meta.type});
           } else {
             impl_->pub_error_url_set.emplace(url);
           }
@@ -2021,7 +2026,7 @@ void ProxyServer::update_all() {
         subs_lock.lock();
 
         impl_->sub_ptr_map.emplace(
-            info.url, ProxySubEntry{std::move(sub), current_meta.ser, current_meta.schema, getter_semantics});
+            info.url, ProxyServerSubEntry{std::move(sub), current_meta.ser, current_meta.schema, getter_semantics});
       } catch (Exception::RuntimeError&) {
         impl_->sub_error_url_set.emplace(info.url);
         seq.store(0, std::memory_order_relaxed);
