@@ -358,6 +358,12 @@ class VLINK_EXPORT MemoryPool final {
   static MemoryPool& global_instance(bool use_env_level = true);
 
  private:
+  [[nodiscard]] uint8_t find_live_tier(size_t bytes) const noexcept;
+
+  [[nodiscard]] void* allocate_oversized(size_t bytes, size_t alignment) const noexcept;
+
+  void deallocate_oversized(void* p, size_t bytes, size_t alignment) const noexcept;
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 

@@ -311,15 +311,18 @@ static constexpr MemoryPool::Tier kDefaultTierTable[kMaxLevelCount][kMaxTierCoun
 };
 // clang-format on
 
+// MemoryFreeNode
 struct MemoryFreeNode final {
   MemoryFreeNode* next{nullptr};
 };
 
+// MemoryChunk
 struct MemoryChunk final {
   void* ptr{nullptr};
   size_t bytes{0};
 };
 
+// MemoryTierShard
 struct alignas(64) MemoryTierShard final {
   SpinLock mtx;
   std::atomic<MemoryFreeNode*> free_list_head{nullptr};
@@ -328,12 +331,14 @@ struct alignas(64) MemoryTierShard final {
   std::atomic<uint8_t> steal_offset{1U};
 };
 
+// MemoryChunkTally
 struct MemoryChunkTally final {
   MemoryChunk chunk;
   size_t free_nodes{0};
   bool fully_free{false};
 };
 
+// MemoryTierState
 // NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding)
 struct alignas(64) MemoryTierState final {
   MemoryTierShard* shards{nullptr};
@@ -357,6 +362,7 @@ struct alignas(64) MemoryTierState final {
   std::atomic<uint64_t> upstream_alloc_bytes{0};
 };
 
+// MemoryOversizedCounters
 struct alignas(64) MemoryOversizedCounters final {
   std::atomic<uint64_t> alloc_count{0};
   std::atomic<uint64_t> alloc_bytes{0};
@@ -889,69 +895,6 @@ static MemoryPool::Config create_memory_config(int level, bool prealloc) {
 
 // MemoryPool::Impl
 struct MemoryPool::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  uint8_t find_live_tier(size_t bytes) const noexcept {
-    if VLIKELY (fast_dispatch) {
-      if VLIKELY (bytes <= first_max_size) {
-        return first_live_index;
-      }
-
-      return log2_dispatch[log2_ceil_index(bytes)];
-    }
-
-    const size_t count = dispatch_count;
-    const size_t* const sizes = dispatch_max_sizes;
-
-    for (size_t i = 0; i < count; ++i) {
-      if (bytes <= sizes[i]) {
-        return dispatch_live_index[i];
-      }
-    }
-
-    return kInvalidTierIndex;
-  }
-
-  VLINK_MEMORY_POOL_NOINLINE void* allocate_oversized(size_t bytes, size_t alignment) const noexcept {
-    if VUNLIKELY (!is_power_of_two(alignment)) {
-      MEMORY_POOL_LOG("MemoryPool::allocate: alignment %zu is not a power of two; returning nullptr.", alignment);
-
-      return nullptr;
-    }
-
-    void* p = (alignment > MemoryPool::kBlockAlignment)
-                  ? ::operator new(bytes, std::align_val_t{alignment}, std::nothrow)
-                  : ::operator new(bytes, std::nothrow);
-
-    if VUNLIKELY (p == nullptr) {
-      return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    MemoryOversizedCounters& counters = oversized[current_thread_slot() & (oversized_count - 1U)];
-    counters.alloc_count.fetch_add(1, std::memory_order_relaxed);
-    counters.alloc_bytes.fetch_add(bytes, std::memory_order_relaxed);
-
-    return p;
-  }
-
-  VLINK_MEMORY_POOL_NOINLINE void deallocate_oversized(void* p, size_t bytes, size_t alignment) const noexcept {
-    if VUNLIKELY (!is_power_of_two(alignment)) {
-      MEMORY_POOL_LOG("MemoryPool::deallocate: alignment %zu is not a power of two; leaking %p.", alignment, p);
-
-      return;
-    }
-
-    if VUNLIKELY (p == nullptr) {
-      return;
-    }
-
-    if (alignment > MemoryPool::kBlockAlignment) {
-      ::operator delete(p, bytes, std::align_val_t{alignment});
-    } else {
-      ::operator delete(p, bytes);
-    }
-
-    oversized[current_thread_slot() & (oversized_count - 1U)].dealloc_count.fetch_add(1, std::memory_order_relaxed);
-  }
-
   alignas(64) size_t first_max_size{0};
   std::unique_ptr<MemoryTierShard[]> shards;
   std::unique_ptr<MemoryTierState[]> owned_states;
@@ -1129,13 +1072,13 @@ MemoryPool::~MemoryPool() {
 
 void* MemoryPool::allocate(size_t bytes, size_t alignment) noexcept {
   if VUNLIKELY (alignment > kBlockAlignment || !is_power_of_two(alignment)) {
-    return impl_->allocate_oversized(bytes, alignment);
+    return allocate_oversized(bytes, alignment);
   }
 
-  const uint8_t live_idx = impl_->find_live_tier(bytes);
+  const uint8_t live_idx = find_live_tier(bytes);
 
   if VUNLIKELY (live_idx == kInvalidTierIndex) {
-    return impl_->allocate_oversized(bytes, alignment);
+    return allocate_oversized(bytes, alignment);
   }
 
   return tier_allocate(impl_->owned_states[live_idx]);
@@ -1143,7 +1086,7 @@ void* MemoryPool::allocate(size_t bytes, size_t alignment) noexcept {
 
 void MemoryPool::deallocate(void* p, size_t bytes, size_t alignment) noexcept {
   if VUNLIKELY (alignment > kBlockAlignment || !is_power_of_two(alignment)) {
-    impl_->deallocate_oversized(p, bytes, alignment);
+    deallocate_oversized(p, bytes, alignment);
     return;
   }
 
@@ -1151,10 +1094,10 @@ void MemoryPool::deallocate(void* p, size_t bytes, size_t alignment) noexcept {
     return;
   }
 
-  const uint8_t live_idx = impl_->find_live_tier(bytes);
+  const uint8_t live_idx = find_live_tier(bytes);
 
   if VUNLIKELY (live_idx == kInvalidTierIndex) {
-    impl_->deallocate_oversized(p, bytes, alignment);
+    deallocate_oversized(p, bytes, alignment);
     return;
   }
 
@@ -1539,6 +1482,70 @@ MemoryPool& MemoryPool::global_instance(bool use_env_level) {
   }
 
   return init_global_instance(use_env_level);
+}
+
+uint8_t MemoryPool::find_live_tier(size_t bytes) const noexcept {
+  if VLIKELY (impl_->fast_dispatch) {
+    if VLIKELY (bytes <= impl_->first_max_size) {
+      return impl_->first_live_index;
+    }
+
+    return impl_->log2_dispatch[log2_ceil_index(bytes)];
+  }
+
+  const size_t count = impl_->dispatch_count;
+  const size_t* const sizes = impl_->dispatch_max_sizes;
+
+  for (size_t i = 0; i < count; ++i) {
+    if (bytes <= sizes[i]) {
+      return impl_->dispatch_live_index[i];
+    }
+  }
+
+  return kInvalidTierIndex;
+}
+
+VLINK_MEMORY_POOL_NOINLINE void* MemoryPool::allocate_oversized(size_t bytes, size_t alignment) const noexcept {
+  if VUNLIKELY (!is_power_of_two(alignment)) {
+    MEMORY_POOL_LOG("MemoryPool::allocate: alignment %zu is not a power of two; returning nullptr.", alignment);
+
+    return nullptr;
+  }
+
+  void* p = (alignment > MemoryPool::kBlockAlignment) ? ::operator new(bytes, std::align_val_t{alignment}, std::nothrow)
+                                                      : ::operator new(bytes, std::nothrow);
+
+  if VUNLIKELY (p == nullptr) {
+    return nullptr;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  MemoryOversizedCounters& counters = impl_->oversized[current_thread_slot() & (impl_->oversized_count - 1U)];
+  counters.alloc_count.fetch_add(1, std::memory_order_relaxed);
+  counters.alloc_bytes.fetch_add(bytes, std::memory_order_relaxed);
+
+  return p;
+}
+
+VLINK_MEMORY_POOL_NOINLINE void MemoryPool::deallocate_oversized(void* p, size_t bytes,
+                                                                 size_t alignment) const noexcept {
+  if VUNLIKELY (!is_power_of_two(alignment)) {
+    MEMORY_POOL_LOG("MemoryPool::deallocate: alignment %zu is not a power of two; leaking %p.", alignment, p);
+
+    return;
+  }
+
+  if VUNLIKELY (p == nullptr) {
+    return;
+  }
+
+  if (alignment > MemoryPool::kBlockAlignment) {
+    ::operator delete(p, bytes, std::align_val_t{alignment});
+  } else {
+    ::operator delete(p, bytes);
+  }
+
+  impl_->oversized[current_thread_slot() & (impl_->oversized_count - 1U)].dealloc_count.fetch_add(
+      1, std::memory_order_relaxed);
 }
 
 }  // namespace vlink

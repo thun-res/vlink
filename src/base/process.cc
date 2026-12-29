@@ -129,6 +129,7 @@ static bool prepare_forwarded_handle(DWORD stream, HANDLE& child) {
   }
 }
 
+// WindowsWriteResult
 struct WindowsWriteResult final {
   bool ok{false};
   bool timed_out{false};
@@ -136,6 +137,7 @@ struct WindowsWriteResult final {
   DWORD error{ERROR_SUCCESS};
 };
 
+// WindowsWriteContext
 struct WindowsWriteContext final {
   HANDLE handle{INVALID_HANDLE_VALUE};
   const void* data{nullptr};
@@ -660,14 +662,10 @@ struct Process::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding
 
   Process::EnvironmentMap environment_map;
   std::string working_directory;
-
-#ifndef _WIN32
-  pid_t reap_locked(int& status);
-#endif
 };
 
 #ifndef _WIN32
-pid_t Process::Impl::reap_locked(int& status) {
+static pid_t reap_locked(std::atomic<int64_t>& process_id, int& status) {
   const auto pid = static_cast<pid_t>(process_id.load(std::memory_order_acquire));
 
   if (pid <= 0) {
@@ -1714,7 +1712,7 @@ bool Process::wait_for_exit(uint64_t run_id, int msecs) {
     }
 #else
     int status = 0;
-    const auto result = impl_->reap_locked(status);
+    const auto result = reap_locked(impl_->process_id, status);
 
     if (result > 0) {
       lock.unlock();
@@ -1797,7 +1795,7 @@ void Process::cleanup() {
   impl_->process_id = 0;
 #else
   int status = 0;
-  (void)impl_->reap_locked(status);
+  (void)reap_locked(impl_->process_id, status);
 
   if (impl_->process_fd >= 0) {
     ::close(impl_->process_fd);
@@ -2750,7 +2748,7 @@ void Process::monitor_thread() {
 
     {
       std::lock_guard lock(impl_->state_mtx);
-      result = impl_->reap_locked(status);
+      result = reap_locked(impl_->process_id, status);
     }
 
     if (result > 0) {

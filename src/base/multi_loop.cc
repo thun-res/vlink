@@ -53,18 +53,19 @@ struct MultiLoopGlobal final {
   MultiLoopGlobal() = default;
 };
 
+// MultiLoopSharedState
+struct MultiLoopSharedState final {
+  mutable std::mutex pool_mtx;
+  std::atomic_bool alive{true};
+  std::atomic_bool shutdown_by_destructor{false};
+  ConditionVariable idle_cv;
+  std::shared_ptr<ThreadPool> thread_pool;
+  std::atomic_size_t pending_tasks{0U};
+};
+
 // MultiLoop::Impl
 struct MultiLoop::Impl final {
-  struct SharedState final {
-    mutable std::mutex pool_mtx;
-    std::atomic_bool alive{true};
-    std::atomic_bool shutdown_by_destructor{false};
-    ConditionVariable idle_cv;
-    std::shared_ptr<ThreadPool> thread_pool;
-    std::atomic_size_t pending_tasks{0U};
-  };
-
-  std::shared_ptr<SharedState> state{MemoryResource::make_shared<SharedState>()};
+  std::shared_ptr<MultiLoopSharedState> state{MemoryResource::make_shared<MultiLoopSharedState>()};
   ThreadPool* dispatcher_pool{nullptr};
   size_t thread_num{0};
   ThreadPool::WorkerInit worker_init;
@@ -73,7 +74,7 @@ struct MultiLoop::Impl final {
 // MultiLoop::PendingTask
 struct MultiLoop::PendingTask final {
   MultiLoop* loop{nullptr};
-  std::shared_ptr<MultiLoop::Impl::SharedState> state;
+  std::shared_ptr<MultiLoopSharedState> state;
   MultiLoop::Callback callback;
   TaskInfo info{};
 

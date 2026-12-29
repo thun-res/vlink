@@ -54,14 +54,15 @@ static std::recursive_mutex& topology_mutex() {
   return mtx;
 }
 
+// GraphTaskVisit
+struct GraphTaskVisit final {
+  size_t* cached_height{nullptr};
+  std::vector<std::weak_ptr<GraphTask>> successors;
+  size_t height{1U};
+};
+
 // GraphTask::Impl
 struct GraphTask::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  struct Visit final {
-    size_t* cached_height{nullptr};
-    std::vector<std::weak_ptr<GraphTask>> successors;
-    size_t height{1U};
-  };
-
   alignas(64) bool is_ready{false};
   std::atomic<uint64_t> exec_epoch{0U};
   std::atomic<GraphTask::Status> status{GraphTask::kStatusInActive};
@@ -97,6 +98,7 @@ struct GraphTask::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   bool is_condition_task{false};
 };
 
+// GraphTask::SharedAllocator
 template <typename TypeT>
 struct GraphTask::SharedAllocator {
   using value_type = TypeT;
@@ -467,7 +469,7 @@ bool GraphTask::is_condition_task() const { return impl_->is_condition_task; }
 bool GraphTask::has_cycle() const {
   const uint32_t max_depth = get_max_recursion_depth();
   std::unordered_map<std::shared_ptr<const GraphTask>, size_t> heights;
-  std::vector<Impl::Visit> stack;
+  std::vector<GraphTaskVisit> stack;
   stack.push_back({&heights[shared_from_this()], get_succeed_task_list()});
 
   while (!stack.empty()) {
