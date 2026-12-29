@@ -890,7 +890,7 @@ def test_launcher_bindings():
             assert err_sched.step()
             assert rejected == ["stop"]
             _vlink.Logger.set_console_level(_vlink.LogLevel.Warn)
-            timers = [err_sched.add_timer(60000, lambda: None) for _ in range(100)]
+            timers = [err_sched.add_timer(60000, lambda: None) for _ in range(_vlink.MessageLoop().get_max_timer_count())]
             assert all(timers) and not err_sched.add_timer(60000, lambda: None)
             assert capacity == [True]
             assert all(err_sched.cancel_timer(timer) for timer in timers)

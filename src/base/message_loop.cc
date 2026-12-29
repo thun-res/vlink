@@ -56,7 +56,7 @@
 namespace vlink {
 
 static constexpr size_t kMaxTaskSize = 10000U;
-static constexpr size_t kMaxTimerSize = 100U;
+static constexpr size_t kMaxTimerSize = 256U;
 static constexpr size_t kMaxPriorityBurst = 8U;
 static constexpr uint32_t kEmptyRank = std::numeric_limits<uint16_t>::max();
 static constexpr uint32_t kMaxElapsedTime = 0U;

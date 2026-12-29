@@ -384,9 +384,9 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(loop.get_max_task_count(), 10000u);
   }
 
-  TEST_CASE("get_max_timer_count returns at least 1") {
+  TEST_CASE("get_max_timer_count returns 256") {
     MessageLoop loop;
-    CHECK(loop.get_max_timer_count() >= 1u);
+    CHECK_EQ(loop.get_max_timer_count(), 256u);
   }
 
   TEST_CASE("get_max_elapsed_time returns 0 by default") {

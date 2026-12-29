@@ -89,7 +89,7 @@
  *   loop.wait_for_quit();
  * @endcode
  *
- * @note Maximum queue depth is @c 10000 (@c kMaxTaskSize) and maximum timer count is @c 100
+ * @note Maximum queue depth is @c 10000 (@c kMaxTaskSize) and maximum timer count is @c 256
  *       (@c kMaxTimerSize).  Blocking @c .get() on the future returned by @c invoke_task from
  *       inside the loop thread deadlocks; always call it from another thread.
  */
@@ -507,7 +507,7 @@ class VLINK_EXPORT MessageLoop {
   /**
    * @brief Returns the maximum number of timers that can be attached.
    *
-   * @return @c kMaxTimerSize (@c 100) by default.
+   * @return @c kMaxTimerSize (@c 256) by default.
    */
   [[nodiscard]] virtual size_t get_max_timer_count() const;
 

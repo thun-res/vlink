@@ -771,7 +771,7 @@ bool on_start(vlink::LauncherContext& ctx) override {
 }
 ```
 
-每个 `MessageLoop` 默认最多同时注册 100 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。
+每个 `MessageLoop` 默认最多同时注册 256 个事件定时器，共享调度器上的模块共用该额度。在 `multi` 模式中，工作线程领取周期事件时若同一定时器的上次回调仍在执行，会跳过本次触发。
 
 `add_timer()` 和 `post_delayed()` 可选 `TimerBackend::kWheel`。时间轮按 `wheel_tick_ms` 推进，到期后将回调投递给调度器。协程的 `delay_ms()` 独立等待截止时间。需要周期唤醒常驻协程时，可在时间轮回调里调用 `notify()`，由协程用 `self.wait()` 等待，未消费的通知会合并。
 
