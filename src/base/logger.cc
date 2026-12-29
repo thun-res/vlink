@@ -185,6 +185,7 @@ static bool& is_in_handler_on_current_thread() noexcept {
 
 static thread_local bool logger_stream_retired = false;
 
+// LoggerStreamState
 struct LoggerStreamState final {
   CachedTimestamp timestamp;
   std::string console_buffer;
@@ -333,7 +334,7 @@ static void install_file_handler(Logger::Callback&& callback) noexcept {
 }
 
 static void install_pending_handlers() noexcept {
-  auto& global_instance = LoggerGlobal::get();
+  static auto& global_instance = LoggerGlobal::get();
 
   if VLIKELY (!global_instance.has_pending_console_callback.load(std::memory_order_acquire) &&
               !global_instance.has_pending_file_callback.load(std::memory_order_acquire)) {
@@ -367,20 +368,21 @@ static void install_pending_handlers() noexcept {
   }
 }
 
+// LoggerPluginInitState
+enum class LoggerPluginInitState : uint8_t {
+  kPending,
+  kInitializing,
+  kComplete,
+};
+
 // Logger::Impl
 struct Logger::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
-  enum class PluginInitState : uint8_t {
-    kPending,
-    kInitializing,
-    kComplete,
-  };
-
   std::atomic_bool disk_emergency{false};
   std::atomic_bool is_enable_file_channel{false};
   std::once_flag file_init;
   std::atomic_bool file_ready{false};
 
-  std::atomic<PluginInitState> plugin_init_state{PluginInitState::kPending};
+  std::atomic<LoggerPluginInitState> plugin_init_state{LoggerPluginInitState::kPending};
   std::string plugin_name;
   Plugin plugin;
   std::shared_ptr<LoggerPluginInterface> interface;
@@ -437,7 +439,7 @@ Logger& Logger::get() noexcept {
 
     instance.initialize_plugin();
 
-    if (instance.impl_->plugin_init_state.load(std::memory_order_acquire) != Impl::PluginInitState::kInitializing) {
+    if (instance.impl_->plugin_init_state.load(std::memory_order_acquire) != LoggerPluginInitState::kInitializing) {
       instance.impl_->file_ready.store(true, std::memory_order_release);
     }
   }
@@ -656,12 +658,8 @@ void Logger::dump_backtrace() noexcept {
 bool Logger::is_busy() noexcept { return LoggerGlobal::get().is_busy.load(std::memory_order_acquire); }
 
 bool Logger::is_writable(Level level) noexcept {
-  if VUNLIKELY (level >= kOff) {
-    return false;
-  }
-
-  if VUNLIKELY (level == kFatal) {
-    return true;
+  if VUNLIKELY (level >= kFatal) {
+    return level == kFatal;
   }
 
   return can_log(level);
@@ -804,18 +802,18 @@ Logger::~Logger() noexcept {
 }
 
 bool Logger::can_log(Level level) noexcept {
-  auto& global_instance = LoggerGlobal::get();
+  static auto& global_instance = LoggerGlobal::get();
 
   if VUNLIKELY (!global_instance.is_initialized.load(std::memory_order_acquire)) {
-    if (is_logging_on_current_thread() || global_instance.is_initializing.load(std::memory_order_acquire) ||
-        global_instance.is_stopping.load(std::memory_order_acquire)) {
+    if VUNLIKELY (global_instance.is_initializing.load(std::memory_order_acquire) ||
+                  global_instance.is_stopping.load(std::memory_order_acquire)) {
       return false;
     }
 
     Logger::get();
   }
 
-  if (level != kFatal && level < global_instance.console_level.load(std::memory_order_acquire) &&
+  if (level < global_instance.console_level.load(std::memory_order_acquire) &&
       level < global_instance.file_level.load(std::memory_order_acquire)) {
     return false;
   }
@@ -828,7 +826,7 @@ bool Logger::can_log(Level level) noexcept {
 }
 
 void Logger::write(Level level, std::string_view log) noexcept {
-  auto& global_instance = LoggerGlobal::get();
+  static auto& global_instance = LoggerGlobal::get();
 
   if VUNLIKELY (is_logging_on_current_thread() || global_instance.is_initializing.load(std::memory_order_acquire) ||
                 global_instance.is_stopping.load(std::memory_order_acquire)) {
@@ -1074,10 +1072,10 @@ void Logger::initialize_plugin() noexcept {
   };
 
   if VUNLIKELY (!impl_->plugin_name.empty() &&
-                impl_->plugin_init_state.load(std::memory_order_acquire) != Impl::PluginInitState::kComplete) {
-    auto expected = Impl::PluginInitState::kPending;
+                impl_->plugin_init_state.load(std::memory_order_acquire) != LoggerPluginInitState::kComplete) {
+    auto expected = LoggerPluginInitState::kPending;
 
-    if (impl_->plugin_init_state.compare_exchange_strong(expected, Impl::PluginInitState::kInitializing,
+    if (impl_->plugin_init_state.compare_exchange_strong(expected, LoggerPluginInitState::kInitializing,
                                                          std::memory_order_acq_rel, std::memory_order_acquire)) {
       auto& global_instance = LoggerGlobal::get();
       bool plugin_inited = false;
@@ -1108,7 +1106,7 @@ void Logger::initialize_plugin() noexcept {
       }
 
       global_instance.is_busy.store(false, std::memory_order_release);
-      impl_->plugin_init_state.store(Impl::PluginInitState::kComplete, std::memory_order_release);
+      impl_->plugin_init_state.store(LoggerPluginInitState::kComplete, std::memory_order_release);
     }
   }
 }

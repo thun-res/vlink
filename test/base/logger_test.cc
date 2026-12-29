@@ -412,7 +412,7 @@ TEST_SUITE("base-Logger") {
     Logger::set_stream_flag(orig);
   }
 
-  TEST_CASE("is_writable returns false when both sinks are kOff") {
+  TEST_CASE("is_writable accepts only kFatal when both sinks are kOff") {
     Logger::init("test");
     Logger::set_console_level(Logger::kOff);
     Logger::set_file_level(Logger::kOff);
@@ -422,6 +422,8 @@ TEST_SUITE("base-Logger") {
     CHECK_FALSE(Logger::is_writable(Logger::kInfo));
     CHECK_FALSE(Logger::is_writable(Logger::kWarn));
     CHECK_FALSE(Logger::is_writable(Logger::kError));
+    CHECK(Logger::is_writable(Logger::kFatal));
+    CHECK_FALSE(Logger::is_writable(Logger::kOff));
 
     Logger::set_console_level(Logger::kTrace);
   }
