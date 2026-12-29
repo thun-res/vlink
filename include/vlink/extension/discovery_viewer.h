@@ -86,8 +86,8 @@ namespace vlink {
  * @details
  * Construct with the desired filter and start with @c async_run().  Each viewer is
  * explicitly owned by the caller; no process-global viewer is exposed.  The viewer
- * rebuilds its @c Info list on demand and notifies the registered callback on its 500 ms
- * tick whenever the snapshot changed since the previous notification.
+ * rebuilds its @c Info list on demand and coalesces new endpoint notifications over
+ * 20 ms.  The 500 ms tick still checks for expired endpoints and pending updates.
  *
  * @note Always joins loopback discovery.  Unless @c VLINK_DISCOVERY_NATIVE=1, also joins
  * the system-selected interface or the interfaces in @c VLINK_DISCOVERY_IP.
@@ -169,12 +169,14 @@ class VLINK_EXPORT DiscoveryViewer : public MessageLoop {
   };
 
   /**
-   * @brief Callback signature delivered when the snapshot changed since the last tick.
+   * @brief Callback invoked with the latest discovery snapshot.
    *
    * @details
-   * Invoked on the viewer's @c MessageLoop thread with the freshly built list; changes are
-   * coalesced per 500 ms tick, and a newly registered callback receives its first list on the
-   * next tick.
+   * Runs on the viewer's @c MessageLoop thread.  New endpoints and registrations with
+   * existing endpoints schedule a 20 ms notification.  The periodic tick also delivers
+   * pending changes, including the first snapshot when the list is empty.
+   *
+   * @param info_list Latest snapshot, valid for the duration of the callback.
    */
   using Callback = Function<void(const std::vector<Info>& info_list)>;
 
@@ -276,6 +278,13 @@ class VLINK_EXPORT DiscoveryViewer : public MessageLoop {
    * @return @c SchemaType, or @c SchemaType::kUnknown when unavailable.
    */
   [[nodiscard]] SchemaType get_schema_type(const std::string& url) const;
+
+  /**
+   * @brief Includes an extra slot for coalescing endpoint changes.
+   *
+   * @return Total timer capacity, including the viewer's two internal timers.
+   */
+  [[nodiscard]] size_t get_max_timer_count() const override;
 
  protected:
   size_t get_max_task_count() const override;

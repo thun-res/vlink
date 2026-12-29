@@ -194,6 +194,28 @@ struct DiscoveryNodeInfo final {
   uint8_t remaining{kReportChangeCount};
 };
 
+// DiscoveryReporterSockets
+struct DiscoveryReporterSockets final {
+  SocketHandle sock{kInvalidSocket};
+  SocketHandle native_sock{kInvalidSocket};
+#ifdef _WIN32
+  bool winsock_initialized{false};
+#endif
+
+  ~DiscoveryReporterSockets();
+};
+
+DiscoveryReporterSockets::~DiscoveryReporterSockets() {
+  close_socket(native_sock);
+  close_socket(sock);
+
+#ifdef _WIN32
+  if VLIKELY (winsock_initialized) {
+    ::WSACleanup();
+  }
+#endif
+}
+
 // DiscoveryReporter::Impl
 struct DiscoveryReporter::Impl final {
   std::unordered_map<NodeImpl*, DiscoveryNodeInfo> info_set;
@@ -208,25 +230,9 @@ struct DiscoveryReporter::Impl final {
   bool message_dirty{false};
   int64_t seq{0};
 
-  SocketHandle sock{kInvalidSocket};
-  SocketHandle native_sock{kInvalidSocket};
   sockaddr_in address;
   std::vector<std::string> ip_list;
-#ifdef _WIN32
-  bool winsock_initialized{false};
-#endif
-
-  ~Impl() {
-    close_socket(native_sock);
-    close_socket(sock);
-
-#ifdef _WIN32
-    if (winsock_initialized) {
-      ::WSACleanup();
-      winsock_initialized = false;
-    }
-#endif
-  }
+  DiscoveryReporterSockets sockets;
 };
 
 // DiscoveryReporter
@@ -250,16 +256,16 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
     return;
   }
 
-  impl_->winsock_initialized = true;
+  impl_->sockets.winsock_initialized = true;
 #endif
-  impl_->sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+  impl_->sockets.sock = ::socket(AF_INET, SOCK_DGRAM, 0);
 
-  if VUNLIKELY (impl_->sock == kInvalidSocket) {
+  if VUNLIKELY (impl_->sockets.sock == kInvalidSocket) {
     VLOG_F("DiscoveryReporter: Failed to create socket.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                 // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  impl_->native_sock = create_native_socket();
+  impl_->sockets.native_sock = create_native_socket();
 
 #if VLINK_DISCOVERY_MULTICAST
 #ifdef IP_MULTICAST_TTL
@@ -269,15 +275,15 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
   const auto multicast_ttl = static_cast<unsigned char>(kSendTTL);
 #endif
 
-  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&multicast_ttl),
-                             sizeof(multicast_ttl)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_MULTICAST_TTL,
+                             reinterpret_cast<const char*>(&multicast_ttl), sizeof(multicast_ttl)) < 0) {
     VLOG_F("DiscoveryReporter: Failed to set multicast TTL option.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 #endif
 #else
 #ifdef IP_TTL
-  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char*>(&kSendTTL),
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char*>(&kSendTTL),
                              sizeof(kSendTTL)) < 0) {
     VLOG_F("DiscoveryReporter: Failed to set TTL option.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -288,8 +294,8 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
 #if !VLINK_DISCOVERY_MULTICAST
   int enable_broadcast = 1;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enable_broadcast),
-                             sizeof(enable_broadcast)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, SOL_SOCKET, SO_BROADCAST,
+                             reinterpret_cast<const char*>(&enable_broadcast), sizeof(enable_broadcast)) < 0) {
     VLOG_F("DiscoveryReporter: Failed to enable broadcast.");
     return;
   }
@@ -338,16 +344,6 @@ DiscoveryReporter::~DiscoveryReporter() {
 #if VLINK_DISCOVERY_OFFLINE
   send_offline();
 #endif
-
-  close_socket(impl_->native_sock);
-  close_socket(impl_->sock);
-
-#ifdef _WIN32
-  if VLIKELY (impl_->winsock_initialized) {
-    ::WSACleanup();
-    impl_->winsock_initialized = false;
-  }
-#endif
 }
 
 void DiscoveryReporter::reload() {
@@ -360,11 +356,11 @@ void DiscoveryReporter::reload() {
   }
 
 #if VLINK_DISCOVERY_MULTICAST
-  if (impl_->ip_list.empty() && impl_->sock != kInvalidSocket) {
+  if (impl_->ip_list.empty() && impl_->sockets.sock != kInvalidSocket) {
     in_addr interface_addr{};
 
-    if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(&interface_addr),
-                               sizeof(interface_addr)) < 0) {
+    if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_MULTICAST_IF,
+                               reinterpret_cast<const char*>(&interface_addr), sizeof(interface_addr)) < 0) {
       VLOG_W("DiscoveryReporter: Failed to reset multicast interface.");
     }
   }
@@ -529,16 +525,16 @@ void DiscoveryReporter::send_report(bool changes_only) {
     impl_->message_dirty = changes_only || impl_->is_profiler_enabled;
   }
 
-  send_message_list(impl_->native_sock, impl_->address, impl_->native_message_list);
+  send_message_list(impl_->sockets.native_sock, impl_->address, impl_->native_message_list);
 
 #if VLINK_DISCOVERY_MULTICAST
   if (impl_->ip_list.empty()) {
-    send_message_list(impl_->sock, impl_->address, impl_->message_list);
+    send_message_list(impl_->sockets.sock, impl_->address, impl_->message_list);
   } else {
-    send_multicast_list(impl_->sock, impl_->address, impl_->ip_list, impl_->message_list);
+    send_multicast_list(impl_->sockets.sock, impl_->address, impl_->ip_list, impl_->message_list);
   }
 #else
-  send_message_list(impl_->sock, impl_->address, impl_->message_list);
+  send_message_list(impl_->sockets.sock, impl_->address, impl_->message_list);
 #endif
 
   ++impl_->seq;
@@ -550,16 +546,16 @@ void DiscoveryReporter::send_offline() {
 
   const std::vector<std::string> offline_list{"offline\n" + impl_->local_message};
 
-  send_message_list(impl_->native_sock, impl_->address, offline_list);
+  send_message_list(impl_->sockets.native_sock, impl_->address, offline_list);
 
 #if VLINK_DISCOVERY_MULTICAST
   if (impl_->ip_list.empty()) {
-    send_message_list(impl_->sock, impl_->address, offline_list);
+    send_message_list(impl_->sockets.sock, impl_->address, offline_list);
   } else {
-    send_multicast_list(impl_->sock, impl_->address, impl_->ip_list, offline_list);
+    send_multicast_list(impl_->sockets.sock, impl_->address, impl_->ip_list, offline_list);
   }
 #else
-  send_message_list(impl_->sock, impl_->address, offline_list);
+  send_message_list(impl_->sockets.sock, impl_->address, offline_list);
 #endif
 }
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP

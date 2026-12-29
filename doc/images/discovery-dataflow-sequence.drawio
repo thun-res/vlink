@@ -77,7 +77,7 @@
         <mxCell id="b1" value="recvfrom() on UDP socket" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontSize=12;fontFamily=Helvetica;fontStyle=1;fontColor=#1b5e20;shadow=0;" vertex="1" parent="1">
           <mxGeometry x="450" y="340" width="300" height="38" as="geometry" />
         </mxCell>
-        <mxCell id="b2" value="Update endpoint records&lt;br&gt;500 ms timer  ·  callback on change" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontSize=12;fontFamily=Helvetica;fontStyle=1;fontColor=#1b5e20;shadow=0;" vertex="1" parent="1">
+        <mxCell id="b2" value="New endpoints  ·  coalesce for 20 ms&lt;br&gt;Expiry and pending updates  ·  500 ms" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;fontSize=12;fontFamily=Helvetica;fontStyle=1;fontColor=#1b5e20;shadow=0;" vertex="1" parent="1">
           <mxGeometry x="450" y="390" width="300" height="38" as="geometry" />
         </mxCell>
         <mxCell id="b12_e" value="" style="endArrow=block;endFill=1;html=1;rounded=1;strokeWidth=2.2;strokeColor=#388e3c;shadow=0;" edge="1" parent="1" source="b1" target="b2">

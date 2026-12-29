@@ -385,9 +385,27 @@ TEST_SUITE("extension-DiscoveryViewer") {
     CHECK_EQ(viewer.get_schema_type("intra://nonexistent"), SchemaType::kUnknown);
   }
 
-  TEST_CASE("register_callback does not crash") {
+  TEST_CASE("the change timer preserves the available application timer slots") {
     DiscoveryViewer viewer(DiscoveryViewer::kFilterNone);
-    viewer.register_callback([](const std::vector<DiscoveryViewer::Info>&) {});
+    std::vector<Timer> timers(viewer.MessageLoop::get_max_timer_count());
+
+    for (size_t i = 0; i + 1U < timers.size(); ++i) {
+      REQUIRE(timers[i].attach(&viewer));
+    }
+
+    CHECK_FALSE(timers.back().attach(&viewer));
+  }
+
+  TEST_CASE("a discovery callback can read the snapshot and replace itself") {
+    DiscoveryViewer viewer(DiscoveryViewer::kFilterNone);
+    viewer.register_callback([&viewer](const std::vector<DiscoveryViewer::Info>& list) {
+      CHECK(viewer.is_in_same_thread());
+      CHECK_EQ(viewer.get_info_list().size(), list.size());
+      viewer.register_callback([&viewer](const std::vector<DiscoveryViewer::Info>&) { viewer.quit(); });
+    });
+
+    REQUIRE(viewer.async_run());
+    CHECK(viewer.wait_for_quit(3000));
   }
 }
 

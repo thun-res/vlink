@@ -78,6 +78,7 @@ static constexpr SocketHandle kInvalidSocket = -1;
 #endif
 
 [[maybe_unused]] static constexpr int kCollectInterval = 500;
+[[maybe_unused]] static constexpr int kReportChangeDelay = 20;
 [[maybe_unused]] static constexpr int kReportInterval = 500;
 [[maybe_unused]] static constexpr int kReportTimeout = kReportInterval * 4;
 [[maybe_unused]] static constexpr size_t kMaxTaskSize = 50000U;
@@ -131,48 +132,77 @@ struct DiscoveryMessage final {
   std::string target_ip;
 };
 
+// DiscoveryComparator
+struct DiscoveryComparator final {
+  bool operator()(const DiscoveryViewer::Info& lhs, const DiscoveryViewer::Info& rhs) const;
+};
+
+bool DiscoveryComparator::operator()(const DiscoveryViewer::Info& lhs, const DiscoveryViewer::Info& rhs) const {
+  if (lhs.sort_index < rhs.sort_index) {
+    return true;
+  } else if (lhs.sort_index > rhs.sort_index) {
+    return false;
+  }
+
+  if (lhs.url < rhs.url) {
+    return true;
+  } else if (lhs.url > rhs.url) {
+    return false;
+  }
+
+  if (lhs.type < rhs.type) {
+    return true;
+  } else if (lhs.type > rhs.type) {
+    return false;
+  }
+
+  if (lhs.schema_type < rhs.schema_type) {
+    return true;
+  } else if (lhs.schema_type > rhs.schema_type) {
+    return false;
+  }
+
+  if (lhs.ser_type < rhs.ser_type) {
+    return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  } else if (lhs.ser_type > rhs.ser_type) {
+    return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  return lhs.process_list < rhs.process_list;
+}
+
+// DiscoveryViewerSockets
+struct DiscoveryViewerSockets final {
+  SocketHandle sock{kInvalidSocket};
+#ifdef _WIN32
+  bool winsock_initialized{false};
+#endif
+
+  ~DiscoveryViewerSockets();
+};
+
+DiscoveryViewerSockets::~DiscoveryViewerSockets() {
+  if VLIKELY (sock != kInvalidSocket) {
+#ifdef _WIN32
+    ::closesocket(sock);
+#else
+    ::close(sock);
+#endif
+  }
+
+#ifdef _WIN32
+  if VLIKELY (winsock_initialized) {
+    ::WSACleanup();
+  }
+#endif
+}
+
 // DiscoveryViewer::Impl
 struct DiscoveryViewer::Impl final {
-  struct Comparator final {
-    bool operator()(const DiscoveryViewer::Info& lhs, const DiscoveryViewer::Info& rhs) const {
-      if (lhs.sort_index < rhs.sort_index) {
-        return true;
-      } else if (lhs.sort_index > rhs.sort_index) {
-        return false;
-      }
-
-      if (lhs.url < rhs.url) {
-        return true;
-      } else if (lhs.url > rhs.url) {
-        return false;
-      }
-
-      if (lhs.type < rhs.type) {
-        return true;
-      } else if (lhs.type > rhs.type) {
-        return false;
-      }
-
-      if (lhs.schema_type < rhs.schema_type) {
-        return true;
-      } else if (lhs.schema_type > rhs.schema_type) {
-        return false;
-      }
-
-      if (lhs.ser_type < rhs.ser_type) {
-        return true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      } else if (lhs.ser_type > rhs.ser_type) {
-        return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
-
-      return lhs.process_list < rhs.process_list;
-    }
-  };
-
   DiscoveryViewer::FilterType filter_type{DiscoveryViewer::kFilterNone};
   std::string native_hostname;
 
-  std::map<DiscoveryViewer::Info, ElapsedTimer, Comparator> info_map;
+  std::map<DiscoveryViewer::Info, ElapsedTimer, DiscoveryComparator> info_map;
   std::unordered_map<std::string, std::string> ser_map;
   std::unordered_map<std::string, SchemaType> schema_type_map;
   std::vector<DiscoveryViewer::Info> info_list;
@@ -186,33 +216,13 @@ struct DiscoveryViewer::Impl final {
   DiscoveryViewer::Callback callback;
   std::thread thread;
   std::vector<uint8_t> buffer;
-  Timer timer;
+  Timer report_timer{kCollectInterval};
+  Timer change_timer{kReportChangeDelay};
   ElapsedTimer schedule_elapsed;
 
-  SocketHandle sock{kInvalidSocket};
   sockaddr_in address;
   bool enable_native_discovery{false};
-#ifdef _WIN32
-  bool winsock_initialized{false};
-#endif
-
-  ~Impl() {
-    if (sock != kInvalidSocket) {
-#ifdef _WIN32
-      ::closesocket(sock);
-#else
-      ::close(sock);
-#endif
-      sock = kInvalidSocket;
-    }
-
-#ifdef _WIN32
-    if (winsock_initialized) {
-      ::WSACleanup();
-      winsock_initialized = false;
-    }
-#endif
-  }
+  DiscoveryViewerSockets sockets;
 };
 
 // DiscoveryViewer::Process
@@ -566,13 +576,13 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
     return;
   }
 
-  impl_->winsock_initialized = true;
+  impl_->sockets.winsock_initialized = true;
 #endif
 
   // socket init
-  impl_->sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+  impl_->sockets.sock = ::socket(AF_INET, SOCK_DGRAM, 0);
 
-  if VUNLIKELY (impl_->sock == kInvalidSocket) {
+  if VUNLIKELY (impl_->sockets.sock == kInvalidSocket) {
     VLOG_F("DiscoveryViewer: Failed to create socket.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                               // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -580,7 +590,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 #ifdef _WIN32
   DWORD timeout = 100U;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
                              sizeof(timeout)) < 0) {
     VLOG_F("DiscoveryViewer: Failed to set receive timeout.");
     return;
@@ -591,7 +601,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   timeout.tv_sec = 0U;
   timeout.tv_usec = 1000 * 100U;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout),
                              sizeof(timeout)) < 0) {
     VLOG_F("DiscoveryViewer: Failed to set receive timeout.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -600,8 +610,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 
   int enable_reuse_addr = 1;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&enable_reuse_addr),
-                             sizeof(enable_reuse_addr)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, SOL_SOCKET, SO_REUSEADDR,
+                             reinterpret_cast<const char*>(&enable_reuse_addr), sizeof(enable_reuse_addr)) < 0) {
     VLOG_F("DiscoveryViewer: Failed to set reuse address option.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                          // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -609,8 +619,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 #ifdef SO_REUSEPORT
   int enable_reuse_port = 1;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&enable_reuse_port),
-                             sizeof(enable_reuse_port)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, SOL_SOCKET, SO_REUSEPORT,
+                             reinterpret_cast<const char*>(&enable_reuse_port), sizeof(enable_reuse_port)) < 0) {
     VLOG_F("DiscoveryViewer: Failed to set reuse port option.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                                       // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -623,7 +633,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   impl_->address.sin_port = htons(get_listen_port());
   impl_->address.sin_addr.s_addr = htonl(INADDR_ANY);
 
-  if VUNLIKELY (::bind(impl_->sock, reinterpret_cast<sockaddr*>(&impl_->address), sizeof(impl_->address)) < 0) {
+  if VUNLIKELY (::bind(impl_->sockets.sock, reinterpret_cast<sockaddr*>(&impl_->address), sizeof(impl_->address)) < 0) {
     VLOG_F("DiscoveryViewer: Failed to bind socket.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     return;                                             // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
@@ -632,8 +642,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 #ifdef IP_MULTICAST_ALL
   const int multicast_all = 0;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_MULTICAST_ALL, reinterpret_cast<const char*>(&multicast_all),
-                             sizeof(multicast_all)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_MULTICAST_ALL,
+                             reinterpret_cast<const char*>(&multicast_all), sizeof(multicast_all)) < 0) {
     VLOG_W("DiscoveryViewer: Failed to restrict discovery multicast memberships.");
   }
 #endif
@@ -642,8 +652,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   local_mreq.imr_multiaddr.s_addr = inet_addr(kBroadcastAddress);
   local_mreq.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
 
-  if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&local_mreq),
-                             sizeof(local_mreq)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                             reinterpret_cast<const char*>(&local_mreq), sizeof(local_mreq)) < 0) {
     if (impl_->enable_native_discovery) {
       VLOG_F("DiscoveryViewer: Failed to join loopback discovery multicast group.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       return;                                                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -666,7 +676,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
     mreq.imr_multiaddr.s_addr = inet_addr(kBroadcastAddress);
     mreq.imr_interface.s_addr = htonl(INADDR_ANY);
 
-    if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
+    if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
                                sizeof(mreq)) < 0) {
       VLOG_T("DiscoveryViewer: Failed to join multicast group [", kBroadcastAddress,
              "], please add the route entry to the target device.");
@@ -683,8 +693,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
       mreq.imr_multiaddr.s_addr = inet_addr(kBroadcastAddress);
       mreq.imr_interface.s_addr = inet_addr(ip.c_str());
 
-      if VUNLIKELY (::setsockopt(impl_->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
-                                 sizeof(mreq)) < 0) {
+      if VUNLIKELY (::setsockopt(impl_->sockets.sock, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                                 reinterpret_cast<const char*>(&mreq), sizeof(mreq)) < 0) {
         VLOG_W("DiscoveryViewer: Failed to join multicast group on [", ip, "].");
         continue;
       }
@@ -694,18 +704,21 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 #else
   int enable_broadcast = 1;
 
-  if VUNLIKELY (::setsockopt(impl_->sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enable_broadcast),
-                             sizeof(enable_broadcast)) < 0) {
+  if VUNLIKELY (::setsockopt(impl_->sockets.sock, SOL_SOCKET, SO_BROADCAST,
+                             reinterpret_cast<const char*>(&enable_broadcast), sizeof(enable_broadcast)) < 0) {
     VLOG_F("DiscoveryViewer: Failed to enable broadcast.");
     return;
   }
 #endif
 
-  impl_->timer.set_interval(kCollectInterval);
-  impl_->timer.set_loop_count(Timer::kInfinite);
-  impl_->timer.attach(this);
+  impl_->report_timer.attach(this);
+  impl_->report_timer.start([this]() { process_timeout(); });
 
-  impl_->timer.start([this]() { process_timeout(); });
+  impl_->change_timer.attach(this);
+  impl_->change_timer.set_callback([this]() {
+    impl_->change_timer.stop();
+    report_list();
+  });
 
   impl_->buffer.resize(kBufferSize);
   std::memset(impl_->buffer.data(), 0, impl_->buffer.size());
@@ -733,8 +746,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
       for (;;) {
         target_address_len = sizeof(target_address);
 
-        int size = ::recvfrom(impl_->sock, reinterpret_cast<char*>(impl_->buffer.data()), impl_->buffer.size(), 0,
-                              reinterpret_cast<sockaddr*>(&target_address), &target_address_len);
+        int size = ::recvfrom(impl_->sockets.sock, reinterpret_cast<char*>(impl_->buffer.data()), impl_->buffer.size(),
+                              0, reinterpret_cast<sockaddr*>(&target_address), &target_address_len);
 
         if VUNLIKELY (is_ready_to_quit()) {
           return;
@@ -750,7 +763,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 
         if ((impl_->enable_native_discovery && (ntohl(target_address.sin_addr.s_addr) >> 24) != 127) ||
             (impl_->filter_type == kFilterNative && global_ip_set.count(target_ip) == 0)) {
-          if (++recv_count < kMaxRecvPerBatch && has_pending_data(impl_->sock)) {
+          if (++recv_count < kMaxRecvPerBatch && has_pending_data(impl_->sockets.sock)) {
             continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
 
@@ -760,7 +773,8 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
         batch.emplace_back(
             DiscoveryMessage{Bytes::shallow_copy(impl_->buffer.data(), size).to_string(), std::string(target_ip)});
 
-        if (batch.size() >= kMaxBatchSize || ++recv_count >= kMaxRecvPerBatch || !has_pending_data(impl_->sock)) {
+        if (batch.size() >= kMaxBatchSize || ++recv_count >= kMaxRecvPerBatch ||
+            !has_pending_data(impl_->sockets.sock)) {
           break;
         }
       }
@@ -935,6 +949,10 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
             if VUNLIKELY (inserted) {
               impl_->list_dirty = true;
               impl_->callback_dirty = true;
+
+              if (impl_->callback) {
+                impl_->change_timer.start();
+              }
             } else {
               auto& existing_info = const_cast<Info&>(iter->first);
 
@@ -955,11 +973,11 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 DiscoveryViewer::~DiscoveryViewer() {
   quit(true);
 
-  if VLIKELY (impl_->sock != kInvalidSocket) {
+  if VLIKELY (impl_->sockets.sock != kInvalidSocket) {
 #ifdef _WIN32
-    ::shutdown(impl_->sock, SD_BOTH);
+    ::shutdown(impl_->sockets.sock, SD_BOTH);
 #else
-    ::shutdown(impl_->sock, SHUT_RDWR);
+    ::shutdown(impl_->sockets.sock, SHUT_RDWR);
 #endif
   }
 
@@ -968,30 +986,16 @@ DiscoveryViewer::~DiscoveryViewer() {
   if VLIKELY (impl_->thread.joinable()) {
     impl_->thread.join();
   }
-
-  if VLIKELY (impl_->sock != kInvalidSocket) {
-#ifdef _WIN32
-    ::closesocket(impl_->sock);
-#else
-    ::close(impl_->sock);
-#endif
-    impl_->sock = kInvalidSocket;
-  }
-
-#ifdef _WIN32
-  if VLIKELY (impl_->winsock_initialized) {
-    ::WSACleanup();
-    impl_->winsock_initialized = false;
-  }
-#endif
-
-  impl_->buffer.clear();
 }
 
 void DiscoveryViewer::register_callback(Callback&& callback) {
   std::lock_guard lock(impl_->mtx);
   impl_->callback = std::move(callback);
   impl_->callback_dirty = true;
+
+  if (impl_->callback && !impl_->info_map.empty()) {
+    impl_->change_timer.start();
+  }
 }
 
 std::vector<DiscoveryViewer::Info> DiscoveryViewer::get_info_list() {
@@ -1060,6 +1064,8 @@ SchemaType DiscoveryViewer::get_schema_type(const std::string& url) const {
 
   return schema_type;
 }
+
+size_t DiscoveryViewer::get_max_timer_count() const { return MessageLoop::get_max_timer_count() + 1U; }
 
 size_t DiscoveryViewer::get_max_task_count() const { return kMaxTaskSize; }
 
@@ -1153,6 +1159,10 @@ void DiscoveryViewer::process_offline(std::string_view hostname, uint32_t pid, s
 
     impl_->list_dirty = true;
     impl_->callback_dirty = true;
+
+    if (impl_->callback) {
+      impl_->change_timer.start();
+    }
   }
 }
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP

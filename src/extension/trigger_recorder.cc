@@ -188,7 +188,6 @@ TriggerRecorder::TriggerRecorder(const Config& config, RawSubFactory&& factory) 
   }
 
   impl_->viewer = std::make_unique<DiscoveryViewer>(impl_->config.discovery_filter);
-  impl_->viewer->register_callback([this](const std::vector<DiscoveryViewer::Info>& list) { handle_discovery(list); });
 }
 
 TriggerRecorder::~TriggerRecorder() {
@@ -343,8 +342,6 @@ void TriggerRecorder::on_begin() {
     if (!impl_->viewer) {
       try {
         impl_->viewer = std::make_unique<DiscoveryViewer>(impl_->config.discovery_filter);
-        impl_->viewer->register_callback(
-            [this](const std::vector<DiscoveryViewer::Info>& list) { handle_discovery(list); });
       } catch (const std::exception& e) {
         VLOG_E("TriggerRecorder: discovery viewer setup failed: ", e.what());
         return;
@@ -367,6 +364,8 @@ void TriggerRecorder::on_begin() {
     impl_->sweep_timer.start([this]() { sweep_evict(); });
 
     impl_->running.store(true, std::memory_order_release);
+    impl_->viewer->register_callback(
+        [this](const std::vector<DiscoveryViewer::Info>& list) { handle_discovery(list); });
     trigger_plugin = impl_->trigger_plugin;
   }
 
