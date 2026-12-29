@@ -35,6 +35,7 @@
 
 namespace vlink {
 
+// PythonClient
 template <typename ClientT>
 struct PythonClient final : ClientT {
   using ClientT::ClientT;
@@ -57,6 +58,7 @@ namespace vlink::python {
 
 using nb::literals::operator""_a;
 
+// PythonSendCodec
 template <typename T>
 struct PythonSendCodec : PythonCodec<T> {
   static T from_python_owned(nb::handle data) {

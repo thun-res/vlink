@@ -471,6 +471,7 @@ std::ostream& operator<<(std::ostream& ostream, const SomeipTransport& transport
   return ostream;
 }
 
+// TransportPluginSomeip
 class TransportPluginSomeip : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kSomeip; }

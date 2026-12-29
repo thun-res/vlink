@@ -41,6 +41,7 @@ namespace vlink::python {
 
 using nb::literals::operator""_a;
 
+// PythonProxyData
 struct PythonProxyData final {
   std::string url;
   std::string ser;

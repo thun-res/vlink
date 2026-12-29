@@ -53,6 +53,7 @@ namespace vlink::python {
 
 using nb::literals::operator""_a;
 
+// PythonLauncherScheduler
 struct PythonLauncherScheduler final {
   explicit PythonLauncherScheduler(const LauncherScheduler::Config& cfg)
       : activity(std::make_shared<PythonCallbackActivity>()), scheduler(std::make_unique<LauncherScheduler>(cfg)) {}
@@ -177,6 +178,7 @@ struct PythonLauncherScheduler final {
   std::unique_ptr<LauncherScheduler> scheduler;
 };
 
+// PythonLauncher
 struct PythonLauncher final {
   PythonLauncher() : launcher(std::make_unique<Launcher>()) {}
 
@@ -228,6 +230,7 @@ struct PythonLauncher final {
   std::unique_ptr<Launcher> launcher;
 };
 
+// PythonLauncherClient
 struct PythonLauncherClient final {
   explicit PythonLauncherClient(const std::string& target, const Launcher::TransportConfig& transport)
       : client(std::make_shared<LauncherClient>(target, transport)) {}
@@ -271,6 +274,7 @@ static Launcher::InstanceInfo query_launcher(QueryT&& callback) {
   return out;
 }
 
+// PythonLauncherNotify
 struct PythonLauncherNotify final {};
 
 void bind_launcher(nb::module_& m) {

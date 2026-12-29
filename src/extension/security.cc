@@ -80,6 +80,7 @@ namespace vlink {
 [[maybe_unused]] static constexpr int kRsaPssSaltLenDigest = -1;
 #endif
 
+// ReplayWindow
 struct ReplayWindow final {
   uint64_t highest{0};
   std::vector<uint64_t> words;
@@ -87,6 +88,7 @@ struct ReplayWindow final {
 
 using PeerReplayMap = std::map<uint64_t, ReplayWindow>;
 
+// PeerReplayState
 struct PeerReplayState final {
   PeerReplayMap peers;
   uint64_t cached_sender_id{0};
@@ -101,11 +103,13 @@ struct PeerReplayState final {
   }
 };
 
+// SymmetricKeySlot
 struct SymmetricKeySlot final {
   Bytes key;
   PeerReplayState replay;
 };
 
+// EnvelopeHeader
 struct EnvelopeHeader final {
   uint8_t mode{0};
   uint16_t flags{0};
@@ -115,12 +119,14 @@ struct EnvelopeHeader final {
   size_t size{0};
 };
 
+// AadParts
 struct AadParts final {
   const Bytes* prefix{nullptr};
   const uint8_t* header{nullptr};
   size_t header_len{0};
 };
 
+// DigestScrub
 struct DigestScrub final {
   uint8_t* ptr{nullptr};
   size_t size{0};
@@ -138,18 +144,22 @@ struct DigestScrub final {
   DigestScrub& operator=(DigestScrub&&) = delete;
 };
 
+// EvpCipherCtxDeleter
 struct EvpCipherCtxDeleter final {
   void operator()(EVP_CIPHER_CTX* ptr) const noexcept { EVP_CIPHER_CTX_free(ptr); }
 };
 
+// EvpPkeyDeleter
 struct EvpPkeyDeleter final {
   void operator()(EVP_PKEY* ptr) const noexcept { EVP_PKEY_free(ptr); }
 };
 
+// EvpPkeyCtxDeleter
 struct EvpPkeyCtxDeleter final {
   void operator()(EVP_PKEY_CTX* ptr) const noexcept { EVP_PKEY_CTX_free(ptr); }
 };
 
+// BioDeleter
 struct BioDeleter final {
   void operator()(BIO* ptr) const noexcept { BIO_free(ptr); }
 };

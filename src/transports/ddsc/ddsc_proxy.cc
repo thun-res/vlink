@@ -44,6 +44,7 @@
 namespace ddsc {
 
 #if VLINK_DDSC_USE_CUSTOM_SERTYPE
+// BuiltInRawSertype
 struct BuiltInRawSertype final {
   struct ddsi_sertype c;
   BuiltInRawSerdata* untyped_key{nullptr};

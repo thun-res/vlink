@@ -191,6 +191,7 @@ std::ostream& operator<<(std::ostream& ostream, const DdsTransport& transport) n
   return ostream;
 }
 
+// TransportPluginDds
 class TransportPluginDds : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kDds; }

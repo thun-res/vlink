@@ -119,14 +119,22 @@ std::string double_to_string(double value, int precision) noexcept {
 }
 
 #if defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE < 11
-enum class CharsFormat : uint8_t { scientific = 1U, fixed = 2U, hex = 4U, general = 3U };
+// CharsFormat
+enum class CharsFormat : uint8_t {
+  scientific = 1U,
+  fixed = 2U,
+  hex = 4U,
+  general = 3U,
+};
 #else
 using CharsFormat = std::chars_format;
 #endif
 
+// HasFloatToChars
 template <typename FloatT, typename = void>
 struct HasFloatToChars final : std::false_type {};
 
+// HasFloatToChars
 template <typename FloatT>
 struct HasFloatToChars<FloatT, std::void_t<decltype(std::to_chars(std::declval<char*>(), std::declval<char*>(),
                                                                   std::declval<FloatT>(), CharsFormat::general, 6))>>

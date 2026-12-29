@@ -111,6 +111,7 @@ std::ostream& operator<<(std::ostream& ostream, const FdbusTransport& transport)
   return ostream;
 }
 
+// TransportPluginFdbus
 class TransportPluginFdbus : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kFdbus; }

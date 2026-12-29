@@ -33,6 +33,7 @@
 
 namespace vlink {
 
+// BagPluginInterface::Binding
 struct BagPluginInterface::Binding final {
   Binding(Callback&& callback, const std::shared_ptr<Gate>& gate) : callback(std::move(callback)), gate(gate) {}
 

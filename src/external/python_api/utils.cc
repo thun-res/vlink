@@ -54,6 +54,7 @@ static nb::str wide_string_to_python_str(const std::wstring& value) {
   return nb::steal<nb::str>(obj);
 }
 
+// PyWideStringDeleter
 struct PyWideStringDeleter {
   void operator()(wchar_t* ptr) const noexcept {
     if VLIKELY (ptr) {

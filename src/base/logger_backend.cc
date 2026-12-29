@@ -67,6 +67,7 @@ static constexpr int kOpenRetryCount = 5;
 static constexpr std::string_view kBacktraceStart = "****************** Backtrace Start ******************";
 static constexpr std::string_view kBacktraceEnd = "****************** Backtrace End ********************";
 
+// LoggerRecordHeader
 struct alignas(std::max_align_t) LoggerRecordHeader final {
   size_t size{0U};
 };
@@ -145,6 +146,7 @@ struct LoggerBackend::LoggerRecord final {
   std::string_view message;
 };
 
+// LoggerFileInfo
 struct LoggerFileInfo final {
   std::filesystem::path path;
   std::string timestamp;

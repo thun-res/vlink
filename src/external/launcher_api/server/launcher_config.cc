@@ -260,6 +260,7 @@ static bool validate_start_groups(const Launcher::Config& config, const launcher
   return true;
 }
 
+// LauncherUnitMeta
 struct LauncherUnitMeta final {
   const std::string& name;
   const std::string& group;

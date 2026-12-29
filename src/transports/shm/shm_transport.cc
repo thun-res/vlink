@@ -166,6 +166,7 @@ std::ostream& operator<<(std::ostream& ostream, const ShmTransport& transport) n
   return ostream;
 }
 
+// TransportPluginShm
 class TransportPluginShm : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kShm; }

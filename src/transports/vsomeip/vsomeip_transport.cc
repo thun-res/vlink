@@ -421,6 +421,7 @@ std::ostream& operator<<(std::ostream& ostream, const VSomeipTransport& transpor
   return ostream;
 }
 
+// TransportPluginVSomeip
 class TransportPluginVSomeip : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kVSomeip; }

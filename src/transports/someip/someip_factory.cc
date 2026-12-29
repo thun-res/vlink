@@ -75,6 +75,7 @@ static constexpr uint16_t kDefaultBasePort = 30491;
 static constexpr uint16_t kDefaultPortSpan = 18000;
 static constexpr size_t kMaxUdpPayload = 65507;
 
+// SomeipCallbackScope
 struct SomeipCallbackScope final {
   const void* target{nullptr};
   const SomeipCallbackScope* prev{nullptr};

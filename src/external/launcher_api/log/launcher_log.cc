@@ -41,6 +41,7 @@ namespace vlink {
 
 namespace launcher {
 
+// LogLoop
 class LogLoop final : public MessageLoop {
  public:
   ~LogLoop() override {
@@ -53,6 +54,7 @@ class LogLoop final : public MessageLoop {
   }
 };
 
+// LauncherLog
 class LauncherLog final : public LoggerPluginInterface {
   VLINK_PLUGIN_REGISTER(LoggerPluginInterface)
 

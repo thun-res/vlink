@@ -39,6 +39,7 @@ namespace vlink {
 
 namespace zerocopy {
 
+// CameraFrameFormatEncoding
 struct CameraFrameFormatEncoding final {
   std::string_view name;
   CameraFrame::Format format;

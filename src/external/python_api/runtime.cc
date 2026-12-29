@@ -41,6 +41,7 @@ namespace vlink::python {
 
 using nb::literals::operator""_a;
 
+// PythonWheelTimer
 struct PythonWheelTimer final {
   PythonWheelTimer(uint32_t slots, uint32_t interval_ms)
       : timer(std::make_unique<vlink::WheelTimer>(slots, interval_ms)) {}
@@ -64,6 +65,7 @@ struct PythonWheelTimer final {
   std::unique_ptr<vlink::WheelTimer> timer;
 };
 
+// PythonTimer
 struct PythonTimer final {
   PythonTimer() : PythonTimer(std::make_unique<vlink::Timer>()) {}
 

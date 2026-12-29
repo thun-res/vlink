@@ -560,6 +560,7 @@ static bool resolve_manifest(toml::table& root, const std::filesystem::path& bas
   return true;
 }
 
+// ManifestReader
 struct ManifestReader final {
   struct Layer final {
     toml::table root;

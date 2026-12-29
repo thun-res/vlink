@@ -35,6 +35,7 @@ namespace vlink::python {
 
 using nb::literals::operator""_a;
 
+// PythonProcess
 struct PythonProcess final {
   PythonProcess() : activity(std::make_shared<PythonCallbackActivity>()), process(std::make_unique<vlink::Process>()) {}
 

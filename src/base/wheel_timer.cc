@@ -41,6 +41,7 @@
 
 namespace vlink {
 
+// WheelTimerHandler
 struct WheelTimerHandler final {
   WheelTimer::Key key{-1};
   uint32_t remaining_rounds{0U};

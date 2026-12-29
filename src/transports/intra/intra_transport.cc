@@ -105,6 +105,7 @@ std::ostream& operator<<(std::ostream& ostream, const IntraTransport& transport)
   return ostream;
 }
 
+// TransportPluginIntra
 class TransportPluginIntra : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kIntra; }

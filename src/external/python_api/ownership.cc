@@ -33,6 +33,7 @@
 
 namespace vlink::python {
 
+// PythonInstanceOwner
 struct PythonInstanceOwner {
   nb::object owner;
   const vlink::Bytes* pinned_bytes{nullptr};

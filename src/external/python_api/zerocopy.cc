@@ -81,6 +81,7 @@ static void ensure_proxy_not_exported(const vlink::zerocopy::ProxyData& proxy) {
   }
 }
 
+// PythonZerocopyMessageParser
 struct PythonZerocopyMessageParser final {
   using Parser = vlink::zerocopy::MessageParser;
 
@@ -196,22 +197,28 @@ struct PythonZerocopyMessageParser final {
   size_t input_size{0};
 };
 
+// HasInternalData
 template <typename MessageT, typename = void>
 struct HasInternalData : std::false_type {};
 
+// HasInternalData
 template <typename MessageT>
 struct HasInternalData<MessageT, std::void_t<decltype(std::declval<const MessageT&>().get_internal_data())>>
     : std::true_type {};
 
+// HasData
 template <typename MessageT, typename = void>
 struct HasData : std::false_type {};
 
+// HasData
 template <typename MessageT>
 struct HasData<MessageT, std::void_t<decltype(std::declval<const MessageT&>().data())>> : std::true_type {};
 
+// HasFullClear
 template <typename MessageT, typename = void>
 struct HasFullClear : std::false_type {};
 
+// HasFullClear
 template <typename MessageT>
 struct HasFullClear<MessageT, std::void_t<decltype(std::declval<MessageT&>().clear(true))>> : std::true_type {};
 

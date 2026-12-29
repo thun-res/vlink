@@ -47,6 +47,7 @@ namespace vlink {
 
 static thread_local const MqttTransport::MessageInfo* g_current_mqtt_message_info = nullptr;
 
+// ScopedMqttMessageInfo
 class ScopedMqttMessageInfo final {
  public:
   explicit ScopedMqttMessageInfo(const MqttTransport::MessageInfo& info) noexcept : info_(info) {
@@ -67,6 +68,7 @@ class ScopedMqttMessageInfo final {
 
 const MqttTransport::MessageInfo* MqttTransport::current_message_info() noexcept { return g_current_mqtt_message_info; }
 
+// MqttRetainedPacket
 struct MqttRetainedPacket final {
   MqttRetainedPacket(Bytes&& packet_bytes, std::string&& packet_topic, int32_t packet_qos, bool packet_retained,
                      bool packet_dup)
@@ -83,6 +85,7 @@ struct MqttRetainedPacket final {
   bool dup{false};
 };
 
+// MqttReceivedPacket
 struct MqttReceivedPacket final {
   Bytes& bytes;
   std::string& topic_storage;
@@ -213,9 +216,11 @@ static std::string promote_ssl_uri(std::string uri, bool ssl_cfg_valid) {
   return uri;
 }
 
+// HasMqttSslVerify
 template <typename T, typename = void>
 struct HasMqttSslVerify : std::false_type {};
 
+// HasMqttSslVerify
 template <typename T>
 struct HasMqttSslVerify<T, std::void_t<decltype(std::declval<T&>().verify)>> : std::true_type {};
 

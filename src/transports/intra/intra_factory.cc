@@ -34,6 +34,7 @@
 
 namespace vlink {
 
+// IntraAckCancelGuard
 struct IntraAckCancelGuard final {
   AckManager::RequestPtr request;
 

@@ -184,6 +184,7 @@ std::ostream& operator<<(std::ostream& ostream, const MqttTransport& transport) 
   return ostream;
 }
 
+// TransportPluginMqtt
 class TransportPluginMqtt : public TransportPluginInterface {
  protected:
   TransportType get_transport_type() const override { return TransportType::kMqtt; }
