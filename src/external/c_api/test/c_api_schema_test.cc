@@ -201,7 +201,9 @@ extern "C" int test_security_getter_concurrent_read(void) {
     std::shared_future<void> release;
     bool wait_for_b{true};
     size_t received{0};
-  } context;
+  };
+
+  Context context;
   std::promise<void> release;
   context.release = release.get_future().share();
   auto entered = context.entered.get_future();

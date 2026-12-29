@@ -323,12 +323,14 @@ namespace vlink {
   return threshold;
 }
 
+// ZenohReplyContext
 struct ZenohReplyContext final {
   std::weak_ptr<ZenohClient> instance;
   uint64_t seq{0};
   std::atomic_bool handled{false};
 };
 
+// ZenohPayloadView
 struct ZenohPayloadView final {
   ZenohPayloadView() = default;
 
@@ -410,6 +412,7 @@ struct ZenohPayloadView final {
   bool bytes_owned{false};
 };
 
+// ActiveZenohQuery
 struct ActiveZenohQuery final {
   ZenohServer* server{nullptr};
   uint64_t seq{0};
@@ -419,6 +422,7 @@ struct ActiveZenohQuery final {
 
 static thread_local ActiveZenohQuery* tl_active_zenoh_query = nullptr;
 
+// ActiveZenohQueryGuard
 struct ActiveZenohQueryGuard final {
   ActiveZenohQueryGuard(ZenohServer* server, uint64_t seq, z_loaned_query_t* query) noexcept
       : node{server, seq, query, tl_active_zenoh_query} {
@@ -719,6 +723,7 @@ static std::atomic_bool& zenoh_factory_loop_alive() noexcept {
   return alive;
 }
 
+// ZenohDeferLockGuard
 struct ZenohDeferLockGuard final {
   std::atomic_flag& flag;
 
@@ -2007,6 +2012,7 @@ static uint32_t& tls_zenoh_callback_depth() noexcept {
   return depth;
 }
 
+// ZenohCallbackScopeGuard
 struct ZenohCallbackScopeGuard final {
   uint32_t& depth;
 
@@ -2016,6 +2022,7 @@ struct ZenohCallbackScopeGuard final {
   ~ZenohCallbackScopeGuard() noexcept { --depth; }
 };
 
+// ZenohDeferredDropTask
 template <typename DropT>
 struct ZenohDeferredDropTask final {
   DropT* ptr{nullptr};
@@ -2075,6 +2082,7 @@ static void defer_zenoh_drop(DropT* raw) {
 }
 
 #ifdef VLINK_ENABLE_ZENOH_PICO
+// ZenohPicoWeakContext
 template <typename ObjectT>
 struct ZenohPicoWeakContext final {
   std::weak_ptr<ObjectT> object;
@@ -2082,6 +2090,7 @@ struct ZenohPicoWeakContext final {
 };
 #endif
 
+// ZenohDeferredServerDrop
 struct ZenohDeferredServerDrop final {
   std::shared_ptr<z_owned_session_t> session;
   z_owned_liveliness_token_t liveliness_token{};
@@ -2102,6 +2111,7 @@ struct ZenohDeferredServerDrop final {
   }
 };
 
+// ZenohDeferredClientDrop
 struct ZenohDeferredClientDrop final {
   std::shared_ptr<z_owned_session_t> session;
   z_owned_subscriber_t liveliness_sub{};
@@ -2417,7 +2427,9 @@ void ZenohServer::process_message(uint64_t channel, uint64_t seq, uint64_t reque
     NodeImpl::LoopGatePtr loop_gate;
     std::shared_ptr<ZenohPayloadView> retained;
     bool loop_needs_query{false};
-  } ctx{channel, seq, requested_timeout, &payload, query, nullptr, 0U, nullptr, {}, {}, false};
+  };
+
+  RequestVisitContext ctx{channel, seq, requested_timeout, &payload, query, nullptr, 0U, nullptr, {}, {}, false};
 
   traverse_req_resp_callback([this, &ctx](NodeImpl* impl, const auto& callback) {
     const auto* transport_ptr = impl->get_target_transport<ZenohTransport>();
@@ -3586,6 +3598,7 @@ ZenohSubscriber::~ZenohSubscriber() { unsubscribe(); }
 
 std::any ZenohSubscriber::get_native_handle() const { return this; }
 
+// ZenohDeferredSubDrop
 struct ZenohDeferredSubDrop final {
   std::shared_ptr<z_owned_session_t> session;
   z_owned_subscriber_t sub{};

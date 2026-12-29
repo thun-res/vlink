@@ -193,7 +193,9 @@ bool TaskHandle::wait(int timeout_ms) const {
     explicit WaiterGuard(size_t& target) noexcept : count(target) { ++count; }
 
     ~WaiterGuard() noexcept { --count; }
-  } waiter_guard{state_->waiters};
+  };
+
+  WaiterGuard waiter_guard{state_->waiters};
 
   if (timeout_ms < 0) {
     state_->cv.wait(lock, predicate);

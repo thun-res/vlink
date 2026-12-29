@@ -119,7 +119,9 @@ void DdsServerImpl::process_message(dds::DataReader* reader) {
                 self.cdr_id_map_.erase(id);
               }
             }
-          } guard{*this, 0, sync_mode};
+          };
+
+          CdrEntryGuard guard{*this, 0, sync_mode};
 
           uint64_t req_id = 0;
 

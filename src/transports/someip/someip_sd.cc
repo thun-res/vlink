@@ -894,7 +894,9 @@ void SomeipSd::on_message_received(const someip::MessagePtr& message, const some
       peer = someip::transport::Endpoint();
       thread_id.store(0, std::memory_order_release);
     }
-  } dispatch_scope{dispatch_thread_id_, active_sd_peer_};
+  };
+
+  DispatchScope dispatch_scope{dispatch_thread_id_, active_sd_peer_};
 
   std::shared_ptr<Port> sp;
   std::shared_ptr<Port> cp;

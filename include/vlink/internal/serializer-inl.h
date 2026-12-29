@@ -621,7 +621,9 @@ inline static bool with_flatbuffer_builder(const CallbackT& callback) {
 
         flag = false;
       }
-    } guard{*cached_builder, *unavailable_flag};
+    };
+
+    BuilderGuard guard{*cached_builder, *unavailable_flag};
 
     const bool ret = callback(*cached_builder);
     guard.completed = true;

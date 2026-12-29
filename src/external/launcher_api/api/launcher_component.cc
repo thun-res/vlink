@@ -564,7 +564,9 @@ void LauncherComponentBase::drain_batch(const std::shared_ptr<StrandState>& st) 
         state.cv.notify_all();
       }
     }
-  } guard{&st, lock};
+  };
+
+  DrainGuard guard{&st, lock};
 
   st->running_tid = std::this_thread::get_id();
   lock.unlock();

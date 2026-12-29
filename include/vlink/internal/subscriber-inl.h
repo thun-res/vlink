@@ -205,8 +205,11 @@ inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const Callbac
       if VLIKELY (!unavailable) {
         struct ReceiveGuard final {
           ReceiveGuard() { unavailable = true; }
+
           ~ReceiveGuard() { unavailable = false; }
-        } guard;
+        };
+
+        ReceiveGuard guard;
 
         struct ReceiveSlot final {
           MsgT value{};
@@ -221,8 +224,11 @@ inline void Subscriber<MsgT, SecT>::with_receive_value(bool reuse, const Callbac
                           [](auto&& msg) -> std::enable_if_t<std::decay_t<decltype(msg)>::kZerocopyTypes> {})) {
           struct ClearGuard final {
             MsgT& msg;
+
             ~ClearGuard() { MsgT::clear_received_value(msg); }
-          } clear_guard{slot.value};
+          };
+
+          ClearGuard clear_guard{slot.value};
 
           callback(slot.value);
         } else {

@@ -49,6 +49,7 @@
 
 namespace vlink {
 
+// TrackedCallbackRunner
 template <typename CallbackT>
 struct TrackedCallbackRunner final {
   LauncherInFlightToken token;
@@ -187,6 +188,7 @@ std::vector<std::string> LauncherContext::get_strings(std::string_view key) cons
 
 const std::string& LauncherContext::params_json() const noexcept { return impl_->params_json; }
 
+// SplitUrlParts
 struct SplitUrlParts final {
   std::string_view base;
   std::string_view query;
@@ -679,7 +681,9 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
   struct NotifyShutdownGuard final {
     ~NotifyShutdownGuard() { launcher_notify_shutdown(); }
-  } notify_guard;
+  };
+
+  NotifyShutdownGuard notify_guard;
 
   const uint32_t supervised_wd_ms = LauncherNotify::watchdog_ms();
   const std::string env_notify_gen = Utils::get_env(std::string(launcher::kEnvNotifyGen));
@@ -738,7 +742,9 @@ int run_launcher_module(int argc, char** argv, MoveFunction<std::unique_ptr<Laun
 
   struct SignalCleanupGuard final {
     ~SignalCleanupGuard() { Utils::register_terminate_signal(nullptr, false, false); }
-  } signal_guard;
+  };
+
+  SignalCleanupGuard signal_guard;
 
   try {
     module = creator();

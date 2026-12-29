@@ -92,6 +92,7 @@ static bool invoke_until(NotifyRpcClient& client, const launcher::NotifyReqPacke
   return false;
 }
 
+// NotifyClientState
 struct NotifyClientState final {
   struct Identity final {
     std::shared_ptr<NotifyRpcClient> client;
@@ -243,7 +244,9 @@ struct NotifyClientState final {
         st.attaching = false;
         st.cv.notify_all();
       }
-    } attach_guard{*this};
+    };
+
+    AttachGuard attach_guard{*this};
 
     if (!id.client) {
       id.client = std::make_shared<NotifyRpcClient>(url, transport_opts);

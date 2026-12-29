@@ -829,6 +829,7 @@ bool cli_query_status(LauncherClient& client, CliStatusSnapshot& snapshot, uint3
   return ok;
 }
 
+// CliUnitCounts
 struct CliUnitCounts final {
   size_t running{0U};
   size_t starting{0U};
@@ -882,12 +883,14 @@ static bool cli_contains_ci_lower(std::string_view haystack, std::string_view lo
   return std::string_view(lower.data(), haystack.size()).find(lower_needle) != std::string_view::npos;
 }
 
+// CliProcessSort
 enum class CliProcessSort : uint8_t {
   kCpu = 0,
   kMemory = 1,
   kPid = 2,
 };
 
+// CliProcessRow
 struct CliProcessRow final {
   const Launcher::ProcessDiag* diag{nullptr};
   std::vector<std::string_view> units;
@@ -1383,6 +1386,7 @@ static bool cli_scheduler_timed(const Launcher::SchedulerDiag& diag) {
   return diag.config.mode == LauncherScheduler::Mode::kDeterministic || diag.stats.stepping || diag.stats.steps > 0U;
 }
 
+// CliSchedulerColumns
 struct CliSchedulerColumns final {
   size_t name{12U};
   size_t over{7U};
@@ -2279,6 +2283,7 @@ static int cli_run_noninteractive_watch(LauncherClient& client, std::string_view
   return 0;
 }
 
+// CliTuiGroupRow
 struct CliTuiGroupRow final {
   std::string name;
   std::string host_key;
@@ -2657,6 +2662,7 @@ static void cli_append_tui_modal_box(std::string& frame, std::string_view title,
   cli_append_tui_ansi_line(frame, border, cols);
 }
 
+// CliTuiStateFilter
 enum class CliTuiStateFilter : uint8_t {
   kAll = 0,
   kUnhealthy = 1,
@@ -2664,6 +2670,7 @@ enum class CliTuiStateFilter : uint8_t {
   kStopped = 3,
 };
 
+// CliTuiSortMode
 enum class CliTuiSortMode : uint8_t {
   kManifest = 0,
   kState = 1,
@@ -2850,6 +2857,7 @@ static std::vector<CliTuiGroupRow> cli_tui_group_rows(const Launcher::InstanceIn
   return group_rows;
 }
 
+// CliTuiBar
 struct CliTuiBar final {
   explicit CliTuiBar(size_t cols) : remaining(cols) {}
 
@@ -2873,12 +2881,14 @@ struct CliTuiBar final {
   std::string text;
 };
 
+// CliTuiPanel
 enum class CliTuiPanel : uint8_t {
   kNone = 0,
   kSchedulers = 1,
   kProcesses = 2,
 };
 
+// CliTuiModal
 enum class CliTuiModal : uint8_t {
   kNone = 0,
   kConfirm = 1,
@@ -2886,6 +2896,7 @@ enum class CliTuiModal : uint8_t {
   kHelp = 3,
 };
 
+// CliTuiQuery
 enum class CliTuiQuery : uint8_t {
   kIdle = 0,
   kPending = 1,
@@ -2893,12 +2904,14 @@ enum class CliTuiQuery : uint8_t {
   kFailed = 3,
 };
 
+// CliTuiRow
 struct CliTuiRow final {
   std::string name;
   std::string group;
   size_t colocated_count{0U};
 };
 
+// CliTuiState
 struct CliTuiState final {
   std::mutex mtx;
   ConditionVariable cv;
@@ -3229,7 +3242,9 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
   if (!interactive) {
     struct SignalCleanup final {
       ~SignalCleanup() { Utils::register_terminate_signal(nullptr, false, false); }
-    } sig_cleanup;
+    };
+
+    SignalCleanup sig_cleanup;
 
     return cli_run_noninteractive_watch(client, initial_unit_filter, clamped_interval, first_timeout_ms, plain_mode,
                                         json_mode, g_tui_stop, options);
@@ -3351,7 +3366,9 @@ int cli_run_interactive_status_tui(const std::string& target, std::string_view i
     }
 
     VLINK_DISALLOW_COPY_AND_ASSIGN(TuiGuards)
-  } guards(tui, rpc_pool);
+  };
+
+  TuiGuards guards(tui, rpc_pool);
 
   Utils::start_detect_keyboard(
       [&tui, &dispatch_action](const std::string& key) {

@@ -422,7 +422,9 @@ bool DdsClientImpl::call(const Bytes& req_data, MsgCallback&& callback, std::chr
             self.early_cdr_replies_.clear();
           }
         }
-      } guard{*this};
+      };
+
+      WriteGuard guard{*this};
 
       if VUNLIKELY (!DdsFactory::write_cdr_data(writer_.get(), req_data, &params)) {
         return false;

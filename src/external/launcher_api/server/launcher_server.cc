@@ -694,7 +694,9 @@ bool Launcher::Impl::start_locked(const Filter& filter, std::string* error_msg) 
       starting_flag.store(false, std::memory_order_release);
       dirty_flag.store(true, std::memory_order_release);
     }
-  } starting_guard{starting, state_dirty};
+  };
+
+  StartingGuard starting_guard{starting, state_dirty};
 
   std::vector<std::string> unit_order;
   std::vector<std::string> ordered_containers;
@@ -1915,7 +1917,9 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
 #endif
       g_serve_active.store(false, std::memory_order_release);
     }
-  } serve_guard;
+  };
+
+  ServeActiveGuard serve_guard;
 
   std::string cfg_name;
   std::string cfg_path;
@@ -2304,7 +2308,9 @@ int Launcher::serve(const Filter& filter, bool register_state, std::string* erro
         control_srv->visit([](auto& srv) { (void)srv.deinit(); });
       }
     }
-  } channels;
+  };
+
+  ServeChannelsGuard channels;
 
   if (register_state) {
     channels.final_stopping_pkt = [&build_announce_pkt]() { return build_announce_pkt(true); };

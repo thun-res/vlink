@@ -1195,7 +1195,9 @@ static int handle_events_command(const argparse::ArgumentParser& cmd, const vlin
         vlink::Utils::register_terminate_signal(nullptr, false, false);
       }
     }
-  } cleanup{follow};
+  };
+
+  SignalCleanup cleanup{follow};
 
   vlink::LauncherClient client(target, client_transport(cmd, json_mode || follow));
 

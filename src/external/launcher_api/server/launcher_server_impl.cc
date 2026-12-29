@@ -2132,7 +2132,9 @@ int run_launcher_host() {
 
   struct NotifyShutdownGuard final {
     ~NotifyShutdownGuard() { launcher_notify_shutdown(); }
-  } notify_guard;
+  };
+
+  NotifyShutdownGuard notify_guard;
 
   std::string spec_line;
   std::string err;
@@ -2229,7 +2231,9 @@ int run_launcher_host() {
 
       Utils::register_terminate_signal(nullptr, false, false);
     }
-  } host_guard{watch_stop, watcher};
+  };
+
+  HostWatcherGuard host_guard{watch_stop, watcher};
 
   const bool started = launcher.start({}, &err);
   launcher.impl_->serve_armed_stop.store(false, std::memory_order_release);

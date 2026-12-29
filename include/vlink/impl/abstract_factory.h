@@ -908,7 +908,9 @@ inline void AbstractObject<FilterT>::traverse_internal_callback(const CallbackMa
         object.ignore_called_ = prev_ignore_called;
       }
     }
-  } state_guard{*this, this->has_called_, this->ignore_called_, this->callback_traverse_depth_ != 0};
+  };
+
+  CallStateGuard state_guard{*this, this->has_called_, this->ignore_called_, this->callback_traverse_depth_ != 0};
 
   ++this->callback_traverse_depth_;
 

@@ -267,7 +267,9 @@ inline bool Server<ReqT, RespT, SecT>::listen_bytes(bool is_sync, NodeImpl::ReqR
     std::atomic_bool& flag;
 
     ~ListenGuard() { flag.store(false, std::memory_order_release); }
-  } listen_guard{listen_starting_};
+  };
+
+  ListenGuard listen_guard{listen_starting_};
 
   if VUNLIKELY (this->impl_->is_listened.load(std::memory_order_acquire)) {
     VLOG_F("Server has already been listened, url: ", this->impl_->url, ".");

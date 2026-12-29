@@ -363,7 +363,9 @@ void Timer::run_callback() {
 
       impl.is_busy.store(false, std::memory_order_release);
     }
-  } guard{*impl_, previous};
+  };
+
+  CallbackGuard guard{*impl_, previous};
 
   if VLIKELY (impl_->callback) {
     impl_->callback();

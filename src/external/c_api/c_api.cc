@@ -41,6 +41,7 @@
 
 static constexpr size_t kPoolBufferHeaderSize = sizeof(size_t);
 
+// vlink_security
 struct vlink_security final {  // NOLINT(readability-identifier-naming)
   vlink::Security inner;
 
@@ -149,6 +150,7 @@ static void shared_state_delete(void*& slot) noexcept {
   slot = nullptr;
 }
 
+// c_api_security_state
 struct c_api_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
 
@@ -207,7 +209,9 @@ static vlink::Security::Config build_security_config(const vlink_security_config
           uint8_t* data{nullptr};
 
           ~CallbackBuffer() { std::free(data); }  // NOLINT(cppcoreguidelines-no-malloc)
-        } buffer;
+        };
+
+        CallbackBuffer buffer;
 
         size_t size = 0U;
         const int rc = callback(in.data(), in.size(), &buffer.data, &size, user);
@@ -714,6 +718,7 @@ int vlink_destroy_subscriber(vlink_subscriber_handle_t* handle) {
 /// Server
 ////////////////////////////////////////////////////////////////
 
+// server_state
 struct server_state {  // NOLINT(readability-identifier-naming)
   std::recursive_mutex mtx;
   vlink::Bytes response;
@@ -731,7 +736,9 @@ struct server_state {  // NOLINT(readability-identifier-naming)
         state.request_active = false;
         state.response.clear();
       }
-    } guard{*this};
+    };
+
+    RequestGuard guard{*this};
 
     request_active = true;
     callback(request.data(), request.size(), user_data);
@@ -1215,6 +1222,7 @@ int vlink_create_setter(const char* url, const vlink_schema_info_t* schema_info,
   return create_setter_impl(url, schema_info, handle, nullptr);
 }
 
+// setter_security_state
 struct setter_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
   std::mutex mtx;
@@ -1222,6 +1230,7 @@ struct setter_security_state {  // NOLINT(readability-identifier-naming)
   explicit setter_security_state(vlink::Security::Config&& cfg) : security(std::move(cfg)) {}
 };
 
+// getter_security_state
 struct getter_security_state {  // NOLINT(readability-identifier-naming)
   vlink::Security security;
   std::vector<uint8_t> last_cipher;
@@ -1549,8 +1558,13 @@ int vlink_destroy_getter(vlink_getter_handle_t* handle) {
 
 namespace vlink {
 
+// CGetterAccess
 struct CGetterAccess {
-  enum class PollStatus : uint8_t { kEmpty, kUnchanged, kChanged };
+  enum class PollStatus : uint8_t {
+    kEmpty,
+    kUnchanged,
+    kChanged,
+  };
 
   static int copy(const Getter<Bytes>& getter, uint8_t* data, size_t& size) {
     std::lock_guard lock(getter.mtx_);

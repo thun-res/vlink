@@ -88,6 +88,7 @@ static bool apply_os_thread_policy(LauncherScheduler::OsPolicy policy, int prior
 #endif
 }
 
+// SchedulerTaskSamples
 struct SchedulerTaskSamples final {
   static constexpr size_t kSampleLimit = 256U;
   static constexpr uint64_t kSampleWindowUs = launcher::kSampleWindowMs * 1000U;
@@ -152,6 +153,7 @@ struct SchedulerTaskSamples final {
   }
 };
 
+// SchedulerTaskEntry
 struct SchedulerTaskEntry final {
   std::string name;
   LauncherScheduler::TaskCallback callback;
@@ -225,6 +227,7 @@ static bool is_coroutine_entry(const SchedulerTaskEntry& entry) noexcept {
 #endif
 }
 
+// TimerSlot
 struct TimerSlot final {
   LauncherScheduler::TimerId id{0};
   const LauncherInFlightTracker* owner{nullptr};
@@ -573,6 +576,7 @@ bool LauncherRoutine::cancel() const {
 
 bool LauncherRoutine::notify() const { return Impl::signal(impl_, false); }
 
+// CoroTaskHolder
 struct CoroTaskHolder final {
   LauncherInFlightToken owner;
   LauncherInFlightToken token;
@@ -638,6 +642,7 @@ struct CoroTaskHolder final {
 };
 #endif
 
+// StepSyncState
 struct StepSyncState final {
   std::string scheduler_name;
   CancellationToken cancellation;
@@ -693,6 +698,7 @@ struct StepSyncState final {
 };
 
 #ifdef VLINK_ENABLE_COROUTINE
+// StepAwaiter
 struct StepAwaiter final : std::suspend_always {
   StepAwaiter(StepSyncState& state, MessageLoop& loop)
       : sync(state), continuation(MemoryResource::make_shared<Co::Continuation>(loop)) {}
@@ -1303,7 +1309,9 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
       bool ok{false};
 
       ~StepRelease() { impl.end_step_guard(ok); }
-    } release{*self};
+    };
+
+    StepRelease release{*self};
 
     if VUNLIKELY (self->tasks.empty()) {
       release.ok = true;
@@ -1643,7 +1651,9 @@ bool LauncherScheduler::start() {
       self->affinity_ok.store(self->config.cpus.empty(), std::memory_order_relaxed);
       self->finish_stop();
     }
-  } start_rollback{impl_.get(), epoch};
+  };
+
+  StartRollbackGuard start_rollback{impl_.get(), epoch};
 
   {
     std::lock_guard glock(impl_->graph_mtx);
@@ -2205,7 +2215,9 @@ bool LauncherScheduler::step() {
     bool count_step{false};
 
     ~StepScopeGuard() { impl.end_step_guard(count_step); }
-  } step_guard{*impl_};
+  };
+
+  StepScopeGuard step_guard{*impl_};
 
   if VUNLIKELY (impl_->tasks.empty()) {
     step_guard.count_step = true;
