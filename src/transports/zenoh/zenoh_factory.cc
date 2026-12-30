@@ -844,6 +844,7 @@ void ZenohFactory::init() {
   }
 #endif
 
+  message_loop_.set_name("ZENOH-FACTORY");
   message_loop_.async_run();
   zenoh_factory_loop_alive().store(true, std::memory_order_release);
 }
