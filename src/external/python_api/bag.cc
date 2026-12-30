@@ -148,6 +148,7 @@ void bind_bag(nb::module_& m) {
       .value("LZ4", vlink::BagWriter::kCompressLz4)
       .value("LZAV", vlink::BagWriter::kCompressLzav);
   nb::class_<vlink::BagWriter::Config>(bw, "Config")
+      .def_prop_ro_static("EPOCH_START", [](nb::handle) { return vlink::BagWriter::Config::kEpochStart; })
       .def(nb::init<>())
       .def_rw("tag_name", &vlink::BagWriter::Config::tag_name)
       .def_rw("compress", &vlink::BagWriter::Config::compress)
@@ -358,7 +359,7 @@ void bind_bag(nb::module_& m) {
           [](vlink::Plugin& self, const std::string& lib_name, const std::string& dir_name) {
             return self.load<vlink::BagPluginInterface>(lib_name, 2, 0, dir_name);
           },
-          "lib_name"_a, "dir_name"_a = "",
+          "lib_name"_a, "dir_name"_a = "", nb::call_guard<nb::gil_scoped_release>(),
           "Load a BagPluginInterface 2.0 implementation; return None when loading fails.")
       .def(
           "load_trigger_plugin",
@@ -372,7 +373,7 @@ void bind_bag(nb::module_& m) {
 
             return plugin;
           },
-          "lib_name"_a, "config"_a = "", "dir_name"_a = "",
+          "lib_name"_a, "config"_a = "", "dir_name"_a = "", nb::call_guard<nb::gil_scoped_release>(),
           "Load a TriggerPluginInterface ABI 2.0 implementation and call init(config); return None when loading or "
           "init fails.");
 
@@ -611,6 +612,7 @@ void bind_bag(nb::module_& m) {
                 });
           },
           "callback"_a)
+      .def("set_drive_clock", &vlink::BagReader::set_drive_clock, "enable"_a)
       .def("play", &vlink::BagReader::play, "config"_a = vlink::BagReader::Config())
       .def("stop", &vlink::BagReader::stop)
       .def("pause", &vlink::BagReader::pause)
@@ -648,6 +650,7 @@ void bind_bag(nb::module_& m) {
       .def("get_real_timestamp", &vlink::BagReader::get_real_timestamp)
       .def("get_status", &vlink::BagReader::get_status)
       .def("get_info", &vlink::BagReader::get_info, nb::rv_policy::reference_internal)
+      .def("has_start_timestamp", &vlink::BagReader::has_start_timestamp)
       .def("detect_schema", &vlink::BagReader::detect_schema)
       .def("get_ser_type", &vlink::BagReader::get_ser_type, "url"_a)
       .def("get_schema_type", &vlink::BagReader::get_schema_type, "url"_a)

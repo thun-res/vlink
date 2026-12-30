@@ -11,8 +11,10 @@ import gc
 import os
 import struct
 import sys
+import tempfile
 import threading
 import time
+import weakref
 
 os.environ["VLINK_DISCOVERY_DISABLE"] = "1"
 
@@ -1129,6 +1131,303 @@ def test_zerocopy_fast_buffer():
     print("[PASS] FastBuffer")
 
 
+def test_time_synchronizer():
+    """Test multi-channel TimeSynchronizer (Exact & Approximate, zerocopy & Subscriber.bind)."""
+    # 1. Approximate 3-channel fusion: CameraFrame + PointCloud + dict IMU
+    matched = []
+    sync = _vlink.TimeSynchronizer(
+        3,
+        queue_size=16,
+        max_interval_ns=15_000_000,
+        policy=_vlink.TimeSyncPolicy.Approximate,
+        callback=lambda cam, pc, imu: matched.append((cam, pc, imu)),
+    )
+    assert sync.get_channel_count() == 3
+    assert sync.get_queue_size() == 16
+    assert sync.get_policy() == _vlink.TimeSyncPolicy.Approximate
+    assert sync.empty()
+
+    cam1 = _vlink.CameraFrame()
+    cam1.header.time_meas = 99_000_000
+    cam1.set_width(4)
+    cam1.set_height(4)
+    cam1.set_format(_vlink.CameraFrame.Format.Nv12)
+    assert cam1.create(24)
+
+    pc1 = _vlink.PointCloud()
+    pc1.header.time_meas = 101_000_000
+    size_num = (4 << 8) | (4 << 4) | 4
+    type_num = (10 << 8) | (10 << 4) | 10
+    assert pc1.create(2, size_num, type_num, "x,y,z")
+
+    cam2 = _vlink.CameraFrame()
+    cam2.header.time_meas = 132_000_000
+    cam2.set_width(4)
+    cam2.set_height(4)
+    cam2.set_format(_vlink.CameraFrame.Format.Nv12)
+    assert cam2.create(24)
+
+    for ts_ms in range(0, 115, 5):
+        sync.push(2, {"timestamp": ts_ms * 1_000_000, "az": 9.8})
+
+    sync.push(0, cam1)
+    sync.push(1, pc1)
+    assert len(matched) == 0
+    sync.push(0, cam2)
+    assert len(matched) == 1
+
+    out_cam, out_pc, out_imu = matched[0]
+    # Owned zero-copy objects are retained by reference without copying payload bytes.
+    assert out_cam is cam1
+    assert out_pc is pc1
+    assert out_imu["timestamp"] == 100_000_000
+    assert sync.get_stats().matched == 1
+    assert sync.get_stats().dropped > 0
+
+    # 2. Both policies across the inline and overflow paths
+    for count, policy in ((5, _vlink.TimeSyncPolicy.Exact), (17, _vlink.TimeSyncPolicy.Exact),
+                          (9, _vlink.TimeSyncPolicy.Approximate)):
+        cfg = _vlink.TimeSynchronizer.Config(policy, 8, 0)
+        matched = []
+        multi = _vlink.TimeSynchronizer(count, cfg, lambda *items: matched.append(items))
+        for ch in range(count):
+            multi.push(ch, 500_000, ch)
+        assert matched == [tuple(range(count))]
+
+    borrowed = _vlink.CameraFrame()
+    assert cam1.fill_data(b"x" * 24)
+    assert borrowed.from_bytes(cam1.to_bytes())
+    assert not borrowed.is_owner()
+    retained = []
+    pair = _vlink.TimeSynchronizer(2, callback=lambda left, right: retained.append(left))
+    assert pair.push(0, 1, borrowed)
+    borrowed.clear()
+    assert pair.push(1, 1, "right")
+    assert retained[0].is_owner() and retained[0].data() == b"x" * 24
+
+    pair.set_timestamp_extractor(1, lambda value: value)
+    for stamp, error in ((True, TypeError), (1.5, TypeError), (-1, ValueError), (1 << 64, ValueError)):
+        for args in ((0, {"timestamp": stamp}), (0, stamp, "left"), (1, stamp)):
+            try:
+                pair.push(*args)
+                raise AssertionError("expected invalid timestamp rejection")
+            except error:
+                pass
+    assert pair.empty()
+
+    # 3. Direct bind() with live intra Subscribers + custom timestamp extractor
+    synced_packets = []
+    ev = threading.Event()
+    sub_sync = _vlink.TimeSynchronizer(2, queue_size=8, max_interval_ns=5_000)
+    sub_sync.set_timestamp_extractor(0, lambda data: struct.unpack("<Q", data[:8])[0])
+    sub_sync.set_timestamp_extractor(1, lambda data: struct.unpack("<Q", data[:8])[0])
+    sub_sync.set_inter_message_lower_bound(0, 20_000)
+    sub_sync.set_callback(lambda a, b: (synced_packets.append((a[8:], b[8:])), ev.set()))
+
+    sub_a = _make_node(_vlink.Subscriber, "intra://py_test/time_sync_a")
+    sub_b = _make_node(_vlink.Subscriber, "intra://py_test/time_sync_b")
+    assert sub_sync.bind(sub_a, sub_b)
+
+    pub_a = _make_node(_vlink.Publisher, "intra://py_test/time_sync_a")
+    pub_b = _make_node(_vlink.Publisher, "intra://py_test/time_sync_b")
+    pub_a.wait_for_subscribers(timeout_ms=2000)
+    pub_b.wait_for_subscribers(timeout_ms=2000)
+
+    pub_a.publish(struct.pack("<Q", 100_000) + b"cam")
+    pub_b.publish(struct.pack("<Q", 101_000) + b"lidar")
+    assert ev.wait(timeout=2.0)
+    assert synced_packets == [(b"cam", b"lidar")]
+
+    pub_a.deinit()
+    pub_b.deinit()
+    sub_a.deinit()
+    sub_b.deinit()
+    sub_sync.clear()
+    assert sub_sync.empty()
+
+    # 4. Frame microsecond-to-nanosecond conversion and negative timestamp rejection
+    frame_matched = []
+    frame_sync = _vlink.TimeSynchronizer(
+        2, queue_size=4, max_interval_ns=5_000_000, callback=lambda f, c: frame_matched.append((f.timestamp, c))
+    )
+    bad_frame = _vlink.Frame()
+    bad_frame.timestamp = -1
+    try:
+        frame_sync.push(0, bad_frame)
+        raise AssertionError("expected ValueError for negative Frame.timestamp")
+    except ValueError:
+        pass
+
+    good_frame = _vlink.Frame()
+    good_frame.timestamp = 100_000  # 100,000 us == 100,000,000 ns
+    frame_sync.push(0, good_frame)
+    frame_sync.push(1, 102_000_000, "rhs")
+    assert frame_sync.flush() == 1
+    assert frame_matched == [(100_000, "rhs")]
+
+    class Sample:
+        stamps = iter([123, 456])
+
+        @property
+        def timestamp(self):
+            return next(self.stamps)
+
+    sample = Sample()
+    assert frame_sync.push(0, sample)
+    assert next(sample.stamps) == 456
+    try:
+        frame_sync.push(0, sample)
+        raise AssertionError("expected timestamp getter to raise StopIteration")
+    except StopIteration:
+        pass
+    frame_sync.clear()
+
+    def replace_callback(_left, _right):
+        frame_sync.set_callback(
+            lambda a, b, owner=frame_sync: frame_matched.append((a, b, owner.get_stats().matched))
+        )
+        raise RuntimeError("sync callback failed")
+
+    frame_sync.set_callback(replace_callback)
+    payload_ref = weakref.ref(sample)
+    frame_sync.push(0, 1, sample)
+    del sample
+    try:
+        frame_sync.push(1, 1, "right")
+        raise AssertionError("expected callback failure")
+    except RuntimeError as exc:
+        assert str(exc) == "sync callback failed"
+    assert payload_ref() is None
+    frame_sync.push(0, 2, "next")
+    frame_sync.push(1, 2, "pair")
+    assert frame_matched[-1] == ("next", "pair", 3)
+    ref = weakref.ref(frame_sync)
+    del frame_sync
+    gc.collect()
+    assert ref() is None
+    print("[PASS] TimeSynchronizer")
+
+
+def test_clock():
+    """Test pluggable simulation Clock driving Timer, WheelTimer and BagReader."""
+    try:
+        _vlink.Clock.use_system_clock()
+        assert _vlink.Clock.get_mode() == _vlink.ClockMode.System
+        assert not _vlink.Clock.is_sim_active()
+        assert not _vlink.Clock.is_paused()
+        assert _vlink.Clock.get_rate() == 1.0
+        assert not _vlink.Clock.load_plugin("")
+
+        _vlink.Clock.use_sim_clock(0, 1.0, True)
+        assert _vlink.Clock.get_mode() == _vlink.ClockMode.Sim
+        assert _vlink.Clock.is_sim_active()
+        assert _vlink.Clock.is_paused()
+        assert _vlink.Clock.now_ns() == _vlink.Clock.system_now_ns() == 0
+        assert _vlink.Clock.steady_now_ns() > 0
+        assert _vlink.Clock.set_rate(0.0)
+        assert _vlink.Clock.resume()
+        assert not _vlink.Clock.is_paused()
+        _vlink.Clock.notify_all()
+        assert _vlink.Clock.pause()
+        assert _vlink.Clock.set_rate(1.0)
+
+        loop = _vlink.MessageLoop()
+        assert not loop.is_sim_lock()
+        loop.set_sim_lock(True)
+        assert loop.is_sim_lock()
+        assert loop.async_run()
+
+        steady_loop = _vlink.MessageLoop()
+        assert not steady_loop.is_sim_lock()
+        assert steady_loop.async_run()
+        steady_ev = threading.Event()
+        steady_timer = _vlink.Timer(steady_loop, 15, 1, steady_ev.set)
+        steady_timer.start()
+        assert steady_ev.wait(timeout=1.0)
+        steady_timer.stop()
+        steady_loop.quit()
+        steady_loop.wait_for_quit()
+        fired = []
+        ev = threading.Event()
+        timer = _vlink.Timer(loop, 50, 2, lambda: (fired.append(_vlink.Clock.now_ns()), len(fired) == 2 and ev.set()))
+        timer.set_strict(True)
+        timer.start()
+        assert timer.is_active()
+
+        wheel = _vlink.WheelTimer(32, 10)
+        wheel_ev = threading.Event()
+        wheel.start()
+        wheel.add(60, lambda _k: wheel_ev.set())
+
+        time.sleep(0.02)
+        assert len(fired) == 0
+        assert not wheel_ev.is_set()
+
+        assert _vlink.Clock.advance_ns(100_000_000)
+        assert ev.wait(timeout=1.0)
+        assert wheel_ev.wait(timeout=1.0)
+        assert len(fired) == 2
+
+        epoch_before = _vlink.Clock.get_epoch()
+        assert _vlink.Clock.set_now_ns(10_000_000)
+        assert _vlink.Clock.get_epoch() > epoch_before
+
+        wheel.stop()
+        timer.stop()
+        loop.quit()
+        loop.wait_for_quit()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_file = f"{tmpdir}/sim_clock.vcap"
+            _vlink.Clock.use_sim_clock(2_000_000_000, 1.0, True)
+            wcfg = _vlink.BagWriter.Config()
+            wcfg.sync_mode = True
+            wcfg.start_timestamp = _vlink.BagWriter.Config.EPOCH_START
+            writer = _vlink.BagWriter.create(bag_file, wcfg)
+            for idx in range(2):
+                frame = _vlink.Frame()
+                frame.timestamp = -1
+                frame.url = "intra://py_test/clock_bag"
+                frame.ser_type = "Bytes"
+                frame.schema_type = _vlink.SchemaType.Raw
+                frame.action_type = _vlink.ActionType.Publish
+                frame.data = bytes([idx])
+                assert writer.push(frame) >= 0
+                if idx == 0:
+                    _vlink.Clock.advance_ns(40_000_000)
+            writer.close()
+            assert not writer.fail()
+
+            _vlink.Clock.use_system_clock()
+            reader = _vlink.BagReader.create(bag_file)
+            try:
+                frames_seen = []
+                done_ev = threading.Event()
+                reader.register_output_callback(lambda f: frames_seen.append(f.timestamp))
+                reader.register_finish_callback(lambda _interrupted: done_ev.set())
+                assert reader.async_run()
+                rcfg = _vlink.BagReader.Config()
+                rcfg.force_delay = 0
+                rcfg.auto_quit = True
+                reader.set_drive_clock(True)
+                reader.play(rcfg)
+                assert done_ev.wait(timeout=2.0)
+                assert reader.wait_for_quit(2000)
+                assert len(frames_seen) == 2
+                assert _vlink.Clock.get_mode() == _vlink.ClockMode.Sim
+                assert reader.has_start_timestamp()
+                assert reader.get_info().start_timestamp == 0
+                assert _vlink.Clock.now_ns() == 40_000_000
+            finally:
+                reader.quit(True)
+                reader.wait_for_quit(2000)
+                reader = None
+    finally:
+        _vlink.Clock.use_system_clock()
+
+    print("[PASS] Clock")
+
+
 if __name__ == "__main__":
     _vlink.Logger.init("py_test")
     print(f"VLink Python Bindings Test - v{_vlink.VERSION}")
@@ -1159,6 +1458,8 @@ if __name__ == "__main__":
     test_zerocopy_message_parser()
     test_zerocopy_audio_frame()
     test_zerocopy_fast_buffer()
+    test_time_synchronizer()
+    test_clock()
 
     print("=" * 50)
     print("ALL TESTS PASSED!")

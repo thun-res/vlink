@@ -657,6 +657,70 @@ def demo_bag_cursor_read():
     print("[OK] cursor read")
 
 
+def demo_bag_sim_clock():
+    """Tutorial: deterministic bag recording & clock-driven playback via ``vlink.Clock``.
+
+    Records frames under a paused simulation clock (zero wall-clock sleep),
+    then replays with ``reader.set_drive_clock(True)`` so ``vlink.Clock``
+    follows the recorded bag timeline.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        bag_path = os.path.join(tmpdir, "sim_clock_demo.vcap")
+        writer = None
+        reader = None
+        try:
+            _vlink.Clock.use_sim_clock(1_000_000_000, 1.0, True)
+            wcfg = _vlink.BagWriter.Config()
+            wcfg.sync_mode = True
+            writer = _vlink.BagWriter.create(bag_path, wcfg)
+            assert writer is not None
+            for idx in range(3):
+                frame = _vlink.Frame()
+                frame.timestamp = -1
+                frame.url = "intra://demo/sim_bag"
+                frame.ser_type = "Bytes"
+                frame.schema_type = _vlink.SchemaType.Raw
+                frame.action_type = _vlink.ActionType.Publish
+                frame.data = f"tick-{idx}".encode()
+                assert writer.push(frame) >= 0
+                if idx < 2:
+                    _vlink.Clock.advance_ns(50_000_000)
+            writer.close()
+            assert not writer.fail()
+            writer = None
+
+            _vlink.Clock.use_system_clock()
+            reader = _vlink.BagReader.create(bag_path)
+            assert reader is not None
+            done = threading.Event()
+            seen = []
+            reader.register_output_callback(lambda f: seen.append(f.data))
+            reader.register_finish_callback(lambda _interrupted: done.set())
+            assert reader.async_run()
+
+            rcfg = _vlink.BagReader.Config()
+            rcfg.force_delay = 0
+            rcfg.auto_quit = True
+            reader.set_drive_clock(True)
+            reader.play(rcfg)
+            assert done.wait(timeout=2.0)
+            assert reader.wait_for_quit(2000)
+            assert seen == [b"tick-0", b"tick-1", b"tick-2"]
+            assert _vlink.Clock.get_mode() == _vlink.ClockMode.Sim
+            assert _vlink.Clock.now_ns() >= 1_100_000_000
+        finally:
+            if reader is not None:
+                reader.quit(True)
+                reader.wait_for_quit()
+                reader = None
+            if writer is not None:
+                writer.close()
+                writer = None
+            _vlink.Clock.use_system_clock()
+
+    print("[OK] simulation Clock + drive_clock replay")
+
+
 # ===========================================================================
 # Driver
 # ===========================================================================
@@ -688,6 +752,9 @@ def main():
 
     print("\n--- Demo 7: synchronous cursor read ---")
     demo_bag_cursor_read()
+
+    print("\n--- Demo 8: simulation Clock + drive_clock replay ---")
+    demo_bag_sim_clock()
 
     print("\n" + "=" * 60)
     print("ALL DEMOS FINISHED")

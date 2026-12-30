@@ -42,6 +42,7 @@
 | | `demo_rpc_with_zerocopy` | RPC 负载是 `Tensor`（模拟推理服务） |
 | **5. Field · 状态同步** | `demo_field_push` | `Getter.listen(cb)` 推式订阅 |
 | | `demo_field_pull` | `Getter.get()` 拉式读取 Getter 已接收的最新值 |
+| **6. 多路时间对齐** | `demo_time_synchronizer` | `TimeSynchronizer` 多频传感器滑窗时间戳对齐 |
 
 需要 Future 时可用 `client.async_invoke(b"ping").result(timeout=2.0)`。超时只结束本次等待。
 
@@ -167,6 +168,7 @@ finally:
 | `demo_bag_filter_urls` | `Config.filter_urls` 只回放指定主题子集 |
 | `demo_bag_inspect_only` | `get_info()` 元数据只读检视（不回放） |
 | `demo_bag_cursor_read` | `open_cursor()` + 迭代器同步拉取帧 |
+| `demo_bag_sim_clock` | `Clock` 仿真步进录制与 `BagReader.set_drive_clock()` 驱动逻辑时钟回放 |
 
 `BagReader` 与默认异步 `BagWriter` 生命周期：
 
