@@ -42,12 +42,17 @@
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/clock.h"
 #include "./base/utils.h"
 #include "./extension/bag_plugin_interface.h"
 #include "./extension/bag_processor.h"
 #include "./extension/bag_reader.h"
 #include "./extension/trigger_plugin_interface.h"
 #include "./publisher.h"
+
+struct RestoreClock final {
+  ~RestoreClock() { vlink::Clock::use_system_clock(); }
+};
 
 struct ScratchDir final {
   std::string path;
@@ -884,6 +889,8 @@ TEST_SUITE("extension-TriggerRecorder") {
   }
 
   TEST_CASE("kDropNewest honors per-url max_size and resumes after retention expiry") {
+    RestoreClock restore_clock;
+
     ScratchDir scratch("drop-newest-local-" + vlink::Utils::get_pid_str());
     const std::string url = "intra://__trigger_test_drop_local__#direct";
     const std::string sync_url = "intra://__trigger_test_drop_local_ready__";
@@ -930,7 +937,9 @@ TEST_SUITE("extension-TriggerRecorder") {
     REQUIRE(recorder.dump(params_first));
     REQUIRE(wait_until_idle(recorder, 8000));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    SUBCASE("retention expiry") { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
+    SUBCASE("simulation reset") { vlink::Clock::use_sim_clock(0U, 1.0, true); }
+
     REQUIRE(pub.publish(make_payload(0x04)));
 
     const std::string out_second = scratch.path + "/second.vcap";
@@ -977,12 +986,20 @@ TEST_SUITE("extension-TriggerRecorder") {
     CHECK_EQ(first_tags[0], 0x01u);
     CHECK_EQ(first_tags[1], 0x02u);
 
+    if (vlink::Clock::is_sim_active()) {
+      auto reader = vlink::BagReader::create(out_second);
+      REQUIRE(reader != nullptr);
+      CHECK_EQ(reader->get_info().start_timestamp, 0);
+    }
+
     const auto second_tags = read_tags(out_second);
     REQUIRE_EQ(second_tags.size(), 1u);
     CHECK_EQ(second_tags[0], 0x04u);
   }
 
   TEST_CASE("global cache limits isolate URLs and survive concurrent ingestion") {
+    RestoreClock restore_clock;
+
     for (auto policy : {vlink::TriggerRecorder::kDropNewest, vlink::TriggerRecorder::kCoverOldest}) {
       for (bool concurrent : {false, true}) {
         ScratchDir scratch((policy == vlink::TriggerRecorder::kDropNewest ? "global-drop-" : "global-cover-") +
@@ -1050,6 +1067,33 @@ TEST_SUITE("extension-TriggerRecorder") {
         params.out_file = out;
         REQUIRE(recorder.dump(params));
         REQUIRE(wait_until_idle(recorder, 8000));
+
+        if (!concurrent) {
+          vlink::Clock::use_sim_clock(1'000'000U, 1.0, true);
+          CHECK(pub_a.publish(make_payload(0xA4)));
+          CHECK(pub_b.publish(make_payload(0xB1)));
+          CHECK(vlink::Clock::set_now_ns(0U));
+          CHECK(pub_b.publish(make_payload(0xB2)));
+          CHECK(pub_b.publish(make_payload(0xB3)));
+          params.out_file = scratch.path + "/reset.vcap";
+          CHECK(recorder.dump(params));
+          CHECK(wait_until_idle(recorder, 8000));
+          vlink::Clock::use_system_clock();
+
+          auto reset = vlink::BagReader::create(params.out_file);
+          REQUIRE(reset != nullptr);
+          REQUIRE(reset->open_cursor());
+          vlink::Frame frame;
+
+          for (auto tag : {0xB2, 0xB3}) {
+            REQUIRE(reset->read_next(frame));
+            CHECK_EQ(frame.url, url_b);
+            REQUIRE_EQ(frame.data.size(), 128U);
+            CHECK_EQ(frame.data[0], tag);
+          }
+
+          CHECK_FALSE(reset->read_next(frame));
+        }
 
         recorder.quit();
         recorder.wait_for_quit();

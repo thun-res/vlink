@@ -36,10 +36,10 @@
 #include <utility>
 #include <vector>
 
-#include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
 #include "./base/utils.h"
+#include "./private/bag_timer.h"
 #include "./version.h"
 
 // json
@@ -102,7 +102,7 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::string base_dir;
   std::string base_name;
   BagWriter::Config config;
-  ElapsedTimer elapsed_timer{ElapsedTimer::kMicro};
+  BagTimer elapsed_timer;
 
   int64_t current_row{0};
   int64_t current_size{0};
@@ -265,6 +265,17 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
 
     const auto parent_path = file_path.parent_path();
 
+    impl_->start_timestamp = resolve_start_timestamp(impl_->config.start_timestamp);
+
+    if VUNLIKELY (static_cast<uint64_t>(impl_->start_timestamp) > mcap::MaxTime / 1'000'000U) {
+      VLOG_E("VCAPWriter: Start timestamp exceeds the MCAP range.");
+      set_fail();
+      return;
+    }
+
+    impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
+    impl_->time_current = impl_->time_start;
+
     std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return std::tolower(c); });
 
     if (suffix == ".vcapx") {
@@ -357,16 +368,6 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
       }
 #endif
 
-      if (impl_->config.start_timestamp > 0) {
-        impl_->start_timestamp = impl_->config.start_timestamp;
-        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
-      } else {
-        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
-      }
-
-      impl_->time_current = impl_->time_start;
-
       write_filex(false);
 
       if (impl_->config.split_name_by_time) {
@@ -396,16 +397,6 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
         set_fail();  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     } else {
-      if (impl_->config.start_timestamp > 0) {
-        impl_->start_timestamp = impl_->config.start_timestamp;
-        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
-      } else {
-        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
-      }
-
-      impl_->time_current = impl_->time_start;
-
       impl_->is_split_mode.store(false, std::memory_order_relaxed);
       impl_->split_index.store(0, std::memory_order_relaxed);
 
@@ -417,7 +408,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
     VLOG_F("VCAPWriter: Filesystem error, ", e.what(), ".");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
-  impl_->elapsed_timer.start();
+  impl_->elapsed_timer.restart();
 }
 
 VCAPWriter::~VCAPWriter() {
@@ -506,6 +497,11 @@ void VCAPWriter::on_end() { MessageLoop::on_end(); }
 
 template <typename FrameT>
 int64_t VCAPWriter::record_impl(FrameT&& frame, int64_t timestamp) {
+  if VUNLIKELY (static_cast<uint64_t>(timestamp) > mcap::MaxTime / 1000U - impl_->start_timestamp * 1000ULL) {
+    VLOG_E("VCAPWriter: Frame timestamp exceeds the MCAP range.");
+    return -1;
+  }
+
   const std::string& url = frame.url;
   const std::string& ser_type = frame.ser_type;
   const SchemaType schema_type = frame.schema_type;

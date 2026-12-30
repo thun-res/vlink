@@ -21,6 +21,7 @@
  * limitations under the License.
  */
 
+#include <vlink/base/clock.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/message_loop.h>
 #include <vlink/base/utils.h>
@@ -436,10 +437,9 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
         return;
       }
 
-      int64_t timestamp = std::max<int64_t>(main_elapsed_timer.get() - pause_total_time, 0);
-
       vlink::Frame frame;
-      frame.timestamp = timestamp;
+      frame.timestamp =
+          vlink::Clock::is_sim_active() ? -1 : std::max<int64_t>(main_elapsed_timer.get() - pause_total_time, 0);
       frame.url = url;
       frame.ser_type = sub_ptr->get_ser_type();
       frame.schema_type = sub_ptr->get_schema_type();
@@ -453,7 +453,9 @@ int bag_record(const std::string& path, const std::vector<std::string>& urls, co
       frame.action_type = getter_semantics ? vlink::ActionType::kGet : vlink::ActionType::kSubscribe;
       frame.data = vlink::Bytes::shallow_copy(data.data(), data.size());
 
-      if VUNLIKELY (recorder->push(frame) < 0) {
+      const auto timestamp = recorder->push(frame);
+
+      if VUNLIKELY (timestamp < 0) {
         ++entry.rejected;
 
         if (status.exchange(1, std::memory_order_relaxed) == 0) {

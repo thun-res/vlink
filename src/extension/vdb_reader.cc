@@ -39,9 +39,9 @@
 #include <vector>
 
 #include "./base/condition_variable.h"
-#include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./private/bag_timer.h"
 #include "./private/unordered_dense.h"
 #include "./version.h"
 
@@ -167,7 +167,6 @@ struct VDBWrapperFile final {
   ::sqlite3* db{nullptr};
   ::sqlite3_stmt* stmt{nullptr};
   int index{0};
-  int64_t start_timestamp_ns{0};
   int64_t begin{0};
   int64_t end{0};
   DenseMap<std::string, int> url_to_id_map;
@@ -201,7 +200,6 @@ VDBWrapperFile::VDBWrapperFile(VDBWrapperFile&& other) noexcept
       db(other.db),
       stmt(other.stmt),
       index(other.index),
-      start_timestamp_ns(other.start_timestamp_ns),
       begin(other.begin),
       end(other.end),
       url_to_id_map(std::move(other.url_to_id_map)),
@@ -232,7 +230,6 @@ VDBWrapperFile& VDBWrapperFile::operator=(VDBWrapperFile&& other) noexcept {
     db = other.db;
     stmt = other.stmt;
     index = other.index;
-    start_timestamp_ns = other.start_timestamp_ns;
     begin = other.begin;
     end = other.end;
     url_to_id_map = std::move(other.url_to_id_map);
@@ -270,14 +267,15 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::atomic_bool pause_flag{false};
   std::atomic_bool pause_next_flag{false};
   std::atomic_bool jump_flag{false};
-  std::atomic<int64_t> pause_elapsed{0};
-  std::atomic<int64_t> offset_elapsed{0};
+  int64_t pause_elapsed{0};
+  int64_t paused_offset_us{0};
   std::atomic<int64_t> real_elapsed{0};
-  std::atomic<int64_t> extra_elapsed{0};
   std::atomic<int64_t> begin_time{0};
   std::atomic<double> rate{1.0};
   int64_t pending_time{-1};
   std::atomic_bool no_delay_mode{false};
+  bool drive_requested{false};
+  bool drive_clock{false};
   std::atomic<int> split_index{0};
 
   bool read_only{false};
@@ -287,7 +285,7 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   BagReader::Info info;
   std::vector<BagReader::Info::UrlMeta> raw_url_metas;
   std::mutex mtx;
-  ConditionVariable cv;
+  ConditionVariableAny cv;
 
   BagReader::Config config;
   uint64_t play_id{0};
@@ -296,10 +294,8 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   bool stop_pending{false};
   std::shared_mutex time_mtx;
 
-  ElapsedTimer elapsed_timer{ElapsedTimer::kMicro};
-  ElapsedTimer pause_elapsed_timer{ElapsedTimer::kMicro};
-  ElapsedTimer offset_timer{ElapsedTimer::kMicro};
-  ElapsedTimer real_timer{ElapsedTimer::kMicro};
+  BagTimer elapsed_timer;
+  BagTimer real_timer;
 
 #ifdef __cpp_lib_atomic_shared_ptr
   std::atomic<std::shared_ptr<BagReader::StatusCallback>> status_callback;
@@ -311,7 +307,7 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::shared_ptr<BagReader::FinishCallback> finish_callback;
 #endif
 
-  int64_t total_start_timestamp_ns{-1};
+  int64_t total_start_timestamp_ms{-1};
   bool total_has_completed{false};
 
 // database
@@ -337,9 +333,17 @@ VDBReader::VDBReader(const std::string& path, bool read_only, bool try_to_fix)
   if VUNLIKELY (!open(path)) {
     close();
     impl_->info = {};
+    invalidate_start_timestamp(impl_->info);
     impl_->total_has_completed = false;
-    impl_->total_start_timestamp_ns = -1;
+    impl_->total_start_timestamp_ms = 0;
     return;
+  }
+
+  if VUNLIKELY (impl_->info.start_timestamp < 0) {
+    invalidate_start_timestamp(impl_->info);
+    impl_->total_start_timestamp_ms = std::max<int64_t>(0, impl_->total_start_timestamp_ms);
+  } else {
+    impl_->total_start_timestamp_ms = impl_->info.start_timestamp;
   }
 
   sort_bag_url_metas(impl_->info.url_metas);
@@ -405,6 +409,7 @@ void VDBReader::play(const Config& config) {
   {
     std::lock_guard lock(impl_->mtx);
     impl_->config = config;
+    impl_->drive_requested = drive_clock_enabled();
     play_id = ++impl_->play_id;
     impl_->session_start_id = play_id;
     impl_->session_active = false;
@@ -441,7 +446,12 @@ void VDBReader::resume() {
 #ifdef VLINK_ENABLE_SQLITE
   {
     std::unique_lock lock(impl_->mtx);
-    impl_->pause_flag.store(false, std::memory_order_relaxed);
+    impl_->pause_next_flag.store(false, std::memory_order_relaxed);
+
+    if (impl_->pause_flag.exchange(false, std::memory_order_relaxed) && impl_->session_active && impl_->drive_clock &&
+        !impl_->jump_flag.load(std::memory_order_relaxed)) {
+      sync_driven_clock_status(kPlaying);
+    }
   }
 
   impl_->cv.notify_one();
@@ -1337,16 +1347,9 @@ int64_t VDBReader::get_timestamp() const {
     return impl_->real_elapsed.load(std::memory_order_relaxed) / 1000U;
   }
 
-  if (status == kPlaying) {
-    return (impl_->real_elapsed.load(std::memory_order_relaxed) +
-            (impl_->real_timer.get() * impl_->rate.load(std::memory_order_relaxed))) /
-           1000U;
-  } else {
-    return (impl_->real_elapsed.load(std::memory_order_relaxed) +
-            ((impl_->real_timer.get() - impl_->pause_elapsed_timer.get()) *
-             impl_->rate.load(std::memory_order_relaxed))) /
-           1000U;
-  }
+  const auto offset_us = status == kPlaying ? impl_->real_timer.get() : impl_->paused_offset_us;
+  const auto elapsed_us = impl_->real_elapsed.load(std::memory_order_relaxed);
+  return (elapsed_us + offset_us * impl_->rate.load(std::memory_order_relaxed)) / 1000U;
 }
 
 int64_t VDBReader::get_real_timestamp() const {
@@ -1468,8 +1471,8 @@ bool VDBReader::do_open_cursor(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
   impl_->cursor_stmt.reset();
   impl_->cursor_config = config;
-  impl_->cursor_begin_us = config.begin_time > 0 ? config.begin_time * 1000 : 0;
-  impl_->cursor_end_us = config.end_time > 0 ? config.end_time * 1000 : 0;
+  impl_->cursor_begin_us = BagTimer::to_microseconds(config.begin_time);
+  impl_->cursor_end_us = BagTimer::to_microseconds(config.end_time);
   impl_->cursor_file_index = 0;
 
   if VUNLIKELY (impl_->file_list.empty()) {
@@ -1671,6 +1674,11 @@ bool VDBReader::prepare_cursor_stmt(int file_index) {
 }
 
 void VDBReader::update_status(Status status) {
+  if (impl_->drive_clock &&
+      (status == kStopped || (status == kPlaying && !impl_->pause_next_flag.load(std::memory_order_relaxed)))) {
+    sync_driven_clock_status(status);
+  }
+
   if (impl_->status.load(std::memory_order_relaxed) == status) {
     return;
   }
@@ -1719,40 +1727,56 @@ void VDBReader::do_stop() {
 #endif
 }
 
-void VDBReader::do_pause() {
+void VDBReader::do_pause(int64_t remain_us) {
   std::unique_lock lock(impl_->mtx);
+  const bool drive_clock = impl_->drive_clock;
+  const auto interrupted = [this]() {
+    return impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
+           is_ready_to_quit();
+  };
 
-  while (impl_->pause_flag.load(std::memory_order_relaxed)) {
-    impl_->pause_elapsed_timer.restart();
+  while (impl_->pause_flag.load(std::memory_order_relaxed) && !interrupted()) {
+    if (drive_clock) {
+      sync_driven_clock_status(kPaused);
+    }
+
+    if (impl_->pause_next_flag.load(std::memory_order_relaxed) &&
+        impl_->status.load(std::memory_order_relaxed) == kPlaying) {
+      impl_->pause_elapsed -= remain_us;
+      break;
+    }
+
+    const auto pause_us = impl_->elapsed_timer.get();
+
+    {
+      std::lock_guard time_lock(impl_->time_mtx);
+      impl_->paused_offset_us = impl_->real_timer.get();
+    }
 
     lock.unlock();
     update_status(kPaused);
     lock.lock();
 
-    impl_->cv.wait(lock, [this]() -> bool {
-      return impl_->stop_flag.load(std::memory_order_relaxed) || !impl_->pause_flag.load(std::memory_order_relaxed) ||
-             impl_->pause_next_flag.load(std::memory_order_relaxed) ||
-             impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
+    impl_->cv.wait(lock, [this, &interrupted]() {
+      return interrupted() || !impl_->pause_flag.load(std::memory_order_relaxed) ||
+             impl_->pause_next_flag.load(std::memory_order_relaxed);
     });
 
-    if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
-        is_ready_to_quit()) {
+    if (interrupted()) {
       return;
     }
 
-    impl_->pause_elapsed.fetch_add(impl_->pause_elapsed_timer.get(), std::memory_order_relaxed);
+    const auto resume_us = impl_->elapsed_timer.get();
+    impl_->pause_elapsed += resume_us - pause_us;
 
     {
       std::lock_guard time_lock(impl_->time_mtx);
-      impl_->real_timer.restart();
+      impl_->real_timer.restart(drive_clock);
 
-      if (impl_->offset_elapsed.load(std::memory_order_relaxed) > 0) {
-        // LCOV_EXCL_START GCOVR_EXCL_START
-        impl_->real_elapsed.fetch_add((impl_->offset_timer.get() - impl_->pause_elapsed_timer.get() -
-                                       impl_->extra_elapsed.load(std::memory_order_relaxed)) *
-                                          impl_->rate.load(std::memory_order_relaxed),
-                                      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+      if (remain_us > 0) {
+        impl_->real_elapsed.fetch_add(impl_->paused_offset_us * impl_->rate.load(std::memory_order_relaxed),
                                       std::memory_order_relaxed);
+        impl_->paused_offset_us = 0;
       }
     }
 
@@ -1760,28 +1784,8 @@ void VDBReader::do_pause() {
     update_status(kPlaying);
     lock.lock();
 
-    if (impl_->pause_next_flag.load(std::memory_order_relaxed)) {
-      impl_->pause_elapsed.fetch_sub(impl_->offset_elapsed.load(std::memory_order_relaxed), std::memory_order_relaxed);
-      break;
-    } else if (impl_->offset_elapsed.load(std::memory_order_relaxed) > 0) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      impl_->offset_timer.restart();                                         // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-
-      impl_->cv.wait_for(  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          lock,
-          // LCOV_EXCL_START GCOVR_EXCL_START
-          std::chrono::microseconds(impl_->offset_elapsed.load(std::memory_order_relaxed)), [this]() -> bool {
-            return impl_->stop_flag.load(std::memory_order_relaxed) ||
-                   impl_->pause_flag.load(std::memory_order_relaxed) ||
-                   impl_->pause_next_flag.load(std::memory_order_relaxed) ||
-                   impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
-          });
-
-      if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
-        impl_->offset_elapsed.fetch_sub(impl_->offset_timer.get(), std::memory_order_relaxed);
-        // LCOV_EXCL_STOP GCOVR_EXCL_STOP
-      } else {
-        impl_->offset_elapsed.store(0, std::memory_order_relaxed);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
+    if (remain_us > 0 && !impl_->pause_next_flag.load(std::memory_order_relaxed)) {
+      remain_us = impl_->elapsed_timer.wait(impl_->cv, lock, resume_us, remain_us, impl_->pause_flag, interrupted);
     }
   }
 }
@@ -1853,10 +1857,11 @@ bool VDBReader::prepare_file(void* file) {
   impl_->info.has_completed = wrapper_file->header_completed;
 
   impl_->info.timezone = ::sqlite3_column_int(header_stmt, get_column(11));
-  impl_->info.start_timestamp = ::sqlite3_column_int64(header_stmt, get_column(12));
+  impl_->info.start_timestamp = ::sqlite3_column_type(header_stmt, get_column(12)) == SQLITE_INTEGER
+                                    ? ::sqlite3_column_int64(header_stmt, get_column(12))
+                                    : -1;
 
   if VUNLIKELY (impl_->info.start_timestamp < 0) {
-    impl_->info.start_timestamp = 0;
     wrapper_file->has_completed = false;
 
     if (impl_->read_only) {
@@ -2272,13 +2277,12 @@ bool VDBReader::open(const std::string& path) {
 
           impl_->info.file_size += file_size;
 
-          wrapper_file.start_timestamp_ns = impl_->info.start_timestamp * 1000'000;
+          if (impl_->file_list.empty() && impl_->info.start_timestamp >= 0) {
+            impl_->total_start_timestamp_ms = impl_->info.start_timestamp;
+          }
+
           wrapper_file.begin = impl_->info.blank_duration;
           wrapper_file.end = impl_->info.total_duration;
-
-          if (impl_->total_start_timestamp_ns < 0) {
-            impl_->total_start_timestamp_ns = wrapper_file.start_timestamp_ns;
-          }
 
           if (!wrapper_file.has_completed || !wrapper_file.header_completed) {
             impl_->total_has_completed = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2321,16 +2325,15 @@ bool VDBReader::open(const std::string& path) {
 
         if (header_json.contains("start_timestamp")) {
           impl_->info.start_timestamp = header_json["start_timestamp"];
+        } else if (impl_->total_start_timestamp_ms >= 0) {
+          impl_->info.start_timestamp = impl_->total_start_timestamp_ms;
         } else {
-          impl_->info.start_timestamp = Helpers::convert_date_to_timestamp(impl_->info.date_time) / 1000'000;
+          const auto timestamp_ns = Helpers::convert_date_to_timestamp(impl_->info.date_time);
+          impl_->info.start_timestamp = timestamp_ns < 0 ? -1 : timestamp_ns / 1'000'000;
         }
 
-        if VUNLIKELY (impl_->info.start_timestamp < 0) {
-          impl_->info.start_timestamp = 0;
-
-          if (impl_->read_only) {
-            VLOG_E("VDBReader: Invalid start_timestamp.");
-          }
+        if VUNLIKELY (impl_->info.start_timestamp < 0 && impl_->read_only) {
+          VLOG_E("VDBReader: Invalid start_timestamp.");
         }
 
         if (header_json.contains("tag")) {
@@ -2442,13 +2445,8 @@ bool VDBReader::open(const std::string& path) {
 
       impl_->info.file_size += file_size;
 
-      wrapper_file.start_timestamp_ns = impl_->info.start_timestamp * 1000'000;
       wrapper_file.begin = impl_->info.blank_duration;
       wrapper_file.end = impl_->info.total_duration;
-
-      if (impl_->total_start_timestamp_ns < 0) {
-        impl_->total_start_timestamp_ns = wrapper_file.start_timestamp_ns;
-      }
 
       if (!wrapper_file.has_completed || !wrapper_file.header_completed) {
         impl_->total_has_completed = false;
@@ -2498,7 +2496,6 @@ int VDBReader::get_reset_index(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
   int start_index = -1;
   const auto begin_time = impl_->begin_time.load(std::memory_order_relaxed);
-  int64_t last_time = begin_time;
   std::string select_sql;
   select_sql.reserve(256);
 
@@ -2529,12 +2526,12 @@ int VDBReader::get_reset_index(const Config& config) {
       select_sql.push_back(')');
     }
 
-    if (start_index < 0 && begin_time >= last_time && begin_time <= wrapper_file.end) {
+    if (start_index < 0 && begin_time <= wrapper_file.end) {
       start_index = wrapper_file.index;
 
       if (begin_time > 0) {
         select_sql.append(filter_urls ? " AND elapsed >= " : " WHERE elapsed >= ");
-        select_sql.append(std::to_string(begin_time * 1000));
+        select_sql.append(std::to_string(BagTimer::to_microseconds(begin_time)));
       }
     }
 
@@ -2560,8 +2557,6 @@ int VDBReader::get_reset_index(const Config& config) {
 
     ::sqlite3_step(wrapper_file.stmt);
     ::sqlite3_reset(wrapper_file.stmt);
-
-    last_time = wrapper_file.end;
   }
 
   return start_index;
@@ -2598,10 +2593,14 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
     impl_->pending_time = is_interrupted ? -1 : begin_time;
     impl_->begin_time.store(begin_time, std::memory_order_relaxed);
     impl_->rate.store(rate <= 0 ? 1 : rate, std::memory_order_relaxed);
-    impl_->real_elapsed.store(begin_time * 1000U, std::memory_order_relaxed);
+    impl_->real_elapsed.store(BagTimer::to_microseconds(begin_time), std::memory_order_relaxed);
     impl_->no_delay_mode.store(config.force_delay == 0, std::memory_order_relaxed);
+    impl_->drive_clock = impl_->drive_requested;
     should_finish = impl_->jump_flag.exchange(false, std::memory_order_relaxed);
   }
+
+  const bool drive_clock = impl_->drive_clock;
+  const auto end_us = BagTimer::to_microseconds(config.end_time);
 
   set_read_fail(false);
 
@@ -2613,7 +2612,16 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
   while (!is_interrupted) {
     // prepare
-    int start_index = get_reset_index(config);
+    const auto begin_ms = impl_->begin_time.load(std::memory_order_relaxed);
+    const auto begin_us = BagTimer::to_microseconds(begin_ms);
+    const auto rate_value = impl_->rate.load(std::memory_order_relaxed);
+    const int start_index = get_reset_index(config);
+    const bool valid_start = start_index >= 0 && static_cast<size_t>(start_index) < impl_->file_list.size();
+
+    if (drive_clock && valid_start && !read_failed() && !impl_->stop_flag.load(std::memory_order_relaxed) &&
+        !impl_->jump_flag.load(std::memory_order_relaxed) && !is_ready_to_quit()) {
+      sync_driven_clock_start(impl_->total_start_timestamp_ms, begin_ms, rate_value, config.force_delay >= 0);
+    }
 
     {
       auto callback = std::atomic_load_explicit(&impl_->ready_callback, std::memory_order_acquire);
@@ -2625,20 +2633,18 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
     is_interrupted = read_failed();
 
-    if VUNLIKELY (is_interrupted || start_index < 0 || static_cast<size_t>(start_index) >= impl_->file_list.size()) {
+    if VUNLIKELY (is_interrupted || !valid_start) {
       break;
     }
 
     {
       std::lock_guard time_lock(impl_->time_mtx);
-      impl_->pause_elapsed.store(0, std::memory_order_relaxed);
-      impl_->offset_elapsed.store(0, std::memory_order_relaxed);
-      impl_->real_elapsed.store(impl_->begin_time.load(std::memory_order_relaxed) * 1000U, std::memory_order_relaxed);
+      impl_->pause_elapsed = 0;
+      impl_->paused_offset_us = 0;
+      impl_->real_elapsed.store(begin_us, std::memory_order_relaxed);
 
-      impl_->elapsed_timer.restart();
-      impl_->pause_elapsed_timer.restart();
-      impl_->offset_timer.restart();
-      impl_->real_timer.restart();
+      impl_->elapsed_timer.restart(drive_clock);
+      impl_->real_timer.restart(drive_clock);
 
       if (!impl_->jump_flag.load(std::memory_order_relaxed)) {
         impl_->pending_time = -1;
@@ -2650,31 +2656,16 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
       is_interrupted = true;
       break;
     } else if (impl_->pause_flag.load(std::memory_order_relaxed)) {
-      impl_->pause_elapsed_timer.restart();
-      update_status(kPaused);
       do_pause();
 
       if (!impl_->pause_flag.load(std::memory_order_relaxed) && !impl_->stop_flag.load(std::memory_order_relaxed) &&
           !impl_->jump_flag.load(std::memory_order_relaxed) && !is_ready_to_quit()) {
         update_status(kPlaying);
       }
-
-      {
-        std::lock_guard time_lock(impl_->time_mtx);
-        impl_->pause_elapsed.store(0, std::memory_order_relaxed);
-        impl_->offset_elapsed.store(0, std::memory_order_relaxed);
-        impl_->real_elapsed.store(impl_->begin_time.load(std::memory_order_relaxed) * 1000U, std::memory_order_relaxed);
-
-        impl_->elapsed_timer.restart();
-        impl_->pause_elapsed_timer.restart();
-        impl_->offset_timer.restart();
-        impl_->real_timer.restart();
-      }
     } else {
       update_status(kPlaying);
     }
 
-    int64_t elapsed = 0;
     int64_t timestamp = 0;
     int64_t last_timestamp = 0;
     int64_t max_timestamp = -1;
@@ -2691,7 +2682,8 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
       if VUNLIKELY (!wrapper_file.db || !wrapper_file.stmt) {
         VLOG_W("VDBReader: Target db or stmt is empty.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return;                                            // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        is_interrupted = true;
+        break;
       }
 
       // process datas
@@ -2703,10 +2695,6 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
       for ([[maybe_unused]] int row = 0; (step_ret = ::sqlite3_step(wrapper_file.stmt)) == SQLITE_ROW; ++row) {
         timestamp = ::sqlite3_column_int64(wrapper_file.stmt, get_column(0));
 
-        if (has_delay) {
-          impl_->offset_timer.restart();
-        }
-
         if VUNLIKELY (timestamp < last_timestamp &&
                       static_cast<uint64_t>(last_timestamp) - static_cast<uint64_t>(timestamp) > 10'000U) {
           VLOG_W("VDBReader: The database timestamp is incorrect.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2714,11 +2702,11 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
         last_timestamp = timestamp;
 
-        if (timestamp < impl_->begin_time.load(std::memory_order_relaxed) * 1000U) {
+        if (timestamp < begin_us) {
           continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        if (config.end_time > 0 && timestamp > config.end_time * 1000U) {
+        if (end_us > 0 && timestamp > end_us) {
           is_interrupted = impl_->stop_flag.load(std::memory_order_relaxed) ||
                            impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
 
@@ -2779,36 +2767,20 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           size = decompressed_data.size();
         }
 
+        int64_t remain_us = 0;
+
         if (has_delay) {
-          elapsed =
-              (timestamp / impl_->rate.load(std::memory_order_relaxed)) -
-              (impl_->elapsed_timer.get() - impl_->pause_elapsed.load(std::memory_order_relaxed)) -
-              (impl_->begin_time.load(std::memory_order_relaxed) * 1000U / impl_->rate.load(std::memory_order_relaxed));
+          const int64_t played_us = impl_->elapsed_timer.get();
+          const int64_t elapsed = config.force_delay > 0 ? BagTimer::to_microseconds(config.force_delay)
+                                                         : static_cast<int64_t>((timestamp - begin_us) / rate_value) -
+                                                               (played_us - impl_->pause_elapsed);
 
-          impl_->extra_elapsed.store(impl_->offset_timer.get(), std::memory_order_relaxed);
-
-          std::unique_lock lock(impl_->mtx);
-
-          if (config.force_delay > 0) {
-            impl_->cv.wait_for(lock, std::chrono::milliseconds(config.force_delay), [this]() -> bool {
+          if (elapsed > 0) {
+            std::unique_lock lock(impl_->mtx);
+            remain_us = impl_->elapsed_timer.wait(impl_->cv, lock, played_us, elapsed, impl_->pause_flag, [this]() {
               return impl_->stop_flag.load(std::memory_order_relaxed) ||
-                     impl_->pause_next_flag.load(std::memory_order_relaxed) ||
                      impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
             });
-          } else if (config.force_delay < 0 && elapsed > 0) {
-            impl_->offset_timer.restart();
-
-            impl_->cv.wait_for(lock, std::chrono::microseconds(elapsed), [this]() -> bool {
-              return impl_->stop_flag.load(std::memory_order_relaxed) ||
-                     impl_->pause_next_flag.load(std::memory_order_relaxed) ||
-                     impl_->jump_flag.load(std::memory_order_relaxed) ||
-                     impl_->pause_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
-            });
-
-            if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
-              impl_->offset_elapsed.store(elapsed - impl_->offset_timer.get(),  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                          std::memory_order_relaxed);           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            }
           }
         }
 
@@ -2817,7 +2789,7 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           is_interrupted = true;
           break;
         } else if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
-          do_pause();
+          do_pause(remain_us);
           std::lock_guard lock(impl_->mtx);
 
           if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
@@ -2831,10 +2803,14 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
         if (has_delay) {
           std::lock_guard time_lock(impl_->time_mtx);
-          impl_->real_timer.restart();
+          impl_->real_timer.restart(drive_clock);
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
         } else {
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
+        }
+
+        if (drive_clock) {
+          sync_driven_clock_frame(impl_->total_start_timestamp_ms, timestamp);
         }
 
         frame.timestamp = timestamp;
@@ -2903,6 +2879,8 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
   if (should_finish) {
     notify_finish(is_interrupted);
+  } else if (drive_clock) {
+    sync_driven_clock_status(kStopped);
   }
 
   if (!impl_->jump_flag.load(std::memory_order_relaxed) && config.auto_quit) {

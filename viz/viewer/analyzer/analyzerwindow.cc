@@ -1408,6 +1408,7 @@ void AnalyzerWindow::on_pushButton_gen_clicked() {
   status_ = vlink::BagReader::kPlaying;
   update_status();
 
+  player_->set_drive_clock(false);
   player_->play(config);
 
   progress_timer_->stop();

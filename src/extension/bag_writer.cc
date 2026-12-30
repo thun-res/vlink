@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
 #include "./base/utils.h"
@@ -73,9 +74,6 @@ struct GlobalWriter final {
     static GlobalWriter global_writer;
     return global_writer;
   }
-
-  std::mutex mtx;
-  std::unordered_map<std::string, std::weak_ptr<BagWriter>> writer_map;
 
   std::shared_ptr<BagWriter> instance;
 
@@ -133,7 +131,8 @@ std::shared_ptr<BagWriter> BagWriter::create(const std::string& path, const Conf
 }
 
 std::shared_ptr<BagWriter> BagWriter::filter_get(const std::string& path) {
-  static auto& instance = GlobalWriter::get();
+  static std::mutex mtx;
+  static std::unordered_map<std::string, std::weak_ptr<BagWriter>> writer_map;
   std::string suffix_check = path;
 
   std::transform(suffix_check.begin(), suffix_check.end(), suffix_check.begin(),
@@ -147,28 +146,30 @@ std::shared_ptr<BagWriter> BagWriter::filter_get(const std::string& path) {
     return nullptr;
   }
 
+  Clock::ensure_initialized();
+
   std::shared_ptr<BagWriter> target;
-  std::unique_lock lock(instance.mtx);
+  std::unique_lock lock(mtx);
 
-  auto iter = instance.writer_map.find(path);
+  auto iter = writer_map.find(path);
 
-  if (iter != instance.writer_map.end()) {
+  if (iter != writer_map.end()) {
     auto existing = iter->second.lock();
 
     if (existing) {
       return existing;
     }
 
-    instance.writer_map.erase(iter);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    writer_map.erase(iter);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
   auto deleter = [path = path](BagWriter* ptr) {
     {
-      std::lock_guard lock(instance.mtx);
-      auto iter = instance.writer_map.find(path);
+      std::lock_guard lock(mtx);
+      auto iter = writer_map.find(path);
 
-      if (iter != instance.writer_map.end() && iter->second.expired()) {
-        instance.writer_map.erase(iter);
+      if (iter != writer_map.end() && iter->second.expired()) {
+        writer_map.erase(iter);
       }
     }
 
@@ -191,11 +192,17 @@ std::shared_ptr<BagWriter> BagWriter::filter_get(const std::string& path) {
   }
 
   target->async_run();
-  instance.writer_map.emplace(path, target);
+  writer_map.emplace(path, target);
   return target;
 }
 
-BagWriter* BagWriter::global_get() { return GlobalWriter::get().instance.get(); }
+BagWriter* BagWriter::global_get() {
+  if VUNLIKELY (Clock::loading_env_.load(std::memory_order_acquire)) {
+    return nullptr;
+  }
+
+  return GlobalWriter::get().instance.get();
+}
 
 BagWriter::BagWriter(const std::string& path, const Config& config) : impl_(std::make_unique<Impl>()) {
   (void)path;
@@ -491,6 +498,14 @@ std::unordered_map<std::string, double>& BagWriter::url_loss_map_ref() { return 
 
 std::unordered_map<std::string, double>& BagWriter::total_url_loss_map_ref() { return impl_->total_url_loss_map; }
 
+int64_t BagWriter::resolve_start_timestamp(int64_t timestamp) {
+  if (timestamp == Config::kEpochStart) {
+    return 0;
+  }
+
+  return timestamp > 0 ? timestamp : static_cast<int64_t>(Clock::system_now_ns() / 1'000'000ULL);
+}
+
 const std::string& BagWriter::get_default_tag_name() {
   static std::string tag_name_env_str = Utils::get_env("VLINK_BAG_TAG", "Empty");
   return tag_name_env_str;
@@ -550,6 +565,14 @@ bool BagWriter::post_persistent_task(Callback&& callback) {
 }
 
 void BagWriter::set_fail() noexcept { impl_->stream_fail.store(true, std::memory_order_release); }
+
+bool BagWriter::global_enabled() {
+  if VUNLIKELY (Clock::loading_env_.load(std::memory_order_acquire)) {
+    return !Utils::get_env("VLINK_BAG_PATH").empty();
+  }
+
+  return GlobalWriter::get().instance != nullptr;
+}
 
 void BagWriter::do_detach_plugin(bool flush) {
   std::shared_ptr<BagPluginInterface> plugin;

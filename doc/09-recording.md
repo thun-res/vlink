@@ -146,8 +146,11 @@ auto writer = vlink::BagWriter::create("/data/recording.vdbx", config);
 | `split_by_time` | `0` | 按时间分割间隔（毫秒），`0` 关闭 |
 | `max_split_count` | `0` | 分包文件保留上限；`0` 不限制，超限后删除 manifest 中最旧的分包 |
 | `tag_name` | 空 | 录制标签，写入文件头供检索 |
+| `start_timestamp` | `0` | 录制起点（毫秒）。默认取当前系统或仿真时间。显式指定零起点用 `BagWriter::Config::kEpochStart`，Python 用 `BagWriter.Config.EPOCH_START`，`-1` 仍取当前时间 |
 | `sync_mode` | `false` | `true` 全程同步直写且不启动 VDB 周期 cache flush；`false` 全程经后台队列并启用周期 flush |
 | `enable_chunk_crc` | `false` | `true` 计算 VCAP/MCAP chunk CRC；关闭后仍可回放，但不提供 chunk 内容校验；VDB 忽略 |
+
+VCAP 以无符号 64 位纳秒存储绝对时间。录制起点或叠加帧偏移后的时间超出该范围时，写入器报告失败。
 
 VDB 开启压缩时，已由 `Bytes::compress_data()` 封装的帧直接写入，回放时解压一次。
 
@@ -222,6 +225,10 @@ reader->wait_for_quit();
 | `auto_pause` | `false` | `play()` 启动时暂停 |
 | `auto_quit` | `false` | 播完后停止后台循环线程 |
 
+回放默认跟随 `Clock` 的暂停、倍速与步进。在 `play()` 前调用 `reader->set_drive_clock(true)`（Python 为 `reader.set_drive_clock(True)`），可由回放驱动进程级仿真时钟。时钟在就绪回调期间停在起播点，播放时按倍率推进，单步时推进到目标帧，停止通知发出前暂停。`jump()` 以录制起点为基准，按毫秒偏移重新定位时钟。
+
+每个进程只应有一个驱动者。环境变量 `VLINK_BAG_DRIVE_CLOCK=1` 设置新建 reader 的默认值，显式调用优先。离线克隆、扫描、切片与格式转换不驱动进程时钟。
+
 ```cpp
 vlink::BagReader::Config cfg;
 cfg.rate        = 2.0;
@@ -284,7 +291,7 @@ while (*reader >> frame) {           // 等价于 while (reader->read_next(frame
 
 ## 🔎 9.8 读取元数据
 
-打开文件后无需启动回放即可读取元数据，用于核对录制时长、消息量与各 URL 的频率：
+打开文件后即可读取录制时长、消息量和各 URL 的频率。`has_start_timestamp()` 能区分合法的零起点与无效时间戳归零的情况。分包以清单中的有效起点为准，单个分片的起点异常不影响清单。合并和按时刻克隆要求起点有效。读取后仍无有效起点时，相对时间克隆和切片以当前时间为基准。VCAP 缺少有效起点时，按首个可读文件的起点或首帧所在毫秒计算相对时间。
 
 ```cpp
 const auto& info = reader->get_info();
@@ -458,7 +465,7 @@ int main() {
 | 数据留存 | 全时段完整留存 | 仅关键事件前后片段 |
 | 典型场景 | 调试复现、数据集采集、仿真回灌 | 长期运行的异常事件采集（EDR） |
 
-**机制**　引擎经服务发现订阅总线上全部话题的原始 `Bytes`，为每个 URL 维护一个滚动的内存环形缓冲，仅保留最近一段历史（不落盘）。收到触发时，取触发点前 `pre` 毫秒加触发点后 `post` 毫秒窗口内的帧，在内存中按采集时刻（capture time，帧到达引擎的单调时刻）稳定排序后写入 bag 文件（`.vdb` 或 `.vcap`），并按保留上限对历史文件轮转。采集回调是热路径，运行在传输分发线程上，仅取 URL 级锁并对 payload 做一次拷贝，摊销为 O(1)。
+**机制**　引擎经服务发现订阅总线上全部话题的原始 `Bytes`，为每个 URL 维护一个滚动的内存环形缓冲，仅保留最近一段历史（不落盘）。收到触发时，取触发点前 `pre` 毫秒加触发点后 `post` 毫秒窗口内的帧，在内存中按采集时刻（capture time，帧到达引擎的单调时刻）稳定排序后写入 bag 文件（`.vdb` 或 `.vcap`），并按保留上限对历史文件轮转。采集回调在传输分发线程上按 URL 加锁，载荷只复制一次。切换时钟或时间回拨后，采集窗口重新开始。快照执行时如检测到跨越了这次切换或回拨，触发任务报告失败。
 
 需要窗口统计时，C++ 可调用 `dump(params, out_file, callback)`。输出路径在任务入队前确定，受理失败时清空。文件成功关闭后，录制线程按本次选中的 URL 逐一回传 `CaptureInfo`，包含零帧话题。回调参数只在调用期间有效。普通 `dump()` 不收集这份统计。bag 中的丢样率按该 URL 自订阅建立或上次快照以来的后端计数增量计算，统计区间可能与触发窗口不同。
 

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <shared_mutex>
@@ -34,8 +35,10 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./base/utils.h"
 #include "./extension/bag_plugin_interface.h"
 #include "./extension/vcap_reader.h"
 #include "./extension/vdb_reader.h"
@@ -110,6 +113,9 @@ struct BagReader::Impl final {
   std::atomic_bool playback_url_rules_enabled{false};
   mutable std::shared_mutex playback_state_mtx;
 
+  std::atomic_bool drive_clock{false};
+  std::atomic<uint64_t> driven_epoch{0U};
+  bool has_start_timestamp{true};
   bool cursor_opened{false};
   bool cursor_eof{false};
   std::atomic_bool cursor_fail{false};
@@ -138,6 +144,8 @@ BagReader::BagReader(const std::string& path, bool read_only, bool try_to_fix) :
   (void)read_only;
   (void)try_to_fix;
 
+  const std::string env = Utils::get_env("VLINK_BAG_DRIVE_CLOCK");
+  set_drive_clock(env == "1" || env == "true" || env == "TRUE");
   Bytes::init_memory_pool();
 }
 
@@ -222,6 +230,10 @@ bool BagReader::fail() const noexcept {
 BagReader::operator bool() const noexcept {
   return !impl_->cursor_eof && !impl_->cursor_fail.load(std::memory_order_acquire);
 }
+
+void BagReader::set_drive_clock(bool enable) noexcept { impl_->drive_clock.store(enable, std::memory_order_relaxed); }
+
+bool BagReader::has_start_timestamp() const noexcept { return impl_->has_start_timestamp; }
 
 std::string BagReader::get_ser_type(const std::string& url) const {
   std::shared_lock state_lock(impl_->playback_state_mtx);
@@ -648,6 +660,45 @@ void BagReader::detach_plugin() { do_detach_plugin(true); }
 void BagReader::set_read_fail(bool failed) noexcept { impl_->read_fail.store(failed, std::memory_order_release); }
 
 bool BagReader::read_failed() const noexcept { return impl_->read_fail.load(std::memory_order_acquire); }
+
+void BagReader::invalidate_start_timestamp(Info& info) noexcept {
+  info.start_timestamp = 0;
+  impl_->has_start_timestamp = false;
+}
+
+bool BagReader::drive_clock_enabled() const noexcept { return impl_->drive_clock.load(std::memory_order_relaxed); }
+
+static uint64_t driven_time_ns(int64_t base_ms, int64_t offset, uint64_t scale) noexcept {
+  const auto limit = std::numeric_limits<uint64_t>::max();
+
+  if VUNLIKELY (static_cast<uint64_t>(base_ms) > limit / 1'000'000U) {
+    return limit;
+  }
+
+  const auto start = static_cast<uint64_t>(base_ms) * 1'000'000U;
+  const auto delta = static_cast<uint64_t>(std::max<int64_t>(offset, 0));
+  return delta > (limit - start) / scale ? limit : start + delta * scale;
+}
+
+void BagReader::sync_driven_clock_start(int64_t base_start_ms, int64_t begin_ms, double rate, bool no_delay) noexcept {
+  const auto sim_ns = driven_time_ns(base_start_ms, begin_ms, 1'000'000ULL);
+  Clock::use_sim_clock(sim_ns, no_delay ? 0.0 : rate, true);
+  impl_->driven_epoch.store(Clock::get_epoch(), std::memory_order_relaxed);
+}
+
+void BagReader::sync_driven_clock_frame(int64_t base_start_ms, int64_t frame_elapsed_us) noexcept {
+  const auto sim_ns = driven_time_ns(base_start_ms, frame_elapsed_us, 1000ULL);
+  (void)Clock::set_sim_time(sim_ns, impl_->driven_epoch.load(std::memory_order_relaxed));
+}
+
+void BagReader::sync_driven_clock_status(Status status) noexcept {
+  const auto epoch = status == kStopped ? impl_->driven_epoch.exchange(0U, std::memory_order_relaxed)
+                                        : impl_->driven_epoch.load(std::memory_order_relaxed);
+
+  if (epoch != 0U) {
+    (void)Clock::set_paused(status != kPlaying, epoch);
+  }
+}
 
 void BagReader::do_detach_plugin(bool flush) {
   std::shared_ptr<BagPluginInterface> plugin;

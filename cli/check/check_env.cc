@@ -42,6 +42,12 @@ int check_env(bool available_case, const std::string& prefix) {
       {"VLINK_MEMORY_BATCH_SIZE", "", "Blocks per free-list transfer (default 16).", false},
       {"VLINK_MEMORY_LAZY_SCALE", "", "Set to 1 to scale memory pool growth by tier capacity.", false},
       {"VLINK_PLUGIN_DIR", "", "Search directory for dynamic plugins.", false},
+      {"VLINK_CLOCK_PLUGIN", "", "Logical clock backend: system (default), sim, or ClockPluginInterface library.",
+       false},
+      {"VLINK_CLOCK_CONFIG", "", "Configuration string forwarded to ClockPluginInterface::init().", false},
+      {"VLINK_CLOCK_RATE", "", "Initial simulation clock rate multiplier when VLINK_CLOCK_PLUGIN=sim.", false},
+      {"VLINK_CLOCK_PAUSED", "", "Set to 1 to start paused when VLINK_CLOCK_PLUGIN=sim.", false},
+      {"VLINK_CLOCK_START_NS", "", "Initial simulation timestamp in nanoseconds when VLINK_CLOCK_PLUGIN=sim.", false},
       {"VLINK_TRANSPORT_PLUGINS", "", "Use auto for on-demand loading, none to disable, or a preload list.", false},
       {"VLINK_URL_PLUGINS", "", "Fallback when VLINK_TRANSPORT_PLUGINS is unset or empty.", false},
       {"VLINK_URL_REMAP", "", "JSON file with URL rewrite rules.", false},
@@ -65,6 +71,7 @@ int check_env(bool available_case, const std::string& prefix) {
 
       {"VLINK_BAG_PATH", "", "Record published messages and field updates to a .vdb or .vcap path.", false},
       {"VLINK_BAG_TAG", "", "Recording session tag (default Empty).", false},
+      {"VLINK_BAG_DRIVE_CLOCK", "", "Set to 1 so BagReader playback drives vlink::Clock in simulation mode.", false},
 
       {"VLINK_DISCOVERY_DISABLE", "", "Set to 1 to disable cross-process discovery reporting.", false},
       {"VLINK_DISCOVERY_NATIVE", "", "Set to 1 for loopback-only discovery multicast.", false},

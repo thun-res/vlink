@@ -43,6 +43,7 @@
 #include "./base/helpers.h"
 #include "./base/logger.h"
 #include "./base/utils.h"
+#include "./private/bag_timer.h"
 #include "./version.h"
 
 // json
@@ -119,7 +120,7 @@ struct VDBWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   std::string base_dir;
   std::string base_name;
   BagWriter::Config config;
-  ElapsedTimer elapsed_timer{ElapsedTimer::kMicro};
+  BagTimer elapsed_timer;
 
   int64_t current_row{0};
   int64_t current_size{0};
@@ -283,6 +284,10 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
 
     const auto parent_path = file_path.parent_path();
 
+    impl_->start_timestamp = resolve_start_timestamp(impl_->config.start_timestamp);
+    impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
+    impl_->time_current = impl_->time_start;
+
     std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return std::tolower(c); });
 
     if (suffix == ".vdbx") {
@@ -375,16 +380,6 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
       }
 #endif
 
-      if (impl_->config.start_timestamp > 0) {
-        impl_->start_timestamp = impl_->config.start_timestamp;
-        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
-      } else {
-        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
-      }
-
-      impl_->time_current = impl_->time_start;
-
       write_filex(false);
 
       if (impl_->config.split_name_by_time) {
@@ -414,16 +409,6 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
         set_fail();
       }
     } else {
-      if (impl_->config.start_timestamp > 0) {
-        impl_->start_timestamp = impl_->config.start_timestamp;
-        impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
-      } else {
-        impl_->time_start = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        impl_->start_timestamp = impl_->time_start.time_since_epoch().count();
-      }
-
-      impl_->time_current = impl_->time_start;
-
       impl_->is_split_mode.store(false, std::memory_order_release);
       impl_->split_index.store(0, std::memory_order_relaxed);
 
@@ -436,7 +421,7 @@ VDBWriter::VDBWriter(const std::string& path, const Config& config)
     return;                                                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
-  impl_->elapsed_timer.start();
+  impl_->elapsed_timer.restart();
   impl_->sync_timer.start();
 
 #ifndef VLINK_ENABLE_SQLITE

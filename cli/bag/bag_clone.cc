@@ -148,7 +148,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
 
   const int64_t start_ts = player->get_info().start_timestamp;
 
-  if VUNLIKELY (start_ts < 0) {
+  if VUNLIKELY ((has_clock_begin_time || has_clock_end_time) && !player->has_start_timestamp()) {
     std::cerr << "Invalid datetime." << std::endl;
     has_quit = true;
     return -1;
@@ -214,9 +214,12 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   record_config.enable_chunk_crc = enable_chunk_crc;
   record_config.compress_level = compress_level.load();
   // record_config.max_task_depth = max_task_depth;
-  record_config.start_timestamp = player->get_info().start_timestamp;
   record_config.sync_mode = true;
   record_config.optimize_on_exit = true;
+
+  if (player->has_start_timestamp()) {
+    record_config.start_timestamp = start_ts == 0 ? vlink::BagWriter::Config::kEpochStart : start_ts;
+  }
 
   if (!ignore_compress.empty()) {
     record_config.ignore_compress_urls.insert(ignore_compress.begin(), ignore_compress.end());
@@ -374,6 +377,7 @@ int bag_clone(const std::string& source_path, const std::string& target_path, co
   config.auto_pause = false;
   config.auto_quit = true;
 
+  player->set_drive_clock(false);
   player->play(config);
 
   int64_t rel_begin_time = begin_time > 0 ? begin_time : player->get_info().blank_duration;

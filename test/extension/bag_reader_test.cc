@@ -49,6 +49,7 @@
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/clock.h"
 #include "./base/helpers.h"
 #include "./base/utils.h"
 #include "./extension/bag_plugin_interface.h"
@@ -828,6 +829,7 @@ void verify_unreadable_bag(const std::filesystem::path& file) {
     auto reader = BagReader::create(path, true);
     REQUIRE(reader != nullptr);
     CHECK_FALSE(reader->is_split_mode());
+    CHECK_FALSE(reader->has_start_timestamp());
     CHECK(reader->get_info().url_metas.empty());
     CHECK(reader->get_ser_type("dds://coverage/split").empty());
     CHECK_EQ(reader->get_schema_type("dds://coverage/split"), SchemaType::kUnknown);
@@ -887,6 +889,7 @@ void verify_split_manifest_metadata(const char* suffix, bool split_before) {
     REQUIRE(reader->async_run());
     CHECK_EQ(reader->get_info().compression_type, compress);
     CHECK_EQ(reader->get_info().start_timestamp, 0);
+    CHECK_FALSE(reader->has_start_timestamp());
     CHECK(reader->check().get());
   }
 
@@ -912,6 +915,27 @@ void verify_split_manifest_metadata(const char* suffix, bool split_before) {
   CHECK_EQ(info.url_metas.front().size, 0U);
   CHECK_EQ(info.url_metas.front().freq, 0.0);
   CHECK(reader->check().get());
+  reader.reset();
+
+  overwrite_file(bag.path, original.dump());
+  const auto first = bag.path.parent_path() / original.at("VLinkFiles").at(0).get<std::string>();
+
+  if (first.extension() == ".vcap") {
+    REQUIRE_EQ(replace_file_bytes(first, "1700000200000", "-700000200000", false), 1u);
+  }
+#ifdef VLINK_TEST_SUPPORT_SQLITE
+  else {
+    run_sqlite3_sql(first, "UPDATE VLinkHeader SET start_timestamp=-1;");
+  }
+#endif
+
+  reader = BagReader::create(path, true);
+  REQUIRE(reader->has_start_timestamp());
+  CHECK_EQ(reader->get_info().start_timestamp, 1'700'000'200'000LL);
+  const auto frames = read_all_frames(*reader);
+  REQUIRE_EQ(frames.size(), 2U);
+  CHECK_EQ(frames.front().timestamp, 1'000);
+  CHECK_EQ(frames.back().timestamp, 2'000);
 }
 
 void verify_real_reader_plugin_rebind_updates_metadata(const char* suffix) {
@@ -1226,13 +1250,15 @@ void verify_reorder_plugin_resets_after_interruption(const char* suffix, bool ju
   REQUIRE(reader->wait_for_quit(3000));
 }
 
-void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* suffix, bool jump) {
+void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* suffix, bool jump, bool drive_clock) {
   ScopedBagPath bag(suffix);
 
   BagWriter::Config writer_config;
   writer_config.sync_mode = true;
   writer_config.compress = BagWriter::kCompressNone;
   writer_config.tag_name = "reorder-boundary-interruption";
+  writer_config.start_timestamp = 5000;
+  writer_config.split_by_time = 1;
 
   auto writer = BagWriter::create(bag.path.string(), writer_config);
   REQUIRE(writer != nullptr);
@@ -1253,6 +1279,7 @@ void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* s
   auto plugin = std::make_shared<ReorderReadPlugin>(60'000, 2);
   auto reader = BagReader::create(bag.path.string(), false);
   REQUIRE(reader != nullptr);
+  reader->set_drive_clock(drive_clock);
   reader->bind_bag_interface(plugin);
 
   reader->register_finish_callback([&](bool interrupted) {
@@ -1275,6 +1302,11 @@ void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* s
   reader->play(play_config);
 
   REQUIRE(plugin->wait_for_input_blocked());
+  const auto epoch = Clock::get_epoch();
+
+  if (drive_clock) {
+    CHECK_EQ(Clock::system_now_ns(), 5'002'000'000ULL);
+  }
 
   std::future<void> jump_result;
 
@@ -1307,6 +1339,14 @@ void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* s
 
   CHECK_EQ(plugin->flush_count(), 1);
   CHECK_EQ(interrupted_count.load(std::memory_order_acquire), jump ? 0 : 1);
+
+  if (drive_clock) {
+    CHECK_GT(Clock::get_epoch(), epoch);
+    CHECK(Clock::is_paused());
+    CHECK_EQ(Clock::system_now_ns(), 5'002'000'000ULL);
+  } else {
+    CHECK_EQ(Clock::get_epoch(), epoch);
+  }
 
   reader->quit();
   REQUIRE(reader->wait_for_quit(3000));
@@ -2298,6 +2338,7 @@ void verify_vdb_sqlite_nullable_header_fields_are_defaulted() {
 
   CHECK_EQ(reader->get_info().tag_name, "Empty");
   CHECK_EQ(reader->get_info().start_timestamp, 0);
+  CHECK_FALSE(reader->has_start_timestamp());
   CHECK_FALSE(reader->get_info().has_completed);
   CHECK_FALSE(reader->check().get());
 }
@@ -2442,7 +2483,13 @@ void verify_vcap_check_normalizes_negative_start_timestamp() {
     auto reader = BagReader::create(bag.path.string(), false);
     REQUIRE(reader->async_run());
     CHECK_EQ(reader->get_info().start_timestamp, 0);
+    CHECK_FALSE(reader->has_start_timestamp());
+    CHECK_EQ(reader->get_info().blank_duration, 0);
     CHECK(reader->check().get());
+    REQUIRE(reader->open_cursor());
+    Frame frame;
+    REQUIRE(reader->read_next(frame));
+    CHECK_EQ(frame.timestamp, 0);
   }
 
   REQUIRE_EQ(replace_file_bytes(bag.path, "-700000000000", "invalid-start", false), 1u);
@@ -3321,12 +3368,22 @@ TEST_SUITE("extension-BagReader") {
   }
 
   TEST_CASE("buffered read plugins reset between passes and discard interrupted playback") {
+    struct RestoreClock final {
+      ~RestoreClock() { Clock::use_system_clock(); }
+    } restore_clock;
+
     for (const auto* suffix : common_test::kBagSuffixes) {
       verify_reorder_plugin_resets_between_playback_loops(suffix);
 
       for (bool jump : {false, true}) {
         verify_reorder_plugin_resets_after_interruption(suffix, jump);
-        verify_reorder_plugin_skips_boundary_flush_after_interruption(suffix, jump);
+        verify_reorder_plugin_skips_boundary_flush_after_interruption(suffix, jump, false);
+      }
+    }
+
+    for (const auto* suffix : common_test::kSplitBagSuffixes) {
+      for (bool jump : {false, true}) {
+        verify_reorder_plugin_skips_boundary_flush_after_interruption(suffix, jump, true);
       }
     }
   }

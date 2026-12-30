@@ -489,6 +489,260 @@ TEST_SUITE("base-Clock") {
     loop.wait_for_quit();
   }
 
+  TEST_CASE("BagWriter and BagReader integrate bidirectionally with simulation Clock") {
+    ClockResetGuard reset_guard;
+    static constexpr uint64_t kStartNs = 10'000'000'000'000'000'000ULL;
+
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ClockTestBag bag(suffix);
+      const auto& bag_path = bag.path;
+
+      Clock::use_sim_clock(kStartNs, 1.0, true);
+      {
+        BagWriter::Config wcfg;
+        wcfg.sync_mode = true;
+        wcfg.start_timestamp = -1;
+        auto writer = BagWriter::create(bag_path, wcfg);
+        REQUIRE(writer != nullptr);
+
+        for (int idx = 0; idx < 3; ++idx) {
+          Frame frame;
+          frame.timestamp = -1;
+          frame.url = "intra://clock/bag_topic";
+          frame.ser_type = "Bytes";
+          frame.schema_type = SchemaType::kRaw;
+          frame.action_type = ActionType::kPublish;
+          const auto byte_val = static_cast<uint8_t>(idx + 1);
+          frame.data = Bytes::deep_copy(&byte_val, 1U);
+          REQUIRE_EQ(writer->push(std::move(frame)), idx * 60'000);
+
+          if (idx == 1) {
+            CHECK(Clock::set_now_ns(0U));
+          }
+
+          if (idx < 2) {
+            CHECK(Clock::advance_ns(60'000'000ULL));
+          }
+        }
+
+        writer->close();
+        CHECK_FALSE(writer->fail());
+      }
+
+      Clock::use_sim_clock(0U, 1.0, true);
+      {
+        std::atomic<int> received{0};
+        auto reader = BagReader::create(bag_path);
+        REQUIRE(reader != nullptr);
+        CHECK_EQ(reader->get_info().start_timestamp, static_cast<int64_t>(kStartNs / 1'000'000U));
+
+        reader->register_status_callback([&received](BagReader::Status status) {
+          if (status == BagReader::kPlaying && received.load(std::memory_order_acquire) == 2) {
+            CHECK(Clock::advance_ns(60'000'000ULL));
+          }
+        });
+        reader->register_output_callback([&received](const Frame& frame) {
+          if (frame.timestamp == 60'000) {
+            CHECK(Clock::set_now_ns(0U));
+          }
+
+          received.fetch_add(1, std::memory_order_release);
+        });
+        REQUIRE(reader->async_run());
+
+        BagReader::Config rcfg;
+        rcfg.rate = 1.0;
+        rcfg.times = 1;
+        rcfg.auto_quit = true;
+        reader->set_drive_clock(false);
+        reader->play(rcfg);
+
+        CHECK(common_test::wait_until([&received]() { return received.load(std::memory_order_acquire) == 1; }, 1s));
+        std::this_thread::sleep_for(25ms);
+        CHECK_EQ(received.load(std::memory_order_acquire), 1);
+
+        CHECK(Clock::advance_ns(60'000'000ULL));
+        CHECK(common_test::wait_until([&received]() { return received.load(std::memory_order_acquire) == 2; }, 1s));
+
+        CHECK_EQ(Clock::now_ns(), 0U);
+        reader->pause();
+        CHECK(common_test::wait_until([&reader]() { return reader->get_status() == BagReader::kPaused; }, 1s));
+        CHECK(Clock::advance_ns(60'000'000ULL));
+        CHECK_EQ(reader->get_timestamp(), 60);
+        CHECK(Clock::set_now_ns(0U));
+        CHECK_EQ(reader->get_timestamp(), 60);
+        CHECK_EQ(received.load(std::memory_order_acquire), 2);
+        reader->resume();
+        CHECK(common_test::wait_until([&received]() { return received.load(std::memory_order_acquire) == 3; }, 1s));
+        REQUIRE(reader->wait_for_quit(2000));
+      }
+
+      {
+        Clock::use_sim_clock(123U, 0.0, false);
+        auto reader = BagReader::create(bag_path);
+        REQUIRE(reader != nullptr);
+        reader->set_drive_clock(true);
+        REQUIRE(reader->async_run());
+        BagReader::Config cfg;
+        cfg.begin_time = std::numeric_limits<int64_t>::max();
+        cfg.auto_quit = true;
+        reader->play(cfg);
+        REQUIRE(reader->wait_for_quit(2000));
+        CHECK_FALSE(Clock::is_paused());
+        CHECK_EQ(Clock::now_ns(), 123U);
+      }
+
+      {
+        auto reader = BagReader::create(bag_path);
+        REQUIRE(reader != nullptr);
+        reader->set_drive_clock(true);
+        reader->register_status_callback([player = reader.get()](BagReader::Status status) {
+          if (status == BagReader::kPaused) {
+            player->pause_to_next();
+            player->resume();
+          } else if (status == BagReader::kPlaying) {
+            CHECK_FALSE(Clock::is_paused());
+          }
+        });
+        reader->register_output_callback([player = reader.get()](const Frame&) {
+          BagReader::Config next;
+          next.begin_time = 1000;
+          next.auto_pause = true;
+          next.auto_quit = true;
+          player->register_ready_callback([player]() { player->resume(); });
+          player->play(next);
+        });
+        REQUIRE(reader->async_run());
+        BagReader::Config cfg;
+        cfg.auto_pause = true;
+        reader->play(cfg);
+        REQUIRE(reader->wait_for_quit(2000));
+        CHECK(Clock::is_paused());
+      }
+
+      {
+        auto reader = BagReader::create(bag_path);
+        int frames = 0;
+        int pauses = 0;
+        reader->set_drive_clock(true);
+        reader->register_ready_callback([player = reader.get()]() { player->pause_to_next(); });
+        reader->register_status_callback([&pauses](BagReader::Status status) {
+          if (status == BagReader::kPaused) {
+            ++pauses;
+          }
+        });
+        reader->register_output_callback([player = reader.get(), &frames](const Frame&) {
+          CHECK_EQ(player->get_status(), BagReader::kPlaying);
+          CHECK_EQ(Clock::is_paused(), frames == 0);
+
+          if (++frames == 1) {
+            player->resume();
+          }
+        });
+        REQUIRE(reader->async_run());
+        BagReader::Config cfg;
+        cfg.auto_pause = true;
+        cfg.auto_quit = true;
+        reader->play(cfg);
+        REQUIRE(reader->wait_for_quit(2000));
+        CHECK_EQ(frames, 3);
+        CHECK_EQ(pauses, 1);
+        CHECK(Clock::is_paused());
+      }
+
+      Clock::use_system_clock();
+      {
+        MessageLoop app_loop;
+        app_loop.set_sim_lock(true);
+        REQUIRE(app_loop.async_run());
+
+        std::atomic<int> replayed{0};
+        std::atomic<int> driven_timer_ticks{0};
+        std::unique_ptr<Timer> app_timer;
+        auto reader = BagReader::create(bag_path);
+        REQUIRE(reader != nullptr);
+
+        reader->register_ready_callback([&app_loop, &app_timer, &driven_timer_ticks]() {
+          CHECK(Clock::is_paused());
+          CHECK_EQ(Clock::now_ns(), kStartNs);
+          app_timer = std::make_unique<Timer>(&app_loop, 50U, Timer::kInfinite, [&driven_timer_ticks]() {
+            driven_timer_ticks.fetch_add(1, std::memory_order_acq_rel);
+          });
+          app_timer->set_strict(true);
+          app_timer->start();
+        });
+        reader->register_status_callback(
+            [](BagReader::Status status) { CHECK_EQ(Clock::is_paused(), status == BagReader::kStopped); });
+        reader->register_output_callback(
+            [&replayed](const Frame&) { replayed.fetch_add(1, std::memory_order_acq_rel); });
+        REQUIRE(reader->async_run());
+
+        BagReader::Config dcfg;
+        dcfg.rate = 4.0;
+        dcfg.end_time = std::numeric_limits<int64_t>::max();
+        dcfg.times = 1;
+        dcfg.auto_quit = true;
+        reader->set_drive_clock(true);
+        reader->play(dcfg);
+        REQUIRE(reader->wait_for_quit(2000));
+
+        CHECK_EQ(replayed.load(std::memory_order_acquire), 3);
+        CHECK_EQ(Clock::get_mode(), Clock::kSim);
+        CHECK_GE(Clock::now_ns(), kStartNs + 120'000'000ULL);
+        CHECK(common_test::wait_until(
+            [&driven_timer_ticks]() { return driven_timer_ticks.load(std::memory_order_acquire) >= 2; }, 1s));
+
+        if (app_timer) {
+          app_timer->stop();
+          app_timer.reset();
+        }
+
+        app_loop.quit();
+        app_loop.wait_for_quit();
+      }
+
+      for (const auto start : {BagWriter::Config::kEpochStart, int64_t{5000}}) {
+        ClockTestBag empty(suffix);
+        BagWriter::Config config;
+        config.start_timestamp = start;
+        auto writer = BagWriter::create(empty.path, config);
+        REQUIRE(writer != nullptr);
+        writer->close();
+        writer.reset();
+        auto reader = BagReader::create(empty.path);
+        REQUIRE(reader != nullptr);
+        CHECK(reader->has_start_timestamp());
+        CHECK_EQ(reader->get_info().start_timestamp, start == BagWriter::Config::kEpochStart ? 0 : start);
+        CHECK_EQ(reader->get_info().message_count, 0);
+        CHECK_EQ(reader->get_info().blank_duration, 0);
+        CHECK_EQ(reader->get_info().total_duration, 0);
+      }
+    }
+
+    static constexpr uint64_t kMaxNs = std::numeric_limits<uint64_t>::max();
+    Clock::use_sim_clock(kMaxNs, 0.0, true);
+    ClockTestBag last_ms(".vcap");
+    BagWriter::Config config;
+    config.sync_mode = true;
+    auto writer = BagWriter::create(last_ms.path, config);
+    REQUIRE(writer != nullptr);
+
+    Frame frame;
+    frame.url = "intra://clock/bag_topic";
+    frame.action_type = ActionType::kPublish;
+    frame.data = Bytes::from_string("last");
+    frame.timestamp = kMaxNs / 1000U % 1000U;
+    CHECK_EQ(writer->push(frame), frame.timestamp);
+    ++frame.timestamp;
+    CHECK_LT(writer->push(frame), 0);
+    writer->close();
+
+    auto reader = BagReader::create(last_ms.path);
+    REQUIRE(reader != nullptr);
+    CHECK_EQ(reader->get_info().start_timestamp, static_cast<int64_t>(kMaxNs / 1'000'000U));
+    CHECK_EQ(reader->get_info().message_count, 1);
+  }
+
 #ifdef VLINK_ENABLE_LAUNCHER
   TEST_CASE("LauncherScheduler event timers, wheel timers and routines follow simulation Clock") {
     ClockResetGuard reset_guard;

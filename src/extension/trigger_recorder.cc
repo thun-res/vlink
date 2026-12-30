@@ -44,6 +44,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
@@ -71,9 +72,11 @@ struct TriggerRecorder::UrlBuffer final {
 
   std::mutex mtx;
   std::deque<Entry> ring;
+  uint64_t clock_epoch{0U};
   std::atomic<int64_t> bytes{0};
   int64_t pre_us{0};
   int64_t post_us{0};
+  int64_t window_begin_us{INT64_MAX};
   std::atomic<int64_t> retention_us{0};
   int64_t max_packet_size{0};
   int64_t max_size{0};
@@ -88,11 +91,40 @@ struct TriggerRecorder::UrlBuffer final {
   bool getter_semantics{false};
 
   std::shared_ptr<RawSub> sub;
+
+  int64_t evict_expired(std::atomic<int64_t>& global_bytes);
 };
+
+int64_t TriggerRecorder::UrlBuffer::evict_expired(std::atomic<int64_t>& global_bytes) {
+  uint64_t epoch = 0U;
+  const auto now = static_cast<int64_t>(Clock::sample_now_ns(epoch) / 1000ULL);
+  const int64_t horizon = std::min(now - retention_us.load(std::memory_order_relaxed), window_begin_us);
+  int64_t expired_bytes = 0;
+
+  if VUNLIKELY (clock_epoch != epoch) {
+    clock_epoch = epoch;
+    expired_bytes = bytes.load(std::memory_order_relaxed);
+    ring.clear();
+  } else {
+    while (!ring.empty() && ring.front().capture_ts_us < horizon) {
+      expired_bytes += static_cast<int64_t>(ring.front().payload->size());
+      ring.pop_front();
+    }
+  }
+
+  if (expired_bytes > 0) {
+    bytes.fetch_sub(expired_bytes, std::memory_order_relaxed);
+    global_bytes.fetch_sub(expired_bytes, std::memory_order_relaxed);
+  }
+
+  return now;
+}
 
 // TriggerRecorder::DumpJob
 struct TriggerRecorder::DumpJob final {
+  uint64_t clock_epoch{0U};
   int64_t trigger_ts{0};
+  int64_t wall_trigger_us{0};
   TriggerParams params;
   std::string path;
   std::vector<std::shared_ptr<UrlBuffer>> frozen_buffers;
@@ -103,10 +135,10 @@ struct TriggerRecorder::DumpJob final {
 struct TriggerRecorder::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   Config config;
   RawSubFactory raw_sub_factory;
-  ElapsedTimer capture_timer{ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro};
 
   std::atomic<int64_t> max_post_all_us{0};
   std::atomic<int64_t> global_bytes{0};
+  std::atomic<uint64_t> sweep_epoch{0U};
   std::atomic_bool cache_overflow_warned{false};
   std::atomic_bool dumping{false};
   std::atomic_bool writing{false};
@@ -128,6 +160,7 @@ struct TriggerRecorder::Impl final {  // NOLINT(clang-analyzer-optin.performance
 // TriggerRecorder
 TriggerRecorder::TriggerRecorder(const Config& config, RawSubFactory&& factory) : impl_(std::make_unique<Impl>()) {
   set_name("TriggerRecorder");
+  set_sim_lock(true);
 
   impl_->config = config;
   impl_->raw_sub_factory = std::move(factory);
@@ -248,7 +281,9 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file, C
   {
     std::shared_lock map_lock(impl_->url_buffer_mtx);
     job->frozen_buffers.reserve(impl_->url_buffer_map.size());
-    job->trigger_ts = impl_->capture_timer.get();
+    job->trigger_ts = static_cast<int64_t>(Clock::sample_now_ns(job->clock_epoch) / 1000ULL);
+    job->wall_trigger_us = static_cast<int64_t>(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro));
+
     for (const auto& entry : impl_->url_buffer_map) {
       if (entry.second->disabled) {
         continue;
@@ -263,12 +298,16 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file, C
         continue;
       }
 
-      entry.second->frozen = true;
-      job->frozen_buffers.push_back(entry.second);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-
+      const int64_t pre =
+          request.pre_ms >= 0 ? std::min(request.pre_ms * 1000, entry.second->pre_us) : entry.second->pre_us;
       const int64_t post =
           request.post_ms >= 0 ? std::min(request.post_ms * 1000, entry.second->post_us) : entry.second->post_us;
       max_post = std::max(max_post, post);
+
+      std::lock_guard ring_lock(entry.second->mtx);
+      entry.second->frozen = true;
+      entry.second->window_begin_us = job->trigger_ts - pre;
+      job->frozen_buffers.push_back(entry.second);
     }
 
     impl_->active_dump_job = job;
@@ -348,7 +387,6 @@ void TriggerRecorder::on_begin() {
       }
     }
 
-    impl_->capture_timer.start();
     impl_->cache_overflow_warned.store(false, std::memory_order_relaxed);
 
     if VUNLIKELY (!impl_->sweep_timer.attach(this)) {
@@ -477,40 +515,19 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
   const int64_t max_cache_size = impl_->config.max_cache_size;
   const bool drop_newest = impl_->config.overflow == kDropNewest;
 
-  auto evict_expired = [this, &url_buffer](int64_t capture_ts) -> int64_t {
-    const int64_t horizon = capture_ts - url_buffer.retention_us.load(std::memory_order_relaxed);
-    int64_t url_bytes = url_buffer.bytes.load(std::memory_order_relaxed);
-    int64_t expired_bytes = 0;
+  bool maybe_full =
+      drop_newest && max_size > 0 && url_buffer.bytes.load(std::memory_order_relaxed) > max_size - incoming;
 
-    while (!url_buffer.ring.empty() && url_buffer.ring.front().capture_ts_us < horizon) {
-      const auto size = static_cast<int64_t>(url_buffer.ring.front().payload->size());
-      url_bytes -= size;
-      expired_bytes += size;
-      url_buffer.ring.pop_front();
-    }
+  if (max_cache_size > 0) {
+    const int64_t global = impl_->global_bytes.load(std::memory_order_relaxed);
+    const int64_t limit = max_cache_size - incoming;
 
-    if (expired_bytes > 0) {
-      url_buffer.bytes.store(url_bytes, std::memory_order_relaxed);
-      impl_->global_bytes.fetch_sub(expired_bytes, std::memory_order_relaxed);
-    }
+    if VUNLIKELY (global > limit) {
+      if (impl_->sweep_epoch.load(std::memory_order_acquire) != Clock::get_epoch()) {
+        sweep_evict();
+      }
 
-    return url_bytes;
-  };
-
-  bool maybe_full = false;
-
-  if (drop_newest) {
-    if (max_size > 0 && url_buffer.bytes.load(std::memory_order_relaxed) > max_size - incoming) {
-      maybe_full = true;
-    } else if (max_cache_size > 0 && impl_->global_bytes.load(std::memory_order_relaxed) > max_cache_size - incoming) {
-      maybe_full = true;
-    }
-  } else if (max_cache_size > 0) {
-    const int64_t global_hint = impl_->global_bytes.load(std::memory_order_relaxed);
-    const int64_t global_limit = max_cache_size - incoming;
-
-    if (global_hint > global_limit && global_hint - url_buffer.bytes.load(std::memory_order_relaxed) > global_limit) {
-      maybe_full = true;
+      maybe_full = drop_newest || global - url_buffer.bytes.load(std::memory_order_relaxed) > limit;
     }
   }
 
@@ -526,7 +543,8 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
         return;
       }
 
-      const int64_t url_bytes = evict_expired(impl_->capture_timer.get());
+      url_buffer.evict_expired(impl_->global_bytes);
+      const int64_t url_bytes = url_buffer.bytes.load(std::memory_order_relaxed);
 
       if (drop_newest && max_size > 0 && url_bytes > max_size - incoming) {
         return;
@@ -573,8 +591,8 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
       return;
     }
 
-    const int64_t capture_ts = impl_->capture_timer.get();
-    const int64_t url_bytes = evict_expired(capture_ts);
+    const int64_t capture_ts = url_buffer.evict_expired(impl_->global_bytes);
+    const int64_t url_bytes = url_buffer.bytes.load(std::memory_order_relaxed);
 
     const size_t evictable_count = url_buffer.ring.size();
     size_t evict_count = 0;
@@ -867,31 +885,15 @@ void TriggerRecorder::handle_discovery(const std::vector<DiscoveryViewer::Info>&
 }
 
 void TriggerRecorder::sweep_evict() {
-  const int64_t now = impl_->capture_timer.get();
-
+  const auto epoch = Clock::get_epoch();
   std::shared_lock lock(impl_->url_buffer_mtx);
 
   for (const auto& entry : impl_->url_buffer_map) {
-    UrlBuffer* url_buffer = entry.second.get();
-
-    std::lock_guard ring_lock(url_buffer->mtx);
-
-    const int64_t horizon = now - url_buffer->retention_us.load(std::memory_order_relaxed);
-    int64_t url_bytes = url_buffer->bytes.load(std::memory_order_relaxed);
-    int64_t expired_bytes = 0;
-
-    while (!url_buffer->ring.empty() && url_buffer->ring.front().capture_ts_us < horizon) {
-      const auto size = static_cast<int64_t>(url_buffer->ring.front().payload->size());
-      url_bytes -= size;
-      expired_bytes += size;
-      url_buffer->ring.pop_front();
-    }
-
-    if (expired_bytes > 0) {
-      url_buffer->bytes.store(url_bytes, std::memory_order_relaxed);
-      impl_->global_bytes.fetch_sub(expired_bytes, std::memory_order_relaxed);
-    }
+    std::lock_guard ring_lock(entry.second->mtx);
+    entry.second->evict_expired(impl_->global_bytes);
   }
+
+  impl_->sweep_epoch.store(epoch, std::memory_order_release);
 }
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
@@ -910,6 +912,7 @@ void TriggerRecorder::finish_dump_locked(DumpJob& job) {
   for (const auto& url_buffer : job.frozen_buffers) {
     std::lock_guard ring_lock(url_buffer->mtx);
     url_buffer->frozen = false;
+    url_buffer->window_begin_us = INT64_MAX;
 
     const int64_t url_bytes = url_buffer->bytes.load(std::memory_order_relaxed);
 
@@ -972,11 +975,8 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   const auto& path = job.path;
   auto* trigger_plugin = impl_->trigger_plugin.get();
   const int64_t trigger_ts = job.trigger_ts;
-  const int64_t dump_start = impl_->capture_timer.get();
-  const int64_t wall_offset_us =
-      static_cast<int64_t>(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro)) - dump_start;
+  const uint64_t dump_steady_start_ns = Clock::steady_now_ns();
 
-  const int64_t trigger_pre_us = params.pre_ms >= 0 ? params.pre_ms * 1000 : -1;
   const int64_t trigger_post_us = params.post_ms >= 0 ? params.post_ms * 1000 : -1;
 
   std::vector<StreamSlice> streams;
@@ -1006,15 +1006,19 @@ void TriggerRecorder::do_dump(DumpJob& job) {
 
     url_buffer->last_lost = current_lost;
 
-    const int64_t pre = trigger_pre_us >= 0 ? std::min(trigger_pre_us, url_buffer->pre_us) : url_buffer->pre_us;
     const int64_t post = trigger_post_us >= 0 ? std::min(trigger_post_us, url_buffer->post_us) : url_buffer->post_us;
 
-    const int64_t window_begin = trigger_ts - pre;
+    const int64_t window_begin = std::exchange(url_buffer->window_begin_us, INT64_MAX);
     const int64_t window_end = trigger_ts + post;
 
-    auto first = std::lower_bound(
-        url_buffer->ring.begin(), url_buffer->ring.end(), window_begin,
-        [](const UrlBuffer::Entry& entry, int64_t timestamp) { return entry.capture_ts_us < timestamp; });
+    auto first = url_buffer->ring.end();
+
+    if (url_buffer->clock_epoch == job.clock_epoch) {
+      first = std::lower_bound(
+          url_buffer->ring.begin(), url_buffer->ring.end(), window_begin,
+          [](const UrlBuffer::Entry& entry, int64_t timestamp) { return entry.capture_ts_us < timestamp; });
+    }
+
     auto last = std::upper_bound(
         first, url_buffer->ring.end(), window_end,
         [](int64_t timestamp, const UrlBuffer::Entry& entry) { return timestamp < entry.capture_ts_us; });
@@ -1024,7 +1028,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     losses.push_back(LossInfo{url_buffer.get(), loss});
 
     if (capture) {
-      capture->pre_ms = pre / 1000;
+      capture->pre_ms = (trigger_ts - window_begin) / 1000;
       capture->post_ms = post / 1000;
       capture->frame_count = static_cast<int64_t>(count);
     }
@@ -1058,6 +1062,13 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   }
   // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
+  const bool simulated = Clock::get_mode() != Clock::kSystem;
+
+  if VUNLIKELY (job.clock_epoch != Clock::get_epoch()) {
+    notify_dump_failed(job, "clock changed during capture");
+    return;
+  }
+
   if (trigger_plugin) {
     TriggerPluginInterface::TriggerContext context;
     context.reason = params.reason;
@@ -1065,7 +1076,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     context.out_file = params.out_file;
     context.pre_ms = params.pre_ms;
     context.post_ms = params.post_ms;
-    context.trigger_timestamp = wall_offset_us + trigger_ts;
+    context.trigger_timestamp = job.wall_trigger_us;
 
     trigger_plugin->on_trigger(context);
   }
@@ -1131,7 +1142,9 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   writer_config.tag_name = params.reason;
   writer_config.sync_mode = true;
   writer_config.optimize_on_exit = true;
-  writer_config.start_timestamp = (wall_offset_us + min_capture) / 1000;
+
+  const int64_t start_timestamp = (simulated ? min_capture : job.wall_trigger_us - (trigger_ts - min_capture)) / 1000;
+  writer_config.start_timestamp = start_timestamp == 0 ? BagWriter::Config::kEpochStart : start_timestamp;
 
   std::shared_ptr<BagWriter> writer;
 
@@ -1167,7 +1180,7 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   if (trigger_plugin) {
     dump_context.reason = params.reason;
     dump_context.path = path;
-    dump_context.start_timestamp = writer_config.start_timestamp;
+    dump_context.start_timestamp = start_timestamp;
     dump_context.url_count = static_cast<int64_t>(losses.size());
     trigger_plugin->on_dump_started(dump_context);
   }
@@ -1291,8 +1304,8 @@ void TriggerRecorder::do_dump(DumpJob& job) {
     result.frame_count = static_cast<int64_t>(snapshot_frame_count);
     result.byte_count = byte_count;
     result.url_count = static_cast<int64_t>(losses.size());
-    result.start_timestamp = writer_config.start_timestamp;
-    result.duration_us = impl_->capture_timer.get() - dump_start;
+    result.start_timestamp = start_timestamp;
+    result.duration_us = static_cast<int64_t>((Clock::steady_now_ns() - dump_steady_start_ns) / 1000ULL);
     result.success = true;
 
     trigger_plugin->on_dump_finished(result);

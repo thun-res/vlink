@@ -285,7 +285,7 @@ class VLINK_EXPORT VDBReader final : public BagReader {
 
   void do_stop();
 
-  void do_pause();
+  void do_pause(int64_t remain_us = 0);
 
   bool prepare_file(void* file);
 

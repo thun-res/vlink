@@ -41,13 +41,13 @@
 
 #endif
 
+#include <vlink/base/clock.h>
 #include <vlink/base/helpers.h>
 #include <vlink/extension/bag_plugin_interface.h>
 #include <vlink/extension/bag_reader.h>
 #include <vlink/extension/bag_writer.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -70,9 +70,7 @@ static constexpr int64_t kMaxSliceCount = 100000;
 static constexpr int64_t kWriterTimestampMarginUs = 100000;
 static constexpr int64_t kMaxPlaybackTimeMs = (std::numeric_limits<int64_t>::max() - kWriterTimestampMarginUs) / 1000;
 static constexpr int64_t kMaxPluginTimestampUs = kMaxPlaybackTimeMs * 1000;
-static constexpr int64_t kMaxVcapStartTimestampMs = std::numeric_limits<int64_t>::max() / 1000000;
-static constexpr int64_t kMaxVcapOutputTimestampMs =
-    (std::numeric_limits<int64_t>::max() - kWriterTimestampMarginUs * 1000) / 1000000;
+static constexpr int64_t kMaxVcapStartTimestampMs = std::numeric_limits<uint64_t>::max() / 1000000;
 
 struct QualityStats final {
   int64_t last_timestamp_us{-1};
@@ -492,7 +490,7 @@ bool collect_protected_input_paths(const vlink::parse::SliceOptions& opt,
   return true;
 }
 
-static bool load_segments_from_file(const std::string& path, int64_t bag_start_ts,
+static bool load_segments_from_file(const std::string& path, const vlink::BagReader& reader,
                                     std::vector<vlink::parse::SegmentDef>& segments) {
   std::ifstream seg_file(vlink::parse::utf8_to_path(path));
 
@@ -525,6 +523,12 @@ static bool load_segments_from_file(const std::string& path, int64_t bag_start_t
       seg.name = entry.value("name", "");
 
       if (entry.contains("epoch_begin_ms")) {
+        if VUNLIKELY (!reader.has_start_timestamp()) {
+          std::cerr << "Epoch segments require a valid recording start timestamp." << std::endl;
+          return false;
+        }
+
+        const auto bag_start_ts = reader.get_info().start_timestamp;
         int64_t epoch_begin_ms = 0;
         int64_t epoch_end_ms = 0;
 
@@ -859,6 +863,7 @@ static int run_quality_only_scan(const vlink::parse::SliceOptions& opt, const st
     std::cout << "Scanning for quality stats..." << std::endl;
   }
 
+  player->set_drive_clock(false);
   player->play(play_config);
 
   try {
@@ -999,7 +1004,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
   std::vector<vlink::parse::SegmentDef> segments;
 
   if (!opt.segments_file.empty()) {
-    if VUNLIKELY (!load_segments_from_file(opt.segments_file, player->get_info().start_timestamp, segments)) {
+    if VUNLIKELY (!load_segments_from_file(opt.segments_file, *player, segments)) {
       return -1;
     }
   } else if (!opt.event_expr.empty()) {
@@ -1173,6 +1178,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
       scan_config.filter_urls = slice_selection.urls;
     }
 
+    scan_player->set_drive_clock(false);
     scan_player->play(scan_config);
 
     try {
@@ -1371,6 +1377,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
         scan_config.filter_urls = slice_selection.urls;
       }
 
+      player->set_drive_clock(false);
       player->play(scan_config);
 
       try {
@@ -1449,19 +1456,9 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     return -1;
   }
 
-  int64_t output_start_timestamp = player->get_info().start_timestamp;
-
-  if (output_start_timestamp == 0) {
-    output_start_timestamp = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now())
-                                 .time_since_epoch()
-                                 .count();
-
-    if VUNLIKELY (output_start_timestamp <= 0) {
-      std::cerr << "Failed to establish a valid slice output start timestamp." << std::endl;
-      return -1;
-    }
-  }
-
+  const int64_t output_start_timestamp = player->has_start_timestamp()
+                                             ? player->get_info().start_timestamp
+                                             : static_cast<int64_t>(vlink::Clock::system_now_ns() / 1'000'000ULL);
   const int64_t max_segment_begin = segments.back().begin_ms;
   const int64_t max_segment_end = segments.back().end_ms;
   const bool vcap_output = output_suffix == ".vcap";
@@ -1471,8 +1468,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     return -1;
   }
 
-  if VUNLIKELY (vcap_output && (output_start_timestamp > kMaxVcapOutputTimestampMs ||
-                                max_segment_end > kMaxVcapOutputTimestampMs - output_start_timestamp)) {
+  if VUNLIKELY (vcap_output && max_segment_end - 1 > kMaxVcapStartTimestampMs - output_start_timestamp) {
     std::cerr << "VCAP output timestamp is outside the supported range." << std::endl;
     return -1;
   }
@@ -1701,7 +1697,8 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     config.wal_mode = opt.wal_mode;
     config.cache_size = vlink::parse::cache_size_to_bytes(opt.cache_size);
     config.begin_time = stats.begin_time_ms;
-    config.start_timestamp = output_start_timestamp + stats.begin_time_ms;
+    const auto start_timestamp = output_start_timestamp + stats.begin_time_ms;
+    config.start_timestamp = start_timestamp == 0 ? vlink::BagWriter::Config::kEpochStart : start_timestamp;
     config.sync_mode = true;
     config.optimize_on_exit = true;
     config.enable_chunk_crc = opt.enable_chunk_crc;
@@ -1965,6 +1962,7 @@ int start_slice(const vlink::parse::SliceOptions& opt) {
     play_config.filter_urls = slice_selection.urls;
   }
 
+  player->set_drive_clock(false);
   player->play(play_config);
 
   try {
