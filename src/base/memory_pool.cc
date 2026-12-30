@@ -32,6 +32,7 @@
 #include <exception>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -53,7 +54,11 @@
 #define VLINK_MEMORY_POOL_NOINLINE
 #endif
 
+#ifdef VLINK_LIBRARY_STATIC
+#define MEMORY_POOL_NEVER_DELETE 1
+#else
 #define MEMORY_POOL_NEVER_DELETE 0
+#endif
 
 #define MEMORY_POOL_LOG(format, ...)                \
   do {                                              \
@@ -448,6 +453,15 @@ static constexpr bool default_tier_table_well_formed() noexcept {
 static_assert(default_tier_table_well_formed(),
               "MemoryPool: kDefaultTierTable contains a malformed row "
               "(undersized tier or non-monotonic max_size)");
+
+#if !MEMORY_POOL_NEVER_DELETE
+static std::optional<MemoryPool>& global_pool_storage() noexcept {
+  static std::optional<MemoryPool> storage;
+  return storage;
+}
+
+[[maybe_unused]] static const auto& global_pool_lifetime = global_pool_storage();
+#endif
 
 static std::atomic<MemoryPool*> fast_global_pool{nullptr};
 
@@ -1465,8 +1479,8 @@ VLINK_MEMORY_POOL_NOINLINE static MemoryPool& init_global_instance(bool use_env_
 
   return *instance;
 #else
-  static MemoryPool instance(use_env_level ? MemoryPool::get_default_config()
-                                           : create_memory_config(kDefaultMemoryLevel, false));
+  static auto& instance = global_pool_storage().emplace(
+      use_env_level ? MemoryPool::get_default_config() : create_memory_config(kDefaultMemoryLevel, false));
 
   fast_global_pool.store(&instance, std::memory_order_release);
 
