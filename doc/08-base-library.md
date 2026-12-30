@@ -27,6 +27,7 @@ VLink 的 `base` 基础库是一套轻量、高性能、无第三方强制依赖
 | CPU 利用率测量 | `CpuProfiler` | `base/cpu_profiler.h` | [8.14](#-814-cpu-利用率测量) |
 | 唯一标识/随机 token | `Uuid` | `base/uuid.h` | [8.15](#-815-uuid-唯一标识) |
 | 协程化异步流程（C++20） | `Coroutine`（`vlink::Co`） | `base/coroutine.h` | [8.16](#-816-coroutine-协程) |
+| 多路消息时间戳滑窗对齐 | `TimeSynchronizer` | `base/time_synchronizer.h` | [8.17](#-817-timesynchronizer-多路消息时间对齐) |
 
 ---
 
@@ -1190,6 +1191,76 @@ vlink::Co::Task<void> orchestrate(vlink::MessageLoop& loop) {
 `Co::exec(loop, config, callback, token)` 按值持有配置和回调，令牌可省略。延时属于当前轮次，执行前取消会跳过回调。调度超时从约定延时结束后起算。
 
 协程内异常沿 `co_await` 链向外传播，`co_spawn` 在顶层捕获并记日志。完成回调运行在任务实际完成的线程。
+
+---
+
+## ⏱️ 8.17 TimeSynchronizer 多路消息时间对齐
+
+`vlink::TimeSynchronizer<MsgsT...>` 按纳秒时间戳对两路或多路异步消息流执行滑窗配对，并将对齐后的消息元组投递给回调。核心匹配状态机位于非模板基类 `TimeSynchronizerBase`，不依赖具体传输后端：既可离线对齐内存数据流或回放帧，也可经 `bind()` 直接挂载多路 `Subscriber` / `Getter`。Python 侧同步提供动态路数的 `vlink.TimeSynchronizer` 与 `vlink.TimeSyncPolicy`。
+
+### 8.17.1 对齐策略与低拷贝保留
+
+| 策略 | 枚举值 | 行为 |
+| --- | --- | --- |
+| 精确时间 | `TimeSynchronizerBase::kPolicyExact` | 所有通道存在完全相等的时间戳时输出元组，并自动裁剪早于匹配点的未配对旧帧 |
+| 近似滑窗 | `TimeSynchronizerBase::kPolicyApproximate`（默认） | 以各通道最晚队头为支点（pivot），在候选窗口内求跨度 `max_ts - min_ts` 最小且满足 `max_interval_ns`（`0` 表示不限制）的无重用元组 |
+
+各通道预分配消息槽位，按所有权复用缓冲区。
+
+- **`std::shared_ptr<T>`**：拥有型对象直接保留或移动共享指针；若内部为借用外部缓冲区的零拷贝消息（如反序列化产生的 `!is_owner()` 视图），则经 `MemoryResource` 克隆为独立拥有载荷，消费或淘汰后立即 `reset()` 释放引用。
+- **`zerocopy::FastBuffer`**：左值通过 `shallow_copy()` 保留底层共享控制块/设备引用而不复制载荷，右值通过 `move_copy()` 转移引用；出队或淘汰后立即 `clear()` 归还 `FastBufferPool` 槽位。
+- **其余借用型 `VLINK_ZEROCOPY_TYPE` 容器与 `Bytes`**：拥有型右值直接转移底层缓冲区（`move_copy()` / 移动赋值）；借用视图或左值复制进滑窗槽位并保留已分配容量，后续帧原地复用内存而不重复调用分配器。
+
+调用单参数 `push<I>(msg)` 且未对该通道设置 `set_timestamp_extractor<I>()` 时，编译期按以下优先级提取纳秒时间戳：解包非空 `std::shared_ptr` → `Frame::timestamp` 与 `zerocopy::ProxyData::timestamp()`（微秒自动换算为纳秒，负值拒绝）→ `msg.header.time_meas`（为 `0` 时回退至 `msg.header.time_pub`）→ `msg.header.timestamp` → `msg.timestamp` 成员 → `msg.timestamp()` 方法（有符号负值一律拒绝）。无内置时间戳字段的类型（如 `Bytes`）可使用双参数 `push<I>(timestamp_ns, msg)` 或注册提取器。
+
+Python 的自动提取、显式传参和自定义提取器均使用无符号 64 位纳秒整数。布尔值和非整数触发 `TypeError`，负数或超出范围的整数触发 `ValueError`。
+
+### 8.17.2 核心接口与示例
+
+| 方法 | 语义 |
+| --- | --- |
+| `set_callback(cb)` | 注册或替换对齐回调 `void(const MsgsT&...)` |
+| `set_timestamp_extractor<I>(fn)` | 为通道 `I` 注册自定义纳秒时间戳提取函数 |
+| `set_inter_message_lower_bound(ch, ns)` | 设置通道最小采样周期提示；当 `ns >= 2 * (pivot_ts - last_ts)` 时无需等待下一帧确认即可立即输出 |
+| `push<I>(msg)` / `push<I>(ts_ns, msg)` | 向通道 `I` 推入消息并触发匹配检查 |
+| `bind(sub0, sub1, ...)` | 依次调用各订阅对象的 `listen()` 接入对应通道 |
+| `flush()` | 在 `kPolicyApproximate` 下不等待未来帧，排空当前满足 `max_interval_ns` 的待定元组，返回本次触发组数 |
+| `clear()` | 清空所有通道缓存并释放槽位持有的缓冲区 |
+| `get_stats()` / `reset_stats()` | 读取或清零累计 `matched` 与 `dropped` 计数 |
+
+```cpp
+#include <vlink/base/time_synchronizer.h>
+#include <vlink/vlink.h>
+#include <vlink/zerocopy/camera_frame.h>
+#include <vlink/zerocopy/point_cloud.h>
+
+vlink::Subscriber<vlink::zerocopy::CameraFrame> camera("shm://sensor/camera");
+vlink::Subscriber<vlink::zerocopy::PointCloud> lidar("shm://sensor/lidar");
+
+vlink::TimeSynchronizer<vlink::zerocopy::CameraFrame, vlink::zerocopy::PointCloud> sync(
+    32U, 15'000'000ULL, [](const auto& frame, const auto& cloud) { fuse(frame, cloud); });
+sync.bind(camera, lidar);
+```
+
+Python 动态路数用法（拥有型零拷贝容器按对象引用保留，不复制载荷）：
+
+```python
+import vlink
+
+sync = vlink.TimeSynchronizer(
+    3,
+    queue_size=32,
+    max_interval_ns=15_000_000,
+    policy=vlink.TimeSyncPolicy.Approximate,
+    callback=lambda cam, lidar, imu: fuse(cam, lidar, imu),
+)
+sync.push(0, cam_frame)
+sync.push(1, point_cloud)
+sync.push(2, 100_000_000, imu_bytes)
+sync.flush()
+```
+
+边界条件：所有公开方法线程安全，载荷拷贝与用户回调均在内部自旋锁外执行，回调内可安全重入查询 `get_stats()`。`bind()` 在所有通道注册成功后启用回调。析构会等待在途的订阅回调结束，可先于上游 `Subscriber` 销毁同步器，须在回调外销毁。未绑定同一单线程 `MessageLoop` 的多路订阅并发到达时，回调在补齐元组的调用线程上执行；若业务要求回调严格串行，可将各 `Subscriber` 统一 `attach()` 到同一 `MessageLoop`。完整示例见 [`examples/base/time_synchronizer/`](../examples/base/time_synchronizer/)。
 
 ---
 
