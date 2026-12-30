@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/condition_variable.h"
 #include "./base/logger.h"
 #include "./base/memory_pool.h"
@@ -40,6 +41,13 @@
 #include "./private/unordered_dense.h"
 
 namespace vlink {
+
+static bool stale_tick(uint64_t elapsed_ns, uint64_t interval_ns) noexcept {
+  static constexpr uint64_t kMaxTimeoutNs = static_cast<uint64_t>(UINT32_MAX) * 1'000'000ULL;
+  static constexpr uint64_t kStaleTickResetIntervals = 10U;
+  return elapsed_ns > interval_ns * (kStaleTickResetIntervals + 1U) &&
+         (elapsed_ns > kMaxTimeoutNs || !Clock::is_sim_active());
+}
 
 // WheelTimerHandler
 struct WheelTimerHandler final {
@@ -73,13 +81,15 @@ struct WheelTimer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
 #endif
 
   uint32_t current_slot{0};
+  uint64_t tick_ns{0U};
+  uint64_t clock_epoch{0U};
 
   std::thread worker_thread;
   static thread_local const Impl* current_worker_;
 
   std::mutex mtx;
   std::mutex lifecycle_mtx;
-  ConditionVariable cv;
+  ConditionVariableAny cv;
 
   DenseMap<WheelTimer::Key, std::pair<uint32_t, Slot::iterator>> timer_index;
 };
@@ -128,6 +138,7 @@ void WheelTimer::start() {
 
   {
     std::lock_guard lock(impl_->mtx);
+    impl_->tick_ns = Clock::sample_now_ns(impl_->clock_epoch);
     impl_->stop_flag.store(false, std::memory_order_release);
     impl_->is_running.store(true, std::memory_order_release);
   }
@@ -184,7 +195,9 @@ void WheelTimer::pause() {
 
 void WheelTimer::resume() {
   std::unique_lock lock(impl_->mtx);
-  impl_->paused_flag.store(false, std::memory_order_release);
+  if (impl_->paused_flag.exchange(false, std::memory_order_acq_rel)) {
+    impl_->tick_ns = Clock::sample_now_ns(impl_->clock_epoch);
+  }
 
   lock.unlock();
 
@@ -208,16 +221,36 @@ WheelTimer::Key WheelTimer::add(uint32_t timeout_ms, Callback&& callback, uint32
 
   std::lock_guard lock(impl_->mtx);
 
-  uint32_t interval = impl_->interval_ms;
-  uint32_t slots = impl_->slots;
-  uint32_t current_slot = impl_->current_slot;
+  const uint32_t slots = impl_->slots;
+  const uint64_t interval_ns = static_cast<uint64_t>(impl_->interval_ms) * 1'000'000ULL;
+  uint64_t delay_ns = static_cast<uint64_t>(timeout_ms) * 1'000'000ULL;
 
-  uint64_t ticks = (static_cast<uint64_t>(timeout_ms) + interval - 1) / interval;
+  if (is_running() && !impl_->paused_flag.load(std::memory_order_relaxed)) {
+    uint64_t epoch = 0U;
+    uint64_t epoch_start_ns = 0U;
+    const uint64_t now_ns = Clock::sample_now_ns(epoch, &epoch_start_ns);
 
-  if VUNLIKELY (ticks == 0) {
-    ticks = 1;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if VUNLIKELY (epoch != impl_->clock_epoch) {
+      impl_->clock_epoch = epoch;
+      impl_->tick_ns = epoch_start_ns;
+    }
+
+    if (now_ns > impl_->tick_ns) {
+      uint64_t elapsed_ns = now_ns - impl_->tick_ns;
+
+      if VUNLIKELY (stale_tick(elapsed_ns, interval_ns)) {
+        elapsed_ns = 0U;
+        impl_->tick_ns = now_ns;
+      } else if (impl_->timer_index.empty()) {
+        elapsed_ns %= interval_ns;
+        impl_->tick_ns = now_ns - elapsed_ns;
+      }
+
+      delay_ns += elapsed_ns;
+    }
   }
 
+  const uint64_t ticks = (delay_ns - 1U) / interval_ns;
   uint64_t max_rounds = std::numeric_limits<uint32_t>::max();
   uint64_t rounds64 = ticks / slots;
 
@@ -228,7 +261,7 @@ WheelTimer::Key WheelTimer::add(uint32_t timeout_ms, Callback&& callback, uint32
 
   auto ticks_mod = static_cast<uint32_t>(ticks % slots);
   auto rounds = static_cast<uint32_t>(rounds64);
-  uint32_t slot = (current_slot + ticks_mod) % slots;
+  uint32_t slot = (impl_->current_slot + ticks_mod) % slots;
 
   WheelTimer::Key key = impl_->next_key.fetch_add(1, std::memory_order_relaxed);
 
@@ -300,7 +333,7 @@ uint32_t WheelTimer::get_remaining_time(Key key) const {
   uint32_t delta_slot = (slot + impl_->slots - current_slot) % impl_->slots;
   uint32_t rounds = it->second.second->remaining_rounds;
 
-  uint64_t total_ticks = static_cast<uint64_t>(rounds) * impl_->slots + delta_slot;
+  uint64_t total_ticks = static_cast<uint64_t>(rounds) * impl_->slots + delta_slot + 1U;
   uint64_t total_ms = total_ticks * impl_->interval_ms;
 
   return (total_ms > std::numeric_limits<uint32_t>::max()) ? std::numeric_limits<uint32_t>::max()
@@ -321,21 +354,13 @@ void WheelTimer::run(Impl& impl) {
   std::vector<std::pair<WheelTimer::Key, WheelTimer::Callback>> callbacks_to_execute;
 #endif
 
-  auto interval = std::chrono::milliseconds(impl.interval_ms);
-
-  auto next_tick = std::chrono::steady_clock::now();
+  static constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
+  const uint64_t interval_ns = static_cast<uint64_t>(impl.interval_ms) * 1'000'000ULL;
 
   for (;;) {
     std::unique_lock lock(impl.mtx);
 
-    if VUNLIKELY (impl.stop_flag.load(std::memory_order_acquire)) {
-      break;
-    }
-
-    bool was_paused = false;
-
     while (impl.paused_flag.load(std::memory_order_acquire) && !impl.stop_flag.load(std::memory_order_acquire)) {
-      was_paused = true;
       impl.cv.wait(lock);
     }
 
@@ -343,35 +368,48 @@ void WheelTimer::run(Impl& impl) {
       break;
     }
 
-    auto now = std::chrono::steady_clock::now();
+    uint64_t epoch = 0U;
+    uint64_t epoch_start_ns = 0U;
+    const uint64_t now_ns = Clock::sample_now_ns(epoch, &epoch_start_ns);
 
-    if VUNLIKELY (was_paused) {
-      next_tick = now + interval;
+    if VUNLIKELY (epoch != impl.clock_epoch) {
+      impl.clock_epoch = epoch;
+      impl.tick_ns = epoch_start_ns;
     }
 
-    if (now < next_tick) {
-      impl.cv.wait_until(lock, next_tick, [&impl]() -> bool {
-        return impl.stop_flag.load(std::memory_order_acquire) || impl.paused_flag.load(std::memory_order_acquire);
-      });
+    auto interrupted = [&impl]() {
+      return impl.stop_flag.load(std::memory_order_acquire) || impl.paused_flag.load(std::memory_order_acquire);
+    };
 
-      if VUNLIKELY (impl.stop_flag.load(std::memory_order_acquire)) {
-        break;
-      }
-
-      now = std::chrono::steady_clock::now();
+    if VUNLIKELY (impl.tick_ns > kMaxU64 - interval_ns) {
+      Clock::wait_for_change(impl.cv, lock, epoch, interrupted);
+      continue;
     }
 
-    static constexpr int64_t kStaleTickResetIntervals = 10;
+    const uint64_t next_tick_ns = impl.tick_ns + interval_ns;
 
-    if VUNLIKELY (next_tick + interval * kStaleTickResetIntervals < now) {
-      next_tick = now + interval;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    if (now_ns < next_tick_ns) {
+      (void)Clock::wait_until_ns_capped(impl.cv, lock, next_tick_ns, &epoch, interrupted);
+      continue;
     }
 
-    uint32_t advanced = 0;
-    uint32_t catchup_limit_snapshot = impl.catchup_limit.load(std::memory_order_relaxed);
+    if VUNLIKELY (stale_tick(now_ns - impl.tick_ns, interval_ns)) {
+      impl.tick_ns = now_ns;
+      continue;
+    }
 
-    while (now >= next_tick && !impl.stop_flag.load(std::memory_order_acquire) &&
-           !impl.paused_flag.load(std::memory_order_acquire)) {
+    const uint64_t due = (now_ns - impl.tick_ns) / interval_ns;
+
+    if (impl.timer_index.empty()) {
+      impl.tick_ns += due * interval_ns;
+      continue;
+    }
+
+    static constexpr uint32_t kDefaultCatchupBatch = 256U;
+    const auto limit = impl.catchup_limit.load(std::memory_order_relaxed);
+    const auto batch = limit == 0U ? kDefaultCatchupBatch : limit;
+
+    for (uint64_t i = 0U; i < due && i < batch; ++i) {
       auto& timers = (*impl.wheels)[impl.current_slot];
 
       for (auto it = timers.begin(); it != timers.end();) {
@@ -391,11 +429,11 @@ void WheelTimer::run(Impl& impl) {
 
             it->remaining_rounds = new_rounds;
             impl.timer_index[it->key].first = new_slot;
-            auto due = it++;
+            auto current = it++;
 
             if (new_slot != impl.current_slot) {
               auto& new_list = (*impl.wheels)[new_slot];
-              new_list.splice(new_list.end(), timers, due);
+              new_list.splice(new_list.end(), timers, current);
             }
           } else {
             callbacks_to_execute.emplace_back(it->key, std::move(it->callback));
@@ -407,17 +445,7 @@ void WheelTimer::run(Impl& impl) {
 
       impl.current_slot = (impl.current_slot + 1) % impl.slots;
 
-      next_tick += interval;
-
-      if (catchup_limit_snapshot > 0 && ++advanced >= catchup_limit_snapshot) {
-        break;
-      }
-    }
-
-    now = std::chrono::steady_clock::now();
-
-    if VUNLIKELY (next_tick + interval * kStaleTickResetIntervals < now) {
-      next_tick = now + interval;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      impl.tick_ns += interval_ns;
     }
 
     lock.unlock();

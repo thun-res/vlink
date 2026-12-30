@@ -326,6 +326,10 @@ class VLINK_EXPORT Timer final {
 
   uint64_t get_start_time() const;
 
+  uint64_t get_clock_epoch() const;
+
+  void reanchor_clock(uint64_t start_time, uint64_t clock_epoch, bool restart = true);
+
   uint64_t get_generation() const;
 
   bool is_once_type() const;

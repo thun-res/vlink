@@ -35,20 +35,20 @@
           <mxGeometry x="56" y="164" width="268" height="60" as="geometry" />
         </mxCell>
 
-        <!-- Top-right: LoggerPluginInterface -->
+        <!-- Top-right: Runtime services -->
         <mxCell id="log_box" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#90a4ae;strokeWidth=1.5;arcSize=8;shadow=0;" vertex="1" parent="1">
           <mxGeometry x="560" y="100" width="300" height="130" as="geometry" />
         </mxCell>
         <mxCell id="log_bar" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=none;arcSize=40;" vertex="1" parent="1">
           <mxGeometry x="560" y="100" width="300" height="6" as="geometry" />
         </mxCell>
-        <mxCell id="log_t" value="LoggerPluginInterface" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=14;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
+        <mxCell id="log_t" value="Runtime Services" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=14;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="576" y="114" width="268" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="log_l" value="Log backend extension" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=2;fontColor=#1976d2;" vertex="1" parent="1">
+        <mxCell id="log_l" value="Logging, simulation time and shared buffers" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=2;fontColor=#1976d2;" vertex="1" parent="1">
           <mxGeometry x="576" y="140" width="268" height="18" as="geometry" />
         </mxCell>
-        <mxCell id="log_items" value="custom file-channel plugin&#10;rolling log  -  remote service" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;arcSize=8;fontFamily=Courier New;fontSize=11;fontColor=#0d47a1;align=center;" vertex="1" parent="1">
+        <mxCell id="log_items" value="LoggerPluginInterface&#10;ClockPluginInterface&#10;FastBufferPluginInterface" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;arcSize=8;fontFamily=Courier New;fontSize=11;fontColor=#0d47a1;align=center;" vertex="1" parent="1">
           <mxGeometry x="576" y="164" width="268" height="60" as="geometry" />
         </mxCell>
 
@@ -76,13 +76,13 @@
         <mxCell id="ld_bar" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1976d2;strokeColor=none;arcSize=40;" vertex="1" parent="1">
           <mxGeometry x="560" y="430" width="300" height="6" as="geometry" />
         </mxCell>
-        <mxCell id="ld_t" value="Runnable Plugins + Loader" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=14;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
+        <mxCell id="ld_t" value="Runnable / Convert Plugins" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=14;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="576" y="444" width="268" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="ld_l" value="MessageLoop plugin plus loader checks" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=2;fontColor=#1976d2;" vertex="1" parent="1">
+        <mxCell id="ld_l" value="Event loops, message conversion and loading" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=11;fontStyle=2;fontColor=#1976d2;" vertex="1" parent="1">
           <mxGeometry x="576" y="470" width="268" height="18" as="geometry" />
         </mxCell>
-        <mxCell id="ld_items" value="RunablePluginInterface&#10;dlopen / LoadLibrary&#10;Symbol + version check" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;arcSize=8;fontFamily=Courier New;fontSize=11;fontColor=#0d47a1;align=center;" vertex="1" parent="1">
+        <mxCell id="ld_items" value="RunablePluginInterface&#10;ConvertPluginInterface&#10;dlopen / LoadLibrary + ABI check" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;arcSize=8;fontFamily=Courier New;fontSize=11;fontColor=#0d47a1;align=center;" vertex="1" parent="1">
           <mxGeometry x="576" y="494" width="268" height="60" as="geometry" />
         </mxCell>
 

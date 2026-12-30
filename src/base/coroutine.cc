@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -37,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/condition_variable.h"
 #include "./base/graph_task.h"
 #include "./base/logger.h"
@@ -62,6 +65,11 @@ bool CoroutineTarget::current() const noexcept {
 bool CoroutineTarget::open() const {
   std::shared_lock lock(alive_->mtx);
   return open_locked();
+}
+
+bool CoroutineTarget::is_sim_lock() const noexcept {
+  std::shared_lock lock(alive_->mtx);
+  return open_locked() && loop_->is_sim_lock();
 }
 
 void CoroutineTarget::register_delay_wakeup(MessageLoop::Callback&& wakeup) const {
@@ -149,11 +157,11 @@ class FutureWaitLoop final {
     return holder;
   }
 
-  using Clock = std::chrono::steady_clock;
+  using SteadyClock = std::chrono::steady_clock;
 
   struct Signal final {
     std::mutex mtx;
-    ConditionVariable cv;
+    ConditionVariableAny cv;
     bool changed{false};
 
     void notify() {
@@ -168,7 +176,8 @@ class FutureWaitLoop final {
 
   [[nodiscard]] const std::shared_ptr<Signal>& signal() const noexcept { return signal_; }
 
-  void enqueue(MoveFunction<bool()>&& poll, Clock::time_point deadline = {}) {
+  void enqueue(MoveFunction<bool()>&& poll, SteadyClock::time_point deadline = {},
+               const uint64_t* logical_deadline_ns = nullptr) {
     if VUNLIKELY (!poll) {
       return;
     }
@@ -179,7 +188,8 @@ class FutureWaitLoop final {
       return;
     }
 
-    pending_.push_back({std::move(poll), deadline, deadline != Clock::time_point{}});
+    const bool interruptible = logical_deadline_ns != nullptr || deadline != SteadyClock::time_point{};
+    pending_.push_back({std::move(poll), deadline, logical_deadline_ns, interruptible});
 
     if (pending_.size() == 1U) {
       signal_->cv.notify_one();
@@ -189,8 +199,16 @@ class FutureWaitLoop final {
  private:
   struct Wait final {
     MoveFunction<bool()> poll;
-    Clock::time_point deadline;
+    SteadyClock::time_point physical_deadline;
+    const uint64_t* logical_deadline_ns{nullptr};
     bool interruptible{false};
+  };
+
+  struct WakeSchedule final {
+    SteadyClock::time_point physical{SteadyClock::time_point::max()};
+    uint64_t logical_ns{std::numeric_limits<uint64_t>::max()};
+    uint64_t clock_epoch{0U};
+    bool has_logical{false};
   };
 
   FutureWaitLoop() : thread_([this]() { poll_loop(); }) {}
@@ -221,17 +239,22 @@ class FutureWaitLoop final {
 
   void poll_loop() {
     std::vector<Wait> active;
-    auto wake = Clock::time_point::max();
+    WakeSchedule wake;
 
     for (;;) {
       size_t check_from = 0U;
 
       {
         std::unique_lock lock(signal_->mtx);
+        auto ready = [this]() { return stopping_ || signal_->changed || !pending_.empty(); };
+
         if (active.empty()) {
           signal_->cv.wait(lock, [this]() { return stopping_ || !pending_.empty(); });
+        } else if (!wake.has_logical) {
+          signal_->cv.wait_until(lock, wake.physical, ready);
         } else {
-          signal_->cv.wait_until(lock, wake, [this]() { return stopping_ || signal_->changed || !pending_.empty(); });
+          (void)vlink::Clock::wait_until_ns_capped(signal_->cv, lock, wake.logical_ns, &wake.clock_epoch, ready,
+                                                   wake.physical);
         }
 
         if VUNLIKELY (stopping_) {
@@ -253,18 +276,34 @@ class FutureWaitLoop final {
     }
   }
 
-  static Clock::time_point poll_active(std::vector<Wait>& active, size_t check_from, Clock::time_point wake) {
-    const auto now = Clock::now();
-    const size_t begin = now < wake ? check_from : 0U;
-    auto next = begin == 0U ? Clock::time_point::max() : wake;
+  static WakeSchedule poll_active(std::vector<Wait>& active, size_t check_from, const WakeSchedule& prev_wake) {
+    const auto now_phys = SteadyClock::now();
+    uint64_t cur_epoch = 0U;
+    const uint64_t now_log = prev_wake.has_logical ? vlink::Clock::sample_now_ns(cur_epoch) : 0U;
+    const bool clock_due =
+        now_phys >= prev_wake.physical ||
+        (prev_wake.has_logical && (now_log >= prev_wake.logical_ns || cur_epoch != prev_wake.clock_epoch));
+    const size_t begin = clock_due ? 0U : check_from;
+
+    auto next = begin == 0U ? WakeSchedule{} : prev_wake;
+    next.clock_epoch = cur_epoch;
+
     size_t remaining = begin;
 
     for (size_t i = begin; i < active.size(); ++i) {
       auto& item = active[i];
+
+      if (!next.has_logical && !prev_wake.has_logical && item.logical_deadline_ns != nullptr) {
+        next.clock_epoch = vlink::Clock::get_epoch();
+      }
+
       bool done = false;
+      const bool due = item.logical_deadline_ns != nullptr
+                           ? (*item.logical_deadline_ns <= now_log || cur_epoch != prev_wake.clock_epoch)
+                           : (item.physical_deadline <= now_phys);
 
       try {
-        done = (item.deadline <= now || (item.interruptible && i >= check_from)) && item.poll();
+        done = (due || (item.interruptible && i >= check_from)) && item.poll();
         // LCOV_EXCL_START GCOVR_EXCL_START
       } catch (const std::exception& e) {
         CLOG_E("FutureWaitLoop: poll closure threw an exception: %s.", e.what());
@@ -276,11 +315,16 @@ class FutureWaitLoop final {
       // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
       if (!done) {
-        if (item.deadline <= now) {
-          item.deadline = now + std::chrono::milliseconds(1);
-        }
+        if (item.logical_deadline_ns != nullptr) {
+          next.has_logical = true;
+          next.logical_ns = std::min(next.logical_ns, *item.logical_deadline_ns);
+        } else {
+          if (item.physical_deadline <= now_phys) {
+            item.physical_deadline = now_phys + std::chrono::milliseconds(1);
+          }
 
-        next = std::min(next, item.deadline);
+          next.physical = std::min(next.physical, item.physical_deadline);
+        }
 
         if (remaining != i) {
           active[remaining] = std::move(item);
@@ -342,11 +386,19 @@ struct LoopAwaiter::State final : Continuation {
 
   CancellationToken token;
   std::shared_ptr<FutureWaitLoop::Signal> signal;
+  DelayCallback delay_callback;
+  uint64_t deadline_ns{0U};
+  uint64_t delay_ns{0U};
+  uint64_t clock_epoch{0U};
   uint16_t priority{0U};
   int worker{-1};
   bool persistent{false};
 
   static void post(std::shared_ptr<State> state) {
+    if (state->delay_callback) {
+      state->delay_callback(false);
+    }
+
     const auto& options = *state;
     Continuation::dispatch(std::move(state), options.priority, options.worker, options.persistent);
   }
@@ -469,6 +521,10 @@ LoopAwaiter::LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms,
   state_->persistent = persistent;
 }
 
+void LoopAwaiter::set_delay_callback(DelayCallback&& callback) noexcept {
+  state_->delay_callback = std::move(callback);
+}
+
 LoopAwaiter::LoopAwaiter(LoopAwaiter&&) noexcept = default;
 
 LoopAwaiter::~LoopAwaiter() {
@@ -486,20 +542,54 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
     return;
   }
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms_);
   auto& worker = FutureWaitLoop::instance();
   state->signal = worker.signal();
   auto wake = [signal = state->signal]() { signal->notify(); };
   state->target.register_delay_wakeup(wake);
   auto cancelled = state->token.register_callback(std::move(wake));
 
+  FutureWaitLoop::SteadyClock::time_point physical_deadline{};
+  const uint64_t* logical_deadline = nullptr;
+
+  if (state->target.is_sim_lock()) {
+    const uint64_t start_ns = vlink::Clock::sample_now_ns(state->clock_epoch);
+    const auto limit = std::numeric_limits<uint64_t>::max();
+    state->delay_ns = static_cast<uint64_t>(ms_) * 1'000'000ULL;
+    state->deadline_ns = start_ns > limit - state->delay_ns ? limit : start_ns + state->delay_ns;
+    logical_deadline = &state->deadline_ns;
+  } else {
+    physical_deadline = FutureWaitLoop::SteadyClock::now() + std::chrono::milliseconds(ms_);
+  }
+
+  if (state->delay_callback) {
+    state->delay_callback(true);
+  }
+
   worker.enqueue(
-      [state = std::move(state), cancelled = std::move(cancelled), deadline]() mutable {
+      [state = std::move(state), cancelled = std::move(cancelled), physical_deadline]() mutable {
         if VUNLIKELY (!state->handle.load(std::memory_order_acquire)) {
           return true;
         }
 
-        if (!state->token.is_cancellation_requested() && std::chrono::steady_clock::now() < deadline) {
+        bool waiting = false;
+
+        if (state->delay_ns == 0U) {
+          waiting = FutureWaitLoop::SteadyClock::now() < physical_deadline;
+        } else {
+          uint64_t epoch = 0U;
+          uint64_t origin_ns = 0U;
+          const uint64_t now_ns = vlink::Clock::sample_now_ns(epoch, &origin_ns);
+
+          if VUNLIKELY (epoch != state->clock_epoch) {
+            const auto limit = std::numeric_limits<uint64_t>::max();
+            state->clock_epoch = epoch;
+            state->deadline_ns = origin_ns > limit - state->delay_ns ? limit : origin_ns + state->delay_ns;
+          }
+
+          waiting = now_ns < state->deadline_ns;
+        }
+
+        if (waiting && !state->token.is_cancellation_requested()) {
           if VLIKELY (state->target.open()) {
             return false;
           }
@@ -511,7 +601,7 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
         State::post(std::move(state));
         return true;
       },
-      deadline);
+      physical_deadline, logical_deadline);
 }
 
 void LoopAwaiter::await_resume() const {

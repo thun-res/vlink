@@ -103,7 +103,7 @@ class MessageLoop;
  *
  * @details
  * Provides the @c Config envelope, the @c Status / @c RetStatus handles, and the
- * @c process / @c process_with_ret static functions used by @c MessageLoop::exec_task().
+ * @c process / @c process_with_ret static functions for dispatchers.
  */
 struct VLINK_EXPORT Schedule final {
   /**
@@ -348,7 +348,7 @@ struct VLINK_EXPORT Schedule final {
    * @brief Wraps a void callback in a @c Config envelope and produces the task wrapper for the dispatcher.
    *
    * @details
-   * Called internally by @c MessageLoop::exec_task().  Allocates the @c Status state and
+   * Allocates the @c Status state and
    * fills @p wrapper_callback with the closure that the dispatcher will eventually run.
    *
    * @param config            Scheduling configuration.
@@ -362,7 +362,7 @@ struct VLINK_EXPORT Schedule final {
    * @brief Wraps a bool-returning callback in a @c Config envelope and produces the task wrapper for the dispatcher.
    *
    * @details
-   * Called internally by @c MessageLoop::exec_task().  Allocates the @c RetStatus state and
+   * Allocates the @c RetStatus state and
    * fills @p wrapper_callback with the closure that the dispatcher will eventually run.
    *
    * @param config            Scheduling configuration.
@@ -374,7 +374,12 @@ struct VLINK_EXPORT Schedule final {
                                                   Callback& wrapper_callback);
 
  private:
-  static RetStatus internal_process_with_ret(const Config& config, RetCallback&& callback, Callback& wrapper_callback);
+  friend class MessageLoop;
+
+  static RetCallback adapt(Callback&& callback);
+
+  static Callback make_wrapper(const Config& config, RetCallback&& callback, const std::shared_ptr<Status::Impl>& impl,
+                               bool steady_clock);
 };
 
 }  // namespace vlink

@@ -31,10 +31,20 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/logger.h"
 #include "./base/memory_resource.h"
 
 namespace vlink {
+
+static uint64_t sample_schedule_time(bool steady_clock, uint64_t& out_epoch) noexcept {
+  if (steady_clock) {
+    out_epoch = 0U;
+    return Clock::steady_now_ns();
+  }
+
+  return Clock::sample_now_ns(out_epoch);
+}
 
 // Schedule::Config
 Schedule::Config::Config() = default;
@@ -212,36 +222,46 @@ Schedule::RetStatus& Schedule::RetStatus::on_then(RetCallback&& callback) {
 
 // Schedule
 Schedule::Status Schedule::process(const Config& config, Callback&& callback, Callback& wrapper_callback) {
-  RetCallback adapted_callback = [callback = std::move(callback)]() mutable -> bool {
+  return process_with_ret(config, adapt(std::move(callback)), wrapper_callback);
+}
+
+Schedule::RetStatus Schedule::process_with_ret(const Config& config, RetCallback&& callback,
+                                               Callback& wrapper_callback) {
+  RetStatus status;
+  wrapper_callback = make_wrapper(config, std::move(callback), status.impl_, true);
+  return status;
+}
+
+Schedule::RetCallback Schedule::adapt(Callback&& callback) {
+  return [callback = std::move(callback)]() mutable -> bool {
     if VLIKELY (callback) {
       callback();
     }
 
     return true;
   };
-
-  return internal_process_with_ret(config, std::move(adapted_callback), wrapper_callback);
 }
 
-Schedule::RetStatus Schedule::process_with_ret(const Config& config, RetCallback&& callback,
-                                               Callback& wrapper_callback) {
-  return internal_process_with_ret(config, std::move(callback), wrapper_callback);
-}
-
-Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, RetCallback&& callback,
-                                                        Callback& wrapper_callback) {
-  Schedule::RetStatus status;
+Schedule::Callback Schedule::make_wrapper(const Config& config, RetCallback&& callback,
+                                          const std::shared_ptr<Status::Impl>& impl, bool steady_clock) {
+  uint64_t submit_clock_epoch = 0U;
+  uint64_t logical_submit_ns = 0U;
 
   if (config.schedule_timeout_ms > 0) {
-    status.impl_->submit_time = std::chrono::steady_clock::now();
+    if (steady_clock) {
+      impl->submit_time = std::chrono::steady_clock::now();
+    } else {
+      logical_submit_ns = Clock::sample_now_ns(submit_clock_epoch);
+    }
   }
 
-  wrapper_callback = [callback = std::move(callback), config, impl = status.impl_]() mutable {
+  return [callback = std::move(callback), config, impl = impl, steady_clock, submit_clock_epoch,
+          logical_submit_ns]() mutable {
     Schedule::Callback schedule_timeout_cb;
     Schedule::Callback execution_timeout_cb;
     Schedule::CatchCallback catch_cb;
     Schedule::Callback else_cb;
-    std::chrono::steady_clock::time_point submit_time;
+    uint64_t submit_time_ns = logical_submit_ns;
     std::vector<Schedule::RetCallback> then_callbacks;
 
     {
@@ -255,8 +275,12 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
       execution_timeout_cb = std::move(impl->execution_timeout_callback);
       catch_cb = std::move(impl->catch_callback);
       else_cb = std::move(impl->else_callback);
-      submit_time = impl->submit_time;
       then_callbacks = std::move(impl->then_callback_list);
+
+      if (steady_clock && config.schedule_timeout_ms > 0) {
+        submit_time_ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(impl->submit_time.time_since_epoch()).count());
+      }
 
       impl->dispatched.store(true, std::memory_order_release);
     }
@@ -266,11 +290,12 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
     }
 
     if (config.schedule_timeout_ms > 0) {
-      auto now = std::chrono::steady_clock::now();
-      auto wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - submit_time).count();
-      auto timeout_ms = static_cast<uint64_t>(config.schedule_timeout_ms) + config.delay_ms;
+      uint64_t cur_epoch = 0U;
+      const uint64_t now_ns = sample_schedule_time(steady_clock, cur_epoch);
+      const uint64_t timeout_ms = static_cast<uint64_t>(config.schedule_timeout_ms) + config.delay_ms;
 
-      if (static_cast<uint64_t>(wait_ms) > timeout_ms) {
+      if (cur_epoch == submit_clock_epoch && now_ns > submit_time_ns &&
+          (now_ns - submit_time_ns) / 1'000'000ULL > timeout_ms) {
         if (schedule_timeout_cb) {
           schedule_timeout_cb();
         }
@@ -279,16 +304,17 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
       }
     }
 
-    auto run_with_timeout = [&catch_cb, &config,
-                             &execution_timeout_cb](Schedule::RetCallback& exe_callback) -> std::optional<bool> {
+    auto run_with_timeout = [&catch_cb, &config, &execution_timeout_cb,
+                             steady_clock](Schedule::RetCallback& exe_callback) -> std::optional<bool> {
       if VUNLIKELY (!exe_callback) {
         return std::nullopt;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
 
-      std::chrono::steady_clock::time_point exec_start;
+      uint64_t exec_start_ns = 0U;
+      uint64_t exec_start_epoch = 0U;
 
       if (config.execution_timeout_ms > 0) {
-        exec_start = std::chrono::steady_clock::now();
+        exec_start_ns = sample_schedule_time(steady_clock, exec_start_epoch);
       }
 
       bool result = false;
@@ -306,10 +332,11 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
       }
 
       if (config.execution_timeout_ms > 0) {
-        auto exec_end = std::chrono::steady_clock::now();
-        auto exec_ms = std::chrono::duration_cast<std::chrono::milliseconds>(exec_end - exec_start).count();
+        uint64_t exec_end_epoch = 0U;
+        const uint64_t exec_end_ns = sample_schedule_time(steady_clock, exec_end_epoch);
 
-        if (exec_ms > 0 && static_cast<uint64_t>(exec_ms) > config.execution_timeout_ms) {
+        if (exec_end_epoch == exec_start_epoch && exec_end_ns > exec_start_ns &&
+            (exec_end_ns - exec_start_ns) / 1'000'000ULL > config.execution_timeout_ms) {
           if (execution_timeout_cb) {
             execution_timeout_cb();
           }
@@ -351,8 +378,6 @@ Schedule::RetStatus Schedule::internal_process_with_ret(const Config& config, Re
       }
     }
   };
-
-  return status;
 }  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
 
 }  // namespace vlink
