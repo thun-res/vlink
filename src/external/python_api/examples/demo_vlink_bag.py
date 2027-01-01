@@ -682,7 +682,8 @@ def demo_bag_sim_clock():
                 frame.schema_type = _vlink.SchemaType.Raw
                 frame.action_type = _vlink.ActionType.Publish
                 frame.data = f"tick-{idx}".encode()
-                assert writer.push(frame) >= 0
+                if writer.push(frame) < 0:
+                    raise RuntimeError("Failed to write simulation frame")
                 if idx < 2:
                     _vlink.Clock.advance_ns(50_000_000)
             writer.close()
@@ -696,15 +697,16 @@ def demo_bag_sim_clock():
             seen = []
             reader.register_output_callback(lambda f: seen.append(f.data))
             reader.register_finish_callback(lambda _interrupted: done.set())
-            assert reader.async_run()
+            if not reader.async_run():
+                raise RuntimeError("Failed to start bag reader")
 
             rcfg = _vlink.BagReader.Config()
             rcfg.force_delay = 0
             rcfg.auto_quit = True
             reader.set_drive_clock(True)
             reader.play(rcfg)
-            assert done.wait(timeout=2.0)
-            assert reader.wait_for_quit(2000)
+            if not done.wait(timeout=2.0) or not reader.wait_for_quit(2000):
+                raise TimeoutError("Simulation replay did not finish")
             assert seen == [b"tick-0", b"tick-1", b"tick-2"]
             assert _vlink.Clock.get_mode() == _vlink.ClockMode.Sim
             assert _vlink.Clock.now_ns() >= 1_100_000_000

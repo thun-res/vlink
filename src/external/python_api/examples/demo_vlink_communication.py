@@ -1200,17 +1200,20 @@ def demo_time_synchronizer():
         cam.set_width(4)
         cam.set_height(4)
         cam.set_format(_vlink.CameraFrame.Format.Nv12)
-        assert cam.create(24)
+        if not cam.create(24):
+            raise RuntimeError("Failed to create camera frame")
         sync.push(0, cam)
 
     pc = _vlink.PointCloud()
     pc.header.time_meas = 101_000_000
     size_num = (4 << 8) | (4 << 4) | 4
     type_num = (10 << 8) | (10 << 4) | 10
-    assert pc.create(1, size_num, type_num, "x,y,z")
+    if not pc.create(1, size_num, type_num, "x,y,z"):
+        raise RuntimeError("Failed to create point cloud")
     sync.push(1, pc)
 
-    assert sync.flush() == 1
+    if sync.flush() != 1:
+        raise RuntimeError("Expected one synchronized tuple")
     assert fused == [(99_000_000, 101_000_000, 100_000_000)]
     print("[OK] Multi-topic TimeSynchronizer")
 
