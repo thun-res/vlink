@@ -1,5 +1,5 @@
 Name:           vlink
-Version:        2.5.1
+Version:        2.6.0
 Release:        1%{?dist}
 Summary:        C++ communication middleware and command-line tools
 License:        Apache-2.0 AND MIT AND Zlib AND BSL-1.0 AND BSD-3-Clause AND (EPL-2.0 OR BSD-3-Clause)
@@ -111,6 +111,9 @@ done
 %{_libdir}/libvlink-*_server.so
 
 %changelog
+* Fri Jan 01 2027 Thun Lu <thun.lu@zohomail.cn> - 2.6.0-1
+- New upstream release
+
 * Sat Dec 19 2026 Thun Lu <thun.lu@zohomail.cn> - 2.5.1-1
 - New upstream release
 

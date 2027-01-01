@@ -1,6 +1,6 @@
 # meta-vlink
 
-面向 Yocto Project 5.0（Scarthgap）的 VLink 2.5.1 层。可单独使用，BitBake 按版本标签获取 VLink 源码，补丁随对应配方放在 `files/` 目录中。
+面向 Yocto Project 5.0（Scarthgap）的 VLink 2.6.0 层。可单独使用，BitBake 按版本标签获取 VLink 源码，补丁随对应配方放在 `files/` 目录中。
 
 ## 构建
 

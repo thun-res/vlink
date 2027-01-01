@@ -1,6 +1,6 @@
 # Maintainer: Thun Lu <thun.lu at zohomail dot cn>
 pkgname=vlink-dev
-pkgver=2.5.1
+pkgver=2.6.0
 pkgrel=1
 pkgdesc='C++ communication middleware with intra, SHM, DDS, Cyclone DDS and SOME/IP transports, CLI tools and SDK'
 arch=('x86_64' 'aarch64')

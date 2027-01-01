@@ -1,9 +1,37 @@
 # 🗒️ 更新日志
 
-## 未发布
+## v2.6.0 (2027/01/10)
 
-- **基础库** 新增可步进、变速和接入插件的逻辑时钟 `Clock` 和多路消息时间对齐器 `TimeSynchronizer`。C++ 与 Python 的 `MessageLoop` 默认使用物理单调时钟，可用 `set_sim_lock(true)` 跟随仿真时间。`LauncherScheduler` 和 `TriggerRecorder` 默认开启。
-- **录制回放** 录制时间戳可跟随仿真时间，回放可用 `set_drive_clock(true)` 驱动进程时钟。`kEpochStart` 支持显式零起点，`has_start_timestamp()` 可判断起点是否有效。
+### 新增功能
+
+- **仿真时钟** C++ 和 Python 新增 `Clock`，支持暂停、步进、变速和外部时钟插件。`MessageLoop` 可用 `set_sim_lock(true)` 跟随仿真时间，`LauncherScheduler` 和 `TriggerRecorder` 默认开启。
+- **时间对齐** C++ 和 Python 新增 `TimeSynchronizer`，支持多路消息精确匹配和近似滑窗对齐，可直接绑定 `Subscriber` 和 `Getter`。
+- **仿真录放** 录制时间戳可跟随仿真时间，回放可用 `set_drive_clock(true)` 驱动进程时钟。`kEpochStart` 支持显式零起点，`has_start_timestamp()` 可判断起点是否有效。
+- **`vlink-parse`** 支持按 FlatBuffers 嵌套字段和数组下标过滤、导出、扫描和切片。
+
+### 改进
+
+- **基础库** `MessageLoop` 默认定时器上限从 100 提至 256。减少任务分配和空闲唤醒，优化内存池、自旋锁、日志、压缩和 UTF-8 校验。
+- **通信** 优化进程内直连 RPC、异步应答和 SOME/IP 编解码。新增 `Serializer::with_serialized_view()`，减少 FlatBuffers、安全通信和 C/Python 绑定的中间拷贝。
+- **零拷贝** 复用创建和序列化缓冲区，优化点云降采样、Tensor 解析和 FastBuffer 资源查找。新增 `PointCloud::type_name()`。
+- **录制** VDB 和 VCAP 默认压缩等级从 `3` 降至 `1`。分包和 VDB 容量限制按压缩前载荷计算。优化 SQLite 写入和触发快照归并。
+- **录制统计** `vlink-bag record` 按话题汇总接收、提交、超限、拒写和丢样数。`TriggerRecorder` 和 `vlink-trigger` 支持查看触发窗口帧数和间隔。
+- **服务发现** 新端点按 20 ms 批量公告，保留 500 ms 全量心跳。回放起播时所有话题共用订阅匹配时限，已有匹配时为 250 ms，否则为 500 ms。
+- **Launcher** `status`、`top` 和 C++ 查询接口新增组件处理与丢弃计数。优化单步调度、状态查询和日志批量写入。
+- **构建** 仅支持 64 位目标，静态库默认启用 PIC，支持随包安装 `iox-roudi`。内置 toml++ 升至 3.5.3，`unordered_dense` 替换 robin-map。
+- **发布** Debian 运行库改为 `libvlink2.6`。Linux 发行包可从版本标签发布，Python wheel 改由独立工作流发布。
+
+### 修复
+
+- **调度** 修复满队列替换时丢失任务、单工作线程阻塞自投递导致死锁、消息循环重入和协程访问已销毁循环的问题。
+- **节点与代理** 节点重启后忽略旧回调。修复服务启动时漏接请求、进程内路由互扰、字段快照失效、Proxy 漏发及 URL 分隔符丢失的问题。
+- **传输后端** SHM 和 SHM2 按监听状态启停服务，修正并发发送序号。修复 Windows 下 OpenSOMEIP UDP 丢包、Zenoh Pico 重订阅后发布失效和 MQTT 离线阻塞的问题。
+- **录制回放** 修复分片校验、写入失败漏报、跳转与重启状态错乱及空包无限循环的问题。时钟回拨后重置触发窗口。克隆、合并和查看时保留未知丢样率。
+- **Launcher** 修复配置展开、工作线程校验和宿主超时继承问题。远端单元失败时及时返回，修正调度耗时统计。
+- **C API** 同步调用异常转换为返回码，`vlink_reply` 仅可在当前请求回调内应答一次。
+- **CLI** `vlink-eproto` 和 `vlink-efbs` 首次发布前最多等待 1 秒匹配订阅者，有限次发布和回放正常结束时等待可靠 DDS 确认。修正基准背压统计、报告和窄屏显示。
+- **可视化** 修复 Viewer 时间精度、视频时间戳、标注缩放和解压失败后残留旧数据的问题。改善 Player 启停响应，修正 WebViz 桥接计时和离线转换错误报告。
+- **构建** 修复 CMake 静态链接与交叉编译、vcpkg 经典模式依赖查找、Windows Conan 链接和 Debian 本地依赖打包问题。
 
 ## v2.5.1 (2026/12/20)
 

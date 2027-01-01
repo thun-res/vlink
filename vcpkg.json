@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "vlink",
-  "version": "2.5.1",
+  "version": "2.6.0",
   "description": "High-performance middleware for autonomous driving and embodied AI",
   "homepage": "https://vlink.work",
   "license": "Apache-2.0",
