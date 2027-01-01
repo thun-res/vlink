@@ -276,12 +276,14 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file, C
   out_file = job->path;
 
   int64_t max_post = 0;
+  uint64_t trigger_ns = 0U;
   const auto filter_list = Helpers::split_filters(request.filter_str);
 
   {
     std::shared_lock map_lock(impl_->url_buffer_mtx);
     job->frozen_buffers.reserve(impl_->url_buffer_map.size());
-    job->trigger_ts = static_cast<int64_t>(Clock::sample_now_ns(job->clock_epoch) / 1000ULL);
+    trigger_ns = Clock::sample_now_ns(job->clock_epoch);
+    job->trigger_ts = static_cast<int64_t>(trigger_ns / 1000ULL);
     job->wall_trigger_us = static_cast<int64_t>(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro));
 
     for (const auto& entry : impl_->url_buffer_map) {
@@ -327,7 +329,8 @@ bool TriggerRecorder::dump(const TriggerParams& params, std::string& out_file, C
   VLOG_I("TriggerRecorder: dump scheduling -> ", job->path, " wait_ms=", delay_ms,
          " urls=", job->frozen_buffers.size());
 
-  const bool ok = delay_ms > 0 ? Timer::call_once(this, static_cast<uint32_t>(delay_ms), std::move(task))
+  const bool ok = delay_ms > 0 ? Timer::post_once(this, static_cast<uint32_t>(delay_ms), std::move(task), 0U, {},
+                                                  &trigger_ns, job->clock_epoch)
                                : post_task(std::move(task));
 
   if VUNLIKELY (!ok) {
@@ -522,8 +525,8 @@ void TriggerRecorder::handle_data(UrlBuffer& url_buffer, const Bytes& data) {
     const int64_t global = impl_->global_bytes.load(std::memory_order_relaxed);
     const int64_t limit = max_cache_size - incoming;
 
-    if VUNLIKELY (global > limit) {
-      if (impl_->sweep_epoch.load(std::memory_order_acquire) != Clock::get_epoch()) {
+    if (global > limit) {
+      if VUNLIKELY (impl_->sweep_epoch.load(std::memory_order_acquire) != Clock::get_epoch()) {
         sweep_evict();
       }
 
@@ -970,6 +973,11 @@ void TriggerRecorder::do_dump(DumpJob& job) {
   };
 
   FinishGuard guard{*this, job};
+
+  if VUNLIKELY (job.clock_epoch != Clock::get_epoch()) {
+    notify_dump_failed(job, "clock changed during capture");
+    return;
+  }
 
   const auto& params = job.params;
   const auto& path = job.path;

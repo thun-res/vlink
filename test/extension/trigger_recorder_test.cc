@@ -434,7 +434,8 @@ TEST_SUITE("extension-TriggerRecorder") {
     recorder.wait_for_quit();
   }
 
-  TEST_CASE("quit abandons a dump still waiting for its post window") {
+  TEST_CASE("quit and clock reset abandon a dump still waiting for its post window") {
+    RestoreClock restore_clock;
     ScratchDir scratch("quit-post-window");
     const std::string url = "intra://__trigger_test_quit_post__";
     const std::string sync_url = url + "/ready";
@@ -467,32 +468,58 @@ TEST_SUITE("extension-TriggerRecorder") {
     params.reason = "quit-post";
     params.out_file = out;
 
-    auto stopped = recorder.invoke_task([&recorder, params = std::move(params)] {
-      return recorder.dump(params) && recorder.is_dumping() && !recorder.dump() && recorder.quit();
-    });
-    REQUIRE(stopped.wait_for(std::chrono::milliseconds(5000)) == std::future_status::ready);
-    REQUIRE(stopped.get());
-    REQUIRE(recorder.wait_for_quit(5000));
-    CHECK_EQ(plugin->finished.load(), 0);
-    REQUIRE_EQ(plugin->failed.load(), 1);
-    CHECK_EQ(plugin->last_result.reason, "quit-post");
-    CHECK_EQ(plugin->last_result.path, out);
-    CHECK_EQ(plugin->last_result.error, "dump abandoned at shutdown");
-    CHECK_EQ(plugin->stopped.load(), 1);
+    SUBCASE("rewind to a paused epoch without any new frames") {
+      vlink::Clock::use_sim_clock(500'000'000ULL, 1.0, true);
+      REQUIRE(recorder.dump(params));
+      REQUIRE(recorder.is_dumping());
+      recorder.set_sim_lock(false);
+      recorder.set_sim_lock(true);
+      REQUIRE(vlink::Clock::set_now_ns(0U));
+      REQUIRE(wait_until_idle(recorder, 2000));
+      REQUIRE_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->last_result.error, "clock changed during capture");
+      CHECK_FALSE(std::filesystem::exists(out));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(350));
-    REQUIRE(recorder.async_run());
-    REQUIRE(wait_until_ready(recorder));
-    CHECK_EQ(plugin->started.load(), 2);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK_FALSE(std::filesystem::exists(out));
-    recorder.quit();
-    recorder.wait_for_quit();
+      vlink::Clock::use_system_clock();
+      recorder.set_sim_lock(false);
+      const auto start = std::chrono::steady_clock::now();
+      REQUIRE(recorder.dump(params));
+      REQUIRE(wait_until_idle(recorder, 2000));
+      CHECK_GE(std::chrono::steady_clock::now() - start, 300ms);
+      CHECK_EQ(plugin->finished.load(), 1);
+      CHECK_EQ(plugin->failed.load(), 1);
+      recorder.quit();
+      recorder.wait_for_quit();
+    }
 
-    CHECK_FALSE(std::filesystem::exists(out));
-    CHECK_EQ(plugin->finished.load(), 0);
-    CHECK_EQ(plugin->failed.load(), 1);
-    CHECK_EQ(plugin->stopped.load(), 2);
+    SUBCASE("quit") {
+      auto stopped = recorder.invoke_task([&recorder, params = std::move(params)] {
+        return recorder.dump(params) && recorder.is_dumping() && !recorder.dump() && recorder.quit();
+      });
+      REQUIRE(stopped.wait_for(std::chrono::milliseconds(5000)) == std::future_status::ready);
+      REQUIRE(stopped.get());
+      REQUIRE(recorder.wait_for_quit(5000));
+      CHECK_EQ(plugin->finished.load(), 0);
+      REQUIRE_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->last_result.reason, "quit-post");
+      CHECK_EQ(plugin->last_result.path, out);
+      CHECK_EQ(plugin->last_result.error, "dump abandoned at shutdown");
+      CHECK_EQ(plugin->stopped.load(), 1);
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(350));
+      REQUIRE(recorder.async_run());
+      REQUIRE(wait_until_ready(recorder));
+      CHECK_EQ(plugin->started.load(), 2);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK_FALSE(std::filesystem::exists(out));
+      recorder.quit();
+      recorder.wait_for_quit();
+
+      CHECK_FALSE(std::filesystem::exists(out));
+      CHECK_EQ(plugin->finished.load(), 0);
+      CHECK_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->stopped.load(), 2);
+    }
   }
 
   TEST_CASE("a slow on_trigger hook cannot evict the already captured pre window") {
