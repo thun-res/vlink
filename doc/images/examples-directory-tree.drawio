@@ -8,7 +8,7 @@
         <mxCell id="title" value="examples/ Directory Layout" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=24;fontStyle=1;fontColor=#0d47a1;" vertex="1" parent="1">
           <mxGeometry x="20" y="20" width="1520" height="34" as="geometry" />
         </mxCell>
-        <mxCell id="subtitle" value="16 categories  ·  36 standalone example projects (33 apps + 3 FastBuffer plugins)  ·  each leaf is a self-contained CMake subproject  ·  see examples/README.md" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#546e7a;" vertex="1" parent="1">
+        <mxCell id="subtitle" value="16 categories  ·  37 standalone example projects (34 apps + 3 FastBuffer plugins)  ·  each leaf is a self-contained CMake subproject  ·  see examples/README.md" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontSize=13;fontStyle=2;fontColor=#546e7a;" vertex="1" parent="1">
           <mxGeometry x="20" y="56" width="1520" height="22" as="geometry" />
         </mxCell>
 
@@ -25,7 +25,7 @@
         <mxCell id="cat_qs" value="&lt;b&gt;quickstart/&lt;/b&gt;  (3)&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;hello_pubsub  ·  hello_rpc  ·  hello_field&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#c8e6c9;strokeColor=#388e3c;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#1b5e20;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="40" y="164" width="355" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="cat_base" value="&lt;b&gt;base/&lt;/b&gt;  (4)&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;bytes_basic · logger_basic&lt;br/&gt;message_loop_basic · timer&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#e65100;verticalAlign=middle;align=center;" vertex="1" parent="1">
+        <mxCell id="cat_base" value="&lt;b&gt;base/&lt;/b&gt;  (5)&lt;br/&gt;&lt;span style=&quot;font-size:10.5px;&quot;&gt;bytes_basic · logger_basic · timer&lt;br/&gt;message_loop_basic · time_synchronizer&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe082;strokeColor=#ef6c00;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#e65100;verticalAlign=middle;align=center;" vertex="1" parent="1">
           <mxGeometry x="415" y="164" width="355" height="80" as="geometry" />
         </mxCell>
         <mxCell id="cat_comm" value="&lt;b&gt;communication/&lt;/b&gt;  (3)&lt;br/&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;event_advanced · field_advanced&lt;br/&gt;method_sync&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#bbdefb;strokeColor=#1976d2;strokeWidth=1.2;arcSize=8;shadow=0;fontFamily=Helvetica;fontSize=13;fontColor=#0d47a1;verticalAlign=middle;align=center;" vertex="1" parent="1">

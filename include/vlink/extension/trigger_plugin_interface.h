@@ -129,7 +129,7 @@ class TriggerPluginInterface {
   struct DumpContext final {
     std::string reason;          ///< Trigger reason for this dump.
     std::string path;            ///< Output bag file path.
-    int64_t start_timestamp{0};  ///< Wall-clock time of the window's first frame, in milliseconds.
+    int64_t start_timestamp{0};  ///< Recorded window start in ms, logical during simulation.
     int64_t url_count{0};        ///< Number of URLs snapshotted into this dump (some may contribute 0 frames).
   };
 
@@ -144,7 +144,7 @@ class TriggerPluginInterface {
     int64_t dropped_count{0};    ///< Retained for compatibility; a synchronous dump aborts on failure, so this stays 0.
     int64_t byte_count{0};       ///< Total payload bytes accepted by the writer.
     int64_t url_count{0};        ///< Number of URLs snapshotted into this dump.
-    int64_t start_timestamp{0};  ///< Wall-clock time of the window's first frame, in milliseconds.
+    int64_t start_timestamp{0};  ///< Recorded window start in ms, logical during simulation.
     int64_t duration_us{0};      ///< Wall-clock time spent writing the dump, in microseconds.
     bool success{false};         ///< @c true when the dump completed and the file was closed.
     std::string error;           ///< Human-readable failure reason when @c success is @c false.

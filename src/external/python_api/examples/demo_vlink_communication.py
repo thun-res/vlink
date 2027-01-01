@@ -38,6 +38,7 @@ Outline of this file
               ObjectArray, AudioFrame, ProxyData, FastBuffer)
   Section 4.  Method model (Server / Client RPC)
   Section 5.  Field model (Setter / Getter latest-value sync)
+  Section 6.  Multi-topic TimeSynchronizer
 
 All higher-level payload types travel through the ``vlink::Bytes`` codec
 in Python.  ``Publisher<Bytes>`` / ``Subscriber<Bytes>`` /
@@ -1172,6 +1173,52 @@ def demo_field_pull():
 
 
 # ===========================================================================
+# Section 6.  Multi-topic TimeSynchronizer (CameraFrame + PointCloud + IMU)
+# ===========================================================================
+
+def demo_time_synchronizer():
+    """Tutorial: multi-rate sensor alignment via ``vlink.TimeSynchronizer``.
+
+    Aligns 30 Hz CameraFrame, 10 Hz PointCloud and 200 Hz IMU samples within
+    a 15 ms maximum tuple span without copying owned zero-copy buffers.
+    """
+    fused = []
+    sync = _vlink.TimeSynchronizer(
+        3,
+        queue_size=16,
+        max_interval_ns=15_000_000,
+        policy=_vlink.TimeSyncPolicy.Approximate,
+        callback=lambda cam, pc, imu: fused.append((cam.header.time_meas, pc.header.time_meas, imu["timestamp"])),
+    )
+
+    for ts_ms in range(0, 115, 5):
+        sync.push(2, {"timestamp": ts_ms * 1_000_000, "gyro_z": 0.01})
+
+    for ts_ms in (33, 66, 99):
+        cam = _vlink.CameraFrame()
+        cam.header.time_meas = ts_ms * 1_000_000
+        cam.set_width(4)
+        cam.set_height(4)
+        cam.set_format(_vlink.CameraFrame.Format.Nv12)
+        if not cam.create(24):
+            raise RuntimeError("Failed to create camera frame")
+        sync.push(0, cam)
+
+    pc = _vlink.PointCloud()
+    pc.header.time_meas = 101_000_000
+    size_num = (4 << 8) | (4 << 4) | 4
+    type_num = (10 << 8) | (10 << 4) | 10
+    if not pc.create(1, size_num, type_num, "x,y,z"):
+        raise RuntimeError("Failed to create point cloud")
+    sync.push(1, pc)
+
+    if sync.flush() != 1:
+        raise RuntimeError("Expected one synchronized tuple")
+    assert fused == [(99_000_000, 101_000_000, 100_000_000)]
+    print("[OK] Multi-topic TimeSynchronizer")
+
+
+# ===========================================================================
 # Driver
 # ===========================================================================
 
@@ -1213,6 +1260,9 @@ def main():
     print("\n--- Section 5: Field model (Setter / Getter) ---")
     demo_field_push()
     demo_field_pull()
+
+    print("\n--- Section 6: Multi-topic TimeSynchronizer ---")
+    demo_time_synchronizer()
 
     print("\n" + "=" * 60)
     print("ALL DEMOS FINISHED")

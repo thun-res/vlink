@@ -42,12 +42,17 @@
 #include <vector>
 
 #include "../common_test.h"
+#include "./base/clock.h"
 #include "./base/utils.h"
 #include "./extension/bag_plugin_interface.h"
 #include "./extension/bag_processor.h"
 #include "./extension/bag_reader.h"
 #include "./extension/trigger_plugin_interface.h"
 #include "./publisher.h"
+
+struct RestoreClock final {
+  ~RestoreClock() { vlink::Clock::use_system_clock(); }
+};
 
 struct ScratchDir final {
   std::string path;
@@ -429,7 +434,8 @@ TEST_SUITE("extension-TriggerRecorder") {
     recorder.wait_for_quit();
   }
 
-  TEST_CASE("quit abandons a dump still waiting for its post window") {
+  TEST_CASE("quit and clock reset abandon a dump still waiting for its post window") {
+    RestoreClock restore_clock;
     ScratchDir scratch("quit-post-window");
     const std::string url = "intra://__trigger_test_quit_post__";
     const std::string sync_url = url + "/ready";
@@ -462,32 +468,58 @@ TEST_SUITE("extension-TriggerRecorder") {
     params.reason = "quit-post";
     params.out_file = out;
 
-    auto stopped = recorder.invoke_task([&recorder, params = std::move(params)] {
-      return recorder.dump(params) && recorder.is_dumping() && !recorder.dump() && recorder.quit();
-    });
-    REQUIRE(stopped.wait_for(std::chrono::milliseconds(5000)) == std::future_status::ready);
-    REQUIRE(stopped.get());
-    REQUIRE(recorder.wait_for_quit(5000));
-    CHECK_EQ(plugin->finished.load(), 0);
-    REQUIRE_EQ(plugin->failed.load(), 1);
-    CHECK_EQ(plugin->last_result.reason, "quit-post");
-    CHECK_EQ(plugin->last_result.path, out);
-    CHECK_EQ(plugin->last_result.error, "dump abandoned at shutdown");
-    CHECK_EQ(plugin->stopped.load(), 1);
+    SUBCASE("rewind to a paused epoch without any new frames") {
+      vlink::Clock::use_sim_clock(500'000'000ULL, 1.0, true);
+      REQUIRE(recorder.dump(params));
+      REQUIRE(recorder.is_dumping());
+      recorder.set_sim_lock(false);
+      recorder.set_sim_lock(true);
+      REQUIRE(vlink::Clock::set_now_ns(0U));
+      REQUIRE(wait_until_idle(recorder, 2000));
+      REQUIRE_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->last_result.error, "clock changed during capture");
+      CHECK_FALSE(std::filesystem::exists(out));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(350));
-    REQUIRE(recorder.async_run());
-    REQUIRE(wait_until_ready(recorder));
-    CHECK_EQ(plugin->started.load(), 2);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK_FALSE(std::filesystem::exists(out));
-    recorder.quit();
-    recorder.wait_for_quit();
+      vlink::Clock::use_system_clock();
+      recorder.set_sim_lock(false);
+      const auto start = std::chrono::steady_clock::now();
+      REQUIRE(recorder.dump(params));
+      REQUIRE(wait_until_idle(recorder, 2000));
+      CHECK_GE(std::chrono::steady_clock::now() - start, 300ms);
+      CHECK_EQ(plugin->finished.load(), 1);
+      CHECK_EQ(plugin->failed.load(), 1);
+      recorder.quit();
+      recorder.wait_for_quit();
+    }
 
-    CHECK_FALSE(std::filesystem::exists(out));
-    CHECK_EQ(plugin->finished.load(), 0);
-    CHECK_EQ(plugin->failed.load(), 1);
-    CHECK_EQ(plugin->stopped.load(), 2);
+    SUBCASE("quit") {
+      auto stopped = recorder.invoke_task([&recorder, params = std::move(params)] {
+        return recorder.dump(params) && recorder.is_dumping() && !recorder.dump() && recorder.quit();
+      });
+      REQUIRE(stopped.wait_for(std::chrono::milliseconds(5000)) == std::future_status::ready);
+      REQUIRE(stopped.get());
+      REQUIRE(recorder.wait_for_quit(5000));
+      CHECK_EQ(plugin->finished.load(), 0);
+      REQUIRE_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->last_result.reason, "quit-post");
+      CHECK_EQ(plugin->last_result.path, out);
+      CHECK_EQ(plugin->last_result.error, "dump abandoned at shutdown");
+      CHECK_EQ(plugin->stopped.load(), 1);
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(350));
+      REQUIRE(recorder.async_run());
+      REQUIRE(wait_until_ready(recorder));
+      CHECK_EQ(plugin->started.load(), 2);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK_FALSE(std::filesystem::exists(out));
+      recorder.quit();
+      recorder.wait_for_quit();
+
+      CHECK_FALSE(std::filesystem::exists(out));
+      CHECK_EQ(plugin->finished.load(), 0);
+      CHECK_EQ(plugin->failed.load(), 1);
+      CHECK_EQ(plugin->stopped.load(), 2);
+    }
   }
 
   TEST_CASE("a slow on_trigger hook cannot evict the already captured pre window") {
@@ -884,6 +916,8 @@ TEST_SUITE("extension-TriggerRecorder") {
   }
 
   TEST_CASE("kDropNewest honors per-url max_size and resumes after retention expiry") {
+    RestoreClock restore_clock;
+
     ScratchDir scratch("drop-newest-local-" + vlink::Utils::get_pid_str());
     const std::string url = "intra://__trigger_test_drop_local__#direct";
     const std::string sync_url = "intra://__trigger_test_drop_local_ready__";
@@ -930,7 +964,9 @@ TEST_SUITE("extension-TriggerRecorder") {
     REQUIRE(recorder.dump(params_first));
     REQUIRE(wait_until_idle(recorder, 8000));
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    SUBCASE("retention expiry") { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
+    SUBCASE("simulation reset") { vlink::Clock::use_sim_clock(0U, 1.0, true); }
+
     REQUIRE(pub.publish(make_payload(0x04)));
 
     const std::string out_second = scratch.path + "/second.vcap";
@@ -977,12 +1013,20 @@ TEST_SUITE("extension-TriggerRecorder") {
     CHECK_EQ(first_tags[0], 0x01u);
     CHECK_EQ(first_tags[1], 0x02u);
 
+    if (vlink::Clock::is_sim_active()) {
+      auto reader = vlink::BagReader::create(out_second);
+      REQUIRE(reader != nullptr);
+      CHECK_EQ(reader->get_info().start_timestamp, 0);
+    }
+
     const auto second_tags = read_tags(out_second);
     REQUIRE_EQ(second_tags.size(), 1u);
     CHECK_EQ(second_tags[0], 0x04u);
   }
 
   TEST_CASE("global cache limits isolate URLs and survive concurrent ingestion") {
+    RestoreClock restore_clock;
+
     for (auto policy : {vlink::TriggerRecorder::kDropNewest, vlink::TriggerRecorder::kCoverOldest}) {
       for (bool concurrent : {false, true}) {
         ScratchDir scratch((policy == vlink::TriggerRecorder::kDropNewest ? "global-drop-" : "global-cover-") +
@@ -1050,6 +1094,33 @@ TEST_SUITE("extension-TriggerRecorder") {
         params.out_file = out;
         REQUIRE(recorder.dump(params));
         REQUIRE(wait_until_idle(recorder, 8000));
+
+        if (!concurrent) {
+          vlink::Clock::use_sim_clock(1'000'000U, 1.0, true);
+          CHECK(pub_a.publish(make_payload(0xA4)));
+          CHECK(pub_b.publish(make_payload(0xB1)));
+          CHECK(vlink::Clock::set_now_ns(0U));
+          CHECK(pub_b.publish(make_payload(0xB2)));
+          CHECK(pub_b.publish(make_payload(0xB3)));
+          params.out_file = scratch.path + "/reset.vcap";
+          CHECK(recorder.dump(params));
+          CHECK(wait_until_idle(recorder, 8000));
+          vlink::Clock::use_system_clock();
+
+          auto reset = vlink::BagReader::create(params.out_file);
+          REQUIRE(reset != nullptr);
+          REQUIRE(reset->open_cursor());
+          vlink::Frame frame;
+
+          for (auto tag : {0xB2, 0xB3}) {
+            REQUIRE(reset->read_next(frame));
+            CHECK_EQ(frame.url, url_b);
+            REQUIRE_EQ(frame.data.size(), 128U);
+            CHECK_EQ(frame.data[0], tag);
+          }
+
+          CHECK_FALSE(reset->read_next(frame));
+        }
 
         recorder.quit();
         recorder.wait_for_quit();

@@ -96,6 +96,8 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | Process 子进程管理 | `include/vlink/base/` | `doc/08` §8.10 |
 | 并发工具 / 跨进程 IPC / 任务调度 | `include/vlink/base/condition_variable.h` 等 | `doc/08` §8.11–§8.13 |
 | CPU 利用率、Uuid、Coroutine | `include/vlink/base/coroutine.h` 等 | `doc/08` §8.14–§8.16 |
+| 多路消息时间对齐 TimeSynchronizer | `include/vlink/base/time_synchronizer.h` | `doc/08` §8.17 |
+| 可插拔逻辑时钟与仿真时间源 Clock | `include/vlink/base/clock.h`、`clock_plugin_interface.h` | `doc/08` §8.18 |
 | 宏:`VLIKELY`/`VUNLIKELY`、C++20 门控 | `include/vlink/base/macros.h` | `.agents/languages/CPP.md` §7/§9 |
 
 ## 8. 录制与回放
@@ -128,6 +130,7 @@ agent 渐进式披露:先在本表定位功能 → 再读对应 doc 小节 → �
 | UrlRemap 与 DynamicData | `include/vlink/extension/url_remap.h`、`include/vlink/extension/dynamic_data.h` | `doc/13` §13.10/§13.11 |
 | 动态库 Plugin 加载器 | `include/vlink/base/plugin.h` | `doc/13` §13.12/§13.13 |
 | Logger 插件接口 | `include/vlink/base/logger_plugin_interface.h` | `doc/13` §13.14 |
+| Clock 仿真/外部时钟插件接口 | `include/vlink/base/clock_plugin_interface.h` | `doc/08` §8.18;`doc/13` §13.9/§13.20 |
 | Runable/Convert/Schema 插件接口 | `include/vlink/extension/*_plugin_interface.h` | `doc/13` §13.15–§13.17 |
 | Bag/Trigger 插件与 DiscoveryReporter | `include/vlink/extension/` 对应接口头 | `doc/13` §13.9 |
 | TransportPluginInterface(已有 scheme 的外部 Transport 工厂) | `include/vlink/impl/transport_plugin_interface.h` | `doc/13` §13.17 后说明 |

@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "./base/clock.h"
 #include "./base/condition_variable.h"
 #include "./base/logger.h"
 #include "./base/memory_pool.h"
@@ -126,37 +127,6 @@ static bool notify_wakeup(ImplT& impl, bool invalidate_timer) {
   return true;
 }
 
-template <typename PredicateT>
-static void wait_for_work(ConditionVariable& cv, std::unique_lock<std::mutex>& lock, int64_t deadline_ns,
-                          PredicateT&& predicate) {
-  if (deadline_ns < 0) {
-    cv.wait(lock, std::forward<PredicateT>(predicate));
-  } else if (deadline_ns > 0) {
-    const auto deadline = std::chrono::steady_clock::time_point(
-        std::chrono::ceil<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(deadline_ns)));
-    (void)cv.wait_until(lock, deadline, std::forward<PredicateT>(predicate));
-  }
-}
-
-static bool timer_is_distant(const std::atomic<uint64_t>& timer_deadline_epoch, uint64_t cached_timer_epoch,
-                             int64_t next_timer_deadline_ns) noexcept {
-  if VUNLIKELY (cached_timer_epoch != timer_deadline_epoch.load(std::memory_order_acquire)) {
-    return false;
-  }
-
-  if (next_timer_deadline_ns < 0) {
-    return true;
-  }
-
-  if VUNLIKELY (next_timer_deadline_ns <= kIdleSpinTimerMarginNs) {
-    return false;
-  }
-
-  const auto now_ns =
-      static_cast<int64_t>(get_current_time<std::chrono::steady_clock, std::chrono::nanoseconds, uint64_t>());
-  return now_ns < next_timer_deadline_ns - kIdleSpinTimerMarginNs;
-}
-
 // MessageLoopGlobal
 struct MessageLoopGlobal final {
   std::atomic<int> instance_index{0};
@@ -190,6 +160,7 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::atomic_bool moving_timer_task{false};
   std::atomic_bool manual_spin_waiting{false};
   std::atomic_bool lockfree_needs_reset{false};
+  std::atomic_bool sim_lock{false};
   std::atomic<ConsumerState> consumer_state{kIdle};
   std::atomic<QuitMode> quit_mode{kOpen};
   size_t pending_quits{0U};
@@ -235,19 +206,49 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   DenseSet<Timer*> timer_set;
   SpinLock spin_once_mtx;
   std::mutex mtx;
-  ConditionVariable cv;
+  ConditionVariableAny cv;
   ConditionVariable state_cv;
   ConditionVariable capacity_cv;
-  std::mutex* quit_mtx{nullptr};
-  ConditionVariable* quit_cv{nullptr};
+  Callback notify_quit;
   InFlightGuard* running_timer{nullptr};
   bool normal_sleeping{false};
   bool retry_timer{false};
   alignas(64) std::atomic_bool has_timers{false};
   std::atomic<uint64_t> timer_deadline_epoch{1U};
-  int64_t next_timer_deadline_ns{-1};
   uint64_t cached_timer_epoch{0U};
+  TimerWaitPlan cached_wait;
+
+  [[nodiscard]] bool timer_is_distant() const noexcept;
 };
+
+bool MessageLoop::Impl::timer_is_distant() const noexcept {
+  if VUNLIKELY (cached_timer_epoch != timer_deadline_epoch.load(std::memory_order_acquire)) {
+    return false;
+  }
+
+  if (cached_wait.kind == kTimerWaitNone) {
+    return true;
+  }
+
+  const bool logical = sim_lock.load(std::memory_order_acquire);
+
+  if (cached_wait.kind == kTimerWaitImmediate || (logical && cached_wait.clock_epoch != Clock::get_epoch())) {
+    return false;
+  }
+
+  if VUNLIKELY (cached_wait.kind == kTimerWaitCeiling) {
+    return true;
+  }
+
+  const auto margin_ns = static_cast<uint64_t>(kIdleSpinTimerMarginNs);
+
+  if VUNLIKELY (cached_wait.deadline_ns <= margin_ns) {
+    return false;
+  }
+
+  const uint64_t now_ns = logical ? Clock::now_ns() : Clock::steady_now_ns();
+  return now_ns < cached_wait.deadline_ns - margin_ns;
+}
 
 // MessageLoop::InFlightGuard
 struct MessageLoop::InFlightGuard final {
@@ -327,7 +328,7 @@ MessageLoop::~MessageLoop() {
   }
 #endif
 
-  do_quit(!impl_->is_running.load(std::memory_order_acquire), nullptr);
+  do_quit(!impl_->is_running.load(std::memory_order_acquire), false);
 
 #ifdef _WIN32
   if VUNLIKELY (impl_->is_running.load(std::memory_order_acquire)) {
@@ -381,6 +382,32 @@ void MessageLoop::set_strategy(Strategy strategy) {
 
   impl_->capacity_cv.notify_all();
 }
+
+void MessageLoop::set_sim_lock(bool enable) noexcept {
+  std::unique_lock lock(impl_->mtx);
+
+  if (impl_->sim_lock.exchange(enable, std::memory_order_acq_rel) == enable || impl_->timer_set.empty()) {
+    return;
+  }
+
+  uint64_t epoch = 0U;
+  const auto start_ns = enable ? Clock::sample_now_ns(epoch) : Clock::steady_now_ns();
+  const bool simulated = Clock::is_sim_active();
+  const auto current_epoch = Clock::get_epoch();
+
+  for (Timer* timer : impl_->timer_set) {
+    if (timer->is_active()) {
+      const bool restart = simulated || (enable ? epoch : timer->get_clock_epoch()) != current_epoch;
+      timer->reanchor_clock(start_ns, enable ? epoch : 0U, restart);
+    }
+  }
+
+  invalidate_timer_deadline();
+  lock.unlock();
+  (void)notify_wakeup(*impl_, false);
+}
+
+bool MessageLoop::is_sim_lock() const noexcept { return impl_->sim_lock.load(std::memory_order_acquire); }
 
 void MessageLoop::register_begin_handler(Callback&& callback) {
   if VUNLIKELY (impl_->is_running.load(std::memory_order_acquire)) {
@@ -482,7 +509,7 @@ bool MessageLoop::spin_once(bool block) {
   return processed && !is_quitting();
 }
 
-bool MessageLoop::quit(bool force) { return do_quit(force, impl_->quit_cv); }
+bool MessageLoop::quit(bool force) { return do_quit(force, true); }
 
 bool MessageLoop::wait_for_quit(int ms, bool check) {
 #ifdef _WIN32
@@ -713,8 +740,17 @@ bool MessageLoop::is_in_same_thread() const {
 std::shared_ptr<MessageLoop::AliveState> MessageLoop::get_alive_state() const { return impl_->alive_state; }
 
 void MessageLoop::register_quit_condition(std::mutex& mtx, ConditionVariable& cv) {
-  impl_->quit_mtx = &mtx;
-  impl_->quit_cv = &cv;
+  impl_->notify_quit = [&mtx, &cv]() {
+    std::lock_guard lock(mtx);
+    cv.notify_all();
+  };
+}
+
+void MessageLoop::register_quit_condition(std::mutex& mtx, ConditionVariableAny& cv) {
+  impl_->notify_quit = [&mtx, &cv]() {
+    std::lock_guard lock(mtx);
+    cv.notify_all();
+  };
 }
 
 bool MessageLoop::post_untracked_task(Callback&& callback, TaskOverflowPolicy overflow_policy,
@@ -775,8 +811,31 @@ void MessageLoop::on_task_timeout(Callback&& callback, uint32_t elapsed_time) {
 }
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-uint64_t MessageLoop::get_current_nano_time() {
-  return get_current_time<std::chrono::steady_clock, std::chrono::nanoseconds, uint64_t>();
+template <typename PredicateT>
+void MessageLoop::wait_for_work(std::unique_lock<std::mutex>& lock, const TimerWaitPlan& plan, PredicateT&& predicate) {
+  if (plan.kind == kTimerWaitNone) {
+    impl_->cv.wait(lock, std::forward<PredicateT>(predicate));
+  } else if (plan.kind == kTimerWaitDeadline) {
+    if VLIKELY (!is_sim_lock()) {
+      const auto deadline = std::chrono::steady_clock::time_point(
+          std::chrono::ceil<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(plan.deadline_ns)));
+      (void)impl_->cv.wait_until(lock, deadline, std::forward<PredicateT>(predicate));
+    } else {
+      (void)Clock::wait_until_ns_capped(impl_->cv, lock, plan.deadline_ns, &plan.clock_epoch,
+                                        std::forward<PredicateT>(predicate));
+    }
+  } else if (plan.kind == kTimerWaitCeiling) {
+    Clock::wait_for_change(impl_->cv, lock, plan.clock_epoch, std::forward<PredicateT>(predicate));
+  }
+}
+
+uint64_t MessageLoop::sample_loop_nano_time(uint64_t& out_epoch, uint64_t* epoch_start_ns) const noexcept {
+  if VLIKELY (!is_sim_lock()) {
+    out_epoch = 0U;
+    return Clock::steady_now_ns();
+  }
+
+  return Clock::sample_now_ns(out_epoch, epoch_start_ns);
 }
 
 bool MessageLoop::is_quitting(std::memory_order order) const noexcept { return impl_->quit_mode.load(order) != kOpen; }
@@ -893,7 +952,7 @@ bool MessageLoop::do_run(bool asynchronous) {
   return true;
 }
 
-bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
+bool MessageLoop::do_quit(bool force, bool notify_quit) {
   {
     std::unique_lock lock(impl_->mtx);
 
@@ -906,9 +965,8 @@ bool MessageLoop::do_quit(bool force, ConditionVariable* quit_cv) {
     unlock_and_wake_delays(lock);
   }
 
-  if (quit_cv) {
-    std::lock_guard lock(*impl_->quit_mtx);
-    quit_cv->notify_all();
+  if (notify_quit && impl_->notify_quit) {
+    impl_->notify_quit();
   }
 
   drop_pending_tasks();
@@ -1009,6 +1067,12 @@ bool MessageLoop::add_timer(Timer* timer) {
     lock.unlock();
     CLOG_W("MessageLoop: Timer is full (%s).", impl_->name.c_str());
     return false;
+  }
+
+  if (timer->is_active()) {
+    uint64_t cur_epoch = 0U;
+    const uint64_t now_ns = sample_loop_nano_time(cur_epoch);
+    timer->reanchor_clock(now_ns, cur_epoch);
   }
 
   const bool inserted = impl_->timer_set.emplace(timer).second;
@@ -1686,9 +1750,7 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
         impl_->idle_waiter_atomic.load(std::memory_order_acquire) == 0U) {
       const bool has_timers = impl_->has_timers.load(std::memory_order_acquire);
 
-      if (!has_timers ||
-          (!impl_->wakeup_pending.load(std::memory_order_acquire) &&
-           timer_is_distant(impl_->timer_deadline_epoch, impl_->cached_timer_epoch, impl_->next_timer_deadline_ns))) {
+      if (!has_timers || (!impl_->wakeup_pending.load(std::memory_order_acquire) && impl_->timer_is_distant())) {
         for (uint32_t spin = 0U; spin < kIdleSpinCount; ++spin) {
           Utils::yield_cpu();
 
@@ -1709,8 +1771,7 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
 
     if (block && reuse_queue && !impl_->normal_queue->empty() && ++burst_batches < kTimerCheckBatchStride &&
         (impl_->timer_set.empty() ||
-         (!impl_->wakeup_pending.load(std::memory_order_acquire) &&
-          timer_is_distant(impl_->timer_deadline_epoch, impl_->cached_timer_epoch, impl_->next_timer_deadline_ns)))) {
+         (!impl_->wakeup_pending.load(std::memory_order_acquire) && impl_->timer_is_distant()))) {
       continue;
     }
 
@@ -1721,8 +1782,9 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
     }
 
     const uint64_t timer_epoch = impl_->timer_deadline_epoch.load(std::memory_order_acquire);
-    const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(lock, dropped_tasks);
-    impl_->next_timer_deadline_ns = deadline_ns;
+    const TimerWaitPlan wait_plan =
+        impl_->timer_set.empty() ? TimerWaitPlan{} : process_timer_task(lock, dropped_tasks);
+    impl_->cached_wait = wait_plan;
     impl_->cached_timer_epoch = impl_->wakeup_pending.load(std::memory_order_acquire) ? 0U : timer_epoch;
 
     finish_batch(reuse_queue);
@@ -1734,7 +1796,7 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
 
       if (!predicate()) {
         impl_->normal_sleeping = true;
-        wait_for_work(impl_->cv, lock, deadline_ns, std::move(predicate));
+        wait_for_work(lock, wait_plan, std::move(predicate));
         impl_->normal_sleeping = false;
       }
 
@@ -1804,8 +1866,7 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
 
       if VUNLIKELY (++dispatched % kTimerCheckBatchStride == 0U && impl_->has_timers.load(std::memory_order_acquire) &&
                     (!allow_burst || retry_timer || impl_->wakeup_pending.load(std::memory_order_acquire) ||
-                     !timer_is_distant(impl_->timer_deadline_epoch, impl_->cached_timer_epoch,
-                                       impl_->next_timer_deadline_ns))) {
+                     !impl_->timer_is_distant())) {
         end_batch = impl_->lockfree_task_count.load(std::memory_order_acquire) != 0U;
         break;
       }
@@ -1821,9 +1882,7 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
         impl_->idle_waiter_atomic.load(std::memory_order_acquire) == 0U) {
       const bool has_timers = impl_->has_timers.load(std::memory_order_acquire);
 
-      if (!has_timers ||
-          (!impl_->wakeup_pending.load(std::memory_order_acquire) &&
-           timer_is_distant(impl_->timer_deadline_epoch, impl_->cached_timer_epoch, impl_->next_timer_deadline_ns))) {
+      if (!has_timers || (!impl_->wakeup_pending.load(std::memory_order_acquire) && impl_->timer_is_distant())) {
         bool woke_by_spin = false;
 
         for (uint32_t spin = 0U; spin < kIdleSpinCount; ++spin) {
@@ -1838,9 +1897,7 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
         }
 
         if (woke_by_spin && (!impl_->has_timers.load(std::memory_order_acquire) ||
-                             (!impl_->wakeup_pending.load(std::memory_order_acquire) &&
-                              timer_is_distant(impl_->timer_deadline_epoch, impl_->cached_timer_epoch,
-                                               impl_->next_timer_deadline_ns)))) {
+                             (!impl_->wakeup_pending.load(std::memory_order_acquire) && impl_->timer_is_distant()))) {
           busy_spins = 0U;
           continue;
         }
@@ -1863,8 +1920,8 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
   }
 
   const uint64_t timer_epoch = impl_->timer_deadline_epoch.load(std::memory_order_acquire);
-  const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(lock, dropped_tasks);
-  impl_->next_timer_deadline_ns = deadline_ns;
+  const TimerWaitPlan wait_plan = impl_->timer_set.empty() ? TimerWaitPlan{} : process_timer_task(lock, dropped_tasks);
+  impl_->cached_wait = wait_plan;
   impl_->cached_timer_epoch =
       (impl_->retry_timer || impl_->wakeup_pending.load(std::memory_order_acquire)) ? 0U : timer_epoch;
 
@@ -1880,7 +1937,7 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
       impl_->lockfree_sleeping.store(true, std::memory_order_seq_cst);
 
       if (!predicate()) {
-        wait_for_work(impl_->cv, lock, deadline_ns, std::move(predicate));
+        wait_for_work(lock, wait_plan, std::move(predicate));
       }
 
       impl_->lockfree_sleeping.store(false, std::memory_order_release);
@@ -1995,7 +2052,8 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
       impl_->manual_spin_waiting.store(!impl_->is_running.load(std::memory_order_acquire), std::memory_order_release);
     }
 
-    const int64_t deadline_ns = impl_->timer_set.empty() ? -1 : process_timer_task(lock, dropped_tasks);
+    const TimerWaitPlan wait_plan =
+        impl_->timer_set.empty() ? TimerWaitPlan{} : process_timer_task(lock, dropped_tasks);
 
     finish_batch(reuse_queue);
 
@@ -2007,7 +2065,7 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
 
       if (!predicate()) {
         impl_->normal_sleeping = true;
-        wait_for_work(impl_->cv, lock, deadline_ns, std::move(predicate));
+        wait_for_work(lock, wait_plan, std::move(predicate));
         impl_->normal_sleeping = false;
       }
 
@@ -2029,36 +2087,45 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
   return false;
 }
 
-int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks) {
+MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock,
+                                                           std::vector<Callback>& dropped_tasks) {
   bool dropped = false;
   bool blocked = false;
   bool push_failed = false;
   bool timer_queued = false;
-  int64_t invoke_count = 0;
-  int64_t remain_loop_count = 0;
-  uint64_t processed_invoke_count = 0;
-  uint64_t current_time = 0;
-  int64_t next_deadline_ns = -1;
+  bool has_current_time = false;
+  uint32_t interval = 0U;
+  uint64_t start_time = 0U;
+  uint64_t processed_invoke_count = 0U;
+  uint64_t current_time = 0U;
+  uint64_t epoch_start_ns = 0U;
+  TimerWaitPlan plan;
 
-  const auto max_tp_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                   std::chrono::steady_clock::time_point::max().time_since_epoch())
-                                                   .count());
+  static constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
 
-  auto record_deadline = [&next_deadline_ns](uint64_t deadline_ns, uint64_t now_ns) {
-    const int64_t next = deadline_ns > now_ns ? static_cast<int64_t>(deadline_ns) : 0;
+  auto record_deadline = [&plan](uint64_t deadline_ns, bool overflowed) {
+    if (plan.kind == kTimerWaitImmediate) {
+      return;
+    }
 
-    if (next_deadline_ns < 0 || next < next_deadline_ns) {
-      next_deadline_ns = next;
+    if VUNLIKELY (overflowed) {
+      if (plan.kind == kTimerWaitNone) {
+        plan.kind = kTimerWaitCeiling;
+      }
+
+      return;
+    }
+
+    if (plan.kind != kTimerWaitDeadline || deadline_ns < plan.deadline_ns) {
+      plan.kind = kTimerWaitDeadline;
+      plan.deadline_ns = deadline_ns;
     }
   };
 
   for (auto iter = impl_->timer_set.begin(); iter != impl_->timer_set.end();) {
     Timer* timer = *iter;
 
-    const uint64_t timer_generation = timer->get_generation();
-    const uint64_t start_time = timer->get_start_time();
-
-    if (start_time == 0) {
+    if (!timer->is_active()) {
       ++iter;
       continue;
     }
@@ -2069,31 +2136,34 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
       continue;           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    const uint32_t interval = timer->get_interval();
-    const uint64_t interval_u64 = interval == 0 ? Timer::kMinInterval : static_cast<uint64_t>(interval) * 1000'000U;
-
-    if (current_time == 0U) {
-      current_time = get_current_nano_time();
+    if (!has_current_time) {
+      current_time = sample_loop_nano_time(plan.clock_epoch, &epoch_start_ns);
+      has_current_time = true;
     }
 
-    processed_invoke_count = timer->get_invoke_count();
+    if VUNLIKELY (plan.clock_epoch != 0U && timer->get_clock_epoch() != plan.clock_epoch) {
+      timer->reanchor_clock(epoch_start_ns, plan.clock_epoch);
+    }
+
+    timer->get_timing(interval, start_time, processed_invoke_count);
+    const uint64_t interval_u64 = interval == 0 ? Timer::kMinInterval : static_cast<uint64_t>(interval) * 1000'000U;
 
     if (current_time < start_time ||
         (interval != 0U && processed_invoke_count == 0U && current_time - start_time < interval_u64)) {
-      const uint64_t deadline_ns = start_time > max_tp_ns - interval_u64 ? max_tp_ns : (start_time + interval_u64);
-      record_deadline(deadline_ns, current_time);
+      const bool overflowed = start_time > kMaxU64 - interval_u64;
+      const uint64_t deadline_ns = overflowed ? kMaxU64 : (start_time + interval_u64);
+      record_deadline(deadline_ns, overflowed);
 
       ++iter;
       continue;
     }
 
-    invoke_count = static_cast<int64_t>((current_time - start_time) / interval_u64) + (interval == 0 ? 1 : 0);
+    const uint64_t total_ticks = (current_time - start_time) / interval_u64 + (interval == 0 ? 1U : 0U);
+    const uint64_t pending_ticks = total_ticks > processed_invoke_count ? (total_ticks - processed_invoke_count) : 0U;
 
-    remain_loop_count = invoke_count - processed_invoke_count;
-
-    if (remain_loop_count > 0) {
-      current_time = 0;
-      next_deadline_ns = 0;
+    if (pending_ticks > 0U) {
+      has_current_time = false;
+      plan.kind = kTimerWaitImmediate;
 
       if VUNLIKELY (impl_->running_timer != nullptr && &impl_->running_timer->timer == timer) {
         ++iter;
@@ -2103,14 +2173,16 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
       bool has_erase = false;
       bool capacity_blocked = false;
 
+      const uint64_t timer_generation = timer->get_generation();
       const bool transfer = timer->transfers_callback();
-      const auto make_timer_task = [this, timer, timer_generation, transfer]() -> Callback {
+      const bool strict = timer->is_strict();
+      const auto make_timer_task = [this, timer, timer_generation, transfer, strict]() -> Callback {
         if (transfer) {
           return timer->take_callback();
         }
 
         const auto loop_count = timer->get_loop_count();
-        const bool skip_overlap = loop_count == Timer::kInfinite && !timer->is_strict();
+        const bool skip_overlap = loop_count == Timer::kInfinite && !strict;
         const bool serial_repeat = !skip_overlap && loop_count != 1;
 
         return [this, timer, alive_flag = timer->get_alive_flag(), timer_generation, skip_overlap, serial_repeat]() {
@@ -2150,12 +2222,21 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
 
       TransferGuard transfer_guard{impl_->moving_timer_task};
 
-      for (int64_t i = 0; timer->get_remain_loop_count() != 0 && i < remain_loop_count; ++i) {
+      const bool catch_up =
+          strict && is_sim_lock() && (Clock::is_sim_active() || plan.clock_epoch != Clock::get_epoch());
+      const uint64_t batch = catch_up ? std::min<uint64_t>(pending_ticks, kTimerCheckBatchStride) : pending_ticks;
+
+      for (uint64_t i = 0U; timer->get_remain_loop_count() != 0 && i < batch; ++i) {
         if VUNLIKELY (transfer && timer->is_cancelled()) {
           dropped_tasks.emplace_back(timer->take_callback());
         } else if (impl_->type == kNormalType) {
           if VUNLIKELY (impl_->normal_queue->size() >= get_max_task_count()) {
             // LCOV_EXCL_START GCOVR_EXCL_START
+            if (catch_up) {
+              capacity_blocked = true;
+              break;
+            }
+
             if (!drop_one_normal_task(dropped_tasks)) {
               blocked = true;
               capacity_blocked = true;
@@ -2187,6 +2268,11 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
             }
           }
 
+          if VUNLIKELY (!reserved && catch_up) {
+            capacity_blocked = true;
+            break;
+          }
+
           auto task = make_timer_task();
 
           if VUNLIKELY (!reserved && replace_lockfree_task(std::move(task), dropped_tasks,
@@ -2216,6 +2302,11 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
           if VUNLIKELY (impl_->priority_droppable_queue->size() + impl_->priority_protected_queue->size() >=
                         get_max_task_count()) {
             // LCOV_EXCL_START GCOVR_EXCL_START
+            if (catch_up) {
+              capacity_blocked = true;
+              break;
+            }
+
             if (!drop_one_priority_task(dropped_tasks)) {
               blocked = true;
               capacity_blocked = true;
@@ -2242,7 +2333,7 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
 
         timer->sub_remain_loop_count();
 
-        if (!timer->is_strict()) {
+        if (!strict) {
           break;
         }
       }
@@ -2255,20 +2346,14 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
         timer->set_invoke_count(processed_invoke_count);
         timer->stop(false);
       } else {
-        timer->set_invoke_count(capacity_blocked
-                                    ? processed_invoke_count
-                                    : static_cast<uint64_t>(invoke_count));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        timer->set_invoke_count(capacity_blocked || strict ? processed_invoke_count : total_ticks);
       }
     } else {
       const uint64_t next_tick = interval == 0 ? processed_invoke_count : (processed_invoke_count + 1U);
-      uint64_t deadline_ns = max_tp_ns;
+      const bool overflowed = next_tick > (kMaxU64 - start_time) / interval_u64;
+      const uint64_t deadline_ns = overflowed ? kMaxU64 : (start_time + next_tick * interval_u64);
 
-      if VLIKELY ((remain_loop_count == 0 && current_time <= max_tp_ns - interval_u64) ||
-                  (start_time <= max_tp_ns && next_tick <= (max_tp_ns - start_time) / interval_u64)) {
-        deadline_ns = start_time + next_tick * interval_u64;
-      }
-
-      record_deadline(deadline_ns, current_time);
+      record_deadline(deadline_ns, overflowed);
     }
 
     ++iter;
@@ -2293,7 +2378,7 @@ int64_t MessageLoop::process_timer_task(std::unique_lock<std::mutex>& lock, std:
     lock.lock();
   }
 
-  return next_deadline_ns;
+  return plan;
 }
 
 void MessageLoop::drop_pending_tasks() {

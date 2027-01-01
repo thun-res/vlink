@@ -21,6 +21,7 @@
  * limitations under the License.
  */
 
+#include <vlink/base/clock.h>
 #include <vlink/base/helpers.h>
 #include <vlink/base/utils.h>
 #include <vlink/extension/bag_reader.h>
@@ -102,10 +103,11 @@ int bag_info(const std::string& path) {
     config.times = 1;
     config.rate = 1.0;
     config.skip_blank = true;
-    config.force_delay = 1;
+    config.force_delay = vlink::Clock::is_sim_active() ? 0 : 1;
     config.auto_pause = false;
     config.auto_quit = true;
 
+    player->set_drive_clock(false);
     player->play(config);
 
     vlink::Utils::start_detect_keyboard([&quit_function, &player](const std::string& key) {

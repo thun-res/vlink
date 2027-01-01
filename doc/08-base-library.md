@@ -27,6 +27,8 @@ VLink 的 `base` 基础库是一套轻量、高性能、无第三方强制依赖
 | CPU 利用率测量 | `CpuProfiler` | `base/cpu_profiler.h` | [8.14](#-814-cpu-利用率测量) |
 | 唯一标识/随机 token | `Uuid` | `base/uuid.h` | [8.15](#-815-uuid-唯一标识) |
 | 协程化异步流程（C++20） | `Coroutine`（`vlink::Co`） | `base/coroutine.h` | [8.16](#-816-coroutine-协程) |
+| 多路消息时间戳滑窗对齐 | `TimeSynchronizer` | `base/time_synchronizer.h` | [8.17](#-817-timesynchronizer-多路消息时间对齐) |
+| 可插拔逻辑时钟与仿真时间源 | `Clock` / `ClockPluginInterface` | `base/clock.h` / `base/clock_plugin_interface.h` | [8.18](#-818-clock-逻辑时钟与仿真时间源) |
 
 ---
 
@@ -338,6 +340,8 @@ heartbeat.start();
 vlink::Timer::call_once(&loop, 500, []() { VLOG_I("delayed init"); });
 ```
 
+循环上的 `Timer`、`exec_task` 超时和协程延时默认使用物理单调时钟。调用 `loop.set_sim_lock(true)` 可跟随 `vlink::Clock`，用 `loop.is_sim_lock()` 查询（见 8.18）。
+
 ### 8.6.3 串行化通信回调
 
 通信回调的执行线程随后端与模式而异；例如下列 `dds://` 回调通常来自后端 delivery thread，而 intra `#direct` 会在调用线程同步执行。需要固定业务线程时，可把普通临时消息复制后投递到自有 `MessageLoop` 串行处理：
@@ -432,7 +436,7 @@ loop.exec_task(vlink::Schedule::Config{/*delay_ms=*/100, 0, /*sched_to=*/0, /*ex
 
 ![定时器类型对比](images/timer-types.png)
 
-VLink 提供四种定时器，`Timer` 用于事件循环驱动的通用定时，其余三种针对特定场景。
+VLink 提供四种定时器。`Timer` 跟随所属 `MessageLoop` 的时间源，`WheelTimer` 使用 `Clock`（见 [8.18](#-818-clock-逻辑时钟与仿真时间源)）。`ElapsedTimer` 与 `DeadlineTimer` 始终读取物理单调时钟。
 
 ### 8.7.1 Timer：事件循环定时器
 
@@ -1190,6 +1194,125 @@ vlink::Co::Task<void> orchestrate(vlink::MessageLoop& loop) {
 `Co::exec(loop, config, callback, token)` 按值持有配置和回调，令牌可省略。延时属于当前轮次，执行前取消会跳过回调。调度超时从约定延时结束后起算。
 
 协程内异常沿 `co_await` 链向外传播，`co_spawn` 在顶层捕获并记日志。完成回调运行在任务实际完成的线程。
+
+---
+
+## ⏱️ 8.17 TimeSynchronizer 多路消息时间对齐
+
+`vlink::TimeSynchronizer<MsgsT...>` 按纳秒时间戳对两路或多路异步消息流执行滑窗配对，并将对齐后的消息元组投递给回调。核心匹配状态机位于非模板基类 `TimeSynchronizerBase`，不依赖具体传输后端：既可离线对齐内存数据流或回放帧，也可经 `bind()` 直接挂载多路 `Subscriber` / `Getter`。Python 侧同步提供动态路数的 `vlink.TimeSynchronizer` 与 `vlink.TimeSyncPolicy`。
+
+### 8.17.1 对齐策略与低拷贝保留
+
+| 策略 | 枚举值 | 行为 |
+| --- | --- | --- |
+| 精确时间 | `TimeSynchronizerBase::kPolicyExact` | 所有通道存在完全相等的时间戳时输出元组，并自动裁剪早于匹配点的未配对旧帧 |
+| 近似滑窗 | `TimeSynchronizerBase::kPolicyApproximate`（默认） | 以各通道最晚队头为支点（pivot），在候选窗口内求跨度 `max_ts - min_ts` 最小且满足 `max_interval_ns`（`0` 表示不限制）的无重用元组 |
+
+各通道预分配消息槽位，按所有权复用缓冲区。
+
+- **`std::shared_ptr<T>`**：拥有型对象直接保留或移动共享指针；若内部为借用外部缓冲区的零拷贝消息（如反序列化产生的 `!is_owner()` 视图），则经 `MemoryResource` 克隆为独立拥有载荷，消费或淘汰后立即 `reset()` 释放引用。
+- **`zerocopy::FastBuffer`**：左值通过 `shallow_copy()` 保留底层共享控制块/设备引用而不复制载荷，右值通过 `move_copy()` 转移引用；出队或淘汰后立即 `clear()` 归还 `FastBufferPool` 槽位。
+- **其余借用型 `VLINK_ZEROCOPY_TYPE` 容器与 `Bytes`**：拥有型右值直接转移底层缓冲区（`move_copy()` / 移动赋值）；借用视图或左值复制进滑窗槽位并保留已分配容量，后续帧原地复用内存而不重复调用分配器。
+
+调用单参数 `push<I>(msg)` 且未对该通道设置 `set_timestamp_extractor<I>()` 时，编译期按以下优先级提取纳秒时间戳：解包非空 `std::shared_ptr` → `Frame::timestamp` 与 `zerocopy::ProxyData::timestamp()`（微秒自动换算为纳秒，负值拒绝）→ `msg.header.time_meas`（为 `0` 时优先回退至 `msg.header.time_pub`，无其他时间戳时保留 `0`）→ `msg.header.timestamp` → `msg.timestamp` 成员 → `msg.timestamp()` 方法（有符号负值一律拒绝）。无内置时间戳字段的类型（如 `Bytes`）可使用双参数 `push<I>(timestamp_ns, msg)` 或注册提取器。
+
+Python 的自动提取、显式传参和自定义提取器均使用无符号 64 位纳秒整数。布尔值和非整数触发 `TypeError`，负数或超出范围的整数触发 `ValueError`。
+
+### 8.17.2 核心接口与示例
+
+| 方法 | 语义 |
+| --- | --- |
+| `set_callback(cb)` | 注册或替换对齐回调 `void(const MsgsT&...)` |
+| `set_timestamp_extractor<I>(fn)` | 为通道 `I` 注册自定义纳秒时间戳提取函数 |
+| `set_inter_message_lower_bound(ch, ns)` | 设置通道最小采样周期提示；当 `ns >= 2 * (pivot_ts - last_ts)` 时无需等待下一帧确认即可立即输出 |
+| `push<I>(msg)` / `push<I>(ts_ns, msg)` | 向通道 `I` 推入消息并触发匹配检查 |
+| `bind(sub0, sub1, ...)` | 依次调用各订阅对象的 `listen()` 接入对应通道 |
+| `flush()` | 在 `kPolicyApproximate` 下不等待未来帧，排空当前满足 `max_interval_ns` 的待定元组，返回本次触发组数 |
+| `clear()` | 清空所有通道缓存并释放槽位持有的缓冲区 |
+| `get_stats()` / `reset_stats()` | 读取或清零累计 `matched` 与 `dropped` 计数 |
+
+```cpp
+#include <vlink/base/time_synchronizer.h>
+#include <vlink/vlink.h>
+#include <vlink/zerocopy/camera_frame.h>
+#include <vlink/zerocopy/point_cloud.h>
+
+vlink::Subscriber<vlink::zerocopy::CameraFrame> camera("shm://sensor/camera");
+vlink::Subscriber<vlink::zerocopy::PointCloud> lidar("shm://sensor/lidar");
+
+vlink::TimeSynchronizer<vlink::zerocopy::CameraFrame, vlink::zerocopy::PointCloud> sync(
+    32U, 15'000'000ULL, [](const auto& frame, const auto& cloud) { fuse(frame, cloud); });
+sync.bind(camera, lidar);
+```
+
+Python 动态路数用法（拥有型零拷贝容器按对象引用保留，不复制载荷）：
+
+```python
+import vlink
+
+sync = vlink.TimeSynchronizer(
+    3,
+    queue_size=32,
+    max_interval_ns=15_000_000,
+    policy=vlink.TimeSyncPolicy.Approximate,
+    callback=lambda cam, lidar, imu: fuse(cam, lidar, imu),
+)
+sync.push(0, cam_frame)
+sync.push(1, point_cloud)
+sync.push(2, 100_000_000, imu_bytes)
+sync.flush()
+```
+
+边界条件：所有公开方法线程安全，载荷拷贝与用户回调均在内部自旋锁外执行，回调内可安全重入查询 `get_stats()`。`bind()` 在所有通道注册成功后启用回调。中途失败时，已注册的监听仍占用订阅端且不会投递，重试前需更换这些只能监听一次的订阅端。允许借用数据的零拷贝值类型须可默认构造，以便深拷贝。析构会等待在途的订阅回调结束，可先于上游 `Subscriber` 销毁同步器，须在回调外销毁。未绑定同一单线程 `MessageLoop` 的多路订阅并发到达时，回调在补齐元组的调用线程上执行；若业务要求回调严格串行，可将各 `Subscriber` 统一 `attach()` 到同一 `MessageLoop`。完整示例见 [`examples/base/time_synchronizer/`](../examples/base/time_synchronizer/)。
+
+---
+
+## 🕰️ 8.18 Clock 逻辑时钟与仿真时间源
+
+`vlink::Clock` 提供进程级逻辑时间。`MessageLoop` 默认使用 `steady_clock`，`set_sim_lock(true)` 让该循环的定时器、`Schedule` 超时与协程延时跟随逻辑时间。`get_max_elapsed_time()` 的队列超时检查仍用物理时间。实际时间源发生变化时，活跃定时器和 `exec_task()` 的投递延时重新计时。系统模式下单独切换 `sim_lock` 保留定时进度。已派发任务的超时判断和已挂起协程的延时沿用原时间源。Python 使用相同的方法名。
+
+`LauncherScheduler` 的业务循环和 `TriggerRecorder` 显式开启仿真计时。日志、发现、重连、落盘和界面刷新沿用物理时间。`WheelTimer` 独立跟随逻辑时钟。仿真快进按批补发，积压超过十个漏掉的周期且超过最大定时范围（`UINT32_MAX` 毫秒）时重新计时。跨时钟纪元的 `Schedule` 不比较前后时间戳。录制时间戳与回放节拍见[录制与回放](09-recording.md)。
+
+### 8.18.1 模式与环境变量注入
+
+首次读取时钟前若已通过 API 选择时间源，直接使用该设置。否则按 `VLINK_CLOCK_PLUGIN` 初始化。外部插件初始化期间，其他线程可以读取系统时间，显式切换优先。
+
+| 模式 | `VLINK_CLOCK_PLUGIN` | 代码切换入口 | 语义与配套变量 |
+| --- | --- | --- | --- |
+| `Clock::kSystem` | 未设置或 `system` | `Clock::use_system_clock()` | 默认读取系统单调时间。逻辑等待会注册唤醒通知，以支持运行中切换时钟 |
+| `Clock::kSim` | `sim` | `Clock::use_sim_clock(initial_ns, rate, paused)` | 内置可控仿真时钟；启动参数支持 `VLINK_CLOCK_START_NS`、`VLINK_CLOCK_RATE`（`0` 为纯手动步进）、`VLINK_CLOCK_PAUSED`（`1`、`true` 或 `TRUE` 表示暂停） |
+| `Clock::kPlugin` | `<插件名或路径>` | `Clock::load_plugin(lib, cfg)` / `Clock::set_plugin(ptr, cfg)` | 通过 `Plugin` 加载实现 `ClockPluginInterface` 的动态库，透传 `VLINK_CLOCK_CONFIG` |
+
+### 8.18.2 仿真控制与插件接口
+
+| 方法 | 语义 |
+| --- | --- |
+| `now_ns()` / `system_now_ns()` / `steady_now_ns()` | 当前逻辑纳秒时间戳 / 录制头使用的系统或逻辑纳秒时间戳 / 始终不受仿真影响的物理单调纳秒时间戳 |
+| `pause()` / `resume()` / `is_paused()` | 在 `kSim` 模式下冻结或恢复时间推进；暂停期间所有逻辑定时器零轮询挂起 |
+| `set_rate(rate)` / `get_rate()` | 动态调整 `kSim` 倍速（`>1.0` 快进、`(0,1)` 慢放、`0.0` 仅靠手动步进） |
+| `advance_ns(delta_ns)` / `set_now_ns(ts_ns)` | 手动推进或设置 `kSim` 逻辑时间；时间向后回跳或切换模式会递增 `get_epoch()`，自动重锚活跃周期定时器 |
+| `wait_until_ns(cv, lock, target_ns, pred)` / `wait_for_ns(...)` | 按当前逻辑时钟与倍速在 `ConditionVariableAny` 上等待，时钟状态变化时立即唤醒重算 |
+
+```cpp
+#include <vlink/base/clock.h>
+#include <vlink/base/message_loop.h>
+#include <vlink/base/timer.h>
+
+vlink::Clock::use_sim_clock(/*initial_ns=*/0U, /*rate=*/1.0, /*paused=*/true);
+
+vlink::MessageLoop loop;
+loop.set_sim_lock(true);
+loop.async_run();
+vlink::Timer ctrl(&loop, 50, vlink::Timer::kInfinite, [] { step_controller(); });
+ctrl.set_strict(true);
+ctrl.start();
+
+vlink::Clock::advance_ns(100'000'000ULL);  // 确定性触发两次 50 ms 控制周期
+vlink::Clock::set_rate(10.0);              // 切为 10 倍速快进
+vlink::Clock::resume();
+```
+
+对接外部仿真器（Gazebo、Isaac Sim、CARLA 或硬件同步总线）时，继承 `vlink::ClockPluginInterface`（`base/clock_plugin_interface.h`），实现 `init(config)`、`now_ns()`、`is_paused()`、`get_rate()` 并在时间跳变、步进、变速或暂停切换后按顺序调用 `set_notify_callback()` 注入的 `notify(now_ns, jumped_back)`，回拨时传 `true`。回拨写入和通知须与 `now_ns()` 读取互斥，避免读者在旧时间代次中看到新时间。使用 `VLINK_PLUGIN_DECLARE(MySimClock, 1, 0)` 导出后即可由 `VLINK_CLOCK_PLUGIN=my_sim_clock` 驱动已开启仿真计时的循环。
 
 ---
 

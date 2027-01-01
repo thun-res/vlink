@@ -346,15 +346,7 @@ struct LauncherRoutine::Impl final : Co::Continuation {
     }
   }
 
-  [[nodiscard]] State current_state() const {
-    if (state == State::kSleeping && ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false) >= since_us) {
-      return State::kReady;
-    }
-
-    return state;
-  }
-
-  void transition(State next, uint32_t delay_ms = 0U) {
+  void transition(State next) {
     if (!stats.name.empty()) {
       const auto now = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false);
 
@@ -374,9 +366,7 @@ struct LauncherRoutine::Impl final : Co::Continuation {
         stats.max_run_us = std::max(stats.max_run_us, stats.last_run_us);
       }
 
-      since_us = now + delay_ms * 1000ULL;
-    } else if (next == State::kSleeping) {
-      since_us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro, false) + delay_ms * 1000ULL;
+      since_us = now;
     }
 
     state = next;
@@ -430,7 +420,7 @@ struct LauncherRoutine::Impl final : Co::Continuation {
       self->notified = true;
       wake = self->state == State::kWaiting;
 
-      if (wake || (cancel && self->current_state() == State::kSleeping)) {
+      if (wake || (cancel && self->state == State::kSleeping)) {
         self->transition(State::kReady);
       }
     }
@@ -491,27 +481,32 @@ struct LauncherRoutine::Impl final : Co::Continuation {
 
 // LauncherRoutine::Awaiter
 void LauncherRoutine::Awaiter::await_suspend(std::coroutine_handle<> handle) {
+  if (delay_ms_ != 0U) {
+    delay_.emplace(impl_->target, impl_->stats.priority, delay_ms_, impl_->source.token(), impl_->stats.worker);
+    delay_->set_delay_callback([impl = impl_](bool sleeping) {
+      std::lock_guard lock(impl->mtx);
+
+      if (impl->state != State::kReady) {
+        impl->transition(sleeping && !impl->stopping ? State::kSleeping : State::kReady);
+      }
+    });
+    delay_->await_suspend(handle);
+    return;
+  }
+
   {
     std::lock_guard lock(impl_->mtx);
-
-    if (!delay_) {
-      impl_->handle.store(handle, std::memory_order_release);
-    }
+    impl_->handle.store(handle, std::memory_order_release);
 
     if (state_ == State::kWaiting && !impl_->notified && !impl_->stopping) {
       impl_->transition(State::kWaiting);
       return;
     }
 
-    const bool sleeping = delay_ && !impl_->stopping;
-    impl_->transition(sleeping ? State::kSleeping : State::kReady, sleeping ? delay_ms_ : 0U);
+    impl_->transition(State::kReady);
   }
 
-  if (delay_) {
-    delay_->await_suspend(handle);
-  } else {
-    Co::Continuation::dispatch(impl_, impl_->stats.priority, impl_->stats.worker, true);
-  }
+  Co::Continuation::dispatch(impl_, impl_->stats.priority, impl_->stats.worker, true);
 }
 
 bool LauncherRoutine::Awaiter::await_resume() const {
@@ -532,11 +527,7 @@ bool LauncherRoutine::Awaiter::await_resume() const {
 }
 
 LauncherRoutine::Awaiter::Awaiter(const std::shared_ptr<Impl>& impl, State state, uint32_t ms)
-    : impl_(impl), state_(state), delay_ms_(ms) {
-  if (ms != 0U) {
-    delay_.emplace(impl->target, impl->stats.priority, ms, impl->source.token(), impl->stats.worker);
-  }
-}
+    : impl_(impl), state_(state), delay_ms_(ms) {}
 
 // LauncherRoutine::Context
 LauncherRoutine::Awaiter LauncherRoutine::Context::wait() const { return Awaiter(impl_, State::kWaiting); }
@@ -558,7 +549,7 @@ LauncherRoutine::State LauncherRoutine::state() const noexcept {
   }
 
   std::lock_guard lock(impl_->mtx);
-  return impl_->current_state();
+  return impl_->state;
 }
 
 uint16_t LauncherRoutine::priority() const noexcept { return impl_ ? impl_->stats.priority : 0U; }
@@ -822,6 +813,7 @@ struct LauncherScheduler::Impl final : std::enable_shared_from_this<LauncherSche
 
     loop->set_name(config.name);
     loop->set_strategy(config.strategy);
+    loop->set_sim_lock(true);
   }
 
   ~Impl() {
@@ -1929,7 +1921,7 @@ std::vector<LauncherScheduler::RoutineStats> LauncherScheduler::routine_stats([[
 
     {
       std::lock_guard guard(routine->mtx);
-      state = routine->current_state();
+      state = routine->state;
 
       if (state == State::kCompleted || state == State::kCancelled || state == State::kFailed) {
         continue;

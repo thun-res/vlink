@@ -173,6 +173,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
    * Sizes are expressed in bytes and durations in milliseconds unless explicitly stated.
    */
   struct Config final {
+    static constexpr int64_t kEpochStart{INT64_MIN};  ///< Explicit zero start time.
+
     std::string tag_name;                                ///< Optional tag stored in the bag header.
     CompressType compress{CompressType::kCompressNone};  ///< Compression codec selector.
     bool wal_mode{false};                                ///< Enable SQLite WAL for crash resilience.
@@ -192,7 +194,7 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
     int64_t compress_level{1};                                 ///< Compression level (1-5, 0=default L1).
     int64_t max_task_depth{20000};                             ///< Maximum pending writes in the loop queue.
     int64_t max_memory_size{1024LL * 1024LL * 1024LL * 2LL};   ///< Byte budget for queued frame buffers.
-    int64_t start_timestamp{0};                                ///< Override for the wall-clock start timestamp (ms).
+    int64_t start_timestamp{0};                                ///< Start time (ms), 0 for now or @c kEpochStart.
     std::unordered_set<std::string> ignore_compress_urls;      ///< URLs whose payloads must never be compressed.
 
     Config() {}  // NOLINT(modernize-use-equals-default)
@@ -343,7 +345,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
    * Once accepted, an asynchronous frame is not evicted to admit a later frame.
    * When @c frame.timestamp is negative the writer assigns a recording-relative timestamp from its
    * elapsed clock.  VDB and VCAP keep the same time origin across recording loop starts.
-   * A non-negative @c frame.timestamp (including @c 0) is recorded verbatim.
+   * A non-negative @c frame.timestamp (including @c 0) is recorded verbatim.  VCAP rejects frames
+   * whose absolute time cannot be represented in unsigned 64-bit nanoseconds.
    *
    * When a plugin is bound via @c bind_bag_interface(), the frame is handed to the plugin's
    * @c on_write() hook, which re-emits it (possibly transcoded, dropped, fanned out or reordered)
@@ -511,6 +514,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
   std::unordered_map<std::string, double>& url_loss_map_ref();
 
   std::unordered_map<std::string, double>& total_url_loss_map_ref();
+
+  [[nodiscard]] static int64_t resolve_start_timestamp(int64_t timestamp);
 
   static const std::string& get_default_tag_name();
 

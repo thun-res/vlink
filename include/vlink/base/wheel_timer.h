@@ -211,13 +211,11 @@ class VLINK_EXPORT WheelTimer {
    * @brief Caps the number of catch-up slots processed in a single tick iteration.
    *
    * @details
-   * Bounds how many slots one tick iteration may walk while the wheel is behind.  An
-   * independent guard already re-anchors the cursor once the wheel falls more than ten tick
-   * intervals behind, so a catch-up burst is inherently bounded at roughly ten slots; this
-   * setting therefore only takes effect for values below that, and @c 0 leaves the built-in
-   * bound in place.
+   * System time re-anchors after more than ten missed intervals.  Simulation catches up in
+   * batches.  A backlog exceeding both this threshold and the maximum timer delay
+   * (@c UINT32_MAX milliseconds) re-anchors the wheel instead of replaying years of ticks.
    *
-   * @param max_slots_to_catch_up  Maximum slots processed per tick cycle; @c 0 means unlimited.
+   * @param max_slots_to_catch_up  Maximum slots per batch; @c 0 selects the default of 256.
    */
   void set_catchup_limit(uint32_t max_slots_to_catch_up);
 

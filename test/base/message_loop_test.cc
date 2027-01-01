@@ -1434,7 +1434,9 @@ TEST_SUITE("base-MessageLoop") {
 
   TEST_CASE("due timer reuses a full queue's droppable slot") {
     bool quit = false;
+    bool strict = false;
     SUBCASE("dispatch the timer on the next spin") {}
+    SUBCASE("dispatch a strict timer on the next spin") { strict = true; }
     SUBCASE("quit from the timer warning") { quit = true; }
 
     for (auto type : {MessageLoop::kNormalType, MessageLoop::kPriorityType}) {
@@ -1442,6 +1444,7 @@ TEST_SUITE("base-MessageLoop") {
       int timer_calls = 0;
       int task_calls = 0;
       Timer timer(&loop, 0, 1, [&] { ++timer_calls; });
+      timer.set_strict(strict);
 
       REQUIRE(loop.post_task([&] {
         CHECK(loop.post_task([&] { ++task_calls; }));
@@ -1729,6 +1732,23 @@ TEST_SUITE("base-MessageLoop") {
     loop.wait_for_quit();
   }
 
+  TEST_CASE("exec_task releases rejected and evicted callbacks outside the loop lifetime lock") {
+    for (const auto delay : {0U, 10U}) {
+      auto loop = std::make_shared<MessageLoop>();
+      auto status = loop->exec_task(Schedule::Config{delay}, [keep = loop]() {});
+      loop->quit(true);
+      loop.reset();
+      CHECK_FALSE(status.dispatch());
+    }
+
+    auto loop = std::make_shared<SmallQueueLoop>();
+    loop->set_strategy(MessageLoop::kPopStrategy);
+    REQUIRE(loop->post_task([keep = loop]() {}));
+    auto status = loop->exec_task({}, []() {});
+    loop.reset();
+    CHECK(status.dispatch());
+  }
+
   TEST_CASE("exec_task rejects cancellation before dispatch without displacing pending work") {
     SmallQueueLoop loop(MessageLoop::kNormalType);
     loop.set_strategy(MessageLoop::kPopStrategy);
@@ -1792,9 +1812,12 @@ TEST_SUITE("base-MessageLoop") {
     loop.async_run();
 
     std::atomic<bool> ran{false};
-    auto status = loop.exec_task(Schedule::Config{}, [&ran] { ran.store(true); });
+    auto status = loop.exec_task({}, [&ran, value = std::make_unique<bool>(true)] { ran.store(*value); });
     CHECK(status.dispatch());
 
+    auto empty = loop.exec_task({}, Schedule::Callback{});
+    empty.on_catch([](const std::exception&) { FAIL("empty callback threw"); });
+    CHECK(empty.dispatch());
     loop.wait_for_idle();
     CHECK(ran.load());
 

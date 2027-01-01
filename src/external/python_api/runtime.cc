@@ -22,7 +22,9 @@
  */
 
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
+#include <vlink/base/clock.h>
 #include <vlink/base/cpu_profiler.h>
 #include <vlink/base/cpu_profiler_guard.h>
 #include <vlink/base/deadline_timer.h>
@@ -32,8 +34,25 @@
 #include <vlink/base/multi_loop.h>
 #include <vlink/base/spin_lock.h>
 #include <vlink/base/thread_pool.h>
+#include <vlink/base/time_synchronizer.h>
 #include <vlink/base/timer.h>
 #include <vlink/base/wheel_timer.h>
+#include <vlink/impl/types.h>
+#include <vlink/zerocopy/audio_frame.h>
+#include <vlink/zerocopy/camera_frame.h>
+#include <vlink/zerocopy/fast_buffer.h>
+#include <vlink/zerocopy/header.h>
+#include <vlink/zerocopy/object_array.h>
+#include <vlink/zerocopy/occupancy_grid.h>
+#include <vlink/zerocopy/point_cloud.h>
+#include <vlink/zerocopy/proxy_data.h>
+#include <vlink/zerocopy/raw_data.h>
+#include <vlink/zerocopy/tensor.h>
+
+#include <deque>
+#include <exception>
+#include <stdexcept>
+#include <vector>
 
 #include "callbacks.h"
 
@@ -146,6 +165,473 @@ static void acquire_spin_lock(vlink::SpinLock& lock) {
   lock.lock();
 }
 
+template <typename ZerocopyT>
+static nb::object retain_borrowing_zerocopy(nb::handle msg) {
+  const auto& typed = nb::cast<const ZerocopyT&>(msg);
+
+  if VLIKELY (typed.is_owner()) {
+    return nb::borrow<nb::object>(msg);
+  }
+
+  ZerocopyT owned;
+
+  if VUNLIKELY (!owned.deep_copy(typed)) {
+    throw std::runtime_error("TimeSynchronizer.push: failed to retain borrowed zero-copy payload");
+  }
+
+  return nb::cast(std::move(owned));
+}
+
+static nb::object retain_python_sync_payload(nb::handle msg) {
+  if (!nb::inst_check(msg)) {
+    return nb::borrow<nb::object>(msg);
+  }
+
+  if (nb::isinstance<vlink::Bytes>(msg)) {
+    const auto& bytes = nb::cast<const vlink::Bytes&>(msg);
+
+    if VLIKELY (bytes.is_owner()) {
+      return nb::borrow<nb::object>(msg);
+    }
+
+    auto owned = vlink::Bytes::deep_copy(bytes.data(), bytes.size());
+
+    if VUNLIKELY (owned.size() != bytes.size()) {
+      throw std::runtime_error("TimeSynchronizer.push: failed to retain borrowed Bytes payload");
+    }
+
+    return nb::cast(std::move(owned));
+  }
+
+  if (nb::isinstance<vlink::zerocopy::CameraFrame>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::CameraFrame>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::PointCloud>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::PointCloud>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::Tensor>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::Tensor>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::OccupancyGrid>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::OccupancyGrid>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::ObjectArray>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::ObjectArray>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::AudioFrame>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::AudioFrame>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::RawData>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::RawData>(msg);
+  }
+
+  if (nb::isinstance<vlink::zerocopy::ProxyData>(msg)) {
+    return retain_borrowing_zerocopy<vlink::zerocopy::ProxyData>(msg);
+  }
+
+  return nb::borrow<nb::object>(msg);
+}
+
+static uint64_t header_timestamp_ns(const vlink::zerocopy::Header& header) noexcept {
+  return header.time_meas != 0U ? header.time_meas : header.time_pub;
+}
+
+static bool try_extract_native_timestamp(nb::handle msg, uint64_t& timestamp_ns) {
+  if (nb::isinstance<vlink::zerocopy::CameraFrame>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::CameraFrame&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::PointCloud>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::PointCloud&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::Tensor>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::Tensor&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::OccupancyGrid>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::OccupancyGrid&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::ObjectArray>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::ObjectArray&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::AudioFrame>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::AudioFrame&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::RawData>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::RawData&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::FastBuffer>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::FastBuffer&>(msg).header);
+    return true;
+  }
+
+  if (nb::isinstance<vlink::zerocopy::Header>(msg)) {
+    timestamp_ns = header_timestamp_ns(nb::cast<const vlink::zerocopy::Header&>(msg));
+    return true;
+  }
+
+  const bool frame = nb::isinstance<vlink::Frame>(msg);
+
+  if (frame || nb::isinstance<vlink::zerocopy::ProxyData>(msg)) {
+    const int64_t ts_us = frame ? nb::cast<const vlink::Frame&>(msg).timestamp
+                                : nb::cast<const vlink::zerocopy::ProxyData&>(msg).timestamp();
+
+    if VUNLIKELY (ts_us < 0) {
+      throw nb::value_error("TimeSynchronizer.push: timestamp must be non-negative");
+    }
+
+    const auto us = static_cast<uint64_t>(ts_us);
+    static constexpr uint64_t kMaxMicros = ~static_cast<uint64_t>(0U) / 1000ULL;
+
+    if VUNLIKELY (us > kMaxMicros) {
+      throw nb::value_error("TimeSynchronizer.push: timestamp exceeds nanosecond range");
+    }
+
+    timestamp_ns = us * 1000ULL;
+    return true;
+  }
+
+  return false;
+}
+
+static nb::object timestamp_attribute(nb::handle msg, const char* name) {
+  nb::object value = nb::steal(PyObject_GetAttrString(msg.ptr(), name));
+
+  if (!value.is_valid()) {
+    if VUNLIKELY (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
+      throw nb::python_error();
+    }
+
+    PyErr_Clear();
+  }
+
+  return value;
+}
+
+static uint64_t cast_python_timestamp(nb::handle value) {
+  if VUNLIKELY (PyBool_Check(value.ptr())) {
+    throw nb::type_error("TimeSynchronizer.push: timestamp must be an integer, not bool");
+  }
+
+  nb::object index;
+
+  if VUNLIKELY (!PyLong_Check(value.ptr())) {
+    index = nb::steal(PyNumber_Index(value.ptr()));
+
+    if VUNLIKELY (!index.is_valid()) {
+      throw nb::python_error();
+    }
+
+    value = index;
+  }
+
+  const auto timestamp = PyLong_AsUnsignedLongLong(value.ptr());
+
+  if VUNLIKELY (timestamp == UINT64_MAX && PyErr_Occurred()) {
+    PyErr_Clear();
+    throw nb::value_error("TimeSynchronizer.push: timestamp is outside the uint64 range");
+  }
+
+  return timestamp;
+}
+
+static uint64_t extract_python_timestamp(nb::handle msg) {
+  uint64_t timestamp_ns = 0U;
+
+  if (try_extract_native_timestamp(msg, timestamp_ns)) {
+    return timestamp_ns;
+  }
+
+  if (nb::isinstance<nb::dict>(msg)) {
+    auto dict = nb::borrow<nb::dict>(msg);
+
+    if (dict.contains("timestamp")) {
+      return cast_python_timestamp(dict["timestamp"]);
+    }
+  }
+
+  nb::object hdr = timestamp_attribute(msg, "header");
+  nb::object meas;
+
+  if (hdr.is_valid()) {
+    if (nb::isinstance<vlink::zerocopy::Header>(hdr)) {
+      return header_timestamp_ns(nb::cast<const vlink::zerocopy::Header&>(hdr));
+    }
+
+    meas = timestamp_attribute(hdr, "time_meas");
+
+    if (meas.is_valid()) {
+      const auto ts = cast_python_timestamp(meas);
+
+      if (ts != 0U) {
+        return ts;
+      }
+
+      nb::object pub = timestamp_attribute(hdr, "time_pub");
+
+      if (pub.is_valid()) {
+        return cast_python_timestamp(pub);
+      }
+    }
+
+    nb::object ts = timestamp_attribute(hdr, "timestamp");
+
+    if (ts.is_valid()) {
+      return cast_python_timestamp(ts);
+    }
+  }
+
+  nb::object ts_attr = timestamp_attribute(msg, "timestamp");
+
+  if (ts_attr.is_valid()) {
+    if (PyCallable_Check(ts_attr.ptr()) != 0) {
+      return cast_python_timestamp(ts_attr());
+    }
+
+    return cast_python_timestamp(ts_attr);
+  }
+
+  if (meas.is_valid()) {
+    return 0U;
+  }
+
+  throw nb::type_error(
+      "TimeSynchronizer.push: cannot extract timestamp from message; pass timestamp_ns explicitly or call "
+      "set_timestamp_extractor()");
+}
+
+// PythonTimeSynchronizer
+class PythonTimeSynchronizer final : public vlink::TimeSynchronizerBase {
+ public:
+  PythonTimeSynchronizer(size_t channel_count, const Config& config, nb::object callback)
+      : TimeSynchronizerBase(channel_count, config),
+        extractors_(channel_count),
+        slots_(channel_count * config.queue_size) {
+    free_slots_.reserve(slots_.size());
+
+    for (auto& slot : slots_) {
+      free_slots_.push_back(&slot);
+    }
+
+    set_callback(std::move(callback));
+  }
+
+  void set_callback(nb::object callback) {
+    callback_ = callback.is_none() ? nb::callable{} : nb::cast<nb::callable>(callback);
+  }
+
+  void set_timestamp_extractor(size_t channel, nb::object extractor) {
+    if VUNLIKELY (channel >= get_channel_count()) {
+      throw_invalid_channel_range();
+    }
+
+    extractors_[channel] = extractor.is_none() ? nb::callable{} : nb::cast<nb::callable>(extractor);
+  }
+
+  bool push_with_timestamp(size_t channel, uint64_t timestamp_ns, nb::handle msg) {
+    if VUNLIKELY (channel >= get_channel_count()) {
+      throw_invalid_channel_range();
+    }
+
+    auto payload = retain_python_sync_payload(msg);
+
+    if VUNLIKELY (free_slots_.empty()) {
+      free_slots_.reserve(slots_.size() + 1U);
+      free_slots_.push_back(&slots_.emplace_back());
+    }
+
+    auto* slot = free_slots_.back();
+    free_slots_.pop_back();
+    *slot = std::move(payload);
+
+    DispatchPlan plan;
+    void* pending = slot;
+
+    try {
+      push_slot(channel, timestamp_ns, pending, plan);
+    } catch (const std::exception&) {
+      if (pending) {
+        recycle_slot(pending);
+      }
+
+      execute_plan(plan, false);
+      throw;
+    }
+
+    execute_plan(plan);
+    return true;
+  }
+
+  bool push_auto(size_t channel, nb::handle msg) {
+    if VUNLIKELY (channel >= get_channel_count()) {
+      throw_invalid_channel_range();
+    }
+
+    const auto extractor = extractors_[channel];
+    const auto timestamp = extractor.is_valid() ? cast_python_timestamp(extractor(msg)) : extract_python_timestamp(msg);
+    return push_with_timestamp(channel, timestamp, msg);
+  }
+
+  size_t flush() {
+    DispatchPlan plan;
+    flush_slots(plan);
+    execute_plan(plan);
+    return plan.matched_tuples;
+  }
+
+  void clear() {
+    for (;;) {
+      DispatchPlan plan;
+      clear_slots(plan);
+      execute_plan(plan);
+
+      if (plan.evicted_count < kInlineEvicted) {
+        break;
+      }
+    }
+  }
+
+  int tp_traverse(visitproc visit, void* arg) const noexcept {
+    Py_VISIT(callback_.ptr());
+
+    for (const auto& extractor : extractors_) {
+      Py_VISIT(extractor.ptr());
+    }
+
+    for (const auto& slot : slots_) {
+      Py_VISIT(slot.ptr());
+    }
+
+    return 0;
+  }
+
+  int tp_clear() noexcept {
+    clear();
+    callback_ = {};
+
+    for (auto& extractor : extractors_) {
+      extractor = {};
+    }
+
+    return 0;
+  }
+
+ private:
+  void recycle_slot(void* raw_slot) noexcept {
+    auto* slot = static_cast<nb::object*>(raw_slot);
+    *slot = nb::object();
+    free_slots_.push_back(slot);
+  }
+
+  void execute_plan(const DispatchPlan& plan, bool deliver = true) {
+    for (size_t i = 0U; i < plan.evicted_count; ++i) {
+      recycle_slot(plan.get_evicted(i).slot);
+    }
+
+    if VLIKELY (plan.matched_tuples == 0U) {
+      return;
+    }
+
+    struct RecycleGuard final {
+      PythonTimeSynchronizer& owner;
+      const DispatchPlan& plan;
+      size_t next{0U};
+
+      ~RecycleGuard() {
+        const auto n = owner.get_channel_count();
+        for (size_t i = next; i < plan.matched_tuples; ++i) {
+          for (size_t ch = 0U; ch < n; ++ch) {
+            owner.recycle_slot(plan.get_tuple_slot(n, i, ch));
+          }
+        }
+      }
+    } guard{*this, plan};
+
+    if (!deliver || !callback_.is_valid()) {
+      return;
+    }
+
+    const auto callback = callback_;
+
+    const size_t n = get_channel_count();
+    PyObject* local[kInlineChannels];
+    std::unique_ptr<PyObject*[]> extra;
+
+    if VUNLIKELY (n > kInlineChannels) {
+      extra = std::make_unique<PyObject*[]>(n);
+    }
+
+    auto** args = extra ? extra.get() : local;
+
+    for (size_t i = 0U; i < plan.matched_tuples; ++i) {
+      for (size_t ch = 0U; ch < n; ++ch) {
+        args[ch] = static_cast<const nb::object*>(plan.get_tuple_slot(n, i, ch))->ptr();
+      }
+
+      auto result = nb::steal(PyObject_Vectorcall(callback.ptr(), args, n, nullptr));
+
+      if VUNLIKELY (!result.is_valid()) {
+        throw nb::python_error();
+      }
+
+      for (size_t ch = 0U; ch < n; ++ch) {
+        recycle_slot(plan.get_tuple_slot(n, i, ch));
+      }
+
+      guard.next = i + 1U;
+    }
+  }
+
+  nb::callable callback_;
+  std::vector<nb::callable> extractors_;
+  std::deque<nb::object> slots_;
+  std::vector<nb::object*> free_slots_;
+};
+
+static int py_time_sync_tp_traverse(PyObject* self_obj, visitproc visit, void* arg) {
+  Py_VISIT(Py_TYPE(self_obj));
+
+  if (!nb::inst_ready(nb::handle(self_obj))) {
+    return 0;
+  }
+
+  auto* self = nb::inst_ptr<PythonTimeSynchronizer>(nb::handle(self_obj));
+  return self->tp_traverse(visit, arg);
+}
+
+static int py_time_sync_tp_clear(PyObject* self_obj) {
+  if (!nb::inst_ready(nb::handle(self_obj))) {
+    return 0;
+  }
+
+  auto* self = nb::inst_ptr<PythonTimeSynchronizer>(nb::handle(self_obj));
+  return self->tp_clear();
+}
+
+static PyType_Slot py_time_sync_type_slots[] = {
+    {Py_tp_traverse, reinterpret_cast<void*>(py_time_sync_tp_traverse)},
+    {Py_tp_clear, reinterpret_cast<void*>(py_time_sync_tp_clear)},
+    {0, nullptr},
+};
+
 void bind_runtime(nb::module_& m) {
   nb::enum_<vlink::ElapsedTimer::Method>(m, "TimerMethod")
       .value("CpuTimestamp", vlink::ElapsedTimer::kCpuTimestamp)
@@ -218,6 +704,8 @@ void bind_runtime(nb::module_& m) {
       .def("get_type", &vlink::MessageLoop::get_type)
       .def("get_strategy", &vlink::MessageLoop::get_strategy)
       .def("set_strategy", &vlink::MessageLoop::set_strategy, "strategy"_a)
+      .def("set_sim_lock", &vlink::MessageLoop::set_sim_lock, "enable"_a)
+      .def("is_sim_lock", &vlink::MessageLoop::is_sim_lock)
       .def(
           "post_task",
           [](nb::object instance, nb::callable callback) {
@@ -689,6 +1177,130 @@ void bind_runtime(nb::module_& m) {
       .def_static("global_instance", &vlink::MemoryResource::global_instance, "use_env_level"_a = true,
                   nb::rv_policy::reference);
 #endif
+
+  nb::enum_<vlink::Clock::Mode>(m, "ClockMode", "Active logical clock backend mode")
+      .value("System", vlink::Clock::kSystem)
+      .value("Sim", vlink::Clock::kSim)
+      .value("Plugin", vlink::Clock::kPlugin);
+
+  nb::class_<vlink::Clock>(m, "Clock", "Pluggable process-wide logical and simulation clock")
+      .def_static("use_system_clock", &vlink::Clock::use_system_clock, nb::call_guard<nb::gil_scoped_release>(),
+                  "Switch back to the native OS clock and wake waiting timers")
+      .def_static("use_sim_clock", &vlink::Clock::use_sim_clock, "initial_ns"_a = static_cast<uint64_t>(0),
+                  "rate"_a = 1.0, "paused"_a = false, nb::call_guard<nb::gil_scoped_release>(),
+                  "Activate the built-in controllable simulation clock")
+      .def_static("load_plugin", &vlink::Clock::load_plugin, "lib_name"_a, "config"_a = "",
+                  nb::call_guard<nb::gil_scoped_release>(),
+                  "Dynamically load a ClockPluginInterface shared library via vlink::Plugin")
+      .def_static("get_mode", &vlink::Clock::get_mode)
+      .def_static("is_sim_active", &vlink::Clock::is_sim_active)
+      .def_static("now_ns", &vlink::Clock::now_ns)
+      .def_static("system_now_ns", &vlink::Clock::system_now_ns)
+      .def_static("steady_now_ns", &vlink::Clock::steady_now_ns)
+      .def_static("is_paused", &vlink::Clock::is_paused)
+      .def_static("get_rate", &vlink::Clock::get_rate)
+      .def_static("get_epoch", &vlink::Clock::get_epoch)
+      .def_static("pause", &vlink::Clock::pause)
+      .def_static("resume", &vlink::Clock::resume)
+      .def_static("set_rate", &vlink::Clock::set_rate, "rate"_a)
+      .def_static("advance_ns", &vlink::Clock::advance_ns, "delta_ns"_a)
+      .def_static("set_now_ns", &vlink::Clock::set_now_ns, "timestamp_ns"_a)
+      .def_static("notify_all", &vlink::Clock::notify_all);
+
+  nb::enum_<vlink::TimeSynchronizerBase::Policy>(m, "TimeSyncPolicy", "Multi-channel message time alignment policy")
+      .value("Exact", vlink::TimeSynchronizerBase::kPolicyExact)
+      .value("Approximate", vlink::TimeSynchronizerBase::kPolicyApproximate);
+
+  auto sync_cls = nb::class_<PythonTimeSynchronizer>(m, "TimeSynchronizer", nb::type_slots(py_time_sync_type_slots),
+                                                     nb::is_weak_referenceable(),
+                                                     "Multi-channel sliding-window message time synchronizer");
+
+  nb::class_<vlink::TimeSynchronizerBase::Config>(sync_cls, "Config",
+                                                  "TimeSynchronizer policy and window configuration")
+      .def(nb::init<vlink::TimeSynchronizerBase::Policy, size_t, uint64_t>(),
+           "policy"_a = vlink::TimeSynchronizerBase::kPolicyApproximate, "queue_size"_a = static_cast<size_t>(16),
+           "max_interval_ns"_a = static_cast<uint64_t>(0))
+      .def_rw("policy", &vlink::TimeSynchronizerBase::Config::policy)
+      .def_rw("queue_size", &vlink::TimeSynchronizerBase::Config::queue_size)
+      .def_rw("max_interval_ns", &vlink::TimeSynchronizerBase::Config::max_interval_ns);
+
+  nb::class_<vlink::TimeSynchronizerBase::Stats>(sync_cls, "Stats", "Snapshot of matched and dropped message counts")
+      .def_ro("matched", &vlink::TimeSynchronizerBase::Stats::matched)
+      .def_ro("dropped", &vlink::TimeSynchronizerBase::Stats::dropped);
+
+  sync_cls
+      .def(
+          "__init__",
+          [](PythonTimeSynchronizer* self, size_t channel_count, size_t queue_size, uint64_t max_interval_ns,
+             vlink::TimeSynchronizerBase::Policy policy, nb::object callback) {
+            vlink::TimeSynchronizerBase::Config cfg(policy, queue_size, max_interval_ns);
+            new (self) PythonTimeSynchronizer(channel_count, cfg, std::move(callback));
+          },
+          "channel_count"_a, "queue_size"_a = static_cast<size_t>(16), "max_interval_ns"_a = static_cast<uint64_t>(0),
+          "policy"_a = vlink::TimeSynchronizerBase::kPolicyApproximate, "callback"_a = nb::none())
+      .def(nb::init<size_t, const vlink::TimeSynchronizerBase::Config&, nb::object>(), "channel_count"_a, "config"_a,
+           "callback"_a = nb::none())
+      .def("set_callback", &PythonTimeSynchronizer::set_callback, "callback"_a = nb::none(),
+           "Install or clear callback(*msgs) invoked for each synchronized tuple")
+      .def("set_timestamp_extractor", &PythonTimeSynchronizer::set_timestamp_extractor, "channel"_a,
+           "extractor"_a = nb::none(), "Install or clear extractor(msg) -> timestamp_ns for a channel")
+      .def(
+          "push",
+          [](PythonTimeSynchronizer& self, size_t channel, nb::handle timestamp_ns, nb::handle msg) {
+            return self.push_with_timestamp(channel, cast_python_timestamp(timestamp_ns), msg);
+          },
+          "channel"_a, "timestamp_ns"_a, "msg"_a, "Push msg with an explicit nanosecond timestamp into channel")
+      .def("push", &PythonTimeSynchronizer::push_auto, "channel"_a, "msg"_a,
+           "Extract timestamp from msg and push into channel")
+      .def(
+          "bind",
+          [](nb::object instance, nb::args subscribers) {
+            auto& self = nb::cast<PythonTimeSynchronizer&>(instance);
+
+            if VUNLIKELY (subscribers.size() != self.get_channel_count()) {
+              throw nb::value_error("TimeSynchronizer.bind: subscriber count must match get_channel_count()");
+            }
+
+            nb::object weak_self = nb::module_::import_("weakref").attr("ref")(instance);
+            auto bind_active = std::make_shared<std::atomic_bool>(false);
+
+            for (size_t ch = 0U; ch < subscribers.size(); ++ch) {
+              nb::handle sub = subscribers[ch];
+              auto listener = nb::cpp_function([weak_self, bind_active, ch](nb::handle msg) {
+                if VUNLIKELY (!bind_active->load(std::memory_order_acquire)) {
+                  return;
+                }
+
+                nb::object target = weak_self();
+
+                if (!target.is_none()) {
+                  (void)nb::cast<PythonTimeSynchronizer&>(target).push_auto(ch, msg);
+                }
+              });
+
+              if (!nb::cast<bool>(sub.attr("listen")(listener))) {
+                return false;
+              }
+            }
+
+            bind_active->store(true, std::memory_order_release);
+            return true;
+          },
+          "Subscribe all channels to matching Subscriber/Getter objects via listen()")
+      .def("flush", &PythonTimeSynchronizer::flush, "Flush pending approximate tuples satisfying max_interval_ns")
+      .def("clear", &PythonTimeSynchronizer::clear, "Clear all buffered messages across every channel")
+      .def("get_policy", &PythonTimeSynchronizer::get_policy)
+      .def("get_channel_count", &PythonTimeSynchronizer::get_channel_count)
+      .def("get_queue_size", &PythonTimeSynchronizer::get_queue_size)
+      .def("get_max_interval_ns", &PythonTimeSynchronizer::get_max_interval_ns)
+      .def("set_max_interval_ns", &PythonTimeSynchronizer::set_max_interval_ns, "max_interval_ns"_a)
+      .def("set_inter_message_lower_bound", &PythonTimeSynchronizer::set_inter_message_lower_bound, "channel"_a,
+           "lower_bound_ns"_a)
+      .def("get_inter_message_lower_bound", &PythonTimeSynchronizer::get_inter_message_lower_bound, "channel"_a)
+      .def("size", &PythonTimeSynchronizer::size, "channel"_a)
+      .def("empty", &PythonTimeSynchronizer::empty)
+      .def("get_stats", &PythonTimeSynchronizer::get_stats)
+      .def("reset_stats", &PythonTimeSynchronizer::reset_stats);
 }
 
 }  // namespace vlink::python

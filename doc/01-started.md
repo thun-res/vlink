@@ -787,7 +787,7 @@ ls build/output/bin/
 | c_api | `c_pubsub` | 纯 C 绑定的发布 / 订阅 | [集成](13-integration.md) |
 | node_features | `lifecycle` | 节点生命周期与事件循环绑定 | [通信模型](02-communication.md) |
 
-`base/` 分类独立演示 Bytes、Logger、Timer、MessageLoop 等基础组件（对应 `bytes_basic` / `logger_basic` / `timer` / `message_loop_basic`）；ThreadPool 等其余基础库 API 见 [基础库](08-base-library.md)。
+`base/` 分类独立演示 Bytes、Logger、Timer、MessageLoop、TimeSynchronizer 等基础组件（对应 `bytes_basic` / `logger_basic` / `timer` / `message_loop_basic` / `time_synchronizer`）；ThreadPool 等其余基础库 API 见 [基础库](08-base-library.md)。
 
 ### 🎯 1.12.7 端到端综合样例
 

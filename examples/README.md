@@ -2,7 +2,7 @@
 
 本目录收录 VLink 的官方示例，每个子目录是一个独立、可编译的工程，聚焦一个主题。示例用于教学与端到端验证，不替代单元测试；完整说明见根目录 [README](../README.md) 与 [doc/](../doc/)。
 
-当前共 16 个分类，含 33 个应用示例工程和 3 个 FastBuffer 插件工程。
+当前共 16 个分类，含 34 个应用示例工程和 3 个 FastBuffer 插件工程。
 
 ## 🔧 构建
 
@@ -23,7 +23,7 @@ cmake --build build -j
 | 分类 | 示例 | 内容 |
 | --- | --- | --- |
 | [quickstart](quickstart) | `hello_pubsub` · `hello_rpc` · `hello_field` | 三种通信模型的最小可运行示例（`intra://`，无外部依赖） |
-| [base](base) | `bytes_basic` · `logger_basic` · `message_loop_basic` · `timer` | Bytes、Logger、MessageLoop、Timer 等基础组件 |
+| [base](base) | `bytes_basic` · `logger_basic` · `message_loop_basic` · `time_synchronizer` · `timer` | Bytes、Logger、MessageLoop、TimeSynchronizer、Timer 等基础组件 |
 | [serialization](serialization) | `basic_types` | Bytes / POD / `std::string` / SOME/IP 宏结构的自动序列化 |
 | [communication](communication) | `event_advanced` · `field_advanced` · `method_sync` | 三模型的进阶用法：多订阅扇出、change 回调、同步 RPC |
 | [url_guide](url_guide) | `url_basics` | URL 结构与运行时重映射 |

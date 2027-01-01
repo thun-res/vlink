@@ -1,5 +1,10 @@
 # 🗒️ 更新日志
 
+## 未发布
+
+- **基础库** 新增可步进、变速和接入插件的逻辑时钟 `Clock` 和多路消息时间对齐器 `TimeSynchronizer`。C++ 与 Python 的 `MessageLoop` 默认使用物理单调时钟，可用 `set_sim_lock(true)` 跟随仿真时间。`LauncherScheduler` 和 `TriggerRecorder` 默认开启。
+- **录制回放** 录制时间戳可跟随仿真时间，回放可用 `set_drive_clock(true)` 驱动进程时钟。`kEpochStart` 支持显式零起点，`has_start_timestamp()` 可判断起点是否有效。
+
 ## v2.5.1 (2026/12/20)
 
 - **Linux 打包** 补齐发行版软件包的共享内存、Fast DDS、Cyclone DDS 和 SOME/IP 后端。

@@ -254,6 +254,25 @@ class VLINK_EXPORT MessageLoop {
   void set_strategy(Strategy strategy);
 
   /**
+   * @brief Selects the time source for timers, @c Schedule timeouts and coroutine delays.
+   *
+   * @details Active timers, including @c exec_task() posting delays, restart only when the
+   * underlying time source changes.
+   * @c Schedule budgets keep the clock selected at dispatch.  Coroutine delays keep the clock
+   * selected at suspension.  The queue watchdog (@c get_max_elapsed_time) always uses steady time.
+   *
+   * @param enable  @c true follows the process clock (including plugins).  @c false uses steady time by default.
+   */
+  void set_sim_lock(bool enable) noexcept;
+
+  /**
+   * @brief Reports whether this loop follows @c vlink::Clock.
+   *
+   * @return @c true when simulation timing is enabled.
+   */
+  [[nodiscard]] bool is_sim_lock() const noexcept;
+
+  /**
    * @brief Registers a callback fired once at loop thread startup.
    *
    * @details
@@ -589,6 +608,9 @@ class VLINK_EXPORT MessageLoop {
    */
   void register_quit_condition(std::mutex& mtx, ConditionVariable& cv);
 
+  /** @brief Registers a wait condition that accepts a custom lock. */
+  void register_quit_condition(std::mutex& mtx, ConditionVariableAny& cv);
+
   /**
    * @brief Posts an untracked task with explicit overflow and drop policies.
    *
@@ -652,7 +674,23 @@ class VLINK_EXPORT MessageLoop {
   virtual void on_task_timeout(Callback&& callback, uint32_t elapsed_time);
 
  private:
-  static uint64_t get_current_nano_time();
+  enum TimerWaitKind : uint8_t {
+    kTimerWaitNone = 0,
+    kTimerWaitImmediate = 1,
+    kTimerWaitDeadline = 2,
+    kTimerWaitCeiling = 3,
+  };
+
+  struct TimerWaitPlan final {
+    uint64_t deadline_ns{0U};
+    uint64_t clock_epoch{0U};
+    TimerWaitKind kind{kTimerWaitNone};
+  };
+
+  template <typename PredicateT>
+  void wait_for_work(std::unique_lock<std::mutex>& lock, const TimerWaitPlan& plan, PredicateT&& predicate);
+
+  [[nodiscard]] uint64_t sample_loop_nano_time(uint64_t& out_epoch, uint64_t* epoch_start_ns = nullptr) const noexcept;
 
   enum ConsumerState : uint8_t {
     kIdle = 0,
@@ -681,7 +719,7 @@ class VLINK_EXPORT MessageLoop {
 
   bool do_run(bool asynchronous);
 
-  bool do_quit(bool force, ConditionVariable* quit_cv);
+  bool do_quit(bool force, bool notify_quit);
 
   void release_timers(bool destroying);
 
@@ -693,7 +731,7 @@ class VLINK_EXPORT MessageLoop {
 
   bool is_idle_with_workers(const std::atomic_size_t& pending_tasks) const;
 
-  Schedule::Callback make_launcher(const Schedule::Config& config, Schedule::Callback&& wrapper,
+  Schedule::Callback make_launcher(const Schedule::Config& config, Schedule::RetCallback&& callback,
                                    std::shared_ptr<Schedule::Status::Impl> impl);
 
   bool add_timer(Timer* timer);
@@ -738,7 +776,7 @@ class VLINK_EXPORT MessageLoop {
 
   bool process_priority_task(bool block, bool reuse_queue);
 
-  int64_t process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks);
+  TimerWaitPlan process_timer_task(std::unique_lock<std::mutex>& lock, std::vector<Callback>& dropped_tasks);
 
   void drop_pending_tasks();
 
@@ -765,27 +803,31 @@ class VLINK_EXPORT MessageLoop {
 template <typename CallbackT, typename>
 Schedule::Status MessageLoop::exec_task(const Schedule::Config& config, CallbackT&& callback,
                                         const CancellationToken& token) {
-  Schedule::Callback wrapper_callback;
+  using DecayedCallback = std::decay_t<CallbackT>;
 
-  // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
-  auto status = Schedule::process(config, std::move(callback), wrapper_callback);
+  if constexpr (std::is_constructible_v<bool, const DecayedCallback&> ||
+                !std::is_nothrow_move_constructible_v<DecayedCallback> || !std::is_invocable_v<DecayedCallback&>) {
+    // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
+    return exec_task(config, Schedule::adapt(std::move(callback)), token);
+  } else {
+    // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
+    auto task = [callback = std::move(callback)]() mutable {
+      (void)callback();
+      return true;
+    };
 
-  status.impl_->cancellation_token = token;
-  status.launcher_ = make_launcher(config, std::move(wrapper_callback), status.impl_);
-
-  return status;
+    return exec_task(config, std::move(task), token);
+  }
 }
 
 template <typename CallbackT, typename>
 Schedule::RetStatus MessageLoop::exec_task(const Schedule::Config& config, CallbackT&& callback,
                                            const CancellationToken& token) {
-  Schedule::Callback wrapper_callback;
+  Schedule::RetStatus status;
+  status.impl_->cancellation_token = token;
 
   // NOLINTNEXTLINE(bugprone-move-forwarding-reference)
-  auto status = Schedule::process_with_ret(config, std::move(callback), wrapper_callback);
-
-  status.impl_->cancellation_token = token;
-  status.launcher_ = make_launcher(config, std::move(wrapper_callback), status.impl_);
+  status.launcher_ = make_launcher(config, std::move(callback), status.impl_);
 
   return status;
 }
@@ -832,12 +874,12 @@ inline auto MessageLoop::invoke_task_with_priority(FunctionT&& function, uint16_
   return res;
 }
 
-inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& config, Schedule::Callback&& wrapper,
+inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& config, Schedule::RetCallback&& callback,
                                                      std::shared_ptr<Schedule::Status::Impl> impl) {
   auto alive_state = get_alive_state();
 
   return [this, alive_state = std::move(alive_state), config, impl = std::move(impl),
-          wrapper = std::move(wrapper)]() mutable {
+          callback = std::move(callback)]() mutable {
     std::shared_lock alive_lock(alive_state->mtx);
 
     if VUNLIKELY (!alive_state->alive.load(std::memory_order_acquire) ||
@@ -846,21 +888,19 @@ inline Schedule::Callback MessageLoop::make_launcher(const Schedule::Config& con
       return;
     }
 
+    auto wrapper = Schedule::make_wrapper(config, std::move(callback), impl, !is_sim_lock());
+    std::vector<Callback> dropped;
     bool post_ret = false;
-
-    if (config.schedule_timeout_ms > 0) {
-      std::lock_guard lock(impl->mtx);
-      impl->submit_time = std::chrono::steady_clock::now();
-    }
 
     if (config.delay_ms > 0) {
       post_ret = Timer::post_once(this, config.delay_ms, std::move(wrapper), config.priority, impl->cancellation_token);
-    } else if (get_type() == kPriorityType && config.priority != kNoPriority) {
-      post_ret = post_task_with_priority(std::move(wrapper), config.priority);
     } else {
-      post_ret = post_task(std::move(wrapper));
+      const Submission submission{nullptr, nullptr, alive_state->generation.load(std::memory_order_acquire), &dropped};
+      post_ret =
+          push_task(std::move(wrapper), config.priority, true, TaskOverflowPolicy::kUseDispatcherStrategy, &submission);
     }
 
+    alive_lock.unlock();
     impl->is_valid.store(post_ret, std::memory_order_relaxed);
   };
 }

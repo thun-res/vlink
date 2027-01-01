@@ -12,6 +12,7 @@
 | `logger_basic/` | 四种调用风格（`VLOG_*` / `MLOG_*` / `CLOG_*` / `SLOG_*`）+ 运行期级别切换 | `vlink::Logger` |
 | `message_loop_basic/` | `async_run` / `post_task` / 生命周期 handler / `spin_once` / 状态查询 | `vlink::MessageLoop` |
 | `timer/` | `attach` / `start` / `stop` / `loop_count` / `call_once` / 动态间隔切换 | `vlink::Timer` |
+| `time_synchronizer/` | 多路异频消息精确/近似滑窗时间对齐、低拷贝槽位复用与 `flush` | `vlink::TimeSynchronizer` |
 
 ## 📖 推荐阅读顺序
 
@@ -19,6 +20,7 @@
 2. `logger_basic/` —— 四种日志宏与控制台 / 文件级别分控；后续示例普遍使用 `VLOG_I` / `MLOG_I`。
 3. `message_loop_basic/` —— 可选的应用层串行调度器；仅在后端支持节点 attach 时接管通信回调。
 4. `timer/` —— 周期 / 单次 / 动态定时器，须绑定到 `MessageLoop` 才能触发回调。
+5. `time_synchronizer/` —— 多通道消息时间戳滑窗对齐器，可独立驱动或绑定多路 `Subscriber`。
 
 `MessageLoop` 也是 `Timer` 的必需调度器，Timer 必须挂在 loop 上才会触发，因此第 3、4 项建议连续阅读。
 

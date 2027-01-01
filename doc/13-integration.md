@@ -327,8 +327,8 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
   - Proxy（同时启用 `ENABLE_PROXY`）：`ProxyAPI`、`ProxyServer`，含各自的 `Config`、控制/发现/数据类型、服务端回调模式及桥接配置；
   - Launcher（同时启用 `ENABLE_LAUNCHER`）：`Launcher`、`LauncherClient`、`LauncherScheduler`、`LauncherNotify`，支持 TOML 清单加载/校验/启停、单步确定性 DAG 调度、内嵌 `ProxyServer`（`ProxyConfig` / `BridgeConfig`）、跨进程实例发现/状态与 DAG 诊断查询、单单元/功能组热重启与 VLink 原生 RPC 看门狗通知；
   - QoS 与杂项：`Qos`、`QosProfile`、`UrlRemap`、`Logger`（含 `log_trace`/`log_debug`/`log_info`/`log_warn`/`log_error`/`log_fatal`）、`Status`；
-  - 基础类型与工具：`Bytes`、`Frame`、`Uuid`、`Version`、`SchemaData`、`SampleLostInfo`、`ElapsedTimer`、`DeadlineTimer`、`Timer`、`WheelTimer`、`MessageLoop`、`MultiLoop`、`ThreadPool`、`SpinLock`、`CpuProfiler`、`CpuProfilerGuard`、`MemoryPool`、`Process`、`utils`、`helpers`、`quantize`；
-  - 各类枚举：`ImplType`、`TransportType`、`InitType`、`SecurityType`、`ActionType`、`SchemaType`、`LogLevel`、`StatusType` 等。
+  - 基础类型与工具：`Bytes`、`Frame`、`Uuid`、`Version`、`SchemaData`、`SampleLostInfo`、`Clock`、`ElapsedTimer`、`DeadlineTimer`、`Timer`、`WheelTimer`、`TimeSynchronizer`、`MessageLoop`、`MultiLoop`、`ThreadPool`、`SpinLock`、`CpuProfiler`、`CpuProfilerGuard`、`MemoryPool`、`Process`、`utils`、`helpers`、`quantize`；
+  - 各类枚举：`ImplType`、`TransportType`、`InitType`、`SecurityType`、`ActionType`、`SchemaType`、`LogLevel`、`StatusType`、`ClockMode`、`TimeSyncPolicy` 等。
 
   具体方法签名以 `src/external/python_api/` 下各功能绑定文件为准，注册入口见 `vlink_python.cc`，示例可参考 `src/external/python_api/examples/`。
 
@@ -337,7 +337,7 @@ vlink 为 Python 提供两条路径，**首选原生绑定**：
   | `types.cc`、`buffer.cc` | 基础枚举、Frame、Version、SchemaData、Uuid 与 Bytes buffer 协议 |
   | `zerocopy.cc` | 零拷贝容器、统一消息解析器与输入所有权保护 |
   | `logging.cc` | Logger 与日志函数 |
-  | `runtime.cc` | 消息循环、线程池、定时器、锁、性能计时与内存池 |
+  | `runtime.cc` | 消息循环、线程池、定时器、逻辑时钟、多路时间对齐、锁、性能计时与内存池 |
   | `process.cc`、`utils.cc` | 子进程、系统工具、字符串辅助与量化 |
   | `qos.cc`、`security.cc` | QoS、状态类型与安全配置 |
   | `communication.cc` | 六种通信原语及安全版本 |
@@ -510,12 +510,14 @@ VLink 的扩展点按调用主体分为两类，决定其在文档中的展开�
 | `DynamicData` | `extension/dynamic_data.h` | 传输编译期未知类型的消息（类型擦除） | 应用向·值类型 |
 | `Plugin` | `base/plugin.h` | 动态库加载器：类型安全加载、版本校验、生命周期管理 | 应用向·加载器 |
 | `LoggerPluginInterface` | `base/logger_plugin_interface.h` | 将日志输出接入第三方框架 | 应用向·插件 |
+| `ClockPluginInterface` | `base/clock_plugin_interface.h` | 接入外部仿真器或硬件同步时钟源，见 [基础库 §8.18](08-base-library.md#-818-clock-逻辑时钟与仿真时间源) | 应用向·插件 |
 | `RunablePluginInterface` | `extension/runnable_plugin_interface.h` | 携带自身事件循环的自包含可运行组件 | 应用向·插件 |
 | `ConvertPluginInterface` | `extension/convert_plugin_interface.h` | Foxglove / Rerun 可视化消息转换 | 应用向·插件 |
 | `SchemaPluginInterface` | `extension/schema_plugin_interface.h` | Protobuf / FlatBuffers schema 反射注册 | 进阶·插件 |
 | `FastBufferPluginInterface` | `zerocopy/fast_buffer_plugin_interface.h` | 通用内存分配、CPU 访问及跨进程资源共享，见 [零拷贝 §6.13](06-zerocopy.md#-613-fastbuffer-插件缓冲区) | 框架内·插件 |
 | `BagPluginInterface` | `extension/bag_plugin_interface.h` | 录制 / 回放时改写 URL 与帧 | 框架内·插件 |
 | `TriggerPluginInterface` | `extension/trigger_plugin_interface.h` | 观察触发录制生命周期，dump 完成后上传 / 归档 | 框架内·插件 |
+| `TransportPluginInterface` | `impl/transport_plugin_interface.h` | 加载共享传输后端 | 框架内·插件 |
 | `DiscoveryReporter` | `extension/discovery_reporter.h` | 节点上线 / 下线上报 | 框架内 |
 
 实现插件接口涉及三个宏：`VLINK_PLUGIN_REGISTER(Iface)` 在接口与实现类内注入由类型名派生的插件 ID，`VLINK_PLUGIN_DECLARE(ImplType, major, minor)` 在实现 `.cc` 中导出构造 / 析构入口并声明版本，`VLINK_PLUGIN_EXPORT` 为共享库符号可见性修饰符。
@@ -1001,6 +1003,9 @@ export VLINK_LOG_LEVEL=3
 | `VLINK_PROTO_DIR` | 目录路径 | `.proto` 搜索目录，亦可经 `vlink-eproto import <dir>` 持久化 |
 | `VLINK_FBS_DIR` | 目录路径 | `.fbs` 搜索目录，亦可经 `vlink-efbs import <dir>` 持久化 |
 | `VLINK_PLUGIN_DIR` | 目录列表 | 插件共享库搜索目录，逗号或空格分隔，插入默认路径之前 |
+| `VLINK_CLOCK_PLUGIN` | `system` / `sim` / 插件名或路径 | 首次读取 `vlink::Clock` 前若未通过 API 选定时间源，未设置或 `system` 使用系统时钟，`sim` 启用内置仿真时钟，其余值加载 `ClockPluginInterface` 插件（失败回退至系统时钟） |
+| `VLINK_CLOCK_CONFIG` | 字符串 | `VLINK_CLOCK_PLUGIN` 加载外部时钟插件时传给 `ClockPluginInterface::init()` 的配置文本 |
+| `VLINK_CLOCK_RATE` / `VLINK_CLOCK_PAUSED` / `VLINK_CLOCK_START_NS` | 浮点数 / 布尔值 / 纳秒整数 | `VLINK_CLOCK_PLUGIN=sim` 时的初始倍速（`0` 为手动步进）、初始暂停标志（`1`、`true` 或 `TRUE` 表示暂停）与起始纳秒时间戳 |
 | `VLINK_TMP_DIR` | 目录路径 | 临时文件目录 |
 | `VLINK_LOCK_DIR` | 目录路径 | 锁文件目录 |
 | `VLINK_URL_REMAP` | 文件路径 | URL 重映射 JSON 文件，按子串匹配，对应 13.10 的 `UrlRemap` |
@@ -1357,7 +1362,7 @@ export VLINK_ZENOH_PEER="tcp/192.168.1.100:7447"
 
 底层 DDS、SOME/IP 等中间件仍尊重各自原生环境变量，VLink 不予拦截。常见者包括 `FASTDDS_DEFAULT_PROFILES_FILE`、`FASTDDS_BUILTIN_TRANSPORTS`、`FASTDDS_STATISTICS`、`CYCLONEDDS_URI`、`VSOMEIP_CONFIGURATION`、`VSOMEIP_APPLICATION_NAME`，以及 Iceoryx 的 `IOX_ROUDI_CONFIG`、`IOX_RUNTIME_PATH`、`IOX_LOG_LEVEL`。其语义与默认值以各上游中间件文档为准。
 
-**Bag 录制**（API 见 [录制与回放](09-recording.md)）：`VLINK_BAG_PATH`（文件路径，设置后启用全局录制，按后缀选择写入器——`.vdb`/`.vdbx` 数据库或 `.vcap`/`.vcapx` MCAP，后缀不支持则不启用）、`VLINK_BAG_TAG`（录制会话标签名）。
+**Bag 录制**（API 见 [录制与回放](09-recording.md)）：`VLINK_BAG_PATH`（文件路径，设置后启用全局录制，按后缀选择写入器——`.vdb`/`.vdbx` 数据库或 `.vcap`/`.vcapx` MCAP，后缀不支持则不启用）、`VLINK_BAG_TAG`（录制会话标签名）、`VLINK_BAG_DRIVE_CLOCK`（置 `1` 时使 `BagReader` 回放默认以 `kSim` 模式驱动进程 `vlink::Clock`）。
 
 **Launcher**（详见 [Launcher 模块编排](16-launcher.md)）：`VLINK_LAUNCHER_URL_PREFIX`（内部管控与心跳通道 URL 前缀，默认 `dds://`，编译裁剪 DDS 时自动回退可用后端，支持 `shm://`/`shm2://`/`zenoh://` 及自定义路径前缀）、`VLINK_LAUNCHER_{ANNOUNCE,STATUS,CONTROL,NOTIFY}_URL`（4 条内部通道可选完整 URL 覆盖，默认为空）、`VLINK_LAUNCHER_LOG_URL`（`vlink-launcher_log` 明文日志转发目标 URL）、`VLINK_LAUNCHER_DOMAIN`（内部通道域 ID `0..255`）、`VLINK_LAUNCHER_NATIVE`（回环绑定开关，默认 `1`）、`VLINK_LAUNCHER_SECURITY`（内部通道加密开关，启用 `VLINK_ENABLE_SECURITY` 时默认 `1`）、`VLINK_LAUNCHER_KEY`（内部安全通道密钥）、`VLINK_LAUNCHER_ALLOW_IP` / `VLINK_LAUNCHER_PEER_IP`（本机绑定地址与对端 IP / Zenoh 端点列表）、`VLINK_LAUNCHER_PROXY` / `VLINK_LAUNCHER_USE_IOX`（内嵌 `ProxyServer` 与 Iceoryx RouDi 开关）、`VLINK_LAUNCHER_PLUGIN_DIR`（额外模块插件搜索目录）、`VLINK_LAUNCHER_HOST_BIN`（覆写宿主程序 `vlink-launcher` 路径）、`VLINK_LAUNCHER_CGROUP_ROOT`（Linux 委托 cgroup v2 根目录）、`VLINK_LAUNCHER_MODE`（默认调度模式 `single`/`multi`/`deterministic`）、`VLINK_LAUNCHER_QUEUE`（默认调度队列 `normal`（别名 `fifo`）/`lockfree`/`priority`）、`VLINK_LAUNCHER_START_TIMEOUT_MS`（默认启动握手超时，单位 ms）、`VLINK_LAUNCHER_STOP_TIMEOUT_MS`（默认优雅停机超时，单位 ms）。
 

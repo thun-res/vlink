@@ -174,6 +174,7 @@ std::shared_ptr<BagReader> open_conversion_bag(const std::string& input_path, co
       return nullptr;
     }
 
+    reader->set_drive_clock(false);
     return reader;
   } catch (const std::exception& e) {
     std::cerr << "Failed to prepare conversion from " << input_path << " to " << output_path << ": " << e.what()

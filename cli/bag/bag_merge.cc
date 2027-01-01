@@ -164,7 +164,8 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
 
       const auto& info = reader->get_info();
 
-      if VUNLIKELY (info.start_timestamp <= 0 || info.start_timestamp > std::numeric_limits<int64_t>::max() / 1000) {
+      if VUNLIKELY (!reader->has_start_timestamp() ||
+                    info.start_timestamp > std::numeric_limits<int64_t>::max() / 1000) {
         std::cerr << "Invalid recording start timestamp: " << path << std::endl;
         return -1;
       }
@@ -330,12 +331,12 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return std::tolower(c); });
 
     if (suffix == ".vcap" || suffix == ".vcapx") {
-      if VUNLIKELY (start_timestamp > std::numeric_limits<int64_t>::max() / 1000000) {
+      if VUNLIKELY (static_cast<uint64_t>(start_timestamp) > std::numeric_limits<uint64_t>::max() / 1000000) {
         std::cerr << "Recording start timestamp exceeds the VCAP range." << std::endl;
         return -1;
       }
 
-      max_timestamp = (std::numeric_limits<int64_t>::max() - start_timestamp * 1000000) / 1000;
+      max_timestamp = static_cast<int64_t>(std::numeric_limits<uint64_t>::max() / 1000) - start_timestamp * 1000;
     }
 
     auto later = [&frames](size_t left, size_t right) {
@@ -394,7 +395,7 @@ int bag_merge(const std::vector<std::string>& source_paths, const std::string& t
     }
 
     vlink::BagWriter::Config config;
-    config.start_timestamp = start_timestamp;
+    config.start_timestamp = start_timestamp == 0 ? vlink::BagWriter::Config::kEpochStart : start_timestamp;
     config.cache_size = 1024LL * 1024LL * cache_size;
     config.wal_mode = wal_mode;
     config.split_name_by_time = split_name_by_time;

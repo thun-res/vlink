@@ -2468,6 +2468,21 @@ def test_exec_task():
     print("[PASS] exec_task")
 
 
+def test_clock_environment():
+    code = r'''
+from vlink import Clock, ClockMode
+
+assert Clock.now_ns() == 123456789
+assert Clock.get_mode() == ClockMode.Sim
+assert Clock.is_paused()
+assert Clock.get_rate() == 2.5
+'''
+    env = dict(os.environ, VLINK_CLOCK_PLUGIN="sim", VLINK_CLOCK_START_NS="123456789",
+               VLINK_CLOCK_PAUSED="1", VLINK_CLOCK_RATE="2.5")
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=15.0)
+    print("[PASS] Clock environment")
+
+
 def test_timer_constructors():
     loop = _vlink.MessageLoop()
     loop.async_run()
@@ -2751,10 +2766,10 @@ def test_api_surface():
     expected_exports = [
         "ImplType", "TransportType", "InitType", "SecurityType", "ActionType", "SchemaType", "LogLevel", "StatusType",
         "TimerMethod", "TimerAccuracy", "MessageLoopType", "MessageLoopStrategy", "TaskPriority",
-        "ThreadPoolType", "ThreadPoolStrategy",
+        "ThreadPoolType", "ThreadPoolStrategy", "ClockMode", "TimeSyncPolicy",
         "Bytes", "Frame", "Version", "SchemaData", "SampleLostInfo",
-        "Logger", "ElapsedTimer", "DeadlineTimer", "MessageLoop", "MultiLoop", "Timer", "WheelTimer",
-        "ThreadPool", "SpinLock", "CpuProfiler", "CpuProfilerGuard", "MemoryPool",
+        "Logger", "Clock", "ElapsedTimer", "DeadlineTimer", "MessageLoop", "MultiLoop", "Timer", "WheelTimer",
+        "ThreadPool", "SpinLock", "CpuProfiler", "CpuProfilerGuard", "MemoryPool", "TimeSynchronizer",
         "Process", "UrlRemap",
         "Qos", "SslOptions", "Security", "SecurityConfig", "SecurityConfigAdvanced",
         "Publisher", "Subscriber", "Server", "Client", "FireForgetServer", "FireForgetClient", "Setter", "Getter",
@@ -3467,6 +3482,7 @@ if __name__ == "__main__":
     test_security_client_response_decryption()
     test_fire_forget_method_bindings()
     test_exec_task()
+    test_clock_environment()
     test_timer_constructors()
     test_discovery_viewer_fields()
     test_discovery_viewer_lifecycle()

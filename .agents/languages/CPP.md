@@ -31,8 +31,9 @@ skill 与 `tools/format.sh` 的既定范围执行全仓机械格式化。
 | 字节缓冲 | `Bytes`(移动或显式 `shallow_copy`) | `vector<uint8_t>` 裸传、自制 buffer |
 | 日志 | `Logger` 及日志宏 | `printf` / `iostream` / 新日志库 |
 | 事件循环/超时调度 | `MessageLoop`、`Schedule`/`exec_task`、`TaskHandle`(`PostTaskOptions`)、`get_alive_state()` | 手写 `std::thread` + sleep 轮询、自造超时包装 |
-| 定时器与截止时间 | `Timer`、`WheelTimer`、`DeadlineTimer`、`ElapsedTimer` | 手动 `steady_clock` 截止差值循环、自制时间轮 |
+| 定时器、截止时间与逻辑时钟 | `Timer`、`WheelTimer`、`DeadlineTimer`、`ElapsedTimer`、`Clock` | 手动 `steady_clock` 截止差值循环、自制时间轮或自建仿真时钟 |
 | 并行与协程 | `ThreadPool`、`MultiLoop`、`GraphTask`、`Coroutine`(`vlink::Co`) | 自建线程池、裸协程框架 |
+| 多路消息时间戳对齐 | `TimeSynchronizer` | 手写多通道对齐队列与滑窗匹配轮子 |
 | 取消与同步原语 | `CancellationSource`/`CancellationToken`、`vlink::ConditionVariable` | 裸 `std::atomic<bool>` 取消轮询、`std::condition_variable`(_any) |
 | 并发原语/IPC | `base/` 并发工具、`sys_semaphore`、`sys_sharemem` | 平台裸 API |
 | 格式化 / UUID / 子进程 / 环境 | `format.h`、`Uuid`、`Process`、`Utils::get_env`/`Helpers` | 新依赖、手搓实现 |

@@ -27,9 +27,11 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <utility>
 
 #include "./base/cancellation.h"
+#include "./base/clock.h"
 #include "./base/condition_variable.h"
 #include "./base/logger.h"
 #include "./base/memory_pool.h"
@@ -42,8 +44,10 @@ namespace vlink {
 // Timer::Impl
 struct Timer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   std::atomic_bool is_busy{false};
+  std::atomic_bool is_active{false};
   std::atomic<uint32_t> in_flight_count{0};
   std::atomic<uint64_t> start_time{0};
+  std::atomic<uint64_t> clock_epoch{0U};
   std::atomic<uint64_t> generation{0};
   std::atomic<int32_t> remain_loop_count{Timer::kInfinite};
   std::atomic<uint64_t> invoke_count{0};
@@ -58,6 +62,7 @@ struct Timer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool is_once_type{false};
   bool transfer_once{false};
   bool has_pending_callback{false};
+  std::optional<uint64_t> expected_epoch;
 
   CancellationToken cancellation_token;
   Timer::Callback callback{nullptr};
@@ -121,7 +126,7 @@ bool Timer::call_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&
   return post_once(message_loop, interval_ms, std::move(callback), priority, {});
 }
 
-bool Timer::is_active() const { return impl_->start_time.load(std::memory_order_acquire) != 0; }
+bool Timer::is_active() const { return impl_->is_active.load(std::memory_order_acquire); }
 
 bool Timer::is_strict() const { return impl_->is_strict.load(std::memory_order_relaxed); }
 
@@ -155,11 +160,17 @@ bool Timer::attach(MessageLoop* message_loop) {
     old_message_loop->remove_timer(this);
   }
 
+  impl_->message_loop.store(message_loop, std::memory_order_release);
+
   if VUNLIKELY (!message_loop->add_timer(this)) {
+    impl_->message_loop.store(nullptr, std::memory_order_release);
     return false;
   }
 
-  impl_->message_loop.store(message_loop, std::memory_order_release);
+  if (impl_->is_active.load(std::memory_order_acquire)) {
+    message_loop->wakeup();
+  }
+
   return true;
 }
 
@@ -206,55 +217,36 @@ void Timer::stop() {
 void Timer::set_strict(bool strict) { impl_->is_strict.store(strict, std::memory_order_relaxed); }
 
 void Timer::set_interval(uint32_t interval_ms) {
-  MessageLoop* message_loop = impl_->message_loop.load(std::memory_order_acquire);
+  MessageLoop* message_loop = get_message_loop();
+  std::unique_lock<std::mutex> lock;
 
   if (message_loop) {
-    bool should_wakeup = false;
+    lock = message_loop->lock_timers();
+  }
 
-    {
-      auto timer_lock = message_loop->lock_timers();
-      uint32_t old_interval = impl_->interval.exchange(interval_ms, std::memory_order_acq_rel);
-
-      if (old_interval == interval_ms) {
-        return;
-      }
-
-      uint64_t start_snapshot = impl_->start_time.load(std::memory_order_acquire);
-
-      if (start_snapshot != 0) {
-        uint64_t interval_nano = interval_ms == 0 ? kMinInterval : static_cast<uint64_t>(interval_ms) * 1000'000U;
-        uint64_t now_ns = MessageLoop::get_current_nano_time();
-
-        if VLIKELY (now_ns >= start_snapshot) {
-          impl_->invoke_count.store((now_ns - start_snapshot) / interval_nano, std::memory_order_relaxed);
-        }
-
-        should_wakeup = true;
-      }
-    }
-
-    if (should_wakeup) {
-      message_loop->wakeup();
-    }
-
+  if (impl_->interval.exchange(interval_ms, std::memory_order_acq_rel) == interval_ms || !is_active()) {
     return;
   }
 
-  uint32_t old_interval = impl_->interval.exchange(interval_ms, std::memory_order_acq_rel);
+  uint64_t epoch = 0U;
+  uint64_t origin_ns = 0U;
+  const uint64_t now_ns =
+      message_loop ? message_loop->sample_loop_nano_time(epoch, &origin_ns) : Clock::steady_now_ns();
 
-  if (old_interval == interval_ms) {
-    return;
+  if VUNLIKELY (get_clock_epoch() != epoch) {
+    reanchor_clock(message_loop ? origin_ns : now_ns, epoch);
   }
 
-  uint64_t start_snapshot = impl_->start_time.load(std::memory_order_acquire);
+  const uint64_t start_ns = get_start_time();
 
-  if (start_snapshot != 0) {
-    uint64_t interval_nano = interval_ms == 0 ? kMinInterval : static_cast<uint64_t>(interval_ms) * 1000'000U;
-    uint64_t now_ns = MessageLoop::get_current_nano_time();
+  if VLIKELY (now_ns >= start_ns) {
+    const uint64_t interval_ns = interval_ms == 0 ? kMinInterval : static_cast<uint64_t>(interval_ms) * 1'000'000U;
+    set_invoke_count((now_ns - start_ns) / interval_ns);
+  }
 
-    if VLIKELY (now_ns >= start_snapshot) {
-      impl_->invoke_count.store((now_ns - start_snapshot) / interval_nano, std::memory_order_relaxed);
-    }
+  if (message_loop) {
+    lock.unlock();
+    message_loop->wakeup();
   }
 }
 
@@ -309,6 +301,11 @@ void Timer::set_priority(uint16_t priority) { impl_->priority.store(priority, st
 
 bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
                       const CancellationToken& token) {
+  return post_once(message_loop, interval_ms, std::move(callback), priority, token, nullptr, 0U);
+}
+
+bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
+                      const CancellationToken& token, const uint64_t* start_ns, uint64_t epoch) {
   if VUNLIKELY (!callback) {
     VLOG_E("Timer: Callback is null for call_once.");
     return false;
@@ -331,17 +328,23 @@ bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&
   timer->impl_->is_once_type = true;
   timer->impl_->cancellation_token = token;
 
+  if (start_ns) {
+    timer->reanchor_clock(*start_ns, epoch);
+    timer->impl_->expected_epoch = epoch;
+  }
+
   if (priority > 0) {
     timer->set_priority(priority);
   }
 
-  timer->impl_->start_time.store(MessageLoop::get_current_nano_time(), std::memory_order_relaxed);
+  timer->impl_->is_active.store(true, std::memory_order_release);
 
   if (message_loop->add_timer(timer)) {
     message_loop->wakeup();
     return true;
   }
 
+  callback = timer->take_callback();
   timer->~Timer();
   pool.deallocate(mem, sizeof(Timer), alignof(Timer));
   return false;
@@ -370,7 +373,7 @@ void Timer::run_callback() {
         const bool has_cb = impl.callback != nullptr;
         impl.has_callback.store(has_cb, std::memory_order_release);
 
-        if VUNLIKELY (!has_cb && impl.start_time.load(std::memory_order_acquire) != 0U) {
+        if VUNLIKELY (!has_cb && impl.is_active.load(std::memory_order_acquire)) {
           MessageLoop* loop = impl.message_loop.load(std::memory_order_acquire);
 
           if VLIKELY (loop) {
@@ -417,7 +420,7 @@ void Timer::wait_for_idle() {
 }
 
 void Timer::stop(bool invalidate_pending) {
-  impl_->start_time.store(0, std::memory_order_release);
+  impl_->is_active.store(false, std::memory_order_release);
 
   if (invalidate_pending) {
     impl_->invoke_count.store(0, std::memory_order_relaxed);
@@ -458,8 +461,10 @@ void Timer::force_to_start(bool reset_loop_count) {
       impl_->remain_loop_count.store(impl_->loop_count.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
 
-    impl_->start_time.store(MessageLoop::get_current_nano_time(), std::memory_order_release);
-    impl_->invoke_count.store(0, std::memory_order_relaxed);
+    uint64_t cur_epoch = 0U;
+    const uint64_t now_ns = message_loop ? message_loop->sample_loop_nano_time(cur_epoch) : Clock::steady_now_ns();
+    reanchor_clock(now_ns, cur_epoch);
+    impl_->is_active.store(true, std::memory_order_release);
     impl_->generation.fetch_add(1, std::memory_order_acq_rel);
   }
 
@@ -490,6 +495,31 @@ void Timer::set_invoke_count(uint64_t invoke_count) const {
 }
 
 uint64_t Timer::get_start_time() const { return impl_->start_time.load(std::memory_order_acquire); }
+
+void Timer::get_timing(uint32_t& interval, uint64_t& start_time, uint64_t& invoke_count) const {
+  interval = get_interval();
+  start_time = get_start_time();
+  invoke_count = get_invoke_count();
+}
+
+uint64_t Timer::get_clock_epoch() const { return impl_->clock_epoch.load(std::memory_order_acquire); }
+
+void Timer::reanchor_clock(uint64_t start_time, uint64_t clock_epoch, bool restart) {
+  if VUNLIKELY (impl_->expected_epoch) {
+    if (*impl_->expected_epoch != Clock::get_epoch()) {
+      impl_->interval.store(0U, std::memory_order_relaxed);
+    } else if (get_clock_epoch() == clock_epoch) {
+      return;
+    }
+  }
+
+  if (restart) {
+    impl_->start_time.store(start_time, std::memory_order_release);
+    set_invoke_count(0U);
+  }
+
+  impl_->clock_epoch.store(clock_epoch, std::memory_order_release);
+}
 
 uint64_t Timer::get_generation() const { return impl_->generation.load(std::memory_order_acquire); }
 

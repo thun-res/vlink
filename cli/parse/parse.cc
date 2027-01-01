@@ -126,7 +126,7 @@ using vlink::parse::print_parse_diagnostic;
 
 static constexpr int64_t kReaderTimestampMarginUs = 10000 + 999;
 static constexpr int64_t kMaxPlaybackTimeMs = (std::numeric_limits<int64_t>::max() - kReaderTimestampMarginUs) / 1000;
-static constexpr int64_t kMaxVcapStartTimestampMs = std::numeric_limits<int64_t>::max() / 1000000;
+static constexpr int64_t kMaxVcapStartTimestampMs = std::numeric_limits<uint64_t>::max() / 1000000;
 
 static bool check_rate_limit(int64_t timestamp) {
   auto& ctx = vlink::parse::ParseContext::get();
@@ -961,6 +961,7 @@ static int start_parse(const std::string& target_url, const std::string& out_dir
 
   if (ctx.parse_for_bag) {
     start_print();
+    ctx.bag_player->set_drive_clock(false);
     ctx.bag_player->play(ctx.bag_config);
 
     try {

@@ -156,6 +156,7 @@
 #include <vector>
 
 #include "./cancellation.h"
+#include "./clock.h"
 #include "./exception.h"
 #include "./functional.h"
 #include "./graph_task.h"
@@ -176,6 +177,8 @@ struct VLINK_EXPORT CoroutineTarget final {
   [[nodiscard]] bool current() const noexcept;
 
   [[nodiscard]] bool open() const;
+
+  [[nodiscard]] bool is_sim_lock() const noexcept;
 
   void register_delay_wakeup(MessageLoop::Callback&& wakeup) const;
 
@@ -448,6 +451,10 @@ class VLINK_EXPORT LoopAwaiter final : private std::suspend_always {
 
   LoopAwaiter(CoroutineTarget target, uint16_t priority, uint32_t ms, CancellationToken token, int worker,
               bool persistent) noexcept;
+
+  using DelayCallback = MoveFunction<void(bool sleeping), sizeof(std::shared_ptr<void>)>;
+
+  void set_delay_callback(DelayCallback&& callback) noexcept;
   /// @endcond
 
   /**
@@ -1104,8 +1111,12 @@ inline void co_spawn_with_priority(MessageLoop& loop, Task<TypeT>&& task, Callba
 
 template <typename CallbackT>
 inline Task<void> exec(MessageLoop& loop, Schedule::Config config, CallbackT callback, CancellationToken token) {
-  using Clock = std::chrono::steady_clock;
-  const auto submitted = config.schedule_timeout_ms > 0U ? Clock::now() : Clock::time_point{};
+  const auto now = [steady = !loop.is_sim_lock()](uint64_t& epoch) {
+    return steady ? vlink::Clock::steady_now_ns() : vlink::Clock::sample_now_ns(epoch);
+  };
+
+  uint64_t submit_epoch = 0U;
+  const uint64_t submitted_ns = config.schedule_timeout_ms > 0U ? now(submit_epoch) : 0U;
 
   if (config.delay_ms > 0U) {
     co_await delay_ms(loop, config.delay_ms, config.priority, token);
@@ -1116,36 +1127,41 @@ inline Task<void> exec(MessageLoop& loop, Schedule::Config config, CallbackT cal
   }
 
   const CoroutineTarget target(loop);
-  std::packaged_task<void()> task([cb = std::move(callback), token, config, submitted, target]() mutable {
-    if VUNLIKELY (!target.current()) {
-      throw Exception::OperationCancelled{};
-    }
+  std::packaged_task<void()> task(
+      [cb = std::move(callback), token, config, now, submit_epoch, submitted_ns, target]() mutable {
+        if VUNLIKELY (!target.current()) {
+          throw Exception::OperationCancelled{};
+        }
 
-    if VUNLIKELY (token.is_cancellation_requested()) {
-      return;
-    }
+        if VUNLIKELY (token.is_cancellation_requested()) {
+          return;
+        }
 
-    const auto start =
-        config.schedule_timeout_ms > 0U || config.execution_timeout_ms > 0U ? Clock::now() : Clock::time_point{};
+        const bool need_time = config.schedule_timeout_ms > 0U || config.execution_timeout_ms > 0U;
+        uint64_t start_epoch = 0U;
+        const uint64_t start_ns = need_time ? now(start_epoch) : 0U;
 
-    if (config.schedule_timeout_ms > 0U) {
-      const auto budget = static_cast<int64_t>(config.delay_ms) + config.schedule_timeout_ms;
+        if (config.schedule_timeout_ms > 0U) {
+          const uint64_t timeout_ms = static_cast<uint64_t>(config.delay_ms) + config.schedule_timeout_ms;
 
-      if VUNLIKELY (std::chrono::duration_cast<std::chrono::milliseconds>(start - submitted).count() > budget) {
-        throw std::runtime_error("Coroutine::exec: schedule timeout");
-      }
-    }
+          if VUNLIKELY (start_epoch == submit_epoch && start_ns >= submitted_ns &&
+                        (start_ns - submitted_ns) / 1'000'000ULL > timeout_ms) {
+            throw std::runtime_error("Coroutine::exec: schedule timeout");
+          }
+        }
 
-    cb();
+        cb();
 
-    if (config.execution_timeout_ms > 0U) {
-      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+        if (config.execution_timeout_ms > 0U) {
+          uint64_t end_epoch = 0U;
+          const uint64_t end_ns = now(end_epoch);
 
-      if VUNLIKELY (elapsed > config.execution_timeout_ms) {
-        throw std::runtime_error("Coroutine::exec: execution timeout");
-      }
-    }
-  });
+          if VUNLIKELY (end_epoch == start_epoch && end_ns >= start_ns &&
+                        (end_ns - start_ns) / 1'000'000ULL > config.execution_timeout_ms) {
+            throw std::runtime_error("Coroutine::exec: execution timeout");
+          }
+        }
+      });
 
   auto result = await_future(loop, task.get_future());
 

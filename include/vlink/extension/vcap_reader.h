@@ -85,6 +85,7 @@
 
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -293,7 +294,7 @@ class VLINK_EXPORT VCAPReader final : public BagReader {
 
   void do_stop();
 
-  void do_pause();
+  void do_pause(std::unique_lock<std::mutex>& lock, int64_t remain_us = 0);
 
   bool prepare_file(void* file);
 

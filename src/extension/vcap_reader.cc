@@ -40,9 +40,9 @@
 #include <vector>
 
 #include "./base/condition_variable.h"
-#include "./base/elapsed_timer.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./private/bag_timer.h"
 #include "./private/unordered_dense.h"
 #include "./version.h"
 
@@ -213,13 +213,25 @@ class MmapReadable final : public mcap::IReadable {
   uint64_t size_{0U};
 };
 
-static mcap::Timestamp get_read_end_time(int64_t start_timestamp_ns, int64_t end_time_ms) {
-  if (end_time_ms <= 0 || start_timestamp_ns < 0 ||
-      end_time_ms > (std::numeric_limits<int64_t>::max() - start_timestamp_ns - 1000) / 1000'000) {
+static mcap::Timestamp get_read_start_time(int64_t start_timestamp_ms, int64_t begin_time_ms) {
+  static constexpr int64_t kMaxStartMs = mcap::MaxTime / 1'000'000U;
+
+  if (begin_time_ms <= 0) {
+    return 0;
+  }
+
+  return begin_time_ms > kMaxStartMs - start_timestamp_ms ? mcap::MaxTime
+                                                          : (start_timestamp_ms + begin_time_ms) * 1'000'000ULL;
+}
+
+static mcap::Timestamp get_read_end_time(int64_t start_timestamp_ms, int64_t end_time_ms) {
+  static constexpr int64_t kMaxEndMs = (mcap::MaxTime - 1000U) / 1'000'000U;
+
+  if (end_time_ms <= 0 || end_time_ms > kMaxEndMs - start_timestamp_ms) {
     return mcap::MaxTime;
   }
 
-  return start_timestamp_ns + end_time_ms * 1000'000 + 1000;
+  return (start_timestamp_ms + end_time_ms) * 1'000'000ULL + 1000U;
 }
 
 // VCAPWrapperFile
@@ -234,7 +246,6 @@ struct VCAPWrapperFile final {
   std::optional<mcap::LinearMessageView::Iterator> msg_view_begin;
   std::optional<mcap::LinearMessageView::Iterator> msg_view_end;
   int index{0};
-  int64_t start_timestamp_ns{0};
   int64_t begin{0};
   int64_t end{0};
   DenseMap<std::string, int> url_to_id_map;
@@ -262,13 +273,16 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::atomic_bool pause_flag{false};
   std::atomic_bool pause_next_flag{false};
   std::atomic_bool jump_flag{false};
-  std::atomic<int64_t> pause_elapsed{0};
-  std::atomic<int64_t> offset_elapsed{0};
+  int64_t pause_elapsed{0};
+  int64_t resume_us{0};
+  double paused_offset_us{0.0};
   std::atomic<int64_t> real_elapsed{0};
   std::atomic<int64_t> begin_time{0};
   std::atomic<double> rate{1.0};
   int64_t pending_time{-1};
   std::atomic_bool no_delay_mode{false};
+  bool drive_requested{false};
+  bool drive_clock{false};
   std::atomic<int> split_index{0};
 
   bool read_only{false};
@@ -278,7 +292,7 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   BagReader::Info info;
   std::vector<BagReader::Info::UrlMeta> raw_url_metas;
   std::mutex mtx;
-  ConditionVariable cv;
+  ConditionVariableAny cv;
 
   BagReader::Config config;
   uint64_t play_id{0};
@@ -287,10 +301,8 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   bool stop_pending{false};
   std::shared_mutex time_mtx;
 
-  ElapsedTimer elapsed_timer{ElapsedTimer::kMicro};
-  ElapsedTimer pause_elapsed_timer{ElapsedTimer::kMicro};
-  ElapsedTimer offset_timer{ElapsedTimer::kMicro};
-  ElapsedTimer real_timer{ElapsedTimer::kMicro};
+  BagTimer elapsed_timer;
+  BagTimer real_timer;
 
 #ifdef __cpp_lib_atomic_shared_ptr
   std::atomic<std::shared_ptr<BagReader::StatusCallback>> status_callback;
@@ -302,7 +314,7 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   std::shared_ptr<BagReader::FinishCallback> finish_callback;
 #endif
 
-  int64_t total_start_timestamp_ns{-1};
+  int64_t total_start_timestamp_ms{-1};
   bool total_has_completed{false};
 
   // mcap
@@ -331,8 +343,9 @@ VCAPReader::VCAPReader(const std::string& path, bool read_only, bool try_to_fix)
   if VUNLIKELY (!open(path)) {
     close();
     impl_->info = {};
+    invalidate_start_timestamp(impl_->info);
     impl_->total_has_completed = false;
-    impl_->total_start_timestamp_ns = -1;
+    impl_->total_start_timestamp_ms = 0;
     return;
   }
 
@@ -390,13 +403,14 @@ void VCAPReader::register_output_callback(OutputCallback&& output_callback) {
 }
 
 void VCAPReader::play(const Config& config) {
-  const auto begin_time =
-      config.skip_blank ? std::max(config.begin_time, impl_->info.blank_duration) : config.begin_time;
+  const auto begin_time = std::max<int64_t>(config.begin_time, config.skip_blank ? impl_->info.blank_duration : 0);
   uint64_t play_id = 0;
 
   {
     std::lock_guard lock(impl_->mtx);
     impl_->config = config;
+    impl_->config.begin_time = begin_time;
+    impl_->drive_requested = drive_clock_enabled();
     play_id = ++impl_->play_id;
     impl_->session_start_id = play_id;
     impl_->session_active = false;
@@ -427,7 +441,24 @@ void VCAPReader::pause() {
 void VCAPReader::resume() {
   {
     std::unique_lock lock(impl_->mtx);
-    impl_->pause_flag.store(false, std::memory_order_relaxed);
+    impl_->pause_next_flag.store(false, std::memory_order_relaxed);
+
+    if (impl_->pause_flag.exchange(false, std::memory_order_relaxed) && impl_->session_active &&
+        !impl_->jump_flag.load(std::memory_order_relaxed) && get_status() != kStopped) {
+      std::lock_guard time_lock(impl_->time_mtx);
+
+      if (impl_->pending_time < 0 && (impl_->resume_us < 0 || get_status() == kPlaying)) {
+        if (impl_->resume_us < 0) {
+          impl_->real_timer.restart(impl_->drive_clock);
+        }
+
+        impl_->resume_us = impl_->elapsed_timer.get();
+
+        if (impl_->drive_clock) {
+          sync_driven_clock_status(kPlaying);
+        }
+      }
+    }
   }
 
   impl_->cv.notify_one();
@@ -822,16 +853,10 @@ int64_t VCAPReader::get_timestamp() const {
     return impl_->real_elapsed.load(std::memory_order_relaxed) / 1000U;
   }
 
-  if (status == kPlaying) {
-    return (impl_->real_elapsed.load(std::memory_order_relaxed) +
-            (impl_->real_timer.get() * impl_->rate.load(std::memory_order_relaxed))) /
-           1000U;
-  } else {
-    return (impl_->real_elapsed.load(std::memory_order_relaxed) +
-            ((impl_->real_timer.get() - impl_->pause_elapsed_timer.get()) *
-             impl_->rate.load(std::memory_order_relaxed))) /
-           1000U;
-  }
+  const auto offset_us =
+      impl_->paused_offset_us + (status == kPlaying && impl_->resume_us >= 0 ? impl_->real_timer.get() : 0);
+  const auto elapsed_us = impl_->real_elapsed.load(std::memory_order_relaxed);
+  return BagTimer::clamp_time((elapsed_us + offset_us * impl_->rate.load(std::memory_order_relaxed)) / 1000U);
 }
 
 int64_t VCAPReader::get_real_timestamp() const {
@@ -926,8 +951,8 @@ void VCAPReader::on_end() {
 
 bool VCAPReader::do_open_cursor(const Config& config) {
   impl_->cursor_config = config;
-  impl_->cursor_begin_us = config.begin_time > 0 ? config.begin_time * 1000 : 0;
-  impl_->cursor_end_us = config.end_time > 0 ? config.end_time * 1000 : 0;
+  impl_->cursor_begin_us = BagTimer::to_microseconds(config.begin_time);
+  impl_->cursor_end_us = BagTimer::to_microseconds(config.end_time);
   impl_->cursor_file_index = 0;
   impl_->cursor_read_error = false;
 
@@ -976,7 +1001,7 @@ bool VCAPReader::do_read_next(Frame& out, bool& is_error) {
       return false;
     }
 
-    const int64_t timestamp = (static_cast<int64_t>(iter->message.logTime) - impl_->total_start_timestamp_ns) / 1000;
+    const auto timestamp = static_cast<int64_t>(iter->message.logTime / 1000U) - impl_->total_start_timestamp_ms * 1000;
 
     if (impl_->cursor_begin_us > 0 && timestamp < impl_->cursor_begin_us) {
       iter++;    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1058,8 +1083,7 @@ bool VCAPReader::prepare_cursor_view(int file_index) {
     return match_playback_url_filter(url, impl_->cursor_config.filter_urls);
   };
 
-  const mcap::Timestamp start_time =
-      impl_->cursor_begin_us > 0 ? impl_->cursor_begin_us * 1000 + impl_->total_start_timestamp_ns : 0;
+  const auto start_time = get_read_start_time(impl_->total_start_timestamp_ms, impl_->cursor_config.begin_time);
   mcap::ReadMessageOptions read_options;
   read_options.startingAt(start_time).endingBefore(mcap::MaxTime);
 
@@ -1069,7 +1093,7 @@ bool VCAPReader::prepare_cursor_view(int file_index) {
 
   read_options.readOrder = mcap::ReadMessageOptions::ReadOrder::FileOrder;
 
-  const auto end_time = get_read_end_time(impl_->total_start_timestamp_ns, impl_->cursor_config.end_time);
+  const auto end_time = get_read_end_time(impl_->total_start_timestamp_ms, impl_->cursor_config.end_time);
   const auto [start_offset, end_offset] = wrapper_file.reader->byteRange(start_time, end_time);
 
   // NOLINTNEXTLINE(readability-redundant-smartptr-get)
@@ -1089,6 +1113,12 @@ bool VCAPReader::prepare_cursor_view(int file_index) {
 }
 
 void VCAPReader::update_status(Status status) {
+  if (impl_->drive_clock &&
+      (status == kStopped || (status == kPlaying && !impl_->pause_next_flag.load(std::memory_order_relaxed)))) {
+    std::lock_guard lock(impl_->mtx);
+    sync_driven_clock_status(status);
+  }
+
   if (impl_->status.load(std::memory_order_relaxed) == status) {
     return;
   }
@@ -1129,66 +1159,62 @@ void VCAPReader::do_stop() {
   impl_->cv.notify_one();
 }
 
-void VCAPReader::do_pause() {
-  std::unique_lock lock(impl_->mtx);
+void VCAPReader::do_pause(std::unique_lock<std::mutex>& lock, int64_t remain_us) {
+  const bool drive_clock = impl_->drive_clock;
+  const auto interrupted = [this]() {
+    return impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
+           is_ready_to_quit();
+  };
 
-  while (impl_->pause_flag.load(std::memory_order_relaxed)) {
-    impl_->pause_elapsed_timer.restart();
+  while (impl_->pause_flag.load(std::memory_order_relaxed) && !interrupted()) {
+    if (drive_clock) {
+      sync_driven_clock_status(kPaused);
+    }
+
+    if (impl_->pause_next_flag.load(std::memory_order_relaxed) &&
+        impl_->status.load(std::memory_order_relaxed) == kPlaying) {
+      break;
+    }
+
+    const auto pause_us = impl_->elapsed_timer.get();
+
+    {
+      std::lock_guard time_lock(impl_->time_mtx);
+      impl_->resume_us = -1;
+      impl_->paused_offset_us += impl_->real_timer.get();
+    }
 
     lock.unlock();
     update_status(kPaused);
     lock.lock();
 
-    impl_->cv.wait(lock, [this]() -> bool {
-      return impl_->stop_flag.load(std::memory_order_relaxed) || !impl_->pause_flag.load(std::memory_order_relaxed) ||
-             impl_->pause_next_flag.load(std::memory_order_relaxed) ||
-             impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
+    impl_->cv.wait(lock, [this, &interrupted]() {
+      return interrupted() || impl_->resume_us >= 0 || !impl_->pause_flag.load(std::memory_order_relaxed) ||
+             impl_->pause_next_flag.load(std::memory_order_relaxed);
     });
 
-    if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
-        is_ready_to_quit()) {
+    if (interrupted()) {
       return;
     }
 
-    impl_->pause_elapsed.fetch_add(impl_->pause_elapsed_timer.get(), std::memory_order_relaxed);
+    const bool repaused = impl_->resume_us >= 0 && impl_->pause_flag.load(std::memory_order_relaxed);
+    const auto resume_us = impl_->resume_us < 0 ? impl_->elapsed_timer.get() : impl_->resume_us;
+    impl_->pause_elapsed += resume_us - pause_us;
 
-    {
+    if (impl_->resume_us < 0) {
       std::lock_guard time_lock(impl_->time_mtx);
-      impl_->real_timer.restart();
-
-      if (impl_->offset_elapsed.load(std::memory_order_relaxed) > 0) {
-        impl_->real_elapsed.fetch_add(                                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            (impl_->offset_timer.get() - impl_->pause_elapsed_timer.get()) *  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                impl_->rate.load(std::memory_order_relaxed),                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            std::memory_order_relaxed);
-      }
+      impl_->resume_us = resume_us;
+      impl_->real_timer.restart(drive_clock);
     }
 
-    lock.unlock();
-    update_status(kPlaying);
-    lock.lock();
+    if (!repaused) {
+      lock.unlock();
+      update_status(kPlaying);
+      lock.lock();
+    }
 
-    if (impl_->pause_next_flag.load(std::memory_order_relaxed)) {
-      impl_->pause_elapsed.fetch_sub(impl_->offset_elapsed.load(std::memory_order_relaxed), std::memory_order_relaxed);
-      break;
-      // LCOV_EXCL_START GCOVR_EXCL_START
-    } else if (impl_->offset_elapsed.load(std::memory_order_relaxed) > 0) {
-      impl_->offset_timer.restart();
-
-      impl_->cv.wait_for(lock, std::chrono::microseconds(impl_->offset_elapsed.load(std::memory_order_relaxed)),
-                         [this]() -> bool {
-                           return impl_->stop_flag.load(std::memory_order_relaxed) ||
-                                  impl_->pause_flag.load(std::memory_order_relaxed) ||
-                                  impl_->pause_next_flag.load(std::memory_order_relaxed) ||
-                                  impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
-                         });
-
-      if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
-        impl_->offset_elapsed.fetch_sub(impl_->offset_timer.get(), std::memory_order_relaxed);
-        // LCOV_EXCL_STOP GCOVR_EXCL_STOP
-      } else {
-        impl_->offset_elapsed.store(0, std::memory_order_relaxed);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      }
+    if (remain_us > 0 && (repaused || !impl_->pause_next_flag.load(std::memory_order_relaxed))) {
+      remain_us = impl_->elapsed_timer.wait(impl_->cv, lock, resume_us, remain_us, impl_->pause_flag, interrupted);
     }
   }
 }
@@ -1405,35 +1431,31 @@ bool VCAPReader::prepare_file(void* file) {
     try {
       impl_->info.start_timestamp = std::stoll(start_timestamp_str);
     } catch (std::exception&) {
-      impl_->info.start_timestamp = Helpers::convert_date_to_timestamp(impl_->info.date_time) / 1000'000;
+      const auto timestamp_ns = Helpers::convert_date_to_timestamp(impl_->info.date_time);
+      impl_->info.start_timestamp = timestamp_ns < 0 ? -1 : timestamp_ns / 1'000'000;
     }
 
-    if VUNLIKELY (impl_->info.start_timestamp < 0) {
-      impl_->info.start_timestamp = 0;
+    const auto first_ms = static_cast<int64_t>(statistics->messageStartTime / 1'000'000U);
+    const auto last_ms = static_cast<int64_t>(statistics->messageEndTime / 1'000'000U);
+    auto start_ms = impl_->info.start_timestamp;
+
+    if (impl_->total_start_timestamp_ms >= 0) {
+      start_ms = impl_->total_start_timestamp_ms;
+    } else if VUNLIKELY (static_cast<uint64_t>(start_ms) > mcap::MaxTime / 1'000'000U) {
+      invalidate_start_timestamp(impl_->info);
+      start_ms = first_ms;
 
       if (impl_->read_only) {
-        VLOG_E("VCAPReader: Invalid start_timestamp_ns.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        VLOG_E("VCAPReader: Invalid start_timestamp.");
       }
+    } else if (statistics->messageCount > 0U) {
+      start_ms = std::min(start_ms, first_ms);
+      impl_->info.start_timestamp = start_ms;
     }
 
-    int64_t timestamp_diff = 0;
-
-    timestamp_diff = static_cast<int64_t>(statistics->messageStartTime / 1000'000) - impl_->info.start_timestamp;
-
-    if (timestamp_diff < 0) {
-      timestamp_diff = 0;
-      impl_->info.start_timestamp = static_cast<int64_t>(statistics->messageStartTime / 1000'000);
-    }
-
-    impl_->info.blank_duration = timestamp_diff;
-
-    timestamp_diff = static_cast<int64_t>(statistics->messageEndTime / 1000'000) - impl_->info.start_timestamp;
-
-    if (timestamp_diff < 0) {
-      timestamp_diff = 0;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
-
-    impl_->info.total_duration = timestamp_diff;
+    impl_->total_start_timestamp_ms = start_ms;
+    impl_->info.blank_duration = std::max<int64_t>(0, first_ms - start_ms);
+    impl_->info.total_duration = std::max<int64_t>(0, last_ms - start_ms);
 
     try {
       impl_->info.timezone = std::stoi(timezone_str);
@@ -1795,6 +1817,20 @@ bool VCAPReader::open(const std::string& path) {
         const auto files_iter = root_json.find("VLinkFiles");
         const auto& urls_json = urls_iter != root_json.end() ? *urls_iter : kNullJson;
         const auto& files_json = files_iter != root_json.end() ? *files_iter : kNullJson;
+        auto& header_json = root_json.at("VLinkHeader");
+
+        if (header_json.contains("start_timestamp")) {
+          impl_->total_start_timestamp_ms = header_json["start_timestamp"];
+
+          if VUNLIKELY (static_cast<uint64_t>(impl_->total_start_timestamp_ms) > mcap::MaxTime / 1'000'000U) {
+            impl_->total_start_timestamp_ms = -1;
+            invalidate_start_timestamp(impl_->info);
+
+            if (impl_->read_only) {
+              VLOG_E("VCAPReader: Invalid start_timestamp.");
+            }
+          }
+        }
 
         impl_->info.file_size = 0;
 
@@ -1881,13 +1917,8 @@ bool VCAPReader::open(const std::string& path) {
 
           impl_->info.file_size += file_size;
 
-          wrapper_file.start_timestamp_ns = impl_->info.start_timestamp * 1000'000;
           wrapper_file.begin = impl_->info.blank_duration;
           wrapper_file.end = impl_->info.total_duration;
-
-          if (impl_->total_start_timestamp_ns < 0) {
-            impl_->total_start_timestamp_ns = wrapper_file.start_timestamp_ns;
-          }
 
           if (!wrapper_file.has_completed) {
             impl_->total_has_completed = false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1908,8 +1939,6 @@ bool VCAPReader::open(const std::string& path) {
           return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        auto& header_json = root_json.at("VLinkHeader");
-
         int version_major = header_json["major"];
         int version_minor = header_json["minor"];
         int version_patch = header_json["patch"];
@@ -1920,24 +1949,20 @@ bool VCAPReader::open(const std::string& path) {
         impl_->info.message_count = header_json["count"];
         impl_->info.total_duration = header_json["duration"];
         impl_->info.total_duration /= 1000U;
+
+        if VUNLIKELY (!has_start_timestamp()) {
+          impl_->info.total_duration = 0;
+
+          for (const auto& segment : impl_->file_list) {
+            impl_->info.total_duration = std::max(impl_->info.total_duration, segment.end);
+          }
+        }
+
         impl_->info.time_accuracy = header_json["accuracy"];
         impl_->info.compression_type = header_json["compress"];
         impl_->info.process_name = header_json["process"];
         impl_->info.date_time = header_json["date"];
-
-        if (header_json.contains("start_timestamp")) {
-          impl_->info.start_timestamp = header_json["start_timestamp"];
-        } else {
-          impl_->info.start_timestamp = Helpers::convert_date_to_timestamp(impl_->info.date_time) / 1000'000;
-        }
-
-        if VUNLIKELY (impl_->info.start_timestamp < 0) {
-          impl_->info.start_timestamp = 0;
-
-          if (impl_->read_only) {
-            VLOG_E("VCAPReader: Invalid start_timestamp.");
-          }
-        }
+        impl_->info.start_timestamp = has_start_timestamp() ? impl_->total_start_timestamp_ms : 0;
 
         if (header_json.contains("tag")) {
           impl_->info.tag_name = header_json["tag"];
@@ -2045,13 +2070,8 @@ bool VCAPReader::open(const std::string& path) {
 
       impl_->info.file_size += file_size;
 
-      wrapper_file.start_timestamp_ns = impl_->info.start_timestamp * 1000'000;
       wrapper_file.begin = impl_->info.blank_duration;
       wrapper_file.end = impl_->info.total_duration;
-
-      if (impl_->total_start_timestamp_ns < 0) {
-        impl_->total_start_timestamp_ns = wrapper_file.start_timestamp_ns;
-      }
 
       if (!wrapper_file.has_completed) {
         impl_->total_has_completed = false;
@@ -2104,56 +2124,31 @@ int VCAPReader::get_reset_index(const Config& config) {
 
   int start_index = -1;
 
-  int64_t last_time = impl_->begin_time.load(std::memory_order_relaxed);
+  const auto begin_ms = impl_->begin_time.load(std::memory_order_relaxed);
 
   mcap::ReadMessageOptions read_options;
-  const auto end_time = get_read_end_time(impl_->total_start_timestamp_ns, config.end_time);
+  const auto end_time = get_read_end_time(impl_->total_start_timestamp_ms, config.end_time);
+
+  if (!config.filter_urls.empty() || has_playback_url_rules()) {
+    read_options.topicFilter = filter_function;
+  }
+
+  read_options.readOrder = mcap::ReadMessageOptions::ReadOrder::FileOrder;
 
   for (auto& wrapper_file : impl_->file_list) {
     mcap::Timestamp start_time = 0;
 
-    if (start_index < 0 && impl_->begin_time.load(std::memory_order_relaxed) >= last_time &&
-        impl_->begin_time.load(std::memory_order_relaxed) <= wrapper_file.end) {
-      if (impl_->begin_time.load(std::memory_order_relaxed) > 0) {
-        start_time = impl_->begin_time.load(std::memory_order_relaxed) * 1000'000 + impl_->total_start_timestamp_ns;
-        read_options.startingAt(start_time).endingBefore(end_time);
-
-        if (!config.filter_urls.empty() || has_playback_url_rules()) {
-          read_options.topicFilter = filter_function;
-        }
-
-        read_options.readOrder = mcap::ReadMessageOptions::ReadOrder::FileOrder;
-      } else {
-        start_time = 0;
-        read_options.startingAt(start_time).endingBefore(end_time);
-
-        if (!config.filter_urls.empty() || has_playback_url_rules()) {
-          read_options.topicFilter = filter_function;
-        }
-
-        read_options.readOrder = mcap::ReadMessageOptions::ReadOrder::FileOrder;
-      }
-
+    if (start_index < 0 && begin_ms <= wrapper_file.end) {
+      start_time = get_read_start_time(impl_->total_start_timestamp_ms, begin_ms);
       start_index = wrapper_file.index;
     } else if (start_index < 0 || (config.end_time > 0 && wrapper_file.begin > config.end_time)) {
       wrapper_file.msg_view_begin.reset();
       wrapper_file.msg_view_end.reset();
       wrapper_file.msg_view.reset();
-      last_time = wrapper_file.end;
       continue;
-    } else {
-      // LCOV_EXCL_START GCOVR_EXCL_START
-      start_time = 0;
-      read_options.startingAt(start_time).endingBefore(end_time);
-
-      if (!config.filter_urls.empty() || has_playback_url_rules()) {
-        read_options.topicFilter = filter_function;
-      }
-
-      read_options.readOrder = mcap::ReadMessageOptions::ReadOrder::FileOrder;
-      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
 
+    read_options.startingAt(start_time).endingBefore(end_time);
     const auto [start_offset, end_offset] = wrapper_file.reader->byteRange(start_time, end_time);
 
     wrapper_file.msg_view_begin.reset();
@@ -2170,8 +2165,6 @@ int VCAPReader::get_reset_index(const Config& config) {
       wrapper_file.msg_view_begin.emplace(wrapper_file.msg_view->begin());
       wrapper_file.msg_view_end.emplace(wrapper_file.msg_view->end());
     }
-
-    last_time = wrapper_file.end;
   }
 
   return start_index;
@@ -2202,11 +2195,15 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
     std::lock_guard time_lock(impl_->time_mtx);
     impl_->pending_time = is_interrupted ? -1 : begin_time;
     impl_->begin_time.store(begin_time, std::memory_order_relaxed);
-    impl_->rate.store(rate <= 0 ? 1 : rate, std::memory_order_relaxed);
-    impl_->real_elapsed.store(begin_time * 1000U, std::memory_order_relaxed);
+    impl_->rate.store(std::isfinite(rate) && rate > 0.0 ? rate : 1.0, std::memory_order_relaxed);
+    impl_->real_elapsed.store(BagTimer::to_microseconds(begin_time), std::memory_order_relaxed);
     impl_->no_delay_mode.store(config.force_delay == 0, std::memory_order_relaxed);
+    impl_->drive_clock = impl_->drive_requested;
     should_finish = impl_->jump_flag.exchange(false, std::memory_order_relaxed);
   }
+
+  const bool drive_clock = impl_->drive_clock;
+  const auto end_us = BagTimer::to_microseconds(config.end_time);
 
   set_read_fail(false);
 
@@ -2218,7 +2215,16 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
   while (!is_interrupted) {
     // prepare
-    int start_index = get_reset_index(config);
+    const auto begin_ms = impl_->begin_time.load(std::memory_order_relaxed);
+    const auto begin_us = BagTimer::to_microseconds(begin_ms);
+    const auto rate_value = impl_->rate.load(std::memory_order_relaxed);
+    const int start_index = get_reset_index(config);
+    const bool valid_start = start_index >= 0 && static_cast<size_t>(start_index) < impl_->file_list.size();
+
+    if (drive_clock && valid_start && !read_failed() && !impl_->stop_flag.load(std::memory_order_relaxed) &&
+        !impl_->jump_flag.load(std::memory_order_relaxed) && !is_ready_to_quit()) {
+      sync_driven_clock_start(impl_->total_start_timestamp_ms, begin_ms, rate_value, config.force_delay >= 0);
+    }
 
     {
       auto callback = std::atomic_load_explicit(&impl_->ready_callback, std::memory_order_acquire);
@@ -2230,20 +2236,19 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
     is_interrupted = read_failed();
 
-    if VUNLIKELY (is_interrupted || start_index < 0 || static_cast<size_t>(start_index) >= impl_->file_list.size()) {
+    if VUNLIKELY (is_interrupted || !valid_start) {
       break;
     }
 
     {
       std::lock_guard time_lock(impl_->time_mtx);
-      impl_->pause_elapsed.store(0, std::memory_order_relaxed);
-      impl_->offset_elapsed.store(0, std::memory_order_relaxed);
-      impl_->real_elapsed.store(impl_->begin_time.load(std::memory_order_relaxed) * 1000U, std::memory_order_relaxed);
+      impl_->pause_elapsed = 0;
+      impl_->resume_us = 0;
+      impl_->paused_offset_us = 0.0;
+      impl_->real_elapsed.store(begin_us, std::memory_order_relaxed);
 
-      impl_->elapsed_timer.restart();
-      impl_->pause_elapsed_timer.restart();
-      impl_->offset_timer.restart();
-      impl_->real_timer.restart();
+      impl_->elapsed_timer.restart(drive_clock);
+      impl_->real_timer.restart(drive_clock);
 
       if (!impl_->jump_flag.load(std::memory_order_relaxed)) {
         impl_->pending_time = -1;
@@ -2255,31 +2260,19 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
       is_interrupted = true;
       break;
     } else if (impl_->pause_flag.load(std::memory_order_relaxed)) {
-      impl_->pause_elapsed_timer.restart();
-      update_status(kPaused);
-      do_pause();
+      std::unique_lock lock(impl_->mtx);
+      do_pause(lock);
+      lock.unlock();
 
       if (!impl_->pause_flag.load(std::memory_order_relaxed) && !impl_->stop_flag.load(std::memory_order_relaxed) &&
           !impl_->jump_flag.load(std::memory_order_relaxed) && !is_ready_to_quit()) {
         update_status(kPlaying);
       }
-
-      {
-        std::lock_guard time_lock(impl_->time_mtx);
-        impl_->pause_elapsed.store(0, std::memory_order_relaxed);
-        impl_->offset_elapsed.store(0, std::memory_order_relaxed);
-        impl_->real_elapsed.store(impl_->begin_time.load(std::memory_order_relaxed) * 1000U, std::memory_order_relaxed);
-
-        impl_->elapsed_timer.restart();
-        impl_->pause_elapsed_timer.restart();
-        impl_->offset_timer.restart();
-        impl_->real_timer.restart();
-      }
     } else {
       update_status(kPlaying);
     }
 
-    int64_t elapsed = 0;
+    auto anchor_us = begin_us;
     int64_t timestamp = 0;
     int64_t last_timestamp = 0;
     int64_t max_timestamp = -1;
@@ -2294,7 +2287,8 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
       if VUNLIKELY (!wrapper_file.reader) {
         VLOG_W("VCAPReader: Target vcap reader is empty.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        return;                                              // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        is_interrupted = true;
+        break;
       }
 
       if (!wrapper_file.msg_view_begin.has_value() || !wrapper_file.msg_view_end.has_value()) {
@@ -2313,7 +2307,7 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           break;
         }
 
-        timestamp = (static_cast<int64_t>(iter->message.logTime) - impl_->total_start_timestamp_ns) / 1000;
+        timestamp = static_cast<int64_t>(iter->message.logTime / 1000U) - impl_->total_start_timestamp_ms * 1000;
 
         if VUNLIKELY (last_timestamp > timestamp + 10'000U) {
           VLOG_W("VCAPReader: The vcap timestamp is incorrect.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2321,11 +2315,11 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
         last_timestamp = timestamp;
 
-        if (timestamp < impl_->begin_time.load(std::memory_order_relaxed) * 1000U) {
+        if (timestamp < begin_us) {
           continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        if (config.end_time > 0 && timestamp > config.end_time * 1000U) {
+        if (end_us > 0 && timestamp > end_us) {
           if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
               is_ready_to_quit()) {
             is_interrupted = true;
@@ -2347,33 +2341,45 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
         size = static_cast<size_t>(iter->message.dataSize);
 
-        if (has_delay) {
-          elapsed =
-              (timestamp / impl_->rate.load(std::memory_order_relaxed)) -
-              (impl_->elapsed_timer.get() - impl_->pause_elapsed.load(std::memory_order_relaxed)) -
-              (impl_->begin_time.load(std::memory_order_relaxed) * 1000U / impl_->rate.load(std::memory_order_relaxed));
+        int64_t played_us = 0;
+        int64_t target_us = 0;
+        int64_t delay_us = 0;
 
-          std::unique_lock lock(impl_->mtx);
+        if (has_delay) {
+          played_us = impl_->elapsed_timer.get();
 
           if (config.force_delay > 0) {
-            impl_->cv.wait_for(lock, std::chrono::milliseconds(config.force_delay), [this]() -> bool {
+            delay_us = BagTimer::to_microseconds(config.force_delay);
+          } else {
+            target_us = BagTimer::clamp_time(std::max<int64_t>(timestamp - anchor_us, 0) / rate_value);
+            delay_us = target_us - (played_us - impl_->pause_elapsed);
+          }
+        }
+
+        if (delay_us > 0 || impl_->pause_flag.load(std::memory_order_relaxed)) {
+          std::unique_lock lock(impl_->mtx);
+          int64_t remain_us = 0;
+
+          if VLIKELY (delay_us > 0) {
+            remain_us = impl_->elapsed_timer.wait(impl_->cv, lock, played_us, delay_us, impl_->pause_flag, [this]() {
               return impl_->stop_flag.load(std::memory_order_relaxed) ||
-                     impl_->pause_next_flag.load(std::memory_order_relaxed) ||
                      impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
             });
-          } else if (config.force_delay < 0 && elapsed > 0) {
-            impl_->offset_timer.restart();
+          }
 
-            impl_->cv.wait_for(lock, std::chrono::microseconds(elapsed), [this]() -> bool {
-              return impl_->stop_flag.load(std::memory_order_relaxed) ||
-                     impl_->pause_next_flag.load(std::memory_order_relaxed) ||
-                     impl_->jump_flag.load(std::memory_order_relaxed) ||
-                     impl_->pause_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
-            });
+          if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
+            do_pause(lock, remain_us);
 
-            if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
-              impl_->offset_elapsed.store(elapsed - impl_->offset_timer.get(),  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-                                          std::memory_order_relaxed);           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+            if (impl_->pause_next_flag.load(std::memory_order_relaxed) &&
+                !impl_->jump_flag.load(std::memory_order_relaxed)) {
+              const auto now_us = impl_->elapsed_timer.get();
+
+              if (target_us > now_us - impl_->pause_elapsed) {
+                anchor_us = timestamp;
+                impl_->pause_elapsed = now_us;
+              }
+
+              impl_->pause_next_flag.store(false, std::memory_order_relaxed);
             }
           }
         }
@@ -2382,25 +2388,19 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
                       impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit()) {
           is_interrupted = true;
           break;
-        } else if VUNLIKELY (impl_->pause_flag.load(std::memory_order_relaxed)) {
-          do_pause();
-          std::lock_guard lock(impl_->mtx);
-
-          if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
-              is_ready_to_quit()) {
-            is_interrupted = true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-            break;                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          }
-
-          impl_->pause_next_flag.store(false, std::memory_order_relaxed);
         }
 
         if (has_delay) {
           std::lock_guard time_lock(impl_->time_mtx);
-          impl_->real_timer.restart();
+          impl_->paused_offset_us = 0.0;
+          impl_->real_timer.restart(drive_clock);
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
         } else {
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
+        }
+
+        if (drive_clock) {
+          sync_driven_clock_frame(impl_->total_start_timestamp_ms, timestamp);
         }
 
         ActionType action_type = ActionType::kUnknownAction;
@@ -2440,12 +2440,10 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
     flush_plugin();
     update_status(kStopped);
 
-    const auto restart =
-        config.skip_blank ? std::max(config.begin_time, impl_->info.blank_duration) : config.begin_time;
-    impl_->begin_time.store(restart, std::memory_order_relaxed);
+    impl_->begin_time.store(config.begin_time, std::memory_order_relaxed);
 
     if (config.times > 0 ? ++loop_times >= config.times
-                         : max_timestamp < 0 || (config.force_delay < 0 && max_timestamp / 1000 <= restart)) {
+                         : max_timestamp < 0 || (config.force_delay < 0 && max_timestamp / 1000 <= config.begin_time)) {
       break;
     }
 
@@ -2463,6 +2461,8 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
     if (should_finish) {
       impl_->session_active = false;
+    } else if (drive_clock) {
+      sync_driven_clock_status(kStopped);
     }
   }
 

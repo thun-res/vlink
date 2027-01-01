@@ -186,7 +186,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
     bool has_idx_url{false};         ///< True when a URL index is present.
     bool has_schema{false};          ///< True when at least one embedded schema is available.
     int32_t timezone{0};             ///< Recording timezone offset in minutes from UTC.
-    int64_t start_timestamp{0};      ///< Wall-clock recording start (milliseconds since epoch).
+    int64_t start_timestamp{0};      ///< Recording start in milliseconds on the system or logical timeline.
     int64_t blank_duration{0};       ///< Time from recording start to the first frame in milliseconds.
     int64_t total_duration{0};       ///< Total recording duration in milliseconds.
     int64_t file_size{0};            ///< On-disk file size in bytes.
@@ -414,6 +414,13 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   explicit operator bool() const noexcept;
 
   /**
+   * @brief Selects whether the next play session drives the process simulation clock.
+   *
+   * @param enable  Override the @c VLINK_BAG_DRIVE_CLOCK default.  Only one reader should drive the clock.
+   */
+  void set_drive_clock(bool enable) noexcept;
+
+  /**
    * @brief Starts (or restarts) a play session with the supplied configuration.
    *
    * @details
@@ -520,6 +527,13 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   [[nodiscard]] virtual const Info& get_info() const = 0;
 
   /**
+   * @brief Distinguishes a recorded zero start time from an invalid timestamp normalized to zero.
+   *
+   * @return True when the recording start time can be used for time alignment.
+   */
+  [[nodiscard]] bool has_start_timestamp() const noexcept;
+
+  /**
    * @brief Scans the bag and collects every embedded schema descriptor.
    *
    * @return Vector of @c SchemaData entries.
@@ -600,6 +614,16 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   void set_read_fail(bool failed) noexcept;
 
   [[nodiscard]] bool read_failed() const noexcept;
+
+  void invalidate_start_timestamp(Info& info) noexcept;
+
+  [[nodiscard]] bool drive_clock_enabled() const noexcept;
+
+  void sync_driven_clock_start(int64_t base_start_ms, int64_t begin_ms, double rate, bool no_delay) noexcept;
+
+  void sync_driven_clock_frame(int64_t base_start_ms, int64_t frame_elapsed_us) noexcept;
+
+  void sync_driven_clock_status(Status status) noexcept;
 
  private:
   struct PlaybackRules;

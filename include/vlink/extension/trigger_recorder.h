@@ -74,8 +74,8 @@
  * @endverbatim
  *
  * @note The subscriber callback (data into the ring) is the hot path: it runs on the transport dispatch
- *       thread(s), takes only a per-URL lock, copies the payload once with @c Bytes::deep_copy and is amortized
- *       O(1); one callback may evict multiple expired or over-limit entries.
+ *       thread(s), normally takes a per-URL lock and copies the payload once with @c Bytes::deep_copy.
+ *       Eviction is amortized O(1). A clock epoch change invalidates buffered data across all URLs.
  * @warning A single URL with a large @b post raises the retention -- and memory -- of @e every URL.
  * @warning A reordering bag plugin still copies and buffers part of the window until @c flush(); frames emitted
  *          downstream are synchronous and do not accumulate in an additional bag-writer queue.

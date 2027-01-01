@@ -12,6 +12,7 @@ file(
   "*.cc" "*.cxx"
 )
 list(FILTER PROJECT_SRCS EXCLUDE REGEX "^launcher/")
+list(REMOVE_ITEM PROJECT_SRCS base/clock_plugin.cc)
 if(ENABLE_LAUNCHER AND TARGET vlink::launcher_server)
   list(APPEND PROJECT_SRCS launcher/launcher_test.cc launcher/launcher_cli_test.cc launcher/launcher_manifest_test.cc)
 endif()
@@ -20,6 +21,17 @@ target_link_libraries(${PROJECT_NAME} PRIVATE vlink::vlink vlink::all)
 target_link_libraries(${PROJECT_NAME} PRIVATE thirdparty::doctest thirdparty::json)
 target_compile_definitions(${PROJECT_NAME} PRIVATE "DOCTEST_CONFIG_USE_STD_HEADERS")
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_CLANG_TIDY "")
+
+if(BUILD_SHARED_LIBS)
+  add_library(vlink_test_clock SHARED base/clock_plugin.cc)
+  target_link_libraries(vlink_test_clock PRIVATE vlink::vlink)
+  add_dependencies(${PROJECT_NAME} vlink_test_clock)
+  install(
+    TARGETS vlink_test_clock
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+endif()
 
 if(MSVC)
   target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
