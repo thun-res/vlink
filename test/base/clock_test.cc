@@ -594,11 +594,6 @@ TEST_SUITE("base-Clock") {
         REQUIRE(reader != nullptr);
         CHECK_EQ(reader->get_info().start_timestamp, static_cast<int64_t>(kStartNs / 1'000'000U));
 
-        reader->register_status_callback([&received](BagReader::Status status) {
-          if (status == BagReader::kPlaying && received.load(std::memory_order_acquire) == 2) {
-            CHECK(Clock::advance_ns(60'000'000ULL));
-          }
-        });
         reader->register_output_callback([&received](const Frame& frame) {
           if (frame.timestamp == 60'000) {
             CHECK(Clock::set_now_ns(0U));
@@ -631,8 +626,63 @@ TEST_SUITE("base-Clock") {
         CHECK_EQ(reader->get_timestamp(), 60);
         CHECK_EQ(received.load(std::memory_order_acquire), 2);
         reader->resume();
+        CHECK(Clock::advance_ns(60'000'000ULL));
         CHECK(common_test::wait_until([&received]() { return received.load(std::memory_order_acquire) == 3; }, 1s));
         REQUIRE(reader->wait_for_quit(2000));
+      }
+
+      {
+        int frames = 0;
+        auto reader = BagReader::create(bag_path);
+        REQUIRE(reader != nullptr);
+        reader->set_drive_clock(false);
+        reader->register_output_callback([player = reader.get(), &frames](const Frame&) {
+          if (++frames > 1) {
+            player->stop();
+          }
+        });
+        REQUIRE(reader->async_run());
+        BagReader::Config cfg;
+        cfg.begin_time = -1;
+        cfg.end_time = 1;
+        cfg.times = BagReader::kInfinite;
+        cfg.auto_quit = true;
+        reader->play(cfg);
+        REQUIRE(reader->wait_for_quit(2000));
+        CHECK_EQ(frames, 1);
+      }
+
+      {
+        Clock::use_sim_clock(0U, 1.0, true);
+        int frames = 0;
+        auto reader = BagReader::create(bag_path);
+        REQUIRE(reader != nullptr);
+        reader->set_drive_clock(false);
+        reader->register_output_callback([&frames](const Frame& frame) {
+          CHECK_EQ(frame.timestamp, 60'000);
+          ++frames;
+        });
+        reader->register_status_callback([player = reader.get()](BagReader::Status status) {
+          if (status == BagReader::kPaused) {
+            player->resume();
+            CHECK(Clock::advance_ns(20'000'000ULL));
+            player->pause();
+          } else if (status == BagReader::kPlaying) {
+            CHECK_EQ(player->get_timestamp(), 30);
+            CHECK(Clock::advance_ns(30'000'000ULL));
+          }
+        });
+        REQUIRE(reader->async_run());
+        BagReader::Config cfg;
+        cfg.begin_time = 10;
+        cfg.end_time = 60;
+        cfg.auto_pause = true;
+        cfg.auto_quit = true;
+        reader->play(cfg);
+        REQUIRE(common_test::wait_until([&reader]() { return reader->get_timestamp() == 30; }, 1s));
+        reader->resume();
+        REQUIRE(reader->wait_for_quit(2000));
+        CHECK_EQ(frames, 1);
       }
 
       {
@@ -651,13 +701,16 @@ TEST_SUITE("base-Clock") {
       }
 
       {
+        std::atomic_bool repaused{false};
         auto reader = BagReader::create(bag_path);
         REQUIRE(reader != nullptr);
         reader->set_drive_clock(true);
-        reader->register_status_callback([player = reader.get()](BagReader::Status status) {
+        reader->register_status_callback([player = reader.get(), &repaused](BagReader::Status status) {
           if (status == BagReader::kPaused) {
             player->pause_to_next();
             player->resume();
+            player->pause();
+            repaused.store(true, std::memory_order_release);
           } else if (status == BagReader::kPlaying) {
             CHECK_FALSE(Clock::is_paused());
           }
@@ -674,6 +727,10 @@ TEST_SUITE("base-Clock") {
         BagReader::Config cfg;
         cfg.auto_pause = true;
         reader->play(cfg);
+        CHECK(common_test::wait_until(
+            [&repaused]() { return repaused.load(std::memory_order_acquire) && Clock::is_paused(); }, 1s));
+        CHECK_EQ(reader->get_status(), BagReader::kPaused);
+        reader->resume();
         REQUIRE(reader->wait_for_quit(2000));
         CHECK(Clock::is_paused());
       }
@@ -683,17 +740,23 @@ TEST_SUITE("base-Clock") {
         int frames = 0;
         int pauses = 0;
         reader->set_drive_clock(true);
-        reader->register_ready_callback([player = reader.get()]() { player->pause_to_next(); });
-        reader->register_status_callback([&pauses](BagReader::Status status) {
-          if (status == BagReader::kPaused) {
-            ++pauses;
+        reader->register_ready_callback([player = reader.get(), &frames]() {
+          if (frames == 0) {
+            player->pause_to_next();
           }
         });
-        reader->register_output_callback([player = reader.get(), &frames](const Frame&) {
+        reader->register_status_callback([player = reader.get(), &pauses](BagReader::Status status) {
+          if (status == BagReader::kPaused && ++pauses == 2) {
+            player->jump(0, 1.0, 1, false);
+            player->pause_to_next();
+          }
+        });
+        reader->register_output_callback([player = reader.get(), &frames](const Frame& frame) {
           CHECK_EQ(player->get_status(), BagReader::kPlaying);
-          CHECK_EQ(Clock::is_paused(), frames == 0);
+          CHECK_EQ(Clock::is_paused(), frames < 2);
 
-          if (++frames == 1) {
+          if (++frames == 2) {
+            CHECK_EQ(frame.timestamp, 0);
             player->resume();
           }
         });
@@ -703,8 +766,8 @@ TEST_SUITE("base-Clock") {
         cfg.auto_quit = true;
         reader->play(cfg);
         REQUIRE(reader->wait_for_quit(2000));
-        CHECK_EQ(frames, 3);
-        CHECK_EQ(pauses, 1);
+        CHECK_EQ(frames, 4);
+        CHECK_EQ(pauses, 2);
         CHECK(Clock::is_paused());
       }
 
@@ -720,7 +783,8 @@ TEST_SUITE("base-Clock") {
         auto reader = BagReader::create(bag_path);
         REQUIRE(reader != nullptr);
 
-        reader->register_ready_callback([&app_loop, &app_timer, &driven_timer_ticks]() {
+        reader->register_ready_callback([player = reader.get(), &app_loop, &app_timer, &driven_timer_ticks]() {
+          player->resume();
           CHECK(Clock::is_paused());
           CHECK_EQ(Clock::now_ns(), kStartNs);
           app_timer = std::make_unique<Timer>(&app_loop, 50U, Timer::kInfinite, [&driven_timer_ticks]() {
@@ -736,6 +800,7 @@ TEST_SUITE("base-Clock") {
         REQUIRE(reader->async_run());
 
         BagReader::Config dcfg;
+        dcfg.auto_pause = true;
         dcfg.rate = 4.0;
         dcfg.end_time = std::numeric_limits<int64_t>::max();
         dcfg.times = 1;
@@ -799,6 +864,18 @@ TEST_SUITE("base-Clock") {
     REQUIRE(reader != nullptr);
     CHECK_EQ(reader->get_info().start_timestamp, static_cast<int64_t>(kMaxNs / 1'000'000U));
     CHECK_EQ(reader->get_info().message_count, 1);
+
+    ClockTestBag invalid(".vcap");
+    config.sync_mode = false;
+    config.start_timestamp = kMaxNs / 1'000'000U + 1U;
+    auto failed = BagWriter::create(invalid.path, config);
+    REQUIRE(failed != nullptr);
+    CHECK(failed->fail());
+    frame.timestamp = 0;
+    CHECK_LT(failed->push(frame), 0);
+    frame.timestamp = -1;
+    CHECK_LT(failed->push(std::move(frame)), 0);
+    failed->close();
   }
 
 #ifdef VLINK_ENABLE_LAUNCHER

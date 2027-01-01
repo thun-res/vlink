@@ -47,20 +47,16 @@ namespace vlink {
 
 // GlobalWriter
 struct GlobalWriter final {
-  GlobalWriter() {
-    const std::string& bag_path = Utils::get_env("VLINK_BAG_PATH");
+  explicit GlobalWriter(const std::string& bag_path) {
+    VLOG_I("BagWriter: Global recorder is enabled.");
+    CLOG_I("BagWriter: Record path: %s.", bag_path.c_str());
 
-    if (!bag_path.empty()) {
-      VLOG_I("BagWriter: Global recorder is enabled.");
-      CLOG_I("BagWriter: Record path: %s.", bag_path.c_str());
+    instance = BagWriter::create(bag_path);
 
-      instance = BagWriter::create(bag_path);
-
-      if VLIKELY (instance) {
-        instance->async_run();
-      } else {
-        CLOG_E("BagWriter: Global recorder is disabled because VLINK_BAG_PATH has an unsupported suffix.");
-      }
+    if VLIKELY (instance) {
+      instance->async_run();
+    } else {
+      CLOG_E("BagWriter: Global recorder is disabled because VLINK_BAG_PATH has an unsupported suffix.");
     }
   }
 
@@ -68,11 +64,6 @@ struct GlobalWriter final {
     if (instance) {
       instance.reset();
     }
-  }
-
-  static GlobalWriter& get() {
-    static GlobalWriter global_writer;
-    return global_writer;
   }
 
   std::shared_ptr<BagWriter> instance;
@@ -197,11 +188,15 @@ std::shared_ptr<BagWriter> BagWriter::filter_get(const std::string& path) {
 }
 
 BagWriter* BagWriter::global_get() {
-  if VUNLIKELY (Clock::loading_env_.load(std::memory_order_acquire)) {
+  static const std::string kBagPath = Utils::get_env("VLINK_BAG_PATH");
+
+  if (kBagPath.empty()) {
     return nullptr;
   }
 
-  return GlobalWriter::get().instance.get();
+  Clock::ensure_initialized();
+  static GlobalWriter global_writer(kBagPath);
+  return global_writer.instance.get();
 }
 
 BagWriter::BagWriter(const std::string& path, const Config& config) : impl_(std::make_unique<Impl>()) {
@@ -565,14 +560,6 @@ bool BagWriter::post_persistent_task(Callback&& callback) {
 }
 
 void BagWriter::set_fail() noexcept { impl_->stream_fail.store(true, std::memory_order_release); }
-
-bool BagWriter::global_enabled() {
-  if VUNLIKELY (Clock::loading_env_.load(std::memory_order_acquire)) {
-    return !Utils::get_env("VLINK_BAG_PATH").empty();
-  }
-
-  return GlobalWriter::get().instance != nullptr;
-}
 
 void BagWriter::do_detach_plugin(bool flush) {
   std::shared_ptr<BagPluginInterface> plugin;

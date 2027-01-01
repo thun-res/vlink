@@ -39,6 +39,8 @@ class BagTimer final {
  public:
   [[nodiscard]] static int64_t to_microseconds(int64_t ms) noexcept;
 
+  [[nodiscard]] static int64_t clamp_time(double value) noexcept;
+
   void restart(bool physical = false) noexcept;
 
   [[nodiscard]] int64_t get() const noexcept;
@@ -65,6 +67,14 @@ inline int64_t BagTimer::to_microseconds(int64_t ms) noexcept {
   }
 
   return ms > INT64_MAX / 1000 ? INT64_MAX : ms * 1000;
+}
+
+inline int64_t BagTimer::clamp_time(double value) noexcept {
+  if VUNLIKELY (value >= static_cast<double>(INT64_MAX)) {
+    return INT64_MAX;
+  }
+
+  return static_cast<int64_t>(value);
 }
 
 inline void BagTimer::restart(bool physical) noexcept {
@@ -129,13 +139,17 @@ inline int64_t BagTimer::wait(ConditionVariableAny& cv, std::unique_lock<std::mu
         return get() - start_us >= delay_us || ready() || Clock::get_epoch() != epoch;
       });
 
-      if (!changed || Clock::get_epoch() == epoch) {
+      if VLIKELY (!changed || Clock::get_epoch() == epoch) {
         break;
       }
     }
   }
 
-  return paused.load(std::memory_order_relaxed) ? std::max<int64_t>(0, delay_us - (get() - start_us)) : 0;
+  if VLIKELY (!paused.load(std::memory_order_relaxed)) {
+    return 0;
+  }
+
+  return std::max<int64_t>(0, delay_us - (get() - start_us));
 }
 
 }  // namespace vlink

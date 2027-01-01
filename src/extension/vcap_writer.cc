@@ -112,6 +112,7 @@ struct VCAPWriter::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   BagWriter::SystemClock time_start;
   BagWriter::SystemClock time_current;
   int64_t start_timestamp{0};
+  uint64_t timestamp_limit_us{0U};
 
   std::vector<std::string> split_file_list;
   std::vector<VCAPSplitInfo> split_info_list;
@@ -273,6 +274,7 @@ VCAPWriter::VCAPWriter(const std::string& path, const Config& config)
       return;
     }
 
+    impl_->timestamp_limit_us = mcap::MaxTime / 1000U - impl_->start_timestamp * 1000ULL + 1U;
     impl_->time_start = BagWriter::SystemClock(std::chrono::milliseconds(impl_->start_timestamp));
     impl_->time_current = impl_->time_start;
 
@@ -497,7 +499,7 @@ void VCAPWriter::on_end() { MessageLoop::on_end(); }
 
 template <typename FrameT>
 int64_t VCAPWriter::record_impl(FrameT&& frame, int64_t timestamp) {
-  if VUNLIKELY (static_cast<uint64_t>(timestamp) > mcap::MaxTime / 1000U - impl_->start_timestamp * 1000ULL) {
+  if VUNLIKELY (static_cast<uint64_t>(timestamp) >= impl_->timestamp_limit_us) {
     VLOG_E("VCAPWriter: Frame timestamp exceeds the MCAP range.");
     return -1;
   }

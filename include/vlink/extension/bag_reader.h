@@ -186,7 +186,7 @@ class VLINK_EXPORT BagReader : public MessageLoop {
     bool has_idx_url{false};         ///< True when a URL index is present.
     bool has_schema{false};          ///< True when at least one embedded schema is available.
     int32_t timezone{0};             ///< Recording timezone offset in minutes from UTC.
-    int64_t start_timestamp{0};      ///< Wall-clock recording start (milliseconds since epoch).
+    int64_t start_timestamp{0};      ///< Recording start in milliseconds on the system or logical timeline.
     int64_t blank_duration{0};       ///< Time from recording start to the first frame in milliseconds.
     int64_t total_duration{0};       ///< Total recording duration in milliseconds.
     int64_t file_size{0};            ///< On-disk file size in bytes.

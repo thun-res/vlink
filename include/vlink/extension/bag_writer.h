@@ -515,7 +515,7 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
 
   std::unordered_map<std::string, double>& total_url_loss_map_ref();
 
-  static int64_t resolve_start_timestamp(int64_t timestamp);
+  [[nodiscard]] static int64_t resolve_start_timestamp(int64_t timestamp);
 
   static const std::string& get_default_tag_name();
 
@@ -539,11 +539,8 @@ class VLINK_EXPORT BagWriter : public MessageLoop {
   void set_fail() noexcept;
 
  private:
-  friend class NodeImpl;
   friend class VDBWriter;
   friend class VCAPWriter;
-
-  [[nodiscard]] static bool global_enabled();
 
   void do_detach_plugin(bool flush);
 

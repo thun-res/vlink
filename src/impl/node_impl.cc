@@ -454,7 +454,7 @@ void NodeImpl::set_record_path(const std::string& path) {
     helper_->data_recorder = std::move(new_recorder);
     const bool local_enabled = helper_->data_recorder != nullptr;
     helper_->data_recorder_enabled.store(local_enabled, std::memory_order_release);
-    is_record_enabled_.store(local_enabled || BagWriter::global_enabled(), std::memory_order_release);
+    is_record_enabled_.store(local_enabled || BagWriter::global_get() != nullptr, std::memory_order_release);
   }
 
   old_recorder.reset();
@@ -657,7 +657,7 @@ NodeImpl::NodeImpl(ImplType type)
       profiler(CpuProfiler::is_global_enabled() ? std::make_unique<CpuProfiler>() : nullptr),
       helper_(std::make_unique<NodeImplHelper>()) {
   global_init();
-  is_record_enabled_.store(BagWriter::global_enabled(), std::memory_order_release);
+  is_record_enabled_.store(BagWriter::global_get() != nullptr, std::memory_order_release);
 }
 
 NodeImpl::~NodeImpl() = default;
