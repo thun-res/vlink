@@ -1205,6 +1205,24 @@ def test_time_synchronizer():
     assert pair.push(1, 1, "right")
     assert retained[0].is_owner() and retained[0].data() == b"x" * 24
 
+    empty = _vlink.ObjectArray()
+    assert empty.create(1)
+    empty.header.time_meas = 123
+    view = _vlink.ObjectArray()
+    assert view.from_bytes(empty.to_bytes()) and not view.is_owner()
+    assert pair.push(0, view)
+    view.clear()
+    assert pair.push(1, 123, "right")
+    assert retained[-1].header.time_meas == 123
+
+    proxy = _vlink.ProxyData()
+    for payload in (b"", b"data"):
+        proxy.create(_vlink.Bytes.from_bytes(payload), "intra://time_sync/raw", "Bytes")
+        assert pair.push(0, 124, proxy.raw())
+        proxy.clear()
+        assert pair.push(1, 124, "right")
+        assert retained[-1].to_bytes() == payload
+
     pair.set_timestamp_extractor(1, lambda value: value)
     for stamp, error in ((True, TypeError), (1.5, TypeError), (-1, ValueError), (1 << 64, ValueError)):
         for args in ((0, {"timestamp": stamp}), (0, stamp, "left"), (1, stamp)):
@@ -1224,9 +1242,22 @@ def test_time_synchronizer():
     sub_sync.set_inter_message_lower_bound(0, 20_000)
     sub_sync.set_callback(lambda a, b: (synced_packets.append((a[8:], b[8:])), ev.set()))
 
+    class Source:
+        callback = None
+
+        def listen(self, callback):
+            if self.callback is not None:
+                return False
+            self.callback = callback
+            return True
+
+    stale = Source()
+    assert not sub_sync.bind(stale, stale)
     sub_a = _make_node(_vlink.Subscriber, "intra://py_test/time_sync_a")
     sub_b = _make_node(_vlink.Subscriber, "intra://py_test/time_sync_b")
     assert sub_sync.bind(sub_a, sub_b)
+    stale.callback(struct.pack("<Q", 100_000))
+    assert sub_sync.empty()
 
     pub_a = _make_node(_vlink.Publisher, "intra://py_test/time_sync_a")
     pub_b = _make_node(_vlink.Publisher, "intra://py_test/time_sync_b")
@@ -1240,10 +1271,13 @@ def test_time_synchronizer():
 
     pub_a.deinit()
     pub_b.deinit()
-    sub_a.deinit()
-    sub_b.deinit()
     sub_sync.clear()
     assert sub_sync.empty()
+    ref = weakref.ref(sub_sync)
+    del sub_sync
+    assert ref() is None
+    sub_a.deinit()
+    sub_b.deinit()
 
     # 4. Frame microsecond-to-nanosecond conversion and negative timestamp rejection
     frame_matched = []
@@ -1271,6 +1305,28 @@ def test_time_synchronizer():
         @property
         def timestamp(self):
             return next(self.stamps)
+
+    class PartialHeader:
+        time_meas = 0
+
+    class HeaderSample:
+        header = PartialHeader()
+
+    exact = _vlink.TimeSynchronizer(2, policy=_vlink.TimeSyncPolicy.Exact)
+    assert exact.push(0, HeaderSample())
+    assert exact.push(1, 0, "rhs")
+    PartialHeader.timestamp = 123
+    assert exact.push(0, HeaderSample())
+    assert exact.push(1, 123, "rhs")
+
+    def unexpected_access(self):
+        raise RuntimeError("unexpected time_pub access")
+
+    PartialHeader.time_meas = 999
+    PartialHeader.time_pub = property(unexpected_access)
+    assert exact.push(0, HeaderSample())
+    assert exact.push(1, 999, "rhs")
+    assert exact.get_stats().matched == 3
 
     sample = Sample()
     assert frame_sync.push(0, sample)

@@ -57,6 +57,7 @@
  *  -# @c vlink::Frame::timestamp and @c vlink::zerocopy::ProxyData::timestamp() (converted from
  *     microseconds to nanoseconds; negative values are rejected).
  *  -# @c msg.header.time_meas when non-zero, falling back to @c msg.header.time_pub.
+ *     Zero is valid if no other timestamp field or method is available.
  *  -# @c msg.header.timestamp data member (negative signed values are rejected).
  *  -# @c msg.timestamp data member (negative signed values are rejected).
  *  -# @c msg.timestamp() member function (negative signed values are rejected).
@@ -302,7 +303,7 @@ class VLINK_EXPORT TimeSynchronizerBase {
 
   ~TimeSynchronizerBase() noexcept;
 
-  void push_slot(size_t channel, uint64_t timestamp_ns, void* slot, DispatchPlan& plan);
+  void push_slot(size_t channel, uint64_t timestamp_ns, void*& slot, DispatchPlan& plan);
 
   void flush_slots(DispatchPlan& plan);
 
@@ -330,6 +331,7 @@ class VLINK_EXPORT TimeSynchronizerBase {
  *
  * @tparam MsgsT  Per-channel message types (@c sizeof...(MsgsT) @c >= @c 2).  Raw pointers are
  *                rejected at compile time because borrowed callback views cannot outlive delivery.
+ *                Borrowing zero-copy values require a default constructor for owned copies.
  */
 template <typename... MsgsT>
 class TimeSynchronizer final : public TimeSynchronizerBase {
@@ -436,7 +438,8 @@ class TimeSynchronizer final : public TimeSynchronizerBase {
    * @details
    * Compatible with @c vlink::Subscriber, @c vlink::SecuritySubscriber, @c vlink::Getter and any
    * user type exposing @c bool @c listen(Callable&&).  Stops at the first @c listen() failure and
-   * activates delivery only after every listener was registered successfully.
+   * activates delivery only after every listener was registered successfully.  Earlier registrations
+   * remain inactive on failure. Replace single-use subscribers before retrying.
    *
    * @tparam SubscribersT  Per-channel subscriber types (@c sizeof...(SubscribersT) @c == @c kChannelCount).
    * @param subscribers    Subscriber instances corresponding to channels @c 0..kChannelCount-1.
@@ -477,7 +480,7 @@ class TimeSynchronizer final : public TimeSynchronizerBase {
   [[nodiscard]] static bool convert_micros_to_ns(int64_t timestamp_us, uint64_t& timestamp_ns) noexcept;
 
   template <typename MsgT>
-  [[nodiscard]] static bool extract_builtin_timestamp(const MsgT& msg, uint64_t& timestamp_ns) noexcept;
+  [[nodiscard]] static bool extract_builtin_timestamp(const MsgT& msg, uint64_t& timestamp_ns);
 
   template <size_t... IndicesT>
   void preallocate_slots(std::index_sequence<IndicesT...>);
@@ -538,7 +541,11 @@ inline void* TimeSynchronizerBase::DispatchPlan::get_tuple_slot(size_t channel_c
                                                                 size_t channel) const noexcept {
   const size_t idx = tuple_index * channel_count + channel;
 
-  return idx < kInlineMatchedSlots ? inline_matched[idx] : overflow_matched[idx - kInlineMatchedSlots];
+  if VLIKELY (idx < kInlineMatchedSlots) {
+    return inline_matched[idx];
+  }
+
+  return overflow_matched[idx - kInlineMatchedSlots];
 }
 
 inline TimeSynchronizerBase::EvictedSlot TimeSynchronizerBase::DispatchPlan::get_evicted(size_t index) const noexcept {
@@ -579,15 +586,6 @@ struct TimeSyncIsSharedHandleZerocopy<
     : std::bool_constant<T::ZerocopyType::kZerocopyTypes && !T::ZerocopyType::kMayBorrowWireData> {};
 
 template <typename T, typename = void>
-struct TimeSyncHasDualHeaderTime : std::false_type {};
-
-template <typename T>
-struct TimeSyncHasDualHeaderTime<T,
-                                 std::void_t<decltype(static_cast<uint64_t>(std::declval<const T&>().header.time_meas)),
-                                             decltype(static_cast<uint64_t>(std::declval<const T&>().header.time_pub))>>
-    : std::true_type {};
-
-template <typename T, typename = void>
 struct TimeSyncHasHeaderTimestamp : std::false_type {};
 
 template <typename T>
@@ -618,6 +616,19 @@ struct TimeSyncBindGate final {
 
 template <typename MsgT>
 struct TimeSyncChannelStorage final {
+  static_assert(!TimeSyncIsBorrowingZerocopy<MsgT>::value || std::is_default_constructible_v<MsgT>,
+                "Borrowing zero-copy values must be default constructible for deep_copy.");
+  static constexpr bool kUseReceiveClear = []() {
+    if constexpr (TimeSyncIsBorrowingZerocopy<MsgT>::value || TimeSyncIsSharedHandleZerocopy<MsgT>::value) {
+      return MsgT::kEnableReceiveReuse;
+    }
+
+    return false;
+  }();
+  static constexpr bool kCanReset =
+      kUseReceiveClear || std::is_trivially_copyable_v<MsgT> ||
+      (std::is_nothrow_default_constructible_v<MsgT> && std::is_nothrow_move_assignable_v<MsgT>);
+
   alignas(64) SpinLock slot_lock;
   std::atomic_bool has_extractor{false};
   std::shared_ptr<const Function<uint64_t(const MsgT&)>> extractor;
@@ -674,7 +685,9 @@ inline TimeSynchronizer<MsgsT...>::~TimeSynchronizer() noexcept {
 
 template <typename... MsgsT>
 inline void TimeSynchronizer<MsgsT...>::set_callback(Callback&& callback) {
-  auto next = callback ? MemoryResource::make_shared<const Callback>(std::move(callback)) : nullptr;
+  std::shared_ptr<const Callback> next =
+      callback ? MemoryResource::make_shared<Callback>(std::move(callback)) : nullptr;
+
   SpinLockGuard guard(impl_->callback_lock);
   impl_->callback.swap(next);
 }
@@ -685,7 +698,9 @@ inline void TimeSynchronizer<MsgsT...>::set_timestamp_extractor(TimestampExtract
   static_assert(IndexT < kChannelCount, "Channel index out of range.");
   using ExtractFn = TimestampExtractor<IndexT>;
 
-  auto next = extractor ? MemoryResource::make_shared<const ExtractFn>(std::move(extractor)) : nullptr;
+  std::shared_ptr<const ExtractFn> next =
+      extractor ? MemoryResource::make_shared<ExtractFn>(std::move(extractor)) : nullptr;
+
   const bool active = next != nullptr;
   auto& ch = std::get<IndexT>(impl_->channels);
   SpinLockGuard guard(ch.slot_lock);
@@ -705,10 +720,14 @@ inline bool TimeSynchronizer<MsgsT...>::push(uint64_t timestamp_ns, ArgT&& msg) 
   Msg* slot = try_pop_free_slot<IndexT>();
 
   if VLIKELY (slot != nullptr) {
+    auto recycle = [this](Msg* value) noexcept { recycle_typed_slot<IndexT>(value); };
+    std::unique_ptr<Msg, decltype(recycle)> guard(slot, recycle);
+
     if VUNLIKELY (!retain_into_slot(*slot, std::forward<ArgT>(msg))) {
-      recycle_typed_slot<IndexT>(slot);
       return false;
     }
+
+    guard.release();
   } else {
     slot = allocate_retained_slot<IndexT>(std::forward<ArgT>(msg));
 
@@ -718,10 +737,15 @@ inline bool TimeSynchronizer<MsgsT...>::push(uint64_t timestamp_ns, ArgT&& msg) 
   }
 
   DispatchPlan plan;
+  void* pending = slot;
 
   try {
-    push_slot(IndexT, timestamp_ns, slot, plan);
+    push_slot(IndexT, timestamp_ns, pending, plan);
   } catch (const std::exception&) {
+    if (pending) {
+      recycle_typed_slot<IndexT>(pending);
+    }
+
     if (plan.evicted_count > 0U) {
       recycle_evicted_slots(plan);
     }
@@ -754,7 +778,7 @@ inline bool TimeSynchronizer<MsgsT...>::push(ArgT&& msg) {
   auto& ch = std::get<IndexT>(impl_->channels);
   uint64_t timestamp_ns = 0U;
 
-  if VUNLIKELY (ch.has_extractor.load(std::memory_order_acquire)) {
+  if (ch.has_extractor.load(std::memory_order_acquire)) {
     std::shared_ptr<const TimestampExtractor<IndexT>> custom_extractor;
 
     {
@@ -762,7 +786,7 @@ inline bool TimeSynchronizer<MsgsT...>::push(ArgT&& msg) {
       custom_extractor = ch.extractor;
     }
 
-    if (custom_extractor) {
+    if VLIKELY (custom_extractor) {
       timestamp_ns = (*custom_extractor)(msg);
       return push<IndexT>(timestamp_ns, std::forward<ArgT>(msg));
     }
@@ -831,7 +855,9 @@ inline bool TimeSynchronizer<MsgsT...>::retain_into_slot(MsgT& dst, ArgT&& src) 
   constexpr bool kIsMutableRvalue =
       !std::is_lvalue_reference_v<ArgT> && !std::is_const_v<std::remove_reference_t<ArgT>>;
 
-  if constexpr (Traits::IsSharedPtr<MsgT>::value) {
+  if constexpr (Traits::IsSharedPtr<MsgT>::value && std::is_null_pointer_v<Traits::RemoveCvref<ArgT>>) {
+    return false;
+  } else if constexpr (Traits::IsSharedPtr<MsgT>::value) {
     if VUNLIKELY (!src) {
       return false;
     }
@@ -903,6 +929,8 @@ inline bool TimeSynchronizer<MsgsT...>::retain_into_slot(MsgT& dst, ArgT&& src) 
     dst.schema_type = src.schema_type;
     dst.action_type = src.action_type;
     return true;
+  } else if constexpr (std::is_same_v<MsgT, Bytes> && std::is_same_v<Traits::RemoveCvref<ArgT>, std::vector<uint8_t>>) {
+    return retain_into_slot(dst, Bytes::shallow_copy(src.data(), src.size()));
   } else if constexpr (std::is_same_v<MsgT, Bytes>) {
     if constexpr (kIsMutableRvalue) {
       if (src.is_owner()) {
@@ -967,11 +995,13 @@ inline void TimeSynchronizer<MsgsT...>::scrub_recycled_slot(MsgT& slot) noexcept
   if constexpr (Traits::IsSharedPtr<MsgT>::value) {
     slot.reset();
   } else if constexpr (TimeSyncIsSharedHandleZerocopy<MsgT>::value) {
-    slot.clear();
-  } else if constexpr (TimeSyncIsBorrowingZerocopy<MsgT>::value) {
-    if constexpr (VLINK_HAS_MEMBER(MsgT, is_owner()) && VLINK_HAS_MEMBER(MsgT, clear())) {
+    if constexpr (noexcept(slot.clear())) {
+      slot.clear();
+    }
+  } else if constexpr (TimeSyncChannelStorage<MsgT>::kUseReceiveClear && VLINK_HAS_MEMBER(MsgT, is_owner())) {
+    if constexpr (noexcept(!slot.is_owner())) {
       if VUNLIKELY (!slot.is_owner()) {
-        slot.clear();
+        MsgT::clear_received_value(slot);
       }
     }
   } else if constexpr (std::is_same_v<MsgT, Bytes>) {
@@ -986,17 +1016,11 @@ template <typename MsgT>
 inline void TimeSynchronizer<MsgsT...>::release_slot_buffers(MsgT& slot) noexcept {
   if constexpr (Traits::IsSharedPtr<MsgT>::value) {
     slot.reset();
-  } else if constexpr (TimeSyncIsSharedHandleZerocopy<MsgT>::value || std::is_same_v<MsgT, Bytes>) {
+  } else if constexpr (std::is_same_v<MsgT, Bytes>) {
     slot.clear();
-  } else if constexpr (TimeSyncIsBorrowingZerocopy<MsgT>::value) {
-    if constexpr (VLINK_HAS_MEMBER(MsgT, clear(true))) {
-      slot.clear(true);
-    } else if constexpr (VLINK_HAS_MEMBER(MsgT, clear())) {
-      slot.clear();
-    } else if constexpr (std::is_default_constructible_v<MsgT> && std::is_nothrow_move_assignable_v<MsgT>) {
-      slot = MsgT{};
-    }
-  } else if constexpr (std::is_default_constructible_v<MsgT> && std::is_nothrow_move_assignable_v<MsgT>) {
+  } else if constexpr (TimeSyncChannelStorage<MsgT>::kUseReceiveClear) {
+    MsgT::clear_received_value(slot);
+  } else if constexpr (!std::is_trivially_copyable_v<MsgT>) {
     slot = MsgT{};
   }
 }
@@ -1037,8 +1061,9 @@ inline bool TimeSynchronizer<MsgsT...>::convert_micros_to_ns(int64_t timestamp_u
 
 template <typename... MsgsT>
 template <typename MsgT>
-inline bool TimeSynchronizer<MsgsT...>::extract_builtin_timestamp(const MsgT& msg, uint64_t& timestamp_ns) noexcept {
+inline bool TimeSynchronizer<MsgsT...>::extract_builtin_timestamp(const MsgT& msg, uint64_t& timestamp_ns) {
   using CleanT = std::remove_cv_t<MsgT>;
+  constexpr bool kHasTimeMeas = VLINK_HAS_MEMBER(const CleanT, header.time_meas);
 
   if constexpr (Traits::IsSharedPtr<CleanT>::value) {
     if VUNLIKELY (!msg) {
@@ -1051,13 +1076,21 @@ inline bool TimeSynchronizer<MsgsT...>::extract_builtin_timestamp(const MsgT& ms
     return convert_micros_to_ns(msg.timestamp, timestamp_ns);
   } else if constexpr (std::is_same_v<CleanT, zerocopy::ProxyData>) {
     return convert_micros_to_ns(msg.timestamp(), timestamp_ns);
-  } else if constexpr (TimeSyncHasDualHeaderTime<CleanT>::value) {
+  } else if constexpr (kHasTimeMeas) {
     if VUNLIKELY (!convert_raw_timestamp_ns(msg.header.time_meas, timestamp_ns)) {
       return false;
     }
 
-    return timestamp_ns != 0U || convert_raw_timestamp_ns(msg.header.time_pub, timestamp_ns);
-  } else if constexpr (TimeSyncHasHeaderTimestamp<CleanT>::value) {
+    if (timestamp_ns != 0U) {
+      return true;
+    }
+
+    if constexpr (VLINK_HAS_MEMBER(const CleanT, header.time_pub)) {
+      return convert_raw_timestamp_ns(msg.header.time_pub, timestamp_ns);
+    }
+  }
+
+  if constexpr (TimeSyncHasHeaderTimestamp<CleanT>::value) {
     return convert_raw_timestamp_ns(msg.header.timestamp, timestamp_ns);
   } else if constexpr (TimeSyncHasTimestampMember<CleanT>::value) {
     return convert_raw_timestamp_ns(msg.timestamp, timestamp_ns);
@@ -1066,7 +1099,7 @@ inline bool TimeSynchronizer<MsgsT...>::extract_builtin_timestamp(const MsgT& ms
   } else {
     (void)msg;
     (void)timestamp_ns;
-    return false;
+    return kHasTimeMeas;
   }
 }
 
@@ -1085,7 +1118,7 @@ inline void TimeSynchronizer<MsgsT...>::preallocate_channel_slots(size_t pool_ca
   auto& ch = std::get<IndexT>(impl_->channels);
   ch.free_slots.reserve(pool_capacity);
 
-  if constexpr (std::is_default_constructible_v<Msg>) {
+  if constexpr (std::is_default_constructible_v<Msg> && TimeSyncChannelStorage<Msg>::kCanReset) {
     ch.primary_slab = std::make_unique<Msg[]>(pool_capacity);
     ch.primary_count = pool_capacity;
 
@@ -1203,18 +1236,46 @@ template <size_t... IndicesT>
 inline void TimeSynchronizer<MsgsT...>::release_pooled_buffers_impl(std::index_sequence<IndicesT...>) noexcept {
   (
       [this]() noexcept {
+        using Storage = TimeSyncChannelStorage<MessageType<IndicesT>>;
+
+        if constexpr (std::is_trivially_copyable_v<MessageType<IndicesT>> && !Storage::kUseReceiveClear) {
+          return;
+        }
+
         auto& ch = std::get<IndicesT>(impl_->channels);
         std::unique_lock lock(ch.slot_lock);
+
+        if constexpr (!Storage::kCanReset) {
+          if (ch.free_slots.size() == ch.overflow_slots.size()) {
+            ch.free_slots.clear();
+            auto retired = std::move(ch.overflow_slots);
+            lock.unlock();
+            return;
+          }
+        }
 
         for (size_t i = ch.free_slots.size(); i > 0U;) {
           auto* slot = ch.free_slots[--i];
           ch.free_slots[i] = ch.free_slots.back();
           ch.free_slots.pop_back();
-          lock.unlock();
-          release_slot_buffers(*slot);
-          lock.lock();
-          i = std::min(i, ch.free_slots.size());
-          ch.free_slots.push_back(slot);
+
+          if constexpr (Storage::kCanReset) {
+            lock.unlock();
+            release_slot_buffers(*slot);
+            lock.lock();
+            i = std::min(i, ch.free_slots.size());
+            ch.free_slots.push_back(slot);
+          } else {
+            auto& slots = ch.overflow_slots;
+            auto it = std::find_if(slots.begin(), slots.end(), [slot](const auto& p) { return p.get() == slot; });
+            auto retired = std::move(*it);
+            *it = std::move(slots.back());
+            slots.pop_back();
+            lock.unlock();
+            retired.reset();
+            lock.lock();
+            i = std::min(i, ch.free_slots.size());
+          }
         }
       }(),
       ...);
@@ -1288,7 +1349,7 @@ inline bool TimeSynchronizer<MsgsT...>::bind_impl(const GatePtrT& gate, std::ind
       ~Guard() {
         std::lock_guard lock(gate.mtx);
 
-        if (--gate.active == 0U && !gate.owner) {
+        if VUNLIKELY (--gate.active == 0U && !gate.owner) {
           gate.cv.notify_one();
         }
       }

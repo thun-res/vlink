@@ -50,6 +50,8 @@
 #include <vlink/zerocopy/tensor.h>
 
 #include <deque>
+#include <exception>
+#include <stdexcept>
 #include <vector>
 
 #include "callbacks.h"
@@ -167,7 +169,7 @@ template <typename ZerocopyT>
 static nb::object retain_borrowing_zerocopy(nb::handle msg) {
   const auto& typed = nb::cast<const ZerocopyT&>(msg);
 
-  if VLIKELY (typed.is_owner() || !typed.is_valid()) {
+  if VLIKELY (typed.is_owner()) {
     return nb::borrow<nb::object>(msg);
   }
 
@@ -181,10 +183,14 @@ static nb::object retain_borrowing_zerocopy(nb::handle msg) {
 }
 
 static nb::object retain_python_sync_payload(nb::handle msg) {
+  if (!nb::inst_check(msg)) {
+    return nb::borrow<nb::object>(msg);
+  }
+
   if (nb::isinstance<vlink::Bytes>(msg)) {
     const auto& bytes = nb::cast<const vlink::Bytes&>(msg);
 
-    if VLIKELY (bytes.is_owner() || bytes.empty()) {
+    if VLIKELY (bytes.is_owner()) {
       return nb::borrow<nb::object>(msg);
     }
 
@@ -310,7 +316,7 @@ static nb::object timestamp_attribute(nb::handle msg, const char* name) {
   nb::object value = nb::steal(PyObject_GetAttrString(msg.ptr(), name));
 
   if (!value.is_valid()) {
-    if (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
+    if VUNLIKELY (!PyErr_ExceptionMatches(PyExc_AttributeError)) {
       throw nb::python_error();
     }
 
@@ -330,7 +336,7 @@ static uint64_t cast_python_timestamp(nb::handle value) {
   if VUNLIKELY (!PyLong_Check(value.ptr())) {
     index = nb::steal(PyNumber_Index(value.ptr()));
 
-    if (!index.is_valid()) {
+    if VUNLIKELY (!index.is_valid()) {
       throw nb::python_error();
     }
 
@@ -363,13 +369,14 @@ static uint64_t extract_python_timestamp(nb::handle msg) {
   }
 
   nb::object hdr = timestamp_attribute(msg, "header");
+  nb::object meas;
 
   if (hdr.is_valid()) {
     if (nb::isinstance<vlink::zerocopy::Header>(hdr)) {
       return header_timestamp_ns(nb::cast<const vlink::zerocopy::Header&>(hdr));
     }
 
-    nb::object meas = timestamp_attribute(hdr, "time_meas");
+    meas = timestamp_attribute(hdr, "time_meas");
 
     if (meas.is_valid()) {
       const auto ts = cast_python_timestamp(meas);
@@ -380,7 +387,9 @@ static uint64_t extract_python_timestamp(nb::handle msg) {
 
       nb::object pub = timestamp_attribute(hdr, "time_pub");
 
-      return pub.is_valid() ? cast_python_timestamp(pub) : ts;
+      if (pub.is_valid()) {
+        return cast_python_timestamp(pub);
+      }
     }
 
     nb::object ts = timestamp_attribute(hdr, "timestamp");
@@ -398,6 +407,10 @@ static uint64_t extract_python_timestamp(nb::handle msg) {
     }
 
     return cast_python_timestamp(ts_attr);
+  }
+
+  if (meas.is_valid()) {
+    return 0U;
   }
 
   throw nb::type_error(
@@ -450,7 +463,19 @@ class PythonTimeSynchronizer final : public vlink::TimeSynchronizerBase {
     *slot = std::move(payload);
 
     DispatchPlan plan;
-    push_slot(channel, timestamp_ns, slot, plan);
+    void* pending = slot;
+
+    try {
+      push_slot(channel, timestamp_ns, pending, plan);
+    } catch (const std::exception&) {
+      if (pending) {
+        recycle_slot(pending);
+      }
+
+      execute_plan(plan, false);
+      throw;
+    }
+
     execute_plan(plan);
     return true;
   }
@@ -516,7 +541,7 @@ class PythonTimeSynchronizer final : public vlink::TimeSynchronizerBase {
     free_slots_.push_back(slot);
   }
 
-  void execute_plan(const DispatchPlan& plan) {
+  void execute_plan(const DispatchPlan& plan, bool deliver = true) {
     for (size_t i = 0U; i < plan.evicted_count; ++i) {
       recycle_slot(plan.get_evicted(i).slot);
     }
@@ -540,11 +565,11 @@ class PythonTimeSynchronizer final : public vlink::TimeSynchronizerBase {
       }
     } guard{*this, plan};
 
-    const auto callback = callback_;
-
-    if (!callback.is_valid()) {
+    if (!deliver || !callback_.is_valid()) {
       return;
     }
+
+    const auto callback = callback_;
 
     const size_t n = get_channel_count();
     PyObject* local[kInlineChannels];

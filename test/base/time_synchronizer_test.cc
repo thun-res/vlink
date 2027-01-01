@@ -85,6 +85,7 @@ struct MethodStampedMsg {
 struct NonDefaultMsg {
   uint64_t timestamp{0U};
   int code{0};
+  std::shared_ptr<int> owner;
 
   explicit NonDefaultMsg(uint64_t ts, int c) noexcept : timestamp(ts), code(c) {}
 
@@ -461,6 +462,14 @@ TEST_SUITE("base-TimeSynchronizer") {
     CHECK_EQ(sp_matched, 1);
     CHECK(weak_imu.expired());
 
+    NonDefaultMsg pending(778U, 42);
+    pending.owner = std::make_shared<int>(1);
+    std::weak_ptr<int> retained = pending.owner;
+    REQUIRE(sp_sync.push<1>(std::move(pending)));
+    CHECK_FALSE(retained.expired());
+    sp_sync.clear();
+    CHECK(retained.expired());
+
     TimeSynchronizer<ImuSample, ImuSample, ImuSample, ImuSample, ImuSample, ImuSample, ImuSample, ImuSample, ImuSample>
         nine_sync(TimeSynchronizerBase::Config(TimeSynchronizerBase::kPolicyExact, 4U));
     int nine_matched = 0;
@@ -505,7 +514,60 @@ TEST_SUITE("base-TimeSynchronizer") {
     CHECK_EQ(sync.get_stats().dropped, 9U);
   }
 
+  TEST_CASE("timestamp and retention exceptions preserve pooled slots") {
+    struct Sample {
+      std::shared_ptr<int> payload;
+
+      uint64_t timestamp() const { throw std::runtime_error("timestamp"); }
+
+      Sample& operator=(const Sample& other) {
+        payload = other.payload;
+        throw std::runtime_error("assignment");
+      }
+
+      Sample& operator=(Sample&&) noexcept = default;
+    };
+
+    TimeSynchronizer<Sample, ImuSample> sync(1U);
+    Sample sample{std::make_shared<int>(1)};
+    CHECK_THROWS_AS(sync.push<0>(sample), std::runtime_error);
+    CHECK_THROWS_AS(sync.push<0>(1U, sample), std::runtime_error);
+    CHECK_EQ(sync.size(0U), 0U);
+    sync.clear();
+    CHECK_EQ(sample.payload.use_count(), 1);
+  }
+
   TEST_CASE("automatic timestamp extraction requires integer nanoseconds") {
+    struct Measured {
+      struct Header {
+        uint64_t time_meas{0U};
+      };
+
+      Header header{};
+    };
+
+    TimeSynchronizer<Measured, ImuSample> zero(TimeSynchronizerBase::Config(TimeSynchronizerBase::kPolicyExact, 2U));
+    REQUIRE(zero.push<0>(Measured{}));
+    REQUIRE(zero.push<1>(ImuSample{}));
+    CHECK_EQ(zero.get_stats().matched, 1U);
+
+    struct PartialHeader {
+      struct Header {
+        uint64_t time_meas{0U};
+        uint64_t timestamp{123U};
+      };
+
+      Header header{};
+    };
+
+    TimeSynchronizer<PartialHeader, ImuSample> exact(
+        TimeSynchronizerBase::Config(TimeSynchronizerBase::kPolicyExact, 2U));
+    REQUIRE(exact.push<0>(PartialHeader{}));
+    REQUIRE(exact.push<1>(ImuSample{123U}));
+    REQUIRE(exact.push<0>(PartialHeader{{999U}}));
+    REQUIRE(exact.push<1>(ImuSample{999U}));
+    CHECK_EQ(exact.get_stats().matched, 2U);
+
     struct Seconds {
       double timestamp{0.0};
     };
@@ -527,6 +589,9 @@ TEST_SUITE("base-TimeSynchronizer") {
           if (delivered == 2) {
             CHECK_EQ(bytes.offset(), 4U);
             CHECK_EQ(bytes.real_data()[0], 0xAB);
+          } else if (delivered == 3) {
+            REQUIRE_EQ(bytes.size(), 128U);
+            CHECK_EQ(bytes.data()[0], 0xCD);
           }
 
           CHECK(shared->is_owner());
@@ -541,14 +606,20 @@ TEST_SUITE("base-TimeSynchronizer") {
     borrowed->shallow_copy(payload);
     const Bytes empty;
 
+    REQUIRE_FALSE(sync.push<1>(0U, nullptr));
     CHECK(sync.push<0>(0U, Bytes::create(128U)));
     CHECK(sync.push<1>(0U, borrowed));
     CHECK(sync.push<0>(1U, empty));
     CHECK(sync.push<1>(1U, borrowed));
     CHECK(sync.push<0>(2U, payload));
     CHECK(sync.push<1>(2U, borrowed));
-    CHECK_EQ(delivered, 3);
     CHECK_FALSE(sync.push<0>(3U, Bytes::shallow_copy_ptr(&delivered)));
+
+    std::vector<uint8_t> data(128U, 0xCD);
+    CHECK(sync.push<0>(3U, data));
+    data[0] = 0;
+    CHECK(sync.push<1>(3U, borrowed));
+    CHECK_EQ(delivered, 4);
   }
 
   TEST_CASE("bind integrates directly with intra Publisher and Subscriber across concurrent threads") {

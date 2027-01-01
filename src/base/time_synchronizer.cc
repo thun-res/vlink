@@ -128,19 +128,23 @@ static void emit_selected_ring_tuple(ImplT& impl, const size_t* indices, PlanT& 
   const size_t n = impl.channel_count;
   size_t extra_evicted = 0U;
 
-  for (size_t ch = 0U; ch < n; ++ch) {
-    extra_evicted += indices[ch];
-  }
+  if (indices) {
+    for (size_t ch = 0U; ch < n; ++ch) {
+      extra_evicted += indices[ch];
+    }
 
-  if (extra_evicted > 0U) {
-    plan.reserve_evicted(plan.evicted_count + extra_evicted);
+    if (extra_evicted > 0U) {
+      plan.reserve_evicted(plan.evicted_count + extra_evicted);
+    }
   }
 
   const size_t tuple_index = plan.matched_tuples;
   plan.begin_tuple(n);
 
-  for (size_t ch = 0U; ch < n; ++ch) {
-    evict_ring_prefix(impl, ch, indices[ch], plan);
+  if (extra_evicted > 0U) {
+    for (size_t ch = 0U; ch < n; ++ch) {
+      evict_ring_prefix(impl, ch, indices[ch], plan);
+    }
   }
 
   for (size_t ch = 0U; ch < n; ++ch) {
@@ -185,13 +189,12 @@ static void match_exact_impl(ImplT& impl, PlanT& plan) {
       }
     }
 
-    std::fill_n(cursors, n, 0U);
-
     if VLIKELY (min_head == max_head) {
-      emit_selected_ring_tuple(impl, cursors, plan);
+      emit_selected_ring_tuple(impl, nullptr, plan);
       continue;
     }
 
+    std::fill_n(cursors, n, 0U);
     uint64_t target = max_head;
 
     for (;;) {
@@ -432,14 +435,14 @@ static void reserve_overflow(T*& storage, size_t& capacity, size_t needed, size_
 
 // TimeSynchronizerBase::DispatchPlan
 void TimeSynchronizerBase::DispatchPlan::reserve_matched(size_t slot_capacity, size_t live_slots) {
-  if (slot_capacity > kInlineMatchedSlots) {
+  if VUNLIKELY (slot_capacity > kInlineMatchedSlots) {
     reserve_overflow(overflow_matched, matched_capacity, slot_capacity - kInlineMatchedSlots,
                      live_slots > kInlineMatchedSlots ? live_slots - kInlineMatchedSlots : 0U);
   }
 }
 
 void TimeSynchronizerBase::DispatchPlan::reserve_evicted(size_t slot_capacity) {
-  if (slot_capacity > kInlineEvicted) {
+  if VUNLIKELY (slot_capacity > kInlineEvicted) {
     reserve_overflow(overflow_evicted, evicted_capacity, slot_capacity - kInlineEvicted,
                      evicted_count > kInlineEvicted ? evicted_count - kInlineEvicted : 0U);
   }
@@ -608,56 +611,49 @@ TimeSynchronizerBase::TimeSynchronizerBase(size_t channel_count, const Config& c
 
 TimeSynchronizerBase::~TimeSynchronizerBase() noexcept = default;
 
-void TimeSynchronizerBase::push_slot(size_t channel, uint64_t timestamp_ns, void* slot, DispatchPlan& plan) {
-  bool slot_transferred = false;
+void TimeSynchronizerBase::push_slot(size_t channel, uint64_t timestamp_ns, void*& slot, DispatchPlan& plan) {
+  SpinLockGuard guard(impl_->mtx);
+  auto& q = impl_->queues[channel];
 
-  try {
-    SpinLockGuard guard(impl_->mtx);
-    auto& q = impl_->queues[channel];
+  if VUNLIKELY (q.count == impl_->queue_size) {
+    const auto head = ring_entry_at(*impl_, channel, 0U).timestamp;
 
-    if VUNLIKELY (q.count == impl_->queue_size) {
-      const auto head = ring_entry_at(*impl_, channel, 0U).timestamp;
-
-      if VUNLIKELY (timestamp_ns < head) {
-        plan.add_evicted(channel, slot);
-        slot_transferred = true;
-        ++impl_->stats.dropped;
-        return;
-      }
-
-      if (impl_->policy == kPolicyApproximate && impl_->non_empty_count == impl_->channel_count) {
-        (void)match_approximate_once_impl(*impl_, true, plan, channel, timestamp_ns);
-      }
-
-      if (q.count == impl_->queue_size) {
-        evict_ring_prefix(*impl_, channel, 1U, plan);
-      }
-    }
-
-    insert_ring_ordered(*impl_, channel, timestamp_ns, slot);
-    slot_transferred = true;
-
-    if (impl_->non_empty_count < impl_->channel_count) {
+    if VUNLIKELY (timestamp_ns < head) {
+      plan.add_evicted(channel, slot);
+      slot = nullptr;
+      ++impl_->stats.dropped;
       return;
     }
 
-    if (impl_->policy == kPolicyExact) {
-      match_exact_impl(*impl_, plan);
-    } else {
-      while (match_approximate_once_impl(*impl_, false, plan)) {
-      }
-    }
-  } catch (const std::exception&) {
-    if (!slot_transferred && plan.evicted_count < kInlineEvicted) {
-      plan.inline_evicted[plan.evicted_count] = EvictedSlot{channel, slot};
-      ++plan.evicted_count;
+    if (impl_->policy == kPolicyApproximate && impl_->non_empty_count == impl_->channel_count) {
+      (void)match_approximate_once_impl(*impl_, true, plan, channel, timestamp_ns);
     }
 
-    throw;
+    if (q.count == impl_->queue_size) {
+      evict_ring_prefix(*impl_, channel, 1U, plan);
+    }
+  }
+
+  insert_ring_ordered(*impl_, channel, timestamp_ns, slot);
+  slot = nullptr;
+
+  if (impl_->non_empty_count < impl_->channel_count) {
+    return;
+  }
+
+  if (impl_->policy == kPolicyExact) {
+    match_exact_impl(*impl_, plan);
+  } else {
+    while (match_approximate_once_impl(*impl_, false, plan)) {
+    }
   }
 }
 
 void TimeSynchronizerBase::flush_slots(DispatchPlan& plan) {
+  if (impl_->policy == kPolicyExact) {
+    return;
+  }
+
   const size_t total_cap = impl_->channel_count * impl_->queue_size;
 
   plan.reserve_matched(total_cap, 0U);
@@ -669,11 +665,7 @@ void TimeSynchronizerBase::flush_slots(DispatchPlan& plan) {
     return;
   }
 
-  if (impl_->policy == kPolicyExact) {
-    match_exact_impl(*impl_, plan);
-  } else {
-    while (match_approximate_once_impl(*impl_, true, plan)) {
-    }
+  while (match_approximate_once_impl(*impl_, true, plan)) {
   }
 }
 

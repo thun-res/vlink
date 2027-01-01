@@ -1214,7 +1214,7 @@ vlink::Co::Task<void> orchestrate(vlink::MessageLoop& loop) {
 - **`zerocopy::FastBuffer`**：左值通过 `shallow_copy()` 保留底层共享控制块/设备引用而不复制载荷，右值通过 `move_copy()` 转移引用；出队或淘汰后立即 `clear()` 归还 `FastBufferPool` 槽位。
 - **其余借用型 `VLINK_ZEROCOPY_TYPE` 容器与 `Bytes`**：拥有型右值直接转移底层缓冲区（`move_copy()` / 移动赋值）；借用视图或左值复制进滑窗槽位并保留已分配容量，后续帧原地复用内存而不重复调用分配器。
 
-调用单参数 `push<I>(msg)` 且未对该通道设置 `set_timestamp_extractor<I>()` 时，编译期按以下优先级提取纳秒时间戳：解包非空 `std::shared_ptr` → `Frame::timestamp` 与 `zerocopy::ProxyData::timestamp()`（微秒自动换算为纳秒，负值拒绝）→ `msg.header.time_meas`（为 `0` 时回退至 `msg.header.time_pub`）→ `msg.header.timestamp` → `msg.timestamp` 成员 → `msg.timestamp()` 方法（有符号负值一律拒绝）。无内置时间戳字段的类型（如 `Bytes`）可使用双参数 `push<I>(timestamp_ns, msg)` 或注册提取器。
+调用单参数 `push<I>(msg)` 且未对该通道设置 `set_timestamp_extractor<I>()` 时，编译期按以下优先级提取纳秒时间戳：解包非空 `std::shared_ptr` → `Frame::timestamp` 与 `zerocopy::ProxyData::timestamp()`（微秒自动换算为纳秒，负值拒绝）→ `msg.header.time_meas`（为 `0` 时优先回退至 `msg.header.time_pub`，无其他时间戳时保留 `0`）→ `msg.header.timestamp` → `msg.timestamp` 成员 → `msg.timestamp()` 方法（有符号负值一律拒绝）。无内置时间戳字段的类型（如 `Bytes`）可使用双参数 `push<I>(timestamp_ns, msg)` 或注册提取器。
 
 Python 的自动提取、显式传参和自定义提取器均使用无符号 64 位纳秒整数。布尔值和非整数触发 `TypeError`，负数或超出范围的整数触发 `ValueError`。
 
@@ -1263,7 +1263,7 @@ sync.push(2, 100_000_000, imu_bytes)
 sync.flush()
 ```
 
-边界条件：所有公开方法线程安全，载荷拷贝与用户回调均在内部自旋锁外执行，回调内可安全重入查询 `get_stats()`。`bind()` 在所有通道注册成功后启用回调。析构会等待在途的订阅回调结束，可先于上游 `Subscriber` 销毁同步器，须在回调外销毁。未绑定同一单线程 `MessageLoop` 的多路订阅并发到达时，回调在补齐元组的调用线程上执行；若业务要求回调严格串行，可将各 `Subscriber` 统一 `attach()` 到同一 `MessageLoop`。完整示例见 [`examples/base/time_synchronizer/`](../examples/base/time_synchronizer/)。
+边界条件：所有公开方法线程安全，载荷拷贝与用户回调均在内部自旋锁外执行，回调内可安全重入查询 `get_stats()`。`bind()` 在所有通道注册成功后启用回调。中途失败时，已注册的监听仍占用订阅端且不会投递，重试前需更换这些只能监听一次的订阅端。允许借用数据的零拷贝值类型须可默认构造，以便深拷贝。析构会等待在途的订阅回调结束，可先于上游 `Subscriber` 销毁同步器，须在回调外销毁。未绑定同一单线程 `MessageLoop` 的多路订阅并发到达时，回调在补齐元组的调用线程上执行；若业务要求回调严格串行，可将各 `Subscriber` 统一 `attach()` 到同一 `MessageLoop`。完整示例见 [`examples/base/time_synchronizer/`](../examples/base/time_synchronizer/)。
 
 ---
 
