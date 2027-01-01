@@ -212,6 +212,10 @@ void Timer::stop() {
   }
 
   stop(true);
+
+  if VLIKELY (message_loop) {
+    message_loop->invalidate_timer_deadline();
+  }
 }
 
 void Timer::set_strict(bool strict) { impl_->is_strict.store(strict, std::memory_order_relaxed); }

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <iterator>
@@ -52,6 +53,14 @@
 #include <Windows.h>
 #undef min
 #undef max
+#elif defined(__linux__)
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
+#if defined(__linux__) && defined(SYS_prctl) && defined(PR_GET_TIMERSLACK) && defined(PR_SET_TIMERSLACK)
+#define VLINK_HAS_LINUX_TIMER_SLACK 1
 #endif
 
 namespace vlink {
@@ -67,6 +76,15 @@ static constexpr uint32_t kIdleSpinCount = 128U;
 static constexpr uint32_t kTimerCheckBatchStride = 64U;
 static constexpr int64_t kIdleSpinTimerMarginNs = 100'000;
 static constexpr int kTimerAndCallbackOwners = 2;
+
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+static constexpr uint32_t kHighPrecisionTimerMs = 10U;
+
+static int64_t linux_prctl(int option, uintptr_t arg2 = 0U) noexcept {
+  return static_cast<int64_t>(::syscall(SYS_prctl, static_cast<uintptr_t>(option), arg2, static_cast<uintptr_t>(0U),
+                                        static_cast<uintptr_t>(0U), static_cast<uintptr_t>(0U)));
+}
+#endif
 
 template <typename TypeT, typename TimeT, typename ReturnT>
 static ReturnT get_current_time() noexcept {
@@ -217,9 +235,48 @@ struct MessageLoop::Impl final {  // NOLINT(clang-analyzer-optin.performance.Pad
   std::atomic<uint64_t> timer_deadline_epoch{1U};
   uint64_t cached_timer_epoch{0U};
   TimerWaitPlan cached_wait;
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+  enum TimerSlackState : uint8_t {
+    kSlackDefault = 0,
+    kSlackTightened = 1,
+    kSlackUnsupported = 2,
+  };
+
+  uintptr_t saved_timer_slack{0U};
+  TimerSlackState timer_slack_state{kSlackDefault};
+
+  void restore_timer_slack() noexcept;
+  void sync_timer_slack(bool want_tight) noexcept;
+#endif
 
   [[nodiscard]] bool timer_is_distant() const noexcept;
 };
+
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+void MessageLoop::Impl::restore_timer_slack() noexcept {
+  if VUNLIKELY (timer_slack_state == kSlackTightened) {
+    (void)linux_prctl(PR_SET_TIMERSLACK, saved_timer_slack);
+    timer_slack_state = kSlackDefault;
+  }
+}
+
+void MessageLoop::Impl::sync_timer_slack(bool want_tight) noexcept {
+  if (want_tight) {
+    if VUNLIKELY (timer_slack_state == kSlackDefault && is_running.load(std::memory_order_relaxed)) {
+      const int64_t current = linux_prctl(PR_GET_TIMERSLACK);
+
+      if VLIKELY (current > 1 && linux_prctl(PR_SET_TIMERSLACK, static_cast<uintptr_t>(1U)) == 0) {
+        saved_timer_slack = static_cast<uintptr_t>(current);
+        timer_slack_state = kSlackTightened;
+      } else {
+        timer_slack_state = kSlackUnsupported;
+      }
+    }
+  } else {
+    restore_timer_slack();
+  }
+}
+#endif
 
 bool MessageLoop::Impl::timer_is_distant() const noexcept {
   if VUNLIKELY (cached_timer_epoch != timer_deadline_epoch.load(std::memory_order_acquire)) {
@@ -812,21 +869,32 @@ void MessageLoop::on_task_timeout(Callback&& callback, uint32_t elapsed_time) {
 // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
 template <typename PredicateT>
-void MessageLoop::wait_for_work(std::unique_lock<std::mutex>& lock, const TimerWaitPlan& plan, PredicateT&& predicate) {
+bool MessageLoop::wait_for_work(std::unique_lock<std::mutex>& lock, const TimerWaitPlan& plan, PredicateT&& predicate) {
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+  impl_->sync_timer_slack(plan.kind == kTimerWaitDeadline && plan.high_precision && !is_sim_lock());
+#endif
+
   if (plan.kind == kTimerWaitNone) {
     impl_->cv.wait(lock, std::forward<PredicateT>(predicate));
-  } else if (plan.kind == kTimerWaitDeadline) {
+    return false;
+  }
+
+  if (plan.kind == kTimerWaitDeadline) {
     if VLIKELY (!is_sim_lock()) {
       const auto deadline = std::chrono::steady_clock::time_point(
           std::chrono::ceil<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(plan.deadline_ns)));
-      (void)impl_->cv.wait_until(lock, deadline, std::forward<PredicateT>(predicate));
-    } else {
-      (void)Clock::wait_until_ns_capped(impl_->cv, lock, plan.deadline_ns, &plan.clock_epoch,
-                                        std::forward<PredicateT>(predicate));
+      return !impl_->cv.wait_until(lock, deadline, std::forward<PredicateT>(predicate));
     }
-  } else if (plan.kind == kTimerWaitCeiling) {
+
+    return !Clock::wait_until_ns_capped(impl_->cv, lock, plan.deadline_ns, &plan.clock_epoch,
+                                        std::forward<PredicateT>(predicate));
+  }
+
+  if (plan.kind == kTimerWaitCeiling) {
     Clock::wait_for_change(impl_->cv, lock, plan.clock_epoch, std::forward<PredicateT>(predicate));
   }
+
+  return false;
 }
 
 uint64_t MessageLoop::sample_loop_nano_time(uint64_t& out_epoch, uint64_t* epoch_start_ns) const noexcept {
@@ -1642,6 +1710,11 @@ void MessageLoop::do_consume() {
     ~RunGuard() {
       auto& impl = *loop.impl_;
 
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+      impl.restore_timer_slack();
+      impl.timer_slack_state = MessageLoop::Impl::kSlackDefault;
+#endif
+
       if VUNLIKELY (!batches_drained) {
         auto expected = kOpen;
         impl.quit_mode.compare_exchange_strong(expected, kUnwinding, std::memory_order_seq_cst);
@@ -1772,6 +1845,11 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
     if (block && reuse_queue && !impl_->normal_queue->empty() && ++burst_batches < kTimerCheckBatchStride &&
         (impl_->timer_set.empty() ||
          (!impl_->wakeup_pending.load(std::memory_order_acquire) && impl_->timer_is_distant()))) {
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+      if (impl_->timer_set.empty()) {
+        impl_->restore_timer_slack();
+      }
+#endif
       continue;
     }
 
@@ -1786,6 +1864,11 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
         impl_->timer_set.empty() ? TimerWaitPlan{} : process_timer_task(lock, dropped_tasks);
     impl_->cached_wait = wait_plan;
     impl_->cached_timer_epoch = impl_->wakeup_pending.load(std::memory_order_acquire) ? 0U : timer_epoch;
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+    if (impl_->timer_set.empty()) {
+      impl_->restore_timer_slack();
+    }
+#endif
 
     finish_batch(reuse_queue);
 
@@ -1794,14 +1877,22 @@ bool MessageLoop::process_normal_task(bool block, bool reuse_queue) {
         return is_quitting() || !impl_->normal_queue->empty() || impl_->wakeup_pending.load(std::memory_order_acquire);
       };
 
+      bool timed_out = false;
+
       if (!predicate()) {
         impl_->normal_sleeping = true;
-        wait_for_work(lock, wait_plan, std::move(predicate));
+        timed_out = wait_for_work(lock, wait_plan, std::move(predicate));
         impl_->normal_sleeping = false;
       }
 
       impl_->wakeup_pending.store(false, std::memory_order_release);
       impl_->manual_spin_waiting.store(false, std::memory_order_release);
+
+      if (timed_out && reuse_queue && !is_quitting() && impl_->normal_queue->empty() && !impl_->timer_set.empty()) {
+        const uint64_t wake_timer_epoch = impl_->timer_deadline_epoch.load(std::memory_order_acquire);
+        impl_->cached_wait = process_timer_task(lock, dropped_tasks);
+        impl_->cached_timer_epoch = impl_->wakeup_pending.load(std::memory_order_acquire) ? 0U : wake_timer_epoch;
+      }
     } else if (block) {
       impl_->manual_spin_waiting.store(false, std::memory_order_release);
     }
@@ -1864,11 +1955,18 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
 
       on_task_changed(std::move(task), {start_time});
 
-      if VUNLIKELY (++dispatched % kTimerCheckBatchStride == 0U && impl_->has_timers.load(std::memory_order_acquire) &&
-                    (!allow_burst || retry_timer || impl_->wakeup_pending.load(std::memory_order_acquire) ||
-                     !impl_->timer_is_distant())) {
-        end_batch = impl_->lockfree_task_count.load(std::memory_order_acquire) != 0U;
-        break;
+      if VUNLIKELY (++dispatched % kTimerCheckBatchStride == 0U) {
+        if (impl_->has_timers.load(std::memory_order_acquire)) {
+          if (!allow_burst || retry_timer || impl_->wakeup_pending.load(std::memory_order_acquire) ||
+              !impl_->timer_is_distant()) {
+            end_batch = impl_->lockfree_task_count.load(std::memory_order_acquire) != 0U;
+            break;
+          }
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+        } else {
+          impl_->restore_timer_slack();
+#endif
+        }
       }
     }
 
@@ -1898,6 +1996,11 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
 
         if (woke_by_spin && (!impl_->has_timers.load(std::memory_order_acquire) ||
                              (!impl_->wakeup_pending.load(std::memory_order_acquire) && impl_->timer_is_distant()))) {
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+          if (!impl_->has_timers.load(std::memory_order_acquire)) {
+            impl_->restore_timer_slack();
+          }
+#endif
           busy_spins = 0U;
           continue;
         }
@@ -1924,6 +2027,11 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
   impl_->cached_wait = wait_plan;
   impl_->cached_timer_epoch =
       (impl_->retry_timer || impl_->wakeup_pending.load(std::memory_order_acquire)) ? 0U : timer_epoch;
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+  if (impl_->timer_set.empty()) {
+    impl_->restore_timer_slack();
+  }
+#endif
 
   finish_batch(allow_burst);
 
@@ -1933,11 +2041,13 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
              impl_->wakeup_pending.load(std::memory_order_acquire);
     };
 
+    bool timed_out = false;
+
     if (!predicate()) {
       impl_->lockfree_sleeping.store(true, std::memory_order_seq_cst);
 
       if (!predicate()) {
-        wait_for_work(lock, wait_plan, std::move(predicate));
+        timed_out = wait_for_work(lock, wait_plan, std::move(predicate));
       }
 
       impl_->lockfree_sleeping.store(false, std::memory_order_release);
@@ -1945,6 +2055,14 @@ bool MessageLoop::process_lockfree_task(bool block, bool allow_burst) {
 
     impl_->wakeup_pending.store(false, std::memory_order_release);
     impl_->manual_spin_waiting.store(false, std::memory_order_release);
+
+    if (timed_out && allow_burst && !is_quitting() &&
+        impl_->lockfree_task_count.load(std::memory_order_acquire) == 0U && !impl_->timer_set.empty()) {
+      const uint64_t wake_timer_epoch = impl_->timer_deadline_epoch.load(std::memory_order_acquire);
+      impl_->cached_wait = process_timer_task(lock, dropped_tasks);
+      impl_->cached_timer_epoch =
+          (impl_->retry_timer || impl_->wakeup_pending.load(std::memory_order_acquire)) ? 0U : wake_timer_epoch;
+    }
   } else if (block) {
     impl_->manual_spin_waiting.store(false, std::memory_order_release);
   }
@@ -2054,6 +2172,11 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
 
     const TimerWaitPlan wait_plan =
         impl_->timer_set.empty() ? TimerWaitPlan{} : process_timer_task(lock, dropped_tasks);
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+    if (impl_->timer_set.empty()) {
+      impl_->restore_timer_slack();
+    }
+#endif
 
     finish_batch(reuse_queue);
 
@@ -2063,14 +2186,21 @@ bool MessageLoop::process_priority_task(bool block, bool reuse_queue) {
                !impl_->priority_protected_queue->empty() || impl_->wakeup_pending.load(std::memory_order_acquire);
       };
 
+      bool timed_out = false;
+
       if (!predicate()) {
         impl_->normal_sleeping = true;
-        wait_for_work(lock, wait_plan, std::move(predicate));
+        timed_out = wait_for_work(lock, wait_plan, std::move(predicate));
         impl_->normal_sleeping = false;
       }
 
       impl_->wakeup_pending.store(false, std::memory_order_release);
       impl_->manual_spin_waiting.store(false, std::memory_order_release);
+
+      if (timed_out && reuse_queue && !is_quitting() && impl_->priority_droppable_queue->empty() &&
+          impl_->priority_protected_queue->empty() && !impl_->timer_set.empty()) {
+        (void)process_timer_task(lock, dropped_tasks);
+      }
     } else if (block) {
       impl_->manual_spin_waiting.store(false, std::memory_order_release);
     }
@@ -2102,8 +2232,12 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
   TimerWaitPlan plan;
 
   static constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+  const bool track_high_precision = !is_sim_lock();
+  bool has_active_high_precision = false;
+#endif
 
-  auto record_deadline = [&plan](uint64_t deadline_ns, bool overflowed) {
+  auto record_deadline = [&plan](uint64_t deadline_ns, bool overflowed, bool high_precision = false) {
     if (plan.kind == kTimerWaitImmediate) {
       return;
     }
@@ -2119,7 +2253,15 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
     if (plan.kind != kTimerWaitDeadline || deadline_ns < plan.deadline_ns) {
       plan.kind = kTimerWaitDeadline;
       plan.deadline_ns = deadline_ns;
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+      plan.high_precision = high_precision;
+    } else if (deadline_ns == plan.deadline_ns && high_precision) {
+      plan.high_precision = true;
     }
+#else
+      (void)high_precision;
+    }
+#endif
   };
 
   for (auto iter = impl_->timer_set.begin(); iter != impl_->timer_set.end();) {
@@ -2152,7 +2294,13 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
         (interval != 0U && processed_invoke_count == 0U && current_time - start_time < interval_u64)) {
       const bool overflowed = start_time > kMaxU64 - interval_u64;
       const uint64_t deadline_ns = overflowed ? kMaxU64 : (start_time + interval_u64);
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+      const bool high_precision = track_high_precision && (interval <= kHighPrecisionTimerMs || timer->is_strict());
+      has_active_high_precision |= high_precision;
+      record_deadline(deadline_ns, overflowed, high_precision);
+#else
       record_deadline(deadline_ns, overflowed);
+#endif
 
       ++iter;
       continue;
@@ -2166,6 +2314,11 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
       plan.kind = kTimerWaitImmediate;
 
       if VUNLIKELY (impl_->running_timer != nullptr && &impl_->running_timer->timer == timer) {
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+        if (track_high_precision && (interval <= kHighPrecisionTimerMs || timer->is_strict())) {
+          has_active_high_precision = true;
+        }
+#endif
         ++iter;
         continue;
       }
@@ -2347,13 +2500,23 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
         timer->stop(false);
       } else {
         timer->set_invoke_count(capacity_blocked || strict ? processed_invoke_count : total_ticks);
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+        if (track_high_precision && (interval <= kHighPrecisionTimerMs || strict)) {
+          has_active_high_precision = true;
+        }
+#endif
       }
     } else {
       const uint64_t next_tick = interval == 0 ? processed_invoke_count : (processed_invoke_count + 1U);
       const bool overflowed = next_tick > (kMaxU64 - start_time) / interval_u64;
       const uint64_t deadline_ns = overflowed ? kMaxU64 : (start_time + next_tick * interval_u64);
-
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+      const bool high_precision = track_high_precision && (interval <= kHighPrecisionTimerMs || timer->is_strict());
+      has_active_high_precision |= high_precision;
+      record_deadline(deadline_ns, overflowed, high_precision);
+#else
       record_deadline(deadline_ns, overflowed);
+#endif
     }
 
     ++iter;
@@ -2377,6 +2540,12 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
 
     lock.lock();
   }
+
+#if defined(VLINK_HAS_LINUX_TIMER_SLACK)
+  if (!has_active_high_precision) {
+    impl_->restore_timer_slack();
+  }
+#endif
 
   return plan;
 }

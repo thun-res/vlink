@@ -29,13 +29,22 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <future>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <utility>
 
+#if defined(__linux__)
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 #include "../common_test.h"
+#include "./base/clock.h"
 #include "./base/message_loop.h"
 #include "./base/multi_loop.h"
 
@@ -956,6 +965,250 @@ TEST_SUITE("base-Timer") {
     CHECK(loop.spin_once(false));
     CHECK_FALSE(t.is_active());
   }
+
+  TEST_CASE("timer expiration dispatches directly without an extra idle pass across queue modes") {
+    class IdleCountingLoop final : public MessageLoop {
+     public:
+      explicit IdleCountingLoop(Type type) : MessageLoop(type) {}
+
+      ~IdleCountingLoop() override {
+        quit();
+        wait_for_quit();
+      }
+
+      std::atomic<int> idle_count{0};
+
+     protected:
+      void on_idle() override { idle_count.fetch_add(1, std::memory_order_acq_rel); }
+    };
+
+    const MessageLoop::Type types[] = {
+        MessageLoop::kNormalType,
+        MessageLoop::kLockfreeType,
+        MessageLoop::kPriorityType,
+    };
+
+    for (const auto type : types) {
+      std::atomic<int> idle_at_fire{-1};
+      bool fired = false;
+
+      {
+        IdleCountingLoop loop(type);
+        Timer t(&loop, 40, 1, [&loop, &idle_at_fire] {
+          idle_at_fire.store(loop.idle_count.load(std::memory_order_acquire), std::memory_order_release);
+        });
+        t.start();
+        loop.async_run();
+
+        fired =
+            common_test::wait_until([&idle_at_fire] { return idle_at_fire.load(std::memory_order_acquire) != -1; }, 2s);
+        t.stop();
+        loop.quit();
+        loop.wait_for_quit();
+      }
+
+      REQUIRE(fired);
+      CHECK_EQ(idle_at_fire.load(std::memory_order_acquire), 1);
+    }
+  }
+
+#if defined(__linux__) && defined(SYS_prctl) && defined(PR_GET_TIMERSLACK) && defined(PR_SET_TIMERSLACK)
+  TEST_CASE("high-precision timer tightens and restores Linux timer slack accurately") {
+    auto get_slack = []() -> int64_t {
+      return static_cast<int64_t>(::syscall(SYS_prctl, static_cast<uintptr_t>(PR_GET_TIMERSLACK),
+                                            static_cast<uintptr_t>(0U), static_cast<uintptr_t>(0U),
+                                            static_cast<uintptr_t>(0U), static_cast<uintptr_t>(0U)));
+    };
+    auto set_slack = [](uintptr_t slack_ns) -> int64_t {
+      return static_cast<int64_t>(::syscall(SYS_prctl, static_cast<uintptr_t>(PR_SET_TIMERSLACK), slack_ns,
+                                            static_cast<uintptr_t>(0U), static_cast<uintptr_t>(0U),
+                                            static_cast<uintptr_t>(0U)));
+    };
+
+    const int64_t initial_slack = get_slack();
+
+    if (initial_slack > 1) {
+      {
+        std::atomic<int64_t> boundary_high_slack{-1};
+        std::atomic<int64_t> boundary_low_slack{-1};
+        std::atomic<int64_t> strict_long_slack{-1};
+        std::atomic<int64_t> followup_slack{-1};
+        std::atomic<int64_t> sim_slack{-1};
+
+        MessageLoop loop;
+        loop.async_run();
+
+        const int64_t worker_initial = loop.invoke_task(get_slack).get();
+        REQUIRE_GT(worker_initial, 1);
+
+        Timer boundary_high(&loop, 11, 1, [&get_slack, &boundary_high_slack] {
+          boundary_high_slack.store(get_slack(), std::memory_order_release);
+        });
+        boundary_high.start();
+        REQUIRE(common_test::wait_until(
+            [&boundary_high_slack] { return boundary_high_slack.load(std::memory_order_acquire) != -1; }, 2s));
+        CHECK_EQ(boundary_high_slack.load(std::memory_order_acquire), worker_initial);
+        boundary_high.stop();
+
+        Timer boundary_low(&loop, 10, Timer::kInfinite, [&get_slack, &boundary_low_slack] {
+          boundary_low_slack.store(get_slack(), std::memory_order_release);
+        });
+        boundary_low.start();
+        REQUIRE(common_test::wait_until(
+            [&boundary_low_slack] { return boundary_low_slack.load(std::memory_order_acquire) == 1; }, 2s));
+        boundary_low.stop();
+        loop.invoke_task([] {}).get();
+        REQUIRE(loop.wait_for_idle(1000));
+        CHECK_EQ(loop.invoke_task(get_slack).get(), worker_initial);
+
+        Timer strict_long(&loop, 20, Timer::kInfinite, [&get_slack, &strict_long_slack] {
+          strict_long_slack.store(get_slack(), std::memory_order_release);
+        });
+        strict_long.set_strict(true);
+        strict_long.start();
+        REQUIRE(common_test::wait_until(
+            [&strict_long_slack] { return strict_long_slack.load(std::memory_order_acquire) == 1; }, 2s));
+        strict_long.stop();
+        loop.invoke_task([] {}).get();
+        REQUIRE(loop.wait_for_idle(1000));
+        CHECK_EQ(loop.invoke_task(get_slack).get(), worker_initial);
+
+        Timer oneshot_short(&loop, 5, 1, [&loop, &get_slack, &followup_slack] {
+          loop.post_task(
+              [&get_slack, &followup_slack] { followup_slack.store(get_slack(), std::memory_order_release); });
+        });
+        oneshot_short.start();
+        REQUIRE(common_test::wait_until(
+            [&followup_slack] { return followup_slack.load(std::memory_order_acquire) != -1; }, 2s));
+        CHECK_EQ(followup_slack.load(std::memory_order_acquire), worker_initial);
+        oneshot_short.stop();
+
+        struct SimClockGuard final {
+          ~SimClockGuard() noexcept { Clock::use_system_clock(); }
+        };
+
+        {
+          SimClockGuard clock_guard;
+          Clock::use_sim_clock(1000U, 0.0, true);
+          loop.set_sim_lock(true);
+
+          Timer sim_timer(&loop, 5, 1,
+                          [&get_slack, &sim_slack] { sim_slack.store(get_slack(), std::memory_order_release); });
+          sim_timer.set_strict(true);
+          sim_timer.start();
+          REQUIRE(loop.wait_for_idle(1000));
+          Clock::advance_ns(10'000'000U);
+          REQUIRE(
+              common_test::wait_until([&sim_slack] { return sim_slack.load(std::memory_order_acquire) != -1; }, 2s));
+          CHECK_EQ(sim_slack.load(std::memory_order_acquire), worker_initial);
+          sim_timer.stop();
+          loop.set_sim_lock(false);
+        }
+
+        loop.quit();
+        loop.wait_for_quit();
+      }
+
+      {
+        struct SelfPostChain final {
+          MessageLoop* loop{nullptr};
+          decltype(get_slack)& read_slack;
+          std::atomic<int64_t> first_slack{-1};
+          std::atomic<int64_t> last_slack{-1};
+          std::atomic<int> steps{0};
+
+          void post_next() {
+            loop->post_task([this] {
+              const int idx = steps.fetch_add(1, std::memory_order_acq_rel);
+
+              if (idx == 0) {
+                first_slack.store(read_slack(), std::memory_order_release);
+              }
+
+              if (idx + 1 < 128) {
+                post_next();
+              } else {
+                last_slack.store(read_slack(), std::memory_order_release);
+              }
+            });
+          }
+        };
+
+        SelfPostChain chain{nullptr, get_slack};
+        bool chain_done = false;
+        int64_t lf_initial = -1;
+
+        {
+          MessageLoop lockfree_loop(MessageLoop::kLockfreeType);
+          chain.loop = &lockfree_loop;
+          lockfree_loop.async_run();
+
+          lf_initial = lockfree_loop.invoke_task(get_slack).get();
+          REQUIRE_GT(lf_initial, 1);
+
+          REQUIRE(Timer::call_once(&lockfree_loop, 5, [&chain] { chain.post_next(); }));
+
+          chain_done =
+              common_test::wait_until([&chain] { return chain.last_slack.load(std::memory_order_acquire) != -1; }, 2s);
+          lockfree_loop.quit();
+          lockfree_loop.wait_for_quit();
+        }
+
+        REQUIRE(chain_done);
+        CHECK_EQ(chain.first_slack.load(std::memory_order_acquire), lf_initial);
+        CHECK_EQ(chain.last_slack.load(std::memory_order_acquire), lf_initial);
+      }
+
+      {
+        std::atomic<int64_t> run_slack{-1};
+        std::atomic<int64_t> after_unwind_slack{-1};
+        std::atomic<int64_t> target_slack{initial_slack};
+        std::atomic<bool> caught_expected{false};
+
+        std::thread runner([&get_slack, &set_slack, &run_slack, &after_unwind_slack, &target_slack, &caught_expected] {
+          int64_t expected = get_slack();
+
+          if constexpr (sizeof(uintptr_t) >= 8U) {
+            constexpr uint64_t kWideSlackNs = 5'000'000'000ULL;
+
+            if (set_slack(static_cast<uintptr_t>(kWideSlackNs)) == 0 &&
+                get_slack() == static_cast<int64_t>(kWideSlackNs)) {
+              expected = static_cast<int64_t>(kWideSlackNs);
+            }
+          }
+
+          target_slack.store(expected, std::memory_order_release);
+
+          MessageLoop loop;
+          std::atomic<int> fires{0};
+          Timer timer(&loop, 5, Timer::kInfinite, [&get_slack, &fires, &run_slack] {
+            const int64_t slack = get_slack();
+            run_slack.store(slack, std::memory_order_release);
+
+            if (slack == 1 || fires.fetch_add(1, std::memory_order_acq_rel) >= 5) {
+              throw std::runtime_error("timer slack unwind");
+            }
+          });
+          timer.start();
+
+          try {
+            loop.run();
+          } catch (const std::runtime_error& ex) {
+            caught_expected.store(std::string_view(ex.what()) == "timer slack unwind", std::memory_order_release);
+          }
+
+          timer.stop();
+          after_unwind_slack.store(get_slack(), std::memory_order_release);
+        });
+        runner.join();
+
+        CHECK(caught_expected.load(std::memory_order_acquire));
+        CHECK_EQ(run_slack.load(std::memory_order_acquire), 1);
+        CHECK_EQ(after_unwind_slack.load(std::memory_order_acquire), target_slack.load(std::memory_order_acquire));
+      }
+    }
+  }
+#endif
 }
 
 // NOLINTEND

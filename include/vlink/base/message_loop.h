@@ -685,10 +685,13 @@ class VLINK_EXPORT MessageLoop {
     uint64_t deadline_ns{0U};
     uint64_t clock_epoch{0U};
     TimerWaitKind kind{kTimerWaitNone};
+#if defined(__linux__)
+    bool high_precision{false};
+#endif
   };
 
   template <typename PredicateT>
-  void wait_for_work(std::unique_lock<std::mutex>& lock, const TimerWaitPlan& plan, PredicateT&& predicate);
+  bool wait_for_work(std::unique_lock<std::mutex>& lock, const TimerWaitPlan& plan, PredicateT&& predicate);
 
   [[nodiscard]] uint64_t sample_loop_nano_time(uint64_t& out_epoch, uint64_t* epoch_start_ns = nullptr) const noexcept;
 
