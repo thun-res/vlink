@@ -195,6 +195,7 @@ void WheelTimer::pause() {
 
 void WheelTimer::resume() {
   std::unique_lock lock(impl_->mtx);
+
   if (impl_->paused_flag.exchange(false, std::memory_order_acq_rel)) {
     impl_->tick_ns = Clock::sample_now_ns(impl_->clock_epoch);
   }

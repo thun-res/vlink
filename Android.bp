@@ -626,10 +626,21 @@ cc_library_static {
     },
 }
 
+cc_library_shared {
+    name: "libvlink_test_clock",
+    defaults: ["libvlink-defaults"],
+    srcs: ["test/base/clock_plugin.cc"],
+    local_include_dirs: ["include/vlink"],
+    shared_libs: ["libvlink"],
+}
+
 cc_binary {
     name: "vlink-test",
     defaults: ["libvlink-defaults"],
-    required: ["vlink-launcher"],
+    required: [
+        "vlink-launcher",
+        "libvlink_test_clock",
+    ],
     srcs: [
         "test/*.cc",
         "test/base/*.cc",
@@ -639,6 +650,7 @@ cc_binary {
         "test/transports/*.cc",
         "test/zerocopy/*.cc",
     ],
+    exclude_srcs: ["test/base/clock_plugin.cc"],
     local_include_dirs: [
         "include/vlink",
         "test",

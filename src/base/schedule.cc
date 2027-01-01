@@ -294,8 +294,8 @@ Schedule::Callback Schedule::make_wrapper(const Config& config, RetCallback&& ca
       const uint64_t now_ns = sample_schedule_time(steady_clock, cur_epoch);
       const uint64_t timeout_ms = static_cast<uint64_t>(config.schedule_timeout_ms) + config.delay_ms;
 
-      if (cur_epoch == submit_clock_epoch && now_ns > submit_time_ns &&
-          (now_ns - submit_time_ns) / 1'000'000ULL > timeout_ms) {
+      if VUNLIKELY (cur_epoch == submit_clock_epoch && now_ns > submit_time_ns &&
+                    (now_ns - submit_time_ns) / 1'000'000ULL > timeout_ms) {
         if (schedule_timeout_cb) {
           schedule_timeout_cb();
         }
@@ -335,8 +335,8 @@ Schedule::Callback Schedule::make_wrapper(const Config& config, RetCallback&& ca
         uint64_t exec_end_epoch = 0U;
         const uint64_t exec_end_ns = sample_schedule_time(steady_clock, exec_end_epoch);
 
-        if (exec_end_epoch == exec_start_epoch && exec_end_ns > exec_start_ns &&
-            (exec_end_ns - exec_start_ns) / 1'000'000ULL > config.execution_timeout_ms) {
+        if VUNLIKELY (exec_end_epoch == exec_start_epoch && exec_end_ns > exec_start_ns &&
+                      (exec_end_ns - exec_start_ns) / 1'000'000ULL > config.execution_timeout_ms) {
           if (execution_timeout_cb) {
             execution_timeout_cb();
           }

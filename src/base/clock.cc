@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -133,6 +134,16 @@ static ClockRuntimeState& clock_state() noexcept {
   alignas(ClockRuntimeState) static unsigned char storage[sizeof(ClockRuntimeState)];
   static auto* state = new (storage) ClockRuntimeState;
   return *state;
+}
+
+static std::shared_ptr<ClockPluginInterface> load_clock_plugin(const std::string& lib_name) {
+  try {
+    Plugin loader;
+    return loader.load<ClockPluginInterface>(lib_name, 1, 0);
+  } catch (const std::exception& e) {
+    VLOG_E("Clock: Failed to load plugin '", lib_name, "': ", e.what(), ".");
+    return nullptr;
+  }
 }
 
 static uint64_t raw_steady_ns() noexcept {
@@ -291,11 +302,20 @@ bool Clock::set_plugin(const std::shared_ptr<ClockPluginInterface>& plugin, std:
     return false;
   }
 
-  const auto start_ns = plugin->now_ns();
   auto& state = clock_state();
-  auto lock = state.lock_for_change();
-  state.publish(lock, kPlugin, start_ns, plugin);
-  return true;
+
+  for (;;) {
+    auto lock = state.lock_for_change();
+    const auto callback_epoch = state.callback_epoch;
+    lock.unlock();
+    const auto start_ns = plugin->now_ns();
+    lock.lock();
+
+    if (callback_epoch == state.callback_epoch) {
+      state.publish(lock, kPlugin, start_ns, plugin);
+      return true;
+    }
+  }
 }
 
 bool Clock::load_plugin(const std::string& lib_name, std::string_view config) {
@@ -303,11 +323,9 @@ bool Clock::load_plugin(const std::string& lib_name, std::string_view config) {
     return false;
   }
 
-  Plugin loader;
-  auto loaded = loader.load<ClockPluginInterface>(lib_name, 1, 0);
+  auto loaded = load_clock_plugin(lib_name);
 
   if VUNLIKELY (!loaded) {
-    VLOG_E("Clock: Failed to load plugin '", lib_name, "'.");
     return false;
   }
 
@@ -343,6 +361,10 @@ uint64_t Clock::system_now_ns() noexcept {
 
   if (state.mode.load(std::memory_order_relaxed) == kSim) {
     return eval_sim_now_locked(state, raw_steady_ns());
+  }
+
+  if VUNLIKELY (state.plugin && state.callback_owner != std::thread::id()) {
+    return epoch_start_ns_.load(std::memory_order_relaxed);
   }
 
   auto plugin = state.plugin;
@@ -395,7 +417,10 @@ uint64_t Clock::sample_now_ns(uint64_t& out_epoch, uint64_t* epoch_start_ns) noe
       *epoch_start_ns = epoch_start_ns_.load(std::memory_order_acquire);
     }
 
-    if VLIKELY (before == epoch_.load(std::memory_order_acquire) && !custom_active_.load(std::memory_order_acquire)) {
+    const bool active = custom_active_.load(std::memory_order_acquire);
+    const uint64_t after = epoch_.load(std::memory_order_acquire);
+
+    if VLIKELY (!active && before == after) {
       out_epoch = before;
       return ts;
     }
@@ -413,12 +438,16 @@ uint64_t Clock::sample_now_ns(uint64_t& out_epoch, uint64_t* epoch_start_ns) noe
 
     const Mode mode = state.mode.load(std::memory_order_relaxed);
 
-    if (mode == kSystem) {
+    if VUNLIKELY (mode == kSystem) {
       return raw_steady_ns();
     }
 
     if (mode == kSim) {
       return eval_sim_now_locked(state, raw_steady_ns());
+    }
+
+    if VUNLIKELY (state.callback_owner != std::thread::id()) {
+      return epoch_start_ns_.load(std::memory_order_relaxed);
     }
 
     auto plugin = state.plugin;
@@ -555,7 +584,7 @@ void Clock::ensure_initialized() noexcept {
   auto& state = clock_state();
   std::unique_lock lock(state.state_mtx);
 
-  if (initialized_.load(std::memory_order_relaxed) || loading_env_.load(std::memory_order_relaxed)) {
+  if (loading_env_.load(std::memory_order_acquire) || initialized_.load(std::memory_order_relaxed)) {
     return;
   }
 
@@ -605,8 +634,7 @@ void Clock::ensure_initialized() noexcept {
   lock.unlock();
 
   const std::string config_env = Utils::get_env("VLINK_CLOCK_CONFIG");
-  Plugin loader;
-  auto loaded = loader.load<ClockPluginInterface>(plugin_env, 1, 0);
+  auto loaded = load_clock_plugin(plugin_env);
 
   if (loaded && loaded->init(config_env)) {
     const auto initial_ns = loaded->now_ns();

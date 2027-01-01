@@ -320,7 +320,7 @@ class VLINK_EXPORT Clock final {
 
   template <typename PredicateT>
   static void wait_for_change(ConditionVariableAny& cv, std::unique_lock<std::mutex>& lock, uint64_t epoch,
-                              PredicateT&& predicate);
+                              PredicateT&& predicate, std::chrono::steady_clock::time_point physical_cap = kNoDeadline);
 
   static std::atomic_bool initialized_;
   static std::atomic_bool loading_env_;
@@ -439,11 +439,11 @@ inline bool Clock::wait_until_ns_capped(ConditionVariableAny& cv, std::unique_lo
 
 template <typename PredicateT>
 inline void Clock::wait_for_change(ConditionVariableAny& cv, std::unique_lock<std::mutex>& lock, uint64_t epoch,
-                                   PredicateT&& predicate) {
+                                   PredicateT&& predicate, std::chrono::steady_clock::time_point physical_cap) {
   const uint64_t seq = current_wake_seq();
 
   if (!predicate() && get_epoch() == epoch) {
-    wait_once(cv, lock, seq, kNoDeadline);
+    wait_once(cv, lock, seq, physical_cap);
   }
 }
 

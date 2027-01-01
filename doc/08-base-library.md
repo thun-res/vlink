@@ -1312,7 +1312,7 @@ vlink::Clock::set_rate(10.0);              // 切为 10 倍速快进
 vlink::Clock::resume();
 ```
 
-对接外部仿真器（Gazebo、Isaac Sim、CARLA 或硬件同步总线）时，继承 `vlink::ClockPluginInterface`（`base/clock_plugin_interface.h`），实现 `init(config)`、`now_ns()`、`is_paused()`、`get_rate()` 并在时间跳变、步进、变速或暂停切换后按顺序调用 `set_notify_callback()` 注入的 `notify(now_ns, jumped_back)`，回拨时传 `true`。使用 `VLINK_PLUGIN_DECLARE(MySimClock, 1, 0)` 导出后即可由 `VLINK_CLOCK_PLUGIN=my_sim_clock` 驱动已开启仿真计时的循环。
+对接外部仿真器（Gazebo、Isaac Sim、CARLA 或硬件同步总线）时，继承 `vlink::ClockPluginInterface`（`base/clock_plugin_interface.h`），实现 `init(config)`、`now_ns()`、`is_paused()`、`get_rate()` 并在时间跳变、步进、变速或暂停切换后按顺序调用 `set_notify_callback()` 注入的 `notify(now_ns, jumped_back)`，回拨时传 `true`。回拨写入和通知须与 `now_ns()` 读取互斥，避免读者在旧时间代次中看到新时间。使用 `VLINK_PLUGIN_DECLARE(MySimClock, 1, 0)` 导出后即可由 `VLINK_CLOCK_PLUGIN=my_sim_clock` 驱动已开启仿真计时的循环。
 
 ---
 

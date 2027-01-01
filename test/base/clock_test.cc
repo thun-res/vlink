@@ -89,7 +89,7 @@ class InMemoryTestClock final : public vlink::ClockPluginInterface {
   }
 
   bool init(std::string_view config) noexcept override {
-    if (config == "fail") {
+    if (config == "fail" || worker_.joinable()) {
       return false;
     }
 
@@ -115,7 +115,10 @@ class InMemoryTestClock final : public vlink::ClockPluginInterface {
     notify_ = std::move(callback);
   }
 
-  [[nodiscard]] uint64_t now_ns() const noexcept override { return now_.load(std::memory_order_acquire); }
+  [[nodiscard]] uint64_t now_ns() const noexcept override {
+    std::lock_guard lock(mtx_);
+    return now_.load(std::memory_order_acquire);
+  }
 
   [[nodiscard]] bool is_paused() const noexcept override { return paused_.load(std::memory_order_acquire); }
 
@@ -129,11 +132,11 @@ class InMemoryTestClock final : public vlink::ClockPluginInterface {
   }
 
   void step_to(uint64_t target_ns) {
+    std::lock_guard lock(mtx_);
     const uint64_t previous = now_.exchange(target_ns, std::memory_order_acq_rel);
-    auto cb = get_notify_callback();
 
-    if (cb) {
-      cb(target_ns, target_ns < previous);
+    if (notify_) {
+      notify_(target_ns, target_ns < previous);
     }
   }
 
@@ -142,7 +145,7 @@ class InMemoryTestClock final : public vlink::ClockPluginInterface {
   std::atomic_bool paused_{true};
   std::atomic<double> rate_{0.0};
   std::atomic_bool stop_{false};
-  std::mutex mtx_;
+  mutable std::mutex mtx_;
   NotifyCallback notify_;
   std::thread worker_;
 };
@@ -262,6 +265,19 @@ TEST_SUITE("base-Clock") {
   TEST_CASE("Timer, MessageLoop, call_once and Schedule follow sim clock from t=0 and across backward jumps") {
     ClockResetGuard reset_guard;
     Clock::use_sim_clock(0U, 1.0, true);
+
+    Timer detached(10U, Timer::kInfinite, []() {});
+
+    {
+      MessageLoop loop;
+      loop.set_sim_lock(true);
+      REQUIRE(detached.attach(&loop));
+      detached.start();
+    }
+
+    REQUIRE(detached.is_active());
+    detached.set_interval(5U);
+    CHECK_EQ(detached.get_invoke_count(), 0U);
 
     for (const auto loop_type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType, MessageLoop::kPriorityType}) {
       Clock::use_sim_clock(0U, 1.0, true);
@@ -416,6 +432,23 @@ TEST_SUITE("base-Clock") {
     CHECK(Clock::advance_ns(80'000'000ULL));
     CHECK(common_test::wait_until([&stage]() { return stage.load(std::memory_order_acquire) == 3; }, 1s));
 
+    Clock::use_sim_clock(std::numeric_limits<uint64_t>::max(), 1.0, true);
+    std::atomic<int> overflow{0};
+    Co::co_spawn(loop, run_steady_delay_coroutine(&loop, &overflow));
+    REQUIRE(loop.post_task_handle([]() {}).wait(1000));
+
+    MessageLoop physical;
+    REQUIRE(physical.async_run());
+    std::atomic<int> completed{0};
+    Co::co_spawn(physical, run_steady_delay_coroutine(&physical, &completed));
+    REQUIRE(common_test::wait_until([&completed]() { return completed.load() == 1; }, 1s));
+    CHECK_EQ(overflow.load(), 0);
+    Clock::use_sim_clock(0U, 1.0, true);
+    REQUIRE(Clock::advance_ns(15'000'000ULL));
+    CHECK(common_test::wait_until([&overflow]() { return overflow.load() == 1; }, 1s));
+    physical.quit();
+    physical.wait_for_quit();
+
     loop.quit();
     loop.wait_for_quit();
   }
@@ -462,10 +495,27 @@ TEST_SUITE("base-Clock") {
     });
     CHECK(common_test::wait_until([&replacement]() { return replacement->now_ns() != 0U; }, 1s));
     CHECK_EQ(install.wait_for(20ms), std::future_status::timeout);
+    replacement->step_to(101'000'000ULL);
     blocked.unlock();
     detach.get();
     REQUIRE(install.get());
-    REQUIRE(Clock::set_plugin(plugin));
+
+    uint64_t epoch = 0U;
+    uint64_t origin_ns = 0U;
+    CHECK_EQ(Clock::sample_now_ns(epoch, &origin_ns), 101'000'000ULL);
+    CHECK_EQ(origin_ns, 101'000'000ULL);
+
+    auto replacing = replacement->lock_callback();
+    const auto before_replace = Clock::get_epoch();
+    auto reinstall = std::async(std::launch::async, [&plugin]() { return Clock::set_plugin(plugin); });
+    CHECK(common_test::wait_until([before_replace]() { return Clock::get_epoch() != before_replace; }, 1s));
+    plugin->step_to(20'000'000ULL);
+    CHECK_EQ(Clock::now_ns(), 1'000'000ULL);
+    plugin->step_to(5'000'000ULL);
+    CHECK_EQ(Clock::system_now_ns(), 1'000'000ULL);
+    replacing.unlock();
+    REQUIRE(reinstall.get());
+    CHECK_EQ(Clock::now_ns(), 5'000'000ULL);
     const auto new_epoch = Clock::get_epoch();
     old_notify(0U, true);
     CHECK_EQ(Clock::get_epoch(), new_epoch);
@@ -476,6 +526,14 @@ TEST_SUITE("base-Clock") {
     CHECK_EQ(Clock::get_mode(), Clock::kPlugin);
     CHECK_FALSE(Clock::load_plugin("vlink_nonexistent_clock_plugin"));
     CHECK_EQ(Clock::get_mode(), Clock::kPlugin);
+
+#ifndef VLINK_LIBRARY_STATIC
+    CHECK_FALSE(Clock::load_plugin("vlink_test_clock", "invalid"));
+    REQUIRE(Clock::load_plugin("vlink_test_clock", "frozen"));
+    CHECK_EQ(Clock::now_ns(), 123'456'789ULL);
+    CHECK(Clock::is_paused());
+    CHECK_EQ(Clock::get_rate(), 0.0);
+#endif
 
     CHECK(Clock::set_plugin(std::make_shared<InMemoryTestClock>(), "worker"));
     std::atomic<int> dyn_fired{0};

@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <utility>
 
 #include "./base/cancellation.h"
@@ -61,6 +62,7 @@ struct Timer::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
   bool is_once_type{false};
   bool transfer_once{false};
   bool has_pending_callback{false};
+  std::optional<uint64_t> expected_epoch;
 
   CancellationToken cancellation_token;
   Timer::Callback callback{nullptr};
@@ -232,7 +234,7 @@ void Timer::set_interval(uint32_t interval_ms) {
       message_loop ? message_loop->sample_loop_nano_time(epoch, &origin_ns) : Clock::steady_now_ns();
 
   if VUNLIKELY (get_clock_epoch() != epoch) {
-    reanchor_clock(origin_ns, epoch);
+    reanchor_clock(message_loop ? origin_ns : now_ns, epoch);
   }
 
   const uint64_t start_ns = get_start_time();
@@ -299,6 +301,11 @@ void Timer::set_priority(uint16_t priority) { impl_->priority.store(priority, st
 
 bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
                       const CancellationToken& token) {
+  return post_once(message_loop, interval_ms, std::move(callback), priority, token, nullptr, 0U);
+}
+
+bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
+                      const CancellationToken& token, const uint64_t* start_ns, uint64_t epoch) {
   if VUNLIKELY (!callback) {
     VLOG_E("Timer: Callback is null for call_once.");
     return false;
@@ -320,6 +327,11 @@ bool Timer::post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&
   auto* timer = new (mem) Timer(interval_ms, 1, std::move(callback));
   timer->impl_->is_once_type = true;
   timer->impl_->cancellation_token = token;
+
+  if (start_ns) {
+    timer->reanchor_clock(*start_ns, epoch);
+    timer->impl_->expected_epoch = epoch;
+  }
 
   if (priority > 0) {
     timer->set_priority(priority);
@@ -484,9 +496,23 @@ void Timer::set_invoke_count(uint64_t invoke_count) const {
 
 uint64_t Timer::get_start_time() const { return impl_->start_time.load(std::memory_order_acquire); }
 
+void Timer::get_timing(uint32_t& interval, uint64_t& start_time, uint64_t& invoke_count) const {
+  interval = get_interval();
+  start_time = get_start_time();
+  invoke_count = get_invoke_count();
+}
+
 uint64_t Timer::get_clock_epoch() const { return impl_->clock_epoch.load(std::memory_order_acquire); }
 
 void Timer::reanchor_clock(uint64_t start_time, uint64_t clock_epoch, bool restart) {
+  if VUNLIKELY (impl_->expected_epoch) {
+    if (*impl_->expected_epoch != Clock::get_epoch()) {
+      impl_->interval.store(0U, std::memory_order_relaxed);
+    } else if (get_clock_epoch() == clock_epoch) {
+      return;
+    }
+  }
+
   if (restart) {
     impl_->start_time.store(start_time, std::memory_order_release);
     set_invoke_count(0U);

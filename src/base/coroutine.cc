@@ -206,7 +206,7 @@ class FutureWaitLoop final {
 
   struct WakeSchedule final {
     SteadyClock::time_point physical{SteadyClock::time_point::max()};
-    uint64_t logical_ns{std::numeric_limits<uint64_t>::max()};
+    uint64_t logical_ns{0U};
     uint64_t clock_epoch{0U};
     bool has_logical{false};
   };
@@ -252,6 +252,8 @@ class FutureWaitLoop final {
           signal_->cv.wait(lock, [this]() { return stopping_ || !pending_.empty(); });
         } else if (!wake.has_logical) {
           signal_->cv.wait_until(lock, wake.physical, ready);
+        } else if VUNLIKELY (wake.logical_ns == 0U) {
+          vlink::Clock::wait_for_change(signal_->cv, lock, wake.clock_epoch, ready, wake.physical);
         } else {
           (void)vlink::Clock::wait_until_ns_capped(signal_->cv, lock, wake.logical_ns, &wake.clock_epoch, ready,
                                                    wake.physical);
@@ -280,9 +282,11 @@ class FutureWaitLoop final {
     const auto now_phys = SteadyClock::now();
     uint64_t cur_epoch = 0U;
     const uint64_t now_log = prev_wake.has_logical ? vlink::Clock::sample_now_ns(cur_epoch) : 0U;
+    const auto logical_due = [now_log, epoch_changed = cur_epoch != prev_wake.clock_epoch](uint64_t deadline_ns) {
+      return epoch_changed || (deadline_ns != 0U && now_log >= deadline_ns);
+    };
     const bool clock_due =
-        now_phys >= prev_wake.physical ||
-        (prev_wake.has_logical && (now_log >= prev_wake.logical_ns || cur_epoch != prev_wake.clock_epoch));
+        now_phys >= prev_wake.physical || (prev_wake.has_logical && logical_due(prev_wake.logical_ns));
     const size_t begin = clock_due ? 0U : check_from;
 
     auto next = begin == 0U ? WakeSchedule{} : prev_wake;
@@ -298,9 +302,8 @@ class FutureWaitLoop final {
       }
 
       bool done = false;
-      const bool due = item.logical_deadline_ns != nullptr
-                           ? (*item.logical_deadline_ns <= now_log || cur_epoch != prev_wake.clock_epoch)
-                           : (item.physical_deadline <= now_phys);
+      const bool due = item.logical_deadline_ns != nullptr ? logical_due(*item.logical_deadline_ns)
+                                                           : item.physical_deadline <= now_phys;
 
       try {
         done = (due || (item.interruptible && i >= check_from)) && item.poll();
@@ -317,7 +320,12 @@ class FutureWaitLoop final {
       if (!done) {
         if (item.logical_deadline_ns != nullptr) {
           next.has_logical = true;
-          next.logical_ns = std::min(next.logical_ns, *item.logical_deadline_ns);
+
+          const auto deadline = *item.logical_deadline_ns;
+
+          if (next.logical_ns == 0U || (deadline != 0U && deadline < next.logical_ns)) {
+            next.logical_ns = deadline;
+          }
         } else {
           if (item.physical_deadline <= now_phys) {
             item.physical_deadline = now_phys + std::chrono::milliseconds(1);
@@ -555,7 +563,7 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
     const uint64_t start_ns = vlink::Clock::sample_now_ns(state->clock_epoch);
     const auto limit = std::numeric_limits<uint64_t>::max();
     state->delay_ns = static_cast<uint64_t>(ms_) * 1'000'000ULL;
-    state->deadline_ns = start_ns > limit - state->delay_ns ? limit : start_ns + state->delay_ns;
+    state->deadline_ns = start_ns > limit - state->delay_ns ? 0U : start_ns + state->delay_ns;
     logical_deadline = &state->deadline_ns;
   } else {
     physical_deadline = FutureWaitLoop::SteadyClock::now() + std::chrono::milliseconds(ms_);
@@ -583,10 +591,10 @@ void LoopAwaiter::await_suspend(std::coroutine_handle<> handle) {
           if VUNLIKELY (epoch != state->clock_epoch) {
             const auto limit = std::numeric_limits<uint64_t>::max();
             state->clock_epoch = epoch;
-            state->deadline_ns = origin_ns > limit - state->delay_ns ? limit : origin_ns + state->delay_ns;
+            state->deadline_ns = origin_ns > limit - state->delay_ns ? 0U : origin_ns + state->delay_ns;
           }
 
-          waiting = now_ns < state->deadline_ns;
+          waiting = state->deadline_ns == 0U || now_ns < state->deadline_ns;
         }
 
         if (waiting && !state->token.is_cancellation_requested()) {

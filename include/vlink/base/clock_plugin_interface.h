@@ -41,7 +41,7 @@
  * | ------------------------ | ---------------- | ------------------------------------------------ |
  * | @c VLINK_PLUGIN_REGISTER | inside the class | Injects @c get_plugin_id() (ID = demangled name) |
  * | @c VLINK_PLUGIN_DECLARE  | translation unit | Exposes ABI v1.0 create/destroy entry points     |
- * | @c init                  | host -> plugin   | Called once after construction with config text  |
+ * | @c init                  | host -> plugin   | Called on each installation with config text     |
  * | @c set_notify_callback   | host -> plugin   | Installs wakeup hook for discontinuous updates   |
  * | @c now_ns                | host -> plugin   | Returns logical timestamp in nanoseconds         |
  * | @c is_paused             | host -> plugin   | Reports whether automatic progression is halted  |
@@ -58,14 +58,25 @@
  *     std::lock_guard lock(mtx_);
  *     notify_ = std::move(cb);
  *   }
- *   uint64_t now_ns() const noexcept override { return current_ns_.load(std::memory_order_acquire); }
+ *   uint64_t now_ns() const noexcept override {
+ *     std::lock_guard lock(mtx_);
+ *     return current_ns_;
+ *   }
+ *   void step_to(uint64_t ns) {
+ *     std::lock_guard lock(mtx_);
+ *     const bool backward = ns < current_ns_;
+ *     current_ns_ = ns;
+ *     if (notify_) {
+ *       notify_(ns, backward);
+ *     }
+ *   }
  *   bool is_paused() const noexcept override { return paused_.load(std::memory_order_acquire); }
  *   double get_rate() const noexcept override { return 0.0; }
  *
  *  private:
- *   std::atomic<uint64_t> current_ns_{0U};
+ *   uint64_t current_ns_{0U};
  *   std::atomic_bool paused_{false};
- *   std::mutex mtx_;
+ *   mutable std::mutex mtx_;
  *   NotifyCallback notify_;
  * };
  * VLINK_PLUGIN_DECLARE(CustomSimClock, 1, 0)
@@ -90,10 +101,11 @@ namespace vlink {
  *
  * @details
  * All virtual hooks are @c noexcept across the plugin boundary.  @c now_ns(), @c is_paused() and
- * @c get_rate() may be called concurrently from arbitrary threads and must remain non-blocking.
+ * @c get_rate() may be called concurrently from arbitrary threads and must not wait for external I/O.
  * Whenever the plugin steps time, jumps backward, toggles pause state, or alters its progression
  * rate, it must invoke the @c NotifyCallback in update order after publishing the new time.
- * Report backward jumps explicitly so a subsequent advance cannot hide a reset from sleeping timers.
+ * Serialize backward updates and their notification with @c now_ns() so readers cannot observe
+ * the new time under the previous epoch. The host notification never reads the plugin clock.
  */
 class ClockPluginInterface {
   VLINK_PLUGIN_REGISTER(ClockPluginInterface)
@@ -113,7 +125,7 @@ class ClockPluginInterface {
   using NotifyCallback = Function<void(uint64_t now_ns, bool jumped_back)>;
 
   /**
-   * @brief Initialises the clock provider immediately after construction.
+   * @brief Initialises the provider before installation. Reject unsupported repeated initialisation.
    *
    * @param config  Configuration string from @c VLINK_CLOCK_CONFIG or @c Clock::load_plugin().
    * @return @c true on success; @c false rejects the plugin and preserves the previous clock.

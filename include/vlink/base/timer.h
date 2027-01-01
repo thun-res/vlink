@@ -302,6 +302,9 @@ class VLINK_EXPORT Timer final {
   static bool post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
                         const class CancellationToken& token);
 
+  static bool post_once(MessageLoop* message_loop, uint32_t interval_ms, Callback&& callback, uint16_t priority,
+                        const CancellationToken& token, const uint64_t* start_ns, uint64_t epoch);
+
   void run_callback();
 
   [[nodiscard]] bool try_begin_in_flight(bool skip_overlap);
@@ -326,6 +329,8 @@ class VLINK_EXPORT Timer final {
 
   uint64_t get_start_time() const;
 
+  void get_timing(uint32_t& interval, uint64_t& start_time, uint64_t& invoke_count) const;
+
   uint64_t get_clock_epoch() const;
 
   void reanchor_clock(uint64_t start_time, uint64_t clock_epoch, bool restart = true);
@@ -345,6 +350,7 @@ class VLINK_EXPORT Timer final {
   std::shared_ptr<std::atomic_bool> get_alive_flag() const;
 
   friend class MessageLoop;
+  friend class TriggerRecorder;
   friend struct TimerSlot;
   struct Impl;
   std::unique_ptr<Impl> impl_;

@@ -236,7 +236,7 @@ bool MessageLoop::Impl::timer_is_distant() const noexcept {
     return false;
   }
 
-  if (cached_wait.kind == kTimerWaitCeiling) {
+  if VUNLIKELY (cached_wait.kind == kTimerWaitCeiling) {
     return true;
   }
 
@@ -2094,6 +2094,8 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
   bool push_failed = false;
   bool timer_queued = false;
   bool has_current_time = false;
+  uint32_t interval = 0U;
+  uint64_t start_time = 0U;
   uint64_t processed_invoke_count = 0U;
   uint64_t current_time = 0U;
   uint64_t epoch_start_ns = 0U;
@@ -2134,22 +2136,17 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
       continue;           // LCOV_EXCL_LINE GCOVR_EXCL_LINE
     }
 
-    const uint64_t timer_generation = timer->get_generation();
-    const uint32_t interval = timer->get_interval();
-    const uint64_t interval_u64 = interval == 0 ? Timer::kMinInterval : static_cast<uint64_t>(interval) * 1000'000U;
-
     if (!has_current_time) {
       current_time = sample_loop_nano_time(plan.clock_epoch, &epoch_start_ns);
       has_current_time = true;
     }
 
-    if VUNLIKELY (timer->get_clock_epoch() != plan.clock_epoch) {
+    if VUNLIKELY (plan.clock_epoch != 0U && timer->get_clock_epoch() != plan.clock_epoch) {
       timer->reanchor_clock(epoch_start_ns, plan.clock_epoch);
     }
 
-    const uint64_t start_time = timer->get_start_time();
-
-    processed_invoke_count = timer->get_invoke_count();
+    timer->get_timing(interval, start_time, processed_invoke_count);
+    const uint64_t interval_u64 = interval == 0 ? Timer::kMinInterval : static_cast<uint64_t>(interval) * 1000'000U;
 
     if (current_time < start_time ||
         (interval != 0U && processed_invoke_count == 0U && current_time - start_time < interval_u64)) {
@@ -2176,6 +2173,7 @@ MessageLoop::TimerWaitPlan MessageLoop::process_timer_task(std::unique_lock<std:
       bool has_erase = false;
       bool capacity_blocked = false;
 
+      const uint64_t timer_generation = timer->get_generation();
       const bool transfer = timer->transfers_callback();
       const bool strict = timer->is_strict();
       const auto make_timer_task = [this, timer, timer_generation, transfer, strict]() -> Callback {
