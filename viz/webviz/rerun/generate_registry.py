@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 by Thun Lu. All rights reserved.
+# Copyright (C) 2027 by Thun Lu. All rights reserved.
 
 """Generate field descriptors from the installed Rerun SDK declarations."""
 

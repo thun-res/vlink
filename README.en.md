@@ -281,4 +281,4 @@ We welcome autonomous driving, embodied AI, robotics, and industry partners to c
 
 [Apache License 2.0](LICENSE) — free for commercial use.
 
-Copyright (C) 2026 Thun Lu. All rights reserved.
+Copyright (C) 2027 Thun Lu. All rights reserved.

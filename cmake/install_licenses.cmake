@@ -1,5 +1,5 @@
 #
-# Copyright (C) 2026 by Thun Lu. All rights reserved.
+# Copyright (C) 2027 by Thun Lu. All rights reserved.
 #
 
 set(VLINK_LICENSES_DIR ${INSTALL_CONFIG_DIR}/licenses)

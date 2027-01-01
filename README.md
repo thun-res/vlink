@@ -281,4 +281,4 @@ VLink 由 Thun Lu 维护，欢迎个人开发者与企业团队参与共建。�
 
 [Apache License 2.0](LICENSE) —— 可自由用于商业项目。
 
-Copyright (C) 2026 Thun Lu. All rights reserved.
+Copyright (C) 2027 Thun Lu. All rights reserved.
