@@ -42,6 +42,7 @@
 #include "./base/condition_variable.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./extension/bag_plugin_interface.h"
 #include "./private/bag_timer.h"
 #include "./private/unordered_dense.h"
 #include "./version.h"
@@ -248,9 +249,14 @@ struct VCAPWrapperFile final {
   int index{0};
   int64_t begin{0};
   int64_t end{0};
-  DenseMap<std::string, int> url_to_id_map;
-  DenseMap<int, std::string> id_to_url_map;
+  struct ChannelSpec final {
+    int id{0};
+    std::string url;
+    ActionType action_type{ActionType::kUnknownAction};
+  };
+
   DenseMap<int, ActionType> channel_action_map;
+  std::vector<ChannelSpec> channel_specs;
   bool has_idx_elapsed{false};
   bool has_idx_url{false};
   bool has_schema{false};
@@ -260,11 +266,7 @@ struct VCAPWrapperFile final {
   VCAPWrapperFile();
 };
 
-VCAPWrapperFile::VCAPWrapperFile() {
-  url_to_id_map.reserve(128);
-  id_to_url_map.reserve(128);
-  channel_action_map.reserve(128);
-}
+VCAPWrapperFile::VCAPWrapperFile() { channel_action_map.reserve(128); }
 
 // VCAPReader::Impl
 struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padding)
@@ -329,6 +331,19 @@ struct VCAPReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Padd
   bool cursor_need_advance{false};
   bool cursor_read_error{false};
   BagReader::Config cursor_config;
+  uint64_t cursor_table_gen{0U};
+  BagReader::PlaybackTable cursor_table;
+
+  static std::vector<BagReader::PlaybackUrlSpec> collect_url_specs(const VCAPWrapperFile& wrapper_file) {
+    std::vector<BagReader::PlaybackUrlSpec> specs;
+    specs.reserve(wrapper_file.channel_specs.size());
+
+    for (const auto& entry : wrapper_file.channel_specs) {
+      specs.emplace_back(BagReader::PlaybackUrlSpec{entry.id, &entry.url, entry.action_type});
+    }
+
+    return specs;
+  }
 };
 
 // VCAPReader
@@ -975,15 +990,13 @@ bool VCAPReader::do_read_next(Frame& out, bool& is_error) {
     auto& iter = impl_->cursor_iter.value();
     auto& iter_end = impl_->cursor_iter_end.value();
 
-    if (impl_->cursor_need_advance) {
-      if (iter != iter_end) {
-        iter++;
-      }
-
-      impl_->cursor_need_advance = false;
+    if VLIKELY (impl_->cursor_need_advance) {
+      ++iter;
     }
 
-    if (iter == iter_end) {
+    if VUNLIKELY (iter == iter_end) {
+      impl_->cursor_need_advance = false;
+
       if VUNLIKELY (impl_->cursor_read_error) {
         is_error = true;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         return false;     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1001,53 +1014,72 @@ bool VCAPReader::do_read_next(Frame& out, bool& is_error) {
       return false;
     }
 
-    const auto timestamp = static_cast<int64_t>(iter->message.logTime / 1000U) - impl_->total_start_timestamp_ms * 1000;
+    impl_->cursor_need_advance = true;
 
-    if (impl_->cursor_begin_us > 0 && timestamp < impl_->cursor_begin_us) {
-      iter++;    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-    }
+    const auto& message = iter->message;
+    const auto timestamp = static_cast<int64_t>(message.logTime / 1000U) - impl_->total_start_timestamp_ms * 1000;
 
-    if (impl_->cursor_end_us > 0 && timestamp > impl_->cursor_end_us) {
-      iter++;
+    if VUNLIKELY ((impl_->cursor_begin_us > 0 && timestamp < impl_->cursor_begin_us) ||
+                  (impl_->cursor_end_us > 0 && timestamp > impl_->cursor_end_us)) {
       continue;
     }
 
-    if VUNLIKELY (iter->message.dataSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+    if VUNLIKELY (message.dataSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
       // LCOV_EXCL_START GCOVR_EXCL_START
       CLOG_W("VCAPReader: Cursor message data size is too large to address, size = %" PRIu64 ".",
-             static_cast<uint64_t>(iter->message.dataSize));
-      iter++;
+             static_cast<uint64_t>(message.dataSize));
       continue;
     }
     // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-    if VUNLIKELY (!convert_playback_url(iter->channel->topic, out.url)) {
-      iter++;    // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    const uint64_t state_gen = playback_state_generation();
+
+    if VUNLIKELY (impl_->cursor_table_gen != state_gen) {
+      const auto& wrapper_file = impl_->file_list.at(impl_->cursor_file_index);
+      build_playback_table(Impl::collect_url_specs(wrapper_file), impl_->cursor_config.filter_urls,
+                           impl_->cursor_table);
+      impl_->cursor_table_gen = state_gen;
     }
 
-    ActionType action_type = ActionType::kUnknownAction;
-    auto& wrapper_file = impl_->file_list.at(impl_->cursor_file_index);
+    const auto* meta = impl_->cursor_table.find(static_cast<int>(message.channelId));
 
-    auto action_iter = wrapper_file.channel_action_map.find(iter->message.channelId);
+    if VLIKELY (meta != nullptr) {
+      if VUNLIKELY (!meta->passes_filter) {
+        continue;
+      }
 
-    if (action_iter != wrapper_file.channel_action_map.end()) {
-      action_type = action_iter->second;
+      out.url = meta->resolved_url();
+      out.ser_type = meta->ser_type;
+      out.schema_type = meta->schema_type;
+      out.action_type = meta->action_type;
+    } else {
+      // LCOV_EXCL_START GCOVR_EXCL_START
+      const auto& filter_urls = impl_->cursor_config.filter_urls;
+
+      if VUNLIKELY (!convert_playback_url(iter->channel->topic, out.url) ||
+                    (!filter_urls.empty() && filter_urls.count(out.url) == 0U)) {
+        continue;
+      }
+
+      ActionType action_type = ActionType::kUnknownAction;
+      const auto& wrapper_file = impl_->file_list.at(impl_->cursor_file_index);
+      auto action_iter = wrapper_file.channel_action_map.find(message.channelId);
+
+      if (action_iter != wrapper_file.channel_action_map.end()) {
+        action_type = action_iter->second;
+      }
+
+      out.ser_type.clear();
+      out.schema_type = SchemaType::kUnknown;
+      out.action_type = action_type;
+
+      fill_frame_meta(out);
+      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
-
-    const auto* data = reinterpret_cast<const uint8_t*>(iter->message.data);
-    const auto size = static_cast<size_t>(iter->message.dataSize);
 
     out.timestamp = timestamp;
-    out.ser_type.clear();
-    out.schema_type = SchemaType::kUnknown;
-    out.action_type = action_type;
-    out.data = Bytes::shallow_copy(data, size);
-
-    fill_frame_meta(out);
-
-    impl_->cursor_need_advance = true;
+    out.data =
+        Bytes::shallow_copy(reinterpret_cast<const uint8_t*>(message.data), static_cast<size_t>(message.dataSize));
 
     return true;
   }
@@ -1058,6 +1090,8 @@ bool VCAPReader::prepare_cursor_view(int file_index) {
   impl_->cursor_iter_end.reset();
   impl_->cursor_msg_view.reset();
   impl_->cursor_need_advance = false;
+  impl_->cursor_table.clear();
+  impl_->cursor_table_gen = 0U;
 
   if VUNLIKELY (file_index < 0 || file_index >= static_cast<int>(impl_->file_list.size())) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -1465,6 +1499,8 @@ bool VCAPReader::prepare_file(void* file) {
   }
 
   // read channel
+  const auto channels = reader->channels();
+
   {
     int channel = 0;
     std::string channel_str;
@@ -1635,9 +1671,6 @@ bool VCAPReader::prepare_file(void* file) {
 
       impl_->info.total_raw_size += url_meta.size;
 
-      wrapper_file->id_to_url_map.emplace(url_meta.index, url_meta.url);
-      wrapper_file->url_to_id_map.emplace(url_meta.url, url_meta.index);
-
       if (action_iter != channel_meta_data.metadata.end()) {
         url_meta.action_type = convert_action(action_iter->second);
         wrapper_file->channel_action_map.emplace(channel, url_meta.action_type);
@@ -1661,7 +1694,7 @@ bool VCAPReader::prepare_file(void* file) {
     wrapper_file->is_channel_broken = false;
 
     if (impl_->info.url_metas.empty()) {
-      for (const auto& [id, pchannel] : reader->channels()) {
+      for (const auto& [id, pchannel] : channels) {
         // LCOV_EXCL_START GCOVR_EXCL_START
         wrapper_file->is_channel_broken = true;
 
@@ -1690,9 +1723,6 @@ bool VCAPReader::prepare_file(void* file) {
           url_meta.count = channel_count_iter->second;
         }
 
-        wrapper_file->id_to_url_map.emplace(url_meta.index, url_meta.url);
-        wrapper_file->url_to_id_map.emplace(url_meta.url, url_meta.index);
-
         auto action_iter = pchannel->metadata.find("action");
 
         if (action_iter != pchannel->metadata.end()) {
@@ -1706,6 +1736,25 @@ bool VCAPReader::prepare_file(void* file) {
         impl_->info.url_metas.emplace_back(std::move(url_meta));  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
       }
     }
+  }
+
+  wrapper_file->channel_specs.clear();
+  wrapper_file->channel_specs.reserve(channels.size());
+
+  for (const auto& [channel_id, channel_ptr] : channels) {
+    if VUNLIKELY (!channel_ptr) {
+      continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+    ActionType action_type = ActionType::kUnknownAction;
+    const auto action_iter = wrapper_file->channel_action_map.find(static_cast<int>(channel_id));
+
+    if (action_iter != wrapper_file->channel_action_map.end()) {
+      action_type = action_iter->second;
+    }
+
+    wrapper_file->channel_specs.emplace_back(
+        VCAPWrapperFile::ChannelSpec{static_cast<int>(channel_id), channel_ptr->topic, action_type});
   }
 
   impl_->info.has_idx_elapsed = false;
@@ -2091,6 +2140,8 @@ void VCAPReader::close() {
   impl_->cursor_iter.reset();
   impl_->cursor_iter_end.reset();
   impl_->cursor_msg_view.reset();
+  impl_->cursor_table.clear();
+  impl_->cursor_table_gen = 0U;
 
   for (auto& wrapper_file : impl_->file_list) {
     wrapper_file.msg_view_begin.reset();
@@ -2276,8 +2327,6 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
     int64_t timestamp = 0;
     int64_t last_timestamp = 0;
     int64_t max_timestamp = -1;
-    const uint8_t* data = nullptr;
-    size_t size = 0;
 
     // process files
     for (int index = start_index; index < static_cast<int>(impl_->file_list.size()); ++index) {
@@ -2297,17 +2346,24 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
       // process datas
       const bool has_delay = config.force_delay != 0;
+      PlaybackSnapshot playback_snapshot;
+      PlaybackTable playback_table;
+      build_playback_table(Impl::collect_url_specs(wrapper_file), config.filter_urls, playback_table,
+                           &playback_snapshot);
+      const PlaybackMeta* last_meta = nullptr;
+
       Frame frame;
       auto iter = std::move(wrapper_file.msg_view_begin).value();    // NOLINT(bugprone-unchecked-optional-access)
       auto iter_end = std::move(wrapper_file.msg_view_end).value();  // NOLINT(bugprone-unchecked-optional-access)
 
-      for (; iter != iter_end; iter++) {
+      for (; iter != iter_end; ++iter) {
         if VUNLIKELY (read_failed()) {
           is_interrupted = true;
           break;
         }
 
-        timestamp = static_cast<int64_t>(iter->message.logTime / 1000U) - impl_->total_start_timestamp_ms * 1000;
+        const auto& message = iter->message;
+        timestamp = static_cast<int64_t>(message.logTime / 1000U) - impl_->total_start_timestamp_ms * 1000;
 
         if VUNLIKELY (last_timestamp > timestamp + 10'000U) {
           VLOG_W("VCAPReader: The vcap timestamp is incorrect.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2315,11 +2371,11 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
         last_timestamp = timestamp;
 
-        if (timestamp < begin_us) {
+        if VUNLIKELY (timestamp < begin_us) {
           continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        if (end_us > 0 && timestamp > end_us) {
+        if VUNLIKELY (end_us > 0 && timestamp > end_us) {
           if (impl_->stop_flag.load(std::memory_order_relaxed) || impl_->jump_flag.load(std::memory_order_relaxed) ||
               is_ready_to_quit()) {
             is_interrupted = true;
@@ -2329,17 +2385,32 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           continue;
         }
 
-        data = reinterpret_cast<const uint8_t*>(iter->message.data);
-
-        if VUNLIKELY (iter->message.dataSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        if VUNLIKELY (message.dataSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
           // LCOV_EXCL_START GCOVR_EXCL_START
           CLOG_W("VCAPReader: Message data size is too large to address, size = %" PRIu64 ".",
-                 static_cast<uint64_t>(iter->message.dataSize));
+                 static_cast<uint64_t>(message.dataSize));
           continue;
         }
         // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
-        size = static_cast<size_t>(iter->message.dataSize);
+        const auto* data = reinterpret_cast<const uint8_t*>(message.data);
+        const auto size = static_cast<size_t>(message.dataSize);
+
+        if VUNLIKELY (playback_state_generation() != playback_snapshot.generation) {
+          build_playback_table(Impl::collect_url_specs(wrapper_file), config.filter_urls, playback_table,
+                               &playback_snapshot);
+          last_meta = nullptr;
+        }
+
+        const int channel_id = static_cast<int>(message.channelId);
+        const auto* meta = playback_table.find(channel_id);
+        const auto passes_filter = [this, &meta, &iter, &config]() {
+          return meta ? meta->passes_filter : match_playback_url_filter(iter->channel->topic, config.filter_urls);
+        };
+
+        if VUNLIKELY (!passes_filter()) {
+          continue;
+        }
 
         int64_t played_us = 0;
         int64_t target_us = 0;
@@ -2357,6 +2428,7 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
         }
 
         if (delay_us > 0 || impl_->pause_flag.load(std::memory_order_relaxed)) {
+          playback_snapshot.release_callbacks();
           std::unique_lock lock(impl_->mtx);
           int64_t remain_us = 0;
 
@@ -2390,6 +2462,17 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           break;
         }
 
+        if VUNLIKELY (!playback_snapshot.callbacks_loaded && !refresh_playback_callbacks(playback_snapshot)) {
+          build_playback_table(Impl::collect_url_specs(wrapper_file), config.filter_urls, playback_table,
+                               &playback_snapshot);
+          last_meta = nullptr;
+          meta = playback_table.find(channel_id);
+
+          if VUNLIKELY (!passes_filter()) {
+            continue;
+          }
+        }
+
         if (has_delay) {
           std::lock_guard time_lock(impl_->time_mtx);
           impl_->paused_offset_us = 0.0;
@@ -2399,28 +2482,55 @@ void VCAPReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
         }
 
-        if (drive_clock) {
+        if VUNLIKELY (drive_clock) {
           sync_driven_clock_frame(impl_->total_start_timestamp_ms, timestamp);
         }
 
-        ActionType action_type = ActionType::kUnknownAction;
-
-        auto action_iter = wrapper_file.channel_action_map.find(iter->message.channelId);
-
-        if (action_iter != wrapper_file.channel_action_map.end()) {
-          action_type = action_iter->second;
-        }
-
-        frame.timestamp = timestamp;
-        frame.url = iter->channel->topic;
-        frame.ser_type.clear();
-        frame.schema_type = SchemaType::kUnknown;
-        frame.action_type = action_type;
-        frame.data = Bytes::shallow_copy(data, size);
-
         max_timestamp = std::max(max_timestamp, timestamp);
-        BagReader::process_output(frame);
+
+        if VLIKELY (meta != nullptr) {
+          if VUNLIKELY (!playback_snapshot.output_callback && !playback_snapshot.plugin_interface) {
+            continue;
+          }
+
+          if (meta != last_meta) {
+            frame.url = meta->raw_url;
+            frame.ser_type = meta->ser_type;
+            frame.schema_type = meta->schema_type;
+            last_meta = meta;
+          }
+
+          frame.timestamp = timestamp;
+          frame.action_type = meta->action_type;
+          frame.data = Bytes::shallow_copy(data, size);
+
+          if VLIKELY (playback_snapshot.output_callback) {
+            (*playback_snapshot.output_callback)(frame);
+          } else {
+            playback_snapshot.plugin_interface->on_read(frame);
+          }
+        } else {
+          // LCOV_EXCL_START GCOVR_EXCL_START
+          ActionType action_type = ActionType::kUnknownAction;
+          auto action_iter = wrapper_file.channel_action_map.find(channel_id);
+
+          if (action_iter != wrapper_file.channel_action_map.end()) {
+            action_type = action_iter->second;
+          }
+
+          frame.timestamp = timestamp;
+          frame.url = iter->channel->topic;
+          frame.ser_type.clear();
+          frame.schema_type = SchemaType::kUnknown;
+          frame.action_type = action_type;
+          frame.data = Bytes::shallow_copy(data, size);
+          last_meta = nullptr;
+          BagReader::process_output(frame);
+          // LCOV_EXCL_STOP GCOVR_EXCL_STOP
+        }
       }
+
+      playback_snapshot = {};
 
       if VUNLIKELY (read_failed()) {
         is_interrupted = true;

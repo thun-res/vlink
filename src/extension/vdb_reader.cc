@@ -41,6 +41,7 @@
 #include "./base/condition_variable.h"
 #include "./base/helpers.h"
 #include "./base/logger.h"
+#include "./extension/bag_plugin_interface.h"
 #include "./private/bag_timer.h"
 #include "./private/unordered_dense.h"
 #include "./version.h"
@@ -320,6 +321,19 @@ struct VDBReader::Impl final {  // NOLINT(clang-analyzer-optin.performance.Paddi
   int64_t cursor_begin_us{0};
   int64_t cursor_end_us{0};
   BagReader::Config cursor_config;
+  uint64_t cursor_table_gen{0U};
+  BagReader::PlaybackTable cursor_table;
+
+  static std::vector<BagReader::PlaybackUrlSpec> collect_url_specs(const VDBWrapperFile& wrapper_file) {
+    std::vector<BagReader::PlaybackUrlSpec> specs;
+    specs.reserve(wrapper_file.id_to_url_map.size());
+
+    for (const auto& [url_id, url] : wrapper_file.id_to_url_map) {
+      specs.emplace_back(BagReader::PlaybackUrlSpec{url_id, &url, ActionType::kUnknownAction});
+    }
+
+    return specs;
+  }
 #endif
 };
 
@@ -1484,6 +1498,8 @@ void VDBReader::on_end() {
 bool VDBReader::do_open_cursor(const Config& config) {
 #ifdef VLINK_ENABLE_SQLITE
   impl_->cursor_stmt.reset();
+  impl_->cursor_table.clear();
+  impl_->cursor_table_gen = 0U;
   impl_->cursor_config = config;
   impl_->cursor_begin_us = BagTimer::to_microseconds(config.begin_time);
   impl_->cursor_end_us = BagTimer::to_microseconds(config.end_time);
@@ -1512,39 +1528,29 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
 
     const int step = ::sqlite3_step(impl_->cursor_stmt.get());
 
-    if (step == SQLITE_ROW) {
+    if VLIKELY (step == SQLITE_ROW) {
       const int64_t timestamp = ::sqlite3_column_int64(impl_->cursor_stmt.get(), get_column(0));
-
       const int url_id = ::sqlite3_column_int(impl_->cursor_stmt.get(), get_column(1));
       auto& wrapper_file = impl_->file_list.at(impl_->cursor_file_index);
-      auto iter = wrapper_file.id_to_url_map.find(url_id);
+      const uint64_t state_gen = playback_state_generation();
 
-      if VUNLIKELY (iter == wrapper_file.id_to_url_map.end() || iter->second.empty()) {
-        continue;
+      if VUNLIKELY (impl_->cursor_table_gen != state_gen) {
+        build_playback_table(Impl::collect_url_specs(wrapper_file), impl_->cursor_config.filter_urls,
+                             impl_->cursor_table);
+        impl_->cursor_table_gen = state_gen;
       }
 
-      const auto& url = iter->second;
-      const auto& filter_urls = impl_->cursor_config.filter_urls;
+      const auto* meta = impl_->cursor_table.find(url_id);
 
-      if VLIKELY (filter_urls.empty()) {
-        if VUNLIKELY (!convert_playback_url(url, out.url)) {
-          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-      } else {
-        std::string output_url;
-
-        if (!convert_playback_url(url, output_url) || filter_urls.count(output_url) == 0U) {
-          continue;
-        }
-
-        out.url = std::move(output_url);
+      if VUNLIKELY (meta == nullptr || !meta->passes_filter) {
+        continue;
       }
 
       std::string_view action_str;
       const auto* action_ptr =
           reinterpret_cast<const char*>(::sqlite3_column_text(impl_->cursor_stmt.get(), get_column(2)));
 
-      if (action_ptr != nullptr) {
+      if VLIKELY (action_ptr != nullptr) {
         action_str = std::string_view(
             action_ptr, static_cast<size_t>(::sqlite3_column_bytes(impl_->cursor_stmt.get(), get_column(2))));
       }
@@ -1553,8 +1559,9 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
       const int size = ::sqlite3_column_bytes(impl_->cursor_stmt.get(), get_column(3));
 
       out.timestamp = timestamp;
-      out.ser_type.clear();
-      out.schema_type = SchemaType::kUnknown;
+      out.url = meta->resolved_url();
+      out.ser_type = meta->ser_type;
+      out.schema_type = meta->schema_type;
       out.action_type = convert_action(action_str);
 
       if VUNLIKELY (impl_->enable_compress && Bytes::is_compress_data(data, size)) {
@@ -1568,8 +1575,6 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
       } else {
         out.data = Bytes::shallow_copy(data, size);
       }
-
-      fill_frame_meta(out);
 
       return true;
     } else if (step == SQLITE_DONE) {
@@ -1601,6 +1606,8 @@ bool VDBReader::do_read_next(Frame& out, bool& is_error) {
 bool VDBReader::prepare_cursor_stmt(int file_index) {
 #ifdef VLINK_ENABLE_SQLITE
   impl_->cursor_stmt.reset();
+  impl_->cursor_table.clear();
+  impl_->cursor_table_gen = 0U;
 
   if VUNLIKELY (file_index < 0 || file_index >= static_cast<int>(impl_->file_list.size())) {
     return false;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
@@ -2482,6 +2489,8 @@ bool VDBReader::open(const std::string& path) {
 void VDBReader::close() {
 #ifdef VLINK_ENABLE_SQLITE
   impl_->cursor_stmt.reset();
+  impl_->cursor_table.clear();
+  impl_->cursor_table_gen = 0U;
 
   for (auto& wrapper_file : impl_->file_list) {
     if (wrapper_file.stmt) {
@@ -2704,6 +2713,12 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
       // process datas
       const bool has_delay = config.force_delay != 0;
+      const auto url_specs = Impl::collect_url_specs(wrapper_file);
+      PlaybackSnapshot playback_snapshot;
+      PlaybackTable playback_table;
+      build_playback_table(url_specs, config.filter_urls, playback_table, &playback_snapshot);
+      const PlaybackMeta* last_meta = nullptr;
+
       Frame frame;
       int step_ret = SQLITE_DONE;
       bool reached_end_time = false;
@@ -2718,11 +2733,11 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
 
         last_timestamp = timestamp;
 
-        if (timestamp < begin_us) {
+        if VUNLIKELY (timestamp < begin_us) {
           continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
-        if (end_us > 0 && timestamp > end_us) {
+        if VUNLIKELY (end_us > 0 && timestamp > end_us) {
           is_interrupted = impl_->stop_flag.load(std::memory_order_relaxed) ||
                            impl_->jump_flag.load(std::memory_order_relaxed) || is_ready_to_quit();
 
@@ -2734,21 +2749,15 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           continue;
         }
 
+        if VUNLIKELY (playback_state_generation() != playback_snapshot.generation) {
+          build_playback_table(url_specs, config.filter_urls, playback_table, &playback_snapshot);
+          last_meta = nullptr;
+        }
+
         url_id = ::sqlite3_column_int(wrapper_file.stmt, get_column(1));
+        const auto* meta = playback_table.find(url_id);
 
-        auto iter = wrapper_file.id_to_url_map.find(url_id);
-
-        if VUNLIKELY (iter == wrapper_file.id_to_url_map.end()) {
-          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        const auto& url = iter->second;
-
-        if VUNLIKELY (url.empty()) {
-          continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        if VUNLIKELY (!match_playback_url_filter(url, config.filter_urls)) {
+        if VUNLIKELY (meta == nullptr || !meta->passes_filter) {
           continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
         }
 
@@ -2761,7 +2770,7 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
         std::string_view action_str;
         const auto* action_ptr = reinterpret_cast<const char*>(::sqlite3_column_text(wrapper_file.stmt, get_column(2)));
 
-        if (action_ptr != nullptr) {
+        if VLIKELY (action_ptr != nullptr) {
           action_str = std::string_view(action_ptr,
                                         static_cast<size_t>(::sqlite3_column_bytes(wrapper_file.stmt, get_column(2))));
         }
@@ -2773,14 +2782,14 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           decompressed_data = Bytes::uncompress_data(data, size, false);
 
           if VUNLIKELY (decompressed_data.empty()) {
-            CLOG_W("VDBReader: Failed to decompress frame for url=%s.", url.c_str());
+            CLOG_W("VDBReader: Failed to decompress frame for url=%s.", meta->raw_url.c_str());
             set_read_fail(true);
             is_interrupted = true;
             break;
           }
 
           data = decompressed_data.data();
-          size = decompressed_data.size();
+          size = static_cast<int>(decompressed_data.size());
         }
 
         int64_t played_us = 0;
@@ -2799,6 +2808,7 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
         }
 
         if (delay_us > 0 || impl_->pause_flag.load(std::memory_order_relaxed)) {
+          playback_snapshot.release_callbacks();
           std::unique_lock lock(impl_->mtx);
           int64_t remain_us = 0;
 
@@ -2832,6 +2842,17 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           break;
         }
 
+        if VUNLIKELY (playback_state_generation() != playback_snapshot.generation ||
+                      (!playback_snapshot.callbacks_loaded && !refresh_playback_callbacks(playback_snapshot))) {
+          build_playback_table(url_specs, config.filter_urls, playback_table, &playback_snapshot);
+          last_meta = nullptr;
+          meta = playback_table.find(url_id);
+
+          if VUNLIKELY (meta == nullptr || !meta->passes_filter) {
+            continue;
+          }
+        }
+
         if (has_delay) {
           std::lock_guard time_lock(impl_->time_mtx);
           impl_->paused_offset_us = 0.0;
@@ -2841,20 +2862,35 @@ void VDBReader::read(uint64_t play_id, int64_t begin_time, double rate) {
           impl_->real_elapsed.store(timestamp, std::memory_order_relaxed);
         }
 
-        if (drive_clock) {
+        if VUNLIKELY (drive_clock) {
           sync_driven_clock_frame(impl_->total_start_timestamp_ms, timestamp);
         }
 
+        max_timestamp = std::max(max_timestamp, timestamp);
+
+        if VUNLIKELY (!playback_snapshot.output_callback && !playback_snapshot.plugin_interface) {
+          continue;
+        }
+
+        if (meta != last_meta) {
+          frame.url = meta->raw_url;
+          frame.ser_type = meta->ser_type;
+          frame.schema_type = meta->schema_type;
+          last_meta = meta;
+        }
+
         frame.timestamp = timestamp;
-        frame.url = url;
-        frame.ser_type.clear();
-        frame.schema_type = SchemaType::kUnknown;
         frame.action_type = convert_action(action_str);
         frame.data = Bytes::shallow_copy(data, size);
 
-        max_timestamp = std::max(max_timestamp, timestamp);
-        BagReader::process_output(frame);
+        if VLIKELY (playback_snapshot.output_callback) {
+          (*playback_snapshot.output_callback)(frame);
+        } else {
+          playback_snapshot.plugin_interface->on_read(frame);
+        }
       }
+
+      playback_snapshot = {};
 
       if VUNLIKELY (!is_interrupted && !reached_end_time && step_ret != SQLITE_DONE) {
         const bool interrupted_by_control =

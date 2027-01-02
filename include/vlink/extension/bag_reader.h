@@ -628,7 +628,63 @@ class VLINK_EXPORT BagReader : public MessageLoop {
   void sync_driven_clock_status(Status status) noexcept;
 
  private:
+  friend class VDBReader;
+  friend class VCAPReader;
+
   struct PlaybackRules;
+
+  struct PlaybackMeta final {
+    std::string raw_url;
+    std::string playback_url;
+    std::string ser_type;
+    SchemaType schema_type{SchemaType::kUnknown};
+    ActionType action_type{ActionType::kUnknownAction};
+    bool remapped{false};
+    bool passes_filter{true};
+    bool valid{false};
+
+    [[nodiscard]] const std::string& resolved_url() const noexcept { return remapped ? playback_url : raw_url; }
+  };
+
+  struct PlaybackUrlSpec final {
+    int id{0};
+    const std::string* url{nullptr};
+    ActionType action_type{ActionType::kUnknownAction};
+  };
+
+  struct PlaybackSnapshot final {
+    uint64_t generation{0U};
+    std::shared_ptr<BagPluginInterface> plugin_interface;
+    std::shared_ptr<OutputCallback> output_callback;
+    bool callbacks_loaded{false};
+
+    void release_callbacks() noexcept {
+      plugin_interface = nullptr;
+      output_callback = nullptr;
+      callbacks_loaded = false;
+    }
+  };
+
+  struct PlaybackTable final {
+    static constexpr int kMaxFlatIndex = 65536;
+
+    std::vector<PlaybackMeta> flat;
+    std::unordered_map<int, PlaybackMeta> overflow;
+
+    void clear() noexcept;
+
+    void emplace(int id, PlaybackMeta&& meta);
+
+    [[nodiscard]] const PlaybackMeta* find(int id) const noexcept;
+  };
+
+  [[nodiscard]] uint64_t playback_state_generation() const noexcept;
+
+  [[nodiscard]] bool refresh_playback_callbacks(PlaybackSnapshot& snapshot) const;
+
+  void build_playback_table(const std::vector<PlaybackUrlSpec>& specs,
+                            const std::unordered_set<std::string>& filter_urls, PlaybackTable& table,
+                            PlaybackSnapshot* snapshot = nullptr) const;
 
   void do_detach_plugin(bool flush);
 

@@ -967,10 +967,34 @@ void verify_real_reader_plugin_rebind_updates_metadata(const char* suffix) {
   CHECK_EQ(frames.front().url, "dds://coverage/event_remapped");
   CHECK_EQ(frames.front().payload, "event-payload");
 
+  REQUIRE(reader->open_cursor(remapped_filter));
+  reader->clear_bag_interface();
+  Frame filtered;
+  CHECK_FALSE(reader->read_next(filtered));
+  CHECK(reader->eof());
+  CHECK_FALSE(reader->fail());
+  reader->bind_bag_interface(plugin);
+
   std::string emitted;
   reader->register_output_callback([&](const Frame& frame) { emitted = frame.url; });
+  reader->register_ready_callback([&]() { reader->clear_bag_interface(); });
+  remapped_filter.force_delay = 0;
+  remapped_filter.auto_quit = true;
+  REQUIRE(reader->async_run());
+  reader->play(remapped_filter);
+  REQUIRE(reader->wait_for_quit(3000));
+  CHECK_FALSE(reader->fail());
+  CHECK(emitted.empty());
+
+  reader->bind_bag_interface(plugin);
+  auto nested = std::make_shared<CoverageReaderPlugin>();
+  StubBagReader other;
   plugin->on_flush = [] { throw std::runtime_error("flush failed"); };
   CHECK_THROWS_WITH_AS(reader->clear_bag_interface(), "flush failed", std::runtime_error);
+  CHECK_THROWS_WITH_AS(reader->bind_bag_interface(nested), "flush failed", std::runtime_error);
+  other.bind_bag_interface(nested);
+  CHECK_THROWS_AS(other.bind_bag_interface(plugin), std::runtime_error);
+  other.clear_bag_interface();
   plugin->on_flush = nullptr;
 
   const auto event = read_frame(1, "dds://coverage/event", ActionType::kPublish, {});
@@ -983,7 +1007,6 @@ void verify_real_reader_plugin_rebind_updates_metadata(const char* suffix) {
   CHECK_EQ(reader->get_ser_type("dds://coverage/field"), "");
   CHECK_EQ(reader->get_info().url_metas.size(), 2u);
 
-  auto nested = std::make_shared<CoverageReaderPlugin>();
   plugin->on_flush = [&] { reader->bind_bag_interface(nested); };
   reader->clear_bag_interface();
   plugin->on_flush = nullptr;
@@ -3536,6 +3559,116 @@ TEST_SUITE("extension-BagReader") {
     }
   }
 #endif
+
+  TEST_CASE("playback snapshot refreshes on mid-play callback swap and handles multi-topic playback and cursor") {
+    for (const auto* suffix : common_test::kBagSuffixes) {
+      ScopedBagPath bag(suffix);
+      BagWriter::Config write_cfg;
+      write_cfg.sync_mode = true;
+      write_cfg.compress = BagWriter::kCompressAuto;
+
+      auto writer = BagWriter::create(bag.path.string(), write_cfg);
+      REQUIRE(writer != nullptr);
+
+      constexpr int kTopics = 160;
+      constexpr int kRepeatsPerTopic = 2;
+      constexpr int kTotalFrames = kTopics * kRepeatsPerTopic;
+      const std::string large_body(512U * 1024U, 'Z');
+
+      for (int i = 0; i < kTotalFrames; ++i) {
+        const int topic_idx = i / kRepeatsPerTopic;
+        const std::string url = "dds://read_opt/topic_" + std::to_string(topic_idx);
+        const std::string payload = (i == 20 || i == 180) ? large_body : ("payload-" + std::to_string(i));
+        REQUIRE_EQ(writer->push(bag_frame(static_cast<int64_t>(i) * 1000, url, "demo.ReadOpt", SchemaType::kProtobuf,
+                                          ActionType::kPublish, payload)),
+                   static_cast<int64_t>(i) * 1000);
+      }
+
+      writer->close();
+      REQUIRE_FALSE(writer->fail());
+      writer.reset();
+
+      const auto check_frame = [&large_body](const Frame& frame, int index) {
+        CHECK_EQ(frame.url, "dds://read_opt/topic_" + std::to_string(index / kRepeatsPerTopic));
+        CHECK_EQ(frame.timestamp, static_cast<int64_t>(index) * 1000);
+        CHECK_EQ(frame.ser_type, "demo.ReadOpt");
+        CHECK_EQ(frame.schema_type, SchemaType::kProtobuf);
+        CHECK_EQ(frame.action_type, ActionType::kPublish);
+
+        if (index == 20 || index == 180) {
+          CHECK_EQ(frame.data.to_string_view(), large_body);
+        } else {
+          CHECK_EQ(frame.data.to_string_view(), "payload-" + std::to_string(index));
+        }
+      };
+
+      int played = 0;
+      auto reader = BagReader::create(bag.path.string());
+      REQUIRE(reader != nullptr);
+      REQUIRE(reader->open_cursor());
+      Frame cursor_frame;
+      int cursor_count = 0;
+
+      while (reader->read_next(cursor_frame)) {
+        check_frame(cursor_frame, cursor_count++);
+      }
+
+      CHECK_EQ(cursor_count, kTotalFrames);
+      CHECK(reader->eof());
+      CHECK_FALSE(reader->fail());
+
+      reader->register_output_callback([&](const Frame& frame) {
+        CHECK_EQ(played, 0);
+        check_frame(frame, played++);
+        reader->register_output_callback([&](const Frame& next_frame) { check_frame(next_frame, played++); });
+      });
+
+      REQUIRE(reader->async_run());
+      BagReader::Config play_cfg;
+      play_cfg.force_delay = 0;
+      play_cfg.auto_quit = true;
+      reader->play(play_cfg);
+      REQUIRE(reader->wait_for_quit(5000));
+      CHECK_FALSE(reader->fail());
+      CHECK_EQ(played, kTotalFrames);
+
+      for (bool pause : {true, false}) {
+        std::atomic<bool> first_frame{false};
+        auto wait_reader = BagReader::create(bag.path.string());
+        REQUIRE(wait_reader != nullptr);
+
+        auto sentinel = std::make_shared<int>(42);
+        std::weak_ptr<int> weak_sentinel = sentinel;
+        wait_reader->register_output_callback([&, captured = std::move(sentinel)](const Frame&) {
+          (void)captured;
+
+          if (pause) {
+            wait_reader->pause();
+          } else {
+            first_frame.store(true, std::memory_order_release);
+          }
+        });
+
+        REQUIRE(wait_reader->async_run());
+        BagReader::Config wait_cfg;
+        wait_cfg.force_delay = pause ? 1 : -1;
+        wait_cfg.rate = 0.0001;
+        wait_reader->play(wait_cfg);
+
+        REQUIRE(common_test::wait_until(
+            [&] {
+              return pause ? wait_reader->get_status() == BagReader::kPaused
+                           : first_frame.load(std::memory_order_acquire);
+            },
+            3s));
+        wait_reader->register_output_callback({});
+        CHECK(common_test::wait_until([&] { return weak_sentinel.expired(); }, 2s));
+        wait_reader->stop();
+        REQUIRE(wait_reader->quit());
+        REQUIRE(wait_reader->wait_for_quit(5000));
+      }
+    }
+  }
 }
 
 // NOLINTEND
