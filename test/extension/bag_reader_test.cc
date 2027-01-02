@@ -2582,29 +2582,16 @@ TEST_SUITE("extension-BagReader") {
     CHECK_FALSE(static_cast<bool>(reader >> frame));
   }
 
-  TEST_CASE("output callback is invoked by process_output") {
+  TEST_CASE("process_output accepts frames before and after callback registration") {
     StubBagReader reader;
-    std::atomic_bool called{false};
+    Frame frame = read_frame(0, "dds://test", ActionType::kPublish, {});
+    reader.process_output(frame);
+
     std::string received_url;
-
-    reader.register_output_callback([&](const Frame& frame) {
-      called = true;
-      received_url = frame.url;
-    });
-
-    Bytes data;
-    Frame frame = read_frame(100, "dds://test", ActionType::kPublish, data);
+    reader.register_output_callback([&](const Frame& output) { received_url = output.url; });
+    frame.timestamp = 100;
     reader.process_output(frame);
-
-    CHECK(called.load());
     CHECK_EQ(received_url, "dds://test");
-  }
-
-  TEST_CASE("process_output without callback does not crash") {
-    StubBagReader reader;
-    Bytes data;
-    Frame frame = read_frame(0, "dds://test", ActionType::kPublish, data);
-    reader.process_output(frame);
   }
 
   TEST_CASE("process_output populates frame ser_type/schema_type from reader metadata") {
@@ -2976,7 +2963,7 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(result.get(), 1);
   }
 
-  TEST_CASE("convert_action maps known tokens to action types") {
+  TEST_CASE("convert_action maps known tokens and rejects unknown ones") {
     CHECK_EQ(StubBagReader::convert_action("Pub"), ActionType::kPublish);
     CHECK_EQ(StubBagReader::convert_action("Sub"), ActionType::kSubscribe);
     CHECK_EQ(StubBagReader::convert_action("C/Req"), ActionType::kClientRequest);
@@ -2985,9 +2972,6 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(StubBagReader::convert_action("S/Resp"), ActionType::kServerResponse);
     CHECK_EQ(StubBagReader::convert_action("Set"), ActionType::kSet);
     CHECK_EQ(StubBagReader::convert_action("Get"), ActionType::kGet);
-  }
-
-  TEST_CASE("convert_action returns kUnknownAction for unknown tokens") {
     CHECK_EQ(StubBagReader::convert_action("XYZ"), ActionType::kUnknownAction);
     CHECK_EQ(StubBagReader::convert_action(""), ActionType::kUnknownAction);
     CHECK_EQ(StubBagReader::convert_action("Unknown"), ActionType::kUnknownAction);
@@ -3415,41 +3399,40 @@ TEST_SUITE("extension-BagReader") {
   }
 
   TEST_CASE("quitting or failing during the final plugin flush reports interrupted playback") {
-    bool fail_output = false;
-    SUBCASE("quit") { fail_output = false; }
-    SUBCASE("output failure") { fail_output = true; }
-
     for (const char* suffix : common_test::kBagSuffixes) {
       ScopedBagPath bag(suffix);
       write_roundtrip_bag(bag.path);
 
-      bool interrupted = false;
-      auto plugin = std::make_shared<ReorderReadPlugin>(60'000);
-      auto reader = BagReader::create(Helpers::path_to_string(bag.path));
-      REQUIRE(reader != nullptr);
-      reader->bind_bag_interface(plugin);
-      reader->register_output_callback([&](const Frame&) {
-        CHECK_EQ(plugin->flush_count(), 1);
+      for (bool fail_output : {false, true}) {
+        CAPTURE(fail_output);
+        bool interrupted = false;
+        auto plugin = std::make_shared<ReorderReadPlugin>(60'000);
+        auto reader = BagReader::create(Helpers::path_to_string(bag.path));
+        REQUIRE(reader != nullptr);
+        reader->bind_bag_interface(plugin);
+        reader->register_output_callback([&](const Frame&) {
+          CHECK_EQ(plugin->flush_count(), 1);
 
-        if (fail_output) {
-          throw std::runtime_error("output failed");
-        }
+          if (fail_output) {
+            throw std::runtime_error("output failed");
+          }
 
-        CHECK(reader->quit());
-      });
-      reader->register_finish_callback([&](bool value) { interrupted = value; });
-      REQUIRE(reader->async_run());
+          CHECK(reader->quit());
+        });
+        reader->register_finish_callback([&](bool value) { interrupted = value; });
+        REQUIRE(reader->async_run());
 
-      BagReader::Config config;
-      config.filter_urls.emplace("dds://coverage/event");
-      config.force_delay = 0;
-      config.auto_quit = true;
-      reader->play(config);
+        BagReader::Config config;
+        config.filter_urls.emplace("dds://coverage/event");
+        config.force_delay = 0;
+        config.auto_quit = true;
+        reader->play(config);
 
-      REQUIRE(reader->wait_for_quit(3000));
-      CHECK(interrupted);
-      CHECK_EQ(reader->fail(), fail_output);
-      CHECK_EQ(reader->get_status(), BagReader::kStopped);
+        REQUIRE(reader->wait_for_quit(3000));
+        CHECK(interrupted);
+        CHECK_EQ(reader->fail(), fail_output);
+        CHECK_EQ(reader->get_status(), BagReader::kStopped);
+      }
     }
   }
 

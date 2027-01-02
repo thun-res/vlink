@@ -1755,14 +1755,10 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(StubBagWriter::convert_action(ActionType::kUnknownAction), "Unknown");
   }
 
-  TEST_CASE("create returns nullptr for unsupported file extension") {
-    auto writer = BagWriter::create((std::filesystem::path(Utils::get_tmp_dir()) / "unsupported.xyz").string());
-    CHECK_EQ(writer, nullptr);
-  }
-
-  TEST_CASE("filter_get returns nullptr for unsupported file extension") {
-    auto writer = BagWriter::filter_get((std::filesystem::path(Utils::get_tmp_dir()) / "unsupported.xyz").string());
-    CHECK_EQ(writer, nullptr);
+  TEST_CASE("create and filter_get reject unsupported file extensions") {
+    const auto path = (std::filesystem::path(Utils::get_tmp_dir()) / "unsupported.xyz").string();
+    CHECK_EQ(BagWriter::create(path), nullptr);
+    CHECK_EQ(BagWriter::filter_get(path), nullptr);
   }
 
   TEST_CASE("filter_get reuses live writers and recreates them after expiry") {
@@ -2397,16 +2393,10 @@ TEST_SUITE("extension-BagWriter") {
     const auto resp_schema = writer_schema_data("demo.Resp", SchemaType::kProtobuf, "resp schema");
 
     writer->register_schema_callback([&](const std::string& ser_type, SchemaType) -> SchemaData {
-      if (ser_type == "demo.Steady") {
-        return steady_schema;
-      }
-
-      if (ser_type == "demo.Req") {
-        return req_schema;
-      }
-
-      if (ser_type == "demo.Resp") {
-        return resp_schema;
+      for (const auto* schema : {&steady_schema, &req_schema, &resp_schema}) {
+        if (ser_type == schema->name) {
+          return *schema;
+        }
       }
 
       return SchemaData{};
@@ -2438,22 +2428,12 @@ TEST_SUITE("extension-BagWriter") {
     const auto schemas = reader->detect_schema();
     REQUIRE_EQ(schemas.size(), 4U);
 
-    bool saw_steady = false;
-    bool saw_req = false;
-    bool saw_resp = false;
-    bool saw_late_a = false;
-
-    for (const auto& item : schemas) {
-      saw_steady = saw_steady || (item.name == "demo.Steady" && item.data == steady_schema.data);
-      saw_req = saw_req || (item.name == "demo.Req" && item.data == req_schema.data);
-      saw_resp = saw_resp || (item.name == "demo.Resp" && item.data == resp_schema.data);
-      saw_late_a = saw_late_a || (item.name == "demo.LateA" && item.data == late_a_schema.data);
+    for (const auto* expected : {&steady_schema, &req_schema, &resp_schema, &late_a_schema}) {
+      CAPTURE(expected->name);
+      CHECK(std::any_of(schemas.begin(), schemas.end(), [expected](const auto& item) {
+        return item.name == expected->name && item.data == expected->data;
+      }));
     }
-
-    CHECK(saw_steady);
-    CHECK(saw_req);
-    CHECK(saw_resp);
-    CHECK(saw_late_a);
 
     bool verified_late_a_meta = false;
 

@@ -61,57 +61,25 @@ TEST_SUITE("extension-BagProcessor") {
     CHECK_EQ(cfg.max_jump_time, 60LL * 60LL * 1000LL);
   }
 
-  TEST_CASE("push before output callback is rejected") {
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 10;
-    BagProcessor processor(cfg);
-
+  TEST_CASE("push and callback validation before worker startup") {
+    BagProcessor processor;
     CHECK_THROWS_AS(processor.push(1, make_frame(1)), std::runtime_error&);
-  }
-
-  TEST_CASE("flush before output callback is a no-op") {
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 10;
-    BagProcessor processor(cfg);
-
-    CHECK_NOTHROW(processor.flush());
-  }
-
-  TEST_CASE("empty output callback is rejected") {
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 10;
-    BagProcessor processor(cfg);
-
     CHECK_THROWS_AS(processor.register_output_callback(BagProcessor::OutputCallback()), std::runtime_error&);
+    CHECK_NOTHROW(processor.reset());
   }
 
-  TEST_CASE("output callback reregister is ignored") {
+  TEST_CASE("the first registered output callback starts the worker and remains active") {
     std::vector<int64_t> received;
 
     BagProcessor::Config cfg;
     cfg.min_cache_time = 60'000;
     BagProcessor processor(cfg);
 
+    CHECK_NOTHROW(processor.flush());
     processor.register_output_callback([&](const Frame& frame) { received.push_back(frame.timestamp); });
     processor.register_output_callback([](const Frame&) {});
     CHECK_NOTHROW(processor.register_output_callback(BagProcessor::OutputCallback()));
 
-    processor.push(1000, make_frame(1000));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 1u);
-    CHECK_EQ(received[0], 1000);
-  }
-
-  TEST_CASE("worker starts after output callback registration") {
-    std::vector<int64_t> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.flush();
-    processor.register_output_callback([&](const Frame& frame) { received.push_back(frame.timestamp); });
     processor.push(1000, make_frame(1000));
     processor.flush();
 
@@ -246,11 +214,6 @@ TEST_SUITE("extension-BagProcessor") {
     CHECK_EQ(received[1].url, "new-later");
     CHECK_EQ(received[0].timestamp, 200);
     CHECK_EQ(received[1].timestamp, 9'200);
-  }
-
-  TEST_CASE("reset before output callback registration is a no-op") {
-    BagProcessor processor;
-    CHECK_NOTHROW(processor.reset());
   }
 
   TEST_CASE("flush is a no-op on an empty cache and after a prior drain") {
@@ -767,20 +730,14 @@ TEST_SUITE("extension-BagProcessor") {
 
     processor.push(1, make_frame(1));
     processor.push(2, make_frame(2));
-    auto first = std::async(std::launch::async, [&processor]() { processor.flush(); });
+    auto first = std::async(std::launch::async, &BagProcessor::flush, &processor);
     REQUIRE(entered.get_future().wait_for(2s) == std::future_status::ready);
 
-    bool reset = false;
-    SUBCASE("another flush") { reset = false; }
-    SUBCASE("reset") { reset = true; }
+    auto request = &BagProcessor::flush;
+    SUBCASE("another flush") {}
+    SUBCASE("reset") { request = &BagProcessor::reset; }
 
-    auto next = std::async(std::launch::async, [&processor, reset]() {
-      if (reset) {
-        processor.reset();
-      } else {
-        processor.flush();
-      }
-    });
+    auto next = std::async(std::launch::async, request, &processor);
 
     CHECK(next.wait_for(10ms) == std::future_status::timeout);
     resume.set_value();
