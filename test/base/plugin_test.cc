@@ -213,11 +213,6 @@ TEST_SUITE("base-Plugin") {
     CHECK_EQ(implementation_destroyed, 1);
   }
 
-  TEST_CASE("plugin can be constructed and destroyed without crash") {
-    Plugin plugin;
-    (void)plugin;
-  }
-
   TEST_CASE("set_log_level and get_log_level are consistent") {
     Plugin plugin;
     plugin.set_log_level(Logger::Level::kWarn);
@@ -233,9 +228,13 @@ TEST_SUITE("base-Plugin") {
     CHECK_FALSE(plugin.has_loaded<MyTestInterface>("anything"));
   }
 
-  TEST_CASE("default_search_path returns a non-empty deque") {
-    auto paths = Plugin::default_search_path();
+  TEST_CASE("default_search_path returns non-empty paths") {
+    const auto paths = Plugin::default_search_path();
     CHECK_FALSE(paths.empty());
+
+    for (const auto& path : paths) {
+      CHECK_FALSE(path.empty());
+    }
   }
 
   TEST_CASE("default_search_path prepends VLINK_PLUGIN_DIR entries in order") {
@@ -266,29 +265,10 @@ TEST_SUITE("base-Plugin") {
     CHECK_EQ(paths[8], app_dir + "/lib");
   }
 
-  TEST_CASE("all entries in default_search_path are non-empty strings") {
-    auto paths = Plugin::default_search_path();
-    for (const auto& p : paths) {
-      CHECK_FALSE(p.empty());
-    }
-  }
-
   TEST_CASE("get_plugin_complex_id format is lib_name at plugin_id") {
     Plugin plugin;
     std::string id = plugin.get_plugin_complex_id<MyTestInterface>("my_lib");
     CHECK_EQ(id, "my_lib@test.my_interface");
-  }
-
-  TEST_CASE("get_plugin_complex_id contains lib name") {
-    Plugin plugin;
-    std::string id = plugin.get_plugin_complex_id<MyTestInterface>("my_lib");
-    CHECK(id.find("my_lib") != std::string::npos);
-  }
-
-  TEST_CASE("get_plugin_complex_id contains interface id") {
-    Plugin plugin;
-    std::string id = plugin.get_plugin_complex_id<MyTestInterface>("my_lib");
-    CHECK(id.find("test.my_interface") != std::string::npos);
   }
 
   TEST_CASE("different interface types produce different complex ids") {
@@ -298,21 +278,17 @@ TEST_SUITE("base-Plugin") {
     CHECK_NE(id1, id2);
   }
 
-  TEST_CASE("has_loaded returns false for unloaded library") {
+  TEST_CASE("has_loaded and unload reject an unknown library") {
     Plugin plugin;
     CHECK_FALSE(plugin.has_loaded<MyTestInterface>("nonexistent_lib"));
+    CHECK_FALSE(plugin.unload<MyTestInterface>("nonexistent_lib"));
   }
 
-  TEST_CASE("unload returns false for library that was never loaded") {
+  TEST_CASE("a failed load leaves the library unloaded") {
     Plugin plugin;
-    bool result = plugin.unload<MyTestInterface>("nonexistent_lib");
-    CHECK_FALSE(result);
-  }
-
-  TEST_CASE("load returns nullptr when library does not exist") {
-    Plugin plugin;
-    auto result = plugin.load<MyTestInterface>("__definitely_does_not_exist__", 1, 0);
-    CHECK_EQ(result, nullptr);
+    const char* name = "__definitely_does_not_exist__";
+    CHECK_EQ(plugin.load<MyTestInterface>(name, 1, 0), nullptr);
+    CHECK_FALSE(plugin.has_loaded<MyTestInterface>(name));
   }
 
   TEST_CASE("load returns nullptr for empty library name") {
@@ -419,68 +395,25 @@ TEST_SUITE("base-Plugin") {
   }
 #endif
 
-  TEST_CASE("has_loaded returns false after failed load") {
-    Plugin plugin;
-    (void)plugin.load<MyTestInterface>("__definitely_does_not_exist__", 1, 0);
-    CHECK_FALSE(plugin.has_loaded<MyTestInterface>("__definitely_does_not_exist__"));
-  }
+  TEST_CASE("process_plugin_internal checks the interface id and version compatibility") {
+    const auto warn = static_cast<uint8_t>(Logger::Level::kWarn);
+    const auto info = static_cast<uint8_t>(Logger::Level::kInfo);
+    const char* id = "test.my_interface";
 
-  TEST_CASE("process_plugin_internal matching id and version returns true") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 1, 0, "test.my_interface", 1, 0,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK(ok);
-  }
+    CHECK(Plugin::process_plugin_internal("my_lib", id, 1, 0, id, 1, 0, warn));
+    CHECK(Plugin::process_plugin_internal("my_lib", id, 1, 0, id, 1, 0, info));
+    CHECK(Plugin::process_plugin_internal("", id, 1, 0, id, 1, 0, warn));
+    CHECK(Plugin::process_plugin_internal("my_lib", id, 1, 2, id, 1, 1, warn));
 
-  TEST_CASE("process_plugin_internal mismatched plugin id returns false") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 1, 0, "test.other_interface", 1, 0,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("process_plugin_internal mismatched major version returns false") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 2, 0, "test.my_interface", 1, 0,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("process_plugin_internal target minor newer than local minor returns false") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 1, 0, "test.my_interface", 1, 1,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("process_plugin_internal empty target id returns false") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 1, 0, "", 1, 0,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("process_plugin_internal accepts older target minor") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 1, 2, "test.my_interface", 1, 1,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK(ok);
-  }
-
-  TEST_CASE("process_plugin_internal info log path still returns true") {
-    bool ok = Plugin::process_plugin_internal("my_lib", "test.my_interface", 1, 0, "test.my_interface", 1, 0,
-                                              static_cast<uint8_t>(Logger::Level::kInfo));
-    CHECK(ok);
-  }
-
-  TEST_CASE("process_plugin_internal empty lib name is accepted when ids and versions match") {
-    bool ok = Plugin::process_plugin_internal("", "test.my_interface", 1, 0, "test.my_interface", 1, 0,
-                                              static_cast<uint8_t>(Logger::Level::kWarn));
-    CHECK(ok);
+    CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 1, 0, "test.other_interface", 1, 0, warn));
+    CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 1, 0, "", 1, 0, warn));
+    CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 2, 0, id, 1, 0, warn));
+    CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 1, 0, id, 1, 1, warn));
   }
 
   TEST_CASE("VLINK_PLUGIN_REGISTER_BY_ID macro sets expected plugin id") {
     static constexpr std::string_view kId = MyTestInterface::get_plugin_id();
     CHECK_EQ(kId, "test.my_interface");
-  }
-
-  TEST_CASE("get_plugin_id is non-empty") {
-    static constexpr std::string_view kId = MyTestInterface::get_plugin_id();
-    CHECK_FALSE(kId.empty());
   }
 
   TEST_CASE("two interfaces registered by id have distinct plugin ids") {
