@@ -229,100 +229,32 @@ TEST_SUITE("base-Uuid") {
     CHECK(parsed->to_string() == text);
   }
 
-  TEST_CASE("from_string accepts uppercase hex and normalises to lowercase") {
-    auto parsed = Uuid::from_string("47AC10B8-58CC-4A3C-8C5B-0E778899AABB");
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_string() == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
+  TEST_CASE("from_string normalises supported spellings of the same uuid") {
+    for (const char* text : {"47ac10b8-58cc-4a3c-8c5b-0e778899aabb", "47AC10B8-58CC-4A3C-8C5B-0E778899AABB",
+                             "47Ac10B8-58cc-4A3c-8C5b-0e778899AaBb", "{47ac10b8-58cc-4a3c-8c5b-0e778899aabb}",
+                             "47ac10b858cc4a3c8c5b0e778899aabb", "{47ac10b858cc4a3c8c5b0e778899aabb}",
+                             "47-ac10b858cc-4a3c-8c5b-0e7788-99aabb"}) {
+      CAPTURE(text);
+      CHECK(Uuid::is_valid(text));
+      const auto parsed = Uuid::from_string(text);
+      REQUIRE(parsed.has_value());
+      CHECK(parsed->to_string() == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
+      CHECK(parsed->to_compact_string() == "47ac10b858cc4a3c8c5b0e778899aabb");
+    }
   }
 
-  TEST_CASE("from_string accepts mixed-case hex digits") {
-    auto parsed = Uuid::from_string("47Ac10B8-58cc-4A3c-8C5b-0e778899AaBb");
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_string() == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
-  }
-
-  TEST_CASE("from_string accepts braced canonical form") {
-    auto parsed = Uuid::from_string("{47ac10b8-58cc-4a3c-8c5b-0e778899aabb}");
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_string() == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
-  }
-
-  TEST_CASE("from_string accepts 32-character compact form without hyphens") {
-    auto parsed = Uuid::from_string("47ac10b858cc4a3c8c5b0e778899aabb");
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_compact_string() == "47ac10b858cc4a3c8c5b0e778899aabb");
-  }
-
-  TEST_CASE("from_string accepts braced compact form") {
-    auto parsed = Uuid::from_string("{47ac10b858cc4a3c8c5b0e778899aabb}");
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_compact_string() == "47ac10b858cc4a3c8c5b0e778899aabb");
-  }
-
-  TEST_CASE("from_string is permissive about hyphen positions in 36-char input") {
-    auto parsed = Uuid::from_string("47-ac10b858cc-4a3c-8c5b-0e7788-99aabb");
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_compact_string() == "47ac10b858cc4a3c8c5b0e778899aabb");
-  }
-
-  TEST_CASE("from_string rejects various malformed inputs") {
-    SUBCASE("empty string") { CHECK_FALSE(Uuid::from_string("").has_value()); }
-
-    SUBCASE("single character") { CHECK_FALSE(Uuid::from_string("0").has_value()); }
-
-    SUBCASE("empty braces") { CHECK_FALSE(Uuid::from_string("{}").has_value()); }
-
-    SUBCASE("too short hex") { CHECK_FALSE(Uuid::from_string("47ac10b8").has_value()); }
-
-    SUBCASE("31 hex chars, one short") {
-      CHECK_FALSE(Uuid::from_string("47ac10b8-58cc-4a3c-8c5b-0e778899aab").has_value());
+  TEST_CASE("from_string and is_valid reject malformed inputs") {
+    for (const char* text : {"", "0", "{}", "47ac10b8", "not-a-uuid", "47ac10b8-58cc-4a3c-8c5b-0e778899aab",
+                             "47ac10b858cc4a3c8c5b0e778899aabb0", "47ac10b8-58cc-4a3c-8c5b-0e778899aabZ",
+                             "47ac10b8 58cc 4a3c 8c5b 0e778899aabb", "{47ac10b8-58cc-4a3c-8c5b-0e778899aabb",
+                             "--------------------------------"}) {
+      CAPTURE(text);
+      CHECK_FALSE(Uuid::from_string(text).has_value());
+      CHECK_FALSE(Uuid::is_valid(text));
     }
 
-    SUBCASE("33 hex chars, one extra") {
-      CHECK_FALSE(Uuid::from_string("47ac10b858cc4a3c8c5b0e778899aabb0").has_value());
-    }
-
-    SUBCASE("non-hex character") { CHECK_FALSE(Uuid::from_string("47ac10b8-58cc-4a3c-8c5b-0e778899aabZ").has_value()); }
-
-    SUBCASE("embedded whitespace") {
-      CHECK_FALSE(Uuid::from_string("47ac10b8 58cc 4a3c 8c5b 0e778899aabb").has_value());
-    }
-
-    SUBCASE("missing closing brace") {
-      CHECK_FALSE(Uuid::from_string("{47ac10b8-58cc-4a3c-8c5b-0e778899aabb").has_value());
-    }
-
-    SUBCASE("all hyphens") { CHECK_FALSE(Uuid::from_string("--------------------------------").has_value()); }
-  }
-
-  TEST_CASE("is_valid agrees with from_string for good inputs") {
-    CHECK(Uuid::is_valid("47ac10b8-58cc-4a3c-8c5b-0e778899aabb"));
-    CHECK(Uuid::is_valid("{47ac10b8-58cc-4a3c-8c5b-0e778899aabb}"));
-    CHECK(Uuid::is_valid("47ac10b858cc4a3c8c5b0e778899aabb"));
-  }
-
-  TEST_CASE("is_valid rejects malformed inputs") {
-    CHECK_FALSE(Uuid::is_valid(""));
-    CHECK_FALSE(Uuid::is_valid("not-a-uuid"));
-    CHECK_FALSE(Uuid::is_valid("47ac10b8-58cc-4a3c-8c5b-0e778899aabZ"));
-    CHECK_FALSE(Uuid::is_valid("{}"));
-  }
-
-  TEST_CASE("from_string nullptr overload returns nullopt") {
     const char* null_ptr = nullptr;
-
     CHECK_FALSE(Uuid::from_string(null_ptr).has_value());
-  }
-
-  TEST_CASE("is_valid nullptr overload returns false") {
-    const char* null_ptr = nullptr;
-
     CHECK_FALSE(Uuid::is_valid(null_ptr));
   }
 
@@ -393,60 +325,32 @@ TEST_SUITE("base-Uuid") {
     CHECK(b.bytes()[0] == 0x77U);
   }
 
-  TEST_CASE("generate_random produces rfc variant and v4 version") {
-    Uuid id = Uuid::generate_random();
-
-    CHECK(id.variant() == Uuid::Variant::kRfc);
-    CHECK(id.version() == Uuid::Version::kRandomBased);
-    CHECK_FALSE(id.is_nil());
-  }
-
-  TEST_CASE("two consecutive generate_random calls yield different uuids") {
-    Uuid a = Uuid::generate_random();
-    Uuid b = Uuid::generate_random();
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("generate_random with supplied engine is deterministic for fixed seed") {
+  TEST_CASE("generate_random is reproducible for a fixed seed and advances the engine") {
     std::mt19937 engine_a(0xdeadbeef);
     std::mt19937 engine_b(0xdeadbeef);
+    const auto first = Uuid::generate_random(engine_a);
+    CHECK(first == Uuid::generate_random(engine_b));
+    CHECK(first.variant() == Uuid::Variant::kRfc);
+    CHECK(first.version() == Uuid::Version::kRandomBased);
 
-    Uuid a = Uuid::generate_random(engine_a);
-    Uuid b = Uuid::generate_random(engine_b);
-
-    CHECK(a == b);
-    CHECK(a.variant() == Uuid::Variant::kRfc);
-    CHECK(a.version() == Uuid::Version::kRandomBased);
+    const auto next = Uuid::generate_random(engine_a);
+    CHECK(first != next);
+    CHECK(next.variant() == Uuid::Variant::kRfc);
+    CHECK(next.version() == Uuid::Version::kRandomBased);
   }
 
-  TEST_CASE("generate_random with supplied engine advances state on each call") {
-    std::mt19937 engine(0xdeadbeef);
-    Uuid a = Uuid::generate_random(engine);
-    Uuid c = Uuid::generate_random(engine);
-
-    CHECK(c != a);
-    CHECK(c.variant() == Uuid::Variant::kRfc);
-    CHECK(c.version() == Uuid::Version::kRandomBased);
-  }
-
-  TEST_CASE("rfc variant and v4 version bits hold across 256 random samples") {
-    for (int i = 0; i < 256; ++i) {
-      Uuid id = Uuid::generate_random();
-
-      CHECK(id.variant() == Uuid::Variant::kRfc);
-      CHECK(id.version() == Uuid::Version::kRandomBased);
-    }
-  }
-
-  TEST_CASE("1000 random uuids have no collisions in ordered set") {
-    std::set<Uuid> seen;
+  TEST_CASE("generate_random produces distinct uuids in ordered and unordered sets") {
+    std::set<Uuid> ordered;
+    std::unordered_set<Uuid> unordered;
 
     for (int i = 0; i < 1000; ++i) {
-      seen.insert(Uuid::generate_random());
+      const auto id = Uuid::generate_random();
+      ordered.insert(id);
+      unordered.insert(id);
     }
 
-    CHECK(seen.size() == 1000U);
+    CHECK(ordered.size() == 1000U);
+    CHECK(unordered.size() == 1000U);
   }
 
   TEST_CASE("std::hash gives same result for equal uuids") {
@@ -456,16 +360,6 @@ TEST_SUITE("base-Uuid") {
     Uuid b{data};
 
     CHECK(std::hash<Uuid>{}(a) == std::hash<Uuid>{}(b));
-  }
-
-  TEST_CASE("1000 random uuids have no hash collisions in unordered_set") {
-    std::unordered_set<Uuid> set;
-
-    for (int i = 0; i < 1000; ++i) {
-      set.insert(Uuid::generate_random());
-    }
-
-    CHECK(set.size() == 1000U);
   }
 
   TEST_CASE("uuid is usable as unordered_map key") {
@@ -482,26 +376,10 @@ TEST_SUITE("base-Uuid") {
   }
 
   TEST_CASE("random_bytes returns the exact requested count") {
-    SUBCASE("small counts") {
-      for (size_t n : {size_t{1}, size_t{3}, size_t{7}, size_t{15}}) {
-        CHECK(Uuid::random_bytes(n).size() == n);
-      }
-    }
-
-    SUBCASE("aligned counts") {
-      for (size_t n : {size_t{4}, size_t{8}, size_t{16}, size_t{32}, size_t{64}}) {
-        CHECK(Uuid::random_bytes(n).size() == n);
-      }
-    }
-
-    SUBCASE("unaligned larger counts") {
-      for (size_t n : {size_t{17}, size_t{127}, size_t{128}}) {
-        CHECK(Uuid::random_bytes(n).size() == n);
-      }
+    for (size_t n : {0U, 1U, 3U, 4U, 7U, 8U, 15U, 16U, 17U, 32U, 64U, 127U, 128U}) {
+      CHECK(Uuid::random_bytes(n).size() == n);
     }
   }
-
-  TEST_CASE("random_bytes returns empty vector for count zero") { CHECK(Uuid::random_bytes(0).empty()); }
 
   TEST_CASE("random_bytes produces different output on successive calls") {
     auto a = Uuid::random_bytes(32);
@@ -510,63 +388,33 @@ TEST_SUITE("base-Uuid") {
     CHECK(a != b);
   }
 
-  TEST_CASE("random_hex returns lowercase hex of double the byte count length") {
-    auto hex = Uuid::random_hex(16);
+  TEST_CASE("random_hex returns two lowercase hex characters per byte") {
+    CHECK(Uuid::random_hex().size() == 32U);
+    CHECK(Uuid::random_hex(0).empty());
+    CHECK(Uuid::random_hex(5).size() == 10U);
 
+    const auto hex = Uuid::random_hex(16);
     CHECK(hex.size() == 32U);
+    CHECK(hex != Uuid::random_hex(16));
 
     for (char ch : hex) {
       const bool is_lower_hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
       CHECK(is_lower_hex);
     }
-  }
 
-  TEST_CASE("random_hex default overload emits 32 lowercase hex characters") {
-    auto hex = Uuid::random_hex();
-
-    CHECK(hex.size() == 32U);
-  }
-
-  TEST_CASE("random_hex handles odd byte counts correctly") {
-    auto hex = Uuid::random_hex(5);
-
-    CHECK(hex.size() == 10U);
-  }
-
-  TEST_CASE("random_hex returns empty string for zero byte count") { CHECK(Uuid::random_hex(0).empty()); }
-
-  TEST_CASE("random_hex 16-byte output round-trips through from_string") {
-    auto hex = Uuid::random_hex(16);
-    auto parsed = Uuid::from_string(hex);
-
+    const auto parsed = Uuid::from_string(hex);
     REQUIRE(parsed.has_value());
     CHECK(parsed->to_compact_string() == hex);
   }
 
-  TEST_CASE("random_hex produces different output on successive calls") {
-    auto a = Uuid::random_hex(16);
-    auto b = Uuid::random_hex(16);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("to_string then from_string round-trips for many random uuids") {
+  TEST_CASE("random RFC v4 uuids round-trip through canonical and compact strings") {
     for (int i = 0; i < 256; ++i) {
-      Uuid id = Uuid::generate_random();
-      auto parsed = Uuid::from_string(id.to_string());
-
-      REQUIRE(parsed.has_value());
-      CHECK(*parsed == id);
-    }
-  }
-
-  TEST_CASE("to_compact_string then from_string round-trips for many random uuids") {
-    for (int i = 0; i < 256; ++i) {
-      Uuid id = Uuid::generate_random();
-      auto parsed = Uuid::from_string(id.to_compact_string());
-
-      REQUIRE(parsed.has_value());
-      CHECK(*parsed == id);
+      const auto id = Uuid::generate_random();
+      CHECK_FALSE(id.is_nil());
+      CHECK(id.variant() == Uuid::Variant::kRfc);
+      CHECK(id.version() == Uuid::Version::kRandomBased);
+      CHECK(Uuid::from_string(id.to_string()) == id);
+      CHECK(Uuid::from_string(id.to_compact_string()) == id);
     }
   }
 }
