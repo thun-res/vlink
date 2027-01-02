@@ -124,25 +124,91 @@ void Bytes::bytes_free(uint8_t* ptr, size_t size) noexcept { MemoryPool::global_
 Bytes Bytes::create(size_t size, uint8_t offset) noexcept {
   static_assert(sizeof(Bytes) == 128, "Sizeof must be 128 bytes.");
 
-  return Bytes(kCreate, nullptr, size, offset, false);
+  Bytes out;
+
+  if VUNLIKELY (size > std::numeric_limits<size_t>::max() - offset) {
+    VLOG_E("Bytes: Cannot create due to size overflow.");
+    return out;
+  }
+
+  const size_t total_size = size + offset;
+
+  out.size_ = size;
+  out.capacity_ = size;
+  out.offset_ = offset;
+  out.is_owner_ = true;
+
+  if (total_size > kStackSize) {
+    uint8_t* new_data = bytes_malloc(total_size);
+
+    if VUNLIKELY (!new_data) {
+      VLOG_E("Bytes: Failed to allocate memory.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      out.clear();                                  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      return out;                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+    }
+
+#if VLINK_BYTES_MEM_RESET
+    std::memset(new_data, 0, total_size);
+#endif
+    out.data_ = new_data;
+  } else if VLIKELY (total_size != 0) {
+    out.data_ = out.stack_data_;
+#if VLINK_BYTES_MEM_RESET
+    std::memset(out.data_, 0, total_size);
+#endif
+  }
+
+  return out;
 }
 
 Bytes Bytes::deep_copy(uint8_t* data, size_t size, uint8_t offset) noexcept {
-  if VUNLIKELY (!data && size > 0) {
-    VLOG_E("Bytes: Cannot deep copy null data with a non-zero size.");
-    return {};
-  }
-
-  return Bytes(kDeepCopy, size == 0 ? nullptr : data, size, offset, false);
+  return deep_copy(static_cast<const uint8_t*>(data), size, offset);
 }
 
 Bytes Bytes::deep_copy(const uint8_t* data, size_t size, uint8_t offset) noexcept {
+  Bytes out;
+
   if VUNLIKELY (!data && size > 0) {
     VLOG_E("Bytes: Cannot deep copy null data with a non-zero size.");
-    return {};
+    return out;
   }
 
-  return Bytes(kDeepCopy, size == 0 ? nullptr : const_cast<uint8_t*>(data), size, offset, false);
+  if VUNLIKELY (size > std::numeric_limits<size_t>::max() - offset) {
+    VLOG_E("Bytes: Cannot deep copy due to size overflow.");
+    return out;
+  }
+
+  const size_t total_size = size + offset;
+
+  if VLIKELY (total_size != 0) {
+    if (total_size > kStackSize) {
+      out.data_ = bytes_malloc(total_size);
+
+      if VUNLIKELY (!out.data_) {
+        VLOG_E("Bytes: Failed to allocate memory.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        return out;                                   // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+      }
+    } else {
+      out.data_ = out.stack_data_;
+    }
+
+#if VLINK_BYTES_MEM_RESET
+    if (offset > 0) {
+      std::memset(out.data_, 0, offset);
+    }
+#endif
+
+    if VLIKELY (size > 0) {
+      std::memcpy(out.data_ + offset, data, size);
+    }
+
+    out.size_ = size;
+    out.capacity_ = size;
+    out.offset_ = offset;
+    out.is_owner_ = true;
+  }
+
+  return out;
 }
 
 Bytes Bytes::loan_internal(uint8_t* data, size_t size) noexcept {
@@ -164,11 +230,7 @@ Bytes Bytes::loan_internal(const uint8_t* data, size_t size) noexcept {
 }
 
 Bytes Bytes::from_string(const std::string& str, uint8_t offset) noexcept {
-  if (str.empty()) {
-    return Bytes(kDeepCopy, nullptr, 0, offset, false);
-  }
-
-  return Bytes(kDeepCopy, reinterpret_cast<uint8_t*>(const_cast<char*>(str.data())), str.size(), offset, false);
+  return deep_copy(reinterpret_cast<const uint8_t*>(str.data()), str.size(), offset);
 }
 
 Bytes Bytes::from_user_input(const std::string& str, bool* ok) noexcept {
@@ -311,6 +373,7 @@ Bytes Bytes::from_user_input(const std::string& str, bool* ok) noexcept {
 
   (void)out.resize(written);
 
+  // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape)
   return out;
 }
 
@@ -643,7 +706,7 @@ Bytes::Bytes(Bytes&& target) noexcept {
     return;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
 
-  process_type(kMove, target.data_, target.size_, target.offset_, target.is_loaned_, &target);
+  move_from(target);
 }
 
 Bytes::Bytes(const std::initializer_list<uint8_t>& list) noexcept {
@@ -694,7 +757,21 @@ Bytes& Bytes::operator=(Bytes&& target) noexcept {
     return *this;
   }
 
-  process_type(kMove, target.data_, target.size_, target.offset_, target.is_loaned_, &target);
+  if (is_owner_ && data_) {
+    const auto owner_address = reinterpret_cast<uintptr_t>(data_);
+    const auto source_address = reinterpret_cast<uintptr_t>(target.data_);
+
+    if VUNLIKELY (source_address >= owner_address && source_address - owner_address < capacity_ + offset_) {
+      VLOG_E("Bytes: Cannot move an alias into owned storage.");
+      return *this;
+    }
+
+    if (data_ != stack_data_ && capacity_ + offset_ > kStackSize) {
+      bytes_free(data_, capacity_ + offset_);
+    }
+  }
+
+  move_from(target);
 
   return *this;
 }
@@ -1015,7 +1092,27 @@ bool Bytes::resize(size_t size) noexcept {
 
 Bytes& Bytes::shallow_copy(const Bytes& bytes) noexcept {
   auto* data = bytes.real_size() == 0 && bytes.is_owner_ && this != &bytes ? nullptr : bytes.data_;
-  process_type(kShallowCopy, data, bytes.size_, bytes.offset_, false);
+
+  if (is_owner_ && data_) {
+    const auto owner_address = reinterpret_cast<uintptr_t>(data_);
+    const auto source_address = reinterpret_cast<uintptr_t>(data);
+
+    if VUNLIKELY (source_address >= owner_address && source_address - owner_address < capacity_ + offset_) {
+      VLOG_E("Bytes: Cannot shallow copy an alias into owned storage.");
+      return *this;
+    }
+
+    if (data_ != stack_data_ && capacity_ + offset_ > kStackSize) {
+      bytes_free(data_, capacity_ + offset_);
+    }
+  }
+
+  data_ = data;
+  size_ = bytes.size_;
+  capacity_ = 0;
+  offset_ = bytes.offset_;
+  is_owner_ = false;
+  is_loaned_ = false;
 
   return *this;
 }
@@ -1062,16 +1159,57 @@ void Bytes::report_shallow_copy_null() noexcept {
   VLOG_E("Bytes: Cannot shallow copy null data with a non-zero size.");
 }
 
+void Bytes::move_from(Bytes& target) noexcept {
+  if (target.data_ == target.stack_data_ && target.is_owner_) {
+    const size_t copy_size = target.size_ + target.offset_;
+
+    if VLIKELY (copy_size > 0 && copy_size <= kStackSize) {
+      std::memcpy(stack_data_, target.data_, copy_size);
+    }
+
+#if VLINK_BYTES_MEM_RESET
+    const size_t cap_size = target.capacity_ + target.offset_;
+
+    if (cap_size > copy_size) {
+      std::memset(stack_data_ + copy_size, 0, cap_size - copy_size);
+    }
+#endif
+
+    data_ = stack_data_;
+  } else {
+    data_ = target.data_;
+  }
+
+  size_ = target.size_;
+  capacity_ = target.capacity_;
+  offset_ = target.offset_;
+  is_owner_ = target.is_owner_;
+  is_loaned_ = target.is_loaned_;
+
+  target.data_ = nullptr;
+  target.size_ = 0;
+  target.capacity_ = 0;
+  target.offset_ = 0;
+  target.is_owner_ = false;
+  target.is_loaned_ = false;
+
+#if VLINK_BYTES_MEM_RESET
+  std::memset(target.stack_data_, 0, kStackSize);
+#endif
+}
+
 void Bytes::process_type(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned, Bytes* tmp) noexcept {
   switch (type) {
     case kCreate: {
       // VLOG_W("kCreate");
 
+      // LCOV_EXCL_START GCOVR_EXCL_START
       if VUNLIKELY (size > std::numeric_limits<size_t>::max() - offset) {
         VLOG_E("Bytes: Cannot create due to size overflow.");
         clear();
         return;
       }
+      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
 
       size_t total_size = size + offset;
       uint8_t* new_data = nullptr;
@@ -1113,20 +1251,6 @@ void Bytes::process_type(Type type, uint8_t* data, size_t size, uint8_t offset, 
 
     case kShallowCopy: {
       // VLOG_W("kShallowCopy");
-
-      if (is_owner_ && data_) {
-        const auto owner_address = reinterpret_cast<uintptr_t>(data_);
-        const auto source_address = reinterpret_cast<uintptr_t>(data);
-
-        if VUNLIKELY (source_address >= owner_address && source_address - owner_address < capacity_ + offset_) {
-          VLOG_E("Bytes: Cannot shallow copy an alias into owned storage.");
-          return;
-        }
-
-        if (data_ != stack_data_ && capacity_ + offset_ > kStackSize) {  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          bytes_free(data_, capacity_ + offset_);                        // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-      }
 
       data_ = data;
       size_ = size;
@@ -1252,65 +1376,15 @@ void Bytes::process_type(Type type, uint8_t* data, size_t size, uint8_t offset, 
     }
 
     case kMove: {
-      // VLOG_W("kMove");
-
+      // LCOV_EXCL_START GCOVR_EXCL_START
       if VUNLIKELY (!tmp) {
-        VLOG_E("Bytes: Reference tmp is empty.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        break;                                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+        VLOG_E("Bytes: Reference tmp is empty.");
+        break;
       }
 
-      if (is_owner_ && data_) {
-        const auto owner_address = reinterpret_cast<uintptr_t>(data_);
-        const auto source_address = reinterpret_cast<uintptr_t>(data);
-
-        if VUNLIKELY (source_address >= owner_address && source_address - owner_address < capacity_ + offset_) {
-          VLOG_E("Bytes: Cannot move an alias into owned storage.");  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-          return;                                                     // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-        }
-
-        if (data_ != stack_data_ && capacity_ + offset_ > kStackSize) {
-          bytes_free(data_, capacity_ + offset_);
-        }
-      }
-
-      if (tmp->capacity_ + tmp->offset_ != 0 && tmp->capacity_ + tmp->offset_ <= kStackSize && tmp->is_owner_) {
-        size_t copy_size = tmp->size_ + tmp->offset_;
-
-        if VLIKELY (copy_size > 0 && copy_size <= kStackSize) {
-          std::memcpy(stack_data_, tmp->stack_data_, copy_size);
-        }
-
-#if VLINK_BYTES_MEM_RESET
-        const size_t cap_size = tmp->capacity_ + tmp->offset_;
-
-        if (cap_size > copy_size) {
-          std::memset(stack_data_ + copy_size, 0, cap_size - copy_size);
-        }
-#endif
-
-        data_ = stack_data_;
-      } else {
-        data_ = tmp->data_;
-      }
-
-      size_ = tmp->size_;
-      capacity_ = tmp->capacity_;
-      offset_ = tmp->offset_;
-      is_owner_ = tmp->is_owner_;
-      is_loaned_ = tmp->is_loaned_;
-
-      tmp->data_ = nullptr;
-      tmp->size_ = 0;
-      tmp->capacity_ = 0;
-      tmp->offset_ = 0;
-      tmp->is_owner_ = false;
-      tmp->is_loaned_ = false;
-
-#if VLINK_BYTES_MEM_RESET
-      std::memset(tmp->stack_data_, 0, kStackSize);
-#endif
-
+      *this = std::move(*tmp);
       break;
+      // LCOV_EXCL_STOP GCOVR_EXCL_STOP
     }
 
     default:

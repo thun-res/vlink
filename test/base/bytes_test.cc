@@ -1331,6 +1331,137 @@ TEST_SUITE("base-Bytes") {
   TEST_CASE("hex conversion returns brace placeholder for null input with non-zero size") {
     CHECK_EQ(Bytes::convert_to_hex_str(nullptr, 1), "{}");
   }
+
+  TEST_CASE("create and deep_copy handle offset boundaries, zero-size normalization, and overflow") {
+    Bytes sbo_prefix = Bytes::create(0u, 16u);
+    CHECK(sbo_prefix.is_owner());
+    CHECK_EQ(sbo_prefix.size(), 0u);
+    CHECK_EQ(sbo_prefix.offset(), 16u);
+    CHECK_EQ(sbo_prefix.real_size(), 16u);
+    CHECK_NE(sbo_prefix.real_data(), nullptr);
+
+    Bytes heap_prefix = Bytes::create(0u, 100u);
+    CHECK(heap_prefix.is_owner());
+    CHECK_EQ(heap_prefix.size(), 0u);
+    CHECK_EQ(heap_prefix.offset(), 100u);
+    CHECK_EQ(heap_prefix.real_size(), 100u);
+    CHECK_NE(heap_prefix.real_data(), nullptr);
+
+    Bytes sbo_edge = Bytes::create(Bytes::stack_size() - 1u, 1u);
+    Bytes heap_edge = Bytes::create(Bytes::stack_size(), 1u);
+    const uint8_t* sbo_edge_ptr = sbo_edge.real_data();
+    const uint8_t* heap_edge_ptr = heap_edge.real_data();
+    Bytes moved_sbo_edge(std::move(sbo_edge));
+    Bytes moved_heap_edge(std::move(heap_edge));
+    CHECK(moved_sbo_edge.is_owner());
+    CHECK(moved_heap_edge.is_owner());
+    CHECK_EQ(moved_sbo_edge.real_size(), Bytes::stack_size());
+    CHECK_EQ(moved_heap_edge.real_size(), static_cast<size_t>(Bytes::stack_size()) + 1u);
+    CHECK_NE(moved_sbo_edge.real_data(), sbo_edge_ptr);
+    CHECK_EQ(moved_heap_edge.real_data(), heap_edge_ptr);
+
+    uint8_t marker = 0x5Au;
+    Bytes dc_mut_zero = Bytes::deep_copy(&marker, 0u, 0u);
+    Bytes dc_const_zero = Bytes::deep_copy(static_cast<const uint8_t*>(&marker), 0u, 0u);
+    CHECK(dc_mut_zero.empty());
+    CHECK_EQ(dc_mut_zero.data(), nullptr);
+    CHECK_FALSE(dc_mut_zero.is_owner());
+    CHECK_FALSE(dc_mut_zero.is_ptr());
+    CHECK(dc_const_zero.empty());
+    CHECK_EQ(dc_const_zero.data(), nullptr);
+    CHECK_FALSE(dc_const_zero.is_owner());
+    CHECK_FALSE(dc_const_zero.is_ptr());
+
+    Bytes dc_overflow = Bytes::deep_copy(&marker, std::numeric_limits<size_t>::max(), 1u);
+    CHECK(dc_overflow.empty());
+    CHECK_FALSE(dc_overflow.is_owner());
+
+    Bytes dc_heap_prefix = Bytes::deep_copy(static_cast<const uint8_t*>(nullptr), 0u, 100u);
+    CHECK(dc_heap_prefix.is_owner());
+    CHECK_EQ(dc_heap_prefix.offset(), 100u);
+    CHECK_EQ(dc_heap_prefix.size(), 0u);
+
+    Bytes empty_str = Bytes::from_string("", 0u);
+    Bytes prefixed_empty_str = Bytes::from_string("", 100u);
+    CHECK(empty_str.empty());
+    CHECK_FALSE(empty_str.is_owner());
+    CHECK(prefixed_empty_str.is_owner());
+    CHECK_EQ(prefixed_empty_str.offset(), 100u);
+  }
+
+  TEST_CASE("move and instance shallow_copy preserve SBO, heap, and loaned ownership invariants") {
+    Bytes shrunk = Bytes::create(32u);
+    CHECK(shrunk.shrink_to(0u));
+    Bytes moved_shrunk(std::move(shrunk));
+    CHECK(moved_shrunk.is_owner());
+    CHECK_EQ(moved_shrunk.size(), 0u);
+    CHECK_EQ(moved_shrunk.capacity(), 32u);
+    CHECK(moved_shrunk.resize(16u));
+    moved_shrunk.data()[0] = 0x33u;
+    CHECK_EQ(moved_shrunk.data()[0], 0x33u);
+
+    Bytes shrunk_heap = Bytes::create(Bytes::stack_size() + 64u);
+    fill_pattern(shrunk_heap);
+    const uint8_t* shrunk_heap_ptr = shrunk_heap.real_data();
+    CHECK(shrunk_heap.shrink_to(16u));
+    Bytes moved_shrunk_heap(std::move(shrunk_heap));
+    CHECK(moved_shrunk_heap.is_owner());
+    CHECK_EQ(moved_shrunk_heap.real_data(), shrunk_heap_ptr);
+    CHECK_EQ(moved_shrunk_heap.size(), 16u);
+    CHECK_EQ(moved_shrunk_heap.capacity(), Bytes::stack_size() + 64u);
+    CHECK_EQ(moved_shrunk_heap.data()[15], 15u);
+
+    uint8_t loaned_buf[16]{};
+    loaned_buf[0] = 0xABu;
+    Bytes loaned = Bytes::loan_internal(loaned_buf, sizeof(loaned_buf));
+    Bytes loaned_moved(std::move(loaned));
+    CHECK(loaned_moved.is_loaned());
+    CHECK_FALSE(loaned_moved.is_owner());
+    CHECK_EQ(loaned_moved.data(), loaned_buf);
+    CHECK_EQ(loaned_moved.size(), sizeof(loaned_buf));
+    CHECK(loaned.empty());
+
+    Bytes loaned_assigned = Bytes::create(Bytes::stack_size() + 32u);
+    loaned_assigned = std::move(loaned_moved);
+    CHECK(loaned_assigned.is_loaned());
+    CHECK_FALSE(loaned_assigned.is_owner());
+    CHECK_EQ(loaned_assigned.data(), loaned_buf);
+    CHECK_EQ(loaned_assigned.size(), sizeof(loaned_buf));
+
+    Bytes sbo_prefix = Bytes::create(0u, 16u);
+    sbo_prefix.real_data()[0] = 0x77u;
+    sbo_prefix.real_data()[15] = 0x88u;
+    Bytes moved_prefix(std::move(sbo_prefix));
+    CHECK_EQ(moved_prefix.real_data()[0], 0x77u);
+    CHECK_EQ(moved_prefix.real_data()[15], 0x88u);
+
+    Bytes sbo_owner = Bytes::create(32u);
+    fill_pattern(sbo_owner);
+    Bytes sbo_alias = Bytes::shallow_copy(sbo_owner.data() + 1, sbo_owner.size() - 1);
+    sbo_owner = std::move(sbo_alias);
+    CHECK(sbo_owner.is_owner());
+    CHECK_EQ(sbo_owner.data()[31], 31u);
+    CHECK_FALSE(sbo_alias.empty());
+
+    sbo_owner.shallow_copy(sbo_alias);
+    CHECK(sbo_owner.is_owner());
+    CHECK_EQ(sbo_owner.data()[31], 31u);
+
+    Bytes heap_owner = Bytes::create(Bytes::stack_size() + 64u);
+    fill_pattern(heap_owner);
+    Bytes external = Bytes::create(16u);
+    fill_pattern(external);
+    heap_owner.shallow_copy(external);
+    CHECK_FALSE(heap_owner.is_owner());
+    CHECK_EQ(heap_owner.data(), external.data());
+    CHECK_EQ(heap_owner.size(), external.size());
+
+    Bytes heap_owner2 = Bytes::create(Bytes::stack_size() + 64u);
+    heap_owner2 = std::move(external);
+    CHECK(heap_owner2.is_owner());
+    CHECK_EQ(heap_owner2.size(), 16u);
+    CHECK_EQ(heap_owner2.data()[15], 15u);
+  }
 }
 
 // NOLINTEND

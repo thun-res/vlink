@@ -834,6 +834,8 @@ class VLINK_EXPORT Bytes final {  // size == 128 bytes
 
   static void report_shallow_copy_null() noexcept;
 
+  void move_from(Bytes& target) noexcept;
+
   void process_type(Type type, uint8_t* data, size_t size, uint8_t offset, bool loaned, Bytes* tmp = nullptr) noexcept;
 
   static constexpr uint8_t kStackSize{96};
