@@ -44,39 +44,17 @@ TEST_SUITE("impl-ImplType") {
     CHECK_EQ(static_cast<int>(kClient), 32);
   }
 
-  TEST_CASE("all six roles have unique power-of-two values") {
-    CHECK_EQ((kPublisher & kSubscriber), 0);
-    CHECK_EQ((kSetter & kGetter), 0);
-    CHECK_EQ((kServer & kClient), 0);
-    CHECK_EQ((kPublisher & kServer), 0);
-    CHECK_EQ((kSubscriber & kGetter), 0);
-  }
+  TEST_CASE("role masks combine and select individual roles") {
+    CHECK_EQ((kPublisher | kSubscriber | kSetter | kGetter | kServer | kClient), 63);
+    CHECK_EQ((kSetter | kGetter), 12);
+    CHECK_EQ((kServer | kClient), 48);
 
-  TEST_CASE("bitwise OR of all roles equals 63") {
-    uint8_t all = kPublisher | kSubscriber | kSetter | kGetter | kServer | kClient;
-
-    CHECK_EQ(all, 63);
-  }
-
-  TEST_CASE("bitwise AND tests individual roles in combined mask") {
     uint8_t combined = kPublisher | kServer;
 
     CHECK_NE((combined & kPublisher), 0);
     CHECK_NE((combined & kServer), 0);
     CHECK_EQ((combined & kSubscriber), 0);
     CHECK_EQ((combined & kGetter), 0);
-  }
-
-  TEST_CASE("setter | getter combined mask equals 12") {
-    uint8_t mask = kSetter | kGetter;
-
-    CHECK_EQ(mask, 12);
-  }
-
-  TEST_CASE("server | client combined mask equals 48") {
-    uint8_t mask = kServer | kClient;
-
-    CHECK_EQ(mask, 48);
   }
 }
 
@@ -95,12 +73,6 @@ TEST_SUITE("impl-TransportType") {
     CHECK_EQ(static_cast<uint8_t>(TransportType::kMqtt), 10);
     CHECK_EQ(static_cast<uint8_t>(TransportType::kFdbus), 11);
   }
-
-  TEST_CASE("distinct transports compare not-equal") {
-    CHECK_NE(TransportType::kIntra, TransportType::kShm);
-    CHECK_NE(TransportType::kDds, TransportType::kDdsc);
-    CHECK_NE(TransportType::kZenoh, TransportType::kMqtt);
-  }
 }
 
 TEST_SUITE("impl-InitType") {
@@ -108,18 +80,12 @@ TEST_SUITE("impl-InitType") {
     CHECK_EQ(static_cast<uint8_t>(InitType::kWithoutInit), 0);
     CHECK_EQ(static_cast<uint8_t>(InitType::kWithInit), 1);
   }
-
-  TEST_CASE("kWithoutInit and kWithInit are distinct") { CHECK_NE(InitType::kWithoutInit, InitType::kWithInit); }
 }
 
 TEST_SUITE("impl-SecurityType") {
   TEST_CASE("enumerator values are 0 and 1") {
     CHECK_EQ(static_cast<uint8_t>(SecurityType::kWithoutSecurity), 0);
     CHECK_EQ(static_cast<uint8_t>(SecurityType::kWithSecurity), 1);
-  }
-
-  TEST_CASE("kWithoutSecurity and kWithSecurity are distinct") {
-    CHECK_NE(SecurityType::kWithoutSecurity, SecurityType::kWithSecurity);
   }
 }
 
@@ -148,13 +114,9 @@ TEST_SUITE("impl-SchemaType") {
 }
 
 TEST_SUITE("impl-Timeout") {
-  TEST_CASE("kDefaultInterval is 5000 milliseconds") { CHECK_EQ(Timeout::kDefaultInterval.count(), 5000); }
-
-  TEST_CASE("kInfinite is negative (-1 milliseconds)") { CHECK_EQ(Timeout::kInfinite.count(), -1); }
-
-  TEST_CASE("kDefaultInterval is positive and kInfinite is negative") {
-    CHECK_GT(Timeout::kDefaultInterval.count(), 0);
-    CHECK_LT(Timeout::kInfinite.count(), 0);
+  TEST_CASE("default and infinite timeouts use the documented millisecond values") {
+    CHECK_EQ(Timeout::kDefaultInterval.count(), 5000);
+    CHECK_EQ(Timeout::kInfinite.count(), -1);
   }
 
   TEST_CASE("Timeout is a final struct") { CHECK(std::is_final_v<Timeout>); }
@@ -211,45 +173,28 @@ TEST_SUITE("impl-SampleLostInfo") {
 }
 
 TEST_SUITE("impl-Version") {
-  TEST_CASE("default construction leaves all fields at -1") {
+  TEST_CASE("the default version has unset components") {
     Version v;
-
     CHECK_EQ(v.major, -1);
     CHECK_EQ(v.minor, -1);
     CHECK_EQ(v.patch, -1);
-  }
-
-  TEST_CASE("default-constructed version is not valid") {
-    Version v;
-
     CHECK_FALSE(v.is_valid());
+    CHECK_EQ(v.to_string(), "-1.-1.-1");
   }
 
-  TEST_CASE("from_string parses canonical major.minor.patch format") {
-    Version v = Version::from_string("2.1.0");
+  TEST_CASE("from_string parses major.minor.patch including zero and multi-digit components") {
+    const auto check_version = [](const char* text, int major, int minor, int patch) {
+      CAPTURE(text);
+      const auto v = Version::from_string(text);
+      CHECK_EQ(v.major, major);
+      CHECK_EQ(v.minor, minor);
+      CHECK_EQ(v.patch, patch);
+      CHECK(v.is_valid());
+    };
 
-    CHECK_EQ(v.major, 2);
-    CHECK_EQ(v.minor, 1);
-    CHECK_EQ(v.patch, 0);
-    CHECK(v.is_valid());
-  }
-
-  TEST_CASE("from_string with all-zero components produces valid version") {
-    Version v = Version::from_string("0.0.0");
-
-    CHECK_EQ(v.major, 0);
-    CHECK_EQ(v.minor, 0);
-    CHECK_EQ(v.patch, 0);
-    CHECK(v.is_valid());
-  }
-
-  TEST_CASE("from_string with large components") {
-    Version v = Version::from_string("100.200.300");
-
-    CHECK_EQ(v.major, 100);
-    CHECK_EQ(v.minor, 200);
-    CHECK_EQ(v.patch, 300);
-    CHECK(v.is_valid());
+    check_version("2.1.0", 2, 1, 0);
+    check_version("0.0.0", 0, 0, 0);
+    check_version("100.200.300", 100, 200, 300);
   }
 
   TEST_CASE("from_string with empty string leaves components at -1") {
@@ -290,12 +235,6 @@ TEST_SUITE("impl-Version") {
     v.patch = 4;
 
     CHECK_EQ(v.to_string(), "2.3.4");
-  }
-
-  TEST_CASE("to_string of default version uses -1 components") {
-    Version v;
-
-    CHECK_EQ(v.to_string(), "-1.-1.-1");
   }
 
   TEST_CASE("operator== and operator!= compare all three components") {
