@@ -519,12 +519,22 @@ class VLINK_EXPORT Logger final {
   static void print(ArgsT&&... args);
 
  private:
+  template <typename T, bool IsFuncT = std::is_function_v<T>>
+  struct LogConstRef final {
+    using Type = const T&;
+  };
+
+  template <typename T>
+  struct LogConstRef<T, true> final {
+    using Type = T&;
+  };
+
   template <typename T, bool AsConstRefT = false>
   struct LogArgTrait final {
     using Bare = Traits::RemoveCvref<T>;
     using Decayed = std::decay_t<T>;
     using Fallback =
-        std::conditional_t<AsConstRefT, const Bare&,
+        std::conditional_t<AsConstRefT, typename LogConstRef<Bare>::Type,
                            std::conditional_t<std::is_same_v<Decayed, std::string>, const std::string&, T&&>>;
     using Type = std::conditional_t<
         std::is_same_v<Decayed, char*> || std::is_same_v<Decayed, const char*>, const char*,
