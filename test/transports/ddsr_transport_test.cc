@@ -37,6 +37,7 @@ TEST_SUITE("transports-DdsrTransport") {
   TEST_CASE("default domain depth and qos when only topic supplied") {
     DdsrTransport transport("vehicle/speed");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kDdsr);
     CHECK_EQ(transport.topic, "vehicle/speed");
     CHECK_EQ(transport.domain, 0);
     CHECK_EQ(transport.depth, 0);
@@ -44,18 +45,12 @@ TEST_SUITE("transports-DdsrTransport") {
     CHECK(transport.qos_ext.empty());
   }
 
-  TEST_CASE("explicit domain and depth are stored") {
-    DdsrTransport transport("my_topic", 2, 15);
+  TEST_CASE("explicit domain depth and named qos are stored") {
+    DdsrTransport transport("my_topic", 2, 15, "rti_qos");
 
     CHECK_EQ(transport.topic, "my_topic");
     CHECK_EQ(transport.domain, 2);
     CHECK_EQ(transport.depth, 15);
-    CHECK(transport.qos.empty());
-  }
-
-  TEST_CASE("named qos profile is stored") {
-    DdsrTransport transport("my_topic", 0, 0, "rti_qos");
-
     CHECK_EQ(transport.qos, "rti_qos");
     CHECK(transport.qos_ext.empty());
   }
@@ -74,6 +69,8 @@ TEST_SUITE("transports-DdsrTransport") {
     CHECK_FALSE(transport.qos_ext.empty());
     CHECK_EQ(transport.qos_ext.at("writer"), "writer_profile");
     CHECK_EQ(transport.qos_ext.at("reader"), "reader_profile");
+    ext["writer"] = "other";
+    CHECK(transport != DdsrTransport("my_topic", 2, ext));
   }
 
   TEST_CASE("transport equality distinguishes individual configuration fields") {
@@ -87,24 +84,6 @@ TEST_SUITE("transports-DdsrTransport") {
     CHECK(a != DdsrTransport("topic", 3, 5, "q"));
     CHECK(a != DdsrTransport("topic", 1, 6, "q"));
     CHECK(a != DdsrTransport("topic", 1, 5, "other"));
-  }
-
-  TEST_CASE("operator!= detects differing qos_ext") {
-    DdsrTransport::PropertiesMap ext_a;
-    ext_a["writer"] = "x";
-    DdsrTransport::PropertiesMap ext_b;
-    ext_b["writer"] = "y";
-
-    DdsrTransport a("topic", 0, ext_a);
-    DdsrTransport b("topic", 0, ext_b);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("get_transport_type returns kDdsr") {
-    DdsrTransport transport("topic");
-
-    CHECK(transport.get_transport_type() == TransportType::kDdsr);
   }
 
   TEST_CASE("register_qos accepts a valid profile name") {

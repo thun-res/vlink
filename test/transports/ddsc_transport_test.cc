@@ -45,24 +45,19 @@ TEST_SUITE("transports-DdscTransport") {
   TEST_CASE("default domain depth and qos when only topic supplied") {
     DdscTransport transport("vehicle/speed");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kDdsc);
     CHECK_EQ(transport.topic, "vehicle/speed");
     CHECK_EQ(transport.domain, 0);
     CHECK_EQ(transport.depth, 0);
     CHECK(transport.qos.empty());
   }
 
-  TEST_CASE("explicit domain and depth are stored") {
-    DdscTransport transport("my_topic", 3, 8);
+  TEST_CASE("explicit domain depth and named qos are stored") {
+    DdscTransport transport("my_topic", 3, 8, "cyclone_profile");
 
     CHECK_EQ(transport.topic, "my_topic");
     CHECK_EQ(transport.domain, 3);
     CHECK_EQ(transport.depth, 8);
-    CHECK(transport.qos.empty());
-  }
-
-  TEST_CASE("named qos profile is stored") {
-    DdscTransport transport("my_topic", 1, 0, "cyclone_profile");
-
     CHECK_EQ(transport.qos, "cyclone_profile");
   }
 
@@ -79,28 +74,15 @@ TEST_SUITE("transports-DdscTransport") {
     CHECK(a != DdscTransport("topic", 2, 4, "other"));
   }
 
-  TEST_CASE("get_transport_type returns kDdsc") {
-    DdscTransport transport("topic");
-
-    CHECK(transport.get_transport_type() == TransportType::kDdsc);
-  }
-
-  TEST_CASE("register_qos accepts a valid profile name") {
+  TEST_CASE("register_qos accepts a profile and rejects reserved and duplicate names") {
     Qos qos;
     qos.reliability.kind = Qos::Reliability::kReliable;
     qos.valid = true;
 
     CHECK_NOTHROW(DdscTransport::register_qos("ddsc_test_profile", qos));
     CHECK(DdscTransport("topic", 0, 0, "ddsc_test_profile").is_valid());
-  }
-
-  TEST_CASE("register_qos rejects reserved and duplicate names") {
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kReliable;
-
     CHECK_THROWS(DdscTransport::register_qos("depth", qos));
-    CHECK_NOTHROW(DdscTransport::register_qos("ddsc_duplicate_profile_for_test", qos));
-    CHECK_THROWS(DdscTransport::register_qos("ddsc_duplicate_profile_for_test", qos));
+    CHECK_THROWS(DdscTransport::register_qos("ddsc_test_profile", qos));
   }
 
   TEST_CASE("invalid values qos miss and stream output cover branches") {

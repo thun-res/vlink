@@ -42,6 +42,7 @@ TEST_SUITE("transports-Shm2Transport") {
   TEST_CASE("all integer fields default correctly when only address supplied") {
     Shm2Transport transport("my_topic");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kShm2);
     CHECK_EQ(transport.address, "my_topic");
     CHECK(transport.event.empty());
     CHECK_EQ(transport.domain, 0);
@@ -49,12 +50,6 @@ TEST_SUITE("transports-Shm2Transport") {
     CHECK_EQ(transport.history, 0);
     CHECK_EQ(transport.wait, 0);
     CHECK_EQ(transport.size, Shm2Transport::kDefaultMemSize);
-  }
-
-  TEST_CASE("custom size is stored") {
-    Shm2Transport transport("topic", "", 0, 0, 0, 0, 1024u * 1024u);
-
-    CHECK_EQ(transport.size, 1024u * 1024u);
   }
 
   TEST_CASE("all parameters are stored") {
@@ -83,12 +78,6 @@ TEST_SUITE("transports-Shm2Transport") {
     CHECK(a != Shm2Transport("addr", "evt", 0, 0, 3, 0, 256u));
     CHECK(a != Shm2Transport("addr", "evt", 0, 0, 0, 10, 256u));
     CHECK(a != Shm2Transport("addr", "evt", 0, 0, 0, 0, 512u));
-  }
-
-  TEST_CASE("get_transport_type returns kShm2") {
-    Shm2Transport transport("topic");
-
-    CHECK(transport.get_transport_type() == TransportType::kShm2);
   }
 
   TEST_CASE("invalid values stream output and url fragment parsing cover branches") {

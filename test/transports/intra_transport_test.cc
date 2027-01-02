@@ -38,17 +38,9 @@ TEST_SUITE("transports-IntraTransport") {
   TEST_CASE("default event pipeline and type when only address supplied") {
     IntraTransport transport("my_topic");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kIntra);
     CHECK_EQ(transport.address, "my_topic");
     CHECK(transport.event.empty());
-    CHECK_EQ(transport.pipeline, 0);
-    CHECK_EQ(transport.type, "queue");
-  }
-
-  TEST_CASE("event parameter is stored") {
-    IntraTransport transport("my_service", "my_event");
-
-    CHECK_EQ(transport.address, "my_service");
-    CHECK_EQ(transport.event, "my_event");
     CHECK_EQ(transport.pipeline, 0);
     CHECK_EQ(transport.type, "queue");
   }
@@ -73,12 +65,6 @@ TEST_SUITE("transports-IntraTransport") {
     CHECK(a != IntraTransport("topic", "data", 2, "queue"));
     CHECK(a != IntraTransport("topic", "event", 4, "queue"));
     CHECK(a != IntraTransport("topic", "event", 2, "direct"));
-  }
-
-  TEST_CASE("get_transport_type returns kIntra") {
-    IntraTransport transport("topic");
-
-    CHECK(transport.get_transport_type() == TransportType::kIntra);
   }
 
   TEST_CASE("invalid configs url fragments and stream output cover branches") {

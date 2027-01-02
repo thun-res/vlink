@@ -39,6 +39,7 @@ TEST_SUITE("transports-ZenohTransport") {
   TEST_CASE("default event domain qos and fragment when only address supplied") {
     ZenohTransport transport("vehicle/speed");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kZenoh);
     CHECK_EQ(transport.address, "vehicle/speed");
     CHECK(transport.event.empty());
     CHECK_EQ(transport.domain, 0);
@@ -63,17 +64,6 @@ TEST_SUITE("transports-ZenohTransport") {
     CHECK_EQ(transport.fragment, "frag");
   }
 
-  TEST_CASE("shm fields are empty after construction") {
-    ZenohTransport transport("addr", "evt", 1, "qos", "frag");
-
-    CHECK(transport.shm.empty());
-    CHECK(transport.shm_mode.empty());
-    CHECK(transport.shm_size.empty());
-    CHECK(transport.shm_threshold.empty());
-    CHECK(transport.shm_loan_threshold.empty());
-    CHECK(transport.shm_blocking.empty());
-  }
-
   TEST_CASE("transport equality distinguishes individual configuration fields") {
     ZenohTransport a("addr", "evt", 1, "qos", "frag");
     ZenohTransport b("addr", "evt", 1, "qos", "frag");
@@ -90,17 +80,14 @@ TEST_SUITE("transports-ZenohTransport") {
     CHECK(a != b);
   }
 
-  TEST_CASE("get_transport_type returns kZenoh") {
-    ZenohTransport transport("address");
-
-    CHECK(transport.get_transport_type() == TransportType::kZenoh);
-  }
-
   TEST_CASE("append_properties adds shm entries when set") {
     ZenohTransport transport("addr");
     transport.shm = "true";
     transport.shm_mode = "lazy";
     transport.shm_size = "64M";
+    transport.shm_threshold = "4096";
+    transport.shm_loan_threshold = "1024";
+    transport.shm_blocking = "false";
 
     ZenohTransport::PropertiesMap props;
     transport.append_properties(props);
@@ -108,6 +95,9 @@ TEST_SUITE("transports-ZenohTransport") {
     CHECK_EQ(props.at("zenoh.shm"), "true");
     CHECK_EQ(props.at("zenoh.shm_mode"), "lazy");
     CHECK_EQ(props.at("zenoh.shm_size"), "64M");
+    CHECK_EQ(props.at("zenoh.shm_threshold"), "4096");
+    CHECK_EQ(props.at("zenoh.shm_loan_threshold"), "1024");
+    CHECK_EQ(props.at("zenoh.shm_blocking"), "false");
   }
 
   TEST_CASE("append_properties skips empty shm fields") {
@@ -122,20 +112,6 @@ TEST_SUITE("transports-ZenohTransport") {
     CHECK(props.find("zenoh.shm_threshold") == props.end());
     CHECK(props.find("zenoh.shm_loan_threshold") == props.end());
     CHECK(props.find("zenoh.shm_blocking") == props.end());
-  }
-
-  TEST_CASE("append_properties adds shm_threshold and loan_threshold when set") {
-    ZenohTransport transport("addr");
-    transport.shm_threshold = "4096";
-    transport.shm_loan_threshold = "1024";
-    transport.shm_blocking = "false";
-
-    ZenohTransport::PropertiesMap props;
-    transport.append_properties(props);
-
-    CHECK_EQ(props.at("zenoh.shm_threshold"), "4096");
-    CHECK_EQ(props.at("zenoh.shm_loan_threshold"), "1024");
-    CHECK_EQ(props.at("zenoh.shm_blocking"), "false");
   }
 
   TEST_CASE("register_qos accepts a valid profile name") {

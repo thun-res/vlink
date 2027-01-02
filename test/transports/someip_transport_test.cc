@@ -43,6 +43,7 @@ TEST_SUITE("transports-SomeipTransport") {
   TEST_CASE("rpc constructor stores service instance and method") {
     SomeipTransport transport(0x1234, 0x5678, 0x0001);
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kSomeip);
     CHECK_EQ(transport.service, 0x1234);
     CHECK_EQ(transport.instance, 0x5678);
     CHECK_EQ(transport.method, 0x0001);
@@ -88,12 +89,6 @@ TEST_SUITE("transports-SomeipTransport") {
 
     CHECK(e1 != e2);
     CHECK(e1 != e3);
-  }
-
-  TEST_CASE("get_transport_type returns kSomeip") {
-    SomeipTransport transport(0x0001, 0x0001, 0x0001);
-
-    CHECK(transport.get_transport_type() == TransportType::kSomeip);
   }
 
   TEST_CASE("invalid configs url parsing and stream output cover branches") {

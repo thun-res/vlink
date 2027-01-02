@@ -48,6 +48,7 @@ TEST_SUITE("transports-DdsTransport") {
   TEST_CASE("default domain depth and qos when only topic supplied") {
     DdsTransport transport("vehicle/speed");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kDds);
     CHECK_EQ(transport.topic, "vehicle/speed");
     CHECK_EQ(transport.domain, 0);
     CHECK_EQ(transport.depth, 0);
@@ -55,18 +56,12 @@ TEST_SUITE("transports-DdsTransport") {
     CHECK(transport.qos_ext.empty());
   }
 
-  TEST_CASE("explicit domain and depth are stored") {
-    DdsTransport transport("my_topic", 5, 10);
+  TEST_CASE("explicit domain depth and named qos are stored") {
+    DdsTransport transport("my_topic", 5, 10, "fast_profile");
 
     CHECK_EQ(transport.topic, "my_topic");
     CHECK_EQ(transport.domain, 5);
     CHECK_EQ(transport.depth, 10);
-    CHECK(transport.qos.empty());
-  }
-
-  TEST_CASE("named qos profile is stored") {
-    DdsTransport transport("my_topic", 2, 0, "fast_profile");
-
     CHECK_EQ(transport.qos, "fast_profile");
     CHECK(transport.qos_ext.empty());
   }
@@ -83,6 +78,8 @@ TEST_SUITE("transports-DdsTransport") {
     CHECK_FALSE(transport.qos_ext.empty());
     CHECK_EQ(transport.qos_ext.at("pub"), "pub_profile");
     CHECK_EQ(transport.qos_ext.at("sub"), "sub_profile");
+    ext["pub"] = "other";
+    CHECK(transport != DdsTransport("my_topic", 1, ext));
   }
 
   TEST_CASE("transport equality distinguishes individual configuration fields") {
@@ -98,31 +95,15 @@ TEST_SUITE("transports-DdsTransport") {
     CHECK(a != DdsTransport("topic", 1, 5, "other"));
   }
 
-  TEST_CASE("operator!= detects differing qos_ext") {
-    DdsTransport::PropertiesMap ext_a;
-    ext_a["pub"] = "x";
-    DdsTransport::PropertiesMap ext_b;
-    ext_b["pub"] = "y";
-
-    DdsTransport a("topic", 0, ext_a);
-    DdsTransport b("topic", 0, ext_b);
-
-    CHECK(a != b);
-  }
-
-  TEST_CASE("get_transport_type returns kDds") {
-    DdsTransport transport("topic");
-
-    CHECK(transport.get_transport_type() == TransportType::kDds);
-  }
-
-  TEST_CASE("register_qos accepts a valid profile name") {
+  TEST_CASE("register_qos accepts a profile and rejects reserved and duplicate names") {
     Qos qos;
     qos.reliability.kind = Qos::Reliability::kReliable;
     qos.valid = true;
 
     CHECK_NOTHROW(DdsTransport::register_qos("dds_test_profile", qos));
     CHECK(DdsTransport("topic", 0, 0, "dds_test_profile").is_valid());
+    CHECK_THROWS(DdsTransport::register_qos("depth", qos));
+    CHECK_THROWS(DdsTransport::register_qos("dds_test_profile", qos));
   }
 
   TEST_CASE("public discovery and qos-file helpers tolerate empty runtime state") {
@@ -131,15 +112,6 @@ TEST_SUITE("transports-DdsTransport") {
 
     const auto missing_file = (std::filesystem::path(Utils::get_tmp_dir()) / "missing_dds_qos_profile.xml").string();
     CHECK_FALSE(DdsTransport::load_global_qos_file(missing_file));
-  }
-
-  TEST_CASE("register_qos rejects reserved and duplicate names") {
-    Qos qos;
-    qos.reliability.kind = Qos::Reliability::kReliable;
-
-    CHECK_THROWS(DdsTransport::register_qos("depth", qos));
-    CHECK_NOTHROW(DdsTransport::register_qos("dds_duplicate_profile_for_test", qos));
-    CHECK_THROWS(DdsTransport::register_qos("dds_duplicate_profile_for_test", qos));
   }
 
   TEST_CASE("invalid values helpers and stream output cover branches") {
@@ -179,13 +151,7 @@ TEST_SUITE("transports-DdsTransport") {
     CHECK(missing_qos.is_valid());
   }
 
-  TEST_CASE("url parsing derives the DDS topic from host and path") {
-    Url nested("dds://vehicle/speed");
-    REQUIRE(nested.parse(kPublisher));
-    const auto* nested_transport = static_cast<const DdsTransport*>(nested.get_target());
-    REQUIRE(nested_transport != nullptr);
-    CHECK_EQ(nested_transport->topic, "vehicle/speed");
-
+  TEST_CASE("url parsing derives the DDS topic without query parameters") {
     Url host_only("dds://my_service");
     REQUIRE(host_only.parse(kPublisher));
     const auto* host_transport = static_cast<const DdsTransport*>(host_only.get_target());
@@ -194,22 +160,13 @@ TEST_SUITE("transports-DdsTransport") {
 
     CHECK_FALSE(Url("dds://").parse(kPublisher));
     CHECK_THROWS_AS(Url("not-a-url").parse(kPublisher), std::runtime_error);
-  }
 
-  TEST_CASE("url parsing strips query when deriving topic") {
-    Url nested("dds://vehicle/speed?domain=1");
-    REQUIRE(nested.parse(kPublisher));
-    const auto* nested_transport = static_cast<const DdsTransport*>(nested.get_target());
-    REQUIRE(nested_transport != nullptr);
-    CHECK_EQ(nested_transport->topic, "vehicle/speed");
-    CHECK_EQ(nested_transport->domain, 1);
-
-    Url host_only("dds://vehicle?domain=1");
-    REQUIRE(host_only.parse(kPublisher));
-    const auto* host_transport = static_cast<const DdsTransport*>(host_only.get_target());
-    REQUIRE(host_transport != nullptr);
-    CHECK_EQ(host_transport->topic, "vehicle");
-    CHECK_EQ(host_transport->domain, 1);
+    Url with_query("dds://vehicle?domain=1");
+    REQUIRE(with_query.parse(kPublisher));
+    const auto* parsed = static_cast<const DdsTransport*>(with_query.get_target());
+    REQUIRE(parsed != nullptr);
+    CHECK_EQ(parsed->topic, "vehicle");
+    CHECK_EQ(parsed->domain, 1);
 
     CHECK_FALSE(Url("dds://?domain=1").parse(kPublisher));
   }

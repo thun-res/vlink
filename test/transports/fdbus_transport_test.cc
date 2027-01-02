@@ -37,23 +37,10 @@ TEST_SUITE("transports-FdbusTransport") {
   TEST_CASE("default event and mode when only address supplied") {
     FdbusTransport transport("my_service");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kFdbus);
     CHECK_EQ(transport.address, "my_service");
     CHECK(transport.event.empty());
     CHECK_EQ(transport.mode, "svc");
-  }
-
-  TEST_CASE("event parameter is stored") {
-    FdbusTransport transport("my_service", "my_event");
-
-    CHECK_EQ(transport.address, "my_service");
-    CHECK_EQ(transport.event, "my_event");
-    CHECK_EQ(transport.mode, "svc");
-  }
-
-  TEST_CASE("ipc mode is stored") {
-    FdbusTransport transport("addr", "", "ipc");
-
-    CHECK_EQ(transport.mode, "ipc");
   }
 
   TEST_CASE("all three parameters are stored") {
@@ -73,26 +60,8 @@ TEST_SUITE("transports-FdbusTransport") {
 
     CHECK(a != FdbusTransport("other", "event", "svc"));
     CHECK(a != FdbusTransport("service", "data", "svc"));
-  }
-
-  TEST_CASE("equal address and event with same mode compare equal") {
-    FdbusTransport a("service", "event");
-    FdbusTransport b("service", "event");
-
-    CHECK(a == b);
-  }
-
-  TEST_CASE("empty address and event compare equal") {
-    FdbusTransport a("");
-    FdbusTransport b("");
-
-    CHECK(a == b);
-  }
-
-  TEST_CASE("get_transport_type returns kFdbus") {
-    FdbusTransport transport("addr");
-
-    CHECK(transport.get_transport_type() == TransportType::kFdbus);
+    CHECK(a == FdbusTransport("service", "event"));
+    CHECK(FdbusTransport("") == FdbusTransport(""));
   }
 }
 

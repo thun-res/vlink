@@ -38,6 +38,7 @@ TEST_SUITE("transports-MqttTransport") {
   TEST_CASE("default event domain qos and fragment when only address supplied") {
     MqttTransport transport("vehicle/speed");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kMqtt);
     CHECK_EQ(transport.address, "vehicle/speed");
     CHECK(transport.event.empty());
     CHECK_EQ(transport.domain, 0);
@@ -55,12 +56,6 @@ TEST_SUITE("transports-MqttTransport") {
     CHECK_EQ(transport.fragment, "tcp://broker:1883");
   }
 
-  TEST_CASE("qos level 2 is stored") {
-    MqttTransport transport("addr", "", 0, 2);
-
-    CHECK_EQ(transport.qos, 2);
-  }
-
   TEST_CASE("transport equality distinguishes individual configuration fields") {
     MqttTransport a("addr", "evt", 1, 2, "frag");
     MqttTransport b("addr", "evt", 1, 2, "frag");
@@ -75,14 +70,9 @@ TEST_SUITE("transports-MqttTransport") {
     CHECK(a != MqttTransport("addr", "evt", 1, 2, "other"));
   }
 
-  TEST_CASE("get_transport_type returns kMqtt") {
-    MqttTransport transport("address");
-
-    CHECK(transport.get_transport_type() == TransportType::kMqtt);
-  }
-
   TEST_CASE("invalid values and stream output cover validation branches") {
     MqttTransport transport("addr", "evt", 3, 2, "tcp://broker");
+    CHECK_EQ(transport.qos, 2);
     std::ostringstream oss;
     oss << transport;
     CHECK(oss.str().find("MqttTransport:") != std::string::npos);

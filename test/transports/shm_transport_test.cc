@@ -38,6 +38,7 @@ TEST_SUITE("transports-ShmTransport") {
   TEST_CASE("all integer fields default to zero when only address supplied") {
     ShmTransport transport("my_service");
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kShm);
     CHECK_EQ(transport.address, "my_service");
     CHECK(transport.event.empty());
     CHECK_EQ(transport.domain, 0);
@@ -70,12 +71,6 @@ TEST_SUITE("transports-ShmTransport") {
     CHECK(a != ShmTransport("addr", "evt", 1, 6, 2, 0));
     CHECK(a != ShmTransport("addr", "evt", 1, 5, 3, 0));
     CHECK(a != ShmTransport("addr", "evt", 1, 5, 2, 10));
-  }
-
-  TEST_CASE("get_transport_type returns kShm") {
-    ShmTransport transport("topic");
-
-    CHECK(transport.get_transport_type() == TransportType::kShm);
   }
 
   TEST_CASE("has_roudi_running returns a stable bool without side effects") {
@@ -134,14 +129,10 @@ TEST_SUITE("transports-ShmTransport") {
   }
 
   TEST_CASE("wait mode is rejected for server setter and getter roles") {
-    Url server_wait("shm://wait/server?event=req&wait=1");
-    CHECK_FALSE(server_wait.parse(kServer));
-
-    Url setter_wait("shm://wait/setter?event=value&wait=1");
-    CHECK_FALSE(setter_wait.parse(kSetter));
-
-    Url getter_wait("shm://wait/getter?event=value&wait=1");
-    CHECK_FALSE(getter_wait.parse(kGetter));
+    for (auto role : {kServer, kSetter, kGetter}) {
+      Url url("shm://wait/topic?event=value&wait=1");
+      CHECK_FALSE(url.parse(role));
+    }
   }
 
   TEST_CASE("parse rejects a url with an empty host") {

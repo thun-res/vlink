@@ -39,6 +39,7 @@ TEST_SUITE("transports-VSomeipTransport") {
   TEST_CASE("rpc constructor stores service instance and method") {
     VSomeipTransport transport(0x1234, 0x5678, 0x0001);
 
+    CHECK_EQ(transport.get_transport_type(), TransportType::kVSomeip);
     CHECK_EQ(transport.service, 0x1234);
     CHECK_EQ(transport.instance, 0x5678);
     CHECK_EQ(transport.method, 0x0001);
@@ -47,8 +48,8 @@ TEST_SUITE("transports-VSomeipTransport") {
   }
 
   TEST_CASE("event constructor stores service instance groups and method") {
-    VSomeipTransport::Groups groups = {0x0001, 0x0002};
-    VSomeipTransport transport(0x1234, 0x5678, groups, 0x0010, false);
+    VSomeipTransport::Groups groups = {0x0001, 0x0002, 0x0003};
+    VSomeipTransport transport(0x1234, 0x5678, groups, 0x0010);
 
     CHECK_EQ(transport.service, 0x1234);
     CHECK_EQ(transport.instance, 0x5678);
@@ -61,26 +62,9 @@ TEST_SUITE("transports-VSomeipTransport") {
     VSomeipTransport::Groups groups = {0x0001};
     VSomeipTransport transport(0x1234, 0x5678, groups, 0x0020, true);
 
+    CHECK_EQ(transport.groups, groups);
     CHECK_EQ(transport.field, true);
     CHECK_EQ(transport.method, 0x0020);
-  }
-
-  TEST_CASE("groups set stores all provided group ids") {
-    VSomeipTransport::Groups groups = {0x0001, 0x0002, 0x0003};
-    VSomeipTransport transport(0x1, 0x1, groups, 0x01);
-
-    CHECK_EQ(transport.groups.size(), 3u);
-    CHECK_EQ(transport.groups.count(0x0001), 1u);
-    CHECK_EQ(transport.groups.count(0x0002), 1u);
-    CHECK_EQ(transport.groups.count(0x0003), 1u);
-  }
-
-  TEST_CASE("single group is stored correctly") {
-    VSomeipTransport::Groups groups = {0x0005};
-    VSomeipTransport transport(0x1, 0x1, groups, 0x02);
-
-    CHECK_EQ(transport.groups.size(), 1u);
-    CHECK_EQ(transport.groups.count(0x0005), 1u);
   }
 
   TEST_CASE("transport equality distinguishes RPC and event configuration fields") {
@@ -97,12 +81,6 @@ TEST_SUITE("transports-VSomeipTransport") {
     CHECK(event != VSomeipTransport(1, 2, groups, 16, true));
     CHECK(event != VSomeipTransport(1, 2, groups, 32, false));
     CHECK(event != VSomeipTransport(1, 2, VSomeipTransport::Groups{2}, 16, false));
-  }
-
-  TEST_CASE("get_transport_type returns kVSomeip") {
-    VSomeipTransport transport(0x0001, 0x0001, 0x0001);
-
-    CHECK(transport.get_transport_type() == TransportType::kVSomeip);
   }
 
   TEST_CASE("invalid configs url parsing and stream output cover branches") {
