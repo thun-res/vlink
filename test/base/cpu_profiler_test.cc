@@ -34,90 +34,25 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-CpuProfiler") {
-  TEST_CASE("default-constructed profiler has zero utilisation") {
+  TEST_CASE("profiler starts at zero and can be sampled repeatedly across restarts") {
+    (void)CpuProfiler::is_global_enabled();
     CpuProfiler p;
     CHECK(p.get() == doctest::Approx(0.0));
-  }
-
-  TEST_CASE("is_global_enabled returns a bool without crashing") {
-    bool enabled = CpuProfiler::is_global_enabled();
-    (void)enabled;
-  }
-
-  TEST_CASE("begin and end do not crash") {
-    CpuProfiler p;
-    p.begin();
     p.end();
-  }
+    CHECK(p.restart() == doctest::Approx(0.0));
 
-  TEST_CASE("multiple begin/end pairs do not crash") {
-    CpuProfiler p;
+    for (int cycle = 0; cycle < 2; ++cycle) {
+      for (int i = 0; i < 5; ++i) {
+        p.begin();
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        p.end();
+        CHECK_GE(p.get(), 0.0);
+      }
 
-    for (int i = 0; i < 5; ++i) {
-      p.begin();
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
-      p.end();
+      CHECK_GE(p.get(), 0.0);
+      CHECK_GE(p.restart(), 0.0);
+      CHECK(p.get() == doctest::Approx(0.0));
     }
-  }
-
-  TEST_CASE("end without begin does not crash") {
-    CpuProfiler p;
-    p.end();
-  }
-
-  TEST_CASE("get returns non-negative after a begin/end pair") {
-    CpuProfiler p;
-    p.begin();
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    p.end();
-
-    CHECK(p.get() >= 0.0);
-  }
-
-  TEST_CASE("get does not reset accumulators on repeated calls") {
-    CpuProfiler p;
-    p.begin();
-    std::this_thread::sleep_for(std::chrono::microseconds(500));
-    p.end();
-
-    double first = p.get();
-    double second = p.get();
-
-    CHECK(first >= 0.0);
-    CHECK(second >= 0.0);
-  }
-
-  TEST_CASE("restart returns current value and resets to zero") {
-    CpuProfiler p;
-    p.begin();
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    p.end();
-
-    double val = p.restart();
-    CHECK(val >= 0.0);
-
-    CHECK(p.get() == doctest::Approx(0.0));
-  }
-
-  TEST_CASE("restart on fresh profiler returns 0 and stays 0") {
-    CpuProfiler p;
-    double val = p.restart();
-    CHECK(val == doctest::Approx(0.0));
-    CHECK(p.get() == doctest::Approx(0.0));
-  }
-
-  TEST_CASE("profiler is usable again after restart") {
-    CpuProfiler p;
-    p.begin();
-    std::this_thread::sleep_for(std::chrono::microseconds(500));
-    p.end();
-    p.restart();
-
-    p.begin();
-    std::this_thread::sleep_for(std::chrono::microseconds(500));
-    p.end();
-
-    CHECK(p.get() >= 0.0);
   }
 
   TEST_CASE("utilisation stays within 0..200 percent range under full CPU load") {

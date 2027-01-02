@@ -34,38 +34,18 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-Semaphore") {
-  TEST_CASE("construction with nonzero count yields that count") {
-    Semaphore sem(5);
-    CHECK_EQ(sem.get_count(), 5u);
-  }
-
-  TEST_CASE("kInfinite sentinel value is negative one") { CHECK_EQ(Semaphore::kInfinite, -1); }
-
-  TEST_CASE("acquire with pre-released permits succeeds immediately and decrements") {
+  TEST_CASE("acquire and release adjust the permit count by the requested amount") {
+    CHECK_EQ(Semaphore::kInfinite, -1);
     Semaphore sem(3);
+    CHECK_EQ(sem.get_count(), 3u);
     CHECK(sem.acquire(1, Semaphore::kInfinite));
     CHECK_EQ(sem.get_count(), 2u);
-    CHECK(sem.acquire(1, Semaphore::kInfinite));
-    CHECK_EQ(sem.get_count(), 1u);
-    CHECK(sem.acquire(1, Semaphore::kInfinite));
-    CHECK_EQ(sem.get_count(), 0u);
-  }
-
-  TEST_CASE("release increments count by n") {
-    Semaphore sem(0);
+    CHECK(sem.acquire(2, Semaphore::kInfinite));
     CHECK_EQ(sem.get_count(), 0u);
     sem.release(1);
     CHECK_EQ(sem.get_count(), 1u);
     sem.release(4);
     CHECK_EQ(sem.get_count(), 5u);
-  }
-
-  TEST_CASE("acquire decrements count by n when all permits available") {
-    Semaphore sem(10);
-    CHECK(sem.acquire(3, Semaphore::kInfinite));
-    CHECK_EQ(sem.get_count(), 7u);
-    CHECK(sem.acquire(7, Semaphore::kInfinite));
-    CHECK_EQ(sem.get_count(), 0u);
   }
 
   TEST_CASE("acquire with timeout returns false when no permits available") {
@@ -76,27 +56,11 @@ TEST_SUITE("base-Semaphore") {
     CHECK_FALSE(ok);
     CHECK_EQ(sem.get_count(), 0u);
     CHECK(elapsed >= 80ms);
-  }
 
-  TEST_CASE("timed-out acquire does not consume permits") {
-    Semaphore sem(0);
-    bool ok = sem.acquire(1, 50);
-    CHECK_FALSE(ok);
-    sem.release(1);
-    ok = sem.acquire(1, 200);
-    CHECK(ok);
-  }
-
-  TEST_CASE("zero timeout acquire fails immediately when no permits") {
-    Semaphore sem(0);
-    bool ok = sem.acquire(1, 0);
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("zero timeout acquire succeeds when permits available") {
-    Semaphore sem(1);
-    bool ok = sem.acquire(1, 0);
-    CHECK(ok);
+    CHECK_FALSE(sem.acquire(1, 0));
+    sem.release(2);
+    CHECK(sem.acquire(1, 0));
+    CHECK(sem.acquire(1, 200));
     CHECK_EQ(sem.get_count(), 0u);
   }
 
@@ -185,23 +149,10 @@ TEST_SUITE("base-Semaphore") {
     CHECK_EQ(sem.get_count(), 0u);
   }
 
-  TEST_CASE("reset restores to initial count") {
-    Semaphore sem(7);
-    CHECK_EQ(sem.get_count(), 7u);
-    sem.reset();
-    CHECK_EQ(sem.get_count(), 7u);
-  }
-
-  TEST_CASE("reset after partial acquire restores to initial count") {
-    Semaphore sem(5);
-    sem.acquire(2, Semaphore::kInfinite);
-    CHECK_EQ(sem.get_count(), 3u);
-    sem.reset();
-    CHECK_EQ(sem.get_count(), 5u);
-  }
-
   TEST_CASE("reset restores initial count regardless of current state") {
     Semaphore sem(3);
+    sem.reset();
+    CHECK_EQ(sem.get_count(), 3u);
     CHECK(sem.acquire(2, Semaphore::kInfinite));
     CHECK_EQ(sem.get_count(), 1u);
 
@@ -210,6 +161,8 @@ TEST_SUITE("base-Semaphore") {
 
     sem.release(2);
     CHECK_EQ(sem.get_count(), 5u);
+    sem.reset();
+    CHECK_EQ(sem.get_count(), 3u);
   }
 
   TEST_CASE("reset with interrupt_waiters unblocks blocked acquires returning false") {
@@ -258,17 +211,6 @@ TEST_SUITE("base-Semaphore") {
     }
 
     CHECK_EQ(interrupted.load(), kN);
-  }
-
-  TEST_CASE("get_count reflects intermediate states correctly") {
-    Semaphore sem(2);
-    CHECK_EQ(sem.get_count(), 2u);
-    sem.acquire(1, Semaphore::kInfinite);
-    CHECK_EQ(sem.get_count(), 1u);
-    sem.release(3);
-    CHECK_EQ(sem.get_count(), 4u);
-    sem.reset();
-    CHECK_EQ(sem.get_count(), 2u);
   }
 }
 

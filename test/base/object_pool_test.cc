@@ -39,7 +39,6 @@ namespace {
 
 struct Widget {
   int value{0};
-  bool reset_called{false};
 };
 
 }  // namespace
@@ -61,18 +60,6 @@ TEST_SUITE("base-ObjectPool") {
     CHECK_EQ(pool.borrowed(), 0u);
   }
 
-  TEST_CASE("pre-fill with initial size populates pool") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 4u);
-    CHECK_EQ(pool->size(), 4u);
-    CHECK_EQ(pool->borrowed(), 0u);
-    CHECK_EQ(pool->total_created(), 4u);
-  }
-
-  TEST_CASE("max_size is recorded correctly") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 2u, 8u);
-    CHECK_EQ(pool->max_size(), 8u);
-  }
-
   TEST_CASE("initial_size greater than max_size throws invalid_argument") {
     CHECK_THROWS_AS(((void)std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 5u, 3u)),
                     std::invalid_argument);
@@ -81,32 +68,6 @@ TEST_SUITE("base-ObjectPool") {
   TEST_CASE("factory returning nullptr throws runtime_error on pre-fill") {
     CHECK_THROWS_AS(((void)std::make_shared<ObjectPool<Widget>>([] { return std::unique_ptr<Widget>{}; }, 1u)),
                     std::runtime_error);
-  }
-
-  TEST_CASE("get returns non-null pointer") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    auto obj = pool->get();
-    CHECK(obj.get() != nullptr);
-  }
-
-  TEST_CASE("unique_ptr destruction returns object to pool") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    {
-      auto obj = pool->get();
-      CHECK_EQ(pool->borrowed(), 1u);
-      CHECK_EQ(pool->size(), 0u);
-    }
-    CHECK_EQ(pool->borrowed(), 0u);
-    CHECK_EQ(pool->size(), 1u);
-  }
-
-  TEST_CASE("multiple get calls each increment borrowed") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    auto a = pool->get();
-    auto b = pool->get();
-    auto c = pool->get();
-    CHECK_EQ(pool->borrowed(), 3u);
-    CHECK_EQ(pool->total_created(), 3u);
   }
 
   TEST_CASE("pool grows without bound when max_size is zero") {
@@ -119,19 +80,14 @@ TEST_SUITE("base-ObjectPool") {
     CHECK_EQ(pool->total_created(), 50u);
   }
 
-  TEST_CASE("exhausted pool throws runtime_error") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 2u);
-    auto a = pool->get();
-    auto b = pool->get();
-    CHECK_THROWS_AS((void)pool->get(), std::runtime_error);
-  }
-
-  TEST_CASE("releasing one object allows another get from exhausted pool") {
+  TEST_CASE("a full pool rejects every borrowing API until an object is returned") {
     auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 1u);
     {
       auto obj = pool->get();
       CHECK_EQ(pool->borrowed(), 1u);
       CHECK_THROWS_AS((void)pool->get(), std::runtime_error);
+      CHECK_THROWS_AS((void)pool->get_shared(), std::runtime_error);
+      CHECK_THROWS_AS((void)pool->borrow(), std::runtime_error);
     }
     auto obj2 = pool->get();
     CHECK(obj2.get() != nullptr);
@@ -142,6 +98,7 @@ TEST_SUITE("base-ObjectPool") {
     Widget* first_ptr = nullptr;
     {
       auto obj = pool->get();
+      REQUIRE(obj != nullptr);
       first_ptr = obj.get();
       obj->value = 99;
     }
@@ -151,36 +108,11 @@ TEST_SUITE("base-ObjectPool") {
     CHECK_EQ(pool->total_created(), 1u);
   }
 
-  TEST_CASE("repeated acquire-release cycles do not grow total_created") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    for (int i = 0; i < 10; ++i) {
-      auto obj = pool->get();
-      (void)obj;
-    }
-    CHECK_EQ(pool->total_created(), 1u);
-  }
-
-  TEST_CASE("get_shared returns non-null shared_ptr") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    auto obj = pool->get_shared();
-    CHECK(obj.get() != nullptr);
-  }
-
-  TEST_CASE("object returned to pool when last shared_ptr reference dropped") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    {
-      auto obj = pool->get_shared();
-      auto obj2 = obj;
-      CHECK_EQ(pool->borrowed(), 1u);
-    }
-    CHECK_EQ(pool->borrowed(), 0u);
-    CHECK_EQ(pool->size(), 1u);
-  }
-
   TEST_CASE("shared_ptr copies keep object alive and return once") {
     auto pool = std::make_shared<ObjectPool<Widget>>();
     {
       auto obj1 = pool->get_shared();
+      REQUIRE(obj1 != nullptr);
       auto obj2 = obj1;
       auto obj3 = obj2;
       CHECK_EQ(pool->borrowed(), 1u);
@@ -193,16 +125,10 @@ TEST_SUITE("base-ObjectPool") {
     CHECK_EQ(pool->size(), 1u);
   }
 
-  TEST_CASE("borrow returns non-null raw pointer") {
-    auto pool = std::make_shared<ObjectPool<Widget>>();
-    Widget* raw = pool->borrow();
-    REQUIRE(raw != nullptr);
-    pool->give_back(raw);
-  }
-
   TEST_CASE("give_back returns object to pool") {
     auto pool = std::make_shared<ObjectPool<Widget>>();
     Widget* raw = pool->borrow();
+    REQUIRE(raw != nullptr);
     CHECK_EQ(pool->borrowed(), 1u);
     pool->give_back(raw);
     CHECK_EQ(pool->borrowed(), 0u);
@@ -216,84 +142,35 @@ TEST_SUITE("base-ObjectPool") {
     CHECK_EQ(pool->borrowed(), 0u);
   }
 
-  TEST_CASE("kPolicyNone reset callback not called on acquire or release") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u,
-                                                     [&reset_count](Widget&) { ++reset_count; },
-                                                     ObjectPool<Widget>::kPolicyNone);
-    {
-      auto obj = pool->get();
-      (void)obj;
+  TEST_CASE("reset policies govern pre-fill, acquisition and release") {
+    using Pool = ObjectPool<Widget>;
+    for (auto policy : {Pool::kPolicyNone, Pool::kPolicyAcquire, Pool::kPolicyRelease, Pool::kPolicyBoth}) {
+      CAPTURE(policy);
+      const bool acquire = policy == Pool::kPolicyAcquire || policy == Pool::kPolicyBoth;
+      const bool release = policy == Pool::kPolicyRelease || policy == Pool::kPolicyBoth;
+
+      for (int initial : {0, 3}) {
+        int resets = 0;
+        auto pool = std::make_shared<Pool>([] { return std::make_unique<Widget>(); }, initial, 0u,
+                                           [&resets](Widget&) { ++resets; }, policy);
+        CHECK_EQ(pool->size(), static_cast<size_t>(initial));
+        CHECK_EQ(resets, release ? initial : 0);
+
+        resets = 0;
+        auto obj = pool->get();
+        CHECK_EQ(resets, acquire ? 1 : 0);
+        obj.reset();
+        CHECK_EQ(resets, acquire + release);
+      }
     }
-    CHECK_EQ(reset_count, 0);
-  }
-
-  TEST_CASE("kPolicyRelease reset callback called on return") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u,
-                                                     [&reset_count](Widget& w) {
-                                                       ++reset_count;
-                                                       w.reset_called = true;
-                                                     },
-                                                     ObjectPool<Widget>::kPolicyRelease);
-    {
-      auto obj = pool->get();
-      (void)obj;
-    }
-    CHECK_EQ(reset_count, 1);
-  }
-
-  TEST_CASE("kPolicyRelease reset called on initial pre-fill objects") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 3u, 0u,
-                                                     [&reset_count](Widget&) { ++reset_count; },
-                                                     ObjectPool<Widget>::kPolicyRelease);
-    CHECK_EQ(reset_count, 3);
-  }
-
-  TEST_CASE("kPolicyAcquire reset callback called on acquire not on release") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u,
-                                                     [&reset_count](Widget&) { ++reset_count; },
-                                                     ObjectPool<Widget>::kPolicyAcquire);
-    {
-      auto obj = pool->get();
-      CHECK_EQ(reset_count, 1);
-    }
-    CHECK_EQ(reset_count, 1);
-  }
-
-  TEST_CASE("kPolicyBoth reset called on both acquire and release") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u,
-                                                     [&reset_count](Widget&) { ++reset_count; },
-                                                     ObjectPool<Widget>::kPolicyBoth);
-    {
-      auto obj = pool->get();
-      CHECK_EQ(reset_count, 1);
-    }
-    CHECK_EQ(reset_count, 2);
-  }
-
-  TEST_CASE("pre-fill with kPolicyAcquire does not call reset on construction") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 3u, 0u,
-                                                     [&reset_count](Widget&) { ++reset_count; },
-                                                     ObjectPool<Widget>::kPolicyAcquire);
-    CHECK_EQ(reset_count, 0);
-    CHECK_EQ(pool->size(), 3u);
-  }
-
-  TEST_CASE("pre-fill with kPolicyBoth calls reset on pre-fill objects") {
-    int reset_count = 0;
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 2u, 0u,
-                                                     [&reset_count](Widget&) { ++reset_count; },
-                                                     ObjectPool<Widget>::kPolicyBoth);
-    CHECK_EQ(reset_count, 2);
   }
 
   TEST_CASE("stats reflect correct counters after construction") {
     auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 2u, 10u);
+    CHECK_EQ(pool->size(), 2u);
+    CHECK_EQ(pool->borrowed(), 0u);
+    CHECK_EQ(pool->total_created(), 2u);
+    CHECK_EQ(pool->max_size(), 10u);
     auto s = pool->stats();
     CHECK_EQ(s.pool_size, 2u);
     CHECK_EQ(s.borrowed, 0u);
@@ -305,10 +182,14 @@ TEST_SUITE("base-ObjectPool") {
     auto pool = std::make_shared<ObjectPool<Widget>>();
     {
       auto obj = pool->get();
+      CHECK_EQ(pool->borrowed(), 1u);
+      CHECK_EQ(pool->size(), 0u);
       auto s = pool->stats();
       CHECK_EQ(s.borrowed, 1u);
       CHECK_EQ(s.pool_size, 0u);
     }
+    CHECK_EQ(pool->borrowed(), 0u);
+    CHECK_EQ(pool->size(), 1u);
     auto s = pool->stats();
     CHECK_EQ(s.borrowed, 0u);
     CHECK_EQ(s.pool_size, 1u);
@@ -334,41 +215,10 @@ TEST_SUITE("base-ObjectPool") {
     CHECK_EQ(s.pool_size, 3u);
   }
 
-  TEST_CASE("max_size zero means unlimited") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u);
-    CHECK_EQ(pool->max_size(), 0u);
-    std::vector<decltype(pool->get())> objs;
-    for (int i = 0; i < 100; ++i) {
-      objs.emplace_back(pool->get());
-    }
-    CHECK_EQ(pool->borrowed(), 100u);
-  }
-
   TEST_CASE("factory returning nullptr on demand throws runtime_error") {
     auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::unique_ptr<Widget>{}; }, 0u, 0u);
     CHECK_THROWS_AS((void)pool->get(), std::runtime_error);
-  }
-
-  TEST_CASE("factory returning nullptr on borrow throws runtime_error") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::unique_ptr<Widget>{}; }, 0u, 0u);
     CHECK_THROWS_AS((void)pool->borrow(), std::runtime_error);
-  }
-
-  TEST_CASE("factory returning nullptr on get_shared throws runtime_error") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::unique_ptr<Widget>{}; }, 0u, 0u);
-    CHECK_THROWS_AS((void)pool->get_shared(), std::runtime_error);
-  }
-
-  TEST_CASE("exhausted pool on borrow throws runtime_error") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 1u);
-    Widget* raw = pool->borrow();
-    CHECK_THROWS_AS((void)pool->borrow(), std::runtime_error);
-    pool->give_back(raw);
-  }
-
-  TEST_CASE("exhausted pool on get_shared throws runtime_error") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 1u);
-    auto obj = pool->get_shared();
     CHECK_THROWS_AS((void)pool->get_shared(), std::runtime_error);
   }
 
@@ -402,86 +252,47 @@ TEST_SUITE("base-ObjectPool") {
     handle.reset();
   }
 
-  TEST_CASE("concurrent get and release does not corrupt state") {
+  TEST_CASE("concurrent access returns every borrowed object") {
     auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u);
     static constexpr int kThreads = 4;
     static constexpr int kIter = 100;
     std::atomic<int> errors{0};
 
-    std::vector<std::thread> threads;
-    threads.reserve(kThreads);
-    for (int t = 0; t < kThreads; ++t) {
-      threads.emplace_back([&]() {
-        for (int i = 0; i < kIter; ++i) {
-          try {
-            auto obj = pool->get();
-            obj->value = i;
-          } catch (std::exception&) {
-            ++errors;
+    auto run = [&](const auto& use) {
+      std::vector<std::thread> threads;
+      for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&]() {
+          for (int i = 0; i < kIter; ++i) {
+            try {
+              use(i);
+            } catch (const std::exception&) {
+              errors.fetch_add(1, std::memory_order_relaxed);
+            }
           }
-        }
+        });
+      }
+
+      for (auto& th : threads) {
+        th.join();
+      }
+
+      CHECK_EQ(errors.load(std::memory_order_relaxed), 0);
+      CHECK_EQ(pool->borrowed(), 0u);
+    };
+
+    SUBCASE("get") {
+      run([&](int i) { pool->get()->value = i; });
+    }
+    SUBCASE("get_shared") {
+      run([&](int i) { pool->get_shared()->value = i; });
+    }
+    SUBCASE("borrow") {
+      run([&](int i) {
+        Widget* raw = pool->borrow();
+        raw->value = i;
+        pool->give_back(raw);
       });
     }
-    for (auto& th : threads) {
-      th.join();
-    }
-    CHECK_EQ(errors.load(), 0);
-    CHECK_EQ(pool->borrowed(), 0u);
-  }
-
-  TEST_CASE("concurrent borrow and give_back does not corrupt state") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u);
-    static constexpr int kThreads = 4;
-    static constexpr int kIter = 50;
-    std::atomic<int> errors{0};
-
-    std::vector<std::thread> threads;
-    threads.reserve(kThreads);
-    for (int t = 0; t < kThreads; ++t) {
-      threads.emplace_back([&]() {
-        for (int i = 0; i < kIter; ++i) {
-          try {
-            Widget* raw = pool->borrow();
-            raw->value = i;
-            pool->give_back(raw);
-          } catch (std::exception&) {
-            errors.fetch_add(1);
-          }
-        }
-      });
-    }
-    for (auto& th : threads) {
-      th.join();
-    }
-    CHECK_EQ(errors.load(), 0);
-    CHECK_EQ(pool->borrowed(), 0u);
-  }
-
-  TEST_CASE("concurrent get_shared does not corrupt state") {
-    auto pool = std::make_shared<ObjectPool<Widget>>([] { return std::make_unique<Widget>(); }, 0u, 0u);
-    static constexpr int kThreads = 4;
-    static constexpr int kIter = 50;
-    std::atomic<int> errors{0};
-
-    std::vector<std::thread> threads;
-    threads.reserve(kThreads);
-    for (int t = 0; t < kThreads; ++t) {
-      threads.emplace_back([&]() {
-        for (int i = 0; i < kIter; ++i) {
-          try {
-            auto obj = pool->get_shared();
-            obj->value = i;
-          } catch (std::exception&) {
-            errors.fetch_add(1);
-          }
-        }
-      });
-    }
-    for (auto& th : threads) {
-      th.join();
-    }
-    CHECK_EQ(errors.load(), 0);
-    CHECK_EQ(pool->borrowed(), 0u);
   }
 
   TEST_CASE("concurrent access with max_size respects total limit") {

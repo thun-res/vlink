@@ -34,80 +34,35 @@
 #include "./base/elapsed_timer.h"
 
 TEST_SUITE("base-DeadlineTimer") {
-  TEST_CASE("default constructor yields invalid timer with deadline zero") {
+  TEST_CASE("relative deadlines can be renewed and cleared") {
     DeadlineTimer t;
     CHECK_FALSE(t.is_valid());
     CHECK_EQ(t.deadline(), 0U);
     CHECK_FALSE(t.has_expired());
-  }
-
-  TEST_CASE("interval constructor with positive value yields valid unexpired timer") {
-    DeadlineTimer t(1000);
-    CHECK(t.is_valid());
-    CHECK(t.deadline() > 0U);
-    CHECK_FALSE(t.has_expired());
-    CHECK(t.remaining_time() > 0);
-  }
-
-  TEST_CASE("interval constructor with kMicro accuracy") {
-    DeadlineTimer t(100000, ElapsedTimer::kMicro);
-    CHECK(t.is_valid());
-    CHECK_FALSE(t.has_expired());
-    CHECK_EQ(t.get_accuracy(), ElapsedTimer::kMicro);
-  }
-
-  TEST_CASE("interval constructor with kNano accuracy") {
-    DeadlineTimer t(100000000LL, ElapsedTimer::kNano);
-    CHECK(t.is_valid());
-    CHECK_FALSE(t.has_expired());
-    CHECK_EQ(t.get_accuracy(), ElapsedTimer::kNano);
-  }
-
-  TEST_CASE("default accuracy is kMilli") {
-    DeadlineTimer t(100);
     CHECK_EQ(t.get_accuracy(), ElapsedTimer::kMilli);
-  }
 
-  TEST_CASE("set_deadline makes timer valid") {
-    DeadlineTimer t;
-    CHECK_FALSE(t.is_valid());
-
-    t.set_deadline(500);
+    t.set_deadline(10000);
     CHECK(t.is_valid());
-  }
+    CHECK_GT(t.remaining_time(), 0);
+    const auto first = t.deadline();
+    std::this_thread::sleep_for(10ms);
+    t.set_deadline(10000);
+    CHECK_GT(t.deadline(), first);
 
-  TEST_CASE("set_deadline with zero resets timer to invalid state") {
-    DeadlineTimer t;
     t.set_deadline(0);
     CHECK_FALSE(t.is_valid());
     CHECK_FALSE(t.has_expired());
   }
 
-  TEST_CASE("set_deadline produces positive remaining time for large interval") {
-    DeadlineTimer t;
-    t.set_deadline(10000);
-    CHECK(t.remaining_time() > 0);
-  }
-
-  TEST_CASE("set_deadline called twice advances the deadline") {
-    DeadlineTimer t;
-    t.set_deadline(100);
-    uint64_t first = t.deadline();
-
-    std::this_thread::sleep_for(10ms);
-    t.set_deadline(100);
-    uint64_t second = t.deadline();
-
-    CHECK(second > first);
-  }
-
-  TEST_CASE("set_deadline_abs makes timer valid and stores the exact value") {
-    DeadlineTimer t;
-    uint64_t abs = 123456789U;
-    t.set_deadline_abs(abs);
-
-    CHECK(t.is_valid());
-    CHECK_EQ(t.deadline(), abs);
+  TEST_CASE("interval construction preserves the selected time unit") {
+    for (auto accuracy : {ElapsedTimer::kMilli, ElapsedTimer::kMicro, ElapsedTimer::kNano}) {
+      DeadlineTimer t(100000000, accuracy);
+      CHECK(t.is_valid());
+      CHECK_FALSE(t.has_expired());
+      CHECK_EQ(t.get_accuracy(), accuracy);
+      CHECK_GT(t.deadline(), 0U);
+      CHECK_GT(t.remaining_time(), 0);
+    }
   }
 
   TEST_CASE("remaining_time saturates without changing a far future absolute deadline") {
@@ -124,11 +79,9 @@ TEST_SUITE("base-DeadlineTimer") {
     t.set_deadline_abs(abs);
 
     CHECK(t.is_valid());
+    CHECK_EQ(t.deadline(), abs);
     CHECK_FALSE(t.has_expired());
-  }
 
-  TEST_CASE("set_deadline_abs with a past timestamp yields expired timer") {
-    DeadlineTimer t;
     uint64_t past = ElapsedTimer::get_cpu_timestamp() - 1U;
     t.set_deadline_abs(past);
 
@@ -142,11 +95,6 @@ TEST_SUITE("base-DeadlineTimer") {
     t.reset();
     CHECK_FALSE(t.is_valid());
     CHECK_EQ(t.deadline(), 0U);
-  }
-
-  TEST_CASE("reset then set_deadline restores valid timer") {
-    DeadlineTimer t(100);
-    t.reset();
     t.set_deadline(200);
 
     CHECK(t.is_valid());
@@ -157,6 +105,7 @@ TEST_SUITE("base-DeadlineTimer") {
     std::this_thread::sleep_for(100ms);
 
     CHECK(t.has_expired());
+    CHECK_LE(t.remaining_time(), 0);
   }
 
   TEST_CASE("remaining_time decreases over time") {
@@ -169,48 +118,23 @@ TEST_SUITE("base-DeadlineTimer") {
     CHECK(r2 < r1);
   }
 
-  TEST_CASE("remaining_time is zero or negative after expiry") {
-    DeadlineTimer t(30);
-    std::this_thread::sleep_for(60ms);
-
-    CHECK(t.remaining_time() <= 0);
-  }
-
-  TEST_CASE("copy constructor preserves deadline and validity") {
+  TEST_CASE("copy and move preserve the deadline") {
     DeadlineTimer orig(1000);
-    DeadlineTimer copy(orig);  // NOLINT(performance-unnecessary-copy-initialization)
-
-    CHECK(copy.is_valid());
-    CHECK_EQ(copy.deadline(), orig.deadline());
-  }
-
-  TEST_CASE("move constructor transfers deadline") {
-    DeadlineTimer orig(1000);
-    uint64_t dl = orig.deadline();
-
+    const auto deadline = orig.deadline();
+    DeadlineTimer copy(orig);
     DeadlineTimer moved(std::move(orig));
-    CHECK(moved.is_valid());
-    CHECK_EQ(moved.deadline(), dl);
-  }
+    DeadlineTimer assigned;
+    assigned = copy;
 
-  TEST_CASE("copy assignment preserves deadline") {
-    DeadlineTimer a(500);
-    DeadlineTimer b;
-    b = a;
+    for (const auto* timer : {&copy, &moved, &assigned}) {
+      CHECK(timer->is_valid());
+      CHECK_EQ(timer->deadline(), deadline);
+    }
 
-    CHECK(b.is_valid());
-    CHECK_EQ(b.deadline(), a.deadline());
-  }
-
-  TEST_CASE("move assignment transfers deadline") {
-    DeadlineTimer a(500);
-    uint64_t dl = a.deadline();
-
-    DeadlineTimer b;
-    b = std::move(a);
-
-    CHECK(b.is_valid());
-    CHECK_EQ(b.deadline(), dl);
+    DeadlineTimer target;
+    target = std::move(assigned);
+    CHECK(target.is_valid());
+    CHECK_EQ(target.deadline(), deadline);
   }
 }
 

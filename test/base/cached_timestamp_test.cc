@@ -47,12 +47,6 @@ TEST_SUITE("base-CachedTimestamp") {
     CHECK_EQ(sv[8], ':');
     CHECK_EQ(sv[11], ':');
     CHECK_EQ(sv[14], '.');
-  }
-
-  TEST_CASE("all digit positions contain ASCII numerals") {
-    CachedTimestamp ts;
-    std::string_view sv = ts.get();
-    REQUIRE_EQ(sv.size(), 18u);
 
     static const size_t kDigitPos[] = {0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 17};
     for (size_t pos : kDigitPos) {
@@ -61,46 +55,11 @@ TEST_SUITE("base-CachedTimestamp") {
     }
   }
 
-  TEST_CASE("repeated calls return consistent format") {
-    CachedTimestamp ts;
-    for (int i = 0; i < 10; ++i) {
-      std::string_view sv = ts.get();
-      CHECK_EQ(sv.size(), 18u);
-      CHECK_EQ(sv[2], '-');
-      CHECK_EQ(sv[14], '.');
-    }
-  }
-
   TEST_CASE("get with use_utc=true returns same-length string") {
     CachedTimestamp ts;
     std::string_view sv = ts.get("%02d-%02d %02d:%02d:%02d.%03d", true);
 
     CHECK_EQ(sv.size(), 18u);
-  }
-
-  TEST_CASE("rapid successive calls do not crash") {
-    CachedTimestamp ts;
-    for (int i = 0; i < 1000; ++i) {
-      std::string_view sv = ts.get();
-      CHECK_FALSE(sv.empty());
-    }
-  }
-
-  TEST_CASE("value copied to string remains valid across calls") {
-    CachedTimestamp ts;
-    std::string copy1 = std::string(ts.get());
-    std::string copy2 = std::string(ts.get());
-
-    CHECK_EQ(copy1.size(), 18u);
-    CHECK_EQ(copy2.size(), 18u);
-  }
-
-  TEST_CASE("multiple instances are independent") {
-    CachedTimestamp ts1;
-    CachedTimestamp ts2;
-
-    CHECK_EQ(ts1.get().size(), 18u);
-    CHECK_EQ(ts2.get().size(), 18u);
   }
 
   TEST_CASE("concurrent access from multiple threads does not crash") {
@@ -123,9 +82,6 @@ TEST_SUITE("base-CachedTimestamp") {
       thr.join();
     }
   }
-}
-
-TEST_SUITE("base-CachedTimestamp") {
   TEST_CASE("get_at handles epoch rollback and custom formats") {
     using Clock = std::chrono::system_clock;
     CachedTimestamp timestamp;

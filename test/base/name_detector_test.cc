@@ -66,16 +66,9 @@ struct EnumRange<Wide> {
 }  // namespace vlink::NameDetector::customize
 
 TEST_SUITE("base-NameDetector") {
-  TEST_CASE("is_support returns true for fundamental types") {
+  TEST_CASE("is_support recognizes fundamental, pointer and user-defined types") {
     CHECK(NameDetector::is_support<int>());
-    CHECK(NameDetector::is_support<double>());
-    CHECK(NameDetector::is_support<char>());
-    CHECK(NameDetector::is_support<bool>());
     CHECK(NameDetector::is_support<void*>());
-    CHECK(NameDetector::is_support<int*>());
-  }
-
-  TEST_CASE("is_support returns true for user-defined types") {
     CHECK(NameDetector::is_support<MyStruct>());
     CHECK(NameDetector::is_support<MyClass>());
     CHECK(NameDetector::is_support<Color>());
@@ -83,30 +76,14 @@ TEST_SUITE("base-NameDetector") {
     CHECK(NameDetector::is_support<detector_ns::Nested>());
   }
 
-  TEST_CASE("get returns non-empty name for fundamental types") {
-    std::string_view int_name = NameDetector::get<int>();
-    std::string_view double_name = NameDetector::get<double>();
-    std::string_view char_name = NameDetector::get<char>();
-
-    CHECK_FALSE(int_name.empty());
-    CHECK_FALSE(double_name.empty());
-    CHECK_FALSE(char_name.empty());
-    CHECK(int_name.find("int") != std::string_view::npos);
-    CHECK(double_name.find("double") != std::string_view::npos);
-  }
-
-  TEST_CASE("get distinguishes different fundamental types") {
-    CHECK(NameDetector::get<int>() != NameDetector::get<double>());
-    CHECK(NameDetector::get<int>() != NameDetector::get<char>());
-    CHECK(NameDetector::get<int>() != NameDetector::get<float>());
-  }
-
-  TEST_CASE("get contains identifier for user struct and class") {
+  TEST_CASE("get distinguishes fundamental, user and template names") {
+    CHECK_NE(NameDetector::get<int>().find("int"), std::string_view::npos);
+    CHECK_NE(NameDetector::get<double>().find("double"), std::string_view::npos);
+    CHECK_NE(NameDetector::get<int>(), NameDetector::get<char>());
+    CHECK_NE(NameDetector::get<MyTemplate<int>>().find("MyTemplate"), std::string_view::npos);
+    CHECK_NE(NameDetector::get<std::vector<int>>().find("vector"), std::string_view::npos);
     CHECK(NameDetector::get<MyStruct>().find("MyStruct") != std::string_view::npos);
     CHECK(NameDetector::get<MyClass>().find("MyClass") != std::string_view::npos);
-  }
-
-  TEST_CASE("get strips struct or class prefix on Windows") {
 #if defined(_WIN32) || defined(__CYGWIN__)
     std::string_view sv = NameDetector::get<MyStruct>();
     CHECK(sv.find("struct ") == std::string_view::npos);
@@ -123,64 +100,28 @@ TEST_SUITE("base-NameDetector") {
     CHECK(NameDetector::get<int>() == NameDetector::get<volatile int>());
   }
 
-  TEST_CASE("get returns name for templated types containing identifier") {
-    std::string_view sv = NameDetector::get<MyTemplate<int>>();
-    CHECK_FALSE(sv.empty());
-    CHECK(sv.find("MyTemplate") != std::string_view::npos);
+  TEST_CASE("get shares stable null-terminated storage") {
+    const auto name = NameDetector::get<int>();
+    REQUIRE_FALSE(name.empty());
+    CHECK_EQ(name.data(), NameDetector::get<int>().data());
+    CHECK_EQ(name.data()[name.size()], '\0');
   }
 
-  TEST_CASE("get returns name for std::vector containing vector") {
-    std::string_view sv = NameDetector::get<std::vector<int>>();
-    CHECK_FALSE(sv.empty());
-    CHECK(sv.find("vector") != std::string_view::npos);
-  }
-
-  TEST_CASE("get result is stable across calls sharing same data pointer") {
-    std::string_view a = NameDetector::get<int>();
-    std::string_view b = NameDetector::get<int>();
-    CHECK_EQ(a, b);
-    CHECK_EQ(a.data(), b.data());
-    CHECK_EQ(a.size(), b.size());
-  }
-
-  TEST_CASE("get data pointer is null-terminated") {
-    std::string_view sv = NameDetector::get<int>();
-    REQUIRE_FALSE(sv.empty());
-    CHECK_EQ(sv.data()[sv.size()], '\0');
-  }
-
-  TEST_CASE("get_enum returns identifier for scoped enum values") {
+  TEST_CASE("get_enum handles scoped, unscoped, nested and negative values") {
     CHECK_EQ(NameDetector::get_enum(Color::kRed), "kRed");
     CHECK_EQ(NameDetector::get_enum(Color::kGreen), "kGreen");
     CHECK_EQ(NameDetector::get_enum(Color::kBlue), "kBlue");
-  }
-
-  TEST_CASE("get_enum returns identifier for unscoped enum values") {
     CHECK_EQ(NameDetector::get_enum(kNorth), "kNorth");
     CHECK_EQ(NameDetector::get_enum(kSouth), "kSouth");
     CHECK_EQ(NameDetector::get_enum(kEast), "kEast");
     CHECK_EQ(NameDetector::get_enum(kWest), "kWest");
-  }
-
-  TEST_CASE("get_enum handles negative enumerator values") {
     CHECK_EQ(NameDetector::get_enum(Signed8::kNeg), "kNeg");
     CHECK_EQ(NameDetector::get_enum(Signed8::kZero), "kZero");
     CHECK_EQ(NameDetector::get_enum(Signed8::kPos), "kPos");
-  }
-
-  TEST_CASE("get_enum returns empty for value outside any named enumerator") {
-    auto bogus = static_cast<Color>(99);
-    CHECK(NameDetector::get_enum(bogus).empty());
-  }
-
-  TEST_CASE("get_enum returns empty for value outside default scanning range") {
-    auto far_out = static_cast<Direction>(127);
-    CHECK(NameDetector::get_enum(far_out).empty());
-  }
-
-  TEST_CASE("get_enum produces distinct names for distinct values") {
-    CHECK(NameDetector::get_enum(Color::kRed) != NameDetector::get_enum(Color::kGreen));
-    CHECK(NameDetector::get_enum(Color::kGreen) != NameDetector::get_enum(Color::kBlue));
+    CHECK_EQ(NameDetector::get_enum(detector_ns::NestedColor::kRed), "kRed");
+    CHECK_EQ(NameDetector::get_enum(detector_ns::NestedColor::kGreen), "kGreen");
+    CHECK(NameDetector::get_enum(static_cast<Color>(99)).empty());
+    CHECK(NameDetector::get_enum(static_cast<Direction>(127)).empty());
   }
 
   TEST_CASE("get_enum honours customize EnumRange for sparse enum") {
@@ -188,11 +129,6 @@ TEST_SUITE("base-NameDetector") {
     CHECK_EQ(NameDetector::get_enum(Wide::kSparseTen), "kSparseTen");
     CHECK_EQ(NameDetector::get_enum(Wide::kSparseHundred), "kSparseHundred");
     CHECK(NameDetector::get_enum(static_cast<Wide>(50)).empty());
-  }
-
-  TEST_CASE("get_enum works for enums in nested namespaces") {
-    CHECK_EQ(NameDetector::get_enum(detector_ns::NestedColor::kRed), "kRed");
-    CHECK_EQ(NameDetector::get_enum(detector_ns::NestedColor::kGreen), "kGreen");
   }
 
   TEST_CASE("get and get_enum results are usable at compile time") {

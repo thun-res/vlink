@@ -312,108 +312,54 @@ TEST_SUITE("base-Bytes") {
   }
 
   TEST_CASE("from_user_input parses valid hex tokens") {
+    auto check = [](const char* text, const Bytes& expected) {
+      bool ok = false;
+      CHECK_EQ(Bytes::from_user_input(text, &ok), expected);
+      CHECK(ok);
+    };
+
+    check("01 02 03", Bytes{0x01u, 0x02u, 0x03u});
+    check("AB CD EF", Bytes{0xABu, 0xCDu, 0xEFu});
+    check("0xDEAD", Bytes{0xDEu, 0xADu});
+    CHECK_EQ(Bytes::from_user_input("FF", nullptr), Bytes{0xFFu});
+  }
+
+  TEST_CASE("long contiguous SIMD run and lane-wise invalid rejection") {
     bool ok = false;
+    Bytes expected = Bytes::create(67u);
+    std::string hex = "0x";
 
-    SUBCASE("space-separated lowercase") {
-      Bytes b = Bytes::from_user_input("01 02 03", &ok);
-      CHECK(ok);
-      REQUIRE_EQ(b.size(), 3u);
-      CHECK_EQ(b.data()[0], 0x01u);
-      CHECK_EQ(b.data()[2], 0x03u);
+    for (size_t i = 0; i < expected.size(); ++i) {
+      const auto byte = static_cast<uint8_t>((i * 53u + 19u) & 0xFFu);
+      expected.data()[i] = byte;
+      static constexpr char kHex[] = "0123456789abcdef";
+      hex.push_back((i & 1u) != 0u ? static_cast<char>(std::toupper(static_cast<unsigned char>(kHex[byte >> 4u])))
+                                   : kHex[byte >> 4u]);
+      hex.push_back(kHex[byte & 0x0Fu]);
     }
 
-    SUBCASE("uppercase hex") {
-      Bytes b = Bytes::from_user_input("AB CD EF", &ok);
-      CHECK(ok);
-      REQUIRE_EQ(b.size(), 3u);
-      CHECK_EQ(b.data()[0], 0xABu);
-    }
+    Bytes parsed = Bytes::from_user_input(hex, &ok);
+    CHECK(ok);
+    CHECK(parsed == expected);
 
-    SUBCASE("0x-prefixed contiguous") {
-      Bytes b = Bytes::from_user_input("0xDEAD", &ok);
-      CHECK(ok);
-      REQUIRE_EQ(b.size(), 2u);
-      CHECK_EQ(b.data()[0], 0xDEu);
-      CHECK_EQ(b.data()[1], 0xADu);
-    }
-
-    SUBCASE("long contiguous SIMD run and lane-wise invalid rejection") {
-      Bytes expected = Bytes::create(67u);
-      std::string hex = "0x";
-
-      for (size_t i = 0; i < expected.size(); ++i) {
-        const auto byte = static_cast<uint8_t>((i * 53u + 19u) & 0xFFu);
-        expected.data()[i] = byte;
-        static constexpr char kHex[] = "0123456789abcdef";
-        hex.push_back((i & 1u) != 0u ? static_cast<char>(std::toupper(static_cast<unsigned char>(kHex[byte >> 4u])))
-                                     : kHex[byte >> 4u]);
-        hex.push_back(kHex[byte & 0x0Fu]);
-      }
-
-      Bytes parsed = Bytes::from_user_input(hex, &ok);
-      CHECK(ok);
-      CHECK(parsed == expected);
-
-      for (size_t pos = 2u; pos < hex.size(); ++pos) {
-        const char saved = hex[pos];
-        hex[pos] = 'G';
-        bool bad_ok = true;
-        CHECK(Bytes::from_user_input(hex, &bad_ok).empty());
-        CHECK_FALSE(bad_ok);
-        hex[pos] = saved;
-      }
+    for (size_t pos = 2u; pos < hex.size(); ++pos) {
+      const char saved = hex[pos];
+      hex[pos] = 'G';
+      bool bad_ok = true;
+      CHECK(Bytes::from_user_input(hex, &bad_ok).empty());
+      CHECK_FALSE(bad_ok);
+      hex[pos] = saved;
     }
   }
 
-  TEST_CASE("from_user_input rejects malformed input") {
-    bool ok = true;
-
-    SUBCASE("invalid chars") {
-      Bytes b = Bytes::from_user_input("ZZ QQ", &ok);
+  TEST_CASE("from_user_input rejects empty, incomplete and malformed hex with or without a status flag") {
+    for (const char* text : {"", "0x", "0X", "0x123", "0xABC", "100", "GG", "ZZ QQ", "1G", "ABCDE", "AAZZ"}) {
+      CAPTURE(text);
+      bool ok = true;
+      CHECK(Bytes::from_user_input(text, &ok).empty());
       CHECK_FALSE(ok);
-      CHECK(b.empty());
+      CHECK(Bytes::from_user_input(text, nullptr).empty());
     }
-
-    SUBCASE("partially invalid token") {
-      Bytes b = Bytes::from_user_input("1G", &ok);
-      CHECK_FALSE(ok);
-      CHECK(b.empty());
-    }
-  }
-
-  TEST_CASE("from_user_input rejects empty and prefix-only input") {
-    bool ok = true;
-    Bytes empty = Bytes::from_user_input("", &ok);
-    CHECK_FALSE(ok);
-    CHECK(empty.empty());
-
-    ok = true;
-    Bytes prefix_only = Bytes::from_user_input("0x", &ok);
-    CHECK_FALSE(ok);
-    CHECK(prefix_only.empty());
-
-    Bytes empty_without_ok = Bytes::from_user_input("", nullptr);
-    CHECK(empty_without_ok.empty());
-  }
-
-  TEST_CASE("from_user_input rejects malformed input with nullable ok flag") {
-    CHECK(Bytes::from_user_input("0x", nullptr).empty());
-    CHECK(Bytes::from_user_input("0x123", nullptr).empty());
-    CHECK(Bytes::from_user_input("100", nullptr).empty());
-    CHECK(Bytes::from_user_input("GG", nullptr).empty());
-
-    bool ok = true;
-    CHECK(Bytes::from_user_input("0X", &ok).empty());
-    CHECK_FALSE(ok);
-
-    ok = true;
-    CHECK(Bytes::from_user_input("0xABC", &ok).empty());
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("from_user_input accepts null ok pointer") {
-    Bytes b = Bytes::from_user_input("FF", nullptr);
-    CHECK_EQ(b.size(), 1u);
   }
 
   TEST_CASE("convert_to_hex_str produces readable hex") {
@@ -426,55 +372,12 @@ TEST_SUITE("base-Bytes") {
     CHECK(has_a);
   }
 
-  TEST_CASE("reverse_order reverses byte sequence") {
-    Bytes orig{0x01u, 0x02u, 0x03u, 0x04u};
-    Bytes rev = Bytes::reverse_order(orig);
-
-    REQUIRE_EQ(rev.size(), orig.size());
-    CHECK_EQ(rev.data()[0], 0x04u);
-    CHECK_EQ(rev.data()[3], 0x01u);
-    CHECK_EQ(orig.data()[0], 0x01u);
-  }
-
-  TEST_CASE("reverse_order on empty and single-byte buffers") {
-    SUBCASE("empty") {
-      Bytes rev = Bytes::reverse_order(Bytes{});
-      CHECK(rev.empty());
-    }
-
-    SUBCASE("single byte") {
-      Bytes orig{0x42u};
-      Bytes rev = Bytes::reverse_order(orig);
-      REQUIRE_EQ(rev.size(), 1u);
-      CHECK_EQ(rev.data()[0], 0x42u);
-    }
-  }
-
-  TEST_CASE("encode_to_base64 and decode_from_base64 round-trip") {
-    SUBCASE("small buffer") {
-      Bytes original{0xDEu, 0xADu, 0xBEu, 0xEFu};
-      std::string encoded = Bytes::encode_to_base64(original);
-      CHECK_FALSE(encoded.empty());
-      Bytes decoded = Bytes::decode_from_base64(encoded);
-      REQUIRE_EQ(decoded.size(), original.size());
-      CHECK(decoded == original);
-    }
-
-    SUBCASE("larger buffer with pattern") {
-      Bytes original = Bytes::create(48u);
-      fill_pattern(original);
-      std::string encoded = Bytes::encode_to_base64(original);
-      Bytes decoded = Bytes::decode_from_base64(encoded);
-      REQUIRE_EQ(decoded.size(), original.size());
-      CHECK(decoded == original);
-    }
-
-    SUBCASE("empty bytes encodes to empty or trivial string") {
-      Bytes empty;
-      std::string encoded = Bytes::encode_to_base64(empty);
-      Bytes decoded = Bytes::decode_from_base64(encoded);
-      CHECK_EQ(decoded.size(), 0u);
-    }
+  TEST_CASE("reverse_order handles empty and single-byte inputs and preserves the source") {
+    CHECK(Bytes::reverse_order(Bytes{}).empty());
+    CHECK_EQ(Bytes::reverse_order(Bytes{0x42u}), Bytes{0x42u});
+    Bytes orig{1u, 2u, 3u, 4u};
+    CHECK_EQ(Bytes::reverse_order(orig), (Bytes{4u, 3u, 2u, 1u}));
+    CHECK_EQ(orig, (Bytes{1u, 2u, 3u, 4u}));
   }
 
   TEST_CASE("decode_from_base64 rejects invalid input") {
@@ -485,7 +388,8 @@ TEST_SUITE("base-Bytes") {
   }
 
   TEST_CASE("base64 decoding fills owned buffers across SBO and padding boundaries") {
-    for (size_t size : {95u, 96u, 97u, 4095u, 4096u, 4097u}) {
+    CHECK(Bytes::decode_from_base64(Bytes::encode_to_base64(Bytes{})).empty());
+    for (size_t size : {4u, 48u, 95u, 96u, 97u, 4095u, 4096u, 4097u}) {
       Bytes original = Bytes::create(size);
       fill_pattern(original);
 
@@ -499,61 +403,29 @@ TEST_SUITE("base-Bytes") {
     }
   }
 
-  TEST_CASE("base64 handles one two and three byte padding cases") {
-    Bytes one{0x4Du};
-    std::string one_encoded = Bytes::encode_to_base64(one);
-    CHECK_EQ(one_encoded, "TQ==");
-    CHECK(Bytes::decode_from_base64(one_encoded) == one);
-
-    Bytes two{0x4Du, 0x61u};
-    std::string two_encoded = Bytes::encode_to_base64(two);
-    CHECK_EQ(two_encoded, "TWE=");
-    CHECK(Bytes::decode_from_base64(two_encoded) == two);
-
-    Bytes three{0x4Du, 0x61u, 0x6Eu};
-    std::string three_encoded = Bytes::encode_to_base64(three);
-    CHECK_EQ(three_encoded, "TWFu");
-    CHECK(Bytes::decode_from_base64(three_encoded) == three);
-  }
-
-  TEST_CASE("get_crc_32 is deterministic and sensitive to content") {
-    Bytes a{0x01u, 0x02u, 0x03u};
-    Bytes b{0x01u, 0x02u, 0x03u};
-    Bytes c{0x01u, 0x02u, 0x04u};
-
-    CHECK_EQ(Bytes::get_crc_32(a), Bytes::get_crc_32(b));
-    CHECK_NE(Bytes::get_crc_32(a), Bytes::get_crc_32(c));
-    CHECK_EQ(Bytes::get_crc_32(Bytes{}), 0x00000000u);
-  }
-
-  TEST_CASE("get_crc_32 matches CRC-32/ISO-HDLC reference vectors") {
-    auto crc_of = [](const std::string& s) {
-      return Bytes::get_crc_32(Bytes::deep_copy(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
+  TEST_CASE("base64 padding matches reference vectors") {
+    auto check = [](const Bytes& bytes, const char* encoded) {
+      CHECK_EQ(Bytes::encode_to_base64(bytes), encoded);
+      CHECK_EQ(Bytes::decode_from_base64(encoded), bytes);
     };
 
-    CHECK_EQ(crc_of("a"), 0xE8B7BE43u);
-    CHECK_EQ(crc_of("abc"), 0x352441C2u);
-    CHECK_EQ(crc_of("123456789"), 0xCBF43926u);
-    CHECK_EQ(crc_of("The quick brown fox jumps over the lazy dog"), 0x414FA339u);
+    check(Bytes{0x4Du}, "TQ==");
+    check(Bytes{0x4Du, 0x61u}, "TWE=");
+    check(Bytes{0x4Du, 0x61u, 0x6Eu}, "TWFu");
   }
 
-  TEST_CASE("get_crc_64 is deterministic and sensitive to content") {
-    Bytes a{0x01u, 0x02u, 0x03u};
-    Bytes b{0x01u, 0x02u, 0x03u};
-    Bytes c{0x01u, 0x02u, 0x04u};
-
-    CHECK_EQ(Bytes::get_crc_64(a), Bytes::get_crc_64(b));
-    CHECK_NE(Bytes::get_crc_64(a), Bytes::get_crc_64(c));
-    CHECK_EQ(Bytes::get_crc_64(Bytes{}), 0x0000000000000000ull);
-  }
-
-  TEST_CASE("get_crc_64 matches CRC-64/ECMA-182 reference vector") {
-    auto crc_of = [](const std::string& s) {
-      return Bytes::get_crc_64(Bytes::deep_copy(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
-    };
-
-    // Canonical check value from the CRC catalogue for CRC-64/ECMA-182.
-    CHECK_EQ(crc_of("123456789"), 0x6C40DF5F0B497347ull);
+  TEST_CASE("CRC-32/ISO-HDLC and CRC-64/ECMA-182 match reference vectors") {
+    CHECK_EQ(Bytes::get_crc_32(Bytes{}), 0u);
+    CHECK_EQ(Bytes::get_crc_64(Bytes{}), 0u);
+    CHECK_EQ(Bytes::get_crc_32(Bytes::from_string("a")), 0xE8B7BE43u);
+    CHECK_EQ(Bytes::get_crc_32(Bytes::from_string("abc")), 0x352441C2u);
+    CHECK_EQ(Bytes::get_crc_32(Bytes::from_string("The quick brown fox jumps over the lazy dog")), 0x414FA339u);
+    auto input = Bytes::from_string("123456789");
+    CHECK_EQ(Bytes::get_crc_32(input), 0xCBF43926u);
+    CHECK_EQ(Bytes::get_crc_64(input), 0x6C40DF5F0B497347ull);
+    input[8] = '8';
+    CHECK_NE(Bytes::get_crc_32(input), 0xCBF43926u);
+    CHECK_NE(Bytes::get_crc_64(input), 0x6C40DF5F0B497347ull);
   }
 
   TEST_CASE("compress_data and uncompress_data round-trip") {
@@ -1021,8 +893,6 @@ TEST_SUITE("base-Bytes") {
     CHECK_EQ(owner.data()[0], 0x00u);
   }
 
-  TEST_CASE("is_ptr returns false for normal owned buffer") { CHECK_FALSE(Bytes::create(8u).is_ptr()); }
-
   TEST_CASE("to_ptr reinterprets real_data pointer") {
     Bytes b{0x01u, 0x02u, 0x03u, 0x04u};
     CHECK(b.to_ptr<uint8_t>() == b.real_data());
@@ -1202,20 +1072,9 @@ TEST_SUITE("base-Bytes") {
     CHECK(Bytes::uncompress_data(d, buf.size(), true).empty());
   }
 
-  TEST_CASE("from_user_input rejects malformed multi-byte tokens") {
-    bool ok = true;
-    Bytes odd = Bytes::from_user_input("ABCDE", &ok);
-    CHECK_FALSE(ok);
-    CHECK(odd.empty());
-
-    ok = true;
-    Bytes bad_pair = Bytes::from_user_input("AAZZ", &ok);
-    CHECK_FALSE(ok);
-    CHECK(bad_pair.empty());
-  }
-
   TEST_CASE("convert_to_hex_str returns the brace placeholder for null or zero size") {
     CHECK_EQ(Bytes::convert_to_hex_str(nullptr, 0), "{}");
+    CHECK_EQ(Bytes::convert_to_hex_str(nullptr, 1), "{}");
 
     uint8_t x = 0;
     CHECK_EQ(Bytes::convert_to_hex_str(&x, 0), "{}");
@@ -1328,24 +1187,15 @@ TEST_SUITE("base-Bytes") {
     CHECK(loaned_empty.is_loaned());
   }
 
-  TEST_CASE("hex conversion returns brace placeholder for null input with non-zero size") {
-    CHECK_EQ(Bytes::convert_to_hex_str(nullptr, 1), "{}");
-  }
-
   TEST_CASE("create and deep_copy handle offset boundaries, zero-size normalization, and overflow") {
-    Bytes sbo_prefix = Bytes::create(0u, 16u);
-    CHECK(sbo_prefix.is_owner());
-    CHECK_EQ(sbo_prefix.size(), 0u);
-    CHECK_EQ(sbo_prefix.offset(), 16u);
-    CHECK_EQ(sbo_prefix.real_size(), 16u);
-    CHECK_NE(sbo_prefix.real_data(), nullptr);
-
-    Bytes heap_prefix = Bytes::create(0u, 100u);
-    CHECK(heap_prefix.is_owner());
-    CHECK_EQ(heap_prefix.size(), 0u);
-    CHECK_EQ(heap_prefix.offset(), 100u);
-    CHECK_EQ(heap_prefix.real_size(), 100u);
-    CHECK_NE(heap_prefix.real_data(), nullptr);
+    for (size_t offset : {16u, 100u}) {
+      auto prefix = Bytes::create(0u, offset);
+      CHECK(prefix.is_owner());
+      CHECK_EQ(prefix.size(), 0u);
+      CHECK_EQ(prefix.offset(), offset);
+      CHECK_EQ(prefix.real_size(), offset);
+      CHECK_NE(prefix.real_data(), nullptr);
+    }
 
     Bytes sbo_edge = Bytes::create(Bytes::stack_size() - 1u, 1u);
     Bytes heap_edge = Bytes::create(Bytes::stack_size(), 1u);
@@ -1363,14 +1213,12 @@ TEST_SUITE("base-Bytes") {
     uint8_t marker = 0x5Au;
     Bytes dc_mut_zero = Bytes::deep_copy(&marker, 0u, 0u);
     Bytes dc_const_zero = Bytes::deep_copy(static_cast<const uint8_t*>(&marker), 0u, 0u);
-    CHECK(dc_mut_zero.empty());
-    CHECK_EQ(dc_mut_zero.data(), nullptr);
-    CHECK_FALSE(dc_mut_zero.is_owner());
-    CHECK_FALSE(dc_mut_zero.is_ptr());
-    CHECK(dc_const_zero.empty());
-    CHECK_EQ(dc_const_zero.data(), nullptr);
-    CHECK_FALSE(dc_const_zero.is_owner());
-    CHECK_FALSE(dc_const_zero.is_ptr());
+    for (const auto* copy : {&dc_mut_zero, &dc_const_zero}) {
+      CHECK(copy->empty());
+      CHECK_EQ(copy->data(), nullptr);
+      CHECK_FALSE(copy->is_owner());
+      CHECK_FALSE(copy->is_ptr());
+    }
 
     Bytes dc_overflow = Bytes::deep_copy(&marker, std::numeric_limits<size_t>::max(), 1u);
     CHECK(dc_overflow.empty());

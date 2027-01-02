@@ -76,33 +76,21 @@ static uint64_t global_pool_dealloc_total() {
 }  // namespace
 
 TEST_SUITE("base-MemoryResource") {
-  TEST_CASE("default construction owns a bypass pool") {
-    MemoryResource res;
+  TEST_CASE("default and level zero resources own a bypass pool") {
+    MemoryResource default_resource;
+    MemoryResource level_zero(0);
 
-    MemoryPool& pool = res.get_memory_pool();
-    CHECK_EQ(pool.get_tier_count(), 0u);
-
-    void* p = res.allocate(64);
-    REQUIRE(p != nullptr);
-
-    auto over = pool.get_oversized_stats();
-    CHECK_EQ(over.alloc_count, 1u);
-    CHECK_EQ(over.alloc_bytes, 64u);
-
-    res.deallocate(p, 64);
-    CHECK_EQ(pool.get_oversized_stats().dealloc_count, 1u);
-  }
-
-  TEST_CASE("level 0 construction owns a bypass pool") {
-    MemoryResource res(0);
-
-    CHECK_EQ(res.get_memory_pool().get_tier_count(), 0u);
-
-    void* p = res.allocate(64);
-    REQUIRE(p != nullptr);
-    CHECK_EQ(res.get_memory_pool().get_oversized_stats().alloc_count, 1u);
-
-    res.deallocate(p, 64);
+    for (auto* resource : {&default_resource, &level_zero}) {
+      MemoryPool& pool = resource->get_memory_pool();
+      CHECK_EQ(pool.get_tier_count(), 0u);
+      void* p = resource->allocate(64);
+      REQUIRE(p != nullptr);
+      auto stats = pool.get_oversized_stats();
+      CHECK_EQ(stats.alloc_count, 1u);
+      CHECK_EQ(stats.alloc_bytes, 64u);
+      resource->deallocate(p, 64);
+      CHECK_EQ(pool.get_oversized_stats().dealloc_count, 1u);
+    }
   }
 
   TEST_CASE("level 3 construction owns the level-3 pyramid pool") {
@@ -124,6 +112,7 @@ TEST_SUITE("base-MemoryResource") {
     CHECK_EQ(pool.get_oversized_stats().alloc_count, 0u);
 
     res.deallocate(p, 64);
+    res.trim();
   }
 
   TEST_CASE("custom config construction routes allocations to the matching tier") {
@@ -145,36 +134,10 @@ TEST_SUITE("base-MemoryResource") {
     res.deallocate(c, 900);
   }
 
-  TEST_CASE("global_instance returns the same reference every time") {
-    MemoryResource& r1 = MemoryResource::global_instance();
-    MemoryResource& r2 = MemoryResource::global_instance();
-    CHECK_EQ(&r1, &r2);
-  }
-
-  TEST_CASE("global_instance aliases the global MemoryPool") {
-    MemoryResource& res = MemoryResource::global_instance();
-    CHECK_EQ(&res.get_memory_pool(), &MemoryPool::global_instance());
-  }
-
-  TEST_CASE("allocations via global_instance appear in global pool stats") {
-    MemoryResource& res = MemoryResource::global_instance();
-    MemoryPool& pool = MemoryPool::global_instance();
-
-    auto over_before = pool.get_oversized_stats();
-
-    static constexpr size_t kHuge = 32u * 1024u * 1024u;
-    void* p = res.allocate(kHuge);
-    REQUIRE(p != nullptr);
-
-    auto over_after = pool.get_oversized_stats();
-    CHECK_EQ(over_after.alloc_count, over_before.alloc_count + 1u);
-    CHECK(over_after.alloc_bytes >= over_before.alloc_bytes + kHuge);
-
-    res.deallocate(p, kHuge);
-  }
-
   TEST_CASE("global_instance shares the pool used by Bytes::bytes_malloc") {
     MemoryResource& res = MemoryResource::global_instance();
+    CHECK_EQ(&res, &MemoryResource::global_instance());
+    CHECK_EQ(&res.get_memory_pool(), &MemoryPool::global_instance());
 
     auto over_before = MemoryPool::global_instance().get_oversized_stats();
 
@@ -192,6 +155,7 @@ TEST_SUITE("base-MemoryResource") {
 
     auto over_after_res = MemoryPool::global_instance().get_oversized_stats();
     CHECK_EQ(over_after_res.alloc_count, over_after_bytes.alloc_count + 1u);
+    CHECK_GE(over_after_res.alloc_bytes, over_after_bytes.alloc_bytes + kHuge);
 
     res.deallocate(via_res, kHuge);
   }
@@ -246,59 +210,26 @@ TEST_SUITE("base-MemoryResource") {
     alloc.deallocate(p, 128);
   }
 
-  TEST_CASE("two distinct resources are not equal") {
+  TEST_CASE("memory resources compare by identity") {
     MemoryResource a(3);
     MemoryResource b(3);
-
+    auto& global = MemoryResource::global_instance();
+    CHECK(a.is_equal(a));
+    CHECK(global.is_equal(MemoryResource::global_instance()));
     CHECK_FALSE(a.is_equal(b));
     CHECK_FALSE(b.is_equal(a));
-  }
-
-  TEST_CASE("a resource is equal to itself") {
-    MemoryResource a(3);
-    CHECK(a.is_equal(a));
-  }
-
-  TEST_CASE("global_instance is equal to itself") {
-    MemoryResource& g1 = MemoryResource::global_instance();
-    MemoryResource& g2 = MemoryResource::global_instance();
-    CHECK(g1.is_equal(g2));
-  }
-
-  TEST_CASE("private resource is not equal to global_instance") {
-    MemoryResource a(3);
-    MemoryResource& g = MemoryResource::global_instance();
-    CHECK_FALSE(a.is_equal(g));
-  }
-
-  TEST_CASE("not equal to a foreign pmr memory_resource") {
-    MemoryResource a;
-    auto* sys = std::pmr::new_delete_resource();
-    CHECK_FALSE(a.is_equal(*sys));
-  }
-
-  TEST_CASE("trim does not crash") {
-    MemoryResource res(3);
-
-    void* p = res.allocate(64);
-    res.deallocate(p, 64);
-    res.trim();
+    CHECK_FALSE(a.is_equal(global));
+    CHECK_FALSE(a.is_equal(*std::pmr::new_delete_resource()));
   }
 
   TEST_CASE("make_shared constructs the object and owns a single allocation") {
+    uint64_t before = global_pool_alloc_total();
     auto sp = MemoryResource::make_shared<PooledPair>(7, 9);
 
     REQUIRE(sp != nullptr);
     CHECK_EQ(sp->a, 7);
     CHECK_EQ(sp->b, 9);
     CHECK_EQ(sp.use_count(), 1L);
-  }
-
-  TEST_CASE("make_shared routes its allocation through the global pool") {
-    uint64_t before = global_pool_alloc_total();
-
-    auto sp = MemoryResource::make_shared<PooledPair>(1, 2);
-    REQUIRE(sp != nullptr);
 
     CHECK(global_pool_alloc_total() > before);
   }

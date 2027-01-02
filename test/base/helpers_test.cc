@@ -55,147 +55,82 @@ struct TestHasFloatToChars<FloatT,
 static constexpr bool kTestHasFloatToChars = TestHasFloatToChars<double>::value;
 
 TEST_SUITE("base-Helpers") {
-  TEST_CASE("to_int: valid and invalid inputs") {
-    SUBCASE("positive decimal") { CHECK_EQ(Helpers::to_int("42"), 42); }
-    SUBCASE("negative decimal") { CHECK_EQ(Helpers::to_int("-7"), -7); }
-    SUBCASE("zero") { CHECK_EQ(Helpers::to_int("0"), 0); }
-    SUBCASE("hex 0x prefix") { CHECK_EQ(Helpers::to_int("0xff"), 255); }
-    SUBCASE("octal prefix") { CHECK_EQ(Helpers::to_int("010"), 8); }
-    SUBCASE("leading whitespace") { CHECK_EQ(Helpers::to_int("  42"), 42); }
-    SUBCASE("invalid string returns default 0") { CHECK_EQ(Helpers::to_int("abc"), 0); }
-    SUBCASE("invalid string returns supplied default") { CHECK_EQ(Helpers::to_int("xyz", 99), 99); }
-    SUBCASE("empty string returns default") { CHECK_EQ(Helpers::to_int("", -1), -1); }
-    SUBCASE("partial numeric returns default") { CHECK_EQ(Helpers::to_int("42abc"), 0); }
-    SUBCASE("trailing whitespace returns default") { CHECK_EQ(Helpers::to_int("42 ", -1), -1); }
-    SUBCASE("overflow returns default") { CHECK_EQ(Helpers::to_int("99999999999999999999", -1), -1); }
+  TEST_CASE("integer conversions recognize bases, whitespace and complete input") {
+    auto check = [](const char* text, int expected) {
+      CHECK_EQ(Helpers::to_int(text, -1), expected);
+      CHECK_EQ(Helpers::to_long(text, -1), expected);
+    };
+
+    check("42", 42);
+    check("-7", -7);
+    check("0", 0);
+    check("0xff", 255);
+    check("010", 8);
+    check("  42", 42);
+    for (const char* invalid : {"", "abc", "42abc", "42 ", "99999999999999999999"}) {
+      CAPTURE(invalid);
+      check(invalid, -1);
+    }
+
+    CHECK_EQ(Helpers::to_int("abc"), 0);
+    CHECK_EQ(Helpers::to_long("123456789"), 123456789LL);
+    CHECK_EQ(Helpers::to_long("1234", -1, 2), -1LL);
+    CHECK_EQ(Helpers::to_long("-999", 0, 0), -999LL);
   }
 
-  TEST_CASE("to_long: valid and invalid inputs") {
-    SUBCASE("large positive") { CHECK_EQ(Helpers::to_long("123456789"), 123456789LL); }
-    SUBCASE("negative") { CHECK_EQ(Helpers::to_long("-100"), -100LL); }
-    SUBCASE("zero") { CHECK_EQ(Helpers::to_long("0"), 0LL); }
-    SUBCASE("hex prefix") { CHECK_EQ(Helpers::to_long("0xff"), 255LL); }
-    SUBCASE("empty returns default") { CHECK_EQ(Helpers::to_long("", 42), 42LL); }
-    SUBCASE("invalid returns default") { CHECK_EQ(Helpers::to_long("bad", -1), -1LL); }
-    SUBCASE("overflow returns default") { CHECK_EQ(Helpers::to_long("99999999999999999999", -1), -1LL); }
-    SUBCASE("full parse with offset 0") { CHECK_EQ(Helpers::to_long("12", 0, 0), 12LL); }
-    SUBCASE("partial parse with offset returns default") { CHECK_EQ(Helpers::to_long("1234", -1, 2), -1LL); }
-    SUBCASE("negative with offset 0") { CHECK_EQ(Helpers::to_long("-999", 0, 0), -999LL); }
+  TEST_CASE("double_to_string preserves sign and requested precision") {
+    CHECK_NE(Helpers::double_to_string(3.14).find('.'), std::string::npos);
+    CHECK_FALSE(Helpers::double_to_string(0.0).empty());
+    CHECK_NE(Helpers::double_to_string(-1.5).find('-'), std::string::npos);
+    CHECK_EQ(Helpers::double_to_string(3.7, 0), "4");
+    CHECK_EQ(Helpers::double_to_string(1.0 / 3.0, 10), "0.3333333333");
+    CHECK_FALSE(Helpers::double_to_string(1e18).empty());
   }
 
-  TEST_CASE("double_to_string: various values") {
-    SUBCASE("default precision has decimal point") {
-      std::string s = Helpers::double_to_string(3.14);
-      CHECK_FALSE(s.empty());
-      CHECK(s.find('.') != std::string::npos);
-    }
-    SUBCASE("zero") {
-      std::string s = Helpers::double_to_string(0.0);
-      CHECK_FALSE(s.empty());
-    }
-    SUBCASE("negative") {
-      std::string s = Helpers::double_to_string(-1.5);
-      CHECK(s.find('-') != std::string::npos);
-    }
-    SUBCASE("custom precision 0 omits decimal") {
-      std::string s = Helpers::double_to_string(3.7, 0);
-      CHECK_FALSE(s.empty());
-    }
-    SUBCASE("high precision") {
-      std::string s = Helpers::double_to_string(1.0 / 3.0, 10);
-      auto dot_pos = s.find('.');
-      REQUIRE(dot_pos != std::string::npos);
-      CHECK(s.size() - dot_pos - 1 >= 10u);
-    }
-    SUBCASE("large value") { CHECK_FALSE(Helpers::double_to_string(1e18).empty()); }
+  TEST_CASE("hash_combine is deterministic and depends on order") {
+    const auto hash = Helpers::hash_combine(1ULL, 2ULL);
+    CHECK_EQ(hash, Helpers::hash_combine(1ULL, 2ULL));
+    CHECK_NE(hash, Helpers::hash_combine(2ULL, 1ULL));
   }
 
-  TEST_CASE("hash_combine: determinism and differentiation") {
-    SUBCASE("same inputs produce same hash") {
-      uint64_t h1 = Helpers::hash_combine(100ULL, 200ULL);
-      uint64_t h2 = Helpers::hash_combine(100ULL, 200ULL);
-      CHECK_EQ(h1, h2);
-    }
-    SUBCASE("order matters") {
-      uint64_t h1 = Helpers::hash_combine(1ULL, 2ULL);
-      uint64_t h2 = Helpers::hash_combine(2ULL, 1ULL);
-      CHECK_NE(h1, h2);
-    }
-    SUBCASE("zero inputs does not crash") {
-      uint64_t h = Helpers::hash_combine(0ULL, 0ULL);
-      (void)h;
-    }
+  TEST_CASE("replace_string handles repeated, missing, empty and aliased text") {
+    std::string s = "aaa";
+    Helpers::replace_string(s, "a", "bb");
+    CHECK_EQ(s, "bbbbbb");
+    Helpers::replace_string(s, "b", "");
+    CHECK(s.empty());
+    Helpers::replace_string(s, "a", "b");
+    CHECK(s.empty());
+
+    s = "hello world";
+    Helpers::replace_string(s, "world", "VLink");
+    CHECK_EQ(s, "hello VLink");
+    Helpers::replace_string(s, "xyz", "abc");
+    Helpers::replace_string(s, "", "X");
+    Helpers::replace_string(s, "hello", "hello");
+    CHECK_EQ(s, "hello VLink");
+
+    s = "bab";
+    Helpers::replace_string(s, "b", s);
+    CHECK_EQ(s, "bababab");
   }
 
-  TEST_CASE("replace_string: substitution behavior") {
-    SUBCASE("single occurrence") {
-      std::string s = "hello world";
-      Helpers::replace_string(s, "world", "VLink");
-      CHECK_EQ(s, "hello VLink");
-    }
-    SUBCASE("all occurrences") {
-      std::string s = "aaa";
-      Helpers::replace_string(s, "a", "bb");
-      CHECK_EQ(s, "bbbbbb");
-    }
-    SUBCASE("no match leaves unchanged") {
-      std::string s = "hello";
-      Helpers::replace_string(s, "xyz", "abc");
-      CHECK_EQ(s, "hello");
-    }
-    SUBCASE("empty from string is no-op") {
-      std::string s = "hello";
-      Helpers::replace_string(s, "", "X");
-      CHECK_EQ(s, "hello");
-    }
-    SUBCASE("replace with empty removes occurrences") {
-      std::string s = "hello world";
-      Helpers::replace_string(s, "world", "");
-      CHECK_EQ(s, "hello ");
-    }
-    SUBCASE("replace with longer string") {
-      std::string s = "ab";
-      Helpers::replace_string(s, "a", "xyz");
-      CHECK_EQ(s, "xyzb");
-    }
-    SUBCASE("replacement aliasing the target uses its original content") {
-      std::string s = "bab";
-      Helpers::replace_string(s, "b", s);
-      CHECK_EQ(s, "bababab");
-    }
-    SUBCASE("replace with same string") {
-      std::string s = "hello";
-      Helpers::replace_string(s, "hello", "hello");
-      CHECK_EQ(s, "hello");
-    }
-    SUBCASE("empty source string is no-op") {
-      std::string s;
-      Helpers::replace_string(s, "a", "b");
-      CHECK(s.empty());
-    }
-  }
+  TEST_CASE("trim_string and trim_string_view strip only surrounding whitespace") {
+    auto check = [](const std::string& input, std::string_view expected) {
+      CHECK_EQ(Helpers::trim_string(input), expected);
+      CHECK_EQ(Helpers::trim_string_view(input), expected);
+    };
 
-  TEST_CASE("trim_string: whitespace removal") {
-    SUBCASE("leading spaces") { CHECK_EQ(Helpers::trim_string("   hello"), "hello"); }
-    SUBCASE("trailing spaces") { CHECK_EQ(Helpers::trim_string("hello   "), "hello"); }
-    SUBCASE("both sides") { CHECK_EQ(Helpers::trim_string("  hello  "), "hello"); }
-    SUBCASE("empty string") { CHECK_EQ(Helpers::trim_string(""), ""); }
-    SUBCASE("all whitespace") { CHECK_EQ(Helpers::trim_string(" \t\r\n "), ""); }
-    SUBCASE("no whitespace") { CHECK_EQ(Helpers::trim_string("hello"), "hello"); }
-    SUBCASE("tabs and newlines") { CHECK_EQ(Helpers::trim_string("\t\nhello\t\n"), "hello"); }
-    SUBCASE("single character") { CHECK_EQ(Helpers::trim_string("x"), "x"); }
-    SUBCASE("inner whitespace preserved") { CHECK_EQ(Helpers::trim_string("  a b  "), "a b"); }
-  }
-
-  TEST_CASE("trim_string_view: whitespace removal without copying") {
-    std::string source = "  hello  ";
-    auto view = Helpers::trim_string_view(source);
-    CHECK_EQ(view, "hello");
-    CHECK_EQ(view.data(), source.data() + 2);
-    CHECK_EQ(Helpers::trim_string_view(""), "");
-    CHECK_EQ(Helpers::trim_string_view(" \t\r\n "), "");
-    CHECK_EQ(Helpers::trim_string_view("\t\nhello\t\n"), "hello");
-    CHECK_EQ(Helpers::trim_string_view("  a b  "), "a b");
+    check("   hello", "hello");
+    check("hello   ", "hello");
+    check("hello", "hello");
+    check("", "");
+    check(" \t\r\n ", "");
+    check("\t\nhello\t\n", "hello");
+    check("x", "x");
+    check("  a b  ", "a b");
+    const std::string source = "  hello  ";
+    CHECK_EQ(Helpers::trim_string_view(source).data(), source.data() + 2);
   }
 
   TEST_CASE("split and split_view skip empty tokens") {
@@ -251,217 +186,99 @@ TEST_SUITE("base-Helpers") {
     }
   }
 
-  TEST_CASE("get_hash_code: determinism and numeric strings") {
-    SUBCASE("same string produces same hash") {
-      CHECK_EQ(Helpers::get_hash_code("hello"), Helpers::get_hash_code("hello"));
-    }
-    SUBCASE("different strings produce different hashes") {
-      CHECK_NE(Helpers::get_hash_code("hello"), Helpers::get_hash_code("world"));
-    }
-    SUBCASE("empty string returns 0") { CHECK_EQ(Helpers::get_hash_code(""), 0u); }
-    SUBCASE("numeric string returns parsed number") { CHECK_EQ(Helpers::get_hash_code("42"), 42u); }
-    SUBCASE("numeric prefix is hashed as a complete string") {
-      CHECK_EQ(Helpers::get_hash_code("1a"), static_cast<uint32_t>(std::hash<std::string>{}("1a")));
-    }
-    SUBCASE("non-numeric string returns non-zero hash") { CHECK_NE(Helpers::get_hash_code("hello"), 0u); }
+  TEST_CASE("get_hash_code distinguishes numeric strings from text") {
+    const auto hash = Helpers::get_hash_code("hello");
+    CHECK_EQ(hash, Helpers::get_hash_code("hello"));
+    CHECK_NE(hash, Helpers::get_hash_code("world"));
+    CHECK_NE(hash, 0u);
+    CHECK_EQ(Helpers::get_hash_code(""), 0u);
+    CHECK_EQ(Helpers::get_hash_code("42"), 42u);
+    CHECK_EQ(Helpers::get_hash_code("1a"), static_cast<uint32_t>(std::hash<std::string>{}("1a")));
   }
 
-  TEST_CASE("format_milliseconds: time formatting") {
-    SUBCASE("two minutes five seconds without millis") {
-      CHECK_FALSE(Helpers::format_milliseconds(125000LL, false).empty());
-    }
-    SUBCASE("two minutes five seconds with millis") {
-      CHECK_FALSE(Helpers::format_milliseconds(125000LL, true).empty());
-    }
-    SUBCASE("zero duration") { CHECK_FALSE(Helpers::format_milliseconds(0LL, false).empty()); }
-    SUBCASE("exact hour boundary") {
-      std::string s = Helpers::format_milliseconds(3600000LL, false);
-      CHECK(s.find("01:00:00") != std::string::npos);
-    }
-    SUBCASE("with millis shows extra precision") {
-      std::string s = Helpers::format_milliseconds(1500LL, true);
-      CHECK(s.find("500") != std::string::npos);
-    }
-    SUBCASE("negative beyond one day wraps into a single day") {
-      CHECK_EQ(Helpers::format_milliseconds(-86400001LL, true), "23:59:59:999");
-    }
+  TEST_CASE("format_milliseconds wraps negative times and optionally includes milliseconds") {
+    CHECK_EQ(Helpers::format_milliseconds(0, false), "00:00:00");
+    CHECK_EQ(Helpers::format_milliseconds(125000, false), "00:02:05");
+    CHECK_EQ(Helpers::format_milliseconds(3600000, false), "01:00:00");
+    CHECK_EQ(Helpers::format_milliseconds(1500, true), "00:00:01:500");
+    CHECK_EQ(Helpers::format_milliseconds(-86400001LL, true), "23:59:59:999");
   }
 
-  TEST_CASE("format_date: timestamp to readable string") {
-    SUBCASE("epoch zero produces valid non-empty string") { CHECK_FALSE(Helpers::format_date(0LL).empty()); }
-    SUBCASE("2020-01-01 UTC known timestamp contains year") {
-      int64_t ts = 1577836800LL * 1000000000LL;
-      std::string s = Helpers::format_date(ts);
-      CHECK(s.find("2020") != std::string::npos);
-      CHECK(s.find(":") != std::string::npos);
-    }
-    SUBCASE("millisecond precision shown") {
-      int64_t ts = 1577836800LL * 1000000000LL + 123000000LL;
-      std::string s = Helpers::format_date(ts);
-      CHECK(s.find(".123") != std::string::npos);
-    }
-    SUBCASE("negative subsecond epoch uses floor semantics") {
-      CHECK_EQ(Helpers::format_date(-1LL), "1969-12-31 23:59:59.999");
-      CHECK_EQ(Helpers::format_date(-1'000'001LL), "1969-12-31 23:59:59.998");
-      CHECK_EQ(Helpers::format_date(-1'000'000'000LL), "1969-12-31 23:59:59.000");
-    }
+  TEST_CASE("format_date floors UTC timestamps to the preceding millisecond") {
+    CHECK_EQ(Helpers::format_date(0LL), "1970-01-01 00:00:00.000");
+    CHECK_EQ(Helpers::format_date(1577836800123000000LL), "2020-01-01 00:00:00.123");
+    CHECK_EQ(Helpers::format_date(-1LL), "1969-12-31 23:59:59.999");
+    CHECK_EQ(Helpers::format_date(-1'000'001LL), "1969-12-31 23:59:59.998");
+    CHECK_EQ(Helpers::format_date(-1'000'000'000LL), "1969-12-31 23:59:59.000");
   }
 
-  TEST_CASE("format_time_diff: human-readable time difference") {
-    SUBCASE("small ms shows non-empty") { CHECK_FALSE(Helpers::format_time_diff(250).empty()); }
-    SUBCASE("large ms shows non-empty") { CHECK_FALSE(Helpers::format_time_diff(5000000).empty()); }
-    SUBCASE("zero does not crash") { CHECK_FALSE(Helpers::format_time_diff(0).empty()); }
-    SUBCASE("negative has minus sign") {
-      std::string s = Helpers::format_time_diff(-5000);
-      CHECK_EQ(s[0], '-');
-    }
-    SUBCASE("exact second") { CHECK_FALSE(Helpers::format_time_diff(1000).empty()); }
+  TEST_CASE("format_time_diff preserves the duration sign") {
+    CHECK_EQ(Helpers::format_time_diff(0), "00:00:00:000");
+    CHECK_EQ(Helpers::format_time_diff(250), "00:00:00:250");
+    CHECK_EQ(Helpers::format_time_diff(5000000), "01:23:20:000");
+    CHECK_EQ(Helpers::format_time_diff(-5000), "-00:00:05:000");
   }
 
-  TEST_CASE("format_hex_number: hexadecimal formatting") {
-    SUBCASE("signed 255 matches the unsigned rendering") {
-      CHECK_EQ(Helpers::format_hex_number(static_cast<int64_t>(255)), "0xFF");
+  TEST_CASE("format_hex_number renders signed and unsigned bit patterns") {
+    CHECK_EQ(Helpers::format_hex_number(int64_t{255}), "0xFF");
+    CHECK_EQ(Helpers::format_hex_number(uint64_t{255}), "0xFF");
+    CHECK_EQ(Helpers::format_hex_number(int64_t{0}), "0x0");
+    CHECK_EQ(Helpers::format_hex_number(uint64_t{0xFFFF}), "0xFFFF");
+    CHECK_EQ(Helpers::format_hex_number(int64_t{-1}), "0xFFFFFFFFFFFFFFFF");
+  }
+
+  TEST_CASE("file sizes and rates switch units at binary boundaries") {
+    CHECK_NE(Helpers::format_file_size(0).find('B'), std::string::npos);
+    CHECK_NE(Helpers::format_file_size(1536u).find("KB"), std::string::npos);
+    CHECK_NE(Helpers::format_file_size(1024u * 1024u).find("MB"), std::string::npos);
+    CHECK_NE(Helpers::format_file_size(2u * 1024 * 1024 * 1024).find("GB"), std::string::npos);
+    CHECK_NE(Helpers::format_rate_size(0).find("B/s"), std::string::npos);
+    CHECK_NE(Helpers::format_rate_size(2048u).find("KB/s"), std::string::npos);
+    CHECK_NE(Helpers::format_rate_size(1024u * 1024u).find("MB/s"), std::string::npos);
+    CHECK_NE(Helpers::format_rate_size(2u * 1024 * 1024 * 1024).find("GB/s"), std::string::npos);
+  }
+
+  TEST_CASE("date parsing accepts optional milliseconds and trailing whitespace") {
+    for (const char* valid :
+         {"2026/01/01 00:00:00", "2026/01/01 00:00:00:500", "2026/01/01 00:00:00   ", "2026/01/01 00:00:00:500   "}) {
+      CAPTURE(valid);
+      CHECK_GT(Helpers::convert_date_to_timestamp(valid), 0);
     }
-    SUBCASE("unsigned 255 has 0x prefix") {
-      std::string s = Helpers::format_hex_number(static_cast<uint64_t>(255u));
-      CHECK_EQ(s.substr(0, 2), "0x");
-    }
-    SUBCASE("signed 0 has 0x prefix") {
-      std::string s = Helpers::format_hex_number(static_cast<int64_t>(0));
-      CHECK_EQ(s.substr(0, 2), "0x");
-    }
-    SUBCASE("signed 16 produces 0x10") { CHECK_EQ(Helpers::format_hex_number(static_cast<int64_t>(16)), "0x10"); }
-    SUBCASE("unsigned 0xFFFF produces 0xFFFF") {
-      CHECK_EQ(Helpers::format_hex_number(static_cast<uint64_t>(0xFFFF)), "0xFFFF");
-    }
-    SUBCASE("signed negative prints the two's-complement pattern") {
-      CHECK_EQ(Helpers::format_hex_number(static_cast<int64_t>(-1)), "0xFFFFFFFFFFFFFFFF");
+
+    for (const char* invalid : {"", "not-a-date", "2026/01/01 00:00:00.500", "2026/01/01 00:00:00:1500",
+                                "2026/01/01 00:00:00x", "2026/01/01 00:00:00:500x"}) {
+      CAPTURE(invalid);
+      CHECK_EQ(Helpers::convert_date_to_timestamp(invalid), -1);
     }
   }
 
-  TEST_CASE("format_file_size: human-readable size") {
-    SUBCASE("bytes range has B") {
-      std::string s = Helpers::format_file_size(512u);
-      CHECK_FALSE(s.empty());
-      CHECK(s.find('B') != std::string::npos);
-    }
-    SUBCASE("kilobytes range has K") {
-      std::string s = Helpers::format_file_size(1536u);
-      CHECK(s.find('K') != std::string::npos);
-    }
-    SUBCASE("exact 1 KB") { CHECK(Helpers::format_file_size(1024u).find('K') != std::string::npos); }
-    SUBCASE("megabytes range has M") {
-      CHECK(Helpers::format_file_size(1024u * 1024u * 2u).find('M') != std::string::npos);
-    }
-    SUBCASE("exact 1 MB") { CHECK(Helpers::format_file_size(1024u * 1024u).find('M') != std::string::npos); }
-    SUBCASE("gigabytes range has G") {
-      CHECK(Helpers::format_file_size(static_cast<size_t>(2) * 1024 * 1024 * 1024).find('G') != std::string::npos);
-    }
-    SUBCASE("zero size does not crash") { CHECK_FALSE(Helpers::format_file_size(0u).empty()); }
-  }
+  TEST_CASE("prefix, suffix and substring matching include empty and oversized needles") {
+    const std::string text = "hello world";
+    CHECK(Helpers::has_startwith(text, "hello"));
+    CHECK(Helpers::has_endwith(text, "world"));
+    CHECK_FALSE(Helpers::has_startwith(text, "world"));
+    CHECK_FALSE(Helpers::has_endwith(text, "hello"));
+    CHECK(Helpers::has_startwith(std::string("hi"), "hi"));
+    CHECK(Helpers::has_endwith(std::string("hi"), "hi"));
+    CHECK_FALSE(Helpers::has_startwith(std::string("hi"), "hello"));
+    CHECK_FALSE(Helpers::has_endwith(std::string("hi"), "hello"));
 
-  TEST_CASE("format_rate_size: human-readable bandwidth") {
-    SUBCASE("below 1 KB shows B/s") { CHECK(Helpers::format_rate_size(500u).find("B/s") != std::string::npos); }
-    SUBCASE("kilobytes range shows KB/s") { CHECK(Helpers::format_rate_size(2048u).find("KB/s") != std::string::npos); }
-    SUBCASE("megabytes range has M") { CHECK(Helpers::format_rate_size(1024u * 1024u).find('M') != std::string::npos); }
-    SUBCASE("gigabytes range shows GB/s") {
-      CHECK(Helpers::format_rate_size(static_cast<size_t>(2) * 1024 * 1024 * 1024).find("GB/s") != std::string::npos);
-    }
-    SUBCASE("zero rate does not crash") { CHECK_FALSE(Helpers::format_rate_size(0u).empty()); }
-  }
+    auto check = [](std::string_view input, std::string_view needle, bool starts, bool ends, bool contains) {
+      CHECK_EQ(Helpers::has_startwith(input, needle), starts);
+      CHECK_EQ(Helpers::has_endwith(input, needle), ends);
+      CHECK_EQ(Helpers::contains_substring(input, needle), contains);
+    };
 
-  TEST_CASE("convert_date_to_timestamp: parsing date strings") {
-    SUBCASE("valid date with time returns positive") {
-      CHECK(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00") > 0);
-    }
-    SUBCASE("date with milliseconds delimiter") {
-      CHECK(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00:500") > 0);
-    }
-    SUBCASE("invalid date string returns -1") { CHECK_EQ(Helpers::convert_date_to_timestamp("not-a-date"), -1); }
-    SUBCASE("empty string returns -1") { CHECK_EQ(Helpers::convert_date_to_timestamp(""), -1); }
-    SUBCASE("wrong milliseconds separator returns -1") {
-      CHECK_EQ(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00.500"), -1);
-    }
-    SUBCASE("out-of-range milliseconds returns -1") {
-      CHECK_EQ(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00:1500"), -1);
-    }
-    SUBCASE("trailing non-whitespace data returns -1") {
-      CHECK_EQ(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00x"), -1);
-      CHECK_EQ(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00:500x"), -1);
-    }
-    SUBCASE("trailing whitespace is accepted") {
-      CHECK(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00   ") > 0);
-      CHECK(Helpers::convert_date_to_timestamp("2026/01/01 00:00:00:500   ") > 0);
-    }
-  }
-
-  TEST_CASE("has_startwith: prefix checking") {
-    SUBCASE("string starts with prefix literal") {
-      std::string s = "hello world";
-      CHECK(Helpers::has_startwith(s, "hello"));
-    }
-    SUBCASE("string does not start with wrong prefix") {
-      std::string s = "world hello";
-      CHECK_FALSE(Helpers::has_startwith(s, "hello"));
-    }
-    SUBCASE("empty string does not start with non-empty prefix") {
-      std::string s;
-      CHECK_FALSE(Helpers::has_startwith(s, "hello"));
-    }
-    SUBCASE("exact match") { CHECK(Helpers::has_startwith(std::string("hello"), "hello")); }
-    SUBCASE("prefix longer than string") { CHECK_FALSE(Helpers::has_startwith(std::string("hi"), "hello")); }
-    SUBCASE("string_view: starts with non-empty prefix") {
-      CHECK(Helpers::has_startwith(std::string_view("foobar"), std::string_view("foo")));
-    }
-    SUBCASE("string_view: wrong prefix") {
-      CHECK_FALSE(Helpers::has_startwith(std::string_view("foobar"), std::string_view("bar")));
-    }
-    SUBCASE("string_view: empty prefix always true") {
-      CHECK(Helpers::has_startwith(std::string_view("foobar"), std::string_view("")));
-    }
-    SUBCASE("string_view: empty string with empty prefix") {
-      CHECK(Helpers::has_startwith(std::string_view(""), std::string_view("")));
-    }
-    SUBCASE("string_view: empty string with non-empty prefix") {
-      CHECK_FALSE(Helpers::has_startwith(std::string_view(""), std::string_view("x")));
-    }
-  }
-
-  TEST_CASE("has_endwith: suffix checking") {
-    SUBCASE("string ends with suffix literal") { CHECK(Helpers::has_endwith(std::string("hello world"), "world")); }
-    SUBCASE("string does not end with wrong suffix") {
-      CHECK_FALSE(Helpers::has_endwith(std::string("hello world"), "hello"));
-    }
-    SUBCASE("empty string does not end with non-empty suffix") {
-      CHECK_FALSE(Helpers::has_endwith(std::string(""), "x"));
-    }
-    SUBCASE("exact match") { CHECK(Helpers::has_endwith(std::string("world"), "world")); }
-    SUBCASE("suffix longer than string") { CHECK_FALSE(Helpers::has_endwith(std::string("hi"), "hello")); }
-    SUBCASE("string_view: ends with suffix") {
-      CHECK(Helpers::has_endwith(std::string_view("foobar"), std::string_view("bar")));
-    }
-    SUBCASE("string_view: wrong suffix") {
-      CHECK_FALSE(Helpers::has_endwith(std::string_view("foobar"), std::string_view("foo")));
-    }
-    SUBCASE("string_view: empty suffix always true") {
-      CHECK(Helpers::has_endwith(std::string_view("foobar"), std::string_view("")));
-    }
-    SUBCASE("string_view: empty string with non-empty suffix") {
-      CHECK_FALSE(Helpers::has_endwith(std::string_view(""), std::string_view("x")));
-    }
-  }
-
-  TEST_CASE("contains_substring: substring search") {
-    SUBCASE("substring not present") { CHECK_FALSE(Helpers::contains_substring("hello world", "xyz")); }
-    SUBCASE("empty needle always returns true") { CHECK(Helpers::contains_substring("hello", "")); }
-    SUBCASE("empty haystack with non-empty needle") { CHECK_FALSE(Helpers::contains_substring("", "x")); }
-    SUBCASE("both empty returns true") { CHECK(Helpers::contains_substring("", "")); }
-    SUBCASE("needle equals haystack") { CHECK(Helpers::contains_substring("hello", "hello")); }
-    SUBCASE("needle longer than haystack") { CHECK_FALSE(Helpers::contains_substring("hi", "hello")); }
-    SUBCASE("at start") { CHECK(Helpers::contains_substring("hello world", "hello")); }
-    SUBCASE("at end") { CHECK(Helpers::contains_substring("hello world", "world")); }
-    SUBCASE("single char needle") { CHECK(Helpers::contains_substring("abc", "b")); }
-    SUBCASE("repeated pattern") { CHECK(Helpers::contains_substring("abcabc", "cab")); }
+    check("foobar", "foo", true, false, true);
+    check("foobar", "bar", false, true, true);
+    check("foobar", "xyz", false, false, false);
+    check("hello", "", true, true, true);
+    check("", "x", false, false, false);
+    check("", "", true, true, true);
+    check("hi", "hi", true, true, true);
+    check("hi", "hello", false, false, false);
+    check("abc", "b", false, false, true);
+    check("abcabc", "cab", false, false, true);
   }
 
   TEST_CASE("is_valid_utf8 accepts a null pointer only for an empty range") {
@@ -501,25 +318,12 @@ TEST_SUITE("base-Helpers") {
   }
 
   TEST_CASE("string_to_wstring and wstring_to_string: ASCII round-trip") {
-    SUBCASE("embedded null") {
-      const std::string narrow("a\0b", 3);
-      const std::wstring wide(L"a\0b", 3);
-      CHECK_EQ(Helpers::string_to_wstring(narrow), wide);
-      CHECK_EQ(Helpers::wstring_to_string(wide), narrow);
-    }
-
-    SUBCASE("ASCII string") {
-      std::string original = "hello";
-      std::wstring wide = Helpers::string_to_wstring(original);
-      std::string back = Helpers::wstring_to_string(wide);
-      CHECK_EQ(back, original);
-    }
-    SUBCASE("empty string") {
-      std::string original;
-      std::wstring wide = Helpers::string_to_wstring(original);
-      std::string back = Helpers::wstring_to_string(wide);
-      CHECK_EQ(back, original);
-    }
+    const std::string narrow("a\0b", 3);
+    const std::wstring wide(L"a\0b", 3);
+    CHECK_EQ(Helpers::string_to_wstring(narrow), wide);
+    CHECK_EQ(Helpers::wstring_to_string(wide), narrow);
+    CHECK_EQ(Helpers::wstring_to_string(Helpers::string_to_wstring("hello")), "hello");
+    CHECK(Helpers::wstring_to_string(Helpers::string_to_wstring("")).empty());
   }
 
 #ifndef _WIN32
@@ -537,24 +341,16 @@ TEST_SUITE("base-Helpers") {
 #endif
 
   TEST_CASE("string_local_to_utf8 and string_utf8_to_local: identity on POSIX") {
-    SUBCASE("non-empty") { CHECK_EQ(Helpers::string_local_to_utf8("hello"), "hello"); }
-    SUBCASE("empty") { CHECK_EQ(Helpers::string_local_to_utf8(""), ""); }
-    SUBCASE("utf8 to local non-empty") { CHECK_EQ(Helpers::string_utf8_to_local("world"), "world"); }
-    SUBCASE("utf8 to local empty") { CHECK_EQ(Helpers::string_utf8_to_local(""), ""); }
+    for (const char* input : {"hello", ""}) {
+      CHECK_EQ(Helpers::string_local_to_utf8(input), input);
+      CHECK_EQ(Helpers::string_utf8_to_local(input), input);
+    }
   }
 
-  TEST_CASE("path_to_string: filesystem path to string") {
-    SUBCASE("temp path with component") {
-      std::filesystem::path p = std::filesystem::path(vlink::Utils::get_tmp_dir()) / "test";
-      std::string s = Helpers::path_to_string(p);
-      CHECK_FALSE(s.empty());
-      CHECK(s.find("test") != std::string::npos);
-    }
-    SUBCASE("empty path does not crash") {
-      std::filesystem::path p = "";
-      std::string s = Helpers::path_to_string(p);
-      (void)s;
-    }
+  TEST_CASE("path_to_string preserves the last component and empty paths") {
+    const auto path = std::filesystem::path(vlink::Utils::get_tmp_dir()) / "test";
+    CHECK_NE(Helpers::path_to_string(path).find("test"), std::string::npos);
+    CHECK(Helpers::path_to_string(std::filesystem::path{}).empty());
   }
 
   TEST_CASE("format_floating_spec_to covers presentation types and edge cases") {

@@ -222,12 +222,6 @@ TEST_SUITE("base-Plugin") {
     CHECK_EQ(plugin.get_log_level(), Logger::Level::kDebug);
   }
 
-  TEST_CASE("clear on an empty plugin does not crash") {
-    Plugin plugin;
-    plugin.clear();
-    CHECK_FALSE(plugin.has_loaded<MyTestInterface>("anything"));
-  }
-
   TEST_CASE("default_search_path returns non-empty paths") {
     const auto paths = Plugin::default_search_path();
     CHECK_FALSE(paths.empty());
@@ -265,50 +259,26 @@ TEST_SUITE("base-Plugin") {
     CHECK_EQ(paths[8], app_dir + "/lib");
   }
 
-  TEST_CASE("get_plugin_complex_id format is lib_name at plugin_id") {
+  TEST_CASE("complex ids combine the library and registered interface names") {
     Plugin plugin;
-    std::string id = plugin.get_plugin_complex_id<MyTestInterface>("my_lib");
-    CHECK_EQ(id, "my_lib@test.my_interface");
+    const auto id = plugin.get_plugin_complex_id<MyTestInterface>("lib");
+    CHECK_EQ(id, "lib@test.my_interface");
+    CHECK_NE(id, plugin.get_plugin_complex_id<AnotherInterface>("lib"));
+    CHECK_EQ(MyTestInterface::get_plugin_id(), "test.my_interface");
+    CHECK_NE(MyTestInterface::get_plugin_id(), AnotherInterface::get_plugin_id());
   }
 
-  TEST_CASE("different interface types produce different complex ids") {
+  TEST_CASE("missing libraries cannot be loaded or unloaded") {
     Plugin plugin;
-    std::string id1 = plugin.get_plugin_complex_id<MyTestInterface>("lib");
-    std::string id2 = plugin.get_plugin_complex_id<AnotherInterface>("lib");
-    CHECK_NE(id1, id2);
-  }
-
-  TEST_CASE("has_loaded and unload reject an unknown library") {
-    Plugin plugin;
-    CHECK_FALSE(plugin.has_loaded<MyTestInterface>("nonexistent_lib"));
-    CHECK_FALSE(plugin.unload<MyTestInterface>("nonexistent_lib"));
-  }
-
-  TEST_CASE("a failed load leaves the library unloaded") {
-    Plugin plugin;
+    plugin.clear();
     const char* name = "__definitely_does_not_exist__";
-    CHECK_EQ(plugin.load<MyTestInterface>(name, 1, 0), nullptr);
     CHECK_FALSE(plugin.has_loaded<MyTestInterface>(name));
-  }
-
-  TEST_CASE("load returns nullptr for empty library name") {
-    Plugin plugin;
-    auto result = plugin.load<MyTestInterface>("", 1, 0, "", {});
-    CHECK_EQ(result, nullptr);
-  }
-
-  TEST_CASE("load scans explicit directory name before failing") {
-    Plugin plugin;
-    auto result =
-        plugin.load<MyTestInterface>("__definitely_does_not_exist__", 1, 0, "plugins", {vlink::Utils::get_tmp_dir()});
-    CHECK_EQ(result, nullptr);
-  }
-
-  TEST_CASE("load returns nullptr when the create symbol name is missing") {
-    Plugin plugin;
-    auto result = plugin.load<MyTestInterface>("__definitely_does_not_exist__", 1, 0, "", {vlink::Utils::get_tmp_dir()},
-                                               nullptr, "missing_create");
-    CHECK_EQ(result, nullptr);
+    CHECK_FALSE(plugin.unload<MyTestInterface>(name));
+    CHECK_EQ(plugin.load<MyTestInterface>("", 1, 0, "", {}), nullptr);
+    CHECK_EQ(plugin.load<MyTestInterface>(name, 1, 0), nullptr);
+    CHECK_EQ(plugin.load<MyTestInterface>(name, 1, 0, "plugins", {Utils::get_tmp_dir()}), nullptr);
+    CHECK_EQ(plugin.load<MyTestInterface>(name, 1, 0, "", {Utils::get_tmp_dir()}, nullptr, "missing_create"), nullptr);
+    CHECK_FALSE(plugin.has_loaded<MyTestInterface>(name));
   }
 
   TEST_CASE("load returns nullptr when an existing candidate is not a dynamic library") {
@@ -409,17 +379,6 @@ TEST_SUITE("base-Plugin") {
     CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 1, 0, "", 1, 0, warn));
     CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 2, 0, id, 1, 0, warn));
     CHECK_FALSE(Plugin::process_plugin_internal("my_lib", id, 1, 0, id, 1, 1, warn));
-  }
-
-  TEST_CASE("VLINK_PLUGIN_REGISTER_BY_ID macro sets expected plugin id") {
-    static constexpr std::string_view kId = MyTestInterface::get_plugin_id();
-    CHECK_EQ(kId, "test.my_interface");
-  }
-
-  TEST_CASE("two interfaces registered by id have distinct plugin ids") {
-    static constexpr std::string_view kId1 = MyTestInterface::get_plugin_id();
-    static constexpr std::string_view kId2 = AnotherInterface::get_plugin_id();
-    CHECK_NE(kId1, kId2);
   }
 }
 

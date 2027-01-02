@@ -34,60 +34,20 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-SpinLock") {
-  TEST_CASE("default constructed lock is unlocked so try_lock succeeds") {
+  TEST_CASE("try_lock observes manual and scoped ownership") {
     SpinLock lk;
-    bool acquired = lk.try_lock();
-    CHECK(acquired);
+    REQUIRE(lk.try_lock());
     lk.unlock();
-  }
-
-  TEST_CASE("lock and unlock basic sequence leaves lock acquirable again") {
-    SpinLock lk;
     lk.lock();
+    CHECK_FALSE(lk.try_lock());
     lk.unlock();
-    CHECK(lk.try_lock());
-    lk.unlock();
-  }
 
-  TEST_CASE("try_lock returns false when lock is already held") {
-    SpinLock lk;
-    lk.lock();
-    bool second = lk.try_lock();
-    CHECK_FALSE(second);
-    lk.unlock();
-  }
-
-  TEST_CASE("repeated lock unlock cycles work correctly") {
-    SpinLock lk;
-    for (int i = 0; i < 100; ++i) {
-      lk.lock();
-      lk.unlock();
-    }
-    CHECK(lk.try_lock());
-    lk.unlock();
-  }
-
-  TEST_CASE("SpinLockGuard acquires on construction and releases on destruction") {
-    SpinLock lk;
     {
       SpinLockGuard guard(lk);
       CHECK_FALSE(lk.try_lock());
     }
     CHECK(lk.try_lock());
     lk.unlock();
-  }
-
-  TEST_CASE("SpinLockGuard usable in lambda for increments") {
-    SpinLock lk;
-    int value = 0;
-    auto inc = [&]() {
-      SpinLockGuard guard(lk);
-      ++value;
-    };
-    inc();
-    inc();
-    inc();
-    CHECK_EQ(value, 3);
   }
 
   TEST_CASE("try_lock under contention from another thread fails") {
@@ -162,51 +122,6 @@ TEST_SUITE("base-SpinLock") {
       w.join();
     }
     CHECK_EQ(counter, kThreads * kIncrementsPerThread);
-  }
-
-  TEST_CASE("concurrent increments with manual lock unlock produce correct total") {
-    SpinLock lk;
-    int counter = 0;
-    static constexpr int kThreads = 4;
-    static constexpr int kIncrementsPerThread = 5000;
-
-    std::vector<std::thread> workers;
-    workers.reserve(kThreads);
-    for (int i = 0; i < kThreads; ++i) {
-      workers.emplace_back([&]() {
-        for (int j = 0; j < kIncrementsPerThread; ++j) {
-          lk.lock();
-          ++counter;
-          lk.unlock();
-        }
-      });
-    }
-    for (auto& w : workers) {
-      w.join();
-    }
-    CHECK_EQ(counter, kThreads * kIncrementsPerThread);
-  }
-
-  TEST_CASE("high contention stress test completes without deadlock") {
-    SpinLock lk;
-    std::atomic<int> total{0};
-    static constexpr int kThreads = 16;
-    static constexpr int kOps = 2000;
-
-    std::vector<std::thread> workers;
-    workers.reserve(kThreads);
-    for (int i = 0; i < kThreads; ++i) {
-      workers.emplace_back([&]() {
-        for (int j = 0; j < kOps; ++j) {
-          SpinLockGuard g(lk);
-          total.fetch_add(1, std::memory_order_relaxed);
-        }
-      });
-    }
-    for (auto& w : workers) {
-      w.join();
-    }
-    CHECK_EQ(total.load(), kThreads * kOps);
   }
 
   TEST_CASE("SpinLock alignment is 64 bytes for cache-line separation") { CHECK_EQ(alignof(SpinLock), 64u); }

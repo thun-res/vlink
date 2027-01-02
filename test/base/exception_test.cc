@@ -46,48 +46,10 @@ TEST_SUITE("base-Exception") {
     CHECK_THROWS_WITH_AS(throw Exception::OperationCancelled{}, "vlink operation cancelled", std::exception);
   }
 
-  TEST_CASE("what returns the message passed to the constructor") {
-    const std::string msg = "detailed error message";
-    Exception::RuntimeError err(msg);
-    CHECK_EQ(std::string(err.what()), msg);
-  }
-
-  TEST_CASE("exception constructed from std::string preserves the message") {
-    std::string s = "from std::string";
-    Exception::InvalidArgument err(s);
-    CHECK_EQ(std::string(err.what()), s);
-  }
-
-  TEST_CASE("RuntimeError is not caught by a sibling LogicError handler") {
-    bool caught_runtime = false;
-    bool caught_logic = false;
-
-    try {
-      throw Exception::RuntimeError("runtime");
-    } catch (const Exception::LogicError&) {
-      caught_logic = true;
-    } catch (const Exception::RuntimeError&) {
-      caught_runtime = true;
-    }
-
-    CHECK(caught_runtime);
-    CHECK_FALSE(caught_logic);
-  }
-
-  TEST_CASE("LogicError is not caught by std::runtime_error handler") {
-    bool caught_runtime = false;
-    bool caught_logic = false;
-
-    try {
-      throw Exception::LogicError("logic");
-    } catch (const std::runtime_error&) {
-      caught_runtime = true;
-    } catch (const std::logic_error&) {
-      caught_logic = true;
-    }
-
-    CHECK_FALSE(caught_runtime);
-    CHECK(caught_logic);
+  TEST_CASE("exception constructors preserve string messages") {
+    const std::string message = "detailed error message";
+    CHECK_EQ(std::string(Exception::RuntimeError(message).what()), message);
+    CHECK_EQ(std::string(Exception::InvalidArgument(message).what()), message);
   }
 }
 

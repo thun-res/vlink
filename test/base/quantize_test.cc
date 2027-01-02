@@ -57,15 +57,11 @@ TEST_SUITE("base-Quantize") {
     constexpr int kExtent = 100;
     auto nan = std::numeric_limits<float>::quiet_NaN();
 
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, -150.0F), Quantize::encode<int16_t>(-kExtent, kExtent, -150.0F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, -100.0F), Quantize::encode<int16_t>(-kExtent, kExtent, -100.0F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, -1.25F), Quantize::encode<int16_t>(-kExtent, kExtent, -1.25F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, 0.0F), Quantize::encode<int16_t>(-kExtent, kExtent, 0.0F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, 1.25F), Quantize::encode<int16_t>(-kExtent, kExtent, 1.25F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, 100.0F), Quantize::encode<int16_t>(-kExtent, kExtent, 100.0F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, 150.0F), Quantize::encode<int16_t>(-kExtent, kExtent, 150.0F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, -100.0001F), Quantize::encode<int16_t>(-kExtent, kExtent, -100.0001F));
-    CHECK_EQ(Quantize::encode<int16_t>(kExtent, 100.0001F), Quantize::encode<int16_t>(-kExtent, kExtent, 100.0001F));
+    for (float value : {-150.0F, -100.0001F, -100.0F, -1.25F, 0.0F, 1.25F, 100.0F, 100.0001F, 150.0F}) {
+      CAPTURE(value);
+      CHECK_EQ(Quantize::encode<int16_t>(kExtent, value), Quantize::encode<int16_t>(-kExtent, kExtent, value));
+    }
+
     CHECK_EQ(Quantize::encode<int16_t>(kExtent, nan), 0);
     CHECK_EQ(Quantize::encode<int16_t>(0, 1.0F), 0);
   }
@@ -73,14 +69,12 @@ TEST_SUITE("base-Quantize") {
   TEST_CASE("extent overload matches symmetric int16 decode") {
     constexpr int kExtent = 100;
 
-    CHECK_EQ(Quantize::decode<float>(kExtent, std::numeric_limits<int16_t>::lowest()),
-             doctest::Approx(Quantize::decode<float>(-kExtent, kExtent, std::numeric_limits<int16_t>::lowest())));
-    CHECK_EQ(Quantize::decode<float>(kExtent, static_cast<int16_t>(-32767)),
-             doctest::Approx(Quantize::decode<float>(-kExtent, kExtent, static_cast<int16_t>(-32767))));
-    CHECK_EQ(Quantize::decode<float>(kExtent, static_cast<int16_t>(0)),
-             doctest::Approx(Quantize::decode<float>(-kExtent, kExtent, static_cast<int16_t>(0))));
-    CHECK_EQ(Quantize::decode<float>(kExtent, static_cast<int16_t>(32767)),
-             doctest::Approx(Quantize::decode<float>(-kExtent, kExtent, static_cast<int16_t>(32767))));
+    for (int16_t value : {int16_t{-32768}, int16_t{-32767}, int16_t{0}, int16_t{32767}}) {
+      CAPTURE(value);
+      const auto expected = Quantize::decode<float>(-kExtent, kExtent, value);
+      CHECK_EQ(Quantize::decode<float>(kExtent, value), doctest::Approx(expected));
+    }
+
     CHECK_EQ(Quantize::decode<float>(0, static_cast<int16_t>(1)), doctest::Approx(0.0F));
   }
 

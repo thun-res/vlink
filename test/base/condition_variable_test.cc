@@ -42,15 +42,12 @@
 #include "./base/process.h"
 #include "./base/utils.h"
 
-TEST_SUITE("base-ConditionVariable") {
-  TEST_CASE("native_handle returns non-null pthread_cond_t pointer") {
-    ConditionVariable cv;
-    CHECK(cv.native_handle() != nullptr);
-  }
+template <typename ConditionT>
+static void check_condition_waits() {
+  ConditionT cv;
+  std::mutex mtx;
 
-  TEST_CASE("notify_one wakes exactly one waiting thread") {
-    ConditionVariable cv;
-    std::mutex mtx;
+  SUBCASE("notify_one wakes a waiting thread") {
     bool ready = false;
 
     std::thread producer([&]() {
@@ -69,9 +66,7 @@ TEST_SUITE("base-ConditionVariable") {
     producer.join();
   }
 
-  TEST_CASE("notify_all wakes all waiting threads") {
-    ConditionVariable cv;
-    std::mutex mtx;
+  SUBCASE("notify_all wakes all waiting threads") {
     bool go = false;
     std::atomic<int> woken{0};
     static constexpr int kThreads = 4;
@@ -99,13 +94,43 @@ TEST_SUITE("base-ConditionVariable") {
     CHECK_EQ(woken.load(), kThreads);
   }
 
-  TEST_CASE("wait_for returns timeout when no notification arrives") {
-    ConditionVariable cv;
-    std::mutex mtx;
+  SUBCASE("timeouts and predicate exceptions") {
+    std::unique_lock lock(mtx);
+    CHECK(cv.wait_for(lock, 30ms) == std::cv_status::timeout);
+    CHECK_FALSE(cv.wait_for(lock, 30ms, [] { return false; }));
+    CHECK(cv.wait_until(lock, std::chrono::steady_clock::now() + 30ms) == std::cv_status::timeout);
+    CHECK(cv.wait_until(lock, std::chrono::system_clock::now() + 30ms) == std::cv_status::timeout);
+    CHECK_FALSE(cv.wait_until(lock, std::chrono::steady_clock::now() + 30ms, [] { return false; }));
+    CHECK_THROWS_AS(cv.wait(lock, []() -> bool { throw std::runtime_error("predicate failure"); }), std::runtime_error);
+  }
+
+  SUBCASE("notify_one satisfies a timed predicate") {
+    bool flag = false;
     std::unique_lock lock(mtx);
 
-    auto status = cv.wait_for(lock, 30ms);
-    CHECK(status == std::cv_status::timeout);
+    std::thread producer([&]() {
+      std::lock_guard guard(mtx);
+      flag = true;
+      cv.notify_one();
+    });
+
+    SUBCASE("wait_for") {
+      CHECK(cv.wait_for(lock, 500ms, [&] { return flag; }));
+    }
+    SUBCASE("wait_until") {
+      CHECK(cv.wait_until(lock, std::chrono::steady_clock::now() + 500ms, [&] { return flag; }));
+    }
+
+    lock.unlock();
+    producer.join();
+  }
+}
+
+TEST_SUITE("base-ConditionVariable") {
+  TEST_CASE("condition_variable notifications and deadlines") {
+    vlink::condition_variable cv;
+    CHECK(cv.native_handle() != nullptr);
+    check_condition_waits<ConditionVariable>();
   }
 
   TEST_CASE("wait_for returns no_timeout when notified before deadline") {
@@ -122,84 +147,6 @@ TEST_SUITE("base-ConditionVariable") {
     lock.unlock();
 
     CHECK(status == std::cv_status::no_timeout);
-    producer.join();
-  }
-
-  TEST_CASE("wait_for with predicate returns true when predicate satisfied") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    bool flag = false;
-    std::unique_lock lock(mtx);
-
-    std::thread producer([&]() {
-      std::lock_guard guard(mtx);
-      flag = true;
-      cv.notify_one();
-    });
-
-    bool result = cv.wait_for(lock, 500ms, [&] { return flag; });
-    lock.unlock();
-
-    CHECK(result);
-    producer.join();
-  }
-
-  TEST_CASE("wait_for with predicate returns false on timeout") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    bool result = cv.wait_for(lock, 30ms, [] { return false; });
-    CHECK_FALSE(result);
-  }
-
-  TEST_CASE("wait_until with steady_clock returns timeout") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto deadline = std::chrono::steady_clock::now() + 30ms;
-    auto status = cv.wait_until(lock, deadline);
-    CHECK(status == std::cv_status::timeout);
-  }
-
-  TEST_CASE("wait_until with system_clock returns timeout") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto deadline = std::chrono::system_clock::now() + 30ms;
-    auto status = cv.wait_until(lock, deadline);
-    CHECK(status == std::cv_status::timeout);
-  }
-
-  TEST_CASE("wait_until with predicate times out and returns false") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto deadline = std::chrono::steady_clock::now() + 30ms;
-    bool result = cv.wait_until(lock, deadline, [] { return false; });
-    CHECK_FALSE(result);
-  }
-
-  TEST_CASE("wait_until with predicate succeeds before deadline") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    bool flag = false;
-    std::unique_lock lock(mtx);
-
-    std::thread producer([&]() {
-      std::lock_guard guard(mtx);
-      flag = true;
-      cv.notify_one();
-    });
-
-    auto deadline = std::chrono::steady_clock::now() + 500ms;
-    bool result = cv.wait_until(lock, deadline, [&] { return flag; });
-    lock.unlock();
-
-    CHECK(result);
     producer.join();
   }
 
@@ -228,173 +175,11 @@ TEST_SUITE("base-ConditionVariable") {
 
     producer.join();
   }
-
-  TEST_CASE("condition_variable type alias resolves to ConditionVariable") {
-    vlink::condition_variable cv;
-    CHECK(cv.native_handle() != nullptr);
-  }
-
-  TEST_CASE("predicate exceptions propagate to the caller") {
-    ConditionVariable cv;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    CHECK_THROWS_AS(cv.wait(lock, []() -> bool { throw std::runtime_error("predicate failure"); }), std::runtime_error);
-  }
 }
 
 TEST_SUITE("base-ConditionVariableAny") {
-  TEST_CASE("notify_one wakes a thread waiting with std::mutex lock") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    bool ready = false;
-
-    std::thread producer([&]() {
-      std::this_thread::sleep_for(20ms);
-      {
-        std::lock_guard lock(mtx);
-        ready = true;
-      }
-      cva.notify_one();
-    });
-
-    std::unique_lock lock(mtx);
-    cva.wait(lock, [&] { return ready; });
-
-    CHECK(ready);
-    producer.join();
-  }
-
-  TEST_CASE("notify_all wakes all threads") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    bool go = false;
-    std::atomic<int> woken{0};
-    static constexpr int kThreads = 3;
-
-    std::vector<std::thread> consumers;
-    consumers.reserve(kThreads);
-    for (int i = 0; i < kThreads; ++i) {
-      consumers.emplace_back([&]() {
-        std::unique_lock lock(mtx);
-        cva.wait(lock, [&] { return go; });
-        woken.fetch_add(1, std::memory_order_relaxed);
-      });
-    }
-
-    std::this_thread::sleep_for(20ms);
-    {
-      std::lock_guard lock(mtx);
-      go = true;
-    }
-    cva.notify_all();
-
-    for (auto& t : consumers) {
-      t.join();
-    }
-    CHECK_EQ(woken.load(), kThreads);
-  }
-
-  TEST_CASE("wait_for times out when no notification arrives") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto status = cva.wait_for(lock, 30ms);
-    CHECK(status == std::cv_status::timeout);
-  }
-
-  TEST_CASE("wait_for with predicate times out and returns false") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    bool result = cva.wait_for(lock, 30ms, [] { return false; });
-    CHECK_FALSE(result);
-  }
-
-  TEST_CASE("wait_for with predicate returns true when notified") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    bool flag = false;
-    std::unique_lock lock(mtx);
-
-    std::thread producer([&]() {
-      std::lock_guard guard(mtx);
-      flag = true;
-      cva.notify_one();
-    });
-
-    bool result = cva.wait_for(lock, 500ms, [&] { return flag; });
-    lock.unlock();
-
-    CHECK(result);
-    producer.join();
-  }
-
-  TEST_CASE("wait_until with steady_clock times out") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto deadline = std::chrono::steady_clock::now() + 30ms;
-    auto status = cva.wait_until(lock, deadline);
-    CHECK(status == std::cv_status::timeout);
-  }
-
-  TEST_CASE("wait_until with system_clock times out") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto deadline = std::chrono::system_clock::now() + 30ms;
-    auto status = cva.wait_until(lock, deadline);
-    CHECK(status == std::cv_status::timeout);
-  }
-
-  TEST_CASE("wait_until with predicate returns false on timeout") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    auto deadline = std::chrono::steady_clock::now() + 30ms;
-    bool result = cva.wait_until(lock, deadline, [] { return false; });
-    CHECK_FALSE(result);
-  }
-
-  TEST_CASE("wait_until with predicate succeeds before deadline") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    bool flag = false;
-    std::unique_lock lock(mtx);
-
-    std::thread producer([&]() {
-      std::lock_guard guard(mtx);
-      flag = true;
-      cva.notify_one();
-    });
-
-    auto deadline = std::chrono::steady_clock::now() + 500ms;
-    bool result = cva.wait_until(lock, deadline, [&] { return flag; });
-    lock.unlock();
-
-    CHECK(result);
-    producer.join();
-  }
-
-  TEST_CASE("condition_variable_any type alias resolves to ConditionVariableAny") {
-    vlink::condition_variable_any cva;
-    (void)cva;
-    CHECK(true);
-  }
-
-  TEST_CASE("predicate exceptions propagate to the caller") {
-    ConditionVariableAny cva;
-    std::mutex mtx;
-    std::unique_lock lock(mtx);
-
-    CHECK_THROWS_AS(cva.wait(lock, []() -> bool { throw std::runtime_error("predicate failure"); }),
-                    std::runtime_error);
+  TEST_CASE("condition_variable_any notifications and deadlines") {
+    check_condition_waits<vlink::condition_variable_any>();
   }
 
   TEST_CASE("failed relocking after a wait terminates the process") {

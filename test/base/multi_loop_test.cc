@@ -43,51 +43,25 @@ TEST_SUITE("base-MultiLoop") {
     CHECK_FALSE(loop.is_running());
   }
 
-  TEST_CASE("explicit thread count construction yields non-running loop") {
+  TEST_CASE("explicit loop types start inactive") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType}) {
+      MultiLoop loop(2, type);
+      CHECK_FALSE(loop.is_running());
+      CHECK_EQ(loop.get_type(), type);
+    }
+  }
+
+  TEST_CASE("a running loop rejects duplicate starts and stops on quit") {
     MultiLoop loop(2);
+    loop.set_name("test_loop");
+    CHECK_EQ(loop.get_name(), "test_loop");
     CHECK_FALSE(loop.is_running());
-  }
-
-  TEST_CASE("construction with type overload yields non-running loop") {
-    MultiLoop normal(2, MessageLoop::kNormalType);
-    CHECK_FALSE(normal.is_running());
-
-    MultiLoop lf(2, MessageLoop::kLockfreeType);
-    CHECK_FALSE(lf.is_running());
-  }
-
-  TEST_CASE("async_run starts loop and is_running becomes true") {
-    MultiLoop loop(2);
-    bool started = loop.async_run();
-    CHECK(started);
+    REQUIRE(loop.async_run());
     CHECK(loop.is_running());
+    CHECK_FALSE(loop.async_run());
     loop.quit();
-    loop.wait_for_quit(2000);
-  }
-
-  TEST_CASE("async_run returns false when already running") {
-    MultiLoop loop(2);
-    loop.async_run();
-    bool second = loop.async_run();
-    CHECK_FALSE(second);
-    loop.quit();
-    loop.wait_for_quit(2000);
-  }
-
-  TEST_CASE("post_task executes callback on a worker thread") {
-    MultiLoop loop(2);
-    loop.async_run();
-
-    std::promise<int> promise;
-    auto future = promise.get_future();
-    loop.post_task([&promise]() { promise.set_value(42); });
-
-    auto status = future.wait_for(2s);
-    CHECK_EQ(status, std::future_status::ready);
-    CHECK_EQ(future.get(), 42);
-
-    loop.quit();
-    loop.wait_for_quit(2000);
+    CHECK(loop.wait_for_quit(2000));
+    CHECK_FALSE(loop.is_running());
   }
 
   TEST_CASE("zero worker pool falls back to the dispatcher") {
@@ -102,34 +76,28 @@ TEST_SUITE("base-MultiLoop") {
     loop.wait_for_quit(2000);
   }
 
-  TEST_CASE("multiple post_task calls all execute") {
-    static constexpr int kCount = 100;
-    MultiLoop loop(4);
-    loop.async_run();
+  TEST_CASE("wait_for_idle observes all worker completions") {
+    for (int workers : {2, 4}) {
+      std::atomic<int> done{0};
+      MultiLoop loop(workers);
+      REQUIRE(loop.async_run());
+      const int count = workers == 2 ? 20 : 100;
 
-    std::atomic<int> counter{0};
-    std::atomic<int> remaining{kCount};
-    std::promise<void> all_done;
-    auto future = all_done.get_future();
+      for (int i = 0; i < count; ++i) {
+        CHECK(loop.post_task([&done, workers]() {
+          if (workers == 2) {
+            std::this_thread::sleep_for(5ms);
+          }
 
-    for (int i = 0; i < kCount; ++i) {
-      loop.post_task([&counter, &remaining, &all_done]() {
-        counter.fetch_add(1, std::memory_order_relaxed);
+          done.fetch_add(1, std::memory_order_relaxed);
+        }));
+      }
 
-        if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-          all_done.set_value();
-        }
-      });
+      CHECK(loop.wait_for_idle(5000));
+      CHECK_EQ(done.load(std::memory_order_relaxed), count);
+      loop.quit();
+      loop.wait_for_quit(2000);
     }
-
-    bool idle = loop.wait_for_idle(3000);
-    CHECK(idle);
-    auto status = future.wait_for(3s);
-    CHECK_EQ(status, std::future_status::ready);
-    CHECK_EQ(counter.load(), kCount);
-
-    loop.quit();
-    loop.wait_for_quit(2000);
   }
 
   TEST_CASE("protected tasks survive a full worker queue") {
@@ -306,36 +274,6 @@ TEST_SUITE("base-MultiLoop") {
     }
   }
 
-  TEST_CASE("wait_for_idle returns true after all tasks complete") {
-    MultiLoop loop(2);
-    loop.async_run();
-
-    std::atomic<int> done{0};
-    std::atomic<int> remaining{20};
-    std::promise<void> all_done;
-    auto future = all_done.get_future();
-
-    for (int i = 0; i < 20; ++i) {
-      loop.post_task([&done, &remaining, &all_done]() {
-        std::this_thread::sleep_for(5ms);
-        done.fetch_add(1, std::memory_order_relaxed);
-
-        if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-          all_done.set_value();
-        }
-      });
-    }
-
-    bool result = loop.wait_for_idle(5000);
-    CHECK(result);
-    auto status = future.wait_for(5s);
-    CHECK_EQ(status, std::future_status::ready);
-    CHECK_EQ(done.load(), 20);
-
-    loop.quit();
-    loop.wait_for_quit(2000);
-  }
-
   TEST_CASE("wait_for_idle via base pointer waits for worker task") {
     MultiLoop loop(2);
     MessageLoop* base = &loop;
@@ -373,21 +311,10 @@ TEST_SUITE("base-MultiLoop") {
     }
   }
 
-  TEST_CASE("quit stops the loop") {
-    MultiLoop loop(2);
-    loop.async_run();
-
-    loop.quit();
-    bool stopped = loop.wait_for_quit(2000);
-
-    CHECK(stopped);
-    CHECK_FALSE(loop.is_running());
-  }
-
   TEST_CASE("is_in_same_thread returns true from worker") {
     MultiLoop loop(2);
     loop.async_run();
-
+    CHECK_FALSE(loop.is_in_same_thread());
     std::promise<bool> promise;
     auto future = promise.get_future();
     loop.post_task([&loop, &promise]() { promise.set_value(loop.is_in_same_thread()); });
@@ -474,16 +401,6 @@ TEST_SUITE("base-MultiLoop") {
     CHECK(loop.wait_for_quit(2000));
   }
 
-  TEST_CASE("is_in_same_thread returns false from test thread") {
-    MultiLoop loop(2);
-    loop.async_run();
-
-    CHECK_FALSE(loop.is_in_same_thread());
-
-    loop.quit();
-    loop.wait_for_quit(2000);
-  }
-
   TEST_CASE("invoke_task returns a future with the result") {
     MultiLoop loop(2);
     loop.async_run();
@@ -529,20 +446,6 @@ TEST_SUITE("base-MultiLoop") {
 
     loop.quit();
     loop.wait_for_quit(2000);
-  }
-
-  TEST_CASE("set_name and get_name are consistent") {
-    MultiLoop loop(2);
-    loop.set_name("test_loop");
-    CHECK_EQ(loop.get_name(), "test_loop");
-  }
-
-  TEST_CASE("get_type reflects construction type") {
-    MultiLoop normal(2, MessageLoop::kNormalType);
-    CHECK_EQ(normal.get_type(), MessageLoop::kNormalType);
-
-    MultiLoop lf(2, MessageLoop::kLockfreeType);
-    CHECK_EQ(lf.get_type(), MessageLoop::kLockfreeType);
   }
 
   TEST_CASE("only forced quit discards the remainder of the current dispatcher batch") {

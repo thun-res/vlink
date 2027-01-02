@@ -203,47 +203,20 @@ TEST_SUITE("base-MessageLoop") {
     }
   }
 
-  TEST_CASE("default construction has kNormalType") {
+  TEST_CASE("default limits and queue strategy settings") {
     MessageLoop loop;
     CHECK_EQ(loop.get_type(), MessageLoop::kNormalType);
-  }
+    CHECK_EQ(loop.get_max_task_count(), 10000u);
+    CHECK_EQ(loop.get_max_timer_count(), 256u);
+    CHECK_EQ(loop.get_max_elapsed_time(), 0u);
+    CHECK_EQ(loop.get_strategy(), MessageLoop::kOptimizationStrategy);
 
-  TEST_CASE("explicit type construction sets correct type") {
-    SUBCASE("kNormalType") {
-      MessageLoop loop(MessageLoop::kNormalType);
-      CHECK_EQ(loop.get_type(), MessageLoop::kNormalType);
-    }
-    SUBCASE("kLockfreeType") {
-      MessageLoop loop(MessageLoop::kLockfreeType);
-      CHECK_EQ(loop.get_type(), MessageLoop::kLockfreeType);
-    }
-    SUBCASE("kPriorityType") {
-      MessageLoop loop(MessageLoop::kPriorityType);
-      CHECK_EQ(loop.get_type(), MessageLoop::kPriorityType);
-    }
-  }
-
-  TEST_CASE("set_name and get_name round-trip") {
-    MessageLoop loop;
     loop.set_name("my-loop");
     CHECK_EQ(loop.get_name(), "my-loop");
-  }
-
-  TEST_CASE("default strategy is kOptimizationStrategy") {
-    MessageLoop loop;
-    CHECK_EQ(loop.get_strategy(), MessageLoop::kOptimizationStrategy);
-  }
-
-  TEST_CASE("set_strategy and get_strategy reflect change") {
-    MessageLoop loop;
-    loop.set_strategy(MessageLoop::kBlockStrategy);
-    CHECK_EQ(loop.get_strategy(), MessageLoop::kBlockStrategy);
-
-    loop.set_strategy(MessageLoop::kPopStrategy);
-    CHECK_EQ(loop.get_strategy(), MessageLoop::kPopStrategy);
-
-    loop.set_strategy(MessageLoop::kOptimizationStrategy);
-    CHECK_EQ(loop.get_strategy(), MessageLoop::kOptimizationStrategy);
+    for (auto strategy : {MessageLoop::kBlockStrategy, MessageLoop::kPopStrategy, MessageLoop::kOptimizationStrategy}) {
+      loop.set_strategy(strategy);
+      CHECK_EQ(loop.get_strategy(), strategy);
+    }
   }
 
   TEST_CASE("priority enum values are strictly ordered") {
@@ -253,82 +226,29 @@ TEST_SUITE("base-MessageLoop") {
     CHECK(MessageLoop::kNormalPriority < MessageLoop::kHighestPriority);
   }
 
-  TEST_CASE("is_running is false before start and true after async_run") {
-    MessageLoop loop;
-    CHECK_FALSE(loop.is_running());
-
-    loop.async_run();
-    std::this_thread::sleep_for(20ms);
-    CHECK(loop.is_running());
-
-    loop.quit();
-    loop.wait_for_quit();
-    CHECK_FALSE(loop.is_running());
-  }
-
-  TEST_CASE("async_run returns false when loop is already running") {
-    MessageLoop loop;
-    CHECK(loop.async_run());
-    CHECK_FALSE(loop.async_run());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("quit returns false before running and after quit was already requested") {
-    MessageLoop loop;
-    CHECK_FALSE(loop.quit());
-
-    CHECK(loop.async_run());
-    CHECK(loop.quit());
-    CHECK_FALSE(loop.quit());
-    CHECK(loop.wait_for_quit());
-  }
-
-  TEST_CASE("loop can restart after quit and wait_for_quit") {
-    MessageLoop loop;
-    CHECK(loop.async_run());
-    loop.quit();
-    CHECK(loop.wait_for_quit());
-
-    CHECK(loop.async_run());
-    std::atomic<bool> ran{false};
-    loop.post_task([&ran] { ran.store(true, std::memory_order_release); });
-    loop.wait_for_idle();
-    CHECK(ran.load(std::memory_order_acquire));
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("post_task executes callback on loop thread") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<int> count{0};
-    loop.post_task([&count] { count.fetch_add(1); });
-    loop.wait_for_idle();
-    CHECK_EQ(count.load(), 1);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("post_task returns false after quit") {
-    MessageLoop loop;
-    loop.async_run();
-    loop.quit();
-    loop.wait_for_quit();
-    CHECK_FALSE(loop.post_task([] {}));
-  }
-
-  TEST_CASE("post_task returns false after quit for all queue types") {
+  TEST_CASE("queue backends reject duplicate starts and late posts and support restart") {
     for (auto type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType, MessageLoop::kPriorityType}) {
+      CAPTURE(type);
       MessageLoop loop(type);
-      loop.async_run();
+      CHECK_EQ(loop.get_type(), type);
+      CHECK_FALSE(loop.is_running());
+      CHECK_FALSE(loop.quit());
+      REQUIRE(loop.async_run());
+      CHECK(loop.is_running());
+      CHECK_FALSE(loop.async_run());
+      CHECK(loop.quit());
+      CHECK_FALSE(loop.quit());
+      REQUIRE(loop.wait_for_quit());
+      CHECK_FALSE(loop.is_running());
+      CHECK_FALSE(loop.post_task([] {}));
+
+      std::promise<void> done;
+      auto ready = done.get_future();
+      REQUIRE(loop.async_run());
+      CHECK(loop.post_task([&done] { done.set_value(); }));
+      CHECK(ready.wait_for(1s) == std::future_status::ready);
       loop.quit();
       loop.wait_for_quit();
-      CHECK_FALSE(loop.post_task([] {}));
     }
   }
 
@@ -379,35 +299,22 @@ TEST_SUITE("base-MessageLoop") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("get_max_task_count returns 10000") {
-    MessageLoop loop;
-    CHECK_EQ(loop.get_max_task_count(), 10000u);
-  }
+  TEST_CASE("wait_for_idle waits for all posted work") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType}) {
+      MessageLoop loop(type);
+      REQUIRE(loop.async_run());
+      CHECK_EQ(loop.invoke_task([] { return 42; }).get(), 42);
+      std::atomic<int> count{0};
 
-  TEST_CASE("get_max_timer_count returns 256") {
-    MessageLoop loop;
-    CHECK_EQ(loop.get_max_timer_count(), 256u);
-  }
+      for (int i = 0; i < 20; ++i) {
+        CHECK(loop.post_task([&count] { count.fetch_add(1, std::memory_order_relaxed); }));
+      }
 
-  TEST_CASE("get_max_elapsed_time returns 0 by default") {
-    MessageLoop loop;
-    CHECK_EQ(loop.get_max_elapsed_time(), 0u);
-  }
-
-  TEST_CASE("wait_for_idle returns true after tasks complete") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<int> cnt{0};
-    for (int i = 0; i < 10; ++i) {
-      loop.post_task([&cnt] { cnt.fetch_add(1); });
+      CHECK(loop.wait_for_idle(500));
+      CHECK_EQ(count.load(std::memory_order_relaxed), 20);
+      loop.quit();
+      loop.wait_for_quit();
     }
-
-    CHECK(loop.wait_for_idle(500));
-    CHECK_EQ(cnt.load(), 10);
-
-    loop.quit();
-    loop.wait_for_quit();
   }
 
   TEST_CASE("wait_for_idle returns false on timeout while loop is blocked") {
@@ -525,17 +432,6 @@ TEST_SUITE("base-MessageLoop") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("invoke_task returns computed result") {
-    MessageLoop loop;
-    loop.async_run();
-
-    auto fut = loop.invoke_task([]() -> int { return 42; });
-    CHECK_EQ(fut.get(), 42);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("invoke_task with arguments forwards correctly") {
     MessageLoop loop;
     loop.async_run();
@@ -543,17 +439,8 @@ TEST_SUITE("base-MessageLoop") {
     auto fut = loop.invoke_task([](int a, int b) -> int { return a + b; }, 10, 20);
     CHECK_EQ(fut.get(), 30);
 
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("invoke_task with void return completes") {
-    MessageLoop loop;
-    loop.async_run();
-
     std::atomic<bool> ran{false};
-    auto fut = loop.invoke_task([&ran] { ran.store(true); });
-    fut.get();
+    loop.invoke_task([&ran] { ran.store(true); }).get();
     CHECK(ran.load());
 
     loop.quit();
@@ -664,40 +551,22 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_FALSE(loop.is_running());
   }
 
-  TEST_CASE("register_begin_handler fires once on loop start") {
+  TEST_CASE("begin and end handlers bracket idle notifications") {
     MessageLoop loop;
-    std::atomic<int> count{0};
-    loop.register_begin_handler([&count] { count.fetch_add(1); });
+    std::atomic<int> begins{0};
+    std::atomic<int> ends{0};
+    std::atomic<bool> idle{false};
+    loop.register_begin_handler([&begins] { begins.fetch_add(1, std::memory_order_relaxed); });
+    loop.register_end_handler([&ends] { ends.fetch_add(1, std::memory_order_relaxed); });
+    loop.register_idle_handler([&idle] { idle.store(true, std::memory_order_release); });
 
     REQUIRE(loop.async_run());
-    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
-
+    CHECK(common_test::wait_until([&idle] { return idle.load(std::memory_order_acquire); }, 1s));
+    CHECK_EQ(begins.load(std::memory_order_relaxed), 1);
+    CHECK_EQ(ends.load(std::memory_order_relaxed), 0);
     loop.quit();
     loop.wait_for_quit();
-    CHECK_EQ(count.load(), 1);
-  }
-
-  TEST_CASE("register_end_handler fires once on loop stop") {
-    MessageLoop loop;
-    std::atomic<int> count{0};
-    loop.register_end_handler([&count] { count.fetch_add(1); });
-
-    loop.async_run();
-    loop.quit();
-    loop.wait_for_quit();
-    CHECK_EQ(count.load(), 1);
-  }
-
-  TEST_CASE("register_idle_handler fires at least once when loop is idle") {
-    MessageLoop loop;
-    std::atomic<int> count{0};
-    loop.register_idle_handler([&count] { count.fetch_add(1); });
-
-    REQUIRE(loop.async_run());
-    CHECK(common_test::wait_until([&count] { return count.load() >= 1; }, 1s));
-
-    loop.quit();
-    loop.wait_for_quit();
+    CHECK_EQ(ends.load(std::memory_order_relaxed), 1);
   }
 
   TEST_CASE("handlers registered after async_run are ignored") {
@@ -848,33 +717,18 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(late.state(), TaskExecutionState::kDropped);
   }
 
-  TEST_CASE("post_task_with_priority on kNormalType returns false") {
-    MessageLoop loop(MessageLoop::kNormalType);
-    loop.async_run();
-    CHECK_FALSE(loop.post_task_with_priority([] {}, 5U));
-    loop.quit();
-    loop.wait_for_quit();
-  }
+  TEST_CASE("priority posts require a priority loop and a valid priority") {
+    for (auto type : {MessageLoop::kNormalType, MessageLoop::kLockfreeType}) {
+      MessageLoop loop(type);
+      loop.async_run();
+      CHECK_FALSE(loop.post_task_with_priority([] {}, 5U));
+      loop.quit();
+      loop.wait_for_quit();
+    }
 
-  TEST_CASE("post_task_with_priority on kLockfreeType returns false") {
-    MessageLoop loop(MessageLoop::kLockfreeType);
-    loop.async_run();
-    CHECK_FALSE(loop.post_task_with_priority([] {}, 5U));
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("post_task_with_priority kNoPriority on kPriorityType returns false") {
     MessageLoop loop(MessageLoop::kPriorityType);
     loop.async_run();
     CHECK_FALSE(loop.post_task_with_priority([] {}, MessageLoop::kNoPriority));
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("post_task_with_priority kNormalPriority on kPriorityType executes task") {
-    MessageLoop loop(MessageLoop::kPriorityType);
-    loop.async_run();
 
     std::promise<void> done;
     auto fut = done.get_future();
@@ -959,50 +813,6 @@ TEST_SUITE("base-MessageLoop") {
 
     CHECK(fired_at > 0);
     CHECK(fired_at < 1024);
-  }
-
-  TEST_CASE("kLockfreeType basic post_task round-trip") {
-    MessageLoop loop(MessageLoop::kLockfreeType);
-    loop.async_run();
-
-    std::atomic<int> count{0};
-    for (int i = 0; i < 20; ++i) {
-      loop.post_task([&count] { count.fetch_add(1); });
-    }
-
-    loop.wait_for_idle();
-    CHECK_EQ(count.load(), 20);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("kLockfreeType invoke_task returns value") {
-    MessageLoop loop(MessageLoop::kLockfreeType);
-    loop.async_run();
-
-    auto fut = loop.invoke_task([]() -> int { return 99; });
-    CHECK_EQ(fut.get(), 99);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("kLockfreeType restarts correctly after quit") {
-    MessageLoop loop(MessageLoop::kLockfreeType);
-
-    loop.async_run();
-    loop.quit();
-    loop.wait_for_quit();
-
-    std::promise<void> done;
-    auto fut = done.get_future();
-    loop.async_run();
-    CHECK(loop.post_task([&done] { done.set_value(); }));
-    REQUIRE(fut.wait_for(1s) == std::future_status::ready);
-
-    loop.quit();
-    loop.wait_for_quit();
   }
 
   TEST_CASE("reset_lockfree_capacity does not crash and loop stays usable") {
@@ -1132,11 +942,21 @@ TEST_SUITE("base-MessageLoop") {
   }
 
   TEST_CASE("kBlockStrategy producer unblocks when loop drains") {
-    ObservedSmallQueueLoop loop;
+    auto type = MessageLoop::kNormalType;
+    SUBCASE("normal") {}
+    SUBCASE("priority") { type = MessageLoop::kPriorityType; }
+
+    ObservedSmallQueueLoop loop(type);
     loop.set_strategy(MessageLoop::kBlockStrategy);
 
     std::atomic<int> ran{0};
-    CHECK(loop.post_task([&ran] { ran.fetch_add(1, std::memory_order_acq_rel); }));
+    auto post = [&] {
+      auto task = [&ran] { ran.fetch_add(1, std::memory_order_acq_rel); };
+      return type == MessageLoop::kPriorityType
+                 ? loop.post_task_with_priority(std::move(task), MessageLoop::kNormalPriority)
+                 : loop.post_task(std::move(task));
+    };
+    CHECK(post());
 
     std::atomic_bool producer_returned{false};
     bool accepted = false;
@@ -1144,7 +964,7 @@ TEST_SUITE("base-MessageLoop") {
     loop.reset_capacity_checks();
 
     std::thread producer([&] {
-      accepted = loop.post_task([&ran] { ran.fetch_add(1, std::memory_order_acq_rel); });
+      accepted = post();
       producer_returned.store(true, std::memory_order_release);
     });
 
@@ -1213,55 +1033,6 @@ TEST_SUITE("base-MessageLoop") {
 
     CHECK(woke_after_strategy_change);
     CHECK(accepted);
-  }
-
-  TEST_CASE("kBlockStrategy priority producer unblocks when loop drains") {
-    ObservedSmallQueueLoop loop(MessageLoop::kPriorityType);
-    loop.set_strategy(MessageLoop::kBlockStrategy);
-
-    std::atomic<int> ran{0};
-    CHECK(loop.post_task_with_priority([&ran] { ran.fetch_add(1, std::memory_order_acq_rel); },
-                                       MessageLoop::kNormalPriority));
-
-    std::atomic_bool producer_returned{false};
-    bool accepted = false;
-
-    loop.reset_capacity_checks();
-
-    std::thread producer([&] {
-      accepted = loop.post_task_with_priority([&ran] { ran.fetch_add(1, std::memory_order_acq_rel); },
-                                              MessageLoop::kNormalPriority);
-      producer_returned.store(true, std::memory_order_release);
-    });
-
-    const bool producer_waiting =
-        common_test::wait_until([&loop] { return loop.capacity_check_count.load(std::memory_order_relaxed) >= 2U; });
-    CHECK(producer_waiting);
-
-    const bool loop_started = producer_waiting && loop.async_run();
-    CHECK(loop_started);
-
-    const bool producer_completed = loop_started && common_test::wait_until([&producer_returned] {
-                                      return producer_returned.load(std::memory_order_acquire);
-                                    });
-
-    if (!producer_completed) {
-      (void)loop.quit(true);
-    }
-
-    producer.join();
-    CHECK(producer_completed);
-    CHECK(accepted);
-
-    if (producer_completed) {
-      CHECK(loop.wait_for_idle(1000));
-      CHECK_EQ(ran.load(std::memory_order_acquire), 2);
-      CHECK(loop.quit());
-    }
-
-    if (loop_started) {
-      CHECK(loop.wait_for_quit(1000));
-    }
   }
 
   TEST_CASE("quit wakes normal and priority producers blocked by a full queue") {
@@ -1472,8 +1243,12 @@ TEST_SUITE("base-MessageLoop") {
     }
   }
 
-  TEST_CASE("timer dispatch is capacity-blocked by protected normal queue tasks") {
-    SmallQueueLoop loop(MessageLoop::kNormalType);
+  TEST_CASE("timer dispatch is capacity-blocked by protected tasks") {
+    auto type = MessageLoop::kNormalType;
+    SUBCASE("normal") {}
+    SUBCASE("priority") { type = MessageLoop::kPriorityType; }
+
+    SmallQueueLoop loop(type);
     loop.set_strategy(MessageLoop::kPopStrategy);
 
     std::atomic<int> timer_calls{0};
@@ -1482,39 +1257,19 @@ TEST_SUITE("base-MessageLoop") {
     PostTaskOptions protected_options;
     protected_options.drop_policy = TaskDropPolicy::kProtected;
 
-    REQUIRE(loop.post_task([&loop, &protected_options, &timer] {
-      auto handle = loop.post_task_handle([] {}, protected_options);
+    auto enqueue = [&] {
+      auto handle = type == MessageLoop::kPriorityType
+                        ? loop.post_task_with_priority_handle([] {}, MessageLoop::kNormalPriority, protected_options)
+                        : loop.post_task_handle([] {}, protected_options);
       CHECK_EQ(handle.state(), TaskExecutionState::kQueued);
       timer.start();
-    }));
+    };
 
-    CHECK(loop.spin_once(false));
-    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 0);
-    CHECK_EQ(loop.get_task_count(), 1U);
-
-    CHECK(loop.spin_once(false));
-    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 0);
-    CHECK(loop.spin_once(false));
-    CHECK_EQ(timer_calls.load(std::memory_order_acquire), 1);
-  }
-
-  TEST_CASE("timer dispatch is capacity-blocked by protected priority queue tasks") {
-    SmallQueueLoop loop(MessageLoop::kPriorityType);
-    loop.set_strategy(MessageLoop::kPopStrategy);
-
-    std::atomic<int> timer_calls{0};
-    Timer timer(&loop, 0, 1, [&timer_calls] { timer_calls.fetch_add(1, std::memory_order_acq_rel); });
-
-    PostTaskOptions protected_options;
-    protected_options.drop_policy = TaskDropPolicy::kProtected;
-
-    REQUIRE(loop.post_task_with_priority(
-        [&loop, &protected_options, &timer] {
-          auto handle = loop.post_task_with_priority_handle([] {}, MessageLoop::kNormalPriority, protected_options);
-          CHECK_EQ(handle.state(), TaskExecutionState::kQueued);
-          timer.start();
-        },
-        MessageLoop::kNormalPriority));
+    if (type == MessageLoop::kPriorityType) {
+      REQUIRE(loop.post_task_with_priority(std::move(enqueue), MessageLoop::kNormalPriority));
+    } else {
+      REQUIRE(loop.post_task(std::move(enqueue)));
+    }
 
     CHECK(loop.spin_once(false));
     CHECK_EQ(timer_calls.load(std::memory_order_acquire), 0);
@@ -1825,14 +1580,18 @@ TEST_SUITE("base-MessageLoop") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("exec_task bool callback on_then fires when returns true") {
+  TEST_CASE("exec_task selects the continuation matching its result") {
+    bool result = false;
+    SUBCASE("then") { result = true; }
+    SUBCASE("else") {}
+
     MessageLoop loop;
     loop.async_run();
 
     std::atomic<bool> then_ran{false};
     std::atomic<bool> else_ran{false};
 
-    loop.exec_task(Schedule::Config{50}, []() -> bool { return true; })
+    loop.exec_task(Schedule::Config{50}, [result] { return result; })
         .on_then([&then_ran]() -> bool {
           then_ran.store(true);
           return true;
@@ -1840,42 +1599,14 @@ TEST_SUITE("base-MessageLoop") {
         .on_else([&else_ran] { else_ran.store(true); });
 
     CHECK(common_test::wait_until(
-        [&loop, &then_ran] {
+        [&] {
           loop.wait_for_idle();
-          return then_ran.load();
+          return then_ran.load() || else_ran.load();
         },
         2s));
 
-    CHECK(then_ran.load());
-    CHECK_FALSE(else_ran.load());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("exec_task bool callback on_else fires when returns false") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> then_ran{false};
-    std::atomic<bool> else_ran{false};
-
-    loop.exec_task(Schedule::Config{50}, []() -> bool { return false; })
-        .on_then([&then_ran]() -> bool {
-          then_ran.store(true);
-          return true;
-        })
-        .on_else([&else_ran] { else_ran.store(true); });
-
-    CHECK(common_test::wait_until(
-        [&loop, &else_ran] {
-          loop.wait_for_idle();
-          return else_ran.load();
-        },
-        2s));
-
-    CHECK_FALSE(then_ran.load());
-    CHECK(else_ran.load());
+    CHECK_EQ(then_ran.load(), result);
+    CHECK_NE(else_ran.load(), result);
 
     loop.quit();
     loop.wait_for_quit();
@@ -2022,16 +1753,6 @@ TEST_SUITE("base-MessageLoop") {
     CHECK_EQ(loop.begin_count.load(std::memory_order_acquire), 1);
     CHECK(loop.begin_thread_id != std::this_thread::get_id());
     CHECK_EQ(loop.begin_thread_id, task_thread_id);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("on_end hook fires once when the loop quits") {
-    HookLoop loop;
-    loop.async_run();
-    loop.post_task([] {});
-    loop.wait_for_idle();
 
     CHECK_EQ(loop.end_count.load(std::memory_order_acquire), 0);
 

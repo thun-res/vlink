@@ -81,20 +81,7 @@ TEST_SUITE("base-Timer") {
     CHECK_EQ(t.get_loop_count(), Timer::kInfinite);
   }
 
-  TEST_CASE("constructor with loop attaches and sets detached state as inactive") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop);
-
-    CHECK_FALSE(t.is_active());
-    CHECK_EQ(t.get_message_loop(), &loop);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("fully configured constructor stores interval and loop count") {
+  TEST_CASE("attached timer settings round-trip before start") {
     MessageLoop loop;
     loop.async_run();
 
@@ -104,6 +91,27 @@ TEST_SUITE("base-Timer") {
     CHECK_EQ(t.get_loop_count(), 3);
     CHECK_EQ(t.get_message_loop(), &loop);
     CHECK_FALSE(t.is_active());
+
+    t.set_interval(100);
+    CHECK_EQ(t.get_interval(), 100u);
+    t.set_interval(250);
+    CHECK_EQ(t.get_interval(), 250u);
+
+    t.set_loop_count(3);
+    CHECK_EQ(t.get_loop_count(), 3);
+
+    t.set_loop_count(7);
+    CHECK_EQ(t.get_loop_count(), 7);
+    t.set_loop_count(Timer::kInfinite);
+    CHECK_EQ(t.get_loop_count(), Timer::kInfinite);
+
+    CHECK_FALSE(t.is_strict());
+    t.set_strict(true);
+    CHECK(t.is_strict());
+    t.set_strict(false);
+    CHECK_FALSE(t.is_strict());
+    t.set_priority(100);
+    CHECK_EQ(t.get_priority(), 100u);
 
     loop.quit();
     loop.wait_for_quit();
@@ -116,62 +124,6 @@ TEST_SUITE("base-Timer") {
     CHECK_EQ(t.get_loop_count(), 5);
     CHECK(t.get_message_loop() == nullptr);
     CHECK_FALSE(t.is_active());
-  }
-
-  TEST_CASE("set_interval and get_interval round-trip") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop, 100, Timer::kInfinite, nullptr);
-
-    t.set_interval(100);
-    CHECK_EQ(t.get_interval(), 100u);
-
-    t.set_interval(250);
-
-    CHECK_EQ(t.get_interval(), 250u);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("set_loop_count and get_loop_count round-trip") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop, 10, 3, nullptr);
-
-    t.set_loop_count(3);
-    CHECK_EQ(t.get_loop_count(), 3);
-
-    t.set_loop_count(7);
-    CHECK_EQ(t.get_loop_count(), 7);
-
-    t.set_loop_count(Timer::kInfinite);
-    CHECK_EQ(t.get_loop_count(), Timer::kInfinite);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("is_active transitions false before start, true after start, false after stop") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop, 10, Timer::kInfinite, [] {});
-
-    CHECK_FALSE(t.is_active());
-
-    t.start();
-
-    CHECK(t.is_active());
-
-    t.stop();
-
-    CHECK_FALSE(t.is_active());
-
-    loop.quit();
-    loop.wait_for_quit();
   }
 
   TEST_CASE("start without callback leaves timer inactive") {
@@ -188,60 +140,18 @@ TEST_SUITE("base-Timer") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("is_strict defaults false and toggles with set_strict") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop, 10, Timer::kInfinite, [] {});
-
-    CHECK_FALSE(t.is_strict());
-
-    t.set_strict(true);
-    CHECK(t.is_strict());
-
-    t.set_strict(false);
-    CHECK_FALSE(t.is_strict());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("get_priority and set_priority round-trip") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop, 10, Timer::kInfinite, [] {});
-
-    t.set_priority(100);
-
-    CHECK_EQ(t.get_priority(), 100u);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("get_message_loop returns the attached loop pointer") {
-    MessageLoop loop;
-    loop.async_run();
-
-    Timer t(&loop, 10, Timer::kInfinite, [] {});
-
-    CHECK_EQ(t.get_message_loop(), &loop);
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("get_remain_loop_count returns kInfinite for infinite timer while running") {
     MessageLoop loop;
     loop.async_run();
 
     Timer t(&loop, 10, Timer::kInfinite, [] {});
+    CHECK_FALSE(t.is_active());
     t.start();
-
+    CHECK(t.is_active());
     CHECK_EQ(t.get_remain_loop_count(), Timer::kInfinite);
 
     t.stop();
+    CHECK_FALSE(t.is_active());
 
     loop.quit();
     loop.wait_for_quit();
@@ -272,6 +182,7 @@ TEST_SUITE("base-Timer") {
 
     t.start();
     CHECK(common_test::wait_until([&count] { return count.load() >= 3; }, 1s));
+    CHECK_GE(t.get_invoke_count(), 1u);
     t.stop();
     std::this_thread::sleep_for(30ms);
 
@@ -282,21 +193,6 @@ TEST_SUITE("base-Timer") {
     std::this_thread::sleep_for(100ms);
     CHECK_EQ(count.load(), count_at_stop);
     CHECK_FALSE(t.is_active());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("get_invoke_count tracks cumulative fires while running") {
-    MessageLoop loop;
-    REQUIRE(loop.async_run());
-
-    Timer t(&loop, 10, Timer::kInfinite, [] {});
-    t.start();
-
-    CHECK(common_test::wait_until([&t] { return t.get_invoke_count() >= 1u; }, 1s));
-
-    t.stop();
 
     loop.quit();
     loop.wait_for_quit();
@@ -490,8 +386,10 @@ TEST_SUITE("base-Timer") {
     MessageLoop loop;
     loop.async_run();
 
-    Timer t(10, Timer::kInfinite, nullptr);
-
+    Timer t(&loop);
+    CHECK_FALSE(t.is_active());
+    CHECK_EQ(t.get_message_loop(), &loop);
+    CHECK(t.detach());
     CHECK(t.get_message_loop() == nullptr);
 
     bool attached = t.attach(&loop);

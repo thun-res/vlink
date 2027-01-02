@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -45,16 +46,10 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-TerminalStream") {
-  TEST_CASE("get returns the same singleton reference on every call") {
-    TerminalStream& a = TerminalStream::get();
-    TerminalStream& b = TerminalStream::get();
-    CHECK_EQ(&a, &b);
-  }
-
-  TEST_CASE("kDefaultBufferSize equals 1 MiB") { CHECK_EQ(TerminalStream::kDefaultBufferSize, 1024u * 1024u * 1u); }
-
   TEST_CASE("init is idempotent and sets is_initialized") {
     TerminalStream& ts = TerminalStream::get();
+    CHECK_EQ(&ts, &VLINK_TERM_OUT);
+    CHECK_EQ(TerminalStream::kDefaultBufferSize, 1024u * 1024u);
 
     std::vector<std::thread> threads;
     threads.reserve(8);
@@ -68,89 +63,27 @@ TEST_SUITE("base-TerminalStream") {
     }
 
     CHECK(ts.is_initialized());
+    (void)ts.is_tty();
   }
 
-  TEST_CASE("is_tty is accessible after init without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    ts.init();
-    [[maybe_unused]] bool tty = ts.is_tty();
-  }
-
-  TEST_CASE("flush does not crash on empty buffer") {
-    TerminalStream& ts = TerminalStream::get();
+  TEST_CASE("formatted output supports chaining, numeric boundaries and explicit flushing") {
+    auto& ts = TerminalStream::get();
     ts.flush();
-  }
-
-  TEST_CASE("flush does not crash after writing content") {
-    TerminalStream& ts = TerminalStream::get();
-    ts << "test flush";
-    ts.flush();
-  }
-
-  TEST_CASE("operator<< char writes without crash") { TerminalStream::get() << 'X'; }
-
-  TEST_CASE("operator<< null const char pointer is a no-op") {
     const char* null_str = nullptr;
-    TerminalStream::get() << null_str;
+    auto& result = ts << 'X' << null_str << "text" << std::string("string") << std::string_view("view");
+    CHECK_EQ(&result, &ts);
+    ts << true << false;
+    ts << int16_t{-7} << uint16_t{7} << 42 << -999 << 0 << 100u << 123456L << 123456UL;
+    ts << std::numeric_limits<int>::min() << std::numeric_limits<int>::max();
+    ts << 9876543210LL << 18446744073709551615ULL;
+    ts << std::numeric_limits<long long>::min() << std::numeric_limits<long long>::max();
+    ts << 3.14f << 2.718281828 << 1.41421356237L;
+    ts << static_cast<void*>(&ts) << static_cast<const void*>(nullptr) << TerminalStream::endl;
+    ts.write_raw("ignored", 0);
+    ts.write_raw("raw", 3);
+    ts << TerminalStream::flush_manip << std::endl;
+    ts.flush();
   }
-
-  TEST_CASE("operator<< string types write without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    SUBCASE("const char*") { ts << "hello terminal"; }
-    SUBCASE("std::string") {
-      const std::string s = "std string";
-      ts << s;
-    }
-    SUBCASE("std::string_view") {
-      const std::string_view sv = "string view";
-      ts << sv;
-    }
-  }
-
-  TEST_CASE("operator<< bool writes true and false without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    ts << true;
-    ts << false;
-  }
-
-  TEST_CASE("operator<< integer types write without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    ts << static_cast<short>(-7);          // NOLINT(runtime/int,google-runtime-int)
-    ts << static_cast<unsigned short>(7);  // NOLINT(runtime/int,google-runtime-int)
-    ts << 42;
-    ts << -999;
-    ts << 0;
-    ts << 100u;
-    ts << 123456L;
-    ts << 123456UL;
-    ts << 9876543210LL;
-    ts << 18446744073709551615ULL;
-  }
-
-  TEST_CASE("operator<< floating-point types write without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    ts << 3.14f;
-    ts << 2.718281828;
-    ts << 1.41421356237L;
-  }
-
-  TEST_CASE("operator<< pointer writes without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    void* ptr = &ts;
-    ts << ptr;
-    const void* null_ptr = nullptr;
-    ts << null_ptr;
-  }
-
-  TEST_CASE("endl manipulator appends newline and flushes") {
-    TerminalStream::get() << "before endl" << TerminalStream::endl;
-  }
-
-  TEST_CASE("flush_manip manipulator flushes without newline") {
-    TerminalStream::get() << "before flush_manip" << TerminalStream::flush_manip;
-  }
-
-  TEST_CASE("std endl is accepted as manipulator alias") { TerminalStream::get() << "before std::endl" << std::endl; }
 
   TEST_CASE("std flush does not append a newline while other standard manipulators retain old behavior") {
     TerminalStream& ts = TerminalStream::get();
@@ -213,12 +146,6 @@ TEST_SUITE("base-TerminalStream") {
     CHECK_EQ(output, "flushends\n");
   }
 
-  TEST_CASE("write_raw with non-zero length writes without crash") {
-    TerminalStream& ts = TerminalStream::get();
-    const char data[] = "raw write test";
-    ts.write_raw(data, sizeof(data) - 1);
-  }
-
   TEST_CASE("a large write retains new bytes when flushing old bytes would block") {
     const pid_t child = ::fork();
     REQUIRE(child >= 0);
@@ -269,31 +196,6 @@ TEST_SUITE("base-TerminalStream") {
     REQUIRE_EQ(::waitpid(child, &status, 0), child);
     REQUIRE(WIFEXITED(status));
     CHECK_EQ(WEXITSTATUS(status), 0);
-  }
-
-  TEST_CASE("write_raw with zero length is a no-op") {
-    TerminalStream& ts = TerminalStream::get();
-    const char data[] = "ignored";
-    ts.write_raw(data, 0);
-  }
-
-  TEST_CASE("operator<< returns self for chaining") {
-    TerminalStream& ts = TerminalStream::get();
-    TerminalStream& ref = (ts << "a" << 1 << ' ' << 3.14f);
-    CHECK_EQ(&ref, &ts);
-  }
-
-  TEST_CASE("VLINK_TERM_OUT macro expands to the singleton") {
-    VLINK_TERM_OUT << "VLINK_TERM_OUT test" << TerminalStream::endl;
-    CHECK_EQ(&VLINK_TERM_OUT, &TerminalStream::get());
-  }
-
-  TEST_CASE("integer boundary values write without crash or UB") {
-    TerminalStream& ts = TerminalStream::get();
-    ts << std::numeric_limits<int>::min() << TerminalStream::endl;
-    ts << std::numeric_limits<int>::max() << TerminalStream::endl;
-    ts << std::numeric_limits<long long>::min() << TerminalStream::endl;  // NOLINT(runtime/int,google-runtime-int)
-    ts << std::numeric_limits<long long>::max() << TerminalStream::endl;  // NOLINT(runtime/int,google-runtime-int)
   }
 }
 

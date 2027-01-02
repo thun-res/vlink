@@ -344,8 +344,10 @@ TEST_SUITE("base-TaskHandle") {
 
     CHECK(wait_until([&worker_started] { return worker_started.load(std::memory_order_acquire); }));
 
-    auto first = pool.post_task_handle([] {});
-    auto second = pool.post_task_handle([] {});
+    std::atomic<int> executed{0};
+    auto first = pool.post_task_handle([&executed] { executed.fetch_add(1, std::memory_order_relaxed); });
+    CHECK_EQ(first.state(), TaskExecutionState::kQueued);
+    auto second = pool.post_task_handle([&executed] { executed.fetch_add(1, std::memory_order_relaxed); });
 
     CHECK(first.wait(100));
     CHECK_EQ(first.state(), TaskExecutionState::kDropped);
@@ -353,6 +355,8 @@ TEST_SUITE("base-TaskHandle") {
 
     release_worker.store(true, std::memory_order_release);
     CHECK(second.wait(1000));
+    CHECK_EQ(second.state(), TaskExecutionState::kCompleted);
+    CHECK_EQ(executed.load(std::memory_order_relaxed), 1);
 
     pool.shutdown();
   }

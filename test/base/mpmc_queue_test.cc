@@ -90,77 +90,37 @@ TEST_SUITE("base-MpmcQueue") {
     CHECK_THROWS_AS(ExposedMpmcQueueBase::throw_mpmc_alignment_failure(), std::bad_alloc);
   }
 
-  TEST_CASE("capacity returns the value passed to constructor") {
-    SUBCASE("capacity 1") {
-      MpmcQueue<int> q(1);
-      CHECK_EQ(q.capacity(), 1u);
+  TEST_CASE("queue capacity, state and FIFO order across a full cycle") {
+    for (size_t capacity : {1u, 3u, 16u, 1024u}) {
+      CAPTURE(capacity);
+      MpmcQueue<int> q(capacity);
+      CHECK_EQ(q.capacity(), capacity);
+      CHECK(q.empty());
+      CHECK(q.empty(true));
+      CHECK_FALSE(q.is_full());
+      CHECK_FALSE(q.is_full(true));
+      CHECK_EQ(q.size(), 0u);
+      CHECK_EQ(q.size(true), 0u);
+
+      for (size_t i = 0; i < capacity; ++i) {
+        q.push(static_cast<int>(i));
+        CHECK_EQ(q.size(true), i + 1);
+      }
+
+      CHECK_FALSE(q.empty());
+      CHECK_FALSE(q.empty(true));
+      CHECK(q.is_full());
+      CHECK(q.is_full(true));
+      CHECK_EQ(q.size(), capacity);
+
+      for (size_t i = 0; i < capacity; ++i) {
+        int value = -1;
+        q.pop(value);
+        CHECK_EQ(value, static_cast<int>(i));
+      }
+
+      CHECK(q.empty());
     }
-    SUBCASE("capacity 16") {
-      MpmcQueue<int> q(16);
-      CHECK_EQ(q.capacity(), 16u);
-    }
-    SUBCASE("capacity 1024") {
-      MpmcQueue<int> q(1024);
-      CHECK_EQ(q.capacity(), 1024u);
-    }
-  }
-
-  TEST_CASE("initial state is empty not full size zero") {
-    MpmcQueue<int> q(4);
-    CHECK(q.empty());
-    CHECK(q.empty(true));
-    CHECK_FALSE(q.is_full());
-    CHECK_FALSE(q.is_full(true));
-    CHECK_EQ(q.size(), 0u);
-    CHECK_EQ(q.size(true), 0u);
-  }
-
-  TEST_CASE("push and pop single element with capacity 1") {
-    MpmcQueue<int> q(1);
-    q.push(42);
-    CHECK_FALSE(q.empty());
-    CHECK(q.is_full());
-
-    int val = 0;
-    q.pop(val);
-    CHECK_EQ(val, 42);
-    CHECK(q.empty());
-  }
-
-  TEST_CASE("push fills queue and is_full becomes true") {
-    MpmcQueue<int> q(4);
-    for (int i = 0; i < 4; ++i) {
-      q.push(i);
-    }
-    CHECK(q.is_full());
-    CHECK(q.size() >= 4u);
-  }
-
-  TEST_CASE("pop order is FIFO for sequential push and pop") {
-    MpmcQueue<int> q(8);
-    for (int i = 0; i < 5; ++i) {
-      q.push(i);
-    }
-    for (int i = 0; i < 5; ++i) {
-      int val = -1;
-      q.pop(val);
-      CHECK_EQ(val, i);
-    }
-    CHECK(q.empty());
-  }
-
-  TEST_CASE("try_push returns false when queue is full") {
-    MpmcQueue<int> q(2);
-    CHECK(q.try_push(1));
-    CHECK(q.try_push(2));
-    CHECK_FALSE(q.try_push(3));
-  }
-
-  TEST_CASE("try_pop returns false when queue is empty") {
-    MpmcQueue<int> q(4);
-    int val = -1;
-    CHECK_FALSE(q.try_pop(val));
-    CHECK_EQ(val, -1);
   }
 
   TEST_CASE("try_push and try_pop complete round-trip") {
@@ -176,6 +136,7 @@ TEST_SUITE("base-MpmcQueue") {
     }
     int dummy = -1;
     CHECK_FALSE(q.try_pop(dummy));
+    CHECK_EQ(dummy, -1);
   }
 
   TEST_CASE("push and pop with struct type") {
@@ -198,9 +159,10 @@ TEST_SUITE("base-MpmcQueue") {
   }
 
   TEST_CASE("try_emplace constructs in place from multiple arguments") {
-    MpmcQueue<Pair> q(4);
+    MpmcQueue<Pair> q(2);
     CHECK(q.try_emplace(1, 2));
     CHECK(q.try_emplace(3, 4));
+    CHECK_FALSE(q.try_emplace(3, 3));
 
     Pair p;
     CHECK(q.try_pop(p));
@@ -208,17 +170,6 @@ TEST_SUITE("base-MpmcQueue") {
     CHECK(q.try_pop(p));
     CHECK(p == Pair{3, 4});
     CHECK(q.empty());
-  }
-
-  TEST_CASE("try_emplace returns false when the queue is full") {
-    MpmcQueue<Pair> q(2);
-    CHECK(q.try_emplace(1, 1));
-    CHECK(q.try_emplace(2, 2));
-    CHECK_FALSE(q.try_emplace(3, 3));
-  }
-
-  TEST_CASE("try_emplace after notify_to_quit returns false") {
-    MpmcQueue<Pair> q(4);
     q.notify_to_quit();
     CHECK_FALSE(q.try_emplace(7, 8));
     CHECK(q.empty());
@@ -235,27 +186,6 @@ TEST_SUITE("base-MpmcQueue") {
     q.pop(s);
     CHECK_EQ(s, "world");
     CHECK(q.empty());
-  }
-
-  TEST_CASE("size with real flag matches actual element count") {
-    MpmcQueue<int> q(16);
-    for (int i = 0; i < 10; ++i) {
-      q.push(i);
-    }
-    CHECK_EQ(q.size(true), 10u);
-  }
-
-  TEST_CASE("empty and is_full with real flag are accurate") {
-    MpmcQueue<int> q(3);
-    CHECK(q.empty(true));
-    CHECK_FALSE(q.is_full(true));
-
-    q.push(1);
-    q.push(2);
-    q.push(3);
-
-    CHECK_FALSE(q.empty(true));
-    CHECK(q.is_full(true));
   }
 
   TEST_CASE("kConditionBehavior push notifies wait_not_empty") {

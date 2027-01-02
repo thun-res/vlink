@@ -77,50 +77,24 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK(timer.is_active());
   }
 
-  TEST_CASE("get_sys_timestamp returns positive value for all accuracies") {
-    uint64_t ms = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli);
-    uint64_t us = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro);
-    uint64_t ns = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano);
+  TEST_CASE("system and CPU timestamps increase across accuracies and readings") {
+    const auto sys = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli);
+    CHECK_GT(sys, 0U);
+    CHECK_GT(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMicro), 0U);
+    CHECK_GT(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kNano), 0U);
+    CHECK_GT(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli, false), 0U);
 
-    CHECK(ms > 0U);
-    CHECK(us > 0U);
-    CHECK(ns > 0U);
-  }
-
-  TEST_CASE("get_sys_timestamp with high_resolution=false returns positive value") {
-    uint64_t ts = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli, false);
-    CHECK(ts > 0U);
-  }
-
-  TEST_CASE("get_sys_timestamp is non-decreasing over time") {
-    uint64_t t1 = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli);
-    std::this_thread::sleep_for(5ms);
-    uint64_t t2 = ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli);
-
-    CHECK(t2 >= t1);
-  }
-
-  TEST_CASE("get_cpu_timestamp returns positive value for all accuracies") {
     uint64_t ms = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMilli);
     uint64_t us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro);
     uint64_t ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
+    CHECK_GT(ms, 0U);
+    CHECK_GE(us, ms);
+    CHECK_GE(ns, us);
+    CHECK_GT(ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMilli, false), 0U);
 
-    CHECK(ms > 0U);
-    CHECK(us > 0U);
-    CHECK(ns > 0U);
-  }
-
-  TEST_CASE("get_cpu_timestamp with high_resolution=false returns positive value") {
-    uint64_t ts = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMilli, false);
-    CHECK(ts > 0U);
-  }
-
-  TEST_CASE("get_cpu_timestamp is monotonically non-decreasing") {
-    uint64_t t1 = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro);
     busy_wait_ms(5);
-    uint64_t t2 = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro);
-
-    CHECK(t2 >= t1);
+    CHECK_GE(ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro), us);
+    CHECK_GE(ElapsedTimer::get_sys_timestamp(ElapsedTimer::kMilli), sys);
   }
 
   TEST_CASE("get_cpu_active_time returns valid value for all accuracies") {
@@ -139,15 +113,6 @@ TEST_SUITE("base-ElapsedTimer") {
 #endif
   }
 
-  TEST_CASE("accuracy units are ordered: nano value > micro value > milli value") {
-    uint64_t ms = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMilli);
-    uint64_t us = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kMicro);
-    uint64_t ns = ElapsedTimer::get_cpu_timestamp(ElapsedTimer::kNano);
-
-    CHECK(us >= ms);
-    CHECK(ns >= us);
-  }
-
   TEST_CASE("default constructor yields inactive timer with kCpuTimestamp and kMilli") {
     ElapsedTimer t;
     CHECK_FALSE(t.is_active());
@@ -163,11 +128,13 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK_FALSE(t.is_active());
   }
 
-  TEST_CASE("constructor(Accuracy) sets accuracy and uses default kCpuTimestamp method") {
-    ElapsedTimer t(ElapsedTimer::kMicro);
-    CHECK_EQ(t.get_method(), ElapsedTimer::kCpuTimestamp);
-    CHECK_EQ(t.get_accuracy(), ElapsedTimer::kMicro);
-    CHECK_FALSE(t.is_active());
+  TEST_CASE("accuracy constructor uses CPU timestamps") {
+    for (auto accuracy : {ElapsedTimer::kMilli, ElapsedTimer::kMicro, ElapsedTimer::kNano}) {
+      ElapsedTimer timer(accuracy);
+      CHECK_EQ(timer.get_accuracy(), accuracy);
+      CHECK_EQ(timer.get_method(), ElapsedTimer::kCpuTimestamp);
+      CHECK_FALSE(timer.is_active());
+    }
   }
 
   TEST_CASE("constructor(Method, Accuracy) sets both fields") {
@@ -177,43 +144,21 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK_FALSE(t.is_active());
   }
 
-  TEST_CASE("accuracy accessor matches constructor argument for all values") {
-    ElapsedTimer t_milli(ElapsedTimer::kMilli);
-    ElapsedTimer t_micro(ElapsedTimer::kMicro);
-    ElapsedTimer t_nano(ElapsedTimer::kNano);
-
-    CHECK_EQ(t_milli.get_accuracy(), ElapsedTimer::kMilli);
-    CHECK_EQ(t_micro.get_accuracy(), ElapsedTimer::kMicro);
-    CHECK_EQ(t_nano.get_accuracy(), ElapsedTimer::kNano);
-  }
-
-  TEST_CASE("start makes timer active and get returns non-negative") {
+  TEST_CASE("start is idempotent and stop clears the active interval") {
     ElapsedTimer t;
     t.start();
-
-    CHECK(t.is_active());
-    CHECK(t.get() >= 0);
-  }
-
-  TEST_CASE("stop deactivates timer and subsequent get returns -1") {
-    ElapsedTimer t;
+    const auto first = t.get();
+    CHECK_GE(first, 0);
     t.start();
     CHECK(t.is_active());
+    CHECK_GE(t.get(), first);
 
     t.stop();
     CHECK_FALSE(t.is_active());
     CHECK_EQ(t.get(), -1);
-  }
-
-  TEST_CASE("start is idempotent when already active") {
-    ElapsedTimer t;
     t.start();
-    int64_t first_read = t.get();
-
-    t.start();
-
     CHECK(t.is_active());
-    CHECK(t.get() >= first_read);
+    CHECK_GE(t.get(), 0);
   }
 
   TEST_CASE("crossing a millisecond boundary only counts whole elapsed milliseconds") {
@@ -233,59 +178,18 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK(std::chrono::milliseconds(restarted) <= interval);
   }
 
-  TEST_CASE("elapsed time increases while timer is running") {
-    ElapsedTimer t(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMilli);
-    t.start();
-
-    int64_t t1 = t.get();
-    std::this_thread::sleep_for(10ms);
-    int64_t t2 = t.get();
-
-    CHECK(t2 >= t1);
-  }
-
-  TEST_CASE("elapsed time in microseconds is measurable after busy-wait") {
-    ElapsedTimer t(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro);
-    t.start();
-    busy_wait_ms(10);
-    int64_t elapsed = t.get();
-
-    CHECK(elapsed >= 0);
-    CHECK(elapsed >= 1000);
-  }
-
-  TEST_CASE("get while running returns at least 10 ms after sleep") {
-    ElapsedTimer t(ElapsedTimer::kMilli);
-    t.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-
-    int64_t elapsed = t.get();
-    CHECK(elapsed >= 10);
-
-    t.stop();
-  }
-
-  TEST_CASE("stop then get returns -1") {
-    ElapsedTimer t(ElapsedTimer::kMilli);
-    t.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    t.stop();
-
-    CHECK_EQ(t.get(), -1);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    CHECK_EQ(t.get(), -1);
-  }
-
-  TEST_CASE("kMicro accuracy returns at least 5000 us after 10 ms sleep") {
-    ElapsedTimer t(ElapsedTimer::kMicro);
-    t.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-
-    int64_t us = t.get();
-    CHECK(us >= 5000);
-
-    t.stop();
+  TEST_CASE("elapsed milliseconds and microseconds track the same interval") {
+    ElapsedTimer ms(ElapsedTimer::kMilli);
+    ElapsedTimer us(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro);
+    ms.start();
+    us.start();
+    const auto first = ms.get();
+    std::this_thread::sleep_for(20ms);
+    CHECK_GE(ms.get(), first);
+    CHECK_GE(ms.get(), 10);
+    CHECK_GE(us.get(), 5000);
+    ms.stop();
+    CHECK_EQ(ms.get(), -1);
   }
 
   TEST_CASE("restart returns elapsed time and resets the timer") {
@@ -307,20 +211,6 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK(t.is_active());
   }
 
-  TEST_CASE("stop then start cycles work correctly") {
-    ElapsedTimer t;
-    t.start();
-    busy_wait_ms(5);
-    t.stop();
-
-    CHECK_FALSE(t.is_active());
-    CHECK_EQ(t.get(), -1);
-
-    t.start();
-    CHECK(t.is_active());
-    CHECK(t.get() >= 0);
-  }
-
   TEST_CASE("kCpuActiveTime method start and get work") {
     ElapsedTimer t(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kMilli);
     t.start();
@@ -331,35 +221,22 @@ TEST_SUITE("base-ElapsedTimer") {
     CHECK(t.get() >= 0);
   }
 
-  TEST_CASE("copy constructor preserves method, accuracy, and active state") {
+  TEST_CASE("copy and move preserve elapsed timer configuration and state") {
     ElapsedTimer original(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro);
     original.start();
-
     ElapsedTimer copy(original);
-    CHECK_EQ(copy.get_method(), original.get_method());
-    CHECK_EQ(copy.get_accuracy(), original.get_accuracy());
-    CHECK_EQ(copy.is_active(), original.is_active());
-  }
-
-  TEST_CASE("copy assignment preserves method and accuracy") {
-    ElapsedTimer src(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kNano);
-    ElapsedTimer dst;
-    dst = src;
-
-    CHECK_EQ(dst.get_method(), ElapsedTimer::kCpuActiveTime);
-    CHECK_EQ(dst.get_accuracy(), ElapsedTimer::kNano);
-  }
-
-  TEST_CASE("move constructor preserves method, accuracy, and active state") {
-    ElapsedTimer original(ElapsedTimer::kCpuTimestamp, ElapsedTimer::kMicro);
-    original.start();
-
-    bool was_active = original.is_active();
     ElapsedTimer moved(std::move(original));
+    for (const auto* timer : {&copy, &moved}) {
+      CHECK_EQ(timer->get_method(), ElapsedTimer::kCpuTimestamp);
+      CHECK_EQ(timer->get_accuracy(), ElapsedTimer::kMicro);
+      CHECK(timer->is_active());
+    }
 
-    CHECK_EQ(moved.get_method(), ElapsedTimer::kCpuTimestamp);
-    CHECK_EQ(moved.get_accuracy(), ElapsedTimer::kMicro);
-    CHECK_EQ(moved.is_active(), was_active);
+    ElapsedTimer src(ElapsedTimer::kCpuActiveTime, ElapsedTimer::kNano);
+    copy = src;
+    CHECK_EQ(copy.get_method(), ElapsedTimer::kCpuActiveTime);
+    CHECK_EQ(copy.get_accuracy(), ElapsedTimer::kNano);
+    CHECK_FALSE(copy.is_active());
   }
 
   TEST_CASE("kNano accuracy gives larger raw values than kMilli for same interval") {

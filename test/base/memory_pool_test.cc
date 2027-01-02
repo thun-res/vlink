@@ -69,40 +69,9 @@ uint64_t total_hits(const std::vector<MemoryPool::TierStats>& stats) {
 }  // namespace
 
 TEST_SUITE("base-MemoryPool") {
-  TEST_CASE("default construction selects bypass mode") {
-    MemoryPool pool;
-    CHECK_EQ(pool.get_tier_count(), 0u);
-    CHECK(pool.get_stats().empty());
-  }
-
-  TEST_CASE("level 0 construction selects bypass mode") {
-    MemoryPool pool(0);
-    CHECK_EQ(pool.get_tier_count(), 0u);
-  }
-
-  TEST_CASE("level 3 construction yields the level-3 pyramid") {
-    MemoryPool pool(3);
-
-    auto stats = pool.get_stats();
-    CHECK(stats.size() >= 4u);
-    CHECK_EQ(stats.front().max_size, 32u);
-    CHECK_EQ(stats.back().max_size, 1u * 1024u * 1024u);
-  }
-
   TEST_CASE("out-of-range level is clamped to a valid pyramid") {
     MemoryPool pool(99);
     CHECK(pool.get_tier_count() >= 4u);
-  }
-
-  TEST_CASE("config construction with simple tiers") {
-    auto config = simple_tiers();
-    CHECK_EQ(config.batch_size, 16u);
-    config.batch_size = 1u;
-    MemoryPool pool(config);
-
-    CHECK_EQ(pool.get_tier_count(), 3u);
-    CHECK_EQ(pool.get_stats().size(), 3u);
-    CHECK_EQ(pool.get_oversized_stats().alloc_count, 0u);
   }
 
   TEST_CASE("get_default_config is well-formed and monotone") {
@@ -156,44 +125,49 @@ TEST_SUITE("base-MemoryPool") {
     }
   }
 
-  TEST_CASE("zero explicit batch size remains usable") {
+  TEST_CASE("explicit batch sizes and tier settings are respected") {
     auto config = simple_tiers();
-    config.batch_size = 0U;
-    MemoryPool pool(config);
+    CHECK_EQ(config.batch_size, 16u);
 
-    void* memory = pool.allocate(64U);
-    REQUIRE(memory != nullptr);
-    pool.deallocate(memory, 64U);
+    for (size_t size : {0u, 1u}) {
+      config.batch_size = size;
+      MemoryPool pool(config);
+      CHECK_EQ(pool.get_tier_count(), 3u);
+      CHECK_EQ(pool.get_stats().size(), 3u);
+      CHECK_EQ(pool.get_oversized_stats().alloc_count, 0u);
+      void* memory = pool.allocate(64U);
+      REQUIRE(memory != nullptr);
+      pool.deallocate(memory, 64U);
+    }
   }
 
-  TEST_CASE("empty tier list selects bypass mode") {
-    MemoryPool pool(make_config({}));
-    CHECK_EQ(pool.get_tier_count(), 0u);
-    CHECK(pool.get_stats().empty());
+  TEST_CASE("empty and disabled tiers select bypass mode") {
+    MemoryPool level_zero(0);
+    MemoryPool empty(make_config({}));
+    MemoryPool disabled(make_config({{64, 0}}));
+    for (const auto* pool : {&level_zero, &empty, &disabled}) {
+      CHECK_EQ(pool->get_tier_count(), 0u);
+      CHECK(pool->get_stats().empty());
+    }
   }
 
-  TEST_CASE("zero max_size triggers default-pyramid fallback") {
-    MemoryPool pool(make_config({{0, 4}}));
-    CHECK(pool.get_tier_count() >= 4u);
-  }
+  TEST_CASE("invalid tier sizes or ordering fall back to the default pyramid") {
+    auto check = [](const MemoryPool::Config& config) {
+      MemoryPool pool(config);
+      CHECK_GE(pool.get_tier_count(), 4u);
+    };
 
-  TEST_CASE("zero blocks_per_chunk is stripped and causes bypass mode") {
-    MemoryPool pool(make_config({{64, 0}}));
-    CHECK_EQ(pool.get_tier_count(), 0u);
-  }
-
-  TEST_CASE("non-monotonic ordering triggers default-pyramid fallback") {
-    MemoryPool pool(make_config({{256, 4}, {64, 4}}));
-    CHECK(pool.get_tier_count() >= 4u);
-  }
-
-  TEST_CASE("duplicate max_size triggers default-pyramid fallback") {
-    MemoryPool pool(make_config({{64, 4}, {64, 4}}));
-    CHECK(pool.get_tier_count() >= 4u);
+    check(make_config({{0, 4}}));
+    check(make_config({{1, 8}}));
+    check(make_config({{SIZE_MAX, 8}}));
+    check(make_config({{256, 4}, {64, 4}}));
+    check(make_config({{64, 4}, {64, 4}}));
   }
 
   TEST_CASE("allocate from bypass pool routes to oversized path") {
     MemoryPool pool;
+    CHECK_EQ(pool.get_tier_count(), 0u);
+    CHECK(pool.get_stats().empty());
 
     void* p = pool.allocate(128);
     REQUIRE(p != nullptr);
@@ -245,6 +219,11 @@ TEST_SUITE("base-MemoryPool") {
 
     pool.deallocate(p, kBig);
     CHECK_EQ(pool.get_oversized_stats().dealloc_count, 1u);
+
+    pool.clear();
+    CHECK_EQ(pool.get_oversized_stats().alloc_count, 1u);
+    CHECK_EQ(pool.get_oversized_stats().alloc_bytes, kBig);
+    CHECK_EQ(pool.get_oversized_stats().dealloc_count, 1u);
   }
 
   TEST_CASE("alignment larger than max_align_t routes to oversized path") {
@@ -270,6 +249,7 @@ TEST_SUITE("base-MemoryPool") {
     void* q = pool.allocate(64);
     CHECK_EQ(p, q);
     pool.deallocate(q, 64);
+    pool.trim();
   }
 
   TEST_CASE("all allocated blocks within a tier are unique") {
@@ -359,32 +339,21 @@ TEST_SUITE("base-MemoryPool") {
     CHECK_EQ(after[0].chunk_count, before[0].chunk_count);
   }
 
-  TEST_CASE("prealloc false leaves tiers lazy before first allocation") {
-    MemoryPool pool(make_config({{64, 8}, {256, 4}}, false));
+  TEST_CASE("preallocation reserves exactly one full chunk per tier while lazy tiers stay empty") {
+    for (bool prealloc : {false, true}) {
+      MemoryPool pool(make_config({{64, 8}, {256, 4}}, prealloc));
+      const auto stats = pool.get_stats();
+      REQUIRE_EQ(stats.size(), 2u);
+      const size_t chunks = prealloc ? 1u : 0u;
 
-    auto stats = pool.get_stats();
-    REQUIRE(stats.size() == 2u);
-    CHECK_EQ(stats[0].chunk_count, 0u);
-    CHECK_EQ(stats[0].upstream_alloc_count, 0u);
-    CHECK_EQ(stats[1].chunk_count, 0u);
-    CHECK_EQ(stats[1].upstream_alloc_count, 0u);
-  }
+      for (const auto& tier : stats) {
+        CHECK_EQ(tier.chunk_count, chunks);
+        CHECK_EQ(tier.upstream_alloc_count, chunks);
+      }
 
-  TEST_CASE("prealloc true fills every tier to blocks_per_chunk in one upstream allocation") {
-    static constexpr size_t kBpc0 = 8;
-    static constexpr size_t kBpc1 = 4;
-    MemoryPool pool(make_config({{64, kBpc0}, {256, kBpc1}}, true));
-
-    auto stats = pool.get_stats();
-    REQUIRE(stats.size() == 2u);
-
-    CHECK_EQ(stats[0].chunk_count, 1u);
-    CHECK_EQ(stats[0].upstream_alloc_count, 1u);
-    CHECK_EQ(stats[0].upstream_alloc_bytes, stats[0].block_size * kBpc0);
-
-    CHECK_EQ(stats[1].chunk_count, 1u);
-    CHECK_EQ(stats[1].upstream_alloc_count, 1u);
-    CHECK_EQ(stats[1].upstream_alloc_bytes, stats[1].block_size * kBpc1);
+      CHECK_EQ(stats[0].upstream_alloc_bytes, stats[0].block_size * 8u * chunks);
+      CHECK_EQ(stats[1].upstream_alloc_bytes, stats[1].block_size * 4u * chunks);
+    }
   }
 
   TEST_CASE("prealloc serves all blocks_per_chunk slots without further upstream growth") {
@@ -518,41 +487,9 @@ TEST_SUITE("base-MemoryPool") {
     CHECK_EQ(stats[0].upstream_alloc_count, 0u);
   }
 
-  TEST_CASE("clear leaves oversized stats untouched") {
-    MemoryPool pool(make_config({{64, 4}}));
-
-    static constexpr size_t kBig = 4096;
-    void* p = pool.allocate(kBig);
-    pool.deallocate(p, kBig);
-
-    auto before = pool.get_oversized_stats();
-    REQUIRE(before.alloc_count == 1u);
-    REQUIRE(before.dealloc_count == 1u);
-
-    pool.clear();
-
-    auto after = pool.get_oversized_stats();
-    CHECK_EQ(after.alloc_count, before.alloc_count);
-    CHECK_EQ(after.alloc_bytes, before.alloc_bytes);
-    CHECK_EQ(after.dealloc_count, before.dealloc_count);
-  }
-
-  TEST_CASE("trim does not crash") {
-    MemoryPool pool(simple_tiers());
-
-    void* p = pool.allocate(64);
-    pool.deallocate(p, 64);
-    pool.trim();
-  }
-
-  TEST_CASE("global_instance returns the same reference every time") {
-    MemoryPool& a = MemoryPool::global_instance();
-    MemoryPool& b = MemoryPool::global_instance();
-    CHECK_EQ(&a, &b);
-  }
-
-  TEST_CASE("global_instance allocate and deallocate do not crash") {
+  TEST_CASE("global_instance returns one usable pool") {
     MemoryPool& pool = MemoryPool::global_instance();
+    CHECK_EQ(&pool, &MemoryPool::global_instance());
 
     void* p = pool.allocate(128);
     REQUIRE(p != nullptr);
@@ -594,6 +531,10 @@ TEST_SUITE("base-MemoryPool") {
 
   TEST_CASE("large allocation within the top live tier at level 3") {
     MemoryPool pool(3);
+    auto stats = pool.get_stats();
+    REQUIRE(stats.size() >= 4u);
+    CHECK_EQ(stats.front().max_size, 32u);
+    CHECK_EQ(stats.back().max_size, 1u * 1024u * 1024u);
 
     static constexpr size_t kSize = 1u * 1024u * 1024u;
     void* p = pool.allocate(kSize);
@@ -793,10 +734,6 @@ TEST_SUITE("base-MemoryPool") {
     MemoryPool pool(3);
 
     CHECK(pool.allocate(64, 3) == nullptr);
-  }
-
-  TEST_CASE("deallocate with a non-power-of-two alignment is a safe no-op") {
-    MemoryPool pool(3);
 
     void* p = pool.allocate(64);
     REQUIRE(p != nullptr);
@@ -816,18 +753,6 @@ TEST_SUITE("base-MemoryPool") {
 
     CHECK(pool.get_tier_count() >= 4u);
     CHECK_NE(pool.get_tier_count(), 21u);
-  }
-
-  TEST_CASE("config with a tier smaller than the free-node size falls back") {
-    MemoryPool pool(make_config({{1, 8}}));
-
-    CHECK(pool.get_tier_count() >= 4u);
-  }
-
-  TEST_CASE("config with an overflowing tier max_size falls back") {
-    MemoryPool pool(make_config({{SIZE_MAX, 8}}));
-
-    CHECK(pool.get_tier_count() >= 4u);
   }
 }
 

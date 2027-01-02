@@ -64,16 +64,8 @@ TEST_SUITE("base-SysSharemem") {
     CHECK(shm.data() == nullptr);
     CHECK(static_cast<const SysSharemem&>(shm).data() == nullptr);
     CHECK_EQ(shm.size(), 0u);
-  }
-
-  TEST_CASE("mode enum values match documented integers") {
     CHECK_EQ(static_cast<int>(SysSharemem::kReadOnly), 0);
     CHECK_EQ(static_cast<int>(SysSharemem::kReadWrite), 1);
-  }
-
-  TEST_CASE("detach when not attached returns false") {
-    SysSharemem shm;
-
     CHECK_FALSE(shm.detach(true));
     CHECK_FALSE(shm.detach(false));
   }
@@ -99,42 +91,6 @@ TEST_SUITE("base-SysSharemem") {
     CHECK_EQ(shm.size(), 0u);
   }
 #else
-  TEST_CASE("create returns true and produces mapped region with requested size") {
-    const std::string name = make_shm_name("create");
-    SysSharemem shm;
-    ShmGuard guard{shm};
-
-    static constexpr size_t kSize = 4096;
-    bool ok = shm.create(name, kSize);
-
-    CHECK(ok);
-    CHECK(shm.is_attached());
-    CHECK_EQ(shm.size(), kSize);
-    CHECK(shm.data() != nullptr);
-  }
-
-  TEST_CASE("create then write then read back via same object") {
-    const std::string name = make_shm_name("write_read");
-    SysSharemem shm;
-    ShmGuard guard{shm};
-
-    static constexpr size_t kSize = 256;
-    REQUIRE(shm.create(name, kSize));
-
-    auto* ptr = static_cast<uint8_t*>(shm.data());
-    REQUIRE(ptr != nullptr);
-
-    for (size_t i = 0; i < kSize; ++i) {
-      ptr[i] = static_cast<uint8_t>(i & 0xFFu);
-    }
-
-    const auto* cptr = static_cast<const uint8_t*>(static_cast<const SysSharemem&>(shm).data());
-    REQUIRE(cptr != nullptr);
-
-    for (size_t i = 0; i < kSize; ++i) {
-      CHECK_EQ(cptr[i], static_cast<uint8_t>(i & 0xFFu));
-    }
-  }
 
   TEST_CASE("create then attach from second object sees same data") {
     const std::string name = make_shm_name("cre_att");
@@ -166,6 +122,8 @@ TEST_SUITE("base-SysSharemem") {
 
     creator.detach(true);
     CHECK_FALSE(creator.is_attached());
+    CHECK_EQ(creator.data(), nullptr);
+    CHECK_EQ(creator.size(), 0u);
   }
 
   TEST_CASE("read-only attach exposes valid const data pointer") {
@@ -187,6 +145,7 @@ TEST_SUITE("base-SysSharemem") {
     if (att) {
       CHECK(reader.is_attached());
       CHECK_EQ(reader.size(), kSize);
+      CHECK_EQ(reader.data(), nullptr);
 
       const auto* rptr = static_cast<const uint8_t*>(static_cast<const SysSharemem&>(reader).data());
       REQUIRE(rptr != nullptr);
@@ -216,20 +175,6 @@ TEST_SUITE("base-SysSharemem") {
     if (cleanup.attach(name)) {
       cleanup.detach(true);
     }
-  }
-
-  TEST_CASE("data returns nullptr and size returns zero after detach") {
-    const std::string name = make_shm_name("data_det");
-    SysSharemem shm;
-
-    REQUIRE(shm.create(name, 128));
-    CHECK(shm.data() != nullptr);
-    CHECK_EQ(shm.size(), 128u);
-
-    shm.detach(true);
-
-    CHECK(shm.data() == nullptr);
-    CHECK_EQ(shm.size(), 0u);
   }
 
   TEST_CASE("detach force=false leaves object accessible in namespace") {
@@ -268,42 +213,23 @@ TEST_SUITE("base-SysSharemem") {
     }
   }
 
-  TEST_CASE("large region can be created written and read") {
-    const std::string name = make_shm_name("large");
-    SysSharemem shm;
-    ShmGuard guard{shm};
+  TEST_CASE("read-write mappings expose the full region through both data accessors") {
+    for (size_t size : {256u, 4096u, 1024u * 1024u}) {
+      SysSharemem shm;
+      ShmGuard guard{shm};
+      REQUIRE(shm.create(make_shm_name("write_read"), size, SysSharemem::kReadWrite));
+      CHECK(shm.is_attached());
+      CHECK_EQ(shm.size(), size);
 
-    static constexpr size_t kOneMiB = 1024UL * 1024UL;
-    bool ok = shm.create(name, kOneMiB);
-
-    CHECK(ok);
-
-    if (ok) {
-      CHECK_EQ(shm.size(), kOneMiB);
-
-      auto* ptr = static_cast<uint8_t*>(shm.data());
-      REQUIRE(ptr != nullptr);
-      ptr[0] = 0xAAu;
-      ptr[kOneMiB - 1] = 0xBBu;
-
-      const auto* cptr = static_cast<const uint8_t*>(static_cast<const SysSharemem&>(shm).data());
-      CHECK_EQ(cptr[0], uint8_t{0xAAu});
-      CHECK_EQ(cptr[kOneMiB - 1], uint8_t{0xBBu});
+      auto* data = static_cast<uint8_t*>(shm.data());
+      const auto* view = static_cast<const uint8_t*>(static_cast<const SysSharemem&>(shm).data());
+      REQUIRE(data != nullptr);
+      REQUIRE(view != nullptr);
+      data[0] = 0xAAu;
+      data[size - 1] = 0xBBu;
+      CHECK_EQ(view[0], 0xAAu);
+      CHECK_EQ(view[size - 1], 0xBBu);
     }
-  }
-
-  TEST_CASE("kReadWrite mode allows mutation through data pointer") {
-    const std::string name = make_shm_name("rw_mode");
-    SysSharemem shm;
-    ShmGuard guard{shm};
-
-    REQUIRE(shm.create(name, 64, SysSharemem::kReadWrite));
-
-    auto* ptr = static_cast<uint8_t*>(shm.data());
-    REQUIRE(ptr != nullptr);
-    ptr[0] = 0xFFu;
-
-    CHECK_EQ(ptr[0], uint8_t{0xFFu});
   }
 
   TEST_CASE("multiple sequential create detach cycles succeed") {
@@ -338,19 +264,6 @@ TEST_SUITE("base-SysSharemem") {
     CHECK_FALSE(shm.create(name2, 256));
 
     shm.detach(true);
-  }
-
-  TEST_CASE("non-const data returns nullptr for a read-only mapping") {
-    const std::string name = make_shm_name("ro_nonconst_data");
-    SysSharemem creator;
-    REQUIRE(creator.create(name, 256));
-
-    SysSharemem reader;
-    REQUIRE(reader.attach(name, SysSharemem::kReadOnly));
-    CHECK(reader.data() == nullptr);
-
-    reader.detach(false);
-    creator.detach(true);
   }
 #endif
 }

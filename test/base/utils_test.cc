@@ -322,76 +322,23 @@ TEST_SUITE("base-Utils") {
     }
   }
 
-  TEST_CASE("get_app_path returns a non-empty string") {
-    std::string path = Utils::get_app_path();
-
-    CHECK_FALSE(path.empty());
-  }
-
-  TEST_CASE("get_app_dir returns a non-empty string") {
-    std::string dir = Utils::get_app_dir();
-
+  TEST_CASE("application path includes the directory and executable name") {
+    const auto path = Utils::get_app_path();
+    const auto dir = Utils::get_app_dir();
+    const auto name = Utils::get_app_name();
     CHECK_FALSE(dir.empty());
-  }
-
-  TEST_CASE("get_app_name returns a non-empty string") {
-    std::string name = Utils::get_app_name();
-
     CHECK_FALSE(name.empty());
+    CHECK_EQ(path.find(dir), 0U);
+    CHECK_NE(path.find(name), std::string::npos);
+    CHECK_EQ(name, Utils::get_app_name());
+    CHECK_NOTHROW((void)Utils::is_process_running(name));
   }
 
-  TEST_CASE("get_app_dir is a prefix of get_app_path") {
-    std::string path = Utils::get_app_path();
-    std::string dir = Utils::get_app_dir();
-
-    CHECK(path.find(dir) == 0U);
-  }
-
-  TEST_CASE("get_app_path contains get_app_name") {
-    std::string path = Utils::get_app_path();
-    std::string name = Utils::get_app_name();
-
-    if (!path.empty() && !name.empty()) {
-      CHECK(path.find(name) != std::string::npos);
-    }
-  }
-
-  TEST_CASE("get_app_name is consistent across calls") {
-    std::string n1 = Utils::get_app_name();
-    std::string n2 = Utils::get_app_name();
-
-    CHECK(n1 == n2);
-  }
-
-  TEST_CASE("get_pid returns a positive value") {
-    int32_t pid = Utils::get_pid();
-
-    CHECK(pid > 0);
-  }
-
-  TEST_CASE("get_pid_str is a non-empty numeric string") {
-    std::string pid_str = Utils::get_pid_str();
-
-    CHECK_FALSE(pid_str.empty());
-
-    for (char c : pid_str) {
-      CHECK(c >= '0');
-      CHECK(c <= '9');
-    }
-  }
-
-  TEST_CASE("get_pid_str matches get_pid numerically") {
-    int32_t pid = Utils::get_pid();
-    std::string pid_str = Utils::get_pid_str();
-
-    CHECK(std::to_string(pid) == pid_str);
-  }
-
-  TEST_CASE("multiple calls to get_pid return the same value") {
-    int32_t pid1 = Utils::get_pid();
-    int32_t pid2 = Utils::get_pid();
-
-    CHECK(pid1 == pid2);
+  TEST_CASE("process id is positive, stable and rendered as decimal") {
+    const auto pid = Utils::get_pid();
+    CHECK_GT(pid, 0);
+    CHECK_EQ(pid, Utils::get_pid());
+    CHECK_EQ(Utils::get_pid_str(), std::to_string(pid));
   }
 
   TEST_CASE("get_process_start_time distinguishes live invalid and finished processes") {
@@ -479,57 +426,30 @@ TEST_SUITE("base-Utils") {
     CHECK_EQ(Utils::get_process_start_time(child_pid), 0);
   }
 
-  TEST_CASE("get_host_name returns a non-empty string") {
-    std::string host = Utils::get_host_name();
-
+  TEST_CASE("host name is stable and the temporary directory exists") {
+    const auto host = Utils::get_host_name();
     CHECK_FALSE(host.empty());
+    CHECK_EQ(host, Utils::get_host_name());
+    CHECK(std::filesystem::exists(Utils::get_tmp_dir()));
   }
 
-  TEST_CASE("get_host_name is consistent across calls") {
-    std::string h1 = Utils::get_host_name();
-    std::string h2 = Utils::get_host_name();
+  TEST_CASE("environment updates distinguish missing, populated and empty values") {
+    const char* key = "VLINK_TEST_ROUNDTRIP";
+    (void)Utils::unset_env(key);
+    CHECK(Utils::get_env(key).empty());
+    CHECK_EQ(Utils::get_env(key, "missing"), "missing");
 
-    CHECK(h1 == h2);
-  }
+    CHECK(Utils::set_env(key, "first"));
+    CHECK(Utils::set_env(key, "ignored", false));
+    CHECK_EQ(Utils::get_env(key), "first");
+    CHECK(Utils::set_env(key, "second", true));
+    CHECK_EQ(Utils::get_env(key), "second");
 
-  TEST_CASE("get_tmp_dir returns a non-empty string") {
-    std::string tmp = Utils::get_tmp_dir();
-
-    CHECK_FALSE(tmp.empty());
-  }
-
-  TEST_CASE("get_tmp_dir points to an existing directory") {
-    std::string tmp = Utils::get_tmp_dir();
-
-    if (!tmp.empty()) {
-      CHECK(std::filesystem::exists(tmp));
-    }
-  }
-
-  TEST_CASE("get_env with missing key returns provided default value") {
-    std::string val = Utils::get_env("VLINK_NONEXISTENT_KEY_12345", "fallback");
-
-    CHECK(val == "fallback");
-  }
-
-  TEST_CASE("get_env with missing key returns empty string when no default given") {
-    std::string val = Utils::get_env("VLINK_NONEXISTENT_KEY_67890");
-
-    CHECK(val.empty());
-  }
-
-  TEST_CASE("set_env and get_env round-trip") {
-    bool ok = Utils::set_env("VLINK_TEST_ROUNDTRIP", "test_value");
-    CHECK(ok);
-
-    std::string val = Utils::get_env("VLINK_TEST_ROUNDTRIP");
-    CHECK(val == "test_value");
-
-    CHECK(Utils::set_env("VLINK_TEST_ROUNDTRIP", ""));
-    CHECK(Utils::set_env("VLINK_TEST_ROUNDTRIP", "ignored", false));
-    CHECK(Utils::get_env("VLINK_TEST_ROUNDTRIP", "missing").empty());
-    CHECK(Utils::unset_env("VLINK_TEST_ROUNDTRIP"));
-    CHECK_EQ(Utils::get_env("VLINK_TEST_ROUNDTRIP", "missing"), "missing");
+    CHECK(Utils::set_env(key, ""));
+    CHECK(Utils::set_env(key, "ignored", false));
+    CHECK(Utils::get_env(key, "missing").empty());
+    CHECK(Utils::unset_env(key));
+    CHECK_EQ(Utils::get_env(key, "missing"), "missing");
   }
 
   TEST_CASE("environment values preserve UTF-8 and literal backslashes") {
@@ -557,42 +477,6 @@ TEST_SUITE("base-Utils") {
 
     REQUIRE(Utils::unset_env("VLINK_DISCOVERY_NATIVE_IP"));
     CHECK_EQ(Utils::get_native_ip(), "127.0.0.1");
-  }
-
-  TEST_CASE("unset_env removes a previously set variable") {
-    Utils::set_env("VLINK_TEST_UNSET", "to_be_removed");
-    CHECK(Utils::get_env("VLINK_TEST_UNSET") == "to_be_removed");
-
-    bool ok = Utils::unset_env("VLINK_TEST_UNSET");
-    CHECK(ok);
-
-    std::string val = Utils::get_env("VLINK_TEST_UNSET", "gone");
-    CHECK(val == "gone");
-  }
-
-  TEST_CASE("set_env with force true overwrites existing value") {
-    Utils::set_env("VLINK_TEST_FORCE", "first", true);
-    Utils::set_env("VLINK_TEST_FORCE", "second", true);
-
-    std::string val = Utils::get_env("VLINK_TEST_FORCE");
-    CHECK(val == "second");
-
-    Utils::unset_env("VLINK_TEST_FORCE");
-  }
-
-  TEST_CASE("set_env with force false preserves existing value") {
-    Utils::set_env("VLINK_TEST_NO_FORCE", "first", true);
-    bool ok = Utils::set_env("VLINK_TEST_NO_FORCE", "second", false);
-    CHECK(ok);
-
-    CHECK_EQ(Utils::get_env("VLINK_TEST_NO_FORCE"), "first");
-
-    Utils::unset_env("VLINK_TEST_NO_FORCE");
-  }
-
-  TEST_CASE("unset_env on a nonexistent key does not crash") {
-    bool ok = Utils::unset_env("VLINK_NONEXISTENT_KEY_XYZ_UNSET");
-    (void)ok;
   }
 
   TEST_CASE("ip_less orders IPv4 and IPv6 numerically") {
@@ -623,35 +507,32 @@ TEST_SUITE("base-Utils") {
     CHECK_FALSE(Utils::ip_less("::ffff:c000:201", "::ffff:192.0.2.1"));
   }
 
-  TEST_CASE("get_all_ipv4_address returns dotted-decimal strings") {
-    std::vector<std::string> addrs = Utils::get_all_ipv4_address(false);
+  TEST_CASE("IPv4 and IPv6 addresses identify their interfaces") {
+    const auto ipv4 = Utils::get_all_ipv4_address(false);
+    const auto ipv6 = Utils::get_all_ipv6_address(false);
+    CHECK_LE(Utils::get_all_ipv4_address(true).size(), ipv4.size());
+    CHECK_LE(Utils::get_all_ipv6_address(true).size(), ipv6.size());
 
-    for (const auto& addr : addrs) {
-      CHECK_FALSE(addr.empty());
-      CHECK(addr.find('.') != std::string::npos);
+    for (const auto& addr : ipv4) {
+      CHECK_NE(addr.find('.'), std::string::npos);
     }
-  }
 
-  TEST_CASE("get_all_ipv4_address filtered is a subset of unfiltered") {
-    std::vector<std::string> all = Utils::get_all_ipv4_address(false);
-    std::vector<std::string> avail = Utils::get_all_ipv4_address(true);
-
-    CHECK(avail.size() <= all.size());
-  }
-
-  TEST_CASE("get_all_ipv6_address returns strings containing colons") {
-    std::vector<std::string> addrs = Utils::get_all_ipv6_address(false);
-
-    for (const auto& addr : addrs) {
-      CHECK(addr.find(':') != std::string::npos);
+    for (const auto& addr : ipv6) {
+      CHECK_NE(addr.find(':'), std::string::npos);
     }
-  }
 
-  TEST_CASE("get_all_ipv6_address filtered is a subset of unfiltered") {
-    std::vector<std::string> all = Utils::get_all_ipv6_address(false);
-    std::vector<std::string> avail = Utils::get_all_ipv6_address(true);
+    if (!ipv4.empty()) {
+      CHECK_FALSE(Utils::get_interface_name_by_ipv4(ipv4.front()).empty());
+    }
 
-    CHECK(avail.size() <= all.size());
+    if (!ipv6.empty()) {
+      CHECK_FALSE(Utils::get_interface_name_by_ipv6(ipv6.front()).empty());
+    }
+
+    (void)Utils::get_interface_name_by_ipv4("127.0.0.1");
+    (void)Utils::get_interface_name_by_ipv4("192.0.2.255");
+    (void)Utils::get_interface_name_by_ipv6("::1");
+    CHECK(Utils::get_interface_name_by_ipv6("2001:db8::ffff").empty());
   }
 
   TEST_CASE("is_ignored_iface_name filters virtual and tunnel interface prefixes") {
@@ -683,61 +564,18 @@ TEST_SUITE("base-Utils") {
     }
   }
 
-  TEST_CASE("get_interface_name_by_ipv4 with loopback does not crash") {
-    std::string iface = Utils::get_interface_name_by_ipv4("127.0.0.1");
-    (void)iface;
-  }
-
-  TEST_CASE("get_interface_name_by_ipv4 resolves at least one discovered address") {
-    const auto addrs = Utils::get_all_ipv4_address(false);
-
-    if (!addrs.empty()) {
-      const auto iface = Utils::get_interface_name_by_ipv4(addrs.front());
-      CHECK_FALSE(iface.empty());
-    }
-  }
-
-  TEST_CASE("get_interface_name_by_ipv4 with bogus address returns empty or name") {
-    std::string iface = Utils::get_interface_name_by_ipv4("192.0.2.255");
-    (void)iface;
-  }
-
-  TEST_CASE("get_interface_name_by_ipv6 with loopback does not crash") {
-    std::string iface = Utils::get_interface_name_by_ipv6("::1");
-    (void)iface;
-  }
-
-  TEST_CASE("get_interface_name_by_ipv6 resolves discovered addresses when present") {
-    const auto addrs = Utils::get_all_ipv6_address(false);
-
-    if (!addrs.empty()) {
-      const auto iface = Utils::get_interface_name_by_ipv6(addrs.front());
-      CHECK_FALSE(iface.empty());
-    }
-  }
-
-  TEST_CASE("get_interface_name_by_ipv6 with bogus address returns empty") {
-    CHECK(Utils::get_interface_name_by_ipv6("2001:db8::ffff").empty());
-  }
-
-  TEST_CASE("get_dds_default_address respects max_count") {
+  TEST_CASE("DDS locator count includes loopback and each request honors its availability filter") {
     CHECK(Utils::get_dds_default_address(false, 0).empty());
     CHECK(Utils::get_dds_default_address(true, -1).empty());
 
-    static constexpr int kMax = 3;
-    std::vector<std::string> addrs = Utils::get_dds_default_address(false, kMax);
-
-    CHECK(addrs.size() <= static_cast<size_t>(kMax));
-  }
-
-  TEST_CASE("DDS locator count includes loopback and each request honors its availability filter") {
     for (const bool filter_available : {false, true, false}) {
       const auto available = Utils::get_all_ipv4_address(filter_available);
-      for (const int limit : {1, 2}) {
+      for (const int limit : {1, 2, 10}) {
         const auto addresses = Utils::get_dds_default_address(filter_available, limit);
         CHECK(addresses.size() <= static_cast<size_t>(limit));
         for (const auto& address : addresses) {
           CHECK(std::find(available.begin(), available.end(), address) != available.end());
+          CHECK_NE(address.find('.'), std::string::npos);
         }
 
         if (std::find(available.begin(), available.end(), "127.0.0.1") != available.end()) {
@@ -748,41 +586,12 @@ TEST_SUITE("base-Utils") {
     }
   }
 
-  TEST_CASE("get_dds_default_address entries are non-empty dotted-decimal") {
-    std::vector<std::string> addrs = Utils::get_dds_default_address();
-
-    for (const auto& a : addrs) {
-      CHECK_FALSE(a.empty());
-      CHECK(a.find('.') != std::string::npos);
-    }
-  }
-
-  TEST_CASE("get_dds_default_address with filter available does not crash") {
-    auto addrs = Utils::get_dds_default_address(true, 10);
-
-    for (const auto& a : addrs) {
-      CHECK_FALSE(a.empty());
-      CHECK(a.find('.') != std::string::npos);
-    }
-  }
-
-  TEST_CASE("get_native_thread_id returns a value greater than zero") {
-    uint64_t tid = Utils::get_native_thread_id();
-
-    CHECK(tid > 0);
-  }
-
   TEST_CASE("is_terminating is false during normal execution") { CHECK_FALSE(Utils::is_terminating()); }
 
-  TEST_CASE("get_native_thread_id is consistent on the same thread") {
-    uint64_t t1 = Utils::get_native_thread_id();
-    uint64_t t2 = Utils::get_native_thread_id();
-
-    CHECK(t1 == t2);
-  }
-
-  TEST_CASE("get_native_thread_id differs between threads") {
-    uint64_t main_tid = Utils::get_native_thread_id();
+  TEST_CASE("native thread ids are stable within a thread and distinct across threads") {
+    const auto main_tid = Utils::get_native_thread_id();
+    CHECK_GT(main_tid, 0U);
+    CHECK_EQ(main_tid, Utils::get_native_thread_id());
     uint64_t other_tid = 0;
 
     std::thread t([&other_tid] { other_tid = Utils::get_native_thread_id(); });
@@ -791,57 +600,19 @@ TEST_SUITE("base-Utils") {
     CHECK(main_tid != other_tid);
   }
 
-  TEST_CASE("yield_cpu can be called repeatedly without crashing") {
-    for (int i = 0; i < 100; ++i) {
-      Utils::yield_cpu();
-    }
+  TEST_CASE("console utilities support non-interactive use") {
+    Utils::set_console_utf8_output();
+    (void)Utils::get_terminal_size();
   }
 
-  TEST_CASE("set_console_utf8_output does not crash") { Utils::set_console_utf8_output(); }
+  TEST_CASE("thread settings support the caller and a live worker") {
+    (void)Utils::set_thread_name("test_worker");
+    (void)Utils::set_thread_name("");
+    (void)Utils::set_thread_name(std::string(64, 'a'));
+    (void)Utils::set_thread_priority(0, 0);
+    (void)Utils::set_thread_priority(0);
+    Utils::yield_cpu();
 
-  TEST_CASE("get_terminal_size does not crash") {
-    auto [cols, rows] = Utils::get_terminal_size();
-    (void)cols;
-    (void)rows;
-  }
-
-  TEST_CASE("set_thread_name on the calling thread does not crash") {
-    bool ok = Utils::set_thread_name("test_worker");
-    (void)ok;
-  }
-
-  TEST_CASE("set_thread_name with empty string does not crash") {
-    bool ok = Utils::set_thread_name("");
-    (void)ok;
-  }
-
-  TEST_CASE("set_thread_name with long string does not crash") {
-    std::string long_name(64, 'a');
-    bool ok = Utils::set_thread_name(long_name);
-    (void)ok;
-  }
-
-  TEST_CASE("set_thread_name with explicit thread object does not crash") {
-    bool done = false;
-    std::thread t([&done]() { done = true; });
-
-    Utils::set_thread_name("named_thr", &t);
-    t.join();
-
-    CHECK(done);
-  }
-
-  TEST_CASE("set_thread_priority with sched_other policy does not crash") {
-    bool ok = Utils::set_thread_priority(0, 0);
-    (void)ok;
-  }
-
-  TEST_CASE("set_thread_priority with default policy does not crash") {
-    bool ok = Utils::set_thread_priority(0);
-    (void)ok;
-  }
-
-  TEST_CASE("set_thread_priority with explicit thread object does not crash") {
     std::atomic_bool keep_running{true};
     std::thread worker([&keep_running]() {
       while (keep_running.load(std::memory_order_acquire)) {
@@ -849,6 +620,7 @@ TEST_SUITE("base-Utils") {
       }
     });
 
+    (void)Utils::set_thread_name("named_thr", &worker);
     bool ok = Utils::set_thread_priority(0, 0, &worker);
 #ifdef _WIN32
     CHECK(ok);
@@ -893,19 +665,11 @@ TEST_SUITE("base-Utils") {
     worker.join();
   }
 
-  TEST_CASE("is_process_running returns false for nonexistent process") {
-    bool running = Utils::is_process_running("__vlink_fake_process_xyz__");
-
-    CHECK_FALSE(running);
+  TEST_CASE("is_process_running rejects missing or empty names") {
+    CHECK_FALSE(Utils::is_process_running("__vlink_fake_process_xyz__"));
+    CHECK_FALSE(Utils::is_process_running("__vlink_fake_process_._xyz__"));
+    CHECK_FALSE(Utils::is_process_running(""));
   }
-
-  TEST_CASE("is_process_running returns false for name with dot as literal") {
-    bool running = Utils::is_process_running("__vlink_fake_process_._xyz__");
-
-    CHECK_FALSE(running);
-  }
-
-  TEST_CASE("is_process_running returns false for empty name") { CHECK_FALSE(Utils::is_process_running("")); }
 
   TEST_CASE("is_process_running does not execute shell metacharacters") {
     const ScopedUtilsTempPath marker("vlink_is_process_shell_injection_marker");
@@ -915,49 +679,18 @@ TEST_SUITE("base-Utils") {
     CHECK_FALSE(std::filesystem::exists(marker.path()));
   }
 
-  TEST_CASE("is_process_running for the current executable does not crash") {
-    std::string app_name = Utils::get_app_name();
-
-    if (!app_name.empty()) {
-      CHECK_NOTHROW((void)Utils::is_process_running(app_name));
-    }
+  TEST_CASE("timezone offset is stable and within the supported range") {
+    const auto diff = Utils::get_timezone_diff();
+    CHECK_GE(diff, -720);
+    CHECK_LE(diff, 840);
+    CHECK_EQ(diff, Utils::get_timezone_diff());
   }
 
-  TEST_CASE("get_timezone_diff is within plausible range") {
-    int32_t diff = Utils::get_timezone_diff();
-
-    CHECK(diff >= -720);
-    CHECK(diff <= 840);
-  }
-
-  TEST_CASE("get_timezone_diff is consistent across calls") {
-    int32_t d1 = Utils::get_timezone_diff();
-    int32_t d2 = Utils::get_timezone_diff();
-
-    CHECK(d1 == d2);
-  }
-
-  TEST_CASE("get_machine_id is consistent across calls") {
-    std::string id1 = Utils::get_machine_id();
-    std::string id2 = Utils::get_machine_id();
-
-    CHECK(id1 == id2);
-  }
-
-  TEST_CASE("get_cpu_usage returns a non-negative value") {
-    double cpu = Utils::get_cpu_usage();
-
-    CHECK(cpu >= 0.0);
-  }
-
-  TEST_CASE("get_cpu_usage can be called multiple times without crashing") {
-    double cpu1 = Utils::get_cpu_usage();
-    double cpu2 = Utils::get_cpu_usage();
-    (void)cpu1;
-    (void)cpu2;
-  }
+  TEST_CASE("get_machine_id is consistent across calls") { CHECK_EQ(Utils::get_machine_id(), Utils::get_machine_id()); }
 
   TEST_CASE("get_cpu_usage remains bounded during concurrent sampling") {
+    CHECK_GE(Utils::get_cpu_usage(), 0.0);
+
     std::atomic<bool> valid{true};
     std::vector<std::thread> workers;
 
@@ -980,16 +713,10 @@ TEST_SUITE("base-Utils") {
     CHECK(valid.load(std::memory_order_relaxed));
   }
 
-  TEST_CASE("get_memory_usage returns a non-negative value") {
-    double mem = Utils::get_memory_usage();
-
-    CHECK(mem >= 0.0);
-  }
-
-  TEST_CASE("get_memory_usage is below 100 percent under normal conditions") {
-    double mem = Utils::get_memory_usage();
-
-    CHECK(mem < 100.0);
+  TEST_CASE("memory usage is a percentage") {
+    const auto mem = Utils::get_memory_usage();
+    CHECK_GE(mem, 0.0);
+    CHECK_LT(mem, 100.0);
   }
 
 #if defined(__linux__)
@@ -1033,11 +760,6 @@ TEST_SUITE("base-Utils") {
 #endif
   }
 
-  TEST_CASE("check_singleton accepts a unique program name") {
-    const std::string name = "vlink_utils_singleton_" + Utils::get_pid_str();
-    CHECK(Utils::check_singleton(name));
-  }
-
   TEST_CASE("check_singleton rejects a duplicate program name in the same process") {
     const std::string name = "vlink_utils_singleton_dup_" + Utils::get_pid_str();
     CHECK(Utils::check_singleton(name));
@@ -1046,24 +768,11 @@ TEST_SUITE("base-Utils") {
 
   TEST_CASE("check_singleton accepts the default program name") { CHECK(Utils::check_singleton()); }
 
-  TEST_CASE("wait_for_device returns true for a path that already exists") {
-    bool ok = Utils::wait_for_device(Utils::get_tmp_dir(), 200, 20);
-
-    CHECK(ok);
-  }
-
-  TEST_CASE("wait_for_device returns false for an empty path") { CHECK_FALSE(Utils::wait_for_device("", 0, 0)); }
-
-  TEST_CASE("wait_for_device returns false when path never appears") {
+  TEST_CASE("wait_for_device handles existing, empty and missing paths") {
     const ScopedUtilsTempPath missing("vlink_nonexistent_device");
-    bool ok = Utils::wait_for_device(missing.string(), 100, 20);
-
-    CHECK_FALSE(ok);
-  }
-
-  TEST_CASE("wait_for_device with negative poll interval still times out") {
-    const ScopedUtilsTempPath missing("vlink_nonexistent_device_negative_poll");
-
+    CHECK(Utils::wait_for_device(Utils::get_tmp_dir(), 200, 20));
+    CHECK_FALSE(Utils::wait_for_device("", 0, 0));
+    CHECK_FALSE(Utils::wait_for_device(missing.string(), 100, 20));
     CHECK_FALSE(Utils::wait_for_device(missing.string(), 0, -1));
   }
 

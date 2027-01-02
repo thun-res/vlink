@@ -55,34 +55,18 @@ struct SemGuard {
 }  // namespace
 
 TEST_SUITE("base-SysSemaphore") {
-  TEST_CASE("default constructed is not attached and count is zero") {
+  TEST_CASE("unattached semaphore operations leave the count at zero") {
+    CHECK_EQ(SysSemaphore::kInfinite, -1);
     SysSemaphore sem;
-
     CHECK_FALSE(sem.is_attached());
     CHECK_EQ(sem.get_count(), 0u);
-  }
-
-  TEST_CASE("kInfinite sentinel equals -1") { CHECK_EQ(SysSemaphore::kInfinite, -1); }
-
-  TEST_CASE("detach when not attached returns false") {
-    SysSemaphore sem;
-
     CHECK_FALSE(sem.detach(true));
     CHECK_FALSE(sem.detach(false));
-  }
-
-  TEST_CASE("get_count returns zero before attach") {
-    SysSemaphore sem(5);
-
-    CHECK_EQ(sem.get_count(), 0u);
-  }
-
-  TEST_CASE("acquire and release before attach are safe no-ops") {
-    SysSemaphore sem(0);
-
-    CHECK_FALSE(sem.is_attached());
     CHECK_FALSE(sem.acquire(1, 100));
     sem.release(1);
+    CHECK_EQ(sem.get_count(), 0u);
+    SysSemaphore configured(5);
+    CHECK_EQ(configured.get_count(), 0u);
   }
 
 #ifdef __ANDROID__
@@ -93,35 +77,15 @@ TEST_SUITE("base-SysSemaphore") {
     CHECK_EQ(sem.get_count(), 0u);
   }
 #else
-  TEST_CASE("attach creates semaphore and is_attached becomes true") {
-    const std::string name = make_sem_name("attach");
-    SysSemaphore sem(0);
-    SemGuard guard{sem};
-
-    CHECK(sem.attach(name));
-    CHECK(sem.is_attached());
-  }
-
-  TEST_CASE("detach after attach succeeds and is_attached becomes false") {
-    const std::string name = make_sem_name("detach");
-    SysSemaphore sem(0);
-
-    REQUIRE(sem.attach(name));
-
-    bool ok = sem.detach(true);
-
-    CHECK(ok);
-    CHECK_FALSE(sem.is_attached());
-  }
-
-  TEST_CASE("initial count is reflected after attach") {
-    const std::string name = make_sem_name("init_cnt");
+  TEST_CASE("attach initializes the count and detach releases the handle") {
     SysSemaphore sem(2);
-    SemGuard guard{sem};
-
-    REQUIRE(sem.attach(name));
-
+    REQUIRE(sem.attach(make_sem_name("init_cnt")));
+    CHECK(sem.is_attached());
     CHECK_EQ(sem.get_count(), 2u);
+    sem.release(0);
+    CHECK_EQ(sem.get_count(), 2u);
+    CHECK(sem.detach(true));
+    CHECK_FALSE(sem.is_attached());
   }
 
   TEST_CASE("release increments count and acquire with zero timeout succeeds") {
@@ -136,15 +100,6 @@ TEST_SUITE("base-SysSemaphore") {
     sem.release(1);
 
     CHECK(sem.acquire(1, 0));
-  }
-
-  TEST_CASE("release multiple permits at once and acquire individually") {
-    const std::string name = make_sem_name("rel_multi");
-    SysSemaphore sem(0);
-    SemGuard guard{sem};
-
-    REQUIRE(sem.attach(name));
-
     sem.release(3);
     CHECK_EQ(sem.get_count(), 3u);
 
@@ -152,6 +107,10 @@ TEST_SUITE("base-SysSemaphore") {
     CHECK(sem.acquire(1, 0));
     CHECK(sem.acquire(1, 0));
     CHECK_FALSE(sem.acquire(1, 0));
+
+    sem.release(3);
+    CHECK(sem.acquire(3, 500));
+    CHECK_EQ(sem.get_count(), 0u);
   }
 
   TEST_CASE("acquire times out when count stays zero") {
@@ -204,33 +163,6 @@ TEST_SUITE("base-SysSemaphore") {
 
     CHECK_FALSE(sem.acquire(2, 50));
     CHECK_EQ(sem.get_count(), 1u);
-  }
-
-  TEST_CASE("acquire n permits at once succeeds when count is sufficient") {
-    const std::string name = make_sem_name("multi_acq");
-    SysSemaphore sem(0);
-    SemGuard guard{sem};
-
-    REQUIRE(sem.attach(name));
-    sem.release(3);
-
-    bool ok = sem.acquire(3, 500);
-
-    CHECK(ok);
-    CHECK_EQ(sem.get_count(), 0u);
-  }
-
-  TEST_CASE("release zero does not change count") {
-    const std::string name = make_sem_name("rel_zero");
-    SysSemaphore sem(2);
-    SemGuard guard{sem};
-
-    REQUIRE(sem.attach(name));
-    CHECK_EQ(sem.get_count(), 2u);
-
-    sem.release(0);
-
-    CHECK_EQ(sem.get_count(), 2u);
   }
 
   TEST_CASE("detach force=false closes handle but leaves semaphore in namespace") {

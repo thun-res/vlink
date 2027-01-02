@@ -74,85 +74,39 @@ TEST_SUITE("base-Macros") {
     CHECK_FALSE(std::is_move_constructible_v<NoCopyClass>);
   }
 
-  TEST_CASE("VLINK_SINGLETON_DECLARE get() returns the same address each time") {
-    MySingleton& a = MySingleton::get();
-    MySingleton& b = MySingleton::get();
-    CHECK_EQ(&a, &b);
-  }
-
-  TEST_CASE("singleton value is mutable via the stable reference") {
-    MySingleton& s = MySingleton::get();
+  TEST_CASE("VLINK_SINGLETON_DECLARE exposes one mutable non-copyable instance") {
+    auto& s = MySingleton::get();
+    CHECK_EQ(&s, &MySingleton::get());
     s.value = 42;
     CHECK_EQ(MySingleton::get().value, 42);
     s.value = 0;
-  }
-
-  TEST_CASE("singleton is not copyable") {
     CHECK_FALSE(std::is_copy_constructible_v<MySingleton>);
     CHECK_FALSE(std::is_copy_assignable_v<MySingleton>);
   }
 
-  TEST_CASE("VLINK_MACRO_STRING_IFY stringifies token literally") {
-    const char* s = VLINK_MACRO_STRING_IFY(hello);
-    CHECK_EQ(std::string(s), "hello");
-  }
-
-  TEST_CASE("VLINK_MACRO_STRING_GET expands macro before stringifying") {
-    const char* s = VLINK_MACRO_STRING_GET(MY_TEST_TOKEN);
-    CHECK_EQ(std::string(s), "hello");
-  }
-
-  TEST_CASE("VLINK_MACRO_STRING_GET with numeric macro") {
-    const char* s = VLINK_MACRO_STRING_GET(MY_NUM_TOKEN);
-    CHECK_EQ(std::string(s), "12345");
-  }
-
-  TEST_CASE("VLIKELY preserves truthiness of true expression") {
-    bool val = true;
-    bool branch_taken = false;
-
-    if VLIKELY (val) {
-      branch_taken = true;
-    }
-
-    CHECK(branch_taken);
-  }
-
-  TEST_CASE("VLIKELY preserves truthiness of false expression") {
-    bool val = false;
-    bool branch_taken = false;
-
-    if VLIKELY (val) {
-      branch_taken = true;
-    }
-
-    CHECK_FALSE(branch_taken);
-  }
-
-  TEST_CASE("VUNLIKELY preserves truthiness of true expression") {
-    bool val = true;
-    bool branch_taken = false;
-
-    if VUNLIKELY (val) {
-      branch_taken = true;
-    }
-
-    CHECK(branch_taken);
-  }
-
-  TEST_CASE("VUNLIKELY preserves truthiness of false expression") {
-    bool val = false;
-    bool branch_taken = false;
-
-    if VUNLIKELY (val) {
-      branch_taken = true;
-    }
-
-    CHECK_FALSE(branch_taken);
-  }
-
-  TEST_CASE("VLINK_ASSERT_CONSTANT on string literal compiles without error") {
+  TEST_CASE("string macros handle literals, expansion and numeric tokens") {
     VLINK_ASSERT_CONSTANT("constant string");
+    CHECK_EQ(std::string(VLINK_MACRO_STRING_IFY(hello)), "hello");
+    CHECK_EQ(std::string(VLINK_MACRO_STRING_GET(MY_TEST_TOKEN)), "hello");
+    CHECK_EQ(std::string(VLINK_MACRO_STRING_GET(MY_NUM_TOKEN)), "12345");
+  }
+
+  TEST_CASE("branch hints preserve both truth values") {
+    for (bool value : {false, true}) {
+      bool likely_taken = false;
+      bool unlikely_taken = false;
+
+      if VLIKELY (value) {
+        likely_taken = true;
+      }
+
+      if VUNLIKELY (value) {
+        unlikely_taken = true;
+      }
+
+      CHECK_EQ(likely_taken, value);
+      CHECK_EQ(unlikely_taken, value);
+    }
   }
 
   TEST_CASE("VLINK_SINGLETON_CHECK throws on the second instantiation") {

@@ -37,86 +37,31 @@
 #include "./base/message_loop.h"
 
 TEST_SUITE("base-Schedule") {
-  TEST_CASE("Config default constructor sets all fields to zero") {
-    Schedule::Config cfg;
-    CHECK_EQ(cfg.delay_ms, 0u);
-    CHECK_EQ(cfg.priority, 0u);
-    CHECK_EQ(cfg.schedule_timeout_ms, 0u);
-    CHECK_EQ(cfg.execution_timeout_ms, 0u);
+  TEST_CASE("Config preserves supplied values and defaults omitted fields to zero") {
+    auto check = [](const Schedule::Config& cfg, uint32_t delay, uint16_t priority, uint32_t schedule,
+                    uint32_t execution) {
+      CHECK_EQ(cfg.delay_ms, delay);
+      CHECK_EQ(cfg.priority, priority);
+      CHECK_EQ(cfg.schedule_timeout_ms, schedule);
+      CHECK_EQ(cfg.execution_timeout_ms, execution);
+    };
+
+    check(Schedule::Config{}, 0, 0, 0, 0);
+    check(Schedule::Config{50}, 50, 0, 0, 0);
+    check(Schedule::Config{10, 5}, 10, 5, 0, 0);
+    check(Schedule::Config{100, 50, 200, 300}, 100, 50, 200, 300);
   }
 
-  TEST_CASE("Config explicit constructor sets all fields") {
-    Schedule::Config cfg(100, 50, 200, 300);
-    CHECK_EQ(cfg.delay_ms, 100u);
-    CHECK_EQ(cfg.priority, 50u);
-    CHECK_EQ(cfg.schedule_timeout_ms, 200u);
-    CHECK_EQ(cfg.execution_timeout_ms, 300u);
-  }
-
-  TEST_CASE("Config explicit constructor with only delay defaults others to zero") {
-    Schedule::Config cfg(50);
-    CHECK_EQ(cfg.delay_ms, 50u);
-    CHECK_EQ(cfg.priority, 0u);
-    CHECK_EQ(cfg.schedule_timeout_ms, 0u);
-    CHECK_EQ(cfg.execution_timeout_ms, 0u);
-  }
-
-  TEST_CASE("Config explicit constructor with delay and priority") {
-    Schedule::Config cfg(10, 5);
-    CHECK_EQ(cfg.delay_ms, 10u);
-    CHECK_EQ(cfg.priority, 5u);
-    CHECK_EQ(cfg.schedule_timeout_ms, 0u);
-    CHECK_EQ(cfg.execution_timeout_ms, 0u);
-  }
-
-  TEST_CASE("Status default construction is valid") {
-    Schedule::Status s;
-    CHECK(s.is_valid());
-  }
-
-  TEST_CASE("Status set_valid and is_valid are consistent") {
-    Schedule::Status s;
-    s.set_valid(true);
-    CHECK(s.is_valid());
-
-    s.set_valid(false);
-    CHECK_FALSE(s.is_valid());
-  }
-
-  TEST_CASE("Status is move constructible") {
-    Schedule::Status s;
-    s.set_valid(true);
-    Schedule::Status s2(std::move(s));
-    CHECK(s2.is_valid());
-  }
-
-  TEST_CASE("Status is move assignable") {
-    Schedule::Status s;
-    s.set_valid(true);
-    Schedule::Status s2;
-    s2 = std::move(s);
-    CHECK(s2.is_valid());
-  }
-
-  TEST_CASE("Status on_schedule_timeout chaining returns self reference") {
-    Schedule::Callback wrapper;
-    auto status = Schedule::process(Schedule::Config{}, []() {}, wrapper);
-    auto& ref = status.on_schedule_timeout([]() {});
-    CHECK_EQ(&ref, &status);
-  }
-
-  TEST_CASE("Status on_execution_timeout chaining returns self reference") {
-    Schedule::Callback wrapper;
-    auto status = Schedule::process(Schedule::Config{}, []() {}, wrapper);
-    auto& ref = status.on_execution_timeout([]() {});
-    CHECK_EQ(&ref, &status);
-  }
-
-  TEST_CASE("Status on_catch chaining returns self reference") {
-    Schedule::Callback wrapper;
-    auto status = Schedule::process(Schedule::Config{}, []() {}, wrapper);
-    auto& ref = status.on_catch([](std::exception&) {});
-    CHECK_EQ(&ref, &status);
+  TEST_CASE("Status validity survives moves") {
+    Schedule::Status status;
+    CHECK(status.is_valid());
+    status.set_valid(false);
+    CHECK_FALSE(status.is_valid());
+    status.set_valid(true);
+    Schedule::Status moved(std::move(status));
+    CHECK(moved.is_valid());
+    status = std::move(moved);
+    CHECK(status.is_valid());
   }
 
   TEST_CASE("process with void callback wrapper fires the callback") {
@@ -125,6 +70,9 @@ TEST_SUITE("base-Schedule") {
     auto status = Schedule::process(Schedule::Config{0, 0, 60000}, [&ran]() { ran.store(true); }, wrapper);
 
     CHECK(status.is_valid());
+    CHECK_EQ(&status.on_schedule_timeout([]() {}), &status);
+    CHECK_EQ(&status.on_execution_timeout([]() {}), &status);
+    CHECK_EQ(&status.on_catch([](std::exception&) {}), &status);
     REQUIRE(wrapper != nullptr);
 
     wrapper();
@@ -143,51 +91,23 @@ TEST_SUITE("base-Schedule") {
     CHECK_EQ(count.load(), 11);
   }
 
-  TEST_CASE("process_with_ret on_then fires when callback returns true") {
-    std::atomic<bool> then_ran{false};
-    std::atomic<bool> else_ran{false};
-    Schedule::Callback wrapper;
-    auto ret_status = Schedule::process_with_ret(Schedule::Config{}, []() -> bool { return true; }, wrapper);
-
-    ret_status
-        .on_then([&then_ran]() -> bool {
-          then_ran.store(true);
-          return true;
-        })
-        .on_else([&else_ran]() { else_ran.store(true); });
-
-    REQUIRE(wrapper != nullptr);
-    wrapper();
-
-    CHECK(then_ran.load());
-    CHECK_FALSE(else_ran.load());
-  }
-
-  TEST_CASE("process_with_ret on_else fires when callback returns false") {
-    std::atomic<bool> then_ran{false};
-    std::atomic<bool> else_ran{false};
-    Schedule::Callback wrapper;
-    auto ret_status = Schedule::process_with_ret(Schedule::Config{}, []() -> bool { return false; }, wrapper);
-
-    ret_status
-        .on_then([&then_ran]() -> bool {
-          then_ran.store(true);
-          return true;
-        })
-        .on_else([&else_ran]() { else_ran.store(true); });
-
-    REQUIRE(wrapper != nullptr);
-    wrapper();
-
-    CHECK_FALSE(then_ran.load());
-    CHECK(else_ran.load());
-  }
-
-  TEST_CASE("RetStatus on_then chaining returns RetStatus reference") {
-    Schedule::Callback wrapper;
-    auto ret_status = Schedule::process_with_ret(Schedule::Config{}, []() -> bool { return true; }, wrapper);
-    auto& ref = ret_status.on_then([]() -> bool { return true; });
-    CHECK_EQ(&ref, &ret_status);
+  TEST_CASE("process_with_ret selects the matching continuation") {
+    for (bool result : {false, true}) {
+      bool then_ran = false;
+      bool else_ran = false;
+      Schedule::Callback wrapper;
+      auto status = Schedule::process_with_ret({}, [result] { return result; }, wrapper);
+      auto& next = status.on_then([&then_ran] {
+        then_ran = true;
+        return true;
+      });
+      CHECK_EQ(&next, &status);
+      next.on_else([&else_ran] { else_ran = true; });
+      REQUIRE(wrapper != nullptr);
+      wrapper();
+      CHECK_EQ(then_ran, result);
+      CHECK_NE(else_ran, result);
+    }
   }
 
   TEST_CASE("chained on_then stops when one callback returns false") {
@@ -255,20 +175,6 @@ TEST_SUITE("base-Schedule") {
     CHECK_FALSE(else_ran.load());
   }
 
-  TEST_CASE("exec_task void callback runs and status is valid") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> ran{false};
-    auto status = loop.exec_task(Schedule::Config{}, [&ran]() { ran.store(true); });
-    CHECK(status.dispatch());
-    loop.wait_for_idle();
-    CHECK(ran.load());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("schedule timeout starts when a stored status is dispatched") {
     MessageLoop loop;
     loop.async_run();
@@ -311,19 +217,6 @@ TEST_SUITE("base-Schedule") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("delay_ms zero posts immediately") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> ran{false};
-    loop.exec_task(Schedule::Config{0}, [&ran]() { ran.store(true); });
-    loop.wait_for_idle();
-    CHECK(ran.load());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("multiple exec_task void callbacks all run") {
     MessageLoop loop;
     loop.async_run();
@@ -353,18 +246,18 @@ TEST_SUITE("base-Schedule") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("on_execution_timeout does not fire when task is fast") {
+  TEST_CASE("a prompt task completes without timeouts or exceptions") {
     MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> timeout_fired{false};
-    loop.exec_task(Schedule::Config{0, 0, 0, 200}, []() {}).on_execution_timeout([&timeout_fired]() {
-      timeout_fired.store(true);
-    });
-    loop.wait_for_idle();
-    std::this_thread::sleep_for(50ms);
-    CHECK_FALSE(timeout_fired.load());
-
+    REQUIRE(loop.async_run());
+    std::atomic<bool> ran{false};
+    auto status =
+        loop.exec_task(Schedule::Config{0, 0, 200, 200}, [&ran] { ran.store(true, std::memory_order_release); });
+    status.on_execution_timeout([] { FAIL_CHECK("unexpected execution timeout"); })
+        .on_schedule_timeout([] { FAIL_CHECK("unexpected schedule timeout"); })
+        .on_catch([](std::exception&) { FAIL_CHECK("unexpected exception"); });
+    CHECK(status.dispatch());
+    CHECK(loop.wait_for_idle());
+    CHECK(ran.load(std::memory_order_acquire));
     loop.quit();
     loop.wait_for_quit();
   }
@@ -398,22 +291,6 @@ TEST_SUITE("base-Schedule") {
     loop.wait_for_quit();
   }
 
-  TEST_CASE("on_schedule_timeout does not fire when task starts promptly") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> sched_timeout{false};
-    loop.exec_task(Schedule::Config{0, 0, 200, 0}, []() {}).on_schedule_timeout([&sched_timeout]() {
-      sched_timeout.store(true);
-    });
-    loop.wait_for_idle();
-    std::this_thread::sleep_for(50ms);
-    CHECK_FALSE(sched_timeout.load());
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
   TEST_CASE("on_catch fires when void callback throws std::exception") {
     MessageLoop loop;
     loop.async_run();
@@ -434,20 +311,6 @@ TEST_SUITE("base-Schedule") {
       std::lock_guard lk(msg_mtx);
       CHECK_EQ(caught_msg, "test error");
     }
-
-    loop.quit();
-    loop.wait_for_quit();
-  }
-
-  TEST_CASE("on_catch does not fire when no exception is thrown") {
-    MessageLoop loop;
-    loop.async_run();
-
-    std::atomic<bool> caught{false};
-    loop.exec_task(Schedule::Config{}, []() {}).on_catch([&caught](std::exception&) { caught.store(true); });
-    loop.wait_for_idle();
-    std::this_thread::sleep_for(50ms);
-    CHECK_FALSE(caught.load());
 
     loop.quit();
     loop.wait_for_quit();

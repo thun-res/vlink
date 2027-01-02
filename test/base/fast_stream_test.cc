@@ -35,24 +35,25 @@
 #include "../common_test.h"
 
 TEST_SUITE("base-FastStream") {
-  TEST_CASE("default construction yields empty buffer") {
+  TEST_CASE("take_view preserves content and reset keeps capacity for reuse") {
     FastStream s;
 
     CHECK_EQ(s.size(), 0u);
     CHECK(s.capacity() >= 256u);
     CHECK(s.take_view().empty());
-  }
 
-  TEST_CASE("operator<< accumulates string literals") {
-    FastStream s;
     s << "hello" << " " << "world";
 
     CHECK_EQ(s.take_view(), "hello world");
     CHECK_EQ(s.size(), 11u);
-  }
+    const auto cap = s.capacity();
+    CHECK_EQ(s.take_view(), "hello world");
+    s.reset();
 
-  TEST_CASE("operator<< formats integers") {
-    FastStream s;
+    CHECK_EQ(s.size(), 0u);
+    CHECK_EQ(s.capacity(), cap);
+    CHECK(s.take_view().empty());
+
     s << 42 << " " << -7;
 
     CHECK_EQ(s.take_view(), "42 -7");
@@ -86,143 +87,38 @@ TEST_SUITE("base-FastStream") {
     CHECK_EQ(s.take_view(), "255/false");
   }
 
-  TEST_CASE("operator<< formats floating point via stream locale") {
+  TEST_CASE("operator<< honors numeric and stream manipulators") {
     FastStream s;
-    s << 3.14;
-
-    CHECK_FALSE(s.take_view().empty());
-    CHECK(s.take_view().find("3.14") != std::string_view::npos);
+    s << 3.14 << "/" << true << "/" << false << "/" << std::hex << 255;
+    s << "/" << std::boolalpha << true << "/" << false;
+    s << "/" << std::dec << std::setw(5) << std::setfill('0') << 42 << std::endl;
+    CHECK_EQ(s.take_view(), "3.14/1/0/ff/true/false/00042\n");
   }
 
-  TEST_CASE("operator<< respects std::hex manipulator") {
+  TEST_CASE("append_to preserves existing content across resets") {
     FastStream s;
-    s << std::hex << 255;
-
-    CHECK_EQ(s.take_view(), "ff");
-  }
-
-  TEST_CASE("operator<< respects std::boolalpha") {
-    FastStream s;
-    s << std::boolalpha << true << "/" << false;
-
-    CHECK_EQ(s.take_view(), "true/false");
-  }
-
-  TEST_CASE("operator<< respects std::setw and std::setfill") {
-    FastStream s;
-    s << std::setw(5) << std::setfill('0') << 42;
-
-    CHECK_EQ(s.take_view(), "00042");
-  }
-
-  TEST_CASE("bool without boolalpha formats as 1 and 0") {
-    FastStream s;
-    s << true << "/" << false;
-
-    CHECK_EQ(s.take_view(), "1/0");
-  }
-
-  TEST_CASE("take_view returns buffer content without resetting") {
-    FastStream s;
-    s << "vlink";
-
-    std::string_view v1 = s.take_view();
-    std::string_view v2 = s.take_view();
-
-    CHECK_EQ(v1, "vlink");
-    CHECK_EQ(v2, "vlink");
-    CHECK_EQ(s.size(), 5u);
-  }
-
-  TEST_CASE("reset clears size and retains capacity") {
-    FastStream s;
-    s << "some content";
-    size_t cap = s.capacity();
-
-    s.reset();
-
-    CHECK_EQ(s.size(), 0u);
-    CHECK_EQ(s.capacity(), cap);
-    CHECK(s.take_view().empty());
-  }
-
-  TEST_CASE("reset allows writing fresh content") {
-    FastStream s;
-    s << "first";
-    s.reset();
-    s << "second";
-
-    CHECK_EQ(s.take_view(), "second");
-  }
-
-  TEST_CASE("append_to adds buffer content to external string") {
-    FastStream s;
-    s << "appended";
     std::string target = "prefix-";
-
     s.append_to(target);
+    CHECK_EQ(target, "prefix-");
 
-    CHECK_EQ(target, "prefix-appended");
-    CHECK_EQ(s.size(), 8u);
+    for (const auto* part : {"part1", "part2"}) {
+      s << part;
+      s.append_to(target);
+      CHECK_EQ(s.size(), 5u);
+      s.reset();
+    }
+
+    CHECK_EQ(target, "prefix-part1part2");
   }
 
-  TEST_CASE("append_to on empty stream leaves target unchanged") {
-    FastStream s;
-    std::string target = "base";
-
-    s.append_to(target);
-
-    CHECK_EQ(target, "base");
-  }
-
-  TEST_CASE("append_to can be called multiple times to accumulate") {
-    FastStream s;
-    std::string result;
-
-    s << "part1";
-    s.append_to(result);
-    s.reset();
-
-    s << "part2";
-    s.append_to(result);
-
-    CHECK_EQ(result, "part1part2");
-  }
-
-  TEST_CASE("write_raw appends raw bytes bypassing ostream formatting") {
-    FastStream s;
-    s.write_raw("rawbytes", 8);
-
-    CHECK_EQ(s.take_view(), "rawbytes");
-    CHECK_EQ(s.size(), 8u);
-  }
-
-  TEST_CASE("write_raw with zero length is a no-op") {
+  TEST_CASE("write_raw interleaves with formatted output and ignores empty writes") {
     FastStream s;
     s << "before";
-    size_t sz = s.size();
-
     s.write_raw("ignored", 0);
-
-    CHECK_EQ(s.size(), sz);
-    CHECK_EQ(s.take_view(), "before");
-  }
-
-  TEST_CASE("write_raw can be interleaved with operator<<") {
-    FastStream s;
-    s << "A";
-    s.write_raw("B", 1);
-    s << "C";
-
-    CHECK_EQ(s.take_view(), "ABC");
-  }
-
-  TEST_CASE("size matches length of written content") {
-    FastStream s;
-    std::string content = "measure me";
-    s << content;
-
-    CHECK_EQ(s.size(), content.size());
+    CHECK_EQ(s.size(), 6u);
+    s.write_raw("rawbytes", 8);
+    s << "after";
+    CHECK_EQ(s.take_view(), "beforerawbytesafter");
   }
 
   TEST_CASE("buffer grows beyond 256 for large content") {
@@ -263,25 +159,6 @@ TEST_SUITE("base-FastStream") {
 
     s << "d";
     CHECK_EQ(s.take_view(), "abcd");
-  }
-
-  TEST_CASE("consecutive resets and writes are correct") {
-    FastStream s;
-
-    for (int i = 0; i < 5; ++i) {
-      s << "iter" << i;
-      CHECK_FALSE(s.take_view().empty());
-      s.reset();
-    }
-
-    CHECK_EQ(s.size(), 0u);
-  }
-
-  TEST_CASE("stream supports std::endl") {
-    FastStream s;
-    s << "line" << std::endl;
-
-    CHECK(s.size() >= 5u);
   }
 
   TEST_CASE("stream is not copyable") {

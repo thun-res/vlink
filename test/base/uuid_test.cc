@@ -67,104 +67,43 @@ TEST_SUITE("base-Uuid") {
     CHECK(id.is_nil());
     CHECK(id.to_string() == "00000000-0000-0000-0000-000000000000");
     CHECK(id.to_compact_string() == "00000000000000000000000000000000");
-  }
-
-  TEST_CASE("nil uuid reports ncs variant and no version") {
-    Uuid id;
-
     CHECK(id.variant() == Uuid::Variant::kNcs);
     CHECK(id.version() == Uuid::Version::kNone);
   }
 
-  TEST_CASE("constructs from std::array and preserves all bytes") {
-    Uuid id{kSampleBytes};
-
-    CHECK_FALSE(id.is_nil());
-    CHECK(id.bytes() == kSampleBytes);
-  }
-
-  TEST_CASE("constructs from raw c array and preserves all bytes") {
+  TEST_CASE("array, pointer and iterator constructors preserve the same bytes") {
     uint8_t raw[16] = {0x47, 0xac, 0x10, 0xb8, 0x58, 0xcc, 0x4a, 0x3c, 0x8c, 0x5b, 0x0e, 0x77, 0x88, 0x99, 0xaa, 0xbb};
-    Uuid id{raw};
+    const std::vector<uint8_t> bytes(kSampleBytes.begin(), kSampleBytes.end());
+    CHECK_EQ(Uuid{raw}, kSampleUuid);
+    CHECK_EQ(Uuid(std::begin(raw), std::end(raw)), kSampleUuid);
+    CHECK_EQ(Uuid(bytes.begin(), bytes.end()), kSampleUuid);
 
-    for (size_t i = 0; i < 16; ++i) {
-      CHECK(id.bytes()[i] == raw[i]);
+    for (size_t size : {8u, 32u}) {
+      std::vector<uint8_t> invalid(size, 0xff);
+      CHECK(Uuid(invalid.begin(), invalid.end()).is_nil());
     }
-  }
 
-  TEST_CASE("constructs from iterator range of exactly 16 bytes") {
-    std::vector<uint8_t> src(16, 0xa5);
-    Uuid id{src.begin(), src.end()};
-
-    for (size_t i = 0; i < 16; ++i) {
-      CHECK(id.bytes()[i] == 0xa5U);
-    }
-  }
-
-  TEST_CASE("iterator range with fewer than 16 bytes leaves nil state") {
-    std::vector<uint8_t> too_short(8, 0xff);
-    Uuid id{too_short.begin(), too_short.end()};
-
-    CHECK(id.is_nil());
-  }
-
-  TEST_CASE("iterator range with more than 16 bytes leaves nil state") {
-    std::vector<uint8_t> too_long(32, 0xff);
-    Uuid id{too_long.begin(), too_long.end()};
-
-    CHECK(id.is_nil());
-  }
-
-  TEST_CASE("iterator range accepts raw pointer pair") {
-    const uint8_t buffer[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-    Uuid id{std::begin(buffer), std::end(buffer)};
-
-    CHECK(id.bytes()[0] == 1U);
-    CHECK(id.bytes()[15] == 16U);
-  }
-
-  TEST_CASE("copy and move preserve the payload") {
-    std::array<uint8_t, 16> data{};
-    data[5] = 0xcd;
-    Uuid src{data};
-
-    Uuid copied = src;
+    Uuid src{kSampleBytes};
+    const Uuid copy = src;
     Uuid moved = std::move(src);
-
-    CHECK(copied.bytes()[5] == 0xcdU);
-    CHECK(moved.bytes()[5] == 0xcdU);
+    CHECK_EQ(copy.bytes(), kSampleBytes);
+    CHECK_EQ(moved.bytes(), kSampleBytes);
   }
 
   TEST_CASE("variant detection covers all four cases") {
     std::array<uint8_t, 16> data{};
 
-    SUBCASE("ncs variant for bit pattern 0xxx") {
-      for (uint8_t octet : {uint8_t{0x00}, uint8_t{0x40}, uint8_t{0x7f}}) {
+    auto check = [&data](uint8_t first, uint8_t last, Uuid::Variant expected) {
+      for (uint8_t octet : {first, last}) {
         data[8] = octet;
-        CHECK(Uuid{data}.variant() == Uuid::Variant::kNcs);
+        CHECK_EQ(Uuid{data}.variant(), expected);
       }
-    }
+    };
 
-    SUBCASE("rfc variant for bit pattern 10xx") {
-      for (uint8_t octet : {uint8_t{0x80}, uint8_t{0xbf}}) {
-        data[8] = octet;
-        CHECK(Uuid{data}.variant() == Uuid::Variant::kRfc);
-      }
-    }
-
-    SUBCASE("microsoft variant for bit pattern 110x") {
-      for (uint8_t octet : {uint8_t{0xc0}, uint8_t{0xdf}}) {
-        data[8] = octet;
-        CHECK(Uuid{data}.variant() == Uuid::Variant::kMicrosoft);
-      }
-    }
-
-    SUBCASE("reserved variant for bit pattern 111x") {
-      for (uint8_t octet : {uint8_t{0xe0}, uint8_t{0xff}}) {
-        data[8] = octet;
-        CHECK(Uuid{data}.variant() == Uuid::Variant::kReserved);
-      }
-    }
+    check(0x00, 0x7f, Uuid::Variant::kNcs);
+    check(0x80, 0xbf, Uuid::Variant::kRfc);
+    check(0xc0, 0xdf, Uuid::Variant::kMicrosoft);
+    check(0xe0, 0xff, Uuid::Variant::kReserved);
   }
 
   TEST_CASE("version detection covers all rfc version values") {
@@ -192,41 +131,13 @@ TEST_SUITE("base-Uuid") {
     CHECK(Uuid{data}.version() == Uuid::Version::kNone);
   }
 
-  TEST_CASE("to_string produces canonical 36-character hyphenated lowercase hex") {
-    Uuid id{kSampleBytes};
-    const auto str = id.to_string();
-
-    CHECK(str.size() == 36U);
-    CHECK(str == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
-    CHECK(str[8] == '-');
-    CHECK(str[13] == '-');
-    CHECK(str[18] == '-');
-    CHECK(str[23] == '-');
-  }
-
-  TEST_CASE("to_compact_string produces 32-character lowercase hex without hyphens") {
-    Uuid id{kSampleBytes};
-    const auto str = id.to_compact_string();
-
-    CHECK(str.size() == 32U);
-    CHECK(str == "47ac10b858cc4a3c8c5b0e778899aabb");
-    CHECK(str.find('-') == std::string::npos);
-  }
-
-  TEST_CASE("stream insertion matches to_string") {
-    Uuid id{kSampleBytes};
+  TEST_CASE("stream and compact output match the canonical payload") {
     std::ostringstream oss;
-    oss << id;
-
-    CHECK(oss.str() == id.to_string());
-  }
-
-  TEST_CASE("from_string round-trips canonical form") {
-    const std::string text = "47ac10b8-58cc-4a3c-8c5b-0e778899aabb";
-    auto parsed = Uuid::from_string(text);
-
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->to_string() == text);
+    oss << kSampleUuid;
+    CHECK_EQ(oss.str(), "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
+    CHECK_EQ(oss.str(), kSampleUuid.to_string());
+    CHECK_EQ(kSampleUuid.to_compact_string(), "47ac10b858cc4a3c8c5b0e778899aabb");
+    CHECK_EQ(Uuid::from_string(oss.str()).value(), kSampleUuid);
   }
 
   TEST_CASE("from_string normalises supported spellings of the same uuid") {
@@ -266,63 +177,27 @@ TEST_SUITE("base-Uuid") {
     CHECK(parsed->to_string() == "47ac10b8-58cc-4a3c-8c5b-0e778899aabb");
   }
 
-  TEST_CASE("equality and inequality operators") {
-    Uuid a;
-    Uuid b;
-    std::array<uint8_t, 16> data{};
-    data[0] = 1;
-    Uuid c{data};
-
-    CHECK(a == b);
-    CHECK_FALSE(a != b);
-    CHECK(a != c);
-    CHECK_FALSE(a == c);
-  }
-
-  TEST_CASE("less-than operator uses lexicographic byte order") {
-    std::array<uint8_t, 16> low{};
-    std::array<uint8_t, 16> high{};
-    high[0] = 1;
-
-    Uuid lo{low};
-    Uuid hi{high};
-
-    CHECK(lo < hi);
-    CHECK_FALSE(hi < lo);
-    CHECK_FALSE(lo < lo);
-  }
-
-  TEST_CASE("ordering compares from byte index zero first") {
+  TEST_CASE("UUID comparisons use lexicographic byte order") {
     std::array<uint8_t, 16> first{};
     std::array<uint8_t, 16> second{};
     first[15] = 0xff;
     second[0] = 0x01;
+    Uuid lo{first};
+    Uuid hi{second};
+    CHECK(lo == Uuid{first});
+    CHECK_FALSE(lo != Uuid{first});
+    CHECK(lo != hi);
+    CHECK_FALSE(lo == hi);
+    CHECK(lo < hi);
+    CHECK_FALSE(hi < lo);
+    CHECK_FALSE(lo < lo);
 
-    CHECK(Uuid{first} < Uuid{second});
-  }
-
-  TEST_CASE("swap exchanges payloads") {
-    std::array<uint8_t, 16> data{};
-    data[0] = 0x11;
-    Uuid a{data};
-    Uuid b;
-
-    a.swap(b);
-
-    CHECK(a.is_nil());
-    CHECK(b.bytes()[0] == 0x11U);
-  }
-
-  TEST_CASE("std::swap works on uuid") {
-    std::array<uint8_t, 16> data{};
-    data[0] = 0x77;
-    Uuid a{data};
-    Uuid b;
-
-    std::swap(a, b);
-
-    CHECK(a.is_nil());
-    CHECK(b.bytes()[0] == 0x77U);
+    lo.swap(hi);
+    CHECK_EQ(lo.bytes(), second);
+    CHECK_EQ(hi.bytes(), first);
+    std::swap(lo, hi);
+    CHECK_EQ(lo.bytes(), first);
+    CHECK_EQ(hi.bytes(), second);
   }
 
   TEST_CASE("generate_random is reproducible for a fixed seed and advances the engine") {

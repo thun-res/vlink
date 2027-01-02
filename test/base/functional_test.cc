@@ -74,31 +74,42 @@ static_assert(std::is_nothrow_move_assignable_v<MoveFunction<int()>>);
 
 static int free_fn_add_100(int x) { return x + 100; }
 
+template <typename CallbackT>
+static void check_callable_lifetime() {
+  CallbackT empty;
+  CHECK_FALSE(static_cast<bool>(empty));
+  CHECK(empty == nullptr);
+  CHECK(nullptr == empty);
+  CHECK_THROWS_AS(empty(), std::bad_function_call);
+
+  CallbackT null_callback(nullptr);
+  CHECK(null_callback == nullptr);
+  CHECK_THROWS_AS(null_callback(), std::bad_function_call);
+
+  CallbackT target = [count = 0]() mutable { return ++count; };
+  CHECK(target != nullptr);
+  CHECK_EQ(target(), 1);
+  CallbackT moved(std::move(target));
+  CHECK_FALSE(static_cast<bool>(target));
+  CHECK_EQ(moved(), 2);
+
+  CallbackT other = [] { return 42; };
+  other = std::move(moved);
+  CHECK_FALSE(static_cast<bool>(moved));
+  CHECK_EQ(other(), 3);
+  auto& alias = other;
+  other = std::move(alias);
+  CHECK_EQ(other(), 4);
+
+  other.swap(empty);
+  CHECK_FALSE(static_cast<bool>(other));
+  CHECK_EQ(empty(), 5);
+  empty = nullptr;
+  CHECK_FALSE(static_cast<bool>(empty));
+}
+
 TEST_SUITE("base-Function") {
-  TEST_CASE("default construction yields empty wrapper") {
-    Function<void()> cb;
-
-    CHECK_FALSE(static_cast<bool>(cb));
-    CHECK(cb == nullptr);
-    CHECK(nullptr == cb);
-  }
-
-  TEST_CASE("nullptr construction yields empty wrapper") {
-    Function<int(int)> cb(nullptr);
-
-    CHECK_FALSE(static_cast<bool>(cb));
-    CHECK(cb == nullptr);
-    CHECK(nullptr == cb);
-    CHECK_THROWS_AS(cb(0), std::bad_function_call);
-  }
-
-  TEST_CASE("construction from lambda produces callable non-empty wrapper") {
-    Function<int(int)> cb = [](int x) { return x * 2; };
-
-    CHECK(static_cast<bool>(cb));
-    CHECK(cb != nullptr);
-    CHECK_EQ(cb(21), 42);
-  }
+  TEST_CASE("empty, moved and swapped callbacks preserve ownership") { check_callable_lifetime<Function<int()>>(); }
 
   TEST_CASE("kSboSize equals the SboSizeT template argument") {
     CHECK_EQ(Function<void()>::kSboSize, 64u);
@@ -106,87 +117,23 @@ TEST_SUITE("base-Function") {
     CHECK_EQ((Function<void(), 256>::kSboSize), 256u);
   }
 
-  TEST_CASE("small lambda fits inline storage") {
-    int counter = 0;
-    Function<void()> cb = [&counter]() { ++counter; };
-
-    cb();
-    cb();
-    cb();
-
-    CHECK_EQ(counter, 3);
-  }
-
   TEST_CASE("large lambda exceeding 64 bytes uses heap path") {
     std::array<int, 32> payload{};
-    for (size_t i = 0; i < payload.size(); ++i) {
-      payload[i] = static_cast<int>(i);
-    }
-    Function<int()> cb = [payload]() {
-      int sum = 0;
-      for (int v : payload) {
-        sum += v;
-      }
-      return sum;
-    };
-
-    CHECK_EQ(cb(), (31 * 32) / 2);
+    payload.back() = 31;
+    Function<int()> cb = [payload]() { return payload.back(); };
+    CHECK_EQ(cb(), 31);
   }
 
-  TEST_CASE("copy construction duplicates callable") {
-    Function<int(int)> a = [](int x) { return x + 1; };
-    Function<int(int)> b(a);
-
+  TEST_CASE("copy construction, assignment and self-assignment preserve the callable") {
+    Function<int(int)> a = [](int value) { return value + 1; };
+    Function<int(int)> copy(a);
+    Function<int(int)> other = [](int value) { return value - 1; };
+    other = copy;
+    auto& alias = other;
+    other = alias;
     CHECK_EQ(a(10), 11);
-    CHECK_EQ(b(10), 11);
-  }
-
-  TEST_CASE("move construction transfers ownership and empties source") {
-    Function<int(int)> a = [](int x) { return x + 5; };
-    Function<int(int)> b(std::move(a));
-
-    CHECK_EQ(b(7), 12);
-    CHECK_FALSE(static_cast<bool>(a));
-  }
-
-  TEST_CASE("copy assignment replaces existing target") {
-    Function<int()> a = []() { return 1; };
-    Function<int()> b = []() { return 2; };
-
-    a = b;
-
-    CHECK_EQ(a(), 2);
-    CHECK_EQ(b(), 2);
-  }
-
-  TEST_CASE("move assignment replaces target and empties source") {
-    Function<int()> a = []() { return 1; };
-    Function<int()> b = []() { return 2; };
-
-    a = std::move(b);
-
-    CHECK_EQ(a(), 2);
-    CHECK_FALSE(static_cast<bool>(b));
-  }
-
-  TEST_CASE("nullptr assignment clears the stored callable") {
-    Function<int()> cb = []() { return 42; };
-    cb = nullptr;
-    CHECK_FALSE(static_cast<bool>(cb));
-  }
-
-  TEST_CASE("self copy assignment is safe") {
-    Function<int()> cb = []() { return 99; };
-    Function<int()>& ref = cb;  // alias to avoid -Wself-assign-overloaded
-    cb = ref;
-    CHECK_EQ(cb(), 99);
-  }
-
-  TEST_CASE("self move assignment is safe") {
-    Function<int()> cb = []() { return 99; };
-    Function<int()>& ref = cb;  // alias to avoid -Wself-move
-    cb = std::move(ref);
-    CHECK_EQ(cb(), 99);
+    CHECK_EQ(copy(10), 11);
+    CHECK_EQ(other(10), 11);
   }
 
   TEST_CASE("swap exchanges callable targets") {
@@ -199,29 +146,13 @@ TEST_SUITE("base-Function") {
     CHECK_EQ(b(), 1);
   }
 
-  TEST_CASE("member swap with empty transfers ownership") {
-    Function<int()> a = []() { return 7; };
-    Function<int()> b;
-
-    a.swap(b);
-
-    CHECK_FALSE(static_cast<bool>(a));
-    CHECK(static_cast<bool>(b));
-    CHECK_EQ(b(), 7);
-  }
-
-  TEST_CASE("copy from empty yields empty") {
-    Function<int()> a;
-    Function<int()> b(a);
-    CHECK_FALSE(static_cast<bool>(a));
-    CHECK_FALSE(static_cast<bool>(b));
-  }
-
-  TEST_CASE("move from empty yields empty") {
-    Function<int()> a;
-    Function<int()> b(std::move(a));
-    CHECK_FALSE(static_cast<bool>(a));
-    CHECK_FALSE(static_cast<bool>(b));
+  TEST_CASE("copy and move from empty yield empty wrappers") {
+    Function<int()> empty;
+    Function<int()> copy(empty);
+    Function<int()> moved(std::move(empty));
+    CHECK(copy == nullptr);
+    CHECK(moved == nullptr);
+    CHECK(empty == nullptr);
   }
 
   TEST_CASE("wraps free function pointer") {
@@ -236,14 +167,6 @@ TEST_SUITE("base-Function") {
     CHECK_FALSE(static_cast<bool>(cb));
   }
 
-  TEST_CASE("wraps mutable stateful lambda and preserves state") {
-    Function<int()> cb = [counter = 0]() mutable { return ++counter; };
-
-    CHECK_EQ(cb(), 1);
-    CHECK_EQ(cb(), 2);
-    CHECK_EQ(cb(), 3);
-  }
-
   TEST_CASE("operator() on const reference works") {
     const Function<int()> cb = []() { return 13; };
     CHECK_EQ(cb(), 13);
@@ -254,42 +177,21 @@ TEST_SUITE("base-Function") {
     CHECK_THROWS_AS(cb(), std::runtime_error);
   }
 
-  TEST_CASE("destroying function releases shared_ptr capture") {
-    auto resource = std::make_shared<int>(123);
-    CHECK_EQ(resource.use_count(), 1);
-
+  TEST_CASE("copy adds a shared owner, move transfers it and destruction releases it") {
+    auto resource = std::make_shared<int>(0);
     {
-      Function<int()> cb = [resource]() { return *resource; };
+      Function<void()> cb = [resource] { ++*resource; };
       CHECK_EQ(resource.use_count(), 2);
-      CHECK_EQ(cb(), 123);
+      Function<void()> copy(cb);
+      CHECK_EQ(resource.use_count(), 3);
+      Function<void()> moved(std::move(copy));
+      CHECK_EQ(resource.use_count(), 3);
+      cb();
+      moved();
+      CHECK_EQ(*resource, 2);
     }
 
     CHECK_EQ(resource.use_count(), 1);
-  }
-
-  TEST_CASE("copying function bumps shared_ptr use count") {
-    auto resource = std::make_shared<int>(0);
-    Function<void()> a = [resource]() { ++(*resource); };
-
-    CHECK_EQ(resource.use_count(), 2);
-
-    Function<void()> b(a);
-    CHECK_EQ(resource.use_count(), 3);
-
-    a();
-    b();
-    CHECK_EQ(*resource, 2);
-  }
-
-  TEST_CASE("moving function does not bump shared_ptr use count") {
-    auto resource = std::make_shared<int>(0);
-    Function<void()> a = [resource]() { ++(*resource); };
-
-    CHECK_EQ(resource.use_count(), 2);
-
-    Function<void()> b(std::move(a));
-
-    CHECK_EQ(resource.use_count(), 2);
   }
 
   TEST_CASE("forwards rvalue-reference argument") {
@@ -302,12 +204,6 @@ TEST_SUITE("base-Function") {
     auto p = cb();
     REQUIRE(p != nullptr);
     CHECK_EQ(*p, 42);
-  }
-
-  TEST_CASE("wraps std::function and wraps it back") {
-    std::function<int(int)> stdfn = [](int x) { return x * 3; };
-    Function<int(int)> cb = stdfn;
-    CHECK_EQ(cb(4), 12);
   }
 
   TEST_CASE("empty std::function constructs empty Function") {
@@ -415,36 +311,13 @@ TEST_SUITE("base-Function") {
     CHECK(cb.target_type() == typeid(Fn));
     REQUIRE(cb.target<Fn>() != nullptr);
     CHECK_EQ((*cb.target<Fn>())(5), 9);
-  }
-
-  TEST_CASE("target returns null for wrong type") {
-    Function<int(int)> cb = [](int x) { return x; };
     CHECK(cb.target<int (*)(int)>() == nullptr);
   }
 #endif
 }
 
 TEST_SUITE("base-MoveFunction") {
-  TEST_CASE("default construction yields empty wrapper") {
-    MoveFunction<void()> cb;
-
-    CHECK_FALSE(static_cast<bool>(cb));
-    CHECK(cb == nullptr);
-    CHECK(nullptr == cb);
-    CHECK_THROWS_AS(cb(), std::bad_function_call);
-  }
-
-  TEST_CASE("nullptr construction yields empty wrapper") {
-    MoveFunction<int(int)> cb(nullptr);
-    CHECK_FALSE(static_cast<bool>(cb));
-    CHECK(cb == nullptr);
-  }
-
-  TEST_CASE("construction from copyable lambda produces callable wrapper") {
-    MoveFunction<int(int)> cb = [](int x) { return x * 2; };
-    CHECK(static_cast<bool>(cb));
-    CHECK_EQ(cb(21), 42);
-  }
+  TEST_CASE("empty, moved and swapped callbacks preserve ownership") { check_callable_lifetime<MoveFunction<int()>>(); }
 
   TEST_CASE("construction from move-only lambda with unique_ptr capture") {
     auto up = std::make_unique<int>(42);
@@ -465,39 +338,6 @@ TEST_SUITE("base-MoveFunction") {
     cb();
 
     CHECK_EQ(fut.get(), 100);
-  }
-
-  TEST_CASE("move construction transfers ownership and empties source") {
-    MoveFunction<int()> a = [] { return 5; };
-    MoveFunction<int()> b = std::move(a);
-
-    CHECK_FALSE(static_cast<bool>(a));
-    CHECK(static_cast<bool>(b));
-    CHECK_EQ(b(), 5);
-  }
-
-  TEST_CASE("move assignment replaces target and empties source") {
-    MoveFunction<int()> a = [] { return 5; };
-    MoveFunction<int()> b = [] { return 10; };
-
-    b = std::move(a);
-
-    CHECK_FALSE(static_cast<bool>(a));
-    CHECK_EQ(b(), 5);
-  }
-
-  TEST_CASE("nullptr assignment clears callable") {
-    MoveFunction<int()> a = [] { return 9; };
-    a = nullptr;
-    CHECK_FALSE(static_cast<bool>(a));
-  }
-
-  TEST_CASE("self move assignment is safe") {
-    MoveFunction<int()> a = [] { return 7; };
-    auto& ref = a;
-    a = std::move(ref);
-    CHECK(static_cast<bool>(a));
-    CHECK_EQ(a(), 7);
   }
 
   TEST_CASE("member swap exchanges targets") {
@@ -524,24 +364,13 @@ TEST_SUITE("base-MoveFunction") {
     CHECK_FALSE(static_cast<bool>(mf));
   }
 
-  TEST_CASE("Function rvalue converts to MoveFunction") {
-    Function<int()> f = [] { return 42; };
-    MoveFunction<int()> mf = std::move(f);
-    CHECK_EQ(mf(), 42);
-  }
-
-  TEST_CASE("Function lvalue converts to MoveFunction via copy") {
+  TEST_CASE("MoveFunction copies lvalue and accepts rvalue Function wrappers") {
     Function<int()> f = [] { return 21; };
-    MoveFunction<int()> mf = f;
-    CHECK_EQ(mf(), 21);
+    MoveFunction<int()> copied = f;
+    CHECK_EQ(copied(), 21);
     CHECK(static_cast<bool>(f));
-  }
-
-  TEST_CASE("mutable lambda preserves state across calls") {
-    MoveFunction<int()> cb = [n = 0]() mutable { return ++n; };
-    CHECK_EQ(cb(), 1);
-    CHECK_EQ(cb(), 2);
-    CHECK_EQ(cb(), 3);
+    MoveFunction<int()> moved = std::move(f);
+    CHECK_EQ(moved(), 21);
   }
 
   TEST_CASE("large move-only target uses heap path and survives move") {

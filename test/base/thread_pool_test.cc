@@ -185,15 +185,6 @@ TEST_SUITE("base-ThreadPool") {
     CHECK_FALSE(executed.load(std::memory_order_acquire));
   }
 
-  TEST_CASE("post_task after shutdown returns false") {
-    ThreadPool pool(2);
-    pool.shutdown();
-
-    bool posted = pool.post_task([] {});
-
-    CHECK_FALSE(posted);
-  }
-
   TEST_CASE("destructor joins all workers and completes queued tasks") {
     std::atomic<int> counter{0};
 
@@ -208,45 +199,18 @@ TEST_SUITE("base-ThreadPool") {
     CHECK_EQ(counter.load(), 5);
   }
 
-  TEST_CASE("set_name and get_name round-trip") {
+  TEST_CASE("worker name, type and strategy settings") {
     ThreadPool pool(2);
-
+    CHECK_EQ(pool.get_type(), ThreadPool::kNormalType);
     pool.set_name("test-pool");
-
     CHECK_EQ(pool.get_name(), "test-pool");
-
     pool.set_name("");
-
     CHECK_EQ(pool.get_name(), "");
 
-    pool.shutdown();
-  }
-
-  TEST_CASE("get_type reflects constructor argument") {
-    {
-      ThreadPool normal(2);
-      CHECK_EQ(normal.get_type(), ThreadPool::kNormalType);
-      normal.shutdown();
+    for (auto strategy : {ThreadPool::kPopStrategy, ThreadPool::kBlockStrategy, ThreadPool::kOptimizationStrategy}) {
+      pool.set_strategy(strategy);
+      CHECK_EQ(pool.get_strategy(), strategy);
     }
-
-    {
-      ThreadPool lf(2, ThreadPool::kLockfreeType);
-      CHECK_EQ(lf.get_type(), ThreadPool::kLockfreeType);
-      lf.shutdown();
-    }
-  }
-
-  TEST_CASE("set_strategy and get_strategy round-trip") {
-    ThreadPool pool(2);
-
-    pool.set_strategy(ThreadPool::kPopStrategy);
-    CHECK_EQ(pool.get_strategy(), ThreadPool::kPopStrategy);
-
-    pool.set_strategy(ThreadPool::kBlockStrategy);
-    CHECK_EQ(pool.get_strategy(), ThreadPool::kBlockStrategy);
-
-    pool.set_strategy(ThreadPool::kOptimizationStrategy);
-    CHECK_EQ(pool.get_strategy(), ThreadPool::kOptimizationStrategy);
 
     pool.shutdown();
   }
@@ -331,30 +295,11 @@ TEST_SUITE("base-ThreadPool") {
   TEST_CASE("invoke_task returns correct result for various types") {
     ThreadPool pool(2);
 
-    SUBCASE("int return") {
-      auto fut = pool.invoke_task([] { return 42; });
-      CHECK_EQ(fut.get(), 42);
-    }
-
-    SUBCASE("string return") {
-      auto fut = pool.invoke_task([] { return std::string("hello"); });
-      CHECK_EQ(fut.get(), "hello");
-    }
-
-    SUBCASE("double return") {
-      auto fut = pool.invoke_task([] { return 3.14; });
-      CHECK_EQ(fut.get(), doctest::Approx(3.14));
-    }
-
-    SUBCASE("bool return") {
-      auto fut = pool.invoke_task([] { return true; });
-      CHECK(fut.get());
-    }
-
-    SUBCASE("with arguments") {
-      auto fut = pool.invoke_task([](int a, int b) { return a + b; }, 10, 32);
-      CHECK_EQ(fut.get(), 42);
-    }
+    CHECK_EQ(pool.invoke_task([] { return 42; }).get(), 42);
+    CHECK_EQ(pool.invoke_task([] { return std::string("hello"); }).get(), "hello");
+    CHECK_EQ(pool.invoke_task([] { return 3.14; }).get(), doctest::Approx(3.14));
+    CHECK(pool.invoke_task([] { return true; }).get());
+    CHECK_EQ(pool.invoke_task([](int a, int b) { return a + b; }, 10, 32).get(), 42);
 
     pool.shutdown();
   }
@@ -542,26 +487,10 @@ TEST_SUITE("base-ThreadPool") {
     }
   }
 
-  TEST_CASE("post_task_handle returns a cancelled handle for a pre-cancelled token") {
-    ThreadPool pool(1);
-    CancellationSource source;
-    source.request_cancel();
-
-    PostTaskOptions options;
-    options.cancellation_token = source.token();
-
-    auto handle = pool.post_task_handle([] {}, options);
-
-    REQUIRE(wait_until([&handle] { return handle.is_done(); }));
-    CHECK_EQ(handle.state(), TaskExecutionState::kCancelled);
-
-    pool.shutdown();
-  }
-
   TEST_CASE("post_task_handle returns a rejected handle after shutdown") {
     ThreadPool pool(1);
     pool.shutdown();
-
+    CHECK_FALSE(pool.post_task([] {}));
     auto handle = pool.post_task_handle([] {});
 
     CHECK_EQ(handle.state(), TaskExecutionState::kRejected);
@@ -569,7 +498,7 @@ TEST_SUITE("base-ThreadPool") {
 
   TEST_CASE("get_task_count is reported for an idle lockfree pool") {
     ThreadPool pool(1, ThreadPool::kLockfreeType);
-
+    CHECK_EQ(pool.get_type(), ThreadPool::kLockfreeType);
     CHECK_EQ(pool.get_task_count(), 0u);
 
     pool.shutdown();
@@ -627,46 +556,6 @@ TEST_SUITE("base-ThreadPool") {
     release.store(true, std::memory_order_release);
     CHECK(protected_handle.wait(1000));
     CHECK_EQ(protected_handle.state(), TaskExecutionState::kCompleted);
-    pool.shutdown();
-  }
-
-  TEST_CASE("normal pop strategy drops queued droppable tracked task") {
-    SmallQueueThreadPool pool(1U);
-    pool.set_strategy(ThreadPool::kPopStrategy);
-
-    std::atomic<bool> started{false};
-    std::atomic<bool> release{false};
-    std::atomic<int> executed{0};
-
-    REQUIRE(pool.post_task([&] {
-      started.store(true, std::memory_order_release);
-      while (!release.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
-      }
-    }));
-    REQUIRE(wait_until([&started] { return started.load(std::memory_order_acquire); }));
-
-    auto dropped = pool.post_task_handle([&executed] { executed.fetch_add(1, std::memory_order_relaxed); });
-    REQUIRE_EQ(dropped.state(), TaskExecutionState::kQueued);
-
-    auto accepted = pool.post_task_handle([&executed] { executed.fetch_add(1, std::memory_order_relaxed); });
-    CHECK_EQ(dropped.state(), TaskExecutionState::kDropped);
-    CHECK_EQ(accepted.state(), TaskExecutionState::kQueued);
-
-    release.store(true, std::memory_order_release);
-    CHECK(accepted.wait(1000));
-    CHECK_EQ(accepted.state(), TaskExecutionState::kCompleted);
-    CHECK_EQ(executed.load(std::memory_order_relaxed), 1);
-    pool.shutdown();
-  }
-
-  TEST_CASE("tracked task reports failure when callback throws") {
-    ThreadPool pool(1U);
-
-    auto handle = pool.post_task_handle([] { throw std::runtime_error("tracked failure"); });
-
-    CHECK(handle.wait(1000));
-    CHECK_EQ(handle.state(), TaskExecutionState::kFailed);
     pool.shutdown();
   }
 

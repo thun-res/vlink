@@ -56,15 +56,6 @@ TEST_SUITE("base-Cancellation") {
     CHECK_FALSE(reg.valid());
   }
 
-  TEST_CASE("fresh source starts uncancelled and token is valid") {
-    CancellationSource source;
-    auto token = source.token();
-
-    CHECK(token.valid());
-    CHECK_FALSE(token.is_cancellation_requested());
-    CHECK_FALSE(source.is_cancellation_requested());
-  }
-
   TEST_CASE("request_cancel on a moved-from source reports nothing cancelled") {
     CancellationSource source;
     CancellationSource moved = std::move(source);
@@ -76,6 +67,10 @@ TEST_SUITE("base-Cancellation") {
   TEST_CASE("request_cancel transitions source once and fires callbacks") {
     CancellationSource source;
     auto token = source.token();
+    CHECK(token.valid());
+    CHECK_FALSE(token.is_cancellation_requested());
+    CHECK_FALSE(source.is_cancellation_requested());
+    CHECK_NOTHROW(token.throw_if_cancellation_requested());
 
     std::atomic<int> count{0};
     auto reg = token.register_callback([&count] { count.fetch_add(1, std::memory_order_relaxed); });
@@ -87,19 +82,6 @@ TEST_SUITE("base-Cancellation") {
     CHECK(source.is_cancellation_requested());
     CHECK_EQ(count.load(std::memory_order_relaxed), 1);
     CHECK_FALSE(reg.valid());
-  }
-
-  TEST_CASE("registration reset prevents callback from firing") {
-    CancellationSource source;
-    auto token = source.token();
-
-    std::atomic<int> count{0};
-    auto reg = token.register_callback([&count] { count.fetch_add(1, std::memory_order_relaxed); });
-    reg.reset();
-
-    CHECK_FALSE(reg.valid());
-    CHECK(source.request_cancel());
-    CHECK_EQ(count.load(std::memory_order_relaxed), 0);
   }
 
   TEST_CASE("registration reset is idempotent") {
@@ -132,17 +114,6 @@ TEST_SUITE("base-Cancellation") {
     CHECK_FALSE(outer.valid());
     CHECK(source.request_cancel());
     CHECK_EQ(count, 0);
-  }
-
-  TEST_CASE("register_callback after cancellation fires synchronously") {
-    CancellationSource source;
-    CHECK(source.request_cancel());
-
-    std::atomic<bool> fired{false};
-    auto reg = source.token().register_callback([&fired] { fired.store(true, std::memory_order_release); });
-
-    CHECK_FALSE(reg.valid());
-    CHECK(fired.load(std::memory_order_acquire));
   }
 
   TEST_CASE("register_callback after cancel fires on the calling thread") {
@@ -190,38 +161,20 @@ TEST_SUITE("base-Cancellation") {
     CHECK_EQ(count.load(std::memory_order_relaxed), 1);
   }
 
-  TEST_CASE("copied tokens share the same cancellation state") {
+  TEST_CASE("copied and independently obtained tokens share cancellation") {
     CancellationSource source;
-    auto token_a = source.token();
-    auto token_b = token_a;
-
-    CHECK(token_a.valid());
-    CHECK(token_b.valid());
-
-    CHECK(source.request_cancel());
-    CHECK(token_a.is_cancellation_requested());
-    CHECK(token_b.is_cancellation_requested());
-  }
-
-  TEST_CASE("multiple tokens from same source all observe cancellation") {
-    CancellationSource source;
-    static constexpr int kTokens = 64;
-
-    std::vector<CancellationToken> tokens;
-    tokens.reserve(kTokens);
-    for (int i = 0; i < kTokens; ++i) {
-      tokens.emplace_back(source.token());
-    }
-
+    auto token = source.token();
+    auto copy = token;
+    CHECK(copy.valid());
     CHECK(source.request_cancel());
 
-    for (auto& t : tokens) {
-      CHECK(t.is_cancellation_requested());
-      CHECK_THROWS_AS(t.throw_if_cancellation_requested(), Exception::OperationCancelled);
+    for (const auto& observed : {token, copy, source.token()}) {
+      CHECK(observed.is_cancellation_requested());
+      CHECK_THROWS_AS(observed.throw_if_cancellation_requested(), Exception::OperationCancelled);
     }
   }
 
-  TEST_CASE("all registered callbacks fire on cancel") {
+  TEST_CASE("cancellation fires all surviving registrations once") {
     CancellationSource source;
     auto token = source.token();
 
@@ -234,37 +187,21 @@ TEST_SUITE("base-Cancellation") {
       regs.emplace_back(token.register_callback([&count] { count.fetch_add(1, std::memory_order_relaxed); }));
     }
 
+    int expected = kN;
+    SUBCASE("all registered") {}
+    SUBCASE("alternate registrations reset") {
+      for (int i = 1; i < kN; i += 2) {
+        regs[i].reset();
+        --expected;
+      }
+    }
+
     CHECK(source.request_cancel());
-    CHECK_EQ(count.load(std::memory_order_relaxed), kN);
+    CHECK_EQ(count.load(std::memory_order_relaxed), expected);
 
     for (auto& r : regs) {
       CHECK_FALSE(r.valid());
     }
-  }
-
-  TEST_CASE("selectively reset registrations only fire survivors") {
-    CancellationSource source;
-    auto token = source.token();
-
-    std::atomic<int> fires{0};
-    std::vector<CancellationRegistration> survivors;
-    std::vector<CancellationRegistration> cancelled;
-
-    for (int i = 0; i < 16; ++i) {
-      auto reg = token.register_callback([&fires] { fires.fetch_add(1, std::memory_order_relaxed); });
-
-      if ((i & 1) == 0) {
-        survivors.push_back(std::move(reg));
-      } else {
-        cancelled.push_back(std::move(reg));
-      }
-    }
-    for (auto& r : cancelled) {
-      r.reset();
-    }
-
-    CHECK(source.request_cancel());
-    CHECK_EQ(fires.load(std::memory_order_acquire), 8);
   }
 
   TEST_CASE("callback can query token without deadlocking") {
@@ -294,23 +231,8 @@ TEST_SUITE("base-Cancellation") {
   TEST_CASE("throw_if_cancellation_requested throws OperationCancelled after cancel") {
     CancellationSource source;
     source.request_cancel();
-
-    CHECK_THROWS_AS(source.token().throw_if_cancellation_requested(), Exception::OperationCancelled);
-
-    try {
-      source.token().throw_if_cancellation_requested();
-      FAIL("expected Exception::OperationCancelled");
-    } catch (const Exception::OperationCancelled& e) {
-      CHECK_EQ(std::string(e.what()), "vlink operation cancelled");
-    }
-  }
-
-  TEST_CASE("throw_if_cancellation_requested is no-op before cancel") {
-    CancellationSource source;
-    auto token = source.token();
-
-    CHECK_NOTHROW(token.throw_if_cancellation_requested());
-    CHECK_FALSE(token.is_cancellation_requested());
+    CHECK_THROWS_WITH_AS(source.token().throw_if_cancellation_requested(), "vlink operation cancelled",
+                         Exception::OperationCancelled);
   }
 
   TEST_CASE("register_callback with empty functor yields invalid registration") {
@@ -356,15 +278,6 @@ TEST_SUITE("base-Cancellation") {
     CHECK_FALSE(fired.load(std::memory_order_acquire));
   }
 
-  TEST_CASE("cascading cancellation propagates through parent to child source") {
-    CancellationSource parent;
-    CancellationSource child;
-
-    auto reg = parent.token().register_callback([&child] { child.request_cancel(); });
-    CHECK(parent.request_cancel());
-    CHECK(child.token().is_cancellation_requested());
-  }
-
   TEST_CASE("three-level cascade propagates through every level") {
     CancellationSource root;
     CancellationSource mid;
@@ -391,20 +304,6 @@ TEST_SUITE("base-Cancellation") {
     CHECK(a.request_cancel());
     CHECK(a_observed.load(std::memory_order_acquire));
     CHECK(b.token().is_cancellation_requested());
-  }
-
-  TEST_CASE("registration destructor on cancelled source is a clean no-op") {
-    CancellationSource source;
-    auto token = source.token();
-
-    {
-      auto reg = token.register_callback([] {});
-      CHECK(reg.valid());
-      CHECK(source.request_cancel());
-      CHECK_FALSE(reg.valid());
-    }
-
-    CHECK(source.is_cancellation_requested());
   }
 
   TEST_CASE("concurrent register and cancel is race-free") {
