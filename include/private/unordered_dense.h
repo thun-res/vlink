@@ -23,26 +23,38 @@
 
 /**
  * @file unordered_dense.h
- * @brief Internal dense hash maps and sets with optional VLink memory pooling.
+ * @brief Selects the allocator for the internal @c DenseMap and @c DenseSet containers.
  *
  * @details
- * This private, non-installed header keeps @c ankerl::unordered_dense out of public headers.
- * @c DenseMap and @c DenseSet select their allocators at compile time based on PMR support
- * in both libraries.
+ * When both VLink and @c ankerl::unordered_dense support polymorphic memory resources
+ * (PMR), default and copy construction bind each container to the global VLink resource.
+ * Otherwise the names alias the upstream containers directly.
  *
- * @par Storage and allocation
+ * @par Allocator selection at compile time
+ *
  * @verbatim
- *   DenseMap<KeyT, ValueT>       DenseSet<KeyT>
- *   key / value pairs            unique keys
- *            |                         |
- *            +------------+------------+
- *                         |
- *                         +-- PMR ------> MemoryResource::global_instance() --> MemoryPool
- *                         +-- fallback -> std::allocator
+ *   DenseMap --+                              +-- yes --> MemoryResource --> MemoryPool
+ *              +--> Both support PMR? --------+
+ *   DenseSet --+                              +-- no ---> std::allocator
  * @endverbatim
  *
- * @note Growth can invalidate iterators and references.  Erasing an entry can move the last
- *       entry into its slot.  Use the iterator returned by @c erase when removing keys in a loop.
+ * @par Erasing an entry from dense storage
+ *
+ * @verbatim
+ *   Before erase(it)      [ A ] [ B ] [ C ] [ D ]
+ *                                 ^           |
+ *                                 it          |
+ *                                 +-----------+
+ *                                 v
+ *   After erase(it)       [ A ] [ D ] [ C ]
+ *                                 ^
+ *                           returned iterator
+ * @endverbatim
+ *
+ * Continue with the iterator returned by @c erase to visit the entry that moved into the
+ * vacated slot.  Incrementing that iterator immediately would skip D.
+ *
+ * @note Growth can invalidate iterators and references.
  */
 
 #pragma once

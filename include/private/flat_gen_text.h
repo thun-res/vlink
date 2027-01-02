@@ -16,26 +16,40 @@
 
 /**
  * @file flat_gen_text.h
- * @brief Private FlatBuffers text-generation helper carrying generated constants and JSON printer.
+ * @brief Renders FlatBuffers payloads as text for the @c efbs and @c parse commands.
  *
  * @details
- * This is a private, non-installed header.  It vendors a customised text generator from the
- * upstream FlatBuffers project (the @c flatbuffers::custom::JsonPrinter class and the
- * @c GenText entry point) so that VLink's bag-replay tooling can render FlatBuffers payloads
- * to JSON with VLink-specific extensions:
+ * This adaptation of the FlatBuffers text generator uses the schema and options from
+ * @c Parser.  The @c flatbuffers::custom::JsonPrinter settings control which fields
+ * appear and how their values are displayed.
  *
- * | Extension flag             | Effect                                                           |
- * | -------------------------- | ---------------------------------------------------------------- |
- * | @c ignore_array            | Skip vector / array fields entirely                              |
- * | @c ignore_string           | Skip string fields entirely                                      |
- * | @c use_long_repeated       | Expand scalar/string/enum vectors across multiple lines          |
- * | @c print_time_string       | Render @c long / @c ulong fields named "time" as date strings    |
- * | @c print_hex_string        | Render integer fields as hexadecimal                             |
- * | @c filter_list             | Pre-lowercased whitelist/blacklist of field names (@c black_mode)|
+ * @par Field traversal
  *
- * The upstream Google copyright header above is preserved verbatim per third-party-code
- * policy.  The entire body is wrapped in @c NOLINTBEGIN / @c NOLINTEND because the vendored
- * identifiers intentionally follow upstream FlatBuffers naming conventions.
+ * @verbatim
+ *   Parser ----+
+ *              +--> GenText() --> GenStruct() --> Select fields
+ *   Buffer ----+                       ^                |
+ *                                      |                +-- Scalar --> PrintScalar()
+ *                                      |                +-- String --> EscapeString()
+ *                                      |                +-- Vector --> PrintVector()
+ *                                      |                +-- Array ---> PrintArray()
+ *                                      +----------------+-- Nested table or struct
+ * @endverbatim
+ *
+ * @par Field selection and display
+ *
+ * | Setting                | Effect when enabled                                                  |
+ * | ---------------------- | -------------------------------------------------------------------- |
+ * | @c ignore_array        | Omit vectors and fixed-length arrays.                                |
+ * | @c ignore_string       | Omit strings and containers of strings.                              |
+ * | @c use_long_repeated   | Put scalar and string elements on separate lines when indented.      |
+ * | @c print_time_string   | Render 64-bit integer fields whose names contain @c time as dates.   |
+ * | @c print_hex_string    | Use hexadecimal for integers that were not rendered as dates.        |
+ *
+ * A nonempty @c filter_list selects matching names at indentation level zero.  Setting
+ * @c black_mode excludes those names instead.
+ *
+ * @note @c GenText() appends to the destination.  Clear it before rendering a new document.
  */
 
 // NOLINTBEGIN

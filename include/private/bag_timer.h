@@ -21,6 +21,41 @@
  * limitations under the License.
  */
 
+/**
+ * @file bag_timer.h
+ * @brief Measures recording time and schedules playback for the VDB and VCAP backends.
+ *
+ * @details
+ * Writers and readers normally follow the process clock.  A reader that drives that clock
+ * paces itself with steady time so that it applies the playback rate only once.
+ *
+ * @par Clock selection
+ *
+ * @verbatim
+ *   +----------------------------+     +----------------------------+
+ *   | Follow the process clock   |     | Drive the process clock    |
+ *   | Writer or reader           |     | Reader only                |
+ *   +-------------+--------------+     +-------------+--------------+
+ *                 |                                  |
+ *                 v                                  v
+ *          restart(false)                      restart(true)
+ *      Clock::sample_now_ns()              Clock::steady_now_ns()
+ * @endverbatim
+ *
+ * @par Elapsed time across a rewind
+ *
+ * @verbatim
+ *                    Epoch A          Rewind          Epoch B
+ *                                        |
+ *   Clock (ms)    1000 ------> 1060      |        0 ------>     60
+ *                       +60 ms           |          +60 ms
+ *   get() (us)       0 ------> 60000     |    60000 ------> 120000
+ * @endverbatim
+ *
+ * The timer keeps the time accumulated through the last sample in epoch A.  In epoch B
+ * it counts from the new origin, even if the first sample arrives after the rewind.
+ */
+
 #pragma once
 
 #include <algorithm>
@@ -35,16 +70,48 @@
 
 namespace vlink {
 
+/**
+ * @class BagTimer
+ * @brief Tracks elapsed microseconds from a recording or playback reference point.
+ *
+ * @note Call @c restart() before first use and exclude concurrent reads and waits during restart.
+ */
 class BagTimer final {
  public:
+  /**
+   * @brief Converts milliseconds to microseconds, clamping the result to the range from zero to @c INT64_MAX.
+   */
   [[nodiscard]] static int64_t to_microseconds(int64_t ms) noexcept;
 
+  /**
+   * @brief Truncates a nonnegative playback time and caps it at @c INT64_MAX.
+   */
   [[nodiscard]] static int64_t clamp_time(double value) noexcept;
 
+  /**
+   * @brief Starts a new measurement with zero elapsed time.
+   *
+   * @param physical Use steady time when @c true and the process clock otherwise.
+   */
   void restart(bool physical = false) noexcept;
 
+  /**
+   * @brief Samples the selected clock and returns the elapsed time in whole microseconds.
+   */
   [[nodiscard]] int64_t get() const noexcept;
 
+  /**
+   * @brief Waits for a frame deadline, a pause or an interruption.
+   *
+   * @param cv          Playback condition variable.
+   * @param lock        Playback lock held on entry and on return.
+   * @param start_us    Timer reading at the start of this delay.
+   * @param delay_us    Total delay in microseconds, including time already spent waiting.
+   * @param paused      Pause flag checked on each wakeup.
+   * @param interrupted Predicate for stop, seek or loop shutdown.
+   *
+   * @return Remaining microseconds to wait after resuming if paused, otherwise zero.
+   */
   template <typename PredicateT>
   int64_t wait(ConditionVariableAny& cv, std::unique_lock<std::mutex>& lock, int64_t start_us, int64_t delay_us,
                const std::atomic_bool& paused, PredicateT&& interrupted) const;

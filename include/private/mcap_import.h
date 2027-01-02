@@ -23,21 +23,24 @@
 
 /**
  * @file mcap_import.h
- * @brief Private aggregation header that pulls in the MCAP reader / writer headers.
+ * @brief Configures the MCAP headers shared by the VCAP reader and writer.
  *
  * @details
- * The MCAP C++ library is heavyweight and exposes a wide surface of templates that we do not
- * want to leak into public VLink headers.  This private, non-installed file centralises the
- * @c <mcap/reader.hpp> and @c <mcap/writer.hpp> inclusions and applies compile-time toggles
- * that match the VLink build configuration:
+ * Include this header before any MCAP headers so that all translation units use the
+ * same compression settings.  Only @c mcap_import.cc defines @c MCAP_IMPLEMENTATION.
  *
- * | Macro                       | Behaviour                                                     |
- * | --------------------------- | ------------------------------------------------------------- |
- * | @c VLINK_ENABLE_ZSTD        | When unset, defines @c MCAP_COMPRESSION_NO_ZSTD               |
- * | @c MCAP_COMPRESSION_NO_LZ4  | Always defined; LZ4 is unsupported across VLink platforms     |
+ * @par Include paths
  *
- * Only the bag implementation files (@c bag_writer.cc, @c bag_reader.cc and friends) should
- * include this header; do not add it to any public VLink header.
+ * @verbatim
+ *   vcap_reader.cc ---+
+ *   vcap_writer.cc ---+----> mcap_import.h ----+----> mcap/reader.hpp
+ *   mcap_import.cc ---+           |            +----> mcap/writer.hpp
+ *                                 |
+ *                                 +-- MCAP_COMPRESSION_NO_LZ4    always
+ *                                 +-- MCAP_COMPRESSION_NO_ZSTD   unless VLINK_ENABLE_ZSTD is set
+ * @endverbatim
+ *
+ * @note An existing @c MCAP_PUBLIC definition takes precedence over the empty default.
  */
 
 #pragma once

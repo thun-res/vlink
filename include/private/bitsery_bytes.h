@@ -23,11 +23,35 @@
 
 /**
  * @file bitsery_bytes.h
- * @brief Internal Bitsery traits and bounded codec helpers for @c vlink::Bytes.
+ * @brief Encodes and decodes Proxy and Launcher packets with Bitsery and @c vlink::Bytes.
  *
  * @details
- * Private, non-installed header shared by internal control/data-plane wire codecs
- * (such as @c proxy_api and @c launcher_api). Must not be included from public headers.
+ * Both directions use the field limits declared by the packet serializer.  The output
+ * adapter grows the destination as needed.  The input adapter reads the source in place.
+ *
+ * @par Packet flow
+ *
+ * @verbatim
+ *   Packet ----> encode_to_bytes() ----> OutputAdapter ----> Bytes
+ *                        |                                     |
+ *                  check field limits                    encoded data
+ *                        |                                     |
+ *   Packet <---- decode_from_bytes() <--- InputAdapter <-------+
+ * @endverbatim
+ *
+ * @par Container at the end of a Growable frame
+ *
+ * @verbatim
+ *   +----------------+----------------+---------+----------+------------+
+ *   | Size (4 bytes) | Earlier fields | Count   | Elements | Next frame |
+ *   +----------------+----------------+---------+----------+------------+
+ *                                     ^                    ^
+ *                                    pos               frame_end
+ *                                     |<-- bytes left ---->|
+ * @endverbatim
+ *
+ * If @c pos already equals @c frame_end, the trailing container is absent and decodes
+ * as empty.  A read past @c frame_end sets @c bitsery::ReaderError::DataOverflow.
  */
 
 #pragma once
@@ -58,6 +82,9 @@ namespace bitsery {
 
 namespace traits {
 
+/**
+ * @brief Exposes the payload of @c vlink::Bytes as a contiguous, resizable byte sequence.
+ */
 template <>
 struct ContainerTraits<vlink::Bytes> {
   using TValue = uint8_t;
@@ -67,6 +94,9 @@ struct ContainerTraits<vlink::Bytes> {
   static size_t size(const vlink::Bytes& c) noexcept { return c.size(); }
 };
 
+/**
+ * @brief Preserves the written prefix when Bitsery grows a buffer or replaces borrowed storage.
+ */
 template <>
 struct BufferAdapterTraits<vlink::Bytes> {
   using TIterator = uint8_t*;
@@ -125,6 +155,10 @@ namespace bitsery_codec {
 
 using OutputAdapter = bitsery::OutputBufferAdapter<Bytes>;
 
+/**
+ * @struct InputAdapter
+ * @brief Detects a multi-byte scalar that starts inside a frame but ends beyond it.
+ */
 struct InputAdapter final : bitsery::InputBufferAdapter<const uint8_t*> {
   using InputBufferAdapter::InputBufferAdapter;
 
@@ -145,6 +179,14 @@ struct InputAdapter final : bitsery::InputBufferAdapter<const uint8_t*> {
   }
 };
 
+/**
+ * @struct BoundedRead
+ * @brief Limits the element count using both the field limit and the remaining frame bytes.
+ *
+ * @details
+ * The size estimate reserves one byte for the count.  Nested strings share the enclosing frame
+ * boundary and each has its own length limit.
+ */
 template <typename T>
 struct BoundedRead final : bitsery::brief_syntax::ModFnc {
   T& value;
@@ -193,6 +235,9 @@ struct BoundedRead final : bitsery::brief_syntax::ModFnc {
   }
 };
 
+/**
+ * @brief Marks an oversized output field as invalid or bounds the corresponding input field.
+ */
 template <typename SerializerT, typename T>
 inline auto bounded(SerializerT& s, T& value, size_t limit) {
   if constexpr (std::is_same_v<SerializerT, bitsery::Serializer<OutputAdapter, bool>>) {
@@ -208,6 +253,9 @@ inline auto bounded(SerializerT& s, T& value, size_t limit) {
   }
 }
 
+/**
+ * @brief Applies @p max_items to the list and @p max_str to each string in both directions.
+ */
 template <typename SerializerT>
 inline void serialize_str_list(SerializerT& s, std::vector<std::string>& items, size_t max_items, size_t max_str) {
   if constexpr (std::is_same_v<SerializerT, bitsery::Serializer<OutputAdapter, bool>>) {
@@ -218,6 +266,16 @@ inline void serialize_str_list(SerializerT& s, std::vector<std::string>& items, 
   }
 }
 
+/**
+ * @brief Serializes a packet, reusing a sufficiently large owned buffer with zero offset.
+ *
+ * @param src              Packet to encode.
+ * @param des              Destination resized to the number of bytes written.
+ * @param log_tag          Prefix for trace diagnostics.
+ * @param initial_capacity Starting capacity hint in bytes.  The adapter can grow beyond it.
+ *
+ * @return @c true on success, or @c false with @p des cleared on failure.
+ */
 template <typename T>
 inline bool encode_to_bytes(const T& src, Bytes& des, const char* log_tag = "BitseryCodec",
                             size_t initial_capacity = 0U) noexcept {
@@ -257,6 +315,16 @@ inline bool encode_to_bytes(const T& src, Bytes& des, const char* log_tag = "Bit
   }
 }
 
+/**
+ * @brief Deserializes one complete packet.
+ *
+ * @param src     Encoded payload.
+ * @param des     Destination reset to its default value on empty input or failure.
+ * @param log_tag Prefix for trace diagnostics.
+ *
+ * @return @c true for a complete read or empty input.  Invalid or partially consumed input
+ *         returns @c false.
+ */
 template <typename T>
 inline bool decode_from_bytes(const Bytes& src, T& des, const char* log_tag = "BitseryCodec") noexcept {
   const size_t size = src.size();

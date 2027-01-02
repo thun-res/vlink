@@ -23,22 +23,27 @@
 
 /**
  * @file license_check.h
- * @brief Internal license-verification helper used by the VLink runtime bootstrap.
+ * @brief Tracks the trial period from the first node initialization.
  *
  * @details
- * This is a private, non-installed header.  It is consumed only by the VLink library source
- * and must never be included by application code.  The helper runs an out-of-band
- * @c MessageLoop that periodically validates the active deployment licence; the exact
- * verification protocol is intentionally hidden inside the PImpl @c Impl.
+ * With @c VLINK_ENABLE_CHECK_LICENSE enabled, @c NodeImpl::init_ext() creates one
+ * @c LicenseCheck shared by all nodes.  An @c ElapsedTimer measures the trial period
+ * independently of the simulation clock.
  *
- * Because the file participates in the security perimeter of the runtime, the public API
- * exposed by @c LicenseCheck is deliberately narrow:
+ * @par Trial checks
  *
- * | Member       | Role                                                       |
- * | ------------ | ---------------------------------------------------------- |
- * | constructor  | Spin up the verification loop and load the licence blob    |
- * | destructor   | Stop the loop and clear any in-memory credential material  |
- * | @c do_check  | Execute one verification pass on the calling thread        |
+ * @verbatim
+ *   First node ----> immediate check ---+
+ *                                       |
+ *   MessageLoop ---> every 10 seconds --+--> do_check()
+ *                                                |
+ *                          +---------------------+-------------------+
+ *                          v                                         v
+ *                    Under 10 minutes                       10 minutes or more
+ *                          |                                         |
+ *                          v                                         v
+ *                 Log seconds remaining                           abort()
+ * @endverbatim
  */
 
 #pragma once
@@ -51,16 +56,22 @@ namespace vlink {
 
 /**
  * @class LicenseCheck
- * @brief Private MessageLoop driver that validates the runtime licence at start-up and on demand.
+ * @brief Owns the message loop and timer for the shared trial period.
  */
 class LicenseCheck final : protected MessageLoop {
  public:
+  /**
+   * @brief Starts the periodic timer and performs the first check on the calling thread.
+   */
   LicenseCheck();
 
+  /**
+   * @brief Stops the loop and waits for it to exit during normal shutdown.
+   */
   ~LicenseCheck() override;
 
   /**
-   * @brief Run a single, synchronous licence-verification pass on the calling thread.
+   * @brief Reports the remaining trial time or aborts the process once the period expires.
    */
   void do_check();
 
