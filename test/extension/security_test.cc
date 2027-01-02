@@ -138,37 +138,17 @@ class ScopedSecurityTmpFile {
   ScopedSecurityTmpFile(const ScopedSecurityTmpFile&) = delete;
   ScopedSecurityTmpFile& operator=(const ScopedSecurityTmpFile&) = delete;
 
-  ScopedSecurityTmpFile(ScopedSecurityTmpFile&& other) noexcept : path_(std::move(other.path_)) { other.path_.clear(); }
-
-  ScopedSecurityTmpFile& operator=(ScopedSecurityTmpFile&& other) noexcept {
-    if (this != &other) {
-      remove();
-      path_ = std::move(other.path_);
-      other.path_.clear();
-    }
-
-    return *this;
+  ~ScopedSecurityTmpFile() {
+    std::error_code ec;
+    std::filesystem::remove(path_, ec);
+    std::filesystem::remove(path_.parent_path(), ec);
   }
-
-  ~ScopedSecurityTmpFile() { remove(); }
 
   std::string string() const { return path_.string(); }
 
  private:
-  void remove() {
-    if (!path_.empty()) {
-      std::error_code ec;
-      std::filesystem::remove(path_, ec);
-      std::filesystem::remove(path_.parent_path(), ec);
-    }
-  }
-
   std::filesystem::path path_;
 };
-
-inline ScopedSecurityTmpFile make_security_tmp_file(const std::string& name, const std::string& content) {
-  return ScopedSecurityTmpFile(name, content);
-}
 
 }  // namespace
 
@@ -213,21 +193,29 @@ TEST_SUITE("extension-Security") {
     CHECK_EQ(dec_calls, 1);
   }
 
-  TEST_CASE("AES-GCM round trips one-byte and longer messages") {
-    Security sender(make_key_cfg("test_key_seed"));
-    Security receiver(make_key_cfg("test_key_seed"));
-    CHECK(sender.is_configured());
-    CHECK(sender.can_encrypt());
-    CHECK(sender.can_decrypt());
+  TEST_CASE("AES-GCM round trips short and long messages using different seed lengths") {
+    for (const char* seed : {"short", "exactly_16_bytes", "a much longer passphrase than aes block size"}) {
+      Security sender(make_key_cfg(seed));
+      Security receiver(make_key_cfg(seed));
+      CHECK(sender.is_configured());
+      CHECK(sender.can_encrypt());
+      CHECK(sender.can_decrypt());
 
-    for (const auto& plain : {Bytes{0xA5}, Bytes::from_string("AES-GCM authenticated payload")}) {
-      Bytes cipher;
-      REQUIRE(sender.encrypt(plain, cipher));
-      CHECK_EQ(cipher.size(), plain.size() + 50U);
+      for (const auto& plain : {Bytes{0xA5}, Bytes::from_string("AES-GCM authenticated payload")}) {
+        Bytes cipher;
+        REQUIRE(sender.encrypt(plain, cipher));
+        CHECK_EQ(cipher.size(), plain.size() + 50U);
 
-      Bytes recovered;
-      REQUIRE(receiver.decrypt(cipher, recovered));
-      CHECK(recovered == plain);
+        Bytes second;
+        REQUIRE(sender.encrypt(plain, second));
+        CHECK_EQ(second.size(), cipher.size());
+        CHECK(second != cipher);
+
+        Bytes recovered;
+        REQUIRE(receiver.decrypt(cipher, recovered));
+        CHECK(recovered == plain);
+        CHECK_FALSE(receiver.decrypt(cipher, recovered));
+      }
     }
   }
 
@@ -240,12 +228,8 @@ TEST_SUITE("extension-Security") {
     wrong_cfg.advanced.aad_context = "shm://other/topic|demo.Msg|3";
     Security wrong_receiver(wrong_cfg);
 
-    auto right_cfg = make_key_cfg("aad_seed");
-    right_cfg.advanced.aad_context = "shm://secure/topic|demo.Msg|3";
-    Security right_receiver(right_cfg);
-
-    Bytes plain = Bytes::create(24);
-    std::memset(plain.data(), 0x31, 24);
+    Security right_receiver(sender_cfg);
+    const auto plain = Bytes::from_string("authenticated payload");
 
     Bytes cipher;
     REQUIRE(sender.encrypt(plain, cipher));
@@ -256,41 +240,25 @@ TEST_SUITE("extension-Security") {
     CHECK(recovered == plain);
   }
 
-  TEST_CASE("replay protection rejects duplicate ciphertext") {
-    Security sender(make_key_cfg("replay_seed"));
-    Security receiver(make_key_cfg("replay_seed"));
+  TEST_CASE("disabled and oversized replay windows preserve round trips") {
+    auto cfg = make_key_cfg("window_seed");
+    SUBCASE("disabled") { cfg.advanced.replay_window = 0U; }
+    SUBCASE("clamped") { cfg.advanced.replay_window = std::numeric_limits<uint32_t>::max(); }
 
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x62, 32);
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    CHECK_FALSE(receiver.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("replay window can be disabled explicitly") {
-    auto cfg = make_key_cfg("replay_disabled_seed");
-    cfg.advanced.replay_window = 0U;
     Security sender(cfg);
     Security receiver(cfg);
-
-    Bytes plain = Bytes::create(24);
-    std::memset(plain.data(), 0x63, plain.size());
-
+    const auto plain = Bytes::from_string("payload");
     Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
     Bytes recovered;
+    REQUIRE(sender.encrypt(plain, cipher));
     REQUIRE(receiver.decrypt(cipher, recovered));
     CHECK(recovered == plain);
 
-    Bytes recovered_again;
-    REQUIRE(receiver.decrypt(cipher, recovered_again));
-    REQUIRE_EQ(recovered_again.size(), plain.size());
-    CHECK_EQ(std::memcmp(plain.data(), recovered_again.data(), plain.size()), 0);
+    if (cfg.advanced.replay_window == 0U) {
+      Bytes again;
+      REQUIRE(receiver.decrypt(cipher, again));
+      CHECK(again == plain);
+    }
   }
 
   TEST_CASE("replay peer tracking is bounded without limiting disabled replay mode") {
@@ -339,13 +307,14 @@ TEST_SUITE("extension-Security") {
     }
   }
 
-  TEST_CASE("replay window accepts out of order ciphertext inside the configured range") {
-    Security sender(make_key_cfg("replay_window_seed"));
-    Security receiver(make_key_cfg("replay_window_seed"));
+  TEST_CASE("the replay window accepts out-of-order messages within range") {
+    auto cfg = make_key_cfg("replay_window_seed");
+    SUBCASE("default window") {}
+    SUBCASE("small window") { cfg.advanced.replay_window = 1U; }
 
-    Bytes plain = Bytes::create(20);
-    std::memset(plain.data(), 0x64, plain.size());
-
+    Security sender(cfg);
+    Security receiver(cfg);
+    const auto plain = Bytes::from_string("payload");
     Bytes first;
     Bytes second;
     Bytes third;
@@ -355,121 +324,31 @@ TEST_SUITE("extension-Security") {
 
     Bytes recovered;
     REQUIRE(receiver.decrypt(third, recovered));
-    CHECK(receiver.decrypt(second, recovered));
-    CHECK(receiver.decrypt(first, recovered));
-  }
+    if (cfg.advanced.replay_window == 1U) {
+      CHECK_FALSE(receiver.decrypt(first, recovered));
+      Bytes latest;
+      for (size_t i = 0; i < 70U; ++i) {
+        REQUIRE(sender.encrypt(plain, latest));
+      }
 
-  TEST_CASE("small replay window rejects ciphertext older than the configured range") {
-    auto cfg = make_key_cfg("small_replay_window_seed");
-    cfg.advanced.replay_window = 1U;
-    Security sender(cfg);
-    Security receiver(cfg);
-
-    Bytes plain = Bytes::create(20);
-    std::memset(plain.data(), 0x65, plain.size());
-
-    Bytes first;
-    Bytes second;
-    Bytes third;
-    REQUIRE(sender.encrypt(plain, first));
-    REQUIRE(sender.encrypt(plain, second));
-    REQUIRE(sender.encrypt(plain, third));
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(third, recovered));
-    CHECK_FALSE(receiver.decrypt(first, recovered));
-  }
-
-  TEST_CASE("large sequence gaps reset replay tracking without breaking decryption") {
-    auto cfg = make_key_cfg("large_replay_gap_seed");
-    cfg.advanced.replay_window = 1U;
-    Security sender(cfg);
-    Security receiver(cfg);
-
-    Bytes plain = Bytes::create(20);
-    std::memset(plain.data(), 0x66, plain.size());
-
-    Bytes latest;
-    for (size_t i = 0; i < 70U; ++i) {
-      REQUIRE(sender.encrypt(plain, latest));
-    }
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(latest, recovered));
-    CHECK(recovered == plain);
-  }
-
-  TEST_CASE("oversized replay window is clamped while preserving round trip") {
-    auto cfg = make_key_cfg("clamped_replay_window_seed");
-    cfg.advanced.replay_window = std::numeric_limits<uint32_t>::max();
-    Security sender(cfg);
-    Security receiver(cfg);
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x6F, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    REQUIRE(receiver.decrypt(cipher, recovered));
-    CHECK(recovered == plain);
-  }
-
-  TEST_CASE("ciphertext differs across calls due to unique nonce") {
-    Security sec(make_key_cfg("same_seed"));
-
-    const std::string plain_str = "deterministic plaintext payload";
-    Bytes plain = Bytes::create(plain_str.size());
-    std::memcpy(plain.data(), plain_str.data(), plain_str.size());
-
-    Bytes c1;
-    Bytes c2;
-    REQUIRE(sec.encrypt(plain, c1));
-    REQUIRE(sec.encrypt(plain, c2));
-
-    REQUIRE_EQ(c1.size(), c2.size());
-    CHECK_NE(std::memcmp(c1.data(), c2.data(), c1.size()), 0);
-  }
-
-  TEST_CASE("round-trip succeeds for a range of key seed lengths") {
-    const std::vector<std::string> seeds = {
-        "short",
-        "exactly_16_bytes",
-        "a much longer passphrase than aes block size",
-    };
-
-    for (const auto& seed : seeds) {
-      Security sender(make_key_cfg(seed));
-      Security receiver(make_key_cfg(seed));
-
-      Bytes plain = Bytes::create(64);
-      std::memset(plain.data(), 0x5A, 64);
-
-      Bytes cipher;
-      Bytes recovered;
-      REQUIRE(sender.encrypt(plain, cipher));
-      REQUIRE(receiver.decrypt(cipher, recovered));
-      REQUIRE_EQ(recovered.size(), plain.size());
-      CHECK_EQ(std::memcmp(plain.data(), recovered.data(), plain.size()), 0);
+      REQUIRE(receiver.decrypt(latest, recovered));
+      CHECK(recovered == plain);
+    } else {
+      CHECK(receiver.decrypt(second, recovered));
+      CHECK(receiver.decrypt(first, recovered));
     }
   }
 
   TEST_CASE("decrypt with mismatched key fails authentication") {
     Security alice(make_key_cfg("alice_seed"));
     Security bob(make_key_cfg("bob_seed"));
-
-    Bytes plain = Bytes::create(48);
-    std::memset(plain.data(), 0x11, 48);
-
     Bytes cipher;
-    REQUIRE(alice.encrypt(plain, cipher));
-
     Bytes recovered;
+    REQUIRE(alice.encrypt(Bytes{1}, cipher));
     CHECK_FALSE(bob.decrypt(cipher, recovered));
   }
 
-  TEST_CASE("tampered ciphertext fails AES-GCM authentication") {
+  TEST_CASE("tampered, truncated and payload-free ciphertext is rejected") {
     Security sec(make_key_cfg("tamper_seed"));
 
     Bytes plain = Bytes::create(64);
@@ -479,7 +358,7 @@ TEST_SUITE("extension-Security") {
 
     Bytes cipher;
     REQUIRE(sec.encrypt(plain, cipher));
-    REQUIRE_GT(cipher.size(), 0U);
+    REQUIRE_GT(cipher.size(), 50U);
 
     for (size_t pos : {size_t{0}, cipher.size() / 2U, cipher.size() - 1U}) {
       Bytes tampered = Bytes::create(cipher.size());
@@ -489,22 +368,10 @@ TEST_SUITE("extension-Security") {
       Bytes recovered;
       CHECK_FALSE(sec.decrypt(tampered, recovered));
     }
-  }
-
-  TEST_CASE("truncated ciphertext fails decryption") {
-    Security sec(make_key_cfg("trunc_seed"));
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0xAB, 32);
-
-    Bytes cipher;
-    REQUIRE(sec.encrypt(plain, cipher));
-
-    Bytes truncated = Bytes::create(cipher.size() - 1U);
-    std::memcpy(truncated.data(), cipher.data(), cipher.size() - 1U);
 
     Bytes recovered;
-    CHECK_FALSE(sec.decrypt(truncated, recovered));
+    CHECK_FALSE(sec.decrypt(Bytes::shallow_copy(cipher.data(), cipher.size() - 1U), recovered));
+    CHECK_FALSE(sec.decrypt(Bytes::shallow_copy(cipher.data(), 50U), recovered));
   }
 
   TEST_CASE("empty input is rejected before any built in operation") {
@@ -572,71 +439,25 @@ TEST_SUITE("extension-Security") {
     reject(zero_sender);
   }
 
-  TEST_CASE("PBKDF2 round-trip with shared salt and passphrase") {
-    Bytes salt = Bytes::create(16);
-    std::memset(salt.data(), 0x42, 16);
+  TEST_CASE("PBKDF2 checks salt size and requires matching salts and iteration counts") {
+    const auto salt = Bytes::from_string("0123456789abcdef");
+    const auto other = Bytes::from_string("fedcba9876543210");
+    Security sender(make_passphrase_cfg("shared_pass", salt));
+    Security receiver(make_passphrase_cfg("shared_pass", salt));
+    Security wrong_salt(make_passphrase_cfg("shared_pass", other));
+    Security wrong_iterations(make_passphrase_cfg("shared_pass", salt, 2000U));
 
-    Security sender(make_passphrase_cfg("correct horse battery staple", salt));
-    Security receiver(make_passphrase_cfg("correct horse battery staple", salt));
-
-    Bytes plain = Bytes::create(40);
-    std::memset(plain.data(), 0xC9, 40);
-
+    const auto plain = Bytes::from_string("payload");
     Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
     Bytes recovered;
+    REQUIRE(sender.encrypt(plain, cipher));
     REQUIRE(receiver.decrypt(cipher, recovered));
     CHECK(recovered == plain);
-  }
+    CHECK_FALSE(wrong_salt.decrypt(cipher, recovered));
+    CHECK_FALSE(wrong_iterations.decrypt(cipher, recovered));
 
-  TEST_CASE("PBKDF2 different salts produce different keys") {
-    Bytes salt_a = Bytes::create(16);
-    Bytes salt_b = Bytes::create(16);
-    std::memset(salt_a.data(), 0x01, 16);
-    std::memset(salt_b.data(), 0x02, 16);
-
-    Security alice(make_passphrase_cfg("shared_pass", salt_a));
-    Security bob(make_passphrase_cfg("shared_pass", salt_b));
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0xAA, 32);
-
-    Bytes cipher;
-    REQUIRE(alice.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(bob.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("PBKDF2 short salt is rejected") {
-    Bytes short_salt = Bytes::create(8);
-    std::memset(short_salt.data(), 0x33, 8);
-
-    Security sec(make_passphrase_cfg("pass", short_salt));
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x11, 16);
-
-    Bytes cipher;
-    CHECK_FALSE(sec.encrypt(plain, cipher));
-  }
-
-  TEST_CASE("PBKDF2 different iteration counts produce incompatible keys") {
-    Bytes salt = Bytes::create(16);
-    std::memset(salt.data(), 0x77, 16);
-
-    Security a(make_passphrase_cfg("pw", salt, 1000U));
-    Security b(make_passphrase_cfg("pw", salt, 2000U));
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x88, 16);
-
-    Bytes cipher;
-    REQUIRE(a.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(b.decrypt(cipher, recovered));
+    Security short_salt(make_passphrase_cfg("shared_pass", Bytes::from_string("12345678")));
+    CHECK_FALSE(short_salt.encrypt(plain, cipher));
   }
 
   TEST_CASE("PBKDF2 passphrase takes precedence over raw key when both are configured") {
@@ -803,29 +624,7 @@ TEST_SUITE("extension-Security") {
     CHECK(recovered == plain);
   }
 
-  TEST_CASE("RSA decrypt with wrong private key fails") {
-    const auto kp1 = generate_rsa_keypair();
-    const auto kp2 = generate_rsa_keypair();
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp1.public_pem;
-    Security sender(sender_cfg);
-
-    Security::Config wrong_cfg;
-    wrong_cfg.private_key_pem = kp2.private_pem;
-    Security wrong(wrong_cfg);
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x33, 32);
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-
-    Bytes recovered;
-    CHECK_FALSE(wrong.decrypt(cipher, recovered));
-  }
-
-  TEST_CASE("malformed asymmetric envelope metadata is rejected before unwrap") {
+  TEST_CASE("asymmetric envelopes reject wrong keys, invalid metadata and corrupted payloads") {
     const auto kp = generate_rsa_keypair();
 
     Security::Config sender_cfg;
@@ -836,12 +635,18 @@ TEST_SUITE("extension-Security") {
     receiver_cfg.private_key_pem = kp.private_pem;
     Security receiver(receiver_cfg);
 
-    Bytes plain = Bytes::create(32);
+    Bytes plain = Bytes::create(80);
     std::memset(plain.data(), 0x6B, plain.size());
 
     Bytes cipher;
     REQUIRE(sender.encrypt(plain, cipher));
     REQUIRE_GT(cipher.size(), 34U + 4U + 16U);
+
+    Security::Config wrong_cfg;
+    wrong_cfg.private_key_pem = generate_rsa_keypair().private_pem;
+    Security wrong(wrong_cfg);
+    Bytes recovered;
+    CHECK_FALSE(wrong.decrypt(cipher, recovered));
 
     auto reject = [&receiver](const Bytes& payload) {
       Bytes recovered;
@@ -867,6 +672,14 @@ TEST_SUITE("extension-Security") {
     oversized_sig.data()[36] = 0xFFU;
     oversized_sig.data()[37] = 0xFFU;
     reject(oversized_sig);
+
+    Bytes wrapped_key = cipher;
+    wrapped_key.data()[34U + 4U] ^= 0x01U;
+    reject(wrapped_key);
+
+    Bytes body = cipher;
+    body.data()[cipher.size() - 40U] ^= 0x80U;
+    reject(body);
   }
 
   TEST_CASE("tampered RSA-PSS signature field is rejected before decrypting payload") {
@@ -903,33 +716,6 @@ TEST_SUITE("extension-Security") {
     Bytes recovered;
     CHECK_FALSE(receiver.decrypt(tampered, recovered));
     CHECK(recovered.empty());
-  }
-
-  TEST_CASE("tampered RSA hybrid ciphertext fails authentication") {
-    const auto kp = generate_rsa_keypair();
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp.public_pem;
-    Security sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = kp.private_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(80);
-    std::memset(plain.data(), 0x42, 80);
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-    REQUIRE_GT(cipher.size(), 0U);
-
-    const size_t body_offset = cipher.size() - 40U;
-    Bytes tampered = Bytes::create(cipher.size());
-    std::memcpy(tampered.data(), cipher.data(), cipher.size());
-    tampered.data()[body_offset] ^= 0x80U;
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(tampered, recovered));
   }
 
   TEST_CASE("RSA 1024-bit key is rejected as too weak") {
@@ -1031,8 +817,8 @@ TEST_SUITE("extension-Security") {
 
   TEST_CASE("key path helpers load pem files and support asymmetric round trip") {
     const auto kp = generate_rsa_keypair();
-    const auto public_path = make_security_tmp_file("public", kp.public_pem);
-    const auto private_path = make_security_tmp_file("private", kp.private_pem);
+    const ScopedSecurityTmpFile public_path("public", kp.public_pem);
+    const ScopedSecurityTmpFile private_path("private", kp.private_pem);
 
     auto sender_cfg = Security::from_public_key_path(public_path.string());
     auto receiver_cfg = Security::from_private_key_path(private_path.string());
@@ -1057,26 +843,17 @@ TEST_SUITE("extension-Security") {
     Bytes recovered;
     REQUIRE(receiver.decrypt(cipher, recovered));
     CHECK(recovered == plain);
-  }
 
-  TEST_CASE("key path helpers leave only missing fields empty") {
-    const auto kp = generate_rsa_keypair();
-    const auto public_path = make_security_tmp_file("public_missing_pair", kp.public_pem);
-    const std::filesystem::path missing_path = std::filesystem::path(Utils::get_tmp_dir()) / "vlink-security-tests" /
-                                               ("missing_" + Utils::get_pid_str() + ".pem");
+    const auto missing_path = public_path.string() + ".missing";
 
-    auto public_only = Security::from_key_paths(public_path.string(), missing_path.string());
+    const auto public_only = Security::from_key_paths(public_path.string(), missing_path);
     CHECK_EQ(public_only.public_key_pem, kp.public_pem);
     CHECK(public_only.private_key_pem.empty());
-
-    auto missing_public = Security::from_key_paths(missing_path.string(), public_path.string());
-    CHECK(missing_public.public_key_pem.empty());
-    CHECK_FALSE(missing_public.private_key_pem.empty());
-
-    auto missing_private = Security::from_private_key_path(missing_path.string());
-    auto missing_pub = Security::from_public_key_path(missing_path.string());
-    CHECK(missing_private.private_key_pem.empty());
-    CHECK(missing_pub.public_key_pem.empty());
+    const auto private_only = Security::from_key_paths(missing_path, private_path.string());
+    CHECK(private_only.public_key_pem.empty());
+    CHECK_EQ(private_only.private_key_pem, kp.private_pem);
+    CHECK(Security::from_private_key_path(missing_path).private_key_pem.empty());
+    CHECK(Security::from_public_key_path(missing_path).public_key_pem.empty());
   }
 
   TEST_CASE("move construction and assignment preserve usable security state") {
@@ -1091,6 +868,7 @@ TEST_SUITE("extension-Security") {
 
     Security assigned(make_key_cfg("other_seed"));
     assigned = std::move(moved);
+    move_assign_security(assigned, assigned);
 
     Bytes recovered;
     REQUIRE(assigned.decrypt(cipher, recovered));
@@ -1197,39 +975,6 @@ TEST_SUITE("extension-Security") {
     CHECK(recovered == plain);
   }
 
-  TEST_CASE("symmetric envelope with no payload is rejected before authentication") {
-    Security sec(make_key_cfg("no_payload_seed"));
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x81, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sec.encrypt(plain, cipher));
-    REQUIRE_GE(cipher.size(), 50U);
-
-    Bytes no_payload = Bytes::create(50U);
-    std::memcpy(no_payload.data(), cipher.data(), no_payload.size());
-
-    Bytes recovered;
-    CHECK_FALSE(sec.decrypt(no_payload, recovered));
-  }
-
-  TEST_CASE("security move self-assignment is a no-op") {
-    Security sec(make_key_cfg("self_move_seed"));
-    Security& same = sec;
-    move_assign_security(sec, same);
-
-    Bytes plain = Bytes::create(16);
-    std::memset(plain.data(), 0x82, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sec.encrypt(plain, cipher));
-
-    Bytes recovered;
-    REQUIRE(sec.decrypt(cipher, recovered));
-    CHECK(recovered == plain);
-  }
-
   TEST_CASE("pbkdf2_salt mutation after construction does not affect derived key") {
     Bytes salt = Bytes::create(16);
     std::memset(salt.data(), 0x42, 16);
@@ -1281,32 +1026,6 @@ TEST_SUITE("extension-Security") {
     Bytes out;
     CHECK_FALSE(public_sec.encrypt(plain, out));
     CHECK_FALSE(private_sec.decrypt(plain, out));
-  }
-
-  TEST_CASE("tampered RSA wrapped key fails unwrap before plaintext is exposed") {
-    const auto kp = generate_rsa_keypair();
-
-    Security::Config sender_cfg;
-    sender_cfg.public_key_pem = kp.public_pem;
-    Security sender(sender_cfg);
-
-    Security::Config receiver_cfg;
-    receiver_cfg.private_key_pem = kp.private_pem;
-    Security receiver(receiver_cfg);
-
-    Bytes plain = Bytes::create(32);
-    std::memset(plain.data(), 0x92, plain.size());
-
-    Bytes cipher;
-    REQUIRE(sender.encrypt(plain, cipher));
-    REQUIRE_GT(cipher.size(), 34U + 4U);
-
-    Bytes tampered = cipher;
-    tampered.data()[34U + 4U] ^= 0x01U;
-
-    Bytes recovered;
-    CHECK_FALSE(receiver.decrypt(tampered, recovered));
-    CHECK(recovered.empty());
   }
 }
 

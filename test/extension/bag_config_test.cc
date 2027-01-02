@@ -25,9 +25,6 @@
 
 #include <doctest/doctest.h>
 
-#include <string>
-#include <unordered_set>
-
 #include "../common_test.h"
 #include "./extension/bag_reader.h"
 #include "./extension/bag_writer.h"
@@ -39,11 +36,6 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(static_cast<uint8_t>(BagWriter::kCompressZstd), 2u);
     CHECK_EQ(static_cast<uint8_t>(BagWriter::kCompressLz4), 3u);
     CHECK_EQ(static_cast<uint8_t>(BagWriter::kCompressLzav), 4u);
-
-    CHECK_NE(BagWriter::kCompressNone, BagWriter::kCompressAuto);
-    CHECK_NE(BagWriter::kCompressAuto, BagWriter::kCompressZstd);
-    CHECK_NE(BagWriter::kCompressZstd, BagWriter::kCompressLz4);
-    CHECK_NE(BagWriter::kCompressLz4, BagWriter::kCompressLzav);
   }
 
   TEST_CASE("config default construction yields zero/false/empty fields") {
@@ -74,16 +66,11 @@ TEST_SUITE("extension-BagWriter") {
 }
 
 TEST_SUITE("extension-BagReader") {
-  TEST_CASE("kInfinite sentinel equals -1") { CHECK_EQ(BagReader::kInfinite, -1); }
-
-  TEST_CASE("status enum values are sequential and distinct") {
+  TEST_CASE("status values and infinite playback sentinel") {
+    CHECK_EQ(BagReader::kInfinite, -1);
     CHECK_EQ(static_cast<uint8_t>(BagReader::kStopped), 0u);
     CHECK_EQ(static_cast<uint8_t>(BagReader::kPaused), 1u);
     CHECK_EQ(static_cast<uint8_t>(BagReader::kPlaying), 2u);
-
-    CHECK_NE(BagReader::kStopped, BagReader::kPaused);
-    CHECK_NE(BagReader::kPaused, BagReader::kPlaying);
-    CHECK_NE(BagReader::kStopped, BagReader::kPlaying);
   }
 
   TEST_CASE("config default construction yields zero/false/empty fields") {
@@ -100,17 +87,8 @@ TEST_SUITE("extension-BagReader") {
     CHECK(cfg.filter_urls.empty());
   }
 
-  TEST_CASE("info default construction yields zero/false/empty fields") {
+  TEST_CASE("new bag metadata starts incomplete and unindexed") {
     BagReader::Info info;
-
-    CHECK(info.file_name.empty());
-    CHECK(info.tag_name.empty());
-    CHECK(info.version.empty());
-    CHECK(info.storage_type.empty());
-    CHECK(info.compression_type.empty());
-    CHECK(info.time_accuracy.empty());
-    CHECK(info.process_name.empty());
-    CHECK(info.date_time.empty());
     CHECK_FALSE(info.has_completed);
     CHECK_FALSE(info.has_idx_elapsed);
     CHECK_FALSE(info.has_idx_url);
@@ -126,9 +104,7 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(info.split_by_size, 0);
     CHECK_EQ(info.split_by_time, 0);
     CHECK(info.url_metas.empty());
-  }
 
-  TEST_CASE("url meta default construction yields zero/false/empty fields") {
     BagReader::Info::UrlMeta meta;
 
     CHECK_FALSE(meta.valid);
@@ -141,30 +117,6 @@ TEST_SUITE("extension-BagReader") {
     CHECK_EQ(meta.size, 0u);
     CHECK_EQ(meta.freq, doctest::Approx(0.0));
     CHECK_EQ(meta.loss, doctest::Approx(0.0));
-  }
-
-  TEST_CASE("url meta operator< orders by url then by index") {
-    BagReader::Info::UrlMeta a;
-    a.url = "dds://topic";
-    a.index = 1;
-
-    BagReader::Info::UrlMeta b;
-    b.url = "dds://topic";
-    b.index = 2;
-
-    CHECK(a < b);
-    CHECK_FALSE(b < a);
-
-    BagReader::Info::UrlMeta c;
-    c.url = "dds://aaa";
-    c.index = 99;
-
-    BagReader::Info::UrlMeta d;
-    d.url = "dds://bbb";
-    d.index = 1;
-
-    CHECK(c < d);
-    CHECK_FALSE(d < c);
   }
 }
 

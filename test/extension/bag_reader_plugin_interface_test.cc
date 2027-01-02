@@ -25,7 +25,6 @@
 
 #include <doctest/doctest.h>
 
-#include <string>
 #include <type_traits>
 
 #include "../common_test.h"
@@ -38,19 +37,6 @@ class DefaultPlugin final : public BagPluginInterface {
   void on_write(const Frame& frame) override { do_callback(frame); }
 };
 
-static Frame frame_of(int64_t timestamp, const std::string& url, ActionType action_type, const Bytes& data,
-                      const std::string& ser_type = "", SchemaType schema_type = SchemaType::kUnknown) {
-  Frame frame;
-  frame.timestamp = timestamp;
-  frame.url = url;
-  frame.ser_type = ser_type;
-  frame.schema_type = schema_type;
-  frame.action_type = action_type;
-  frame.data = data;
-
-  return frame;
-}
-
 TEST_SUITE("extension-BagPluginInterface") {
   TEST_CASE("interface is abstract and non-copyable") {
     CHECK(std::is_abstract_v<BagPluginInterface>);
@@ -58,83 +44,43 @@ TEST_SUITE("extension-BagPluginInterface") {
     CHECK_FALSE(std::is_copy_assignable_v<BagPluginInterface>);
   }
 
-  TEST_CASE("register_callback is invoked from on_read") {
+  TEST_CASE("read and write hooks forward frames to the current callback") {
     DefaultPlugin plugin;
-    int call_count = 0;
-    int64_t observed_ts = -1;
-    std::string observed_url;
-
-    plugin.register_callback([&](const Frame& frame) {
-      ++call_count;
-      observed_ts = frame.timestamp;
-      observed_url = frame.url;
-    });
-
-    Bytes data = Bytes::create(4u);
-    plugin.on_read(frame_of(7777, "intra://x", ActionType::kSubscribe, data));
-
-    CHECK_EQ(call_count, 1);
-    CHECK_EQ(observed_ts, 7777);
-    CHECK_EQ(observed_url, "intra://x");
-  }
-
-  TEST_CASE("register_callback replaces previously registered callback") {
-    DefaultPlugin plugin;
-    int first_count = 0;
-    int second_count = 0;
-
-    plugin.register_callback([&](const Frame&) { ++first_count; });
-    plugin.register_callback([&](const Frame&) { ++second_count; });
-
-    Bytes data = Bytes::create(1u);
-    plugin.on_read(frame_of(0, "u", ActionType::kPublish, data));
-
-    CHECK_EQ(first_count, 0);
-    CHECK_EQ(second_count, 1);
-  }
-
-  TEST_CASE("on_read without registered callback does not crash") {
-    DefaultPlugin plugin;
-    Bytes data = Bytes::create(4u);
-    plugin.on_read(frame_of(1, "intra://x", ActionType::kPublish, data));
-  }
-
-  TEST_CASE("register_callback is invoked from on_write") {
-    DefaultPlugin plugin;
-    int call_count = 0;
-    int64_t observed_ts = -1;
-    std::string observed_url;
-    std::string observed_ser_type;
-    SchemaType observed_schema_type = SchemaType::kUnknown;
-
-    plugin.register_callback([&](const Frame& frame) {
-      ++call_count;
-      observed_ts = frame.timestamp;
-      observed_url = frame.url;
-      observed_ser_type = frame.ser_type;
-      observed_schema_type = frame.schema_type;
-    });
-
-    Bytes data = Bytes::create(4u);
-    plugin.on_write(frame_of(8888, "dds://jpeg", ActionType::kPublish, data, "jpeg", SchemaType::kProtobuf));
-
-    CHECK_EQ(call_count, 1);
-    CHECK_EQ(observed_ts, 8888);
-    CHECK_EQ(observed_url, "dds://jpeg");
-    CHECK_EQ(observed_ser_type, "jpeg");
-    CHECK_EQ(observed_schema_type, SchemaType::kProtobuf);
-  }
-
-  TEST_CASE("on_write without registered callback does not crash") {
-    DefaultPlugin plugin;
-    Bytes data = Bytes::create(4u);
-    plugin.on_write(frame_of(1, "dds://x", ActionType::kPublish, data, "raw", SchemaType::kUnknown));
-  }
-
-  TEST_CASE("default on_reset and flush hooks are no-ops") {
-    DefaultPlugin plugin;
+    Frame input;
+    input.timestamp = 7777;
+    input.url = "intra://x";
+    input.action_type = ActionType::kSubscribe;
+    input.data = Bytes::create(4u);
+    CHECK_NOTHROW(plugin.on_read(input));
+    CHECK_NOTHROW(plugin.on_write(input));
     CHECK_NOTHROW(plugin.on_reset());
     CHECK_NOTHROW(plugin.flush());
+
+    int reads = 0;
+    plugin.register_callback([&](const Frame& frame) {
+      ++reads;
+      CHECK_EQ(frame.timestamp, 7777);
+      CHECK_EQ(frame.url, "intra://x");
+    });
+    plugin.on_read(input);
+    CHECK_EQ(reads, 1);
+
+    input.timestamp = 8888;
+    input.url = "dds://jpeg";
+    input.action_type = ActionType::kPublish;
+    input.ser_type = "jpeg";
+    input.schema_type = SchemaType::kProtobuf;
+    int writes = 0;
+    plugin.register_callback([&](const Frame& frame) {
+      ++writes;
+      CHECK_EQ(frame.timestamp, 8888);
+      CHECK_EQ(frame.url, "dds://jpeg");
+      CHECK_EQ(frame.ser_type, "jpeg");
+      CHECK_EQ(frame.schema_type, SchemaType::kProtobuf);
+    });
+    plugin.on_write(input);
+    CHECK_EQ(reads, 1);
+    CHECK_EQ(writes, 1);
   }
 }
 

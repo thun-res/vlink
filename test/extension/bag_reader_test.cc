@@ -359,21 +359,11 @@ struct ScopedBagPath final {
     std::filesystem::remove_all(path.parent_path(), ec);
   }
 
-  std::filesystem::path path;
-};
-
-struct ScopedTempDir final {
-  explicit ScopedTempDir(const char* prefix) {
-    const auto root =
-        std::filesystem::path(Utils::get_tmp_dir()) / "vlink-extension-tests" / "bag-reader" / Utils::get_pid_str();
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    path = root / (std::string(prefix) + Utils::get_pid_str() + "_" + std::to_string(stamp));
-    std::filesystem::create_directories(path);
-  }
-
-  ~ScopedTempDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(path, ec);
+  std::shared_ptr<BagReader> start_reader(bool read_only = false) const {
+    auto reader = BagReader::create(Helpers::path_to_string(path), read_only);
+    REQUIRE(reader != nullptr);
+    REQUIRE(reader->async_run());
+    return reader;
   }
 
   std::filesystem::path path;
@@ -563,12 +553,8 @@ void write_roundtrip_bag(const std::filesystem::path& path) {
   CHECK_FALSE(writer->is_split_mode());
   CHECK_EQ(writer->get_split_index(), 0);
 
-  SchemaData schema;
-  schema.name = "demo.Message";
-  schema.schema_type = SchemaType::kProtobuf;
-  schema.encoding = std::string(SchemaData::convert_type(SchemaType::kProtobuf));
-  schema.data = Bytes::from_string("syntax = \"proto3\"; message Message {}");
-  REQUIRE(writer->push_schema(schema));
+  REQUIRE(writer->push_schema(
+      make_schema_data("demo.Message", SchemaType::kProtobuf, "syntax = \"proto3\"; message Message {}")));
 
   writer->set_url_loss("dds://coverage/event", 0.25);
 
@@ -848,14 +834,17 @@ void verify_split_manifest_metadata(const char* suffix, bool split_before) {
   const auto original = read_manifest(bag.path);
   const auto path = Helpers::path_to_string(bag.path);
 
+  const auto reject = [&bag](const nlohmann::ordered_json& manifest) {
+    overwrite_file(bag.path, manifest.dump());
+    auto reader = bag.start_reader();
+    CHECK_FALSE(reader->check().get());
+  };
+
   for (const auto& mutation : std::vector<std::pair<std::string, nlohmann::ordered_json>>{
            {"url", ""}, {"type", ""}, {"ser", ""}, {"loss", -2.0}, {"freq", -1.0}}) {
     auto manifest = original;
     manifest.at("VLinkUrls").at(0)[mutation.first] = mutation.second;
-    overwrite_file(bag.path, manifest.dump());
-    auto reader = BagReader::create(path, false);
-    REQUIRE(reader->async_run());
-    CHECK_FALSE(reader->check().get());
+    reject(manifest);
   }
 
   for (std::string_view field : {"encoding", "complete", "count", "duration", "urls"}) {
@@ -873,10 +862,7 @@ void verify_split_manifest_metadata(const char* suffix, bool split_before) {
       manifest.at("VLinkUrls").clear();
     }
 
-    overwrite_file(bag.path, manifest.dump());
-    auto reader = BagReader::create(path, false);
-    REQUIRE(reader->async_run());
-    CHECK_FALSE(reader->check().get());
+    reject(manifest);
   }
 
   for (const auto* compress : {"Zstd", "NONE", "none"}) {
@@ -885,8 +871,7 @@ void verify_split_manifest_metadata(const char* suffix, bool split_before) {
     header["compress"] = compress;
     header["start_timestamp"] = -1;
     overwrite_file(bag.path, manifest.dump());
-    auto reader = BagReader::create(path, true);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader(true);
     CHECK_EQ(reader->get_info().compression_type, compress);
     CHECK_EQ(reader->get_info().start_timestamp, 0);
     CHECK_FALSE(reader->has_start_timestamp());
@@ -904,8 +889,7 @@ void verify_split_manifest_metadata(const char* suffix, bool split_before) {
   }
 
   overwrite_file(bag.path, manifest.dump());
-  auto reader = BagReader::create(path, false);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
   const auto& info = reader->get_info();
   CHECK_EQ(info.tag_name, "Empty");
   CHECK(info.has_completed);
@@ -1030,7 +1014,7 @@ void verify_real_reader_plugin_rebind_updates_metadata(const char* suffix) {
   });
 }
 
-void verify_split_cursor_filters_each_file(const char* suffix, bool split_before) {
+void verify_split_cursor_filters_and_schemas(const char* suffix, bool split_before) {
   ScopedBagPath bag(suffix);
 
   BagWriter::Config config;
@@ -1050,22 +1034,30 @@ void verify_split_cursor_filters_each_file(const char* suffix, bool split_before
       },
       split_before);
 
-  REQUIRE_EQ(writer->push(bag_frame(1'000, "dds://coverage/split_keep", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                    repeated_payload(512, 'A'))),
+  REQUIRE(writer->push_schema(
+      make_schema_data("demo.SplitSchema", SchemaType::kProtobuf, "syntax = \"proto3\"; message SplitSchema {}")));
+  REQUIRE_EQ(writer->push(bag_frame(1'000, "dds://coverage/split_keep", "demo.SplitSchema", SchemaType::kProtobuf,
+                                    ActionType::kPublish, repeated_payload(512, 'A'))),
              1'000);
   REQUIRE_EQ(writer->push(bag_frame(2'000, "dds://coverage/split_other", "raw", SchemaType::kRaw, ActionType::kPublish,
                                     repeated_payload(512, 'B'))),
              2'000);
-  REQUIRE_EQ(writer->push(bag_frame(3'000, "dds://coverage/split_keep", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                    repeated_payload(512, 'C'))),
+  REQUIRE_EQ(writer->push(bag_frame(3'000, "dds://coverage/split_keep", "demo.SplitSchema", SchemaType::kProtobuf,
+                                    ActionType::kPublish, repeated_payload(512, 'C'))),
              3'000);
   CHECK_GE(writer->get_split_index(), 1);
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
-  CHECK(reader->is_split_mode());
+  auto reader = bag.start_reader();
+  REQUIRE(reader->is_split_mode());
+  REQUIRE_GE(reader->get_info().split_count, 3);
+  CHECK(reader->get_info().has_schema);
+  const auto schemas = reader->detect_schema();
+  REQUIRE_EQ(schemas.size(), 1u);
+  CHECK_EQ(schemas.front().name, "demo.SplitSchema");
+  CHECK_EQ(schemas.front().schema_type, SchemaType::kProtobuf);
+  CHECK_FALSE(schemas.front().encoding.empty());
+  CHECK_FALSE(schemas.front().data.empty());
   CHECK(reader->check().get());
 
   BagReader::Config keep_filter;
@@ -1377,37 +1369,6 @@ void verify_reorder_plugin_skips_boundary_flush_after_interruption(const char* s
   REQUIRE(reader->wait_for_quit(3000));
 }
 
-void verify_split_manifest_tag_update_and_parse_failure(const char* suffix, bool split_before) {
-  ScopedBagPath bag(suffix);
-  write_split_bag(bag.path, split_before);
-
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
-  CHECK(reader->is_split_mode());
-
-  reader->tag("manifest-retag");
-  REQUIRE(reader->wait_for_idle(3000));
-  CHECK_EQ(read_manifest(bag.path).at("VLinkHeader").at("tag").get<std::string>(), "manifest-retag");
-
-  {
-    auto verify_reader = BagReader::create(bag.path.string(), true);
-    REQUIRE(verify_reader != nullptr);
-    CHECK_EQ(verify_reader->get_info().tag_name, "manifest-retag");
-  }
-
-  overwrite_file(bag.path, "{ malformed manifest");
-  reader->tag("manifest-retag-after-corruption");
-  REQUIRE(reader->wait_for_idle(3000));
-
-  if (std::strcmp(suffix, ".vdbx") == 0) {
-    CHECK_EQ(reader->get_info().tag_name, "manifest-retag");
-  }
-
-  reader->quit();
-  REQUIRE(reader->wait_for_quit(3000));
-}
-
 void verify_method_schema_split_bag(const char* suffix) {
   ScopedBagPath bag(suffix);
 
@@ -1442,9 +1403,7 @@ void verify_method_schema_split_bag(const char* suffix) {
              5'000);
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
   CHECK(reader->check().get());
 
   REQUIRE(reader->open_cursor());
@@ -1496,9 +1455,7 @@ void verify_schema_conflict_bag(const char* suffix) {
 
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
   REQUIRE(reader->open_cursor());
 
   const auto frames = read_all_frames(*reader);
@@ -1507,8 +1464,8 @@ void verify_schema_conflict_bag(const char* suffix) {
 }
 
 void verify_time_split_bag(const char* suffix, bool split_before) {
-  ScopedTempDir dir("bag_split_time_");
-  const auto path = dir.path / (std::string("split_time") + suffix);
+  ScopedBagPath bag(suffix);
+  const auto& path = bag.path;
 
   BagWriter::Config config;
   config.sync_mode = true;
@@ -1531,14 +1488,12 @@ void verify_time_split_bag(const char* suffix, bool split_before) {
       },
       split_before);
 
-  REQUIRE_EQ(
-      writer->push(bag_frame(0, "dds://coverage/time_split", "raw", SchemaType::kRaw, ActionType::kPublish, "t0")), 0);
-  REQUIRE_EQ(
-      writer->push(bag_frame(2'000, "dds://coverage/time_split", "raw", SchemaType::kRaw, ActionType::kPublish, "t1")),
-      2'000);
-  REQUIRE_EQ(
-      writer->push(bag_frame(4'000, "dds://coverage/time_split", "raw", SchemaType::kRaw, ActionType::kPublish, "t2")),
-      4'000);
+  for (int i = 0; i < 3; ++i) {
+    const int64_t timestamp = i * 2'000;
+    REQUIRE_EQ(writer->push(bag_frame(timestamp, "dds://coverage/time_split", "raw", SchemaType::kRaw,
+                                      ActionType::kPublish, "t" + std::to_string(i))),
+               timestamp);
+  }
 
   CHECK_GE(writer->get_split_index(), 1);
   CHECK_FALSE(split_files.empty());
@@ -1546,9 +1501,7 @@ void verify_time_split_bag(const char* suffix, bool split_before) {
 
   REQUIRE(std::filesystem::exists(path));
 
-  auto reader = BagReader::create(path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
   CHECK(reader->is_split_mode());
   CHECK_GE(reader->get_info().split_count, 2);
   CHECK_EQ(reader->get_info().split_by_time, 1);
@@ -1600,9 +1553,7 @@ void verify_vdb_limit_policy(bool enable_limit, bool wal_mode = false) {
 
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
   REQUIRE(reader->open_cursor());
   const auto frames = read_all_frames(*reader);
 
@@ -1621,18 +1572,14 @@ void verify_vdb_fix_repairs_header_and_url_counters() {
   run_sqlite3_sql(bag.path, sql);
 
   {
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
     CHECK_FALSE(reader->get_info().has_completed);
     CHECK_EQ(reader->get_info().message_count, 0);
     CHECK_FALSE(reader->check().get());
     CHECK(reader->fix(false).get());
   }
 
-  auto repaired = BagReader::create(bag.path.string(), true);
-  REQUIRE(repaired != nullptr);
-  REQUIRE(repaired->async_run());
+  auto repaired = bag.start_reader(true);
   CHECK(repaired->get_info().has_completed);
   CHECK_EQ(repaired->get_info().message_count, 3);
   CHECK(repaired->check().get());
@@ -1645,15 +1592,11 @@ void verify_vdb_fix_keeps_a_bag_without_rows_incomplete() {
   run_sqlite3_sql(bag.path, "UPDATE VLinkHeader SET complete=0;");
 
   {
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
     CHECK(reader->fix(false).get());
   }
 
-  auto reader = BagReader::create(bag.path.string(), true);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader(true);
   CHECK_FALSE(reader->get_info().has_completed);
   CHECK_EQ(reader->get_info().message_count, 0);
 }
@@ -1666,15 +1609,11 @@ void verify_vdb_fix_skips_split_bag_metadata() {
   overwrite_file(bag.path, manifest.dump());
 
   {
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
     CHECK(reader->fix(false).get());
   }
 
-  auto reader = BagReader::create(bag.path.string(), true);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader(true);
   CHECK_FALSE(reader->get_info().has_completed);
 }
 
@@ -1687,9 +1626,7 @@ void verify_vdb_reader_rebuild_maintenance(const char* suffix) {
     write_roundtrip_bag(bag.path);
   }
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK(reader->check().get());
   CHECK(reader->reindex().get());
@@ -1816,9 +1753,7 @@ void verify_compressed_bag(const char* suffix, BagWriter::CompressType compress)
   std::vector<std::string> playback;
   std::atomic<bool> finished{false};
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK(reader->check().get());
 
@@ -1850,14 +1785,12 @@ void verify_compressed_bag(const char* suffix, BagWriter::CompressType compress)
 }
 
 void verify_split_bag(const char* suffix, bool split_before) {
-  ScopedTempDir dir("split");
-  auto path = dir.path / u"\u5F55\u5236";
-  path.replace_extension(suffix);
+  ScopedBagPath bag(suffix);
+  auto& path = bag.path;
+  path.replace_filename(u"\u5F55\u5236").replace_extension(suffix);
   write_split_bag(path, split_before);
 
-  auto reader = BagReader::create(Helpers::path_to_string(path), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK(reader->is_split_mode());
   CHECK_GE(reader->get_info().split_count, 2);
@@ -1873,6 +1806,21 @@ void verify_split_bag(const char* suffix, bool split_before) {
   reader->tag("split-retag");
   REQUIRE(reader->wait_for_idle(3000));
   CHECK_EQ(read_manifest(path).at("VLinkHeader").at("tag").get<std::string>(), "split-retag");
+  {
+    auto reopened = BagReader::create(Helpers::path_to_string(path), true);
+    REQUIRE(reopened != nullptr);
+    CHECK_EQ(reopened->get_info().tag_name, "split-retag");
+  }
+
+  overwrite_file(path, "{ malformed manifest");
+  reader->tag("manifest-retag-after-corruption");
+  REQUIRE(reader->wait_for_idle(3000));
+  if (std::string_view(suffix) == ".vdbx") {
+    CHECK_EQ(reader->get_info().tag_name, "split-retag");
+  }
+
+  reader->quit();
+  REQUIRE(reader->wait_for_quit(3000));
 }
 
 void exercise_reader_playback_controls(const char* suffix, bool expect_reindex) {
@@ -1964,14 +1912,10 @@ void exercise_reader_playback_controls(const char* suffix, bool expect_reindex) 
 }
 
 void verify_roundtrip_bag(const char* suffix) {
-  ScopedTempDir dir("roundtrip");
-  auto path = dir.path / u"\u5F55\u5236";
-  path.replace_extension(suffix);
-  write_roundtrip_bag(path);
-
-  auto reader = BagReader::create(Helpers::path_to_string(path), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  ScopedBagPath bag(suffix);
+  bag.path.replace_filename(u"\u5F55\u5236").replace_extension(suffix);
+  write_roundtrip_bag(bag.path);
+  auto reader = bag.start_reader();
 
   const auto& info = reader->get_info();
   CHECK_EQ(info.tag_name, "coverage");
@@ -2005,6 +1949,7 @@ void verify_roundtrip_bag(const char* suffix) {
   CHECK_EQ(frames[0].schema_type, SchemaType::kProtobuf);
   CHECK_EQ(frames[0].action_type, ActionType::kPublish);
   CHECK_EQ(frames[0].payload, "event-payload");
+  CHECK_EQ(frames[1].timestamp, 2'000);
   CHECK_EQ(frames[1].url, "dds://coverage/field");
   CHECK_EQ(frames[1].schema_type, SchemaType::kRaw);
   CHECK_EQ(frames[1].action_type, ActionType::kSet);
@@ -2015,45 +1960,32 @@ void verify_roundtrip_bag(const char* suffix) {
   CHECK(reader->eof());
   CHECK_FALSE(reader->fail());
 
-  BagReader::Config filtered;
-  filtered.begin_time = 2;
-  filtered.end_time = 2;
-  filtered.filter_urls.emplace("dds://coverage/field");
-  REQUIRE(reader->open_cursor(filtered));
-  frames = read_all_frames(*reader);
-  REQUIRE_EQ(frames.size(), 1u);
-  CHECK_EQ(frames[0].timestamp, 2'000);
-  CHECK_EQ(frames[0].url, "dds://coverage/field");
+  const auto check_window = [&reader, &frames](int64_t begin, int64_t end, const char* url,
+                                               std::initializer_list<size_t> expected) {
+    BagReader::Config config;
+    config.begin_time = begin;
+    config.end_time = end;
+    if (url) {
+      config.filter_urls.emplace(url);
+    }
 
-  BagReader::Config from_middle;
-  from_middle.begin_time = 2;
-  REQUIRE(reader->open_cursor(from_middle));
-  frames = read_all_frames(*reader);
-  REQUIRE_EQ(frames.size(), 2u);
-  CHECK_EQ(frames[0].url, "dds://coverage/field");
-  CHECK_EQ(frames[1].url, "dds://coverage/method");
+    REQUIRE(reader->open_cursor(config));
+    const auto selected = read_all_frames(*reader);
+    REQUIRE_EQ(selected.size(), expected.size());
+    size_t index = 0;
+    for (size_t source : expected) {
+      CHECK_EQ(selected[index].url, frames[source].url);
+      CHECK_EQ(selected[index].timestamp, frames[source].timestamp);
+      ++index;
+    }
+    CHECK(reader->eof());
+  };
 
-  BagReader::Config before_second;
-  before_second.end_time = 1;
-  REQUIRE(reader->open_cursor(before_second));
-  frames = read_all_frames(*reader);
-  REQUIRE_EQ(frames.size(), 1u);
-  CHECK_EQ(frames[0].url, "dds://coverage/event");
-
-  BagReader::Config missing_filter;
-  missing_filter.filter_urls.emplace("dds://coverage/missing");
-  REQUIRE(reader->open_cursor(missing_filter));
-  frames = read_all_frames(*reader);
-  CHECK(frames.empty());
-  CHECK(reader->eof());
-
-  BagReader::Config reversed_window;
-  reversed_window.begin_time = 3;
-  reversed_window.end_time = 1;
-  REQUIRE(reader->open_cursor(reversed_window));
-  frames = read_all_frames(*reader);
-  CHECK(frames.empty());
-  CHECK(reader->eof());
+  check_window(2, 2, "dds://coverage/field", {1});
+  check_window(2, 0, nullptr, {1, 2});
+  check_window(0, 1, nullptr, {0});
+  check_window(0, 0, "dds://coverage/missing", {});
+  check_window(3, 1, nullptr, {});
 
   reader->tag("coverage-retag");
   REQUIRE(reader->wait_for_idle(3000));
@@ -2063,9 +1995,7 @@ void verify_empty_bag(const char* suffix) {
   ScopedBagPath bag(suffix);
   write_empty_bag(bag.path);
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   const auto& info = reader->get_info();
   CHECK_EQ(info.tag_name, "empty");
@@ -2104,9 +2034,7 @@ void verify_check_rejects_empty_ser_metadata(const char* suffix) {
              1'000);
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   REQUIRE_EQ(reader->get_info().message_count, 1);
   REQUIRE_EQ(reader->get_info().url_metas.size(), 1u);
@@ -2133,9 +2061,7 @@ void verify_writer_updates_empty_url_metadata_later(const char* suffix) {
   REQUIRE_EQ(writer->push(bag_frame(4'000, url, "raw", SchemaType::kRaw, ActionType::kPublish, "fourth")), 4'000);
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK_EQ(reader->get_ser_type(url), "raw");
   CHECK_EQ(reader->get_schema_type(url), SchemaType::kRaw);
@@ -2160,15 +2086,11 @@ void verify_vdb_reader_reopens_reindexed_file_with_indexes() {
   write_roundtrip_bag(bag.path);
 
   {
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
     CHECK(reader->reindex().get());
   }
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK(reader->get_info().has_idx_elapsed);
   CHECK(reader->get_info().has_idx_url);
@@ -2189,6 +2111,7 @@ void verify_vdb_writer_defaults_and_async_setup() {
   auto writer = BagWriter::create(bag.path.string(), config);
   REQUIRE(writer != nullptr);
   REQUIRE(writer->async_run());
+  writer->set_url_loss("dds://coverage/default_writer", 2.0);
   REQUIRE_EQ(writer->push(bag_frame(1'000, "dds://coverage/default_writer", "raw", SchemaType::kRaw,
                                     ActionType::kPublish, "payload")),
              1'000);
@@ -2197,9 +2120,7 @@ void verify_vdb_writer_defaults_and_async_setup() {
   REQUIRE(writer->wait_for_quit(3000));
   writer.reset();
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK_FALSE(reader->get_info().tag_name.empty());
   CHECK(reader->check().get());
@@ -2233,9 +2154,7 @@ void verify_vdbx_writer_replaces_existing_manifest_family() {
                1'000);
     writer.reset();
 
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
 
     CHECK(reader->is_split_mode());
     CHECK_EQ(reader->get_info().tag_name, "replace-vdbx");
@@ -2254,30 +2173,6 @@ void verify_vdb_reader_rejects_corrupt_single_header_accuracy() {
   verify_unreadable_bag(bag.path);
 }
 
-void verify_vdb_check_accepts_writer_unknown_loss() {
-  ScopedBagPath bag(".vdb");
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-  config.tag_name = "vdb-bad-loss";
-  config.start_timestamp = 1'700'000'755'000LL;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  writer->set_url_loss("dds://coverage/vdb_bad_loss", 2.0);
-  REQUIRE_EQ(writer->push(bag_frame(1'000, "dds://coverage/vdb_bad_loss", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                    "payload")),
-             1'000);
-  writer.reset();
-
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
-
-  CHECK(reader->check().get());
-}
-
 void verify_vdb_sqlite_metadata_mutations_fail_check() {
   const std::vector<std::pair<std::string, bool>> mutations{
       {"DELETE FROM VLinkUrls;", false},
@@ -2294,17 +2189,13 @@ void verify_vdb_sqlite_metadata_mutations_fail_check() {
       {"UPDATE VLinkSchemas SET encoding='';", false},
   };
 
-  for (const auto& mutation : mutations) {
-    const std::string& sql = mutation.first;
-    const bool expected_check_result = mutation.second;
+  for (const auto& [sql, expected_check_result] : mutations) {
     ScopedBagPath bag(".vdb");
     write_roundtrip_bag(bag.path);
 
     run_sqlite3_sql(bag.path, sql);
 
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
 
     CHECK_EQ(reader->check().get(), expected_check_result);
   }
@@ -2321,9 +2212,7 @@ void verify_vdb_sqlite_cursor_handles_missing_url_and_null_action() {
 
   run_sqlite3_sql(bag.path, sql);
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK_FALSE(reader->get_info().has_idx_url);
   CHECK_FALSE(reader->get_info().has_idx_elapsed);
@@ -2357,9 +2246,7 @@ void verify_vdb_sqlite_nullable_header_fields_are_defaulted() {
 
   run_sqlite3_sql(bag.path, sql);
 
-  auto reader = BagReader::create(bag.path.string(), true);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader(true);
 
   CHECK_EQ(reader->get_info().tag_name, "Empty");
   CHECK_EQ(reader->get_info().start_timestamp, 0);
@@ -2379,9 +2266,7 @@ void verify_vdb_sqlite_cursor_handles_null_payload_and_index_variants() {
 
     run_sqlite3_sql(bag.path, sql);
 
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
 
     REQUIRE(reader->open_cursor());
 
@@ -2402,9 +2287,7 @@ void verify_vdb_sqlite_cursor_handles_null_payload_and_index_variants() {
 
     run_sqlite3_sql(bag.path, sql);
 
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
 
     CHECK_FALSE(reader->get_info().has_idx_elapsed);
     CHECK_FALSE(reader->get_info().has_idx_url);
@@ -2428,9 +2311,7 @@ void verify_vdb_single_file_none_compression_aliases() {
 
     REQUIRE_EQ(replace_file_bytes(bag.path, "None", alias, false), 1u);
 
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader != nullptr);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
 
     CHECK_EQ(reader->get_info().compression_type, alias);
     CHECK(reader->check().get());
@@ -2449,9 +2330,7 @@ void verify_check_rejects_corrupt_schema_encoding(const char* suffix) {
 
   REQUIRE_GT(replace_file_bytes(bag.path, "protobuf", "badproto", true), 0u);
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK_FALSE(reader->check().get());
 }
@@ -2463,9 +2342,7 @@ void verify_vcap_check_rejects_invalid_loss_and_frequency() {
   REQUIRE_EQ(replace_file_bytes(bag.path, "0.250000", "2.000000", false), 1u);
   REQUIRE_EQ(replace_file_bytes(bag.path, "0.000000", "-1.00000", false), 1u);
 
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
 
   CHECK_FALSE(reader->check().get());
 
@@ -2489,8 +2366,7 @@ void verify_vcap_check_rejects_invalid_header_version() {
   REQUIRE_EQ(replace_file_bytes(bag.path, version, invalid_version, false), 1u);
 
   {
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
     CHECK_FALSE(reader->check().get());
   }
 
@@ -2505,8 +2381,7 @@ void verify_vcap_check_normalizes_negative_start_timestamp() {
 
   REQUIRE_EQ(replace_file_bytes(bag.path, "1700000000000", "-700000000000", false), 1u);
   {
-    auto reader = BagReader::create(bag.path.string(), false);
-    REQUIRE(reader->async_run());
+    auto reader = bag.start_reader();
     CHECK_EQ(reader->get_info().start_timestamp, 0);
     CHECK_FALSE(reader->has_start_timestamp());
     CHECK_EQ(reader->get_info().blank_duration, 0);
@@ -2518,51 +2393,8 @@ void verify_vcap_check_normalizes_negative_start_timestamp() {
   }
 
   REQUIRE_EQ(replace_file_bytes(bag.path, "-700000000000", "invalid-start", false), 1u);
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader->async_run());
+  auto reader = bag.start_reader();
   CHECK_GT(reader->get_info().start_timestamp, 0);
-  CHECK(reader->check().get());
-}
-
-void verify_split_schema_detection_merges_duplicate_schemas(const char* suffix) {
-  ScopedBagPath bag(suffix);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-  config.tag_name = "dup-schema";
-  config.split_by_size = 256;
-  config.start_timestamp = 1'700'000'785'000LL;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  REQUIRE(writer->push_schema(
-      make_schema_data("demo.SplitSchema", SchemaType::kProtobuf, "syntax = \"proto3\"; message SplitSchema {}")));
-
-  REQUIRE_EQ(writer->push(bag_frame(1'000, "dds://coverage/dup_schema", "demo.SplitSchema", SchemaType::kProtobuf,
-                                    ActionType::kPublish, repeated_payload(512, 'v'))),
-             1'000);
-  REQUIRE_EQ(writer->push(bag_frame(2'000, "dds://coverage/dup_schema", "demo.SplitSchema", SchemaType::kProtobuf,
-                                    ActionType::kPublish, repeated_payload(512, 'w'))),
-             2'000);
-  REQUIRE_EQ(writer->push(bag_frame(3'000, "dds://coverage/raw", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                    repeated_payload(512, 'r'))),
-             3'000);
-  writer.reset();
-
-  auto reader = BagReader::create(bag.path.string(), false);
-  REQUIRE(reader != nullptr);
-  REQUIRE(reader->async_run());
-
-  REQUIRE(reader->is_split_mode());
-  REQUIRE_GE(reader->get_info().split_count, 3);
-  CHECK(reader->get_info().has_schema);
-  auto schemas = reader->detect_schema();
-  REQUIRE_EQ(schemas.size(), 1u);
-  CHECK_EQ(schemas.front().name, "demo.SplitSchema");
-  CHECK_EQ(schemas.front().schema_type, SchemaType::kProtobuf);
-  CHECK_FALSE(schemas.front().encoding.empty());
-  CHECK_FALSE(schemas.front().data.empty());
   CHECK(reader->check().get());
 }
 
@@ -3077,7 +2909,6 @@ TEST_SUITE("extension-BagReader") {
 
   TEST_CASE("vdb reader rejects corrupted single-file metadata") {
     verify_vdb_reader_rejects_corrupt_single_header_accuracy();
-    verify_vdb_check_accepts_writer_unknown_loss();
     verify_vdb_sqlite_metadata_mutations_fail_check();
     verify_vdb_sqlite_cursor_handles_missing_url_and_null_action();
     verify_vdb_sqlite_missing_tables_are_rejected_cleanly();
@@ -3117,10 +2948,7 @@ TEST_SUITE("extension-BagReader") {
       ScopedBagPath bag(suffix);
       verify_unreadable_bag(bag.path);
 
-      std::ofstream out(bag.path, std::ios::binary | std::ios::trunc);
-      REQUIRE(out.is_open());
-      out << "not a vlink bag";
-      out.close();
+      overwrite_file(bag.path, "not a vlink bag");
       verify_unreadable_bag(bag.path);
     }
   }
@@ -3163,8 +2991,7 @@ TEST_SUITE("extension-BagReader") {
       const bool split_before = std::string_view(suffix) == ".vdbx";
       verify_split_bag(suffix, split_before);
       verify_time_split_bag(suffix, split_before);
-      verify_split_cursor_filters_each_file(suffix, split_before);
-      verify_split_schema_detection_merges_duplicate_schemas(suffix);
+      verify_split_cursor_filters_and_schemas(suffix, split_before);
     }
   }
 
@@ -3172,7 +2999,6 @@ TEST_SUITE("extension-BagReader") {
     for (const auto* suffix : common_test::kSplitBagSuffixes) {
       const bool split_before = std::string_view(suffix) == ".vdbx";
       verify_split_manifest_metadata(suffix, split_before);
-      verify_split_manifest_tag_update_and_parse_failure(suffix, split_before);
     }
   }
 

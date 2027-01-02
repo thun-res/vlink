@@ -307,12 +307,6 @@ struct ScopedWriterCurrentPath final {
   std::filesystem::path path;
 };
 
-void write_stale_split_manifest(const std::filesystem::path& manifest, const std::string& split_filename) {
-  std::ofstream out(manifest, std::ios::binary | std::ios::trunc);
-  REQUIRE(out.is_open());
-  out << "{\"VLinkFiles\":[\"" << split_filename << "\"]}";
-}
-
 class FailingBagWriter final : public StubBagWriter {
  public:
   using StubBagWriter::StubBagWriter;
@@ -651,33 +645,6 @@ void verify_real_writer_config_variants(const char* suffix) {
   CHECK_EQ(frames[0].data.to_string(), "config");
 }
 
-void verify_split_manifest_constructor_removes_stale_file(const char* suffix, const char* split_suffix) {
-  ScopedWriterPath bag(suffix);
-  const std::string stale_name = std::string("obsolete_") + Utils::get_pid_str() + split_suffix;
-  const auto stale_path = bag.path.parent_path() / stale_name;
-
-  {
-    std::error_code ec;
-    std::filesystem::create_directories(stale_path.parent_path(), ec);
-    REQUIRE_FALSE(ec);
-    std::ofstream stale(stale_path, std::ios::binary | std::ios::trunc);
-    REQUIRE(stale.is_open());
-    stale << "stale";
-  }
-  REQUIRE(std::filesystem::exists(stale_path));
-  write_stale_split_manifest(bag.path, stale_name);
-
-  BagWriter::Config config;
-  config.compress = BagWriter::kCompressNone;
-  config.tag_name = "stale-cleanup";
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-  CHECK(writer->is_split_mode());
-  CHECK_FALSE(std::filesystem::exists(stale_path));
-  writer.reset();
-}
-
 void verify_split_manifest_rejects_unsafe_paths(const char* suffix) {
   ScopedWriterPath scoped(suffix);
   const auto root = scoped.path.parent_path();
@@ -687,24 +654,16 @@ void verify_split_manifest_rejects_unsafe_paths(const char* suffix) {
   const auto absolute_target = root / "absolute-target";
   const auto blocked_directory = output_dir / "blocked-directory";
   const auto blocked_sentinel = blocked_directory / "keep";
-  const auto stale_after_blocked = output_dir / "stale-after-blocked";
+  const auto stale_after_blocked =
+      output_dir / (std::string_view(suffix) == ".vdbx" ? "obsolete.vdb" : "obsolete.vcap");
 
-  std::filesystem::create_directories(output_dir);
   std::filesystem::create_directories(blocked_directory);
-  {
-    std::ofstream traversal(traversal_target, std::ios::binary | std::ios::trunc);
-    std::ofstream absolute(absolute_target, std::ios::binary | std::ios::trunc);
-    std::ofstream sentinel(blocked_sentinel, std::ios::binary | std::ios::trunc);
-    std::ofstream stale(stale_after_blocked, std::ios::binary | std::ios::trunc);
-    REQUIRE(traversal.is_open());
-    REQUIRE(absolute.is_open());
-    REQUIRE(sentinel.is_open());
-    REQUIRE(stale.is_open());
-    traversal << "keep";
-    absolute << "keep";
-    sentinel << "keep";
-    stale << "stale";
+  for (const auto* path : {&traversal_target, &absolute_target, &blocked_sentinel, &stale_after_blocked}) {
+    std::ofstream file(*path, std::ios::binary | std::ios::trunc);
+    REQUIRE(file.is_open());
+    file << "old";
   }
+  REQUIRE(std::filesystem::exists(stale_after_blocked));
 
   nlohmann::ordered_json root_json;
   root_json["VLinkFiles"] =
@@ -1055,16 +1014,11 @@ void verify_real_writer_timestamp_and_unknown_action_variants(const char* suffix
   CHECK(saw_unknown_action);
 
   REQUIRE(reader->open_cursor());
-  std::vector<Frame> frames;
+  std::vector<int64_t> out_of_order_timestamps;
   Frame frame;
   while (reader->read_next(frame)) {
-    frames.emplace_back(frame);
-  }
-
-  std::vector<int64_t> out_of_order_timestamps;
-  for (const auto& stored_frame : frames) {
-    if (stored_frame.url == "dds://coverage/out_of_order") {
-      out_of_order_timestamps.emplace_back(stored_frame.timestamp);
+    if (frame.url == "dds://coverage/out_of_order") {
+      out_of_order_timestamps.emplace_back(frame.timestamp);
     }
   }
 
@@ -1196,7 +1150,7 @@ void verify_vdb_precompressed_byte_limit_eviction(const char* suffix) {
 }
 #endif
 
-void verify_split_count_limit_removes_oldest_file(const char* suffix) {
+void verify_split_count_limit(const char* suffix, bool block_deletion) {
   ScopedWriterPath bag(suffix);
 
   BagWriter::Config config;
@@ -1217,18 +1171,42 @@ void verify_split_count_limit_removes_oldest_file(const char* suffix) {
       },
       false);
 
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("first"), 0)),
-             0);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("second"), 1'001)),
-             1'001);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("third"), 2'001)),
-             2'001);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("fourth"), 2'002)),
-             2'002);
+  const auto push = [&writer](const char* payload, int64_t timestamp) {
+    return writer->push(write_frame("dds://coverage/split_limit", "raw", SchemaType::kRaw, ActionType::kPublish,
+                                    Bytes::from_string(payload), timestamp));
+  };
+  REQUIRE_EQ(push("first", 0), 0);
+  REQUIRE_EQ(push("second", 1'001), 1'001);
+  REQUIRE_EQ(split_files.size(), 2u);
+
+  if (block_deletion) {
+    const std::filesystem::path oldest_path(split_files.front());
+    REQUIRE(std::filesystem::remove(oldest_path));
+    REQUIRE(std::filesystem::create_directory(oldest_path));
+    {
+      std::ofstream blocker(oldest_path / "blocker");
+      REQUIRE(blocker.is_open());
+      blocker << "block deletion";
+    }
+
+    CHECK_EQ(push("third", 2'001), -1);
+    CHECK(writer->fail());
+    writer.reset();
+
+    std::ifstream file(bag.path);
+    REQUIRE(file.is_open());
+    const auto manifest = nlohmann::ordered_json::parse(file);
+    const auto& files = manifest.at("VLinkFiles");
+    REQUIRE_EQ(files.size(), 2u);
+    CHECK_EQ(files[0].get<std::string>(), oldest_path.filename().string());
+    CHECK_EQ(files[1].get<std::string>(), std::filesystem::path(split_files[1]).filename().string());
+    CHECK(std::filesystem::is_directory(oldest_path));
+    CHECK(std::filesystem::exists(split_files[1]));
+    return;
+  }
+
+  REQUIRE_EQ(push("third", 2'001), 2'001);
+  REQUIRE_EQ(push("fourth", 2'002), 2'002);
   writer.reset();
 
   REQUIRE_EQ(split_files.size(), 3u);
@@ -1250,61 +1228,6 @@ void verify_split_count_limit_removes_oldest_file(const char* suffix) {
   CHECK_EQ(frames[0].data.to_string(), "second");
   CHECK_EQ(frames[1].data.to_string(), "third");
   CHECK_EQ(frames[2].data.to_string(), "fourth");
-}
-
-void verify_split_count_limit_rolls_back_on_delete_failure(const char* suffix) {
-  ScopedWriterPath bag(suffix);
-
-  BagWriter::Config config;
-  config.sync_mode = true;
-  config.compress = BagWriter::kCompressNone;
-  config.split_by_size = 0;
-  config.split_by_time = 1;
-  config.max_split_count = 2;
-
-  auto writer = BagWriter::create(bag.path.string(), config);
-  REQUIRE(writer != nullptr);
-
-  std::vector<std::string> split_files;
-  writer->register_split_callback(
-      [&split_files](int, const std::string& split_filename) { split_files.emplace_back(split_filename); }, false);
-
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_rollback", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("first"), 0)),
-             0);
-  REQUIRE_EQ(writer->push(write_frame("dds://coverage/split_rollback", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                      Bytes::from_string("second"), 1'001)),
-             1'001);
-  REQUIRE_EQ(split_files.size(), 2u);
-
-  const std::filesystem::path oldest_path(split_files.front());
-  REQUIRE(std::filesystem::remove(oldest_path));
-  REQUIRE(std::filesystem::create_directory(oldest_path));
-  {
-    std::ofstream blocker(oldest_path / "blocker");
-    REQUIRE(blocker.is_open());
-    blocker << "block deletion";
-  }
-
-  CHECK_EQ(writer->push(write_frame("dds://coverage/split_rollback", "raw", SchemaType::kRaw, ActionType::kPublish,
-                                    Bytes::from_string("third"), 2'001)),
-           -1);
-  CHECK(writer->fail());
-  writer.reset();
-
-  nlohmann::ordered_json manifest;
-  {
-    std::ifstream manifest_file(bag.path);
-    REQUIRE(manifest_file.is_open());
-    manifest_file >> manifest;
-  }
-
-  const auto& files = manifest["VLinkFiles"];
-  REQUIRE_EQ(files.size(), 2u);
-  CHECK_EQ(files[0].get<std::string>(), oldest_path.filename().string());
-  CHECK_EQ(files[1].get<std::string>(), std::filesystem::path(split_files[1]).filename().string());
-  CHECK(std::filesystem::is_directory(oldest_path));
-  CHECK(std::filesystem::exists(split_files[1]));
 }
 
 TEST_SUITE("extension-BagWriter") {
@@ -1583,29 +1506,6 @@ TEST_SUITE("extension-BagWriter") {
     CHECK_EQ(recorded_urls[2], "dds://thumb");
   }
 
-  TEST_CASE("write plugin reorders by data-plane time (not arrival order) before record") {
-    StubBagWriter writer;
-    writer.bind_bag_interface(std::make_shared<ReorderWritePlugin>(60'000));
-
-    writer.push(
-        write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(50'000'001), 1));
-    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(1), 2));
-    writer.push(
-        write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(20'000'000), 3));
-
-    writer.flush_plugin();
-
-    {
-      std::lock_guard lock(writer.record_mtx);
-      REQUIRE_EQ(writer.recorded_timestamps.size(), 3u);
-      CHECK_EQ(writer.recorded_timestamps[0], 1);
-      CHECK_EQ(writer.recorded_timestamps[1], 20'000'000);
-      CHECK_EQ(writer.recorded_timestamps[2], 50'000'001);
-    }
-
-    writer.bind_bag_interface(nullptr);
-  }
-
   TEST_CASE("sync-mode plugin output bypasses the writer queue for worker and flush emissions") {
     BagWriter::Config config;
     config.sync_mode = true;
@@ -1687,9 +1587,10 @@ TEST_SUITE("extension-BagWriter") {
     StubBagWriter writer;
     writer.bind_bag_interface(std::make_shared<ReorderWritePlugin>(60'000));
     writer.push(
-        write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(10'000'000), 1));
+        write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(50'000'001), 1));
+    writer.push(write_frame("dds://a", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(1), 2));
     writer.push(
-        write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(5'000'000), 2));
+        write_frame("dds://b", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(20'000'000), 3));
 
     {
       std::lock_guard lock(writer.record_mtx);
@@ -1701,34 +1602,25 @@ TEST_SUITE("extension-BagWriter") {
     SUBCASE("flush keeps the plugin bound") {
       writer.flush_plugin();
       writer.push(
-          write_frame("dds://c", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(1'000'000), 3));
+          write_frame("dds://d", "raw", SchemaType::kUnknown, ActionType::kPublish, timestamp_payload(1'000'000), 4));
     }
 
     std::lock_guard lock(writer.record_mtx);
-    CHECK((writer.recorded_timestamps == std::vector<int64_t>{5'000'000, 10'000'000}));
+    CHECK((writer.recorded_timestamps == std::vector<int64_t>{1, 20'000'000, 50'000'001}));
   }
 
-  TEST_CASE("push without plugin records the frame unchanged") {
+  TEST_CASE("direct writes retain metadata and use the backend clock for negative timestamps") {
     StubBagWriter writer;
-
-    Bytes data = Bytes::create(5u);
-    writer.push(write_frame("dds://x", "raw", SchemaType::kUnknown, ActionType::kPublish, data, 100));
-
-    CHECK_EQ(writer.record_count, 1);
-    CHECK_EQ(writer.last_url, "dds://x");
-    CHECK_EQ(writer.last_ser_type, "raw");
-  }
-
-  TEST_CASE("negative frame timestamp is assigned by the backend clock") {
-    StubBagWriter writer;
-
-    Bytes data = Bytes::create(5u);
-    const int64_t result =
-        writer.push(write_frame("dds://auto_time", "raw", SchemaType::kUnknown, ActionType::kPublish, data, -1));
-
-    CHECK_EQ(result, 4242);
-    CHECK_EQ(writer.record_count, 1);
-    CHECK_EQ(writer.last_timestamp, 4242);
+    const auto data = Bytes::create(5u);
+    for (int timestamp : {100, -1}) {
+      const auto result =
+          writer.push(write_frame("dds://x", "raw", SchemaType::kUnknown, ActionType::kPublish, data, timestamp));
+      CHECK_EQ(result, timestamp < 0 ? 4242 : timestamp);
+      CHECK_EQ(writer.last_timestamp, result);
+      CHECK_EQ(writer.last_url, "dds://x");
+      CHECK_EQ(writer.last_ser_type, "raw");
+    }
+    CHECK_EQ(writer.record_count, 2);
   }
 
   TEST_CASE("set_url_loss stores valid values and normalizes impossible loss") {
@@ -1874,8 +1766,6 @@ TEST_SUITE("extension-BagWriter") {
 
   TEST_CASE("split writers remove stale files and reject unsafe paths in old manifests") {
     for (const auto* suffix : common_test::kSplitBagSuffixes) {
-      verify_split_manifest_constructor_removes_stale_file(suffix,
-                                                           std::string_view(suffix) == ".vdbx" ? ".vdb" : ".vcap");
       verify_split_manifest_rejects_unsafe_paths(suffix);
     }
   }
@@ -2244,8 +2134,8 @@ TEST_SUITE("extension-BagWriter") {
 
   TEST_CASE("split writers rotate and finalize manifests within the retained file count") {
     for (const auto* suffix : common_test::kSplitBagSuffixes) {
-      verify_split_count_limit_removes_oldest_file(suffix);
-      verify_split_count_limit_rolls_back_on_delete_failure(suffix);
+      verify_split_count_limit(suffix, false);
+      verify_split_count_limit(suffix, true);
     }
   }
 

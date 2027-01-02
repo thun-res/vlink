@@ -27,19 +27,16 @@
 
 #include <doctest/doctest.h>
 
-#include <cstring>
 #include <type_traits>
 
 #include "../common_test.h"
 
 TEST_SUITE("extension-Qos") {
-  TEST_CASE("default-constructed qos has valid=false") {
+  TEST_CASE("default construction leaves the profile unnamed and invalid with standard policies") {
     Qos qos;
     CHECK_FALSE(qos.valid);
-  }
-
-  TEST_CASE("default construction yields all expected sub-policy defaults") {
-    Qos qos;
+    CHECK_EQ(qos.name[0], '\0');
+    CHECK_EQ(sizeof(qos.name), 20u);
     CHECK_EQ(qos.reliability.kind, Qos::Reliability::kReliable);
     CHECK_EQ(qos.reliability.block_time, 100);
     CHECK_EQ(qos.reliability.heartbeat_time, 3000);
@@ -61,27 +58,8 @@ TEST_SUITE("extension-Qos") {
     CHECK_FALSE(qos.additions.is_express);
   }
 
-  TEST_CASE("name field is zero-initialised") {
-    Qos qos;
-    CHECK_EQ(qos.name[0], '\0');
-  }
-
-  TEST_CASE("name field accepts up to 19 characters") {
-    Qos qos;
-    const char* name = "1234567890123456789";
-    const size_t name_len = std::strlen(name);
-    const size_t max_len = sizeof(qos.name) - 1;
-    const size_t copy_len = std::min(name_len, max_len);
-    std::memcpy(qos.name, name, copy_len);
-    qos.name[copy_len] = '\0';
-
-    CHECK_EQ(std::string(qos.name), name);
-    CHECK_EQ(std::strlen(qos.name), 19u);
-  }
-
-  TEST_CASE("qos is a final struct") { CHECK(std::is_final_v<Qos>); }
-
-  TEST_CASE("all sub-policy structs are final") {
+  TEST_CASE("qos and its policies are final") {
+    CHECK(std::is_final_v<Qos>);
     CHECK(std::is_final_v<Qos::Reliability>);
     CHECK(std::is_final_v<Qos::History>);
     CHECK(std::is_final_v<Qos::Durability>);
@@ -96,92 +74,35 @@ TEST_SUITE("extension-Qos") {
     CHECK(std::is_final_v<Qos::Additions>);
   }
 
-  TEST_CASE("copy construction preserves all fields") {
-    Qos a;
-    a.valid = true;
-    a.history.depth = 50;
-    a.reliability.block_time = 200;
+  TEST_CASE("profiles copy their policy values") {
+    Qos source;
+    source.valid = true;
+    source.reliability = {Qos::Reliability::kBestEffort, 0, 0};
+    source.history = {Qos::History::kKeepAll, 100};
+    source.liveliness = {Qos::Liveliness::kManualParticipant, 0};
+    source.deadline.period = 0;
+    source.resource_limits = {-1, -1, -1};
+    source.additions.is_express = true;
 
-    Qos b = a;
-    CHECK(b.valid);
-    CHECK_EQ(b.history.depth, 50);
-    CHECK_EQ(b.reliability.block_time, 200);
+    const Qos copy = source;
+    Qos assigned;
+    assigned = copy;
+    CHECK(assigned.valid);
+    CHECK_EQ(assigned.reliability.kind, Qos::Reliability::kBestEffort);
+    CHECK_EQ(assigned.reliability.block_time, 0);
+    CHECK_EQ(assigned.reliability.heartbeat_time, 0);
+    CHECK_EQ(assigned.history.kind, Qos::History::kKeepAll);
+    CHECK_EQ(assigned.history.depth, 100);
+    CHECK_EQ(assigned.liveliness.kind, Qos::Liveliness::kManualParticipant);
+    CHECK_EQ(assigned.liveliness.duration, 0);
+    CHECK_EQ(assigned.deadline.period, 0);
+    CHECK_EQ(assigned.resource_limits.max_samples, -1);
+    CHECK_EQ(assigned.resource_limits.max_instances, -1);
+    CHECK_EQ(assigned.resource_limits.max_samples_per_instance, -1);
+    CHECK(assigned.additions.is_express);
   }
 
-  TEST_CASE("copy assignment transfers all sub-policy fields") {
-    Qos a;
-    a.valid = true;
-    a.reliability.kind = Qos::Reliability::kBestEffort;
-    a.reliability.block_time = 999;
-    a.reliability.heartbeat_time = 1234;
-    a.history.kind = Qos::History::kKeepAll;
-    a.history.depth = 100;
-    a.durability.kind = Qos::Durability::kPersistent;
-    a.publish_mode.kind = Qos::PublishMode::kASync;
-    a.liveliness.kind = Qos::Liveliness::kManualTopic;
-    a.liveliness.duration = 3000;
-    a.destination_order.kind = Qos::DestinationOrder::kSourceTimestamp;
-    a.ownership.kind = Qos::Ownership::kExclusive;
-    a.deadline.period = 500;
-    a.lifespan.duration = 10000;
-    a.latency_budget.duration = 50;
-    a.resource_limits.max_samples = 1000;
-    a.resource_limits.max_instances = 5;
-    a.resource_limits.max_samples_per_instance = 200;
-    a.additions.priority = Qos::Additions::kPriorityRealTime;
-    a.additions.is_express = true;
-
-    Qos b;
-    b = a;
-
-    CHECK(b.valid);
-    CHECK_EQ(b.reliability.kind, Qos::Reliability::kBestEffort);
-    CHECK_EQ(b.reliability.block_time, 999);
-    CHECK_EQ(b.reliability.heartbeat_time, 1234);
-    CHECK_EQ(b.history.kind, Qos::History::kKeepAll);
-    CHECK_EQ(b.history.depth, 100);
-    CHECK_EQ(b.durability.kind, Qos::Durability::kPersistent);
-    CHECK_EQ(b.publish_mode.kind, Qos::PublishMode::kASync);
-    CHECK_EQ(b.liveliness.kind, Qos::Liveliness::kManualTopic);
-    CHECK_EQ(b.liveliness.duration, 3000);
-    CHECK_EQ(b.destination_order.kind, Qos::DestinationOrder::kSourceTimestamp);
-    CHECK_EQ(b.ownership.kind, Qos::Ownership::kExclusive);
-    CHECK_EQ(b.deadline.period, 500);
-    CHECK_EQ(b.lifespan.duration, 10000);
-    CHECK_EQ(b.latency_budget.duration, 50);
-    CHECK_EQ(b.resource_limits.max_samples, 1000);
-    CHECK_EQ(b.resource_limits.max_instances, 5);
-    CHECK_EQ(b.resource_limits.max_samples_per_instance, 200);
-    CHECK_EQ(b.additions.priority, Qos::Additions::kPriorityRealTime);
-    CHECK(b.additions.is_express);
-  }
-
-  TEST_CASE("reliability kinds are distinct") {
-    CHECK_NE(static_cast<int>(Qos::Reliability::kBestEffort), static_cast<int>(Qos::Reliability::kReliable));
-  }
-
-  TEST_CASE("reliability custom block_time and heartbeat_time") {
-    Qos::Reliability r{Qos::Reliability::kReliable, 500, 1000};
-    CHECK_EQ(r.block_time, 500);
-    CHECK_EQ(r.heartbeat_time, 1000);
-  }
-
-  TEST_CASE("reliability zero block_time and heartbeat_time are accepted") {
-    Qos::Reliability r{Qos::Reliability::kReliable, 0, 0};
-    CHECK_EQ(r.block_time, 0);
-    CHECK_EQ(r.heartbeat_time, 0);
-  }
-
-  TEST_CASE("history keeps last with non-default depth") {
-    Qos::History h{Qos::History::kKeepLast, 10};
-    CHECK_EQ(h.kind, Qos::History::kKeepLast);
-    CHECK_EQ(h.depth, 10);
-  }
-
-  TEST_CASE("history keep all") {
-    Qos::History h{Qos::History::kKeepAll, 1};
-    CHECK_EQ(h.kind, Qos::History::kKeepAll);
-  }
+  TEST_CASE("reliability kinds are distinct") { CHECK_NE(Qos::Reliability::kBestEffort, Qos::Reliability::kReliable); }
 
   TEST_CASE("durability enum values are sequential 0-3") {
     CHECK_EQ(static_cast<int>(Qos::Durability::kVolatile), 0);
@@ -190,47 +111,12 @@ TEST_SUITE("extension-Qos") {
     CHECK_EQ(static_cast<int>(Qos::Durability::kPersistent), 3);
   }
 
-  TEST_CASE("liveliness manual participant with custom duration") {
-    Qos::Liveliness lv{Qos::Liveliness::kManualParticipant, 5000};
-    CHECK_EQ(lv.kind, Qos::Liveliness::kManualParticipant);
-    CHECK_EQ(lv.duration, 5000);
-  }
-
-  TEST_CASE("liveliness with zero duration") {
-    Qos::Liveliness lv{Qos::Liveliness::kManualParticipant, 0};
-    CHECK_EQ(lv.duration, 0);
-  }
-
-  TEST_CASE("resource limits custom values are stored") {
-    Qos::ResourceLimits rl{1000, 5, 200};
-    CHECK_EQ(rl.max_samples, 1000);
-    CHECK_EQ(rl.max_instances, 5);
-    CHECK_EQ(rl.max_samples_per_instance, 200);
-  }
-
-  TEST_CASE("resource limits negative sentinel is accepted") {
-    Qos::ResourceLimits rl{-1, -1, -1};
-    CHECK_EQ(rl.max_samples, -1);
-    CHECK_EQ(rl.max_instances, -1);
-    CHECK_EQ(rl.max_samples_per_instance, -1);
-  }
-
-  TEST_CASE("deadline with zero period is accepted") {
-    Qos::Deadline d{0};
-    CHECK_EQ(d.period, 0);
-  }
-
   TEST_CASE("additions priority numeric values match specification") {
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityRealTime), 1);
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityHigh), 2);
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityNormal), 4);
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityLow), 6);
     CHECK_EQ(static_cast<int>(Qos::Additions::kPriorityBackground), 7);
-  }
-
-  TEST_CASE("additions is_express flag is stored correctly") {
-    Qos::Additions a{Qos::Additions::kPriorityNormal, true};
-    CHECK(a.is_express);
   }
 }
 

@@ -32,15 +32,12 @@
 #include "../common_test.h"
 
 TEST_SUITE("extension-RunablePluginInterface") {
-  TEST_CASE("interface is abstract") { CHECK(std::is_abstract_v<RunablePluginInterface>); }
-
-  TEST_CASE("interface inherits from MessageLoop") { CHECK(std::is_base_of_v<MessageLoop, RunablePluginInterface>); }
-
-  TEST_CASE("interface is not copy-constructible") {
+  TEST_CASE("runnable plugins are abstract, non-copyable message loops") {
+    CHECK(std::is_abstract_v<RunablePluginInterface>);
+    CHECK(std::is_base_of_v<MessageLoop, RunablePluginInterface>);
     CHECK_FALSE(std::is_copy_constructible_v<RunablePluginInterface>);
+    CHECK_FALSE(std::is_copy_assignable_v<RunablePluginInterface>);
   }
-
-  TEST_CASE("interface is not copy-assignable") { CHECK_FALSE(std::is_copy_assignable_v<RunablePluginInterface>); }
 }
 
 // NOLINTEND

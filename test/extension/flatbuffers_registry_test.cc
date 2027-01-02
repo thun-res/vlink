@@ -29,42 +29,24 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
-#include <vector>
 
 #include "../common_test.h"
 
 #ifdef VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS
 
 TEST_SUITE("extension-FlatbuffersRegistry") {
-  TEST_CASE("get returns the same singleton instance on repeated calls") {
-    FlatbuffersRegistry& a = FlatbuffersRegistry::get();
-    FlatbuffersRegistry& b = FlatbuffersRegistry::get();
-    CHECK_EQ(&a, &b);
+  TEST_CASE("the singleton registry can enumerate its schemas") {
+    auto& registry = FlatbuffersRegistry::get();
+    CHECK_EQ(&registry, &FlatbuffersRegistry::get());
+    CHECK_NOTHROW((void)registry.get_all_schemas());
   }
 
-  TEST_CASE("get_all_schemas returns a vector without throwing") {
-    std::vector<SchemaData> schemas = FlatbuffersRegistry::get().get_all_schemas();
-    (void)schemas;
-  }
-
-  TEST_CASE("register_schema rejects empty name") {
-    static const uint8_t kData[]{'d', 'a', 't', 'a'};
+  TEST_CASE("register_schema rejects missing names, absent data and invalid BFBS") {
+    static const uint8_t kData[]{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
     CHECK_FALSE(FlatbuffersRegistry::register_schema("", kData, sizeof(kData)));
-  }
-
-  TEST_CASE("register_schema rejects null pointer") {
     CHECK_FALSE(FlatbuffersRegistry::register_schema("schema.Test", nullptr, 0u));
-  }
-
-  TEST_CASE("register_schema rejects zero-size buffer") {
-    static const uint8_t kBuf[]{0};
-    CHECK_FALSE(FlatbuffersRegistry::register_schema("schema.Test", kBuf, 0u));
-  }
-
-  TEST_CASE("register_schema rejects bytes that fail bfbs verification") {
-    static const uint8_t kGarbage[]{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
-    CHECK_FALSE(FlatbuffersRegistry::register_schema("schema.Garbage", kGarbage, sizeof(kGarbage)));
+    CHECK_FALSE(FlatbuffersRegistry::register_schema("schema.Test", kData, 0u));
+    CHECK_FALSE(FlatbuffersRegistry::register_schema("schema.Garbage", kData, sizeof(kData)));
   }
 
   TEST_CASE("register_schema template overload forwards to validation path") {

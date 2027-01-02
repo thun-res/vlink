@@ -32,7 +32,6 @@
 #include <cstring>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "../common_test.h"
@@ -88,75 +87,42 @@ TEST_SUITE("extension-DynamicData") {
     CHECK_EQ(kOffset, 20u);
   }
 
-  TEST_CASE("default construction yields empty state") {
+  TEST_CASE("load replaces the value and type and returns the same instance") {
     DynamicData dd;
     CHECK(dd.is_empty());
     CHECK(dd.get_type().empty());
     CHECK(dd.get_data().empty());
-  }
+    int out = 0;
+    CHECK_FALSE(dd.convert(out));
+    CHECK_EQ(out, 0);
 
-  TEST_CASE("load and as round-trip for int") {
-    SUBCASE("positive value") {
-      DynamicData dd;
-      dd.load("int", 42);
+    for (int value : {42, 0, -99}) {
+      CHECK_EQ(&dd.load("int", value), &dd);
       CHECK_FALSE(dd.is_empty());
-      CHECK_EQ(dd.as<int>(), 42);
+      CHECK_FALSE(dd.get_data().empty());
+      CHECK_EQ(dd.get_type(), "int");
+      CHECK_EQ(dd.as<int>(), value);
+      CHECK(dd.convert(out));
+      CHECK_EQ(out, value);
     }
-    SUBCASE("zero") {
-      DynamicData dd;
-      dd.load("int", 0);
-      CHECK_EQ(dd.as<int>(), 0);
-    }
-    SUBCASE("negative value") {
-      DynamicData dd;
-      dd.load("int", -99);
-      CHECK_EQ(dd.as<int>(), -99);
-    }
-  }
 
-  TEST_CASE("load and as round-trip for double") {
-    DynamicData dd;
     dd.load("dbl", 3.14);
+    CHECK_EQ(dd.get_type(), "dbl");
     CHECK_EQ(dd.as<double>(), doctest::Approx(3.14));
-  }
 
-  TEST_CASE("load and as round-trip for float") {
-    DynamicData dd;
     dd.load("float", 1.5f);
     CHECK_EQ(dd.as<float>(), doctest::Approx(1.5f));
-  }
-
-  TEST_CASE("load and as round-trip for bool") {
-    DynamicData dd;
     dd.load("bool", true);
     CHECK(dd.as<bool>());
-  }
 
-  TEST_CASE("load and as round-trip for uint64_t") {
-    DynamicData dd;
-    uint64_t val = 0xFFFFFFFFFFFFFFFFULL;
-    dd.load("u64", val);
-    CHECK_EQ(dd.as<uint64_t>(), val);
-  }
+    const uint64_t value = 0xFFFFFFFFFFFFFFFFULL;
+    dd.load("u64", value);
+    CHECK_EQ(dd.as<uint64_t>(), value);
 
-  TEST_CASE("load and as round-trip for std::string") {
-    SUBCASE("non-empty string") {
-      DynamicData dd;
-      std::string s = "hello vlink";
-      dd.load("str", s);
-      CHECK_EQ(dd.as<std::string>(), "hello vlink");
-    }
-    SUBCASE("empty string") {
-      DynamicData dd;
-      std::string empty;
-      dd.load("str", empty);
-      CHECK(dd.as<std::string>().empty());
-    }
-    SUBCASE("string with special characters") {
-      DynamicData dd;
-      std::string s = "abc\n\t\r123";
-      dd.load("str", s);
-      CHECK_EQ(dd.as<std::string>(), s);
+    for (const auto& text : {std::string("hello vlink"), std::string(), std::string("abc\n\t\r123")}) {
+      dd.load("str", text);
+      CHECK_EQ(dd.get_type(), "str");
+      CHECK_EQ(dd.as<std::string>(), text);
     }
   }
 
@@ -230,107 +196,24 @@ TEST_SUITE("extension-DynamicData") {
     CHECK(target.children[0].label == source.children[0].label);
   }
 
-  TEST_CASE("convert populates output on success") {
-    DynamicData dd;
-    dd.load("int", 7);
-    int out = 0;
-    CHECK(dd.convert(out));
-    CHECK_EQ(out, 7);
-  }
-
-  TEST_CASE("convert returns false on empty instance") {
-    DynamicData dd;
-    int val = 0;
-    CHECK_FALSE(dd.convert(val));
-    CHECK_EQ(val, 0);
-  }
-
-  TEST_CASE("get_type view contains the stored type name") {
-    DynamicData dd;
-    dd.load("custom_type", 42);
-    CHECK_NE(dd.get_type().find("custom_type"), std::string_view::npos);
-  }
-
-  TEST_CASE("get_data is non-empty after load") {
-    DynamicData dd;
-    dd.load("int", 1);
-    CHECK_FALSE(dd.get_data().empty());
-  }
-
-  TEST_CASE("load overwrites previous value") {
-    DynamicData dd;
-    dd.load("int", 1);
-    dd.load("int", 2);
-    CHECK_EQ(dd.as<int>(), 2);
-  }
-
-  TEST_CASE("load chaining returns reference to self") {
-    DynamicData dd;
-    DynamicData& ref = dd.load("int", 5);
-    CHECK_EQ(&ref, &dd);
-  }
-
-  TEST_CASE("sequential loads with different types update type view") {
-    DynamicData dd;
-    dd.load("int", 10);
-    CHECK_EQ(dd.as<int>(), 10);
-
-    dd.load("dbl", 3.14);
-    CHECK_EQ(dd.as<double>(), doctest::Approx(3.14));
-
-    std::string s = "updated";
-    dd.load("str", s);
-    CHECK_EQ(dd.as<std::string>(), "updated");
-  }
-
-  TEST_CASE("operator== and operator!= compare raw buffer content") {
+  TEST_CASE("equality compares type and payload, including empty instances") {
     DynamicData a;
     DynamicData b;
+    CHECK(a == b);
     a.load("int", 42);
+    CHECK(a != b);
+    CHECK(a == a);
+
     b.load("int", 42);
     CHECK(a == b);
     CHECK_FALSE(a != b);
 
-    DynamicData c;
-    c.load("int", 1);
-    CHECK(a != c);
-    CHECK_FALSE(a == c);
-  }
-
-  TEST_CASE("two default-constructed instances are equal") {
-    DynamicData a;
-    DynamicData b;
-    CHECK(a == b);
-  }
-
-  TEST_CASE("loaded vs empty are not equal") {
-    DynamicData a;
-    DynamicData b;
-    a.load("int", 5);
+    b.load("int", 1);
     CHECK(a != b);
-  }
+    CHECK_FALSE(a == b);
 
-  TEST_CASE("operator== is reflexive") {
-    DynamicData dd;
-    dd.load("int", 42);
-    CHECK(dd == dd);
-  }
-
-  TEST_CASE("operator!= for different types even with same numeric value") {
-    DynamicData a;
-    DynamicData b;
-    a.load("int", 42);
     b.load("dbl", 42.0);
     CHECK(a != b);
-  }
-
-  TEST_CASE("copy construction produces equal copy") {
-    DynamicData orig;
-    orig.load("int", 99);
-
-    DynamicData copy(orig);
-    CHECK(copy == orig);
-    CHECK_EQ(copy.as<int>(), 99);
   }
 
   TEST_CASE("copy and move of an empty instance keep the type view empty") {
@@ -351,95 +234,37 @@ TEST_SUITE("extension-DynamicData") {
     CHECK(assigned.get_type().empty());
   }
 
-  TEST_CASE("copy assignment produces equal copy") {
+  TEST_CASE("copy and move preserve the value and type through assignment") {
     DynamicData orig;
     orig.load("int", 77);
-
-    DynamicData copy;
-    copy = orig;
+    DynamicData copy(orig);
     CHECK(copy == orig);
-    CHECK_EQ(copy.as<int>(), 77);
+
+    DynamicData assigned;
+    assigned = orig;
+    CHECK(assigned == orig);
+
+    DynamicData moved(std::move(copy));
+    CHECK(copy.is_empty());
+    CHECK_EQ(moved.as<int>(), 77);
+    DynamicData target;
+    target = std::move(assigned);
+    CHECK_EQ(target.as<int>(), 77);
+
+    DynamicData& self = moved;
+    CHECK_EQ(&(moved = self), &moved);
+    CHECK_EQ(moved.as<int>(), 77);
+    CHECK_EQ(moved.get_type(), "int");
+    CHECK_EQ(&(moved = std::move(self)), &moved);
+    CHECK_EQ(moved.as<int>(), 77);
+    CHECK_EQ(moved.get_type(), "int");
   }
 
-  TEST_CASE("copy self-assignment keeps data intact") {
-    DynamicData dd;
-    dd.load("int", 88);
-    DynamicData& self = dd;
-    DynamicData& ref = (dd = self);
-    CHECK_EQ(&ref, &dd);
-    CHECK_EQ(dd.as<int>(), 88);
-    CHECK_EQ(dd.get_type(), "int");
-  }
-
-  TEST_CASE("move construction transfers data and leaves source empty") {
-    DynamicData orig;
-    orig.load("int", 55);
-
-    DynamicData moved(std::move(orig));
-    CHECK_FALSE(moved.is_empty());
-    CHECK_EQ(moved.as<int>(), 55);
-    CHECK(orig.is_empty());
-  }
-
-  TEST_CASE("move assignment transfers data") {
-    DynamicData orig;
-    orig.load("int", 33);
-
-    DynamicData moved;
-    moved = std::move(orig);
-    CHECK_EQ(moved.as<int>(), 33);
-  }
-
-  TEST_CASE("move self-assignment keeps data intact") {
-    DynamicData dd;
-    dd.load("int", 44);
-    DynamicData& self = dd;
-    DynamicData& ref = (dd = std::move(self));
-    CHECK_EQ(&ref, &dd);
-    CHECK_EQ(dd.as<int>(), 44);
-    CHECK_EQ(dd.get_type(), "int");
-  }
-
-  TEST_CASE("operator>> serializes to bytes and operator<< deserializes back") {
-    SUBCASE("int round-trip") {
-      DynamicData orig;
-      orig.load("int", 42);
-      Bytes wire;
-      bool ser_ok = (orig >> wire);
-      CHECK(ser_ok);
-      CHECK_FALSE(wire.empty());
-
-      DynamicData copy;
-      bool de_ok = (copy << wire);
-      CHECK(de_ok);
-      CHECK_EQ(copy.as<int>(), 42);
-    }
-    SUBCASE("double round-trip") {
-      DynamicData orig;
-      orig.load("dbl", 2.71828);
-      Bytes wire;
-      bool ser_ok = (orig >> wire);
-      CHECK(ser_ok);
-
-      DynamicData copy;
-      bool de_ok = (copy << wire);
-      CHECK(de_ok);
-      CHECK_EQ(copy.as<double>(), doctest::Approx(2.71828));
-    }
-  }
-
-  TEST_CASE("operator>> on empty instance returns false") {
+  TEST_CASE("wire operations reject empty input") {
     DynamicData dd;
     Bytes wire;
-    bool ser_ok = (dd >> wire);
-    CHECK_FALSE(ser_ok);
-  }
-
-  TEST_CASE("operator<< from empty bytes returns false") {
-    DynamicData dd;
-    Bytes empty;
-    bool de_ok = (dd << empty);
-    CHECK_FALSE(de_ok);
+    CHECK_FALSE((dd >> wire));
+    CHECK_FALSE((dd << wire));
   }
 
   TEST_CASE("operator<< rejects header without null terminator") {
@@ -454,34 +279,25 @@ TEST_SUITE("extension-DynamicData") {
     CHECK(dd.get_type().empty());
   }
 
-  TEST_CASE("type view is preserved through wire serialization round-trip") {
-    DynamicData orig;
-    orig.load("named_int", 123);
+  TEST_CASE("wire round-trips preserve both type and payload") {
+    const auto round_trip = [](const auto& type, auto value) {
+      DynamicData data;
+      data.load(type, value);
 
-    Bytes wire;
-    bool ser_ok = (orig >> wire);
-    CHECK(ser_ok);
+      for (int i = 0; i < 3; ++i) {
+        Bytes wire;
+        REQUIRE((data >> wire));
+        CHECK_FALSE(wire.empty());
+        DynamicData decoded;
+        REQUIRE((decoded << wire));
+        CHECK_EQ(decoded.get_type(), type);
+        CHECK_EQ(decoded.as<decltype(value)>(), value);
+        data = decoded;
+      }
+    };
 
-    DynamicData copy;
-    bool de_ok = (copy << wire);
-    CHECK(de_ok);
-    CHECK_NE(copy.get_type().find("named_int"), std::string_view::npos);
-  }
-
-  TEST_CASE("multiple wire round-trips preserve data") {
-    DynamicData dd;
-    dd.load("int", 42);
-
-    for (int i = 0; i < 3; ++i) {
-      Bytes wire;
-      dd >> wire;
-
-      DynamicData dd2;
-      dd2 << wire;
-      CHECK_EQ(dd2.as<int>(), 42);
-
-      dd = dd2;
-    }
+    round_trip("named_int", 42);
+    round_trip("dbl", 2.71828);
   }
 }
 

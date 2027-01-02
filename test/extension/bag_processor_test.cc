@@ -29,6 +29,7 @@
 
 #include <chrono>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -80,37 +81,14 @@ TEST_SUITE("extension-BagProcessor") {
     processor.register_output_callback([](const Frame&) {});
     CHECK_NOTHROW(processor.register_output_callback(BagProcessor::OutputCallback()));
 
+    processor.flush();
+    CHECK(received.empty());
     processor.push(1000, make_frame(1000));
     processor.flush();
-
     REQUIRE_EQ(received.size(), 1u);
     CHECK_EQ(received[0], 1000);
-  }
-
-  TEST_CASE("processor delivers all frames in ascending data-plane-time order on destruction") {
-    std::vector<int64_t> received;
-    std::mutex mtx;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 100;
-    auto processor = std::make_unique<BagProcessor>(cfg);
-
-    processor->register_output_callback([&](const Frame& frame) {
-      std::lock_guard lock(mtx);
-      received.push_back(frame.timestamp);
-    });
-
-    processor->push(1, make_frame(1));
-    processor->push(2000, make_frame(2000));
-    processor->push(5001, make_frame(5001));
-
-    processor.reset();
-
-    std::lock_guard lock(mtx);
-    REQUIRE_EQ(received.size(), 3u);
-    CHECK_EQ(received[0], 1);
-    CHECK_EQ(received[1], 2000);
-    CHECK_EQ(received[2], 5001);
+    processor.flush();
+    CHECK_EQ(received.size(), 1u);
   }
 
   TEST_CASE("out-of-order pushes are sorted by data-plane time before delivery") {
@@ -142,54 +120,79 @@ TEST_SUITE("extension-BagProcessor") {
     }
 
     processor.reset();
+    REQUIRE_EQ(received.size(), 4u);
+    CHECK_EQ(received[3], 100'000'000);
   }
 
-  TEST_CASE("flush drains all buffered frames synchronously with remapped timestamps") {
+  TEST_CASE("flush remaps timestamps in data-plane order and starts a fresh segment") {
     std::vector<BagProcessorOutput> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;  // 60s window: nothing auto-flushes during the test
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
-
-    processor.push(3000, make_frame(100000, "data-3000"));
-    processor.push(1000, make_frame(100010, "data-1000"));
-    processor.push(2000, make_frame(100020, "data-2000"));
-
-    processor.flush();  // blocks until the worker has drained everything
-
-    REQUIRE_EQ(received.size(), 3u);
-    CHECK_EQ(received[0].url, "data-1000");
-    CHECK_EQ(received[1].url, "data-2000");
-    CHECK_EQ(received[2].url, "data-3000");
-    CHECK_EQ(received[0].timestamp, 100010);
-    CHECK_EQ(received[1].timestamp, 101010);
-    CHECK_EQ(received[2].timestamp, 102010);
-  }
-
-  TEST_CASE("flush starts the next segment on a fresh timestamp axis") {
-    std::vector<int64_t> received;
-
     BagProcessor::Config cfg;
     cfg.min_cache_time = 60'000;
     BagProcessor processor(cfg);
+    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
 
-    processor.register_output_callback([&](const Frame& frame) { received.push_back(frame.timestamp); });
+    const auto drain = [&](std::initializer_list<BagProcessorOutput> expected) {
+      processor.flush();
+      REQUIRE_EQ(received.size(), expected.size());
+      size_t index = 0;
+      for (const auto& output : expected) {
+        CAPTURE(index);
+        CHECK_EQ(received[index].url, output.url);
+        CHECK_EQ(received[index].timestamp, output.timestamp);
+        ++index;
+      }
+      received.clear();
+    };
 
-    processor.push(1000, make_frame(5000));
-    processor.push(2000, make_frame(5010));
-    processor.flush();
+    SUBCASE("out-of-order input and independent segments") {
+      processor.push(3000, make_frame(100000, "data-3000"));
+      processor.push(1000, make_frame(100010, "data-1000"));
+      processor.push(2000, make_frame(100020, "data-2000"));
+      drain({{100010, "data-1000"}, {101010, "data-2000"}, {102010, "data-3000"}});
 
-    processor.push(100'000, make_frame(100));
-    processor.push(100'001, make_frame(101));
-    processor.flush();
+      processor.push(100'000, make_frame(100, "first"));
+      processor.push(100'001, make_frame(101, "second"));
+      drain({{100, "first"}, {101, "second"}});
+    }
 
-    REQUIRE_EQ(received.size(), 4u);
-    CHECK_EQ(received[0], 5000);
-    CHECK_EQ(received[1], 6000);
-    CHECK_EQ(received[2], 100);
-    CHECK_EQ(received[3], 101);
+    SUBCASE("identical data timestamps stay strictly increasing") {
+      processor.push(1000, make_frame(5000, "first"));
+      processor.push(1000, make_frame(4000, "second"));
+      drain({{5000, "first"}, {5001, "second"}});
+    }
+
+    SUBCASE("missing time follows the timestamp delta") {
+      processor.push(1000, make_frame(5000, "marked"));
+      processor.push(-1, make_frame(5010, "missing"));
+      drain({{5000, "marked"}, {5010, "missing"}});
+    }
+
+    SUBCASE("filled negative time participates in remapping") {
+      processor.push(1000, make_frame(5000, "marked-1000"));
+      processor.push(-1, make_frame(3000, "filled-minus-1000"));
+      processor.push(0, make_frame(5010, "marked-0"));
+      drain({{3000, "filled-minus-1000"}, {4000, "marked-0"}, {5000, "marked-1000"}});
+    }
+
+    SUBCASE("consecutive initial missing times stay on the timestamp axis") {
+      processor.push(-1, make_frame(1000, "first"));
+      processor.push(-2, make_frame(1010, "second"));
+      processor.push(-3, make_frame(1030, "third"));
+      drain({{1000, "first"}, {1010, "second"}, {1030, "third"}});
+    }
+
+    SUBCASE("initial missing time precedes marked time") {
+      processor.push(-1, make_frame(1000, "missing"));
+      processor.push(500, make_frame(1010, "marked"));
+      drain({{1000, "missing"}, {1010, "marked"}});
+    }
+
+    SUBCASE("first marked time anchors after monotonic adjustment") {
+      processor.push(-1, make_frame(5000, "missing"));
+      processor.push(1000, make_frame(1000, "marked-1"));
+      processor.push(2000, make_frame(1010, "marked-2"));
+      drain({{5000, "missing"}, {5001, "marked-1"}, {6001, "marked-2"}});
+    }
   }
 
   TEST_CASE("reset discards buffered frames and clears data-time anchors") {
@@ -199,7 +202,6 @@ TEST_SUITE("extension-BagProcessor") {
     cfg.min_cache_time = 60'000;
     cfg.max_jump_time = 100;
     BagProcessor processor(cfg);
-
     processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
 
     processor.push(1'000'000, make_frame(50'000, "old"));
@@ -214,77 +216,6 @@ TEST_SUITE("extension-BagProcessor") {
     CHECK_EQ(received[1].url, "new-later");
     CHECK_EQ(received[0].timestamp, 200);
     CHECK_EQ(received[1].timestamp, 9'200);
-  }
-
-  TEST_CASE("flush is a no-op on an empty cache and after a prior drain") {
-    std::vector<int64_t> received;
-    std::mutex mtx;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) {
-      std::lock_guard lock(mtx);
-      received.push_back(frame.timestamp);
-    });
-
-    processor.flush();
-    {
-      std::lock_guard lock(mtx);
-      CHECK_EQ(received.size(), 0u);
-    }
-
-    processor.push(1, make_frame(1));
-    processor.flush();
-    {
-      std::lock_guard lock(mtx);
-      REQUIRE_EQ(received.size(), 1u);
-    }
-
-    processor.flush();
-    {
-      std::lock_guard lock(mtx);
-      CHECK_EQ(received.size(), 1u);
-    }
-  }
-
-  TEST_CASE("timestamp stays strictly increasing for identical data-plane time") {
-    std::vector<int64_t> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back(frame.timestamp); });
-
-    processor.push(1000, make_frame(5000, "data-1"));
-    processor.push(1000, make_frame(4000, "data-2"));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 2u);
-    CHECK_EQ(received[0], 5000);
-    CHECK_EQ(received[1], 5001);
-  }
-
-  TEST_CASE("missing data-plane time is filled from timestamp delta") {
-    std::vector<BagProcessorOutput> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
-
-    processor.push(1000, make_frame(5000, "marked"));
-    processor.push(-1, make_frame(5010, "missing"));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 2u);
-    CHECK_EQ(received[0].url, "marked");
-    CHECK_EQ(received[1].url, "missing");
-    CHECK_EQ(received[0].timestamp, 5000);
-    CHECK_EQ(received[1].timestamp, 5010);
   }
 
   TEST_CASE("abnormal data-plane time jump is filled from timestamp delta") {
@@ -309,52 +240,6 @@ TEST_SUITE("extension-BagProcessor") {
     CHECK_EQ(received[0].timestamp, 5000);
     CHECK_EQ(received[1].timestamp, 5010);
     CHECK_EQ(received[2].timestamp, 5020);
-  }
-
-  TEST_CASE("filled negative data-plane time participates in remapping") {
-    std::vector<BagProcessorOutput> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
-
-    processor.push(1000, make_frame(5000, "marked-1000"));
-    processor.push(-1, make_frame(3000, "filled-minus-1000"));
-    processor.push(0, make_frame(5010, "marked-0"));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 3u);
-    CHECK_EQ(received[0].url, "filled-minus-1000");
-    CHECK_EQ(received[1].url, "marked-0");
-    CHECK_EQ(received[2].url, "marked-1000");
-    CHECK_EQ(received[0].timestamp, 3000);
-    CHECK_EQ(received[1].timestamp, 4000);
-    CHECK_EQ(received[2].timestamp, 5000);
-  }
-
-  TEST_CASE("consecutive initial missing data-plane times remain on timestamp axis") {
-    std::vector<BagProcessorOutput> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
-
-    processor.push(-1, make_frame(1000, "missing-1"));
-    processor.push(-2, make_frame(1010, "missing-2"));
-    processor.push(-3, make_frame(1030, "missing-3"));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 3u);
-    CHECK_EQ(received[0].url, "missing-1");
-    CHECK_EQ(received[1].url, "missing-2");
-    CHECK_EQ(received[2].url, "missing-3");
-    CHECK_EQ(received[0].timestamp, 1000);
-    CHECK_EQ(received[1].timestamp, 1010);
-    CHECK_EQ(received[2].timestamp, 1030);
   }
 
   TEST_CASE("initial missing data-plane times advance the cache window on canonical time") {
@@ -388,49 +273,6 @@ TEST_SUITE("extension-BagProcessor") {
     std::lock_guard lock(mtx);
     REQUIRE_EQ(received.size(), 3u);
     CHECK_EQ(received[2].url, "missing-later");
-  }
-
-  TEST_CASE("initial missing data-plane time stays before marked data-plane time") {
-    std::vector<BagProcessorOutput> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
-
-    processor.push(-1, make_frame(1000, "missing"));
-    processor.push(500, make_frame(1010, "marked"));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 2u);
-    CHECK_EQ(received[0].url, "missing");
-    CHECK_EQ(received[1].url, "marked");
-    CHECK_EQ(received[0].timestamp, 1000);
-    CHECK_EQ(received[1].timestamp, 1010);
-  }
-
-  TEST_CASE("first marked data-plane time anchors after monotonic adjustment") {
-    std::vector<BagProcessorOutput> received;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 60'000;
-    BagProcessor processor(cfg);
-
-    processor.register_output_callback([&](const Frame& frame) { received.push_back({frame.timestamp, frame.url}); });
-
-    processor.push(-1, make_frame(5000, "missing"));
-    processor.push(1000, make_frame(1000, "marked-1"));
-    processor.push(2000, make_frame(1010, "marked-2"));
-    processor.flush();
-
-    REQUIRE_EQ(received.size(), 3u);
-    CHECK_EQ(received[0].url, "missing");
-    CHECK_EQ(received[1].url, "marked-1");
-    CHECK_EQ(received[2].url, "marked-2");
-    CHECK_EQ(received[0].timestamp, 5000);
-    CHECK_EQ(received[1].timestamp, 5001);
-    CHECK_EQ(received[2].timestamp, 6001);
   }
 
   TEST_CASE("automatic output before flush uses remapped timestamp") {
@@ -533,49 +375,7 @@ TEST_SUITE("extension-BagProcessor") {
     processor.reset();
   }
 
-  TEST_CASE("frame carries full metadata through the buffer") {
-    Frame out;
-    bool received{false};
-    std::mutex mtx;
-    ConditionVariable cv;
-
-    BagProcessor::Config cfg;
-    cfg.min_cache_time = 1;
-    auto processor = std::make_unique<BagProcessor>(cfg);
-
-    processor->register_output_callback([&](const Frame& frame) {
-      std::lock_guard lock(mtx);
-      out = frame;
-      received = true;
-      cv.notify_all();
-    });
-
-    Frame in;
-    in.timestamp = 222;
-    in.url = "dds://meta";
-    in.ser_type = "jpeg";
-    in.schema_type = SchemaType::kProtobuf;
-    in.action_type = ActionType::kSubscribe;
-    in.data = Bytes::create(7u);
-
-    processor->push(222, in);
-    processor->flush();
-
-    {
-      std::unique_lock lock(mtx);
-      REQUIRE(cv.wait_for(lock, 2s, [&] { return received; }));
-      CHECK_EQ(out.timestamp, 222);
-      CHECK_EQ(out.url, "dds://meta");
-      CHECK_EQ(out.ser_type, "jpeg");
-      CHECK_EQ(out.schema_type, SchemaType::kProtobuf);
-      CHECK_EQ(out.action_type, ActionType::kSubscribe);
-      CHECK_EQ(out.data.size(), 7u);
-    }
-
-    processor.reset();
-  }
-
-  TEST_CASE("shallow payload is deep-copied when queued") {
+  TEST_CASE("queued frames retain metadata and take a snapshot of borrowed payloads") {
     Frame out;
 
     BagProcessor::Config cfg;
@@ -586,6 +386,9 @@ TEST_SUITE("extension-BagProcessor") {
 
     std::vector<uint8_t> payload{1, 2, 3, 4};
     Frame in = make_frame(1000, "dds://shallow");
+    in.ser_type = "jpeg";
+    in.schema_type = SchemaType::kProtobuf;
+    in.action_type = ActionType::kSubscribe;
     in.data = Bytes::shallow_copy(payload.data(), payload.size());
 
     processor.push(1000, in);
@@ -593,6 +396,11 @@ TEST_SUITE("extension-BagProcessor") {
     payload.assign(payload.size(), 9);
     processor.flush();
 
+    CHECK_EQ(out.timestamp, 1000);
+    CHECK_EQ(out.url, "dds://shallow");
+    CHECK_EQ(out.ser_type, "jpeg");
+    CHECK_EQ(out.schema_type, SchemaType::kProtobuf);
+    CHECK_EQ(out.action_type, ActionType::kSubscribe);
     REQUIRE_EQ(out.data.size(), 4u);
     CHECK_EQ(out.data[0], 1);
     CHECK_EQ(out.data[1], 2);

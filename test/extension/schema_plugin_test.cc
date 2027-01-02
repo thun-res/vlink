@@ -29,7 +29,6 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <vector>
 
 #include "./base/process.h"
@@ -138,22 +137,7 @@ TEST_SUITE("extension-SchemaPluginManager") {
     SchemaPluginManager& mgr = SchemaPluginManager::get(missing_path.string());
     CHECK_FALSE(mgr.is_valid());
     CHECK_EQ(mgr.get_interface(), nullptr);
-  }
-
-  TEST_CASE("repeated get calls return the same singleton") {
-    SchemaPluginManager& a = SchemaPluginManager::get();
-    SchemaPluginManager& b = SchemaPluginManager::get();
-    CHECK_EQ(&a, &b);
-  }
-
-  TEST_CASE("get_interface returns nullptr when no plugin is loaded") {
-    SchemaPluginManager& mgr = SchemaPluginManager::get();
-
-    if (!mgr.is_valid()) {
-      CHECK_EQ(mgr.get_interface(), nullptr);
-    } else {
-      CHECK_NE(mgr.get_interface(), nullptr);
-    }
+    CHECK_EQ(&mgr, &SchemaPluginManager::get());
   }
 
   TEST_CASE("child process covers environment based manager construction") {
@@ -189,17 +173,21 @@ TEST_SUITE("extension-SchemaPluginManager") {
 #if defined(VLINK_HAS_SCHEMA_PLUGIN_PROTOBUF) && defined(VLINK_HAS_SCHEMA_PLUGIN_FLATBUFFERS)
 
 TEST_SUITE("extension-SchemaPluginBase") {
-  TEST_CASE("protobuf schema lookup finds linked generated descriptor") {
+  TEST_CASE("linked protobuf descriptors and messages are reusable and family-specific") {
     TestSchemaPlugin plugin;
-    const auto* descriptor =
-        google::protobuf::DescriptorPool::generated_pool()->FindMessageTypeByName(kLinkedProtobufSchemaName);
-    REQUIRE(descriptor != nullptr);
+    auto* descriptor = plugin.search_protobuf_descriptor(kLinkedProtobufSchemaName);
+    REQUIRE_NE(descriptor, nullptr);
+    CHECK_EQ(descriptor, plugin.search_protobuf_descriptor(kLinkedProtobufSchemaName));
+    auto* message = plugin.create_protobuf_message(kLinkedProtobufSchemaName);
+    REQUIRE_NE(message, nullptr);
+    CHECK_EQ(message, plugin.create_protobuf_message(kLinkedProtobufSchemaName));
 
     const auto schema = plugin.search_schema(kLinkedProtobufSchemaName, SchemaType::kProtobuf);
     CHECK_EQ(schema.name, kLinkedProtobufSchemaName);
     CHECK_EQ(schema.encoding, "protobuf");
     CHECK_EQ(schema.schema_type, SchemaType::kProtobuf);
     CHECK_FALSE(schema.data.empty());
+    CHECK_FALSE(plugin.get_all_schemas(SchemaType::kProtobuf).empty());
   }
 
   TEST_CASE("protobuf schema lookup with wrong family returns empty schema") {
@@ -207,49 +195,6 @@ TEST_SUITE("extension-SchemaPluginBase") {
     const auto schema = plugin.search_schema(kLinkedProtobufSchemaName, SchemaType::kFlatbuffers);
     CHECK(schema.encoding.empty());
     CHECK(schema.data.empty());
-  }
-
-  TEST_CASE("explicit zerocopy schema lookup is cached and can be found family-agnostically") {
-    TestSchemaPlugin plugin;
-
-    const auto first = plugin.search_schema("vlink::zerocopy::UnitTest", SchemaType::kZeroCopy);
-    CHECK_EQ(first.name, "vlink::zerocopy::UnitTest");
-    CHECK_EQ(first.encoding, "vlink_msg");
-    CHECK_EQ(first.schema_type, SchemaType::kZeroCopy);
-
-    const auto cached = plugin.search_schema("vlink::zerocopy::UnitTest");
-    CHECK_EQ(cached.name, first.name);
-    CHECK_EQ(cached.encoding, first.encoding);
-    CHECK_EQ(cached.schema_type, first.schema_type);
-  }
-
-  TEST_CASE("search_protobuf_descriptor returns non-null for linked type") {
-    TestSchemaPlugin plugin;
-    auto* first = plugin.search_protobuf_descriptor(kLinkedProtobufSchemaName);
-    auto* second = plugin.search_protobuf_descriptor(kLinkedProtobufSchemaName);
-    CHECK_NE(first, nullptr);
-    CHECK_EQ(first, second);
-  }
-
-  TEST_CASE("create_protobuf_message returns non-null for linked type") {
-    TestSchemaPlugin plugin;
-    auto* first = plugin.create_protobuf_message(kLinkedProtobufSchemaName);
-    auto* second = plugin.create_protobuf_message(kLinkedProtobufSchemaName);
-    CHECK_NE(first, nullptr);
-    CHECK_EQ(first, second);
-  }
-
-  TEST_CASE("protobuf lookup helpers return null for missing linked type") {
-    TestSchemaPlugin plugin;
-    CHECK_EQ(plugin.search_protobuf_descriptor("missing.SchemaForCoverage"), nullptr);
-    CHECK_EQ(plugin.create_protobuf_message("missing.SchemaForCoverage"), nullptr);
-  }
-
-  TEST_CASE("get_all_schemas returns non-empty list for protobuf family") {
-    TestSchemaPlugin plugin;
-    (void)plugin.search_schema(kLinkedProtobufSchemaName, SchemaType::kProtobuf);
-    const auto all = plugin.get_all_schemas(SchemaType::kProtobuf);
-    CHECK_FALSE(all.empty());
   }
 
   TEST_CASE("flatbuffers bfbs blob enables runtime schema and parser access") {
@@ -282,16 +227,13 @@ TEST_SUITE("extension-SchemaPluginBase") {
     CHECK_FALSE(all.empty());
   }
 
-  TEST_CASE("invalid flatbuffers registry entries are rejected by schema and parser lookup") {
+  TEST_CASE("missing schemas and invalid registry entries have no descriptors or messages") {
     TestSchemaPlugin plugin;
     CHECK_EQ(plugin.search_flatbuffers_schema("invalid.Schema"), nullptr);
     CHECK_EQ(plugin.create_flatbuffers_parser("invalid.Schema"), nullptr);
     CHECK(plugin.search_schema("invalid.Schema", SchemaType::kFlatbuffers).data.empty());
-  }
-
-  TEST_CASE("unknown schema lookups stay empty across explicit and family-agnostic searches") {
-    TestSchemaPlugin plugin;
-
+    CHECK_EQ(plugin.search_protobuf_descriptor("missing.SchemaForCoverage"), nullptr);
+    CHECK_EQ(plugin.create_protobuf_message("missing.SchemaForCoverage"), nullptr);
     CHECK(plugin.search_schema("missing.SchemaForCoverage", SchemaType::kUnknown).encoding.empty());
     CHECK(plugin.search_schema("missing.SchemaForCoverage", SchemaType::kProtobuf).encoding.empty());
     CHECK(plugin.search_schema("missing.SchemaForCoverage", SchemaType::kFlatbuffers).encoding.empty());
@@ -300,23 +242,16 @@ TEST_SUITE("extension-SchemaPluginBase") {
     CHECK(plugin.get_all_schemas(SchemaType::kRaw).empty());
   }
 
-  TEST_CASE("flatbuffers registry stores manually registered BFBS data") {
-    const auto& bfbs = stable_test_bfbs();
-    REQUIRE(FlatbuffersRegistry::register_schema("fbs.RegistryOwnsCopy", bfbs.data(), bfbs.size()));
-
-    const auto stored = FlatbuffersRegistry::get().search_schema("fbs.RegistryOwnsCopy");
-    CHECK_EQ(stored.schema_type, SchemaType::kFlatbuffers);
-    CHECK_FALSE(stored.data.empty());
-    REQUIRE_EQ(stored.data.size(), bfbs.size());
-    CHECK_EQ(std::memcmp(stored.data.data(), bfbs.data(), bfbs.size()), 0);
-  }
-
   TEST_CASE("flatbuffers schema cache handles snapshot reuse root mismatch and registry replacement") {
     const auto& message_bfbs = stable_test_bfbs("fbs.Message");
     const auto& response_bfbs = stable_test_bfbs("fbs.Response");
     const std::string schema_name = "fbs.Message.CacheBranch";
 
     REQUIRE(FlatbuffersRegistry::register_schema(schema_name, message_bfbs.data(), message_bfbs.size()));
+    const auto stored = FlatbuffersRegistry::get().search_schema(schema_name);
+    CHECK_EQ(stored.schema_type, SchemaType::kFlatbuffers);
+    REQUIRE_EQ(stored.data.size(), message_bfbs.size());
+    CHECK_EQ(std::memcmp(stored.data.data(), message_bfbs.data(), message_bfbs.size()), 0);
 
     TestSchemaPlugin plugin;
     const auto schema = plugin.search_schema(schema_name, SchemaType::kFlatbuffers);
@@ -372,11 +307,16 @@ TEST_SUITE("extension-SchemaPluginBase") {
     CHECK_EQ(fbs.schema_type, SchemaType::kFlatbuffers);
 
     const auto zc = plugin.search_schema("vlink::zerocopy::CacheBranch", SchemaType::kZeroCopy);
+    CHECK_EQ(zc.name, "vlink::zerocopy::CacheBranch");
+    CHECK_EQ(zc.encoding, "vlink_msg");
     CHECK_EQ(zc.schema_type, SchemaType::kZeroCopy);
 
     CHECK_EQ(plugin.search_schema(kLinkedProtobufSchemaName).schema_type, SchemaType::kProtobuf);
     CHECK_EQ(plugin.search_schema("fbs.Message").schema_type, SchemaType::kFlatbuffers);
-    CHECK_EQ(plugin.search_schema("vlink::zerocopy::CacheBranch").schema_type, SchemaType::kZeroCopy);
+    const auto cached = plugin.search_schema(zc.name);
+    CHECK_EQ(cached.name, zc.name);
+    CHECK_EQ(cached.encoding, zc.encoding);
+    CHECK_EQ(cached.schema_type, zc.schema_type);
 
     CHECK_FALSE(plugin.get_all_schemas().empty());
     CHECK_FALSE(plugin.get_all_schemas(SchemaType::kZeroCopy).empty());

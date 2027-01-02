@@ -53,19 +53,16 @@ TEST_SUITE("extension-ConvertPluginInterface") {
   TEST_CASE("convert target enum values are sequential and distinct") {
     CHECK_EQ(static_cast<uint8_t>(Target::kFoxglove), 0u);
     CHECK_EQ(static_cast<uint8_t>(Target::kRerun), 1u);
-    CHECK_NE(Target::kFoxglove, Target::kRerun);
   }
 
-  TEST_CASE("web channel default construction yields all empty fields") {
+  TEST_CASE("frontend and publish information default to empty metadata") {
     FrontendChannel ch;
     CHECK(ch.topic.empty());
     CHECK(ch.encoding.empty());
     CHECK(ch.schema_name.empty());
     CHECK(ch.schema_encoding.empty());
     CHECK(ch.schema.empty());
-  }
 
-  TEST_CASE("vlink publish default construction yields kUnknown schema type") {
     PublishInfo p;
     CHECK(p.url.empty());
     CHECK(p.ser_type.empty());
@@ -78,33 +75,18 @@ TEST_SUITE("extension-ConvertPluginInterface") {
     CHECK_FALSE(std::is_copy_assignable_v<ConvertPluginInterface>);
   }
 
-  TEST_CASE("get_timestamp default implementation returns -1") {
+  TEST_CASE("the default hooks provide no timestamp and reject publishing without changing the URL") {
     FakeConvertPlugin plugin;
     Bytes raw = Bytes::create(8u);
-    int64_t ts = plugin.get_timestamp("my_pkg.MyMessage", raw, Target::kFoxglove);
-    CHECK_EQ(ts, -1);
-  }
+    CHECK_EQ(plugin.get_timestamp("my_pkg.MyMessage", raw, Target::kFoxglove), -1);
 
-  TEST_CASE("can_publish default implementation returns false") {
-    FakeConvertPlugin plugin;
     FrontendChannel ch;
     ch.topic = "any";
     CHECK_FALSE(plugin.can_publish(ch, Target::kFoxglove));
-  }
-
-  TEST_CASE("get_publish default implementation returns false and leaves output unchanged") {
-    FakeConvertPlugin plugin;
-    FrontendChannel ch;
     PublishInfo pub;
     pub.url = "preset";
     CHECK_FALSE(plugin.get_publish(ch, Target::kFoxglove, pub));
     CHECK_EQ(pub.url, "preset");
-  }
-
-  TEST_CASE("convert_publish default implementation returns false") {
-    FakeConvertPlugin plugin;
-    FrontendChannel ch;
-    Bytes raw = Bytes::create(4u);
     Bytes payload;
     CHECK_FALSE(plugin.convert_publish(ch, raw, Target::kFoxglove, payload));
   }

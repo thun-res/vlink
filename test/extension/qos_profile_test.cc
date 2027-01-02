@@ -30,229 +30,86 @@
 #include <string>
 
 TEST_SUITE("extension-QosProfile") {
-  TEST_CASE("named profiles are valid and available without time limits") {
-    const auto& profiles = vlink::QosProfile::get_available_qos_map();
+  TEST_CASE("built-in profiles match their delivery policies") {
+    using vlink::Qos;
+    using Reliability = Qos::Reliability;
+    using Durability = Qos::Durability;
+    using Mode = Qos::PublishMode;
+    using Additions = Qos::Additions;
+    namespace profiles = vlink::QosProfile;
 
-    for (const auto* qos : {&vlink::QosProfile::kEvent, &vlink::QosProfile::kMethod, &vlink::QosProfile::kField,
-                            &vlink::QosProfile::kSensor, &vlink::QosProfile::kParameter, &vlink::QosProfile::kService,
-                            &vlink::QosProfile::kClock, &vlink::QosProfile::kStatic, &vlink::QosProfile::kLight,
-                            &vlink::QosProfile::kPoor, &vlink::QosProfile::kBetter, &vlink::QosProfile::kBest,
-                            &vlink::QosProfile::kStream, &vlink::QosProfile::kAlarm, &vlink::QosProfile::kCommand,
-                            &vlink::QosProfile::kLog}) {
-      CHECK(qos->valid);
-      CHECK_EQ(qos->liveliness.duration, -1);
-      CHECK_EQ(qos->deadline.period, -1);
-      CHECK_EQ(qos->lifespan.duration, -1);
-      CHECK_EQ(profiles.count(std::string(qos->name)), 1u);
-    }
-  }
-
-  TEST_CASE("kEvent is reliable keep-last-5 volatile sync realtime") {
-    const vlink::Qos& q = vlink::QosProfile::kEvent;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 5);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK_FALSE(q.additions.is_express);
-    CHECK_EQ(q.liveliness.kind, vlink::Qos::Liveliness::kAutomatic);
-    CHECK_EQ(std::string(q.name), "event");
-  }
-
-  TEST_CASE("kMethod is reliable keep-all volatile sync high priority") {
-    const vlink::Qos& q = vlink::QosProfile::kMethod;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepAll);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityHigh);
-    CHECK_EQ(std::string(q.name), "method");
-  }
-
-  TEST_CASE("kField is reliable keep-last-1 transient-local sync high priority") {
-    const vlink::Qos& q = vlink::QosProfile::kField;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 1);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityHigh);
-    CHECK_EQ(std::string(q.name), "field");
-  }
-
-  TEST_CASE("kSensor is best-effort keep-last-10 volatile async normal express") {
-    const vlink::Qos& q = vlink::QosProfile::kSensor;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kBestEffort);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 10);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityNormal);
-    CHECK(q.additions.is_express);
-    CHECK_EQ(std::string(q.name), "sensor");
-  }
-
-  TEST_CASE("kParameter is reliable keep-last-500 transient-local sync normal") {
-    const vlink::Qos& q = vlink::QosProfile::kParameter;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 500);
-    CHECK_LE(q.history.depth, q.resource_limits.max_samples_per_instance);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityNormal);
-    CHECK_EQ(std::string(q.name), "parameter");
-  }
-
-  TEST_CASE("kService is reliable keep-last-10 transient-local sync normal") {
-    const vlink::Qos& q = vlink::QosProfile::kService;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 10);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(std::string(q.name), "service");
-  }
-
-  TEST_CASE("kClock is best-effort keep-last-1 volatile sync low priority express") {
-    const vlink::Qos& q = vlink::QosProfile::kClock;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kBestEffort);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 1);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityLow);
-    CHECK(q.additions.is_express);
-    CHECK_EQ(std::string(q.name), "clock");
-  }
-
-  TEST_CASE("kStatic is reliable keep-all transient-local sync normal") {
-    const vlink::Qos& q = vlink::QosProfile::kStatic;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepAll);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(std::string(q.name), "static");
-  }
-
-  TEST_CASE("kLight is reliable keep-last-1 volatile async high priority") {
-    const vlink::Qos& q = vlink::QosProfile::kLight;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 1);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityHigh);
-    CHECK_EQ(std::string(q.name), "light");
-  }
-
-  TEST_CASE("kPoor is best-effort keep-last-5 volatile async background priority") {
-    const vlink::Qos& q = vlink::QosProfile::kPoor;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kBestEffort);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 5);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityBackground);
-    CHECK_EQ(std::string(q.name), "poor");
-  }
-
-  TEST_CASE("kBetter is best-effort keep-last-50 volatile sync realtime priority") {
-    const vlink::Qos& q = vlink::QosProfile::kBetter;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kBestEffort);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 50);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK_EQ(std::string(q.name), "better");
-  }
-
-  TEST_CASE("kBest is reliable keep-last-10 volatile sync realtime priority") {
-    const vlink::Qos& q = vlink::QosProfile::kBest;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 10);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK_EQ(std::string(q.name), "best");
-  }
-
-  TEST_CASE("kStream is reliable keep-last-100 shorter-heartbeat volatile sync low priority") {
-    const vlink::Qos& q = vlink::QosProfile::kStream;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 100);
-    CHECK_EQ(q.reliability.block_time, 100);
-    CHECK_EQ(q.reliability.heartbeat_time, 500);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityLow);
-    CHECK_EQ(std::string(q.name), "stream");
-  }
-
-  TEST_CASE("kAlarm is reliable keep-all transient-local sync realtime express") {
-    const vlink::Qos& q = vlink::QosProfile::kAlarm;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepAll);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kTransientLocal);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK(q.additions.is_express);
-    CHECK_EQ(std::string(q.name), "alarm");
-  }
-
-  TEST_CASE("kCommand is reliable keep-last-1 volatile sync realtime") {
-    const vlink::Qos& q = vlink::QosProfile::kCommand;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 1);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kSync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityRealTime);
-    CHECK_FALSE(q.additions.is_express);
-    CHECK_EQ(std::string(q.name), "command");
-  }
-
-  TEST_CASE("kLog is reliable keep-last-100 volatile async background") {
-    const vlink::Qos& q = vlink::QosProfile::kLog;
-    CHECK_EQ(q.reliability.kind, vlink::Qos::Reliability::kReliable);
-    CHECK_EQ(q.history.kind, vlink::Qos::History::kKeepLast);
-    CHECK_EQ(q.history.depth, 100);
-    CHECK_LE(q.history.depth, q.resource_limits.max_samples_per_instance);
-    CHECK_EQ(q.durability.kind, vlink::Qos::Durability::kVolatile);
-    CHECK_EQ(q.publish_mode.kind, vlink::Qos::PublishMode::kASync);
-    CHECK_EQ(q.additions.priority, vlink::Qos::Additions::kPriorityBackground);
-    CHECK_EQ(std::string(q.name), "log");
-  }
-
-  TEST_CASE("every map entry has valid=true") {
-    const auto& m = vlink::QosProfile::get_available_qos_map();
-    for (const auto& [name, qos] : m) {
+    const auto& available = profiles::get_available_qos_map();
+    const auto check = [&available](const Qos& qos, const char* name, Reliability::Kind reliability, int depth,
+                                    Durability::Kind durability, Mode::Kind mode, Additions::Priority priority,
+                                    bool express = false) {
+      CAPTURE(name);
+      CHECK_EQ(std::string(qos.name), name);
+      CHECK_EQ(available.count(name), 1u);
       CHECK(qos.valid);
+      CHECK_EQ(qos.liveliness.kind, Qos::Liveliness::kAutomatic);
+      CHECK_EQ(qos.liveliness.duration, -1);
+      CHECK_EQ(qos.deadline.period, -1);
+      CHECK_EQ(qos.lifespan.duration, -1);
+      CHECK_EQ(qos.reliability.kind, reliability);
+      CHECK_EQ(qos.history.kind, depth ? Qos::History::kKeepLast : Qos::History::kKeepAll);
+      if (depth) {
+        CHECK_EQ(qos.history.depth, depth);
+        CHECK_LE(qos.history.depth, qos.resource_limits.max_samples_per_instance);
+      }
+
+      CHECK_EQ(qos.durability.kind, durability);
+      CHECK_EQ(qos.publish_mode.kind, mode);
+      CHECK_EQ(qos.additions.priority, priority);
+      CHECK_EQ(qos.additions.is_express, express);
+    };
+
+    check(profiles::kEvent, "event", Reliability::kReliable, 5, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityRealTime);
+    check(profiles::kMethod, "method", Reliability::kReliable, 0, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityHigh);
+    check(profiles::kField, "field", Reliability::kReliable, 1, Durability::kTransientLocal, Mode::kSync,
+          Additions::kPriorityHigh);
+    check(profiles::kSensor, "sensor", Reliability::kBestEffort, 10, Durability::kVolatile, Mode::kASync,
+          Additions::kPriorityNormal, true);
+    check(profiles::kParameter, "parameter", Reliability::kReliable, 500, Durability::kTransientLocal, Mode::kSync,
+          Additions::kPriorityNormal);
+    check(profiles::kService, "service", Reliability::kReliable, 10, Durability::kTransientLocal, Mode::kSync,
+          Additions::kPriorityNormal);
+    check(profiles::kClock, "clock", Reliability::kBestEffort, 1, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityLow, true);
+    check(profiles::kStatic, "static", Reliability::kReliable, 0, Durability::kTransientLocal, Mode::kSync,
+          Additions::kPriorityNormal);
+    check(profiles::kLight, "light", Reliability::kReliable, 1, Durability::kVolatile, Mode::kASync,
+          Additions::kPriorityHigh);
+    check(profiles::kPoor, "poor", Reliability::kBestEffort, 5, Durability::kVolatile, Mode::kASync,
+          Additions::kPriorityBackground);
+    check(profiles::kBetter, "better", Reliability::kBestEffort, 50, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityRealTime);
+    check(profiles::kBest, "best", Reliability::kReliable, 10, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityRealTime);
+    check(profiles::kStream, "stream", Reliability::kReliable, 100, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityLow);
+    check(profiles::kAlarm, "alarm", Reliability::kReliable, 0, Durability::kTransientLocal, Mode::kSync,
+          Additions::kPriorityRealTime, true);
+    check(profiles::kCommand, "command", Reliability::kReliable, 1, Durability::kVolatile, Mode::kSync,
+          Additions::kPriorityRealTime);
+    check(profiles::kLog, "log", Reliability::kReliable, 100, Durability::kVolatile, Mode::kASync,
+          Additions::kPriorityBackground);
+    CHECK_EQ(profiles::kStream.reliability.block_time, 100);
+    CHECK_EQ(profiles::kStream.reliability.heartbeat_time, 500);
+  }
+
+  TEST_CASE("available profiles have stable storage and preserve policy settings") {
+    const auto& profiles = vlink::QosProfile::get_available_qos_map();
+    CHECK_EQ(&profiles, &vlink::QosProfile::get_available_qos_map());
+
+    for (const auto& entry : profiles) {
+      CHECK(entry.second.valid);
     }
-  }
 
-  TEST_CASE("get_available_qos_map returns a stable reference") {
-    const auto& m1 = vlink::QosProfile::get_available_qos_map();
-    const auto& m2 = vlink::QosProfile::get_available_qos_map();
-    CHECK_EQ(&m1, &m2);
-  }
-
-  TEST_CASE("sensor map entry is best-effort async") {
-    const auto& m = vlink::QosProfile::get_available_qos_map();
-    auto it = m.find("sensor");
-    REQUIRE(it != m.end());
-    CHECK_EQ(it->second.reliability.kind, vlink::Qos::Reliability::kBestEffort);
-    CHECK_EQ(it->second.publish_mode.kind, vlink::Qos::PublishMode::kASync);
-  }
-
-  TEST_CASE("field map entry is transient-local") {
-    const auto& m = vlink::QosProfile::get_available_qos_map();
-    auto it = m.find("field");
-    REQUIRE(it != m.end());
-    CHECK_EQ(it->second.durability.kind, vlink::Qos::Durability::kTransientLocal);
+    CHECK_EQ(profiles.at("sensor").reliability.kind, vlink::Qos::Reliability::kBestEffort);
+    CHECK_EQ(profiles.at("sensor").publish_mode.kind, vlink::Qos::PublishMode::kASync);
+    CHECK_EQ(profiles.at("field").durability.kind, vlink::Qos::Durability::kTransientLocal);
   }
 }
 

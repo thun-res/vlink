@@ -39,15 +39,9 @@ TEST_SUITE("extension-DiscoveryViewer") {
     CHECK_EQ(static_cast<uint8_t>(DiscoveryViewer::kFilterNative), 2u);
   }
 
-  TEST_CASE("get_listen_address returns a non-empty string") {
+  TEST_CASE("the listen port follows the discovery domain") {
     CHECK_FALSE(DiscoveryViewer::get_listen_address().empty());
-  }
-
-  TEST_CASE("get_listen_domain stays within the supported range") {
     CHECK_LE(DiscoveryViewer::get_listen_domain(), 255U);
-  }
-
-  TEST_CASE("get_listen_port is shifted by the discovery domain") {
     CHECK_EQ(DiscoveryViewer::get_listen_port(),
              static_cast<uint16_t>(29600 + static_cast<int>(DiscoveryViewer::get_listen_domain())));
   }
@@ -68,158 +62,47 @@ TEST_SUITE("extension-DiscoveryViewer") {
     CHECK_EQ(DiscoveryViewer::convert_type(" Pub"), kUnknownImplType);
   }
 
-  TEST_CASE("convert_type_to_view produces correct paired strings for single roles") {
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher), "Pub|---");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber), "---|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSetter), "Set|---");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kGetter), "---|Get");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kServer), "Ser|---");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kClient), "---|Cli");
-  }
-
-  TEST_CASE("convert_type_to_view produces correct paired strings for combined roles") {
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSubscriber), "Pub|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSetter | kGetter), "Set|Get");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kServer | kClient), "Ser|Cli");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kGetter), "Pub|Get");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSetter | kSubscriber), "Set|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter), "Pub|---");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter | kSubscriber), "Pub|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter | kGetter), "Pub|Get");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter | kSubscriber | kGetter), "Pub|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber | kGetter), "---|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber | kGetter | kPublisher), "Pub|Sub");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber | kGetter | kSetter), "Set|Sub");
-  }
-
-  TEST_CASE("convert_type_to_view with zero type returns unknown placeholder") {
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(0u), "???|???");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kServer | kPublisher), "???|???");
-  }
-
-  TEST_CASE("convert_type_to_view with process list counts instances per role") {
+  TEST_CASE("role labels and process counts agree for single and combined roles") {
     std::vector<DiscoveryViewer::Process> procs;
-
-    DiscoveryViewer::Process pub;
-    pub.type = kPublisher;
-    procs.push_back(pub);
-
-    DiscoveryViewer::Process sub;
-    sub.type = kSubscriber;
-    procs.push_back(sub);
-
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSubscriber, procs), "Pub*1|Sub*1");
-  }
-
-  TEST_CASE("convert_type_to_view with process list uses tilde for large counts") {
-    std::vector<DiscoveryViewer::Process> procs;
-
-    for (int i = 0; i < 15; ++i) {
-      DiscoveryViewer::Process p;
-      p.type = kPublisher;
-      procs.push_back(p);
-    }
-
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher, procs), "Pub*~|-----");
-  }
-
-  TEST_CASE("convert_type_to_view with process list and server client") {
-    std::vector<DiscoveryViewer::Process> procs;
-
-    DiscoveryViewer::Process srv;
-    srv.type = kServer;
-    procs.push_back(srv);
-    procs.push_back(srv);
-
-    DiscoveryViewer::Process cli;
-    cli.type = kClient;
-    procs.push_back(cli);
-
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kServer | kClient, procs), "Ser*2|Cli*1");
-  }
-
-  TEST_CASE("convert_type_to_view with process list and setter getter") {
-    std::vector<DiscoveryViewer::Process> procs;
-
-    DiscoveryViewer::Process setter;
-    setter.type = kSetter;
-    procs.push_back(setter);
-
-    DiscoveryViewer::Process getter;
-    getter.type = kGetter;
-    procs.push_back(getter);
-    procs.push_back(getter);
-
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSetter | kGetter, procs), "Set*1|Get*2");
-  }
-
-  TEST_CASE("convert_type_to_view with process list covers single role labels") {
-    std::vector<DiscoveryViewer::Process> procs;
-
-    DiscoveryViewer::Process pub;
-    pub.type = kPublisher;
-    procs.push_back(pub);
-
-    DiscoveryViewer::Process sub;
-    sub.type = kSubscriber;
-    procs.push_back(sub);
-
-    DiscoveryViewer::Process setter;
-    setter.type = kSetter;
-    procs.push_back(setter);
-
-    DiscoveryViewer::Process getter;
-    getter.type = kGetter;
-    procs.push_back(getter);
-
-    DiscoveryViewer::Process server;
-    server.type = kServer;
-    procs.push_back(server);
-
-    DiscoveryViewer::Process client;
-    client.type = kClient;
-    procs.push_back(client);
-
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher, procs), "Pub*1|-----");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber, procs), "-----|Sub*1");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSetter, procs), "Set*1|-----");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kGetter, procs), "-----|Get*1");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kServer, procs), "Ser*1|-----");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kClient, procs), "-----|Cli*1");
-  }
-
-  TEST_CASE("convert_type_to_view with process list covers mixed publisher setter getter combinations") {
-    std::vector<DiscoveryViewer::Process> procs;
-
     for (auto type : {kPublisher, kSetter, kSubscriber, kGetter, kServer, kClient}) {
-      DiscoveryViewer::Process process;
-      process.type = type;
-      procs.push_back(process);
+      procs.emplace_back().type = type;
     }
 
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kGetter, procs), "Pub*1|Get*1");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSetter | kSubscriber, procs), "Set*1|Sub*1");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter, procs), "Pub*2|-----");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter | kSubscriber, procs), "Pub*2|Sub*1");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter | kGetter, procs), "Pub*2|Get*1");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher | kSetter | kSubscriber | kGetter, procs), "Pub*2|Sub*2");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber | kGetter, procs), "-----|Sub*2");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber | kGetter | kPublisher, procs), "Pub*1|Sub*2");
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kSubscriber | kGetter | kSetter, procs), "Set*1|Sub*2");
-  }
+    const auto check = [&procs](uint32_t type, const char* label, const char* counts) {
+      CAPTURE(type);
+      CHECK_EQ(DiscoveryViewer::convert_type_to_view(type), label);
+      CHECK_EQ(DiscoveryViewer::convert_type_to_view(type, procs), counts);
+    };
 
-  TEST_CASE("convert_type_to_view with process list returns unknown for unsupported combinations") {
-    std::vector<DiscoveryViewer::Process> procs;
-    DiscoveryViewer::Process process;
-    process.type = kPublisher;
-    procs.push_back(process);
+    check(kPublisher, "Pub|---", "Pub*1|-----");
+    check(kSubscriber, "---|Sub", "-----|Sub*1");
+    check(kSetter, "Set|---", "Set*1|-----");
+    check(kGetter, "---|Get", "-----|Get*1");
+    check(kServer, "Ser|---", "Ser*1|-----");
+    check(kClient, "---|Cli", "-----|Cli*1");
+    check(kPublisher | kSubscriber, "Pub|Sub", "Pub*1|Sub*1");
+    check(kPublisher | kGetter, "Pub|Get", "Pub*1|Get*1");
+    check(kSetter | kSubscriber, "Set|Sub", "Set*1|Sub*1");
+    check(kPublisher | kSetter, "Pub|---", "Pub*2|-----");
+    check(kPublisher | kSetter | kSubscriber, "Pub|Sub", "Pub*2|Sub*1");
+    check(kPublisher | kSetter | kGetter, "Pub|Get", "Pub*2|Get*1");
+    check(kPublisher | kSetter | kSubscriber | kGetter, "Pub|Sub", "Pub*2|Sub*2");
+    check(kSubscriber | kGetter, "---|Sub", "-----|Sub*2");
+    check(kSubscriber | kGetter | kPublisher, "Pub|Sub", "Pub*1|Sub*2");
+    check(kSubscriber | kGetter | kSetter, "Set|Sub", "Set*1|Sub*2");
+    check(kServer | kPublisher, "???|???", "?????|?????");
 
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kServer | kPublisher, procs), "?????|?????");
-  }
+    procs.emplace_back().type = kGetter;
+    procs.emplace_back().type = kServer;
+    check(kSetter | kGetter, "Set|Get", "Set*1|Get*2");
+    check(kServer | kClient, "Ser|Cli", "Ser*2|Cli*1");
 
-  TEST_CASE("convert_type_to_view with zero type and empty process list returns unknown") {
-    std::vector<DiscoveryViewer::Process> procs;
-    CHECK_EQ(DiscoveryViewer::convert_type_to_view(0u, procs), "?????|?????");
+    procs.clear();
+    check(0u, "???|???", "?????|?????");
+    DiscoveryViewer::Process publisher;
+    publisher.type = kPublisher;
+    procs.assign(15, publisher);
+    CHECK_EQ(DiscoveryViewer::convert_type_to_view(kPublisher, procs), "Pub*~|-----");
   }
 
   TEST_CASE("process default construction has zero pid, type and profiler -1") {
@@ -232,63 +115,38 @@ TEST_SUITE("extension-DiscoveryViewer") {
     CHECK(p.ip_list.empty());
   }
 
-  TEST_CASE("process operator< orders by host then by pid") {
+  TEST_CASE("process ordering breaks ties by host, name, pid and numeric IP") {
     DiscoveryViewer::Process a;
-    a.host = "alpha";
-    a.pid = 100;
-
     DiscoveryViewer::Process b;
-    b.host = "beta";
-    b.pid = 1;
+    a.type = kPublisher;
+    b.type = kSubscriber;
+    CHECK(a < b);
 
+    b.type = a.type;
+    a.host = "alpha";
+    b.host = "beta";
+    a.pid = 100;
+    b.pid = 1;
     CHECK(a < b);
     CHECK_FALSE(b < a);
 
-    DiscoveryViewer::Process c;
-    c.host = "same";
-    c.pid = 10;
+    b.host = a.host;
+    a.name = "alpha";
+    b.name = "beta";
+    a.ip_list = {"10.0.0.2"};
+    b.ip_list = {"10.0.0.1"};
+    CHECK(a < b);
 
-    DiscoveryViewer::Process d;
-    d.host = "same";
-    d.pid = 20;
+    b.name = a.name;
+    b.pid = 200;
+    CHECK(a < b);
+    CHECK_FALSE(b < a);
 
-    CHECK(c < d);
-    CHECK_FALSE(d < c);
-
-    DiscoveryViewer::Process by_type_a;
-    by_type_a.type = kPublisher;
-    DiscoveryViewer::Process by_type_b;
-    by_type_b.type = kSubscriber;
-    CHECK(by_type_a < by_type_b);
-
-    DiscoveryViewer::Process by_ip_a;
-    by_ip_a.host = "same";
-    by_ip_a.ip_list = {"10.0.0.2"};
-    DiscoveryViewer::Process by_ip_b;
-    by_ip_b.host = "same";
-    by_ip_b.ip_list = {"10.0.0.10"};
-    CHECK(by_ip_a < by_ip_b);
-    CHECK_FALSE(by_ip_b < by_ip_a);
-
-    DiscoveryViewer::Process by_name_a;
-    by_name_a.host = "same";
-    by_name_a.ip_list = {"10.0.0.2"};
-    by_name_a.name = "alpha";
-    DiscoveryViewer::Process by_name_b;
-    by_name_b.host = "same";
-    by_name_b.ip_list = {"10.0.0.1"};
-    by_name_b.name = "beta";
-    CHECK(by_name_a < by_name_b);
-
-    DiscoveryViewer::Process by_pid_a = by_name_a;
-    by_pid_a.name = "same";
-    by_pid_a.pid = 1;
-    DiscoveryViewer::Process by_pid_b = by_pid_a;
-    by_pid_b.pid = 2;
-    by_pid_b.ip_list = {"10.0.0.1"};
-    CHECK(by_pid_a < by_pid_b);
-
-    CHECK_FALSE(by_pid_a < by_pid_a);
+    b.pid = a.pid;
+    b.ip_list = {"10.0.0.10"};
+    CHECK(a < b);
+    CHECK_FALSE(b < a);
+    CHECK_FALSE(a < a);
   }
 
   TEST_CASE("info default construction has sort_index -1 and empty fields") {
@@ -301,88 +159,50 @@ TEST_SUITE("extension-DiscoveryViewer") {
     CHECK(info.process_list.empty());
   }
 
-  TEST_CASE("info operator< orders by sort_index then by url") {
+  TEST_CASE("info ordering breaks URL ties by schema, serializer and process list") {
     DiscoveryViewer::Info a;
-    a.sort_index = 1;
-    a.url = "intra://z";
-
     DiscoveryViewer::Info b;
-    b.sort_index = 2;
-    b.url = "intra://a";
+    a.type = kPublisher;
+    b.type = kSubscriber;
+    CHECK(a < b);
 
+    b.type = a.type;
+    a.sort_index = 1;
+    b.sort_index = 2;
+    a.url = "intra://z";
+    b.url = "intra://a";
     CHECK(a < b);
     CHECK_FALSE(b < a);
 
-    DiscoveryViewer::Info c;
-    c.sort_index = 5;
-    c.url = "intra://aaa";
+    b.sort_index = a.sort_index;
+    CHECK(b < a);
+    CHECK_FALSE(a < b);
 
-    DiscoveryViewer::Info d;
-    d.sort_index = 5;
-    d.url = "intra://bbb";
+    b.url = a.url;
+    a.schema_type = SchemaType::kRaw;
+    b.schema_type = SchemaType::kProtobuf;
+    CHECK(a < b);
 
-    CHECK(c < d);
-    CHECK_FALSE(d < c);
+    b.schema_type = a.schema_type;
+    a.ser_type = "alpha";
+    b.ser_type = "beta";
+    CHECK(a < b);
 
-    DiscoveryViewer::Info by_type_a;
-    by_type_a.type = kPublisher;
-    DiscoveryViewer::Info by_type_b;
-    by_type_b.type = kSubscriber;
-    CHECK(by_type_a < by_type_b);
-
-    DiscoveryViewer::Info by_schema_a;
-    by_schema_a.type = kPublisher;
-    by_schema_a.sort_index = 1;
-    by_schema_a.url = "same";
-    by_schema_a.schema_type = SchemaType::kRaw;
-    DiscoveryViewer::Info by_schema_b = by_schema_a;
-    by_schema_b.schema_type = SchemaType::kProtobuf;
-    CHECK(by_schema_a < by_schema_b);
-
-    DiscoveryViewer::Info by_ser_a = by_schema_a;
-    by_ser_a.schema_type = SchemaType::kRaw;
-    by_ser_a.ser_type = "alpha";
-    DiscoveryViewer::Info by_ser_b = by_ser_a;
-    by_ser_b.ser_type = "beta";
-    CHECK(by_ser_a < by_ser_b);
-
-    DiscoveryViewer::Info by_process_a = by_ser_a;
-    by_process_a.ser_type = "same";
-    DiscoveryViewer::Process process_a;
-    process_a.pid = 1;
-    by_process_a.process_list.push_back(process_a);
-    DiscoveryViewer::Info by_process_b = by_process_a;
-    by_process_b.process_list.front().pid = 2;
-    CHECK(by_process_a < by_process_b);
-
-    CHECK_FALSE(by_process_a < by_process_a);
+    b.ser_type = a.ser_type;
+    a.process_list.emplace_back().pid = 1;
+    b.process_list.emplace_back().pid = 2;
+    CHECK(a < b);
+    CHECK_FALSE(a < a);
   }
 
-  TEST_CASE("construction with each filter type does not throw") {
-    {
-      DiscoveryViewer v(DiscoveryViewer::kFilterNone);
+  TEST_CASE("viewers start with an empty snapshot for each filter") {
+    for (auto filter :
+         {DiscoveryViewer::kFilterNone, DiscoveryViewer::kFilterAvailable, DiscoveryViewer::kFilterNative}) {
+      DiscoveryViewer viewer(filter);
+      CHECK(viewer.get_info_list().empty());
+      CHECK(viewer.get_ser_type("intra://nonexistent").empty());
+      CHECK_EQ(viewer.get_schema_type("intra://nonexistent"), SchemaType::kUnknown);
     }
-    {
-      DiscoveryViewer v(DiscoveryViewer::kFilterAvailable);
-    }
-    {
-      DiscoveryViewer v(DiscoveryViewer::kFilterNative);
-    }
-  }
-
-  TEST_CASE("get_info_list returns empty vector before any report is received") {
-    DiscoveryViewer viewer(DiscoveryViewer::kFilterNone);
-    CHECK(viewer.get_info_list().empty());
-  }
-
-  TEST_CASE("get_ser_type returns empty string for unknown url") {
-    DiscoveryViewer viewer(DiscoveryViewer::kFilterNone);
-    CHECK(viewer.get_ser_type("intra://nonexistent").empty());
-  }
-
-  TEST_CASE("get_schema_type returns kUnknown for unknown url") {
-    DiscoveryViewer viewer(DiscoveryViewer::kFilterNone);
-    CHECK_EQ(viewer.get_schema_type("intra://nonexistent"), SchemaType::kUnknown);
   }
 
   TEST_CASE("the change timer preserves the available application timer slots") {

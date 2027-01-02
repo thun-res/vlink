@@ -32,14 +32,9 @@
 #ifdef VLINK_TEST_SUPPORT_PROTOBUF
 
 TEST_SUITE("extension-ProtobufRegistry") {
-  TEST_CASE("generated descriptor pool is accessible") {
-    const auto* pool = google::protobuf::DescriptorPool::generated_pool();
-    CHECK(pool != nullptr);
-  }
-
-  TEST_CASE("generated message factory is accessible") {
-    auto* factory = google::protobuf::MessageFactory::generated_factory();
-    CHECK(factory != nullptr);
+  TEST_CASE("the generated descriptor pool and message factory are accessible") {
+    CHECK_NE(google::protobuf::DescriptorPool::generated_pool(), nullptr);
+    CHECK_NE(google::protobuf::MessageFactory::generated_factory(), nullptr);
   }
 }
 
