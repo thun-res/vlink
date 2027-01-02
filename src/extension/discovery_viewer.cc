@@ -561,13 +561,6 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   impl_->ser_map.reserve(128);
   impl_->schema_type_map.reserve(128);
 
-  impl_->filter_type = type;
-  impl_->native_hostname = Utils::get_host_name();
-
-  if (impl_->native_hostname.size() > 50U) {
-    impl_->native_hostname.resize(50U);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
-  }
-
 #ifdef _WIN32
   ::WSADATA wsa_data;
 
@@ -578,6 +571,13 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
 
   impl_->sockets.winsock_initialized = true;
 #endif
+
+  impl_->filter_type = type;
+  impl_->native_hostname = Utils::get_host_name();
+
+  if (impl_->native_hostname.size() > 50U) {
+    impl_->native_hostname.resize(50U);  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
 
   // socket init
   impl_->sockets.sock = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -723,13 +723,15 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
   impl_->buffer.resize(kBufferSize);
   std::memset(impl_->buffer.data(), 0, impl_->buffer.size());
 
-  static auto global_ip_set = []() {
+  std::unordered_set<std::string> native_ip_set;
+
+  if (type == kFilterNative) {
     auto list = Utils::get_all_ipv4_address();
-    return std::unordered_set<std::string>(list.begin(), list.end());
-  }();
+    native_ip_set.insert(std::make_move_iterator(list.begin()), std::make_move_iterator(list.end()));
+  }
 
   // socket listen
-  impl_->thread = std::thread([this]() {
+  impl_->thread = std::thread([this, native_ip_set = std::move(native_ip_set)]() {
     sockaddr_in target_address;
     socklen_t target_address_len = sizeof(target_address);
     std::memset(&target_address, 0, target_address_len);
@@ -762,7 +764,7 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
         }
 
         if ((impl_->enable_native_discovery && (ntohl(target_address.sin_addr.s_addr) >> 24) != 127) ||
-            (impl_->filter_type == kFilterNative && global_ip_set.count(target_ip) == 0)) {
+            (impl_->filter_type == kFilterNative && native_ip_set.count(target_ip) == 0)) {
           if (++recv_count < kMaxRecvPerBatch && has_pending_data(impl_->sockets.sock)) {
             continue;  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
           }
@@ -936,12 +938,17 @@ DiscoveryViewer::DiscoveryViewer(FilterType type) : impl_(std::make_unique<Impl>
             const bool bridge = std::find(list.begin() + 5, list.end(), "bridge=1") != list.end();
             const bool native = std::find(list.begin() + 5, list.end(), "native=1") != list.end();
 
-            Info info{sort_index,
-                      type,
-                      url,
-                      ser_type,
-                      schema_type,
-                      {Process{type, hostname, process_pid, process_name, {target_ip_str}, profiler, bridge, native}}};
+            Info info{sort_index, type, std::move(url), std::move(ser_type), schema_type, {}};
+
+            auto& process = info.process_list.emplace_back();
+            process.type = type;
+            process.host = std::move(hostname);
+            process.pid = process_pid;
+            process.name = std::move(process_name);
+            process.ip_list.emplace_back(target_ip_str);
+            process.profiler = profiler;
+            process.bridge = bridge;
+            process.native = native;
 
             auto [iter, inserted] = impl_->info_map.try_emplace(std::move(info), ElapsedTimer{});
             iter->second.restart();

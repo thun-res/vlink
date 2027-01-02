@@ -2601,33 +2601,61 @@ def test_discovery_viewer_lifecycle():
     """A running Python viewer receives real endpoint announcements."""
     code = r'''
 import os
+import sys
 import threading
 import vlink
 
-url = "intra://python/discovery/" + str(os.getpid())
-viewer = vlink.DiscoveryViewer()
-assert isinstance(viewer, vlink.MessageLoop)
+mode = sys.argv[1]
+filter_name = sys.argv[2]
+filter_type = getattr(vlink.DiscoveryViewer.FilterType, filter_name)
+url = "intra://python/discovery/" + mode + "/" + str(os.getpid())
 seen = threading.Event()
-viewer.register_callback(lambda infos: seen.set() if any(info.url == url for info in infos) else None)
-assert viewer.async_run()
-assert viewer.is_running()
-publisher = vlink.Publisher(url, ser_type="raw", auto_init=False)
-publisher.set_discovery_enabled(True)
-publisher.init()
+viewer = None
+publisher = None
+
 try:
-    assert seen.wait(8.0), "viewer did not receive the endpoint announcement"
+    if mode == "publisher_first":
+        host = vlink.utils.get_host_name()
+        assert host, "utils.get_host_name() returned empty string before socket init"
+        publisher = vlink.Publisher(url, ser_type="raw", auto_init=False)
+        publisher.set_discovery_enabled(True)
+        publisher.init()
+        viewer = vlink.DiscoveryViewer(filter_type)
+        assert isinstance(viewer, vlink.MessageLoop)
+        viewer.register_callback(lambda infos: seen.set() if any(info.url == url for info in infos) else None)
+        assert viewer.async_run()
+        assert viewer.is_running()
+    else:
+        viewer = vlink.DiscoveryViewer(filter_type)
+        assert isinstance(viewer, vlink.MessageLoop)
+        viewer.register_callback(lambda infos: seen.set() if any(info.url == url for info in infos) else None)
+        assert viewer.async_run()
+        assert viewer.is_running()
+        publisher = vlink.Publisher(url, ser_type="raw", auto_init=False)
+        publisher.set_discovery_enabled(True)
+        publisher.init()
+        host = vlink.utils.get_host_name()
+        assert host, "utils.get_host_name() returned empty string"
+
+    assert seen.wait(8.0), f"viewer did not receive the endpoint announcement ({mode}/{filter_name})"
     info = next(info for info in viewer.get_info_list() if info.url == url)
     assert len(info.process_list) == 1
     process = info.process_list[0]
+    assert process.pid == os.getpid()
+    assert process.host and process.name
+    if len(host.encode("utf-8")) <= 50:
+        assert process.host == host
     assert isinstance(process.ip_list, list) and process.ip_list
     assert all(isinstance(ip, str) and ip for ip in process.ip_list)
     assert process.ip_list == sorted(set(process.ip_list), key=lambda ip: tuple(map(int, ip.split("."))))
     assert not hasattr(process, "ip")
     assert viewer.get_ser_type(url) == "raw"
 finally:
-    publisher.deinit()
-    viewer.quit()
-    assert viewer.wait_for_quit(2000)
+    if publisher is not None:
+        publisher.deinit()
+    if viewer is not None:
+        viewer.quit()
+        assert viewer.wait_for_quit(2000)
 assert not viewer.is_running()
 viewer = None
 publisher = None
@@ -2635,16 +2663,23 @@ publisher = None
     env = dict(
         os.environ,
         VLINK_DISCOVERY_DISABLE="0",
-        VLINK_DISCOVERY_IP=os.environ.get("VLINK_DISCOVERY_IP", "127.0.0.1"),
+        VLINK_DISCOVERY_IP=os.environ.get("VLINK_DISCOVERY_IP") or "127.0.0.1",
     )
-    try:
-        subprocess.run(
-            [sys.executable, "-c", code], env=env, check=True, capture_output=True, text=True, timeout=15.0,
-        )
-    except subprocess.CalledProcessError as error:
-        raise AssertionError(
-            f"DiscoveryViewer lifecycle failed: stdout={error.stdout!r} stderr={error.stderr!r}"
-        ) from error
+    cases = [
+        ("viewer_first", "Native"),
+        ("publisher_first", "Available"),
+    ]
+    for mode, filter_name in cases:
+        try:
+            subprocess.run(
+                [sys.executable, "-c", code, mode, filter_name],
+                env=env, check=True, capture_output=True, text=True, timeout=15.0,
+            )
+        except subprocess.CalledProcessError as error:
+            raise AssertionError(
+                f"DiscoveryViewer lifecycle ({mode}/{filter_name}) failed: "
+                f"stdout={error.stdout!r} stderr={error.stderr!r}"
+            ) from error
     print("[PASS] DiscoveryViewer lifecycle")
 
 

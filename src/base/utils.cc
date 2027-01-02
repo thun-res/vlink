@@ -265,6 +265,23 @@ std::string get_app_name() noexcept {
 }
 
 std::string get_host_name() noexcept {
+#ifdef _WIN32
+  DWORD size = 0U;
+  (void)::GetComputerNameExW(ComputerNameDnsHostname, nullptr, &size);
+
+  if VUNLIKELY (size <= 1U) {
+    return "";  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+  }
+
+  std::wstring hostname(size, L'\0');
+
+  if VLIKELY (::GetComputerNameExW(ComputerNameDnsHostname, hostname.data(), &size) != FALSE && size > 0U) {
+    hostname.resize(size);
+    return Helpers::wstring_to_string(hostname);
+  }
+
+  return "";  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
+#else
   char hostname[256] = {};
 
   if VLIKELY (::gethostname(hostname, sizeof(hostname) - 1) == 0) {
@@ -272,6 +289,7 @@ std::string get_host_name() noexcept {
   } else {
     return "";  // LCOV_EXCL_LINE GCOVR_EXCL_LINE
   }
+#endif
 }
 
 int32_t get_pid() noexcept {

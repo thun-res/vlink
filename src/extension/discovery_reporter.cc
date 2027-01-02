@@ -243,11 +243,6 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
 
   impl_->runtime_version = Version{VLINK_VERSION_MAJOR, VLINK_VERSION_MINOR, VLINK_VERSION_PATCH}.to_string();
 
-  impl_->local_message =
-      Helpers::escape_field(get_host_name()) + ":" + Utils::get_pid_str() + ":" + Helpers::escape_field(get_app_name());
-
-  impl_->is_profiler_enabled = CpuProfiler::is_global_enabled();
-
 #ifdef _WIN32
   ::WSADATA wsa_data;
 
@@ -258,6 +253,12 @@ DiscoveryReporter::DiscoveryReporter() : impl_(std::make_unique<Impl>()) {
 
   impl_->sockets.winsock_initialized = true;
 #endif
+
+  impl_->local_message =
+      Helpers::escape_field(get_host_name()) + ":" + Utils::get_pid_str() + ":" + Helpers::escape_field(get_app_name());
+
+  impl_->is_profiler_enabled = CpuProfiler::is_global_enabled();
+
   impl_->sockets.sock = ::socket(AF_INET, SOCK_DGRAM, 0);
 
   if VUNLIKELY (impl_->sockets.sock == kInvalidSocket) {
